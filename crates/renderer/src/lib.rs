@@ -1,0 +1,13 @@
+//! Proceso renderer del navegador, en sandbox: motores de las paginas, compositor y fuentes. Ver
+//! [`renderer`]. Tambien la identidad que lee del entorno ([`identity`]).
+//!
+//! No depende, ni indirectamente, de la red, el broker, el perfil ni los procesos de medios o de GPU
+//! (`prohibido rsm-renderer` en `pruebas/capas.txt`). `rsmium` lo reexporta como `rsmium::renderer`
+//! y lo arranca desde `main_entry`.
+
+// Textos de la interfaz con su ruta de siempre (`crate::strings`).
+use rsm_strings as strings;
+
+pub mod identity;
+pub mod media;
+pub mod renderer;

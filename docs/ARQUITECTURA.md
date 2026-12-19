@@ -137,6 +137,7 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | webgl-gpu | sys, webgl | ejecutor de órdenes de WebGL sobre Direct3D 11 y servidor de contextos (proceso de GPU) |
 | engine | los del renderer | ciclo de vida de la pagina, estilo, layout y pintura |
 | protocol | - | mensajes navegador-renderer, con decodificacion que valida todo |
+| renderer | sys, url, image, text, gfx, protocol, engine, media, webapi, webgl, strings | proceso renderer en sandbox: motores de las paginas, compositor, fuentes, identidad leida del entorno; nunca red, broker, perfil ni otros procesos (`prohibido`) |
 | gpuproc | sys, media, protocol, webgl, webgl-gpu | proceso de GPU aislado: composicion de ventanas, video con DXVA, WebGL sobre Direct3D 11 |
 | mediaproc | sys, media, protocol | proceso de medios aislado: Media Foundation sobre datos hostiles, solo habla con el navegador |
 | strings | - | textos de la interfaz (sin tipos del broker); los usan renderer, broker y aplicacion |

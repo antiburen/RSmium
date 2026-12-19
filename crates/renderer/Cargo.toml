@@ -1,0 +1,27 @@
+[package]
+name = "rsm-renderer"
+description = "Proceso renderer en sandbox: motores de las paginas, compositor y fuentes"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-sys.workspace = true
+rsm-url.workspace = true
+rsm-image.workspace = true
+rsm-text.workspace = true
+rsm-gfx.workspace = true
+rsm-protocol.workspace = true
+rsm-engine.workspace = true
+rsm-media.workspace = true
+rsm-webapi.workspace = true
+rsm-webgl.workspace = true
+rsm-strings.workspace = true
+
+[features]
+# Ganchos de prueba (los activa `rsmium/pruebas` para sus pruebas de integracion); nunca en el binario.
+pruebas = []
+
+[lints]
+workspace = true

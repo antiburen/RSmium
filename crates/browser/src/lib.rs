@@ -18,7 +18,7 @@ pub mod locale;
 pub mod passwords;
 pub use rsm_mediaproc::media;
 pub mod profile;
-pub mod renderer;
+pub use rsm_renderer::renderer;
 pub mod storage;
 pub mod strings;
 pub mod testmode;
@@ -38,4 +38,37 @@ pub fn main_entry() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let opts = app::parse_args(&args);
     std::process::exit(app::run(opts, started));
+}
+
+#[cfg(test)]
+mod pruebas {
+    use rsm_media::shared::SharedBytes;
+
+    /// Aplica las mismas operaciones a un `SharedBytes` y anota lo que devuelve cada una, tambien
+    /// fuera de rango y en posiciones sin alinear.
+    fn recorrido(m: &dyn SharedBytes) -> Vec<String> {
+        let mut out = vec![format!("len {} vacio {}", m.len(), m.is_empty())];
+        for off in [0usize, 3, 4, 8, 56, 60, 61, 63, 64, 65, usize::MAX - 3] {
+            m.store_u32(off, 0xA1B2_C3D4);
+            m.store_u64(off, 0x0102_0304_0506_0708);
+            out.push(format!("{off}: u32 {:#x} u64 {:#x}", m.load_u32(off), m.load_u64(off)));
+            let mut b = [0u8; 5];
+            out.push(format!("{off}: escribe {} lee {} {:?}", m.write(off, &[9, 8, 7, 6, 5]), m.read(off, &mut b), b));
+        }
+        let mut todo = vec![0u8; m.len()];
+        out.push(format!("final {} {:?}", m.read(0, &mut todo), todo));
+        out
+    }
+
+    /// La copia de `Shm` del renderer (`rsm_renderer::media::Shm`) y la del proceso de medios
+    /// (`rsm_mediaproc::media::Shm`) se comportan igual.
+    #[test]
+    fn shm_del_renderer_igual_que_el_de_medios() {
+        let a = rsm_mediaproc::media::Shm(rsm_sys::ipc::SharedMemory::create(64).unwrap());
+        let b = rsm_renderer::media::Shm(rsm_sys::ipc::SharedMemory::create(64).unwrap());
+        let (ra, rb) = (recorrido(&a), recorrido(&b));
+        assert_eq!(ra, rb);
+        assert!(ra.iter().any(|l| l.contains("escribe false")), "tambien cubre lo que falla: {ra:?}");
+        assert!(ra.iter().any(|l| l.contains("escribe true")), "y lo que funciona: {ra:?}");
+    }
 }

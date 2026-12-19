@@ -29,11 +29,6 @@ crates/browser/src/passwords/addresses.rs
 crates/browser/src/passwords/csv.rs
 crates/browser/src/passwords/store.rs
 crates/browser/src/profile.rs
-crates/browser/src/renderer/compositor.rs
-crates/browser/src/renderer/engine.rs
-crates/browser/src/renderer/mod.rs
-crates/browser/src/renderer/page.rs
-crates/browser/src/renderer/provisional.rs
 crates/browser/src/strings.rs
 crates/browser/src/testmode.rs
 crates/browser/tests/autofill.rs
@@ -257,6 +252,11 @@ crates/protocol/src/media.rs
 crates/protocol/src/msg.rs
 crates/protocol/src/tests.rs
 crates/protocol/src/types.rs
+crates/renderer/src/renderer/compositor.rs
+crates/renderer/src/renderer/engine.rs
+crates/renderer/src/renderer/mod.rs
+crates/renderer/src/renderer/page.rs
+crates/renderer/src/renderer/provisional.rs
 crates/selectors/src/matching.rs
 crates/selectors/src/selector.rs
 crates/strings/src/lib.rs

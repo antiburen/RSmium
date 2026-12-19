@@ -172,6 +172,23 @@ name = "rsm-protocol"
 version = "0.1.0"
 
 [[package]]
+name = "rsm-renderer"
+version = "0.1.0"
+dependencies = [
+ "rsm-engine",
+ "rsm-gfx",
+ "rsm-image",
+ "rsm-media",
+ "rsm-protocol",
+ "rsm-strings",
+ "rsm-sys",
+ "rsm-text",
+ "rsm-url",
+ "rsm-webapi",
+ "rsm-webgl",
+]
+
+[[package]]
 name = "rsm-selectors"
 version = "0.1.0"
 dependencies = [
@@ -320,6 +337,7 @@ dependencies = [
  "rsm-mediaproc",
  "rsm-net",
  "rsm-protocol",
+ "rsm-renderer",
  "rsm-strings",
  "rsm-sys",
  "rsm-text",

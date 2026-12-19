@@ -50,15 +50,9 @@ BrowserWindow:: fn tab(&self) -> &Tab
 BrowserWindow:: fn tab_mut(&mut self) -> &mut Tab
 BrowserWindow:: fn theme(&self) -> &'static Theme
 BrowserWindow:: fn toolbar_visible(&self, h: Hit) -> bool
-ClientHints:: fn brands(self) -> Vec<(String, String, String)>
-ClientHints:: fn header(self) -> String
-ClientHints:: fn parse(s: &str) -> Option<ClientHints>
-ClientHints:: fn prelude(self) -> String
 DocContext:: fn may_become(&self, url: &Url) -> bool
 DocContext:: fn network_url(&self) -> Option<Url>
 Download:: fn resumable(&self) -> bool
-FetchRequest:: fn get(url: &str, destination: Destination) -> FetchRequest
-FontReplies:: fn deliver(&self, file: u32, shared: Option<(u64, u64)>)
 FontServer:: fn new(source: Arc<DirSource>, files: u32) -> FontServer
 FontServer:: fn request(&self, file: u32, process: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>)
 FontShare:: fn system() -> FontShare
@@ -69,10 +63,6 @@ Fonts:: fn metrics(&self, size: f32) -> (f32, f32)
 Fonts:: fn new(db: Arc<FontDb>) -> Fonts
 Fonts:: fn runs(&self, s: &str, size: f32, bold: bool) -> Vec<ShapedRun>
 Fonts:: fn style(size: f32, bold: bool) -> TextStyle
-GlLink:: fn backend(self: &Arc<Self>, page: PageId, doc: DocumentId) -> Box<dyn rsm_webapi::WebGlBackend>
-GlLink:: fn probe_foreign_videos(&self, page: PageId, doc: DocumentId, until_found: bool)
-GlLink:: fn supported(&self, page: PageId, doc: DocumentId) -> bool
-GlLink:: fn video_pixels(&self, page: PageId, doc: DocumentId, player: u32) -> Option<(u32, u32, Vec<u8>)>
 GpuHost:: fn crash_for_test(&self)
 GpuHost:: fn crash_log(&self) -> Vec<String>
 GpuHost:: fn dxva_h264(&self) -> bool
@@ -124,7 +114,6 @@ Inbox:: fn wait(&self, timeout: Duration)
 Inbox:: fn wake(&self)
 Internal:: fn from_url(u: &Url) -> Option<Internal>
 Internal:: fn url(self) -> &'static str
-IpcFontSource:: fn new(count: u32, chan: Arc<Channel>, replies: Arc<FontReplies>) -> IpcFontSource
 LocalStorage:: fn apply(&self, partition: &str, origin: &str, op: &StorageOp) -> StorageResult
 LocalStorage:: fn bytes(&self) -> usize
 LocalStorage:: fn clear(&self)
@@ -1012,27 +1001,19 @@ host::storage_access: fn remember_access(permissions: &mut Vec<(String, u32)>, e
 host::storage_access: fn remember_exception(permissions: &mut Vec<(String, u32)>, site: &Site, allow: bool)
 idb: fn host_of(origin: &str) -> &str
 idb: struct IdbHub
-identity: ClientHints::Own
-identity: ClientHints::WithChromium
 identity: UaVariant::Chrome
 identity: UaVariant::Hybrid
 identity: UaVariant::Minimal
 identity: UaVariant::Own
-identity: const ENV_CLIENT_HINTS: &str
-identity: const ENV_USER_AGENT: &str
-identity: const ENV_WINDOW_CHROME: &str
-identity: enum ClientHints
 identity: enum UaVariant
-identity: fn apply_in_renderer()
 identity: fn renderer_env(ua: Option<UaVariant>, window_chrome: Option<bool>, hints: Option<ClientHints>) -> Vec<(OsString, OsString)>
+identity: use rsm_renderer::identity::{ClientHints, ENV_CLIENT_HINTS, ENV_USER_AGENT, ENV_WINDOW_CHROME, apply_in_renderer}
 impl Address
 impl AddressBook
 impl App
 impl AutofillState
 impl BrowserWindow
-impl ClientHints
 impl Clipboard for System
-impl Compositor
 impl Default for HostConfig
 impl Default for IdbHub
 impl Default for PasswordStore
@@ -1046,20 +1027,15 @@ impl Drop for GpuWindow
 impl Drop for MediaHub
 impl Drop for Mixer
 impl Drop for Processes
-impl FetchRequest
-impl FontReplies
 impl FontServer
 impl FontShare
-impl FontSource for IpcFontSource
 impl Fonts
-impl GlLink
 impl GpuHost
 impl GpuPending
 impl GpuWindow
 impl History
 impl IdbHub
 impl Internal
-impl IpcFontSource
 impl LocalStorage
 impl MediaHub
 impl MenuItem
@@ -1078,7 +1054,6 @@ impl SiteKey
 impl Tab
 impl TextEdit
 impl UaVariant
-impl View
 impl<'a, H: Copy> Painter<'a, H>
 impl<T> Inbox<T>
 inbox: struct Inbox<T>
@@ -1113,13 +1088,6 @@ mod passwords::csv
 mod passwords::generator
 mod passwords::store
 mod profile
-mod renderer
-mod renderer::compositor
-mod renderer::engine
-mod renderer::fonts
-mod renderer::page
-mod renderer::provisional
-mod renderer::webgl
 mod storage
 mod strings
 mod testmode
@@ -1252,174 +1220,6 @@ profile: struct Profile
 profile: struct SessionTab
 profile: struct SessionWindow
 profile: struct Settings
-renderer: Wake::Engine
-renderer: Wake::Message(ToRenderer)
-renderer: Wake::Scrolled(PageId)
-renderer: Wake::Shown(PageId)
-renderer: Wake::Tick(PageId)
-renderer: Wake::Wheel(PageId, InputEvent)
-renderer: const ENGINE: EngineFactory
-renderer: enum Wake
-renderer: fn channel_limits() -> Limits
-renderer: fn child_main(factory: EngineFactory) -> !
-renderer::compositor: Msg::Browser(ToRenderer)
-renderer::compositor: Msg::Commit { page: PageId, doc: DocumentId, frame: Option<Arc<Frame>>, order: Option<ScrollOrder> }, WantTick(PageId),
-renderer::compositor: enum Msg
-renderer::compositor: fn route(m: &ToRenderer) -> Option<bool>
-renderer::compositor: fn spawn(chan: Arc<Channel>, main: Sender<Wake>) -> std::io::Result<(Sender<Msg>, Positions)>
-renderer::compositor: struct Compositor
-renderer::compositor: type Positions = Arc<Mutex<HashMap<PageId, ((f32, f32), u32)>>>
-renderer::engine: EngineHost: fn autofill_focus(&mut self, field: Option<rsm_protocol::autofill::AutofillField>)
-renderer::engine: EngineHost: fn cancel_fetch(&mut self, id: RequestId)
-renderer::engine: EngineHost: fn clipboard_write(&mut self, command_id: u32, text: &str)
-renderer::engine: EngineHost: fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32)
-renderer::engine: EngineHost: fn context_menu(&mut self, info: ContextMenuInfo)
-renderer::engine: EngineHost: fn dialog(&mut self, kind: DialogKind, message: &str, default_text: &str) -> u32
-renderer::engine: EngineHost: fn document(&self) -> DocumentId
-renderer::engine: EngineHost: fn fetch(&mut self, req: FetchRequest) -> RequestId
-renderer::engine: EngineHost: fn find_result(&mut self, find_id: u32, matches: u32, active: u32, final_update: bool)
-renderer::engine: EngineHost: fn fonts(&self) -> &Arc<FontDb>
-renderer::engine: EngineHost: fn form_submitted(&mut self, form: rsm_protocol::autofill::SubmittedForm)
-renderer::engine: EngineHost: fn frame_detach(&mut self, frame: u32)
-renderer::engine: EngineHost: fn frame_navigate(&mut self, frame: u32, req: FrameNavigation)
-renderer::engine: EngineHost: fn frame_rendered(&mut self, frame: u32, rendered: bool)
-renderer::engine: EngineHost: fn get_cookies(&mut self) -> RequestId
-renderer::engine: EngineHost: fn history_go(&mut self, delta: i32)
-renderer::engine: EngineHost: fn idb(&mut self, ctx: u32, data: Vec<u8>)
-renderer::engine: EngineHost: fn invalidate(&mut self, rect: Option<Rect>)
-renderer::engine: EngineHost: fn load_state(&mut self, state: LoadState, progress: f32)
-renderer::engine: EngineHost: fn media_close(&mut self, player: PlayerId)
-renderer::engine: EngineHost: fn media_command(&mut self, player: PlayerId, command: MediaCommand)
-renderer::engine: EngineHost: fn media_mse(&mut self, player: PlayerId, op: rsm_protocol::MseOp)
-renderer::engine: EngineHost: fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str)
-renderer::engine: EngineHost: fn media_open_mse(&mut self, player: PlayerId)
-renderer::engine: EngineHost: fn navigate(&mut self, req: NavigationRequest)
-renderer::engine: EngineHost: fn navigate_frame(&mut self, window: Option<rsm_protocol::WindowRef>, name: &str, req: NavigationRequest)
-renderer::engine: EngineHost: fn page(&self) -> PageId
-renderer::engine: EngineHost: fn port_close(&mut self, port: u64)
-renderer::engine: EngineHost: fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>)
-renderer::engine: EngineHost: fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>)
-renderer::engine: EngineHost: fn reload(&mut self)
-renderer::engine: EngineHost: fn request_animation_frame(&mut self)
-renderer::engine: EngineHost: fn request_permission(&mut self, kind: PermissionKind) -> RequestId
-renderer::engine: EngineHost: fn same_document_navigation(&mut self, url: &str, replace: bool)
-renderer::engine: EngineHost: fn set_cookie(&mut self, line: &str)
-renderer::engine: EngineHost: fn set_cursor(&mut self, cursor: Cursor)
-renderer::engine: EngineHost: fn set_favicon(&mut self, width: u32, height: u32, rgba: Vec<u8>)
-renderer::engine: EngineHost: fn set_fullscreen(&mut self, on: bool)
-renderer::engine: EngineHost: fn set_hover_link(&mut self, url: Option<&str>)
-renderer::engine: EngineHost: fn set_title(&mut self, title: &str)
-renderer::engine: EngineHost: fn storage(&mut self, op: StorageOp) -> RequestId
-renderer::engine: EngineHost: fn text_input_state(&mut self, editable: bool, caret: Rect)
-renderer::engine: EngineHost: fn ws_abort(&mut self, socket: u32)
-renderer::engine: EngineHost: fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str)
-renderer::engine: EngineHost: fn ws_open(&mut self, socket: u32, url: &str, protocols: Vec<String>)
-renderer::engine: EngineHost: fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>)
-renderer::engine: EngineInit.environment: Arc<Environment>
-renderer::engine: EngineInit.fonts: Arc<FontDb>
-renderer::engine: EngineInit.height: u32
-renderer::engine: EngineInit.page: PageId
-renderer::engine: EngineInit.scale: f32
-renderer::engine: EngineInit.scheme: ColorScheme
-renderer::engine: EngineInit.visible: bool
-renderer::engine: EngineInit.waker: Arc<dyn Fn() + Send + Sync>
-renderer::engine: EngineInit.width: u32
-renderer::engine: EngineInit.zoom: f32
-renderer::engine: Environment.languages: Vec<String>
-renderer::engine: Environment.reduced_motion: bool
-renderer::engine: Environment.time_zone: Vec<(i64, i32)>
-renderer::engine: FetchRequest.body: Option<Vec<u8>>, pub destination: Destination, pub mode: RequestMode, pub credentials: Credentials, pub cache: CacheMode, pub redirect: RedirectMode, pub referrer_policy: ReferrerPolicy,
-renderer::engine: FetchRequest.headers: Vec<(String, String)>
-renderer::engine: FetchRequest.method: String
-renderer::engine: FetchRequest.url: String
-renderer::engine: FrameContext.base: String
-renderer::engine: FrameContext.cookies_blocked: bool
-renderer::engine: FrameContext.depth: u8
-renderer::engine: FrameContext.doc: DocumentId
-renderer::engine: FrameContext.name: String
-renderer::engine: FrameContext.no_scrollbars: bool
-renderer::engine: FrameContext.origin: String
-renderer::engine: FrameContext.sandbox: u32
-renderer::engine: FrameContext.tab: PageId
-renderer::engine: FrameNavigation.name: String
-renderer::engine: FrameNavigation.no_scrollbars: bool
-renderer::engine: FrameNavigation.referrer_policy: ReferrerPolicy
-renderer::engine: FrameNavigation.replace: bool
-renderer::engine: FrameNavigation.sandbox: u32
-renderer::engine: FrameNavigation.srcdoc: Option<String>
-renderer::engine: FrameNavigation.url: String
-renderer::engine: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool,
-renderer::engine: NavigationRequest.method: String
-renderer::engine: NavigationRequest.url: String
-renderer::engine: PageEngine: fn autofill(&mut self, host: &mut dyn EngineHost, field: u32, values: &[(rsm_protocol::autofill::FieldRole, String)])
-renderer::engine: PageEngine: fn commit(&mut self, host: &mut dyn EngineHost) -> Option<Commit>
-renderer::engine: PageEngine: fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str)
-renderer::engine: PageEngine: fn dialog_reply(&mut self, host: &mut dyn EngineHost, dialog: u32, accepted: bool, text: Option<&str>)
-renderer::engine: PageEngine: fn document_data(&mut self, host: &mut dyn EngineHost, data: &[u8])
-renderer::engine: PageEngine: fn document_end(&mut self, host: &mut dyn EngineHost, error: Option<NetErrorCode>)
-renderer::engine: PageEngine: fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, text: Option<&str>)
-renderer::engine: PageEngine: fn fetch_data(&mut self, host: &mut dyn EngineHost, id: RequestId, data: &[u8])
-renderer::engine: PageEngine: fn fetch_end(&mut self, host: &mut dyn EngineHost, id: RequestId, error: Option<NetErrorCode>)
-renderer::engine: PageEngine: fn fetch_response(&mut self, host: &mut dyn EngineHost, id: RequestId, head: &ResponseHead)
-renderer::engine: PageEngine: fn find(&mut self, host: &mut dyn EngineHost, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool)
-renderer::engine: PageEngine: fn frame_context(&mut self, host: &mut dyn EngineHost, ctx: FrameContext)
-renderer::engine: PageEngine: fn frame_loaded(&mut self, host: &mut dyn EngineHost, frame: u32)
-renderer::engine: PageEngine: fn frame_message(&mut self, host: &mut dyn EngineHost, source: rsm_protocol::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)])
-renderer::engine: PageEngine: fn freeze(&mut self, host: &mut dyn EngineHost) -> bool
-renderer::engine: PageEngine: fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8])
-renderer::engine: PageEngine: fn input(&mut self, host: &mut dyn EngineHost, event: &InputEvent)
-renderer::engine: PageEngine: fn load_document(&mut self, host: &mut dyn EngineHost, doc: DocumentId, response: &ResponseHead, secure_context: bool)
-renderer::engine: PageEngine: fn media_event(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: MediaEvent)
-renderer::engine: PageEngine: fn memory_bytes(&self) -> usize
-renderer::engine: PageEngine: fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: bool)
-renderer::engine: PageEngine: fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)])
-renderer::engine: PageEngine: fn resize(&mut self, host: &mut dyn EngineHost, width: u32, height: u32, scale: f32)
-renderer::engine: PageEngine: fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32)
-renderer::engine: PageEngine: fn script_context(&mut self, host: &mut dyn EngineHost, ctx: ScriptContext)
-renderer::engine: PageEngine: fn scrolled(&mut self, host: &mut dyn EngineHost, to: (f32, f32), serial: u32)
-renderer::engine: PageEngine: fn set_color_scheme(&mut self, host: &mut dyn EngineHost, scheme: ColorScheme)
-renderer::engine: PageEngine: fn set_environment(&mut self, host: &mut dyn EngineHost, env: Arc<Environment>)
-renderer::engine: PageEngine: fn set_media_formats(&mut self, formats: &[String])
-renderer::engine: PageEngine: fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool)
-renderer::engine: PageEngine: fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool)
-renderer::engine: PageEngine: fn set_zoom(&mut self, host: &mut dyn EngineHost, zoom: f32)
-renderer::engine: PageEngine: fn stop(&mut self, host: &mut dyn EngineHost)
-renderer::engine: PageEngine: fn stop_find(&mut self, host: &mut dyn EngineHost, action: StopFindAction)
-renderer::engine: PageEngine: fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult)
-renderer::engine: PageEngine: fn test_eval(&mut self, host: &mut dyn EngineHost, code: &str)
-renderer::engine: PageEngine: fn thaw(&mut self, host: &mut dyn EngineHost)
-renderer::engine: PageEngine: fn tick(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant>
-renderer::engine: PageEngine: fn wheel_seen(&mut self, host: &mut dyn EngineHost, event: &InputEvent)
-renderer::engine: PageEngine: fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: rsm_engine::host::WsNotice)
-renderer::engine: ScriptContext.cookies: String
-renderer::engine: ScriptContext.cookies_allowed: bool
-renderer::engine: ScriptContext.doc: DocumentId
-renderer::engine: ScriptContext.enabled: bool
-renderer::engine: ScriptContext.history_length: u32
-renderer::engine: ScriptContext.local: Vec<(String, String)>
-renderer::engine: ScriptContext.referrer: String
-renderer::engine: ScriptContext.time_origin_ms: i64
-renderer::engine: ScriptContext.visited: Vec<String>
-renderer::engine: struct EngineInit
-renderer::engine: struct Environment
-renderer::engine: struct FetchRequest
-renderer::engine: struct FrameContext
-renderer::engine: struct FrameNavigation
-renderer::engine: struct NavigationRequest
-renderer::engine: struct ScriptContext
-renderer::engine: trait EngineHost
-renderer::engine: trait PageEngine
-renderer::engine: type EngineFactory = fn(EngineInit) -> Box<dyn PageEngine>
-renderer::fonts: struct FontReplies
-renderer::fonts: struct IpcFontSource
-renderer::page: fn create(init: EngineInit) -> Box<dyn PageEngine>
-renderer::provisional: fn create(init: EngineInit) -> Box<dyn PageEngine>
-renderer::webgl: const ENV_NO_WEBGL2: &str
-renderer::webgl: const ENV_PROBE: &str
-renderer::webgl: fn deliver(ctx: u32, data: Vec<u8>)
-renderer::webgl: fn install(chan: Arc<Channel>)
-renderer::webgl: fn link() -> Option<Arc<GlLink>>
-renderer::webgl: struct GlLink
 storage: const MAX_AREAS: usize
 storage: const QUOTA: usize
 storage: struct LocalStorage
@@ -1532,3 +1332,4 @@ ui::theme: const LIGHT: Theme
 ui::theme: struct Theme
 use rsm_gpuproc::gpu
 use rsm_mediaproc::media
+use rsm_renderer::renderer
