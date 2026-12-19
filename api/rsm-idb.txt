@@ -25,6 +25,7 @@ Disk:: fn remove(&mut self, ok: &OriginKey)
 Item:: fn as_str(&self) -> Option<&[u16]>
 Item:: fn bool(&self) -> Option<bool>
 Item:: fn decode(data: &[u8]) -> Option<Item>
+Item:: fn decode_with_budget(data: &[u8], budget: usize) -> Option<Item>
 Item:: fn encode(&self, out: &mut Vec<u8>)
 Item:: fn into_list(self) -> Option<Vec<Item>>
 Item:: fn is_nullish(&self) -> bool

@@ -1,6 +1,7 @@
 # Interfaz publica de rsm-host (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 CacheHub:: fn clear(&mut self, incognito: bool, pred: impl Fn(&str, &str, i64) -> bool + Send + 'static)
 CacheHub:: fn flush(&mut self)
+CacheHub:: fn flush_wait(&mut self)
 CacheHub:: fn forget_incognito(&mut self)
 CacheHub:: fn gone(&mut self, pred: impl Fn(&Client) -> bool)
 CacheHub:: fn has_out(&mut self) -> bool

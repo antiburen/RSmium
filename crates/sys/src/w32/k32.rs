@@ -407,6 +407,7 @@ unsafe extern "system" {
     pub fn OpenProcess(access: u32, inherit: BOOL, pid: u32) -> HANDLE;
     pub fn K32GetProcessMemoryInfo(h: HANDLE, counters: *mut PROCESS_MEMORY_COUNTERS_EX, cb: u32) -> BOOL;
     pub fn GlobalMemoryStatusEx(status: *mut MEMORYSTATUSEX) -> BOOL;
+    pub fn GetDiskFreeSpaceExW(dir: *const u16, free_to_caller: *mut u64, total: *mut u64, total_free: *mut u64) -> BOOL;
     pub fn CreateMemoryResourceNotification(kind: i32) -> HANDLE;
     pub fn QueryMemoryResourceNotification(h: HANDLE, state: *mut BOOL) -> BOOL;
     pub fn CreateMutexW(sa: *const SECURITY_ATTRIBUTES, owner: BOOL, name: *const u16) -> HANDLE;

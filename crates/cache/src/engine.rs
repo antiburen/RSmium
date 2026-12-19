@@ -20,6 +20,14 @@ pub const MAX_ENTRIES: usize = 100_000;
 pub const MAX_PART_ENTRIES: usize = 100_000;
 /// Bytes del indice de una particion (sin cuerpos) como mucho.
 pub const MAX_INDEX_BYTES: u64 = 64 << 20;
+/// Memoria de estructura que puede costar leer el indice de una particion (ver [`decode_cost`]):
+/// no se acepta una entrada que deje un indice que luego no se pueda leer.
+pub const INDEX_DECODE_BUDGET: u64 = 192 << 20;
+/// Lo que cuesta leer la parte fija del indice y la de cada cache (sin entradas).
+pub const INDEX_DECODE_OVERHEAD: u64 = ((8 + 4 * MAX_CACHES) * std::mem::size_of::<Item>()) as u64;
+/// Bytes de cuerpos en memoria de las caches sin nombre (borradas con manejadores abiertos) de un
+/// perfil con disco: no se escriben en disco y se sueltan con el ultimo manejador.
+pub const MAX_RAM_BODIES: u64 = 256 << 20;
 /// Manejadores abiertos por cliente como mucho.
 pub const MAX_HANDLES: usize = 10_000;
 /// Bytes de entradas por respuesta de consulta como mucho (el resto, en otra peticion con `skip`).
@@ -91,6 +99,19 @@ pub(crate) struct CacheData {
     refs: u32,
     /// Sigue teniendo nombre (no se borro con `caches.delete` ni con el borrado de datos).
     named: bool,
+    /// Bytes de las entradas sin cuerpo (lo que va en el indice).
+    meta: u64,
+    /// Memoria que cuesta leer sus entradas del indice (ver [`decode_cost`]).
+    cost: u64,
+    /// Bytes de cuerpos que viven en memoria (sin disco, o de una cache sin nombre).
+    ram: u64,
+}
+
+/// Memoria de estructura que cuesta decodificar una entrada del indice: un `Item` por elemento de
+/// `tlv` (la lista de la entrada, la peticion, la respuesta, sus cabeceras y sus URL).
+pub(crate) fn decode_cost(e: &Entry) -> u64 {
+    let items = 15 + 3 * (e.req.headers.len() + e.resp.headers.len()) + e.resp.url_list.len();
+    (items * std::mem::size_of::<Item>()) as u64
 }
 
 impl CacheData {
@@ -106,6 +127,9 @@ impl CacheData {
     }
 
     fn put_at(&mut self, seq: u64, e: Entry) {
+        self.meta += e.meta_size();
+        self.cost += decode_cost(&e);
+        self.ram += e.resp.body.len() as u64;
         let list = self.by_url.entry(base_url(&e.req.url).to_string()).or_default();
         let at = list.partition_point(|s| *s < seq);
         list.insert(at, seq);
@@ -114,6 +138,9 @@ impl CacheData {
 
     fn remove(&mut self, seq: u64) -> Option<Entry> {
         let e = self.entries.remove(&seq)?;
+        self.meta -= e.meta_size();
+        self.cost -= decode_cost(&e);
+        self.ram -= e.resp.body.len() as u64;
         let base = base_url(&e.req.url);
         if let Some(l) = self.by_url.get_mut(base) {
             l.retain(|s| *s != seq);
@@ -178,7 +205,15 @@ impl Part {
     }
 
     fn meta(&self) -> u64 {
-        self.caches.values().flat_map(|c| c.entries.values()).map(|e| e.meta_size()).sum()
+        self.caches.values().map(|c| c.meta).sum()
+    }
+
+    fn cost(&self) -> u64 {
+        self.caches.values().map(|c| c.cost).sum()
+    }
+
+    fn ram(&self) -> u64 {
+        self.caches.values().map(|c| c.ram).sum()
     }
 
     fn entry_count(&self) -> usize {
@@ -226,7 +261,21 @@ pub fn site_of(origin: &str) -> String {
 struct Cat {
     usage: u64,
     last_use: u64,
+    /// Ultimo uso en segundos desde 1970 (guardado en disco): ordena el desalojo entre sesiones.
+    used: i64,
     site: String,
+}
+
+/// Cuota total minima con disco, aunque quede poco espacio libre.
+pub const MIN_TOTAL: u64 = 1 << 30;
+/// Ventana del tope de desalojo que puede provocar un mismo sitio o un mismo renderer.
+const EVICT_WINDOW: i64 = 3600;
+
+/// Cuotas a partir del espacio del disco, como Chrome: el total es el 60 % de lo libre mas lo que
+/// ya usa Cache Storage (con un minimo), y cada sitio, una quinta parte (al menos 512 MiB).
+pub fn quota_for_disk(free: u64, used: u64) -> Quota {
+    let total = ((free.saturating_add(used)) / 10 * 6).max(MIN_TOTAL);
+    Quota { per_site: (total / 5).max(512 << 20).min(total), total }
 }
 
 /// Motor de un perfil: el normal (con disco) o el de incognito (solo en memoria).
@@ -246,6 +295,14 @@ pub struct Engine {
     dirty: HashSet<OriginKey>,
     clock: u64,
     budget: u64,
+    /// La cuota sale del espacio del disco (hasta que se fija con `set_quota`).
+    auto_quota: bool,
+    /// Desalojo provocado por sitio y por renderer: (inicio de la ventana, bytes).
+    evicted: HashMap<String, (i64, u64)>,
+    /// Tope de lo que cuesta leer un indice (ver [`INDEX_DECODE_BUDGET`]).
+    index_budget: u64,
+    /// Tope de cuerpos en memoria de caches sin nombre (ver [`MAX_RAM_BODIES`]).
+    ram_limit: u64,
 }
 
 impl Default for Engine {
@@ -291,17 +348,35 @@ impl Engine {
             dirty: HashSet::new(),
             clock: 0,
             budget: MEMORY_BUDGET,
+            auto_quota: false,
+            evicted: HashMap::new(),
+            index_budget: INDEX_DECODE_BUDGET,
+            ram_limit: MAX_RAM_BODIES,
         }
     }
 
     /// Motor que guarda en `store` (el perfil normal).
     pub fn with_store(store: Box<dyn Store>) -> Engine {
-        Engine { store: Some(store), cataloged: false, ..Engine::new() }
+        Engine { store: Some(store), cataloged: false, auto_quota: true, ..Engine::new() }
     }
 
     /// Presupuesto de memoria de los indices cargados (por omision [`MEMORY_BUDGET`]).
     pub fn set_memory_budget(&mut self, bytes: u64) {
         self.budget = bytes;
+    }
+
+    /// Tope de lo que cuesta leer un indice (por omision [`INDEX_DECODE_BUDGET`]); el almacen lee
+    /// con el mismo tope, asi que nada de lo que se acepta deja de poder leerse.
+    pub fn set_index_budget(&mut self, bytes: u64) {
+        self.index_budget = bytes;
+        if let Some(s) = self.store.as_mut() {
+            s.set_index_budget(bytes);
+        }
+    }
+
+    /// Tope de cuerpos en memoria de caches sin nombre (por omision [`MAX_RAM_BODIES`]).
+    pub fn set_ram_bodies_limit(&mut self, bytes: u64) {
+        self.ram_limit = bytes;
     }
 
     /// Particiones cargadas en memoria.
@@ -310,6 +385,7 @@ impl Engine {
     }
 
     pub fn set_quota(&mut self, q: Quota) {
+        self.auto_quota = false;
         self.quota = q;
     }
 
@@ -331,7 +407,7 @@ impl Engine {
 
     /// Bytes de los indices cargados en memoria (y de los cuerpos, sin disco).
     pub fn memory(&self) -> u64 {
-        self.parts.values().map(|p| if self.store.is_some() { p.meta() } else { p.usage }).sum()
+        self.parts.values().map(|p| if self.store.is_some() { p.meta() + p.ram() } else { p.usage }).sum()
     }
 
     /// Hay cambios sin guardar.
@@ -346,16 +422,29 @@ impl Engine {
         }
         self.cataloged = true;
         let Some(store) = self.store.as_mut() else { return };
-        for (k, _) in store.list() {
+        for (k, m) in store.list() {
             let usage = store.size(Some(&k));
             let site = site_of(&k.1);
-            self.catalog.entry(k).or_insert(Cat { usage, last_use: 0, site });
+            let used = store.used(&k).unwrap_or(m);
+            self.catalog.entry(k).or_insert(Cat { usage, last_use: 0, used, site });
         }
+        if self.auto_quota
+            && let Some(free) = store.free_space()
+        {
+            let used = self.catalog.values().map(|c| c.usage).sum();
+            self.quota = quota_for_disk(free, used);
+        }
+    }
+
+    /// Cuotas en vigor.
+    pub fn quota(&mut self) -> Quota {
+        self.catalog();
+        self.quota
     }
 
     fn note_usage(&mut self, part: &OriginKey) {
         let (usage, last) = self.parts.get(part).map_or((0, self.clock), |p| (p.usage, p.last_use));
-        self.catalog.insert(part.clone(), Cat { usage, last_use: last, site: site_of(&part.1) });
+        self.catalog.insert(part.clone(), Cat { usage, last_use: last, used: now(), site: site_of(&part.1) });
         if let Some(s) = &self.sink {
             s(part, usage);
         }
@@ -386,6 +475,7 @@ impl Engine {
         // Cuerpos que ningun indice cita (una escritura interrumpida): fuera.
         let keep: HashSet<u64> = p.caches.values().flat_map(|c| c.entries.values()).map(|e| e.body_id).filter(|b| *b != 0).collect();
         store.sweep(part, &keep);
+        store.touch_used(part);
         p.modified = store.modified(part).unwrap_or(p.modified);
         p.last_use = self.clock;
         // Manejadores que seguian abiertos cuando se descargo.
@@ -433,9 +523,8 @@ impl Engine {
             return;
         };
         for k in std::mem::take(&mut self.dirty) {
-            if self.broken.contains(&k) {
-                continue;
-            }
+            // Solo se guarda o se borra lo cargado: una particion con el indice ilegible nunca llega
+            // a `parts` (ni, por tanto, se pisa).
             match self.parts.get_mut(&k) {
                 // Sin caches con nombre no queda nada que guardar: lo abierto vive en memoria.
                 Some(p) if p.names.is_empty() => {
@@ -455,10 +544,7 @@ impl Engine {
                         self.dirty.insert(k);
                     }
                 }
-                None => {
-                    store.remove(&k);
-                    self.catalog.remove(&k);
-                }
+                None => {}
             }
         }
         self.evict();
@@ -484,7 +570,7 @@ impl Engine {
             Call::Match { target, query, options, mode, skip } => self.query(client, part, target, query.as_ref(), &options, mode, skip)?,
             Call::Batch { handle, ops } => {
                 let cache = self.resolve(client, part, handle)?;
-                if self.broken.contains(part) { Outcome::Failed(Failure::Unknown) } else { self.batch(part, cache, ops) }
+                if self.broken.contains(part) { Outcome::Failed(Failure::Unknown) } else { self.batch(client.host, part, cache, ops) }
             }
             Call::Release { handle } => {
                 self.release(client, part, handle)?;
@@ -665,14 +751,37 @@ impl Engine {
     /// Libera espacio desalojando particiones enteras, de la menos usada a la mas, que no tengan
     /// nada abierto y no sean de `keep`, hasta bajar de `target` en total. Asi, llegar a la cuota
     /// total no hace fallar a todo el mundo ni deja ver por biseccion lo que usan otros.
-    fn free_total(&mut self, target: u64, keep: &OriginKey) -> bool {
+    fn free_total(&mut self, target: u64, keep: &OriginKey, renderer: u32) -> bool {
         loop {
             if self.total_usage() <= target {
                 return true;
             }
             let open: HashSet<OriginKey> = self.handles.values().map(|(p, _)| p.clone()).collect();
-            let victim = self.catalog.iter().filter(|(k, _)| *k != keep && !open.contains(*k)).min_by_key(|(_, c)| c.last_use).map(|(k, _)| k.clone());
-            let Some(v) = victim else { return false };
+            let victim = self
+                .catalog
+                .iter()
+                .filter(|(k, _)| *k != keep && !open.contains(*k))
+                .min_by_key(|(_, c)| (c.used, c.last_use))
+                .map(|(k, c)| (k.clone(), c.usage));
+            let Some((v, bytes)) = victim else { return false };
+            // Un mismo sitio o un mismo renderer no puede vaciar a los demas: como mucho la mitad
+            // del total por hora.
+            let t = now();
+            let cap = self.quota.total / 2;
+            for who in [format!("sitio {}", site_of(&keep.1)), format!("renderer {renderer}")] {
+                let w = self.evicted.entry(who).or_insert((t, 0));
+                if t - w.0 >= EVICT_WINDOW {
+                    *w = (t, 0);
+                }
+                if w.1 + bytes > cap {
+                    return false;
+                }
+            }
+            for who in [format!("sitio {}", site_of(&keep.1)), format!("renderer {renderer}")] {
+                if let Some(w) = self.evicted.get_mut(&who) {
+                    w.1 += bytes;
+                }
+            }
             self.parts.remove(&v);
             self.catalog.remove(&v);
             self.dirty.remove(&v);
@@ -687,16 +796,16 @@ impl Engine {
 
     /// Lote atomico (Service Workers, "Batch Cache Operations"): o se aplica entero o nada. Sin
     /// copiar la cache: lo que cambia se apunta y se deshace si algo falla.
-    fn batch(&mut self, part: &OriginKey, id: u64, ops: Vec<BatchOp>) -> Outcome {
+    fn batch(&mut self, renderer: u32, part: &OriginKey, id: u64, ops: Vec<BatchOp>) -> Outcome {
         let site = site_of(&part.1);
+        let ram_before: u64 = self.parts.values().map(Part::ram).sum();
         let Some(p) = self.parts.get_mut(part) else { return Outcome::Failed(Failure::Unknown) };
         let pad_key = p.pad_key;
         let mut next_body = p.next_body;
         let in_store = self.store.is_some();
-        let entries_before = p.entry_count();
-        let meta_before = p.meta();
         let Some(cache) = p.caches.get_mut(&id) else { return Outcome::Failed(Failure::Unknown) };
-        // Una cache sin nombre (borrada) vive solo en memoria: sus cuerpos no van a disco.
+        // Una cache sin nombre (borrada) vive solo en memoria: sus cuerpos no van a disco (cuentan
+        // en `memory()`, con tope, y se sueltan con el ultimo manejador).
         let persist = in_store && cache.named;
         let mut undo: Vec<Undo> = Vec::new();
         let mut added: Vec<Request> = Vec::new();
@@ -774,12 +883,16 @@ impl Engine {
         if fail.is_none() && cache.entries.len() > MAX_ENTRIES {
             fail = Some(Failure::Quota);
         }
-        let added_meta: u64 = undo.iter().filter_map(|u| if let Undo::Added(s) = u { cache.entries.get(s).map(Entry::meta_size) } else { None }).sum();
-        let added_entries = undo.iter().filter(|u| matches!(u, Undo::Added(_))).count();
         let p_usage = p.usage;
-        // Limites del indice de la particion (lo que se guarda en cada cambio).
-        if fail.is_none() && grow > 0 && (entries_before + added_entries > MAX_PART_ENTRIES || meta_before + added_meta > MAX_INDEX_BYTES) {
-            fail = Some(Failure::Quota);
+        // Limites del indice de la particion (lo que se guarda y se vuelve a leer) y de los cuerpos
+        // en memoria, con el lote ya aplicado.
+        if fail.is_none() && grow > 0 {
+            let p = &self.parts[part];
+            let over_index = p.entry_count() > MAX_PART_ENTRIES || p.meta() > MAX_INDEX_BYTES || p.cost() > self.index_budget;
+            let ram_after: u64 = self.parts.values().map(Part::ram).sum();
+            if over_index || (in_store && ram_after > ram_before && ram_after > self.ram_limit) {
+                fail = Some(Failure::Quota);
+            }
         }
         let usage = (p_usage as i64 + grow).max(0) as u64;
         if fail.is_none() && grow > 0 {
@@ -792,7 +905,7 @@ impl Engine {
             } else {
                 // Cuota total: se hace sitio desalojando a otros antes que fallar.
                 let others = self.total_usage() - mine.min(self.total_usage());
-                if others + usage > self.quota.total && !self.free_total(self.quota.total.saturating_sub(usage), part) {
+                if others + usage > self.quota.total && !self.free_total(self.quota.total.saturating_sub(usage), part, renderer) {
                     fail = Some(Failure::Quota);
                 }
             }
@@ -854,6 +967,7 @@ impl Engine {
                 for c in p.caches.values_mut() {
                     c.entries.clear();
                     c.by_url.clear();
+                    (c.meta, c.cost, c.ram) = (0, 0, 0);
                     c.named = false;
                 }
                 p.caches.retain(|_, c| c.refs > 0);
@@ -864,7 +978,6 @@ impl Engine {
             if let Some(store) = self.store.as_mut() {
                 store.remove(&k);
             }
-            self.broken.remove(&k);
             self.touch(&k);
         }
         self.flush();

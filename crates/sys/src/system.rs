@@ -27,6 +27,15 @@ pub fn memory_status() -> io::Result<MemoryStatus> {
     Ok(MemoryStatus { total_physical: s.ullTotalPhys, available_physical: s.ullAvailPhys, load_percent: s.dwMemoryLoad })
 }
 
+/// Espacio del volumen que contiene `dir`, en bytes: (libre para este usuario, total).
+pub fn disk_space(dir: &Path) -> io::Result<(u64, u64)> {
+    let w = w32::wide(dir.as_os_str())?;
+    let (mut free, mut total, mut all_free) = (0u64, 0u64, 0u64);
+    // SAFETY: `w` termina en NUL y las tres salidas son escribibles.
+    w32::check(unsafe { k32::GetDiskFreeSpaceExW(w.as_ptr(), &mut free, &mut total, &mut all_free) })?;
+    Ok((free, total))
+}
+
 /// Aviso del sistema de memoria fisica baja.
 #[derive(Debug)]
 pub struct LowMemoryMonitor {

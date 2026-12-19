@@ -20,9 +20,13 @@ use std::sync::Arc;
 
 /// Mayor indice que se lee.
 const MAX_INDEX: u64 = 512 << 20;
+/// Memoria de estructura al leer un indice: lo que el motor deja escribir.
+const INDEX_BUDGET: usize = (crate::engine::INDEX_DECODE_BUDGET + crate::engine::INDEX_DECODE_OVERHEAD) as usize;
 /// Mayor cuerpo que se lee (el limite de una entrada y lo que anade el sellado).
 const MAX_BODY_FILE: u64 = rsm_cache_wire::MAX_BODY as u64 + (1 << 20);
 const INDEX: &str = "index";
+/// Archivo vacio cuya fecha es el ultimo uso de la particion.
+const USED: &str = "uso";
 
 /// Donde guarda el motor (el perfil normal: disco; el de incognito: ninguno).
 pub trait Store: Send {
@@ -48,12 +52,26 @@ pub trait Store: Send {
     fn modified(&self, _part: &OriginKey) -> Option<i64> {
         None
     }
+    /// Ultimo uso guardado de la particion, en segundos desde 1970.
+    fn used(&self, _part: &OriginKey) -> Option<i64> {
+        None
+    }
+    /// Apunta que la particion se usa ahora.
+    fn touch_used(&mut self, _part: &OriginKey) {}
+    /// Tope de memoria de estructura de los indices que escribe el motor (sin la parte fija).
+    fn set_index_budget(&mut self, _bytes: u64) {}
+    /// Bytes libres del disco donde se guarda (`None`: sin disco o sin saberlo).
+    fn free_space(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Disco sellado.
 pub struct DiskStore {
     root: PathBuf,
     cipher: Option<Arc<dyn Cipher>>,
+    /// Memoria de estructura al leer un indice: lo que el motor deja escribir.
+    index_budget: usize,
 }
 
 fn dir_size(dir: &Path) -> u64 {
@@ -76,7 +94,7 @@ impl DiskStore {
                 }
             }
         }
-        DiskStore { root: root.to_path_buf(), cipher }
+        DiskStore { root: root.to_path_buf(), cipher, index_budget: INDEX_BUDGET }
     }
 
     fn dir(&self, part: &OriginKey) -> PathBuf {
@@ -115,19 +133,19 @@ impl DiskStore {
         ok.is_ok()
     }
 
-    fn read_sealed(&self, path: &Path, max: u64) -> Option<Item> {
+    fn read_sealed(&self, path: &Path, max: u64, budget: usize) -> Option<Item> {
         let meta = std::fs::metadata(path).ok()?;
         if meta.len() > max {
             return None;
         }
         let raw = std::fs::read(path).ok()?;
         let plain = self.unseal(&raw)?;
-        Item::decode(&plain)
+        Item::decode_with_budget(&plain, budget)
     }
 
     /// Particion que dice el indice de una carpeta.
     fn index_part(&self, dir: &Path) -> Option<OriginKey> {
-        let it = self.read_sealed(&dir.join(INDEX), MAX_INDEX)?;
+        let it = self.read_sealed(&dir.join(INDEX), MAX_INDEX, self.index_budget)?;
         crate::persist::partition_of(&it)
     }
 }
@@ -147,7 +165,7 @@ fn bytes(i: &Item) -> Option<&[u8]> {
 
 impl Store for DiskStore {
     fn load(&mut self, part: &OriginKey) -> Option<Item> {
-        let it = self.read_sealed(&self.dir(part).join(INDEX), MAX_INDEX)?;
+        let it = self.read_sealed(&self.dir(part).join(INDEX), MAX_INDEX, self.index_budget)?;
         (crate::persist::partition_of(&it).as_ref() == Some(part)).then_some(it)
     }
 
@@ -172,7 +190,7 @@ impl Store for DiskStore {
     }
 
     fn get_body(&mut self, part: &OriginKey, id: u64) -> Option<Vec<u8>> {
-        let it = self.read_sealed(&self.dir(part).join(format!("b{id}")), MAX_BODY_FILE)?;
+        let it = self.read_sealed(&self.dir(part).join(format!("b{id}")), MAX_BODY_FILE, rsm_idb::tlv::MAX_DECODED)?;
         let l = it.into_list()?;
         let [t, o, n, b] = l.as_slice() else { return None };
         let same = bytes(t)? == part.0.as_bytes() && bytes(o)? == part.1.as_bytes() && n.uint()? == id;
@@ -205,6 +223,23 @@ impl Store for DiskStore {
 
     fn modified(&self, part: &OriginKey) -> Option<i64> {
         file_time(&self.dir(part).join(INDEX))
+    }
+
+    fn used(&self, part: &OriginKey) -> Option<i64> {
+        file_time(&self.dir(part).join(USED))
+    }
+
+    fn touch_used(&mut self, part: &OriginKey) {
+        // Un archivo vacio: solo cuenta su fecha.
+        let _ = std::fs::write(self.dir(part).join(USED), b"");
+    }
+
+    fn set_index_budget(&mut self, bytes: u64) {
+        self.index_budget = (bytes + crate::engine::INDEX_DECODE_OVERHEAD) as usize;
+    }
+
+    fn free_space(&self) -> Option<u64> {
+        rsm_sys::system::disk_space(&self.root).ok().map(|(free, _)| free)
     }
 
     fn list(&mut self) -> Vec<(OriginKey, i64)> {

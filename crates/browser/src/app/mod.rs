@@ -627,6 +627,7 @@ impl App {
 
     fn shutdown(&mut self) {
         self.save(true);
+        self.s.procs.cache.flush_wait();
         let _ = self.s.normal.client.flush();
         // Lo que quede a medias no sobrevive a la sesion: se cancela y se borra el temporal.
         for d in &mut self.s.downloads {

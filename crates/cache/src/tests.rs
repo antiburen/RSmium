@@ -520,7 +520,9 @@ fn borrar_con_caches_abiertas() {
     let a = part("https://a.example");
     let mut t = disk(&d);
     let h = t.open(cl(1), &a, "c");
+    // Lo que cuenta una respuesta opaca: su entrada y su relleno, que depende de la clave.
     let opaque_put = |t: &mut T| {
+        let u0 = t.e.usage(&a);
         let mut o = rs(b"");
         o.kind = ResponseType::Opaque;
         assert_eq!(t.call(cl(1), &a, Call::Batch { handle: h, ops: vec![BatchOp::Put(rq("https://otro.example/i"), o)] }), Outcome::Batch(vec![true]));
@@ -529,7 +531,7 @@ fn borrar_con_caches_abiertas() {
             t.call(cl(1), &a, Call::Batch { handle: h, ops: vec![BatchOp::Delete(rq("https://otro.example/i"), Options::default())] }),
             Outcome::Batch(vec![true])
         );
-        u
+        u - u0
     };
     let before = opaque_put(&mut t);
     t.put(cl(1), &a, h, "https://a.example/1", b"uno");
@@ -591,4 +593,149 @@ fn lote_fallido_conserva_el_orden() {
     let got: Vec<_> = all.iter().map(|(q, r)| (q.url.clone(), r.as_ref().unwrap().body.clone())).collect();
     let want: Vec<_> = ["1", "2", "3"].iter().map(|u| (format!("https://a.example/{u}"), u.as_bytes().to_vec())).collect();
     assert_eq!(got, want);
+}
+
+/// Una cache borrada con manejadores abiertos guarda sus cuerpos nuevos en memoria, con tope y
+/// contados en `memory()`, sin escribir en disco; se sueltan con el ultimo manejador.
+#[test]
+fn cuerpos_de_caches_sin_nombre_en_memoria() {
+    let d = dir("sinnombre");
+    let a = part("https://a.example");
+    let mut t = disk(&d);
+    t.e.set_ram_bodies_limit(10_000);
+    let h = t.open(cl(1), &a, "c");
+    t.put(cl(1), &a, h, "https://a.example/1", b"uno");
+    t.e.flush();
+    assert_eq!(t.call(cl(1), &a, Call::Delete { name: name("c") }), Outcome::Bool(true));
+    let before = (files(&d), t.e.memory());
+    assert_eq!(t.put(cl(1), &a, h, "https://a.example/2", &[7; 6000]), Outcome::Batch(vec![true]));
+    assert_eq!(files(&d), before.0, "nada nuevo en disco");
+    assert!(t.e.memory() >= before.1 + 6000, "cuenta en memoria");
+    let m = t.find(cl(1), &a, Target::Handle(h), Some("https://a.example/2"), Options::default(), Mode::First);
+    assert_eq!(m[0].1.as_ref().unwrap().body.len(), 6000);
+    // Tope de cuerpos en memoria.
+    assert_eq!(t.put(cl(1), &a, h, "https://a.example/3", &[7; 6000]), Outcome::Failed(Failure::Quota));
+    // Al soltar el ultimo manejador, fuera.
+    t.e.handle(cl(1), &a, &Call::Release { handle: h }.encode(1)).unwrap();
+    assert!(t.e.memory() < 6000, "{}", t.e.memory());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Lo que cuesta leer una entrada del indice es exactamente lo que dice `decode_cost`.
+#[test]
+fn coste_de_leer_una_entrada() {
+    for (hq, hr, ul) in [(0, 0, 0), (3, 10, 2), (256, 256, 21)] {
+        let mut req = rq("https://a.example/x");
+        req.headers = (0..hq).map(|i| (format!("q{i}"), "v".into())).collect();
+        let mut resp = rs(b"cuerpo");
+        resp.headers = (0..hr).map(|i| (format!("r{i}"), "v".into())).collect();
+        resp.url_list = (0..ul).map(|i| format!("https://a.example/{i}")).collect();
+        let e = Entry { req, resp, padding: 0, body_id: 0, body_len: 0 };
+        let it = Item::List(vec![e.req.to_item(), e.resp.to_item(), Item::Num(0.0), Item::Num(0.0), Item::Num(0.0)]);
+        let bytes = it.to_bytes();
+        let cost = super::engine::decode_cost(&e) as usize;
+        assert!(Item::decode_with_budget(&bytes, cost).is_some());
+        assert!(Item::decode_with_budget(&bytes, cost - 1).is_none());
+    }
+}
+
+/// Un indice lleno hasta su tope se vuelve a leer al reiniciar.
+#[test]
+fn indice_lleno_se_relee() {
+    let d = dir("lleno");
+    let a = part("https://a.example");
+    let budget = 2 << 20;
+    let mut n = 0;
+    {
+        let mut t = disk(&d);
+        t.e.set_index_budget(budget);
+        let h = t.open(cl(1), &a, "c");
+        loop {
+            let mut req = rq(&format!("https://a.example/{n}"));
+            req.headers = (0..20).map(|i| (format!("h{i}"), "v".into())).collect();
+            let mut resp = rs(b"");
+            resp.headers = req.headers.clone();
+            match t.call(cl(1), &a, Call::Batch { handle: h, ops: vec![BatchOp::Put(req, resp)] }) {
+                Outcome::Batch(_) => n += 1,
+                Outcome::Failed(Failure::Quota) => break,
+                o => panic!("{o:?}"),
+            }
+        }
+        t.e.flush();
+    }
+    assert!(n > 100, "{n}");
+    let mut t = disk(&d);
+    t.e.set_index_budget(budget);
+    assert_eq!(t.call(cl(2), &a, Call::Names), Outcome::Names(vec![name("c")]));
+    let keys = t.find(cl(2), &a, Target::Storage { cache_name: None }, None, Options::default(), Mode::Keys);
+    assert_eq!(keys.len(), n);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Las cuotas con disco salen de su espacio libre, con un minimo.
+#[test]
+fn cuota_segun_el_disco() {
+    let q = quota_for_disk(100 << 30, 0);
+    assert_eq!(q.total, 60 << 30);
+    assert_eq!(q.per_site, 12 << 30);
+    let q = quota_for_disk(10 << 20, 0);
+    assert_eq!(q.total, MIN_TOTAL);
+    assert_eq!(q.per_site, 512 << 20);
+}
+
+/// El desalojo empieza por la particion usada hace mas tiempo, tambien entre sesiones (sin la
+/// fecha guardada, acertar seria cuestion de suerte: 1 entre 12).
+#[test]
+fn desalojo_por_ultimo_uso_guardado() {
+    let d = dir("ultimouso");
+    let parts: Vec<_> = (0..12).map(|i| part(&format!("https://s{i}.example"))).collect();
+    {
+        let mut t = disk(&d);
+        for (i, p) in parts.iter().enumerate() {
+            let h = t.open(cl(i as u64), p, "c");
+            t.put(cl(i as u64), p, h, &format!("{}/x", p.1), &[1; 3000]);
+            t.e.handle(cl(i as u64), p, &Call::Release { handle: h }.encode(1)).unwrap();
+        }
+        t.e.flush();
+    }
+    // Ultimo uso: s3 es la mas antigua.
+    for (i, p) in parts.iter().enumerate() {
+        let used = dir_of(&d, &p.1).join("uso");
+        let secs = if i == 3 { 1_000_000 } else { 2_000_000 + i as u64 };
+        let f = std::fs::File::options().create(true).truncate(false).write(true).open(&used).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+    }
+    let mut t = disk(&d);
+    // Cabe lo que hay y algo mas, pero no otra particion entera: hay que desalojar una.
+    let on_disk: u64 = files(&d).iter().map(|f| std::fs::metadata(f).unwrap().len()).sum();
+    t.e.set_quota(Quota { per_site: 1 << 30, total: on_disk + 1500 });
+    let c = part("https://nuevo.example");
+    let h = t.open(cl(9), &c, "c");
+    assert_eq!(t.put(cl(9), &c, h, "https://nuevo.example/x", &[1; 3000]), Outcome::Batch(vec![true]));
+    let mut t2 = disk(&d);
+    for (i, p) in parts.iter().enumerate() {
+        let names = t2.call(cl(1), p, Call::Names);
+        assert_eq!(names == Outcome::Names(vec![]), i == 3, "s{i}: {names:?}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Un mismo sitio no puede desalojar a los demas sin limite: como mucho la mitad del total por
+/// hora.
+#[test]
+fn desalojo_limitado_por_sitio() {
+    let mut t = t();
+    t.e.set_quota(Quota { per_site: 1 << 30, total: 15_000 });
+    for (i, o) in ["https://a.example", "https://b.example", "https://c.example"].iter().enumerate() {
+        let p = part(o);
+        let h = t.open(cl(i as u64), &p, "c");
+        assert_eq!(t.put(cl(i as u64), &p, h, &format!("{o}/1"), &[0; 4000]), Outcome::Batch(vec![true]));
+        t.e.handle(cl(i as u64), &p, &Call::Release { handle: h }.encode(1)).unwrap();
+    }
+    let x = part("https://x.example");
+    let hx = t.open(cl(9), &x, "c");
+    // La primera vez desaloja una particion (unos 4 KB).
+    assert_eq!(t.put(cl(9), &x, hx, "https://x.example/1", &[0; 5000]), Outcome::Batch(vec![true]));
+    // La segunda pasaria de la mitad del total: falla en vez de seguir desalojando.
+    assert_eq!(t.put(cl(9), &x, hx, "https://x.example/2", &[0; 4000]), Outcome::Failed(Failure::Quota));
 }

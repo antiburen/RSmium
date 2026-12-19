@@ -902,6 +902,7 @@ system: MemoryStatus.load_percent: u32
 system: MemoryStatus.total_physical: u64
 system: const MAX_EXTERNAL_URL: usize
 system: enum ExternalUrlError
+system: fn disk_space(dir: &Path) -> io::Result<(u64, u64)>
 system: fn local_data_dir() -> io::Result<PathBuf>
 system: fn memory_status() -> io::Result<MemoryStatus>
 system: fn open_external(url: &str) -> io::Result<()>

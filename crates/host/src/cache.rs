@@ -19,9 +19,9 @@ use rsm_cache::{DiskStore, Engine, Quota, Store, site_of};
 use rsm_idb::disk::Cipher;
 use rsm_idb::tlv::{Item, Stream, frame};
 use rsm_idb::{Client, OriginKey};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -107,8 +107,25 @@ impl SharedUsage {
         lock(&self.0).idb = m;
     }
 
+    #[cfg(test)]
     pub(crate) fn set_cache(&self, k: &OriginKey, bytes: u64) {
         put_usage(&mut lock(&self.0).cache, k, bytes);
+    }
+
+    /// Como `set_cache`, si el motor que escribe sigue vivo (lo mira con el cerrojo tomado, asi
+    /// que nada escribe despues de [`SharedUsage::retire`]).
+    fn set_cache_if(&self, alive: &AtomicBool, k: &OriginKey, bytes: u64) {
+        let mut u = lock(&self.0);
+        if alive.load(Ordering::Relaxed) {
+            put_usage(&mut u.cache, k, bytes);
+        }
+    }
+
+    /// El motor de `alive` deja de escribir y se olvida todo.
+    fn retire(&self, alive: &AtomicBool) {
+        let mut u = lock(&self.0);
+        alive.store(false, Ordering::Relaxed);
+        *u = Usage::default();
     }
 
     /// IndexedDB del sitio (para Cache Storage).
@@ -120,17 +137,16 @@ impl SharedUsage {
     pub fn cache_of_site(&self, origin: &str) -> u64 {
         site_sum(&lock(&self.0).cache, &site_of(origin))
     }
-
-    fn clear(&self) {
-        *lock(&self.0) = Usage::default();
-    }
 }
 
 enum Job {
     Handle(Client, OriginKey, Item, usize),
     Gone(Vec<Client>),
     Clear(ClearPred),
-    Flush(Sender<()>),
+    /// Guardar los indices; con canal, se avisa al terminar.
+    Flush(Option<Sender<()>>),
+    /// El broker recogio respuestas: quiza se puede seguir.
+    Drained,
 }
 
 /// Estado compartido entre el broker y el hilo de un motor.
@@ -141,12 +157,107 @@ struct Flow {
     out_items: usize,
     /// Bytes de llamadas encoladas sin atender, por renderer.
     queued: HashMap<u32, usize>,
-    /// El hilo espera a que se recojan respuestas.
+    /// El hilo tiene llamadas esperando a que se recojan respuestas.
     waiting: bool,
+    /// Terminar sin atender lo que quede en la cola.
     closing: bool,
 }
 
 type FlowRef = Arc<(Mutex<Flow>, Condvar)>;
+
+/// Llamadas de un tramo de la cola: por cliente, en orden, y se atienden por turnos (una de cada
+/// cliente), asi que las lecturas grandes de una pestana no dejan sin servicio a las demas.
+#[derive(Default)]
+struct Segment {
+    turn: VecDeque<Client>,
+    calls: HashMap<Client, VecDeque<(OriginKey, Item, usize)>>,
+    /// Borrado que va despues de todas las llamadas del tramo (y antes de las siguientes).
+    barrier: Option<ClearPred>,
+}
+
+/// Cola del hilo: tramos separados por borrados, que hacen de barrera.
+#[derive(Default)]
+struct Sched {
+    segs: VecDeque<Segment>,
+}
+
+enum Step {
+    Call(Client, OriginKey, Item, usize),
+    Clear(ClearPred),
+}
+
+impl Sched {
+    fn push_call(&mut self, c: Client, call: (OriginKey, Item, usize)) {
+        if self.segs.back().is_none_or(|s| s.barrier.is_some()) {
+            self.segs.push_back(Segment::default());
+        }
+        let seg = self.segs.back_mut().expect("tramo");
+        let q = seg.calls.entry(c).or_default();
+        if q.is_empty() {
+            seg.turn.push_back(c);
+        }
+        q.push_back(call);
+    }
+
+    /// Un borrado: ahora mismo si no hay nada delante (`Some`), o detras de lo encolado.
+    fn push_clear(&mut self, pred: ClearPred) -> Option<ClearPred> {
+        match self.segs.back_mut() {
+            None => Some(pred),
+            Some(s) if s.barrier.is_none() => {
+                s.barrier = Some(pred);
+                None
+            }
+            Some(_) => {
+                self.segs.push_back(Segment { barrier: Some(pred), ..Default::default() });
+                None
+            }
+        }
+    }
+
+    /// Quita las llamadas de clientes que ya no existen; devuelve sus bytes por renderer.
+    fn drop_clients(&mut self, cs: &[Client]) -> Vec<(u32, usize)> {
+        let mut freed = Vec::new();
+        for seg in &mut self.segs {
+            for c in cs {
+                if let Some(q) = seg.calls.remove(c) {
+                    freed.push((c.host, q.iter().map(|x| x.2).sum()));
+                }
+            }
+            seg.turn.retain(|c| !cs.contains(c));
+        }
+        freed
+    }
+
+    /// Lo siguiente que toca; con `calls` falso, solo un borrado que no tenga llamadas delante.
+    fn next(&mut self, calls: bool) -> Option<Step> {
+        loop {
+            let seg = self.segs.front_mut()?;
+            if let Some(c) = seg.turn.front().copied() {
+                if !calls {
+                    return None;
+                }
+                seg.turn.pop_front();
+                let q = seg.calls.get_mut(&c).expect("cola del cliente");
+                let (part, item, size) = q.pop_front().expect("llamada");
+                if q.is_empty() {
+                    seg.calls.remove(&c);
+                } else {
+                    seg.turn.push_back(c);
+                }
+                return Some(Step::Call(c, part, item, size));
+            }
+            let barrier = seg.barrier.take();
+            self.segs.pop_front();
+            if let Some(b) = barrier {
+                return Some(Step::Clear(b));
+            }
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.segs.is_empty()
+    }
+}
 
 /// Un motor en su hilo.
 struct Worker {
@@ -154,7 +265,13 @@ struct Worker {
     rx: Receiver<Out>,
     memory: Arc<AtomicU64>,
     flow: FlowRef,
+    /// Mientras sea cierto, el motor cuenta su uso en el uso compartido.
+    alive: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+}
+
+fn over(flow: &FlowRef) -> bool {
+    lock(&flow.0).out_bytes > MAX_OUT
 }
 
 fn run(mut engine: Engine, jobs: Receiver<Job>, out: Sender<Out>, memory: Arc<AtomicU64>, flow: FlowRef, wake: Arc<Mutex<Option<Wake>>>) {
@@ -163,32 +280,65 @@ fn run(mut engine: Engine, jobs: Receiver<Job>, out: Sender<Out>, memory: Arc<At
             w();
         }
     };
+    let mut sched = Sched::default();
     loop {
-        let job = match jobs.recv_timeout(FLUSH_EVERY) {
-            Ok(j) => j,
-            Err(RecvTimeoutError::Timeout) => {
-                if engine.dirty() {
-                    engine.flush();
+        // Lo que haya llegado: sin esperar si hay trabajo que se puede hacer ya.
+        let ready = !sched.is_empty() && !over(&flow);
+        let first = if ready {
+            jobs.try_recv().ok()
+        } else {
+            match jobs.recv_timeout(FLUSH_EVERY) {
+                Ok(j) => Some(j),
+                Err(RecvTimeoutError::Timeout) => {
+                    if engine.dirty() {
+                        engine.flush();
+                    }
+                    None
                 }
-                continue;
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                engine.flush();
-                return;
+                Err(RecvTimeoutError::Disconnected) => {
+                    engine.flush();
+                    return;
+                }
             }
         };
-        match job {
-            Job::Handle(client, part, item, size) => {
-                // Contrapresion: no se responde mas hasta que el broker recoja.
-                {
-                    let (m, cv) = &*flow;
-                    let mut f = lock(m);
-                    while f.out_bytes > MAX_OUT && !f.closing {
-                        f.waiting = true;
-                        f = cv.wait(f).unwrap_or_else(|e| e.into_inner());
+        for job in first.into_iter().chain(std::iter::from_fn(|| jobs.try_recv().ok())) {
+            match job {
+                Job::Handle(c, part, item, size) => sched.push_call(c, (part, item, size)),
+                Job::Gone(cs) => {
+                    let freed = sched.drop_clients(&cs);
+                    let mut f = lock(&flow.0);
+                    for (host, n) in freed {
+                        if let Some(q) = f.queued.get_mut(&host) {
+                            *q = q.saturating_sub(n);
+                        }
                     }
-                    f.waiting = false;
+                    drop(f);
+                    engine.clients_gone(|c| cs.contains(c));
                 }
+                Job::Clear(pred) => {
+                    if let Some(p) = sched.push_clear(pred) {
+                        engine.clear(p);
+                    }
+                }
+                // Guardar no espera a la cola ni a que el broker recoja respuestas.
+                Job::Flush(done) => {
+                    engine.flush();
+                    if let Some(d) = done {
+                        let _ = d.send(());
+                    }
+                }
+                Job::Drained => {}
+            }
+        }
+        if lock(&flow.0).closing {
+            engine.flush();
+            return;
+        }
+        // Un paso: una llamada (si no hay demasiadas respuestas sin recoger) o un borrado.
+        let blocked = over(&flow);
+        lock(&flow.0).waiting = blocked && !sched.is_empty();
+        match sched.next(!blocked) {
+            Some(Step::Call(client, part, item, size)) => {
                 let r = match engine.handle(client, &part, &item) {
                     Ok(Some(reply)) => {
                         let mut bytes = Vec::new();
@@ -210,12 +360,8 @@ fn run(mut engine: Engine, jobs: Receiver<Job>, out: Sender<Out>, memory: Arc<At
                     wake();
                 }
             }
-            Job::Gone(cs) => engine.clients_gone(|c| cs.contains(c)),
-            Job::Clear(pred) => engine.clear(pred),
-            Job::Flush(done) => {
-                engine.flush();
-                let _ = done.send(());
-            }
+            Some(Step::Clear(p)) => engine.clear(p),
+            None => {}
         }
         memory.store(engine.memory(), Ordering::Relaxed);
     }
@@ -223,16 +369,17 @@ fn run(mut engine: Engine, jobs: Receiver<Job>, out: Sender<Out>, memory: Arc<At
 
 impl Worker {
     fn start(mut engine: Engine, usage: &SharedUsage, wake: Arc<Mutex<Option<Wake>>>) -> Worker {
-        let (u1, u2) = (usage.clone(), usage.clone());
+        let alive = Arc::new(AtomicBool::new(true));
+        let (u1, u2, a) = (usage.clone(), usage.clone(), alive.clone());
         engine.set_other_usage(Box::new(move |site| u1.idb_of_site(site)));
-        engine.set_usage_sink(Box::new(move |k, b| u2.set_cache(k, b)));
+        engine.set_usage_sink(Box::new(move |k, b| u2.set_cache_if(&a, k, b)));
         let (tx, jobs) = channel();
         let (out, rx) = channel();
         let memory = Arc::new(AtomicU64::new(0));
         let flow: FlowRef = Arc::default();
         let (m, f) = (memory.clone(), flow.clone());
         let thread = std::thread::Builder::new().name("rsm-cache-io".into()).spawn(move || run(engine, jobs, out, m, f, wake)).ok();
-        Worker { tx: Some(tx), rx, memory, flow, thread }
+        Worker { tx: Some(tx), rx, memory, flow, alive, thread }
     }
 
     fn send(&self, job: Job) {
@@ -253,27 +400,38 @@ impl Worker {
     /// Saca respuestas del canal hasta `budget` bytes; devuelve los bytes sacados.
     fn drain(&self, budget: usize, into: &mut Vec<Out>) -> usize {
         let mut taken = 0;
+        let mut any = false;
         while taken < budget {
             let Ok(o) = self.rx.try_recv() else { break };
             let n = o.1.as_ref().map_or(0, Vec::len);
             taken += n;
-            {
-                let mut f = lock(&self.flow.0);
-                f.out_bytes = f.out_bytes.saturating_sub(n);
-                f.out_items = f.out_items.saturating_sub(1);
-            }
-            self.flow.1.notify_all();
+            any = true;
+            let mut f = lock(&self.flow.0);
+            f.out_bytes = f.out_bytes.saturating_sub(n);
+            f.out_items = f.out_items.saturating_sub(1);
+            drop(f);
             into.push(o);
         }
+        if any && lock(&self.flow.0).waiting {
+            self.send(Job::Drained);
+        }
         taken
+    }
+
+    /// Para el hilo sin esperarlo: descarta su cola y deja de contar su uso.
+    fn retire(mut self, usage: &SharedUsage) -> Option<JoinHandle<()>> {
+        usage.retire(&self.alive);
+        lock(&self.flow.0).closing = true;
+        self.tx = None;
+        self.thread.take()
     }
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        // Cerrar el canal hace que el hilo guarde lo pendiente y termine; se le espera.
+        // El hilo guarda lo pendiente, descarta la cola y termina; se le espera (al cerrar).
         lock(&self.flow.0).closing = true;
-        self.flow.1.notify_all();
+        self.send(Job::Drained);
         self.tx = None;
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -296,6 +454,8 @@ pub struct CacheHub {
     wake: Arc<Mutex<Option<Wake>>>,
     usage: [SharedUsage; 2],
     incognito_quota: Quota,
+    /// Hilos de incognito retirados que aun no han terminado (no se les espera en la interfaz).
+    retired: Vec<JoinHandle<()>>,
 }
 
 impl Default for CacheHub {
@@ -328,6 +488,7 @@ impl CacheHub {
             wake,
             usage,
             incognito_quota: q,
+            retired: Vec::new(),
         }
     }
 
@@ -442,17 +603,25 @@ impl CacheHub {
     /// Se cerro la ultima ventana de incognito: todo lo suyo se olvida.
     pub fn forget_incognito(&mut self) {
         self.streams.retain(|(inc, _), _| !inc);
-        self.usage[1].clear();
-        self.incognito = Worker::start(memory_engine(self.incognito_quota), &self.usage[1], self.wake.clone());
+        let fresh = Worker::start(memory_engine(self.incognito_quota), &self.usage[1], self.wake.clone());
+        let old = std::mem::replace(&mut self.incognito, fresh);
+        self.retired.retain(|t| !t.is_finished());
+        self.retired.extend(old.retire(&self.usage[1]));
     }
 
     /// Los hilos guardan solos.
     pub fn tick(&mut self) {}
 
-    /// Guarda ya lo pendiente y espera a que este en disco (al cerrar el navegador).
+    /// Pide guardar lo pendiente, sin esperar (el guardado periodico de la interfaz).
     pub fn flush(&mut self) {
+        self.normal.send(Job::Flush(None));
+    }
+
+    /// Guarda lo pendiente y espera a que este en disco (al cerrar el navegador). No espera a la
+    /// cola de llamadas ni a que se recojan respuestas.
+    pub fn flush_wait(&mut self) {
         let (tx, rx) = channel();
-        self.normal.send(Job::Flush(tx));
+        self.normal.send(Job::Flush(Some(tx)));
         let _ = rx.recv();
     }
 
@@ -769,5 +938,89 @@ mod tests {
         assert_eq!(got[1].1, Outcome::Batch(vec![true]));
         // Y lo que usa Cache Storage queda a la vista de IndexedDB.
         assert!(hub.usage(true).cache_of_site("https://a.example") >= 50 << 10);
+    }
+
+    /// Con el hilo parado por contrapresion, guardar no espera a que el broker recoja: ni el
+    /// guardado periodico (no espera nada) ni el del cierre (`flush_wait`).
+    #[test]
+    fn guardar_no_espera_a_la_contrapresion() {
+        let mut hub = CacheHub::new();
+        let c = client(1);
+        let h = open_handle(&mut hub, false, c);
+        send(&mut hub, false, c, put_call(h, "https://a.example/x", vec![3; 8 << 20]), 2);
+        let mut got = Vec::new();
+        wait_until("put", || {
+            replies(&mut hub, &mut got);
+            !got.is_empty()
+        });
+        let q = Call::Match { target: rsm_cache_wire::Target::Handle(h), query: None, options: Default::default(), mode: rsm_cache_wire::Mode::All, skip: 0 };
+        let mut b = Vec::new();
+        for i in 0..40 {
+            frame(&q.encode(100 + i), &mut b);
+        }
+        hub.receive(false, c, &("https://a.example".into(), "https://a.example".into()), &b).unwrap();
+        wait_until("el hilo espera", || lock(&hub.normal.flow.0).waiting);
+        hub.flush();
+        let (tx, rx) = channel();
+        let t = std::thread::spawn(move || {
+            hub.flush_wait();
+            let _ = tx.send(());
+            hub
+        });
+        assert!(rx.recv_timeout(Duration::from_secs(60)).is_ok(), "interbloqueo: flush espera al hilo y el hilo al broker");
+        let mut hub = t.join().unwrap();
+        // Y despues sigue: llegan todas las respuestas.
+        let mut n = 0;
+        let mut st = Stream::default();
+        wait_until("todas", || {
+            for (_, m) in hub.messages() {
+                let Ok(rsm_protocol::ToRenderer::Cache { data, .. }) = m else { panic!("violacion") };
+                n += st.push(&data.0).unwrap().len();
+            }
+            n == 40
+        });
+    }
+
+    /// Las llamadas se atienden por turnos entre clientes: la de otra pestana no espera a toda la
+    /// cola de la primera.
+    #[test]
+    fn por_turnos_entre_pestanas() {
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let mut hub = CacheHub::new();
+        hub.open_store(Box::new(Gated { gate: gate.clone(), bodies: HashMap::new() }));
+        let (a, b) = (client(1), client(2));
+        let h = open_handle(&mut hub, false, a);
+        // El hilo se queda escribiendo; mientras, a encola 8 lecturas y b una.
+        send(&mut hub, false, a, put_call(h, "https://a.example/x", vec![1; 1 << 20]), 2);
+        let q = Call::Match { target: rsm_cache_wire::Target::Handle(h), query: None, options: Default::default(), mode: rsm_cache_wire::Mode::All, skip: 0 };
+        for i in 0..8 {
+            send(&mut hub, false, a, q.clone(), 10 + i);
+        }
+        send(&mut hub, false, b, Call::Names, 50);
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        let mut got = Vec::new();
+        wait_until("todas", || {
+            replies(&mut hub, &mut got);
+            got.len() == 10
+        });
+        let pos_b = got.iter().position(|(p, _)| *p == 2).unwrap();
+        assert!(pos_b <= 2, "b espera a toda la cola de a: {:?}", got.iter().map(|x| x.0).collect::<Vec<_>>());
+    }
+
+    /// Al olvidar incognito, el hilo viejo no vuelve a escribir su uso (ni se le espera).
+    #[test]
+    fn el_uso_de_incognito_no_reaparece() {
+        let mut hub = CacheHub::new();
+        let c = client(1);
+        let h = open_handle(&mut hub, true, c);
+        for i in 0..60 {
+            send(&mut hub, true, c, put_call(h, &format!("https://a.example/{i}"), vec![1; 1 << 20]), 10 + i);
+        }
+        hub.forget_incognito();
+        for t in std::mem::take(&mut hub.retired) {
+            t.join().unwrap();
+        }
+        assert_eq!(hub.usage(true).cache_of_site("https://a.example"), 0);
     }
 }

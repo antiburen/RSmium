@@ -252,7 +252,7 @@ fn persists_sealed_across_restart() {
             pump_until(&mut p, Duration::from_millis(200), |_| false);
         }
         assert!(p.violations.is_empty(), "{:?}", p.violations);
-        p.cache.flush();
+        p.cache.flush_wait();
         p.console(page)
     };
     let log = run("escribir");

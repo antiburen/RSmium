@@ -24,8 +24,8 @@ mod query;
 mod store;
 
 pub use engine::{
-    Engine, Entry, MAX_CACHES, MAX_ENTRIES, MAX_HANDLES, MAX_INDEX_BYTES, MAX_PART_ENTRIES, MAX_REPLY_BYTES, MEMORY_BUDGET, OtherUsage, PADDING_RANGE, Quota,
-    UsageSink, Violation, site_of,
+    Engine, Entry, INDEX_DECODE_BUDGET, MAX_CACHES, MAX_ENTRIES, MAX_HANDLES, MAX_INDEX_BYTES, MAX_PART_ENTRIES, MAX_RAM_BODIES, MAX_REPLY_BYTES,
+    MEMORY_BUDGET, MIN_TOTAL, OtherUsage, PADDING_RANGE, Quota, UsageSink, Violation, quota_for_disk, site_of,
 };
 pub use query::{matches, vary_star};
 pub use store::{DiskStore, Store};
