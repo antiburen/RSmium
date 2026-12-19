@@ -24,6 +24,7 @@ StyleEngine:: fn set_adopted_sheets(&mut self, sheets: Vec<Rc<StyleSheet>>)
 StyleEngine:: fn set_animated(&mut self, node: NodeId, values: Option<Rc<[PropertyValue]>>)
 StyleEngine:: fn set_container_size(&mut self, node: NodeId, size: Option<(f32, f32)>)
 StyleEngine:: fn set_device(&mut self, device: Device)
+StyleEngine:: fn set_extra_hint(&mut self, node: NodeId, prop: &'static str, value: Option<String>)
 StyleEngine:: fn set_shadow_sheets(&mut self, root: NodeId, sheets: Vec<Rc<StyleSheet>>)
 StyleEngine:: fn sheet(&self, id: SheetId) -> Option<&Rc<StyleSheet>>
 StyleEngine:: fn sheet_mut(&mut self, id: SheetId) -> Option<&mut StyleSheet>
@@ -58,6 +59,12 @@ engine: struct RestyleStats
 engine: struct SheetId(u32)
 engine: struct StyleEngine
 engine: struct VisitedColors
+hints: FrameTrack::Percent(f64)
+hints: FrameTrack::Px(f64)
+hints: FrameTrack::Relative(f64)
+hints: enum FrameTrack
+hints: fn frameset_template(tracks: &[FrameTrack], gap: u32) -> String
+hints: fn frameset_tracks(list: &str) -> Vec<FrameTrack>
 impl CssRule
 impl StyleEngine
 impl StyleRule
@@ -132,6 +139,7 @@ use custom::CustomMap
 use declaration::{CssWide, DeclId, Declaration, DeclarationBlock, ParseOptions, PropertyId, RawValue, Value}
 use device::{Contrast, Device, MediaType}
 use engine::{RestyleStats, SheetId, StyleEngine, VisitedColors, interpolate, ua_stylesheets}
+use hints::{FrameTrack, frameset_template, frameset_tracks}
 use matching::{ElementState, MatchContext, NoState, StateFlags, VisitedMode, closest, matches, query_selector, query_selector_all}
 use media::{Cmp, Condition, ContainerCondition, FeatureValue, MediaFeature, MediaList, MediaQuery}
 use properties::*

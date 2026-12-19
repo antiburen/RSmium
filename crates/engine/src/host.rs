@@ -180,6 +180,8 @@ pub struct NavigationRequest {
     pub disposition: Disposition,
     pub user_gesture: bool,
     pub replace: bool,
+    /// Envio de un formulario (lo rige `form-action`).
+    pub form: bool,
 }
 
 pub use rsm_webapi::{FrameSel, NamedBase, PageBudget, WindowRef, WsNotice, validate_message};
@@ -198,6 +200,8 @@ pub struct FrameRequest {
     pub replace: bool,
     /// `scrolling="no"`: el documento del marco no muestra barras.
     pub no_scrollbars: bool,
+    /// `marginwidth` y `marginheight`: margenes del `body` del documento del marco, en px CSS.
+    pub margin: (Option<u32>, Option<u32>),
 }
 
 /// Lo que el anfitrion decidio de la pagina cuando es un marco dentro de otra.
@@ -214,6 +218,8 @@ pub struct FrameOptions {
     pub forms_blocked: bool,
     /// `scrolling="no"` en el elemento del marco: sin barras en el viewport.
     pub no_scrollbars: bool,
+    /// `marginwidth` y `marginheight` del elemento del marco: margenes de `body`, en px CSS.
+    pub margin: (Option<u32>, Option<u32>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

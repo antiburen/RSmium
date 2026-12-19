@@ -59,7 +59,7 @@ fn named_scan(d: &rsm_dom::Document, name: &str) -> Option<(NodeId, bool)> {
     let mut first = None;
     for n in d.descendants(d.root()) {
         let Some(e) = d.element(n) else { continue };
-        if e.is_html("iframe") && e.attr("name") == Some(name) {
+        if crate::frames::hosts_frame(e) && e.attr("name") == Some(name) {
             return Some((n, true));
         }
         if first.is_none() {
@@ -99,7 +99,7 @@ fn named_element(cx: &Cx, name: &str) -> Option<(NodeId, bool)> {
         cache.full = true;
         for n in d.descendants(d.root()) {
             let Some(e) = d.element(n) else { continue };
-            if e.is_html("iframe")
+            if crate::frames::hosts_frame(e)
                 && let Some(nm) = e.attr("name").filter(|v| !v.is_empty())
                 && !cache.frames.contains_key(nm)
                 && cache.frames.len() < crate::limits::MAX_FRAMES
@@ -182,7 +182,8 @@ pub fn on_interactive(cx: &Cx) {
 fn send_beacon(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
     need(cx, rt, c, 1, "sendBeacon")?;
     let s = arg_str(cx, rt, c, 0)?;
-    let Some(url) = crate::page::resolve(cx, &s) else {
+    // Beacon: el parser de URL, siempre en UTF-8 (no la codificacion del documento).
+    let Some(url) = crate::page::resolve_utf8(cx, &s) else {
         return Err(crate::exc::dom_err(cx, rt, "TypeError", &format!("Failed to execute 'sendBeacon' on 'Navigator': Invalid URL '{s}'.")));
     };
     if !matches!(url.scheme(), "http" | "https") {

@@ -1,4 +1,4 @@
-# Marcos (`<iframe>`)
+# Marcos (`<iframe>` y `<frame>`)
 
 Funcionan `src`, `srcdoc`, `data:`, `name` y `target`, marcos creados y quitados por script, `loading=lazy`, evento `load`,
 navegación dentro del marco, `postMessage` con clonado estructurado y puertos y buffers transferibles (hasta 4 MiB), vídeo y audio
@@ -24,6 +24,16 @@ el árbol al usarlos. Un hermano con nombre único es el mismo objeto como `pare
 `location`: lo demás lanza `SecurityError`. `scrolling="no"` quita las barras al documento del marco y el desplazamiento con la
 rueda (no el de los scripts), igual que `overflow: hidden` en la raíz, que ahora también impide el de la rueda.
 
+`<frameset>` reparte la ventana entre sus `<frame>` con una rejilla de CSS: `rows` y `cols` en píxeles, porcentajes (de lo
+que dejan los bordes) y `*` relativos (sin ningún `*`, lo que sobra va a los porcentajes o, si no hay, a los píxeles, como
+en Chrome), anidados, con `border`, `frameborder` y `bordercolor` (los anidados heredan el borde), y los marcos de más
+quedan sin tamaño. Sus bordes se arrastran con el ratón, salvo junto a un marco con `noresize`; el tamaño nuevo no cambia
+los atributos. `marginwidth` y `marginheight` de un `<frame>` o un `<iframe>` dan los márgenes del `body` del documento
+que carga, sea del sitio que sea (por debajo de los estilos del documento); es lo único del elemento que le llega. Un `<frame>` es un marco como un
+`<iframe>`: la misma petición al navegador y las mismas comprobaciones (`frame-src`, `X-Frame-Options`, `frame-ancestors`,
+origen y proceso por sitio), cuenta en `frames` y `length`, tiene nombre para `target`, `load`, `contentWindow` y
+`HTMLFrameElement`; no tiene `sandbox`, `srcdoc` ni carga diferida (escritos en él no hacen nada). `<noframes>` no se ve.
+
 Medido en release con 5 cargas alternas: una página sin marcos carga en 26-39 ms (25-36 ms antes; una carga de las cinco tardó
 82 ms) y su renderer ocupa lo mismo (10,4-10,6 MB; antes 10,4-10,7 MB). Un marco de otro sitio sencillo añade de 2 a 7 MB de
 memoria privada.
@@ -48,7 +58,8 @@ No soportado o pendiente:
   por nombre, o por su identificador como `e.source` si su nombre se repite, son objetos distintos.
 - `window.open` con `opener`, `OffscreenCanvas` transferido a otra ventana.
 - Los límites de workers y lienzos son comunes a la página y a sus marcos del mismo proceso; los marcos de otro sitio tienen los suyos.
-- Historial: navegar un marco no añade entradas. `<frame>`, `<object>` y `<embed>` con documentos.
+- Historial: navegar un marco no añade entradas. `<object>` y `<embed>` con documentos.
+- `<frameset>`: los bordes se pintan lisos y no en relieve; si los píxeles fijos no caben, se salen en vez de encogerse.
 - El marco se compone recto y opaco: no se aplican transformaciones, opacidad ni esquinas redondeadas de su elemento. Lo que la
   página pinta encima de un marco se respeta por rectángulos.
 - La rueda no pasa a la página al llegar al final de un marco; el tabulador no cruza de un marco a otro; la búsqueda no entra en

@@ -454,6 +454,7 @@ impl e::Host for Bridge<'_> {
             },
             user_gesture: r.user_gesture,
             replace: r.replace,
+            form: r.form,
         });
     }
     fn context_menu(&mut self, m: e::ContextMenu) {
@@ -633,7 +634,7 @@ impl e::Host for Bridge<'_> {
                 sandbox,
                 referrer_policy: policy,
                 replace: r.replace,
-                no_scrollbars: r.no_scrollbars,
+                look: p::FrameLook { no_scrollbars: r.no_scrollbars, margin: r.margin },
             },
         );
     }
@@ -664,6 +665,7 @@ impl e::Host for Bridge<'_> {
             disposition: p::Disposition::CurrentTab,
             user_gesture: r.user_gesture,
             replace: r.replace,
+            form: r.form,
         };
         self.0.navigate_frame(window.map(window_ref), name, req);
     }
@@ -956,7 +958,8 @@ impl PageEngine for Engine {
                 base: f.base,
                 name: f.name,
                 forms_blocked: !p::sandbox::allows(f.sandbox, p::sandbox::FORMS),
-                no_scrollbars: f.no_scrollbars,
+                no_scrollbars: f.look.no_scrollbars,
+                margin: f.look.margin,
             });
         }
         let script = {

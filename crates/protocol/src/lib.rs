@@ -19,7 +19,7 @@ pub use types::*;
 pub use wire::{Bytes, DecodeError};
 
 /// Version del protocolo; ambos extremos deben coincidir.
-pub const PROTOCOL_VERSION: u16 = 20;
+pub const PROTOCOL_VERSION: u16 = 22;
 
 /// Limites semanticos de los mensajes.
 pub mod limits {
@@ -73,6 +73,8 @@ pub mod limits {
     /// Zonas que tapan un marco; si hay mas, el renderer las une.
     pub const MAX_FRAME_COVERS: usize = 32;
     pub const MAX_FRAME_NAME: usize = 1024;
+    /// `marginwidth` y `marginheight` de un marco, en px CSS.
+    pub const MAX_FRAME_MARGIN: u32 = 10_000;
     /// Origen serializado.
     pub const MAX_ORIGIN: usize = 2048;
     /// Bytes del atributo `srcdoc`.

@@ -2,7 +2,7 @@
 ClientHints:: fn brands(self) -> Vec<(String, String, String)>
 ClientHints:: fn header(self) -> String
 ClientHints:: fn parse(s: &str) -> Option<ClientHints>
-ClientHints:: fn prelude(self) -> String
+ClientHints:: fn ua_data(self, platform_version: &str) -> rsm_webapi::UaData
 FetchRequest:: fn get(url: &str, destination: Destination) -> FetchRequest
 FontReplies:: fn deliver(&self, file: u32, shared: Option<(u64, u64)>)
 GlLink:: fn backend(self: &Arc<Self>, page: PageId, doc: DocumentId) -> Box<dyn rsm_webapi::WebGlBackend>
@@ -17,6 +17,7 @@ identity: const ENV_USER_AGENT: &str
 identity: const ENV_WINDOW_CHROME: &str
 identity: enum ClientHints
 identity: fn apply_in_renderer()
+identity: fn platform_version() -> &'static str
 impl ClientHints
 impl Compositor
 impl FetchRequest
@@ -120,19 +121,19 @@ renderer::engine: FrameContext.base: String
 renderer::engine: FrameContext.cookies_blocked: bool
 renderer::engine: FrameContext.depth: u8
 renderer::engine: FrameContext.doc: DocumentId
+renderer::engine: FrameContext.look: rsm_protocol::FrameLook
 renderer::engine: FrameContext.name: String
-renderer::engine: FrameContext.no_scrollbars: bool
 renderer::engine: FrameContext.origin: String
 renderer::engine: FrameContext.sandbox: u32
 renderer::engine: FrameContext.tab: PageId
+renderer::engine: FrameNavigation.look: rsm_protocol::FrameLook
 renderer::engine: FrameNavigation.name: String
-renderer::engine: FrameNavigation.no_scrollbars: bool
 renderer::engine: FrameNavigation.referrer_policy: ReferrerPolicy
 renderer::engine: FrameNavigation.replace: bool
 renderer::engine: FrameNavigation.sandbox: u32
 renderer::engine: FrameNavigation.srcdoc: Option<String>
 renderer::engine: FrameNavigation.url: String
-renderer::engine: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool,
+renderer::engine: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form: bool,
 renderer::engine: NavigationRequest.method: String
 renderer::engine: NavigationRequest.url: String
 renderer::engine: PageEngine: fn autofill(&mut self, host: &mut dyn EngineHost, field: u32, values: &[(rsm_protocol::autofill::FieldRole, String)])

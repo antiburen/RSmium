@@ -98,6 +98,8 @@ pub(crate) struct Doc {
     /// Politicas del documento (cabeceras y `<meta>`), tambien sin scripts: lo que pide el motor
     /// (imagenes, hojas, fuentes...) se comprueba con ellas (ver [`Doc::csp_allows`]).
     pub(crate) csp_policies: Vec<rsm_webapi::CspPolicy>,
+    /// Las de `<meta>` que el escaner vio por delante del parser (ver [`Doc::speculate`]).
+    scan_csp: Vec<rsm_webapi::CspPolicy>,
     /// Elementos cuyo recurso termino: falta avisar a los scripts con `load` o `error`.
     pub(crate) loads: Vec<(NodeId, bool)>,
     /// Ultimo fotograma ofrecido a `requestAnimationFrame`.
@@ -268,6 +270,7 @@ impl Page {
             composited: o.composited,
             subframe: false,
             no_scrollbars: false,
+            frame_margin: (None, None),
             formats: None,
             video_overlay: false,
             screen: None,
@@ -280,6 +283,7 @@ impl Page {
     pub fn set_frame(&mut self, frame: FrameOptions) {
         self.env.subframe = true;
         self.env.no_scrollbars = frame.no_scrollbars;
+        self.env.frame_margin = frame.margin;
         self.frame = Some(frame);
     }
 
@@ -877,6 +881,10 @@ impl Page {
     }
 }
 
+/// CSP `base-uri` y `form-action`: no tienen respaldo de `default-src`.
+pub(crate) const BASE_URI: &[&str] = &["base-uri"];
+pub(crate) const FORM_ACTION: &[&str] = &["form-action"];
+
 impl Doc {
     fn new(mut env: Env, head: &ResponseHead, script: Option<ScriptOptions>, forced: Option<Encoding>, ahead: Duration, frame: Option<FrameOptions>) -> Doc {
         let url = Url::parse(&head.url).or_else(|_| Url::parse("about:blank")).expect("about:blank es valida");
@@ -942,6 +950,7 @@ impl Doc {
             csp,
             csp_report_only,
             csp_policies,
+            scan_csp: Vec::new(),
             loads: Vec::new(),
             frame_at: None,
             scroll_seen: (0.0, 0.0),
@@ -1285,9 +1294,13 @@ impl Doc {
                 if !self.base_set
                     && let Some(u) = e.attr("href").and_then(|h| self.url.join(trim(h)).ok()).filter(|u| !matches!(u.scheme(), "data" | "javascript"))
                 {
+                    // Decide el primero, tambien si la CSP (`base-uri`, sin respaldo de
+                    // `default-src`) lo niega: entonces se queda la URL del documento.
                     self.base_set = true;
-                    self.view.set_base(&u);
-                    self.base = u;
+                    if self.csp_allows(host, "base-uri", BASE_URI, &u) {
+                        self.view.set_base(&u);
+                        self.base = u;
+                    }
                 }
             }
             "meta" => {
@@ -1327,7 +1340,7 @@ impl Doc {
                     self.picture(host, n, false);
                 }
             }
-            "iframe" => self.frame_changed(host, n, scripted),
+            "iframe" | "frame" => self.frame_changed(host, n, scripted),
             "input" | "select" | "textarea" | "button" => {
                 // Un script pudo darle valor o marca antes de insertarlo: se conservan.
                 self.view.shared.forms.borrow_mut().refresh(doc, n);
@@ -1451,6 +1464,15 @@ impl Doc {
                     }
                     continue;
                 }
+                // Solo para decidir que se adelanta: la del documento la pone el parser al verla.
+                Found::Csp(c) => {
+                    for p in rsm_webapi::CspPolicy::parse_list(&c) {
+                        if !self.scan_csp.iter().any(|q| q.text() == p.text()) {
+                            self.scan_csp.push(p);
+                        }
+                    }
+                    continue;
+                }
                 Found::Sheet { href, media, cors } => {
                     if media.as_deref().is_some_and(|m| !MediaList::parse_str(m).matches(self.view.styles.device())) {
                         continue;
@@ -1503,7 +1525,12 @@ impl Doc {
     /// su elemento), o `None` si la CSP del documento se lo negaria y no hay que pedirlo. Con mas
     /// politicas de las que caben en el mensaje, una lista vacia (lo niega todo).
     fn preload_script_lists(&self, url: &Url, nonce: &str) -> Option<Vec<Vec<String>>> {
-        let enforcing = || self.csp_policies.iter().filter(|p| p.disposition() == rsm_webapi::CspDisposition::Enforce);
+        // Las del documento y las de `<meta>` que el escaner vio antes que el parser (sin repetir
+        // las que el parser ya puso: el escaner tambien ve lo que el parser ya leyo). Una de solo
+        // aviso con el mismo texto no es la misma.
+        let seen = |p: &rsm_webapi::CspPolicy| !self.csp_policies.iter().any(|q| q.text() == p.text() && q.disposition() == p.disposition());
+        let enforcing =
+            || self.csp_policies.iter().chain(self.scan_csp.iter().filter(|p| seen(p))).filter(|p| p.disposition() == rsm_webapi::CspDisposition::Enforce);
         if !enforcing().all(|p| p.allows_url(url, &self.url, nonce, true)) {
             return None;
         }
@@ -2257,6 +2284,7 @@ impl Doc {
                     disposition: Disposition::CurrentTab,
                     user_gesture: false,
                     replace: true,
+                    form: false,
                 });
             } else {
                 wake(Some(*at));

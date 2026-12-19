@@ -37,9 +37,9 @@ pub struct Proxy {
 #[derive(Debug, Clone)]
 pub struct Config {
     pub user_agent: String,
-    /// Valor de `Sec-CH-UA` (marcas). Con `Some`, las peticiones a URL confiables llevan las
-    /// Client Hints de baja entropia (`Sec-CH-UA`, `Sec-CH-UA-Mobile`, `Sec-CH-UA-Platform`).
-    pub client_hints: Option<String>,
+    /// User-Agent Client Hints. Con `Some`, las peticiones a URL confiables llevan las de baja
+    /// entropia y, si el origen las pidio con `Accept-CH`, las de alta (ver `client_hints`).
+    pub client_hints: Option<crate::ClientHints>,
     pub accept_language: String,
     /// Sin escrituras en disco: cookies, HSTS y cache solo en memoria.
     pub incognito: bool,
@@ -185,6 +185,8 @@ pub(crate) struct Inner {
     /// Origenes iniciadores autorizados a pedir a la red local.
     pub local_allowed: Mutex<HashSet<String>>,
     pub preflight: Mutex<Vec<PreflightEntry>>,
+    /// Client Hints de alta entropia que pidio cada origen con `Accept-CH`.
+    pub accept_ch: crate::client_hints::AcceptCh,
     last_save: Mutex<Instant>,
     persist_dir: Option<PathBuf>,
 }
@@ -311,6 +313,7 @@ impl Client {
                 http_allowed: Mutex::new(HashSet::new()),
                 local_allowed: Mutex::new(HashSet::new()),
                 preflight: Mutex::new(Vec::new()),
+                accept_ch: Default::default(),
                 last_save: Mutex::new(Instant::now()),
                 persist_dir,
             }),

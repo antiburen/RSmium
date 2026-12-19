@@ -462,10 +462,11 @@ impl Fetcher {
         h.append("host", &url.host_port());
         let ua = self.author_headers.get("user-agent").map(str::to_string).unwrap_or_else(|| cfg.user_agent.clone());
         h.append("user-agent", &ua);
-        if let Some(brands) = cfg.client_hints.as_deref().filter(|_| policy::is_trustworthy(url)) {
-            h.append("sec-ch-ua", brands);
-            h.append("sec-ch-ua-mobile", "?0");
-            h.append("sec-ch-ua-platform", "\"Windows\"");
+        if let Some(ch) = cfg.client_hints.as_ref().filter(|_| policy::is_trustworthy(url)) {
+            // Las de alta entropia, solo a un origen que las pidio y en primera parte.
+            let first_party = self.top_site(url) == url.origin().site();
+            let mask = if first_party { self.inner.accept_ch.get(url) } else { 0 };
+            crate::client_hints::append(&mut h, ch, mask);
         }
         if !self.author_headers.contains("accept") {
             h.append("accept", policy::default_accept(self.req.destination));
@@ -896,6 +897,9 @@ impl Fetcher {
                 && let (Some(v), Some(h)) = (resp.headers.get("strict-transport-security"), url.host_str())
             {
                 self.inner.hsts.observe(h, v);
+            }
+            if self.inner.config.client_hints.is_some() && self.req.destination == crate::request::Destination::Document {
+                self.inner.accept_ch.observe(&url, resp.headers.get_combined("accept-ch").as_deref());
             }
         }
         if let Some(p) = resp.headers.get_combined("referrer-policy").and_then(|v| ReferrerPolicy::from_header(&v))

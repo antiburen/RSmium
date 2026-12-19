@@ -218,9 +218,11 @@ host: FetchRequest.url: String
 host: FrameOptions.base: String
 host: FrameOptions.depth: u8
 host: FrameOptions.forms_blocked: bool
+host: FrameOptions.margin: (Option<u32>, Option<u32>)
 host: FrameOptions.name: String
 host: FrameOptions.no_scrollbars: bool
 host: FrameOptions.origin: String
+host: FrameRequest.margin: (Option<u32>, Option<u32>)
 host: FrameRequest.name: String
 host: FrameRequest.no_scrollbars: bool
 host: FrameRequest.referrer_policy: Option<ReferrerPolicy>
@@ -317,7 +319,7 @@ host: MouseButton::Left
 host: MouseButton::Middle
 host: MouseButton::Other
 host: MouseButton::Right
-host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool,
+host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form: bool,
 host: NavigationRequest.method: &'static str
 host: NavigationRequest.url: String
 host: PageOptions.composited: bool

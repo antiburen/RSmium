@@ -64,7 +64,7 @@ pub fn in_realm<R>(rt: &mut Runtime, realm: RealmId, f: impl FnOnce(&mut Runtime
 /// El elemento es un marco conectado que muestra su documento inicial, del mismo origen.
 fn shows_blank(cx: &Cx, n: NodeId) -> bool {
     let d = cx.doc();
-    let Some(e) = d.element(n).filter(|e| e.is_html("iframe")) else { return false };
+    let Some(e) = d.element(n).filter(|e| crate::frames::hosts_frame(e)) else { return false };
     if !d.is_connected(n) || e.attr("srcdoc").is_some() {
         return false;
     }

@@ -134,9 +134,14 @@ pub fn frame_key(n: NodeId) -> u32 {
     n.index() as u32
 }
 
+/// El elemento aloja un marco: `<iframe>` o `<frame>` (los dos por el mismo camino).
+pub(crate) fn hosts_frame(e: &rsm_dom::Element) -> bool {
+    e.is_html("iframe") || e.is_html("frame")
+}
+
 fn is_frame_element(cx: &Cx, n: NodeId) -> bool {
     let d = cx.doc();
-    d.is_connected(n) && d.element(n).is_some_and(|e| e.is_html("iframe"))
+    d.is_connected(n) && d.element(n).is_some_and(hosts_frame)
 }
 
 /// `iframe.contentWindow`: la ventana del marco mientras el elemento esta en el documento.
@@ -155,7 +160,7 @@ pub(crate) fn content_window(cx: &Cx, rt: &mut Runtime, n: NodeId) -> HostResult
 pub(crate) fn nth_frame(cx: &Cx, rt: &mut Runtime, i: u32) -> Res<Option<Value>> {
     let n = {
         let d = cx.doc();
-        d.descendants(d.root()).filter(|n| d.element(*n).is_some_and(|e| e.is_html("iframe"))).take(crate::limits::MAX_FRAMES).nth(i as usize)
+        d.descendants(d.root()).filter(|n| d.element(*n).is_some_and(hosts_frame)).take(crate::limits::MAX_FRAMES).nth(i as usize)
     };
     match n {
         Some(n) => content_window(cx, rt, n).map(Some),
@@ -166,7 +171,7 @@ pub(crate) fn nth_frame(cx: &Cx, rt: &mut Runtime, i: u32) -> Res<Option<Value>>
 /// `window.length`: marcos del documento.
 pub(crate) fn frame_count(cx: &Cx) -> u32 {
     let d = cx.doc();
-    d.descendants(d.root()).filter(|n| d.element(*n).is_some_and(|e| e.is_html("iframe"))).take(crate::limits::MAX_FRAMES).count() as u32
+    d.descendants(d.root()).filter(|n| d.element(*n).is_some_and(hosts_frame)).take(crate::limits::MAX_FRAMES).count() as u32
 }
 
 fn post(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
