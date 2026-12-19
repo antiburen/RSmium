@@ -5,7 +5,7 @@
 
 use crate::compile::{Code, HKind, NONE, Side};
 use crate::ins::{Cold, Ins};
-use crate::store::{FUEL_CHECK, Frame, FuncInst, Host, MAX_FRAMES, MAX_STACK_SLOTS, Store, Trap, TrapKind, Val, grow_table, slots};
+use crate::store::{FUEL_CHECK, Frame, FuncInst, Host, MAX_FRAMES, MAX_STACK_SLOTS, Store, Trap, TrapKind, Val, slots};
 use crate::types;
 
 trait Get {
@@ -1093,9 +1093,10 @@ impl Store {
                     Cold::TableSize => r[b] = t.elems.len() as u64,
                     Cold::TableGrow => {
                         let n = idx(r[b + 1]);
-                        r[b] = match grow_table(&mut t.elems, t.max, n, r[b]) {
+                        let (t64, ti) = (t.table64, i.tables[x as usize] as usize);
+                        r[b] = match self.grow_tab(ti, n, r[b]) {
                             Some(old) => old,
-                            None if t.table64 => u64::MAX,
+                            None if t64 => u64::MAX,
                             None => u32::MAX as u64,
                         };
                     }

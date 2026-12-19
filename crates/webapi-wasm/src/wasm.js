@@ -4,21 +4,24 @@
 // lanzados por JS y las interrupciones.
 (N) => {
   'use strict';
-  const O = Object, defProp = O.defineProperty, create = O.create, freeze = O.freeze, gopd = O.getOwnPropertyDescriptor;
+  const O = Object, defProp = O.defineProperty, create = O.create, freeze = O.freeze, gopd = O.getOwnPropertyDescriptor, setProto = O.setPrototypeOf;
   const apply = Reflect.apply, construct = Reflect.construct, isArray = Array.isArray;
   const WM = WeakMap, wmGet = WM.prototype.get, wmSet = WM.prototype.set;
   const MapC = Map, mapGet = MapC.prototype.get, mapSet = MapC.prototype.set;
   const BigIntC = BigInt, asIntN = BigInt.asIntN, asUintN = BigInt.asUintN;
   const NumberC = Number, StringC = String, MathC = Math, isNaNC = NumberC.isNaN;
-  const PromiseC = Promise, pResolve = PromiseC.resolve, pThen = PromiseC.prototype.then;
+  const PromiseC = Promise, pThen = PromiseC.prototype.then;
   const ErrorC = Error, TypeErrorC = TypeError, RangeErrorC = RangeError;
   const iterSym = Symbol.iterator, tagSym = Symbol.toStringTag;
   const objToString = O.prototype.toString;
   const strSplit = StringC.prototype.split, strTrim = StringC.prototype.trim, strLower = StringC.prototype.toLowerCase, strIncludes = StringC.prototype.includes;
+  const strSlice = StringC.prototype.slice;
+  // Los datos internos (arrays de las nativas, registros) se leen siempre por indice o propiedad propia:
+  // nada de desestructurar, `...` ni `for of`, que pasan por intrinsecos que la pagina puede cambiar.
 
   const H = new WM();
   const brand = (o) => (o !== null && (typeof o === 'object' || typeof o === 'function')) ? apply(wmGet, H, [o]) : undefined;
-  const mark = (o, rec) => { apply(wmSet, H, [o, rec]); return o; };
+  const mark = (o, rec) => { setProto(rec, null); apply(wmSet, H, [o, rec]); return o; };
   const isObject = (v) => v !== null && (typeof v === 'object' || typeof v === 'function');
   function push(a, v) { defProp(a, a.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }
   function list(it) {
@@ -44,7 +47,7 @@
   const LinkError = nativeError('LinkError');
   const RuntimeError = nativeError('RuntimeError');
   function fail(s) {
-    const m = apply(StringC.prototype.slice, s, [2]);
+    const m = apply(strSlice, s, [2]);
     switch (s[0]) {
       case 'C': return new CompileError(m);
       case 'L': return new LinkError(m);
@@ -57,7 +60,8 @@
 
   // ---------- conversiones ----------
   function enforce(v, what, max) {
-    let n = NumberC(v);
+    // ToNumber de WebIDL: un BigInt es un TypeError.
+    let n = +v;
     if (isNaNC(n) || n === Infinity || n === -Infinity) throw new TypeErrorC(what + ' must be convertible to a valid number');
     n = MathC.trunc(n);
     if (n < 0 || n > (max === undefined ? 4294967295 : max)) throw new TypeErrorC(what + ' must be in the unsigned long range');
@@ -148,7 +152,7 @@
   const moduleObj = (h) => mark(create(Module.prototype), { k: 'M', h });
 
   // ---------- objetos por asa (siempre el mismo) ----------
-  const objs = { Memory: new MapC(), Table: new MapC(), Global: new MapC(), Tag: new MapC() };
+  const objs = { __proto__: null, Memory: new MapC(), Table: new MapC(), Global: new MapC(), Tag: new MapC() };
   function byHandle(kind, F, k, h) {
     const m = objs[kind];
     let o = apply(mapGet, m, [h]);
@@ -304,7 +308,8 @@
     if (io !== undefined && !isObject(io)) throw new TypeErrorC('WebAssembly.Instance(): Argument 1 must be an object');
     const items = [];
     for (let i = 0; i < info.length; i++) {
-      const [mod, name, kind, type, mutable] = info[i];
+      const e = info[i];
+      const mod = e[0], name = e[1], kind = e[2], type = e[3], mutable = e[4];
       const o = io[mod];
       if (!isObject(o)) throw new TypeErrorC('WebAssembly.Instance(): Import #' + i + ' "' + mod + '": module is not an object or function');
       const v = o[name];
@@ -346,7 +351,8 @@
     const ex = create(null);
     const list_ = r[1];
     for (let i = 0; i < list_.length; i++) {
-      const [name, kind, x] = list_[i];
+      const e = list_[i];
+      const name = e[0], kind = e[1], x = e[2];
       let v;
       switch (kind) {
         case 'function': v = x; break;
@@ -368,7 +374,10 @@
 
   // ---------- funciones del espacio de nombres ----------
   // `f` en una microtarea: la promesa se cumple con su resultado o se rechaza con lo que lance.
-  const later = (f) => apply(pThen, apply(pResolve, PromiseC, [undefined]), [() => f()]);
+  // `then` sobre una promesa interna sin buscar su `constructor` ni `Symbol.species`, que la pagina puede
+  // cambiar: con `constructor` propio indefinido, SpeciesConstructor usa %Promise%.
+  const react = (p, ok) => { defProp(p, 'constructor', { __proto__: null, value: undefined }); return apply(pThen, p, [ok]); };
+  const later = (f) => react(new PromiseC((r) => r(undefined)), () => f());
   method(ns, 'validate', 1, { validate(bytes) {
     if (!N.isBuffer(bytes)) throw new TypeErrorC('WebAssembly.validate(): Argument 0 must be a buffer source');
     return N.validate(bytes);
@@ -404,11 +413,10 @@
     if (!resp.ok) throw new TypeErrorC('WebAssembly.compileStreaming(): HTTP status code is not ok');
     return resp.arrayBuffer();
   }
-  method(ns, 'compileStreaming', 1, { compileStreaming(source) {
-    return apply(pThen, apply(pThen, apply(pResolve, PromiseC, [source]), [responseBytes]), [(buf) => newModule(create(Module.prototype), copyOf(buf))]);
-  } }.compileStreaming);
+  const compileStreaming = (source) => react(react(new PromiseC((r) => r(source)), responseBytes), (buf) => newModule(create(Module.prototype), copyOf(buf)));
+  method(ns, 'compileStreaming', 1, { compileStreaming(source) { return compileStreaming(source); } }.compileStreaming);
   method(ns, 'instantiateStreaming', 1, { instantiateStreaming(source, importObject) {
-    return apply(pThen, ns.compileStreaming(source), [(mod) => ({ module: mod, instance: instantiateCore(brand(mod).h, readImports(brand(mod).h, importObject), create(Instance.prototype)) })]);
+    return react(compileStreaming(source), (mod) => ({ module: mod, instance: instantiateCore(brand(mod).h, readImports(brand(mod).h, importObject), create(Instance.prototype)) }));
   } }.instantiateStreaming);
   defProp(ns, 'CompileError', { value: CompileError, writable: true, enumerable: false, configurable: true });
   defProp(ns, 'LinkError', { value: LinkError, writable: true, enumerable: false, configurable: true });
@@ -436,7 +444,7 @@
     const f = { [name]: (...args) => {
       if (apply(strIncludes, params, ['v']) || apply(strIncludes, results, ['v'])) throw new TypeErrorC('type incompatibility when transforming from/to JS');
       const flat = [];
-      for (let i = 0; i < params.length; i++) into(params[i], args[i], flat);
+      for (let i = 0; i < params.length; i++) into(params[i], i < args.length ? args[i] : undefined, flat);
       const vals = out(results, check(N.call(fh, flat)));
       return vals.length === 0 ? undefined : vals.length === 1 ? vals[0] : vals;
     } }[name];

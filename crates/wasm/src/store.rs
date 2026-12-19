@@ -17,6 +17,18 @@ pub struct CompiledModule {
     pub(crate) code: Vec<Code>,
 }
 
+impl CompiledModule {
+    /// Bytes que ocupa aproximadamente (el binario, los tipos y el codigo traducido).
+    pub fn memory_estimate(&self) -> usize {
+        let code: usize = self
+            .code
+            .iter()
+            .map(|c| c.ins.len() * std::mem::size_of::<crate::ins::Ins>() + c.side.len() * 24 + c.handlers.len() * 32 + c.consts.len() * 16 + 128)
+            .sum();
+        self.module.bytes.len() + self.module.types.len() * 96 + self.module.funcs.len() * 8 + code
+    }
+}
+
 /// Decodifica, valida y traduce un modulo.
 pub fn compile(bytes: &[u8]) -> Result<Arc<CompiledModule>, Error> {
     let module = decode(bytes)?;
@@ -194,6 +206,8 @@ pub(crate) struct MemInst {
 #[derive(Debug)]
 pub(crate) struct TableInst {
     pub elems: Vec<u64>,
+    /// Bytes cobrados al presupuesto.
+    pub charged: u64,
     pub max: Option<u64>,
     pub elem: RefType,
     pub table64: bool,
@@ -526,11 +540,59 @@ impl Store {
         }
         let mut v = Vec::new();
         Self::val_to_slots(init, &mut v);
-        let mut elems = Vec::new();
-        elems.try_reserve_exact(min as usize).map_err(|_| InstantiateError::Resource("out of memory".into()))?;
-        elems.resize(min as usize, v[0]);
-        self.tables.push(TableInst { elems, max, elem, table64 });
+        let elems = self.table_elems(min, v[0])?;
+        self.tables.push(TableInst { elems, charged: min * 8, max, elem, table64 });
         Ok(self.tables.len() as u32 - 1)
+    }
+
+    /// Elementos de una tabla nueva, cobrados al presupuesto antes de reservar.
+    fn table_elems(&mut self, n: u64, init: u64) -> Result<Vec<u64>, InstantiateError> {
+        if !self.charge(n * 8) {
+            return Err(InstantiateError::Resource("out of memory".into()));
+        }
+        let mut elems = Vec::new();
+        if elems.try_reserve_exact(n as usize).is_err() {
+            self.release(n * 8);
+            return Err(InstantiateError::Resource("out of memory".into()));
+        }
+        elems.resize(n as usize, init);
+        Ok(elems)
+    }
+
+    /// Hace crecer la tabla `t` cobrando el presupuesto antes; `None` si no cabe.
+    pub(crate) fn grow_tab(&mut self, t: usize, delta: u64, init: u64) -> Option<u64> {
+        let ti = &self.tables[t];
+        let new = (ti.elems.len() as u64).checked_add(delta)?;
+        if new > ti.max.unwrap_or(u32::MAX as u64).min(limits::MAX_TABLE_SIZE) {
+            return None;
+        }
+        if !self.charge(delta * 8) {
+            return None;
+        }
+        let ti = &mut self.tables[t];
+        match grow_table(&mut ti.elems, ti.max, delta, init) {
+            Some(o) => {
+                ti.charged += delta * 8;
+                Some(o)
+            }
+            None => {
+                self.release(delta * 8);
+                None
+            }
+        }
+    }
+
+    /// Instancias creadas en este almacen.
+    pub fn instance_count(&self) -> usize {
+        self.instances.len()
+    }
+
+    /// Si la memoria `m` puede crecer `delta` paginas (maximo y presupuesto), sin intentarlo.
+    pub fn memory_can_grow(&self, m: u32, delta: u64) -> bool {
+        let Some(mi) = self.memories.get(m as usize) else { return false };
+        let pages = mi.charged / limits::PAGE_SIZE;
+        pages.checked_add(delta).is_some_and(|n| n <= mi.max_pages)
+            && self.budget.as_ref().is_none_or(|b| b.used().saturating_add(delta * limits::PAGE_SIZE) <= b.cap())
     }
 
     pub fn alloc_global(&mut self, val: ValType, mutable: bool, v: Val) -> u32 {
@@ -647,11 +709,11 @@ impl Store {
         self.budget = Some(b);
     }
 
-    fn charge(&self, n: u64) -> bool {
+    pub(crate) fn charge(&self, n: u64) -> bool {
         self.budget.as_ref().is_none_or(|b| b.try_charge(n))
     }
 
-    fn release(&self, n: u64) {
+    pub(crate) fn release(&self, n: u64) {
         if let Some(b) = &self.budget {
             b.release(n);
         }
@@ -682,8 +744,10 @@ impl Store {
     pub fn table_grow(&mut self, t: u32, delta: u64, init: Val) -> Option<u64> {
         let mut s = Vec::new();
         Self::val_to_slots(init, &mut s);
-        let ti = self.tables.get_mut(t as usize)?;
-        grow_table(&mut ti.elems, ti.max, delta, s[0])
+        if t as usize >= self.tables.len() {
+            return None;
+        }
+        self.grow_tab(t as usize, delta, s[0])
     }
 
     /// Etiqueta y valores de una excepcion.
@@ -807,10 +871,8 @@ impl Store {
             if t.ty.limits.min > limits::MAX_TABLE_SIZE {
                 return Err(InstantiateError::Resource("table too large".into()));
             }
-            let mut elems = Vec::new();
-            elems.try_reserve_exact(t.ty.limits.min as usize).map_err(|_| InstantiateError::Resource("out of memory".into()))?;
-            elems.resize(t.ty.limits.min as usize, init);
-            self.tables.push(TableInst { elems, max: t.ty.limits.max, elem: canon_ref(&tmap, t.ty.elem), table64: t.ty.table64 });
+            let elems = self.table_elems(t.ty.limits.min, init)?;
+            self.tables.push(TableInst { elems, charged: t.ty.limits.min * 8, max: t.ty.limits.max, elem: canon_ref(&tmap, t.ty.elem), table64: t.ty.table64 });
             inst.tables.push(self.tables.len() as u32 - 1);
         }
         // Memorias.
@@ -976,7 +1038,7 @@ impl Store {
 
 impl Drop for Store {
     fn drop(&mut self) {
-        let total: u64 = self.memories.iter().map(|m| m.charged).sum();
+        let total: u64 = self.memories.iter().map(|m| m.charged).sum::<u64>() + self.tables.iter().map(|t| t.charged).sum::<u64>() + self.heap_bytes() as u64;
         self.release(total);
     }
 }

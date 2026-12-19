@@ -18,6 +18,8 @@ pub struct Policy {
 pub(crate) enum Kind {
     Element,
     Attribute,
+    /// `eval`, temporizadores con cadena y WebAssembly: `script-src` y `default-src` (no `script-src-elem`).
+    Eval,
 }
 
 impl Policy {
@@ -40,6 +42,7 @@ impl Policy {
         let order: &[&str] = match kind {
             Kind::Element => &["script-src-elem", "script-src", "default-src"],
             Kind::Attribute => &["script-src-attr", "script-src", "default-src"],
+            Kind::Eval => &["script-src", "default-src"],
         };
         order.iter().find_map(|d| self.directives.iter().find(|(n, _)| n == d).map(|x| x.1.as_slice()))
     }
@@ -49,7 +52,7 @@ impl Policy {
 
     /// `eval` y temporizadores con cadena.
     pub(crate) fn allows_eval(&self) -> bool {
-        match self.list(Kind::Element) {
+        match self.list(Kind::Eval) {
             Some(l) => Self::has(l, "'unsafe-eval'"),
             None => true,
         }
@@ -57,7 +60,7 @@ impl Policy {
 
     /// Compilar WebAssembly: `'wasm-unsafe-eval'` o `'unsafe-eval'`.
     pub(crate) fn allows_wasm(&self) -> bool {
-        match self.list(Kind::Element) {
+        match self.list(Kind::Eval) {
             Some(l) => Self::has(l, "'unsafe-eval'") || Self::has(l, "'wasm-unsafe-eval'"),
             None => true,
         }

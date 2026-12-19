@@ -218,6 +218,32 @@ impl Store {
         }
     }
 
+    /// Bytes del montón de GC (cobrados al presupuesto del almacen).
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.heap.bytes
+    }
+
+    /// Cobra `bytes` del montón (y del presupuesto del proceso) antes de reservar nada; recolecta antes
+    /// si toca o si no cabe (`stack` son raíces conservadoras).
+    pub(crate) fn gc_reserve(&mut self, bytes: usize, stack: Option<&[u64]>) -> Result<(), Trap> {
+        if let Some(stack) = stack
+            && self.heap.since_gc > GC_MIN_TRIGGER.max(self.heap.bytes / 2)
+        {
+            self.gc_collect(stack);
+        }
+        let fits = |s: &Store| s.heap.bytes + bytes <= MAX_GC_HEAP_BYTES;
+        if !(fits(self) && self.charge(bytes as u64)) {
+            let Some(stack) = stack else { return Err(trap(TrapKind::OutOfMemory)) };
+            self.gc_collect(stack);
+            if !(fits(self) && self.charge(bytes as u64)) {
+                return Err(trap(TrapKind::OutOfMemory));
+            }
+        }
+        self.heap.bytes += bytes;
+        self.heap.since_gc += bytes;
+        Ok(())
+    }
+
     /// Reserva un objeto; recolecta antes si toca (`stack` son raíces conservadoras).
     pub(crate) fn gc_alloc(&mut self, obj_ty: u32, kind: ObjKind, stack: Option<&[u64]>) -> Result<u64, Trap> {
         let bytes = OBJ_OVERHEAD
@@ -225,19 +251,12 @@ impl Store {
                 ObjKind::Struct(f) => f.len() * 8,
                 ObjKind::Array(d) => d.len() * d.elem_bytes(),
             };
-        if let Some(stack) = stack {
-            if self.heap.since_gc > GC_MIN_TRIGGER.max(self.heap.bytes / 2) {
-                self.gc_collect(stack);
-            }
-            if self.heap.bytes + bytes > MAX_GC_HEAP_BYTES {
-                self.gc_collect(stack);
-            }
-        }
-        if self.heap.bytes + bytes > MAX_GC_HEAP_BYTES {
-            return Err(trap(TrapKind::OutOfMemory));
-        }
-        self.heap.bytes += bytes;
-        self.heap.since_gc += bytes;
+        self.gc_reserve(bytes, stack)?;
+        Ok(self.gc_insert(obj_ty, kind, bytes))
+    }
+
+    /// Anade un objeto ya cobrado.
+    fn gc_insert(&mut self, obj_ty: u32, kind: ObjKind, bytes: usize) -> u64 {
         let o = Obj { ty: obj_ty, kind, bytes, mark: false };
         let idx = match self.heap.free.pop() {
             Some(i) => {
@@ -249,7 +268,7 @@ impl Store {
                 self.heap.objs.len() as u32 - 1
             }
         };
-        Ok(TAG_OBJ | idx as u64)
+        TAG_OBJ | idx as u64
     }
 
     /// Comprueba que un array de `n` elementos de `w` bytes cabe antes de reservar sus datos.
@@ -323,17 +342,20 @@ impl Store {
                 consider(c, &mut self.heap, &mut work);
             }
         }
+        let mut freed = 0usize;
         for (i, slot) in self.heap.objs.iter_mut().enumerate() {
             match slot {
                 Some(o) if o.mark => o.mark = false,
                 Some(o) => {
-                    self.heap.bytes -= o.bytes;
+                    freed += o.bytes;
                     *slot = None;
                     self.heap.free.push(i as u32);
                 }
                 None => {}
             }
         }
+        self.heap.bytes -= freed;
+        self.release(freed as u64);
         self.heap.since_gc = 0;
     }
 

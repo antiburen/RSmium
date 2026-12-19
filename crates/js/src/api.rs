@@ -1001,6 +1001,23 @@ impl Runtime {
         Some((r, back))
     }
 
+    /// Prestamos que pueden crecer mientras corre `f`: [`Runtime::lend_more`] anade buffers (una memoria
+    /// cuyo buffer aparecio dentro de una importacion de JS). Al terminar se devuelven todos, falle o no
+    /// `f`, con un resultado por prestamo en el orden en que se anadieron.
+    pub fn with_wasm_loans<R>(&mut self, f: impl FnOnce(&mut Runtime, &mut WasmLoans) -> R) -> (R, Vec<Returned>) {
+        let mut loans = WasmLoans { loans: Vec::new() };
+        let r = f(self, &mut loans);
+        let back = loans.loans.into_iter().map(|l| if l.lent { self.wasm_buffer_return(l.buffer, l.bytes) } else { Err(l.bytes) }).collect();
+        (r, back)
+    }
+
+    /// Anade un prestamo del buffer `v` a `loans`; su indice, o `None` si no se puede prestar.
+    pub fn lend_more(&mut self, loans: &mut WasmLoans, v: Value) -> Option<usize> {
+        let bytes = self.wasm_buffer_lend(v)?;
+        loans.loans.push(WasmLoan { buffer: v, bytes, lent: true });
+        Some(loans.loans.len() - 1)
+    }
+
     /// Dentro de un prestamo, ensena la memoria a JS mientras corre `f` (una importacion de JS llamada
     /// desde WebAssembly): los bytes vuelven al buffer y despues se vuelven a prestar.
     ///
@@ -1637,5 +1654,25 @@ impl WasmLoan {
     /// Buffer actual de la memoria.
     pub fn buffer(&self) -> Value {
         self.buffer
+    }
+}
+
+/// Coleccion de prestamos de [`Runtime::with_wasm_loans`].
+pub struct WasmLoans {
+    loans: Vec<WasmLoan>,
+}
+
+impl WasmLoans {
+    /// Los prestamos, en el orden en que se anadieron (para [`Runtime::show_wasm_loans`]).
+    pub fn loans(&mut self) -> &mut [WasmLoan] {
+        &mut self.loans
+    }
+
+    pub fn len(&self) -> usize {
+        self.loans.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.loans.is_empty()
     }
 }

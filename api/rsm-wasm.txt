@@ -1,4 +1,5 @@
 # Interfaz publica de rsm-wasm (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+CompiledModule:: fn memory_estimate(&self) -> usize
 ElemSegment:: fn is_empty(&self) -> bool
 ElemSegment:: fn len(&self) -> usize
 Error.kind: ErrorKind
@@ -44,8 +45,10 @@ Store:: fn global_set(&mut self, g: u32, v: Val) -> bool
 Store:: fn global_type(&self, g: u32) -> Option<GlobalType>
 Store:: fn global_val_type(&self, g: u32) -> Option<ValType>
 Store:: fn heap_hierarchy(&self, h: crate::types::HeapType) -> crate::types::Hierarchy
+Store:: fn instance_count(&self) -> usize
 Store:: fn instantiate(&mut self, cm: &Arc<CompiledModule>, imports: &[Extern], host: &mut dyn Host) -> Result<u32, InstantiateError>
 Store:: fn memory(&self, m: u32) -> Option<&[u8]>
+Store:: fn memory_can_grow(&self, m: u32, delta: u64) -> bool
 Store:: fn memory_data_mut(&mut self, m: u32) -> Option<&mut Vec<u8>>
 Store:: fn memory_grow(&mut self, m: u32, delta: u64) -> Option<u64>
 Store:: fn memory_info(&self, m: u32) -> Option<(u64, Option<u64>, bool)>
@@ -81,6 +84,7 @@ gc: RefKind::Struct
 gc: const MAX_GC_HEAP_BYTES: usize
 gc: enum RefKind
 gc: fn i31_ref(n: i32) -> crate::Val
+impl CompiledModule
 impl Drop for Store
 impl ElemSegment
 impl Error

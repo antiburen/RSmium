@@ -42,10 +42,12 @@
   `anyref` (i31 como numero, objetos de GC opacos).
 - Memoria: los bytes viven en su `ArrayBuffer` (marcado de WebAssembly, no transferible: `DataCloneError` en
   `postMessage` y `structuredClone` con transferencia) y se prestan al almacen mientras corre WebAssembly; las
-  importaciones de JS ven la memoria entera (tambien si crecio antes o crece dentro). Tope de memoria lineal
-  por proceso renderer: min(4 GiB, 1/4 de la RAM), cobrado al crear y al crecer, antes de reservar.
-- CSP: compilar e instanciar exigen `'wasm-unsafe-eval'` o `'unsafe-eval'` si hay `script-src`.
-- WPT `wasm/jsapi` por el motor (`crates/engine/tests/wpt.rs`, ventana y worker dedicado): 1 880 de 2 233
+  importaciones de JS ven la memoria entera (tambien si crecio antes o crece dentro, y las memorias de
+  instancias creadas dentro). Tope por proceso renderer: min(4 GiB, 1/4 de la RAM) para memorias, tablas,
+  monton de GC y modulos compilados, cobrado antes de reservar; 10 000 modulos y 10 000 instancias por realm.
+- CSP: compilar e instanciar exigen `'wasm-unsafe-eval'` o `'unsafe-eval'` en `script-src` (o `default-src`).
+  Los temporizadores con cadena miran tambien `script-src`, no `script-src-elem`.
+- WPT `wasm/jsapi` por el motor (`crates/engine/tests/wpt.rs`, ventana y worker dedicado): 1 882 de 2 233
   subpruebas (84 %). Lo que falta, sobre todo: `function/` (type reflection), `js-string/` (builtins de cadenas),
   `jspi/`, `esm-integration/` (modulos ES de wasm), `memory/` (`toFixedLengthBuffer`/`toResizableBuffer`, memory64
   por la API JS) y parte de `exception/`.

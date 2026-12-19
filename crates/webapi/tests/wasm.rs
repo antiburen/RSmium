@@ -315,3 +315,219 @@ fn tambien_en_los_workers() {
     }
     assert_eq!(js(&mut w, "log[0]"), "function:42");
 }
+
+fn win_csp(csp: &str) -> rsm_webapi::Window {
+    let opts = rsm_webapi::WindowOptions { url: "https://example.test/".into(), csp: vec![csp.into()], ..Default::default() };
+    window_with("<!DOCTYPE html><html><body></body></html>", opts).0
+}
+
+#[test]
+fn csp_eval_y_wasm_miran_script_src_y_no_script_src_elem() {
+    let module = format!("try {{ new WebAssembly.Module({}); 'si' }} catch (e) {{ e.name }}", bytes(ADD));
+    let timer = "globalThis.t = 0; setTimeout('globalThis.t = 1', 0); 'x'";
+    // script-src-elem no cuenta para eval ni WebAssembly: manda script-src.
+    let mut w = win_csp("script-src-elem 'self' 'unsafe-eval' 'wasm-unsafe-eval'; script-src 'self'");
+    assert_eq!(js(&mut w, &module), "CompileError");
+    js(&mut w, timer);
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "String(t)"), "0");
+    let mut w = win_csp("script-src-elem 'self'; script-src 'self' 'unsafe-eval'");
+    assert_eq!(js(&mut w, &module), "si");
+    js(&mut w, timer);
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "String(t)"), "1");
+    // Sin script-src, default-src.
+    let mut w = win_csp("script-src-elem 'self' 'wasm-unsafe-eval'; default-src 'self'");
+    assert_eq!(js(&mut w, &module), "CompileError");
+    let mut w = win_csp("default-src 'self' 'wasm-unsafe-eval'");
+    assert_eq!(js(&mut w, &module), "si");
+}
+
+#[test]
+fn instanciar_un_modulo_ya_compilado_bajo_csp() {
+    let mut w = win();
+    js(&mut w, &format!("globalThis.m = new WebAssembly.Module({add}); globalThis.r = []; new WebAssembly.Instance(m).exports.add(1, 1)", add = bytes(ADD)));
+    // La politica llega despues (como un <meta>): un modulo ya compilado tampoco se instancia.
+    w.add_csp("script-src 'self'");
+    assert_eq!(js(&mut w, "try { new WebAssembly.Instance(m); 'si' } catch (e) { e.name }"), "CompileError");
+    js(&mut w, "WebAssembly.instantiate(m).then(() => r.push('si'), e => r.push(e.name)); 'x'");
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "r.join()"), "CompileError");
+}
+
+#[test]
+fn csp_en_los_workers() {
+    let opts = rsm_webapi::WindowOptions { url: "https://example.test/".into(), csp: vec!["script-src 'self' blob:".into()], ..Default::default() };
+    let (mut w, sh) = window_with("<!DOCTYPE html><html><body></body></html>", opts);
+    js(
+        &mut w,
+        &format!(
+            r#"
+        window.log = [];
+        const src = `
+          let r;
+          try {{ new WebAssembly.Module(new Uint8Array([{add}])); r = 'si'; }} catch (e) {{ r = e.name; }}
+          postMessage(r + ':' + WebAssembly.validate(new Uint8Array([{add}])));
+        `;
+        const wk = new Worker(URL.createObjectURL(new Blob([src], {{ type: 'text/javascript' }})));
+        wk.onmessage = e => log.push(e.data);
+        wk.onerror = e => log.push('error: ' + e.message);
+        "#,
+            add = {
+                let v = sexp::parse(ADD.as_bytes()).expect("texto");
+                let b = wat::Module::build(&v[0].list().expect("modulo")[1..]).expect("wat");
+                b.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",")
+            }
+        ),
+    );
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while js(&mut w, "String(log.length)") == "0" {
+        assert!(std::time::Instant::now() < end, "el worker no contesto; consola: {:?}", sh.console.borrow());
+        w.run_tasks(1000);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(js(&mut w, "log[0]"), "CompileError:true");
+}
+
+#[test]
+fn intrinsecos_cambiados_por_la_pagina_no_confunden_al_pegamento() {
+    let mut w = win();
+    check(
+        &mut w,
+        &format!(
+            r#"
+        const m = new WebAssembly.Module({mem});
+        const tab = new WebAssembly.Table({{ element: 'anyfunc', initial: 1 }});
+        // La pagina rompe la iteracion de arrays, los getters de indices y Promise.
+        const iter = Array.prototype[Symbol.iterator];
+        Array.prototype[Symbol.iterator] = function* () {{ yield 'memory'; yield 'memory'; yield tab; yield 0; yield 0; }};
+        Object.defineProperty(Array.prototype, '5', {{ get() {{ return 'trampa'; }}, configurable: true }});
+        const then = Promise.prototype.then;
+        let thens = 0;
+        Promise.prototype.then = function (...a) {{ thens++; return Reflect.apply(then, this, a); }};
+        Object.defineProperty(Promise, Symbol.species, {{ get() {{ thens += 100; return Promise; }}, configurable: true }});
+        const i = new WebAssembly.Instance(m, {{ js: {{ peek: () => 1, grow() {{}} }} }});
+        eq(i.exports.mem instanceof WebAssembly.Memory, true);
+        eq(typeof i.exports.store, 'function');
+        eq(Object.keys(i.exports).length, 7);
+        eq(i.exports.load(0), 42);
+        const imps = WebAssembly.Module.imports(m);
+        eq(imps.length, 2);
+        eq(imps[0].kind, 'function');
+        WebAssembly.compile({add});
+        eq(thens, 0, 'compile no pasa por Promise.prototype.then ni Symbol.species');
+        Array.prototype[Symbol.iterator] = iter;
+        delete Array.prototype[5];
+        Promise.prototype.then = then;
+        delete Promise[Symbol.species];
+        "#,
+            mem = bytes(MEM),
+            add = bytes(ADD)
+        ),
+    );
+}
+
+#[test]
+fn una_pagina_no_alcanza_la_memoria_privada_de_otra_instancia() {
+    // A tiene una memoria sin exportar con un secreto. La pagina rompe la iteracion de arrays para que
+    // el pegamento crea que la importacion de memoria de B es una global y le pasa una Global cuya asa
+    // (0) coincide con la de la memoria de A: ni el pegamento (que ya no desestructura) ni las nativas
+    // (que exigen un asa de memoria que JS haya recibido) dejan enlazarla.
+    let mut w = win();
+    check(
+        &mut w,
+        &format!(
+            r#"
+        const a = new WebAssembly.Instance(new WebAssembly.Module({a}));
+        eq(a.exports.secret(), 0);
+        const mb = new WebAssembly.Module({b});
+        const g = new WebAssembly.Global({{ value: 'i32' }}, 0);
+        const iter = Array.prototype[Symbol.iterator];
+        Array.prototype[Symbol.iterator] = function* () {{ yield 'js'; yield 'm'; yield 'global'; yield 'i32'; yield false; }};
+        let r;
+        try {{ r = new WebAssembly.Instance(mb, {{ js: {{ m: g }} }}).exports.peek(); }} catch (e) {{ r = e.name; }}
+        Array.prototype[Symbol.iterator] = iter;
+        eq(r, 'LinkError');
+        const tab = new WebAssembly.Table({{ element: 'anyfunc', initial: 1 }});
+        throws(() => new WebAssembly.Instance(mb, {{ js: {{ m: tab }} }}), 'LinkError');
+        eq(new WebAssembly.Instance(mb, {{ js: {{ m: new WebAssembly.Memory({{ initial: 1 }}) }} }}).exports.peek(), 0);
+        "#,
+            a = bytes(r#"(module (memory 1) (data (i32.const 0) "\2a") (func (export "secret") (result i32) (i32.const 0)))"#),
+            b = bytes(r#"(module (import "js" "m" (memory 1)) (func (export "peek") (result i32) (i32.load8_u (i32.const 0))))"#)
+        ),
+    );
+}
+
+#[test]
+fn memoria_de_otra_instancia_creada_dentro_de_una_importacion() {
+    // A llama a una importacion que instancia B (con su memoria exportada); despues A llama a una funcion
+    // de B por una tabla compartida, que escribe y lee en la memoria de B: tiene que estar prestada y
+    // ser la de verdad, no un almacen vacio.
+    let mut w = win();
+    check(
+        &mut w,
+        &format!(
+            r#"
+        const tab = new WebAssembly.Table({{ element: 'anyfunc', initial: 1 }});
+        let b;
+        const a = new WebAssembly.Instance(new WebAssembly.Module({a}), {{ js: {{ tab, make() {{
+          if (b) return;
+          b = new WebAssembly.Instance(new WebAssembly.Module({b}), {{ js: {{ tab }} }});
+          new Uint8Array(b.exports.mem.buffer)[5] = 77;
+        }} }} }});
+        for (let k = 0; k < 3; k++) {{
+          eq(a.exports.run(), 77 + 1000 * (k + 1));
+          eq(new Uint8Array(b.exports.mem.buffer)[6], k + 1);
+          eq(b.exports.mem.buffer.byteLength, 65536);
+        }}
+        "#,
+            a = bytes(
+                r#"(module (import "js" "tab" (table 1 funcref)) (import "js" "make" (func $make)) (type $t (func (result i32)))
+                (func (export "run") (result i32) (call $make) (call_indirect (type $t) (i32.const 0))))"#
+            ),
+            b = bytes(
+                r#"(module (import "js" "tab" (table 1 funcref)) (memory (export "mem") 1) (elem (i32.const 0) $g)
+                (func $g (result i32)
+                  (i32.store8 (i32.const 6) (i32.add (i32.load8_u (i32.const 6)) (i32.const 1)))
+                  (i32.add (i32.load8_u (i32.const 5)) (i32.mul (i32.load8_u (i32.const 6)) (i32.const 1000)))))"#
+            )
+        ),
+    );
+}
+
+#[test]
+fn desvios_del_estandar_corregidos() {
+    let mut w = win();
+    check(
+        &mut w,
+        &format!(
+            r#"
+        // Una funcion de JS importada y reexportada es una Exported Function: cabe en una tabla.
+        const js = () => 5;
+        const i = new WebAssembly.Instance(new WebAssembly.Module({re}), {{ js: {{ f: js }} }});
+        const f = i.exports.f;
+        eq(f === js, false);
+        eq(f(), 5);
+        const tab = new WebAssembly.Table({{ element: 'anyfunc', initial: 1 }});
+        tab.set(0, f);
+        eq(tab.get(0), f);
+        throws(() => tab.set(0, js), 'TypeError');
+        // ToNumber de WebIDL: un BigInt es TypeError.
+        throws(() => new WebAssembly.Memory({{ initial: 1n }}), 'TypeError');
+        throws(() => tab.get(0n), 'TypeError');
+        // Un grow que falla no separa el buffer.
+        const mem = new WebAssembly.Memory({{ initial: 1, maximum: 2 }});
+        const buf = mem.buffer;
+        throws(() => mem.grow(5), 'RangeError');
+        eq(buf.byteLength, 65536);
+        eq(mem.buffer, buf);
+        // Los errores no dependen de String.prototype.slice.
+        const slice = String.prototype.slice;
+        String.prototype.slice = () => 'trampa';
+        try {{ new WebAssembly.Module(new Uint8Array([1, 2, 3])); }} catch (e) {{ eq(e instanceof WebAssembly.CompileError, true); eq(e.message === 'trampa', false); }}
+        String.prototype.slice = slice;
+        "#,
+            re = bytes(r#"(module (import "js" "f" (func $f (result i32))) (export "f" (func $f)))"#)
+        ),
+    );
+}

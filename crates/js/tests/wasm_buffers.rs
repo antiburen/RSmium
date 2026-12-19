@@ -232,3 +232,27 @@ fn varios_buffers_a_la_vez() {
     assert!(backs.iter().all(|r| r.is_ok()));
     assert_eq!(ev_in(&mut rt, "a.byteLength + ':' + b.byteLength"), "4:16");
 }
+
+#[test]
+fn prestamos_que_crecen_dentro_de_una_importacion() {
+    let mut rt = runtime();
+    let a = rt.wasm_memory_buffer(vec![1; 4]).expect("a");
+    let g = rt.global_object();
+    rt.set_property(g, "a", a).expect("a");
+    let (_, backs) = rt.with_wasm_loans(|rt, loans| {
+        assert_eq!(rt.lend_more(loans, a), Some(0));
+        // Dentro de una importacion aparece otra memoria con su buffer: se presta tambien.
+        let b = rt.show_wasm_loans(loans.loans(), |rt, _| {
+            let b = rt.wasm_memory_buffer(vec![2; 8]).expect("b");
+            rt.set_property(g, "b", b).expect("b");
+            (b, vec![a])
+        });
+        assert_eq!(rt.lend_more(loans, b), Some(1));
+        assert!(rt.lend_more(loans, b).is_none(), "no se presta dos veces");
+        assert_eq!(ev_in(rt, "a.byteLength + b.byteLength"), "0");
+        loans.loans()[1].bytes[0] = 9;
+    });
+    assert_eq!(backs.len(), 2);
+    assert!(backs.iter().all(|r| r.is_ok()));
+    assert_eq!(ev_in(&mut rt, "a.byteLength + ':' + new Uint8Array(b)[0]"), "4:9");
+}

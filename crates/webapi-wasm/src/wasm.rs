@@ -11,21 +11,24 @@
 
 use crate::bind::*;
 use crate::cx::{Cx, Res};
-use rsm_js::{CallInfo, HostResult, Rooted, Runtime, Value, ValueType, WasmLoan};
+use rsm_js::{CallInfo, HostResult, Rooted, Runtime, Value, ValueType, WasmLoans};
 use rsm_wasm::module::{ExternKind, ImportDesc};
 use rsm_wasm::types::{FuncType, HeapType, Hierarchy, RefType, ValType};
 use rsm_wasm::{CompiledModule, Extern, Host, InstantiateError, MemoryBudget, RefKind, Store, Trap, TrapKind, Val};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
-/// Presupuesto por omision de memoria lineal del proceso hasta que el integrador fije el suyo.
+/// Presupuesto por omision de memoria de WebAssembly del proceso (memorias, tablas, monton de GC y
+/// modulos compilados) hasta que el integrador fije el suyo.
 const DEFAULT_CAP: u64 = 1 << 30;
 /// Tope de bytes de un modulo (API JS de WebAssembly).
 const MAX_MODULE_BYTES: usize = rsm_wasm::limits::MAX_MODULE_BYTES;
-/// Modulos e instancias por realm.
-const MAX_HANDLES: usize = 100_000;
+/// Modulos por realm.
+const MAX_MODULES: usize = 10_000;
+/// Instancias por realm.
+const MAX_INSTANCES: usize = 10_000;
 /// Valores de JS que WebAssembly puede guardar a la vez (`externref`) en un realm.
 const MAX_EXTERNS: usize = 4_000_000;
 
@@ -35,12 +38,12 @@ fn budget() -> Arc<MemoryBudget> {
     BUDGET.get_or_init(|| Arc::new(MemoryBudget::new(DEFAULT_CAP))).clone()
 }
 
-/// Fija el tope de memoria lineal de todo el proceso (el renderer: min(4 GiB, 1/4 de la RAM fisica)).
+/// Fija el tope de memoria de WebAssembly de todo el proceso (el renderer: min(4 GiB, 1/4 de la RAM fisica)).
 pub fn set_memory_cap(bytes: u64) {
     budget().set_cap(bytes.min(4 << 30));
 }
 
-/// Memoria lineal comprometida ahora en el proceso.
+/// Memoria de WebAssembly comprometida ahora en el proceso.
 pub fn memory_in_use() -> u64 {
     budget().used()
 }
@@ -71,6 +74,26 @@ struct St {
     /// Interrupcion de JS pendiente de propagar al salir de WebAssembly.
     term: Option<Value>,
     js_tag: u32,
+    /// Tablas, memorias, globales y etiquetas que JS ha recibido (tipo, asa): las unicas que las nativas
+    /// aceptan, sin fiarse de lo que diga `wasm.js` sobre su tipo.
+    exposed: HashSet<(Ext, u32)>,
+    /// Bytes de los modulos compilados, cobrados al presupuesto del proceso.
+    module_bytes: u64,
+}
+
+/// Tipo de objeto del almacen expuesto a JS.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Ext {
+    Table,
+    Memory,
+    Global,
+    Tag,
+}
+
+impl Drop for St {
+    fn drop(&mut self) {
+        budget().release(self.module_bytes);
+    }
 }
 
 type S = Rc<RefCell<St>>;
@@ -95,7 +118,9 @@ impl St {
             bufs: BTreeMap::new(),
             helpers: None,
             term: None,
+            exposed: HashSet::from([(Ext::Tag, js_tag)]),
             js_tag,
+            module_bytes: 0,
         }
     }
 }
@@ -282,20 +307,15 @@ fn helper(st: &S, rt: &Runtime, i: usize) -> Value {
     st.borrow().helpers.as_ref().map(|h| h[i].get(rt)).unwrap_or(Value::UNDEFINED)
 }
 
-/// Envoltorio JS de una funcion del almacen (siempre el mismo). Una funcion de JS importada y reexportada
-/// es la propia funcion de JS.
+/// Envoltorio JS (Exported Function) de una funcion del almacen, siempre el mismo. Una funcion de JS
+/// importada y reexportada tambien se envuelve, como pide la API JS (su `name` es el indice de la funcion
+/// del anfitrion).
 fn func_wrapper(cx: &Cx, st: &S, store: &mut Store, rt: &mut Runtime, f: u32) -> Res<Value> {
     if let Some(w) = st.borrow().func_wrappers.get(&f) {
         return Ok(w.get(rt));
     }
     let (name, ft) = match store.func_origin(f) {
-        Some(Err(id)) => {
-            let v = st.borrow().imports.get(id as usize).map(|i| i.0.get(rt));
-            if let Some(v) = v {
-                return Ok(v);
-            }
-            (f, store.func_type(f).cloned().unwrap_or_default())
-        }
+        Some(Err(id)) => (id, store.func_type(f).cloned().unwrap_or_default()),
         Some(Ok(idx)) => (idx, store.func_type(f).cloned().unwrap_or_default()),
         None => return Ok(Value::NULL),
     };
@@ -361,8 +381,24 @@ struct WasmHost<'a> {
     cx: &'a Cx,
     st: &'a S,
     rt: &'a mut Runtime,
-    mems: &'a [u32],
-    loans: &'a mut [WasmLoan],
+    /// Memorias prestadas, en el orden de sus prestamos en `loans`.
+    mems: &'a mut Vec<u32>,
+    loans: &'a mut WasmLoans,
+}
+
+/// Presta al almacen las memorias con `ArrayBuffer` que aun no lo estan (todas al entrar; despues, las
+/// que aparezcan en una importacion de JS, como la de otra instancia creada alli). `false` si alguna no
+/// se puede prestar.
+fn lend_new(st: &S, rt: &mut Runtime, store: &mut Store, mems: &mut Vec<u32>, loans: &mut WasmLoans) -> bool {
+    let pending: Vec<(u32, Value)> = st.borrow().bufs.iter().filter(|(m, _)| !mems.contains(m)).map(|(m, b)| (*m, b.get(rt))).collect();
+    for (m, b) in pending {
+        let Some(k) = rt.lend_more(loans, b) else { return false };
+        mems.push(m);
+        if let Some(d) = store.memory_data_mut(m) {
+            *d = std::mem::take(&mut loans.loans()[k].bytes);
+        }
+    }
+    true
 }
 
 impl Host for WasmHost<'_> {
@@ -382,14 +418,14 @@ impl Host for WasmHost<'_> {
         // La memoria vuelve a JS y el almacen al estado mientras corre la importacion.
         for (k, m) in self.mems.iter().enumerate() {
             if let Some(d) = store.memory_data_mut(*m) {
-                self.loans[k].bytes = std::mem::take(d);
+                self.loans.loans()[k].bytes = std::mem::take(d);
             }
         }
         let real = std::mem::replace(store, Store::new());
         st.borrow_mut().store = Some(Box::new(real));
-        let mems = self.mems;
+        let mems = &self.mems[..];
         let call_import = helper(st, rt, 0);
-        let res = rt.show_wasm_loans(self.loans, |rt, nuevos| {
+        let res = rt.show_wasm_loans(self.loans.loans(), |rt, nuevos| {
             for (k, n) in nuevos.iter().enumerate() {
                 if let Some(nb) = n {
                     let r = rt.root(*nb);
@@ -412,11 +448,16 @@ impl Host for WasmHost<'_> {
             None => return Err(Trap::new(TrapKind::Host("WebAssembly store lost".into()))),
         }
         for (k, m) in self.mems.iter().enumerate() {
-            if !self.loans[k].bytes.is_empty()
+            let loan = &mut self.loans.loans()[k];
+            if !loan.bytes.is_empty()
                 && let Some(d) = store.memory_data_mut(*m)
             {
-                *d = std::mem::take(&mut self.loans[k].bytes);
+                *d = std::mem::take(&mut loan.bytes);
             }
+        }
+        // Memorias que JS ha hecho visibles durante la importacion: tambien se prestan.
+        if !lend_new(st, rt, store, self.mems, self.loans) {
+            return Err(Trap::new(TrapKind::Host("WebAssembly memory is not available".into())));
         }
         let out = match res {
             Ok(v) => v,
@@ -467,27 +508,25 @@ fn js_exception(cx: &Cx, st: &S, store: &mut Store, rt: &mut Runtime, e: Value) 
 /// Corre `f` sobre el almacen con las memorias prestadas desde sus `ArrayBuffer`.
 fn run<R>(cx: &Cx, st: &S, rt: &mut Runtime, f: impl FnOnce(&mut Store, &mut WasmHost) -> R) -> Res<R> {
     let Some(mut store) = st.borrow_mut().store.take() else { return Err(no_store(cx, rt)) };
-    let mems: Vec<u32> = st.borrow().bufs.keys().copied().collect();
-    let bufs: Vec<Value> = mems.iter().map(|m| st.borrow().bufs.get(m).map(|b| b.get(rt)).unwrap_or(Value::UNDEFINED)).collect();
-    let res = rt.with_wasm_buffers_lent(&bufs, |rt, loans| {
-        for (k, m) in mems.iter().enumerate() {
-            if let Some(d) = store.memory_data_mut(*m) {
-                *d = std::mem::take(&mut loans[k].bytes);
+    let ((r, mems), backs) = rt.with_wasm_loans(|rt, loans| {
+        let mut mems = Vec::new();
+        if !lend_new(st, rt, &mut store, &mut mems, loans) {
+            for (k, m) in mems.iter().enumerate() {
+                if let Some(d) = store.memory_data_mut(*m) {
+                    loans.loans()[k].bytes = std::mem::take(d);
+                }
             }
+            return (None, mems);
         }
-        let mut host = WasmHost { cx, st, rt, mems: &mems, loans };
+        let mut host = WasmHost { cx, st, rt, mems: &mut mems, loans };
         let r = f(&mut store, &mut host);
         for (k, m) in mems.iter().enumerate() {
             if let Some(d) = store.memory_data_mut(*m) {
-                loans[k].bytes = std::mem::take(d);
+                loans.loans()[k].bytes = std::mem::take(d);
             }
         }
-        r
+        (Some(r), mems)
     });
-    let Some((r, backs)) = res else {
-        st.borrow_mut().store = Some(store);
-        return Err(cx.type_error(rt, "WebAssembly memory is not available"));
-    };
     for (k, b) in backs.into_iter().enumerate() {
         if let Err(data) = b
             && !data.is_empty()
@@ -505,7 +544,7 @@ fn run<R>(cx: &Cx, st: &S, rt: &mut Runtime, f: impl FnOnce(&mut Store, &mut Was
         }
     }
     st.borrow_mut().store = Some(store);
-    Ok(r)
+    r.ok_or_else(|| cx.type_error(rt, "WebAssembly memory is not available"))
 }
 
 /// Trampa a la API JS: interrupcion pendiente, excepcion (de JS o de WebAssembly) o error.
@@ -545,9 +584,24 @@ fn arg_num(call: &CallInfo, i: usize) -> f64 {
     call.arg(i).as_number().unwrap_or(f64::NAN)
 }
 
+/// Asa exacta (entero de 0 a 2^32-1) o `None`.
+fn strict(v: Value) -> Option<u32> {
+    let n = v.as_number()?;
+    (n.fract() == 0.0 && (0.0..=u32::MAX as f64).contains(&n)).then_some(n as u32)
+}
+
+/// Asa del argumento `i`; una que no lo es da `u32::MAX`, que no existe.
 fn handle(call: &CallInfo, i: usize) -> u32 {
-    let n = arg_num(call, i);
-    if n.is_finite() && n >= 0.0 && n <= u32::MAX as f64 { n as u32 } else { u32::MAX }
+    strict(call.arg(i)).unwrap_or(u32::MAX)
+}
+
+/// Asa de `v` si es un objeto del tipo `k` que JS ha recibido.
+fn exposed(st: &S, v: Value, k: Ext) -> Option<u32> {
+    strict(v).filter(|h| st.borrow().exposed.contains(&(k, *h)))
+}
+
+fn expose(st: &S, k: Ext, h: u32) {
+    st.borrow_mut().exposed.insert((k, h));
 }
 
 fn bytes_arg(rt: &Runtime, v: Value) -> Option<Vec<u8>> {
@@ -565,12 +619,18 @@ fn compile(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     if bytes.len() > MAX_MODULE_BYTES {
         return err(rt, "G:WebAssembly.Module(): Module too large");
     }
-    if st.borrow().modules.len() >= MAX_HANDLES {
+    if st.borrow().modules.len() >= MAX_MODULES {
         return err(rt, "G:WebAssembly.Module(): too many modules");
     }
     match rsm_wasm::compile(&bytes) {
         Ok(m) => {
+            // El modulo compilado vive lo que el realm: se cobra al presupuesto del proceso.
+            let cost = m.memory_estimate() as u64;
+            if !budget().try_charge(cost) {
+                return err(rt, "G:WebAssembly.Module(): Out of memory");
+            }
             let mut s = st.borrow_mut();
+            s.module_bytes += cost;
             s.modules.push(m);
             Ok(Value::number((s.modules.len() - 1) as f64))
         }
@@ -640,6 +700,9 @@ fn instantiate(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult
             "C:WebAssembly.Instance(): Refused to compile or instantiate WebAssembly module because 'wasm-unsafe-eval' is not an allowed source of script in the following Content Security Policy directive",
         );
     }
+    if with_store(st, |s| s.instance_count()).unwrap_or(0) >= MAX_INSTANCES {
+        return err(rt, "G:WebAssembly.Instance(): too many instances");
+    }
     let items = read_flat(cx, rt, call.arg(1))?;
     if items.len() != m.module.imports.len() {
         return err(rt, "L:WebAssembly.Instance(): wrong number of imports");
@@ -671,10 +734,19 @@ fn instantiate(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult
                     }
                 }
             }
-            ImportDesc::Table(_) => Extern::Table(v.as_number().unwrap_or(-1.0) as u32),
-            ImportDesc::Memory(_) => Extern::Memory(v.as_number().unwrap_or(-1.0) as u32),
-            ImportDesc::Global(_) => Extern::Global(v.as_number().unwrap_or(-1.0) as u32),
-            ImportDesc::Tag(_) => Extern::Tag(v.as_number().unwrap_or(-1.0) as u32),
+            // El tipo sale del modulo, no de `wasm.js`; el asa tiene que ser de ese tipo y conocida por JS.
+            desc => {
+                let (k, mk): (Ext, fn(u32) -> Extern) = match desc {
+                    ImportDesc::Table(_) => (Ext::Table, Extern::Table),
+                    ImportDesc::Memory(_) => (Ext::Memory, Extern::Memory),
+                    ImportDesc::Global(_) => (Ext::Global, Extern::Global),
+                    _ => (Ext::Tag, Extern::Tag),
+                };
+                match exposed(st, v, k) {
+                    Some(h) => mk(h),
+                    None => return err(rt, "L:WebAssembly.Instance(): import is not a WebAssembly object of the right kind"),
+                }
+            }
         };
         externs.push(e);
     }
@@ -695,13 +767,23 @@ fn instantiate(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult
                 st.borrow_mut().store = Some(store);
                 ("function", w?)
             }
-            Extern::Table(t) => ("table", Value::number(t as f64)),
+            Extern::Table(t) => {
+                expose(st, Ext::Table, t);
+                ("table", Value::number(t as f64))
+            }
             Extern::Memory(mm) => {
+                expose(st, Ext::Memory, mm);
                 ensure_buffer(cx, st, rt, mm)?;
                 ("memory", Value::number(mm as f64))
             }
-            Extern::Global(g) => ("global", Value::number(g as f64)),
-            Extern::Tag(t) => ("tag", Value::number(t as f64)),
+            Extern::Global(g) => {
+                expose(st, Ext::Global, g);
+                ("global", Value::number(g as f64))
+            }
+            Extern::Tag(t) => {
+                expose(st, Ext::Tag, t);
+                ("tag", Value::number(t as f64))
+            }
         };
         let items = [rt.string(&name).map_err(|e| cx.jerr(e))?, rt.string(kind).map_err(|e| cx.jerr(e))?, h];
         out.push(rt.array(&items).map_err(|e| cx.jerr(e))?);
@@ -713,6 +795,9 @@ fn instantiate(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult
 /// Llama a la funcion del almacen `arg0` con los argumentos planos `arg1`; resultados planos.
 fn call_func(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let f = handle(call, 0);
+    if !st.borrow().func_wrappers.contains_key(&f) {
+        return err(rt, "T:invalid function");
+    }
     let flat = read_flat(cx, rt, call.arg(1))?;
     let Some(ft) = with_store(st, |s| s.func_type(f).cloned()) else { return Err(no_store(cx, rt)) };
     let Some(ft) = ft else { return err(rt, "T:invalid function") };
@@ -772,6 +857,7 @@ fn mem_new(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let r = with_store(st, |s| s.alloc_memory(initial, max, false, false));
     match r {
         Some(Ok(m)) => {
+            expose(st, Ext::Memory, m);
             ensure_buffer(cx, st, rt, m)?;
             Ok(Value::number(m as f64))
         }
@@ -781,13 +867,18 @@ fn mem_new(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 }
 
 fn mem_buffer(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-    ensure_buffer(cx, st, rt, handle(call, 0))
+    let Some(m) = exposed(st, call.arg(0), Ext::Memory) else { return err(rt, "T:invalid memory") };
+    ensure_buffer(cx, st, rt, m)
 }
 
-/// `Memory.prototype.grow`: separa el buffer actual, crece (cobrando el presupuesto) y crea otro.
+/// `Memory.prototype.grow`: si cabe (maximo y presupuesto), separa el buffer actual, crece y crea otro;
+/// si no, RangeError sin tocar el buffer.
 fn mem_grow(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-    let m = handle(call, 0);
+    let Some(m) = exposed(st, call.arg(0), Ext::Memory) else { return err(rt, "T:invalid memory") };
     let delta = arg_num(call, 1) as u64;
+    if with_store(st, |s| s.memory_can_grow(m, delta)) != Some(true) {
+        return err(rt, "G:WebAssembly.Memory.grow(): Maximum memory size exceeded");
+    }
     let old_buf = st.borrow().bufs.get(&m).map(|b| b.get(rt));
     if let Some(b) = old_buf {
         let Some(data) = rt.wasm_buffer_detach(b) else { return Err(cx.type_error(rt, "WebAssembly memory is not available")) };
@@ -805,7 +896,8 @@ fn mem_grow(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 }
 
 fn mem_info(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-    let Some(Some((pages, max, m64))) = with_store(st, |s| s.memory_info(handle(call, 0))) else { return err(rt, "T:invalid memory") };
+    let Some(m) = exposed(st, call.arg(0), Ext::Memory) else { return err(rt, "T:invalid memory") };
+    let Some(Some((pages, max, m64))) = with_store(st, |s| s.memory_info(m)) else { return err(rt, "T:invalid memory") };
     let max = max.map_or(Value::UNDEFINED, |x| Value::number(x as f64));
     rt.array(&[Value::number(pages as f64), max, Value::boolean(m64)]).map_err(|e| cx.jerr(e))
 }
@@ -841,14 +933,18 @@ fn tab_new(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         Err(m) => return Err(cx.type_error(rt, &m)),
     };
     match with_store(st, |s| s.alloc_table(rt_, initial, max, false, init)) {
-        Some(Ok(t)) => Ok(Value::number(t as f64)),
+        Some(Ok(t)) => {
+            expose(st, Ext::Table, t);
+            Ok(Value::number(t as f64))
+        }
         Some(Err(_)) => err(rt, "G:WebAssembly.Table(): could not allocate table"),
         None => Err(no_store(cx, rt)),
     }
 }
 
 fn tab_get(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-    let r = with_store(st, |s| s.table_get(handle(call, 0), arg_num(call, 1) as u64));
+    let Some(t) = exposed(st, call.arg(0), Ext::Table) else { return err(rt, "T:invalid table") };
+    let r = with_store(st, |s| s.table_get(t, arg_num(call, 1) as u64));
     match r.flatten() {
         Some(v) => val_out(cx, st, rt, &v),
         None => err(rt, "G:WebAssembly.Table.get(): invalid index"),
@@ -856,7 +952,7 @@ fn tab_get(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 }
 
 fn tab_set(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-    let t = handle(call, 0);
+    let Some(t) = exposed(st, call.arg(0), Ext::Table) else { return err(rt, "T:invalid table") };
     let Some(Some(et)) = with_store(st, |s| s.table_elem_type(t)) else { return err(rt, "T:invalid table") };
     let flat = read_flat(cx, rt, call.arg(2))?;
     let v = match conv_one(cx, st, rt, ValType::Ref(et), &flat)? {
@@ -871,7 +967,7 @@ fn tab_set(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 }
 
 fn tab_grow(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-    let t = handle(call, 0);
+    let Some(t) = exposed(st, call.arg(0), Ext::Table) else { return err(rt, "T:invalid table") };
     let Some(Some(et)) = with_store(st, |s| s.table_elem_type(t)) else { return err(rt, "T:invalid table") };
     let flat = read_flat(cx, rt, call.arg(2))?;
     let v = match conv_one(cx, st, rt, ValType::Ref(et), &flat)? {
@@ -885,7 +981,7 @@ fn tab_grow(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 }
 
 fn tab_info(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-    let t = handle(call, 0);
+    let Some(t) = exposed(st, call.arg(0), Ext::Table) else { return err(rt, "T:invalid table") };
     let Some((Some(n), Some(et))) = with_store(st, |s| (s.table_size(t), s.table_elem_type(t))) else { return err(rt, "T:invalid table") };
     let name = rt.string(type_name(ValType::Ref(et))).map_err(|e| cx.jerr(e))?;
     rt.array(&[Value::number(n as f64), name]).map_err(|e| cx.jerr(e))
@@ -903,8 +999,8 @@ fn glob_new(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         }
     } else {
         let pair = read_flat(cx, rt, call.arg(3))?;
-        let mid = pair.first().and_then(|v| v.as_number()).unwrap_or(-1.0) as usize;
-        let idx = pair.get(1).and_then(|v| v.as_number()).unwrap_or(-1.0) as usize;
+        let mid = pair.first().and_then(|v| strict(*v)).unwrap_or(u32::MAX) as usize;
+        let idx = pair.get(1).and_then(|v| strict(*v)).unwrap_or(u32::MAX) as usize;
         let Some(m) = st.borrow().modules.get(mid).cloned() else { return err(rt, "T:invalid module") };
         let Some(ImportDesc::Global(g)) = m.module.imports.get(idx).map(|i| i.desc.clone()) else { return err(rt, "T:invalid import") };
         let Some(map) = with_store(st, |s| s.module_types(&m.module)) else { return Err(no_store(cx, rt)) };
@@ -916,20 +1012,24 @@ fn glob_new(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         Err(m) => return Err(cx.type_error(rt, &m)),
     };
     match with_store(st, |s| s.alloc_global(t, mutable, v)) {
-        Some(g) => Ok(Value::number(g as f64)),
+        Some(g) => {
+            expose(st, Ext::Global, g);
+            Ok(Value::number(g as f64))
+        }
         None => Err(no_store(cx, rt)),
     }
 }
 
 fn glob_get(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-    match with_store(st, |s| s.global_get(handle(call, 0))).flatten() {
+    let Some(g) = exposed(st, call.arg(0), Ext::Global) else { return err(rt, "T:invalid global") };
+    match with_store(st, |s| s.global_get(g)).flatten() {
         Some(v) => val_out(cx, st, rt, &v),
         None => err(rt, "T:invalid global"),
     }
 }
 
 fn glob_set(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-    let g = handle(call, 0);
+    let Some(g) = exposed(st, call.arg(0), Ext::Global) else { return err(rt, "T:invalid global") };
     let Some(Some(gt)) = with_store(st, |s| s.global_type(g)) else { return err(rt, "T:invalid global") };
     if !gt.mutable {
         return err(rt, "T:WebAssembly.Global.value: Can't set the value of an immutable global.");
@@ -945,7 +1045,8 @@ fn glob_set(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 
 /// `[codigo de conversion, mutable, nombre del tipo]` de una global.
 fn glob_type(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-    let Some(Some(gt)) = with_store(st, |s| s.global_type(handle(call, 0))) else { return err(rt, "T:invalid global") };
+    let Some(g) = exposed(st, call.arg(0), Ext::Global) else { return err(rt, "T:invalid global") };
+    let Some(Some(gt)) = with_store(st, |s| s.global_type(g)) else { return err(rt, "T:invalid global") };
     let c = rt.string(&code(gt.val).to_string()).map_err(|e| cx.jerr(e))?;
     let n = rt.string(type_name(gt.val)).map_err(|e| cx.jerr(e))?;
     rt.array(&[c, Value::boolean(gt.mutable), n]).map_err(|e| cx.jerr(e))
@@ -963,21 +1064,25 @@ fn tag_new(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         }
     }
     match with_store(st, |s| s.alloc_tag(&FuncType { params, results: vec![] })) {
-        Some(t) => Ok(Value::number(t as f64)),
+        Some(t) => {
+            expose(st, Ext::Tag, t);
+            Ok(Value::number(t as f64))
+        }
         None => Err(no_store(cx, rt)),
     }
 }
 
 /// Codigos de conversion de los parametros de una etiqueta.
 fn tag_sig(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-    let Some(Some(p)) = with_store(st, |s| s.tag_params(handle(call, 0))) else { return err(rt, "T:invalid tag") };
+    let Some(t) = exposed(st, call.arg(0), Ext::Tag) else { return err(rt, "T:invalid tag") };
+    let Some(Some(p)) = with_store(st, |s| s.tag_params(t)) else { return err(rt, "T:invalid tag") };
     let s = codes(&p);
     rt.string(&s).map_err(|e| cx.jerr(e))
 }
 
 /// `Exception(etiqueta, carga plana, objeto)`: crea la excepcion y anota el objeto que la representa.
 fn exn_new(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-    let tag = handle(call, 0);
+    let Some(tag) = exposed(st, call.arg(0), Ext::Tag) else { return err(rt, "T:invalid tag") };
     let Some(Some(params)) = with_store(st, |s| s.tag_params(tag)) else { return err(rt, "T:invalid tag") };
     let flat = read_flat(cx, rt, call.arg(1))?;
     let Some(mut store) = st.borrow_mut().store.take() else { return Err(no_store(cx, rt)) };
@@ -1008,7 +1113,11 @@ fn exn_new(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 
 /// `[etiqueta, carga plana]` de una excepcion.
 fn exn_info(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-    let Some(Some((tag, vals))) = with_store(st, |s| s.exception(handle(call, 0))) else { return err(rt, "T:invalid exception") };
+    let e = handle(call, 0);
+    if !st.borrow().exn_wrappers.contains_key(&e) {
+        return err(rt, "T:invalid exception");
+    }
+    let Some(Some((tag, vals))) = with_store(st, |s| s.exception(e)) else { return err(rt, "T:invalid exception") };
     let Some(mut store) = st.borrow_mut().store.take() else { return Err(no_store(cx, rt)) };
     let mut out = Vec::new();
     let mut r = Ok(());

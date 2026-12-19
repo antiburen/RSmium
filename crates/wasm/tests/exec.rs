@@ -331,3 +331,40 @@ fn asking_for_more_than_allowed_fails_cleanly() {
     assert_eq!(s.memory_grow(m, 65535), None);
     assert_eq!(s.memory_grow(m, 1), Some(1));
 }
+
+#[test]
+fn tables_and_gc_heap_are_charged_to_the_budget() {
+    use rsm_wasm::types::RefType;
+    use rsm_wasm::{InstantiateError, MemoryBudget};
+    use std::sync::Arc;
+    let budget = Arc::new(MemoryBudget::new(1 << 20));
+    let mut h = TestHost::default();
+    let mut s = Store::new();
+    s.set_memory_budget(budget.clone());
+    let i = {
+        let cm = rsm_wasm::compile(&wasm(
+            r#"(module (type $a (array (mut i8))) (table 1000 funcref)
+                (func (export "tgrow") (param i32) (result i32) (table.grow (ref.null func) (local.get 0)))
+                (func (export "arr") (param i32) (result i32) (array.len (array.new_default $a (local.get 0)))))"#,
+        ))
+        .expect("compila");
+        s.instantiate(&cm, &[], &mut h).expect("instancia")
+    };
+    let base = budget.used();
+    assert!(base >= 8000, "la tabla se cobra: {base}");
+    let tgrow = func(&s, i, "tgrow");
+    assert_eq!(s.call(tgrow, &[Val::I32(1000)], &mut h), Ok(vec![Val::I32(1000)]));
+    assert_eq!(budget.used(), base + 8000);
+    // Una tabla que no cabe en el presupuesto falla sin reservar.
+    assert_eq!(s.call(tgrow, &[Val::I32(1 << 20)], &mut h), Ok(vec![Val::I32(-1)]));
+    assert_eq!(budget.used(), base + 8000);
+    assert!(matches!(s.alloc_table(RefType::FUNCREF, 1 << 20, None, false, Val::FuncRef(None)), Err(InstantiateError::Resource(_))));
+    // El monton de GC tambien: un array mayor que lo que queda es un trap de memoria.
+    let arr = func(&s, i, "arr");
+    let used = budget.used();
+    assert_eq!(s.call(arr, &[Val::I32(1000)], &mut h), Ok(vec![Val::I32(1000)]));
+    assert!(budget.used() > used + 1000);
+    assert_eq!(s.call(arr, &[Val::I32(2 << 20)], &mut h).unwrap_err().kind, TrapKind::OutOfMemory);
+    drop(s);
+    assert_eq!(budget.used(), 0, "todo se devuelve al soltar el almacen");
+}
