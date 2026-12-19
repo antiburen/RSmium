@@ -114,6 +114,33 @@ fn job(heavy: bool, bytes: usize, work: impl FnOnce() -> Outcome + Send + 'stati
     Ok(Job { heavy, bytes, work: Box::new(work) })
 }
 
+/// Cota de lo que ocupa el resultado de generar una clave.
+fn generated_bytes(n: &Normalized) -> usize {
+    let num = |m: &str| n.members.iter().find(|(k, _)| *k == m).and_then(|(_, v)| if let c::Value::Num(x) = v { Some(*x as usize) } else { None });
+    match n.alg {
+        c::Alg::Hmac => num("length").map_or(128, |l| l.div_ceil(8)),
+        a if is_rsa(a) => num("modulusLength").map_or(0, |l| l.div_ceil(8) * 6),
+        _ => 256,
+    }
+}
+
+/// Cota del secreto que da `deriveBits` (o la clave derivada).
+fn derived_bytes(length: Option<u32>) -> usize {
+    length.map_or(256, |l| (l as usize).div_ceil(8))
+}
+
+/// Cota de la clave que deriva `deriveKey` (su `length` o el bloque del resumen de HMAC).
+fn derived_key_bytes(n: &Normalized) -> usize {
+    n.members
+        .iter()
+        .find(|(k, _)| *k == "length")
+        .and_then(|(_, v)| if let c::Value::Num(x) = v { Some(*x) } else { None })
+        .map_or(256, |l| derived_bytes(Some(l)))
+}
+
+/// Resultados de tamano acotado pequeno (resumenes, firmas, claves exportadas): su cota.
+const SMALL_RESULT: usize = 16 * 1024;
+
 /// Bytes copiados en los parametros de un algoritmo (`iv`, `additionalData`, `label`...).
 fn n_bytes(n: &Normalized) -> usize {
     n.members.iter().map(|(_, v)| if let c::Value::Bytes(b) = v { b.len() } else { 0 }).sum()
@@ -310,7 +337,7 @@ fn encrypt(cx: &Cx, rt: &mut Runtime, call: &CallInfo, decrypt: bool) -> HostRes
         let n = normalize(cx, rt, call.arg(0), if decrypt { Op::Decrypt } else { Op::Encrypt })?;
         let data = bytes(rt, data)?;
         let heavy = (decrypt && is_rsa(n.alg)) || data.len() > LARGE;
-        job(heavy, data.len() + n_bytes(&n), move || {
+        job(heavy, 2 * data.len() + 16 + n_bytes(&n), move || {
             let out = if decrypt { c::decrypt(&n, &key, &data) } else { c::encrypt(&n, &key, &data) };
             out.map(bytes_out)
         })
@@ -324,7 +351,7 @@ fn sign(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let data = is_buffer(rt, call.arg(2))?;
         let n = normalize(cx, rt, call.arg(0), Op::Sign)?;
         let data = bytes(rt, data)?;
-        job(is_rsa(n.alg) || data.len() > LARGE, data.len() + n_bytes(&n), move || c::sign(&n, &key, &data).map(bytes_out))
+        job(is_rsa(n.alg) || data.len() > LARGE, data.len() + SMALL_RESULT + n_bytes(&n), move || c::sign(&n, &key, &data).map(bytes_out))
     })
 }
 
@@ -346,7 +373,7 @@ fn digest(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let data = is_buffer(rt, call.arg(1))?;
         let n = normalize(cx, rt, call.arg(0), Op::Digest)?;
         let data = bytes(rt, data)?;
-        job(data.len() > LARGE, data.len(), move || c::digest(&n, &data).map(bytes_out))
+        job(data.len() > LARGE, data.len() + SMALL_RESULT, move || c::digest(&n, &data).map(bytes_out))
     })
 }
 
@@ -356,7 +383,7 @@ fn generate_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let extractable = to_bool(rt, call.arg(1));
         let u = usages(cx, rt, call.arg(2))?;
         let n = normalize(cx, rt, call.arg(0), Op::GenerateKey)?;
-        job(is_rsa(n.alg), n_bytes(&n), move || c::generate_key(&n, extractable, u).map(Out::Generated))
+        job(is_rsa(n.alg), n_bytes(&n) + generated_bytes(&n), move || c::generate_key(&n, extractable, u).map(Out::Generated))
     })
 }
 
@@ -376,7 +403,7 @@ fn derive_bits(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let key = key_arg(cx, rt, call.arg(1))?;
         let length = length_arg(cx, rt, call.arg(2))?;
         let n = normalize(cx, rt, call.arg(0), Op::DeriveBits)?;
-        job(slow_kdf(&n), n_bytes(&n), move || c::derive_bits(&n, &key, length).map(bytes_out))
+        job(slow_kdf(&n), n_bytes(&n) + derived_bytes(length), move || c::derive_bits(&n, &key, length).map(bytes_out))
     })
 }
 
@@ -389,7 +416,9 @@ fn derive_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let n = normalize(cx, rt, call.arg(0), Op::DeriveBits)?;
         let import = normalize(cx, rt, call.arg(2), Op::ImportKey)?;
         let length = normalize(cx, rt, call.arg(2), Op::GetKeyLength)?;
-        job(slow_kdf(&n), n_bytes(&n) + n_bytes(&import), move || c::derive_key(&n, &base, &import, &length, extractable, u).map(|k| Out::Key(Box::new(k))))
+        job(slow_kdf(&n), n_bytes(&n) + n_bytes(&import) + derived_key_bytes(&length), move || {
+            c::derive_key(&n, &base, &import, &length, extractable, u).map(|k| Out::Key(Box::new(k)))
+        })
     })
 }
 
@@ -410,7 +439,7 @@ fn import_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             KeyData::Jwk(_) => 0,
         };
         // Importar una privada RSA la comprueba con una firma de prueba.
-        job(is_rsa(n.alg), held, move || c::import_key(f, &data, &n, extractable, u).map(|k| Out::Key(Box::new(k))))
+        job(is_rsa(n.alg), 2 * held + SMALL_RESULT, move || c::import_key(f, &data, &n, extractable, u).map(|k| Out::Key(Box::new(k))))
     })
 }
 
@@ -419,7 +448,7 @@ fn export_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         args(cx, rt, call, 2)?;
         let f = format(cx, rt, call.arg(0))?;
         let key = key_arg(cx, rt, call.arg(1))?;
-        job(false, 0, move || c::export_key(f, &key).map(Out::Data))
+        job(false, SMALL_RESULT, move || c::export_key(f, &key).map(Out::Data))
     })
 }
 
@@ -439,7 +468,7 @@ fn wrap_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let key = key_arg(cx, rt, call.arg(1))?;
         let wrapping = key_arg(cx, rt, call.arg(2))?;
         let n = normalize_wrap(cx, rt, call.arg(3), false)?;
-        job(false, n_bytes(&n), move || c::wrap_key(f, &key, &wrapping, &n).map(bytes_out))
+        job(false, n_bytes(&n) + SMALL_RESULT, move || c::wrap_key(f, &key, &wrapping, &n).map(bytes_out))
     })
 }
 
@@ -455,7 +484,7 @@ fn unwrap_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let import = normalize(cx, rt, call.arg(4), Op::ImportKey)?;
         let wrapped = bytes(rt, wrapped)?;
         let heavy = is_rsa(n.alg) || is_rsa(import.alg);
-        job(heavy, wrapped.len() + n_bytes(&n) + n_bytes(&import), move || {
+        job(heavy, 2 * wrapped.len() + n_bytes(&n) + n_bytes(&import), move || {
             c::unwrap_key(f, &wrapped, &unwrapping, &n, &import, extractable, u).map(|k| Out::Key(Box::new(k)))
         })
     })

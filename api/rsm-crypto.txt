@@ -125,6 +125,9 @@ der: struct Reader<'a>
 enum Error
 enum Hash
 fn wipe(buf: &mut [u8])
+hmac: const MAX_HMAC_BITS: u32
+hmac: const MAX_PBKDF2_BYTES: usize
+hmac: const MAX_PBKDF2_WORK: u64
 impl Alg
 impl Drop for Jwk
 impl Drop for KeyData
@@ -215,7 +218,10 @@ ops: fn sign(n: &Normalized, key: &Key, data: &[u8]) -> Result<Vec<u8>, Error>
 ops: fn unwrap_key(format: Format, wrapped: &[u8], unwrapping: &Key, n: &Normalized, import: &Normalized, extractable: bool, usages: Usages) -> Result<Key, Error>
 ops: fn verify(n: &Normalized, key: &Key, signature: &[u8], data: &[u8]) -> Result<bool, Error>
 ops: fn wrap_key(format: Format, key: &Key, wrapping: &Key, n: &Normalized) -> Result<Vec<u8>, Error>
+rsa: const MAX_GENERATE_BITS: u32
 use alg::{Alg, Member, Normalized, Op, Ty, Value, dictionary}
+use hmac::{MAX_HMAC_BITS, MAX_PBKDF2_BYTES, MAX_PBKDF2_WORK}
 use jwk::Jwk
 use key::{AlgValue, Key, KeyAlgorithm, KeyType, Usage, Usages}
 use ops::{ Format, Generated, KeyData, decrypt, derive_bits, derive_key, digest, encrypt, export_key, generate_key, import_key, sign, unwrap_key, verify, wrap_key }
+use rsa::MAX_GENERATE_BITS

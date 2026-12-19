@@ -1,19 +1,25 @@
 //! Operaciones de WebCrypto en otros hilos del mismo proceso.
 //!
 //! Los pasos sincronos (WebIDL y normalizacion) se hacen en la llamada; lo costoso (generar RSA,
-//! operaciones con la privada RSA, PBKDF2 con muchas iteraciones, datos grandes) va a hasta
-//! [`MAX_THREADS`] hilos por ventana. Las promesas se resuelven en el hilo de la ventana, cada una en
-//! su tarea y en el orden en que se pidieron: una operacion rapida que llega detras de una lenta
-//! espera a que esta acabe. Lo barato, si no hay nada pendiente, se resuelve en la misma llamada.
+//! operaciones con la privada RSA, PBKDF2 con muchas iteraciones, datos grandes) va a un grupo de
+//! hasta [`MAX_PROCESS_THREADS`] hilos compartido por todas las ventanas del proceso, que atiende las
+//! ventanas por turnos (una operacion de cada una). Las promesas se resuelven en el hilo de la ventana,
+//! cada una en su tarea y en el orden en que se pidieron: una operacion rapida que llega detras de una
+//! lenta espera a que esta acabe. Lo barato, si no hay nada pendiente, se resuelve en la misma llamada.
+//!
 //! Por ventana hay un tope de operaciones pendientes ([`MAX_IN_FLIGHT`]) y de bytes que retienen
-//! ([`MAX_PENDING_BYTES`]); lo que se pase se rechaza con `OperationError`.
+//! ([`MAX_PENDING_BYTES`]: datos y parametros copiados mas una cota del resultado, que se cuenta al
+//! encolar y se libera al entregar); lo que se pase se rechaza con `OperationError`. Cada operacion
+//! tiene ademas su trabajo acotado en `rsm-crypto` (claves HMAC, PBKDF2, generacion RSA), porque CNG
+//! las hace de una vez y no se pueden interrumpir.
 //!
 //! El material de las claves solo pasa entre hilos del renderer. Al cerrarse la ventana se suelta el
-//! estado: lo que aun no empezo se descarta (y se borra), los hilos acaban lo que tienen entre manos,
-//! tiran el resultado y terminan; ninguna promesa queda retenida.
+//! estado: lo que aun no empezo se descarta (y se borra), los hilos acaban lo que tienen entre manos
+//! (acotado), tiran el resultado y siguen con otras ventanas o terminan; ninguna promesa queda
+//! retenida.
 //!
 //! Sin hilos (workers, documentos en blanco o un integrador sin servicios para otros hilos) todo
-//! se hace en la llamada, como antes.
+//! se hace en la llamada.
 
 use crate::cx::{Cx, Res};
 use rsm_crypto as c;
@@ -21,13 +27,13 @@ use rsm_js::{Rooted, Runtime, Value};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-/// Hilos por ventana como mucho.
-const MAX_THREADS: usize = 4;
+/// Hilos de WebCrypto en todo el proceso como mucho; con todos ocupados, lo nuevo espera en cola.
+const MAX_PROCESS_THREADS: usize = 4;
 /// Operaciones pendientes por ventana como mucho (en cola, en curso o esperando su turno para
 /// resolverse); las siguientes se rechazan con `OperationError`.
 pub(crate) const MAX_IN_FLIGHT: usize = 4096;
 /// Bytes que pueden retener las operaciones pendientes de una ventana (datos y parametros
-/// copiados); la que se pase se rechaza con `OperationError`.
+/// copiados y la cota de su resultado); la que se pase se rechaza con `OperationError`.
 pub(crate) const MAX_PENDING_BYTES: usize = 256 << 20;
 
 /// Bytes de un resultado (material envuelto, secretos derivados...): se borran al soltarse.
@@ -62,7 +68,8 @@ pub(crate) struct Job {
 struct Queue {
     jobs: VecDeque<(u64, Work)>,
     done: Vec<(u64, Outcome)>,
-    threads: usize,
+    /// Esta ventana esta en la cola del grupo.
+    scheduled: bool,
     closed: bool,
 }
 
@@ -70,6 +77,24 @@ struct Shared {
     q: Mutex<Queue>,
     /// Despierta el bucle de la ventana (`ThreadServices::wake` del integrador).
     wake: Box<dyn Fn() + Send + Sync>,
+}
+
+/// Grupo de hilos del proceso: ventanas con trabajo pendiente, por turnos.
+struct Pool {
+    windows: VecDeque<Arc<Shared>>,
+    threads: usize,
+}
+
+static POOL: Mutex<Pool> = Mutex::new(Pool { windows: VecDeque::new(), threads: 0 });
+
+fn pool() -> std::sync::MutexGuard<'static, Pool> {
+    POOL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Hilos de WebCrypto vivos en el proceso (para las pruebas).
+#[doc(hidden)]
+pub fn live_threads() -> usize {
+    pool().threads
 }
 
 /// Estado de una ventana (en `Cx::crypto`).
@@ -89,15 +114,15 @@ struct Jobs {
 impl Drop for Jobs {
     fn drop(&mut self) {
         // La ventana se va: lo que no empezo se descarta y los hilos ya no entregan nada.
-        let (jobs, done) = match self.shared.q.lock() {
-            Ok(mut q) => {
-                q.closed = true;
-                (std::mem::take(&mut q.jobs), std::mem::take(&mut q.done))
-            }
-            Err(_) => return,
+        let (jobs, done) = {
+            let mut q = lock(&self.shared);
+            q.closed = true;
+            (std::mem::take(&mut q.jobs), std::mem::take(&mut q.done))
         };
         drop(jobs);
         drop(done);
+        // Y deja de estar en la cola del grupo.
+        pool().windows.retain(|w| !Arc::ptr_eq(w, &self.shared));
     }
 }
 
@@ -105,23 +130,35 @@ fn lock(s: &Shared) -> std::sync::MutexGuard<'_, Queue> {
     s.q.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Hilo de trabajo: atiende la cola hasta vaciarla o hasta que la ventana se cierre.
-fn run(shared: Arc<Shared>) {
-    loop {
-        let (id, work) = {
-            let mut q = lock(&shared);
-            match (q.closed, q.jobs.pop_front()) {
-                (false, Some(j)) => j,
-                _ => {
-                    q.threads -= 1;
-                    return;
-                }
+/// Siguiente operacion del grupo: la primera ventana de la cola da una y, si le quedan mas, vuelve
+/// al final. Orden de cerrojos: grupo y despues ventana.
+fn next_job() -> Option<(Arc<Shared>, u64, Work)> {
+    let mut p = pool();
+    while let Some(w) = p.windows.pop_front() {
+        let mut q = lock(&w);
+        let job = if q.closed { None } else { q.jobs.pop_front() };
+        let more = !q.closed && !q.jobs.is_empty();
+        q.scheduled = more;
+        drop(q);
+        if let Some((id, work)) = job {
+            if more {
+                p.windows.push_back(w.clone());
             }
-        };
-        // Un panico (no deberia haberlo) no deja la promesa sin resolver ni se lleva el hilo.
+            return Some((w, id, work));
+        }
+    }
+    p.threads -= 1;
+    None
+}
+
+/// Hilo del grupo: atiende operaciones hasta que no quede ninguna.
+fn run() {
+    while let Some((w, id, work)) = next_job() {
+        // Con `panic = "abort"` (perfil de release) un panico termina el proceso: esto solo sirve en
+        // las pruebas y en depuracion, donde evita que la promesa se quede sin resolver.
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
             .unwrap_or(Err(c::Error::Operation("The operation failed for an operation-specific reason")));
-        let mut q = lock(&shared);
+        let mut q = lock(&w);
         if q.closed {
             drop(q);
             drop(r);
@@ -129,7 +166,7 @@ fn run(shared: Arc<Shared>) {
         }
         q.done.push((id, r));
         drop(q);
-        (shared.wake)();
+        (w.wake)();
     }
 }
 
@@ -148,7 +185,7 @@ fn busy(cx: &Cx) -> bool {
 }
 
 /// Ejecuta `job` para la promesa `p`: en la llamada si es barato y no hay nada pendiente (o si no
-/// hay hilos), si no en otro hilo. `settle` pasa el resultado a JavaScript.
+/// hay hilos), si no en el grupo de hilos. `settle` pasa el resultado a JavaScript.
 pub(crate) fn submit(cx: &Cx, rt: &mut Runtime, p: Value, job: Job, settle: fn(&Cx, &mut Runtime, Value, Outcome) -> Res<()>) -> Res<()> {
     let threaded = if job.heavy || busy(cx) { services(cx) } else { None };
     let Some(wake) = threaded else {
@@ -157,7 +194,7 @@ pub(crate) fn submit(cx: &Cx, rt: &mut Runtime, p: Value, job: Job, settle: fn(&
     };
     let mut slot = cx.crypto.borrow_mut();
     if slot.as_ref().is_none_or(|b| !b.is::<Jobs>()) {
-        let shared = Arc::new(Shared { q: Mutex::new(Queue { jobs: VecDeque::new(), done: Vec::new(), threads: 0, closed: false }), wake });
+        let shared = Arc::new(Shared { q: Mutex::new(Queue { jobs: VecDeque::new(), done: Vec::new(), scheduled: false, closed: false }), wake });
         *slot = Some(Box::new(Jobs { shared, order: VecDeque::new(), pending_bytes: 0, results: HashMap::new(), next: 0, queued: 0 }));
     }
     let Some(jobs) = slot.as_mut().and_then(|b| b.downcast_mut::<Jobs>()) else { return Ok(()) };
@@ -174,33 +211,36 @@ pub(crate) fn submit(cx: &Cx, rt: &mut Runtime, p: Value, job: Job, settle: fn(&
     let id = jobs.next;
     jobs.next += 1;
     jobs.order.push_back((id, rt.root(p), job.bytes));
+    let shared = jobs.shared.clone();
+    drop(slot);
     let spawn = {
-        let mut q = lock(&jobs.shared);
+        let mut pl = pool();
+        let mut q = lock(&shared);
         q.jobs.push_back((id, job.work));
-        let more = q.threads < MAX_THREADS;
+        if !q.scheduled {
+            q.scheduled = true;
+            pl.windows.push_back(shared.clone());
+        }
+        drop(q);
+        let more = pl.threads < MAX_PROCESS_THREADS;
         if more {
-            q.threads += 1;
+            pl.threads += 1;
         }
         more
     };
-    if spawn {
-        let shared = jobs.shared.clone();
-        let started = std::thread::Builder::new().name("rsm-webcrypto".into()).spawn(move || run(shared));
-        if started.is_err() {
-            // Sin hilo nuevo: si no queda ninguno, se atiende aqui mismo.
-            let alone = {
-                let mut q = lock(&jobs.shared);
-                q.threads -= 1;
-                if q.threads == 0 {
-                    q.threads = 1;
-                    true
-                } else {
-                    false
-                }
-            };
-            if alone {
-                run(jobs.shared.clone());
+    if spawn && std::thread::Builder::new().name("rsm-webcrypto".into()).spawn(run).is_err() {
+        // Sin hilo nuevo: si no queda ninguno en el proceso, se atiende aqui mismo.
+        let alone = {
+            let mut pl = pool();
+            if pl.threads == 1 {
+                true
+            } else {
+                pl.threads -= 1;
+                false
             }
+        };
+        if alone {
+            run();
         }
     }
     Ok(())

@@ -165,8 +165,9 @@ fn limite_y_cierre_con_operaciones_en_curso() {
     drop(w);
 }
 
-/// Tambien hay un tope de bytes retenidos por las operaciones pendientes (256 MiB): con datos de
-/// 8 MiB, la operacion 33 se rechaza con `OperationError`; las anteriores terminan bien.
+/// Tambien hay un tope de bytes retenidos por las operaciones pendientes (256 MiB, contando datos y
+/// la cota del resultado): con datos de 8 MiB, la operacion 32 se rechaza con `OperationError`; las
+/// anteriores terminan bien.
 #[test]
 fn tope_de_bytes_pendientes() {
     let (mut w, _) = secure();
@@ -176,10 +177,46 @@ fn tope_de_bytes_pendientes() {
         var log = [];
         const big = new Uint8Array(8 << 20);
         let ok = 0;
-        for (let i = 0; i < 32; i++) crypto.subtle.digest('SHA-256', big).then(() => { if (++ok === 32) log.push('32 bien'); });
+        for (let i = 0; i < 31; i++) crypto.subtle.digest('SHA-256', big).then(() => { if (++ok === 31) log.push('31 bien'); });
         crypto.subtle.digest('SHA-256', big).then(() => log.push('aceptada'), e => log.push(e.name + ': ' + e.message));
         "#,
     );
     let r = pump(&mut w, 2);
-    assert_eq!(r, "OperationError: Too much data in pending cryptographic operations|32 bien");
+    assert_eq!(r, "OperationError: Too much data in pending cryptographic operations|31 bien");
+}
+
+/// Los resultados cuentan contra el tope de bytes: PBKDF2 de 32 KiB detras de 248 MiB de datos llena
+/// lo que queda y la siguiente se rechaza (antes solo contaba la sal y no se rechazaba ninguna).
+/// Una clave HMAC enorme se rechaza sin reservarla.
+#[test]
+fn resultados_cuentan_y_claves_hmac_acotadas() {
+    let (mut w, _) = secure();
+    js(
+        &mut w,
+        r#"
+        var log = [];
+        (async () => {
+          try { await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256', length: 0xFFFFFFF8 }, false, ['sign']); log.push('hmac enorme aceptada'); }
+          catch (e) { log.push('hmac ' + e.name); }
+          const k = await crypto.subtle.importKey('raw', new Uint8Array(8), 'PBKDF2', false, ['deriveBits']);
+          const big = new Uint8Array(8 << 20);
+          for (let i = 0; i < 31; i++) crypto.subtle.digest('SHA-256', big);
+          const alg = { name: 'PBKDF2', hash: 'SHA-256', salt: new Uint8Array(8), iterations: 10001 };
+          let first = -1;
+          const ps = [];
+          for (let i = 0; i < 400; i++) {
+            ps.push(crypto.subtle.deriveBits(alg, k, 32 * 1024 * 8).then(() => {}, e => { if (first < 0 && e.message.includes('Too much data')) first = i; }));
+          }
+          // Los rechazos se resuelven en la llamada: basta un turno de microtareas.
+          await Promise.resolve();
+          await null;
+          log.push('rechazo en ' + first);
+        })().catch(e => log.push('fallo ' + e));
+        "#,
+    );
+    let r = pump(&mut w, 2);
+    let mut it = r.split('|');
+    assert_eq!(it.next(), Some("hmac OperationError"), "{r}");
+    let first: i64 = it.next().and_then(|x| x.strip_prefix("rechazo en ")).and_then(|x| x.parse().ok()).unwrap_or(-1);
+    assert!((200..=256).contains(&first), "{r}");
 }

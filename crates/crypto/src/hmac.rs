@@ -8,6 +8,16 @@ use crate::pkix::{bad_usages, jwk_bytes, jwk_checks, key_ops};
 use crate::{Error, Hash, Secret, ct_eq, op_err};
 use rsm_sys::crypto::keys as sys;
 
+/// Mayor clave HMAC que se genera o se deriva, en bits (64 KiB). Las paginas usan claves del tamano
+/// del bloque del resumen; sin tope, una longitud de 2^32 bits pediria 512 MiB por clave.
+pub const MAX_HMAC_BITS: u32 = 1 << 19;
+/// Mayor salida de PBKDF2, en bytes (64 KiB).
+pub const MAX_PBKDF2_BYTES: usize = 64 * 1024;
+/// Mayor trabajo de PBKDF2: iteraciones por bloques de salida (unos segundos de CPU). Acota lo que
+/// tarda una operacion, porque CNG la hace de una vez y no se puede interrumpir: 600.000 iteraciones
+/// de un bloque (lo que usan los gestores de contrasenas) caben de sobra.
+pub const MAX_PBKDF2_WORK: u64 = 1 << 24;
+
 const SIGN_VERIFY: Usages = Usages::of(&[Usage::Sign, Usage::Verify]);
 const DERIVE: Usages = Usages::of(&[Usage::DeriveKey, Usage::DeriveBits]);
 
@@ -28,6 +38,7 @@ pub fn generate(n: &Normalized, extractable: bool, usages: Usages) -> Result<Key
     let length = match n.num("length") {
         None => hash.block_bits(),
         Some(0) => return Err(Error::Operation("The HMAC key length must not be zero")),
+        Some(l) if l > MAX_HMAC_BITS => return Err(Error::Operation("The HMAC key length is too large")),
         Some(l) => l,
     };
     let mut b = vec![0u8; length.div_ceil(8) as usize];
@@ -45,6 +56,7 @@ pub fn get_key_length(n: &Normalized) -> Result<u32, Error> {
     match n.num("length") {
         None => Ok(n.hash()?.block_bits()),
         Some(0) => Err(Error::Type("The HMAC key length must not be zero")),
+        Some(l) if l > MAX_HMAC_BITS => Err(Error::Operation("The HMAC key length is too large")),
         Some(l) => Ok(l),
     }
 }
@@ -154,6 +166,10 @@ pub fn derive(n: &Normalized, key: &Key, length: Option<u32>) -> Result<Vec<u8>,
             if iterations == 0 {
                 return Err(Error::Operation("The iterations must not be zero"));
             }
+            let blocks = len.div_ceil(hash.len()) as u64;
+            if len > MAX_PBKDF2_BYTES || (iterations as u64).saturating_mul(blocks) > MAX_PBKDF2_WORK {
+                return Err(Error::Operation("The PBKDF2 parameters are too large"));
+            }
             let mut out = vec![0u8; len];
             if len > 0 {
                 sys::pbkdf2(hash.sys(), ikm, salt, iterations as u64, &mut out).map_err(op_err)?;
@@ -197,6 +213,31 @@ mod tests {
 
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn topes_de_trabajo() {
+        use crate::alg::{Op, Value, dictionary};
+        use crate::key::Usage;
+        let norm = |op, name, m: Vec<(&'static str, Value)>| {
+            let mut n = Normalized::new(dictionary(op, name).unwrap().0);
+            n.members = m;
+            n
+        };
+        // Clave HMAC demasiado larga: se rechaza sin reservarla.
+        let g = norm(Op::GenerateKey, "HMAC", vec![("hash", Value::Hash(Hash::Sha256)), ("length", Value::Num(MAX_HMAC_BITS + 8))]);
+        assert!(matches!(generate(&g, false, Usages::of(&[Usage::Sign])), Err(Error::Operation(_))));
+        let g = norm(Op::GenerateKey, "HMAC", vec![("hash", Value::Hash(Hash::Sha256)), ("length", Value::Num(MAX_HMAC_BITS))]);
+        assert!(generate(&g, false, Usages::of(&[Usage::Sign])).is_ok());
+        // PBKDF2: iteraciones por bloques acotadas, y la salida.
+        let k = import_kdf(Format::Raw, &KeyData::Bytes(vec![1; 8]), &Normalized::new(Alg::Pbkdf2), false, Usages::of(&[Usage::DeriveBits])).unwrap();
+        let p = |it: u32| {
+            norm(Op::DeriveBits, "PBKDF2", vec![("hash", Value::Hash(Hash::Sha1)), ("iterations", Value::Num(it)), ("salt", Value::Bytes(vec![2; 8]))])
+        };
+        assert!(matches!(derive(&p(u32::MAX), &k, Some(160)), Err(Error::Operation(_))));
+        assert!(derive(&p(1 << 23), &k, Some(320)).is_ok());
+        assert!(matches!(derive(&p(1 << 23), &k, Some(480)), Err(Error::Operation(_))));
+        assert!(matches!(derive(&p(1), &k, Some((MAX_PBKDF2_BYTES as u32 + 1) * 8)), Err(Error::Operation(_))));
     }
 
     #[test]

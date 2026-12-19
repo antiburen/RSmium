@@ -24,11 +24,13 @@ mod rsa;
 mod store;
 
 pub use alg::{Alg, Member, Normalized, Op, Ty, Value, dictionary};
+pub use hmac::{MAX_HMAC_BITS, MAX_PBKDF2_BYTES, MAX_PBKDF2_WORK};
 pub use jwk::Jwk;
 pub use key::{AlgValue, Key, KeyAlgorithm, KeyType, Usage, Usages};
 pub use ops::{
     Format, Generated, KeyData, decrypt, derive_bits, derive_key, digest, encrypt, export_key, generate_key, import_key, sign, unwrap_key, verify, wrap_key,
 };
+pub use rsa::MAX_GENERATE_BITS;
 
 use rsm_sys::crypto::HashAlg;
 

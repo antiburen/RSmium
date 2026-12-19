@@ -17,10 +17,14 @@ Ed25519 (CNG no lo tiene) y X25519 (el de CNG rechaza claves publicas que RFC 77
 los valida CNG).
 
 Lo costoso (generar e importar RSA, operaciones con la privada RSA, PBKDF2 con mas de 10.000 iteraciones, datos de mas de
-1 MiB) se hace en hasta 4 hilos por ventana del propio renderer; lo barato, si no hay nada pendiente, en la misma llamada. Las
-promesas se resuelven en el hilo de la ventana, una por tarea y en el orden en que se pidieron. Como mucho 4096 operaciones
-pendientes por ventana (la siguiente, `OperationError`); al cerrar la ventana se descarta lo que no empezo y los hilos tiran
-lo que tenian a medias.
+1 MiB) se hace en un grupo de hasta 4 hilos para todo el renderer, que atiende las ventanas por turnos; lo demas espera en
+cola. Las promesas se resuelven en el hilo de la ventana, en el orden en que se pidieron. Por ventana, como mucho 4096
+operaciones pendientes y 256 MiB retenidos por ellas (datos, parametros y la cota de su resultado); lo que se pase da
+`OperationError`. Al cerrar la ventana se descarta lo que no empezo y los hilos tiran lo que tenian a medias. Como CNG hace
+cada operacion de una vez y no se puede interrumpir, el trabajo de cada una esta acotado: claves HMAC de hasta 64 KiB
+(generadas o derivadas), PBKDF2 con salida de hasta 64 KiB e iteraciones por bloques de salida hasta 2^24 (600.000
+iteraciones de un bloque, lo de los gestores de contrasenas, caben de sobra) y generacion RSA hasta 8192 bits; por encima,
+`OperationError`. Chrome no tiene estos topes.
 
 Vectores de Wycheproof por la misma interfaz (`cargo x suites`, `crypto-vectores`): 6970 casos, todos conformes.
 
@@ -30,7 +34,9 @@ aplica las variantes `?1-1000` (`pbkdf2`, `hkdf`) y los workers del arnes agotan
 
 ## No soportado
 - `generateKey` de RSA con exponente distinto de 65537 (CNG no genera otros) y modulos que no son multiplo de 64 bits entre
-  512 y 16384: `OperationError`. Importar claves con otros exponentes si funciona.
+  512 y 8192: `OperationError`. Importar claves con otros exponentes, y de hasta 16384 bits, si funciona.
+- Lo barato (y, sin hilos, todo) se resuelve en la misma llamada, no en una tarea aparte como pide la especificacion: el
+  resultado ya esta cuando vuelve la llamada y sus reacciones corren en el siguiente punto de control de microtareas.
 - `CryptoKey` de otro realm (un marco en blanco del mismo runtime) como argumento o al clonarla: hoy `TypeError` y
   `DataCloneError`. WebIDL acepta cualquier objeto que implemente la interfaz sea cual sea su realm y Chrome acepta las claves
   de un iframe del mismo origen; se hara, con revision, cuando un sitio lo necesite. Como `this`, en cambio, una clave o un
