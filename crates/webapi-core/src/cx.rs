@@ -234,6 +234,8 @@ pub struct Cx {
     /// Documentos iniciales `about:blank` de sus marcos y, si esta ventana es uno, quien la contiene.
     pub blank: crate::blank::Blank,
     pub idb: crate::areas::IdbState,
+    /// Estado de WebCrypto (operaciones en otros hilos); lo maneja `rsm-webapi-crypto`.
+    pub crypto: RefCell<Option<Box<dyn std::any::Any>>>,
 }
 
 impl Cx {
@@ -272,6 +274,7 @@ impl Cx {
             realm: Cell::new(None),
             blank: Default::default(),
             idb: Default::default(),
+            crypto: RefCell::new(None),
         }
     }
 

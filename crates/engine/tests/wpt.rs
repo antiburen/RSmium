@@ -182,7 +182,14 @@ fn serve(t: &mut Test, server: &wptserve::Server, served: &mut (usize, usize)) -
             t.page.ws_notice(&mut t.host, socket, notice);
         }
     }
-    n
+    // Los medios de la pagina (`common::player`), con los bytes de este servidor.
+    let doc = t.host.doc_url.clone();
+    n + t.pump_media_with(&mut |url: &str, cors: rsm_engine::host::MediaCors| {
+        let u = rsm_url::Url::parse(url).ok()?;
+        let r = server.respond(&wptserve::Request::get_url(&u));
+        let cross = u.origin().serialize() != rsm_url::Url::parse(&doc).ok()?.origin().serialize();
+        (r.status == 200).then_some((r.body, cors == rsm_engine::host::MediaCors::None && cross))
+    })
 }
 
 fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, String)]) -> (usize, usize, String) {

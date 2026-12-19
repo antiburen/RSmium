@@ -166,6 +166,7 @@ renderer::engine: PageEngine: fn set_color_scheme(&mut self, host: &mut dyn Engi
 renderer::engine: PageEngine: fn set_environment(&mut self, host: &mut dyn EngineHost, env: Arc<Environment>)
 renderer::engine: PageEngine: fn set_media_formats(&mut self, formats: &[String])
 renderer::engine: PageEngine: fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool)
+renderer::engine: PageEngine: fn set_screen(&mut self, host: &mut dyn EngineHost, screen: rsm_webapi::ScreenInfo)
 renderer::engine: PageEngine: fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool)
 renderer::engine: PageEngine: fn set_zoom(&mut self, host: &mut dyn EngineHost, zoom: f32)
 renderer::engine: PageEngine: fn stop(&mut self, host: &mut dyn EngineHost)

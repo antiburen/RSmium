@@ -324,3 +324,106 @@ fn response_from_readable_stream() {
     js(&mut w, "1");
     assert_eq!(js(&mut w, "out.sort().join('|')"), "256:0,255|texto:3");
 }
+
+/// Codificacion del documento: URL, formularios, `characterSet` y `TextDecoder` con las heredadas.
+#[test]
+fn codificaciones() {
+    let html = r#"<!DOCTYPE html><form action="/enviar" method=get><input name=q value="日本"><input type=hidden name=_charset_><input name=e value="&#x1F600;"></form>
+        <form id=u action="/enviar" accept-charset="bogus utf-8"><input name=q value="日"></form>
+        <form id=m action="/enviar" method=post enctype="multipart/form-data"><input name=q value="日"></form>"#;
+    let (mut w, sh) = window_with(html, WindowOptions { url: "https://example.test/dir/page.html".into(), charset: "Shift_JIS".into(), ..Default::default() });
+    check(
+        &mut w,
+        r#"
+        eq(document.characterSet, 'Shift_JIS'); eq(document.charset, 'Shift_JIS'); eq(document.inputEncoding, 'Shift_JIS');
+        const a = document.createElement('a'); a.href = 'https://example.com/?日\u{1F600}#日';
+        eq(a.search, '?%93%FA%26%23128512%3B'); eq(a.hash, '#%E6%97%A5');
+        // TextDecoder: heredadas, fatal y BOM.
+        eq(new TextDecoder('shift_jis').decode(new Uint8Array([0x93, 0xfa, 0x96, 0x7b])), '日本');
+        eq(new TextDecoder('euc-kr').encoding, 'euc-kr'); eq(new TextDecoder('gb2312').encoding, 'gbk');
+        throws(() => new TextDecoder('big5', { fatal: true }).decode(new Uint8Array([0x81, 0x20])), 'TypeError');
+        const sj = new TextDecoder('shift_jis'); eq(sj.decode(new Uint8Array([0x93]), { stream: true }) + sj.decode(new Uint8Array([0xfa])), '日');
+        eq(new TextDecoder().decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x41])), 'A');
+        eq(new TextDecoder('utf-8', { ignoreBOM: true }).decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x41])), '\ufeffA');
+        eq(new TextDecoder('utf-16be').decode(new Uint8Array([0xfe, 0xff, 0, 0x41])), 'A');
+        const td = new TextDecoder('utf-8', { fatal: true });
+        throws(() => td.decode(new Uint8Array([0xff, 0x41]), { stream: true }), 'TypeError'); eq(td.decode(new Uint8Array([0x41])), 'A');
+        "#,
+    );
+    check(&mut w, "document.forms[0].submit();");
+    check(&mut w, "document.getElementById('u').submit();");
+    check(&mut w, "document.getElementById('m').submit();");
+    let nav = sh.navigations.borrow();
+    assert_eq!(nav[0].url, "https://example.test/enviar?q=%93%FA%96%7B&_charset_=Shift_JIS&e=%26%23128512%3B");
+    assert_eq!(nav[1].url, "https://example.test/enviar?q=%E6%97%A5");
+    let body = nav[2].body.as_deref().unwrap_or_default();
+    assert!(body.windows(10).any(|w| w == b"q\"\r\n\r\n\x93\xFA\r\n"), "{}", String::from_utf8_lossy(body));
+}
+
+/// XHR decodifica el texto con el `charset` de la respuesta o de `overrideMimeType`; `fetch`, siempre UTF-8.
+#[test]
+fn texto_de_respuestas_con_charset() {
+    let (mut w, sh) = window();
+    check(
+        &mut w,
+        r#"
+        window.out = [];
+        const x = new XMLHttpRequest(); x.open('GET', '/a'); x.onload = () => out.push(x.responseText); x.send();
+        const y = new XMLHttpRequest(); y.open('GET', '/b'); y.overrideMimeType('text/plain; charset=euc-kr'); y.onload = () => out.push(y.response); y.send();
+        fetch('/c').then(r => r.text()).then(t => out.push(t));
+        "#,
+    );
+    let ids: Vec<RequestId> = sh.fetches.borrow().iter().map(|f| f.0).collect();
+    respond(&mut w, ids[0], 200, "text/plain; charset=Shift_JIS", b"\x93\xFA");
+    respond(&mut w, ids[1], 200, "text/plain; charset=shift_jis", b"\xC7\xD1");
+    respond(&mut w, ids[2], 200, "text/plain; charset=shift_jis", "日".as_bytes());
+    w.run_tasks(10);
+    assert_eq!(js(&mut w, "out.join(',')"), "日,한,日");
+}
+
+/// En cualquier codificacion del documento, lo que no se puede codificar en la consulta de una URL
+/// sale como `%26%23NNNN%3B`: nunca como `&`, `#` o `=` sueltos que cambien la estructura de la URL.
+#[test]
+fn consulta_no_representable_no_cambia_la_url() {
+    for charset in ["Shift_JIS", "EUC-JP", "ISO-2022-JP", "GBK", "gb18030", "Big5", "EUC-KR", "windows-1252", "KOI8-R", "x-user-defined"] {
+        let (mut w, _) = window_with("<!DOCTYPE html>", WindowOptions { url: "https://example.test/".into(), charset: charset.into(), ..Default::default() });
+        let r = js(
+            &mut w,
+            "const a = document.createElement('a'); a.href = 'https://h.test/p?a=\\u{1F600}\\u{10FFFF}&b=\\u{E5E5}#f'; [a.pathname, a.search, a.hash, new URLSearchParams(a.search).get('b') === null ? 'sin b' : 'con b'].join(' ')",
+        );
+        let (path, rest) = r.split_once(' ').unwrap();
+        let (search, rest) = rest.split_once(' ').unwrap();
+        assert_eq!(path, "/p", "{charset}");
+        // gb18030 lo codifica todo salvo U+E5E5.
+        if charset == "gb18030" {
+            assert!(search.ends_with("&b=%26%2358853%3B"), "{charset}: {search}");
+        } else {
+            assert!(search.starts_with("?a=%26%23128512%3B%26%231114111%3B&b="), "{charset}: {search}");
+        }
+        assert_eq!(search.matches('&').count(), 1, "{charset}: {search}");
+        assert!(!search.contains('#') && !search[1..].contains('?'), "{charset}: {search}");
+        assert_eq!(rest, "#f con b", "{charset}");
+    }
+}
+
+/// En un documento ISO-2022-JP, los caracteres que si caben (cuyos bytes JIS incluyen `&` y `=`)
+/// salen escapados enteros en la consulta: la URL no gana parametros.
+#[test]
+fn consulta_iso_2022_jp_no_gana_parametros() {
+    let (mut w, _) = window_with("<!DOCTYPE html>", WindowOptions { url: "https://example.test/".into(), charset: "ISO-2022-JP".into(), ..Default::default() });
+    let r = js(
+        &mut w,
+        "const a = document.createElement('a'); a.href = '/p?q=x\u{3b1}\u{8972}&r=1'; a.search + ' ' + [...new URLSearchParams(a.search).keys()].join(',')",
+    );
+    assert_eq!(r, "?q=x%1B%24%42%26%41%3D%31%1B%28%42&r=1 q,r");
+    // Tras `¥` o `‾` (estado Roman de ISO-2022-JP) los parametros del autor se conservan.
+    for c in ["\u{a5}", "\u{203e}"] {
+        let r = js(
+            &mut w,
+            &format!(
+                "(() => {{ const b = document.createElement('a'); b.href = '/b?a={c}&b=1'; return [...new URLSearchParams(b.search).keys()].join(',') + ' ' + new URLSearchParams(b.search).get('b') }})()"
+            ),
+        );
+        assert!(r.starts_with("a,b "), "{c}: {r}");
+    }
+}

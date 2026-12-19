@@ -13,7 +13,7 @@ pub(super) fn register_exts(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res
         .method("drawArraysInstancedANGLE", 4, |cx, rt, call| draw_instanced(cx, rt, call, false))
         .method("drawElementsInstancedANGLE", 5, |cx, rt, call| draw_instanced(cx, rt, call, true))
         .method("vertexAttribDivisorANGLE", 2, |cx, rt, call| {
-            let d = ext_ctx(cx, rt, call)?;
+            let d = ext_ctx(cx, rt, call, "ANGLE_instanced_arrays")?;
             need(cx, rt, call, 2, "vertexAttribDivisorANGLE")?;
             let (i, div) = (a_u32(cx, rt, call, 0)?, a_u32(cx, rt, call, 1)?);
             with(cx, d, |g| {
@@ -27,7 +27,7 @@ pub(super) fn register_exts(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res
     consts(rt, reg, "ANGLE_instanced_arrays", &[("VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE", VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE)])?;
     ext("OES_vertex_array_object")
         .method("createVertexArrayOES", 0, |cx, rt, call| {
-            let d = ext_ctx(cx, rt, call)?;
+            let d = ext_ctx(cx, rt, call, "OES_vertex_array_object")?;
             let id = with(cx, d, |g| {
                 if g.lost {
                     return None;
@@ -43,7 +43,7 @@ pub(super) fn register_exts(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res
             }
         })
         .method("deleteVertexArrayOES", 1, |cx, rt, call| {
-            let d = ext_ctx(cx, rt, call)?;
+            let d = ext_ctx(cx, rt, call, "OES_vertex_array_object")?;
             let a = obj_arg(cx, rt, call.arg(0), d, GlKind::VertexArray, "deleteVertexArrayOES")?;
             if let ObjArg::Ok(id) = a {
                 let ok = with(cx, d, |g| !g.lost && g.call(Cmd::DeleteVertexArray(id)).is_ok());
@@ -59,13 +59,13 @@ pub(super) fn register_exts(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res
             UNDEF
         })
         .method("isVertexArrayOES", 1, |cx, rt, call| {
-            let d = ext_ctx(cx, rt, call)?;
+            let d = ext_ctx(cx, rt, call, "OES_vertex_array_object")?;
             let a = obj_arg(cx, rt, call.arg(0), d, GlKind::VertexArray, "isVertexArrayOES")?;
             let ObjArg::Ok(id) = a else { return boolean(false) };
             boolean(with(cx, d, |g| !g.lost && g.ever_bound.contains(&(GlKind::VertexArray, id))).unwrap_or(false))
         })
         .method("bindVertexArrayOES", 1, |cx, rt, call| {
-            let d = ext_ctx(cx, rt, call)?;
+            let d = ext_ctx(cx, rt, call, "OES_vertex_array_object")?;
             let a = obj_arg(cx, rt, call.arg(0), d, GlKind::VertexArray, "bindVertexArrayOES")?;
             if matches!(a, ObjArg::Deleted) {
                 with(cx, d, |g| g.set_error(GlError::InvalidOperation));
@@ -84,7 +84,7 @@ pub(super) fn register_exts(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res
     consts(rt, reg, "OES_vertex_array_object", &[("VERTEX_ARRAY_BINDING_OES", VERTEX_ARRAY_BINDING_OES)])?;
     ext("WEBGL_lose_context")
         .method("loseContext", 0, |cx, rt, call| {
-            let d = ext_ctx(cx, rt, call)?;
+            let d = ext_ctx(cx, rt, call, "WEBGL_lose_context")?;
             let already = with(cx, d, |g| g.lost).unwrap_or(true);
             if already {
                 with(cx, d, |g| g.set_error(GlError::InvalidOperation));
@@ -95,7 +95,7 @@ pub(super) fn register_exts(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res
             UNDEF
         })
         .method("restoreContext", 0, |cx, rt, call| {
-            let d = ext_ctx(cx, rt, call)?;
+            let d = ext_ctx(cx, rt, call, "WEBGL_lose_context")?;
             let ok = with(cx, d, |g| {
                 if !g.lost || !g.lost_by_ext {
                     g.set_error(GlError::InvalidOperation);
@@ -114,7 +114,7 @@ pub(super) fn register_exts(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res
         .obj(rt, reg);
     ext("WEBGL_draw_buffers")
         .method("drawBuffersWEBGL", 1, |cx, rt, call| {
-            let d = ext_ctx(cx, rt, call)?;
+            let d = ext_ctx(cx, rt, call, "WEBGL_draw_buffers")?;
             need(cx, rt, call, 1, "drawBuffersWEBGL")?;
             let list = number_list(cx, rt, call.arg(0), false, "drawBuffersWEBGL")?;
             with(cx, d, |g| {

@@ -18,6 +18,7 @@ Container:: fn from_mime(essence: &str) -> Option<Container>
 Container:: fn name(self) -> &'static str
 Container:: fn needs_extensions(self) -> bool
 Container:: fn sniff(head: &[u8]) -> Option<Container>
+Control:: fn add(&self, which: usize, n: u32)
 Control:: fn blocked(&self) -> bool
 Control:: fn bump_frame_seq(&self)
 Control:: fn clock(&self) -> i64
@@ -219,6 +220,8 @@ fmp4: Item::Init(Init)
 fmp4: Item::Media { frames: Vec<Frame>, data: Vec<u8> }
 fmp4: Track.codec: Codec
 fmp4: Track.id: u32
+fmp4: Track.language: String
+fmp4: Track.shift: i64
 fmp4: Track.timescale: u32
 fmp4: const MAX_BOX: u64
 fmp4: const MAX_CONFIG: usize
@@ -447,11 +450,22 @@ mod hevc::dxva
 mod hevc::ps
 mod mime
 mod mime::codec
+mod mp3
 mod ranges
 mod scale
 mod shared
 mod webm
 mod yuv
+mp3: Info.channels: u32
+mp3: Info.duration: f64
+mp3: Info.layer: u8
+mp3: Info.sample_rate: u32
+mp3: Info.start: usize
+mp3: const MAX_DECLARED_FRAMES: u32
+mp3: const MAX_FRAMES: usize
+mp3: const MAX_SYNC_SEARCH: usize
+mp3: fn probe(data: &[u8]) -> Option<Info>
+mp3: struct Info
 ranges: struct TimeRanges(Vec<(f64, f64)>)
 scale: Placement.clip: (i32, i32, i32, i32)
 scale: Placement.dest: (i32, i32, i32, i32)

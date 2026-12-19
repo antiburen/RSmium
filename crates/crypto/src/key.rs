@@ -284,6 +284,19 @@ impl Key {
         self.usages
     }
 
+    /// Bytes de su material (para acotar lo que ocupa exportarla o envolverla).
+    pub fn material_len(&self) -> usize {
+        match &self.material {
+            Material::Secret(b) => b.len(),
+            Material::RsaPublic(k) => k.n.len() + k.e.len(),
+            Material::RsaPrivate(k) => k.n.len() * 4 + k.e.len(),
+            Material::EcPublic { x, y } => x.len() + y.len(),
+            Material::EcPrivate(k) => k.d.len() + k.x.len() + k.y.len(),
+            Material::OkpPublic(_) => 32,
+            Material::OkpPrivate { .. } => 64,
+        }
+    }
+
     pub(crate) fn secret(&self) -> Result<&[u8], Error> {
         match &self.material {
             Material::Secret(b) => Ok(b),

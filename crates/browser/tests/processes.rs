@@ -104,7 +104,9 @@ fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
                         b"<html><head><title>Prueba local</title></head><body>Hola RSmium desde el servidor local</body></html>".to_vec(),
                     ),
                     "/ocupada" => ("text/html; charset=utf-8", BUSY.as_bytes().to_vec()),
-                    "/secreto" => ("text/html", b"SECRETO-DE-OTRO-ORIGEN".to_vec()),
+                    // Un documento HTML de verdad: ORB lo bloquea. (Un texto sin marcas servido como
+                    // HTML pasaria, como en Chrome: riesgo aceptado en docs/estado/net.md.)
+                    "/secreto" => ("text/html", b"<!doctype html><title>x</title><p>SECRETO-DE-OTRO-ORIGEN".to_vec()),
                     "/dato.txt" => ("text/plain", b"dato publico".to_vec()),
                     _ => ("text/plain", b"no encontrado".to_vec()),
                 };
@@ -1044,8 +1046,10 @@ fn hostile_requests_are_mediated() {
     assert!(!clip, "el portapapeles solo se escribe tras una orden del navegador");
     // file: rechazado sin respuesta.
     assert!(joined.contains("fin 1 Some(Rejected)"), "{joined}");
-    // Otro origen sin CORS: respuesta opaca, sin cabeceras y sin el cuerpo HTML.
-    assert!(joined.contains("respuesta 2 estado 0 tipo text/html cabeceras 0"), "{joined}");
+    // Otro origen sin CORS: respuesta opaca, sin cabeceras, sin el cuerpo HTML y sin decir que es
+    // HTML (solo su clase).
+    assert!(joined.contains("respuesta 2 estado 0 tipo application/octet-stream cabeceras 0"), "{joined}");
+    assert!(!joined.contains("text/html"), "{joined}");
     assert!(!joined.contains("SECRETO"), "{joined}");
     // Texto de otro origen: opaco pero entregable (como una imagen).
     assert!(joined.contains("datos 3 dato publico"), "{joined}");

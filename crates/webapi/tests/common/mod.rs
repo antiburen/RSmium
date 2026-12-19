@@ -47,6 +47,9 @@ pub struct Shared {
     pub media_error: RefCell<Option<(u8, String)>>,
     /// `canPlayType` contesta "probably" a todo (para crear `SourceBuffer`).
     pub can_play: Cell<bool>,
+    /// Pantalla y ventana del navegador que da el `Host`, y su viewport.
+    pub screen: Cell<Option<ScreenInfo>>,
+    pub viewport: Cell<Option<Viewport>>,
 }
 
 pub struct TestHost(pub Rc<Shared>);
@@ -96,6 +99,12 @@ fn gl_format(s: rsm_webgl::gl::formats::Storage) -> GlPixelFormat {
 }
 
 impl Host for TestHost {
+    fn screen_info(&mut self) -> Option<ScreenInfo> {
+        self.0.screen.get()
+    }
+    fn viewport(&mut self) -> Viewport {
+        self.0.viewport.get().unwrap_or_default()
+    }
     fn media_state(&mut self, _doc: &Document, _node: NodeId) -> Option<MediaState> {
         let error = self.0.media_error.borrow().clone()?;
         Some(MediaState { error: Some(error), ..Default::default() })

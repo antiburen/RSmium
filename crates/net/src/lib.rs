@@ -19,6 +19,7 @@ mod h1;
 mod h2;
 pub mod headers;
 pub mod hsts;
+pub mod orb;
 mod policy;
 mod pool;
 mod request;

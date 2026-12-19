@@ -417,7 +417,9 @@ impl Player {
                 self.o.cache.set_playing();
             }
             self.o.pulse.enter();
+            let t = Instant::now();
             self.present();
+            self.o.control.add(7, t.elapsed().as_micros() as u32);
             self.feed_ring();
             let busy = self.advance()?;
             self.report();
@@ -692,7 +694,10 @@ impl Player {
             {
                 v.dec = VDec::Gpu(r);
             }
-            let pulled = match v.dec.pull() {
+            let t = Instant::now();
+            let pulled = v.dec.pull();
+            self.o.control.add(6, t.elapsed().as_micros() as u32);
+            let pulled = match pulled {
                 Err(e) if v.dec.is_gpu() => return self.fall_back(e),
                 r => r.map_err(decode_error)?,
             };
@@ -719,7 +724,10 @@ impl Player {
                             return Ok(true);
                         }
                     } else if let Some(p) = v.parked.front() {
-                        let pushed = match v.dec.push(p) {
+                        let t = Instant::now();
+                        let pushed = v.dec.push(p);
+                        self.o.control.add(5, t.elapsed().as_micros() as u32);
+                        let pushed = match pushed {
                             Err(e) if v.dec.is_gpu() => return self.fall_back(e),
                             r => r.map_err(decode_error)?,
                         };
@@ -755,7 +763,12 @@ impl Player {
     fn read_packet(&mut self, want_audio: bool, want_video: bool) -> Result<bool, Failure> {
         self.o.control.count(2);
         let next = match &self.demux {
-            Source::File(d) => d.read().map_err(decode_error)?,
+            Source::File(d) => {
+                let t = Instant::now();
+                let r = d.read();
+                self.o.control.add(4, t.elapsed().as_micros() as u32);
+                r.map_err(decode_error)?
+            }
             Source::Mse(store) => {
                 let audio = self.audio.as_ref().filter(|a| want_audio && !a.finished).map(|a| a.stream);
                 let video = self.video.as_ref().filter(|v| want_video && !v.finished && v.switch.is_none()).map(|v| v.stream);

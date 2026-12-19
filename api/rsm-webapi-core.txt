@@ -169,9 +169,9 @@ collections: CollKind::Tag(Rc<str>)
 collections: CollKind::TagNs(Option<Rc<str>>, Rc<str>), Class(Rc<[String]>), Forms, Images, Links, Scripts, Embeds, Anchors, FormElements, Options, SelectedOptions, Rows, Bodies, Cells, Areas, DatalistOptions, FieldsetElements,
 collections: enum CollKind
 collections: struct CollData
-csp: const WORKER: &[&str]
 csp: fn policy_lists(policies: &[Policy], names: &[&str]) -> Vec<Vec<String>>
 csp: fn report_raw(cx: &Cx, directive: String, blocked: String, original: String, report_only: bool)
+csp: use rsm_webapi_host::csp::{CONNECT, SCRIPT, WORKER}
 csp: use rsm_webapi_host::csp::{Disposition, Kind, Policy}
 cssom: SheetData.href: Option<String>
 cssom: SheetData.id: u64
@@ -211,7 +211,7 @@ custom: struct Ce
 custom: struct CeState
 custom: struct Def
 cx: Cx.doc: RefCell<DocSlot>
-cx: Cx.host: RefCell<Box<dyn Host>>, pub s: RefCell<State>, pub fin: Rc<RefCell<Finalized>>, pub classes: OnceCell<crate::classes::Classes>, pub h: OnceCell<Helpers>, pub job: RefCell<Option<Box<dyn FnOnce(&mut Runtime)>>>, pub terminated: Cell<bool>, pub reporting: Cell<u32>, pub page: RefCell<crate::page::PageState>, pub ce: crate::custom::Ce, pub sh: crate::shadow::ShadowState, pub ex: crate::extras::Extras, pub wk: crate::worker::Workers, pub cv: crate::canvas::CanvasState, pub me: RefCell<std::rc::Weak<Cx>>, pub realm: Cell<Option<rsm_js::RealmId>>, pub blank: crate::blank::Blank, pub idb: crate::areas::IdbState,
+cx: Cx.host: RefCell<Box<dyn Host>>, pub s: RefCell<State>, pub fin: Rc<RefCell<Finalized>>, pub classes: OnceCell<crate::classes::Classes>, pub h: OnceCell<Helpers>, pub job: RefCell<Option<Box<dyn FnOnce(&mut Runtime)>>>, pub terminated: Cell<bool>, pub reporting: Cell<u32>, pub page: RefCell<crate::page::PageState>, pub ce: crate::custom::Ce, pub sh: crate::shadow::ShadowState, pub ex: crate::extras::Extras, pub wk: crate::worker::Workers, pub cv: crate::canvas::CanvasState, pub me: RefCell<std::rc::Weak<Cx>>, pub realm: Cell<Option<rsm_js::RealmId>>, pub blank: crate::blank::Blank, pub idb: crate::areas::IdbState, pub crypto: RefCell<Option<Box<dyn std::any::Any>>>,
 cx: DocSlot::Owned(Box<Document>)
 cx: DocSlot::Parsing(Box<Parser>)
 cx: Finalized.keepers: Vec<u64>
@@ -255,12 +255,10 @@ cx: type Res<T> = Result<T, Value>
 data: BlobData.bytes: Rc<[u8]>
 data: BlobData.file: Option<(String, f64)>
 data: BlobData.ty: String
-data: CodecData.bom_seen: bool
 data: CodecData.decoder: Option<rsm_html::encoding::Decoder>
 data: CodecData.encoding: rsm_html::encoding::Encoding
 data: CodecData.fatal: bool
 data: CodecData.ignore_bom: bool
-data: CodecData.pending: Vec<u8>
 data: FdValue::File(BlobData)
 data: FdValue::Str(String)
 data: FormDataData.entries: Vec<(String, FdValue)>
@@ -292,8 +290,10 @@ eventloop: AbortData.algos: Vec<Algo>
 eventloop: Algo::Callback(Box<dyn FnOnce(&Cx, &mut Runtime) -> Res<()>>),
 eventloop: Algo::Dependent(Rooted)
 eventloop: Algo::Listener(u64, u64)
+eventloop: LoopState.anim_hook: Option<Rooted>
 eventloop: LoopState.decode_waiters: Vec<(NodeId, Rooted)>
 eventloop: LoopState.dropped_tasks: u64
+eventloop: LoopState.frame_time: Option<f64>
 eventloop: LoopState.frames: Vec<(u32, Rooted)>
 eventloop: LoopState.held_images: HashMap<NodeId, Rooted>
 eventloop: LoopState.idle: Vec<(u32, Rooted, Option<f64>)>
@@ -850,7 +850,7 @@ use host::*
 use input::{Modifiers, MouseData, TrustedEvent}
 use message::{MAX_MESSAGE_PORTS, validate as validate_message}
 use scripts::ScriptOutcome
-use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, set_identity, set_realm_prelude, user_agent}
+use window_api::{ HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, approximated_device_memory, set_identity, set_physical_memory_mb, set_realm_prelude, user_agent }
 use worker::PageBudget
 use worker::{MAX_WORKERS, WORKER_HEAP_BYTES, WORKERS_TOTAL_HEAP_BYTES}
 websocket: WsData.blob: bool
@@ -869,9 +869,11 @@ window_api: MqlData.media: String
 window_api: const HARDWARE_CONCURRENCY: u32
 window_api: const USER_AGENT: &str
 window_api: const WINDOW_CHROME_DEFAULT: bool
+window_api: fn approximated_device_memory(physical_mb: u64) -> f64
 window_api: fn evaluate_media(cx: &Cx, rt: &mut Runtime) -> Res<()>
 window_api: fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &str) -> Res<()>
 window_api: fn set_identity(user_agent: Option<&str>, window_chrome: Option<bool>)
+window_api: fn set_physical_memory_mb(mb: u64)
 window_api: fn set_realm_prelude(source: String)
 window_api: fn user_agent() -> &'static str
 window_api: struct MqlData

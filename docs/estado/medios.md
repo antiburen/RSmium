@@ -84,7 +84,10 @@ avisos propios de YouTube (`Polymer::Attributes: couldn't decode Array as JSON`)
 - Si el audio añadido va por delante del vídeo, el reloj se para al acabarse la imagen (`waiting`), como en Chrome, y
   sigue cuando llega el resto.
 - Los eventos de cada `appendBuffer` y `remove` salen en una sola tarea. El audio que cruza la ventana de añadido se descarta
-  entero, sin recortar. El modo `sequence` solo encadena grupos. Todas las pistas con datos cuentan como activas.
+  entero, sin recortar. El modo `sequence` solo encadena grupos. `audioTracks`/`videoTracks` (del
+  `SourceBuffer` y del elemento, con idioma del `mdhd`) deciden `activeSourceBuffers`, pero desactivar una pista no la
+  deja de reproducir. Con archivos (sin MSE) las listas existen y estan vacias. Se aplica la lista de edicion (`elst`).
+  MSE con `audio/mpeg` y `audio/aac` (ADTS), que generan sus tiempos, no se admite.
 - La expulsión por cuota solo quita lo que queda más de 10 s por detrás del instante actual. `setLiveSeekableRange` no cambia
   `seekable`.
 - Un segmento de inicialización nuevo (cambio de calidad o de codec) no afecta a lo ya añadido: cada muestra guarda su
@@ -97,11 +100,12 @@ Qué cubre WPT y qué cubren las pruebas de proceso real:
 - WPT (`media-source` y `html/semantics/embedded-content/media-elements`) corre en el arnés del motor
   (`crates/engine/tests/wpt.rs`), sin procesos. Su anfitrión de pruebas trae un reproductor
   (`crates/engine/tests/common/player.rs`) que no inventa nada del medio: duración, dimensiones y pistas salen de los
-  demultiplexores de `rsm-media` (`fmp4` para MP4, `webm` para WebM) sobre los bytes reales, y con Media Source
+  demultiplexores de `rsm-media` (`fmp4` para MP4, `webm` para WebM, `mp3` para MP3) sobre los bytes reales, y con Media Source
   Extensions, de las muestras y lo quitado que la página manda al reproductor. Lo simulado es solo decodificar (todo
   está decodificado al instante) y el reloj, que avanza con el reloj simulado de la prueba. Mide el modelo de la página
-  (estados, eventos, `buffered`, `seekable`, duración, MSE), no la reproducción. Sin demultiplexor propio de MP3 ni
-  Ogg, esos archivos dan «fuente no admitida» allí.
+  (estados, eventos, `buffered`, `seekable`, duración, MSE), no la reproducción. El MP3 lo lee `rsm-media::mp3`
+  (formato y duración: ID3v2, Xing/Info, VBRI o contando tramas, con límites); sin demultiplexor propio de Ogg, esos
+  archivos dan «fuente no admitida» allí.
 - La reproducción de verdad (proceso de medios, decodificadores de Windows y DXVA, reloj del navegador, composición)
   la prueban `crates/browser/tests/media.rs`, `gpu.rs` y `hevc.rs`, con sus procesos: son la referencia del reproductor.
 

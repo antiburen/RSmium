@@ -39,7 +39,7 @@ wire_enum! {
         NetEnd = 11 { page: PageId, request: RequestId, error: Option<NetErrorCode> },
         /// La peticion `request` no siguio una redireccion porque la CSP (`connect-src`) no deja
         /// conectar con su destino. `blocked`: solo el origen de ese destino. Le sigue su `NetEnd`.
-        NetBlocked = 34 { page: PageId, request: RequestId, blocked: String },
+        NetBlocked = 35 { page: PageId, request: RequestId, blocked: String },
         Input = 12 { page: PageId, event: InputEvent },
         Resize = 13 { page: PageId, width: u32, height: u32, scale: f32 },
         Visibility = 14 { page: PageId, visible: bool },
@@ -81,6 +81,10 @@ wire_enum! {
         MediaEvent = 32 { page: PageId, doc: DocumentId, player: PlayerId, event: MediaEvent },
         /// Formatos de medios que el sistema decodifica de verdad (ver `rsm_media::mime`).
         MediaFormats = 33 { formats: Vec<String> },
+        /// Pantalla de la ventana de la pestana (`screen`), su area de trabajo y la ventana entera
+        /// con la interfaz, en pixeles fisicos y coordenadas de pantalla. Va a todas las paginas de
+        /// la pestana, marcos incluidos.
+        Screen = 34 { page: PageId, screen: Rect, avail: Rect, window: Rect },
         /// Cache de ida y vuelta: la pagina deja de ejecutar tareas, temporizadores y red hasta
         /// `Thaw`, si su documento lo admite (responde con `Frozen`).
         Freeze = 48 { page: PageId },
@@ -340,6 +344,7 @@ impl ToRenderer {
             DocumentData { data, .. } | NetData { data, .. } => check(data.0.len() <= limits::MAX_DATA_CHUNK, "trozo"),
             Input { event, .. } => check_input(event),
             Resize { width, height, scale, .. } => check_size(*width, *height, *scale),
+            Screen { screen, avail, window, .. } => check(screen.is_sane() && avail.is_sane() && window.is_sane(), "pantalla"),
             Find { text, .. } => max_len(text, limits::MAX_FIND_TEXT, "busqueda"),
             TestEval { code, .. } => max_len(code, limits::MAX_TEST_CODE, "codigo de prueba"),
             Zoom { factor, .. } => check_zoom(*factor),

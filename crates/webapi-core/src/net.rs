@@ -241,7 +241,7 @@ fn extract_body(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<(Vec<u8>, Option<Str
                 )
             })
             .collect();
-        return Ok((crate::forms::multipart(&list, &boundary), Some(format!("multipart/form-data; boundary={boundary}"))));
+        return Ok((crate::forms::multipart(&list, &boundary, rsm_html::encoding::Encoding::Utf8), Some(format!("multipart/form-data; boundary={boundary}"))));
     }
     let tag = cx.misc(rt, "tagOf");
     let t = call(cx, rt, tag, Value::UNDEFINED, &[v])?;
@@ -529,7 +529,7 @@ fn build_request(cx: &Cx, rt: &mut Runtime, input: Value, init: Value, call_info
         signal = cx.slot_get(rt, input, "signal")?;
     } else {
         let s = to_str(cx, rt, input)?;
-        let u = match crate::page::resolve(cx, &s) {
+        let u = match crate::page::resolve_utf8(cx, &s) {
             Some(u) => u,
             None => return Err(cx.type_error(rt, &format!("Failed to construct 'Request': Failed to parse URL from {s}"))),
         };
@@ -1515,8 +1515,18 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     }
     UNDEF
 }
+/// "Text response": el `charset` de `overrideMimeType` o de la respuesta, y si no UTF-8; la BOM manda.
 fn xhr_body_text(cx: &Cx, d: u64) -> String {
-    with_xhr(cx, d, |r| data::utf8_decode(&r.body)).unwrap_or_default()
+    use rsm_html::encoding::{Encoding, decode_bytes};
+    with_xhr(cx, d, |r| {
+        let ct = r.mime_override.clone().or_else(|| r.response_headers.iter().find(|h| h.0 == "content-type").map(|h| h.1.clone()));
+        let charset = ct.as_deref().and_then(|t| {
+            t.split(';').skip(1).find_map(|p| p.split_once('=').filter(|(k, _)| k.trim().eq_ignore_ascii_case("charset")).map(|(_, v)| v.trim()))
+        });
+        let enc = charset.and_then(|c| Encoding::for_label(c.trim_matches('"').as_bytes())).unwrap_or(Encoding::Utf8);
+        decode_bytes(&r.body, enc).0
+    })
+    .unwrap_or_default()
 }
 
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
@@ -1798,7 +1808,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .static_method("redirect", 1, |cx, rt, call| {
             let s = arg_str(cx, rt, call, 0)?;
-            let Some(u) = crate::page::resolve(cx, &s) else {
+            let Some(u) = crate::page::resolve_utf8(cx, &s) else {
                 return Err(cx.type_error(rt, &format!("Failed to execute 'redirect' on 'Response': Invalid URL '{s}'")));
             };
             let status = if call.arg(1).is_undefined() { 302 } else { to_u16(cx, rt, call.arg(1))? };
@@ -1958,7 +1968,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let d = this_xhr(cx, rt, call)?;
             let (ty, state, body) = with_xhr(cx, d, |r| (r.response_type.clone(), r.state, r.body.clone())).unwrap_or_default();
             if ty.is_empty() || ty == "text" {
-                return sv(rt, &data::utf8_decode(&body));
+                return sv(rt, &xhr_body_text(cx, d));
             }
             if state != 4 {
                 return Ok(Value::NULL);

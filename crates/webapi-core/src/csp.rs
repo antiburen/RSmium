@@ -7,14 +7,7 @@ use crate::cx::Cx;
 use rsm_url::Url;
 pub use rsm_webapi_host::csp::{Disposition, Kind, Policy};
 
-/// Politicas, fuentes por politica y longitud de fuente que se mandan al integrador (los topes
-/// del mensaje). Quitar fuentes solo hace la lista mas estricta.
-const MAX_LISTS: usize = 8;
-const MAX_SOURCES: usize = 64;
-const MAX_SOURCE: usize = 256;
-
-/// `connect-src`, con `default-src` de respaldo.
-pub(crate) const CONNECT: &[&str] = &["connect-src", "default-src"];
+pub use rsm_webapi_host::csp::{CONNECT, SCRIPT, WORKER};
 
 /// Comprueba algo con las politicas de la pagina (`ok` dice si una politica lo admite) y avisa
 /// de cada una que lo niega. `directive`: la que se nombra en el aviso; `blocked`: lo negado
@@ -29,37 +22,21 @@ pub(crate) fn check(cx: &Cx, directive: &'static str, blocked: &str, ok: impl Fn
 }
 
 /// Fuentes de la directiva `names` de las politicas que bloquean, para que el integrador
-/// compruebe cada redireccion de una peticion (ver [`crate::host::FetchRequest::csp_src`]). Las
-/// de solo aviso no se mandan: el integrador no debe bloquear con ellas.
+/// compruebe cada redireccion de una peticion (ver [`crate::host::FetchRequest::csp_src`]).
 pub(crate) fn source_lists(cx: &Cx, names: &[&str]) -> Vec<Vec<String>> {
-    let p = cx.page.borrow();
-    limit(p.scripts.policies.iter().filter(|p| p.disposition() == Disposition::Enforce).filter_map(|p| p.effective(names)).collect())
-}
-
-/// Dentro de los topes del mensaje. Quitar fuentes (o las demasiado largas) solo hace una lista
-/// mas estricta; con mas politicas de las que caben se manda una lista vacia, que lo niega todo
-/// (recortar politicas quitaria restricciones).
-fn limit(lists: Vec<&[String]>) -> Vec<Vec<String>> {
-    if lists.len() > MAX_LISTS {
-        return vec![Vec::new()];
-    }
-    lists.into_iter().map(|l| l.iter().filter(|s| !s.is_empty() && s.len() <= MAX_SOURCE).take(MAX_SOURCES).cloned().collect()).collect()
+    rsm_webapi_host::csp::enforced_lists(&cx.page.borrow().scripts.policies, |p| p.effective(names))
 }
 
 /// Como [`source_lists`] con unas politicas sueltas (las que hereda un worker).
 #[doc(hidden)] // interno de rsm-webapi
 pub fn policy_lists(policies: &[Policy], names: &[&str]) -> Vec<Vec<String>> {
-    limit(policies.iter().filter(|p| p.disposition() == Disposition::Enforce).filter_map(|p| p.effective(names)).collect())
+    rsm_webapi_host::csp::enforced_lists(policies, |p| p.effective(names))
 }
-
-/// `worker-src` (con sus respaldos), para el script principal de un worker.
-pub const WORKER: &[&str] = &["worker-src", "child-src", "script-src", "default-src"];
 
 /// `script-src` de un script externo con `nonce`, para sus redirecciones (las politicas que lo
 /// admiten por su nonce o con `'strict-dynamic'` no lo juzgan por la URL).
 pub(crate) fn script_lists(cx: &Cx, nonce: &str) -> Vec<Vec<String>> {
-    let p = cx.page.borrow();
-    limit(p.scripts.policies.iter().filter(|p| p.disposition() == Disposition::Enforce).filter_map(|p| p.script_url_list(nonce)).collect())
+    rsm_webapi_host::csp::enforced_lists(&cx.page.borrow().scripts.policies, |p| p.script_url_list(nonce))
 }
 
 /// `connect-src` para las redirecciones de una peticion.
@@ -101,9 +78,6 @@ pub(crate) fn report_redirect_blocked(cx: &Cx, blocked: &str) {
     report_blocked_as(cx, blocked, "connect-src", CONNECT);
 }
 
-/// `script-src` de un script externo, para los avisos de sus redirecciones negadas.
-pub(crate) const SCRIPT: &[&str] = &["script-src-elem", "script-src", "default-src"];
-
 /// Como [`report_redirect_blocked`] con otra directiva (`names`, la efectiva y sus respaldos).
 pub(crate) fn report_blocked_as(cx: &Cx, blocked: &str, directive: &'static str, names: &[&str]) {
     let origin = match Url::parse(blocked) {
@@ -111,12 +85,8 @@ pub(crate) fn report_blocked_as(cx: &Cx, blocked: &str, directive: &'static str,
         _ => return,
     };
     let Ok(url) = Url::parse(&origin) else { return };
-    let doc = crate::page::policy_url(cx);
-    // La que lo nego (el integrador solo bloquea con las que bloquean): la primera que lo niega
-    // o, sin camino que comparar, la primera que restringe.
     let policies = cx.page.borrow().scripts.policies.clone();
-    let enforcing = || policies.iter().filter(|p| p.disposition() == Disposition::Enforce);
-    let p = enforcing().find(|p| !p.allows(names, &url, &doc)).or_else(|| enforcing().find(|p| p.effective(names).is_some()));
+    let p = rsm_webapi_host::csp::blocking_policy(&policies, names, &url, &crate::page::policy_url(cx));
     report(cx, directive, origin, &p.cloned().unwrap_or_default());
 }
 
@@ -130,20 +100,7 @@ pub(crate) fn report(cx: &Cx, directive: &'static str, blocked: String, policy: 
 /// las politicas).
 #[doc(hidden)] // interno de rsm-webapi
 pub fn report_raw(cx: &Cx, directive: String, blocked: String, original: String, report_only: bool) {
-    let prefix = if report_only { "[Report Only] " } else { "" };
-    let what = match (directive.as_str(), blocked.as_str()) {
-        ("script-src-attr", "inline") => "execute inline event handler".to_string(),
-        (_, "inline") => "execute inline script".to_string(),
-        (_, "eval") => "evaluate a string as JavaScript".to_string(),
-        ("connect-src", b) => format!("connect to '{b}'"),
-        ("worker-src", b) => format!("create a worker from '{b}'"),
-        (d, b) if d.starts_with("script-src") => format!("load the script '{b}'"),
-        (_, b) => format!("load '{b}'"),
-    };
-    cx.console(
-        crate::host::ConsoleLevel::Error,
-        &format!("{prefix}Refused to {what} because it violates the following Content Security Policy directive: \"{directive}\"."),
-    );
+    cx.console(crate::host::ConsoleLevel::Error, &rsm_webapi_host::csp::violation_message(&directive, &blocked, report_only));
     crate::eventloop::queue_task(cx, Box::new(move |cx, rt| fire_violation(cx, rt, &directive, &blocked, &original, report_only)));
 }
 

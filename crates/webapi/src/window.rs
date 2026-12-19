@@ -216,6 +216,10 @@ impl Window {
             if let DocSlot::Parsing(_) = &*slot {
                 let old = std::mem::replace(&mut *slot, DocSlot::Owned(Box::new(Document::new())));
                 if let DocSlot::Parsing(p) = old {
+                    // La codificacion que decidio el parser queda como la del documento.
+                    if let Some(e) = p.encoding() {
+                        self.cx.page.borrow_mut().charset = e.name().into();
+                    }
                     *slot = DocSlot::Owned(Box::new(p.into_document()));
                 }
             }
@@ -366,7 +370,11 @@ impl Window {
     /// Proximo instante (reloj de [`Host::now`]) en el que hay trabajo: 0 si hay
     /// tareas ya listas, `None` si no hay nada pendiente.
     pub fn next_wakeup(&self) -> Option<f64> {
-        if crate::worker::has_pending(&self.cx) || crate::canvas::has_fresh_frames(&self.cx) || crate::scripts::has_compiled(&self.cx) {
+        if crate::worker::has_pending(&self.cx)
+            || crate::canvas::has_fresh_frames(&self.cx)
+            || crate::scripts::has_compiled(&self.cx)
+            || crate::subtle::ready(&self.cx)
+        {
             return Some(0.0);
         }
         // Tambien lo de los documentos en blanco de sus marcos.
@@ -377,7 +385,8 @@ impl Window {
     /// tiempo y su punto de control de microtareas). Devuelve cuantas corrio.
     pub fn run_tasks(&mut self, max: usize) -> usize {
         // Lo que mandaron los workers (red, mensajes, errores) entra como tareas.
-        let pumped = crate::worker::pump(&self.cx) | crate::canvas::has_fresh_frames(&self.cx) | crate::scripts::pump_compiled(&self.cx);
+        let pumped =
+            crate::worker::pump(&self.cx) | crate::canvas::has_fresh_frames(&self.cx) | crate::scripts::pump_compiled(&self.cx) | crate::subtle::pump(&self.cx);
         crate::canvas::poll_placeholders(&self.cx);
         let mut n = 0;
         while n < max {

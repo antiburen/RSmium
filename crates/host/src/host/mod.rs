@@ -8,7 +8,7 @@
 
 mod autofill;
 pub mod broker;
-pub mod embed;
+pub use crate::embed;
 pub mod fonts;
 mod frames;
 pub mod gpu;

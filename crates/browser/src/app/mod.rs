@@ -263,10 +263,6 @@ fn gpu_config(opts: &Options, profile: &Profile) -> crate::host::gpu::GpuConfig 
     let mut c = crate::host::gpu::GpuConfig { enabled: !opts.no_gpu && crate::host::scripts::gpu_enabled(&profile.settings.permissions), ..Default::default() };
     if opts.test_script.is_some() {
         if let Some(v) = opts.gpu_test.clone().or_else(|| std::env::var(crate::gpu::ENV_TEST).ok()) {
-            // Los arranques lentos de prueba duran segundos: el plazo sin avanzar, tambien.
-            if v == "lento" || v == "dormido" {
-                c.start_stall = Some(Duration::from_secs(2));
-            }
             c.launch_env.push((crate::gpu::ENV_TEST.into(), v.into()));
         }
         let env_block = std::env::var("RSM_GPU_BLOQUEO").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok());
@@ -453,6 +449,7 @@ impl App {
                 self.windows[w].redraw();
             }
             WindowEvent::ThemeChanged { dark } if self.s.profile.settings.theme == profile::THEME_SYSTEM => self.apply_theme(Some(*dark)),
+            WindowEvent::Moved { .. } => self.push_screen(w),
             _ => {}
         }
         if let WindowEvent::Resized { state, .. } = &ev
@@ -482,6 +479,16 @@ impl App {
         }
     }
 
+    /// Pantalla, area de trabajo y ventana reales para la pestana activa de la ventana `w` y sus
+    /// marcos (`screen`, `outerWidth`, `screenX`...). El anfitrion solo los envia si cambian.
+    fn push_screen(&mut self, w: usize) {
+        let win = &self.windows[w];
+        let Some(page) = win.tab().page else { return };
+        let r = |r: rsm_sys::window::Rect| rsm_protocol::Rect::new(r.x, r.y, r.width, r.height);
+        let (screen, avail, window) = (r(win.win.monitor_rect()), r(win.win.monitor_work_area()), r(win.win.frame_rect()));
+        self.s.procs.set_tab_screen(page, screen, avail, window);
+    }
+
     /// Ajusta el tamano de la pagina activa y pinta.
     fn paint(&mut self, w: usize) {
         let bm = self.s.profile.settings.show_bookmarks_bar;
@@ -493,6 +500,7 @@ impl App {
             let (_, _, cw, ch) = win.layout.content_px;
             self.s.procs.resize(page, cw, ch, win.scale);
         }
+        self.push_screen(w);
         self.windows[w].paint(&self.s);
         if self.s.first_paint.is_none() {
             self.s.first_paint = Some(self.s.started.elapsed());
@@ -1504,17 +1512,19 @@ impl App {
                 win.damage(rsm_gfx::Rect::new(c.x, c.bottom() - 30.0, c.w, 30.0));
             }
             PageEvent::Navigate { nav, .. } => {
+                // Solo GET y POST con los tipos de un formulario: el renderer no elige otra cosa.
+                let Some((method, ct, body)) = crate::host::broker::form_navigation(&nav.method, nav.content_type.as_deref(), nav.body.clone()) else {
+                    return;
+                };
                 let mut r = Request::navigate(nav.url.clone());
                 r.initiator = Some(nav.initiator.clone());
                 r.referrer = Some(nav.referrer.clone());
                 r.user_activated = nav.user_gesture;
-                if let Some(m) = rsm_net::Method::parse(&nav.method) {
-                    r.method = m;
-                }
-                if let Some(b) = nav.body.clone() {
+                r.method = method;
+                if let Some(b) = body {
                     r.body = rsm_net::Body::from(b);
                 }
-                if let Some(ct) = &nav.content_type {
+                if let Some(ct) = &ct {
                     r.headers.set("content-type", ct);
                 }
                 use rsm_protocol::Disposition as D;

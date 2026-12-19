@@ -35,6 +35,7 @@ Forms:: fn scrollable(&self) -> Vec<NodeId>
 Forms:: fn selected(&self, doc: &Document, n: NodeId, list: &[Choice]) -> Vec<usize>
 Forms:: fn set_range(&mut self, doc: &Document, n: NodeId, v: f64) -> bool
 Forms:: fn submission(&self, doc: &Document, base: &Url, form: NodeId, submitter: Option<NodeId>, boundary: &str) -> Option<Submission>
+Forms:: fn submission_encoded(&self, doc: &Document, base: &Url, form: NodeId, submitter: Option<NodeId>, boundary: &str, doc_encoding: Encoding) -> Option<Submission>
 Forms:: fn value(&self, doc: &Document, n: NodeId) -> String
 Kind:: fn is_button(self) -> bool
 Kind:: fn is_text(self) -> bool

@@ -319,6 +319,51 @@ fn base64(data: &[u8]) -> String {
     out
 }
 
+/// `connect-src`, `script-src` de un script externo y `worker-src`, con sus respaldos.
+pub const CONNECT: &[&str] = &["connect-src", "default-src"];
+pub const SCRIPT: &[&str] = &["script-src-elem", "script-src", "default-src"];
+pub const WORKER: &[&str] = &["worker-src", "child-src", "script-src", "default-src"];
+
+/// Politicas, fuentes por politica y longitud de fuente que caben en una peticion al
+/// integrador (los topes del mensaje).
+const MAX_LISTS: usize = 8;
+const MAX_SOURCES: usize = 64;
+const MAX_SOURCE: usize = 256;
+
+/// Las listas que da `pick` de cada politica que bloquea (las de solo aviso no se mandan: el
+/// integrador no debe bloquear con ellas), dentro de los topes del mensaje. Quitar fuentes (o
+/// las demasiado largas) solo hace una lista mas estricta; con mas politicas de las que caben,
+/// una lista vacia, que lo niega todo (recortar politicas quitaria restricciones).
+pub fn enforced_lists<'a>(policies: &'a [Policy], pick: impl FnMut(&'a Policy) -> Option<&'a [String]>) -> Vec<Vec<String>> {
+    let lists: Vec<&[String]> = policies.iter().filter(|p| p.disposition == Disposition::Enforce).filter_map(pick).collect();
+    if lists.len() > MAX_LISTS {
+        return vec![Vec::new()];
+    }
+    lists.into_iter().map(|l| l.iter().filter(|s| !s.is_empty() && s.len() <= MAX_SOURCE).take(MAX_SOURCES).cloned().collect()).collect()
+}
+
+/// La politica que bloquea a la que se atribuye una redireccion negada a `url` (un origen): la
+/// primera que lo niega o, sin camino que comparar, la primera que restringe.
+pub fn blocking_policy<'a>(policies: &'a [Policy], names: &[&str], url: &Url, doc: &Url) -> Option<&'a Policy> {
+    let enforcing = || policies.iter().filter(|p| p.disposition == Disposition::Enforce);
+    enforcing().find(|p| !p.allows(names, url, doc)).or_else(|| enforcing().find(|p| p.effective(names).is_some()))
+}
+
+/// Texto del aviso en la consola, como el de Chrome.
+pub fn violation_message(directive: &str, blocked: &str, report_only: bool) -> String {
+    let prefix = if report_only { "[Report Only] " } else { "" };
+    let what = match (directive, blocked) {
+        ("script-src-attr", "inline") => "execute inline event handler".to_string(),
+        (_, "inline") => "execute inline script".to_string(),
+        (_, "eval") => "evaluate a string as JavaScript".to_string(),
+        ("connect-src", b) => format!("connect to '{b}'"),
+        ("worker-src", b) => format!("create a worker from '{b}'"),
+        (d, b) if d.starts_with("script-src") => format!("load the script '{b}'"),
+        (_, b) => format!("load '{b}'"),
+    };
+    format!("{prefix}Refused to {what} because it violates the following Content Security Policy directive: \"{directive}\".")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

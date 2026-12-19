@@ -47,12 +47,19 @@ impl Doc {
     /// Ejecuta `f` con la ventana de scripts, con el documento y la vista prestados. `None`
     /// si el documento no tiene scripts.
     pub(crate) fn js<R>(&mut self, f: impl FnOnce(&mut w::Window) -> R) -> Option<R> {
+        // Desde que la ventana puede ejecutar JS (scripts, manejadores, temporizadores), un
+        // `<meta charset>` tardio ya no rehace el documento: repetiria sus efectos.
+        if self.dom.scripted() {
+            self.raw = None;
+        }
         let ahead = self.ahead;
         let view = &mut self.view;
         let (r, controls) = self.dom.lend(|s| {
             s.set_ahead(ahead);
             let loan = s.loan.clone();
+            let held = s.hold_clock();
             let r = view.lend(&loan, || f(&mut s.window));
+            s.release_clock(held);
             // Controles cuyo valor o marca cambiaron los scripts, leidos con el arbol aun prestado.
             let mut seen = HashSet::new();
             let changed = std::mem::take(&mut s.q.borrow_mut().controls);

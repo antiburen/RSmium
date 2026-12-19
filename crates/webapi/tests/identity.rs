@@ -27,3 +27,14 @@ fn identidad_del_proceso() {
         "#,
     );
 }
+
+/// `navigator.deviceMemory`: con la memoria del equipo, redondeada como Chrome y solo en contextos
+/// seguros (en los demas no existe).
+#[test]
+fn memoria_del_equipo() {
+    rsm_webapi::set_physical_memory_mb(16_236);
+    let (mut w, _) = window();
+    check(&mut w, "eq(navigator.deviceMemory, 8); eq('deviceMemory' in navigator, true); eq(isSecureContext, true);");
+    let (mut w, _) = window_with("<!DOCTYPE html>", rsm_webapi::WindowOptions { url: "http://example.test/".into(), ..Default::default() });
+    check(&mut w, "eq(isSecureContext, false); eq('deviceMemory' in navigator, false); eq(navigator.deviceMemory, undefined);");
+}

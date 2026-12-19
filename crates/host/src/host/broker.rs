@@ -98,8 +98,19 @@ pub fn build_request(
         return Err(Reject::Policy("esquema"));
     }
     let method = Method::parse(method).ok_or(Reject::Policy("metodo"))?;
+    // Fetch: una peticion `no-cors` solo admite los metodos CORS-safelisted.
+    let no_cors = mode == p::RequestMode::NoCors;
+    if no_cors && !matches!(method, Method::Get | Method::Head | Method::Post) {
+        return Err(Reject::Policy("metodo no-cors"));
+    }
     if body.is_some() && matches!(method, Method::Get | Method::Head) {
         return Err(Reject::Policy("cuerpo en GET"));
+    }
+    // Fetch: en modo same-origin, una URL de otro origen es un error de red (y `data:` cuenta como
+    // del mismo origen). Sin esto, un renderer pondria `same-origin` para saltarse las reglas de
+    // `no-cors` y mandar a otro origen, con cookies, cualquier metodo y cabecera sin preflight.
+    if mode == p::RequestMode::SameOrigin && url.scheme() != "data" && !doc.origin.same_origin(&url.origin()) {
+        return Err(Reject::Policy("same-origin a otro origen"));
     }
     let mut req = Request::subresource(url, &doc.url, destination(dest), doc.top_site.clone());
     req.method = method;
@@ -142,12 +153,72 @@ pub fn build_request(
         {
             continue;
         }
+        // `no-cors`: solo las cabeceras "no-CORS-safelisted" de Fetch (sin CORS no hay preflight
+        // que deje pasar otras hacia un servidor de otro origen); `Range` tampoco (en `cors` y
+        // `same-origin` Fetch si la admite). El valor que cuenta es el combinado de todas las
+        // apariciones de la cabecera, como al enviarla.
+        if no_cors {
+            let combined = headers.iter().filter(|(m, _)| m.eq_ignore_ascii_case(n)).map(|(_, x)| x.as_str()).collect::<Vec<_>>().join(", ");
+            if !is_no_cors_safelisted(&lower, &combined) {
+                continue;
+            }
+        }
         req.headers.append(n, v);
     }
     if let Some(b) = body {
         req.body = Body::from(b);
     }
     Ok(req)
+}
+
+/// Metodo, tipo y cuerpo de una navegacion pedida por un renderer (un enlace o el envio de un
+/// formulario). Solo GET y POST; en POST, solo los tres tipos de los formularios
+/// (`application/x-www-form-urlencoded`, `text/plain` y `multipart/form-data` con su `boundary`).
+/// Un GET va sin cuerpo ni tipo. `None`: la navegacion no se hace.
+pub fn form_navigation(method: &str, content_type: Option<&str>, body: Option<Vec<u8>>) -> Option<(Method, Option<String>, Option<Vec<u8>>)> {
+    if method.eq_ignore_ascii_case("GET") {
+        return Some((Method::Get, None, None));
+    }
+    if !method.eq_ignore_ascii_case("POST") {
+        return None;
+    }
+    let ct = content_type.unwrap_or("application/x-www-form-urlencoded");
+    if ct.len() > 256 || ct.bytes().any(|b| b < 0x20 || b == 0x7F) {
+        return None;
+    }
+    let ok = match mime_essence(ct).as_str() {
+        "application/x-www-form-urlencoded" | "text/plain" => {
+            !ct.contains(';') || ct.split(';').skip(1).all(|p| p.trim().to_ascii_lowercase().starts_with("charset="))
+        }
+        "multipart/form-data" => {
+            let params: Vec<&str> = ct.split(';').skip(1).map(str::trim).collect();
+            params.len() == 1
+                && params[0].len() > 9
+                && params[0][..9].eq_ignore_ascii_case("boundary=")
+                && (1..=70).contains(&params[0][9..].len())
+                && params[0][9..].bytes().all(|b| b.is_ascii_alphanumeric() || b"'()+_,-./:=?".contains(&b))
+        }
+        _ => false,
+    };
+    ok.then(|| (Method::Post, Some(ct.to_string()), Some(body.unwrap_or_default())))
+}
+
+/// Cabecera "no-CORS-safelisted" de Fetch: `accept`, `accept-language`, `content-language` y
+/// `content-type`, con un valor CORS-safelisted.
+fn is_no_cors_safelisted(lower_name: &str, value: &str) -> bool {
+    if value.len() > 128 {
+        return false;
+    }
+    let unsafe_byte = |c: char| (c < ' ' && c != '\t') || matches!(c, '"' | '(' | ')' | ':' | '<' | '>' | '?' | '@' | '[' | '\\' | ']' | '{' | '}' | '\x7f');
+    match lower_name {
+        "accept" => !value.chars().any(unsafe_byte),
+        "accept-language" | "content-language" => value.chars().all(|c| c.is_ascii_alphanumeric() || " *,-.;=".contains(c)),
+        "content-type" => {
+            !value.chars().any(unsafe_byte)
+                && matches!(mime_essence(value).as_str(), "application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain")
+        }
+        _ => false,
+    }
 }
 
 /// Esencia MIME en minusculas.
@@ -180,10 +251,63 @@ pub fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, bool) {
     let opaque = matches!(kind, p::ResponseKind::Opaque | p::ResponseKind::OpaqueRedirect);
     if opaque {
         let blocked = opaque_body_blocked(&content_type) || kind == p::ResponseKind::OpaqueRedirect;
+        let content_type = if blocked { "application/octet-stream".to_string() } else { opaque_content_class(&content_type) };
         let head = p::ResponseHead { url: String::new(), status: 0, status_text: String::new(), content_type, headers: Vec::new(), kind, redirected: false };
         return (head, blocked);
     }
     (to_document_head(h), false)
+}
+
+/// Tipo que ve el renderer de una respuesta opaca que se le entrega: solo su clase (script, hoja
+/// de estilo, imagen u otro), nunca el tipo real, que diria si es HTML o JSON. El `charset` se
+/// conserva normalizado (el nombre canonico de su codificacion, o nada si no es una etiqueta
+/// valida): hace falta para decodificar un script clasico.
+pub fn opaque_content_class(content_type: &str) -> String {
+    let m = mime_essence(content_type);
+    let charset = content_type
+        .split(';')
+        .skip(1)
+        .find_map(|p| p.split_once('=').filter(|(k, _)| k.trim().eq_ignore_ascii_case("charset")).map(|(_, v)| v.trim().trim_matches('"')))
+        .and_then(|c| rsm_encoding::Encoding::for_label(c.as_bytes()))
+        .map(|e| e.name());
+    let with_charset = |class: &str| match charset {
+        Some(c) => format!("{class}; charset={c}"),
+        None => class.to_string(),
+    };
+    if is_javascript_mime(&m) {
+        with_charset("text/javascript")
+    } else if m == "text/css" {
+        with_charset("text/css")
+    } else if m == "image/svg+xml" {
+        m
+    } else if m.starts_with("image/") {
+        "image/*".to_string()
+    } else {
+        with_charset("application/octet-stream")
+    }
+}
+
+/// Tipos MIME de JavaScript (MIME Sniffing).
+fn is_javascript_mime(m: &str) -> bool {
+    matches!(
+        m,
+        "application/ecmascript"
+            | "application/javascript"
+            | "application/x-ecmascript"
+            | "application/x-javascript"
+            | "text/ecmascript"
+            | "text/javascript"
+            | "text/javascript1.0"
+            | "text/javascript1.1"
+            | "text/javascript1.2"
+            | "text/javascript1.3"
+            | "text/javascript1.4"
+            | "text/javascript1.5"
+            | "text/jscript"
+            | "text/livescript"
+            | "text/x-ecmascript"
+            | "text/x-javascript"
+    )
 }
 
 /// Cabecera de un documento o respuesta no opaca: sin `Set-Cookie` y con limites.
@@ -231,24 +355,102 @@ pub(super) fn send(chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option
     }
 }
 
+/// Que hacer con el cuerpo de una respuesta mientras se bombea hacia el renderer.
+enum Gate {
+    /// Se entrega tal cual.
+    Open,
+    /// No se entrega nada (bloqueada): el renderer ve un cuerpo vacio.
+    Withhold,
+    /// Respuesta opaca en olfateo (ORB): cabecera y datos retenidos hasta decidir.
+    Sniff { head: p::ResponseHead, raw_type: String, orb: rsm_net::orb::Orb, held: Vec<Vec<u8>> },
+}
+
+/// Cabecera opaca con el tipo que corresponde a la decision: la clase (con `charset` normalizado)
+/// si se entrega, `application/octet-stream` a secas si no.
+fn decided_head(mut head: p::ResponseHead, raw_type: &str, allow: bool) -> p::ResponseHead {
+    if matches!(head.kind, p::ResponseKind::Opaque | p::ResponseKind::OpaqueRedirect) {
+        head.content_type = if allow { opaque_content_class(raw_type) } else { "application/octet-stream".into() };
+    }
+    head
+}
+
 /// Bombea los eventos de una peticion hacia el renderer. Se ejecuta en su propio hilo.
+///
+/// Las respuestas opacas pasan por ORB ([`rsm_net::orb`]): hasta decidir no se envia ni la cabecera, y si
+/// se bloquean el renderer recibe la cabecera opaca y un cuerpo vacio, igual que una respuesta
+/// vacia (el cuerpo de una respuesta opaca no lo puede leer ningun script). La descarga bloqueada
+/// se cancela, como en Chrome; el renderer recibe lo mismo que con una respuesta vacia: la
+/// cabecera y el fin sin error.
+///
 /// `csp`: donde la comprobacion de las redirecciones deja el origen que nego, para avisar al
 /// renderer (`NetBlocked`) antes del `NetEnd`.
 pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, csp: Option<Arc<std::sync::Mutex<Option<String>>>>) {
-    let mut withhold = false;
+    let cancel = fetch.canceller();
+    let end = |deadline: &mut Option<Instant>| {
+        send(&chan, &p::ToRenderer::NetEnd { page, request, error: None }, deadline);
+        cancel.cancel();
+    };
+    // Hasta la cabecera no se entrega nada.
+    let mut gate = Gate::Withhold;
     let mut deadline = None;
+    let data = |d: &[u8], deadline: &mut Option<Instant>| {
+        d.chunks(p::limits::MAX_DATA_CHUNK).all(|c| send(&chan, &p::ToRenderer::NetData { page, request, data: p::Bytes(c.to_vec()) }, deadline))
+    };
+    // Decide una respuesta en olfateo: envia la cabecera y, si pasa, lo retenido.
+    let release = |gate: &mut Gate, allow: bool, deadline: &mut Option<Instant>| -> bool {
+        let Gate::Sniff { head, raw_type, held, .. } = std::mem::replace(gate, if allow { Gate::Open } else { Gate::Withhold }) else { return true };
+        let head = decided_head(head, &raw_type, allow);
+        let ok = send(&chan, &p::ToRenderer::NetResponse { page, request, head }, deadline);
+        ok && (!allow || held.iter().all(|d| data(d, deadline)))
+    };
     for ev in fetch {
         let ok = match ev {
             Event::Head(h) => {
-                let (head, blocked) = filter_head(&h);
-                withhold = blocked;
-                send(&chan, &p::ToRenderer::NetResponse { page, request, head }, &mut deadline)
+                let (head, _) = filter_head(&h);
+                let raw_type = h.headers.get("content-type").unwrap_or("").chars().take(1024).collect::<String>();
+                let decision = match head.kind {
+                    p::ResponseKind::OpaqueRedirect => rsm_net::orb::Start::Block,
+                    p::ResponseKind::Opaque => rsm_net::orb::start(h.status, &h.headers),
+                    _ => rsm_net::orb::Start::Allow,
+                };
+                match decision {
+                    rsm_net::orb::Start::Sniff(orb) => {
+                        gate = Gate::Sniff { head, raw_type, orb, held: Vec::new() };
+                        true
+                    }
+                    d => {
+                        let allow = d == rsm_net::orb::Start::Allow;
+                        gate = if allow { Gate::Open } else { Gate::Withhold };
+                        let head = decided_head(head, &raw_type, allow);
+                        let ok = send(&chan, &p::ToRenderer::NetResponse { page, request, head }, &mut deadline);
+                        if !allow {
+                            return if ok { end(&mut deadline) } else { cancel.cancel() };
+                        }
+                        ok
+                    }
+                }
             }
-            Event::Data(d) if !withhold => {
-                d.chunks(p::limits::MAX_DATA_CHUNK).all(|c| send(&chan, &p::ToRenderer::NetData { page, request, data: p::Bytes(c.to_vec()) }, &mut deadline))
-            }
-            Event::Data(_) | Event::Progress { .. } => true,
+            Event::Data(d) => match &mut gate {
+                Gate::Open => data(&d, &mut deadline),
+                Gate::Withhold => true,
+                Gate::Sniff { orb, held, .. } => {
+                    let verdict = orb.feed(&d);
+                    held.push(d);
+                    match verdict {
+                        Some(false) => return if release(&mut gate, false, &mut deadline) { end(&mut deadline) } else { cancel.cancel() },
+                        Some(true) => release(&mut gate, true, &mut deadline),
+                        None => true,
+                    }
+                }
+            },
+            Event::Progress { .. } => true,
             Event::Done { .. } => {
+                if let Gate::Sniff { orb, .. } = &mut gate {
+                    let allow = orb.finish();
+                    if !release(&mut gate, allow, &mut deadline) {
+                        break;
+                    }
+                }
                 send(&chan, &p::ToRenderer::NetEnd { page, request, error: None }, &mut deadline);
                 break;
             }

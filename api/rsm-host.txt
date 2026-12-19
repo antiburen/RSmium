@@ -122,6 +122,7 @@ Processes:: fn resize(&mut self, page: PageId, width: u32, height: u32, scale: f
 Processes:: fn restore_same_document(&mut self, page: PageId, doc: DocumentId, url: &Url, index: u32) -> bool
 Processes:: fn set_color_scheme(&mut self, dark: bool)
 Processes:: fn set_tab_muted(&mut self, top: PageId, muted: bool)
+Processes:: fn set_tab_screen(&mut self, top: PageId, screen: Rect, avail: Rect, window: Rect)
 Processes:: fn set_visible(&mut self, page: PageId, visible: bool)
 Processes:: fn set_zoom(&mut self, page: PageId, factor: f32)
 Processes:: fn shutdown(&mut self)
@@ -145,6 +146,8 @@ ScriptPolicy:: fn set_site(&mut self, permissions: &mut Vec<(String, u32)>, host
 ScriptPolicy:: fn visited(&mut self, from: &DocContext, url: &Url)
 SiteKey:: fn for_frame(url: &Url, top: &Site, incognito: bool) -> SiteKey
 SiteKey:: fn for_url(url: &Url, incognito: bool) -> SiteKey
+embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
+embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 host: GoneReason::Crashed(Option<u32>)
 host: GoneReason::Killed(String)
 host: GoneReason::LaunchFailed(String)
@@ -223,6 +226,7 @@ host: struct PageOptions
 host: struct ProcessInfo
 host: struct Processes
 host: struct SiteKey
+host: use crate::embed
 host::broker: DocContext.address_space: rsm_net::AddressSpace
 host::broker: DocContext.origin: Origin
 host::broker: DocContext.top_site: Site
@@ -234,12 +238,12 @@ host::broker: fn build_request(doc: &DocContext, url: &str, method: &str, header
 host::broker: fn destination(d: p::Destination) -> Destination
 host::broker: fn error_code(e: &NetError) -> p::NetErrorCode
 host::broker: fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, bool)
+host::broker: fn form_navigation(method: &str, content_type: Option<&str>, body: Option<Vec<u8>>) -> Option<(Method, Option<String>, Option<Vec<u8>>)>
 host::broker: fn mime_essence(content_type: &str) -> String
+host::broker: fn opaque_content_class(content_type: &str) -> String
 host::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, csp: Option<Arc<std::sync::Mutex<Option<String>>>>)
 host::broker: fn to_document_head(h: &rsm_net::ResponseHead) -> p::ResponseHead
 host::broker: struct DocContext
-host::embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
-host::embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 host::fonts: FontShare.db: Arc<FontDb>
 host::fonts: FontShare.index: Arc<Vec<u8>>, pub files: u32,
 host::fonts: FontShare.source: Arc<DirSource>
@@ -349,9 +353,9 @@ impl SiteKey
 impl<T> Inbox<T>
 inbox: struct Inbox<T>
 inbox: type Waker = Arc<dyn Fn() + Send + Sync>
+mod embed
 mod host
 mod host::broker
-mod host::embed
 mod host::fonts
 mod host::gpu
 mod host::media

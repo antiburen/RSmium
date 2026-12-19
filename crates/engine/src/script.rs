@@ -118,11 +118,19 @@ impl Queue {
 struct Clock {
     start: Instant,
     ahead: Cell<Duration>,
+    /// Instante fijo mientras corre una tarea de los scripts, para lo que hacen con la vista:
+    /// una animacion puesta en un instante y su estilo leido despues en la misma tarea se
+    /// muestrean en el mismo momento, como en los navegadores (el estilo no avanza dentro de una
+    /// tarea). `performance.now()` sigue avanzando.
+    held: Cell<Option<Instant>>,
 }
 
 impl Clock {
     fn now(&self) -> Instant {
         Instant::now() + self.ahead.get()
+    }
+    fn view_now(&self) -> Instant {
+        self.held.get().unwrap_or_else(|| self.now())
     }
     fn ms(&self) -> f64 {
         self.now().saturating_duration_since(self.start).as_secs_f64() * 1000.0
@@ -153,7 +161,7 @@ impl Script {
         let ((url, content_type, charset), (start, ahead), (waker, fonts)) = (doc, clock, env);
         let loan: Loan<View> = Rc::default();
         let q: Rc<RefCell<Queue>> = Rc::default();
-        let clock = Rc::new(Clock { start, ahead: Cell::new(ahead) });
+        let clock = Rc::new(Clock { start, ahead: Cell::new(ahead), held: Cell::new(None) });
         let bridge = Bridge {
             view: loan.clone(),
             q: q.clone(),
@@ -191,6 +199,20 @@ impl Script {
 
     pub fn set_ahead(&self, ahead: Duration) {
         self.clock.ahead.set(ahead);
+    }
+
+    /// Fija el instante de la vista hasta [`Script::release_clock`] (ver [`Clock::held`]);
+    /// dentro de otra tarea ya fijada se conserva el de fuera. Devuelve lo que habia.
+    pub fn hold_clock(&self) -> Option<Instant> {
+        let outer = self.clock.held.get();
+        if outer.is_none() {
+            self.clock.held.set(Some(self.clock.now()));
+        }
+        outer
+    }
+
+    pub fn release_clock(&self, outer: Option<Instant>) {
+        self.clock.held.set(outer);
     }
 
     /// Milisegundos del reloj de los scripts.
@@ -302,7 +324,7 @@ impl Bridge {
 
     /// Usa la vista prestada. Fuera de un prestamo (no deberia ocurrir) responde `d`.
     fn view<R>(&mut self, d: R, f: impl FnOnce(&mut View, Instant) -> R) -> R {
-        let now = self.clock.now();
+        let now = self.clock.view_now();
         match self.view.borrow_mut().as_deref_mut() {
             Some(v) => f(v, now),
             None => d,
@@ -382,6 +404,9 @@ impl w::Host for Bridge {
         None
     }
 
+    fn screen_info(&mut self) -> Option<w::ScreenInfo> {
+        self.view(None, |v, _| v.env.screen)
+    }
     fn viewport(&mut self) -> w::Viewport {
         self.view(w::Viewport::default(), |v, _| {
             let (width, height) = v.env.css_size();

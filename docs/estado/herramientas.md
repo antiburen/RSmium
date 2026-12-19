@@ -7,8 +7,8 @@
 - Minimos medidos con las versiones de `pruebas/suites.txt`: test262 40 193 aplicables e `intl402` 1 007
   (4 min 18 s en desarrollo); WPT `IndexedDB` 1 328 (30 s); WPT `dom` 5 599, `domparsing` 243 y `html/dom` 59 447
   (4 min 24 s). WPT a traves del motor (`wpt-engine`), 22 carpetas (`media-source`, `fetch`, `streams`, `xhr`, `url`,
-  `encoding`, `css/cssom`, `css/cssom-view`, `shadow-dom`, `web-animations`, `websockets`, `workers`...): 52 069
-  subpruebas superadas en los archivos que terminan (7 223 paginas con sus variantes, 21 min con 24 hilos en
+  `encoding`, `css/cssom`, `css/cssom-view`, `shadow-dom`, `web-animations`, `websockets`, `workers`...): 53 411
+  subpruebas superadas en los archivos que terminan (7 223 paginas con sus variantes, 22 min con 24 hilos en
   desarrollo; casi todo el tiempo es esperar a las que se cuelgan). Minimo por carpeta: el menor de dos ejecuciones.
 - `cargo x probar` repite a solas lo que falla y distingue `FALLA SIEMPRE` de `INESTABLE`; `--procesos N` limita
   las pruebas que lanzan procesos y las reparte entre copias con ranuras de la maquina.
@@ -18,7 +18,7 @@ No soportado o pendiente:
 - El workflow nocturno no descarga html5lib-tests, y no hay minimos de conformidad por codec (no existe aun un
   ejecutor de vectores externos).
 - WPT: el arnes del motor imita el servidor de WPT en el mismo proceso, sin red (`crates/engine/tests/wptserve`):
-  archivos con su tipo y sus `.headers`, `.sub.`, `?pipe=` (`status`, `header`, `sub`), unos veinte manejadores
+  archivos con su tipo y sus `.headers`, `.sub.`, `?pipe=` (`status`, `header`, `sub`), unos treinta manejadores
   `.py` reescritos, WebSocket de eco y la parte de red del navegador (`Origin`, `Referer`, CORS, redirecciones).
   Los demas manejadores responden 404; las maquinas de otro origen son la misma copia. Los reftests y las pruebas
   manuales no se ejecutan.
