@@ -36,9 +36,7 @@ pub(crate) fn load(path: &Path, entropy: &[u8]) -> Result<Option<Vec<u8>>, NetEr
     if data.len() < 5 || &data[..4] != MAGIC || data[4] != VERSION {
         return Err(NetError::Config("archivo de estado no reconocido".into()));
     }
-    rsm_sys::crypto::unprotect(&data[5..], entropy)
-        .map(Some)
-        .map_err(|e| NetError::Config(format!("DPAPI: {e}")))
+    rsm_sys::crypto::unprotect(&data[5..], entropy).map(Some).map_err(|e| NetError::Config(format!("DPAPI: {e}")))
 }
 
 /// Escapa tabuladores, saltos de linea y barras para guardar campos en lineas.

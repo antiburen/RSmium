@@ -62,7 +62,10 @@ pub enum NetError {
     Connect(std::io::ErrorKind),
     Timeout(TimeoutPhase),
     /// Certificado rechazado. La validacion no es opcional: no hay forma de saltarse este error.
-    Certificate { kind: CertErrorKind, cert: Option<Box<CertificateInfo>> },
+    Certificate {
+        kind: CertErrorKind,
+        cert: Option<Box<CertificateInfo>>,
+    },
     /// Error de TLS no relacionado con el certificado (codigo SECURITY_STATUS).
     Tls(u32),
     /// HTTPS fallo y el integrador no autorizo volver a HTTP para este host.
@@ -96,9 +99,7 @@ impl NetError {
             TlsError::NameMismatch(c) => NetError::Certificate { kind: CertErrorKind::NameMismatch, cert: c },
             TlsError::UntrustedRoot(c) => NetError::Certificate { kind: CertErrorKind::UntrustedRoot, cert: c },
             TlsError::Revoked(c) => NetError::Certificate { kind: CertErrorKind::Revoked, cert: c },
-            TlsError::InvalidCertificate { code, cert } => {
-                NetError::Certificate { kind: CertErrorKind::Invalid(code), cert }
-            }
+            TlsError::InvalidCertificate { code, cert } => NetError::Certificate { kind: CertErrorKind::Invalid(code), cert },
             TlsError::Handshake(code) => NetError::Tls(code),
             TlsError::Io(e) => NetError::from_io(&e, TimeoutPhase::Tls),
             TlsError::Protocol(m) => NetError::Protocol(format!("TLS: {m}")),

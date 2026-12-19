@@ -38,8 +38,8 @@ use super::broker::{self, DocContext};
 use super::{GoneReason, HostMsg, PageEvent, PageNavigation, PageOptions, Processes, SiteKey, USER_ACTIVATION, embed, image_bytes_mut, push_console};
 use rsm_net::{Canceller, Event, Fetch, Request};
 use rsm_protocol::{
-    Bytes, Cursor, Disposition, DocumentId, FrameId, FramePlacement, InputEvent, LoadState, NetErrorCode, PageId, Rect, ReferrerPolicy, ToRenderer,
-    WindowRef, limits, sandbox,
+    Bytes, Cursor, Disposition, DocumentId, FrameId, FramePlacement, InputEvent, LoadState, NetErrorCode, PageId, Rect, ReferrerPolicy, ToRenderer, WindowRef,
+    limits, sandbox,
 };
 use rsm_url::{Origin, Site, Url};
 use std::sync::Arc;
@@ -140,7 +140,8 @@ fn csp_headers(csp: &[String]) -> Vec<(String, String)> {
 /// Copia `src` (BGRA premultiplicado) sobre `dst` en `at`, dentro de `clip` y fuera de `holes`.
 #[allow(clippy::too_many_arguments)]
 fn blit(dst: &mut [u8], dw: u32, dh: u32, src: &rsm_gfx::Image, at: (i32, i32), clip: rsm_gfx::IRect, holes: &[rsm_gfx::IRect]) {
-    let area = rsm_gfx::IRect::new(at.0, at.1, src.width as i32, src.height as i32).intersect(&clip).intersect(&rsm_gfx::IRect::new(0, 0, dw as i32, dh as i32));
+    let area =
+        rsm_gfx::IRect::new(at.0, at.1, src.width as i32, src.height as i32).intersect(&clip).intersect(&rsm_gfx::IRect::new(0, 0, dw as i32, dh as i32));
     if area.is_empty() {
         return;
     }
@@ -416,7 +417,16 @@ impl Processes {
 
     #[allow(clippy::too_many_arguments)]
     /// `name`: el nombre del marco y si su elemento lleva `scrolling="no"`.
-    pub(super) fn on_frame_navigate(&mut self, page: PageId, key: u32, url: &str, srcdoc: Option<String>, name: (String, bool), flags: u32, policy: ReferrerPolicy) {
+    pub(super) fn on_frame_navigate(
+        &mut self,
+        page: PageId,
+        key: u32,
+        url: &str,
+        srcdoc: Option<String>,
+        name: (String, bool),
+        flags: u32,
+        policy: ReferrerPolicy,
+    ) {
         let (name, no_scrollbars) = name;
         let Some(p) = self.pages.get(&page) else { return };
         if p.ctx.is_none() {
@@ -443,7 +453,20 @@ impl Processes {
                 self.next_frame = self.next_frame.wrapping_add(1).max(1);
                 self.frames.insert(
                     id,
-                    Frame { parent: page, key, top, depth: depth + 1, name: String::new(), sandbox: 0, referrer_policy: policy, page: None, nav: None, received: 0, pending_load: false, no_scrollbars },
+                    Frame {
+                        parent: page,
+                        key,
+                        top,
+                        depth: depth + 1,
+                        name: String::new(),
+                        sandbox: 0,
+                        referrer_policy: policy,
+                        page: None,
+                        nav: None,
+                        received: 0,
+                        pending_load: false,
+                        no_scrollbars,
+                    },
                 );
                 if let Some(p) = self.pages.get_mut(&page) {
                     p.tree.children.push(id);
@@ -517,7 +540,12 @@ impl Processes {
                     kind: rsm_protocol::ResponseKind::Basic,
                     redirected: false,
                 };
-                let ctx = DocContext { url: Url::parse("about:srcdoc").expect("valida"), origin: pctx.origin.clone(), top_site: pctx.top_site.clone(), address_space: pctx.address_space };
+                let ctx = DocContext {
+                    url: Url::parse("about:srcdoc").expect("valida"),
+                    origin: pctx.origin.clone(),
+                    top_site: pctx.top_site.clone(),
+                    address_space: pctx.address_space,
+                };
                 let Some((page, doc)) = self.commit_frame(id, ctx, head, csp, true) else { return self.notify_loaded(id) };
                 self.document_data(page, doc, text.as_bytes());
                 self.document_end(page, doc, None);
@@ -579,7 +607,14 @@ impl Processes {
 
     /// Pone un documento nuevo en el marco: elige proceso, fija lo que el navegador sabe de
     /// el y lo anuncia al renderer. Devuelve su pagina y su documento.
-    fn commit_frame(&mut self, id: FrameId, mut ctx: DocContext, response: rsm_protocol::ResponseHead, csp: Vec<String>, inherits_process: bool) -> Option<(PageId, DocumentId)> {
+    fn commit_frame(
+        &mut self,
+        id: FrameId,
+        mut ctx: DocContext,
+        response: rsm_protocol::ResponseHead,
+        csp: Vec<String>,
+        inherits_process: bool,
+    ) -> Option<(PageId, DocumentId)> {
         let f = self.frames.get(&id)?;
         let (parent, top, depth, flags, name, old, no_scrollbars) = (f.parent, f.top, f.depth, f.sandbox, f.name.clone(), f.page, f.no_scrollbars);
         let isolated = flags & sandbox::ON != 0 && flags & sandbox::SAME_ORIGIN == 0;
@@ -591,7 +626,8 @@ impl Processes {
         let (net, scale, zoom) = (pp.net.clone(), pp.scale, pp.zoom);
         let key = if inherits_process { self.page_key(parent)?.clone() } else { SiteKey::for_frame(&ctx.url, &ctx.top_site, net.incognito) };
         if !self.by_key.contains_key(&key) {
-            let hosts: std::collections::HashSet<u32> = self.frames.values().filter(|f| f.top == top).filter_map(|f| Some(self.pages.get(&f.page?)?.host)).collect();
+            let hosts: std::collections::HashSet<u32> =
+                self.frames.values().filter(|f| f.top == top).filter_map(|f| Some(self.pages.get(&f.page?)?.host)).collect();
             if hosts.len() >= MAX_FRAME_PROCESSES {
                 return None;
             }
@@ -627,7 +663,8 @@ impl Processes {
         self.ports.forget(page);
         self.idb.gone(|c| c.page == page);
         let origin = ctx.origin.serialize();
-        let secure = ctx.origin.is_potentially_trustworthy() && self.pages.get(&top).and_then(|t| t.ctx.as_ref()).is_some_and(|c| c.origin.is_potentially_trustworthy());
+        let secure =
+            ctx.origin.is_potentially_trustworthy() && self.pages.get(&top).and_then(|t| t.ctx.as_ref()).is_some_and(|c| c.origin.is_potentially_trustworthy());
         let base = if ctx.url.scheme() == "about" { parent_url.as_str().to_string() } else { String::new() };
         let p = self.pages.get_mut(&page)?;
         for c in p.fetches.values() {
@@ -658,7 +695,10 @@ impl Processes {
         }
         self.send_page(page, context);
         let name: String = name.chars().take(256).collect();
-        self.send_page(page, ToRenderer::FrameContext { page, doc, tab: top, depth, origin, base, sandbox: flags, name, cookies_blocked: third_party, no_scrollbars });
+        self.send_page(
+            page,
+            ToRenderer::FrameContext { page, doc, tab: top, depth, origin, base, sandbox: flags, name, cookies_blocked: third_party, no_scrollbars },
+        );
         self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure }).then_some((page, doc))
     }
 
@@ -677,11 +717,22 @@ impl Processes {
                 }
                 // Tras una redireccion, la politica de quien incrusta vale para el destino final.
                 let parent_csp = self.pages.get(&parent).map(|p| p.tree.csp.clone()).unwrap_or_default();
-                if head.url_list.len() > 1 && !self.pages.get(&parent).and_then(|p| p.ctx.as_ref()).is_some_and(|c| embed::frame_src_allowed(&parent_csp, &c.network_url().unwrap_or_else(|| c.url.clone()), &url)) {
+                if head.url_list.len() > 1
+                    && !self
+                        .pages
+                        .get(&parent)
+                        .and_then(|p| p.ctx.as_ref())
+                        .is_some_and(|c| embed::frame_src_allowed(&parent_csp, &c.network_url().unwrap_or_else(|| c.url.clone()), &url))
+                {
                     return self.block_frame(id, url.as_str(), "frame-src");
                 }
                 let mime = broker::mime_essence(head.headers.get("content-type").unwrap_or(""));
-                let shown = mime.is_empty() || mime == "text/html" || mime == "application/xhtml+xml" || mime.starts_with("text/") || mime.starts_with("image/") || mime == "application/json";
+                let shown = mime.is_empty()
+                    || mime == "text/html"
+                    || mime == "application/xhtml+xml"
+                    || mime.starts_with("text/")
+                    || mime.starts_with("image/")
+                    || mime == "application/json";
                 let attachment = head.headers.get("content-disposition").is_some_and(|d| d.trim_start().to_ascii_lowercase().starts_with("attachment"));
                 if !shown || attachment {
                     return self.block_frame(id, url.as_str(), "no se puede mostrar en un marco");
@@ -724,7 +775,9 @@ impl Processes {
                 }
                 match page.and_then(|p| Some((p, self.pages.get(&p)?.doc))) {
                     // Cortado a medias: el documento se queda con lo que llego.
-                    Some((page, doc)) if committed && self.frames.get(&id).is_some_and(|f| f.received > 0) => self.document_end(page, doc, Some(NetErrorCode::Failed)),
+                    Some((page, doc)) if committed && self.frames.get(&id).is_some_and(|f| f.received > 0) => {
+                        self.document_end(page, doc, Some(NetErrorCode::Failed))
+                    }
                     _ => {
                         let why = format!("{e}");
                         self.block_frame(id, "", &why);
@@ -1057,7 +1110,13 @@ impl Processes {
         let (max_w, max_h) = (tw.saturating_mul(MAX_SIDE_RATIO).min(rsm_protocol::MAX_SIDE), th.saturating_mul(MAX_SIDE_RATIO).min(rsm_protocol::MAX_SIDE));
         let budget = u64::from(tw) * u64::from(th) * MAX_AREA_RATIO;
         // Lo que ya ocupan los marcos de los demas documentos de la pestana.
-        let mut used: u64 = self.frames.values().filter(|f| f.top == top && f.parent != page).filter_map(|f| self.pages.get(&f.page?)).map(|p| u64::from(p.width) * u64::from(p.height)).sum();
+        let mut used: u64 = self
+            .frames
+            .values()
+            .filter(|f| f.top == top && f.parent != page)
+            .filter_map(|f| self.pages.get(&f.page?))
+            .map(|p| u64::from(p.width) * u64::from(p.height))
+            .sum();
         for id in children {
             let Some(f) = self.frames.get(&id) else { continue };
             let Some(child) = f.page else { continue };
@@ -1181,7 +1240,8 @@ impl Processes {
         }
         let Some((ox, oy)) = self.origin_in_top(page) else { return };
         let Some((tw, th)) = self.pages.get(&top).map(|t| (t.width, t.height)) else { return };
-        let damage: Vec<Rect> = rects.iter().filter_map(|r| Rect::new(r.x.saturating_add(ox), r.y.saturating_add(oy), r.width, r.height).clip(tw, th)).collect();
+        let damage: Vec<Rect> =
+            rects.iter().filter_map(|r| Rect::new(r.x.saturating_add(ox), r.y.saturating_add(oy), r.width, r.height).clip(tw, th)).collect();
         if damage.is_empty() {
             return;
         }
@@ -1372,7 +1432,6 @@ impl Processes {
             self.navigate_own_frame(page, url, "GET".into(), None, None, false);
         }
     }
-
 }
 
 /// Motivo con el que se termina un renderer que solo aloja marcos y no responde.

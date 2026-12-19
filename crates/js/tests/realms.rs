@@ -31,11 +31,23 @@ fn each_realm_has_its_own_globals_and_intrinsics() {
     assert_eq!(rt.current_realm(), main);
     in_realm(&mut rt, other, "var x = 'de otro'; let l = 'lexico'; function quien() { return x + ' ' + l }");
     assert_eq!(ev_in(&mut rt, "var x = 'de uno'; typeof l + ' ' + otro.x + ' ' + otro.quien()"), "undefined de otro de otro lexico");
-    assert_eq!(ev_in(&mut rt, "[otro.Array === Array, otro.Object.prototype === Object.prototype, otro.globalThis === otro, otro.uno === globalThis].join()"), "false,false,true,true");
+    assert_eq!(
+        ev_in(&mut rt, "[otro.Array === Array, otro.Object.prototype === Object.prototype, otro.globalThis === otro, otro.uno === globalThis].join()"),
+        "false,false,true,true"
+    );
     // Lo creado por codigo de otro realm es de el; Array.isArray no mira el realm.
-    assert_eq!(ev_in(&mut rt, "var a = otro.eval('[1, 2]'); [a instanceof Array, a instanceof otro.Array, Array.isArray(a), a.length].join()"), "false,true,true,2");
+    assert_eq!(
+        ev_in(&mut rt, "var a = otro.eval('[1, 2]'); [a instanceof Array, a instanceof otro.Array, Array.isArray(a), a.length].join()"),
+        "false,true,true,2"
+    );
     // Un intrinseco de otro realm crea sus objetos alli.
-    assert_eq!(ev_in(&mut rt, "var b = otro.Array.of(1); [Object.getPrototypeOf(b) === otro.Array.prototype, Object.getPrototypeOf(new otro.Object()) === otro.Object.prototype].join()"), "true,true");
+    assert_eq!(
+        ev_in(
+            &mut rt,
+            "var b = otro.Array.of(1); [Object.getPrototypeOf(b) === otro.Array.prototype, Object.getPrototypeOf(new otro.Object()) === otro.Object.prototype].join()"
+        ),
+        "true,true"
+    );
     assert_eq!(rt.realm_of(rt.global_object()), Some(main));
     let g = rt.realm_global(other).unwrap();
     assert_eq!(rt.realm_of(g), Some(other));
@@ -54,9 +66,15 @@ fn functions_run_in_their_realm_and_errors_come_from_it() {
     assert_eq!(ev_in(&mut rt, "otro.mapea(() => Array === globalThis.Array && Object.getPrototypeOf({}) === Object.prototype)[0]"), "true");
     // Llamadas cruzadas en bucle: camino rapido y general.
     assert_eq!(ev_in(&mut rt, "var f = otro.eval('(function (n) { return n + 1 })'); var s = 0; for (var i = 0; i < 20000; i++) s = f(s); s"), "20000");
-    assert_eq!(ev_in(&mut rt, "var g = otro.eval('(function (n) { return [n] })'); var t = 0; for (var i = 0; i < 5000; i++) t += g(i) instanceof otro.Array; t"), "5000");
+    assert_eq!(
+        ev_in(&mut rt, "var g = otro.eval('(function (n) { return [n] })'); var t = 0; for (var i = 0; i < 5000; i++) t += g(i) instanceof otro.Array; t"),
+        "5000"
+    );
     // Constructores y clases de otro realm.
-    assert_eq!(ev_in(&mut rt, "var C = otro.eval('(class { constructor() { this.a = [] } })'); var c = new C(); [c.a instanceof otro.Array, c instanceof C].join()"), "true,true");
+    assert_eq!(
+        ev_in(&mut rt, "var C = otro.eval('(class { constructor() { this.a = [] } })'); var c = new C(); [c.a instanceof otro.Array, c instanceof C].join()"),
+        "true,true"
+    );
     // `new` sobre un intrinseco de otro realm con new.target de este: prototipo de new.target.
     assert_eq!(ev_in(&mut rt, "class M extends otro.Array {} var m = new M(); [m instanceof M, Array.isArray(m)].join()"), "true,true");
 }
@@ -65,7 +83,10 @@ fn functions_run_in_their_realm_and_errors_come_from_it() {
 fn coroutines_and_promises_cross_realms() {
     let (mut rt, _, other) = two();
     in_realm(&mut rt, other, "var v = 'otro'; function* gen() { yield v; yield [] } async function tarde(p) { const r = await p; return [r, v] }");
-    assert_eq!(ev_in(&mut rt, "var v = 'uno'; var it = otro.gen(); var a = it.next().value; var b = it.next().value; [a, b instanceof otro.Array].join()"), "otro,true");
+    assert_eq!(
+        ev_in(&mut rt, "var v = 'uno'; var it = otro.gen(); var a = it.next().value; var b = it.next().value; [a, b instanceof otro.Array].join()"),
+        "otro,true"
+    );
     ev_in(&mut rt, "var res; otro.tarde(Promise.resolve(1)).then(r => { res = [r[0], r[1], r instanceof otro.Array, v].join() })");
     rt.run_microtasks().unwrap();
     assert_eq!(ev_in(&mut rt, "res"), "1,otro,true,uno");
@@ -94,7 +115,11 @@ fn index_properties_on_another_realms_prototypes_are_seen() {
 #[test]
 fn removed_realms_live_while_reachable_and_are_then_collected() {
     let (mut rt, main, other) = two();
-    in_realm(&mut rt, other, "var datos = { n: 7 }; function f() { return datos.n + [].length } var grande = []; for (let i = 0; i < 20000; i++) grande.push({ i });");
+    in_realm(
+        &mut rt,
+        other,
+        "var datos = { n: 7 }; function f() { return datos.n + [].length } var grande = []; for (let i = 0; i < 20000; i++) grande.push({ i });",
+    );
     ev_in(&mut rt, "var f = otro.f");
     // Una raiz del anfitrion a un objeto del realm no basta para mantenerlo.
     let held = rt.eval("otro.eval('(function () { return 2 })')", "raiz.js").unwrap();
@@ -139,7 +164,10 @@ fn realms_created_while_running_and_host_classes() {
     });
     // Los temporales del llamante sobreviven a la creacion (con el GC en cada punto seguro).
     rt.set_gc_stress(true);
-    assert_eq!(ev_in(&mut rt, "var t = [{ a: 1 }, 'x' + 1]; var o = nuevoRealm(); [t[0].a, t[1], o.marca, o.arr.length, o.arr instanceof Array, typeof marca].join()"), "1,x1,nuevo,3,false,undefined");
+    assert_eq!(
+        ev_in(&mut rt, "var t = [{ a: 1 }, 'x' + 1]; var o = nuevoRealm(); [t[0].a, t[1], o.marca, o.arr.length, o.arr instanceof Array, typeof marca].join()"),
+        "1,x1,nuevo,3,false,undefined"
+    );
     rt.set_gc_stress(false);
     // Una clase del anfitrion registrada en otro realm se publica en su global.
     let r = rt.create_realm().unwrap();
@@ -181,7 +209,11 @@ fn many_realms_stay_bounded() {
 #[test]
 fn detached_realms_survive_collections_while_running() {
     let (mut rt, _, other) = two();
-    in_realm(&mut rt, other, "var base = { k: 3 }; function trabaja(n) { let s = 0; for (let i = 0; i < n; i++) { const o = { i, a: [i] }; s += o.a[0] % base.k } return [s, Object.getPrototypeOf([]) === Array.prototype] } function* gen() { yield new Map([[1, base]]) }");
+    in_realm(
+        &mut rt,
+        other,
+        "var base = { k: 3 }; function trabaja(n) { let s = 0; for (let i = 0; i < n; i++) { const o = { i, a: [i] }; s += o.a[0] % base.k } return [s, Object.getPrototypeOf([]) === Array.prototype] } function* gen() { yield new Map([[1, base]]) }",
+    );
     ev_in(&mut rt, "var t = otro.trabaja, g = otro.gen(); otro = undefined");
     rt.remove_realm(other);
     rt.set_gc_stress(true);
@@ -334,7 +366,10 @@ fn al_cambiar_de_clase_solo_se_suelta_el_campo_privado_indicado() {
     let g = rt.global_object();
     rt.set_property(g, "v", v).unwrap();
     assert_eq!(
-        ev_in(&mut rt, "class B { constructor(o) { return o } } globalThis.almacen = {}; class S extends B { #p = almacen; static has(o) { return #p in o } } class P extends B { #secreto = 1; static has(o) { return #secreto in o } } new S(v); new P(v); v.visible = 2; globalThis.S = S; globalThis.P = P; S.has(v) && P.has(v)"),
+        ev_in(
+            &mut rt,
+            "class B { constructor(o) { return o } } globalThis.almacen = {}; class S extends B { #p = almacen; static has(o) { return #p in o } } class P extends B { #secreto = 1; static has(o) { return #secreto in o } } new S(v); new P(v); v.visible = 2; globalThis.S = S; globalThis.P = P; S.has(v) && P.has(v)"
+        ),
         "true"
     );
     let almacen = rt.get_property(g, "almacen").unwrap();

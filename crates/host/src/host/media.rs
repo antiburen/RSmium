@@ -10,20 +10,20 @@
 //! sitios no comparten decodificador. Si muere, sus reproductores reciben un error y el
 //! siguiente que se abra lanza otro.
 
+use super::gpu::GpuHost;
 use super::mediastream;
 use super::mixer::{Listener, Meter, Mixer, Notice};
 use crate::media;
 use rsm_media::mime::Formats;
 use rsm_media::scale::{Cover, Placement, compose};
 use rsm_media::shared::{FrameLayout, FrameReader};
-use rsm_protocol::VideoRect;
 use rsm_net::{Client, Request};
+use rsm_protocol::VideoRect;
+use rsm_protocol::gpu::{FromGpu, ToGpu};
 use rsm_protocol::media::{FromMedia, ToMedia};
 use rsm_protocol::{MediaCommand, MediaEvent, PageId, PlayerId, ToRenderer};
 use rsm_sys::ipc::{AsyncChannel, SharedAccess, SharedMemory};
 use rsm_sys::sandbox::{self, MediaProfile, SandboxedProcess};
-use super::gpu::GpuHost;
-use rsm_protocol::gpu::{FromGpu, ToGpu};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::windows::io::AsHandle;
@@ -301,7 +301,11 @@ impl Inner {
     }
 
     /// Lanza un proceso de medios y espera su saludo.
-    fn launch(self: &Arc<Self>, owner: Option<(u32, MediaProfile)>, profile: MediaProfile) -> Result<(Arc<Process>, std::sync::mpsc::Receiver<FromMedia>), String> {
+    fn launch(
+        self: &Arc<Self>,
+        owner: Option<(u32, MediaProfile)>,
+        profile: MediaProfile,
+    ) -> Result<(Arc<Process>, std::sync::mpsc::Receiver<FromMedia>), String> {
         // Unico sitio por el que nace un proceso de medios: con el ajuste apagado, el perfil de
         // aislamiento menor no se lanza lo pida quien lo pida.
         if profile == MediaProfile::Extensions && !self.extensions.load(Ordering::Acquire) {
@@ -427,10 +431,9 @@ impl Inner {
                 let len = layout.total_len();
                 let Ok(shm) = SharedMemory::create(len) else { return p.fail(3, "memoria de video") };
                 let Some(proc) = lock(&p.process).clone() else { return };
-                let (Ok(a), Ok(b)) = (
-                    shm.share_with(p.renderer.as_handle(), SharedAccess::ReadOnly),
-                    shm.share_with(proc.process.as_handle(), SharedAccess::ReadWrite),
-                ) else {
+                let (Ok(a), Ok(b)) =
+                    (shm.share_with(p.renderer.as_handle(), SharedAccess::ReadOnly), shm.share_with(proc.process.as_handle(), SharedAccess::ReadWrite))
+                else {
                     return;
                 };
                 *lock(&p.frames) = FrameReader::new(media::Shm(shm), layout).map(|r| Arc::new(Mutex::new(r)));
@@ -526,7 +529,8 @@ impl Inner {
         };
         // HEVC no tiene otra via: se decodifica aunque ahora mismo no se componga por GPU.
         let hevc = codec == rsm_protocol::gpu::VIDEO_CODEC_HEVC;
-        let Some(gpu) = self.gpu().filter(|g| p.gpu_ok && if hevc { g.dxva_hevc() } else { self.gpu_compositing.load(Ordering::Acquire) && g.dxva_h264() }) else {
+        let Some(gpu) = self.gpu().filter(|g| p.gpu_ok && if hevc { g.dxva_hevc() } else { self.gpu_compositing.load(Ordering::Acquire) && g.dxva_h264() })
+        else {
             return tell(p, ToMedia::GpuOpened { player: p.key, ok: false });
         };
         p.gpu_only.store(hevc, Ordering::Release);
@@ -791,7 +795,18 @@ impl MediaHub {
 
     /// Abre un reproductor. `request` es la peticion ya construida por el intermediario.
     #[allow(clippy::too_many_arguments)]
-    pub fn open(&self, host: u32, page: PageId, id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, client: Client, request: Request, mime: String, gpu_ok: bool) {
+    pub fn open(
+        &self,
+        host: u32,
+        page: PageId,
+        id: PlayerId,
+        renderer: Arc<SandboxedProcess>,
+        chan: Arc<AsyncChannel>,
+        client: Client,
+        request: Request,
+        mime: String,
+        gpu_ok: bool,
+    ) {
         let inner = &self.inner;
         let key = inner.next.fetch_add(1, Ordering::Relaxed);
         let p = Arc::new(Player {
@@ -1042,7 +1057,18 @@ impl MediaHub {
     /// transparentes se ve el video. `cover` recuerda donde no lo son. Se escribe en `out` solo la zona `zone` (x, y, ancho y
     /// alto, en pixeles de la pagina), que en `out` empieza desplazada `origin`.
     #[allow(clippy::too_many_arguments)]
-    pub fn composite(&self, page: PageId, layers: &[VideoRect], over: &[u8], width: usize, cover: &mut Cover, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32)) {
+    pub fn composite(
+        &self,
+        page: PageId,
+        layers: &[VideoRect],
+        over: &[u8],
+        width: usize,
+        cover: &mut Cover,
+        zone: (i32, i32, i32, i32),
+        out: &mut [u8],
+        stride: usize,
+        origin: (i32, i32),
+    ) {
         let height = (over.len() / 4).checked_div(width).unwrap_or(0);
         let mut line: Vec<u8> = Vec::new();
         for l in layers {

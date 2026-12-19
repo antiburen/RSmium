@@ -57,7 +57,12 @@ struct Outcome {
 impl Outcome {
     /// Bloques de la orden `gpu`, en orden.
     fn reports(&self) -> Vec<String> {
-        std::fs::read_to_string(self.dir.join("gpu.txt")).unwrap_or_default().split("estado ").filter(|s| !s.is_empty()).map(|s| format!("estado {s}")).collect()
+        std::fs::read_to_string(self.dir.join("gpu.txt"))
+            .unwrap_or_default()
+            .split("estado ")
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("estado {s}"))
+            .collect()
     }
 
     /// La captura muestra una ventana pintada: ni negra, ni blanca, ni de un solo color.
@@ -277,7 +282,6 @@ salir
     }
 }
 
-
 // ---------------------------------------------------------------------------------------
 // Video por DXVA en el proceso de GPU
 // ---------------------------------------------------------------------------------------
@@ -333,14 +337,22 @@ fn video_server_with(data: Vec<u8>, script: &'static str) -> u16 {
                 }
                 let req = String::from_utf8_lossy(&buf).to_string();
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
-                let range = req.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_string)).and_then(|r| r.split('-').next()?.parse::<usize>().ok());
+                let range = req
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_string))
+                    .and_then(|r| r.split('-').next()?.parse::<usize>().ok());
                 let (ct, body): (&str, &[u8]) = if path == "/v.mp4" {
                     ("video/mp4", &data[..])
                 } else {
                     ("text/html; charset=utf-8", format!("<!doctype html><body style='margin:0'><video src='/v.mp4' autoplay muted loop width=640 height=360></video><script>{script}</script></body>").into_bytes().leak() as &[u8])
                 };
                 let head = match range.filter(|r| ct == "video/mp4" && *r < body.len()) {
-                    Some(r) => format!("HTTP/1.1 206 Partial Content\r\nContent-Type: {ct}\r\nContent-Range: bytes {r}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len() - 1, body.len(), body.len() - r),
+                    Some(r) => format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: {ct}\r\nContent-Range: bytes {r}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len() - 1,
+                        body.len(),
+                        body.len() - r
+                    ),
                     None => format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()),
                 };
                 let from = range.filter(|_| ct == "video/mp4").unwrap_or(0).min(body.len());
@@ -464,7 +476,11 @@ fn hevc_plays_only_on_gpu() {
     let port = video_server_with(data, script);
     let run = |no_gpu: bool, tag: &str| {
         // Sin GPU no hay video en ella que esperar: solo a que la pagina diga lo suyo.
-        let script = if no_gpu { "esperar 3000\ngpu gpu.txt\nconsola consola.txt\nsalir\n" } else { "esperar_gpu\nesperar_video_gpu 1\nesperar 2500\ngpu gpu.txt\nconsola consola.txt\ncapturar a.png\nsalir\n" };
+        let script = if no_gpu {
+            "esperar 3000\ngpu gpu.txt\nconsola consola.txt\nsalir\n"
+        } else {
+            "esperar_gpu\nesperar_video_gpu 1\nesperar 2500\ngpu gpu.txt\nconsola consola.txt\ncapturar a.png\nsalir\n"
+        };
         let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-{tag}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         std::fs::write(dir.join("guion.txt"), script).unwrap();
@@ -498,7 +514,9 @@ fn hevc_plays_only_on_gpu() {
     // (con HEVC nunca pasa ninguno). Grises del video en la caja, no la pagina en blanco.
     let data = std::fs::read(o.dir.join("a.png")).unwrap_or_default();
     let limits = rsm_image::Limits { max_pixels: 1 << 26, max_bytes: 1 << 28, max_dimension: 1 << 14 };
-    let gray = rsm_image::decode(&data, &limits).map_or(0, |img| img.rgba.as_chunks::<4>().0.iter().filter(|p| (40..235).contains(&p[1]) && p[0].abs_diff(p[1]) < 12 && p[2].abs_diff(p[1]) < 12).count());
+    let gray = rsm_image::decode(&data, &limits).map_or(0, |img| {
+        img.rgba.as_chunks::<4>().0.iter().filter(|p| (40..235).contains(&p[1]) && p[0].abs_diff(p[1]) < 12 && p[2].abs_diff(p[1]) < 12).count()
+    });
     assert!(gray > 100_000, "el HEVC se ve en su caja: {gray} pixeles grises");
     let (o, console) = run(true, "hevc-sin-gpu");
     assert_eq!(o.code, 0);
@@ -528,7 +546,10 @@ fn leak_server(data: Vec<u8>) -> u16 {
                 }
                 let req = String::from_utf8_lossy(&buf).to_string();
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
-                let range = req.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_string)).and_then(|r| r.split('-').next()?.parse::<usize>().ok());
+                let range = req
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_string))
+                    .and_then(|r| r.split('-').next()?.parse::<usize>().ok());
                 let page = |body: &str| format!("<!doctype html><body style='margin:0;background:#fff'>{body}</body>").into_bytes();
                 let (ct, body): (&str, Vec<u8>) = match path.as_str() {
                     "/v.mp4" => {
@@ -537,12 +558,25 @@ fn leak_server(data: Vec<u8>) -> u16 {
                     }
                     "/rojo" => ("text/html; charset=utf-8", page("<div style='width:100vw;height:100vh;background:#ff00ff'></div>")),
                     // El video sin retraso y, encima, una capa negra al 50 % (como los controles).
-                    "/capa" => ("text/html; charset=utf-8", page("<div style='position:relative;margin:20px;width:640px;height:360px'><video src='/rapido.mp4' autoplay muted loop width=640 height=360></video><div style='position:absolute;left:200px;top:280px;width:120px;height:50px;background:rgba(0,0,0,0.5)'></div></div>")),
+                    "/capa" => (
+                        "text/html; charset=utf-8",
+                        page(
+                            "<div style='position:relative;margin:20px;width:640px;height:360px'><video src='/rapido.mp4' autoplay muted loop width=640 height=360></video><div style='position:absolute;left:200px;top:280px;width:120px;height:50px;background:rgba(0,0,0,0.5)'></div></div>",
+                        ),
+                    ),
                     "/rapido.mp4" => ("video/mp4", data.to_vec()),
-                    _ => ("text/html; charset=utf-8", page("<video src='/v.mp4' autoplay muted loop width=640 height=360 style='margin:20px'></video><p>texto</p>")),
+                    _ => (
+                        "text/html; charset=utf-8",
+                        page("<video src='/v.mp4' autoplay muted loop width=640 height=360 style='margin:20px'></video><p>texto</p>"),
+                    ),
                 };
                 let head = match range.filter(|r| ct == "video/mp4" && *r < body.len()) {
-                    Some(r) => format!("HTTP/1.1 206 Partial Content\r\nContent-Type: {ct}\r\nContent-Range: bytes {r}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len() - 1, body.len(), body.len() - r),
+                    Some(r) => format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: {ct}\r\nContent-Range: bytes {r}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len() - 1,
+                        body.len(),
+                        body.len() - r
+                    ),
                     None => format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()),
                 };
                 let from = range.filter(|_| ct == "video/mp4").unwrap_or(0).min(body.len());
@@ -617,7 +651,12 @@ fn video_box_never_shows_other_content() {
     assert!(r[0].contains("videos_gpu 1"), "el video debe componerse en la GPU: {}", r[0]);
     assert!(magenta(&o, "rojo1.png") > 10_000, "la pagina magenta se ve: {}", magenta(&o, "rojo1.png"));
     let mut bad = Vec::new();
-    for n in (0..12).map(|i| format!("carga{i}.png")).chain(["video.png".into(), "nueva.png".into()]).chain((0..6).map(|i| format!("vuelta{i}.png"))).chain((0..10).map(|i| format!("otra{i}.png"))) {
+    for n in (0..12)
+        .map(|i| format!("carga{i}.png"))
+        .chain(["video.png".into(), "nueva.png".into()])
+        .chain((0..6).map(|i| format!("vuelta{i}.png")))
+        .chain((0..10).map(|i| format!("otra{i}.png")))
+    {
         let m = magenta(&o, &n);
         if m > 50 {
             bad.push((n, m));
@@ -628,7 +667,9 @@ fn video_box_never_shows_other_content() {
     let gray = |name: &str| {
         let data = std::fs::read(o.dir.join(name)).unwrap_or_default();
         let limits = rsm_image::Limits { max_pixels: 1 << 26, max_bytes: 1 << 28, max_dimension: 1 << 14 };
-        rsm_image::decode(&data, &limits).map_or(0, |img| img.rgba.as_chunks::<4>().0.iter().filter(|p| (40..220).contains(&p[1]) && p[0].abs_diff(p[1]) < 12 && p[2].abs_diff(p[1]) < 12).count())
+        rsm_image::decode(&data, &limits).map_or(0, |img| {
+            img.rgba.as_chunks::<4>().0.iter().filter(|p| (40..220).contains(&p[1]) && p[0].abs_diff(p[1]) < 12 && p[2].abs_diff(p[1]) < 12).count()
+        })
     };
     assert!(gray("video.png") > 100_000, "el video se ve en su caja: {} pixeles grises", gray("video.png"));
 }
@@ -1074,7 +1115,6 @@ fn gpu_to_software_without_a_keyframe_ahead_keeps_playing() {
     assert!(o.reports().first().is_some_and(|r| r.contains("videos_gpu 0")), "girado, por software: {:?}", o.reports());
     assert!(title.starts_with("gpu: bien true hasta el final true saltos 0 girado true"), "la imagen sigue tras pasar a software: {title}");
 }
-
 
 /// Un video que deja de componerse en la GPU (aqui, girado; con el equipo cargado basta un rato
 /// sin presentar) pasa a software, y al volver a componerse vuelve a la GPU en su siguiente

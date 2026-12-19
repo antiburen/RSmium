@@ -86,7 +86,8 @@ mod tests {
         ] {
             assert_eq!(ToBrowser::decode(&m.encode()).unwrap(), m);
         }
-        let fill = ToRenderer::AutofillFill { page: 1, doc: 2, field: 7, values: vec![(FieldRole::Username, "ana".into()), (FieldRole::CurrentPassword, "x".into())] };
+        let fill =
+            ToRenderer::AutofillFill { page: 1, doc: 2, field: 7, values: vec![(FieldRole::Username, "ana".into()), (FieldRole::CurrentPassword, "x".into())] };
         assert_eq!(ToRenderer::decode(&fill.encode()).unwrap(), fill);
     }
 
@@ -97,7 +98,11 @@ mod tests {
         assert!(bad(ToBrowser::FormSubmitted { page: 1, doc: 2, form: form(&"x".repeat(MAX_VALUE + 1)) }));
         assert!(bad(ToBrowser::FormSubmitted { page: 1, doc: 2, form: form("a\u{0}b") }));
         let rect = Rect::new(0, 0, -5, 10);
-        assert!(bad(ToBrowser::AutofillFocus { page: 1, doc: 2, field: Some(AutofillField { id: 1, role: FieldRole::Username, rect, form: FormKind::Login }) }));
+        assert!(bad(ToBrowser::AutofillFocus {
+            page: 1,
+            doc: 2,
+            field: Some(AutofillField { id: 1, role: FieldRole::Username, rect, form: FormKind::Login })
+        }));
         assert!(!valid_fill(&[(FieldRole::Username, "a".into()), (FieldRole::Username, "b".into())]));
         assert!(!valid_fill(&vec![(FieldRole::Email, String::new()); MAX_FILL_VALUES + 1]));
     }

@@ -112,7 +112,9 @@ pub fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &
         return Ok(());
     }
     let cur = crate::page::doc_url(cx);
-    let same_doc = (target.is_empty() || target.eq_ignore_ascii_case("_self")) && url.fragment().is_some() && url.without_fragment().as_str() == cur.without_fragment().as_str();
+    let same_doc = (target.is_empty() || target.eq_ignore_ascii_case("_self"))
+        && url.fragment().is_some()
+        && url.without_fragment().as_str() == cur.without_fragment().as_str();
     if same_doc {
         let old = cur.as_str().to_string();
         let new = url.as_str().to_string();
@@ -141,7 +143,15 @@ pub fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &
         return Ok(());
     }
     let user_gesture = cx.page.borrow().user_activation;
-    cx.host().navigate(NavigationRequest { url: url.as_str().to_string(), method: "GET".into(), body: None, content_type: None, target: target.to_string(), user_gesture, replace });
+    cx.host().navigate(NavigationRequest {
+        url: url.as_str().to_string(),
+        method: "GET".into(),
+        body: None,
+        content_type: None,
+        target: target.to_string(),
+        user_gesture,
+        replace,
+    });
     Ok(())
 }
 
@@ -167,7 +177,9 @@ fn loc_set(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> Host
         let v = arg_str(cx, rt, call, 0)?;
         let mut u = crate::page::doc_url(cx);
         if which == "href" {
-            let Some(n) = crate::page::resolve(cx, &v) else { return Err(cx.type_error(rt, &format!("Failed to set the 'href' property on 'Location': '{v}' is not a valid URL."))) };
+            let Some(n) = crate::page::resolve(cx, &v) else {
+                return Err(cx.type_error(rt, &format!("Failed to set the 'href' property on 'Location': '{v}' is not a valid URL.")));
+            };
             navigate_to(cx, rt, n, false, "")?;
             return UNDEF;
         }
@@ -339,7 +351,12 @@ fn get_random_values(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     }
     let len = rt.buffer_bytes(v).map_or(0, |b| b.len());
     if len > 65536 {
-        return Err(dom_err(cx, rt, "QuotaExceededError", &format!("The ArrayBufferView's byte length ({len}) exceeds the number of bytes of entropy available via this API (65536).")));
+        return Err(dom_err(
+            cx,
+            rt,
+            "QuotaExceededError",
+            &format!("The ArrayBufferView's byte length ({len}) exceeds the number of bytes of entropy available via this API (65536)."),
+        ));
     }
     let mut bytes = vec![0u8; len];
     cx.host().random_bytes(&mut bytes);
@@ -469,9 +486,27 @@ fn push_entry(cx: &Cx, rt: &mut Runtime, e: Value) -> Res<()> {
 }
 /// Atributos de `PerformanceTiming`.
 const TIMING: &[&str] = &[
-    "navigationStart", "unloadEventStart", "unloadEventEnd", "redirectStart", "redirectEnd", "fetchStart", "domainLookupStart", "domainLookupEnd", "connectStart", "connectEnd",
-    "secureConnectionStart", "requestStart", "responseStart", "responseEnd", "domLoading", "domInteractive", "domContentLoadedEventStart", "domContentLoadedEventEnd", "domComplete",
-    "loadEventStart", "loadEventEnd",
+    "navigationStart",
+    "unloadEventStart",
+    "unloadEventEnd",
+    "redirectStart",
+    "redirectEnd",
+    "fetchStart",
+    "domainLookupStart",
+    "domainLookupEnd",
+    "connectStart",
+    "connectEnd",
+    "secureConnectionStart",
+    "requestStart",
+    "responseStart",
+    "responseEnd",
+    "domLoading",
+    "domInteractive",
+    "domContentLoadedEventStart",
+    "domContentLoadedEventEnd",
+    "domComplete",
+    "loadEventStart",
+    "loadEventEnd",
 ];
 
 /// Un instante de `PerformanceTiming`, en ms desde el origen; 0 si no se conoce o no ha
@@ -489,7 +524,19 @@ fn timing_value(cx: &Cx, name: &str) -> Option<f64> {
 
 /// Instantes de la peticion que, sin dato de la red, coinciden con el principio de la navegacion.
 fn at_start(name: &str) -> bool {
-    matches!(name, "navigationStart" | "fetchStart" | "domainLookupStart" | "domainLookupEnd" | "connectStart" | "connectEnd" | "requestStart" | "responseStart" | "responseEnd" | "domLoading")
+    matches!(
+        name,
+        "navigationStart"
+            | "fetchStart"
+            | "domainLookupStart"
+            | "domainLookupEnd"
+            | "connectStart"
+            | "connectEnd"
+            | "requestStart"
+            | "responseStart"
+            | "responseEnd"
+            | "domLoading"
+    )
 }
 
 /// `performance.timing` y `performance.navigation`, en desuso pero aun muy consultados.
@@ -499,7 +546,13 @@ fn legacy_timing(cx: &Cx, rt: &mut Runtime) -> HostResult {
     for k in TIMING {
         let v = timing_value(cx, k).unwrap_or(0.0);
         // Sin dato, los de la peticion coinciden con el principio y los demas son 0.
-        let v = if v > 0.0 { origin + v.floor() } else if at_start(k) { origin } else { 0.0 };
+        let v = if v > 0.0 {
+            origin + v.floor()
+        } else if at_start(k) {
+            origin
+        } else {
+            0.0
+        };
         define(cx, rt, o, k, Value::number(v))?;
     }
     Ok(o)
@@ -573,8 +626,7 @@ pub(crate) fn rounded_dpr(v: f64) -> f64 {
 
 /// Lo que `Navigator` y `WorkerNavigator` tienen en comun: los mismos valores genericos.
 pub(crate) fn navigator_common(c: Cls) -> Cls {
-    c
-        .getter("userAgent", |_, rt, _| sv(rt, user_agent()))
+    c.getter("userAgent", |_, rt, _| sv(rt, user_agent()))
         .getter("appVersion", |_, rt, _| {
             let ua = user_agent();
             sv(rt, ua.strip_prefix("Mozilla/").unwrap_or(ua))
@@ -733,7 +785,15 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let key = crate::cx::unpack(cx.obj_data(rt, call.this).unwrap_or(0));
             let _ = key;
             let d = cx.obj_data(rt, call.this).unwrap_or(0);
-            events::add_listener(cx, rt, call.this, d, "change", call.arg(0), events::AddOptions { capture: false, once: false, passive: None, signal: Value::UNDEFINED })?;
+            events::add_listener(
+                cx,
+                rt,
+                call.this,
+                d,
+                "change",
+                call.arg(0),
+                events::AddOptions { capture: false, once: false, passive: None, signal: Value::UNDEFINED },
+            )?;
             UNDEF
         })
         .method("removeListener", 1, |cx, rt, call| {
@@ -759,10 +819,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .obj(rt, reg);
     Cls::new(cx, "PerformanceMark").parent(entry).getter("detail", entry_get("detail")).obj(rt, reg);
     Cls::new(cx, "PerformanceMeasure").parent(entry).getter("detail", entry_get("detail")).obj(rt, reg);
-    let pn = Cls::new(cx, "PerformanceNavigation")
-        .getter("type", |_, _, _| num(0.0))
-        .getter("redirectCount", |_, _, _| num(0.0))
-        .obj(rt, reg);
+    let pn = Cls::new(cx, "PerformanceNavigation").getter("type", |_, _, _| num(0.0)).getter("redirectCount", |_, _, _| num(0.0)).obj(rt, reg);
     crate::classes::constants(rt, pn, &[("TYPE_NAVIGATE", 0), ("TYPE_RELOAD", 1), ("TYPE_BACK_FORWARD", 2), ("TYPE_RESERVED", 255)])?;
     let perf = Cls::new(cx, "Performance")
         .parent(reg.get("EventTarget"))
@@ -802,7 +859,12 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 // han llegado.
                 if let Some(t) = timing_value(cx, &s) {
                     if t == 0.0 && !at_start(&s) {
-                        return Err(dom_err(cx, rt, "InvalidAccessError", &format!("'{s}' is empty: either the event hasn't happened yet, or it would provide cross-origin timing information.")));
+                        return Err(dom_err(
+                            cx,
+                            rt,
+                            "InvalidAccessError",
+                            &format!("'{s}' is empty: either the event hasn't happened yet, or it would provide cross-origin timing information."),
+                        ));
                     }
                     return Ok(Some(t));
                 }
@@ -852,7 +914,17 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         });
     perf.obj(rt, reg);
     let mut con = Cls::new(cx, "Console");
-    for (name, level) in [("log", ConsoleLevel::Log), ("info", ConsoleLevel::Info), ("warn", ConsoleLevel::Warn), ("error", ConsoleLevel::Error), ("debug", ConsoleLevel::Debug), ("trace", ConsoleLevel::Debug), ("dir", ConsoleLevel::Log), ("dirxml", ConsoleLevel::Log), ("table", ConsoleLevel::Log)] {
+    for (name, level) in [
+        ("log", ConsoleLevel::Log),
+        ("info", ConsoleLevel::Info),
+        ("warn", ConsoleLevel::Warn),
+        ("error", ConsoleLevel::Error),
+        ("debug", ConsoleLevel::Debug),
+        ("trace", ConsoleLevel::Debug),
+        ("dir", ConsoleLevel::Log),
+        ("dirxml", ConsoleLevel::Log),
+        ("table", ConsoleLevel::Log),
+    ] {
         con = con.method(name, 0, console_fn(level));
     }
     con = con

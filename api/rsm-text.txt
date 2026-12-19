@@ -909,7 +909,7 @@ unicode::wb: const SQ: u8
 unicode::wb: const WSEG: u8
 unicode::wb: const XX: u8
 unicode::wb: const ZWJ: u8
-use db::{FamilyName, FaceInfo, FontDb, FontQuery, FontSource, FontStyle}
+use db::{FaceInfo, FamilyName, FontDb, FontQuery, FontSource, FontStyle}
 use font::{Font, FontBytes, FontError, Tag}
 use glyph::{GlyphCache, GlyphMask, GlyphRenderOptions, Synthesis}
 use shape::ShapedGlyph

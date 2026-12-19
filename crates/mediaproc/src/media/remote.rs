@@ -187,7 +187,14 @@ impl Remote {
         if data.len() > rsm_protocol::gpu::MAX_GPU_PACKET {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "muestra de video demasiado grande"));
         }
-        self.send(FromMedia::GpuPacket { player: self.player, generation: self.generation, time: p.time.max(0), duration: p.duration(), key: p.keyframe, data: Bytes(data) })?;
+        self.send(FromMedia::GpuPacket {
+            player: self.player,
+            generation: self.generation,
+            time: p.time.max(0),
+            duration: p.duration(),
+            key: p.keyframe,
+            data: Bytes(data),
+        })?;
         self.in_flight += 1;
         Ok(true)
     }

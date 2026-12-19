@@ -14,7 +14,7 @@ use crate::pool;
 use rsm_css::values::{ContentItem, Display, FontFamily};
 use rsm_css::{Font as CssFont, FontDisplay, FontFaceRule, FontSource as CssSource, PseudoElement, StyleEngine, values::Content};
 use rsm_dom::Document;
-use rsm_text::{FontBytes, FaceInfo, Font, FontDb, FontSource, FontStyle};
+use rsm_text::{FaceInfo, Font, FontBytes, FontDb, FontSource, FontStyle};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;

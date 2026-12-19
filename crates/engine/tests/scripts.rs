@@ -66,7 +66,10 @@ fn dom_changes_reach_style_and_layout() {
     t.js("s.textContent = '#z{height:44px}'");
     assert_eq!(t.rect("z")[3], 44.0);
     assert_eq!(t.js("document.styleSheets.length + '|' + document.styleSheets.item(1).cssRules.item(0).selectorText"), "2|#z");
-    assert_eq!(t.js("document.styleSheets[1].cssRules[0].selectorText + '|' + (document.styleSheets[1].ownerNode === s) + '|' + document.styleSheets[2]"), "#z|true|undefined");
+    assert_eq!(
+        t.js("document.styleSheets[1].cssRules[0].selectorText + '|' + (document.styleSheets[1].ownerNode === s) + '|' + document.styleSheets[2]"),
+        "#z|true|undefined"
+    );
     t.js("s.remove()");
     assert_eq!(t.rect("z")[3], 10.0);
 }
@@ -75,7 +78,10 @@ fn dom_changes_reach_style_and_layout() {
 fn geometry_scroll_and_media_queries() {
     let mut t = Test::scripted();
     t.load("<!DOCTYPE html><body style='margin:0'><div id=a style='height:2000px'></div><p id=b style='margin:0;height:30px'>fin</p><script>for (const e of document.querySelectorAll('[id]')) window[e.id] = e;</script>");
-    assert_eq!(t.js("[innerWidth, innerHeight, document.documentElement.scrollHeight, document.documentElement.clientHeight, b.offsetTop, devicePixelRatio].join()"), "800,600,2030,600,2000,1");
+    assert_eq!(
+        t.js("[innerWidth, innerHeight, document.documentElement.scrollHeight, document.documentElement.clientHeight, b.offsetTop, devicePixelRatio].join()"),
+        "800,600,2030,600,2000,1"
+    );
     assert_eq!(t.js("matchMedia('(min-width: 500px)').matches + '|' + matchMedia('(min-width: 5000px)').matches + '|' + matchMedia('(prefers-color-scheme: dark)').matches"), "true|false|false");
     assert_eq!(t.js("document.elementFromPoint(10, 10).id"), "a");
     t.js("window.vistos = 0; addEventListener('scroll', () => vistos++); scrollTo(0, 500);");
@@ -238,7 +244,13 @@ fn animation_events_carry_names_and_cancel() {
     t.tick(20).tick(130).tick(1);
     // Fin del ancho y una vuelta de la animacion; el alto sigue a medias.
     let s = t.js("log.join(' ')");
-    for want in ["transitionrun:height:0:d:TransitionEvent", "transitionstart:width:0:d", "transitionend:width:0.1:d", "animationstart:entra:0:e:AnimationEvent", "animationiteration:entra:"] {
+    for want in [
+        "transitionrun:height:0:d:TransitionEvent",
+        "transitionstart:width:0:d",
+        "transitionend:width:0.1:d",
+        "animationstart:entra:0:e:AnimationEvent",
+        "animationiteration:entra:",
+    ] {
         assert!(s.contains(want), "{want} en {s}");
     }
     assert!(!s.contains("transitionend:height"), "{s}");
@@ -283,7 +295,9 @@ fn transition_declared_with_the_change() {
 fn a_small_restyle_does_not_rescan_the_document() {
     let mut t = Test::scripted();
     let many: String = (0..2000).map(|i| format!("<div class=c{}>{i}</div>", i % 7)).collect();
-    t.load(&format!("<!DOCTYPE html><style>.on{{background-image:linear-gradient(red,blue);transition:opacity 1s}} div{{height:2px}}</style><body><p id=a>x</p>{many}"));
+    t.load(&format!(
+        "<!DOCTYPE html><style>.on{{background-image:linear-gradient(red,blue);transition:opacity 1s}} div{{height:2px}}</style><body><p id=a>x</p>{many}"
+    ));
     t.paint();
     let (images, anims) = t.page.style_scans();
     assert!(images > 2000 && anims > 2000, "la primera vez, todo: {images} {anims}");
@@ -323,7 +337,10 @@ fn computed_style_reads_do_not_force_layout() {
 fn storage_cookies_history_and_dialogs() {
     let mut t = Test::scripted();
     t.load("<!DOCTYPE html><p id=p>x</p>");
-    assert_eq!(t.js("localStorage.setItem('a', '1'); sessionStorage.b = '2'; localStorage.getItem('a') + sessionStorage.getItem('b') + localStorage.length"), "121");
+    assert_eq!(
+        t.js("localStorage.setItem('a', '1'); sessionStorage.b = '2'; localStorage.getItem('a') + sessionStorage.getItem('b') + localStorage.length"),
+        "121"
+    );
     assert_eq!(t.services.borrow().local.get("a").map(String::as_str), Some("1"));
     assert_eq!(t.js("try { localStorage.setItem('g', 'x'.repeat(2000)); 'cabe' } catch (e) { e.name }"), "QuotaExceededError");
     assert_eq!(t.js("document.cookie = 'k=v; path=/'; document.cookie"), "k=v");
@@ -477,7 +494,11 @@ fn large_scripts_compiled_off_thread_keep_order() {
     // Relleno con funciones que solo se llaman despues, para que haya compilacion aplazada.
     let pad = |name: &str| (0..80).map(|i| format!("function {name}{i}(a) {{ /* {} */ return a + {i}; }}\n", "x".repeat(40))).collect::<String>();
     let mut t = Test::scripted();
-    t.resource("https://example.test/dir/b.js", "text/javascript", pad("b") + "console.log('bloqueante ' + document.getElementsByTagName('p').length + ' ' + b79(1))");
+    t.resource(
+        "https://example.test/dir/b.js",
+        "text/javascript",
+        pad("b") + "console.log('bloqueante ' + document.getElementsByTagName('p').length + ' ' + b79(1))",
+    );
     t.resource("https://example.test/dir/d.js", "text/javascript", pad("d") + "console.log('diferido ' + document.readyState)");
     t.resource("https://example.test/dir/a.js", "text/javascript", pad("a") + "window.asincrono = a3(1)");
     t.resource("https://example.test/dir/e.js", "text/javascript", pad("e") + "\nlet = ;");
@@ -504,11 +525,16 @@ fn large_scripts_compiled_off_thread_keep_order() {
 #[test]
 fn style_sheets_exist_as_soon_as_they_are_inserted() {
     let mut t = Test::scripted();
-    t.load("<!DOCTYPE html><body style='margin:0'><style id=v></style><div id=a></div><div id=b></div><script>
+    t.load(
+        "<!DOCTYPE html><body style='margin:0'><style id=v></style><div id=a></div><div id=b></div><script>
         v.sheet.insertRule('#b{height:12px}', 0);
         const s = document.createElement('style'); s.append(''); document.head.append(s);
         for (const [i, r] of ['#a{height:10px}', '#a{width:70px}'].entries()) s.sheet.insertRule(r, i);
-        console.log(s.sheet.cssRules.length + ' ' + a.offsetHeight + ' ' + [...document.styleSheets].some(x => x.ownerNode === s));</script>".replace("v.sheet", "document.getElementById('v').sheet").replace("a.offset", "document.getElementById('a').offset").as_str());
+        console.log(s.sheet.cssRules.length + ' ' + a.offsetHeight + ' ' + [...document.styleSheets].some(x => x.ownerNode === s));</script>"
+            .replace("v.sheet", "document.getElementById('v').sheet")
+            .replace("a.offset", "document.getElementById('a').offset")
+            .as_str(),
+    );
     assert_eq!(t.logs(), ["2 10 true"]);
     t.tick(20);
     // Las reglas sobreviven al repaso posterior de los elementos insertados.
@@ -606,7 +632,10 @@ fn media_lists_of_sheets_and_rules() {
     let mut t = Test::scripted();
     t.load("<!DOCTYPE html><style media='screen, (min-width: 10px) and (max-width: 2000px)'>@media print, (hover: hover) { p { color: red } } div { top: 0 }</style><body>");
     let r = t.js("const s = document.styleSheets[0], m = s.media, r = s.cssRules[0].media; [m instanceof MediaList, m.length, m.mediaText, m.item(1), m.item(5), r.mediaText, r.length, [...r].join('|'), String(r), s.media === m].join(';')");
-    assert_eq!(r, "true;2;screen, (min-width: 10px) and (max-width: 2000px);(min-width: 10px) and (max-width: 2000px);;print, (hover: hover);2;print|(hover: hover);print, (hover: hover);true");
+    assert_eq!(
+        r,
+        "true;2;screen, (min-width: 10px) and (max-width: 2000px);(min-width: 10px) and (max-width: 2000px);;print, (hover: hover);2;print|(hover: hover);print, (hover: hover);true"
+    );
 }
 
 /// `fill`, `stroke` y compania desde los scripts: se pintan y `getComputedStyle` los da como en
@@ -633,7 +662,8 @@ fn svg_geometry_for_scripts() {
     assert_eq!(r, "10,5,200,30 | 90,90,20,20 | 10,5,210,215 | 0,0,100,50 | 0,0,0,0");
     let r = t.js("const p = document.getElementById('p'), q = document.getElementById('q'); const pt = p.getPointAtLength(60), end = p.getPointAtLength(1e9); [p.getTotalLength(), pt.x, pt.y, end.x + ':' + end.y, typeof pt.matrixTransform, Math.abs(q.getTotalLength() - 147.89) < 0.3].join(' ')");
     assert_eq!(r, "90 30 30 30:0 function true");
-    let r = t.js("const vb = document.getElementById('s').viewBox; [vb.baseVal.width, vb.animVal.height, vb === s.viewBox, vb.baseVal === vb.baseVal].join(' ')");
+    let r =
+        t.js("const vb = document.getElementById('s').viewBox; [vb.baseVal.width, vb.animVal.height, vb === s.viewBox, vb.baseVal === vb.baseVal].join(' ')");
     assert_eq!(r, "400 200 true true");
     t.js("s.viewBox.baseVal.x = 5; 0");
     assert_eq!(t.js("s.getAttribute('viewBox') + ' ' + document.getElementById('r').getBBox().width"), "5 0 400 200 200");

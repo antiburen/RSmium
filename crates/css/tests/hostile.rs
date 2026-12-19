@@ -46,19 +46,14 @@ fn style_doc(doc: &Document, css: &str) -> StyleEngine {
 #[test]
 fn enormous_block_nesting() {
     const N: usize = 200_000;
-    for (open, close) in
-        [("(", ")"), ("[", "]"), ("{", "}"), ("calc(", ")"), ("var(--a,", ")"), (":is(", ")")]
-    {
+    for (open, close) in [("(", ")"), ("[", "]"), ("{", "}"), ("calc(", ")"), ("var(--a,", ")"), (":is(", ")")] {
         let value = format!("{}1px{}", open.repeat(N), close.repeat(N));
         timed(open, || {
             let s = parse(&format!("a {{ width: {value}; top: 1px }} b {{ left: 2px }}"));
             assert!(!s.rules.is_empty());
             parse(&format!("a{value} {{ top: 1px }} b {{ left: 2px }}"));
             parse(&format!("@media {value} {{ a {{ top: 1px }} }} @supports {value} {{ b {{}} }}"));
-            DeclarationBlock::parse(
-                &format!("width: {value}; --x: {value}; top: 1px"),
-                &ParseOptions::default(),
-            );
+            DeclarationBlock::parse(&format!("width: {value}; --x: {value}; top: 1px"), &ParseOptions::default());
             let _ = parse_selector_list(&format!("a{value}"));
             let _ = MediaList::parse_str(&value);
         });
@@ -87,11 +82,7 @@ fn deeply_nested_rules() {
     assert_eq!(depth, limits::MAX_RULE_DEPTH);
     let text = timed("serializar", || sheet.css_text());
     assert!(text.len() < 1 << 20);
-    let css = format!(
-        "{} a {{ top: 1px }} {} b {{ left: 2px }}",
-        "@media screen { ".repeat(N),
-        "}".repeat(N)
-    );
+    let css = format!("{} a {{ top: 1px }} {} b {{ left: 2px }}", "@media screen { ".repeat(N), "}".repeat(N));
     let (doc, _) = deep_chain(3, "b");
     let e = timed("anidamiento de @media", || style_doc(&doc, &css));
     let b = doc.descendants(doc.root()).last().unwrap();
@@ -105,9 +96,7 @@ fn deeply_nested_rules() {
 #[test]
 fn exponential_var_expansion() {
     // Cada propiedad duplica a la anterior: 2^60 copias si no hubiera limite.
-    let mut css = String::from(
-        "html { --v0: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;",
-    );
+    let mut css = String::from("html { --v0: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;");
     for i in 1..=60 {
         css.push_str(&format!("--v{i}: var(--v{}) var(--v{});", i - 1, i - 1));
     }
@@ -121,9 +110,7 @@ fn exponential_var_expansion() {
     assert_eq!(s.property_value("height"), "7px");
     assert_eq!(s.property_value("width"), "5px");
     assert_eq!(s.property_value("--small").len(), 8 * 100 + 7);
-    assert!(
-        s.custom.names().iter().all(|n| s.custom.get(n).unwrap().len() <= limits::MAX_VAR_BYTES)
-    );
+    assert!(s.custom.names().iter().all(|n| s.custom.get(n).unwrap().len() <= limits::MAX_VAR_BYTES));
 }
 
 #[test]
@@ -142,10 +129,7 @@ fn many_references_to_a_large_value() {
         doc.append(body, n).unwrap();
     }
     let e = timed("muchas copias", || style_doc(&doc, &css));
-    let copies = doc
-        .children(body)
-        .filter(|n| !e.style(*n).unwrap().property_value("--copy").is_empty())
-        .count();
+    let copies = doc.children(body).filter(|n| !e.style(*n).unwrap().property_value("--copy").is_empty()).count();
     assert!(copies > 0 && copies < 2000, "{copies} copias");
 }
 
@@ -160,10 +144,7 @@ fn long_var_chains_and_cycles() {
     for i in 0..N {
         css.push_str(&format!("--c{i}: var(--c{});", (i + 1) % N));
     }
-    css.push_str(&format!(
-        "--tail: var(--c5, 9px); width: var(--p{}); height: var(--c0, 4px); top: var(--tail) }}",
-        N - 1
-    ));
+    css.push_str(&format!("--tail: var(--c5, 9px); width: var(--p{}); height: var(--c0, 4px); top: var(--tail) }}", N - 1));
     let (doc, leaf) = deep_chain(2, "b");
     let e = timed("cadena de var", || style_doc(&doc, &css));
     let s = e.style(leaf).unwrap();
@@ -193,9 +174,7 @@ fn gigantic_selectors() {
     let list = timed("lista enorme", || parse_selector_list(&many)).unwrap();
     assert_eq!(list.0.len(), 100_000);
     assert!(!matches(&doc, &NoState, leaf, &list));
-    timed("hoja con lista enorme", || {
-        style_doc(&doc, &format!("{many} {{ top: 1px }} :is({many}) {{ left: 1px }}"))
-    });
+    timed("hoja con lista enorme", || style_doc(&doc, &format!("{many} {{ top: 1px }} :is({many}) {{ left: 1px }}")));
 }
 
 #[test]
@@ -205,8 +184,10 @@ fn backtracking_is_bounded() {
     let selector = format!("{} i b", "b ".repeat(24));
     let list = parse_selector_list(&selector).unwrap();
     assert!(!timed("retroceso", || matches(&doc, &NoState, leaf, &list)));
-    let css = format!("{selector} {{ top: 1px }} b:has({selector}) {{ left: 1px }} b:not(:has(i)) {{ right: 2px }}
-        b:nth-last-child(1 of :has(b b b b b b i)) {{ bottom: 1px }}");
+    let css = format!(
+        "{selector} {{ top: 1px }} b:has({selector}) {{ left: 1px }} b:not(:has(i)) {{ right: 2px }}
+        b:nth-last-child(1 of :has(b b b b b b i)) {{ bottom: 1px }}"
+    );
     let e = timed("estilos con retroceso", || style_doc(&doc, &css));
     assert_eq!(e.style(leaf).unwrap().property_value("top"), "auto");
     // `:has()` anidado sobre un arbol ancho.
@@ -216,12 +197,7 @@ fn backtracking_is_bounded() {
         let n = doc.create_element("p");
         doc.append(body, n).unwrap();
     }
-    timed(":has cuadratico", || {
-        style_doc(
-            &doc,
-            "p:has(~ p:has(~ p:has(~ i))) { top: 1px } body:has(p:has(+ p:has(+ p + i))) { left: 1px }",
-        )
-    });
+    timed(":has cuadratico", || style_doc(&doc, "p:has(~ p:has(~ p:has(~ i))) { top: 1px } body:has(p:has(+ p:has(+ p + i))) { left: 1px }"));
 }
 
 #[test]
@@ -251,13 +227,11 @@ fn very_deep_dom() {
     let list = parse_selector_list("html div div").unwrap();
     assert_eq!(timed("closest", || closest(&doc, &NoState, leaf, &list)), Some(leaf));
     let children = parse_selector_list("div > div").unwrap();
-    let all =
-        timed("querySelectorAll", || query_selector_all(&doc, &NoState, doc.root(), &children));
+    let all = timed("querySelectorAll", || query_selector_all(&doc, &NoState, doc.root(), &children));
     assert_eq!(all.len(), DEPTH - 1);
     // Con un selector que obliga a subir hasta la raiz desde cada elemento, la busqueda se
     // corta al agotar su presupuesto en lugar de hacer miles de millones de pasos.
-    let partial =
-        timed("querySelectorAll caro", || query_selector_all(&doc, &NoState, doc.root(), &list));
+    let partial = timed("querySelectorAll caro", || query_selector_all(&doc, &NoState, doc.root(), &list));
     assert!(!partial.is_empty() && partial.len() < DEPTH);
     assert!(timed("computed_style", || e.computed_style(&doc, &NoState, leaf, None)).is_some());
     // Ocultar la raiz descarta todo sin recursion; y liberar el motor tampoco la necesita.
@@ -265,9 +239,7 @@ fn very_deep_dom() {
     e.attribute_changed(&doc, top, "style", None);
     timed("ocultar", || e.restyle(&doc, &NoState));
     assert!(e.style(leaf).is_none());
-    assert!(
-        timed("computed_style sin caja", || e.computed_style(&doc, &NoState, leaf, None)).is_some()
-    );
+    assert!(timed("computed_style sin caja", || e.computed_style(&doc, &NoState, leaf, None)).is_some());
     drop(e);
 }
 
@@ -279,11 +251,7 @@ fn deep_inheritance_of_distinct_custom_properties() {
     doc.append(doc.root(), cur).unwrap();
     for i in 0..3000usize {
         let n = doc.create_element("div");
-        doc.set_attr(
-            n,
-            "style",
-            &format!("--p{i}: {i}; width: calc(var(--p{}, 0) * 1px)", i.saturating_sub(1)),
-        );
+        doc.set_attr(n, "style", &format!("--p{i}: {i}; width: calc(var(--p{}, 0) * 1px)", i.saturating_sub(1)));
         doc.append(cur, n).unwrap();
         cur = n;
     }
@@ -365,12 +333,7 @@ fn extreme_numbers_and_values() {
         let _ = s.property_value(sh.name());
     }
     // Las curvas de progreso aguantan cualquier entrada.
-    for easing in s
-        .animation
-        .transition_timing_function
-        .iter()
-        .chain(s.animation.animation_timing_function.iter())
-    {
+    for easing in s.animation.transition_timing_function.iter().chain(s.animation.animation_timing_function.iter()) {
         for t in [0.0, 0.5, 1.0, -5.0, 5.0, f32::INFINITY, f32::NAN] {
             let _ = easing.eval(t);
         }
@@ -502,14 +465,10 @@ fn random_token_soup_never_panics() {
             let once = sheet.css_text();
             let twice = parse(&once).css_text();
             assert_eq!(once, twice, "ronda {round}: {text:?}");
-            let block = DeclarationBlock::parse(
-                &text,
-                &ParseOptions { quirks: round % 2 == 0, base: None },
-            );
+            let block = DeclarationBlock::parse(&text, &ParseOptions { quirks: round % 2 == 0, base: None });
             let _ = block.css_text();
             if let Some(list) = parse_selector_list(&text) {
-                let again = parse_selector_list(&list.to_css())
-                    .unwrap_or_else(|| panic!("{:?} -> {:?}", text, list.to_css()));
+                let again = parse_selector_list(&list.to_css()).unwrap_or_else(|| panic!("{:?} -> {:?}", text, list.to_css()));
                 assert_eq!(again.to_css(), list.to_css());
                 let _ = matches(&doc, &NoState, leaf, &list);
                 let _ = query_selector_all(&doc, &NoState, doc.root(), &list);
@@ -517,10 +476,7 @@ fn random_token_soup_never_panics() {
             let _ = MediaList::parse_str(&text).matches(&Device::default());
             let mut e = StyleEngine::new(Device::default());
             e.add_sheet(Rc::new(sheet), Origin::Author);
-            e.add_sheet(
-                Rc::new(parse(&format!("div {{ {text} }} div {{ --a: {text}; width: var(--a) }}"))),
-                Origin::User,
-            );
+            e.add_sheet(Rc::new(parse(&format!("div {{ {text} }} div {{ --a: {text}; width: var(--a) }}"))), Origin::User);
             e.restyle(&doc, &NoState);
             for id in LonghandId::ALL {
                 let _ = e.style(leaf).unwrap().get(*id).to_css();
@@ -550,25 +506,11 @@ fn hostile_dom_content() {
     // Nombres, clases y atributos arbitrarios en el DOM, y cambios sobre nodos ya liberados.
     let mut doc = dom("<html><body id=b></body></html>");
     let body = by_id(&doc, "b");
-    let weird = [
-        "",
-        " ",
-        "\0",
-        "a b",
-        "'\"\\",
-        "\u{FFFD}",
-        "x".repeat(100_000).as_str(),
-        "{}",
-        "*/",
-        "</style>",
-    ]
-    .map(str::to_string);
+    let weird = ["", " ", "\0", "a b", "'\"\\", "\u{FFFD}", "x".repeat(100_000).as_str(), "{}", "*/", "</style>"].map(str::to_string);
     let mut nodes = Vec::new();
     for (i, w) in weird.iter().enumerate() {
         let n = doc.create_element(if i % 2 == 0 { "p" } else { w });
-        for attr in
-            ["class", "id", "style", "lang", "dir", "width", "bgcolor", "align", "type", "href"]
-        {
+        for attr in ["class", "id", "style", "lang", "dir", "width", "bgcolor", "align", "type", "href"] {
             doc.set_attr(n, attr, w);
         }
         doc.set_attr(n, w, w);

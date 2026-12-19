@@ -195,9 +195,7 @@ impl<'a> Lexer<'a> {
 
     fn starts_ident(&self, i: usize) -> bool {
         match self.at(i) {
-            b'-' => {
-                is_ident_start(self.at(i + 1)) || self.at(i + 1) == b'-' || self.valid_escape(i + 1)
-            }
+            b'-' => is_ident_start(self.at(i + 1)) || self.at(i + 1) == b'-' || self.valid_escape(i + 1),
             b'\\' => self.valid_escape(i),
             c => is_ident_start(c),
         }

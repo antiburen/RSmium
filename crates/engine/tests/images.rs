@@ -11,7 +11,11 @@ fn page(extra: &str) -> Test {
     for (name, w, h) in [("a.png", 20, 10), ("b.png", 30, 15), ("c.png", 40, 8)] {
         t.resource(&format!("{BASE}{name}"), "image/png", png(w, h, [200, 0, 0, 255]));
     }
-    t.resource(&format!("{BASE}v.svg"), "image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg' width='50' height='25'><rect width='50' height='25' fill='green'/></svg>");
+    t.resource(
+        &format!("{BASE}v.svg"),
+        "image/svg+xml",
+        "<svg xmlns='http://www.w3.org/2000/svg' width='50' height='25'><rect width='50' height='25' fill='green'/></svg>",
+    );
     t.resource(&format!("{BASE}roto.png"), "image/png", "esto no es una imagen");
     t.load(&format!("<!DOCTYPE html><body><div id=c></div>{extra}<script>
         var log = m => console.log(m);
@@ -37,7 +41,10 @@ fn loose_images_load() {
     assert_eq!(run(&mut t, "const i = ver('B', new Image(7)); i.crossOrigin = 'anonymous'; i.src = 'b.png'"), ["B load 30,15,7,15,true"]);
     assert_eq!(t.host.requests.last().unwrap().1.mode, RequestMode::Cors);
     // Ya en memoria: completa en el acto, y avisa igual.
-    assert_eq!(run(&mut t, "const i = ver('C', new Image()); i.src = 'a.png'; log(i.complete + ' ' + i.naturalWidth + ' ' + fin(i.currentSrc))"), ["true 20 a.png", "C load 20,10,20,10,true"]);
+    assert_eq!(
+        run(&mut t, "const i = ver('C', new Image()); i.src = 'a.png'; log(i.complete + ' ' + i.naturalWidth + ' ' + fin(i.currentSrc))"),
+        ["true 20 a.png", "C load 20,10,20,10,true"]
+    );
     assert_eq!(run(&mut t, "ver('S', new Image()).src = 'v.svg'"), ["S load 50,25,50,25,true"]);
     assert_eq!(run(&mut t, "ver('R', new Image()).src = 'roto.png'; ver('N', new Image()).src = 'no-existe.png'; ver('V', new Image()).src = ''; ver('I', new Image()).src = 'http://['").len(), 4);
     assert!(t.logs().iter().rev().take(4).all(|l| l.ends_with(" error 0,true")), "{:?}", t.logs());
@@ -49,7 +56,10 @@ fn loose_images_load() {
 fn inserted_and_parsed_images_fire_once() {
     let mut t = page("<img src=a.png onload=\"console.log('analizada')\"><img src=a.png onload=\"console.log('repetida')\">");
     assert_eq!(t.logs(), ["analizada", "repetida"]);
-    assert_eq!(run(&mut t, "const i = ver('D', document.createElement('img')); i.src = 'b.png'; document.getElementById('c').append(i)"), ["D load 30,15,30,15,true"]);
+    assert_eq!(
+        run(&mut t, "const i = ver('D', document.createElement('img')); i.src = 'b.png'; document.getElementById('c').append(i)"),
+        ["D load 30,15,30,15,true"]
+    );
     // Insertar la que ya se cargo suelta no repite el aviso ni la peticion.
     let asked = t.host.requests.len();
     assert_eq!(run(&mut t, "const i = new Image(); i.onload = () => { log('suelta'); document.getElementById('c').append(i); }; i.src = 'b.png'"), ["suelta"]);
@@ -60,7 +70,10 @@ fn inserted_and_parsed_images_fire_once() {
 #[test]
 fn changing_the_source_midway_reports_only_the_last() {
     let mut t = page("");
-    assert_eq!(run(&mut t, "const i = ver('E', new Image()); i.src = 'a.png'; i.src = 'b.png'; i.decode().then(() => log('decodificada ' + i.naturalWidth))"), ["E load 30,15,30,15,true", "decodificada 30"]);
+    assert_eq!(
+        run(&mut t, "const i = ver('E', new Image()); i.src = 'a.png'; i.src = 'b.png'; i.decode().then(() => log('decodificada ' + i.naturalWidth))"),
+        ["E load 30,15,30,15,true", "decodificada 30"]
+    );
     // A mitad de la descarga.
     t.js("window.i = ver('F', new Image()); i.src = 'c.png'; window.d = i.decode().then(() => log('no'), e => log(e.name)); 0");
     t.tick(1);
@@ -90,10 +103,19 @@ fn data_blob_srcset_and_picture() {
     let data = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='6'/%3E";
     assert_eq!(run(&mut t, &format!("ver('G', new Image()).src = \"{data}\"")), ["G load 12,6,12,6,true"]);
     let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"3\"/>";
-    assert_eq!(run(&mut t, &format!("ver('H', new Image()).src = URL.createObjectURL(new Blob(['{svg}'], {{ type: 'image/svg+xml' }}))")), ["H load 9,3,9,3,true"]);
-    assert_eq!(run(&mut t, "const i = ver('J', new Image()); i.onload = () => log(i.naturalWidth + ',' + fin(i.currentSrc)); i.srcset = 'a.png 0.5x, c.png 2x'"), ["20,c.png"]);
     assert_eq!(
-        run(&mut t, "const p = document.createElement('picture'); p.innerHTML = '<source srcset=b.png><img src=a.png>'; const i = p.lastChild; i.onload = () => log(fin(i.currentSrc)); window.p = p"),
+        run(&mut t, &format!("ver('H', new Image()).src = URL.createObjectURL(new Blob(['{svg}'], {{ type: 'image/svg+xml' }}))")),
+        ["H load 9,3,9,3,true"]
+    );
+    assert_eq!(
+        run(&mut t, "const i = ver('J', new Image()); i.onload = () => log(i.naturalWidth + ',' + fin(i.currentSrc)); i.srcset = 'a.png 0.5x, c.png 2x'"),
+        ["20,c.png"]
+    );
+    assert_eq!(
+        run(
+            &mut t,
+            "const p = document.createElement('picture'); p.innerHTML = '<source srcset=b.png><img src=a.png>'; const i = p.lastChild; i.onload = () => log(fin(i.currentSrc)); window.p = p"
+        ),
         ["b.png"]
     );
     assert_eq!(run(&mut t, "p.firstChild.srcset = 'c.png'"), ["c.png"]);
@@ -106,7 +128,10 @@ fn data_blob_srcset_and_picture() {
 #[test]
 fn detached_markup_loads_but_templates_do_not() {
     let mut t = page("");
-    assert_eq!(run(&mut t, "const d = document.createElement('div'); d.innerHTML = \"<p><img src=b.png onload='log(1)'>\"; d.firstChild.firstChild.cloneNode()"), ["1", "1"]);
+    assert_eq!(
+        run(&mut t, "const d = document.createElement('div'); d.innerHTML = \"<p><img src=b.png onload='log(1)'>\"; d.firstChild.firstChild.cloneNode()"),
+        ["1", "1"]
+    );
     let asked = t.host.requests.len();
     assert!(run(&mut t, "const x = document.createElement('template'); x.innerHTML = \"<img src=c.png onload='log(2)'>\"; window.x = x; new DOMParser().parseFromString('<img src=c.png>', 'text/html')").is_empty());
     assert_eq!(t.host.requests.len(), asked);
@@ -129,7 +154,9 @@ fn decode_settles() {
 #[test]
 fn lazy_images_wait_for_the_document() {
     let mut t = page("<div style='height:9000px'></div><div id=f></div>");
-    assert!(run(&mut t, "const i = ver('L', new Image()); i.loading = 'lazy'; i.src = 'a.png'; window.i = i; document.getElementById('f').append(i)").is_empty());
+    assert!(
+        run(&mut t, "const i = ver('L', new Image()); i.loading = 'lazy'; i.src = 'a.png'; window.i = i; document.getElementById('f').append(i)").is_empty()
+    );
     assert_eq!(run(&mut t, "document.getElementById('c').append(i)"), ["L load 20,10,20,10,true"]);
 }
 

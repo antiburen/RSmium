@@ -27,7 +27,11 @@ fn gpu_child_entry() {
 }
 
 fn gpu_on() -> rsmium::host::gpu::GpuConfig {
-    rsmium::host::gpu::GpuConfig { enabled: true, launch_args: Some(["gpu_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect()), ..Default::default() }
+    rsmium::host::gpu::GpuConfig {
+        enabled: true,
+        launch_args: Some(["gpu_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect()),
+        ..Default::default()
+    }
 }
 
 #[test]
@@ -87,7 +91,10 @@ impl Site {
                         Some((extra, body)) => ("200 OK", extra, body),
                         None => ("404 Not Found", String::new(), "no encontrado".to_string()),
                     };
-                    let head = format!("HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n", body.len());
+                    let head = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
+                        body.len()
+                    );
                     let _ = s.write_all(head.as_bytes());
                     let _ = s.write_all(body.as_bytes());
                 });
@@ -137,7 +144,9 @@ fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
 /// Navega como lo hace el navegador: pide el documento y lo entrega al renderer de su sitio.
 fn load(p: &mut Processes, net: &NetContext, url: &str) -> u32 {
     let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(url).unwrap())).collect().unwrap();
-    let page = p.create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net: net.clone(), width: 640, height: 400, scale: 1.0, zoom: 1.0, visible: true }).unwrap();
+    let page = p
+        .create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net: net.clone(), width: 640, height: 400, scale: 1.0, zoom: 1.0, visible: true })
+        .unwrap();
     let doc = p.load_document(page, &head, String::new(), 1).unwrap();
     assert!(p.document_data(page, doc, &body));
     p.document_end(page, doc, None);
@@ -371,14 +380,23 @@ fn embedding_policies_are_enforced_by_the_browser() {
     b.page_with("/deny", "X-Frame-Options: DENY\r\n", secret);
     b.page_with("/same", "X-Frame-Options: SAMEORIGIN\r\n", secret);
     b.page_with("/none", "Content-Security-Policy: frame-ancestors 'none'\r\n", secret);
-    b.page_with("/solo-a", &format!("Content-Security-Policy: frame-ancestors {}\r\nX-Frame-Options: DENY\r\n", a.base), "<!DOCTYPE html><body><script>parent.postMessage('permitido', '*')</script>");
+    b.page_with(
+        "/solo-a",
+        &format!("Content-Security-Policy: frame-ancestors {}\r\nX-Frame-Options: DENY\r\n", a.base),
+        "<!DOCTYPE html><body><script>parent.postMessage('permitido', '*')</script>",
+    );
     b.page("/prohibido-por-a", secret);
-    let frames: String = ["/deny", "/same", "/none", "/solo-a"].iter().map(|x| format!("<iframe src='{}' onload='cargas++; pinta()'></iframe>", b.url(x))).collect();
+    let frames: String =
+        ["/deny", "/same", "/none", "/solo-a"].iter().map(|x| format!("<iframe src='{}' onload='cargas++; pinta()'></iframe>", b.url(x))).collect();
     a.page(
         "/",
         &format!("<!DOCTYPE html><title>espera</title><script>let cargas = 0, dichos = []; function pinta() {{ document.title = 'cargas=' + cargas + ' ' + dichos.join(); }} addEventListener('message', e => {{ dichos.push(e.data); pinta(); }});</script>{frames}"),
     );
-    a.page_with("/csp", "Content-Security-Policy: frame-src 'self'\r\n", &format!("<!DOCTYPE html><title>espera</title><iframe src='{}' onload=\"document.title='csp cargado'\"></iframe>", b.url("/prohibido-por-a")));
+    a.page_with(
+        "/csp",
+        "Content-Security-Policy: frame-src 'self'\r\n",
+        &format!("<!DOCTYPE html><title>espera</title><iframe src='{}' onload=\"document.title='csp cargado'\"></iframe>", b.url("/prohibido-por-a")),
+    );
     let net = net();
     let mut p = processes("engine_child_entry", vec![]);
     let mut seen = Seen::default();
@@ -460,7 +478,10 @@ fn same_site_frames_share_a_process_and_navigate() {
     let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
     a.page("/uno", "<!DOCTYPE html><body style='margin:0;background:blue'><script>parent.postMessage('uno ' + location.pathname, '*'); addEventListener('message', e => { if (e.data === 've') location.href = '/dos'; });</script>");
     a.page("/dos", "<!DOCTYPE html><body style='margin:0;background:green'><script>parent.postMessage('dos ' + location.pathname, '*')</script>");
-    b.page("/tres", "<!DOCTYPE html><body style='margin:0;background:green'><script>parent.postMessage('tres ' + location.pathname + ' ' + (top === parent), '*')</script>");
+    b.page(
+        "/tres",
+        "<!DOCTYPE html><body style='margin:0;background:green'><script>parent.postMessage('tres ' + location.pathname + ' ' + (top === parent), '*')</script>",
+    );
     a.page(
         "/",
         &format!(
@@ -536,11 +557,14 @@ fn inherited_policy_and_identity() {
          });
          </script><body>",
     );
-    a.page("/aislado", "<!DOCTYPE html><a id=x href='#abajo'>x</a><script>
+    a.page(
+        "/aislado",
+        "<!DOCTYPE html><a id=x href='#abajo'>x</a><script>
         x.click();
         history.replaceState(null, '', '/aislado?otra');
         let c = 'sin'; try { c = document.cookie; } catch (e) { c = 'error'; }
-        setTimeout(() => parent.postMessage('aislado ' + origin + ' ' + c + ' ' + location.search, '*'), 50);</script>");
+        setTimeout(() => parent.postMessage('aislado ' + origin + ' ' + c + ' ' + location.search, '*'), 50);</script>",
+    );
     let mut p = processes("engine_child_entry", vec![]);
     let mut seen = Seen::default();
     let page = load(&mut p, &net(), &a.url("/"));
@@ -735,7 +759,8 @@ fn hostile_main() -> ! {
         v.extend(units.iter().flat_map(|u| u.to_le_bytes()));
         Bytes(v)
     };
-    let text_of = |b: &[u8]| String::from_utf16_lossy(&b.get(14..).unwrap_or_default().as_chunks::<2>().0.iter().map(|u| u16::from_le_bytes(*u)).collect::<Vec<_>>());
+    let text_of =
+        |b: &[u8]| String::from_utf16_lossy(&b.get(14..).unwrap_or_default().as_chunks::<2>().0.iter().map(|u| u16::from_le_bytes(*u)).collect::<Vec<_>>());
     if sandbox::verify_current().is_err() {
         std::process::exit(2);
     }
@@ -761,10 +786,31 @@ fn hostile_main() -> ! {
         }
     }
     let say = |text: String| send(&ToBrowser::Console { page, doc, level: rsm_protocol::ConsoleLevel::Log, message: text, source: String::new(), line: 0 });
-    let post = |page: u32, target: WindowRef, origin: &str, text: &str| ToBrowser::PostMessage { page, doc, target, target_origin: origin.into(), data: message(text), ports: Vec::new() };
+    let post = |page: u32, target: WindowRef, origin: &str, text: &str| ToBrowser::PostMessage {
+        page,
+        doc,
+        target,
+        target_origin: origin.into(),
+        data: message(text),
+        ports: Vec::new(),
+    };
     if !framed {
-        send(&ToBrowser::FrameNavigate { page, doc, frame: 7, url: target, srcdoc: None, name: "victima".into(), sandbox: 0, referrer_policy: ReferrerPolicy::Default, replace: true, no_scrollbars: false });
-        send(&ToBrowser::FramePlacements { page, frames: vec![FramePlacement { frame: 7, rect: Rect::new(10, 10, 100, 100), clip: Rect::new(10, 10, 100, 100), covers: vec![] }] });
+        send(&ToBrowser::FrameNavigate {
+            page,
+            doc,
+            frame: 7,
+            url: target,
+            srcdoc: None,
+            name: "victima".into(),
+            sandbox: 0,
+            referrer_policy: ReferrerPolicy::Default,
+            replace: true,
+            no_scrollbars: false,
+        });
+        send(&ToBrowser::FramePlacements {
+            page,
+            frames: vec![FramePlacement { frame: 7, rect: Rect::new(10, 10, 100, 100), clip: Rect::new(10, 10, 100, 100), covers: vec![] }],
+        });
     } else {
         // La pagina que lo contiene es la 1: la primera que creo el navegador.
         match scenario.as_str() {
@@ -774,18 +820,54 @@ fn hostile_main() -> ! {
                 send(&post(page, WindowRef::Frame { id: 4242 }, "*", "no debe llegar: marco inexistente"));
                 send(&post(page, WindowRef::Child { frame: 1 }, "*", "no debe llegar: hijo inexistente"));
                 // Dice que hubo un gesto del usuario; el navegador sabe que no.
-                send(&ToBrowser::NavigateFrame { page, doc, window: Some(WindowRef::Top {}), name: String::new(), url: "http://127.0.0.2/robo".into(), method: "GET".into(), body: None, content_type: None, user_gesture: true, replace: false });
-                send(&ToBrowser::NavigateFrame { page, doc, window: None, name: "_top".into(), url: "http://127.0.0.2/robo".into(), method: "GET".into(), body: None, content_type: None, user_gesture: true, replace: false });
+                send(&ToBrowser::NavigateFrame {
+                    page,
+                    doc,
+                    window: Some(WindowRef::Top {}),
+                    name: String::new(),
+                    url: "http://127.0.0.2/robo".into(),
+                    method: "GET".into(),
+                    body: None,
+                    content_type: None,
+                    user_gesture: true,
+                    replace: false,
+                });
+                send(&ToBrowser::NavigateFrame {
+                    page,
+                    doc,
+                    window: None,
+                    name: "_top".into(),
+                    url: "http://127.0.0.2/robo".into(),
+                    method: "GET".into(),
+                    body: None,
+                    content_type: None,
+                    user_gesture: true,
+                    replace: false,
+                });
             }
             // Mensajes en nombre de la pagina que lo contiene, que es de otro renderer.
             "suplantar" => {
                 send(&post(1, WindowRef::Child { frame: 7 }, "*", "soy tu padre"));
             }
             "colocar" => {
-                send(&ToBrowser::FramePlacements { page: 1, frames: vec![FramePlacement { frame: 7, rect: Rect::new(0, 0, 640, 400), clip: Rect::new(0, 0, 640, 400), covers: vec![] }] });
+                send(&ToBrowser::FramePlacements {
+                    page: 1,
+                    frames: vec![FramePlacement { frame: 7, rect: Rect::new(0, 0, 640, 400), clip: Rect::new(0, 0, 640, 400), covers: vec![] }],
+                });
             }
             "navegar_ajeno" => {
-                send(&ToBrowser::FrameNavigate { page: 1, doc, frame: 7, url: "http://127.0.0.2/robo".into(), srcdoc: None, name: String::new(), sandbox: 0, referrer_policy: ReferrerPolicy::Default, replace: true, no_scrollbars: false });
+                send(&ToBrowser::FrameNavigate {
+                    page: 1,
+                    doc,
+                    frame: 7,
+                    url: "http://127.0.0.2/robo".into(),
+                    srcdoc: None,
+                    name: String::new(),
+                    sandbox: 0,
+                    referrer_policy: ReferrerPolicy::Default,
+                    replace: true,
+                    no_scrollbars: false,
+                });
             }
             // Cookies sin permiso: leer, escribir (sin particion y particionada), pedir acceso
             // sin gesto y mandar una cabecera `Cookie` propia.
@@ -882,7 +964,11 @@ fn hostile_frame_cannot_forge_origin_or_reach_other_windows() {
     let console = p.console(page).join("\n");
     assert!(!console.contains("no debe llegar"), "{console}");
     assert_eq!(console.matches("Navegación bloqueada").count(), 2, "{console}");
-    assert!(!seen.events.iter().any(|e| matches!(e, PageEvent::Navigate { .. } | PageEvent::PopupBlocked { .. } | PageEvent::Gone { .. })), "{:?}", seen.events);
+    assert!(
+        !seen.events.iter().any(|e| matches!(e, PageEvent::Navigate { .. } | PageEvent::PopupBlocked { .. } | PageEvent::Gone { .. })),
+        "{:?}",
+        seen.events
+    );
     assert!(p.violations.is_empty(), "{:?}", p.violations);
     assert_eq!(p.process_count(), 2);
 }
@@ -985,7 +1071,11 @@ fn storage_access_needs_a_gesture_and_the_user() {
     click(&mut p, page, 50, 50);
     let asked = |_: &Processes, s: &Seen| s.events.iter().any(|e| matches!(e, PageEvent::StorageAccess { .. }));
     assert!(pump(&mut p, &mut seen, Duration::from_secs(30), asked), "{:?}", seen.events);
-    let Some(PageEvent::StorageAccess { page: tab, frame, request, origin }) = seen.events.iter().find(|e| matches!(e, PageEvent::StorageAccess { .. })).cloned() else { unreachable!() };
+    let Some(PageEvent::StorageAccess { page: tab, frame, request, origin }) =
+        seen.events.iter().find(|e| matches!(e, PageEvent::StorageAccess { .. })).cloned()
+    else {
+        unreachable!()
+    };
     assert_eq!((tab, request, origin.serialize()), (page, 5, b.base.clone()));
     // Una respuesta a otra peticion no concede nada.
     assert!(p.storage_access_reply(frame, 6, Some(true)).is_none());
@@ -1025,7 +1115,10 @@ addEventListener('mousedown', async () => {
 });
 </script>",
     );
-    let top = format!("<!DOCTYPE html><title>a</title><body style='margin:0'><iframe src='{}' style='position:absolute;left:0;top:0;width:300px;height:200px;border:0'></iframe><script>addEventListener('message', e => {{ console.log('marco: ' + e.data); document.title = e.data; }});</script>", b.url("/login"));
+    let top = format!(
+        "<!DOCTYPE html><title>a</title><body style='margin:0'><iframe src='{}' style='position:absolute;left:0;top:0;width:300px;height:200px;border:0'></iframe><script>addEventListener('message', e => {{ console.log('marco: ' + e.data); document.title = e.data; }});</script>",
+        b.url("/login")
+    );
     a.page("/", &top);
     let net = net();
     log_in(&net, &b);
@@ -1048,7 +1141,9 @@ addEventListener('mousedown', async () => {
     click(&mut p, page, 50, 50);
     let asked = |_: &Processes, s: &Seen| s.events.iter().any(|e| matches!(e, PageEvent::StorageAccess { .. }));
     assert!(pump(&mut p, &mut seen, Duration::from_secs(30), asked), "{:?} {:#?}", seen.titles, p.console(page));
-    let Some(PageEvent::StorageAccess { frame, request, .. }) = seen.events.iter().find(|e| matches!(e, PageEvent::StorageAccess { .. })).cloned() else { unreachable!() };
+    let Some(PageEvent::StorageAccess { frame, request, .. }) = seen.events.iter().find(|e| matches!(e, PageEvent::StorageAccess { .. })).cloned() else {
+        unreachable!()
+    };
     p.storage_access_reply(frame, request, Some(true)).unwrap();
     assert!(pump(&mut p, &mut seen, Duration::from_secs(30), saw("concedido")), "{:?} {:#?}", seen.titles, p.console(page));
     let t = seen.title().to_string();

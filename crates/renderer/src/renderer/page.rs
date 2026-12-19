@@ -448,7 +448,15 @@ impl e::Host for Bridge<'_> {
     fn context_menu(&mut self, m: e::ContextMenu) {
         use p::edit_flags as f;
         let fl = m.flags;
-        let bits = [(fl.undo, f::CAN_UNDO), (fl.redo, f::CAN_REDO), (fl.cut, f::CAN_CUT), (fl.copy, f::CAN_COPY), (fl.paste, f::CAN_PASTE), (fl.delete, f::CAN_DELETE), (fl.select_all, f::CAN_SELECT_ALL)];
+        let bits = [
+            (fl.undo, f::CAN_UNDO),
+            (fl.redo, f::CAN_REDO),
+            (fl.cut, f::CAN_CUT),
+            (fl.copy, f::CAN_COPY),
+            (fl.paste, f::CAN_PASTE),
+            (fl.delete, f::CAN_DELETE),
+            (fl.select_all, f::CAN_SELECT_ALL),
+        ];
         self.0.context_menu(p::ContextMenuInfo {
             x: m.x,
             y: m.y,
@@ -547,15 +555,18 @@ impl e::Host for Bridge<'_> {
     }
     fn media_command(&mut self, player: u32, c: rsm_media::element::Command) {
         use rsm_media::element::Command as C;
-        self.0.media_command(player, match c {
-            C::Play => p::MediaCommand::Play {},
-            C::Pause => p::MediaCommand::Pause {},
-            C::Seek { ticks, seq } => p::MediaCommand::Seek { ticks: ticks.clamp(0, p::MAX_MEDIA_TICKS), seq },
-            C::Rate(r) => p::MediaCommand::Rate { rate: r as f32 },
-            C::Volume(v, muted) => p::MediaCommand::Volume { volume: v as f32, muted },
-            C::Visible(visible) => p::MediaCommand::Visible { visible },
-            C::Loop(on) => p::MediaCommand::Loop { on },
-        });
+        self.0.media_command(
+            player,
+            match c {
+                C::Play => p::MediaCommand::Play {},
+                C::Pause => p::MediaCommand::Pause {},
+                C::Seek { ticks, seq } => p::MediaCommand::Seek { ticks: ticks.clamp(0, p::MAX_MEDIA_TICKS), seq },
+                C::Rate(r) => p::MediaCommand::Rate { rate: r as f32 },
+                C::Volume(v, muted) => p::MediaCommand::Volume { volume: v as f32, muted },
+                C::Visible(visible) => p::MediaCommand::Visible { visible },
+                C::Loop(on) => p::MediaCommand::Loop { on },
+            },
+        );
     }
     fn media_open_mse(&mut self, player: u32) {
         self.0.media_open_mse(player);
@@ -602,7 +613,18 @@ impl e::Host for Bridge<'_> {
     fn frame_navigate(&mut self, key: u32, r: e::FrameRequest) {
         let sandbox = p::sandbox::parse(r.sandbox.as_deref());
         let policy = referrer(r.referrer_policy);
-        self.0.frame_navigate(key, super::engine::FrameNavigation { url: r.url, srcdoc: r.srcdoc, name: r.name, sandbox, referrer_policy: policy, replace: r.replace, no_scrollbars: r.no_scrollbars });
+        self.0.frame_navigate(
+            key,
+            super::engine::FrameNavigation {
+                url: r.url,
+                srcdoc: r.srcdoc,
+                name: r.name,
+                sandbox,
+                referrer_policy: policy,
+                replace: r.replace,
+                no_scrollbars: r.no_scrollbars,
+            },
+        );
     }
     fn frame_detach(&mut self, key: u32) {
         self.0.frame_detach(key);
@@ -751,7 +773,9 @@ fn media_update(ev: p::MediaEvent) -> Option<rsm_engine::MediaUpdate> {
     Some(match ev {
         E::Control { handle } => U::Control(open(handle, rsm_media::shared::CONTROL_LEN)?),
         E::Frames { handle, len, width, height } => U::Frames { memory: open(handle, usize::try_from(len).ok()?)?, width, height },
-        E::Metadata { duration, width, height, has_audio, has_video, seekable } => U::State(S::Metadata { duration, width, height, has_audio, has_video, seekable }),
+        E::Metadata { duration, width, height, has_audio, has_video, seekable } => {
+            U::State(S::Metadata { duration, width, height, has_audio, has_video, seekable })
+        }
         E::Ready { state } => U::State(S::Ready(state)),
         E::Buffered { ranges, done } => U::State(S::Buffered { ranges, done }),
         E::Seeked { seq, ticks } => U::State(S::Seeked { seq, ticks }),
@@ -851,7 +875,9 @@ impl PageEngine for Engine {
             p::WindowRef::Child { frame } => e::WindowRef::Child(frame),
             p::WindowRef::Frame { id } => e::WindowRef::Frame(id),
             // Un hermano con nombre: el mismo objeto que `parent.frames[nombre]`.
-            p::WindowRef::Named { base, index: u32::MAX, name, .. } if base == p::window_base::PARENT => e::WindowRef::Named(e::NamedBase::Parent, e::FrameSel::Name(name.into())),
+            p::WindowRef::Named { base, index: u32::MAX, name, .. } if base == p::window_base::PARENT => {
+                e::WindowRef::Named(e::NamedBase::Parent, e::FrameSel::Name(name.into()))
+            }
             p::WindowRef::Named { .. } => return,
         };
         self.page.frame_message(&mut Bridge(host), source, origin, data, ports);
@@ -890,7 +916,14 @@ impl PageEngine for Engine {
             tab = f.tab;
             // El origen de un marco lo fija el navegador: puede ser opaco o el de quien lo contiene.
             origin = Some(rsm_url::Url::parse(&f.origin).map_or_else(|_| rsm_url::Origin::new_opaque(), |u| u.origin()));
-            self.page.set_frame(e::FrameOptions { depth: f.depth, origin: f.origin, base: f.base, name: f.name, forms_blocked: !p::sandbox::allows(f.sandbox, p::sandbox::FORMS), no_scrollbars: f.no_scrollbars });
+            self.page.set_frame(e::FrameOptions {
+                depth: f.depth,
+                origin: f.origin,
+                base: f.base,
+                name: f.name,
+                forms_blocked: !p::sandbox::allows(f.sandbox, p::sandbox::FORMS),
+                no_scrollbars: f.no_scrollbars,
+            });
         }
         let script = {
             let mut s = self.services.borrow_mut();
@@ -1122,7 +1155,10 @@ mod tests {
         assert_eq!(key(0x41), e::Key::Other);
         let m = p::Modifiers::default();
         assert!(matches!(input(&p::InputEvent::MouseMove { x: 1, y: 2, buttons: 5, mods: m }), Some(e::InputEvent::MouseMove { left: true, .. })));
-        assert!(matches!(input(&p::InputEvent::Key { key: vk::TAB, scancode: 0, pressed: false, repeat: false, mods: m }), Some(e::InputEvent::KeyUp { key: e::Key::Tab, .. })));
+        assert!(matches!(
+            input(&p::InputEvent::Key { key: vk::TAB, scancode: 0, pressed: false, repeat: false, mods: m }),
+            Some(e::InputEvent::KeyUp { key: e::Key::Tab, .. })
+        ));
         assert!(input(&p::InputEvent::ImeStart {}).is_none());
     }
 

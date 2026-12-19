@@ -85,13 +85,7 @@ fn track(s: &TrackSize, base: Option<f32>) -> Track {
         TrackSize::MinMax(a, b) => (min(a), max(b)),
         TrackSize::FitContent(l) => (MinFn::Auto, px(l).map_or(MaxFn::Auto, MaxFn::Fit)),
     };
-    Track {
-        min,
-        max,
-        base: 0.0,
-        limit: INF,
-        collapsed: false,
-    }
+    Track { min, max, base: 0.0, limit: INF, collapsed: false }
 }
 
 /// Pistas de un eje con las implicitas de ambos lados. `lo..hi` son las lineas usadas.
@@ -140,27 +134,14 @@ fn share(sizes: &mut [(f32, f32)], extra: f32) {
 
 /// Aumenta las pistas que abarca un elemento hasta cubrir `want`. `pick` elige cuales
 /// crecen; si todas llegan a su tope, siguen creciendo las de `beyond`.
-fn cover(
-    t: &mut [Track],
-    want: f32,
-    gap: f32,
-    limits: bool,
-    pick: &dyn Fn(&Track) -> bool,
-    beyond: &dyn Fn(&Track) -> bool,
-) {
+fn cover(t: &mut [Track], want: f32, gap: f32, limits: bool, pick: &dyn Fn(&Track) -> bool, beyond: &dyn Fn(&Track) -> bool) {
     let size = |t: &Track| {
-        if limits && t.limit.is_finite() {
-            t.limit
-        } else {
-            t.base
-        }
+        if limits && t.limit.is_finite() { t.limit } else { t.base }
     };
     let n = t.iter().filter(|t| !t.collapsed).count();
     let have: f32 = t.iter().map(size).sum::<f32>() + gap * n.saturating_sub(1) as f32;
     let extra = want - have;
-    let idx: Vec<usize> = (0..t.len())
-        .filter(|&i| pick(&t[i]) && !t[i].collapsed)
-        .collect();
+    let idx: Vec<usize> = (0..t.len()).filter(|&i| pick(&t[i]) && !t[i].collapsed).collect();
     if extra <= 0.0 || idx.is_empty() {
         return;
     }
@@ -179,9 +160,7 @@ fn cover(
     let left = extra - (v.iter().map(|s| s.0).sum::<f32>() - before);
     if left > 0.004 {
         let some = idx.iter().any(|&i| beyond(&t[i]));
-        let mut more: Vec<usize> = (0..idx.len())
-            .filter(|&k| !some || beyond(&t[idx[k]]))
-            .collect();
+        let mut more: Vec<usize> = (0..idx.len()).filter(|&k| !some || beyond(&t[idx[k]])).collect();
         let part = left / more.len() as f32;
         more.drain(..).for_each(|k| v[k].0 += part);
     }
@@ -196,20 +175,10 @@ fn cover(
 }
 
 /// Algoritmo de tamano de pistas (apartado 11). `span` da las pistas de cada elemento.
-fn size_tracks(
-    t: &mut [Track],
-    items: &[(std::ops::Range<usize>, Item)],
-    room: Room,
-    gap: f32,
-    stretch: bool,
-) {
+fn size_tracks(t: &mut [Track], items: &[(std::ops::Range<usize>, Item)], room: Room, gap: f32, stretch: bool) {
     for k in t.iter_mut() {
         k.base = if let MinFn::Px(v) = k.min { v } else { 0.0 };
-        k.limit = if let MaxFn::Px(v) = k.max {
-            v.max(k.base)
-        } else {
-            INF
-        };
+        k.limit = if let MaxFn::Px(v) = k.max { v.max(k.base) } else { INF };
     }
     let flexible = |k: &Track| matches!(k.max, MaxFn::Flex(_));
     let min_of = |k: &Track, i: &Item| match k.min {
@@ -234,17 +203,12 @@ fn size_tracks(
             _ => None,
         };
         if let Some(l) = l {
-            k.limit = if k.limit.is_finite() {
-                k.limit.max(l)
-            } else {
-                l
-            };
+            k.limit = if k.limit.is_finite() { k.limit.max(l) } else { l };
         }
         k.limit = k.limit.max(k.base);
     }
     // Los que abarcan varias, de menos a mas pistas, y al final los que pisan alguna `fr`.
-    let mut wide: Vec<&(std::ops::Range<usize>, Item)> =
-        items.iter().filter(|i| i.0.len() > 1).collect();
+    let mut wide: Vec<&(std::ops::Range<usize>, Item)> = items.iter().filter(|i| i.0.len() > 1).collect();
     wide.sort_by_key(|i| (t[i.0.clone()].iter().any(flexible), i.0.len()));
     for (r, i) in wide {
         let s = &mut t[r.clone()];
@@ -254,16 +218,9 @@ fn size_tracks(
         let grows = |k: &Track| !matches!(k.max, MaxFn::Px(_));
         if flex {
             // Entre pistas flexibles se reparte segun su factor.
-            let sum: f32 = s
-                .iter()
-                .map(|k| if let MaxFn::Flex(f) = k.max { f } else { 0.0 })
-                .sum();
+            let sum: f32 = s.iter().map(|k| if let MaxFn::Flex(f) = k.max { f } else { 0.0 }).sum();
             let have = total(s, gap);
-            let need = i.min.max(if room == Room::Definite(0.0) {
-                0.0
-            } else {
-                i.min
-            });
+            let need = i.min.max(if room == Room::Definite(0.0) { 0.0 } else { i.min });
             if sum > 0.0 && need > have && s.iter().any(intrinsic) {
                 for k in s.iter_mut() {
                     if let MaxFn::Flex(f) = k.max {
@@ -277,25 +234,11 @@ fn size_tracks(
         cover(s, i.min, gap, false, &intrinsic, &grows);
         let content = |k: &Track| matches!(k.min, MinFn::MinContent | MinFn::MaxContent);
         cover(s, i.min_c, gap, false, &content, &grows);
-        cover(
-            s,
-            i.max_c,
-            gap,
-            false,
-            &|k| k.min == MinFn::MaxContent,
-            &grows,
-        );
+        cover(s, i.max_c, gap, false, &|k| k.min == MinFn::MaxContent, &grows);
         for k in s.iter_mut() {
             k.limit = k.limit.max(k.base);
         }
-        cover(
-            s,
-            i.min_c,
-            gap,
-            true,
-            &|k| !matches!(k.max, MaxFn::Px(_) | MaxFn::Flex(_)),
-            &grows,
-        );
+        cover(s, i.min_c, gap, true, &|k| !matches!(k.max, MaxFn::Px(_) | MaxFn::Flex(_)), &grows);
         let max = |k: &Track| matches!(k.max, MaxFn::Auto | MaxFn::MaxContent | MaxFn::Fit(_));
         cover(s, i.max_c, gap, true, &max, &grows);
         for k in s.iter_mut() {
@@ -314,18 +257,13 @@ fn size_tracks(
         Room::Definite(w) => {
             let free = w - total(t, gap);
             if free > 0.0 {
-                let mut v: Vec<(f32, f32)> = t
-                    .iter()
-                    .map(|k| (k.base, if flexible(k) { k.base } else { k.limit }))
-                    .collect();
+                let mut v: Vec<(f32, f32)> = t.iter().map(|k| (k.base, if flexible(k) { k.base } else { k.limit })).collect();
                 share(&mut v, free);
                 t.iter_mut().zip(v).for_each(|(k, s)| k.base = s.0);
             }
         }
         Room::MaxContent | Room::Indefinite => {
-            t.iter_mut()
-                .filter(|k| !flexible(k))
-                .for_each(|k| k.base = k.base.max(k.limit));
+            t.iter_mut().filter(|k| !flexible(k)).for_each(|k| k.base = k.base.max(k.limit));
         }
         Room::MinContent => {}
     }
@@ -335,19 +273,12 @@ fn size_tracks(
         let auto = |k: &&mut Track| k.max == MaxFn::Auto && !k.collapsed;
         let n = t.iter_mut().filter(|k| auto(k)).count();
         if stretch && free > 0.0 && n > 0 {
-            t.iter_mut()
-                .filter(|k| auto(k))
-                .for_each(|k| k.base += free / n as f32);
+            t.iter_mut().filter(|k| auto(k)).for_each(|k| k.base += free / n as f32);
         }
     }
 }
 
-fn expand_flexible(
-    t: &mut [Track],
-    items: &[(std::ops::Range<usize>, Item)],
-    room: Room,
-    gap: f32,
-) {
+fn expand_flexible(t: &mut [Track], items: &[(std::ops::Range<usize>, Item)], room: Room, gap: f32) {
     let factor = |k: &Track| if let MaxFn::Flex(f) = k.max { f } else { 0.0 };
     if !t.iter().any(|k| factor(k) > 0.0) || room == Room::MinContent {
         return;
@@ -360,11 +291,7 @@ fn expand_flexible(
             let n = t.iter().filter(|k| !k.collapsed).count();
             left -= gap * n.saturating_sub(1) as f32;
             for (k, r) in t.iter().zip(&rigid) {
-                if factor(k) > 0.0 && !r {
-                    sum += factor(k)
-                } else {
-                    left -= k.base
-                }
+                if factor(k) > 0.0 && !r { sum += factor(k) } else { left -= k.base }
             }
             let f = left.max(0.0) / f32::max(sum, 1.0);
             let mut again = false;
@@ -405,12 +332,7 @@ fn line_positions(t: &[Track], gap: f32, size: f32, a: Align) -> Vec<(f32, f32)>
     let n = t.iter().filter(|k| !k.collapsed).count();
     let free = size - total(t, gap);
     let a = match a.kind {
-        AlignKind::Normal | AlignKind::Stretch | AlignKind::Baseline | AlignKind::LastBaseline => {
-            Align {
-                kind: AlignKind::Start,
-                ..a
-            }
-        }
+        AlignKind::Normal | AlignKind::Stretch | AlignKind::Baseline | AlignKind::LastBaseline => Align { kind: AlignKind::Start, ..a },
         _ => a,
     };
     let (mut at, between) = distribute(a, free, n, false);
@@ -447,9 +369,7 @@ impl Engine<'_> {
                 let g = &self.t.b(c).style.grid;
                 // Sin decir cuantas pistas abarca, una subrejilla toma las que nombra.
                 let wide = |p: Place, t: &GridTemplate, auto: bool| match (p, t) {
-                    (Place::Auto(1), GridTemplate::Subgrid(names)) if auto => {
-                        Place::Auto((names.len() as i32 - 1).max(1))
-                    }
+                    (Place::Auto(1), GridTemplate::Subgrid(names)) if auto => Place::Auto((names.len() as i32 - 1).max(1)),
                     (p, _) => p,
                 };
                 let auto = |a: &GridLine, b: &GridLine| *a == GridLine::Auto && *b == GridLine::Auto;
@@ -472,10 +392,8 @@ impl Engine<'_> {
             Place::Auto(k) if on => Place::Auto(k.min(n)),
             p => p,
         };
-        let wants: Vec<(Place, Place)> = wants
-            .into_iter()
-            .map(|(r, c)| (within(r, rows.explicit, sub.0.is_some()), within(c, cols.explicit, sub.1.is_some())))
-            .collect();
+        let wants: Vec<(Place, Place)> =
+            wants.into_iter().map(|(r, c)| (within(r, rows.explicit, sub.0.is_some()), within(c, cols.explicit, sub.1.is_some()))).collect();
         let mut found = place(&wants, g.grid_auto_flow, (rows.explicit, cols.explicit));
         for a in &mut found {
             if sub.0.is_some() {
@@ -502,38 +420,15 @@ impl Engine<'_> {
                 max_c: 0.0,
             })
             .collect();
-        Placed {
-            items,
-            cols,
-            rows,
-            lo,
-            hi,
-        }
+        Placed { items, cols, rows, lo, hi }
     }
 
     /// Calcula las columnas. Devuelve las pistas con su tamano.
-    fn grid_columns(
-        &mut self,
-        p: &mut Placed,
-        st: &ComputedStyle,
-        room: Room,
-        gap: f32,
-    ) -> Vec<Track> {
-        let base = if let Room::Definite(w) = room {
-            Some(w)
-        } else {
-            None
-        };
+    fn grid_columns(&mut self, p: &mut Placed, st: &ComputedStyle, room: Room, gap: f32) -> Vec<Track> {
+        let base = if let Room::Definite(w) = room { Some(w) } else { None };
         let mut t = all_tracks(&p.cols, &st.grid.grid_auto_columns, p.lo.1, p.hi.1, base);
-        collapse_empty(
-            &mut t,
-            &p.cols,
-            p.lo.1,
-            p.items.iter().map(|i| (i.area.2, i.area.3)),
-        );
-        let fixed = t
-            .iter()
-            .all(|k| matches!((k.min, k.max), (MinFn::Px(_), MaxFn::Px(_))));
+        collapse_empty(&mut t, &p.cols, p.lo.1, p.items.iter().map(|i| (i.area.2, i.area.3)));
+        let fixed = t.iter().all(|k| matches!((k.min, k.max), (MinFn::Px(_), MaxFn::Px(_))));
         let mut inner: Vec<(std::ops::Range<usize>, Item)> = Vec::new();
         let subs: Vec<bool> = p.items.iter().map(|i| self.is_subgrid(i.bx, false)).collect();
         if !fixed {
@@ -548,14 +443,8 @@ impl Engine<'_> {
                 i.min = self.auto_minimum(i, s);
             }
         }
-        let spans: Vec<(std::ops::Range<usize>, Item)> = p
-            .items
-            .iter()
-            .zip(&subs)
-            .filter(|(_, sub)| !**sub)
-            .map(|(i, _)| (i.area.2 as usize..i.area.3 as usize, i.clone()))
-            .chain(inner)
-            .collect();
+        let spans: Vec<(std::ops::Range<usize>, Item)> =
+            p.items.iter().zip(&subs).filter(|(_, sub)| !**sub).map(|(i, _)| (i.area.2 as usize..i.area.3 as usize, i.clone())).chain(inner).collect();
         let a = st.flex.justify_content.kind;
         let stretch = matches!(a, AlignKind::Normal | AlignKind::Stretch);
         size_tracks(&mut t, &spans, room, gap, stretch);
@@ -581,26 +470,14 @@ impl Engine<'_> {
             return edges;
         }
         // No pasa de lo que admiten las pistas si todas tienen maximo fijo.
-        let limit: Option<f32> = spanned
-            .iter()
-            .map(|k| {
-                if let MaxFn::Px(v) = k.max {
-                    Some(v)
-                } else {
-                    None
-                }
-            })
-            .sum();
+        let limit: Option<f32> = spanned.iter().map(|k| if let MaxFn::Px(v) = k.max { Some(v) } else { None }).sum();
         limit.map_or(i.min_c, |l| i.min_c.min(l.max(edges)))
     }
 
     pub fn grid_min_max(&mut self, b: u32) -> (f32, f32) {
         let st = self.st(b);
         let gap = st.flex.column_gap.resolve(self.sub_gap(b, false), 0.0);
-        let size = Room2 {
-            w: (None, None),
-            h: (None, None),
-        };
+        let size = Room2 { w: (None, None), h: (None, None) };
         let mut p = self.grid_place(b, &st, size, (gap, 0.0));
         let min = self.grid_columns(&mut p, &st, Room::MinContent, gap);
         let max = self.grid_columns(&mut p, &st, Room::MaxContent, gap);
@@ -611,10 +488,7 @@ impl Engine<'_> {
         let st = self.st(b);
         let o = self.overflow(b);
         let bar = self.bar_of(&st);
-        let mut gutter = (
-            if o.1 == Overflow::Scroll { bar } else { 0.0 },
-            if o.0 == Overflow::Scroll { bar } else { 0.0 },
-        );
+        let mut gutter = (if o.1 == Overflow::Scroll { bar } else { 0.0 }, if o.0 == Overflow::Scroll { bar } else { 0.0 });
         loop {
             let f = self.grid_in(b, &st, cs, gutter);
             let next = self.scrollbars(&f, o, bar, gutter);
@@ -625,13 +499,7 @@ impl Engine<'_> {
         }
     }
 
-    fn grid_in(
-        &mut self,
-        b: u32,
-        st: &Rc<ComputedStyle>,
-        cs: &Constraint,
-        gutter: (f32, f32),
-    ) -> Frag {
+    fn grid_in(&mut self, b: u32, st: &Rc<ComputedStyle>, cs: &Constraint, gutter: (f32, f32)) -> Frag {
         let (bd, pd) = (self.border(b), padding(st, cs.cb_w));
         let e = bd + pd;
         let w = cs.w.max(e.hor());
@@ -653,10 +521,7 @@ impl Engine<'_> {
         let lines = |a: Option<SubAxis>| a.and_then(|a| a.lines);
         let (row_lines, col_lines) = (lines(taken.0), lines(taken.1));
 
-        let size = Room2 {
-            w: (Some(iw), None),
-            h: (ih, least),
-        };
+        let size = Room2 { w: (Some(iw), None), h: (ih, least) };
         let mut p = self.grid_place(b, st, size, (col_gap, row_gap));
         let cols = self.grid_columns(&mut p, st, Room::Definite(iw), col_gap);
         let xs = col_lines.unwrap_or_else(|| line_positions(&cols, col_gap, iw, justify_grid(st)));
@@ -664,17 +529,10 @@ impl Engine<'_> {
 
         // Filas: cada elemento se mide con el ancho de su zona.
         let mut rows = all_tracks(&p.rows, &st.grid.grid_auto_rows, p.lo.0, p.hi.0, ih);
-        collapse_empty(
-            &mut rows,
-            &p.rows,
-            p.lo.0,
-            p.items.iter().map(|i| (i.area.0, i.area.1)),
-        );
+        collapse_empty(&mut rows, &p.rows, p.lo.0, p.items.iter().map(|i| (i.area.0, i.area.1)));
         let mut widths = Vec::with_capacity(p.items.len());
         let mut bases = vec![(0.0f32, 0.0f32); rows.len()];
-        let fixed = rows
-            .iter()
-            .all(|k| matches!((k.min, k.max), (MinFn::Px(_), MaxFn::Px(_))));
+        let fixed = rows.iter().all(|k| matches!((k.min, k.max), (MinFn::Px(_), MaxFn::Px(_))));
         let mut own_base = vec![f32::NAN; p.items.len()];
         let mut asked: Vec<(std::ops::Range<usize>, Item)> = Vec::new();
         let subs: Vec<bool> = p.items.iter().map(|i| self.is_subgrid(i.bx, true)).collect();
@@ -682,10 +540,7 @@ impl Engine<'_> {
             let area_w = xs[i.area.3 as usize - 1].1 - xs[i.area.2 as usize].0;
             let area_h = match ih {
                 _ if !fixed => None,
-                _ => Some(total(
-                    &px_rows(&rows[i.area.0 as usize..i.area.1 as usize]),
-                    row_gap,
-                )),
+                _ => Some(total(&px_rows(&rows[i.area.0 as usize..i.area.1 as usize]), row_gap)),
             };
             let iw = self.item_width(i, st, area_w, area_h);
             widths.push((area_w, iw));
@@ -706,10 +561,7 @@ impl Engine<'_> {
             let f = self.f.get(f);
             let h = (f.h + m.ver()).max(0.0);
             (i.min, i.min_c, i.max_c) = (h, h, h);
-            if self.scrolls(i.bx)
-                && i.st.layout.height == Size::Auto
-                && i.st.layout.min_height == Size::Auto
-            {
+            if self.scrolls(i.bx) && i.st.layout.height == Size::Auto && i.st.layout.min_height == Size::Auto {
                 // Una caja con scroll puede encoger mas que su contenido.
                 i.min = m.ver() + self.edges(i.bx, area_w).ver();
             }
@@ -726,14 +578,8 @@ impl Engine<'_> {
                 (i.min, i.min_c, i.max_c) = (i.min + shim, i.min_c + shim, i.max_c + shim);
             }
         }
-        let spans: Vec<(std::ops::Range<usize>, Item)> = p
-            .items
-            .iter()
-            .zip(&subs)
-            .filter(|(_, sub)| !**sub)
-            .map(|(i, _)| (i.area.0 as usize..i.area.1 as usize, i.clone()))
-            .chain(asked)
-            .collect();
+        let spans: Vec<(std::ops::Range<usize>, Item)> =
+            p.items.iter().zip(&subs).filter(|(_, sub)| !**sub).map(|(i, _)| (i.area.0 as usize..i.area.1 as usize, i.clone())).chain(asked).collect();
         let a = st.flex.align_content.kind;
         let stretch = matches!(a, AlignKind::Normal | AlignKind::Stretch);
         let room = ih.map_or(Room::Indefinite, Room::Definite);
@@ -755,11 +601,7 @@ impl Engine<'_> {
             size_tracks(&mut rows, &spans, Room::Definite(area_h), row_gap, stretch);
         }
         // Con alto automatico, un hueco porcentual se refiere al alto que resulta.
-        let row_gap = if ih.is_none() {
-            st.flex.row_gap.resolve(normal.0, area_h)
-        } else {
-            row_gap
-        };
+        let row_gap = if ih.is_none() { st.flex.row_gap.resolve(normal.0, area_h) } else { row_gap };
         let ys = row_lines.unwrap_or_else(|| line_positions(&rows, row_gap, area_h, st.flex.align_content));
         self.adopt_lines(&p, true, &ys, row_gap);
 
@@ -785,11 +627,7 @@ impl Engine<'_> {
                 last = y + if f.last.is_nan() { f.h } else { f.last };
             }
             let rel = relative_offset(&i.st, aw, Some(bottom - top));
-            kids.push(Link {
-                frag: link.frag,
-                x: x + rel.0,
-                y: y + rel.1,
-            });
+            kids.push(Link { frag: link.frag, x: x + rel.0, y: y + rel.1 });
         }
 
         let mut f = Frag::new(b, w, h);
@@ -932,15 +770,7 @@ impl Engine<'_> {
     }
 
     /// Absolutos hijos directos, que pueden usar lineas de la rejilla como contenedor.
-    fn grid_oofs(
-        &mut self,
-        b: u32,
-        st: &ComputedStyle,
-        g: (&Placed, TrackLines, TrackLines),
-        area: Rect,
-        f: &mut Frag,
-        oofs: &mut Vec<Oof>,
-    ) {
+    fn grid_oofs(&mut self, b: u32, st: &ComputedStyle, g: (&Placed, TrackLines, TrackLines), area: Rect, f: &mut Frag, oofs: &mut Vec<Oof>) {
         let (p, xs, ys) = g;
         let mut kids = Vec::new();
         for i in 0..self.t.b(b).flow.len() {
@@ -951,13 +781,9 @@ impl Engine<'_> {
             let cst = self.st(c);
             let edge = |k: AlignKind, start: f32, len: f32, flip: bool| match k {
                 AlignKind::Center => (start + len / 2.0, Edge::Center),
-                AlignKind::End | AlignKind::FlexEnd | AlignKind::SelfEnd if !flip => {
-                    (start + len, Edge::End)
-                }
+                AlignKind::End | AlignKind::FlexEnd | AlignKind::SelfEnd if !flip => (start + len, Edge::End),
                 AlignKind::Right => (start + len, Edge::End),
-                AlignKind::End | AlignKind::FlexEnd | AlignKind::SelfEnd | AlignKind::Left => {
-                    (start, Edge::Start)
-                }
+                AlignKind::End | AlignKind::FlexEnd | AlignKind::SelfEnd | AlignKind::Left => (start, Edge::Start),
                 _ if flip => (start + len, Edge::End),
                 _ => (start, Edge::Start),
             };
@@ -968,12 +794,7 @@ impl Engine<'_> {
             let placed = self.contains_oof(b, c) && [c0, c1, r0, r1].iter().any(Option::is_some);
             let mut pbox = f.padding_box();
             if placed {
-                let cut = |lines: &[(f32, f32)],
-                           lo: i32,
-                           from: f32,
-                           box_: (f32, f32),
-                           s: Option<i32>,
-                           e: Option<i32>| {
+                let cut = |lines: &[(f32, f32)], lo: i32, from: f32, box_: (f32, f32), s: Option<i32>, e: Option<i32>| {
                     let at = |l: i32, end: bool| {
                         let i = (l - lo) - i32::from(end);
                         let i = usize::try_from(i).ok()?;
@@ -993,13 +814,7 @@ impl Engine<'_> {
             };
             let (x, ax) = edge(js, zone.x, zone.w, rtl(st));
             let (y, ay) = edge(self_align(&cst, st).kind, zone.y, zone.h, false);
-            let o = Oof {
-                bx: c,
-                x,
-                y,
-                ax,
-                ay,
-            };
+            let o = Oof { bx: c, x, y, ax, ay };
             if placed {
                 let mut k = self.place_oof(&o, pbox, rtl(st));
                 (k.x, k.y) = (k.x + pbox.x, k.y + pbox.y);
@@ -1027,11 +842,7 @@ impl Engine<'_> {
     /// Alineacion efectiva en el eje de las columnas y si la caja se estira.
     fn justify_self(&self, i: &Item, parent: &ComputedStyle) -> (Align, bool) {
         let a = i.st.flex.justify_self;
-        let a = if a.kind == AlignKind::Auto {
-            parent.flex.justify_items
-        } else {
-            a
-        };
+        let a = if a.kind == AlignKind::Auto { parent.flex.justify_items } else { a };
         let m = &i.st.surround;
         let auto = m.margin_left == AutoLength::Auto || m.margin_right == AutoLength::Auto;
         let fill = match a.kind {
@@ -1056,80 +867,54 @@ impl Engine<'_> {
 
     /// Coloca un elemento en su zona (x, y, ancho, alto). `base` es cuanto baja para alinear
     /// su linea base.
-    fn grid_item(
-        &mut self,
-        i: &Item,
-        st: &ComputedStyle,
-        area: (f32, f32, f32, f32),
-        w: f32,
-        base: Option<f32>,
-    ) -> Link {
+    fn grid_item(&mut self, i: &Item, st: &ComputedStyle, area: (f32, f32, f32, f32), w: f32, base: Option<f32>) -> Link {
         let (x, y, aw, ah) = area;
         let m = margins(&i.st, aw);
         let u = m.used();
         let align = self_align(&i.st, st);
         let replaced = self.t.b(i.bx).kind == Kind::Replaced;
-        let normal = i.st.flex.align_self.kind == AlignKind::Auto
-            && st.flex.align_items.kind == AlignKind::Normal
-            || i.st.flex.align_self.kind == AlignKind::Normal;
+        let normal =
+            i.st.flex.align_self.kind == AlignKind::Auto && st.flex.align_items.kind == AlignKind::Normal || i.st.flex.align_self.kind == AlignKind::Normal;
         let stretch = align.kind == AlignKind::Stretch
             && m.t.is_some()
             && m.b.is_some()
             && i.st.layout.height == Size::Auto
             && !(normal && (replaced || ratio_of(&i.st).is_some()));
-        let h = if stretch {
-            Some(snap(self.clamp_height(
-                i.bx,
-                (ah - u.ver()).max(0.0),
-                aw,
-                Some(ah),
-            )))
-        } else {
-            self.item_height(i.bx, aw, Some(ah))
-        };
+        let h = if stretch { Some(snap(self.clamp_height(i.bx, (ah - u.ver()).max(0.0), aw, Some(ah)))) } else { self.item_height(i.bx, aw, Some(ah)) };
         let frag = self.layout(i.bx, &Constraint::new(w, aw, Some(ah)).height(h));
         let f = self.f.get(frag);
         let (fw, fh) = (f.w, f.h);
-        let place =
-            |free: f32, a: Option<f32>, z: Option<f32>, k: AlignKind, safe: bool, flip: bool| {
-                let k = if safe && free < 0.0 {
-                    AlignKind::Start
-                } else {
-                    k
-                };
-                match (a, z) {
-                    (None, None) => (free / 2.0).max(0.0),
-                    (None, Some(_)) => free.max(0.0),
-                    (Some(a), None) => a,
-                    (Some(a), Some(_)) => {
-                        a + match k {
-                            AlignKind::Center => free / 2.0,
-                            AlignKind::End | AlignKind::FlexEnd | AlignKind::SelfEnd => {
-                                if flip {
-                                    0.0
-                                } else {
-                                    free
-                                }
+        let place = |free: f32, a: Option<f32>, z: Option<f32>, k: AlignKind, safe: bool, flip: bool| {
+            let k = if safe && free < 0.0 { AlignKind::Start } else { k };
+            match (a, z) {
+                (None, None) => (free / 2.0).max(0.0),
+                (None, Some(_)) => free.max(0.0),
+                (Some(a), None) => a,
+                (Some(a), Some(_)) => {
+                    a + match k {
+                        AlignKind::Center => free / 2.0,
+                        AlignKind::End | AlignKind::FlexEnd | AlignKind::SelfEnd => {
+                            if flip {
+                                0.0
+                            } else {
+                                free
                             }
-                            AlignKind::Right => free,
-                            AlignKind::Left => 0.0,
-                            _ if flip => free,
-                            _ => 0.0,
                         }
+                        AlignKind::Right => free,
+                        AlignKind::Left => 0.0,
+                        _ if flip => free,
+                        _ => 0.0,
                     }
                 }
-            };
+            }
+        };
         let (js, _) = self.justify_self(i, st);
         let dx = place(aw - fw - u.hor(), m.l, m.r, js.kind, js.safe, rtl(st));
         let dy = match base {
             Some(b) => b + u.t,
             None => place(ah - fh - u.ver(), m.t, m.b, align.kind, align.safe, false),
         };
-        Link {
-            frag,
-            x: x + dx,
-            y: y + dy,
-        }
+        Link { frag, x: x + dx, y: y + dy }
     }
 }
 
@@ -1192,12 +977,7 @@ fn px_rows(t: &[Track]) -> Vec<Track> {
         (MinFn::Px(a), MaxFn::Px(b)) => b.max(a),
         _ => 0.0,
     };
-    t.iter()
-        .map(|k| Track {
-            base: size(k),
-            ..*k
-        })
-        .collect()
+    t.iter().map(|k| Track { base: size(k), ..*k }).collect()
 }
 
 /// Marca las pistas de `auto-fit` que no ocupa ningun elemento.
@@ -1207,22 +987,13 @@ fn collapse_empty(t: &mut [Track], a: &Axis, lo: i32, used: impl Iterator<Item =
     }
     let mut busy = vec![false; t.len()];
     for (s, e) in used {
-        busy[s as usize..e as usize]
-            .iter_mut()
-            .for_each(|b| *b = true);
+        busy[s as usize..e as usize].iter_mut().for_each(|b| *b = true);
     }
     for i in a.fit.clone() {
         let k = (i as i32 - lo) as usize;
         if !busy[k] {
-            let zero = Track {
-                min: MinFn::Px(0.0),
-                max: MaxFn::Px(0.0),
-                ..t[k]
-            };
-            t[k] = Track {
-                collapsed: true,
-                ..zero
-            };
+            let zero = Track { min: MinFn::Px(0.0), max: MaxFn::Px(0.0), ..t[k] };
+            t[k] = Track { collapsed: true, ..zero };
         }
     }
 }

@@ -85,20 +85,7 @@ impl<'a> Anim<'a> {
         }
         let canvas = Canvas::new(w, h, limits)?;
         let body = hdr.body;
-        Ok(Anim {
-            d,
-            hdr,
-            w,
-            h,
-            canvas,
-            pos: body,
-            idx: 0,
-            pending: None,
-            loops: 1,
-            ended: false,
-            limits: *limits,
-            complete: true,
-        })
+        Ok(Anim { d, hdr, w, h, canvas, pos: body, idx: 0, pending: None, loops: 1, ended: false, limits: *limits, complete: true })
     }
     pub fn width(&self) -> u32 {
         self.w

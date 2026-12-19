@@ -256,25 +256,17 @@ impl SelectorList {
 impl Simple {
     fn specificity(&self) -> u32 {
         match self {
-            Self::Universal
-            | Self::Namespace(_)
-            | Self::DefaultNamespace(_)
-            | Self::Where(_)
-            | Self::HasAnchor => 0,
+            Self::Universal | Self::Namespace(_) | Self::DefaultNamespace(_) | Self::Where(_) | Self::HasAnchor => 0,
             Self::Type { .. } => 1,
             Self::Id(_) => 1 << 20,
-            Self::Class(_) | Self::Attr(_) | Self::Pseudo(_) | Self::Lang(_) | Self::Dir(_) => {
-                1 << 10
-            }
+            Self::Class(_) | Self::Attr(_) | Self::Pseudo(_) | Self::Lang(_) | Self::Dir(_) => 1 << 10,
             Self::Is(l) | Self::Not(l) => l.max_specificity(),
             Self::Host(l) => add_specificity(1 << 10, l.as_ref().map_or(0, SelectorList::max_specificity)),
             Self::HostContext(l) => add_specificity(1 << 10, l.max_specificity()),
             Self::Part(_) => 1,
             Self::Parent(l) => l.as_ref().map_or(1 << 10, SelectorList::max_specificity),
             Self::Has(l) => l.iter().map(|r| r.selector.specificity).max().unwrap_or(0),
-            Self::Nth(n) => {
-                add_specificity(1 << 10, n.of.as_ref().map_or(0, SelectorList::max_specificity))
-            }
+            Self::Nth(n) => add_specificity(1 << 10, n.of.as_ref().map_or(0, SelectorList::max_specificity)),
         }
     }
 
@@ -484,10 +476,7 @@ impl Selector {
         let mut hashes = [0; 4];
         let mut n = 0;
         for i in 1..self.compounds.len() {
-            if !matches!(
-                self.compounds[i - 1].combinator,
-                Combinator::Descendant | Combinator::Child
-            ) {
+            if !matches!(self.compounds[i - 1].combinator, Combinator::Descendant | Combinator::Child) {
                 continue;
             }
             for p in self.compounds[i].parts.iter() {
@@ -658,10 +647,7 @@ impl<'a> SelectorParser<'a> {
             let (parts, pe, refs) = self.compound(p)?;
             has_parent_ref |= refs;
             // `combinator` se rellena despues: aqui guarda de momento el que lo precede.
-            compounds.push(Compound {
-                parts: parts.into(),
-                combinator: pending.unwrap_or(Combinator::Descendant),
-            });
+            compounds.push(Compound { parts: parts.into(), combinator: pending.unwrap_or(Combinator::Descendant) });
             if let Some((comb, sub)) = self.shadow_tail.take() {
                 compounds.push(Compound { parts: sub.into(), combinator: comb });
                 pseudo = pe;
@@ -684,10 +670,7 @@ impl<'a> SelectorParser<'a> {
             let parent = Simple::Parent(self.parent.cloned());
             let first = compounds.first_mut()?;
             first.combinator = lead.unwrap_or(Combinator::Descendant);
-            compounds.insert(
-                0,
-                Compound { parts: Box::new([parent]), combinator: Combinator::Descendant },
-            );
+            compounds.insert(0, Compound { parts: Box::new([parent]), combinator: Combinator::Descendant });
         }
         Some(Selector::new(reverse(compounds), pseudo))
     }
@@ -705,10 +688,7 @@ impl<'a> SelectorParser<'a> {
         }
         let mut compounds = inner.compounds.into_vec();
         compounds.last_mut()?.combinator = lead;
-        compounds.push(Compound {
-            parts: Box::new([Simple::HasAnchor]),
-            combinator: Combinator::Descendant,
-        });
+        compounds.push(Compound { parts: Box::new([Simple::HasAnchor]), combinator: Combinator::Descendant });
         let mut selector = Selector::new(compounds, None);
         selector.specificity = inner.specificity;
         Some(RelativeSelector { selector, combinator: lead })
@@ -727,10 +707,7 @@ impl<'a> SelectorParser<'a> {
     fn type_selector(&mut self, p: &mut Parser, parts: &mut Vec<Simple>) -> Option<bool> {
         let bar = |p: &mut Parser| {
             let mut q = p.clone();
-            (q.next_raw() == Some(&Token::Delim('|'))
-                && matches!(q.peek_raw(), Some(Token::Ident(_) | Token::Delim('*'))))
-            .then(|| *p = q)
-            .is_some()
+            (q.next_raw() == Some(&Token::Delim('|')) && matches!(q.peek_raw(), Some(Token::Ident(_) | Token::Delim('*')))).then(|| *p = q).is_some()
         };
         let name = |parts: &mut Vec<Simple>, t: &Token| match t {
             Token::Ident(n) => {
@@ -805,10 +782,7 @@ impl<'a> SelectorParser<'a> {
                             if let Some(c) = class {
                                 parts.push(Simple::Pseudo(c));
                             } else {
-                                let legacy = matches!(
-                                    &*lower(name),
-                                    "before" | "after" | "first-line" | "first-letter"
-                                );
+                                let legacy = matches!(&*lower(name), "before" | "after" | "first-line" | "first-letter");
                                 if !double && !legacy {
                                     return None;
                                 }
@@ -930,8 +904,7 @@ impl<'a> SelectorParser<'a> {
                     "nth-of-type" => NthKind::OfType,
                     _ => NthKind::LastOfType,
                 };
-                let mut formula =
-                    p.until(|t| matches!(t, Token::Ident(i) if i.eq_ignore_ascii_case("of")));
+                let mut formula = p.until(|t| matches!(t, Token::Ident(i) if i.eq_ignore_ascii_case("of")));
                 let (a, b) = an_plus_b(&mut formula)?;
                 let of = if p.keyword("of") {
                     if matches!(kind, NthKind::OfType | NthKind::LastOfType) {
@@ -980,13 +953,7 @@ fn attribute(p: &mut Parser) -> Option<AttrSelector> {
     let name = p.ident()?;
     let (name, name_lower) = (Atom::new(name), Atom::new(&lower(name)));
     if p.at_end() {
-        return Some(AttrSelector {
-            name,
-            name_lower,
-            op: AttrOp::Exists,
-            value: "".into(),
-            ignore_case: None,
-        });
+        return Some(AttrSelector { name, name_lower, op: AttrOp::Exists, value: "".into(), ignore_case: None });
     }
     let op = match p.next()? {
         Token::Delim('=') => AttrOp::Equals,
@@ -1088,9 +1055,7 @@ fn an_plus_b(p: &mut Parser) -> Option<(i32, i32)> {
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-        Some(
-            s.parse::<i64>().map_or(i32::MAX, |v| v.clamp(i32::MIN as i64, i32::MAX as i64) as i32),
-        )
+        Some(s.parse::<i64>().map_or(i32::MAX, |v| v.clamp(i32::MIN as i64, i32::MAX as i64) as i32))
     };
     let Some((a, b)) = text.split_once('n') else { return Some((0, int(&text)?)) };
     let a = match a {

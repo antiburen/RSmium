@@ -111,10 +111,9 @@ fn compute(cx: &Cx, d: &Document, c: &CollData) -> Vec<NodeId> {
             v.retain(|&n| d.element(n).is_some_and(|e| !(e.is_html("input") && e.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("image")))));
             v
         }
-        CollKind::Options | CollKind::SelectedOptions => crate::forms::select_options(d, root)
-            .into_iter()
-            .filter(|&n| c.kind == CollKind::Options || crate::forms::option_selected(cx, d, n))
-            .collect(),
+        CollKind::Options | CollKind::SelectedOptions => {
+            crate::forms::select_options(d, root).into_iter().filter(|&n| c.kind == CollKind::Options || crate::forms::option_selected(cx, d, n)).collect()
+        }
         _ => d.descendants(root).filter(|&n| matches(cx, d, root, &c.kind, n)).collect(),
     }
 }
@@ -143,7 +142,8 @@ fn with_items<R>(cx: &Cx, data: u64, f: impl FnOnce(&Document, &[NodeId]) -> R) 
                 Some(f(&d, &v))
             }
             NodeListData::ByName(root, name) => {
-                let v: Vec<NodeId> = d.descendants(*root).filter(|&n| d.element(n).is_some_and(|e| e.namespace == Namespace::Html && e.attr("name") == Some(name))).collect();
+                let v: Vec<NodeId> =
+                    d.descendants(*root).filter(|&n| d.element(n).is_some_and(|e| e.namespace == Namespace::Html && e.attr("name") == Some(name))).collect();
                 Some(f(&d, &v))
             }
             NodeListData::Labels(ctrl) => {
@@ -379,7 +379,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 None => Ok(None),
             },
             |cx, _, d| length(cx, d),
-        )        .method("namedItem", 1, form_named_item)
+        )
+        .method("namedItem", 1, form_named_item)
         .named_getter(|cx, rt, d, name| {
             let v = form_named(cx, rt, d, name)?;
             Ok((!v.is_undefined() && !v.is_null()).then_some(v))
@@ -393,7 +394,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 None => Ok(None),
             },
             |cx, _, d| length(cx, d),
-        )        .accessor(
+        )
+        .accessor(
             "value",
             |cx, rt, call| {
                 let items = items(cx, rt, call.this).unwrap_or_default();
@@ -461,10 +463,7 @@ fn form_named(cx: &Cx, rt: &mut Runtime, data: u64, name: &str) -> Res<Value> {
         return Ok(Value::UNDEFINED);
     }
     let found: Vec<NodeId> = with_items(cx, data, |d, it| {
-        it.iter()
-            .copied()
-            .filter(|&n| d.element(n).is_some_and(|e| e.attr("id") == Some(name) || e.attr("name") == Some(name)))
-            .collect()
+        it.iter().copied().filter(|&n| d.element(n).is_some_and(|e| e.attr("id") == Some(name) || e.attr("name") == Some(name))).collect()
     })
     .unwrap_or_default();
     match found.len() {

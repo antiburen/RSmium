@@ -129,7 +129,10 @@ pub fn line_breaks(text: &str) -> Vec<Break> {
             if b == lb::QU
                 && units[u].gc == gc::PF
                 && (u + 1 >= n
-                    || matches!(c(u + 1), lb::SP | lb::GL | lb::WJ | lb::CL | lb::QU | lb::CP | lb::EX | lb::IS | lb::SY | lb::BK | lb::CR | lb::LF | lb::NL | lb::ZW))
+                    || matches!(
+                        c(u + 1),
+                        lb::SP | lb::GL | lb::WJ | lb::CL | lb::QU | lb::CP | lb::EX | lb::IS | lb::SY | lb::BK | lb::CR | lb::LF | lb::NL | lb::ZW
+                    ))
             {
                 break 'r None;
             }
@@ -263,7 +266,8 @@ pub fn line_breaks(text: &str) -> Vec<Break> {
             if a == lb::IS && alhl(b) {
                 break 'r None;
             }
-            if matches!(a, lb::AL | lb::HL | lb::NU) && b == lb::OP && !units[u].ea || a == lb::CP && !units[u - 1].ea && matches!(b, lb::AL | lb::HL | lb::NU) {
+            if matches!(a, lb::AL | lb::HL | lb::NU) && b == lb::OP && !units[u].ea || a == lb::CP && !units[u - 1].ea && matches!(b, lb::AL | lb::HL | lb::NU)
+            {
                 break 'r None;
             }
             if a == lb::RI && b == lb::RI && ri_run % 2 == 1 {

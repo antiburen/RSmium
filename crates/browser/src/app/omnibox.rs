@@ -114,8 +114,16 @@ pub fn suggest(text: &str, profile: &Profile, incognito: bool) -> Vec<Suggestion
     let (engine, _) = profile.settings.engine();
     let mut out = Vec::new();
     match classify(t) {
-        Some(Input::Url(u)) => out.push(Suggestion { kind: SugKind::Url, text: display_url(&u), detail: String::new(), url: u.as_str().into(), fill: t.into() }),
-        Some(Input::Search(q)) => out.push(Suggestion { kind: SugKind::Search, text: q.clone(), detail: s::search_with(&engine), url: profile.settings.search_url(&q), fill: t.into() }),
+        Some(Input::Url(u)) => {
+            out.push(Suggestion { kind: SugKind::Url, text: display_url(&u), detail: String::new(), url: u.as_str().into(), fill: t.into() })
+        }
+        Some(Input::Search(q)) => out.push(Suggestion {
+            kind: SugKind::Search,
+            text: q.clone(),
+            detail: s::search_with(&engine),
+            url: profile.settings.search_url(&q),
+            fill: t.into(),
+        }),
         None => {}
     }
     let lower = t.to_lowercase();
@@ -138,7 +146,13 @@ pub fn suggest(text: &str, profile: &Profile, incognito: bool) -> Vec<Suggestion
         let u = Url::parse(&e.url).ok();
         cands.push((
             score,
-            Suggestion { kind: SugKind::History, text: u.as_ref().map(display_url).unwrap_or_else(|| e.url.clone()), detail: if e.title == e.url { String::new() } else { e.title.clone() }, url: e.url.clone(), fill: e.url.clone() },
+            Suggestion {
+                kind: SugKind::History,
+                text: u.as_ref().map(display_url).unwrap_or_else(|| e.url.clone()),
+                detail: if e.title == e.url { String::new() } else { e.title.clone() },
+                url: e.url.clone(),
+                fill: e.url.clone(),
+            },
         ));
     }
     for b in &profile.bookmarks {
@@ -149,7 +163,13 @@ pub fn suggest(text: &str, profile: &Profile, incognito: bool) -> Vec<Suggestion
         let u = Url::parse(&b.url).ok();
         cands.push((
             150 + if prefix { 200 } else { 0 },
-            Suggestion { kind: SugKind::Bookmark, text: u.as_ref().map(display_url).unwrap_or_else(|| b.url.clone()), detail: b.title.clone(), url: b.url.clone(), fill: b.url.clone() },
+            Suggestion {
+                kind: SugKind::Bookmark,
+                text: u.as_ref().map(display_url).unwrap_or_else(|| b.url.clone()),
+                detail: b.title.clone(),
+                url: b.url.clone(),
+                fill: b.url.clone(),
+            },
         ));
     }
     cands.sort_by_key(|c| std::cmp::Reverse(c.0));

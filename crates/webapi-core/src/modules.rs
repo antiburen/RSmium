@@ -660,7 +660,10 @@ fn dynamic_import(cx: &Cx, rt: &mut Runtime, d: DynamicImport) {
             None => {
                 // Los scripts en linea llevan por nombre la URL del documento: su base es la de este.
                 let own = Some(d.referrer.as_str()).filter(|r| *r != p.url.as_str());
-                (own.and_then(|r| Url::parse(r).ok()).filter(|u| matches!(u.scheme(), "http" | "https" | "file")), st.classic.get(&d.referrer).cloned().unwrap_or_default())
+                (
+                    own.and_then(|r| Url::parse(r).ok()).filter(|u| matches!(u.scheme(), "http" | "https" | "file")),
+                    st.classic.get(&d.referrer).cloned().unwrap_or_default(),
+                )
             }
         }
     };
@@ -745,7 +748,8 @@ pub fn fetch_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool {
 pub fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<bool> {
     let Some(t) = cx.page.borrow_mut().scripts.modules.transfers.remove(&id) else { return Ok(false) };
     let json = cx.page.borrow().scripts.modules.entries[t.entry].json;
-    let mime_ok = if json { t.mime.ends_with("+json") || matches!(t.mime.as_str(), "application/json" | "text/json") } else { crate::scripts::is_js_mime(&t.mime) };
+    let mime_ok =
+        if json { t.mime.ends_with("+json") || matches!(t.mime.as_str(), "application/json" | "text/json") } else { crate::scripts::is_js_mime(&t.mime) };
     let problem = if t.too_big {
         Some(format!("Module '{}' was not loaded: it exceeds the size limits.", t.url))
     } else if !ok || !(200..300).contains(&t.status) {
@@ -763,7 +767,10 @@ pub fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<boo
             cx.page.borrow_mut().scripts.modules.map.retain(|_, e| *e != t.entry);
             Load::Failed(Fail::Fetch(msg))
         }
-        None if !json && t.bytes.len() >= crate::scripts::OFF_THREAD_BYTES && let Some(ctx) = crate::scripts::off_thread(cx) => {
+        None if !json
+            && t.bytes.len() >= crate::scripts::OFF_THREAD_BYTES
+            && let Some(ctx) = crate::scripts::off_thread(cx) =>
+        {
             // Se compila en otro hilo; el grafo sigue en `compiled`.
             let (entry, url, bytes, limits) = (t.entry, base.as_str().to_string(), t.bytes, rt.limits().clone());
             let compile = move || {

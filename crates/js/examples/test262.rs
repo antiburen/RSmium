@@ -17,15 +17,55 @@ use std::time::Duration;
 
 /// Caracteristicas declaradas como no soportadas por el motor.
 const UNSUPPORTED: &[&str] = &[
-    "Atomics", "SharedArrayBuffer", "Temporal", "ShadowRealm", "iterator-helpers", "set-methods", "resizable-arraybuffer",
-    "arraybuffer-transfer", "decorators", "explicit-resource-management", "Float16Array", "json-parse-with-source", "RegExp.escape", "regexp-modifiers",
-    "regexp-duplicate-named-groups", "promise-try", "Array.fromAsync", "Math.sumPrecise", "uint8array-base64", "source-phase-imports", "import-defer",
-    "Error.isError", "iterator-sequencing", "upsert", "tail-call-optimization",
-    "cross-realm", "host-gc-required", "legacy-regexp", "IsHTMLDDA", "import-bytes", "import-text", "Atomics.waitAsync", "Atomics.pause", "canonical-tz", "immutable-arraybuffer",
-    "nonextensible-applies-to-private", "await-dictionary", "joint-iteration", "iterator-chunking", "error-stack-accessor", "export-defer", "Iterator.prototype.join",
-    "iterator-includes", "regexp-buffer-boundaries",
+    "Atomics",
+    "SharedArrayBuffer",
+    "Temporal",
+    "ShadowRealm",
+    "iterator-helpers",
+    "set-methods",
+    "resizable-arraybuffer",
+    "arraybuffer-transfer",
+    "decorators",
+    "explicit-resource-management",
+    "Float16Array",
+    "json-parse-with-source",
+    "RegExp.escape",
+    "regexp-modifiers",
+    "regexp-duplicate-named-groups",
+    "promise-try",
+    "Array.fromAsync",
+    "Math.sumPrecise",
+    "uint8array-base64",
+    "source-phase-imports",
+    "import-defer",
+    "Error.isError",
+    "iterator-sequencing",
+    "upsert",
+    "tail-call-optimization",
+    "cross-realm",
+    "host-gc-required",
+    "legacy-regexp",
+    "IsHTMLDDA",
+    "import-bytes",
+    "import-text",
+    "Atomics.waitAsync",
+    "Atomics.pause",
+    "canonical-tz",
+    "immutable-arraybuffer",
+    "nonextensible-applies-to-private",
+    "await-dictionary",
+    "joint-iteration",
+    "iterator-chunking",
+    "error-stack-accessor",
+    "export-defer",
+    "Iterator.prototype.join",
+    "iterator-includes",
+    "regexp-buffer-boundaries",
     // Intl: lo que el motor declara como no soportado.
-    "Intl.DurationFormat", "Intl.Locale-info", "Intl.Era-monthcode", "intl-normative-optional",
+    "Intl.DurationFormat",
+    "Intl.Locale-info",
+    "Intl.Era-monthcode",
+    "intl-normative-optional",
 ];
 
 #[derive(Default, Clone)]
@@ -46,7 +86,9 @@ fn parse_meta(src: &str) -> Meta {
     let (mut key, mut phase, mut ty) = (String::new(), String::new(), String::new());
     for line in body.lines() {
         let t = line.trim();
-        if !line.starts_with(' ') && let Some((k, v)) = line.split_once(':') {
+        if !line.starts_with(' ')
+            && let Some((k, v)) = line.split_once(':')
+        {
             key = k.trim().to_string();
             match key.as_str() {
                 "includes" => m.includes = list(v),
@@ -211,7 +253,16 @@ impl Loader {
         match rt.promise_state(p.get(rt)) {
             Some(Ok(_)) => Ok(()),
             Some(Err(e)) => Err(rt.to_js_error(e)),
-            None => Err(JsError { kind: ErrorKind::Thrown, name: String::new(), message: "modulo sin terminar".into(), source: String::new(), line: 0, column: 0, stack: String::new(), value: Value::UNDEFINED }),
+            None => Err(JsError {
+                kind: ErrorKind::Thrown,
+                name: String::new(),
+                message: "modulo sin terminar".into(),
+                source: String::new(),
+                line: 0,
+                column: 0,
+                stack: String::new(),
+                value: Value::UNDEFINED,
+            }),
         }
     }
 }
@@ -339,7 +390,9 @@ fn main() {
                 let meta = parse_meta(&src);
                 let is = |x: &str| meta.flags.iter().any(|f| f == x);
                 let cross = meta.features.iter().any(|x| x == "cross-realm");
-                let skip = meta.features.iter().any(|x| UNSUPPORTED.contains(&x.as_str()) && !(realms && x == "cross-realm")) || is("CanBlockIsTrue") || (realms && !cross);
+                let skip = meta.features.iter().any(|x| UNSUPPORTED.contains(&x.as_str()) && !(realms && x == "cross-realm"))
+                    || is("CanBlockIsTrue")
+                    || (realms && !cross);
                 if skip {
                     stats.lock().unwrap().entry(dir).or_default()[2] += 1;
                     continue;
@@ -347,7 +400,13 @@ fn main() {
                 if std::env::var_os("T262_TRAZA").is_some() {
                     eprintln!("{rel}");
                 }
-                let modes: &[bool] = if is("onlyStrict") { &[true] } else if is("noStrict") || is("raw") || is("module") { &[false] } else { &[false, true] };
+                let modes: &[bool] = if is("onlyStrict") {
+                    &[true]
+                } else if is("noStrict") || is("raw") || is("module") {
+                    &[false]
+                } else {
+                    &[false, true]
+                };
                 let mut res = Ok(());
                 for &strict in modes {
                     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_case(f, &src, &meta, &harness, strict, stress)));

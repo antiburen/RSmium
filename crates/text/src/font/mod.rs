@@ -295,12 +295,7 @@ impl Font {
         let num_glyphs = u16_at(maxp, 4).ok_or(FontError::Malformed)?;
         let hhea = t(b"hhea");
         let (h_asc, h_desc, h_gap, num_hmetrics) = match hhea {
-            Some(h) => (
-                i16_at(h, 4).unwrap_or(0) as f32,
-                i16_at(h, 6).unwrap_or(0) as f32,
-                i16_at(h, 8).unwrap_or(0) as f32,
-                u16_at(h, 34).unwrap_or(0),
-            ),
+            Some(h) => (i16_at(h, 4).unwrap_or(0) as f32, i16_at(h, 6).unwrap_or(0) as f32, i16_at(h, 8).unwrap_or(0) as f32, u16_at(h, 34).unwrap_or(0)),
             None => (upem as f32 * 0.8, -(upem as f32) * 0.2, 0.0, 0),
         };
         let num_vmetrics = t(b"vhea").and_then(|v| u16_at(v, 34)).unwrap_or(0);
@@ -390,10 +385,8 @@ impl Font {
         if m.strikeout_position <= 0.0 {
             m.strikeout_position = m.x_height / 2.0;
         }
-        let cmap = tables
-            .binary_search_by_key(&Tag(*b"cmap"), |t| t.tag)
-            .ok()
-            .and_then(|i| cmap::Cmap::parse(d, tables[i].off as usize, tables[i].len as usize));
+        let cmap =
+            tables.binary_search_by_key(&Tag(*b"cmap"), |t| t.tag).ok().and_then(|i| cmap::Cmap::parse(d, tables[i].off as usize, tables[i].len as usize));
         let cff = if let Some(c) = t(b"CFF2") {
             cff::Cff::parse(c, true).map(Arc::new)
         } else if let Some(c) = t(b"CFF ") {

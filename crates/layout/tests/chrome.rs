@@ -83,10 +83,7 @@ sections! {
 /// Elementos de todo el documento, en el orden de `querySelectorAll('*')`.
 fn elements(p: &Page) -> Vec<rsm_dom::NodeId> {
     // Chrome anade un `<meta>` propio al principio de la cabecera.
-    p.doc
-        .descendants(p.doc.root())
-        .filter(|n| p.doc.element(*n).is_some())
-        .collect()
+    p.doc.descendants(p.doc.root()).filter(|n| p.doc.element(*n).is_some()).collect()
 }
 
 /// `elementFromPoint` en una reticula de 10 px.
@@ -106,9 +103,7 @@ fn hit() {
             for (i, w) in row.split(' ').enumerate() {
                 let (x, y) = (5.0 + 10.0 * i as f32, 5.0 + 10.0 * j as f32);
                 let hit = p.layout.hit_test(x, y).map(|h| h.element);
-                let got = hit
-                    .and_then(|h| all.iter().position(|e| *e == h))
-                    .map_or(-1, |v| v as i32);
+                let got = hit.and_then(|h| all.iter().position(|e| *e == h)).map_or(-1, |v| v as i32);
                 // El `<meta>` ocupa la posicion 2 en Chrome.
                 let got = if got >= 2 { got + 1 } else { got };
                 n += 1;

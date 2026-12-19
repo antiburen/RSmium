@@ -812,8 +812,23 @@ pub(super) fn init(rt: &mut Runtime) {
     rt.species_getter(c);
     // Propiedades heredadas de la ultima coincidencia, que muchas bibliotecas aun usan.
     let legacy: [(&str, i32); 17] = [
-        ("$1", 1), ("$2", 2), ("$3", 3), ("$4", 4), ("$5", 5), ("$6", 6), ("$7", 7), ("$8", 8), ("$9", 9),
-        ("lastMatch", 11), ("$&", 11), ("lastParen", 12), ("$+", 12), ("leftContext", 13), ("$`", 13), ("rightContext", 14), ("$'", 14),
+        ("$1", 1),
+        ("$2", 2),
+        ("$3", 3),
+        ("$4", 4),
+        ("$5", 5),
+        ("$6", 6),
+        ("$7", 7),
+        ("$8", 8),
+        ("$9", 9),
+        ("lastMatch", 11),
+        ("$&", 11),
+        ("lastParen", 12),
+        ("$+", 12),
+        ("leftContext", 13),
+        ("$`", 13),
+        ("rightContext", 14),
+        ("$'", 14),
     ];
     for (n, m) in legacy {
         rt.getter_magic(c, n, legacy_get, m);

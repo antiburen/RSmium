@@ -65,7 +65,24 @@ pub fn can_host_shadow(namespace: Namespace, name: &str) -> bool {
     namespace == Namespace::Html
         && (matches!(
             name,
-            "article" | "aside" | "blockquote" | "body" | "div" | "footer" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "main" | "nav" | "p" | "section" | "span"
+            "article"
+                | "aside"
+                | "blockquote"
+                | "body"
+                | "div"
+                | "footer"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "header"
+                | "main"
+                | "nav"
+                | "p"
+                | "section"
+                | "span"
         ) || crate::is_valid_custom_element_name(name))
 }
 
@@ -237,7 +254,8 @@ impl Document {
         for v in self.manual.values_mut() {
             v.retain(|n| !nodes.contains(n));
         }
-        let hosts: Vec<NodeId> = self.manual.keys().chain(std::iter::once(&slot)).filter_map(|&s| self.containing_shadow_root(s)).filter_map(|r| self.shadow_host(r)).collect();
+        let hosts: Vec<NodeId> =
+            self.manual.keys().chain(std::iter::once(&slot)).filter_map(|&s| self.containing_shadow_root(s)).filter_map(|r| self.shadow_host(r)).collect();
         self.manual.insert(slot, nodes);
         for h in hosts {
             self.assign_slottables(h);

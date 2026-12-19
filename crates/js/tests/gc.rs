@@ -18,9 +18,15 @@ fn stress(src: &str) -> String {
 fn estres_por_areas() {
     let cases = [
         ("var o = {}; for (var i = 0; i < 50; i++) o['k' + i] = {v: [i, 'x' + i]}; var s = 0; for (var k in o) s += o[k].v[0]; s", "1225"),
-        ("class A { #p = {a: 1}; get p() { return this.#p.a } static make() { return new A } } var r = 0; for (var i = 0; i < 20; i++) r += A.make().p; r", "20"),
+        (
+            "class A { #p = {a: 1}; get p() { return this.#p.a } static make() { return new A } } var r = 0; for (var i = 0; i < 20; i++) r += A.make().p; r",
+            "20",
+        ),
         ("function* g(n) { for (let i = 0; i < n; i++) yield {i} } var s = 0; for (const {i} of g(30)) s += i; s", "435"),
-        ("var fs = []; for (let i = 0; i < 20; i++) { let o = {i}; fs.push(() => o.i) } fs.map(f => f()).join()", "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19"),
+        (
+            "var fs = []; for (let i = 0; i < 20; i++) { let o = {i}; fs.push(() => o.i) } fs.map(f => f()).join()",
+            "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19",
+        ),
         ("var s = ''; for (var i = 0; i < 200; i++) s += 'abc' + i; s.length", "1090"),
         ("[5, 3, 8, 1, 9, 2, 7].map(x => ({x})).sort((a, b) => a.x - b.x).map(o => o.x).join('')", "1235789"),
         ("'a1b2c3'.replace(/\\d/g, m => ({v: m + m}).v)", "a11b22c33"),
@@ -117,7 +123,13 @@ fn valores_del_anfitrion_bajo_estres() {
         rt.set_property(o, "r", r).map_err(|e| e.value)?;
         Ok(o)
     });
-    assert_eq!(ev_in(&mut rt, "var r = ''; for (var i = 0; i < 20; i++) { var o = crea(() => { var x = []; for (var j = 0; j < 5; j++) x.push({j}); return x }); r += o.s.length + o.r.length } r"), "40".repeat(20));
+    assert_eq!(
+        ev_in(
+            &mut rt,
+            "var r = ''; for (var i = 0; i < 20; i++) { var o = crea(() => { var x = []; for (var j = 0; j < 5; j++) x.push({j}); return x }); r += o.s.length + o.r.length } r"
+        ),
+        "40".repeat(20)
+    );
 }
 
 #[test]
@@ -185,7 +197,11 @@ fn compactar_conserva_lo_vivo() {
 fn fuente_por_bloques() {
     let mut rt = Runtime::new(Limits::default());
     for pad in [0, 4070, 4080, 4090, 4095, 8180] {
-        let src = format!("/*{}*/function f(a) {{ return a + 'ñandú €{}' }} var t = f.toString(); t.length + '|' + f('x').length + '|' + eval('(' + t + ')')('x').slice(0, 8)", "x".repeat(pad), "y".repeat(9000));
+        let src = format!(
+            "/*{}*/function f(a) {{ return a + 'ñandú €{}' }} var t = f.toString(); t.length + '|' + f('x').length + '|' + eval('(' + t + ')')('x').slice(0, 8)",
+            "x".repeat(pad),
+            "y".repeat(9000)
+        );
         let v = rt.eval(&src, "c.js").unwrap();
         assert_eq!(rt.value_to_string(v).unwrap(), format!("{}|{}|xñandú €", 9000 + 38, 9000 + 8), "{pad}");
     }
@@ -230,19 +246,31 @@ fn generaciones_y_barreras() {
         // Celdas de clausuras.
         ("var get = (() => { var c = null; return { set: v => { c = v }, get: () => c } })(); for (var i = 0; i < 30; i++) get.set({ i }); get.get().i", "29"),
         // Colecciones.
-        ("for (var i = 0; i < 30; i++) { viejo.m.set('k' + i, { i }); viejo.s.add({ i }) } var t = 0; viejo.m.forEach(v => t += v.i); viejo.s.forEach(v => t += v.i); t", "870"),
+        (
+            "for (var i = 0; i < 30; i++) { viejo.m.set('k' + i, { i }); viejo.s.add({ i }) } var t = 0; viejo.m.forEach(v => t += v.i); viejo.s.forEach(v => t += v.i); t",
+            "870",
+        ),
         // Efemerones: clave vieja con valor nuevo; clave nueva viva.
-        ("var k = viejo.arr; for (var i = 0; i < 30; i++) viejo.w.set(k, { i }); var ks = []; for (var i = 0; i < 10; i++) { var o = {}; ks.push(o); viejo.w.set(o, [i]) } viejo.w.get(k).i + ks.map(o => viejo.w.get(o)[0]).join('')", "290123456789"),
+        (
+            "var k = viejo.arr; for (var i = 0; i < 30; i++) viejo.w.set(k, { i }); var ks = []; for (var i = 0; i < 10; i++) { var o = {}; ks.push(o); viejo.w.set(o, [i]) } viejo.w.get(k).i + ks.map(o => viejo.w.get(o)[0]).join('')",
+            "290123456789",
+        ),
         // Generadores suspendidos que guardan registros nuevos.
         ("function* g() { var x; while (true) x = yield x } var it = g(); it.next(); var r; for (var i = 0; i < 30; i++) r = it.next({ i }).value; r.i", "29"),
         // Metodos, campos y metodos privados de clases (sin objeto intermedio).
-        ("var C; for (var i = 0; i < 5; i++) { C = class { #m() { return 'p' + i } f = [i]; m() { return super.toString !== undefined } q() { return this.#m() } } } var c = new C; [c.f[0], c.m(), c.q()].join()", "5,true,p5"),
+        (
+            "var C; for (var i = 0; i < 5; i++) { C = class { #m() { return 'p' + i } f = [i]; m() { return super.toString !== undefined } q() { return this.#m() } } } var c = new C; [c.f[0], c.m(), c.q()].join()",
+            "5,true,p5",
+        ),
         // Objetos de plantillas cacheados en el codigo.
         ("var t = s => s; var a = []; for (var i = 0; i < 20; i++) { ({ g: i }); a.push(t`x${i}y`) } a[0] === a[19] && a[0].raw.join('-')", "x-y"),
         // Cadenas nuevas guardadas en objetos viejos (y ropes).
         ("for (var i = 0; i < 30; i++) viejo.str = viejo.str ? viejo.str + i : 's'; viejo.str.length", "50"),
         // WeakRef y FinalizationRegistry con objetivos nuevos.
-        ("var keep = []; var refs = []; for (var i = 0; i < 20; i++) { var o = { i }; keep.push(o); refs.push(new WeakRef(o)) } refs.every((r, i) => r.deref() && r.deref().i === i)", "true"),
+        (
+            "var keep = []; var refs = []; for (var i = 0; i < 20; i++) { var o = { i }; keep.push(o); refs.push(new WeakRef(o)) } refs.every((r, i) => r.deref() && r.deref().i === i)",
+            "true",
+        ),
     ];
     for (src, want) in cases {
         assert_eq!(stress(&format!("{pre}{src}")), want, "{src}");
@@ -259,7 +287,10 @@ fn menores_liberan_lo_nuevo() {
     let gcs = rt.gc_count();
     // En estres global (`RSM_JS_ESTRES`), menos vueltas: siguen siendo varias recolecciones.
     let n = if std::env::var_os("RSM_JS_ESTRES").is_some() { 20_000 } else { 300_000 };
-    let r = ev_in(&mut rt, &format!("var t = 0; for (var i = 0; i < {n}; i++) {{ var o = {{ i, a: [i, i + 1], s: 'x' + i }}; t += o.a[1] - o.i }} t + vivo.length + vivo[1999].i"));
+    let r = ev_in(
+        &mut rt,
+        &format!("var t = 0; for (var i = 0; i < {n}; i++) {{ var o = {{ i, a: [i, i + 1], s: 'x' + i }}; t += o.a[1] - o.i }} t + vivo.length + vivo[1999].i"),
+    );
     assert_eq!(r, (n + 3999).to_string());
     assert!(rt.gc_count() > gcs + 2, "no hubo recolecciones: {}", rt.gc_count() - gcs);
     assert!(rt.memory_usage() < base + (16 << 20), "el heap crecio: {} -> {}", base, rt.memory_usage());

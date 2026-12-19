@@ -232,8 +232,24 @@ return {
 })()"#;
 
 const HELPER_NAMES: &[&str] = &[
-    "setProto", "isProtoOf", "arrayCopy", "toArray", "weakRef", "weakDeref", "freeze", "compileHandler", "evalTimer", "patternTest", "makeDate", "dateValue", "intArrayKind",
-    "copyBytes", "inspect", "clone", "setCloneHooks", "bufferLen",
+    "setProto",
+    "isProtoOf",
+    "arrayCopy",
+    "toArray",
+    "weakRef",
+    "weakDeref",
+    "freeze",
+    "compileHandler",
+    "evalTimer",
+    "patternTest",
+    "makeDate",
+    "dateValue",
+    "intArrayKind",
+    "copyBytes",
+    "inspect",
+    "clone",
+    "setCloneHooks",
+    "bufferLen",
 ];
 
 /// Instala una ventana (clases, global y estado) en el realm activo de `rt`. `terminate` es el
@@ -304,14 +320,7 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
         Ok(Value::UNDEFINED)
     });
     let tramp = rt.root(tramp);
-    cx.h.set(Helpers {
-        slots,
-        nobj,
-        terminate,
-        trampoline: tramp,
-        misc: RefCell::new(Default::default()),
-    })
-    .map_err(|_| "helpers".to_string())?;
+    cx.h.set(Helpers { slots, nobj, terminate, trampoline: tramp, misc: RefCell::new(Default::default()) }).map_err(|_| "helpers".to_string())?;
     for name in HELPER_NAMES {
         let v = get(rt, name)?;
         cx.set_misc(rt, name, v);

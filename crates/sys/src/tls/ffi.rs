@@ -1,12 +1,7 @@
 //! Declaraciones FFI propias de SSPI/Schannel (secur32) y de CryptoAPI (crypt32)
 //! necesarias para el cliente TLS y la validacion de certificados.
 
-#![allow(
-    non_snake_case,
-    non_camel_case_types,
-    dead_code,
-    clippy::upper_case_acronyms
-)]
+#![allow(non_snake_case, non_camel_case_types, dead_code, clippy::upper_case_acronyms)]
 
 use std::ffi::c_void;
 
@@ -197,27 +192,10 @@ unsafe extern "system" {
     ) -> SECURITY_STATUS;
     pub fn DeleteSecurityContext(phContext: *mut SecHandle) -> SECURITY_STATUS;
     pub fn FreeContextBuffer(pvContextBuffer: *mut c_void) -> SECURITY_STATUS;
-    pub fn QueryContextAttributesW(
-        phContext: *mut SecHandle,
-        ulAttribute: u32,
-        pBuffer: *mut c_void,
-    ) -> SECURITY_STATUS;
-    pub fn EncryptMessage(
-        phContext: *mut SecHandle,
-        fQOP: u32,
-        pMessage: *mut SecBufferDesc,
-        MessageSeqNo: u32,
-    ) -> SECURITY_STATUS;
-    pub fn DecryptMessage(
-        phContext: *mut SecHandle,
-        pMessage: *mut SecBufferDesc,
-        MessageSeqNo: u32,
-        pfQOP: *mut u32,
-    ) -> SECURITY_STATUS;
-    pub fn ApplyControlToken(
-        phContext: *mut SecHandle,
-        pInput: *mut SecBufferDesc,
-    ) -> SECURITY_STATUS;
+    pub fn QueryContextAttributesW(phContext: *mut SecHandle, ulAttribute: u32, pBuffer: *mut c_void) -> SECURITY_STATUS;
+    pub fn EncryptMessage(phContext: *mut SecHandle, fQOP: u32, pMessage: *mut SecBufferDesc, MessageSeqNo: u32) -> SECURITY_STATUS;
+    pub fn DecryptMessage(phContext: *mut SecHandle, pMessage: *mut SecBufferDesc, MessageSeqNo: u32, pfQOP: *mut u32) -> SECURITY_STATUS;
+    pub fn ApplyControlToken(phContext: *mut SecHandle, pInput: *mut SecBufferDesc) -> SECURITY_STATUS;
 }
 
 // ---- CryptoAPI: certificados y cadenas ----

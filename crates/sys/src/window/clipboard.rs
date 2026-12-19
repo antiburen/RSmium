@@ -1,4 +1,4 @@
-﻿//! Portapapeles: texto, HTML (CF_HTML) e imagen (CF_DIBV5 / CF_DIB).
+//! Portapapeles: texto, HTML (CF_HTML) e imagen (CF_DIBV5 / CF_DIB).
 //!
 //! El contenido del portapapeles lo escribe cualquier aplicacion: se trata como hostil
 //! (tamanos acotados, cabeceras validadas, nada de panicos).
@@ -32,7 +32,20 @@ impl Open {
             let cls: Vec<u16> = "STATIC\0".encode_utf16().collect();
             // SAFETY: clase del sistema; ventana solo de mensajes (HWND_MESSAGE).
             owner = unsafe {
-                (u.CreateWindowExW)(0, cls.as_ptr(), std::ptr::null(), 0, 0, 0, 0, 0, -3isize as HWND, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut())
+                (u.CreateWindowExW)(
+                    0,
+                    cls.as_ptr(),
+                    std::ptr::null(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    -3isize as HWND,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
             };
             if owner.is_null() {
                 return Err(io::Error::last_os_error());
@@ -229,9 +242,8 @@ pub fn build_cf_html(fragment: &str) -> Vec<u8> {
     let start_frag = start_html + pre.len();
     let end_frag = start_frag + fragment.len();
     let end_html = end_frag + post.len();
-    let hdr = format!(
-        "Version:0.9\r\nStartHTML:{start_html:010}\r\nEndHTML:{end_html:010}\r\nStartFragment:{start_frag:010}\r\nEndFragment:{end_frag:010}\r\n"
-    );
+    let hdr =
+        format!("Version:0.9\r\nStartHTML:{start_html:010}\r\nEndHTML:{end_html:010}\r\nStartFragment:{start_frag:010}\r\nEndFragment:{end_frag:010}\r\n");
     debug_assert_eq!(hdr.len(), HDR.len());
     let mut out = Vec::with_capacity(end_html + 1);
     out.extend_from_slice(hdr.as_bytes());

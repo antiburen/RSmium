@@ -29,7 +29,17 @@ wire_struct! {
 impl Address {
     /// Campos editables: (etiqueta, valor).
     pub fn fields_mut(&mut self) -> [&mut String; 9] {
-        [&mut self.name, &mut self.organization, &mut self.street, &mut self.city, &mut self.region, &mut self.postal_code, &mut self.country, &mut self.email, &mut self.tel]
+        [
+            &mut self.name,
+            &mut self.organization,
+            &mut self.street,
+            &mut self.city,
+            &mut self.region,
+            &mut self.postal_code,
+            &mut self.country,
+            &mut self.email,
+            &mut self.tel,
+        ]
     }
 
     pub fn fields(&self) -> [&String; 9] {

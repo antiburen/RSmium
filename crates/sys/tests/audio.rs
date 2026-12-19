@@ -41,7 +41,11 @@ fn plays_silently_and_the_clock_advances() {
     let played = out.played_frames().unwrap();
     let queued = out.queued_frames().unwrap();
     out.stop().unwrap();
-    println!("escritas {written}, reproducidas {played}, en cola {queued}; volumen {} silencio {}", out.session_volume().unwrap(), out.session_muted().unwrap());
+    println!(
+        "escritas {written}, reproducidas {played}, en cola {queued}; volumen {} silencio {}",
+        out.session_volume().unwrap(),
+        out.session_muted().unwrap()
+    );
     // Medio segundo a 48 kHz: el reloj del dispositivo debe haber avanzado en torno a 24 000 tramas.
     assert!((12_000..=40_000).contains(&played), "reloj {played}");
     assert!(written as u64 >= played);

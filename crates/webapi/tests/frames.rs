@@ -81,7 +81,10 @@ fn blank_frame_scripts_events_and_timers() {
         w.run_tasks(100);
     }
     // El orden entre el temporizador y el mensaje no esta fijado.
-    assert_eq!(js(&mut w, "vistos.slice(0, 2).join() + '|' + vistos.slice(2).sort().join()"), "ping true,script true|arriba p true https://example.test,message m true,timeout");
+    assert_eq!(
+        js(&mut w, "vistos.slice(0, 2).join() + '|' + vistos.slice(2).sort().join()"),
+        "ping true,script true|arriba p true https://example.test,message m true,timeout"
+    );
     assert!(errors(&s).is_empty(), "{:?}", errors(&s));
 }
 
@@ -166,7 +169,10 @@ fn many_blank_frames_free_their_memory() {
     let (mut w, _) = window();
     w.collect_garbage();
     let base = w.js_heap_bytes();
-    js(&mut w, "for (let i = 0; i < 20; i++) { const f = document.createElement('iframe'); document.body.appendChild(f); f.contentWindow.eval('var x = []; for (let i = 0; i < 1000; i++) x.push({i})'); }");
+    js(
+        &mut w,
+        "for (let i = 0; i < 20; i++) { const f = document.createElement('iframe'); document.body.appendChild(f); f.contentWindow.eval('var x = []; for (let i = 0; i < 1000; i++) x.push({i})'); }",
+    );
     w.run_tasks(10);
     w.collect_garbage();
     let with = w.js_heap_bytes();
@@ -243,10 +249,20 @@ fn un_marco_en_blanco_no_roba_las_importaciones_de_la_pagina() {
     // El documento en blanco comparte runtime con la pagina: crearlo no debe cambiar quien
     // atiende `import()` (antes los modulos fallaban con "Failed to fetch module").
     let (mut w, sh) = window();
-    js(&mut w, "const f = document.createElement('iframe'); document.body.append(f); f.contentWindow.document; import('./m.js').then(m => { window.v = m.v; }, e => { window.v = 'error ' + e.message; }); 1");
+    js(
+        &mut w,
+        "const f = document.createElement('iframe'); document.body.append(f); f.contentWindow.document; import('./m.js').then(m => { window.v = m.v; }, e => { window.v = 'error ' + e.message; }); 1",
+    );
     let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow().clone();
     let (id, r) = reqs.iter().find(|r| r.1.url.ends_with("/m.js")).cloned().expect("la peticion del modulo llega al Host de la pagina");
-    let head = ResponseHead { url: r.url, status: 200, status_text: "OK".into(), headers: vec![("content-type".into(), "text/javascript".into())], response_type: "basic".into(), redirected: false };
+    let head = ResponseHead {
+        url: r.url,
+        status: 200,
+        status_text: "OK".into(),
+        headers: vec![("content-type".into(), "text/javascript".into())],
+        response_type: "basic".into(),
+        redirected: false,
+    };
     w.fetch_response(id, &head);
     w.fetch_data(id, b"export const v = 7;");
     w.fetch_finished(id, true);

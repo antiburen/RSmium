@@ -82,38 +82,21 @@ pub(crate) fn distribute(a: Align, free: f32, n: usize, reverse: bool) -> (f32, 
 /// Resuelve `align-self` contra `align-items` del contenedor.
 pub(crate) fn self_align(st: &ComputedStyle, parent: &ComputedStyle) -> Align {
     let a = st.flex.align_self;
-    let a = if a.kind == AlignKind::Auto {
-        parent.flex.align_items
-    } else {
-        a
-    };
-    if a.kind == AlignKind::Normal {
-        Align {
-            kind: AlignKind::Stretch,
-            ..a
-        }
-    } else {
-        a
-    }
+    let a = if a.kind == AlignKind::Auto { parent.flex.align_items } else { a };
+    if a.kind == AlignKind::Normal { Align { kind: AlignKind::Stretch, ..a } } else { a }
 }
 
 impl Engine<'_> {
     fn axes(&self, st: &ComputedStyle) -> Axes {
         let f = &st.flex;
-        let old = matches!(
-            st.layout.display,
-            Display::WebkitBox | Display::WebkitInlineBox
-        );
+        let old = matches!(st.layout.display, Display::WebkitBox | Display::WebkitInlineBox);
         let dir = match (old, st.misc.box_orient) {
             (true, BoxOrient::Vertical) => FlexDirection::Column,
             (true, _) => FlexDirection::Row,
             _ => f.flex_direction,
         };
         let row = matches!(dir, FlexDirection::Row | FlexDirection::RowReverse);
-        let reverse = matches!(
-            dir,
-            FlexDirection::RowReverse | FlexDirection::ColumnReverse
-        );
+        let reverse = matches!(dir, FlexDirection::RowReverse | FlexDirection::ColumnReverse);
         let r = rtl(st);
         Axes {
             row,
@@ -126,14 +109,7 @@ impl Engine<'_> {
 
     /// Elementos en flujo, ordenados por `order`.
     pub fn ordered_items(&self, b: u32) -> Vec<u32> {
-        let mut v: Vec<u32> = self
-            .t
-            .b(b)
-            .flow
-            .iter()
-            .copied()
-            .filter(|&c| !self.t.b(c).is(OOF))
-            .collect();
+        let mut v: Vec<u32> = self.t.b(b).flow.iter().copied().filter(|&c| !self.t.b(c).is(OOF)).collect();
         let order = |c: u32| self.t.b(c).style.flex.order.0;
         if v.iter().any(|&c| order(c) != 0) {
             v.sort_by_key(|&c| order(c));
@@ -163,10 +139,7 @@ impl Engine<'_> {
         let st = self.st(b);
         let o = self.overflow(b);
         let bar = self.bar_of(&st);
-        let mut gutter = (
-            if o.1 == Overflow::Scroll { bar } else { 0.0 },
-            if o.0 == Overflow::Scroll { bar } else { 0.0 },
-        );
+        let mut gutter = (if o.1 == Overflow::Scroll { bar } else { 0.0 }, if o.0 == Overflow::Scroll { bar } else { 0.0 });
         loop {
             let f = self.flex_in(b, &st, cs, gutter);
             let next = self.scrollbars(&f, o, bar, gutter);
@@ -177,13 +150,7 @@ impl Engine<'_> {
         }
     }
 
-    fn flex_in(
-        &mut self,
-        b: u32,
-        st: &Rc<ComputedStyle>,
-        cs: &Constraint,
-        gutter: (f32, f32),
-    ) -> Frag {
+    fn flex_in(&mut self, b: u32, st: &Rc<ComputedStyle>, cs: &Constraint, gutter: (f32, f32)) -> Frag {
         let ax = self.axes(st);
         let (bd, pd) = (self.border(b), padding(st, cs.cb_w));
         let e = bd + pd;
@@ -197,15 +164,8 @@ impl Engine<'_> {
         }
         let inner = |h: f32| (h - e.ver() - gutter.1).max(0.0);
         let ih = spec.map(inner);
-        let cb_h = if cs.soft {
-            self.definite_height(b, cs.cb_w, cs.cb_h).map(inner)
-        } else {
-            ih
-        };
-        let gaps = (
-            st.flex.column_gap.resolve(0.0, iw),
-            st.flex.row_gap.resolve(0.0, ih.unwrap_or(0.0)),
-        );
+        let cb_h = if cs.soft { self.definite_height(b, cs.cb_w, cs.cb_h).map(inner) } else { ih };
+        let gaps = (st.flex.column_gap.resolve(0.0, iw), st.flex.row_gap.resolve(0.0, ih.unwrap_or(0.0)));
         let (main_gap, cross_gap) = if ax.row { gaps } else { (gaps.1, gaps.0) };
         let main = if ax.row { Some(iw) } else { ih };
         let cross = if ax.row { ih } else { Some(iw) };
@@ -218,9 +178,7 @@ impl Engine<'_> {
         // Reparto en lineas.
         let limit = match (ax.row, main) {
             (_, Some(m)) => Some(m),
-            _ => self
-                .height_value(b, &st.layout.max_height, cs.cb_w, cs.cb_h)
-                .map(inner),
+            _ => self.height_value(b, &st.layout.max_height, cs.cb_w, cs.cb_h).map(inner),
         };
         let mut lines: Vec<std::ops::Range<usize>> = Vec::new();
         let (mut from, mut sum) = (0, 0.0);
@@ -242,11 +200,7 @@ impl Engine<'_> {
         let main = main.unwrap_or_else(|| {
             let total = |r: &std::ops::Range<usize>| {
                 let g = main_gap * (r.len().max(1) - 1) as f32;
-                items[r.clone()]
-                    .iter()
-                    .map(|i| i.hypothetical() + i.mm)
-                    .sum::<f32>()
-                    + g
+                items[r.clone()].iter().map(|i| i.hypothetical() + i.mm).sum::<f32>() + g
             };
             let content = lines.iter().map(total).fold(0.0, f32::max);
             let h = content + e.ver() + gutter.1;
@@ -263,21 +217,14 @@ impl Engine<'_> {
                 Constraint::new(it.main, iw, cb_h).height(own)
             } else {
                 let soft = cb_h.is_none() && self.definite_height(it.bx, iw, cb_h).is_none();
-                Constraint {
-                    soft,
-                    ..Constraint::new(it.width, iw, cb_h).height(Some(it.main))
-                }
+                Constraint { soft, ..Constraint::new(it.width, iw, cb_h).height(Some(it.main)) }
             };
             it.frag = self.layout(it.bx, &con);
             let f = self.f.get(it.frag);
             it.cross = if ax.row { f.h } else { f.w };
             if ax.row {
                 it.main = f.w;
-                let base = if it.align == AlignKind::LastBaseline {
-                    f.last
-                } else {
-                    f.first
-                };
+                let base = if it.align == AlignKind::LastBaseline { f.last } else { f.first };
                 it.baseline = it.m.t.unwrap_or(0.0) + if base.is_nan() { f.h } else { base };
             }
         }
@@ -310,9 +257,7 @@ impl Engine<'_> {
         }
         let gap_sum = cross_gap * (lines.len().max(1) - 1) as f32;
         let used: f32 = sizes.iter().sum::<f32>() + gap_sum;
-        let cross_size = cross.unwrap_or_else(|| {
-            inner(self.clamp_height(b, used + e.ver() + gutter.1, cs.cb_w, cs.cb_h))
-        });
+        let cross_size = cross.unwrap_or_else(|| inner(self.clamp_height(b, used + e.ver() + gutter.1, cs.cb_w, cs.cb_h)));
         let mut free = cross_size - used;
         let content = st.flex.align_content;
         let (mut at, mut between) = (0.0, 0.0);
@@ -335,15 +280,8 @@ impl Engine<'_> {
             justify(line, main, main_gap, justify_content(st, ax), ax);
             let mut line_first = f32::NAN;
             for (i, it) in line.iter_mut().enumerate() {
-                let (cs_m, ce_m) = if ax.row {
-                    (it.m.t, it.m.b)
-                } else {
-                    (it.m.l, it.m.r)
-                };
-                let stretch = it.align == AlignKind::Stretch
-                    && cs_m.is_some()
-                    && ce_m.is_some()
-                    && self.auto_cross(&it.st, ax.row, cb_h);
+                let (cs_m, ce_m) = if ax.row { (it.m.t, it.m.b) } else { (it.m.l, it.m.r) };
+                let stretch = it.align == AlignKind::Stretch && cs_m.is_some() && ce_m.is_some() && self.auto_cross(&it.st, ax.row, cb_h);
                 if stretch && ax.row {
                     let h = (size - it.cm).max(0.0);
                     let h = snap(self.clamp_height(it.bx, h, iw, cb_h));
@@ -357,19 +295,12 @@ impl Engine<'_> {
                     let w = (size - it.cm).max(0.0);
                     let w = self.clamp_width(it.bx, w, iw, w);
                     let soft = cb_h.is_none();
-                    let con = Constraint {
-                        soft,
-                        ..Constraint::new(w, iw, cb_h)
-                    };
+                    let con = Constraint { soft, ..Constraint::new(w, iw, cb_h) };
                     it.frag = self.layout(it.bx, &con.height(Some(it.main)));
                     it.cross = w;
                 }
                 let spare = size - it.cross - it.cm;
-                let (m0, m1) = if ax.cross_reverse {
-                    (ce_m, cs_m)
-                } else {
-                    (cs_m, ce_m)
-                };
+                let (m0, m1) = if ax.cross_reverse { (ce_m, cs_m) } else { (cs_m, ce_m) };
                 // Posicion desde el inicio transversal de la linea.
                 let off = match (m0, m1) {
                     (None, None) => (spare / 2.0).max(0.0),
@@ -378,21 +309,9 @@ impl Engine<'_> {
                     (Some(a), Some(_)) => a + self.cross_offset(it, ax, spare, above[n], st),
                 };
                 let cpos = at + off;
-                let x_main = if ax.main_reverse {
-                    main - it.pos - it.main
-                } else {
-                    it.pos
-                };
-                let x_cross = if ax.cross_reverse {
-                    cross_size - cpos - it.cross
-                } else {
-                    cpos
-                };
-                let (x, y) = if ax.row {
-                    (x_main, x_cross)
-                } else {
-                    (x_cross, x_main)
-                };
+                let x_main = if ax.main_reverse { main - it.pos - it.main } else { it.pos };
+                let x_cross = if ax.cross_reverse { cross_size - cpos - it.cross } else { cpos };
+                let (x, y) = if ax.row { (x_main, x_cross) } else { (x_cross, x_main) };
                 let rel = relative_offset(&it.st, iw, cb_h);
                 let (x, y) = (x + e.l, y + e.t);
                 let f = self.f.get(it.frag);
@@ -400,11 +319,7 @@ impl Engine<'_> {
                 if i == 0 || (ax.row && is_baseline(it) && n == 0 && first.is_nan()) {
                     line_first = y + base;
                 }
-                kids.push(Link {
-                    frag: it.frag,
-                    x: x + rel.0,
-                    y: y + rel.1,
-                });
+                kids.push(Link { frag: it.frag, x: x + rel.0, y: y + rel.1 });
             }
             if n == 0 {
                 first = line_first;
@@ -455,11 +370,7 @@ impl Engine<'_> {
             };
             // Se alinea como si fuera el unico elemento, de tamano nulo en una unidad.
             let main = distribute(justify_content(st, ax), 1.0, 1, ax.flow_reverse);
-            let main = if ax.main_reverse {
-                (1.0 - main.0, 0.0)
-            } else {
-                main
-            };
+            let main = if ax.main_reverse { (1.0 - main.0, 0.0) } else { main };
             let a = self_align(cst, st).kind;
             let cross = match a {
                 AlignKind::Center => 0.5,
@@ -469,20 +380,10 @@ impl Engine<'_> {
                 AlignKind::Stretch if ax.cross_reverse => 1.0,
                 _ => 0.0,
             };
-            let (h, v) = if ax.row {
-                (main, (cross, 0.0))
-            } else {
-                ((cross, 0.0), main)
-            };
+            let (h, v) = if ax.row { (main, (cross, 0.0)) } else { ((cross, 0.0), main) };
             let (x, axis_x) = edge(area.x, area.w, h);
             let (y, axis_y) = edge(area.y, area.h, v);
-            oofs.push(Oof {
-                bx: c,
-                x,
-                y,
-                ax: axis_x,
-                ay: axis_y,
-            });
+            oofs.push(Oof { bx: c, x, y, ax: axis_x, ay: axis_y });
         }
         oofs
     }
@@ -497,20 +398,12 @@ impl Engine<'_> {
     /// Absolutos pendientes de un hijo, en las coordenadas de su padre.
     pub fn lifted_oofs(&self, k: &Link) -> impl Iterator<Item = Oof> {
         let (x, y) = (k.x, k.y);
-        self.f.get(k.frag).oofs().iter().map(move |o| Oof {
-            x: o.x + x,
-            y: o.y + y,
-            ..*o
-        })
+        self.f.get(k.frag).oofs().iter().map(move |o| Oof { x: o.x + x, y: o.y + y, ..*o })
     }
 
     /// El tamano transversal del elemento es `auto`.
     fn auto_cross(&self, st: &ComputedStyle, row: bool, cb_h: Option<f32>) -> bool {
-        let s = if row {
-            &st.layout.height
-        } else {
-            &st.layout.width
-        };
+        let s = if row { &st.layout.height } else { &st.layout.width };
         match s {
             Size::Auto => true,
             Size::Length(l) => row && l.has_percent() && cb_h.is_none(),
@@ -518,28 +411,13 @@ impl Engine<'_> {
         }
     }
 
-    fn cross_offset(
-        &self,
-        it: &Item,
-        ax: Axes,
-        spare: f32,
-        above: f32,
-        parent: &ComputedStyle,
-    ) -> f32 {
+    fn cross_offset(&self, it: &Item, ax: Axes, spare: f32, above: f32, parent: &ComputedStyle) -> f32 {
         use AlignKind as K;
-        let k = if it.safe && spare < 0.0 {
-            K::Start
-        } else {
-            it.align
-        };
+        let k = if it.safe && spare < 0.0 { K::Start } else { it.align };
         // Inicio fisico (izquierda o arriba) en un eje que empieza por el otro lado.
         let physical = |end: bool| {
             let start_is_far = if ax.row { false } else { rtl(parent) };
-            if end != (ax.cross_reverse != start_is_far) {
-                spare
-            } else {
-                0.0
-            }
+            if end != (ax.cross_reverse != start_is_far) { spare } else { 0.0 }
         };
         match k {
             K::Center => spare / 2.0,
@@ -559,30 +437,15 @@ impl Engine<'_> {
     }
 
     /// Tamanos base y limites de un elemento.
-    fn flex_item(
-        &mut self,
-        c: u32,
-        parent: &ComputedStyle,
-        ax: Axes,
-        cb: (f32, Option<f32>),
-        cross: Option<f32>,
-    ) -> Item {
+    fn flex_item(&mut self, c: u32, parent: &ComputedStyle, ax: Axes, cb: (f32, Option<f32>), cross: Option<f32>) -> Item {
         let (iw, ih) = cb;
         let st = self.st(c);
         let m = margins(&st, iw);
         let u = m.used();
-        let (mm, cm) = if ax.row {
-            (u.hor(), u.ver())
-        } else {
-            (u.ver(), u.hor())
-        };
+        let (mm, cm) = if ax.row { (u.hor(), u.ver()) } else { (u.ver(), u.hor()) };
         let a = self_align(&st, parent);
         let replaced = self.t.b(c).kind == Kind::Replaced;
-        let ratio = if replaced {
-            self.replaced_ratio(c)
-        } else {
-            ratio_of(&st)
-        };
+        let ratio = if replaced { self.replaced_ratio(c) } else { ratio_of(&st) };
         let edges = self.edges(c, iw);
         let l = &st.layout;
         let mut it = Item {
@@ -605,13 +468,8 @@ impl Engine<'_> {
             st: st.clone(),
         };
         let avail_w = (iw - u.hor()).max(0.0);
-        let auto_margins = if ax.row {
-            m.t.is_none() || m.b.is_none()
-        } else {
-            m.l.is_none() || m.r.is_none()
-        };
-        let stretch =
-            a.kind == AlignKind::Stretch && !auto_margins && self.auto_cross(&st, ax.row, ih);
+        let auto_margins = if ax.row { m.t.is_none() || m.b.is_none() } else { m.l.is_none() || m.r.is_none() };
+        let stretch = a.kind == AlignKind::Stretch && !auto_margins && self.auto_cross(&st, ax.row, ih);
         let basis = match &st.flex.flex_basis {
             Size::Auto if ax.row => &l.width,
             Size::Auto => &l.height,
@@ -620,9 +478,7 @@ impl Engine<'_> {
         if ax.row {
             // Alto definido del que deducir el ancho por la proporcion.
             let tall = self.definite_height(c, iw, ih).or(match cross {
-                Some(h) if stretch && !ax.wrap => {
-                    Some(self.clamp_height(c, (h - u.ver()).max(0.0), iw, ih))
-                }
+                Some(h) if stretch && !ax.wrap => Some(self.clamp_height(c, (h - u.ver()).max(0.0), iw, ih)),
                 _ => None,
             });
             let by_ratio = match (ratio, tall) {
@@ -632,11 +488,7 @@ impl Engine<'_> {
             let (mn, mx) = if replaced {
                 let w = by_ratio.unwrap_or_else(|| {
                     let w = self.replaced_size(c, iw, ih, f32::MAX).0;
-                    if l.width == Size::Auto {
-                        w
-                    } else {
-                        self.min_max(c).1
-                    }
+                    if l.width == Size::Auto { w } else { self.min_max(c).1 }
                 });
                 (w, w)
             } else if self.t.b(c).kind == Kind::Table {
@@ -646,9 +498,7 @@ impl Engine<'_> {
             };
             let specified = self.flex_length(c, basis, (iw, ih), true);
             it.base = specified.or(by_ratio).unwrap_or(mx);
-            it.max = self
-                .flex_length(c, &l.max_width, (iw, ih), true)
-                .unwrap_or(f32::MAX);
+            it.max = self.flex_length(c, &l.max_width, (iw, ih), true).unwrap_or(f32::MAX);
             it.min = match self.flex_length(c, &l.min_width, (iw, ih), true) {
                 Some(v) => v,
                 None if self.scrolls(c) => 0.0,
@@ -672,9 +522,7 @@ impl Engine<'_> {
                 self.used_width(c, avail_w, true, (iw, ih))
             };
             let specified = self.flex_length(c, basis, (iw, ih), false);
-            it.max = self
-                .flex_length(c, &l.max_height, (iw, ih), false)
-                .unwrap_or(f32::MAX);
+            it.max = self.flex_length(c, &l.max_height, (iw, ih), false).unwrap_or(f32::MAX);
             let min = self.flex_length(c, &l.min_height, (iw, ih), false);
             let auto_min = min.is_none() && !self.scrolls(c);
             let content = if specified.is_none() || auto_min {
@@ -711,18 +559,12 @@ impl Engine<'_> {
     fn content_height(&self, c: u32, f: u32, cb_w: f32) -> f32 {
         let l = &self.t.b(c).style.layout;
         let f = self.f.get(f);
-        let free = !matches!(l.height, Size::Length(_))
-            && !matches!(l.min_height, Size::Length(_))
-            && !matches!(l.max_height, Size::Length(_));
+        let free = !matches!(l.height, Size::Length(_)) && !matches!(l.min_height, Size::Length(_)) && !matches!(l.max_height, Size::Length(_));
         if free {
             return f.h;
         }
         let bottom = f.kids.iter().map(|k| k.y + self.f.get(k.frag).h);
-        let lines = f
-            .lines
-            .iter()
-            .flat_map(|l| &l.lines)
-            .map(|l| l.rect.bottom());
+        let lines = f.lines.iter().flat_map(|l| &l.lines).map(|l| l.rect.bottom());
         let e = self.edges(c, cb_w);
         bottom.chain(lines).fold(e.t, f32::max) + e.b
     }
@@ -758,9 +600,7 @@ fn justify_content(st: &ComputedStyle, ax: Axes) -> Align {
 }
 
 fn is_baseline(it: &Item) -> bool {
-    matches!(it.align, AlignKind::Baseline | AlignKind::LastBaseline)
-        && it.m.t.is_some()
-        && it.m.b.is_some()
+    matches!(it.align, AlignKind::Baseline | AlignKind::LastBaseline) && it.m.t.is_some() && it.m.b.is_some()
 }
 
 /// Reparte el espacio sobrante o el exceso de una linea (apartado 9.7).
@@ -771,21 +611,13 @@ fn flexible_lengths(items: &mut [Item], main: f32, gap: f32) {
     let mut frozen: Vec<bool> = Vec::with_capacity(items.len());
     for i in items.iter_mut() {
         let h = i.hypothetical();
-        let f = if grow {
-            i.st.flex.flex_grow.0
-        } else {
-            i.st.flex.flex_shrink.0
-        };
+        let f = if grow { i.st.flex.flex_grow.0 } else { i.st.flex.flex_shrink.0 };
         let stop = f == 0.0 || (grow && i.base > h) || (!grow && i.base < h);
         i.main = if stop { h } else { i.base };
         frozen.push(stop);
     }
     let space = |items: &[Item], frozen: &[bool]| {
-        let used: f32 = items
-            .iter()
-            .zip(frozen)
-            .map(|(i, f)| i.mm + if *f { i.main } else { i.base })
-            .sum();
+        let used: f32 = items.iter().zip(frozen).map(|(i, f)| i.mm + if *f { i.main } else { i.base }).sum();
         main - used - gaps
     };
     let initial = space(items, &frozen);
@@ -793,23 +625,15 @@ fn flexible_lengths(items: &mut [Item], main: f32, gap: f32) {
     while frozen.iter().any(|f| !f) {
         let mut free = space(items, &frozen);
         let factor = |i: &Item| {
-            if grow {
-                i.st.flex.flex_grow.0
-            } else {
-                i.st.flex.flex_shrink.0
-            }
+            if grow { i.st.flex.flex_grow.0 } else { i.st.flex.flex_shrink.0 }
         };
-        let live =
-            |frozen: &[bool]| -> Vec<usize> { (0..frozen.len()).filter(|&i| !frozen[i]).collect() };
+        let live = |frozen: &[bool]| -> Vec<usize> { (0..frozen.len()).filter(|&i| !frozen[i]).collect() };
         let idx = live(&frozen);
         let sum: f32 = idx.iter().map(|&i| factor(&items[i])).sum();
         if sum < 1.0 && (initial * sum).abs() < free.abs() {
             free = initial * sum;
         }
-        let scaled: f32 = idx
-            .iter()
-            .map(|&i| factor(&items[i]) * (items[i].base - items[i].edges))
-            .sum();
+        let scaled: f32 = idx.iter().map(|&i| factor(&items[i]) * (items[i].base - items[i].edges)).sum();
         let mut violation = 0.0;
         let mut clamped = Vec::with_capacity(idx.len());
         for &i in &idx {
@@ -851,32 +675,12 @@ fn justify(items: &mut [Item], main: f32, gap: f32, a: Align, ax: Axes) {
     let used: f32 = items.iter().map(|i| i.main + i.mm).sum::<f32>() + gaps;
     let free = main - used;
     let ends = |i: &Item| {
-        let (s, e) = if ax.row {
-            (i.m.l, i.m.r)
-        } else {
-            (i.m.t, i.m.b)
-        };
+        let (s, e) = if ax.row { (i.m.l, i.m.r) } else { (i.m.t, i.m.b) };
         if ax.main_reverse { (e, s) } else { (s, e) }
     };
-    let autos: usize = items
-        .iter()
-        .map(|i| {
-            [ends(i).0, ends(i).1]
-                .iter()
-                .filter(|m| m.is_none())
-                .count()
-        })
-        .sum();
-    let share = if autos > 0 && free > 0.0 {
-        free / autos as f32
-    } else {
-        0.0
-    };
-    let (mut at, between) = if autos > 0 && free > 0.0 {
-        (0.0, 0.0)
-    } else {
-        distribute(a, free, items.len(), ax.flow_reverse)
-    };
+    let autos: usize = items.iter().map(|i| [ends(i).0, ends(i).1].iter().filter(|m| m.is_none()).count()).sum();
+    let share = if autos > 0 && free > 0.0 { free / autos as f32 } else { 0.0 };
+    let (mut at, between) = if autos > 0 && free > 0.0 { (0.0, 0.0) } else { distribute(a, free, items.len(), ax.flow_reverse) };
     for i in items {
         let (s, e) = ends(i);
         at += s.unwrap_or(share);

@@ -22,18 +22,12 @@ pub(crate) struct Generated {
 
 impl Generated {
     pub fn add(&mut self, node: NodeId, b: u32, item: ContentItem) {
-        self.by_node
-            .entry(node)
-            .or_default()
-            .push((b, What::Item(item)));
+        self.by_node.entry(node).or_default().push((b, What::Item(item)));
         self.owner.insert(b, node);
     }
 
     pub fn add_marker(&mut self, node: NodeId, b: u32, style: ListStyleType) {
-        self.by_node
-            .entry(node)
-            .or_default()
-            .push((b, What::Marker(style)));
+        self.by_node.entry(node).or_default().push((b, What::Marker(style)));
         self.owner.insert(b, node);
     }
 
@@ -56,10 +50,7 @@ impl Generated {
         if tree.generated.by_node.is_empty() {
             return Vec::new();
         }
-        let mut s = Scopes {
-            quotes: auto_quotes(tree.lang.as_deref()),
-            ..Scopes::default()
-        };
+        let mut s = Scopes { quotes: auto_quotes(tree.lang.as_deref()), ..Scopes::default() };
         let mut texts: Vec<(u32, String)> = Vec::new();
         // (nodo, siguiente hijo, estilo)
         type Level = (NodeId, Option<NodeId>, Rc<ComputedStyle>);
@@ -74,9 +65,7 @@ impl Generated {
                     s.pseudo(tree, n, Part::Marker, d + 1, &mut texts);
                     s.pseudo(tree, n, Part::Before, d + 1, &mut texts);
                     // Lo que hay dentro de un elemento sin cajas hijas no cuenta.
-                    let leaf = tree.box_of(n).is_some_and(|b| {
-                        matches!(tree.b(b).kind, Kind::Replaced | Kind::Br | Kind::Wbr)
-                    });
+                    let leaf = tree.box_of(n).is_some_and(|b| matches!(tree.b(b).kind, Kind::Replaced | Kind::Br | Kind::Wbr));
                     let kid = doc.get(n).and_then(|x| x.first_child()).filter(|_| !leaf);
                     stack.push((n, kid, style));
                 }
@@ -170,27 +159,16 @@ impl Scopes {
                 let li = |c: &NodeId| doc.element(*c).is_some_and(|e| e.is_html("li"));
                 doc.children(n).filter(li).count().min(i32::MAX as usize) as i32
             });
-            let before = if reversed {
-                start.saturating_add(1)
-            } else {
-                start.saturating_sub(1)
-            };
+            let before = if reversed { start.saturating_add(1) } else { start.saturating_sub(1) };
             self.reset(&item, before, level);
         }
         if st.layout.display == Display::ListItem {
             let explicit = st.misc.counter_increment.iter().any(|c| *c.name.0 == *item);
-            let parent = doc
-                .get(n)
-                .and_then(|x| x.parent())
-                .and_then(|p| doc.element(p));
+            let parent = doc.get(n).and_then(|x| x.parent()).and_then(|p| doc.element(p));
             let reversed = parent.is_some_and(|p| p.is_html("ol") && p.attr("reversed").is_some());
             let v = self.current(&item, level);
             if !explicit {
-                *v = if reversed {
-                    v.saturating_sub(1)
-                } else {
-                    v.saturating_add(1)
-                };
+                *v = if reversed { v.saturating_sub(1) } else { v.saturating_add(1) };
             }
             if let Some(x) = int("value").filter(|_| e.is_html("li")) {
                 *v = x;
@@ -198,21 +176,10 @@ impl Scopes {
         }
     }
 
-    fn pseudo(
-        &mut self,
-        tree: &Tree,
-        n: NodeId,
-        part: Part,
-        level: u32,
-        out: &mut Vec<(u32, String)>,
-    ) {
+    fn pseudo(&mut self, tree: &Tree, n: NodeId, part: Part, level: u32, out: &mut Vec<(u32, String)>) {
         if let Some(b) = tree.box_of(n) {
             let x = tree.b(b);
-            let found = if part == Part::After {
-                x.raw.last()
-            } else {
-                x.raw.iter().take(2).find(|&&c| tree.b(c).part == part)
-            };
+            let found = if part == Part::After { x.raw.last() } else { x.raw.iter().take(2).find(|&&c| tree.b(c).part == part) };
             if let Some(&c) = found
                 && !x.is(flag::SPILLED)
                 && tree.b(c).part == part
@@ -253,11 +220,7 @@ impl Scopes {
                 let v = *self.current(&name.0, level);
                 counter_text(style, v)
             }
-            ContentItem::Counters {
-                name,
-                separator,
-                style,
-            } => {
+            ContentItem::Counters { name, separator, style } => {
                 self.current(&name.0, level);
                 let all = self.counters.get(&name.0).map(|v| &v[..]).unwrap_or(&[]);
                 let mut s = String::new();
@@ -302,21 +265,12 @@ impl Scopes {
         let Some(p) = pairs.get(depth.min(pairs.len().saturating_sub(1))) else {
             return String::new();
         };
-        if open {
-            p.0.to_string()
-        } else {
-            p.1.to_string()
-        }
+        if open { p.0.to_string() } else { p.1.to_string() }
     }
 }
 
 fn auto_quotes(lang: Option<&str>) -> Vec<(Rc<str>, Rc<str>)> {
-    let primary = lang
-        .unwrap_or("")
-        .split(['-', '_'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let primary = lang.unwrap_or("").split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
     let p: [(&str, &str); 2] = match &*primary {
         "es" | "it" | "pt" | "ca" | "el" => [("«", "»"), ("“", "”")],
         "fr" => [("«", "»"), ("«", "»")],
@@ -349,21 +303,8 @@ fn roman(mut v: i32) -> Option<String> {
     if !(1..=3999).contains(&v) {
         return None;
     }
-    const T: [(i32, &str); 13] = [
-        (1000, "m"),
-        (900, "cm"),
-        (500, "d"),
-        (400, "cd"),
-        (100, "c"),
-        (90, "xc"),
-        (50, "l"),
-        (40, "xl"),
-        (10, "x"),
-        (9, "ix"),
-        (5, "v"),
-        (4, "iv"),
-        (1, "i"),
-    ];
+    const T: [(i32, &str); 13] =
+        [(1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")];
     let mut s = String::new();
     for (n, t) in T {
         while v >= n {
@@ -376,14 +317,7 @@ fn roman(mut v: i32) -> Option<String> {
 
 /// Digitos decimales de otra escritura, a partir de su cero.
 fn digits(v: i32, zero: u32) -> String {
-    v.to_string()
-        .chars()
-        .map(|c| {
-            c.to_digit(10)
-                .and_then(|d| char::from_u32(zero + d))
-                .unwrap_or(c)
-        })
-        .collect()
+    v.to_string().chars().map(|c| c.to_digit(10).and_then(|d| char::from_u32(zero + d)).unwrap_or(c)).collect()
 }
 
 pub(crate) fn counter_text(style: &ListStyleType, v: i32) -> String {
@@ -402,11 +336,7 @@ pub(crate) fn counter_text(style: &ListStyleType, v: i32) -> String {
         "square" => Some("▪".into()),
         "disclosure-open" => Some("▾".into()),
         "disclosure-closed" => Some("▸".into()),
-        "decimal-leading-zero" => Some(if v < 0 {
-            format!("-{:02}", v.unsigned_abs())
-        } else {
-            format!("{v:02}")
-        }),
+        "decimal-leading-zero" => Some(if v < 0 { format!("-{:02}", v.unsigned_abs()) } else { format!("{v:02}") }),
         "lower-alpha" | "lower-latin" => latin('a'),
         "upper-alpha" | "upper-latin" => latin('A'),
         "lower-roman" => roman(v),

@@ -282,9 +282,10 @@ impl GpuHost {
     /// Cierra un contexto WebGL (la pagina se fue).
     pub fn gl_close(&self, context: u32) {
         if let Some(p) = self.process()
-            && lock(&p.gl).remove(&context).is_some() {
-                p.send(&ToGpu::GlCommands { context, data: Bytes(Vec::new()) });
-            }
+            && lock(&p.gl).remove(&context).is_some()
+        {
+            p.send(&ToGpu::GlCommands { context, data: Bytes(Vec::new()) });
+        }
     }
 
     /// Abre un decodificador de video en el proceso de GPU. Sus mensajes van a `sink`.
@@ -421,7 +422,9 @@ impl Inner {
         let mut got = got.into_iter();
         let (hello, info) = (got.next().ok_or(()), got.next().ok_or(()));
         let (description, vendor, device, driver, software, dxva_h264, dxva_hevc, error) = match (hello, info) {
-            (Ok(FromGpu::Hello { version }), Ok(FromGpu::Info { description, vendor, device, driver, software, dxva_h264, dxva_hevc, error })) if version == GPU_PROTOCOL_VERSION => {
+            (Ok(FromGpu::Hello { version }), Ok(FromGpu::Info { description, vendor, device, driver, software, dxva_h264, dxva_hevc, error }))
+                if version == GPU_PROTOCOL_VERSION =>
+            {
                 (description, vendor, device, driver, software, dxva_h264, dxva_hevc, error)
             }
             _ => {
@@ -498,7 +501,10 @@ impl Inner {
             FromGpu::DeviceLost { reason } => self.gone(p, &format!("dispositivo perdido: {reason}")),
             m @ (FromGpu::VideoOpened { .. } | FromGpu::VideoFrame { .. } | FromGpu::VideoError { .. } | FromGpu::VideoDrained { .. }) => {
                 let stream = match &m {
-                    FromGpu::VideoOpened { stream, .. } | FromGpu::VideoFrame { stream, .. } | FromGpu::VideoError { stream, .. } | FromGpu::VideoDrained { stream, .. } => *stream,
+                    FromGpu::VideoOpened { stream, .. }
+                    | FromGpu::VideoFrame { stream, .. }
+                    | FromGpu::VideoError { stream, .. }
+                    | FromGpu::VideoDrained { stream, .. } => *stream,
                     _ => return,
                 };
                 let sink = lock(&p.videos).get(&stream).cloned();

@@ -13,15 +13,15 @@ mod text;
 pub(crate) use text::draw_run;
 
 use crate::compose::{Composer, Composition, Frame, ScrollOrder, Space};
+use crate::controls;
 use crate::display::{Recorded, Recorder};
 use crate::forms::Kind;
-use crate::limits::LIST_BUDGET;
 use crate::images::Status;
+use crate::limits::LIST_BUDGET;
+use crate::mediaui;
 use crate::svg;
 use crate::util;
 use crate::view::View;
-use crate::controls;
-use crate::mediaui;
 use boxes::{inner_radii, outer_radii};
 use rsm_css::values::*;
 use rsm_css::{ComputedStyle, VisitedColors};
@@ -415,22 +415,22 @@ impl<'a> Painter<'a> {
             let mut filters = Vec::new();
             for f in list.iter().take(32) {
                 filters.push(match f {
-                FilterOp::Blur(v) => Filter::Blur(v * self.s),
-                FilterOp::Brightness(v) => Filter::Brightness(*v),
-                FilterOp::Contrast(v) => Filter::Contrast(*v),
-                FilterOp::Grayscale(v) => Filter::Grayscale(*v),
-                FilterOp::HueRotate(v) => Filter::HueRotate(*v),
-                FilterOp::Invert(v) => Filter::Invert(*v),
-                FilterOp::Opacity(v) => Filter::Opacity(*v),
-                FilterOp::Saturate(v) => Filter::Saturate(*v),
-                FilterOp::Sepia(v) => Filter::Sepia(*v),
-                FilterOp::DropShadow(d) => Filter::DropShadow {
-                    offset: Point::new(d.x * self.s, d.y * self.s),
-                    blur: d.blur * self.s / 2.0,
-                    color: util::color(st.resolve_color(&d.color)),
-                },
-                FilterOp::Url(_) => continue,
-            });
+                    FilterOp::Blur(v) => Filter::Blur(v * self.s),
+                    FilterOp::Brightness(v) => Filter::Brightness(*v),
+                    FilterOp::Contrast(v) => Filter::Contrast(*v),
+                    FilterOp::Grayscale(v) => Filter::Grayscale(*v),
+                    FilterOp::HueRotate(v) => Filter::HueRotate(*v),
+                    FilterOp::Invert(v) => Filter::Invert(*v),
+                    FilterOp::Opacity(v) => Filter::Opacity(*v),
+                    FilterOp::Saturate(v) => Filter::Saturate(*v),
+                    FilterOp::Sepia(v) => Filter::Sepia(*v),
+                    FilterOp::DropShadow(d) => Filter::DropShadow {
+                        offset: Point::new(d.x * self.s, d.y * self.s),
+                        blur: d.blur * self.s / 2.0,
+                        color: util::color(st.resolve_color(&d.color)),
+                    },
+                    FilterOp::Url(_) => continue,
+                });
             }
             filters
         };
@@ -720,7 +720,10 @@ impl<'a> Painter<'a> {
             done = true;
         }
         if mediaui::has_controls(self.doc, n, false) {
-            if !done && has_poster && let Some((image, _, size)) = shared.node_image(n) {
+            if !done
+                && has_poster
+                && let Some((image, _, size)) = shared.node_image(n)
+            {
                 self.object(&image.key, size, i, st);
             }
             mediaui::paint(self, n, st, i.rect, false);
@@ -759,7 +762,14 @@ impl<'a> Painter<'a> {
     }
 
     /// Coloca en el hueco la imagen que da `get` para un ancho y alto en pixeles.
-    fn fitted(&mut self, get: impl FnOnce(&Self, f32, f32) -> Option<Arc<Bitmap>>, size: rsm_layout::NaturalSize, i: &PaintItem, st: &ComputedStyle, quality: ImageQuality) {
+    fn fitted(
+        &mut self,
+        get: impl FnOnce(&Self, f32, f32) -> Option<Arc<Bitmap>>,
+        size: rsm_layout::NaturalSize,
+        i: &PaintItem,
+        st: &ComputedStyle,
+        quality: ImageQuality,
+    ) {
         let (dest, frame, radii) = self.fit(size, i, st);
         let Some(b) = get(self, dest.w, dest.h) else { return };
         let over = dest.x < frame.x - 0.5 || dest.y < frame.y - 0.5 || dest.right() > frame.right() + 0.5 || dest.bottom() > frame.bottom() + 0.5;
@@ -869,7 +879,15 @@ impl<'a> Painter<'a> {
         let d = (s.outline_offset.0 * self.s).round().max(-r.w.min(r.h) / 2.0);
         let o = r.inflate(d + w, d + w);
         let base = outer_radii(st, i.rect, self.s);
-        let radii = Radii(base.0.map(|(x, y)| if x > 0.0 && y > 0.0 { ((x + d + w).max(0.0), (y + d + w).max(0.0)) } else if auto { (w, w) } else { (0.0, 0.0) }));
+        let radii = Radii(base.0.map(|(x, y)| {
+            if x > 0.0 && y > 0.0 {
+                ((x + d + w).max(0.0), (y + d + w).max(0.0))
+            } else if auto {
+                (w, w)
+            } else {
+                (0.0, 0.0)
+            }
+        }));
         let style = match s.outline_style {
             OutlineStyle::Auto | OutlineStyle::Solid | OutlineStyle::None => rsm_gfx::BorderStyle::Solid,
             OutlineStyle::Dotted => rsm_gfx::BorderStyle::Dotted,
@@ -973,4 +991,3 @@ fn blend_mode(m: rsm_css::values::BlendMode) -> BlendMode {
         B::PlusLighter => BlendMode::PlusLighter,
     }
 }
-

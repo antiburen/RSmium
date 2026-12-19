@@ -69,7 +69,10 @@ fn set(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         easing: prop_str(cx, rt, spec, "e")?.chars().take(1024).collect(),
         current_time: finite(prop_num(cx, rt, spec, "t")?),
         rate: finite(prop_num(cx, rt, spec, "r")?),
-        paused: { let p = prop(cx, rt, spec, "p")?; rt.to_boolean(p) },
+        paused: {
+            let p = prop(cx, rt, spec, "p")?;
+            rt.to_boolean(p)
+        },
     };
     cx.with_host(|h, d| h.script_animation(d, node, id as u64, Some(&anim)));
     UNDEF

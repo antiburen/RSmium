@@ -771,7 +771,8 @@ mod tests {
 
     #[test]
     fn radio_groups() {
-        let (doc, mut f) = setup("<form><input type=radio name=r id=a checked><input type=radio name=r id=b checked></form><input type=radio name=r id=c checked>");
+        let (doc, mut f) =
+            setup("<form><input type=radio name=r id=a checked><input type=radio name=r id=b checked></form><input type=radio name=r id=c checked>");
         let id = |i: &str| doc.element_by_id(i).unwrap();
         assert!(!f.checked(&doc, id("a")) && f.checked(&doc, id("b")) && f.checked(&doc, id("c")));
         f.check(&doc, id("a"), true);

@@ -127,7 +127,12 @@ fn create_element(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     need(cx, rt, call, 1, "createElement")?;
     let name = arg_str(cx, rt, call, 0)?;
     if !crate::element::valid_element_name(&name) {
-        return Err(dom_err(cx, rt, "InvalidCharacterError", &format!("The tag name provided ('{}') is not a valid name.", name.chars().take(100).collect::<String>())));
+        return Err(dom_err(
+            cx,
+            rt,
+            "InvalidCharacterError",
+            &format!("The tag name provided ('{}') is not a valid name.", name.chars().take(100).collect::<String>()),
+        ));
     }
     let html = is_html_document(cx, &cx.doc(), doc);
     let local = if html { name.to_ascii_lowercase() } else { name };
@@ -231,7 +236,13 @@ fn get_element_by_id(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let id = arg_str(cx, rt, call, 0)?;
     let r = {
         let d = cx.doc();
-        if id.is_empty() { None } else if d.get(doc).is_some_and(|x| x.parent().is_none()) { d.element_by_id_in(doc, &id) } else { d.descendants(doc).find(|&n| d.element(n).and_then(|e| e.attr("id")) == Some(id.as_str())) }
+        if id.is_empty() {
+            None
+        } else if d.get(doc).is_some_and(|x| x.parent().is_none()) {
+            d.element_by_id_in(doc, &id)
+        } else {
+            d.descendants(doc).find(|&n| d.element(n).and_then(|e| e.attr("id")) == Some(id.as_str()))
+        }
     };
     cx.wrap_opt(rt, r)
 }
@@ -393,13 +404,18 @@ fn doc_url_str(cx: &Cx, doc: NodeId) -> String {
 
 fn compat_mode(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let doc = this_doc(cx, rt, call)?;
-    let quirks = if doc == cx.doc().root() { cx.doc().quirks_mode == rsm_dom::QuirksMode::Quirks } else { cx.s.borrow().docs.get(&doc).is_some_and(|i| i.quirks) };
+    let quirks =
+        if doc == cx.doc().root() { cx.doc().quirks_mode == rsm_dom::QuirksMode::Quirks } else { cx.s.borrow().docs.get(&doc).is_some_and(|i| i.quirks) };
     sv(rt, if quirks { "BackCompat" } else { "CSS1Compat" })
 }
 
 fn content_type(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let doc = this_doc(cx, rt, call)?;
-    let t = if doc == cx.doc().root() { cx.page.borrow().content_type.clone() } else { cx.s.borrow().docs.get(&doc).map(|i| i.content_type.to_string()).unwrap_or_else(|| "application/xml".into()) };
+    let t = if doc == cx.doc().root() {
+        cx.page.borrow().content_type.clone()
+    } else {
+        cx.s.borrow().docs.get(&doc).map(|i| i.content_type.to_string()).unwrap_or_else(|| "application/xml".into())
+    };
     sv(rt, &t)
 }
 
@@ -522,7 +538,11 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 return Err(dom_err(cx, rt, "InvalidCharacterError", "The localName provided is not a valid name."));
             }
             let name = if is_html_document(cx, &cx.doc(), doc) { name.to_ascii_lowercase() } else { name };
-            crate::attrs::new_attr(cx, rt, crate::obj::AttrData { owner: None, namespace: None, prefix: None, local: rsm_dom::Atom::new(&name), value: String::new() })
+            crate::attrs::new_attr(
+                cx,
+                rt,
+                crate::obj::AttrData { owner: None, namespace: None, prefix: None, local: rsm_dom::Atom::new(&name), value: String::new() },
+            )
         })
         .method("createAttributeNS", 2, |cx, rt, call| {
             this_doc(cx, rt, call)?;
@@ -533,7 +553,13 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             crate::attrs::new_attr(
                 cx,
                 rt,
-                crate::obj::AttrData { owner: None, namespace: ns.as_deref().map(rsm_dom::Atom::new), prefix: prefix.as_deref().map(rsm_dom::Atom::new), local: rsm_dom::Atom::new(&local), value: String::new() },
+                crate::obj::AttrData {
+                    owner: None,
+                    namespace: ns.as_deref().map(rsm_dom::Atom::new),
+                    prefix: prefix.as_deref().map(rsm_dom::Atom::new),
+                    local: rsm_dom::Atom::new(&local),
+                    value: String::new(),
+                },
             )
         })
         .method("importNode", 1, import_node)

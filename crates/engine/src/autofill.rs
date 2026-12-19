@@ -109,7 +109,10 @@ impl FieldInfo {
     }
     /// Ultimo token de `autocomplete` que no es de seccion ni de envio.
     fn token(&self) -> &str {
-        self.autocomplete.split_ascii_whitespace().rfind(|t| !t.starts_with("section-") && !matches!(*t, "shipping" | "billing" | "home" | "work" | "mobile" | "fax" | "pager")).unwrap_or("")
+        self.autocomplete
+            .split_ascii_whitespace()
+            .rfind(|t| !t.starts_with("section-") && !matches!(*t, "shipping" | "billing" | "home" | "work" | "mobile" | "fax" | "pager"))
+            .unwrap_or("")
     }
 }
 
@@ -231,8 +234,11 @@ pub fn classify(fields: &[FieldInfo], use_values: bool) -> (Vec<Option<Role>>, O
     }
     // Usuario: el declarado o el ultimo campo de texto antes de la primera contrasena.
     let first_pw = pw[0];
-    let declared_user = (0..fields.len()).find(|&i| !fields[i].is_password() && matches!(fields[i].token(), "username" | "email") && (!use_values || !fields[i].value.is_empty()));
-    let before = (0..first_pw).rev().filter(|&i| fields[i].is_texty() && fields[i].token() != "off" && address_role(&fields[i]).is_none_or(|r| matches!(r, Role::Email | Role::Tel | Role::FullName)));
+    let declared_user = (0..fields.len())
+        .find(|&i| !fields[i].is_password() && matches!(fields[i].token(), "username" | "email") && (!use_values || !fields[i].value.is_empty()));
+    let before = (0..first_pw).rev().filter(|&i| {
+        fields[i].is_texty() && fields[i].token() != "off" && address_role(&fields[i]).is_none_or(|r| matches!(r, Role::Email | Role::Tel | Role::FullName))
+    });
     let user = declared_user.or_else(|| {
         let mut b = before.clone();
         if use_values { b.find(|&i| !fields[i].value.trim().is_empty()) } else { b.next() }
@@ -307,7 +313,11 @@ impl Doc {
     pub(crate) fn report_submission(&mut self, host: &mut dyn Host, form: NodeId) {
         let doc = self.dom.doc();
         let forms = self.view.shared.forms.borrow();
-        let nodes: Vec<NodeId> = doc.descendants(doc.root()).filter(|n| matches!(forms.kind(*n), Some(Kind::Text | Kind::Password)) && forms::owner(doc, *n) == Some(form)).take(MAX_FIELDS).collect();
+        let nodes: Vec<NodeId> = doc
+            .descendants(doc.root())
+            .filter(|n| matches!(forms.kind(*n), Some(Kind::Text | Kind::Password)) && forms::owner(doc, *n) == Some(form))
+            .take(MAX_FIELDS)
+            .collect();
         drop(forms);
         let infos: Vec<FieldInfo> = nodes.iter().map(|n| self.field_info(doc, *n)).collect();
         if let Some(s) = submitted(&infos) {

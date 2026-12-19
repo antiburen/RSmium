@@ -7,12 +7,12 @@
 //! muestran. Lo indica en un aviso visible en la propia pagina.
 
 use super::engine::{EngineHost, EngineInit, PageEngine};
-use rsm_engine::{Commit, compose::Frame};
 use crate::strings as s;
+use rsm_engine::{Commit, compose::Frame};
 use rsm_gfx::{Builder, Color, ImageQuality, Point, Rect as GRect};
 use rsm_protocol::{
-    ColorScheme, ContextMenuInfo, Cursor, DocumentId, EditCommand, InputEvent, LoadState, MediaKind, MouseButton, NetErrorCode,
-    ResponseHead, StopFindAction, edit_flags,
+    ColorScheme, ContextMenuInfo, Cursor, DocumentId, EditCommand, InputEvent, LoadState, MediaKind, MouseButton, NetErrorCode, ResponseHead, StopFindAction,
+    edit_flags,
 };
 use rsm_sys::window::vk;
 use rsm_text::{FamilyName, TextShaper, TextStyle};
@@ -453,7 +453,14 @@ impl PageEngine for Provisional {
         if let Some(d) = &self.doc {
             let size = if d.finished { s::bytes(d.received) } else { format!("{} \u{2026}", s::bytes(d.received)) };
             let status = format!("{} {}", d.status, d.status_text);
-            let mut info = format!("{} {} \u{00B7} {} {} \u{00B7} {}", s::PROV_TYPE, if d.content_type.is_empty() { "?" } else { &d.content_type }, s::PROV_STATUS, status.trim(), size);
+            let mut info = format!(
+                "{} {} \u{00B7} {} {} \u{00B7} {}",
+                s::PROV_TYPE,
+                if d.content_type.is_empty() { "?" } else { &d.content_type },
+                s::PROV_STATUS,
+                status.trim(),
+                size
+            );
             if d.error.is_some() {
                 info.push_str(" \u{00B7} ");
                 info.push_str(s::PROV_INCOMPLETE);

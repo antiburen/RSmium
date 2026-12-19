@@ -29,7 +29,8 @@ const GREEN: (u8, u8, u8) = (0, 128, 0);
 
 #[test]
 fn backgrounds_borders_and_radius() {
-    let (_, p) = shot("<div style='margin:10px;width:100px;height:60px;border:10px solid blue;border-radius:30px;background:red;background-clip:padding-box'></div>");
+    let (_, p) =
+        shot("<div style='margin:10px;width:100px;height:60px;border:10px solid blue;border-radius:30px;background:red;background-clip:padding-box'></div>");
     px!(p, 60, 50, RED);
     px!(p, 60, 15, BLUE);
     px!(p, 15, 50, BLUE);
@@ -122,7 +123,11 @@ fn visited_links_only_change_paint() {
 #[test]
 fn inline_svg_and_svg_images() {
     let mut t = Test::sized(300, 200, 1.0);
-    t.resource("https://example.test/dir/i.svg", "image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='10' height='10' fill='blue'/></svg>");
+    t.resource(
+        "https://example.test/dir/i.svg",
+        "image/svg+xml",
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='10' height='10' fill='blue'/></svg>",
+    );
     t.load(
         "<!DOCTYPE html><style>.c{fill:green}</style><body style='margin:0'>
          <svg width=100 height=100 viewBox='0 0 10 10' style='display:block'><rect width=5 height=10 fill=red /><circle class=c cx=7.5 cy=5 r=2 /></svg>

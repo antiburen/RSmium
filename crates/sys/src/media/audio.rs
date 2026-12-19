@@ -74,7 +74,15 @@ impl AudioOutput {
         let mut c = std::ptr::null_mut();
         // SAFETY: IMMDevice::Activate es la posicion 3.
         let client = unsafe {
-            let hr = com_call!(device.as_ptr(), 3, fn(*const GUID, u32, *mut c_void, *mut *mut c_void) -> HRESULT, &IID_IAUDIO_CLIENT, CLSCTX_ALL, std::ptr::null_mut(), &mut c);
+            let hr = com_call!(
+                device.as_ptr(),
+                3,
+                fn(*const GUID, u32, *mut c_void, *mut *mut c_void) -> HRESULT,
+                &IID_IAUDIO_CLIENT,
+                CLSCTX_ALL,
+                std::ptr::null_mut(),
+                &mut c
+            );
             ComPtr::from_out(hr, c)?
         };
         let block = (channels * 4) as u16;
@@ -88,7 +96,12 @@ impl AudioOutput {
             cb_size: 0,
         };
         let session_guid = session.map(|s| {
-            guid(u32::from_le_bytes([s[0], s[1], s[2], s[3]]), u16::from_le_bytes([s[4], s[5]]), u16::from_le_bytes([s[6], s[7]]), [s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15]])
+            guid(
+                u32::from_le_bytes([s[0], s[1], s[2], s[3]]),
+                u16::from_le_bytes([s[4], s[5]]),
+                u16::from_le_bytes([s[6], s[7]]),
+                [s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15]],
+            )
         });
         let session_ptr = session_guid.as_ref().map_or(std::ptr::null(), |g| g as *const GUID);
         // SAFETY: Initialize es la posicion 3; modo compartido (0), duracion en unidades de 100 ns,

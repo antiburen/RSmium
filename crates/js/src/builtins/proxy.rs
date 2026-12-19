@@ -98,10 +98,14 @@ impl Runtime {
         if r.is_undefined() {
             let Some(td) = target_desc else { return Ok(None) };
             if td.attrs & A_C == 0 {
-                return Err(self.type_err("'getOwnPropertyDescriptor' on proxy: trap returned undefined for property which is non-configurable in the proxy target"));
+                return Err(
+                    self.type_err("'getOwnPropertyDescriptor' on proxy: trap returned undefined for property which is non-configurable in the proxy target")
+                );
             }
             if !self.is_extensible(t)? {
-                return Err(self.type_err("'getOwnPropertyDescriptor' on proxy: trap returned undefined for property which exists in the non-extensible proxy target"));
+                return Err(
+                    self.type_err("'getOwnPropertyDescriptor' on proxy: trap returned undefined for property which exists in the non-extensible proxy target")
+                );
             }
             return Ok(None);
         }
@@ -115,7 +119,9 @@ impl Runtime {
             match target_desc {
                 Some(td) if td.attrs & A_C == 0 => {
                     if !d.is_accessor() && d.attrs & A_W == 0 && td.attrs & A_W != 0 {
-                        return Err(self.type_err("'getOwnPropertyDescriptor' on proxy: trap reported non-configurable and non-writable for a writable property"));
+                        return Err(
+                            self.type_err("'getOwnPropertyDescriptor' on proxy: trap reported non-configurable and non-writable for a writable property")
+                        );
                     }
                 }
                 _ => {
@@ -169,7 +175,9 @@ impl Runtime {
                     return Err(self.type_err("'defineProperty' on proxy: trap returned truish for adding property to the non-extensible proxy target"));
                 }
                 if setting_nc {
-                    return Err(self.type_err("'defineProperty' on proxy: trap returned truish for defining non-configurable property which is non-existent in the proxy target"));
+                    return Err(self.type_err(
+                        "'defineProperty' on proxy: trap returned truish for defining non-configurable property which is non-existent in the proxy target",
+                    ));
                 }
             }
             Some(td) => {
@@ -177,7 +185,9 @@ impl Runtime {
                     return Err(self.type_err("'defineProperty' on proxy: trap returned truish for adding property that is incompatible with the existing property in the proxy target"));
                 }
                 if setting_nc && td.attrs & A_C != 0 {
-                    return Err(self.type_err("'defineProperty' on proxy: trap returned truish for defining non-configurable property which is configurable in the proxy target"));
+                    return Err(self.type_err(
+                        "'defineProperty' on proxy: trap returned truish for defining non-configurable property which is configurable in the proxy target",
+                    ));
                 }
                 if !td.is_accessor() && td.attrs & (A_C | A_W) == A_W && d.has & H_W != 0 && d.attrs & A_W == 0 {
                     return Err(self.type_err("'defineProperty' on proxy: trap returned truish for defining non-configurable, non-writable property which is writable in the proxy target"));

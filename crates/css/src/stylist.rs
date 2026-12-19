@@ -205,7 +205,9 @@ impl Deps {
                 && (hit(tag_key(&e.name.as_str()))
                     || e.attributes.iter().any(|a| {
                         let n = a.name.as_str();
-                        hit(attr_key(&n)) || *n == *"id" && hit(id_key(&a.value)) || *n == *"class" && a.value.split_ascii_whitespace().any(|c| hit(class_key(c)))
+                        hit(attr_key(&n))
+                            || *n == *"id" && hit(id_key(&a.value))
+                            || *n == *"class" && a.value.split_ascii_whitespace().any(|c| hit(class_key(c)))
                     }));
             if mask & changed.0 != 0 || named {
                 flags |= 1 << i;
@@ -421,7 +423,9 @@ impl Deps {
         let sib = |c: &Compound| matches!(c.combinator, Combinator::NextSibling | Combinator::LaterSibling);
         let n = sel.compounds.len().saturating_sub(1);
         let sibs = sel.compounds[..n].iter().filter(|c| sib(c)).count();
-        let near = sibs == 1 && sel.compounds[..n].iter().all(|c| c.combinator != Combinator::LaterSibling) && outer & (DEP_HAS | DEP_SIBLINGS | DEP_ALL_SIBLINGS) == 0;
+        let near = sibs == 1
+            && sel.compounds[..n].iter().all(|c| c.combinator != Combinator::LaterSibling)
+            && outer & (DEP_HAS | DEP_SIBLINGS | DEP_ALL_SIBLINGS) == 0;
         self.forward_far |= sibs > 0 && !near;
         for (i, c) in sel.compounds.iter().enumerate() {
             self.cur_key = best_key(&c.parts).or(if i == 0 { inherited } else { None });
@@ -589,12 +593,7 @@ impl Deps {
                 }
                 P::Root | P::Scope => {}
             },
-            Simple::Universal
-            | Simple::Type { .. }
-            | Simple::Namespace(_)
-            | Simple::DefaultNamespace(_)
-            | Simple::Parent(None)
-            | Simple::HasAnchor => {}
+            Simple::Universal | Simple::Type { .. } | Simple::Namespace(_) | Simple::DefaultNamespace(_) | Simple::Parent(None) | Simple::HasAnchor => {}
         }
     }
 }
@@ -617,11 +616,7 @@ impl SheetKeys {
     }
     /// El elemento `e`, que es la raiz si `is_root`, puede verse afectado: `Some(subarbol)`.
     pub fn affects(&self, e: &Element, is_root: bool) -> Option<bool> {
-        if has_name(&self.subtrees, e) {
-            Some(true)
-        } else {
-            (is_root && self.root || has_name(&self.names, e)).then_some(false)
-        }
+        if has_name(&self.subtrees, e) { Some(true) } else { (is_root && self.root || has_name(&self.names, e)).then_some(false) }
     }
 }
 
@@ -673,7 +668,13 @@ pub(crate) fn sheet_subject_keys(sheet: &StyleSheet) -> Option<SheetKeys> {
 
 /// El nombre mas selectivo que exige un compuesto: id, clase, atributo o, si no, etiqueta.
 fn best_key(parts: &[Simple]) -> Option<u32> {
-    parts.iter().find(|p| matches!(p, Simple::Id(_))).or_else(|| parts.iter().find(|p| matches!(p, Simple::Class(_)))).or_else(|| parts.iter().find(|p| matches!(p, Simple::Attr(_)))).and_then(name_key).or_else(|| parts.iter().find_map(name_key))
+    parts
+        .iter()
+        .find(|p| matches!(p, Simple::Id(_)))
+        .or_else(|| parts.iter().find(|p| matches!(p, Simple::Class(_))))
+        .or_else(|| parts.iter().find(|p| matches!(p, Simple::Attr(_))))
+        .and_then(name_key)
+        .or_else(|| parts.iter().find_map(name_key))
 }
 
 fn name_key(s: &Simple) -> Option<u32> {
@@ -713,9 +714,7 @@ pub(crate) fn has_name(keys: &FastMap<u32, ()>, e: &Element) -> bool {
     hit(tag_key(&e.name.as_str()))
         || e.attributes.iter().any(|a| {
             let n = a.name.as_str();
-            hit(attr_key(&n))
-                || *n == *"id" && hit(id_key(&a.value))
-                || *n == *"class" && a.value.split_ascii_whitespace().any(|c| hit(class_key(c)))
+            hit(attr_key(&n)) || *n == *"id" && hit(id_key(&a.value)) || *n == *"class" && a.value.split_ascii_whitespace().any(|c| hit(class_key(c)))
         })
 }
 
@@ -735,7 +734,9 @@ fn subject_keys(parts: &[Simple], out: &mut Vec<u32>, depth: u32) -> bool {
 fn contains_has(s: &Simple) -> bool {
     match s {
         Simple::Has(_) => true,
-        Simple::Is(l) | Simple::Where(l) | Simple::Not(l) | Simple::Parent(Some(l)) => l.0.iter().any(|s| s.compounds.iter().any(|c| c.parts.iter().any(contains_has))),
+        Simple::Is(l) | Simple::Where(l) | Simple::Not(l) | Simple::Parent(Some(l)) => {
+            l.0.iter().any(|s| s.compounds.iter().any(|c| c.parts.iter().any(contains_has)))
+        }
         Simple::Nth(n) => n.of.as_ref().is_some_and(|l| l.0.iter().any(|s| s.compounds.iter().any(|c| c.parts.iter().any(contains_has)))),
         _ => false,
     }
@@ -757,7 +758,9 @@ fn contains_empty(s: &Simple) -> bool {
 fn is_positional(s: &Simple) -> bool {
     use PseudoClass as P;
     match s {
-        Simple::Is(l) | Simple::Where(l) | Simple::Not(l) | Simple::Parent(Some(l)) => l.0.iter().any(|s| s.compounds.len() != 1 || s.compounds[0].parts.iter().any(is_positional)),
+        Simple::Is(l) | Simple::Where(l) | Simple::Not(l) | Simple::Parent(Some(l)) => {
+            l.0.iter().any(|s| s.compounds.len() != 1 || s.compounds[0].parts.iter().any(is_positional))
+        }
         Simple::Nth(_) | Simple::Parent(None) => true,
         Simple::Pseudo(p) => {
             matches!(p, P::Empty | P::FirstChild | P::LastChild | P::OnlyChild | P::FirstOfType | P::LastOfType | P::OnlyOfType | P::Root | P::Scope)
@@ -771,9 +774,35 @@ fn is_state(p: PseudoClass) -> bool {
     use PseudoClass as P;
     matches!(
         p,
-        P::Hover | P::Active | P::Focus | P::FocusVisible | P::FocusWithin | P::Link | P::Visited | P::AnyLink | P::Checked | P::Indeterminate | P::Disabled | P::Enabled
-            | P::Required | P::Optional | P::PlaceholderShown | P::Default | P::Valid | P::Invalid | P::InRange | P::OutOfRange | P::UserValid | P::UserInvalid | P::Fullscreen
-            | P::Modal | P::PopoverOpen | P::Open | P::Autofill | P::Playing | P::Paused
+        P::Hover
+            | P::Active
+            | P::Focus
+            | P::FocusVisible
+            | P::FocusWithin
+            | P::Link
+            | P::Visited
+            | P::AnyLink
+            | P::Checked
+            | P::Indeterminate
+            | P::Disabled
+            | P::Enabled
+            | P::Required
+            | P::Optional
+            | P::PlaceholderShown
+            | P::Default
+            | P::Valid
+            | P::Invalid
+            | P::InRange
+            | P::OutOfRange
+            | P::UserValid
+            | P::UserInvalid
+            | P::Fullscreen
+            | P::Modal
+            | P::PopoverOpen
+            | P::Open
+            | P::Autofill
+            | P::Playing
+            | P::Paused
     )
 }
 
@@ -935,8 +964,7 @@ impl Stylist {
     pub fn build(sheets: &[(Rc<StyleSheet>, Origin)], device: &Device) -> Self {
         let mut st = Self { containers: vec![Vec::new()], ..Self::default() };
         for origin in [Origin::UserAgent, Origin::User, Origin::Author] {
-            let mut walk =
-                Walk { device, origin, layers: Layers::default(), rule_layers: Vec::new() };
+            let mut walk = Walk { device, origin, layers: Layers::default(), rule_layers: Vec::new() };
             for (sheet, _) in sheets.iter().filter(|s| s.1 == origin) {
                 let active = !sheet.disabled && sheet.media.matches(device);
                 st.media_results.push(active);
@@ -1035,14 +1063,7 @@ impl Stylist {
         st.key_rules = key_rules;
     }
 
-    fn add(
-        &mut self,
-        walk: &mut Walk,
-        list: &SelectorList,
-        block: &Rc<DeclarationBlock>,
-        layer: Option<usize>,
-        container: u32,
-    ) {
+    fn add(&mut self, walk: &mut Walk, list: &SelectorList, block: &Rc<DeclarationBlock>, layer: Option<usize>, container: u32) {
         if block.is_empty() {
             return;
         }
@@ -1074,15 +1095,7 @@ impl Stylist {
     }
 
     // La profundidad esta acotada por la de las reglas y la de los `@import`.
-    fn walk(
-        &mut self,
-        rules: &[CssRule],
-        walk: &mut Walk,
-        parent: Option<&SelectorList>,
-        layer: Option<usize>,
-        container: u32,
-        import_depth: usize,
-    ) {
+    fn walk(&mut self, rules: &[CssRule], walk: &mut Walk, parent: Option<&SelectorList>, layer: Option<usize>, container: u32, import_depth: usize) {
         for rule in rules {
             match rule {
                 CssRule::Style(s) => {

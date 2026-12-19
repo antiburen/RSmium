@@ -14,8 +14,8 @@ mod props;
 pub(crate) mod sprites;
 
 pub(crate) use geometry::geometry;
-pub(crate) use props::{own_custom, parse_color, preprocess};
 use props::parse_color_in;
+pub(crate) use props::{own_custom, parse_color, preprocess};
 
 use crate::limits::{MAX_SVG_BYTES, MAX_SVG_ITEMS};
 use crate::util;
@@ -200,7 +200,15 @@ struct Renderer<'a> {
 }
 
 /// Dibuja el elemento `<svg>` `node` en una caja de `w` x `h` px con el origen en (0, 0).
-pub(crate) fn render(doc: &Document, styles: Option<(&StyleEngine, &Hidden)>, shaper: &TextShaper, node: NodeId, w: f32, h: f32, shared: Option<&Shared>) -> DisplayList {
+pub(crate) fn render(
+    doc: &Document,
+    styles: Option<(&StyleEngine, &Hidden)>,
+    shaper: &TextShaper,
+    node: NodeId,
+    w: f32,
+    h: f32,
+    shared: Option<&Shared>,
+) -> DisplayList {
     let (styles, hidden) = (styles.map(|s| s.0), styles.map(|s| s.1));
     // Las referencias pueden salir del propio SVG: los iconos se definen a menudo en otro.
     let refers = doc.descendants(node).any(|n| doc.element(n).is_some_and(|e| e.name == *"use" || e.attributes.iter().any(|a| a.value.contains("url("))));
@@ -254,7 +262,9 @@ pub(crate) fn hidden_styles(doc: &Document, styles: &mut StyleEngine, state: &dy
             if out.len() >= MAX_HIDDEN {
                 return;
             }
-            if doc.element(n).is_some_and(|e| e.namespace == Namespace::Svg) && styles.style(n).is_none() && !out.contains_key(&n)
+            if doc.element(n).is_some_and(|e| e.namespace == Namespace::Svg)
+                && styles.style(n).is_none()
+                && !out.contains_key(&n)
                 && let Some(st) = styles.computed_style(doc, state, n, None)
             {
                 out.insert(n, st);
@@ -507,10 +517,7 @@ impl<'a> Renderer<'a> {
         }
         self.items += 1;
         let name = e.name.as_str();
-        let drawn = matches!(
-            &*name,
-            "g" | "a" | "svg" | "switch" | "use" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text"
-        );
+        let drawn = matches!(&*name, "g" | "a" | "svg" | "switch" | "use" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text");
         if !drawn || self.prop(n, "display").is_some_and(|v| v.trim() == "none") {
             return;
         }
@@ -690,14 +697,7 @@ impl<'a> Renderer<'a> {
             self.out.fill_path(p.clone(), rule, f);
         }
         if let Some(c) = stroke {
-            let s = Stroke {
-                width: st.width,
-                cap: st.cap,
-                join: st.join,
-                miter_limit: st.miter,
-                dashes: st.dashes.to_vec(),
-                dash_offset: st.dash_offset,
-            };
+            let s = Stroke { width: st.width, cap: st.cap, join: st.join, miter_limit: st.miter, dashes: st.dashes.to_vec(), dash_offset: st.dash_offset };
             self.out.stroke_path(p, s, c);
         }
     }
@@ -764,10 +764,9 @@ impl<'a> Renderer<'a> {
         };
         let diag = (w * w + h * h).sqrt() / std::f32::consts::SQRT_2;
         let kind = match &*name {
-            "linearGradient" => GradientKind::Linear {
-                start: Point::new(num("x1", w, "0%"), num("y1", h, "0%")),
-                end: Point::new(num("x2", w, "100%"), num("y2", h, "0%")),
-            },
+            "linearGradient" => {
+                GradientKind::Linear { start: Point::new(num("x1", w, "0%"), num("y1", h, "0%")), end: Point::new(num("x2", w, "100%"), num("y2", h, "0%")) }
+            }
             "radialGradient" => {
                 let c = Point::new(num("cx", w, "50%"), num("cy", h, "50%"));
                 let r = num("r", diag, "50%");

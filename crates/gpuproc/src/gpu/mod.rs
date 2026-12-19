@@ -11,8 +11,8 @@
 
 mod video;
 
-use rsm_protocol::gpu::{FromGpu, GPU_PROTOCOL_VERSION, MAX_GPU_DAMAGE, MAX_GPU_MESSAGE, ToGpu, VideoLayer};
 use rsm_protocol::Rect;
+use rsm_protocol::gpu::{FromGpu, GPU_PROTOCOL_VERSION, MAX_GPU_DAMAGE, MAX_GPU_MESSAGE, ToGpu, VideoLayer};
 use rsm_sys::gpu::{Compositor, Device, Driver, Quad, Source, SurfaceProducer, Texture};
 use rsm_sys::ipc::{Limits, SharedAccess, SharedHandle, SharedMemory};
 use rsm_sys::sandbox;
@@ -85,7 +85,16 @@ fn child_main(test: Option<String>) -> ! {
         let _ = chan.send(&[0xFF, 0xFF, 0xFF]);
         let _ = chan.send(&FromGpu::SurfaceReady { surface: 999, handle: 4 }.encode());
     }
-    let info = |error: String| FromGpu::Info { description: String::new(), vendor: 0, device: 0, driver: 0, software: false, dxva_h264: false, dxva_hevc: false, error };
+    let info = |error: String| FromGpu::Info {
+        description: String::new(),
+        vendor: 0,
+        device: 0,
+        driver: 0,
+        software: false,
+        dxva_h264: false,
+        dxva_hevc: false,
+        error,
+    };
     let device = match (test, Device::create(Driver::Hardware, true)) {
         (Some("sin-gpu"), _) => Err("sin GPU (prueba)".to_string()),
         (_, Ok(d)) => Ok(d),
@@ -109,8 +118,24 @@ fn child_main(test: Option<String>) -> ! {
         (_, Err(e)) => format!("compositor: {e}"),
         _ => String::new(),
     };
-    let a = adapter.unwrap_or(rsm_sys::gpu::AdapterInfo { description: String::new(), vendor_id: 0, device_id: 0, dedicated_video_memory: 0, software: true, driver_version: 0 });
-    send(FromGpu::Info { description: clip(&a.description), vendor: a.vendor_id, device: a.device_id, driver: a.driver_version, software: a.software, dxva_h264, dxva_hevc, error: error.clone() });
+    let a = adapter.unwrap_or(rsm_sys::gpu::AdapterInfo {
+        description: String::new(),
+        vendor_id: 0,
+        device_id: 0,
+        dedicated_video_memory: 0,
+        software: true,
+        driver_version: 0,
+    });
+    send(FromGpu::Info {
+        description: clip(&a.description),
+        vendor: a.vendor_id,
+        device: a.device_id,
+        driver: a.driver_version,
+        software: a.software,
+        dxva_h264,
+        dxva_hevc,
+        error: error.clone(),
+    });
     let Ok(compositor) = compositor.map_err(|_| ()).and_then(|c| if error.is_empty() { Ok(c) } else { Err(()) }) else { std::process::exit(0) };
     match test {
         Some("colgado") => loop {
@@ -213,7 +238,8 @@ impl Gpu {
             }
             ToGpu::Pixels { surface, handle, len, width, height } => {
                 if self.mode == Mode::Writer
-                    && let Some(m) = usize::try_from(len).ok().and_then(|len| SharedMemory::open_received(SharedHandle(handle), len, SharedAccess::ReadWrite).ok())
+                    && let Some(m) =
+                        usize::try_from(len).ok().and_then(|len| SharedMemory::open_received(SharedHandle(handle), len, SharedAccess::ReadWrite).ok())
                 {
                     // Un handle de solo lectura no deberia mapearse para escribir.
                     if m.write(0, &[0xEE; 64]).is_ok() {
@@ -335,7 +361,8 @@ impl Gpu {
             (s.width, s.height, s.stale) = (width, height, true);
         }
         let full = s.stale || full || damage.len() > MAX_GPU_DAMAGE;
-        let rects: Vec<Rect> = if full { vec![Rect::new(0, 0, width as i32, height as i32)] } else { damage.iter().filter_map(|r| r.clip(width, height)).collect() };
+        let rects: Vec<Rect> =
+            if full { vec![Rect::new(0, 0, width as i32, height as i32)] } else { damage.iter().filter_map(|r| r.clip(width, height)).collect() };
         for r in &rects {
             self.device.upload_rect_shared(&s.content, shm, 0, width as usize * 4, r.x as u32, r.y as u32, r.width as u32, r.height as u32)?;
         }
@@ -345,13 +372,25 @@ impl Gpu {
         for v in videos {
             if let Some((tex, uv, m)) = self.videos.frame(v.stream, v.frame) {
                 let d = v.dest;
-                quads.push(Quad { source: Source::Nv12(tex, m), uv, dst: [d.x as f32, d.y as f32, d.width as f32, d.height as f32], clip: Some([v.area.x, v.area.y, v.area.width, v.area.height]), blend: false });
+                quads.push(Quad {
+                    source: Source::Nv12(tex, m),
+                    uv,
+                    dst: [d.x as f32, d.y as f32, d.width as f32, d.height as f32],
+                    clip: Some([v.area.x, v.area.y, v.area.width, v.area.height]),
+                    blend: false,
+                });
             }
         }
         if quads.is_empty() {
             self.device.copy(&back, &s.content)?;
         } else {
-            quads.push(Quad { source: Source::Rgba(&s.content), uv: [0.0, 0.0, 1.0, 1.0], dst: [0.0, 0.0, width as f32, height as f32], clip: None, blend: true });
+            quads.push(Quad {
+                source: Source::Rgba(&s.content),
+                uv: [0.0, 0.0, 1.0, 1.0],
+                dst: [0.0, 0.0, width as f32, height as f32],
+                clip: None,
+                blend: true,
+            });
             self.compositor.draw(&self.device, &back, Some([0.0; 4]), &quads)?;
         }
         drop(back);

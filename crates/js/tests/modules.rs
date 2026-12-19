@@ -62,7 +62,8 @@ impl Host {
                 return;
             }
             for (d, p) in list {
-                let m = if self.files.contains_key(&d.specifier) { self.load(&d.specifier).map_err(|e| e.value) } else { Err(self.rt.string("sin red").unwrap()) };
+                let m =
+                    if self.files.contains_key(&d.specifier) { self.load(&d.specifier).map_err(|e| e.value) } else { Err(self.rt.string("sin red").unwrap()) };
                 let p = p.get(&self.rt);
                 self.rt.finish_dynamic_import(p, m).unwrap();
             }
@@ -112,8 +113,11 @@ fn live_bindings() {
 fn cycles_and_order() {
     let files = [
         ("main", "import { b, early } from 'b'; export function a() { return 'a' + typeof later } export const later = 1; log.push('main', b(), early)"),
-        ("b", "import { a, later } from 'main'; import 'c'; export function b() { return a() } export let early = a.name;
-               try { later } catch (e) { log.push(e.name) } log.push('b')"),
+        (
+            "b",
+            "import { a, later } from 'main'; import 'c'; export function b() { return a() } export let early = a.name;
+               try { later } catch (e) { log.push(e.name) } log.push('b')",
+        ),
         ("c", "log.push('c')"),
     ];
     assert_eq!(run(&files), "c,ReferenceError,b,main,anumber,a");
@@ -122,8 +126,11 @@ fn cycles_and_order() {
 #[test]
 fn reexports_and_namespaces() {
     let files = [
-        ("main", "import * as all from 'hub'; import { inner, x, renamed, d } from 'hub';
-                  log.push(Object.keys(all).join('|'), x, renamed, d, inner.x === x, inner === all.inner, 'dup' in all)"),
+        (
+            "main",
+            "import * as all from 'hub'; import { inner, x, renamed, d } from 'hub';
+                  log.push(Object.keys(all).join('|'), x, renamed, d, inner.x === x, inner === all.inner, 'dup' in all)",
+        ),
         ("hub", "export * from 'p'; export * from 'q'; export * as inner from 'p'; export { y as renamed, default as d } from 'q'"),
         ("p", "export const x = 1; export const dup = 1; export default 'no'"),
         ("q", "export const y = 2; export const dup = 2; export default 'si'"),
@@ -142,7 +149,8 @@ fn link_errors() {
     assert_eq!(fails(&[("main", "export { x } from 'dep'"), ("dep", "export { x } from 'main'")]).name, "SyntaxError");
     assert_eq!(fails(&[("main", "import x from 'dep' with { tipo: 'json' }"), ("dep", "")]).name, "SyntaxError");
     // Un fallo de enlazado no impide usar despues las dependencias sanas.
-    let mut h = Host::new(&[("main", "import { nada } from 'dep'"), ("dep", "export let n = 1; log.push('dep')"), ("otro", "import { n } from 'dep'; log.push(n)")]);
+    let mut h =
+        Host::new(&[("main", "import { nada } from 'dep'"), ("dep", "export let n = 1; log.push('dep')"), ("otro", "import { n } from 'dep'; log.push(n)")]);
     assert!(h.run("main").is_err());
     h.run("otro").unwrap();
     assert_eq!(h.log(), "dep,1");
@@ -175,10 +183,13 @@ fn top_level_await() {
 #[test]
 fn dynamic_import_and_meta() {
     let files = [
-        ("main", "log.push(import.meta.url, import.meta === import.meta, Object.getPrototypeOf(import.meta));
+        (
+            "main",
+            "log.push(import.meta.url, import.meta === import.meta, Object.getPrototypeOf(import.meta));
                   const ns = await import('dep'); log.push(ns.default, (await import('dep')) === ns);
                   for (const s of ['roto', 'ausente', 'lanza']) await import(s).catch(e => log.push(e.name ?? e));
-                  import('dep', { with: { type: 1 } }).catch(e => log.push(e.name)); import({ toString() { throw 9 } }).catch(e => log.push(e))"),
+                  import('dep', { with: { type: 1 } }).catch(e => log.push(e.name)); import({ toString() { throw 9 } }).catch(e => log.push(e))",
+        ),
         ("dep", "export default 42"),
         ("roto", "let let"),
         ("lanza", "throw new URIError"),
@@ -195,7 +206,8 @@ fn dynamic_import_and_meta() {
         let root = rt.root(d.promise);
         pending.borrow_mut().push((d, root));
     });
-    h.rt.eval("import('dep').then(n => log.push(n.x)); eval(\"import('dep')\"); Function(\"import('dep')\")(); (0, eval)(\"import('dep')\")", "clasico.js").unwrap();
+    h.rt.eval("import('dep').then(n => log.push(n.x)); eval(\"import('dep')\"); Function(\"import('dep')\")(); (0, eval)(\"import('dep')\")", "clasico.js")
+        .unwrap();
     h.drain();
     assert_eq!(h.log(), "3");
     assert_eq!(*seen.borrow(), ["clasico.js"; 4]);
@@ -216,8 +228,13 @@ fn json_modules() {
 #[test]
 fn lazy_functions_in_modules() {
     let pad = "/* relleno para superar el tamano minimo de la compilacion aplazada ............................ */\n".repeat(60);
-    let dep = format!("{pad}export let n = 1; export function set(v) {{ {} n = v; return () => {{ {} return [n, import.meta.url, typeof await0].join('-') }} }} let await0 = 1;", pad, pad);
-    let main = format!("{pad}import {{ n, set }} from 'dep'; const local = 'l'; function f() {{ {pad} return local + n }} log.push(f()); const g = set(2); log.push(f(), g()); eval('log.push(local + n)')");
+    let dep = format!(
+        "{pad}export let n = 1; export function set(v) {{ {} n = v; return () => {{ {} return [n, import.meta.url, typeof await0].join('-') }} }} let await0 = 1;",
+        pad, pad
+    );
+    let main = format!(
+        "{pad}import {{ n, set }} from 'dep'; const local = 'l'; function f() {{ {pad} return local + n }} log.push(f()); const g = set(2); log.push(f(), g()); eval('log.push(local + n)')"
+    );
     assert_eq!(run(&[("main", &main), ("dep", &dep)]), "l1,l2,2-app:meta-number,l2");
 }
 
@@ -243,7 +260,10 @@ fn deep_graphs_do_not_recurse() {
 
 #[test]
 fn survives_gc_and_misuse() {
-    let mut h = Host::new(&[("main", "import * as d from 'dep'; export { d }; export const f = () => d.k.join(); await 0; log.push(f())"), ("dep", "export const k = ['a', 'b' + 'c']")]);
+    let mut h = Host::new(&[
+        ("main", "import * as d from 'dep'; export { d }; export const f = () => d.k.join(); await 0; log.push(f())"),
+        ("dep", "export const k = ['a', 'b' + 'c']"),
+    ]);
     h.rt.set_gc_stress(true);
     h.run("main").unwrap();
     h.rt.set_gc_stress(false);

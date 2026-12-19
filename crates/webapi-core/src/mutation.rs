@@ -209,7 +209,15 @@ fn enqueue_record(cx: &Cx, rt: &mut Runtime, obs: u64, rec: Value) -> Res<()> {
     Ok(())
 }
 
-pub(crate) fn queue_child_list(cx: &Cx, rt: &mut Runtime, target: NodeId, added: &[NodeId], removed: &[NodeId], prev: Option<NodeId>, next: Option<NodeId>) -> Res<()> {
+pub(crate) fn queue_child_list(
+    cx: &Cx,
+    rt: &mut Runtime,
+    target: NodeId,
+    added: &[NodeId],
+    removed: &[NodeId],
+    prev: Option<NodeId>,
+    next: Option<NodeId>,
+) -> Res<()> {
     if added.is_empty() && removed.is_empty() {
         return Ok(());
     }
@@ -303,11 +311,7 @@ fn observe(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         return Err(cx.type_error(rt, "Failed to execute 'observe' on 'MutationObserver': parameter 1 is not of type 'Node'."));
     };
     let opts = call.arg(1);
-    let mut o = Options {
-        child_list: dict_bool(cx, rt, opts, "childList", false)?,
-        subtree: dict_bool(cx, rt, opts, "subtree", false)?,
-        ..Options::default()
-    };
+    let mut o = Options { child_list: dict_bool(cx, rt, opts, "childList", false)?, subtree: dict_bool(cx, rt, opts, "subtree", false)?, ..Options::default() };
     let attrs = dict_get(cx, rt, opts, "attributes")?;
     let cdata = dict_get(cx, rt, opts, "characterData")?;
     let aov = dict_get(cx, rt, opts, "attributeOldValue")?;

@@ -104,7 +104,10 @@ fn control_de_flujo() {
         ("function f() { try { throw 1 } catch (e) { return 'c' } finally { return 'f' } } f()", "f"),
         ("function f() { for (var i = 0; i < 3; i++) { try { continue } finally { n++ } } } var n = 0; f(); n", "3"),
         ("var log = ''; try { try { throw 1 } finally { log += 'a' } } catch (e) { log += 'b' + e } log", "ab1"),
-        ("var it = { [Symbol.iterator]() { return { i: 0, next() { return { done: this.i > 2, value: this.i++ } }, return() { closed = true; return {} } } } }; var closed = false; for (var x of it) { if (x == 1) break } closed", "true"),
+        (
+            "var it = { [Symbol.iterator]() { return { i: 0, next() { return { done: this.i > 2, value: this.i++ } }, return() { closed = true; return {} } } } }; var closed = false; for (var x of it) { if (x == 1) break } closed",
+            "true",
+        ),
         ("if (0) 1; else if (1) 2; else 3", "2"),
         ("1; if (false) 2", "undefined"),
         ("label: { break label; }", "undefined"),
@@ -125,7 +128,10 @@ fn clases() {
         ("class A { constructor(x) { this.x = x } get d() { return this.x * 2 } static s() { return 's' } } new A(2).d + A.s()", "4s"),
         ("class A { m() { return 'a' } } class B extends A { m() { return super.m() + 'b' } } new B().m()", "ab"),
         ("class A { constructor() { this.v = 1 } } class B extends A { constructor() { super(); this.w = 2 } } var b = new B(); b.v + b.w", "3"),
-        ("class A { #p = 1; #m() { return this.#p } get v() { return this.#m() + 1 } static has(o) { return #p in o } } new A().v + '' + A.has(new A()) + A.has({})", "2truefalse"),
+        (
+            "class A { #p = 1; #m() { return this.#p } get v() { return this.#m() + 1 } static has(o) { return #p in o } } new A().v + '' + A.has(new A()) + A.has({})",
+            "2truefalse",
+        ),
         ("class A { static x = 1; static { A.y = A.x + 1 } y = 5 } A.y + new A().y", "7"),
         ("class A { static #c = 3; static get c() { return A.#c } } A.c", "3"),
         ("class A {} try { A() } catch (e) { e.name }", "TypeError"),

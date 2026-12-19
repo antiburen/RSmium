@@ -148,14 +148,7 @@ pub struct Buffer {
 impl Buffer {
     pub fn new(info: Vec<GlyphInfo>, rtl: bool) -> Buffer {
         let n = info.len();
-        Buffer {
-            pos: Vec::new(),
-            info,
-            rtl,
-            max_len: (n * MAX_LEN_FACTOR).max(MAX_LEN_MIN),
-            ops_left: (n * MAX_OPS_FACTOR).max(MAX_OPS_MIN),
-            next_lig_id: 0,
-        }
+        Buffer { pos: Vec::new(), info, rtl, max_len: (n * MAX_LEN_FACTOR).max(MAX_LEN_MIN), ops_left: (n * MAX_OPS_FACTOR).max(MAX_OPS_MIN), next_lig_id: 0 }
     }
     pub fn len(&self) -> usize {
         self.info.len()

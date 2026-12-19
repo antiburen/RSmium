@@ -378,7 +378,8 @@ fn take_media(cx: &Cx, d: u64, b: u64, frames: Vec<Frame>, data: &[u8]) -> Resul
     sb_data(cx, b, |x| {
         // Modo `sequence`: el grupo empieza donde acabo el anterior.
         if x.sequence
-            && let Some(first) = frames.iter().filter_map(|f| x.tracks.iter().find(|t| t.file == f.track).map(|t| f.pts as f64 / f64::from(t.timescale))).reduce(f64::min)
+            && let Some(first) =
+                frames.iter().filter_map(|f| x.tracks.iter().find(|t| t.file == f.track).map(|t| f.pts as f64 / f64::from(t.timescale))).reduce(f64::min)
         {
             x.timestamp_offset = x.group_end.unwrap_or(0.0) - first;
         }
@@ -415,7 +416,13 @@ fn take_media(cx: &Cx, d: u64, b: u64, frames: Vec<Frame>, data: &[u8]) -> Resul
             // Al reproductor, en orden de decodificacion (el del segmento).
             for (m, f, dts) in &kept {
                 bytes.extend_from_slice(&data[f.offset..f.offset + f.size]);
-                samples.push(MseSample { pts: ticks(m.pts), dts: rsm_media::to_ticks(*dts), duration: ticks(m.end) - ticks(m.pts), size: f.size as u32, key: m.key });
+                samples.push(MseSample {
+                    pts: ticks(m.pts),
+                    dts: rsm_media::to_ticks(*dts),
+                    duration: ticks(m.end) - ticks(m.pts),
+                    size: f.size as u32,
+                    key: m.key,
+                });
                 x.bytes += f.size;
             }
             for (m, _, _) in kept {
@@ -641,10 +648,20 @@ fn refresh_lists(cx: &Cx, rt: &mut Runtime, ms: Value, d: u64, old: usize) -> Re
 fn check_open(cx: &Cx, rt: &mut Runtime, b: u64, what: &str) -> Res<(u64, Value)> {
     let (removed, updating, d) = sb_data(cx, b, |x| (x.removed, x.updating, x.source)).unwrap_or((true, false, 0));
     if removed {
-        return Err(dom_err(cx, rt, "InvalidStateError", &format!("Failed to execute '{what}' on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.")));
+        return Err(dom_err(
+            cx,
+            rt,
+            "InvalidStateError",
+            &format!("Failed to execute '{what}' on 'SourceBuffer': This SourceBuffer has been removed from the parent media source."),
+        ));
     }
     if updating {
-        return Err(dom_err(cx, rt, "InvalidStateError", &format!("Failed to execute '{what}' on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation.")));
+        return Err(dom_err(
+            cx,
+            rt,
+            "InvalidStateError",
+            &format!("Failed to execute '{what}' on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation."),
+        ));
     }
     let _ = rt;
     Ok((d, Value::UNDEFINED))

@@ -189,10 +189,7 @@ impl Input {
         let idx = self.chunks.len() - 1;
         let Some(c) = self.top() else { return false };
         let bytes = &c.text.as_bytes()[c.pos..];
-        let n = bytes
-            .iter()
-            .position(|b| *b == b'\r' || *b == 0 || stops.contains(b))
-            .unwrap_or(bytes.len());
+        let n = bytes.iter().position(|b| *b == b'\r' || *b == 0 || stops.contains(b)).unwrap_or(bytes.len());
         if n == 0 {
             return false;
         }

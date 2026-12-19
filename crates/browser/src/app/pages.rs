@@ -290,7 +290,12 @@ fn history(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
     }
     g.p.icon(Icon::Search, Rect::new(f.x + 12.0, f.y + 9.0, 18.0, 18.0), t.icon);
     let q = w.page_ui.search.text.clone();
-    let tw = if q.is_empty() && !focused { g.p.text_in(s::SEARCH_HISTORY, Rect::new(f.x + 40.0, f.y, f.w - 50.0, f.h), 13.0, t.text_dim, false, Align::Left); 0.0 } else { g.p.text_in(&q, Rect::new(f.x + 40.0, f.y, f.w - 50.0, f.h), 13.0, t.text, false, Align::Left) };
+    let tw = if q.is_empty() && !focused {
+        g.p.text_in(s::SEARCH_HISTORY, Rect::new(f.x + 40.0, f.y, f.w - 50.0, f.h), 13.0, t.text_dim, false, Align::Left);
+        0.0
+    } else {
+        g.p.text_in(&q, Rect::new(f.x + 40.0, f.y, f.w - 50.0, f.h), 13.0, t.text, false, Align::Left)
+    };
     if focused {
         g.p.rect(Rect::new(f.x + 40.0 + tw, f.y + 9.0, 1.0, 18.0), t.text);
     }
@@ -302,7 +307,8 @@ fn history(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
     g.link(lr, s::CLEAR_DATA_LINK, PageAction::Open(Internal::ClearData.url().into()));
     y += 56.0;
     let ql = q.to_lowercase();
-    let mut entries: Vec<&profile::HistoryEntry> = sh.profile.history.entries().iter().filter(|e| ql.is_empty() || e.url.to_lowercase().contains(&ql) || e.title.to_lowercase().contains(&ql)).collect();
+    let mut entries: Vec<&profile::HistoryEntry> =
+        sh.profile.history.entries().iter().filter(|e| ql.is_empty() || e.url.to_lowercase().contains(&ql) || e.title.to_lowercase().contains(&ql)).collect();
     entries.sort_by_key(|e| std::cmp::Reverse(e.last_visit));
     if w.incognito {
         g.text(s::HISTORY_INCOGNITO, g.r(x, y, cw, 24.0), 13.0, t.text_dim, false);
@@ -451,7 +457,12 @@ fn settings(g: &mut Pg, sh: &Shared) {
     }
     g.toggle(Rect::new(card.x, ry, cw, 44.0), s::SET_HOME_BUTTON, st.show_home_button, PageAction::Setting(SettingChange::HomeButton(!st.show_home_button)));
     let card = section(g, x, &mut y, cw, s::SET_BOOKMARKS, 1);
-    g.toggle(Rect::new(card.x, card.y + 4.0, cw, 44.0), s::SHOW_BOOKMARKS_BAR, st.show_bookmarks_bar, PageAction::Setting(SettingChange::BookmarksBar(!st.show_bookmarks_bar)));
+    g.toggle(
+        Rect::new(card.x, card.y + 4.0, cw, 44.0),
+        s::SHOW_BOOKMARKS_BAR,
+        st.show_bookmarks_bar,
+        PageAction::Setting(SettingChange::BookmarksBar(!st.show_bookmarks_bar)),
+    );
     // Buscador.
     let card = section(g, x, &mut y, cw, s::SET_SEARCH, SEARCH_ENGINES.len() + 1);
     let mut ry = card.y + 4.0;
@@ -463,15 +474,30 @@ fn settings(g: &mut Pg, sh: &Shared) {
     }
     // Al iniciar.
     let card = section(g, x, &mut y, cw, s::SET_STARTUP, 2);
-    g.radio(Rect::new(card.x, card.y + 4.0, cw, 44.0), s::STARTUP_NEW_TAB, st.startup == profile::STARTUP_NEW_TAB, PageAction::Setting(SettingChange::Startup(profile::STARTUP_NEW_TAB)));
-    g.radio(Rect::new(card.x, card.y + 48.0, cw, 44.0), s::STARTUP_CONTINUE, st.startup == profile::STARTUP_CONTINUE, PageAction::Setting(SettingChange::Startup(profile::STARTUP_CONTINUE)));
+    g.radio(
+        Rect::new(card.x, card.y + 4.0, cw, 44.0),
+        s::STARTUP_NEW_TAB,
+        st.startup == profile::STARTUP_NEW_TAB,
+        PageAction::Setting(SettingChange::Startup(profile::STARTUP_NEW_TAB)),
+    );
+    g.radio(
+        Rect::new(card.x, card.y + 48.0, cw, 44.0),
+        s::STARTUP_CONTINUE,
+        st.startup == profile::STARTUP_CONTINUE,
+        PageAction::Setting(SettingChange::Startup(profile::STARTUP_CONTINUE)),
+    );
     // Descargas.
     let card = section(g, x, &mut y, cw, s::DOWNLOADS, 2);
     let dir = sh.profile.download_dir(sh.custom_profile).display().to_string();
     g.text(s::SET_DOWNLOAD_DIR, Rect::new(card.x + 16.0, card.y + 4.0, 160.0, 44.0), 13.0, t.text, false);
     g.text(&dir, Rect::new(card.x + 180.0, card.y + 4.0, cw - 316.0, 44.0), 12.0, t.text_dim, false);
     g.button(Rect::new(card.right() - 120.0, card.y + 11.0, 104.0, 30.0), s::CHANGE, PageAction::ChooseDownloadDir, false);
-    g.toggle(Rect::new(card.x, card.y + 48.0, cw, 44.0), s::SET_ASK_DOWNLOAD, st.ask_download_location, PageAction::Setting(SettingChange::AskDownload(!st.ask_download_location)));
+    g.toggle(
+        Rect::new(card.x, card.y + 48.0, cw, 44.0),
+        s::SET_ASK_DOWNLOAD,
+        st.ask_download_location,
+        PageAction::Setting(SettingChange::AskDownload(!st.ask_download_location)),
+    );
     // Autocompletar y contrasenas.
     let card = section(g, x, &mut y, cw, s::AUTOFILL, 2);
     for (k, (label, icon, page)) in [(s::PASSWORDS, Icon::Lock, Internal::Passwords), (s::ADDRESSES, Icon::Home, Internal::Addresses)].into_iter().enumerate() {
@@ -501,8 +527,11 @@ fn settings(g: &mut Pg, sh: &Shared) {
     // Cookies de terceros: excepciones y accesos recordados del perfil.
     use crate::host::storage_access as sa;
     let jar = sh.normal.client.cookies();
-    let mut items: Vec<(String, String)> = jar.third_party_exceptions().iter().map(|e| (s::tp_exception(site_host(e)), format!("{}{e}", sa::EXCEPTION_PREFIX))).collect();
-    items.extend(jar.storage_access_decisions().iter().map(|(e, top, g)| (s::tp_access(site_host(e), site_host(top), *g), format!("{}{e} {top}", sa::ACCESS_PREFIX))));
+    let mut items: Vec<(String, String)> =
+        jar.third_party_exceptions().iter().map(|e| (s::tp_exception(site_host(e)), format!("{}{e}", sa::EXCEPTION_PREFIX))).collect();
+    items.extend(
+        jar.storage_access_decisions().iter().map(|(e, top, g)| (s::tp_access(site_host(e), site_host(top), *g), format!("{}{e} {top}", sa::ACCESS_PREFIX))),
+    );
     items.truncate(MAX_COOKIE_SETTINGS_SHOWN);
     let card = section(g, x, &mut y, cw, s::THIRD_PARTY_COOKIES, 1 + items.len().max(1));
     g.p.paragraph(s::SET_THIRD_PARTY_TEXT, card.x + 16.0, card.y + 8.0, cw - 32.0, 12.0, t.text_dim, 19.0);
@@ -631,12 +660,26 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
     }
     let origin = tab.url().map(|u| u.origin().serialize()).unwrap_or_default();
     let cookies = if host.is_empty() { 0 } else { sh.ctx(w.incognito).client.cookies().all().iter().filter(|c| host.ends_with(c.domain.as_str())).count() };
-    let perms: Vec<(String, bool)> = sh.profile.settings.permissions.iter().filter(|(o, _)| *o == origin).map(|(_, k)| (s::permission_short(k >> 1), k & 1 == 1)).collect();
+    let perms: Vec<(String, bool)> =
+        sh.profile.settings.permissions.iter().filter(|(o, _)| *o == origin).map(|(_, k)| (s::permission_short(k >> 1), k & 1 == 1)).collect();
     let body_lines = if body.is_empty() { Vec::new() } else { crate::ui::wrap(p.fonts, body, 12.0, wdt - 70.0) };
     // JavaScript solo se decide para paginas de la red.
     let scripts = tab.url().filter(|u| matches!(u.scheme(), "http" | "https") && !host.is_empty()).map(|u| sh.procs.scripts.allows(u));
-    let third_party = tab.url().filter(|u| matches!(u.scheme(), "http" | "https") && !host.is_empty()).map(|u| sh.ctx(w.incognito).client.cookies().third_party_allowed(&rsm_url::Site::from_url(u)));
-    let h = if third_party.is_some() { 64.0 } else { 0.0 } + 64.0 + body_lines.len() as f32 * 18.0 + lines.len() as f32 * 20.0 + 16.0 + 40.0 + perms.len() as f32 * 22.0 + if perms.is_empty() { 0.0 } else { 40.0 } + if (tab.zoom - 1.0).abs() > 0.001 { 40.0 } else { 0.0 } + if scripts.is_some() { 40.0 } else { 0.0 } + 50.0;
+    let third_party = tab
+        .url()
+        .filter(|u| matches!(u.scheme(), "http" | "https") && !host.is_empty())
+        .map(|u| sh.ctx(w.incognito).client.cookies().third_party_allowed(&rsm_url::Site::from_url(u)));
+    let h = if third_party.is_some() { 64.0 } else { 0.0 }
+        + 64.0
+        + body_lines.len() as f32 * 18.0
+        + lines.len() as f32 * 20.0
+        + 16.0
+        + 40.0
+        + perms.len() as f32 * 22.0
+        + if perms.is_empty() { 0.0 } else { 40.0 }
+        + if (tab.zoom - 1.0).abs() > 0.001 { 40.0 } else { 0.0 }
+        + if scripts.is_some() { 40.0 } else { 0.0 }
+        + 50.0;
     let r = Rect::new(x, y, wdt, h);
     p.shadow(r, 10.0, 18.0, t.shadow);
     p.rrect(r, 10.0, t.menu);
@@ -669,7 +712,14 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
     yy += 40.0;
     if !perms.is_empty() {
         for (name, granted) in &perms {
-            p.text_in(&format!("{name}: {}", if *granted { s::ALLOWED } else { s::BLOCKED }), Rect::new(x + 50.0, yy, wdt - 70.0, 22.0), 12.0, t.text_dim, false, Align::Left);
+            p.text_in(
+                &format!("{name}: {}", if *granted { s::ALLOWED } else { s::BLOCKED }),
+                Rect::new(x + 50.0, yy, wdt - 70.0, 22.0),
+                12.0,
+                t.text_dim,
+                false,
+                Align::Left,
+            );
             yy += 22.0;
         }
         let br = Rect::new(x + 50.0, yy + 4.0, 190.0, 30.0);
@@ -682,12 +732,26 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
         yy += 40.0;
     }
     if let Some(on) = scripts {
-        p.text_in(&format!("{}: {}", s::JAVASCRIPT, if on { s::ALLOWED } else { s::BLOCKED }), Rect::new(x + 50.0, yy, 150.0, 32.0), 13.0, t.text, false, Align::Left);
+        p.text_in(
+            &format!("{}: {}", s::JAVASCRIPT, if on { s::ALLOWED } else { s::BLOCKED }),
+            Rect::new(x + 50.0, yy, 150.0, 32.0),
+            13.0,
+            t.text,
+            false,
+            Align::Left,
+        );
         site_button(p, w, t, Rect::new(x + 200.0, yy + 1.0, 170.0, 30.0), if on { s::BLOCK_HERE } else { s::ALLOW_HERE }, Hit::BubbleAction(3));
         yy += 40.0;
     }
     if let Some(on) = third_party {
-        p.text_in(&format!("{}: {}", s::THIRD_PARTY_COOKIES, if on { s::ALLOWED } else { s::BLOCKED }), Rect::new(x + 50.0, yy, wdt - 70.0, 24.0), 13.0, t.text, false, Align::Left);
+        p.text_in(
+            &format!("{}: {}", s::THIRD_PARTY_COOKIES, if on { s::ALLOWED } else { s::BLOCKED }),
+            Rect::new(x + 50.0, yy, wdt - 70.0, 24.0),
+            13.0,
+            t.text,
+            false,
+            Align::Left,
+        );
         site_button(p, w, t, Rect::new(x + 50.0, yy + 28.0, 200.0, 30.0), if on { s::BLOCK_HERE } else { s::ALLOW_HERE }, Hit::BubbleAction(4));
         yy += 64.0;
     }
@@ -711,11 +775,7 @@ pub fn third_party_state(w: &BrowserWindow, sh: &Shared) -> Option<bool> {
     let u = tab.url().filter(|u| matches!(u.scheme(), "http" | "https") && matches!(tab.view, View::Web))?;
     let site = rsm_url::Site::from_url(u);
     let jar = sh.ctx(w.incognito).client.cookies();
-    if jar.third_party_allowed(&site) {
-        Some(true)
-    } else {
-        (!jar.blocked_third_parties(&site).is_empty()).then_some(false)
-    }
+    if jar.third_party_allowed(&site) { Some(true) } else { (!jar.blocked_third_parties(&site).is_empty()).then_some(false) }
 }
 
 /// Burbuja del indicador de cookies de terceros: que se bloqueo y la excepcion a mano.
@@ -731,7 +791,14 @@ pub fn paint_third_party(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l
     p.shadow(r, 10.0, 18.0, t.shadow);
     p.rrect(r, 10.0, t.menu);
     p.hit(r, Hit::Overlay);
-    p.text_in(if allowed { s::TP_ALLOWED_TITLE } else { s::TP_BLOCKED_TITLE }, Rect::new(r.x + 20.0, r.y + 12.0, wdt - 70.0, 26.0), 15.0, t.text, true, Align::Left);
+    p.text_in(
+        if allowed { s::TP_ALLOWED_TITLE } else { s::TP_BLOCKED_TITLE },
+        Rect::new(r.x + 20.0, r.y + 12.0, wdt - 70.0, 26.0),
+        15.0,
+        t.text,
+        true,
+        Align::Left,
+    );
     let cr = Rect::new(r.right() - 40.0, r.y + 10.0, 28.0, 28.0);
     if w.hover == Some(Hit::BubbleClose) {
         p.rrect(cr, 14.0, t.button_hover);

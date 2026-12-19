@@ -18,11 +18,7 @@ fn ua_sheets_parse_without_losing_rules() {
             match r {
                 CssRule::Unknown { name, .. } => panic!("regla no reconocida: @{name}"),
                 CssRule::Style(s) => {
-                    assert!(
-                        !s.block.is_empty(),
-                        "regla sin declaraciones: {}",
-                        s.selectors.to_css()
-                    );
+                    assert!(!s.block.is_empty(), "regla sin declaraciones: {}", s.selectors.to_css());
                     *count += 1;
                 }
                 _ => {}
@@ -40,11 +36,9 @@ fn ua_sheets_parse_without_losing_rules() {
 
 #[test]
 fn hidden_elements() {
-    let (doc, e) = ua(
-        "<html><head id=head><title id=title>t</title><style id=style></style><script id=script></script></head>\
+    let (doc, e) = ua("<html><head id=head><title id=title>t</title><style id=style></style><script id=script></script></head>\
          <body><div id=h hidden></div><div id=u hidden=until-found></div><template id=tpl></template>\
-         <noscript id=ns></noscript><input id=ih type=hidden><datalist id=dl></datalist></body></html>",
-    );
+         <noscript id=ns></noscript><input id=ih type=hidden><datalist id=dl></datalist></body></html>");
     for id in ["head", "h", "tpl", "ns", "ih", "dl"] {
         assert_eq!(value(&doc, &e, id, "display"), "none", "{id}");
     }
@@ -78,14 +72,12 @@ fn computed_style_is_available_inside_display_none() {
 
 #[test]
 fn block_and_text_defaults() {
-    let (doc, e) = ua(
-        "<html id=html><body id=body><div id=div></div><p id=p></p><blockquote id=bq></blockquote>\
+    let (doc, e) = ua("<html id=html><body id=body><div id=div></div><p id=p></p><blockquote id=bq></blockquote>\
          <pre id=pre></pre><h1 id=h1></h1><h3 id=h3></h3><h6 id=h6></h6><address id=addr></address>\
          <b id=b></b><em id=em></em><code id=code></code><small id=small></small><sub id=sub></sub>\
          <a id=a href=x></a><a id=nolink></a><u id=u></u><s id=s></s><mark id=mark></mark>\
          <center id=center></center><hr id=hr><span id=span></span><unknown id=unk></unknown>\
-         <section id=sec><h1 id=sh1></h1></section></body></html>",
-    );
+         <section id=sec><h1 id=sh1></h1></section></body></html>");
     let v = |id: &str, p: &str| value(&doc, &e, id, p);
     assert_eq!(v("html", "display"), "block");
     assert_eq!(v("body", "margin"), "8px");
@@ -99,28 +91,16 @@ fn block_and_text_defaults() {
     assert_eq!(v("bq", "margin"), "16px 40px");
     assert_eq!(v("pre", "white-space"), "pre");
     assert_eq!(v("pre", "font-family"), "monospace");
-    assert_eq!(
-        (v("h1", "font-size"), v("h1", "font-weight"), v("h1", "margin-top")),
-        ("32px".into(), "700".into(), "21.44px".into())
-    );
-    assert_eq!(
-        (v("h3", "font-size"), v("h3", "margin-bottom")),
-        ("18.72px".into(), "18.72px".into())
-    );
-    assert_eq!(
-        (v("h6", "font-size"), v("h6", "margin-top")),
-        ("10.72px".into(), "24.9776px".into())
-    );
+    assert_eq!((v("h1", "font-size"), v("h1", "font-weight"), v("h1", "margin-top")), ("32px".into(), "700".into(), "21.44px".into()));
+    assert_eq!((v("h3", "font-size"), v("h3", "margin-bottom")), ("18.72px".into(), "18.72px".into()));
+    assert_eq!((v("h6", "font-size"), v("h6", "margin-top")), ("10.72px".into(), "24.9776px".into()));
     // Los encabezados ya no cambian de tamano dentro de secciones.
     assert_eq!(v("sh1", "font-size"), "32px");
     assert_eq!(v("addr", "font-style"), "italic");
     assert_eq!(v("b", "font-weight"), "700");
     assert_eq!(v("em", "font-style"), "italic");
     assert_eq!(v("small", "font-size"), "13.3333px");
-    assert_eq!(
-        (v("sub", "vertical-align"), v("sub", "font-size")),
-        ("sub".into(), "13.3333px".into())
-    );
+    assert_eq!((v("sub", "vertical-align"), v("sub", "font-size")), ("sub".into(), "13.3333px".into()));
     assert_eq!(v("a", "color"), "rgb(0, 0, 238)");
     assert_eq!(v("a", "text-decoration-line"), "underline");
     assert_eq!(v("a", "cursor"), "pointer");
@@ -139,16 +119,11 @@ fn block_and_text_defaults() {
 
 #[test]
 fn lists() {
-    let (doc, e) = ua(
-        "<html><body><ul id=ul><li id=li><ul id=ul2><li><ul id=ul3></ul></li></ul></li></ul>\
-         <ol id=ol><li id=oli></li></ol><dl id=dl><dt id=dt></dt><dd id=dd></dd></dl><menu id=menu></menu></body></html>",
-    );
+    let (doc, e) = ua("<html><body><ul id=ul><li id=li><ul id=ul2><li><ul id=ul3></ul></li></ul></li></ul>\
+         <ol id=ol><li id=oli></li></ol><dl id=dl><dt id=dt></dt><dd id=dd></dd></dl><menu id=menu></menu></body></html>");
     let v = |id: &str, p: &str| value(&doc, &e, id, p);
     assert_eq!(v("li", "display"), "list-item");
-    assert_eq!(
-        (v("ul", "list-style-type"), v("ul2", "list-style-type"), v("ul3", "list-style-type")),
-        ("disc".into(), "circle".into(), "square".into())
-    );
+    assert_eq!((v("ul", "list-style-type"), v("ul2", "list-style-type"), v("ul3", "list-style-type")), ("disc".into(), "circle".into(), "square".into()));
     assert_eq!(v("ol", "list-style-type"), "decimal");
     assert_eq!(v("oli", "list-style-type"), "decimal");
     assert_eq!((v("ul", "padding-left"), v("ul", "margin-top")), ("40px".into(), "16px".into()));
@@ -157,8 +132,7 @@ fn lists() {
     assert_eq!(v("menu", "padding-left"), "40px");
     assert_eq!(v("ul", "counter-reset"), "list-item 0");
     // En escritura de derecha a izquierda, la sangria va al otro lado.
-    let (doc, e) =
-        ua("<html><body dir=rtl><ul id=ul><li></li></ul><dl><dd id=dd></dd></dl></body></html>");
+    let (doc, e) = ua("<html><body dir=rtl><ul id=ul><li></li></ul><dl><dd id=dd></dd></dl></body></html>");
     assert_eq!(value(&doc, &e, "ul", "direction"), "rtl");
     assert_eq!(value(&doc, &e, "ul", "padding-right"), "40px");
     assert_eq!(value(&doc, &e, "ul", "padding-left"), "0px");
@@ -228,15 +202,13 @@ fn quirks_mode_rules() {
 
 #[test]
 fn forms() {
-    let (doc, e) = ua(
-        "<html><body style='font-size: 30px; letter-spacing: 3px; text-transform: uppercase; color: red'>\
+    let (doc, e) = ua("<html><body style='font-size: 30px; letter-spacing: 3px; text-transform: uppercase; color: red'>\
          <input id=text><input id=cb type=checkbox><input id=radio type=radio><input id=btn type=submit>\
          <button id=button></button><textarea id=ta></textarea><select id=sel><option id=opt></option></select>\
          <fieldset id=fs><legend id=lg></legend></fieldset><input id=dis disabled><label id=label></label>\
          <progress id=prog></progress><details id=det><summary id=sum></summary><p id=dp></p></details>\
          <details id=det2 open><summary></summary><p id=dp2></p></details><dialog id=dlg></dialog><dialog id=dlg2 open></dialog>\
-         <div id=pop popover></div></body></html>",
-    );
+         <div id=pop popover></div></body></html>");
     let v = |id: &str, p: &str| value(&doc, &e, id, p);
     assert_eq!(v("text", "display"), "inline-block");
     assert_eq!(v("text", "font-size"), "13.3333px");
@@ -281,14 +253,10 @@ fn forms() {
 
 #[test]
 fn direction_attribute_and_bidi() {
-    let (doc, e) = ua(
-        "<html><body><div id=a dir=rtl><p id=b></p><p id=c dir=ltr></p><bdo id=d dir=rtl></bdo></div><bdi id=e></bdi><span id=f></span></body></html>",
-    );
+    let (doc, e) =
+        ua("<html><body><div id=a dir=rtl><p id=b></p><p id=c dir=ltr></p><bdo id=d dir=rtl></bdo></div><bdi id=e></bdi><span id=f></span></body></html>");
     let v = |id: &str, p: &str| value(&doc, &e, id, p);
-    assert_eq!(
-        (v("a", "direction"), v("b", "direction"), v("c", "direction")),
-        ("rtl".into(), "rtl".into(), "ltr".into())
-    );
+    assert_eq!((v("a", "direction"), v("b", "direction"), v("c", "direction")), ("rtl".into(), "rtl".into(), "ltr".into()));
     assert_eq!(v("a", "unicode-bidi"), "isolate");
     assert_eq!(v("d", "unicode-bidi"), "isolate-override");
     assert_eq!(v("e", "unicode-bidi"), "isolate");
@@ -297,8 +265,7 @@ fn direction_attribute_and_bidi() {
 
 #[test]
 fn presentational_attributes() {
-    let (doc, e) = ua(
-        "<html><body id=body bgcolor=#102030 text=white marginwidth=5 topmargin=7 background='bg (1).png'>\
+    let (doc, e) = ua("<html><body id=body bgcolor=#102030 text=white marginwidth=5 topmargin=7 background='bg (1).png'>\
          <table id=t width=50% height=200 border=3 cellspacing=4 cellpadding=6 bgcolor=silver align=center>\
            <tr id=tr bgcolor=#abc valign=top><td id=td width=120 height=30 nowrap align=right></td><th id=th align=center valign=bottom></th></tr>\
          </table>\
@@ -309,18 +276,14 @@ fn presentational_attributes() {
          <div id=div align=center></div><p id=p align=right></p><h2 id=h2 align=justify></h2>\
          <ul id=ul type=square><li id=li type=a></li></ul><ol id=ol type=I></ol><br id=br clear=all>\
          <iframe id=ifr width=300 height=150 frameborder=0></iframe><canvas id=cv width=300 height=150></canvas>\
-         <col id=col width=40><div id=notable width=100 bgcolor=red></div></body></html>",
-    );
+         <col id=col width=40><div id=notable width=100 bgcolor=red></div></body></html>");
     let v = |id: &str, p: &str| value(&doc, &e, id, p);
     assert_eq!(v("body", "background-color"), "rgb(16, 32, 48)");
     assert_eq!(v("body", "color"), "rgb(255, 255, 255)");
     assert_eq!(v("body", "margin"), "7px 5px 8px");
     assert_eq!(v("body", "background-image"), "url(\"bg (1).png\")");
     assert_eq!((v("t", "width"), v("t", "height")), ("50%".into(), "200px".into()));
-    assert_eq!(
-        (v("t", "border-top-width"), v("t", "border-top-style")),
-        ("3px".into(), "outset".into())
-    );
+    assert_eq!((v("t", "border-top-width"), v("t", "border-top-style")), ("3px".into(), "outset".into()));
     assert_eq!(v("t", "border-spacing"), "4px");
     assert_eq!(v("t", "background-color"), "rgb(192, 192, 192)");
     assert_eq!((v("t", "margin-left"), v("t", "margin-right")), ("auto".into(), "auto".into()));
@@ -330,10 +293,7 @@ fn presentational_attributes() {
     assert_eq!(v("td", "white-space"), "nowrap");
     assert_eq!(v("td", "text-align"), "right");
     assert_eq!(v("td", "padding"), "6px");
-    assert_eq!(
-        (v("td", "border-top-width"), v("td", "border-top-style")),
-        ("1px".into(), "inset".into())
-    );
+    assert_eq!((v("td", "border-top-width"), v("td", "border-top-style")), ("1px".into(), "inset".into()));
     assert_eq!(v("td", "vertical-align"), "top");
     assert_eq!(v("th", "text-align"), "-webkit-center");
     assert_eq!(v("th", "vertical-align"), "bottom");
@@ -345,10 +305,7 @@ fn presentational_attributes() {
     assert_eq!((v("img", "width"), v("img", "height")), ("100px".into(), "50px".into()));
     assert_eq!(v("img", "aspect-ratio"), "auto 100 / 50");
     assert_eq!(v("img", "margin"), "4px 3px");
-    assert_eq!(
-        (v("img", "border-top-width"), v("img", "border-top-style")),
-        ("2px".into(), "solid".into())
-    );
+    assert_eq!((v("img", "border-top-width"), v("img", "border-top-style")), ("2px".into(), "solid".into()));
     assert_eq!(v("img", "vertical-align"), "middle");
     assert_eq!((v("img2", "width"), v("img2", "float")), ("50%".into(), "left".into()));
     assert_eq!(v("font", "color"), "rgb(255, 0, 0)");
@@ -407,10 +364,8 @@ fn legacy_colors_and_hostile_attribute_values() {
 
 #[test]
 fn svg_and_mathml_defaults() {
-    let (doc, e) = ua(
-        "<html><body><svg:svg id=svg><svg:defs id=defs></svg:defs><svg:title id=title></svg:title>\
-         <svg:g id=g></svg:g><svg:a id=a href=x></svg:a></svg:svg><math:math id=math display=block></math:math></body></html>",
-    );
+    let (doc, e) = ua("<html><body><svg:svg id=svg><svg:defs id=defs></svg:defs><svg:title id=title></svg:title>\
+         <svg:g id=g></svg:g><svg:a id=a href=x></svg:a></svg:svg><math:math id=math display=block></math:math></body></html>");
     let v = |id: &str, p: &str| value(&doc, &e, id, p);
     assert_eq!(v("svg", "overflow"), "hidden");
     assert_eq!(v("defs", "display"), "none");

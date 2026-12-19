@@ -26,12 +26,18 @@ fn identidad_estable() {
 #[test]
 fn identidad_tras_gc() {
     let (mut w, _) = window();
-    js(&mut w, "var d = document.createElement('section'); d.marca = 'x'; document.body.appendChild(d); d = null; var wm = new WeakMap(); wm.set(document.body.firstChild, 7);");
+    js(
+        &mut w,
+        "var d = document.createElement('section'); d.marca = 'x'; document.body.appendChild(d); d = null; var wm = new WeakMap(); wm.set(document.body.firstChild, 7);",
+    );
     w.collect_garbage();
     w.collect_garbage();
     check(&mut w, "eq(document.body.firstChild.marca, 'x'); eq(wm.get(document.querySelector('section')), 7);");
     // Un subarbol separado sigue vivo si el script alcanza cualquiera de sus nodos.
-    js(&mut w, "var root = document.createElement('div'); root.innerHTML = '<p><b id=x>hola</b></p>'; root.firstChild.firstChild.tag = 1; var hoja = root.querySelector('#x'); root = null;");
+    js(
+        &mut w,
+        "var root = document.createElement('div'); root.innerHTML = '<p><b id=x>hola</b></p>'; root.firstChild.firstChild.tag = 1; var hoja = root.querySelector('#x'); root = null;",
+    );
     w.collect_garbage();
     check(&mut w, "eq(hoja.tag, 1); eq(hoja.parentNode.parentNode.nodeName, 'DIV'); eq(hoja.parentNode.parentNode.firstChild.firstChild, hoja);");
 }

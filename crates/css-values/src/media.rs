@@ -21,11 +21,7 @@ impl<F> Condition<F> {
     /// Lee una condicion completa. `leaf` interpreta el contenido de un parentesis que no
     /// sea otra condicion; `function` las funciones (`selector()`, `style()`...).
     #[doc(hidden)] // interno de rsm-css
-    pub fn parse(
-        p: &mut Parser,
-        leaf: &mut dyn FnMut(&mut Parser) -> Option<F>,
-        function: &mut dyn FnMut(&str, &mut Parser) -> Option<F>,
-    ) -> Option<Self> {
+    pub fn parse(p: &mut Parser, leaf: &mut dyn FnMut(&mut Parser) -> Option<F>, function: &mut dyn FnMut(&str, &mut Parser) -> Option<F>) -> Option<Self> {
         if p.keyword("not") {
             return Some(Self::Not(Self::in_parens(p, leaf, function)?.into()));
         }
@@ -54,11 +50,7 @@ impl<F> Condition<F> {
         })
     }
 
-    fn in_parens(
-        p: &mut Parser,
-        leaf: &mut dyn FnMut(&mut Parser) -> Option<F>,
-        function: &mut dyn FnMut(&str, &mut Parser) -> Option<F>,
-    ) -> Option<Self> {
+    fn in_parens(p: &mut Parser, leaf: &mut dyn FnMut(&mut Parser) -> Option<F>, function: &mut dyn FnMut(&str, &mut Parser) -> Option<F>) -> Option<Self> {
         if let Some((name, mut inner)) = p.any_function() {
             // Una funcion desconocida es valida y de resultado desconocido.
             return Some(function(&lower(name), &mut inner).map_or(Self::Unknown, Self::Feature));
@@ -262,9 +254,7 @@ impl Device {
             "device-width" => num(self.screen_width),
             "device-height" => num(self.screen_height),
             "aspect-ratio" => num(self.width / self.height.max(f32::MIN_POSITIVE)),
-            "device-aspect-ratio" => {
-                num(self.screen_width / self.screen_height.max(f32::MIN_POSITIVE))
-            }
+            "device-aspect-ratio" => num(self.screen_width / self.screen_height.max(f32::MIN_POSITIVE)),
             "orientation" => id(if self.height >= self.width { "portrait" } else { "landscape" }),
             "resolution" | "device-pixel-ratio" => num(self.dppx),
             "color" => num(8.0),
@@ -274,12 +264,8 @@ impl Device {
             "hover" | "any-hover" => id(if self.hover { "hover" } else { "none" }),
             "pointer" | "any-pointer" => id(if self.fine_pointer { "fine" } else { "coarse" }),
             "prefers-color-scheme" => id(if self.prefers_dark { "dark" } else { "light" }),
-            "prefers-reduced-motion" => {
-                id(if self.prefers_reduced_motion { "reduce" } else { "no-preference" })
-            }
-            "prefers-reduced-transparency" => {
-                id(if self.prefers_reduced_transparency { "reduce" } else { "no-preference" })
-            }
+            "prefers-reduced-motion" => id(if self.prefers_reduced_motion { "reduce" } else { "no-preference" }),
+            "prefers-reduced-transparency" => id(if self.prefers_reduced_transparency { "reduce" } else { "no-preference" }),
             "prefers-reduced-data" => id("no-preference"),
             "prefers-contrast" => id(match self.prefers_contrast {
                 Contrast::NoPreference => "no-preference",
@@ -431,9 +417,7 @@ impl ContainerCondition {
                     "inline-size" => num(inline),
                     "block-size" => num(block),
                     "aspect-ratio" => num(Some(width? / height?.max(f32::MIN_POSITIVE))),
-                    "orientation" => Some(FeatureValue::Ident(
-                        if height? >= width? { "portrait" } else { "landscape" }.into(),
-                    )),
+                    "orientation" => Some(FeatureValue::Ident(if height? >= width? { "portrait" } else { "landscape" }.into())),
                     _ => None,
                 })
             })

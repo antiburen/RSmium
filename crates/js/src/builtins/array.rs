@@ -719,7 +719,12 @@ impl Runtime {
     /// Array intrinseco recien creado de longitud `len` y aun sin elementos.
     fn is_dense_empty(&self, o: ObjId, len: usize) -> bool {
         let ob = self.heap.obj(o);
-        matches!(ob.kind, Kind::Array(_)) && ob.elems().is_empty() && ob.len as usize == len && ob.flags & oflags::SPARSE == 0 && len <= MAX_DENSE && ob.proto.as_obj() == Some(self.proto(P::Array))
+        matches!(ob.kind, Kind::Array(_))
+            && ob.elems().is_empty()
+            && ob.len as usize == len
+            && ob.flags & oflags::SPARSE == 0
+            && len <= MAX_DENSE
+            && ob.proto.as_obj() == Some(self.proto(P::Array))
     }
 
     /// Ordenacion por mezcla estable con comparador que puede fallar.
@@ -793,7 +798,13 @@ impl Runtime {
             let mut cmp = |rt: &mut Runtime, x: Value, y: Value| -> Res<Ordering> {
                 let r = rt.call(cmp_fn, Value::UNDEFINED, &[x, y])?;
                 let n = rt.to_number(r)?;
-                Ok(if n > 0.0 { Ordering::Greater } else if n < 0.0 { Ordering::Less } else { Ordering::Equal })
+                Ok(if n > 0.0 {
+                    Ordering::Greater
+                } else if n < 0.0 {
+                    Ordering::Less
+                } else {
+                    Ordering::Equal
+                })
             };
             self.merge_sort(vals, &mut cmp)?;
         }
@@ -1045,7 +1056,22 @@ pub(super) fn init(rt: &mut Runtime) {
 
     let u = rt.new_obj_proto(Value::NULL, Kind::Plain);
     for n in [
-        "at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast", "findLastIndex", "flat", "flatMap", "includes", "keys", "toReversed", "toSorted", "toSpliced", "values",
+        "at",
+        "copyWithin",
+        "entries",
+        "fill",
+        "find",
+        "findIndex",
+        "findLast",
+        "findLastIndex",
+        "flat",
+        "flatMap",
+        "includes",
+        "keys",
+        "toReversed",
+        "toSorted",
+        "toSpliced",
+        "values",
     ] {
         let k = rt.key(n);
         rt.def(u, k, Value::TRUE, A_WEC);

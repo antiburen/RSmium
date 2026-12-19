@@ -82,7 +82,17 @@ impl Sockets {
     /// Abre una conexion pedida por el renderer. Todo lo que no se pueda hacer se contesta
     /// con un fallo a la pagina.
     #[allow(clippy::too_many_arguments)]
-    pub fn open(&self, chan: Arc<AsyncChannel>, client: &Client, ctx: &DocContext, page: PageId, doc: DocumentId, socket: u32, url: &str, protocols: Vec<String>) -> Verdict {
+    pub fn open(
+        &self,
+        chan: Arc<AsyncChannel>,
+        client: &Client,
+        ctx: &DocContext,
+        page: PageId,
+        doc: DocumentId,
+        socket: u32,
+        url: &str,
+        protocols: Vec<String>,
+    ) -> Verdict {
         let key = (page, socket);
         let mut st = lock(&self.state);
         if st.socks.contains_key(&key) {

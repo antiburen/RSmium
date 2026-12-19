@@ -178,7 +178,19 @@ impl Device {
         // SAFETY: CopySubresourceRegion (46) del contexto: misma textura de formato NV12, caja
         // dentro del origen (comprobado) y del destino (su tamano).
         unsafe {
-            com_call!(self.context.as_ptr(), 46, fn(*mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const Box3), dst.tex.as_ptr(), 0, 0, 0, 0, src.as_ptr(), sub, &bx)
+            com_call!(
+                self.context.as_ptr(),
+                46,
+                fn(*mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const Box3),
+                dst.tex.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                src.as_ptr(),
+                sub,
+                &bx
+            )
         };
         Ok(())
     }
@@ -188,7 +200,9 @@ impl Device {
         let d = SRV_DESC { Format: format, ViewDimension: 4, MostDetailedMip: 0, MipLevels: 1, _pad: [0; 2] };
         let mut v = std::ptr::null_mut();
         // SAFETY: CreateShaderResourceView (7) con una descripcion valida para la textura.
-        unsafe { ComPtr::from_out(com_call!(self.device.as_ptr(), 7, fn(*mut c_void, *const SRV_DESC, *mut *mut c_void) -> HRESULT, tex.as_ptr(), &d, &mut v), v) }
+        unsafe {
+            ComPtr::from_out(com_call!(self.device.as_ptr(), 7, fn(*mut c_void, *const SRV_DESC, *mut *mut c_void) -> HRESULT, tex.as_ptr(), &d, &mut v), v)
+        }
     }
 }
 
@@ -245,23 +259,97 @@ impl Compositor {
         let (vs_code, rgba_code, nv12_code) = (code("vs", ShaderStage::Vertex)?, code("ps_rgba", ShaderStage::Pixel)?, code("ps_nv12", ShaderStage::Pixel)?);
         let d = dev.device.as_ptr();
         let mut out = [std::ptr::null_mut(); 7];
-        let sd = SAMPLER_DESC { Filter: 0x15, AddressU: 3, AddressV: 3, AddressW: 3, MipLODBias: 0.0, MaxAnisotropy: 1, ComparisonFunc: 1, BorderColor: [0.0; 4], MinLOD: 0.0, MaxLOD: f32::MAX };
-        let rt = || RT_BLEND { BlendEnable: 1, SrcBlend: 2, DestBlend: 6, BlendOp: 1, SrcBlendAlpha: 2, DestBlendAlpha: 6, BlendOpAlpha: 1, RenderTargetWriteMask: 0xF };
+        let sd = SAMPLER_DESC {
+            Filter: 0x15,
+            AddressU: 3,
+            AddressV: 3,
+            AddressW: 3,
+            MipLODBias: 0.0,
+            MaxAnisotropy: 1,
+            ComparisonFunc: 1,
+            BorderColor: [0.0; 4],
+            MinLOD: 0.0,
+            MaxLOD: f32::MAX,
+        };
+        let rt = || RT_BLEND {
+            BlendEnable: 1,
+            SrcBlend: 2,
+            DestBlend: 6,
+            BlendOp: 1,
+            SrcBlendAlpha: 2,
+            DestBlendAlpha: 6,
+            BlendOpAlpha: 1,
+            RenderTargetWriteMask: 0xF,
+        };
         let bd = BLEND_DESC { AlphaToCoverageEnable: 0, IndependentBlendEnable: 0, RenderTarget: [rt(), rt(), rt(), rt(), rt(), rt(), rt(), rt()] };
-        let rd = RASTERIZER_DESC { FillMode: 3, CullMode: 1, FrontCounterClockwise: 0, DepthBias: 0, DepthBiasClamp: 0.0, SlopeScaledDepthBias: 0.0, DepthClipEnable: 1, ScissorEnable: 1, MultisampleEnable: 0, AntialiasedLineEnable: 0 };
-        let bufd = BUFFER_DESC { ByteWidth: size_of::<Constants>() as u32, Usage: 0, BindFlags: D3D11_BIND_CONSTANT_BUFFER, CPUAccessFlags: 0, MiscFlags: 0, StructureByteStride: 0 };
+        let rd = RASTERIZER_DESC {
+            FillMode: 3,
+            CullMode: 1,
+            FrontCounterClockwise: 0,
+            DepthBias: 0,
+            DepthBiasClamp: 0.0,
+            SlopeScaledDepthBias: 0.0,
+            DepthClipEnable: 1,
+            ScissorEnable: 1,
+            MultisampleEnable: 0,
+            AntialiasedLineEnable: 0,
+        };
+        let bufd = BUFFER_DESC {
+            ByteWidth: size_of::<Constants>() as u32,
+            Usage: 0,
+            BindFlags: D3D11_BIND_CONSTANT_BUFFER,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+            StructureByteStride: 0,
+        };
         // SAFETY: posiciones de ID3D11Device: CreateVertexShader 12, CreatePixelShader 15,
         // CreateSamplerState 23, CreateBlendState 20, CreateRasterizerState 22, CreateBuffer 3.
         // Descripciones validas en la pila; cada salida recibe una referencia propia.
         unsafe {
             Ok(Compositor {
-                vs: ComPtr::from_out(com_call!(d, 12, fn(*const c_void, usize, *mut c_void, *mut *mut c_void) -> HRESULT, vs_code.as_ptr().cast(), vs_code.len(), std::ptr::null_mut(), &mut out[0]), out[0])?,
-                rgba: ComPtr::from_out(com_call!(d, 15, fn(*const c_void, usize, *mut c_void, *mut *mut c_void) -> HRESULT, rgba_code.as_ptr().cast(), rgba_code.len(), std::ptr::null_mut(), &mut out[1]), out[1])?,
-                nv12: ComPtr::from_out(com_call!(d, 15, fn(*const c_void, usize, *mut c_void, *mut *mut c_void) -> HRESULT, nv12_code.as_ptr().cast(), nv12_code.len(), std::ptr::null_mut(), &mut out[2]), out[2])?,
+                vs: ComPtr::from_out(
+                    com_call!(
+                        d,
+                        12,
+                        fn(*const c_void, usize, *mut c_void, *mut *mut c_void) -> HRESULT,
+                        vs_code.as_ptr().cast(),
+                        vs_code.len(),
+                        std::ptr::null_mut(),
+                        &mut out[0]
+                    ),
+                    out[0],
+                )?,
+                rgba: ComPtr::from_out(
+                    com_call!(
+                        d,
+                        15,
+                        fn(*const c_void, usize, *mut c_void, *mut *mut c_void) -> HRESULT,
+                        rgba_code.as_ptr().cast(),
+                        rgba_code.len(),
+                        std::ptr::null_mut(),
+                        &mut out[1]
+                    ),
+                    out[1],
+                )?,
+                nv12: ComPtr::from_out(
+                    com_call!(
+                        d,
+                        15,
+                        fn(*const c_void, usize, *mut c_void, *mut *mut c_void) -> HRESULT,
+                        nv12_code.as_ptr().cast(),
+                        nv12_code.len(),
+                        std::ptr::null_mut(),
+                        &mut out[2]
+                    ),
+                    out[2],
+                )?,
                 sampler: ComPtr::from_out(com_call!(d, 23, fn(*const SAMPLER_DESC, *mut *mut c_void) -> HRESULT, &sd, &mut out[3]), out[3])?,
                 blend: ComPtr::from_out(com_call!(d, 20, fn(*const BLEND_DESC, *mut *mut c_void) -> HRESULT, &bd, &mut out[4]), out[4])?,
                 raster: ComPtr::from_out(com_call!(d, 22, fn(*const RASTERIZER_DESC, *mut *mut c_void) -> HRESULT, &rd, &mut out[5]), out[5])?,
-                constants: ComPtr::from_out(com_call!(d, 3, fn(*const BUFFER_DESC, *const c_void, *mut *mut c_void) -> HRESULT, &bufd, std::ptr::null(), &mut out[6]), out[6])?,
+                constants: ComPtr::from_out(
+                    com_call!(d, 3, fn(*const BUFFER_DESC, *const c_void, *mut *mut c_void) -> HRESULT, &bufd, std::ptr::null(), &mut out[6]),
+                    out[6],
+                )?,
             })
         }
     }
@@ -277,7 +365,17 @@ impl Compositor {
     /// (cualquier formato de color: el sombreador da RGB y alfa 1), todo en la GPU. `flip`
     /// voltea en vertical. Para `texImage2D(video)` sin pasar por la CPU.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_video(&self, dev: &Device, target: &super::gl::Rtv, width: u32, height: u32, tex: &VideoTexture, uv: [f32; 4], m: [[f32; 4]; 3], flip: bool) -> io::Result<()> {
+    pub fn draw_video(
+        &self,
+        dev: &Device,
+        target: &super::gl::Rtv,
+        width: u32,
+        height: u32,
+        tex: &VideoTexture,
+        uv: [f32; 4],
+        m: [[f32; 4]; 3],
+        flip: bool,
+    ) -> io::Result<()> {
         if width == 0 || height == 0 || width > MAX_TEXTURE_SIDE || height > MAX_TEXTURE_SIDE {
             return Err(invalid("destino de video invalido"));
         }
@@ -331,9 +429,15 @@ impl Compositor {
                 continue;
             }
             let [x, y, w, h] = q.dst;
-            let mut k = Constants { dst: [x / tw * 2.0 - 1.0, 1.0 - y / th * 2.0, (x + w) / tw * 2.0 - 1.0, 1.0 - (y + h) / th * 2.0], uv: q.uv, m: [[0.0; 4]; 3] };
+            let mut k =
+                Constants { dst: [x / tw * 2.0 - 1.0, 1.0 - y / th * 2.0, (x + w) / tw * 2.0 - 1.0, 1.0 - (y + h) / th * 2.0], uv: q.uv, m: [[0.0; 4]; 3] };
             let clip = q.clip.unwrap_or([0, 0, width as i32, height as i32]);
-            let sc = RECT { left: clip[0].max(0), top: clip[1].max(0), right: clip[0].saturating_add(clip[2]).min(width as i32), bottom: clip[1].saturating_add(clip[3]).min(height as i32) };
+            let sc = RECT {
+                left: clip[0].max(0),
+                top: clip[1].max(0),
+                right: clip[0].saturating_add(clip[2]).min(width as i32),
+                bottom: clip[1].saturating_add(clip[3]).min(height as i32),
+            };
             if sc.right <= sc.left || sc.bottom <= sc.top {
                 continue;
             }
@@ -355,7 +459,14 @@ impl Compositor {
             unsafe {
                 com_call!(c, 48, fn(*mut c_void, u32, *const c_void, *const c_void, u32, u32), cb, 0, std::ptr::null(), (&raw const k).cast(), 0, 0);
                 com_call!(c, 45, fn(u32, *const RECT), 1, &sc);
-                com_call!(c, 35, fn(*mut c_void, *const f32, u32), if q.blend { self.blend.as_ptr() } else { std::ptr::null_mut() }, factor.as_ptr(), 0xFFFF_FFFF);
+                com_call!(
+                    c,
+                    35,
+                    fn(*mut c_void, *const f32, u32),
+                    if q.blend { self.blend.as_ptr() } else { std::ptr::null_mut() },
+                    factor.as_ptr(),
+                    0xFFFF_FFFF
+                );
                 com_call!(c, 9, fn(*mut c_void, *const *mut c_void, u32), ps, std::ptr::null(), 0);
                 com_call!(c, 8, fn(u32, u32, *const *mut c_void), 0, ptrs.len() as u32, ptrs.as_ptr());
                 com_call!(c, 13, fn(u32, u32), 4, 0);

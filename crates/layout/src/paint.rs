@@ -15,34 +15,19 @@ use rsm_css::values::*;
 use rsm_dom::NodeId;
 
 fn flat(m: &Matrix) -> Affine {
-    Affine {
-        a: m[0],
-        b: m[1],
-        c: m[4],
-        d: m[5],
-        e: m[12],
-        f: m[13],
-    }
+    Affine { a: m[0], b: m[1], c: m[4], d: m[5], e: m[12], f: m[13] }
 }
 
 /// Transformacion de una caja cuya caja de borde es `r`, en las coordenadas de `r`.
 pub(crate) fn transform_of(st: &ComputedStyle, r: Rect) -> Affine {
     let e = &st.effects;
-    let (ox, oy) = (
-        r.x + e.transform_origin.x.resolve(r.w),
-        r.y + e.transform_origin.y.resolve(r.h),
-    );
+    let (ox, oy) = (r.x + e.transform_origin.x.resolve(r.w), r.y + e.transform_origin.y.resolve(r.h));
     let mut m = IDENTITY;
-    for op in [&e.translate.0, &e.rotate.0, &e.scale.0]
-        .into_iter()
-        .flatten()
-    {
+    for op in [&e.translate.0, &e.rotate.0, &e.scale.0].into_iter().flatten() {
         m = multiply(&m, &op.to_matrix(r.w, r.h));
     }
     m = multiply(&m, &e.transform.to_matrix(r.w, r.h));
-    Affine::translate(ox, oy)
-        .then_outer(flat(&m))
-        .then_outer(Affine::translate(-ox, -oy))
+    Affine::translate(ox, oy).then_outer(flat(&m)).then_outer(Affine::translate(-ox, -oy))
 }
 
 /// A que sigue lo que se pinta cuando se desplaza el documento.
@@ -217,13 +202,7 @@ impl<'a> Painter<'a> {
     }
 
     fn push(&mut self, kind: PaintKind, rect: Rect, bx: u32, placed: u32) {
-        self.out.push(PaintItem {
-            kind,
-            rect,
-            bx,
-            placed,
-            item: NONE,
-        });
+        self.out.push(PaintItem { kind, rect, bx, placed, item: NONE });
     }
 
     /// Cierra un par; si no contiene nada, desaparece entero.
@@ -278,8 +257,7 @@ impl<'a> Painter<'a> {
             return false;
         }
         let b = self.l.tree.b(f.bx);
-        b.part != Part::Anonymous
-            && (b.style.layout.position != Position::Static || stacks(&b.style, b.flags, b.kind))
+        b.part != Part::Anonymous && (b.style.layout.position != Position::Static || stacks(&b.style, b.flags, b.kind))
     }
 
     fn real(&self, i: u32) -> bool {
@@ -374,12 +352,7 @@ impl<'a> Painter<'a> {
             }
             if i != top && self.detached(i) {
                 let order = self.order[f.bx as usize];
-                v.push(Entry {
-                    z: z(&self.l.tree.b(f.bx).style),
-                    order,
-                    placed: i,
-                    item: NONE,
-                });
+                v.push(Entry { z: z(&self.l.tree.b(f.bx).style), order, placed: i, item: NONE });
                 if self.real(i) {
                     i = g.subtree_end(i);
                     continue;
@@ -401,12 +374,7 @@ impl<'a> Painter<'a> {
                     let real = stacks(&b.style, b.flags, b.kind);
                     if real || b.style.layout.position != Position::Static {
                         let order = self.order[it.bx as usize];
-                        v.push(Entry {
-                            z: z(&b.style),
-                            order,
-                            placed: i,
-                            item: at,
-                        });
+                        v.push(Entry { z: z(&b.style), order, placed: i, item: at });
                         if real {
                             k += items as usize;
                         }
@@ -436,9 +404,7 @@ impl<'a> Painter<'a> {
         let f = self.frag(top);
         let Some(l) = &f.lines else { return false };
         let frag = g.placed[i as usize].frag;
-        l.items[a as usize..z as usize].iter().any(
-            |k| matches!(k.kind, ItemKind::Atomic { kid } if f.kids[kid as usize].frag == frag),
-        )
+        l.items[a as usize..z as usize].iter().any(|k| matches!(k.kind, ItemKind::Atomic { kid } if f.kids[kid as usize].frag == frag))
     }
 
     /// Recortes de los ancestros de `i` por debajo de `top`, del mas externo al mas interno.
@@ -485,30 +451,16 @@ impl<'a> Painter<'a> {
         let Some(range) = self.item_range(e.placed, e.item) else {
             return;
         };
-        let Some(it) = self
-            .frag(e.placed)
-            .lines
-            .as_ref()
-            .map(|l| l.items[e.item as usize])
-        else {
+        let Some(it) = self.frag(e.placed).lines.as_ref().map(|l| l.items[e.item as usize]) else {
             return;
         };
         let b = self.l.tree.b(it.bx);
         let (real, grouped) = (stacks(&b.style, b.flags, b.kind), layered(&b.style));
         let o = self.origin[e.placed as usize];
         if grouped {
-            self.push(
-                PaintKind::PushLayer,
-                it.rect.shift(o.0, o.1),
-                it.bx,
-                e.placed,
-            );
+            self.push(PaintKind::PushLayer, it.rect.shift(o.0, o.1), it.bx, e.placed);
         }
-        let list = if real {
-            self.collect(e.placed, e.item)
-        } else {
-            Vec::new()
-        };
+        let list = if real { self.collect(e.placed, e.item) } else { Vec::new() };
         for s in list.iter().filter(|s| s.z < 0) {
             self.entry(*s, e.placed);
         }
@@ -556,20 +508,11 @@ impl<'a> Painter<'a> {
             self.transforms += 1;
             let p = self.l.geo().placed[i as usize];
             let at = self.l.offset(i);
-            let up = if p.parent == NONE {
-                (0.0, 0.0)
-            } else {
-                self.origin[p.parent as usize]
-            };
-            let m = Affine::translate(up.0 + at.0, up.1 + at.1)
-                .then_outer(transform_of(&st, Rect::new(0.0, 0.0, w, h)));
+            let up = if p.parent == NONE { (0.0, 0.0) } else { self.origin[p.parent as usize] };
+            let m = Affine::translate(up.0 + at.0, up.1 + at.1).then_outer(transform_of(&st, Rect::new(0.0, 0.0, w, h)));
             self.push(PaintKind::PushTransform(m), Rect::default(), bx, i);
         }
-        let list = if real {
-            self.collect(i, NONE)
-        } else {
-            Vec::new()
-        };
+        let list = if real { self.collect(i, NONE) } else { Vec::new() };
         // Todo contexto de apilamiento es un grupo aislado: lo que se mezcla dentro
         // (`mix-blend-mode`) lo hace con el, no con lo que hay detras. Sin mezclas dentro,
         // `isolation: isolate` no necesita grupo (asi un video dentro sigue componiendose
@@ -639,12 +582,7 @@ impl<'a> Painter<'a> {
         let visible = viewport || st.inherited.visibility == Visibility::Visible;
         let outline = !viewport && st.surround.outline_style != OutlineStyle::None;
         if visible && (gutter.0 > 0.0 || gutter.1 > 0.0) {
-            let r = Rect::new(
-                r.x + border.l,
-                r.y + border.t,
-                r.w - border.hor(),
-                r.h - border.ver(),
-            );
+            let r = Rect::new(r.x + border.l, r.y + border.t, r.w - border.hor(), r.h - border.ver());
             self.push(PaintKind::Scrollbars, r, bx, i);
         }
         if visible && outline {
@@ -681,14 +619,7 @@ impl<'a> Painter<'a> {
         if kind == Kind::Symbol {
             return self.push(PaintKind::Symbol, r, bx, i);
         }
-        self.push(
-            PaintKind::Box {
-                on_canvas: bx == self.canvas,
-            },
-            r,
-            bx,
-            i,
-        );
+        self.push(PaintKind::Box { on_canvas: bx == self.canvas }, r, bx, i);
         if kind == Kind::Replaced {
             let o = self.origin[i as usize];
             self.push(PaintKind::Replaced, content.shift(o.0, o.1), bx, i);
@@ -729,11 +660,7 @@ impl<'a> Painter<'a> {
                 stack.push(Step::Leave(i));
             }
             if phase == Phase::Inline {
-                let n = self
-                    .frag(i)
-                    .lines
-                    .as_ref()
-                    .map_or(0, |l| l.items.len() as u32);
+                let n = self.frag(i).lines.as_ref().map_or(0, |l| l.items.len() as u32);
                 self.items(i, (0, n), false);
                 self.rules(i);
             }
@@ -795,8 +722,7 @@ impl<'a> Painter<'a> {
             let visible = b.style.inherited.visibility == Visibility::Visible;
             let kind = match it.kind {
                 ItemKind::Box { items, open, close } => {
-                    let apart = b.style.layout.position != Position::Static
-                        || stacks(&b.style, b.flags, b.kind);
+                    let apart = b.style.layout.position != Position::Static || stacks(&b.style, b.flags, b.kind);
                     if apart && !(own && at == range.0) {
                         k += items;
                         continue;
@@ -816,13 +742,7 @@ impl<'a> Painter<'a> {
             };
             if visible {
                 let rect = it.rect.shift(o.0, o.1);
-                self.out.push(PaintItem {
-                    kind,
-                    rect,
-                    bx: it.bx,
-                    placed: i,
-                    item: at,
-                });
+                self.out.push(PaintItem { kind, rect, bx: it.bx, placed: i, item: at });
             }
         }
     }
@@ -868,35 +788,19 @@ impl Layout {
             origin.push((up.0 + d.0, up.1 + d.1));
         }
         let mut order = vec![0; self.tree.boxes.len()];
-        let mut stack: Vec<u32> = (self.tree.root != NONE)
-            .then_some(self.tree.root)
-            .into_iter()
-            .collect();
+        let mut stack: Vec<u32> = (self.tree.root != NONE).then_some(self.tree.root).into_iter().collect();
         let mut n = 0;
         while let Some(b) = stack.pop() {
             order[b as usize] = n;
             n += 1;
             stack.extend(self.tree.b(b).raw.iter().rev());
         }
-        let mut p = Painter {
-            l: self,
-            out: Vec::new(),
-            origin,
-            order,
-            canvas: NONE,
-            transforms: 0,
-            escaped: Default::default(),
-            strays: Vec::new(),
-        };
+        let mut p = Painter { l: self, out: Vec::new(), origin, order, canvas: NONE, transforms: 0, escaped: Default::default(), strays: Vec::new() };
         p.find_strays();
         if self.tree.root != NONE {
             p.canvas = self.canvas_source();
             let r = Rect::new(0.0, 0.0, self.viewport.0, self.viewport.1);
-            let source = if p.canvas == NONE {
-                self.tree.root
-            } else {
-                p.canvas
-            };
+            let source = if p.canvas == NONE { self.tree.root } else { p.canvas };
             p.push(PaintKind::Canvas, r, source, NONE);
             p.layer(0, true);
         }
@@ -907,14 +811,7 @@ impl Layout {
     fn canvas_source(&self) -> u32 {
         let empty = |b: u32| {
             let bg = &self.tree.b(b).style.background;
-            bg.background_image.iter().all(|i| *i == Image::None)
-                && self
-                    .tree
-                    .b(b)
-                    .style
-                    .resolve_color(&bg.background_color)
-                    .alpha
-                    == 0.0
+            bg.background_image.iter().all(|i| *i == Image::None) && self.tree.b(b).style.resolve_color(&bg.background_color).alpha == 0.0
         };
         if !empty(self.tree.root) {
             return self.tree.root;
@@ -933,11 +830,7 @@ impl Layout {
         if x.kind == Kind::Table {
             // Una tabla solo puede recortar, no desplazar su contenido.
             let cut = |o| matches!(o, Overflow::Hidden | Overflow::Clip);
-            let o = if cut(l.overflow_x) && cut(l.overflow_y) {
-                Overflow::Clip
-            } else {
-                Overflow::Visible
-            };
+            let o = if cut(l.overflow_x) && cut(l.overflow_y) { Overflow::Clip } else { Overflow::Visible };
             return (o, o);
         }
         (l.overflow_x, l.overflow_y)
@@ -985,18 +878,10 @@ impl Layout {
             if let Some(o) = offs.next_if(|o| o.0 == k) {
                 (dx, dy) = (o.1, o.2);
             }
-            glyphs.push(GlyphPos {
-                id: g.id,
-                x: x + dx,
-                y: baseline + dy,
-            });
+            glyphs.push(GlyphPos { id: g.id, x: x + dx, y: baseline + dy });
             x += g.advance + if c.is_space(r, &g) { line.justify } else { 0.0 };
         }
-        Some(GlyphRun {
-            font: self.text.fonts.get(r.font as usize)?,
-            glyphs,
-            baseline,
-        })
+        Some(GlyphRun { font: self.text.fonts.get(r.font as usize)?, glyphs, baseline })
     }
 
     /// Bordes colapsados de una tabla: rectangulo, estilo del que se toman color y trazo, y
@@ -1022,8 +907,6 @@ impl Layout {
         let w = self.tree.b(f.bx).style.misc.column_rule_width.0;
         let c = f.content_box();
         let rules = f.extra.iter().flat_map(|e| &e.rules);
-        rules
-            .map(|(x, h)| Rect::new(x - w / 2.0, c.y, w, *h).shift(i.rect.x, i.rect.y))
-            .collect()
+        rules.map(|(x, h)| Rect::new(x - w / 2.0, c.y, w, *h).shift(i.rect.x, i.rect.y)).collect()
     }
 }

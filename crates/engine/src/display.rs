@@ -10,8 +10,8 @@
 
 use crate::compose::{Move, Space};
 use rsm_gfx::{
-    BlendMode, BorderSide, Builder, Color, DisplayList, FillRule, Filter, GlyphInstance, IRect, Image, ImageQuality, Item, Paint, Path, Point, Radii, Rect, Stroke,
-    Transform,
+    BlendMode, BorderSide, Builder, Color, DisplayList, FillRule, Filter, GlyphInstance, IRect, Image, ImageQuality, Item, Paint, Path, Point, Radii, Rect,
+    Stroke, Transform,
 };
 use rsm_text::{Font, Synthesis};
 use std::sync::Arc;
@@ -583,7 +583,15 @@ impl Recorder {
     pub fn finish(mut self) -> Recorded {
         self.pop_to(0);
         self.marks.shrink_to_fit();
-        Recorded { list: Arc::new(self.b.finish()), marks: self.marks, slots: self.slots, spaces: self.spaces, moves: self.moves, rigid: self.rigid, videos: self.videos }
+        Recorded {
+            list: Arc::new(self.b.finish()),
+            marks: self.marks,
+            slots: self.slots,
+            spaces: self.spaces,
+            moves: self.moves,
+            rigid: self.rigid,
+            videos: self.videos,
+        }
     }
 }
 

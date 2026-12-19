@@ -146,7 +146,10 @@ impl Converter {
             return false;
         }
         let need = |stride: usize, rows: usize, last: usize| (rows - 1) * stride + last;
-        if y.len() < need(y_stride, height, width) || uv.len() < need(uv_stride, height.div_ceil(2), width.div_ceil(2) * 2) || out.len() < need(out_stride, height, width * 4) {
+        if y.len() < need(y_stride, height, width)
+            || uv.len() < need(uv_stride, height.div_ceil(2), width.div_ceil(2) * 2)
+            || out.len() < need(out_stride, height, width * 4)
+        {
             return false;
         }
         for (r, o) in out.chunks_mut(out_stride).take(height).enumerate() {

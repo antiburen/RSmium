@@ -171,7 +171,9 @@ impl PasswordStore {
     /// Indices cuyo sitio o usuario contiene `query` (sin distinguir mayusculas), por sitio.
     pub fn search(&self, query: &str) -> Vec<usize> {
         let q = query.trim().to_lowercase();
-        let mut v: Vec<usize> = (0..self.entries.len()).filter(|&i| q.is_empty() || self.entries[i].origin.to_lowercase().contains(&q) || self.entries[i].username.to_lowercase().contains(&q)).collect();
+        let mut v: Vec<usize> = (0..self.entries.len())
+            .filter(|&i| q.is_empty() || self.entries[i].origin.to_lowercase().contains(&q) || self.entries[i].username.to_lowercase().contains(&q))
+            .collect();
         v.sort_by(|a, b| {
             let (x, y) = (&self.entries[*a], &self.entries[*b]);
             display_origin(&x.origin).cmp(&display_origin(&y.origin)).then(x.username.cmp(&y.username))
@@ -230,7 +232,14 @@ impl PasswordStore {
                     c.password = password.clone();
                     c.last_used = now;
                 } else if self.entries.len() < MAX_CREDENTIALS {
-                    self.entries.push(Credential { origin: origin.clone(), username: username.clone(), password: password.clone(), created: now, last_used: now, times_used: 0 });
+                    self.entries.push(Credential {
+                        origin: origin.clone(),
+                        username: username.clone(),
+                        password: password.clone(),
+                        created: now,
+                        last_used: now,
+                        times_used: 0,
+                    });
                 }
             }
         }

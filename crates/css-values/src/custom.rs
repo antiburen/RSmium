@@ -237,15 +237,7 @@ impl Substitution<'_> {
         Some(out)
     }
 
-    fn range(
-        &self,
-        src: &str,
-        toks: &[Tok],
-        mut i: usize,
-        end: usize,
-        depth: u8,
-        out: &mut String,
-    ) -> Option<()> {
+    fn range(&self, src: &str, toks: &[Tok], mut i: usize, end: usize, depth: u8, out: &mut String) -> Option<()> {
         if depth > MAX_VALUE_DEPTH {
             return None;
         }
@@ -273,8 +265,7 @@ impl Substitution<'_> {
                 }
             };
             skip_ws(&mut j);
-            let Some(Token::Ident(name)) = toks.get(j).filter(|_| j < close).map(|t| &t.token)
-            else {
+            let Some(Token::Ident(name)) = toks.get(j).filter(|_| j < close).map(|t| &t.token) else {
                 return None;
             };
             j += 1;
@@ -283,9 +274,7 @@ impl Substitution<'_> {
             } else {
                 // Los indices de env() se aceptan; ninguna variable conocida los usa.
                 skip_ws(&mut j);
-                while matches!(toks.get(j).map(|t| &t.token), Some(Token::Number { .. }))
-                    && j < close
-                {
+                while matches!(toks.get(j).map(|t| &t.token), Some(Token::Number { .. })) && j < close {
                     j += 1;
                     skip_ws(&mut j);
                 }

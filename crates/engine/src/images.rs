@@ -97,17 +97,7 @@ impl Drop for Images {
 impl Images {
     pub fn new(fonts: Arc<FontDb>, waker: Waker, visible: bool) -> Self {
         let (tx, rx) = channel();
-        Self {
-            entries: HashMap::new(),
-            frame: 0,
-            data_bytes: 0,
-            tx,
-            rx,
-            waker,
-            alive: Arc::new(AtomicBool::new(true)),
-            fonts,
-            visible,
-        }
+        Self { entries: HashMap::new(), frame: 0, data_bytes: 0, tx, rx, waker, alive: Arc::new(AtomicBool::new(true)), fonts, visible }
     }
 
     /// La usa un estilo: se conserva aunque ningun elemento la tenga.
@@ -374,7 +364,8 @@ impl Images {
         if used <= IMAGE_PIXEL_BUDGET && used - seen <= IMAGE_IDLE_BUDGET {
             return;
         }
-        let mut idle: Vec<(u64, Rc<str>)> = self.entries.iter().filter(|(_, e)| e.bitmap.is_some() && e.seen < frame).map(|(k, e)| (e.seen, k.clone())).collect();
+        let mut idle: Vec<(u64, Rc<str>)> =
+            self.entries.iter().filter(|(_, e)| e.bitmap.is_some() && e.seen < frame).map(|(k, e)| (e.seen, k.clone())).collect();
         idle.sort_unstable();
         for (_, k) in idle {
             if used <= IMAGE_PIXEL_BUDGET * 3 / 4 && used - seen <= IMAGE_IDLE_BUDGET * 3 / 4 {
@@ -414,7 +405,8 @@ impl Images {
                     news.redraw = true;
                 }
                 Done::Svg { url, doc } => {
-                    let Some((key, e)) = self.entries.get_key_value(&*url).map(|(k, _)| k.clone()).and_then(|k| Some((k.clone(), self.entries.get_mut(&k)?))) else {
+                    let Some((key, e)) = self.entries.get_key_value(&*url).map(|(k, _)| k.clone()).and_then(|k| Some((k.clone(), self.entries.get_mut(&k)?)))
+                    else {
                         continue;
                     };
                     match doc {

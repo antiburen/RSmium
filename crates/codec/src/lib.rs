@@ -20,10 +20,10 @@
     clippy::too_many_arguments
 )]
 
+pub mod base64;
 mod bits;
 mod brotli;
 mod brotli_tables;
-pub mod base64;
 pub mod checksum;
 mod container;
 pub mod deflate;

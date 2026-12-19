@@ -274,7 +274,20 @@ impl Device {
         for levels in [&FEATURE_LEVELS[..], &FEATURE_LEVELS[1..]] {
             let (mut dev, mut ctx, mut level) = (std::ptr::null_mut(), std::ptr::null_mut(), 0u32);
             // SAFETY: adaptador por defecto; lista de niveles valida; salidas escribibles.
-            let hr = unsafe { (api.D3D11CreateDevice)(std::ptr::null_mut(), kind, std::ptr::null_mut(), flags, levels.as_ptr(), levels.len() as u32, D3D11_SDK_VERSION, &mut dev, &mut level, &mut ctx) };
+            let hr = unsafe {
+                (api.D3D11CreateDevice)(
+                    std::ptr::null_mut(),
+                    kind,
+                    std::ptr::null_mut(),
+                    flags,
+                    levels.as_ptr(),
+                    levels.len() as u32,
+                    D3D11_SDK_VERSION,
+                    &mut dev,
+                    &mut level,
+                    &mut ctx,
+                )
+            };
             // SAFETY: referencias cedidas (o nulas si fallo).
             let (dev, ctx) = unsafe { (ComPtr::from_raw(dev), ComPtr::from_raw(ctx)) };
             match (hr, dev, ctx) {
@@ -356,7 +369,12 @@ impl Device {
     pub(super) fn new_texture(&self, d: &TEXTURE2D_DESC) -> io::Result<Texture> {
         let mut t = std::ptr::null_mut();
         // SAFETY: CreateTexture2D es la posicion 5; sin datos iniciales; `t` recibe una referencia.
-        let tex = unsafe { ComPtr::from_out(com_call!(self.device.as_ptr(), 5, fn(*const TEXTURE2D_DESC, *const c_void, *mut *mut c_void) -> HRESULT, d, std::ptr::null(), &mut t), t)? };
+        let tex = unsafe {
+            ComPtr::from_out(
+                com_call!(self.device.as_ptr(), 5, fn(*const TEXTURE2D_DESC, *const c_void, *mut *mut c_void) -> HRESULT, d, std::ptr::null(), &mut t),
+                t,
+            )?
+        };
         Ok(Texture { tex, width: d.Width, height: d.Height })
     }
 
@@ -375,7 +393,15 @@ impl Device {
         // SAFETY: IDXGIResource1::CreateSharedHandle es la posicion 13; sin nombre y con la DACL
         // por defecto del token (en un hijo aislado, la que fija el sandbox).
         hr_check(unsafe {
-            com_call!(res.as_ptr(), 13, fn(*const c_void, u32, *const u16, *mut HANDLE) -> HRESULT, std::ptr::null(), DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, std::ptr::null(), &mut h)
+            com_call!(
+                res.as_ptr(),
+                13,
+                fn(*const c_void, u32, *const u16, *mut HANDLE) -> HRESULT,
+                std::ptr::null(),
+                DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
+                std::ptr::null(),
+                &mut h
+            )
         })?;
         Ok(SharedTexture { texture, handle: w32::owned_or_null(h)? })
     }
@@ -386,9 +412,22 @@ impl Device {
         let d1 = self.device.query(&IID_ID3D11DEVICE1)?;
         let mut t = std::ptr::null_mut();
         // SAFETY: ID3D11Device1::OpenSharedResource1 es la posicion 48; no toma posesion del handle.
-        let tex = unsafe { ComPtr::from_out(com_call!(d1.as_ptr(), 48, fn(HANDLE, *const GUID, *mut *mut c_void) -> HRESULT, handle.as_raw_handle(), &IID_ID3D11TEXTURE2D, &mut t), t)? };
+        let tex = unsafe {
+            ComPtr::from_out(
+                com_call!(d1.as_ptr(), 48, fn(HANDLE, *const GUID, *mut *mut c_void) -> HRESULT, handle.as_raw_handle(), &IID_ID3D11TEXTURE2D, &mut t),
+                t,
+            )?
+        };
         let d = desc(&tex);
-        if d.Width == 0 || d.Height == 0 || d.Width > MAX_TEXTURE_SIDE || d.Height > MAX_TEXTURE_SIDE || d.Format != DXGI_FORMAT_B8G8R8A8_UNORM || d.MipLevels != 1 || d.ArraySize != 1 || d.SampleCount != 1 {
+        if d.Width == 0
+            || d.Height == 0
+            || d.Width > MAX_TEXTURE_SIDE
+            || d.Height > MAX_TEXTURE_SIDE
+            || d.Format != DXGI_FORMAT_B8G8R8A8_UNORM
+            || d.MipLevels != 1
+            || d.ArraySize != 1
+            || d.SampleCount != 1
+        {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "textura compartida no admitida"));
         }
         Ok(Texture { tex, width: d.Width, height: d.Height })
@@ -404,7 +443,17 @@ impl Device {
         // SAFETY: UpdateSubresource es la posicion 48 del contexto; sin caja = toda la textura,
         // que ocupa `need` bytes de `pixels` con este paso.
         unsafe {
-            com_call!(self.context.as_ptr(), 48, fn(*mut c_void, u32, *const c_void, *const c_void, u32, u32), tex.tex.as_ptr(), 0, std::ptr::null(), pixels.as_ptr().cast(), stride as u32, 0)
+            com_call!(
+                self.context.as_ptr(),
+                48,
+                fn(*mut c_void, u32, *const c_void, *const c_void, u32, u32),
+                tex.tex.as_ptr(),
+                0,
+                std::ptr::null(),
+                pixels.as_ptr().cast(),
+                stride as u32,
+                0
+            )
         };
         Ok(())
     }
@@ -413,7 +462,17 @@ impl Device {
     /// partir de `offset`, con `stride` bytes por fila (la imagen entera es del tamano de la
     /// textura). Otro proceso puede estar escribiendo: como mucho salen pixeles mezclados.
     #[allow(clippy::too_many_arguments)]
-    pub fn upload_rect_shared(&self, tex: &Texture, shm: &crate::ipc::SharedMemory, offset: usize, stride: usize, x: u32, y: u32, w: u32, h: u32) -> io::Result<()> {
+    pub fn upload_rect_shared(
+        &self,
+        tex: &Texture,
+        shm: &crate::ipc::SharedMemory,
+        offset: usize,
+        stride: usize,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+    ) -> io::Result<()> {
         if w == 0 || h == 0 {
             return Ok(());
         }
@@ -438,7 +497,17 @@ impl Device {
         // `first`, rango comprobado dentro de la vista mapeada, que vive mientras `shm`. La GPU
         // solo copia bytes: que otro proceso los cambie a la vez no rompe nada en este.
         unsafe {
-            com_call!(self.context.as_ptr(), 48, fn(*mut c_void, u32, *const Box3, *const c_void, u32, u32), tex.tex.as_ptr(), 0, &bx, shm.base_ptr().add(first).cast(), stride as u32, 0)
+            com_call!(
+                self.context.as_ptr(),
+                48,
+                fn(*mut c_void, u32, *const Box3, *const c_void, u32, u32),
+                tex.tex.as_ptr(),
+                0,
+                &bx,
+                shm.base_ptr().add(first).cast(),
+                stride as u32,
+                0
+            )
         };
         Ok(())
     }
@@ -479,7 +548,18 @@ impl Device {
         unsafe { com_call!(self.context.as_ptr(), 47, fn(*mut c_void, *mut c_void), staging.tex.as_ptr(), tex.tex.as_ptr()) };
         let mut m = MAPPED_SUBRESOURCE { pData: std::ptr::null_mut(), RowPitch: 0, DepthPitch: 0 };
         // SAFETY: Map es la posicion 14; lectura del subrecurso 0 de una textura de staging.
-        hr_check(unsafe { com_call!(self.context.as_ptr(), 14, fn(*mut c_void, u32, u32, u32, *mut MAPPED_SUBRESOURCE) -> HRESULT, staging.tex.as_ptr(), 0, D3D11_MAP_READ, 0, &mut m) })?;
+        hr_check(unsafe {
+            com_call!(
+                self.context.as_ptr(),
+                14,
+                fn(*mut c_void, u32, u32, u32, *mut MAPPED_SUBRESOURCE) -> HRESULT,
+                staging.tex.as_ptr(),
+                0,
+                D3D11_MAP_READ,
+                0,
+                &mut m
+            )
+        })?;
         let row = tex.width as usize * 4;
         let mut out = Vec::with_capacity(row * tex.height as usize);
         if !m.pData.is_null() && m.RowPitch as usize >= row {
@@ -500,7 +580,14 @@ impl Device {
     /// dispositivo): plano Y y plano UV seguidos, `width` bytes por fila. Espera a la GPU.
     pub(crate) fn read_back_nv12(&self, tex: &ComPtr, sub: u32) -> io::Result<(Vec<u8>, u32, u32)> {
         let src = desc(tex);
-        if src.Format != DXGI_FORMAT_NV12 || src.Width == 0 || src.Height == 0 || src.Width > MAX_TEXTURE_SIDE || src.Height > MAX_TEXTURE_SIDE || !src.Width.is_multiple_of(2) || !src.Height.is_multiple_of(2) {
+        if src.Format != DXGI_FORMAT_NV12
+            || src.Width == 0
+            || src.Height == 0
+            || src.Width > MAX_TEXTURE_SIDE
+            || src.Height > MAX_TEXTURE_SIDE
+            || !src.Width.is_multiple_of(2)
+            || !src.Height.is_multiple_of(2)
+        {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "no es una textura NV12 admitida"));
         }
         let d = TEXTURE2D_DESC { MipLevels: 1, ArraySize: 1, SampleCount: 1, Usage: D3D11_USAGE_STAGING, CPUAccessFlags: D3D11_CPU_ACCESS_READ, ..src };
@@ -509,11 +596,34 @@ impl Device {
         // SAFETY: CopySubresourceRegion es la posicion 46: subrecurso `sub` del origen al 0 del
         // destino, en (0, 0), sin caja (todo). Mismo formato y tamano.
         unsafe {
-            com_call!(self.context.as_ptr(), 46, fn(*mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const c_void), staging.tex.as_ptr(), 0, 0, 0, 0, tex.as_ptr(), sub, std::ptr::null())
+            com_call!(
+                self.context.as_ptr(),
+                46,
+                fn(*mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const c_void),
+                staging.tex.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                tex.as_ptr(),
+                sub,
+                std::ptr::null()
+            )
         };
         let mut m = MAPPED_SUBRESOURCE { pData: std::ptr::null_mut(), RowPitch: 0, DepthPitch: 0 };
         // SAFETY: Map (14) de lectura del subrecurso 0 de una textura de staging.
-        hr_check(unsafe { com_call!(self.context.as_ptr(), 14, fn(*mut c_void, u32, u32, u32, *mut MAPPED_SUBRESOURCE) -> HRESULT, staging.tex.as_ptr(), 0, D3D11_MAP_READ, 0, &mut m) })?;
+        hr_check(unsafe {
+            com_call!(
+                self.context.as_ptr(),
+                14,
+                fn(*mut c_void, u32, u32, u32, *mut MAPPED_SUBRESOURCE) -> HRESULT,
+                staging.tex.as_ptr(),
+                0,
+                D3D11_MAP_READ,
+                0,
+                &mut m
+            )
+        })?;
         let (w, h) = (src.Width as usize, src.Height as usize);
         let mut out = Vec::with_capacity(w * h * 3 / 2);
         if !m.pData.is_null() && m.RowPitch as usize >= w {
@@ -534,7 +644,12 @@ impl Device {
     pub(super) fn render_target(&self, tex: &Texture) -> io::Result<ComPtr> {
         let mut v = std::ptr::null_mut();
         // SAFETY: CreateRenderTargetView es la posicion 9; descripcion nula = la del recurso.
-        unsafe { ComPtr::from_out(com_call!(self.device.as_ptr(), 9, fn(*mut c_void, *const c_void, *mut *mut c_void) -> HRESULT, tex.tex.as_ptr(), std::ptr::null(), &mut v), v) }
+        unsafe {
+            ComPtr::from_out(
+                com_call!(self.device.as_ptr(), 9, fn(*mut c_void, *const c_void, *mut *mut c_void) -> HRESULT, tex.tex.as_ptr(), std::ptr::null(), &mut v),
+                v,
+            )
+        }
     }
 
     /// Crea un programa con codigo ya compilado por [`compile`].
@@ -542,10 +657,47 @@ impl Device {
         let (mut vs, mut ps, mut s) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
         // SAFETY: CreateVertexShader (12) y CreatePixelShader (15) validan el codigo que reciben
         // con su longitud; sin enlace de clases.
-        let vs = unsafe { ComPtr::from_out(com_call!(self.device.as_ptr(), 12, fn(*const c_void, usize, *mut c_void, *mut *mut c_void) -> HRESULT, vertex.as_ptr().cast(), vertex.len(), std::ptr::null_mut(), &mut vs), vs)? };
+        let vs = unsafe {
+            ComPtr::from_out(
+                com_call!(
+                    self.device.as_ptr(),
+                    12,
+                    fn(*const c_void, usize, *mut c_void, *mut *mut c_void) -> HRESULT,
+                    vertex.as_ptr().cast(),
+                    vertex.len(),
+                    std::ptr::null_mut(),
+                    &mut vs
+                ),
+                vs,
+            )?
+        };
         // SAFETY: igual que arriba.
-        let ps = unsafe { ComPtr::from_out(com_call!(self.device.as_ptr(), 15, fn(*const c_void, usize, *mut c_void, *mut *mut c_void) -> HRESULT, pixel.as_ptr().cast(), pixel.len(), std::ptr::null_mut(), &mut ps), ps)? };
-        let sd = SAMPLER_DESC { Filter: 0x15, AddressU: 3, AddressV: 3, AddressW: 3, MipLODBias: 0.0, MaxAnisotropy: 1, ComparisonFunc: 1, BorderColor: [0.0; 4], MinLOD: 0.0, MaxLOD: f32::MAX };
+        let ps = unsafe {
+            ComPtr::from_out(
+                com_call!(
+                    self.device.as_ptr(),
+                    15,
+                    fn(*const c_void, usize, *mut c_void, *mut *mut c_void) -> HRESULT,
+                    pixel.as_ptr().cast(),
+                    pixel.len(),
+                    std::ptr::null_mut(),
+                    &mut ps
+                ),
+                ps,
+            )?
+        };
+        let sd = SAMPLER_DESC {
+            Filter: 0x15,
+            AddressU: 3,
+            AddressV: 3,
+            AddressW: 3,
+            MipLODBias: 0.0,
+            MaxAnisotropy: 1,
+            ComparisonFunc: 1,
+            BorderColor: [0.0; 4],
+            MinLOD: 0.0,
+            MaxLOD: f32::MAX,
+        };
         // SAFETY: CreateSamplerState es la posicion 23; filtro lineal y bordes fijos.
         let sampler = unsafe { ComPtr::from_out(com_call!(self.device.as_ptr(), 23, fn(*const SAMPLER_DESC, *mut *mut c_void) -> HRESULT, &sd, &mut s), s)? };
         Ok(Program { vs, ps, sampler })
@@ -559,7 +711,12 @@ impl Device {
         }
         let mut srv = std::ptr::null_mut();
         // SAFETY: CreateShaderResourceView es la posicion 7; descripcion nula = la del recurso.
-        let srv = unsafe { ComPtr::from_out(com_call!(self.device.as_ptr(), 7, fn(*mut c_void, *const c_void, *mut *mut c_void) -> HRESULT, src.tex.as_ptr(), std::ptr::null(), &mut srv), srv)? };
+        let srv = unsafe {
+            ComPtr::from_out(
+                com_call!(self.device.as_ptr(), 7, fn(*mut c_void, *const c_void, *mut *mut c_void) -> HRESULT, src.tex.as_ptr(), std::ptr::null(), &mut srv),
+                srv,
+            )?
+        };
         let rtv = self.render_target(dst)?;
         let vp = VIEWPORT { x: 0.0, y: 0.0, w: dst.width as f32, h: dst.height as f32, min_depth: 0.0, max_depth: 1.0 };
         let c = self.context.as_ptr();

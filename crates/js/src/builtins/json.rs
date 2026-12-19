@@ -590,7 +590,8 @@ impl Ser {
 
 fn stringify(rt: &mut Runtime, a: Args) -> Res<Value> {
     let (value, replacer, space) = (rt.arg(&a, 0), rt.arg(&a, 1), rt.arg(&a, 2));
-    let mut ser = Ser { out: StrBuf::new(), replacer: Value::UNDEFINED, allow: None, gap: Str::EMPTY, stack: Vec::new(), shapes: IdMap::default(), gc: rt.heap.gc_count };
+    let mut ser =
+        Ser { out: StrBuf::new(), replacer: Value::UNDEFINED, allow: None, gap: Str::EMPTY, stack: Vec::new(), shapes: IdMap::default(), gc: rt.heap.gc_count };
     if rt.is_callable(replacer) {
         ser.replacer = replacer;
     } else if rt.is_array(replacer)?

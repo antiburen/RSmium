@@ -1,10 +1,10 @@
 //! Paginas internas del gestor de contrasenas (`rsm://contrasenas/`) y de direcciones
 //! (`rsm://ajustes/direcciones`).
 
+use super::super::Shared;
 use super::super::autofill::{EditTarget, PwAction};
 use super::super::cmd::PageAction;
 use super::super::window::{BrowserWindow, Focus, Hit};
-use super::super::Shared;
 use super::{Pg, column, page_title};
 use crate::passwords::store::{PREF_ADDRESSES, PREF_INCOGNITO, PREF_OFFER_SAVE, display_origin};
 use crate::strings as s;
@@ -18,7 +18,18 @@ fn form_field(g: &mut Pg, w: &BrowserWindow, r: Rect, label: &str, n: usize, sec
     let f = Rect::new(r.x, r.y + 18.0, r.w, 32.0);
     let active = w.focus == Focus::PageField && w.page_ui.form_field == n;
     let hot = g.act(f, PageAction::Pw(PwAction::EditField(n)));
-    g.p.stroke_rrect(f, 6.0, if active { 2.0 } else { 1.0 }, if active { t.focus_ring } else if hot { t.text_dim } else { t.separator });
+    g.p.stroke_rrect(
+        f,
+        6.0,
+        if active { 2.0 } else { 1.0 },
+        if active {
+            t.focus_ring
+        } else if hot {
+            t.text_dim
+        } else {
+            t.separator
+        },
+    );
     let text = w.page_ui.form.get(n).map(|e| e.text.clone()).unwrap_or_default();
     let shown = if secret && !active { "\u{2022}".repeat(text.chars().count().min(32)) } else { text };
     let tw = g.p.text_in(&shown, Rect::new(f.x + 8.0, f.y, f.w - 16.0, f.h), 13.0, t.text, false, Align::Left);
@@ -118,7 +129,8 @@ pub(super) fn passwords(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
         let pw = if shown { c.password.clone() } else { "\u{2022}".repeat(10) };
         g.p.text_in(&pw, Rect::new(row.x + cw * 0.42, row.y, cw * 0.22, row.h), 13.0, t.text, false, Align::Left);
         let bx = row.right() - 4.0;
-        let b = |g: &mut Pg, k: f32, label: &str, act: PwAction| g.button(Rect::new(bx - k * 76.0, row.y + 12.0, 70.0, 32.0), label, PageAction::Pw(act), false);
+        let b =
+            |g: &mut Pg, k: f32, label: &str, act: PwAction| g.button(Rect::new(bx - k * 76.0, row.y + 12.0, 70.0, 32.0), label, PageAction::Pw(act), false);
         b(g, 4.0, if shown { s::PW_HIDE } else { s::PW_SHOW }, PwAction::Reveal(i));
         b(g, 3.0, s::PW_COPY, PwAction::Copy(i));
         b(g, 2.0, s::PW_EDIT, PwAction::Edit(i));

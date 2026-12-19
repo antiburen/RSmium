@@ -31,9 +31,7 @@ impl CssWide {
     }
 
     fn from_keyword(s: &str) -> Option<Self> {
-        [Self::Initial, Self::Inherit, Self::Unset, Self::Revert, Self::RevertLayer]
-            .into_iter()
-            .find(|k| k.as_str().eq_ignore_ascii_case(s))
+        [Self::Initial, Self::Inherit, Self::Unset, Self::Revert, Self::RevertLayer].into_iter().find(|k| k.as_str().eq_ignore_ascii_case(s))
     }
 }
 
@@ -164,11 +162,7 @@ impl PropertyId {
             return Some(Self::Custom(name.into()));
         }
         let name = lower(name);
-        let find = |n: &str| {
-            LonghandId::from_name(n)
-                .map(Self::Longhand)
-                .or_else(|| ShorthandId::from_name(n).map(Self::Shorthand))
-        };
+        let find = |n: &str| LonghandId::from_name(n).map(Self::Longhand).or_else(|| ShorthandId::from_name(n).map(Self::Shorthand));
         if let Some(id) = find(&name) {
             return Some(id);
         }
@@ -177,8 +171,7 @@ impl PropertyId {
         }
         let bare = name.strip_prefix("-webkit-").or_else(|| name.strip_prefix("-moz-"))?;
         let sub = |p: &str| bare.strip_prefix(p).is_some_and(|r| r.starts_with('-'));
-        let known =
-            PREFIXED.contains(&bare) || sub("transform") || sub("transition") || sub("perspective");
+        let known = PREFIXED.contains(&bare) || sub("transform") || sub("transition") || sub("perspective");
         if known { find(bare) } else { None }
     }
 
@@ -203,10 +196,7 @@ impl PropertyId {
 
 /// Longhands que restablece `all`: todas menos `direction` y `unicode-bidi`.
 fn all_longhands() -> impl Iterator<Item = LonghandId> {
-    LonghandId::ALL
-        .iter()
-        .copied()
-        .filter(|id| !matches!(id, LonghandId::direction | LonghandId::unicode_bidi))
+    LonghandId::ALL.iter().copied().filter(|id| !matches!(id, LonghandId::direction | LonghandId::unicode_bidi))
 }
 
 /// Opciones con las que se interpreta el texto de una hoja o de un atributo `style`.
@@ -221,15 +211,9 @@ pub struct ParseOptions {
 /// Separa `!important` del final del valor. Devuelve el numero de tokens que quedan.
 fn split_important(p: &Parser) -> (usize, bool) {
     let toks = p.tokens();
-    let mut significant =
-        toks.iter().enumerate().rev().filter(|(_, t)| t.token != Token::Whitespace);
+    let mut significant = toks.iter().enumerate().rev().filter(|(_, t)| t.token != Token::Whitespace);
     match (significant.next(), significant.next()) {
-        (Some((_, a)), Some((i, b)))
-            if matches!(&a.token, Token::Ident(s) if s.eq_ignore_ascii_case("important"))
-                && b.token == Token::Delim('!') =>
-        {
-            (i, true)
-        }
+        (Some((_, a)), Some((i, b))) if matches!(&a.token, Token::Ident(s) if s.eq_ignore_ascii_case("important")) && b.token == Token::Delim('!') => (i, true),
         _ => (toks.len(), false),
     }
 }
@@ -238,15 +222,7 @@ fn split_important(p: &Parser) -> (usize, bool) {
 fn tokens_are_sane(p: &Parser) -> bool {
     let mut q = p.clone();
     while let Some(t) = q.skip_component() {
-        if matches!(
-            t,
-            Token::BadString
-                | Token::BadUrl
-                | Token::ParenClose
-                | Token::SquareClose
-                | Token::CurlyClose
-                | Token::Delim('!')
-        ) {
+        if matches!(t, Token::BadString | Token::BadUrl | Token::ParenClose | Token::SquareClose | Token::CurlyClose | Token::Delim('!')) {
             return false;
         }
     }
@@ -255,12 +231,7 @@ fn tokens_are_sane(p: &Parser) -> bool {
 
 /// Interpreta una declaracion y anade sus longhands a `out`. `false` si no es valida.
 #[doc(hidden)] // interno de rsm-css
-pub fn parse_declaration(
-    name: &str,
-    value: &Parser,
-    opts: &ParseOptions,
-    out: &mut Vec<Declaration>,
-) -> bool {
+pub fn parse_declaration(name: &str, value: &Parser, opts: &ParseOptions, out: &mut Vec<Declaration>) -> bool {
     let Some(id) = PropertyId::parse(name) else { return false };
     let (keep, important) = split_important(value);
     let mut p = value.clone();
@@ -272,14 +243,7 @@ pub fn parse_declaration(
     };
     let (has_vars, deps) = references(p.tokens());
     let raw = |shorthand, deps: Vec<Box<str>>| {
-        Value::Raw(Rc::new(RawValue {
-            text: text.into(),
-            has_vars,
-            shorthand,
-            deps: deps.into(),
-            base: opts.base.clone(),
-            quirks: opts.quirks,
-        }))
+        Value::Raw(Rc::new(RawValue { text: text.into(), has_vars, shorthand, deps: deps.into(), base: opts.base.clone(), quirks: opts.quirks }))
     };
     let mut push = |id: LonghandId, value: Value| {
         out.push(Declaration { id: DeclId::Longhand(id), value, important });
@@ -412,8 +376,7 @@ impl DeclarationBlock {
     /// Declaraciones de las longhands de un shorthand, si estan todas y con igual prioridad.
     fn shorthand_parts(&self, sh: ShorthandId) -> Option<Vec<&Declaration>> {
         let ids = PropertyId::Shorthand(sh).longhands();
-        let parts: Vec<&Declaration> =
-            ids.iter().map(|l| self.find(&DeclId::Longhand(*l))).collect::<Option<_>>()?;
+        let parts: Vec<&Declaration> = ids.iter().map(|l| self.find(&DeclId::Longhand(*l))).collect::<Option<_>>()?;
         let important = parts.first()?.important;
         parts.iter().all(|d| d.important == important).then_some(parts)
     }
@@ -427,12 +390,10 @@ impl DeclarationBlock {
                 let same = |d: &&Declaration| matches!(&d.value, Value::Raw(o) if Rc::ptr_eq(o, r));
                 (r.shorthand == Some(sh) && parts.iter().all(same)).then(|| r.text.to_string())
             }
-            Value::Parsed(_) => {
-                shorthand::serialize(sh, &|l| match &self.find(&DeclId::Longhand(l))?.value {
-                    Value::Parsed(v) => Some(v.clone()),
-                    _ => None,
-                })
-            }
+            Value::Parsed(_) => shorthand::serialize(sh, &|l| match &self.find(&DeclId::Longhand(l))?.value {
+                Value::Parsed(v) => Some(v.clone()),
+                _ => None,
+            }),
         }
     }
 
@@ -459,27 +420,15 @@ impl DeclarationBlock {
     /// `getPropertyPriority()`.
     pub fn property_is_important(&self, name: &str) -> bool {
         match PropertyId::parse(name) {
-            Some(PropertyId::Shorthand(s)) => {
-                self.shorthand_parts(s).is_some_and(|p| p[0].important)
-            }
-            Some(PropertyId::Longhand(l)) => {
-                self.find(&DeclId::Longhand(l)).is_some_and(|d| d.important)
-            }
-            Some(PropertyId::Custom(n)) => {
-                self.find(&DeclId::Custom(n)).is_some_and(|d| d.important)
-            }
+            Some(PropertyId::Shorthand(s)) => self.shorthand_parts(s).is_some_and(|p| p[0].important),
+            Some(PropertyId::Longhand(l)) => self.find(&DeclId::Longhand(l)).is_some_and(|d| d.important),
+            Some(PropertyId::Custom(n)) => self.find(&DeclId::Custom(n)).is_some_and(|d| d.important),
             None => false,
         }
     }
 
     /// `setProperty()`: un valor vacio elimina la propiedad. Devuelve si el bloque cambio.
-    pub fn set_property(
-        &mut self,
-        name: &str,
-        value: &str,
-        important: bool,
-        opts: &ParseOptions,
-    ) -> bool {
+    pub fn set_property(&mut self, name: &str, value: &str, important: bool, opts: &ParseOptions) -> bool {
         if value.trim().is_empty() {
             return self.remove_property(name).is_some();
         }
@@ -546,11 +495,7 @@ impl DeclarationBlock {
             self.decls.len() >= all_count && self.decls.iter().filter(same).count() == all_count
         });
         if let Some((_, k, important)) = all {
-            out.push_str(&format!(
-                "all: {}{};",
-                k.as_str(),
-                if important { " !important" } else { "" }
-            ));
+            out.push_str(&format!("all: {}{};", k.as_str(), if important { " !important" } else { "" }));
             done.extend(self.decls.iter().filter_map(wide).filter(|w| w.1 == k).map(|w| w.0));
         }
         let mut emit = |name: &str, value: &str, important: bool| {
@@ -606,11 +551,7 @@ impl DeclarationBlock {
 /// Lee solo declaraciones, saltando cualquier otra cosa hasta el siguiente `;`.
 // Interno de rsm-css: lo usa el analizador de hojas.
 #[doc(hidden)]
-pub fn parse_declarations_only(
-    p: &mut Parser,
-    opts: &ParseOptions,
-    out: &mut Vec<Declaration>,
-) {
+pub fn parse_declarations_only(p: &mut Parser, opts: &ParseOptions, out: &mut Vec<Declaration>) {
     for (name, value) in descriptors(p) {
         parse_declaration(name, &value, opts, out);
     }

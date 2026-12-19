@@ -325,7 +325,10 @@ fn child_body(chan: &Channel) {
     };
     match r {
         Ok(d) => {
-            let _ = chan.send(format!("decodificado|{}|{}|{}|{}|{}|{}|{}", d.video_frames, d.width, d.height, d.audio_frames, d.audio_rate, d.audio_energy, d.duration).as_bytes());
+            let _ = chan.send(
+                format!("decodificado|{}|{}|{}|{}|{}|{}|{}", d.video_frames, d.width, d.height, d.audio_frames, d.audio_rate, d.audio_energy, d.duration)
+                    .as_bytes(),
+            );
         }
         Err(e) => {
             let _ = chan.send(format!("error|{e}").as_bytes());
@@ -378,7 +381,8 @@ fn run_child(data: &[u8], base: SandboxConfig) -> (Vec<String>, Option<u32>, boo
     let shm = SharedMemory::create(data.len()).unwrap();
     shm.write(0, data).unwrap();
     let h = shm.share_with(std::os::windows::io::AsHandle::as_handle(&child), SharedAccess::ReadOnly).unwrap();
-    let params = format!("{}\n{}\n{}\n{}\n{}", h.0, data.len(), tcp.local_addr().unwrap(), secret.display(), rsm_sys::system::system_directory().unwrap().display());
+    let params =
+        format!("{}\n{}\n{}\n{}\n{}", h.0, data.len(), tcp.local_addr().unwrap(), secret.display(), rsm_sys::system::system_directory().unwrap().display());
     let mut lines = Vec::new();
     loop {
         let m = match chan.recv() {

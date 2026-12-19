@@ -570,7 +570,10 @@ pub(super) fn init(rt: &mut Runtime, intl: ObjId) {
     for (i, n) in ["maximize", "minimize", "toString"].into_iter().enumerate() {
         rt.method_magic(p, n, 0, locale_method, i as i32);
     }
-    for (i, n) in ["baseName", "calendar", "caseFirst", "collation", "hourCycle", "numeric", "numberingSystem", "language", "script", "region", "variants"].into_iter().enumerate() {
+    for (i, n) in ["baseName", "calendar", "caseFirst", "collation", "hourCycle", "numeric", "numberingSystem", "language", "script", "region", "variants"]
+        .into_iter()
+        .enumerate()
+    {
         rt.getter_magic(p, n, locale_getter, i as i32);
     }
     rt.tag(p, "Intl.Locale");
@@ -599,7 +602,9 @@ mod tests {
         ] {
             assert_eq!(canonical(a).as_deref(), Some(b), "{a}");
         }
-        for bad in ["", "e", "en-", "en--US", "abcd", "en-u", "en-a-b-a-c", "en-fonipa-fonipa", "i-klingon", "en_US", "x-private", "root", "en-u-ca-gregory-u-nu-latn"] {
+        for bad in
+            ["", "e", "en-", "en--US", "abcd", "en-u", "en-a-b-a-c", "en-fonipa-fonipa", "i-klingon", "en_US", "x-private", "root", "en-u-ca-gregory-u-nu-latn"]
+        {
             assert_eq!(canonical(bad), None, "{bad}");
         }
     }

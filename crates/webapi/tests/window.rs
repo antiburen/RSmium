@@ -145,7 +145,8 @@ fn foco() {
 
 #[test]
 fn estado_de_controles_para_el_integrador() {
-    let (mut w, _) = window_with("<input id=t value=a><input id=c type=checkbox><select id=s><option>x<option id=o>y</select><p id=p>", WindowOptions::default());
+    let (mut w, _) =
+        window_with("<input id=t value=a><input id=c type=checkbox><select id=s><option>x<option id=o>y</select><p id=p>", WindowOptions::default());
     let id = |w: &Window, id: &str| w.document().element_by_id(id).unwrap();
     assert_eq!(w.control_state(id(&w, "t")).unwrap().value, "a");
     assert!(w.control_state(id(&w, "p")).is_none());
@@ -199,7 +200,10 @@ fn css_supports_escape_y_report_error() {
 #[test]
 fn load_se_dispara_una_vez() {
     let (mut w, _) = common::window();
-    common::js(&mut w, "window.n = []; for (const t of ['load', 'pageshow']) addEventListener(t, () => n.push(t)); document.addEventListener('readystatechange', () => n.push(document.readyState)); 1");
+    common::js(
+        &mut w,
+        "window.n = []; for (const t of ['load', 'pageshow']) addEventListener(t, () => n.push(t)); document.addEventListener('readystatechange', () => n.push(document.readyState)); 1",
+    );
     w.fire_load();
     let first = common::js(&mut w, "n.join()");
     assert!(first.ends_with("load,pageshow"), "{first}");

@@ -741,9 +741,7 @@ fn registry_define(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
     } else {
         let d = cx.doc();
         let root = d.root();
-        d.shadow_including_inclusive_descendants(root)
-            .filter(|&n| d.element(n).is_some_and(|e| e.namespace == Namespace::Html && e.name == *local))
-            .collect()
+        d.shadow_including_inclusive_descendants(root).filter(|&n| d.element(n).is_some_and(|e| e.namespace == Namespace::Html && e.name == *local)).collect()
     };
     push_queue(cx);
     for el in candidates {

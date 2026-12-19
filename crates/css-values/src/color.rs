@@ -85,16 +85,7 @@ impl ColorSpace {
 
     /// Admite `color(espacio ...)`.
     fn is_predefined(self) -> bool {
-        !matches!(
-            self,
-            Self::Legacy
-                | Self::Hsl
-                | Self::Hwb
-                | Self::Lab
-                | Self::Lch
-                | Self::Oklab
-                | Self::Oklch
-        )
+        !matches!(self, Self::Legacy | Self::Hsl | Self::Hwb | Self::Lab | Self::Lch | Self::Oklab | Self::Oklch)
     }
 }
 
@@ -109,9 +100,7 @@ pub struct AbsColor {
 impl PartialEq for AbsColor {
     fn eq(&self, o: &Self) -> bool {
         let same = |a: f32, b: f32| a == b || (a.is_nan() && b.is_nan());
-        self.space == o.space
-            && same(self.alpha, o.alpha)
-            && self.c.iter().zip(o.c).all(|(a, b)| same(*a, b))
+        self.space == o.space && same(self.alpha, o.alpha) && self.c.iter().zip(o.c).all(|(a, b)| same(*a, b))
     }
 }
 
@@ -334,8 +323,7 @@ impl Color {
     /// Con `hashless`, admite el hexadecimal sin `#` del modo quirks.
     pub fn parse_with(p: &mut Parser, cx: &Ctx, hashless: bool) -> Option<Self> {
         p.attempt(|p| match p.next()? {
-            Token::Ident(name) => named(&lower(name), cx)
-                .or_else(|| if hashless { hex(name).map(Self::Abs) } else { None }),
+            Token::Ident(name) => named(&lower(name), cx).or_else(|| if hashless { hex(name).map(Self::Abs) } else { None }),
             Token::Hash { value, .. } => hex(value).map(Self::Abs),
             Token::Function(name) => {
                 let inner = p.nested();
@@ -375,22 +363,14 @@ impl Color {
         if self.depth().max(other.depth()) > 32 {
             return if t < 0.5 { self.clone() } else { other.clone() };
         }
-        let mix = ColorMix {
-            space: ColorSpace::Srgb,
-            hue: HueMethod::Shorter,
-            a: self.clone(),
-            b: other.clone(),
-            weight: t,
-            alpha: 1.0,
-        };
+        let mix = ColorMix { space: ColorSpace::Srgb, hue: HueMethod::Shorter, a: self.clone(), b: other.clone(), weight: t, alpha: 1.0 };
         Self::Mix(mix.into())
     }
 }
 
 impl ColorMix {
     fn resolve(&self, current: AbsColor) -> AbsColor {
-        let mut c =
-            self.a.resolve(current).mix(self.b.resolve(current), self.weight, self.space, self.hue);
+        let mut c = self.a.resolve(current).mix(self.b.resolve(current), self.weight, self.space, self.hue);
         if matches!(c.space, ColorSpace::Hsl | ColorSpace::Hwb) {
             c = c.convert(ColorSpace::Srgb);
         }
@@ -444,12 +424,9 @@ fn system_color(name: &str, dark: &dyn Fn() -> bool) -> Option<AbsColor> {
         "activetext" | "-webkit-activelink" => (0xff0000, 0xff9e9e),
         "buttonface" | "threedface" => (0xefefef, 0x6b6b6b),
         "buttontext" | "captiontext" => (0x000000, 0xffffff),
-        "buttonborder" | "activeborder" | "inactiveborder" | "windowframe" | "threedhighlight"
-        | "threedlightshadow" | "threedshadow" | "threeddarkshadow" | "buttonhighlight"
-        | "buttonshadow" => (0x767676, 0x858585),
-        "field" | "menu" | "infobackground" | "scrollbar" | "activecaption" | "inactivecaption" => {
-            (0xffffff, 0x3b3b3b)
-        }
+        "buttonborder" | "activeborder" | "inactiveborder" | "windowframe" | "threedhighlight" | "threedlightshadow" | "threedshadow" | "threeddarkshadow"
+        | "buttonhighlight" | "buttonshadow" => (0x767676, 0x858585),
+        "field" | "menu" | "infobackground" | "scrollbar" | "activecaption" | "inactivecaption" => (0xffffff, 0x3b3b3b),
         "fieldtext" => (0x000000, 0xffffff),
         "highlight" | "selecteditem" | "accentcolor" => (0x1967d2, 0x8ab4f8),
         "highlighttext" | "selecteditemtext" | "accentcolortext" => (0xffffff, 0x000000),
@@ -520,9 +497,7 @@ fn function(name: &str, mut p: Parser, cx: &Ctx) -> Option<Color> {
             }
             let a = alpha(p, cx, legacy)?;
             // La sintaxis heredada pierde los `none`.
-            AbsColor::new(ColorSpace::Legacy, c.map(|v| zero_nan(v / 255.0).clamp(0.0, 1.0)), {
-                zero_nan(a)
-            })
+            AbsColor::new(ColorSpace::Legacy, c.map(|v| zero_nan(v / 255.0).clamp(0.0, 1.0)), { zero_nan(a) })
         }
         "hsl" | "hsla" => {
             let h = hue(p, cx)?;
@@ -550,11 +525,7 @@ fn function(name: &str, mut p: Parser, cx: &Ctx) -> Option<Color> {
             AbsColor::new(ColorSpace::Legacy, rgb, zero_nan(a))
         }
         "lab" | "oklab" => {
-            let (space, l_max, ab) = if name == "lab" {
-                (ColorSpace::Lab, 100.0, 125.0)
-            } else {
-                (ColorSpace::Oklab, 1.0, 0.4)
-            };
+            let (space, l_max, ab) = if name == "lab" { (ColorSpace::Lab, 100.0, 125.0) } else { (ColorSpace::Oklab, 1.0, 0.4) };
             let l = component(p, cx, l_max)?.0;
             let a = component(p, cx, ab)?.0;
             let b = component(p, cx, ab)?.0;
@@ -562,11 +533,7 @@ fn function(name: &str, mut p: Parser, cx: &Ctx) -> Option<Color> {
             AbsColor::new(space, [l, a, b], alpha(p, cx, false)?)
         }
         "lch" | "oklch" => {
-            let (space, l_max, c_max) = if name == "lch" {
-                (ColorSpace::Lch, 100.0, 150.0)
-            } else {
-                (ColorSpace::Oklch, 1.0, 0.4)
-            };
+            let (space, l_max, c_max) = if name == "lch" { (ColorSpace::Lch, 100.0, 150.0) } else { (ColorSpace::Oklch, 1.0, 0.4) };
             let l = component(p, cx, l_max)?.0;
             let c = component(p, cx, c_max)?.0;
             let h = hue(p, cx)?;
@@ -603,8 +570,7 @@ fn function(name: &str, mut p: Parser, cx: &Ctx) -> Option<Color> {
             if total <= 0.0 {
                 return None;
             }
-            let mix =
-                ColorMix { space, hue, weight: pb / total, alpha: (total / 100.0).min(1.0), a, b };
+            let mix = ColorMix { space, hue, weight: pb / total, alpha: (total / 100.0).min(1.0), a, b };
             return Some(match (&mix.a, &mix.b) {
                 (Color::Abs(_), Color::Abs(_)) => Color::Abs(mix.resolve(AbsColor::BLACK)),
                 _ => Color::Mix(mix.into()),
@@ -622,10 +588,7 @@ fn function(name: &str, mut p: Parser, cx: &Ctx) -> Option<Color> {
         _ => return None,
     };
     p.finish()?;
-    let c = AbsColor {
-        c: if color.space == ColorSpace::Legacy { color.c.map(clamp01) } else { color.c },
-        ..color
-    };
+    let c = AbsColor { c: if color.space == ColorSpace::Legacy { color.c.map(clamp01) } else { color.c }, ..color };
     Some(Color::Abs(c))
 }
 
@@ -761,22 +724,10 @@ fn to_xyz(space: ColorSpace, c: V3) -> V3 {
         S::DisplayP3 => mul(&P3, c.map(srgb_decode)),
         S::A98Rgb => mul(&A98, c.map(|v| signed(v, |a| a.powf(563.0 / 256.0)))),
         S::ProphotoRgb => {
-            let lin =
-                c.map(|v| signed(v, |a| if a <= 16.0 / 512.0 { a / 16.0 } else { a.powf(1.8) }));
+            let lin = c.map(|v| signed(v, |a| if a <= 16.0 / 512.0 { a / 16.0 } else { a.powf(1.8) }));
             mul(&inverse(&D65_TO_D50), mul(&PROPHOTO, lin))
         }
-        S::Rec2020 => mul(
-            &REC2020,
-            c.map(|v| {
-                signed(v, |a| {
-                    if a < REC_B * 4.5 {
-                        a / 4.5
-                    } else {
-                        ((a + REC_A - 1.0) / REC_A).powf(1.0 / 0.45)
-                    }
-                })
-            }),
-        ),
+        S::Rec2020 => mul(&REC2020, c.map(|v| signed(v, |a| if a < REC_B * 4.5 { a / 4.5 } else { ((a + REC_A - 1.0) / REC_A).powf(1.0 / 0.45) }))),
         S::XyzD65 => c,
         S::XyzD50 => mul(&inverse(&D65_TO_D50), c),
         S::Lch => to_xyz(S::Lab, polar(c)),
@@ -807,11 +758,8 @@ fn from_xyz(xyz: V3, to: ColorSpace) -> V3 {
         S::SrgbLinear => mul(&inverse(&SRGB), xyz),
         S::DisplayP3 => mul(&inverse(&P3), xyz).map(srgb_encode),
         S::A98Rgb => mul(&inverse(&A98), xyz).map(|v| signed(v, |a| a.powf(256.0 / 563.0))),
-        S::ProphotoRgb => mul(&inverse(&PROPHOTO), mul(&D65_TO_D50, xyz))
-            .map(|v| signed(v, |a| if a >= 1.0 / 512.0 { a.powf(1.0 / 1.8) } else { 16.0 * a })),
-        S::Rec2020 => mul(&inverse(&REC2020), xyz).map(|v| {
-            signed(v, |a| if a > REC_B { REC_A * a.powf(0.45) - (REC_A - 1.0) } else { 4.5 * a })
-        }),
+        S::ProphotoRgb => mul(&inverse(&PROPHOTO), mul(&D65_TO_D50, xyz)).map(|v| signed(v, |a| if a >= 1.0 / 512.0 { a.powf(1.0 / 1.8) } else { 16.0 * a })),
+        S::Rec2020 => mul(&inverse(&REC2020), xyz).map(|v| signed(v, |a| if a > REC_B { REC_A * a.powf(0.45) - (REC_A - 1.0) } else { 4.5 * a })),
         S::XyzD65 => xyz,
         S::XyzD50 => mul(&D65_TO_D50, xyz),
         S::Lch => rect(from_xyz(xyz, S::Lab)),

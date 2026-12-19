@@ -329,7 +329,14 @@ impl<M: SharedBytes> FrameWriter<M> {
     /// Escribe un fotograma en un hueco libre y lo publica. `rows` recibe el numero de fila y
     /// devuelve su contenido: primero las de luminancia (`width` bytes) y despues, con
     /// `chroma = true`, las de crominancia entrelazada.
-    pub fn publish<C: SharedBytes>(&mut self, control: &Control<C>, time: i64, matrix: u32, full_range: bool, mut rows: impl FnMut(bool, usize, &mut dyn FnMut(&[u8]))) {
+    pub fn publish<C: SharedBytes>(
+        &mut self,
+        control: &Control<C>,
+        time: i64,
+        matrix: u32,
+        full_range: bool,
+        mut rows: impl FnMut(bool, usize, &mut dyn FnMut(&[u8])),
+    ) {
         let l = self.layout;
         let slot = (self.front + 1) % FRAME_SLOTS;
         let base = l.slot(slot);
@@ -395,7 +402,12 @@ impl<M: SharedBytes> FrameReader<M> {
         let base = (slot < FRAME_SLOTS).then(|| self.layout.slot(slot))?;
         let serial = self.mem.load_u32(base);
         (serial != 0 && serial & 1 == 0).then(|| {
-            let info = FrameInfo { time: self.mem.load_u64(base + 8) as i64, matrix: self.mem.load_u32(base + 16), full_range: self.mem.load_u32(base + 20) != 0, serial };
+            let info = FrameInfo {
+                time: self.mem.load_u64(base + 8) as i64,
+                matrix: self.mem.load_u32(base + 16),
+                full_range: self.mem.load_u32(base + 20) != 0,
+                serial,
+            };
             (slot, info)
         })
     }
@@ -434,7 +446,8 @@ impl<M: SharedBytes> FrameReader<M> {
         if serial == 0 || serial & 1 != 0 {
             return None;
         }
-        let info = FrameInfo { time: self.mem.load_u64(base + 8) as i64, matrix: self.mem.load_u32(base + 16), full_range: self.mem.load_u32(base + 20) != 0, serial };
+        let info =
+            FrameInfo { time: self.mem.load_u64(base + 8) as i64, matrix: self.mem.load_u32(base + 16), full_range: self.mem.load_u32(base + 20) != 0, serial };
         let w = l.width as usize;
         self.uv_row = None;
         for r in 0..l.height as usize {
@@ -686,10 +699,12 @@ mod tests {
         let mut next = 0f32;
         let mut expect = 0f32;
         for round in 0..50 {
-            let chunk: Vec<f32> = (0..(round % 7 + 1) * 10).flat_map(|_| {
-                next += 1.0;
-                [next / 1e6, -next / 1e6]
-            }).collect();
+            let chunk: Vec<f32> = (0..(round % 7 + 1) * 10)
+                .flat_map(|_| {
+                    next += 1.0;
+                    [next / 1e6, -next / 1e6]
+                })
+                .collect();
             let wrote = w.write(&chunk);
             next -= (chunk.len() / 2 - wrote) as f32;
             let mut out = Vec::new();

@@ -1,7 +1,7 @@
 //! Aplicacion: ventanas, pestanas, navegacion, descargas, perfil y bucle de eventos.
 
-mod bfcache;
 pub mod autofill;
+mod bfcache;
 pub mod cmd;
 pub mod nav;
 pub mod omnibox;
@@ -199,7 +199,8 @@ impl Shared {
     }
 
     pub fn download_progress(&self, incognito: bool) -> Option<f32> {
-        let active: Vec<&Download> = self.downloads.iter().filter(|d| d.incognito == incognito && d.rec.state == profile::DL_IN_PROGRESS && d.rec.total > 0).collect();
+        let active: Vec<&Download> =
+            self.downloads.iter().filter(|d| d.incognito == incognito && d.rec.state == profile::DL_IN_PROGRESS && d.rec.total > 0).collect();
         if active.is_empty() {
             return None;
         }
@@ -559,7 +560,8 @@ impl App {
         }
         if self.last_mem.elapsed() > Duration::from_secs(5) {
             self.last_mem = Instant::now();
-            let low = self.low_mem.as_ref().is_some_and(|m| m.is_low().unwrap_or(false)) || rsm_sys::system::memory_status().is_ok_and(|m| m.load_percent >= 92);
+            let low =
+                self.low_mem.as_ref().is_some_and(|m| m.is_low().unwrap_or(false)) || rsm_sys::system::memory_status().is_ok_and(|m| m.load_percent >= 92);
             if low {
                 // Antes que descartar pestanas, lo que solo sirve para volver atras.
                 if self.windows.iter().any(|w| w.tabs.iter().any(|t| !t.bfcache.is_empty())) {
@@ -645,7 +647,13 @@ impl App {
             size: (dw, dh),
             position: if self.s.test { Some((30 + n * 30, 30 + n * 30)) } else { None },
             min_size: (480, 320),
-            frame: frame_options(if incognito { &crate::ui::theme::INCOGNITO } else if dark { &crate::ui::theme::DARK } else { &crate::ui::theme::LIGHT }),
+            frame: frame_options(if incognito {
+                &crate::ui::theme::INCOGNITO
+            } else if dark {
+                &crate::ui::theme::DARK
+            } else {
+                &crate::ui::theme::LIGHT
+            }),
             visible: true,
             activate: !self.s.test,
             accept_files: true,
@@ -967,7 +975,17 @@ impl App {
         let tab_id = self.windows[w].tabs[t].id;
         let decide = nav::spawn(fetch, self.s.inbox.clone(), self.s.in_flight.clone(), tab_id, nav_id);
         let tab = &mut self.windows[w].tabs[t];
-        tab.nav = Some(NavInFlight { id: nav_id, url, transition: tr, cancel: Some(cancel), decide: Some(decide), doc: None, replace: false, started: Instant::now(), referrer });
+        tab.nav = Some(NavInFlight {
+            id: nav_id,
+            url,
+            transition: tr,
+            cancel: Some(cancel),
+            decide: Some(decide),
+            doc: None,
+            replace: false,
+            started: Instant::now(),
+            referrer,
+        });
         tab.loading = true;
         tab.progress = 0.05;
         tab.load_start = Instant::now();
@@ -1169,7 +1187,16 @@ impl App {
         let render = m.is_empty()
             || m.starts_with("text/")
             || m.starts_with("image/")
-            || matches!(m.as_str(), "application/json" | "application/xml" | "application/xhtml+xml" | "application/javascript" | "application/ld+json" | "application/rss+xml" | "application/atom+xml");
+            || matches!(
+                m.as_str(),
+                "application/json"
+                    | "application/xml"
+                    | "application/xhtml+xml"
+                    | "application/javascript"
+                    | "application/ld+json"
+                    | "application/rss+xml"
+                    | "application/atom+xml"
+            );
         !render
     }
 
@@ -1258,7 +1285,8 @@ impl App {
         }
         let url = head.url.clone();
         tb.commit_entry(Entry { url: url.clone(), title: String::new(), favicon: None, post: false, doc: Some((page, doc)) }, tr, replace);
-        tb.cacheable = matches!(url.scheme(), "http" | "https") && !head.headers.get_list("cache-control").iter().any(|d| d.trim().eq_ignore_ascii_case("no-store"));
+        tb.cacheable =
+            matches!(url.scheme(), "http" | "https") && !head.headers.get_list("cache-control").iter().any(|d| d.trim().eq_ignore_ascii_case("no-store"));
         tb.view = View::Web;
         tb.security = match url.scheme() {
             "https" => head.security.tls.clone().map_or(Security::None, |i| Security::Secure(Box::new(i))),
@@ -1419,7 +1447,9 @@ impl App {
                         return;
                     }
                     // Solo el rectangulo del video: ni la pagina ni la interfaz se vuelven a pintar.
-                    win.damage_page(self.s.procs.videos(page).iter().map(|v| rsm_sys::window::Rect::new(v.area.x + cx, v.area.y + cy, v.area.width, v.area.height)));
+                    win.damage_page(
+                        self.s.procs.videos(page).iter().map(|v| rsm_sys::window::Rect::new(v.area.x + cx, v.area.y + cy, v.area.width, v.area.height)),
+                    );
                 }
             }
             PageEvent::Title { title, .. } => {
@@ -1511,7 +1541,8 @@ impl App {
                 self.windows[w].damage_strip();
             }
             PageEvent::Dialog { dialog, kind, message, default_text, origin, .. } => {
-                self.windows[w].tabs[t].dialog = Some(tab::PageDialog { page, id: dialog, kind, message, origin, edit: crate::ui::edit::TextEdit::new(&default_text) });
+                self.windows[w].tabs[t].dialog =
+                    Some(tab::PageDialog { page, id: dialog, kind, message, origin, edit: crate::ui::edit::TextEdit::new(&default_text) });
                 if active {
                     self.windows[w].focus = Focus::Dialog;
                 }
@@ -1733,7 +1764,9 @@ impl App {
             Cmd::Show(i) => {
                 if let Some(pos) = self.windows[w].tabs.iter().position(|t| t.is_internal() == Some(i)) {
                     self.activate_tab(w, pos);
-                } else if self.windows[w].tab().is_internal() == Some(Internal::NewTab) || matches!(i, Internal::ClearData) && self.windows[w].tab().is_internal().is_some() {
+                } else if self.windows[w].tab().is_internal() == Some(Internal::NewTab)
+                    || matches!(i, Internal::ClearData) && self.windows[w].tab().is_internal().is_some()
+                {
                     self.navigate_internal(w, active, i, Transition::Typed);
                 } else {
                     let t = self.new_tab(w, active + 1, true);
@@ -2123,7 +2156,9 @@ impl App {
                 let jar = self.s.normal.client.cookies();
                 if let Some(site) = key.strip_prefix(sa::EXCEPTION_PREFIX).and_then(sa::parse_site) {
                     jar.allow_third_party(&site, false);
-                } else if let Some((e, t)) = key.strip_prefix(sa::ACCESS_PREFIX).and_then(|k| k.split_once(' ')).and_then(|(e, t)| Some((sa::parse_site(e)?, sa::parse_site(t)?))) {
+                } else if let Some((e, t)) =
+                    key.strip_prefix(sa::ACCESS_PREFIX).and_then(|k| k.split_once(' ')).and_then(|(e, t)| Some((sa::parse_site(e)?, sa::parse_site(t)?)))
+                {
                     jar.set_storage_access(&e, &t, None);
                 }
                 self.s.profile.settings.permissions.retain(|(k, _)| *k != key);
@@ -2199,4 +2234,3 @@ pub fn frame_options(t: &crate::ui::theme::Theme) -> FrameOptions {
     let rgb = |c: rsm_gfx::Color| (u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b);
     FrameOptions { backdrop: rsm_sys::window::Backdrop::None, dark: Some(t.dark), caption_color: Some(rgb(t.frame)), border_color: Some(rgb(t.frame)) }
 }
-

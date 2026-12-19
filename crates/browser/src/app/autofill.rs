@@ -317,7 +317,9 @@ impl App {
                 }
             }
             PwAction::Edit(i) => {
-                if self.reauthenticate(w) && let Some(c) = self.s.autofill.store.get(i) {
+                if self.reauthenticate(w)
+                    && let Some(c) = self.s.autofill.store.get(i)
+                {
                     let ui = &mut self.windows[w].page_ui;
                     ui.form = [&c.username, &c.password]
                         .iter()
@@ -439,7 +441,11 @@ fn row_label(sh: &Shared, it: &Item) -> (String, String, Icon) {
             let ad = a.addresses.list.get(*i);
             (ad.map(|x| x.name.clone()).unwrap_or_default(), ad.map(Address::summary).unwrap_or_default(), Icon::Home)
         }
-        Item::Manage => (if a.suggest.as_ref().is_some_and(|x| x.field.role.is_credential()) { s::PW_MANAGE } else { s::PW_MANAGE_ADDRESSES }.into(), String::new(), Icon::Settings),
+        Item::Manage => (
+            if a.suggest.as_ref().is_some_and(|x| x.field.role.is_credential()) { s::PW_MANAGE } else { s::PW_MANAGE_ADDRESSES }.into(),
+            String::new(),
+            Icon::Settings,
+        ),
     }
 }
 
@@ -506,7 +512,14 @@ pub fn paint(w: &BrowserWindow, p: &mut Painter<Hit>, sh: &Shared, t: &Theme, c:
         p.hit(r, Hit::Overlay);
         let update = matches!(offer, Offer::Update { .. });
         p.icon(Icon::Lock, Rect::new(r.x + 20.0, r.y + 18.0, 20.0, 20.0), t.accent);
-        p.text_in(if update { s::PW_UPDATE_TITLE } else { s::PW_SAVE_TITLE }, Rect::new(r.x + 50.0, r.y + 14.0, r.w - 70.0, 28.0), 15.0, t.text, true, Align::Left);
+        p.text_in(
+            if update { s::PW_UPDATE_TITLE } else { s::PW_SAVE_TITLE },
+            Rect::new(r.x + 50.0, r.y + 14.0, r.w - 70.0, 28.0),
+            15.0,
+            t.text,
+            true,
+            Align::Left,
+        );
         let user = if offer.username().is_empty() { s::PW_NO_USERNAME } else { offer.username() };
         let site = crate::passwords::store::display_origin(offer.origin());
         p.text_in(&site, Rect::new(r.x + 20.0, r.y + 52.0, r.w - 40.0, 20.0), 12.0, t.text_dim, false, Align::Left);

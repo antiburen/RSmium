@@ -1,9 +1,9 @@
 //! Ventana del navegador: disposicion, foco, entrada y estado de la interfaz.
 
+use super::Shared;
 use super::cmd::{self, Cmd, MenuItem, PageAction};
 use super::omnibox::{self, Omnibox, SugKind};
 use super::tab::{Internal, Tab, View};
-use super::Shared;
 use crate::ui::edit::TextEdit;
 use crate::ui::{contains, theme, theme::Theme};
 use rsm_gfx::Rect;
@@ -480,7 +480,9 @@ impl BrowserWindow {
     /// Abre el omnibox para editar (Ctrl+L).
     pub fn focus_omnibox(&mut self, text: Option<String>) {
         self.close_overlay();
-        let t = text.unwrap_or_else(|| self.tab().display_url().filter(|u| Internal::from_url(u) != Some(Internal::NewTab)).map(|u| u.as_str().to_string()).unwrap_or_default());
+        let t = text.unwrap_or_else(|| {
+            self.tab().display_url().filter(|u| Internal::from_url(u) != Some(Internal::NewTab)).map(|u| u.as_str().to_string()).unwrap_or_default()
+        });
         self.omni.edit.set(&t);
         self.omni.typed = t;
         self.omni.focused = true;
@@ -537,7 +539,9 @@ impl BrowserWindow {
         let text = self.omni.edit.text.trim().to_string();
         self.blur_omnibox();
         match sel {
-            Some(sg) if self.omni.selected > 0 || sg.kind != SugKind::Search && sg.kind != SugKind::Url => out.push(if new_tab { Cmd::OpenInNewTab(sg.url, true) } else { Cmd::OpenUrl(sg.url) }),
+            Some(sg) if self.omni.selected > 0 || sg.kind != SugKind::Search && sg.kind != SugKind::Url => {
+                out.push(if new_tab { Cmd::OpenInNewTab(sg.url, true) } else { Cmd::OpenUrl(sg.url) })
+            }
             _ if ctrl && !text.contains('.') && !text.contains(' ') && !text.is_empty() => out.push(Cmd::Go(format!("www.{text}.com"), new_tab)),
             _ if !text.is_empty() => out.push(Cmd::Go(text, new_tab)),
             _ => {}
@@ -664,7 +668,13 @@ impl BrowserWindow {
             let cur = d.index;
             let center = dx - d.grab_dx + self.layout.tabs.get(cur).map_or(0.0, |r| r.w / 2.0);
             let pinned = self.tabs[cur].pinned;
-            let target = self.layout.tabs.iter().enumerate().find(|(i, r)| *i != cur && center > r.x && center < r.right() && self.tabs[*i].pinned == pinned).map(|(i, _)| i);
+            let target = self
+                .layout
+                .tabs
+                .iter()
+                .enumerate()
+                .find(|(i, r)| *i != cur && center > r.x && center < r.right() && self.tabs[*i].pinned == pinned)
+                .map(|(i, _)| i);
             if let Some(t) = target {
                 let moved = self.tabs.remove(cur);
                 self.tabs.insert(t, moved);
@@ -724,7 +734,8 @@ impl BrowserWindow {
 
     /// Byte del omnibox o del buscador bajo la x dada.
     pub fn caret_from_x(&self, s: &Shared, x: f32, omni: bool) -> usize {
-        let (edit, origin) = if omni { (&self.omni.edit, self.layout.omnibox.x + 38.0) } else { (&self.find.edit, self.layout.find.map_or(0.0, |r| r.x + 14.0)) };
+        let (edit, origin) =
+            if omni { (&self.omni.edit, self.layout.omnibox.x + 38.0) } else { (&self.find.edit, self.layout.find.map_or(0.0, |r| r.x + 14.0)) };
         let carets = s.ui.carets(&edit.text, 14.0);
         let rel = x - origin + edit.scroll;
         let mut best = (0usize, f32::MAX);
@@ -745,7 +756,9 @@ impl BrowserWindow {
         let (dx, dy) = (x as f32 / self.scale, y as f32 / self.scale);
         let hit = self.hit_at(dx, dy);
         // Un clic fuera de un menu o burbuja lo cierra y se consume.
-        if self.overlay.is_some() && !matches!(hit, Some(Hit::MenuItem(_) | Hit::ZoomIn | Hit::ZoomOut | Hit::ZoomFull | Hit::Overlay | Hit::BubbleClose | Hit::BubbleAction(_))) {
+        if self.overlay.is_some()
+            && !matches!(hit, Some(Hit::MenuItem(_) | Hit::ZoomIn | Hit::ZoomOut | Hit::ZoomFull | Hit::Overlay | Hit::BubbleClose | Hit::BubbleAction(_)))
+        {
             let was_menu = matches!(self.overlay, Some(Overlay::Menu(_)));
             self.close_overlay();
             if was_menu || hit != Some(Hit::Content) {
@@ -1259,7 +1272,13 @@ impl BrowserWindow {
             match k.key {
                 vk::TAB if !m.ctrl && !m.alt => {
                     self.page_focus = Some(match self.page_focus {
-                        None => if m.shift { n - 1 } else { 0 },
+                        None => {
+                            if m.shift {
+                                n - 1
+                            } else {
+                                0
+                            }
+                        }
                         Some(i) if m.shift => (i + n - 1) % n,
                         Some(i) => (i + 1) % n,
                     });

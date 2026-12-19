@@ -200,10 +200,9 @@ pub(crate) fn check_pre_insert_in(
                 return Some((H, "Only one element on document allowed."));
             }
         }
-        NodeData::Doctype { .. }
-            if (doctype_child.is_some() || element_before(child) || (child.is_none() && has_element_child)) => {
-                return Some((H, "Only one doctype on document allowed, before the element."));
-            }
+        NodeData::Doctype { .. } if (doctype_child.is_some() || element_before(child) || (child.is_none() && has_element_child)) => {
+            return Some((H, "Only one doctype on document allowed, before the element."));
+        }
         _ => {}
     }
     None

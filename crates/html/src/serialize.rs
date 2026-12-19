@@ -6,8 +6,7 @@ use rsm_dom::{Document, Namespace, NodeData, NodeId};
 use crate::tags::N;
 
 fn serializes_as_void(doc: &Document, id: NodeId) -> bool {
-    doc.element(id)
-        .is_some_and(|e| e.namespace == Namespace::Html && N::of(&e.name.as_str()).is_void())
+    doc.element(id).is_some_and(|e| e.namespace == Namespace::Html && N::of(&e.name.as_str()).is_void())
 }
 
 fn escape(s: &str, attr: bool, out: &mut String) {
@@ -112,11 +111,7 @@ fn serialize_into(doc: &Document, top: NodeId, include_self: bool, scripting: bo
     }
     while let Some(id) = next {
         open(doc, id, scripting, out);
-        let child = if doc.element(id).is_some() && !serializes_as_void(doc, id) {
-            first_child(doc, id)
-        } else {
-            None
-        };
+        let child = if doc.element(id).is_some() && !serializes_as_void(doc, id) { first_child(doc, id) } else { None };
         if let Some(c) = child {
             stack.push(id);
             next = Some(c);

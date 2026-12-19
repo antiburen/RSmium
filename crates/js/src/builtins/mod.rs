@@ -30,7 +30,12 @@ impl Runtime {
     /// Funcion nativa con selector y dato asociado.
     pub(crate) fn native_data(&mut self, name: &str, len: u32, f: NativeFn, magic: i32, data: Value) -> ObjId {
         let proto = Value::obj(self.proto(P::Function));
-        let o = self.alloc(Object { proto: proto.into(), kind: if data.is_undefined() { Kind::Native(f, magic) } else { Kind::NativeData(f, Box::new((magic, data))) }, flags: oflags::EXTENSIBLE | oflags::CALLABLE, ..Object::default() });
+        let o = self.alloc(Object {
+            proto: proto.into(),
+            kind: if data.is_undefined() { Kind::Native(f, magic) } else { Kind::NativeData(f, Box::new((magic, data))) },
+            flags: oflags::EXTENSIBLE | oflags::CALLABLE,
+            ..Object::default()
+        });
         let n = if name.is_empty() { Value::str(sk(atom::EMPTY)) } else { Value::str(self.intern(name)) };
         self.heap.add_prop(o, atom::LENGTH, A_C, Value::number(len as f64));
         self.heap.add_prop(o, atom::NAME, A_C, n);

@@ -116,7 +116,15 @@ fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
 fn load(p: &mut Processes, net: &NetContext, url: &str) -> (u32, u64) {
     let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(url).unwrap())).collect().unwrap();
     let page = p
-        .create_page(PageOptions { key: SiteKey::for_url(&head.url, net.incognito), net: net.clone(), width: 640, height: 400, scale: 1.0, zoom: 1.0, visible: true })
+        .create_page(PageOptions {
+            key: SiteKey::for_url(&head.url, net.incognito),
+            net: net.clone(),
+            width: 640,
+            height: 400,
+            scale: 1.0,
+            zoom: 1.0,
+            visible: true,
+        })
         .unwrap();
     let doc = p.load_document(page, &head, String::new(), 1).unwrap();
     assert!(p.document_data(page, doc, body.as_ref()));
@@ -288,6 +296,9 @@ fn hostile_renderer_streams() {
     let (mut p, page) = hostile("legitimo");
     pump_until(&mut p, Duration::from_secs(20), |_| false);
     let log = p.console(page);
-    assert!(log.iter().any(|l| l.contains("respuesta 102")) && log.iter().any(|l| l.contains("respuesta 100")) && log.iter().any(|l| l.contains("terminado")), "{log:?}");
+    assert!(
+        log.iter().any(|l| l.contains("respuesta 102")) && log.iter().any(|l| l.contains("respuesta 100")) && log.iter().any(|l| l.contains("terminado")),
+        "{log:?}"
+    );
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }

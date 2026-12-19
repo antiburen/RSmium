@@ -141,12 +141,30 @@ impl Script {
     /// Crea la ventana, que se queda con el parser. `doc` es (URL, tipo, codificacion) del
     /// documento; `clock`, el origen de su reloj y el adelanto actual, y `env`, con que despertar
     /// al motor y sus fuentes. Falla si el motor JS no arranca.
-    pub fn new(o: &ScriptOptions, parser: Parser, doc: (&Url, &str, &str), csp: Vec<String>, clock: (Instant, Duration), frame: Option<&host::FrameOptions>, env: (host::Waker, std::sync::Arc<rsm_text::FontDb>)) -> Result<Script, String> {
+    pub fn new(
+        o: &ScriptOptions,
+        parser: Parser,
+        doc: (&Url, &str, &str),
+        csp: Vec<String>,
+        clock: (Instant, Duration),
+        frame: Option<&host::FrameOptions>,
+        env: (host::Waker, std::sync::Arc<rsm_text::FontDb>),
+    ) -> Result<Script, String> {
         let ((url, content_type, charset), (start, ahead), (waker, fonts)) = (doc, clock, env);
         let loan: Loan<View> = Rc::default();
         let q: Rc<RefCell<Queue>> = Rc::default();
         let clock = Rc::new(Clock { start, ahead: Cell::new(ahead) });
-        let bridge = Bridge { view: loan.clone(), q: q.clone(), services: o.services.clone(), clock: clock.clone(), warned: false, waker, threads: None, kit: None, fonts };
+        let bridge = Bridge {
+            view: loan.clone(),
+            q: q.clone(),
+            services: o.services.clone(),
+            clock: clock.clone(),
+            warned: false,
+            waker,
+            threads: None,
+            kit: None,
+            fonts,
+        };
         let options = w::WindowOptions {
             url: url.as_str().to_string(),
             referrer: o.referrer.clone(),
@@ -316,7 +334,13 @@ impl Bridge {
 
     fn dialog_warning(&mut self, what: &str) {
         if !std::mem::replace(&mut self.warned, true) {
-            w::Host::console(self, w::ConsoleLevel::Warn, &format!("{what}() does not block in this browser: it returns at once as a dismissed dialog."), "", 0);
+            w::Host::console(
+                self,
+                w::ConsoleLevel::Warn,
+                &format!("{what}() does not block in this browser: it returns at once as a dismissed dialog."),
+                "",
+                0,
+            );
         }
     }
 
@@ -362,7 +386,13 @@ impl w::Host for Bridge {
         self.view(w::Viewport::default(), |v, _| {
             let (width, height) = v.env.css_size();
             let (x, y) = v.root.map(|r| v.layout.scroll_metrics(r)).map_or((0.0, 0.0), |m| (m.left, m.top));
-            w::Viewport { width: f64::from(width), height: f64::from(height), scroll_x: f64::from(x), scroll_y: f64::from(y), device_pixel_ratio: f64::from(v.env.px()) }
+            w::Viewport {
+                width: f64::from(width),
+                height: f64::from(height),
+                scroll_x: f64::from(x),
+                scroll_y: f64::from(y),
+                device_pixel_ratio: f64::from(v.env.px()),
+            }
         })
     }
     fn client_rects(&mut self, doc: &Document, node: NodeId) -> Vec<w::Rect> {
@@ -421,7 +451,13 @@ impl w::Host for Bridge {
     fn offset_box(&mut self, doc: &Document, node: NodeId) -> w::OffsetBox {
         self.fresh(doc, w::OffsetBox::default(), |v| {
             let Some(r) = v.layout.offset_rect(doc, node) else { return w::OffsetBox::default() };
-            w::OffsetBox { parent: v.layout.offset_parent(doc, node), left: f64::from(r.x.round()), top: f64::from(r.y.round()), width: f64::from(r.w.round()), height: f64::from(r.h.round()) }
+            w::OffsetBox {
+                parent: v.layout.offset_parent(doc, node),
+                left: f64::from(r.x.round()),
+                top: f64::from(r.y.round()),
+                width: f64::from(r.w.round()),
+                height: f64::from(r.h.round()),
+            }
         })
     }
     fn scroll_to(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: w::ScrollBehavior) {
@@ -579,7 +615,15 @@ impl w::Host for Bridge {
     fn style_sheets(&mut self, _doc: &Document) -> Vec<w::SheetInfo> {
         self.view(Vec::new(), |v, _| {
             let list = v.slots.iter().enumerate().filter(|(_, s)| s.id.is_some());
-            list.map(|(i, s)| w::SheetInfo { id: i as u64, owner: s.owner, href: s.href.clone(), title: None, media: s.media.clone().unwrap_or_default(), disabled: s.id.and_then(|id| v.styles.sheet(id)).is_some_and(|x| x.disabled) }).collect()
+            list.map(|(i, s)| w::SheetInfo {
+                id: i as u64,
+                owner: s.owner,
+                href: s.href.clone(),
+                title: None,
+                media: s.media.clone().unwrap_or_default(),
+                disabled: s.id.and_then(|id| v.styles.sheet(id)).is_some_and(|x| x.disabled),
+            })
+            .collect()
         })
     }
     fn style_sheet(&mut self, id: u64) -> Option<Rc<rsm_css::StyleSheet>> {
@@ -801,7 +845,8 @@ impl w::Host for Bridge {
         // video por software no se pregunta (ida y vuelta sincrona para nada).
         // Los de otro origen tambien se dibujan (como por software y en Chrome): lo que los protege
         // es que el lienzo queda contaminado.
-        let player = self.view(None, |v, _| if doc.element(node).is_some_and(|e| e.is_html("video")) { v.shared.media.borrow().gpu_player(node) } else { None });
+        let player =
+            self.view(None, |v, _| if doc.element(node).is_some_and(|e| e.is_html("video")) { v.shared.media.borrow().gpu_player(node) } else { None });
         let gpu = player.and_then(|p| self.services(None, |s| s.video_frame(p)));
         self.view(None, |v, _| {
             let e = doc.element(node)?;
@@ -1003,24 +1048,47 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
         DomEvent::Mouse { kind, x, y, button, clicks } => {
             let data = mouse(*x, *y, *button, *clicks, None);
             if matches!(*kind, "click" | "auxclick" | "contextmenu") || kind.starts_with("pointer") {
-                T::Pointer { kind: (*kind).into(), data, pointer_id: 1, pointer_type: "mouse".into(), width: 1.0, height: 1.0, pressure: if left { 0.5 } else { 0.0 }, is_primary: true }
+                T::Pointer {
+                    kind: (*kind).into(),
+                    data,
+                    pointer_id: 1,
+                    pointer_type: "mouse".into(),
+                    width: 1.0,
+                    height: 1.0,
+                    pressure: if left { 0.5 } else { 0.0 },
+                    is_primary: true,
+                }
             } else {
                 T::Mouse { kind: (*kind).into(), data }
             }
         }
         DomEvent::Hover { kind, x, y, related } => T::Mouse { kind: (*kind).into(), data: mouse(*x, *y, 0, 0, *related) },
-        DomEvent::Wheel { x, y, dx, dy } => T::Wheel { data: mouse(*x, *y, 0, 0, None), delta_x: f64::from(*dx), delta_y: f64::from(*dy), delta_z: 0.0, delta_mode: 0 },
+        DomEvent::Wheel { x, y, dx, dy } => {
+            T::Wheel { data: mouse(*x, *y, 0, 0, None), delta_x: f64::from(*dx), delta_y: f64::from(*dy), delta_z: 0.0, delta_mode: 0 }
+        }
         DomEvent::Key { kind, key, vk } => {
             let (name, code, key_code) = key_names(*key, *vk, m.shift);
             T::Keyboard { kind: (*kind).into(), key: name, code, location: 0, repeat: false, is_composing: false, modifiers: mods(m), key_code, char_code: 0 }
         }
-        DomEvent::KeyPress(c) => {
-            T::Keyboard { kind: "keypress".into(), key: c.to_string(), code: String::new(), location: 0, repeat: false, is_composing: false, modifiers: mods(m), key_code: *c as u32, char_code: *c as u32 }
-        }
+        DomEvent::KeyPress(c) => T::Keyboard {
+            kind: "keypress".into(),
+            key: c.to_string(),
+            code: String::new(),
+            location: 0,
+            repeat: false,
+            is_composing: false,
+            modifiers: mods(m),
+            key_code: *c as u32,
+            char_code: *c as u32,
+        },
         DomEvent::BeforeInput(text) => T::Input { kind: "beforeinput".into(), data: Some(text.clone()), input_type: "insertText".into(), is_composing: false },
         // Al milisegundo, como lo dan los demas navegadores (0.1 y no 0.10000000149).
-        DomEvent::Anim { kind, name, elapsed } if kind.starts_with("transition") => T::Transition { kind: (*kind).into(), property: name.to_string(), elapsed: (f64::from(*elapsed) * 1000.0).round() / 1000.0 },
-        DomEvent::Anim { kind, name, elapsed } => T::Animation { kind: (*kind).into(), name: name.to_string(), elapsed: (f64::from(*elapsed) * 1000.0).round() / 1000.0 },
+        DomEvent::Anim { kind, name, elapsed } if kind.starts_with("transition") => {
+            T::Transition { kind: (*kind).into(), property: name.to_string(), elapsed: (f64::from(*elapsed) * 1000.0).round() / 1000.0 }
+        }
+        DomEvent::Anim { kind, name, elapsed } => {
+            T::Animation { kind: (*kind).into(), name: name.to_string(), elapsed: (f64::from(*elapsed) * 1000.0).round() / 1000.0 }
+        }
         DomEvent::Simple("input") => T::Input { kind: "input".into(), data: None, input_type: "insertText".into(), is_composing: false },
         DomEvent::Simple(kind) => {
             let bubbles = !matches!(*kind, "load" | "error" | "toggle");
@@ -1082,7 +1150,14 @@ pub(crate) fn response_head(h: &host::ResponseHead) -> w::ResponseHead {
         status: h.status,
         status_text: h.status_text.clone(),
         headers,
-        response_type: if h.opaque { "opaque" } else if h.cors { "cors" } else { "basic" }.into(),
+        response_type: if h.opaque {
+            "opaque"
+        } else if h.cors {
+            "cors"
+        } else {
+            "basic"
+        }
+        .into(),
         redirected: h.redirected,
     }
 }

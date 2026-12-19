@@ -6,9 +6,9 @@
 //!
 //! Coordenadas: pixeles fisicos de la pagina, con la escala del dispositivo incluida.
 
-pub use rsm_webapi::MseRequest;
 use rsm_gfx::{DisplayList, IRect};
 use rsm_text::FontDb;
+pub use rsm_webapi::MseRequest;
 use std::sync::Arc;
 
 pub type RequestId = u32;
@@ -308,17 +308,51 @@ pub enum Key {
 #[derive(Debug, Clone)]
 pub enum InputEvent {
     /// `left` indica si el boton izquierdo sigue pulsado.
-    MouseMove { x: i32, y: i32, left: bool, mods: Modifiers },
-    MouseDown { button: MouseButton, x: i32, y: i32, clicks: u8, mods: Modifiers },
-    MouseUp { button: MouseButton, x: i32, y: i32, mods: Modifiers },
+    MouseMove {
+        x: i32,
+        y: i32,
+        left: bool,
+        mods: Modifiers,
+    },
+    MouseDown {
+        button: MouseButton,
+        x: i32,
+        y: i32,
+        clicks: u8,
+        mods: Modifiers,
+    },
+    MouseUp {
+        button: MouseButton,
+        x: i32,
+        y: i32,
+        mods: Modifiers,
+    },
     MouseLeave,
     /// Muescas; positivo hacia arriba y hacia la izquierda.
-    Wheel { x: i32, y: i32, dx: f32, dy: f32, precise: bool, mods: Modifiers },
+    Wheel {
+        x: i32,
+        y: i32,
+        dx: f32,
+        dy: f32,
+        precise: bool,
+        mods: Modifiers,
+    },
     /// `vk` es el codigo virtual de la tecla, con el que los scripts la identifican.
-    KeyDown { key: Key, vk: u16, mods: Modifiers },
-    KeyUp { key: Key, vk: u16, mods: Modifiers },
+    KeyDown {
+        key: Key,
+        vk: u16,
+        mods: Modifiers,
+    },
+    KeyUp {
+        key: Key,
+        vk: u16,
+        mods: Modifiers,
+    },
     Text(String),
-    ImePreedit { text: String, cursor: Option<usize> },
+    ImePreedit {
+        text: String,
+        cursor: Option<usize>,
+    },
     ImeCommit(String),
     ImeEnd,
     Focus(bool),

@@ -6,7 +6,7 @@ use super::hpack;
 use crate::connect::Stream;
 use crate::error::{NetError, TimeoutPhase};
 use crate::h1::Ctx;
-use crate::headers::{Headers, isomorphic_decode, is_token};
+use crate::headers::{Headers, is_token, isomorphic_decode};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -41,11 +41,19 @@ const SETTINGS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Evento de un flujo hacia la peticion que lo espera.
 pub(crate) enum StreamEvent {
-    Head { status: u16, headers: Headers },
+    Head {
+        status: u16,
+        headers: Headers,
+    },
     Data(Vec<u8>),
-    End { trailers: Headers },
+    End {
+        trailers: Headers,
+    },
     /// `retryable`: el servidor no proceso la peticion (GOAWAY o REFUSED_STREAM).
-    Error { error: NetError, retryable: bool },
+    Error {
+        error: NetError,
+        retryable: bool,
+    },
 }
 
 enum Cmd {
@@ -80,10 +88,7 @@ impl H2Conn {
         let shared = Arc::new(Shared { usable: AtomicBool::new(true), active: AtomicUsize::new(0) });
         let mut worker = Worker::new(stream, rx, shared.clone(), idle_timeout);
         worker.send_preface()?;
-        std::thread::Builder::new()
-            .name("rsm-h2".into())
-            .spawn(move || worker.run())
-            .map_err(|_| NetError::Io(std::io::ErrorKind::OutOfMemory))?;
+        std::thread::Builder::new().name("rsm-h2".into()).spawn(move || worker.run()).map_err(|_| NetError::Io(std::io::ErrorKind::OutOfMemory))?;
         Ok(Arc::new(H2Conn { tx: Mutex::new(tx), shared, next_key: AtomicU64::new(1), remote, tls }))
     }
 
@@ -283,10 +288,7 @@ impl Worker {
         ]);
         frame::write_frame(&mut out, frame::SETTINGS, 0, 0, &settings);
         frame::write_window_update(&mut out, 0, CONN_WINDOW - frame::DEFAULT_WINDOW as u32);
-        self.stream
-            .write_all(&out)
-            .and_then(|_| self.stream.flush())
-            .map_err(|e| NetError::from_io(&e, TimeoutPhase::Connect))
+        self.stream.write_all(&out).and_then(|_| self.stream.flush()).map_err(|e| NetError::from_io(&e, TimeoutPhase::Connect))
     }
 
     fn run(mut self) {
@@ -554,9 +556,10 @@ impl Worker {
             return Err(ConnError(ErrorCode::Protocol, "falta SETTINGS inicial".into()));
         }
         if let Some(b) = &self.block
-            && (h.kind != frame::CONTINUATION || h.stream != b.stream) {
-                return Err(ConnError(ErrorCode::Protocol, "se esperaba CONTINUATION".into()));
-            }
+            && (h.kind != frame::CONTINUATION || h.stream != b.stream)
+        {
+            return Err(ConnError(ErrorCode::Protocol, "se esperaba CONTINUATION".into()));
+        }
         match h.kind {
             frame::DATA => self.on_data(h, p),
             frame::HEADERS => self.on_headers(h, p),
@@ -722,8 +725,7 @@ impl Worker {
             return Err(ConnError(ErrorCode::FlowControl, "ventana de conexion excedida".into()));
         }
         self.conn_recv_window -= len;
-        let (data, pad) =
-            frame::strip_padding(h.flags, p).ok_or_else(|| ConnError(ErrorCode::Protocol, "relleno".into()))?;
+        let (data, pad) = frame::strip_padding(h.flags, p).ok_or_else(|| ConnError(ErrorCode::Protocol, "relleno".into()))?;
         let end = h.flags & frame::FLAG_END_STREAM != 0;
         if data.is_empty() && !end {
             self.count_control()?;
@@ -753,11 +755,12 @@ impl Worker {
         let pad_credit = pad;
         s.unacked += pad as u32;
         if let Some(exp) = s.expected_len
-            && (s.received_len > exp || (end && s.received_len != exp)) {
-                self.credit_conn(pad_credit);
-                self.reset_stream(h.stream, ErrorCode::Protocol, "content-length no coincide");
-                return Ok(());
-            }
+            && (s.received_len > exp || (end && s.received_len != exp))
+        {
+            self.credit_conn(pad_credit);
+            self.reset_stream(h.stream, ErrorCode::Protocol, "content-length no coincide");
+            return Ok(());
+        }
         if !data.is_empty() {
             // Si la peticion ya no escucha, llegara un Reset por su lado.
             let _ = s.events.send(StreamEvent::Data(data.to_vec()));
@@ -800,8 +803,7 @@ impl Worker {
         if h.stream.is_multiple_of(2) || h.stream >= self.next_id {
             return Err(ConnError(ErrorCode::Protocol, "HEADERS en flujo no abierto".into()));
         }
-        let (mut frag, _) =
-            frame::strip_padding(h.flags, p).ok_or_else(|| ConnError(ErrorCode::Protocol, "relleno".into()))?;
+        let (mut frag, _) = frame::strip_padding(h.flags, p).ok_or_else(|| ConnError(ErrorCode::Protocol, "relleno".into()))?;
         if h.flags & frame::FLAG_PRIORITY != 0 {
             if frag.len() < 5 {
                 return Err(ConnError(ErrorCode::Protocol, "prioridad".into()));
@@ -811,12 +813,7 @@ impl Worker {
         if frag.is_empty() && h.flags & frame::FLAG_END_HEADERS == 0 {
             self.count_control()?;
         }
-        let block = HeaderBlock {
-            stream: h.stream,
-            end_stream: h.flags & frame::FLAG_END_STREAM != 0,
-            buf: frag.to_vec(),
-            frames: 1,
-        };
+        let block = HeaderBlock { stream: h.stream, end_stream: h.flags & frame::FLAG_END_STREAM != 0, buf: frag.to_vec(), frames: 1 };
         if h.flags & frame::FLAG_END_HEADERS != 0 {
             self.on_header_block(block)
         } else {
@@ -847,10 +844,7 @@ impl Worker {
 
     fn on_header_block(&mut self, b: HeaderBlock) -> Result<(), ConnError> {
         // Siempre se decodifica para mantener sincronizada la tabla HPACK.
-        let fields = self
-            .decoder
-            .decode(&b.buf, MAX_HEADER_LIST)
-            .map_err(|e| ConnError(ErrorCode::Compression, e.to_string()))?;
+        let fields = self.decoder.decode(&b.buf, MAX_HEADER_LIST).map_err(|e| ConnError(ErrorCode::Compression, e.to_string()))?;
         let Some(s) = self.streams.get_mut(&b.stream) else { return Ok(()) };
         if s.end_remote {
             self.reset_stream(b.stream, ErrorCode::StreamClosed, "HEADERS tras fin");
@@ -884,10 +878,12 @@ impl Worker {
             let _ = s.events.send(StreamEvent::Head { status, headers });
             if b.end_stream {
                 if let Some(exp) = s.expected_len
-                    && exp != 0 && !s.is_head {
-                        self.reset_stream(b.stream, ErrorCode::Protocol, "content-length no coincide");
-                        return Ok(());
-                    }
+                    && exp != 0
+                    && !s.is_head
+                {
+                    self.reset_stream(b.stream, ErrorCode::Protocol, "content-length no coincide");
+                    return Ok(());
+                }
                 s.end_remote = true;
                 let _ = s.events.send(StreamEvent::End { trailers: Headers::new() });
                 self.finish_stream(b.stream);
@@ -909,10 +905,11 @@ impl Worker {
                 }
             }
             if let Some(exp) = s.expected_len
-                && s.received_len != exp {
-                    self.reset_stream(b.stream, ErrorCode::Protocol, "content-length no coincide");
-                    return Ok(());
-                }
+                && s.received_len != exp
+            {
+                self.reset_stream(b.stream, ErrorCode::Protocol, "content-length no coincide");
+                return Ok(());
+            }
             s.end_remote = true;
             let _ = s.events.send(StreamEvent::End { trailers });
             self.finish_stream(b.stream);
@@ -1125,12 +1122,36 @@ pub(crate) mod tests {
     fn malformed_frames_are_connection_errors() {
         // DATA en flujo 0, SETTINGS de tamano invalido, PUSH_PROMISE, CONTINUATION suelta.
         let cases: Vec<Vec<u8>> = vec![
-            { let mut o = Vec::new(); frame::write_frame(&mut o, frame::DATA, 0, 0, b"x"); o },
-            { let mut o = Vec::new(); frame::write_frame(&mut o, frame::SETTINGS, 0, 0, &[0; 5]); o },
-            { let mut o = Vec::new(); frame::write_frame(&mut o, frame::PUSH_PROMISE, 4, 1, &[0, 0, 0, 2]); o },
-            { let mut o = Vec::new(); frame::write_frame(&mut o, frame::CONTINUATION, 4, 1, &[]); o },
-            { let mut o = Vec::new(); frame::write_frame(&mut o, frame::HEADERS, 4, 1, &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff]); o },
-            { let mut o = vec![0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 1]; o.extend(vec![0; 100]); o },
+            {
+                let mut o = Vec::new();
+                frame::write_frame(&mut o, frame::DATA, 0, 0, b"x");
+                o
+            },
+            {
+                let mut o = Vec::new();
+                frame::write_frame(&mut o, frame::SETTINGS, 0, 0, &[0; 5]);
+                o
+            },
+            {
+                let mut o = Vec::new();
+                frame::write_frame(&mut o, frame::PUSH_PROMISE, 4, 1, &[0, 0, 0, 2]);
+                o
+            },
+            {
+                let mut o = Vec::new();
+                frame::write_frame(&mut o, frame::CONTINUATION, 4, 1, &[]);
+                o
+            },
+            {
+                let mut o = Vec::new();
+                frame::write_frame(&mut o, frame::HEADERS, 4, 1, &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+                o
+            },
+            {
+                let mut o = vec![0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 1];
+                o.extend(vec![0; 100]);
+                o
+            },
         ];
         for bad in cases {
             let addr = h2_server(move |s, r| {

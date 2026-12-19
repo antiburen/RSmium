@@ -78,7 +78,10 @@ fn even_odd_hole() {
 #[test]
 fn gradients() {
     let mut b = Builder::new();
-    b.gradient_rect(Rect::new(0.0, 0.0, 64.0, 64.0), Gradient::linear(Point::new(0.0, 0.0), Point::new(64.0, 0.0), vec![(0.0, Color::rgb(255, 0, 0)), (1.0, Color::rgb(0, 0, 255))]));
+    b.gradient_rect(
+        Rect::new(0.0, 0.0, 64.0, 64.0),
+        Gradient::linear(Point::new(0.0, 0.0), Point::new(64.0, 0.0), vec![(0.0, Color::rgb(255, 0, 0)), (1.0, Color::rgb(0, 0, 255))]),
+    );
     let px = draw(&b.finish());
     let l = at(&px, 0, 30);
     let r = at(&px, 63, 30);
@@ -92,7 +95,10 @@ fn gradients() {
     assert!(at(&px, 32, 32)[0] > 245);
     assert!(at(&px, 63, 32)[0] < 10);
     let mut b = Builder::new();
-    b.gradient_rect(Rect::new(0.0, 0.0, 64.0, 64.0), Gradient::conic(Point::new(32.0, 32.0), 0.0, vec![(0.0, Color::rgb(255, 0, 0)), (1.0, Color::rgb(0, 0, 255))]));
+    b.gradient_rect(
+        Rect::new(0.0, 0.0, 64.0, 64.0),
+        Gradient::conic(Point::new(32.0, 32.0), 0.0, vec![(0.0, Color::rgb(255, 0, 0)), (1.0, Color::rgb(0, 0, 255))]),
+    );
     let px = draw(&b.finish());
     // Justo a la derecha del centro (90 grados): un cuarto del recorrido.
     let p = at(&px, 60, 32);
@@ -204,7 +210,10 @@ fn rich_list() -> DisplayList {
     b.rect(Rect::new(1.0, 1.0, 20.0, 10.0), Color::rgb(200, 10, 10));
     b.rounded_rect(Rect::new(5.0, 20.0, 30.0, 20.0), Radii::uniform(6.0), Color::rgb(10, 200, 10));
     b.border_uniform(Rect::new(30.0, 5.0, 30.0, 30.0), Radii::uniform(5.0), 3.0, Color::rgb(0, 0, 200), BorderStyle::Dashed);
-    b.gradient_rect(Rect::new(0.0, 40.0, 64.0, 24.0), Gradient::linear(Point::new(0.0, 0.0), Point::new(64.0, 0.0), vec![(0.0, Color::BLACK), (1.0, Color::WHITE)]));
+    b.gradient_rect(
+        Rect::new(0.0, 40.0, 64.0, 24.0),
+        Gradient::linear(Point::new(0.0, 0.0), Point::new(64.0, 0.0), vec![(0.0, Color::BLACK), (1.0, Color::WHITE)]),
+    );
     b.push_layer(0.7, BlendMode::Screen, vec![Filter::Blur(1.5), Filter::Sepia(0.5)]);
     let mut p = Path::new();
     p.move_to(2.0, 2.0).quad_to(30.0, 60.0, 60.0, 2.0).cubic_to(40.0, 10.0, 20.0, 50.0, 2.0, 2.0).close();

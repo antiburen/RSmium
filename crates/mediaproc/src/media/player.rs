@@ -9,9 +9,9 @@ use super::Shm;
 use super::cache::Cache;
 use super::mse::Store;
 use super::remote::{self, GpuFrame, Remote};
-use rsm_protocol::gpu::{VIDEO_CODEC_H264, VIDEO_CODEC_HEVC};
 use rsm_media::audio::to_stereo;
 use rsm_media::shared::{Control, FrameLayout, FrameWriter, MEDIA_AUDIO_DONE, MEDIA_FINISHED, MEDIA_STARVING, RingWriter};
+use rsm_protocol::gpu::{VIDEO_CODEC_H264, VIDEO_CODEC_HEVC};
 use rsm_protocol::media::FromMedia;
 use rsm_protocol::{MAX_MEDIA_TICKS, MAX_VIDEO_SIDE};
 use rsm_sys::ipc::Channel;
@@ -323,12 +323,28 @@ impl Player {
         // Primer flujo de cada clase que se pueda decodificar.
         for (index, kind) in demux.streams() {
             match kind {
-                StreamKind::Video if video.is_none() => match open_video(&demux, index, player, &chan, gpu.as_ref(), gpu.as_ref().is_some_and(|g| g.take_ready()), &control) {
-                    Ok(dec) => {
-                        video = Some(Video { stream: index, dec, parked: VecDeque::new(), parked_bytes: 0, ready: VecDeque::new(), writer: None, asked: None, finished: false, draining: false, drained: false, end: 0, switch: None, no_data: false })
+                StreamKind::Video if video.is_none() => {
+                    match open_video(&demux, index, player, &chan, gpu.as_ref(), gpu.as_ref().is_some_and(|g| g.take_ready()), &control) {
+                        Ok(dec) => {
+                            video = Some(Video {
+                                stream: index,
+                                dec,
+                                parked: VecDeque::new(),
+                                parked_bytes: 0,
+                                ready: VecDeque::new(),
+                                writer: None,
+                                asked: None,
+                                finished: false,
+                                draining: false,
+                                drained: false,
+                                end: 0,
+                                switch: None,
+                                no_data: false,
+                            })
+                        }
+                        Err(e) => failed = Some(e),
                     }
-                    Err(e) => failed = Some(e),
-                },
+                }
                 StreamKind::Audio if sound.is_none() => match demux.audio_decoder(index) {
                     Ok(dec) => sound = Some((index, dec)),
                     Err(e) => failed = Some(e),
@@ -339,7 +355,18 @@ impl Player {
         let audio = match sound {
             Some((stream, dec)) => {
                 let ring = RingWriter::new(audio).ok_or_else(|| decode_error(io::Error::other("anillo de audio")))?;
-                Some(Audio { stream, dec, parked: VecDeque::new(), parked_bytes: 0, pcm: Vec::new(), ring, started: false, finished: false, draining: false, drained: false })
+                Some(Audio {
+                    stream,
+                    dec,
+                    parked: VecDeque::new(),
+                    parked_bytes: 0,
+                    pcm: Vec::new(),
+                    ring,
+                    started: false,
+                    finished: false,
+                    draining: false,
+                    drained: false,
+                })
             }
             None => None,
         };
@@ -360,7 +387,21 @@ impl Player {
         let _ = chan.send(&meta.encode());
         let open_streams = usize::from(video.is_some()) + usize::from(audio.is_some());
         let o = Shared { gpu, player, cache, control, chan, rx, pulse };
-        Ok(Player { o, demux, video, audio, open_streams, visible: true, from: 0, preview: true, seeking: None, state: 1, ended: false, last_ranges: None, decoder_full: false })
+        Ok(Player {
+            o,
+            demux,
+            video,
+            audio,
+            open_streams,
+            visible: true,
+            from: 0,
+            preview: true,
+            seeking: None,
+            state: 1,
+            ended: false,
+            last_ranges: None,
+            decoder_full: false,
+        })
     }
 
     fn send(&self, m: FromMedia) {
@@ -632,7 +673,8 @@ impl Player {
             let clock = self.o.control.clock();
             let v = self.video.as_mut().expect("hay video");
             // Muy por detras del reloj: se salta al ultimo fotograma clave que ya paso.
-            if v.ready.is_empty() && v.parked.front().is_some_and(|p| p.time < clock - LATE)
+            if v.ready.is_empty()
+                && v.parked.front().is_some_and(|p| p.time < clock - LATE)
                 && let Some(k) = v.parked.iter().rposition(|p| p.keyframe && p.time <= clock).filter(|k| *k > 0)
             {
                 v.parked_bytes -= v.parked.drain(..k).map(|p| p.size()).sum::<usize>();
@@ -785,7 +827,10 @@ impl Player {
         let starving = self.visible
             && !self.preview
             && self.seeking.is_none()
-            && self.video.as_ref().is_some_and(|v| v.no_data && !v.finished && v.switch.is_none() && v.ready.is_empty() && v.parked.is_empty() && clock >= v.end);
+            && self
+                .video
+                .as_ref()
+                .is_some_and(|v| v.no_data && !v.finished && v.switch.is_none() && v.ready.is_empty() && v.parked.is_empty() && clock >= v.end);
         let flags = self.o.control.media_flags();
         let want = if starving { flags | MEDIA_STARVING } else { flags & !MEDIA_STARVING };
         if want != flags {
@@ -877,7 +922,15 @@ const HEVC_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4
 /// Decodificador del flujo `index`. H.264: en el proceso de GPU si el navegador lo permite
 /// (`ready`) y si no por software. HEVC: solo en el proceso de GPU (nunca por software); si aun
 /// no esta listo, se espera un poco a que lo este.
-fn open_video(demux: &Source, index: u32, player: u32, chan: &Arc<Channel>, gpu: Option<&Arc<remote::Shared>>, ready: bool, control: &Control<Arc<Shm>>) -> io::Result<VDec> {
+fn open_video(
+    demux: &Source,
+    index: u32,
+    player: u32,
+    chan: &Arc<Channel>,
+    gpu: Option<&Arc<remote::Shared>>,
+    ready: bool,
+    control: &Control<Arc<Shm>>,
+) -> io::Result<VDec> {
     match (gpu, demux.gpu_config(index)) {
         (shared, Some((VIDEO_CODEC_HEVC, w, h, config))) => {
             let unsupported = || io::Error::new(io::ErrorKind::Unsupported, "HEVC solo se decodifica por hardware");

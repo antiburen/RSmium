@@ -129,15 +129,15 @@ use calc::{CalcNode, LengthPercentage, MathFn}
 use color::{AbsColor, Color, ColorMix, ColorSpace, HueMethod}
 use context::{FontMetrics, FontMetricsProvider}
 use custom::CustomMap
-use declaration::{ CssWide, DeclId, Declaration, DeclarationBlock, ParseOptions, PropertyId, RawValue, Value }
+use declaration::{CssWide, DeclId, Declaration, DeclarationBlock, ParseOptions, PropertyId, RawValue, Value}
 use device::{Contrast, Device, MediaType}
 use engine::{RestyleStats, SheetId, StyleEngine, VisitedColors, interpolate, ua_stylesheets}
-use matching::{ ElementState, MatchContext, NoState, StateFlags, VisitedMode, closest, matches, query_selector, query_selector_all }
-use media::{ Cmp, Condition, ContainerCondition, FeatureValue, MediaFeature, MediaList, MediaQuery }
+use matching::{ElementState, MatchContext, NoState, StateFlags, VisitedMode, closest, matches, query_selector, query_selector_all}
+use media::{Cmp, Condition, ContainerCondition, FeatureValue, MediaFeature, MediaList, MediaQuery}
 use properties::*
 use rsm_css_syntax::limits
 use rsm_css_values::values
 use selector::{ AttrOp, AttrSelector, Combinator, Compound, Nth, NthKind, PseudoClass, PseudoElement, RelativeSelector, Selector, SelectorList, Simple, parse_selector_list }
 use shorthand::ShorthandId
-use stylesheet::{ CssError, CssRule, FontDisplay, FontFaceRule, FontSource, ImportRule, Keyframe, KeyframesRule, LayerName, StyleRule, StyleSheet }
+use stylesheet::{CssError, CssRule, FontDisplay, FontFaceRule, FontSource, ImportRule, Keyframe, KeyframesRule, LayerName, StyleRule, StyleSheet}
 use stylist::Origin

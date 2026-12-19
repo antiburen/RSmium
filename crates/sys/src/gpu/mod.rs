@@ -16,11 +16,11 @@ pub mod gl;
 mod present;
 mod vdec;
 
-pub use d3d::{AdapterInfo, BLIT_HLSL, Device, Driver, Program, ShaderStage, SharedTexture, Texture, compile, receive_shared_handle};
 pub use compose::{Compositor, Quad, Source, VideoTexture, yuv_matrix};
-pub use vdec::{HwCodec, HwDecoder, buffer as hw_buffer};
-pub use present::{Presenter, SurfaceProducer, SurfaceView, composition_device};
 pub(crate) use d3d::IID_ID3D11TEXTURE2D as IID_TEXTURE2D;
+pub use d3d::{AdapterInfo, BLIT_HLSL, Device, Driver, Program, ShaderStage, SharedTexture, Texture, compile, receive_shared_handle};
+pub use present::{Presenter, SurfaceProducer, SurfaceView, composition_device};
+pub use vdec::{HwCodec, HwDecoder, buffer as hw_buffer};
 
 /// Lado maximo de una textura que se crea aqui (el de Direct3D 11 para nivel 11_0).
 pub const MAX_TEXTURE_SIDE: u32 = 16_384;

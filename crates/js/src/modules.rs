@@ -235,7 +235,12 @@ impl Runtime {
             None => atom::EMPTY,
         };
         let entry = |rt: &mut Runtime, e: &EntryOut| Entry { request: e.request, name: e.name.map(|n| key_of(rt, n)), pos: e.pos };
-        let request = |rt: &mut Runtime, &(s, t, pos): &(u32, Option<u32>, u32)| Request { specifier: text_of(rt, s), module_type: t.map(|t| text_of(rt, t)), pos, loaded: None };
+        let request = |rt: &mut Runtime, &(s, t, pos): &(u32, Option<u32>, u32)| Request {
+            specifier: text_of(rt, s),
+            module_type: t.map(|t| text_of(rt, t)),
+            pos,
+            loaded: None,
+        };
         let requests = out.requests.iter().map(|r| request(self, r)).collect();
         let cells: Vec<Value> = out.cells.iter().map(|&tdz| self.module_cell(if tdz { Value::EMPTY } else { Value::UNDEFINED })).collect();
         let imports = out.imports.iter().map(|e| (entry(self, e), e.target)).collect();
@@ -244,7 +249,18 @@ impl Runtime {
         exports.extend(indirect.iter().map(|&(e, k)| (k, Export::Indirect(e.request, e.name))));
         let run = self.make_closure(id, code, Box::default());
         self.heap.charge(256 + cells.len() * 8 + exports.len() * 32);
-        let md = Module { imports, indirect, exports, requests, cells, stars: out.stars, run: Some(run), has_init: out.has_init, has_tla: out.has_tla, ..Module::new(source) };
+        let md = Module {
+            imports,
+            indirect,
+            exports,
+            requests,
+            cells,
+            stars: out.stars,
+            run: Some(run),
+            has_init: out.has_init,
+            has_tla: out.has_tla,
+            ..Module::new(source)
+        };
         self.modules.list.push(md);
         Ok(ModuleId(index))
     }

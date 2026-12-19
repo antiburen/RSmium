@@ -161,16 +161,28 @@ impl FromMedia {
 
     pub fn validate(&self) -> Result<(), DecodeError> {
         match self {
-            FromMedia::Formats { formats } => check(formats.len() <= MAX_FORMATS && formats.iter().all(|f| f.len() <= 32 && f.bytes().all(|b| b.is_ascii_alphanumeric())), "formatos"),
+            FromMedia::Formats { formats } => {
+                check(formats.len() <= MAX_FORMATS && formats.iter().all(|f| f.len() <= 32 && f.bytes().all(|b| b.is_ascii_alphanumeric())), "formatos")
+            }
             FromMedia::Want { offset, upto, .. } => check(offset <= upto && upto - offset <= MAX_MEDIA_WINDOW, "ventana"),
             FromMedia::VideoConfig { width, height, .. } => check(side(*width) && side(*height), "tamano de video"),
-            FromMedia::Metadata { duration, width, height, .. } => check(*duration >= -1 && *duration <= MAX_MEDIA_TICKS && *width <= MAX_VIDEO_SIDE && *height <= MAX_VIDEO_SIDE, "metadatos"),
+            FromMedia::Metadata { duration, width, height, .. } => {
+                check(*duration >= -1 && *duration <= MAX_MEDIA_TICKS && *width <= MAX_VIDEO_SIDE && *height <= MAX_VIDEO_SIDE, "metadatos")
+            }
             FromMedia::Ready { state, .. } => check((1..=4).contains(state), "estado"),
             FromMedia::Buffered { ranges, .. } => check(ranges.len() <= 16 && ranges.iter().all(|r| r.0 <= r.1), "tramos"),
             FromMedia::Seeked { ticks, .. } => check((0..=MAX_MEDIA_TICKS).contains(ticks), "salto"),
             FromMedia::Error { code, message, .. } => check((2..=4).contains(code) && message.len() <= 256, "error"),
-            FromMedia::GpuOpen { codec, width, height, config, .. } => check((crate::gpu::VIDEO_CODEC_H264..=crate::gpu::VIDEO_CODEC_MAX).contains(codec) && side(*width) && side(*height) && config.0.len() <= crate::gpu::MAX_VIDEO_CONFIG, "video"),
-            FromMedia::GpuPacket { time, duration, data, .. } => check(*time >= 0 && *duration >= 0 && !data.0.is_empty() && data.0.len() <= crate::gpu::MAX_GPU_PACKET, "paquete"),
+            FromMedia::GpuOpen { codec, width, height, config, .. } => check(
+                (crate::gpu::VIDEO_CODEC_H264..=crate::gpu::VIDEO_CODEC_MAX).contains(codec)
+                    && side(*width)
+                    && side(*height)
+                    && config.0.len() <= crate::gpu::MAX_VIDEO_CONFIG,
+                "video",
+            ),
+            FromMedia::GpuPacket { time, duration, data, .. } => {
+                check(*time >= 0 && *duration >= 0 && !data.0.is_empty() && data.0.len() <= crate::gpu::MAX_GPU_PACKET, "paquete")
+            }
             _ => Ok(()),
         }
     }

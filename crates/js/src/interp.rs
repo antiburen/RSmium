@@ -1,9 +1,9 @@
 //! Maquina virtual: bucle de ejecucion, llamadas, excepciones y corrutinas.
 //! Las llamadas entre funciones JS apilan marcos en el heap, no en la pila nativa.
 
-use crate::fast::Exit;
 use crate::builtins::iter::{GenStep, IT_VALUES};
 use crate::bytecode::{DP_ENUM, DP_GET, DP_NAME, DP_PRIV, DP_RO, DP_SET, ERRORS, EVAL_SPREAD, Op, flags};
+use crate::fast::Exit;
 use crate::heap::*;
 use crate::lexer::BinOp;
 use crate::object::*;
@@ -742,11 +742,7 @@ impl Runtime {
                             (Some(p), Some(q)) => Value::number(p + q),
                             _ => {
                                 sync!();
-                                if let (Some(p), Some(q)) = (x.as_str(), y.as_str()) {
-                                    tri!(self.concat(p, q))
-                                } else {
-                                    tri!(self.add_slow(x, y))
-                                }
+                                if let (Some(p), Some(q)) = (x.as_str(), y.as_str()) { tri!(self.concat(p, q)) } else { tri!(self.add_slow(x, y)) }
                             }
                         };
                     }
@@ -780,9 +776,7 @@ impl Runtime {
                     Op::SNe(d, a, b) => reg!(d) = Value::boolean(!seq!(a, b)),
                     Op::In(d, a, b) => {
                         sync!();
-                        let Some(o) = reg!(b).as_obj() else {
-                            throw!(self.type_err("Cannot use 'in' operator to search for a key in a non-object"))
-                        };
+                        let Some(o) = reg!(b).as_obj() else { throw!(self.type_err("Cannot use 'in' operator to search for a key in a non-object")) };
                         let k = tri!(self.to_key(reg!(a)));
                         reg!(d) = Value::boolean(tri!(self.has(o, k)));
                     }

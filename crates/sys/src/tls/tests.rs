@@ -21,10 +21,7 @@ fn alpn_codificado() {
 fn filetime() {
     // 2000-01-01T00:00:00Z
     let t: u64 = 125_911_584_000_000_000;
-    let ft = ffi::FILETIME {
-        dwLowDateTime: t as u32,
-        dwHighDateTime: (t >> 32) as u32,
-    };
+    let ft = ffi::FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
     assert_eq!(filetime_to_unix(ft), 946_684_800);
 }
 
@@ -36,10 +33,7 @@ fn nombre_no_valido() {
         assert!(matches!(r, Err(TlsError::Protocol(_))), "{n:?}");
     }
     let largo = "a".repeat(300);
-    assert!(matches!(
-        TlsStream::connect(a, &largo, &[]),
-        Err(TlsError::Protocol(_))
-    ));
+    assert!(matches!(TlsStream::connect(a, &largo, &[]), Err(TlsError::Protocol(_))));
 }
 
 fn pair() -> (TcpStream, TcpStream) {
@@ -68,33 +62,18 @@ fn servidor(resp: Vec<u8>) -> TcpStream {
 #[test]
 fn servidor_que_cierra() {
     let r = TlsStream::connect(servidor(Vec::new()), "localhost", &[b"h2"]);
-    assert!(
-        matches!(r, Err(TlsError::Protocol(_)) | Err(TlsError::Io(_))),
-        "{r:?}"
-    );
+    assert!(matches!(r, Err(TlsError::Protocol(_)) | Err(TlsError::Io(_))), "{r:?}");
 }
 
 #[test]
 fn servidor_que_responde_basura() {
-    let r = TlsStream::connect(
-        servidor(b"HTTP/1.1 400 Bad Request\r\n\r\n".to_vec()),
-        "localhost",
-        &[],
-    );
+    let r = TlsStream::connect(servidor(b"HTTP/1.1 400 Bad Request\r\n\r\n".to_vec()), "localhost", &[]);
     assert!(matches!(r, Err(TlsError::Handshake(_))), "{r:?}");
     // Registro de handshake con longitud declarada enorme y truncado.
-    let r = TlsStream::connect(
-        servidor(vec![0x16, 0x03, 0x03, 0xff, 0xff, 0x02, 0x00]),
-        "localhost",
-        &[],
-    );
+    let r = TlsStream::connect(servidor(vec![0x16, 0x03, 0x03, 0xff, 0xff, 0x02, 0x00]), "localhost", &[]);
     assert!(r.is_err());
     // Alerta fatal.
-    let r = TlsStream::connect(
-        servidor(vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]),
-        "localhost",
-        &[],
-    );
+    let r = TlsStream::connect(servidor(vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]), "localhost", &[]);
     assert!(r.is_err());
 }
 
@@ -108,14 +87,10 @@ fn tiempo_de_espera_en_handshake() {
         drop(s);
     });
     let s = TcpStream::connect(addr).unwrap();
-    s.set_read_timeout(Some(Duration::from_millis(200)))
-        .unwrap();
+    s.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
     let r = TlsStream::connect(s, "localhost", &[]);
     match r {
-        Err(TlsError::Io(e)) => assert!(matches!(
-            e.kind(),
-            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-        )),
+        Err(TlsError::Io(e)) => assert!(matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)),
         other => panic!("{other:?}"),
     }
     h.join().unwrap();
@@ -134,10 +109,7 @@ fn tipos_send() {
 
 fn conectar(host: &str, port: u16, alpn: &[&[u8]]) -> Result<TlsStream<TcpStream>, TlsError> {
     use std::net::ToSocketAddrs;
-    let addr = (host, port)
-        .to_socket_addrs()?
-        .next()
-        .ok_or(TlsError::Protocol("sin direccion"))?;
+    let addr = (host, port).to_socket_addrs()?.next().ok_or(TlsError::Protocol("sin direccion"))?;
     let s = TcpStream::connect_timeout(&addr, Duration::from_secs(10))?;
     s.set_read_timeout(Some(Duration::from_secs(15)))?;
     s.set_write_timeout(Some(Duration::from_secs(15)))?;
@@ -145,9 +117,7 @@ fn conectar(host: &str, port: u16, alpn: &[&[u8]]) -> Result<TlsStream<TcpStream
 }
 
 fn get(t: &mut TlsStream<TcpStream>, host: &str) -> String {
-    let req = format!(
-        "GET / HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n"
-    );
+    let req = format!("GET / HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n");
     t.write_all(req.as_bytes()).unwrap();
     let mut out = Vec::new();
     let mut buf = [0u8; 8192];
@@ -177,12 +147,7 @@ fn resumen(t: &TlsStream<TcpStream>) {
         i.chain.len()
     );
     for c in &i.chain {
-        eprintln!(
-            "    {} <- {} [{} SAN]",
-            c.subject,
-            c.issuer,
-            c.dns_names.len()
-        );
+        eprintln!("    {} <- {} [{} SAN]", c.subject, c.issuer, c.dns_names.len());
     }
 }
 
@@ -227,8 +192,7 @@ fn tls_internet_h2_alpn() {
         assert_eq!(t.info().version, TlsVersion::Tls13);
         // El prefacio HTTP/2 y leer la respuesta del servidor ejercita los mensajes
         // posteriores al apreton de manos de TLS 1.3 (NewSessionTicket).
-        t.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00")
-            .unwrap();
+        t.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00").unwrap();
         let mut b = [0u8; 9];
         t.read_exact(&mut b).unwrap();
         assert_eq!(b[3], 4, "se esperaba SETTINGS");
@@ -254,18 +218,10 @@ fn tls_internet_ip_literal() {
 fn tls_internet_badssl() {
     type Caso = (&'static str, fn(&TlsError) -> bool);
     let casos: [Caso; 4] = [
-        ("expired.badssl.com", |e| {
-            matches!(e, TlsError::Expired(Some(_)))
-        }),
-        ("wrong.host.badssl.com", |e| {
-            matches!(e, TlsError::NameMismatch(Some(_)))
-        }),
-        ("self-signed.badssl.com", |e| {
-            matches!(e, TlsError::UntrustedRoot(Some(_)))
-        }),
-        ("untrusted-root.badssl.com", |e| {
-            matches!(e, TlsError::UntrustedRoot(Some(_)))
-        }),
+        ("expired.badssl.com", |e| matches!(e, TlsError::Expired(Some(_)))),
+        ("wrong.host.badssl.com", |e| matches!(e, TlsError::NameMismatch(Some(_)))),
+        ("self-signed.badssl.com", |e| matches!(e, TlsError::UntrustedRoot(Some(_)))),
+        ("untrusted-root.badssl.com", |e| matches!(e, TlsError::UntrustedRoot(Some(_)))),
     ];
     let mut fallos = Vec::new();
     for (host, ok) in casos {
@@ -282,10 +238,7 @@ fn tls_internet_badssl() {
     // Revocado: debe ser Revoked, o aceptarse con revocation_checked=false si no hay respuesta.
     match conectar("revoked.badssl.com", 443, &[]) {
         Ok(t) => {
-            eprintln!(
-                "revoked.badssl.com: aceptado, revocation_checked={}",
-                t.info().revocation_checked
-            );
+            eprintln!("revoked.badssl.com: aceptado, revocation_checked={}", t.info().revocation_checked);
             if t.info().revocation_checked {
                 fallos.push("revoked.badssl.com: aceptado con revocacion comprobada".into());
             }

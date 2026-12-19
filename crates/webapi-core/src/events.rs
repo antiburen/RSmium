@@ -212,7 +212,8 @@ fn event_ctor(class: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> H
         let bubbles = dict_bool(cx, rt, dict, "bubbles", false)?;
         let cancelable = dict_bool(cx, rt, dict, "cancelable", false)?;
         let composed = dict_bool(cx, rt, dict, "composed", false)?;
-        let mut data = EventData { ty: ty.into(), bubbles, cancelable, composed, initialized: true, time: crate::window_api::coarse_now(cx), ..Default::default() };
+        let mut data =
+            EventData { ty: ty.into(), bubbles, cancelable, composed, initialized: true, time: crate::window_api::coarse_now(cx), ..Default::default() };
         let mut js: Vec<(&'static str, Value)> = Vec::new();
         for (name, f) in members_of(class) {
             let v = dict_get(cx, rt, dict, name)?;
@@ -428,7 +429,12 @@ pub(crate) fn add_listener(cx: &Cx, rt: &mut Runtime, target: Value, key: u64, t
     if o.signal.is_object() && crate::eventloop::signal_aborted(cx, rt, o.signal) {
         return Ok(None);
     }
-    let existing: Vec<Listener> = cx.s.borrow().listeners.get(&key).map(|v| v.iter().filter(|l| &*l.ty == ty && l.capture == o.capture && !l.handler).cloned().collect()).unwrap_or_default();
+    let existing: Vec<Listener> =
+        cx.s.borrow()
+            .listeners
+            .get(&key)
+            .map(|v| v.iter().filter(|l| &*l.ty == ty && l.capture == o.capture && !l.handler).cloned().collect())
+            .unwrap_or_default();
     if !existing.is_empty() {
         let store = cx.slot_obj(rt, target, slot::LISTENERS)?;
         for l in existing {
@@ -529,7 +535,12 @@ fn remove_event_listener(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResu
     if cb.is_nullish() {
         return UNDEF;
     }
-    let cands: Vec<u64> = cx.s.borrow().listeners.get(&key).map(|v| v.iter().filter(|l| *l.ty == *ty && l.capture == capture && !l.handler).map(|l| l.id).collect()).unwrap_or_default();
+    let cands: Vec<u64> =
+        cx.s.borrow()
+            .listeners
+            .get(&key)
+            .map(|v| v.iter().filter(|l| *l.ty == *ty && l.capture == capture && !l.handler).map(|l| l.id).collect())
+            .unwrap_or_default();
     if cands.is_empty() {
         return UNDEF;
     }
@@ -602,7 +613,9 @@ fn node_value_if_needed(cx: &Cx, rt: &mut Runtime, n: NodeId, ty: &str) -> Res<V
     }
     let has_attr = {
         let d = cx.doc();
-        d.element(n).is_some_and(|e| e.attributes.iter().any(|a| a.namespace.is_none() && a.name.as_str().strip_prefix("on").is_some_and(|x| x.eq_ignore_ascii_case(ty))))
+        d.element(n).is_some_and(|e| {
+            e.attributes.iter().any(|a| a.namespace.is_none() && a.name.as_str().strip_prefix("on").is_some_and(|x| x.eq_ignore_ascii_case(ty)))
+        })
     };
     if has_attr { cx.wrap(rt, n) } else { Ok(Value::UNDEFINED) }
 }
@@ -819,11 +832,8 @@ fn invoke_listeners(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, ev: Value, d: 
     with_event(cx, d, |e| e.phase = phase);
     cx.slot_set(rt, ev, "currentTarget", tv)?;
     // En el objetivo se llaman primero los de captura y luego el resto.
-    let ordered: Vec<Listener> = if phase == AT_TARGET {
-        list.iter().filter(|l| l.capture).chain(list.iter().filter(|l| !l.capture)).cloned().collect()
-    } else {
-        list
-    };
+    let ordered: Vec<Listener> =
+        if phase == AT_TARGET { list.iter().filter(|l| l.capture).chain(list.iter().filter(|l| !l.capture)).cloned().collect() } else { list };
     for l in ordered {
         if l.removed.get() {
             continue;
@@ -883,19 +893,120 @@ fn invoke_listeners(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, ev: Value, d: 
 
 /// Manejadores globales (de `GlobalEventHandlers`) que exponen elementos, documento y ventana.
 pub(crate) const GLOBAL_HANDLERS: &[&str] = &[
-    "abort", "auxclick", "beforeinput", "beforematch", "beforetoggle", "blur", "cancel", "canplay", "canplaythrough", "change", "click", "close", "contextlost",
-    "contextmenu", "contextrestored", "copy", "cuechange", "cut", "dblclick", "drag", "dragend", "dragenter", "dragleave", "dragover", "dragstart", "drop",
-    "durationchange", "emptied", "ended", "error", "focus", "focusin", "focusout", "formdata", "input", "invalid", "keydown", "keypress", "keyup", "load", "loadeddata",
-    "loadedmetadata", "loadstart", "mousedown", "mouseenter", "mouseleave", "mousemove", "mouseout", "mouseover", "mouseup", "paste", "pause", "play", "playing",
-    "progress", "ratechange", "reset", "resize", "scroll", "scrollend", "securitypolicyviolation", "seeked", "seeking", "select", "selectionchange", "selectstart",
-    "slotchange", "stalled", "submit", "suspend", "timeupdate", "toggle", "volumechange", "waiting", "wheel", "pointerdown", "pointermove", "pointerup",
-    "pointercancel", "pointerover", "pointerout", "pointerenter", "pointerleave", "gotpointercapture", "lostpointercapture", "animationstart", "animationend",
-    "animationiteration", "animationcancel", "transitionrun", "transitionstart", "transitionend", "transitioncancel",
+    "abort",
+    "auxclick",
+    "beforeinput",
+    "beforematch",
+    "beforetoggle",
+    "blur",
+    "cancel",
+    "canplay",
+    "canplaythrough",
+    "change",
+    "click",
+    "close",
+    "contextlost",
+    "contextmenu",
+    "contextrestored",
+    "copy",
+    "cuechange",
+    "cut",
+    "dblclick",
+    "drag",
+    "dragend",
+    "dragenter",
+    "dragleave",
+    "dragover",
+    "dragstart",
+    "drop",
+    "durationchange",
+    "emptied",
+    "ended",
+    "error",
+    "focus",
+    "focusin",
+    "focusout",
+    "formdata",
+    "input",
+    "invalid",
+    "keydown",
+    "keypress",
+    "keyup",
+    "load",
+    "loadeddata",
+    "loadedmetadata",
+    "loadstart",
+    "mousedown",
+    "mouseenter",
+    "mouseleave",
+    "mousemove",
+    "mouseout",
+    "mouseover",
+    "mouseup",
+    "paste",
+    "pause",
+    "play",
+    "playing",
+    "progress",
+    "ratechange",
+    "reset",
+    "resize",
+    "scroll",
+    "scrollend",
+    "securitypolicyviolation",
+    "seeked",
+    "seeking",
+    "select",
+    "selectionchange",
+    "selectstart",
+    "slotchange",
+    "stalled",
+    "submit",
+    "suspend",
+    "timeupdate",
+    "toggle",
+    "volumechange",
+    "waiting",
+    "wheel",
+    "pointerdown",
+    "pointermove",
+    "pointerup",
+    "pointercancel",
+    "pointerover",
+    "pointerout",
+    "pointerenter",
+    "pointerleave",
+    "gotpointercapture",
+    "lostpointercapture",
+    "animationstart",
+    "animationend",
+    "animationiteration",
+    "animationcancel",
+    "transitionrun",
+    "transitionstart",
+    "transitionend",
+    "transitioncancel",
 ];
 /// Manejadores de ventana (`WindowEventHandlers`), reflejados tambien en `<body>`.
 pub(crate) const WINDOW_HANDLERS: &[&str] = &[
-    "afterprint", "beforeprint", "beforeunload", "hashchange", "languagechange", "message", "messageerror", "offline", "online", "pagehide", "pageshow",
-    "popstate", "rejectionhandled", "storage", "unhandledrejection", "unload", "pagereveal", "pageswap",
+    "afterprint",
+    "beforeprint",
+    "beforeunload",
+    "hashchange",
+    "languagechange",
+    "message",
+    "messageerror",
+    "offline",
+    "online",
+    "pagehide",
+    "pageshow",
+    "popstate",
+    "rejectionhandled",
+    "storage",
+    "unhandledrejection",
+    "unload",
+    "pagereveal",
+    "pageswap",
 ];
 /// Manejadores de `<body>` que en realidad son de la ventana.
 const BODY_FORWARDED: &[&str] = &["blur", "error", "focus", "load", "resize", "scroll"];
@@ -997,7 +1108,9 @@ fn ensure_attribute_handler(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, key: u
             if is_body && (WINDOW_HANDLERS.contains(&ty) || BODY_FORWARDED.contains(&ty)) {
                 return Ok(());
             }
-            d.element(n).and_then(|e| e.attributes.iter().find(|a| a.namespace.is_none() && a.name.as_str().strip_prefix("on") == Some(ty)).map(|a| a.value.to_string()))
+            d.element(n).and_then(|e| {
+                e.attributes.iter().find(|a| a.namespace.is_none() && a.name.as_str().strip_prefix("on") == Some(ty)).map(|a| a.value.to_string())
+            })
         }
         Tgt::Window => {
             if !(WINDOW_HANDLERS.contains(&ty) || BODY_FORWARDED.contains(&ty)) {
@@ -1493,7 +1606,11 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         };
         let id = c.obj(rt, reg);
         match name {
-            "KeyboardEvent" => crate::classes::constants(rt, id, &[("DOM_KEY_LOCATION_STANDARD", 0), ("DOM_KEY_LOCATION_LEFT", 1), ("DOM_KEY_LOCATION_RIGHT", 2), ("DOM_KEY_LOCATION_NUMPAD", 3)])?,
+            "KeyboardEvent" => crate::classes::constants(
+                rt,
+                id,
+                &[("DOM_KEY_LOCATION_STANDARD", 0), ("DOM_KEY_LOCATION_LEFT", 1), ("DOM_KEY_LOCATION_RIGHT", 2), ("DOM_KEY_LOCATION_NUMPAD", 3)],
+            )?,
             "WheelEvent" => crate::classes::constants(rt, id, &[("DOM_DELTA_PIXEL", 0), ("DOM_DELTA_LINE", 1), ("DOM_DELTA_PAGE", 2)])?,
             _ => {}
         }
@@ -1521,7 +1638,6 @@ pub fn fire_at(cx: &Cx, rt: &mut Runtime, tv: Value, ty: &str, bubbles: bool, ca
     with_event(cx, d, |e| e.trusted = true);
     dispatch(cx, rt, t, tv, ev, d)
 }
-
 
 /// `unhandledrejection` en la ventana; si nadie lo cancela, a la consola.
 #[doc(hidden)] // interno de rsm-webapi

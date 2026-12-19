@@ -24,10 +24,9 @@ pub const DEFAULT_PREFLIGHT_AGE: i64 = 5;
 
 /// Puertos vetados por Fetch.
 const BAD_PORTS: &[u16] = &[
-    0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109,
-    110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531,
-    532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060,
-    5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+    0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135,
+    137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720,
+    1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
 ];
 
 pub fn is_bad_port(url: &Url) -> bool {
@@ -126,9 +125,7 @@ pub fn mode_str(m: Mode) -> &'static str {
 
 pub fn default_accept(d: Destination) -> &'static str {
     match d {
-        Destination::Document | Destination::Iframe => {
-            "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8"
-        }
+        Destination::Document | Destination::Iframe => "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
         Destination::Image => "image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5",
         Destination::Style => "text/css,*/*;q=0.1",
         _ => "*/*",
@@ -173,9 +170,10 @@ pub fn check_mime(destination: Destination, headers: &Headers) -> Result<(), Blo
     let mime = mime_essence(headers.get("content-type"));
     if destination.is_script_like()
         && let Some(m) = &mime
-            && (m.starts_with("audio/") || m.starts_with("image/") || m.starts_with("video/") || m == "text/csv") {
-                return Err(BlockReason::Nosniff);
-            }
+        && (m.starts_with("audio/") || m.starts_with("image/") || m.starts_with("video/") || m == "text/csv")
+    {
+        return Err(BlockReason::Nosniff);
+    }
     if !has_nosniff(headers) {
         return Ok(());
     }
@@ -206,9 +204,7 @@ pub fn check_corp(initiator: Option<&Origin>, mode: Mode, response_url: &Url, he
         Some("same-origin") => Err(BlockReason::Corp),
         Some("same-site") => {
             // Un iniciador seguro no acepta una respuesta insegura aunque sea del mismo sitio.
-            if !Site::from_origin(init).eq(&Site::from_origin(&target))
-                || (init.is_potentially_trustworthy() && !is_trustworthy(response_url))
-            {
+            if !Site::from_origin(init).eq(&Site::from_origin(&target)) || (init.is_potentially_trustworthy() && !is_trustworthy(response_url)) {
                 Err(BlockReason::Corp)
             } else {
                 Ok(())
@@ -245,22 +241,15 @@ pub fn is_cors_safelisted_header(name: &str, value: &str) -> bool {
     if value.len() > 128 {
         return false;
     }
-    let unsafe_byte = |c: char| {
-        (c < ' ' && c != '\t') || matches!(c, '"' | '(' | ')' | ':' | '<' | '>' | '?' | '@' | '[' | '\\' | ']' | '{' | '}' | '\x7f')
-    };
+    let unsafe_byte = |c: char| (c < ' ' && c != '\t') || matches!(c, '"' | '(' | ')' | ':' | '<' | '>' | '?' | '@' | '[' | '\\' | ']' | '{' | '}' | '\x7f');
     match name.to_ascii_lowercase().as_str() {
         "accept" => !value.chars().any(unsafe_byte),
-        "accept-language" | "content-language" => {
-            value.chars().all(|c| c.is_ascii_alphanumeric() || " *,-.;=".contains(c))
-        }
+        "accept-language" | "content-language" => value.chars().all(|c| c.is_ascii_alphanumeric() || " *,-.;=".contains(c)),
         "content-type" => {
             if value.chars().any(unsafe_byte) {
                 return false;
             }
-            matches!(
-                mime_essence(Some(value)).as_deref(),
-                Some("application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain")
-            )
+            matches!(mime_essence(Some(value)).as_deref(), Some("application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain"))
         }
         "range" => {
             let Some(r) = value.strip_prefix("bytes=") else { return false };
@@ -323,11 +312,7 @@ pub fn check_preflight(
             return Err(BlockReason::Cors(format!("cabecera {h} no permitida")));
         }
     }
-    let age = headers
-        .get("access-control-max-age")
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(DEFAULT_PREFLIGHT_AGE)
-        .clamp(0, MAX_PREFLIGHT_AGE);
+    let age = headers.get("access-control-max-age").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(DEFAULT_PREFLIGHT_AGE).clamp(0, MAX_PREFLIGHT_AGE);
     Ok(age)
 }
 
@@ -387,10 +372,7 @@ mod tests {
         assert!(cors_check(o, CredentialsMode::SameOrigin, &h(&[("access-control-allow-origin", "*")])).is_ok());
         assert!(cors_check(o, CredentialsMode::Include, &h(&[("access-control-allow-origin", "*")])).is_err());
         assert!(cors_check(o, CredentialsMode::Include, &h(&[("access-control-allow-origin", o)])).is_err());
-        assert!(
-            cors_check(o, CredentialsMode::Include, &h(&[("access-control-allow-origin", o), ("access-control-allow-credentials", "true")]))
-                .is_ok()
-        );
+        assert!(cors_check(o, CredentialsMode::Include, &h(&[("access-control-allow-origin", o), ("access-control-allow-credentials", "true")])).is_ok());
         assert!(cors_check(o, CredentialsMode::Omit, &h(&[])).is_err());
         assert!(cors_check(o, CredentialsMode::Omit, &h(&[("access-control-allow-origin", "*"), ("access-control-allow-origin", "*")])).is_err());
     }

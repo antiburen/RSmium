@@ -98,11 +98,7 @@ impl P<'_> {
                 Json::Obj(v)
             }
             _ => {
-                while self.i < self.b.len()
-                    && (self.b[self.i] == b'-'
-                        || self.b[self.i].is_ascii_digit()
-                        || self.b[self.i] == b'.')
-                {
+                while self.i < self.b.len() && (self.b[self.i] == b'-' || self.b[self.i].is_ascii_digit() || self.b[self.i] == b'.') {
                     self.i += 1;
                 }
                 Json::Num
@@ -133,14 +129,12 @@ impl P<'_> {
                         b'f' => '\u{c}',
                         b'u' => {
                             let u = self.hex4();
-                            if (0xD800..0xDC00).contains(&u) && self.b[self.i..].starts_with(b"\\u")
-                            {
+                            if (0xD800..0xDC00).contains(&u) && self.b[self.i..].starts_with(b"\\u") {
                                 let save = self.i;
                                 self.i += 2;
                                 let l = self.hex4();
                                 if (0xDC00..0xE000).contains(&l) {
-                                    char::from_u32(0x10000 + ((u - 0xD800) << 10) + (l - 0xDC00))
-                                        .unwrap()
+                                    char::from_u32(0x10000 + ((u - 0xD800) << 10) + (l - 0xDC00)).unwrap()
                                 } else {
                                     self.i = save;
                                     '\u{FFFD}'
@@ -195,9 +189,7 @@ fn report(name: &str, failures: &[String], total: usize) {
 #[test]
 fn urltestdata() {
     let Some(json) = load("urltestdata.json") else { return };
-    let Json::Arr(cases) = json else {
-        panic!()
-    };
+    let Json::Arr(cases) = json else { panic!() };
     let mut failures = Vec::new();
     let mut total = 0;
     for case in &cases {
@@ -210,35 +202,18 @@ fn urltestdata() {
             _ => None,
         };
         let base_failed = matches!(case.get("base"), Some(Json::Str(_))) && base.is_none();
-        let result = if base_failed {
-            Err(rsm_url::ParseError::RelativeUrlWithoutBase)
-        } else {
-            Url::parse_with_base(input, base.as_ref())
-        };
+        let result = if base_failed { Err(rsm_url::ParseError::RelativeUrlWithoutBase) } else { Url::parse_with_base(input, base.as_ref()) };
         let expect_fail = matches!(case.get("failure"), Some(Json::Bool(true)));
         match (result, expect_fail) {
             (Err(_), true) => {}
-            (Ok(u), true) => failures.push(format!(
-                "{input:?} base {:?}: deberia fallar, da {u}",
-                case.get("base")
-            )),
-            (Err(e), false) => failures.push(format!(
-                "{input:?} base {:?}: falla ({e}), esperado {:?}",
-                case.get("base"),
-                case.get("href")
-            )),
+            (Ok(u), true) => failures.push(format!("{input:?} base {:?}: deberia fallar, da {u}", case.get("base"))),
+            (Err(e), false) => failures.push(format!("{input:?} base {:?}: falla ({e}), esperado {:?}", case.get("base"), case.get("href"))),
             (Ok(u), false) => {
-                for k in [
-                    "href", "protocol", "username", "password", "host", "hostname", "port",
-                    "pathname", "search", "hash", "origin",
-                ] {
+                for k in ["href", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash", "origin"] {
                     if let Some(Json::Str(exp)) = case.get(k) {
                         let got = getter(&u, k);
                         if &got != exp {
-                            failures.push(format!(
-                                "{input:?} base {:?}: {k} = {got:?}, esperado {exp:?}",
-                                case.get("base")
-                            ));
+                            failures.push(format!("{input:?} base {:?}: {k} = {got:?}, esperado {exp:?}", case.get("base")));
                         }
                     }
                 }
@@ -257,9 +232,7 @@ fn urltestdata() {
 #[test]
 fn setters() {
     let Some(json) = load("setters_tests.json") else { return };
-    let Json::Obj(groups) = json else {
-        panic!()
-    };
+    let Json::Obj(groups) = json else { panic!() };
     let mut failures = Vec::new();
     let mut total = 0;
     for (attr, cases) in &groups {
@@ -292,9 +265,7 @@ fn setters() {
                     let v = v.str().unwrap();
                     let got = getter(&u, k);
                     if got != v {
-                        failures.push(format!(
-                            "{attr} {href:?} <- {value:?}: {k} = {got:?}, esperado {v:?}"
-                        ));
+                        failures.push(format!("{attr} {href:?} <- {value:?}: {k} = {got:?}, esperado {v:?}"));
                     }
                 }
             }
@@ -305,9 +276,7 @@ fn setters() {
 
 fn host_cases(file: &str) {
     let Some(json) = load(file) else { return };
-    let Json::Arr(cases) = json else {
-        panic!()
-    };
+    let Json::Arr(cases) = json else { panic!() };
     let mut failures = Vec::new();
     let mut total = 0;
     for case in &cases {
@@ -320,9 +289,7 @@ fn host_cases(file: &str) {
         }
         total += 1;
         let expected = case.get("output").and_then(Json::str);
-        let got = Url::parse(&format!("https://{input}/x"))
-            .ok()
-            .map(|u| u.hostname().to_string());
+        let got = Url::parse(&format!("https://{input}/x")).ok().map(|u| u.hostname().to_string());
         if got.as_deref() != expected {
             failures.push(format!("{input:?}: {got:?}, esperado {expected:?}"));
         }
@@ -332,9 +299,7 @@ fn host_cases(file: &str) {
         let via_setter = u.hostname().to_string();
         let exp_setter = expected.unwrap_or("x");
         if via_setter != exp_setter {
-            failures.push(format!(
-                "setter {input:?}: {via_setter:?}, esperado {exp_setter:?}"
-            ));
+            failures.push(format!("setter {input:?}: {via_setter:?}, esperado {exp_setter:?}"));
         }
     }
     report(file, &failures, total);

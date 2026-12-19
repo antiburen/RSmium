@@ -37,11 +37,7 @@ pub(crate) struct Geometry {
 
 impl Geometry {
     fn build(l: &Layout) -> Self {
-        let mut g = Self {
-            placed: Vec::new(),
-            kids: Vec::new(),
-            of_box: vec![NONE; l.tree.boxes.len()],
-        };
+        let mut g = Self { placed: Vec::new(), kids: Vec::new(), of_box: vec![NONE; l.tree.boxes.len()] };
         if l.root == NONE {
             return g;
         }
@@ -52,15 +48,7 @@ impl Geometry {
             let me = g.placed.len() as u32;
             let f = l.store.get(frag);
             let kids = g.kids.len();
-            g.placed.push(Placed {
-                frag,
-                parent,
-                x,
-                y,
-                next: NONE,
-                end: me + 1,
-                kids: kids as u32,
-            });
+            g.placed.push(Placed { frag, parent, x, y, next: NONE, end: me + 1, kids: kids as u32 });
             if slot != usize::MAX {
                 g.kids[slot] = me;
             }
@@ -99,10 +87,7 @@ impl Geometry {
 
     pub fn children(&self, i: u32) -> &[u32] {
         let a = self.placed[i as usize].kids as usize;
-        let b = self
-            .placed
-            .get(i as usize + 1)
-            .map_or(self.kids.len(), |p| p.kids as usize);
+        let b = self.placed.get(i as usize + 1).map_or(self.kids.len(), |p| p.kids as usize);
         // Los hijos de un fragmento se reservan justo al visitarlo, antes que los de nadie mas.
         &self.kids[a..b]
     }
@@ -150,10 +135,7 @@ impl Layout {
     }
 
     pub(crate) fn frag_at(&self, placed: u32) -> Option<&Frag> {
-        self.geo()
-            .placed
-            .get(placed as usize)
-            .map(|p| self.store.get(p.frag))
+        self.geo().placed.get(placed as usize).map(|p| self.store.get(p.frag))
     }
 
     /// Desplazamiento actual de un fragmento con scroll propio.
@@ -168,10 +150,7 @@ impl Layout {
         if b.part != Part::Element || b.is(OVERFLOW_TO_VIEWPORT) {
             return (0.0, 0.0);
         }
-        b.node
-            .and_then(|n| self.scroll.get(&n))
-            .copied()
-            .unwrap_or((0.0, 0.0))
+        b.node.and_then(|n| self.scroll.get(&n)).copied().unwrap_or((0.0, 0.0))
     }
 
     /// Posicion de un fragmento respecto a su padre, con desplazamientos y `sticky`.
@@ -289,10 +268,7 @@ impl Layout {
         }
         let h = self.tree.b(host);
         // Con bloques dentro de una caja en linea, sus trozos estan en varias anonimas.
-        let split = h.part == Part::Anonymous
-            && h.host != NONE
-            && self.tree.b(h.host).kind == Kind::Block
-            && self.tree.b(b).kind == Kind::Inline;
+        let split = h.part == Part::Anonymous && h.host != NONE && self.tree.b(h.host).kind == Kind::Block && self.tree.b(b).kind == Kind::Inline;
         let hosts: Vec<u32> = if split {
             self.tree.b(h.host).flow.to_vec()
         } else if !h.is(IFC) {
@@ -326,9 +302,7 @@ impl Layout {
                 let Some(l) = &self.frag(i).lines else {
                     continue;
                 };
-                let own = l.items.iter().filter(|k| {
-                    k.bx == b && !matches!(k.kind, ItemKind::Extra { .. } | ItemKind::Atomic { .. })
-                });
+                let own = l.items.iter().filter(|k| k.bx == b && !matches!(k.kind, ItemKind::Extra { .. } | ItemKind::Atomic { .. }));
                 out.extend(own.map(|k| (i, k.rect)));
             }
         }
@@ -340,11 +314,7 @@ impl Layout {
         let Some(b) = self.tree.box_of(node) else {
             return Vec::new();
         };
-        if matches!(
-            self.tree.b(b).kind,
-            Kind::Inline | Kind::Text | Kind::Br | Kind::Wbr
-        ) && !self.tree.b(b).is(FLOAT | OOF)
-        {
+        if matches!(self.tree.b(b).kind, Kind::Inline | Kind::Text | Kind::Br | Kind::Wbr) && !self.tree.b(b).is(FLOAT | OOF) {
             return self.line_rects(b);
         }
         let own = |i: u32| {
@@ -357,20 +327,13 @@ impl Layout {
     /// `getClientRects()`: un rectangulo por fragmento, en coordenadas del viewport. Tambien
     /// sirve para nodos de texto.
     pub fn client_rects(&self, node: NodeId) -> Vec<Rect> {
-        self.local_rects(node)
-            .into_iter()
-            .map(|(i, r)| self.to_viewport(i).bounds(r))
-            .collect()
+        self.local_rects(node).into_iter().map(|(i, r)| self.to_viewport(i).bounds(r)).collect()
     }
 
     /// `getBoundingClientRect()`. `None` si el nodo no tiene caja.
     pub fn bounding_client_rect(&self, node: NodeId) -> Option<Rect> {
         let v = self.client_rects(node);
-        let full = v
-            .iter()
-            .copied()
-            .filter(|r| r.w > 0.0 && r.h > 0.0)
-            .reduce(Rect::union);
+        let full = v.iter().copied().filter(|r| r.w > 0.0 && r.h > 0.0).reduce(Rect::union);
         full.or_else(|| v.first().copied())
     }
 
@@ -392,10 +355,7 @@ impl Layout {
     /// `offsetParent`.
     pub fn offset_parent(&self, doc: &Document, node: NodeId) -> Option<NodeId> {
         let b = self.tree.b(self.tree.box_of(node)?);
-        let is = |n: NodeId, names: &[&str]| {
-            doc.element(n)
-                .is_some_and(|e| names.iter().any(|t| e.is_html(t)))
-        };
+        let is = |n: NodeId, names: &[&str]| doc.element(n).is_some_and(|e| names.iter().any(|t| e.is_html(t)));
         if is(node, &["html", "body"]) || b.style.layout.position == Position::Fixed {
             return None;
         }
@@ -404,9 +364,7 @@ impl Layout {
             let Some(p) = self.tree.box_of(a) else {
                 return false;
             };
-            is(a, &["body"])
-                || self.tree.b(p).is(CB_ABS)
-                || (!fixed && is(a, &["td", "th", "table"]))
+            is(a, &["body"]) || self.tree.b(p).is(CB_ABS) || (!fixed && is(a, &["td", "th", "table"]))
         })
     }
 
@@ -452,19 +410,14 @@ impl Layout {
         if self.is_root(node) && self.root != NONE {
             return self.store.get(self.root).padding_box();
         }
-        self.block_frag(node)
-            .map_or(Rect::default(), Frag::padding_box)
+        self.block_frag(node).map_or(Rect::default(), Frag::padding_box)
     }
 
     fn scroll_metrics_of(&self, f: &Frag, at: (f32, f32), rtl: bool) -> ScrollMetrics {
         let p = f.padding_box();
         let o = f.overflow;
         // Hacia el principio de la escritura no se puede desplazar.
-        let (left, right) = if rtl {
-            (o.x.min(p.x), p.right())
-        } else {
-            (p.x, o.right().max(p.right()))
-        };
+        let (left, right) = if rtl { (o.x.min(p.x), p.right()) } else { (p.x, o.right().max(p.right())) };
         let (width, height) = (right - left, (o.bottom() - p.y).max(p.h));
         let range = (width - p.w).max(0.0);
         ScrollMetrics {
@@ -504,11 +457,7 @@ impl Layout {
             let m = self.scroll_metrics(*n);
             m.max_top > 0.5 || m.max_left - m.min_left > 0.5
         };
-        boxes
-            .filter_map(|b| b.node)
-            .filter(|n| !self.is_root(*n))
-            .filter(moves)
-            .collect()
+        boxes.filter_map(|b| b.node).filter(|n| !self.is_root(*n)).filter(moves).collect()
     }
 
     /// A que sigue un elemento cuando se desplaza el documento; `None` si se mueve con el.
@@ -535,10 +484,7 @@ impl Layout {
     pub fn set_scroll(&mut self, node: NodeId, left: f32, top: f32) -> (f32, f32) {
         let m = self.scroll_metrics(node);
         let fix = |v: f32| if v.is_finite() { v } else { 0.0 };
-        let at = (
-            fix(left).clamp(m.min_left, m.max_left),
-            fix(top).clamp(0.0, m.max_top),
-        );
+        let at = (fix(left).clamp(m.min_left, m.max_left), fix(top).clamp(0.0, m.max_top));
         if self.is_root(node) {
             self.root_scroll = at;
         } else {
@@ -612,20 +558,9 @@ impl Layout {
             };
             let target = match i.kind {
                 // Como en Chrome, entre las celdas se apunta a la tabla y no a la fila.
-                PaintKind::Box { .. }
-                    if matches!(
-                        self.tree.b(i.bx).kind,
-                        Kind::Row | Kind::RowGroup | Kind::Col | Kind::ColGroup
-                    ) =>
-                {
-                    false
-                }
-                PaintKind::Box { .. } | PaintKind::InlineBox { .. } => {
-                    self.in_rounded(i, i.rect, p, false)
-                }
-                PaintKind::Text | PaintKind::Symbol | PaintKind::Scrollbars => {
-                    i.rect.contains(p.0, p.1)
-                }
+                PaintKind::Box { .. } if matches!(self.tree.b(i.bx).kind, Kind::Row | Kind::RowGroup | Kind::Col | Kind::ColGroup) => false,
+                PaintKind::Box { .. } | PaintKind::InlineBox { .. } => self.in_rounded(i, i.rect, p, false),
+                PaintKind::Text | PaintKind::Symbol | PaintKind::Scrollbars => i.rect.contains(p.0, p.1),
                 _ => false,
             };
             if !target || i.bx == NONE {
@@ -649,14 +584,7 @@ impl Layout {
             let r = (self.tree.root != NONE).then(|| self.tree.b(self.tree.root))?;
             let inside = x >= 0.0 && y >= 0.0 && x < self.viewport.0 && y < self.viewport.1;
             let node = r.node.filter(|_| inside)?;
-            return Some(Hit {
-                node,
-                element: node,
-                part: Part::Element,
-                x,
-                y,
-                scrollbar: false,
-            });
+            return Some(Hit { node, element: node, part: Part::Element, x, y, scrollbar: false });
         };
         let b = self.tree.b(i.bx);
         let node = b.node?;
@@ -664,19 +592,8 @@ impl Layout {
             Part::Text if b.parent != NONE => self.element_of(b.parent)?,
             _ => self.element_of(i.bx)?,
         };
-        let part = if b.part == Part::Anonymous && b.parent != NONE {
-            self.tree.b(b.parent).part
-        } else {
-            b.part
-        };
-        Some(Hit {
-            node,
-            element,
-            part,
-            x: p.0 - i.rect.x,
-            y: p.1 - i.rect.y,
-            scrollbar: i.kind == PaintKind::Scrollbars,
-        })
+        let part = if b.part == Part::Anonymous && b.parent != NONE { self.tree.b(b.parent).part } else { b.part };
+        Some(Hit { node, element, part, x: p.0 - i.rect.x, y: p.1 - i.rect.y, scrollbar: i.kind == PaintKind::Scrollbars })
     }
 
     fn element_of(&self, b: u32) -> Option<NodeId> {
@@ -700,12 +617,7 @@ impl Layout {
             return true;
         }
         let s = &self.tree.b(i.bx).style.surround;
-        let radii = [
-            &s.border_top_left_radius,
-            &s.border_top_right_radius,
-            &s.border_bottom_right_radius,
-            &s.border_bottom_left_radius,
-        ];
+        let radii = [&s.border_top_left_radius, &s.border_top_right_radius, &s.border_bottom_right_radius, &s.border_bottom_left_radius];
         if radii.iter().all(|r| r.x.is_zero() || r.y.is_zero()) {
             return true;
         }
@@ -718,29 +630,11 @@ impl Layout {
             *o = (q.x.resolve_non_negative(w), q.y.resolve_non_negative(h));
         }
         // Los radios que no caben se reducen todos en la misma proporcion.
-        let k = [
-            w / (v[0].0 + v[1].0),
-            w / (v[2].0 + v[3].0),
-            h / (v[0].1 + v[3].1),
-            h / (v[1].1 + v[2].1),
-        ]
-        .into_iter()
-        .fold(1.0f32, f32::min);
+        let k = [w / (v[0].0 + v[1].0), w / (v[2].0 + v[3].0), h / (v[0].1 + v[3].1), h / (v[1].1 + v[2].1)].into_iter().fold(1.0f32, f32::min);
         (0..4).all(|c| {
-            let (rx, ry) = (
-                (v[c].0 * k - insets[c].0).max(0.0),
-                (v[c].1 * k - insets[c].1).max(0.0),
-            );
-            let dx = if c == 0 || c == 3 {
-                r.x + rx - p.0
-            } else {
-                p.0 - (r.right() - rx)
-            };
-            let dy = if c < 2 {
-                r.y + ry - p.1
-            } else {
-                p.1 - (r.bottom() - ry)
-            };
+            let (rx, ry) = ((v[c].0 * k - insets[c].0).max(0.0), (v[c].1 * k - insets[c].1).max(0.0));
+            let dx = if c == 0 || c == 3 { r.x + rx - p.0 } else { p.0 - (r.right() - rx) };
+            let dy = if c < 2 { r.y + ry - p.1 } else { p.1 - (r.bottom() - ry) };
             dx <= 0.0 || dy <= 0.0 || (dx / rx).powi(2) + (dy / ry).powi(2) <= 1.0
         })
     }
@@ -763,8 +657,7 @@ impl Layout {
         }
         out.retain(|(n, s)| self.container_sizes.insert(*n, *s) != Some(*s));
         let live = &self.tree;
-        self.container_sizes
-            .retain(|n, _| live.box_of(*n).is_some());
+        self.container_sizes.retain(|n, _| live.box_of(*n).is_some());
         out.sort_unstable_by_key(|e| e.0);
         out
     }
@@ -804,12 +697,7 @@ pub struct Sticky {
 
 /// Desplazamiento `sticky` en un eje. `pos` es (posicion, longitud); `inset`, las distancias
 /// pedidas a cada borde; `port`, la zona visible; `limit`, el contenedor visto desde la caja.
-fn stick(
-    pos: (f32, f32),
-    inset: (Option<f32>, Option<f32>),
-    port: (f32, f32),
-    limit: (f32, f32),
-) -> f32 {
+fn stick(pos: (f32, f32), inset: (Option<f32>, Option<f32>), port: (f32, f32), limit: (f32, f32)) -> f32 {
     let mut d = 0.0f32;
     if let Some(z) = inset.1 {
         let want = port.1 - z - pos.1 - pos.0;

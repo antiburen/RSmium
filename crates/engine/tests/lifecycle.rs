@@ -29,7 +29,10 @@ fn stylesheet_blocks_first_paint_and_keeps_document_order() {
     let blank = t.paint();
     assert!(blank.items.is_empty());
     let r = &t.host.requests[0].1;
-    assert_eq!((r.url.as_str(), r.destination, r.mode, r.credentials), ("https://example.test/dir/a.css", Destination::Style, RequestMode::NoCors, Credentials::Include));
+    assert_eq!(
+        (r.url.as_str(), r.destination, r.mode, r.credentials),
+        ("https://example.test/dir/a.css", Destination::Style, RequestMode::NoCors, Credentials::Include)
+    );
     // Con el documento aun sin terminar, la hoja llega y ya se puede pintar.
     t.serve();
     let list = t.paint();

@@ -130,7 +130,10 @@ fn scripts_colgados() {
     assert!(r.is_err());
     assert_eq!(js(&mut w, "1 + 1"), "2", "la ventana sigue viva");
     // Un temporizador colgado no bloquea los siguientes.
-    js(&mut w, "setTimeout(() => { for (;;) {} }, 0); setTimeout(() => window.ok = 1, 0); window.addEventListener('x', () => { try { for(;;){} } catch (e) { window.cazado = 1; } });");
+    js(
+        &mut w,
+        "setTimeout(() => { for (;;) {} }, 0); setTimeout(() => window.ok = 1, 0); window.addEventListener('x', () => { try { for(;;){} } catch (e) { window.cazado = 1; } });",
+    );
     advance(&mut w, &sh, 1.0);
     assert_eq!(js(&mut w, "window.ok"), "1");
     assert!(w.eval("try { dispatchEvent(new Event('x')); } catch (e) {} window.siguio = 1;", "t.js").is_err());
@@ -140,4 +143,3 @@ fn scripts_colgados() {
     assert!(r.is_ok());
     assert_eq!(js(&mut w, "2 + 2"), "4");
 }
-

@@ -216,8 +216,7 @@ impl CssValue for LineHeight {
             return Some(Self::Number(n));
         }
         let lp = parse_lp(p, cx, Range::NonNegative)?;
-        let size =
-            if lp.has_percent() { cx.depend().map_or(16.0, |e| e.font.font_size.0) } else { 0.0 };
+        let size = if lp.has_percent() { cx.depend().map_or(16.0, |e| e.font.font_size.0) } else { 0.0 };
         Some(Self::Length(lp.resolve_non_negative(size)))
     }
     fn write(&self, out: &mut String) {
@@ -255,20 +254,14 @@ pub(crate) fn font_size(p: &mut Parser, cx: &Ctx) -> Option<Length> {
             }
             _ => return None,
         };
-        let base = cx.depend().map_or(16.0, |e| {
-            if e.monospace { e.device.default_monospace_size } else { e.device.default_font_size }
-        });
+        let base = cx.depend().map_or(16.0, |e| if e.monospace { e.device.default_monospace_size } else { e.device.default_font_size });
         Some(base * factor)
     });
     if let Some(v) = k {
         return Some(Length(v));
     }
     let lp = parse_lp_quirky(p, cx, Range::NonNegative)?;
-    let parent = if lp.has_percent() {
-        cx.depend().map_or(16.0, |e| e.parent_font.font_size.0)
-    } else {
-        0.0
-    };
+    let parent = if lp.has_percent() { cx.depend().map_or(16.0, |e| e.parent_font.font_size.0) } else { 0.0 };
     Some(Length(lp.resolve_non_negative(parent)))
 }
 
@@ -313,11 +306,7 @@ impl CssValue for FontSetting {
 }
 
 /// Lista de ajustes donde `normal` es la lista vacia.
-pub(crate) fn font_settings(
-    p: &mut Parser,
-    cx: &Ctx,
-    one: fn(&mut Parser, &Ctx) -> Option<FontSetting>,
-) -> Option<super::List<FontSetting>> {
+pub(crate) fn font_settings(p: &mut Parser, cx: &Ctx, one: fn(&mut Parser, &Ctx) -> Option<FontSetting>) -> Option<super::List<FontSetting>> {
     if p.keyword("normal") {
         return Some(super::List::empty());
     }
@@ -412,11 +401,7 @@ impl CssValue for TextDecorationLine {
         any.then_some(v)
     }
     fn write(&self, out: &mut String) {
-        let names = [
-            (self.underline, "underline"),
-            (self.overline, "overline"),
-            (self.line_through, "line-through"),
-        ];
+        let names = [(self.underline, "underline"), (self.overline, "overline"), (self.line_through, "line-through")];
         let on: Vec<&str> = names.iter().filter(|n| n.0).map(|n| n.1).collect();
         out.push_str(&if on.is_empty() { "none".into() } else { on.join(" ") });
     }
@@ -776,9 +761,7 @@ impl CssValue for Cursor {
     fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self> {
         let mut images = Vec::new();
         while let Some(u) = UrlRef::parse(p, cx) {
-            let spot = p.attempt(|p| {
-                Some((parse_number(p, cx, Range::All)?, parse_number(p, cx, Range::All)?))
-            });
+            let spot = p.attempt(|p| Some((parse_number(p, cx, Range::All)?, parse_number(p, cx, Range::All)?)));
             images.push((u, spot));
             if !p.comma() {
                 return None;
@@ -812,10 +795,8 @@ pub struct TouchAction {
 }
 
 impl TouchAction {
-    pub const AUTO: Self =
-        Self { pan_x: true, pan_y: true, pinch_zoom: true, double_tap_zoom: true };
-    pub const NONE: Self =
-        Self { pan_x: false, pan_y: false, pinch_zoom: false, double_tap_zoom: false };
+    pub const AUTO: Self = Self { pan_x: true, pan_y: true, pinch_zoom: true, double_tap_zoom: true };
+    pub const NONE: Self = Self { pan_x: false, pan_y: false, pinch_zoom: false, double_tap_zoom: false };
 }
 
 impl CssValue for TouchAction {

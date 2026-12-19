@@ -225,7 +225,8 @@ impl Videos {
     /// mostrar, y puede no haber llegado aun o haberse soltado ya).
     pub fn frame_for_read(&self, stream: u32, frame: u32) -> Option<Shown<'_>> {
         let s = self.streams.get(&stream)?;
-        let f = s.frames.iter().find(|f| f.id == frame).or_else(|| s.frames.iter().filter(|f| f.id < frame).max_by_key(|f| f.id)).or_else(|| s.frames.front())?;
+        let f =
+            s.frames.iter().find(|f| f.id == frame).or_else(|| s.frames.iter().filter(|f| f.id < frame).max_by_key(|f| f.id)).or_else(|| s.frames.front())?;
         Some((&f.tex, f.uv, f.matrix))
     }
 
@@ -353,7 +354,18 @@ impl Stream {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn push_frame(&mut self, stream: u32, tex: VideoTexture, (w, h): (u32, u32), crop: (u32, u32, u32, u32), matrix: u8, full_range: bool, time: i64, duration: i64, out: &mut Vec<FromGpu>) {
+    fn push_frame(
+        &mut self,
+        stream: u32,
+        tex: VideoTexture,
+        (w, h): (u32, u32),
+        crop: (u32, u32, u32, u32),
+        matrix: u8,
+        full_range: bool,
+        time: i64,
+        duration: i64,
+        out: &mut Vec<FromGpu>,
+    ) {
         if self.frames.len() >= MAX_FRAMES {
             // El reproductor no suelta lo que no muestra: fuera el mas antiguo que no se ve.
             if let Some(i) = self.frames.iter().position(|x| Some(x.id) != self.shown) {
@@ -367,6 +379,16 @@ impl Stream {
         let (x, y, vw, vh) = crop;
         let uv = [x as f32 / cw, y as f32 / ch, (x + vw) as f32 / cw, (y + vh) as f32 / ch];
         self.frames.push_back(Frame { id, tex, uv, matrix: yuv_matrix(matrix, full_range) });
-        out.push(FromGpu::VideoFrame { stream, generation: self.generation, frame: id, time: time.max(0), duration: duration.max(0), width: vw.max(1), height: vh.max(1), matrix, full_range });
+        out.push(FromGpu::VideoFrame {
+            stream,
+            generation: self.generation,
+            frame: id,
+            time: time.max(0),
+            duration: duration.max(0),
+            width: vw.max(1),
+            height: vh.max(1),
+            matrix,
+            full_range,
+        });
     }
 }

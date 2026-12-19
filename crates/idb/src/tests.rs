@@ -128,12 +128,48 @@ fn open_put_get_index_cursor() {
     t.send(A, vec![n(COUNT as f64), n(2.0), n(33.0), n(1.0), n(1.0), Item::Null]);
     assert_eq!(t.recv(A)[0][2], n(20.0));
     // Cursor `prevunique` del indice: "x", "par", "impar", con la clave primaria menor.
-    t.send(A, vec![n(CURSOR as f64), n(2.0), n(34.0), n(1.0), n(1.0), Item::Null, n(3.0), Item::Bool(true), Item::Null, Item::Null, Item::Null, Item::Null, n(1.0), n(10.0)]);
+    t.send(
+        A,
+        vec![
+            n(CURSOR as f64),
+            n(2.0),
+            n(34.0),
+            n(1.0),
+            n(1.0),
+            Item::Null,
+            n(3.0),
+            Item::Bool(true),
+            Item::Null,
+            Item::Null,
+            Item::Null,
+            Item::Null,
+            n(1.0),
+            n(10.0),
+        ],
+    );
     let r = t.recv(A).remove(0);
     let recs: Vec<(Item, Item)> = r[2].list().unwrap().iter().map(|x| (x.list().unwrap()[0].clone(), x.list().unwrap()[1].clone())).collect();
     assert_eq!(recs, vec![(Item::str("x"), n(0.0)), (Item::str("par"), n(0.0)), (Item::str("impar"), n(1.0))]);
     // continuePrimaryKey: en "par" desde la clave primaria 5.
-    t.send(A, vec![n(CURSOR as f64), n(2.0), n(35.0), n(1.0), n(1.0), Item::Null, n(0.0), Item::Bool(true), Item::str("impar"), n(9.0), Item::str("par"), n(5.0), n(1.0), n(1.0)]);
+    t.send(
+        A,
+        vec![
+            n(CURSOR as f64),
+            n(2.0),
+            n(35.0),
+            n(1.0),
+            n(1.0),
+            Item::Null,
+            n(0.0),
+            Item::Bool(true),
+            Item::str("impar"),
+            n(9.0),
+            Item::str("par"),
+            n(5.0),
+            n(1.0),
+            n(1.0),
+        ],
+    );
     let r = t.recv(A).remove(0);
     assert_eq!(r[2].list().unwrap()[0].list().unwrap()[1], n(6.0));
     // getAll de claves en orden inverso, dos.

@@ -78,13 +78,16 @@ fn frame_url(t: &Test, i: usize) -> &str {
 #[test]
 fn iframes_ask_the_host_for_their_documents() {
     let mut t = Test::scripted();
-    open(&mut t, "<!DOCTYPE html><meta name=referrer content=no-referrer><body>
+    open(
+        &mut t,
+        "<!DOCTYPE html><meta name=referrer content=no-referrer><body>
          <iframe id=a src='/mapa?x=1' name=mapa sandbox='allow-scripts allow-forms'></iframe>
          <iframe id=b srcdoc='<p>hola</p>' src='https://ignorada.test/'></iframe>
          <iframe id=c></iframe>
          <iframe id=d src='javascript:alert(1)'></iframe>
          <iframe id=e src='data:text/html,<b>x</b>' referrerpolicy=origin></iframe>
-         <iframe id=f src='ftp://viejo.test/'></iframe>");
+         <iframe id=f src='ftp://viejo.test/'></iframe>",
+    );
     let urls: Vec<&str> = (0..6).map(|i| frame_url(&t, i)).collect();
     assert_eq!(urls, ["https://example.test/mapa?x=1", "about:srcdoc", "about:blank", "about:blank", "data:text/html,<b>x</b>", "about:blank"]);
     let a = &t.host.frame_loads[0].1;
@@ -129,7 +132,10 @@ fn lazy_frames_wait_until_near_the_viewport() {
     open(&mut t, "<!DOCTYPE html><iframe src='/a' loading=lazy></iframe>");
     assert_eq!(t.host.frame_loads.len(), 1, "sin scripts no se aplaza nada");
     let mut t = Test::scripted();
-    open(&mut t, "<!DOCTYPE html><body style='margin:0'><iframe id=cerca src='/cerca' loading=lazy></iframe><div style='height:6000px'></div><iframe id=lejos src='/lejos' loading=lazy></iframe>");
+    open(
+        &mut t,
+        "<!DOCTYPE html><body style='margin:0'><iframe id=cerca src='/cerca' loading=lazy></iframe><div style='height:6000px'></div><iframe id=lejos src='/lejos' loading=lazy></iframe>",
+    );
     assert_eq!(t.host.frame_loads.len(), 1);
     assert_eq!(frame_url(&t, 0), "https://example.test/cerca");
     t.js("scrollTo(0, 5800)");
@@ -146,14 +152,17 @@ fn frame_slots_follow_scroll_and_report_covers() {
     use rsm_engine::compose::Composer;
     use rsm_gfx::IRect;
     let mut t = Test::composited();
-    open(&mut t, "<!DOCTYPE html><body style='margin:0'>
+    open(
+        &mut t,
+        "<!DOCTYPE html><body style='margin:0'>
          <div style='height:100px'></div>
          <div style='width:250px;height:120px;overflow:hidden;margin-left:50px'>
            <iframe src='/a' style='display:block;border:5px solid black;padding:10px;width:300px;height:200px'></iframe>
          </div>
          <div style='position:fixed;left:0;top:0;width:800px;height:120px;background:green'></div>
          <div style='position:absolute;left:60px;top:150px;width:20px;height:20px;background:blue'></div>
-         <div style='height:3000px'></div>");
+         <div style='height:3000px'></div>",
+    );
     let key = t.host.frame_loads[0].0;
     let frame = t.page.commit(&mut t.host).and_then(|c| c.frame).expect("fotograma");
     let mut c = Composer::default();
@@ -232,7 +241,14 @@ fn messages_to_other_windows_go_through_the_host() {
 #[test]
 fn a_page_that_is_a_frame() {
     let mut t = Test::scripted();
-    t.page.set_frame(FrameOptions { depth: 2, origin: "https://padre.test".into(), base: "https://padre.test/dir/pagina".into(), name: "caja".into(), forms_blocked: true, no_scrollbars: false });
+    t.page.set_frame(FrameOptions {
+        depth: 2,
+        origin: "https://padre.test".into(),
+        base: "https://padre.test/dir/pagina".into(),
+        name: "caja".into(),
+        forms_blocked: true,
+        no_scrollbars: false,
+    });
     t.load_as("about:srcdoc", "text/html", b"<!DOCTYPE html><a id=a href='rel'>x</a><form id=fo method=post action='/envio'><button id=bo>enviar</button></form><a id=arriba target=_top href='/fuera'>salir</a><script>parent.postMessage('hola', '*'); top.postMessage('arriba', 'https://cima.test');</script>");
     assert_eq!(
         t.js("[origin, name, parent !== window, top !== window, parent !== top, parent.parent === top, top.top === top, frameElement, document.getElementById('a').href, (() => { try { return typeof parent.document } catch (e) { return e.name } })(), parent.closed].join(' ')"),
@@ -284,7 +300,14 @@ fn hidden_frames_are_reported() {
 fn frames_without_scrollbars() {
     for no_scrollbars in [false, true] {
         let mut t = Test::scripted();
-        t.page.set_frame(FrameOptions { depth: 1, origin: "https://padre.test".into(), base: String::new(), name: String::new(), forms_blocked: false, no_scrollbars });
+        t.page.set_frame(FrameOptions {
+            depth: 1,
+            origin: "https://padre.test".into(),
+            base: String::new(),
+            name: String::new(),
+            forms_blocked: false,
+            no_scrollbars,
+        });
         t.load("<!DOCTYPE html><body style='margin:0'><div style='width:3000px;height:3000px'></div>");
         t.input(InputEvent::Wheel { x: 100, y: 100, dx: 0.0, dy: -1.0, precise: true, mods: Default::default() });
         let wheel = t.page.scroll_position().1;

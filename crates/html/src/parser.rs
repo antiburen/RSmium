@@ -2,7 +2,7 @@
 
 use rsm_dom::{Document, NodeId};
 
-use crate::encoding::{detect, prescan, sniff_bom, Decoder, Detection, Encoding};
+use crate::encoding::{Decoder, Detection, Encoding, detect, prescan, sniff_bom};
 use crate::input::Input;
 use crate::tokenizer::{Run, Tokenizer};
 use crate::tree_builder::{Notification, TreeBuilder};
@@ -32,13 +32,7 @@ pub struct ParserOptions {
 
 impl Default for ParserOptions {
     fn default() -> Self {
-        Self {
-            scripting: true,
-            iframe_srcdoc: false,
-            notifications: true,
-            fallback_encoding: Encoding::Windows1252,
-            detection: None,
-        }
+        Self { scripting: true, iframe_srcdoc: false, notifications: true, fallback_encoding: Encoding::Windows1252, detection: None }
     }
 }
 
@@ -63,8 +57,14 @@ pub enum ParseEvent {
 enum Bytes {
     /// Se alimenta con texto: la codificacion no aplica.
     Text,
-    Sniffing { buf: Vec<u8>, transport: Option<Encoding> },
-    Decoding { decoder: Decoder, tentative: Option<Vec<u8>> },
+    Sniffing {
+        buf: Vec<u8>,
+        transport: Option<Encoding>,
+    },
+    Decoding {
+        decoder: Decoder,
+        tentative: Option<Vec<u8>>,
+    },
 }
 
 /// Parser de documento incremental.
@@ -295,11 +295,7 @@ impl Parser {
             }
             if self.tok.run(&mut self.input) == Run::Starved {
                 self.tb.flush_text(&mut self.doc);
-                return if self.input.has_marker() {
-                    ParseEvent::InsertionPoint
-                } else {
-                    ParseEvent::NeedInput
-                };
+                return if self.input.has_marker() { ParseEvent::InsertionPoint } else { ParseEvent::NeedInput };
             }
         }
     }

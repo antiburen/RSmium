@@ -49,7 +49,21 @@ impl Runner {
         let text = std::fs::read_to_string(path)?;
         let text = text.trim_start_matches('\u{FEFF}');
         let lines = text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
-        Ok(Runner { lines, pc: 0, wait_until: None, wait_load: None, wait_gpu: None, wait_gpu_off: None, wait_video_gpu: None, wait_title: None, last_step: None, max_gap: Duration::ZERO, window: 0, base: path.parent().map(Path::to_path_buf).unwrap_or_default(), mouse: None })
+        Ok(Runner {
+            lines,
+            pc: 0,
+            wait_until: None,
+            wait_load: None,
+            wait_gpu: None,
+            wait_gpu_off: None,
+            wait_video_gpu: None,
+            wait_title: None,
+            last_step: None,
+            max_gap: Duration::ZERO,
+            window: 0,
+            base: path.parent().map(Path::to_path_buf).unwrap_or_default(),
+            mouse: None,
+        })
     }
 
     /// El raton real del sistema no participa en la prueba: solo pasan los movimientos que
@@ -217,7 +231,11 @@ impl Runner {
                         app.window_event(el, w, WindowEvent::MouseUp { button, x, y, area: HitArea::Client, mods: m });
                     }
                 }
-                "rueda" => app.window_event(el, w, WindowEvent::Wheel { x: px(num(0)), y: px(num(1)), delta_x: 0.0, delta_y: num(2), precise: false, mods: Modifiers::default() }),
+                "rueda" => app.window_event(
+                    el,
+                    w,
+                    WindowEvent::Wheel { x: px(num(0)), y: px(num(1)), delta_x: 0.0, delta_y: num(2), precise: false, mods: Modifiers::default() },
+                ),
                 "navegar" => app.exec(el, w, Cmd::Go(rest.to_string(), false)),
                 "descartar" => {
                     let t = num(0) as usize;
@@ -281,21 +299,37 @@ impl Runner {
                 "consola" => {
                     let path = self.path(rest);
                     let lines = app.windows[w].tab().page.map(|p| app.s.procs.console(p)).unwrap_or_default();
-                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| lines.iter().try_for_each(|l| writeln!(f, "{l}")));
+                    let _ =
+                        std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| lines.iter().try_for_each(|l| writeln!(f, "{l}")));
                 }
                 "informe" => {
                     let path = self.path(rest);
                     let t = app.s.first_paint.map_or(-1.0, |d| d.as_secs_f64() * 1000.0);
-                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "primer fotograma: {t:.1} ms desde el inicio del proceso"));
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                        .and_then(|mut f| writeln!(f, "primer fotograma: {t:.1} ms desde el inicio del proceso"));
                 }
                 "gpu" => {
                     // Estado del proceso de GPU y como presenta cada ventana.
                     let path = self.path(rest);
-                    let mut out = format!("estado {:?}\npid {:?}\nincognito {:?} {:?}\n", app.s.procs.gpu.status(), app.s.procs.gpu.pid(), app.s.procs.gpu_incognito.status(), app.s.procs.gpu_incognito.pid());
+                    let mut out = format!(
+                        "estado {:?}\npid {:?}\nincognito {:?} {:?}\n",
+                        app.s.procs.gpu.status(),
+                        app.s.procs.gpu.pid(),
+                        app.s.procs.gpu_incognito.status(),
+                        app.s.procs.gpu_incognito.pid()
+                    );
                     out.push_str(&format!("tiempo_ms {}\n", app.s.started.elapsed().as_millis()));
                     out.push_str(&format!("caidas {:?}\n", app.s.procs.gpu.crash_log()));
                     out.push_str(&format!("espera_gpu_max {}\n", app.s.procs.gpu.take_max_wait().max(app.s.procs.gpu_incognito.take_max_wait()).as_millis()));
-                    out.push_str(&format!("bloqueo_max {}\nvideos_gpu {}\nvideo_gpu_paquetes_fotogramas_mostrados_perdidas {:?}\n", self.max_gap.as_millis(), app.s.procs.media.gpu_players(), crate::host::media::gpu_stats()));
+                    out.push_str(&format!(
+                        "bloqueo_max {}\nvideos_gpu {}\nvideo_gpu_paquetes_fotogramas_mostrados_perdidas {:?}\n",
+                        self.max_gap.as_millis(),
+                        app.s.procs.media.gpu_players(),
+                        crate::host::media::gpu_stats()
+                    ));
                     self.max_gap = Duration::ZERO;
                     for (i, win) in app.windows.iter().enumerate() {
                         let how = win.gpu.as_ref().map_or("gdi".to_string(), |g| format!("gpu {}", g.pid()));
@@ -340,8 +374,10 @@ fn simulate(app: &mut App, w: usize, what: &str) {
         _ => None,
     };
     if let Some(kind) = kind {
-        let message = "Mensaje de la página: ¿quieres continuar con la operación? Este texto es largo para comprobar que el diálogo ajusta las líneas.".to_string();
-        win.tab_mut().dialog = Some(crate::app::tab::PageDialog { page, id: 1, kind, message, origin: origin.serialize(), edit: crate::ui::edit::TextEdit::new("respuesta") });
+        let message =
+            "Mensaje de la página: ¿quieres continuar con la operación? Este texto es largo para comprobar que el diálogo ajusta las líneas.".to_string();
+        win.tab_mut().dialog =
+            Some(crate::app::tab::PageDialog { page, id: 1, kind, message, origin: origin.serialize(), edit: crate::ui::edit::TextEdit::new("respuesta") });
         win.focus = crate::app::window::Focus::Dialog;
     } else if what == "permiso" {
         win.tab_mut().permission = Some(crate::app::tab::PermissionPrompt { page, request: 1, kind: PermissionKind::Geolocation, origin });
@@ -467,10 +503,17 @@ fn media_report(app: &App, w: usize) -> String {
     let tab = win.tab();
     let mut s = format!("pestana: suena={} silenciada={}\n", tab.audible, tab.muted);
     for m in tab.page.map(|p| app.s.procs.media.meters(p)).unwrap_or_default() {
-        s.push_str(&format!("  reloj={:.3} s, muestras={}, energia media={:.6}, energia al dispositivo={:.6}, dispositivo abierto={}\n", m.clock, m.samples, m.mean_energy, m.device_energy, m.device_open));
+        s.push_str(&format!(
+            "  reloj={:.3} s, muestras={}, energia media={:.6}, energia al dispositivo={:.6}, dispositivo abierto={}\n",
+            m.clock, m.samples, m.mean_energy, m.device_energy, m.device_open
+        ));
     }
     for (pid, private, ws) in app.s.procs.media.processes() {
-        s.push_str(&format!("  proceso de medios pid={pid}: privada={:.1} MB, conjunto de trabajo={:.1} MB\n", private as f64 / 1048576.0, ws as f64 / 1048576.0));
+        s.push_str(&format!(
+            "  proceso de medios pid={pid}: privada={:.1} MB, conjunto de trabajo={:.1} MB\n",
+            private as f64 / 1048576.0,
+            ws as f64 / 1048576.0
+        ));
     }
     s
 }

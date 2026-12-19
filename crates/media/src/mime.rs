@@ -188,7 +188,11 @@ impl Formats {
         }
         match codecs_param(mime) {
             Some(list) if !list.is_empty() => {
-                if list.iter().all(|x| codec_name(c, x).is_some_and(|n| n == codec::PCM || self.has(n))) { "probably" } else { "" }
+                if list.iter().all(|x| codec_name(c, x).is_some_and(|n| n == codec::PCM || self.has(n))) {
+                    "probably"
+                } else {
+                    ""
+                }
             }
             // El tipo ya dice el codec.
             _ if matches!(c, Container::Mp3 | Container::Adts | Container::Flac) => "probably",

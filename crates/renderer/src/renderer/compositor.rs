@@ -267,7 +267,12 @@ impl Compositor {
             let placed = v.composer.frames();
             if placed != v.placed {
                 let rect = |r: &IRect| Rect::new(r.x, r.y, r.w.max(0), r.h.max(0));
-                let frames = placed.iter().take(rsm_protocol::limits::MAX_FRAMES_PER_DOCUMENT).map(|f| rsm_protocol::FramePlacement { frame: f.key, rect: rect(&f.rect), clip: rect(&f.clip), covers: f.covers.iter().map(rect).collect() });
+                let frames = placed.iter().take(rsm_protocol::limits::MAX_FRAMES_PER_DOCUMENT).map(|f| rsm_protocol::FramePlacement {
+                    frame: f.key,
+                    rect: rect(&f.rect),
+                    clip: rect(&f.clip),
+                    covers: f.covers.iter().map(rect).collect(),
+                });
                 let m = ToBrowser::FramePlacements { page, frames: frames.collect() };
                 if m.validate().is_ok() {
                     let _ = self.chan.send(&m.encode());
@@ -346,7 +351,10 @@ impl View {
             r
         };
         let (t, g) = (stats(&mut self.times), stats(&mut self.gaps));
-        Some(format!("{FRAMES_PER_REPORT} fotogramas: mediana {:.2} ms, p95 {:.2} ms, maximo {:.2} ms; entre fotogramas: mediana {:.1} ms, p95 {:.1} ms, maximo {:.1} ms", t.0, t.1, t.2, g.0, g.1, g.2))
+        Some(format!(
+            "{FRAMES_PER_REPORT} fotogramas: mediana {:.2} ms, p95 {:.2} ms, maximo {:.2} ms; entre fotogramas: mediana {:.1} ms, p95 {:.1} ms, maximo {:.1} ms",
+            t.0, t.1, t.2, g.0, g.1, g.2
+        ))
     }
 }
 

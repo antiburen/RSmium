@@ -27,9 +27,7 @@ impl CssValue for UrlRef {
     fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self> {
         p.attempt(|p| match p.next()? {
             Token::Url(u) => Some(Self::new(u, cx)),
-            Token::Function(f)
-                if f.eq_ignore_ascii_case("url") || f.eq_ignore_ascii_case("src") =>
-            {
+            Token::Function(f) if f.eq_ignore_ascii_case("url") || f.eq_ignore_ascii_case("src") => {
                 let mut inner = p.nested();
                 Some(Self::new(inner.string()?, cx))
             }
@@ -152,16 +150,8 @@ fn image_set(mut p: Parser, cx: &Ctx) -> Option<Image> {
         let (mut res, mut supported) = (1.0, true);
         loop {
             if let Some(mut t) = p.function("type") {
-                supported = matches!(
-                    t.string()?,
-                    "image/png"
-                        | "image/jpeg"
-                        | "image/gif"
-                        | "image/webp"
-                        | "image/bmp"
-                        | "image/x-icon"
-                        | "image/vnd.microsoft.icon"
-                );
+                supported =
+                    matches!(t.string()?, "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp" | "image/x-icon" | "image/vnd.microsoft.icon");
             } else if let Some(n) = parse_numeric(p, cx) {
                 if n.unit != Unit::Resolution {
                     return None;
@@ -176,10 +166,7 @@ fn image_set(mut p: Parser, cx: &Ctx) -> Option<Image> {
     p.finish()?;
     let dppx = cx.depend().map_or(1.0, |e| e.device.dppx);
     let usable = || items.iter().filter(|i| i.2);
-    let best = usable()
-        .filter(|i| i.1 >= dppx)
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .or_else(|| usable().max_by(|a, b| a.1.total_cmp(&b.1)));
+    let best = usable().filter(|i| i.1 >= dppx).min_by(|a, b| a.1.total_cmp(&b.1)).or_else(|| usable().max_by(|a, b| a.1.total_cmp(&b.1)));
     Some(best.map_or(Image::None, |i| i.0.clone()))
 }
 
@@ -258,9 +245,7 @@ fn legacy_linear(p: &mut Parser, cx: &Ctx, repeating: bool) -> Option<Gradient> 
     } else if let Some(d) = p.attempt(side_or_corner) {
         dir = match d {
             LinearDirection::Angle(a) => LinearDirection::Angle((a + 180.0) % 360.0),
-            LinearDirection::Corner { right, bottom } => {
-                LinearDirection::Corner { right: !right, bottom: !bottom }
-            }
+            LinearDirection::Corner { right, bottom } => LinearDirection::Corner { right: !right, bottom: !bottom },
         };
         if !p.comma() {
             return None;
@@ -322,10 +307,7 @@ fn radial_size(p: &mut Parser, cx: &Ctx) -> Option<RadialSize> {
         break;
     }
     Some(match (x, y, circle) {
-        (None, _, c) => RadialSize::Extent {
-            circle: c == Some(true),
-            extent: extent.unwrap_or(Extent::FarthestCorner),
-        },
+        (None, _, c) => RadialSize::Extent { circle: c == Some(true), extent: extent.unwrap_or(Extent::FarthestCorner) },
         (Some(x), None, None | Some(true)) => RadialSize::Circle(x.as_px()?),
         (Some(x), Some(y), None | Some(false)) => RadialSize::Ellipse(x, y),
         _ => return None,
@@ -444,15 +426,8 @@ impl Gradient {
         }
         if !matches!(self.space, ColorSpace::Srgb | ColorSpace::Legacy) {
             let mut s = String::new();
-            Color::Mix(Rc::new(crate::color::ColorMix {
-                space: self.space,
-                hue: self.hue,
-                a: Color::Current,
-                b: Color::Current,
-                weight: 0.0,
-                alpha: 1.0,
-            }))
-            .write(&mut s);
+            Color::Mix(Rc::new(crate::color::ColorMix { space: self.space, hue: self.hue, a: Color::Current, b: Color::Current, weight: 0.0, alpha: 1.0 }))
+                .write(&mut s);
             let method = s.trim_start_matches("color-mix(").split(',').next().unwrap_or("");
             out.push_str(if out.len() > start { " " } else { "" });
             out.push_str(method);
@@ -548,8 +523,7 @@ impl Point {
                 }
                 i += if next.is_some() { 2 } else { 1 };
             }
-            return (x.is_some() || y.is_some())
-                .then(|| Self { x: x.unwrap_or(PCT50), y: y.unwrap_or(PCT50) });
+            return (x.is_some() || y.is_some()).then(|| Self { x: x.unwrap_or(PCT50), y: y.unwrap_or(PCT50) });
         }
         Some(match (&parts[0], parts.get(1)) {
             (X(f), None) => Self { x: side(*f), y: PCT50 },
@@ -623,12 +597,7 @@ impl CssValue for Point {
 }
 
 /// Un eje de `background-position`: `low` y `high` son sus bordes (`left` y `right`).
-pub(crate) fn axis_position(
-    p: &mut Parser,
-    cx: &Ctx,
-    low: &str,
-    high: &str,
-) -> Option<LengthPercentage> {
+pub(crate) fn axis_position(p: &mut Parser, cx: &Ctx, low: &str, high: &str) -> Option<LengthPercentage> {
     if p.keyword("center") {
         return Some(PCT50);
     }
@@ -806,15 +775,7 @@ impl ImageSides {
         fill |= p.keyword("fill");
         let get = |i: usize| v.get(i).cloned();
         let right = get(1).unwrap_or_else(|| v[0].clone());
-        Some(Self {
-            sides: [
-                v[0].clone(),
-                right.clone(),
-                get(2).unwrap_or_else(|| v[0].clone()),
-                get(3).unwrap_or(right),
-            ],
-            fill,
-        })
+        Some(Self { sides: [v[0].clone(), right.clone(), get(2).unwrap_or_else(|| v[0].clone()), get(3).unwrap_or(right)], fill })
     }
 
     pub fn parse_slice(p: &mut Parser, cx: &Ctx) -> Option<Self> {
@@ -822,9 +783,7 @@ impl ImageSides {
             if let Some(n) = parse_number(p, cx, Range::NonNegative) {
                 return Some(ImageSide::Number(n));
             }
-            parse_lp(p, cx, Range::NonNegative)
-                .filter(|l| matches!(l, LengthPercentage::Percent(_)))
-                .map(ImageSide::Length)
+            parse_lp(p, cx, Range::NonNegative).filter(|l| matches!(l, LengthPercentage::Percent(_))).map(ImageSide::Length)
         })
     }
 

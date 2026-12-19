@@ -250,7 +250,13 @@ pub(crate) fn paint_box(p: &mut Painter, n: NodeId, kind: Kind, st: &ComputedSty
             fill = Color::rgb(fill.r.saturating_sub(10), fill.g.saturating_sub(10), fill.b.saturating_sub(10));
         }
         p.rec.rounded_rect(r, radii, fill);
-        let edge = if forms::disabled(p.doc, n) { EDGE.with_alpha_f(0.4) } else if hover { Color::rgb(79, 79, 79) } else { EDGE };
+        let edge = if forms::disabled(p.doc, n) {
+            EDGE.with_alpha_f(0.4)
+        } else if hover {
+            Color::rgb(79, 79, 79)
+        } else {
+            EDGE
+        };
         p.rec.border(r, radii, [BorderSide { width: p.line(1.0), color: edge, style: BorderStyle::Solid }; 4]);
         return true;
     }
@@ -335,7 +341,13 @@ pub(crate) fn paint_content(p: &mut Painter, n: NodeId, kind: Kind, st: &Compute
                         let hl = p.snap(LRect::new(rect.x, y, rect.w - 15.0, row));
                         p.rec.rect(hl, if p.v.ui.focus == Some(n) { Color::rgb(25, 103, 210) } else { Color::rgb(200, 200, 200) });
                     }
-                    let ink = if on && p.v.ui.focus == Some(n) { Color::WHITE } else if c.disabled && !c.header { EDGE } else { color };
+                    let ink = if on && p.v.ui.focus == Some(n) {
+                        Color::WHITE
+                    } else if c.disabled && !c.header {
+                        EDGE
+                    } else {
+                        color
+                    };
                     label(p, st, &c.label, rect.x + if c.nested { 18.0 } else { 2.0 }, y + base, ink);
                 }
                 let total = list.len() as f32 * row;
@@ -580,7 +592,13 @@ pub(crate) fn paint_overlays(p: &mut Painter) {
                 let hl = p.snap(LRect::new(r.x + 1.0, y, r.w - 2.0, row));
                 p.rec.rect(hl, Color::rgb(25, 103, 210));
             }
-            let ink = if on { Color::WHITE } else if c.disabled && !c.header { EDGE } else { Color::BLACK };
+            let ink = if on {
+                Color::WHITE
+            } else if c.disabled && !c.header {
+                EDGE
+            } else {
+                Color::BLACK
+            };
             label(p, &st, &c.label, r.x + if c.nested { 20.0 } else { 5.0 }, y + 2.0 + base, ink);
         }
         p.rec.pop();
@@ -620,4 +638,3 @@ pub(crate) fn popup_row(v: &View, doc: &Document, popup: &Popup, x: f32, y: f32)
 }
 
 pub(crate) const POPUP_PAGE: usize = POPUP_ROWS;
-

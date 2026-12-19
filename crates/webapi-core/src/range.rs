@@ -72,7 +72,8 @@ pub(crate) fn on_insert(cx: &Cx, parent: NodeId, child: Option<NodeId>, count: u
             }
         }
     });
-}pub(crate) fn on_remove(cx: &Cx, node: NodeId, parent: NodeId, idx: u32) {
+}
+pub(crate) fn on_remove(cx: &Cx, node: NodeId, parent: NodeId, idx: u32) {
     update(cx, |d, r| {
         for b in [&mut r.start, &mut r.end] {
             if is_inclusive_ancestor(d, node, b.0) {
@@ -242,7 +243,9 @@ fn node_pos(cx: &Cx, rt: &mut Runtime, n: NodeId, after: bool) -> Res<(NodeId, u
 
 fn contains_node(d: &Document, r: &RangeData, n: NodeId) -> bool {
     // Contenido del todo: (n, 0) tras el inicio y (n, len) antes del final.
-    root_of(d, n) == root_of(d, r.start.0) && cmp_points(d, (n, 0), r.start) == Ordering::Greater && cmp_points(d, (n, node_length(d, n)), r.end) == Ordering::Less
+    root_of(d, n) == root_of(d, r.start.0)
+        && cmp_points(d, (n, 0), r.start) == Ordering::Greater
+        && cmp_points(d, (n, node_length(d, n)), r.end) == Ordering::Less
 }
 fn partially_contained(d: &Document, r: &RangeData, n: NodeId) -> bool {
     is_inclusive_ancestor(d, n, r.start.0) != is_inclusive_ancestor(d, n, r.end.0)
@@ -428,11 +431,7 @@ pub(crate) fn insert_node(cx: &Cx, rt: &mut Runtime, range: Value, node: NodeId)
         }
     }
     let is_text = matches!(cx.doc().get(sn).map(|x| &x.data), Some(NodeData::Text(_)));
-    let (parent, mut reference) = if is_text {
-        (domcore::parent(&cx.doc(), sn).unwrap_or(sn), Some(sn))
-    } else {
-        (sn, cx.doc().children(sn).nth(so as usize))
-    };
+    let (parent, mut reference) = if is_text { (domcore::parent(&cx.doc(), sn).unwrap_or(sn), Some(sn)) } else { (sn, cx.doc().children(sn).nth(so as usize)) };
     domcore::check_pre_insert(cx, rt, node, parent, reference)?;
     if is_text {
         reference = Some(crate::node::split_text(cx, rt, sn, so)?);
@@ -628,7 +627,12 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let how = to_u16(cx, rt, call.arg(0))?;
             let (_, o) = arg_range(cx, rt, call.arg(1))?;
             if how > 3 {
-                return Err(dom_err(cx, rt, "NotSupportedError", "The comparison method provided must be one of 'START_TO_START', 'START_TO_END', 'END_TO_END', or 'END_TO_START'."));
+                return Err(dom_err(
+                    cx,
+                    rt,
+                    "NotSupportedError",
+                    "The comparison method provided must be one of 'START_TO_START', 'START_TO_END', 'END_TO_END', or 'END_TO_START'.",
+                ));
             }
             let d = cx.doc();
             if root_of(&d, r.start.0) != root_of(&d, o.start.0) {
@@ -781,11 +785,7 @@ fn selection_range(cx: &Cx, rt: &mut Runtime) -> Res<Option<(Value, u64, RangeDa
     match range_of(cx, rt, r) {
         Some((d, rd)) => {
             let d_ok = cx.doc();
-            if d_ok.get(rd.start.0).is_some() && d_ok.get(rd.end.0).is_some() && d_ok.is_connected(rd.start.0) {
-                Ok(Some((r, d, rd)))
-            } else {
-                Ok(None)
-            }
+            if d_ok.get(rd.start.0).is_some() && d_ok.get(rd.end.0).is_some() && d_ok.is_connected(rd.start.0) { Ok(Some((r, d, rd))) } else { Ok(None) }
         }
         None => Ok(None),
     }
@@ -862,25 +862,31 @@ fn register_selection(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .getter("rangeCount", |cx, rt, _| num(if selection_range(cx, rt)?.is_some() { 1.0 } else { 0.0 }))
         .getter("type", |cx, rt, _| {
             let r = selection_range(cx, rt)?;
-            sv(rt, match r {
-                None => "None",
-                Some(x) if x.2.start == x.2.end => "Caret",
-                Some(_) => "Range",
-            })
+            sv(
+                rt,
+                match r {
+                    None => "None",
+                    Some(x) if x.2.start == x.2.end => "Caret",
+                    Some(_) => "Range",
+                },
+            )
         })
         .getter("direction", |cx, rt, _| {
             let r = selection_range(cx, rt)?;
             let back = cx.page.borrow().ev.selection_backward;
-            sv(rt, match r {
-                Some(x) if x.2.start != x.2.end => {
-                    if back {
-                        "backward"
-                    } else {
-                        "forward"
+            sv(
+                rt,
+                match r {
+                    Some(x) if x.2.start != x.2.end => {
+                        if back {
+                            "backward"
+                        } else {
+                            "forward"
+                        }
                     }
-                }
-                _ => "none",
-            })
+                    _ => "none",
+                },
+            )
         })
         .method("getRangeAt", 1, |cx, rt, call| {
             let i = to_u32(cx, rt, call.arg(0))?;

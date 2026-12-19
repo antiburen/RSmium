@@ -522,7 +522,9 @@ impl Runtime {
             }
             _ => match self.proto_of_prim(base) {
                 Some(p) => {
-                    if base.is_string() && (key == atom::LENGTH || matches!(key, PropKey::Index(i) if (i as usize) < base.as_str().map_or(0, |s| self.heap.str_len(s)))) {
+                    if base.is_string()
+                        && (key == atom::LENGTH || matches!(key, PropKey::Index(i) if (i as usize) < base.as_str().map_or(0, |s| self.heap.str_len(s))))
+                    {
                         false
                     } else {
                         self.set(p, key, v, base)?
@@ -676,7 +678,11 @@ impl Runtime {
             && (key == atom::LENGTH || matches!(key, PropKey::Index(_)) && cur_attrs == A_E)
         {
             let same = d.has & H_VALUE == 0 || matches!(cur, Own::Data(v, _) if self.same_value(v, d.value));
-            return Ok(!d.is_accessor() && same && (d.has & H_C == 0 || d.attrs & A_C == 0) && (d.has & H_E == 0 || (d.attrs & A_E != 0) == (cur_attrs & A_E != 0)) && (d.has & H_W == 0 || d.attrs & A_W == 0));
+            return Ok(!d.is_accessor()
+                && same
+                && (d.has & H_C == 0 || d.attrs & A_C == 0)
+                && (d.has & H_E == 0 || (d.attrs & A_E != 0) == (cur_attrs & A_E != 0))
+                && (d.has & H_W == 0 || d.attrs & A_W == 0));
         }
         if cur_attrs & A_C == 0 {
             if d.has & H_C != 0 && d.attrs & A_C != 0 {
@@ -713,7 +719,13 @@ impl Runtime {
         if d.has & H_C != 0 {
             attrs = attrs & !A_C | d.attrs & A_C;
         }
-        let to_acc = if d.is_accessor() { true } else if d.is_data() { false } else { cur_acc };
+        let to_acc = if d.is_accessor() {
+            true
+        } else if d.is_data() {
+            false
+        } else {
+            cur_acc
+        };
         if to_acc {
             let (mut g, mut s) = match cur {
                 Own::Acc(g, s, _) => (g, s),
@@ -766,7 +778,10 @@ impl Runtime {
     }
     /// Sustituye valor y atributos de una propiedad propia existente.
     fn replace_own(&mut self, o: ObjId, key: PropKey, v: Value, attrs: u8) {
-        if matches!(key, PropKey::Index(_)) && matches!(self.heap.obj(o).kind, Kind::Array(_) | Kind::Arguments(_)) && self.heap.obj(o).flags & oflags::SPARSE == 0 {
+        if matches!(key, PropKey::Index(_))
+            && matches!(self.heap.obj(o).kind, Kind::Array(_) | Kind::Arguments(_))
+            && self.heap.obj(o).flags & oflags::SPARSE == 0
+        {
             self.sparsify(o);
         }
         let shape = self.heap.obj(o).shape;
@@ -1096,10 +1111,6 @@ impl Runtime {
         Ok(out)
     }
     pub(crate) fn index_key(&mut self, i: usize) -> PropKey {
-        if i < u32::MAX as usize {
-            PropKey::Index(i as u32)
-        } else {
-            self.key(&crate::numconv::num_to_string(i as f64))
-        }
+        if i < u32::MAX as usize { PropKey::Index(i as u32) } else { self.key(&crate::numconv::num_to_string(i as f64)) }
     }
 }

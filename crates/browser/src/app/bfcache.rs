@@ -9,8 +9,8 @@
 //! Presupuesto: las [`MAX_PER_TAB`] mas recientes por pestana y [`MAX_TOTAL`] en todo el
 //! navegador, durante [`MAX_AGE`], y ninguna si falta memoria ([`memory_allows`]).
 
-use super::tab::{Cached, View};
 use super::App;
+use super::tab::{Cached, View};
 use rsm_protocol::PageId;
 use std::time::{Duration, Instant};
 

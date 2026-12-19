@@ -70,7 +70,11 @@ fn html_variants(src: &str) -> Vec<String> {
             let at = tag.find(&format!("{name}="))? + name.len() + 1;
             let v = &tag[at..];
             let q = v.chars().next()?;
-            if q == '"' || q == '\'' { v[1..].split(q).next().map(str::to_string) } else { v.split(|c: char| c.is_whitespace() || c == '>').next().map(str::to_string) }
+            if q == '"' || q == '\'' {
+                v[1..].split(q).next().map(str::to_string)
+            } else {
+                v.split(|c: char| c.is_whitespace() || c == '>').next().map(str::to_string)
+            }
         };
         if attr("name").as_deref() == Some("variant")
             && let Some(v) = attr("content")
@@ -92,7 +96,8 @@ fn variants(root: &Path, path: &Path) -> Vec<Variant> {
     let src = String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned();
     let file = rel.rsplit('/').next().unwrap_or("").to_string();
     let dir = rel.rsplit_once('/').map_or("", |x| x.0).to_string();
-    let head = "<!DOCTYPE html><meta charset=utf-8><script src=\"/resources/testharness.js\"></script><script src=\"/resources/testharnessreport.js\"></script>";
+    let head =
+        "<!DOCTYPE html><meta charset=utf-8><script src=\"/resources/testharness.js\"></script><script src=\"/resources/testharnessreport.js\"></script>";
     if !rel.ends_with(".js") {
         return with_variants(format!("/{rel}"), html_variants(&src)).into_iter().map(|u| (u, None, Vec::new())).collect();
     }
@@ -293,7 +298,11 @@ fn web_platform_tests() {
     // las carpetas grandes quepan en el nocturno. Casi todo el tiempo se va esperando a las que se
     // cuelgan (media-source: 81 s de reloj y 27 s de CPU con 12 hilos), asi que por omision hay 4
     // hilos por procesador, hasta 32.
-    let threads = std::env::var("RSM_WPT_HILOS").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map_or(8, |n| n.get() * 4)).clamp(1, 32);
+    let threads = std::env::var("RSM_WPT_HILOS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(8, |n| n.get() * 4))
+        .clamp(1, 32);
     let jobs = std::sync::Mutex::new(jobs);
     // Por carpeta: subpruebas superadas y totales de los archivos que terminaron, lo mismo de los que
     // no (se acabo el tiempo o no hubo resultados), archivos y archivos con el arnes completo. Lo que
@@ -331,7 +340,16 @@ fn web_platform_tests() {
     let pct = |p: usize, t: usize| if t > 0 { p as f64 * 100.0 / t as f64 } else { 0.0 };
     let mut all = Tally::default();
     for (d, e) in &by_dir {
-        eprintln!("{d:50} {:6}/{:6} ({:5.1} %), sin terminar {}/{}, arnes completo {}/{}", e.passed, e.total, pct(e.passed, e.total), e.late_passed, e.late_total, e.complete, e.files);
+        eprintln!(
+            "{d:50} {:6}/{:6} ({:5.1} %), sin terminar {}/{}, arnes completo {}/{}",
+            e.passed,
+            e.total,
+            pct(e.passed, e.total),
+            e.late_passed,
+            e.late_total,
+            e.complete,
+            e.files
+        );
         all.add(e);
     }
     eprintln!(

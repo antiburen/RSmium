@@ -285,7 +285,20 @@ struct St {
 impl Default for St {
     fn default() -> Self {
         let (font_spec, font) = parse_font("10px sans-serif", 10.0).unwrap_or_else(|| {
-            (FontSpec { families: vec!["sans-serif".into()], size: 10.0, weight: 400.0, italic: false, stretch: 100.0, small_caps: false, letter_spacing: 0.0, word_spacing: 0.0, lang: None }, "10px sans-serif".into())
+            (
+                FontSpec {
+                    families: vec!["sans-serif".into()],
+                    size: 10.0,
+                    weight: 400.0,
+                    italic: false,
+                    stretch: 100.0,
+                    small_caps: false,
+                    letter_spacing: 0.0,
+                    word_spacing: 0.0,
+                    lang: None,
+                },
+                "10px sans-serif".into(),
+            )
         });
         St {
             transform: IDENTITY,
@@ -564,7 +577,8 @@ fn matrix_init(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Matrix> {
         let x = dict_num(cx, rt, v, a)?;
         let y = dict_num(cx, rt, v, b)?;
         if let (Some(x), Some(y)) = (x, y)
-            && x != y && !(x.is_nan() && y.is_nan())
+            && x != y
+            && !(x.is_nan() && y.is_nan())
         {
             return Err(cx.type_error(rt, "Failed to convert value to 'DOMMatrix2DInit': property mismatch."));
         }
@@ -619,10 +633,23 @@ fn add_color_stop(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let off = to_num(cx, rt, call.arg(0))?;
     let col = arg_str(cx, rt, call, 1)?;
     if !(0.0..=1.0).contains(&off) {
-        return Err(dom_err(cx, rt, "IndexSizeError", &format!("Failed to execute 'addColorStop' on 'CanvasGradient': The provided value ({}) is outside the range (0.0, 1.0).", crate::window_api::fmt_num(off))));
+        return Err(dom_err(
+            cx,
+            rt,
+            "IndexSizeError",
+            &format!(
+                "Failed to execute 'addColorStop' on 'CanvasGradient': The provided value ({}) is outside the range (0.0, 1.0).",
+                crate::window_api::fmt_num(off)
+            ),
+        ));
     }
     let Some(c) = parse_color(&col) else {
-        return Err(dom_err(cx, rt, "SyntaxError", &format!("Failed to execute 'addColorStop' on 'CanvasGradient': The value provided ('{col}') could not be parsed as a color.")));
+        return Err(dom_err(
+            cx,
+            rt,
+            "SyntaxError",
+            &format!("Failed to execute 'addColorStop' on 'CanvasGradient': The value provided ('{col}') could not be parsed as a color."),
+        ));
     };
     if let Some(ObjData::Gradient(g)) = cx.s.borrow_mut().objs.get_mut(d) {
         let g = Arc::make_mut(g);
@@ -648,7 +675,12 @@ fn image_source(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Source> 
         let (is_img, is_canvas, is_video, is_svg_image) = {
             let doc = cx.doc();
             let e = doc.element(n);
-            (e.is_some_and(|e| e.is_html("img")), e.is_some_and(|e| e.is_html("canvas")), e.is_some_and(|e| e.is_html("video")), e.is_some_and(|e| e.namespace == rsm_dom::Namespace::Svg && &*e.name.as_str() == "image"))
+            (
+                e.is_some_and(|e| e.is_html("img")),
+                e.is_some_and(|e| e.is_html("canvas")),
+                e.is_some_and(|e| e.is_html("video")),
+                e.is_some_and(|e| e.namespace == rsm_dom::Namespace::Svg && &*e.name.as_str() == "image"),
+            )
         };
         if is_img || is_video {
             if let Some(src) = cx.with_host(|h, d| h.image_bitmap(d, n)) {
@@ -656,14 +688,24 @@ fn image_source(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Source> 
             }
             let st = cx.with_host(|h, d| h.image_state(d, n));
             if is_img && st.complete && st.natural.is_none() && !st.current_src.is_empty() {
-                return Err(dom_err(cx, rt, "InvalidStateError", &format!("Failed to execute '{what}': The HTMLImageElement provided is in the 'broken' state.")));
+                return Err(dom_err(
+                    cx,
+                    rt,
+                    "InvalidStateError",
+                    &format!("Failed to execute '{what}': The HTMLImageElement provided is in the 'broken' state."),
+                ));
             }
             return Ok(Source::NotReady);
         }
         if is_canvas {
             let (w, h) = element_size(cx, n);
             if w == 0 || h == 0 {
-                return Err(dom_err(cx, rt, "InvalidStateError", &format!("Failed to execute '{what}': The image argument is a canvas element with a width or height of 0.")));
+                return Err(dom_err(
+                    cx,
+                    rt,
+                    "InvalidStateError",
+                    &format!("Failed to execute '{what}': The image argument is a canvas element with a width or height of 0."),
+                ));
             }
             // Lienzo WebGL: su dibujo (el lienzo WebGL nunca queda contaminado).
             if let Some(b) = (crate::areas::areas().webgl_snapshot)(cx, rt, v)? {
@@ -743,7 +785,10 @@ fn draw_image(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let d = this_ctx(cx, rt, call)?;
     let n = call.args.len();
     if !matches!(n, 3 | 5 | 9) {
-        return Err(cx.type_error(rt, &format!("Failed to execute 'drawImage' on 'CanvasRenderingContext2D': Valid arities are: [3, 5, 9], but {n} arguments provided.")));
+        return Err(cx.type_error(
+            rt,
+            &format!("Failed to execute 'drawImage' on 'CanvasRenderingContext2D': Valid arities are: [3, 5, 9], but {n} arguments provided."),
+        ));
     }
     let src = image_source(cx, rt, call.arg(0), "drawImage")?;
     let mut a = Vec::with_capacity(8);
@@ -823,7 +868,16 @@ fn create_pattern(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         "repeat-x" => (true, false),
         "repeat-y" => (false, true),
         "no-repeat" => (false, false),
-        _ => return Err(dom_err(cx, rt, "SyntaxError", &format!("Failed to execute 'createPattern' on 'CanvasRenderingContext2D': The provided type ('{rep}') is not one of 'repeat', 'no-repeat', 'repeat-x', or 'repeat-y'."))),
+        _ => {
+            return Err(dom_err(
+                cx,
+                rt,
+                "SyntaxError",
+                &format!(
+                    "Failed to execute 'createPattern' on 'CanvasRenderingContext2D': The provided type ('{rep}') is not one of 'repeat', 'no-repeat', 'repeat-x', or 'repeat-y'."
+                ),
+            ));
+        }
     };
     let Source::Image(image, clean) = src else { return Ok(Value::NULL) };
     let c = cx.c().get("CanvasPattern");
@@ -843,7 +897,9 @@ fn fill_rect(cx: &Cx, rt: &mut Runtime, call: &CallInfo, kind: u8) -> HostResult
     let d = this_ctx(cx, rt, call)?;
     let name = ["fillRect", "strokeRect", "clearRect"][kind as usize];
     let Some(a) = nums(cx, rt, call, 4, name)? else { return UNDEF };
-    let Some((m, style, line)) = with_ctx(cx, d, |c| (c.st.transform, if kind == 1 { c.st.stroke } else { c.st.fill }, c.st.line.clone())) else { return UNDEF };
+    let Some((m, style, line)) = with_ctx(cx, d, |c| (c.st.transform, if kind == 1 { c.st.stroke } else { c.st.fill }, c.st.line.clone())) else {
+        return UNDEF;
+    };
     match kind {
         2 => {
             let p = rect_path(&m, a[0], a[1], a[2], a[3]);
@@ -1030,7 +1086,12 @@ fn round_rect(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     if !r.is_undefined() {
         let list: Vec<Value> = if rt.is_array_value(r) { list_from(cx, rt, r, 8)? } else { vec![r] };
         if list.is_empty() || list.len() > 4 {
-            return Err(dom_err(cx, rt, "RangeError", &format!("Failed to execute 'roundRect': {} radii provided. Between one and four radii are necessary.", list.len())));
+            return Err(dom_err(
+                cx,
+                rt,
+                "RangeError",
+                &format!("Failed to execute 'roundRect': {} radii provided. Between one and four radii are necessary.", list.len()),
+            ));
         }
         let mut vals = Vec::new();
         for v in list {
@@ -1099,7 +1160,21 @@ fn text_op(cx: &Cx, rt: &mut Runtime, call: &CallInfo, stroke: bool) -> HostResu
     font.word_spacing = px_len(&st.word_spacing);
     let line = st.line.clone();
     draw(cx, d, |b, s| {
-        b.draw(s, DrawOp::Text { text: &text, font: &font, x: x as f32, y: y as f32, max_width: max.map(|m| m as f32), anchor, baseline: st.baseline, rtl, paint: &paint, stroke: stroke.then_some(&line) })
+        b.draw(
+            s,
+            DrawOp::Text {
+                text: &text,
+                font: &font,
+                x: x as f32,
+                y: y as f32,
+                max_width: max.map(|m| m as f32),
+                anchor,
+                baseline: st.baseline,
+                rtl,
+                paint: &paint,
+                stroke: stroke.then_some(&line),
+            },
+        )
     });
     UNDEF
 }
@@ -1277,7 +1352,12 @@ fn get_image_data(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         a.push(to_i32(cx, rt, call.arg(i))? as i64);
     }
     if a[2] == 0 || a[3] == 0 {
-        return Err(dom_err(cx, rt, "IndexSizeError", &format!("Failed to execute 'getImageData' on 'CanvasRenderingContext2D': The source {} is 0.", if a[2] == 0 { "width" } else { "height" })));
+        return Err(dom_err(
+            cx,
+            rt,
+            "IndexSizeError",
+            &format!("Failed to execute 'getImageData' on 'CanvasRenderingContext2D': The source {} is 0.", if a[2] == 0 { "width" } else { "height" }),
+        ));
     }
     let (mut x, mut y, mut w, mut h) = (a[0], a[1], a[2], a[3]);
     if w < 0 {
@@ -1397,7 +1477,12 @@ fn get_context(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let existing = cx.slot_get(rt, el, "ctx")?;
     let mode = cx.slot_get(rt, el, "mode")?;
     if mode.as_number() == Some(2.0) {
-        return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'getContext' on 'HTMLCanvasElement': Cannot get context from a canvas that has transferred its control to offscreen."));
+        return Err(dom_err(
+            cx,
+            rt,
+            "InvalidStateError",
+            "Failed to execute 'getContext' on 'HTMLCanvasElement': Cannot get context from a canvas that has transferred its control to offscreen.",
+        ));
     }
     if matches!(kind.as_str(), "webgl" | "experimental-webgl") {
         return (crate::areas::areas().webgl_context)(cx, rt, Some(n), el, existing, mode, call.arg(1), false);
@@ -1431,7 +1516,17 @@ fn new_context(cx: &Cx, rt: &mut Runtime, surface: Rc<RefCell<Surface>>, opts: V
         return Err(cx.type_error(rt, &format!("The provided value '{cs}' is not a valid enum value of type PredefinedColorSpace.")));
     }
     let c = cx.c().get(if offscreen { "OffscreenCanvasRenderingContext2D" } else { "CanvasRenderingContext2D" });
-    let ctx = Ctx2D { surface: surface.clone(), st: St::default(), stack: Vec::new(), path: Builder::default(), alpha, will_read, color_space: cs, desynchronized: desync, offscreen };
+    let ctx = Ctx2D {
+        surface: surface.clone(),
+        st: St::default(),
+        stack: Vec::new(),
+        path: Builder::default(),
+        alpha,
+        will_read,
+        color_space: cs,
+        desynchronized: desync,
+        offscreen,
+    };
     let o = cx.new_obj(rt, c, ObjData::Ctx2D(Box::new(ctx)))?;
     if !alpha {
         // Lienzo opaco: empieza en negro.
@@ -1450,7 +1545,12 @@ fn new_context(cx: &Cx, rt: &mut Runtime, surface: Rc<RefCell<Surface>>, opts: V
 fn to_data_url(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = crate::element::this_element(cx, rt, call)?;
     if cx.wrap(rt, n).and_then(|el| cx.slot_get(rt, el, "mode")).is_ok_and(|m| m.as_number() == Some(2.0)) {
-        return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'toDataURL' on 'HTMLCanvasElement': Cannot export a canvas that has transferred its control to offscreen."));
+        return Err(dom_err(
+            cx,
+            rt,
+            "InvalidStateError",
+            "Failed to execute 'toDataURL' on 'HTMLCanvasElement': Cannot export a canvas that has transferred its control to offscreen.",
+        ));
     }
     let mime = mime_arg(cx, rt, call.arg(0))?;
     let q = quality_arg(call.arg(1));
@@ -1499,7 +1599,12 @@ fn transfer_control(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = crate::element::this_element(cx, rt, call)?;
     let el = cx.wrap(rt, n)?;
     if cx.slot_get(rt, el, "mode")?.as_number().is_some() {
-        return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'transferControlToOffscreen' on 'HTMLCanvasElement': Cannot transfer control from a canvas that has a rendering context."));
+        return Err(dom_err(
+            cx,
+            rt,
+            "InvalidStateError",
+            "Failed to execute 'transferControlToOffscreen' on 'HTMLCanvasElement': Cannot transfer control from a canvas that has a rendering context.",
+        ));
     }
     cx.slot_set(rt, el, "mode", Value::number(2.0))?;
     let (w, h) = element_size(cx, n);
@@ -1640,7 +1745,12 @@ fn transfer_to_image_bitmap(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostR
     let s = offscreen_of(cx, rt, call.this)?;
     let has_ctx = cx.slot_get(rt, call.this, "ctx")?.is_object();
     if s.borrow().detached || !has_ctx {
-        return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'transferToImageBitmap' on 'OffscreenCanvas': Cannot transfer an ImageBitmap from an OffscreenCanvas with no context or that is detached."));
+        return Err(dom_err(
+            cx,
+            rt,
+            "InvalidStateError",
+            "Failed to execute 'transferToImageBitmap' on 'OffscreenCanvas': Cannot transfer an ImageBitmap from an OffscreenCanvas with no context or that is detached.",
+        ));
     }
     // Contexto WebGL: su dibujo.
     if let Some(b) = (crate::areas::areas().webgl_snapshot)(cx, rt, call.this)? {
@@ -1693,7 +1803,15 @@ pub(crate) fn take_offscreen(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<(Option
 }
 
 /// Recrea un `OffscreenCanvas` transferido desde otro hilo.
-pub(crate) fn adopt_offscreen(cx: &Cx, rt: &mut Runtime, backend: Option<Box<dyn CanvasBackend>>, w: u32, h: u32, clean: bool, placeholder: Option<Arc<Placeholder>>) -> HostResult {
+pub(crate) fn adopt_offscreen(
+    cx: &Cx,
+    rt: &mut Runtime,
+    backend: Option<Box<dyn CanvasBackend>>,
+    w: u32,
+    h: u32,
+    clean: bool,
+    placeholder: Option<Arc<Placeholder>>,
+) -> HostResult {
     let mut s = Surface::new(cx.cv.budget(), None);
     let need = w as usize * h as usize * 4;
     s.width = w;
@@ -1803,7 +1921,12 @@ fn create_image_bitmap_inner(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<
             v.push(to_i32(cx, rt, call.arg(i))? as i64);
         }
         if v[2] == 0 || v[3] == 0 {
-            return Err(dom_err(cx, rt, "IndexSizeError", &format!("Failed to execute 'createImageBitmap': The crop rect {} is 0.", if v[2] == 0 { "width" } else { "height" })));
+            return Err(dom_err(
+                cx,
+                rt,
+                "IndexSizeError",
+                &format!("Failed to execute 'createImageBitmap': The crop rect {} is 0.", if v[2] == 0 { "width" } else { "height" }),
+            ));
         }
         (sx, sy, sw, sh) = (v[0], v[1], v[2], v[3]);
         if sw < 0 {
@@ -1929,7 +2052,9 @@ fn ctx_methods(c: Cls) -> Cls {
                 define(cx, rt, o, a, Value::number(m[i]))?;
                 define(cx, rt, o, b, Value::number(m[i]))?;
             }
-            for (k, v) in [("m13", 0.0), ("m14", 0.0), ("m23", 0.0), ("m24", 0.0), ("m31", 0.0), ("m32", 0.0), ("m33", 1.0), ("m34", 0.0), ("m43", 0.0), ("m44", 1.0)] {
+            for (k, v) in
+                [("m13", 0.0), ("m14", 0.0), ("m23", 0.0), ("m24", 0.0), ("m31", 0.0), ("m32", 0.0), ("m33", 1.0), ("m34", 0.0), ("m43", 0.0), ("m44", 1.0)]
+            {
                 define(cx, rt, o, k, Value::number(v))?;
             }
             define(cx, rt, o, "is2D", Value::TRUE)?;
@@ -1960,9 +2085,22 @@ fn ctx_methods(c: Cls) -> Cls {
                 return Err(cx.type_error(rt, "Failed to execute 'createRadialGradient': The provided double value is non-finite."));
             }
             if a[2] < 0.0 || a[5] < 0.0 {
-                return Err(dom_err(cx, rt, "IndexSizeError", &format!("Failed to execute 'createRadialGradient' on 'CanvasRenderingContext2D': The {} radius provided ({}) is negative.", if a[2] < 0.0 { "r0" } else { "r1" }, crate::window_api::fmt_num(if a[2] < 0.0 { a[2] } else { a[5] }))));
+                return Err(dom_err(
+                    cx,
+                    rt,
+                    "IndexSizeError",
+                    &format!(
+                        "Failed to execute 'createRadialGradient' on 'CanvasRenderingContext2D': The {} radius provided ({}) is negative.",
+                        if a[2] < 0.0 { "r0" } else { "r1" },
+                        crate::window_api::fmt_num(if a[2] < 0.0 { a[2] } else { a[5] })
+                    ),
+                ));
             }
-            gradient_ctor(cx, rt, GradientShape::Radial { x0: a[0] as f32, y0: a[1] as f32, r0: a[2] as f32, x1: a[3] as f32, y1: a[4] as f32, r1: a[5] as f32 })
+            gradient_ctor(
+                cx,
+                rt,
+                GradientShape::Radial { x0: a[0] as f32, y0: a[1] as f32, r0: a[2] as f32, x1: a[3] as f32, y1: a[4] as f32, r1: a[5] as f32 },
+            )
         })
         .method("createConicGradient", 3, |cx, rt, call| {
             this_ctx(cx, rt, call)?;
@@ -2026,41 +2164,81 @@ fn ctx_methods(c: Cls) -> Cls {
             let vals: Vec<Value> = v.iter().map(|x| Value::number(*x as f64)).collect();
             array(rt, &vals)
         });
-    let c = num_prop(c, "globalAlpha", |s| s.alpha as f64, |s, v| {
-        if (0.0..=1.0).contains(&v) {
-            s.alpha = v as f32
-        }
-    });
-    let c = num_prop(c, "lineWidth", |s| s.line.width as f64, |s, v| {
-        if v > 0.0 {
-            s.line.width = v as f32
-        }
-    });
-    let c = num_prop(c, "miterLimit", |s| s.line.miter_limit as f64, |s, v| {
-        if v > 0.0 {
-            s.line.miter_limit = v as f32
-        }
-    });
+    let c = num_prop(
+        c,
+        "globalAlpha",
+        |s| s.alpha as f64,
+        |s, v| {
+            if (0.0..=1.0).contains(&v) {
+                s.alpha = v as f32
+            }
+        },
+    );
+    let c = num_prop(
+        c,
+        "lineWidth",
+        |s| s.line.width as f64,
+        |s, v| {
+            if v > 0.0 {
+                s.line.width = v as f32
+            }
+        },
+    );
+    let c = num_prop(
+        c,
+        "miterLimit",
+        |s| s.line.miter_limit as f64,
+        |s, v| {
+            if v > 0.0 {
+                s.line.miter_limit = v as f32
+            }
+        },
+    );
     let c = num_prop(c, "lineDashOffset", |s| s.line.dash_offset as f64, |s, v| s.line.dash_offset = v as f32);
-    let c = num_prop(c, "shadowBlur", |s| s.shadow_blur as f64, |s, v| {
-        if v >= 0.0 {
-            s.shadow_blur = v as f32
-        }
-    });
+    let c = num_prop(
+        c,
+        "shadowBlur",
+        |s| s.shadow_blur as f64,
+        |s, v| {
+            if v >= 0.0 {
+                s.shadow_blur = v as f32
+            }
+        },
+    );
     let c = num_prop(c, "shadowOffsetX", |s| s.shadow_x as f64, |s, v| s.shadow_x = v as f32);
     let c = num_prop(c, "shadowOffsetY", |s| s.shadow_y as f64, |s, v| s.shadow_y = v as f32);
     let c = enum_prop(c, "lineCap", &["butt", "round", "square"], |s| s.line.cap as usize, |s, i| s.line.cap = i as u8);
     let c = enum_prop(c, "lineJoin", &["miter", "round", "bevel"], |s| s.line.join as usize, |s, i| s.line.join = i as u8);
     let c = enum_prop(c, "textAlign", &["start", "end", "left", "right", "center"], |s| s.align as usize, |s, i| s.align = i as u8);
-    let c = enum_prop(c, "textBaseline", &["top", "hanging", "middle", "alphabetic", "ideographic", "bottom"], |s| s.baseline as usize, |s, i| {
-        s.baseline = [TextBaseline::Top, TextBaseline::Hanging, TextBaseline::Middle, TextBaseline::Alphabetic, TextBaseline::Ideographic, TextBaseline::Bottom][i]
-    });
+    let c = enum_prop(
+        c,
+        "textBaseline",
+        &["top", "hanging", "middle", "alphabetic", "ideographic", "bottom"],
+        |s| s.baseline as usize,
+        |s, i| {
+            s.baseline =
+                [TextBaseline::Top, TextBaseline::Hanging, TextBaseline::Middle, TextBaseline::Alphabetic, TextBaseline::Ideographic, TextBaseline::Bottom][i]
+        },
+    );
     let c = enum_prop(c, "direction", &["inherit", "ltr", "rtl"], |s| s.direction as usize, |s, i| s.direction = i as u8);
     let c = enum_prop(c, "imageSmoothingQuality", &["low", "medium", "high"], |s| s.quality as usize, |s, i| s.quality = i as u8);
-    let c = enum_prop(c, "globalCompositeOperation", &CompositeOp::NAMES.map(|n| n.0), |s| CompositeOp::NAMES.iter().position(|n| n.1 == s.op).unwrap_or(0), |s, i| s.op = CompositeOp::NAMES[i].1);
+    let c = enum_prop(
+        c,
+        "globalCompositeOperation",
+        &CompositeOp::NAMES.map(|n| n.0),
+        |s| CompositeOp::NAMES.iter().position(|n| n.1 == s.op).unwrap_or(0),
+        |s, i| s.op = CompositeOp::NAMES[i].1,
+    );
     let c = str_prop(c, "fontKerning", &["auto", "normal", "none"], |s| &mut s.kerning);
-    let c = str_prop(c, "fontStretch", &["ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "normal", "semi-expanded", "expanded", "extra-expanded", "ultra-expanded"], |s| &mut s.stretch);
-    let c = str_prop(c, "fontVariantCaps", &["normal", "small-caps", "all-small-caps", "petite-caps", "all-petite-caps", "unicase", "titling-caps"], |s| &mut s.variant_caps);
+    let c = str_prop(
+        c,
+        "fontStretch",
+        &["ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "normal", "semi-expanded", "expanded", "extra-expanded", "ultra-expanded"],
+        |s| &mut s.stretch,
+    );
+    let c = str_prop(c, "fontVariantCaps", &["normal", "small-caps", "all-small-caps", "petite-caps", "all-petite-caps", "unicase", "titling-caps"], |s| {
+        &mut s.variant_caps
+    });
     let c = str_prop(c, "textRendering", &["auto", "optimizeSpeed", "optimizeLegibility", "geometricPrecision"], |s| &mut s.rendering);
     c.accessor(
         "imageSmoothingEnabled",
@@ -2209,31 +2387,43 @@ fn str_prop(c: Cls, name: &'static str, values: &'static [&'static str], field: 
 }
 
 fn path_methods(c: Cls) -> Cls {
-    c.method("closePath", 0, |cx, rt, call| path_method(cx, rt, call, "closePath", 0, |b, _, _| {
-        b.close();
-        true
-    }))
-    .method("moveTo", 2, |cx, rt, call| path_method(cx, rt, call, "moveTo", 2, |b, m, a| {
-        b.move_to(m, a[0], a[1]);
-        true
-    }))
-    .method("lineTo", 2, |cx, rt, call| path_method(cx, rt, call, "lineTo", 2, |b, m, a| {
-        b.line_to(m, a[0], a[1]);
-        true
-    }))
-    .method("quadraticCurveTo", 4, |cx, rt, call| path_method(cx, rt, call, "quadraticCurveTo", 4, |b, m, a| {
-        b.quad_to(m, a[0], a[1], a[2], a[3]);
-        true
-    }))
-    .method("bezierCurveTo", 6, |cx, rt, call| path_method(cx, rt, call, "bezierCurveTo", 6, |b, m, a| {
-        b.cubic_to(m, a[0], a[1], a[2], a[3], a[4], a[5]);
-        true
-    }))
+    c.method("closePath", 0, |cx, rt, call| {
+        path_method(cx, rt, call, "closePath", 0, |b, _, _| {
+            b.close();
+            true
+        })
+    })
+    .method("moveTo", 2, |cx, rt, call| {
+        path_method(cx, rt, call, "moveTo", 2, |b, m, a| {
+            b.move_to(m, a[0], a[1]);
+            true
+        })
+    })
+    .method("lineTo", 2, |cx, rt, call| {
+        path_method(cx, rt, call, "lineTo", 2, |b, m, a| {
+            b.line_to(m, a[0], a[1]);
+            true
+        })
+    })
+    .method("quadraticCurveTo", 4, |cx, rt, call| {
+        path_method(cx, rt, call, "quadraticCurveTo", 4, |b, m, a| {
+            b.quad_to(m, a[0], a[1], a[2], a[3]);
+            true
+        })
+    })
+    .method("bezierCurveTo", 6, |cx, rt, call| {
+        path_method(cx, rt, call, "bezierCurveTo", 6, |b, m, a| {
+            b.cubic_to(m, a[0], a[1], a[2], a[3], a[4], a[5]);
+            true
+        })
+    })
     .method("arcTo", 5, |cx, rt, call| path_method(cx, rt, call, "arcTo", 5, |b, m, a| b.arc_to(m, a[0], a[1], a[2], a[3], a[4])))
-    .method("rect", 4, |cx, rt, call| path_method(cx, rt, call, "rect", 4, |b, m, a| {
-        b.rect(m, a[0], a[1], a[2], a[3]);
-        true
-    }))
+    .method("rect", 4, |cx, rt, call| {
+        path_method(cx, rt, call, "rect", 4, |b, m, a| {
+            b.rect(m, a[0], a[1], a[2], a[3]);
+            true
+        })
+    })
     .method("roundRect", 4, round_rect)
     .method("arc", 5, |cx, rt, call| arc(cx, rt, call, false))
     .method("ellipse", 7, |cx, rt, call| arc(cx, rt, call, true))
@@ -2325,14 +2515,24 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 let len = rt.buffer_bytes(a0).map_or(0, |b| b.len()) as u64;
                 let w = to_u32(cx, rt, call.arg(1))? as u64;
                 if len == 0 || !len.is_multiple_of(4) {
-                    return Err(dom_err(cx, rt, "InvalidStateError", "Failed to construct 'ImageData': The input data has zero elements or its length is not a multiple of 4."));
+                    return Err(dom_err(
+                        cx,
+                        rt,
+                        "InvalidStateError",
+                        "Failed to construct 'ImageData': The input data has zero elements or its length is not a multiple of 4.",
+                    ));
                 }
                 if w == 0 || !(len / 4).is_multiple_of(w) {
                     return Err(dom_err(cx, rt, "IndexSizeError", "Failed to construct 'ImageData': The input data length is not a multiple of (4 * width)."));
                 }
                 let h = len / 4 / w;
                 if !call.arg(2).is_undefined() && to_u32(cx, rt, call.arg(2))? as u64 != h {
-                    return Err(dom_err(cx, rt, "IndexSizeError", "Failed to construct 'ImageData': The input data length is not equal to (4 * width * height)."));
+                    return Err(dom_err(
+                        cx,
+                        rt,
+                        "IndexSizeError",
+                        "Failed to construct 'ImageData': The input data length is not equal to (4 * width * height).",
+                    ));
                 }
                 return image_data_with(cx, rt, w as u32, h as u32, a0, Some(call));
             }
@@ -2340,7 +2540,12 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let w = to_u32(cx, rt, a0)?;
             let h = to_u32(cx, rt, call.arg(1))?;
             if w == 0 || h == 0 {
-                return Err(dom_err(cx, rt, "IndexSizeError", &format!("Failed to construct 'ImageData': The source {} is zero or not a number.", if w == 0 { "width" } else { "height" })));
+                return Err(dom_err(
+                    cx,
+                    rt,
+                    "IndexSizeError",
+                    &format!("Failed to construct 'ImageData': The source {} is zero or not a number.", if w == 0 { "width" } else { "height" }),
+                ));
             }
             let n = w as u64 * h as u64 * 4;
             if n > MAX_IMAGE_DATA {
@@ -2350,19 +2555,23 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let arr = crate::bind::call(cx, rt, f, Value::UNDEFINED, &[Value::number(n as f64)])?;
             image_data_with(cx, rt, w, h, arr, Some(call))
         })
-        .getter("width", |cx, rt, call| match cx.obj_data(rt, call.this).and_then(|d| match cx.s.borrow().objs.get(d) {
-            Some(ObjData::ImageData(w, _)) => Some(*w),
-            _ => None,
-        }) {
-            Some(w) => num(w as f64),
-            None => Err(cx.type_error(rt, "Illegal invocation")),
+        .getter("width", |cx, rt, call| {
+            match cx.obj_data(rt, call.this).and_then(|d| match cx.s.borrow().objs.get(d) {
+                Some(ObjData::ImageData(w, _)) => Some(*w),
+                _ => None,
+            }) {
+                Some(w) => num(w as f64),
+                None => Err(cx.type_error(rt, "Illegal invocation")),
+            }
         })
-        .getter("height", |cx, rt, call| match cx.obj_data(rt, call.this).and_then(|d| match cx.s.borrow().objs.get(d) {
-            Some(ObjData::ImageData(_, h)) => Some(*h),
-            _ => None,
-        }) {
-            Some(h) => num(h as f64),
-            None => Err(cx.type_error(rt, "Illegal invocation")),
+        .getter("height", |cx, rt, call| {
+            match cx.obj_data(rt, call.this).and_then(|d| match cx.s.borrow().objs.get(d) {
+                Some(ObjData::ImageData(_, h)) => Some(*h),
+                _ => None,
+            }) {
+                Some(h) => num(h as f64),
+                None => Err(cx.type_error(rt, "Illegal invocation")),
+            }
         })
         .getter("data", |cx, rt, call| cx.slot_get(rt, call.this, "data"))
         .getter("colorSpace", |_, rt, _| sv(rt, "srgb"))
@@ -2442,7 +2651,18 @@ pub fn hide_if_unsupported(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         return Ok(());
     }
     let g = rt.global_object();
-    for n in ["CanvasRenderingContext2D", "OffscreenCanvasRenderingContext2D", "OffscreenCanvas", "Path2D", "CanvasGradient", "CanvasPattern", "TextMetrics", "ImageData", "ImageBitmap", "createImageBitmap"] {
+    for n in [
+        "CanvasRenderingContext2D",
+        "OffscreenCanvasRenderingContext2D",
+        "OffscreenCanvas",
+        "Path2D",
+        "CanvasGradient",
+        "CanvasPattern",
+        "TextMetrics",
+        "ImageData",
+        "ImageBitmap",
+        "createImageBitmap",
+    ] {
         rt.delete_property(g, n).map_err(|e| cx.jerr(e))?;
     }
     Ok(())

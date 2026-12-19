@@ -212,7 +212,15 @@ impl Runtime {
                 {
                     self.heap.obj_mut(p).flags |= oflags::WATCHED;
                     let key = code.keys[k];
-                    ics[k].put(Ic { shape: STRING_SHAPE, slot, proto: ProtoRef::NONE, holder: p, epoch: self.heap.epoch_of(key), kind: IcKind::Proto, bucket: key_bucket(key) });
+                    ics[k].put(Ic {
+                        shape: STRING_SHAPE,
+                        slot,
+                        proto: ProtoRef::NONE,
+                        holder: p,
+                        epoch: self.heap.epoch_of(key),
+                        kind: IcKind::Proto,
+                        bucket: key_bucket(key),
+                    });
                 }
                 return Ok(r);
             }
@@ -342,7 +350,15 @@ impl Runtime {
         {
             self.heap.obj_mut(g).flags |= oflags::WATCHED;
             let key = PropKey::Str(id);
-            ics[k].put(Ic { shape: GLOBAL_SHAPE, slot, proto: ProtoRef::NONE, holder: g, epoch: self.heap.epoch_of(key), kind: IcKind::Proto, bucket: key_bucket(key) });
+            ics[k].put(Ic {
+                shape: GLOBAL_SHAPE,
+                slot,
+                proto: ProtoRef::NONE,
+                holder: g,
+                epoch: self.heap.epoch_of(key),
+                kind: IcKind::Proto,
+                bucket: key_bucket(key),
+            });
         }
         Ok(v)
     }
@@ -628,9 +644,7 @@ impl Runtime {
                             } else {
                                 match ic.kind {
                                     IcKind::Own | IcKind::OwnRw => x.slots[ic.slot as usize],
-                                    IcKind::Proto if self.heap.ic_valid(&ic) && x.proto == ic.proto => {
-                                        self.heap.obj(ic.holder).slots[ic.slot as usize]
-                                    }
+                                    IcKind::Proto if self.heap.ic_valid(&ic) && x.proto == ic.proto => self.heap.obj(ic.holder).slots[ic.slot as usize],
                                     IcKind::Absent if self.heap.ic_valid(&ic) && x.proto == ic.proto => Value::UNDEFINED,
                                     _ => Value::EMPTY,
                                 }
@@ -986,7 +1000,11 @@ impl Runtime {
                                     x.slots[ic.slot as usize] = v;
                                     continue;
                                 }
-                                IcKind::Add if ic.epoch == epochs[ic.bucket as usize] && x.proto == ic.proto && x.flags & (oflags::EXTENSIBLE | oflags::WATCHED) == oflags::EXTENSIBLE => {
+                                IcKind::Add
+                                    if ic.epoch == epochs[ic.bucket as usize]
+                                        && x.proto == ic.proto
+                                        && x.flags & (oflags::EXTENSIBLE | oflags::WATCHED) == oflags::EXTENSIBLE =>
+                                {
                                     x.shape = ShapeId(ic.slot);
                                     x.slots.push(v);
                                     self.heap.charge(8);

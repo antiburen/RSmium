@@ -213,10 +213,18 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             }
             let g = rt.global_object();
             let api = rt.has_property(g, name).unwrap_or(true);
-            if !api && name.len() <= MAX_NAME && let Some(r) = child_ref(cx, d, FrameSel::Name(name.into())) {
+            if !api
+                && name.len() <= MAX_NAME
+                && let Some(r) = child_ref(cx, d, FrameSel::Name(name.into()))
+            {
                 return remote(cx, rt, r).map(Some);
             }
-            Err(dom_err(cx, rt, "SecurityError", &format!("Blocked a frame from accessing a cross-origin frame (property '{}').", name.chars().take(64).collect::<String>())))
+            Err(dom_err(
+                cx,
+                rt,
+                "SecurityError",
+                &format!("Blocked a frame from accessing a cross-origin frame (property '{}').", name.chars().take(64).collect::<String>()),
+            ))
         })
         .indexed(
             |cx, rt, d, i| match child_ref(cx, d, FrameSel::Index(i)) {

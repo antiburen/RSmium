@@ -68,9 +68,7 @@ impl ClearFilter {
             return true;
         }
         let (partition, url) = key.split_once(' ').unwrap_or(("", key));
-        [partition, url].iter().any(|s| {
-            rsm_url::Url::parse(s).ok().and_then(|u| u.host_str().map(str::to_string)).is_some_and(|h| self.site_matches(&h))
-        })
+        [partition, url].iter().any(|s| rsm_url::Url::parse(s).ok().and_then(|u| u.host_str().map(str::to_string)).is_some_and(|h| self.site_matches(&h)))
     }
 }
 

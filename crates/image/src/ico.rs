@@ -53,9 +53,5 @@ pub(crate) fn info(d: &[u8]) -> Result<Info, Error> {
 
 pub(crate) fn decode(d: &[u8], limits: &Limits) -> Result<Image, Error> {
     let e = best_entry(d)?;
-    if e.data.starts_with(b"\x89PNG") {
-        png::decode(e.data, limits)
-    } else {
-        bmp::decode_dib(e.data, None, true, limits)
-    }
+    if e.data.starts_with(b"\x89PNG") { png::decode(e.data, limits) } else { bmp::decode_dib(e.data, None, true, limits) }
 }

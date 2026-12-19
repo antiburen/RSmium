@@ -121,7 +121,8 @@ pub fn cookies_in_use(n: usize) -> String {
 pub const THIRD_PARTY_COOKIES: &str = "Cookies de terceros";
 pub const TP_BLOCKED_TITLE: &str = "Cookies de terceros bloqueadas";
 pub const TP_ALLOWED_TITLE: &str = "Cookies de terceros permitidas";
-pub const TP_BLOCKED_TEXT: &str = "Este sitio no puede usar cookies ni datos de otros sitios. Si algo no funciona, como iniciar sesión con otro servicio, puedes permitirlas solo aquí.";
+pub const TP_BLOCKED_TEXT: &str =
+    "Este sitio no puede usar cookies ni datos de otros sitios. Si algo no funciona, como iniciar sesión con otro servicio, puedes permitirlas solo aquí.";
 pub const TP_ALLOWED_TEXT: &str = "Los sitios incrustados en este pueden usar sus cookies y datos. Si lo quitas, volverán a bloquearse.";
 pub const TP_ALLOW_BUTTON: &str = "Permitir cookies de terceros";
 pub const TP_BLOCK_BUTTON: &str = "Volver a bloquearlas";
@@ -237,7 +238,8 @@ pub const SET_ASK_DOWNLOAD: &str = "Preguntar dónde se guardará cada archivo a
 pub const SET_WEBM: &str = "Permitir vídeo WebM/VP9 con un aislamiento menor";
 pub const SET_WEBM_TEXT: &str = "Windows solo carga estos códecs en un proceso que puede leer el registro de tu usuario. Sigue sin red ni acceso a tus archivos. Desactivado, los vídeos WebM no se reproducen.";
 pub const SET_PRIVACY: &str = "Privacidad y seguridad";
-pub const SET_PRIVACY_TEXT: &str = "Siempre activos: HTTPS primero, cookies de terceros bloqueadas, almacenamiento separado por sitio, sin sugerencias remotas ni telemetría.";
+pub const SET_PRIVACY_TEXT: &str =
+    "Siempre activos: HTTPS primero, cookies de terceros bloqueadas, almacenamiento separado por sitio, sin sugerencias remotas ni telemetría.";
 pub const SET_ABOUT: &str = "Acerca de RSmium";
 pub const SET_SYSTEM: &str = "Sistema";
 pub const SET_GPU: &str = "Usar aceleración por hardware cuando esté disponible";
@@ -310,7 +312,9 @@ pub fn cert_hsts(host: &str) -> String {
 }
 
 pub fn cert_no_bypass(host: &str) -> String {
-    format!("Este servidor no ha podido demostrar que es {host}: su certificado de seguridad no es de confianza. RSmium no permite continuar a sitios con certificados no válidos.")
+    format!(
+        "Este servidor no ha podido demostrar que es {host}: su certificado de seguridad no es de confianza. RSmium no permite continuar a sitios con certificados no válidos."
+    )
 }
 
 /// "Tls13" -> "TLS 1.3".
@@ -393,7 +397,8 @@ pub const ADDR_ENABLE: &str = "Guardar y rellenar direcciones";
 pub const ADDR_ENABLE_TEXT: &str = "Incluye nombre, dirección, correo y teléfono. Nunca se guardan tarjetas de pago.";
 pub const ADDR_ADD: &str = "Añadir dirección";
 pub const ADDR_EMPTY: &str = "No hay direcciones guardadas.";
-pub const ADDR_FIELDS: [&str; 9] = ["Nombre y apellidos", "Empresa", "Dirección", "Ciudad", "Provincia", "Código postal", "País", "Correo electrónico", "Teléfono"];
+pub const ADDR_FIELDS: [&str; 9] =
+    ["Nombre y apellidos", "Empresa", "Dirección", "Ciudad", "Provincia", "Código postal", "País", "Correo electrónico", "Teléfono"];
 
 pub fn pw_imported(added: usize, skipped: usize) -> String {
     format!("Importadas {added} contraseñas; {skipped} filas no válidas.")

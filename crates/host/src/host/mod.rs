@@ -18,8 +18,8 @@ mod mediastream;
 pub mod mixer;
 mod ports;
 pub mod scripts;
-pub mod storage_access;
 mod sockets;
+pub mod storage_access;
 mod vsync;
 mod webgl;
 
@@ -28,8 +28,8 @@ use crate::storage::LocalStorage;
 use broker::DocContext;
 use rsm_net::{Canceller, Client};
 use rsm_protocol::{
-    ContextMenuInfo, Cursor, DialogKind, Disposition, DocumentId, EditCommand, InputEvent, LoadState, NetErrorCode, PROTOCOL_VERSION,
-    PageId, PermissionKind, Rect, RequestId, StopFindAction, SurfaceLayout, ToBrowser, ToRenderer, limits,
+    ContextMenuInfo, Cursor, DialogKind, Disposition, DocumentId, EditCommand, InputEvent, LoadState, NetErrorCode, PROTOCOL_VERSION, PageId, PermissionKind,
+    Rect, RequestId, StopFindAction, SurfaceLayout, ToBrowser, ToRenderer, limits,
 };
 use rsm_sys::ipc::{AsyncChannel, IpcError, Limits, SharedAccess, SharedMemory};
 use rsm_sys::sandbox::{self, SandboxConfig, SandboxedProcess};
@@ -37,8 +37,8 @@ use rsm_url::{Origin, Site, Url};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::os::windows::io::AsHandle;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Configuracion de la orquestacion.
@@ -193,46 +193,142 @@ pub struct PageNavigation {
 #[derive(Debug, Clone)]
 pub enum PageEvent {
     /// Pixeles nuevos en `content(page)` en estas zonas.
-    Frame { page: PageId, damage: Vec<Rect> },
-    Title { page: PageId, title: String },
+    Frame {
+        page: PageId,
+        damage: Vec<Rect>,
+    },
+    Title {
+        page: PageId,
+        title: String,
+    },
     /// BGRA premultiplicado.
-    Favicon { page: PageId, image: Arc<rsm_gfx::Image> },
-    Cursor { page: PageId, cursor: Cursor },
-    HoverLink { page: PageId, url: Option<Url> },
-    Navigate { page: PageId, nav: Box<PageNavigation> },
-    PopupBlocked { page: PageId, url: Url },
-    Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String },
-    ContextMenu { page: PageId, info: ContextMenuInfo },
-    LoadState { page: PageId, state: LoadState, progress: f32 },
-    FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool },
-    Permission { page: PageId, request: RequestId, kind: PermissionKind, origin: Origin },
+    Favicon {
+        page: PageId,
+        image: Arc<rsm_gfx::Image>,
+    },
+    Cursor {
+        page: PageId,
+        cursor: Cursor,
+    },
+    HoverLink {
+        page: PageId,
+        url: Option<Url>,
+    },
+    Navigate {
+        page: PageId,
+        nav: Box<PageNavigation>,
+    },
+    PopupBlocked {
+        page: PageId,
+        url: Url,
+    },
+    Dialog {
+        page: PageId,
+        dialog: u32,
+        kind: DialogKind,
+        message: String,
+        default_text: String,
+        origin: String,
+    },
+    ContextMenu {
+        page: PageId,
+        info: ContextMenuInfo,
+    },
+    LoadState {
+        page: PageId,
+        state: LoadState,
+        progress: f32,
+    },
+    FindResult {
+        page: PageId,
+        find_id: u32,
+        matches: u32,
+        active: u32,
+        final_update: bool,
+    },
+    Permission {
+        page: PageId,
+        request: RequestId,
+        kind: PermissionKind,
+        origin: Origin,
+    },
     /// El documento de `origin` en el marco `frame` pide acceso a sus cookies de terceros
     /// (`requestStorageAccess`) y hay que preguntar al usuario: se responde con
     /// [`Processes::storage_access_reply`].
-    StorageAccess { page: PageId, frame: PageId, request: RequestId, origin: Origin },
-    Clipboard { page: PageId, text: String },
-    SameDocument { page: PageId, url: Url, replace: bool },
-    TextInput { page: PageId, editable: bool, caret: Rect },
-    Unresponsive { page: PageId, hung: bool },
+    StorageAccess {
+        page: PageId,
+        frame: PageId,
+        request: RequestId,
+        origin: Origin,
+    },
+    Clipboard {
+        page: PageId,
+        text: String,
+    },
+    SameDocument {
+        page: PageId,
+        url: Url,
+        replace: bool,
+    },
+    TextInput {
+        page: PageId,
+        editable: bool,
+        caret: Rect,
+    },
+    Unresponsive {
+        page: PageId,
+        hung: bool,
+    },
     /// `history.go(delta)` de la pagina.
-    HistoryGo { page: PageId, delta: i32 },
+    HistoryGo {
+        page: PageId,
+        delta: i32,
+    },
     /// `location.reload()` de la pagina.
-    Reload { page: PageId },
-    Gone { page: PageId, reason: GoneReason },
+    Reload {
+        page: PageId,
+    },
+    Gone {
+        page: PageId,
+        reason: GoneReason,
+    },
     /// Respuesta a [`Processes::freeze`].
-    Frozen { page: PageId, ok: bool },
+    Frozen {
+        page: PageId,
+        ok: bool,
+    },
     /// La pagina empezo o dejo de emitir sonido.
-    Audible { page: PageId, audible: bool },
+    Audible {
+        page: PageId,
+        audible: bool,
+    },
     /// Hay un fotograma de video nuevo que componer en la pagina.
-    VideoFrame { page: PageId },
+    VideoFrame {
+        page: PageId,
+    },
     /// Un video de la pagina pide ocupar toda la pantalla, o deja de hacerlo.
-    Fullscreen { page: PageId, on: bool },
+    Fullscreen {
+        page: PageId,
+        on: bool,
+    },
     /// El foco del teclado paso a un campo rellenable del documento `doc` de `frame` (la propia
     /// pestana o uno de sus marcos), o salio de el. `origin` lo fijo el navegador; la caja ya
     /// esta en coordenadas de la pestana.
-    AutofillFocus { page: PageId, frame: PageId, doc: DocumentId, field: Option<rsm_protocol::autofill::AutofillField>, origin: Origin },
+    AutofillFocus {
+        page: PageId,
+        frame: PageId,
+        doc: DocumentId,
+        field: Option<rsm_protocol::autofill::AutofillField>,
+        origin: Origin,
+    },
     /// Se envio un formulario con contrasena en un documento que admite el autorrelleno.
-    FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool },
+    FormSubmitted {
+        page: PageId,
+        origin: Origin,
+        url: Url,
+        form: rsm_protocol::autofill::SubmittedForm,
+        incognito: bool,
+    },
 }
 
 /// Memoria de un proceso renderer.
@@ -246,13 +342,27 @@ pub struct ProcessInfo {
 }
 
 enum HostMsg {
-    Renderer { host: u32, msg: Result<Vec<u8>, String> },
-    FetchDone { host: u32, page: PageId, request: RequestId },
+    Renderer {
+        host: u32,
+        msg: Result<Vec<u8>, String>,
+    },
+    FetchDone {
+        host: u32,
+        page: PageId,
+        request: RequestId,
+    },
     /// Novedad de la descarga del documento de un marco.
-    Frame { frame: rsm_protocol::FrameId, nav: u64, ev: frames::FrameEv },
+    Frame {
+        frame: rsm_protocol::FrameId,
+        nav: u64,
+        ev: frames::FrameEv,
+    },
     Media(media::HubEvent),
     /// Respuesta de un contexto WebGL del proceso de GPU.
-    Gl { gid: u32, data: Vec<u8> },
+    Gl {
+        gid: u32,
+        data: Vec<u8>,
+    },
 }
 
 #[derive(Default)]
@@ -375,7 +485,12 @@ const USER_ACTIVATION: Duration = Duration::from_secs(5);
 const CONSOLE_LINES: usize = 200;
 
 fn channel_limits() -> Limits {
-    Limits { max_message: limits::MAX_TO_BROWSER.max(limits::MAX_TO_RENDERER) + 1024, max_queued_bytes: 64 << 20, write_timeout: Some(Duration::from_secs(20)), read_timeout: None }
+    Limits {
+        max_message: limits::MAX_TO_BROWSER.max(limits::MAX_TO_RENDERER) + 1024,
+        max_queued_bytes: 64 << 20,
+        write_timeout: Some(Duration::from_secs(20)),
+        read_timeout: None,
+    }
 }
 
 fn image_bytes_mut(img: &mut Arc<rsm_gfx::Image>) -> &mut [u8] {
@@ -712,7 +827,15 @@ impl Processes {
     }
 
     /// Como [`Self::composite_videos`], sin los videos de `except` (los compone el proceso de GPU).
-    pub fn composite_videos_except(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32), except: &[rsm_protocol::PlayerId]) {
+    pub fn composite_videos_except(
+        &self,
+        page: PageId,
+        zone: (i32, i32, i32, i32),
+        out: &mut [u8],
+        stride: usize,
+        origin: (i32, i32),
+        except: &[rsm_protocol::PlayerId],
+    ) {
         let Some(p) = self.pages.get(&page).filter(|p| !p.videos.is_empty()) else { return };
         if let Some(c) = &p.content {
             let mut cover = p.cover.lock().unwrap_or_else(|e| e.into_inner());
@@ -1192,8 +1315,7 @@ impl Processes {
             | B::WsAbort { page, doc, .. }
             | B::NavigateFrame { page, doc, .. }
             | B::AutofillFocus { page, doc, .. }
-            | B::FormSubmitted { page, doc, .. }
-            => (*page, Some(*doc)),
+            | B::FormSubmitted { page, doc, .. } => (*page, Some(*doc)),
             B::FramePlacements { page, .. } => (*page, None),
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => return,
         };
@@ -1236,7 +1358,9 @@ impl Processes {
             }
         }
         match m {
-            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, no_scrollbars, .. } => return self.on_frame_navigate(page, frame, &url, srcdoc, (name, no_scrollbars), sandbox, referrer_policy),
+            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, no_scrollbars, .. } => {
+                return self.on_frame_navigate(page, frame, &url, srcdoc, (name, no_scrollbars), sandbox, referrer_policy);
+            }
             B::FrameDetach { frame, .. } => return self.on_frame_detach(page, frame, out),
             B::FramePlacements { frames, .. } => return self.on_placements(page, frames, out),
             B::PostMessage { data, ports, .. } | B::PortMessage { data, ports, .. } if !rsm_webapi::validate_message(&data.0, ports.len()) => {
@@ -1266,7 +1390,8 @@ impl Processes {
                     p.videos = v;
                 }
                 let (w, h) = (s.layout.width, s.layout.height);
-                let rects: Vec<Rect> = if damage.is_empty() { vec![Rect::new(0, 0, w as i32, h as i32)] } else { damage.iter().filter_map(|r| r.clip(w, h)).collect() };
+                let rects: Vec<Rect> =
+                    if damage.is_empty() { vec![Rect::new(0, 0, w as i32, h as i32)] } else { damage.iter().filter_map(|r| r.clip(w, h)).collect() };
                 let Some(base) = s.layout.buffer_offset(buffer) else { return };
                 let stride = s.layout.stride();
                 if let Some(content) = p.content.as_mut().filter(|c| c.width == w && c.height == h) {
@@ -1336,7 +1461,9 @@ impl Processes {
                         // Un marco que navega se navega a si mismo: la pestana no se entera.
                         return self.navigate_own_frame(page, url, method, body.map(|b| b.0), content_type, gesture);
                     }
-                    if !rsm_protocol::sandbox::allows(frame_flags, rsm_protocol::sandbox::POPUPS) || !rsm_protocol::sandbox::allows(frame_flags, rsm_protocol::sandbox::POPUPS_ESCAPE) {
+                    if !rsm_protocol::sandbox::allows(frame_flags, rsm_protocol::sandbox::POPUPS)
+                        || !rsm_protocol::sandbox::allows(frame_flags, rsm_protocol::sandbox::POPUPS_ESCAPE)
+                    {
                         return;
                     }
                 }
@@ -1380,7 +1507,9 @@ impl Processes {
                 out.push(PageEvent::Dialog { page: top, dialog, kind, message, default_text, origin });
             }
             B::ContextMenu { mut info, .. } => {
-                let ok = |u: &Option<String>| u.as_ref().and_then(|s| Url::parse(s).ok()).filter(|u| matches!(u.scheme(), "http" | "https" | "data")).map(|u| u.as_str().to_string());
+                let ok = |u: &Option<String>| {
+                    u.as_ref().and_then(|s| Url::parse(s).ok()).filter(|u| matches!(u.scheme(), "http" | "https" | "data")).map(|u| u.as_str().to_string())
+                };
                 info.link_url = ok(&info.link_url);
                 info.src_url = ok(&info.src_url);
                 (info.x, info.y) = self.to_top(page, info.x, info.y);
@@ -1443,7 +1572,19 @@ impl Processes {
                     let _ = self.send(host_id, reply_err(NetErrorCode::TooManyRequests));
                     return;
                 }
-                let mut req = match broker::build_request(ctx, &url, &method, &headers, body.map(|b| b.0), destination, mode, credentials, cache, redirect, referrer_policy) {
+                let mut req = match broker::build_request(
+                    ctx,
+                    &url,
+                    &method,
+                    &headers,
+                    body.map(|b| b.0),
+                    destination,
+                    mode,
+                    credentials,
+                    cache,
+                    redirect,
+                    referrer_policy,
+                ) {
                     Ok(r) => r,
                     Err(broker::Reject::Policy(why)) => {
                         push_console(p, format!("{}: {why}", crate::strings::FETCH_REJECTED));
@@ -1488,7 +1629,19 @@ impl Processes {
                     MediaCors::Anonymous => (RequestMode::Cors, Credentials::SameOrigin),
                     MediaCors::UseCredentials => (RequestMode::Cors, Credentials::Include),
                 };
-                let req = broker::build_request(ctx, &url, "GET", &[], None, Destination::Media, mode, credentials, CacheMode::Default, RedirectMode::Follow, ReferrerPolicy::Default);
+                let req = broker::build_request(
+                    ctx,
+                    &url,
+                    "GET",
+                    &[],
+                    None,
+                    Destination::Media,
+                    mode,
+                    credentials,
+                    CacheMode::Default,
+                    RedirectMode::Follow,
+                    ReferrerPolicy::Default,
+                );
                 match req {
                     Ok(r) => {
                         let Some(h) = self.hosts.get(&host_id) else { return };

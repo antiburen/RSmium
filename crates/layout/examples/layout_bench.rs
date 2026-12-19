@@ -20,30 +20,11 @@ impl ReplacedContent for NoContent {
     }
 }
 
-const WORDS: [&str; 16] = [
-    "texto",
-    "de",
-    "relleno",
-    "para",
-    "medir",
-    "el",
-    "reparto",
-    "en",
-    "lineas",
-    "con",
-    "palabras",
-    "cortas",
-    "y",
-    "algunas",
-    "bastante",
-    "mas largas",
-];
+const WORDS: [&str; 16] =
+    ["texto", "de", "relleno", "para", "medir", "el", "reparto", "en", "lineas", "con", "palabras", "cortas", "y", "algunas", "bastante", "mas largas"];
 
 fn sentence(n: usize, words: usize) -> String {
-    (0..words)
-        .map(|i| WORDS[(n * 7 + i * i + i * 3) % 16])
-        .collect::<Vec<_>>()
-        .join(" ")
+    (0..words).map(|i| WORDS[(n * 7 + i * i + i * 3) % 16]).collect::<Vec<_>>().join(" ")
 }
 
 fn add(doc: &mut Document, parent: NodeId, tag: &str, class: &str) -> NodeId {
@@ -110,10 +91,7 @@ const CSS: &str = "body{font-family:Arial;margin:8px}.card{border:1px solid #ccc
     .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}a{font-weight:bold;margin-right:4px}";
 
 fn measure(name: &str, (mut doc, body): (Document, NodeId), shaper: &Rc<TextShaper>) {
-    let device = Device {
-        font_metrics: Some(Rc::new(ShaperMetrics(shaper.clone()))),
-        ..Device::default()
-    };
+    let device = Device { font_metrics: Some(Rc::new(ShaperMetrics(shaper.clone()))), ..Device::default() };
     let mut styles = StyleEngine::new(device);
     let sheet = StyleSheet::parse(CSS, ParseOptions::default());
     styles.add_sheet(Rc::new(sheet), Origin::Author);
@@ -133,10 +111,7 @@ fn measure(name: &str, (mut doc, body): (Document, NodeId), shaper: &Rc<TextShap
         l.update(&doc, &styles, StyleChange::None);
     });
     let mid = doc.children(body).nth(600);
-    let t = mid.and_then(|m| {
-        doc.descendants(m)
-            .find(|n| doc.get(*n).unwrap().as_text().is_some())
-    });
+    let t = mid.and_then(|m| doc.descendants(m).find(|n| doc.get(*n).unwrap().as_text().is_some()));
     let Some(t) = t else { return };
     if let Some(NodeData::Text(s)) = doc.data_mut(t) {
         s.push_str(" cambiado");
@@ -145,13 +120,9 @@ fn measure(name: &str, (mut doc, body): (Document, NodeId), shaper: &Rc<TextShap
         l.node_changed(&doc, t);
         l.update(&doc, &styles, StyleChange::None);
     });
-    step(
-        "buscar estilos cambiados (sin cambios)",
-        &mut layout,
-        &mut |l| {
-            l.update(&doc, &styles, StyleChange::Unknown);
-        },
-    );
+    step("buscar estilos cambiados (sin cambios)", &mut layout, &mut |l| {
+        l.update(&doc, &styles, StyleChange::Unknown);
+    });
     step("primera consulta de geometria", &mut layout, &mut |l| {
         l.bounding_client_rect(t);
     });
@@ -161,12 +132,7 @@ fn measure(name: &str, (mut doc, body): (Document, NodeId), shaper: &Rc<TextShap
     step("punteria", &mut layout, &mut |l| {
         l.hit_test(300.0, 300.0);
     });
-    let MemoryUsage {
-        boxes,
-        box_bytes,
-        fragments,
-        fragment_bytes,
-    } = layout.memory_usage();
+    let MemoryUsage { boxes, box_bytes, fragments, fragment_bytes } = layout.memory_usage();
     let mib = |b: usize| b as f64 / f64::from(1 << 20);
     println!(
         "{boxes} cajas, {:.1} MiB (texto y glifos incluidos); {fragments} fragmentos, {:.1} MiB; \

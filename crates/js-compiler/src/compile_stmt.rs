@@ -125,7 +125,13 @@ impl Compiler<'_> {
                         } else {
                             let res = self.resolve(name)?;
                             let direct = self.safe_direct(init) && !matches!(self.ast.get(init), Node::Func(_));
-                            let to = if let Ref::Reg(r) = res.r && direct { r } else { t };
+                            let to = if let Ref::Reg(r) = res.r
+                                && direct
+                            {
+                                r
+                            } else {
+                                t
+                            };
                             self.named(init, to, Some(name))?;
                             self.init_var(name, to)?;
                         }
@@ -147,7 +153,12 @@ impl Compiler<'_> {
                     let inner = self.resolve(name)?;
                     self.get_ref(&inner, name, t, false)?;
                     let mut upto = self.scopes.len();
-                    while upto > 0 && self.scopes[upto - 1].vars.get(&name).is_none_or(|v| v.kind != DeclKind::Var && !(v.kind == DeclKind::Implicit && name == K_ARGUMENTS)) {
+                    while upto > 0
+                        && self.scopes[upto - 1]
+                            .vars
+                            .get(&name)
+                            .is_none_or(|v| v.kind != DeclKind::Var && !(v.kind == DeclKind::Implicit && name == K_ARGUMENTS))
+                    {
                         upto -= 1;
                     }
                     // Con upto = 0 la variable es global o del entorno heredado por `eval`.

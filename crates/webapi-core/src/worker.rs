@@ -75,14 +75,35 @@ pub enum Item {
 /// Objeto del anfitrion dentro de un mensaje.
 #[doc(hidden)] // interno de rsm-webapi
 pub enum HostItem {
-    Blob { bytes: Vec<u8>, ty: String, file: Option<(String, f64)> },
+    Blob {
+        bytes: Vec<u8>,
+        ty: String,
+        file: Option<(String, f64)>,
+    },
     /// `MessagePort` transferido: su identificador y el de su otro extremo.
     /// `pending`: mensajes que ya habian llegado al puerto y aun no se entregaron.
-    Port { id: u64, peer: u64, pending: Vec<Vec<Item>> },
-    ImageData { width: u32, height: u32, rgba: Vec<u8> },
-    Bitmap { image: Option<crate::canvas_api::Bitmap>, clean: bool },
+    Port {
+        id: u64,
+        peer: u64,
+        pending: Vec<Vec<Item>>,
+    },
+    ImageData {
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+    Bitmap {
+        image: Option<crate::canvas_api::Bitmap>,
+        clean: bool,
+    },
     /// `OffscreenCanvas` transferido: su lienzo y, si dibuja un `<canvas>`, el enlace.
-    Offscreen { backend: Option<Box<dyn crate::canvas_api::CanvasBackend>>, width: u32, height: u32, clean: bool, placeholder: Option<Arc<crate::canvas::Placeholder>> },
+    Offscreen {
+        backend: Option<Box<dyn crate::canvas_api::CanvasBackend>>,
+        width: u32,
+        height: u32,
+        clean: bool,
+        placeholder: Option<Arc<crate::canvas::Placeholder>>,
+    },
     CryptoKey(Arc<rsm_crypto::Key>),
 }
 
@@ -441,36 +462,43 @@ pub fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Va
     let keep = rt.root(arr);
     // Un fallo (sin memoria) no corta el bucle: los puertos transferidos se adoptan igual.
     for (i, it) in items.into_iter().enumerate() {
-        let v = (|| -> Res<Value> { Ok(match it {
-            Item::Undef => Value::UNDEFINED,
-            Item::Null => Value::NULL,
-            Item::Bool(b) => Value::boolean(b),
-            Item::Num(n) => Value::number(n),
-            Item::Str(s) => rt.string_utf16(&s)?,
-            Item::Bytes(b) => rt.array_buffer(&b).map_err(|e| cx.jerr(e))?,
-            Item::Host(HostItem::Blob { bytes, ty, file }) => crate::data::new_blob(cx, rt, crate::data::BlobData { bytes: bytes.into(), ty, file })?,
-            Item::Host(HostItem::ImageData { width, height, rgba }) => crate::canvas::image_data_from(cx, rt, width, height, &rgba)?,
-            Item::Host(HostItem::Bitmap { image, clean }) => crate::canvas::bitmap_from(cx, rt, image, clean)?,
-            Item::Host(HostItem::CryptoKey(k)) => (crate::areas::areas().crypto_wrap_key)(cx, rt, k)?,
-            Item::Host(HostItem::Offscreen { backend, width, height, clean, placeholder }) => crate::canvas::adopt_offscreen(cx, rt, backend, width, height, clean, placeholder)?,
-            Item::Host(HostItem::Port { id, peer, pending }) => {
-                let mut queue = Vec::with_capacity(pending.len());
-                for items in pending {
-                    let (v, held) = deserialize_ports(cx, rt, items)?;
-                    queue.push((rt.root(v), held.iter().map(|p| rt.root(*p)).collect()));
+        let v = (|| -> Res<Value> {
+            Ok(match it {
+                Item::Undef => Value::UNDEFINED,
+                Item::Null => Value::NULL,
+                Item::Bool(b) => Value::boolean(b),
+                Item::Num(n) => Value::number(n),
+                Item::Str(s) => rt.string_utf16(&s)?,
+                Item::Bytes(b) => rt.array_buffer(&b).map_err(|e| cx.jerr(e))?,
+                Item::Host(HostItem::Blob { bytes, ty, file }) => crate::data::new_blob(cx, rt, crate::data::BlobData { bytes: bytes.into(), ty, file })?,
+                Item::Host(HostItem::ImageData { width, height, rgba }) => crate::canvas::image_data_from(cx, rt, width, height, &rgba)?,
+                Item::Host(HostItem::Bitmap { image, clean }) => crate::canvas::bitmap_from(cx, rt, image, clean)?,
+                Item::Host(HostItem::CryptoKey(k)) => (crate::areas::areas().crypto_wrap_key)(cx, rt, k)?,
+                Item::Host(HostItem::Offscreen { backend, width, height, clean, placeholder }) => {
+                    crate::canvas::adopt_offscreen(cx, rt, backend, width, height, clean, placeholder)?
                 }
-                let c = cx.c().get("MessagePort");
-                let pd = crate::eventloop::PortData { started: false, closed: false, queue, remote: Some(peer), id };
-                let o = cx.new_obj(rt, c, ObjData::Port(Box::new(pd)))?;
-                let r = rt.root(o);
-                cx.wk.ports.borrow_mut().insert(id, r);
-                ports.push(o);
-                o
-            }
-        }) })().unwrap_or_else(|e| *err.get_or_insert(e));
+                Item::Host(HostItem::Port { id, peer, pending }) => {
+                    let mut queue = Vec::with_capacity(pending.len());
+                    for items in pending {
+                        let (v, held) = deserialize_ports(cx, rt, items)?;
+                        queue.push((rt.root(v), held.iter().map(|p| rt.root(*p)).collect()));
+                    }
+                    let c = cx.c().get("MessagePort");
+                    let pd = crate::eventloop::PortData { started: false, closed: false, queue, remote: Some(peer), id };
+                    let o = cx.new_obj(rt, c, ObjData::Port(Box::new(pd)))?;
+                    let r = rt.root(o);
+                    cx.wk.ports.borrow_mut().insert(id, r);
+                    ports.push(o);
+                    o
+                }
+            })
+        })()
+        .unwrap_or_else(|e| *err.get_or_insert(e));
         rt.define_property(arr, &i.to_string(), v, true).map_err(|e| cx.jerr(e))?;
     }
-    if let Some(e) = err { return Err(e); }
+    if let Some(e) = err {
+        return Err(e);
+    }
     let f = cx.misc(rt, "wDeser");
     let r = call(cx, rt, f, Value::UNDEFINED, &[arr]);
     drop(keep);
@@ -902,7 +930,9 @@ fn parse_options(cx: &Cx, rt: &mut Runtime, o: Value) -> Res<(bool, String, Stri
     let name = dict_str(cx, rt, o, "name")?.unwrap_or_default();
     let cred = dict_str(cx, rt, o, "credentials")?.unwrap_or_else(|| "same-origin".into());
     if !matches!(cred.as_str(), "omit" | "same-origin" | "include") {
-        return Err(cx.type_error(rt, &format!("Failed to construct 'Worker': The provided value '{cred}' is not a valid enum value of type RequestCredentials.")));
+        return Err(
+            cx.type_error(rt, &format!("Failed to construct 'Worker': The provided value '{cred}' is not a valid enum value of type RequestCredentials."))
+        );
     }
     Ok((module, name, cred))
 }
@@ -950,10 +980,20 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         _ => url.origin().same_origin(&origin),
     };
     if !allowed {
-        return Err(dom_err(cx, rt, "SecurityError", &format!("Failed to construct 'Worker': Script at '{}' cannot be accessed from origin '{}'.", url.as_str(), origin.serialize())));
+        return Err(dom_err(
+            cx,
+            rt,
+            "SecurityError",
+            &format!("Failed to construct 'Worker': Script at '{}' cannot be accessed from origin '{}'.", url.as_str(), origin.serialize()),
+        ));
     }
     if !cx.page.borrow().scripts.policies.iter().all(|p| p.allows_worker(&url, &doc)) {
-        return Err(dom_err(cx, rt, "SecurityError", &format!("Failed to construct 'Worker': Access to the script at '{}' is denied by the document's Content Security Policy.", url.as_str())));
+        return Err(dom_err(
+            cx,
+            rt,
+            "SecurityError",
+            &format!("Failed to construct 'Worker': Access to the script at '{}' is denied by the document's Content Security Policy.", url.as_str()),
+        ));
     }
     let Some(services) = cx.host().thread_services() else {
         return Err(dom_err(cx, rt, "NotSupportedError", "Failed to construct 'Worker': Workers are not available in this context."));
@@ -975,7 +1015,19 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let mut slot = cx.wk.parent.borrow_mut();
     let p = slot.get_or_insert_with(|| {
         let (tx, rx) = mpsc::channel();
-        Parent { tx, rx, budget: cx.wk.budget.borrow().workers.clone(), pending: Arc::default(), services: services.clone(), workers: HashMap::new(), next: 0, routes: HashMap::new(), ws_routes: HashMap::new(), owners: HashMap::new(), idb_users: HashSet::new() }
+        Parent {
+            tx,
+            rx,
+            budget: cx.wk.budget.borrow().workers.clone(),
+            pending: Arc::default(),
+            services: services.clone(),
+            workers: HashMap::new(),
+            next: 0,
+            routes: HashMap::new(),
+            ws_routes: HashMap::new(),
+            owners: HashMap::new(),
+            idb_users: HashSet::new(),
+        }
     });
     // Limites de la pagina.
     let used = p.budget.heap.load(Ordering::SeqCst);
@@ -1708,12 +1760,21 @@ fn import_scripts(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let s = arg_str(cx, rt, call, i)?;
         match crate::page::resolve(cx, &s) {
             Some(u) => urls.push(u),
-            None => return Err(dom_err(cx, rt, "SyntaxError", &format!("Failed to execute 'importScripts' on 'WorkerGlobalScope': The URL '{s}' is invalid."))),
+            None => {
+                return Err(dom_err(cx, rt, "SyntaxError", &format!("Failed to execute 'importScripts' on 'WorkerGlobalScope': The URL '{s}' is invalid.")));
+            }
         }
     }
     let doc = crate::page::doc_url(cx);
     for u in urls {
-        let net_err = |cx: &Cx, rt: &mut Runtime| dom_err(cx, rt, "NetworkError", &format!("Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '{}' failed to load.", u.as_str()));
+        let net_err = |cx: &Cx, rt: &mut Runtime| {
+            dom_err(
+                cx,
+                rt,
+                "NetworkError",
+                &format!("Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '{}' failed to load.", u.as_str()),
+            )
+        };
         if !cx.page.borrow().scripts.policies.iter().all(|p| p.allows_url(&u, &doc, "", false)) {
             return Err(net_err(cx, rt));
         }
@@ -1768,14 +1829,74 @@ fn scope_post(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 /// Nombres del global que existen en un worker (los anadidos por este crate; los del
 /// lenguaje se quedan todos).
 const WORKER_GLOBALS: &[&str] = &[
-    "EventTarget", "Event", "CustomEvent", "ErrorEvent", "MessageEvent", "PromiseRejectionEvent", "ProgressEvent", "DOMException", "AbortController", "AbortSignal",
-    "MessageChannel", "MessagePort", "Blob", "File", "FileReader", "URL", "URLSearchParams", "FormData", "TextEncoder", "TextDecoder", "ReadableStream",
-    "ReadableStreamDefaultReader", "ReadableStreamDefaultController", "Headers", "Request", "Response", "XMLHttpRequest", "XMLHttpRequestEventTarget",
-    "XMLHttpRequestUpload", "fetch", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "queueMicrotask", "structuredClone", "Performance",
-    "PerformanceEntry", "PerformanceMark", "PerformanceMeasure", "PerformanceObserver", "PerformanceObserverEntryList", "Crypto", "SubtleCrypto", "CryptoKey", "DOMRect",
-    "DOMRectReadOnly", "DOMPoint", "DOMPointReadOnly", "DOMMatrix", "DOMMatrixReadOnly", "DOMQuad", "WorkerGlobalScope", "DedicatedWorkerGlobalScope", "WorkerNavigator",
-    "WorkerLocation", "ImageData", "ImageBitmap", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "Path2D", "CanvasGradient", "CanvasPattern", "TextMetrics",
-    "createImageBitmap", "WebSocket", "CloseEvent", "EventSource",
+    "EventTarget",
+    "Event",
+    "CustomEvent",
+    "ErrorEvent",
+    "MessageEvent",
+    "PromiseRejectionEvent",
+    "ProgressEvent",
+    "DOMException",
+    "AbortController",
+    "AbortSignal",
+    "MessageChannel",
+    "MessagePort",
+    "Blob",
+    "File",
+    "FileReader",
+    "URL",
+    "URLSearchParams",
+    "FormData",
+    "TextEncoder",
+    "TextDecoder",
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
+    "ReadableStreamDefaultController",
+    "Headers",
+    "Request",
+    "Response",
+    "XMLHttpRequest",
+    "XMLHttpRequestEventTarget",
+    "XMLHttpRequestUpload",
+    "fetch",
+    "setTimeout",
+    "setInterval",
+    "clearTimeout",
+    "clearInterval",
+    "queueMicrotask",
+    "structuredClone",
+    "Performance",
+    "PerformanceEntry",
+    "PerformanceMark",
+    "PerformanceMeasure",
+    "PerformanceObserver",
+    "PerformanceObserverEntryList",
+    "Crypto",
+    "SubtleCrypto",
+    "CryptoKey",
+    "DOMRect",
+    "DOMRectReadOnly",
+    "DOMPoint",
+    "DOMPointReadOnly",
+    "DOMMatrix",
+    "DOMMatrixReadOnly",
+    "DOMQuad",
+    "WorkerGlobalScope",
+    "DedicatedWorkerGlobalScope",
+    "WorkerNavigator",
+    "WorkerLocation",
+    "ImageData",
+    "ImageBitmap",
+    "OffscreenCanvas",
+    "OffscreenCanvasRenderingContext2D",
+    "Path2D",
+    "CanvasGradient",
+    "CanvasPattern",
+    "TextMetrics",
+    "createImageBitmap",
+    "WebSocket",
+    "CloseEvent",
+    "EventSource",
 ];
 /// Interfaces que solo existen en los workers.
 const WORKER_ONLY: &[&str] = &["WorkerGlobalScope", "DedicatedWorkerGlobalScope", "WorkerNavigator", "WorkerLocation", "OffscreenCanvasRenderingContext2D"];
@@ -1881,7 +2002,11 @@ pub fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc<Child>
     call(cx, rt, f, Value::UNDEFINED, &[g, proto])?;
     let now = global_names(rt).map_err(|e| cx.jerr(e))?;
     for name in now {
-        if before.contains(&name) || WORKER_GLOBALS.contains(&name.as_str()) || (crate::areas::areas().idb_is_global)(&name) || (crate::areas::areas().webgl_is_global)(&name) {
+        if before.contains(&name)
+            || WORKER_GLOBALS.contains(&name.as_str())
+            || (crate::areas::areas().idb_is_global)(&name)
+            || (crate::areas::areas().webgl_is_global)(&name)
+        {
             continue;
         }
         rt.delete_property(g, &name).map_err(|e| cx.jerr(e))?;

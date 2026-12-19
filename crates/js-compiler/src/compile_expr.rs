@@ -564,8 +564,7 @@ impl Compiler<'_> {
                 if self.callee(*tag, base)? {
                     self.emit(Op::LoadUndef(base + 1));
                 }
-                let tpl: Vec<(Option<u32>, u32)> =
-                    strs.iter().map(|&(c, r)| (if c == NO_COOKED { None } else { Some(self.cstr(c)) }, self.cstr(r))).collect();
+                let tpl: Vec<(Option<u32>, u32)> = strs.iter().map(|&(c, r)| (if c == NO_COOKED { None } else { Some(self.cstr(c)) }, self.cstr(r))).collect();
                 let f = self.f();
                 f.out.templates.push(tpl);
                 let idx = f.out.templates.len() as u32 - 1;

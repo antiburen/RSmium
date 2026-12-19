@@ -1,8 +1,8 @@
 //! Hilo de un worker dedicado: crea su ventana (`Window`) y atiende su bucle de eventos. Lo
 //! arranca `worker` por el enganche `worker_main` (ver `areas`).
 
-use crate::worker::*;
 use crate::host::Destination;
+use crate::worker::*;
 use rsm_js::Value;
 use rsm_url::Url;
 use std::cell::{Cell, RefCell};
@@ -13,7 +13,14 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 pub(crate) fn thread_main(init: Init) {
-    let _guard = ExitGuard { id: init.id, heap: init.heap, budget: init.budget.clone(), pending: init.pending.clone(), up: init.up.clone(), services: init.services.clone() };
+    let _guard = ExitGuard {
+        id: init.id,
+        heap: init.heap,
+        budget: init.budget.clone(),
+        pending: init.pending.clone(),
+        up: init.up.clone(),
+        services: init.services.clone(),
+    };
     let child = Rc::new(Child {
         id: init.id,
         up: init.up,

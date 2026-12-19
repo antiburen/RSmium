@@ -1,4 +1,4 @@
-﻿//! Ventanas de nivel superior con marco propio (estilo Chrome), popups sin activacion,
+//! Ventanas de nivel superior con marco propio (estilo Chrome), popups sin activacion,
 //! bucle de eventos, presentacion de buferes BGRA, portapapeles y dialogos nativos.
 //!
 //! Todo lo grafico se carga en tiempo de ejecucion: un proceso que no use este modulo no
@@ -14,7 +14,7 @@ mod types;
 
 pub use types::*;
 
-use crate::w32::gui::{self, Dwm, Gdi32, Imm32, Shell32, User32, HDC, POINT, RECT};
+use crate::w32::gui::{self, Dwm, Gdi32, HDC, Imm32, POINT, RECT, Shell32, User32};
 use crate::w32::{self, HANDLE, HWND, k32};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -202,11 +202,9 @@ fn module() -> w32::HMODULE {
 fn register_classes(gui: Gui) -> io::Result<()> {
     static DONE: OnceLock<Result<(), String>> = OnceLock::new();
     let r = DONE.get_or_init(|| {
-        for (name, style, proc_) in [
-            (CLASS_MAIN, 0u32, wndproc as gui::WNDPROC),
-            (CLASS_POPUP, CS_DROPSHADOW, wndproc as gui::WNDPROC),
-            (CLASS_LOOP, 0u32, loop_proc as gui::WNDPROC),
-        ] {
+        for (name, style, proc_) in
+            [(CLASS_MAIN, 0u32, wndproc as gui::WNDPROC), (CLASS_POPUP, CS_DROPSHADOW, wndproc as gui::WNDPROC), (CLASS_LOOP, 0u32, loop_proc as gui::WNDPROC)]
+        {
             let n = class_name(name);
             let wc = gui::WNDCLASSEXW {
                 cbSize: size_of::<gui::WNDCLASSEXW>() as u32,
@@ -346,20 +344,7 @@ impl EventLoop {
         let cls = class_name(CLASS_LOOP);
         // SAFETY: clase registrada; ventana solo de mensajes sin padre visible.
         let hwnd = unsafe {
-            (gui.u.CreateWindowExW)(
-                0,
-                cls.as_ptr(),
-                std::ptr::null(),
-                0,
-                0,
-                0,
-                0,
-                0,
-                HWND_MESSAGE,
-                std::ptr::null_mut(),
-                module(),
-                std::ptr::null_mut(),
-            )
+            (gui.u.CreateWindowExW)(0, cls.as_ptr(), std::ptr::null(), 0, 0, 0, 0, 0, HWND_MESSAGE, std::ptr::null_mut(), module(), std::ptr::null_mut())
         };
         if hwnd.is_null() {
             return Err(io::Error::last_os_error());
@@ -866,14 +851,8 @@ impl WinState {
             }
             self.buttons_down.set(n + 1);
             // SAFETY: llamadas sin punteros.
-            let (t, dbl, cx, cy) = unsafe {
-                (
-                    k32_message_time(u),
-                    (u.GetDoubleClickTime)(),
-                    (u.GetSystemMetrics)(SM_CXDOUBLECLK) / 2,
-                    (u.GetSystemMetrics)(SM_CYDOUBLECLK) / 2,
-                )
-            };
+            let (t, dbl, cx, cy) =
+                unsafe { (k32_message_time(u), (u.GetDoubleClickTime)(), (u.GetSystemMetrics)(SM_CXDOUBLECLK) / 2, (u.GetSystemMetrics)(SM_CYDOUBLECLK) / 2) };
             let clicks = {
                 let mut c = self.click.borrow_mut();
                 let same = c.button == Some(button) && t.wrapping_sub(c.time) <= dbl && (x - c.x).abs() <= cx && (y - c.y).abs() <= cy;
@@ -1117,9 +1096,7 @@ fn handle(st: &WinState, u: &'static User32, hwnd: HWND, msg: u32, wp: usize, lp
             let r = unsafe { *(lp as *const RECT) };
             st.emit(WindowEvent::ScaleChanged { dpi: (wp & 0xFFFF) as u32 });
             // SAFETY: ventana valida.
-            unsafe {
-                (u.SetWindowPos)(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE)
-            };
+            unsafe { (u.SetWindowPos)(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE) };
             Some(0)
         }
         WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
@@ -1843,9 +1820,8 @@ fn create(gui: Gui, st: &Rc<WinState>, class: &str, title: &str, style: u32, ex:
     let title: Vec<u16> = title.encode_utf16().filter(|&c| c != 0).chain(std::iter::once(0)).collect();
     let param = Rc::into_raw(Rc::clone(st));
     // SAFETY: clase registrada; `param` es un `Rc` que WM_NCCREATE adopta (o se libera abajo).
-    let hwnd = unsafe {
-        (gui.u.CreateWindowExW)(ex, cls.as_ptr(), title.as_ptr(), style, x, y, w, h, owner, std::ptr::null_mut(), module(), param.cast_mut().cast())
-    };
+    let hwnd =
+        unsafe { (gui.u.CreateWindowExW)(ex, cls.as_ptr(), title.as_ptr(), style, x, y, w, h, owner, std::ptr::null_mut(), module(), param.cast_mut().cast()) };
     if hwnd.is_null() {
         let e = io::Error::last_os_error();
         if !st.attached.get() {

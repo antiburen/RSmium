@@ -56,14 +56,8 @@ fn inline_style_and_presentational_hints() {
 fn origins() {
     let doc = dom(PAGE);
     let mut e = StyleEngine::new(Device::default());
-    e.add_sheet(
-        sheet("p { top: 1px; left: 1px !important; right: 1px; bottom: 1px !important }"),
-        Origin::User,
-    );
-    e.add_sheet(
-        sheet("p { top: 2px; left: 2px !important; right: 2px !important }"),
-        Origin::Author,
-    );
+    e.add_sheet(sheet("p { top: 1px; left: 1px !important; right: 1px; bottom: 1px !important }"), Origin::User);
+    e.add_sheet(sheet("p { top: 2px; left: 2px !important; right: 2px !important }"), Origin::Author);
     e.add_sheet(sheet("#p { bottom: 3px !important }"), Origin::Author);
     e.restyle(&doc, &NoState);
     // Autor gana a usuario en lo normal; usuario gana a autor en lo importante.
@@ -83,18 +77,8 @@ fn layers() {
     assert_eq!(one("@layer a { #p { top: 1px } } p { top: 2px }", "p", "top"), "2px");
     assert_eq!(one("p { top: 2px } @layer a { #p { top: 1px } }", "p", "top"), "2px");
     // El orden lo fija la primera aparicion del nombre.
-    assert_eq!(
-        one("@layer b, a; @layer a { p { top: 1px } } @layer b { #p { top: 2px } }", "p", "top"),
-        "1px"
-    );
-    assert_eq!(
-        one(
-            "@layer a { p { top: 1px } } @layer b { p { top: 2px } } @layer a { #p { top: 3px } }",
-            "p",
-            "top"
-        ),
-        "2px"
-    );
+    assert_eq!(one("@layer b, a; @layer a { p { top: 1px } } @layer b { #p { top: 2px } }", "p", "top"), "1px");
+    assert_eq!(one("@layer a { p { top: 1px } } @layer b { p { top: 2px } } @layer a { #p { top: 3px } }", "p", "top"), "2px");
     // Con `!important` el orden se invierte.
     assert_eq!(
         one(
@@ -107,14 +91,8 @@ fn layers() {
     );
     // Capas anidadas: las hijas pierden ante las reglas propias de su madre.
     assert_eq!(one("@layer a { p { top: 1px } @layer x { #p { top: 2px } } }", "p", "top"), "1px");
-    assert_eq!(
-        one("@layer a.x { #p { top: 2px } } @layer a { p { top: 1px } }", "p", "top"),
-        "1px"
-    );
-    assert_eq!(
-        one("@layer a { @layer x { #p { top: 1px } } @layer y { p { top: 2px } } }", "p", "top"),
-        "2px"
-    );
+    assert_eq!(one("@layer a.x { #p { top: 2px } } @layer a { p { top: 1px } }", "p", "top"), "1px");
+    assert_eq!(one("@layer a { @layer x { #p { top: 1px } } @layer y { p { top: 2px } } }", "p", "top"), "2px");
     // Dos capas anonimas son distintas y siguen el orden de aparicion.
     assert_eq!(one("@layer { #p { top: 1px } } @layer { p { top: 2px } }", "p", "top"), "2px");
 }
@@ -126,24 +104,11 @@ fn revert_and_revert_layer() {
     assert_eq!(one("#d { display: revert !important; display: flex }", "d", "display"), "block");
     // `revert` sobre algo que el agente de usuario no define equivale a `unset`.
     assert_eq!(one("p { top: 1px } #p { top: revert }", "p", "top"), "auto");
-    assert_eq!(
-        one("#d { color: red } p { color: blue } #p { color: revert }", "p", "color"),
-        "rgb(255, 0, 0)"
-    );
-    assert_eq!(
-        one(
-            "@layer a { p { top: 1px } } @layer b { p { top: 2px } #p { top: revert-layer } }",
-            "p",
-            "top"
-        ),
-        "1px"
-    );
+    assert_eq!(one("#d { color: red } p { color: blue } #p { color: revert }", "p", "color"), "rgb(255, 0, 0)");
+    assert_eq!(one("@layer a { p { top: 1px } } @layer b { p { top: 2px } #p { top: revert-layer } }", "p", "top"), "1px");
     assert_eq!(one("@layer a { p { top: 1px } } #p { top: revert-layer }", "p", "top"), "1px");
     assert_eq!(one("p { top: 1px } #p { top: revert-layer }", "p", "top"), "auto");
-    let (doc, e) = styled(
-        "<html><body><p id=p style='display: revert-layer'></p></body></html>",
-        "p { display: flex }",
-    );
+    let (doc, e) = styled("<html><body><p id=p style='display: revert-layer'></p></body></html>", "p { display: flex }");
     assert_eq!(value(&doc, &e, "p", "display"), "flex");
 }
 
@@ -168,10 +133,7 @@ fn inheritance_and_global_keywords() {
     assert_eq!(one(css, "p", "color"), "rgb(0, 0, 0)");
     assert_eq!(one(css, "p", "direction"), "rtl");
     assert_eq!(one(css, "p", "--x"), "1");
-    assert_eq!(
-        one("#d { color: red } p { color: blue; all: unset }", "p", "color"),
-        "rgb(255, 0, 0)"
-    );
+    assert_eq!(one("#d { color: red } p { color: blue; all: unset }", "p", "color"), "rgb(255, 0, 0)");
     assert_eq!(one("p { all: revert; display: flex }", "p", "display"), "flex");
     assert_eq!(one("p { display: flex; all: revert }", "p", "display"), "block");
 }
@@ -267,15 +229,7 @@ fn media_queries() {
     // Una consulta mal formada no estropea las demas de la lista.
     assert!(on("bad$query, screen", &d));
     assert!(!on("bad$query, print", &d));
-    let other = Device {
-        prefers_dark: true,
-        prefers_reduced_motion: true,
-        hover: false,
-        fine_pointer: false,
-        dppx: 2.0,
-        media: MediaType::Print,
-        ..d.clone()
-    };
+    let other = Device { prefers_dark: true, prefers_reduced_motion: true, hover: false, fine_pointer: false, dppx: 2.0, media: MediaType::Print, ..d.clone() };
     for q in [
         "(prefers-color-scheme: dark)",
         "(prefers-reduced-motion)",
@@ -330,10 +284,7 @@ fn media_rules_follow_the_device() {
 fn resize_without_dependencies_restyles_nothing() {
     let doc = dom(PAGE);
     let mut e = StyleEngine::new(Device { width: 500.0, ..Device::default() });
-    e.add_sheet(
-        sheet("p { top: 1px } @media (min-width: 600px) { p { top: 2px } }"),
-        Origin::Author,
-    );
+    e.add_sheet(sheet("p { top: 1px } @media (min-width: 600px) { p { top: 2px } }"), Origin::Author);
     assert!(e.restyle(&doc, &NoState).elements > 0);
     e.set_device(Device { width: 550.0, ..Device::default() });
     assert_eq!(e.restyle(&doc, &NoState).elements, 0);
@@ -408,34 +359,19 @@ fn var_is_resolved_per_element_and_inherited() {
     assert_eq!(one(css, "d", "top"), "5px");
     assert_eq!(one(css, "p", "top"), "8px");
     assert_eq!(one(css, "b", "top"), "8px");
-    assert_eq!(
-        one("#d { --x: 1px } #p { --x: initial } b { top: var(--x, 9px) }", "b", "top"),
-        "9px"
-    );
-    assert_eq!(
-        one("#d { --x: 1px } #p { --x: inherit } b { top: var(--x, 9px) }", "b", "top"),
-        "1px"
-    );
+    assert_eq!(one("#d { --x: 1px } #p { --x: initial } b { top: var(--x, 9px) }", "b", "top"), "9px");
+    assert_eq!(one("#d { --x: 1px } #p { --x: inherit } b { top: var(--x, 9px) }", "b", "top"), "1px");
     // Lo heredado es el valor ya sustituido, no la expresion.
-    assert_eq!(
-        one("#d { --a: 1px; --b: var(--a) } #p { --a: 2px } p { top: var(--b) }", "p", "top"),
-        "1px"
-    );
+    assert_eq!(one("#d { --a: 1px; --b: var(--a) } #p { --a: 2px } p { top: var(--b) }", "p", "top"), "1px");
 }
 
 #[test]
 fn invalid_var_makes_the_declaration_invalid_at_computed_time() {
     // No se recupera la declaracion anterior: se comporta como `unset`.
     assert_eq!(one("p { top: 5px; top: var(--nope) }", "p", "top"), "auto");
-    assert_eq!(
-        one("#d { color: red } p { color: blue; color: var(--nope) }", "p", "color"),
-        "rgb(255, 0, 0)"
-    );
+    assert_eq!(one("#d { color: red } p { color: blue; color: var(--nope) }", "p", "color"), "rgb(255, 0, 0)");
     assert_eq!(one("p { --w: red; top: 5px; top: var(--w) }", "p", "top"), "auto");
-    assert_eq!(
-        one("p { --w: 1px 2px; margin: 9px; margin-top: var(--w) }", "p", "margin-top"),
-        "0px"
-    );
+    assert_eq!(one("p { --w: 1px 2px; margin: 9px; margin-top: var(--w) }", "p", "margin-top"), "0px");
     // Sintaxis invalida de var(): tampoco aqui queda la declaracion anterior.
     assert_eq!(one("p { top: 5px; top: var(nope) }", "p", "top"), "auto");
     assert_eq!(one("p { top: 5px; top: var(--a b) }", "p", "top"), "auto");
@@ -455,10 +391,7 @@ fn var_cycles() {
     // Un ciclo en el hijo oculta el valor heredado.
     assert_eq!(one("#d { --a: 5px } p { --a: var(--a); top: var(--a, 9px) }", "p", "top"), "9px");
     // La alternativa tambien cuenta para detectar el ciclo.
-    assert_eq!(
-        one("p { --a: var(--zz, var(--b)); --b: var(--a); top: var(--b, 6px) }", "p", "top"),
-        "6px"
-    );
+    assert_eq!(one("p { --a: var(--zz, var(--b)); --b: var(--a); top: var(--b, 6px) }", "p", "top"), "6px");
 }
 
 #[test]
@@ -543,10 +476,7 @@ fn math_functions() {
     assert_eq!(computed("transition-duration: calc(1s + 500ms)", "transition-duration"), "1.5s");
     assert_eq!(computed("rotate: calc(1turn / 4)", "rotate"), "90deg");
     // Lo que depende de porcentajes lo resuelve quien conoce la referencia.
-    let (doc, e) = styled(
-        "<html><body><div id=t></div></body></html>",
-        "#t { width: calc(50% - 10px); height: min(50%, 80px) }",
-    );
+    let (doc, e) = styled("<html><body><div id=t></div></body></html>", "#t { width: calc(50% - 10px); height: min(50%, 80px) }");
     let s = e.style(by_id(&doc, "t")).unwrap();
     let Size::Length(w) = &s.layout.width else { panic!() };
     assert_eq!(w.resolve(200.0), 90.0);
@@ -672,26 +602,12 @@ fn logical_properties_follow_writing_mode() {
                            border-start-start-radius: 6px; padding-inline: 7px 8px }
                #p { direction: rtl } #b { writing-mode: vertical-rl; direction: ltr }";
     let (doc, e) = styled(PAGE, css);
-    let v = |id: &str, props: &[&str]| -> Vec<String> {
-        props.iter().map(|p| value(&doc, &e, id, p)).collect()
-    };
-    assert_eq!(
-        v("d", &["margin-left", "margin-top", "width", "height", "right"]),
-        ["1px", "2px", "30px", "40px", "5px"]
-    );
-    assert_eq!(
-        v("d", &["border-top-left-radius", "padding-left", "padding-right"]),
-        ["6px", "7px", "8px"]
-    );
-    assert_eq!(
-        v("p", &["margin-right", "margin-left", "left", "border-top-right-radius"]),
-        ["1px", "0px", "5px", "6px"]
-    );
+    let v = |id: &str, props: &[&str]| -> Vec<String> { props.iter().map(|p| value(&doc, &e, id, p)).collect() };
+    assert_eq!(v("d", &["margin-left", "margin-top", "width", "height", "right"]), ["1px", "2px", "30px", "40px", "5px"]);
+    assert_eq!(v("d", &["border-top-left-radius", "padding-left", "padding-right"]), ["6px", "7px", "8px"]);
+    assert_eq!(v("p", &["margin-right", "margin-left", "left", "border-top-right-radius"]), ["1px", "0px", "5px", "6px"]);
     assert_eq!(v("p", &["padding-right", "padding-left"]), ["7px", "8px"]);
-    assert_eq!(
-        v("b", &["margin-top", "margin-right", "width", "height", "bottom"]),
-        ["1px", "2px", "40px", "30px", "5px"]
-    );
+    assert_eq!(v("b", &["margin-top", "margin-right", "width", "height", "bottom"]), ["1px", "2px", "40px", "30px", "5px"]);
     assert_eq!(v("b", &["border-top-right-radius"]), ["6px"]);
     // Las logicas tambien pueden leerse.
     assert_eq!(v("p", &["margin-inline-start"]), ["1px"]);
@@ -769,10 +685,7 @@ fn keyframes_and_animated_values() {
     assert_eq!(from.property_value("width"), "20px");
     assert_eq!(to.property_value("width"), "100px");
     assert_eq!(from.diff(&to), [LonghandId::width, LonghandId::opacity]);
-    let mid: Vec<PropertyValue> = [LonghandId::width, LonghandId::opacity]
-        .iter()
-        .map(|id| interpolate(&from.get(*id), &to.get(*id), 0.25))
-        .collect();
+    let mid: Vec<PropertyValue> = [LonghandId::width, LonghandId::opacity].iter().map(|id| interpolate(&from.get(*id), &to.get(*id), 0.25)).collect();
     e.set_animated(p, Some(mid.into()));
     e.restyle(&doc, &NoState);
     assert_eq!(value(&doc, &e, "p", "width"), "40px");

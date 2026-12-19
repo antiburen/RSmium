@@ -20,7 +20,13 @@ pub fn to_stereo(input: &[f32], channels: usize, out: &mut Vec<f32>) {
                     r += f[2] * C;
                 }
                 // Traseros y laterales: pares a la izquierda, impares a la derecha.
-                let first = if channels >= 6 { 4 } else if channels == 4 { 2 } else { 3 };
+                let first = if channels >= 6 {
+                    4
+                } else if channels == 4 {
+                    2
+                } else {
+                    3
+                };
                 for (i, s) in f.iter().enumerate().skip(first) {
                     if (i - first) % 2 == 0 {
                         l += s * C;

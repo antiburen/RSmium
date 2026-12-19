@@ -1,4 +1,4 @@
-﻿//! Sandbox del renderer: relanza el propio ejecutable dentro de un AppContainer sin
+//! Sandbox del renderer: relanza el propio ejecutable dentro de un AppContainer sin
 //! capacidades, con token restringido, integridad baja, job object y mitigaciones.
 //!
 //! Falla cerrado: si cualquier paso no se puede aplicar, el hijo no llega a ejecutar ni una
@@ -522,12 +522,7 @@ fn restricted_token(app_sid: PSID, with_lists: bool) -> io::Result<OwnedHandle> 
     let dacl = k32::TOKEN_DEFAULT_DACL { DefaultDacl: acl_ptr };
     // SAFETY: estructura valida que apunta a la ACL viva.
     w32::check(unsafe {
-        k32::SetTokenInformation(
-            new_token.as_raw_handle(),
-            k32::TokenDefaultDacl,
-            (&raw const dacl).cast(),
-            size_of::<k32::TOKEN_DEFAULT_DACL>() as u32,
-        )
+        k32::SetTokenInformation(new_token.as_raw_handle(), k32::TokenDefaultDacl, (&raw const dacl).cast(), size_of::<k32::TOKEN_DEFAULT_DACL>() as u32)
     })?;
     Ok(new_token)
 }
@@ -714,7 +709,9 @@ fn transient(text: &str) -> bool {
     // 31 (ERROR_GEN_FAILURE) y 0x80070020 (ERROR_SHARING_VIOLATION): CreateProcessAsUserW y el
     // perfil del AppContainer los devuelven a veces cuando muchos procesos se crean a la vez
     // (visto con el equipo saturado); al repetirlo funciona.
-    ["os error 2)", "os error 3)", "os error 31)", "os error -2147024864)", "os error -2147024894)", "os error -2147024893)", "os error -2147023878)"].iter().any(|c| text.ends_with(c))
+    ["os error 2)", "os error 3)", "os error 31)", "os error -2147024864)", "os error -2147024894)", "os error -2147024893)", "os error -2147023878)"]
+        .iter()
+        .any(|c| text.ends_with(c))
 }
 
 /// Lanza el propio ejecutable aislado. Devuelve el proceso y el extremo del canal del padre.
@@ -749,15 +746,7 @@ fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     let mut inheritable: HANDLE = std::ptr::null_mut();
     // SAFETY: handles validos; se crea una copia heredable propiedad de este proceso.
     w32::check(unsafe {
-        k32::DuplicateHandle(
-            k32::GetCurrentProcess(),
-            client.as_raw_handle(),
-            k32::GetCurrentProcess(),
-            &mut inheritable,
-            0,
-            1,
-            k32::DUPLICATE_SAME_ACCESS,
-        )
+        k32::DuplicateHandle(k32::GetCurrentProcess(), client.as_raw_handle(), k32::GetCurrentProcess(), &mut inheritable, 0, 1, k32::DUPLICATE_SAME_ACCESS)
     })?;
     let inheritable = w32::owned_or_null(inheritable)?;
     drop(client);

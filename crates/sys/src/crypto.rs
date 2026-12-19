@@ -31,14 +31,7 @@ pub fn random_bytes(buf: &mut [u8]) -> Result<(), CryptoError> {
     for chunk in buf.chunks_mut(MAX_CHUNK) {
         // SAFETY: el puntero y la longitud describen un trozo valido y mutable de `buf`;
         // con BCRYPT_USE_SYSTEM_PREFERRED_RNG el manejador de algoritmo debe ser nulo.
-        let st = unsafe {
-            ffi::BCryptGenRandom(
-                ptr::null_mut(),
-                chunk.as_mut_ptr(),
-                chunk.len() as u32,
-                ffi::BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-            )
-        };
+        let st = unsafe { ffi::BCryptGenRandom(ptr::null_mut(), chunk.as_mut_ptr(), chunk.len() as u32, ffi::BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
         if st < 0 {
             return Err(CryptoError(st as u32));
         }
@@ -99,13 +92,7 @@ impl HashAlg {
 
 /// Manejadores de proveedor abiertos una sola vez por proceso (CNG permite usarlos
 /// desde varios hilos para crear objetos de resumen). Se guardan como direccion.
-static PROVIDERS: [OnceLock<Result<usize, CryptoError>>; 5] = [
-    OnceLock::new(),
-    OnceLock::new(),
-    OnceLock::new(),
-    OnceLock::new(),
-    OnceLock::new(),
-];
+static PROVIDERS: [OnceLock<Result<usize, CryptoError>>; 5] = [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
 
 fn provider(alg: HashAlg) -> Result<ffi::BcryptHandle, CryptoError> {
     let r = PROVIDERS[alg.index()].get_or_init(|| {
@@ -114,11 +101,7 @@ fn provider(alg: HashAlg) -> Result<ffi::BcryptHandle, CryptoError> {
         // SAFETY: `name` es una cadena UTF-16 terminada en cero que vive durante la llamada
         // y `h` es una salida valida. El proveedor no se cierra nunca (vive todo el proceso).
         let st = unsafe { ffi::BCryptOpenAlgorithmProvider(&mut h, name.as_ptr(), ptr::null(), 0) };
-        if st < 0 || h.is_null() {
-            Err(CryptoError(st as u32))
-        } else {
-            Ok(h as usize)
-        }
+        if st < 0 || h.is_null() { Err(CryptoError(st as u32)) } else { Ok(h as usize) }
     });
     match r {
         Ok(h) => Ok(*h as ffi::BcryptHandle),
@@ -142,16 +125,11 @@ impl Hasher {
         let mut h: ffi::BcryptHandle = ptr::null_mut();
         // SAFETY: `prov` es un proveedor abierto; con objeto nulo y longitud 0 CNG reserva
         // la memoria del objeto de resumen (Windows 7 o posterior).
-        let st =
-            unsafe { ffi::BCryptCreateHash(prov, &mut h, ptr::null_mut(), 0, ptr::null(), 0, 0) };
+        let st = unsafe { ffi::BCryptCreateHash(prov, &mut h, ptr::null_mut(), 0, ptr::null(), 0, 0) };
         if st < 0 || h.is_null() {
             return Err(CryptoError(st as u32));
         }
-        Ok(Hasher {
-            handle: h,
-            alg,
-            error: None,
-        })
+        Ok(Hasher { handle: h, alg, error: None })
     }
 
     pub fn algorithm(&self) -> HashAlg {
@@ -165,8 +143,7 @@ impl Hasher {
         }
         for chunk in data.chunks(MAX_CHUNK) {
             // SAFETY: `handle` es un resumen vivo; el puntero y la longitud son de `chunk`.
-            let st =
-                unsafe { ffi::BCryptHashData(self.handle, chunk.as_ptr(), chunk.len() as u32, 0) };
+            let st = unsafe { ffi::BCryptHashData(self.handle, chunk.as_ptr(), chunk.len() as u32, 0) };
             if st < 0 {
                 self.error = Some(CryptoError(st as u32));
                 return;
@@ -180,8 +157,7 @@ impl Hasher {
         }
         let mut out = vec![0u8; self.alg.output_len()];
         // SAFETY: `out` tiene exactamente la longitud del resumen del algoritmo.
-        let st =
-            unsafe { ffi::BCryptFinishHash(self.handle, out.as_mut_ptr(), out.len() as u32, 0) };
+        let st = unsafe { ffi::BCryptFinishHash(self.handle, out.as_mut_ptr(), out.len() as u32, 0) };
         if st < 0 {
             return Err(CryptoError(st as u32));
         }
@@ -217,10 +193,7 @@ pub fn sha256(data: &[u8]) -> Result<[u8; 32], CryptoError> {
 const MAX_DPAPI: usize = u32::MAX as usize / 2;
 
 fn blob(data: &[u8]) -> ffi::DataBlob {
-    ffi::DataBlob {
-        cb_data: data.len() as u32,
-        pb_data: data.as_ptr() as *mut u8,
-    }
+    ffi::DataBlob { cb_data: data.len() as u32, pb_data: data.as_ptr() as *mut u8 }
 }
 
 /// Copia y libera un blob devuelto por DPAPI.
@@ -248,21 +221,14 @@ pub fn protect(plain: &[u8], entropy: &[u8]) -> Result<Vec<u8>, CryptoError> {
     }
     let input = blob(plain);
     let ent = blob(entropy);
-    let mut out = ffi::DataBlob {
-        cb_data: 0,
-        pb_data: ptr::null_mut(),
-    };
+    let mut out = ffi::DataBlob { cb_data: 0, pb_data: ptr::null_mut() };
     // SAFETY: los blobs de entrada apuntan a slices vivos durante la llamada, DPAPI no los
     // modifica; la salida la reserva DPAPI y se libera en `take_blob`.
     let ok = unsafe {
         ffi::CryptProtectData(
             &input,
             ptr::null(),
-            if entropy.is_empty() {
-                ptr::null()
-            } else {
-                &ent
-            },
+            if entropy.is_empty() { ptr::null() } else { &ent },
             ptr::null_mut(),
             ptr::null_mut(),
             ffi::CRYPTPROTECT_UI_FORBIDDEN,
@@ -284,20 +250,13 @@ pub fn unprotect(data: &[u8], entropy: &[u8]) -> Result<Vec<u8>, CryptoError> {
     }
     let input = blob(data);
     let ent = blob(entropy);
-    let mut out = ffi::DataBlob {
-        cb_data: 0,
-        pb_data: ptr::null_mut(),
-    };
+    let mut out = ffi::DataBlob { cb_data: 0, pb_data: ptr::null_mut() };
     // SAFETY: igual que en `protect`; no se pide la descripcion.
     let ok = unsafe {
         ffi::CryptUnprotectData(
             &input,
             ptr::null_mut(),
-            if entropy.is_empty() {
-                ptr::null()
-            } else {
-                &ent
-            },
+            if entropy.is_empty() { ptr::null() } else { &ent },
             ptr::null_mut(),
             ptr::null_mut(),
             ffi::CRYPTPROTECT_UI_FORBIDDEN,
@@ -321,18 +280,9 @@ mod tests {
 
     #[test]
     fn vectores_conocidos() {
-        assert_eq!(
-            hex(&hash(HashAlg::Sha1, b"abc").unwrap()),
-            "a9993e364706816aba3e25717850c26c9cd0d89d"
-        );
-        assert_eq!(
-            hex(&sha256(b"abc").unwrap()),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-        assert_eq!(
-            hex(&sha256(b"").unwrap()),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
+        assert_eq!(hex(&hash(HashAlg::Sha1, b"abc").unwrap()), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        assert_eq!(hex(&sha256(b"abc").unwrap()), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(hex(&sha256(b"").unwrap()), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
         assert_eq!(
             hex(&hash(HashAlg::Sha384, b"abc").unwrap()),
             "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed\

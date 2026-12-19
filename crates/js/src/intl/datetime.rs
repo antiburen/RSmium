@@ -399,7 +399,9 @@ impl DateFormat {
                 best = Some((d, pat, if key == pat { Vec::new() } else { have }));
             }
         }
-        best.map(|(d, pat, have)| if d == 0 { adjust(pat, &[], &have, self.hour_char(), self.zone_field()) } else { adjust(pat, want, &have, self.hour_char(), self.zone_field()) })
+        best.map(|(d, pat, have)| {
+            if d == 0 { adjust(pat, &[], &have, self.hour_char(), self.zone_field()) } else { adjust(pat, want, &have, self.hour_char(), self.zone_field()) }
+        })
     }
     /// Mejor patron de CLDR para unos campos.
     fn best(&self, want: &[(char, usize)]) -> String {
@@ -545,7 +547,10 @@ impl DateFormat {
             } else {
                 // Otro ciclo horario: se rehace la parte de la hora y se conserva la de la zona.
                 let last = toks.iter().rposition(|k| matches!(k, Tok::Field(c, _) if class(*c) != 'z')).unwrap_or(0);
-                let core: Vec<(char, usize)> = skeleton(&untokenize(&toks[..=last])).into_iter().map(|(c, n)| (if matches!(c, 'h' | 'H') { if matches!(wanted, 'h' | 'K') { 'h' } else { 'H' } } else { c }, n)).collect();
+                let core: Vec<(char, usize)> = skeleton(&untokenize(&toks[..=last]))
+                    .into_iter()
+                    .map(|(c, n)| (if matches!(c, 'h' | 'H') { if matches!(wanted, 'h' | 'K') { 'h' } else { 'H' } } else { c }, n))
+                    .collect();
                 format!("{}{}", self.best(&core), untokenize(&toks[last + 1..]))
             };
         }
@@ -553,9 +558,7 @@ impl DateFormat {
 
     fn pattern(&self) -> String {
         match (self.date_pat.is_empty(), self.time_pat.is_empty()) {
-            (false, false) => {
-                fill_str(&self.glue, &[&self.time_pat, &self.date_pat])
-            }
+            (false, false) => fill_str(&self.glue, &[&self.time_pat, &self.date_pat]),
             (false, true) => self.date_pat.clone(),
             _ => self.time_pat.clone(),
         }
@@ -597,7 +600,9 @@ impl DateFormat {
         }
         // Nombre generico: el de la zona, el estandar si no cambia de hora, o su pais o ciudad.
         let changes = match self.zone {
-            Zone::Local | Zone::Rule(..) => rt.zone_offset(self.zone, t - 183.0 * MS_DAY) != off || rt.zone_offset(self.zone, t + 183.0 * MS_DAY) != off || off != standard,
+            Zone::Local | Zone::Rule(..) => {
+                rt.zone_offset(self.zone, t - 183.0 * MS_DAY) != off || rt.zone_offset(self.zone, t + 183.0 * MS_DAY) != off || off != standard
+            }
             _ => false,
         };
         if let Some(s) = if changes { find('g') } else { find('s').or(find('g')) } {
@@ -624,8 +629,17 @@ impl DateFormat {
         for r in rules.split(';') {
             let Some((name, span)) = r.split_once('=') else { continue };
             let Some((a, b)) = span.split_once('-').and_then(|(a, b)| Some((hm(a)?, hm(b)?))) else { continue };
-            let hit = if a == b { now == a } else if a < b { (a..b).contains(&now) } else { now >= a || now < b };
-            if hit && name != "midnight" && let Some(s) = self.node.sub("d.dp").get_str(&format!("{name}-{width}")) {
+            let hit = if a == b {
+                now == a
+            } else if a < b {
+                (a..b).contains(&now)
+            } else {
+                now >= a || now < b
+            };
+            if hit
+                && name != "midnight"
+                && let Some(s) = self.node.sub("d.dp").get_str(&format!("{name}-{width}"))
+            {
                 if a == b {
                     return Some(s);
                 }
@@ -639,7 +653,8 @@ impl DateFormat {
     fn format_with(&self, rt: &Runtime, pattern: &str, t: f64) -> Vec<Part> {
         let local = t + rt.zone_offset(self.zone, t) as f64 * 60_000.0;
         let f = fields(local);
-        let (year, month, day, hour, minute, second, ms, weekday) = (f[0], f[1] as usize % 12, f[2] as u32, f[3] as u32, f[4] as u32, f[5] as u32, f[6] as u32, f[7] as usize % 7);
+        let (year, month, day, hour, minute, second, ms, weekday) =
+            (f[0], f[1] as usize % 12, f[2] as u32, f[3] as u32, f[4] as u32, f[5] as u32, f[6] as u32, f[7] as usize % 7);
         let pad = |v: u32, n: usize| format!("{v:0n$}");
         let mut out: Vec<Part> = Vec::new();
         for tok in tokenize(pattern) {
@@ -678,7 +693,9 @@ impl DateFormat {
                             ("weekday", self.node.sub("d.day").at(w + if c == 'c' { 4 } else { 0 }).s(weekday).to_string())
                         }
                         'a' => ("dayPeriod", self.node.sub("d.ampm").s(w3(n) * 2 + usize::from(hour >= 12)).to_string()),
-                        'B' | 'b' => ("dayPeriod", self.day_period(hour, minute, n).unwrap_or_else(|| self.node.sub("d.ampm").s(usize::from(hour >= 12))).to_string()),
+                        'B' | 'b' => {
+                            ("dayPeriod", self.day_period(hour, minute, n).unwrap_or_else(|| self.node.sub("d.ampm").s(usize::from(hour >= 12))).to_string())
+                        }
                         'h' => ("hour", pad(if hour.is_multiple_of(12) { 12 } else { hour % 12 }, n.min(2))),
                         'K' => ("hour", pad(hour % 12, n.min(2))),
                         'H' => ("hour", pad(hour, n.min(2))),
@@ -686,7 +703,9 @@ impl DateFormat {
                         'm' => ("minute", pad(minute, n.min(2))),
                         's' => ("second", pad(second, n.min(2))),
                         'S' => ("fractionalSecond", format!("{ms:03}").chars().chain(std::iter::repeat('0')).take(n.min(9)).collect()),
-                        'z' | 'v' | 'O' | 'V' | 'Z' | 'x' | 'X' => ("timeZoneName", self.zone_text(rt, t, if matches!(c, 'z' | 'v' | 'O') { c } else { 'O' }, n)),
+                        'z' | 'v' | 'O' | 'V' | 'Z' | 'x' | 'X' => {
+                            ("timeZoneName", self.zone_text(rt, t, if matches!(c, 'z' | 'v' | 'O') { c } else { 'O' }, n))
+                        }
                         _ => continue,
                     };
                     out.push(part);
@@ -896,7 +915,11 @@ pub(crate) fn create(rt: &mut Runtime, locales: Value, options: Value, required:
     if hour12.is_some() {
         hc_opt = None;
     }
-    let mut keys = [KeyReq::new("ca", &["gregory", "iso8601"], calendar.map(|c| c.to_ascii_lowercase())), KeyReq::new("hc", &["", "h11", "h12", "h23", "h24"], hc_opt), KeyReq::new("nu", &["latn"], nu)];
+    let mut keys = [
+        KeyReq::new("ca", &["gregory", "iso8601"], calendar.map(|c| c.to_ascii_lowercase())),
+        KeyReq::new("hc", &["", "h11", "h12", "h23", "h24"], hc_opt),
+        KeyReq::new("nu", &["latn"], nu),
+    ];
     let r = rt.resolve_locale(&requested, &mut keys);
     let tz = rt.opt_get(o, "timeZone")?;
     let (zone, zone_name) = if tz.is_undefined() {
@@ -925,7 +948,17 @@ pub(crate) fn create(rt: &mut Runtime, locales: Value, options: Value, required:
     rt.opt_enum(o, "formatMatcher", &["basic", "best fit"])?;
     let date_style = rt.opt_enum(o, "dateStyle", &STYLES)?;
     let time_style = rt.opt_enum(o, "timeStyle", &STYLES)?;
-    let explicit = w.weekday.is_some() || w.era.is_some() || w.year.is_some() || w.month.is_some() || w.day.is_some() || w.day_period.is_some() || w.hour.is_some() || w.minute.is_some() || w.second.is_some() || w.fraction.is_some() || w.zone_name.is_some();
+    let explicit = w.weekday.is_some()
+        || w.era.is_some()
+        || w.year.is_some()
+        || w.month.is_some()
+        || w.day.is_some()
+        || w.day_period.is_some()
+        || w.hour.is_some()
+        || w.minute.is_some()
+        || w.second.is_some()
+        || w.fraction.is_some()
+        || w.zone_name.is_some();
     if date_style.is_some() || time_style.is_some() {
         if explicit {
             return Err(rt.type_err("Can't set option when dateStyle or timeStyle is used"));
@@ -983,7 +1016,22 @@ pub(crate) fn create(rt: &mut Runtime, locales: Value, options: Value, required:
         t.kw.retain(|k| k.0 != "hc");
         locale = t.to_string();
     }
-    let mut f = DateFormat { locale, node: r.node, data: r.data, calendar: keys[0].value, zone, zone_name, hour_cycle, date_style, time_style, want: w, date_pat: String::new(), time_pat: String::new(), glue: String::new(), range_glue: String::new() };
+    let mut f = DateFormat {
+        locale,
+        node: r.node,
+        data: r.data,
+        calendar: keys[0].value,
+        zone,
+        zone_name,
+        hour_cycle,
+        date_style,
+        time_style,
+        want: w,
+        date_pat: String::new(),
+        time_pat: String::new(),
+        glue: String::new(),
+        range_glue: String::new(),
+    };
     if date_style.is_some() || time_style.is_some() {
         f.build_from_styles();
     } else {
@@ -1068,14 +1116,25 @@ fn resolved_options(rt: &mut Runtime, a: Args) -> Res<Value> {
         Some(v) => rt.str(v),
         None => Value::UNDEFINED,
     };
-    let mut props = vec![("locale", rt.str(&f.locale)), ("calendar", rt.str(f.calendar)), ("numberingSystem", rt.str("latn")), ("timeZone", rt.str(&f.zone_name))];
+    let mut props =
+        vec![("locale", rt.str(&f.locale)), ("calendar", rt.str(f.calendar)), ("numberingSystem", rt.str("latn")), ("timeZone", rt.str(&f.zone_name))];
     if let Some(hc) = f.hour_cycle {
         props.push(("hourCycle", rt.str(hc)));
         props.push(("hour12", Value::boolean(matches!(hc, "h11" | "h12"))));
     }
     if f.date_style.is_none() && f.time_style.is_none() {
         let w = &f.want;
-        for (k, v) in [("weekday", w.weekday), ("era", w.era), ("year", w.year), ("month", w.month), ("day", w.day), ("dayPeriod", w.day_period), ("hour", w.hour), ("minute", w.minute), ("second", w.second)] {
+        for (k, v) in [
+            ("weekday", w.weekday),
+            ("era", w.era),
+            ("year", w.year),
+            ("month", w.month),
+            ("day", w.day),
+            ("dayPeriod", w.day_period),
+            ("hour", w.hour),
+            ("minute", w.minute),
+            ("second", w.second),
+        ] {
             props.push((k, s(rt, v)));
         }
         if let Some(n) = w.fraction {

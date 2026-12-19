@@ -128,7 +128,10 @@ fn submission_get_post_and_implicit() {
     // Intro en el unico campo de texto envia el formulario.
     t.click_on("q").key(Key::Enter);
     let n = t.host.navigations.last().unwrap();
-    assert_eq!((n.url.as_str(), n.method, n.body.is_none(), n.disposition), ("https://example.test/buscar?q=a+b&h=x%26y", "GET", true, Disposition::CurrentTab));
+    assert_eq!(
+        (n.url.as_str(), n.method, n.body.is_none(), n.disposition),
+        ("https://example.test/buscar?q=a+b&h=x%26y", "GET", true, Disposition::CurrentTab)
+    );
     t.click_on("p");
     let n = t.host.navigations.last().unwrap();
     let body = String::from_utf8(n.body.clone().unwrap()).unwrap();

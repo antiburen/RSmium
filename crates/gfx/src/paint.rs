@@ -409,7 +409,13 @@ mod tests {
         let image = Image::new(w, h, data).unwrap();
         for (scale, dx) in [(1.0f32, 0.0f32), (1.0, 3.25), (0.5, 0.0), (0.37, -2.0), (1.4, 1.5)] {
             for opacity in [255, 100] {
-                let make = |c: f32| PImage { image: image.clone(), inv: Transform { a: scale, b: 0.0, c, d: scale, e: dx, f: 0.0 }, quality: ImageQuality::Low, src: (0.0, 0.0, w as f32, h as f32), opacity };
+                let make = |c: f32| PImage {
+                    image: image.clone(),
+                    inv: Transform { a: scale, b: 0.0, c, d: scale, e: dx, f: 0.0 },
+                    quality: ImageQuality::Low,
+                    src: (0.0, 0.0, w as f32, h as f32),
+                    opacity,
+                };
                 // Una inclinacion inapreciable obliga a usar la via general.
                 let (fast, slow) = (make(0.0), make(1e-12));
                 for y in 0..30 {

@@ -849,7 +849,6 @@ impl View {
             }
         }
     }
-
 }
 
 /// Anota en `due` los elementos que restilo la ultima pasada (desde `before`), o lo deja en
@@ -869,9 +868,9 @@ impl View {
     pub fn near_viewport(&self, n: NodeId) -> bool {
         let (w, h) = self.env.css_size();
         // Sin caja (por ejemplo, oculto) no se acerca nunca.
-        self.layout.bounding_client_rect(n).is_some_and(|r| {
-            r.x < w + LAZY_MARGIN && r.right() > -LAZY_MARGIN && r.y < h + LAZY_MARGIN && r.bottom() > -LAZY_MARGIN
-        })
+        self.layout
+            .bounding_client_rect(n)
+            .is_some_and(|r| r.x < w + LAZY_MARGIN && r.right() > -LAZY_MARGIN && r.y < h + LAZY_MARGIN && r.bottom() > -LAZY_MARGIN)
     }
 
     // --- Interaccion ---
@@ -1009,7 +1008,11 @@ impl View {
         let (ox, oy) = self.layout.viewport_overflow();
         let fixed = |o: rsm_css::values::Overflow| matches!(o, rsm_css::values::Overflow::Hidden | rsm_css::values::Overflow::Clip);
         if fixed(ox) || fixed(oy) {
-            out.push(OwnWheel { rect: rsm_gfx::IRect::new(0, 0, self.env.width as i32, self.env.height as i32), space: Space::Fixed, axes: (fixed(ox), fixed(oy)) });
+            out.push(OwnWheel {
+                rect: rsm_gfx::IRect::new(0, 0, self.env.width as i32, self.env.height as i32),
+                space: Space::Fixed,
+                axes: (fixed(ox), fixed(oy)),
+            });
         }
         if self.popup.is_some() {
             out.push(OwnWheel { rect: rsm_gfx::IRect::new(0, 0, self.env.width as i32, self.env.height as i32), space: Space::Fixed, axes: (true, true) });

@@ -37,7 +37,8 @@ pub(crate) fn prefix_of(cx: &Cx, _d: &Document, n: NodeId) -> Option<String> {
 }
 /// Es un elemento del espacio de nombres HTML (y no uno ajeno guardado como HTML).
 pub(crate) fn is_html_element(cx: &Cx, d: &Document, n: NodeId) -> bool {
-    d.element(n).is_some_and(|e| e.namespace == Namespace::Html) && cx.s.try_borrow().map_or(true, |s| s.node_extra.get(&n).is_none_or(|x| x.other_ns.is_none()))
+    d.element(n).is_some_and(|e| e.namespace == Namespace::Html)
+        && cx.s.try_borrow().map_or(true, |s| s.node_extra.get(&n).is_none_or(|x| x.other_ns.is_none()))
 }
 pub(crate) fn qualified_name(cx: &Cx, d: &Document, n: NodeId) -> String {
     let Some(e) = d.element(n) else { return String::new() };
@@ -74,7 +75,10 @@ pub(crate) fn find_attr(d: &Document, n: NodeId, qname: &str) -> Option<(Option<
         .find(|a| match a.prefix {
             Some(p) => {
                 let ps = p.as_str();
-                qname.len() == ps.len() + 1 + a.name.as_str().len() && qname.starts_with(&*ps) && qname[ps.len()..].starts_with(':') && qname[ps.len() + 1..] == *a.name.as_str()
+                qname.len() == ps.len() + 1 + a.name.as_str().len()
+                    && qname.starts_with(&*ps)
+                    && qname[ps.len()..].starts_with(':')
+                    && qname[ps.len() + 1..] == *a.name.as_str()
             }
             None => a.name == *qname,
         })
@@ -83,9 +87,7 @@ pub(crate) fn find_attr(d: &Document, n: NodeId, qname: &str) -> Option<(Option<
 
 /// Nombre valido de atributo o elemento creado por el script.
 pub(crate) fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name.chars().any(|c| matches!(c, '\t' | '\n' | '\u{c}' | '\r' | ' ' | '\0' | '/' | '>' | '='))
-
+    !name.is_empty() && !name.chars().any(|c| matches!(c, '\t' | '\n' | '\u{c}' | '\r' | ' ' | '\0' | '/' | '>' | '='))
 }
 /// Nombre valido de elemento (`createElement`).
 pub(crate) fn valid_element_name(name: &str) -> bool {
@@ -202,10 +204,13 @@ pub(crate) fn attr_ns_value(d: &Document, n: NodeId, ns: Option<&str>, local: &s
     let e = d.element(n)?;
     e.attributes
         .iter()
-        .find(|a| a.name == *local && match (a.namespace, ns) {
-            (None, None) => true,
-            (Some(x), Some(y)) => x == *y,
-            _ => false,
+        .find(|a| {
+            a.name == *local
+                && match (a.namespace, ns) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => x == *y,
+                    _ => false,
+                }
         })
         .map(|a| a.value.to_string())
 }
@@ -438,7 +443,9 @@ fn insert_adjacent(cx: &Cx, rt: &mut Runtime, el: NodeId, wh: &str, node: NodeId
             }
             None => Ok(None),
         },
-        _ => Err(dom_err(cx, rt, "SyntaxError", &format!("The value provided ('{wh}') is not one of 'beforeBegin', 'afterBegin', 'beforeEnd', or 'afterEnd'."))),
+        _ => {
+            Err(dom_err(cx, rt, "SyntaxError", &format!("The value provided ('{wh}') is not one of 'beforeBegin', 'afterBegin', 'beforeEnd', or 'afterEnd'.")))
+        }
     }
 }
 fn insert_adjacent_element(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {

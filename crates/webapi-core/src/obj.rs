@@ -8,11 +8,17 @@ use std::rc::Rc;
 /// ranuras privadas, no aqui).
 #[doc(hidden)] // interno de rsm-webapi
 pub enum ObjData {
-    DomException { name: Rc<str>, message: String },
+    DomException {
+        name: Rc<str>,
+        message: String,
+    },
     /// Lista estatica (querySelectorAll) o viva (childNodes, getElementsByName).
     NodeList(NodeListData),
     Collection(Box<crate::collections::CollData>),
-    TokenList { el: NodeId, attr: &'static str },
+    TokenList {
+        el: NodeId,
+        attr: &'static str,
+    },
     Dataset(NodeId),
     Attributes(NodeId),
     Attr(Box<AttrData>),

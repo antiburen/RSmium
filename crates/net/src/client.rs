@@ -225,10 +225,11 @@ impl Inner {
     fn persist(&self) -> Result<(), NetError> {
         let Some(dir) = &self.persist_dir else { return Ok(()) };
         if let Some(snap) = self.cookies.take_dirty_snapshot()
-            && let Err(e) = crate::store::save(&dir.join(COOKIE_FILE), COOKIE_ENTROPY, &snap) {
-                self.cookies.mark_dirty();
-                return Err(e);
-            }
+            && let Err(e) = crate::store::save(&dir.join(COOKIE_FILE), COOKIE_ENTROPY, &snap)
+        {
+            self.cookies.mark_dirty();
+            return Err(e);
+        }
         if let Some(snap) = self.hsts.take_dirty_snapshot() {
             crate::store::save(&dir.join(HSTS_FILE), HSTS_ENTROPY, &snap)?;
         }

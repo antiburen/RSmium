@@ -474,7 +474,12 @@ impl ToBrowser {
             }
             FramePlacements { frames, .. } => {
                 check(frames.len() <= limits::MAX_FRAMES_PER_DOCUMENT, "demasiados marcos")?;
-                check(frames.iter().all(|f| f.rect.is_sane() && f.clip.is_sane() && f.covers.len() <= limits::MAX_FRAME_COVERS && f.covers.iter().all(Rect::is_sane)), "marco")
+                check(
+                    frames
+                        .iter()
+                        .all(|f| f.rect.is_sane() && f.clip.is_sane() && f.covers.len() <= limits::MAX_FRAME_COVERS && f.covers.iter().all(Rect::is_sane)),
+                    "marco",
+                )
             }
             PostMessage { target_origin, data, ports, target, .. } => {
                 check(target.is_valid(), "ventana")?;
@@ -499,14 +504,20 @@ impl ToBrowser {
             }
             WsOpen { url, protocols, .. } => {
                 check_url(url)?;
-                check(protocols.len() <= limits::MAX_WS_PROTOCOLS && protocols.iter().all(|p| !p.is_empty() && p.len() <= 256 && p.bytes().all(|b| b.is_ascii_graphic())), "subprotocolos")
+                check(
+                    protocols.len() <= limits::MAX_WS_PROTOCOLS
+                        && protocols.iter().all(|p| !p.is_empty() && p.len() <= 256 && p.bytes().all(|b| b.is_ascii_graphic())),
+                    "subprotocolos",
+                )
             }
             WsSend { data, .. } => check(data.0.len() <= limits::MAX_WS_MESSAGE, "mensaje de WebSocket"),
             WsClose { code, reason, .. } => {
                 check(code.is_none_or(|c| c == 1000 || (3000..=4999).contains(&c)), "codigo de cierre")?;
                 max_len(reason, limits::MAX_WS_REASON, "motivo de cierre")
             }
-            VideoLayers { videos, .. } => check(videos.len() <= 16 && videos.iter().all(|v| v.dest.is_sane() && v.area.is_sane() && v.dest.width > 0 && v.dest.height > 0), "videos"),
+            VideoLayers { videos, .. } => {
+                check(videos.len() <= 16 && videos.iter().all(|v| v.dest.is_sane() && v.area.is_sane() && v.dest.width > 0 && v.dest.height > 0), "videos")
+            }
             ClipboardWrite { text, .. } => max_len(text, limits::MAX_CLIPBOARD_TEXT, "portapapeles"),
             SameDocumentNavigation { url, .. } => check_url(url),
             HistoryGo { delta, .. } => check(delta.abs() <= 1000, "historial"),

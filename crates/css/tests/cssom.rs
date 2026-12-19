@@ -28,9 +28,7 @@ fn style_attribute_parsing() {
 
 #[test]
 fn reading_properties() {
-    let b = block(
-        "margin: 1px 2px 3px; color: RED; --x:  a  b ; border: 1px solid; width: 1em; top: var(--x)",
-    );
+    let b = block("margin: 1px 2px 3px; color: RED; --x:  a  b ; border: 1px solid; width: 1em; top: var(--x)");
     assert_eq!(b.property_value("margin"), "1px 2px 3px");
     assert_eq!(b.property_value("margin-left"), "2px");
     assert_eq!(b.property_value("MARGIN-TOP"), "1px");
@@ -54,10 +52,7 @@ fn shorthand_with_var_is_kept_whole() {
     assert_eq!(b.property_value("margin-top"), "");
     assert_eq!(b.property_value("padding"), "");
     assert_eq!(b.property_value("padding-left"), "var(--p)");
-    assert_eq!(
-        b.css_text(),
-        "margin: var(--m) 2px; padding-top: 1px; padding-right: 1px; padding-bottom: 1px; padding-left: var(--p);"
-    );
+    assert_eq!(b.css_text(), "margin: var(--m) 2px; padding-top: 1px; padding-right: 1px; padding-bottom: 1px; padding-left: var(--p);");
 }
 
 #[test]
@@ -72,10 +67,7 @@ fn priorities() {
     let b = block("margin: 1px; margin-left: 2px !important");
     assert!(!b.property_is_important("margin"));
     assert_eq!(b.property_value("margin"), "");
-    assert_eq!(
-        b.css_text(),
-        "margin-top: 1px; margin-right: 1px; margin-bottom: 1px; margin-left: 2px !important;"
-    );
+    assert_eq!(b.css_text(), "margin-top: 1px; margin-right: 1px; margin-bottom: 1px; margin-left: 2px !important;");
 }
 
 #[test]
@@ -85,10 +77,7 @@ fn writing_properties() {
     assert!(b.set_property("margin", "1px 2px", true, &opts()));
     assert!(b.set_property("--theme", " dark ", false, &opts()));
     assert!(b.set_property("COLOR", "blue", false, &opts()));
-    assert_eq!(
-        b.css_text(),
-        "width: 10px; margin: 1px 2px !important; --theme: dark; color: rgb(0, 0, 255);"
-    );
+    assert_eq!(b.css_text(), "width: 10px; margin: 1px 2px !important; --theme: dark; color: rgb(0, 0, 255);");
     // Valores invalidos o con `!important` dentro no cambian nada.
     assert!(!b.set_property("width", "banana", false, &opts()));
     assert!(!b.set_property("width", "5px !important", false, &opts()));
@@ -123,10 +112,7 @@ fn removing_properties() {
 #[test]
 fn css_text_groups_shorthands() {
     for (input, expected) in [
-        (
-            "margin-top: 1px; margin-right: 2px; margin-bottom: 1px; margin-left: 2px",
-            "margin: 1px 2px;",
-        ),
+        ("margin-top: 1px; margin-right: 2px; margin-bottom: 1px; margin-left: 2px", "margin: 1px 2px;"),
         ("border: 1px solid red", "border: 1px solid rgb(255, 0, 0);"),
         (
             "border: 1px solid red; border-left-width: 2px",
@@ -141,10 +127,7 @@ fn css_text_groups_shorthands() {
         ("all: revert !important; color: red", "all: revert !important;"),
         ("all: initial; color: red", "display: initial; position: initial; float: initial;"),
         ("color: inherit; margin: inherit", "color: inherit; margin: inherit;"),
-        (
-            "margin: 0 auto; margin-top: inherit",
-            "margin-right: auto; margin-bottom: 0px; margin-left: auto; margin-top: inherit;",
-        ),
+        ("margin: 0 auto; margin-top: inherit", "margin-right: auto; margin-bottom: 0px; margin-left: auto; margin-top: inherit;"),
         ("grid-area: a", "grid-area: a / a / a / a;"),
         ("inset: 0", "inset: 0px;"),
         ("--a: 1; --b: { x }", "--a: 1; --b: { x };"),
@@ -152,10 +135,7 @@ fn css_text_groups_shorthands() {
     ] {
         let text = block(input).css_text();
         // Del bloque `all` parcialmente pisado solo se comprueba el comienzo.
-        assert!(
-            text == expected || (input.starts_with("all: initial") && text.starts_with(expected)),
-            "{input} -> {text}"
-        );
+        assert!(text == expected || (input.starts_with("all: initial") && text.starts_with(expected)), "{input} -> {text}");
     }
     // `all` abarca todas las propiedades salvo direction y unicode-bidi.
     let all = block("all: unset");
@@ -203,17 +183,7 @@ fn rules_api() {
     assert_eq!(s.delete_rule(2), Ok(()));
     assert_eq!(s.delete_rule(99), Err(CssError::IndexSize));
     let text: Vec<String> = s.rules.iter().map(CssRule::css_text).collect();
-    assert_eq!(
-        text,
-        [
-            "@import url(\"a.css\");",
-            "@import url(\"b.css\");",
-            "a { top: 1px; }",
-            "c { top: 3px; }",
-            "b { top: 2px; }",
-            "d { top: 4px; }"
-        ]
-    );
+    assert_eq!(text, ["@import url(\"a.css\");", "@import url(\"b.css\");", "a { top: 1px; }", "c { top: 3px; }", "b { top: 2px; }", "d { top: 4px; }"]);
     let CssRule::Style(rule) = &mut s.rules[2] else { panic!() };
     assert!(rule.set_selector_text("a:hover, .x > y"));
     assert!(!rule.set_selector_text("a:::b"));
@@ -266,10 +236,7 @@ fn rule_serialization() {
 #[test]
 fn computed_style_enumerates_custom_properties() {
     use common::*;
-    let (doc, e) = styled(
-        "<html><body style='--a: 1; --b: 2'><p id=p style='--b: 3; --c: var(--a)'></p></body></html>",
-        "",
-    );
+    let (doc, e) = styled("<html><body style='--a: 1; --b: 2'><p id=p style='--b: 3; --c: var(--a)'></p></body></html>", "");
     let style = e.style(by_id(&doc, "p")).unwrap();
     let mut names: Vec<String> = style.custom.names().iter().map(|n| n.to_string()).collect();
     names.sort();

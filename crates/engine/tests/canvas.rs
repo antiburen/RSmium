@@ -40,7 +40,10 @@ fn dibujo_basico_y_lectura() {
     assert!(a[0] < 10 && b[0] > 245, "{a:?} {b:?}");
     assert_eq!(t.js("x.fillStyle === x.fillStyle && typeof x.fillStyle"), "object");
     // Estado y valores por defecto.
-    assert_eq!(t.js("x.font + '|' + x.textAlign + '|' + x.globalCompositeOperation + '|' + x.lineCap + '|' + x.getLineDash().length"), "10px sans-serif|start|source-over|butt|0");
+    assert_eq!(
+        t.js("x.font + '|' + x.textAlign + '|' + x.globalCompositeOperation + '|' + x.lineCap + '|' + x.getLineDash().length"),
+        "10px sans-serif|start|source-over|butt|0"
+    );
     t.js("x.fillStyle = 'rgba(10, 20, 30, 0.5)'; x.shadowColor = 'blue';");
     assert_eq!(t.js("x.fillStyle + '|' + x.shadowColor"), "rgba(10, 20, 30, 0.5)|#0000ff");
     assert!(t.errors().is_empty(), "{:?}", t.errors());
@@ -55,7 +58,8 @@ fn texto_y_metricas() {
     let m = t.js("const m = x.measureText('Hg'); [m.actualBoundingBoxAscent > 0, m.actualBoundingBoxDescent > 0, m.fontBoundingBoxAscent > m.actualBoundingBoxAscent - 1].join()");
     assert_eq!(m, "true,true,true");
     t.js("x.font = 'bold 30px serif'; x.fillStyle = 'black'; x.fillText('Hola', 10, 40);");
-    let ink: u32 = t.js("let n = 0; const d = x.getImageData(0, 0, 300, 60).data; for (let i = 3; i < d.length; i += 4) if (d[i] > 128) n++; n").parse().unwrap();
+    let ink: u32 =
+        t.js("let n = 0; const d = x.getImageData(0, 0, 300, 60).data; for (let i = 3; i < d.length; i += 4) if (d[i] > 128) n++; n").parse().unwrap();
     assert!(ink > 100, "{ink}");
     assert_eq!(t.js("x.font"), "bold 30px serif");
 }
@@ -66,7 +70,9 @@ fn composicion_sombra_recorte() {
     t.js("x.fillStyle = 'red'; x.fillRect(0, 0, 100, 100); x.globalCompositeOperation = 'destination-out'; x.fillRect(0, 0, 50, 100); x.globalCompositeOperation = 'source-over';");
     assert!(near(px(&mut t, "x", 10, 10), [0, 0, 0, 0], 1));
     assert!(near(px(&mut t, "x", 90, 10), [255, 0, 0, 255], 1));
-    t.js("x.clearRect(0, 0, 100, 100); x.save(); x.beginPath(); x.rect(0, 0, 50, 50); x.clip(); x.fillStyle = 'blue'; x.fillRect(0, 0, 100, 100); x.restore();");
+    t.js(
+        "x.clearRect(0, 0, 100, 100); x.save(); x.beginPath(); x.rect(0, 0, 50, 50); x.clip(); x.fillStyle = 'blue'; x.fillRect(0, 0, 100, 100); x.restore();",
+    );
     assert!(near(px(&mut t, "x", 25, 25), [0, 0, 255, 255], 1));
     assert!(near(px(&mut t, "x", 75, 75), [0, 0, 0, 0], 1));
     t.js("x.clearRect(0, 0, 100, 100); x.shadowColor = 'black'; x.shadowOffsetX = 30; x.shadowOffsetY = 30; x.fillStyle = 'lime'; x.fillRect(10, 10, 20, 20); x.shadowColor = 'transparent';");
@@ -74,12 +80,17 @@ fn composicion_sombra_recorte() {
     assert!(near(px(&mut t, "x", 45, 45), [0, 0, 0, 255], 1));
     t.js("x.clearRect(0, 0, 100, 100); x.globalAlpha = 0.5; x.fillStyle = 'white'; x.fillRect(0, 0, 10, 10); x.globalAlpha = 1;");
     assert!(near(px(&mut t, "x", 5, 5), [255, 255, 255, 128], 2));
-    assert_eq!(t.js("x.beginPath(); x.rect(10, 10, 10, 10); [x.isPointInPath(15, 15), x.isPointInPath(25, 25), x.isPointInStroke(10, 15)].join()"), "true,false,true");
+    assert_eq!(
+        t.js("x.beginPath(); x.rect(10, 10, 10, 10); [x.isPointInPath(15, 15), x.isPointInPath(25, 25), x.isPointInStroke(10, 15)].join()"),
+        "true,false,true"
+    );
 }
 
 #[test]
 fn el_lienzo_se_pinta_en_la_pagina() {
-    let mut t = page("<canvas id=c width=100 height=50 style='width:200px;height:100px'></canvas><script>c.getContext('2d').fillStyle = 'green'; c.getContext('2d').fillRect(0, 0, 100, 50);</script>");
+    let mut t = page(
+        "<canvas id=c width=100 height=50 style='width:200px;height:100px'></canvas><script>c.getContext('2d').fillStyle = 'green'; c.getContext('2d').fillRect(0, 0, 100, 50);</script>",
+    );
     t.settle();
     let list = t.paint();
     let r = raster(&list, 300, 200);
@@ -133,7 +144,9 @@ fn imagenes_y_contaminacion() {
 
 #[test]
 fn perturbacion_estable_y_minima() {
-    let mut t = page("<canvas id=c width=64 height=64></canvas><script>window.x = c.getContext('2d'); x.fillStyle = 'rgb(100, 150, 200)'; x.fillRect(0, 0, 64, 64);</script>");
+    let mut t = page(
+        "<canvas id=c width=64 height=64></canvas><script>window.x = c.getContext('2d'); x.fillStyle = 'rgb(100, 150, 200)'; x.fillRect(0, 0, 64, 64);</script>",
+    );
     let a = t.js("Array.from(x.getImageData(0, 0, 64, 64).data).join()");
     let b = t.js("Array.from(x.getImageData(0, 0, 64, 64).data).join()");
     assert_eq!(a, b, "estable en la misma pagina");

@@ -9,18 +9,11 @@ impl Document {
 
     /// Inserta `child` antes de `reference`, o al final si es `None`. Si ya estaba en el arbol,
     /// lo mueve. Un `DocumentFragment` no se inserta: se insertan sus hijos y queda vacio.
-    pub fn insert_before(
-        &mut self,
-        parent: NodeId,
-        child: NodeId,
-        reference: Option<NodeId>,
-    ) -> Result<(), DomError> {
+    pub fn insert_before(&mut self, parent: NodeId, child: NodeId, reference: Option<NodeId>) -> Result<(), DomError> {
         let parent_node = self.get(parent).ok_or(DomError::StaleNode)?;
         let child_node = self.get(child).ok_or(DomError::StaleNode)?;
-        if !matches!(
-            parent_node.data,
-            NodeData::Document | NodeData::DocumentFragment | NodeData::Element(_)
-        ) || matches!(child_node.data, NodeData::Document)
+        if !matches!(parent_node.data, NodeData::Document | NodeData::DocumentFragment | NodeData::Element(_))
+            || matches!(child_node.data, NodeData::Document)
             || parent == child
             || (child_node.first_child.is_some() && self.ancestors(parent).any(|a| a == child))
         {
@@ -39,8 +32,7 @@ impl Document {
             return Ok(());
         }
         // Insertar un nodo antes de si mismo equivale a insertarlo antes de su siguiente hermano.
-        let reference =
-            if reference == Some(child) { child_node.next } else { reference };
+        let reference = if reference == Some(child) { child_node.next } else { reference };
         self.detach(child);
         self.link(parent, child, reference);
         Ok(())

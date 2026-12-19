@@ -10,9 +10,9 @@
 
 use rsm_engine::Commit;
 use rsm_protocol::{
-    CacheMode, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, Destination, DialogKind, Disposition, DocumentId,
-    EditCommand, InputEvent, LoadState, MediaCommand, MediaCors, MediaEvent, NetErrorCode, PageId, PlayerId, PermissionKind, Rect, RedirectMode, ReferrerPolicy, RequestId,
-    RequestMode, ResponseHead, StopFindAction, StorageOp, StorageResult,
+    CacheMode, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, Destination, DialogKind, Disposition, DocumentId, EditCommand, InputEvent,
+    LoadState, MediaCommand, MediaCors, MediaEvent, NetErrorCode, PageId, PermissionKind, PlayerId, Rect, RedirectMode, ReferrerPolicy, RequestId, RequestMode,
+    ResponseHead, StopFindAction, StorageOp, StorageResult,
 };
 use rsm_text::FontDb;
 use std::sync::Arc;

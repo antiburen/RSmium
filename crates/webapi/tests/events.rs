@@ -102,7 +102,17 @@ fn eventos_de_confianza() {
     let mouse = |x: f64| TrustedEvent::Mouse { kind: "click".into(), data: MouseData { client_x: x, client_y: 3.0, detail: 1, ..Default::default() } };
     assert!(!w.dispatch_event(Some(link), mouse(5.0)), "el clic en el enlace se cancelo");
     assert!(w.dispatch_event(Some(cb), mouse(7.0)));
-    let key = TrustedEvent::Keyboard { kind: "keydown".into(), key: "x".into(), code: "KeyX".into(), location: 0, repeat: false, is_composing: false, modifiers: Modifiers { ctrl: true, ..Default::default() }, key_code: 88, char_code: 0 };
+    let key = TrustedEvent::Keyboard {
+        kind: "keydown".into(),
+        key: "x".into(),
+        code: "KeyX".into(),
+        location: 0,
+        repeat: false,
+        is_composing: false,
+        modifiers: Modifiers { ctrl: true, ..Default::default() },
+        key_code: 88,
+        char_code: 0,
+    };
     assert!(!w.dispatch_event(None, key.clone()) || true);
     let d = w.document().root();
     assert!(!w.dispatch_event(Some(d), key));
@@ -147,7 +157,10 @@ fn excepciones_y_errores() {
 #[test]
 fn la_consola_lleva_la_traza() {
     let (mut w, sh) = window();
-    js(&mut w, "function interna() { null.x; } function externa() { interna(); } setTimeout(externa, 0); Promise.resolve().then(function enPromesa() { undefined(); });");
+    js(
+        &mut w,
+        "function interna() { null.x; } function externa() { interna(); } setTimeout(externa, 0); Promise.resolve().then(function enPromesa() { undefined(); });",
+    );
     sh.now.set(sh.now.get() + 1.0);
     w.run_tasks(100);
     let e = errors(&sh);
@@ -159,7 +172,8 @@ fn la_consola_lleva_la_traza() {
 
 #[test]
 fn el_presupuesto_agotado_dice_donde() {
-    let (mut w, sh) = window_with("<!DOCTYPE html><body></body>", WindowOptions { task_time_limit: std::time::Duration::from_millis(50), ..Default::default() });
+    let (mut w, sh) =
+        window_with("<!DOCTYPE html><body></body>", WindowOptions { task_time_limit: std::time::Duration::from_millis(50), ..Default::default() });
     assert!(w.eval("function gira() { for (;;) {} } gira()", "bucle.js").is_err());
     let e = errors(&sh);
     let m = e.iter().find(|m| m.contains("time budget")).expect("aviso");
@@ -217,12 +231,36 @@ fn popovers_segun_el_estandar() {
     check(&mut w, "eq(log.filter(x => x.includes(':t:')).join(), 'p:t:open,m:t:open,q:t:open'); log.length = 0;");
     // Un clic fuera cierra los `auto` (no los manuales); Escape cierra el de encima.
     let fuera = w.document().element_by_id("fuera").unwrap();
-    let down = |n| (Some(n), TrustedEvent::Pointer { kind: "pointerdown".into(), data: MouseData::default(), pointer_id: 1, pointer_type: "mouse".into(), width: 1.0, height: 1.0, pressure: 0.5, is_primary: true });
+    let down = |n| {
+        (
+            Some(n),
+            TrustedEvent::Pointer {
+                kind: "pointerdown".into(),
+                data: MouseData::default(),
+                pointer_id: 1,
+                pointer_type: "mouse".into(),
+                width: 1.0,
+                height: 1.0,
+                pressure: 0.5,
+                is_primary: true,
+            },
+        )
+    };
     let dentro = w.document().element_by_id("dentro").unwrap();
     let (t, e) = down(dentro);
     w.dispatch_event(t, e);
     check(&mut w, "eq([p, q, m].map(e => e.matches(':popover-open')).join(), 'true,false,true')");
-    let esc = TrustedEvent::Keyboard { kind: "keydown".into(), key: "Escape".into(), code: "Escape".into(), location: 0, repeat: false, is_composing: false, modifiers: Modifiers::default(), key_code: 27, char_code: 0 };
+    let esc = TrustedEvent::Keyboard {
+        kind: "keydown".into(),
+        key: "Escape".into(),
+        code: "Escape".into(),
+        location: 0,
+        repeat: false,
+        is_composing: false,
+        modifiers: Modifiers::default(),
+        key_code: 27,
+        char_code: 0,
+    };
     w.dispatch_event(None, esc);
     check(&mut w, "eq(p.matches(':popover-open') + ' ' + m.matches(':popover-open'), 'false true'); p.showPopover();");
     let (t, e) = down(fuera);

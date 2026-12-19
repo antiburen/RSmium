@@ -43,10 +43,11 @@ impl Document {
             return *s;
         }
         match self.element(id) {
-            Some(e) if e.namespace == Namespace::Html && {
-                let n = e.name.as_str();
-                n.contains('-') && is_valid_custom_element_name(&n)
-            } =>
+            Some(e)
+                if e.namespace == Namespace::Html && {
+                    let n = e.name.as_str();
+                    n.contains('-') && is_valid_custom_element_name(&n)
+                } =>
             {
                 CustomState::Undefined
             }

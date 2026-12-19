@@ -163,9 +163,7 @@ fn combinators() {
     assert_eq!(all(&doc, "html body .a > .a ~ span + .c"), ["p3"]);
     assert_eq!(all(&doc, "div ~ ul > li + li"), ["l2", "l3", "l4", "l5"]);
     // Hay que retroceder: el primer `div` candidato no siempre sirve.
-    let doc = dom(
-        "<html><div class=x id=a><div id=b><div class=y id=c><span id=s></span></div></div></div></html>",
-    );
+    let doc = dom("<html><div class=x id=a><div id=b><div class=y id=c><span id=s></span></div></div></div></html>");
     assert_eq!(all(&doc, ".x > div .y span"), ["s"]);
     assert_eq!(all(&doc, ".x div > span"), ["s"]);
     assert_eq!(all(&doc, "div > div > div > div span"), Vec::<String>::new());
@@ -254,15 +252,11 @@ fn structural_pseudo_classes() {
 
 #[test]
 fn state_pseudo_classes_come_from_the_integrator() {
-    let doc =
-        dom("<html><a id=a href=x><b id=b></b></a><input id=i><button id=btn></button></html>");
+    let doc = dom("<html><a id=a href=x><b id=b></b></a><input id=i><button id=btn></button></html>");
     let mut st = States::default();
     st.0.insert(by_id(&doc, "a"), StateFlags::HOVER | StateFlags::FOCUS_WITHIN);
     st.0.insert(by_id(&doc, "b"), StateFlags::HOVER | StateFlags::ACTIVE);
-    st.0.insert(
-        by_id(&doc, "i"),
-        StateFlags::FOCUS | StateFlags::FOCUS_VISIBLE | StateFlags::INVALID,
-    );
+    st.0.insert(by_id(&doc, "i"), StateFlags::FOCUS | StateFlags::FOCUS_VISIBLE | StateFlags::INVALID);
     assert_eq!(all_with(&doc, &st, ":hover"), ["a", "b"]);
     assert_eq!(all_with(&doc, &st, ":active"), ["b"]);
     assert_eq!(all_with(&doc, &st, ":focus"), ["i"]);
@@ -341,10 +335,7 @@ fn visited_is_never_visible_to_scripts() {
     assert_eq!(engine.style(v).unwrap().property_value("color"), "rgb(0, 0, 255)");
     assert_eq!(engine.style(v).unwrap().property_value("width"), "1px");
     assert_eq!(engine.style(b).unwrap().property_value("color"), "rgb(0, 0, 255)");
-    assert_eq!(
-        engine.computed_style(&doc, &st, v, None).unwrap().property_value("color"),
-        "rgb(0, 0, 255)"
-    );
+    assert_eq!(engine.computed_style(&doc, &st, v, None).unwrap().property_value("color"), "rgb(0, 0, 255)");
     let paint = engine.visited_colors(v).unwrap();
     assert_eq!(paint.color.to_rgba8(), [255, 0, 0, 255]);
     // El alfa sale del estilo normal: un fondo transparente sigue siendolo.
@@ -361,10 +352,7 @@ fn query_api() {
     assert_eq!(query_selector(&doc, &NoState, doc.root(), &sel("li.sel")), Some(by_id(&doc, "l2")));
     assert_eq!(query_selector(&doc, &NoState, d1, &sel("li")), None);
     // El elemento de partida no se incluye, pero si cuenta para los combinadores.
-    assert_eq!(
-        ids(&doc, &query_selector_all(&doc, &NoState, d1, &sel("div > p, div"))),
-        ["p1", "p2", "p3"]
-    );
+    assert_eq!(ids(&doc, &query_selector_all(&doc, &NoState, d1, &sel("div > p, div"))), ["p1", "p2", "p3"]);
     assert_eq!(ids(&doc, &query_selector_all(&doc, &NoState, d1, &sel(":scope > .a"))), ["p1"]);
     assert!(matches(&doc, &NoState, p3, &sel("div > .c")));
     assert!(!matches(&doc, &NoState, p3, &sel("div > .c::before")));
@@ -384,9 +372,7 @@ fn quirks_mode_ignores_case_of_classes_and_ids() {
 
 #[test]
 fn namespaces() {
-    let doc = dom(
-        "<html><a id=h></a><svg:svg id=s><svg:a id=sa></svg:a><svg:linearGradient id=g></svg:linearGradient></svg:svg></html>",
-    );
+    let doc = dom("<html><a id=h></a><svg:svg id=s><svg:a id=sa></svg:a><svg:linearGradient id=g></svg:linearGradient></svg:svg></html>");
     assert_eq!(all(&doc, "a"), ["h", "sa"]);
     // Fuera de HTML los nombres distinguen mayusculas.
     assert_eq!(all(&doc, "lineargradient"), Vec::<String>::new());
@@ -397,18 +383,9 @@ fn namespaces() {
         "@namespace url(http://www.w3.org/1999/xhtml); @namespace svg url(http://www.w3.org/2000/svg);
          a { top: 1px } svg|a { left: 2px } *|a { right: 3px }",
     );
-    assert_eq!(
-        (value(&doc, &e, "h", "top"), value(&doc, &e, "sa", "top")),
-        ("1px".into(), "auto".into())
-    );
-    assert_eq!(
-        (value(&doc, &e, "h", "left"), value(&doc, &e, "sa", "left")),
-        ("auto".into(), "2px".into())
-    );
-    assert_eq!(
-        (value(&doc, &e, "h", "right"), value(&doc, &e, "sa", "right")),
-        ("3px".into(), "3px".into())
-    );
+    assert_eq!((value(&doc, &e, "h", "top"), value(&doc, &e, "sa", "top")), ("1px".into(), "auto".into()));
+    assert_eq!((value(&doc, &e, "h", "left"), value(&doc, &e, "sa", "left")), ("auto".into(), "2px".into()));
+    assert_eq!((value(&doc, &e, "h", "right"), value(&doc, &e, "sa", "right")), ("3px".into(), "3px".into()));
 }
 
 #[test]
@@ -426,18 +403,9 @@ fn pseudo_elements_get_their_own_style() {
     assert_eq!(before.property_value("display"), "inline");
     // Sin `content`, `::after` no existe.
     assert!(e.pseudo_style(p, PseudoElement::After).is_none());
-    assert_eq!(
-        e.pseudo_style(p, PseudoElement::FirstLine).unwrap().property_value("color"),
-        "rgb(1, 1, 1)"
-    );
-    assert_eq!(
-        e.pseudo_style(p, PseudoElement::Selection).unwrap().property_value("background-color"),
-        "rgb(255, 255, 0)"
-    );
-    assert_eq!(
-        e.pseudo_style(by_id(&doc, "li"), PseudoElement::Marker).unwrap().property_value("color"),
-        "rgb(0, 128, 0)"
-    );
+    assert_eq!(e.pseudo_style(p, PseudoElement::FirstLine).unwrap().property_value("color"), "rgb(1, 1, 1)");
+    assert_eq!(e.pseudo_style(p, PseudoElement::Selection).unwrap().property_value("background-color"), "rgb(255, 255, 0)");
+    assert_eq!(e.pseudo_style(by_id(&doc, "li"), PseudoElement::Marker).unwrap().property_value("color"), "rgb(0, 128, 0)");
     assert!(e.pseudo_style(p, PseudoElement::Marker).is_none());
     let ph = e.pseudo_style(by_id(&doc, "i"), PseudoElement::Placeholder).unwrap();
     assert_eq!(ph.property_value("top"), "5px");

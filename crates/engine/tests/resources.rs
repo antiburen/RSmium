@@ -177,7 +177,10 @@ fn web_fonts_survive_style_sheet_changes() {
     let mut t = Test::scripted();
     t.resource("https://example.test/dir/f.woff2", "font/woff2", b"no es una fuente").resource("https://example.test/dir/g.woff2", "font/woff2", b"tampoco");
     t.page.load_document(&mut t.host, &head("https://example.test/dir/page.html", "text/html"), t.script.clone());
-    t.page.document_data(&mut t.host, b"<!DOCTYPE html><head><style id=v>@font-face{font-family:F;src:url(f.woff2)} p{font-family:F}</style></head><p>texto</p><b>otro</b>");
+    t.page.document_data(
+        &mut t.host,
+        b"<!DOCTYPE html><head><style id=v>@font-face{font-family:F;src:url(f.woff2)} p{font-family:F}</style></head><p>texto</p><b>otro</b>",
+    );
     t.page.document_end(&mut t.host, false);
     t.tick(0).paint();
     assert_eq!(t.urls(), ["https://example.test/dir/f.woff2"]);
@@ -242,7 +245,10 @@ fn unrendered_text_does_not_request_web_fonts() {
 fn text_added_by_script_requests_fonts_after_a_layout_query() {
     let mut t = Test::scripted();
     t.page.load_document(&mut t.host, &head("https://example.test/dir/page.html", "text/html"), t.script.clone());
-    t.page.document_data(&mut t.host, b"<!DOCTYPE html><style>@font-face{font-family:F;src:url(cir.woff2);unicode-range:U+0400-04FF} body{font-family:F,Arial}</style><p id=p>hola</p>");
+    t.page.document_data(
+        &mut t.host,
+        b"<!DOCTYPE html><style>@font-face{font-family:F;src:url(cir.woff2);unicode-range:U+0400-04FF} body{font-family:F,Arial}</style><p id=p>hola</p>",
+    );
     t.page.document_end(&mut t.host, false);
     t.tick(0).paint();
     assert!(t.urls().is_empty());

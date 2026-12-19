@@ -413,11 +413,11 @@ use connect::address_space
 use error::{BlockReason, CertErrorKind, NetError, TimeoutPhase}
 use headers::Headers
 use policy::{CHROME_MAJOR, compute_referrer, default_user_agent}
-use request::{ AddressSpace, Body, CacheMode, CredentialsMode, Destination, Method, Mode, RedirectMode, ReferrerPolicy, Request }
+use request::{AddressSpace, Body, CacheMode, CredentialsMode, Destination, Method, Mode, RedirectMode, ReferrerPolicy, Request}
 use response::{Canceller, ContentRange, Event, Fetch, HttpVersion, ResponseHead, ResponseType, SecurityInfo}
 use rsm_sys::tls::{CertificateInfo, ConnectionInfo, TlsVersion}
 use schemes::{DataUrl, parse_data_url}
-use ws::{MAX_MESSAGE as WS_MAX_MESSAGE, MAX_QUEUED_OUT as WS_MAX_QUEUED_OUT, SendError as WsSendError, WebSocket, WsController, WsEvent, WsRequest, valid_close_code as ws_valid_close_code}
+use ws::{ MAX_MESSAGE as WS_MAX_MESSAGE, MAX_QUEUED_OUT as WS_MAX_QUEUED_OUT, SendError as WsSendError, WebSocket, WsController, WsEvent, WsRequest, valid_close_code as ws_valid_close_code }
 ws: SendError::Closed
 ws: SendError::Full
 ws: SendError::TooBig

@@ -82,7 +82,11 @@ fn main() {
             let req = String::from_utf8_lossy(&buf).to_string();
             let path = req.split_whitespace().nth(1).unwrap_or("/");
             let (w, h, ..) = size;
-            let html = |attrs: &str| format!("<!DOCTYPE html><title>medios</title><body style='margin:0;background:#222'><video {attrs} src=/v.mp4 width={w} height={h} style='display:block'></video>");
+            let html = |attrs: &str| {
+                format!(
+                    "<!DOCTYPE html><title>medios</title><body style='margin:0;background:#222'><video {attrs} src=/v.mp4 width={w} height={h} style='display:block'></video>"
+                )
+            };
             let page = match path {
                 "/" => Some(html("muted autoplay loop")),
                 "/controles" => Some(html("controls muted autoplay loop")),
@@ -94,7 +98,8 @@ fn main() {
                 }
             };
             if let Some(p) = page {
-                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{p}", p.len()).as_bytes());
+                let _ = s
+                    .write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{p}", p.len()).as_bytes());
                 return;
             }
             let Ok(mut f) = std::fs::File::open(&file) else { return };

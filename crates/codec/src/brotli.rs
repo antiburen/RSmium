@@ -2,27 +2,21 @@
 //! comando son unidades atomicas: si falta entrada se restauran el lector de bits,
 //! el estado del bloque y la salida al punto de control anterior.
 
+use crate::Error;
 use crate::bits::Bits;
 use crate::brotli_tables::{LUT0, LUT1, LUT2, TRANSFORMS};
 use crate::huff::Huff;
 use crate::window::Window;
-use crate::Error;
 
 static DICT: &[u8; 122784] = include_bytes!("brotli_dict.bin");
 const NDBITS: [u8; 25] = [0, 0, 0, 0, 10, 10, 11, 11, 10, 10, 10, 10, 10, 9, 9, 8, 7, 7, 8, 7, 7, 6, 6, 5, 5];
 const FLUSH_AT: usize = 1 << 18;
 
-const BC_BASE: [u32; 26] = [
-    1, 5, 9, 13, 17, 25, 33, 41, 49, 65, 81, 97, 113, 145, 177, 209, 241, 305, 369, 497, 753, 1265, 2289, 4337, 8433, 16625,
-];
+const BC_BASE: [u32; 26] = [1, 5, 9, 13, 17, 25, 33, 41, 49, 65, 81, 97, 113, 145, 177, 209, 241, 305, 369, 497, 753, 1265, 2289, 4337, 8433, 16625];
 const BC_EXTRA: [u8; 26] = [2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 24];
-const INS_BASE: [u32; 24] = [
-    0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594,
-];
+const INS_BASE: [u32; 24] = [0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594];
 const INS_EXTRA: [u8; 24] = [0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24];
-const COPY_BASE: [u32; 24] = [
-    2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118,
-];
+const COPY_BASE: [u32; 24] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118];
 const COPY_EXTRA: [u8; 24] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24];
 // Por celda (cmd >> 6): grupo de insercion y de copia.
 const CELL_INS: [u8; 11] = [0, 0, 0, 0, 8, 8, 0, 16, 8, 16, 16];
@@ -382,11 +376,7 @@ fn read_prefix(br: &mut Bits, alpha: usize) -> Result<Huff, Error> {
     if num != 1 && space != 0 {
         return Err(Error::Corrupt("codigos de longitud"));
     }
-    let clh = if num == 1 {
-        Huff::single(cl.iter().position(|&x| x != 0).unwrap_or(0) as u32)
-    } else {
-        Huff::build(&cl, 8, true)?
-    };
+    let clh = if num == 1 { Huff::single(cl.iter().position(|&x| x != 0).unwrap_or(0) as u32) } else { Huff::build(&cl, 8, true)? };
     let mut lens = vec![0u8; alpha];
     let (mut sym, mut prev, mut rep, mut rep_len) = (0usize, 8u8, 0usize, 0u8);
     let mut space = 32768i32;

@@ -79,9 +79,7 @@ fn important_and_duplicates() {
     assert_eq!(b.css_text(), "color: rgb(255, 0, 0) !important; top: 2px !important;");
     assert!(b.property_is_important("color"));
     // `!important` mal colocado invalida la declaracion.
-    assert!(
-        style_rule(&rules("a { color: red !important blue; top: !important }")[0]).block.is_empty()
-    );
+    assert!(style_rule(&rules("a { color: red !important blue; top: !important }")[0]).block.is_empty());
 }
 
 #[test]
@@ -118,21 +116,7 @@ fn at_rules_structure() {
         .collect();
     assert_eq!(
         names,
-        [
-            "import",
-            "import",
-            "namespace",
-            "layer-statement",
-            "media",
-            "supports",
-            "layer",
-            "font-face",
-            "keyframes",
-            "container",
-            "page",
-            "unknown",
-            "unknown"
-        ]
+        ["import", "import", "namespace", "layer-statement", "media", "supports", "layer", "font-face", "keyframes", "container", "page", "unknown", "unknown"]
     );
     let CssRule::Import(imp) = &r[1] else { panic!() };
     assert_eq!(&*imp.url.url, "b.css");
@@ -142,10 +126,7 @@ fn at_rules_structure() {
     assert!(enabled);
     let CssRule::Keyframes(k) = &r[8] else { panic!() };
     assert_eq!(&*k.name, "spin");
-    assert_eq!(
-        k.frames.iter().map(|f| f.offsets.clone()).collect::<Vec<_>>(),
-        [vec![0.0], vec![0.5, 0.75], vec![1.0]]
-    );
+    assert_eq!(k.frames.iter().map(|f| f.offsets.clone()).collect::<Vec<_>>(), [vec![0.0], vec![0.5, 0.75], vec![1.0]]);
 }
 
 #[test]
@@ -189,9 +170,7 @@ fn font_face_descriptors() {
     let CssRule::FontFace(f) = &r[0] else { panic!() };
     assert_eq!(&*f.family, "My Font");
     assert_eq!(f.sources.len(), 2);
-    assert!(
-        matches!(&f.sources[0], FontSource::Url { url, format: Some(fmt) } if &*url.url == "a.woff2" && &**fmt == "woff2")
-    );
+    assert!(matches!(&f.sources[0], FontSource::Url { url, format: Some(fmt) } if &*url.url == "a.woff2" && &**fmt == "woff2"));
     assert!(matches!(&f.sources[1], FontSource::Local(n) if &**n == "Arial Bold"));
     assert_eq!(f.weight, (100.0, 900.0));
     assert_eq!(f.stretch, (75.0, 125.0));
@@ -213,17 +192,13 @@ fn nesting_basic() {
 #[test]
 fn nesting_declarations_vs_rules() {
     // `a:hover` parece una declaracion; al no serlo, se reinterpreta como regla.
-    let r = rules(
-        "div { color: red; a:hover { top: 1px } span { top: 2px } left: 3px; b:not(.x) { top: 4px } }",
-    );
+    let r = rules("div { color: red; a:hover { top: 1px } span { top: 2px } left: 3px; b:not(.x) { top: 4px } }");
     let div = style_rule(&r[0]);
     assert_eq!(div.block.css_text(), "color: rgb(255, 0, 0);");
     assert_eq!(div.rules.len(), 4);
     assert_eq!(style_rule(&div.rules[0]).selectors.to_css(), "& a:hover");
     // Las declaraciones tras una regla anidada conservan su posicion en la cascada.
-    assert!(
-        matches!(&div.rules[2], CssRule::NestedDeclarations(b) if b.css_text() == "left: 3px;")
-    );
+    assert!(matches!(&div.rules[2], CssRule::NestedDeclarations(b) if b.css_text() == "left: 3px;"));
     // Una declaracion invalida no arrastra a la regla siguiente.
     let r = rules("div { colr: red; a { top: 1px } }");
     assert_eq!(style_rule(&r[0]).rules.len(), 1);
@@ -250,17 +225,13 @@ fn nesting_applies_through_conditional_groups() {
 #[test]
 fn nested_specificity_uses_parent_list() {
     // `&` vale lo que el selector mas especifico de la lista padre, como `:is()`.
-    let (doc, e) = styled(
-        "<html><body><div class=a id=x><p id=p class=q></p></div></body></html>",
-        "#zzz, .a { p { top: 1px } } .a .q.q { top: 2px }",
-    );
+    let (doc, e) = styled("<html><body><div class=a id=x><p id=p class=q></p></div></body></html>", "#zzz, .a { p { top: 1px } } .a .q.q { top: 2px }");
     assert_eq!(value(&doc, &e, "p", "top"), "1px");
 }
 
 #[test]
 fn top_level_ampersand_is_scope() {
-    let (doc, e) =
-        styled("<html id=h><body id=b></body></html>", "& { top: 1px } & > body { left: 2px }");
+    let (doc, e) = styled("<html id=h><body id=b></body></html>", "& { top: 1px } & > body { left: 2px }");
     assert_eq!(value(&doc, &e, "h", "top"), "1px");
     assert_eq!(value(&doc, &e, "b", "left"), "2px");
 }

@@ -193,16 +193,16 @@ mod builtins;
 mod eval;
 mod fast;
 mod heap;
-mod intl;
 mod interp;
+mod intl;
 mod modules;
 mod object;
 mod ops;
 mod perfil;
 mod runtime;
 
-pub use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_compile};
 pub use api::{CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType};
+pub use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_compile};
 pub use modules::{DynamicImport, ModuleId, ModuleRequest};
 pub use runtime::{Limits, MAX_REALMS, Runtime};
 pub use value::Value;

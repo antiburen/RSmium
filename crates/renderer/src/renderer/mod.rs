@@ -13,12 +13,12 @@ pub mod page;
 pub mod provisional;
 pub mod webgl;
 
-use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
 use compositor::{Msg, Positions};
+use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
 use rsm_engine::host::WsNotice;
 use rsm_protocol::{
-    Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DialogKind, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION, PageId,
-    PermissionKind, PlayerId, Rect, RequestId, StorageOp, ToBrowser, ToRenderer, limits,
+    Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DialogKind, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION,
+    PageId, PermissionKind, PlayerId, Rect, RequestId, StorageOp, ToBrowser, ToRenderer, limits,
 };
 use rsm_sys::ipc::{Channel, Limits};
 use rsm_sys::sandbox;
@@ -44,7 +44,12 @@ const INIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Limites del canal del lado del renderer.
 pub fn channel_limits() -> Limits {
-    Limits { max_message: limits::MAX_TO_RENDERER.max(limits::MAX_TO_BROWSER) + 1024, max_queued_bytes: 64 << 20, write_timeout: Some(Duration::from_secs(20)), read_timeout: None }
+    Limits {
+        max_message: limits::MAX_TO_RENDERER.max(limits::MAX_TO_BROWSER) + 1024,
+        max_queued_bytes: 64 << 20,
+        write_timeout: Some(Duration::from_secs(20)),
+        read_timeout: None,
+    }
 }
 
 /// Punto de entrada del proceso hijo. Comprueba el aislamiento antes de leer nada.
@@ -166,7 +171,17 @@ fn next(backlog: &mut VecDeque<Wake>) -> Option<Wake> {
     let barrier = |w: &Wake| {
         matches!(
             w,
-            Wake::Message(T::LoadDocument { .. } | T::Resize { .. } | T::Visibility { .. } | T::CreatePage { .. } | T::ClosePage { .. } | T::Zoom { .. } | T::Shutdown {} | T::RestoreSameDocument { .. } | T::DialogReply { .. })
+            Wake::Message(
+                T::LoadDocument { .. }
+                    | T::Resize { .. }
+                    | T::Visibility { .. }
+                    | T::CreatePage { .. }
+                    | T::ClosePage { .. }
+                    | T::Zoom { .. }
+                    | T::Shutdown {}
+                    | T::RestoreSameDocument { .. }
+                    | T::DialogReply { .. }
+            )
         )
     };
     let at = backlog.iter().take(PRIORITY_SCAN).position(|w| input(w) || barrier(w)).filter(|i| input(&backlog[*i]));
@@ -558,10 +573,7 @@ impl Process {
                     engine.set_media_formats(&self.formats);
                 }
                 let ctx = PageCtx { id: *page, doc: 0, fonts: self.fonts.clone(), out: Vec::new(), dirty: true, raf: false, next_id: 0 };
-                self.pages.insert(
-                    *page,
-                    Page { engine, ctx, visible: *visible, next_tick: None, asked: false, frame: false, in_flight: None, frozen: false },
-                );
+                self.pages.insert(*page, Page { engine, ctx, visible: *visible, next_tick: None, asked: false, frame: false, in_flight: None, frozen: false });
                 return true;
             }
             T::ClosePage { page } => {
@@ -605,8 +617,7 @@ impl Process {
             | T::WsFailed { page, .. }
             | T::WsClosed { page, .. }
             | T::AutofillFill { page, .. }
-            | T::TestEval { page, .. }
-            => *page,
+            | T::TestEval { page, .. } => *page,
         };
         let Some(p) = self.pages.get_mut(&page_id) else { return true };
         let (e, h) = (&mut p.engine, &mut p.ctx);

@@ -37,9 +37,61 @@ pub fn constants(rt: &mut Runtime, class: ClassId, list: &[(&str, u16)]) -> Res<
 
 /// Elementos HTML conocidos sin interfaz propia (no son `HTMLUnknownElement`).
 const KNOWN_PLAIN: &[&str] = &[
-    "abbr", "address", "article", "aside", "b", "bdi", "bdo", "cite", "code", "dd", "dfn", "dt", "em", "figcaption", "figure", "footer", "header", "hgroup", "i", "kbd",
-    "main", "mark", "nav", "noscript", "rp", "rt", "ruby", "s", "samp", "search", "section", "small", "strong", "sub", "summary", "sup", "u", "var", "wbr", "acronym",
-    "basefont", "big", "center", "nobr", "noembed", "noframes", "plaintext", "rb", "rtc", "strike", "tt", "listing", "xmp", "menuitem", "slot",
+    "abbr",
+    "address",
+    "article",
+    "aside",
+    "b",
+    "bdi",
+    "bdo",
+    "cite",
+    "code",
+    "dd",
+    "dfn",
+    "dt",
+    "em",
+    "figcaption",
+    "figure",
+    "footer",
+    "header",
+    "hgroup",
+    "i",
+    "kbd",
+    "main",
+    "mark",
+    "nav",
+    "noscript",
+    "rp",
+    "rt",
+    "ruby",
+    "s",
+    "samp",
+    "search",
+    "section",
+    "small",
+    "strong",
+    "sub",
+    "summary",
+    "sup",
+    "u",
+    "var",
+    "wbr",
+    "acronym",
+    "basefont",
+    "big",
+    "center",
+    "nobr",
+    "noembed",
+    "noframes",
+    "plaintext",
+    "rb",
+    "rtc",
+    "strike",
+    "tt",
+    "listing",
+    "xmp",
+    "menuitem",
+    "slot",
 ];
 
 /// Interfaz de un elemento HTML con ese nombre local.
@@ -71,11 +123,7 @@ pub(crate) fn class_for_node(cx: &Cx, d: &Document, n: NodeId) -> ClassId {
                     if *name == *"slot" {
                         return c.get("HTMLSlotElement");
                     }
-                    if name.contains('-') || KNOWN_PLAIN.contains(&&*name) {
-                        c.get("HTMLElement")
-                    } else {
-                        c.get("HTMLUnknownElement")
-                    }
+                    if name.contains('-') || KNOWN_PLAIN.contains(&&*name) { c.get("HTMLElement") } else { c.get("HTMLUnknownElement") }
                 }
                 Namespace::Svg => crate::elements::svg_interface(&name).map_or_else(|| c.get("SVGElement"), |i| c.get(i)),
                 Namespace::MathMl => c.get("MathMLElement"),

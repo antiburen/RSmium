@@ -131,27 +131,16 @@ pub(crate) struct Cache {
 
 impl Cache {
     pub fn get(&self, c: &Constraint) -> Option<u32> {
-        let v = if c.h.is_none() {
-            &self.open
-        } else {
-            &self.fixed
-        };
+        let v = if c.h.is_none() { &self.open } else { &self.fixed };
         v.iter().find(|e| e.0 == *c).map(|e| e.1)
     }
     /// Cualquier medida guardada, mejor si es con ese ancho.
     pub fn any(&self, w: f32) -> Option<u32> {
         let all = || self.fixed.iter().chain(&self.open).rev();
-        all()
-            .find(|e| e.0.w == w)
-            .or_else(|| all().next())
-            .map(|e| e.1)
+        all().find(|e| e.0.w == w).or_else(|| all().next()).map(|e| e.1)
     }
     pub fn put(&mut self, c: Constraint, f: u32) {
-        let v = if c.h.is_none() {
-            &mut self.open
-        } else {
-            &mut self.fixed
-        };
+        let v = if c.h.is_none() { &mut self.open } else { &mut self.fixed };
         if v.len() >= CACHE_ENTRIES {
             v.remove(0);
         }
@@ -322,10 +311,7 @@ impl Tree {
         self.slots.get(n.index())?.as_ref().filter(|s| s.node == n)
     }
     fn slot_mut(&mut self, n: NodeId) -> Option<&mut Slot> {
-        self.slots
-            .get_mut(n.index())?
-            .as_mut()
-            .filter(|s| s.node == n)
+        self.slots.get_mut(n.index())?.as_mut().filter(|s| s.node == n)
     }
     fn slot_entry(&mut self, n: NodeId) -> &mut Slot {
         let i = n.index();
@@ -336,13 +322,7 @@ impl Tree {
         if s.as_ref().is_some_and(|s| s.node != n) {
             *s = None;
         }
-        s.get_or_insert(Slot {
-            node: n,
-            style: None,
-            bx: NONE,
-            dirty: true,
-            kid_dirty: true,
-        })
+        s.get_or_insert(Slot { node: n, style: None, bx: NONE, dirty: true, kid_dirty: true })
     }
 
     /// Caja principal de un elemento o nodo de texto.
@@ -395,10 +375,7 @@ impl Tree {
         if same && !pseudo {
             return;
         }
-        let paint = !pseudo
-            && bx != NONE
-            && !self.b(bx).is(SPILLED)
-            && matches!((&s.style, &new), (Some(a), Some(b)) if only_paint_differs(a, b));
+        let paint = !pseudo && bx != NONE && !self.b(bx).is(SPILLED) && matches!((&s.style, &new), (Some(a), Some(b)) if only_paint_differs(a, b));
         if !paint {
             self.mark(doc, node);
             return;
@@ -429,36 +406,22 @@ impl Tree {
                 return None;
             }
             let raw = &self.b(bx).raw;
-            raw.iter()
-                .map(|&c| self.b(c))
-                .find(|c| c.part == part && c.node == Some(node))
-                .map(|c| &c.style)
+            raw.iter().map(|&c| self.b(c)).find(|c| c.part == part && c.node == Some(node)).map(|c| &c.style)
         };
         // El estilo guardado de una vineta lleva ajustes propios: se miran sus partes.
         let marker = old(Part::Marker).is_some_and(|a| {
             own || styles
                 .pseudo_style(node, PseudoElement::Marker)
-                .is_none_or(|b| {
-                    a.font != b.font
-                        || a.text.color != b.text.color
-                        || a.misc.content != b.misc.content
-                })
+                .is_none_or(|b| a.font != b.font || a.text.color != b.text.color || a.misc.content != b.misc.content)
         });
         marker
-            || [
-                (Part::Before, PseudoElement::Before),
-                (Part::After, PseudoElement::After),
-            ]
-            .into_iter()
-            .any(
+            || [(Part::Before, PseudoElement::Before), (Part::After, PseudoElement::After)].into_iter().any(
                 // Uno con `display: none` no tiene caja: no cuenta.
                 |(part, p)| match (old(part), shown_pseudo(styles, node, p)) {
                     (None, None) => false,
                     // Las variables ya estan sustituidas en los valores: si solo cambia su mapa, la
                     // caja del pseudoelemento no cambia.
-                    (Some(a), Some(b)) => {
-                        !Rc::ptr_eq(a, &b) && **a != *b && (a.original_display != b.original_display || !a.diff(&b).is_empty())
-                    }
+                    (Some(a), Some(b)) => !Rc::ptr_eq(a, &b) && **a != *b && (a.original_display != b.original_display || !a.diff(&b).is_empty()),
                     _ => true,
                 },
             )
@@ -544,17 +507,9 @@ impl Tree {
         };
         let visible = |o: (Overflow, Overflow)| o.0 == Overflow::Visible && o.1 == o.0;
         let is_body = |c: &NodeId| doc.element(*c).is_some_and(|e| e.is_html("body"));
-        let body = self
-            .b(self.root)
-            .node
-            .and_then(|h| doc.children(h).find(is_body))
-            .and_then(|n| self.box_of(n));
+        let body = self.b(self.root).node.and_then(|h| doc.children(h).find(is_body)).and_then(|n| self.box_of(n));
         self.body = body;
-        let from = if !visible(of(self, self.root)) {
-            Some(self.root)
-        } else {
-            body.filter(|&b| !visible(of(self, b)))
-        };
+        let from = if !visible(of(self, self.root)) { Some(self.root) } else { body.filter(|&b| !visible(of(self, b))) };
         if let Some(f) = from {
             self.viewport_overflow = of(self, f);
         }
@@ -596,13 +551,7 @@ impl Tree {
         (self.boxes.len() - 1) as u32
     }
 
-    fn new_box(
-        &self,
-        node: Option<NodeId>,
-        part: Part,
-        kind: Kind,
-        style: Rc<ComputedStyle>,
-    ) -> LBox {
+    fn new_box(&self, node: Option<NodeId>, part: Part, kind: Kind, style: Rc<ComputedStyle>) -> LBox {
         LBox {
             node,
             part,
@@ -659,16 +608,8 @@ impl Tree {
 
     fn build(&mut self, src: Source, top: NodeId, result: &mut Vec<u32>) {
         // Marco ficticio que recibe la caja raiz.
-        let mut frames = vec![Frame {
-            bx: NONE,
-            sink: 0,
-            out: Vec::new(),
-            next: None,
-            style: ComputedStyle::initial(),
-            depth: 0,
-            force: self.all_dirty,
-            after: None,
-        }];
+        let mut frames =
+            vec![Frame { bx: NONE, sink: 0, out: Vec::new(), next: None, style: ComputedStyle::initial(), depth: 0, force: self.all_dirty, after: None }];
         self.enter(src, top, &mut frames);
         while frames.len() > 1 {
             let i = frames.len() - 1;
@@ -680,11 +621,7 @@ impl Tree {
             let Some(mut f) = frames.pop() else { break };
             if let Some((node, st)) = f.after.take() {
                 let b = self.pseudo_box(src, node, Part::After, st);
-                if f.sink == i {
-                    f.out.push(b)
-                } else {
-                    frames[f.sink].out.push(b)
-                }
+                if f.sink == i { f.out.push(b) } else { frames[f.sink].out.push(b) }
             }
             if f.bx != NONE {
                 self.leave(f.bx, f.out);
@@ -711,13 +648,7 @@ impl Tree {
             if dirty || force || !Rc::ptr_eq(&x.style, &style) {
                 x.style = style;
                 x.touched = stamp;
-                x.flags = INLINE_LEVEL
-                    | if all_collapsible(text, &x.style) {
-                        EMPTY
-                    } else {
-                        0
-                    }
-                    | if only_white_space(text) { BLANK } else { 0 };
+                x.flags = INLINE_LEVEL | if all_collapsible(text, &x.style) { EMPTY } else { 0 } | if only_white_space(text) { BLANK } else { 0 };
             }
             old
         } else {
@@ -746,11 +677,7 @@ impl Tree {
         let style = styles.style(node);
         let s = self.slot_entry(node);
         let (old, dirty) = (s.bx, s.dirty);
-        let clean = !force
-            && !dirty
-            && !s.kid_dirty
-            && old != NONE
-            && matches!((&s.style, &style), (Some(a), Some(b)) if Rc::ptr_eq(a, b));
+        let clean = !force && !dirty && !s.kid_dirty && old != NONE && matches!((&s.style, &style), (Some(a), Some(b)) if Rc::ptr_eq(a, b));
         (s.dirty, s.kid_dirty) = (false, false);
         s.style = style.clone();
         // Una caja que se reutiliza conserva sus pseudoelementos (y lo apuntado de ellos).
@@ -766,8 +693,7 @@ impl Tree {
         let is_root = frames.len() == 1;
         if style.layout.display == Display::Contents && !is_root && !maybe_replaced(e) {
             s.bx = NONE;
-            let pseudo =
-                [PseudoElement::Before, PseudoElement::After].map(|p| shown_pseudo(styles, node, p));
+            let pseudo = [PseudoElement::Before, PseudoElement::After].map(|p| shown_pseudo(styles, node, p));
             let [before, after] = pseudo.clone();
             if pseudo.iter().any(Option::is_some) {
                 self.loose.insert(node, pseudo);
@@ -803,11 +729,7 @@ impl Tree {
             return;
         }
         let force = force || realigned || (old != NONE && !same_parent);
-        let natural = if maybe_replaced(e) {
-            repl.natural_size(doc, node, &style)
-        } else {
-            None
-        };
+        let natural = if maybe_replaced(e) { repl.natural_size(doc, node, &style) } else { None };
         let in_flex = up_box != NONE && matches!(self.b(up_box).kind, Kind::Flex | Kind::Grid);
         let (kind, flags) = classify(e, &style, natural.is_some(), in_flex, is_root);
         let spilled = depth >= MAX_BOX_DEPTH;
@@ -865,10 +787,7 @@ impl Tree {
                 return None;
             }
             let raw = &t.b(b).raw;
-            let p = raw
-                .iter()
-                .copied()
-                .find(|&c| t.b(c).part == part && t.b(c).node == Some(node));
+            let p = raw.iter().copied().find(|&c| t.b(c).part == part && t.b(c).node == Some(node));
             if let Some(p) = p {
                 t.bm(p).seen = stamp;
             }
@@ -887,8 +806,7 @@ impl Tree {
         }
         let [before, after] = shown;
         if let Some(p) = before {
-            let p = prior(self, Part::Before)
-                .unwrap_or_else(|| self.pseudo_box(src, node, Part::Before, p));
+            let p = prior(self, Part::Before).unwrap_or_else(|| self.pseudo_box(src, node, Part::Before, p));
             pre.push(p);
         }
         if let Some(p) = after {
@@ -931,12 +849,7 @@ impl Tree {
 
     fn text_box(&mut self, node: NodeId, text: Rc<str>, style: Rc<ComputedStyle>) -> u32 {
         let mut x = self.new_box(Some(node), Part::Anonymous, Kind::Text, style);
-        x.flags = INLINE_LEVEL
-            | if all_collapsible(&text, &x.style) {
-                EMPTY
-            } else {
-                0
-            };
+        x.flags = INLINE_LEVEL | if all_collapsible(&text, &x.style) { EMPTY } else { 0 };
         x.text = Some(text);
         self.alloc(x)
     }
@@ -949,12 +862,7 @@ impl Tree {
     }
 
     fn image_box(&mut self, node: NodeId, st: &ComputedStyle, n: NaturalSize) -> u32 {
-        let mut x = self.new_box(
-            Some(node),
-            Part::Anonymous,
-            Kind::Replaced,
-            Rc::new(anonymous(st)),
-        );
+        let mut x = self.new_box(Some(node), Part::Anonymous, Kind::Replaced, Rc::new(anonymous(st)));
         x.flags = INLINE_LEVEL | BFC;
         let b = self.alloc(x);
         self.natural.insert(b, n);
@@ -981,10 +889,7 @@ impl Tree {
                 ContentItem::Text(t) => t.clone(),
                 ContentItem::Attr(a) => src.doc.attr(node, a).unwrap_or("").into(),
                 ContentItem::Image(Image::Url(u)) => {
-                    let n = src
-                        .repl
-                        .image_size(u)
-                        .unwrap_or(NaturalSize::fixed(0.0, 0.0));
+                    let n = src.repl.image_size(u).unwrap_or(NaturalSize::fixed(0.0, 0.0));
                     kids.push(self.image_box(node, st, n));
                     continue;
                 }
@@ -1001,24 +906,14 @@ impl Tree {
                 n -= 1;
             }
             if n > 0 {
-                let text = if n < text.len() {
-                    text[..n].into()
-                } else {
-                    text
-                };
+                let text = if n < text.len() { text[..n].into() } else { text };
                 kids.push(self.text_box(node, text, st.clone()));
             }
         }
         kids
     }
 
-    fn marker_box(
-        &mut self,
-        src: Source,
-        node: NodeId,
-        item: &ComputedStyle,
-        st: Rc<ComputedStyle>,
-    ) -> Option<u32> {
+    fn marker_box(&mut self, src: Source, node: NodeId, item: &ComputedStyle, st: Rc<ComputedStyle>) -> Option<u32> {
         let inh = &item.inherited;
         let image = match &inh.list_style_image {
             Image::Url(u) => src.repl.image_size(u),
@@ -1030,11 +925,7 @@ impl Tree {
             return None;
         }
         let outside = inh.list_style_position == ListStylePosition::Outside;
-        let placed = if outside {
-            MARKER_OUT | BFC
-        } else {
-            INLINE_LEVEL
-        };
+        let placed = if outside { MARKER_OUT | BFC } else { INLINE_LEVEL };
         let symbol = matches!(&inh.list_style_type, ListStyleType::Named(n) if matches!(
             &*n.0, "disc" | "circle" | "square"
         ));
@@ -1061,8 +952,7 @@ impl Tree {
             vec![self.image_box(node, &st, n)]
         } else {
             let k = self.pending_text(node, st);
-            self.generated
-                .add_marker(node, k, inh.list_style_type.clone());
+            self.generated.add_marker(node, k, inh.list_style_type.clone());
             vec![k]
         };
         self.leave(b, kids);
@@ -1133,11 +1023,7 @@ impl Tree {
 
     fn table_part(&self, c: u32) -> bool {
         let x = self.b(c);
-        !x.is(FLOAT | OOF)
-            && (matches!(
-                x.kind,
-                Kind::RowGroup | Kind::Row | Kind::Col | Kind::ColGroup
-            ) || x.is(CELL | CAPTION))
+        !x.is(FLOAT | OOF) && (matches!(x.kind, Kind::RowGroup | Kind::Row | Kind::Col | Kind::ColGroup) || x.is(CELL | CAPTION))
     }
 
     /// Texto solo de espacios que se colapsan.
@@ -1212,21 +1098,10 @@ impl Tree {
         }
     }
 
-    fn arrange_items(
-        &mut self,
-        b: u32,
-        kids: &[u32],
-        flow: &mut Vec<u32>,
-        old: &mut HashMap<Seq, u32>,
-    ) {
+    fn arrange_items(&mut self, b: u32, kids: &[u32], flow: &mut Vec<u32>, old: &mut HashMap<Seq, u32>) {
         let mut run: Vec<u32> = Vec::new();
         for &c in kids.iter().chain(&[NONE]) {
-            let inline = c != NONE
-                && !self.b(c).is(OOF)
-                && matches!(
-                    self.b(c).kind,
-                    Kind::Text | Kind::Br | Kind::Wbr | Kind::Inline
-                );
+            let inline = c != NONE && !self.b(c).is(OOF) && matches!(self.b(c).kind, Kind::Text | Kind::Br | Kind::Wbr | Kind::Inline);
             if inline {
                 run.push(c);
                 continue;
@@ -1237,16 +1112,7 @@ impl Tree {
             if run.iter().any(|&r| !self.blank_text(r) && !(self.b(r).kind == Kind::Text && self.b(r).is(BLANK))) {
                 let mut pieces = Vec::new();
                 self.collect(b, &run, &mut pieces);
-                let seq = pieces
-                    .into_iter()
-                    .filter_map(|p| {
-                        if let Piece::Inline(s) = p {
-                            Some(s)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
+                let seq = pieces.into_iter().filter_map(|p| if let Piece::Inline(s) = p { Some(s) } else { None }).collect();
                 flow.push(self.seq_box(b, seq, BFC | ITEM, old));
             }
             run.clear();
@@ -1260,13 +1126,7 @@ impl Tree {
         }
     }
 
-    fn arrange_block(
-        &mut self,
-        b: u32,
-        kids: &[u32],
-        flow: &mut Vec<u32>,
-        old: &mut HashMap<Seq, u32>,
-    ) {
+    fn arrange_block(&mut self, b: u32, kids: &[u32], flow: &mut Vec<u32>, old: &mut HashMap<Seq, u32>) {
         let mut kids = kids;
         if let Some(&m) = kids.first()
             && self.b(m).is(MARKER_OUT)
@@ -1303,11 +1163,7 @@ impl Tree {
             if self.has_content(&run) {
                 flow.push(self.seq_box(b, std::mem::take(&mut run), 0, old));
             } else {
-                flow.extend(
-                    run.drain(..)
-                        .filter(|s| s.kind != SeqKind::Text)
-                        .map(|s| s.bx),
-                );
+                flow.extend(run.drain(..).filter(|s| s.kind != SeqKind::Text).map(|s| s.bx));
             }
             if c != NONE {
                 flow.push(c);
@@ -1325,13 +1181,7 @@ impl Tree {
     }
 
     /// Caja anonima con lineas; reutiliza la anterior si su contenido no cambio.
-    fn seq_box(
-        &mut self,
-        host: u32,
-        seq: Vec<Seq>,
-        flags: u32,
-        old: &mut HashMap<Seq, u32>,
-    ) -> u32 {
+    fn seq_box(&mut self, host: u32, seq: Vec<Seq>, flags: u32, old: &mut HashMap<Seq, u32>) -> u32 {
         let st = self.b(host).style.clone();
         let style = self.anon_style_of(&st);
         let b = match seq.first().and_then(|s| old.remove(s)) {
@@ -1363,14 +1213,10 @@ impl Tree {
             self.bm(s.bx).host = b;
         }
         let content = |k| matches!(k, K::Text | K::Open | K::Reopen | K::Atomic | K::Break);
-        let touched = seq
-            .iter()
-            .any(|s| content(s.kind) && self.b(s.bx).touched == stamp);
+        let touched = seq.iter().any(|s| content(s.kind) && self.b(s.bx).touched == stamp);
         // Dentro de estas cajas puede haber cambiado algo sin que cambie el texto. Las fuera de
         // flujo cuentan porque las puede contener una caja en linea de aqui.
-        let inner = seq.iter().any(|s| {
-            matches!(s.kind, K::Atomic | K::Float | K::Oof) && self.b(s.bx).cache.is_none()
-        });
+        let inner = seq.iter().any(|s| matches!(s.kind, K::Atomic | K::Float | K::Oof) && self.b(s.bx).cache.is_none());
         let x = self.bm(b);
         let keep = *x.seq == *seq && x.touched != stamp && !touched;
         if !keep {
@@ -1446,11 +1292,7 @@ impl Tree {
     /// Calcula los indicadores que dependen de los hijos.
     fn summarize(&mut self, b: u32) {
         let x = self.b(b);
-        let atomic = x
-            .seq
-            .iter()
-            .filter(|s| matches!(s.kind, SeqKind::Atomic | SeqKind::Float))
-            .map(|s| s.bx);
+        let atomic = x.seq.iter().filter(|s| matches!(s.kind, SeqKind::Atomic | SeqKind::Float)).map(|s| s.bx);
         let pct = x.flow.iter().copied().chain(atomic).any(|c| {
             let c = self.b(c);
             !c.is(OOF) && (pct_height(&c.style) || (c.part == Part::Anonymous && c.is(PCT_KIDS)))
@@ -1492,16 +1334,14 @@ impl Tree {
 
     /// Cajas vivas y bytes aproximados que ocupa el arbol.
     pub fn memory(&self) -> (usize, usize) {
-        let mut bytes = self.boxes.capacity() * size_of::<LBox>()
-            + self.slots.capacity() * size_of::<Option<Slot>>();
+        let mut bytes = self.boxes.capacity() * size_of::<LBox>() + self.slots.capacity() * size_of::<Option<Slot>>();
         for b in &self.boxes {
             bytes += (b.raw.len() + b.flow.len()) * 4 + b.seq.len() * size_of::<Seq>();
             if let Some(i) = &b.inline {
                 bytes += i.bytes();
             }
             if let Some(c) = &b.cache {
-                bytes += size_of::<Cache>()
-                    + (c.open.capacity() + c.fixed.capacity()) * size_of::<(Constraint, u32)>();
+                bytes += size_of::<Cache>() + (c.open.capacity() + c.fixed.capacity()) * size_of::<(Constraint, u32)>();
             }
         }
         (self.boxes.len() - self.free.len(), bytes)

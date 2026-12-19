@@ -528,7 +528,13 @@ mod tests {
         p.dirty_history = true;
         p.toggle_bookmark("https://a.example/", "A");
         p.save();
-        p.save_session(vec![SessionWindow { tabs: vec![SessionTab { url: "https://a.example/".into(), title: "A".into(), pinned: true }], active: 0, bounds: (1, 2), size: (800, 600), maximized: false }]);
+        p.save_session(vec![SessionWindow {
+            tabs: vec![SessionTab { url: "https://a.example/".into(), title: "A".into(), pinned: true }],
+            active: 0,
+            bounds: (1, 2),
+            size: (800, 600),
+            maximized: false,
+        }]);
         let raw = std::fs::read(d.join(F_HISTORY)).unwrap();
         assert!(!raw.windows(7).any(|w| w == b"example"), "historial cifrado");
         let q = Profile::open(&d);

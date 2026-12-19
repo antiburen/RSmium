@@ -17,11 +17,7 @@ fn quote(s: &str) -> String {
     // Una celda que empieza por `=`, `+`, `-` o `@` la ejecutaria como formula una hoja de
     // calculo: se le antepone un apostrofo.
     let s = if s.starts_with(['=', '+', '-', '@']) { format!("'{s}") } else { s.to_string() };
-    if s.contains([',', '"', '\n', '\r']) || s.starts_with(' ') || s.ends_with(' ') {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s
-    }
+    if s.contains([',', '"', '\n', '\r']) || s.starts_with(' ') || s.ends_with(' ') { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
 }
 
 /// CSV de todas las credenciales.

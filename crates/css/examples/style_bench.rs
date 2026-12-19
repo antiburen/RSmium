@@ -5,9 +5,7 @@
 //! cargo run --release -p rsm-css --example style_bench
 //! ```
 
-use rsm_css::{
-    Device, ElementState, NoState, Origin, ParseOptions, StateFlags, StyleEngine, StyleSheet,
-};
+use rsm_css::{Device, ElementState, NoState, Origin, ParseOptions, StateFlags, StyleEngine, StyleSheet};
 use rsm_dom::{Document, NodeId};
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -65,8 +63,7 @@ const DECLARATIONS: [&str; 24] = [
 
 fn build_sheet(rng: &mut Rng) -> String {
     let tags = ["div", "p", "span", "a", "li", "section", "article", "h2", "ul", "b"];
-    let mut css =
-        String::from(":root { --accent: #0a58ca; --space: 12px; font-family: sans-serif }\n");
+    let mut css = String::from(":root { --accent: #0a58ca; --space: 12px; font-family: sans-serif }\n");
     for i in 0..RULES - 1 {
         let (a, b) = (rng.class(), rng.class());
         let tag = tags[rng.next(tags.len())];
@@ -190,10 +187,7 @@ fn main() {
     let t = Instant::now();
     let stats = engine.restyle(&doc, &NoState);
     let full = ms(t);
-    println!(
-        "primer calculo completo: {full:.1} ms ({:.0} ns por elemento)",
-        full * 1e6 / elements as f64
-    );
+    println!("primer calculo completo: {full:.1} ms ({:.0} ns por elemento)", full * 1e6 / elements as f64);
     println!(
         "  selectores comparados: {} ({:.1} por elemento); reglas aplicadas: {}",
         stats.selectors_tested,
@@ -202,11 +196,7 @@ fn main() {
     );
     println!("  estilos reutilizados de la cache: {} de {} calculos", stats.shared, stats.elements);
     let (count, bytes) = engine.memory_usage();
-    println!(
-        "  memoria de estilos: {:.1} MiB ({} bytes por elemento)",
-        bytes as f64 / (1 << 20) as f64,
-        bytes / count.max(1)
-    );
+    println!("  memoria de estilos: {:.1} MiB ({} bytes por elemento)", bytes as f64 / (1 << 20) as f64, bytes / count.max(1));
 
     engine.invalidate_all();
     let t = Instant::now();
@@ -214,8 +204,7 @@ fn main() {
     println!("recalculo completo: {:.1} ms", ms(t));
 
     // Cambios puntuales: lo que cuesta mantener los estilos al dia.
-    let all: Vec<NodeId> =
-        doc.descendants(doc.root()).filter(|n| doc.element(*n).is_some()).collect();
+    let all: Vec<NodeId> = doc.descendants(doc.root()).filter(|n| doc.element(*n).is_some()).collect();
     let leaf = all[all.len() / 2];
     let old = doc.attr(leaf, "class").map(str::to_string);
     doc.set_attr(leaf, "class", "c1 c2 c3");
@@ -232,10 +221,7 @@ fn main() {
     let stats = engine.restyle(&doc, &NoState);
     println!("cambio de clase en una seccion: {:.3} ms ({} elementos)", ms(t), stats.elements);
 
-    let link = *all
-        .iter()
-        .find(|n| doc.element(**n).is_some_and(|e| e.is_html("a")))
-        .expect("hay enlaces");
+    let link = *all.iter().find(|n| doc.element(**n).is_some_and(|e| e.is_html("a"))).expect("hay enlaces");
     let hover = Hover(std::iter::once(link).chain(doc.ancestors(link)).collect());
     for n in &hover.0 {
         engine.state_changed(&doc, *n, StateFlags::HOVER);
@@ -256,9 +242,5 @@ fn main() {
     engine.set_device(Device { width: 500.0, ..Device::default() });
     let t = Instant::now();
     let stats = engine.restyle(&doc, &hover);
-    println!(
-        "estrechar el viewport cruzando un @media: {:.1} ms ({} elementos)",
-        ms(t),
-        stats.elements
-    );
+    println!("estrechar el viewport cruzando un @media: {:.1} ms ({} elementos)", ms(t), stats.elements);
 }

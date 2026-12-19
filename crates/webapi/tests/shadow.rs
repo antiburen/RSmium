@@ -193,7 +193,10 @@ fn gc_de_arboles_de_sombra() {
     w.collect_garbage();
     let base = w.node_count();
     for _ in 0..20 {
-        js(&mut w, "for (let i = 0; i < 200; i++) { const e = document.createElement('div'); e.attachShadow({ mode: 'open' }).innerHTML = '<p>a<slot></slot></p>'; e.textContent = 'luz'; document.body.appendChild(e); e.remove(); }");
+        js(
+            &mut w,
+            "for (let i = 0; i < 200; i++) { const e = document.createElement('div'); e.attachShadow({ mode: 'open' }).innerHTML = '<p>a<slot></slot></p>'; e.textContent = 'luz'; document.body.appendChild(e); e.remove(); }",
+        );
         w.collect_garbage();
     }
     let after = w.node_count();

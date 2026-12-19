@@ -1,7 +1,6 @@
 //! Del texto fuente al codigo cargado en el heap: scripts, `eval` y `Function`.
 
 use crate::bytecode::{Const, EnvKind, EnvVar, EvalEnv, Unit, flags};
-use std::collections::{HashMap, VecDeque};
 use crate::heap::*;
 use crate::lexer::SynErr;
 use crate::parser::{EvalCtx, Goal, LazyGoal};
@@ -9,6 +8,7 @@ use crate::runtime::*;
 use crate::strings::Str;
 use crate::value::*;
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
@@ -60,7 +60,11 @@ struct Pool {
 impl Pool {
     fn push(&self, job: Job, urgent: bool) -> bool {
         let Ok(mut q) = self.queues.lock() else { return false };
-        if urgent { q.urgent.push_back(job) } else { q.later.push_back(job) }
+        if urgent {
+            q.urgent.push_back(job)
+        } else {
+            q.later.push_back(job)
+        }
         self.ready.notify_one();
         true
     }
@@ -373,7 +377,8 @@ impl Runtime {
                 keys.push(key);
             }
             let as_str = |i: u32| data.consts[i as usize].as_str().unwrap_or(sk(atom::EMPTY));
-            let templates: Vec<Vec<(Option<StrId>, StrId)>> = f.templates.iter().map(|t| t.iter().map(|&(c, r)| (c.map(as_str), as_str(r))).collect()).collect();
+            let templates: Vec<Vec<(Option<StrId>, StrId)>> =
+                f.templates.iter().map(|t| t.iter().map(|&(c, r)| (c.map(as_str), as_str(r))).collect()).collect();
             let rare = !f.handlers.is_empty() || !f.evals.is_empty() || !templates.is_empty() || f.lazy.is_some();
             let rare = rare.then(|| {
                 let tpl_cache = RefCell::new(vec![Value::UNDEFINED; templates.len()]);

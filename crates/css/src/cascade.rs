@@ -219,8 +219,7 @@ fn font_size_kind(text: &str) -> SizeKind {
         match &t.token {
             Token::Delim('/') => break,
             Token::Ident(k) => match &*crate::util::lower(k) {
-                "xx-small" | "x-small" | "small" | "medium" | "large" | "x-large" | "xx-large"
-                | "xxx-large" | "-webkit-xxx-large" => return SizeKind::Keyword,
+                "xx-small" | "x-small" | "small" | "medium" | "large" | "x-large" | "xx-large" | "xxx-large" | "-webkit-xxx-large" => return SizeKind::Keyword,
                 "larger" | "smaller" => return SizeKind::Relative,
                 _ => {}
             },
@@ -255,11 +254,7 @@ pub(crate) fn custom_over(parent: &Rc<CustomMap>, own: &OwnVars) -> Rc<CustomMap
 }
 
 /// Calcula las propiedades personalizadas del elemento, con deteccion de ciclos.
-fn compute_custom(
-    winners: Vec<(&Rc<str>, &Value)>,
-    parent: &Rc<CustomMap>,
-    budget: &Cell<usize>,
-) -> (Rc<CustomMap>, OwnVars) {
+fn compute_custom(winners: Vec<(&Rc<str>, &Value)>, parent: &Rc<CustomMap>, budget: &Cell<usize>) -> (Rc<CustomMap>, OwnVars) {
     let mut own: HashMap<Rc<str>, Option<Rc<str>>> = HashMap::new();
     let mut pending: Vec<(&Rc<str>, &RawValue)> = Vec::new();
     for (name, value) in winners {
@@ -275,8 +270,7 @@ fn compute_custom(
         }
     }
     if !pending.is_empty() {
-        let index: HashMap<&str, usize> =
-            pending.iter().enumerate().map(|(i, p)| (&**p.0, i)).collect();
+        let index: HashMap<&str, usize> = pending.iter().enumerate().map(|(i, p)| (&**p.0, i)).collect();
         // 0 sin visitar, 1 en curso, 2 resuelta.
         let mut state = vec![0u8; pending.len()];
         for start in 0..pending.len() {
@@ -289,11 +283,7 @@ fn compute_custom(
                 }
                 state[cur] = 1;
                 let raw = pending[cur].1;
-                let next = raw.deps[dep_i..]
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(k, d)| index.get(&**d).map(|i| (dep_i + k, *i)))
-                    .find(|(_, i)| state[*i] != 2);
+                let next = raw.deps[dep_i..].iter().enumerate().filter_map(|(k, d)| index.get(&**d).map(|i| (dep_i + k, *i))).find(|(_, i)| state[*i] != 2);
                 match next {
                     Some((k, dep)) if state[dep] == 0 => {
                         if let Some(top) = stack.last_mut() {
@@ -340,12 +330,7 @@ struct Computer<'a> {
 
 impl Computer<'_> {
     /// Interpreta un valor pendiente con los datos del elemento.
-    fn compute_raw(
-        &mut self,
-        id: LonghandId,
-        raw: &Rc<RawValue>,
-        cx: &ElementCx,
-    ) -> Option<PropertyValue> {
+    fn compute_raw(&mut self, id: LonghandId, raw: &Rc<RawValue>, cx: &ElementCx) -> Option<PropertyValue> {
         if let Some(sh) = raw.shorthand {
             let key = Rc::as_ptr(raw);
             if !self.expanded.contains_key(&key) {
@@ -358,12 +343,7 @@ impl Computer<'_> {
         self.with_text(raw, cx, |p, ctx| parse_value(id, p, ctx).filter(|_| p.at_end()))
     }
 
-    fn with_text<T>(
-        &self,
-        raw: &RawValue,
-        cx: &ElementCx,
-        f: impl FnOnce(&mut Parser, &Ctx) -> Option<T>,
-    ) -> Option<T> {
+    fn with_text<T>(&self, raw: &RawValue, cx: &ElementCx, f: impl FnOnce(&mut Parser, &Ctx) -> Option<T>) -> Option<T> {
         let substituted;
         let text: &str = if raw.has_vars {
             let custom = &self.style.custom;
@@ -481,10 +461,7 @@ impl Computer<'_> {
             let clamped_parent = matches!(parent_display, Display::WebkitBox | Display::WebkitInlineBox)
                 && self.parent.misc.box_orient == crate::values::BoxOrient::Vertical
                 && self.parent.misc.line_clamp != crate::values::AutoInteger::Auto;
-            let blockify = out_of_flow
-                || l.float != Float::None
-                || is_root
-                || (input.parent.is_some() && parent_display.is_flex_or_grid() && !clamped_parent);
+            let blockify = out_of_flow || l.float != Float::None || is_root || (input.parent.is_some() && parent_display.is_flex_or_grid() && !clamped_parent);
             let mut display = if blockify { l.display.blockified() } else { l.display };
             if is_root && display == Display::Contents {
                 display = Display::Block;
@@ -497,11 +474,7 @@ impl Computer<'_> {
         let widths = [
             (hidden(sr.border_top_style), sr.border_top_width, LonghandId::border_top_width),
             (hidden(sr.border_right_style), sr.border_right_width, LonghandId::border_right_width),
-            (
-                hidden(sr.border_bottom_style),
-                sr.border_bottom_width,
-                LonghandId::border_bottom_width,
-            ),
+            (hidden(sr.border_bottom_style), sr.border_bottom_width, LonghandId::border_bottom_width),
             (hidden(sr.border_left_style), sr.border_left_width, LonghandId::border_left_width),
         ];
         for (off, width, id) in widths {
@@ -531,13 +504,7 @@ impl Computer<'_> {
 
 /// Datos del elemento para resolver valores relativos. De `style` solo se leen los valores
 /// ya calculados en la primera fase.
-fn element_cx<'b>(
-    env: &'b CascadeEnv,
-    parent: &'b ComputedStyle,
-    style: &ComputedStyle,
-    font: &'b Font,
-    input: &'b ElementInput,
-) -> ElementCx<'b> {
+fn element_cx<'b>(env: &'b CascadeEnv, parent: &'b ComputedStyle, style: &ComputedStyle, font: &'b Font, input: &'b ElementInput) -> ElementCx<'b> {
     ElementCx {
         device: env.device,
         font,
@@ -552,12 +519,7 @@ fn element_cx<'b>(
 }
 
 /// Aplica la cascada sobre `applied`, ya ordenado de mayor a menor prioridad.
-pub(crate) fn cascade(
-    applied: &[Applied],
-    input: &ElementInput,
-    env: &CascadeEnv,
-    scratch: &mut Scratch,
-) -> ComputedStyle {
+pub(crate) fn cascade(applied: &[Applied], input: &ElementInput, env: &CascadeEnv, scratch: &mut Scratch) -> ComputedStyle {
     let parent: &ComputedStyle = input.parent.map_or(&**env.base, |p| &**p);
     let mut winners = Winners { list: Vec::with_capacity(32), slots: &mut scratch.slots };
     let mut custom: HashMap<&Rc<str>, Option<&Value>> = HashMap::new();
@@ -569,9 +531,7 @@ pub(crate) fn cascade(
         for d in a.block.declarations().iter().rev().filter(|d| d.important == a.important) {
             let floor_of = |k: &CssWide| match k {
                 CssWide::Revert => Some(Floor { origin: a.origin, layer: None, attached: false }),
-                CssWide::RevertLayer => {
-                    Some(Floor { origin: a.origin, layer: Some(a.layer), attached: a.attached })
-                }
+                CssWide::RevertLayer => Some(Floor { origin: a.origin, layer: Some(a.layer), attached: a.attached }),
                 _ => None,
             };
             match &d.id {
@@ -590,12 +550,7 @@ pub(crate) fn cascade(
                         continue;
                     }
                     rank += 1;
-                    let w = Winner {
-                        declared: *l,
-                        source: Source::Decl(&d.value),
-                        rank,
-                        important: a.important,
-                    };
+                    let w = Winner { declared: *l, source: Source::Decl(&d.value), rank, important: a.important };
                     if let Value::Raw(r) = &d.value
                         && r.has_vars
                     {
@@ -605,9 +560,7 @@ pub(crate) fn cascade(
                     winners.set(*l, w);
                 }
                 DeclId::Custom(name) => {
-                    if custom.contains_key(name)
-                        || custom_floors.get(name).is_some_and(|f| !f.allows(a))
-                    {
+                    if custom.contains_key(name) || custom_floors.get(name).is_some_and(|f| !f.allows(a)) {
                         continue;
                     }
                     if let Value::Wide(k) = &d.value

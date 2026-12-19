@@ -161,4 +161,4 @@ use parser::{ParseEvent, Parser, ParserOptions}
 use rsm_encoding as encoding
 use rsm_encoding::Encoding
 use serialize::{serialize, serialize_outer, serialize_with}
-use tree_builder::{Notification, MAX_ACTIVE_FORMATTING, MAX_DEPTH}
+use tree_builder::{MAX_ACTIVE_FORMATTING, MAX_DEPTH, Notification}

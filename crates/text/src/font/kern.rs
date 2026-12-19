@@ -9,16 +9,10 @@ pub fn pair_kerning(t: &[u8], left: u16, right: u16) -> Option<i16> {
     let key = ((left as u32) << 16) | right as u32;
     let mut total: Option<i16> = None;
     for _ in 0..n.min(64) {
-        let (len, coverage, hdr) = if ver == 0 {
-            (u16_at(t, p + 2)? as usize, u16_at(t, p + 4)?, 6usize)
-        } else {
-            (u32_at(t, p)? as usize, u16_at(t, p + 4)?, 8usize)
-        };
-        let (format, horizontal, cross) = if ver == 0 {
-            (coverage >> 8, coverage & 1 != 0, coverage & 4 != 0)
-        } else {
-            (coverage & 0xFF, coverage & 0x8000 == 0, coverage & 0x4000 != 0)
-        };
+        let (len, coverage, hdr) =
+            if ver == 0 { (u16_at(t, p + 2)? as usize, u16_at(t, p + 4)?, 6usize) } else { (u32_at(t, p)? as usize, u16_at(t, p + 4)?, 8usize) };
+        let (format, horizontal, cross) =
+            if ver == 0 { (coverage >> 8, coverage & 1 != 0, coverage & 4 != 0) } else { (coverage & 0xFF, coverage & 0x8000 == 0, coverage & 0x4000 != 0) };
         if format == 0 && horizontal && !cross {
             let s = p + hdr;
             let np = u16_at(t, s)? as usize;

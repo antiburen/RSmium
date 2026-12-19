@@ -21,11 +21,7 @@ fn dimension(v: &str, allow_zero: bool) -> Option<String> {
 
 fn integer(v: &str) -> Option<i32> {
     let v = v.trim();
-    let end = v
-        .bytes()
-        .enumerate()
-        .take_while(|(i, b)| b.is_ascii_digit() || (*i == 0 && matches!(b, b'+' | b'-')))
-        .count();
+    let end = v.bytes().enumerate().take_while(|(i, b)| b.is_ascii_digit() || (*i == 0 && matches!(b, b'+' | b'-'))).count();
     v[..end].parse().ok()
 }
 
@@ -46,11 +42,7 @@ fn legacy_color(v: &str) -> Option<String> {
         return Some(v.into());
     }
     // Lo que no es hexadecimal cuenta como 0; se rellena y se parte en tres componentes.
-    let mut s: String = v
-        .chars()
-        .take(128)
-        .map(|c| if c as u32 > 0xffff { "00".into() } else { c.to_string() })
-        .collect();
+    let mut s: String = v.chars().take(128).map(|c| if c as u32 > 0xffff { "00".into() } else { c.to_string() }).collect();
     if let Some(r) = s.strip_prefix('#') {
         s = r.into();
     }
@@ -140,10 +132,7 @@ pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element) ->
             }
             if cell || name == "tr" {
                 put("height", nonzero("height"));
-                put(
-                    "background-image",
-                    attr("background").filter(|v| !v.trim().is_empty()).map(url),
-                );
+                put("background-image", attr("background").filter(|v| !v.trim().is_empty()).map(url));
             }
             put("background-color", color("bgcolor"));
             if cell && attr("nowrap").is_some() {
@@ -155,28 +144,16 @@ pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element) ->
                 Some("top" | "bottom") if name == "caption" => put("caption-side", lower("align")),
                 _ => {}
             }
-            if let Some(v @ ("top" | "middle" | "bottom" | "baseline")) = lower("valign").as_deref()
-            {
+            if let Some(v @ ("top" | "middle" | "bottom" | "baseline")) = lower("valign").as_deref() {
                 put("vertical-align", Some(v.into()));
             }
             if cell {
                 // `cellpadding` de la tabla que contiene a la celda.
-                let table = doc
-                    .ancestors(node)
-                    .take(3)
-                    .find_map(|a| doc.element(a).filter(|a| a.is_html("table")));
-                put(
-                    "padding",
-                    table
-                        .and_then(|t| t.attr("cellpadding"))
-                        .and_then(integer)
-                        .filter(|v| *v >= 0)
-                        .map(|v| format!("{v}px")),
-                );
+                let table = doc.ancestors(node).take(3).find_map(|a| doc.element(a).filter(|a| a.is_html("table")));
+                put("padding", table.and_then(|t| t.attr("cellpadding")).and_then(integer).filter(|v| *v >= 0).map(|v| format!("{v}px")));
             }
         }
-        "img" | "object" | "embed" | "video" | "canvas" | "iframe" | "input" | "marquee"
-        | "source" => {
+        "img" | "object" | "embed" | "video" | "canvas" | "iframe" | "input" | "marquee" | "source" => {
             if name != "input" || lower("type").as_deref() == Some("image") {
                 put("width", dim("width"));
                 put("height", dim("height"));
@@ -220,8 +197,7 @@ pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element) ->
                 let relative = s.starts_with(['+', '-']);
                 if let Some(n) = integer(s) {
                     let n = if relative { n.saturating_add(3) } else { n }.clamp(1, 7);
-                    let kw =
-                        ["x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"];
+                    let kw = ["x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"];
                     put("font-size", Some(kw[(n - 1) as usize].into()));
                 }
             }

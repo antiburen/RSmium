@@ -48,12 +48,7 @@ fn nested_flex_and_grid_are_not_exponential() {
     ];
     for k in kinds {
         let n = if k == "display:table" { 40 } else { 60 };
-        let body = nested(
-            &format!("<div style=\"{k}\">"),
-            "</div>",
-            n,
-            "texto <b>final</b>",
-        );
+        let body = nested(&format!("<div style=\"{k}\">"), "</div>", n, "texto <b>final</b>");
         let (p, _) = exercise(&body);
         check_finite(&p);
         let (mut l, device) = new_layout();
@@ -63,9 +58,7 @@ fn nested_flex_and_grid_are_not_exponential() {
         assert!(st.laid_out < 40_000, "{k}: {st:?}");
     }
     // Mezcla de todos.
-    let mix: String = (0..60)
-        .map(|i| format!("<div style=\"{}\">", kinds[i % 6]))
-        .collect();
+    let mix: String = (0..60).map(|i| format!("<div style=\"{}\">", kinds[i % 6])).collect();
     let (p, _) = exercise(&format!("{mix}x{}", "</div>".repeat(60)));
     check_finite(&p);
 }
@@ -88,9 +81,7 @@ fn extreme_depth_is_flattened() {
         "display:inline-block;columns:2",
     ] {
         let mut doc = dom("<html><head></head><body></body></html>");
-        let body = doc
-            .descendants(doc.root())
-            .find(|n| doc.element(*n).unwrap().is_html("body"));
+        let body = doc.descendants(doc.root()).find(|n| doc.element(*n).unwrap().is_html("body"));
         let mut at = body.unwrap();
         let mut last = at;
         for _ in 0..5000 {
@@ -116,15 +107,7 @@ fn extreme_depth_is_flattened() {
 
 #[test]
 fn extreme_values_stay_finite() {
-    let values = [
-        "1e30px",
-        "-1e30px",
-        "1e9%",
-        "-1e9%",
-        "calc(1e20px * 1e20)",
-        "0.00001px",
-        "1e9em",
-    ];
+    let values = ["1e30px", "-1e30px", "1e9%", "-1e9%", "calc(1e20px * 1e20)", "0.00001px", "1e9em"];
     let props = [
         "width",
         "height",
@@ -160,18 +143,8 @@ fn extreme_values_stay_finite() {
         }
     }
     // Porcentajes encadenados que crecerian sin fin.
-    check_finite(
-        &exercise(&nested(
-            "<div style=\"width:1000%;height:1000%;padding:200%\">",
-            "</div>",
-            150,
-            "x",
-        ))
-        .0,
-    );
-    check_finite(
-        &exercise("<div style=\"transform:scale(1e30) scale(1e30) rotate(1e30deg)\">x</div>").0,
-    );
+    check_finite(&exercise(&nested("<div style=\"width:1000%;height:1000%;padding:200%\">", "</div>", 150, "x")).0);
+    check_finite(&exercise("<div style=\"transform:scale(1e30) scale(1e30) rotate(1e30deg)\">x</div>").0);
     check_finite(&exercise("<div style=\"display:flex\"><div style=\"flex:1e30 1e30 1e30px\">a</div><div style=\"flex:0 0 1e30px\">b</div></div>").0);
 }
 
@@ -194,11 +167,7 @@ fn huge_grids_and_tables_are_bounded() {
     for c in cases {
         let (p, t) = exercise(&c);
         check_finite(&p);
-        assert!(
-            t < Duration::from_secs(20),
-            "{t:?}: {}",
-            &c[..c.len().min(120)]
-        );
+        assert!(t < Duration::from_secs(20), "{t:?}: {}", &c[..c.len().min(120)]);
         assert!(p.layout.memory_usage().fragment_bytes < 200 << 20);
     }
 }
@@ -215,23 +184,13 @@ fn large_flat_inputs_are_not_quadratic() {
         "<span style=\"position:absolute\">x</span>".repeat(5000),
         "<b>x </b>".repeat(10_000),
         "<div style=\"position:relative;z-index:1\">x</div>".repeat(4000),
-        format!(
-            "<div style=\"display:flex;flex-wrap:wrap\">{}</div>",
-            "<div>x</div>".repeat(5000)
-        ),
-        format!(
-            "<div style=\"display:grid;grid-template-columns:repeat(5,1fr)\">{}</div>",
-            "<div>x</div>".repeat(5000)
-        ),
+        format!("<div style=\"display:flex;flex-wrap:wrap\">{}</div>", "<div>x</div>".repeat(5000)),
+        format!("<div style=\"display:grid;grid-template-columns:repeat(5,1fr)\">{}</div>", "<div>x</div>".repeat(5000)),
         nested("<b>", "</b>", 190, &"x ".repeat(3000)),
     ];
     for c in cases {
         let (_, t) = exercise(&c);
-        assert!(
-            t < Duration::from_secs(20),
-            "{t:?}: {}",
-            &c[..c.len().min(100)]
-        );
+        assert!(t < Duration::from_secs(20), "{t:?}: {}", &c[..c.len().min(100)]);
     }
 }
 

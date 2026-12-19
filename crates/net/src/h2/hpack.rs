@@ -119,11 +119,7 @@ impl Decoder {
                 // Literal: 01 (indexar, prefijo 6), 0000 (sin indexar, 4), 0001 (nunca, 4).
                 let (prefix, index_it) = if b & 0xc0 == 0x40 { (6, true) } else { (4, false) };
                 let idx = decode_int(block, &mut pos, prefix)?;
-                let name = if idx == 0 {
-                    decode_string(block, &mut pos, max_list)?
-                } else {
-                    self.get(idx)?.0.to_vec()
-                };
+                let name = if idx == 0 { decode_string(block, &mut pos, max_list)? } else { self.get(idx)?.0.to_vec() };
                 let value = decode_string(block, &mut pos, max_list)?;
                 list_size += name.len() + value.len() + ENTRY_OVERHEAD;
                 if list_size > max_list {
@@ -325,9 +321,7 @@ mod tests {
         let r2 = d.decode(&hex("828684be58086e6f2d6361636865"), 1 << 16).unwrap();
         assert_eq!(r2[4], (b"cache-control".to_vec(), b"no-cache".to_vec()));
         assert_eq!(d.size, 110);
-        let r3 = d
-            .decode(&hex("828785bf400a637573746f6d2d6b65790c637573746f6d2d76616c7565"), 1 << 16)
-            .unwrap();
+        let r3 = d.decode(&hex("828785bf400a637573746f6d2d6b65790c637573746f6d2d76616c7565"), 1 << 16).unwrap();
         assert_eq!(r3[4], (b"custom-key".to_vec(), b"custom-value".to_vec()));
         assert_eq!(d.size, 164);
     }
@@ -344,12 +338,8 @@ mod tests {
     #[test]
     fn rfc_c6_responses_with_eviction() {
         let mut d = Decoder::new(256);
-        let r1 = d
-            .decode(
-                &hex("488264025885aec3771a4b6196d07abe941054d444a8200595040b8166e082a62d1bff6e919d29ad171863c78f0b97c8e9ae82ae43d3"),
-                1 << 16,
-            )
-            .unwrap();
+        let r1 =
+            d.decode(&hex("488264025885aec3771a4b6196d07abe941054d444a8200595040b8166e082a62d1bff6e919d29ad171863c78f0b97c8e9ae82ae43d3"), 1 << 16).unwrap();
         assert_eq!(r1[0].1, b"302");
         assert_eq!(r1[3].1, b"https://www.example.com");
         let r2 = d.decode(&hex("4883640effc1c0bf"), 1 << 16).unwrap();
@@ -384,12 +374,7 @@ mod tests {
 
     #[test]
     fn encode_roundtrip() {
-        let fields: Vec<(&[u8], &[u8])> = vec![
-            (b":method", b"GET"),
-            (b":path", b"/x?y"),
-            (b"cookie", b"a=b"),
-            (b"x-custom", b"1"),
-        ];
+        let fields: Vec<(&[u8], &[u8])> = vec![(b":method", b"GET"), (b":path", b"/x?y"), (b"cookie", b"a=b"), (b"x-custom", b"1")];
         let enc = encode(&fields);
         let dec = Decoder::new(4096).decode(&enc, 1 << 16).unwrap();
         assert_eq!(dec.len(), 4);

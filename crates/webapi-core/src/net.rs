@@ -37,8 +37,27 @@ pub struct HeadersData {
 }
 
 const FORBIDDEN_REQUEST: &[&str] = &[
-    "accept-charset", "accept-encoding", "access-control-request-headers", "access-control-request-method", "connection", "content-length", "cookie", "cookie2", "date", "dnt",
-    "expect", "host", "keep-alive", "origin", "referer", "set-cookie", "te", "trailer", "transfer-encoding", "upgrade", "via",
+    "accept-charset",
+    "accept-encoding",
+    "access-control-request-headers",
+    "access-control-request-method",
+    "connection",
+    "content-length",
+    "cookie",
+    "cookie2",
+    "date",
+    "dnt",
+    "expect",
+    "host",
+    "keep-alive",
+    "origin",
+    "referer",
+    "set-cookie",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "via",
 ];
 fn forbidden_request_header(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
@@ -158,7 +177,10 @@ fn fill_headers(cx: &Cx, rt: &mut Runtime, h: &mut HeadersData, init: Value) -> 
         return Ok(());
     }
     if !init.is_object() {
-        return Err(cx.type_error(rt, "Failed to construct 'Headers': The provided value is not of type '(record<ByteString, ByteString> or sequence<sequence<ByteString>>)'."));
+        return Err(cx.type_error(
+            rt,
+            "Failed to construct 'Headers': The provided value is not of type '(record<ByteString, ByteString> or sequence<sequence<ByteString>>)'.",
+        ));
     }
     let iter = cx.misc(rt, "hasIterator");
     if call(cx, rt, iter, Value::UNDEFINED, &[init])? == Value::TRUE {
@@ -477,7 +499,20 @@ fn build_request(cx: &Cx, rt: &mut Runtime, input: Value, init: Value, call_info
             if r.used {
                 return Err(cx.type_error(rt, "Cannot construct a Request with a Request object that has already been used."));
             }
-            req = RequestData { url: r.url.clone(), method: r.method.clone(), mode: r.mode.clone(), credentials: r.credentials.clone(), cache: r.cache.clone(), redirect: r.redirect.clone(), referrer: r.referrer.clone(), referrer_policy: r.referrer_policy.clone(), integrity: r.integrity.clone(), keepalive: r.keepalive, body: r.body.clone(), used: false };
+            req = RequestData {
+                url: r.url.clone(),
+                method: r.method.clone(),
+                mode: r.mode.clone(),
+                credentials: r.credentials.clone(),
+                cache: r.cache.clone(),
+                redirect: r.redirect.clone(),
+                referrer: r.referrer.clone(),
+                referrer_policy: r.referrer_policy.clone(),
+                integrity: r.integrity.clone(),
+                keepalive: r.keepalive,
+                body: r.body.clone(),
+                used: false,
+            };
         }
         let h = cx.slot_get(rt, input, "headers")?;
         if let Some(hd) = headers_of(cx, rt, h) {
@@ -497,7 +532,9 @@ fn build_request(cx: &Cx, rt: &mut Runtime, input: Value, init: Value, call_info
     }
     if init.is_object() {
         if let Some(m) = dict_str(cx, rt, init, "method")? {
-            let Some(m) = normalize_method(&m) else { return Err(cx.type_error(rt, &format!("Failed to construct 'Request': '{m}' is not a valid HTTP method."))) };
+            let Some(m) = normalize_method(&m) else {
+                return Err(cx.type_error(rt, &format!("Failed to construct 'Request': '{m}' is not a valid HTTP method.")));
+            };
             if matches!(m.to_ascii_uppercase().as_str(), "CONNECT" | "TRACE" | "TRACK") {
                 return Err(cx.type_error(rt, &format!("Failed to construct 'Request': '{m}' HTTP method is unsupported.")));
             }
@@ -513,7 +550,9 @@ fn build_request(cx: &Cx, rt: &mut Runtime, input: Value, init: Value, call_info
                     _ => true,
                 };
                 if !ok {
-                    return Err(cx.type_error(rt, &format!("Failed to construct 'Request': The provided value '{v}' is not a valid enum value of type Request{k}.")));
+                    return Err(
+                        cx.type_error(rt, &format!("Failed to construct 'Request': The provided value '{v}' is not a valid enum value of type Request{k}."))
+                    );
                 }
                 match field {
                     0 => req.mode = v,
@@ -706,7 +745,18 @@ pub(crate) fn fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let (url, method, mode, credentials, cache, redirect, rp, integrity, keepalive, body) = match cx.s.borrow_mut().objs.get_mut(d) {
         Some(ObjData::Request(r)) => {
             r.used = !matches!(r.body, Body::None);
-            (r.url.clone(), r.method.clone(), r.mode.clone(), r.credentials.clone(), r.cache.clone(), r.redirect.clone(), r.referrer_policy.clone(), r.integrity.clone(), r.keepalive, r.body.clone())
+            (
+                r.url.clone(),
+                r.method.clone(),
+                r.mode.clone(),
+                r.credentials.clone(),
+                r.cache.clone(),
+                r.redirect.clone(),
+                r.referrer_policy.clone(),
+                r.integrity.clone(),
+                r.keepalive,
+                r.body.clone(),
+            )
         }
         _ => return Ok(p),
     };
@@ -722,7 +772,22 @@ pub(crate) fn fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         match r {
             Some((bytes, mime)) if method == "GET" => {
                 let h = HeadersData { list: vec![("content-type".into(), mime)], guard: Guard::Immutable };
-                let resp = new_response(cx, rt, ResponseData { status: 200, status_text: "OK".into(), ty: "basic".into(), url: url.clone(), redirected: false, body: Body::Bytes(bytes.into()), used: false, partial: Vec::new() }, h, None)?;
+                let resp = new_response(
+                    cx,
+                    rt,
+                    ResponseData {
+                        status: 200,
+                        status_text: "OK".into(),
+                        ty: "basic".into(),
+                        url: url.clone(),
+                        redirected: false,
+                        body: Body::Bytes(bytes.into()),
+                        used: false,
+                        partial: Vec::new(),
+                    },
+                    h,
+                    None,
+                )?;
                 let rr = rt.root(resp);
                 let pr = rt.root(p);
                 crate::eventloop::queue_task(
@@ -749,7 +814,20 @@ pub(crate) fn fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         Body::Bytes(b) => Some(b),
         _ => None,
     };
-    let id = cx.host().fetch(FetchRequest { url, method, headers, body, mode, credentials, cache, redirect, referrer_policy: rp, integrity, keepalive, destination: Destination::Empty });
+    let id = cx.host().fetch(FetchRequest {
+        url,
+        method,
+        headers,
+        body,
+        mode,
+        credentials,
+        cache,
+        redirect,
+        referrer_policy: rp,
+        integrity,
+        keepalive,
+        destination: Destination::Empty,
+    });
     let Some(id) = id else {
         let e = network_error(cx, rt);
         rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?;
@@ -834,7 +912,10 @@ pub fn on_response(cx: &Cx, rt: &mut Runtime, id: RequestId, head: &ResponseHead
         return rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e));
     }
     let opaque = head.response_type == "opaque" || head.response_type == "opaqueredirect";
-    let headers = HeadersData { list: if opaque { Vec::new() } else { head.headers.iter().map(|(k, v)| (k.to_ascii_lowercase(), v.clone())).collect() }, guard: Guard::Immutable };
+    let headers = HeadersData {
+        list: if opaque { Vec::new() } else { head.headers.iter().map(|(k, v)| (k.to_ascii_lowercase(), v.clone())).collect() },
+        guard: Guard::Immutable,
+    };
     let rd = ResponseData {
         status: if opaque { 0 } else { head.status },
         status_text: if opaque { String::new() } else { head.status_text.clone() },
@@ -1025,7 +1106,12 @@ fn xhr_response(cx: &Cx, rt: &mut Runtime, x: Value, head: &ResponseHead) -> Res
         r.status = head.status;
         r.status_text = head.status_text.clone();
         r.response_url = head.url.clone();
-        r.response_headers = head.headers.iter().filter(|h| !h.0.eq_ignore_ascii_case("set-cookie") && !h.0.eq_ignore_ascii_case("set-cookie2")).map(|(k, v)| (k.to_ascii_lowercase(), v.clone())).collect();
+        r.response_headers = head
+            .headers
+            .iter()
+            .filter(|h| !h.0.eq_ignore_ascii_case("set-cookie") && !h.0.eq_ignore_ascii_case("set-cookie2"))
+            .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
+            .collect();
     });
     set_state(cx, rt, x, 2)?;
     Ok(())
@@ -1084,7 +1170,18 @@ const MAX_SYNC_XHR_WAIT: std::time::Duration = std::time::Duration::from_secs(60
 /// `send()` sincrono en un worker: bloquea su hilo hasta el final. Sin eventos intermedios (ni
 /// `loadstart` ni `progress`); un fallo de red o el limite de espera lanzan, como en el estandar.
 #[allow(clippy::too_many_arguments)]
-fn xhr_send_sync(cx: &Cx, rt: &mut Runtime, x: Value, d: u64, url: String, method: String, headers: Vec<(String, String)>, body: Option<Rc<[u8]>>, creds: bool, timeout: u32) -> HostResult {
+fn xhr_send_sync(
+    cx: &Cx,
+    rt: &mut Runtime,
+    x: Value,
+    d: u64,
+    url: String,
+    method: String,
+    headers: Vec<(String, String)>,
+    body: Option<Rc<[u8]>>,
+    creds: bool,
+    timeout: u32,
+) -> HostResult {
     let fail = |cx: &Cx, rt: &mut Runtime, name: &str, msg: &str| {
         with_xhr(cx, d, |r| {
             r.state = 4;
@@ -1099,7 +1196,18 @@ fn xhr_send_sync(cx: &Cx, rt: &mut Runtime, x: Value, d: u64, url: String, metho
     let u = Url::parse(&url).ok();
     let (head, bytes, ok) = if let Some(u) = u.as_ref().filter(|u| matches!(u.scheme(), "data" | "blob")) {
         match local_response(cx, rt, u)? {
-            Some((bytes, mime)) => (Some(ResponseHead { url: url.clone(), status: 200, status_text: "OK".into(), headers: vec![("content-type".into(), mime)], response_type: "basic".into(), redirected: false }), bytes.to_vec(), true),
+            Some((bytes, mime)) => (
+                Some(ResponseHead {
+                    url: url.clone(),
+                    status: 200,
+                    status_text: "OK".into(),
+                    headers: vec![("content-type".into(), mime)],
+                    response_type: "basic".into(),
+                    redirected: false,
+                }),
+                bytes.to_vec(),
+                true,
+            ),
             None => (None, Vec::new(), false),
         }
     } else if u.as_ref().is_some_and(|u| matches!(u.scheme(), "http" | "https")) {
@@ -1118,7 +1226,9 @@ fn xhr_send_sync(cx: &Cx, rt: &mut Runtime, x: Value, d: u64, url: String, metho
             destination: Destination::Empty,
         };
         let limit = if timeout > 0 { std::time::Duration::from_millis(u64::from(timeout)).min(MAX_SYNC_XHR_WAIT) } else { MAX_SYNC_XHR_WAIT };
-        let Some(r) = crate::worker::fetch_blocking(cx, req, limit, MAX_BLOB_BYTES) else { return fail(cx, rt, "NetworkError", "Failed to execute 'send' on 'XMLHttpRequest'.") };
+        let Some(r) = crate::worker::fetch_blocking(cx, req, limit, MAX_BLOB_BYTES) else {
+            return fail(cx, rt, "NetworkError", "Failed to execute 'send' on 'XMLHttpRequest'.");
+        };
         if r.timed_out {
             return fail(cx, rt, "TimeoutError", "Failed to execute 'send' on 'XMLHttpRequest': the request timed out.");
         }
@@ -1134,7 +1244,12 @@ fn xhr_send_sync(cx: &Cx, rt: &mut Runtime, x: Value, d: u64, url: String, metho
         r.status = head.status;
         r.status_text = head.status_text.clone();
         r.response_url = head.url.clone();
-        r.response_headers = head.headers.iter().filter(|h| !h.0.eq_ignore_ascii_case("set-cookie") && !h.0.eq_ignore_ascii_case("set-cookie2")).map(|(k, v)| (k.to_ascii_lowercase(), v.clone())).collect();
+        r.response_headers = head
+            .headers
+            .iter()
+            .filter(|h| !h.0.eq_ignore_ascii_case("set-cookie") && !h.0.eq_ignore_ascii_case("set-cookie2"))
+            .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
+            .collect();
         r.body = bytes;
     });
     xhr_done(cx, rt, x, true)?;
@@ -1217,7 +1332,14 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
                 let x = me.get(rt);
                 match r {
                     Some((bytes, mime)) => {
-                        let head = ResponseHead { url, status: 200, status_text: "OK".into(), headers: vec![("content-type".into(), mime)], response_type: "basic".into(), redirected: false };
+                        let head = ResponseHead {
+                            url,
+                            status: 200,
+                            status_text: "OK".into(),
+                            headers: vec![("content-type".into(), mime)],
+                            response_type: "basic".into(),
+                            redirected: false,
+                        };
                         xhr_response(cx, rt, x, &head)?;
                         xhr_data(cx, rt, x, &bytes)?;
                         xhr_done(cx, rt, x, true)
@@ -1419,7 +1541,22 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let tag = cx.misc(rt, "tagOf");
             let t = crate::bind::call(cx, rt, tag, Value::UNDEFINED, &[call.arg(0)])?;
             if to_str(cx, rt, t)? == "[object ReadableStream]" {
-                let r = new_response(cx, rt, ResponseData { status, status_text: st, ty: "default".into(), url: String::new(), redirected: false, body: Body::Bytes(Rc::from([])), used: false, partial: Vec::new() }, h, Some(call))?;
+                let r = new_response(
+                    cx,
+                    rt,
+                    ResponseData {
+                        status,
+                        status_text: st,
+                        ty: "default".into(),
+                        url: String::new(),
+                        redirected: false,
+                        body: Body::Bytes(Rc::from([])),
+                        used: false,
+                        partial: Vec::new(),
+                    },
+                    h,
+                    Some(call),
+                )?;
                 cx.slot_set(rt, r, "stream", call.arg(0))?;
                 return Ok(r);
             }
@@ -1435,7 +1572,13 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 }
                 body = Body::Bytes(b.into());
             }
-            new_response(cx, rt, ResponseData { status, status_text: st, ty: "default".into(), url: String::new(), redirected: false, body, used: false, partial: Vec::new() }, h, Some(call))
+            new_response(
+                cx,
+                rt,
+                ResponseData { status, status_text: st, ty: "default".into(), url: String::new(), redirected: false, body, used: false, partial: Vec::new() },
+                h,
+                Some(call),
+            )
         })
         .getter("status", |cx, rt, call| {
             let d = resp_field(cx, rt, call)?;
@@ -1478,9 +1621,19 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 let pair = crate::bind::call(cx, rt, f, Value::UNDEFINED, &[s])?;
                 let (a, b) = (get(cx, rt, pair, "0")?, get(cx, rt, pair, "1")?);
                 cx.slot_set(rt, call.this, "stream", a)?;
-                let rd = with_resp(cx, d, |r| ResponseData { status: r.status, status_text: r.status_text.clone(), ty: r.ty.clone(), url: r.url.clone(), redirected: r.redirected, body: r.body.clone(), used: false, partial: Vec::new() });
+                let rd = with_resp(cx, d, |r| ResponseData {
+                    status: r.status,
+                    status_text: r.status_text.clone(),
+                    ty: r.ty.clone(),
+                    url: r.url.clone(),
+                    redirected: r.redirected,
+                    body: r.body.clone(),
+                    used: false,
+                    partial: Vec::new(),
+                });
                 let h = cx.slot_get(rt, call.this, "headers")?;
-                let hd = headers_of(cx, rt, h).and_then(|x| with_headers(cx, x, |y| y.clone())).unwrap_or(HeadersData { list: Vec::new(), guard: Guard::Immutable });
+                let hd =
+                    headers_of(cx, rt, h).and_then(|x| with_headers(cx, x, |y| y.clone())).unwrap_or(HeadersData { list: Vec::new(), guard: Guard::Immutable });
                 let Some(rd) = rd else { return Ok(Value::NULL) };
                 let copy = new_response(cx, rt, rd, hd, None)?;
                 cx.slot_set(rt, copy, "stream", b)?;
@@ -1500,9 +1653,19 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             } else {
                 None
             };
-            let rd = with_resp(cx, d, |r| ResponseData { status: r.status, status_text: r.status_text.clone(), ty: r.ty.clone(), url: r.url.clone(), redirected: r.redirected, body: r.body.clone(), used: false, partial: r.partial.clone() });
+            let rd = with_resp(cx, d, |r| ResponseData {
+                status: r.status,
+                status_text: r.status_text.clone(),
+                ty: r.ty.clone(),
+                url: r.url.clone(),
+                redirected: r.redirected,
+                body: r.body.clone(),
+                used: false,
+                partial: r.partial.clone(),
+            });
             let h = cx.slot_get(rt, call.this, "headers")?;
-            let hd = headers_of(cx, rt, h).and_then(|x| with_headers(cx, x, |y| y.clone())).unwrap_or(HeadersData { list: Vec::new(), guard: Guard::Immutable });
+            let hd =
+                headers_of(cx, rt, h).and_then(|x| with_headers(cx, x, |y| y.clone())).unwrap_or(HeadersData { list: Vec::new(), guard: Guard::Immutable });
             let copy = match rd {
                 Some(rd) => new_response(cx, rt, rd, hd, None)?,
                 None => return Ok(Value::NULL),
@@ -1515,16 +1678,50 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             }
             Ok(copy)
         })
-        .static_method("error", 0, |cx, rt, _| new_response(cx, rt, ResponseData { status: 0, status_text: String::new(), ty: "error".into(), url: String::new(), redirected: false, body: Body::None, used: false, partial: Vec::new() }, HeadersData { list: Vec::new(), guard: Guard::Immutable }, None))
+        .static_method("error", 0, |cx, rt, _| {
+            new_response(
+                cx,
+                rt,
+                ResponseData {
+                    status: 0,
+                    status_text: String::new(),
+                    ty: "error".into(),
+                    url: String::new(),
+                    redirected: false,
+                    body: Body::None,
+                    used: false,
+                    partial: Vec::new(),
+                },
+                HeadersData { list: Vec::new(), guard: Guard::Immutable },
+                None,
+            )
+        })
         .static_method("redirect", 1, |cx, rt, call| {
             let s = arg_str(cx, rt, call, 0)?;
-            let Some(u) = crate::page::resolve(cx, &s) else { return Err(cx.type_error(rt, &format!("Failed to execute 'redirect' on 'Response': Invalid URL '{s}'"))) };
+            let Some(u) = crate::page::resolve(cx, &s) else {
+                return Err(cx.type_error(rt, &format!("Failed to execute 'redirect' on 'Response': Invalid URL '{s}'")));
+            };
             let status = if call.arg(1).is_undefined() { 302 } else { to_u16(cx, rt, call.arg(1))? };
             if !matches!(status, 301 | 302 | 303 | 307 | 308) {
                 return Err(cx.range_error(rt, "Failed to execute 'redirect' on 'Response': Invalid status code"));
             }
             let h = HeadersData { list: vec![("location".into(), u.as_str().to_string())], guard: Guard::Immutable };
-            new_response(cx, rt, ResponseData { status, status_text: String::new(), ty: "default".into(), url: String::new(), redirected: false, body: Body::None, used: false, partial: Vec::new() }, h, None)
+            new_response(
+                cx,
+                rt,
+                ResponseData {
+                    status,
+                    status_text: String::new(),
+                    ty: "default".into(),
+                    url: String::new(),
+                    redirected: false,
+                    body: Body::None,
+                    used: false,
+                    partial: Vec::new(),
+                },
+                h,
+                None,
+            )
         })
         .static_method("json", 1, |cx, rt, call| {
             let f = cx.misc(rt, "jsonStringify");
@@ -1537,7 +1734,22 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             if h.get("content-type").is_none() {
                 let _ = h.append("content-type", "application/json");
             }
-            new_response(cx, rt, ResponseData { status, status_text: st, ty: "default".into(), url: String::new(), redirected: false, body: Body::Bytes(text.into_bytes().into()), used: false, partial: Vec::new() }, h, None)
+            new_response(
+                cx,
+                rt,
+                ResponseData {
+                    status,
+                    status_text: st,
+                    ty: "default".into(),
+                    url: String::new(),
+                    redirected: false,
+                    body: Body::Bytes(text.into_bytes().into()),
+                    used: false,
+                    partial: Vec::new(),
+                },
+                h,
+                None,
+            )
         });
     body_mixin(resp).obj(rt, reg);
     let et = reg.get("EventTarget");
@@ -1654,7 +1866,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             match ty.as_str() {
                 "arraybuffer" => rt.array_buffer(&body).map_err(|e| cx.jerr(e)),
                 "blob" => {
-                    let ct = with_xhr(cx, d, |r| r.mime_override.clone().or_else(|| r.response_headers.iter().find(|h| h.0 == "content-type").map(|h| h.1.clone()))).flatten().unwrap_or_default();
+                    let ct =
+                        with_xhr(cx, d, |r| r.mime_override.clone().or_else(|| r.response_headers.iter().find(|h| h.0 == "content-type").map(|h| h.1.clone())))
+                            .flatten()
+                            .unwrap_or_default();
                     data::new_blob(cx, rt, BlobData { bytes: body.into(), ty: ct.to_ascii_lowercase(), file: None })
                 }
                 "json" => {

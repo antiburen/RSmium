@@ -90,7 +90,9 @@ fn grapheme_end(v: View<'_>, start: usize) -> usize {
         } else if matches!(prev, g::CONTROL | g::CR | g::LF) || matches!(cur, g::CONTROL | g::CR | g::LF) {
             true
         } else {
-            let hangul = (prev == g::L && matches!(cur, g::L | g::V | g::LV | g::LVT)) || (matches!(prev, g::LV | g::V) && matches!(cur, g::V | g::T)) || (matches!(prev, g::LVT | g::T) && cur == g::T);
+            let hangul = (prev == g::L && matches!(cur, g::L | g::V | g::LV | g::LVT))
+                || (matches!(prev, g::LV | g::V) && matches!(cur, g::V | g::T))
+                || (matches!(prev, g::LVT | g::T) && cur == g::T);
             let joined = matches!(cur, g::EXTEND | g::ZWJ | g::SPACING) || prev == g::PREPEND;
             let flag = prev == g::RI && cur == g::RI && ri % 2 == 1;
             !(hangul || joined || flag || (conj == 2 && incb == 2) || (emoji == 2 && raw & 16 != 0))
@@ -353,7 +355,9 @@ fn segments_iterator(rt: &mut Runtime, a: Args) -> Res<Value> {
 }
 
 fn iterator_next(rt: &mut Runtime, a: Args) -> Res<Value> {
-    let Some((text, &State::SegmentIter(gran, pos))) = held(rt, a.this) else { return Err(rt.type_err("Segment iterator method called on incompatible receiver")) };
+    let Some((text, &State::SegmentIter(gran, pos))) = held(rt, a.this) else {
+        return Err(rt.type_err("Segment iterator method called on incompatible receiver"));
+    };
     let s = rt.to_str(text)?;
     if pos >= s.len() {
         return Ok(rt.iter_result(Value::UNDEFINED, true));

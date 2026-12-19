@@ -73,8 +73,19 @@ pub enum Exit {
 #[doc(hidden)] // interno de rsm-js
 pub enum Ctx {
     /// `kind`: 0 bloque etiquetado, 1 bucle, 2 switch.
-    Loop { labels: Vec<Name>, breaks: Vec<usize>, conts: Vec<usize>, kind: u8, iter: Option<(R, bool)> },
-    Finally { kind: R, val: R, entries: Vec<usize>, exits: Vec<Exit> },
+    Loop {
+        labels: Vec<Name>,
+        breaks: Vec<usize>,
+        conts: Vec<usize>,
+        kind: u8,
+        iter: Option<(R, bool)>,
+    },
+    Finally {
+        kind: R,
+        val: R,
+        entries: Vec<usize>,
+        exits: Vec<Exit>,
+    },
 }
 
 #[doc(hidden)] // interno de rsm-js
@@ -246,9 +257,7 @@ impl<'a> Compiler<'a> {
         let op = &mut self.f().out.ops[at];
         match op {
             Op::Jump(t) | Op::Loop(t) | Op::Target(t) => *t = target,
-            Op::JTrue(_, t) | Op::JFalse(_, t) | Op::JNullish(_, t) | Op::JNotNullish(_, t) | Op::JNotUndef(_, t) | Op::JEmpty(_, t) => {
-                *t = target
-            }
+            Op::JTrue(_, t) | Op::JFalse(_, t) | Op::JNullish(_, t) | Op::JNotNullish(_, t) | Op::JNotUndef(_, t) | Op::JEmpty(_, t) => *t = target,
             _ => {}
         }
     }
@@ -485,11 +494,7 @@ impl<'a> Compiler<'a> {
 
     /// Captura en la funcion `fi` la celda del registro `reg` de la funcion `owner`.
     fn upval(&mut self, fi: usize, owner: usize, reg: R) -> CResult<u16> {
-        let desc = if owner + 1 == fi {
-            UpDesc { from_reg: true, idx: reg }
-        } else {
-            UpDesc { from_reg: false, idx: self.upval(fi - 1, owner, reg)? }
-        };
+        let desc = if owner + 1 == fi { UpDesc { from_reg: true, idx: reg } } else { UpDesc { from_reg: false, idx: self.upval(fi - 1, owner, reg)? } };
         self.add_upval(fi, desc)
     }
     /// Captura en `fi` la captura `i` de la funcion raiz (variables heredadas por `eval`).
@@ -537,12 +542,20 @@ impl<'a> Compiler<'a> {
             let s = &self.scopes[i];
             let owner = s.f;
             if let Some(v) = s.vars.get(&name).copied() {
-                let chk = v.kind.tdz() && !(v.init && owner == cur) || v.kind == DeclKind::Param && !v.init || v.kind == DeclKind::Implicit && name == K_THIS && self.fns[owner].kind == FuncKind::DerivedCtor;
+                let chk = v.kind.tdz() && !(v.init && owner == cur)
+                    || v.kind == DeclKind::Param && !v.init
+                    || v.kind == DeclKind::Implicit && name == K_THIS && self.fns[owner].kind == FuncKind::DerivedCtor;
                 let r = self.loc_ref(v.loc, owner)?;
                 found = Some(Res { r, kind: v.kind, chk });
                 break;
             }
-            let dynamic = if s.kind == ScopeKind::With { Some(K_WITHOBJ) } else if s.sloppy_eval { Some(K_EVALVARS) } else { None };
+            let dynamic = if s.kind == ScopeKind::With {
+                Some(K_WITHOBJ)
+            } else if s.sloppy_eval {
+                Some(K_EVALVARS)
+            } else {
+                None
+            };
             if let Some(d) = dynamic
                 && !self.is_pseudo(name)
             {
@@ -1142,8 +1155,7 @@ impl<'a> Compiler<'a> {
         }
         // Variables implicitas.
         let si = self.scopes.len() - 1;
-        let implicit: Vec<(Name, Var)> =
-            self.scopes[si].vars.iter().filter(|(_, v)| v.kind == DeclKind::Implicit).map(|(&n, &v)| (n, v)).collect();
+        let implicit: Vec<(Name, Var)> = self.scopes[si].vars.iter().filter(|(_, v)| v.kind == DeclKind::Implicit).map(|(&n, &v)| (n, v)).collect();
         for (name, v) in implicit {
             let (Loc::Reg(r) | Loc::Cell(r)) = v.loc else { continue };
             match name {
@@ -1322,15 +1334,7 @@ impl<'a> Compiler<'a> {
             out.flags |= flags::DERIVED | flags::HAS_REST;
             out.rest_reg = 0;
             out.nregs = 6;
-            out.ops = vec![
-                Op::Callee(1),
-                Op::SuperCtor(2, 1),
-                Op::NewTarget(3),
-                Op::Move(4, 0),
-                Op::SuperArr(2, 5),
-                Op::InitFields(1, 5),
-                Op::Ret(5),
-            ];
+            out.ops = vec![Op::Callee(1), Op::SuperCtor(2, 1), Op::NewTarget(3), Op::Move(4, 0), Op::SuperArr(2, 5), Op::InitFields(1, 5), Op::Ret(5)];
         } else {
             out.nregs = 3;
             out.ops = vec![Op::Callee(0), Op::CoerceThis(1), Op::InitFields(0, 1), Op::LoadUndef(2), Op::Ret(2)];
@@ -1451,9 +1455,8 @@ impl<'a> Compiler<'a> {
                 let near = owner == cur;
                 // Entre el `eval` y el ambito de variables no puede haber declaraciones lexicas
                 // homonimas; en los parametros, tampoco parametros ni `arguments`.
-                let conflict = near
-                    && matches!(k, EnvKind::Var(_))
-                    && (v.kind.lexical() || self.f().in_params && (v.kind == DeclKind::Param || name == K_ARGUMENTS));
+                let conflict =
+                    near && matches!(k, EnvKind::Var(_)) && (v.kind.lexical() || self.f().in_params && (v.kind == DeclKind::Param || name == K_ARGUMENTS));
                 let chk = v.kind.tdz() || name == K_THIS;
                 vars.push(EnvVar { name: text, kind: k, near, conflict, chk });
                 cells.push(desc);
@@ -1473,7 +1476,8 @@ impl<'a> Compiler<'a> {
             && (self.fns.len() > 1 || !self.goal_eval)
             && self.fns.iter().rev().take_while(|x| x.kind == FuncKind::Arrow).count() < self.fns.len()
         {
-            let root = std::ptr::eq(f, &self.fns[0]) && self.scopes.first().is_some_and(|s| matches!(s.kind, ScopeKind::Script | ScopeKind::Eval | ScopeKind::Module));
+            let root =
+                std::ptr::eq(f, &self.fns[0]) && self.scopes.first().is_some_and(|s| matches!(s.kind, ScopeKind::Script | ScopeKind::Eval | ScopeKind::Module));
             if !root {
                 ctx.super_prop = !matches!(f.kind, FuncKind::Normal);
                 ctx.super_call = f.kind == FuncKind::DerivedCtor;

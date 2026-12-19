@@ -244,7 +244,8 @@ impl Renderer {
                 continue;
             }
             let t = *ts.last().unwrap_or(&Transform::IDENTITY);
-            let is_push = matches!(it, Item::PushClipRect(_) | Item::PushClipRoundedRect(..) | Item::PushClipPath(..) | Item::PushTransform(_) | Item::PushLayer { .. });
+            let is_push =
+                matches!(it, Item::PushClipRect(_) | Item::PushClipRoundedRect(..) | Item::PushClipPath(..) | Item::PushTransform(_) | Item::PushLayer { .. });
             if is_push && kinds.len() >= MAX_STACK {
                 // Se ignora el exceso pero se mantiene el equilibrio con un marcador.
                 kinds.push(255);
@@ -301,11 +302,18 @@ impl Renderer {
                     if !(dest.is_finite() && src.is_finite()) || dest.is_empty() || src.is_empty() {
                         continue;
                     }
-                    let s = Transform::translate(src.x, src.y).pre(&Transform::scale(src.w / dest.w, src.h / dest.h)).pre(&Transform::translate(-dest.x, -dest.y));
+                    let s =
+                        Transform::translate(src.x, src.y).pre(&Transform::scale(src.w / dest.w, src.h / dest.h)).pre(&Transform::translate(-dest.x, -dest.y));
                     let Some(inv_t) = t.invert() else { continue };
                     let inv = s.pre(&inv_t);
                     let (iw, ih) = (img.width as f32, img.height as f32);
-                    let pi = PImage { image: img.clone(), inv, quality: *quality, src: (src.x.max(0.0), src.y.max(0.0), src.right().min(iw), src.bottom().min(ih)), opacity: 255 };
+                    let pi = PImage {
+                        image: img.clone(),
+                        inv,
+                        quality: *quality,
+                        src: (src.x.max(0.0), src.y.max(0.0), src.right().min(iw), src.bottom().min(ih)),
+                        opacity: 255,
+                    };
                     let g = rect_geo(*dest, &t);
                     ops.push(Op::Fill { bbox: geo_bbox(&g), geo: g, paint: PPaint::Image(Arc::new(pi)) });
                 }
@@ -323,7 +331,12 @@ impl Renderer {
                     let sigma = (blur.max(0.0) / 2.0 * t.mean_scale()).min(MAX_SIGMA);
                     let rn = radii.normalized(rect);
                     let (shape_r, shape_radii) = if *inset {
-                        let r2 = Rect::new(rect.x + spread + offset.x, rect.y + spread + offset.y, (rect.w - 2.0 * spread).max(0.0), (rect.h - 2.0 * spread).max(0.0));
+                        let r2 = Rect::new(
+                            rect.x + spread + offset.x,
+                            rect.y + spread + offset.y,
+                            (rect.w - 2.0 * spread).max(0.0),
+                            (rect.h - 2.0 * spread).max(0.0),
+                        );
                         (r2, rn.adjusted([*spread; 4]))
                     } else {
                         let r2 = Rect::new(rect.x - spread + offset.x, rect.y - spread + offset.y, rect.w + 2.0 * spread, rect.h + 2.0 * spread);
@@ -463,7 +476,17 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn glyph_run(&self, ops: &mut Vec<Op>, f: &Font, size: f32, color: Color, synth: Synthesis, glyphs: &[crate::list::GlyphInstance], t: &Transform, r: &mut Rasterizer) {
+    fn glyph_run(
+        &self,
+        ops: &mut Vec<Op>,
+        f: &Font,
+        size: f32,
+        color: Color,
+        synth: Synthesis,
+        glyphs: &[crate::list::GlyphInstance],
+        t: &Transform,
+        r: &mut Rasterizer,
+    ) {
         let simple = t.b == 0.0 && t.c == 0.0 && t.a > 0.0 && (t.a - t.d).abs() < 1e-4;
         let dsize = size * t.a;
         if simple && dsize <= rsm_text::glyph::MAX_GLYPH_PX {
@@ -529,7 +552,8 @@ impl Renderer {
 
     /// Bordes CSS de todos los estilos.
     fn border(&self, ops: &mut Vec<Op>, rect: Rect, radii: Radii, sides: &[BorderSide; 4], t: &Transform) {
-        let w: [f32; 4] = sides.map(|s| if s.width.is_finite() && !matches!(s.style, BorderStyle::None | BorderStyle::Hidden) { s.width.max(0.0) } else { 0.0 });
+        let w: [f32; 4] =
+            sides.map(|s| if s.width.is_finite() && !matches!(s.style, BorderStyle::None | BorderStyle::Hidden) { s.width.max(0.0) } else { 0.0 });
         if w.iter().all(|&v| v <= 0.0) {
             return;
         }
@@ -551,12 +575,7 @@ impl Renderer {
         let tr = diag((r, tp), (-w[1].max(1e-3), w[0].max(1e-3)));
         let br = diag((r, b), (-w[1].max(1e-3), -w[2].max(1e-3)));
         let bl = diag((l, b), (w[3].max(1e-3), -w[2].max(1e-3)));
-        let polys = [
-            vec![(l, tp), (r, tp), tr, c, tl],
-            vec![(r, tp), (r, b), br, c, tr],
-            vec![(r, b), (l, b), bl, c, br],
-            vec![(l, b), (l, tp), tl, c, bl],
-        ];
+        let polys = [vec![(l, tp), (r, tp), tr, c, tl], vec![(r, tp), (r, b), br, c, tr], vec![(r, b), (l, b), bl, c, br], vec![(l, b), (l, tp), tl, c, bl]];
         for side in 0..4 {
             if w[side] <= 0.0 || sides[side].color.a == 0 {
                 continue;
@@ -697,11 +716,15 @@ impl Renderer {
         let pixels: i64 = dmg.iter().map(|d| i64::from(d.w) * i64::from(d.h)).sum();
         let threads = self.options.threads.clamp(1, 64).min((pixels / MIN_PIXELS_PER_THREAD) as usize + 1);
         let rows_per_band = th as usize;
-        let bands: Vec<(usize, &mut [u8])> = target.chunks_mut(stride * rows_per_band).enumerate().filter(|(i, _)| {
-            let y0 = *i as i32 * th;
-            let band = IRect::new(0, y0, w, th.min(h - y0));
-            dmg.iter().any(|d| d.intersects(&band))
-        }).collect();
+        let bands: Vec<(usize, &mut [u8])> = target
+            .chunks_mut(stride * rows_per_band)
+            .enumerate()
+            .filter(|(i, _)| {
+                let y0 = *i as i32 * th;
+                let band = IRect::new(0, y0, w, th.min(h - y0));
+                dmg.iter().any(|d| d.intersects(&band))
+            })
+            .collect();
         let tiles_done = std::sync::atomic::AtomicUsize::new(0);
         let queue = Mutex::new(bands);
         let work = || {
@@ -1020,7 +1043,8 @@ fn render_tile(ops: &[Op], base: &mut [u8], origin: (usize, i32, i32), tile: IRe
                 match geo {
                     Geo::Rect(rc) => {
                         // Camino rapido: interior sin mascaras.
-                        let inner = IRect::from_ltrb(rc.x.ceil() as i32, rc.y.ceil() as i32, rc.right().floor() as i32, rc.bottom().floor() as i32).intersect(&area);
+                        let inner =
+                            IRect::from_ltrb(rc.x.ceil() as i32, rc.y.ceil() as i32, rc.right().floor() as i32, rc.bottom().floor() as i32).intersect(&area);
                         if clip.mask.is_none() && !inner.is_empty() && inner == area {
                             for y in area.y..area.bottom() {
                                 if let Some(dst) = s.row(area.x, y, area.w as usize) {

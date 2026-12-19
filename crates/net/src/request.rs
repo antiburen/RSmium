@@ -300,12 +300,7 @@ impl Request {
 
     /// Navegacion de nivel superior escrita por el usuario.
     pub fn navigate(url: Url) -> Request {
-        Request {
-            mode: Mode::Navigate,
-            destination: Destination::Document,
-            user_activated: true,
-            ..Request::get(url)
-        }
+        Request { mode: Mode::Navigate, destination: Destination::Document, user_activated: true, ..Request::get(url) }
     }
 
     /// Subrecurso pedido por un documento.

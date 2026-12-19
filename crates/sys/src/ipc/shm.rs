@@ -1,4 +1,4 @@
-﻿use crate::w32::{self, k32};
+use crate::w32::{self, k32};
 use std::io;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::ptr::NonNull;
@@ -144,17 +144,7 @@ impl SharedMemory {
         };
         let mut out: w32::HANDLE = std::ptr::null_mut();
         // SAFETY: handles validos; el destino recibe un handle no heredable con `rights`.
-        w32::check(unsafe {
-            k32::DuplicateHandle(
-                k32::GetCurrentProcess(),
-                self.handle.as_raw_handle(),
-                process.as_raw_handle(),
-                &mut out,
-                rights,
-                0,
-                0,
-            )
-        })?;
+        w32::check(unsafe { k32::DuplicateHandle(k32::GetCurrentProcess(), self.handle.as_raw_handle(), process.as_raw_handle(), &mut out, rights, 0, 0) })?;
         Ok(SharedHandle(out as usize as u64))
     }
 

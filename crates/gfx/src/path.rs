@@ -193,14 +193,7 @@ impl Path {
             let (s0, c0) = a.sin_cos();
             let b = a + step;
             let (s1, c1) = b.sin_cos();
-            self.cubic_to(
-                c.x + rx * (c0 - k * s0),
-                c.y + ry * (s0 + k * c0),
-                c.x + rx * (c1 + k * s1),
-                c.y + ry * (s1 - k * c1),
-                c.x + rx * c1,
-                c.y + ry * s1,
-            );
+            self.cubic_to(c.x + rx * (c0 - k * s0), c.y + ry * (s0 + k * c0), c.x + rx * (c1 + k * s1), c.y + ry * (s1 - k * c1), c.x + rx * c1, c.y + ry * s1);
             a = b;
         }
     }
@@ -544,7 +537,12 @@ pub fn stroke_polygons(polys: &[(Vec<(f32, f32)>, bool)], s: &Stroke, tol: f32) 
                         let nn = (-d.1, d.0);
                         push_poly(
                             &mut out,
-                            vec![(end.0 + nn.0, end.1 + nn.1), (end.0 + nn.0 + d.0, end.1 + nn.1 + d.1), (end.0 - nn.0 + d.0, end.1 - nn.1 + d.1), (end.0 - nn.0, end.1 - nn.1)],
+                            vec![
+                                (end.0 + nn.0, end.1 + nn.1),
+                                (end.0 + nn.0 + d.0, end.1 + nn.1 + d.1),
+                                (end.0 - nn.0 + d.0, end.1 - nn.1 + d.1),
+                                (end.0 - nn.0, end.1 - nn.1),
+                            ],
                         );
                     }
                 }

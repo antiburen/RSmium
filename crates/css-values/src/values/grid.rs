@@ -86,12 +86,8 @@ impl TrackBreadth {
 /// Interpola listas iguales pista a pista; lo que no se puede mezclar salta a la mitad.
 fn lerp_items(a: &[TrackItem], b: &[TrackItem], t: f32) -> Option<Vec<TrackItem>> {
     let breadth = |a: &TrackBreadth, b: &TrackBreadth| match (a, b) {
-        (TrackBreadth::Flex(a), TrackBreadth::Flex(b)) => {
-            TrackBreadth::Flex((a + (b - a) * t).max(0.0))
-        }
-        (TrackBreadth::Length(x), TrackBreadth::Length(y)) => {
-            x.lerp(y, t).map_or_else(|| a.clone(), TrackBreadth::Length)
-        }
+        (TrackBreadth::Flex(a), TrackBreadth::Flex(b)) => TrackBreadth::Flex((a + (b - a) * t).max(0.0)),
+        (TrackBreadth::Length(x), TrackBreadth::Length(y)) => x.lerp(y, t).map_or_else(|| a.clone(), TrackBreadth::Length),
         _ => (if t < 0.5 { a } else { b }).clone(),
     };
     if a.len() != b.len() {
@@ -101,15 +97,11 @@ fn lerp_items(a: &[TrackItem], b: &[TrackItem], t: f32) -> Option<Vec<TrackItem>
         Some(match (a, b) {
             (TrackItem::Size(a), TrackItem::Size(b)) => TrackItem::Size(match (a, b) {
                 (TrackSize::Breadth(a), TrackSize::Breadth(b)) => TrackSize::Breadth(breadth(a, b)),
-                (TrackSize::MinMax(a, c), TrackSize::MinMax(b, d)) => {
-                    TrackSize::MinMax(breadth(a, b), breadth(c, d))
-                }
+                (TrackSize::MinMax(a, c), TrackSize::MinMax(b, d)) => TrackSize::MinMax(breadth(a, b), breadth(c, d)),
                 _ => (if t < 0.5 { a } else { b }).clone(),
             }),
             (TrackItem::Names(_), TrackItem::Names(_)) => (if t < 0.5 { a } else { b }).clone(),
-            (TrackItem::Repeat(n, a), TrackItem::Repeat(m, b)) if n == m => {
-                TrackItem::Repeat(*n, lerp_items(a, b, t)?.into())
-            }
+            (TrackItem::Repeat(n, a), TrackItem::Repeat(m, b)) if n == m => TrackItem::Repeat(*n, lerp_items(a, b, t)?.into()),
             _ => return None,
         })
     };
@@ -123,9 +115,7 @@ impl TrackSize {
     fn is_fixed(&self) -> bool {
         match self {
             Self::Breadth(b) => matches!(b, TrackBreadth::Length(_)),
-            Self::MinMax(a, b) => {
-                matches!(a, TrackBreadth::Length(_)) || matches!(b, TrackBreadth::Length(_))
-            }
+            Self::MinMax(a, b) => matches!(a, TrackBreadth::Length(_)) || matches!(b, TrackBreadth::Length(_)),
             Self::FitContent(_) => false,
         }
     }
@@ -136,8 +126,7 @@ impl CssValue for TrackSize {
 
     fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self> {
         if let Some(mut f) = p.function("minmax") {
-            let min =
-                TrackBreadth::read(&mut f, cx).filter(|b| !matches!(b, TrackBreadth::Flex(_)))?;
+            let min = TrackBreadth::read(&mut f, cx).filter(|b| !matches!(b, TrackBreadth::Flex(_)))?;
             let max = f.comma().then(|| TrackBreadth::read(&mut f, cx))??;
             f.finish()?;
             return Some(Self::MinMax(min, max));
@@ -235,8 +224,7 @@ impl GridTemplate {
                 let r = repeat(p, cx, true)?;
                 if let TrackItem::Repeat(count, inner) = &r {
                     if matches!(count, RepeatCount::Number(_)) {
-                        flexible |=
-                            inner.iter().any(|i| matches!(i, TrackItem::Size(s) if !s.is_fixed()));
+                        flexible |= inner.iter().any(|i| matches!(i, TrackItem::Size(s) if !s.is_fixed()));
                     } else {
                         auto += 1;
                     }
@@ -390,10 +378,7 @@ impl GridAreas {
             }
         }
         // Un area es rectangular si sus celdas llenan su caja.
-        let full = |(a, cells): &(NamedArea, u64)| {
-            u64::from(a.rows.end - a.rows.start) * u64::from(a.columns.end - a.columns.start)
-                == *cells
-        };
+        let full = |(a, cells): &(NamedArea, u64)| u64::from(a.rows.end - a.rows.start) * u64::from(a.columns.end - a.columns.start) == *cells;
         if !areas.iter().all(full) {
             return None;
         }

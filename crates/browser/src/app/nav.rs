@@ -16,14 +16,37 @@ const MAX_IN_FLIGHT: usize = 8 << 20;
 pub const MAX_DOCUMENT: u64 = 256 << 20;
 
 pub enum AppMsg {
-    NavHead { tab: u64, nav: u64, head: Box<ResponseHead> },
-    NavData { tab: u64, nav: u64, data: Vec<u8> },
-    NavDone { tab: u64, nav: u64 },
-    NavError { tab: u64, nav: u64, error: NetError },
-    DlProgress { id: u64, received: u64, total: Option<u64> },
+    NavHead {
+        tab: u64,
+        nav: u64,
+        head: Box<ResponseHead>,
+    },
+    NavData {
+        tab: u64,
+        nav: u64,
+        data: Vec<u8>,
+    },
+    NavDone {
+        tab: u64,
+        nav: u64,
+    },
+    NavError {
+        tab: u64,
+        nav: u64,
+        error: NetError,
+    },
+    DlProgress {
+        id: u64,
+        received: u64,
+        total: Option<u64>,
+    },
     /// Fin de una descarga. Si fallo por la red, `partial` dice cuantos bytes quedaron en el
     /// archivo temporal, desde los que se puede reanudar.
-    DlDone { id: u64, result: Result<PathBuf, String>, partial: Option<u64> },
+    DlDone {
+        id: u64,
+        result: Result<PathBuf, String>,
+        partial: Option<u64>,
+    },
 }
 
 pub enum Decision {
@@ -152,7 +175,11 @@ fn write_download(fetch: Fetch, inbox: &Inbox<AppMsg>, id: u64, path: &std::path
                 Event::Done { .. } => {
                     f.flush().map_err(|e| e.to_string())?;
                     drop(f);
-                    let dest = if path.exists() { crate::downloads::unique_path(path.parent().unwrap_or(path), &path.file_name().unwrap_or_default().to_string_lossy()) } else { path.to_path_buf() };
+                    let dest = if path.exists() {
+                        crate::downloads::unique_path(path.parent().unwrap_or(path), &path.file_name().unwrap_or_default().to_string_lossy())
+                    } else {
+                        path.to_path_buf()
+                    };
                     std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
                     let _ = crate::downloads::mark_of_the_web(&dest);
                     inbox.push(AppMsg::DlProgress { id, received, total: Some(received) });
@@ -220,8 +247,15 @@ pub fn classify(text: &str) -> Option<Input> {
 /// Pagina de error que corresponde a un fallo de navegacion.
 #[derive(Clone, Debug)]
 pub enum ErrorKind {
-    Net { code: &'static str, message: String },
-    Cert { kind: CertErrorKind, cert: Option<Box<CertificateInfo>>, hsts: bool },
+    Net {
+        code: &'static str,
+        message: String,
+    },
+    Cert {
+        kind: CertErrorKind,
+        cert: Option<Box<CertificateInfo>>,
+        hsts: bool,
+    },
     /// HTTPS no disponible: aviso con opcion explicita de continuar por HTTP.
     HttpWarning,
     Crashed(crate::host::GoneReason),
@@ -286,7 +320,11 @@ mod tests {
                 let len = body.len();
                 let _ = match range {
                     Some(from) => {
-                        let head = format!("HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes {from}-{}/{len}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", len - 1, len - from);
+                        let head = format!(
+                            "HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes {from}-{}/{len}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            len - 1,
+                            len - from
+                        );
                         s.write_all(head.as_bytes()).and_then(|_| s.write_all(&body[from..]))
                     }
                     None => {

@@ -74,10 +74,7 @@ struct World {
 }
 
 fn elements(doc: &Document, root: NodeId) -> Vec<NodeId> {
-    let mut v: Vec<NodeId> = doc
-        .descendants(root)
-        .filter(|n| doc.element(*n).is_some())
-        .collect();
+    let mut v: Vec<NodeId> = doc.descendants(root).filter(|n| doc.element(*n).is_some()).collect();
     v.push(root);
     v
 }
@@ -87,13 +84,7 @@ impl World {
         let p = page(&format!("{SHEET}<div id=r></div>"));
         let root = p.id("r");
         let device = p.styles.device().clone();
-        Self {
-            doc: p.doc,
-            styles: p.styles,
-            layout: p.layout,
-            device,
-            root,
-        }
+        Self { doc: p.doc, styles: p.styles, layout: p.layout, device, root }
     }
 
     fn insert(&mut self, rng: &mut Rng) {
@@ -102,13 +93,7 @@ impl World {
         let kids: Vec<NodeId> = self.doc.children(parent).collect();
         let before = kids.get(rng.next(kids.len() + 1)).copied();
         let node = if rng.next(3) == 0 {
-            let t = rng.pick(&[
-                "texto",
-                " uno dos tres ",
-                "   ",
-                "palabralarguisima otra",
-                "שלום",
-            ]);
+            let t = rng.pick(&["texto", " uno dos tres ", "   ", "palabralarguisima otra", "שלום"]);
             self.doc.create_text(t)
         } else {
             let tag = rng.pick(&["div", "span", "p", "ul", "li", "b", "br", "ol", "button"]);
@@ -129,10 +114,7 @@ impl World {
         }
         // Se prefieren subarboles pequenos, para que el documento crezca.
         let picks = [0; 4].map(|_| all[rng.next(all.len())]);
-        let node = picks
-            .into_iter()
-            .min_by_key(|n| self.doc.descendants(*n).count())
-            .unwrap();
+        let node = picks.into_iter().min_by_key(|n| self.doc.descendants(*n).count()).unwrap();
         let n = self.doc.get(node).unwrap();
         let (parent, prev, next) = (n.parent().unwrap(), n.prev_sibling(), n.next_sibling());
         if free {
@@ -140,8 +122,7 @@ impl World {
         } else {
             self.doc.detach(node);
         }
-        self.styles
-            .node_removed(&self.doc, parent, node, prev, next);
+        self.styles.node_removed(&self.doc, parent, node, prev, next);
         self.layout.children_changed(&self.doc, parent);
         if !free {
             // Se vuelve a colgar en otro sitio.
@@ -163,23 +144,16 @@ impl World {
                 let e = all[rng.next(all.len())];
                 let old = self.doc.attr(e, "style").map(str::to_string);
                 self.doc.set_attr(e, "style", rng.pick(STYLES));
-                self.styles
-                    .attribute_changed(&self.doc, e, "style", old.as_deref());
+                self.styles.attribute_changed(&self.doc, e, "style", old.as_deref());
             }
             8 => {
                 let e = all[rng.next(all.len())];
                 let old = self.doc.attr(e, "class").map(str::to_string);
-                self.doc
-                    .set_attr(e, "class", rng.pick(&["a", "b", "c", "d", "e", "f", ""]));
-                self.styles
-                    .attribute_changed(&self.doc, e, "class", old.as_deref());
+                self.doc.set_attr(e, "class", rng.pick(&["a", "b", "c", "d", "e", "f", ""]));
+                self.styles.attribute_changed(&self.doc, e, "class", old.as_deref());
             }
             _ => {
-                let texts: Vec<NodeId> = self
-                    .doc
-                    .descendants(self.root)
-                    .filter(|n| self.doc.get(*n).unwrap().as_text().is_some())
-                    .collect();
+                let texts: Vec<NodeId> = self.doc.descendants(self.root).filter(|n| self.doc.get(*n).unwrap().as_text().is_some()).collect();
                 if texts.is_empty() {
                     return;
                 }
@@ -231,11 +205,7 @@ fn run(seed: u64, steps: usize, batch: usize) {
         let s = w.styles.restyle(&w.doc, &NoState);
         w.layout.update(&w.doc, &w.styles, s.into());
         let (rects, paint) = w.fresh();
-        assert_eq!(
-            dump(&w.doc, &w.layout),
-            rects,
-            "semilla {seed}, paso {step}"
-        );
+        assert_eq!(dump(&w.doc, &w.layout), rects, "semilla {seed}, paso {step}");
         let got = paint_dump(&w.layout);
         if got != paint {
             let d = got.lines().zip(paint.lines()).find(|(a, b)| a != b);
@@ -280,8 +250,7 @@ fn small_change_is_cheap() {
     // Un cambio de color no recoloca nada.
     let old = p.doc.attr(n, "style").map(str::to_string);
     p.doc.set_attr(n, "style", "color: red");
-    p.styles
-        .attribute_changed(&p.doc, n, "style", old.as_deref());
+    p.styles.attribute_changed(&p.doc, n, "style", old.as_deref());
     assert_eq!(p.update(), rsm_layout::LayoutStats::default());
     // Sin cambios, nada.
     assert_eq!(p.update(), rsm_layout::LayoutStats::default());
@@ -310,7 +279,9 @@ fn variable_only_changes_in_pseudos_do_not_relayout() {
 /// como cambiados en cada recalculo; los que cambian de verdad, si.
 #[test]
 fn pseudos_without_boxes_do_not_relayout() {
-    let mut body = String::from("<style>:root { --a: 1px } :root.x { --a: 2px } p::before { content: 'x'; display: none } div { display: flex } div::after { content: '' } .on::before { display: inline } .h { display: none } .h::before { content: 'y' }</style>");
+    let mut body = String::from(
+        "<style>:root { --a: 1px } :root.x { --a: 2px } p::before { content: 'x'; display: none } div { display: flex } div::after { content: '' } .on::before { display: inline } .h { display: none } .h::before { content: 'y' }</style>",
+    );
     for i in 0..100 {
         body.push_str(&format!("<p id=p{i}>Parrafo {i}</p><div>d</div><span class=h>oculto</span>"));
     }
@@ -334,29 +305,16 @@ fn pseudos_without_boxes_do_not_relayout() {
 /// Semillas que en su dia dieron un resultado distinto al completo.
 #[test]
 fn past_failures() {
-    for seed in [
-        323_841_163_818,
-        403_474_236_888,
-        2_734_068_842_070,
-        4_069_250_033_877,
-    ] {
+    for seed in [323_841_163_818, 403_474_236_888, 2_734_068_842_070, 4_069_250_033_877] {
         run(seed, 60, 3);
     }
     for seed in [27_040_737_178_803, 134_930_279_009_808, 136_806_965_098_491] {
         run(seed, 60, 3);
     }
-    for seed in [
-        10_508_399_130_530_700,
-        10_828_655_104_032_588,
-        44_675_708_303_513_376,
-    ] {
+    for seed in [10_508_399_130_530_700, 10_828_655_104_032_588, 44_675_708_303_513_376] {
         run(seed, 25, 20);
     }
-    for seed in [
-        602_421_502_155_395_196,
-        617_233_340_929_857_516,
-        1_608_045_274_949_667_384,
-    ] {
+    for seed in [602_421_502_155_395_196, 617_233_340_929_857_516, 1_608_045_274_949_667_384] {
         run(seed, 25, 20);
     }
 }

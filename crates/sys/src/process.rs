@@ -30,11 +30,7 @@ pub fn memory_usage(process: BorrowedHandle<'_>) -> io::Result<MemoryUsage> {
     let mut c = k32::PROCESS_MEMORY_COUNTERS_EX { cb: size_of::<k32::PROCESS_MEMORY_COUNTERS_EX>() as u32, ..Default::default() };
     // SAFETY: `c` es escribible y su tamano va en `cb`.
     w32::check(unsafe { k32::K32GetProcessMemoryInfo(process.as_raw_handle(), &mut c, c.cb) })?;
-    Ok(MemoryUsage {
-        private_bytes: c.PrivateUsage as u64,
-        working_set: c.WorkingSetSize as u64,
-        peak_working_set: c.PeakWorkingSetSize as u64,
-    })
+    Ok(MemoryUsage { private_bytes: c.PrivateUsage as u64, working_set: c.WorkingSetSize as u64, peak_working_set: c.PeakWorkingSetSize as u64 })
 }
 
 pub fn current_memory_usage() -> io::Result<MemoryUsage> {
@@ -68,9 +64,7 @@ impl Process {
         let rights = match access {
             ProcessAccess::QueryLimited => k32::PROCESS_QUERY_LIMITED_INFORMATION,
             ProcessAccess::QueryAndRead => k32::PROCESS_QUERY_INFORMATION | k32::PROCESS_VM_READ,
-            ProcessAccess::Manage => {
-                k32::PROCESS_QUERY_LIMITED_INFORMATION | k32::PROCESS_SET_INFORMATION | k32::PROCESS_TERMINATE | k32::SYNCHRONIZE
-            }
+            ProcessAccess::Manage => k32::PROCESS_QUERY_LIMITED_INFORMATION | k32::PROCESS_SET_INFORMATION | k32::PROCESS_TERMINATE | k32::SYNCHRONIZE,
         };
         // SAFETY: sin herencia; un PID invalido solo produce error.
         let h = unsafe { k32::OpenProcess(rights, 0, pid) };
@@ -110,12 +104,7 @@ pub fn set_background(process: BorrowedHandle<'_>, background: bool) -> io::Resu
     };
     // SAFETY: estructura valida con su tamano exacto.
     w32::check(unsafe {
-        k32::SetProcessInformation(
-            h,
-            k32::ProcessPowerThrottling,
-            (&raw const state).cast(),
-            size_of::<k32::PROCESS_POWER_THROTTLING_STATE>() as u32,
-        )
+        k32::SetProcessInformation(h, k32::ProcessPowerThrottling, (&raw const state).cast(), size_of::<k32::PROCESS_POWER_THROTTLING_STATE>() as u32)
     })
 }
 
@@ -235,11 +224,7 @@ mod tests {
     fn background_child() {
         // Proceso propio y efimero: se lanza, se pasa a segundo plano y se termina.
         let sys = crate::system::system_directory().unwrap();
-        let mut child = std::process::Command::new(sys.join("PING.EXE"))
-            .args(["-n", "3", "127.0.0.1"])
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut child = std::process::Command::new(sys.join("PING.EXE")).args(["-n", "3", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
         let p = Process::open(child.id(), ProcessAccess::Manage).unwrap();
         p.set_background(true).unwrap();
         assert_eq!(priority_class(p.as_handle()).unwrap(), k32::IDLE_PRIORITY_CLASS);

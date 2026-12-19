@@ -81,11 +81,7 @@ pub(crate) fn proc_address(module: HMODULE, name: &str) -> io::Result<*mut c_voi
     debug_assert!(name.ends_with('\0'));
     // SAFETY: `module` es un modulo cargado que nunca se descarga y `name` termina en NUL.
     let p = unsafe { k32::GetProcAddress(module, name.as_ptr()) };
-    if p.is_null() {
-        Err(io::Error::new(io::ErrorKind::Unsupported, format!("falta {}", name.trim_end_matches('\0'))))
-    } else {
-        Ok(p)
-    }
+    if p.is_null() { Err(io::Error::new(io::ErrorKind::Unsupported, format!("falta {}", name.trim_end_matches('\0')))) } else { Ok(p) }
 }
 
 /// Genera una tabla de funciones resuelta en tiempo de ejecucion desde una DLL de System32.

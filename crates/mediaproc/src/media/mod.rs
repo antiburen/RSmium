@@ -178,7 +178,9 @@ fn watch(chan: &Channel, list: &Mutex<Vec<Watched>>) {
             if w.seconds < STUCK_SECONDS {
                 return true;
             }
-            let _ = chan.send(&FromMedia::Error { player: w.player, code: if now == Some(1) { 4 } else { 3 }, message: "el decodificador no responde".into() }.encode());
+            let _ = chan.send(
+                &FromMedia::Error { player: w.player, code: if now == Some(1) { 4 } else { 3 }, message: "el decodificador no responde".into() }.encode(),
+            );
             false
         });
     }
@@ -224,7 +226,18 @@ fn run(chan: &Arc<Channel>) {
                     shared.ready();
                 }
                 let gpu = Some(shared);
-                let o = Opened { player, container: container(kind.unwrap_or(mime::Container::Mp4)), mse: store.clone(), cache: cache.clone(), control, audio, chan: chan.clone(), rx, pulse, gpu: gpu.clone() };
+                let o = Opened {
+                    player,
+                    container: container(kind.unwrap_or(mime::Container::Mp4)),
+                    mse: store.clone(),
+                    cache: cache.clone(),
+                    control,
+                    audio,
+                    chan: chan.clone(),
+                    rx,
+                    pulse,
+                    gpu: gpu.clone(),
+                };
                 let spawned = std::thread::Builder::new().name("rsm-medios".into()).spawn(move || player::run(o));
                 if spawned.is_err() {
                     let _ = chan.send(&FromMedia::Error { player, code: 3, message: "sin hilo".into() }.encode());

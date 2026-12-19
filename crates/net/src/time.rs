@@ -63,16 +63,7 @@ pub fn format_http_date(t: i64) -> String {
     let days = t.div_euclid(86_400);
     let secs = t.rem_euclid(86_400);
     let (y, m, d) = civil_from_days(days);
-    format!(
-        "{}, {:02} {} {} {:02}:{:02}:{:02} GMT",
-        D[days.rem_euclid(7) as usize],
-        d,
-        M[(m - 1) as usize],
-        y,
-        secs / 3600,
-        (secs / 60) % 60,
-        secs % 60
-    )
+    format!("{}, {:02} {} {} {:02}:{:02}:{:02} GMT", D[days.rem_euclid(7) as usize], d, M[(m - 1) as usize], y, secs / 3600, (secs / 60) % 60, secs % 60)
 }
 
 /// Analiza una fecha HTTP en los tres formatos admitidos (IMF-fixdate, RFC 850, asctime).
@@ -104,7 +95,13 @@ pub fn parse_http_date(s: &str) -> Option<i64> {
             let d: u32 = it.next()?.parse().ok()?;
             let mo = month(it.next()?)?;
             let y: i64 = it.next()?.parse().ok()?;
-            let y = if y < 70 { 2000 + y } else if y < 100 { 1900 + y } else { y };
+            let y = if y < 70 {
+                2000 + y
+            } else if y < 100 {
+                1900 + y
+            } else {
+                y
+            };
             let (h, mi, se) = hms(t)?;
             to_unix(y, mo, d, h, mi, se)
         }
@@ -132,10 +129,11 @@ pub fn parse_cookie_date(s: &str) -> Option<i64> {
     let mut year: Option<i64> = None;
     for tok in s.split(is_delim).filter(|t| !t.is_empty()) {
         if time.is_none()
-            && let Some(t) = parse_cookie_time(tok) {
-                time = Some(t);
-                continue;
-            }
+            && let Some(t) = parse_cookie_time(tok)
+        {
+            time = Some(t);
+            continue;
+        }
         if day.is_none() {
             let digits: String = tok.chars().take_while(|c| c.is_ascii_digit()).collect();
             if (1..=2).contains(&digits.len()) {
@@ -144,10 +142,11 @@ pub fn parse_cookie_date(s: &str) -> Option<i64> {
             }
         }
         if mon.is_none()
-            && let Some(m) = month(tok) {
-                mon = Some(m);
-                continue;
-            }
+            && let Some(m) = month(tok)
+        {
+            mon = Some(m);
+            continue;
+        }
         if year.is_none() {
             let digits: String = tok.chars().take_while(|c| c.is_ascii_digit()).collect();
             if (2..=4).contains(&digits.len()) {

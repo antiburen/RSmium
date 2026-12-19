@@ -10,19 +10,13 @@ fn u(s: &str) -> Url {
 #[test]
 fn components() {
     let x = u("HTTPS://user:pa%20ss@B\u{fc}cher.example:8443/a/./b/../c?q=1#frag");
-    assert_eq!(
-        x.as_str(),
-        "https://user:pa%20ss@xn--bcher-kva.example:8443/a/c?q=1#frag"
-    );
+    assert_eq!(x.as_str(), "https://user:pa%20ss@xn--bcher-kva.example:8443/a/c?q=1#frag");
     assert_eq!(x.scheme(), "https");
     assert!(x.is_special());
     assert_eq!(x.username(), "user");
     assert_eq!(x.password(), "pa%20ss");
     assert!(x.has_credentials());
-    assert_eq!(
-        x.host(),
-        Some(&Host::Domain("xn--bcher-kva.example".into()))
-    );
+    assert_eq!(x.host(), Some(&Host::Domain("xn--bcher-kva.example".into())));
     assert_eq!(x.host_str(), Some("xn--bcher-kva.example"));
     assert_eq!(x.port(), Some(8443));
     assert_eq!(x.port_or_default(), Some(8443));
@@ -40,10 +34,7 @@ fn components() {
     assert_eq!(u("http://example.com:80/").port(), None);
     assert_eq!(u("http://h/p#f").path_and_query(), "/p");
     assert_eq!(u("http://[::1]:8080/").host_str(), Some("[::1]"));
-    assert_eq!(
-        u("http://[::1]/").host().unwrap().ip(),
-        Some("::1".parse().unwrap())
-    );
+    assert_eq!(u("http://[::1]/").host().unwrap().ip(), Some("::1".parse().unwrap()));
     assert_eq!(u("file:///C:/x").host(), Some(&Host::Empty));
     assert_eq!(u("mailto:a@b").host(), None);
     assert!(u("mailto:a@b").has_opaque_path());
@@ -75,19 +66,13 @@ fn relative_resolution() {
         assert_eq!(base.join(rel).unwrap().as_str(), exp, "{rel}");
     }
     assert_eq!(Url::parse("g"), Err(ParseError::RelativeUrlWithoutBase));
-    assert_eq!(
-        Url::parse_with_base("x", Some(&u("mailto:a"))),
-        Err(ParseError::RelativeUrlWithoutBase)
-    );
+    assert_eq!(Url::parse_with_base("x", Some(&u("mailto:a"))), Err(ParseError::RelativeUrlWithoutBase));
 }
 
 #[test]
 fn mutators() {
     let mut x = u("http://user:pw@example.com/p?q#f");
-    assert_eq!(
-        x.without_fragment().as_str(),
-        "http://user:pw@example.com/p?q"
-    );
+    assert_eq!(x.without_fragment().as_str(), "http://user:pw@example.com/p?q");
     x.strip_credentials();
     assert_eq!(x.as_str(), "http://example.com/p?q#f");
     x.set_fragment(None);
@@ -127,10 +112,7 @@ fn origins_and_sites() {
     assert!(a.same_site(&b));
     assert_eq!(a.site(), b.site());
     assert_eq!(a.site().to_string(), "https://example.com");
-    assert_eq!(
-        Site::from_url(&u("https://x.y.github.io/")).to_string(),
-        "https://y.github.io"
-    );
+    assert_eq!(Site::from_url(&u("https://x.y.github.io/")).to_string(), "https://y.github.io");
     assert!(matches!(u("about:blank").origin(), Origin::Opaque(_)));
     assert_eq!(a.registrable_domain(), Some("example.com"));
     assert!(psl::is_public_suffix("github.io"));
@@ -140,10 +122,7 @@ fn origins_and_sites() {
 fn percent_and_idna_api() {
     assert_eq!(percent::percent_encode(b"a&b", percent::COMPONENT), "a%26b");
     assert_eq!(percent::percent_decode(b"a%26b"), b"a&b");
-    assert_eq!(
-        idna::domain_to_ascii("\u{2603}.net", false).unwrap(),
-        "xn--n3h.net"
-    );
+    assert_eq!(idna::domain_to_ascii("\u{2603}.net", false).unwrap(), "xn--n3h.net");
     assert_eq!(idna::domain_to_unicode("xn--n3h.net"), "\u{2603}.net");
     assert_eq!(idna::punycode::encode(&['\u{fc}']).unwrap(), "tda");
 }
@@ -152,10 +131,7 @@ fn percent_and_idna_api() {
 fn hostile_inputs() {
     // Limite de longitud.
     let huge = "a".repeat(MAX_INPUT_LEN + 1);
-    assert_eq!(
-        Url::parse(&format!("http://h/{huge}")),
-        Err(ParseError::TooLong)
-    );
+    assert_eq!(Url::parse(&format!("http://h/{huge}")), Err(ParseError::TooLong));
 
     let t = Instant::now();
     let cases = [
@@ -177,17 +153,8 @@ fn hostile_inputs() {
     for c in &cases {
         let _ = Url::parse(c);
     }
-    assert!(
-        t.elapsed().as_secs() < 20,
-        "demasiado lento: {:?}",
-        t.elapsed()
-    );
-    assert_eq!(
-        Url::parse(&format!("http://h:{}80/", "0".repeat(1000)))
-            .unwrap()
-            .port(),
-        None
-    );
+    assert!(t.elapsed().as_secs() < 20, "demasiado lento: {:?}", t.elapsed());
+    assert_eq!(Url::parse(&format!("http://h:{}80/", "0".repeat(1000))).unwrap().port(), None);
 }
 
 #[test]
@@ -195,31 +162,12 @@ fn pseudo_random_never_panics() {
     // Generador lineal congruente determinista.
     let mut state: u64 = 0x1234_5678_9abc_def0;
     let mut next = || {
-        state = state
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         (state >> 33) as u32
     };
-    let alphabet: Vec<char> =
-        "abcAZ019:/\\?#@[]%.-+ \t\n|^xn\u{e9}\u{301}\u{200c}\u{5d0}\u{ff0e}\u{3002}\u{fffd}~=&!"
-            .chars()
-            .collect();
+    let alphabet: Vec<char> = "abcAZ019:/\\?#@[]%.-+ \t\n|^xn\u{e9}\u{301}\u{200c}\u{5d0}\u{ff0e}\u{3002}\u{fffd}~=&!".chars().collect();
     let base = Url::parse("http://user@example.com:81/a/b?c#d").unwrap();
-    let prefixes = [
-        "",
-        "http://",
-        "https://",
-        "file:",
-        "file://",
-        "foo:",
-        "foo://",
-        "blob:",
-        "//",
-        "/",
-        "?",
-        "#",
-        "http://xn--",
-    ];
+    let prefixes = ["", "http://", "https://", "file:", "file://", "foo:", "foo://", "blob:", "//", "/", "?", "#", "http://xn--"];
     for i in 0..30_000 {
         let len = (next() % 24) as usize;
         let mut s = String::from(prefixes[i % prefixes.len()]);

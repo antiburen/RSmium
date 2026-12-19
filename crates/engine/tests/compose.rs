@@ -16,7 +16,12 @@ struct Screen {
 
 impl Screen {
     fn new() -> Screen {
-        Screen { c: Composer::default(), px: vec![0; (W * H * 4) as usize], r: Renderer::new(RenderOptions { threads: 1, ..Default::default() }, 4 << 20, 1 << 20), area: 0 }
+        Screen {
+            c: Composer::default(),
+            px: vec![0; (W * H * 4) as usize],
+            r: Renderer::new(RenderOptions { threads: 1, ..Default::default() }, 4 << 20, 1 << 20),
+            area: 0,
+        }
     }
     fn commit(&mut self, t: &mut Test) {
         let m = t.page.commit(&mut t.host).expect("hay algo que mostrar");

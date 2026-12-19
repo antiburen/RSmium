@@ -9,8 +9,7 @@ use std::rc::Rc;
 /// Propiedades que solo afectan a la pintura, incluido el orden de apilamiento.
 fn paint_only(id: LonghandId) -> bool {
     use LonghandId as L;
-    let decoration = (L::transition_property.index()..=L::animation_composition.index())
-        .contains(&id.index())
+    let decoration = (L::transition_property.index()..=L::animation_composition.index()).contains(&id.index())
         || (L::background_color.index()..=L::background_blend_mode.index()).contains(&id.index())
         || (L::mask_image.index()..=L::mask_composite.index()).contains(&id.index())
         || (L::scroll_padding_top.index()..=L::scroll_margin_left.index()).contains(&id.index())
@@ -77,18 +76,7 @@ fn contains_fixed(st: &ComputedStyle) -> bool {
         || !e.filter.is_empty()
         || !e.backdrop_filter.is_empty()
         || e.transform_style == TransformStyle::Preserve3d
-        || e.will_change.0.iter().any(|w| {
-            matches!(
-                &*w.0,
-                "transform"
-                    | "translate"
-                    | "rotate"
-                    | "scale"
-                    | "perspective"
-                    | "filter"
-                    | "backdrop-filter"
-            )
-        })
+        || e.will_change.0.iter().any(|w| matches!(&*w.0, "transform" | "translate" | "rotate" | "scale" | "perspective" | "filter" | "backdrop-filter"))
 }
 
 pub(crate) fn pct_height(st: &ComputedStyle) -> bool {
@@ -165,20 +153,7 @@ pub(crate) fn maybe_replaced(e: &Element) -> bool {
         Namespace::MathMl => false,
         Namespace::Html => match &*e.name.as_str() {
             "input" => button_label(e).is_none(),
-            n => matches!(
-                n,
-                "img"
-                    | "video"
-                    | "audio"
-                    | "canvas"
-                    | "iframe"
-                    | "embed"
-                    | "object"
-                    | "textarea"
-                    | "select"
-                    | "meter"
-                    | "progress"
-            ),
+            n => matches!(n, "img" | "video" | "audio" | "canvas" | "iframe" | "embed" | "object" | "textarea" | "select" | "meter" | "progress"),
         },
     }
 }
@@ -197,13 +172,7 @@ pub(crate) fn button_label(e: &Element) -> Option<String> {
     Some(e.attr("value").unwrap_or(default).to_string())
 }
 
-pub(crate) fn classify(
-    e: &Element,
-    st: &ComputedStyle,
-    replaced: bool,
-    in_flex: bool,
-    is_root: bool,
-) -> (Kind, u32) {
+pub(crate) fn classify(e: &Element, st: &ComputedStyle, replaced: bool, in_flex: bool, is_root: bool) -> (Kind, u32) {
     let (mut kind, mut flags) = classify_display(st, in_flex || is_root);
     if is_root {
         flags |= BFC;
@@ -213,10 +182,7 @@ pub(crate) fn classify(
         flags = (flags | BFC | ITEM) & !FLOAT;
     }
     if replaced {
-        return (
-            Kind::Replaced,
-            (flags | BFC) & !(CELL | CAPTION | CLAMP | MULTICOL),
-        );
+        return (Kind::Replaced, (flags | BFC) & !(CELL | CAPTION | CLAMP | MULTICOL));
     }
     if e.namespace != Namespace::Html {
         return (kind, flags);
@@ -240,11 +206,7 @@ pub(crate) fn classify(
 
 pub(crate) fn classify_display(st: &ComputedStyle, blockify: bool) -> (Kind, u32) {
     let l = &st.layout;
-    let display = if blockify {
-        l.display.blockified()
-    } else {
-        l.display
-    };
+    let display = if blockify { l.display.blockified() } else { l.display };
     let mut f = 0;
     if matches!(l.position, Position::Absolute | Position::Fixed) {
         f |= OOF | BFC;

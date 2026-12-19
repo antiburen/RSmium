@@ -70,20 +70,12 @@ pub struct NaturalSize {
 impl NaturalSize {
     /// Contenido con medidas y proporcion propias, como una imagen.
     pub fn fixed(width: f32, height: f32) -> Self {
-        Self {
-            width: Some(width),
-            height: Some(height),
-            ..Self::default()
-        }
+        Self { width: Some(width), height: Some(height), ..Self::default() }
     }
 
     /// Contenido sin proporcion, como un control de formulario.
     pub fn control(width: f32, height: f32, baseline: Option<f32>) -> Self {
-        Self {
-            no_ratio: true,
-            baseline,
-            ..Self::fixed(width, height)
-        }
+        Self { no_ratio: true, baseline, ..Self::fixed(width, height) }
     }
 
     pub fn ratio(&self) -> Option<f32> {
@@ -94,9 +86,7 @@ impl NaturalSize {
             (Some(w), Some(h)) => Some(w / h),
             _ => None,
         };
-        self.aspect_ratio
-            .or(own)
-            .filter(|r| r.is_finite() && *r > 0.0)
+        self.aspect_ratio.or(own).filter(|r| r.is_finite() && *r > 0.0)
     }
 }
 
@@ -105,12 +95,7 @@ pub trait ReplacedContent {
     /// Tamano natural del elemento. `None` si se comporta como uno corriente (por ejemplo,
     /// un `<object>` que muestra su contenido alternativo). Cuando cambie, hay que avisar con
     /// [`Layout::node_changed`].
-    fn natural_size(
-        &self,
-        doc: &Document,
-        node: NodeId,
-        style: &ComputedStyle,
-    ) -> Option<NaturalSize>;
+    fn natural_size(&self, doc: &Document, node: NodeId, style: &ComputedStyle) -> Option<NaturalSize>;
 
     /// Tamano de una imagen de `content` o `list-style-image`; `None` si no esta disponible.
     fn image_size(&self, _url: &UrlRef) -> Option<NaturalSize> {
@@ -129,11 +114,7 @@ pub enum StyleChange {
 
 impl From<rsm_css::RestyleStats> for StyleChange {
     fn from(s: rsm_css::RestyleStats) -> Self {
-        if s.elements == 0 {
-            Self::None
-        } else {
-            Self::Unknown
-        }
+        if s.elements == 0 { Self::None } else { Self::Unknown }
     }
 }
 
@@ -246,12 +227,7 @@ impl Layout {
     // --- Calculo ---
 
     /// Pone al dia el layout. `styles` debe estar recalculado para el estado actual de `doc`.
-    pub fn update(
-        &mut self,
-        doc: &Document,
-        styles: &StyleEngine,
-        change: StyleChange,
-    ) -> LayoutStats {
+    pub fn update(&mut self, doc: &Document, styles: &StyleEngine, change: StyleChange) -> LayoutStats {
         if change == StyleChange::Unknown {
             // Si `rsm-css` sabe que elementos recalculo desde la ultima revision, basta con
             // mirar esos; si no, se comparan todos.
@@ -301,11 +277,6 @@ impl Layout {
     pub fn memory_usage(&self) -> MemoryUsage {
         let (boxes, box_bytes) = self.tree.memory();
         let (fragments, fragment_bytes) = self.store.memory();
-        MemoryUsage {
-            boxes,
-            box_bytes,
-            fragments,
-            fragment_bytes,
-        }
+        MemoryUsage { boxes, box_bytes, fragments, fragment_bytes }
     }
 }

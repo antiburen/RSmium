@@ -24,9 +24,9 @@ const MAX_REASON: usize = 123;
 
 /// Puertos que nunca se abren (los de Fetch).
 const BAD_PORTS: &[u16] = &[
-    0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389,
-    427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566,
-    6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+    0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135,
+    137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720,
+    1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
 ];
 
 #[doc(hidden)] // interno de rsm-webapi
@@ -141,7 +141,9 @@ fn fail_later(cx: &Cx, rt: &mut Runtime, obj: Value) {
 
 fn construct(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     if call.new_target.is_none() {
-        return Err(cx.type_error(rt, "Failed to construct 'WebSocket': Please use the 'new' operator, this DOM object constructor cannot be called as a function."));
+        return Err(
+            cx.type_error(rt, "Failed to construct 'WebSocket': Please use the 'new' operator, this DOM object constructor cannot be called as a function.")
+        );
     }
     need(cx, rt, call, 1, "WebSocket")?;
     let raw = arg_str(cx, rt, call, 0)?;
@@ -161,7 +163,12 @@ fn construct(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         return Err(dom_err(cx, rt, "SyntaxError", &format!("The URL's scheme must be either 'ws' or 'wss'. '{}' is not allowed.", url.scheme())));
     }
     if url.fragment().is_some() {
-        return Err(dom_err(cx, rt, "SyntaxError", &format!("The URL contains a fragment identifier ('{}'). Fragment identifiers are not allowed in WebSocket URLs.", url.fragment().unwrap_or(""))));
+        return Err(dom_err(
+            cx,
+            rt,
+            "SyntaxError",
+            &format!("The URL contains a fragment identifier ('{}'). Fragment identifiers are not allowed in WebSocket URLs.", url.fragment().unwrap_or("")),
+        ));
     }
     let mut protocols: Vec<String> = Vec::new();
     let p = call.arg(1);
@@ -187,7 +194,12 @@ fn construct(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     }
     let doc = crate::page::policy_url(cx);
     if doc.scheme() == "https" && url.scheme() == "ws" && !url.is_potentially_trustworthy() {
-        return Err(dom_err(cx, rt, "SecurityError", &format!("An insecure WebSocket connection may not be initiated from a page loaded over HTTPS. The URL is '{}'.", url.as_str())));
+        return Err(dom_err(
+            cx,
+            rt,
+            "SecurityError",
+            &format!("An insecure WebSocket connection may not be initiated from a page loaded over HTTPS. The URL is '{}'.", url.as_str()),
+        ));
     }
     if url.port().is_some_and(|p| BAD_PORTS.contains(&p)) {
         return Err(dom_err(cx, rt, "SecurityError", &format!("The port {} is not allowed.", url.port().unwrap_or(0))));
@@ -202,7 +214,16 @@ fn construct(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         rt,
         call,
         c,
-        ObjData::Ws(Box::new(WsData { id: None, url: url.as_str().to_string(), origin, ready: 0, protocol: String::new(), extensions: String::new(), blob: true, buffered: 0 })),
+        ObjData::Ws(Box::new(WsData {
+            id: None,
+            url: url.as_str().to_string(),
+            origin,
+            ready: 0,
+            protocol: String::new(),
+            extensions: String::new(),
+            blob: true,
+            buffered: 0,
+        })),
     )?;
     let d = ws_of(cx, rt, obj).unwrap_or(0);
     if !allowed || cx.page.borrow().ws.socks.len() >= MAX_PER_DOCUMENT {
@@ -250,7 +271,11 @@ pub fn on_notice(cx: &Cx, rt: &mut Runtime, id: WsId, n: WsNotice) -> Res<()> {
             if ready != 1 {
                 return Ok(());
             }
-            let v = if blob { data::new_blob(cx, rt, BlobData { bytes: b.into(), ty: String::new(), file: None })? } else { rt.array_buffer(&b).map_err(|e| cx.jerr(e))? };
+            let v = if blob {
+                data::new_blob(cx, rt, BlobData { bytes: b.into(), ty: String::new(), file: None })?
+            } else {
+                rt.array_buffer(&b).map_err(|e| cx.jerr(e))?
+            };
             fire_message(cx, rt, root, "message", v, &origin, "")
         }
         WsNotice::Sent(n) => {

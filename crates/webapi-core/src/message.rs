@@ -173,11 +173,20 @@ enum Raw<'a> {
     Num(f64),
     Str(&'a [u8]),
     Bytes(&'a [u8]),
-    Blob { ty: &'a str, file: Option<(&'a str, f64)>, bytes: &'a [u8] },
+    Blob {
+        ty: &'a str,
+        file: Option<(&'a str, f64)>,
+        bytes: &'a [u8],
+    },
     Port(usize),
     /// Puerto con `n` mensajes pendientes, que siguen en `rest`, cada uno con su longitud.
     PortQueue(usize, u32),
-    Pixels { bitmap: Option<bool>, width: u32, height: u32, data: &'a [u8] },
+    Pixels {
+        bitmap: Option<bool>,
+        width: u32,
+        height: u32,
+        data: &'a [u8],
+    },
     Key(&'a [u8]),
 }
 

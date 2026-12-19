@@ -274,12 +274,26 @@ impl Db {
                 let ix = s
                     .indexes
                     .iter()
-                    .map(|(iid, i)| Item::List(vec![Item::Num(*iid as f64), Item::Str(i.name.clone()), i.path.to_item(), Item::Bool(i.unique), Item::Bool(i.multi)]))
+                    .map(|(iid, i)| {
+                        Item::List(vec![Item::Num(*iid as f64), Item::Str(i.name.clone()), i.path.to_item(), Item::Bool(i.unique), Item::Bool(i.multi)])
+                    })
                     .collect();
-                Item::List(vec![Item::Num(*id as f64), Item::Str(s.name.clone()), s.path.as_ref().map_or(Item::Null, KeyPath::to_item), Item::Bool(s.auto_inc), Item::List(ix)])
+                Item::List(vec![
+                    Item::Num(*id as f64),
+                    Item::Str(s.name.clone()),
+                    s.path.as_ref().map_or(Item::Null, KeyPath::to_item),
+                    Item::Bool(s.auto_inc),
+                    Item::List(ix),
+                ])
             })
             .collect();
-        Item::List(vec![Item::Str(name.to_vec()), Item::Num(self.version as f64), Item::Num(self.next_store as f64), Item::Num(self.next_index as f64), Item::List(stores)])
+        Item::List(vec![
+            Item::Str(name.to_vec()),
+            Item::Num(self.version as f64),
+            Item::Num(self.next_store as f64),
+            Item::Num(self.next_index as f64),
+            Item::List(stores),
+        ])
     }
 }
 
@@ -309,7 +323,12 @@ enum PKind {
 enum PState {
     New,
     /// Se aviso a las demas conexiones; faltan sus acuses o que se cierren.
-    Waiting { acks: HashSet<u64>, blocked: bool, old: u64, new: Option<u64> },
+    Waiting {
+        acks: HashSet<u64>,
+        blocked: bool,
+        old: u64,
+        new: Option<u64>,
+    },
     Upgrading(u64),
 }
 
@@ -545,7 +564,11 @@ impl Backend {
                 let org = self.origins.get(origin).expect("origen");
                 // Una base en plena actualizacion cuenta con su version anterior.
                 let committed = |d: &Db| -> u64 {
-                    d.txns.iter().filter_map(|t| self.txns.get(t)).find_map(|t| t.snapshot.as_ref().map(|s| s.db.as_ref().map_or(0, |o| o.version))).unwrap_or(d.version)
+                    d.txns
+                        .iter()
+                        .filter_map(|t| self.txns.get(t))
+                        .find_map(|t| t.snapshot.as_ref().map(|s| s.db.as_ref().map_or(0, |o| o.version)))
+                        .unwrap_or(d.version)
                 };
                 let list = org
                     .dbs
@@ -842,7 +865,9 @@ impl Backend {
     fn ack(&mut self, cid: u64) {
         let Some(c) = self.conns.get(&cid) else { return };
         let (ok, name) = (c.origin.clone(), c.db.clone());
-        if let Some(PState::Waiting { acks, .. }) = self.origins.get_mut(&ok).and_then(|o| o.queues.get_mut(&name)).and_then(|q| q.front_mut()).map(|h| &mut h.state) {
+        if let Some(PState::Waiting { acks, .. }) =
+            self.origins.get_mut(&ok).and_then(|o| o.queues.get_mut(&name)).and_then(|q| q.front_mut()).map(|h| &mut h.state)
+        {
             acks.remove(&cid);
         }
         self.pump_queue(&ok, &name);
@@ -865,7 +890,9 @@ impl Backend {
         if let Some(db) = self.origins.get_mut(&c.origin).and_then(|o| o.dbs.get_mut(&c.db)) {
             db.conns.retain(|&x| x != cid);
         }
-        if let Some(PState::Waiting { acks, .. }) = self.origins.get_mut(&c.origin).and_then(|o| o.queues.get_mut(&c.db)).and_then(|q| q.front_mut()).map(|h| &mut h.state) {
+        if let Some(PState::Waiting { acks, .. }) =
+            self.origins.get_mut(&c.origin).and_then(|o| o.queues.get_mut(&c.db)).and_then(|q| q.front_mut()).map(|h| &mut h.state)
+        {
             acks.remove(&cid);
         }
         self.pump_queue(&c.origin, &c.db);
@@ -927,8 +954,7 @@ impl Backend {
                     continue;
                 }
                 let blocked = list[..i].iter().filter_map(|e| self.txns.get(e)).any(|e| {
-                    e.mode == Mode::VersionChange
-                        || ((e.mode == Mode::ReadWrite || t.mode == Mode::ReadWrite) && e.scope.iter().any(|s| t.scope.contains(s)))
+                    e.mode == Mode::VersionChange || ((e.mode == Mode::ReadWrite || t.mode == Mode::ReadWrite) && e.scope.iter().any(|s| t.scope.contains(s)))
                 });
                 if !blocked {
                     start = Some(*tid);
@@ -1158,7 +1184,9 @@ impl Backend {
                 }
                 Key::Number(s.next_key as f64)
             }
-            (None, None) => return Ok(Err(err("DataError", "The object store uses out-of-line keys and has no key generator and the key parameter was not provided."))),
+            (None, None) => {
+                return Ok(Err(err("DataError", "The object store uses out-of-line keys and has no key generator and the key parameter was not provided.")));
+            }
         };
         let key_generated = generated;
         if key.size() > MAX_KEY_BYTES {
@@ -1169,9 +1197,7 @@ impl Backend {
             return Ok(Err(err("ConstraintError", "Key already exists in the object store.")));
         }
         let mut value = value;
-        if generated
-            && let (Some(KeyPath::String(p)), Some(inj)) = (&s.path, &inject)
-        {
+        if generated && let (Some(KeyPath::String(p)), Some(inj)) = (&s.path, &inject) {
             match inj(&value, p, &key) {
                 Some(v) => {
                     value = Arc::from(v.as_slice());
@@ -1262,7 +1288,9 @@ impl Backend {
                 match src.first(&range, Dir::Next) {
                     None => Item::Undef,
                     Some((_, pk)) if kind == 1 => pk.to_item(),
-                    Some((k, pk)) if kind == 2 => Item::List(vec![k.to_item(), pk.to_item(), s.records.get(&pk).map_or(Item::Undef, |r| Item::Bytes(r.value.to_vec()))]),
+                    Some((k, pk)) if kind == 2 => {
+                        Item::List(vec![k.to_item(), pk.to_item(), s.records.get(&pk).map_or(Item::Undef, |r| Item::Bytes(r.value.to_vec()))])
+                    }
                     Some((_, pk)) => s.records.get(&pk).map_or(Item::Undef, |r| Item::Bytes(r.value.to_vec())),
                 }
             }
@@ -1320,7 +1348,11 @@ impl Backend {
                 let mut cur = pos;
                 let mut found = None;
                 for i in 0..count {
-                    let r = if i == 0 { src.iterate(&range, dir, cur.as_ref().map(|(a, b)| (a, b)), tk.as_ref(), tp.as_ref()) } else { src.iterate(&range, dir, cur.as_ref().map(|(a, b)| (a, b)), None, None) };
+                    let r = if i == 0 {
+                        src.iterate(&range, dir, cur.as_ref().map(|(a, b)| (a, b)), tk.as_ref(), tp.as_ref())
+                    } else {
+                        src.iterate(&range, dir, cur.as_ref().map(|(a, b)| (a, b)), None, None)
+                    };
                     match r {
                         Some(x) => {
                             cur = Some(x.clone());
@@ -1378,7 +1410,14 @@ impl Backend {
                 }
                 db.next_store += 1;
                 t.scope.push(id);
-                t.redo.push(Item::List(vec![Item::Num(m::STORE as f64), dbn, Item::Num(id as f64), Item::Str(nm.clone()), path.as_ref().map_or(Item::Null, KeyPath::to_item), Item::Bool(auto)]));
+                t.redo.push(Item::List(vec![
+                    Item::Num(m::STORE as f64),
+                    dbn,
+                    Item::Num(id as f64),
+                    Item::Str(nm.clone()),
+                    path.as_ref().map_or(Item::Null, KeyPath::to_item),
+                    Item::Bool(auto),
+                ]));
                 db.stores.insert(id, Store { name: nm, path, auto_inc: auto, next_key: 1, records: BTreeMap::new(), indexes: BTreeMap::new() });
             }
             op::DELETE_STORE => {
@@ -1653,7 +1692,8 @@ pub(crate) fn apply_mutation(o: &mut Origin, it: &Item, ex: &Extractor) {
             m::STORE => {
                 let id = n(2)?;
                 let path = KeyPath::from_item(l.get(4)?)?;
-                db.stores.insert(id, Store { name: s_at(3)?, path, auto_inc: l.get(5)?.bool()?, next_key: 1, records: BTreeMap::new(), indexes: BTreeMap::new() });
+                db.stores
+                    .insert(id, Store { name: s_at(3)?, path, auto_inc: l.get(5)?.bool()?, next_key: 1, records: BTreeMap::new(), indexes: BTreeMap::new() });
                 db.next_store = db.next_store.max(id + 1);
             }
             m::STORE_DEL => {
@@ -1719,7 +1759,14 @@ pub(crate) fn snapshot(o: &Origin) -> Vec<Item> {
         let dbn = || Item::Str(name.clone());
         out.push(Item::List(vec![Item::Num(m::DB as f64), dbn(), Item::Num(db.version as f64)]));
         for (id, s) in &db.stores {
-            out.push(Item::List(vec![Item::Num(m::STORE as f64), dbn(), Item::Num(*id as f64), Item::Str(s.name.clone()), s.path.as_ref().map_or(Item::Null, KeyPath::to_item), Item::Bool(s.auto_inc)]));
+            out.push(Item::List(vec![
+                Item::Num(m::STORE as f64),
+                dbn(),
+                Item::Num(*id as f64),
+                Item::Str(s.name.clone()),
+                s.path.as_ref().map_or(Item::Null, KeyPath::to_item),
+                Item::Bool(s.auto_inc),
+            ]));
             if s.next_key != 1 {
                 out.push(Item::List(vec![Item::Num(m::GEN as f64), dbn(), Item::Num(*id as f64), Item::Num(s.next_key as f64)]));
             }

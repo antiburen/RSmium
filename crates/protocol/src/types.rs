@@ -1,4 +1,4 @@
-﻿//! Tipos comunes de los mensajes.
+//! Tipos comunes de los mensajes.
 
 use crate::wire::Bytes;
 use crate::{wire_enum, wire_struct, wire_unit_enum};
@@ -31,10 +31,7 @@ impl Rect {
     /// Dimensiones no negativas y coordenadas acotadas.
     pub fn is_sane(&self) -> bool {
         let side = MAX_SIDE as i32;
-        (0..=side).contains(&self.width)
-            && (0..=side).contains(&self.height)
-            && (-side..=2 * side).contains(&self.x)
-            && (-side..=2 * side).contains(&self.y)
+        (0..=side).contains(&self.width) && (0..=side).contains(&self.height) && (-side..=2 * side).contains(&self.x) && (-side..=2 * side).contains(&self.y)
     }
     /// Interseccion con `0..w` x `0..h`; `None` si queda vacia.
     pub fn clip(&self, w: u32, h: u32) -> Option<Rect> {
@@ -506,7 +503,10 @@ impl MseOp {
                     && tracks.iter().enumerate().all(|(i, t)| tracks[..i].iter().all(|o| o.id != t.id))
             }
             MseOp::Data { data, .. } => data.0.len() <= MAX_MSE_DATA,
-            MseOp::Frames { frames, .. } => frames.len() <= MAX_MSE_FRAMES && frames.iter().all(|f| time(f.pts) && time(f.dts) && (0..=MAX_MEDIA_TICKS).contains(&f.duration) && f.size <= MAX_MSE_FRAME),
+            MseOp::Frames { frames, .. } => {
+                frames.len() <= MAX_MSE_FRAMES
+                    && frames.iter().all(|f| time(f.pts) && time(f.dts) && (0..=MAX_MEDIA_TICKS).contains(&f.duration) && f.size <= MAX_MSE_FRAME)
+            }
             MseOp::Remove { start, end, .. } => time(*start) && time(*end) && start <= end,
             MseOp::End { .. } => true,
         }
@@ -528,9 +528,7 @@ impl MediaEvent {
     pub fn is_valid(&self) -> bool {
         match self {
             MediaEvent::Metadata { duration, width, height, .. } => *duration <= MAX_MEDIA_TICKS && *width <= MAX_VIDEO_SIDE && *height <= MAX_VIDEO_SIDE,
-            MediaEvent::Frames { len, width, height, .. } => {
-                (1..=MAX_VIDEO_SIDE).contains(width) && (1..=MAX_VIDEO_SIDE).contains(height) && *len <= 1 << 30
-            }
+            MediaEvent::Frames { len, width, height, .. } => (1..=MAX_VIDEO_SIDE).contains(width) && (1..=MAX_VIDEO_SIDE).contains(height) && *len <= 1 << 30,
             MediaEvent::Ready { state } => (1..=4).contains(state),
             MediaEvent::Buffered { ranges, .. } => ranges.len() <= 64 && ranges.iter().all(|r| 0 <= r.0 && r.0 <= r.1 && r.1 <= MAX_MEDIA_TICKS),
             MediaEvent::Seeked { ticks, .. } => (0..=MAX_MEDIA_TICKS).contains(ticks),

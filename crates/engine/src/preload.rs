@@ -120,7 +120,10 @@ impl Scanner {
                 let rel = get("rel").unwrap_or_default().to_ascii_lowercase();
                 let has = |w: &str| rel.split_ascii_whitespace().any(|r| r == w);
                 let css = get("type").is_none_or(|t| matches!(&*t.trim().to_ascii_lowercase(), "" | "text/css"));
-                if has("stylesheet") && !has("alternate") && css && get("disabled").is_none()
+                if has("stylesheet")
+                    && !has("alternate")
+                    && css
+                    && get("disabled").is_none()
                     && let Some(href) = get("href").filter(|h| !h.trim().is_empty())
                 {
                     out.push(Found::Sheet { href, media: get("media"), cors: get("crossorigin") });
@@ -135,7 +138,9 @@ impl Scanner {
             }
             "img" => {
                 let lazy = get("loading").is_some_and(|l| l.trim().eq_ignore_ascii_case("lazy"));
-                if self.picture == 0 && !lazy && get("srcset").is_none()
+                if self.picture == 0
+                    && !lazy
+                    && get("srcset").is_none()
                     && let Some(src) = get("src").filter(|s| !s.trim().is_empty())
                 {
                     out.push(Found::Image { src, cors: get("crossorigin") });
@@ -157,7 +162,10 @@ impl Scanner {
 
 fn is_js(t: &str) -> bool {
     let t = t.trim().to_ascii_lowercase();
-    matches!(&*t, "" | "text/javascript" | "application/javascript" | "text/ecmascript" | "application/ecmascript" | "application/x-javascript" | "text/jscript")
+    matches!(
+        &*t,
+        "" | "text/javascript" | "application/javascript" | "text/ecmascript" | "application/ecmascript" | "application/x-javascript" | "text/jscript"
+    )
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -271,10 +279,13 @@ fn entities(s: &str) -> String {
                 "apos" => Some('\''),
                 "lt" => Some('<'),
                 "gt" => Some('>'),
-                _ => name.strip_prefix('#').and_then(|n| match n.strip_prefix(['x', 'X']) {
-                    Some(h) => u32::from_str_radix(h, 16).ok(),
-                    None => n.parse().ok(),
-                }).and_then(char::from_u32),
+                _ => name
+                    .strip_prefix('#')
+                    .and_then(|n| match n.strip_prefix(['x', 'X']) {
+                        Some(h) => u32::from_str_radix(h, 16).ok(),
+                        None => n.parse().ok(),
+                    })
+                    .and_then(char::from_u32),
             };
             c.map(|c| (c, e + 1))
         });

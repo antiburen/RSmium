@@ -83,7 +83,11 @@ impl Axis {
                     _ => match self.align {
                         AlignKind::Center => free / 2.0,
                         AlignKind::End | AlignKind::FlexEnd | AlignKind::SelfEnd => {
-                            if self.reverse { 0.0 } else { free }
+                            if self.reverse {
+                                0.0
+                            } else {
+                                free
+                            }
                         }
                         AlignKind::Right => free,
                         AlignKind::Left => 0.0,
@@ -143,26 +147,14 @@ impl Engine<'_> {
         let mut queue = oofs;
         let mut kids = std::mem::take(&mut f.kids).into_vec();
         // Solo se buscan cajas en linea posicionadas si hay alguna.
-        let inline = self
-            .t
-            .b(b)
-            .seq
-            .iter()
-            .any(|s| s.kind == SeqKind::Open && self.t.b(s.bx).is(CB_ABS));
+        let inline = self.t.b(b).seq.iter().any(|s| s.kind == SeqKind::Open && self.t.b(s.bx).is(CB_ABS));
         let mut i = 0;
         while i < queue.len() {
             let o = queue[i];
             i += 1;
-            let holder = if inline && !viewport {
-                self.inline_holder(b, o.bx)
-            } else {
-                None
-            };
+            let holder = if inline && !viewport { self.inline_holder(b, o.bx) } else { None };
             let (cb, reverse) = match holder {
-                Some(h) => (
-                    self.inline_cb(f, h).unwrap_or_else(|| f.padding_box()),
-                    rtl(&self.t.b(h).style),
-                ),
+                Some(h) => (self.inline_cb(f, h).unwrap_or_else(|| f.padding_box()), rtl(&self.t.b(h).style)),
                 None if viewport => (f.padding_box(), false),
                 None if self.contains_oof(b, o.bx) => (f.padding_box(), rtl(&self.t.b(b).style)),
                 None => {
@@ -177,11 +169,7 @@ impl Engine<'_> {
             }
             (k.x, k.y) = (k.x + cb.x, k.y + cb.y);
             let inner = self.f.get(k.frag).oofs();
-            queue.extend(inner.iter().map(|n| Oof {
-                x: n.x + k.x,
-                y: n.y + k.y,
-                ..*n
-            }));
+            queue.extend(inner.iter().map(|n| Oof { x: n.x + k.x, y: n.y + k.y, ..*n }));
             if !fixed {
                 f.overflow = f.overflow.union(self.visible_overflow(&k));
             }
@@ -194,20 +182,12 @@ impl Engine<'_> {
     /// Caja de relleno que forman los fragmentos de una caja en linea posicionada.
     fn inline_cb(&self, f: &Frag, bx: u32) -> Option<Rect> {
         let l = f.lines.as_ref()?;
-        let mut it = l
-            .items
-            .iter()
-            .filter(|i| i.bx == bx && matches!(i.kind, ItemKind::Box { .. }));
+        let mut it = l.items.iter().filter(|i| i.bx == bx && matches!(i.kind, ItemKind::Box { .. }));
         let first = it.next()?.rect;
         let last = it.next_back().map_or(first, |i| i.rect);
         let b = crate::engine::style_border(&self.t.b(bx).style);
         let (x, y) = (first.x + b.l, first.y + b.t);
-        Some(Rect::new(
-            x,
-            y,
-            (last.right() - b.r - x).max(0.0),
-            (last.bottom() - b.b - y).max(0.0),
-        ))
+        Some(Rect::new(x, y, (last.right() - b.r - x).max(0.0), (last.bottom() - b.b - y).max(0.0)))
     }
 
     /// Coloca una caja fuera de flujo en `cb`. `reverse`: su contenedor se escribe de derecha
@@ -241,10 +221,7 @@ impl Engine<'_> {
         let stretches = |a: &Axis| {
             a.start.is_some()
                 && a.end.is_some()
-                && matches!(
-                    a.align,
-                    AlignKind::Auto | AlignKind::Normal | AlignKind::Stretch
-                )
+                && matches!(a.align, AlignKind::Auto | AlignKind::Normal | AlignKind::Stretch)
                 && !matches!(kind, Kind::Replaced | Kind::Table)
         };
         let mut h = self.definite_height(o.bx, cb.w, cs.1);
@@ -271,11 +248,7 @@ impl Engine<'_> {
         };
         let frag = self.layout(o.bx, &Constraint::new(w, cb.w, cs.1).height(h));
         let f = self.f.get(frag);
-        Link {
-            frag,
-            x: hor.position(f.w),
-            y: ver.position(f.h),
-        }
+        Link { frag, x: hor.position(f.w), y: ver.position(f.h) }
     }
 
     /// Fragmento del viewport, con la caja raiz y todo lo que no tiene otro contenedor.
@@ -283,25 +256,10 @@ impl Engine<'_> {
         let root = self.t.root;
         let o = self.t.viewport_overflow;
         let auto = |o| {
-            if o == Overflow::Visible {
-                Overflow::Auto
-            } else {
-                o
-            }
+            if o == Overflow::Visible { Overflow::Auto } else { o }
         };
         let o = (auto(o.0), auto(o.1));
-        let mut gutter = (
-            if o.1 == Overflow::Scroll {
-                self.bar
-            } else {
-                0.0
-            },
-            if o.0 == Overflow::Scroll {
-                self.bar
-            } else {
-                0.0
-            },
-        );
+        let mut gutter = (if o.1 == Overflow::Scroll { self.bar } else { 0.0 }, if o.0 == Overflow::Scroll { self.bar } else { 0.0 });
         loop {
             let mut f = Frag::new(root, self.vw, self.vh);
             f.flags = frag_flag::VIEWPORT;
@@ -320,10 +278,7 @@ impl Engine<'_> {
 
     fn place_root(&mut self, f: &mut Frag) {
         let root = self.t.root;
-        let (vw, vh) = (
-            (self.vw - f.gutter.0).max(0.0),
-            (self.vh - f.gutter.1).max(0.0),
-        );
+        let (vw, vh) = ((self.vw - f.gutter.0).max(0.0), (self.vh - f.gutter.1).max(0.0));
         let st = self.st(root);
         let m = margins(&st, vw);
         let u = m.used();
@@ -348,26 +303,14 @@ impl Engine<'_> {
             _ => u.l,
         };
         let rel = relative_offset(&st, vw, Some(vh));
-        let k = Link {
-            frag: id,
-            x: x + rel.0,
-            y: u.t + rel.1,
-        };
+        let k = Link { frag: id, x: x + rel.0, y: u.t + rel.1 };
         let mut r = self.visible_overflow(&k);
         r.h += u.b.max(0.0);
         f.overflow = f.overflow.union(r);
         f.kids = Box::new([k]);
         let root_frag = self.f.get(id);
         (f.first, f.last) = (root_frag.first, root_frag.last);
-        let oofs = root_frag
-            .oofs()
-            .iter()
-            .map(|o| Oof {
-                x: o.x + k.x,
-                y: o.y + k.y,
-                ..*o
-            })
-            .collect();
+        let oofs = root_frag.oofs().iter().map(|o| Oof { x: o.x + k.x, y: o.y + k.y, ..*o }).collect();
         self.resolve_oofs(root, f, oofs);
         // Lo que sobresale por arriba o por la izquierda no es alcanzable.
         let o = f.overflow;

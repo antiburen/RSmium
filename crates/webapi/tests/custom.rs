@@ -207,11 +207,17 @@ fn internos_basicos() {
 #[test]
 fn gc_de_componentes() {
     let (mut w, _) = window();
-    js(&mut w, "customElements.define('x-gc', class extends HTMLElement { connectedCallback() { this.big = new Array(1000).fill(1); } disconnectedCallback() {} })");
+    js(
+        &mut w,
+        "customElements.define('x-gc', class extends HTMLElement { connectedCallback() { this.big = new Array(1000).fill(1); } disconnectedCallback() {} })",
+    );
     w.collect_garbage();
     let base = w.node_count();
     for _ in 0..20 {
-        js(&mut w, "for (let i = 0; i < 200; i++) { const e = document.createElement('x-gc'); e.innerHTML = '<span>a</span><b>b</b>'; document.body.appendChild(e); e.remove(); }");
+        js(
+            &mut w,
+            "for (let i = 0; i < 200; i++) { const e = document.createElement('x-gc'); e.innerHTML = '<span>a</span><b>b</b>'; document.body.appendChild(e); e.remove(); }",
+        );
         w.collect_garbage();
     }
     let after = w.node_count();

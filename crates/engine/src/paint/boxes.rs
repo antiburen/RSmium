@@ -209,7 +209,11 @@ impl Painter<'_> {
             bg.background_size = range.clone().filter_map(|k| m.mask_size.cycle(some(k)).cloned()).collect::<Vec<_>>().into();
             bg.background_repeat = range.clone().filter_map(|k| m.mask_repeat.cycle(some(k)).copied()).collect::<Vec<_>>().into();
             bg.background_origin = range.clone().filter_map(|k| m.mask_origin.cycle(some(k)).copied()).collect::<Vec<_>>().into();
-            bg.background_clip = range.filter_map(|k| m.mask_clip.cycle(some(k)).copied()).map(|c| if c == BgBox::NoClip { BgBox::BorderBox } else { c }).collect::<Vec<_>>().into();
+            bg.background_clip = range
+                .filter_map(|k| m.mask_clip.cycle(some(k)).copied())
+                .map(|c| if c == BgBox::NoClip { BgBox::BorderBox } else { c })
+                .collect::<Vec<_>>()
+                .into();
             bg.background_attachment = List::from(vec![BgAttachment::Scroll]);
             s.background = std::rc::Rc::new(bg);
             s

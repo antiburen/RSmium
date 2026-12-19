@@ -225,9 +225,7 @@ impl CssValue for AutoInteger {
     }
     fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
         match (self, o) {
-            (Self::Value(a), Self::Value(b)) => {
-                Integer(*a).lerp(&Integer(*b), t).map(|v| Self::Value(v.0))
-            }
+            (Self::Value(a), Self::Value(b)) => Integer(*a).lerp(&Integer(*b), t).map(|v| Self::Value(v.0)),
             _ => None,
         }
     }

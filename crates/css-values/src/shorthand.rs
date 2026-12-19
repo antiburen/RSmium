@@ -201,9 +201,7 @@ fn any_order(ids: &[LonghandId], p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
         }
         return None;
     }
-    any.then(|| {
-        ids.iter().zip(found).map(|(id, v)| (*id, v.unwrap_or_else(|| initial(*id)))).collect()
-    })
+    any.then(|| ids.iter().zip(found).map(|(id, v)| (*id, v.unwrap_or_else(|| initial(*id)))).collect())
 }
 
 fn lines(p: &mut Parser, cx: &Ctx, max: usize) -> Option<Vec<GridLine>> {
@@ -268,9 +266,7 @@ fn grid_template(p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
     let columns = if p.delim('/') {
         match tracks(p, cx)? {
             // Con areas, las columnas no admiten repeat().
-            GridTemplate::Tracks(t) if !t.iter().any(|i| matches!(i, TrackItem::Repeat(..))) => {
-                GridTemplate::Tracks(t)
-            }
+            GridTemplate::Tracks(t) if !t.iter().any(|i| matches!(i, TrackItem::Repeat(..))) => GridTemplate::Tracks(t),
             _ => return None,
         }
     } else {
@@ -280,9 +276,7 @@ fn grid_template(p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
 }
 
 fn grid(p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
-    let mut out: Expanded = [L::grid_auto_rows, L::grid_auto_columns, L::grid_auto_flow]
-        .map(|id| (id, initial(id)))
-        .into();
+    let mut out: Expanded = [L::grid_auto_rows, L::grid_auto_columns, L::grid_auto_flow].map(|id| (id, initial(id))).into();
     let saved = p.clone();
     if let Some(mut t) = grid_template(p, cx).filter(|_| p.at_end()) {
         t.append(&mut out);
@@ -376,10 +370,7 @@ fn layers(p: &mut Parser, cx: &Ctx, mask: bool) -> Option<Expanded> {
             any = true;
         }
         any.then_some(())?;
-        let pos = pos.unwrap_or(Point {
-            x: LengthPercentage::Percent(0.0),
-            y: LengthPercentage::Percent(0.0),
-        });
+        let pos = pos.unwrap_or(Point { x: LengthPercentage::Percent(0.0), y: LengthPercentage::Percent(0.0) });
         images.push(image.unwrap_or(Image::None));
         xs.push(pos.x);
         ys.push(pos.y);
@@ -438,21 +429,12 @@ fn font(p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
     };
     let system = p.attempt(|p| {
         let k = lower(p.ident()?);
-        matches!(&*k, "caption" | "icon" | "menu" | "message-box" | "small-caption" | "status-bar")
-            .then_some(())
+        matches!(&*k, "caption" | "icon" | "menu" | "message-box" | "small-caption" | "status-bar").then_some(())
     });
     if system.is_some() {
         let family = List::one(FontFamily::Generic(GenericFamily::SystemUi));
         let size = Length(cx.depend().map_or(16.0, |e| e.device.default_font_size) * 13.0 / 16.0);
-        return build(
-            FontStyle::Normal,
-            FontVariantCaps::Normal,
-            FontWeight::NORMAL,
-            FontStretch(100.0),
-            size,
-            LineHeight::Normal,
-            family,
-        );
+        return build(FontStyle::Normal, FontVariantCaps::Normal, FontWeight::NORMAL, FontStretch(100.0), size, LineHeight::Normal, family);
     }
     let (mut style, mut caps, mut weight, mut stretch) = (None, None, None, None);
     for _ in 0..4 {
@@ -497,11 +479,7 @@ fn font(p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
 
 fn flex(p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
     let build = |g: f32, s: f32, b: Size| {
-        Some(vec![
-            (L::flex_grow, V::flex_grow(Number(g))),
-            (L::flex_shrink, V::flex_shrink(Number(s))),
-            (L::flex_basis, V::flex_basis(b)),
-        ])
+        Some(vec![(L::flex_grow, V::flex_grow(Number(g))), (L::flex_shrink, V::flex_shrink(Number(s))), (L::flex_basis, V::flex_basis(b))])
     };
     if p.keyword("none") {
         return build(0.0, 0.0, Size::Auto);
@@ -628,8 +606,7 @@ fn pair(ids: &[LonghandId], p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
         None => {
             let text = a.to_css();
             let toks = crate::token::tokenize(&text);
-            parse_value(ids[1], &mut Parser::new(&text, &toks), cx)
-                .unwrap_or_else(|| initial(ids[1]))
+            parse_value(ids[1], &mut Parser::new(&text, &toks), cx).unwrap_or_else(|| initial(ids[1]))
         }
     };
     Some(vec![(ids[0], a), (ids[1], b)])
@@ -693,10 +670,7 @@ pub fn parse(sh: ShorthandId, p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
             let side = any_order(&ids[..3], p, cx)?;
             // `border` restablece ademas border-image.
             let sided = ids.len().min(12);
-            ids.iter()
-                .enumerate()
-                .map(|(i, id)| (*id, if i < sided { side[i % 3].1.clone() } else { initial(*id) }))
-                .collect()
+            ids.iter().enumerate().map(|(i, id)| (*id, if i < sided { side[i % 3].1.clone() } else { initial(*id) })).collect()
         }
         S::BorderRadius => {
             let r = crate::values::parse_radii(p, cx)?;
@@ -719,18 +693,11 @@ pub fn parse(sh: ShorthandId, p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
         S::BackgroundPosition => {
             let pts = p.comma_list(|p| Point::parse(p, cx))?;
             let (xs, ys): (Vec<_>, Vec<_>) = pts.into_iter().map(|pt| (pt.x, pt.y)).unzip();
-            vec![
-                (ids[0], V::background_position_x(xs.into())),
-                (ids[1], V::background_position_y(ys.into())),
-            ]
+            vec![(ids[0], V::background_position_x(xs.into())), (ids[1], V::background_position_y(ys.into()))]
         }
         S::Font => font(p, cx)?,
         S::FontVariant => {
-            let caps = if p.keyword("normal") || p.keyword("none") {
-                FontVariantCaps::Normal
-            } else {
-                FontVariantCaps::parse(p, cx)?
-            };
+            let caps = if p.keyword("normal") || p.keyword("none") { FontVariantCaps::Normal } else { FontVariantCaps::parse(p, cx)? };
             vec![(ids[0], V::font_variant_caps(caps))]
         }
         S::ListStyle => {
@@ -774,12 +741,7 @@ pub fn parse(sh: ShorthandId, p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
             ]
         }
         S::Flex => flex(p, cx)?,
-        S::Gap
-        | S::PlaceContent
-        | S::PlaceItems
-        | S::PlaceSelf
-        | S::Overflow
-        | S::OverscrollBehavior => pair(ids, p, cx)?,
+        S::Gap | S::PlaceContent | S::PlaceItems | S::PlaceSelf | S::Overflow | S::OverscrollBehavior => pair(ids, p, cx)?,
         S::GridTemplate => grid_template(p, cx)?,
         S::Grid => grid(p, cx)?,
         S::GridRow | S::GridColumn => {
@@ -789,20 +751,13 @@ pub fn parse(sh: ShorthandId, p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
         }
         S::GridArea => {
             let v = lines(p, cx, 4)?;
-            let get = |i: usize, from: usize| {
-                v.get(i)
-                    .cloned()
-                    .unwrap_or_else(|| v.get(from).map_or(GridLine::Auto, GridLine::implied))
-            };
+            let get = |i: usize, from: usize| v.get(i).cloned().unwrap_or_else(|| v.get(from).map_or(GridLine::Auto, GridLine::implied));
             let column_start = get(1, 0);
             vec![
                 (ids[0], V::grid_row_start(v[0].clone())),
                 (ids[1], V::grid_row_start(column_start.clone())),
                 (ids[2], V::grid_row_start(get(2, 0))),
-                (
-                    ids[3],
-                    V::grid_row_start(v.get(3).cloned().unwrap_or_else(|| column_start.implied())),
-                ),
+                (ids[3], V::grid_row_start(v.get(3).cloned().unwrap_or_else(|| column_start.implied()))),
             ]
         }
         S::Transition | S::Animation => timed_layers(ids, p, cx)?,
@@ -839,10 +794,7 @@ pub fn parse(sh: ShorthandId, p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
 }
 
 /// Serializa un shorthand a partir de sus longhands; `None` si no puede representarse.
-pub(crate) fn serialize(
-    sh: ShorthandId,
-    get: &dyn Fn(LonghandId) -> Option<PropertyValue>,
-) -> Option<String> {
+pub(crate) fn serialize(sh: ShorthandId, get: &dyn Fn(LonghandId) -> Option<PropertyValue>) -> Option<String> {
     use ShorthandId as S;
     let ids = sh.longhands();
     let values: Vec<PropertyValue> = ids.iter().map(|id| get(*id)).collect::<Option<_>>()?;
@@ -854,14 +806,7 @@ pub(crate) fn serialize(
     };
     Some(match sh {
         S::All => return None,
-        S::Margin
-        | S::Padding
-        | S::ScrollPadding
-        | S::ScrollMargin
-        | S::Inset
-        | S::BorderWidth
-        | S::BorderStyle
-        | S::BorderColor => {
+        S::Margin | S::Padding | S::ScrollPadding | S::ScrollMargin | S::Inset | S::BorderWidth | S::BorderStyle | S::BorderColor => {
             let n = if css[3] != css[1] {
                 4
             } else if css[2] != css[0] {
@@ -922,10 +867,9 @@ pub(crate) fn serialize(
             let r: Vec<Pair> = values
                 .iter()
                 .filter_map(|v| match v {
-                    V::border_top_left_radius(p)
-                    | V::border_top_right_radius(p)
-                    | V::border_bottom_right_radius(p)
-                    | V::border_bottom_left_radius(p) => Some(p.clone()),
+                    V::border_top_left_radius(p) | V::border_top_right_radius(p) | V::border_bottom_right_radius(p) | V::border_bottom_left_radius(p) => {
+                        Some(p.clone())
+                    }
                     _ => None,
                 })
                 .collect();
@@ -974,15 +918,9 @@ pub(crate) fn serialize(
                         parts.push(format!("/ {}", l[3]));
                     }
                 }
-                parts.extend(
-                    [4, 5].iter().filter(|i| l[**i] != defaults[**i]).map(|i| l[*i].to_string()),
-                );
+                parts.extend([4, 5].iter().filter(|i| l[**i] != defaults[**i]).map(|i| l[*i].to_string()));
                 if l[6] != defaults[6] || l[7] != defaults[7] {
-                    parts.push(if l[6] == l[7] {
-                        l[6].into()
-                    } else {
-                        format!("{} {}", l[6], l[7])
-                    });
+                    parts.push(if l[6] == l[7] { l[6].into() } else { format!("{} {}", l[6], l[7]) });
                 }
                 if !mask && layer == n - 1 && !is_initial(8) {
                     parts.push(css[8].clone());
@@ -1017,14 +955,11 @@ pub(crate) fn serialize(
                 format!("{} / {}", css[0], css[1])
             } else {
                 // Con areas: una cadena por fila seguida de su tamano.
-                let (V::grid_template_areas(GridAreas(Some(areas))), V::grid_template_rows(rows)) =
-                    (&values[2], &values[0])
-                else {
+                let (V::grid_template_areas(GridAreas(Some(areas))), V::grid_template_rows(rows)) = (&values[2], &values[0]) else {
                     return None;
                 };
                 let GridTemplate::Tracks(items) = rows else { return None };
-                let sizes: Vec<&TrackItem> =
-                    items.iter().filter(|i| matches!(i, TrackItem::Size(_))).collect();
+                let sizes: Vec<&TrackItem> = items.iter().filter(|i| matches!(i, TrackItem::Size(_))).collect();
                 (sizes.len() == areas.rows.len() && sizes.len() == items.len()).then_some(())?;
                 let mut s = String::new();
                 for (row, size) in areas.rows.iter().zip(sizes) {
@@ -1062,9 +997,7 @@ pub(crate) fn serialize(
             let lists: Vec<Vec<&str>> = css.iter().map(|s| split_list(s)).collect();
             let n = lists[0].len();
             lists.iter().all(|l| l.len() == n).then_some(())?;
-            let layers: Vec<String> = (0..n)
-                .map(|layer| lists.iter().map(|l| l[layer]).collect::<Vec<_>>().join(" "))
-                .collect();
+            let layers: Vec<String> = (0..n).map(|layer| lists.iter().map(|l| l[layer]).collect::<Vec<_>>().join(" ")).collect();
             layers.join(", ")
         }
         S::WhiteSpace => match (css[0].as_str(), css[1].as_str()) {

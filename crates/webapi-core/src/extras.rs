@@ -297,8 +297,21 @@ fn observe(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
 
 /// Miembros de `PerformanceResourceTiming` que no se miden.
 const RESOURCE_ZERO: &[&str] = &[
-    "workerStart", "redirectStart", "redirectEnd", "fetchStart", "domainLookupStart", "domainLookupEnd", "connectStart", "connectEnd",
-    "secureConnectionStart", "requestStart", "firstInterimResponseStart", "responseStart", "transferSize", "encodedBodySize", "decodedBodySize",
+    "workerStart",
+    "redirectStart",
+    "redirectEnd",
+    "fetchStart",
+    "domainLookupStart",
+    "domainLookupEnd",
+    "connectStart",
+    "connectEnd",
+    "secureConnectionStart",
+    "requestStart",
+    "firstInterimResponseStart",
+    "responseStart",
+    "transferSize",
+    "encodedBodySize",
+    "decodedBodySize",
 ];
 
 pub(crate) fn nav_entry(cx: &Cx, rt: &mut Runtime) -> HostResult {
@@ -593,11 +606,11 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     });
     cx.set_misc(rt, "perfDeliver", deliver_fn);
     let c2 = cx.clone();
-    let all = rt.new_function("", 0, move |rt, _| {
-        crate::window_api::perf_entries(&c2, rt)
-    });
+    let all = rt.new_function("", 0, move |rt, _| crate::window_api::perf_entries(&c2, rt));
     cx.set_misc(rt, "perfAll", all);
-    let def = rt.eval("(function(){const d=Object.defineProperty;return(o,n,g)=>d(o,n,{__proto__:null,get:g,enumerable:true,configurable:true});})()", "rsm:extras").map_err(|e| cx.jerr(e))?;
+    let def = rt
+        .eval("(function(){const d=Object.defineProperty;return(o,n,g)=>d(o,n,{__proto__:null,get:g,enumerable:true,configurable:true});})()", "rsm:extras")
+        .map_err(|e| cx.jerr(e))?;
     let docp = rt.class_prototype(cx.c().get("Document"));
     let c3 = cx.clone();
     let g = rt.new_function("get fonts", 0, move |rt, _| fonts_obj(&c3, rt));

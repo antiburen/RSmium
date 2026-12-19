@@ -7,12 +7,12 @@
 use super::d3d::{DXGI_FORMAT_B8G8R8A8_UNORM, Device, IID_ID3D11TEXTURE2D, IID_IDXGIDEVICE, IID_IDXGIFACTORY2, Texture};
 use crate::media::com::{ComPtr, GUID, com_call, guid, hr_check};
 use crate::w32::{self, HANDLE, HRESULT, HWND, dll_api};
-use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle};
 use crate::window::Window;
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::io;
 use std::marker::PhantomData;
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle};
 
 dll_api! { struct Dcomp from "dcomp.dll" {
     fn DCompositionCreateDevice(dxgi: *mut c_void, iid: *const GUID, out: *mut *mut c_void) -> HRESULT;
@@ -112,7 +112,8 @@ fn buffer(swap: &ComPtr, index: u32) -> io::Result<Texture> {
     let mut b = std::ptr::null_mut();
     // SAFETY: IDXGISwapChain::GetBuffer es la posicion 9; `index` menor que el numero de buffers
     // (si no, devuelve error); `b` recibe una referencia.
-    let tex = unsafe { ComPtr::from_out(com_call!(swap.as_ptr(), 9, fn(u32, *const GUID, *mut *mut c_void) -> HRESULT, index, &IID_ID3D11TEXTURE2D, &mut b), b)? };
+    let tex =
+        unsafe { ComPtr::from_out(com_call!(swap.as_ptr(), 9, fn(u32, *const GUID, *mut *mut c_void) -> HRESULT, index, &IID_ID3D11TEXTURE2D, &mut b), b)? };
     Texture::from_raw(tex)
 }
 
@@ -128,7 +129,8 @@ fn show_in_window(dxgi: Option<&ComPtr>, window: &Window, content: impl FnOnce(&
     let (mut d, mut t, mut v) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
     // SAFETY: dispositivo DXGI valido o nulo (el dispositivo de composicion no dibuja nada
     // propio: solo muestra superficies ajenas); `d` recibe una referencia.
-    let dcomp = unsafe { ComPtr::from_out((api.DCompositionCreateDevice)(dxgi.map_or(std::ptr::null_mut(), ComPtr::as_ptr), &IID_IDCOMPOSITIONDEVICE, &mut d), d)? };
+    let dcomp =
+        unsafe { ComPtr::from_out((api.DCompositionCreateDevice)(dxgi.map_or(std::ptr::null_mut(), ComPtr::as_ptr), &IID_IDCOMPOSITIONDEVICE, &mut d), d)? };
     let content = content(&dcomp)?;
     // SAFETY: posiciones de IDCompositionDevice: CreateTargetForHwnd 6 (ventana propia, por
     // encima de su contenido GDI) y CreateVisual 7. IDCompositionVisual::SetContent es la 15
@@ -167,7 +169,16 @@ impl SurfaceProducer {
         // `s` recibe una referencia.
         let swap = unsafe {
             ComPtr::from_out(
-                com_call!(media.as_ptr(), 3, fn(*mut c_void, HANDLE, *const SWAP_CHAIN_DESC1, *mut c_void, *mut *mut c_void) -> HRESULT, device.raw().as_ptr(), handle.as_raw_handle(), &desc, std::ptr::null_mut(), &mut s),
+                com_call!(
+                    media.as_ptr(),
+                    3,
+                    fn(*mut c_void, HANDLE, *const SWAP_CHAIN_DESC1, *mut c_void, *mut *mut c_void) -> HRESULT,
+                    device.raw().as_ptr(),
+                    handle.as_raw_handle(),
+                    &desc,
+                    std::ptr::null_mut(),
+                    &mut s
+                ),
                 s,
             )?
         };
@@ -229,7 +240,20 @@ impl Presenter {
             let mut s = std::ptr::null_mut();
             // SAFETY: IDXGIFactory2::CreateSwapChainForComposition es la posicion 24; sin salida
             // restringida; `s` recibe una referencia.
-            unsafe { ComPtr::from_out(com_call!(factory.as_ptr(), 24, fn(*mut c_void, *const SWAP_CHAIN_DESC1, *mut c_void, *mut *mut c_void) -> HRESULT, device.raw().as_ptr(), &desc, std::ptr::null_mut(), &mut s), s) }
+            unsafe {
+                ComPtr::from_out(
+                    com_call!(
+                        factory.as_ptr(),
+                        24,
+                        fn(*mut c_void, *const SWAP_CHAIN_DESC1, *mut c_void, *mut *mut c_void) -> HRESULT,
+                        device.raw().as_ptr(),
+                        &desc,
+                        std::ptr::null_mut(),
+                        &mut s
+                    ),
+                    s,
+                )
+            }
         })?;
         Ok(Presenter { _dcomp: dcomp, _target: target, _visual: visual, swap, width, height, _not_sync: PhantomData })
     }

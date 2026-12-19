@@ -56,12 +56,7 @@ fn is_v6_private(ip: Ipv6Addr) -> bool {
 }
 
 /// Resuelve `host` con el resolvedor del sistema, con plazo y cancelacion.
-pub(crate) fn resolve(
-    host: &str,
-    port: u16,
-    timeout: Duration,
-    cancel: &AtomicBool,
-) -> Result<Vec<SocketAddr>, NetError> {
+pub(crate) fn resolve(host: &str, port: u16, timeout: Duration, cancel: &AtomicBool) -> Result<Vec<SocketAddr>, NetError> {
     // Literales IP: sin DNS.
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     if let Ok(ip) = bare.parse::<IpAddr>() {
@@ -71,9 +66,7 @@ pub(crate) fn resolve(
     // Espera a que haya hueco para un hilo de resolucion.
     loop {
         let cur = DNS_THREADS.load(Ordering::Acquire);
-        if cur < MAX_DNS_THREADS
-            && DNS_THREADS.compare_exchange(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire).is_ok()
-        {
+        if cur < MAX_DNS_THREADS && DNS_THREADS.compare_exchange(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
             break;
         }
         if cancel.load(Ordering::Relaxed) {
@@ -135,20 +128,11 @@ fn interleave(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
 
 /// Conecta con la primera direccion que responda (Happy Eyeballs).
 /// `allowed` decide por IP ya resuelta si se puede usar (proteccion de red local).
-pub(crate) fn connect(
-    addrs: Vec<SocketAddr>,
-    timeout: Duration,
-    cancel: &AtomicBool,
-    allowed: &dyn Fn(IpAddr) -> bool,
-) -> Result<TcpStream, NetError> {
+pub(crate) fn connect(addrs: Vec<SocketAddr>, timeout: Duration, cancel: &AtomicBool, allowed: &dyn Fn(IpAddr) -> bool) -> Result<TcpStream, NetError> {
     let total = addrs.len();
     let addrs: Vec<SocketAddr> = interleave(addrs.into_iter().filter(|a| allowed(a.ip())).collect());
     if addrs.is_empty() {
-        return Err(if total > 0 {
-            NetError::Blocked(crate::error::BlockReason::LocalNetwork)
-        } else {
-            NetError::Connect(std::io::ErrorKind::NotFound)
-        });
+        return Err(if total > 0 { NetError::Blocked(crate::error::BlockReason::LocalNetwork) } else { NetError::Connect(std::io::ErrorKind::NotFound) });
     }
     let deadline = Instant::now() + timeout;
     let (tx, rx) = mpsc::channel::<Result<TcpStream, std::io::Error>>();
@@ -285,10 +269,7 @@ mod tests {
 
     #[test]
     fn interleaving() {
-        let v: Vec<SocketAddr> = ["[::1]:1", "[::2]:1", "1.1.1.1:1", "1.1.1.2:1"]
-            .iter()
-            .map(|s| s.parse().unwrap())
-            .collect();
+        let v: Vec<SocketAddr> = ["[::1]:1", "[::2]:1", "1.1.1.1:1", "1.1.1.2:1"].iter().map(|s| s.parse().unwrap()).collect();
         let o = interleave(v);
         assert!(o[0].is_ipv6() && o[1].is_ipv4() && o[2].is_ipv6() && o[3].is_ipv4());
     }

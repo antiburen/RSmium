@@ -95,9 +95,7 @@ impl MathFn {
 impl CalcNode {
     fn eval(&self, base: f64) -> f64 {
         match self {
-            CalcNode::Linear { px, pct } => {
-                f64::from(*px) + if *pct == 0.0 { 0.0 } else { f64::from(*pct) * base / 100.0 }
-            }
+            CalcNode::Linear { px, pct } => f64::from(*px) + if *pct == 0.0 { 0.0 } else { f64::from(*pct) * base / 100.0 },
             CalcNode::Sum(v) => v.iter().map(|n| n.eval(base)).sum(),
             CalcNode::Scale(n, k) => n.eval(base) * f64::from(*k),
             CalcNode::Func(f, v) => {
@@ -118,9 +116,7 @@ impl CalcNode {
     fn depth(&self) -> usize {
         match self {
             CalcNode::Linear { .. } => 1,
-            CalcNode::Sum(v) | CalcNode::Func(_, v) => {
-                1 + v.iter().map(Self::depth).max().unwrap_or(0)
-            }
+            CalcNode::Sum(v) | CalcNode::Func(_, v) => 1 + v.iter().map(Self::depth).max().unwrap_or(0),
             CalcNode::Scale(n, _) => 1 + n.depth(),
         }
     }
@@ -314,11 +310,7 @@ pub struct Numeric {
 
 impl Numeric {
     fn new(unit: Unit, v: f32) -> Self {
-        let node = if unit == Unit::Percent {
-            CalcNode::Linear { px: 0.0, pct: v }
-        } else {
-            CalcNode::Linear { px: v, pct: 0.0 }
-        };
+        let node = if unit == Unit::Percent { CalcNode::Linear { px: 0.0, pct: v } } else { CalcNode::Linear { px: v, pct: 0.0 } };
         Self { unit, node, has_percent: unit == Unit::Percent, math: false, int: false }
     }
 
@@ -351,8 +343,7 @@ impl Numeric {
         {
             return Some(LengthPercentage::Percent(sanitize(v)));
         }
-        matches!(self.unit, Unit::Length | Unit::Percent)
-            .then(|| LengthPercentage::from_node(self.node))
+        matches!(self.unit, Unit::Length | Unit::Percent).then(|| LengthPercentage::from_node(self.node))
     }
 
     fn add(self, rhs: Numeric, sign: f32) -> Option<Numeric> {
@@ -361,13 +352,7 @@ impl Numeric {
             (Unit::Length, Unit::Percent) | (Unit::Percent, Unit::Length) => Unit::Length,
             _ => return None,
         };
-        Some(Numeric {
-            unit,
-            has_percent: self.has_percent || rhs.has_percent,
-            node: self.node.add(rhs.node.scale(sign)),
-            math: true,
-            int: false,
-        })
+        Some(Numeric { unit, has_percent: self.has_percent || rhs.has_percent, node: self.node.add(rhs.node.scale(sign)), math: true, int: false })
     }
 
     fn mul(self, rhs: Numeric) -> Option<Numeric> {
@@ -399,9 +384,7 @@ impl Numeric {
 /// Lee un valor numerico literal o una funcion matematica. No consume nada si no lo hay.
 pub fn parse_numeric(p: &mut Parser, cx: &Ctx) -> Option<Numeric> {
     p.attempt(|p| match p.next()? {
-        Token::Number { value, int, .. } => {
-            Some(Numeric { int: *int, ..Numeric::new(Unit::Number, *value) })
-        }
+        Token::Number { value, int, .. } => Some(Numeric { int: *int, ..Numeric::new(Unit::Number, *value) }),
         Token::Percentage(v) => Some(Numeric::new(Unit::Percent, *v)),
         Token::Dimension { value, unit } => dimension(*value, unit, cx),
         Token::Function(name) => {
@@ -725,13 +708,7 @@ pub fn parse_lp_quirky(p: &mut Parser, cx: &Ctx, range: Range) -> Option<LengthP
     parse_lp_with(p, cx, range, true, cx.quirks)
 }
 
-pub fn parse_lp_with(
-    p: &mut Parser,
-    cx: &Ctx,
-    range: Range,
-    percent: bool,
-    unitless: bool,
-) -> Option<LengthPercentage> {
+pub fn parse_lp_with(p: &mut Parser, cx: &Ctx, range: Range, percent: bool, unitless: bool) -> Option<LengthPercentage> {
     p.attempt(|p| {
         let n = parse_numeric(p, cx)?;
         if n.unit == Unit::Number && !n.math {

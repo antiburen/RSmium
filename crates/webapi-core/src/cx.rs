@@ -654,24 +654,26 @@ impl Cx {
         }
         let main = self.doc().root();
         // Raiz separada con guardian que entra entera en otro arbol: se le cambia la raiz.
-        if old_root == node && old_root != main
-            && let Some((kv, kd)) = self.keeper_value(rt, old_root) {
-                let target = if new_root == main { None } else { self.keeper_value(rt, new_root) };
-                if new_root != main && target.is_none() {
-                    let mut s = self.s.borrow_mut();
-                    s.root_keeper.remove(&old_root);
-                    s.root_keeper.insert(new_root, (kv, kd));
-                    s.keeper_root.insert(kd, new_root);
-                    return Ok(());
-                }
-                // Se funde en el guardian del destino.
-                let dest = self.keeper_for(rt, new_root)?;
-                self.merge_keeper(rt, kv, dest)?;
+        if old_root == node
+            && old_root != main
+            && let Some((kv, kd)) = self.keeper_value(rt, old_root)
+        {
+            let target = if new_root == main { None } else { self.keeper_value(rt, new_root) };
+            if new_root != main && target.is_none() {
                 let mut s = self.s.borrow_mut();
                 s.root_keeper.remove(&old_root);
-                s.keeper_root.remove(&kd);
+                s.root_keeper.insert(new_root, (kv, kd));
+                s.keeper_root.insert(kd, new_root);
                 return Ok(());
             }
+            // Se funde en el guardian del destino.
+            let dest = self.keeper_for(rt, new_root)?;
+            self.merge_keeper(rt, kv, dest)?;
+            let mut s = self.s.borrow_mut();
+            s.root_keeper.remove(&old_root);
+            s.keeper_root.remove(&kd);
+            return Ok(());
+        }
         let ws = self.wrappers_in(rt, node);
         if ws.is_empty() {
             if new_root == node && node != main {
@@ -863,7 +865,6 @@ pub(crate) fn keeper_finalizer(fin: Rc<RefCell<Finalized>>) -> impl FnMut(u64) +
 /// Atajo para devolver `undefined`.
 #[doc(hidden)] // interno de rsm-webapi
 pub const UNDEF: HostResult = Ok(Value::UNDEFINED);
-
 
 /// Tipo de nodo DOM (`nodeType`).
 pub(crate) fn node_type(doc: &Document, n: NodeId) -> u16 {

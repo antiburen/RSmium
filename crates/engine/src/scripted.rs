@@ -112,9 +112,15 @@ impl Doc {
             self.js(move |w| w.set_control_value(target, &v));
         }
         let pointer = match &event {
-            DomEvent::Mouse { kind: "mousedown", x, y, button, clicks } => Some(DomEvent::Mouse { kind: "pointerdown", x: *x, y: *y, button: *button, clicks: *clicks }),
-            DomEvent::Mouse { kind: "mouseup", x, y, button, clicks } => Some(DomEvent::Mouse { kind: "pointerup", x: *x, y: *y, button: *button, clicks: *clicks }),
-            DomEvent::Mouse { kind: "mousemove", x, y, button, clicks } => Some(DomEvent::Mouse { kind: "pointermove", x: *x, y: *y, button: *button, clicks: *clicks }),
+            DomEvent::Mouse { kind: "mousedown", x, y, button, clicks } => {
+                Some(DomEvent::Mouse { kind: "pointerdown", x: *x, y: *y, button: *button, clicks: *clicks })
+            }
+            DomEvent::Mouse { kind: "mouseup", x, y, button, clicks } => {
+                Some(DomEvent::Mouse { kind: "pointerup", x: *x, y: *y, button: *button, clicks: *clicks })
+            }
+            DomEvent::Mouse { kind: "mousemove", x, y, button, clicks } => {
+                Some(DomEvent::Mouse { kind: "pointermove", x: *x, y: *y, button: *button, clicks: *clicks })
+            }
             _ => None,
         };
         if let Some(p) = pointer {
@@ -472,7 +478,8 @@ impl Doc {
                 host.warn("envio de formulario bloqueado: el marco esta aislado sin allow-forms", "");
                 continue;
             }
-            let req = NavigationRequest { url: n.url, method, body, content_type: n.content_type, disposition, user_gesture: n.user_gesture, replace: n.replace };
+            let req =
+                NavigationRequest { url: n.url, method, body, content_type: n.content_type, disposition, user_gesture: n.user_gesture, replace: n.replace };
             self.go(host, Some(&target), req);
         }
         if q.scrolled {
@@ -487,7 +494,14 @@ impl Doc {
             let blob = self.dom.script().and_then(|s| s.window.resolve_blob_url(&r.url));
             self.js(move |w| match blob {
                 Some((mime, bytes)) => {
-                    let head = w::ResponseHead { url: r.url.clone(), status: 200, status_text: "OK".into(), headers: vec![("content-type".into(), mime)], response_type: "basic".into(), redirected: false };
+                    let head = w::ResponseHead {
+                        url: r.url.clone(),
+                        status: 200,
+                        status_text: "OK".into(),
+                        headers: vec![("content-type".into(), mime)],
+                        response_type: "basic".into(),
+                        redirected: false,
+                    };
                     w.fetch_response(sid, &head);
                     w.fetch_data(sid, &bytes);
                     w.fetch_finished(sid, true);

@@ -5,7 +5,14 @@ use common::*;
 use rsm_webapi::*;
 
 fn respond(w: &mut Window, id: RequestId, status: u16, ct: &str, body: &[u8]) {
-    let head = ResponseHead { url: "https://example.test/api".into(), status, status_text: "OK".into(), headers: vec![("Content-Type".into(), ct.into()), ("X-Uno".into(), "1".into())], response_type: "basic".into(), redirected: false };
+    let head = ResponseHead {
+        url: "https://example.test/api".into(),
+        status,
+        status_text: "OK".into(),
+        headers: vec![("Content-Type".into(), ct.into()), ("X-Uno".into(), "1".into())],
+        response_type: "basic".into(),
+        redirected: false,
+    };
     w.fetch_response(id, &head);
     let (a, b) = body.split_at(body.len() / 2);
     w.fetch_data(id, a);
@@ -201,7 +208,14 @@ fn clonar_una_respuesta_que_aun_llega() {
         "#,
     );
     let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow().clone();
-    let head = ResponseHead { url: "https://example.test/api".into(), status: 200, status_text: "OK".into(), headers: vec![("Content-Type".into(), "application/json".into())], response_type: "basic".into(), redirected: false };
+    let head = ResponseHead {
+        url: "https://example.test/api".into(),
+        status: 200,
+        status_text: "OK".into(),
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        response_type: "basic".into(),
+        redirected: false,
+    };
     w.fetch_response(reqs[0].0, &head);
     w.fetch_response(reqs[1].0, &head);
     w.run_tasks(10);
@@ -240,7 +254,14 @@ fn mirar_body_no_gasta_la_respuesta() {
         "#,
     );
     let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow().clone();
-    let head = ResponseHead { url: "https://example.test/api".into(), status: 200, status_text: "OK".into(), headers: vec![("Content-Type".into(), "application/json".into())], response_type: "basic".into(), redirected: false };
+    let head = ResponseHead {
+        url: "https://example.test/api".into(),
+        status: 200,
+        status_text: "OK".into(),
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        response_type: "basic".into(),
+        redirected: false,
+    };
     for (id, _) in &reqs {
         w.fetch_response(*id, &head);
     }

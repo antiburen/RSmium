@@ -145,12 +145,13 @@ impl Pool {
             // Si alguna conexion en reposo no sirve por la IP, se cierra para dejar sitio.
             let State { idle, idle_total, open, .. } = &mut *st;
             if let Some(list) = idle.get_mut(key)
-                && let Some(mut c) = list.pop() {
-                    c.stream.shutdown();
-                    *idle_total -= 1;
-                    dec(open, key);
-                    continue;
-                }
+                && let Some(mut c) = list.pop()
+            {
+                c.stream.shutdown();
+                *idle_total -= 1;
+                dec(open, key);
+                continue;
+            }
             st = self.wait(st);
         }
     }
@@ -189,11 +190,7 @@ impl Pool {
         st.idle_total += 1;
         // Tope global: se cierra la que mas tiempo lleva en reposo.
         while st.idle_total > self.max_idle {
-            let oldest = st
-                .idle
-                .iter()
-                .flat_map(|(k, v)| v.iter().enumerate().map(move |(i, c)| (k.clone(), i, c.idle_since)))
-                .min_by_key(|x| x.2);
+            let oldest = st.idle.iter().flat_map(|(k, v)| v.iter().enumerate().map(move |(i, c)| (k.clone(), i, c.idle_since))).min_by_key(|x| x.2);
             let Some((k, i, _)) = oldest else { break };
             if let Some(list) = st.idle.get_mut(&k) {
                 let mut c = list.remove(i);

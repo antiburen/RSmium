@@ -61,18 +61,8 @@ pub struct OaepInfo {
 
 #[link(name = "bcrypt")]
 unsafe extern "system" {
-    pub fn BCryptGenRandom(
-        h_algorithm: BcryptHandle,
-        pb_buffer: *mut u8,
-        cb_buffer: u32,
-        dw_flags: u32,
-    ) -> NtStatus;
-    pub fn BCryptOpenAlgorithmProvider(
-        ph_algorithm: *mut BcryptHandle,
-        psz_alg_id: *const u16,
-        psz_implementation: *const u16,
-        dw_flags: u32,
-    ) -> NtStatus;
+    pub fn BCryptGenRandom(h_algorithm: BcryptHandle, pb_buffer: *mut u8, cb_buffer: u32, dw_flags: u32) -> NtStatus;
+    pub fn BCryptOpenAlgorithmProvider(ph_algorithm: *mut BcryptHandle, psz_alg_id: *const u16, psz_implementation: *const u16, dw_flags: u32) -> NtStatus;
     pub fn BCryptCreateHash(
         h_algorithm: BcryptHandle,
         ph_hash: *mut BcryptHandle,
@@ -82,27 +72,11 @@ unsafe extern "system" {
         cb_secret: u32,
         dw_flags: u32,
     ) -> NtStatus;
-    pub fn BCryptHashData(
-        h_hash: BcryptHandle,
-        pb_input: *const u8,
-        cb_input: u32,
-        dw_flags: u32,
-    ) -> NtStatus;
-    pub fn BCryptFinishHash(
-        h_hash: BcryptHandle,
-        pb_output: *mut u8,
-        cb_output: u32,
-        dw_flags: u32,
-    ) -> NtStatus;
+    pub fn BCryptHashData(h_hash: BcryptHandle, pb_input: *const u8, cb_input: u32, dw_flags: u32) -> NtStatus;
+    pub fn BCryptFinishHash(h_hash: BcryptHandle, pb_output: *mut u8, cb_output: u32, dw_flags: u32) -> NtStatus;
     pub fn BCryptDestroyHash(h_hash: BcryptHandle) -> NtStatus;
     pub fn BCryptCloseAlgorithmProvider(h_algorithm: BcryptHandle, dw_flags: u32) -> NtStatus;
-    pub fn BCryptSetProperty(
-        h_object: BcryptHandle,
-        psz_property: *const u16,
-        pb_input: *const u8,
-        cb_input: u32,
-        dw_flags: u32,
-    ) -> NtStatus;
+    pub fn BCryptSetProperty(h_object: BcryptHandle, psz_property: *const u16, pb_input: *const u8, cb_input: u32, dw_flags: u32) -> NtStatus;
     pub fn BCryptGenerateSymmetricKey(
         h_algorithm: BcryptHandle,
         ph_key: *mut BcryptHandle,
@@ -155,12 +129,7 @@ unsafe extern "system" {
         pcb_result: *mut u32,
         dw_flags: u32,
     ) -> NtStatus;
-    pub fn BCryptGenerateKeyPair(
-        h_algorithm: BcryptHandle,
-        ph_key: *mut BcryptHandle,
-        dw_length: u32,
-        dw_flags: u32,
-    ) -> NtStatus;
+    pub fn BCryptGenerateKeyPair(h_algorithm: BcryptHandle, ph_key: *mut BcryptHandle, dw_length: u32, dw_flags: u32) -> NtStatus;
     pub fn BCryptFinalizeKeyPair(h_key: BcryptHandle, dw_flags: u32) -> NtStatus;
     pub fn BCryptSignHash(
         h_key: BcryptHandle,
@@ -181,12 +150,7 @@ unsafe extern "system" {
         cb_signature: u32,
         dw_flags: u32,
     ) -> NtStatus;
-    pub fn BCryptSecretAgreement(
-        h_priv_key: BcryptHandle,
-        h_pub_key: BcryptHandle,
-        ph_agreed_secret: *mut BcryptHandle,
-        dw_flags: u32,
-    ) -> NtStatus;
+    pub fn BCryptSecretAgreement(h_priv_key: BcryptHandle, h_pub_key: BcryptHandle, ph_agreed_secret: *mut BcryptHandle, dw_flags: u32) -> NtStatus;
     pub fn BCryptDeriveKey(
         h_shared_secret: BcryptHandle,
         pwsz_kdf: *const u16,

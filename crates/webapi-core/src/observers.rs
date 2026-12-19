@@ -185,7 +185,9 @@ fn resize_round(cx: &Cx, rt: &mut Runtime) -> Res<bool> {
             cx.slot_set(rt, e, "target", tw)?;
             let cr = crate::geometry::dom_rect(cx, rt, sizes.content)?;
             cx.slot_set(rt, e, "contentRect", cr)?;
-            for (k, s) in [("borderBoxSize", sizes.border_box), ("contentBoxSize", sizes.content_box), ("devicePixelContentBoxSize", sizes.device_pixel_content_box)] {
+            for (k, s) in
+                [("borderBoxSize", sizes.border_box), ("contentBoxSize", sizes.content_box), ("devicePixelContentBoxSize", sizes.device_pixel_content_box)]
+            {
                 let so = size_obj(cx, rt, s.0, s.1)?;
                 let a = array(rt, &[so])?;
                 let f = cx.misc(rt, "freeze");
@@ -247,11 +249,7 @@ fn parse_margin(s: &str) -> Option<[String; 4]> {
 }
 fn margin_px(m: &[String; 4], w: f64, h: f64) -> [f64; 4] {
     let one = |s: &str, base: f64| -> f64 {
-        if let Some(p) = s.strip_suffix('%') {
-            p.parse::<f64>().unwrap_or(0.0) * base / 100.0
-        } else {
-            s.trim_end_matches("px").parse().unwrap_or(0.0)
-        }
+        if let Some(p) = s.strip_suffix('%') { p.parse::<f64>().unwrap_or(0.0) * base / 100.0 } else { s.trim_end_matches("px").parse().unwrap_or(0.0) }
     };
     [one(&m[0], h), one(&m[1], w), one(&m[2], h), one(&m[3], w)]
 }
@@ -275,7 +273,13 @@ pub fn run_intersection(cx: &Cx, rt: &mut Runtime) -> Res<()> {
             let info = cx.with_host(|h, doc| h.intersection(doc, n, root, px)).unwrap_or_default();
             let area = |r: &Rect| r.width.max(0.0) * r.height.max(0.0);
             let ba = area(&info.bounding);
-            let ratio = if ba > 0.0 { (area(&info.intersection) / ba).clamp(0.0, 1.0) } else if info.is_intersecting { 1.0 } else { 0.0 };
+            let ratio = if ba > 0.0 {
+                (area(&info.intersection) / ba).clamp(0.0, 1.0)
+            } else if info.is_intersecting {
+                1.0
+            } else {
+                0.0
+            };
             let idx = thresholds.iter().filter(|&&t| ratio >= t && (t > 0.0 || info.is_intersecting)).count() as f64;
             let state = (idx, info.is_intersecting as u8 as f64);
             if state == last {
@@ -329,7 +333,18 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 return Err(cx.type_error(rt, "Failed to construct 'ResizeObserver': The callback provided as parameter 1 is not a function."));
             }
             let c = cx.c().get("ResizeObserver");
-            let v = cx.new_obj_for(rt, call, c, ObjData::Observer(Box::new(ObsData { intersection: false, targets: Vec::new(), root: None, margin: Default::default(), thresholds: Vec::new() })))?;
+            let v = cx.new_obj_for(
+                rt,
+                call,
+                c,
+                ObjData::Observer(Box::new(ObsData {
+                    intersection: false,
+                    targets: Vec::new(),
+                    root: None,
+                    margin: Default::default(),
+                    thresholds: Vec::new(),
+                })),
+            )?;
             cx.slot_set(rt, v, "cb", call.arg(0))?;
             Ok(v)
         })
@@ -355,7 +370,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             } else {
                 match cx.node_of(rt, rootv) {
                     Some(n) => Some(n),
-                    None => return Err(cx.type_error(rt, "Failed to construct 'IntersectionObserver': The provided value is not of type '(Document or Element)'.")),
+                    None => {
+                        return Err(cx.type_error(rt, "Failed to construct 'IntersectionObserver': The provided value is not of type '(Document or Element)'."));
+                    }
                 }
             };
             let ms = dict_str(cx, rt, o, "rootMargin")?.unwrap_or_else(|| "0px".into());

@@ -5,7 +5,14 @@ use common::*;
 use rsm_webapi::*;
 
 fn head(status: u16, ct: &str) -> ResponseHead {
-    ResponseHead { url: "https://example.test/stream".into(), status, status_text: "OK".into(), headers: vec![("Content-Type".into(), ct.into())], response_type: "basic".into(), redirected: false }
+    ResponseHead {
+        url: "https://example.test/stream".into(),
+        status,
+        status_text: "OK".into(),
+        headers: vec![("Content-Type".into(), ct.into())],
+        response_type: "basic".into(),
+        redirected: false,
+    }
 }
 
 fn last_fetch(sh: &Shared) -> (RequestId, FetchRequest) {

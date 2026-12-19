@@ -317,7 +317,13 @@ fn parse_legacy(s: &[u8], tz: f64) -> Option<f64> {
     }
     if year.is_none() {
         let y = it.next()?;
-        year = Some(if y < 50.0 { y + 2000.0 } else if y < 100.0 { y + 1900.0 } else { y });
+        year = Some(if y < 50.0 {
+            y + 2000.0
+        } else if y < 100.0 {
+            y + 1900.0
+        } else {
+            y
+        });
     }
     if it.next().is_some() {
         return None;
@@ -532,12 +538,25 @@ fn to_string(rt: &mut Runtime, a: Args) -> Res<Value> {
     let s = match which {
         3 => {
             let f = fields(t);
-            let y = if (0.0..=9999.0).contains(&f[0]) { format!("{:04}", f[0] as i64) } else { format!("{}{:06}", if f[0] < 0.0 { '-' } else { '+' }, f[0].abs() as i64) };
+            let y = if (0.0..=9999.0).contains(&f[0]) {
+                format!("{:04}", f[0] as i64)
+            } else {
+                format!("{}{:06}", if f[0] < 0.0 { '-' } else { '+' }, f[0].abs() as i64)
+            };
             format!("{y}-{}-{}T{}:{}:{}.{:03}Z", two(f[1] + 1.0), two(f[2]), two(f[3]), two(f[4]), two(f[5]), f[6] as i64)
         }
         4 => {
             let f = fields(t);
-            format!("{}, {} {} {} {}:{}:{} GMT", DAYS[f[7] as usize % 7], two(f[2]), MONTHS[f[1] as usize % 12], fmt_year(f[0]), two(f[3]), two(f[4]), two(f[5]))
+            format!(
+                "{}, {} {} {} {}:{}:{} GMT",
+                DAYS[f[7] as usize % 7],
+                two(f[2]),
+                MONTHS[f[1] as usize % 12],
+                fmt_year(f[0]),
+                two(f[3]),
+                two(f[4]),
+                two(f[5])
+            )
         }
         _ => {
             let f = fields(t + rt.tz_at(t));
@@ -607,7 +626,10 @@ pub(super) fn init(rt: &mut Runtime) {
     rt.method_magic(p, "getYear", 0, getter, 18);
     rt.method_magic(p, "setTime", 1, setter, 16);
     rt.method_magic(p, "setYear", 1, setter, 18);
-    for (i, n) in ["toString", "toDateString", "toTimeString", "toISOString", "toUTCString", "toLocaleString", "toLocaleDateString", "toLocaleTimeString"].into_iter().enumerate() {
+    for (i, n) in ["toString", "toDateString", "toTimeString", "toISOString", "toUTCString", "toLocaleString", "toLocaleDateString", "toLocaleTimeString"]
+        .into_iter()
+        .enumerate()
+    {
         let f = rt.method_magic(p, n, 0, to_string, i as i32);
         if i == 4 {
             let k = rt.key("toGMTString");

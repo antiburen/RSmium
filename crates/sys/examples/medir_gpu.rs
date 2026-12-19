@@ -8,7 +8,7 @@
 
 use rsm_sys::gpu::{Device, Driver, Presenter, Program};
 use rsm_sys::media::{ByteSource, Container, Demuxed, Demuxer, MediaWriter, StreamKind, TICKS_PER_SECOND};
-use rsm_sys::process::{current_process, cpu_cycles, cycles_per_second};
+use rsm_sys::process::{cpu_cycles, current_process, cycles_per_second};
 use rsm_sys::window::{Event, EventLoop, Frame, Window, WindowAttributes};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -55,7 +55,14 @@ fn measure(frames: u32, mut f: impl FnMut(u32)) -> (f64, f64) {
 
 fn presentation() {
     let el = EventLoop::new().unwrap();
-    let attrs = WindowAttributes { title: "rsm-medir-gpu".into(), size: (1920, 1080), position: Some((0, 0)), visible: true, activate: false, ..WindowAttributes::default() };
+    let attrs = WindowAttributes {
+        title: "rsm-medir-gpu".into(),
+        size: (1920, 1080),
+        position: Some((0, 0)),
+        visible: true,
+        activate: false,
+        ..WindowAttributes::default()
+    };
     let win = Window::new(&el, &attrs).unwrap();
     let (w, h) = win.inner_size();
     let mut pixels = vec![0xFF20_4060u32; (w * h) as usize];

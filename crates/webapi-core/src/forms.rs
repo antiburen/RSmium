@@ -59,7 +59,10 @@ pub(crate) fn form_owner(_cx: &Cx, d: &Document, n: NodeId) -> Option<NodeId> {
             return None;
         }
         let root = domcore::root_of(d, n);
-        return std::iter::once(root).chain(d.descendants(root)).find(|&x| d.element(x).is_some_and(|y| y.attr("id") == Some(id))).filter(|&f| html_is(d, f, "form"));
+        return std::iter::once(root)
+            .chain(d.descendants(root))
+            .find(|&x| d.element(x).is_some_and(|y| y.attr("id") == Some(id)))
+            .filter(|&f| html_is(d, f, "form"));
     }
     if let Some(f) = d.ancestors(n).find(|&a| html_is(d, a, "form")) {
         return Some(f);
@@ -70,8 +73,28 @@ pub(crate) fn form_owner(_cx: &Cx, d: &Document, n: NodeId) -> Option<NodeId> {
 pub(crate) fn input_type(d: &Document, n: NodeId) -> String {
     let t = get_attr(d, n, "type").unwrap_or_default().to_ascii_lowercase();
     const KNOWN: &[&str] = &[
-        "hidden", "text", "search", "tel", "url", "email", "password", "date", "month", "week", "time", "datetime-local", "number", "range", "color", "checkbox", "radio", "file",
-        "submit", "image", "reset", "button",
+        "hidden",
+        "text",
+        "search",
+        "tel",
+        "url",
+        "email",
+        "password",
+        "date",
+        "month",
+        "week",
+        "time",
+        "datetime-local",
+        "number",
+        "range",
+        "color",
+        "checkbox",
+        "radio",
+        "file",
+        "submit",
+        "image",
+        "reset",
+        "button",
     ];
     if KNOWN.contains(&t.as_str()) { t } else { "text".into() }
 }
@@ -169,13 +192,31 @@ fn sanitize(t: &str, v: &str, multiple: bool) -> String {
             let l = v.to_ascii_lowercase();
             if l.len() == 7 && l.starts_with('#') && l[1..].bytes().all(|b| b.is_ascii_hexdigit()) { l } else { "#000000".into() }
         }
-        "date" => if is_valid_date(v).is_some() { v.to_string() } else { String::new() },
-        "time" => if is_valid_time(v).is_some() { v.to_string() } else { String::new() },
+        "date" => {
+            if is_valid_date(v).is_some() {
+                v.to_string()
+            } else {
+                String::new()
+            }
+        }
+        "time" => {
+            if is_valid_time(v).is_some() {
+                v.to_string()
+            } else {
+                String::new()
+            }
+        }
         "month" => {
-            if v.len() >= 7 && is_valid_date(&format!("{v}-01")).is_some() { v.to_string() } else { String::new() }
+            if v.len() >= 7 && is_valid_date(&format!("{v}-01")).is_some() {
+                v.to_string()
+            } else {
+                String::new()
+            }
         }
         "week" => {
-            let ok = v.split_once("-W").is_some_and(|(y, w)| y.len() >= 4 && y.bytes().all(|b| b.is_ascii_digit()) && w.len() == 2 && w.parse::<u32>().is_ok_and(|w| (1..=53).contains(&w)));
+            let ok = v.split_once("-W").is_some_and(|(y, w)| {
+                y.len() >= 4 && y.bytes().all(|b| b.is_ascii_digit()) && w.len() == 2 && w.parse::<u32>().is_ok_and(|w| (1..=53).contains(&w))
+            });
             if ok { v.to_string() } else { String::new() }
         }
         "datetime-local" => {
@@ -259,7 +300,9 @@ fn radio_group(cx: &Cx, d: &Document, n: NodeId) -> Vec<NodeId> {
     let root = domcore::root_of(d, n);
     std::iter::once(root)
         .chain(d.descendants(root))
-        .filter(|&x| html_is(d, x, "input") && input_type(d, x) == "radio" && get_attr(d, x, "name").as_deref() == Some(name.as_str()) && form_owner(cx, d, x) == form)
+        .filter(|&x| {
+            html_is(d, x, "input") && input_type(d, x) == "radio" && get_attr(d, x, "name").as_deref() == Some(name.as_str()) && form_owner(cx, d, x) == form
+        })
         .collect()
 }
 
@@ -331,7 +374,12 @@ fn option_selected_in(d: &Document, s: &State, o: NodeId) -> bool {
     }
     let opts = select_options(d, sel);
     // Una sola seleccionada: la ultima marcada, o la primera no deshabilitada.
-    let chosen = opts.iter().rev().find(|&&x| explicit_selected(d, s, x)).copied().or_else(|| if display_size(d, sel) == 1 { opts.iter().find(|&&x| !option_disabled(d, x)).copied() } else { None });
+    let chosen = opts
+        .iter()
+        .rev()
+        .find(|&&x| explicit_selected(d, s, x))
+        .copied()
+        .or_else(|| if display_size(d, sel) == 1 { opts.iter().find(|&&x| !option_disabled(d, x)).copied() } else { None });
     chosen == Some(o)
 }
 pub(crate) fn option_selected(cx: &Cx, d: &Document, o: NodeId) -> bool {
@@ -545,7 +593,10 @@ fn label_control(d: &Document, l: NodeId) -> Option<NodeId> {
     match get_attr(d, l, "for") {
         Some(id) => {
             let root = domcore::root_of(d, l);
-            std::iter::once(root).chain(d.descendants(root)).find(|&x| d.element(x).is_some_and(|e| e.attr("id") == Some(id.as_str()))).filter(|&x| is_labelable(d, x))
+            std::iter::once(root)
+                .chain(d.descendants(root))
+                .find(|&x| d.element(x).is_some_and(|e| e.attr("id") == Some(id.as_str())))
+                .filter(|&x| is_labelable(d, x))
         }
         None => d.descendants(l).find(|&x| is_labelable(d, x)),
     }
@@ -621,7 +672,15 @@ struct Validity {
 }
 impl Validity {
     fn valid(&self) -> bool {
-        !(self.value_missing || self.type_mismatch || self.pattern_mismatch || self.too_long || self.too_short || self.range_underflow || self.range_overflow || self.step_mismatch || self.custom_error)
+        !(self.value_missing
+            || self.type_mismatch
+            || self.pattern_mismatch
+            || self.too_long
+            || self.too_short
+            || self.range_underflow
+            || self.range_overflow
+            || self.step_mismatch
+            || self.custom_error)
     }
 }
 
@@ -696,7 +755,11 @@ fn validity_of(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Validity> {
                 if !value.is_empty() {
                     match t.as_str() {
                         "email" => {
-                            let ok = |e: &str| e.split_once('@').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && !b.starts_with('.') && !b.ends_with('.') && !e.contains(char::is_whitespace));
+                            let ok = |e: &str| {
+                                e.split_once('@').is_some_and(|(a, b)| {
+                                    !a.is_empty() && !b.is_empty() && !b.starts_with('.') && !b.ends_with('.') && !e.contains(char::is_whitespace)
+                                })
+                            };
                             v.type_mismatch = if has_attr(&d, n, "multiple") { value.split(',').any(|x| !ok(x)) } else { !ok(&value) };
                         }
                         "url" => v.type_mismatch = rsm_url::Url::parse(&value).is_err(),
@@ -727,7 +790,10 @@ fn validity_of(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Validity> {
                             let step_attr = get_attr(&d, n, "step");
                             if !step_attr.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("any")) {
                                 let step = step_attr.and_then(|s| parse_float(&s)).filter(|s| *s > 0.0).unwrap_or(def) * scale;
-                                let base = get_attr(&d, n, "min").and_then(|m| numeric_value(&t, &m)).or_else(|| get_attr(&d, n, "value").and_then(|m| numeric_value(&t, &m))).unwrap_or(0.0);
+                                let base = get_attr(&d, n, "min")
+                                    .and_then(|m| numeric_value(&t, &m))
+                                    .or_else(|| get_attr(&d, n, "value").and_then(|m| numeric_value(&t, &m)))
+                                    .unwrap_or(0.0);
                                 let k = (x - base) / step;
                                 v.step_mismatch = (k - k.round()).abs() > 1e-9 * k.abs().max(1.0);
                             }
@@ -750,14 +816,15 @@ fn validity_of(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Validity> {
                     }
                 }
             }
-            "select"
-                if required => {
-                    let opts = select_options(&d, n);
-                    let s = cx.s.borrow();
-                    let sel: Vec<NodeId> = opts.iter().copied().filter(|&o| option_selected_in(&d, &s, o)).collect();
-                    let placeholder = !has_attr(&d, n, "multiple") && display_size(&d, n) == 1 && opts.first().is_some_and(|&o| option_value(&d, o).is_empty() && d.get(o).and_then(|x| x.parent()) == Some(n));
-                    v.value_missing = sel.is_empty() || (placeholder && sel.len() == 1 && Some(&sel[0]) == opts.first());
-                }
+            "select" if required => {
+                let opts = select_options(&d, n);
+                let s = cx.s.borrow();
+                let sel: Vec<NodeId> = opts.iter().copied().filter(|&o| option_selected_in(&d, &s, o)).collect();
+                let placeholder = !has_attr(&d, n, "multiple")
+                    && display_size(&d, n) == 1
+                    && opts.first().is_some_and(|&o| option_value(&d, o).is_empty() && d.get(o).and_then(|x| x.parent()) == Some(n));
+                v.value_missing = sel.is_empty() || (placeholder && sel.len() == 1 && Some(&sel[0]) == opts.first());
+            }
             _ => {}
         }
         (v, pattern, value)
@@ -885,10 +952,9 @@ pub(crate) fn state_flags(cx: &Cx, d: &Document, s: &State, n: NodeId) -> u32 {
                 f |= StateFlags::INVALID.0;
             }
         }
-        "dialog"
-            if x.is_some_and(|x| x.dialog_modal) && has_attr(d, n, "open") => {
-                f |= StateFlags::MODAL.0;
-            }
+        "dialog" if x.is_some_and(|x| x.dialog_modal) && has_attr(d, n, "open") => {
+            f |= StateFlags::MODAL.0;
+        }
         _ => {}
     }
     let _ = cx;
@@ -973,7 +1039,9 @@ pub(crate) fn multipart(entries: &[(String, Entry)], boundary: &str) -> Vec<u8> 
                 out.extend_from_slice(format!("Content-Disposition: form-data; name=\"{}\"\r\n\r\n", esc(k)).as_bytes());
                 out.extend_from_slice(s.replace("\r\n", "\n").replace('\r', "\n").replace('\n', "\r\n").as_bytes());
             }
-            Entry::EmptyFile => out.extend_from_slice(format!("Content-Disposition: form-data; name=\"{}\"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n", esc(k)).as_bytes()),
+            Entry::EmptyFile => out.extend_from_slice(
+                format!("Content-Disposition: form-data; name=\"{}\"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n", esc(k)).as_bytes(),
+            ),
         }
         out.extend_from_slice(b"\r\n");
     }
@@ -1042,12 +1110,28 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
             "text/plain" => (pairs.iter().map(|(k, v)| format!("{k}={v}\r\n")).collect::<String>().into_bytes(), "text/plain".into()),
             _ => (encoded.into_bytes(), "application/x-www-form-urlencoded".into()),
         };
-        crate::host::NavigationRequest { url: url.as_str().to_string(), method: "POST".into(), body: Some(body), content_type: Some(ct), target, user_gesture, replace: false }
+        crate::host::NavigationRequest {
+            url: url.as_str().to_string(),
+            method: "POST".into(),
+            body: Some(body),
+            content_type: Some(ct),
+            target,
+            user_gesture,
+            replace: false,
+        }
     } else {
         if scheme == "http" || scheme == "https" || scheme == "file" {
             url.set_search(&encoded);
         }
-        crate::host::NavigationRequest { url: url.as_str().to_string(), method: "GET".into(), body: None, content_type: None, target, user_gesture, replace: false }
+        crate::host::NavigationRequest {
+            url: url.as_str().to_string(),
+            method: "GET".into(),
+            body: None,
+            content_type: None,
+            target,
+            user_gesture,
+            replace: false,
+        }
     };
     cx.host().form_submitted(form);
     cx.host().navigate(req);
@@ -1146,7 +1230,24 @@ fn has_activation(d: &Document, n: NodeId) -> bool {
     match local(d, n).as_str() {
         "a" | "area" => has_attr(d, n, "href"),
         "button" | "label" | "summary" => true,
-        "input" => !matches!(input_type(d, n).as_str(), "hidden" | "text" | "search" | "tel" | "url" | "email" | "password" | "number" | "range" | "color" | "date" | "month" | "week" | "time" | "datetime-local"),
+        "input" => !matches!(
+            input_type(d, n).as_str(),
+            "hidden"
+                | "text"
+                | "search"
+                | "tel"
+                | "url"
+                | "email"
+                | "password"
+                | "number"
+                | "range"
+                | "color"
+                | "date"
+                | "month"
+                | "week"
+                | "time"
+                | "datetime-local"
+        ),
         _ => false,
     }
 }
@@ -1383,7 +1484,13 @@ pub(crate) fn image_extras(c: Cls) -> Cls {
             let rect = cx.with_host(|h, d| h.client_rects(d, n)).first().copied();
             let attr = if which == 0 { "width" } else { "height" };
             let v = match rect {
-                Some(r) if cx.doc().is_connected(n) => if which == 0 { r.width } else { r.height },
+                Some(r) if cx.doc().is_connected(n) => {
+                    if which == 0 {
+                        r.width
+                    } else {
+                        r.height
+                    }
+                }
                 _ => match get_attr(&cx.doc(), n, attr).and_then(|s| parse_int(&s)).filter(|v| *v >= 0) {
                     Some(v) => v as f64,
                     None => cx.with_host(|h, d| h.image_state(d, n)).natural.map_or(0.0, |s| if which == 0 { s.0 as f64 } else { s.1 as f64 }),
@@ -1527,7 +1634,12 @@ fn set_value(cx: &Cx, rt: &mut Runtime, n: NodeId, v: &str) -> Res<()> {
             Mode::Default | Mode::DefaultOn => domcore::set_attribute(cx, rt, n, None, None, "value", v)?,
             Mode::Filename => {
                 if !v.is_empty() {
-                    return Err(dom_err(cx, rt, "InvalidStateError", "This input element accepts a filename, which may only be programmatically set to the empty string."));
+                    return Err(dom_err(
+                        cx,
+                        rt,
+                        "InvalidStateError",
+                        "This input element accepts a filename, which may only be programmatically set to the empty string.",
+                    ));
                 }
             }
         },
@@ -1604,7 +1716,9 @@ fn selection_mixin(c: Cls) -> Cls {
         let len = crate::domcore::utf16_len(&control_value(cx, &cx.doc(), n));
         let s = cx.s.borrow();
         let x = s.node_extra.get(&n);
-        let (a, b, back) = x.map_or((len, len, false), |x| if x.dirty_value || x.sel_start != 0 || x.sel_end != 0 { (x.sel_start.min(len), x.sel_end.min(len), x.sel_backward) } else { (len, len, false) });
+        let (a, b, back) = x.map_or((len, len, false), |x| {
+            if x.dirty_value || x.sel_start != 0 || x.sel_end != 0 { (x.sel_start.min(len), x.sel_end.min(len), x.sel_backward) } else { (len, len, false) }
+        });
         drop(s);
         match which {
             0 => num(a as f64),
@@ -1626,34 +1740,46 @@ fn selection_mixin(c: Cls) -> Cls {
         crate::eventloop::queue_fire(cx, rt, Tgt::Node(n), "select", true, false)?;
         Ok(())
     }
-    c.accessor("selectionStart", |cx, rt, call| get_sel(cx, rt, call, 0), |cx, rt, call| {
-        let n = this_element(cx, rt, call)?;
-        if !applies(&cx.doc(), n) {
-            return Err(dom_err(cx, rt, "InvalidStateError", "The input element's type does not support selection."));
-        }
-        let a = to_u32(cx, rt, call.arg(0))?;
-        let b = cx.s.borrow().node_extra.get(&n).map_or(0, |x| x.sel_end).max(a);
-        set_range(cx, rt, n, a, b, None)?;
-        UNDEF
-    })
-    .accessor("selectionEnd", |cx, rt, call| get_sel(cx, rt, call, 1), |cx, rt, call| {
-        let n = this_element(cx, rt, call)?;
-        if !applies(&cx.doc(), n) {
-            return Err(dom_err(cx, rt, "InvalidStateError", "The input element's type does not support selection."));
-        }
-        let b = to_u32(cx, rt, call.arg(0))?;
-        let a = cx.s.borrow().node_extra.get(&n).map_or(0, |x| x.sel_start).min(b);
-        set_range(cx, rt, n, a, b, None)?;
-        UNDEF
-    })
-    .accessor("selectionDirection", |cx, rt, call| get_sel(cx, rt, call, 2), |cx, rt, call| {
-        let n = this_element(cx, rt, call)?;
-        let dir = arg_str(cx, rt, call, 0)?;
-        if applies(&cx.doc(), n) {
-            cx.s.borrow_mut().node_extra.entry(n).or_default().sel_backward = dir == "backward";
-        }
-        UNDEF
-    })
+    c.accessor(
+        "selectionStart",
+        |cx, rt, call| get_sel(cx, rt, call, 0),
+        |cx, rt, call| {
+            let n = this_element(cx, rt, call)?;
+            if !applies(&cx.doc(), n) {
+                return Err(dom_err(cx, rt, "InvalidStateError", "The input element's type does not support selection."));
+            }
+            let a = to_u32(cx, rt, call.arg(0))?;
+            let b = cx.s.borrow().node_extra.get(&n).map_or(0, |x| x.sel_end).max(a);
+            set_range(cx, rt, n, a, b, None)?;
+            UNDEF
+        },
+    )
+    .accessor(
+        "selectionEnd",
+        |cx, rt, call| get_sel(cx, rt, call, 1),
+        |cx, rt, call| {
+            let n = this_element(cx, rt, call)?;
+            if !applies(&cx.doc(), n) {
+                return Err(dom_err(cx, rt, "InvalidStateError", "The input element's type does not support selection."));
+            }
+            let b = to_u32(cx, rt, call.arg(0))?;
+            let a = cx.s.borrow().node_extra.get(&n).map_or(0, |x| x.sel_start).min(b);
+            set_range(cx, rt, n, a, b, None)?;
+            UNDEF
+        },
+    )
+    .accessor(
+        "selectionDirection",
+        |cx, rt, call| get_sel(cx, rt, call, 2),
+        |cx, rt, call| {
+            let n = this_element(cx, rt, call)?;
+            let dir = arg_str(cx, rt, call, 0)?;
+            if applies(&cx.doc(), n) {
+                cx.s.borrow_mut().node_extra.entry(n).or_default().sel_backward = dir == "backward";
+            }
+            UNDEF
+        },
+    )
     .method("select", 0, |cx, rt, call| {
         let n = this_element(cx, rt, call)?;
         if applies(&cx.doc(), n) {
@@ -1737,7 +1863,13 @@ fn format_number(t: &str, x: f64) -> Option<String> {
             let time = format!("{:02}:{:02}", rem / 3_600_000, (rem / 60_000) % 60);
             let secs = (rem / 1000) % 60;
             let ms_part = rem % 1000;
-            let time = if ms_part != 0 { format!("{time}:{secs:02}.{ms_part:03}") } else if secs != 0 { format!("{time}:{secs:02}") } else { time };
+            let time = if ms_part != 0 {
+                format!("{time}:{secs:02}.{ms_part:03}")
+            } else if secs != 0 {
+                format!("{time}:{secs:02}")
+            } else {
+                time
+            };
             match t {
                 "date" => Some(format!("{y:04}-{mo:02}-{d:02}")),
                 "time" => Some(time),
@@ -2052,7 +2184,9 @@ pub(crate) fn form_extras(name: &str, c: Cls) -> Cls {
                 let name = arg_str(cx, rt, call, 0)?;
                 let o = {
                     let d = cx.doc();
-                    select_options(&d, n).into_iter().find(|&o| get_attr(&d, o, "id").as_deref() == Some(&*name) || get_attr(&d, o, "name").as_deref() == Some(&*name))
+                    select_options(&d, n)
+                        .into_iter()
+                        .find(|&o| get_attr(&d, o, "id").as_deref() == Some(&*name) || get_attr(&d, o, "name").as_deref() == Some(&*name))
                 };
                 cx.wrap_opt(rt, o)
             })
@@ -2189,13 +2323,11 @@ pub(crate) fn form_extras(name: &str, c: Cls) -> Cls {
                 if let Some(s) = sub {
                     let ok = {
                         let d = cx.doc();
-                        let is_submit = (html_is(&d, s, "button") && get_attr(&d, s, "type").is_none_or(|t| t.eq_ignore_ascii_case("submit") || !["reset", "button"].contains(&t.to_ascii_lowercase().as_str())))
+                        let is_submit = (html_is(&d, s, "button")
+                            && get_attr(&d, s, "type")
+                                .is_none_or(|t| t.eq_ignore_ascii_case("submit") || !["reset", "button"].contains(&t.to_ascii_lowercase().as_str())))
                             || (html_is(&d, s, "input") && matches!(input_type(&d, s).as_str(), "submit" | "image"));
-                        if !is_submit {
-                            None
-                        } else {
-                            Some(form_owner(cx, &d, s) == Some(n))
-                        }
+                        if !is_submit { None } else { Some(form_owner(cx, &d, s) == Some(n)) }
                     };
                     match ok {
                         None => return Err(cx.type_error(rt, "The specified element is not a submit button.")),
@@ -2236,19 +2368,19 @@ pub(crate) fn form_extras(name: &str, c: Cls) -> Cls {
                 let Some(n) = node_of_data(cx, rt, d) else { return Ok(None) };
                 let found = {
                     let doc = cx.doc();
-                    form_list(cx, n).into_iter().find(|&x| get_attr(&doc, x, "id").as_deref() == Some(name) || get_attr(&doc, x, "name").as_deref() == Some(name))
+                    form_list(cx, n)
+                        .into_iter()
+                        .find(|&x| get_attr(&doc, x, "id").as_deref() == Some(name) || get_attr(&doc, x, "name").as_deref() == Some(name))
                 };
                 match found {
                     Some(x) => cx.wrap(rt, x).map(Some),
                     None => Ok(None),
                 }
             }),
-        "HTMLFieldSetElement" => constraint_mixin(c)
-            .getter("type", |_, rt, _| sv(rt, "fieldset"))
-            .getter("elements", |cx, rt, call| {
-                let n = this_element(cx, rt, call)?;
-                crate::collections::cached_collection(cx, rt, n, "elements", crate::collections::CollKind::FieldsetElements)
-            }),
+        "HTMLFieldSetElement" => constraint_mixin(c).getter("type", |_, rt, _| sv(rt, "fieldset")).getter("elements", |cx, rt, call| {
+            let n = this_element(cx, rt, call)?;
+            crate::collections::cached_collection(cx, rt, n, "elements", crate::collections::CollKind::FieldsetElements)
+        }),
         "HTMLOutputElement" => constraint_mixin(c)
             .getter("type", |_, rt, _| sv(rt, "output"))
             .accessor(
@@ -2314,9 +2446,9 @@ pub(crate) fn form_extras(name: &str, c: Cls) -> Cls {
                 crate::blank::content_document(cx, rt, n)
             })
             .getter("contentWindow", |cx, rt, call| {
-            let n = this_element(cx, rt, call)?;
-            crate::frames::content_window(cx, rt, n)
-        }),
+                let n = this_element(cx, rt, call)?;
+                crate::frames::content_window(cx, rt, n)
+            }),
         _ => c,
     }
 }
@@ -2434,28 +2566,27 @@ fn meter_progress(c: Cls, meter: bool) -> Cls {
     }
 }
 
-
 /// `new Option(text, value, defaultSelected, selected)`.
 fn option_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-                let text = opt_str(cx, rt, call.arg(0))?.unwrap_or_default();
-                let value = opt_str(cx, rt, call.arg(1))?;
-                let o = domcore::create_element(cx, rt, Namespace::Html, "option")?;
-                if !text.is_empty() {
-                    let t = cx.doc_mut().create_text(text);
-                    domcore::append(cx, rt, t, o)?;
-                }
-                if let Some(v) = value {
-                    domcore::set_attribute(cx, rt, o, None, None, "value", &v)?;
-                }
-                if to_bool(rt, call.arg(2)) {
-                    domcore::set_attribute(cx, rt, o, None, None, "selected", "")?;
-                }
-                if to_bool(rt, call.arg(3)) {
-                    cx.s.borrow_mut().node_extra.entry(o).or_default().selected = Some(true);
-                }
-                cx.s.borrow_mut().pending_free.push(o);
-                cx.wrap(rt, o)
-            }
+    let text = opt_str(cx, rt, call.arg(0))?.unwrap_or_default();
+    let value = opt_str(cx, rt, call.arg(1))?;
+    let o = domcore::create_element(cx, rt, Namespace::Html, "option")?;
+    if !text.is_empty() {
+        let t = cx.doc_mut().create_text(text);
+        domcore::append(cx, rt, t, o)?;
+    }
+    if let Some(v) = value {
+        domcore::set_attribute(cx, rt, o, None, None, "value", &v)?;
+    }
+    if to_bool(rt, call.arg(2)) {
+        domcore::set_attribute(cx, rt, o, None, None, "selected", "")?;
+    }
+    if to_bool(rt, call.arg(3)) {
+        cx.s.borrow_mut().node_extra.entry(o).or_default().selected = Some(true);
+    }
+    cx.s.borrow_mut().pending_free.push(o);
+    cx.wrap(rt, o)
+}
 
 /// `Image`, `Option` y `Audio`: constructores cuyo prototipo es el de la interfaz.
 pub(crate) fn install_named_constructors(cx: &std::rc::Rc<Cx>, rt: &mut Runtime) -> Res<()> {
@@ -2513,7 +2644,22 @@ pub(crate) fn register(cx: &std::rc::Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) ->
         }
     }
     let mut c = Cls::new(cx, "ValidityState");
-    for (i, n) in ["valueMissing", "typeMismatch", "patternMismatch", "tooLong", "tooShort", "rangeUnderflow", "rangeOverflow", "stepMismatch", "badInput", "customError", "valid"].iter().enumerate() {
+    for (i, n) in [
+        "valueMissing",
+        "typeMismatch",
+        "patternMismatch",
+        "tooLong",
+        "tooShort",
+        "rangeUnderflow",
+        "rangeOverflow",
+        "stepMismatch",
+        "badInput",
+        "customError",
+        "valid",
+    ]
+    .iter()
+    .enumerate()
+    {
         c = c.getter(n, flag(i as u8));
     }
     c.obj(rt, reg);

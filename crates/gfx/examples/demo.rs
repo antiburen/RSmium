@@ -98,7 +98,16 @@ fn main() {
         y = paragraph(&mut b, &sh, "Negrita Segoe UI 15px: The quick brown fox jumps over the lazy dog.", &bold, 12.0, y, 870.0, Color::rgb(0, 0, 0)) + 6.0;
         let ital = TextStyle { query: FontQuery { style: FontStyle::Italic, ..Default::default() }, ..style("Georgia", 15.0) };
         y = paragraph(&mut b, &sh, "Cursiva Georgia 15px: The quick brown fox jumps over the lazy dog.", &ital, 12.0, y, 870.0, Color::rgb(0, 0, 0)) + 6.0;
-        let _ = paragraph(&mut b, &sh, "Texto claro sobre fondo oscuro no aplica aqui; enlaces en azul: https://example.org/ruta?x=1", &style("Segoe UI", 14.0), 12.0, y, 870.0, Color::rgb(0, 0, 238));
+        let _ = paragraph(
+            &mut b,
+            &sh,
+            "Texto claro sobre fondo oscuro no aplica aqui; enlaces en azul: https://example.org/ruta?x=1",
+            &style("Segoe UI", 14.0),
+            12.0,
+            y,
+            870.0,
+            Color::rgb(0, 0, 238),
+        );
         let list = b.finish();
         let mut px = vec![0u8; (w * h * 4) as usize];
         renderer.render(&list, &mut px, w, h, w as usize * 4, &[]);
@@ -146,14 +155,34 @@ fn main() {
         let stops = vec![(0.0, Color::rgb(255, 0, 80)), (0.5, Color::rgb(255, 200, 0)), (1.0, Color::rgb(0, 120, 255))];
         b.gradient_rect(Rect::new(30.0, 170.0, 250.0, 120.0), Gradient::linear(Point::new(30.0, 170.0), Point::new(280.0, 290.0), stops.clone()));
         b.gradient_rect(Rect::new(310.0, 170.0, 250.0, 120.0), Gradient::radial(Point::new(435.0, 230.0), 125.0, 60.0, stops.clone()));
-        b.gradient_rect(Rect::new(590.0, 170.0, 120.0, 120.0), Gradient::conic(Point::new(650.0, 230.0), 0.0, vec![(0.0, Color::rgb(255, 0, 0)), (0.33, Color::rgb(0, 255, 0)), (0.66, Color::rgb(0, 0, 255)), (1.0, Color::rgb(255, 0, 0))]));
-        let mut rep = Gradient::linear(Point::new(730.0, 170.0), Point::new(750.0, 190.0), vec![(0.0, Color::rgb(30, 30, 30)), (0.5, Color::rgb(30, 30, 30)), (0.5, Color::rgb(250, 200, 0)), (1.0, Color::rgb(250, 200, 0))]);
+        b.gradient_rect(
+            Rect::new(590.0, 170.0, 120.0, 120.0),
+            Gradient::conic(
+                Point::new(650.0, 230.0),
+                0.0,
+                vec![(0.0, Color::rgb(255, 0, 0)), (0.33, Color::rgb(0, 255, 0)), (0.66, Color::rgb(0, 0, 255)), (1.0, Color::rgb(255, 0, 0))],
+            ),
+        );
+        let mut rep = Gradient::linear(
+            Point::new(730.0, 170.0),
+            Point::new(750.0, 190.0),
+            vec![(0.0, Color::rgb(30, 30, 30)), (0.5, Color::rgb(30, 30, 30)), (0.5, Color::rgb(250, 200, 0)), (1.0, Color::rgb(250, 200, 0))],
+        );
         rep.spread = Spread::Repeat;
         b.push_clip_rounded_rect(Rect::new(730.0, 170.0, 140.0, 120.0), Radii::uniform(60.0));
         b.gradient_rect(Rect::new(730.0, 170.0, 140.0, 120.0), rep);
         b.pop_clip();
         // Bordes de todos los estilos.
-        let styles = [BorderStyle::Solid, BorderStyle::Dashed, BorderStyle::Dotted, BorderStyle::Double, BorderStyle::Groove, BorderStyle::Ridge, BorderStyle::Inset, BorderStyle::Outset];
+        let styles = [
+            BorderStyle::Solid,
+            BorderStyle::Dashed,
+            BorderStyle::Dotted,
+            BorderStyle::Double,
+            BorderStyle::Groove,
+            BorderStyle::Ridge,
+            BorderStyle::Inset,
+            BorderStyle::Outset,
+        ];
         for (i, s) in styles.iter().enumerate() {
             let r = Rect::new(30.0 + i as f32 * 105.0, 320.0, 90.0, 70.0);
             b.rect(r, Color::WHITE);
@@ -176,7 +205,11 @@ fn main() {
             let a = i as f32 * std::f32::consts::PI / 5.0 - std::f32::consts::FRAC_PI_2;
             let rr = if i % 2 == 0 { 55.0 } else { 22.0 };
             let (x, y) = (560.0 + rr * a.cos(), 480.0 + rr * a.sin());
-            if i == 0 { star.move_to(x, y) } else { star.line_to(x, y) };
+            if i == 0 {
+                star.move_to(x, y)
+            } else {
+                star.line_to(x, y)
+            };
         }
         star.close();
         b.fill_path(star, FillRule::NonZero, Color::rgb(250, 180, 0));

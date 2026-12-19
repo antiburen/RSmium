@@ -693,7 +693,9 @@ fn dataview_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
 }
 fn this_view(rt: &mut Runtime, v: Value) -> Res<TypedData> {
     match v.as_obj() {
-        Some(o) if matches!(rt.heap.obj(o).kind, Kind::DataView(_)) => Ok(rt.tdata(o).unwrap_or(TypedData { buffer: o, offset: 0, length: Some(0), kind: TKind::U8 })),
+        Some(o) if matches!(rt.heap.obj(o).kind, Kind::DataView(_)) => {
+            Ok(rt.tdata(o).unwrap_or(TypedData { buffer: o, offset: 0, length: Some(0), kind: TKind::U8 }))
+        }
         _ => Err(rt.type_err("Method DataView.prototype method called on incompatible receiver")),
     }
 }

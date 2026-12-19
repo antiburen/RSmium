@@ -134,7 +134,11 @@ impl ScriptPolicy {
     }
 
     pub fn environment(&self) -> ToRenderer {
-        ToRenderer::Environment { reduced_motion: self.reduced_motion, time_zone: self.time_zone.clone(), languages: self.languages.iter().take(32).cloned().collect() }
+        ToRenderer::Environment {
+            reduced_motion: self.reduced_motion,
+            time_zone: self.time_zone.clone(),
+            languages: self.languages.iter().take(32).cloned().collect(),
+        }
     }
 
     /// Anota que un documento llevo al usuario a `url`.
@@ -175,7 +179,9 @@ impl ScriptPolicy {
             if let StorageResult::Keys { keys } = net.storage.apply(&partition, &origin, &StorageOp::Keys {}) {
                 let mut bytes = 0;
                 for key in keys {
-                    let StorageResult::Value { value: Some(value) } = net.storage.apply(&partition, &origin, &StorageOp::Get { key: key.clone() }) else { continue };
+                    let StorageResult::Value { value: Some(value) } = net.storage.apply(&partition, &origin, &StorageOp::Get { key: key.clone() }) else {
+                        continue;
+                    };
                     bytes += key.len() + value.len();
                     if bytes > limits::MAX_STORAGE_ITEM {
                         break;
@@ -189,7 +195,18 @@ impl ScriptPolicy {
         {
             visited = list.iter().cloned().collect();
         }
-        ToRenderer::ScriptContext { page, doc, enabled, cookies_allowed: enabled && !opaque, cookies, local, visited, referrer, history_length: history_length.max(1), time_origin_ms: unix_ms() }
+        ToRenderer::ScriptContext {
+            page,
+            doc,
+            enabled,
+            cookies_allowed: enabled && !opaque,
+            cookies,
+            local,
+            visited,
+            referrer,
+            history_length: history_length.max(1),
+            time_origin_ms: unix_ms(),
+        }
     }
 }
 

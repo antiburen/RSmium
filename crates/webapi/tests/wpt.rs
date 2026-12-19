@@ -37,7 +37,10 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
             }
             continue;
         }
-        let test = (name.ends_with(".html") || name.ends_with(".htm") || name.ends_with(".xhtml")) && !name.contains("-ref") && !name.contains("_ref") && !name.starts_with("reference");
+        let test = (name.ends_with(".html") || name.ends_with(".htm") || name.ends_with(".xhtml"))
+            && !name.contains("-ref")
+            && !name.contains("_ref")
+            && !name.starts_with("reference");
         let js = name.ends_with(".window.js") || name.ends_with(".any.js");
         if test || js {
             out.push(p);
@@ -57,7 +60,9 @@ fn wrapper(path: &Path, url_path: &str) -> String {
     // El script es el propio `.js`, no la pagina generada.
     let _ = url_path;
     let file = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    format!("<!DOCTYPE html><meta charset=utf-8><script src=\"/resources/testharness.js\"></script><script src=\"/resources/testharnessreport.js\"></script>\n{scripts}<div id=log></div><script src=\"{file}\"></script>")
+    format!(
+        "<!DOCTYPE html><meta charset=utf-8><script src=\"/resources/testharness.js\"></script><script src=\"/resources/testharnessreport.js\"></script>\n{scripts}<div id=log></div><script src=\"{file}\"></script>"
+    )
 }
 
 fn serve(w: &mut Window, sh: &Shared, root: &Path, served: &mut usize) {
@@ -87,13 +92,27 @@ fn serve(w: &mut Window, sh: &Shared, root: &Path, served: &mut usize) {
             };
             match body {
                 Some(b) => {
-                    let head = ResponseHead { url: r.url.clone(), status: 200, status_text: "OK".into(), headers: vec![("content-type".into(), ct.into())], response_type: "basic".into(), redirected: false };
+                    let head = ResponseHead {
+                        url: r.url.clone(),
+                        status: 200,
+                        status_text: "OK".into(),
+                        headers: vec![("content-type".into(), ct.into())],
+                        response_type: "basic".into(),
+                        redirected: false,
+                    };
                     w.fetch_response(id, &head);
                     w.fetch_data(id, &b);
                     w.fetch_finished(id, true);
                 }
                 None => {
-                    let head = ResponseHead { url: r.url.clone(), status: 404, status_text: "Not Found".into(), headers: vec![], response_type: "basic".into(), redirected: false };
+                    let head = ResponseHead {
+                        url: r.url.clone(),
+                        status: 404,
+                        status_text: "Not Found".into(),
+                        headers: vec![],
+                        response_type: "basic".into(),
+                        redirected: false,
+                    };
                     w.fetch_response(id, &head);
                     w.fetch_finished(id, true);
                 }
@@ -266,7 +285,10 @@ fn web_platform_tests() {
     }
     let (mut p, mut t, mut files, mut ok) = (0, 0, 0, 0);
     for (d, (dp, dt, df, dok)) in &by_dir {
-        eprintln!("{d:40} {dp:6}/{dt:6} subpruebas ({:5.1} %), archivos con arnes completo {dok}/{df}", if *dt > 0 { *dp as f64 * 100.0 / *dt as f64 } else { 0.0 });
+        eprintln!(
+            "{d:40} {dp:6}/{dt:6} subpruebas ({:5.1} %), archivos con arnes completo {dok}/{df}",
+            if *dt > 0 { *dp as f64 * 100.0 / *dt as f64 } else { 0.0 }
+        );
         p += dp;
         t += dt;
         files += df;

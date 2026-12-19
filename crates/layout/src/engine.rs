@@ -5,8 +5,8 @@
 
 use crate::classify::is_scroller;
 use crate::fragment::{Constraint, Extra, Frag, Link, Store};
-use crate::grid_place::SubAxis;
 use crate::geom::{Rect, Sides, snap, snap_up};
+use crate::grid_place::SubAxis;
 use crate::text::{FontStyleInfo, TextCtx};
 use crate::tree::{Cache, Kind, Tree, flag::*};
 use rsm_css::ComputedStyle;
@@ -56,53 +56,29 @@ pub(crate) struct Margins {
 
 impl Margins {
     pub fn used(&self) -> Sides {
-        Sides {
-            t: self.t.unwrap_or(0.0),
-            r: self.r.unwrap_or(0.0),
-            b: self.b.unwrap_or(0.0),
-            l: self.l.unwrap_or(0.0),
-        }
+        Sides { t: self.t.unwrap_or(0.0), r: self.r.unwrap_or(0.0), b: self.b.unwrap_or(0.0), l: self.l.unwrap_or(0.0) }
     }
 }
 
 pub(crate) fn margins(st: &ComputedStyle, cb_w: f32) -> Margins {
     let s = &st.surround;
     let m = |l: &AutoLength| l.resolve(cb_w).map(snap);
-    Margins {
-        t: m(&s.margin_top),
-        r: m(&s.margin_right),
-        b: m(&s.margin_bottom),
-        l: m(&s.margin_left),
-    }
+    Margins { t: m(&s.margin_top), r: m(&s.margin_right), b: m(&s.margin_bottom), l: m(&s.margin_left) }
 }
 
 pub(crate) fn padding(st: &ComputedStyle, cb_w: f32) -> Sides {
     let s = &st.surround;
     let p = |l: &rsm_css::LengthPercentage| snap(l.resolve_non_negative(cb_w));
-    Sides {
-        t: p(&s.padding_top),
-        r: p(&s.padding_right),
-        b: p(&s.padding_bottom),
-        l: p(&s.padding_left),
-    }
+    Sides { t: p(&s.padding_top), r: p(&s.padding_right), b: p(&s.padding_bottom), l: p(&s.padding_left) }
 }
 
 /// Anchos de borde como los usa Chrome: enteros, con un minimo de 1 px si no son cero.
 pub(crate) fn style_border(st: &ComputedStyle) -> Sides {
     let s = &st.surround;
     let w = |v: f32| {
-        if v > 0.0 && v < 1.0 {
-            1.0
-        } else {
-            snap(v).floor()
-        }
+        if v > 0.0 && v < 1.0 { 1.0 } else { snap(v).floor() }
     };
-    Sides {
-        t: w(s.border_top_width.0),
-        r: w(s.border_right_width.0),
-        b: w(s.border_bottom_width.0),
-        l: w(s.border_left_width.0),
-    }
+    Sides { t: w(s.border_top_width.0), r: w(s.border_right_width.0), b: w(s.border_bottom_width.0), l: w(s.border_left_width.0) }
 }
 
 pub(crate) fn rtl(st: &ComputedStyle) -> bool {
@@ -137,10 +113,7 @@ impl Engine<'_> {
             return *s;
         }
         let x = self.t.b(b);
-        if matches!(
-            x.kind,
-            Kind::Row | Kind::RowGroup | Kind::Col | Kind::ColGroup
-        ) {
+        if matches!(x.kind, Kind::Row | Kind::RowGroup | Kind::Col | Kind::ColGroup) {
             return Sides::default();
         }
         style_border(&x.style)
@@ -152,14 +125,8 @@ impl Engine<'_> {
         if matches!(x.kind, Kind::Row | Kind::RowGroup) {
             return Sides::default();
         }
-        let collapsed =
-            x.kind == Kind::Table && x.style.inherited.border_collapse == BorderCollapse::Collapse;
-        self.border(b)
-            + if collapsed {
-                Sides::default()
-            } else {
-                padding(&x.style, cb_w)
-            }
+        let collapsed = x.kind == Kind::Table && x.style.inherited.border_collapse == BorderCollapse::Collapse;
+        self.border(b) + if collapsed { Sides::default() } else { padding(&x.style, cb_w) }
     }
 
     /// Desbordamiento efectivo de la caja.
@@ -172,11 +139,7 @@ impl Engine<'_> {
         if x.kind == Kind::Table {
             // Una tabla solo puede recortar, no desplazar su contenido.
             let cut = |o| matches!(o, Overflow::Hidden | Overflow::Clip);
-            let o = if cut(l.overflow_x) && cut(l.overflow_y) {
-                Overflow::Clip
-            } else {
-                Overflow::Visible
-            };
+            let o = if cut(l.overflow_x) && cut(l.overflow_y) { Overflow::Clip } else { Overflow::Visible };
             return (o, o);
         }
         (l.overflow_x, l.overflow_y)
@@ -199,11 +162,7 @@ impl Engine<'_> {
                 // El inicio es el del elemento del que se toma el valor.
                 TextAlign::Start | TextAlign::End if i != b => {
                     let own = rtl(&x.style);
-                    return if own == (a == TextAlign::End) {
-                        TextAlign::Left
-                    } else {
-                        TextAlign::Right
-                    };
+                    return if own == (a == TextAlign::End) { TextAlign::Left } else { TextAlign::Right };
                 }
                 a => return a,
             }
@@ -223,11 +182,7 @@ impl Engine<'_> {
     /// Longitud de una propiedad de tamano como caja de borde; `extra` es borde y relleno.
     pub fn to_border_box(&self, st: &ComputedStyle, v: f32, extra: f32) -> f32 {
         let v = snap(v);
-        if st.layout.box_sizing == BoxSizing::BorderBox {
-            v.max(extra)
-        } else {
-            v + extra
-        }
+        if st.layout.box_sizing == BoxSizing::BorderBox { v.max(extra) } else { v + extra }
     }
 
     pub fn used_length(&mut self, b: u32, s: &Size, cb_w: f32, avail: f32) -> Option<f32> {
@@ -276,8 +231,7 @@ impl Engine<'_> {
             let m = margins(&x.style, cb_w).used();
             return cb_h.map(|h| (h - m.ver()).max(extra));
         }
-        s.resolve(cb_h)
-            .map(|v| self.to_border_box(&x.style, v, extra))
+        s.resolve(cb_h).map(|v| self.to_border_box(&x.style, v, extra))
     }
 
     /// Alto especificado, ya acotado por `min-height` y `max-height`.
@@ -338,24 +292,14 @@ impl Engine<'_> {
     /// Ancho de borde que corresponde a un alto de borde segun la proporcion preferida.
     pub fn ratio_width(&self, b: u32, st: &ComputedStyle, h: f32, r: f32, cb_w: f32) -> f32 {
         let e = self.edges(b, cb_w);
-        let border_box =
-            st.layout.box_sizing == BoxSizing::BorderBox && !st.layout.aspect_ratio.auto;
-        if border_box {
-            snap(h * r).max(e.hor())
-        } else {
-            snap((h - e.ver()).max(0.0) * r) + e.hor()
-        }
+        let border_box = st.layout.box_sizing == BoxSizing::BorderBox && !st.layout.aspect_ratio.auto;
+        if border_box { snap(h * r).max(e.hor()) } else { snap((h - e.ver()).max(0.0) * r) + e.hor() }
     }
 
     pub fn ratio_height(&self, b: u32, st: &ComputedStyle, w: f32, r: f32, cb_w: f32) -> f32 {
         let e = self.edges(b, cb_w);
-        let border_box =
-            st.layout.box_sizing == BoxSizing::BorderBox && !st.layout.aspect_ratio.auto;
-        if border_box {
-            snap(w / r).max(e.ver())
-        } else {
-            snap((w - e.hor()).max(0.0) / r) + e.ver()
-        }
+        let border_box = st.layout.box_sizing == BoxSizing::BorderBox && !st.layout.aspect_ratio.auto;
+        if border_box { snap(w / r).max(e.ver()) } else { snap((w - e.hor()).max(0.0) / r) + e.ver() }
     }
 
     /// Anchos minimo y maximo de la caja de borde segun su contenido, sin mirar `width`.
@@ -380,10 +324,7 @@ impl Engine<'_> {
                     && self.height_value(b, &st.layout.height, 0.0, None).is_none()
                 {
                     let ver = self.edges(b, 0.0).ver();
-                    let by = |s: &Size| {
-                        self.height_value(b, s, 0.0, None)
-                            .map(|v| (v - ver).max(0.0) * r)
-                    };
+                    let by = |s: &Size| self.height_value(b, s, 0.0, None).map(|v| (v - ver).max(0.0) * r);
                     let (lo, hi) = (by(&st.layout.min_height), by(&st.layout.max_height));
                     if let Some(hi) = hi {
                         w = w.min(hi);
@@ -401,11 +342,7 @@ impl Engine<'_> {
             extra += self.bar_of(&st);
         }
         let r = (snap_up(mn) + extra, snap_up(mx.max(mn)) + extra);
-        self.t
-            .bm(b)
-            .cache
-            .get_or_insert_with(Box::<Cache>::default)
-            .min_max = Some(r);
+        self.t.bm(b).cache.get_or_insert_with(Box::<Cache>::default).min_max = Some(r);
         r
     }
 
@@ -486,10 +423,7 @@ impl Engine<'_> {
         let st = &x.style;
         let inner = |v: Option<f32>, extra: f32| v.map(|v| (v - extra).max(0.0));
         let w = match &st.layout.width {
-            Size::Length(l) if cb.is_some() || !l.has_percent() => inner(
-                Some(self.to_border_box(st, l.resolve_non_negative(cb_w), e.hor())),
-                e.hor(),
-            ),
+            Size::Length(l) if cb.is_some() || !l.has_percent() => inner(Some(self.to_border_box(st, l.resolve_non_negative(cb_w), e.hor())), e.hor()),
             _ => None,
         };
         let h = inner(self.height_value(b, &st.layout.height, cb_w, cb_h), e.ver());
@@ -505,13 +439,7 @@ impl Engine<'_> {
         }
     }
 
-    fn complete_replaced(
-        &self,
-        st: &ComputedStyle,
-        n: crate::NaturalSize,
-        w: Option<f32>,
-        h: Option<f32>,
-    ) -> (f32, f32) {
+    fn complete_replaced(&self, st: &ComputedStyle, n: crate::NaturalSize, w: Option<f32>, h: Option<f32>) -> (f32, f32) {
         let a = &st.layout.aspect_ratio;
         let ratio = match (n.ratio(), a.value()) {
             (Some(r), _) if a.auto => Some(r),
@@ -530,33 +458,19 @@ impl Engine<'_> {
             (Some(w), Some(h)) => (w, h),
             (Some(w), None) => (w, ratio.map_or_else(|| nat_h(w), |r| w / r)),
             (None, Some(h)) => (ratio.map_or(nat_w, |r| h * r), h),
-            (None, None) if a.value().is_some() && !(a.auto && n.ratio().is_some()) => {
-                (nat_w, ratio.map_or_else(|| nat_h(nat_w), |r| nat_w / r))
-            }
+            (None, None) if a.value().is_some() && !(a.auto && n.ratio().is_some()) => (nat_w, ratio.map_or_else(|| nat_h(nat_w), |r| nat_w / r)),
             (None, None) => (nat_w, nat_h(nat_w)),
         };
         (snap(w), snap(h))
     }
 
     /// Tamano de la caja de borde de un elemento reemplazado. `avail` es el ancho disponible.
-    pub fn replaced_size(
-        &mut self,
-        b: u32,
-        cb_w: f32,
-        cb_h: Option<f32>,
-        avail: f32,
-    ) -> (f32, f32) {
+    pub fn replaced_size(&mut self, b: u32, cb_w: f32, cb_h: Option<f32>, avail: f32) -> (f32, f32) {
         self.replaced_fit(b, Some(cb_w), cb_h, avail)
     }
 
     /// Como `replaced_size`; sin ancho de contenedor, los porcentajes horizontales no cuentan.
-    fn replaced_fit(
-        &mut self,
-        b: u32,
-        cb: Option<f32>,
-        cb_h: Option<f32>,
-        avail: f32,
-    ) -> (f32, f32) {
+    fn replaced_fit(&mut self, b: u32, cb: Option<f32>, cb_h: Option<f32>, avail: f32) -> (f32, f32) {
         let st = self.st(b);
         let l = &st.layout;
         let cb_w = cb.unwrap_or(0.0);
@@ -577,13 +491,7 @@ impl Engine<'_> {
             h = w / r;
         }
         let natural = self.t.natural.get(&b).copied().unwrap_or_default();
-        if auto_w
-            && auto_h
-            && natural.width.is_none()
-            && natural.height.is_none()
-            && natural.ratio().is_some()
-            && avail < 1e6
-        {
+        if auto_w && auto_h && natural.width.is_none() && natural.height.is_none() && natural.ratio().is_some() && avail < 1e6 {
             // Solo hay proporcion: ocupa el ancho disponible.
             w = (avail - e.hor()).max(0.0);
             h = ratio.map_or(h, |r| w / r);
@@ -592,15 +500,11 @@ impl Engine<'_> {
             if open(s) {
                 return None;
             }
-            en.used_length(b, s, cb_w, avail)
-                .map(|v| (v - e.hor()).max(0.0))
+            en.used_length(b, s, cb_w, avail).map(|v| (v - e.hor()).max(0.0))
         };
         let min_w = inner_w(self, &l.min_width).unwrap_or(0.0);
         let max_w = inner_w(self, &l.max_width).unwrap_or(f32::MAX).max(min_w);
-        let inner_h = |s: &Size| {
-            self.height_value(b, s, cb_w, cb_h)
-                .map(|v| (v - e.ver()).max(0.0))
-        };
+        let inner_h = |s: &Size| self.height_value(b, s, cb_w, cb_h).map(|v| (v - e.ver()).max(0.0));
         let min_h = inner_h(&l.min_height).unwrap_or(0.0);
         let max_h = inner_h(&l.max_height).unwrap_or(f32::MAX).max(min_h);
         match ratio {
@@ -639,9 +543,7 @@ impl Engine<'_> {
     pub fn replaced_height(&mut self, b: u32, w: f32, cb_w: f32, cb_h: Option<f32>) -> f32 {
         let (rw, rh) = self.replaced_size(b, cb_w, cb_h, w);
         let st = self.st(b);
-        let auto = self
-            .height_value(b, &st.layout.height, cb_w, cb_h)
-            .is_none();
+        let auto = self.height_value(b, &st.layout.height, cb_w, cb_h).is_none();
         match self.replaced_ratio(b) {
             Some(r) if auto && (rw - w).abs() > 0.02 => {
                 let e = self.edges(b, cb_w);
@@ -687,11 +589,7 @@ impl Engine<'_> {
             Kind::Symbol => {
                 let st = self.st(b);
                 let (w, h) = self.symbol_size(&st);
-                Frag {
-                    first: h,
-                    last: h,
-                    ..Frag::new(b, w, h)
-                }
+                Frag { first: h, last: h, ..Frag::new(b, w, h) }
             }
             _ => self.block(b, cs),
         };
@@ -703,11 +601,7 @@ impl Engine<'_> {
     pub fn remember(&mut self, b: u32, cs: &Constraint, mut f: Frag) -> u32 {
         (f.w, f.h) = (snap(f.w), snap(f.h));
         let id = self.f.add(f);
-        self.t
-            .bm(b)
-            .cache
-            .get_or_insert_with(Box::<Cache>::default)
-            .put(*cs, id);
+        self.t.bm(b).cache.get_or_insert_with(Box::<Cache>::default).put(*cs, id);
         id
     }
 
@@ -716,22 +610,12 @@ impl Engine<'_> {
     fn stretched(&mut self, b: u32, cs: &Constraint) -> Option<Frag> {
         let h = cs.h?;
         let x = self.t.b(b);
-        if x.kind != Kind::Block
-            || x.is(PCT_KIDS | BUTTON | CLAMP | MULTICOL | CELL | FIELDSET)
-            || self.scrolls(b)
-        {
+        if x.kind != Kind::Block || x.is(PCT_KIDS | BUTTON | CLAMP | MULTICOL | CELL | FIELDSET) || self.scrolls(b) {
             return None;
         }
-        let id = x.cache.as_ref()?.get(&Constraint {
-            h: None,
-            soft: false,
-            ..*cs
-        })?;
+        let id = x.cache.as_ref()?.get(&Constraint { h: None, soft: false, ..*cs })?;
         let f = self.f.get(id);
-        let positioned = f
-            .kids
-            .iter()
-            .any(|k| self.t.b(self.f.get(k.frag).bx).is(OOF));
+        let positioned = f.kids.iter().any(|k| self.t.b(self.f.get(k.frag).bx).is(OOF));
         if positioned {
             return None;
         }
@@ -739,19 +623,8 @@ impl Engine<'_> {
         let mut n = Frag::new(b, f.w, h);
         (n.first, n.last, n.border, n.padding) = (f.first, f.last, f.border, f.padding);
         n.kids = f.kids.clone();
-        n.lines = f.lines.as_ref().map(|l| {
-            Box::new(crate::fragment::Lines {
-                lines: l.lines.clone(),
-                items: l.items.clone(),
-            })
-        });
-        n.extra = f.extra.as_ref().map(|e| {
-            Box::new(Extra {
-                oofs: e.oofs.clone(),
-                floats: e.floats.clone(),
-                ..Extra::default()
-            })
-        });
+        n.lines = f.lines.as_ref().map(|l| Box::new(crate::fragment::Lines { lines: l.lines.clone(), items: l.items.clone() }));
+        n.extra = f.extra.as_ref().map(|e| Box::new(Extra { oofs: e.oofs.clone(), floats: e.floats.clone(), ..Extra::default() }));
         self.finish_overflow(&mut n);
         Some(n)
     }

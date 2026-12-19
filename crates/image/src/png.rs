@@ -38,13 +38,7 @@ fn parse_ihdr(body: &[u8]) -> Result<Hdr, Error> {
     if body.len() < 13 {
         return Err(Error::Corrupt("IHDR"));
     }
-    let h = Hdr {
-        w: be32(body, 0).unwrap_or(0),
-        h: be32(body, 4).unwrap_or(0),
-        depth: body[8],
-        ctype: body[9],
-        interlace: body[12] == 1,
-    };
+    let h = Hdr { w: be32(body, 0).unwrap_or(0), h: be32(body, 4).unwrap_or(0), depth: body[8], ctype: body[9], interlace: body[12] == 1 };
     let ok = match h.ctype {
         0 => matches!(h.depth, 1 | 2 | 4 | 8 | 16),
         3 => matches!(h.depth, 1 | 2 | 4 | 8),
@@ -281,11 +275,7 @@ impl Meta {
         let h = &self.hdr;
         let depth = h.depth as usize;
         let key16 = |i: usize| -> Option<u32> {
-            if self.trns.len() >= 2 * i + 2 {
-                Some(u16::from_be_bytes([self.trns[2 * i], self.trns[2 * i + 1]]) as u32)
-            } else {
-                None
-            }
+            if self.trns.len() >= 2 * i + 2 { Some(u16::from_be_bytes([self.trns[2 * i], self.trns[2 * i + 1]]) as u32) } else { None }
         };
         match (h.ctype, depth) {
             (0, 16) => {
@@ -362,24 +352,14 @@ impl Meta {
                     if a == 255 {
                         dst[4 * i..4 * i + 4].copy_from_slice(&row[4 * i..4 * i + 4]);
                     } else {
-                        dst[4 * i..4 * i + 4].copy_from_slice(&[
-                            premul(row[4 * i], a),
-                            premul(row[4 * i + 1], a),
-                            premul(row[4 * i + 2], a),
-                            a,
-                        ]);
+                        dst[4 * i..4 * i + 4].copy_from_slice(&[premul(row[4 * i], a), premul(row[4 * i + 1], a), premul(row[4 * i + 2], a), a]);
                     }
                 }
             }
             _ => {
                 for i in 0..n {
                     let a = row[8 * i + 6];
-                    dst[4 * i..4 * i + 4].copy_from_slice(&[
-                        premul(row[8 * i], a),
-                        premul(row[8 * i + 2], a),
-                        premul(row[8 * i + 4], a),
-                        a,
-                    ]);
+                    dst[4 * i..4 * i + 4].copy_from_slice(&[premul(row[8 * i], a), premul(row[8 * i + 2], a), premul(row[8 * i + 4], a), a]);
                 }
             }
         }
@@ -404,18 +384,7 @@ fn decode_pixels(meta: &Meta, fw: u32, fh: u32, parts: &[&[u8]], limits: &Limits
         }
     }
     let bpp = h.bits_per_pixel().div_ceil(8).max(1);
-    let mut st = RowState {
-        shapes,
-        bpp,
-        si: 0,
-        row_i: 0,
-        consumed: 0,
-        prev: Vec::new(),
-        cur: Vec::new(),
-        tmp: Vec::new(),
-        rows_done: 0,
-        failed: false,
-    };
+    let mut st = RowState { shapes, bpp, si: 0, row_i: 0, consumed: 0, prev: Vec::new(), cur: Vec::new(), tmp: Vec::new(), rows_done: 0, failed: false };
     let mut dec = Decoder::new(Z::Zlib, expected.min(usize::MAX as u64) as usize);
     let mut buf: Vec<u8> = Vec::new();
     'outer: for part in parts {
@@ -550,16 +519,7 @@ impl<'a> Anim<'a> {
             });
         }
         let loops = s.meta.actl.map_or(1, |(_, l)| l);
-        Ok(Anim {
-            canvas: Canvas::new(h.w, h.h, limits)?,
-            meta: s.meta,
-            frames: s.frames,
-            idx: 0,
-            pending: None,
-            limits: *limits,
-            ended: false,
-            loops,
-        })
+        Ok(Anim { canvas: Canvas::new(h.w, h.h, limits)?, meta: s.meta, frames: s.frames, idx: 0, pending: None, limits: *limits, ended: false, loops })
     }
 
     pub fn width(&self) -> u32 {

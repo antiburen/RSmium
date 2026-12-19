@@ -126,9 +126,7 @@ fn default_path(url: &Url) -> String {
 
 /// Coincidencia de ruta (seccion 5.1.4).
 pub fn path_match(req_path: &str, cookie_path: &str) -> bool {
-    req_path == cookie_path
-        || (req_path.starts_with(cookie_path)
-            && (cookie_path.ends_with('/') || req_path.as_bytes().get(cookie_path.len()) == Some(&b'/')))
+    req_path == cookie_path || (req_path.starts_with(cookie_path) && (cookie_path.ends_with('/') || req_path.as_bytes().get(cookie_path.len()) == Some(&b'/')))
 }
 
 #[derive(Debug, Default)]
@@ -184,8 +182,7 @@ fn parse_set_cookie(line: &str, now: i64) -> Option<Parsed> {
                 }
             }
             "max-age" => {
-                let ok = v.starts_with(|c: char| c.is_ascii_digit() || c == '-')
-                    && v.chars().skip(1).all(|c| c.is_ascii_digit());
+                let ok = v.starts_with(|c: char| c.is_ascii_digit() || c == '-') && v.chars().skip(1).all(|c| c.is_ascii_digit());
                 if ok {
                     let secs = v.parse::<i64>().unwrap_or(if v.starts_with('-') { i64::MIN } else { i64::MAX });
                     p.max_age = Some(if secs <= 0 { i64::MIN } else { now.saturating_add(secs) });
@@ -365,10 +362,7 @@ impl CookieJar {
 
     /// `true` si la peticion es de terceros y sus cookies sin particionar se bloquean.
     fn blocked(&self, ctx: &CookieContext<'_>) -> bool {
-        self.block_third_party
-            && !ctx.storage_access
-            && Site::from_url(ctx.url) != *ctx.top_level_site
-            && !self.third_party_allowed(ctx.top_level_site)
+        self.block_third_party && !ctx.storage_access && Site::from_url(ctx.url) != *ctx.top_level_site && !self.third_party_allowed(ctx.top_level_site)
     }
 
     /// Guarda las cookies de una respuesta. Devuelve cuantas se aceptaron.
@@ -503,10 +497,8 @@ impl CookieJar {
             }
         }
         let mut creation = now;
-        if let Some(i) = st
-            .cookies
-            .iter()
-            .position(|c| c.name == p.name && c.domain == domain && c.host_only == host_only && c.path == path && c.partition == partition)
+        if let Some(i) =
+            st.cookies.iter().position(|c| c.name == p.name && c.domain == domain && c.host_only == host_only && c.path == path && c.partition == partition)
         {
             if st.cookies[i].http_only && !ctx.http_api {
                 return false;
@@ -516,10 +508,11 @@ impl CookieJar {
             st.dirty = true;
         }
         if let Some(e) = expires
-            && e <= now {
-                // Caducada: solo sirve para borrar.
-                return true;
-            }
+            && e <= now
+        {
+            // Caducada: solo sirve para borrar.
+            return true;
+        }
         st.seq += 1;
         let seq = st.seq;
         st.cookies.push(Cookie {
@@ -546,9 +539,8 @@ impl CookieJar {
     fn enforce_limits(st: &mut Store, domain: &str, partition: Option<&str>, now: i64) {
         st.cookies.retain(|c| c.expires.is_none_or(|e| e > now));
         let site = registrable_or_host(domain);
-        let mut same: Vec<usize> = (0..st.cookies.len())
-            .filter(|&i| st.cookies[i].partition.as_deref() == partition && registrable_or_host(&st.cookies[i].domain) == site)
-            .collect();
+        let mut same: Vec<usize> =
+            (0..st.cookies.len()).filter(|&i| st.cookies[i].partition.as_deref() == partition && registrable_or_host(&st.cookies[i].domain) == site).collect();
         // Primero las no seguras, luego las menos usadas.
         same.sort_by_key(|&i| (st.cookies[i].secure, st.cookies[i].last_access, st.cookies[i].seq));
         let mut n = same.len().saturating_sub(MAX_PER_SITE);
@@ -587,12 +579,7 @@ impl CookieJar {
         if list.is_empty() {
             return None;
         }
-        Some(
-            list.iter()
-                .map(|c| if c.name.is_empty() { c.value.clone() } else { format!("{}={}", c.name, c.value) })
-                .collect::<Vec<_>>()
-                .join("; "),
-        )
+        Some(list.iter().map(|c| if c.name.is_empty() { c.value.clone() } else { format!("{}={}", c.name, c.value) }).collect::<Vec<_>>().join("; "))
     }
 
     /// Cookies que se enviarian (seccion 5.8.3), ordenadas por ruta mas larga y antiguedad.

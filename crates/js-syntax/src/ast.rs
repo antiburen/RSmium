@@ -315,15 +315,7 @@ pub struct Scope {
 
 impl Scope {
     pub fn new(kind: ScopeKind, strict: bool) -> Scope {
-        Scope {
-            kind,
-            decls: Vec::new(),
-            index: IdMap::default(),
-            funcs: Vec::new(),
-            has_eval: false,
-            sloppy_eval: false,
-            strict,
-        }
+        Scope { kind, decls: Vec::new(), index: IdMap::default(), funcs: Vec::new(), has_eval: false, sloppy_eval: false, strict }
     }
     pub fn find(&self, n: Name) -> Option<usize> {
         if self.decls.len() <= 8 {

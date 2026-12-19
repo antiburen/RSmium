@@ -86,7 +86,10 @@ impl WsRequest {
 #[derive(Debug)]
 pub enum WsEvent {
     /// Apreton de manos hecho: subprotocolo elegido y extensiones aceptadas.
-    Open { protocol: String, extensions: String },
+    Open {
+        protocol: String,
+        extensions: String,
+    },
     Text(String),
     Binary(Vec<u8>),
     /// Se escribieron `n` bytes de mensajes enviados (para `bufferedAmount`).
@@ -94,7 +97,11 @@ pub enum WsEvent {
     /// Fallo de la conexion; siempre va seguido de `Closed`.
     Error(NetError),
     /// Fin. `code` es 1005 si el servidor no dio ninguno y 1006 si no hubo cierre del protocolo.
-    Closed { code: u16, reason: String, clean: bool },
+    Closed {
+        code: u16,
+        reason: String,
+        clean: bool,
+    },
 }
 
 /// No se pudo encolar un mensaje.
@@ -380,10 +387,7 @@ fn open(inner: &Arc<Inner>, req: &WsRequest, sh: &Shared) -> Result<Opened, NetE
     let proxied = cfg.proxy.is_some();
     let ip_ok = |ip: IpAddr| {
         let Some(init) = &req.initiator else { return true };
-        proxied
-            || req.allow_local_network
-            || connect::address_space(ip) >= req.initiator_address_space
-            || inner.is_local_allowed(&init.serialize())
+        proxied || req.allow_local_network || connect::address_space(ip) >= req.initiator_address_space || inner.is_local_allowed(&init.serialize())
     };
     let addrs = connect::resolve(&chost, cport, cfg.dns_timeout, &sh.cancel)?;
     let mut tcp = connect::connect(addrs, cfg.connect_timeout, &sh.cancel, &ip_ok)?;

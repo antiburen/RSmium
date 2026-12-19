@@ -77,7 +77,15 @@ fn ev(rt: &mut Runtime, src: &str) -> String {
 
 /// Cambios de hora de la regla europea alrededor de 2026, con `std` minutos de base.
 fn europe(std: i32) -> Vec<(i64, i32)> {
-    vec![(0, std), (1_743_296_400_000, std + 60), (1_761_440_400_000, std), (1_774_746_000_000, std + 60), (1_792_890_000_000, std), (1_806_195_600_000, std + 60), (1_824_944_400_000, std)]
+    vec![
+        (0, std),
+        (1_743_296_400_000, std + 60),
+        (1_761_440_400_000, std),
+        (1_774_746_000_000, std + 60),
+        (1_792_890_000_000, std),
+        (1_806_195_600_000, std + 60),
+        (1_824_944_400_000, std),
+    ]
 }
 
 /// El nombre de zona sale de la tabla de `Date` y no dice mas que ella.
@@ -98,7 +106,10 @@ fn local_zone_matches_date() {
     assert_eq!(ev(&mut rt, zone), "+05:45");
     rt.set_timezone(&[(0, 60), (1_770_000_000_000, 90), (1_780_000_000_000, 60)]);
     assert_eq!(ev(&mut rt, zone), "Etc/Unknown");
-    assert_eq!(ev(&mut rt, "new Date(1775000000000).toLocaleTimeString('es') === new Date(1775000000000).toTimeString().slice(0, 8).replace(/^0/, '')"), "true");
+    assert_eq!(
+        ev(&mut rt, "new Date(1775000000000).toLocaleTimeString('es') === new Date(1775000000000).toTimeString().slice(0, 8).replace(/^0/, '')"),
+        "true"
+    );
 }
 
 /// Lo que no se incluye se declara: idiomas sin datos, zonas desconocidas, otros calendarios.

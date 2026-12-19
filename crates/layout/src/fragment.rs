@@ -23,14 +23,7 @@ pub(crate) struct Constraint {
 
 impl Constraint {
     pub fn new(w: f32, cb_w: f32, cb_h: Option<f32>) -> Self {
-        Self {
-            w,
-            h: None,
-            cb_w,
-            cb_h,
-            soft: false,
-            shift: 0.0,
-        }
+        Self { w, h: None, cb_w, cb_h, soft: false, shift: 0.0 }
     }
     pub fn height(self, h: Option<f32>) -> Self {
         Self { h, ..self }
@@ -54,11 +47,7 @@ pub(crate) struct Strut {
 
 impl Strut {
     pub fn add(&mut self, m: f32) {
-        if m >= 0.0 {
-            self.pos = self.pos.max(m)
-        } else {
-            self.neg = self.neg.min(m)
-        }
+        if m >= 0.0 { self.pos = self.pos.max(m) } else { self.neg = self.neg.min(m) }
     }
     pub fn sum(&self) -> f32 {
         self.pos + self.neg
@@ -171,21 +160,11 @@ impl Frag {
     /// Caja de relleno sin las barras de desplazamiento.
     pub fn padding_box(&self) -> Rect {
         let b = &self.border;
-        Rect::new(
-            b.l,
-            b.t,
-            (self.w - b.hor() - self.gutter.0).max(0.0),
-            (self.h - b.ver() - self.gutter.1).max(0.0),
-        )
+        Rect::new(b.l, b.t, (self.w - b.hor() - self.gutter.0).max(0.0), (self.h - b.ver() - self.gutter.1).max(0.0))
     }
     pub fn content_box(&self) -> Rect {
         let (p, q) = (self.padding_box(), &self.padding);
-        Rect::new(
-            p.x + q.l,
-            p.y + q.t,
-            (p.w - q.hor()).max(0.0),
-            (p.h - q.ver()).max(0.0),
-        )
+        Rect::new(p.x + q.l, p.y + q.t, (p.w - q.hor()).max(0.0), (p.h - q.ver()).max(0.0))
     }
     pub(crate) fn oofs(&self) -> &[Oof] {
         self.extra.as_ref().map_or(&[], |e| &e.oofs)
@@ -193,11 +172,7 @@ impl Frag {
     fn bytes(&self) -> usize {
         size_of::<Self>()
             + self.kids.len() * size_of::<Link>()
-            + self.lines.as_ref().map_or(0, |l| {
-                size_of::<Lines>()
-                    + l.lines.len() * size_of::<Line>()
-                    + l.items.len() * size_of::<LineItem>()
-            })
+            + self.lines.as_ref().map_or(0, |l| size_of::<Lines>() + l.lines.len() * size_of::<Line>() + l.items.len() * size_of::<LineItem>())
             + self.extra.as_ref().map_or(0, |e| {
                 size_of::<Extra>()
                     + e.oofs.capacity() * size_of::<Oof>()
@@ -318,9 +293,6 @@ impl Store {
     pub fn memory(&self) -> (usize, usize) {
         let spare = (self.v.capacity() - self.v.len()) * size_of::<Frag>();
         let used: usize = self.v.iter().map(Frag::bytes).sum();
-        (
-            self.v.len() - self.free.len(),
-            used + spare + self.free.capacity() * 4,
-        )
+        (self.v.len() - self.free.len(), used + spare + self.free.capacity() * 4)
     }
 }

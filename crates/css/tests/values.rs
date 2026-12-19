@@ -135,17 +135,9 @@ fn borders_outline_and_radius() {
         ("border: 5px none red", "border-top-width", "0px"),
         ("border: 5px hidden", "border-width", "0px"),
         ("border-style: solid dotted", "border-style", "solid dotted"),
-        (
-            "border-color: red blue green",
-            "border-color",
-            "rgb(255, 0, 0) rgb(0, 0, 255) rgb(0, 128, 0)",
-        ),
+        ("border-color: red blue green", "border-color", "rgb(255, 0, 0) rgb(0, 0, 255) rgb(0, 128, 0)"),
         ("border-width: 1px 2px; border-style: solid", "border-width", "1px 2px"),
-        (
-            "border-top: 1px solid; border-left: 4px dotted green",
-            "border-left",
-            "4px dotted rgb(0, 128, 0)",
-        ),
+        ("border-top: 1px solid; border-left: 4px dotted green", "border-left", "4px dotted rgb(0, 128, 0)"),
         ("border: 1px solid red; border-left-color: blue", "border", ""),
         ("border-inline: 2px solid; border-block-end: 3px dashed", "border-width", "0px 2px 3px"),
         ("border: solid; border-width: 0.4px", "border-top-width", "1px"),
@@ -160,11 +152,7 @@ fn borders_outline_and_radius() {
         ("outline: 2px dashed blue; outline-offset: -3px", "outline-offset", "-3px"),
         ("outline: auto", "outline-style", "auto"),
         ("outline-width: 4px", "outline-width", "0px"),
-        (
-            "border-image: url(b.png) 30 fill / 10px / 2 round",
-            "border-image-source",
-            "url(\"b.png\")",
-        ),
+        ("border-image: url(b.png) 30 fill / 10px / 2 round", "border-image-source", "url(\"b.png\")"),
         ("border-image: url(b.png) 30 fill / 10px / 2 round", "border-image-slice", "30 fill"),
         ("border-image: url(b.png) 30 fill / 10px / 2 round", "border-image-width", "10px"),
         ("border-image: url(b.png) 30 fill / 10px / 2 round", "border-image-outset", "2"),
@@ -225,44 +213,20 @@ fn grid_templates() {
     check(&[
         ("grid-template-columns: 100px 1fr auto", "grid-template-columns", "100px 1fr auto"),
         ("grid-template-columns: repeat(3, 1fr)", "grid-template-columns", "repeat(3, 1fr)"),
-        (
-            "grid-template-columns: repeat(2, 10px [a] 20px)",
-            "grid-template-columns",
-            "repeat(2, 10px [a] 20px)",
-        ),
-        (
-            "grid-template-columns: repeat(auto-fill, minmax(120px, 1fr))",
-            "grid-template-columns",
-            "repeat(auto-fill, minmax(120px, 1fr))",
-        ),
+        ("grid-template-columns: repeat(2, 10px [a] 20px)", "grid-template-columns", "repeat(2, 10px [a] 20px)"),
+        ("grid-template-columns: repeat(auto-fill, minmax(120px, 1fr))", "grid-template-columns", "repeat(auto-fill, minmax(120px, 1fr))"),
         (
             "grid-template-columns: [full-start] 1fr [main-start] minmax(0, 60ch) [main-end] 1fr [full-end]",
             "grid-template-columns",
             "[full-start] 1fr [main-start] minmax(0px, 480px) [main-end] 1fr [full-end]",
         ),
-        (
-            "grid-template-columns: fit-content(200px) min-content max-content",
-            "grid-template-columns",
-            "fit-content(200px) min-content max-content",
-        ),
-        (
-            "grid-template-columns: 10px repeat(auto-fit, 50px) 20%",
-            "grid-template-columns",
-            "10px repeat(auto-fit, 50px) 20%",
-        ),
-        (
-            "grid-template-rows: subgrid [a] repeat(2, [b c])",
-            "grid-template-rows",
-            "subgrid [a] repeat(2, [b c])",
-        ),
+        ("grid-template-columns: fit-content(200px) min-content max-content", "grid-template-columns", "fit-content(200px) min-content max-content"),
+        ("grid-template-columns: 10px repeat(auto-fit, 50px) 20%", "grid-template-columns", "10px repeat(auto-fit, 50px) 20%"),
+        ("grid-template-rows: subgrid [a] repeat(2, [b c])", "grid-template-rows", "subgrid [a] repeat(2, [b c])"),
         ("grid-template-rows: none", "grid-template-rows", "none"),
         // Invalidas: auto-fill con pistas flexibles, dos repeticiones automaticas, minmax(fr, ...).
         ("grid-template-columns: repeat(auto-fill, 1fr)", "grid-template-columns", "none"),
-        (
-            "grid-template-columns: repeat(auto-fill, 10px) repeat(auto-fit, 20px)",
-            "grid-template-columns",
-            "none",
-        ),
+        ("grid-template-columns: repeat(auto-fill, 10px) repeat(auto-fit, 20px)", "grid-template-columns", "none"),
         ("grid-template-columns: 1fr repeat(auto-fill, 10px)", "grid-template-columns", "none"),
         ("grid-template-columns: minmax(1fr, 10px)", "grid-template-columns", "none"),
         ("grid-template-columns: repeat(0, 10px)", "grid-template-columns", "none"),
@@ -311,26 +275,10 @@ fn grid_placement_and_shorthands() {
         ("grid-template: 100px 1fr / 50px auto", "grid-template-rows", "100px 1fr"),
         ("grid-template: 100px 1fr / 50px auto", "grid-template-columns", "50px auto"),
         ("grid-template: 100px 1fr / 50px auto", "grid-template", "100px 1fr / 50px auto"),
-        (
-            "grid-template: [top] 'a b' 40px [mid] 'c d' / 1fr 2fr",
-            "grid-template-rows",
-            "[top] 40px [mid] auto",
-        ),
-        (
-            "grid-template: [top] 'a b' 40px [mid] 'c d' / 1fr 2fr",
-            "grid-template-areas",
-            "\"a b\" \"c d\"",
-        ),
-        (
-            "grid-template: [top] 'a b' 40px [mid] 'c d' / 1fr 2fr",
-            "grid-template-columns",
-            "1fr 2fr",
-        ),
-        (
-            "grid-template: 'a b' 40px 'c d' / 1fr 2fr",
-            "grid-template",
-            "\"a b\" 40px \"c d\" / 1fr 2fr",
-        ),
+        ("grid-template: [top] 'a b' 40px [mid] 'c d' / 1fr 2fr", "grid-template-rows", "[top] 40px [mid] auto"),
+        ("grid-template: [top] 'a b' 40px [mid] 'c d' / 1fr 2fr", "grid-template-areas", "\"a b\" \"c d\""),
+        ("grid-template: [top] 'a b' 40px [mid] 'c d' / 1fr 2fr", "grid-template-columns", "1fr 2fr"),
+        ("grid-template: 'a b' 40px 'c d' / 1fr 2fr", "grid-template", "\"a b\" 40px \"c d\" / 1fr 2fr"),
         ("grid-template: none", "grid-template", "none"),
         ("grid: auto-flow dense 20px / 1fr 1fr", "grid-auto-flow", "row dense"),
         ("grid: auto-flow dense 20px / 1fr 1fr", "grid-auto-rows", "20px"),
@@ -388,11 +336,7 @@ fn tables_lists_and_counters() {
 #[test]
 fn fonts() {
     check(&[
-        (
-            "font-family: Arial, 'Times New Roman', sans-serif",
-            "font-family",
-            "\"Arial\", \"Times New Roman\", sans-serif",
-        ),
+        ("font-family: Arial, 'Times New Roman', sans-serif", "font-family", "\"Arial\", \"Times New Roman\", sans-serif"),
         ("font-family: Times New Roman", "font-family", "\"Times New Roman\""),
         ("font-family: 'serif'", "font-family", "\"serif\""),
         ("font-family: SANS-SERIF", "font-family", "sans-serif"),
@@ -415,17 +359,9 @@ fn fonts() {
         ("font-stretch: 110%", "font-stretch", "110%"),
         ("font-variant: small-caps", "font-variant-caps", "small-caps"),
         ("font-kerning: none", "font-kerning", "none"),
-        (
-            "font-feature-settings: 'liga' off, 'smcp', 'ss01' 2",
-            "font-feature-settings",
-            "\"liga\" 0, \"smcp\" 1, \"ss01\" 2",
-        ),
+        ("font-feature-settings: 'liga' off, 'smcp', 'ss01' 2", "font-feature-settings", "\"liga\" 0, \"smcp\" 1, \"ss01\" 2"),
         ("font-feature-settings: 'toolong'", "font-feature-settings", "normal"),
-        (
-            "font-variation-settings: 'wght' 650, 'wdth' 80.5",
-            "font-variation-settings",
-            "\"wght\" 650, \"wdth\" 80.5",
-        ),
+        ("font-variation-settings: 'wght' 650, 'wdth' 80.5", "font-variation-settings", "\"wght\" 650, \"wdth\" 80.5"),
         ("line-height: 1.5", "line-height", "1.5"),
         ("line-height: 20px", "line-height", "20px"),
         ("line-height: 150%", "line-height", "24px"),
@@ -435,29 +371,13 @@ fn fonts() {
         ("letter-spacing: 0.1em; word-spacing: 2px", "letter-spacing", "1.6px"),
         ("word-spacing: 2px", "word-spacing", "2px"),
         // Shorthand `font`.
-        (
-            "font: italic small-caps bold condensed 20px/1.5 Arial, sans-serif",
-            "font-style",
-            "italic",
-        ),
-        (
-            "font: italic small-caps bold condensed 20px/1.5 Arial, sans-serif",
-            "font-variant-caps",
-            "small-caps",
-        ),
+        ("font: italic small-caps bold condensed 20px/1.5 Arial, sans-serif", "font-style", "italic"),
+        ("font: italic small-caps bold condensed 20px/1.5 Arial, sans-serif", "font-variant-caps", "small-caps"),
         ("font: italic small-caps bold condensed 20px/1.5 Arial, sans-serif", "font-weight", "700"),
-        (
-            "font: italic small-caps bold condensed 20px/1.5 Arial, sans-serif",
-            "font-stretch",
-            "75%",
-        ),
+        ("font: italic small-caps bold condensed 20px/1.5 Arial, sans-serif", "font-stretch", "75%"),
         ("font: italic small-caps bold condensed 20px/1.5 Arial, sans-serif", "font-size", "20px"),
         ("font: italic small-caps bold condensed 20px/1.5 Arial, sans-serif", "line-height", "1.5"),
-        (
-            "font: italic small-caps bold condensed 20px/1.5 Arial, sans-serif",
-            "font-family",
-            "\"Arial\", sans-serif",
-        ),
+        ("font: italic small-caps bold condensed 20px/1.5 Arial, sans-serif", "font-family", "\"Arial\", sans-serif"),
         ("font: 12px serif", "font", "12px serif"),
         ("font: bold 2em/20px 'A B'", "font", "700 32px / 20px \"A B\""),
         ("font: normal normal 300 10px x", "font-weight", "300"),
@@ -499,37 +419,21 @@ fn text() {
         ("text-overflow: ellipsis", "text-overflow", "ellipsis"),
         ("text-overflow: '>>'", "text-overflow", "\">>\""),
         ("text-decoration: underline", "text-decoration-line", "underline"),
-        (
-            "text-decoration: underline overline dotted red 2px",
-            "text-decoration-line",
-            "underline overline",
-        ),
+        ("text-decoration: underline overline dotted red 2px", "text-decoration-line", "underline overline"),
         ("text-decoration: underline overline dotted red 2px", "text-decoration-style", "dotted"),
-        (
-            "text-decoration: underline overline dotted red 2px",
-            "text-decoration-color",
-            "rgb(255, 0, 0)",
-        ),
+        ("text-decoration: underline overline dotted red 2px", "text-decoration-color", "rgb(255, 0, 0)"),
         ("text-decoration: underline overline dotted red 2px", "text-decoration-thickness", "2px"),
         ("text-decoration: wavy underline", "text-decoration", "underline wavy"),
         ("text-decoration: none", "text-decoration", "none"),
         ("text-decoration: underline underline", "text-decoration-line", "none"),
         ("text-decoration-line: line-through blink", "text-decoration-line", "line-through"),
         ("text-underline-offset: 3px", "text-underline-offset", "3px"),
-        (
-            "text-shadow: 1px 2px 3px red, blue 0 0",
-            "text-shadow",
-            "rgb(255, 0, 0) 1px 2px 3px, rgb(0, 0, 255) 0px 0px 0px",
-        ),
+        ("text-shadow: 1px 2px 3px red, blue 0 0", "text-shadow", "rgb(255, 0, 0) 1px 2px 3px, rgb(0, 0, 255) 0px 0px 0px"),
         ("text-shadow: 1px 2px", "text-shadow", "currentcolor 1px 2px 0px"),
         ("text-shadow: 1px 2px 3px 4px", "text-shadow", "none"),
         ("text-shadow: 1px 2px -3px", "text-shadow", "none"),
         ("cursor: pointer", "cursor", "pointer"),
-        (
-            "cursor: url(a.cur) 2 3, url(b.png), move",
-            "cursor",
-            "url(\"a.cur\") 2 3, url(\"b.png\"), move",
-        ),
+        ("cursor: url(a.cur) 2 3, url(b.png), move", "cursor", "url(\"a.cur\") 2 3, url(\"b.png\"), move"),
         ("cursor: url(a.cur)", "cursor", "auto"),
         ("user-select: none; pointer-events: none", "user-select", "none"),
         ("pointer-events: none", "pointer-events", "none"),
@@ -636,35 +540,24 @@ fn colors() {
 
 #[test]
 fn color_scheme_drives_system_colors_and_light_dark() {
-    let doc = dom(
-        "<html><body><div id=a></div><div id=b></div><div id=c><p id=d></p></div></body></html>",
-    );
+    let doc = dom("<html><body><div id=a></div><div id=b></div><div id=c><p id=d></p></div></body></html>");
     let css = "#a, #b, #c, #d { color: light-dark(rgb(1, 1, 1), rgb(2, 2, 2)); background-color: Canvas }
                :root { color-scheme: light dark } #b { color-scheme: light } #c { color-scheme: dark }";
     let run = |prefers_dark: bool| {
         let mut e = StyleEngine::new(Device { prefers_dark, ..Device::default() });
         e.add_sheet(sheet(css), Origin::Author);
         e.restyle(&doc, &NoState);
-        ["a", "b", "c", "d"]
-            .map(|id| (value(&doc, &e, id, "color"), value(&doc, &e, id, "background-color")))
+        ["a", "b", "c", "d"].map(|id| (value(&doc, &e, id, "color"), value(&doc, &e, id, "background-color")))
     };
-    let (light, dark) = (
-        ("rgb(1, 1, 1)".to_string(), "rgb(255, 255, 255)".to_string()),
-        ("rgb(2, 2, 2)".to_string(), "rgb(18, 18, 18)".to_string()),
-    );
+    let (light, dark) = (("rgb(1, 1, 1)".to_string(), "rgb(255, 255, 255)".to_string()), ("rgb(2, 2, 2)".to_string(), "rgb(18, 18, 18)".to_string()));
     assert_eq!(run(false), [light.clone(), light.clone(), dark.clone(), dark.clone()]);
     assert_eq!(run(true), [dark.clone(), light, dark.clone(), dark]);
 }
 
 #[test]
 fn currentcolor_in_color_mix_stays_symbolic() {
-    let s = style_of(
-        "color: rgb(0, 0, 255); border: 1px solid color-mix(in srgb, currentcolor 50%, red)",
-    );
-    assert_eq!(
-        s.property_value("border-top-color"),
-        "color-mix(in srgb, currentcolor 50%, rgb(255, 0, 0) 50%)"
-    );
+    let s = style_of("color: rgb(0, 0, 255); border: 1px solid color-mix(in srgb, currentcolor 50%, red)");
+    assert_eq!(s.property_value("border-top-color"), "color-mix(in srgb, currentcolor 50%, rgb(255, 0, 0) 50%)");
     assert_eq!(s.resolve_color(&s.surround.border_top_color).to_rgba8(), [128, 0, 128, 255]);
 }
 
@@ -678,46 +571,14 @@ fn backgrounds_and_gradients() {
         ("mask: url(a.png) 1px 2px / 3px no-repeat exclude, none", "mask-composite", "exclude, add"),
         ("-webkit-mask-composite: source-in", "mask-composite", "intersect"),
         ("mask: none", "mask", "none"),
-        (
-            "background: url('a b.png') no-repeat center / cover fixed content-box padding-box #fff",
-            "background-image",
-            "url(\"a b.png\")",
-        ),
-        (
-            "background: url(a.png) no-repeat center / cover fixed content-box padding-box #fff",
-            "background-repeat",
-            "no-repeat",
-        ),
-        (
-            "background: url(a.png) no-repeat center / cover fixed content-box padding-box #fff",
-            "background-position",
-            "50% 50%",
-        ),
-        (
-            "background: url(a.png) no-repeat center / cover fixed content-box padding-box #fff",
-            "background-size",
-            "cover",
-        ),
-        (
-            "background: url(a.png) no-repeat center / cover fixed content-box padding-box #fff",
-            "background-attachment",
-            "fixed",
-        ),
-        (
-            "background: url(a.png) no-repeat center / cover fixed content-box padding-box #fff",
-            "background-origin",
-            "content-box",
-        ),
-        (
-            "background: url(a.png) no-repeat center / cover fixed content-box padding-box #fff",
-            "background-clip",
-            "padding-box",
-        ),
-        (
-            "background: url(a.png) no-repeat center / cover fixed content-box padding-box #fff",
-            "background-color",
-            "rgb(255, 255, 255)",
-        ),
+        ("background: url('a b.png') no-repeat center / cover fixed content-box padding-box #fff", "background-image", "url(\"a b.png\")"),
+        ("background: url(a.png) no-repeat center / cover fixed content-box padding-box #fff", "background-repeat", "no-repeat"),
+        ("background: url(a.png) no-repeat center / cover fixed content-box padding-box #fff", "background-position", "50% 50%"),
+        ("background: url(a.png) no-repeat center / cover fixed content-box padding-box #fff", "background-size", "cover"),
+        ("background: url(a.png) no-repeat center / cover fixed content-box padding-box #fff", "background-attachment", "fixed"),
+        ("background: url(a.png) no-repeat center / cover fixed content-box padding-box #fff", "background-origin", "content-box"),
+        ("background: url(a.png) no-repeat center / cover fixed content-box padding-box #fff", "background-clip", "padding-box"),
+        ("background: url(a.png) no-repeat center / cover fixed content-box padding-box #fff", "background-color", "rgb(255, 255, 255)"),
         (
             "background: url(a.png) no-repeat center / cover fixed content-box padding-box #fff",
             "background",
@@ -725,16 +586,8 @@ fn backgrounds_and_gradients() {
         ),
         ("background: border-box red", "background-clip", "border-box"),
         ("background: border-box red", "background-origin", "border-box"),
-        (
-            "background: url(a.png), url(b.png) repeat-x, blue",
-            "background-image",
-            "url(\"a.png\"), url(\"b.png\"), none",
-        ),
-        (
-            "background: url(a.png), url(b.png) repeat-x, blue",
-            "background-repeat",
-            "repeat, repeat-x, repeat",
-        ),
+        ("background: url(a.png), url(b.png) repeat-x, blue", "background-image", "url(\"a.png\"), url(\"b.png\"), none"),
+        ("background: url(a.png), url(b.png) repeat-x, blue", "background-repeat", "repeat, repeat-x, repeat"),
         ("background: url(a.png), url(b.png) repeat-x, blue", "background-color", "rgb(0, 0, 255)"),
         // El color solo vale en la ultima capa; una capa vacia invalida todo.
         ("background: red, url(a.png)", "background-image", "none"),
@@ -759,56 +612,28 @@ fn backgrounds_and_gradients() {
         ("background-clip: text", "background-clip", "text"),
         ("-webkit-background-clip: text", "background-clip", "text"),
         ("background-blend-mode: multiply, screen", "background-blend-mode", "multiply, screen"),
-        (
-            "background-image: linear-gradient(red, blue)",
-            "background-image",
-            "linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))",
-        ),
+        ("background-image: linear-gradient(red, blue)", "background-image", "linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))"),
         (
             "background-image: linear-gradient(to right, red 0%, blue 100%)",
             "background-image",
             "linear-gradient(90deg, rgb(255, 0, 0) 0%, rgb(0, 0, 255) 100%)",
         ),
-        (
-            "background-image: linear-gradient(to top left, red, blue)",
-            "background-image",
-            "linear-gradient(to top left, rgb(255, 0, 0), rgb(0, 0, 255))",
-        ),
+        ("background-image: linear-gradient(to top left, red, blue)", "background-image", "linear-gradient(to top left, rgb(255, 0, 0), rgb(0, 0, 255))"),
         (
             "background-image: linear-gradient(45deg, red 10px, 30%, blue 50% 60%)",
             "background-image",
             "linear-gradient(45deg, rgb(255, 0, 0) 10px, 30%, rgb(0, 0, 255) 50%, rgb(0, 0, 255) 60%)",
         ),
-        (
-            "background-image: linear-gradient(0.25turn, red, blue)",
-            "background-image",
-            "linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255))",
-        ),
-        (
-            "background-image: repeating-linear-gradient(red, blue 20px)",
-            "background-image",
-            "repeating-linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255) 20px)",
-        ),
+        ("background-image: linear-gradient(0.25turn, red, blue)", "background-image", "linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255))"),
+        ("background-image: repeating-linear-gradient(red, blue 20px)", "background-image", "repeating-linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255) 20px)"),
         (
             "background-image: linear-gradient(in oklch longer hue, red, blue)",
             "background-image",
             "linear-gradient(in oklch longer hue, rgb(255, 0, 0), rgb(0, 0, 255))",
         ),
-        (
-            "background-image: -webkit-linear-gradient(left, red, blue)",
-            "background-image",
-            "linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255))",
-        ),
-        (
-            "background-image: -webkit-linear-gradient(top, red, blue)",
-            "background-image",
-            "linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))",
-        ),
-        (
-            "background-image: radial-gradient(red, blue)",
-            "background-image",
-            "radial-gradient(rgb(255, 0, 0), rgb(0, 0, 255))",
-        ),
+        ("background-image: -webkit-linear-gradient(left, red, blue)", "background-image", "linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255))"),
+        ("background-image: -webkit-linear-gradient(top, red, blue)", "background-image", "linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))"),
+        ("background-image: radial-gradient(red, blue)", "background-image", "radial-gradient(rgb(255, 0, 0), rgb(0, 0, 255))"),
         (
             "background-image: radial-gradient(circle at top left, red, blue)",
             "background-image",
@@ -819,26 +644,14 @@ fn backgrounds_and_gradients() {
             "background-image",
             "radial-gradient(circle closest-side at 10px 20px, rgb(255, 0, 0), rgb(0, 0, 255))",
         ),
-        (
-            "background-image: radial-gradient(50px, red, blue)",
-            "background-image",
-            "radial-gradient(50px, rgb(255, 0, 0), rgb(0, 0, 255))",
-        ),
-        (
-            "background-image: radial-gradient(10px 20%, red, blue)",
-            "background-image",
-            "radial-gradient(10px 20%, rgb(255, 0, 0), rgb(0, 0, 255))",
-        ),
+        ("background-image: radial-gradient(50px, red, blue)", "background-image", "radial-gradient(50px, rgb(255, 0, 0), rgb(0, 0, 255))"),
+        ("background-image: radial-gradient(10px 20%, red, blue)", "background-image", "radial-gradient(10px 20%, rgb(255, 0, 0), rgb(0, 0, 255))"),
         (
             "background-image: conic-gradient(from 90deg at 25% 75%, red 0deg, blue 180deg)",
             "background-image",
             "conic-gradient(from 90deg at 25% 75%, rgb(255, 0, 0) 0%, rgb(0, 0, 255) 50%)",
         ),
-        (
-            "background-image: conic-gradient(red, blue)",
-            "background-image",
-            "conic-gradient(rgb(255, 0, 0), rgb(0, 0, 255))",
-        ),
+        ("background-image: conic-gradient(red, blue)", "background-image", "conic-gradient(rgb(255, 0, 0), rgb(0, 0, 255))"),
         // Gradientes invalidos.
         ("background-image: linear-gradient(red)", "background-image", "none"),
         ("background-image: linear-gradient(red, 50%)", "background-image", "none"),
@@ -846,23 +659,11 @@ fn backgrounds_and_gradients() {
         ("background-image: linear-gradient(red, 10%, 20%, blue)", "background-image", "none"),
         ("background-image: linear-gradient(to middle, red, blue)", "background-image", "none"),
         ("background-image: linear-gradient(to left right, red, blue)", "background-image", "none"),
-        (
-            "background-image: radial-gradient(circle 10px 20px, red, blue)",
-            "background-image",
-            "none",
-        ),
+        ("background-image: radial-gradient(circle 10px 20px, red, blue)", "background-image", "none"),
         ("background-image: radial-gradient(circle 10%, red, blue)", "background-image", "none"),
         ("background-image: linear-gradient(red blue)", "background-image", "none"),
-        (
-            "background-image: image-set('a.png' 1x, 'b.png' 2x)",
-            "background-image",
-            "url(\"a.png\")",
-        ),
-        (
-            "background-image: image-set(url(a.avif) type('image/avif'), url(a.png) type('image/png'))",
-            "background-image",
-            "url(\"a.png\")",
-        ),
+        ("background-image: image-set('a.png' 1x, 'b.png' 2x)", "background-image", "url(\"a.png\")"),
+        ("background-image: image-set(url(a.avif) type('image/avif'), url(a.png) type('image/png'))", "background-image", "url(\"a.png\")"),
     ]);
 }
 
@@ -870,37 +671,21 @@ fn backgrounds_and_gradients() {
 fn shadows_transforms_filters() {
     check(&[
         ("box-shadow: 1px 2px red", "box-shadow", "rgb(255, 0, 0) 1px 2px 0px"),
-        (
-            "box-shadow: inset 0 0 4px 2px rgba(0,0,0,.5), 1px 1px blue",
-            "box-shadow",
-            "rgba(0, 0, 0, 0.5) 0px 0px 4px 2px inset, rgb(0, 0, 255) 1px 1px 0px",
-        ),
+        ("box-shadow: inset 0 0 4px 2px rgba(0,0,0,.5), 1px 1px blue", "box-shadow", "rgba(0, 0, 0, 0.5) 0px 0px 4px 2px inset, rgb(0, 0, 255) 1px 1px 0px"),
         ("box-shadow: 1px 2px 3px 4px", "box-shadow", "currentcolor 1px 2px 3px 4px"),
         ("box-shadow: none", "box-shadow", "none"),
         ("box-shadow: 1px", "box-shadow", "none"),
         ("box-shadow: 1px 2px -3px", "box-shadow", "none"),
         ("box-shadow: 1px 2px red blue", "box-shadow", "none"),
-        (
-            "transform: translate(10px, 50%) rotate(45deg) scale(2)",
-            "transform",
-            "translate(10px, 50%) rotate(45deg) scale(2, 2)",
-        ),
-        (
-            "transform: translateX(1em) translateY(-5%) translateZ(3px)",
-            "transform",
-            "translate(16px, 0px) translate(0px, -5%) translate3d(0px, 0px, 3px)",
-        ),
+        ("transform: translate(10px, 50%) rotate(45deg) scale(2)", "transform", "translate(10px, 50%) rotate(45deg) scale(2, 2)"),
+        ("transform: translateX(1em) translateY(-5%) translateZ(3px)", "transform", "translate(16px, 0px) translate(0px, -5%) translate3d(0px, 0px, 3px)"),
         ("transform: matrix(1, 0, 0, 1, 10, 20)", "transform", "matrix(1, 0, 0, 1, 10, 20)"),
         (
             "transform: rotate3d(1, 1, 0, 90deg) skew(10deg, 20deg) perspective(100px)",
             "transform",
             "rotate3d(1, 1, 0, 90deg) skew(10deg, 20deg) perspective(100px)",
         ),
-        (
-            "transform: scaleX(50%) rotate(0.5turn) rotateY(1rad)",
-            "transform",
-            "scale(0.5, 1) rotate(180deg) rotate3d(0, 1, 0, 57.2958deg)",
-        ),
+        ("transform: scaleX(50%) rotate(0.5turn) rotateY(1rad)", "transform", "scale(0.5, 1) rotate(180deg) rotate3d(0, 1, 0, 57.2958deg)"),
         ("transform: rotate(0)", "transform", "rotate(0deg)"),
         ("transform: none", "transform", "none"),
         ("transform: rotate(45)", "transform", "none"),
@@ -921,11 +706,7 @@ fn shadows_transforms_filters() {
         ("perspective: none", "perspective", "none"),
         ("color: red", "-webkit-line-clamp", "none"),
         ("transform-style: preserve-3d", "transform-style", "preserve-3d"),
-        (
-            "filter: blur(4px) brightness(150%) drop-shadow(1px 2px 3px red)",
-            "filter",
-            "blur(4px) brightness(1.5) drop-shadow(rgb(255, 0, 0) 1px 2px 3px)",
-        ),
+        ("filter: blur(4px) brightness(150%) drop-shadow(1px 2px 3px red)", "filter", "blur(4px) brightness(1.5) drop-shadow(rgb(255, 0, 0) 1px 2px 3px)"),
         (
             "filter: grayscale() hue-rotate(90deg) invert(50%) opacity(0.25) saturate(2) sepia(1) contrast(0)",
             "filter",
@@ -940,16 +721,8 @@ fn shadows_transforms_filters() {
         ("mix-blend-mode: multiply; isolation: isolate", "mix-blend-mode", "multiply"),
         ("clip-path: circle(50% at center)", "clip-path", "circle(50% at 50% 50%)"),
         ("clip-path: inset(10px 20% round 5px)", "clip-path", "inset(10px 20% 10px 20% round 5px)"),
-        (
-            "clip-path: polygon(evenodd, 0 0, 100% 0, 50% 100%)",
-            "clip-path",
-            "polygon(evenodd, 0px 0px, 100% 0px, 50% 100%)",
-        ),
-        (
-            "clip-path: ellipse(10px 20px) content-box",
-            "clip-path",
-            "ellipse(10px 20px at 50% 50%) content-box",
-        ),
+        ("clip-path: polygon(evenodd, 0 0, 100% 0, 50% 100%)", "clip-path", "polygon(evenodd, 0px 0px, 100% 0px, 50% 100%)"),
+        ("clip-path: ellipse(10px 20px) content-box", "clip-path", "ellipse(10px 20px at 50% 50%) content-box"),
         ("clip-path: url(#c)", "clip-path", "url(\"#c\")"),
         ("clip-path: polygon(0 0)", "clip-path", "polygon(0px 0px)"),
         ("clip-path: circle(-1px)", "clip-path", "none"),
@@ -967,11 +740,7 @@ fn transitions_and_animations() {
     check(&[
         ("transition: opacity 0.3s ease-in-out 1s", "transition-property", "opacity"),
         ("transition: opacity 0.3s ease-in-out 1s", "transition-duration", "0.3s"),
-        (
-            "transition: opacity 0.3s ease-in-out 1s",
-            "transition-timing-function",
-            "cubic-bezier(0.42, 0, 0.58, 1)",
-        ),
+        ("transition: opacity 0.3s ease-in-out 1s", "transition-timing-function", "cubic-bezier(0.42, 0, 0.58, 1)"),
         ("transition: opacity 0.3s ease-in-out 1s", "transition-delay", "1s"),
         ("transition: all 200ms, color 1s linear", "transition-property", "all, color"),
         ("transition: all 200ms, color 1s linear", "transition-duration", "0.2s, 1s"),
@@ -992,36 +761,16 @@ fn transitions_and_animations() {
             "transition-timing-function",
             "steps(4, start), steps(1), linear(0 0%, 0.5 25%, 1 100%)",
         ),
-        (
-            "transition-timing-function: cubic-bezier(2, 0, 0, 1)",
-            "transition-timing-function",
-            "ease",
-        ),
+        ("transition-timing-function: cubic-bezier(2, 0, 0, 1)", "transition-timing-function", "ease"),
         ("transition-timing-function: steps(0)", "transition-timing-function", "ease"),
         ("-webkit-transition: opacity 1s", "transition-property", "opacity"),
         ("animation: spin 2s linear infinite alternate both paused", "animation-name", "spin"),
         ("animation: spin 2s linear infinite alternate both paused", "animation-duration", "2s"),
-        (
-            "animation: spin 2s linear infinite alternate both paused",
-            "animation-timing-function",
-            "linear",
-        ),
-        (
-            "animation: spin 2s linear infinite alternate both paused",
-            "animation-iteration-count",
-            "infinite",
-        ),
-        (
-            "animation: spin 2s linear infinite alternate both paused",
-            "animation-direction",
-            "alternate",
-        ),
+        ("animation: spin 2s linear infinite alternate both paused", "animation-timing-function", "linear"),
+        ("animation: spin 2s linear infinite alternate both paused", "animation-iteration-count", "infinite"),
+        ("animation: spin 2s linear infinite alternate both paused", "animation-direction", "alternate"),
         ("animation: spin 2s linear infinite alternate both paused", "animation-fill-mode", "both"),
-        (
-            "animation: spin 2s linear infinite alternate both paused",
-            "animation-play-state",
-            "paused",
-        ),
+        ("animation: spin 2s linear infinite alternate both paused", "animation-play-state", "paused"),
         ("animation: 1s 500ms ease-out 3 a, b 2s", "animation-name", "a, b"),
         ("animation: 1s 500ms ease-out 3 a, b 2s", "animation-delay", "0.5s, 0s"),
         ("animation: 1s 500ms ease-out 3 a, b 2s", "animation-iteration-count", "3, 1"),
@@ -1054,8 +803,7 @@ fn transitions_and_animations() {
 #[test]
 fn interpolation() {
     let lerp = |property: &str, from: &str, to: &str, t: f32| {
-        let (a, b) =
-            (style_of(&format!("{property}: {from}")), style_of(&format!("{property}: {to}")));
+        let (a, b) = (style_of(&format!("{property}: {from}")), style_of(&format!("{property}: {to}")));
         let id = LonghandId::from_name(property).unwrap();
         interpolate(&a.get(id), &b.get(id), t).to_css()
     };
@@ -1067,44 +815,20 @@ fn interpolation() {
     assert_eq!(lerp("opacity", "0", "1", 0.3), "0.3");
     assert_eq!(lerp("z-index", "1", "4", 0.5), "3");
     assert_eq!(lerp("color", "rgb(0, 0, 0)", "rgb(255, 255, 255)", 0.5), "rgb(128, 128, 128)");
-    assert_eq!(
-        lerp("color", "rgba(255, 0, 0, 1)", "rgba(255, 0, 0, 0)", 0.5),
-        "rgba(255, 0, 0, 0.5)"
-    );
+    assert_eq!(lerp("color", "rgba(255, 0, 0, 1)", "rgba(255, 0, 0, 0)", 0.5), "rgba(255, 0, 0, 0.5)");
     assert_eq!(lerp("color", "red", "transparent", 0.5), "rgba(255, 0, 0, 0.5)");
     assert_eq!(lerp("font-weight", "400", "700", 0.5), "550");
     assert_eq!(lerp("line-height", "1", "2", 0.5), "1.5");
     assert_eq!(lerp("line-height", "normal", "2", 0.5), "2");
     assert_eq!(lerp("margin-left", "0px", "auto", 0.2), "0px");
-    assert_eq!(
-        lerp("transform", "translate(0px, 0px)", "translate(100px, 50%)", 0.5),
-        "translate(50px, 25%)"
-    );
-    assert_eq!(
-        lerp("transform", "rotate(0deg) scale(1)", "rotate(90deg) scale(3)", 0.5),
-        "rotate(45deg) scale(2, 2)"
-    );
-    assert_eq!(
-        lerp("transform", "scale(1)", "translate(10px, 20px)", 0.5),
-        "matrix(1, 0, 0, 1, 5, 10)"
-    );
-    assert_eq!(
-        lerp("transform", "rotate(0deg)", "matrix(0, 1, -1, 0, 0, 0)", 0.5),
-        "matrix(0.707107, 0.707107, -0.707107, 0.707107, 0, 0)"
-    );
+    assert_eq!(lerp("transform", "translate(0px, 0px)", "translate(100px, 50%)", 0.5), "translate(50px, 25%)");
+    assert_eq!(lerp("transform", "rotate(0deg) scale(1)", "rotate(90deg) scale(3)", 0.5), "rotate(45deg) scale(2, 2)");
+    assert_eq!(lerp("transform", "scale(1)", "translate(10px, 20px)", 0.5), "matrix(1, 0, 0, 1, 5, 10)");
+    assert_eq!(lerp("transform", "rotate(0deg)", "matrix(0, 1, -1, 0, 0, 0)", 0.5), "matrix(0.707107, 0.707107, -0.707107, 0.707107, 0, 0)");
     assert_eq!(lerp("transform", "none", "rotateX(90deg)", 0.25), "none");
-    assert_eq!(
-        lerp("box-shadow", "0 0 0 red", "10px 20px 30px blue", 0.5),
-        "rgb(128, 0, 128) 5px 10px 15px"
-    );
-    assert_eq!(
-        lerp("box-shadow", "0 0 red", "inset 0 0 red", 0.5),
-        "rgb(255, 0, 0) 0px 0px 0px inset"
-    );
-    assert_eq!(
-        lerp("filter", "blur(0px) opacity(1)", "blur(10px) opacity(0)", 0.5),
-        "blur(5px) opacity(0.5)"
-    );
+    assert_eq!(lerp("box-shadow", "0 0 0 red", "10px 20px 30px blue", 0.5), "rgb(128, 0, 128) 5px 10px 15px");
+    assert_eq!(lerp("box-shadow", "0 0 red", "inset 0 0 red", 0.5), "rgb(255, 0, 0) 0px 0px 0px inset");
+    assert_eq!(lerp("filter", "blur(0px) opacity(1)", "blur(10px) opacity(0)", 0.5), "blur(5px) opacity(0.5)");
     assert_eq!(lerp("border-top-left-radius", "0px", "10px 20px", 0.5), "5px 10px");
     assert_eq!(lerp("background-position-x", "0%", "100%", 0.25), "25%");
     assert_eq!(lerp("background-size", "10px 20px", "30px 40px", 0.5), "20px 30px");
@@ -1174,44 +898,13 @@ fn quirks_mode_values() {
         ]
         .map(|p| value(&doc, &e, "t", p))
     };
-    assert_eq!(
-        run(true),
-        [
-            "100px",
-            "5px 10px",
-            "rgb(255, 0, 0)",
-            "rgb(0, 255, 0)",
-            "0px",
-            "rgb(18, 52, 86)",
-            "20px",
-            "7px",
-            "2",
-            "none",
-            "0px"
-        ]
-    );
-    assert_eq!(
-        run(false),
-        [
-            "auto",
-            "0px",
-            "rgb(0, 0, 0)",
-            "rgba(0, 0, 0, 0)",
-            "0px",
-            "currentcolor",
-            "16px",
-            "auto",
-            "2",
-            "none",
-            "0px"
-        ]
-    );
+    assert_eq!(run(true), ["100px", "5px 10px", "rgb(255, 0, 0)", "rgb(0, 255, 0)", "0px", "rgb(18, 52, 86)", "20px", "7px", "2", "none", "0px"]);
+    assert_eq!(run(false), ["auto", "0px", "rgb(0, 0, 0)", "rgba(0, 0, 0, 0)", "0px", "currentcolor", "16px", "auto", "2", "none", "0px"]);
 }
 
 #[test]
 fn urls_keep_their_base_and_images_are_listed() {
-    let doc =
-        dom("<html><body><div id=a></div><div id=b></div><ul><li id=c></li></ul></body></html>");
+    let doc = dom("<html><body><div id=a></div><div id=b></div><ul><li id=c></li></ul></body></html>");
     let mut e = StyleEngine::new(Device::default());
     let s = StyleSheet::parse(
         "#a { background: url(img/a.png), linear-gradient(red, blue), url('b.png') } #b { background-image: url(img/a.png); cursor: url(c.cur), auto }
@@ -1224,19 +917,12 @@ fn urls_keep_their_base_and_images_are_listed() {
     let mut urls: Vec<String> = e.referenced_images().iter().map(|u| u.url.to_string()).collect();
     urls.sort();
     assert_eq!(urls, ["b.png", "c.cur", "d.png", "e.png", "img/a.png"]);
-    assert!(
-        e.referenced_images()
-            .iter()
-            .all(|u| u.base.as_deref() == Some("https://example.test/css/s.css"))
-    );
+    assert!(e.referenced_images().iter().all(|u| u.base.as_deref() == Some("https://example.test/css/s.css")));
     let fonts = e.font_faces();
     assert_eq!(fonts.len(), 1);
-    assert!(
-        matches!(&fonts[0].sources[0], FontSource::Url { url, .. } if &*url.url == "f.woff2" && url.base.is_some())
-    );
+    assert!(matches!(&fonts[0].sources[0], FontSource::Url { url, .. } if &*url.url == "f.woff2" && url.base.is_some()));
     // Las URL de un atributo `style` se resuelven contra el documento: no llevan base.
-    let (doc, e) =
-        styled("<html><body><div id=t style='background: url(x.png)'></div></body></html>", "");
+    let (doc, e) = styled("<html><body><div id=t style='background: url(x.png)'></div></body></html>", "");
     let s = e.style(by_id(&doc, "t")).unwrap();
     assert_eq!(s.background.background_image[0].url().unwrap().base, None);
 }

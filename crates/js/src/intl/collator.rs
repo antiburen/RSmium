@@ -191,11 +191,20 @@ pub(crate) fn create(rt: &mut Runtime, locales: Value, options: Value) -> Res<Co
     }
     let numeric = rt.opt_bool(opts, "numeric")?.map(|b| if b { "true" } else { "false" }.to_string());
     let case_first = rt.opt_enum(opts, "caseFirst", &["upper", "lower", "false"])?.map(str::to_string);
-    let mut keys = [KeyReq::new("co", &["default"], None), KeyReq::new("kn", &["false", "true"], numeric), KeyReq::new("kf", &["false", "lower", "upper"], case_first)];
+    let mut keys =
+        [KeyReq::new("co", &["default"], None), KeyReq::new("kn", &["false", "true"], numeric), KeyReq::new("kf", &["false", "lower", "upper"], case_first)];
     let r = rt.resolve_locale(&requested, &mut keys);
     let sensitivity = rt.opt_enum_or(opts, "sensitivity", &["base", "accent", "case", "variant"], "variant")?;
     let ignore_punctuation = rt.opt_bool(opts, "ignorePunctuation")?.unwrap_or(false);
-    Ok(Collator { locale: r.locale, usage, sensitivity, ignore_punctuation, numeric: keys[1].value == "true", case_first: keys[2].value, enye: r.node.get_str("col.t") == Some("n") })
+    Ok(Collator {
+        locale: r.locale,
+        usage,
+        sensitivity,
+        ignore_punctuation,
+        numeric: keys[1].value == "true",
+        case_first: keys[2].value,
+        enye: r.node.get_str("col.t") == Some("n"),
+    })
 }
 
 fn this_collator(rt: &mut Runtime, v: Value) -> Res<Rc<Collator>> {
@@ -243,7 +252,15 @@ fn resolved_options(rt: &mut Runtime, a: Args) -> Res<Value> {
 pub(crate) fn locale_compare(rt: &mut Runtime, s: &Str, that: &Str, locales: Value, options: Value) -> Res<Ordering> {
     let c = if locales.is_undefined() && options.is_undefined() {
         let (locale, tag) = rt.default_locale();
-        Collator { locale, usage: "sort", sensitivity: "variant", ignore_punctuation: false, numeric: false, case_first: "false", enye: data::locale(tag).get_str("col.t") == Some("n") }
+        Collator {
+            locale,
+            usage: "sort",
+            sensitivity: "variant",
+            ignore_punctuation: false,
+            numeric: false,
+            case_first: "false",
+            enye: data::locale(tag).get_str("col.t") == Some("n"),
+        }
     } else {
         create(rt, locales, options)?
     };

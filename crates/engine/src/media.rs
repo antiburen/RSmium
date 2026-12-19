@@ -41,19 +41,33 @@ pub enum MediaUpdate {
     /// Bloque de control (ver [`rsm_media::shared::Control`]), de solo lectura.
     Control(Box<dyn SharedBytes>),
     /// Memoria de fotogramas para video de ese tamano, de solo lectura.
-    Frames { memory: Box<dyn SharedBytes>, width: u32, height: u32 },
+    Frames {
+        memory: Box<dyn SharedBytes>,
+        width: u32,
+        height: u32,
+    },
     /// Como quedo la respuesta: opaca si algun salto fue a otro origen sin CORS. Hasta que
     /// llega, los fotogramas se tratan como de otro origen.
-    Origin { opaque: bool },
+    Origin {
+        opaque: bool,
+    },
     /// El video se decodifica en el proceso de GPU: su fotograma no esta en la memoria
     /// compartida y hay que pedirlo al anfitrion.
-    Decoder { gpu: bool },
+    Decoder {
+        gpu: bool,
+    },
     State(Update),
 }
 
 /// Orden pendiente para el anfitrion.
 enum Order {
-    Open { player: u32, node: NodeId, url: String, cors: MediaCors, mime: String },
+    Open {
+        player: u32,
+        node: NodeId,
+        url: String,
+        cors: MediaCors,
+        mime: String,
+    },
     Command(u32, Command),
     Close(u32, NodeId),
     /// Datos del `MediaSource` adjunto.
@@ -562,9 +576,11 @@ impl Doc {
             let connected = doc.is_connected(n);
             let full = g.full == Some(n);
             let near = full
-                || self.view.layout.bounding_client_rect(n).is_some_and(|r| {
-                    r.w > 0.0 && r.h > 0.0 && r.x < vw + MARGIN && r.right() > -MARGIN && r.y < vh + MARGIN && r.bottom() > -MARGIN
-                });
+                || self
+                    .view
+                    .layout
+                    .bounding_client_rect(n)
+                    .is_some_and(|r| r.w > 0.0 && r.h > 0.0 && r.x < vw + MARGIN && r.right() > -MARGIN && r.y < vh + MARGIN && r.bottom() > -MARGIN);
             let Some(m) = g.map.get_mut(&n) else { continue };
             let gone = std::mem::replace(&mut m.connected, connected) && !connected;
             let clock = m.clock();

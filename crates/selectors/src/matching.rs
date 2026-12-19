@@ -362,16 +362,11 @@ impl<'a> MatchContext<'a> {
         }
         // Dentro de otro selector, un pseudoelemento nunca coincide. Cada alternativa cuenta
         // como un paso: una lista enorme no puede salir gratis.
-        list.0.iter().any(|s| {
-            s.pseudo_element.is_none() && self.step() && self.matches_inner(s, node, depth + 1)
-        })
+        list.0.iter().any(|s| s.pseudo_element.is_none() && self.step() && self.matches_inner(s, node, depth + 1))
     }
 
     fn compound(&self, c: &Compound, node: NodeId, e: &Element, depth: u16) -> bool {
-        if self.shadow.get().is_some()
-            && self.featureless(node)
-            && !c.parts.iter().any(|s| matches!(s, Simple::Host(_) | Simple::HostContext(_)))
-        {
+        if self.shadow.get().is_some() && self.featureless(node) && !c.parts.iter().any(|s| matches!(s, Simple::Host(_) | Simple::HostContext(_))) {
             return false;
         }
         c.parts.iter().all(|s| self.simple(s, node, e, depth))
@@ -385,10 +380,7 @@ impl<'a> MatchContext<'a> {
         let html = e.namespace == Namespace::Html;
         match s {
             Simple::Universal => true,
-            Simple::Host(arg) => {
-                self.featureless(node)
-                    && arg.as_ref().is_none_or(|l| self.outside(|| self.any(l, node, depth)))
-            }
+            Simple::Host(arg) => self.featureless(node) && arg.as_ref().is_none_or(|l| self.outside(|| self.any(l, node, depth))),
             Simple::HostContext(l) => {
                 if !self.featureless(node) {
                     return false;
@@ -421,14 +413,10 @@ impl<'a> MatchContext<'a> {
             Simple::Attr(a) => self.attribute(a, e, html),
             Simple::Pseudo(p) => self.pseudo(*p, node, e),
             Simple::Lang(langs) => {
-                let lang =
-                    self.inherited_attr(node, "lang").unwrap_or_default().to_ascii_lowercase();
+                let lang = self.inherited_attr(node, "lang").unwrap_or_default().to_ascii_lowercase();
                 langs.iter().any(|want| {
                     let want = want.trim_end_matches("-*");
-                    want == "*" && !lang.is_empty()
-                        || lang
-                            .strip_prefix(want)
-                            .is_some_and(|r| r.is_empty() || r.starts_with('-'))
+                    want == "*" && !lang.is_empty() || lang.strip_prefix(want).is_some_and(|r| r.is_empty() || r.starts_with('-'))
                 })
             }
             Simple::Dir(rtl) => {
@@ -438,9 +426,7 @@ impl<'a> MatchContext<'a> {
             Simple::Is(l) | Simple::Where(l) | Simple::Parent(Some(l)) => self.any(l, node, depth),
             Simple::Not(l) => !self.any(l, node, depth),
             Simple::Parent(None) => self.is_scope(node),
-            Simple::Has(rel) => {
-                depth < MAX_SELECTOR_DEPTH && rel.iter().any(|r| self.has(r, node, depth + 1))
-            }
+            Simple::Has(rel) => depth < MAX_SELECTOR_DEPTH && rel.iter().any(|r| self.has(r, node, depth + 1)),
             Simple::Nth(n) => self.nth(n, node, depth),
             Simple::HasAnchor => self.has_anchor.get() == Some(node),
         }
@@ -471,40 +457,22 @@ impl<'a> MatchContext<'a> {
             return false;
         };
         let (v, want) = (&*attr.value, &*a.value);
-        let ignore = a
-            .ignore_case
-            .unwrap_or_else(|| html && is_case_insensitive_attr(&a.name_lower.as_str()));
+        let ignore = a.ignore_case.unwrap_or_else(|| html && is_case_insensitive_attr(&a.name_lower.as_str()));
         let eq = |x: &str, y: &str| if ignore { x.eq_ignore_ascii_case(y) } else { x == y };
         let sub = |x: &str, y: &str| {
-            if ignore {
-                x.to_ascii_lowercase().contains(&y.to_ascii_lowercase())
-            } else {
-                x.contains(y)
-            }
+            if ignore { x.to_ascii_lowercase().contains(&y.to_ascii_lowercase()) } else { x.contains(y) }
         };
         match a.op {
             AttrOp::Exists => true,
             AttrOp::Equals => eq(v, want),
             AttrOp::Includes => !want.is_empty() && v.split_ascii_whitespace().any(|w| eq(w, want)),
             AttrOp::DashMatch => {
-                eq(v, want)
-                    || v.len() > want.len()
-                        && v.is_char_boundary(want.len())
-                        && eq(&v[..want.len()], want)
-                        && v.as_bytes()[want.len()] == b'-'
+                eq(v, want) || v.len() > want.len() && v.is_char_boundary(want.len()) && eq(&v[..want.len()], want) && v.as_bytes()[want.len()] == b'-'
             }
-            AttrOp::Prefix => {
-                !want.is_empty()
-                    && v.len() >= want.len()
-                    && v.is_char_boundary(want.len())
-                    && eq(&v[..want.len()], want)
-            }
+            AttrOp::Prefix => !want.is_empty() && v.len() >= want.len() && v.is_char_boundary(want.len()) && eq(&v[..want.len()], want),
             AttrOp::Suffix => {
                 let at = v.len().wrapping_sub(want.len());
-                !want.is_empty()
-                    && v.len() >= want.len()
-                    && v.is_char_boundary(at)
-                    && eq(&v[at..], want)
+                !want.is_empty() && v.len() >= want.len() && v.is_char_boundary(at) && eq(&v[at..], want)
             }
             AttrOp::Substring => !want.is_empty() && sub(v, want),
         }
@@ -529,8 +497,7 @@ impl<'a> MatchContext<'a> {
                 let mut count = 1i64;
                 let mut cur = node;
                 loop {
-                    let next =
-                        if forward { self.prev_element(cur) } else { self.next_element(cur) };
+                    let next = if forward { self.prev_element(cur) } else { self.next_element(cur) };
                     let Some(s) = next else { break };
                     if !self.step() {
                         return false;
@@ -594,10 +561,7 @@ impl<'a> MatchContext<'a> {
     /// El control esta deshabilitado por su atributo o por un `<fieldset disabled>`.
     fn is_disabled(&self, node: NodeId, e: &Element) -> bool {
         let name = e.name.as_str();
-        let own = matches!(
-            &*name,
-            "button" | "input" | "select" | "textarea" | "optgroup" | "option" | "fieldset"
-        );
+        let own = matches!(&*name, "button" | "input" | "select" | "textarea" | "optgroup" | "option" | "fieldset");
         if !own || e.namespace != Namespace::Html {
             return false;
         }
@@ -605,10 +569,7 @@ impl<'a> MatchContext<'a> {
             return true;
         }
         if &*name == "option" {
-            return self
-                .parent_element(node)
-                .and_then(|p| self.element(p))
-                .is_some_and(|p| p.is_html("optgroup") && p.attr("disabled").is_some());
+            return self.parent_element(node).and_then(|p| self.element(p)).is_some_and(|p| p.is_html("optgroup") && p.attr("disabled").is_some());
         }
         if &*name == "optgroup" {
             return false;
@@ -619,10 +580,7 @@ impl<'a> MatchContext<'a> {
         while let Some(p) = cur {
             let Some(pe) = self.element(p) else { break };
             if pe.is_html("fieldset") && pe.attr("disabled").is_some() {
-                let first_legend = self
-                    .doc
-                    .children(p)
-                    .find(|c| self.element(*c).is_some_and(|c| c.is_html("legend")));
+                let first_legend = self.doc.children(p).find(|c| self.element(*c).is_some_and(|c| c.is_html("legend")));
                 if first_legend != Some(child) {
                     return true;
                 }
@@ -639,16 +597,7 @@ impl<'a> MatchContext<'a> {
             let text_like = &*name == "textarea"
                 || !matches!(
                     e.attr("type").unwrap_or("text").to_ascii_lowercase().as_str(),
-                    "hidden"
-                        | "checkbox"
-                        | "radio"
-                        | "file"
-                        | "submit"
-                        | "image"
-                        | "reset"
-                        | "button"
-                        | "range"
-                        | "color"
+                    "hidden" | "checkbox" | "radio" | "file" | "submit" | "image" | "reset" | "button" | "range" | "color"
                 );
             return text_like && e.attr("readonly").is_none() && !self.is_disabled(node, e);
         }
@@ -662,13 +611,10 @@ impl<'a> MatchContext<'a> {
         use PseudoClass as P;
         let flags = || self.state.state(node);
         let has = |f: StateFlags| flags().contains(f);
-        let html =
-            |names: &[&str]| e.namespace == Namespace::Html && names.contains(&&*e.name.as_str());
+        let html = |names: &[&str]| e.namespace == Namespace::Html && names.contains(&&*e.name.as_str());
         let input_type = || e.attr("type").unwrap_or("text").to_ascii_lowercase();
-        let checkable =
-            || html(&["input"]) && matches!(input_type().as_str(), "checkbox" | "radio");
-        let form_control =
-            || html(&["input", "select", "textarea", "button", "fieldset", "form", "output"]);
+        let checkable = || html(&["input"]) && matches!(input_type().as_str(), "checkbox" | "radio");
+        let form_control = || html(&["input", "select", "textarea", "button", "fieldset", "form", "output"]);
         match p {
             P::Hover => has(StateFlags::HOVER),
             P::Active => has(StateFlags::ACTIVE),
@@ -686,45 +632,27 @@ impl<'a> MatchContext<'a> {
                 if f.contains(StateFlags::CHECKED_DIRTY) {
                     return f.contains(StateFlags::CHECKED);
                 }
-                (checkable() && e.attr("checked").is_some())
-                    || (html(&["option"]) && e.attr("selected").is_some())
+                (checkable() && e.attr("checked").is_some()) || (html(&["option"]) && e.attr("selected").is_some())
             }
-            P::Indeterminate => {
-                has(StateFlags::INDETERMINATE) || (html(&["progress"]) && e.attr("value").is_none())
-            }
+            P::Indeterminate => has(StateFlags::INDETERMINATE) || (html(&["progress"]) && e.attr("value").is_none()),
             P::Disabled => self.is_disabled(node, e),
-            P::Enabled => {
-                html(&["button", "input", "select", "textarea", "optgroup", "option", "fieldset"])
-                    && !self.is_disabled(node, e)
-            }
+            P::Enabled => html(&["button", "input", "select", "textarea", "optgroup", "option", "fieldset"]) && !self.is_disabled(node, e),
             P::Required => html(&["input", "select", "textarea"]) && e.attr("required").is_some(),
             P::Optional => html(&["input", "select", "textarea"]) && e.attr("required").is_none(),
             P::ReadWrite => self.is_editable(node, e),
             P::ReadOnly => !self.is_editable(node, e),
             P::PlaceholderShown => {
                 let f = flags();
-                let empty = if f.contains(StateFlags::VALUE_DIRTY) {
-                    !f.contains(StateFlags::HAS_VALUE)
-                } else {
-                    e.attr("value").is_none_or(str::is_empty)
-                };
+                let empty = if f.contains(StateFlags::VALUE_DIRTY) { !f.contains(StateFlags::HAS_VALUE) } else { e.attr("value").is_none_or(str::is_empty) };
                 html(&["input", "textarea"]) && e.attr("placeholder").is_some() && empty
             }
-            P::Default => {
-                (checkable() && e.attr("checked").is_some())
-                    || (html(&["option"]) && e.attr("selected").is_some())
-            }
+            P::Default => (checkable() && e.attr("checked").is_some()) || (html(&["option"]) && e.attr("selected").is_some()),
             P::Invalid => form_control() && has(StateFlags::INVALID),
             P::Valid => form_control() && !has(StateFlags::INVALID),
-            P::UserInvalid => {
-                form_control() && has(StateFlags::INVALID) && has(StateFlags::USER_INTERACTED)
-            }
-            P::UserValid => {
-                form_control() && !has(StateFlags::INVALID) && has(StateFlags::USER_INTERACTED)
-            }
+            P::UserInvalid => form_control() && has(StateFlags::INVALID) && has(StateFlags::USER_INTERACTED),
+            P::UserValid => form_control() && !has(StateFlags::INVALID) && has(StateFlags::USER_INTERACTED),
             P::InRange | P::OutOfRange => {
-                let ranged =
-                    html(&["input"]) && (e.attr("min").is_some() || e.attr("max").is_some());
+                let ranged = html(&["input"]) && (e.attr("min").is_some() || e.attr("max").is_some());
                 ranged && has(StateFlags::OUT_OF_RANGE) == (p == P::OutOfRange)
             }
             P::Root => self.doc.document_element() == Some(node),
@@ -756,48 +684,28 @@ impl<'a> MatchContext<'a> {
 }
 
 /// `Element.matches()`.
-pub fn matches(
-    doc: &Document,
-    state: &dyn ElementState,
-    node: NodeId,
-    list: &SelectorList,
-) -> bool {
+pub fn matches(doc: &Document, state: &dyn ElementState, node: NodeId, list: &SelectorList) -> bool {
     let mut cx = MatchContext::new(doc, state);
     cx.scope = Some(node);
     cx.matches_list(list, node)
 }
 
 /// `Element.closest()`.
-pub fn closest(
-    doc: &Document,
-    state: &dyn ElementState,
-    node: NodeId,
-    list: &SelectorList,
-) -> Option<NodeId> {
+pub fn closest(doc: &Document, state: &dyn ElementState, node: NodeId, list: &SelectorList) -> Option<NodeId> {
     let mut cx = MatchContext::new(doc, state);
     cx.scope = Some(node);
     std::iter::once(node).chain(doc.ancestors(node)).find(|n| cx.matches_list(list, *n))
 }
 
 /// `querySelector()` sobre los descendientes de `root`.
-pub fn query_selector(
-    doc: &Document,
-    state: &dyn ElementState,
-    root: NodeId,
-    list: &SelectorList,
-) -> Option<NodeId> {
+pub fn query_selector(doc: &Document, state: &dyn ElementState, root: NodeId, list: &SelectorList) -> Option<NodeId> {
     let mut cx = MatchContext::new(doc, state);
     cx.scope = Some(root);
     doc.descendants(root).find(|n| cx.matches_list(list, *n))
 }
 
 /// `querySelectorAll()` sobre los descendientes de `root`, en orden de documento.
-pub fn query_selector_all(
-    doc: &Document,
-    state: &dyn ElementState,
-    root: NodeId,
-    list: &SelectorList,
-) -> Vec<NodeId> {
+pub fn query_selector_all(doc: &Document, state: &dyn ElementState, root: NodeId, list: &SelectorList) -> Vec<NodeId> {
     let mut cx = MatchContext::new(doc, state);
     cx.scope = Some(root);
     doc.descendants(root).filter(|n| cx.matches_list(list, *n)).collect()

@@ -1,4 +1,4 @@
-﻿//! kernel32, advapi32 y bcrypt: enlace estatico (`raw-dylib`, sin bibliotecas de importacion).
+//! kernel32, advapi32 y bcrypt: enlace estatico (`raw-dylib`, sin bibliotecas de importacion).
 
 #![allow(non_snake_case, non_camel_case_types, non_upper_case_globals, clippy::upper_case_acronyms, dead_code)]
 
@@ -374,15 +374,7 @@ unsafe extern "system" {
         timeout: u32,
         sa: *const SECURITY_ATTRIBUTES,
     ) -> HANDLE;
-    pub fn CreateFileW(
-        name: *const u16,
-        access: u32,
-        share: u32,
-        sa: *const SECURITY_ATTRIBUTES,
-        disposition: u32,
-        flags: u32,
-        template: HANDLE,
-    ) -> HANDLE;
+    pub fn CreateFileW(name: *const u16, access: u32, share: u32, sa: *const SECURITY_ATTRIBUTES, disposition: u32, flags: u32, template: HANDLE) -> HANDLE;
     pub fn ConnectNamedPipe(h: HANDLE, ov: *mut OVERLAPPED) -> BOOL;
     pub fn ReadFile(h: HANDLE, buf: *mut u8, len: u32, read: *mut u32, ov: *mut OVERLAPPED) -> BOOL;
     pub fn WriteFile(h: HANDLE, buf: *const u8, len: u32, written: *mut u32, ov: *mut OVERLAPPED) -> BOOL;
@@ -393,38 +385,16 @@ unsafe extern "system" {
     pub fn ResetEvent(h: HANDLE) -> BOOL;
     pub fn WaitForSingleObject(h: HANDLE, ms: u32) -> u32;
     pub fn WaitForMultipleObjects(n: u32, handles: *const HANDLE, all: BOOL, ms: u32) -> u32;
-    pub fn DuplicateHandle(
-        src_process: HANDLE,
-        src: HANDLE,
-        dst_process: HANDLE,
-        dst: *mut HANDLE,
-        access: u32,
-        inherit: BOOL,
-        options: u32,
-    ) -> BOOL;
+    pub fn DuplicateHandle(src_process: HANDLE, src: HANDLE, dst_process: HANDLE, dst: *mut HANDLE, access: u32, inherit: BOOL, options: u32) -> BOOL;
     pub fn SetHandleInformation(h: HANDLE, mask: u32, flags: u32) -> BOOL;
     pub fn GetHandleInformation(h: HANDLE, flags: *mut u32) -> BOOL;
-    pub fn CreateFileMappingW(
-        file: HANDLE,
-        sa: *const SECURITY_ATTRIBUTES,
-        protect: u32,
-        size_high: u32,
-        size_low: u32,
-        name: *const u16,
-    ) -> HANDLE;
+    pub fn CreateFileMappingW(file: HANDLE, sa: *const SECURITY_ATTRIBUTES, protect: u32, size_high: u32, size_low: u32, name: *const u16) -> HANDLE;
     pub fn MapViewOfFile(h: HANDLE, access: u32, off_high: u32, off_low: u32, size: usize) -> *mut c_void;
     pub fn UnmapViewOfFile(addr: *const c_void) -> BOOL;
     pub fn VirtualQuery(addr: *const c_void, info: *mut MEMORY_BASIC_INFORMATION, len: usize) -> usize;
     pub fn InitializeProcThreadAttributeList(list: *mut c_void, count: u32, flags: u32, size: *mut usize) -> BOOL;
-    pub fn UpdateProcThreadAttribute(
-        list: *mut c_void,
-        flags: u32,
-        attr: usize,
-        value: *const c_void,
-        size: usize,
-        prev: *mut c_void,
-        ret: *mut usize,
-    ) -> BOOL;
+    pub fn UpdateProcThreadAttribute(list: *mut c_void, flags: u32, attr: usize, value: *const c_void, size: usize, prev: *mut c_void, ret: *mut usize)
+    -> BOOL;
     pub fn DeleteProcThreadAttributeList(list: *mut c_void);
     pub fn ResumeThread(h: HANDLE) -> u32;
     pub fn TerminateProcess(h: HANDLE, code: u32) -> BOOL;
@@ -457,31 +427,11 @@ unsafe extern "system" {
     pub fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> BOOL;
     pub fn MulDiv(a: i32, b: i32, c: i32) -> i32;
     pub fn GetDynamicTimeZoneInformation(tz: *mut DYNAMIC_TIME_ZONE_INFORMATION) -> u32;
-    pub fn GetTimeZoneInformationForYear(
-        year: u16,
-        dtzi: *const DYNAMIC_TIME_ZONE_INFORMATION,
-        tzi: *mut TIME_ZONE_INFORMATION,
-    ) -> BOOL;
-    pub fn SystemTimeToTzSpecificLocalTimeEx(
-        tz: *const DYNAMIC_TIME_ZONE_INFORMATION,
-        utc: *const SYSTEMTIME,
-        local: *mut SYSTEMTIME,
-    ) -> BOOL;
-    pub fn TzSpecificLocalTimeToSystemTimeEx(
-        tz: *const DYNAMIC_TIME_ZONE_INFORMATION,
-        local: *const SYSTEMTIME,
-        utc: *mut SYSTEMTIME,
-    ) -> BOOL;
-    pub fn SystemTimeToTzSpecificLocalTime(
-        tz: *const TIME_ZONE_INFORMATION,
-        utc: *const SYSTEMTIME,
-        local: *mut SYSTEMTIME,
-    ) -> BOOL;
-    pub fn TzSpecificLocalTimeToSystemTime(
-        tz: *const TIME_ZONE_INFORMATION,
-        local: *const SYSTEMTIME,
-        utc: *mut SYSTEMTIME,
-    ) -> BOOL;
+    pub fn GetTimeZoneInformationForYear(year: u16, dtzi: *const DYNAMIC_TIME_ZONE_INFORMATION, tzi: *mut TIME_ZONE_INFORMATION) -> BOOL;
+    pub fn SystemTimeToTzSpecificLocalTimeEx(tz: *const DYNAMIC_TIME_ZONE_INFORMATION, utc: *const SYSTEMTIME, local: *mut SYSTEMTIME) -> BOOL;
+    pub fn TzSpecificLocalTimeToSystemTimeEx(tz: *const DYNAMIC_TIME_ZONE_INFORMATION, local: *const SYSTEMTIME, utc: *mut SYSTEMTIME) -> BOOL;
+    pub fn SystemTimeToTzSpecificLocalTime(tz: *const TIME_ZONE_INFORMATION, utc: *const SYSTEMTIME, local: *mut SYSTEMTIME) -> BOOL;
+    pub fn TzSpecificLocalTimeToSystemTime(tz: *const TIME_ZONE_INFORMATION, local: *const SYSTEMTIME, utc: *mut SYSTEMTIME) -> BOOL;
     pub fn SystemTimeToFileTime(st: *const SYSTEMTIME, ft: *mut FILETIME) -> BOOL;
     pub fn FileTimeToSystemTime(ft: *const FILETIME, st: *mut SYSTEMTIME) -> BOOL;
     pub fn GetUserPreferredUILanguages(flags: u32, count: *mut u32, buf: *mut u16, len: *mut u32) -> BOOL;
@@ -526,15 +476,7 @@ unsafe extern "system" {
     pub fn FreeSid(sid: PSID) -> *mut c_void;
     pub fn InitializeAcl(acl: *mut ACL, len: u32, revision: u32) -> BOOL;
     pub fn AddAccessAllowedAce(acl: *mut ACL, revision: u32, mask: u32, sid: PSID) -> BOOL;
-    pub fn RegGetValueW(
-        key: isize,
-        subkey: *const u16,
-        value: *const u16,
-        flags: u32,
-        kind: *mut u32,
-        data: *mut c_void,
-        len: *mut u32,
-    ) -> i32;
+    pub fn RegGetValueW(key: isize, subkey: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut c_void, len: *mut u32) -> i32;
 }
 
 #[link(name = "bcrypt", kind = "raw-dylib")]

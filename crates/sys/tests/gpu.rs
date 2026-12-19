@@ -128,7 +128,8 @@ fn shared_texture_crosses_devices() {
         return;
     }
     let producer = hardware("shared_texture_crosses_devices (GPU)").unwrap_or_else(|| Device::create(Driver::Warp, false).unwrap());
-    let consumer = if producer.adapter().unwrap().software { Device::create(Driver::Warp, false).unwrap() } else { Device::create(Driver::Hardware, false).unwrap() };
+    let consumer =
+        if producer.adapter().unwrap().software { Device::create(Driver::Warp, false).unwrap() } else { Device::create(Driver::Hardware, false).unwrap() };
     let shared = producer.create_shared_texture(96, 64).unwrap();
     let px = pattern(96, 64, 11);
     producer.upload(&shared.texture, &px, 96 * 4).unwrap();
@@ -155,7 +156,14 @@ fn presents_texture_in_own_window() {
     use rsm_sys::window::{Event, EventLoop, Window, WindowAttributes};
     let dev = hardware("presents_texture_in_own_window (GPU)").unwrap_or_else(|| Device::create(Driver::Warp, false).unwrap());
     let el = EventLoop::new().unwrap();
-    let attrs = WindowAttributes { title: "rsm-gpu-prueba".into(), size: (320, 200), position: Some((40, 40)), visible: true, activate: false, ..WindowAttributes::default() };
+    let attrs = WindowAttributes {
+        title: "rsm-gpu-prueba".into(),
+        size: (320, 200),
+        position: Some((40, 40)),
+        visible: true,
+        activate: false,
+        ..WindowAttributes::default()
+    };
     let win = Window::new(&el, &attrs).unwrap();
     let (w, h) = win.inner_size();
     let presenter = gpu::Presenter::new(&dev, &win, w, h).unwrap();
@@ -203,7 +211,14 @@ fn surface_handle_shows_foreign_drawing() {
     use rsm_sys::window::{Event, EventLoop, Window, WindowAttributes};
     let dev = hardware("surface_handle_shows_foreign_drawing (GPU)").unwrap_or_else(|| Device::create(Driver::Warp, false).unwrap());
     let el = EventLoop::new().unwrap();
-    let attrs = WindowAttributes { title: "rsm-gpu-superficie".into(), size: (320, 200), position: Some((80, 80)), visible: true, activate: false, ..WindowAttributes::default() };
+    let attrs = WindowAttributes {
+        title: "rsm-gpu-superficie".into(),
+        size: (320, 200),
+        position: Some((80, 80)),
+        visible: true,
+        activate: false,
+        ..WindowAttributes::default()
+    };
     let win = Window::new(&el, &attrs).unwrap();
     let (w, h) = win.inner_size();
     let producer = gpu::SurfaceProducer::new(&dev, w, h).unwrap();
@@ -324,7 +339,13 @@ fn decode(source: Arc<dyn ByteSource>, device: Option<&Device>) -> std::io::Resu
                     let comp = gpu::Compositor::new(dev)?;
                     let (cw, ch) = (vt.width() as f32, vt.height() as f32);
                     let uv = [fmt.crop_x as f32 / cw, fmt.crop_y as f32 / ch, (fmt.crop_x + fmt.width) as f32 / cw, (fmt.crop_y + fmt.height) as f32 / ch];
-                    let q = gpu::Quad { source: gpu::Source::Nv12(&vt, gpu::yuv_matrix(0, false)), uv, dst: [0.0, 0.0, fmt.width as f32, fmt.height as f32], clip: None, blend: false };
+                    let q = gpu::Quad {
+                        source: gpu::Source::Nv12(&vt, gpu::yuv_matrix(0, false)),
+                        uv,
+                        dst: [0.0, 0.0, fmt.width as f32, fmt.height as f32],
+                        clip: None,
+                        blend: false,
+                    };
                     comp.draw(dev, &out, Some([0.0; 4]), &[q])?;
                     let px = dev.read_back(&out)?;
                     let row = (fmt.height / 2) as usize * fmt.width as usize * 4;
@@ -420,10 +441,19 @@ fn child_body(chan: &Channel) {
     }
     let e = |e: std::io::Error| format!("{e}");
     let hw = Device::create(Driver::Hardware, false);
-    step(chan, "dispositivo_gpu", hw.as_ref().map_err(|x| x.to_string()).and_then(|d| d.adapter().map(|a| format!("{} (0x{:04x})", a.description, a.vendor_id)).map_err(e)));
+    step(
+        chan,
+        "dispositivo_gpu",
+        hw.as_ref().map_err(|x| x.to_string()).and_then(|d| d.adapter().map(|a| format!("{} (0x{:04x})", a.description, a.vendor_id)).map_err(e)),
+    );
     let warp = Device::create(Driver::Warp, false);
     step(chan, "dispositivo_warp", warp.as_ref().map(|_| String::new()).map_err(|x| x.to_string()));
-    step(chan, "compilar_hlsl", gpu::compile(gpu::BLIT_HLSL, "vs", ShaderStage::Vertex).and_then(|v| gpu::compile(gpu::BLIT_HLSL, "ps", ShaderStage::Pixel).map(|p| format!("{} + {} bytes", v.len(), p.len()))));
+    step(
+        chan,
+        "compilar_hlsl",
+        gpu::compile(gpu::BLIT_HLSL, "vs", ShaderStage::Vertex)
+            .and_then(|v| gpu::compile(gpu::BLIT_HLSL, "ps", ShaderStage::Pixel).map(|p| format!("{} + {} bytes", v.len(), p.len()))),
+    );
     let draw = |d: &Device| draw_roundtrip(d).map_err(e).and_then(|ok| if ok { Ok(String::new()) } else { Err("pixeles distintos".into()) });
     step(chan, "dibujar_gpu", hw.as_ref().map_err(|x| x.to_string()).and_then(draw));
     step(chan, "dibujar_warp", warp.as_ref().map_err(|x| x.to_string()).and_then(draw));
@@ -461,7 +491,9 @@ fn child_body(chan: &Channel) {
     }
     let shm = SharedMemory::open_received(SharedHandle(h.parse().unwrap_or(0)), len, SharedAccess::ReadOnly);
     let dxva = match (Device::create(Driver::Hardware, true), shm) {
-        (Ok(d), Ok(m)) => decode(Arc::new(Shared(m, len)), Some(&d)).map_err(e).and_then(|(n, g, _)| if g { Ok(format!("{n} fotogramas en la GPU")) } else { Err(format!("{n} fotogramas, no en la GPU")) }),
+        (Ok(d), Ok(m)) => decode(Arc::new(Shared(m, len)), Some(&d))
+            .map_err(e)
+            .and_then(|(n, g, _)| if g { Ok(format!("{n} fotogramas en la GPU")) } else { Err(format!("{n} fotogramas, no en la GPU")) }),
         (Err(x), _) => Err(e(x)),
         (_, Err(x)) => Err(format!("memoria compartida: {x}")),
     };
@@ -508,7 +540,14 @@ struct Run {
 
 fn run_child(data: &[u8], base: SandboxConfig, consumer: Option<&Device>, el: &rsm_sys::window::EventLoop) -> Run {
     // Una ventana por hijo: DirectComposition admite un solo objetivo por ventana.
-    let attrs = rsm_sys::window::WindowAttributes { title: "rsm-gpu-sandbox".into(), size: (200, 120), position: Some((120, 120)), visible: true, activate: false, ..Default::default() };
+    let attrs = rsm_sys::window::WindowAttributes {
+        title: "rsm-gpu-sandbox".into(),
+        size: (200, 120),
+        position: Some((120, 120)),
+        visible: true,
+        activate: false,
+        ..Default::default()
+    };
     let window = &rsm_sys::window::Window::new(el, &attrs).unwrap();
     let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
     tcp.set_nonblocking(true).unwrap();
@@ -533,7 +572,8 @@ fn run_child(data: &[u8], base: SandboxConfig, consumer: Option<&Device>, el: &r
     let shm = SharedMemory::create(data.len()).unwrap();
     shm.write(0, data).unwrap();
     let h = shm.share_with(child.as_handle(), SharedAccess::ReadOnly).unwrap();
-    let params = format!("{}\n{}\n{}\n{}\n{}", h.0, data.len(), tcp.local_addr().unwrap(), secret.display(), rsm_sys::system::system_directory().unwrap().display());
+    let params =
+        format!("{}\n{}\n{}\n{}\n{}", h.0, data.len(), tcp.local_addr().unwrap(), secret.display(), rsm_sys::system::system_directory().unwrap().display());
     let mut run = Run { lines: Vec::new(), shared_ok: None, surface_ok: None, leaked: false };
     let mut view: Option<gpu::SurfaceView> = None;
     // El canal se lee en otro hilo y este atiende los mensajes de la ventana mientras espera: con
@@ -647,7 +687,8 @@ fn run_child_retrying(data: &[u8], cfg: &SandboxConfig, consumer: Option<&Device
     for attempt in 1..=3 {
         let run = run_child(data, cfg.clone(), consumer, el);
         let broken = field(&run.lines, "canal|").is_some() || field(&run.lines, "red|").is_none();
-        let incomplete = must_work && consumer.is_some() && (run.shared_ok != Some(true) || run.surface_ok != Some(true) || !ok(&run.lines, "decodificar_dxva"));
+        let incomplete =
+            must_work && consumer.is_some() && (run.shared_ok != Some(true) || run.surface_ok != Some(true) || !ok(&run.lines, "decodificar_dxva"));
         if !broken {
             // Aunque se repita, el aislamiento de este intento debe ser completo.
             for k in ["red|", "archivo|", "listar|", "proceso|"] {
@@ -658,7 +699,10 @@ fn run_child_retrying(data: &[u8], cfg: &SandboxConfig, consumer: Option<&Device
         if !broken && !incomplete {
             return run;
         }
-        println!("   intento {attempt} incompleto (equipo cargado?): {:?}", run.lines.iter().filter(|l| l.contains("FALLA") || l.starts_with("canal|")).collect::<Vec<_>>());
+        println!(
+            "   intento {attempt} incompleto (equipo cargado?): {:?}",
+            run.lines.iter().filter(|l| l.contains("FALLA") || l.starts_with("canal|")).collect::<Vec<_>>()
+        );
         last = Some(run);
     }
     last.expect("al menos un intento")
@@ -711,22 +755,41 @@ fn gpu_sandbox_matrix() {
         ("+ codigo dinamico", with(|c| c.relax.dynamic_code = true)),
         ("+ AppContainer normal (no LPAC)", with(|c| c.less_privileged = false)),
         ("+ token sin restringir", with(|c| c.relax.unrestricted_token = true)),
-        ("todo relajado salvo win32k", with(|c| {
-            c.relax = Relax { capabilities: vec!["registryRead".into()], unrestricted_token: true, win32k: false, dynamic_code: true, non_microsoft_binaries: true };
-            c.less_privileged = false;
-        })),
+        (
+            "todo relajado salvo win32k",
+            with(|c| {
+                c.relax = Relax {
+                    capabilities: vec!["registryRead".into()],
+                    unrestricted_token: true,
+                    win32k: false,
+                    dynamic_code: true,
+                    non_microsoft_binaries: true,
+                };
+                c.less_privileged = false;
+            }),
+        ),
         ("propuesto: medios estricto + win32k", proposed()),
         ("renderer + win32k (sin registryRead)", {
             let mut c = proposed();
             c.relax.capabilities.clear();
             c
         }),
-        ("todo relajado", with(|c| {
-            c.relax = Relax { capabilities: vec!["registryRead".into()], unrestricted_token: true, win32k: true, dynamic_code: true, non_microsoft_binaries: true };
-            c.less_privileged = false;
-        })),
+        (
+            "todo relajado",
+            with(|c| {
+                c.relax = Relax {
+                    capabilities: vec!["registryRead".into()],
+                    unrestricted_token: true,
+                    win32k: true,
+                    dynamic_code: true,
+                    non_microsoft_binaries: true,
+                };
+                c.less_privileged = false;
+            }),
+        ),
     ];
-    let steps = ["d3d11.dll", "d3dcompiler_47.dll", "dispositivo_gpu", "dispositivo_warp", "compilar_hlsl", "dibujar_gpu", "dibujar_warp", "dcomp", "decodificar_dxva"];
+    let steps =
+        ["d3d11.dll", "d3dcompiler_47.dll", "dispositivo_gpu", "dispositivo_warp", "compilar_hlsl", "dibujar_gpu", "dibujar_warp", "dcomp", "decodificar_dxva"];
     let mut table = Vec::new();
     for (name, cfg) in profiles {
         let must = name.starts_with("propuesto:");

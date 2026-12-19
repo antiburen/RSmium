@@ -4,8 +4,8 @@
 //! JavaScript. Las reglas se consultan para los anos 1601 a 9999 (lo que admiten bien las
 //! funciones de Windows); fuera de ese rango se usan las del extremo mas cercano.
 
-use crate::w32::k32::{self, DYNAMIC_TIME_ZONE_INFORMATION, FILETIME, SYSTEMTIME, TIME_ZONE_INFORMATION};
 use crate::w32::check;
+use crate::w32::k32::{self, DYNAMIC_TIME_ZONE_INFORMATION, FILETIME, SYSTEMTIME, TIME_ZONE_INFORMATION};
 use std::io;
 
 const MS_PER_DAY: i64 = 86_400_000;
@@ -52,11 +52,7 @@ impl CivilTime {
     /// Inversa de [`CivilTime::from_ms`] (el dia de la semana no se usa).
     pub fn to_ms(&self) -> i64 {
         let days = days_from_civil(self.year, self.month, self.day);
-        days * MS_PER_DAY
-            + i64::from(self.hour) * 3_600_000
-            + i64::from(self.minute) * 60_000
-            + i64::from(self.second) * 1000
-            + i64::from(self.millisecond)
+        days * MS_PER_DAY + i64::from(self.hour) * 3_600_000 + i64::from(self.minute) * 60_000 + i64::from(self.second) * 1000 + i64::from(self.millisecond)
     }
 }
 

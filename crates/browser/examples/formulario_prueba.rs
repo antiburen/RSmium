@@ -68,7 +68,11 @@ fn main() {
                 }
             };
             let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
-            let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0).min(65536);
+            let len = head
+                .lines()
+                .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()))
+                .unwrap_or(0)
+                .min(65536);
             while buf.len() < head_end + len {
                 match s.read(&mut b) {
                     Ok(0) | Err(_) => break,
@@ -81,11 +85,15 @@ fn main() {
                 "/login" => LOGIN.to_string(),
                 "/registro" => SIGNUP.to_string(),
                 "/direccion" => ADDRESS.to_string(),
-                "/marco" => format!("<!doctype html><title>Marco</title><h1>Marco de otro origen</h1><iframe src=\"http://localhost:{port}/login\" width=500 height=400></iframe>"),
+                "/marco" => format!(
+                    "<!doctype html><title>Marco</title><h1>Marco de otro origen</h1><iframe src=\"http://localhost:{port}/login\" width=500 height=400></iframe>"
+                ),
                 "/entrar" => {
                     let user = field(&body, "usuario");
                     let n = field(&body, "clave").chars().count();
-                    format!("<!doctype html><meta charset=utf-8><title>Recibido {user} con clave de {n}</title><h1>Recibido: {user}, clave de {n} caracteres</h1>")
+                    format!(
+                        "<!doctype html><meta charset=utf-8><title>Recibido {user} con clave de {n}</title><h1>Recibido: {user}, clave de {n} caracteres</h1>"
+                    )
                 }
                 _ => "<!doctype html><title>no encontrado</title>".into(),
             };

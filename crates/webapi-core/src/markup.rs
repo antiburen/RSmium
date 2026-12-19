@@ -7,7 +7,7 @@ use crate::domcore;
 use crate::element::{HTML_NS, MATHML_NS, SVG_NS};
 use crate::exc::dom_err;
 use crate::obj::{DocInfo, ObjData};
-use rsm_dom::{Attribute, Atom, Document, Element, Namespace, NodeData, NodeId};
+use rsm_dom::{Atom, Attribute, Document, Element, Namespace, NodeData, NodeId};
 use rsm_js::{Runtime, Value};
 use std::rc::Rc;
 
@@ -57,7 +57,8 @@ fn esc(s: &str, attr: bool, out: &mut String) {
     }
 }
 
-const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr", "basefont", "bgsound", "frame", "keygen", "param"];
+const VOID: &[&str] =
+    &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr", "basefont", "bgsound", "frame", "keygen", "param"];
 
 /// Serializacion XML iterativa con declaraciones de espacio de nombres por defecto.
 pub(crate) fn xml_serialize(cx: &Cx, d: &Document, top: NodeId, out: &mut String) {
@@ -98,7 +99,13 @@ pub(crate) fn xml_serialize(cx: &Cx, d: &Document, top: NodeId, out: &mut String
                             out.push_str(&p.as_str());
                             out.push(':');
                         } else if let Some(ans) = a.namespace {
-                            let p = if ans == *rsm_dom::XLINK_NAMESPACE { "xlink" } else if ans == *rsm_dom::XML_NAMESPACE { "xml" } else { "ns1" };
+                            let p = if ans == *rsm_dom::XLINK_NAMESPACE {
+                                "xlink"
+                            } else if ans == *rsm_dom::XML_NAMESPACE {
+                                "xml"
+                            } else {
+                                "ns1"
+                            };
                             out.push_str(p);
                             out.push(':');
                         }
@@ -209,7 +216,14 @@ fn name_end(s: &str) -> usize {
 
 /// Analiza XML dentro de `parent` (documento o fragmento). `scopes` son los
 /// espacios de nombres heredados: (prefijo, uri).
-fn parse_xml_into(cx: &Cx, d: &mut Document, parent: NodeId, src: &str, inherited: Vec<(String, String)>, is_document: bool) -> Result<Vec<(NodeId, Option<Rc<str>>, Option<Rc<str>>)>, XmlErr> {
+fn parse_xml_into(
+    cx: &Cx,
+    d: &mut Document,
+    parent: NodeId,
+    src: &str,
+    inherited: Vec<(String, String)>,
+    is_document: bool,
+) -> Result<Vec<(NodeId, Option<Rc<str>>, Option<Rc<str>>)>, XmlErr> {
     let mut extras = Vec::new();
     let mut stack: Vec<(NodeId, String, Vec<(String, String)>)> = vec![(parent, String::new(), inherited)];
     let mut s = src;
@@ -353,7 +367,12 @@ fn parse_xml_into(cx: &Cx, d: &mut Document, parent: NodeId, src: &str, inherite
                     Some(p) => Some(lookup(p).ok_or(XmlErr)?),
                     None => None,
                 };
-                el.attributes.push(Attribute { namespace: ans.as_deref().map(Atom::new), prefix: ap.map(Atom::new), name: Atom::new(al), value: v.as_str().into() });
+                el.attributes.push(Attribute {
+                    namespace: ans.as_deref().map(Atom::new),
+                    prefix: ap.map(Atom::new),
+                    name: Atom::new(al),
+                    value: v.as_str().into(),
+                });
             }
             let id = d.create(NodeData::Element(el));
             if other.is_some() || prefix.is_some() {
@@ -488,7 +507,10 @@ fn parse_from_string(cx: &Cx, rt: &mut Runtime, text: &str, ty: &str) -> Res<Nod
             }
             Ok(doc)
         }
-        _ => Err(cx.type_error(rt, &format!("Failed to execute 'parseFromString' on 'DOMParser': The provided value '{ty}' is not a valid enum value of type DOMParserSupportedType."))),
+        _ => Err(cx.type_error(
+            rt,
+            &format!("Failed to execute 'parseFromString' on 'DOMParser': The provided value '{ty}' is not a valid enum value of type DOMParserSupportedType."),
+        )),
     }
 }
 

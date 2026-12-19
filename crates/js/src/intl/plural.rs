@@ -157,7 +157,8 @@ fn select_range(rt: &mut Runtime, a: Args) -> Res<Value> {
 
 fn resolved_options(rt: &mut Runtime, a: Args) -> Res<Value> {
     let p = this_pr(rt, a.this)?;
-    let mut props = vec![("locale", rt.str(&p.nf.locale)), ("type", rt.str(if p.ordinal { "ordinal" } else { "cardinal" })), ("notation", rt.str(p.nf.notation))];
+    let mut props =
+        vec![("locale", rt.str(&p.nf.locale)), ("type", rt.str(if p.ordinal { "ordinal" } else { "cardinal" })), ("notation", rt.str(p.nf.notation))];
     if p.nf.notation == "compact" {
         props.push(("compactDisplay", rt.str(p.nf.compact_display)));
     }

@@ -117,9 +117,10 @@ impl CachedResponse {
             return time::parse_http_date(exp).map(|e| (e - date).max(0)).unwrap_or(0);
         }
         if heuristically_cacheable(self.status)
-            && let Some(lm) = self.headers.get("last-modified").and_then(time::parse_http_date) {
-                return ((date - lm).max(0) / HEURISTIC_FRACTION).min(HEURISTIC_MAX);
-            }
+            && let Some(lm) = self.headers.get("last-modified").and_then(time::parse_http_date)
+        {
+            return ((date - lm).max(0) / HEURISTIC_FRACTION).min(HEURISTIC_MAX);
+        }
         0
     }
 
@@ -363,9 +364,10 @@ impl HttpCache {
         while g.mem_bytes > self.mem_budget {
             let Some((&t, _)) = g.mem_lru.iter().next() else { break };
             if let Some(k) = g.mem_lru.remove(&t)
-                && let Some(e) = g.mem.remove(&k) {
-                    g.mem_bytes -= e.size;
-                }
+                && let Some(e) = g.mem.remove(&k)
+            {
+                g.mem_bytes -= e.size;
+            }
         }
     }
 
@@ -377,10 +379,12 @@ impl HttpCache {
         let mut g = self.lock();
         self.insert_mem(&mut g, key, resp.clone());
         let (Some(dir), Some(name)) = (&self.dir, Self::file_name(key)) else { return };
-        if g.disk.len() >= MAX_DISK_ENTRIES && !g.disk.contains_key(&name)
-            && let Some((_, n)) = g.disk_lru.iter().next().map(|(a, b)| (*a, b.clone())) {
-                self.remove_disk(&mut g, &n);
-            }
+        if g.disk.len() >= MAX_DISK_ENTRIES
+            && !g.disk.contains_key(&name)
+            && let Some((_, n)) = g.disk_lru.iter().next().map(|(a, b)| (*a, b.clone()))
+        {
+            self.remove_disk(&mut g, &n);
+        }
         drop(g);
         let data = encode_entry(key, &resp);
         let path = dir.join(&name);
@@ -426,9 +430,10 @@ impl HttpCache {
             g.mem_lru.remove(&e.tick);
         }
         if let Some(name) = Self::file_name(key)
-            && g.disk.contains_key(&name) {
-                self.remove_disk(&mut g, &name);
-            }
+            && g.disk.contains_key(&name)
+        {
+            self.remove_disk(&mut g, &name);
+        }
     }
 
     /// Vacia memoria y disco.
@@ -448,12 +453,7 @@ impl HttpCache {
     pub fn clear_matching(&self, filter: &crate::ClearFilter) -> usize {
         let mut gone: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut g = self.lock();
-        let keys: Vec<String> = g
-            .mem
-            .iter()
-            .filter(|(k, e)| filter.cache_key_matches(k, e.resp.response_time))
-            .map(|(k, _)| k.clone())
-            .collect();
+        let keys: Vec<String> = g.mem.iter().filter(|(k, e)| filter.cache_key_matches(k, e.resp.response_time)).map(|(k, _)| k.clone()).collect();
         for k in keys {
             if let Some(e) = g.mem.remove(&k) {
                 g.mem_bytes -= e.size;

@@ -270,7 +270,16 @@ mod tests {
 
     #[test]
     fn roundtrip_and_stream() {
-        let it = Item::List(vec![Item::Undef, Item::Null, Item::Bool(true), Item::Num(-0.5), Item::Date(1e12), Item::Str(vec![0xD800, 65]), Item::Bytes(vec![1, 2]), Item::List(vec![])]);
+        let it = Item::List(vec![
+            Item::Undef,
+            Item::Null,
+            Item::Bool(true),
+            Item::Num(-0.5),
+            Item::Date(1e12),
+            Item::Str(vec![0xD800, 65]),
+            Item::Bytes(vec![1, 2]),
+            Item::List(vec![]),
+        ]);
         let b = it.to_bytes();
         assert_eq!(Item::decode(&b), Some(it.clone()));
         let mut s = Vec::new();

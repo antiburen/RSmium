@@ -211,7 +211,11 @@ mod tests {
         // Con `frame-ancestors`, `X-Frame-Options` no cuenta.
         assert!(allowed(&[("x-frame-options", "DENY"), ("content-security-policy", "frame-ancestors *")], page, &["https://x.example"]));
         // Varias politicas: deben permitirlo todas.
-        assert!(!allowed(&[("content-security-policy", "frame-ancestors *"), ("content-security-policy", "frame-ancestors 'none'")], page, &["https://x.example"]));
+        assert!(!allowed(
+            &[("content-security-policy", "frame-ancestors *"), ("content-security-policy", "frame-ancestors 'none'")],
+            page,
+            &["https://x.example"]
+        ));
         assert!(!allowed(&csp("frame-ancestors *, frame-ancestors 'self'"), page, &["https://x.example"]));
         // Un ancestro de origen opaco (aislado) solo pasa con `*`.
         let opaque = [Origin::new_opaque()];

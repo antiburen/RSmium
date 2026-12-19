@@ -109,8 +109,21 @@ pub(crate) fn check_trusted_attr(_cx: &Cx, _rt: &mut Runtime, _el: NodeId, _name
 /// Tipos MIME de JavaScript.
 pub(crate) fn is_js_mime(t: &str) -> bool {
     const JS: &[&str] = &[
-        "application/ecmascript", "application/javascript", "application/x-ecmascript", "application/x-javascript", "text/ecmascript", "text/javascript", "text/javascript1.0",
-        "text/javascript1.1", "text/javascript1.2", "text/javascript1.3", "text/javascript1.4", "text/javascript1.5", "text/jscript", "text/livescript", "text/x-ecmascript",
+        "application/ecmascript",
+        "application/javascript",
+        "application/x-ecmascript",
+        "application/x-javascript",
+        "text/ecmascript",
+        "text/javascript",
+        "text/javascript1.0",
+        "text/javascript1.1",
+        "text/javascript1.2",
+        "text/javascript1.3",
+        "text/javascript1.4",
+        "text/javascript1.5",
+        "text/jscript",
+        "text/livescript",
+        "text/x-ecmascript",
         "text/x-javascript",
     ];
     JS.contains(&t)
@@ -472,7 +485,11 @@ pub(crate) fn off_thread(cx: &Cx) -> Option<(Arc<dyn crate::host::ThreadServices
 /// funciones aplazadas no se compilan alli por adelantado (`Prepared::lazy_work`): en GitHub o
 /// DuckDuckGo quitaba de 50 a 150 ms al hilo de la pagina, pero dejaba 7-10 MB mas de memoria
 /// privada en el renderer, aun soltando lo no usado. Devuelve `false` si los hilos dejaron de existir.
-pub(crate) fn spawn_compile(cx: &Cx, (services, compiled): (Arc<dyn crate::host::ThreadServices>, Compiled), compile: impl FnOnce() -> Done + Send + 'static) -> bool {
+pub(crate) fn spawn_compile(
+    cx: &Cx,
+    (services, compiled): (Arc<dyn crate::host::ThreadServices>, Compiled),
+    compile: impl FnOnce() -> Done + Send + 'static,
+) -> bool {
     let job = move || {
         let done = compile();
         if let Ok(mut d) = compiled.lock() {

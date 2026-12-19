@@ -473,11 +473,7 @@ fn this_fd(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
 }
 fn fd_value(cx: &Cx, rt: &mut Runtime, v: Value, filename: Value) -> Res<FdValue> {
     if let Some(mut b) = blob_of(cx, rt, v) {
-        let name = if !filename.is_undefined() {
-            to_str(cx, rt, filename)?
-        } else {
-            b.file.as_ref().map_or_else(|| "blob".to_string(), |f| f.0.clone())
-        };
+        let name = if !filename.is_undefined() { to_str(cx, rt, filename)? } else { b.file.as_ref().map_or_else(|| "blob".to_string(), |f| f.0.clone()) };
         let lm = b.file.as_ref().map_or(0.0, |f| f.1);
         b.file = Some((name, lm));
         return Ok(FdValue::File(b));
@@ -524,7 +520,15 @@ fn decode_text(c: &mut CodecData, input: &[u8], stream: bool) -> Option<String> 
                 back += 1;
                 let b = data[i];
                 if b & 0xC0 != 0x80 {
-                    let need = if b >= 0xF0 { 4 } else if b >= 0xE0 { 3 } else if b >= 0xC0 { 2 } else { 1 };
+                    let need = if b >= 0xF0 {
+                        4
+                    } else if b >= 0xE0 {
+                        3
+                    } else if b >= 0xC0 {
+                        2
+                    } else {
+                        1
+                    };
                     if need > back {
                         cut = i;
                     }
@@ -639,7 +643,9 @@ fn reader_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
 }
 fn read_as(cx: &Cx, rt: &mut Runtime, call: &CallInfo, how: u8) -> HostResult {
     let Some(d) = reader_of(cx, rt, call.this) else { return Err(cx.type_error(rt, "Illegal invocation")) };
-    let Some(b) = blob_of(cx, rt, call.arg(0)) else { return Err(cx.type_error(rt, "Failed to execute 'readAs' on 'FileReader': parameter 1 is not of type 'Blob'.")) };
+    let Some(b) = blob_of(cx, rt, call.arg(0)) else {
+        return Err(cx.type_error(rt, "Failed to execute 'readAs' on 'FileReader': parameter 1 is not of type 'Blob'."));
+    };
     let enc = opt_str(cx, rt, call.arg(1))?;
     let generation = match cx.s.borrow_mut().objs.get_mut(d) {
         Some(ObjData::Reader(r)) => {
@@ -673,32 +679,40 @@ fn read_as(cx: &Cx, rt: &mut Runtime, call: &CallInfo, how: u8) -> HostResult {
             }
             reader_event(cx, rt, v, "loadstart", &b, 0)?;
             // Sin memoria para el resultado: estado final con el error, `error` y `loadend`.
-            let result: Res<Value> = (|| -> Res<Value> { Ok(match how {
-                0 => {
-                    let label = enc.as_deref().unwrap_or("utf-8");
-                    let e = rsm_html::encoding::Encoding::for_label(label.trim().as_bytes()).unwrap_or(rsm_html::encoding::Encoding::Utf8);
-                    let mut c = CodecData { encoding: e, fatal: false, ignore_bom: false, decoder: None, pending: Vec::new(), bom_seen: false };
-                    let s = decode_text(&mut c, &b.bytes, false).unwrap_or_default();
-                    rt.string(&s)?
-                }
-                1 => rt.array_buffer(&b.bytes).map_err(|e| cx.jerr(e))?,
-                2 => {
-                    let ty = if b.ty.is_empty() { "application/octet-stream".to_string() } else { b.ty.clone() };
-                    rt.string(&format!("data:{ty};base64,{}", crate::window_api::base64_encode(&b.bytes)))?
-                }
-                _ => {
-                    let u: Vec<u16> = b.bytes.iter().map(|&x| x as u16).collect();
-                    rt.string_utf16(&u)?
-                }
-            }) })();
-            let (ev, slot, val) = match result { Ok(r) => ("load", "result", r), Err(e) if cx.is_term(e) => return Err(e), Err(e) => ("error", "error", e) };
+            let result: Res<Value> = (|| -> Res<Value> {
+                Ok(match how {
+                    0 => {
+                        let label = enc.as_deref().unwrap_or("utf-8");
+                        let e = rsm_html::encoding::Encoding::for_label(label.trim().as_bytes()).unwrap_or(rsm_html::encoding::Encoding::Utf8);
+                        let mut c = CodecData { encoding: e, fatal: false, ignore_bom: false, decoder: None, pending: Vec::new(), bom_seen: false };
+                        let s = decode_text(&mut c, &b.bytes, false).unwrap_or_default();
+                        rt.string(&s)?
+                    }
+                    1 => rt.array_buffer(&b.bytes).map_err(|e| cx.jerr(e))?,
+                    2 => {
+                        let ty = if b.ty.is_empty() { "application/octet-stream".to_string() } else { b.ty.clone() };
+                        rt.string(&format!("data:{ty};base64,{}", crate::window_api::base64_encode(&b.bytes)))?
+                    }
+                    _ => {
+                        let u: Vec<u16> = b.bytes.iter().map(|&x| x as u16).collect();
+                        rt.string_utf16(&u)?
+                    }
+                })
+            })();
+            let (ev, slot, val) = match result {
+                Ok(r) => ("load", "result", r),
+                Err(e) if cx.is_term(e) => return Err(e),
+                Err(e) => ("error", "error", e),
+            };
             if let Some(d) = cx.obj_data(rt, v)
                 && let Some(ObjData::Reader(r)) = cx.s.borrow_mut().objs.get_mut(d)
             {
                 r.state = 2;
             }
             cx.slot_set(rt, v, slot, val)?;
-            if ev == "load" { reader_event(cx, rt, v, "progress", &b, b.bytes.len())?; }
+            if ev == "load" {
+                reader_event(cx, rt, v, "progress", &b, b.bytes.len())?;
+            }
             reader_event(cx, rt, v, ev, &b, b.bytes.len())?;
             reader_event(cx, rt, v, "loadend", &b, b.bytes.len())?;
             Ok(())
@@ -1022,7 +1036,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                         k,
                         match v {
                             crate::forms::Entry::Str(s) => FdValue::Str(s),
-                            crate::forms::Entry::EmptyFile => FdValue::File(BlobData { bytes: Rc::from(&[][..]), ty: "application/octet-stream".into(), file: Some((String::new(), 0.0)) }),
+                            crate::forms::Entry::EmptyFile => {
+                                FdValue::File(BlobData { bytes: Rc::from(&[][..]), ty: "application/octet-stream".into(), file: Some((String::new(), 0.0)) })
+                            }
                         },
                     ));
                 }
@@ -1150,7 +1166,12 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let fatal = dict_bool(cx, rt, call.arg(1), "fatal", false)?;
             let ignore_bom = dict_bool(cx, rt, call.arg(1), "ignoreBOM", false)?;
             let c = cx.c().get("TextDecoder");
-            cx.new_obj_for(rt, call, c, ObjData::TextCodec(Box::new(CodecData { encoding: enc, fatal, ignore_bom, decoder: None, pending: Vec::new(), bom_seen: false })))
+            cx.new_obj_for(
+                rt,
+                call,
+                c,
+                ObjData::TextCodec(Box::new(CodecData { encoding: enc, fatal, ignore_bom, decoder: None, pending: Vec::new(), bom_seen: false })),
+            )
         })
         .getter("encoding", |cx, rt, call| {
             let d = cx.obj_data(rt, call.this);
@@ -1175,7 +1196,12 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             } else {
                 match rt.buffer_bytes(call.arg(0)) {
                     Some(b) => b.to_vec(),
-                    None => return Err(cx.type_error(rt, "Failed to execute 'decode' on 'TextDecoder': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.")),
+                    None => {
+                        return Err(cx.type_error(
+                            rt,
+                            "Failed to execute 'decode' on 'TextDecoder': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.",
+                        ));
+                    }
                 }
             };
             let stream = dict_bool(cx, rt, call.arg(1), "stream", false)?;

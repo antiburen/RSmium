@@ -60,11 +60,7 @@ pub fn dom(markup: &str) -> Document {
             doc.set_attr(node, key, value);
         }
         doc.append(*stack.last().unwrap(), node).unwrap();
-        let void = ns == Namespace::Html
-            && [
-                "area", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr",
-            ]
-            .contains(&name);
+        let void = ns == Namespace::Html && ["area", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr"].contains(&name);
         if !self_closing && !void {
             stack.push(node);
         }

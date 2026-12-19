@@ -64,9 +64,10 @@ pub(crate) fn run(inner: Arc<Inner>, req: Request, tx: SyncSender<Event>, cancel
     let ctx = Ctx { cancel, idle: inner.config.read_timeout, deadline: Instant::now() + total };
     let mut f = Fetcher::new(inner.clone(), req, ctx);
     if let Err(e) = f.main(&sink)
-        && (!matches!(e, NetError::Cancelled) || !sink.cancel.load(Ordering::Relaxed)) {
-            let _ = sink.send(Event::Error(e));
-        }
+        && (!matches!(e, NetError::Cancelled) || !sink.cancel.load(Ordering::Relaxed))
+    {
+        let _ = sink.send(Event::Error(e));
+    }
     inner.maybe_persist();
 }
 
@@ -151,17 +152,7 @@ impl Resp {
     fn local(status: u16, mime: &str, body: BodySrc) -> Resp {
         let mut headers = Headers::new();
         headers.append("content-type", mime);
-        Resp {
-            status,
-            reason: "OK".into(),
-            headers,
-            version: HttpVersion::None,
-            remote: None,
-            tls: None,
-            from_cache: false,
-            body,
-            store: None,
-        }
+        Resp { status, reason: "OK".into(), headers, version: HttpVersion::None, remote: None, tls: None, from_cache: false, body, store: None }
     }
 
     fn from_cache(c: &CachedResponse) -> Resp {
@@ -258,9 +249,10 @@ impl Fetcher {
 
     fn main(&mut self, sink: &Sink) -> Result<(), NetError> {
         if let Method::Other(m) = &self.method
-            && Method::parse(m).is_none() {
-                return Err(NetError::Protocol("metodo no valido".into()));
-            }
+            && Method::parse(m).is_none()
+        {
+            return Err(NetError::Protocol("metodo no valido".into()));
+        }
         if self.req.url.has_credentials() && self.req.mode == Mode::Cors {
             return Err(NetError::Blocked(BlockReason::UrlCredentials));
         }
@@ -464,7 +456,8 @@ impl Fetcher {
         }
         if self.include_credentials(url) {
             let top = self.top_site(url);
-            let cctx = CookieContext { url, top_level_site: &top, same_site: self.same_site_ctx(url), http_api: true, storage_access: self.storage_access(url) };
+            let cctx =
+                CookieContext { url, top_level_site: &top, same_site: self.same_site_ctx(url), http_api: true, storage_access: self.storage_access(url) };
             if let Some(c) = self.inner.cookies.cookie_header(&cctx) {
                 h.append("cookie", &c);
             }
@@ -514,9 +507,8 @@ impl Fetcher {
         let key = cache::cache_key(&partition, url.without_fragment().as_str());
         let mut mode = self.req.cache;
         // Con estas cabeceras la respuesta no es la normal: ni se toma de la cache ni se guarda.
-        let conditional_author = ["if-modified-since", "if-none-match", "if-unmodified-since", "if-match", "if-range", "range"]
-            .iter()
-            .any(|n| self.author_headers.contains(n));
+        let conditional_author =
+            ["if-modified-since", "if-none-match", "if-unmodified-since", "if-match", "if-range", "range"].iter().any(|n| self.author_headers.contains(n));
         if mode == CacheMode::Default && conditional_author {
             mode = CacheMode::NoStore;
         }
@@ -555,37 +547,40 @@ impl Fetcher {
         let mut resp = self.network(url, &method, &send, &body)?;
         let response_time = time::now();
         if let Some(entry) = revalidate
-            && resp.status == 304 {
-                let updated = entry.updated_with(&resp.headers, request_time, response_time);
-                if cache::is_storable(updated.status, &self.author_headers, &updated.headers, false) {
-                    self.inner.cache.store(&key, updated.clone());
-                }
-                let mut r = Resp::from_cache(&updated);
-                // Las cookies del 304 si se procesan.
-                for v in resp.headers.get_all("set-cookie") {
-                    r.headers.push_raw("set-cookie".into(), v.to_string());
-                }
-                r.from_cache = false;
-                r.tls = resp.tls.take();
-                r.remote = resp.remote;
-                r.version = resp.version;
-                return Ok(r);
+            && resp.status == 304
+        {
+            let updated = entry.updated_with(&resp.headers, request_time, response_time);
+            if cache::is_storable(updated.status, &self.author_headers, &updated.headers, false) {
+                self.inner.cache.store(&key, updated.clone());
             }
+            let mut r = Resp::from_cache(&updated);
+            // Las cookies del 304 si se procesan.
+            for v in resp.headers.get_all("set-cookie") {
+                r.headers.push_raw("set-cookie".into(), v.to_string());
+            }
+            r.from_cache = false;
+            r.tls = resp.tls.take();
+            r.remote = resp.remote;
+            r.version = resp.version;
+            return Ok(r);
+        }
         if !self.method.is_safe() && resp.status < 400 {
             self.inner.cache.remove(&key);
             for target in cache::invalidation_targets(&resp.headers) {
                 if let Ok(t) = url.join(&target)
-                    && t.origin().same_origin(&url.origin()) {
-                        self.inner.cache.remove(&cache::cache_key(&partition, t.without_fragment().as_str()));
-                    }
+                    && t.origin().same_origin(&url.origin())
+                {
+                    self.inner.cache.remove(&cache::cache_key(&partition, t.without_fragment().as_str()));
+                }
             }
         }
         if cacheable
             && mode != CacheMode::NoStore
             && cache::is_storable(resp.status, &self.author_headers, &resp.headers, self.author_headers.contains("authorization"))
-            && let Some(vary) = cache::vary_values(&resp.headers, &headers) {
-                resp.store = Some(StorePlan { key, vary, request_time, response_time });
-            }
+            && let Some(vary) = cache::vary_values(&resp.headers, &headers)
+        {
+            resp.store = Some(StorePlan { key, vary, request_time, response_time });
+        }
         Ok(resp)
     }
 
@@ -612,9 +607,7 @@ impl Fetcher {
             };
             g.retain(|e| e.expires > now);
             let hit = g.iter().any(|e| {
-                e.key == pkey
-                    && (self.method.is_cors_safelisted() || e.method == self.method.as_str())
-                    && unsafe_h.iter().all(|h| e.headers.contains(h))
+                e.key == pkey && (self.method.is_cors_safelisted() || e.method == self.method.as_str()) && unsafe_h.iter().all(|h| e.headers.contains(h))
             });
             if hit {
                 return Ok(());
@@ -639,8 +632,7 @@ impl Fetcher {
             h.append("sec-fetch-dest", "empty");
         }
         let resp = self.network(url, &Method::Options, &h, &Body::Empty)?;
-        let age = policy::check_preflight(&origin, self.req.credentials, &self.method, &unsafe_h, resp.status, &resp.headers)
-            .map_err(NetError::Blocked)?;
+        let age = policy::check_preflight(&origin, self.req.credentials, &self.method, &unsafe_h, resp.status, &resp.headers).map_err(NetError::Blocked)?;
         drop(resp);
         if age > 0 {
             let mut g = match self.inner.preflight.lock() {
@@ -798,9 +790,7 @@ impl Fetcher {
         }
         let data: Arc<[u8]> = Arc::from(body.bytes());
         let mut stream = conn.open(fields, data).map_err(|e| (e, true))?;
-        let (status, headers) = stream
-            .wait_head(&self.ctx, self.limit(self.inner.config.response_timeout))
-            .map_err(|e| (e.error, e.retryable))?;
+        let (status, headers) = stream.wait_head(&self.ctx, self.limit(self.inner.config.response_timeout)).map_err(|e| (e.error, e.retryable))?;
         Ok(Resp {
             status,
             reason: String::new(),
@@ -837,18 +827,26 @@ impl Fetcher {
         if !resp.from_cache && matches!(url.scheme(), "http" | "https") {
             if self.include_credentials(&url) {
                 let top = self.top_site(&url);
-                let cctx = CookieContext { url: &url, top_level_site: &top, same_site: self.same_site_ctx(&url), http_api: true, storage_access: self.storage_access(&url) };
+                let cctx = CookieContext {
+                    url: &url,
+                    top_level_site: &top,
+                    same_site: self.same_site_ctx(&url),
+                    http_api: true,
+                    storage_access: self.storage_access(&url),
+                };
                 self.inner.cookies.store_response(&cctx, resp.headers.get_all("set-cookie"));
             }
             if url.scheme() == "https"
-                && let (Some(v), Some(h)) = (resp.headers.get("strict-transport-security"), url.host_str()) {
-                    self.inner.hsts.observe(h, v);
-                }
+                && let (Some(v), Some(h)) = (resp.headers.get("strict-transport-security"), url.host_str())
+            {
+                self.inner.hsts.observe(h, v);
+            }
         }
         if let Some(p) = resp.headers.get_combined("referrer-policy").and_then(|v| ReferrerPolicy::from_header(&v))
-            && matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
-                self.referrer_policy = Some(p);
-            }
+            && matches!(resp.status, 301 | 302 | 303 | 307 | 308)
+        {
+            self.referrer_policy = Some(p);
+        }
         let is_redirect = matches!(resp.status, 301 | 302 | 303 | 307 | 308) && resp.headers.contains("location");
         if !is_redirect || !matches!(url.scheme(), "http" | "https") {
             return Ok(Some(resp));
@@ -871,10 +869,7 @@ impl Fetcher {
         }
         if let Some(init) = &self.req.initiator {
             let tainting = self.response_tainting(&url);
-            if (self.req.mode == Mode::Cors || tainting == ResponseType::Cors)
-                && next.has_credentials()
-                && !init.same_origin(&next.origin())
-            {
+            if (self.req.mode == Mode::Cors || tainting == ResponseType::Cors) && next.has_credentials() && !init.same_origin(&next.origin()) {
                 return Err(NetError::Blocked(BlockReason::UrlCredentials));
             }
             if tainting == ResponseType::Cors {
@@ -885,8 +880,8 @@ impl Fetcher {
                 self.tainted = true;
             }
         }
-        let to_get = (matches!(resp.status, 301 | 302) && self.method == Method::Post)
-            || (resp.status == 303 && !matches!(self.method, Method::Get | Method::Head));
+        let to_get =
+            (matches!(resp.status, 301 | 302) && self.method == Method::Post) || (resp.status == 303 && !matches!(self.method, Method::Get | Method::Head));
         if to_get {
             self.method = Method::Get;
             self.body = Body::Empty;

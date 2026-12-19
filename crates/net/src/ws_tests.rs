@@ -53,7 +53,10 @@ fn handshake(s: &mut TcpStream, o: &Hs) -> String {
     let key = text.lines().find_map(|l| l.strip_prefix("Sec-WebSocket-Key: ")).unwrap().trim().to_string();
     let digest = hash(HashAlg::Sha1, format!("{key}{GUID}").as_bytes()).unwrap();
     let accept = if o.bad_accept { "AAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_string() } else { rsm_codec::base64::encode(&digest) };
-    let mut r = format!("HTTP/1.1 {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n", o.status.unwrap_or("101 Switching Protocols"));
+    let mut r = format!(
+        "HTTP/1.1 {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n",
+        o.status.unwrap_or("101 Switching Protocols")
+    );
     if let Some(p) = o.protocol {
         r.push_str(&format!("Sec-WebSocket-Protocol: {p}\r\n"));
     }
@@ -192,7 +195,8 @@ fn echo_text_binary_and_clean_close() {
             ws.close(Some(1000), "fin");
             closed_sent = true;
         }
-    }    let shown: Vec<String> = got.iter().map(|e| format!("{e:?}").chars().take(80).collect()).collect();
+    }
+    let shown: Vec<String> = got.iter().map(|e| format!("{e:?}").chars().take(80).collect()).collect();
     assert!(matches!(&got[0], WsEvent::Open { protocol, extensions } if protocol.is_empty() && extensions.is_empty()), "{shown:?}");
     assert!(matches!(&got[1], WsEvent::Text(t) if t == "hola"), "{shown:?}");
     assert!(matches!(&got[2], WsEvent::Binary(b) if b == &[1, 2, 3]));
@@ -293,7 +297,15 @@ fn hostile_servers_fail_the_connection() {
         ("continuacion suelta", frame(fr::OP_CONT, true, b"x"), 1002),
         ("control fragmentado", frame(fr::OP_PING, false, b"x"), 1002),
         ("cierre con codigo reservado", frame(fr::OP_CLOSE, true, &[0x03, 0xED]), 1002),
-        ("longitud absurda", { let mut v = vec![0x82, 127]; v.extend_from_slice(&(1u64 << 45).to_be_bytes()); v }, 1009),
+        (
+            "longitud absurda",
+            {
+                let mut v = vec![0x82, 127];
+                v.extend_from_slice(&(1u64 << 45).to_be_bytes());
+                v
+            },
+            1009,
+        ),
     ];
     for (name, bytes, code) in attacks {
         let srv = serve(move |mut s| {

@@ -68,7 +68,11 @@ fn links_navigate_with_the_right_disposition() {
 #[test]
 fn target_pseudo_class_and_initial_fragment() {
     let mut t = Test::new();
-    t.load_as("https://example.test/p#b", "text/html; charset=utf-8", b"<!DOCTYPE html><style>:target{color:red}</style><div style='height:3000px'></div><p id=b>b</p><div style='height:3000px'></div>");
+    t.load_as(
+        "https://example.test/p#b",
+        "text/html; charset=utf-8",
+        b"<!DOCTYPE html><style>:target{color:red}</style><div style='height:3000px'></div><p id=b>b</p><div style='height:3000px'></div>",
+    );
     t.tick(20);
     assert_eq!(t.style("b", "color"), "rgb(255, 0, 0)");
     assert_eq!(t.rect("b")[1], 0.0);
@@ -139,7 +143,8 @@ fn scrollbar_drag_and_sticky() {
 #[test]
 fn scrolling_reuses_pixels() {
     let mut t = Test::new();
-    let mut html = String::from("<!DOCTYPE html><body style='margin:0'><div style='position:fixed;right:20px;top:0;width:50px;height:50px;background:red'></div>");
+    let mut html =
+        String::from("<!DOCTYPE html><body style='margin:0'><div style='position:fixed;right:20px;top:0;width:50px;height:50px;background:red'></div>");
     for i in 0..200 {
         html.push_str(&format!("<p style='margin:0;height:30px'>linea {i}</p>"));
     }

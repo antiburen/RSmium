@@ -1,8 +1,5 @@
 use rsm_dom::{Document, NodeData, NodeId, QuirksMode};
-use rsm_html::{
-    parse_bytes, parse_document, parse_fragment, serialize, serialize_outer, Encoding, Notification,
-    ParseEvent, Parser, ParserOptions,
-};
+use rsm_html::{Encoding, Notification, ParseEvent, Parser, ParserOptions, parse_bytes, parse_document, parse_fragment, serialize, serialize_outer};
 
 fn opts() -> ParserOptions {
     ParserOptions::default()
@@ -128,10 +125,7 @@ fn script_pause_and_document_write() {
     assert_eq!(p.run(), ParseEvent::Done);
     assert!(!p.write("tarde"));
     let doc = p.document();
-    assert_eq!(
-        serialize(doc, body(doc)),
-        "<p>a<script>uno</script><i>w</i>b<script>dos</script><script>tres</script>QZc</p>"
-    );
+    assert_eq!(serialize(doc, body(doc)), "<p>a<script>uno</script><i>w</i>b<script>dos</script><script>tres</script>QZc</p>");
 }
 
 #[test]
@@ -196,7 +190,7 @@ fn encoding_detection() {
 
 #[test]
 fn legacy_cjk_documents() {
-    use rsm_html::encoding::{encode, Detection};
+    use rsm_html::encoding::{Detection, encode};
     let text = "日本語のページです。文字コードの判定をためします。ひらがなとカタカナと漢字。";
     let sjis = encode(Encoding::ShiftJis, text).into_owned();
     let mut page = b"<!doctype html><title>t</title><p>".to_vec();
@@ -265,10 +259,7 @@ fn late_meta_switches_on_the_fly_or_asks_for_restart() {
 fn quirks_modes() {
     assert_eq!(parse_document("<p>", opts()).quirks_mode, QuirksMode::Quirks);
     assert_eq!(parse_document("<!DOCTYPE html>", opts()).quirks_mode, QuirksMode::NoQuirks);
-    let d = parse_document(
-        "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" \"x\">",
-        opts(),
-    );
+    let d = parse_document("<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" \"x\">", opts());
     assert_eq!(d.quirks_mode, QuirksMode::LimitedQuirks);
     let srcdoc = ParserOptions { iframe_srcdoc: true, ..opts() };
     assert_eq!(parse_document("<p>", srcdoc).quirks_mode, QuirksMode::NoQuirks);
@@ -333,10 +324,7 @@ fn scripts_and_dom_changes_are_tolerated() {
 #[test]
 fn controls_keep_the_form_the_parser_saw() {
     // El `form` dentro de `table` queda vacio: el control se asocia, pero no es descendiente.
-    let d = parse_document(
-        "<table><form id=f><tr><td><input id=a><input id=b form=otro></table><input id=c>",
-        ParserOptions::default(),
-    );
+    let d = parse_document("<table><form id=f><tr><td><input id=a><input id=b form=otro></table><input id=c>", ParserOptions::default());
     let id = |s| d.element_by_id(s).unwrap();
     assert!(!d.ancestors(id("a")).any(|n| n == id("f")));
     assert_eq!(d.parser_form_owner(id("a")), Some(id("f")));
@@ -345,10 +333,7 @@ fn controls_keep_the_form_the_parser_saw() {
 
 #[test]
 fn foreign_attributes_have_namespace() {
-    let d = parse_document(
-        "<p xmlns=x id=p><svg id=s xmlns='http://www.w3.org/2000/svg' xlink:href='#a'>",
-        ParserOptions::default(),
-    );
+    let d = parse_document("<p xmlns=x id=p><svg id=s xmlns='http://www.w3.org/2000/svg' xlink:href='#a'>", ParserOptions::default());
     let ns = |id: &str, name: &str| {
         let e = d.element(d.element_by_id(id).unwrap()).unwrap();
         e.attributes.iter().find(|a| a.name == *name).unwrap().namespace.map(|n| n.as_str().to_string())

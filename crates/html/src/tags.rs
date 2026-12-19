@@ -53,26 +53,96 @@ impl N {
         use N::*;
         matches!(
             self,
-            Address | Applet | Area | Article | Aside | Base | Basefont | Bgsound | Blockquote
-                | Body | Br | Button | Caption | Center | Col | Colgroup | Dd | Details | Dir
-                | Div | Dl | Dt | Embed | Fieldset | Figcaption | Figure | Footer | Form | Frame
-                | Frameset | H1 | H2 | H3 | H4 | H5 | H6 | Head | Header | Hgroup | Hr | Html
-                | Iframe | Img | Input | Keygen | Li | Link | Listing | Main | Marquee | Menu
-                | Meta | Nav | Noembed | Noframes | Noscript | Object | Ol | P | Param
-                | Plaintext | Pre | Script | Search | Section | Select | Source | Style
-                | Summary | Table | Tbody | Td | Template | Textarea | Tfoot | Th | Thead
-                | Title | Tr | Track | Ul | Wbr | Xmp
+            Address
+                | Applet
+                | Area
+                | Article
+                | Aside
+                | Base
+                | Basefont
+                | Bgsound
+                | Blockquote
+                | Body
+                | Br
+                | Button
+                | Caption
+                | Center
+                | Col
+                | Colgroup
+                | Dd
+                | Details
+                | Dir
+                | Div
+                | Dl
+                | Dt
+                | Embed
+                | Fieldset
+                | Figcaption
+                | Figure
+                | Footer
+                | Form
+                | Frame
+                | Frameset
+                | H1
+                | H2
+                | H3
+                | H4
+                | H5
+                | H6
+                | Head
+                | Header
+                | Hgroup
+                | Hr
+                | Html
+                | Iframe
+                | Img
+                | Input
+                | Keygen
+                | Li
+                | Link
+                | Listing
+                | Main
+                | Marquee
+                | Menu
+                | Meta
+                | Nav
+                | Noembed
+                | Noframes
+                | Noscript
+                | Object
+                | Ol
+                | P
+                | Param
+                | Plaintext
+                | Pre
+                | Script
+                | Search
+                | Section
+                | Select
+                | Source
+                | Style
+                | Summary
+                | Table
+                | Tbody
+                | Td
+                | Template
+                | Textarea
+                | Tfoot
+                | Th
+                | Thead
+                | Title
+                | Tr
+                | Track
+                | Ul
+                | Wbr
+                | Xmp
         )
     }
 
     /// Elementos que se serializan sin hijos ni etiqueta de cierre.
     pub(crate) fn is_void(self) -> bool {
         use N::*;
-        matches!(
-            self,
-            Area | Base | Basefont | Bgsound | Br | Col | Embed | Frame | Hr | Img | Input
-                | Keygen | Link | Meta | Param | Source | Track | Wbr
-        )
+        matches!(self, Area | Base | Basefont | Bgsound | Br | Col | Embed | Frame | Hr | Img | Input | Keygen | Link | Meta | Param | Source | Track | Wbr)
     }
 }
 

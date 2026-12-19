@@ -36,17 +36,12 @@ fn text_positions_round_trip() {
         return;
     }
     for (dir, text) in [
-        (
-            "ltr",
-            "hola   mundo con\n varias palabras  que saltan de linea",
-        ),
+        ("ltr", "hola   mundo con\n varias palabras  que saltan de linea"),
         ("rtl", "שלום עולם טוב"),
         ("ltr", "uno שלום dos"),
         ("ltr", "fin con ligaduras e\u{301} y ñ 👩‍👩‍👧 x"),
     ] {
-        let p = page(&format!(
-            "<div id=t dir={dir} style=\"width:150px\">{text}</div>"
-        ));
+        let p = page(&format!("<div id=t dir={dir} style=\"width:150px\">{text}</div>"));
         let n = p.doc.get(p.id("t")).unwrap().first_child().unwrap();
         let mut seen = 0;
         for (i, c) in text.char_indices() {
@@ -65,31 +60,18 @@ fn text_positions_round_trip() {
                 let near = at.offset == i || (next..=next + 2).contains(&at.offset);
                 assert!(near, "{text}: {i} -> {at:?}");
             }
-            let caret = p
-                .layout
-                .caret_rect(TextPosition { node: n, offset: i })
-                .unwrap();
+            let caret = p.layout.caret_rect(TextPosition { node: n, offset: i }).unwrap();
             // Entre dos direcciones, el cursor puede ir tambien junto al caracter anterior.
             let before = text[..i].char_indices().next_back().map_or(i, |p| p.0);
             let near = p.layout.range_rects(n, before..i);
-            let edge = near
-                .iter()
-                .chain([r])
-                .any(|r| (caret.x - r.x).abs() < 0.1 || (caret.x - r.right()).abs() < 0.1);
+            let edge = near.iter().chain([r]).any(|r| (caret.x - r.x).abs() < 0.1 || (caret.x - r.right()).abs() < 0.1);
             assert!(edge && caret.h > 0.0, "{text}: {i} {caret:?} {r:?}");
             seen += 1;
         }
         assert!(seen > 5);
         // Fuera del texto, la posicion mas cercana.
         assert!(p.layout.position_at(&p.doc, 149.0, 1.0).is_some());
-        assert!(
-            p.layout
-                .caret_rect(TextPosition {
-                    node: n,
-                    offset: text.len()
-                })
-                .is_some()
-        );
+        assert!(p.layout.caret_rect(TextPosition { node: n, offset: text.len() }).is_some());
     }
 }
 
@@ -181,10 +163,7 @@ fn viewport_change_relayouts_and_memory_is_reclaimed() {
         assert_eq!(s.shaped, 0);
     }
     let after = p.layout.memory_usage();
-    assert!(
-        after.fragments < before.fragments * 6,
-        "{before:?} {after:?}"
-    );
+    assert!(after.fragments < before.fragments * 6, "{before:?} {after:?}");
     let mut d = p.styles.device().clone();
     d.width = 300.0;
     p.styles.set_device(d);

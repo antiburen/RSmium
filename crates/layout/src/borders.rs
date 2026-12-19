@@ -19,12 +19,7 @@ struct Edge {
     side: u8,
 }
 
-const EMPTY: Edge = Edge {
-    width: 0.0,
-    rank: 0,
-    bx: NONE,
-    side: 0,
-};
+const EMPTY: Edge = Edge { width: 0.0, rank: 0, bx: NONE, side: 0 };
 
 /// `hidden` suprime cualquier otro borde.
 const HIDDEN: u8 = u8::MAX;
@@ -54,12 +49,7 @@ impl Edge {
             2 => (s.border_bottom_style, w.b),
             _ => (s.border_left_style, w.l),
         };
-        Self {
-            width,
-            rank: rank(style),
-            bx,
-            side,
-        }
+        Self { width, rank: rank(style), bx, side }
     }
 
     /// Gana el oculto, despues el mas ancho y despues el de estilo mas marcado; a igualdad se
@@ -99,14 +89,7 @@ impl Grid {
         let mut add = |row, col, vertical, e: &Edge| {
             if e.used() > 0.0 {
                 let (width, bx, side) = (e.width, e.bx, e.side);
-                v.push(CollapsedLine {
-                    row,
-                    col,
-                    vertical,
-                    width,
-                    bx,
-                    side,
-                });
+                v.push(CollapsedLine { row, col, vertical, width, bx, side });
             }
         };
         for (i, e) in self.ver.iter().enumerate() {
@@ -122,13 +105,7 @@ impl Grid {
 /// Resuelve los conflictos y devuelve la rejilla y el borde exterior de la tabla.
 pub(crate) fn collapse(e: &Engine, table: u32, m: &Model) -> (Grid, Sides) {
     let (rows, cols) = (m.rows.len(), m.columns);
-    let mut g = Grid {
-        rows,
-        cols,
-        ver: Vec::new(),
-        hor: Vec::new(),
-        cells: Vec::new(),
-    };
+    let mut g = Grid { rows, cols, ver: Vec::new(), hor: Vec::new(), cells: Vec::new() };
     if rows.saturating_mul(cols + 1) > MAX_CELLS {
         return (g, Sides::default());
     }
@@ -182,25 +159,12 @@ pub(crate) fn collapse(e: &Engine, table: u32, m: &Model) -> (Grid, Sides) {
             let (z, r) = (c.row + c.rows, c.col + c.cols);
             let side = |col: usize| max(&mut (c.row..z).map(|x| &g.ver[x * (cols + 1) + col]));
             let edge = |row: usize| max(&mut g.hor[row * cols + c.col..row * cols + r].iter());
-            Sides {
-                t: edge(c.row),
-                b: edge(z),
-                l: side(c.col),
-                r: side(r),
-            }
+            Sides { t: edge(c.row), b: edge(z), l: side(c.col), r: side(r) }
         })
         .collect();
     if rows == 0 || cols == 0 {
         let b = style_border(style(table));
-        return (
-            g,
-            Sides {
-                t: b.t / 2.0,
-                r: b.r / 2.0,
-                b: b.b / 2.0,
-                l: b.l / 2.0,
-            },
-        );
+        return (g, Sides { t: b.t / 2.0, r: b.r / 2.0, b: b.b / 2.0, l: b.l / 2.0 });
     }
     let outer = Sides {
         t: max(&mut g.hor[..cols].iter()),

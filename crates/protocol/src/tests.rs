@@ -66,9 +66,27 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             history_length: 3,
             time_origin_ms: 1_700_000_000_000,
         },
-        ToRenderer::FrameContext { page: 4, doc: 9, tab: 1, depth: 1, origin: "https://b.example".into(), base: String::new(), sandbox: sandbox::ON | sandbox::SCRIPTS, name: "mapa".into(), cookies_blocked: true, no_scrollbars: true },
+        ToRenderer::FrameContext {
+            page: 4,
+            doc: 9,
+            tab: 1,
+            depth: 1,
+            origin: "https://b.example".into(),
+            base: String::new(),
+            sandbox: sandbox::ON | sandbox::SCRIPTS,
+            name: "mapa".into(),
+            cookies_blocked: true,
+            no_scrollbars: true,
+        },
         ToRenderer::FrameLoaded { page: 1, doc: 2, frame: 3 },
-        ToRenderer::FrameMessage { page: 1, doc: 2, source: WindowRef::Child { frame: 3 }, origin: "null".into(), data: Bytes(vec![1, 2]), ports: vec![(1, 2)] },
+        ToRenderer::FrameMessage {
+            page: 1,
+            doc: 2,
+            source: WindowRef::Child { frame: 3 },
+            origin: "null".into(),
+            data: Bytes(vec![1, 2]),
+            ports: vec![(1, 2)],
+        },
         ToRenderer::PortMessage { page: 1, doc: 2, port: 1 << 63, data: Bytes(vec![0]), ports: vec![] },
         ToRenderer::FrameRendered { page: 1, rendered: false },
         ToRenderer::Idb { page: 1, doc: 2, ctx: 3, data: Bytes(vec![1, 0, 0, 0, 1]) },
@@ -148,13 +166,26 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::FrameRequest { page: 1 },
         ToBrowser::Frozen { page: 1, doc: 2, ok: true },
         ToBrowser::FrameNavigate {
-            page: 1, doc: 2, frame: 3, url: "about:srcdoc".into(), srcdoc: Some("<p>hola".into()), name: "n".into(),
-            sandbox: sandbox::parse(Some("allow-scripts allow-forms")), referrer_policy: ReferrerPolicy::NoReferrer, replace: false, no_scrollbars: true,
+            page: 1,
+            doc: 2,
+            frame: 3,
+            url: "about:srcdoc".into(),
+            srcdoc: Some("<p>hola".into()),
+            name: "n".into(),
+            sandbox: sandbox::parse(Some("allow-scripts allow-forms")),
+            referrer_policy: ReferrerPolicy::NoReferrer,
+            replace: false,
+            no_scrollbars: true,
         },
         ToBrowser::FrameDetach { page: 1, doc: 2, frame: 3 },
         ToBrowser::FramePlacements {
             page: 1,
-            frames: vec![FramePlacement { frame: 3, rect: Rect::new(10, -20, 300, 150), clip: Rect::new(10, 0, 300, 130), covers: vec![Rect::new(0, 0, 50, 20)] }],
+            frames: vec![FramePlacement {
+                frame: 3,
+                rect: Rect::new(10, -20, 300, 150),
+                clip: Rect::new(10, 0, 300, 130),
+                covers: vec![Rect::new(0, 0, 50, 20)],
+            }],
         },
         ToBrowser::PostMessage { page: 1, doc: 2, target: WindowRef::Parent {}, target_origin: "*".into(), data: Bytes(vec![7; 16]), ports: vec![(3, 4)] },
         ToBrowser::PortMessage { page: 1, doc: 2, port: 3, data: Bytes(vec![0]), ports: vec![(5, 6)] },
@@ -162,8 +193,16 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::FrameRendered { page: 1, doc: 2, frame: 3, rendered: true },
         ToBrowser::Idb { page: 1, doc: 2, ctx: 0, data: Bytes(vec![9; 8]) },
         ToBrowser::NavigateFrame {
-            page: 1, doc: 2, window: Some(WindowRef::Frame { id: 8 }), name: String::new(), url: "https://a.example/".into(), method: "GET".into(),
-            body: None, content_type: None, user_gesture: true, replace: false,
+            page: 1,
+            doc: 2,
+            window: Some(WindowRef::Frame { id: 8 }),
+            name: String::new(),
+            url: "https://a.example/".into(),
+            method: "GET".into(),
+            body: None,
+            content_type: None,
+            user_gesture: true,
+            replace: false,
         },
         ToBrowser::WsOpen { page: 1, doc: 2, socket: 3, url: "wss://a.example/s".into(), protocols: vec!["a".into(), "b".into()] },
         ToBrowser::WsSend { page: 1, doc: 2, socket: 3, binary: false, data: Bytes(b"hola".to_vec()) },
@@ -346,7 +385,16 @@ fn surface_layout() {
 #[test]
 fn frame_messages_are_bounded() {
     let nav = |name: &str, sandbox: u32| ToBrowser::FrameNavigate {
-        page: 1, doc: 1, frame: 1, url: "about:blank".into(), srcdoc: None, name: name.into(), sandbox, referrer_policy: ReferrerPolicy::Default, replace: false, no_scrollbars: false,
+        page: 1,
+        doc: 1,
+        frame: 1,
+        url: "about:blank".into(),
+        srcdoc: None,
+        name: name.into(),
+        sandbox,
+        referrer_policy: ReferrerPolicy::Default,
+        replace: false,
+        no_scrollbars: false,
     };
     assert!(nav("ok", 0).validate().is_ok());
     assert!(nav(&"n".repeat(limits::MAX_FRAME_NAME + 1), 0).validate().is_err());
@@ -365,12 +413,21 @@ fn frame_messages_are_bounded() {
     assert_eq!(ToBrowser::decode(&m.encode()).unwrap(), m);
     let place = |n: usize, covers: usize| ToBrowser::FramePlacements {
         page: 1,
-        frames: (0..n).map(|i| FramePlacement { frame: i as u32, rect: Rect::new(0, 0, 1, 1), clip: Rect::new(0, 0, 1, 1), covers: vec![Rect::new(0, 0, 1, 1); covers] }).collect(),
+        frames: (0..n)
+            .map(|i| FramePlacement { frame: i as u32, rect: Rect::new(0, 0, 1, 1), clip: Rect::new(0, 0, 1, 1), covers: vec![Rect::new(0, 0, 1, 1); covers] })
+            .collect(),
     };
     assert!(place(limits::MAX_FRAMES_PER_DOCUMENT, 1).validate().is_ok());
     assert!(place(limits::MAX_FRAMES_PER_DOCUMENT + 1, 0).validate().is_err());
     assert!(place(1, limits::MAX_FRAME_COVERS + 1).validate().is_err());
-    let post = |origin: &str| ToBrowser::PostMessage { page: 1, doc: 1, target: WindowRef::Top {}, target_origin: origin.into(), data: Bytes(Vec::new()), ports: Vec::new() };
+    let post = |origin: &str| ToBrowser::PostMessage {
+        page: 1,
+        doc: 1,
+        target: WindowRef::Top {},
+        target_origin: origin.into(),
+        data: Bytes(Vec::new()),
+        ports: Vec::new(),
+    };
     assert!(post("*").validate().is_ok() && post("").validate().is_err());
     // El atributo `sandbox`: vacio lo quita todo; sin atributo no hay aislamiento.
     assert_eq!(sandbox::parse(None), 0);
@@ -403,7 +460,12 @@ fn websocket_messages_are_bounded() {
     let send = |n: usize| ToBrowser::WsSend { page: 1, doc: 1, socket: 1, binary: true, data: Bytes(vec![0; n]) };
     assert!(send(limits::MAX_WS_MESSAGE).validate().is_ok() && send(limits::MAX_WS_MESSAGE + 1).validate().is_err());
     let close = |code: Option<u16>, reason: &str| ToBrowser::WsClose { page: 1, doc: 1, socket: 1, code, reason: reason.into() };
-    assert!(close(None, "").validate().is_ok() && close(Some(1000), "ok").validate().is_ok() && close(Some(3000), "").validate().is_ok() && close(Some(4999), "").validate().is_ok());
+    assert!(
+        close(None, "").validate().is_ok()
+            && close(Some(1000), "ok").validate().is_ok()
+            && close(Some(3000), "").validate().is_ok()
+            && close(Some(4999), "").validate().is_ok()
+    );
     for bad in [999, 1001, 1005, 1006, 2999, 5000] {
         assert!(close(Some(bad), "").validate().is_err(), "{bad}");
     }

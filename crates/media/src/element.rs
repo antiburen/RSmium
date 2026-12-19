@@ -79,7 +79,10 @@ pub struct Markup {
 pub enum Command {
     Play,
     Pause,
-    Seek { ticks: i64, seq: u32 },
+    Seek {
+        ticks: i64,
+        seq: u32,
+    },
     Rate(f64),
     Volume(f64, bool),
     /// Si la imagen se ve.
@@ -92,18 +95,34 @@ pub enum Command {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Update {
     /// `duration` < 0: desconocida. Tiempos en unidades de 100 ns.
-    Metadata { duration: i64, width: u32, height: u32, has_audio: bool, has_video: bool, seekable: bool },
+    Metadata {
+        duration: i64,
+        width: u32,
+        height: u32,
+        has_audio: bool,
+        has_video: bool,
+        seekable: bool,
+    },
     Ready(u8),
     /// Solo cambia la duracion (`MediaSource.duration`), en segundos y exacta (la pagina ve el
     /// mismo `double`); infinita o NaN: desconocida.
     Duration(f64),
-    Buffered { ranges: Vec<(i64, i64)>, done: bool },
-    Seeked { seq: u32, ticks: i64 },
+    Buffered {
+        ranges: Vec<(i64, i64)>,
+        done: bool,
+    },
+    Seeked {
+        seq: u32,
+        ticks: i64,
+    },
     Ended,
     /// El reproductor llego al final con `loop` y ya volvio al principio por su cuenta.
     Looped,
     /// Codigo de `MediaError` (2 red, 3 decodificacion, 4 fuente no admitida).
-    Error { code: u8, message: String },
+    Error {
+        code: u8,
+        message: String,
+    },
 }
 
 /// Lo que hay que hacer, en orden.
@@ -115,7 +134,10 @@ pub enum Out {
     Resolve(Vec<u32>),
     Reject(Vec<u32>, Refusal),
     /// Sustituye al reproductor por otro para esta URL.
-    Open { url: String, mime: String },
+    Open {
+        url: String,
+        mime: String,
+    },
     Close,
     Command(Command),
 }
@@ -344,7 +366,8 @@ impl Element {
                 self.fire("timeupdate");
             }
         }
-        let keep = Element { default_rate: self.default_rate, rate: self.default_rate, volume: self.volume, muted: self.muted, seq: self.seq, ..Element::default() };
+        let keep =
+            Element { default_rate: self.default_rate, rate: self.default_rate, volume: self.volume, muted: self.muted, seq: self.seq, ..Element::default() };
         let out = std::mem::take(&mut self.out);
         let changed = self.rate != self.default_rate;
         *self = Element { out, explicit, ..keep };
@@ -965,7 +988,7 @@ mod tests {
         e.take();
         e.update(Update::Ended, &m, true, Some(10 * TICKS));
         assert_eq!(log(&mut e), ["seeking"]);
-        assert!(!e.paused && !e.ended);        // La vuelta que hace el reproductor por su cuenta (con la pagina ocupada).
+        assert!(!e.paused && !e.ended); // La vuelta que hace el reproductor por su cuenta (con la pagina ocupada).
         let mut e = loaded(&m);
         e.play(&m, None, true, Some(0));
         e.take();

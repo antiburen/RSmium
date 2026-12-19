@@ -439,7 +439,8 @@ impl Demuxer {
         unsafe { com_call!(self.reader.as_ptr(), 4, fn(u32, i32) -> HRESULT, READER_ALL_STREAMS, 0) };
         let mut pv = PROPVARIANT::default();
         // SAFETY: GetPresentationAttribute es la posicion 12; un VT_UI8 no necesita liberarse.
-        let hr = unsafe { com_call!(self.reader.as_ptr(), 12, fn(u32, *const GUID, *mut PROPVARIANT) -> HRESULT, READER_MEDIASOURCE, &MF_PD_DURATION, &mut pv) };
+        let hr =
+            unsafe { com_call!(self.reader.as_ptr(), 12, fn(u32, *const GUID, *mut PROPVARIANT) -> HRESULT, READER_MEDIASOURCE, &MF_PD_DURATION, &mut pv) };
         if hr >= 0 && pv.vt == com::VT_UI8 {
             self.duration = i64::try_from(pv.value).ok().filter(|d| *d > 0);
         }
@@ -526,7 +527,12 @@ impl Demuxer {
     /// Como [`Self::video_decoder`], con `threads` hilos de decodificacion.
     pub fn video_decoder_with(&self, index: u32, threads: u32) -> io::Result<VideoDecoder> {
         let info = self.streams.iter().find(|s| s.index == index && s.kind == StreamKind::Video).ok_or_else(|| invalid("flujo de video inexistente"))?;
-        if info.width == 0 || info.height == 0 || info.width > MAX_VIDEO_SIDE || info.height > MAX_VIDEO_SIDE || u64::from(info.width) * u64::from(info.height) > MAX_VIDEO_PIXELS {
+        if info.width == 0
+            || info.height == 0
+            || info.width > MAX_VIDEO_SIDE
+            || info.height > MAX_VIDEO_SIDE
+            || u64::from(info.width) * u64::from(info.height) > MAX_VIDEO_PIXELS
+        {
             return Err(invalid("tamano de video no admitido"));
         }
         let (dll, clsid) = info.codec.decoder().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "codec de video sin decodificador"))?;
@@ -542,7 +548,12 @@ impl Demuxer {
     /// NV12 de ese dispositivo; `with_data` los copia a memoria (lento: solo para comprobar).
     pub fn video_decoder_gpu(&self, index: u32, device: &crate::gpu::Device) -> io::Result<VideoDecoder> {
         let info = self.streams.iter().find(|s| s.index == index && s.kind == StreamKind::Video).ok_or_else(|| invalid("flujo de video inexistente"))?;
-        if info.width == 0 || info.height == 0 || info.width > MAX_VIDEO_SIDE || info.height > MAX_VIDEO_SIDE || u64::from(info.width) * u64::from(info.height) > MAX_VIDEO_PIXELS {
+        if info.width == 0
+            || info.height == 0
+            || info.width > MAX_VIDEO_SIDE
+            || info.height > MAX_VIDEO_SIDE
+            || u64::from(info.width) * u64::from(info.height) > MAX_VIDEO_PIXELS
+        {
             return Err(invalid("tamano de video no admitido"));
         }
         let (dll, clsid) = info.codec.decoder().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "codec de video sin decodificador"))?;
@@ -1059,7 +1070,15 @@ impl VideoDecoder {
             match self.mft.output(own.as_ref())? {
                 Output::Sample(sample) => {
                     let (time, duration) = sample_time(&sample);
-                    return Ok(Some(VideoFrame { time, duration, format, sample: Some(sample), pool: self.pool.clone(), generation: self.generation, reusable: !provides }));
+                    return Ok(Some(VideoFrame {
+                        time,
+                        duration,
+                        format,
+                        sample: Some(sample),
+                        pool: self.pool.clone(),
+                        generation: self.generation,
+                        reusable: !provides,
+                    }));
                 }
                 Output::NeedInput => {
                     if let Some(s) = own {

@@ -44,10 +44,7 @@ fn read_req(s: &mut TcpStream) -> Option<Req> {
         }
     }
     let head = String::from_utf8_lossy(&buf).to_string();
-    let len = head
-        .lines()
-        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
-        .unwrap_or(0);
+    let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
     let mut body = vec![0u8; len];
     s.read_exact(&mut body).ok()?;
     Some(Req { head, body })
@@ -112,8 +109,7 @@ fn respond(s: &mut TcpStream, status: &str, headers: &[(&str, &str)], body: &[u8
 }
 
 fn client() -> Client {
-    Client::new(Config { response_timeout: Duration::from_secs(5), read_timeout: Duration::from_secs(5), ..Config::default() })
-        .unwrap()
+    Client::new(Config { response_timeout: Duration::from_secs(5), read_timeout: Duration::from_secs(5), ..Config::default() }).unwrap()
 }
 
 /// Cliente que ya autorizo HTTP en 127.0.0.1.
@@ -490,11 +486,7 @@ fn cors_and_preflight() {
             return respond(
                 s,
                 "204 No Content",
-                &[
-                    ("Access-Control-Allow-Origin", "https://app.example"),
-                    ("Access-Control-Allow-Methods", "PUT"),
-                    ("Access-Control-Allow-Headers", "x-token"),
-                ],
+                &[("Access-Control-Allow-Origin", "https://app.example"), ("Access-Control-Allow-Methods", "PUT"), ("Access-Control-Allow-Headers", "x-token")],
                 b"",
             );
         }
@@ -657,11 +649,7 @@ fn persistence_and_incognito() {
 #[test]
 fn explicit_proxy_absolute_form() {
     let srv = serve(|s, req, _| respond(s, "200 OK", &[], req.line().as_bytes()));
-    let c = Client::new(Config {
-        proxy: Some(Proxy { host: "127.0.0.1".into(), port: srv.addr.port() }),
-        ..Config::default()
-    })
-    .unwrap();
+    let c = Client::new(Config { proxy: Some(Proxy { host: "127.0.0.1".into(), port: srv.addr.port() }), ..Config::default() }).unwrap();
     c.allow_http("origin.example");
     let (_, b, _) = c.fetch(Request::get(Url::parse("http://origin.example/p?q").unwrap())).collect().unwrap();
     assert_eq!(b, b"GET http://origin.example/p?q HTTP/1.1");

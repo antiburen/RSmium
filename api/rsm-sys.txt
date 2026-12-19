@@ -153,6 +153,8 @@ Process:: fn open(pid: u32, access: ProcessAccess) -> io::Result<Process>
 Process:: fn pid(&self) -> u32
 Process:: fn set_background(&self, background: bool) -> io::Result<()>
 Program:: fn blit(device: &Device) -> io::Result<Program>
+ReauthPrompt:: fn config(&self) -> io::Result<PromptConfig>
+ReauthPrompt:: fn show(&self, owner: Option<&Window>) -> io::Result<Reauth>
 Rect:: const fn new(x: i32, y: i32, width: i32, height: i32) -> Rect
 Rect:: fn contains(&self, x: i32, y: i32) -> bool
 Rect:: fn intersect(&self, o: &Rect) -> Option<Rect>
@@ -632,6 +634,7 @@ impl Packet
 impl Presenter
 impl Process
 impl Program
+impl ReauthPrompt
 impl Rect
 impl Relax
 impl SandboxedProcess
@@ -795,6 +798,7 @@ mod system
 mod time
 mod tls
 mod window
+mod window::auth
 mod window::clipboard
 mod window::dialog
 process: MemoryUsage.peak_working_set: u64
@@ -956,6 +960,23 @@ window: struct EventLoop
 window: struct EventLoopProxy
 window: struct Window
 window: use types::*
+window::auth: PromptConfig.auth_package: u32
+window::auth: PromptConfig.caption: Vec<u16>
+window::auth: PromptConfig.flags: u32
+window::auth: PromptConfig.message: Vec<u16>
+window::auth: PromptConfig.save_checkbox: bool
+window::auth: Reauth::Cancelled
+window::auth: Reauth::Failed
+window::auth: Reauth::Verified
+window::auth: ReauthPrompt.caption: String
+window::auth: ReauthPrompt.message: String
+window::auth: const CREDUIWIN_ENUMERATE_CURRENT_USER: u32
+window::auth: const MAX_CAPTION: usize
+window::auth: const MAX_MESSAGE: usize
+window::auth: enum Reauth
+window::auth: fn available() -> bool
+window::auth: struct PromptConfig
+window::auth: struct ReauthPrompt
 window::clipboard: const MAX_CLIPBOARD_BYTES: usize
 window::clipboard: const MAX_IMAGE_SIDE: u32
 window::clipboard: fn build_cf_html(fragment: &str) -> Vec<u8>

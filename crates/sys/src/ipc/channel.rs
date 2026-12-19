@@ -30,12 +30,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits {
-            max_message: 16 << 20,
-            max_queued_bytes: 64 << 20,
-            write_timeout: Some(Duration::from_secs(10)),
-            read_timeout: None,
-        }
+        Limits { max_message: 16 << 20, max_queued_bytes: 64 << 20, write_timeout: Some(Duration::from_secs(10)), read_timeout: None }
     }
 }
 
@@ -43,7 +38,10 @@ impl Default for Limits {
 #[derive(Debug)]
 pub enum IpcError {
     /// El mensaje supera el maximo. En recepcion el canal queda roto.
-    TooLarge { len: usize, max: usize },
+    TooLarge {
+        len: usize,
+        max: usize,
+    },
     /// El otro extremo cerro en mitad de una trama.
     Truncated,
     /// El otro extremo cerro el canal limpiamente (entre tramas).
@@ -170,11 +168,7 @@ impl Inner {
         // SAFETY: `ptr` apunta a `len` bytes validos que el llamante mantiene vivos; `ov` vive en
         // esta pila y no se sale de la funcion hasta que el kernel termina con ambos.
         let ok = unsafe {
-            if write {
-                k32::WriteFile(h, ptr, len, std::ptr::null_mut(), &mut ov)
-            } else {
-                k32::ReadFile(h, ptr, len, std::ptr::null_mut(), &mut ov)
-            }
+            if write { k32::WriteFile(h, ptr, len, std::ptr::null_mut(), &mut ov) } else { k32::ReadFile(h, ptr, len, std::ptr::null_mut(), &mut ov) }
         };
         if ok == 0 {
             let e = io::Error::last_os_error();
@@ -269,7 +263,8 @@ impl Channel {
                 stop: new_event()?,
                 rd: Mutex::new(new_event()?),
                 wr: Mutex::new(new_event()?),
-                broken: AtomicBool::new(false), closed: AtomicBool::new(false),
+                broken: AtomicBool::new(false),
+                closed: AtomicBool::new(false),
                 limits,
             }),
         })
@@ -647,12 +642,7 @@ mod tests {
 
     #[test]
     fn hostile_peer_that_never_reads_cannot_block_sender() {
-        let limits = Limits {
-            max_message: 1 << 20,
-            max_queued_bytes: 4 << 20,
-            write_timeout: Some(Duration::from_millis(300)),
-            read_timeout: None,
-        };
+        let limits = Limits { max_message: 1 << 20, max_queued_bytes: 4 << 20, write_timeout: Some(Duration::from_millis(300)), read_timeout: None };
         let (a, _peer_never_reads) = Channel::pair_with(limits).unwrap();
         let (tx, rx) = mpsc::channel();
         let ac = a

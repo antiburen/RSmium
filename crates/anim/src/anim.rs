@@ -15,8 +15,13 @@
 //! transiciones en pseudoelementos y `@starting-style`.
 
 use crate::limits::MAX_ANIMATIONS;
-use rsm_css::values::{AnimationDirection, AnimationFillMode, AnimationName, AnimationPlayState, Easing, IterationCount, TransitionBehavior, TransitionProperty};
-use rsm_css::{ComputedStyle, DeclId, DeclarationBlock, ElementState, Keyframe, KeyframesRule, LonghandId, ParseOptions, PropertyId, PropertyValue, StyleEngine, interpolate};
+use rsm_css::values::{
+    AnimationDirection, AnimationFillMode, AnimationName, AnimationPlayState, Easing, IterationCount, TransitionBehavior, TransitionProperty,
+};
+use rsm_css::{
+    ComputedStyle, DeclId, DeclarationBlock, ElementState, Keyframe, KeyframesRule, LonghandId, ParseOptions, PropertyId, PropertyValue, StyleEngine,
+    interpolate,
+};
 use rsm_dom::{Document, NodeId};
 use rsm_webapi_host::host::ScriptAnimation;
 use std::collections::{HashMap, HashSet};
@@ -193,7 +198,15 @@ impl Animations {
 
     /// Crea, cambia (`Some`) o retira (`None`) la animacion `id` de un script sobre `n`.
     /// Los estilos de `n` han de estar al dia.
-    pub fn set_scripted(&mut self, doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, (n, id): (NodeId, u64), spec: Option<&ScriptAnimation>, now: Instant) {
+    pub fn set_scripted(
+        &mut self,
+        doc: &Document,
+        styles: &mut StyleEngine,
+        state: &dyn ElementState,
+        (n, id): (NodeId, u64),
+        spec: Option<&ScriptAnimation>,
+        now: Instant,
+    ) {
         let pos = self.scripted.iter().position(|s| s.node == n && s.id == id);
         let Some(spec) = spec else {
             if let Some(i) = pos {

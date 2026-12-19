@@ -10,23 +10,23 @@
 
 use crate::compose::{Frame, ScrollOrder};
 use crate::controls;
-use crate::fonts::FontRequest;
 use crate::dom::{Dom, Lent};
+use crate::fonts::FontRequest;
 use crate::host::*;
 use crate::images::looks_like_svg;
 use crate::input::InputState;
 use crate::limits::*;
+use crate::script::Script;
 use crate::svg;
 use crate::util::{self, collapse, trim};
-use crate::script::Script;
 use crate::view::{Env, SheetSlot, View, allowed};
 use rsm_css::{MediaList, Origin, StyleSheet};
 use rsm_dom::{Document, Namespace, NodeId};
 use rsm_gfx::{DisplayList, IRect};
 use rsm_html::encoding::{Decoder, sniff_bom};
 use rsm_html::{Encoding, Notification, ParseEvent, Parser, ParserOptions};
-use rsm_webapi as w;
 use rsm_url::Url;
+use rsm_webapi as w;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -690,7 +690,9 @@ impl Page {
     }
 
     pub fn memory_bytes(&self) -> usize {
-        self.doc.as_ref().map_or(0, |d| d.view.memory() + d.view.shared.media.borrow().memory() + d.raw.as_ref().map_or(0, Vec::capacity) + d.dom.doc().len() * 160 + d.dom.js_bytes())
+        self.doc.as_ref().map_or(0, |d| {
+            d.view.memory() + d.view.shared.media.borrow().memory() + d.raw.as_ref().map_or(0, Vec::capacity) + d.dom.doc().len() * 160 + d.dom.js_bytes()
+        })
     }
 
     // --- Consultas, para pruebas y diagnostico ---
@@ -805,7 +807,16 @@ impl Doc {
         let csp: Vec<String> = head.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-security-policy")).map(|h| h.1.clone()).collect();
         let window = script.as_ref().and_then(|o| {
             let content_type = if mime.is_empty() { "text/html" } else { &mime };
-            Script::new(o, parser(true), (&url, content_type, charset.as_deref().unwrap_or("UTF-8")), csp.clone(), (now, ahead), frame.as_ref(), (env.waker.clone(), env.fonts.clone())).ok()
+            Script::new(
+                o,
+                parser(true),
+                (&url, content_type, charset.as_deref().unwrap_or("UTF-8")),
+                csp.clone(),
+                (now, ahead),
+                frame.as_ref(),
+                (env.waker.clone(), env.fonts.clone()),
+            )
+            .ok()
         });
         let dom = match window {
             Some(s) => Dom::scripted_with(s),
@@ -1299,7 +1310,15 @@ impl Doc {
 
     /// Lo adelantado para `req`, si lo hay: pasa a ser la peticion de `what`.
     fn adopt(&mut self, host: &mut dyn Host, req: &FetchRequest, what: Fetch) -> Result<(), Fetch> {
-        let same = |p: &FetchRequest| p.url == req.url && p.destination == req.destination && p.mode == req.mode && p.credentials == req.credentials && req.method == "GET" && req.body.is_none() && req.headers.is_empty();
+        let same = |p: &FetchRequest| {
+            p.url == req.url
+                && p.destination == req.destination
+                && p.mode == req.mode
+                && p.credentials == req.credentials
+                && req.method == "GET"
+                && req.body.is_none()
+                && req.headers.is_empty()
+        };
         let Some(i) = self.preloads.iter().position(|p| same(&p.req)) else { return Err(what) };
         let p = self.preloads.swap_remove(i);
         self.fetches.insert(p.id, what);
@@ -1360,7 +1379,8 @@ impl Doc {
             match found {
                 Some((mime, bytes)) => {
                     let headers = vec![("content-type".to_string(), mime.clone())];
-                    let head = ResponseHead { url: String::new(), status: 200, content_type: mime, headers, status_text: "OK".into(), ..ResponseHead::default() };
+                    let head =
+                        ResponseHead { url: String::new(), status: 200, content_type: mime, headers, status_text: "OK".into(), ..ResponseHead::default() };
                     self.response(host, id, &head);
                     self.body(id, &bytes);
                     self.end(host, id, true);
@@ -1561,7 +1581,8 @@ impl Doc {
         }
         // Solo cuenta el algoritmo mas fuerte de los declarados.
         for (prefix, alg) in [("sha512-", HashAlg::Sha512), ("sha384-", HashAlg::Sha384), ("sha256-", HashAlg::Sha256)] {
-            let want: Vec<Vec<u8>> = list.split_ascii_whitespace().filter_map(|t| t.strip_prefix(prefix)).filter_map(|t| util::base64(t.split('?').next()?.as_bytes())).collect();
+            let want: Vec<Vec<u8>> =
+                list.split_ascii_whitespace().filter_map(|t| t.strip_prefix(prefix)).filter_map(|t| util::base64(t.split('?').next()?.as_bytes())).collect();
             if !want.is_empty() {
                 return host.digest(alg, bytes).is_some_and(|d| want.contains(&d));
             }
@@ -1670,7 +1691,8 @@ impl Doc {
             }
             self.sheets += 1;
             let slot = self.slot(Some(n), Some(url.as_str().to_string()), media.clone());
-            let id = self.new_loading(Loading { slot: Some(slot), parent: None, sheet: None, pending: 0, depth: 0, url: url.as_str().into(), media, integrity });
+            let id =
+                self.new_loading(Loading { slot: Some(slot), parent: None, sheet: None, pending: 0, depth: 0, url: url.as_str().into(), media, integrity });
             let req = self.request(url.as_str(), Destination::Style, cors.as_deref(), policy.as_deref());
             self.start(host, req, Fetch::Sheet(id));
         } else if icon && self.icon.is_none() {
@@ -1706,7 +1728,16 @@ impl Doc {
             return self.sheet_ready(host, id);
         }
         for (index, u) in imports {
-            let child = self.new_loading(Loading { slot: None, parent: Some((id, index)), sheet: None, pending: 0, depth: depth + 1, url: u.as_str().into(), media: None, integrity: None });
+            let child = self.new_loading(Loading {
+                slot: None,
+                parent: Some((id, index)),
+                sheet: None,
+                pending: 0,
+                depth: depth + 1,
+                url: u.as_str().into(),
+                media: None,
+                integrity: None,
+            });
             let req = self.request(u.as_str(), Destination::Style, None, None);
             self.start(host, req, Fetch::Sheet(child));
         }
@@ -1781,7 +1812,15 @@ impl Doc {
 
     /// El documento puede quedarse congelado en la cache de ida y vuelta.
     fn can_freeze(&self) -> bool {
-        self.parsed && self.finished && !self.failed && !self.stopped && !self.blocked && self.fetches.is_empty() && self.queue.is_empty() && !self.view.shared.media.borrow().has_players() && self.dom.script().is_none_or(|s| !s.window.blocks_back_forward_cache())
+        self.parsed
+            && self.finished
+            && !self.failed
+            && !self.stopped
+            && !self.blocked
+            && self.fetches.is_empty()
+            && self.queue.is_empty()
+            && !self.view.shared.media.borrow().has_players()
+            && self.dom.script().is_none_or(|s| !s.window.blocks_back_forward_cache())
     }
 
     /// Recursos de los que depende que la carga se de por terminada.
@@ -1789,7 +1828,14 @@ impl Doc {
         // Un `fetch` de la pagina (una espera larga, por ejemplo) no retrasa `load`.
         let waiting = |f: &Fetch| !matches!(f, Fetch::Script(_, false, _));
         // Los `load` de imagenes y hojas que faltan por avisar van antes que el de la ventana.
-        self.fetches.values().any(waiting) || self.queue.iter().any(|q| waiting(&q.1)) || self.blocked || self.dom.pending_scripts() || !self.loads.is_empty() || self.frames.loading() || self.view.shared.images.borrow().analyzing() || self.view.fonts.loading()
+        self.fetches.values().any(waiting)
+            || self.queue.iter().any(|q| waiting(&q.1))
+            || self.blocked
+            || self.dom.pending_scripts()
+            || !self.loads.is_empty()
+            || self.frames.loading()
+            || self.view.shared.images.borrow().analyzing()
+            || self.view.fonts.loading()
     }
 
     pub(crate) fn report(&mut self, host: &mut dyn Host) {
@@ -1855,7 +1901,8 @@ impl Doc {
             self.view.request_style_images(doc);
         }
         if !self.lazy.is_empty() {
-            let (near, far): (Vec<NodeId>, Vec<NodeId>) = std::mem::take(&mut self.lazy).into_iter().filter(|n| doc.is_connected(*n)).partition(|n| self.view.near_viewport(*n));
+            let (near, far): (Vec<NodeId>, Vec<NodeId>) =
+                std::mem::take(&mut self.lazy).into_iter().filter(|n| doc.is_connected(*n)).partition(|n| self.view.near_viewport(*n));
             self.lazy = far;
             for n in near {
                 self.picture(host, n, false);
@@ -1913,7 +1960,15 @@ impl Doc {
             if *at <= now {
                 let url = url.clone();
                 self.refresh = None;
-                host.navigate(NavigationRequest { url, method: "GET", body: None, content_type: None, disposition: Disposition::CurrentTab, user_gesture: false, replace: true });
+                host.navigate(NavigationRequest {
+                    url,
+                    method: "GET",
+                    body: None,
+                    content_type: None,
+                    disposition: Disposition::CurrentTab,
+                    user_gesture: false,
+                    replace: true,
+                });
             } else {
                 wake(Some(*at));
             }

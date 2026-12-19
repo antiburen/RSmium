@@ -117,8 +117,8 @@ fn random(rt: &mut Runtime, _: Args) -> Res<Value> {
 pub(super) fn init(rt: &mut Runtime) {
     let m = rt.new_object();
     for (i, n) in [
-        "abs", "acos", "acosh", "asin", "asinh", "atan", "atanh", "cbrt", "ceil", "clz32", "cos", "cosh", "exp", "expm1", "floor", "fround", "log", "log1p", "log10", "log2", "round", "sign",
-        "sin", "sinh", "sqrt", "tan", "tanh", "trunc",
+        "abs", "acos", "acosh", "asin", "asinh", "atan", "atanh", "cbrt", "ceil", "clz32", "cos", "cosh", "exp", "expm1", "floor", "fround", "log", "log1p",
+        "log10", "log2", "round", "sign", "sin", "sinh", "sqrt", "tan", "tanh", "trunc",
     ]
     .into_iter()
     .enumerate()

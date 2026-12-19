@@ -47,7 +47,8 @@ fn rects_of(cx: &Cx, d: u64) -> Option<Vec<Rect>> {
         Some(ObjData::Rects(r)) => Some(r.clone()),
         _ => None,
     }
-}fn rect_field(cx: &Cx, rt: &mut Runtime, v: Value, k: &str) -> Res<f64> {
+}
+fn rect_field(cx: &Cx, rt: &mut Runtime, v: Value, k: &str) -> Res<f64> {
     let x = cx.slot_get(rt, v, k)?;
     match x.as_number() {
         Some(n) => Ok(n),
@@ -238,7 +239,11 @@ fn offset(which: u8) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
     }
 }
 pub(crate) fn offset_mixin(c: Cls) -> Cls {
-    c.getter("offsetParent", offset(0)).getter("offsetTop", offset(1)).getter("offsetLeft", offset(2)).getter("offsetWidth", offset(3)).getter("offsetHeight", offset(4))
+    c.getter("offsetParent", offset(0))
+        .getter("offsetTop", offset(1))
+        .getter("offsetLeft", offset(2))
+        .getter("offsetWidth", offset(3))
+        .getter("offsetHeight", offset(4))
 }
 
 pub(crate) fn element_from_point(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
@@ -361,5 +366,6 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             },
             |cx, _, d| rects_of(cx, d).map_or(0, |r| r.len() as u32),
         )
-        .obj(rt, reg);    Ok(())
+        .obj(rt, reg);
+    Ok(())
 }

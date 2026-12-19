@@ -22,7 +22,16 @@ impl Runtime {
 
     /// GetSubstitution: expande `$1`, `$&`, `$<nombre>`... en un reemplazo.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn substitution(&mut self, out: &mut StrBuf, matched: View<'_>, s: View<'_>, pos: usize, caps: &[Value], groups: Value, tpl: View<'_>) -> Res<()> {
+    pub(crate) fn substitution(
+        &mut self,
+        out: &mut StrBuf,
+        matched: View<'_>,
+        s: View<'_>,
+        pos: usize,
+        caps: &[Value],
+        groups: Value,
+        tpl: View<'_>,
+    ) -> Res<()> {
         let n = tpl.len();
         let mut i = 0;
         let tail = (pos + matched.len()).min(s.len());
@@ -685,7 +694,9 @@ pub(super) fn init(rt: &mut Runtime) {
     rt.method_magic(p, "match", 1, regexp_method, 0);
     rt.method_magic(p, "matchAll", 1, regexp_method, 1);
     rt.method_magic(p, "search", 1, regexp_method, 2);
-    for (i, n) in ["anchor", "big", "blink", "bold", "fixed", "fontcolor", "fontsize", "italics", "link", "small", "strike", "sub", "sup"].into_iter().enumerate() {
+    for (i, n) in
+        ["anchor", "big", "blink", "bold", "fixed", "fontcolor", "fontsize", "italics", "link", "small", "strike", "sub", "sup"].into_iter().enumerate()
+    {
         let arity = if matches!(n, "anchor" | "fontcolor" | "fontsize" | "link") { 1 } else { 0 };
         rt.method_magic(p, n, arity, html, i as i32);
     }

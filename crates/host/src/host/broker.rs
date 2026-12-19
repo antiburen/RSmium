@@ -304,7 +304,19 @@ mod tests {
         assert!(r.headers.get("cookie").is_none() && r.headers.get("origin").is_none() && r.headers.get("sec-fetch-site").is_none());
         assert_eq!(r.headers.get("x-propia"), Some("1"));
         let bad = |u: &str| {
-            build_request(&doc(), u, "GET", &[], None, p::Destination::Image, p::RequestMode::NoCors, p::Credentials::Omit, p::CacheMode::Default, p::RedirectMode::Follow, p::ReferrerPolicy::Default)
+            build_request(
+                &doc(),
+                u,
+                "GET",
+                &[],
+                None,
+                p::Destination::Image,
+                p::RequestMode::NoCors,
+                p::Credentials::Omit,
+                p::CacheMode::Default,
+                p::RedirectMode::Follow,
+                p::ReferrerPolicy::Default,
+            )
         };
         assert!(bad("file:///C:/Windows/win.ini").is_err());
         assert!(bad("rsm://ajustes").is_err());

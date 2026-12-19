@@ -2,7 +2,7 @@
 
 use crate::connect::Stream;
 use crate::error::{NetError, TimeoutPhase};
-use crate::headers::{Headers, isomorphic_decode, is_token};
+use crate::headers::{Headers, is_token, isomorphic_decode};
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -508,17 +508,11 @@ mod tests {
         assert_eq!(f("HTTP/1.1 200 OK\r\nContent-Length: 5, 5\r\n\r\n").unwrap(), (Framing::Length(5), true));
         assert!(f("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n").is_err());
         assert!(f("HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n").is_err());
-        assert_eq!(
-            f("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n").unwrap(),
-            (Framing::Chunked, false)
-        );
+        assert_eq!(f("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n").unwrap(), (Framing::Chunked, false));
         assert_eq!(f("HTTP/1.1 200 OK\r\n\r\n").unwrap(), (Framing::Close, false));
         assert_eq!(f("HTTP/1.1 204 No\r\n\r\n").unwrap(), (Framing::None, true));
         assert_eq!(f("HTTP/1.0 200 OK\r\nContent-Length: 1\r\n\r\n").unwrap(), (Framing::Length(1), false));
-        assert_eq!(
-            f("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 1\r\n\r\n").unwrap(),
-            (Framing::Length(1), false)
-        );
+        assert_eq!(f("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 1\r\n\r\n").unwrap(), (Framing::Length(1), false));
         assert_eq!(framing(&head("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n"), true).unwrap().0, Framing::None);
     }
 

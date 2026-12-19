@@ -187,12 +187,7 @@ pub struct GUID {
 }
 
 /// FOLDERID_LocalAppData {F1B32785-6FBA-4FCF-9D55-7B8E7F157091}
-pub const FOLDERID_LOCAL_APP_DATA: GUID = GUID {
-    data1: 0xF1B3_2785,
-    data2: 0x6FBA,
-    data3: 0x4FCF,
-    data4: [0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91],
-};
+pub const FOLDERID_LOCAL_APP_DATA: GUID = GUID { data1: 0xF1B3_2785, data2: 0x6FBA, data3: 0x4FCF, data4: [0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91] };
 
 dll_api! { pub struct User32 from "user32.dll" {
     fn RegisterClassExW(c: *const WNDCLASSEXW) -> u16;

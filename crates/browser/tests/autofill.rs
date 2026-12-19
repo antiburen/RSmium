@@ -29,7 +29,11 @@ fn gpu_child_entry() {
 }
 
 fn gpu_on() -> rsmium::host::gpu::GpuConfig {
-    rsmium::host::gpu::GpuConfig { enabled: true, launch_args: Some(["gpu_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect()), ..Default::default() }
+    rsmium::host::gpu::GpuConfig {
+        enabled: true,
+        launch_args: Some(["gpu_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect()),
+        ..Default::default()
+    }
 }
 
 #[test]
@@ -86,7 +90,9 @@ fn start(scenario: &str, loopback: bool) -> (Processes, u32, u64, Url) {
     let mut p = Processes::new(cfg, fonts(), Arc::new(|| {}));
     let url = Url::parse(&format!("http://127.0.0.1:{port}/login")).unwrap();
     let (head, body, _) = net.client.fetch(Request::navigate(url.clone())).collect().unwrap();
-    let page = p.create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net: net.clone(), width: 640, height: 400, scale: 1.0, zoom: 1.0, visible: true }).unwrap();
+    let page = p
+        .create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net: net.clone(), width: 640, height: 400, scale: 1.0, zoom: 1.0, visible: true })
+        .unwrap();
     let doc = p.load_document(page, &head, String::new(), 1).unwrap();
     assert!(p.document_data(page, doc, &body));
     p.document_end(page, doc, None);

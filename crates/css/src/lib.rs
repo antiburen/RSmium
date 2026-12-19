@@ -11,45 +11,32 @@
 // Modulos de los crates de debajo con sus rutas de siempre (`crate::calc`...): la fachada
 // reexporta su interfaz publica tal como era antes de la division.
 use rsm_css_syntax::{parser, token, util};
-use rsm_css_values::{
-    calc, color, context, custom, declaration, device, media, properties, shorthand,
-};
+use rsm_css_values::{calc, color, context, custom, declaration, device, media, properties, shorthand};
 use rsm_selectors::{matching, selector};
 
 mod cascade;
 mod engine;
 mod hints;
 pub use rsm_css_syntax::limits;
-pub mod svg;
 mod shadow;
 mod stylesheet;
 mod stylist;
+pub mod svg;
 pub use rsm_css_values::values;
 
 pub use calc::{CalcNode, LengthPercentage, MathFn};
 pub use color::{AbsColor, Color, ColorMix, ColorSpace, HueMethod};
 pub use context::{FontMetrics, FontMetricsProvider};
 pub use custom::CustomMap;
-pub use declaration::{
-    CssWide, DeclId, Declaration, DeclarationBlock, ParseOptions, PropertyId, RawValue, Value,
-};
+pub use declaration::{CssWide, DeclId, Declaration, DeclarationBlock, ParseOptions, PropertyId, RawValue, Value};
 pub use device::{Contrast, Device, MediaType};
 pub use engine::{RestyleStats, SheetId, StyleEngine, VisitedColors, interpolate, ua_stylesheets};
-pub use matching::{
-    ElementState, MatchContext, NoState, StateFlags, VisitedMode, closest, matches, query_selector,
-    query_selector_all,
-};
-pub use media::{
-    Cmp, Condition, ContainerCondition, FeatureValue, MediaFeature, MediaList, MediaQuery,
-};
+pub use matching::{ElementState, MatchContext, NoState, StateFlags, VisitedMode, closest, matches, query_selector, query_selector_all};
+pub use media::{Cmp, Condition, ContainerCondition, FeatureValue, MediaFeature, MediaList, MediaQuery};
 pub use properties::*;
 pub use selector::{
-    AttrOp, AttrSelector, Combinator, Compound, Nth, NthKind, PseudoClass, PseudoElement,
-    RelativeSelector, Selector, SelectorList, Simple, parse_selector_list,
+    AttrOp, AttrSelector, Combinator, Compound, Nth, NthKind, PseudoClass, PseudoElement, RelativeSelector, Selector, SelectorList, Simple, parse_selector_list,
 };
 pub use shorthand::ShorthandId;
-pub use stylesheet::{
-    CssError, CssRule, FontDisplay, FontFaceRule, FontSource, ImportRule, Keyframe, KeyframesRule,
-    LayerName, StyleRule, StyleSheet,
-};
+pub use stylesheet::{CssError, CssRule, FontDisplay, FontFaceRule, FontSource, ImportRule, Keyframe, KeyframesRule, LayerName, StyleRule, StyleSheet};
 pub use stylist::Origin;

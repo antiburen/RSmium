@@ -70,7 +70,10 @@ fn lifecycle_messages_and_close() {
     w.ws_notice(id, WsNotice::Binary(vec![9; 5]));
     js(&mut w, "ws.send('hello'); ws.send(new Uint8Array([7, 8])); ws.send(new Blob(['abc'])); log.push('buffered:' + ws.bufferedAmount);");
     w.ws_notice(id, WsNotice::Sent(5 + 2 + 3));
-    js(&mut w, "log.push('buffered2:' + ws.bufferedAmount); ws.close(1000, 'adios'); log.push('state:' + ws.readyState); ws.close(); ws.send('tarde'); log.push('buffered3:' + ws.bufferedAmount);");
+    js(
+        &mut w,
+        "log.push('buffered2:' + ws.bufferedAmount); ws.close(1000, 'adios'); log.push('state:' + ws.readyState); ws.close(); ws.send('tarde'); log.push('buffered3:' + ws.bufferedAmount);",
+    );
     // Lo que llega con el cierre empezado ya no se entrega.
     w.ws_notice(id, WsNotice::Text("tarde".into()));
     w.ws_notice(id, WsNotice::Closed { code: 1000, reason: "adios".into(), clean: true });
@@ -188,7 +191,10 @@ fn host_without_network_fails_the_connection() {
     let mut w = Window::with_parser(Box::new(NoNet), WindowOptions { url: "https://example.test/".into(), ..Default::default() }, parser).expect("ventana");
     while !matches!(w.parser().expect("parser").run(), rsm_html::ParseEvent::Done) {}
     w.finish_parsing();
-    js(&mut w, "window.log = []; const ws = new WebSocket('wss://a.test/'); ws.onerror = () => log.push('error'); ws.onclose = e => log.push('close:' + e.code);");
+    js(
+        &mut w,
+        "window.log = []; const ws = new WebSocket('wss://a.test/'); ws.onerror = () => log.push('error'); ws.onclose = e => log.push('close:' + e.code);",
+    );
     w.run_tasks(10);
     assert_eq!(js(&mut w, "log.join('|')"), "error|close:1006");
 }

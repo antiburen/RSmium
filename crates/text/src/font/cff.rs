@@ -441,7 +441,11 @@ impl State<'_, '_> {
                     let s = std::mem::take(&mut self.stack);
                     let mut horiz = b == 6;
                     for &v in &s {
-                        if horiz { self.line(v, 0.0) } else { self.line(0.0, v) }
+                        if horiz {
+                            self.line(v, 0.0)
+                        } else {
+                            self.line(0.0, v)
+                        }
                         horiz = !horiz;
                     }
                 }

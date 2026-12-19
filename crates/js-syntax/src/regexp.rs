@@ -266,11 +266,7 @@ fn lower(c: u32) -> u32 {
 }
 fn canon(c: u32, unicode: bool) -> u32 {
     if c < 128 {
-        return if unicode {
-            (c as u8).to_ascii_lowercase() as u32
-        } else {
-            (c as u8).to_ascii_uppercase() as u32
-        };
+        return if unicode { (c as u8).to_ascii_lowercase() as u32 } else { (c as u8).to_ascii_uppercase() as u32 };
     }
     let u = upper(c);
     if unicode {
@@ -554,11 +550,7 @@ impl P<'_> {
                 c = self.unicode_escape(true).ok_or("Invalid Unicode escape")?;
                 n = 0;
             }
-            let ok = if name.is_empty() {
-                crate::lexer::is_id_start(c)
-            } else {
-                crate::lexer::is_id_continue(c)
-            };
+            let ok = if name.is_empty() { crate::lexer::is_id_start(c) } else { crate::lexer::is_id_continue(c) };
             if !ok {
                 return e("Invalid capture group name");
             }
@@ -1098,18 +1090,7 @@ pub fn compile(pattern: &[u16], flags: &[u16]) -> Result<Regex, String> {
         }
         i += 1;
     }
-    let mut p = P {
-        s: pattern,
-        i: 0,
-        u: fl.unicode,
-        v,
-        named,
-        ngroups,
-        caps: 0,
-        names: Vec::new(),
-        sets: Vec::new(),
-        depth: 0,
-    };
+    let mut p = P { s: pattern, i: 0, u: fl.unicode, v, named, ngroups, caps: 0, names: Vec::new(), sets: Vec::new(), depth: 0 };
     let root = p.disjunction()?;
     if p.i < pattern.len() {
         return e("Unmatched ')'");

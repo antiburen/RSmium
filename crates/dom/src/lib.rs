@@ -11,8 +11,8 @@ mod shadow;
 mod tree;
 
 pub use atom::{Atom, MAX_ATOM_BYTES, MAX_ATOMS};
-pub use ids::MAX_INDEXED_IDS;
 pub use custom::{CustomState, is_valid_custom_element_name};
+pub use ids::MAX_INDEXED_IDS;
 pub use shadow::{FlatChildren, ShadowMode, ShadowRoot, can_host_shadow};
 pub use tree::{Ancestors, Children, Descendants};
 
@@ -89,10 +89,7 @@ impl Element {
 
     /// Valor de un atributo sin prefijo.
     pub fn attr(&self, name: &str) -> Option<&str> {
-        self.attributes
-            .iter()
-            .find(|a| a.prefix.is_none() && a.name == *name)
-            .map(|a| &*a.value)
+        self.attributes.iter().find(|a| a.prefix.is_none() && a.name == *name).map(|a| &*a.value)
     }
 
     pub fn id(&self) -> Option<&str> {
@@ -268,8 +265,7 @@ impl Document {
             self.base_seen = true;
         }
         let has_id = matches!(&data, NodeData::Element(e) if e.id().is_some());
-        let node =
-            Node { data, parent: None, prev: None, next: None, first_child: None, last_child: None };
+        let node = Node { data, parent: None, prev: None, next: None, first_child: None, last_child: None };
         self.version += 1;
         let id = if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
@@ -328,9 +324,7 @@ impl Document {
         let Some(e) = self.element_mut(id) else { return };
         match e.attributes.iter_mut().find(|a| a.prefix.is_none() && a.name == *name) {
             Some(a) => a.value = value.into(),
-            None => {
-                e.attributes.push(Attribute::new(name, value))
-            }
+            None => e.attributes.push(Attribute::new(name, value)),
         }
     }
 

@@ -68,11 +68,23 @@ pub enum Spread {
 /// Geometria de un gradiente (en el espacio de usuario).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum GradientKind {
-    Linear { start: Point, end: Point },
+    Linear {
+        start: Point,
+        end: Point,
+    },
     /// Radial de dos circulos (CSS radial = c0 == c1, r0 = 0). La elipse se logra con `transform`.
-    Radial { c0: Point, r0: f32, c1: Point, r1: f32 },
+    Radial {
+        c0: Point,
+        r0: f32,
+        c1: Point,
+        r1: f32,
+    },
     /// Conico: angulo inicial y final en grados (0 = arriba, sentido horario, como CSS).
-    Conic { center: Point, start_angle: f32, end_angle: f32 },
+    Conic {
+        center: Point,
+        start_angle: f32,
+        end_angle: f32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -93,10 +105,20 @@ impl Gradient {
     pub fn radial(c: Point, rx: f32, ry: f32, stops: Vec<(f32, Color)>) -> Gradient {
         let rx = rx.max(1e-3);
         let t = Transform::translate(c.x, c.y).pre(&Transform::scale(1.0, ry.max(1e-3) / rx));
-        Gradient { kind: GradientKind::Radial { c0: Point::new(0.0, 0.0), r0: 0.0, c1: Point::new(0.0, 0.0), r1: rx }, stops, spread: Spread::Pad, transform: t }
+        Gradient {
+            kind: GradientKind::Radial { c0: Point::new(0.0, 0.0), r0: 0.0, c1: Point::new(0.0, 0.0), r1: rx },
+            stops,
+            spread: Spread::Pad,
+            transform: t,
+        }
     }
     pub fn conic(center: Point, start_angle: f32, stops: Vec<(f32, Color)>) -> Gradient {
-        Gradient { kind: GradientKind::Conic { center, start_angle, end_angle: start_angle + 360.0 }, stops, spread: Spread::Repeat, transform: Transform::IDENTITY }
+        Gradient {
+            kind: GradientKind::Conic { center, start_angle, end_angle: start_angle + 360.0 },
+            stops,
+            spread: Spread::Repeat,
+            transform: Transform::IDENTITY,
+        }
     }
     pub fn repeating(mut self) -> Gradient {
         self.spread = Spread::Repeat;
@@ -209,7 +231,11 @@ impl BlendMode {
 pub enum Filter {
     /// Desviacion tipica en pixeles.
     Blur(f32),
-    DropShadow { offset: Point, blur: f32, color: Color },
+    DropShadow {
+        offset: Point,
+        blur: f32,
+        color: Color,
+    },
     Brightness(f32),
     Contrast(f32),
     Grayscale(f32),
@@ -236,24 +262,71 @@ pub struct ImageId(pub u32);
 /// Una orden de la display list.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
-    Rect { rect: Rect, paint: Paint },
-    RoundedRect { rect: Rect, radii: Radii, paint: Paint },
-    Border { rect: Rect, radii: Radii, sides: [BorderSide; 4] },
-    FillPath { path: Arc<Path>, rule: FillRule, paint: Paint },
-    StrokePath { path: Arc<Path>, stroke: Arc<Stroke>, paint: Paint },
-    Image { image: ImageId, dest: Rect, src: Rect, quality: ImageQuality },
-    Glyphs { font: FontId, size: f32, color: Color, bold: bool, italic: bool, glyphs: Arc<[GlyphInstance]> },
-    BoxShadow { rect: Rect, radii: Radii, offset: Point, blur: f32, spread: f32, color: Color, inset: bool },
+    Rect {
+        rect: Rect,
+        paint: Paint,
+    },
+    RoundedRect {
+        rect: Rect,
+        radii: Radii,
+        paint: Paint,
+    },
+    Border {
+        rect: Rect,
+        radii: Radii,
+        sides: [BorderSide; 4],
+    },
+    FillPath {
+        path: Arc<Path>,
+        rule: FillRule,
+        paint: Paint,
+    },
+    StrokePath {
+        path: Arc<Path>,
+        stroke: Arc<Stroke>,
+        paint: Paint,
+    },
+    Image {
+        image: ImageId,
+        dest: Rect,
+        src: Rect,
+        quality: ImageQuality,
+    },
+    Glyphs {
+        font: FontId,
+        size: f32,
+        color: Color,
+        bold: bool,
+        italic: bool,
+        glyphs: Arc<[GlyphInstance]>,
+    },
+    BoxShadow {
+        rect: Rect,
+        radii: Radii,
+        offset: Point,
+        blur: f32,
+        spread: f32,
+        color: Color,
+        inset: bool,
+    },
     PushClipRect(Rect),
     PushClipRoundedRect(Rect, Radii),
     PushClipPath(Arc<Path>, FillRule),
     PopClip,
     PushTransform(Transform),
     PopTransform,
-    PushLayer { opacity: f32, blend: BlendMode, filters: Vec<Filter> },
+    PushLayer {
+        opacity: f32,
+        blend: BlendMode,
+        filters: Vec<Filter>,
+    },
     PopLayer,
     /// `backdrop-filter`: lo ya pintado bajo esa zona se sustituye por su version filtrada.
-    Backdrop { rect: Rect, radii: Radii, filters: Vec<Filter> },
+    Backdrop {
+        rect: Rect,
+        radii: Radii,
+        filters: Vec<Filter>,
+    },
 }
 
 impl Item {

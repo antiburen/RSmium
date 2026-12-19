@@ -32,7 +32,11 @@ fn gpu_child_entry() {
 }
 
 fn gpu_on() -> rsmium::host::gpu::GpuConfig {
-    rsmium::host::gpu::GpuConfig { enabled: true, launch_args: Some(["gpu_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect()), ..Default::default() }
+    rsmium::host::gpu::GpuConfig {
+        enabled: true,
+        launch_args: Some(["gpu_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect()),
+        ..Default::default()
+    }
 }
 
 #[test]
@@ -167,7 +171,11 @@ const when = n => new Promise(r => v.addEventListener(n, r, { once: true }));
 </script>";
 
 fn html(path: &str) -> Option<String> {
-    let page = |media: &str, script: &str| Some(format!("<!DOCTYPE html><body style='margin:0;background:#fff'>{media}{SCRIPT}<script>(async () => {{ try {{ {script} }} catch (e) {{ say('excepcion ' + e); }} }})();</script>"));
+    let page = |media: &str, script: &str| {
+        Some(format!(
+            "<!DOCTYPE html><body style='margin:0;background:#fff'>{media}{SCRIPT}<script>(async () => {{ try {{ {script} }} catch (e) {{ say('excepcion ' + e); }} }})();</script>"
+        ))
+    };
     match path {
         "/eventos" => page(
             "<video id=v src=/clip.mp4 muted width=320 height=180></video>",
@@ -287,7 +295,10 @@ fn server() -> Server {
                 let req = String::from_utf8_lossy(&buf).to_string();
                 log.lock().unwrap().push(req.clone());
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
-                let range = req.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_string)).and_then(|r| r.split('-').next()?.parse::<usize>().ok());
+                let range = req
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_string))
+                    .and_then(|r| r.split('-').next()?.parse::<usize>().ok());
                 let (ct, body, ranges): (&str, Vec<u8>, bool) = if let Some(h) = html(&path) {
                     ("text/html; charset=utf-8", h.into_bytes(), false)
                 } else if path == "/clip.mp4" {
@@ -316,7 +327,12 @@ fn server() -> Server {
                     return;
                 };
                 let head = match range.filter(|r| ranges && *r < body.len()) {
-                    Some(r) => format!("HTTP/1.1 206 Partial Content\r\nContent-Type: {ct}\r\nContent-Range: bytes {r}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len() - 1, body.len(), body.len() - r),
+                    Some(r) => format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: {ct}\r\nContent-Range: bytes {r}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len() - 1,
+                        body.len(),
+                        body.len() - r
+                    ),
                     None => format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()),
                 };
                 let from = range.filter(|_| ranges).unwrap_or(0).min(body.len());
@@ -358,7 +374,8 @@ fn open_with(path: &str, extensions: bool) -> Run {
     let net = NetContext { client, storage: Arc::new(LocalStorage::new()), incognito: true };
     let url = format!("http://127.0.0.1:{}{path}", server.port);
     let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
-    let page = p.create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net, width: 640, height: 400, scale: 1.0, zoom: 1.0, visible: true }).unwrap();
+    let page =
+        p.create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net, width: 640, height: 400, scale: 1.0, zoom: 1.0, visible: true }).unwrap();
     let doc = p.load_document(page, &head, String::new(), 1).unwrap();
     p.document_data(page, doc, &body);
     p.document_end(page, doc, None);
@@ -461,7 +478,8 @@ fn near(a: u8, b: i32) -> bool {
 fn cpu_times(r: &Run) -> Vec<(String, Duration)> {
     use rsm_sys::process::{self as sp, ProcessAccess};
     let child = |pid: u32| sp::Process::open(pid, ProcessAccess::QueryLimited).and_then(|p| sp::cpu_time(std::os::windows::io::AsHandle::as_handle(&p)));
-    let mut v = vec![("equipo".to_string(), sp::system_busy_time()), ("prueba".into(), sp::current_cpu_time()), ("este hilo".into(), sp::current_thread_cpu_time())];
+    let mut v =
+        vec![("equipo".to_string(), sp::system_busy_time()), ("prueba".into(), sp::current_cpu_time()), ("este hilo".into(), sp::current_thread_cpu_time())];
     if let Some(pid) = r.p.page_pid(r.page) {
         v.push((format!("renderer {pid}"), child(pid)));
     }
@@ -478,7 +496,9 @@ fn cpu_used(before: &[(String, Duration)], after: &[(String, Duration)], prefix:
 
 /// Lo gastado entre dos tomas de [`cpu_times`], en nucleos ocupados durante `wall`.
 fn cpu_report(before: &[(String, Duration)], after: &[(String, Duration)], wall: Duration) -> String {
-    let used = |(k, t): &(String, Duration)| before.iter().find(|(b, _)| b == k).map(|(_, b)| format!("{k} {:.2}", t.saturating_sub(*b).as_secs_f64() / wall.as_secs_f64().max(1e-3)));
+    let used = |(k, t): &(String, Duration)| {
+        before.iter().find(|(b, _)| b == k).map(|(_, b)| format!("{k} {:.2}", t.saturating_sub(*b).as_secs_f64() / wall.as_secs_f64().max(1e-3)))
+    };
     after.iter().filter_map(used).collect::<Vec<_>>().join(", ")
 }
 
@@ -788,7 +808,12 @@ fn corrupt_files_end_in_an_element_error() {
         let start = Instant::now();
         let mut r = open(&path);
         let said = r.until("FIN");
-        println!("{path}: {} en {:.1} s; {:?}", said.last().unwrap(), start.elapsed().as_secs_f32(), r.p.console(r.page).iter().find(|l| l.contains("No se puede")));
+        println!(
+            "{path}: {} en {:.1} s; {:?}",
+            said.last().unwrap(),
+            start.elapsed().as_secs_f32(),
+            r.p.console(r.page).iter().find(|l| l.contains("No se puede"))
+        );
         assert!(r.p.has_page(r.page) && r.p.violations.is_empty());
     }
 }

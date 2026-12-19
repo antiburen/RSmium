@@ -44,7 +44,10 @@ fn recursion_de_eventos() {
 fn observadores_que_se_realimentan() {
     let opts = WindowOptions { url: "https://example.test/".into(), task_time_limit: Duration::from_millis(200), ..Default::default() };
     let (mut w, _) = window_with("<!DOCTYPE html><body><div id=d></div></body>", opts);
-    js(&mut w, "const d = document.getElementById('d'); new MutationObserver(() => { d.setAttribute('x', Math.random()); }).observe(d, { attributes: true }); d.setAttribute('x', 1);");
+    js(
+        &mut w,
+        "const d = document.getElementById('d'); new MutationObserver(() => { d.setAttribute('x', Math.random()); }).observe(d, { attributes: true }); d.setAttribute('x', 1);",
+    );
     assert_eq!(js(&mut w, "'sigue'"), "sigue");
     // ResizeObserver que cambia lo que observa: se corta tras unas vueltas.
     let (mut w, sh) = window();
@@ -158,7 +161,15 @@ fn medir_creacion() {
     let t = std::time::Instant::now();
     js(&mut w, "const f = document.createDocumentFragment(); for (let i = 0; i < 100000; i++) f.appendChild(document.createElement('i'));");
     eprintln!("100k createElement+appendChild: {:?}", t.elapsed());
-    for (name, code) in [("solo crear", "for (let i = 0; i < 100000; i++) document.createElement('i');"), ("crear texto", "for (let i = 0; i < 100000; i++) document.createTextNode('i');"), ("bucle vacio", "let q = 0; for (let i = 0; i < 100000; i++) q += document.nodeType;"), ("append", "const a = []; for (let i = 0; i < 100000; i++) a.push(document.createElement('b')); const t0 = performance.now(); const h = document.createDocumentFragment(); for (let i = 0; i < 100000; i++) h.appendChild(a[i]); window.tt = performance.now() - t0;")] {
+    for (name, code) in [
+        ("solo crear", "for (let i = 0; i < 100000; i++) document.createElement('i');"),
+        ("crear texto", "for (let i = 0; i < 100000; i++) document.createTextNode('i');"),
+        ("bucle vacio", "let q = 0; for (let i = 0; i < 100000; i++) q += document.nodeType;"),
+        (
+            "append",
+            "const a = []; for (let i = 0; i < 100000; i++) a.push(document.createElement('b')); const t0 = performance.now(); const h = document.createDocumentFragment(); for (let i = 0; i < 100000; i++) h.appendChild(a[i]); window.tt = performance.now() - t0;",
+        ),
+    ] {
         let t = std::time::Instant::now();
         js(&mut w, code);
         eprintln!("100k {name}: {:?}", t.elapsed());

@@ -208,14 +208,7 @@ impl Display {
                     outer = Some(o);
                 }
                 Self::ListItem if !list => list = true,
-                i @ (Self::Block
-                | Self::FlowRoot
-                | Self::Flex
-                | Self::Grid
-                | Self::Table
-                | Self::Ruby)
-                    if inner.is_none() =>
-                {
+                i @ (Self::Block | Self::FlowRoot | Self::Flex | Self::Grid | Self::Table | Self::Ruby) if inner.is_none() => {
                     inner = Some(i);
                 }
                 _ => return None,
@@ -228,11 +221,7 @@ impl Display {
         let inner = inner.unwrap_or(Self::Block);
         if list {
             // `inline list-item` no tiene variante propia: se trata como en linea, sin marcador.
-            return matches!(inner, Self::Block | Self::FlowRoot).then_some(if inline {
-                Self::Inline
-            } else {
-                Self::ListItem
-            });
+            return matches!(inner, Self::Block | Self::FlowRoot).then_some(if inline { Self::Inline } else { Self::ListItem });
         }
         Some(match (inline, inner) {
             (true, Self::Block) => Self::Inline,
@@ -268,29 +257,14 @@ impl Display {
     }
 
     pub fn is_flex_or_grid(self) -> bool {
-        matches!(
-            self,
-            Self::Flex
-                | Self::InlineFlex
-                | Self::Grid
-                | Self::InlineGrid
-                | Self::WebkitBox
-                | Self::WebkitInlineBox
-        )
+        matches!(self, Self::Flex | Self::InlineFlex | Self::Grid | Self::InlineGrid | Self::WebkitBox | Self::WebkitInlineBox)
     }
 
     /// El elemento participa como caja en linea en su padre.
     pub fn is_inline_level(self) -> bool {
         matches!(
             self,
-            Self::Inline
-                | Self::InlineBlock
-                | Self::InlineFlex
-                | Self::InlineGrid
-                | Self::InlineTable
-                | Self::Ruby
-                | Self::RubyText
-                | Self::WebkitInlineBox
+            Self::Inline | Self::InlineBlock | Self::InlineFlex | Self::InlineGrid | Self::InlineTable | Self::Ruby | Self::RubyText | Self::WebkitInlineBox
         )
     }
 }
@@ -309,19 +283,7 @@ impl Align {
 
     fn read(p: &mut Parser, cx: &Ctx, ok: impl Fn(AlignKind) -> bool) -> Option<Self> {
         use AlignKind as K;
-        let positional = |k| {
-            !matches!(
-                k,
-                K::Auto
-                    | K::Normal
-                    | K::Stretch
-                    | K::Baseline
-                    | K::LastBaseline
-                    | K::SpaceBetween
-                    | K::SpaceAround
-                    | K::SpaceEvenly
-            )
-        };
+        let positional = |k| !matches!(k, K::Auto | K::Normal | K::Stretch | K::Baseline | K::LastBaseline | K::SpaceBetween | K::SpaceAround | K::SpaceEvenly);
         let safe = p.keyword("safe");
         if safe || p.keyword("unsafe") {
             let kind = AlignKind::parse(p, cx).filter(|&k| ok(k) && positional(k))?;
@@ -339,16 +301,12 @@ impl Align {
 
     pub fn parse_align_content(p: &mut Parser, cx: &Ctx) -> Option<Self> {
         use AlignKind as K;
-        Self::read(p, cx, |k| {
-            !matches!(k, K::Auto | K::SelfStart | K::SelfEnd | K::Left | K::Right)
-        })
+        Self::read(p, cx, |k| !matches!(k, K::Auto | K::SelfStart | K::SelfEnd | K::Left | K::Right))
     }
 
     pub fn parse_justify_content(p: &mut Parser, cx: &Ctx) -> Option<Self> {
         use AlignKind as K;
-        Self::read(p, cx, |k| {
-            !matches!(k, K::Auto | K::SelfStart | K::SelfEnd | K::Baseline | K::LastBaseline)
-        })
+        Self::read(p, cx, |k| !matches!(k, K::Auto | K::SelfStart | K::SelfEnd | K::Baseline | K::LastBaseline))
     }
 
     fn is_item(k: AlignKind) -> bool {

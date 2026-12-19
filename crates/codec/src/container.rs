@@ -128,11 +128,7 @@ impl Decoder {
         if let Some(e) = self.err {
             return Err(e);
         }
-        if self.phase == Phase::Done || (self.kind == Kind::Gzip && self.phase == Phase::NextMember) {
-            Ok(())
-        } else {
-            Err(Error::Truncated)
-        }
+        if self.phase == Phase::Done || (self.kind == Kind::Gzip && self.phase == Phase::NextMember) { Ok(()) } else { Err(Error::Truncated) }
     }
 
     fn reset_member(&mut self, out: &mut Vec<u8>) {

@@ -19,7 +19,14 @@ fn pump(w: &mut Window, sh: &Shared, net: &Net, served: &mut usize, mut done: im
         for (id, r) in reqs {
             match net.get(&r.url) {
                 Some((ct, body)) => {
-                    let head = ResponseHead { url: r.url.clone(), status: 200, status_text: "OK".into(), headers: vec![("Content-Type".into(), ct.to_string())], response_type: "basic".into(), redirected: false };
+                    let head = ResponseHead {
+                        url: r.url.clone(),
+                        status: 200,
+                        status_text: "OK".into(),
+                        headers: vec![("Content-Type".into(), ct.to_string())],
+                        response_type: "basic".into(),
+                        redirected: false,
+                    };
                     w.fetch_response(id, &head);
                     w.fetch_data(id, body.as_bytes());
                     w.fetch_finished(id, true);
@@ -69,7 +76,10 @@ fn eco_y_ambito_del_worker() {
         "#,
     );
     let r = wait_log(&mut w, &sh, &net, &mut served, 2);
-    assert_eq!(r, "42|undefined,undefined,true,true,true,true,4,en-US,true,blob:,string,calc,undefined,undefined,function,undefined,3,https://x.test/b/a,number,number,function,function,function,2,aGk=");
+    assert_eq!(
+        r,
+        "42|undefined,undefined,true,true,true,true,4,en-US,true,blob:,string,calc,undefined,undefined,function,undefined,3,https://x.test/b/a,number,number,function,function,function,2,aGk="
+    );
     assert_eq!(check_names(&mut w), "Worker:function|WorkerGlobalScope:undefined|WorkerNavigator:undefined|SharedWorker:undefined");
 }
 
@@ -142,7 +152,8 @@ fn errores_y_carga_fallida() {
 
 #[test]
 fn csp_worker_src() {
-    let opts = WindowOptions { url: "https://example.test/p.html".into(), csp: vec!["worker-src 'self'; script-src 'unsafe-inline'".into()], ..Default::default() };
+    let opts =
+        WindowOptions { url: "https://example.test/p.html".into(), csp: vec!["worker-src 'self'; script-src 'unsafe-inline'".into()], ..Default::default() };
     let (mut w, _) = window_with("<!DOCTYPE html><p>", opts);
     check(
         &mut w,
@@ -176,7 +187,10 @@ fn transferencias_y_clonado() {
         "#,
     );
     let r = wait_log(&mut w, &sh, &net, &mut served, 5);
-    assert_eq!(r, "enviado:0|DataCloneError|DataCloneError|DataCloneError|{\"n\":1048576,\"v\":7,\"cyc\":true,\"map\":2,\"date\":5,\"re\":\"gi\",\"big\":\"bigint\",\"err\":\"t\",\"blob\":\"3text/x\",\"view\":1792}");
+    assert_eq!(
+        r,
+        "enviado:0|DataCloneError|DataCloneError|DataCloneError|{\"n\":1048576,\"v\":7,\"cyc\":true,\"map\":2,\"date\":5,\"re\":\"gi\",\"big\":\"bigint\",\"err\":\"t\",\"blob\":\"3text/x\",\"view\":1792}"
+    );
 }
 
 #[test]
@@ -208,7 +222,10 @@ fn hostil_miles_de_workers() {
     let (mut w, sh) = window();
     let net = Net::new();
     let mut served = 0;
-    js(&mut w, "window.log = []; window.ws = []; for (let i = 0; i < 2000; i++) { const x = new Worker('data:text/javascript,onmessage = () => postMessage(1)'); x.onerror = () => log.push('e'); ws.push(x); }");
+    js(
+        &mut w,
+        "window.log = []; window.ws = []; for (let i = 0; i < 2000; i++) { const x = new Worker('data:text/javascript,onmessage = () => postMessage(1)'); x.onerror = () => log.push('e'); ws.push(x); }",
+    );
     assert!(w.worker_threads() <= MAX_WORKERS);
     wait_log(&mut w, &sh, &net, &mut served, 2000 - MAX_WORKERS);
     js(&mut w, "ws.forEach(x => x.terminate()); ws = null;");
@@ -221,7 +238,10 @@ fn hostil_mensajes_en_bucle() {
     let net = Net::new();
     let mut served = 0;
     // El worker inunda: la cola acotada lo hace esperar, y aun asi se puede terminar.
-    js(&mut w, "window.n = 0; window.log = []; window.f = new Worker('data:text/javascript,for (;;) postMessage(new ArrayBuffer(1 << 20))'); f.onmessage = () => { if (++n === 100) log.push(n); };");
+    js(
+        &mut w,
+        "window.n = 0; window.log = []; window.f = new Worker('data:text/javascript,for (;;) postMessage(new ArrayBuffer(1 << 20))'); f.onmessage = () => { if (++n === 100) log.push(n); };",
+    );
     wait_log(&mut w, &sh, &net, &mut served, 1);
     js(&mut w, "f.terminate()");
     pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 0);
@@ -243,7 +263,10 @@ fn memoria_tras_crear_y_descartar_workers() {
         w.js_heap_bytes()
     };
     for round in 0..5 {
-        js(&mut w, "for (let i = 0; i < 5; i++) { const x = new Worker('data:text/javascript,postMessage(new Uint8Array(1000)); close()'); x.onmessage = () => log.push(1); }");
+        js(
+            &mut w,
+            "for (let i = 0; i < 5; i++) { const x = new Worker('data:text/javascript,postMessage(new Uint8Array(1000)); close()'); x.onmessage = () => log.push(1); }",
+        );
         wait_log(&mut w, &sh, &net, &mut served, (round + 1) * 5);
         pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 0);
         w.run_tasks(1000);
@@ -295,7 +318,10 @@ fn mide_arranque() {
     wait_log(&mut w, &sh, &net, &mut served, 8);
     eprintln!("8 workers hasta su primer mensaje: {:?}; heap de la ventana {} KiB", t.elapsed(), w.js_heap_bytes() >> 10);
     let t = Instant::now();
-    js(&mut w, "window.n = 0; window.e = new Worker('data:text/javascript,onmessage = e => postMessage(e.data)'); e.onmessage = m => { if (++n < 1000) e.postMessage(n); else log.push(n); }; e.postMessage(0);");
+    js(
+        &mut w,
+        "window.n = 0; window.e = new Worker('data:text/javascript,onmessage = e => postMessage(e.data)'); e.onmessage = m => { if (++n < 1000) e.postMessage(n); else log.push(n); }; e.postMessage(0);",
+    );
     wait_log(&mut w, &sh, &net, &mut served, 9);
     eprintln!("1000 idas y vueltas: {:?}", t.elapsed());
 }
@@ -328,7 +354,10 @@ fn worker_inalcanzable_termina() {
     let net = Net::new();
     let mut served = 0;
     // Sin oyentes y sin referencias: el GC lo recoge y el hilo termina, aunque este en un bucle.
-    js(&mut w, "(() => { new Worker('data:text/javascript,for (;;) {}'); })(); window.vivo = new Worker('data:text/javascript,onmessage = () => postMessage(1)'); vivo.onmessage = () => {};");
+    js(
+        &mut w,
+        "(() => { new Worker('data:text/javascript,for (;;) {}'); })(); window.vivo = new Worker('data:text/javascript,onmessage = () => postMessage(1)'); vivo.onmessage = () => {};",
+    );
     pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 2);
     pump(&mut w, &sh, &net, &mut served, |w| {
         w.collect_garbage();
@@ -371,7 +400,8 @@ fn xhr_sincrono_solo_en_workers() {
 fn worker_reserva_la_memoria_de_emscripten() {
     let (mut w, sh) = window();
     let mut net = Net::new();
-    let code = "let r; try { const b = new ArrayBuffer(65536 * 512); new Uint8Array(b)[b.byteLength - 1] = 7; r = 'ok ' + b.byteLength; } catch (e) { r = e.name; }
+    let code =
+        "let r; try { const b = new ArrayBuffer(65536 * 512); new Uint8Array(b)[b.byteLength - 1] = 7; r = 'ok ' + b.byteLength; } catch (e) { r = e.name; }
         let g; try { new ArrayBuffer(2 * 1024 * 1024 * 1024 - 1); g = 'no'; } catch (e) { g = e.name; } postMessage(r + ' ' + g);";
     net.insert("https://example.test/dir/e.js".into(), ("text/javascript", code.into()));
     let mut served = 0;

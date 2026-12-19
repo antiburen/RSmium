@@ -28,10 +28,11 @@ pub fn parse_data_url(url: &Url) -> Option<DataUrl> {
     // `;base64` al final (sin distinguir mayusculas, espacios permitidos antes de "base64").
     let lower = mime.to_ascii_lowercase();
     if let Some(semi) = lower.rfind(';')
-        && trim_ascii_ws(&lower[semi + 1..]) == "base64" {
-            body = rsm_codec::base64::decode_forgiving(&body)?;
-            mime.truncate(semi);
-        }
+        && trim_ascii_ws(&lower[semi + 1..]) == "base64"
+    {
+        body = rsm_codec::base64::decode_forgiving(&body)?;
+        mime.truncate(semi);
+    }
     let mut mime = trim_ascii_ws(&mime).to_string();
     if mime.starts_with(';') {
         mime.insert_str(0, "text/plain");
@@ -116,11 +117,8 @@ const MAX_LISTING: usize = 10_000;
 /// Listado HTML de un directorio local.
 pub fn directory_listing(dir: &std::path::Path, url: &Url) -> Result<Vec<u8>, NetError> {
     let rd = std::fs::read_dir(dir).map_err(|e| NetError::Io(e.kind()))?;
-    let mut entries: Vec<(String, bool)> = rd
-        .flatten()
-        .take(MAX_LISTING)
-        .map(|e| (e.file_name().to_string_lossy().to_string(), e.file_type().map(|t| t.is_dir()).unwrap_or(false)))
-        .collect();
+    let mut entries: Vec<(String, bool)> =
+        rd.flatten().take(MAX_LISTING).map(|e| (e.file_name().to_string_lossy().to_string(), e.file_type().map(|t| t.is_dir()).unwrap_or(false))).collect();
     entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.to_lowercase().cmp(&b.0.to_lowercase())));
     let title = html_escape(&String::from_utf8_lossy(&rsm_url::percent::percent_decode(url.path().as_bytes())));
     let mut out = format!("<!DOCTYPE html><meta charset=\"utf-8\"><title>{title}</title><h1>{title}</h1><ul>");

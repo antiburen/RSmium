@@ -75,7 +75,10 @@ pub struct Frame {
 pub enum Item {
     Init(Init),
     /// Un `moof` con su `mdat`: `data` son los dos seguidos, desde el principio del `moof`.
-    Media { frames: Vec<Frame>, data: Vec<u8> },
+    Media {
+        frames: Vec<Frame>,
+        data: Vec<u8>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -451,7 +454,13 @@ fn parse_moof(moof: &[u8], moof_len: usize, mdat_head: usize, total: usize, moof
             for i in 0..count {
                 let duration = if tf & 0x100 != 0 { r.u32()? } else { d.duration };
                 let size = if tf & 0x200 != 0 { r.u32()? } else { d.size };
-                let sflags = if tf & 0x400 != 0 { r.u32()? } else if i == 0 { first_flags.unwrap_or(d.flags) } else { d.flags };
+                let sflags = if tf & 0x400 != 0 {
+                    r.u32()?
+                } else if i == 0 {
+                    first_flags.unwrap_or(d.flags)
+                } else {
+                    d.flags
+                };
                 let cto = if tf & 0x800 != 0 {
                     let v = r.u32()?;
                     if version == 0 { i64::from(v) } else { i64::from(v as i32) }
@@ -634,7 +643,9 @@ mod tests {
 
     fn init_segment() -> Vec<u8> {
         let mvhd = bx(b"mvhd", &full(0, 0, &cat(&[&[0; 8], &1000u32.to_be_bytes(), &0u32.to_be_bytes(), &[0; 80]])));
-        let trex = |id: u32, dur: u32| bx(b"trex", &full(0, 0, &cat(&[&id.to_be_bytes(), &1u32.to_be_bytes(), &dur.to_be_bytes(), &0u32.to_be_bytes(), &0x0001_0000u32.to_be_bytes()])));
+        let trex = |id: u32, dur: u32| {
+            bx(b"trex", &full(0, 0, &cat(&[&id.to_be_bytes(), &1u32.to_be_bytes(), &dur.to_be_bytes(), &0u32.to_be_bytes(), &0x0001_0000u32.to_be_bytes()])))
+        };
         let mehd = bx(b"mehd", &full(0, 0, &10_000u32.to_be_bytes()));
         let mvex = bx(b"mvex", &cat(&[&mehd, &trex(1, 1000), &trex(2, 1024)]));
         let moov = bx(b"moov", &cat(&[&mvhd, &trak(1, 30_000, b"vide", avc1()), &trak(2, 48_000, b"soun", mp4a()), &mvex]));
@@ -650,7 +661,15 @@ mod tests {
             full(
                 0,
                 0x1 | 0x4 | 0x200 | 0x800,
-                &cat(&[&2u32.to_be_bytes(), &off.to_be_bytes(), &0x0200_0000u32.to_be_bytes(), &7u32.to_be_bytes(), &0u32.to_be_bytes(), &6u32.to_be_bytes(), &6u32.to_be_bytes()]),
+                &cat(&[
+                    &2u32.to_be_bytes(),
+                    &off.to_be_bytes(),
+                    &0x0200_0000u32.to_be_bytes(),
+                    &7u32.to_be_bytes(),
+                    &0u32.to_be_bytes(),
+                    &6u32.to_be_bytes(),
+                    &6u32.to_be_bytes(),
+                ]),
             )
         };
         let traf = |off: u32| bx(b"traf", &cat(&[&tfhd, &tfdt, &bx(b"trun", &trun_body(off))]));
@@ -678,7 +697,10 @@ mod tests {
             let i = init.unwrap();
             assert_eq!(i.duration, Some(10.0));
             assert_eq!(i.tracks.len(), 2);
-            assert_eq!(i.tracks[0].codec, Codec::Avc { config: vec![1, 0x64, 0, 0x28, 0xFF, 0xE1, 0, 3, 0x67, 1, 2, 1, 0, 2, 0x68, 3], width: 320, height: 180 });
+            assert_eq!(
+                i.tracks[0].codec,
+                Codec::Avc { config: vec![1, 0x64, 0, 0x28, 0xFF, 0xE1, 0, 3, 0x67, 1, 2, 1, 0, 2, 0x68, 3], width: 320, height: 180 }
+            );
             assert_eq!(i.tracks[1].codec, Codec::Aac { config: vec![0x11, 0x90], channels: 2, rate: 48_000 });
             assert_eq!(i.tracks[1].timescale, 48_000);
             assert_eq!(got.len(), 2, "trozos de {piece}");

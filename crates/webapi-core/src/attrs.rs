@@ -138,10 +138,7 @@ pub(crate) fn get_attribute_node_ns(cx: &Cx, rt: &mut Runtime, call: &CallInfo) 
     let found = {
         let d = cx.doc();
         d.element(n).and_then(|e| {
-            e.attributes
-                .iter()
-                .find(|a| a.name == *local && a.namespace.map(|x| x.as_str().to_string()) == ns)
-                .map(|a| (a.namespace, a.prefix, a.name))
+            e.attributes.iter().find(|a| a.name == *local && a.namespace.map(|x| x.as_str().to_string()) == ns).map(|a| (a.namespace, a.prefix, a.name))
         })
     };
     match found {
@@ -391,8 +388,41 @@ fn tl_replace(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 /// Tokens admitidos por `relList` (para `supports`).
 fn supported_tokens(attr: &str) -> Option<&'static [&'static str]> {
     match attr {
-        "rel" => Some(&["alternate", "stylesheet", "icon", "preload", "modulepreload", "prefetch", "dns-prefetch", "preconnect", "noopener", "noreferrer", "opener", "manifest", "search", "next", "prev", "canonical", "author", "help", "license", "nofollow", "tag", "bookmark", "external"]),
-        "sandbox" => Some(&["allow-forms", "allow-modals", "allow-popups", "allow-same-origin", "allow-scripts", "allow-top-navigation", "allow-downloads", "allow-popups-to-escape-sandbox"]),
+        "rel" => Some(&[
+            "alternate",
+            "stylesheet",
+            "icon",
+            "preload",
+            "modulepreload",
+            "prefetch",
+            "dns-prefetch",
+            "preconnect",
+            "noopener",
+            "noreferrer",
+            "opener",
+            "manifest",
+            "search",
+            "next",
+            "prev",
+            "canonical",
+            "author",
+            "help",
+            "license",
+            "nofollow",
+            "tag",
+            "bookmark",
+            "external",
+        ]),
+        "sandbox" => Some(&[
+            "allow-forms",
+            "allow-modals",
+            "allow-popups",
+            "allow-same-origin",
+            "allow-scripts",
+            "allow-top-navigation",
+            "allow-downloads",
+            "allow-popups-to-escape-sandbox",
+        ]),
         _ => None,
     }
 }
@@ -517,7 +547,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let local = arg_str(cx, rt, call, 1)?;
             let found = {
                 let d = cx.doc();
-                d.element(n).and_then(|e| e.attributes.iter().find(|a| a.name == *local && a.namespace.map(|x| x.as_str().to_string()) == ns).map(|a| (a.namespace, a.prefix, a.name)))
+                d.element(n).and_then(|e| {
+                    e.attributes.iter().find(|a| a.name == *local && a.namespace.map(|x| x.as_str().to_string()) == ns).map(|a| (a.namespace, a.prefix, a.name))
+                })
             };
             match found {
                 Some((ns, p, l)) => attr_object(cx, rt, n, ns, p, l),
@@ -549,7 +581,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let local = arg_str(cx, rt, call, 1)?;
             let found = {
                 let d = cx.doc();
-                d.element(n).and_then(|e| e.attributes.iter().find(|a| a.name == *local && a.namespace.map(|x| x.as_str().to_string()) == ns).map(|a| (a.namespace, a.prefix, a.name)))
+                d.element(n).and_then(|e| {
+                    e.attributes.iter().find(|a| a.name == *local && a.namespace.map(|x| x.as_str().to_string()) == ns).map(|a| (a.namespace, a.prefix, a.name))
+                })
             };
             let Some((ns, p, l)) = found else { return Err(dom_err(cx, rt, "NotFoundError", "No item with that name was found.")) };
             let obj = attr_object(cx, rt, n, ns, p, l)?;

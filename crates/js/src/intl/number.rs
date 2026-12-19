@@ -6,10 +6,51 @@ use super::*;
 use std::cmp::Ordering;
 
 pub(crate) const UNITS: [&str; 45] = [
-    "acre", "bit", "byte", "celsius", "centimeter", "day", "degree", "fahrenheit", "fluid-ounce", "foot", "gallon", "gigabit", "gigabyte", "gram", "hectare",
-    "hour", "inch", "kilobit", "kilobyte", "kilogram", "kilometer", "liter", "megabit", "megabyte", "meter", "microsecond", "mile", "mile-scandinavian",
-    "milliliter", "millimeter", "millisecond", "minute", "month", "nanosecond", "ounce", "percent", "petabyte", "pound", "second", "stone", "terabit",
-    "terabyte", "week", "yard", "year",
+    "acre",
+    "bit",
+    "byte",
+    "celsius",
+    "centimeter",
+    "day",
+    "degree",
+    "fahrenheit",
+    "fluid-ounce",
+    "foot",
+    "gallon",
+    "gigabit",
+    "gigabyte",
+    "gram",
+    "hectare",
+    "hour",
+    "inch",
+    "kilobit",
+    "kilobyte",
+    "kilogram",
+    "kilometer",
+    "liter",
+    "megabit",
+    "megabyte",
+    "meter",
+    "microsecond",
+    "mile",
+    "mile-scandinavian",
+    "milliliter",
+    "millimeter",
+    "millisecond",
+    "minute",
+    "month",
+    "nanosecond",
+    "ounce",
+    "percent",
+    "petabyte",
+    "pound",
+    "second",
+    "stone",
+    "terabit",
+    "terabyte",
+    "week",
+    "yard",
+    "year",
 ];
 
 /// Exponente decimal a partir del cual un valor se trata como infinito (o como cero).
@@ -40,7 +81,8 @@ pub(crate) enum Mode {
     HalfEven,
 }
 const MODES: [&str; 9] = ["ceil", "floor", "expand", "trunc", "halfCeil", "halfFloor", "halfExpand", "halfTrunc", "halfEven"];
-const MODE_VALUES: [Mode; 9] = [Mode::Ceil, Mode::Floor, Mode::Expand, Mode::Trunc, Mode::HalfCeil, Mode::HalfFloor, Mode::HalfExpand, Mode::HalfTrunc, Mode::HalfEven];
+const MODE_VALUES: [Mode; 9] =
+    [Mode::Ceil, Mode::Floor, Mode::Expand, Mode::Trunc, Mode::HalfCeil, Mode::HalfFloor, Mode::HalfExpand, Mode::HalfTrunc, Mode::HalfEven];
 
 impl Dec {
     pub fn nan() -> Dec {
@@ -285,7 +327,18 @@ pub(crate) struct Digits {
 
 impl Digits {
     pub fn default_for(max_frac: u32) -> Digits {
-        Digits { min_int: 1, min_frac: 0, max_frac, min_sig: 1, max_sig: 21, kind: RoundingType::Fraction, mode: Mode::HalfExpand, inc: 1, strip_if_integer: false, priority: "auto" }
+        Digits {
+            min_int: 1,
+            min_frac: 0,
+            max_frac,
+            min_sig: 1,
+            max_sig: 21,
+            kind: RoundingType::Fraction,
+            mode: Mode::HalfExpand,
+            inc: 1,
+            strip_if_integer: false,
+            priority: "auto",
+        }
     }
     /// Redondea y devuelve el minimo de cifras decimales que hay que mostrar.
     pub fn round(&self, x: &Dec) -> (Dec, usize) {
@@ -348,7 +401,18 @@ impl Digits {
                 need_fd = false;
             }
         }
-        let mut d = Digits { min_int: mnid as u32, min_frac: 0, max_frac: 0, min_sig: 1, max_sig: 21, kind: RoundingType::Fraction, mode, inc, strip_if_integer: strip, priority };
+        let mut d = Digits {
+            min_int: mnid as u32,
+            min_frac: 0,
+            max_frac: 0,
+            min_sig: 1,
+            max_sig: 21,
+            kind: RoundingType::Fraction,
+            mode,
+            inc,
+            strip_if_integer: strip,
+            priority,
+        };
         if need_sd && has_sd {
             d.min_sig = rt.num_option(mnsd, 1.0, 21.0, "minimumSignificantDigits")?.unwrap_or(1.0) as u32;
             d.max_sig = rt.num_option(mxsd, d.min_sig as f64, 21.0, "maximumSignificantDigits")?.unwrap_or(21.0) as u32;
@@ -714,7 +778,15 @@ impl NumberFormat {
             Some(_) => Some(self.sym(3)),
             None => None,
         };
-        let a = Affix { sign: sign_text, sign_kind: if sign == Some('-') { "minusSign" } else { "plusSign" }, currency, percent: self.sym(2), per_mille: self.sym(7), text, digits };
+        let a = Affix {
+            sign: sign_text,
+            sign_kind: if sign == Some('-') { "minusSign" } else { "plusSign" },
+            currency,
+            percent: self.sym(2),
+            per_mille: self.sym(7),
+            text,
+            digits,
+        };
         let mut out = Vec::new();
         if let (Some(s), false) = (sign_text, explicit) {
             out.push((a.sign_kind, s.to_string()));
@@ -802,7 +874,8 @@ impl NumberFormat {
             pre.truncate(at);
             (pre, suf)
         };
-        let mut digits = (core.first().is_some_and(|p| p.0 == "integer"), core.last().is_some_and(|p| matches!(p.0, "integer" | "fraction" | "exponentInteger")));
+        let mut digits =
+            (core.first().is_some_and(|p| p.0 == "integer"), core.last().is_some_and(|p| matches!(p.0, "integer" | "fraction" | "exponentInteger")));
         let mut l = Layers { core, inner: (Vec::new(), Vec::new()), middle: (Vec::new(), Vec::new()), outer: (Vec::new(), Vec::new()), ops };
         match (self.style, compact) {
             ("currency", Some(p)) if !name_style => l.middle = around(self.wrap(p, hole(), sign, "compact", Some(self.currency_text()), digits)),
@@ -813,7 +886,9 @@ impl NumberFormat {
                 }
                 l.middle = around(match self.style {
                     "percent" => self.wrap(pats.s(1), hole(), sign, "literal", None, digits),
-                    "currency" if !name_style => self.wrap(pats.s(if self.currency_sign == "accounting" { 3 } else { 2 }), hole(), sign, "literal", Some(self.currency_text()), digits),
+                    "currency" if !name_style => {
+                        self.wrap(pats.s(if self.currency_sign == "accounting" { 3 } else { 2 }), hole(), sign, "literal", Some(self.currency_text()), digits)
+                    }
                     _ => self.wrap(pats.s(0), hole(), sign, "literal", None, digits),
                 });
             }
@@ -1080,7 +1155,22 @@ pub(crate) fn create(rt: &mut Runtime, locales: Value, options: Value) -> Res<Nu
         }
     };
     let sign_display = rt.opt_enum_or(o, "signDisplay", &["auto", "never", "always", "exceptZero", "negative"], "auto")?;
-    Ok(NumberFormat { locale: r.locale, node: r.node, data: r.data, style, currency, currency_display, currency_sign, unit: unit.unwrap_or_default(), unit_display, notation, compact_display, use_grouping, sign_display, d })
+    Ok(NumberFormat {
+        locale: r.locale,
+        node: r.node,
+        data: r.data,
+        style,
+        currency,
+        currency_display,
+        currency_sign,
+        unit: unit.unwrap_or_default(),
+        unit_display,
+        notation,
+        compact_display,
+        use_grouping,
+        sign_display,
+        d,
+    })
 }
 
 /// Formato decimal por defecto de un idioma, para usos internos.

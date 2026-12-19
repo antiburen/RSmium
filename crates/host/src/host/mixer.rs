@@ -45,7 +45,9 @@ pub type Listener = Arc<dyn Fn(Notice) + Send + Sync>;
 enum Sink {
     Closed,
     /// Consume al ritmo del reloj de pared. `queued` en tramas.
-    Null { queued: f64 },
+    Null {
+        queued: f64,
+    },
     Device(AudioOutput),
 }
 
@@ -358,7 +360,6 @@ impl Mixer {
         true
     }
 
-
     fn with(&self, player: u32, f: impl FnOnce(&mut Voice)) {
         if let Some(v) = self.inner.lock().get_mut(&player) {
             f(v);
@@ -557,4 +558,3 @@ mod tests {
         }
     }
 }
-

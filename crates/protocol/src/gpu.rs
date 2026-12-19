@@ -172,13 +172,24 @@ impl ToGpu {
                 check(side(*width) && side(*height) && *len >= u64::from(*width) * u64::from(*height) * 4 && *len <= 1 << 30, "pixeles")
             }
             ToGpu::Present { width, height, damage, videos, .. } => check(
-                side(*width) && side(*height) && damage.len() <= MAX_GPU_DAMAGE && damage.iter().all(rect) && videos.len() <= MAX_GPU_VIDEOS && videos.iter().all(|v| rect(&v.dest) && rect(&v.area)),
+                side(*width)
+                    && side(*height)
+                    && damage.len() <= MAX_GPU_DAMAGE
+                    && damage.iter().all(rect)
+                    && videos.len() <= MAX_GPU_VIDEOS
+                    && videos.iter().all(|v| rect(&v.dest) && rect(&v.area)),
                 "presentacion",
             ),
-            ToGpu::VideoOpen { codec, width, height, config, .. } => {
-                check((VIDEO_CODEC_H264..=VIDEO_CODEC_MAX).contains(codec) && (1..=MAX_VIDEO_SIDE).contains(width) && (1..=MAX_VIDEO_SIDE).contains(height) && config.0.len() <= MAX_VIDEO_CONFIG, "video")
+            ToGpu::VideoOpen { codec, width, height, config, .. } => check(
+                (VIDEO_CODEC_H264..=VIDEO_CODEC_MAX).contains(codec)
+                    && (1..=MAX_VIDEO_SIDE).contains(width)
+                    && (1..=MAX_VIDEO_SIDE).contains(height)
+                    && config.0.len() <= MAX_VIDEO_CONFIG,
+                "video",
+            ),
+            ToGpu::VideoPacket { time, duration, data, .. } => {
+                check(*time >= 0 && *duration >= 0 && data.0.len() <= MAX_GPU_PACKET && !data.0.is_empty(), "paquete")
             }
-            ToGpu::VideoPacket { time, duration, data, .. } => check(*time >= 0 && *duration >= 0 && data.0.len() <= MAX_GPU_PACKET && !data.0.is_empty(), "paquete"),
             ToGpu::GlCommands { data, .. } => check(data.0.len() <= MAX_GL_COMMANDS, "ordenes de WebGL"),
             _ => Ok(()),
         }
@@ -200,9 +211,10 @@ impl FromGpu {
             FromGpu::Info { description, error, .. } => check(text(description) && text(error), "informacion"),
             FromGpu::VideoOpened { message, .. } | FromGpu::VideoError { message, .. } => check(text(message), "mensaje"),
             FromGpu::DeviceLost { reason } => check(text(reason), "motivo"),
-            FromGpu::VideoFrame { time, duration, width, height, matrix, .. } => {
-                check(*time >= 0 && *duration >= 0 && (1..=MAX_VIDEO_SIDE).contains(width) && (1..=MAX_VIDEO_SIDE).contains(height) && *matrix <= 2, "fotograma")
-            }
+            FromGpu::VideoFrame { time, duration, width, height, matrix, .. } => check(
+                *time >= 0 && *duration >= 0 && (1..=MAX_VIDEO_SIDE).contains(width) && (1..=MAX_VIDEO_SIDE).contains(height) && *matrix <= 2,
+                "fotograma",
+            ),
             FromGpu::GlReply { data, .. } => check(data.0.len() <= MAX_GL_COMMANDS, "respuesta de WebGL"),
             _ => Ok(()),
         }
@@ -241,7 +253,16 @@ mod tests {
         }
         let from = [
             FromGpu::Hello { version: GPU_PROTOCOL_VERSION },
-            FromGpu::Info { description: "GPU".into(), vendor: 0x10DE, device: 1, driver: 2, software: false, dxva_h264: true, dxva_hevc: true, error: String::new() },
+            FromGpu::Info {
+                description: "GPU".into(),
+                vendor: 0x10DE,
+                device: 1,
+                driver: 2,
+                software: false,
+                dxva_h264: true,
+                dxva_hevc: true,
+                error: String::new(),
+            },
             FromGpu::SurfaceReady { surface: 1, handle: 0x40 },
             FromGpu::VideoFrame { stream: 1, generation: 0, frame: 1, time: 0, duration: 1, width: 1920, height: 1080, matrix: 1, full_range: false },
         ];
@@ -249,7 +270,16 @@ mod tests {
             assert_eq!(FromGpu::decode(&m.encode()).unwrap(), m);
         }
         for bad in [
-            FromGpu::Info { description: "x".repeat(MAX_GPU_TEXT + 1), vendor: 0, device: 0, driver: 0, software: false, dxva_h264: false, dxva_hevc: false, error: String::new() },
+            FromGpu::Info {
+                description: "x".repeat(MAX_GPU_TEXT + 1),
+                vendor: 0,
+                device: 0,
+                driver: 0,
+                software: false,
+                dxva_h264: false,
+                dxva_hevc: false,
+                error: String::new(),
+            },
             FromGpu::VideoFrame { stream: 1, generation: 0, frame: 1, time: 0, duration: 1, width: 0, height: 1080, matrix: 1, full_range: false },
             FromGpu::VideoFrame { stream: 1, generation: 0, frame: 1, time: 0, duration: 1, width: 10, height: 10, matrix: 9, full_range: false },
         ] {

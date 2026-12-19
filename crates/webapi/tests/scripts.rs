@@ -24,7 +24,14 @@ fn load(html: &str, files: &[(&str, &str)], order: &[&str], csp: &[&str]) -> (Wi
             }
             match files.get(&r.url) {
                 Some(src) => {
-                    let head = ResponseHead { url: r.url.clone(), status: 200, status_text: "OK".into(), headers: vec![("content-type".into(), "text/javascript".into())], response_type: "basic".into(), redirected: false };
+                    let head = ResponseHead {
+                        url: r.url.clone(),
+                        status: 200,
+                        status_text: "OK".into(),
+                        headers: vec![("content-type".into(), "text/javascript".into())],
+                        response_type: "basic".into(),
+                        redirected: false,
+                    };
                     w.fetch_response(*id, &head);
                     w.fetch_data(*id, src.as_bytes());
                     w.fetch_finished(*id, true);
@@ -106,7 +113,8 @@ fn scripts_dinamicos() {
     let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow().clone();
     assert_eq!(reqs.len(), 3);
     let ok = |w: &mut Window, id: RequestId, src: &str| {
-        let head = ResponseHead { url: String::new(), status: 200, status_text: "OK".into(), headers: vec![], response_type: "basic".into(), redirected: false };
+        let head =
+            ResponseHead { url: String::new(), status: 200, status_text: "OK".into(), headers: vec![], response_type: "basic".into(), redirected: false };
         w.fetch_response(id, &head);
         w.fetch_data(id, src.as_bytes());
         w.fetch_finished(id, true);
@@ -200,7 +208,14 @@ fn codificacion_de_los_scripts_externos() {
         let set = attr.map(|a| format!("s.charset = '{a}';")).unwrap_or_default();
         js(&mut w, &format!("const s = document.createElement('script'); s.src = 'a.js'; {set} document.head.append(s);"));
         let (id, r) = sh.fetches.borrow().last().cloned().unwrap();
-        let head = ResponseHead { url: r.url, status: 200, status_text: "OK".into(), headers: vec![("content-type".into(), "text/javascript".into())], response_type: "basic".into(), redirected: false };
+        let head = ResponseHead {
+            url: r.url,
+            status: 200,
+            status_text: "OK".into(),
+            headers: vec![("content-type".into(), "text/javascript".into())],
+            response_type: "basic".into(),
+            redirected: false,
+        };
         w.fetch_response(id, &head);
         w.fetch_data(id, &bytes);
         w.fetch_finished(id, true);

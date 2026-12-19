@@ -127,11 +127,7 @@ impl TlsError {
     pub fn is_certificate_error(&self) -> bool {
         matches!(
             self,
-            TlsError::Expired(_)
-                | TlsError::NameMismatch(_)
-                | TlsError::UntrustedRoot(_)
-                | TlsError::Revoked(_)
-                | TlsError::InvalidCertificate { .. }
+            TlsError::Expired(_) | TlsError::NameMismatch(_) | TlsError::UntrustedRoot(_) | TlsError::Revoked(_) | TlsError::InvalidCertificate { .. }
         )
     }
 }
@@ -140,9 +136,7 @@ impl fmt::Display for TlsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             TlsError::Expired(_) => f.write_str("certificado caducado o aun no valido"),
-            TlsError::NameMismatch(_) => {
-                f.write_str("el certificado no corresponde al nombre del servidor")
-            }
+            TlsError::NameMismatch(_) => f.write_str("el certificado no corresponde al nombre del servidor"),
             TlsError::UntrustedRoot(_) => f.write_str("certificado emitido por una raiz no fiable"),
             TlsError::Revoked(_) => f.write_str("certificado revocado"),
             TlsError::InvalidCertificate { code, .. } => {
@@ -200,10 +194,7 @@ impl Drop for Credentials {
 }
 
 fn acquire_credentials() -> Result<Credentials, TlsError> {
-    let enabled = ffi::SP_PROT_TLS1_2_CLIENT
-        | ffi::SP_PROT_TLS1_2_SERVER
-        | ffi::SP_PROT_TLS1_3_CLIENT
-        | ffi::SP_PROT_TLS1_3_SERVER;
+    let enabled = ffi::SP_PROT_TLS1_2_CLIENT | ffi::SP_PROT_TLS1_2_SERVER | ffi::SP_PROT_TLS1_3_CLIENT | ffi::SP_PROT_TLS1_3_SERVER;
     let mut params = ffi::TLS_PARAMETERS {
         cAlpnIds: 0,
         rgstrAlpnIds: ptr::null_mut(),
@@ -221,9 +212,7 @@ fn acquire_credentials() -> Result<Credentials, TlsError> {
         cMappers: 0,
         aphMappers: ptr::null_mut(),
         dwSessionLifespan: 0,
-        dwFlags: ffi::SCH_CRED_MANUAL_CRED_VALIDATION
-            | ffi::SCH_CRED_NO_DEFAULT_CREDS
-            | ffi::SCH_USE_STRONG_CRYPTO,
+        dwFlags: ffi::SCH_CRED_MANUAL_CRED_VALIDATION | ffi::SCH_CRED_NO_DEFAULT_CREDS | ffi::SCH_USE_STRONG_CRYPTO,
         cTlsParameters: 1,
         pTlsParameters: &mut params,
     };
@@ -321,19 +310,11 @@ fn take_output(b: &mut SecBuffer) -> Vec<u8> {
 }
 
 fn empty_buffer(kind: u32) -> SecBuffer {
-    SecBuffer {
-        cbBuffer: 0,
-        BufferType: kind,
-        pvBuffer: ptr::null_mut(),
-    }
+    SecBuffer { cbBuffer: 0, BufferType: kind, pvBuffer: ptr::null_mut() }
 }
 
 fn desc(bufs: &mut [SecBuffer]) -> SecBufferDesc {
-    SecBufferDesc {
-        ulVersion: ffi::SECBUFFER_VERSION,
-        cBuffers: bufs.len() as u32,
-        pBuffers: bufs.as_mut_ptr(),
-    }
+    SecBufferDesc { ulVersion: ffi::SECBUFFER_VERSION, cBuffers: bufs.len() as u32, pBuffers: bufs.as_mut_ptr() }
 }
 
 /// Codifica la lista ALPN en el formato SEC_APPLICATION_PROTOCOLS.
@@ -377,12 +358,7 @@ fn hex_upper(b: impl Iterator<Item = u8>) -> String {
 
 /// `CertGetNameStringW` con un tamano acotado. Devuelve la cadena UTF-16 sin el cero final
 /// (puede contener ceros intermedios si es una multicadena).
-fn cert_name(
-    cert: *const ffi::CERT_CONTEXT,
-    kind: u32,
-    flags: u32,
-    para: *const c_void,
-) -> Vec<u16> {
+fn cert_name(cert: *const ffi::CERT_CONTEXT, kind: u32, flags: u32, para: *const c_void) -> Vec<u16> {
     // SAFETY: `cert` es un contexto vivo; con buffer nulo solo se consulta el tamano.
     let n = unsafe { ffi::CertGetNameStringW(cert, kind, flags, para, ptr::null_mut(), 0) };
     if n <= 1 || n > MAX_CERT_NAME {
@@ -409,40 +385,21 @@ fn certificate_info(cert: *const ffi::CERT_CONTEXT) -> Option<CertificateInfo> {
         return None;
     }
     // SAFETY: CryptoAPI garantiza `cbCertEncoded` bytes en `pbCertEncoded`.
-    let der =
-        unsafe { std::slice::from_raw_parts(c.pbCertEncoded, c.cbCertEncoded as usize) }.to_vec();
+    let der = unsafe { std::slice::from_raw_parts(c.pbCertEncoded, c.cbCertEncoded as usize) }.to_vec();
     // SAFETY: `pCertInfo` apunta a la informacion decodificada del mismo contexto.
     let info = unsafe { &*c.pCertInfo };
     let serial = if info.SerialNumber.pbData.is_null() {
         Vec::new()
     } else {
         // SAFETY: el blob del numero de serie es valido mientras viva el contexto.
-        unsafe {
-            std::slice::from_raw_parts(info.SerialNumber.pbData, info.SerialNumber.cbData as usize)
-        }
-        .to_vec()
+        unsafe { std::slice::from_raw_parts(info.SerialNumber.pbData, info.SerialNumber.cbData as usize) }.to_vec()
     };
     let x500: u32 = ffi::CERT_X500_NAME_STR;
     let para = &x500 as *const u32 as *const c_void;
     let subject = String::from_utf16_lossy(&cert_name(cert, ffi::CERT_NAME_RDN_TYPE, 0, para));
-    let issuer = String::from_utf16_lossy(&cert_name(
-        cert,
-        ffi::CERT_NAME_RDN_TYPE,
-        ffi::CERT_NAME_ISSUER_FLAG,
-        para,
-    ));
-    let dns_raw = cert_name(
-        cert,
-        ffi::CERT_NAME_DNS_TYPE,
-        ffi::CERT_NAME_SEARCH_ALL_NAMES_FLAG,
-        ptr::null(),
-    );
-    let dns_names = dns_raw
-        .split(|&u| u == 0)
-        .filter(|s| !s.is_empty())
-        .map(String::from_utf16_lossy)
-        .take(1000)
-        .collect();
+    let issuer = String::from_utf16_lossy(&cert_name(cert, ffi::CERT_NAME_RDN_TYPE, ffi::CERT_NAME_ISSUER_FLAG, para));
+    let dns_raw = cert_name(cert, ffi::CERT_NAME_DNS_TYPE, ffi::CERT_NAME_SEARCH_ALL_NAMES_FLAG, ptr::null());
+    let dns_names = dns_raw.split(|&u| u == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy).take(1000).collect();
     let sha256 = crate::crypto::sha256(&der).unwrap_or([0; 32]);
     Some(CertificateInfo {
         subject,
@@ -463,20 +420,11 @@ fn last_error() -> u32 {
 
 /// Valida el certificado remoto del contexto contra el nombre `server_name`.
 /// Devuelve la cadena (hoja primero) y si la revocacion quedo comprobada.
-fn validate(
-    ctx: &mut SecHandle,
-    server_name: &str,
-) -> Result<(Vec<CertificateInfo>, bool), TlsError> {
+fn validate(ctx: &mut SecHandle, server_name: &str) -> Result<(Vec<CertificateInfo>, bool), TlsError> {
     let mut raw: *const ffi::CERT_CONTEXT = ptr::null();
     // SAFETY: `ctx` es un contexto completo; la salida es un puntero a CERT_CONTEXT que
     // pasa a ser nuestro y se libera con la guarda.
-    let st = unsafe {
-        ffi::QueryContextAttributesW(
-            ctx,
-            ffi::SECPKG_ATTR_REMOTE_CERT_CONTEXT,
-            &mut raw as *mut _ as *mut c_void,
-        )
-    };
+    let st = unsafe { ffi::QueryContextAttributesW(ctx, ffi::SECPKG_ATTR_REMOTE_CERT_CONTEXT, &mut raw as *mut _ as *mut c_void) };
     if st != ffi::SEC_E_OK || raw.is_null() {
         return Err(TlsError::Protocol("el servidor no presento certificado"));
     }
@@ -489,17 +437,11 @@ fn validate(
         cbSize: size_of::<ffi::CERT_CHAIN_PARA>() as u32,
         RequestedUsage: ffi::CERT_USAGE_MATCH {
             dwType: ffi::USAGE_MATCH_TYPE_AND,
-            Usage: ffi::CERT_ENHKEY_USAGE {
-                cUsageIdentifier: 1,
-                rgpszUsageIdentifier: usages.as_mut_ptr(),
-            },
+            Usage: ffi::CERT_ENHKEY_USAGE { cUsageIdentifier: 1, rgpszUsageIdentifier: usages.as_mut_ptr() },
         },
         RequestedIssuancePolicy: ffi::CERT_USAGE_MATCH {
             dwType: ffi::USAGE_MATCH_TYPE_AND,
-            Usage: ffi::CERT_ENHKEY_USAGE {
-                cUsageIdentifier: 0,
-                rgpszUsageIdentifier: ptr::null_mut(),
-            },
+            Usage: ffi::CERT_ENHKEY_USAGE { cUsageIdentifier: 0, rgpszUsageIdentifier: ptr::null_mut() },
         },
         dwUrlRetrievalTimeout: REVOCATION_TIMEOUT_MS,
         fCheckRevocationFreshnessTime: 0,
@@ -516,18 +458,13 @@ fn validate(
             ptr::null(),
             (*cert.0).hCertStore,
             &para,
-            ffi::CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT
-                | ffi::CERT_CHAIN_REVOCATION_ACCUMULATIVE_TIMEOUT
-                | ffi::CERT_CHAIN_CACHE_END_CERT,
+            ffi::CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT | ffi::CERT_CHAIN_REVOCATION_ACCUMULATIVE_TIMEOUT | ffi::CERT_CHAIN_CACHE_END_CERT,
             ptr::null_mut(),
             &mut chain_ptr,
         )
     };
     if ok == 0 || chain_ptr.is_null() {
-        return Err(TlsError::InvalidCertificate {
-            code: last_error(),
-            cert: leaf,
-        });
+        return Err(TlsError::InvalidCertificate { code: last_error(), cert: leaf });
     }
     let chain = ChainGuard(chain_ptr);
 
@@ -565,9 +502,7 @@ fn validate(
     if status & ffi::CERT_TRUST_IS_REVOKED != 0 {
         return Err(TlsError::Revoked(leaf));
     }
-    let rev_unknown = status
-        & (ffi::CERT_TRUST_REVOCATION_STATUS_UNKNOWN | ffi::CERT_TRUST_IS_OFFLINE_REVOCATION)
-        != 0;
+    let rev_unknown = status & (ffi::CERT_TRUST_REVOCATION_STATUS_UNKNOWN | ffi::CERT_TRUST_IS_OFFLINE_REVOCATION) != 0;
 
     let name = wide(server_name);
     let mut extra = ffi::SSL_EXTRA_CERT_CHAIN_POLICY_PARA {
@@ -575,11 +510,7 @@ fn validate(
         dwAuthType: ffi::AUTHTYPE_SERVER,
         // Solo se ignora la revocacion cuando no se pudo determinar (fallo suave);
         // la revocacion confirmada ya se rechazo arriba.
-        fdwChecks: if rev_unknown {
-            ffi::SECURITY_FLAG_IGNORE_REVOCATION
-        } else {
-            0
-        },
+        fdwChecks: if rev_unknown { ffi::SECURITY_FLAG_IGNORE_REVOCATION } else { 0 },
         pwszServerName: name.as_ptr(),
     };
     let ppara = ffi::CERT_CHAIN_POLICY_PARA {
@@ -595,19 +526,9 @@ fn validate(
         pvExtraPolicyStatus: ptr::null_mut(),
     };
     // SAFETY: la cadena es valida; los parametros viven en esta pila durante la llamada.
-    let ok = unsafe {
-        ffi::CertVerifyCertificateChainPolicy(
-            ffi::CERT_CHAIN_POLICY_SSL,
-            chain.0,
-            &ppara,
-            &mut pstatus,
-        )
-    };
+    let ok = unsafe { ffi::CertVerifyCertificateChainPolicy(ffi::CERT_CHAIN_POLICY_SSL, chain.0, &ppara, &mut pstatus) };
     if ok == 0 {
-        return Err(TlsError::InvalidCertificate {
-            code: last_error(),
-            cert: leaf,
-        });
+        return Err(TlsError::InvalidCertificate { code: last_error(), cert: leaf });
     }
     let checked = !rev_unknown;
     match pstatus.dwError {
@@ -624,13 +545,7 @@ fn validate(
 fn query_version(ctx: &mut SecHandle) -> TlsVersion {
     let mut ci = ffi::SecPkgContext_ConnectionInfo::default();
     // SAFETY: la salida es la estructura documentada para este atributo.
-    let st = unsafe {
-        ffi::QueryContextAttributesW(
-            ctx,
-            ffi::SECPKG_ATTR_CONNECTION_INFO,
-            &mut ci as *mut _ as *mut c_void,
-        )
-    };
+    let st = unsafe { ffi::QueryContextAttributesW(ctx, ffi::SECPKG_ATTR_CONNECTION_INFO, &mut ci as *mut _ as *mut c_void) };
     if st != ffi::SEC_E_OK {
         return TlsVersion::Other(0);
     }
@@ -648,43 +563,19 @@ fn query_cipher_suite(ctx: &mut SecHandle) -> String {
     let mut ci: ffi::SecPkgContext_CipherInfo = unsafe { std::mem::zeroed() };
     ci.dwVersion = 1;
     // SAFETY: la salida es la estructura documentada para este atributo.
-    let st = unsafe {
-        ffi::QueryContextAttributesW(
-            ctx,
-            ffi::SECPKG_ATTR_CIPHER_INFO,
-            &mut ci as *mut _ as *mut c_void,
-        )
-    };
+    let st = unsafe { ffi::QueryContextAttributesW(ctx, ffi::SECPKG_ATTR_CIPHER_INFO, &mut ci as *mut _ as *mut c_void) };
     if st != ffi::SEC_E_OK {
         return String::new();
     }
-    let n = ci
-        .szCipherSuite
-        .iter()
-        .position(|&c| c == 0)
-        .unwrap_or(ci.szCipherSuite.len());
+    let n = ci.szCipherSuite.iter().position(|&c| c == 0).unwrap_or(ci.szCipherSuite.len());
     String::from_utf16_lossy(&ci.szCipherSuite[..n])
 }
 
 fn query_alpn(ctx: &mut SecHandle) -> Option<Vec<u8>> {
-    let mut ap = ffi::SecPkgContext_ApplicationProtocol {
-        ProtoNegoStatus: 0,
-        ProtoNegoExt: 0,
-        ProtocolIdSize: 0,
-        ProtocolId: [0; 255],
-    };
+    let mut ap = ffi::SecPkgContext_ApplicationProtocol { ProtoNegoStatus: 0, ProtoNegoExt: 0, ProtocolIdSize: 0, ProtocolId: [0; 255] };
     // SAFETY: la salida es la estructura documentada para este atributo.
-    let st = unsafe {
-        ffi::QueryContextAttributesW(
-            ctx,
-            ffi::SECPKG_ATTR_APPLICATION_PROTOCOL,
-            &mut ap as *mut _ as *mut c_void,
-        )
-    };
-    if st != ffi::SEC_E_OK
-        || ap.ProtoNegoStatus != ffi::SEC_APPLICATION_PROTOCOL_NEGOTIATION_STATUS_SUCCESS
-        || ap.ProtocolIdSize == 0
-    {
+    let st = unsafe { ffi::QueryContextAttributesW(ctx, ffi::SECPKG_ATTR_APPLICATION_PROTOCOL, &mut ap as *mut _ as *mut c_void) };
+    if st != ffi::SEC_E_OK || ap.ProtoNegoStatus != ffi::SEC_APPLICATION_PROTOCOL_NEGOTIATION_STATUS_SUCCESS || ap.ProtocolIdSize == 0 {
         return None;
     }
     Some(ap.ProtocolId[..ap.ProtocolIdSize as usize].to_vec())
@@ -726,10 +617,7 @@ impl<S: Read + Write> TlsStream<S> {
     /// Establece TLS sobre `stream` contra `server_name` (nombre ASCII o IP literal sin
     /// corchetes), ofreciendo `alpn`. La validacion del certificado es obligatoria.
     pub fn connect(stream: S, server_name: &str, alpn: &[&[u8]]) -> Result<TlsStream<S>, TlsError> {
-        if server_name.is_empty()
-            || server_name.len() > MAX_SERVER_NAME
-            || !server_name.bytes().all(|b| b.is_ascii_graphic())
-        {
+        if server_name.is_empty() || server_name.len() > MAX_SERVER_NAME || !server_name.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(TlsError::Protocol("nombre de servidor no valido"));
         }
         let is_ip = server_name.parse::<std::net::IpAddr>().is_ok();
@@ -749,32 +637,16 @@ impl<S: Read + Write> TlsStream<S> {
             eof: false,
             broken: false,
             renegotiating: false,
-            info: ConnectionInfo {
-                version: TlsVersion::Other(0),
-                cipher_suite: String::new(),
-                alpn: None,
-                chain: Vec::new(),
-                revocation_checked: false,
-            },
+            info: ConnectionInfo { version: TlsVersion::Other(0), cipher_suite: String::new(), alpn: None, chain: Vec::new(), revocation_checked: false },
         };
         s.handshake(Some(&alpn_buf))?;
 
         // SAFETY: contexto completo; la salida es la estructura de tamanos de flujo.
-        let st = unsafe {
-            ffi::QueryContextAttributesW(
-                &mut s.ctx.0,
-                ffi::SECPKG_ATTR_STREAM_SIZES,
-                &mut s.sizes as *mut _ as *mut c_void,
-            )
-        };
+        let st = unsafe { ffi::QueryContextAttributesW(&mut s.ctx.0, ffi::SECPKG_ATTR_STREAM_SIZES, &mut s.sizes as *mut _ as *mut c_void) };
         if st != ffi::SEC_E_OK {
             return Err(TlsError::Handshake(st as u32));
         }
-        if s.sizes.cbMaximumMessage == 0
-            || s.sizes.cbMaximumMessage > 1 << 16
-            || s.sizes.cbHeader > 1024
-            || s.sizes.cbTrailer > 1024
-        {
+        if s.sizes.cbMaximumMessage == 0 || s.sizes.cbMaximumMessage > 1 << 16 || s.sizes.cbHeader > 1024 || s.sizes.cbTrailer > 1024 {
             return Err(TlsError::Protocol("tamanos de registro inesperados"));
         }
 
@@ -808,11 +680,7 @@ impl<S: Read + Write> TlsStream<S> {
         }
         self.broken = true;
         let mut token: u32 = ffi::SCHANNEL_SHUTDOWN;
-        let mut b = [SecBuffer {
-            cbBuffer: 4,
-            BufferType: ffi::SECBUFFER_TOKEN,
-            pvBuffer: &mut token as *mut u32 as *mut c_void,
-        }];
+        let mut b = [SecBuffer { cbBuffer: 4, BufferType: ffi::SECBUFFER_TOKEN, pvBuffer: &mut token as *mut u32 as *mut c_void }];
         let mut d = desc(&mut b);
         // SAFETY: contexto valido y descriptor con un token de 4 bytes vivo durante la llamada.
         let st = unsafe { ffi::ApplyControlToken(&mut self.ctx.0, &mut d) };
@@ -851,11 +719,7 @@ impl<S: Read + Write> TlsStream<S> {
     }
 
     fn target_ptr(&self) -> *const u16 {
-        if self.target.is_empty() {
-            ptr::null()
-        } else {
-            self.target.as_ptr()
-        }
+        if self.target.is_empty() { ptr::null() } else { self.target.as_ptr() }
     }
 
     /// Lee del transporte anadiendo a `incoming` sin pasar de `limit`.
@@ -863,10 +727,7 @@ impl<S: Read + Write> TlsStream<S> {
     fn fill_incoming(&mut self, limit: usize) -> io::Result<usize> {
         let old = self.incoming.len();
         if old >= limit {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "mensaje TLS demasiado grande",
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "mensaje TLS demasiado grande"));
         }
         let want = (limit - old).min(READ_CHUNK);
         self.incoming.resize(old + want, 0);
@@ -900,45 +761,29 @@ impl<S: Read + Write> TlsStream<S> {
             if need_read {
                 let n = self.fill_incoming(MAX_HANDSHAKE_BUFFER)?;
                 if n == 0 {
-                    return Err(TlsError::Protocol(
-                        "conexion cerrada durante el apreton de manos",
-                    ));
+                    return Err(TlsError::Protocol("conexion cerrada durante el apreton de manos"));
                 }
             }
 
-            let mut inb = [
-                empty_buffer(ffi::SECBUFFER_EMPTY),
-                empty_buffer(ffi::SECBUFFER_EMPTY),
-            ];
+            let mut inb = [empty_buffer(ffi::SECBUFFER_EMPTY), empty_buffer(ffi::SECBUFFER_EMPTY)];
             let mut has_input = false;
             let mut n_in = 0usize;
             if first {
                 if let Some(a) = alpn
                     && !a.is_empty()
                 {
-                    inb[0] = SecBuffer {
-                        cbBuffer: a.len() as u32,
-                        BufferType: ffi::SECBUFFER_APPLICATION_PROTOCOLS,
-                        pvBuffer: a.as_ptr() as *mut c_void,
-                    };
+                    inb[0] = SecBuffer { cbBuffer: a.len() as u32, BufferType: ffi::SECBUFFER_APPLICATION_PROTOCOLS, pvBuffer: a.as_ptr() as *mut c_void };
                     n_in = 1;
                 }
             } else {
-                inb[0] = SecBuffer {
-                    cbBuffer: self.incoming.len() as u32,
-                    BufferType: ffi::SECBUFFER_TOKEN,
-                    pvBuffer: self.incoming.as_mut_ptr() as *mut c_void,
-                };
+                inb[0] =
+                    SecBuffer { cbBuffer: self.incoming.len() as u32, BufferType: ffi::SECBUFFER_TOKEN, pvBuffer: self.incoming.as_mut_ptr() as *mut c_void };
                 has_input = true;
                 n_in = 2;
             }
             let mut ind = desc(&mut inb[..n_in]);
             let pinput: *mut SecBufferDesc = if n_in == 0 { ptr::null_mut() } else { &mut ind };
-            let mut outb = [
-                empty_buffer(ffi::SECBUFFER_TOKEN),
-                empty_buffer(ffi::SECBUFFER_ALERT),
-                empty_buffer(ffi::SECBUFFER_EMPTY),
-            ];
+            let mut outb = [empty_buffer(ffi::SECBUFFER_TOKEN), empty_buffer(ffi::SECBUFFER_ALERT), empty_buffer(ffi::SECBUFFER_EMPTY)];
             let mut outd = desc(&mut outb);
             let mut attrs = 0u32;
             let cred = &self.cred.0 as *const SecHandle as *mut SecHandle;
@@ -983,9 +828,7 @@ impl<S: Read + Write> TlsStream<S> {
             let _ = take_output(&mut outb[1]);
             let _ = take_output(&mut outb[2]);
 
-            let ok = st == ffi::SEC_E_OK
-                || st == ffi::SEC_I_CONTINUE_NEEDED
-                || st == ffi::SEC_I_INCOMPLETE_CREDENTIALS;
+            let ok = st == ffi::SEC_E_OK || st == ffi::SEC_I_CONTINUE_NEEDED || st == ffi::SEC_I_INCOMPLETE_CREDENTIALS;
             if !token.is_empty() {
                 if ok {
                     self.stream.write_all(&token)?;
@@ -995,11 +838,7 @@ impl<S: Read + Write> TlsStream<S> {
                     let _ = self.stream.write_all(&token);
                 }
             }
-            let extra = if has_input && inb[1].BufferType == ffi::SECBUFFER_EXTRA {
-                (inb[1].cbBuffer as usize).min(self.incoming.len())
-            } else {
-                0
-            };
+            let extra = if has_input && inb[1].BufferType == ffi::SECBUFFER_EXTRA { (inb[1].cbBuffer as usize).min(self.incoming.len()) } else { 0 };
             match st {
                 ffi::SEC_E_OK => {
                     if has_input {
@@ -1034,18 +873,8 @@ impl<S: Read + Write> TlsStream<S> {
         let leaf = self.info.chain.first().map(|c| c.sha256);
         let mut raw: *const ffi::CERT_CONTEXT = ptr::null();
         // SAFETY: igual que en `validate`; el certificado se libera con la guarda.
-        let st = unsafe {
-            ffi::QueryContextAttributesW(
-                &mut self.ctx.0,
-                ffi::SECPKG_ATTR_REMOTE_CERT_CONTEXT,
-                &mut raw as *mut _ as *mut c_void,
-            )
-        };
-        let cert = CertGuard(if st == ffi::SEC_E_OK {
-            raw
-        } else {
-            ptr::null()
-        });
+        let st = unsafe { ffi::QueryContextAttributesW(&mut self.ctx.0, ffi::SECPKG_ATTR_REMOTE_CERT_CONTEXT, &mut raw as *mut _ as *mut c_void) };
+        let cert = CertGuard(if st == ffi::SEC_E_OK { raw } else { ptr::null() });
         let now = certificate_info(cert.0).map(|c| c.sha256);
         drop(cert);
         if now.is_some() && now != leaf {
@@ -1067,11 +896,7 @@ impl<S: Read + Write> TlsStream<S> {
     fn decrypt_one(&mut self) -> io::Result<Decrypted> {
         let len = self.incoming.len();
         let mut b = [
-            SecBuffer {
-                cbBuffer: len as u32,
-                BufferType: ffi::SECBUFFER_DATA,
-                pvBuffer: self.incoming.as_mut_ptr() as *mut c_void,
-            },
+            SecBuffer { cbBuffer: len as u32, BufferType: ffi::SECBUFFER_DATA, pvBuffer: self.incoming.as_mut_ptr() as *mut c_void },
             empty_buffer(ffi::SECBUFFER_EMPTY),
             empty_buffer(ffi::SECBUFFER_EMPTY),
             empty_buffer(ffi::SECBUFFER_EMPTY),
@@ -1085,20 +910,14 @@ impl<S: Read + Write> TlsStream<S> {
                 let base = self.incoming.as_ptr() as usize;
                 let mut extra = 0usize;
                 for x in &b {
-                    if x.BufferType == ffi::SECBUFFER_DATA
-                        && x.cbBuffer > 0
-                        && !x.pvBuffer.is_null()
-                    {
+                    if x.BufferType == ffi::SECBUFFER_DATA && x.cbBuffer > 0 && !x.pvBuffer.is_null() {
                         let off = (x.pvBuffer as usize).wrapping_sub(base);
                         let n = x.cbBuffer as usize;
                         if off <= len && n <= len - off {
                             self.plain.extend_from_slice(&self.incoming[off..off + n]);
                         } else {
                             self.broken = true;
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "buffer TLS inesperado",
-                            ));
+                            return Err(io::Error::new(io::ErrorKind::InvalidData, "buffer TLS inesperado"));
                         }
                     } else if x.BufferType == ffi::SECBUFFER_EXTRA {
                         extra = (x.cbBuffer as usize).min(len);
@@ -1114,17 +933,13 @@ impl<S: Read + Write> TlsStream<S> {
             ffi::SEC_E_INCOMPLETE_MESSAGE => Ok(Decrypted::NeedMore),
             e => {
                 self.broken = true;
-                Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    TlsError::Handshake(e as u32),
-                ))
+                Err(io::Error::new(io::ErrorKind::InvalidData, TlsError::Handshake(e as u32)))
             }
         }
     }
 
     fn record_limit(&self) -> usize {
-        (self.sizes.cbHeader + self.sizes.cbMaximumMessage + self.sizes.cbTrailer) as usize
-            + RECORD_SLACK
+        (self.sizes.cbHeader + self.sizes.cbMaximumMessage + self.sizes.cbTrailer) as usize + RECORD_SLACK
     }
 }
 
@@ -1148,10 +963,7 @@ impl<S: Read + Write> Read for TlsStream<S> {
                 return Ok(0);
             }
             if self.broken {
-                return Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "conexion TLS no utilizable",
-                ));
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "conexion TLS no utilizable"));
             }
             if self.renegotiating {
                 self.renegotiate()?;
@@ -1179,10 +991,7 @@ impl<S: Read + Write> Read for TlsStream<S> {
                     return Ok(0);
                 }
                 self.broken = true;
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "registro TLS truncado",
-                ));
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "registro TLS truncado"));
             }
         }
     }
@@ -1191,10 +1000,7 @@ impl<S: Read + Write> Read for TlsStream<S> {
 impl<S: Read + Write> Write for TlsStream<S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if self.broken {
-            return Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "conexion TLS no utilizable",
-            ));
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "conexion TLS no utilizable"));
         }
         if buf.is_empty() {
             return Ok(0);
@@ -1212,21 +1018,9 @@ impl<S: Read + Write> Write for TlsStream<S> {
         // SAFETY: los tres buffers son tramos disjuntos de `wbuf`, vivo durante la llamada.
         let mut b = unsafe {
             [
-                SecBuffer {
-                    cbBuffer: h as u32,
-                    BufferType: ffi::SECBUFFER_STREAM_HEADER,
-                    pvBuffer: base as *mut c_void,
-                },
-                SecBuffer {
-                    cbBuffer: n as u32,
-                    BufferType: ffi::SECBUFFER_DATA,
-                    pvBuffer: base.add(h) as *mut c_void,
-                },
-                SecBuffer {
-                    cbBuffer: t as u32,
-                    BufferType: ffi::SECBUFFER_STREAM_TRAILER,
-                    pvBuffer: base.add(h + n) as *mut c_void,
-                },
+                SecBuffer { cbBuffer: h as u32, BufferType: ffi::SECBUFFER_STREAM_HEADER, pvBuffer: base as *mut c_void },
+                SecBuffer { cbBuffer: n as u32, BufferType: ffi::SECBUFFER_DATA, pvBuffer: base.add(h) as *mut c_void },
+                SecBuffer { cbBuffer: t as u32, BufferType: ffi::SECBUFFER_STREAM_TRAILER, pvBuffer: base.add(h + n) as *mut c_void },
                 empty_buffer(ffi::SECBUFFER_EMPTY),
             ]
         };
@@ -1237,8 +1031,7 @@ impl<S: Read + Write> Write for TlsStream<S> {
             self.broken = true;
             return Err(io::Error::other(TlsError::Handshake(st as u32)));
         }
-        let total = (b[0].cbBuffer as usize + b[1].cbBuffer as usize + b[2].cbBuffer as usize)
-            .min(self.wbuf.len());
+        let total = (b[0].cbBuffer as usize + b[1].cbBuffer as usize + b[2].cbBuffer as usize).min(self.wbuf.len());
         if let Err(e) = self.stream.write_all(&self.wbuf[..total]) {
             // El registro ya consumio un numero de secuencia: no se puede reintentar.
             self.broken = true;
@@ -1254,10 +1047,7 @@ impl<S: Read + Write> Write for TlsStream<S> {
 
 impl<S> fmt::Debug for TlsStream<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TlsStream")
-            .field("server_name", &self.server_name)
-            .field("info", &self.info)
-            .finish_non_exhaustive()
+        f.debug_struct("TlsStream").field("server_name", &self.server_name).field("info", &self.info).finish_non_exhaustive()
     }
 }
 

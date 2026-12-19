@@ -43,7 +43,10 @@ pub enum Token {
     StartTag(Tag),
     EndTag(Tag),
     Comment(String),
-    ProcessingInstruction { target: String, data: String },
+    ProcessingInstruction {
+        target: String,
+        data: String,
+    },
     /// Tirada de caracteres sin U+0000.
     Chars(String),
     /// Un U+0000 del estado de datos o de una seccion CDATA.
@@ -340,12 +343,7 @@ impl Tokenizer {
     }
 
     fn in_attribute(&self) -> bool {
-        matches!(
-            self.return_state,
-            State::AttributeValueDoubleQuoted
-                | State::AttributeValueSingleQuoted
-                | State::AttributeValueUnquoted
-        )
+        matches!(self.return_state, State::AttributeValueDoubleQuoted | State::AttributeValueSingleQuoted | State::AttributeValueUnquoted)
     }
 
     fn flush_char_ref(&mut self) {
@@ -418,9 +416,7 @@ impl Tokenizer {
             State::AttributeValueDoubleQuoted => input.take_run(b"\"&", &mut self.attr_value),
             State::AttributeValueSingleQuoted => input.take_run(b"'&", &mut self.attr_value),
             State::Comment => input.take_run(b"<-", &mut self.comment),
-            State::ScriptDataEscaped | State::ScriptDataDoubleEscaped => {
-                input.take_run(b"<-", &mut self.chars)
-            }
+            State::ScriptDataEscaped | State::ScriptDataDoubleEscaped => input.take_run(b"<-", &mut self.chars),
             _ => false,
         }
     }
@@ -435,14 +431,7 @@ impl Tokenizer {
         let starved = input.lookahead(7, &mut look);
         let s: String = look.iter().collect();
         let eof = starved && Self::eof_ready(input);
-        let could_be = |full: &str, ci: bool| {
-            s.len() < full.len()
-                && if ci {
-                    full[..s.len()].eq_ignore_ascii_case(&s)
-                } else {
-                    full.starts_with(s.as_str())
-                }
-        };
+        let could_be = |full: &str, ci: bool| s.len() < full.len() && if ci { full[..s.len()].eq_ignore_ascii_case(&s) } else { full.starts_with(s.as_str()) };
         self.look = look;
         if s.starts_with("--") {
             input.skip(2);
@@ -532,10 +521,7 @@ impl Tokenizer {
                 let last_semicolon = bytes[len - 1] == b';';
                 let next = look.get(len).copied();
                 input.skip(len);
-                if self.in_attribute()
-                    && !last_semicolon
-                    && next.is_some_and(|n| n == '=' || n.is_ascii_alphanumeric())
-                {
+                if self.in_attribute() && !last_semicolon && next.is_some_and(|n| n == '=' || n.is_ascii_alphanumeric()) {
                     for &b in &bytes[..len] {
                         self.temp.push(b as char);
                     }
@@ -639,11 +625,7 @@ impl Tokenizer {
                 None => self.emit_eof(),
             },
             S::RcdataLessThan | S::RawtextLessThan => {
-                let (open, back) = if self.state == S::RcdataLessThan {
-                    (S::RcdataEndTagOpen, S::Rcdata)
-                } else {
-                    (S::RawtextEndTagOpen, S::Rawtext)
-                };
+                let (open, back) = if self.state == S::RcdataLessThan { (S::RcdataEndTagOpen, S::Rcdata) } else { (S::RawtextEndTagOpen, S::Rawtext) };
                 if c == Some('/') {
                     self.temp.clear();
                     self.state = open;
@@ -653,8 +635,7 @@ impl Tokenizer {
                     return false;
                 }
             }
-            S::RcdataEndTagOpen | S::RawtextEndTagOpen | S::ScriptDataEndTagOpen
-            | S::ScriptDataEscapedEndTagOpen => {
+            S::RcdataEndTagOpen | S::RawtextEndTagOpen | S::ScriptDataEndTagOpen | S::ScriptDataEscapedEndTagOpen => {
                 let (name, back) = match self.state {
                     S::RcdataEndTagOpen => (S::RcdataEndTagName, S::Rcdata),
                     S::RawtextEndTagOpen => (S::RawtextEndTagName, S::Rawtext),
@@ -670,8 +651,7 @@ impl Tokenizer {
                 }
                 return false;
             }
-            S::RcdataEndTagName | S::RawtextEndTagName | S::ScriptDataEndTagName
-            | S::ScriptDataEscapedEndTagName => {
+            S::RcdataEndTagName | S::RawtextEndTagName | S::ScriptDataEndTagName | S::ScriptDataEscapedEndTagName => {
                 let back = match self.state {
                     S::RcdataEndTagName => S::Rcdata,
                     S::RawtextEndTagName => S::Rawtext,
@@ -679,9 +659,7 @@ impl Tokenizer {
                     _ => S::ScriptDataEscaped,
                 };
                 match c {
-                    Some(c) if is_ws(c) && self.appropriate() => {
-                        self.state = S::BeforeAttributeName
-                    }
+                    Some(c) if is_ws(c) && self.appropriate() => self.state = S::BeforeAttributeName,
                     Some('/') if self.appropriate() => self.state = S::SelfClosingStartTag,
                     Some('>') if self.appropriate() => {
                         self.state = S::Data;
@@ -717,42 +695,36 @@ impl Tokenizer {
             },
             S::ScriptDataEscapeStart | S::ScriptDataEscapeStartDash => {
                 if c == Some('-') {
-                    self.state = if self.state == S::ScriptDataEscapeStart {
-                        S::ScriptDataEscapeStartDash
-                    } else {
-                        S::ScriptDataEscapedDashDash
-                    };
+                    self.state = if self.state == S::ScriptDataEscapeStart { S::ScriptDataEscapeStartDash } else { S::ScriptDataEscapedDashDash };
                     self.emit_char('-');
                 } else {
                     self.state = S::ScriptData;
                     return false;
                 }
             }
-            S::ScriptDataEscaped | S::ScriptDataEscapedDash | S::ScriptDataEscapedDashDash => {
-                match c {
-                    Some('-') => {
-                        self.state = match self.state {
-                            S::ScriptDataEscaped => S::ScriptDataEscapedDash,
-                            _ => S::ScriptDataEscapedDashDash,
-                        };
-                        self.emit_char('-');
-                    }
-                    Some('<') => self.state = S::ScriptDataEscapedLessThan,
-                    Some('>') if self.state == S::ScriptDataEscapedDashDash => {
-                        self.state = S::ScriptData;
-                        self.emit_char('>');
-                    }
-                    Some('\0') => {
-                        self.state = S::ScriptDataEscaped;
-                        self.emit_char('\u{FFFD}');
-                    }
-                    Some(c) => {
-                        self.state = S::ScriptDataEscaped;
-                        self.emit_char(c);
-                    }
-                    None => self.emit_eof(),
+            S::ScriptDataEscaped | S::ScriptDataEscapedDash | S::ScriptDataEscapedDashDash => match c {
+                Some('-') => {
+                    self.state = match self.state {
+                        S::ScriptDataEscaped => S::ScriptDataEscapedDash,
+                        _ => S::ScriptDataEscapedDashDash,
+                    };
+                    self.emit_char('-');
                 }
-            }
+                Some('<') => self.state = S::ScriptDataEscapedLessThan,
+                Some('>') if self.state == S::ScriptDataEscapedDashDash => {
+                    self.state = S::ScriptData;
+                    self.emit_char('>');
+                }
+                Some('\0') => {
+                    self.state = S::ScriptDataEscaped;
+                    self.emit_char('\u{FFFD}');
+                }
+                Some(c) => {
+                    self.state = S::ScriptDataEscaped;
+                    self.emit_char(c);
+                }
+                None => self.emit_eof(),
+            },
             S::ScriptDataEscapedLessThan => match c {
                 Some('/') => {
                     self.temp.clear();
@@ -786,15 +758,12 @@ impl Tokenizer {
                         self.emit_char(c);
                     }
                     _ => {
-                        self.state =
-                            if starting { S::ScriptDataEscaped } else { S::ScriptDataDoubleEscaped };
+                        self.state = if starting { S::ScriptDataEscaped } else { S::ScriptDataDoubleEscaped };
                         return false;
                     }
                 }
             }
-            S::ScriptDataDoubleEscaped
-            | S::ScriptDataDoubleEscapedDash
-            | S::ScriptDataDoubleEscapedDashDash => match c {
+            S::ScriptDataDoubleEscaped | S::ScriptDataDoubleEscapedDash | S::ScriptDataDoubleEscapedDashDash => match c {
                 Some('-') => {
                     self.state = match self.state {
                         S::ScriptDataDoubleEscaped => S::ScriptDataDoubleEscapedDash,
@@ -1129,13 +1098,7 @@ impl Tokenizer {
             S::AfterDoctypePublicKeyword | S::AfterDoctypeSystemKeyword => {
                 let public = self.state == S::AfterDoctypePublicKeyword;
                 match c {
-                    Some(c) if is_ws(c) => {
-                        self.state = if public {
-                            S::BeforeDoctypePublicIdentifier
-                        } else {
-                            S::BeforeDoctypeSystemIdentifier
-                        }
-                    }
+                    Some(c) if is_ws(c) => self.state = if public { S::BeforeDoctypePublicIdentifier } else { S::BeforeDoctypeSystemIdentifier },
                     Some(q @ ('"' | '\'')) => self.open_doctype_id(public, q),
                     _ => return self.doctype_bad(c),
                 }
@@ -1159,36 +1122,24 @@ impl Tokenizer {
                     _ => (false, '\''),
                 };
                 match c {
-                    Some(q) if q == quote => {
-                        self.state = if public {
-                            S::AfterDoctypePublicIdentifier
-                        } else {
-                            S::AfterDoctypeSystemIdentifier
-                        }
-                    }
+                    Some(q) if q == quote => self.state = if public { S::AfterDoctypePublicIdentifier } else { S::AfterDoctypeSystemIdentifier },
                     Some('>') | None => return self.doctype_bad(c),
                     Some(c) => {
                         let c = if c == '\0' { '\u{FFFD}' } else { c };
-                        let id = if public {
-                            &mut self.doctype.public_id
-                        } else {
-                            &mut self.doctype.system_id
-                        };
+                        let id = if public { &mut self.doctype.public_id } else { &mut self.doctype.system_id };
                         id.get_or_insert_with(String::new).push(c);
                     }
                 }
             }
-            S::AfterDoctypePublicIdentifier | S::BetweenDoctypePublicAndSystemIdentifiers => {
-                match c {
-                    Some(c) if is_ws(c) => self.state = S::BetweenDoctypePublicAndSystemIdentifiers,
-                    Some('>') => {
-                        self.state = S::Data;
-                        self.emit_doctype();
-                    }
-                    Some(q @ ('"' | '\'')) => self.open_doctype_id(false, q),
-                    _ => return self.doctype_bad(c),
+            S::AfterDoctypePublicIdentifier | S::BetweenDoctypePublicAndSystemIdentifiers => match c {
+                Some(c) if is_ws(c) => self.state = S::BetweenDoctypePublicAndSystemIdentifiers,
+                Some('>') => {
+                    self.state = S::Data;
+                    self.emit_doctype();
                 }
-            }
+                Some(q @ ('"' | '\'')) => self.open_doctype_id(false, q),
+                _ => return self.doctype_bad(c),
+            },
             S::AfterDoctypeSystemIdentifier => match c {
                 Some(c) if is_ws(c) => {}
                 Some('>') => {
@@ -1248,9 +1199,7 @@ impl Tokenizer {
             },
             S::ProcessingInstructionTarget => match c {
                 Some(c) if is_ws(c) || c == '?' || c == '>' => {
-                    if self.temp.eq_ignore_ascii_case("xml")
-                        || self.temp.eq_ignore_ascii_case("xml-stylesheet")
-                    {
+                    if self.temp.eq_ignore_ascii_case("xml") || self.temp.eq_ignore_ascii_case("xml-stylesheet") {
                         self.temp_to_comment();
                     } else {
                         self.pi_target = std::mem::take(&mut self.temp);
@@ -1357,8 +1306,7 @@ impl Tokenizer {
                     Some(d) if d.is_digit(radix) => {
                         let v = d.to_digit(radix).unwrap_or(0);
                         // Se satura por encima del rango Unicode para no desbordar.
-                        self.char_ref_code =
-                            (self.char_ref_code.saturating_mul(radix)).saturating_add(v).min(0x11_0000);
+                        self.char_ref_code = (self.char_ref_code.saturating_mul(radix)).saturating_add(v).min(0x11_0000);
                     }
                     Some(';') => self.state = S::NumericCharacterReferenceEnd,
                     _ => {
@@ -1391,18 +1339,10 @@ impl Tokenizer {
         let dq = quote == '"';
         if public {
             self.doctype.public_id = Some(String::new());
-            self.state = if dq {
-                S::DoctypePublicIdentifierDoubleQuoted
-            } else {
-                S::DoctypePublicIdentifierSingleQuoted
-            };
+            self.state = if dq { S::DoctypePublicIdentifierDoubleQuoted } else { S::DoctypePublicIdentifierSingleQuoted };
         } else {
             self.doctype.system_id = Some(String::new());
-            self.state = if dq {
-                S::DoctypeSystemIdentifierDoubleQuoted
-            } else {
-                S::DoctypeSystemIdentifierSingleQuoted
-            };
+            self.state = if dq { S::DoctypeSystemIdentifierDoubleQuoted } else { S::DoctypeSystemIdentifierSingleQuoted };
         }
     }
 
@@ -1435,9 +1375,8 @@ fn look_first(s: &str) -> Option<char> {
 
 fn numeric_ref_char(code: u32) -> char {
     const C1: [u32; 32] = [
-        0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160,
-        0x2039, 0x0152, 0x8D, 0x017D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013,
-        0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178,
+        0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D, 0x017D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C,
+        0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178,
     ];
     let code = match code {
         0 => 0xFFFD,

@@ -279,8 +279,7 @@ impl<'a> Lexer<'a> {
         let nl = self.skip_space()?;
         self.line_start = false;
         let start = self.pos as u32;
-        let mut tok =
-            Token { t: T::Eof, start, end: start, nl, esc: false, legacy: false, name: 0, raw: 0, num: 0.0 };
+        let mut tok = Token { t: T::Eof, start, end: start, nl, esc: false, legacy: false, name: 0, raw: 0, num: 0.0 };
         let Some(&c) = self.src.get(self.pos) else { return Ok(tok) };
         use BinOp::*;
         let a = self.at(1);

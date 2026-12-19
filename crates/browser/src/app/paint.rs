@@ -109,16 +109,27 @@ impl BrowserWindow {
                     let (stream, frame) = sh.procs.media.gpu_layer(page, v.player)?;
                     let a = offset(v.area);
                     let area = SRect::new(a.x, a.y, a.width, a.height).intersect(&port)?;
-                    Some((v.player, rsm_protocol::gpu::VideoLayer { stream, frame, dest: offset(v.dest), area: rsm_protocol::Rect::new(area.x, area.y, area.width, area.height) }))
+                    Some((
+                        v.player,
+                        rsm_protocol::gpu::VideoLayer {
+                            stream,
+                            frame,
+                            dest: offset(v.dest),
+                            area: rsm_protocol::Rect::new(area.x, area.y, area.width, area.height),
+                        },
+                    ))
                 })
                 .collect(),
             _ => Vec::new(),
         };
         // Si cambia que videos compone la GPU, o donde, su caja se repinta entera.
-        let boxes: Vec<(rsm_protocol::PlayerId, SRect)> = gpu_layers.iter().map(|(p, l)| (*p, SRect::new(l.area.x, l.area.y, l.area.width, l.area.height))).collect();
+        let boxes: Vec<(rsm_protocol::PlayerId, SRect)> =
+            gpu_layers.iter().map(|(p, l)| (*p, SRect::new(l.area.x, l.area.y, l.area.width, l.area.height))).collect();
         if boxes != self.gpu_video_boxes {
             for (_, r) in boxes.iter().chain(&self.gpu_video_boxes) {
-                if content.is_some() && let Some(r) = r.intersect(&port) {
+                if content.is_some()
+                    && let Some(r) = r.intersect(&port)
+                {
                     direct.push(r);
                     ui.extend(self.overlays.iter().filter_map(|o| o.intersect(&r)));
                 }
@@ -134,7 +145,11 @@ impl BrowserWindow {
             if let Some(img) = &content {
                 for r in &direct {
                     // Un video tapa toda la zona: se compone directamente, sin copiar antes.
-                    let covered = |v: &rsm_protocol::VideoRect| [v.area, v.dest].iter().all(|a| a.x + cx <= r.x && a.y + cy <= r.y && a.x + a.width + cx >= r.x + r.width && a.y + a.height + cy >= r.y + r.height);
+                    let covered = |v: &rsm_protocol::VideoRect| {
+                        [v.area, v.dest]
+                            .iter()
+                            .all(|a| a.x + cx <= r.x && a.y + cy <= r.y && a.x + a.width + cx >= r.x + r.width && a.y + a.height + cy >= r.y + r.height)
+                    };
                     if !videos.iter().filter(|v| !on_gpu.contains(&v.player)).any(covered) {
                         copy_rows(img, (cx, cy), px, stride, r);
                     }
@@ -264,7 +279,10 @@ impl BrowserWindow {
                 {
                     let r = Rect::new(c.x, c.y, img.width as f32 / self.scale, img.height as f32 / self.scale);
                     // Con videos, la interfaz que flota encima necesita la pagina ya compuesta.
-                    let whole = (!sh.procs.videos(page).is_empty()).then(|| sh.procs.snapshot(page)).flatten().and_then(|d| rsm_gfx::Image::new(img.width, img.height, d));
+                    let whole = (!sh.procs.videos(page).is_empty())
+                        .then(|| sh.procs.snapshot(page))
+                        .flatten()
+                        .and_then(|d| rsm_gfx::Image::new(img.width, img.height, d));
                     p.b.draw_image(whole.as_ref().unwrap_or(img), r, ImageQuality::Pixelated);
                 }
             }
@@ -298,7 +316,11 @@ impl BrowserWindow {
         let now = Instant::now();
         let active = self.active;
         let dragging = self.drag.as_ref().filter(|d| d.moved).map(|d| d.index);
-        let order: Vec<usize> = (0..self.tabs.len()).filter(|&i| i != active && Some(i) != dragging).chain(std::iter::once(active).filter(|_| Some(active) != dragging)).chain(dragging).collect();
+        let order: Vec<usize> = (0..self.tabs.len())
+            .filter(|&i| i != active && Some(i) != dragging)
+            .chain(std::iter::once(active).filter(|_| Some(active) != dragging))
+            .chain(dragging)
+            .collect();
         for (k, &i) in order.iter().enumerate() {
             let Some(mut r) = l.tabs.get(i).copied() else { continue };
             if Some(i) == dragging
@@ -445,7 +467,14 @@ impl BrowserWindow {
             self.tool_button(p, t, d, Icon::Download, Hit::Downloads, true);
             if let Some(prog) = sh.download_progress(self.incognito) {
                 let mut path = rsm_gfx::Path::new();
-                path.arc(rsm_gfx::Point::new(d.x + d.w / 2.0, d.y + d.h / 2.0), 13.0, 13.0, -std::f32::consts::FRAC_PI_2, prog.max(0.05) * std::f32::consts::TAU, false);
+                path.arc(
+                    rsm_gfx::Point::new(d.x + d.w / 2.0, d.y + d.h / 2.0),
+                    13.0,
+                    13.0,
+                    -std::f32::consts::FRAC_PI_2,
+                    prog.max(0.05) * std::f32::consts::TAU,
+                    false,
+                );
                 p.b.stroke_path(path, rsm_gfx::Stroke { width: 2.0, ..Default::default() }, t.accent);
             }
         }
@@ -460,7 +489,13 @@ impl BrowserWindow {
         let o = l.omnibox;
         let tab = self.tab();
         let focused = self.omni.focused;
-        let bg = if focused { t.toolbar } else if self.hover == Some(Hit::Omnibox) { t.omnibox_hover } else { t.omnibox };
+        let bg = if focused {
+            t.toolbar
+        } else if self.hover == Some(Hit::Omnibox) {
+            t.omnibox_hover
+        } else {
+            t.omnibox
+        };
         p.rrect(o, o.h / 2.0, bg);
         if focused {
             p.stroke_rrect(o, o.h / 2.0, 2.0, t.focus_ring);
@@ -693,7 +728,12 @@ impl BrowserWindow {
             }
             if prompt {
                 let f = Rect::new(r.x + 24.0, y + 6.0, w - 48.0, 32.0);
-                p.stroke_rrect(f, 6.0, if self.focus == Focus::Dialog { 2.0 } else { 1.0 }, if self.focus == Focus::Dialog { t.focus_ring } else { t.separator });
+                p.stroke_rrect(
+                    f,
+                    6.0,
+                    if self.focus == Focus::Dialog { 2.0 } else { 1.0 },
+                    if self.focus == Focus::Dialog { t.focus_ring } else { t.separator },
+                );
                 p.b.push_clip_rect(f);
                 let tw = p.text_in(&d.edit.text, Rect::new(f.x + 8.0, f.y, f.w - 16.0, f.h), 13.0, t.text, false, Align::Left);
                 p.rect(Rect::new(f.x + 8.0 + tw, f.y + 7.0, 1.0, f.h - 14.0), t.text);
@@ -763,7 +803,14 @@ impl BrowserWindow {
             if !sg.detail.is_empty() {
                 let dx = row.x + 44.0 + tw + 8.0;
                 let det = format!("\u{2013} {}", sg.detail);
-                p.text_in(&det, Rect::new(dx, row.y, (row.right() - dx - 16.0).max(0.0), rh), 13.0, if sg.kind == SugKind::Search { t.text_dim } else { t.link }, false, Align::Left);
+                p.text_in(
+                    &det,
+                    Rect::new(dx, row.y, (row.right() - dx - 16.0).max(0.0), rh),
+                    13.0,
+                    if sg.kind == SugKind::Search { t.text_dim } else { t.link },
+                    false,
+                    Align::Left,
+                );
             }
             p.hit(row, Hit::Suggestion(i));
         }
@@ -781,7 +828,14 @@ impl BrowserWindow {
                 p.shadow(r, 10.0, 18.0, t.shadow);
                 p.rrect(r, 10.0, t.menu);
                 p.hit(r, Hit::Overlay);
-                p.text_in(if *added { s::BOOKMARK_ADDED } else { s::BOOKMARK_REMOVED }, Rect::new(r.x + 20.0, r.y + 14.0, r.w - 60.0, 24.0), 15.0, t.text, true, Align::Left);
+                p.text_in(
+                    if *added { s::BOOKMARK_ADDED } else { s::BOOKMARK_REMOVED },
+                    Rect::new(r.x + 20.0, r.y + 14.0, r.w - 60.0, 24.0),
+                    15.0,
+                    t.text,
+                    true,
+                    Align::Left,
+                );
                 let title = self.tab().title();
                 p.text_in(&title, Rect::new(r.x + 20.0, r.y + 44.0, r.w - 40.0, 22.0), 13.0, t.text_dim, false, Align::Left);
                 if *added {
@@ -852,7 +906,14 @@ impl BrowserWindow {
             p.text_in(&it.label, Rect::new(lx, row.y, w - (lx - x) - aw - 16.0, row.h), 13.0, col, false, Align::Left);
             if !it.accel.is_empty() {
                 let ax = if it.checked { row.right() - 44.0 } else { row.right() - 16.0 };
-                p.text_in(&it.accel, Rect::new(ax - 110.0, row.y, 110.0, row.h), 12.0, if it.enabled { t.text_dim } else { t.icon_disabled }, false, Align::Right);
+                p.text_in(
+                    &it.accel,
+                    Rect::new(ax - 110.0, row.y, 110.0, row.h),
+                    12.0,
+                    if it.enabled { t.text_dim } else { t.icon_disabled },
+                    false,
+                    Align::Right,
+                );
             }
             p.hit(row, Hit::MenuItem(i));
             yy += 32.0;

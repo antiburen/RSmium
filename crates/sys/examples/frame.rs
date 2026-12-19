@@ -6,8 +6,7 @@
 //! captura solo su contenido con PrintWindow, guarda un PNG y se cierra.
 
 use rsm_sys::window::{
-    Backdrop, Cursor, Event, EventLoop, Frame, FrameOptions, HitArea, HitTestConfig, Rect, SizeState, Window, WindowAttributes,
-    WindowEvent, vk,
+    Backdrop, Cursor, Event, EventLoop, Frame, FrameOptions, HitArea, HitTestConfig, Rect, SizeState, Window, WindowAttributes, WindowEvent, vk,
 };
 use std::time::Duration;
 
@@ -73,14 +72,28 @@ impl App {
         self.fill(Rect::new(self.px(20.0), self.px(16.0), self.px(16.0), self.px(16.0)), self.accent);
         for (r, area) in self.buttons() {
             if self.hover == Some(area) {
-                self.fill(r, if area == HitArea::Close { 0xFFC4_2B1C } else if self.dark { 0xFF4A_4B4F } else { 0xFFC8_CBD0 });
+                self.fill(
+                    r,
+                    if area == HitArea::Close {
+                        0xFFC4_2B1C
+                    } else if self.dark {
+                        0xFF4A_4B4F
+                    } else {
+                        0xFFC8_CBD0
+                    },
+                );
             }
             let (cx, cy, s) = (r.x + r.width / 2, r.y + r.height / 2, self.px(5.0));
             let t = self.px(1.0).max(1);
             match area {
                 HitArea::Minimize => self.fill(Rect::new(cx - s, cy, 2 * s, t), fg),
                 HitArea::Maximize => {
-                    for e in [Rect::new(cx - s, cy - s, 2 * s, t), Rect::new(cx - s, cy + s - t, 2 * s, t), Rect::new(cx - s, cy - s, t, 2 * s), Rect::new(cx + s - t, cy - s, t, 2 * s)] {
+                    for e in [
+                        Rect::new(cx - s, cy - s, 2 * s, t),
+                        Rect::new(cx - s, cy + s - t, 2 * s, t),
+                        Rect::new(cx - s, cy - s, t, 2 * s),
+                        Rect::new(cx + s - t, cy - s, t, 2 * s),
+                    ] {
                         self.fill(e, fg);
                     }
                     if self.maximized {
@@ -171,72 +184,70 @@ fn main() {
                 el.exit();
             }
         }
-        Event::Window { event, .. } => {
-            match event {
-                WindowEvent::CloseRequested => el.exit(),
-                WindowEvent::Resized { width, height, state } => {
-                    if width > 0 && height > 0 {
-                        app.w = width;
-                        app.h = height;
-                        app.maximized = state == SizeState::Maximized;
-                        win.set_hit_test(app.hit_test());
-                        present(&mut app, &win);
-                    }
-                }
-                WindowEvent::ScaleChanged { dpi } => app.scale = dpi as f32 / 96.0,
-                WindowEvent::ThemeChanged { dark } => {
-                    app.dark = dark;
+        Event::Window { event, .. } => match event {
+            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::Resized { width, height, state } => {
+                if width > 0 && height > 0 {
+                    app.w = width;
+                    app.h = height;
+                    app.maximized = state == SizeState::Maximized;
+                    win.set_hit_test(app.hit_test());
                     present(&mut app, &win);
                 }
-                WindowEvent::Focused(f) => {
-                    app.focused = f;
-                    present(&mut app, &win);
-                }
-                WindowEvent::RedrawRequested => present(&mut app, &win),
-                WindowEvent::MouseMove { x, y, area, .. } => {
-                    let hover = matches!(area, HitArea::Minimize | HitArea::Maximize | HitArea::Close).then_some(area);
-                    win.set_cursor(if area == HitArea::Client && y > app.caption() { Cursor::Text } else { Cursor::Arrow });
-                    if capture.is_none() || hover.is_some() {
-                        app.hover = hover;
-                    }
-                    app.pointer = (area == HitArea::Client && y > app.caption()).then_some((x, y));
-                    present(&mut app, &win);
-                }
-                WindowEvent::MouseLeave => {
-                    if capture.is_none() {
-                        app.hover = None;
-                    }
-                    app.pointer = None;
-                    present(&mut app, &win);
-                }
-                WindowEvent::MouseDown { clicks, .. } => {
-                    app.accent = if clicks >= 2 { 0xFFF2_8B82 } else { 0xFF81_C995 };
-                    present(&mut app, &win);
-                }
-                WindowEvent::Wheel { delta_y, .. } => {
-                    app.scroll += delta_y;
-                    present(&mut app, &win);
-                }
-                WindowEvent::Key(k) if k.pressed => match k.key {
-                    vk::F11 => win.set_fullscreen(!win.is_fullscreen()),
-                    vk::ESCAPE if win.is_fullscreen() => win.set_fullscreen(false),
-                    vk::BACK => {
-                        app.text_len = app.text_len.saturating_sub(1);
-                        present(&mut app, &win);
-                    }
-                    _ => {}
-                },
-                WindowEvent::Text(t) | WindowEvent::ImeCommit(t) => {
-                    app.text_len += t.chars().count();
-                    present(&mut app, &win);
-                }
-                WindowEvent::ImePreedit { .. } => {
-                    win.set_ime_cursor_area(Rect::new(app.px(16.0), app.caption() + app.px(12.0), app.px(8.0), app.px(28.0)));
-                }
-                WindowEvent::DroppedFiles { paths, .. } => println!("soltados: {paths:?}"),
-                _ => {}
             }
-        }
+            WindowEvent::ScaleChanged { dpi } => app.scale = dpi as f32 / 96.0,
+            WindowEvent::ThemeChanged { dark } => {
+                app.dark = dark;
+                present(&mut app, &win);
+            }
+            WindowEvent::Focused(f) => {
+                app.focused = f;
+                present(&mut app, &win);
+            }
+            WindowEvent::RedrawRequested => present(&mut app, &win),
+            WindowEvent::MouseMove { x, y, area, .. } => {
+                let hover = matches!(area, HitArea::Minimize | HitArea::Maximize | HitArea::Close).then_some(area);
+                win.set_cursor(if area == HitArea::Client && y > app.caption() { Cursor::Text } else { Cursor::Arrow });
+                if capture.is_none() || hover.is_some() {
+                    app.hover = hover;
+                }
+                app.pointer = (area == HitArea::Client && y > app.caption()).then_some((x, y));
+                present(&mut app, &win);
+            }
+            WindowEvent::MouseLeave => {
+                if capture.is_none() {
+                    app.hover = None;
+                }
+                app.pointer = None;
+                present(&mut app, &win);
+            }
+            WindowEvent::MouseDown { clicks, .. } => {
+                app.accent = if clicks >= 2 { 0xFFF2_8B82 } else { 0xFF81_C995 };
+                present(&mut app, &win);
+            }
+            WindowEvent::Wheel { delta_y, .. } => {
+                app.scroll += delta_y;
+                present(&mut app, &win);
+            }
+            WindowEvent::Key(k) if k.pressed => match k.key {
+                vk::F11 => win.set_fullscreen(!win.is_fullscreen()),
+                vk::ESCAPE if win.is_fullscreen() => win.set_fullscreen(false),
+                vk::BACK => {
+                    app.text_len = app.text_len.saturating_sub(1);
+                    present(&mut app, &win);
+                }
+                _ => {}
+            },
+            WindowEvent::Text(t) | WindowEvent::ImeCommit(t) => {
+                app.text_len += t.chars().count();
+                present(&mut app, &win);
+            }
+            WindowEvent::ImePreedit { .. } => {
+                win.set_ime_cursor_area(Rect::new(app.px(16.0), app.caption() + app.px(12.0), app.px(8.0), app.px(28.0)));
+            }
+            WindowEvent::DroppedFiles { paths, .. } => println!("soltados: {paths:?}"),
+            _ => {}
+        },
         _ => {}
     })
     .expect("bucle");

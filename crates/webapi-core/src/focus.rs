@@ -25,7 +25,8 @@ fn focusable(cx: &Cx, n: NodeId) -> bool {
     if !d.is_connected(n) || crate::domcore::has_attr(&d, n, "inert") || d.ancestors(n).any(|a| crate::domcore::has_attr(&d, a, "inert")) {
         return false;
     }
-    if e.namespace == Namespace::Html && matches!(&*e.name.as_str(), "button" | "input" | "select" | "textarea") && crate::domcore::has_attr(&d, n, "disabled") {
+    if e.namespace == Namespace::Html && matches!(&*e.name.as_str(), "button" | "input" | "select" | "textarea") && crate::domcore::has_attr(&d, n, "disabled")
+    {
         return false;
     }
     crate::domcore::has_attr(&d, n, "tabindex") || crate::elements::default_focusable(&d, n) || e.is_html("dialog") || crate::elements::is_editable(&d, n)

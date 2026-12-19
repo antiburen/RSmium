@@ -1,8 +1,6 @@
 //! Puente con `rsm-text`: estilos de fuente resueltos y metricas como las usa Chrome.
 
-use rsm_css::values::{
-    FontFamily, FontKerning, FontOpticalSizing, FontStyle as CssFontStyle, FontVariantCaps, GenericFamily, Spacing,
-};
+use rsm_css::values::{FontFamily, FontKerning, FontOpticalSizing, FontStyle as CssFontStyle, FontVariantCaps, GenericFamily, Spacing};
 use rsm_css::{Font as CssFont, FontMetrics, FontMetricsProvider};
 use rsm_text::{FamilyName, Font, FontQuery, FontStyle, Synthesis, Tag, TextShaper, TextStyle};
 use std::collections::HashMap;
@@ -43,9 +41,7 @@ pub(crate) struct FontStyleInfo {
 
 impl FontStyleInfo {
     pub fn line_height(&self) -> f32 {
-        let h = self
-            .line_height
-            .resolve(self.size, || self.ascent + self.descent + self.gap);
+        let h = self.line_height.resolve(self.size, || self.ascent + self.descent + self.gap);
         crate::geom::snap(h).max(0.0)
     }
     pub fn normal_line_height(&self) -> bool {
@@ -74,12 +70,7 @@ pub(crate) struct TextCtx {
 
 impl TextCtx {
     pub fn new(shaper: Rc<TextShaper>) -> Self {
-        Self {
-            shaper,
-            fonts: Vec::new(),
-            ids: HashMap::new(),
-            styles: HashMap::new(),
-        }
+        Self { shaper, fonts: Vec::new(), ids: HashMap::new(), styles: HashMap::new() }
     }
 
     pub fn forget_styles(&mut self) {
@@ -87,12 +78,7 @@ impl TextCtx {
     }
 
     pub fn font_id(&mut self, r: &rsm_text::ShapedRun) -> u32 {
-        let key = (
-            r.font.key(),
-            r.size.to_bits(),
-            r.synthesis.bold,
-            r.synthesis.italic,
-        );
+        let key = (r.font.key(), r.size.to_bits(), r.synthesis.bold, r.synthesis.italic);
         *self.ids.entry(key).or_insert_with(|| {
             self.fonts.push(FontRef {
                 font: r.font.clone(),
@@ -116,11 +102,7 @@ impl TextCtx {
         }
         let style = text_style(font, lang);
         let m = self.shaper.metrics(&style);
-        let plain = TextStyle {
-            letter_spacing: 0.0,
-            word_spacing: 0.0,
-            ..style.clone()
-        };
+        let plain = TextStyle { letter_spacing: 0.0, word_spacing: 0.0, ..style.clone() };
         let s = Rc::new(FontStyleInfo {
             _key: font.clone(),
             ascent: m.ascent.round(),
@@ -181,11 +163,7 @@ pub fn text_style(f: &CssFont, lang: Option<&str>) -> TextStyle {
         on(b"liga", 0);
         on(b"clig", 0);
     }
-    features.extend(
-        f.font_feature_settings
-            .iter()
-            .map(|s| (Tag(s.tag), s.value.max(0.0) as u32)),
-    );
+    features.extend(f.font_feature_settings.iter().map(|s| (Tag(s.tag), s.value.max(0.0) as u32)));
     TextStyle {
         families: f.font_family.iter().map(family).collect(),
         size,

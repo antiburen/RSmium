@@ -223,7 +223,9 @@ pub enum MediaAction {
     /// El atributo `src` cambio.
     Source,
     /// `play()`: el resultado llega con [`MediaNotice`] y este identificador.
-    Play { promise: u32 },
+    Play {
+        promise: u32,
+    },
     Pause,
     Seek(f64),
     Rate(f64),
@@ -276,14 +278,21 @@ pub enum WsData {
 /// Lo que el integrador cuenta de una conexion (ver [`crate::Window::ws_notice`]).
 #[derive(Clone, Debug, PartialEq)]
 pub enum WsNotice {
-    Opened { protocol: String, extensions: String },
+    Opened {
+        protocol: String,
+        extensions: String,
+    },
     Text(String),
     Binary(Vec<u8>),
     /// Salieron `n` bytes de los mensajes enviados (para `bufferedAmount`).
     Sent(usize),
     /// Fallo: va seguido de `Closed`.
     Error,
-    Closed { code: u16, reason: String, clean: bool },
+    Closed {
+        code: u16,
+        reason: String,
+        clean: bool,
+    },
 }
 
 /// Destino de una peticion (Fetch `destination`).

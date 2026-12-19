@@ -1,4 +1,4 @@
-﻿//! Lanza un hijo real dentro del sandbox y comprueba desde dentro lo que puede y no puede hacer.
+//! Lanza un hijo real dentro del sandbox y comprueba desde dentro lo que puede y no puede hacer.
 //!
 //! El mismo binario de prueba hace de hijo: `sandbox_child_entry` no hace nada salvo que el
 //! proceso haya sido lanzado por `sandbox::launch`.
@@ -112,7 +112,11 @@ fn child_body(chan: &Channel) {
         chan,
         "abrir_proceso_padre",
         a.is_err() && b.is_err(),
-        format!("consulta: {}; lectura: {}", a.map(|_| "abierto".into()).unwrap_or_else(|e| e.to_string()), b.map(|_| "abierto".into()).unwrap_or_else(|e| e.to_string())),
+        format!(
+            "consulta: {}; lectura: {}",
+            a.map(|_| "abierto".into()).unwrap_or_else(|e| e.to_string()),
+            b.map(|_| "abierto".into()).unwrap_or_else(|e| e.to_string())
+        ),
     );
 
     // Memoria compartida: el padre la entrego de lectura/escritura.
@@ -142,10 +146,15 @@ fn child_body(chan: &Channel) {
 
     // Portapapeles al final: con win32k desactivado ni siquiera puede cargarse user32.
     let r = rsm_sys::window::clipboard::get_text();
-    send(chan, "leer_portapapeles", r.is_err(), match &r {
-        Ok(t) => format!("leido ({} caracteres)", t.as_ref().map_or(0, |t| t.len())),
-        Err(e) => e.to_string(),
-    });
+    send(
+        chan,
+        "leer_portapapeles",
+        r.is_err(),
+        match &r {
+            Ok(t) => format!("leido ({} caracteres)", t.as_ref().map_or(0, |t| t.len())),
+            Err(e) => e.to_string(),
+        },
+    );
     let _ = chan.send(b"fin");
     let _ = chan.recv();
 }

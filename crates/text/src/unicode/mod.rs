@@ -288,7 +288,10 @@ impl Script {
     }
     /// Escritura brahmica que necesita reordenacion (no soportada aun).
     pub fn is_indic(self) -> bool {
-        matches!(&self.iso(), b"Deva" | b"Beng" | b"Guru" | b"Gujr" | b"Orya" | b"Taml" | b"Telu" | b"Knda" | b"Mlym" | b"Sinh" | b"Mymr" | b"Khmr" | b"Tibt" | b"Laoo")
+        matches!(
+            &self.iso(),
+            b"Deva" | b"Beng" | b"Guru" | b"Gujr" | b"Orya" | b"Taml" | b"Telu" | b"Knda" | b"Mlym" | b"Sinh" | b"Mymr" | b"Khmr" | b"Tibt" | b"Laoo"
+        )
     }
     /// Escritura que usa union cursiva tipo arabe.
     pub fn uses_joining(self) -> bool {

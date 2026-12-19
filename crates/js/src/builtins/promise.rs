@@ -206,11 +206,7 @@ impl Runtime {
                     return self.co_continue(co, if ok { 0 } else { 1 }, v);
                 }
                 let h = if ok { r.on_ok } else { r.on_err };
-                let res = if h.is_undefined() {
-                    if ok { Ok(v) } else { Err(v) }
-                } else {
-                    self.call(h, Value::UNDEFINED, &[v])
-                };
+                let res = if h.is_undefined() { if ok { Ok(v) } else { Err(v) } } else { self.call(h, Value::UNDEFINED, &[v]) };
                 if res == Err(Value::TERMINATE) {
                     return Err(Value::TERMINATE);
                 }

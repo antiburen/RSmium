@@ -11,10 +11,7 @@ pub struct Headers {
 
 /// Comprueba que `name` es un token HTTP (RFC 9110, seccion 5.6.2).
 pub fn is_token(name: &str) -> bool {
-    !name.is_empty()
-        && name.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
-        })
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
 /// Un valor valido no contiene NUL, CR ni LF, y solo usa `char` <= U+00FF.

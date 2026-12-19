@@ -48,14 +48,57 @@ const HYPERLINK: &[(&str, R)] = &[
 /// (clase, padre, etiquetas, atributos reflejados).
 type ClassDef = (&'static str, &'static str, &'static [&'static str], &'static [(&'static str, R)]);
 pub(crate) const HTML_CLASSES: &[ClassDef] = &[
-    ("HTMLAnchorElement", "HTMLElement", &["a"], &[("hreflang", R::S("hreflang")), ("type", R::S("type")), ("name", R::S("name")), ("charset", R::S("charset")), ("coords", R::S("coords")), ("rev", R::S("rev")), ("shape", R::S("shape"))]),
+    (
+        "HTMLAnchorElement",
+        "HTMLElement",
+        &["a"],
+        &[
+            ("hreflang", R::S("hreflang")),
+            ("type", R::S("type")),
+            ("name", R::S("name")),
+            ("charset", R::S("charset")),
+            ("coords", R::S("coords")),
+            ("rev", R::S("rev")),
+            ("shape", R::S("shape")),
+        ],
+    ),
     ("HTMLAreaElement", "HTMLElement", &["area"], &[("alt", R::S("alt")), ("coords", R::S("coords")), ("shape", R::S("shape")), ("noHref", R::B("nohref"))]),
-    ("HTMLMediaElement", "HTMLElement", &[], &[("src", R::U("src")), ("crossOrigin", R::Cors("crossorigin")), ("preload", R::E("preload", &["none", "metadata", "auto"], "auto", "auto")), ("autoplay", R::B("autoplay")), ("loop", R::B("loop")), ("controls", R::B("controls")), ("defaultMuted", R::B("muted"))]),
+    (
+        "HTMLMediaElement",
+        "HTMLElement",
+        &[],
+        &[
+            ("src", R::U("src")),
+            ("crossOrigin", R::Cors("crossorigin")),
+            ("preload", R::E("preload", &["none", "metadata", "auto"], "auto", "auto")),
+            ("autoplay", R::B("autoplay")),
+            ("loop", R::B("loop")),
+            ("controls", R::B("controls")),
+            ("defaultMuted", R::B("muted")),
+        ],
+    ),
     ("HTMLAudioElement", "HTMLMediaElement", &["audio"], &[]),
-    ("HTMLVideoElement", "HTMLMediaElement", &["video"], &[("width", R::Ul("width", 0)), ("height", R::Ul("height", 0)), ("poster", R::U("poster")), ("playsInline", R::B("playsinline"))]),
+    (
+        "HTMLVideoElement",
+        "HTMLMediaElement",
+        &["video"],
+        &[("width", R::Ul("width", 0)), ("height", R::Ul("height", 0)), ("poster", R::U("poster")), ("playsInline", R::B("playsinline"))],
+    ),
     ("HTMLBRElement", "HTMLElement", &["br"], &[("clear", R::S("clear"))]),
     ("HTMLBaseElement", "HTMLElement", &["base"], &[("target", R::S("target"))]),
-    ("HTMLBodyElement", "HTMLElement", &["body"], &[("text", R::S("text")), ("link", R::S("link")), ("vLink", R::S("vlink")), ("aLink", R::S("alink")), ("bgColor", R::S("bgcolor")), ("background", R::S("background"))]),
+    (
+        "HTMLBodyElement",
+        "HTMLElement",
+        &["body"],
+        &[
+            ("text", R::S("text")),
+            ("link", R::S("link")),
+            ("vLink", R::S("vlink")),
+            ("aLink", R::S("alink")),
+            ("bgColor", R::S("bgcolor")),
+            ("background", R::S("background")),
+        ],
+    ),
     (
         "HTMLButtonElement",
         "HTMLElement",
@@ -79,7 +122,12 @@ pub(crate) const HTML_CLASSES: &[ClassDef] = &[
     ("HTMLDialogElement", "HTMLElement", &["dialog"], &[("open", R::B("open"))]),
     ("HTMLDivElement", "HTMLElement", &["div"], &[("align", R::S("align"))]),
     ("HTMLDListElement", "HTMLElement", &["dl"], &[("compact", R::B("compact"))]),
-    ("HTMLEmbedElement", "HTMLElement", &["embed"], &[("src", R::U("src")), ("type", R::S("type")), ("width", R::S("width")), ("height", R::S("height")), ("align", R::S("align")), ("name", R::S("name"))]),
+    (
+        "HTMLEmbedElement",
+        "HTMLElement",
+        &["embed"],
+        &[("src", R::U("src")), ("type", R::S("type")), ("width", R::S("width")), ("height", R::S("height")), ("align", R::S("align")), ("name", R::S("name"))],
+    ),
     ("HTMLFieldSetElement", "HTMLElement", &["fieldset"], &[("disabled", R::B("disabled")), ("name", R::S("name"))]),
     (
         "HTMLFormElement",
@@ -101,7 +149,12 @@ pub(crate) const HTML_CLASSES: &[ClassDef] = &[
     ("HTMLFrameSetElement", "HTMLElement", &["frameset"], &[("cols", R::S("cols")), ("rows", R::S("rows"))]),
     ("HTMLHeadingElement", "HTMLElement", &["h1", "h2", "h3", "h4", "h5", "h6"], &[("align", R::S("align"))]),
     ("HTMLHeadElement", "HTMLElement", &["head"], &[]),
-    ("HTMLHRElement", "HTMLElement", &["hr"], &[("align", R::S("align")), ("color", R::S("color")), ("noShade", R::B("noshade")), ("size", R::S("size")), ("width", R::S("width"))]),
+    (
+        "HTMLHRElement",
+        "HTMLElement",
+        &["hr"],
+        &[("align", R::S("align")), ("color", R::S("color")), ("noShade", R::B("noshade")), ("size", R::S("size")), ("width", R::S("width"))],
+    ),
     ("HTMLHtmlElement", "HTMLElement", &["html"], &[("version", R::S("version"))]),
     (
         "HTMLIFrameElement",
@@ -214,16 +267,45 @@ pub(crate) const HTML_CLASSES: &[ClassDef] = &[
     ),
     ("HTMLMapElement", "HTMLElement", &["map"], &[("name", R::S("name"))]),
     ("HTMLMenuElement", "HTMLElement", &["menu"], &[("compact", R::B("compact"))]),
-    ("HTMLMetaElement", "HTMLElement", &["meta"], &[("name", R::S("name")), ("httpEquiv", R::S("http-equiv")), ("content", R::S("content")), ("media", R::S("media")), ("scheme", R::S("scheme"))]),
+    (
+        "HTMLMetaElement",
+        "HTMLElement",
+        &["meta"],
+        &[("name", R::S("name")), ("httpEquiv", R::S("http-equiv")), ("content", R::S("content")), ("media", R::S("media")), ("scheme", R::S("scheme"))],
+    ),
     ("HTMLMeterElement", "HTMLElement", &["meter"], &[]),
     ("HTMLModElement", "HTMLElement", &["ins", "del"], &[("cite", R::U("cite")), ("dateTime", R::S("datetime"))]),
-    ("HTMLObjectElement", "HTMLElement", &["object"], &[("data", R::U("data")), ("type", R::S("type")), ("name", R::S("name")), ("useMap", R::S("usemap")), ("width", R::S("width")), ("height", R::S("height")), ("align", R::S("align")), ("border", R::S("border"))]),
-    ("HTMLOListElement", "HTMLElement", &["ol"], &[("reversed", R::B("reversed")), ("start", R::L("start", 1)), ("type", R::S("type")), ("compact", R::B("compact"))]),
+    (
+        "HTMLObjectElement",
+        "HTMLElement",
+        &["object"],
+        &[
+            ("data", R::U("data")),
+            ("type", R::S("type")),
+            ("name", R::S("name")),
+            ("useMap", R::S("usemap")),
+            ("width", R::S("width")),
+            ("height", R::S("height")),
+            ("align", R::S("align")),
+            ("border", R::S("border")),
+        ],
+    ),
+    (
+        "HTMLOListElement",
+        "HTMLElement",
+        &["ol"],
+        &[("reversed", R::B("reversed")), ("start", R::L("start", 1)), ("type", R::S("type")), ("compact", R::B("compact"))],
+    ),
     ("HTMLOptGroupElement", "HTMLElement", &["optgroup"], &[("disabled", R::B("disabled")), ("label", R::S("label"))]),
     ("HTMLOptionElement", "HTMLElement", &["option"], &[("disabled", R::B("disabled")), ("defaultSelected", R::B("selected"))]),
     ("HTMLOutputElement", "HTMLElement", &["output"], &[("htmlFor", R::T("for")), ("name", R::S("name"))]),
     ("HTMLParagraphElement", "HTMLElement", &["p"], &[("align", R::S("align"))]),
-    ("HTMLParamElement", "HTMLElement", &["param"], &[("name", R::S("name")), ("value", R::S("value")), ("type", R::S("type")), ("valueType", R::S("valuetype"))]),
+    (
+        "HTMLParamElement",
+        "HTMLElement",
+        &["param"],
+        &[("name", R::S("name")), ("value", R::S("value")), ("type", R::S("type")), ("valueType", R::S("valuetype"))],
+    ),
     ("HTMLPictureElement", "HTMLElement", &["picture"], &[]),
     ("HTMLPreElement", "HTMLElement", &["pre", "listing", "xmp"], &[("width", R::L("width", 0))]),
     ("HTMLProgressElement", "HTMLElement", &["progress"], &[]),
@@ -247,8 +329,33 @@ pub(crate) const HTML_CLASSES: &[ClassDef] = &[
             ("blocking", R::T("blocking")),
         ],
     ),
-    ("HTMLSelectElement", "HTMLElement", &["select"], &[("autocomplete", R::S("autocomplete")), ("disabled", R::B("disabled")), ("multiple", R::B("multiple")), ("name", R::S("name")), ("required", R::B("required")), ("size", R::Ul("size", 0))]),
-    ("HTMLSourceElement", "HTMLElement", &["source"], &[("src", R::U("src")), ("type", R::S("type")), ("srcset", R::S("srcset")), ("sizes", R::S("sizes")), ("media", R::S("media")), ("width", R::Ul("width", 0)), ("height", R::Ul("height", 0))]),
+    (
+        "HTMLSelectElement",
+        "HTMLElement",
+        &["select"],
+        &[
+            ("autocomplete", R::S("autocomplete")),
+            ("disabled", R::B("disabled")),
+            ("multiple", R::B("multiple")),
+            ("name", R::S("name")),
+            ("required", R::B("required")),
+            ("size", R::Ul("size", 0)),
+        ],
+    ),
+    (
+        "HTMLSourceElement",
+        "HTMLElement",
+        &["source"],
+        &[
+            ("src", R::U("src")),
+            ("type", R::S("type")),
+            ("srcset", R::S("srcset")),
+            ("sizes", R::S("sizes")),
+            ("media", R::S("media")),
+            ("width", R::Ul("width", 0)),
+            ("height", R::Ul("height", 0)),
+        ],
+    ),
     ("HTMLSpanElement", "HTMLElement", &["span"], &[]),
     ("HTMLStyleElement", "HTMLElement", &["style"], &[("media", R::S("media")), ("type", R::S("type")), ("blocking", R::T("blocking"))]),
     ("HTMLTableCaptionElement", "HTMLElement", &["caption"], &[("align", R::S("align"))]),
@@ -271,7 +378,12 @@ pub(crate) const HTML_CLASSES: &[ClassDef] = &[
             ("bgColor", R::S("bgcolor")),
         ],
     ),
-    ("HTMLTableColElement", "HTMLElement", &["col", "colgroup"], &[("align", R::S("align")), ("ch", R::S("char")), ("chOff", R::S("charoff")), ("vAlign", R::S("valign")), ("width", R::S("width"))]),
+    (
+        "HTMLTableColElement",
+        "HTMLElement",
+        &["col", "colgroup"],
+        &[("align", R::S("align")), ("ch", R::S("char")), ("chOff", R::S("charoff")), ("vAlign", R::S("valign")), ("width", R::S("width"))],
+    ),
     (
         "HTMLTableElement",
         "HTMLElement",
@@ -288,8 +400,18 @@ pub(crate) const HTML_CLASSES: &[ClassDef] = &[
             ("cellSpacing", R::S("cellspacing")),
         ],
     ),
-    ("HTMLTableRowElement", "HTMLElement", &["tr"], &[("align", R::S("align")), ("ch", R::S("char")), ("chOff", R::S("charoff")), ("vAlign", R::S("valign")), ("bgColor", R::S("bgcolor"))]),
-    ("HTMLTableSectionElement", "HTMLElement", &["thead", "tbody", "tfoot"], &[("align", R::S("align")), ("ch", R::S("char")), ("chOff", R::S("charoff")), ("vAlign", R::S("valign"))]),
+    (
+        "HTMLTableRowElement",
+        "HTMLElement",
+        &["tr"],
+        &[("align", R::S("align")), ("ch", R::S("char")), ("chOff", R::S("charoff")), ("vAlign", R::S("valign")), ("bgColor", R::S("bgcolor"))],
+    ),
+    (
+        "HTMLTableSectionElement",
+        "HTMLElement",
+        &["thead", "tbody", "tfoot"],
+        &[("align", R::S("align")), ("ch", R::S("char")), ("chOff", R::S("charoff")), ("vAlign", R::S("valign"))],
+    ),
     (
         "HTMLTemplateElement",
         "HTMLElement",
@@ -323,7 +445,18 @@ pub(crate) const HTML_CLASSES: &[ClassDef] = &[
     ),
     ("HTMLTimeElement", "HTMLElement", &["time"], &[("dateTime", R::S("datetime"))]),
     ("HTMLTitleElement", "HTMLElement", &["title"], &[]),
-    ("HTMLTrackElement", "HTMLElement", &["track"], &[("kind", R::E("kind", &["subtitles", "captions", "descriptions", "chapters", "metadata"], "subtitles", "metadata")), ("src", R::U("src")), ("srclang", R::S("srclang")), ("label", R::S("label")), ("default", R::B("default"))]),
+    (
+        "HTMLTrackElement",
+        "HTMLElement",
+        &["track"],
+        &[
+            ("kind", R::E("kind", &["subtitles", "captions", "descriptions", "chapters", "metadata"], "subtitles", "metadata")),
+            ("src", R::U("src")),
+            ("srclang", R::S("srclang")),
+            ("label", R::S("label")),
+            ("default", R::B("default")),
+        ],
+    ),
     ("HTMLUListElement", "HTMLElement", &["ul"], &[("compact", R::B("compact")), ("type", R::S("type"))]),
     ("HTMLUnknownElement", "HTMLElement", &[], &[]),
 ];
@@ -588,7 +721,9 @@ pub(crate) fn default_focusable(d: &Document, n: NodeId) -> bool {
         "a" | "area" => e.attr("href").is_some(),
         "button" | "select" | "textarea" | "iframe" => true,
         "input" => !e.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("hidden")),
-        "summary" => d.get(n).and_then(|x| x.parent()).is_some_and(|p| d.element(p).is_some_and(|pe| pe.is_html("details")) && d.children(p).find(|&c| d.element(c).is_some_and(|x| x.is_html("summary"))) == Some(n)),
+        "summary" => d.get(n).and_then(|x| x.parent()).is_some_and(|p| {
+            d.element(p).is_some_and(|pe| pe.is_html("details")) && d.children(p).find(|&c| d.element(c).is_some_and(|x| x.is_html("summary"))) == Some(n)
+        }),
         _ => e.attr("contenteditable").is_some_and(|v| !v.eq_ignore_ascii_case("false")),
     }
 }
@@ -606,8 +741,42 @@ pub(crate) fn tab_index(d: &Document, n: NodeId) -> i32 {
 }
 
 const BLOCKISH: &[&str] = &[
-    "address", "article", "aside", "blockquote", "details", "dialog", "dd", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5",
-    "h6", "header", "hgroup", "hr", "li", "main", "nav", "ol", "p", "pre", "section", "table", "tr", "ul", "summary", "caption",
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "details",
+    "dialog",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hgroup",
+    "hr",
+    "li",
+    "main",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "section",
+    "table",
+    "tr",
+    "ul",
+    "summary",
+    "caption",
 ];
 
 /// `innerText` aproximado sin layout: omite contenido no renderizado y pone
@@ -644,7 +813,9 @@ pub(crate) fn inner_text(d: &Document, n: NodeId) -> String {
             }
             Some(NodeData::Element(e)) => {
                 let name = e.name.as_str();
-                if e.namespace == Namespace::Html && matches!(&*name, "script" | "style" | "template" | "noscript" | "head" | "title") || e.attr("hidden").is_some() {
+                if e.namespace == Namespace::Html && matches!(&*name, "script" | "style" | "template" | "noscript" | "head" | "title")
+                    || e.attr("hidden").is_some()
+                {
                     continue;
                 }
                 if e.is_html("br") {
@@ -663,10 +834,9 @@ pub(crate) fn inner_text(d: &Document, n: NodeId) -> String {
                         out.push('\n');
                     }
                     stack.push((c, true));
-                } else if (e.is_html("td") || e.is_html("th"))
-                    && !out.is_empty() && !out.ends_with('\n') && !out.ends_with('\t') {
-                        out.push('\t');
-                    }
+                } else if (e.is_html("td") || e.is_html("th")) && !out.is_empty() && !out.ends_with('\n') && !out.ends_with('\t') {
+                    out.push('\t');
+                }
                 let kids: Vec<NodeId> = d.children(c).collect();
                 for k in kids.into_iter().rev() {
                     stack.push((k, false));
@@ -951,7 +1121,11 @@ fn insert_row(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_element(cx, rt, call)?;
     let idx = if call.arg(0).is_undefined() { -1 } else { to_i32(cx, rt, call.arg(0))? };
     let is_table = cx.doc().element(n).is_some_and(|e| e.is_html("table"));
-    let rows: Vec<NodeId> = if is_table { crate::forms::table_rows(&cx.doc(), n) } else { cx.doc().children(n).filter(|&c| cx.doc().element(c).is_some_and(|e| e.is_html("tr"))).collect() };
+    let rows: Vec<NodeId> = if is_table {
+        crate::forms::table_rows(&cx.doc(), n)
+    } else {
+        cx.doc().children(n).filter(|&c| cx.doc().element(c).is_some_and(|e| e.is_html("tr"))).collect()
+    };
     if idx < -1 || idx > rows.len() as i32 {
         return Err(dom_err(cx, rt, "IndexSizeError", "The index provided is out of range."));
     }
@@ -987,7 +1161,11 @@ fn delete_row(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_element(cx, rt, call)?;
     let idx = to_i32(cx, rt, call.arg(0))?;
     let is_table = cx.doc().element(n).is_some_and(|e| e.is_html("table"));
-    let rows: Vec<NodeId> = if is_table { crate::forms::table_rows(&cx.doc(), n) } else { cx.doc().children(n).filter(|&c| cx.doc().element(c).is_some_and(|e| e.is_html("tr"))).collect() };
+    let rows: Vec<NodeId> = if is_table {
+        crate::forms::table_rows(&cx.doc(), n)
+    } else {
+        cx.doc().children(n).filter(|&c| cx.doc().element(c).is_some_and(|e| e.is_html("tr"))).collect()
+    };
     let target = if idx == -1 {
         rows.last().copied()
     } else if idx < 0 || idx as usize >= rows.len() {
@@ -1349,7 +1527,11 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<Hash
         }
     }
     // SVG y MathML basicos.
-    let svg = Cls::new(cx, "SVGElement").parent(reg.get("Element")).getter("dataset", crate::attrs::dataset_get).method("focus", 0, crate::focus::focus_method).method("blur", 0, crate::focus::blur_method);
+    let svg = Cls::new(cx, "SVGElement")
+        .parent(reg.get("Element"))
+        .getter("dataset", crate::attrs::dataset_get)
+        .method("focus", 0, crate::focus::focus_method)
+        .method("blur", 0, crate::focus::blur_method);
     let svg = crate::cssom::style_mixin(svg);
     let svg = svg
         .accessor(
@@ -1425,7 +1607,11 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<Hash
             sv(rt, &v)
         })
         .obj(rt, reg);
-    let math = Cls::new(cx, "MathMLElement").parent(reg.get("Element")).getter("dataset", crate::attrs::dataset_get).method("focus", 0, crate::focus::focus_method).method("blur", 0, crate::focus::blur_method);
+    let math = Cls::new(cx, "MathMLElement")
+        .parent(reg.get("Element"))
+        .getter("dataset", crate::attrs::dataset_get)
+        .method("focus", 0, crate::focus::focus_method)
+        .method("blur", 0, crate::focus::blur_method);
     let math = crate::cssom::style_mixin(math);
     crate::events::handler_props(math, crate::events::GLOBAL_HANDLERS).node(rt, reg);
     Ok(tags)

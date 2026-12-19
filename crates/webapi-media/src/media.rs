@@ -41,7 +41,11 @@ fn act(cx: &Cx, n: NodeId, a: MediaAction) -> bool {
 /// Numero finito, como exige `double` en IDL.
 fn finite(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<f64> {
     let x = to_num(cx, rt, v)?;
-    if x.is_finite() { Ok(x) } else { Err(cx.type_error(rt, &format!("Failed to set the '{what}' property on 'HTMLMediaElement': The provided double value is non-finite."))) }
+    if x.is_finite() {
+        Ok(x)
+    } else {
+        Err(cx.type_error(rt, &format!("Failed to set the '{what}' property on 'HTMLMediaElement': The provided double value is non-finite.")))
+    }
 }
 
 fn ranges(kind: MediaRanges) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
@@ -157,7 +161,12 @@ pub fn element(c: Cls) -> Cls {
         need(cx, rt, call, 1, "addTextTrack")?;
         let kind = arg_str(cx, rt, call, 0)?;
         if !KINDS.contains(&kind.as_str()) {
-            return Err(cx.type_error(rt, &format!("Failed to execute 'addTextTrack' on 'HTMLMediaElement': The provided value '{kind}' is not a valid enum value of type TextTrackKind.")));
+            return Err(cx.type_error(
+                rt,
+                &format!(
+                    "Failed to execute 'addTextTrack' on 'HTMLMediaElement': The provided value '{kind}' is not a valid enum value of type TextTrackKind."
+                ),
+            ));
         }
         let label = opt_str(cx, rt, call.arg(1))?.unwrap_or_default();
         let language = opt_str(cx, rt, call.arg(2))?.unwrap_or_default();
@@ -281,7 +290,11 @@ fn element_track(cx: &Cx, rt: &mut Runtime, el: NodeId) -> HostResult {
         }
     };
     let c = cx.c().get("TextTrack");
-    let t = cx.new_obj(rt, c, ObjData::area_new(TrackData { el: Some(el), media: None, kind: String::new(), label: String::new(), language: String::new(), mode }))?;
+    let t = cx.new_obj(
+        rt,
+        c,
+        ObjData::area_new(TrackData { el: Some(el), media: None, kind: String::new(), label: String::new(), language: String::new(), mode }),
+    )?;
     cx.slot_set(rt, t, "el", w)?;
     cx.slot_set(rt, w, "track", t)?;
     Ok(t)
@@ -408,7 +421,8 @@ pub fn track_element(c: Cls) -> Cls {
 /// Miembros propios de `HTMLVideoElement`.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn video(c: Cls) -> Cls {
-    c.getter("videoWidth", |cx, rt, call| num(f64::from(state(cx, rt, call)?.width))).getter("videoHeight", |cx, rt, call| num(f64::from(state(cx, rt, call)?.height)))
+    c.getter("videoWidth", |cx, rt, call| num(f64::from(state(cx, rt, call)?.width)))
+        .getter("videoHeight", |cx, rt, call| num(f64::from(state(cx, rt, call)?.height)))
 }
 
 #[doc(hidden)] // interno de rsm-webapi
@@ -449,10 +463,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             }
             Ok(Value::NULL)
         })
-        .indexed(
-            |cx, rt, d, i| Ok(list_items(cx, rt, d)?.get(i as usize).copied()),
-            |cx, rt, d| list_items(cx, rt, d).map_or(0, |l| l.len() as u32),
-        );
+        .indexed(|cx, rt, d, i| Ok(list_items(cx, rt, d)?.get(i as usize).copied()), |cx, rt, d| list_items(cx, rt, d).map_or(0, |l| l.len() as u32));
     crate::events::handler_props(tracks, &["change", "addtrack", "removetrack"]).obj(rt, reg);
     let track = Cls::new(cx, "TextTrack")
         .parent(reg.get("EventTarget"))
@@ -511,7 +522,11 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     let te = reg.get("HTMLTrackElement");
     constants(rt, te, &[("NONE", 0), ("LOADING", 1), ("LOADED", 2), ("ERROR", 3)])?;
 
-    Cls::new(cx, "TimeRanges").getter("length", |cx, rt, call| num(list(cx, rt, call)?.len() as f64)).method("start", 1, bound(false)).method("end", 1, bound(true)).obj(rt, reg);
+    Cls::new(cx, "TimeRanges")
+        .getter("length", |cx, rt, call| num(list(cx, rt, call)?.len() as f64))
+        .method("start", 1, bound(false))
+        .method("end", 1, bound(true))
+        .obj(rt, reg);
 
     fn error(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<(u8, String)> {
         let d = cx.obj_data(rt, call.this);

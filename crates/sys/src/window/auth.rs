@@ -147,7 +147,17 @@ impl ReauthPrompt {
         // SAFETY: `out` es el bufer de `out_size` bytes que devolvio el sistema; los de salida
         // tienen las longitudes indicadas (en unidades UTF-16).
         let ok = unsafe {
-            (ui.CredUnPackAuthenticationBufferW)(CRED_PACK_PROTECTED_CREDENTIALS, out, out_size, user.as_mut_ptr(), &mut ul, domain.as_mut_ptr(), &mut dl, password.as_mut_ptr(), &mut pl)
+            (ui.CredUnPackAuthenticationBufferW)(
+                CRED_PACK_PROTECTED_CREDENTIALS,
+                out,
+                out_size,
+                user.as_mut_ptr(),
+                &mut ul,
+                domain.as_mut_ptr(),
+                &mut dl,
+                password.as_mut_ptr(),
+                &mut pl,
+            )
         };
         // SAFETY: `out` tiene `out_size` bytes escribibles; se borra y se devuelve una sola vez.
         unsafe {
@@ -169,7 +179,16 @@ impl ReauthPrompt {
             password[FIELD_UNITS - 1] = 0;
             let mut token: HANDLE = std::ptr::null_mut();
             // SAFETY: cadenas UTF-16 terminadas en NUL que viven durante la llamada.
-            let logged = unsafe { (logon.LogonUserW)(n.as_ptr(), if d[0] == 0 { std::ptr::null() } else { d.as_ptr() }, password.as_ptr(), LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT, &mut token) } != 0;
+            let logged = unsafe {
+                (logon.LogonUserW)(
+                    n.as_ptr(),
+                    if d[0] == 0 { std::ptr::null() } else { d.as_ptr() },
+                    password.as_ptr(),
+                    LOGON32_LOGON_NETWORK,
+                    LOGON32_PROVIDER_DEFAULT,
+                    &mut token,
+                )
+            } != 0;
             if logged && !token.is_null() {
                 if let Ok(k) = Kernel::get() {
                     // SAFETY: `token` lo acaba de devolver LogonUserW y se cierra una vez.

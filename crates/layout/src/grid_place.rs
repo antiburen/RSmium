@@ -44,14 +44,7 @@ pub(crate) struct Axis {
 
 impl Axis {
     /// `room` es el espacio definido del contenedor y `least` su minimo, para repetir pistas.
-    pub fn new(
-        t: &GridTemplate,
-        areas: &GridAreas,
-        rows: bool,
-        room: (Option<f32>, Option<f32>),
-        gap: f32,
-        sub: Option<&SubAxis>,
-    ) -> Self {
+    pub fn new(t: &GridTemplate, areas: &GridAreas, rows: bool, room: (Option<f32>, Option<f32>), gap: f32, sub: Option<&SubAxis>) -> Self {
         let mut a = Self::default();
         if let (GridTemplate::Subgrid(own), Some(s)) = (t, sub) {
             return a.adopt(own, s);
@@ -62,16 +55,8 @@ impl Axis {
             // `subgrid` fuera de una rejilla equivale a `none`.
             GridTemplate::Subgrid(_) => &[],
         };
-        let is_auto = |i: &TrackItem| {
-            matches!(
-                i,
-                TrackItem::Repeat(RepeatCount::AutoFill | RepeatCount::AutoFit, _)
-            )
-        };
-        let count = items
-            .iter()
-            .find(|i| is_auto(i))
-            .map_or(1, |i| repetitions(items, i, room, gap));
+        let is_auto = |i: &TrackItem| matches!(i, TrackItem::Repeat(RepeatCount::AutoFill | RepeatCount::AutoFit, _));
+        let count = items.iter().find(|i| is_auto(i)).map_or(1, |i| repetitions(items, i, room, gap));
         for i in items {
             match i {
                 TrackItem::Names(n) => a.name(n),
@@ -108,10 +93,7 @@ impl Axis {
                 let r = if rows { &area.rows } else { &area.columns };
                 for (suffix, line) in [("-start", r.start), ("-end", r.end)] {
                     let name = format!("{}{suffix}", area.name.0);
-                    a.names
-                        .entry(name.into())
-                        .or_default()
-                        .push(line.min(MAX_LINE as u32) as i32);
+                    a.names.entry(name.into()).or_default().push(line.min(MAX_LINE as u32) as i32);
                 }
             }
         }
@@ -133,11 +115,14 @@ impl Axis {
             a.names.entry(n.clone()).or_default().push(*at);
         }
         // `repeat(auto-fill, ...)` rellena las lineas que dejan los demas.
-        let fixed: usize = own.iter().map(|i| match i {
-            TrackItem::Names(_) => 1,
-            TrackItem::Repeat(RepeatCount::Number(n), v) => *n as usize * v.len(),
-            _ => 0,
-        }).sum();
+        let fixed: usize = own
+            .iter()
+            .map(|i| match i {
+                TrackItem::Names(_) => 1,
+                TrackItem::Repeat(RepeatCount::Number(n), v) => *n as usize * v.len(),
+                _ => 0,
+            })
+            .sum();
         let mut at = 0usize;
         let mut put = |a: &mut Self, names: &[Ident]| {
             if at <= count {
@@ -216,9 +201,7 @@ impl Axis {
         let k = n.unsigned_abs() as usize;
         // Las lineas que faltan se suponen fuera de la rejilla explicita.
         if n > 0 {
-            v.get(k - 1)
-                .copied()
-                .unwrap_or(self.explicit + (k - v.len()) as i32)
+            v.get(k - 1).copied().unwrap_or(self.explicit + (k - v.len()) as i32)
         } else if k <= v.len() {
             v[v.len() - k]
         } else {
@@ -259,9 +242,7 @@ impl Axis {
                 _ => (s, s + 1),
             },
             (None, Some(e)) => match start {
-                GridLine::Span { count, name } => {
-                    (self.span_to(e, *count, name.as_ref(), false), e)
-                }
+                GridLine::Span { count, name } => (self.span_to(e, *count, name.as_ref(), false), e),
                 _ => (e - 1, e),
             },
             (None, None) => {
@@ -283,22 +264,14 @@ impl Axis {
             return (None, None);
         }
         match self.resolve(start, end) {
-            Place::Fixed(s, e) => (
-                (*start != GridLine::Auto).then_some(s),
-                (*end != GridLine::Auto).then_some(e),
-            ),
+            Place::Fixed(s, e) => ((*start != GridLine::Auto).then_some(s), (*end != GridLine::Auto).then_some(e)),
             Place::Auto(_) => (None, None),
         }
     }
 }
 
 /// Veces que cabe una repeticion automatica.
-fn repetitions(
-    items: &[TrackItem],
-    auto: &TrackItem,
-    room: (Option<f32>, Option<f32>),
-    gap: f32,
-) -> usize {
+fn repetitions(items: &[TrackItem], auto: &TrackItem, room: (Option<f32>, Option<f32>), gap: f32) -> usize {
     let base = room.0.or(room.1).unwrap_or(0.0);
     let size = |s: &TrackSize| {
         let px = |b: &TrackBreadth| match b {
@@ -316,13 +289,7 @@ fn repetitions(
         .max(1.0)
     };
     let sum = |v: &[TrackItem]| {
-        let sizes = v.iter().filter_map(|i| {
-            if let TrackItem::Size(s) = i {
-                Some(size(s))
-            } else {
-                None
-            }
-        });
+        let sizes = v.iter().filter_map(|i| if let TrackItem::Size(s) = i { Some(size(s)) } else { None });
         sizes.fold((0.0, 0usize), |a, s| (a.0 + s, a.1 + 1))
     };
     let TrackItem::Repeat(_, inner) = auto else {
@@ -346,11 +313,7 @@ fn repetitions(
     }
     let free = space - fixed - gap * count as f32 + gap;
     // Con solo un minimo definido se toman las necesarias para cubrirlo.
-    let times = if least {
-        (free / step).ceil()
-    } else {
-        ((free + 0.02) / step).floor()
-    };
+    let times = if least { (free / step).ceil() } else { ((free + 0.02) / step).floor() };
     (times.max(1.0) as usize).min(MAX_GRID_TRACKS / n)
 }
 
@@ -413,10 +376,7 @@ pub(crate) type Area = (i32, i32, i32, i32);
 /// Coloca los elementos. Cada entrada es (filas, columnas); el resultado conserva el orden.
 pub(crate) fn place(items: &[(Place, Place)], flow: GridAutoFlow, size: (i32, i32)) -> Vec<Area> {
     // Se trabaja con el eje mayor (filas, salvo flujo por columnas) y el menor.
-    let axes: Vec<(Place, Place)> = items
-        .iter()
-        .map(|&(r, c)| if flow.column { (c, r) } else { (r, c) })
-        .collect();
+    let axes: Vec<(Place, Place)> = items.iter().map(|&(r, c)| if flow.column { (c, r) } else { (r, c) }).collect();
     let explicit = if flow.column { size.0 } else { size.1 };
     let (mut lo, mut hi) = (0, explicit.max(1));
     for &(_, minor) in &axes {
@@ -439,11 +399,7 @@ pub(crate) fn place(items: &[(Place, Place)], flow: GridAutoFlow, size: (i32, i3
     let mut cursors: HashMap<i32, i32> = HashMap::new();
     for (o, &(major, minor)) in out.iter_mut().zip(&axes) {
         if let (Place::Fixed(a, b), Place::Auto(n)) = (major, minor) {
-            let from = if flow.dense {
-                lo
-            } else {
-                cursors.get(&a).copied().unwrap_or(lo)
-            };
+            let from = if flow.dense { lo } else { cursors.get(&a).copied().unwrap_or(lo) };
             let mut at = from;
             while let Some(next) = occupied.clash((a, b), (at, at + n)) {
                 at = next;
@@ -510,11 +466,7 @@ pub(crate) fn place(items: &[(Place, Place)], flow: GridAutoFlow, size: (i32, i3
     out.into_iter()
         .map(|o| {
             let (major, minor) = o.unwrap_or(((0, 1), (0, 1)));
-            let (r, c) = if flow.column {
-                (minor, major)
-            } else {
-                (major, minor)
-            };
+            let (r, c) = if flow.column { (minor, major) } else { (major, minor) };
             (r.0, r.1, c.0, c.1)
         })
         .collect()

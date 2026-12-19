@@ -91,10 +91,46 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) {
 pub(crate) fn composed_type(ty: &str) -> bool {
     matches!(
         ty,
-        "click" | "auxclick" | "dblclick" | "contextmenu" | "mousedown" | "mouseup" | "mousemove" | "mouseover" | "mouseout" | "wheel" | "pointerdown" | "pointerup"
-            | "pointermove" | "pointerover" | "pointerout" | "pointercancel" | "keydown" | "keyup" | "keypress" | "input" | "beforeinput" | "focus" | "blur"
-            | "focusin" | "focusout" | "compositionstart" | "compositionupdate" | "compositionend" | "touchstart" | "touchend" | "touchmove" | "touchcancel"
-            | "dragstart" | "drag" | "dragend" | "dragenter" | "dragleave" | "dragover" | "drop" | "select"
+        "click"
+            | "auxclick"
+            | "dblclick"
+            | "contextmenu"
+            | "mousedown"
+            | "mouseup"
+            | "mousemove"
+            | "mouseover"
+            | "mouseout"
+            | "wheel"
+            | "pointerdown"
+            | "pointerup"
+            | "pointermove"
+            | "pointerover"
+            | "pointerout"
+            | "pointercancel"
+            | "keydown"
+            | "keyup"
+            | "keypress"
+            | "input"
+            | "beforeinput"
+            | "focus"
+            | "blur"
+            | "focusin"
+            | "focusout"
+            | "compositionstart"
+            | "compositionupdate"
+            | "compositionend"
+            | "touchstart"
+            | "touchend"
+            | "touchmove"
+            | "touchcancel"
+            | "dragstart"
+            | "drag"
+            | "dragend"
+            | "dragenter"
+            | "dragleave"
+            | "dragover"
+            | "drop"
+            | "select"
     )
 }
 
@@ -186,7 +222,11 @@ fn attach_shadow(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
     let mode = match dict_str(cx, rt, init, "mode")?.as_deref() {
         Some("open") => ShadowMode::Open,
         Some("closed") => ShadowMode::Closed,
-        _ => return Err(cx.type_error(rt, "Failed to execute 'attachShadow' on 'Element': The provided value is not a valid enum value of type ShadowRootMode.")),
+        _ => {
+            return Err(
+                cx.type_error(rt, "Failed to execute 'attachShadow' on 'Element': The provided value is not a valid enum value of type ShadowRootMode.")
+            );
+        }
     };
     let delegates = dict_bool(cx, rt, init, "delegatesFocus", false)?;
     let manual = match dict_str(cx, rt, init, "slotAssignment")?.as_deref() {
@@ -412,7 +452,7 @@ pub(crate) fn install_members(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         let c3 = cx.clone();
         let g = rt.new_function("get assignedSlot", 0, move |rt, call| assigned_slot(&c3, rt, call));
         let k = rt.string("assignedSlot")?;
-    call(cx, rt, def, Value::UNDEFINED, &[p, k, g, Value::UNDEFINED])?;
+        call(cx, rt, def, Value::UNDEFINED, &[p, k, g, Value::UNDEFINED])?;
     }
     let c4 = cx.clone();
     let g = rt.new_function("get slot", 0, move |rt, call| {
@@ -502,7 +542,8 @@ fn parse_sheet(cx: &Cx, text: &str) -> rsm_css::StyleSheet {
     let base = cx.page.borrow().url.as_str().to_string();
     let mut s = rsm_css::StyleSheet::parse(text, rsm_css::ParseOptions { quirks: false, base: Some(base.into()) });
     // Las hojas construidas no admiten `@import`.
-    s.rules.retain(|r| !matches!(r, rsm_css::CssRule::Import(_)) && !matches!(r, rsm_css::CssRule::Unknown { name, .. } if name.eq_ignore_ascii_case("import")));
+    s.rules
+        .retain(|r| !matches!(r, rsm_css::CssRule::Import(_)) && !matches!(r, rsm_css::CssRule::Unknown { name, .. } if name.eq_ignore_ascii_case("import")));
     s
 }
 

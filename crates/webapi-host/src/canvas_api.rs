@@ -86,10 +86,26 @@ pub type Matrix = [f64; 6];
 /// Geometria de un gradiente, en el espacio de usuario del momento de pintar.
 #[derive(Clone, Debug, PartialEq)]
 pub enum GradientShape {
-    Linear { x0: f32, y0: f32, x1: f32, y1: f32 },
-    Radial { x0: f32, y0: f32, r0: f32, x1: f32, y1: f32, r1: f32 },
+    Linear {
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+    },
+    Radial {
+        x0: f32,
+        y0: f32,
+        r0: f32,
+        x1: f32,
+        y1: f32,
+        r1: f32,
+    },
     /// Angulo inicial en radianes desde el eje x, sentido horario.
-    Conic { angle: f32, x: f32, y: f32 },
+    Conic {
+        angle: f32,
+        x: f32,
+        y: f32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -194,7 +210,12 @@ pub enum CanvasFilter {
     Opacity(f32),
     Saturate(f32),
     Sepia(f32),
-    DropShadow { dx: f32, dy: f32, blur: f32, color: [u8; 4] },
+    DropShadow {
+        dx: f32,
+        dy: f32,
+        blur: f32,
+        color: [u8; 4],
+    },
 }
 
 /// Sombra visible (`shadowColor` no transparente y desplazamiento o desenfoque).
@@ -274,13 +295,38 @@ pub enum TextBaseline {
 
 /// Una orden de dibujo.
 pub enum DrawOp<'a> {
-    Fill { path: &'a CanvasPath, even_odd: bool, paint: &'a CanvasPaint },
-    Stroke { path: &'a CanvasPath, style: &'a StrokeStyle, paint: &'a CanvasPaint },
+    Fill {
+        path: &'a CanvasPath,
+        even_odd: bool,
+        paint: &'a CanvasPaint,
+    },
+    Stroke {
+        path: &'a CanvasPath,
+        style: &'a StrokeStyle,
+        paint: &'a CanvasPaint,
+    },
     /// `src` en pixeles de la imagen y `dst` en el espacio de usuario: (x, y, ancho, alto).
-    Image { image: &'a Bitmap, src: [f32; 4], dst: [f32; 4] },
-    Text { text: &'a str, font: &'a FontSpec, x: f32, y: f32, max_width: Option<f32>, anchor: TextAnchor, baseline: TextBaseline, rtl: bool, paint: &'a CanvasPaint, stroke: Option<&'a StrokeStyle> },
+    Image {
+        image: &'a Bitmap,
+        src: [f32; 4],
+        dst: [f32; 4],
+    },
+    Text {
+        text: &'a str,
+        font: &'a FontSpec,
+        x: f32,
+        y: f32,
+        max_width: Option<f32>,
+        anchor: TextAnchor,
+        baseline: TextBaseline,
+        rtl: bool,
+        paint: &'a CanvasPaint,
+        stroke: Option<&'a StrokeStyle>,
+    },
     /// `clearRect`: el trazado (en pixeles del lienzo) queda transparente dentro del recorte.
-    Clear { path: &'a CanvasPath },
+    Clear {
+        path: &'a CanvasPath,
+    },
 }
 
 /// Resultado de `measureText` en px.

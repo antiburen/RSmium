@@ -26,7 +26,14 @@ pub(crate) fn arg_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo, i: usize, wha
 }
 /// Nodo que se va a insertar: uno de otra ventana del mismo runtime se trae a esta, pero solo
 /// si `check` (las comprobaciones de la insercion, hechas sobre la copia) lo deja.
-pub(crate) fn arg_node_moving(cx: &Cx, rt: &mut Runtime, call: &CallInfo, i: usize, what: &str, check: impl FnOnce(&Cx, &mut Runtime, NodeId) -> Res<()>) -> Res<NodeId> {
+pub(crate) fn arg_node_moving(
+    cx: &Cx,
+    rt: &mut Runtime,
+    call: &CallInfo,
+    i: usize,
+    what: &str,
+    check: impl FnOnce(&Cx, &mut Runtime, NodeId) -> Res<()>,
+) -> Res<NodeId> {
     if cx.node_of(rt, call.arg(i)).is_none()
         && let Some(plan) = crate::transplant::prepare(cx, rt, call.arg(i))?
     {
@@ -367,7 +374,9 @@ pub(crate) fn nodes_equal(cx: &Cx, d: &Document, a: NodeId, b: NodeId) -> bool {
             }
             (NodeData::Text(p), NodeData::Text(q)) | (NodeData::Comment(p), NodeData::Comment(q)) => p == q,
             (NodeData::ProcessingInstruction { target: t1, data: d1 }, NodeData::ProcessingInstruction { target: t2, data: d2 }) => t1 == t2 && d1 == d2,
-            (NodeData::Doctype { name: n1, public_id: p1, system_id: s1 }, NodeData::Doctype { name: n2, public_id: p2, system_id: s2 }) => n1 == n2 && p1 == p2 && s1 == s2,
+            (NodeData::Doctype { name: n1, public_id: p1, system_id: s1 }, NodeData::Doctype { name: n2, public_id: p2, system_id: s2 }) => {
+                n1 == n2 && p1 == p2 && s1 == s2
+            }
             (NodeData::Document, NodeData::Document) | (NodeData::DocumentFragment, NodeData::DocumentFragment) => true,
             _ => false,
         };
@@ -854,11 +863,7 @@ fn next_element_sibling(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResul
 
 pub(crate) fn child_node_mixin(c: Cls, element_siblings: bool) -> Cls {
     let c = c.method("before", 0, before).method("after", 0, after).method("replaceWith", 0, replace_with).method("remove", 0, remove);
-    if element_siblings {
-        c.getter("previousElementSibling", prev_element_sibling).getter("nextElementSibling", next_element_sibling)
-    } else {
-        c
-    }
+    if element_siblings { c.getter("previousElementSibling", prev_element_sibling).getter("nextElementSibling", next_element_sibling) } else { c }
 }
 
 // ---- CharacterData ----
@@ -1097,16 +1102,19 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .node(rt, reg);
     Cls::new(cx, "CDATASection").parent(text).node(rt, reg);
     Cls::new(cx, "Comment").parent(cd).ctor(|cx, rt, call| new_chardata(cx, rt, call, "Comment", NodeData::Comment)).node(rt, reg);
-    Cls::new(cx, "ProcessingInstruction").parent(cd).getter("target", |cx, rt, call| {
-        let n = this_node(cx, rt, call)?;
-        let t = match cx.doc().get(n).map(|x| &x.data) {
-            Some(NodeData::ProcessingInstruction { target, .. }) => target.to_string(),
-            _ => String::new(),
-        };
-        sv(rt, &t)
-    })
-    .node(rt, reg);
-    let dt = Cls::new(cx, "DocumentType").parent(node).getter("name", doctype_field(0)).getter("publicId", doctype_field(1)).getter("systemId", doctype_field(2));
+    Cls::new(cx, "ProcessingInstruction")
+        .parent(cd)
+        .getter("target", |cx, rt, call| {
+            let n = this_node(cx, rt, call)?;
+            let t = match cx.doc().get(n).map(|x| &x.data) {
+                Some(NodeData::ProcessingInstruction { target, .. }) => target.to_string(),
+                _ => String::new(),
+            };
+            sv(rt, &t)
+        })
+        .node(rt, reg);
+    let dt =
+        Cls::new(cx, "DocumentType").parent(node).getter("name", doctype_field(0)).getter("publicId", doctype_field(1)).getter("systemId", doctype_field(2));
     child_node_mixin(dt, false).node(rt, reg);
     let frag = Cls::new(cx, "DocumentFragment")
         .parent(node)
@@ -1129,7 +1137,13 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let id = arg_str(cx, rt, call, 0)?;
             let r = {
                 let d = cx.doc();
-                if id.is_empty() { None } else if d.get(n).is_some_and(|x| x.parent().is_none()) { d.element_by_id_in(n, &id) } else { d.descendants(n).find(|&x| d.element(x).and_then(|e| e.attr("id")) == Some(&id)) }
+                if id.is_empty() {
+                    None
+                } else if d.get(n).is_some_and(|x| x.parent().is_none()) {
+                    d.element_by_id_in(n, &id)
+                } else {
+                    d.descendants(n).find(|&x| d.element(x).and_then(|e| e.attr("id")) == Some(&id))
+                }
             };
             cx.wrap_opt(rt, r)
         });

@@ -144,9 +144,7 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
         let from = w32::wide(&tmp)?;
         let to = w32::wide(path)?;
         // SAFETY: rutas validas terminadas en NUL.
-        w32::check(unsafe {
-            k32::MoveFileExW(from.as_ptr(), to.as_ptr(), k32::MOVEFILE_REPLACE_EXISTING | k32::MOVEFILE_WRITE_THROUGH)
-        })
+        w32::check(unsafe { k32::MoveFileExW(from.as_ptr(), to.as_ptr(), k32::MOVEFILE_REPLACE_EXISTING | k32::MOVEFILE_WRITE_THROUGH) })
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -199,15 +197,7 @@ pub fn prefers_dark_theme() -> bool {
     let mut len = 4u32;
     // SAFETY: cadenas terminadas en NUL; `data` tiene 4 bytes y se pide un DWORD.
     let r = unsafe {
-        k32::RegGetValueW(
-            k32::HKEY_CURRENT_USER,
-            key.as_ptr(),
-            val.as_ptr(),
-            k32::RRF_RT_REG_DWORD,
-            std::ptr::null_mut(),
-            (&raw mut data).cast(),
-            &mut len,
-        )
+        k32::RegGetValueW(k32::HKEY_CURRENT_USER, key.as_ptr(), val.as_ptr(), k32::RRF_RT_REG_DWORD, std::ptr::null_mut(), (&raw mut data).cast(), &mut len)
     };
     r == 0 && data == 0
 }
@@ -241,16 +231,31 @@ pub fn validate_external_url(url: &str) -> Result<String, ExternalUrlError> {
     }
     let colon = url.find(':').ok_or(ExternalUrlError::NoScheme)?;
     let scheme = &url[..colon];
-    let valid = scheme.len() >= 2
-        && scheme.as_bytes()[0].is_ascii_alphabetic()
-        && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b));
+    let valid = scheme.len() >= 2 && scheme.as_bytes()[0].is_ascii_alphabetic() && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b));
     if !valid {
         return Err(ExternalUrlError::NoScheme);
     }
     let scheme = scheme.to_ascii_lowercase();
     const FORBIDDEN: &[&str] = &[
-        "file", "shell", "javascript", "vbscript", "data", "about", "res", "mk", "its", "ms-its", "hcp", "search-ms",
-        "search", "ms-msdt", "ms-officecmd", "ms-appinstaller", "ms-cxh", "ms-cxh-full", "jar",
+        "file",
+        "shell",
+        "javascript",
+        "vbscript",
+        "data",
+        "about",
+        "res",
+        "mk",
+        "its",
+        "ms-its",
+        "hcp",
+        "search-ms",
+        "search",
+        "ms-msdt",
+        "ms-officecmd",
+        "ms-appinstaller",
+        "ms-cxh",
+        "ms-cxh-full",
+        "jar",
     ];
     if FORBIDDEN.contains(&scheme.as_str()) {
         return Err(ExternalUrlError::ForbiddenScheme);

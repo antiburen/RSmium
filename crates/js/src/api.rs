@@ -359,7 +359,10 @@ impl Drop for Runtime {
         for (i, o) in self.heap.objs.items.iter().enumerate() {
             if let Kind::Host(class, data) = o.kind
                 && self.heap.objs.is_live(i as u32)
-                && let Some(f) = classes.get_mut((class & CLASS_INDEX_MASK) as usize).filter(|e| e.generation == class >> CLASS_INDEX_BITS).and_then(|c| c.finalizer.as_mut())
+                && let Some(f) = classes
+                    .get_mut((class & CLASS_INDEX_MASK) as usize)
+                    .filter(|e| e.generation == class >> CLASS_INDEX_BITS)
+                    .and_then(|c| c.finalizer.as_mut())
             {
                 f(data);
             }
@@ -498,7 +501,16 @@ impl Runtime {
 
     /// Convierte un valor lanzado en un error para el anfitrion.
     pub fn to_js_error(&mut self, e: Value) -> JsError {
-        let mut err = JsError { kind: ErrorKind::Thrown, name: String::new(), message: String::new(), source: String::new(), line: 0, column: 0, stack: String::new(), value: e };
+        let mut err = JsError {
+            kind: ErrorKind::Thrown,
+            name: String::new(),
+            message: String::new(),
+            source: String::new(),
+            line: 0,
+            column: 0,
+            stack: String::new(),
+            value: e,
+        };
         if e == Value::TERMINATE {
             let stop = self.stop.take().unwrap_or(Stop::Interrupted);
             err.kind = if stop == Stop::Timeout { ErrorKind::Timeout } else { ErrorKind::Interrupted };
@@ -611,7 +623,8 @@ impl Runtime {
     /// El realm existe y no se ha pedido retirarlo.
     pub fn realm_is_alive(&self, realm: RealmId) -> bool {
         self.realm_current_gen(realm)
-            && matches!(self.realms.get(realm.0 as usize), Some(crate::runtime::RealmSlot::Active | crate::runtime::RealmSlot::Parked(_))) && !self.detached.contains(&realm.0)
+            && matches!(self.realms.get(realm.0 as usize), Some(crate::runtime::RealmSlot::Active | crate::runtime::RealmSlot::Parked(_)))
+            && !self.detached.contains(&realm.0)
     }
     /// Realm del script que llamo a la funcion del anfitrion en curso (el del marco JS mas
     /// interno); el activo si no hay JS en marcha. Es lo que la web llama realm "incumbent".

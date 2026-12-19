@@ -113,16 +113,19 @@ impl HstsStore {
         let now = time::now();
         let st = self.lock();
         if let Some(e) = st.map.get(&host)
-            && e.expires > now {
-                return true;
-            }
+            && e.expires > now
+        {
+            return true;
+        }
         let mut rest = host.as_str();
         while let Some(i) = rest.find('.') {
             rest = &rest[i + 1..];
             if let Some(e) = st.map.get(rest)
-                && e.expires > now && e.include_subdomains {
-                    return true;
-                }
+                && e.expires > now
+                && e.include_subdomains
+            {
+                return true;
+            }
         }
         false
     }

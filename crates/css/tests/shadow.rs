@@ -81,7 +81,16 @@ fn importantes_invierten_el_orden() {
 
 #[test]
 fn selectores_de_sombra() {
-    for s in [":host", ":host(.a)", ":host-context(.dark) p", "::slotted(span)", "slot::slotted(.x)", "x-a::part(label)", "x-a::part(a b):hover", "::slotted(p)::before"] {
+    for s in [
+        ":host",
+        ":host(.a)",
+        ":host-context(.dark) p",
+        "::slotted(span)",
+        "slot::slotted(.x)",
+        "x-a::part(label)",
+        "x-a::part(a b):hover",
+        "::slotted(p)::before",
+    ] {
         let list = parse_selector_list(s).unwrap_or_else(|| panic!("no se analiza {s}"));
         assert_eq!(list.to_css(), s);
     }

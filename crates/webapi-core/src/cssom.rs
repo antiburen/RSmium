@@ -15,9 +15,15 @@ use std::rc::Rc;
 #[doc(hidden)] // interno de rsm-webapi
 pub enum StyleData {
     Inline(NodeId),
-    Computed { node: NodeId, pseudo: Option<String> },
+    Computed {
+        node: NodeId,
+        pseudo: Option<String>,
+    },
     /// Regla de estilo: hoja y ruta de indices.
-    Rule { sheet: u64, path: Vec<usize> },
+    Rule {
+        sheet: u64,
+        path: Vec<usize>,
+    },
 }
 
 #[doc(hidden)] // interno de rsm-webapi
@@ -172,7 +178,12 @@ fn write_block(cx: &Cx, rt: &mut Runtime, s: &StyleData, b: &DeclarationBlock) -
             });
             Ok(())
         }
-        StyleData::Computed { .. } => Err(dom_err(cx, rt, "NoModificationAllowedError", "Failed to set a property on 'CSSStyleDeclaration': These styles are computed, and therefore read-only.")),
+        StyleData::Computed { .. } => Err(dom_err(
+            cx,
+            rt,
+            "NoModificationAllowedError",
+            "Failed to set a property on 'CSSStyleDeclaration': These styles are computed, and therefore read-only.",
+        )),
     }
 }
 
@@ -289,7 +300,8 @@ fn sheet_object(cx: &Cx, rt: &mut Runtime, info: &crate::host::SheetInfo) -> Hos
         return Ok(v);
     }
     let c = cx.c().get("CSSStyleSheet");
-    let v = cx.new_obj(rt, c, ObjData::Sheet(Box::new(SheetData { id: info.id, href: info.href.clone(), title: info.title.clone(), media: info.media.clone() })))?;
+    let v =
+        cx.new_obj(rt, c, ObjData::Sheet(Box::new(SheetData { id: info.id, href: info.href.clone(), title: info.title.clone(), media: info.media.clone() })))?;
     if let Some(o) = info.owner {
         let w = cx.wrap(rt, o)?;
         cx.slot_set(rt, v, "owner", w)?;
@@ -468,7 +480,9 @@ pub(crate) fn supports_condition(text: &str, depth: u32) -> bool {
     if all.len() > 1 {
         return all.iter().all(|p| supports_condition(p, depth + 1));
     }
-    let Some(inner) = t.strip_prefix('(').and_then(|x| x.strip_suffix(')')) else { return supports_declaration(t) && !t.contains('(') || (depth == 0 && supports_declaration(t)) };
+    let Some(inner) = t.strip_prefix('(').and_then(|x| x.strip_suffix(')')) else {
+        return supports_declaration(t) && !t.contains('(') || (depth == 0 && supports_declaration(t));
+    };
     // Los parentesis deben ser el mismo par: `(a) and (b)` ya se partio arriba.
     let mut level = 0i32;
     for c in inner.chars() {
@@ -738,7 +752,22 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("parentStyleSheet", |cx, rt, call| cx.slot_get(rt, call.this, "sheet"))
         .getter("parentRule", |_, _, _| Ok(Value::NULL))
         .obj(rt, reg);
-    crate::classes::constants(rt, rule, &[("STYLE_RULE", 1), ("CHARSET_RULE", 2), ("IMPORT_RULE", 3), ("MEDIA_RULE", 4), ("FONT_FACE_RULE", 5), ("PAGE_RULE", 6), ("KEYFRAMES_RULE", 7), ("KEYFRAME_RULE", 8), ("NAMESPACE_RULE", 10), ("SUPPORTS_RULE", 12)])?;
+    crate::classes::constants(
+        rt,
+        rule,
+        &[
+            ("STYLE_RULE", 1),
+            ("CHARSET_RULE", 2),
+            ("IMPORT_RULE", 3),
+            ("MEDIA_RULE", 4),
+            ("FONT_FACE_RULE", 5),
+            ("PAGE_RULE", 6),
+            ("KEYFRAMES_RULE", 7),
+            ("KEYFRAME_RULE", 8),
+            ("NAMESPACE_RULE", 10),
+            ("SUPPORTS_RULE", 12),
+        ],
+    )?;
     Cls::new(cx, "CSSStyleRule")
         .parent(rule)
         .accessor(

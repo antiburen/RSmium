@@ -9,10 +9,10 @@ pub const MAX_SFNT: usize = 64 << 20;
 const MAX_TABLES: usize = 512;
 
 const WOFF2_TAGS: [&[u8; 4]; 63] = [
-    b"cmap", b"head", b"hhea", b"hmtx", b"maxp", b"name", b"OS/2", b"post", b"cvt ", b"fpgm", b"glyf", b"loca", b"prep", b"CFF ", b"VORG", b"EBDT",
-    b"EBLC", b"gasp", b"hdmx", b"kern", b"LTSH", b"PCLT", b"VDMX", b"vhea", b"vmtx", b"BASE", b"GDEF", b"GPOS", b"GSUB", b"EBSC", b"JSTF", b"MATH",
-    b"CBDT", b"CBLC", b"COLR", b"CPAL", b"SVG ", b"sbix", b"acnt", b"avar", b"bdat", b"bloc", b"bsln", b"cvar", b"fdsc", b"feat", b"fmtx", b"fvar",
-    b"gvar", b"hsty", b"just", b"lcar", b"mort", b"morx", b"opbd", b"prop", b"trak", b"Zapf", b"Silf", b"Glat", b"Gloc", b"Feat", b"Sill",
+    b"cmap", b"head", b"hhea", b"hmtx", b"maxp", b"name", b"OS/2", b"post", b"cvt ", b"fpgm", b"glyf", b"loca", b"prep", b"CFF ", b"VORG", b"EBDT", b"EBLC",
+    b"gasp", b"hdmx", b"kern", b"LTSH", b"PCLT", b"VDMX", b"vhea", b"vmtx", b"BASE", b"GDEF", b"GPOS", b"GSUB", b"EBSC", b"JSTF", b"MATH", b"CBDT", b"CBLC",
+    b"COLR", b"CPAL", b"SVG ", b"sbix", b"acnt", b"avar", b"bdat", b"bloc", b"bsln", b"cvar", b"fdsc", b"feat", b"fmtx", b"fvar", b"gvar", b"hsty", b"just",
+    b"lcar", b"mort", b"morx", b"opbd", b"prop", b"trak", b"Zapf", b"Silf", b"Glat", b"Gloc", b"Feat", b"Sill",
 ];
 
 /// Decodifica WOFF o WOFF2 a bytes sfnt.
@@ -194,9 +194,7 @@ fn woff2(data: &[u8]) -> Result<Vec<u8>, FontError> {
         }
         xmins = xm;
         let (loca, long) = build_loca(&offsets, short);
-        if long
-            && let Some(f) = tables.iter_mut().find(|t| &t.0 == b"head").and_then(|t| t.1.get_mut(50..52))
-        {
+        if long && let Some(f) = tables.iter_mut().find(|t| &t.0 == b"head").and_then(|t| t.1.get_mut(50..52)) {
             f.copy_from_slice(&1u16.to_be_bytes());
         }
         tables.push((*b"glyf", glyf));
@@ -307,7 +305,16 @@ fn reconstruct_glyf(d: &[u8]) -> Option<(Vec<u8>, Vec<usize>, Vec<i16>)> {
             loop {
                 let fl = comps.u16()?;
                 let gi = comps.u16()?;
-                let extra = (if fl & 1 != 0 { 4 } else { 2 }) + if fl & 8 != 0 { 2 } else if fl & 0x40 != 0 { 4 } else if fl & 0x80 != 0 { 8 } else { 0 };
+                let extra = (if fl & 1 != 0 { 4 } else { 2 })
+                    + if fl & 8 != 0 {
+                        2
+                    } else if fl & 0x40 != 0 {
+                        4
+                    } else if fl & 0x80 != 0 {
+                        8
+                    } else {
+                        0
+                    };
                 glyf.extend_from_slice(&fl.to_be_bytes());
                 glyf.extend_from_slice(&gi.to_be_bytes());
                 glyf.extend_from_slice(comps.bytes(extra)?);
@@ -382,12 +389,7 @@ fn reconstruct_glyf(d: &[u8]) -> Option<(Vec<u8>, Vec<usize>, Vec<i16>)> {
                 [i16_at(b, 0)?, i16_at(b, 2)?, i16_at(b, 4)?, i16_at(b, 6)?]
             } else {
                 let cl = |v: i32| v.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-                [
-                    cl(pts.iter().map(|p| p.0).min()?),
-                    cl(pts.iter().map(|p| p.1).min()?),
-                    cl(pts.iter().map(|p| p.0).max()?),
-                    cl(pts.iter().map(|p| p.1).max()?),
-                ]
+                [cl(pts.iter().map(|p| p.0).min()?), cl(pts.iter().map(|p| p.1).min()?), cl(pts.iter().map(|p| p.0).max()?), cl(pts.iter().map(|p| p.1).max()?)]
             };
             xmins.push(bb[0]);
             glyf.extend_from_slice(&(nc as i16).to_be_bytes());

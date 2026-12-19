@@ -284,11 +284,7 @@ pub(crate) fn decode(d: &[u8], max_pixels: u64) -> Result<Decoded, Error> {
     // Cuantificadores por segmento.
     let mut dq = [[0i32; 6]; 4];
     for (s, e) in dq.iter_mut().enumerate() {
-        let base = if hd.seg_enabled {
-            if hd.seg_abs { hd.seg[s].q } else { hd.qi + hd.seg[s].q }
-        } else {
-            hd.qi
-        };
+        let base = if hd.seg_enabled { if hd.seg_abs { hd.seg[s].q } else { hd.qi + hd.seg[s].q } } else { hd.qi };
         let c = |v: i32| v.clamp(0, 127) as usize;
         e[0] = DC_Q[c(base + hd.qd[0])] as i32;
         e[1] = AC_Q[c(base)] as i32;
@@ -308,11 +304,8 @@ pub(crate) fn decode(d: &[u8], max_pixels: u64) -> Result<Decoded, Error> {
         let tb = my % hd.nparts;
         for mx in 0..mbw {
             // Modos (primera particion).
-            let seg = if hd.seg_update_map {
-                if br.bit(hd.seg_probs[0]) == 1 { 2 + br.bit(hd.seg_probs[2]) } else { br.bit(hd.seg_probs[1]) }
-            } else {
-                0
-            } as u8;
+            let seg =
+                if hd.seg_update_map { if br.bit(hd.seg_probs[0]) == 1 { 2 + br.bit(hd.seg_probs[2]) } else { br.bit(hd.seg_probs[1]) } } else { 0 } as u8;
             let skip = match hd.skip_prob {
                 Some(p) => br.bit(p) == 1,
                 None => false,
@@ -793,7 +786,21 @@ fn predict4(mode: u8, a: &[u8; 8], l: &[u8; 4], p: u8) -> [[u8; 4]; 4] {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn recon(yp: &mut [u8], up: &mut [u8], vp: &mut [u8], ys: usize, cs: usize, mx: usize, my: usize, mbw: usize, ymode: u8, uvmode: u8, bm: &[u8; 16], coef: &[i16; 400], _nz: bool) {
+fn recon(
+    yp: &mut [u8],
+    up: &mut [u8],
+    vp: &mut [u8],
+    ys: usize,
+    cs: usize,
+    mx: usize,
+    my: usize,
+    mbw: usize,
+    ymode: u8,
+    uvmode: u8,
+    bm: &[u8; 16],
+    coef: &[i16; 400],
+    _nz: bool,
+) {
     let (x0, y0) = (mx * 16, my * 16);
     if ymode == B_PRED {
         // Pixeles por encima y a la derecha del macrobloque (para los subbloques de la columna 3).
@@ -1045,7 +1052,13 @@ fn mult_hi(v: i32, c: i32) -> i32 {
 }
 #[inline]
 fn clip8(v: i32) -> u8 {
-    if v & !16383 == 0 { (v >> 6) as u8 } else if v < 0 { 0 } else { 255 }
+    if v & !16383 == 0 {
+        (v >> 6) as u8
+    } else if v < 0 {
+        0
+    } else {
+        255
+    }
 }
 #[inline]
 fn yuv(y: i32, u: i32, v: i32, o: &mut [u8]) {

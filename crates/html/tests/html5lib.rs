@@ -9,8 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use rsm_dom::{Document, Namespace, NodeData, NodeId};
-use rsm_html::tokenizer::{tokenize, State, Token};
-use rsm_html::{parse_document, parse_fragment, ParserOptions};
+use rsm_html::tokenizer::{State, Token, tokenize};
+use rsm_html::{ParserOptions, parse_document, parse_fragment};
 
 // ------------------------------------------------------------------ JSON minimo
 
@@ -197,13 +197,8 @@ fn tok_json(tokens: &[Token]) -> Vec<String> {
                     }
                     Token::EndTag(t) => out.push(format!("EndTag {}", q(&t.name))),
                     Token::Comment(c) => out.push(format!("Comment {}", q(c))),
-                    Token::ProcessingInstruction { target, data } => {
-                        out.push(format!("PI {} {}", q(target), q(data)))
-                    }
-                    Token::Doctype(d) => out.push(format!(
-                        "DOCTYPE {:?} {:?} {:?} {}",
-                        d.name, d.public_id, d.system_id, !d.force_quirks
-                    )),
+                    Token::ProcessingInstruction { target, data } => out.push(format!("PI {} {}", q(target), q(data))),
+                    Token::Doctype(d) => out.push(format!("DOCTYPE {:?} {:?} {:?} {}", d.name, d.public_id, d.system_id, !d.force_quirks)),
                     _ => {}
                 }
             }
@@ -320,9 +315,7 @@ fn run_tokenizer(dir: &Path) -> (usize, usize, usize) {
         let (mut fp, mut ft) = (0, 0);
         for t in tests {
             let double = matches!(t.get("doubleEscaped"), Some(Json::Bool(true)));
-            let input = t.get("input").and_then(Json::str).and_then(|s| {
-                if double { unescape_double(s) } else { Some(s.to_owned()) }
-            });
+            let input = t.get("input").and_then(Json::str).and_then(|s| if double { unescape_double(s) } else { Some(s.to_owned()) });
             let expected = t.get("output").and_then(|o| expected_json(o, double));
             let (Some(input), Some(expected)) = (input, expected) else {
                 skipped += 1;
@@ -376,9 +369,7 @@ fn dump(doc: &Document, node: NodeId, depth: usize, out: &mut String) {
                 }
             }
             NodeData::Comment(c) => out.push_str(&format!("{pad}<!-- {c} -->\n")),
-            NodeData::ProcessingInstruction { target, data } => {
-                out.push_str(&format!("{pad}<?{target} {data}>\n"))
-            }
+            NodeData::ProcessingInstruction { target, data } => out.push_str(&format!("{pad}<?{target} {data}>\n")),
             NodeData::Text(t) => out.push_str(&format!("{pad}\"{t}\"\n")),
             NodeData::Element(e) => {
                 let prefix = match e.namespace {
@@ -429,10 +420,7 @@ fn run_trees(dir: &Path) -> (usize, usize) {
             let mut cur = "#data";
             let mut buf = String::new();
             for line in case.split('\n') {
-                if matches!(
-                    line,
-                    "#errors" | "#document" | "#document-fragment" | "#script-on" | "#script-off" | "#new-errors"
-                ) {
+                if matches!(line, "#errors" | "#document" | "#document-fragment" | "#script-on" | "#script-off" | "#new-errors") {
                     sections.insert(cur, std::mem::take(&mut buf));
                     cur = match line {
                         "#errors" => "#errors",

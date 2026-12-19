@@ -73,10 +73,7 @@ impl Engine<'_> {
         if x.part != crate::tree::Part::Element {
             return 1;
         }
-        let v = x
-            .node
-            .and_then(|n| self.doc.attr(n, name))
-            .and_then(|v| v.trim().parse().ok());
+        let v = x.node.and_then(|n| self.doc.attr(n, name)).and_then(|v| v.trim().parse().ok());
         match v {
             Some(0) if name == "rowspan" => max,
             Some(0) | None => 1,
@@ -90,11 +87,7 @@ impl Engine<'_> {
             return m;
         }
         let m = Rc::new(self.build_model(b));
-        self.t
-            .bm(b)
-            .cache
-            .get_or_insert_with(Box::<Cache>::default)
-            .table = Some(m.clone());
+        self.t.bm(b).cache.get_or_insert_with(Box::<Cache>::default).table = Some(m.clone());
         m
     }
 
@@ -102,11 +95,7 @@ impl Engine<'_> {
         let st = self.st(b);
         let collapsed = st.inherited.border_collapse == BorderCollapse::Collapse;
         let sp = &st.inherited.border_spacing;
-        let spacing = if collapsed {
-            (0.0, 0.0)
-        } else {
-            (snap(sp.x.resolve(0.0)), snap(sp.y.resolve(0.0)))
-        };
+        let spacing = if collapsed { (0.0, 0.0) } else { (snap(sp.x.resolve(0.0)), snap(sp.y.resolve(0.0))) };
         let mut m = Model {
             rows: Vec::new(),
             cells: Vec::new(),
@@ -129,15 +118,13 @@ impl Engine<'_> {
                 Kind::RowGroup | Kind::Row => body.push(c),
                 Kind::Col => {
                     let n = self.span(c, "span", MAX_COLSPAN);
-                    m.cols
-                        .extend((0..n).map(|_| Some(Col { bx: c, group: NONE })));
+                    m.cols.extend((0..n).map(|_| Some(Col { bx: c, group: NONE })));
                 }
                 Kind::ColGroup => {
                     let kids = x.flow.clone();
                     if kids.is_empty() {
                         let n = self.span(c, "span", MAX_COLSPAN);
-                        m.cols
-                            .extend((0..n).map(|_| Some(Col { bx: c, group: NONE })));
+                        m.cols.extend((0..n).map(|_| Some(Col { bx: c, group: NONE })));
                     }
                     for &k in &kids {
                         let n = self.span(k, "span", MAX_COLSPAN);
@@ -183,13 +170,8 @@ impl Engine<'_> {
     }
 
     fn new_row(&self, bx: u32, group: u32) -> Row {
-        let hidden =
-            |b: u32| b != NONE && self.t.b(b).style.inherited.visibility == Visibility::Collapse;
-        Row {
-            bx,
-            cells: 0..0,
-            collapsed: hidden(bx) || hidden(group),
-        }
+        let hidden = |b: u32| b != NONE && self.t.b(b).style.inherited.visibility == Visibility::Collapse;
+        Row { bx, cells: 0..0, collapsed: hidden(bx) || hidden(group) }
     }
 
     fn place_cells(&self, m: &mut Model, g: usize) {
@@ -211,17 +193,9 @@ impl Engine<'_> {
                 if col >= MAX_TABLE_COLUMNS {
                     break;
                 }
-                let cols = self
-                    .span(c, "colspan", MAX_COLSPAN)
-                    .min(MAX_TABLE_COLUMNS - col);
+                let cols = self.span(c, "colspan", MAX_COLSPAN).min(MAX_TABLE_COLUMNS - col);
                 let rows = self.span(c, "rowspan", MAX_ROWSPAN).min(first + n - r);
-                m.cells.push(Cell {
-                    bx: c,
-                    row: r,
-                    col,
-                    rows,
-                    cols,
-                });
+                m.cells.push(Cell { bx: c, row: r, col, rows, cols });
                 if busy.len() < col + cols {
                     busy.resize(col + cols, 0);
                 }
@@ -271,12 +245,7 @@ impl Engine<'_> {
         if let Some(v) = px(self, &l.max_width) {
             max = max.min(v).max(min);
         }
-        Track {
-            min,
-            max,
-            pct,
-            fixed,
-        }
+        Track { min, max, pct, fixed }
     }
 
     fn tracks(&mut self, m: &Model) -> Vec<Track> {
@@ -338,11 +307,7 @@ impl Engine<'_> {
 
     /// Huecos entre columnas y en los extremos.
     fn gaps(m: &Model) -> f32 {
-        if m.columns == 0 {
-            0.0
-        } else {
-            m.spacing.0 * (m.columns + 1) as f32
-        }
+        if m.columns == 0 { 0.0 } else { m.spacing.0 * (m.columns + 1) as f32 }
     }
 
     /// Anchos que la tabla aporta a su contenedor. Dentro de otra tabla, de un flex o de un
@@ -381,11 +346,7 @@ impl Engine<'_> {
                 }
             }
             if others > 0.0 {
-                max = if pct < 100.0 {
-                    max.max(others * 100.0 / (100.0 - pct))
-                } else {
-                    1e6
-                };
+                max = if pct < 100.0 { max.max(others * 100.0 / (100.0 - pct)) } else { 1e6 };
             }
         }
         if st.layout.table_layout == TableLayout::Fixed && st.layout.width != Size::Auto {
@@ -405,21 +366,18 @@ impl Engine<'_> {
     fn fixed_columns(&mut self, m: &Model, total: f32) -> Vec<f32> {
         let mut t = vec![Track::default(); m.columns];
         let mut set = vec![false; m.columns];
-        let mut apply =
-            |t: &mut Vec<Track>, col: usize, n: usize, w: Option<f32>, p: Option<f32>| {
-                for d in col..(col + n).min(m.columns) {
-                    if set[d] || (w.is_none() && p.is_none()) {
-                        continue;
-                    }
-                    set[d] = true;
-                    (t[d].max, t[d].fixed) = (w.unwrap_or(0.0) / n as f32, w.is_some());
-                    t[d].pct = p.map(|p| p / n as f32);
+        let mut apply = |t: &mut Vec<Track>, col: usize, n: usize, w: Option<f32>, p: Option<f32>| {
+            for d in col..(col + n).min(m.columns) {
+                if set[d] || (w.is_none() && p.is_none()) {
+                    continue;
                 }
-            };
-        let value = |e: &Self, st: &ComputedStyle, extra: f32| match &st.layout.width {
-            Size::Length(rsm_css::LengthPercentage::Px(v)) => {
-                (Some(e.to_border_box(st, *v, extra)), None)
+                set[d] = true;
+                (t[d].max, t[d].fixed) = (w.unwrap_or(0.0) / n as f32, w.is_some());
+                t[d].pct = p.map(|p| p / n as f32);
             }
+        };
+        let value = |e: &Self, st: &ComputedStyle, extra: f32| match &st.layout.width {
+            Size::Length(rsm_css::LengthPercentage::Px(v)) => (Some(e.to_border_box(st, *v, extra)), None),
             Size::Length(p) => (None, Some(p.resolve(100.0).max(0.0))),
             _ => (None, None),
         };
@@ -431,11 +389,7 @@ impl Engine<'_> {
                 apply(&mut t, i, 1, w, p);
             }
         }
-        for c in m
-            .rows
-            .first()
-            .map_or(&[][..], |r| &m.cells[r.cells.clone()])
-        {
+        for c in m.rows.first().map_or(&[][..], |r| &m.cells[r.cells.clone()]) {
             let (w, p) = value(self, &self.st(c.bx), self.edges(c.bx, 0.0).hor());
             let w = w.map(|w| (w - m.spacing.0 * (c.cols - 1) as f32).max(0.0));
             if p.is_some() && self.t.b(c.bx).style.layout.box_sizing == BoxSizing::ContentBox {
@@ -443,11 +397,7 @@ impl Engine<'_> {
             }
             apply(&mut t, c.col, c.cols, w, p);
         }
-        let mut out: Vec<f32> = t
-            .iter()
-            .zip(&plus)
-            .map(|(d, e)| d.pct.map_or(d.max, |p| total * p / 100.0 + e))
-            .collect();
+        let mut out: Vec<f32> = t.iter().zip(&plus).map(|(d, e)| d.pct.map_or(d.max, |p| total * p / 100.0 + e)).collect();
         let used: f32 = out.iter().sum();
         let free = total - used;
         let autos = set.iter().filter(|s| !**s).count();
@@ -460,12 +410,7 @@ impl Engine<'_> {
         } else if free > 0.0 && used > 0.0 {
             let any_fixed = t.iter().any(|d| d.fixed && d.max > 0.0);
             let grow = |d: &Track| !any_fixed || d.fixed;
-            let base: f32 = out
-                .iter()
-                .zip(&t)
-                .filter(|(_, d)| grow(d))
-                .map(|(o, _)| *o)
-                .sum();
+            let base: f32 = out.iter().zip(&t).filter(|(_, d)| grow(d)).map(|(o, _)| *o).sum();
             for (o, d) in out.iter_mut().zip(&t) {
                 if grow(d) && base > 0.0 {
                     *o += free * *o / base;
@@ -507,12 +452,10 @@ impl Engine<'_> {
         let inner_w = (w - e.hor() - if cols.is_empty() { 0.0 } else { 2.0 * sx }).max(0.0);
         let width = |c: &Cell| xs[c.col + c.cols - 1] + cols[c.col + c.cols - 1] - xs[c.col];
 
-        let want =
-            cs.h.or_else(|| self.definite_height(b, cs.cb_w, cs.cb_h))
-                .or_else(|| {
-                    let v = self.clamp_height(b, 0.0, cs.cb_w, cs.cb_h);
-                    (v > e.ver()).then_some(v)
-                });
+        let want = cs.h.or_else(|| self.definite_height(b, cs.cb_w, cs.cb_h)).or_else(|| {
+            let v = self.clamp_height(b, 0.0, cs.cb_w, cs.cb_h);
+            (v > e.ver()).then_some(v)
+        });
         let inner_h = want.map(|h| (h - e.ver()).max(0.0));
         let (heights, baselines, fixed) = self.row_heights(&m, &width, w, inner_h);
         let mut ys = Vec::with_capacity(heights.len() + 1);
@@ -527,45 +470,27 @@ impl Engine<'_> {
             y += h;
         }
         ys.push(y + sy);
-        let content_h = if any || !m.rows.is_empty() {
-            y + sy - e.t
-        } else {
-            0.0
-        };
+        let content_h = if any || !m.rows.is_empty() { y + sy - e.t } else { 0.0 };
         let grid_h = content_h.max(inner_h.unwrap_or(0.0)) + e.ver();
 
         // Fragmentos: rejilla, grupos, filas y celdas.
         let right = rtl(&st);
         let flip = |x: f32, len: f32| if right { w - x - len } else { x };
         let mut kids = Vec::new();
-        self.column_frags(
-            &m,
-            (&xs, &cols),
-            (e.t + sy, (content_h - 2.0 * sy).max(0.0)),
-            &flip,
-            &mut kids,
-        );
+        self.column_frags(&m, (&xs, &cols), (e.t + sy, (content_h - 2.0 * sy).max(0.0)), &flip, &mut kids);
         let mut first = f32::NAN;
         for &(g, from, n) in &m.groups {
             let mut rows = Vec::new();
             let top = ys.get(from).copied().unwrap_or(e.t + sy);
             let last = from + n;
-            let bottom = if n > 0 {
-                ys[last - 1] + heights[last - 1]
-            } else {
-                top
-            };
+            let bottom = if n > 0 { ys[last - 1] + heights[last - 1] } else { top };
             let gx = flip(e.l + sx, inner_w);
             for r in from..last {
                 let row = &m.rows[r];
                 let mut cells = Vec::new();
                 for c in &m.cells[row.cells.clone()] {
                     let z = (c.row + c.rows - 1).min(m.rows.len() - 1);
-                    let h = if row.collapsed {
-                        0.0
-                    } else {
-                        ys[z] + heights[z] - ys[r]
-                    };
+                    let h = if row.collapsed { 0.0 } else { ys[z] + heights[z] - ys[r] };
                     let cw = width(c);
                     let con = Constraint {
                         soft: !(self.t.b(c.bx).is(PCT_KIDS) && (want.is_some() || fixed[r])),
@@ -574,38 +499,18 @@ impl Engine<'_> {
                     };
                     let frag = self.layout(c.bx, &con);
                     let rel = relative_offset(&self.t.b(c.bx).style, w, None);
-                    cells.push(Link {
-                        frag,
-                        x: flip(xs[c.col], cw) - gx + rel.0,
-                        y: rel.1,
-                    });
+                    cells.push(Link { frag, x: flip(xs[c.col], cw) - gx + rel.0, y: rel.1 });
                 }
                 let mut f = Frag::new(row.bx, inner_w, heights[r]);
                 if !baselines[r].is_nan() {
                     (f.first, f.last) = (baselines[r], baselines[r]);
                 }
                 if first.is_nan() {
-                    first = ys[r]
-                        + if f.first.is_nan() {
-                            heights[r]
-                        } else {
-                            f.first
-                        };
+                    first = ys[r] + if f.first.is_nan() { heights[r] } else { f.first };
                 }
                 f.kids = cells.into();
-                let link = self.finish_part(
-                    f,
-                    if g == NONE {
-                        (gx, ys[r])
-                    } else {
-                        (0.0, ys[r] - top)
-                    },
-                );
-                if g == NONE {
-                    kids.push(link)
-                } else {
-                    rows.push(link)
-                }
+                let link = self.finish_part(f, if g == NONE { (gx, ys[r]) } else { (0.0, ys[r] - top) });
+                if g == NONE { kids.push(link) } else { rows.push(link) }
             }
             if g != NONE {
                 let mut f = Frag::new(g, inner_w, bottom - top);
@@ -616,28 +521,16 @@ impl Engine<'_> {
         let mut grid = Frag::new(b, w, grid_h);
         grid.flags = frag_flag::TABLE_GRID;
         grid.border = self.border(b);
-        grid.padding = if collapsed {
-            Sides::default()
-        } else {
-            padding(&st, cs.cb_w)
-        };
+        grid.padding = if collapsed { Sides::default() } else { padding(&st, cs.cb_w) };
         grid.kids = kids.into();
         self.finish_overflow(&mut grid);
         if !m.edges.is_empty() {
             let line = |l: &CollapsedLine| {
                 let x = xs[l.col.min(xs.len() - 1)];
                 let y = ys[l.row.min(ys.len() - 1)];
-                let length = if l.vertical {
-                    heights.get(l.row).copied().unwrap_or(0.0)
-                } else {
-                    cols.get(l.col).copied().unwrap_or(0.0)
-                };
+                let length = if l.vertical { heights.get(l.row).copied().unwrap_or(0.0) } else { cols.get(l.col).copied().unwrap_or(0.0) };
                 CollapsedEdge {
-                    x: if l.vertical {
-                        flip(x, 0.0)
-                    } else {
-                        flip(x, length)
-                    },
+                    x: if l.vertical { flip(x, 0.0) } else { flip(x, length) },
                     y,
                     length,
                     width: l.width,
@@ -646,8 +539,7 @@ impl Engine<'_> {
                     side: l.side,
                 }
             };
-            grid.extra.get_or_insert_with(Default::default).edges =
-                m.edges.iter().map(line).collect();
+            grid.extra.get_or_insert_with(Default::default).edges = m.edges.iter().map(line).collect();
         }
         self.wrap_table(b, &m, grid, first)
     }
@@ -660,10 +552,7 @@ impl Engine<'_> {
         let id = self.f.add(grid);
         let mut kids = Vec::new();
         let mut y = 0.0;
-        let (below, above): (Vec<u32>, Vec<u32>) = m
-            .captions
-            .iter()
-            .partition(|&&c| self.t.b(c).style.inherited.caption_side == CaptionSide::Bottom);
+        let (below, above): (Vec<u32>, Vec<u32>) = m.captions.iter().partition(|&&c| self.t.b(c).style.inherited.caption_side == CaptionSide::Bottom);
         let mut caption = |e: &mut Self, c: u32, y: &mut f32, kids: &mut Vec<Link>| {
             let st = e.st(c);
             let mg = margins(&st, w).used();
@@ -678,27 +567,15 @@ impl Engine<'_> {
                     _ => 0.0,
                 };
             let f = e.f.get(frag);
-            kids.push(Link {
-                frag,
-                x,
-                y: *y + mg.t,
-            });
-            oofs.extend(f.oofs().iter().map(|o| Oof {
-                x: o.x + x,
-                y: o.y + *y + mg.t,
-                ..*o
-            }));
+            kids.push(Link { frag, x, y: *y + mg.t });
+            oofs.extend(f.oofs().iter().map(|o| Oof { x: o.x + x, y: o.y + *y + mg.t, ..*o }));
             *y += mg.ver() + f.h;
         };
         for c in above {
             caption(self, c, &mut y, &mut kids);
         }
         let top = y;
-        kids.push(Link {
-            frag: id,
-            x: 0.0,
-            y,
-        });
+        kids.push(Link { frag: id, x: 0.0, y });
         y += h;
         for c in below {
             caption(self, c, &mut y, &mut kids);
@@ -711,13 +588,7 @@ impl Engine<'_> {
         f.kids = kids.into();
         self.finish_overflow(&mut f);
         for &c in &m.oofs {
-            oofs.push(Oof {
-                bx: c,
-                x: 0.0,
-                y: top,
-                ax: Edge::Start,
-                ay: Edge::Start,
-            });
+            oofs.push(Oof { bx: c, x: 0.0, y: top, ax: Edge::Start, ay: Edge::Start });
         }
         self.settle_oofs(b, f, oofs)
     }
@@ -729,22 +600,11 @@ impl Engine<'_> {
         let oofs = self.inherited_oofs(&f);
         let f = self.settle_oofs(b, f, oofs);
         let rel = relative_offset(&self.t.b(b).style, f.w, None);
-        Link {
-            frag: self.f.add(f),
-            x: at.0 + rel.0,
-            y: at.1 + rel.1,
-        }
+        Link { frag: self.f.add(f), x: at.0 + rel.0, y: at.1 + rel.1 }
     }
 
     /// Fragmentos de las columnas declaradas, para sus fondos.
-    fn column_frags(
-        &mut self,
-        m: &Model,
-        tracks: (&[f32], &[f32]),
-        span: (f32, f32),
-        flip: &dyn Fn(f32, f32) -> f32,
-        kids: &mut Vec<Link>,
-    ) {
+    fn column_frags(&mut self, m: &Model, tracks: (&[f32], &[f32]), span: (f32, f32), flip: &dyn Fn(f32, f32) -> f32, kids: &mut Vec<Link>) {
         let (xs, cols) = tracks;
         let mut i = 0;
         while i < m.cols.len() {
@@ -757,18 +617,11 @@ impl Engine<'_> {
             let mut push = |e: &mut Self, bx: u32, n: usize| {
                 let w = xs[i + n - 1] + cols[i + n - 1] - xs[i];
                 let frag = e.f.add(Frag::new(bx, w, span.1));
-                kids.push(Link {
-                    frag,
-                    x: flip(xs[i], w),
-                    y: span.0,
-                });
+                kids.push(Link { frag, x: flip(xs[i], w), y: span.0 });
             };
             let starts = c.group != NONE && (i == 0 || !same(&m.cols[i - 1], |k| k.group));
             if starts {
-                let g = m.cols[i..]
-                    .iter()
-                    .take_while(|k| same(k, |k| k.group))
-                    .count();
+                let g = m.cols[i..].iter().take_while(|k| same(k, |k| k.group)).count();
                 push(self, c.group, g);
             }
             push(self, c.bx, n);
@@ -777,10 +630,7 @@ impl Engine<'_> {
     }
 
     fn cell_baseline(&self, c: u32) -> bool {
-        !matches!(
-            self.t.b(c).style.layout.vertical_align,
-            VerticalAlign::Top | VerticalAlign::Middle | VerticalAlign::Bottom
-        )
+        !matches!(self.t.b(c).style.layout.vertical_align, VerticalAlign::Top | VerticalAlign::Middle | VerticalAlign::Bottom)
     }
 
     /// Cuanto hay que bajar una celda para alinear su linea base con la de la fila.
@@ -790,22 +640,12 @@ impl Engine<'_> {
         }
         let f = self.layout(c.bx, &Constraint::new(w, cb, None));
         let f = self.f.get(f);
-        let own = if f.first.is_nan() {
-            f.h - f.border.b - f.padding.b
-        } else {
-            f.first
-        };
+        let own = if f.first.is_nan() { f.h - f.border.b - f.padding.b } else { f.first };
         (row - own).max(0.0)
     }
 
     /// Altos de las filas y linea base de cada una.
-    fn row_heights(
-        &mut self,
-        m: &Model,
-        width: &dyn Fn(&Cell) -> f32,
-        table_w: f32,
-        inner_h: Option<f32>,
-    ) -> (Vec<f32>, Vec<f32>, Vec<bool>) {
+    fn row_heights(&mut self, m: &Model, width: &dyn Fn(&Cell) -> f32, table_w: f32, inner_h: Option<f32>) -> (Vec<f32>, Vec<f32>, Vec<bool>) {
         let sy = m.spacing.1;
         let n = m.rows.len();
         let (mut heights, mut bases) = (vec![0.0f32; n], vec![f32::NAN; n]);
@@ -833,11 +673,7 @@ impl Engine<'_> {
                     spanning.push((c.rows, r, h));
                 }
                 if self.cell_baseline(c.bx) {
-                    let base = if f.first.is_nan() {
-                        h - f.border.b - f.padding.b
-                    } else {
-                        f.first
-                    };
+                    let base = if f.first.is_nan() { h - f.border.b - f.padding.b } else { f.first };
                     up = up.max(base);
                     has_base = true;
                     if c.rows == 1 {
@@ -869,16 +705,8 @@ impl Engine<'_> {
             let have: f32 = heights[r..z].iter().sum::<f32>() + sy * (z - r - 1) as f32;
             if h > have {
                 let free: Vec<usize> = (r..z).filter(|&i| !m.rows[i].collapsed).collect();
-                let auto: Vec<usize> = free
-                    .iter()
-                    .copied()
-                    .filter(|&i| !fixed[i] && pct[i].is_none())
-                    .collect();
-                grow_rows(
-                    &mut heights,
-                    if auto.is_empty() { &free } else { &auto },
-                    h - have,
-                );
+                let auto: Vec<usize> = free.iter().copied().filter(|&i| !fixed[i] && pct[i].is_none()).collect();
+                grow_rows(&mut heights, if auto.is_empty() { &free } else { &auto }, h - have);
             }
         }
         // Alto que sobra en la tabla: primero los porcentajes, despues las filas automaticas.
@@ -895,11 +723,7 @@ impl Engine<'_> {
             }
             let free = room - sum(&heights);
             if free > 0.0 && !live.is_empty() {
-                let auto: Vec<usize> = live
-                    .iter()
-                    .copied()
-                    .filter(|&r| !fixed[r] && pct[r].is_none())
-                    .collect();
+                let auto: Vec<usize> = live.iter().copied().filter(|&r| !fixed[r] && pct[r].is_none()).collect();
                 let pick: Vec<usize> = live.iter().copied().filter(|&r| pct[r].is_none()).collect();
                 let to = if !auto.is_empty() {
                     &auto
@@ -919,11 +743,7 @@ impl Engine<'_> {
 fn grow_rows(heights: &mut [f32], rows: &[usize], extra: f32) {
     let sum: f32 = rows.iter().map(|&r| heights[r]).sum();
     for &r in rows {
-        heights[r] += if sum > 0.0 {
-            extra * heights[r] / sum
-        } else {
-            extra / rows.len().max(1) as f32
-        };
+        heights[r] += if sum > 0.0 { extra * heights[r] / sum } else { extra / rows.len().max(1) as f32 };
     }
 }
 
@@ -937,11 +757,7 @@ fn spread_cell(t: &mut [Track], k: Track, gap: f32) {
         let sum: f32 = free.iter().map(|&i| t[i].max).sum();
         if p > have {
             for &i in &free {
-                let share = if sum > 0.0 {
-                    t[i].max / sum
-                } else {
-                    1.0 / free.len() as f32
-                };
+                let share = if sum > 0.0 { t[i].max / sum } else { 1.0 / free.len() as f32 };
                 t[i].pct = Some((p - have) * share);
             }
         }
@@ -974,10 +790,7 @@ fn spread(t: &[Track], total: f32) -> Vec<f32> {
     let of_pct = |d: &Track| d.pct.map(|p| (total * p / 100.0).max(d.min));
     let min: Vec<f32> = t.iter().map(|d| d.min).collect();
     let pct: Vec<f32> = t.iter().map(|d| of_pct(d).unwrap_or(d.min)).collect();
-    let fix: Vec<f32> = t
-        .iter()
-        .map(|d| of_pct(d).unwrap_or(if d.fixed { d.max } else { d.min }))
-        .collect();
+    let fix: Vec<f32> = t.iter().map(|d| of_pct(d).unwrap_or(if d.fixed { d.max } else { d.min })).collect();
     let max: Vec<f32> = t.iter().map(|d| of_pct(d).unwrap_or(d.max)).collect();
     let sum = |v: &[f32]| v.iter().sum::<f32>();
     if total <= sum(&min) {
@@ -994,21 +807,11 @@ fn spread(t: &[Track], total: f32) -> Vec<f32> {
     let mut out = max;
     let auto = |d: &Track| !d.fixed && d.pct.is_none();
     let weight: Vec<f32> = if t.iter().any(|d| auto(d) && d.max > 0.0) {
-        t.iter()
-            .map(|d| if auto(d) { d.max } else { 0.0 })
-            .collect()
+        t.iter().map(|d| if auto(d) { d.max } else { 0.0 }).collect()
     } else if t.iter().any(auto) {
         t.iter().map(|d| if auto(d) { 1.0 } else { 0.0 }).collect()
     } else if t.iter().any(|d| d.fixed && d.pct.is_none() && d.max > 0.0) {
-        t.iter()
-            .map(|d| {
-                if d.fixed && d.pct.is_none() {
-                    d.max
-                } else {
-                    0.0
-                }
-            })
-            .collect()
+        t.iter().map(|d| if d.fixed && d.pct.is_none() { d.max } else { 0.0 }).collect()
     } else {
         t.iter().map(|d| d.pct.unwrap_or(0.0)).collect()
     };
@@ -1022,9 +825,5 @@ fn spread(t: &[Track], total: f32) -> Vec<f32> {
 
 /// Zona que ocupan las lineas de borde colapsado de una rejilla, para pintarlas.
 pub(crate) fn edge_rect(e: &CollapsedEdge) -> Rect {
-    if e.vertical {
-        Rect::new(e.x - e.width / 2.0, e.y, e.width, e.length)
-    } else {
-        Rect::new(e.x, e.y - e.width / 2.0, e.length, e.width)
-    }
+    if e.vertical { Rect::new(e.x - e.width / 2.0, e.y, e.width, e.length) } else { Rect::new(e.x, e.y - e.width / 2.0, e.length, e.width) }
 }

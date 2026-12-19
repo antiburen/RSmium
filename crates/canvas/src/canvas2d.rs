@@ -10,7 +10,9 @@
 
 use rsm_gfx::blend::{apply_color_filter, blend_px, blur};
 use rsm_gfx::path::stroke_polygons;
-use rsm_gfx::{BlendMode, Builder, Color, FillRule, Filter, Gradient, Image, ImageQuality, LineCap, LineJoin, Paint, Path, Point, Rect, Renderer, Stroke, Transform};
+use rsm_gfx::{
+    BlendMode, Builder, Color, FillRule, Filter, Gradient, Image, ImageQuality, LineCap, LineJoin, Paint, Path, Point, Rect, Renderer, Stroke, Transform,
+};
 use rsm_text::font::OutlineSink;
 use rsm_text::{FamilyName, FontDb, FontQuery, FontStyle, TextShaper, TextStyle};
 use rsm_webapi_host::canvas_api as w;
@@ -325,7 +327,10 @@ impl GfxCanvas {
             return;
         }
         let Some(clip_area) = self.clip_bounds(&st.clip) else { return };
-        let unbounded = matches!(st.op, w::CompositeOp::SourceIn | w::CompositeOp::SourceOut | w::CompositeOp::DestinationIn | w::CompositeOp::DestinationAtop | w::CompositeOp::Copy);
+        let unbounded = matches!(
+            st.op,
+            w::CompositeOp::SourceIn | w::CompositeOp::SourceOut | w::CompositeOp::DestinationIn | w::CompositeOp::DestinationAtop | w::CompositeOp::Copy
+        );
         // Lo que alcanzan el desenfoque de los filtros.
         let mut reach = 0.0f32;
         for f in &st.filters {
@@ -595,7 +600,11 @@ impl w::CanvasBackend for GfxCanvas {
                         let mut op = Path::new();
                         for poly in outline {
                             for (i, (x, y)) in poly.iter().enumerate() {
-                                if i == 0 { op.move_to(*x, *y) } else { op.line_to(*x, *y) };
+                                if i == 0 {
+                                    op.move_to(*x, *y)
+                                } else {
+                                    op.line_to(*x, *y)
+                                };
                             }
                             op.close();
                         }
@@ -607,7 +616,13 @@ impl w::CanvasBackend for GfxCanvas {
                 let Some(img) = image_of(image) else { return };
                 let d = Rect::new(dst[0], dst[1], dst[2], dst[3]);
                 let bounds = t.map_rect(&d).inflate(1.0, 1.0);
-                let q = if !st.smoothing { ImageQuality::Pixelated } else if st.quality == 0 { ImageQuality::Low } else { ImageQuality::High };
+                let q = if !st.smoothing {
+                    ImageQuality::Pixelated
+                } else if st.quality == 0 {
+                    ImageQuality::Low
+                } else {
+                    ImageQuality::High
+                };
                 let s = Rect::new(src[0], src[1], src[2], src[3]);
                 self.paint(st, bounds, &|b| {
                     b.push_transform(t);

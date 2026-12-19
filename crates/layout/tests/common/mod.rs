@@ -20,9 +20,7 @@ pub fn dom(markup: &str) -> Document {
         let top = *stack.last().unwrap();
         let open = rest.find('<').unwrap_or(rest.len());
         if open > 0 {
-            let text = rest[..open]
-                .replace("&shy;", "\u{AD}")
-                .replace("&nbsp;", "\u{A0}");
+            let text = rest[..open].replace("&shy;", "\u{AD}").replace("&nbsp;", "\u{A0}");
             let t = doc.create_text(text);
             doc.append(top, t).unwrap();
             rest = &rest[open..];
@@ -41,9 +39,7 @@ pub fn dom(markup: &str) -> Document {
         let node = doc.create(NodeData::Element(Element::new(Namespace::Html, name)));
         let mut a = attrs.trim();
         while !a.is_empty() {
-            let end = a
-                .find(|c: char| c == '=' || c.is_whitespace())
-                .unwrap_or(a.len());
+            let end = a.find(|c: char| c == '=' || c.is_whitespace()).unwrap_or(a.len());
             let key = &a[..end];
             a = a[end..].trim_start();
             let mut value = "";
@@ -86,18 +82,13 @@ impl ReplacedContent for Fake {
             let at = src.find(key)? + key.len();
             src[at..].split('\'').next()?.parse::<f32>().ok()
         };
-        Some(NaturalSize {
-            width: num(" width='"),
-            height: num(" height='"),
-            ..NaturalSize::default()
-        })
+        Some(NaturalSize { width: num(" width='"), height: num(" height='"), ..NaturalSize::default() })
     }
 }
 
 pub fn fonts() -> Arc<FontDb> {
     static DB: OnceLock<Arc<FontDb>> = OnceLock::new();
-    DB.get_or_init(|| Arc::new(FontDb::system(256 << 20)))
-        .clone()
+    DB.get_or_init(|| Arc::new(FontDb::system(256 << 20))).clone()
 }
 
 /// Las pruebas con texto comparan con Chrome en Windows: necesitan sus fuentes.
@@ -118,12 +109,7 @@ pub fn new_layout() -> (Layout, Device) {
     let shaper = Rc::new(TextShaper::new(fonts(), 8 << 20));
     let mut layout = Layout::new(shaper.clone(), Rc::new(Fake));
     layout.set_viewport(WIDTH, HEIGHT);
-    let device = Device {
-        width: WIDTH,
-        height: HEIGHT,
-        font_metrics: Some(Rc::new(ShaperMetrics(shaper))),
-        ..Device::default()
-    };
+    let device = Device { width: WIDTH, height: HEIGHT, font_metrics: Some(Rc::new(ShaperMetrics(shaper))), ..Device::default() };
     (layout, device)
 }
 
@@ -145,31 +131,21 @@ pub fn page(body: &str) -> Page {
 }
 
 pub fn page_with(body: &str, tweak: impl FnOnce(&mut Document)) -> Page {
-    let mut doc = dom(&format!(
-        "<html><head><style>body {{ margin: 0; font-family: Arial }}</style></head><body>{body}</body></html>"
-    ));
+    let mut doc = dom(&format!("<html><head><style>body {{ margin: 0; font-family: Arial }}</style></head><body>{body}</body></html>"));
     tweak(&mut doc);
     let (mut layout, device) = new_layout();
     let mut styles = engine_for(&doc, device);
     styles.restyle(&doc, &NoState);
     layout.update(&doc, &styles, StyleChange::Unknown);
-    Page {
-        doc,
-        styles,
-        layout,
-    }
+    Page { doc, styles, layout }
 }
 
 impl Page {
     pub fn id(&self, id: &str) -> NodeId {
-        self.doc
-            .element_by_id(id)
-            .unwrap_or_else(|| panic!("no hay #{id}"))
+        self.doc.element_by_id(id).unwrap_or_else(|| panic!("no hay #{id}"))
     }
     pub fn rect(&self, id: &str) -> Rect {
-        self.layout
-            .bounding_client_rect(self.id(id))
-            .unwrap_or_default()
+        self.layout.bounding_client_rect(self.id(id)).unwrap_or_default()
     }
     pub fn update(&mut self) -> LayoutStats {
         let s = self.styles.restyle(&self.doc, &NoState);
@@ -183,35 +159,19 @@ impl Page {
 
 pub fn dump(doc: &Document, layout: &Layout) -> String {
     let mut out = String::new();
-    let body = doc
-        .descendants(doc.root())
-        .find(|n| doc.element(*n).is_some_and(|e| e.is_html("body")))
-        .unwrap();
+    let body = doc.descendants(doc.root()).find(|n| doc.element(*n).is_some_and(|e| e.is_html("body"))).unwrap();
     for n in doc.descendants(body) {
         let node = doc.get(n).unwrap();
         let (name, r, lines) = if let Some(e) = node.as_element() {
             if e.is_html("style") || e.is_html("br") || e.is_html("wbr") {
                 continue;
             }
-            (
-                e.name.to_string(),
-                layout.bounding_client_rect(n).unwrap_or_default(),
-                0,
-            )
+            (e.name.to_string(), layout.bounding_client_rect(n).unwrap_or_default(), 0)
         } else if let Some(t) = node.as_text() {
-            if t.trim().is_empty()
-                || doc
-                    .element(node.parent().unwrap())
-                    .unwrap()
-                    .is_html("style")
-            {
+            if t.trim().is_empty() || doc.element(node.parent().unwrap()).unwrap().is_html("style") {
                 continue;
             }
-            let rects: Vec<Rect> = layout
-                .client_rects(n)
-                .into_iter()
-                .filter(|r| r.w > 0.0)
-                .collect();
+            let rects: Vec<Rect> = layout.client_rects(n).into_iter().filter(|r| r.w > 0.0).collect();
             let mut tops: Vec<i32> = rects.iter().map(|r| r.y.round() as i32).collect();
             tops.dedup();
             let all = rects.into_iter().reduce(Rect::union).unwrap_or_default();

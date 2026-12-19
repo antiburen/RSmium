@@ -45,13 +45,7 @@ impl Bfc {
     /// Flotados que llegan mas abajo de `y`.
     fn below(&self, y: f32) -> impl Iterator<Item = &FloatBox> {
         let y = y + SLACK;
-        self.floats
-            .iter()
-            .zip(&self.deepest)
-            .rev()
-            .take_while(move |(_, d)| **d > y)
-            .map(|(f, _)| f)
-            .filter(move |f| f.rect.bottom() > y)
+        self.floats.iter().zip(&self.deepest).rev().take_while(move |(_, d)| **d > y).map(|(f, _)| f).filter(move |f| f.rect.bottom() > y)
     }
 
     fn touch(&self, y: f32) {
@@ -60,8 +54,7 @@ impl Bfc {
 
     pub fn busy_below(&self, y: f32) -> bool {
         let y = y + SLACK;
-        self.deepest.last().is_some_and(|d| *d > y)
-            || (!self.floats.is_empty() && self.last_top > y)
+        self.deepest.last().is_some_and(|d| *d > y) || (!self.floats.is_empty() && self.last_top > y)
     }
 
     /// Hueco entre flotados en la franja `[y, y + h)`, dentro de `[l, r]`.
@@ -72,11 +65,7 @@ impl Bfc {
             if f.rect.y >= y + h.max(0.02) || f.rect.h <= 0.0 {
                 continue;
             }
-            if f.left {
-                a = a.max(f.rect.right())
-            } else {
-                b = b.min(f.rect.x)
-            }
+            if f.left { a = a.max(f.rect.right()) } else { b = b.min(f.rect.x) }
         }
         (a, b)
     }
@@ -104,10 +93,7 @@ impl Bfc {
             }
         };
         let x = if left { a } else { b - w };
-        self.add(FloatBox {
-            rect: Rect::new(x, y, w, h.max(0.0)),
-            left,
-        });
+        self.add(FloatBox { rect: Rect::new(x, y, w, h.max(0.0)), left });
         (x, y)
     }
 
@@ -124,11 +110,7 @@ impl Bfc {
         if left && right {
             return self.deepest.last().copied();
         }
-        self.floats
-            .iter()
-            .filter(|f| f.left == left)
-            .map(|f| f.rect.bottom())
-            .reduce(f32::max)
+        self.floats.iter().filter(|f| f.left == left).map(|f| f.rect.bottom()).reduce(f32::max)
     }
 
     /// Cuenta para `line-clamp` una linea que acaba en `bottom`.
@@ -180,10 +162,7 @@ impl Engine<'_> {
         let st = x.style.clone();
         let o = self.overflow(b);
         let bar = self.bar_of(&st);
-        let mut gutter = (
-            if o.1 == Overflow::Scroll { bar } else { 0.0 },
-            if o.0 == Overflow::Scroll { bar } else { 0.0 },
-        );
+        let mut gutter = (if o.1 == Overflow::Scroll { bar } else { 0.0 }, if o.0 == Overflow::Scroll { bar } else { 0.0 });
         loop {
             let f = self.block_in(b, cs, None, gutter);
             let next = self.scrollbars(&f, o, bar, gutter);
@@ -195,13 +174,7 @@ impl Engine<'_> {
     }
 
     /// Barras que necesita una caja con `overflow: auto` a la vista de su contenido.
-    pub fn scrollbars(
-        &self,
-        f: &Frag,
-        o: (Overflow, Overflow),
-        bar: f32,
-        now: (f32, f32),
-    ) -> (f32, f32) {
+    pub fn scrollbars(&self, f: &Frag, o: (Overflow, Overflow), bar: f32, now: (f32, f32)) -> (f32, f32) {
         if self.spent() || bar == 0.0 || (o.0 != Overflow::Auto && o.1 != Overflow::Auto) {
             return now;
         }
@@ -222,13 +195,7 @@ impl Engine<'_> {
         cs.h.or_else(|| self.definite_height(b, cs.cb_w, cs.cb_h))
     }
 
-    pub fn block_in(
-        &mut self,
-        b: u32,
-        cs: &Constraint,
-        parent: Option<(&mut Bfc, f32, f32)>,
-        gutter: (f32, f32),
-    ) -> Frag {
+    pub fn block_in(&mut self, b: u32, cs: &Constraint, parent: Option<(&mut Bfc, f32, f32)>, gutter: (f32, f32)) -> Frag {
         let st = self.st(b);
         let x = self.t.b(b);
         let (flags, is_root) = (x.flags, parent.is_none());
@@ -237,11 +204,7 @@ impl Engine<'_> {
         let w = cs.w.max(e.hor());
         let spec = self.spec_height(b, cs);
         let inner_h = |h: f32| (h - e.ver() - gutter.1).max(0.0);
-        let definite = if cs.soft {
-            self.definite_height(b, cs.cb_w, cs.cb_h)
-        } else {
-            spec
-        };
+        let definite = if cs.soft { self.definite_height(b, cs.cb_w, cs.cb_h) } else { spec };
         let by_ratio = match (spec, ratio_of(&st)) {
             (None, Some(r)) => Some(self.ratio_height(b, &st, w, r, cs.cb_w)),
             _ => None,
@@ -258,18 +221,8 @@ impl Engine<'_> {
             own.clamp = Some(n.max(1) as u32);
         }
         let (bfc, ox, oy) = parent.unwrap_or((&mut own, 0.0, 0.0));
-        let mut area = Area {
-            x: e.l,
-            y: e.t,
-            w: (w - e.hor() - gutter.0).max(0.0),
-            cb_h,
-            origin: (ox, oy),
-            collapse_top: !is_root && e.t == 0.0,
-        };
-        let mut flow = Flow {
-            at_top: area.collapse_top,
-            ..Flow::default()
-        };
+        let mut area = Area { x: e.l, y: e.t, w: (w - e.hor() - gutter.0).max(0.0), cb_h, origin: (ox, oy), collapse_top: !is_root && e.t == 0.0 };
+        let mut flow = Flow { at_top: area.collapse_top, ..Flow::default() };
         if flags & FIELDSET != 0 {
             self.legend(b, &mut area, &mut flow);
         }
@@ -277,8 +230,7 @@ impl Engine<'_> {
         if st.layout.content_visibility != ContentVisibility::Hidden {
             self.flow(b, &st, &area, bfc, &mut flow);
         }
-        let collapse_bottom =
-            !is_root && e.b == 0.0 && spec.is_none() && by_ratio.is_none() && flags & EMPTY == 0;
+        let collapse_bottom = !is_root && e.b == 0.0 && spec.is_none() && by_ratio.is_none() && flags & EMPTY == 0;
         let mut end = Strut::default();
         if flags & EMPTY == 0 {
             if collapse_bottom {
@@ -320,10 +272,7 @@ impl Engine<'_> {
         }
         f.kids = kids.into();
         if !out.lines.is_empty() {
-            f.lines = Some(Box::new(Lines {
-                lines: out.lines.into(),
-                items: out.items.into(),
-            }));
+            f.lines = Some(Box::new(Lines { lines: out.lines.into(), items: out.items.into() }));
         }
         let mut oofs = out.oofs;
         if flags & BUTTON != 0 && h > auto_h {
@@ -342,14 +291,7 @@ impl Engine<'_> {
     }
 
     /// Coloca los absolutos pendientes y calcula el desbordamiento.
-    fn finish_block(
-        &mut self,
-        b: u32,
-        mut f: Frag,
-        oofs: Vec<Oof>,
-        end: Strut,
-        edges: (Sides, Sides),
-    ) -> Frag {
+    fn finish_block(&mut self, b: u32, mut f: Frag, oofs: Vec<Oof>, end: Strut, edges: (Sides, Sides)) -> Frag {
         self.finish_overflow(&mut f);
         if self.scrolls(b) {
             self.scroll_padding(&mut f, edges.0);
@@ -405,11 +347,7 @@ impl Engine<'_> {
             _ => 0.0,
         };
         let y = ((bt - h) / 2.0).max(0.0);
-        flow.out.kids.push(Link {
-            frag: f,
-            x: area.x + m.l + x,
-            y,
-        });
+        flow.out.kids.push(Link { frag: f, x: area.x + m.l + x, y });
         area.y += (h + m.b - bt).max(0.0);
     }
 
@@ -418,16 +356,8 @@ impl Engine<'_> {
         let frag = self.layout(m, &Constraint::new(w, a.w, None));
         let symbol = self.t.b(m).kind == Kind::Symbol;
         let info = self.font(st);
-        let gap = if symbol {
-            (info.ascent * 2.0 / 3.0).floor() + 7.0
-        } else {
-            w
-        };
-        let x = if rtl(st) {
-            a.x + a.w + gap - w
-        } else {
-            a.x - gap
-        };
+        let gap = if symbol { (info.ascent * 2.0 / 3.0).floor() + 7.0 } else { w };
+        let x = if rtl(st) { a.x + a.w + gap - w } else { a.x - gap };
         let mf = self.f.get(frag);
         let base = if mf.first.is_nan() { mf.h } else { mf.first };
         if f.first.is_nan() {
@@ -436,29 +366,15 @@ impl Engine<'_> {
             if f.h < a.y + asc + desc && self.t.b(f.bx).style.layout.height == Size::Auto {
                 f.h += a.y + asc + desc - f.h;
             }
-            return Link {
-                frag,
-                x,
-                y: a.y + asc - base,
-            };
+            return Link { frag, x, y: a.y + asc - base };
         }
-        Link {
-            frag,
-            x,
-            y: f.first - base,
-        }
+        Link { frag, x, y: f.first - base }
     }
 
     /// Coloca el contenido en flujo de `b`.
     fn flow(&mut self, b: u32, st: &Rc<ComputedStyle>, a: &Area, bfc: &mut Bfc, f: &mut Flow) {
         if self.t.b(b).is(IFC) {
-            let la = LineArea {
-                x: a.x,
-                y: a.y,
-                w: a.w,
-                cb_h: a.cb_h,
-                origin: a.origin,
-            };
+            let la = LineArea { x: a.x, y: a.y, w: a.w, cb_h: a.cb_h, origin: a.origin };
             let kids = std::mem::take(&mut f.out.kids);
             let mut out = self.lines(b, &la, bfc);
             out.kids.splice(0..0, kids);
@@ -476,13 +392,7 @@ impl Engine<'_> {
                 f.marker = Some(c);
                 continue;
             }
-            if x.is(LEGEND)
-                && self.t.b(b).is(FIELDSET)
-                && f.out
-                    .kids
-                    .first()
-                    .is_some_and(|k| self.f.get(k.frag).bx == c)
-            {
+            if x.is(LEGEND) && self.t.b(b).is(FIELDSET) && f.out.kids.first().is_some_and(|k| self.f.get(k.frag).bx == c) {
                 continue;
             }
             let top = f.y + if f.at_top { 0.0 } else { f.strut.sum() };
@@ -498,23 +408,13 @@ impl Engine<'_> {
                 } else {
                     a.x
                 };
-                f.out.oofs.push(Oof {
-                    bx: c,
-                    x: start,
-                    y: top,
-                    ax: if r { Edge::End } else { Edge::Start },
-                    ay: Edge::Start,
-                });
+                f.out.oofs.push(Oof { bx: c, x: start, y: top, ax: if r { Edge::End } else { Edge::Start }, ay: Edge::Start });
                 continue;
             }
             if x.is(FLOAT) {
                 let span = (ox + a.x, ox + a.x + a.w, oy + top);
                 let l = self.place_float(c, bfc, span, (a.w, a.cb_h));
-                let l = Link {
-                    x: l.x - ox,
-                    y: l.y - oy,
-                    ..l
-                };
+                let l = Link { x: l.x - ox, y: l.y - oy, ..l };
                 f.out.oofs.extend(self.lifted_oofs(&l));
                 f.out.kids.push(l);
                 continue;
@@ -568,11 +468,7 @@ impl Engine<'_> {
         let frag = self.f.get(id);
         let (h, first, last) = (frag.h, frag.first, frag.last);
         let end = frag.extra.as_ref().map_or(Strut::default(), |e| e.end);
-        let link = Link {
-            frag: id,
-            x: cx + rel.0,
-            y: y + rel.1,
-        };
+        let link = Link { frag: id, x: cx + rel.0, y: y + rel.1 };
         f.out.oofs.extend(self.lifted_oofs(&link));
         f.out.kids.push(link);
         if !first.is_nan() {
@@ -619,14 +515,7 @@ impl Engine<'_> {
     }
 
     /// Hijo con contexto propio: se coloca al lado de los flotados, no debajo.
-    fn flow_root(
-        &mut self,
-        c: u32,
-        st: &ComputedStyle,
-        a: &Area,
-        at: (&mut Bfc, f32),
-        m: crate::engine::Margins,
-    ) -> (u32, f32, f32) {
+    fn flow_root(&mut self, c: u32, st: &ComputedStyle, a: &Area, at: (&mut Bfc, f32), m: crate::engine::Margins) -> (u32, f32, f32) {
         let (bfc, mut y) = at;
         let (ox, oy) = a.origin;
         let (l0, r0) = (ox + a.x, ox + a.x + a.w);
@@ -637,17 +526,9 @@ impl Engine<'_> {
             let (l, r) = bfc.band(oy + y, 1.0, l0, r0);
             let free = l <= l0 && r >= r0;
             // Los margenes pueden quedar bajo los flotados; la caja de borde, no.
-            let (ml, mr) = if free {
-                (u.l, u.r)
-            } else {
-                (u.l.max(l - l0) - (l - l0), u.r.max(r0 - r) - (r0 - r))
-            };
+            let (ml, mr) = if free { (u.l, u.r) } else { (u.l.max(l - l0) - (l - l0), u.r.max(r0 - r) - (r0 - r)) };
             let avail = (r - l - ml - mr).max(0.0);
-            let w = if replaced {
-                self.replaced_size(c, a.w, a.cb_h, avail).0
-            } else {
-                self.used_width(c, avail, false, (a.w, a.cb_h))
-            };
+            let w = if replaced { self.replaced_size(c, a.w, a.cb_h, avail).0 } else { self.used_width(c, avail, false, (a.w, a.cb_h)) };
             let id = self.layout(c, &Constraint::new(w, a.w, a.cb_h));
             let w = self.f.get(id).w;
             if !free
@@ -660,11 +541,7 @@ impl Engine<'_> {
             let x = if free {
                 a.x + self.block_x(host, &m, a.w, w)
             } else {
-                let auto = crate::engine::Margins {
-                    l: m.l.map(|_| ml),
-                    r: m.r.map(|_| mr),
-                    ..m
-                };
+                let auto = crate::engine::Margins { l: m.l.map(|_| ml), r: m.r.map(|_| mr), ..m };
                 l - ox + self.block_x(host, &auto, r - l, w)
             };
             let _ = st;
@@ -685,10 +562,7 @@ impl Engine<'_> {
             bfc.touch(y - above(self, f));
             if let Some(e) = &self.f.get(f).extra {
                 for b in &e.floats {
-                    bfc.add(FloatBox {
-                        rect: b.rect.shift(x, y),
-                        ..*b
-                    });
+                    bfc.add(FloatBox { rect: b.rect.shift(x, y), ..*b });
                 }
             }
             return f;
@@ -706,12 +580,7 @@ impl Engine<'_> {
         }
         if bfc.floats.len() > n {
             let own = bfc.floats[n..].iter();
-            f.extra.get_or_insert_with(Default::default).floats = own
-                .map(|b| FloatBox {
-                    rect: b.rect.shift(-x, -y),
-                    ..*b
-                })
-                .collect();
+            f.extra.get_or_insert_with(Default::default).floats = own.map(|b| FloatBox { rect: b.rect.shift(-x, -y), ..*b }).collect();
         }
         if clean {
             self.remember(c, cs, f)
@@ -816,13 +685,7 @@ impl Engine<'_> {
     }
 
     /// Coloca un flotado en `span` (izquierda, derecha, altura minima del contexto).
-    pub fn place_float(
-        &mut self,
-        c: u32,
-        bfc: &mut Bfc,
-        span: (f32, f32, f32),
-        cs: (f32, Option<f32>),
-    ) -> Link {
+    pub fn place_float(&mut self, c: u32, bfc: &mut Bfc, span: (f32, f32, f32), cs: (f32, Option<f32>)) -> Link {
         let st = self.st(c);
         let host = self.t.b(c).host;
         let host_rtl = host != NONE && rtl(&self.t.b(host).style);
@@ -836,21 +699,13 @@ impl Engine<'_> {
         let size = ((fw + m.hor()).max(0.0), fh + m.ver());
         let (x, y) = bfc.place(size, is_left(&st, host_rtl), y, span.0, span.1);
         let rel = self.relative_shift(c, cs);
-        Link {
-            frag,
-            x: x + m.l + rel.0,
-            y: y + m.t + rel.1,
-        }
+        Link { frag, x: x + m.l + rel.0, y: y + m.t + rel.1 }
     }
 
     // --- Anchos intrinsecos ---
 
     pub fn block_min_max(&mut self, b: u32) -> (f32, f32) {
-        let (mut min, mut max) = if self.t.b(b).is(IFC) {
-            self.inline_min_max(b)
-        } else {
-            (0.0, 0.0)
-        };
+        let (mut min, mut max) = if self.t.b(b).is(IFC) { self.inline_min_max(b) } else { (0.0, 0.0) };
         let st = self.st(b);
         if st.layout.content_visibility == ContentVisibility::Hidden {
             return (0.0, 0.0);

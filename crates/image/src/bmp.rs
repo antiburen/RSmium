@@ -271,14 +271,7 @@ fn decode_rle(data: &[u8], four: bool, w: usize, h: usize, idx: &mut [u16], comp
 pub(crate) fn info(d: &[u8]) -> Result<Info, Error> {
     let off = le32(d, 10).ok_or(Error::Truncated)? as usize;
     let b = parse_dib(d.get(14..).ok_or(Error::Truncated)?, Some(off.saturating_sub(14)), false)?;
-    Ok(Info {
-        format: Format::Bmp,
-        width: b.w,
-        height: b.h,
-        has_alpha: b.bpp == 32 || (b.bpp == 16 && b.masks[3] != 0),
-        animated: false,
-        orientation: 1,
-    })
+    Ok(Info { format: Format::Bmp, width: b.w, height: b.h, has_alpha: b.bpp == 32 || (b.bpp == 16 && b.masks[3] != 0), animated: false, orientation: 1 })
 }
 
 pub(crate) fn dib_dims(d: &[u8], ico: bool) -> Result<(u32, u32, bool), Error> {

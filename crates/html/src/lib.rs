@@ -17,12 +17,12 @@ mod tree_builder;
 
 use rsm_dom::{Document, NodeId};
 
+pub use parser::{ParseEvent, Parser, ParserOptions};
 /// Codificaciones (Encoding Standard): el crate `rsm-encoding`, aqui por compatibilidad.
 pub use rsm_encoding as encoding;
 pub use rsm_encoding::Encoding;
-pub use parser::{ParseEvent, Parser, ParserOptions};
 pub use serialize::{serialize, serialize_outer, serialize_with};
-pub use tree_builder::{Notification, MAX_ACTIVE_FORMATTING, MAX_DEPTH};
+pub use tree_builder::{MAX_ACTIVE_FORMATTING, MAX_DEPTH, Notification};
 
 use input::Input;
 use tokenizer::{Run, Tokenizer};

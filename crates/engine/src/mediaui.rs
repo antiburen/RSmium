@@ -87,7 +87,11 @@ pub(crate) fn clock_text(seconds: f64) -> String {
 fn polygon(points: &[(f32, f32)]) -> Path {
     let mut p = Path::new();
     for (i, (x, y)) in points.iter().enumerate() {
-        if i == 0 { p.move_to(*x, *y) } else { p.line_to(*x, *y) };
+        if i == 0 {
+            p.move_to(*x, *y)
+        } else {
+            p.line_to(*x, *y)
+        };
     }
     p.close();
     p

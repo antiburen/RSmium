@@ -35,20 +35,65 @@ pub struct MouseData {
 #[derive(Clone, Debug)]
 pub enum TrustedEvent {
     /// `click`, `mousedown`, `mouseup`, `mousemove`, `mouseover`, `contextmenu`...
-    Mouse { kind: String, data: MouseData },
+    Mouse {
+        kind: String,
+        data: MouseData,
+    },
     /// `pointerdown`, `pointermove`... (y `click`/`auxclick`, que son `PointerEvent`).
-    Pointer { kind: String, data: MouseData, pointer_id: i32, pointer_type: String, width: f64, height: f64, pressure: f64, is_primary: bool },
-    Wheel { data: MouseData, delta_x: f64, delta_y: f64, delta_z: f64, delta_mode: u32 },
+    Pointer {
+        kind: String,
+        data: MouseData,
+        pointer_id: i32,
+        pointer_type: String,
+        width: f64,
+        height: f64,
+        pressure: f64,
+        is_primary: bool,
+    },
+    Wheel {
+        data: MouseData,
+        delta_x: f64,
+        delta_y: f64,
+        delta_z: f64,
+        delta_mode: u32,
+    },
     /// `keydown`, `keyup`, `keypress`.
-    Keyboard { kind: String, key: String, code: String, location: u32, repeat: bool, is_composing: bool, modifiers: Modifiers, key_code: u32, char_code: u32 },
+    Keyboard {
+        kind: String,
+        key: String,
+        code: String,
+        location: u32,
+        repeat: bool,
+        is_composing: bool,
+        modifiers: Modifiers,
+        key_code: u32,
+        char_code: u32,
+    },
     /// `beforeinput` o `input`.
-    Input { kind: String, data: Option<String>, input_type: String, is_composing: bool },
+    Input {
+        kind: String,
+        data: Option<String>,
+        input_type: String,
+        is_composing: bool,
+    },
     /// `animationstart`, `animationiteration`, `animationend` o `animationcancel`; `elapsed` en segundos.
-    Animation { kind: String, name: String, elapsed: f64 },
+    Animation {
+        kind: String,
+        name: String,
+        elapsed: f64,
+    },
     /// `transitionrun`, `transitionstart`, `transitionend` o `transitioncancel`; `elapsed` en segundos.
-    Transition { kind: String, property: String, elapsed: f64 },
+    Transition {
+        kind: String,
+        property: String,
+        elapsed: f64,
+    },
     /// Cualquier otro (`scroll`, `change`, `select`, `scrollend`...).
-    Simple { kind: String, bubbles: bool, cancelable: bool },
+    Simple {
+        kind: String,
+        bubbles: bool,
+        cancelable: bool,
+    },
 }
 
 fn mouse_fields(e: &mut events::EventData, m: &MouseData) {
@@ -74,8 +119,8 @@ fn mods(e: &mut events::EventData, m: &Modifiers) {
 fn mouse_flags(kind: &str) -> (bool, bool) {
     match kind {
         "mouseenter" | "mouseleave" | "pointerenter" | "pointerleave" | "gotpointercapture" | "lostpointercapture" => (false, false),
-        "mousemove" | "mousedown" | "mouseup" | "click" | "dblclick" | "auxclick" | "contextmenu" | "mouseover" | "mouseout" | "pointerdown" | "pointerup" | "pointermove" | "pointerover"
-        | "pointerout" => (true, kind != "pointercancel"),
+        "mousemove" | "mousedown" | "mouseup" | "click" | "dblclick" | "auxclick" | "contextmenu" | "mouseover" | "mouseout" | "pointerdown" | "pointerup"
+        | "pointermove" | "pointerover" | "pointerout" => (true, kind != "pointercancel"),
         _ => (true, false),
     }
 }
@@ -87,7 +132,8 @@ pub fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>, ev: &
         Some(_) => return Ok(true),
         None => (rt.global_object(), Tgt::Window),
     };
-    let user = matches!(ev, TrustedEvent::Keyboard { kind, .. } if kind == "keydown") || matches!(ev, TrustedEvent::Mouse { kind, .. } | TrustedEvent::Pointer { kind, .. } if matches!(kind.as_str(), "mousedown" | "pointerdown" | "click" | "pointerup" | "mouseup"));
+    let user = matches!(ev, TrustedEvent::Keyboard { kind, .. } if kind == "keydown")
+        || matches!(ev, TrustedEvent::Mouse { kind, .. } | TrustedEvent::Pointer { kind, .. } if matches!(kind.as_str(), "mousedown" | "pointerdown" | "click" | "pointerup" | "mouseup"));
     let prev = cx.page.borrow().user_activation;
     if user {
         cx.page.borrow_mut().user_activation = true;
@@ -171,10 +217,14 @@ pub fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>, ev: &
     cx.slot_set(rt, v, "relatedTarget", rv)?;
     // Pulsar fuera de los popovers `auto` abiertos los cierra (cierre ligero).
     if ty == "pointerdown" || (ty == "mousedown" && !cx.page.borrow().popovers.is_empty()) {
-        crate::popover::light_dismiss(cx, rt, match t {
-            Tgt::Node(n) => Some(n),
-            _ => None,
-        })?;
+        crate::popover::light_dismiss(
+            cx,
+            rt,
+            match t {
+                Tgt::Node(n) => Some(n),
+                _ => None,
+            },
+        )?;
     }
     let r = match t {
         Tgt::Node(n) if ty == "click" => crate::forms::dispatch_click(cx, rt, n, tv, v, d),

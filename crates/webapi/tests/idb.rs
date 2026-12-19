@@ -71,7 +71,12 @@ fn run(src: &str) -> (String, Vec<String>) {
 fn run_with(src: &str, opts: WindowOptions) -> (String, Vec<String>) {
     let (mut w, sh) = window_with("<!DOCTYPE html><body>", opts);
     let mut br = Browser::new();
-    js(&mut w, &format!("self.log = []; self.done = false; {ASSERT}\n(async () => {{ try {{ {src} }} catch (e) {{ log.push('EXC ' + e.name + ': ' + e.message); }} self.done = true; }})();"));
+    js(
+        &mut w,
+        &format!(
+            "self.log = []; self.done = false; {ASSERT}\n(async () => {{ try {{ {src} }} catch (e) {{ log.push('EXC ' + e.name + ': ' + e.message); }} self.done = true; }})();"
+        ),
+    );
     pump(&mut w, &sh, &mut br, finished);
     (js(&mut w, "log.join('\\n')"), errors(&sh))
 }
@@ -214,7 +219,10 @@ fn abort_rollback_and_errors() {
         log.push('version ' + db3.version);
         "
     ));
-    assert_eq!(log, "abort null\nafter 0\nbubbled req,txn,db ConstraintError\ncount 0\nv0 TypeError\nv1 ok\nupgrade threw AbortError\nversion 1", "errores: {errs:?}");
+    assert_eq!(
+        log, "abort null\nafter 0\nbubbled req,txn,db ConstraintError\ncount 0\nv0 TypeError\nv1 ok\nupgrade threw AbortError\nversion 1",
+        "errores: {errs:?}"
+    );
 }
 
 #[test]

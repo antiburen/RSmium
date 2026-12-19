@@ -47,7 +47,17 @@ pub(crate) fn parse_font(s: &str, base: f32) -> Option<(FontSpec, String)> {
     }
     // Las fuentes del sistema (`caption`, `menu`...) son las de la interfaz.
     if matches!(lower.as_str(), "caption" | "icon" | "menu" | "message-box" | "small-caption" | "status-bar") {
-        let f = FontSpec { families: vec!["system-ui".into()], size: 13.0, weight: 400.0, italic: false, stretch: 100.0, small_caps: false, letter_spacing: 0.0, word_spacing: 0.0, lang: None };
+        let f = FontSpec {
+            families: vec!["system-ui".into()],
+            size: 13.0,
+            weight: 400.0,
+            italic: false,
+            stretch: 100.0,
+            small_caps: false,
+            letter_spacing: 0.0,
+            word_spacing: 0.0,
+            lang: None,
+        };
         return Some((f, "13px system-ui".into()));
     }
     let mut italic = false;
@@ -186,8 +196,13 @@ pub(crate) fn parse_font(s: &str, base: f32) -> Option<(FontSpec, String)> {
 }
 
 fn quote_family(f: &str) -> String {
-    let generic = matches!(f, "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" | "system-ui" | "emoji" | "math" | "ui-serif" | "ui-sans-serif" | "ui-monospace");
-    if generic || f.split(' ').all(|w| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') && !w.starts_with(|c: char| c.is_ascii_digit())) {
+    let generic = matches!(
+        f,
+        "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" | "system-ui" | "emoji" | "math" | "ui-serif" | "ui-sans-serif" | "ui-monospace"
+    );
+    if generic
+        || f.split(' ').all(|w| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') && !w.starts_with(|c: char| c.is_ascii_digit()))
+    {
         f.to_string()
     } else {
         format!("\"{}\"", f.replace('"', "\\\""))
@@ -210,7 +225,10 @@ fn split_families(s: &str) -> Option<Vec<String>> {
             }
             let joined = words.join(" ");
             let l = joined.to_ascii_lowercase();
-            let generic = matches!(l.as_str(), "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" | "system-ui" | "emoji" | "math" | "ui-serif" | "ui-sans-serif" | "ui-monospace");
+            let generic = matches!(
+                l.as_str(),
+                "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" | "system-ui" | "emoji" | "math" | "ui-serif" | "ui-sans-serif" | "ui-monospace"
+            );
             out.push(if generic { l } else { joined });
         }
     }

@@ -5,10 +5,7 @@
 //! `hostile_child_entry` solo actuan si el proceso fue lanzado por `sandbox::launch`.
 
 use rsm_net::{Client, Config, Request};
-use rsm_protocol::{
-    CacheMode, ConsoleLevel, Credentials, Destination, LoadState, RedirectMode, ReferrerPolicy, RequestMode, ToBrowser,
-    ToRenderer,
-};
+use rsm_protocol::{CacheMode, ConsoleLevel, Credentials, Destination, LoadState, RedirectMode, ReferrerPolicy, RequestMode, ToBrowser, ToRenderer};
 use rsm_sys::sandbox;
 use rsm_url::Url;
 use rsmium::host::fonts::FontShare;
@@ -29,7 +26,11 @@ fn gpu_child_entry() {
 }
 
 fn gpu_on() -> rsmium::host::gpu::GpuConfig {
-    rsmium::host::gpu::GpuConfig { enabled: true, launch_args: Some(["gpu_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect()), ..Default::default() }
+    rsmium::host::gpu::GpuConfig {
+        enabled: true,
+        launch_args: Some(["gpu_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect()),
+        ..Default::default()
+    }
 }
 
 #[test]
@@ -85,13 +86,19 @@ fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
                 log.lock().unwrap().push(req.clone());
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
                 let (ct, body): (&str, Vec<u8>) = match path.as_str() {
-                    "/" => ("text/html; charset=utf-8", b"<html><head><title>Prueba local</title></head><body>Hola RSmium desde el servidor local</body></html>".to_vec()),
+                    "/" => (
+                        "text/html; charset=utf-8",
+                        b"<html><head><title>Prueba local</title></head><body>Hola RSmium desde el servidor local</body></html>".to_vec(),
+                    ),
                     "/ocupada" => ("text/html; charset=utf-8", BUSY.as_bytes().to_vec()),
                     "/secreto" => ("text/html", b"SECRETO-DE-OTRO-ORIGEN".to_vec()),
                     "/dato.txt" => ("text/plain", b"dato publico".to_vec()),
                     _ => ("text/plain", b"no encontrado".to_vec()),
                 };
-                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nSet-Cookie: sesion=1; HttpOnly\r\nConnection: close\r\n\r\n", body.len());
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nSet-Cookie: sesion=1; HttpOnly\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
                 let _ = s.write_all(head.as_bytes());
                 let _ = s.write_all(&body);
             });

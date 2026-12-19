@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use rsm_dom::{Document, NodeId};
-use rsm_html::{parse_document, parse_fragment, serialize, ParserOptions, MAX_DEPTH};
+use rsm_html::{MAX_DEPTH, ParserOptions, parse_document, parse_fragment, serialize};
 
 const BUDGET: Duration = Duration::from_secs(10);
 

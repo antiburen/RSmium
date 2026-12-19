@@ -14,12 +14,7 @@ fn engine_with(doc: &Document, css: &str) -> StyleEngine {
 }
 
 /// Compara el resultado incremental con el de recalcular todo desde cero.
-fn assert_matches_full_restyle(
-    doc: &Document,
-    e: &StyleEngine,
-    css: &str,
-    state: &dyn ElementState,
-) {
+fn assert_matches_full_restyle(doc: &Document, e: &StyleEngine, css: &str, state: &dyn ElementState) {
     let mut fresh = StyleEngine::new(Device::default());
     fresh.add_sheet(sheet(css), Origin::Author);
     fresh.restyle(doc, state);
@@ -286,9 +281,7 @@ fn id_and_attribute_changes() {
 
 #[test]
 fn inline_style_and_presentational_attribute_changes() {
-    let mut doc = dom(
-        "<html><body><table id=t><tr><td id=td></td><td></td></tr></table><p id=p></p></body></html>",
-    );
+    let mut doc = dom("<html><body><table id=t><tr><td id=td></td><td></td></tr></table><p id=p></p></body></html>");
     let mut e = engine_with(&doc, "");
     let (p, t) = (by_id(&doc, "p"), by_id(&doc, "t"));
     set_attr(&mut doc, &mut e, p, "style", "top: 4px");
@@ -310,9 +303,7 @@ fn inline_style_and_presentational_attribute_changes() {
 #[test]
 fn state_changes() {
     let css = "p:hover { top: 1px } div:hover span { left: 2px } :focus-within > p { right: 3px } input:checked + i { bottom: 4px }";
-    let doc = dom(
-        "<html><body><div id=d><p id=p><span id=s></span></p></div><input id=c type=checkbox><i id=i></i></body></html>",
-    );
+    let doc = dom("<html><body><div id=d><p id=p><span id=s></span></p></div><input id=c type=checkbox><i id=i></i></body></html>");
     let mut e = engine_with(&doc, css);
     let mut st = States::default();
     let (d, p, c) = (by_id(&doc, "d"), by_id(&doc, "p"), by_id(&doc, "c"));
@@ -569,10 +560,7 @@ fn sheet_changes_restyle_everything() {
 fn equal_elements_share_one_style() {
     let mut markup = String::from("<html><body><ul id=ul>");
     for i in 0..200 {
-        markup.push_str(&format!(
-            "<li class='row {}'><a href=x><b>t</b></a></li>",
-            if i % 2 == 0 { "even" } else { "odd" }
-        ));
+        markup.push_str(&format!("<li class='row {}'><a href=x><b>t</b></a></li>", if i % 2 == 0 { "even" } else { "odd" }));
     }
     markup.push_str("</ul></body></html>");
     let doc = dom(&markup);
@@ -627,8 +615,7 @@ fn root_font_change_reaches_rem_users() {
 
 #[test]
 fn attribute_selectors_on_class_and_id_are_indexed() {
-    let (doc, e) =
-        styled(LIST, "[class] { top: 1px } [id=s] { left: 2px } [class~=item] { right: 3px }");
+    let (doc, e) = styled(LIST, "[class] { top: 1px } [id=s] { left: 2px } [class~=item] { right: 3px }");
     assert_eq!(value(&doc, &e, "box", "top"), "1px");
     assert_eq!(value(&doc, &e, "s", "left"), "2px");
     assert_eq!(value(&doc, &e, "p1", "right"), "3px");
@@ -1034,8 +1021,7 @@ fn random_round(css: &str, mut seed: u64) {
     let mut st = States::default();
     for _ in 0..250 {
         for _ in 0..1 + rnd(5) {
-            let all: Vec<NodeId> =
-                doc.descendants(body).filter(|n| doc.element(*n).is_some()).collect();
+            let all: Vec<NodeId> = doc.descendants(body).filter(|n| doc.element(*n).is_some()).collect();
             let pick = if all.is_empty() { body } else { all[rnd(all.len())] };
             match rnd(10) {
                 0..=3 => {

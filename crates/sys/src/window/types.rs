@@ -225,11 +225,22 @@ pub enum SizeState {
 #[derive(Clone, Debug, PartialEq)]
 pub enum WindowEvent {
     CloseRequested,
-    Resized { width: u32, height: u32, state: SizeState },
-    Moved { x: i32, y: i32 },
+    Resized {
+        width: u32,
+        height: u32,
+        state: SizeState,
+    },
+    Moved {
+        x: i32,
+        y: i32,
+    },
     /// Cambio de DPI (96 = 100 %). Le sigue un `Resized`.
-    ScaleChanged { dpi: u32 },
-    ThemeChanged { dark: bool },
+    ScaleChanged {
+        dpi: u32,
+    },
+    ThemeChanged {
+        dark: bool,
+    },
     Focused(bool),
     Activated(bool),
     /// Empieza/termina un arrastre o redimension interactivo (bucle modal del sistema).
@@ -237,28 +248,63 @@ pub enum WindowEvent {
     MoveSizeEnded,
     /// Hay que presentar de nuevo (tamano distinto o `request_redraw`).
     RedrawRequested,
-    MouseMove { x: i32, y: i32, area: HitArea, mods: Modifiers },
+    MouseMove {
+        x: i32,
+        y: i32,
+        area: HitArea,
+        mods: Modifiers,
+    },
     MouseLeave,
-    MouseDown { button: MouseButton, x: i32, y: i32, area: HitArea, clicks: u32, mods: Modifiers },
-    MouseUp { button: MouseButton, x: i32, y: i32, area: HitArea, mods: Modifiers },
+    MouseDown {
+        button: MouseButton,
+        x: i32,
+        y: i32,
+        area: HitArea,
+        clicks: u32,
+        mods: Modifiers,
+    },
+    MouseUp {
+        button: MouseButton,
+        x: i32,
+        y: i32,
+        area: HitArea,
+        mods: Modifiers,
+    },
     /// Rueda en muescas (1.0 = una muesca; fracciones en ruedas de alta resolucion y
     /// touchpads de precision). `precise`: el dispositivo envia deltas finos.
     /// El pellizco del touchpad llega como rueda con `ctrl`.
-    Wheel { x: i32, y: i32, delta_x: f32, delta_y: f32, precise: bool, mods: Modifiers },
+    Wheel {
+        x: i32,
+        y: i32,
+        delta_x: f32,
+        delta_y: f32,
+        precise: bool,
+        mods: Modifiers,
+    },
     Key(KeyEvent),
     /// Texto escrito (sin caracteres de control).
     Text(String),
     ImeStart,
     /// Composicion en curso; `cursor` en bytes UTF-8 dentro de `text`.
-    ImePreedit { text: String, cursor: Option<usize> },
+    ImePreedit {
+        text: String,
+        cursor: Option<usize>,
+    },
     ImeCommit(String),
     ImeEnd,
-    DroppedFiles { paths: Vec<PathBuf>, x: i32, y: i32 },
+    DroppedFiles {
+        paths: Vec<PathBuf>,
+        x: i32,
+        y: i32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    Window { id: WindowId, event: WindowEvent },
+    Window {
+        id: WindowId,
+        event: WindowEvent,
+    },
     Timer(TimerId),
     /// Despertado desde otro hilo con [`super::EventLoopProxy::wake`].
     Wake,

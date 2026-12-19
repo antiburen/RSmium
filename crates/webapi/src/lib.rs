@@ -51,8 +51,8 @@
 // Modulos de los crates de debajo con sus rutas de siempre (`crate::cx`...): la fachada
 // reexporta su interfaz publica tal como era antes de la division.
 use rsm_webapi_core::{
-    areas, blank, canvas, csp, custom, cx, data, document, eventloop, events, extras, focus, forms, frames, global, input, message,
-    modules, net, observers, range, scripts, state, websocket, window_api, worker,
+    areas, blank, canvas, csp, custom, cx, data, document, eventloop, events, extras, focus, forms, frames, global, input, message, modules, net, observers,
+    range, scripts, state, websocket, window_api, worker,
 };
 use rsm_webapi_crypto::subtle;
 use rsm_webapi_host::{canvas_api, canvas_path, gl_backend, host};
@@ -66,20 +66,20 @@ mod worker_thread;
 
 pub use canvas::{MAX_CANVAS_BYTES, MAX_CANVAS_SIDE};
 pub use canvas_api::*;
-pub use gl_backend::{GlPixelFormat, GlPixels, RemoteGl, WebGlBackend};
 pub use canvas_path::MAX_PATH_POINTS;
 pub use csp::Policy as CspPolicy;
-pub use cx::DocSlot as Tree;
 pub use custom::candidate_scans;
+pub use cx::DocSlot as Tree;
+pub use forms::ControlState;
 pub use frames::frame_key;
-pub use message::{MAX_MESSAGE_PORTS, validate as validate_message};
-pub use worker::PageBudget;
+pub use gl_backend::{GlPixelFormat, GlPixels, RemoteGl, WebGlBackend};
+pub use global::WindowOptions;
 pub use host::*;
 pub use idb::{extract as idb_extract, extractor as idb_extractor, injector as idb_injector};
 pub use input::{Modifiers, MouseData, TrustedEvent};
+pub use message::{MAX_MESSAGE_PORTS, validate as validate_message};
 pub use scripts::ScriptOutcome;
-pub use global::WindowOptions;
-pub use forms::ControlState;
 pub use window::Window;
 pub use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, set_identity, set_realm_prelude, user_agent};
+pub use worker::PageBudget;
 pub use worker::{MAX_WORKERS, WORKER_HEAP_BYTES, WORKERS_TOTAL_HEAP_BYTES};

@@ -123,7 +123,10 @@ fn matrices_y_puntos() {
 /// reproduccion de verdad se prueba con procesos reales en `rsmium`.
 #[test]
 fn sin_integrador_los_medios_estan_vacios() {
-    let (mut w, _) = window_with("<!DOCTYPE html><body><video id=v muted src=a.mp4></video><audio id=a></audio></body>", WindowOptions { url: "https://example.test/".into(), ..Default::default() });
+    let (mut w, _) = window_with(
+        "<!DOCTYPE html><body><video id=v muted src=a.mp4></video><audio id=a></audio></body>",
+        WindowOptions { url: "https://example.test/".into(), ..Default::default() },
+    );
     check(
         &mut w,
         r#"

@@ -89,9 +89,7 @@ pub(crate) struct InlineContent {
 
 impl InlineContent {
     pub fn can_break(&self, at: u32) -> bool {
-        self.breaks
-            .get(at as usize / 64)
-            .is_some_and(|w| w >> (at % 64) & 1 == 1)
+        self.breaks.get(at as usize / 64).is_some_and(|w| w >> (at % 64) & 1 == 1)
     }
     fn set_break(&mut self, at: usize, on: bool) {
         if let Some(w) = self.breaks.get_mut(at / 64) {
@@ -110,10 +108,7 @@ impl InlineContent {
             + self.map.capacity() * size_of::<MapSeg>()
     }
     pub fn is_space(&self, r: &Run, g: &Glyph) -> bool {
-        self.text
-            .as_bytes()
-            .get((r.start + u32::from(g.cluster)) as usize)
-            == Some(&b' ')
+        self.text.as_bytes().get((r.start + u32::from(g.cluster)) as usize) == Some(&b' ')
     }
 }
 
@@ -135,27 +130,14 @@ impl Builder {
         let parent = self.open.last().copied().unwrap_or(NONE);
         let end = self.c.text.len() as u32;
         let i = self.c.items.len();
-        self.c.items.push(Item {
-            ty,
-            bx,
-            parent,
-            start,
-            end,
-            runs: (0, 0),
-            level: 0,
-            edge: true,
-        });
+        self.c.items.push(Item { ty, bx, parent, start, end, runs: (0, 0), level: 0, edge: true });
         &mut self.c.items[i]
     }
 
     fn push_char(&mut self, c: char, bx: u32, dom: usize) {
         let at = self.c.text.len() as u32;
         let dom = dom as u32;
-        let contiguous = self
-            .c
-            .map
-            .last()
-            .is_some_and(|m| m.bx == bx && dom.wrapping_sub(m.dom) == at.wrapping_sub(m.at));
+        let contiguous = self.c.map.last().is_some_and(|m| m.bx == bx && dom.wrapping_sub(m.dom) == at.wrapping_sub(m.at));
         if !contiguous {
             self.c.map.push(MapSeg { at, bx, dom });
         }
@@ -204,18 +186,11 @@ impl Builder {
                     self.after_space = false;
                 } else if !self.after_space {
                     // Un salto de linea entre caracteres de ancho completo no deja espacio.
-                    let wide = |c: Option<char>| {
-                        c.is_some_and(|c| {
-                            is_east_asian(c as u32) && !('\u{AC00}'..='\u{D7A3}').contains(&c)
-                        })
-                    };
+                    let wide = |c: Option<char>| c.is_some_and(|c| is_east_asian(c as u32) && !('\u{AC00}'..='\u{D7A3}').contains(&c));
                     let rest = &s[i..];
                     let blank = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c');
                     let next = rest.trim_start_matches(blank);
-                    if rest[..rest.len() - next.len()].contains('\n')
-                        && wide(next.chars().next())
-                        && wide(self.c.text.chars().next_back())
-                    {
+                    if rest[..rest.len() - next.len()].contains('\n') && wide(next.chars().next()) && wide(self.c.text.chars().next_back()) {
                         self.after_space = true;
                         continue;
                     }
@@ -259,10 +234,7 @@ fn bidi_controls(st: &ComputedStyle) -> (&'static str, &'static str) {
         UnicodeBidi::Embed => (pick("\u{202A}", "\u{202B}"), "\u{202C}"),
         UnicodeBidi::Isolate => (pick("\u{2066}", "\u{2067}"), "\u{2069}"),
         UnicodeBidi::BidiOverride => (pick("\u{202D}", "\u{202E}"), "\u{202C}"),
-        UnicodeBidi::IsolateOverride => (
-            pick("\u{2068}\u{202D}", "\u{2068}\u{202E}"),
-            "\u{202C}\u{2069}",
-        ),
+        UnicodeBidi::IsolateOverride => (pick("\u{2068}\u{202D}", "\u{2068}\u{202E}"), "\u{202C}\u{2069}"),
         UnicodeBidi::Plaintext => ("\u{2068}", "\u{2069}"),
     }
 }
@@ -273,14 +245,8 @@ fn ascii_break(before: Option<u8>, a: u8, b: u8) -> bool {
     match a {
         // Un guion ante un numero puede ser un signo menos.
         b'-' if b.is_ascii_digit() => before.is_some_and(|c| c.is_ascii_alphanumeric()),
-        b'-' => !matches!(
-            b,
-            b'!' | b'$' | b')' | b',' | b'.' | b'/' | b':' | b';' | b'?' | b']' | b'}'
-        ),
-        b'?' => !matches!(
-            b,
-            b'!' | b'"' | b'\'' | b')' | b',' | b'.' | b'/' | b':' | b';' | b'?' | b']' | b'}'
-        ),
+        b'-' => !matches!(b, b'!' | b'$' | b')' | b',' | b'.' | b'/' | b':' | b';' | b'?' | b']' | b'}'),
+        b'?' => !matches!(b, b'!' | b'"' | b'\'' | b')' | b',' | b'.' | b'/' | b':' | b';' | b'?' | b']' | b'}'),
         b'$' | b'\'' | b'(' | b'/' | b'<' | b'@' | b'[' | b'^' | b'_' | b'`' | b'{' => false,
         _ if a.is_ascii_alphanumeric() => false,
         _ => matches!(b, b'(' | b'<' | b'[' | b'{'),
@@ -291,11 +257,7 @@ fn needs_bidi(text: &str) -> bool {
     !text.is_ascii()
         && text.chars().any(|c| {
             let c = c as u32;
-            c >= 0x590
-                && matches!(
-                    bidi_class(c),
-                    bc::R | bc::AL | bc::AN | bc::RLE | bc::RLO | bc::RLI
-                )
+            c >= 0x590 && matches!(bidi_class(c), bc::R | bc::AL | bc::AN | bc::RLE | bc::RLO | bc::RLI)
         })
 }
 
@@ -313,12 +275,7 @@ impl Engine<'_> {
 
     fn prepare_inline(&mut self, b: u32) -> InlineContent {
         let base = self.t.b(b).style.clone();
-        let mut w = Builder {
-            c: InlineContent::default(),
-            open: Vec::new(),
-            after_space: true,
-            in_word: false,
-        };
+        let mut w = Builder { c: InlineContent::default(), open: Vec::new(), after_space: true, in_word: false };
         for i in 0..self.t.b(b).seq.len() {
             let s = self.t.b(b).seq[i];
             let x = self.t.b(s.bx);
@@ -442,9 +399,7 @@ impl Engine<'_> {
                         || (t.word_break == WordBreak::BreakAll && word(p) && word(n))
                     {
                         c.set_break(at, true);
-                    } else if (t.word_break == WordBreak::KeepAll && word(p) && word(n))
-                        || (t.hyphens == Hyphens::None && p == '\u{AD}')
-                    {
+                    } else if (t.word_break == WordBreak::KeepAll && word(p) && word(n)) || (t.hyphens == Hyphens::None && p == '\u{AD}') {
                         c.set_break(at, false);
                     }
                 }
@@ -484,11 +439,7 @@ impl Engine<'_> {
             while a < e {
                 // Tramo de un solo nivel y longitud acotada, cortado tras un espacio si cabe.
                 let l = if c.bidi { level_at(a) } else { 0 };
-                let mut z = if c.bidi {
-                    (a..e).find(|&j| level_at(j) != l).unwrap_or(e)
-                } else {
-                    e
-                };
+                let mut z = if c.bidi { (a..e).find(|&j| level_at(j) != l).unwrap_or(e) } else { e };
                 if z - a > MAX_RUN_BYTES {
                     let mut m = a + MAX_RUN_BYTES;
                     while !c.text.is_char_boundary(m) {
@@ -496,40 +447,20 @@ impl Engine<'_> {
                     }
                     z = c.text[a..m].rfind(' ').map_or(m, |p| a + p + 1);
                 }
-                for r in self
-                    .text
-                    .shaper
-                    .clone()
-                    .shape_range(&c.text, a..z, &info.style, l)
-                {
+                for r in self.text.shaper.clone().shape_range(&c.text, a..z, &info.style, l) {
                     let font = self.text.font_id(&r);
                     let start = c.glyphs.len() as u32;
                     for g in &r.glyphs {
                         // Un guion opcional no se ve ni ocupa dentro de la linea.
-                        if c.text
-                            .as_bytes()
-                            .get(g.cluster as usize..g.cluster as usize + 2)
-                            == Some(&[0xC2, 0xAD])
-                        {
+                        if c.text.as_bytes().get(g.cluster as usize..g.cluster as usize + 2) == Some(&[0xC2, 0xAD]) {
                             continue;
                         }
                         if g.x_offset != 0.0 || g.y_offset != 0.0 {
-                            c.offsets
-                                .push((c.glyphs.len() as u32, g.x_offset, g.y_offset));
+                            c.offsets.push((c.glyphs.len() as u32, g.x_offset, g.y_offset));
                         }
-                        c.glyphs.push(Glyph {
-                            id: g.id,
-                            cluster: (g.cluster as usize).saturating_sub(r.range.start) as u16,
-                            advance: g.x_advance,
-                        });
+                        c.glyphs.push(Glyph { id: g.id, cluster: (g.cluster as usize).saturating_sub(r.range.start) as u16, advance: g.x_advance });
                     }
-                    c.runs.push(Run {
-                        font,
-                        level: l,
-                        start: r.range.start as u32,
-                        end: r.range.end as u32,
-                        glyphs: (start, c.glyphs.len() as u32),
-                    });
+                    c.runs.push(Run { font, level: l, start: r.range.start as u32, end: r.range.end as u32, glyphs: (start, c.glyphs.len() as u32) });
                 }
                 a = z;
             }

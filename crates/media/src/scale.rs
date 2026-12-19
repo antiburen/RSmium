@@ -219,7 +219,8 @@ pub fn compose<M: SharedBytes>(
     let mut frame = reader.and_then(|r| {
         let (slot, info) = r.begin()?;
         let l = r.layout();
-        let scaler = if (l.width as i32, l.height as i32) == (at.dest.2, at.dest.3) { None } else { Some(Scaler::new(l.width as usize, l.height as usize, at.dest)?) };
+        let scaler =
+            if (l.width as i32, l.height as i32) == (at.dest.2, at.dest.3) { None } else { Some(Scaler::new(l.width as usize, l.height as usize, at.dest)?) };
         Some((r, slot, Converter::new(Matrix::from_code(info.matrix), info.full_range), scaler))
     });
     // Columna del fotograma de la que se parte, a escala 1: si es impar, su par de crominancia
@@ -244,7 +245,9 @@ pub fn compose<M: SharedBytes>(
                 }
                 _ => false,
             },
-            Some((r, slot, conv, Some(scaler))) => scaler.row(x0, y, d, &mut |row, o| r.row(*slot, row).map(|(luma, chroma)| conv.row(luma, chroma, o)).is_some()),
+            Some((r, slot, conv, Some(scaler))) => {
+                scaler.row(x0, y, d, &mut |row, o| r.row(*slot, row).map(|(luma, chroma)| conv.row(luma, chroma, o)).is_some())
+            }
             None => false,
         };
         if !drawn {

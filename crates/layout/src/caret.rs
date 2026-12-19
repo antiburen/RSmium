@@ -47,10 +47,7 @@ impl InlineContent {
         }
         let at = |g: u32| r.start + u32::from(self.glyphs[g as usize].cluster);
         let (first, past) = if r.rtl() {
-            (
-                at(glyphs.1 - 1),
-                (glyphs.0 > r.glyphs.0).then(|| at(glyphs.0 - 1)),
-            )
+            (at(glyphs.1 - 1), (glyphs.0 > r.glyphs.0).then(|| at(glyphs.0 - 1)))
         } else {
             (at(glyphs.0), (glyphs.1 < r.glyphs.1).then(|| at(glyphs.1)))
         };
@@ -60,26 +57,13 @@ impl InlineContent {
 
 impl Layout {
     /// Ancho de un tramo de glifos con la justificacion de su linea.
-    pub(crate) fn advances(
-        &self,
-        c: &InlineContent,
-        r: &Run,
-        glyphs: (u32, u32),
-        justify: f32,
-    ) -> f32 {
+    pub(crate) fn advances(&self, c: &InlineContent, r: &Run, glyphs: (u32, u32), justify: f32) -> f32 {
         let g = &c.glyphs[glyphs.0 as usize..glyphs.1 as usize];
-        g.iter()
-            .map(|g| g.advance + if c.is_space(r, g) { justify } else { 0.0 })
-            .sum()
+        g.iter().map(|g| g.advance + if c.is_space(r, g) { justify } else { 0.0 }).sum()
     }
 
     /// Grupos de caracteres de un elemento de texto: (texto, borde izquierdo, ancho).
-    fn clusters(
-        &self,
-        c: &InlineContent,
-        it: &LineItem,
-        justify: f32,
-    ) -> Vec<(Range<u32>, f32, f32)> {
+    fn clusters(&self, c: &InlineContent, it: &LineItem, justify: f32) -> Vec<(Range<u32>, f32, f32)> {
         let ItemKind::Text { run, start, end } = it.kind else {
             return Vec::new();
         };
@@ -99,11 +83,7 @@ impl Layout {
         let n = v.len();
         (0..n)
             .map(|i| {
-                let next = if r.rtl() {
-                    i.checked_sub(1)
-                } else {
-                    Some(i + 1).filter(|j| *j < n)
-                };
+                let next = if r.rtl() { i.checked_sub(1) } else { Some(i + 1).filter(|j| *j < n) };
                 let end = next.map_or(all.end, |j| v[j].0).max(v[i].0);
                 (v[i].0..end, v[i].1, v[i].2)
             })
@@ -128,10 +108,7 @@ impl Layout {
                 continue;
             }
             // Dentro de una ligadura se reparte el ancho entre sus grafemas.
-            let s = c
-                .text
-                .get(text.start as usize..text.end as usize)
-                .unwrap_or("");
+            let s = c.text.get(text.start as usize..text.end as usize).unwrap_or("");
             let b = grapheme_boundaries(s);
             let k = b.partition_point(|p| (*p as u32) < at - text.start);
             let part = w * k as f32 / (b.len().max(2) - 1) as f32;
@@ -142,10 +119,7 @@ impl Layout {
 
     /// Rectangulo del cursor en una posicion de un nodo de texto, en el viewport.
     pub fn caret_rect(&self, pos: TextPosition) -> Option<Rect> {
-        let b = self
-            .tree
-            .box_of(pos.node)
-            .filter(|&b| self.tree.b(b).part == Part::Text)?;
+        let b = self.tree.box_of(pos.node).filter(|&b| self.tree.b(b).part == Part::Text)?;
         let host = self.tree.b(b).host;
         let c = self.tree.b(host).inline.as_ref()?;
         let at = c.at_dom(b, pos.offset)?;
@@ -181,11 +155,7 @@ impl Layout {
     /// Rectangulos de un intervalo de un nodo de texto, uno por linea y tramo.
     pub fn range_rects(&self, node: NodeId, range: Range<usize>) -> Vec<Rect> {
         let mut out = Vec::new();
-        let Some(b) = self
-            .tree
-            .box_of(node)
-            .filter(|&b| self.tree.b(b).part == Part::Text)
-        else {
+        let Some(b) = self.tree.box_of(node).filter(|&b| self.tree.b(b).part == Part::Text) else {
             return out;
         };
         let host = self.tree.b(b).host;
@@ -279,19 +249,12 @@ impl Layout {
         };
         let r = &c.runs[run as usize];
         let range = c.text_range(r, (start, end));
-        let mut at = if (x < it.rect.x) != r.rtl() {
-            range.start
-        } else {
-            range.end
-        };
+        let mut at = if (x < it.rect.x) != r.rtl() { range.start } else { range.end };
         for (text, left, w) in self.clusters(c, it, line.justify) {
             if x < left || x >= left + w {
                 continue;
             }
-            let s = c
-                .text
-                .get(text.start as usize..text.end as usize)
-                .unwrap_or("");
+            let s = c.text.get(text.start as usize..text.end as usize).unwrap_or("");
             let b = grapheme_boundaries(s);
             let n = (b.len().max(2) - 1) as f32;
             let k = if r.rtl() { left + w - x } else { x - left } / w.max(1e-6) * n;
@@ -305,11 +268,7 @@ impl Layout {
             None => {
                 let (bx, o) = c.to_dom(at.checked_sub(1)?)?;
                 let mut o = o + 1;
-                let len = self
-                    .tree
-                    .b(bx)
-                    .node
-                    .and_then(|n| doc.get(n)?.as_text().map(str::len));
+                let len = self.tree.b(bx).node.and_then(|n| doc.get(n)?.as_text().map(str::len));
                 o = o.min(len.unwrap_or(o));
                 (bx, o)
             }

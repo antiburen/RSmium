@@ -32,10 +32,29 @@ pub struct ColorStop {
 pub enum Brush {
     Solid(Rgba),
     /// p0, p1 y p2 segun COLRv1 (p2 define la rotacion).
-    Linear { p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), stops: Vec<ColorStop>, extend: Extend },
-    Radial { c0: (f32, f32), r0: f32, c1: (f32, f32), r1: f32, stops: Vec<ColorStop>, extend: Extend },
+    Linear {
+        p0: (f32, f32),
+        p1: (f32, f32),
+        p2: (f32, f32),
+        stops: Vec<ColorStop>,
+        extend: Extend,
+    },
+    Radial {
+        c0: (f32, f32),
+        r0: f32,
+        c1: (f32, f32),
+        r1: f32,
+        stops: Vec<ColorStop>,
+        extend: Extend,
+    },
     /// Angulos en grados, en sentido antihorario con y hacia arriba.
-    Sweep { center: (f32, f32), start: f32, end: f32, stops: Vec<ColorStop>, extend: Extend },
+    Sweep {
+        center: (f32, f32),
+        start: f32,
+        end: f32,
+        stops: Vec<ColorStop>,
+        extend: Extend,
+    },
 }
 
 /// Modos de composicion de COLRv1 (mismos indices que la especificacion).

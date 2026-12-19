@@ -79,11 +79,8 @@ impl<'a> Ctx<'a> {
             "q" => 96.0 / 101.6,
             "pt" => 96.0 / 72.0,
             "pc" => 16.0,
-            "em" | "rem" | "ex" | "rex" | "ch" | "rch" | "cap" | "rcap" | "ic" | "ric" | "lh"
-            | "rlh" => self.depend().map_or(16.0, |e| e.font_unit(unit)),
-            "cqw" | "cqh" | "cqi" | "cqb" | "cqmin" | "cqmax" => {
-                self.depend().map_or(1.0, |e| e.container_unit(&unit[2..]))
-            }
+            "em" | "rem" | "ex" | "rex" | "ch" | "rch" | "cap" | "rcap" | "ic" | "ric" | "lh" | "rlh" => self.depend().map_or(16.0, |e| e.font_unit(unit)),
+            "cqw" | "cqh" | "cqi" | "cqb" | "cqmin" | "cqmax" => self.depend().map_or(1.0, |e| e.container_unit(&unit[2..])),
             _ => {
                 let axis = match unit.strip_prefix(['s', 'l', 'd']) {
                     Some(r) if r.starts_with('v') => r,
@@ -153,13 +150,7 @@ pub struct FontMetrics {
 impl FontMetrics {
     /// Aproximacion cuando no hay acceso a la fuente.
     pub fn fallback(size: f32) -> Self {
-        Self {
-            ex: size * 0.5,
-            ch: size * 0.5,
-            cap: size * 0.7,
-            ic: size,
-            normal_line_height: size * 1.2,
-        }
+        Self { ex: size * 0.5, ch: size * 0.5, cap: size * 0.7, ic: size, normal_line_height: size * 1.2 }
     }
 }
 

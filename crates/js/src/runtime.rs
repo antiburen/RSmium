@@ -1,9 +1,9 @@
 //! Estado del motor, conversiones de tipos, errores y recoleccion.
 
-use crate::object::Own;
 use crate::bigint::Big;
 use crate::heap::*;
 use crate::numconv;
+use crate::object::Own;
 use crate::strings::{Str, StrBuf, View};
 use crate::value::*;
 use std::collections::{HashMap, VecDeque};
@@ -679,7 +679,8 @@ impl Runtime {
         }
         let mut reached = vec![false; n];
         // Los marcos que volveran a un realm lo necesitan.
-        let mut new: Vec<u16> = self.frames.iter().filter(|f| f.flags & F_REALM != 0).map(|f| f.realm).filter(|&r| want.get(r as usize).copied().unwrap_or(false)).collect();
+        let mut new: Vec<u16> =
+            self.frames.iter().filter(|f| f.flags & F_REALM != 0).map(|f| f.realm).filter(|&r| want.get(r as usize).copied().unwrap_or(false)).collect();
         loop {
             new.sort_unstable();
             new.dedup();

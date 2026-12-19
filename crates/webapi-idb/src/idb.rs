@@ -92,64 +92,100 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let n = rt.object();
     let keep = rt.root(n);
     let fns: Vec<(&str, u32, Box<dyn Fn(&Rc<Cx>, &mut Runtime, &rsm_js::CallInfo) -> Res<Value>>)> = vec![
-        ("send", 1, Box::new(|cx, rt, call| {
-            let it = to_item(cx, rt, call.arg(0), 0)?;
-            frame(&it, &mut cx.idb.out.borrow_mut());
-            Ok(Value::UNDEFINED)
-        })),
-        ("ser", 1, Box::new(|cx, rt, call| {
-            let items = crate::worker::serialize(cx, rt, call.arg(0), Value::UNDEFINED)?;
-            let (bytes, ports) = crate::message::encode(&items, MAX_VALUE_BYTES).map_err(|m| dom_err(cx, rt, "DataCloneError", m))?;
-            if !ports.is_empty() {
-                return Err(dom_err(cx, rt, "DataCloneError", "The object could not be cloned."));
-            }
-            if bytes.len() > MAX_VALUE_BYTES {
-                return Err(dom_err(cx, rt, "DataCloneError", "The value is too large to be stored."));
-            }
-            rt.array_buffer(&bytes).map_err(|e| cx.jerr(e))
-        })),
-        ("deser", 1, Box::new(|cx, rt, call| {
-            let Some(b) = rt.buffer_bytes(call.arg(0)).map(<[u8]>::to_vec) else { return Ok(Value::UNDEFINED) };
-            let Some(items) = crate::message::decode(&b, &[]) else { return Err(dom_err(cx, rt, "DataCloneError", "The stored value could not be read.")) };
-            let (v, _) = crate::worker::deserialize_ports(cx, rt, items)?;
-            Ok(v)
-        })),
-        ("extract", 2, Box::new(|cx, rt, call| {
-            let Some(b) = rt.buffer_bytes(call.arg(0)).map(<[u8]>::to_vec) else { return Ok(Value::NULL) };
-            let Some(path) = path_of(cx, rt, call.arg(1))? else { return Ok(Value::NULL) };
-            match extract(&b, &path, false) {
-                Extracted::None => Ok(Value::UNDEFINED),
-                Extracted::Invalid => Ok(Value::NULL),
-                Extracted::Keys(k) => match k.first() {
-                    Some(k) => from_item(cx, rt, &k.to_item()),
-                    None => Ok(Value::NULL),
-                },
-            }
-        })),
-        ("injectable", 2, Box::new(|cx, rt, call| {
-            let Some(b) = rt.buffer_bytes(call.arg(0)).map(<[u8]>::to_vec) else { return Ok(Value::FALSE) };
-            let Some(KeyPath::String(p)) = path_of(cx, rt, call.arg(1))? else { return Ok(Value::FALSE) };
-            Ok(Value::boolean(injectable(&b, &p)))
-        })),
-        ("binary", 1, Box::new(|cx, rt, call| match rt.buffer_bytes(call.arg(0)).map(<[u8]>::to_vec) {
-            Some(b) => rt.array_buffer(&b).map_err(|e| cx.jerr(e)),
-            None => Ok(Value::NULL),
-        })),
+        (
+            "send",
+            1,
+            Box::new(|cx, rt, call| {
+                let it = to_item(cx, rt, call.arg(0), 0)?;
+                frame(&it, &mut cx.idb.out.borrow_mut());
+                Ok(Value::UNDEFINED)
+            }),
+        ),
+        (
+            "ser",
+            1,
+            Box::new(|cx, rt, call| {
+                let items = crate::worker::serialize(cx, rt, call.arg(0), Value::UNDEFINED)?;
+                let (bytes, ports) = crate::message::encode(&items, MAX_VALUE_BYTES).map_err(|m| dom_err(cx, rt, "DataCloneError", m))?;
+                if !ports.is_empty() {
+                    return Err(dom_err(cx, rt, "DataCloneError", "The object could not be cloned."));
+                }
+                if bytes.len() > MAX_VALUE_BYTES {
+                    return Err(dom_err(cx, rt, "DataCloneError", "The value is too large to be stored."));
+                }
+                rt.array_buffer(&bytes).map_err(|e| cx.jerr(e))
+            }),
+        ),
+        (
+            "deser",
+            1,
+            Box::new(|cx, rt, call| {
+                let Some(b) = rt.buffer_bytes(call.arg(0)).map(<[u8]>::to_vec) else { return Ok(Value::UNDEFINED) };
+                let Some(items) = crate::message::decode(&b, &[]) else { return Err(dom_err(cx, rt, "DataCloneError", "The stored value could not be read.")) };
+                let (v, _) = crate::worker::deserialize_ports(cx, rt, items)?;
+                Ok(v)
+            }),
+        ),
+        (
+            "extract",
+            2,
+            Box::new(|cx, rt, call| {
+                let Some(b) = rt.buffer_bytes(call.arg(0)).map(<[u8]>::to_vec) else { return Ok(Value::NULL) };
+                let Some(path) = path_of(cx, rt, call.arg(1))? else { return Ok(Value::NULL) };
+                match extract(&b, &path, false) {
+                    Extracted::None => Ok(Value::UNDEFINED),
+                    Extracted::Invalid => Ok(Value::NULL),
+                    Extracted::Keys(k) => match k.first() {
+                        Some(k) => from_item(cx, rt, &k.to_item()),
+                        None => Ok(Value::NULL),
+                    },
+                }
+            }),
+        ),
+        (
+            "injectable",
+            2,
+            Box::new(|cx, rt, call| {
+                let Some(b) = rt.buffer_bytes(call.arg(0)).map(<[u8]>::to_vec) else { return Ok(Value::FALSE) };
+                let Some(KeyPath::String(p)) = path_of(cx, rt, call.arg(1))? else { return Ok(Value::FALSE) };
+                Ok(Value::boolean(injectable(&b, &p)))
+            }),
+        ),
+        (
+            "binary",
+            1,
+            Box::new(|cx, rt, call| match rt.buffer_bytes(call.arg(0)).map(<[u8]>::to_vec) {
+                Some(b) => rt.array_buffer(&b).map_err(|e| cx.jerr(e)),
+                None => Ok(Value::NULL),
+            }),
+        ),
         ("dispatch", 8, Box::new(dispatch)),
-        ("allowed", 0, Box::new(|cx, _, _| {
-            // El documento inicial en blanco de un marco no tiene canal propio con el navegador.
-            let o = cx.page.borrow().origin();
-            Ok(Value::boolean(!o.is_opaque() && !crate::blank::is_blank_frame(cx)))
-        })),
-        ("wake", 0, Box::new(|cx, _, _| {
-            cx.idb.woken.set(true);
-            schedule(cx);
-            Ok(Value::UNDEFINED)
-        })),
-        ("cleanupNeeded", 0, Box::new(|cx, _, _| {
-            cx.idb.cleanup.set(true);
-            Ok(Value::UNDEFINED)
-        })),
+        (
+            "allowed",
+            0,
+            Box::new(|cx, _, _| {
+                // El documento inicial en blanco de un marco no tiene canal propio con el navegador.
+                let o = cx.page.borrow().origin();
+                Ok(Value::boolean(!o.is_opaque() && !crate::blank::is_blank_frame(cx)))
+            }),
+        ),
+        (
+            "wake",
+            0,
+            Box::new(|cx, _, _| {
+                cx.idb.woken.set(true);
+                schedule(cx);
+                Ok(Value::UNDEFINED)
+            }),
+        ),
+        (
+            "cleanupNeeded",
+            0,
+            Box::new(|cx, _, _| {
+                cx.idb.cleanup.set(true);
+                Ok(Value::UNDEFINED)
+            }),
+        ),
     ];
     for (name, arity, f) in fns {
         let c = cx.clone();
@@ -331,7 +367,22 @@ fn drain_inner(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         }
         let Some(it) = cx.idb.inbox.borrow_mut().pop_front() else { break };
         // Sin memoria para la respuesta: su peticion recibe un error (R_ERROR) y no se queda sin resolver.
-        let v = match from_item(cx, rt, &it) { Err(e) if !cx.is_term(e) => from_item(cx, rt, &Item::List(vec![Item::Num(105.0), match &it { Item::List(l) => l.get(1).cloned().unwrap_or(Item::Null), _ => Item::Null }, Item::str("UnknownError"), Item::str("Out of memory")]))?, r => r? };
+        let v = match from_item(cx, rt, &it) {
+            Err(e) if !cx.is_term(e) => from_item(
+                cx,
+                rt,
+                &Item::List(vec![
+                    Item::Num(105.0),
+                    match &it {
+                        Item::List(l) => l.get(1).cloned().unwrap_or(Item::Null),
+                        _ => Item::Null,
+                    },
+                    Item::str("UnknownError"),
+                    Item::str("Out of memory"),
+                ]),
+            )?,
+            r => r?,
+        };
         if let Err(e) = call(cx, rt, recv, Value::UNDEFINED, &[v]) {
             if cx.is_term(e) {
                 return Err(e);
@@ -642,7 +693,8 @@ pub fn extract(value: &[u8], path: &KeyPath, multi: bool) -> Extracted {
     match path {
         KeyPath::String(s) => {
             let Some(Some(v)) = one(s) else { return Extracted::None };
-            if multi && let Val::Node(p) = &v
+            if multi
+                && let Val::Node(p) = &v
                 && let Some(p) = c.deref(*p)
                 && tag(&c.items, p) == Some(20)
             {

@@ -35,16 +35,8 @@ pub const CATS: [(&str, &str); 30] = [
     ("Co", "Private_Use"),
     ("Cn", "Unassigned"),
 ];
-const GROUPS: [(&str, &str); 8] = [
-    ("L", "Letter"),
-    ("M", "Mark"),
-    ("N", "Number"),
-    ("P", "Punctuation"),
-    ("S", "Symbol"),
-    ("Z", "Separator"),
-    ("C", "Other"),
-    ("LC", "Cased_Letter"),
-];
+const GROUPS: [(&str, &str); 8] =
+    [("L", "Letter"), ("M", "Mark"), ("N", "Number"), ("P", "Punctuation"), ("S", "Symbol"), ("Z", "Separator"), ("C", "Other"), ("LC", "Cased_Letter")];
 fn lookup(t: &[u32], shift: u32, c: u32) -> u32 {
     let i = t.partition_point(|&e| e >> shift <= c);
     if i == 0 { 0 } else { t[i - 1] & ((1 << shift) - 1) }

@@ -2,9 +2,9 @@
 //! `Document` (propio o prestado al parser) y el [`Host`] del integrador.
 
 use crate::cx::{Cx, DocSlot};
-use crate::host::Host;
 use crate::forms::ControlState;
 use crate::global::WindowOptions;
+use crate::host::Host;
 use rsm_dom::{Document, NodeId};
 use rsm_html::Parser;
 use rsm_js::{Runtime, Value};
@@ -24,7 +24,12 @@ impl Window {
         Self::build(host, options, DocSlot::Owned(Box::new(Document::new())), None)
     }
     /// Contexto de un worker dedicado: mismas clases, global `DedicatedWorkerGlobalScope`.
-    pub(crate) fn new_worker(host: Box<dyn Host>, options: WindowOptions, link: Rc<crate::worker::Child>, policies: Vec<crate::csp::Policy>) -> Result<Window, String> {
+    pub(crate) fn new_worker(
+        host: Box<dyn Host>,
+        options: WindowOptions,
+        link: Rc<crate::worker::Child>,
+        policies: Vec<crate::csp::Policy>,
+    ) -> Result<Window, String> {
         let w = Self::build(host, options, DocSlot::Owned(Box::new(Document::new())), Some(link))?;
         w.cx.page.borrow_mut().scripts.policies = policies;
         Ok(w)
@@ -496,7 +501,9 @@ impl Window {
             p.history_pos = index.min(p.history_len.saturating_sub(1));
         }
         // Cambio solo el fragmento: tambien `hashchange`, tras `popstate`.
-        let hash = new.filter(|u| u.fragment() != old.fragment() && u.without_fragment().as_str() == old.without_fragment().as_str()).map(|u| (old.as_str().to_string(), u.as_str().to_string()));
+        let hash = new
+            .filter(|u| u.fragment() != old.fragment() && u.without_fragment().as_str() == old.without_fragment().as_str())
+            .map(|u| (old.as_str().to_string(), u.as_str().to_string()));
         self.run(move |cx, rt| {
             let g = rt.global_object();
             let pos = cx.page.borrow().history_pos;

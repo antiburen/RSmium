@@ -89,13 +89,7 @@ pub fn save_file(owner: Option<&Window>, title: &str, filters: &[FileFilter], su
 }
 
 /// Como [`save_file`], empezando en la carpeta `folder` si se da.
-pub fn save_file_in(
-    owner: Option<&Window>,
-    title: &str,
-    filters: &[FileFilter],
-    suggested_name: &str,
-    folder: Option<&Path>,
-) -> io::Result<Option<PathBuf>> {
+pub fn save_file_in(owner: Option<&Window>, title: &str, filters: &[FileFilter], suggested_name: &str, folder: Option<&Path>) -> io::Result<Option<PathBuf>> {
     let name = clean_name(suggested_name);
     if let Ok(d) = FileDialog::new(Kind::Save, title, filters, &name, folder) {
         return Ok(d.show(owner)?.into_iter().next());
@@ -299,8 +293,7 @@ impl FileDialog {
         }
         if kind != Kind::Folder && !filters.is_empty() {
             let texts: Vec<(Vec<u16>, Vec<u16>)> = filters.iter().map(|f| (zstr(&f.name), zstr(&f.patterns))).collect();
-            let specs: Vec<FilterSpec> =
-                texts.iter().map(|(n, p)| FilterSpec { name: n.as_ptr(), spec: p.as_ptr() }).collect();
+            let specs: Vec<FilterSpec> = texts.iter().map(|(n, p)| FilterSpec { name: n.as_ptr(), spec: p.as_ptr() }).collect();
             let set: unsafe extern "system" fn(*mut c_void, u32, *const FilterSpec) -> HRESULT;
             // SAFETY: firmas de SetFileTypes y SetFileTypeIndex; el dialogo copia las cadenas.
             unsafe {

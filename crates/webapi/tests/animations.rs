@@ -38,7 +38,10 @@ fn animate_avanza_y_termina() {
         let m = sh.animations.borrow();
         let s = m.values().next().unwrap().as_ref().unwrap();
         assert_eq!(s.keyframes, vec![(0.0, None, "opacity:0".to_string()), (1.0, None, "opacity:1;transform:scale(2)".to_string())]);
-        assert_eq!((s.duration, s.fill, s.direction, s.easing.as_str(), s.paused, s.rate), (0.2, AnimationFillMode::Forwards, AnimationDirection::Normal, "ease-out", false, 1.0));
+        assert_eq!(
+            (s.duration, s.fill, s.direction, s.easing.as_str(), s.paused, s.rate),
+            (0.2, AnimationFillMode::Forwards, AnimationDirection::Normal, "ease-out", false, 1.0)
+        );
         assert_eq!(m.values().nth(1).unwrap(), &None, "cancelada: el motor la retira");
     }
     advance(&mut w, &sh, 100.0);
@@ -88,7 +91,10 @@ fn control_de_la_reproduccion() {
     check(&mut w, "eq(a.currentTime, 330); eq(b.playState, 'running'); eq(b.effect.getComputedTiming().progress, 0.6);");
     check(&mut w, "a.reverse(); eq(a.playbackRate, -2); a.cancel(); eq(a.playState, 'idle');");
     w.run_tasks(100);
-    check(&mut w, "eq(check(), 'AbortError'); b.finish(); eq(b.currentTime, 60); eq(b.playState, 'finished'); eq(document.getAnimations().length, 0, 'sin relleno no queda en efecto');");
+    check(
+        &mut w,
+        "eq(check(), 'AbortError'); b.finish(); eq(b.currentTime, 60); eq(b.playState, 'finished'); eq(document.getAnimations().length, 0, 'sin relleno no queda en efecto');",
+    );
     assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
 }
 

@@ -276,18 +276,11 @@ struct Scope<'a> {
 
 impl<'a> Pass<'a> {
     /// Contenedor de consultas mas cercano con ese nombre: (ancho, alto, eje en linea vertical).
-    fn container(
-        &self,
-        data: &FastMap<NodeId, ElementData>,
-        node: NodeId,
-        name: Option<&str>,
-    ) -> Option<(Option<f32>, Option<f32>, bool)> {
+    fn container(&self, data: &FastMap<NodeId, ElementData>, node: NodeId, name: Option<&str>) -> Option<(Option<f32>, Option<f32>, bool)> {
         for a in self.doc.ancestors(node) {
             let Some(d) = data.get(&a) else { continue };
             let l = &d.style.layout;
-            if l.container_type == ContainerType::Normal
-                || name.is_some_and(|n| !l.container_name.0.iter().any(|c| &*c.0 == n))
-            {
+            if l.container_type == ContainerType::Normal || name.is_some_and(|n| !l.container_name.0.iter().any(|c| &*c.0 == n)) {
                 continue;
             }
             let size = self.containers.get(&a);
@@ -301,13 +294,7 @@ impl<'a> Pass<'a> {
         None
     }
 
-    fn match_rules(
-        &mut self,
-        data: &FastMap<NodeId, ElementData>,
-        node: NodeId,
-        e: &Element,
-        visited: bool,
-    ) {
+    fn match_rules(&mut self, data: &FastMap<NodeId, ElementData>, node: NodeId, e: &Element, visited: bool) {
         self.matched.clear();
         let doc = self.doc;
         if !doc.has_shadow_trees() {
@@ -353,14 +340,7 @@ impl<'a> Pass<'a> {
         }
     }
 
-    fn match_set(
-        &mut self,
-        data: &FastMap<NodeId, ElementData>,
-        node: NodeId,
-        e: &Element,
-        visited: bool,
-        scope: Scope<'a>,
-    ) {
+    fn match_set(&mut self, data: &FastMap<NodeId, ElementData>, node: NodeId, e: &Element, visited: bool, scope: Scope<'a>) {
         let Scope { stylist, shadow, depth, set } = scope;
         match set {
             RuleSet::Own | RuleSet::NotAuthor => stylist.candidates(e, self.names, &mut self.candidates),
@@ -380,10 +360,7 @@ impl<'a> Pass<'a> {
             }
             if rule.container != 0 {
                 let chain = &stylist.containers[rule.container as usize];
-                let ok = chain.iter().all(|c| {
-                    self.container(data, node, c.name.as_deref())
-                        .is_some_and(|(w, h, vertical)| c.matches(w, h, vertical))
-                });
+                let ok = chain.iter().all(|c| self.container(data, node, c.name.as_deref()).is_some_and(|(w, h, vertical)| c.matches(w, h, vertical)));
                 if !ok {
                     continue;
                 }
@@ -422,12 +399,7 @@ impl<'a> Pass<'a> {
         list
     }
 
-    fn style_from(
-        &mut self,
-        applied: &[Applied],
-        input: &ElementInput,
-        visited: bool,
-    ) -> Rc<ComputedStyle> {
+    fn style_from(&mut self, applied: &[Applied], input: &ElementInput, visited: bool) -> Rc<ComputedStyle> {
         let root_size = input.root_font.map_or(0, |f| f.font_size.0.to_bits());
         let bits = |v: Option<f32>| v.map_or(u64::MAX, |v| u64::from(v.to_bits()));
         let extra = u64::from(root_size)
@@ -449,10 +421,7 @@ impl<'a> Pass<'a> {
             && e.extra == extra
             && e.parent.as_ref().map(Rc::as_ptr) == input.parent.map(Rc::as_ptr)
             && e.blocks.len() == applied.len()
-            && e.blocks
-                .iter()
-                .zip(applied)
-                .all(|(b, a)| Rc::ptr_eq(&b.0, &a.block) && b.1 == a.important)
+            && e.blocks.iter().zip(applied).all(|(b, a)| Rc::ptr_eq(&b.0, &a.block) && b.1 == a.important)
         {
             self.stats.shared += 1;
             self.scratch.parent_dep = e.parent_dep;
@@ -501,11 +470,8 @@ impl<'a> Pass<'a> {
         self.stats.elements += 1;
         // Declaraciones propias del elemento: atributos de presentacion y `style`.
         let mut own: Vec<Applied> = Vec::new();
-        let own_depth = if self.doc.has_shadow_trees() {
-            self.doc.containing_shadow_root(node).map_or(0, |r| crate::shadow::tree_depth(self.doc, r))
-        } else {
-            0
-        };
+        let own_depth =
+            if self.doc.has_shadow_trees() { self.doc.containing_shadow_root(node).map_or(0, |r| crate::shadow::tree_depth(self.doc, r)) } else { 0 };
         let author = move |block: Rc<DeclarationBlock>, attached: bool, order: u32| {
             let has = |i: bool| block.declarations().iter().any(|d| d.important == i);
             let present = [(false, has(false)), (true, has(true))];
@@ -524,14 +490,9 @@ impl<'a> Pass<'a> {
         let names = self.names;
         // La mayoria de elementos solo lleva atributos que nunca son de presentacion. Las
         // celdas van aparte: dependen de los de su tabla.
-        let plain =
-            |a: &Attribute| [names.class, names.id, names.style, names.href].contains(&a.name);
+        let plain = |a: &Attribute| [names.class, names.id, names.style, names.href].contains(&a.name);
         let cell = e.name == names.td || e.name == names.th;
-        let hints = if !cell && e.attributes.iter().all(plain) {
-            String::new()
-        } else {
-            presentational_hints(self.doc, node, e)
-        };
+        let hints = if !cell && e.attributes.iter().all(plain) { String::new() } else { presentational_hints(self.doc, node, e) };
         if !hints.is_empty() {
             own.extend(author(self.inline.get(&hints, self.quirks), false, 0));
         }
@@ -541,11 +502,7 @@ impl<'a> Pass<'a> {
         if let Some(b) = extra_block {
             own.extend(author(b.clone(), true, 1));
         }
-        let container = if self.containers.is_empty() {
-            (None, None)
-        } else {
-            self.container(data, node, None).map_or((None, None), |c| (c.0, c.1))
-        };
+        let container = if self.containers.is_empty() { (None, None) } else { self.container(data, node, None).map_or((None, None), |c| (c.0, c.1)) };
         let animated = self.animated.get(&node).cloned();
         let root_font = self.root_font.clone();
         let is_root = parents.style.is_none();
@@ -587,11 +544,7 @@ impl<'a> Pass<'a> {
                     PseudoElement::Marker => style.layout.display == Display::ListItem,
                     PseudoElement::Placeholder => e.is_html("input") || e.is_html("textarea"),
                     PseudoElement::FileSelectorButton => e.is_html("input"),
-                    PseudoElement::Backdrop => {
-                        e.is_html("dialog")
-                            || e.attr("popover").is_some()
-                            || self.state.state(node).contains(StateFlags::FULLSCREEN)
-                    }
+                    PseudoElement::Backdrop => e.is_html("dialog") || e.attr("popover").is_some() || self.state.state(node).contains(StateFlags::FULLSCREEN),
                     _ => true,
                 };
                 if !applies || !self.matched.iter().any(|m| m.0 == Some(pseudo)) {
@@ -599,13 +552,7 @@ impl<'a> Pass<'a> {
                 }
                 let applied = self.applied(Some(pseudo), &[]);
                 let root_font = self.root_font.clone();
-                let input = ElementInput {
-                    parent: Some(&style),
-                    root_font: root_font.as_ref(),
-                    container,
-                    animated: None,
-                    pseudo: true,
-                };
+                let input = ElementInput { parent: Some(&style), root_font: root_font.as_ref(), container, animated: None, pseudo: true };
                 let ps = self.style_from(&applied, &input, false);
                 var_refs = var_refs.union(&self.scratch.var_refs);
                 if self.scratch.own_vars.is_some() {
@@ -621,8 +568,7 @@ impl<'a> Pass<'a> {
         }
 
         // Segundo calculo, solo para pintar, dentro de enlaces visitados.
-        let is_visited_link =
-            self.state.state(node).contains(StateFlags::VISITED) && names.is_link(e);
+        let is_visited_link = self.state.state(node).contains(StateFlags::VISITED) && names.is_link(e);
         let visited = if is_visited_link || parents.visited.is_some() {
             self.match_rules(data, node, e, true);
             let applied = self.applied(None, &own);
@@ -711,12 +657,7 @@ fn inherit_change(a: &ComputedStyle, b: &ComputedStyle) -> Option<InheritChange>
 fn takes_inherited(d: &ElementData, (vars, indep, pure): &InheritChange, stamp: u32, dirty: bool) -> bool {
     let indep = *indep;
     let parent_dep = d.parent_dep && !*pure;
-    !d.var_refs.intersects(vars)
-        && d.declared_indep & indep == 0
-        && (indep == 0 || d.visited.is_none())
-        && !parent_dep
-        && d.stamp != stamp
-        && !dirty
+    !d.var_refs.intersects(vars) && d.declared_indep & indep == 0 && (indep == 0 || d.visited.is_none()) && !parent_dep && d.stamp != stamp && !dirty
 }
 
 impl StyleEngine {
@@ -759,8 +700,7 @@ impl StyleEngine {
 
     /// Hojas de `document.adoptedStyleSheets`, que van detras de las del documento.
     pub fn set_adopted_sheets(&mut self, sheets: Vec<Rc<StyleSheet>>) {
-        let same = sheets.len() == self.scoped.document.len()
-            && sheets.iter().zip(&self.scoped.document).all(|(a, b)| Rc::ptr_eq(a, b));
+        let same = sheets.len() == self.scoped.document.len() && sheets.iter().zip(&self.scoped.document).all(|(a, b)| Rc::ptr_eq(a, b));
         if !same {
             self.scoped.document = sheets;
             self.sheets_changed();
@@ -824,12 +764,7 @@ impl StyleEngine {
     }
 
     /// Inserta una hoja antes de otra ya registrada.
-    pub fn insert_sheet_before(
-        &mut self,
-        sheet: Rc<StyleSheet>,
-        origin: Origin,
-        before: SheetId,
-    ) -> SheetId {
+    pub fn insert_sheet_before(&mut self, sheet: Rc<StyleSheet>, origin: Origin, before: SheetId) -> SheetId {
         let id = SheetId(self.next_sheet);
         self.next_sheet += 1;
         let at = self.sheets.iter().position(|s| s.0 == before).unwrap_or(self.sheets.len());
@@ -1072,13 +1007,7 @@ impl StyleEngine {
     }
 
     /// Avisa de que cambio un atributo (ya aplicado en el DOM). `old` es su valor anterior.
-    pub fn attribute_changed(
-        &mut self,
-        doc: &Document,
-        node: NodeId,
-        name: &str,
-        old: Option<&str>,
-    ) {
+    pub fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>) {
         let Some(stylist) = self.deps_stylist() else { return self.invalidate_all() };
         let deps = &stylist.deps;
         let new = doc.attr(node, name);
@@ -1092,10 +1021,7 @@ impl StyleEngine {
             "class" => {
                 let (old, new) = (old.unwrap_or(""), new.unwrap_or(""));
                 let has = |set: &str, c: &str| set.split_ascii_whitespace().any(|x| x == c);
-                let changed = old
-                    .split_ascii_whitespace()
-                    .filter(|c| !has(new, c))
-                    .chain(new.split_ascii_whitespace().filter(|c| !has(old, c)));
+                let changed = old.split_ascii_whitespace().filter(|c| !has(new, c)).chain(new.split_ascii_whitespace().filter(|c| !has(old, c)));
                 for c in changed.take(MAX_SELECTOR_PARTS) {
                     flags |= deps.class(c);
                     keys.push(crate::stylist::class_key(c));
@@ -1256,14 +1182,7 @@ impl StyleEngine {
 
     /// Marca los hermanos a los que puede afectar que cambie lo que hay entre `prev` y
     /// `next` (un nodo insertado o retirado), y al padre si depende de su contenido.
-    fn structure_changed(
-        &mut self,
-        doc: &Document,
-        node: NodeId,
-        parent: Option<NodeId>,
-        prev: Option<NodeId>,
-        next: Option<NodeId>,
-    ) {
+    fn structure_changed(&mut self, doc: &Document, node: NodeId, parent: Option<NodeId>, prev: Option<NodeId>, next: Option<NodeId>) {
         let Some(stylist) = self.deps_stylist() else { return self.invalidate_all() };
         let deps = &stylist.deps;
         if deps.has && deps.may_affect_has(doc, node, next) {
@@ -1294,9 +1213,7 @@ impl StyleEngine {
                         return;
                     }
                 }
-                cur = doc
-                    .get(n)
-                    .and_then(|x| if forward { x.next_sibling() } else { x.prev_sibling() });
+                cur = doc.get(n).and_then(|x| if forward { x.next_sibling() } else { x.prev_sibling() });
             }
         };
         if deps.forward {
@@ -1318,14 +1235,7 @@ impl StyleEngine {
 
     /// Avisa de que un nodo se separo de `parent`, donde estaba entre `prev` y `next` (sus
     /// antiguos hermanos, si los tenia). Puede llamarse antes o despues de liberarlo.
-    pub fn node_removed(
-        &mut self,
-        doc: &Document,
-        parent: NodeId,
-        node: NodeId,
-        prev: Option<NodeId>,
-        next: Option<NodeId>,
-    ) {
+    pub fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>) {
         if doc.get(node).is_some() {
             if self.data.remove(&node).is_some() {
                 note(&mut self.removed, node);
@@ -1472,13 +1382,7 @@ impl StyleEngine {
             state,
             cx: MatchContext::new(doc, state),
             cx_visited,
-            env: CascadeEnv {
-                device: &self.device,
-                initial: &initial,
-                base: &self.base,
-                var_budget: &var_budget,
-                viewport_used: &viewport_used,
-            },
+            env: CascadeEnv { device: &self.device, initial: &initial, base: &self.base, var_budget: &var_budget, viewport_used: &viewport_used },
             quirks,
             cache: &mut self.cache,
             inline: &mut self.inline,
@@ -1513,8 +1417,7 @@ impl StyleEngine {
             }
             // Dentro de un subarbol sin caja no se calcula nada.
             let parent_is_element = doc.element(parent).is_some();
-            let parent_shown =
-                data.get(&parent).is_some_and(|d| d.style.layout.display != Display::None);
+            let parent_shown = data.get(&parent).is_some_and(|d| d.style.layout.display != Display::None);
             if parent_is_element && !parent_shown {
                 continue;
             }
@@ -1574,7 +1477,8 @@ impl StyleEngine {
                             d.visited = Some(Rc::new(take(v, &style, &old_custom, false)));
                         }
                         // Con variables propias, a sus hijos solo les llegan las que no tapa.
-                        let vars: Rc<[u32]> = if own_vars.is_some() && !change.0.is_empty() { style.custom.changed_vars(&old_custom).into() } else { change.0.clone() };
+                        let vars: Rc<[u32]> =
+                            if own_vars.is_some() && !change.0.is_empty() { style.custom.changed_vars(&old_custom).into() } else { change.0.clone() };
                         d.style = style;
                         d.stamp = stamp;
                         d.forced = false;
@@ -1589,21 +1493,21 @@ impl StyleEngine {
                             // Este elemento solo cambio en eso: sus hijos lo toman igual aunque pidan
                             // con `inherit` lo que no se hereda.
                             let change = (vars.clone(), change.1, true);
-                            if data.get(&c).is_some_and(|d| takes_inherited(d, &change, stamp, dirty.nodes.contains_key(&c))) { Work::Inherit(c, change) } else { Work::Enter(c, false) }
+                            if data.get(&c).is_some_and(|d| takes_inherited(d, &change, stamp, dirty.nodes.contains_key(&c))) {
+                                Work::Inherit(c, change)
+                            } else {
+                                Work::Enter(c, false)
+                            }
                         }));
                         stack[first..].reverse();
                         continue;
                     }
                 };
                 let Some(e) = doc.element(node) else { continue };
-                let parents =
-                    match doc.flat_parent(node).and_then(|p| data.get(&p)) {
-                        Some(p) => ParentStyles {
-                            style: Some(p.style.clone()),
-                            visited: p.visited.clone(),
-                        },
-                        None => ParentStyles::default(),
-                    };
+                let parents = match doc.flat_parent(node).and_then(|p| data.get(&p)) {
+                    Some(p) => ParentStyles { style: Some(p.style.clone()), visited: p.visited.clone() },
+                    None => ParentStyles::default(),
+                };
                 let mut new = pass.compute(data, node, e, &parents, None);
                 new.stamp = stamp;
                 let old = data.get(&node);
@@ -1618,26 +1522,20 @@ impl StyleEngine {
                         new.visited = Some(a.clone());
                     }
                 }
-                let same =
-                    |a: &Option<Rc<ComputedStyle>>, b: &Option<Rc<ComputedStyle>>| match (a, b) {
-                        (None, None) => true,
-                        (Some(a), Some(b)) => Rc::ptr_eq(a, b),
-                        _ => false,
-                    };
-                let changed = old.is_none_or(|o| {
-                    !Rc::ptr_eq(&o.style, &new.style) || !same(&o.visited, &new.visited)
-                });
+                let same = |a: &Option<Rc<ComputedStyle>>, b: &Option<Rc<ComputedStyle>>| match (a, b) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                    _ => false,
+                };
+                let changed = old.is_none_or(|o| !Rc::ptr_eq(&o.style, &new.style) || !same(&o.visited, &new.visited));
                 // Las unidades `rem` de todo el documento dependen de la fuente de la raiz.
-                let force = force
-                    || (root == Some(node) && old.is_some_and(|o| o.style.font != new.style.font));
+                let force = force || (root == Some(node) && old.is_some_and(|o| o.style.font != new.style.font));
                 new.forced = force;
                 let was_shown = old.is_some_and(|o| o.style.layout.display != Display::None);
                 let shown = new.style.layout.display != Display::None;
                 // Si de lo que pueden tomar los hijos no cambio nada, solo se recalculan los
                 // que dependen de algo mas (un `inherit` de una propiedad no heredada).
-                let heritable = old.is_some_and(|o| {
-                    same_heritable(&o.style, &new.style) && same(&o.visited, &new.visited)
-                });
+                let heritable = old.is_some_and(|o| same_heritable(&o.style, &new.style) && same(&o.visited, &new.visited));
                 // Solo cambiaron las variables que se heredan: cuales.
                 // Si solo cambiaron variables o propiedades independientes, cuales.
                 let inherited = match old {
@@ -1646,8 +1544,7 @@ impl StyleEngine {
                 }
                 .filter(|c| !c.0.is_empty() || c.1 != 0);
                 let containers = old.is_some_and(|o| {
-                    o.style.layout.container_type != new.style.layout.container_type
-                        || o.style.layout.container_name != new.style.layout.container_name
+                    o.style.layout.container_type != new.style.layout.container_type || o.style.layout.container_name != new.style.layout.container_name
                 });
                 data.insert(node, new);
                 note(&mut restyled, node);
@@ -1669,18 +1566,15 @@ impl StyleEngine {
                     let all = force || !was_shown || !heritable || containers;
                     let deep = force || !was_shown || containers;
                     stack.extend(
-                        doc.flat_children(node)
-                            .filter(|c| doc.element(*c).is_some())
-                            .filter(|c| all || data.get(c).is_none_or(|d| d.parent_dep))
-                            .map(|c| {
-                                if let Some(change) = inherited.as_ref().filter(|_| !deep)
-                                    && data.get(&c).is_some_and(|d| takes_inherited(d, change, stamp, dirty.nodes.contains_key(&c)))
-                                {
-                                    Work::Inherit(c, change.clone())
-                                } else {
-                                    Work::Enter(c, deep)
-                                }
-                            }),
+                        doc.flat_children(node).filter(|c| doc.element(*c).is_some()).filter(|c| all || data.get(c).is_none_or(|d| d.parent_dep)).map(|c| {
+                            if let Some(change) = inherited.as_ref().filter(|_| !deep)
+                                && data.get(&c).is_some_and(|d| takes_inherited(d, change, stamp, dirty.nodes.contains_key(&c)))
+                            {
+                                Work::Inherit(c, change.clone())
+                            } else {
+                                Work::Enter(c, deep)
+                            }
+                        }),
                     );
                     stack[first..].reverse();
                 }
@@ -1760,8 +1654,7 @@ impl StyleEngine {
             outline_color: pick(|s| &s.surround.outline_color),
             text_decoration_color: pick(|s| &s.misc.text_decoration_color),
             column_rule_color: pick(|s| &s.misc.column_rule_color),
-            caret_color: caret(v)
-                .map(|c| AbsColor { alpha: caret(n).map_or(c.alpha, |n| n.alpha), ..c }),
+            caret_color: caret(v).map(|c| AbsColor { alpha: caret(n).map_or(c.alpha, |n| n.alpha), ..c }),
         })
     }
 
@@ -1808,13 +1701,7 @@ impl StyleEngine {
             state,
             cx: MatchContext::new(doc, state),
             cx_visited: MatchContext::new(doc, state),
-            env: CascadeEnv {
-                device: &self.device,
-                initial: &initial,
-                base: &self.base,
-                var_budget: &var_budget,
-                viewport_used: &viewport_used,
-            },
+            env: CascadeEnv { device: &self.device, initial: &initial, base: &self.base, var_budget: &var_budget, viewport_used: &viewport_used },
             quirks,
             cache: &mut self.cache,
             inline: &mut self.inline,
@@ -1830,13 +1717,7 @@ impl StyleEngine {
             names: Names::get(),
         };
         let top = *chain.last()?;
-        let mut parents = ParentStyles {
-            style: doc
-                .flat_parent(top)
-                .and_then(|p| self.data.get(&p))
-                .map(|d| d.style.clone()),
-            visited: None,
-        };
+        let mut parents = ParentStyles { style: doc.flat_parent(top).and_then(|p| self.data.get(&p)).map(|d| d.style.clone()), visited: None };
         let mut result = None;
         for n in chain.into_iter().rev() {
             let e = doc.element(n)?;
@@ -1923,4 +1804,3 @@ pub fn interpolate(from: &PropertyValue, to: &PropertyValue, t: f32) -> Property
     }
     from.lerp(to, t).unwrap_or_else(|| if t < 0.5 { from.clone() } else { to.clone() })
 }
-

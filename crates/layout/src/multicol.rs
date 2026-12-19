@@ -40,11 +40,7 @@ fn fill(atoms: &[(f32, f32)], h: f32) -> Vec<f32> {
     for &(top, bottom) in atoms {
         match starts.last() {
             Some(s) if bottom - s <= h + 0.05 || top <= *s => {}
-            _ => starts.push(if starts.is_empty() {
-                atoms[0].0.min(0.0)
-            } else {
-                top
-            }),
+            _ => starts.push(if starts.is_empty() { atoms[0].0.min(0.0) } else { top }),
         }
     }
     starts
@@ -74,11 +70,7 @@ impl Engine<'_> {
         let iw = (w - e.hor()).max(0.0);
         let (n, cw) = columns(&st, iw);
         let gap = gap_of(&st, iw);
-        let inner = Constraint {
-            w: cw + e.hor(),
-            h: None,
-            ..*cs
-        };
+        let inner = Constraint { w: cw + e.hor(), h: None, ..*cs };
         let one = self.block_in(b, &inner, None, (0.0, 0.0));
 
         let mut atoms = Vec::new();
@@ -99,11 +91,7 @@ impl Engine<'_> {
             let (mut lo, mut hi) = ((total / n as f32).max(tallest).floor(), total.ceil());
             while hi - lo > 0.5 {
                 let mid = ((lo + hi) / 2.0).floor();
-                if fill(&atoms, mid).len() <= n {
-                    hi = mid
-                } else {
-                    lo = mid + 1.0
-                }
+                if fill(&atoms, mid).len() <= n { hi = mid } else { lo = mid + 1.0 }
             }
             height = if fill(&atoms, lo).len() <= n { lo } else { hi };
             height = limit.map_or(height, |l| height.min(l));
@@ -116,30 +104,17 @@ impl Engine<'_> {
         let used = (0..starts.len())
             .map(|i| {
                 let z = bottom(i);
-                atoms
-                    .iter()
-                    .filter(|a| a.0 >= starts[i] && a.0 < z)
-                    .map(|a| a.1)
-                    .fold(0.0, f32::max)
-                    - starts[i]
+                atoms.iter().filter(|a| a.0 >= starts[i] && a.0 < z).map(|a| a.1).fold(0.0, f32::max) - starts[i]
             })
             .fold(0.0, f32::max);
-        let col_h = if sequential {
-            height
-        } else {
-            used.min(height.max(used))
-        };
+        let col_h = if sequential { height } else { used.min(height.max(used)) };
 
         let h = spec.unwrap_or_else(|| self.clamp_height(b, col_h + e.ver(), cs.cb_w, cs.cb_h));
         let mut f = Frag::new(b, w, h);
         (f.border, f.padding, f.first, f.last) = (bd, pd, one.first, one.last);
         let flip = crate::engine::rtl(&st);
         let shift = |i: usize| {
-            let k = if flip {
-                n as f32 - 1.0 - i as f32
-            } else {
-                i as f32
-            };
+            let k = if flip { n as f32 - 1.0 - i as f32 } else { i as f32 };
             (k * (cw + gap), -starts[i])
         };
         // Los hijos que atraviesan un corte se parten en un fragmento por columna.
@@ -152,22 +127,14 @@ impl Engine<'_> {
             let (first, last) = (column_of(top), column_of((top + kh - 0.02).max(top)));
             if first == last || !self.breakable(k.frag) {
                 let d = shift(first);
-                kids.push(Link {
-                    x: k.x + d.0,
-                    y: k.y + d.1,
-                    ..*k
-                });
+                kids.push(Link { x: k.x + d.0, y: k.y + d.1, ..*k });
                 continue;
             }
             for (i, start) in starts.iter().enumerate().take(last + 1).skip(first) {
                 let part = self.cut(k.frag, start - top, bottom(i) - top);
                 let d = shift(i);
                 let y = (top - start).max(0.0) + e.t;
-                kids.push(Link {
-                    frag: part,
-                    x: k.x + d.0,
-                    y,
-                });
+                kids.push(Link { frag: part, x: k.x + d.0, y });
             }
         }
         if let Some(mut l) = one.lines {
@@ -187,8 +154,7 @@ impl Engine<'_> {
         f.kids = kids.into();
         if st.misc.column_rule_width.0 > 0.0 && starts.len() > 1 {
             let rule = |i: usize| (e.l + (i as f32 + 1.0) * (cw + gap) - gap / 2.0, col_h);
-            f.extra.get_or_insert_with(Default::default).rules =
-                (0..starts.len() - 1).map(rule).collect();
+            f.extra.get_or_insert_with(Default::default).rules = (0..starts.len() - 1).map(rule).collect();
         }
         self.finish_overflow(&mut f);
         let oofs = one.extra.map(|e| e.oofs).unwrap_or_default();
@@ -199,9 +165,7 @@ impl Engine<'_> {
     /// Un bloque corriente se puede cortar entre sus lineas y entre sus hijos.
     fn breakable(&self, f: u32) -> bool {
         let x = self.t.b(self.f.get(f).bx);
-        x.kind == Kind::Block
-            && !x.is(BFC | FLOAT | OOF)
-            && x.style.misc.break_inside == BreakInside::Auto
+        x.kind == Kind::Block && !x.is(BFC | FLOAT | OOF) && x.style.misc.break_inside == BreakInside::Auto
     }
 
     /// Intervalos verticales que no se pueden cortar.
@@ -260,27 +224,16 @@ impl Engine<'_> {
         for (j, k) in links.iter().enumerate() {
             let (top, h) = (k.y, self.f.get(k.frag).h);
             let inside = top >= from - 0.01 && top < to;
-            if top < to
-                && top + h > from + 0.01
-                && self.breakable(k.frag)
-                && (!inside || top + h > to)
-            {
+            if top < to && top + h > from + 0.01 && self.breakable(k.frag) && (!inside || top + h > to) {
                 let part = self.cut(k.frag, from - top, to - top);
-                kids.push(Link {
-                    frag: part,
-                    x: k.x,
-                    y: (top - a).max(0.0),
-                });
+                kids.push(Link { frag: part, x: k.x, y: (top - a).max(0.0) });
             } else if inside {
                 moved[j] = kids.len() as u32;
                 kids.push(Link { y: top - a, ..*k });
             }
         }
         if let Some((all, old)) = source {
-            for l in all
-                .iter()
-                .filter(|l| l.rect.y >= from - 0.01 && l.rect.y < to)
-            {
+            for l in all.iter().filter(|l| l.rect.y >= from - 0.01 && l.rect.y < to) {
                 let start = items.len() as u32;
                 for it in &old[l.items.start as usize..l.items.end as usize] {
                     let mut it = *it;
@@ -291,19 +244,12 @@ impl Engine<'_> {
                     items.push(it);
                 }
                 let rect = l.rect.shift(0.0, -a);
-                lines.push(Line {
-                    rect,
-                    items: start..items.len() as u32,
-                    ..l.clone()
-                });
+                lines.push(Line { rect, items: start..items.len() as u32, ..l.clone() });
             }
         }
         n.kids = kids.into();
         if !lines.is_empty() {
-            n.lines = Some(Box::new(Lines {
-                lines: lines.into(),
-                items: items.into(),
-            }));
+            n.lines = Some(Box::new(Lines { lines: lines.into(), items: items.into() }));
         }
         self.finish_overflow(&mut n);
         self.f.add(n)

@@ -8,15 +8,50 @@ const MAX_NAME: usize = 150;
 pub const PARTIAL_EXT: &str = "rsmdescarga";
 
 const RESERVED: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
-    "LPT6", "LPT7", "LPT8", "LPT9", "CONIN$", "CONOUT$", "CLOCK$",
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7",
+    "LPT8", "LPT9", "CONIN$", "CONOUT$", "CLOCK$",
 ];
 
 /// Extensiones que se ejecutan o se interpretan al abrirlas: se renombran a `.download` para
 /// que un doble clic accidental no las ejecute sin que el usuario lo decida.
 const DANGEROUS: &[&str] = &[
-    "exe", "com", "scr", "pif", "bat", "cmd", "msi", "msp", "msix", "appx", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "cpl", "lnk",
-    "url", "reg", "inf", "jar", "scf", "application", "gadget", "settingcontent-ms", "library-ms", "search-ms", "chm", "dll", "sys", "iso", "img", "vhd",
+    "exe",
+    "com",
+    "scr",
+    "pif",
+    "bat",
+    "cmd",
+    "msi",
+    "msp",
+    "msix",
+    "appx",
+    "ps1",
+    "psm1",
+    "vbs",
+    "vbe",
+    "js",
+    "jse",
+    "wsf",
+    "wsh",
+    "hta",
+    "cpl",
+    "lnk",
+    "url",
+    "reg",
+    "inf",
+    "jar",
+    "scf",
+    "application",
+    "gadget",
+    "settingcontent-ms",
+    "library-ms",
+    "search-ms",
+    "chm",
+    "dll",
+    "sys",
+    "iso",
+    "img",
+    "vhd",
     "vhdx",
 ];
 
@@ -76,10 +111,12 @@ pub fn is_attachment(v: &str) -> bool {
 pub fn sanitize(name: &str) -> String {
     // Solo el ultimo componente (por si trae rutas).
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
-    let mut s: String = base
-        .chars()
-        .map(|c| if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\u{202E}' | '\u{202D}' | '\u{200E}' | '\u{200F}') { '_' } else { c })
-        .collect();
+    let mut s: String =
+        base.chars()
+            .map(|c| {
+                if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\u{202E}' | '\u{202D}' | '\u{200E}' | '\u{200F}') { '_' } else { c }
+            })
+            .collect();
     s = s.trim().trim_end_matches(['.', ' ']).trim_start_matches('.').to_string();
     if s.is_empty() {
         s = "descarga".into();

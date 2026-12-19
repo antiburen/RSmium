@@ -14,7 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// DLL de System32 que no firma Microsoft, de los fabricantes habituales.
-const CANDIDATES: &[&str] = &["nvspcap64.dll", "nvapi64.dll", "nvcuda.dll", "igdumdim64.dll", "igd10iumd64.dll", "atiadlxx.dll", "amdihk64.dll", "aticfx64.dll"];
+const CANDIDATES: &[&str] =
+    &["nvspcap64.dll", "nvapi64.dll", "nvcuda.dll", "igdumdim64.dll", "igd10iumd64.dll", "atiadlxx.dll", "amdihk64.dll", "aticfx64.dll"];
 
 #[test]
 fn dialogs_child_entry() {
@@ -88,7 +89,9 @@ fn sandboxed_child_never_shows_error_dialogs() {
         return;
     };
     // Las tres configuraciones que se lanzan de verdad: renderer, medios y GPU.
-    for (label, base) in [("renderer", SandboxConfig::default()), ("medios", sandbox::media_config(sandbox::MediaProfile::Strict)), ("gpu", sandbox::gpu_config())] {
+    for (label, base) in
+        [("renderer", SandboxConfig::default()), ("medios", sandbox::media_config(sandbox::MediaProfile::Strict)), ("gpu", sandbox::gpu_config())]
+    {
         let cfg = SandboxConfig {
             args: ["dialogs_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
             limits: Limits::default(),

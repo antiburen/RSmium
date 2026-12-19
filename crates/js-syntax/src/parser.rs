@@ -169,14 +169,7 @@ fn parse_with(src: &[u16], goal: &Goal, strict: bool, max_depth: u32, lazy: bool
         lx: Lexer::new(src, module || matches!(goal, Goal::Lazy(g) if g.module)),
         tok: Token { t: T::Eof, start: 0, end: 0, nl: false, esc: false, legacy: false, name: 0, raw: 0, num: 0.0 },
         prev_end: 0,
-        ast: Ast {
-            nodes: vec![Node::Nil],
-            pos: vec![0],
-            funcs: Vec::new(),
-            scopes: Vec::new(),
-            exports: Vec::new(),
-            module: ModuleAst::default(),
-        },
+        ast: Ast { nodes: vec![Node::Nil], pos: vec![0], funcs: Vec::new(), scopes: Vec::new(), exports: Vec::new(), module: ModuleAst::default() },
         extra: Vec::new(),
         stack: Vec::new(),
         fc: FnCtx {
@@ -401,16 +394,12 @@ impl Parser<'_> {
         let parent = self.stack.last().map(|&p| p as usize);
         let ex = std::mem::take(&mut self.extra[id]);
         let kind = self.ast.scopes[id].kind;
-        let fn_level = !matches!(
-            kind,
-            ScopeKind::Block | ScopeKind::Switch | ScopeKind::Catch | ScopeKind::Class | ScopeKind::With
-        );
+        let fn_level = !matches!(kind, ScopeKind::Block | ScopeKind::Switch | ScopeKind::Catch | ScopeKind::Class | ScopeKind::With);
         for (name, n) in ex.annexb {
             let existing = self.ast.scopes[id].find(name).map(|i| self.ast.scopes[id].decls[i].kind);
             if fn_level {
                 // Con parametros en ambito aparte tambien cuentan sus nombres.
-                let in_params = kind == ScopeKind::Body
-                    && parent.is_some_and(|p| self.ast.scopes[p].find(name).is_some());
+                let in_params = kind == ScopeKind::Body && parent.is_some_and(|p| self.ast.scopes[p].find(name).is_some());
                 if !in_params && !existing.is_some_and(|k| k.lexical() || k == DeclKind::Param) {
                     self.ast.scopes[id].add(name, DeclKind::Var);
                     self.annexb.insert(n);
@@ -458,10 +447,7 @@ impl Parser<'_> {
             }
         }
         // `arguments` mapeado: los parametros se comparten mediante celdas.
-        if kind == ScopeKind::Function
-            && !sc.strict
-            && sc.find(K_ARGUMENTS).is_some_and(|i| sc.decls[i].kind == DeclKind::Implicit)
-        {
+        if kind == ScopeKind::Function && !sc.strict && sc.find(K_ARGUMENTS).is_some_and(|i| sc.decls[i].kind == DeclKind::Implicit) {
             for d in sc.decls.iter_mut().filter(|d| d.kind == DeclKind::Param) {
                 d.captured = true;
             }
@@ -525,11 +511,7 @@ impl Parser<'_> {
         let sc = &self.ast.scopes[c];
         if let Some(i) = sc.find(name) {
             let old = sc.decls[i].kind;
-            if !(old == DeclKind::BlockFunc
-                && kind == DeclKind::BlockFunc
-                && !self.fc.strict
-                && sc.kind != ScopeKind::Module)
-            {
+            if !(old == DeclKind::BlockFunc && kind == DeclKind::BlockFunc && !self.fc.strict && sc.kind != ScopeKind::Module) {
                 return self.dup(name, pos);
             }
         }
@@ -1016,22 +998,12 @@ impl Parser<'_> {
                             None => return err(pos, format!("Undefined label '{}'", self.lx.names.text(n))),
                             Some((_, false)) if !is_break => {
                                 let n = self.lx.names.text(n);
-                                return err(
-                                    pos,
-                                    format!("Illegal continue statement: '{n}' does not denote an iteration statement"),
-                                );
+                                return err(pos, format!("Illegal continue statement: '{n}' does not denote an iteration statement"));
                             }
                             _ => label = Some(n),
                         }
                     } else if self.fc.loops == 0 && !(is_break && self.fc.switches > 0) {
-                        return err(
-                            start,
-                            if is_break {
-                                "Illegal break statement"
-                            } else {
-                                "Illegal continue statement: no surrounding iteration statement"
-                            },
-                        );
+                        return err(start, if is_break { "Illegal break statement" } else { "Illegal continue statement: no surrounding iteration statement" });
                     }
                     self.semicolon()?;
                     let n = if is_break { Node::Break(label) } else { Node::Continue(label) };
@@ -1212,8 +1184,7 @@ impl Parser<'_> {
                 Some(VarKind::Const)
             } else if self.kw(K_LET) && {
                 let p = self.peek()?;
-                matches!(p.t, T::LBracket | T::LBrace)
-                    || p.t == T::Name && !(p.name == K_IN || p.name == K_OF && !self.let_of()?)
+                matches!(p.t, T::LBracket | T::LBrace) || p.t == T::Name && !(p.name == K_IN || p.name == K_OF && !self.let_of()?)
             } {
                 Some(VarKind::Let)
             } else {
@@ -1246,10 +1217,7 @@ impl Parser<'_> {
                     return err(istart, "Invalid left-hand side in for-loop: Must have a single binding.");
                 }
                 if v[0].1 != NIL {
-                    let annexb = !is_of
-                        && *k == VarKind::Var
-                        && !self.fc.strict
-                        && matches!(self.ast.get(v[0].0), Node::Ident(_));
+                    let annexb = !is_of && *k == VarKind::Var && !self.fc.strict && matches!(self.ast.get(v[0].0), Node::Ident(_));
                     if !annexb {
                         return err(istart, "for-in/of loop variable declaration may not have an initializer.");
                     }
@@ -1553,15 +1521,7 @@ impl Parser<'_> {
 
     // ---- funciones ----
     /// Parametros y cuerpo; el token actual es `(`.
-    fn function(
-        &mut self,
-        name: Option<Name>,
-        kind: FuncKind,
-        is_async: bool,
-        is_gen: bool,
-        start: u32,
-        brace: Option<u32>,
-    ) -> PResult<FuncId> {
+    fn function(&mut self, name: Option<Name>, kind: FuncKind, is_async: bool, is_gen: bool, start: u32, brace: Option<u32>) -> PResult<FuncId> {
         let method = !matches!(kind, FuncKind::Normal);
         let fc = FnCtx {
             is_async,
@@ -1692,10 +1652,7 @@ impl Parser<'_> {
             self.prev_end = end;
         }
         let end = self.prev_end;
-        let length = params
-            .iter()
-            .position(|&p| matches!(self.ast.get(p), Node::Default(..) | Node::Rest(_)))
-            .unwrap_or(params.len()) as u32;
+        let length = params.iter().position(|&p| matches!(self.ast.get(p), Node::Default(..) | Node::Rest(_))).unwrap_or(params.len()) as u32;
         let strict = self.fc.strict;
         let mut free = Vec::new();
         self.close_free(Some(&mut free))?;
@@ -1850,26 +1807,10 @@ impl Parser<'_> {
         }
         self.close()?;
         self.fc.strict = old_strict;
-        Ok(Class {
-            name,
-            heritage,
-            ctor,
-            members: members.into(),
-            inst_init: funcs[0],
-            static_init: funcs[1],
-            scope,
-            start,
-            end,
-        })
+        Ok(Class { name, heritage, ctor, members: members.into(), inst_init: funcs[0], static_init: funcs[1], scope, start, end })
     }
 
-    fn member(
-        &mut self,
-        members: &mut Vec<Member>,
-        ctor: &mut FuncId,
-        inits: &mut [Option<(ScopeId, Vec<N>)>; 2],
-        derived: bool,
-    ) -> PResult<()> {
+    fn member(&mut self, members: &mut Vec<Member>, ctor: &mut FuncId, inits: &mut [Option<(ScopeId, Vec<N>)>; 2], derived: bool) -> PResult<()> {
         let mut start = self.tok.start;
         let ends = |t: T| matches!(t, T::LParen | T::Assign | T::Semi | T::RBrace);
         let mut is_static = false;
@@ -1927,11 +1868,7 @@ impl Parser<'_> {
             if is_ctor && (!plain || *ctor != NO_FUNC) {
                 return err(
                     kt.start,
-                    if plain {
-                        "A class may only have one constructor"
-                    } else {
-                        "Class constructor may not be an accessor, generator or async"
-                    },
+                    if plain { "A class may only have one constructor" } else { "Class constructor may not be an accessor, generator or async" },
                 );
             }
             if is_static && is_name(K_PROTOTYPE) {
@@ -2090,10 +2027,7 @@ impl Parser<'_> {
         let sc = &mut self.ast.scopes[c];
         if let Some(i) = sc.find(n) {
             let d = &mut sc.decls[i];
-            let pair = matches!(
-                (d.kind, kind),
-                (DeclKind::PrivGet, DeclKind::PrivSet) | (DeclKind::PrivSet, DeclKind::PrivGet)
-            );
+            let pair = matches!((d.kind, kind), (DeclKind::PrivGet, DeclKind::PrivSet) | (DeclKind::PrivSet, DeclKind::PrivGet));
             if !pair || d.is_static != is_static {
                 return self.dup(n, pos);
             }
@@ -2175,8 +2109,7 @@ impl Parser<'_> {
     }
 
     fn is_arrow(&self, n: N) -> bool {
-        matches!(self.ast.get(n), &Node::Func(f) if self.ast.funcs[f as usize].kind == FuncKind::Arrow)
-            && !self.ast.is_paren(n)
+        matches!(self.ast.get(n), &Node::Func(f) if self.ast.funcs[f as usize].kind == FuncKind::Arrow) && !self.ast.is_paren(n)
     }
     fn note_await(&mut self) {
         if self.await_pos == u32::MAX {
@@ -2262,10 +2195,7 @@ impl Parser<'_> {
     fn yield_expr(&mut self, start: u32) -> PResult<N> {
         self.note_await();
         self.next()?;
-        if self.tok.nl || matches!(self.tok.t, T::RParen | T::RBracket | T::RBrace | T::Comma | T::Semi | T::Colon | T::Eof)
-            || self.kw(K_IN)
-            || self.kw(K_OF)
-        {
+        if self.tok.nl || matches!(self.tok.t, T::RParen | T::RBracket | T::RBrace | T::Comma | T::Semi | T::Colon | T::Eof) || self.kw(K_IN) || self.kw(K_OF) {
             return Ok(self.node(Node::Yield(NIL), start));
         }
         if self.eat(T::Op(BinOp::Mul))? {

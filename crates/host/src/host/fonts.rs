@@ -70,14 +70,10 @@ impl FontServer {
         let (tx, rx) = mpsc::channel::<Job>();
         let _ = std::thread::Builder::new().name("rsm-fonts".into()).spawn(move || {
             while let Ok((file, process, chan)) = rx.recv() {
-                let shared = (file < files)
-                    .then(|| source.path(file))
-                    .flatten()
-                    .and_then(map)
-                    .and_then(|m| {
-                        let h = m.share_with(process.as_handle(), SharedAccess::ReadOnly).ok()?;
-                        Some((h.0, m.len() as u64))
-                    });
+                let shared = (file < files).then(|| source.path(file)).flatten().and_then(map).and_then(|m| {
+                    let h = m.share_with(process.as_handle(), SharedAccess::ReadOnly).ok()?;
+                    Some((h.0, m.len() as u64))
+                });
                 let _ = chan.send(ToRenderer::FontData { file, shared }.encode());
             }
         });

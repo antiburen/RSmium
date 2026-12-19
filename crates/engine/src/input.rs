@@ -136,7 +136,9 @@ impl Doc {
     fn link_of(&self, n: NodeId) -> Option<(NodeId, Url)> {
         let doc = self.dom.doc();
         let a = std::iter::once(n).chain(doc.ancestors(n)).find(|a| {
-            doc.element(*a).is_some_and(|e| ((e.is_html("a") || e.is_html("area")) || (e.namespace == Namespace::Svg && e.name == *"a")) && e.attributes.iter().any(|x| x.name == *"href"))
+            doc.element(*a).is_some_and(|e| {
+                ((e.is_html("a") || e.is_html("area")) || (e.namespace == Namespace::Svg && e.name == *"a")) && e.attributes.iter().any(|x| x.name == *"href")
+            })
         })?;
         let href = doc.element(a)?.attributes.iter().find(|x| x.name == *"href").map(|x| &*x.value)?;
         Some((a, self.base.join(trim(href)).ok()?))
@@ -812,7 +814,11 @@ impl Doc {
             self.go_to_fragment(&url);
             return;
         }
-        self.go(host, target, NavigationRequest { url: url.into_string(), method: "GET", body: None, content_type: None, disposition, user_gesture: true, replace: false });
+        self.go(
+            host,
+            target,
+            NavigationRequest { url: url.into_string(), method: "GET", body: None, content_type: None, disposition, user_gesture: true, replace: false },
+        );
     }
 
     /// Marca y muestra el destino del fragmento de `url`.
@@ -822,7 +828,10 @@ impl Doc {
         let Some(root) = doc.document_element() else { return };
         let raw = url.fragment().unwrap_or("");
         let name = rsm_url::percent::percent_decode_str(raw);
-        let by = |id: &str| doc.element_by_id(id).or_else(|| doc.descendants(doc.root()).find(|n| doc.element(*n).is_some_and(|e| e.is_html("a") && e.attr("name") == Some(id))));
+        let by = |id: &str| {
+            doc.element_by_id(id)
+                .or_else(|| doc.descendants(doc.root()).find(|n| doc.element(*n).is_some_and(|e| e.is_html("a") && e.attr("name") == Some(id))))
+        };
         let target = if raw.is_empty() { None } else { by(raw).or_else(|| by(&name)) };
         self.view.set_target(doc, target);
         match target {
@@ -964,7 +973,10 @@ impl Doc {
         let doc2 = self.dom.doc();
         let s = self.view.env.px();
         let link = self.link_of(h.element).filter(|l| matches!(l.1.scheme(), "http" | "https"));
-        let image = std::iter::once(h.element).chain(doc2.ancestors(h.element)).take(4).find_map(|n| self.view.shared.nodes.borrow().get(&n).map(|i| i.key.to_string()));
+        let image = std::iter::once(h.element)
+            .chain(doc2.ancestors(h.element))
+            .take(4)
+            .find_map(|n| self.view.shared.nodes.borrow().get(&n).map(|i| i.key.to_string()));
         let field = Some(h.element).filter(|n| self.kind(*n).is_some_and(Kind::is_text));
         let mut menu = ContextMenu {
             x: (x * s) as i32,
@@ -984,7 +996,15 @@ impl Doc {
                 let visible = c.kind != Kind::Password;
                 menu.editable = writable;
                 menu.selection = if visible { truncate(c.edit.selected(), 65_536).to_string() } else { String::new() };
-                menu.flags = EditFlags { undo: writable && c.edit.can_undo(), redo: writable && c.edit.can_redo(), cut: writable && sel && visible, copy: sel && visible, paste: writable, delete: writable && sel, select_all: true };
+                menu.flags = EditFlags {
+                    undo: writable && c.edit.can_undo(),
+                    redo: writable && c.edit.can_redo(),
+                    cut: writable && sel && visible,
+                    copy: sel && visible,
+                    paste: writable,
+                    delete: writable && sel,
+                    select_all: true,
+                };
             }
         } else {
             menu.flags.copy = !menu.selection.is_empty();
@@ -1045,7 +1065,9 @@ impl Doc {
             let doc = self.dom.doc();
             let kind = self.kind(n);
             match (kind, key) {
-                (Some(Kind::Check), Key::Space) | (Some(Kind::Radio), Key::Space) | (Some(Kind::Submit | Kind::Reset | Kind::Button | Kind::ImageButton), Key::Space | Key::Enter) => {
+                (Some(Kind::Check), Key::Space)
+                | (Some(Kind::Radio), Key::Space)
+                | (Some(Kind::Submit | Kind::Reset | Kind::Button | Kind::ImageButton), Key::Space | Key::Enter) => {
                     if self.dispatch(n, DomEvent::Mouse { kind: "click", x: 0.0, y: 0.0, button: 0, clicks: 1 }) {
                         self.activate(host, n, mods, true);
                     }
@@ -1099,7 +1121,9 @@ impl Doc {
                     }
                     return;
                 }
-                (None, Key::Enter) | (None, Key::Space) if doc.element(n).is_some_and(|e| e.is_html("summary")) || (key == Key::Enter && self.link_of(n).is_some()) => {
+                (None, Key::Enter) | (None, Key::Space)
+                    if doc.element(n).is_some_and(|e| e.is_html("summary")) || (key == Key::Enter && self.link_of(n).is_some()) =>
+                {
                     if self.dispatch(n, DomEvent::Mouse { kind: "click", x: 0.0, y: 0.0, button: 0, clicks: 1 }) {
                         self.activate(host, n, mods, true);
                     }
@@ -1153,9 +1177,14 @@ impl Doc {
                 let forward = key == Key::Right;
                 let at_edge = if forward { f.offset >= t.len() } else { f.offset == 0 };
                 if at_edge {
-                    selection::neighbor(doc, &self.view.styles, f.node, forward).map(|n| TextPosition { node: n, offset: if forward { 0 } else { text(n).len() } })
+                    selection::neighbor(doc, &self.view.styles, f.node, forward)
+                        .map(|n| TextPosition { node: n, offset: if forward { 0 } else { text(n).len() } })
                 } else {
-                    let o = if forward { rsm_text::unicode::segment::next_grapheme_boundary(t, f.offset) } else { rsm_text::unicode::segment::prev_grapheme_boundary(t, f.offset) };
+                    let o = if forward {
+                        rsm_text::unicode::segment::next_grapheme_boundary(t, f.offset)
+                    } else {
+                        rsm_text::unicode::segment::prev_grapheme_boundary(t, f.offset)
+                    };
                     Some(TextPosition { node: f.node, offset: o })
                 }
             }
@@ -1191,7 +1220,8 @@ impl Doc {
                     continue;
                 }
             }
-            let visible = self.view.styles.style(n).is_some_and(|s| s.inherited.visibility == rsm_css::values::Visibility::Visible) && self.view.layout.bounding_client_rect(n).is_some();
+            let visible = self.view.styles.style(n).is_some_and(|s| s.inherited.visibility == rsm_css::values::Visibility::Visible)
+                && self.view.layout.bounding_client_rect(n).is_some();
             if visible {
                 let t = index(n);
                 order.push((if t > 0 { t } else { i32::MAX }, i, n));
@@ -1340,7 +1370,9 @@ impl Doc {
                 let t = self.selected_text();
                 if !t.is_empty() {
                     host.clipboard_write(command_id, &t);
-                    if command == EditCommand::Cut && let Some(n) = writable {
+                    if command == EditCommand::Cut
+                        && let Some(n) = writable
+                    {
                         let changed = self.view.shared.forms.borrow_mut().get_mut(n).is_some_and(|c| c.edit.insert("", None));
                         self.after_edit(n, changed);
                     }
@@ -1359,7 +1391,13 @@ impl Doc {
             }
             EditCommand::Undo | EditCommand::Redo => {
                 if let Some(n) = writable {
-                    let changed = self.view.shared.forms.borrow_mut().get_mut(n).is_some_and(|c| if command == EditCommand::Undo { c.edit.undo() } else { c.edit.redo() });
+                    let changed = self
+                        .view
+                        .shared
+                        .forms
+                        .borrow_mut()
+                        .get_mut(n)
+                        .is_some_and(|c| if command == EditCommand::Undo { c.edit.undo() } else { c.edit.redo() });
                     self.after_edit(n, changed);
                 }
             }

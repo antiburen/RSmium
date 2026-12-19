@@ -480,7 +480,11 @@ fn window_post_message(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
             let items = cell.borrow_mut().take().unwrap_or_default();
             let g = rt.global_object();
             let src = source.as_ref().map_or(g, |s| s.get(rt));
-            let (d, ports) = match crate::worker::deserialize_ports(cx, rt, items) { Ok(x) => x, Err(e) if cx.is_term(e) => return Err(e), Err(_) => return crate::events::fire(cx, rt, crate::events::Tgt::Window, "messageerror", false, false, true).map(|_| ()) };
+            let (d, ports) = match crate::worker::deserialize_ports(cx, rt, items) {
+                Ok(x) => x,
+                Err(e) if cx.is_term(e) => return Err(e),
+                Err(_) => return crate::events::fire(cx, rt, crate::events::Tgt::Window, "messageerror", false, false, true).map(|_| ()),
+            };
             deliver_message_ports(cx, rt, g, d, &origin_s, src, &ports)
         }),
     );
@@ -722,7 +726,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let id = p.ev.next_timer;
             p.ev.timers.insert(id, Timer { due: now + ms, interval: None, nesting: 0, cb, args });
             Ok(s)
-        })        .static_method("any", 1, |cx, rt, call| {
+        })
+        .static_method("any", 1, |cx, rt, call| {
             let list = list_from(cx, rt, call.arg(0), 1 << 16)?;
             let s = new_signal(cx, rt)?;
             for v in &list {

@@ -51,8 +51,21 @@ impl Net {
         for (id, r) in reqs.iter().rev() {
             match self.files.get(&r.url) {
                 Some(src) => {
-                    let mime = if r.url.ends_with(".json") { "application/json" } else if r.url.ends_with(".txt") { "text/plain" } else { "text/javascript" };
-                    let head = ResponseHead { url: r.url.clone(), status: 200, status_text: "OK".into(), headers: vec![("Content-Type".into(), format!("{mime}; charset=utf-8"))], response_type: "cors".into(), redirected: false };
+                    let mime = if r.url.ends_with(".json") {
+                        "application/json"
+                    } else if r.url.ends_with(".txt") {
+                        "text/plain"
+                    } else {
+                        "text/javascript"
+                    };
+                    let head = ResponseHead {
+                        url: r.url.clone(),
+                        status: 200,
+                        status_text: "OK".into(),
+                        headers: vec![("Content-Type".into(), format!("{mime}; charset=utf-8"))],
+                        response_type: "cors".into(),
+                        redirected: false,
+                    };
                     self.w.fetch_response(*id, &head);
                     self.w.fetch_data(*id, src.as_bytes());
                     self.w.fetch_finished(*id, true);
@@ -102,7 +115,11 @@ fn orden_con_los_clasicos() {
 #[test]
 fn grafo_compartido_y_peticiones() {
     let html = "<!DOCTYPE html><script>var log = []</script><script type=module src=a.js crossorigin=use-credentials></script><script type=module>import { n } from './c.js'; log.push(n.k)</script>";
-    let files = [("a.js", "import './b.js'; import './c.js'; log.push('a')"), ("b.js", "import { n } from './c.js'; n.k++; log.push('b')"), ("c.js", "export const n = { k: 1 }; log.push('c')")];
+    let files = [
+        ("a.js", "import './b.js'; import './c.js'; log.push('a')"),
+        ("b.js", "import { n } from './c.js'; n.k++; log.push('b')"),
+        ("c.js", "export const n = { k: 1 }; log.push('c')"),
+    ];
     let mut n = run(html, &files);
     assert_eq!(n.log(), "c,b,a,2");
     // Cada modulo se pide una vez, con CORS.
@@ -130,7 +147,19 @@ fn errores() {
     let mut n = run(html, &[("sintaxis.js", "let let"), ("ok.js", "export let n"), ("tipo.txt", "log.push('no')")]);
     let log = n.log();
     let find = |s: &str| log.find(s).unwrap_or_else(|| panic!("falta {s} en {log}"));
-    let order = ["E1", "E2", "SyntaxError", "L3", "does not provide an export named 'nada'", "Failed to resolve module specifier \"desnudo\"", "E4", "lanzado", "tarde", "fin"].map(find);
+    let order = [
+        "E1",
+        "E2",
+        "SyntaxError",
+        "L3",
+        "does not provide an export named 'nada'",
+        "Failed to resolve module specifier \"desnudo\"",
+        "E4",
+        "lanzado",
+        "tarde",
+        "fin",
+    ]
+    .map(find);
     assert!(order.is_sorted(), "{log}");
     assert!(!log.contains("no,"), "{log}");
 }
@@ -141,7 +170,12 @@ fn importacion_dinamica_y_meta() {
         <script src=/js/c.js></script>
         <script type=module>log.push(import.meta.url, import.meta.resolve('./x')); import('./no.js').catch(e => log.push(e.name)); import('nada').catch(e => log.push(e.name));
         const j = await import('./j.json', { with: { type: 'json' } }); log.push(j.default.v)</script>";
-    let files = [("base/d.js", "export default 'd'; export const url = import.meta.url"), ("js/c.js", "import('./e.js').then(m => log.push(m.e))"), ("js/e.js", "export let e = 'e'"), ("base/j.json", "{\"v\": 7}")];
+    let files = [
+        ("base/d.js", "export default 'd'; export const url = import.meta.url"),
+        ("js/c.js", "import('./e.js').then(m => log.push(m.e))"),
+        ("js/e.js", "export let e = 'e'"),
+        ("base/j.json", "{\"v\": 7}"),
+    ];
     let mut n = run(html, &files);
     let log = n.log();
     let mut parts: Vec<&str> = log.split(',').collect();
@@ -179,7 +213,12 @@ fn csp_en_cada_modulo() {
         <script type=module>log.push('NO')</script>
         <script type=module nonce=n src=https://otro.test/raiz.js></script>
         <script type=module src=/propio.js onerror="1"></script>"#;
-    let files = [("https://otro.test/raiz.js", "import './hijo.js'; log.push('raiz')"), ("https://otro.test/hijo.js", "log.push('hijo')"), ("propio.js", "import 'https://otro.test/raiz2.js'; log.push('NO')"), ("https://otro.test/x.js", "log.push('x')")];
+    let files = [
+        ("https://otro.test/raiz.js", "import './hijo.js'; log.push('raiz')"),
+        ("https://otro.test/hijo.js", "log.push('hijo')"),
+        ("propio.js", "import 'https://otro.test/raiz2.js'; log.push('NO')"),
+        ("https://otro.test/x.js", "log.push('x')"),
+    ];
     let mut n = Net::new(html, &files, &["script-src 'self' 'nonce-n'"]);
     n.settle();
     let log = n.log();
@@ -188,14 +227,21 @@ fn csp_en_cada_modulo() {
     assert!(!n.urls().iter().any(|u| u.contains("raiz2")));
     assert!(errors(&n.sh).iter().any(|e| e.contains("raiz2.js") && e.contains("Content Security Policy")));
     // `strict-dynamic`: lo que importa un script de confianza se admite.
-    let mut n = Net::new("<!DOCTYPE html><script nonce=n>var log = []; import('https://otro.test/hijo.js')</script>", &files, &["script-src 'nonce-n' 'strict-dynamic'"]);
+    let mut n = Net::new(
+        "<!DOCTYPE html><script nonce=n>var log = []; import('https://otro.test/hijo.js')</script>",
+        &files,
+        &["script-src 'nonce-n' 'strict-dynamic'"],
+    );
     n.settle();
     assert_eq!(n.log(), "hijo");
 }
 
 #[test]
 fn insertados_por_script_y_precarga() {
-    let mut n = run("<!DOCTYPE html><script>var log = []</script><link id=l rel=modulepreload href=p.js><body>", &[("p.js", "log.push('p')"), ("q.js", "import './p.js'; log.push('q')"), ("r.js", "log.push('r')")]);
+    let mut n = run(
+        "<!DOCTYPE html><script>var log = []</script><link id=l rel=modulepreload href=p.js><body>",
+        &[("p.js", "log.push('p')"), ("q.js", "import './p.js'; log.push('q')"), ("r.js", "log.push('r')")],
+    );
     js(&mut n.w, "document.getElementById('l').onload = () => log.push('precargado'); 0");
     let link = n.w.document().element_by_id("l").unwrap();
     n.w.preload_module(link);

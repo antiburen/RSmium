@@ -450,7 +450,14 @@ impl Composer {
         let full = IRect::new(0, 0, f.width as i32, f.height as i32);
         let shown = self.shown.replace((f.clone(), self.at));
         let (scroll, mut zones) = match &shown {
-            Some((old, at)) if (old.width, old.height, old.area) == (f.width, f.height, f.area) && !f.unmarked() && !old.unmarked() && old.list.background == f.list.background => changes(old, *at, &f, self.at, full),
+            Some((old, at))
+                if (old.width, old.height, old.area) == (f.width, f.height, f.area)
+                    && !f.unmarked()
+                    && !old.unmarked()
+                    && old.list.background == f.list.background =>
+            {
+                changes(old, *at, &f, self.at, full)
+            }
             _ => (None, vec![full]),
         };
         zones = zones.iter().map(|z| z.intersect(&full)).filter(|z| !z.is_empty()).collect();
@@ -465,7 +472,15 @@ impl Composer {
             moves.push((m.item, Point::new((a.0 - b.0) as f32, (a.1 - b.1) as f32)));
         }
         // Un fondo con filtro que se repinta necesita tambien lo que tiene alrededor.
-        let around: Vec<IRect> = f.marks.iter().filter(|m| m.backdrop).map(|m| (m.bounds, of(m.space))).map(|(b, d)| b.translate(d.0, d.1)).filter(|b| zones.iter().any(|z| z.intersects(b))).map(|b| b.inflate(BACKDROP_REACH)).collect();
+        let around: Vec<IRect> = f
+            .marks
+            .iter()
+            .filter(|m| m.backdrop)
+            .map(|m| (m.bounds, of(m.space)))
+            .map(|(b, d)| b.translate(d.0, d.1))
+            .filter(|b| zones.iter().any(|z| z.intersects(b)))
+            .map(|b| b.inflate(BACKDROP_REACH))
+            .collect();
         let mut skip: Vec<(u32, u32)> = Vec::new();
         for m in &f.marks {
             let d = of(m.space);
@@ -533,7 +548,12 @@ fn changes(old: &Frame, from: (f32, f32), new: &Frame, to: (f32, f32), full: IRe
         // Si se habia llegado mas alla de lo grabado, ahi solo habia fondo.
         let d = old.shift(0, from);
         let c = old.cover.translate(d.0 + by.0, d.1 + by.1);
-        for gap in [IRect::from_ltrb(a.x, a.y, a.right(), c.y), IRect::from_ltrb(a.x, c.bottom(), a.right(), a.bottom()), IRect::from_ltrb(a.x, a.y, c.x, a.bottom()), IRect::from_ltrb(c.right(), a.y, a.right(), a.bottom())] {
+        for gap in [
+            IRect::from_ltrb(a.x, a.y, a.right(), c.y),
+            IRect::from_ltrb(a.x, c.bottom(), a.right(), a.bottom()),
+            IRect::from_ltrb(a.x, a.y, c.x, a.bottom()),
+            IRect::from_ltrb(c.right(), a.y, a.right(), a.bottom()),
+        ] {
             zones.add(gap.intersect(&a));
         }
     }

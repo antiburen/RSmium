@@ -8,9 +8,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rsm_dom::{XLINK_NAMESPACE, XML_NAMESPACE, XMLNS_NAMESPACE, Atom, Attribute, Document, Element, Namespace, NodeData, NodeId, QuirksMode, ShadowMode, ShadowRoot};
+use rsm_dom::{
+    Atom, Attribute, Document, Element, Namespace, NodeData, NodeId, QuirksMode, ShadowMode, ShadowRoot, XLINK_NAMESPACE, XML_NAMESPACE, XMLNS_NAMESPACE,
+};
 
-use crate::tags::{adjust_foreign_attr, adjust_svg_attr, adjust_svg_tag, N};
+use crate::tags::{N, adjust_foreign_attr, adjust_svg_attr, adjust_svg_tag};
 use crate::tokenizer::{Attr, Doctype, State, Tag, Token};
 
 /// Profundidad maxima de la pila de elementos abiertos (y por tanto del arbol de elementos),
@@ -99,19 +101,9 @@ impl Entry {
 
     fn is_scope_boundary(&self) -> bool {
         match self.ns {
-            Namespace::Html => matches!(
-                self.local,
-                N::Applet
-                    | N::Caption
-                    | N::Html
-                    | N::Table
-                    | N::Td
-                    | N::Th
-                    | N::Marquee
-                    | N::Object
-                    | N::Select
-                    | N::Template
-            ),
+            Namespace::Html => {
+                matches!(self.local, N::Applet | N::Caption | N::Html | N::Table | N::Td | N::Th | N::Marquee | N::Object | N::Select | N::Template)
+            }
             _ => self.is_special(),
         }
     }
@@ -239,24 +231,12 @@ impl TreeBuilder {
     pub(crate) fn init_fragment(&mut self, doc: &mut Document, context: NodeId) -> (NodeId, State) {
         let ctx = match doc.element(context) {
             Some(e) => entry_for(context, e),
-            None => Entry {
-                id: context,
-                ns: Namespace::Html,
-                local: N::Body,
-                name: Atom::new("body"),
-                html_annotation: false,
-            },
+            None => Entry { id: context, ns: Namespace::Html, local: N::Body, name: Atom::new("body"), html_annotation: false },
         };
         let root = doc.create_element("html");
         let fragment = doc.create(NodeData::DocumentFragment);
         self.fragment_root = Some((root, fragment));
-        self.push(Entry {
-            id: root,
-            ns: Namespace::Html,
-            local: N::Html,
-            name: Atom::new("html"),
-            html_annotation: false,
-        });
+        self.push(Entry { id: root, ns: Namespace::Html, local: N::Html, name: Atom::new("html"), html_annotation: false });
         let state = if ctx.ns == Namespace::Html {
             match ctx.local {
                 N::Title | N::Textarea => State::Rcdata,
@@ -430,18 +410,7 @@ impl TreeBuilder {
 
     fn generate_implied(&mut self, except: Option<N>) {
         while let Some(e) = self.current() {
-            let implied = e.is_any(&[
-                N::Dd,
-                N::Dt,
-                N::Li,
-                N::Optgroup,
-                N::Option,
-                N::P,
-                N::Rb,
-                N::Rp,
-                N::Rt,
-                N::Rtc,
-            ]);
+            let implied = e.is_any(&[N::Dd, N::Dt, N::Li, N::Optgroup, N::Option, N::P, N::Rb, N::Rp, N::Rt, N::Rtc]);
             if !implied || except.is_some_and(|x| e.is(x)) {
                 break;
             }
@@ -515,9 +484,7 @@ impl TreeBuilder {
                     N::Head if !last => Some(Mode::InHead),
                     N::Body => Some(Mode::InBody),
                     N::Frameset => Some(Mode::InFrameset),
-                    N::Html => {
-                        Some(if self.head.is_none() { Mode::BeforeHead } else { Mode::AfterHead })
-                    }
+                    N::Html => Some(if self.head.is_none() { Mode::BeforeHead } else { Mode::AfterHead }),
                     _ => None,
                 };
                 if let Some(m) = mode {
@@ -624,9 +591,7 @@ impl TreeBuilder {
         }
         let html_annotation = ns == Namespace::MathMl
             && tag.name == "annotation-xml"
-            && tag.attr("encoding").is_some_and(|v| {
-                v.eq_ignore_ascii_case("text/html") || v.eq_ignore_ascii_case("application/xhtml+xml")
-            });
+            && tag.attr("encoding").is_some_and(|v| v.eq_ignore_ascii_case("text/html") || v.eq_ignore_ascii_case("application/xhtml+xml"));
         let entry = Entry { id, ns, local: N::of(&tag.name), name, html_annotation };
         (id, entry)
     }
@@ -662,10 +627,7 @@ impl TreeBuilder {
         // Asociacion con el formulario en curso, aunque el control quede fuera de el en el arbol.
         if let Some(form) = self.form
             && ns == Namespace::Html
-            && matches!(
-                tag.name.as_str(),
-                "button" | "fieldset" | "input" | "object" | "output" | "select" | "textarea" | "img"
-            )
+            && matches!(tag.name.as_str(), "button" | "fieldset" | "input" | "object" | "output" | "select" | "textarea" | "img")
             && (tag.name == "img" || tag.attr("form").is_none())
             && !self.has(N::Template)
             && same_tree(doc, form, loc.0)
@@ -712,9 +674,7 @@ impl TreeBuilder {
         }
         match &mut self.pending_text {
             Some(p) => p.text.push_str(s),
-            None => {
-                self.pending_text = Some(PendingText { parent, reference, text: s.to_owned() })
-            }
+            None => self.pending_text = Some(PendingText { parent, reference, text: s.to_owned() }),
         }
     }
 
@@ -754,11 +714,7 @@ impl TreeBuilder {
     }
 
     fn insert_pi(&mut self, doc: &mut Document, target: String, data: String, at: Option<(NodeId, Option<NodeId>)>) {
-        self.insert_data_node(
-            doc,
-            NodeData::ProcessingInstruction { target: target.into(), data: data.into() },
-            at,
-        );
+        self.insert_data_node(doc, NodeData::ProcessingInstruction { target: target.into(), data: data.into() }, at);
     }
 
     fn at_document(&self, doc: &Document) -> Option<(NodeId, Option<NodeId>)> {
@@ -875,9 +831,7 @@ impl TreeBuilder {
         }
         for _ in 0..8 {
             let marker = self.af.iter().rposition(|f| matches!(f, Fmt::Marker)).map_or(0, |i| i + 1);
-            let Some(fi) = (marker..self.af.len()).rev().find(|&i| {
-                matches!(&self.af[i], Fmt::El { tag, .. } if tag.name == subject)
-            }) else {
+            let Some(fi) = (marker..self.af.len()).rev().find(|&i| matches!(&self.af[i], Fmt::El { tag, .. } if tag.name == subject)) else {
                 return false;
             };
             let Fmt::El { id: fe, tag: fe_tag } = self.af[fi].clone() else { return false };
@@ -888,8 +842,7 @@ impl TreeBuilder {
             if !self.node_in_scope(fe) {
                 return true;
             }
-            let Some(fb_idx) = (fe_idx + 1..self.stack.len()).find(|&i| self.stack[i].is_special())
-            else {
+            let Some(fb_idx) = (fe_idx + 1..self.stack.len()).find(|&i| self.stack[i].is_special()) else {
                 while self.stack.len() > fe_idx {
                     self.pop();
                 }
@@ -995,11 +948,7 @@ impl TreeBuilder {
         }
         let mut guard = 0u32;
         loop {
-            let next = if self.use_html_rules(&token) {
-                self.by_mode(doc, self.mode, token)
-            } else {
-                self.foreign(doc, token)
-            };
+            let next = if self.use_html_rules(&token) { self.by_mode(doc, self.mode, token) } else { self.foreign(doc, token) };
             match next {
                 Some(t) => token = t,
                 None => break,
@@ -1029,10 +978,7 @@ impl TreeBuilder {
                 _ => {}
             }
         }
-        if acn.ns == Namespace::MathMl
-            && acn.local == N::AnnotationXml
-            && matches!(token, Token::StartTag(t) if t.name == "svg")
-        {
+        if acn.ns == Namespace::MathMl && acn.local == N::AnnotationXml && matches!(token, Token::StartTag(t) if t.name == "svg") {
             return true;
         }
         acn.is_html_ip() && (is_chars || matches!(token, Token::StartTag(_)))
@@ -1093,9 +1039,7 @@ impl TreeBuilder {
             }
             Token::Doctype(d) => {
                 let root = doc.root();
-                let has = doc.children(root).any(|c| {
-                    matches!(doc.get(c).map(|n| &n.data), Some(NodeData::Doctype { .. } | NodeData::Element(_)))
-                });
+                let has = doc.children(root).any(|c| matches!(doc.get(c).map(|n| &n.data), Some(NodeData::Doctype { .. } | NodeData::Element(_))));
                 if !has {
                     let n = doc.create(NodeData::Doctype {
                         name: d.name.clone().unwrap_or_default().into(),
@@ -1387,12 +1331,7 @@ impl TreeBuilder {
                 Some(Token::Chars(rest))
             }
             t @ (Token::Comment(_) | Token::ProcessingInstruction { .. }) => self.in_head(doc, t),
-            Token::StartTag(t)
-                if matches!(
-                    t.name.as_str(),
-                    "basefont" | "bgsound" | "link" | "meta" | "noframes" | "style"
-                ) =>
-            {
+            Token::StartTag(t) if matches!(t.name.as_str(), "basefont" | "bgsound" | "link" | "meta" | "noframes" | "style") => {
                 self.in_head(doc, Token::StartTag(t))
             }
             Token::StartTag(t) if matches!(t.name.as_str(), "head" | "noscript") => None,
@@ -1438,16 +1377,9 @@ impl TreeBuilder {
                     self.mode = Mode::InFrameset;
                     None
                 }
-                "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script"
-                | "style" | "template" | "title" => {
+                "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script" | "style" | "template" | "title" => {
                     let head = self.head?;
-                    let entry = Entry {
-                        id: head,
-                        ns: Namespace::Html,
-                        local: N::Head,
-                        name: Atom::new("head"),
-                        html_annotation: false,
-                    };
+                    let entry = Entry { id: head, ns: Namespace::Html, local: N::Head, name: Atom::new("head"), html_annotation: false };
                     self.push(entry);
                     let r = self.in_head(doc, Token::StartTag(t));
                     self.remove_node(head);
@@ -1525,8 +1457,9 @@ impl TreeBuilder {
                     Self::add_missing_attrs(doc, id, &t);
                 }
             }
-            N::Base | N::Basefont | N::Bgsound | N::Link | N::Meta | N::Noframes | N::Script
-            | N::Style | N::Template | N::Title => return self.in_head(doc, Token::StartTag(t)),
+            N::Base | N::Basefont | N::Bgsound | N::Link | N::Meta | N::Noframes | N::Script | N::Style | N::Template | N::Title => {
+                return self.in_head(doc, Token::StartTag(t));
+            }
             N::Body => {
                 if self.stack.len() > 1 && self.stack[1].is(N::Body) && !self.has(N::Template) {
                     self.frameset_ok = false;
@@ -1545,10 +1478,31 @@ impl TreeBuilder {
                     self.mode = Mode::InFrameset;
                 }
             }
-            N::Address | N::Article | N::Aside | N::Blockquote | N::Center | N::Details
-            | N::Dialog | N::Dir | N::Div | N::Dl | N::Fieldset | N::Figcaption | N::Figure
-            | N::Footer | N::Header | N::Hgroup | N::Main | N::Menu | N::Nav | N::Ol | N::P
-            | N::Search | N::Section | N::Summary | N::Ul => {
+            N::Address
+            | N::Article
+            | N::Aside
+            | N::Blockquote
+            | N::Center
+            | N::Details
+            | N::Dialog
+            | N::Dir
+            | N::Div
+            | N::Dl
+            | N::Fieldset
+            | N::Figcaption
+            | N::Figure
+            | N::Footer
+            | N::Header
+            | N::Hgroup
+            | N::Main
+            | N::Menu
+            | N::Nav
+            | N::Ol
+            | N::P
+            | N::Search
+            | N::Section
+            | N::Summary
+            | N::Ul => {
                 self.close_p_if_in_button_scope();
                 self.insert_html(doc, &t);
             }
@@ -1629,8 +1583,7 @@ impl TreeBuilder {
                 let id = self.insert_html(doc, &t);
                 self.push_af(id, &t);
             }
-            N::B | N::Big | N::Code | N::Em | N::Font | N::I | N::S | N::Small | N::Strike
-            | N::Strong | N::Tt | N::U => {
+            N::B | N::Big | N::Code | N::Em | N::Font | N::I | N::S | N::Small | N::Strike | N::Strong | N::Tt | N::U => {
                 self.reconstruct(doc);
                 let id = self.insert_html(doc, &t);
                 self.push_af(id, &t);
@@ -1771,8 +1724,7 @@ impl TreeBuilder {
                     self.pop();
                 }
             }
-            N::Caption | N::Col | N::Colgroup | N::Frame | N::Head | N::Tbody | N::Td
-            | N::Tfoot | N::Th | N::Thead | N::Tr => {}
+            N::Caption | N::Col | N::Colgroup | N::Frame | N::Head | N::Tbody | N::Td | N::Tfoot | N::Th | N::Thead | N::Tr => {}
             _ => {
                 self.reconstruct(doc);
                 self.insert_html(doc, &t);
@@ -1796,10 +1748,33 @@ impl TreeBuilder {
                     return Some(Token::EndTag(t));
                 }
             }
-            N::Address | N::Article | N::Aside | N::Blockquote | N::Button | N::Center
-            | N::Details | N::Dialog | N::Dir | N::Div | N::Dl | N::Fieldset | N::Figcaption
-            | N::Figure | N::Footer | N::Header | N::Hgroup | N::Listing | N::Main | N::Menu
-            | N::Nav | N::Ol | N::Pre | N::Search | N::Section | N::Select | N::Summary
+            N::Address
+            | N::Article
+            | N::Aside
+            | N::Blockquote
+            | N::Button
+            | N::Center
+            | N::Details
+            | N::Dialog
+            | N::Dir
+            | N::Div
+            | N::Dl
+            | N::Fieldset
+            | N::Figcaption
+            | N::Figure
+            | N::Footer
+            | N::Header
+            | N::Hgroup
+            | N::Listing
+            | N::Main
+            | N::Menu
+            | N::Nav
+            | N::Ol
+            | N::Pre
+            | N::Search
+            | N::Section
+            | N::Select
+            | N::Summary
             | N::Ul => {
                 if self.in_scope(n, Scope::Default) {
                     self.generate_implied(None);
@@ -1841,8 +1816,7 @@ impl TreeBuilder {
                     self.pop_until(|e| e.ns == Namespace::Html && e.local.is_heading());
                 }
             }
-            N::A | N::B | N::Big | N::Code | N::Em | N::Font | N::I | N::Nobr | N::S
-            | N::Small | N::Strike | N::Strong | N::Tt | N::U => {
+            N::A | N::B | N::Big | N::Code | N::Em | N::Font | N::I | N::Nobr | N::S | N::Small | N::Strike | N::Strong | N::Tt | N::U => {
                 if !self.adoption_agency(doc, &t.name) {
                     self.any_other_end(doc, &t);
                 }
@@ -1910,11 +1884,7 @@ impl TreeBuilder {
 
     fn in_table(&mut self, doc: &mut Document, token: Token) -> Option<Token> {
         match token {
-            t @ (Token::Chars(_) | Token::Null)
-                if self.current().is_some_and(|e| {
-                    e.is_any(&[N::Table, N::Tbody, N::Template, N::Tfoot, N::Thead, N::Tr])
-                }) =>
-            {
+            t @ (Token::Chars(_) | Token::Null) if self.current().is_some_and(|e| e.is_any(&[N::Table, N::Tbody, N::Template, N::Tfoot, N::Thead, N::Tr])) => {
                 self.table_text.clear();
                 self.original_mode = self.mode;
                 self.mode = Mode::InTableText;
@@ -1995,8 +1965,7 @@ impl TreeBuilder {
                     }
                     None
                 }
-                "body" | "caption" | "col" | "colgroup" | "html" | "tbody" | "td" | "tfoot"
-                | "th" | "thead" | "tr" => None,
+                "body" | "caption" | "col" | "colgroup" | "html" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" => None,
                 "template" => self.in_head(doc, Token::EndTag(t)),
                 _ => self.in_table_anything(doc, Token::EndTag(t)),
             },
@@ -2051,25 +2020,17 @@ impl TreeBuilder {
                 self.close_caption();
                 None
             }
-            Token::StartTag(t)
-                if matches!(
-                    t.name.as_str(),
-                    "caption" | "col" | "colgroup" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr"
-                ) =>
-            {
+            Token::StartTag(t) if matches!(t.name.as_str(), "caption" | "col" | "colgroup" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr") => {
                 if self.close_caption() { Some(Token::StartTag(t)) } else { None }
             }
             Token::EndTag(t) if t.name == "table" => {
-                if self.close_caption() { Some(Token::EndTag(t)) } else { None }
+                if self.close_caption() {
+                    Some(Token::EndTag(t))
+                } else {
+                    None
+                }
             }
-            Token::EndTag(t)
-                if matches!(
-                    t.name.as_str(),
-                    "body" | "col" | "colgroup" | "html" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr"
-                ) =>
-            {
-                None
-            }
+            Token::EndTag(t) if matches!(t.name.as_str(), "body" | "col" | "colgroup" | "html" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr") => None,
             t => self.in_body(doc, t),
         }
     }
@@ -2145,20 +2106,11 @@ impl TreeBuilder {
                 }
                 None
             }
-            Token::StartTag(Tag { ref name, .. })
-                if matches!(name.as_str(), "caption" | "col" | "colgroup" | "tbody" | "tfoot" | "thead") =>
-            {
+            Token::StartTag(Tag { ref name, .. }) if matches!(name.as_str(), "caption" | "col" | "colgroup" | "tbody" | "tfoot" | "thead") => {
                 self.leave_table_body(token)
             }
             Token::EndTag(Tag { ref name, .. }) if name == "table" => self.leave_table_body(token),
-            Token::EndTag(t)
-                if matches!(
-                    t.name.as_str(),
-                    "body" | "caption" | "col" | "colgroup" | "html" | "td" | "th" | "tr"
-                ) =>
-            {
-                None
-            }
+            Token::EndTag(t) if matches!(t.name.as_str(), "body" | "caption" | "col" | "colgroup" | "html" | "td" | "th" | "tr") => None,
             t => self.in_table(doc, t),
         }
     }
@@ -2197,33 +2149,23 @@ impl TreeBuilder {
                 self.close_row();
                 None
             }
-            Token::StartTag(Tag { ref name, .. })
-                if matches!(
-                    name.as_str(),
-                    "caption" | "col" | "colgroup" | "tbody" | "tfoot" | "thead" | "tr"
-                ) =>
-            {
+            Token::StartTag(Tag { ref name, .. }) if matches!(name.as_str(), "caption" | "col" | "colgroup" | "tbody" | "tfoot" | "thead" | "tr") => {
                 if self.close_row() { Some(token) } else { None }
             }
             Token::EndTag(Tag { ref name, .. }) if name == "table" => {
-                if self.close_row() { Some(token) } else { None }
+                if self.close_row() {
+                    Some(token)
+                } else {
+                    None
+                }
             }
-            Token::EndTag(Tag { ref name, .. })
-                if matches!(name.as_str(), "tbody" | "tfoot" | "thead") =>
-            {
+            Token::EndTag(Tag { ref name, .. }) if matches!(name.as_str(), "tbody" | "tfoot" | "thead") => {
                 if !self.in_scope(N::of(name), Scope::Table) {
                     return None;
                 }
                 if self.close_row() { Some(token) } else { None }
             }
-            Token::EndTag(t)
-                if matches!(
-                    t.name.as_str(),
-                    "body" | "caption" | "col" | "colgroup" | "html" | "td" | "th"
-                ) =>
-            {
-                None
-            }
+            Token::EndTag(t) if matches!(t.name.as_str(), "body" | "caption" | "col" | "colgroup" | "html" | "td" | "th") => None,
             t => self.in_table(doc, t),
         }
     }
@@ -2248,10 +2190,7 @@ impl TreeBuilder {
                 None
             }
             Token::StartTag(Tag { ref name, .. })
-                if matches!(
-                    name.as_str(),
-                    "caption" | "col" | "colgroup" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr"
-                ) =>
+                if matches!(name.as_str(), "caption" | "col" | "colgroup" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr") =>
             {
                 if self.in_scope(N::Td, Scope::Table) || self.in_scope(N::Th, Scope::Table) {
                     self.close_cell();
@@ -2260,14 +2199,8 @@ impl TreeBuilder {
                     None
                 }
             }
-            Token::EndTag(t)
-                if matches!(t.name.as_str(), "body" | "caption" | "col" | "colgroup" | "html") =>
-            {
-                None
-            }
-            Token::EndTag(Tag { ref name, .. })
-                if matches!(name.as_str(), "table" | "tbody" | "tfoot" | "thead" | "tr") =>
-            {
+            Token::EndTag(t) if matches!(t.name.as_str(), "body" | "caption" | "col" | "colgroup" | "html") => None,
+            Token::EndTag(Tag { ref name, .. }) if matches!(name.as_str(), "table" | "tbody" | "tfoot" | "thead" | "tr") => {
                 if self.in_scope(N::of(name), Scope::Table) {
                     self.close_cell();
                     Some(token)
@@ -2288,17 +2221,12 @@ impl TreeBuilder {
 
     fn in_template(&mut self, doc: &mut Document, token: Token) -> Option<Token> {
         match token {
-            t @ (Token::Chars(_)
-            | Token::Null
-            | Token::Comment(_)
-            | Token::ProcessingInstruction { .. }
-            | Token::Doctype(_)) => self.in_body(doc, t),
+            t @ (Token::Chars(_) | Token::Null | Token::Comment(_) | Token::ProcessingInstruction { .. } | Token::Doctype(_)) => self.in_body(doc, t),
             Token::StartTag(t) => match t.name.as_str() {
-                "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script"
-                | "style" | "template" | "title" => self.in_head(doc, Token::StartTag(t)),
-                "caption" | "colgroup" | "tbody" | "tfoot" | "thead" => {
-                    self.switch_template_mode(Mode::InTable, Token::StartTag(t))
+                "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script" | "style" | "template" | "title" => {
+                    self.in_head(doc, Token::StartTag(t))
                 }
+                "caption" | "colgroup" | "tbody" | "tfoot" | "thead" => self.switch_template_mode(Mode::InTable, Token::StartTag(t)),
                 "col" => self.switch_template_mode(Mode::InColumnGroup, Token::StartTag(t)),
                 "tr" => self.switch_template_mode(Mode::InTableBody, Token::StartTag(t)),
                 "td" | "th" => self.switch_template_mode(Mode::InRow, Token::StartTag(t)),
@@ -2527,9 +2455,7 @@ impl TreeBuilder {
             }
             Token::Doctype(_) => None,
             Token::StartTag(t) if breaks_out(&t) => self.foreign_breakout(doc, Token::StartTag(t)),
-            Token::EndTag(t) if t.name == "br" || t.name == "p" => {
-                self.foreign_breakout(doc, Token::EndTag(t))
-            }
+            Token::EndTag(t) if t.name == "br" || t.name == "p" => self.foreign_breakout(doc, Token::EndTag(t)),
             Token::StartTag(mut t) => {
                 let ns = self.adjusted_current().map_or(Namespace::Html, |e| e.ns);
                 match ns {
@@ -2551,10 +2477,7 @@ impl TreeBuilder {
                 }
                 None
             }
-            Token::EndTag(t)
-                if t.name == "script"
-                    && self.current().is_some_and(|e| e.ns == Namespace::Svg && e.local == N::Script) =>
-            {
+            Token::EndTag(t) if t.name == "script" && self.current().is_some_and(|e| e.ns == Namespace::Svg && e.local == N::Script) => {
                 if let Some(e) = self.pop() {
                     self.script = Some(e.id);
                 }
@@ -2632,9 +2555,7 @@ fn entry_for(id: NodeId, e: &Element) -> Entry {
     let local = N::of(&e.name.as_str());
     let html_annotation = e.namespace == Namespace::MathMl
         && local == N::AnnotationXml
-        && e.attr("encoding").is_some_and(|v| {
-            v.eq_ignore_ascii_case("text/html") || v.eq_ignore_ascii_case("application/xhtml+xml")
-        });
+        && e.attr("encoding").is_some_and(|v| v.eq_ignore_ascii_case("text/html") || v.eq_ignore_ascii_case("application/xhtml+xml"));
     Entry { id, ns: e.namespace, local, name: e.name, html_annotation }
 }
 
@@ -2644,11 +2565,9 @@ fn same_attrs(a: &[Attr], b: &[Attr]) -> bool {
 
 fn breaks_out(t: &Tag) -> bool {
     match t.name.as_str() {
-        "b" | "big" | "blockquote" | "body" | "br" | "center" | "code" | "dd" | "div" | "dl"
-        | "dt" | "em" | "embed" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "head" | "hr"
-        | "i" | "img" | "li" | "listing" | "menu" | "meta" | "nobr" | "ol" | "p" | "pre"
-        | "ruby" | "s" | "small" | "span" | "strong" | "strike" | "sub" | "sup" | "table"
-        | "tt" | "u" | "ul" | "var" => true,
+        "b" | "big" | "blockquote" | "body" | "br" | "center" | "code" | "dd" | "div" | "dl" | "dt" | "em" | "embed" | "h1" | "h2" | "h3" | "h4" | "h5"
+        | "h6" | "head" | "hr" | "i" | "img" | "li" | "listing" | "menu" | "meta" | "nobr" | "ol" | "p" | "pre" | "ruby" | "s" | "small" | "span"
+        | "strong" | "strike" | "sub" | "sup" | "table" | "tt" | "u" | "ul" | "var" => true,
         "font" => t.attrs.iter().any(|a| matches!(a.name.as_str(), "color" | "face" | "size")),
         _ => false,
     }
@@ -2693,10 +2612,7 @@ pub(crate) fn charset_from_content(s: &str) -> Option<&str> {
                 Some(&s[pos + 1..pos + 1 + end])
             }
             _ => {
-                let end = b[pos..]
-                    .iter()
-                    .position(|&c| is_ws(c as char) || c == b';')
-                    .unwrap_or(b.len() - pos);
+                let end = b[pos..].iter().position(|&c| is_ws(c as char) || c == b';').unwrap_or(b.len() - pos);
                 Some(&s[pos..pos + end])
             }
         };
@@ -2708,8 +2624,7 @@ fn find_ci(hay: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn doctype_quirks(d: &Doctype) -> QuirksMode {
-    const EXACT_PUBLIC: [&str; 3] =
-        ["-//w3o//dtd w3 html strict 3.0//en//", "-/w3c/dtd html 4.0 transitional/en", "html"];
+    const EXACT_PUBLIC: [&str; 3] = ["-//w3o//dtd w3 html strict 3.0//en//", "-/w3c/dtd html 4.0 transitional/en", "html"];
     const PREFIXES: &[&str] = &[
         "+//silmaril//dtd html pro v0r11 19970101//",
         "-//as//dtd html 3.0 aswedit + extensions//",

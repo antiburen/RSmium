@@ -40,8 +40,7 @@ impl Shadow {
                     None if parse_length(p, cx, Range::All).is_some() => return None,
                     None => 0.0,
                 };
-                let spread =
-                    if full { parse_length(p, cx, Range::All).unwrap_or(0.0) } else { 0.0 };
+                let spread = if full { parse_length(p, cx, Range::All).unwrap_or(0.0) } else { 0.0 };
                 lengths = Some((x, y, blur, spread));
             } else {
                 break;
@@ -94,8 +93,7 @@ impl CssValue for Shadow {
 /// Matriz 4x4 por columnas, como en `matrix3d()`.
 pub type Matrix = [f32; 16];
 
-pub const IDENTITY: Matrix =
-    [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+pub const IDENTITY: Matrix = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
 /// Producto `a * b`: `b` se aplica primero.
 pub fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
@@ -308,15 +306,9 @@ impl TransformOp {
 
     fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
         Some(match (self, o) {
-            (Self::Translate(a, b, c), Self::Translate(d, e, f)) => {
-                Self::Translate(a.lerp(d, t)?, b.lerp(e, t)?, mix(*c, *f, t))
-            }
-            (Self::Scale(a, b, c), Self::Scale(d, e, f)) => {
-                Self::Scale(mix(*a, *d, t), mix(*b, *e, t), mix(*c, *f, t))
-            }
-            (Self::Rotate(a, b, c, x), Self::Rotate(d, e, f, y)) if (a, b, c) == (d, e, f) => {
-                Self::Rotate(*a, *b, *c, mix(*x, *y, t))
-            }
+            (Self::Translate(a, b, c), Self::Translate(d, e, f)) => Self::Translate(a.lerp(d, t)?, b.lerp(e, t)?, mix(*c, *f, t)),
+            (Self::Scale(a, b, c), Self::Scale(d, e, f)) => Self::Scale(mix(*a, *d, t), mix(*b, *e, t), mix(*c, *f, t)),
+            (Self::Rotate(a, b, c, x), Self::Rotate(d, e, f, y)) if (a, b, c) == (d, e, f) => Self::Rotate(*a, *b, *c, mix(*x, *y, t)),
             (Self::Skew(a, b), Self::Skew(c, d)) => Self::Skew(mix(*a, *c, t), mix(*b, *d, t)),
             (Self::Perspective(Some(a)), Self::Perspective(Some(b))) => {
                 // Se interpola la inversa de la distancia.
@@ -406,8 +398,7 @@ impl CssValue for Transform {
     }
     fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
         if self.0.len() == o.0.len() {
-            let ops: Option<Vec<_>> =
-                self.0.iter().zip(o.0.iter()).map(|(a, b)| a.lerp(b, t)).collect();
+            let ops: Option<Vec<_>> = self.0.iter().zip(o.0.iter()).map(|(a, b)| a.lerp(b, t)).collect();
             if let Some(ops) = ops {
                 return Some(Self(ops.into()));
             }
@@ -422,8 +413,7 @@ impl CssValue for Transform {
         let m: Vec<f32> = (0..4).map(|i| mix(ma[i], mb[i], t)).collect();
         let (sx, sy) = (mix(sa[0], sb[0], t), mix(sa[1], sb[1], t));
         // rotacion * resto * escala
-        let rm =
-            [c * m[0] - s * m[1], s * m[0] + c * m[1], c * m[2] - s * m[3], s * m[2] + c * m[3]];
+        let rm = [c * m[0] - s * m[1], s * m[0] + c * m[1], c * m[2] - s * m[3], s * m[2] + c * m[3]];
         let mut out = IDENTITY;
         (out[0], out[1], out[4], out[5]) = (rm[0] * sx, rm[1] * sx, rm[2] * sy, rm[3] * sy);
         (out[12], out[13]) = (mix(ta[0], tb[0], t), mix(ta[1], tb[1], t));
@@ -611,9 +601,7 @@ impl CssValue for FilterOp {
             (Self::Brightness(a), Self::Brightness(b)) => Self::Brightness(mix(*a, *b, t).max(0.0)),
             (Self::Contrast(a), Self::Contrast(b)) => Self::Contrast(mix(*a, *b, t).max(0.0)),
             (Self::Saturate(a), Self::Saturate(b)) => Self::Saturate(mix(*a, *b, t).max(0.0)),
-            (Self::Grayscale(a), Self::Grayscale(b)) => {
-                Self::Grayscale(mix(*a, *b, t).clamp(0.0, 1.0))
-            }
+            (Self::Grayscale(a), Self::Grayscale(b)) => Self::Grayscale(mix(*a, *b, t).clamp(0.0, 1.0)),
             (Self::Invert(a), Self::Invert(b)) => Self::Invert(mix(*a, *b, t).clamp(0.0, 1.0)),
             (Self::Opacity(a), Self::Opacity(b)) => Self::Opacity(mix(*a, *b, t).clamp(0.0, 1.0)),
             (Self::Sepia(a), Self::Sepia(b)) => Self::Sepia(mix(*a, *b, t).clamp(0.0, 1.0)),
@@ -676,9 +664,7 @@ pub enum ShapeRadius {
 
 impl ShapeRadius {
     fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self> {
-        let k = p.attempt(|p| {
-            extent_keyword(p).filter(|e| matches!(e, Extent::ClosestSide | Extent::FarthestSide))
-        });
+        let k = p.attempt(|p| extent_keyword(p).filter(|e| matches!(e, Extent::ClosestSide | Extent::FarthestSide)));
         match k {
             Some(e) => Some(Self::Extent(e)),
             None => parse_lp(p, cx, Range::NonNegative).map(Self::Length),
@@ -729,9 +715,7 @@ impl CssValue for ClipPath {
         if let Some(u) = UrlRef::parse(p, cx) {
             return Some(Self::Url(u));
         }
-        let geometry = |p: &mut Parser| {
-            p.attempt(|p| BgBox::parse(p, cx).filter(|b| !matches!(b, BgBox::Text | BgBox::NoClip)))
-        };
+        let geometry = |p: &mut Parser| p.attempt(|p| BgBox::parse(p, cx).filter(|b| !matches!(b, BgBox::Text | BgBox::NoClip)));
         let before = geometry(p);
         let (name, mut f) = p.any_function()?;
         let f = &mut f;
@@ -749,14 +733,8 @@ impl CssValue for ClipPath {
                     v.push(l);
                 }
                 let right = v.get(1).unwrap_or(&v[0]).clone();
-                let sides = [
-                    v[0].clone(),
-                    right.clone(),
-                    v.get(2).unwrap_or(&v[0]).clone(),
-                    v.get(3).cloned().unwrap_or(right),
-                ];
-                let radii =
-                    if f.keyword("round") { Some(parse_radii(f, cx)?.into()) } else { None };
+                let sides = [v[0].clone(), right.clone(), v.get(2).unwrap_or(&v[0]).clone(), v.get(3).cloned().unwrap_or(right)];
+                let radii = if f.keyword("round") { Some(parse_radii(f, cx)?.into()) } else { None };
                 BasicShape::Inset { sides, radii }
             }
             "circle" => {
