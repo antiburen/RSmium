@@ -1,0 +1,59 @@
+# Interfaz publica de rsm-pdf (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Budget:: fn decoded(&mut self, n: usize) -> Result<(), Error>
+Budget:: fn decoded_total(&self) -> u64
+Budget:: fn new(limits: &Limits, max_steps: u64) -> Budget
+Budget:: fn steps(&mut self, n: u64) -> Result<(), Error>
+Budget:: fn steps_total(&self) -> u64
+Lexer:: fn data(&self) -> &'a [u8]
+Lexer:: fn new(data: &'a [u8], limits: &Limits) -> Lexer<'a>
+Lexer:: fn next_token(&mut self) -> Result<Option<(usize, Token<'a>)>, Error>
+Lexer:: fn pos(&self) -> usize
+Lexer:: fn set_pos(&mut self, pos: usize)
+Lexer:: fn skip_white(&mut self)
+error: Error::Limit(&'static str)
+error: Error::Syntax(&'static str, usize)
+error: Error::Truncated(usize)
+error: Error::Unsupported(&'static str)
+error: enum Error
+impl Budget
+impl Default for Limits
+impl fmt::Display for Error
+impl std::error::Error for Error
+impl<'a> Lexer<'a>
+lexer: Token::ArrayClose
+lexer: Token::ArrayOpen
+lexer: Token::BraceClose
+lexer: Token::BraceOpen
+lexer: Token::DictClose
+lexer: Token::DictOpen
+lexer: Token::Int(i64)
+lexer: Token::Keyword(&'a [u8])
+lexer: Token::Name(Vec<u8>)
+lexer: Token::Real(f64)
+lexer: Token::Str(Vec<u8>)
+lexer: enum Token<'a>
+lexer: fn is_delim(b: u8) -> bool
+lexer: fn is_regular(b: u8) -> bool
+lexer: fn is_white(b: u8) -> bool
+lexer: fn parse_number(s: &[u8]) -> Option<Token<'static>>
+lexer: struct Lexer<'a>
+limits: Limits.max_decoded_total: u64
+limits: Limits.max_file_bytes: usize
+limits: Limits.max_filters: usize
+limits: Limits.max_form_depth: usize
+limits: Limits.max_gstate_depth: usize
+limits: Limits.max_image_pixels: u64
+limits: Limits.max_nesting: usize
+limits: Limits.max_objects: usize
+limits: Limits.max_ops_per_page: u64
+limits: Limits.max_ref_depth: usize
+limits: Limits.max_stream_bytes: usize
+limits: Limits.max_token_bytes: usize
+limits: Limits.max_xref_sections: usize
+limits: struct Budget
+limits: struct Limits
+mod error
+mod lexer
+mod limits
+use error::Error
+use limits::{Budget, Limits}

@@ -8,7 +8,7 @@ anota sus cambios en el archivo de su area; un area nueva es un archivo nuevo en
 - Motor: [engine](estado/engine.md), [webapi](estado/webapi.md), [js](estado/js.md), [layout](estado/layout.md),
   [css](estado/css.md), [html](estado/html.md), [encoding](estado/encoding.md), [dom](estado/dom.md),
   [WebAssembly](estado/wasm.md)
-- Graficos y texto: [gfx](estado/gfx.md), [text](estado/text.md), [image](estado/image.md)
+- Graficos y texto: [gfx](estado/gfx.md), [text](estado/text.md), [image](estado/image.md), [pdf](estado/pdf.md)
 - Red y sistema: [net](estado/net.md), [url](estado/url.md), [codec](estado/codec.md), [sys](estado/sys.md),
   [protocol](estado/protocol.md)
 - Desarrollo: [herramientas](estado/herramientas.md)

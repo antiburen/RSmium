@@ -225,6 +225,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsm-pdf"
+version = "0.1.0"
+
+[[package]]
 name = "rsm-profile"
 version = "0.1.0"
 dependencies = [

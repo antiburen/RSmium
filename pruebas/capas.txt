@@ -45,6 +45,9 @@ crate rsm-js-compiler 2 rsm-js-base rsm-js-syntax
 crate rsm-layout     3  rsm-dom rsm-css rsm-text
 crate rsm-js         3  rsm-js-base rsm-js-syntax rsm-js-compiler
 crate rsm-webapi-host 3 rsm-url rsm-dom rsm-css rsm-webgl
+# Interprete de PDF del visor (entrada hostil, corre en el renderer). Por fases: rsm-codec y rsm-sys (CNG,
+# cifrado) en F1; rsm-image, rsm-text y rsm-gfx en F2 (docs/estado/pdf.md).
+crate rsm-pdf        3
 
 # Capa 4: nucleo de la API web y piezas del motor sin JavaScript.
 crate rsm-canvas     4  rsm-gfx rsm-image rsm-text rsm-webapi-host
@@ -87,11 +90,14 @@ prohibido rsm-mediaproc  rsm-net rsm-host rsm-profile rsm-renderer rsm-engine rs
 prohibido rsm-gpuproc    rsm-net rsm-host rsm-profile rsm-renderer rsm-engine rsm-webapi rsm-js
 prohibido rsm-host       rsm-renderer rsm-engine rsm-layout
 prohibido rsm-profile    rsm-renderer rsm-engine rsm-webapi
+prohibido rsm-pdf        rsm-net rsm-js rsm-dom rsm-webapi rsm-engine rsm-protocol rsm-host rsm-renderer rsm-profile
 
 # Presupuestos de lineas de src/ (sin tablas generadas): aviso desde el 90 %, error al pasarse.
 # Un modulo es el de primer nivel con sus submodulos (`rsm-js/builtins`).
 lineas-crate   25000
 lineas-modulo   6000
+# rsm-pdf: el general (25 000 el crate, 6 000 por modulo); v1 estimada en unas 19 000 lineas en modulos
+# de menos de 6 000 (docs/estado/pdf.md). Si hiciera falta mas, se pide como excepcion.
 
 # Excepciones: `excepcion <crate[/modulo]> <limite> <caduca AAAA-MM-DD> <motivo>`. Al caducar, error.
 excepcion rsm-webapi-core      36000  2027-06-30  segunda ronda de la division de webapi (docs/DIVISION-DE-CRATES.md)
