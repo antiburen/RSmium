@@ -88,6 +88,9 @@ pub struct CachedResponse {
     pub response_time: i64,
     /// Valores de las cabeceras de peticion nombradas en `Vary`.
     pub vary: Vec<(String, Option<String>)>,
+    /// Espacio de direcciones del servidor que la dio: la pagina que se carga de la cache sigue
+    /// siendo de esa red (proteccion de red local).
+    pub address_space: crate::request::AddressSpace,
 }
 
 impl CachedResponse {
@@ -513,6 +516,8 @@ fn encode_entry(key: &str, r: &CachedResponse) -> Vec<u8> {
     for (n, v) in r.headers.iter() {
         head.push_str(&format!("{}\t{}\n", n, escape(v)));
     }
+    // Al final, para que las entradas anteriores (sin el) se sigan leyendo: como publicas.
+    head.push_str(&format!("espacio\t{}\n", space_code(r.address_space)));
     let hb = head.into_bytes();
     let mut out = Vec::with_capacity(DISK_MAGIC.len() + 8 + hb.len() + r.body.len());
     out.extend_from_slice(DISK_MAGIC);
@@ -576,9 +581,29 @@ fn decode_entry(data: &[u8]) -> Option<CachedResponse> {
         let (n, v) = l.split_once('\t')?;
         headers.push_raw(n.to_string(), unescape(v));
     }
+    // Sin la linea del espacio (entrada antigua) o con un valor desconocido: publico.
+    let address_space = lines.next().and_then(|l| l.strip_prefix("espacio\t")).map_or(AddressSpace::Public, space_from_code);
     // La URL no se guarda aparte: la clave lleva particion + URL.
     let url = key;
-    Some(CachedResponse { url, status, reason, headers, body: Arc::new(body), request_time, response_time, vary })
+    Some(CachedResponse { url, status, reason, headers, body: Arc::new(body), request_time, response_time, vary, address_space })
+}
+
+use crate::request::AddressSpace;
+
+fn space_code(s: AddressSpace) -> &'static str {
+    match s {
+        AddressSpace::Local => "local",
+        AddressSpace::Private => "privada",
+        AddressSpace::Public => "publica",
+    }
+}
+
+fn space_from_code(c: &str) -> AddressSpace {
+    match c {
+        "local" => AddressSpace::Local,
+        "privada" => AddressSpace::Private,
+        _ => AddressSpace::Public,
+    }
 }
 
 /// Comprueba si las cabeceras de la peticion coinciden con las guardadas por `Vary`.
@@ -621,7 +646,26 @@ mod tests {
             request_time: now,
             response_time: now,
             vary: vec![],
+            address_space: AddressSpace::Public,
         }
+    }
+
+    /// El espacio de direcciones se guarda en disco; una entrada sin el (de antes) es publica.
+    #[test]
+    fn address_space_persists_and_defaults_to_public() {
+        for s in [AddressSpace::Local, AddressSpace::Private, AddressSpace::Public] {
+            let r = CachedResponse { address_space: s, ..resp(h(&[("cache-control", "max-age=60")]), b"x") };
+            let back = decode_entry(&encode_entry("k", &r)).unwrap();
+            assert_eq!(back.address_space, s);
+        }
+        let r = CachedResponse { address_space: AddressSpace::Local, ..resp(h(&[]), b"x") };
+        let enc = encode_entry("k", &r);
+        let old = String::from_utf8_lossy(&enc).replace("espacio\tlocal\n", "");
+        let hl = u64::from_le_bytes(enc[DISK_MAGIC.len()..DISK_MAGIC.len() + 8].try_into().unwrap()) as usize - "espacio\tlocal\n".len();
+        let mut bytes = DISK_MAGIC.to_vec();
+        bytes.extend_from_slice(&(hl as u64).to_le_bytes());
+        bytes.extend_from_slice(&old.as_bytes()[DISK_MAGIC.len() + 8..]);
+        assert_eq!(decode_entry(&bytes).unwrap().address_space, AddressSpace::Public);
     }
 
     #[test]

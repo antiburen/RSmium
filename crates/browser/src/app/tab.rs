@@ -110,8 +110,8 @@ pub struct NavInFlight {
     pub started: Instant,
     /// Documento que la pidio y su politica, para `document.referrer`.
     pub referrer: Option<(Url, Option<rsm_net::ReferrerPolicy>)>,
-    /// La pidio el usuario (interfaz, o la pagina con un gesto suyo): si acaba en descarga, no
-    /// cuenta como descarga automatica.
+    /// La pidio el usuario (interfaz, o la pagina con una pulsacion suya aun sin gastar): si acaba
+    /// en descarga, no cuenta como descarga automatica.
     pub gesture: bool,
     /// Origen del documento que la pidio (para las descargas automaticas de un sitio).
     pub initiator: Option<String>,
@@ -198,8 +198,10 @@ pub struct Tab {
     pub address_space: rsm_net::AddressSpace,
     /// Pregunta por las descargas automaticas de un sitio.
     pub download_prompt: Option<DownloadPrompt>,
-    /// Origenes que ya hicieron su descarga automatica (sin gesto) en esta pestana.
-    pub auto_downloads: Vec<String>,
+    /// Pulsaciones del usuario en la pagina (raton, teclas, texto): cada una es un gesto nuevo.
+    pub input_seq: u64,
+    /// Pulsacion (valor de `input_seq`) que ya se gasto en una navegacion con gesto.
+    pub download_gesture: Option<u64>,
     /// Desplazamiento de las paginas internas.
     pub scroll: f32,
     pub opener_popup_blocked: Option<Url>,
@@ -240,7 +242,8 @@ impl Tab {
             permission: None,
             address_space: rsm_net::AddressSpace::Public,
             download_prompt: None,
-            auto_downloads: Vec::new(),
+            input_seq: 0,
+            download_gesture: None,
             scroll: 0.0,
             opener_popup_blocked: None,
             bfcache: Vec::new(),

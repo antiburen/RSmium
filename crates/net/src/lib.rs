@@ -32,6 +32,8 @@ mod wsframe;
 pub use clear::ClearFilter;
 pub use client::{Client, Config, Proxy};
 pub use connect::address_space;
+#[cfg(feature = "pruebas")]
+pub use connect::test_public_port;
 pub use error::{BlockReason, CertErrorKind, NetError, TimeoutPhase};
 pub use headers::Headers;
 pub use policy::{CHROME_MAJOR, compute_referrer, default_user_agent};

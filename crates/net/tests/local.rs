@@ -478,6 +478,43 @@ fn local_network_protection() {
     assert!(c.fetch(r).collect().is_ok());
 }
 
+/// Regresion: el espacio de direcciones de un documento no se pierde. Una pagina publica que se
+/// carga de la cache sigue siendo publica (antes pasaba a local y alcanzaba la red local: CSRF
+/// contra el router), y `data:` hereda el de quien lo crea (publico si nadie).
+#[test]
+fn cached_and_inherited_documents_keep_their_address_space() {
+    let public = serve(|s, _, _| respond(s, "200 OK", &[("Content-Type", "text/html"), ("Cache-Control", "max-age=600")], b"<p>publica"));
+    rsm_net::test_public_port(public.addr.port());
+    let router = serve(|s, _, _| respond(s, "200 OK", &[], b"router"));
+    let c = http_client();
+    let page = public.url("/");
+    let (first, _, _) = c.fetch(Request::navigate(page.clone())).collect().unwrap();
+    assert!(!first.from_cache);
+    assert_eq!(first.address_space, AddressSpace::Public);
+    let (cached, _, _) = c.fetch(Request::navigate(page.clone())).collect().unwrap();
+    assert!(cached.from_cache, "segunda carga de la cache");
+    assert_eq!(cached.address_space, AddressSpace::Public);
+    // Lo que esa pagina pide a la red local no sale (POST sin CORS incluido).
+    let mut post = Request::subresource(router.url("/"), &page, Destination::Empty, Site::from_url(&page));
+    post.method = Method::Post;
+    post.body = Body::from(b"x".to_vec());
+    post.initiator_address_space = cached.address_space;
+    let e = c.fetch(post).collect().unwrap_err();
+    assert!(matches!(e, NetError::Blocked(BlockReason::LocalNetwork)), "{e:?}");
+    assert_eq!(router.count(), 0, "no sale ni una peticion");
+    // `data:` y `about:blank`: el de quien los crea.
+    let data = Url::parse("data:text/html,x").unwrap();
+    let blank = Url::parse("about:blank").unwrap();
+    for (url, creator) in [(data.clone(), AddressSpace::Public), (blank, AddressSpace::Public), (data.clone(), AddressSpace::Local)] {
+        let mut r = Request::navigate(url);
+        r.initiator = Some(page.origin());
+        r.initiator_address_space = creator;
+        assert_eq!(c.fetch(r).collect().unwrap().0.address_space, creator);
+    }
+    // Sin nadie que lo cree (escrito por el usuario): publico, nunca local.
+    assert_eq!(c.fetch(Request::navigate(data)).collect().unwrap().0.address_space, AddressSpace::Public);
+}
+
 #[test]
 fn cors_and_preflight() {
     let srv = serve(|s, req, _| {

@@ -145,7 +145,7 @@ app: Options.window_chrome: Option<bool>
 app: Options.window_size: Option<(u32, u32)>
 app: Shared.custom_profile: bool
 app: Shared.fonts: Arc<FontShare>
-app: Shared.inbox: Arc<Inbox<AppMsg>>, pub in_flight: InFlight, pub downloads: Vec<Download>, pub closed: Vec<ClosedTab>, pub next_id: u64, pub scale_override: Option<f32>, pub gpu_hevc: bool, pub clipboard: bool, pub test: bool, pub window_size: Option<(u32, u32)>, pub user_agent: Option<String>, pub client_hints: Option<String>, pub started: Instant, pub first_paint: Option<Duration>, pub waker: Waker, pub autofill: autofill::AutofillState,
+app: Shared.inbox: Arc<Inbox<AppMsg>>, pub in_flight: InFlight, pub downloads: Vec<Download>, pub closed: Vec<ClosedTab>, pub next_id: u64, pub scale_override: Option<f32>, pub gpu_hevc: bool, pub clipboard: bool, pub test: bool, pub window_size: Option<(u32, u32)>, pub user_agent: Option<String>, pub client_hints: Option<String>, pub started: Instant, pub first_paint: Option<Duration>, pub waker: Waker, pub autofill: autofill::AutofillState, pub auto_downloads: Vec<String>, next_nav_gesture: Option<bool>,
 app: Shared.incog: Option<NetContext>
 app: Shared.normal: NetContext
 app: Shared.procs: Processes
@@ -402,11 +402,11 @@ app::tab: Security::None
 app::tab: Security::Secure(Box<ConnectionInfo>)
 app::tab: Tab.address_space: rsm_net::AddressSpace
 app::tab: Tab.audible: bool
-app::tab: Tab.auto_downloads: Vec<String>
 app::tab: Tab.bfcache: Vec<Cached>
 app::tab: Tab.cacheable: bool
 app::tab: Tab.cursor: Cursor
 app::tab: Tab.dialog: Option<PageDialog>
+app::tab: Tab.download_gesture: Option<u64>
 app::tab: Tab.download_prompt: Option<DownloadPrompt>
 app::tab: Tab.entries: Vec<Entry>
 app::tab: Tab.find_id: u32
@@ -416,6 +416,7 @@ app::tab: Tab.hover_url: Option<String>
 app::tab: Tab.hung: bool
 app::tab: Tab.id: u64
 app::tab: Tab.index: Option<usize>
+app::tab: Tab.input_seq: u64
 app::tab: Tab.last_active: Instant
 app::tab: Tab.load_start: Instant
 app::tab: Tab.loading: bool

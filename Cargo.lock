@@ -218,6 +218,7 @@ name = "rsm-net"
 version = "0.1.0"
 dependencies = [
  "rsm-codec",
+ "rsm-net",
  "rsm-sys",
  "rsm-url",
 ]

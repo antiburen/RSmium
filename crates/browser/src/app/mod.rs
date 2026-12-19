@@ -35,6 +35,8 @@ use window::{BrowserWindow, Focus, Overlay};
 pub const ZOOM_LEVELS: [f32; 17] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
 /// Pestanas cerradas recordadas.
 const MAX_CLOSED: usize = 25;
+/// Origenes que recuerda cada pestana como ya descargados sin gesto del usuario.
+const MAX_AUTO_DOWNLOAD_SITES: usize = 64;
 
 pub struct Download {
     pub id: u64,
@@ -187,6 +189,12 @@ pub struct Shared {
     pub waker: Waker,
     /// Gestor de contrasenas y direcciones.
     pub autofill: autofill::AutofillState,
+    /// Origenes que ya hicieron su descarga automatica (sin gesto) desde el ultimo gesto del
+    /// usuario hacia ellos. Para todas las pestanas: las que abre una pagina no le dan descargas
+    /// gratis de nuevo.
+    pub auto_downloads: Vec<String>,
+    /// Gesto de la proxima navegacion de una pagina, ya gastado o no (ver `PageEvent::Navigate`).
+    next_nav_gesture: Option<bool>,
 }
 
 impl Shared {
@@ -342,6 +350,8 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         inbox: Inbox::new(waker.clone()),
         in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         downloads: Vec::new(),
+        auto_downloads: Vec::new(),
+        next_nav_gesture: None,
         closed: Vec::new(),
         next_id: 0,
         scale_override: opts.scale,
@@ -972,9 +982,15 @@ impl App {
         }
         self.cancel_nav(w, t);
         let incog = self.windows[w].incognito;
+        // Sin peticion de la pagina: la pide la interfaz (el usuario).
+        let ui = req.is_none();
         let mut r = req.unwrap_or_else(|| Request::navigate(url.clone()));
         let referrer = r.referrer.clone().map(|u| (u, r.referrer_policy));
-        let (gesture, initiator) = (r.user_activated, r.initiator.as_ref().map(|o| o.serialize()));
+        let initiator = r.initiator.as_ref().map(|o| o.serialize());
+        // Cada pulsacion del usuario vale para una navegacion con gesto, como en Chrome (el
+        // proceso navegador da por buena cualquiera en los segundos siguientes): las demas de la
+        // misma pulsacion son de la pagina. La interfaz siempre es del usuario.
+        let gesture = self.s.next_nav_gesture.take().unwrap_or(ui || r.user_activated);
         if tr == Transition::Reload {
             r.cache = rsm_net::CacheMode::NoCache;
         }
@@ -990,7 +1006,9 @@ impl App {
             if let Some(p) = tab.download_prompt.take() {
                 p.reject();
             }
-            tab.auto_downloads.clear();
+            if let Some(o) = &initiator {
+                self.s.auto_downloads.retain(|a| a != o);
+            }
         }
         tab.nav = Some(NavInFlight {
             id: nav_id,
@@ -1363,10 +1381,12 @@ impl App {
         let saved = self.s.profile.settings.permission(&origin, profile::PERMISSION_AUTO_DOWNLOADS);
         let cancel = self.detach_nav(w, t);
         let tb = &mut self.windows[w].tabs[t];
-        let first = !tb.auto_downloads.contains(&origin);
+        // Con la lista llena, un origen nuevo ya no tiene descarga gratis: pregunta.
+        let first = !self.s.auto_downloads.contains(&origin) && self.s.auto_downloads.len() < MAX_AUTO_DOWNLOAD_SITES;
         if gesture || saved == Some(true) || (saved.is_none() && first) {
-            if !gesture && first && tb.auto_downloads.len() < 64 {
-                tb.auto_downloads.push(origin);
+            // Tambien con gesto: despues, el sitio necesita otro gesto (o permiso), como en Chrome.
+            if first {
+                self.s.auto_downloads.push(origin);
             }
             return self.start_download(w, t, &head, decide, cancel);
         }
@@ -1607,6 +1627,14 @@ impl App {
                 r.initiator = Some(nav.initiator.clone());
                 r.referrer = Some(nav.referrer.clone());
                 r.user_activated = nav.user_gesture;
+                // Una pulsacion vale para una sola navegacion con gesto, como en Chrome (el proceso
+                // navegador da por buena cualquiera en los segundos siguientes): las demas de la
+                // misma pulsacion, aunque abran otras pestanas, son de la pagina.
+                let src = &mut self.windows[w].tabs[t];
+                let gesture = nav.user_gesture && src.download_gesture != Some(src.input_seq);
+                if gesture {
+                    src.download_gesture = Some(src.input_seq);
+                }
                 // Como las de sus marcos: la pagina pide desde la red de donde vino.
                 r.initiator_address_space = self.windows[w].tabs[t].address_space;
                 if let Some(m) = rsm_net::Method::parse(&nav.method) {
@@ -1619,6 +1647,7 @@ impl App {
                     r.headers.set("content-type", ct);
                 }
                 use rsm_protocol::Disposition as D;
+                self.s.next_nav_gesture = Some(gesture);
                 match nav.disposition {
                     D::CurrentTab => {
                         self.navigate(w, t, nav.url.clone(), Transition::Link, Some(r));
@@ -1637,6 +1666,7 @@ impl App {
                         }
                     }
                 }
+                self.s.next_nav_gesture = None;
             }
             PageEvent::PopupBlocked { url, .. } => {
                 self.windows[w].tabs[t].opener_popup_blocked = Some(url);
@@ -1968,6 +1998,16 @@ impl App {
             }
             Cmd::PageInput(ev) => {
                 if let Some(p) = page {
+                    // Lo que cuenta como gesto del usuario (como en el proceso navegador).
+                    if matches!(
+                        ev,
+                        rsm_protocol::InputEvent::MouseDown { .. }
+                            | rsm_protocol::InputEvent::Key { pressed: true, .. }
+                            | rsm_protocol::InputEvent::Text { .. }
+                    ) {
+                        let tb = self.windows[w].tab_mut();
+                        tb.input_seq = tb.input_seq.wrapping_add(1);
+                    }
                     self.s.procs.input(p, ev);
                 }
             }

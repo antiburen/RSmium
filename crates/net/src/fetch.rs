@@ -12,7 +12,7 @@ use crate::h2::{H2Conn, H2Stream};
 use crate::headers::{Headers, is_forbidden_request_header};
 use crate::policy;
 use crate::pool::{Acquired, Lease, PoolKey};
-use crate::request::{Body, CacheMode, CredentialsMode, Destination, Method, Mode, RedirectMode, ReferrerPolicy, Request};
+use crate::request::{AddressSpace, Body, CacheMode, CredentialsMode, Destination, Method, Mode, RedirectMode, ReferrerPolicy, Request};
 use crate::response::{Event, HttpVersion, ResponseHead, ResponseType, SecurityInfo};
 use crate::time;
 use rsm_sys::tls::{ConnectionInfo, TlsStream};
@@ -90,9 +90,6 @@ impl BodySrc {
                     if let Some(l) = lease.take() {
                         let c = reader.take_reusable();
                         let ok = c.is_some();
-                        // Si no se puede reutilizar, se cierra ya: la plaza no queda libre con la
-                        // conexion aun abierta dentro del lector.
-                        let c = c.or_else(|| reader.conn.take());
                         l.release(c, ok);
                     }
                     Ok(None)
@@ -137,6 +134,8 @@ struct Resp {
     headers: Headers,
     version: HttpVersion,
     remote: Option<SocketAddr>,
+    /// Espacio de direcciones conocido sin conexion (cache, documentos heredados).
+    space: Option<AddressSpace>,
     tls: Option<ConnectionInfo>,
     from_cache: bool,
     body: BodySrc,
@@ -155,7 +154,15 @@ impl Resp {
     fn local(status: u16, mime: &str, body: BodySrc) -> Resp {
         let mut headers = Headers::new();
         headers.append("content-type", mime);
-        Resp { status, reason: "OK".into(), headers, version: HttpVersion::None, remote: None, tls: None, from_cache: false, body, store: None }
+        // Sin red, sin espacio propio: lo pone quien la crea (si no, cuenta como publica).
+        Resp { status, reason: "OK".into(), headers, version: HttpVersion::None, remote: None, space: None, tls: None, from_cache: false, body, store: None }
+    }
+
+    /// Espacio de direcciones de donde viene: el del servidor, el guardado con la respuesta
+    /// (cache) o el heredado de quien la pidio (`data:`, `about:blank`). Sin ninguno, publico:
+    /// lo mas restrictivo para lo que la pagina pueda pedir despues.
+    fn space(&self) -> AddressSpace {
+        self.remote.map(connect::socket_space).or(self.space).unwrap_or(AddressSpace::Public)
     }
 
     fn from_cache(c: &CachedResponse) -> Resp {
@@ -165,6 +172,7 @@ impl Resp {
             headers: c.headers.clone(),
             version: HttpVersion::None,
             remote: None,
+            space: Some(c.address_space),
             tls: None,
             from_cache: true,
             body: BodySrc::Mem(c.body.clone(), 0),
@@ -267,11 +275,16 @@ impl Fetcher {
                     if url.path() != "blank" {
                         return Err(NetError::UnsupportedScheme(url.as_str().into()));
                     }
-                    Resp::local(200, "text/html;charset=utf-8", BodySrc::None)
+                    let mut r = Resp::local(200, "text/html;charset=utf-8", BodySrc::None);
+                    // Hereda el espacio de quien lo crea (publico si nadie).
+                    r.space = Some(self.req.initiator_address_space);
+                    r
                 }
                 "data" => {
                     let d = crate::schemes::parse_data_url(&url).ok_or(NetError::InvalidUrl)?;
-                    Resp::local(200, &d.mime, BodySrc::Mem(Arc::new(d.body), 0))
+                    let mut r = Resp::local(200, &d.mime, BodySrc::Mem(Arc::new(d.body), 0));
+                    r.space = Some(self.req.initiator_address_space);
+                    r
                 }
                 "file" => self.file_response(&url)?,
                 "http" | "https" => self.http_step(&url)?,
@@ -552,7 +565,9 @@ impl Fetcher {
         if let Some(entry) = revalidate
             && resp.status == 304
         {
-            let updated = entry.updated_with(&resp.headers, request_time, response_time);
+            let mut updated = entry.updated_with(&resp.headers, request_time, response_time);
+            // Lo que vale es de donde vino la revalidacion.
+            updated.address_space = resp.space();
             if cache::is_storable(updated.status, &self.author_headers, &updated.headers, false) {
                 self.inner.cache.store(&key, updated.clone());
             }
@@ -651,12 +666,12 @@ impl Fetcher {
     }
 
     /// Proteccion de red local sobre la IP ya resuelta.
-    fn ip_allowed(&self, ip: IpAddr) -> bool {
+    fn ip_allowed(&self, addr: SocketAddr) -> bool {
         let Some(init) = &self.req.initiator else { return true };
         if self.req.allow_local_network {
             return true;
         }
-        if connect::address_space(ip) >= self.req.initiator_address_space {
+        if connect::socket_space(addr) >= self.req.initiator_address_space {
             return true;
         }
         self.inner.is_local_allowed(&init.serialize())
@@ -667,7 +682,7 @@ impl Fetcher {
         let host = url.host_str().ok_or(NetError::InvalidUrl)?.to_string();
         let port = url.port_or_default().ok_or(NetError::InvalidUrl)?;
         let key = PoolKey { https, host, port, partition: self.partition(url) };
-        let ip_ok = |ip: IpAddr| self.ip_allowed(ip);
+        let ip_ok = |addr: SocketAddr| self.ip_allowed(addr);
         let mut last_err = NetError::ConnectionClosed;
         for attempt in 0..2 {
             let acq = self.inner.pool.acquire(&key, attempt > 0, &self.ctx.cancel, self.ctx.deadline, &ip_ok)?;
@@ -716,7 +731,7 @@ impl Fetcher {
             None => (bare.clone(), port),
         };
         let addrs = connect::resolve(&chost, cport, cfg.dns_timeout, &self.ctx.cancel)?;
-        let ip_ok = |ip: IpAddr| proxy.is_some() || self.ip_allowed(ip);
+        let ip_ok = |addr: SocketAddr| proxy.is_some() || self.ip_allowed(addr);
         let tcp = connect::connect(addrs, self.limit(cfg.connect_timeout), &self.ctx.cancel, &ip_ok)?;
         let handshake = self.limit(cfg.connect_timeout);
         let _ = tcp.set_read_timeout(Some(handshake));
@@ -768,6 +783,7 @@ impl Fetcher {
             headers: head.headers,
             version: HttpVersion::Http11,
             remote,
+            space: None,
             tls,
             from_cache: false,
             body: BodySrc::H1 { reader: Box::new(reader), lease: Some(lease) },
@@ -800,6 +816,7 @@ impl Fetcher {
             headers,
             version: HttpVersion::Http2,
             remote: conn.remote,
+            space: None,
             tls: conn.tls.clone(),
             from_cache: false,
             body: BodySrc::H2(stream),
@@ -916,7 +933,7 @@ impl Fetcher {
             response_type,
             from_cache: resp.from_cache,
             remote_addr: resp.remote,
-            address_space: resp.remote.map(|a| connect::address_space(a.ip())).unwrap_or(crate::request::AddressSpace::Local),
+            address_space: resp.space(),
             security,
             content_length,
             referrer_policy: resp.headers.get_combined("referrer-policy").and_then(|v| ReferrerPolicy::from_header(&v)),
@@ -991,6 +1008,7 @@ impl Fetcher {
                     request_time: plan.request_time,
                     response_time: plan.response_time,
                     vary: plan.vary,
+                    address_space: resp.space(),
                 },
             );
         }

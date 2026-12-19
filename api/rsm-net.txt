@@ -122,7 +122,7 @@ cache: CacheControl.no_store: bool
 cache: CacheControl.only_if_cached: bool
 cache: CacheControl.private: bool
 cache: CacheControl.public: bool
-cache: CachedResponse.body: Arc<Vec<u8>>, pub request_time: i64, pub response_time: i64, pub vary: Vec<(String, Option<String>)>,
+cache: CachedResponse.body: Arc<Vec<u8>>, pub request_time: i64, pub response_time: i64, pub vary: Vec<(String, Option<String>)>, pub address_space: crate::request::AddressSpace,
 cache: CachedResponse.headers: Headers
 cache: CachedResponse.reason: String
 cache: CachedResponse.status: u16
@@ -166,6 +166,7 @@ client: struct Client
 client: struct Config
 client: struct Proxy
 connect: fn address_space(ip: IpAddr) -> AddressSpace
+connect: fn test_public_port(port: u16)
 cookies: Cookie.creation: i64
 cookies: Cookie.domain: String
 cookies: Cookie.expires: Option<i64>
@@ -410,6 +411,7 @@ time: fn parse_http_date(s: &str) -> Option<i64>
 use clear::ClearFilter
 use client::{Client, Config, Proxy}
 use connect::address_space
+use connect::test_public_port
 use error::{BlockReason, CertErrorKind, NetError, TimeoutPhase}
 use headers::Headers
 use policy::{CHROME_MAJOR, compute_referrer, default_user_agent}
