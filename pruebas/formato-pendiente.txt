@@ -65,12 +65,12 @@ crates/dom/src/custom.rs
 crates/dom/src/lib.rs
 crates/dom/src/shadow.rs
 crates/dom/src/tree.rs
+crates/editing/src/forms.rs
 crates/engine/src/autofill.rs
 crates/engine/src/compose.rs
 crates/engine/src/controls.rs
 crates/engine/src/display.rs
 crates/engine/src/fonts.rs
-crates/engine/src/forms.rs
 crates/engine/src/host.rs
 crates/engine/src/images.rs
 crates/engine/src/input.rs

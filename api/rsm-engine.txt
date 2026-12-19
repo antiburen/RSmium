@@ -435,19 +435,15 @@ limits: const IMAGE_DATA_BUDGET: usize
 limits: const IMAGE_IDLE_BUDGET: usize
 limits: const IMAGE_PIXEL_BUDGET: usize
 limits: const LIST_BUDGET: usize
-limits: const MAX_COPY: usize
 limits: const MAX_DOCUMENT: usize
 limits: const MAX_FETCHES: usize
-limits: const MAX_FIELD: usize
 limits: const MAX_FONT_BYTES: usize
-limits: const MAX_FORM_BODY: usize
 limits: const MAX_FRAMES: usize
 limits: const MAX_IMAGES: usize
 limits: const MAX_IMAGE_BYTES: usize
 limits: const MAX_IMPORT_DEPTH: usize
 limits: const MAX_INSERTED: usize
 limits: const MAX_LAYERS: usize
-limits: const MAX_MATCHES: usize
 limits: const MAX_MESSAGE: usize
 limits: const MAX_PLAIN_TEXT: usize
 limits: const MAX_PLAYERS: usize
@@ -461,11 +457,11 @@ limits: const MAX_SRCDOC: usize
 limits: const MAX_SVG_BYTES: usize
 limits: const MAX_SVG_ITEMS: usize
 limits: const MAX_TILES: usize
-limits: const MAX_UNDO: usize
 limits: const MAX_URL: usize
 limits: const MAX_VISITED: usize
 limits: const MAX_WEB_FONTS: usize
 limits: use rsm_anim::limits::MAX_ANIMATIONS
+limits: use rsm_editing::limits::{MAX_COPY, MAX_FIELD, MAX_FORM_BODY, MAX_MATCHES, MAX_UNDO}
 media: MediaUpdate::Control(Box<dyn SharedBytes>)
 media: MediaUpdate::Decoder { gpu: bool }
 media: MediaUpdate::Frames { memory: Box<dyn SharedBytes>, width: u32, height: u32 }

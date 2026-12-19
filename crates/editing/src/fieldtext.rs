@@ -8,7 +8,8 @@ use rsm_text::unicode::segment::grapheme_boundaries;
 use rsm_text::{ShapedRun, TextShaper, TextStyle};
 use std::ops::Range;
 
-pub(crate) struct Line {
+#[doc(hidden)] // interno de rsm-engine
+pub struct Line {
     pub text: Range<usize>,
     pub width: f32,
     /// Tramos con su posicion horizontal.
@@ -17,7 +18,8 @@ pub(crate) struct Line {
     stops: Vec<(usize, f32)>,
 }
 
-pub(crate) struct FieldText {
+#[doc(hidden)] // interno de rsm-engine
+pub struct FieldText {
     pub lines: Vec<Line>,
     pub line_height: f32,
     /// Linea base desde el borde superior de la linea.

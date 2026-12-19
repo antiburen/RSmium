@@ -135,6 +135,7 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | webapi | url, dom, html, css, js, webapi-host, webapi-core y las areas | fachada: `Window`, hilo de los workers, tabla de enganches; reexporta la interfaz de todos; geometria, red y almacenamiento los da el integrador |
 | webgl | - | GLSL ES a HLSL, estado de GL de WebGL validado, órdenes y mensajes con el proceso de GPU |
 | webgl-gpu | sys, webgl | ejecutor de órdenes de WebGL sobre Direct3D 11 y servidor de contextos (proceso de GPU) |
+| editing | css, dom, url, text, layout | edicion de texto: campos, formularios (estado y envio), seleccion, busqueda y copia (sin JavaScript) |
 | anim | css, dom, webapi-host | transiciones y animaciones CSS y de `Element.animate()` (sin JavaScript) |
 | canvas | gfx, image, text, webapi-host | rasterizador del lienzo 2D (sin JavaScript; la contaminacion la decide webapi) |
 | engine | los del renderer | ciclo de vida de la pagina, estilo, layout y pintura |

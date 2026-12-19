@@ -1,0 +1,146 @@
+# Interfaz publica de rsm-editing (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+FieldText:: fn caret(&self, at: usize) -> (f32, f32)
+FieldText:: fn height(&self) -> f32
+FieldText:: fn hit(&self, x: f32, y: f32) -> usize
+FieldText:: fn line_of(&self, at: usize) -> usize
+FieldText:: fn new(shaper: &TextShaper, style: &TextStyle, line_height: f32, text: &str, wrap: Option<f32>) -> Self
+FieldText:: fn spans(&self, r: &Range<usize>) -> Vec<(f32, f32, f32)>
+FieldText:: fn width(&self) -> f32
+Find:: fn clear(&mut self)
+Find:: fn count(&self) -> usize
+Find:: fn get(&self, i: usize) -> Option<&Ranges>
+Find:: fn marks(&self) -> impl Iterator<Item = (&Ranges, bool)>
+Find:: fn same(&self, query: &str, case: bool) -> bool
+Find:: fn search(&mut self, doc: &Document, styles: &StyleEngine, query: &str, case: bool)
+Forms:: fn check(&mut self, doc: &Document, n: NodeId, on: bool) -> Vec<NodeId>
+Forms:: fn check_form(&mut self, doc: &Document, form: NodeId) -> Option<(NodeId, String)>
+Forms:: fn checked(&self, doc: &Document, n: NodeId) -> bool
+Forms:: fn choose(&mut self, doc: &Document, n: NodeId, picked: Vec<usize>)
+Forms:: fn default_button(&self, doc: &Document, form: NodeId) -> (Option<NodeId>, bool)
+Forms:: fn edited(&mut self, doc: &Document, n: NodeId)
+Forms:: fn flags(&self, doc: &Document, n: NodeId) -> StateFlags
+Forms:: fn get(&self, n: NodeId) -> Option<&Control>
+Forms:: fn get_mut(&mut self, n: NodeId) -> Option<&mut Control>
+Forms:: fn group(&self, doc: &Document, n: NodeId) -> Vec<NodeId>
+Forms:: fn kind(&self, n: NodeId) -> Option<Kind>
+Forms:: fn memory(&self) -> usize
+Forms:: fn mirror(&mut self, doc: &Document, n: NodeId, value: &str, checked: bool, selected: &[NodeId]) -> Vec<NodeId>
+Forms:: fn problem(&self, doc: &Document, n: NodeId) -> Option<String>
+Forms:: fn prune(&mut self, doc: &Document)
+Forms:: fn range_value(&self, doc: &Document, n: NodeId) -> f64
+Forms:: fn refresh(&mut self, doc: &Document, n: NodeId)
+Forms:: fn register(&mut self, doc: &Document, n: NodeId)
+Forms:: fn reset(&mut self, doc: &Document, form: NodeId) -> Vec<NodeId>
+Forms:: fn scrollable(&self) -> Vec<NodeId>
+Forms:: fn selected(&self, doc: &Document, n: NodeId, list: &[Choice]) -> Vec<usize>
+Forms:: fn set_range(&mut self, doc: &Document, n: NodeId, v: f64) -> bool
+Forms:: fn submission(&self, doc: &Document, base: &Url, form: NodeId, submitter: Option<NodeId>, boundary: &str) -> Option<Submission>
+Forms:: fn value(&self, doc: &Document, n: NodeId) -> String
+Kind:: fn is_button(self) -> bool
+Kind:: fn is_text(self) -> bool
+Kind:: fn of(doc: &Document, n: NodeId) -> Option<Kind>
+Line:: fn x(&self, at: usize) -> f32
+Selection:: fn is_empty(&self) -> bool
+Selection:: fn ranges(&self, doc: &Document) -> Ranges
+Selection:: fn text(&self, doc: &Document, styles: &StyleEngine) -> String
+TextEdit:: fn backspace(&mut self, word: bool) -> bool
+TextEdit:: fn can_redo(&self) -> bool
+TextEdit:: fn can_undo(&self) -> bool
+TextEdit:: fn cancel_preedit(&mut self)
+TextEdit:: fn delete(&mut self, word: bool) -> bool
+TextEdit:: fn insert(&mut self, s: &str, max: Option<usize>) -> bool
+TextEdit:: fn left(&mut self, extend: bool, word: bool)
+TextEdit:: fn move_to(&mut self, at: usize, extend: bool)
+TextEdit:: fn new(text: String) -> Self
+TextEdit:: fn preedit(&self) -> Option<Range<usize>>
+TextEdit:: fn redo(&mut self) -> bool
+TextEdit:: fn right(&mut self, extend: bool, word: bool)
+TextEdit:: fn select(&mut self, r: Range<usize>)
+TextEdit:: fn select_all(&mut self)
+TextEdit:: fn selected(&self) -> &str
+TextEdit:: fn selection(&self) -> Range<usize>
+TextEdit:: fn set(&mut self, text: String)
+TextEdit:: fn set_preedit(&mut self, s: &str, cursor: Option<usize>)
+TextEdit:: fn text(&self) -> &str
+TextEdit:: fn undo(&mut self) -> bool
+TextEdit:: fn word_at(&self, at: usize) -> Range<usize>
+edit: TextEdit.anchor: usize
+edit: TextEdit.caret: usize
+edit: fn word_range(text: &str, at: usize) -> Range<usize>
+edit: struct TextEdit
+fieldtext: FieldText.baseline: f32
+fieldtext: FieldText.line_height: f32
+fieldtext: FieldText.lines: Vec<Line>
+fieldtext: Line.runs: Vec<(f32, ShapedRun)>
+fieldtext: Line.text: Range<usize>
+fieldtext: Line.width: f32
+fieldtext: struct FieldText
+fieldtext: struct Line
+forms: Choice.disabled: bool
+forms: Choice.header: bool
+forms: Choice.label: String
+forms: Choice.nested: bool
+forms: Choice.node: NodeId
+forms: Control.dirty: bool
+forms: Control.edit: TextEdit
+forms: Control.kind: Kind
+forms: Entry::NoFile
+forms: Entry::Text(String)
+forms: Kind::Area
+forms: Kind::Button
+forms: Kind::Check
+forms: Kind::Color
+forms: Kind::File
+forms: Kind::Hidden
+forms: Kind::ImageButton
+forms: Kind::Password
+forms: Kind::Radio
+forms: Kind::Range
+forms: Kind::Reset
+forms: Kind::Select
+forms: Kind::Submit
+forms: Kind::Text
+forms: Submission.body: Option<Vec<u8>>, pub content_type: Option<String>, pub target: Option<String>,
+forms: Submission.method: &'static str
+forms: Submission.url: String
+forms: enum Entry
+forms: enum Kind
+forms: fn choices(doc: &Document, n: NodeId) -> Vec<Choice>
+forms: fn disabled(doc: &Document, n: NodeId) -> bool
+forms: fn max_length(doc: &Document, n: NodeId) -> Option<usize>
+forms: fn owner(doc: &Document, n: NodeId) -> Option<NodeId>
+forms: fn range_limits(doc: &Document, n: NodeId) -> (f64, f64)
+forms: fn rows(doc: &Document, n: NodeId) -> usize
+forms: struct Choice
+forms: struct Control
+forms: struct Forms
+forms: struct Submission
+impl FieldText
+impl Find
+impl Forms
+impl Kind
+impl Line
+impl Selection
+impl TextEdit
+limits: const MAX_COPY: usize
+limits: const MAX_FIELD: usize
+limits: const MAX_FORM_BODY: usize
+limits: const MAX_MATCHES: usize
+limits: const MAX_UNDO: usize
+mod edit
+mod fieldtext
+mod forms
+mod limits
+mod selection
+mod util
+selection: Find.active: Option<usize>
+selection: Selection.anchor: TextPosition
+selection: Selection.focus: TextPosition
+selection: fn edge(doc: &Document, styles: &StyleEngine, last: bool) -> Option<TextPosition>
+selection: fn neighbor(doc: &Document, styles: &StyleEngine, n: NodeId, forward: bool) -> Option<NodeId>
+selection: struct Find
+selection: struct Selection
+selection: type Ranges = Vec<(NodeId, Range<usize>)>
+util: fn collapse(s: &str) -> String
+util: fn trim(s: &str) -> &str
+util: fn truncate(s: &str, max: usize) -> &str

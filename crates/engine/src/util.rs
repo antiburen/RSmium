@@ -3,6 +3,9 @@
 use rsm_css::AbsColor;
 use rsm_gfx::Color;
 
+// Recortes y espacios de texto, en `rsm-editing` (los usa la edicion de formularios).
+pub(crate) use rsm_editing::util::{collapse, trim, truncate};
+
 pub(crate) fn base64(s: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() / 4 * 3);
     let (mut acc, mut bits) = (0u32, 0u32);
@@ -50,25 +53,6 @@ pub(crate) fn color(c: AbsColor) -> Color {
     Color::rgba(r, g, b, a)
 }
 
-/// Recorta a `max` bytes sin partir un caracter.
-pub(crate) fn truncate(s: &str, max: usize) -> &str {
-    let mut end = s.len().min(max);
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
-}
-
-/// Como `String::trim`, con los espacios de HTML.
-pub(crate) fn trim(s: &str) -> &str {
-    s.trim_matches(|c: char| c.is_ascii_whitespace())
-}
-
-/// Espacios contiguos reducidos a uno y sin los de los extremos.
-pub(crate) fn collapse(s: &str) -> String {
-    s.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,11 +65,5 @@ mod tests {
         assert_eq!(data_url("data:sin-coma"), None);
         assert_eq!(data_url("data:x;base64,%%%"), None);
         assert_eq!(data_url("data:,x").unwrap().1, b"x");
-    }
-
-    #[test]
-    fn truncation_keeps_characters() {
-        assert_eq!(truncate("año", 2), "a");
-        assert_eq!(truncate("año", 3), "añ");
     }
 }

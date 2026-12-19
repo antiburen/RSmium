@@ -1,0 +1,12 @@
+//! Limites de la edicion frente a paginas hostiles. `rsm_engine::limits` los reexporta.
+
+/// Bytes que admite un campo de texto.
+pub const MAX_FIELD: usize = 2 << 20;
+/// Pasos de deshacer por campo.
+pub const MAX_UNDO: usize = 200;
+/// Bytes del cuerpo de un formulario.
+pub const MAX_FORM_BODY: usize = 4 << 20;
+/// Coincidencias de busqueda.
+pub const MAX_MATCHES: usize = 10_000;
+/// Bytes de texto que se copian.
+pub const MAX_COPY: usize = 4 << 20;

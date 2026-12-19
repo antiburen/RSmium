@@ -17,6 +17,8 @@
 
 // Animaciones con su ruta de siempre (`crate::anim`).
 use rsm_anim::anim;
+// Edicion de texto con sus rutas de siempre (`crate::forms`...).
+use rsm_editing::{edit, fieldtext, forms, selection};
 pub mod autofill;
 // Rasterizador del lienzo 2D con su ruta de siempre (`crate::canvas2d`).
 use rsm_canvas::canvas2d;
@@ -24,10 +26,7 @@ pub mod compose;
 mod controls;
 mod display;
 mod dom;
-mod edit;
-mod fieldtext;
 mod fonts;
-mod forms;
 mod frames;
 mod hooks;
 pub mod host;
@@ -43,7 +42,6 @@ mod pool;
 mod preload;
 mod script;
 mod scripted;
-mod selection;
 mod shadow;
 mod svg;
 mod util;

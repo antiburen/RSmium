@@ -180,6 +180,24 @@ la parte que necesita el renderer (mensajes de error de pagina) o se pasa por el
 Orden: mediaproc (no depende de nada del crate) -> renderer -> profile -> host.
 
 ## engine (18 700 -> fachada + 5 crates)
+
+**Fase 1 (hecha, solo mover):** `rsm-canvas` (`canvas2d`), `rsm-anim` (`anim`) y `rsm-editing` (`edit`,
+`fieldtext`, `forms`, `selection`), en capa 4, sin JavaScript, API web ni red (`prohibido`). Sus limites van
+con ellos y `rsm_engine::limits` los reexporta. El motor baja de 19 900 a unas 16 800 lineas.
+
+**Fase 2 (disenada, sin ejecutar; cambia codigo):**
+- `rsm-svg` (`svg/`, unas 2 050): hoy recibe todo el estado de la vista (`view::Shared`), de la que lee la URL
+  base y los sprites de `<use href=archivo#id>`; `hit::refine` recibe la `View`; y usa `content_box` y
+  `padding_box` de `paint`. Diseno: un rasgo pequeno (`SvgRecursos`: URL base y sprites por URL) que la vista
+  implementa; `hit::refine` se queda en el motor o recibe solo lo que usa (estilos y cajas); las dos
+  funciones de caja pasan a svg (paint ya depende de svg).
+  Condiciones de seguridad del rasgo: solo devuelve sprites del mismo origen que el documento (o los que ya
+  admite hoy, sin ampliar); nada de imagenes ni lienzos de otro origen sin conservar su contaminacion; los
+  limites `MAX_SVG_ITEMS` y `MAX_SVG_BYTES` van con svg con los mismos valores; revision de seguridad
+  independiente antes de publicarlo.
+- `rsm-resources` (`images`, `fonts`, `preload`, `pool`, unas 1 470): necesitan antes una base con el `Host`
+  y el `Waker` del motor (hoy `host.rs`, que usa `autofill` y `compose`). `pictures` depende de `page` y
+  `view` y se queda en el motor.
 Medido: `canvas2d` no depende de nada del crate; `anim` solo de `limits`; `edit`, `fieldtext`, `forms`,
 `selection` solo de `limits` y `util`; `svg` de `limits`, `util` y `view` (un tipo).
 

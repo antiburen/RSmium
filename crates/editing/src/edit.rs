@@ -21,7 +21,8 @@ enum Kind {
     Other,
 }
 
-pub(crate) struct TextEdit {
+#[doc(hidden)] // interno de rsm-engine
+pub struct TextEdit {
     text: String,
     pub anchor: usize,
     pub caret: usize,
@@ -275,7 +276,8 @@ impl TextEdit {
 }
 
 /// Palabra (o tramo entre palabras) que contiene la posicion.
-pub(crate) fn word_range(text: &str, at: usize) -> Range<usize> {
+#[doc(hidden)] // interno de rsm-engine
+pub fn word_range(text: &str, at: usize) -> Range<usize> {
     let b = word_boundaries(text);
     let i = b.partition_point(|x| *x <= at).clamp(1, b.len().max(2) - 1);
     match (b.get(i - 1), b.get(i)) {

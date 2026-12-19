@@ -16,7 +16,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Kind {
+#[doc(hidden)] // interno de rsm-engine
+pub enum Kind {
     /// Campo de una linea.
     Text,
     Password,
@@ -80,7 +81,8 @@ impl Kind {
     }
 }
 
-pub(crate) struct Control {
+#[doc(hidden)] // interno de rsm-engine
+pub struct Control {
     pub kind: Kind,
     pub edit: TextEdit,
     /// El usuario cambio el valor: ya no manda el atributo.
@@ -96,7 +98,8 @@ pub(crate) struct Control {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Choice {
+#[doc(hidden)] // interno de rsm-engine
+pub struct Choice {
     pub node: NodeId,
     pub label: String,
     pub disabled: bool,
@@ -107,18 +110,21 @@ pub(crate) struct Choice {
 }
 
 #[derive(Default)]
-pub(crate) struct Forms {
+#[doc(hidden)] // interno de rsm-engine
+pub struct Forms {
     controls: HashMap<NodeId, Control>,
 }
 
 /// Valor de una entrada del envio.
-pub(crate) enum Entry {
+#[doc(hidden)] // interno de rsm-engine
+pub enum Entry {
     Text(String),
     /// Control de archivo sin ninguno elegido.
     NoFile,
 }
 
-pub(crate) struct Submission {
+#[doc(hidden)] // interno de rsm-engine
+pub struct Submission {
     pub url: String,
     pub method: &'static str,
     pub body: Option<Vec<u8>>,
@@ -149,7 +155,8 @@ fn number(s: &str) -> Option<f64> {
     trim(s).parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
-pub(crate) fn range_limits(doc: &Document, n: NodeId) -> (f64, f64) {
+#[doc(hidden)] // interno de rsm-engine
+pub fn range_limits(doc: &Document, n: NodeId) -> (f64, f64) {
     let min = doc.attr(n, "min").and_then(number).unwrap_or(0.0);
     let max = doc.attr(n, "max").and_then(number).unwrap_or(100.0);
     (min, max.max(min))
@@ -173,7 +180,8 @@ fn format_number(v: f64) -> String {
 }
 
 /// El control (o un `fieldset` que lo contiene) esta desactivado.
-pub(crate) fn disabled(doc: &Document, n: NodeId) -> bool {
+#[doc(hidden)] // interno de rsm-engine
+pub fn disabled(doc: &Document, n: NodeId) -> bool {
     if doc.attr(n, "disabled").is_some() {
         return true;
     }
@@ -193,7 +201,8 @@ pub(crate) fn disabled(doc: &Document, n: NodeId) -> bool {
 }
 
 /// Formulario al que pertenece un control.
-pub(crate) fn owner(doc: &Document, n: NodeId) -> Option<NodeId> {
+#[doc(hidden)] // interno de rsm-engine
+pub fn owner(doc: &Document, n: NodeId) -> Option<NodeId> {
     let is_form = |f: &NodeId| doc.element(*f).is_some_and(|e| e.is_html("form"));
     if let Some(id) = doc.attr(n, "form") {
         return doc.element_by_id(id).filter(is_form);
@@ -672,19 +681,22 @@ fn email(s: &str) -> bool {
     !user.is_empty() && user.chars().all(|c| c.is_alphanumeric() || ".!#$%&'*+/=?^_`{|}~-".contains(c)) && host.split('.').all(label)
 }
 
-pub(crate) fn max_length(doc: &Document, n: NodeId) -> Option<usize> {
+#[doc(hidden)] // interno de rsm-engine
+pub fn max_length(doc: &Document, n: NodeId) -> Option<usize> {
     trim(doc.attr(n, "maxlength")?).parse().ok()
 }
 
 /// Filas visibles de una lista.
-pub(crate) fn rows(doc: &Document, n: NodeId) -> usize {
+#[doc(hidden)] // interno de rsm-engine
+pub fn rows(doc: &Document, n: NodeId) -> usize {
     let multiple = doc.attr(n, "multiple").is_some();
     let size = doc.attr(n, "size").and_then(|s| trim(s).parse::<usize>().ok()).filter(|s| *s > 0);
     size.unwrap_or(if multiple { 4 } else { 1 }).min(1000)
 }
 
 /// Opciones de un `<select>`, con los titulos de sus grupos.
-pub(crate) fn choices(doc: &Document, n: NodeId) -> Vec<Choice> {
+#[doc(hidden)] // interno de rsm-engine
+pub fn choices(doc: &Document, n: NodeId) -> Vec<Choice> {
     let mut out = Vec::new();
     let option = |c: NodeId, nested: bool, off: bool| {
         let e = doc.element(c)?;

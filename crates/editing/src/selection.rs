@@ -8,10 +8,12 @@ use rsm_layout::TextPosition;
 use std::ops::Range;
 
 /// Trozos de nodos de texto, en orden de documento.
-pub(crate) type Ranges = Vec<(NodeId, Range<usize>)>;
+#[doc(hidden)] // interno de rsm-engine
+pub type Ranges = Vec<(NodeId, Range<usize>)>;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) struct Selection {
+#[doc(hidden)] // interno de rsm-engine
+pub struct Selection {
     pub anchor: TextPosition,
     pub focus: TextPosition,
 }
@@ -93,7 +95,8 @@ impl Selection {
 }
 
 /// Primera o ultima posicion de texto visible del documento.
-pub(crate) fn edge(doc: &Document, styles: &StyleEngine, last: bool) -> Option<TextPosition> {
+#[doc(hidden)] // interno de rsm-engine
+pub fn edge(doc: &Document, styles: &StyleEngine, last: bool) -> Option<TextPosition> {
     let mut found = None;
     for n in doc.descendants(doc.root()) {
         if let Some(t) = doc.get(n).and_then(|x| x.as_text())
@@ -109,7 +112,8 @@ pub(crate) fn edge(doc: &Document, styles: &StyleEngine, last: bool) -> Option<T
 }
 
 /// Nodo de texto visible siguiente o anterior a `n`.
-pub(crate) fn neighbor(doc: &Document, styles: &StyleEngine, n: NodeId, forward: bool) -> Option<NodeId> {
+#[doc(hidden)] // interno de rsm-engine
+pub fn neighbor(doc: &Document, styles: &StyleEngine, n: NodeId, forward: bool) -> Option<NodeId> {
     let ok = |c: &NodeId| doc.get(*c).is_some_and(|x| x.as_text().is_some_and(|t| !t.is_empty())) && shown(doc, styles, *c);
     let mut prev = None;
     let mut seen = false;
@@ -130,7 +134,8 @@ pub(crate) fn neighbor(doc: &Document, styles: &StyleEngine, n: NodeId, forward:
 }
 
 #[derive(Default)]
-pub(crate) struct Find {
+#[doc(hidden)] // interno de rsm-engine
+pub struct Find {
     query: String,
     case: bool,
     matches: Vec<Ranges>,

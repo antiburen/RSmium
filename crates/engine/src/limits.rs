@@ -41,16 +41,8 @@ pub const MAX_WEB_FONTS: usize = 128;
 pub const MAX_FONT_BYTES: usize = 16 << 20;
 /// Bytes de todas las fuentes web de la pagina, ya descomprimidas.
 pub const FONT_BUDGET: usize = 64 << 20;
-/// Bytes que admite un campo de texto.
-pub const MAX_FIELD: usize = 2 << 20;
-/// Pasos de deshacer por campo.
-pub const MAX_UNDO: usize = 200;
-/// Bytes del cuerpo de un formulario.
-pub const MAX_FORM_BODY: usize = 4 << 20;
-/// Coincidencias de busqueda.
-pub const MAX_MATCHES: usize = 10_000;
-/// Bytes de texto que se copian.
-pub const MAX_COPY: usize = 4 << 20;
+/// Campos de texto, formularios, busqueda y copia (en `rsm-editing`).
+pub use rsm_editing::limits::{MAX_COPY, MAX_FIELD, MAX_FORM_BODY, MAX_MATCHES, MAX_UNDO};
 /// Capas de fondo por caja.
 pub const MAX_LAYERS: usize = 32;
 /// Copias de una imagen de fondo que se dibujan una a una.

@@ -20,6 +20,7 @@ rsm-webapi.workspace = true
 rsm-media.workspace = true
 rsm-canvas.workspace = true
 rsm-anim.workspace = true
+rsm-editing.workspace = true
 
 [dev-dependencies]
 # Solo la suite de Khronos de WebGL (tests/webgl_cts.rs): un ejecutor WARP en el proceso.
