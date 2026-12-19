@@ -118,7 +118,8 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   ni se enfoca al abrirlo; `popoverTargetElement` guarda el `id` del elemento.
 - `WebSocket`: sin WebSocket sobre HTTP/2 (RFC 8441), `WebSocketStream` ni `permessage-deflate` con contexto compartido; un
   mensaje de más de 4 MiB, enviado o recibido, hace fallar la conexión (límite de la IPC) y la CSP `connect-src` solo
-  se aplica a `WebSocket` (ni `fetch`, ni XHR, ni `EventSource` la comprueban en el renderer). `EventSource`: sin
+  se aplica a `WebSocket` (ni `fetch`, ni XHR, ni `EventSource`, ni `sendBeacon` la comprueban en el renderer, ni el
+  navegador en ningún caso). `EventSource`: sin
   reintento tras un 5xx (como la especificación: cualquier respuesta que no sea 200 `text/event-stream` cierra),
   `window.stop()` no lo cierra y sus eventos no se crean en el reino de la ventana que lo contiene si es de un marco.
 - `SharedWorker`, service workers y la Cache API (`caches`, `Cache`: faltan de verdad). IndexedDB tiene su propia sección.

@@ -114,6 +114,10 @@ pub trait EngineHost {
     fn document(&self) -> DocumentId;
     fn fonts(&self) -> &Arc<FontDb>;
     fn fetch(&mut self, req: FetchRequest) -> RequestId;
+    /// Peticion con `keepalive` del documento que se va: sale en su nombre y sin respuesta.
+    fn fetch_keepalive(&mut self, req: FetchRequest) {
+        let _ = req;
+    }
     fn cancel_fetch(&mut self, id: RequestId);
     /// WebSocket `socket` del documento actual: abrir, enviar, cerrar y cortar.
     fn ws_open(&mut self, socket: u32, url: &str, protocols: Vec<String>) {

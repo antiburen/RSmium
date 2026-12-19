@@ -230,19 +230,8 @@ impl PageCtx {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.next_id
     }
-}
 
-impl EngineHost for PageCtx {
-    fn page(&self) -> PageId {
-        self.id
-    }
-    fn document(&self) -> DocumentId {
-        self.doc
-    }
-    fn fonts(&self) -> &Arc<FontDb> {
-        &self.fonts
-    }
-    fn fetch(&mut self, req: FetchRequest) -> RequestId {
+    fn send_fetch(&mut self, req: FetchRequest, keepalive: bool) -> RequestId {
         let request = self.id();
         self.out.push(ToBrowser::Fetch {
             page: self.id,
@@ -258,8 +247,27 @@ impl EngineHost for PageCtx {
             cache: req.cache,
             redirect: req.redirect,
             referrer_policy: req.referrer_policy,
+            keepalive,
         });
         request
+    }
+}
+
+impl EngineHost for PageCtx {
+    fn page(&self) -> PageId {
+        self.id
+    }
+    fn document(&self) -> DocumentId {
+        self.doc
+    }
+    fn fonts(&self) -> &Arc<FontDb> {
+        &self.fonts
+    }
+    fn fetch(&mut self, req: FetchRequest) -> RequestId {
+        self.send_fetch(req, false)
+    }
+    fn fetch_keepalive(&mut self, req: FetchRequest) {
+        self.send_fetch(req, true);
     }
     fn cancel_fetch(&mut self, id: RequestId) {
         self.out.push(ToBrowser::CancelFetch { page: self.id, request: id });
@@ -931,6 +939,54 @@ mod tests {
             e.tick(&mut h, Instant::now());
         }
         assert_eq!(errors(&h), 1);
+    }
+
+    /// Lo que el documento pide con `keepalive` al irse (`sendBeacon`, `fetch`) sale en su nombre,
+    /// marcado, hasta 16 peticiones y 64 KiB de cuerpos; lo demas que pida entonces no sale. La
+    /// marca solo sale de lo que pidio el script: ni sus peticiones normales ni las del motor la
+    /// llevan, tampoco un `keepalive` mientras el documento sigue.
+    #[test]
+    fn keepalive_requests_leave_with_the_old_document() {
+        let (mut e, mut h) = engine();
+        let old = r#"<!DOCTYPE html><script>
+            fetch('/vivo', { keepalive: true });
+            addEventListener('pagehide', () => {
+                navigator.sendBeacon('/baliza', 'x');
+                fetch('/ka', { method: 'POST', body: 'y', keepalive: true });
+                fetch('/normal', { method: 'POST', body: 'z' });
+                fetch('/sin', { method: 'POST', body: 'z', keepalive: false });
+                new Image().src = '/imagen.png';
+                try { fetch('/grande', { method: 'POST', body: 'g'.repeat(70000), keepalive: true }); } catch (e) {}
+                for (let i = 0; i < 30; i++) navigator.sendBeacon('/muchas-' + i, 'x');
+            });
+        </script><img src="/al-cargar.png">"#;
+        load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", false, ("", &[]), old);
+        let alive: Vec<(String, bool)> = h
+            .out
+            .iter()
+            .filter_map(|m| match m {
+                ToBrowser::Fetch { url, keepalive, .. } => Some((url.clone(), *keepalive)),
+                _ => None,
+            })
+            .collect();
+        assert!(alive.iter().any(|(u, _)| u.ends_with("/vivo")), "{alive:?}");
+        assert!(alive.iter().all(|(_, k)| !k), "con el documento vivo nada sale marcado: {alive:?}");
+        h.out.clear();
+        load(e.as_mut(), &mut h, 2, "https://a.ejemplo.test/otra", false, ("", &[]), "<!DOCTYPE html>");
+        let gone: Vec<(String, u64, bool)> = h
+            .out
+            .iter()
+            .filter_map(|m| match m {
+                ToBrowser::Fetch { url, doc, keepalive, .. } => Some((url.clone(), *doc, *keepalive)),
+                _ => None,
+            })
+            .collect();
+        assert!(gone.iter().all(|(_, d, k)| *d == 1 && *k), "{gone:?}");
+        let urls: Vec<&str> = gone.iter().map(|(u, ..)| u.rsplit('/').next().unwrap()).collect();
+        let mut want = vec!["baliza", "ka"];
+        let many: Vec<String> = (0..14).map(|i| format!("muchas-{i}")).collect();
+        want.extend(many.iter().map(String::as_str));
+        assert_eq!(urls, want);
     }
 
     #[test]

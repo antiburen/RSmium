@@ -394,6 +394,11 @@ pub struct Painted {
 /// Servicios del proceso para una pagina.
 pub trait Host {
     fn fetch(&mut self, req: FetchRequest) -> RequestId;
+    /// Peticion que un script pidio con `keepalive` (`sendBeacon`, `fetch`) mientras su documento
+    /// se iba: sale sin respuesta. Solo la usa el motor, con lo que pidio el script.
+    fn fetch_keepalive(&mut self, req: FetchRequest) {
+        let _ = req;
+    }
     fn cancel_fetch(&mut self, id: RequestId);
     /// Abre el WebSocket `socket` (numero unico en el documento). Lo que llegue de el entra
     /// con [`crate::Page::ws_notice`].

@@ -309,6 +309,7 @@ fn fetch(page: u32, doc: u64, request: u32, url: &str, headers: Vec<(String, Str
         cache: CacheMode::NoStore,
         redirect: RedirectMode::Follow,
         referrer_policy: ReferrerPolicy::UnsafeUrl,
+        keepalive: false,
     }
 }
 
@@ -414,18 +415,44 @@ fn hostile_main() -> ! {
                 // Ni lecturas ni red del retirado.
                 send(&ToBrowser::Storage { page, doc, request: 2, op: StorageOp::Get { key: "viejo".into() } });
                 send(&fetch(page, doc, 3, &format!("{url}retirado"), vec![]));
+                // Lo que su script pidio con `keepalive`: sale, sin respuesta, hasta 16 y 64 KiB.
+                let beacon = |request: u32, path: &str, size: usize, ka: bool| {
+                    let mut m = fetch(page, doc, request, &format!("{url}{path}"), vec![]);
+                    if let ToBrowser::Fetch { body, method, keepalive, .. } = &mut m {
+                        if size > 0 {
+                            *body = Some(rsm_protocol::Bytes(vec![b'x'; size]));
+                            *method = "POST".into();
+                        }
+                        *keepalive = ka;
+                    }
+                    m
+                };
+                send(&beacon(100, "ka-1", 1024, true));
+                send(&beacon(101, "sin-marca", 10, false));
+                send(&beacon(102, "grande", 70 << 10, true));
+                for i in 0..20 {
+                    send(&beacon(110 + i, &format!("ka-n{i}"), 0, true));
+                }
                 // Hasta que el navegador cambie el zoom (la prueba lo hace tras el intruso), nada
                 // del documento nuevo: la ventana del retirado sigue abierta.
+                let mut replies = 0;
                 while let Ok(b) = chan.recv() {
-                    if let Ok(ToRenderer::Zoom { .. }) = ToRenderer::decode(&b) {
-                        break;
+                    match ToRenderer::decode(&b) {
+                        Ok(ToRenderer::Zoom { .. }) => break,
+                        Ok(ToRenderer::NetResponse { request, .. } | ToRenderer::NetData { request, .. } | ToRenderer::NetEnd { request, .. })
+                            if request >= 100 =>
+                        {
+                            replies += 1
+                        }
+                        _ => {}
                     }
                 }
                 send(&ToBrowser::SetCookie { page, doc: next, line: "nuevo=1".into() });
                 // Tras el primer mensaje del nuevo, la ventana se cierra.
                 send(&ToBrowser::SetCookie { page, doc, line: "tarde=1".into() });
                 send(&set(page, doc, 4, "tarde"));
-                send(&ToBrowser::Console { page, doc: next, level: ConsoleLevel::Log, message: "terminado".into(), source: String::new(), line: 0 });
+                let message = format!("respuestas {replies} terminado");
+                send(&ToBrowser::Console { page, doc: next, level: ConsoleLevel::Log, message, source: String::new(), line: 0 });
             }
         }
         "doc_futuro" => {
@@ -618,6 +645,21 @@ fn retired_document_writes_with_its_own_origin() {
     assert!(!stored(&o2, "viejo"), "nunca con el del nuevo");
     let cookie = |name: &str| net.client.cookies().all().iter().any(|c| c.name == name);
     assert!(cookie("viejo"));
+    // Sus peticiones con `keepalive`: 16 como mucho, sin la de mas de 64 KiB ni la no marcada, y
+    // con lo que el navegador sabia del documento retirado (su URL como referente).
+    let asked =
+        |prefix: &str| log1.lock().unwrap().iter().filter(|l| l.split_whitespace().nth(1).is_some_and(|p| p.starts_with(prefix))).cloned().collect::<Vec<_>>();
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && asked("/ka-").len() < 16 {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    pump_until(&mut p, Duration::from_millis(500), |_| false);
+    let ka = asked("/ka-");
+    assert_eq!(ka.len(), 16, "{ka:?}");
+    assert!(ka.iter().any(|l| l.starts_with("POST /ka-1 ")), "{ka:?}");
+    let referer = format!("referer: http://127.0.0.1:{port1}/");
+    assert!(ka.iter().all(|l| l.to_ascii_lowercase().contains(&referer)), "{ka:?}");
+    assert!(asked("/sin-marca").is_empty() && asked("/grande").is_empty());
     // Otro renderer (otra clave de proceso) intenta escribir en nombre del documento retirado.
     let key = SiteKey { site: "http://intruso.test".into(), incognito: true, within: None };
     let intruder = p.create_page(PageOptions { key, net: net.clone(), width: 64, height: 64, scale: 1.0, zoom: 1.0, visible: false }).unwrap();
@@ -637,6 +679,8 @@ fn retired_document_writes_with_its_own_origin() {
         pump_until(&mut p, Duration::from_millis(100), |_| false);
     }
     assert!(p.console(page).iter().any(|l| l.contains("terminado")), "{:?}", p.console(page));
+    // Ninguna respuesta de esas peticiones llega al renderer.
+    assert!(p.console(page).iter().any(|l| l.contains("respuestas 0 terminado")), "{:?}", p.console(page));
     assert!(cookie("nuevo"));
     assert!(!cookie("tarde") && !stored(&o1, "tarde"));
     // Ni red ni lecturas para el retirado.

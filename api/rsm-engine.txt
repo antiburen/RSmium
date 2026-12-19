@@ -234,6 +234,7 @@ host: Host: fn console(&mut self, level: ConsoleLevel, message: &str, source: &s
 host: Host: fn context_menu(&mut self, menu: ContextMenu)
 host: Host: fn digest(&mut self, alg: HashAlg, data: &[u8]) -> Option<Vec<u8>>
 host: Host: fn fetch(&mut self, req: FetchRequest) -> RequestId
+host: Host: fn fetch_keepalive(&mut self, req: FetchRequest)
 host: Host: fn find_result(&mut self, find_id: u32, matches: u32, active: u32)
 host: Host: fn form_submitted(&mut self, form: crate::autofill::Submitted)
 host: Host: fn frame_detach(&mut self, key: u32)
