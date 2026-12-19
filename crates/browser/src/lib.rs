@@ -9,7 +9,7 @@
 
 pub mod app;
 pub mod downloads;
-pub mod gpu;
+pub use rsm_gpuproc::gpu;
 pub mod host;
 pub mod identity;
 pub mod idb;

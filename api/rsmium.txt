@@ -831,12 +831,6 @@ downloads: fn sanitize(name: &str) -> String
 downloads: fn suggested_name(content_disposition: Option<&str>, url: &rsm_url::Url, mime: &str) -> String
 downloads: fn unique_path(dir: &Path, name: &str) -> PathBuf
 fn main_entry()
-gpu: const ARG: &str
-gpu: const ENV: &str
-gpu: const ENV_TEST: &str
-gpu: const MAX_GL_CONTEXTS: usize
-gpu: fn channel_limits() -> Limits
-gpu: fn child_entry()
 host: GoneReason::Crashed(Option<u32>)
 host: GoneReason::Killed(String)
 host: GoneReason::LaunchFailed(String)
@@ -1099,7 +1093,6 @@ mod app::omnibox
 mod app::tab
 mod app::window
 mod downloads
-mod gpu
 mod host
 mod host::broker
 mod host::embed
@@ -1537,4 +1530,5 @@ ui::theme: const DARK: Theme
 ui::theme: const INCOGNITO: Theme
 ui::theme: const LIGHT: Theme
 ui::theme: struct Theme
+use rsm_gpuproc::gpu
 use rsm_mediaproc::media

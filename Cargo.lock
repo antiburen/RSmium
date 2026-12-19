@@ -76,6 +76,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsm-gpuproc"
+version = "0.1.0"
+dependencies = [
+ "rsm-media",
+ "rsm-protocol",
+ "rsm-sys",
+ "rsm-webgl",
+ "rsm-webgl-gpu",
+]
+
+[[package]]
 name = "rsm-html"
 version = "0.1.0"
 dependencies = [
@@ -302,6 +313,7 @@ dependencies = [
  "rsm-codec",
  "rsm-engine",
  "rsm-gfx",
+ "rsm-gpuproc",
  "rsm-idb",
  "rsm-image",
  "rsm-media",

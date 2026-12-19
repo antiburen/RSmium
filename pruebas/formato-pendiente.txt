@@ -13,8 +13,6 @@ crates/browser/src/app/pages/passwords.rs
 crates/browser/src/app/paint.rs
 crates/browser/src/app/window.rs
 crates/browser/src/downloads.rs
-crates/browser/src/gpu/mod.rs
-crates/browser/src/gpu/video.rs
 crates/browser/src/host/broker.rs
 crates/browser/src/host/embed.rs
 crates/browser/src/host/fonts.rs
@@ -126,6 +124,8 @@ crates/gfx/src/paint.rs
 crates/gfx/src/path.rs
 crates/gfx/src/render.rs
 crates/gfx/tests/pixels.rs
+crates/gpuproc/src/gpu/mod.rs
+crates/gpuproc/src/gpu/video.rs
 crates/html/src/entities_data.rs
 crates/html/src/input.rs
 crates/html/src/lib.rs
