@@ -73,7 +73,9 @@ wire_enum! {
         },
         /// Hubo un refresco del monitor despues de un `FrameRequest`.
         FrameTick = 31 { page: PageId },
-        MediaEvent = 32 { page: PageId, player: PlayerId, event: MediaEvent },
+        /// Evento de un reproductor del documento `doc` (los numeros de reproductor se repiten en
+        /// cada documento: el de uno anterior no debe llegar al del nuevo).
+        MediaEvent = 32 { page: PageId, doc: DocumentId, player: PlayerId, event: MediaEvent },
         /// Formatos de medios que el sistema decodifica de verdad (ver `rsm_media::mime`).
         MediaFormats = 33 { formats: Vec<String> },
         /// Cache de ida y vuelta: la pagina deja de ejecutar tareas, temporizadores y red hasta

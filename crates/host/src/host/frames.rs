@@ -666,11 +666,13 @@ impl Processes {
         let secure =
             ctx.origin.is_potentially_trustworthy() && self.pages.get(&top).and_then(|t| t.ctx.as_ref()).is_some_and(|c| c.origin.is_potentially_trustworthy());
         let base = if ctx.url.scheme() == "about" { parent_url.as_str().to_string() } else { String::new() };
+        let cross_before = self.cross_site(page);
         let p = self.pages.get_mut(&page)?;
         for c in p.fetches.values() {
             c.cancel();
         }
         p.fetches.clear();
+        p.retired = super::storage_access::retire(p, cross_before);
         p.doc = doc;
         p.dialog_open = false;
         p.pending_edit = None;

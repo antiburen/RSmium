@@ -172,6 +172,7 @@ limits: const MAX_MESSAGE: usize
 limits: const MAX_MESSAGE_PORTS: usize
 limits: const MAX_ORIGIN: usize
 limits: const MAX_REQUEST_BODY: usize
+limits: const MAX_RETIRED_WRITES: usize
 limits: const MAX_SCALE: f32
 limits: const MAX_SRCDOC: usize
 limits: const MAX_STORAGE_ITEM: usize
@@ -314,7 +315,7 @@ msg: ToRenderer::Idb = 110 { page: PageId, doc: DocumentId, ctx: u32, data: Byte
 msg: ToRenderer::Init = 1 { version: u16, font_index: Bytes, font_files: u32, scheme: ColorScheme, locale: String }
 msg: ToRenderer::Input = 12 { page: PageId, event: InputEvent }
 msg: ToRenderer::LoadDocument = 6 { page: PageId, doc: DocumentId, response: ResponseHead, secure_context: bool }
-msg: ToRenderer::MediaEvent = 32 { page: PageId, player: PlayerId, event: MediaEvent }
+msg: ToRenderer::MediaEvent = 32 { page: PageId, doc: DocumentId, player: PlayerId, event: MediaEvent }
 msg: ToRenderer::MediaFormats = 33 { formats: Vec<String> }
 msg: ToRenderer::NetData = 10 { page: PageId, request: RequestId, data: Bytes }
 msg: ToRenderer::NetEnd = 11 { page: PageId, request: RequestId, error: Option<NetErrorCode> }

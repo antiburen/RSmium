@@ -9,8 +9,67 @@
 
 use super::{DocContext, NetContext, PageEvent, PageState, Processes, USER_ACTIVATION};
 use rsm_net::cookies::{CookieContext, CookieJar, SameSiteContext};
-use rsm_protocol::{PageId, RequestId, ToRenderer, sandbox};
+use rsm_protocol::{DocumentId, PageId, RequestId, StorageOp, ToRenderer, limits, sandbox};
 use rsm_url::{Site, Url};
+
+/// Plazo para las ultimas escrituras de un documento retirado (ver [`Retired`]).
+const RETIRED_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Documento recien retirado de una pagina que sigue en el mismo renderer. Sus ultimas
+/// escrituras de cookies y almacenamiento (las de sus oyentes de `pagehide` y `unload` y las que
+/// el renderer tenia en cola) llegan despues de que la pagina pase al documento nuevo: se
+/// aplican con lo que el navegador sabia de el, nunca con lo del nuevo.
+///
+/// Solo escrituras (ni lecturas, ni red, ni mensajes, ni IndexedDB), solo de ese documento y de
+/// ese renderer, hasta [`limits::MAX_RETIRED_WRITES`] y [`RETIRED_FOR`], y hasta que llegue el
+/// primer mensaje del documento nuevo: el renderer envia todo lo del viejo antes. Es lo que ese
+/// mismo renderer podia escribir mientras el documento vivia.
+pub(super) struct Retired {
+    doc: DocumentId,
+    host: u32,
+    ctx: DocContext,
+    cross: bool,
+    access: bool,
+    partition: String,
+    left: usize,
+    until: std::time::Instant,
+}
+
+/// Retira el documento actual de `p` (se queda sin contexto) y devuelve lo que hace falta para
+/// sus ultimas escrituras. `cross`: la pagina es un marco con otro sitio por medio.
+pub(super) fn retire(p: &mut PageState, cross: bool) -> Option<Retired> {
+    let access = has_access(p);
+    let ctx = p.ctx.take()?;
+    let partition = storage_partition(&ctx, &p.net);
+    Some(Retired { doc: p.doc, host: p.host, ctx, cross, access, partition, left: limits::MAX_RETIRED_WRITES, until: std::time::Instant::now() + RETIRED_FOR })
+}
+
+/// Escritura del documento retirado `doc` de `p` desde el renderer `host`. Lo demas, o fuera de
+/// plazo o de presupuesto, se ignora.
+pub(super) fn retired_write(p: &mut PageState, host: u32, doc: DocumentId, m: &rsm_protocol::ToBrowser) {
+    use rsm_protocol::ToBrowser as B;
+    let Some(r) = p.retired.as_mut() else { return };
+    if r.doc != doc || r.host != host || r.left == 0 || std::time::Instant::now() >= r.until {
+        return;
+    }
+    match m {
+        B::SetCookie { line, .. } => {
+            r.left -= 1;
+            if let Some(url) = r.ctx.network_url() {
+                let same_site = if r.cross { SameSiteContext::CrossSite } else { SameSiteContext::SameSite };
+                let cc = CookieContext { url: &url, top_level_site: &r.ctx.top_site, same_site, http_api: false, storage_access: r.access };
+                p.net.client.cookies().set_from_script(&cc, line);
+            }
+        }
+        B::Storage { op: op @ (StorageOp::Set { .. } | StorageOp::Remove { .. } | StorageOp::Clear {}), .. } => {
+            r.left -= 1;
+            if !r.ctx.origin.is_opaque() {
+                let _ = p.net.storage.apply(&r.partition, &r.ctx.origin.serialize(), op);
+            }
+        }
+        _ => {}
+    }
+}
 
 /// El documento actual de la pagina tiene acceso concedido a sus cookies sin particionar
 /// (y el usuario no lo ha revocado desde entonces).

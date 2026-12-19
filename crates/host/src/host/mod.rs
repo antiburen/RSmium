@@ -423,6 +423,8 @@ struct PageState {
     console: VecDeque<String>,
     /// Lugar de la pagina en el arbol de marcos de su pestana.
     tree: frames::Node,
+    /// El documento anterior, para sus ultimas escrituras.
+    retired: Option<storage_access::Retired>,
 }
 
 /// Opciones de una pagina nueva.
@@ -680,6 +682,7 @@ impl Processes {
                 saa_prompt: None,
                 console: VecDeque::new(),
                 tree: frames::Node::default(),
+                retired: None,
             },
         );
         if let Some(h) = self.hosts.get_mut(&host) {
@@ -898,6 +901,7 @@ impl Processes {
         p.fetches.clear();
         self.media.close_page(page);
         self.sockets.close_page(page);
+        p.retired = storage_access::retire(p, false);
         p.doc = doc;
         p.dialog_open = false;
         p.pending_edit = None;
@@ -1334,10 +1338,22 @@ impl Processes {
                 return self.violation(host_id, format!("documento {d} desconocido"), out);
             }
             if d < p.doc {
-                // Mensaje tardio de un documento anterior.
+                // Mensaje tardio de un documento anterior: solo cuentan las ultimas escrituras del
+                // recien retirado.
+                if let Some(p) = self.pages.get_mut(&page) {
+                    storage_access::retired_write(p, host_id, d, &m);
+                }
                 return;
             }
         }
+        // El renderer envia todo lo del documento viejo antes que lo del nuevo.
+        if doc.is_some()
+            && p.retired.is_some()
+            && let Some(p) = self.pages.get_mut(&page)
+        {
+            p.retired = None;
+        }
+        let Some(p) = self.pages.get(&page) else { return };
         // Si la pagina es un marco, la interfaz solo oye hablar de su pestana (`top`), y lo
         // que es de la pestana entera (titulo, icono, busqueda) no sale de el.
         let framed = p.tree.link.is_some();
@@ -1621,7 +1637,7 @@ impl Processes {
             B::WsSend { doc, socket, binary, data, .. } => self.sockets.send(page, doc, socket, binary, data.0),
             B::WsClose { doc, socket, code, reason, .. } => self.sockets.close(page, doc, socket, code, &reason),
             B::WsAbort { doc, socket, .. } => self.sockets.abort(page, doc, socket),
-            B::MediaOpen { player, url, cors, mime, .. } => {
+            B::MediaOpen { doc, player, url, cors, mime, .. } => {
                 let Some(ctx) = &p.ctx else { return };
                 use rsm_protocol::{CacheMode, Credentials, Destination, MediaCors, RedirectMode, ReferrerPolicy, RequestMode};
                 let (mode, credentials) = match cors {
@@ -1645,18 +1661,18 @@ impl Processes {
                 match req {
                     Ok(r) => {
                         let Some(h) = self.hosts.get(&host_id) else { return };
-                        self.media.open(host_id, page, player, h.process.clone(), h.chan.clone(), p.net.client.clone(), r, mime, !p.net.incognito);
+                        self.media.open(host_id, (page, doc), player, h.process.clone(), h.chan.clone(), p.net.client.clone(), r, mime, !p.net.incognito);
                     }
                     Err(broker::Reject::Policy(why)) => {
                         push_console(p, format!("{}: {why}", crate::strings::FETCH_REJECTED));
                         let event = rsm_protocol::MediaEvent::Error { code: 4, message: why.into() };
-                        let _ = self.send(host_id, ToRenderer::MediaEvent { page, player, event });
+                        let _ = self.send(host_id, ToRenderer::MediaEvent { page, doc, player, event });
                     }
                 }
             }
-            B::MediaOpenMse { player, .. } => {
+            B::MediaOpenMse { doc, player, .. } => {
                 let Some(h) = self.hosts.get(&host_id) else { return };
-                self.media.open_mse(host_id, page, player, h.process.clone(), h.chan.clone(), !p.net.incognito);
+                self.media.open_mse(host_id, (page, doc), player, h.process.clone(), h.chan.clone(), !p.net.incognito);
             }
             B::MediaMse { player, op, .. } => self.media.mse(page, player, op),
             B::MediaCommand { player, command, .. } => self.media.command(page, player, command),

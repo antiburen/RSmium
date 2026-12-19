@@ -902,9 +902,27 @@ impl PageEngine for Engine {
         self.environment = env;
     }
     fn unload_document(&mut self, host: &mut dyn EngineHost) {
-        // Con los servicios aun del documento que se va: sus oyentes ven sus propios datos. Lo
-        // que pidan (cookies, almacenamiento) se descarta al preparar los del siguiente.
+        // Con los servicios aun del documento que se va: sus oyentes ven sus propios datos.
         self.page.unload_document(&mut Bridge(host));
+        // Sus escrituras (las de los oyentes y las que esperaban turno) salen ya, aun en su
+        // nombre, sin esperar al ritmo: el navegador las acepta del documento recien retirado
+        // hasta un tope. Lo demas que quede se descarta al preparar los servicios del siguiente.
+        let mut s = self.services.borrow_mut();
+        let mut sent = 0;
+        while let Some(m) = s.out.pop_front() {
+            if sent == p::limits::MAX_RETIRED_WRITES {
+                break;
+            }
+            match m {
+                Out::SetCookie(line) => host.set_cookie(&line),
+                Out::Storage(op) => {
+                    host.storage(op);
+                }
+                Out::StorageAccess(_) => continue,
+            }
+            sent += 1;
+        }
+        s.out.clear();
     }
     fn load_document(&mut self, host: &mut dyn EngineHost, doc: p::DocumentId, response: &p::ResponseHead, _secure_context: bool) {
         self.timing = Some((Instant::now(), false));
