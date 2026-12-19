@@ -363,6 +363,8 @@ fn fetch_entry(cx: &Cx, url: &Url, json: bool, options: Rc<Options>, integrity: 
         integrity,
         keepalive: false,
         destination: Destination::Module,
+        // Los modulos JSON los rige `connect-src`, tambien en cada redireccion.
+        connect_src: if json { crate::csp::connect_lists(cx) } else { Vec::new() },
     };
     let Some(id) = cx.host().fetch(req) else { return refuse(format!("Failed to fetch module '{}'.", url.as_str())) };
     let entry = push_entry(cx, Load::Loading, depth, json, options);

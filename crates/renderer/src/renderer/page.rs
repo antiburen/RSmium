@@ -403,8 +403,11 @@ impl e::Host for Bridge<'_> {
     fn fetch(&mut self, r: e::FetchRequest) -> e::RequestId {
         self.0.fetch(fetch_request(r))
     }
-    fn fetch_keepalive(&mut self, r: e::FetchRequest) {
-        self.0.fetch_keepalive(fetch_request(r));
+    fn fetch_csp(&mut self, r: e::FetchRequest, connect_src: Vec<Vec<String>>) -> e::RequestId {
+        self.0.fetch(FetchRequest { connect_src, ..fetch_request(r) })
+    }
+    fn fetch_keepalive(&mut self, r: e::FetchRequest, connect_src: Vec<Vec<String>>) {
+        self.0.fetch_keepalive(FetchRequest { connect_src, ..fetch_request(r) });
     }
     fn cancel_fetch(&mut self, id: e::RequestId) {
         self.0.cancel_fetch(id);
@@ -1030,6 +1033,9 @@ impl PageEngine for Engine {
     fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: e::WsNotice) {
         self.page.ws_notice(&mut Bridge(host), socket, notice);
         self.after(host);
+    }
+    fn fetch_blocked(&mut self, host: &mut dyn EngineHost, id: p::RequestId, blocked: &str) {
+        self.page.fetch_blocked(&mut Bridge(host), id, blocked);
     }
     fn fetch_end(&mut self, host: &mut dyn EngineHost, id: p::RequestId, error: Option<p::NetErrorCode>) {
         // La respuesta pudo fijar cookies.

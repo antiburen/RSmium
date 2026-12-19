@@ -286,6 +286,15 @@ impl Window {
 
     // ---- red ----
 
+    /// El integrador no siguio una redireccion de la peticion `id` porque la CSP (`connect-src`)
+    /// niega su destino; `blocked` es su origen. Despues llega su [`Window::fetch_finished`].
+    pub fn fetch_blocked(&mut self, id: crate::RequestId, blocked: &str) {
+        let blocked = blocked.to_string();
+        self.run(move |cx, rt| {
+            let _ = crate::net::on_blocked(cx, rt, id, &blocked);
+        });
+    }
+
     /// Cabecera de una respuesta pedida con [`Host::fetch`].
     pub fn fetch_response(&mut self, id: crate::RequestId, head: &crate::ResponseHead) {
         if crate::worker::route_head(&self.cx, id, head) {

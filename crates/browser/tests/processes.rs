@@ -85,7 +85,16 @@ fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
                 let req = String::from_utf8_lossy(&buf).to_string();
                 log.lock().unwrap().push(req.clone());
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                // Redireccion abierta del propio origen: `/redir?a=<url>`.
+                if let Some(to) = path.strip_prefix("/redir?a=") {
+                    let head = format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    let _ = s.write_all(head.as_bytes());
+                    return;
+                }
+                // Documento con su CSP en la cabecera, que el navegador conoce.
+                let csp = if path == "/csp" { "Content-Security-Policy: connect-src 'self'\r\n" } else { "" };
                 let (ct, body): (&str, Vec<u8>) = match path.as_str() {
+                    "/csp" => ("text/html; charset=utf-8", b"<html><title>csp</title></html>".to_vec()),
                     "/" => (
                         "text/html; charset=utf-8",
                         b"<html><head><title>Prueba local</title></head><body>Hola RSmium desde el servidor local</body></html>".to_vec(),
@@ -96,7 +105,7 @@ fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
                     _ => ("text/plain", b"no encontrado".to_vec()),
                 };
                 let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nSet-Cookie: sesion=1; HttpOnly\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\n{csp}Set-Cookie: sesion=1; HttpOnly\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = s.write_all(head.as_bytes());
@@ -310,6 +319,7 @@ fn fetch(page: u32, doc: u64, request: u32, url: &str, headers: Vec<(String, Str
         redirect: RedirectMode::Follow,
         referrer_policy: ReferrerPolicy::UnsafeUrl,
         keepalive: false,
+        connect_src: Vec::new(),
     }
 }
 
@@ -471,6 +481,55 @@ fn hostile_main() -> ! {
                     old = d;
                 }
             }
+        }
+        // CSP `connect-src` en el navegador: redirecciones abiertas del propio origen hacia otro
+        // servidor (`RSM_PUERTO2`) en `no-cors`, como baliza y, tras navegar, desde el documento
+        // retirado; y una peticion directa que el renderer manda sin sus listas (miente).
+        "csp_redir" => {
+            let target = format!("http://127.0.0.1:{port2}");
+            let base = url.trim_end_matches("csp").to_string();
+            let own = vec![vec!["'self'".to_string()]];
+            let mk = |request: u32, doc: u64, to: &str, keepalive: bool, lists: Vec<Vec<String>>| {
+                let mut m = fetch(page, doc, request, &format!("{base}redir?a={target}/{to}"), vec![]);
+                if let ToBrowser::Fetch { mode, keepalive: k, connect_src, method, body, .. } = &mut m {
+                    *mode = RequestMode::NoCors;
+                    *k = keepalive;
+                    *connect_src = lists;
+                    if keepalive {
+                        *method = "POST".into();
+                        *body = Some(rsm_protocol::Bytes(b"x".to_vec()));
+                    }
+                }
+                m
+            };
+            send(&mk(1, doc, "nocors", false, own.clone()));
+            send(&mk(2, doc, "baliza", true, own.clone()));
+            // Sin listas del renderer: rige la cabecera del documento, que el navegador conoce.
+            send(&mk(3, doc, "sin-listas", false, Vec::new()));
+            let mut direct = fetch(page, doc, 4, &format!("{target}/directa"), vec![]);
+            if let ToBrowser::Fetch { mode, .. } = &mut direct {
+                *mode = RequestMode::NoCors;
+            }
+            send(&direct);
+            let mut blocked = Vec::new();
+            let mut ended = 0;
+            let mut next = 0;
+            while let Ok(b) = chan.recv() {
+                match ToRenderer::decode(&b) {
+                    Ok(ToRenderer::NetBlocked { request, blocked: o, .. }) => blocked.push(format!("{request}:{o}")),
+                    Ok(ToRenderer::NetEnd { .. }) => ended += 1,
+                    Ok(ToRenderer::LoadDocument { doc: d, .. }) => {
+                        next = d;
+                        send(&mk(5, doc, "retirada", true, own.clone()));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            // Cada peticion va en su hilo: el orden de llegada no importa.
+            blocked.sort();
+            let message = format!("negadas {} fin {ended}", blocked.join(","));
+            send(&ToBrowser::Console { page, doc: next, level: ConsoleLevel::Log, message, source: String::new(), line: 0 });
         }
         "doc_futuro" => {
             send(&fetch(page, doc + 5, 1, "https://example.org/", vec![]));
@@ -705,6 +764,37 @@ fn retired_document_writes_with_its_own_origin() {
     // Ni red ni lecturas para el retirado.
     assert!(!log1.lock().unwrap().iter().any(|l| l.contains("/retirado")), "{:?}", log1.lock().unwrap());
     assert_eq!(p.violations.len(), 1, "{:?}", p.violations);
+    p.close_page(page);
+}
+
+/// CSP `connect-src` en el navegador: ni una redireccion abierta del propio origen (en `no-cors`,
+/// como baliza o desde un documento retirado) ni una peticion directa de un renderer que no
+/// manda sus listas llegan a un destino que la politica niega; el renderer sabe solo el origen.
+#[test]
+fn connect_src_blocks_redirects_before_connecting() {
+    let (target, target_log) = server();
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "csp_redir".into()), ("RSM_PUERTO2".into(), target.to_string().into())]);
+    let url = format!("http://127.0.0.1:{port}/csp");
+    let (page, _) = load(&mut p, &net, &url);
+    pump_until(&mut p, Duration::from_secs(2), |_| false);
+    // Navega (el mismo sitio): la ultima peticion sale del documento retirado.
+    let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap())).collect().unwrap();
+    let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+    assert!(p.document_data(page, doc, &body));
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && !p.console(page).iter().any(|l| l.contains("negadas")) {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    pump_until(&mut p, Duration::from_secs(1), |_| false);
+    let said = p.console(page).join("\n");
+    // Las tres redirecciones con respuesta avisan con el origen negado (sin camino); la directa la
+    // corta el navegador sin llegar a pedirla.
+    let origin = format!("http://127.0.0.1:{target}");
+    assert!(said.contains(&format!("negadas 1:{origin},2:{origin},3:{origin} fin 4")), "{said}");
+    assert!(target_log.lock().unwrap().is_empty(), "el destino negado recibio: {:?}", target_log.lock().unwrap());
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
     p.close_page(page);
 }
 

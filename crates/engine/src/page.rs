@@ -127,6 +127,8 @@ pub(crate) struct Doc {
     next_load: u32,
     sheets: usize,
     pub(crate) fetches: HashMap<RequestId, Fetch>,
+    /// `connect-src` de las peticiones de scripts que aun no salieron, por su numero en la ventana.
+    pub(crate) script_csp: HashMap<u64, Vec<Vec<String>>>,
     queue: VecDeque<(FetchRequest, Fetch)>,
     buffers: HashMap<RequestId, (ResponseHead, Vec<u8>)>,
     /// Recursos pedidos y terminados, para el progreso.
@@ -388,6 +390,17 @@ impl Page {
             d.js(move |w| w.ws_notice(u64::from(socket), notice));
         }
         self.sync(host);
+    }
+
+    /// El anfitrion no siguio una redireccion de la peticion `id` por la CSP (`connect-src`);
+    /// `blocked` es el origen del destino. Despues llega su [`Page::fetch_end`].
+    pub fn fetch_blocked(&mut self, _host: &mut dyn Host, id: RequestId, blocked: &str) {
+        if let Some(d) = &mut self.doc
+            && let Some(Fetch::Script(sid, ..)) = d.fetches.get(&id)
+        {
+            let sid = *sid;
+            d.js(|w| w.fetch_blocked(sid, blocked));
+        }
     }
 
     pub fn fetch_end(&mut self, host: &mut dyn Host, id: RequestId, ok: bool) {
@@ -867,6 +880,7 @@ impl Doc {
             next_load: 0,
             sheets: 0,
             fetches: HashMap::new(),
+            script_csp: HashMap::new(),
             queue: VecDeque::new(),
             buffers: HashMap::new(),
             counts: (0, 0),
@@ -1366,6 +1380,11 @@ impl Doc {
     /// Pide un recurso, o lo deja en cola si ya hay demasiados en curso.
     pub(crate) fn start(&mut self, host: &mut dyn Host, req: FetchRequest, what: Fetch) {
         self.counts.0 += 1;
+        // Su `connect-src`, si es de un script (y no se queda en la tabla si no llega a salir).
+        let csp = match &what {
+            Fetch::Script(sid, ..) => self.script_csp.remove(sid),
+            _ => None,
+        };
         if self.asked.len() < 4096 {
             self.asked.insert(req.url.as_str().into());
         }
@@ -1397,10 +1416,16 @@ impl Doc {
             return;
         }
         if self.fetches.len() >= MAX_FETCHES {
+            if let (Some(lists), Fetch::Script(sid, ..)) = (csp, &what) {
+                self.script_csp.insert(*sid, lists);
+            }
             self.queue.push_back((req, what));
             return;
         }
-        let id = host.fetch(req);
+        let id = match csp {
+            Some(lists) => host.fetch_csp(req, lists),
+            None => host.fetch(req),
+        };
         self.fetches.insert(id, what);
     }
 

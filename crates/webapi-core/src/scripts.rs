@@ -256,6 +256,7 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
         integrity: crate::domcore::get_attr(&cx.doc(), n, "integrity").unwrap_or_default(),
         keepalive: false,
         destination: Destination::Script,
+        connect_src: Vec::new(),
     };
     let id = cx.host().fetch(req);
     let pending = Pending { node: rt.root(w), url: url.as_str().to_string(), source: None, failed: id.is_none(), request: id, module: None, prepared: None };

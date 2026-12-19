@@ -39,9 +39,9 @@ wpt-engine workers 650
 wpt-engine webstorage 1179
 wpt-engine FileAPI 798
 wpt-engine infrastructure 63
-# CSP `connect-src` (37 subpruebas). Las que faltan: redirecciones que no llegan al renderer (las corta la comprobacion
-# CORS del arnes antes), XHR sincrono en la ventana, modulos `text`, `SharedWorker` y `WebTransport`.
-wpt-engine content-security-policy/connect-src 18
+# CSP `connect-src` (37 subpruebas). Las que faltan: XHR sincrono en la ventana, modulos `text`, `SharedWorker`,
+# `WebTransport`, los `.asis` del arnes y la CSP propia del script de un worker.
+wpt-engine content-security-policy/connect-src 22
 codec-opus vectores 24
 
 # Suite oficial de WebAssembly (`cargo run --release -p rsm-wasm --example wast -- <repo>`, RSM_WASM_SPEC_DIR):

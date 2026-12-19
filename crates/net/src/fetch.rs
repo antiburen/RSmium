@@ -864,6 +864,12 @@ impl Fetcher {
         if !matches!(next.scheme(), "http" | "https") {
             return Err(NetError::Blocked(BlockReason::Scheme));
         }
+        // Antes de abrir nada hacia el destino del salto.
+        if let Some(check) = &self.req.redirect_check
+            && !(check.0)(&next)
+        {
+            return Err(NetError::Blocked(BlockReason::Csp));
+        }
         if self.url_list.len() > MAX_REDIRECTS {
             return Err(NetError::TooManyRedirects);
         }

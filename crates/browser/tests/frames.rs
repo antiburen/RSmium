@@ -892,6 +892,7 @@ fn hostile_main() -> ! {
                     redirect: rsm_protocol::RedirectMode::Follow,
                     referrer_policy: ReferrerPolicy::Default,
                     keepalive: false,
+                    connect_src: Vec::new(),
                 });
             }
             "caida" => std::process::exit(9),

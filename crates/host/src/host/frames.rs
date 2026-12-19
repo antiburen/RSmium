@@ -91,7 +91,7 @@ pub(super) struct Node {
     /// Donde los muestra, segun su compositor.
     placements: Vec<FramePlacement>,
     /// Cabeceras `Content-Security-Policy` de su documento.
-    csp: Vec<String>,
+    pub(super) csp: Vec<String>,
     /// Ultimo cursor que pidio.
     cursor: Option<Cursor>,
     // --- Solo en la pagina de nivel superior ---
@@ -672,7 +672,8 @@ impl Processes {
             c.cancel();
         }
         p.fetches.clear();
-        p.retired = super::storage_access::retire(p, cross_before);
+        let old_csp = p.tree.csp.clone();
+        p.retired = super::storage_access::retire(p, cross_before, old_csp);
         p.doc = doc;
         p.dialog_open = false;
         p.pending_edit = None;

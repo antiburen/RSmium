@@ -37,6 +37,8 @@ pub(super) struct Retired {
     cross: bool,
     access: bool,
     partition: String,
+    /// Sus cabeceras `Content-Security-Policy` (para `connect-src` de sus ultimas peticiones).
+    csp: Vec<String>,
     left: usize,
     /// Peticiones y bytes de cuerpo con `keepalive` que aun admite.
     beacons: usize,
@@ -47,19 +49,20 @@ pub(super) struct Retired {
 impl Retired {
     /// Admite una peticion con `keepalive` de `size` bytes del documento `doc` desde `host` y la
     /// descuenta: su contexto y si tenia acceso a sus cookies sin particionar.
-    pub(super) fn keepalive(&mut self, host: u32, doc: DocumentId, size: usize) -> Option<(&DocContext, bool)> {
+    pub(super) fn keepalive(&mut self, host: u32, doc: DocumentId, size: usize) -> Option<(&DocContext, bool, &[String])> {
         if self.doc != doc || self.host != host || std::time::Instant::now() >= self.until || self.beacons == 0 || size > self.beacon_bytes {
             return None;
         }
         self.beacons -= 1;
         self.beacon_bytes -= size;
-        Some((&self.ctx, self.access))
+        Some((&self.ctx, self.access, &self.csp))
     }
 }
 
 /// Retira el documento actual de `p` (se queda sin contexto) y devuelve lo que hace falta para
 /// sus ultimas escrituras. `cross`: la pagina es un marco con otro sitio por medio.
-pub(super) fn retire(p: &mut PageState, cross: bool) -> Option<Retired> {
+/// `csp`: las cabeceras `Content-Security-Policy` del documento que se retira.
+pub(super) fn retire(p: &mut PageState, cross: bool, csp: Vec<String>) -> Option<Retired> {
     let access = has_access(p);
     let ctx = p.ctx.take()?;
     let partition = storage_partition(&ctx, &p.net);
@@ -70,6 +73,7 @@ pub(super) fn retire(p: &mut PageState, cross: bool) -> Option<Retired> {
         cross,
         access,
         partition,
+        csp,
         left: limits::MAX_RETIRED_WRITES,
         beacons: KEEPALIVE_REQUESTS,
         beacon_bytes: KEEPALIVE_BYTES,

@@ -12,14 +12,14 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 /// En vuelo por renderer, y sus cuerpos en total.
-pub(super) const PER_HOST: usize = 4;
-pub(super) const BYTES_PER_HOST: usize = 64 << 10;
+pub(crate) const PER_HOST: usize = 4;
+pub(crate) const BYTES_PER_HOST: usize = 64 << 10;
 /// En vuelo por perfil, y sus cuerpos: una cuarta parte de los 32 hilos del ejecutor de red como
 /// mucho, para que la navegacion nunca se quede sin ellos.
-pub(super) const PER_PROFILE: usize = 8;
-pub(super) const BYTES_PER_PROFILE: usize = 256 << 10;
+pub(crate) const PER_PROFILE: usize = 8;
+pub(crate) const BYTES_PER_PROFILE: usize = 256 << 10;
 /// Plazo de cada una, de principio a fin.
-pub(super) const TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(30);
 
 struct Flight {
     host: u32,
@@ -29,14 +29,14 @@ struct Flight {
 }
 
 #[derive(Default)]
-pub(super) struct Keepalive {
+pub(crate) struct Keepalive {
     next: u64,
     live: HashMap<u64, Flight>,
 }
 
 impl Keepalive {
     /// Cabe una mas de `size` bytes del renderer `host` en el perfil `incognito`.
-    pub(super) fn fits(&self, host: u32, incognito: bool, size: usize) -> bool {
+    pub(crate) fn fits(&self, host: u32, incognito: bool, size: usize) -> bool {
         let (mut n_host, mut b_host, mut n_prof, mut b_prof) = (0, 0, 0, 0);
         for f in self.live.values() {
             if f.host == host {
@@ -52,18 +52,18 @@ impl Keepalive {
     }
 
     /// Anota una en vuelo; el numero es para [`Keepalive::done`].
-    pub(super) fn start(&mut self, host: u32, incognito: bool, size: usize, cancel: Canceller) -> u64 {
+    pub(crate) fn start(&mut self, host: u32, incognito: bool, size: usize, cancel: Canceller) -> u64 {
         self.next += 1;
         self.live.insert(self.next, Flight { host, incognito, size, cancel });
         self.next
     }
 
-    pub(super) fn done(&mut self, id: u64) {
+    pub(crate) fn done(&mut self, id: u64) {
         self.live.remove(&id);
     }
 
     /// Corta las del renderer `host` (termino o se le expulso).
-    pub(super) fn close_host(&mut self, host: u32) {
+    pub(crate) fn close_host(&mut self, host: u32) {
         self.live.retain(|_, f| {
             if f.host == host {
                 f.cancel.cancel();
@@ -73,7 +73,7 @@ impl Keepalive {
     }
 
     /// Corta las del perfil (se cerro: la ultima ventana de incognito, o el navegador).
-    pub(super) fn close_profile(&mut self, incognito: bool) {
+    pub(crate) fn close_profile(&mut self, incognito: bool) {
         self.live.retain(|_, f| {
             if f.incognito == incognito {
                 f.cancel.cancel();
@@ -82,7 +82,7 @@ impl Keepalive {
         });
     }
 
-    pub(super) fn in_flight(&self) -> usize {
+    pub(crate) fn in_flight(&self) -> usize {
         self.live.len()
     }
 }

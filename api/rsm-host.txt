@@ -231,13 +231,16 @@ host::broker: Reject::Policy(&'static str)
 host::broker: const MAX_FETCHES_PER_PAGE: usize
 host::broker: enum Reject
 host::broker: fn build_request(doc: &DocContext, url: &str, method: &str, headers: &[(String, String)], body: Option<Vec<u8>>, dest: p::Destination, mode: p::RequestMode, credentials: p::Credentials, cache: p::CacheMode, redirect: p::RedirectMode, referrer: p::ReferrerPolicy) -> Result<Request, Reject>
+host::broker: fn csp_redirect_check(lists: Vec<Vec<String>>, own: Url, blocked: Arc<std::sync::Mutex<Option<String>>>) -> rsm_net::RedirectCheck
 host::broker: fn destination(d: p::Destination) -> Destination
 host::broker: fn error_code(e: &NetError) -> p::NetErrorCode
 host::broker: fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, bool)
 host::broker: fn mime_essence(content_type: &str) -> String
-host::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId)
+host::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, csp: Option<Arc<std::sync::Mutex<Option<String>>>>)
 host::broker: fn to_document_head(h: &rsm_net::ResponseHead) -> p::ResponseHead
 host::broker: struct DocContext
+host::embed: fn connect_allowed(lists: &[Vec<String>], url: &Url, own: &Url) -> bool
+host::embed: fn connect_lists(policies: &[String]) -> Vec<Vec<String>>
 host::embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
 host::embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 host::fonts: FontShare.db: Arc<FontDb>

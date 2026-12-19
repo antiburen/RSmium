@@ -157,6 +157,46 @@ fn redirect_to_a_blocked_url_fails() {
     let log = js(&mut w, "log.join('|')");
     assert!(log.contains("fetch negado") && log.contains("xhr error") && log.contains("bien https://ok.test/otra"), "{log}");
     assert!(!log.contains("fetch ok") && !log.contains("xhr load"), "{log}");
-    assert!(log.contains("csp:connect-src:connect-src:https://evil.test/r2") && log.contains("csp:connect-src:connect-src:https://evil.test/x2"), "{log}");
+    // Redireccion a otro origen: el aviso solo lleva su origen (blockedURI), sin camino.
+    assert!(log.matches("csp:connect-src:connect-src:https://evil.test:true").count() == 2, "{log}");
+    assert!(!log.contains("evil.test/r2") && !log.contains("evil.test/x2"), "{log}");
     assert_eq!(*sh.aborted.borrow(), ids[..2].to_vec());
+}
+
+/// Redireccion que el integrador no siguio por la CSP (`fetch_blocked`): la peticion falla y se
+/// avisa con el origen negado; si el integrador manda mas que un origen, se queda en el origen.
+/// Tambien para las balizas, que no esperan respuesta.
+#[test]
+fn integrator_blocked_redirects() {
+    let (mut w, sh) = page(POLICY);
+    js(
+        &mut w,
+        r#"
+        fetch('https://ok.test/r', { mode: 'no-cors' }).then(() => log.push('fetch ok'), e => log.push('fetch negado'));
+        const x = new XMLHttpRequest();
+        x.open('GET', 'https://ok.test/x');
+        x.onerror = () => log.push('xhr error');
+        x.send();
+        navigator.sendBeacon('https://ok.test/b', 'x');
+        "#,
+    );
+    let reqs: Vec<(u64, Vec<Vec<String>>)> = sh.fetches.borrow().iter().map(|f| (f.0, f.1.connect_src.clone())).collect();
+    assert_eq!(reqs.len(), 3);
+    // Cada peticion lleva las fuentes de `connect-src` para que el integrador compruebe los saltos.
+    for (_, lists) in &reqs {
+        assert_eq!(*lists, vec![vec!["'self'".to_string(), "https://ok.test".to_string()]]);
+    }
+    w.fetch_blocked(reqs[0].0, "https://evil.test");
+    w.fetch_blocked(reqs[1].0, "https://evil.test/camino?secreto=1");
+    w.fetch_blocked(reqs[2].0, "https://evil.test");
+    // Algo que no es un origen no se avisa.
+    w.fetch_blocked(reqs[2].0, "no es una url");
+    for (id, _) in &reqs {
+        w.fetch_finished(*id, false);
+    }
+    w.run_tasks(10);
+    let log = js(&mut w, "log.join('|')");
+    assert!(log.contains("fetch negado") && log.contains("xhr error"), "{log}");
+    assert_eq!(log.matches("csp:connect-src:connect-src:https://evil.test:true").count(), 3, "{log}");
+    assert!(!log.contains("camino") && !log.contains("secreto"), "{log}");
 }

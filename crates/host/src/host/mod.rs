@@ -13,7 +13,7 @@ pub mod fonts;
 mod frames;
 pub mod gpu;
 mod idb;
-mod keepalive;
+use crate::keepalive;
 pub mod media;
 mod mediastream;
 pub mod mixer;
@@ -901,6 +901,7 @@ impl Processes {
         self.drop_frames(page);
         self.ports.forget(page);
         self.idb.gone(|c| c.page == page);
+        let old_csp = self.pages.get(&page).map(|p| p.tree.csp.clone()).unwrap_or_default();
         self.set_csp(page, head.headers.get_all("content-security-policy").map(str::to_string).take(16).collect());
         let p = self.pages.get_mut(&page)?;
         for c in p.fetches.values() {
@@ -909,7 +910,7 @@ impl Processes {
         p.fetches.clear();
         self.media.close_page(page);
         self.sockets.close_page(page);
-        p.retired = storage_access::retire(p, false);
+        p.retired = storage_access::retire(p, false, old_csp);
         p.doc = doc;
         p.dialog_open = false;
         p.pending_edit = None;
@@ -1296,7 +1297,10 @@ impl Processes {
     /// lo que el navegador sabia de el, con la misma politica que las demas (contenido mixto, red
     /// local) y sin respuesta al renderer. Fuera de sus topes se ignora.
     fn retired_keepalive(&mut self, host_id: u32, page: PageId, doc: DocumentId, m: ToBrowser) {
-        let ToBrowser::Fetch { url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, keepalive: true, .. } = m else {
+        let ToBrowser::Fetch {
+            url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, keepalive: true, connect_src, ..
+        } = m
+        else {
             return;
         };
         let Some(p) = self.pages.get_mut(&page) else { return };
@@ -1306,7 +1310,14 @@ impl Processes {
         if !self.keepalive.fits(host_id, incognito, size) {
             return;
         }
-        let Some((ctx, access)) = p.retired.as_mut().and_then(|r| r.keepalive(host_id, doc, size)) else { return };
+        let Some((ctx, access, csp)) = p.retired.as_mut().and_then(|r| r.keepalive(host_id, doc, size)) else { return };
+        // CSP `connect-src` del documento retirado (sus cabeceras) mas las que manda el renderer.
+        let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
+        let mut lists = embed::connect_lists(csp);
+        lists.extend(connect_src);
+        if Url::parse(&url).is_ok_and(|u| !embed::connect_allowed(&lists, &u, &own)) {
+            return;
+        }
         let Ok(mut req) =
             broker::build_request(ctx, &url, &method, &headers, body.map(|b| b.0), destination, mode, credentials, cache, redirect, referrer_policy)
         else {
@@ -1316,6 +1327,9 @@ impl Processes {
             req.storage_access = Some(Site::from_origin(&ctx.origin));
         }
         req.timeout = Some(keepalive::TIMEOUT);
+        if !lists.is_empty() {
+            req.redirect_check = Some(broker::csp_redirect_check(lists, own, Arc::new(Mutex::new(None))));
+        }
         let fetch = p.net.client.fetch(req);
         let id = self.keepalive.start(host_id, incognito, size, fetch.canceller());
         let inbox = self.inbox.clone();
@@ -1645,11 +1659,20 @@ impl Processes {
                 let Some(c) = &p.ctx else { return };
                 out.push(PageEvent::Permission { page, request, kind, origin: c.origin.clone() });
             }
-            B::Fetch { request, url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, .. } => {
+            B::Fetch { request, url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, connect_src, .. } => {
                 if p.fetches.contains_key(&request) {
                     return self.violation(host_id, format!("peticion {request} repetida"), out);
                 }
                 let Some(ctx) = &p.ctx else { return };
+                // CSP `connect-src`: las listas de sus cabeceras, que el navegador conoce, mas las que
+                // manda el renderer (las de `<meta>`). Todas solo restringen.
+                let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
+                let mut lists = embed::connect_lists(&p.tree.csp);
+                lists.extend(connect_src);
+                if !lists.is_empty() && Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && !embed::connect_allowed(&lists, &u, &own)) {
+                    let _ = self.send(host_id, ToRenderer::NetEnd { page, request, error: Some(NetErrorCode::Blocked) });
+                    return;
+                }
                 let reply_err = |code: NetErrorCode| ToRenderer::NetEnd { page, request, error: Some(code) };
                 if p.fetches.len() >= broker::MAX_FETCHES_PER_PAGE {
                     let _ = self.send(host_id, reply_err(NetErrorCode::TooManyRequests));
@@ -1679,6 +1702,10 @@ impl Processes {
                 if storage_access::has_access(p) {
                     req.storage_access = Some(Site::from_origin(&ctx.origin));
                 }
+                let csp = (!lists.is_empty()).then(|| Arc::new(Mutex::new(None)));
+                if let Some(c) = &csp {
+                    req.redirect_check = Some(broker::csp_redirect_check(lists, own, c.clone()));
+                }
                 let fetch = p.net.client.fetch(req);
                 p.fetches.insert(request, fetch.canceller());
                 let Some(h) = self.hosts.get_mut(&host_id) else { return };
@@ -1686,7 +1713,7 @@ impl Processes {
                 let chan = h.chan.clone();
                 let inbox = self.inbox.clone();
                 let spawned = std::thread::Builder::new().name("rsm-fetch".into()).stack_size(256 << 10).spawn(move || {
-                    broker::pump(fetch, chan, page, request);
+                    broker::pump(fetch, chan, page, request, csp);
                     inbox.push(HostMsg::FetchDone { host: host_id, page, request });
                 });
                 if spawned.is_err() {
