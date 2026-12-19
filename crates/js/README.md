@@ -13,7 +13,7 @@ reexporta `Value`.
 - `Runtime` con `Limits`: `eval`, modulos (`compile_module`, `link_module`, `evaluate_module`), realms,
   microtareas, presupuesto de tiempo e `InterruptHandle`.
 - `Value`, `Rooted`, `ClassBuilder`, `CallInfo`, `JsError`, `DynamicImport`, `ModuleId`.
-- Memoria de WebAssembly: `wasm_memory_buffer`, `with_wasm_buffer_lent` (presta y devuelve siempre),
+- Memoria de WebAssembly: `wasm_memory_buffer`, `with_wasm_buffer_lent`, `with_wasm_loans` y `lend_more` (prestan y devuelven siempre),
   `wasm_buffer_detach`, `is_wasm_memory_buffer`; `poll_interrupt` para el codigo del anfitrion que corre mucho.
 
 ## Invariantes de seguridad

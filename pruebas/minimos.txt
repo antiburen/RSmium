@@ -52,6 +52,7 @@ wasm-spec legacy 164
 # hilos y las variantes del arnes; el minimo deja margen por los plazos de los workers del arnes segun la carga.
 wpt-engine WebCryptoAPI 51272
 wpt-engine resource-timing 6
+wpt-engine wasm/jsapi 1900
 
 # Wycheproof por la interfaz de WebCrypto de rsm-crypto (crates/crypto/tests/wycheproof.rs): casos conformes por familia.
 crypto-vectores aes-cbc 216

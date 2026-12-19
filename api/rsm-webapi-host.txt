@@ -19,6 +19,7 @@ Policy:: fn allows_connect(&self, url: &Url, doc: &Url) -> bool
 Policy:: fn allows_eval(&self) -> bool
 Policy:: fn allows_inline(&self, kind: Kind, nonce: &str, source: &str, host: &mut dyn Host) -> bool
 Policy:: fn allows_url(&self, url: &Url, doc: &Url, nonce: &str, parser_inserted: bool) -> bool
+Policy:: fn allows_wasm(&self) -> bool
 Policy:: fn allows_worker(&self, url: &Url, doc: &Url) -> bool
 Policy:: fn connect_list(&self) -> Option<&[String]>
 Policy:: fn disposition(&self) -> Disposition
@@ -186,6 +187,7 @@ csp: Disposition::Enforce
 csp: Disposition::Report
 csp: Kind::Attribute
 csp: Kind::Element
+csp: Kind::Eval
 csp: Verdict.allowed: bool
 csp: Verdict.violated: Vec<&'a Policy>
 csp: const CONNECT: &[&str]

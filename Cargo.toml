@@ -52,6 +52,8 @@ rsm-media = { path = "crates/media" }
 rsm-webgl = { path = "crates/webgl" }
 rsm-webgl-gpu = { path = "crates/webgl-gpu" }
 rsm-idb = { path = "crates/idb" }
+rsm-wasm = { path = "crates/wasm" }
+rsm-webapi-wasm = { path = "crates/webapi-wasm" }
 rsm-crypto = { path = "crates/crypto" }
 
 [workspace.lints.rust]

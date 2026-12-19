@@ -118,6 +118,7 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | js-compiler | js-base, js-syntax | compilador del motor JS: AST a bytecode, ambitos y capturas |
 | js | js-base, js-syntax, js-compiler | VM, GC, builtins, `Intl` y modulos, sin conocer el DOM; reexporta `Value` de js-base |
 | wasm | - | WebAssembly: decodificador, validador e interprete (sin JIT), almacen e instanciacion |
+| webapi-wasm | wasm, js, webapi-core | API JS de WebAssembly (area de la API web) |
 | image | codec | PNG, JPEG, GIF, WebP, BMP, ICO |
 | idb | codec | IndexedDB: claves, formato de mensajes y motor de almacenamiento del navegador |
 | crypto | sys | WebCrypto: algoritmos, formatos de claves (DER, JWK) y operaciones sobre las primitivas de CNG |

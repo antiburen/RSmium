@@ -31,6 +31,8 @@ pub struct Areas {
     pub mse_register: Register,
     pub webgl_register: Register,
     pub crypto_register: Register,
+    /// `WebAssembly` (area de WebAssembly).
+    pub wasm_register: Register,
     /// `NavigatorUAData`, si el proceso anuncia Client Hints.
     pub uadata_register: Register,
     /// `getContext('webgl' | 'webgl2')` de un `<canvas>` (con su nodo) o de un `OffscreenCanvas`.
@@ -86,6 +88,7 @@ static SIN_AREAS: Areas = Areas {
     mse_register: |_, _, _| Ok(()),
     webgl_register: |_, _, _| Ok(()),
     crypto_register: |_, _, _| Ok(()),
+    wasm_register: |_, _, _| Ok(()),
     uadata_register: |_, _, _| Ok(()),
     webgl_context: |_, _, _, _, _, _, _, _| Ok(Value::NULL),
     webgl_snapshot: |_, _, _| Ok(None),

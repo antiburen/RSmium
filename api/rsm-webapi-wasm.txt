@@ -1,0 +1,7 @@
+# Interfaz publica de rsm-webapi-wasm (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+mod wasm
+wasm: fn keep_natives_for_tests()
+wasm: fn memory_in_use() -> u64
+wasm: fn natives_for_tests(rt: &Runtime) -> Option<Value>
+wasm: fn register(cx: &Rc<Cx>, rt: &mut Runtime, _reg: &mut crate::bind::Reg) -> Res<()>
+wasm: fn set_memory_cap(bytes: u64)

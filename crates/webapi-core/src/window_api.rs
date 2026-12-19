@@ -792,6 +792,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("clear", 0, |_, _, _| UNDEF);
     con.obj(rt, reg);
     (crate::areas::areas().crypto_register)(cx, rt, reg)?;
+    (crate::areas::areas().wasm_register)(cx, rt, reg)?;
     (crate::areas::areas().uadata_register)(cx, rt, reg)?;
     Cls::new(cx, "Crypto")
         .method("getRandomValues", 1, get_random_values)
