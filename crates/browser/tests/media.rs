@@ -754,7 +754,7 @@ fn a_busy_page_does_not_freeze_the_video() {
     // turnos tenga este hilo o cuanto tarde el renderer en empezar (en la CI llego a 5,5 s con el
     // equipo saturado, y con cotas calculadas desde el clic apenas quedaba 1,5 s para mirar).
     let cpu = cpu_times(&r);
-    let stats = |r: &Run| r.p.media.meters(page).first().map_or([0; 4], |m| m.stats);
+    let stats = |r: &Run| r.p.media.meters(page).first().map_or([0; rsm_media::shared::STATS], |m| m.stats);
     let stats_before = stats(&r);
     let clicked = Instant::now();
     r.click(160, 90);
@@ -773,10 +773,10 @@ fn a_busy_page_does_not_freeze_the_video() {
     let busy = r.said().iter().find_map(|l| l.strip_prefix("OCUPADA ").map(str::to_string)).unwrap_or_default();
     let (from, to) = busy.split_once(' ').and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))).unwrap_or_else(|| panic!("{:?}", r.said()));
     let after = cpu_times(&r);
-    // Vueltas del bucle del reproductor, las que no esperaron, lecturas y fotogramas decodificados.
+    // Contadores del bucle del reproductor (ver `rsm_media::shared::STATS`).
     let loops: Vec<u32> = stats(&r).iter().zip(stats_before).map(|(a, b)| a.wrapping_sub(b)).collect();
     let report = format!(
-        "{} miradas, ocupada {} ms desde {} ms tras el clic; CPU en nucleos: {}; reproductor (vueltas, sin esperar, lecturas, fotogramas): {loops:?}",
+        "{} miradas, ocupada {} ms desde {} ms tras el clic; CPU en nucleos: {}; reproductor (vueltas, sin esperar, lecturas, fotogramas, y us en leer, entregar, recoger y publicar): {loops:?}",
         looks.len(),
         to - from,
         from.saturating_sub(looks.first().map_or(from, |l| l.0)),

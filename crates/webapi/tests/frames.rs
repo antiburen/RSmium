@@ -417,6 +417,28 @@ fn atributos_reemplazables_en_el_propio_global() {
 }
 
 /// Casos de la revision de seguridad del traslado de nodos entre ventanas.
+/// Los objetos de medios que citan un nodo (la `TextTrack` de un `<track>`, la de una pista
+/// anadida, un `MediaSource` adjunto) impiden trasladarlo: si no, citarian un nodo de otra ventana.
+#[test]
+fn objetos_de_medios_impiden_el_traslado() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const f = document.createElement('iframe'); document.body.appendChild(f);
+        const cd = f.contentDocument;
+        // Un <track> cuya TextTrack existe ya no se traslada.
+        const tr = document.createElement('track'); document.body.appendChild(tr);
+        const t = tr.track;
+        throws(() => cd.body.appendChild(tr), 'NotSupportedError');
+        eq(tr.ownerDocument, document); eq(tr.track, t);
+        // Sin su TextTrack, si.
+        const tr2 = document.createElement('track'); document.body.appendChild(tr2);
+        eq(cd.body.appendChild(tr2), tr2); eq(tr2.ownerDocument, cd);
+        "#,
+    );
+}
+
 #[test]
 fn traslado_entre_ventanas_sin_estado_colgante() {
     let (mut w, _) = window();

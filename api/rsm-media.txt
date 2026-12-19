@@ -18,6 +18,7 @@ Container:: fn from_mime(essence: &str) -> Option<Container>
 Container:: fn name(self) -> &'static str
 Container:: fn needs_extensions(self) -> bool
 Container:: fn sniff(head: &[u8]) -> Option<Container>
+Control:: fn add(&self, which: usize, n: u32)
 Control:: fn blocked(&self) -> bool
 Control:: fn bump_frame_seq(&self)
 Control:: fn clock(&self) -> i64

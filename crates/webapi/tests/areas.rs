@@ -107,8 +107,9 @@ fn ningun_objeto_pasa_por_otra_area() {
 }
 
 /// Medido antes de separar las areas (con las variantes de `ObjData` de cada una) y no debe
-/// cambiar. Los marcos en blanco no tienen WebGL (`gl2` es null); `TextTrackList.length` no
-/// comprueba su `this` y el `MediaSource` y el `CryptoKey` del marco valen en la ventana: asi era.
+/// cambiar. Los marcos en blanco no tienen WebGL (`gl2` es null) y el `MediaSource` y el
+/// `CryptoKey` del marco valen en la ventana: asi era. `TextTrackList.length` aceptaba cualquier
+/// `this` (devolvia 0); desde la revision de seguridad da `TypeError` como los demas.
 const ESPERADO: &str = r#"
 gl2 -> null
 ms2 -> object
@@ -225,22 +226,22 @@ track.mode= gl2 -> TypeError: Illegal invocation
 track.mode= ms2 -> TypeError: Illegal invocation
 track.mode= ranges2 -> TypeError: Illegal invocation
 track.mode= key2 -> TypeError: Illegal invocation
-tracks.length gl -> ok
-tracks.length buf -> ok
-tracks.length prec -> ok
-tracks.length ext -> ok
-tracks.length ranges -> ok
-tracks.length track -> ok
+tracks.length gl -> TypeError: Illegal invocation
+tracks.length buf -> TypeError: Illegal invocation
+tracks.length prec -> TypeError: Illegal invocation
+tracks.length ext -> TypeError: Illegal invocation
+tracks.length ranges -> TypeError: Illegal invocation
+tracks.length track -> TypeError: Illegal invocation
 tracks.length tracks -> ok
-tracks.length ms -> ok
-tracks.length sbl -> ok
-tracks.length key -> ok
-tracks.length plain -> ok
-tracks.length node -> ok
-tracks.length gl2 -> ok
-tracks.length ms2 -> ok
-tracks.length ranges2 -> ok
-tracks.length key2 -> ok
+tracks.length ms -> TypeError: Illegal invocation
+tracks.length sbl -> TypeError: Illegal invocation
+tracks.length key -> TypeError: Illegal invocation
+tracks.length plain -> TypeError: Illegal invocation
+tracks.length node -> TypeError: Illegal invocation
+tracks.length gl2 -> TypeError: Illegal invocation
+tracks.length ms2 -> TypeError: Illegal invocation
+tracks.length ranges2 -> TypeError: Illegal invocation
+tracks.length key2 -> TypeError: Illegal invocation
 ms.readyState gl -> TypeError: Illegal invocation
 ms.readyState buf -> TypeError: Illegal invocation
 ms.readyState prec -> TypeError: Illegal invocation
