@@ -89,6 +89,15 @@ pub enum Outcome {
     CspBlocked(String),
 }
 
+#[derive(Default)]
+struct Preflight {
+    preflight: bool,
+    referrer: String,
+    control_request_headers: Option<String>,
+    options_count: u32,
+    fail_next: bool,
+}
+
 struct Socket {
     path: String,
     closed: bool,
@@ -98,6 +107,8 @@ pub struct Server {
     root: PathBuf,
     /// `request.server.stash` de wptserve.
     stash: RefCell<HashMap<String, String>>,
+    /// Estado de `fetch/api/resources/preflight.py` por `token`.
+    preflights: RefCell<HashMap<String, Preflight>>,
     sockets: RefCell<HashMap<u32, Socket>>,
     uuids: RefCell<u64>,
 }
@@ -184,7 +195,7 @@ fn is_wpt_host(h: &str) -> bool {
 
 impl Server {
     pub fn new(root: &Path) -> Server {
-        Server { root: root.to_path_buf(), stash: RefCell::default(), sockets: RefCell::default(), uuids: RefCell::new(0) }
+        Server { root: root.to_path_buf(), stash: RefCell::default(), preflights: RefCell::default(), sockets: RefCell::default(), uuids: RefCell::new(0) }
     }
 
     // --- Sustitucion de `.sub.` ---
@@ -533,6 +544,55 @@ impl Server {
                 r.set("Cache-Control", "no-cache");
                 r.body = req.header("Authorization").unwrap_or("none").as_bytes().to_vec();
             }
+            ("/fetch/api/resources/", "preflight.py") => return Some(self.fetch_preflight(req)),
+            ("/encoding/resources/", "text-plain-charset.py") => {
+                r.set("Content-Type", format!("text/plain;charset={}", q("label").unwrap_or_default()));
+                r.body = b"hello encoding".to_vec();
+            }
+            ("/encoding/resources/", "text-html-meta-charset.py") => {
+                r.set("Content-Type", "text/html");
+                r.body = format!("<meta charset=\"{}\">hello encoding", q("label").unwrap_or_default()).into_bytes();
+            }
+            ("/fetch/cross-origin-resource-policy/resources/", "hello.py") => {
+                r.add("Cross-Origin-Resource-Policy", q("corp").unwrap_or_default());
+                if let Some(o) = req.header("origin") {
+                    r.add("Access-Control-Allow-Origin", o);
+                }
+                r.body = b"hello".to_vec();
+            }
+            ("/xhr/resources/", "parse-headers.py") => {
+                if let Some(v) = q("my-custom-header") {
+                    r.set("My-Custom-Header", v);
+                }
+            }
+            ("/FileAPI/file/resources/", "echo-content-escaped.py") => {
+                r.add("X-Request-Method", method);
+                r.add("X-Request-Content-Length", content_len);
+                r.add("X-Request-Content-Type", content_type);
+                r.add("Content-Type", "text/plain; charset=UTF-8");
+                let mut out = Vec::new();
+                for &b in req.body {
+                    match b {
+                        0..=0x1f | 0x7f.. => out.extend_from_slice(format!("\\x{b:02x}").as_bytes()),
+                        b'\\' => out.extend_from_slice(b"\\\\"),
+                        b => out.push(b),
+                    }
+                }
+                r.body = String::from_utf8_lossy(&out).replace("\\x0d\\x0a", "\r\n").into_bytes();
+            }
+            ("/fetch/content-type/resources/", "content-type.py") => {
+                // Varias `Content-Type` (o una con los valores separados por comas) y `nosniff`.
+                let values = req.url.search_params().get_all("value").into_iter().map(str::to_string).collect::<Vec<_>>();
+                r.add("X-Content-Type-Options", "nosniff");
+                if req.has("single_header") {
+                    r.add("Content-Type", values.join(","));
+                } else {
+                    for v in values {
+                        r.add("Content-Type", v);
+                    }
+                }
+                r.body = q("content").unwrap_or_else(|| "<b>hi</b>\n".into()).into_bytes();
+            }
             _ => return Some(Reply::new(404, "Not Found")),
         }
         Some(r)
@@ -613,6 +673,82 @@ impl Server {
         r
     }
 
+    /// `fetch/api/resources/preflight.py`: cuenta y recuerda las consultas previas por `token`.
+    fn fetch_preflight(&self, req: &Request) -> Reply {
+        let q = |n: &str| req.get(n);
+        let mut r = Reply::ok(Vec::new());
+        r.add("Content-Type", "text/plain");
+        let token = q("token");
+        let mut st = token.as_ref().and_then(|t| self.preflights.borrow_mut().remove(t)).unwrap_or_default();
+        let save = |st: Preflight| {
+            if let Some(t) = &token {
+                self.preflights.borrow_mut().insert(t.clone(), st);
+            }
+        };
+        let should_fail = req.method != "OPTIONS" && st.fail_next;
+        if should_fail {
+            st.fail_next = false;
+        } else if let Some(origins) = q("origin") {
+            for o in origins.split(", ") {
+                r.add("Access-Control-Allow-Origin", o);
+            }
+        } else {
+            r.add("Access-Control-Allow-Origin", "*");
+        }
+        if req.has("clear-stash") {
+            r.body = if st.preflight { b"1".to_vec() } else { b"0".to_vec() };
+            return r;
+        }
+        if req.has("options-count") {
+            r.body = st.options_count.to_string().into_bytes();
+            save(st);
+            return r;
+        }
+        if req.has("fail-next") {
+            st.fail_next = true;
+            save(st);
+            r.body = b"1".to_vec();
+            return r;
+        }
+        if req.has("credentials") {
+            r.add("Access-Control-Allow-Credentials", "true");
+        }
+        if req.method == "OPTIONS" {
+            if req.header("Access-Control-Request-Method").is_none() {
+                return Reply { body: b"ERROR: No access-control-request-method in preflight!".to_vec(), ..Reply::new(400, "Bad Request") };
+            }
+            if req.header("Accept") != Some("*/*") {
+                return Reply { body: b"ERROR: Invalid access in preflight!".to_vec(), ..Reply::new(400, "Bad Request") };
+            }
+            if req.has("control_request_headers") {
+                st.control_request_headers = req.header("Access-Control-Request-Headers").map(str::to_string);
+            }
+            for (param, header) in
+                [("max_age", "Access-Control-Max-Age"), ("allow_headers", "Access-Control-Allow-Headers"), ("allow_methods", "Access-Control-Allow-Methods")]
+            {
+                if let Some(v) = q(param) {
+                    r.add(header, v);
+                }
+            }
+            r.status = q("preflight_status").and_then(|s| s.parse().ok()).unwrap_or(200);
+            st.preflight = true;
+            st.referrer = req.header("Referer").unwrap_or("").to_string();
+            st.options_count += 1;
+            save(st);
+            return r;
+        }
+        r.add("Access-Control-Expose-Headers", "x-did-preflight, x-control-request-headers, x-referrer, x-preflight-referrer, x-origin");
+        r.add("x-did-preflight", if st.preflight { "1" } else { "0" });
+        if let Some(h) = &st.control_request_headers {
+            r.add("x-control-request-headers", h.clone());
+        }
+        r.add("x-preflight-referrer", st.referrer.clone());
+        r.add("x-referrer", req.header("Referer").unwrap_or(""));
+        r.add("x-origin", req.header("Origin").unwrap_or(""));
+        save(st);
+        r
+    }
+
     // --- La parte de red del navegador ---
 
     /// La peticion de la pagina `page` (su URL), como la haria el navegador: anade `Origin` y
@@ -659,16 +795,18 @@ impl Server {
                 sent.push(("Referer".into(), r));
             }
             if cors && needs_preflight(&method, &sent) {
-                let pre = Request {
-                    method: "OPTIONS",
-                    url: &url,
-                    headers: vec![
-                        ("Origin".into(), page_origin.to_string()),
-                        ("Access-Control-Request-Method".into(), method.clone()),
-                        ("Access-Control-Request-Headers".into(), unsafe_names(&sent).join(",")),
-                    ],
-                    body: &[],
-                };
+                // Fetch, "CORS-preflight fetch": `Accept: */*`, el metodo, las cabeceras no seguras (si
+                // hay) y el mismo `Referer`.
+                let mut pre_headers =
+                    vec![("Accept".into(), "*/*".into()), ("Origin".into(), page_origin.to_string()), ("Access-Control-Request-Method".into(), method.clone())];
+                let names = unsafe_names(&sent);
+                if !names.is_empty() {
+                    pre_headers.push(("Access-Control-Request-Headers".into(), names.join(",")));
+                }
+                if let Some(r) = sent.iter().find(|h| h.0 == "Referer") {
+                    pre_headers.push(r.clone());
+                }
+                let pre = Request { method: "OPTIONS", url: &url, headers: pre_headers, body: &[] };
                 let p = self.respond(&pre);
                 if !(200..300).contains(&p.status) || !cors_allowed(&p, page_origin, req) || !preflight_allows(&p, &method, &sent, req) {
                     return Outcome::NetworkError;
@@ -713,7 +851,8 @@ impl Server {
             if cors && !cors_allowed(&r, page_origin, req) {
                 return Outcome::NetworkError;
             }
-            let ct = r.header("Content-Type").unwrap_or("").to_string();
+            // Con varias `Content-Type`, el valor combinado de la lista de cabeceras (Fetch, "get").
+            let ct = r.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("Content-Type")).map(|h| h.1.as_str()).collect::<Vec<_>>().join(", ");
             if req.mode == RequestMode::NoCors && tainted {
                 return Outcome::Response(ResponseHead { content_type: ct, opaque: true, ..ResponseHead::default() }, r.body);
             }
