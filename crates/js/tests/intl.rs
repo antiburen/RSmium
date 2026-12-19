@@ -163,3 +163,25 @@ fn survives_gc_stress() {
                [f(12345.5), ['ñ', 'o', 'n'].sort(c).join(''), s.join('|'), new Intl.ListFormat('es').format(new Set(['a', 'b'])), JSON.stringify(new Intl.DateTimeFormat('es', { timeZone: 'UTC' }).formatToParts(0)).length].join(';')";
     assert_eq!(ev(&mut rt, src), "12.345,5;nño;uno| |dos;a y b;150");
 }
+
+/// `Date.prototype.toString` y `toTimeString` terminan, como en Chrome, con el nombre largo de la
+/// zona local en el idioma por defecto; `toDateString` no lo lleva.
+#[test]
+fn date_to_string_names_local_zone() {
+    let mut rt = Runtime::new(Limits::default());
+    assert_eq!(ev(&mut rt, "new Date(0).toString()"), "Thu Jan 01 1970 00:00:00 GMT+0000 (Coordinated Universal Time)");
+    rt.set_timezone(&europe(60));
+    rt.set_default_locale("es-ES");
+    let winter = "new Date(Date.UTC(2026, 0, 15, 12)).toString()";
+    assert_eq!(ev(&mut rt, winter), "Thu Jan 15 2026 13:00:00 GMT+0100 (hora estándar de Europa central)");
+    assert_eq!(ev(&mut rt, "new Date(Date.UTC(2026, 6, 15, 12)).toTimeString()"), "14:00:00 GMT+0200 (hora de verano de Europa central)");
+    assert_eq!(ev(&mut rt, "new Date(Date.UTC(2026, 6, 15, 12)).toDateString()"), "Wed Jul 15 2026");
+    rt.set_default_locale("en-US");
+    assert_eq!(ev(&mut rt, winter), "Thu Jan 15 2026 13:00:00 GMT+0100 (Central European Standard Time)");
+    assert!(ev(&mut rt, "Date()").ends_with(')'));
+    // Sin nombre en los datos: el desplazamiento.
+    rt.set_timezone(&[]);
+    rt.set_timezone_offset(345);
+    assert_eq!(ev(&mut rt, "new Date(0).toTimeString()"), "05:45:00 GMT+0545 (GMT+05:45)");
+    assert_eq!(ev(&mut rt, "new Date(NaN).toString()"), "Invalid Date");
+}

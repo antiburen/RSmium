@@ -74,6 +74,8 @@ pub struct FetchRequest {
     pub cache: CacheMode,
     pub redirect: RedirectMode,
     pub referrer_policy: ReferrerPolicy,
+    /// Fuentes de `connect-src` del documento para las redirecciones (ver `ToBrowser::Fetch`).
+    pub csp_src: Vec<Vec<String>>,
 }
 
 impl FetchRequest {
@@ -89,6 +91,7 @@ impl FetchRequest {
             cache: CacheMode::Default,
             redirect: RedirectMode::Follow,
             referrer_policy: ReferrerPolicy::Default,
+            csp_src: Vec::new(),
         }
     }
 }
@@ -114,6 +117,10 @@ pub trait EngineHost {
     fn document(&self) -> DocumentId;
     fn fonts(&self) -> &Arc<FontDb>;
     fn fetch(&mut self, req: FetchRequest) -> RequestId;
+    /// Peticion con `keepalive` del documento que se va: sale en su nombre y sin respuesta.
+    fn fetch_keepalive(&mut self, req: FetchRequest) {
+        let _ = req;
+    }
     fn cancel_fetch(&mut self, id: RequestId);
     /// WebSocket `socket` del documento actual: abrir, enviar, cerrar y cortar.
     fn ws_open(&mut self, socket: u32, url: &str, protocols: Vec<String>) {
@@ -240,6 +247,8 @@ pub trait PageEngine {
         body: Option<&rsm_protocol::BodyTiming>,
     ) {
     }
+    /// El navegador no siguio una redireccion de `id` por la CSP; `blocked`: el origen negado.
+    fn fetch_blocked(&mut self, host: &mut dyn EngineHost, id: RequestId, blocked: &str) {}
     /// Novedad de un WebSocket del documento actual.
     fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: rsm_engine::host::WsNotice) {}
     fn resize(&mut self, host: &mut dyn EngineHost, width: u32, height: u32, scale: f32);

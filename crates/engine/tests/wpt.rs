@@ -136,11 +136,35 @@ fn variants(root: &Path, path: &Path) -> Vec<Variant> {
 
 /// Contesta lo que la pagina pidio desde la ultima vez: las peticiones (con `server`, o con los
 /// recursos sinteticos del anfitrion) y las ordenes de WebSocket. Devuelve cuantas atendio.
-fn serve(t: &mut Test, server: &wptserve::Server, served: &mut (usize, usize)) -> usize {
+/// Lo atendido hasta ahora: peticiones, ordenes de WebSocket y respuestas sin fin abiertas.
+#[derive(Default)]
+struct Served {
+    requests: usize,
+    sockets: usize,
+    endless: Vec<(rsm_engine::host::RequestId, wptserve::Endless)>,
+}
+
+fn serve(t: &mut Test, server: &wptserve::Server, served: &mut Served) -> usize {
     let mut n = 0;
-    while served.0 < t.host.requests.len() {
-        let (id, req) = t.host.requests[served.0].clone();
-        served.0 += 1;
+    // Las respuestas sin fin acaban cuando la pagina las corta o cuando se pide cerrarlas.
+    let mut still = Vec::new();
+    for (id, e) in std::mem::take(&mut served.endless) {
+        if t.host.cancelled.contains(&id) {
+            server.endless_closed(&e);
+        } else if server.endless_should_close(&e) {
+            server.endless_closed(&e);
+            t.page.fetch_end(&mut t.host, id, true);
+        } else {
+            still.push((id, e));
+        }
+    }
+    served.endless = still;
+    // Solo lo pedido hasta ahora: una pagina que pide otra cosa al recibir cada respuesta (un bucle
+    // de `await fetch`) no puede dejar al arnes atendiendola sin fin dentro de esta llamada.
+    let pending = t.host.requests.len();
+    while served.requests < pending {
+        let (id, req) = t.host.requests[served.requests].clone();
+        served.requests += 1;
         n += 1;
         if t.host.cancelled.contains(&id) {
             continue;
@@ -148,7 +172,7 @@ fn serve(t: &mut Test, server: &wptserve::Server, served: &mut (usize, usize)) -
         let local = t.host.resources.get(req.url.split(['?', '#']).next().unwrap_or("")).cloned();
         let outcome = match local {
             Some((ct, body)) => wptserve::Outcome::Response(head(&req.url, &ct), body),
-            None => server.fetch(&t.host.doc_url, &req),
+            None => server.fetch(&t.host.doc_url, &req, t.host.csp_src.get(&id).map_or(&[][..], Vec::as_slice)),
         };
         match outcome {
             wptserve::Outcome::Response(h, body) => {
@@ -158,12 +182,21 @@ fn serve(t: &mut Test, server: &wptserve::Server, served: &mut (usize, usize)) -
                 }
                 t.page.fetch_end(&mut t.host, id, true);
             }
+            wptserve::Outcome::Endless(h, body, e) => {
+                t.page.fetch_response(&mut t.host, id, &h);
+                t.page.fetch_data(&mut t.host, id, &body);
+                served.endless.push((id, e));
+            }
             wptserve::Outcome::NetworkError => t.page.fetch_end(&mut t.host, id, false),
+            wptserve::Outcome::CspBlocked(origin) => {
+                t.page.fetch_blocked(&mut t.host, id, &origin);
+                t.page.fetch_end(&mut t.host, id, false);
+            }
         }
     }
-    while served.1 < t.host.sockets.len() {
-        let call = t.host.sockets[served.1].clone();
-        served.1 += 1;
+    while served.sockets < t.host.sockets.len() {
+        let call = t.host.sockets[served.sockets].clone();
+        served.sockets += 1;
         n += 1;
         let (socket, notices) = match call {
             WsCall::Open { socket, url, protocols } => (socket, server.ws_open(socket, &url, &protocols)),
@@ -193,7 +226,7 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
     // Las pruebas `.https.` se cargan en un origen seguro, como en wptserve.
     let origin = if url_path.contains(".https.") { ORIGIN.replace("http:", "https:") } else { ORIGIN.to_string() };
     let server = wptserve::Server::new(root);
-    let mut served = (0, 0);
+    let mut served = Served::default();
     // Se mide la conformidad sin la perturbacion de lecturas (que cambia algun bit menos
     // significativo, y las pruebas comparan pixeles exactos).
     if std::env::var("RSM_WPT_NOISE").is_err()

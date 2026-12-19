@@ -216,6 +216,10 @@ impl Window {
             if let DocSlot::Parsing(_) = &*slot {
                 let old = std::mem::replace(&mut *slot, DocSlot::Owned(Box::new(Document::new())));
                 if let DocSlot::Parsing(p) = old {
+                    // La codificacion que decidio el parser queda como la del documento.
+                    if let Some(e) = p.encoding() {
+                        self.cx.page.borrow_mut().charset = e.name().into();
+                    }
                     *slot = DocSlot::Owned(Box::new(p.into_document()));
                 }
             }
@@ -281,10 +285,28 @@ impl Window {
     }
     /// Anade una politica CSP (por ejemplo, de un `<meta http-equiv>`).
     pub fn add_csp(&mut self, header: &str) {
-        self.cx.page.borrow_mut().scripts.policies.push(crate::csp::Policy::parse(header));
+        self.cx.page.borrow_mut().scripts.policies.extend(crate::csp::Policy::parse_list(header));
+    }
+    /// Politica `Content-Security-Policy-Report-Only` del documento: avisa y no bloquea.
+    pub fn add_csp_report_only(&mut self, header: &str) {
+        self.cx.page.borrow_mut().scripts.policies.extend(crate::csp::Policy::parse_report_only_list(header));
+    }
+    /// Aviso de algo que el integrador nego (o, con `report_only`, negaria) por la CSP: consola
+    /// y `securitypolicyviolation`. `original`: el texto de la politica.
+    pub fn report_csp(&mut self, directive: &str, blocked: &str, original: &str, report_only: bool) {
+        crate::csp::report_raw(&self.cx, directive.to_string(), blocked.to_string(), original.to_string(), report_only);
     }
 
     // ---- red ----
+
+    /// El integrador no siguio una redireccion de la peticion `id` porque la CSP (`connect-src`)
+    /// niega su destino; `blocked` es su origen. Despues llega su [`Window::fetch_finished`].
+    pub fn fetch_blocked(&mut self, id: crate::RequestId, blocked: &str) {
+        let blocked = blocked.to_string();
+        self.run(move |cx, rt| {
+            let _ = crate::net::on_blocked(cx, rt, id, &blocked);
+        });
+    }
 
     /// Cabecera de una respuesta pedida con [`Host::fetch`].
     pub fn fetch_response(&mut self, id: crate::RequestId, head: &crate::ResponseHead) {
@@ -292,7 +314,8 @@ impl Window {
             return;
         }
         let ct = head.headers.iter().find(|h| h.0.eq_ignore_ascii_case("content-type")).map(|h| h.1.clone());
-        if crate::scripts::fetch_head(&self.cx, id, head.status, ct.as_deref()) || crate::modules::fetch_head(&self.cx, id, head) {
+        let final_url = head.redirected.then_some(head.url.as_str()).filter(|u| !u.is_empty());
+        if crate::scripts::fetch_head(&self.cx, id, head.status, ct.as_deref(), final_url) || crate::modules::fetch_head(&self.cx, id, head) {
             return;
         }
         let head = head.clone();

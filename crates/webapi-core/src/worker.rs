@@ -685,6 +685,7 @@ pub struct NetRequest {
     integrity: String,
     keepalive: bool,
     destination: Destination,
+    csp_src: Vec<Vec<String>>,
 }
 impl From<FetchRequest> for NetRequest {
     fn from(r: FetchRequest) -> Self {
@@ -701,6 +702,7 @@ impl From<FetchRequest> for NetRequest {
             integrity: r.integrity,
             keepalive: r.keepalive,
             destination: r.destination,
+            csp_src: r.csp_src,
         }
     }
 }
@@ -719,6 +721,7 @@ impl From<NetRequest> for FetchRequest {
             integrity: r.integrity,
             keepalive: r.keepalive,
             destination: r.destination,
+            csp_src: r.csp_src,
         }
     }
 }
@@ -726,7 +729,7 @@ impl From<NetRequest> for FetchRequest {
 /// Del worker a la ventana.
 #[doc(hidden)] // interno de rsm-webapi
 pub enum Up {
-    Fetch(u64, NetRequest),
+    Fetch(u64, Box<NetRequest>),
     Abort(u64),
     /// Conexiones WebSocket: la ventana las abre y reparte lo que llega.
     WsOpen(u64, crate::host::WsOpen),
@@ -990,7 +993,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             &format!("Failed to construct 'Worker': Script at '{}' cannot be accessed from origin '{}'.", url.as_str(), origin.serialize()),
         ));
     }
-    if !cx.page.borrow().scripts.policies.iter().all(|p| p.allows_worker(&url, &doc)) {
+    if !crate::csp::check(cx, "worker-src", url.as_str(), |p| p.allows_worker(&url, &doc)) {
         return Err(dom_err(
             cx,
             rt,
@@ -1239,7 +1242,7 @@ pub fn pump(cx: &Cx) -> bool {
         match m {
             Up::Fetch(wid, req) => {
                 let alive = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)).is_some_and(|h| !h.shared.closing.load(Ordering::SeqCst));
-                let rid = if alive { cx.host().fetch(req.into()) } else { None };
+                let rid = if alive { cx.host().fetch((*req).into()) } else { None };
                 let mut slot = cx.wk.parent.borrow_mut();
                 let Some(p) = slot.as_mut() else { continue };
                 match rid {
@@ -1556,7 +1559,7 @@ impl Host for WorkerHost {
             return None;
         }
         let id = self.child.next_id();
-        self.child.send(Up::Fetch(id, request.into()));
+        self.child.send(Up::Fetch(id, Box::new(request.into())));
         Some(id)
     }
     fn abort_fetch(&mut self, id: RequestId) {
@@ -1626,7 +1629,15 @@ impl Drop for ExitGuard {
 /// Descarga sincrona a traves de la ventana (script principal e `importScripts`). `Err(None)`
 /// si el worker se cierra mientras espera.
 #[doc(hidden)] // interno de rsm-webapi
-pub fn fetch_sync(child: &Child, url: &str, destination: Destination, mode: &str, credentials: &str, check_mime: bool) -> Result<String, Option<String>> {
+/// `csp_src`: las fuentes de la CSP que cada redireccion tiene que cumplir.
+pub fn fetch_sync(
+    child: &Child,
+    url: &str,
+    destination: Destination,
+    (mode, credentials): (&str, &str),
+    check_mime: bool,
+    csp_src: Vec<Vec<String>>,
+) -> Result<String, Option<String>> {
     let id = child.next_id();
     let req = NetRequest {
         url: url.to_string(),
@@ -1641,8 +1652,9 @@ pub fn fetch_sync(child: &Child, url: &str, destination: Destination, mode: &str
         integrity: String::new(),
         keepalive: false,
         destination,
+        csp_src,
     };
-    child.send(Up::Fetch(id, req));
+    child.send(Up::Fetch(id, Box::new(req)));
     let (mut status, mut ct, mut bytes, mut too_big) = (0u16, None::<String>, Vec::new(), false);
     let failed = || Some(format!("Failed to load the worker script '{url}'."));
     loop {
@@ -1703,7 +1715,7 @@ pub(crate) struct BlockingResponse {
 pub(crate) fn fetch_blocking(cx: &Cx, request: crate::host::FetchRequest, limit: Duration, max_bytes: usize) -> Option<BlockingResponse> {
     let child = child(cx)?;
     let id = child.next_id();
-    child.send(Up::Fetch(id, request.into()));
+    child.send(Up::Fetch(id, Box::new(request.into())));
     let end = std::time::Instant::now() + limit;
     let mut out = BlockingResponse { head: None, body: Vec::new(), ok: false, timed_out: false };
     loop {
@@ -1786,7 +1798,7 @@ fn import_scripts(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
                 &format!("Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '{}' failed to load.", u.as_str()),
             )
         };
-        if !cx.page.borrow().scripts.policies.iter().all(|p| p.allows_url(&u, &doc, "", false)) {
+        if !crate::csp::check(cx, "script-src-elem", u.as_str(), |p| p.allows_url(&u, &doc, "", false)) {
             return Err(net_err(cx, rt));
         }
         let src = if matches!(u.scheme(), "data" | "blob") {
@@ -1795,7 +1807,7 @@ fn import_scripts(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
                 None => return Err(net_err(cx, rt)),
             }
         } else {
-            match fetch_sync(&c, u.as_str(), Destination::Script, "no-cors", "same-origin", true) {
+            match fetch_sync(&c, u.as_str(), Destination::Script, ("no-cors", "same-origin"), true, crate::csp::script_lists(cx, "")) {
                 Ok(s) => s,
                 Err(Some(_)) => return Err(net_err(cx, rt)),
                 Err(None) => {

@@ -403,6 +403,35 @@ fn redirects_follow_fetch_rules() {
     assert!(matches!(c.fetch(er).collect(), Err(NetError::RedirectNotAllowed)));
 }
 
+/// `redirect_check` decide antes de conectar con el destino de cada salto: el destino negado no
+/// recibe ni una conexion; uno permitido, si.
+#[test]
+fn redirect_check_runs_before_connecting() {
+    let target = serve(|s, _, _| respond(s, "200 OK", &[], b"destino"));
+    let to = target.url("/dato");
+    let srv = serve(move |s, _, _| respond(s, "302 Found", &[("Location", to.as_str())], b""));
+    let c = http_client();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let deny = |allow: bool, seen: Arc<Mutex<Vec<String>>>| {
+        RedirectCheck(Arc::new(move |u: &Url| {
+            seen.lock().unwrap().push(u.as_str().to_string());
+            allow
+        }))
+    };
+    let mut r = Request::get(srv.url("/r"));
+    r.redirect_check = Some(deny(false, seen.clone()));
+    let e = c.fetch(r).collect().unwrap_err();
+    assert!(matches!(e, NetError::Blocked(BlockReason::Csp)), "{e:?}");
+    assert_eq!(*seen.lock().unwrap(), [target.url("/dato").as_str()]);
+    assert_eq!(target.conns.load(Ordering::SeqCst), 0, "el destino negado recibio una conexion");
+    assert_eq!(target.count(), 0);
+    let mut r = Request::get(srv.url("/r"));
+    r.redirect_check = Some(deny(true, seen.clone()));
+    let (_, body, _) = c.fetch(r).collect().unwrap();
+    assert_eq!(body, b"destino");
+    assert_eq!(target.count(), 1);
+}
+
 #[test]
 fn cookies_roundtrip_and_third_party_block() {
     let srv = serve(|s, req, _| {

@@ -60,6 +60,7 @@ renderer::engine: EngineHost: fn context_menu(&mut self, info: ContextMenuInfo)
 renderer::engine: EngineHost: fn dialog(&mut self, kind: DialogKind, message: &str, default_text: &str) -> u32
 renderer::engine: EngineHost: fn document(&self) -> DocumentId
 renderer::engine: EngineHost: fn fetch(&mut self, req: FetchRequest) -> RequestId
+renderer::engine: EngineHost: fn fetch_keepalive(&mut self, req: FetchRequest)
 renderer::engine: EngineHost: fn find_result(&mut self, find_id: u32, matches: u32, active: u32, final_update: bool)
 renderer::engine: EngineHost: fn fonts(&self) -> &Arc<FontDb>
 renderer::engine: EngineHost: fn form_submitted(&mut self, form: rsm_protocol::autofill::SubmittedForm)
@@ -111,7 +112,7 @@ renderer::engine: EngineInit.zoom: f32
 renderer::engine: Environment.languages: Vec<String>
 renderer::engine: Environment.reduced_motion: bool
 renderer::engine: Environment.time_zone: Vec<(i64, i32)>
-renderer::engine: FetchRequest.body: Option<Vec<u8>>, pub destination: Destination, pub mode: RequestMode, pub credentials: Credentials, pub cache: CacheMode, pub redirect: RedirectMode, pub referrer_policy: ReferrerPolicy,
+renderer::engine: FetchRequest.body: Option<Vec<u8>>, pub destination: Destination, pub mode: RequestMode, pub credentials: Credentials, pub cache: CacheMode, pub redirect: RedirectMode, pub referrer_policy: ReferrerPolicy, pub csp_src: Vec<Vec<String>>,
 renderer::engine: FetchRequest.headers: Vec<(String, String)>
 renderer::engine: FetchRequest.method: String
 renderer::engine: FetchRequest.url: String
@@ -141,6 +142,7 @@ renderer::engine: PageEngine: fn dialog_reply(&mut self, host: &mut dyn EngineHo
 renderer::engine: PageEngine: fn document_data(&mut self, host: &mut dyn EngineHost, data: &[u8])
 renderer::engine: PageEngine: fn document_end(&mut self, host: &mut dyn EngineHost, error: Option<NetErrorCode>)
 renderer::engine: PageEngine: fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, text: Option<&str>)
+renderer::engine: PageEngine: fn fetch_blocked(&mut self, host: &mut dyn EngineHost, id: RequestId, blocked: &str)
 renderer::engine: PageEngine: fn fetch_data(&mut self, host: &mut dyn EngineHost, id: RequestId, data: &[u8])
 renderer::engine: PageEngine: fn fetch_end(&mut self, host: &mut dyn EngineHost, id: RequestId, error: Option<NetErrorCode>)
 renderer::engine: PageEngine: fn fetch_response(&mut self, host: &mut dyn EngineHost, id: RequestId, head: &ResponseHead)

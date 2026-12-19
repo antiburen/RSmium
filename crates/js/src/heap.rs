@@ -741,6 +741,13 @@ impl MapData {
 pub(crate) struct BufData {
     pub data: Vec<u8>,
     pub detached: bool,
+    /// Memoria lineal de WebAssembly: no la separa JS (transferencia) y su memoria no cuenta en el
+    /// montón de JS (la contabiliza el area de WebAssembly).
+    pub wasm: bool,
+    /// Bytes prestados a WebAssembly: mientras tanto el buffer se ve separado (longitud 0).
+    pub lent: bool,
+    /// Longitud al prestarlo (si vuelve con otra, la memoria crecio).
+    pub lent_len: usize,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum TKind {
@@ -2693,6 +2700,7 @@ fn obj_bytes(o: &Object) -> usize {
             Kind::Map(m) | Kind::Set(m) => m.bytes(),
             Kind::Array(v) => v.capacity() * 8,
             Kind::Arguments(a) => (a.elems.capacity() + a.map.capacity()) * 8 + 48,
+            Kind::Buffer(b) if b.wasm => 0,
             Kind::Buffer(b) => b.data.capacity(),
             Kind::Gen(g) => g.regs.capacity() * 8 + 96,
             Kind::Func(f) => f.upvals.len() * 8 + 64,

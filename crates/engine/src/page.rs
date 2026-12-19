@@ -23,7 +23,7 @@ use crate::view::{Env, SheetSlot, View, allowed};
 use rsm_css::{MediaList, Origin, StyleSheet};
 use rsm_dom::{Document, Namespace, NodeId};
 use rsm_gfx::{DisplayList, IRect};
-use rsm_html::encoding::{Decoder, sniff_bom};
+use rsm_html::encoding::{Bom, Decoder, Detection, sniff_bom};
 use rsm_html::{Encoding, Notification, ParseEvent, Parser, ParserOptions};
 use rsm_url::Url;
 use rsm_webapi as w;
@@ -93,6 +93,11 @@ pub(crate) struct Doc {
     pub(crate) frame: Option<FrameOptions>,
     /// Cabeceras `Content-Security-Policy` de la respuesta.
     csp: Vec<String>,
+    /// Cabeceras `Content-Security-Policy-Report-Only` de la respuesta.
+    csp_report_only: Vec<String>,
+    /// Politicas del documento (cabeceras y `<meta>`), tambien sin scripts: lo que pide el motor
+    /// (imagenes, hojas, fuentes...) se comprueba con ellas (ver [`Doc::csp_allows`]).
+    pub(crate) csp_policies: Vec<rsm_webapi::CspPolicy>,
     /// Elementos cuyo recurso termino: falta avisar a los scripts con `load` o `error`.
     pub(crate) loads: Vec<(NodeId, bool)>,
     /// Ultimo fotograma ofrecido a `requestAnimationFrame`.
@@ -108,8 +113,10 @@ pub(crate) struct Doc {
     visited: Rc<std::collections::HashSet<String>>,
     kind: DocKind,
     decoder: Option<Decoder>,
-    raw: Option<Vec<u8>>,
+    pub(crate) raw: Option<Vec<u8>>,
     charset: Option<String>,
+    /// Codificacion que decidio el parser (queda cuando el parser ya no existe).
+    encoding: Option<Encoding>,
     received: usize,
     parsed: bool,
     finished: bool,
@@ -127,6 +134,8 @@ pub(crate) struct Doc {
     next_load: u32,
     sheets: usize,
     pub(crate) fetches: HashMap<RequestId, Fetch>,
+    /// `connect-src` de las peticiones de scripts que aun no salieron, por su numero en la ventana.
+    pub(crate) script_csp: HashMap<u64, Vec<Vec<String>>>,
     queue: VecDeque<(FetchRequest, Fetch)>,
     buffers: HashMap<RequestId, (ResponseHead, Vec<u8>)>,
     /// Recursos pedidos y terminados, para el progreso.
@@ -169,6 +178,8 @@ pub(crate) struct Doc {
 /// Peticion adelantada y lo que ha llegado de ella.
 struct Preload {
     req: FetchRequest,
+    /// Las listas de la CSP con las que salio (ver [`Doc::adopt`]).
+    lists: Vec<Vec<String>>,
     id: RequestId,
     head: Option<ResponseHead>,
     body: Vec<u8>,
@@ -215,12 +226,14 @@ pub struct Page {
     laid: Option<(Instant, Duration)>,
 }
 
-fn decode_css(bytes: &[u8], charset: Option<String>) -> String {
+/// Hoja de estilo: BOM, `charset` de la respuesta, `@charset` y, si no, la codificacion del documento.
+fn decode_css(bytes: &[u8], charset: Option<String>, environment: Encoding) -> String {
     let bytes = &bytes[..bytes.len().min(MAX_SHEET)];
     let (enc, skip) = sniff_bom(bytes).unwrap_or_else(|| {
         let declared = bytes.strip_prefix(b"@charset \"").and_then(|r| r.iter().position(|b| *b == b'"').map(|e| &r[..e]));
-        let label = charset.as_deref().map(str::as_bytes).or(declared);
-        (label.and_then(Encoding::for_label).unwrap_or(Encoding::Utf8), 0)
+        let declared = declared.and_then(Encoding::for_label).map(|e| if matches!(e, Encoding::Utf16Le | Encoding::Utf16Be) { Encoding::Utf8 } else { e });
+        let header = charset.as_deref().map(str::as_bytes).and_then(Encoding::for_label);
+        (header.or(declared).unwrap_or(environment.output_encoding()), 0)
     });
     let mut out = String::with_capacity(bytes.len());
     Decoder::new(enc).decode(&bytes[skip..], true, &mut out);
@@ -369,24 +382,37 @@ impl Page {
     pub fn document_data(&mut self, host: &mut dyn Host, data: &[u8]) {
         let Some(d) = &mut self.doc else { return };
         if let Some(enc) = d.data(host, data) {
-            // Un `<meta charset>` tardio: se vuelve a empezar con esa codificacion.
-            let (head, raw, script) = (d.head(), d.raw.take().unwrap_or_default(), d.script_options.take());
-            d.cancel_all(host);
-            d.media_close(host);
-            let mut n = Doc::new(self.env.clone(), &head, script, Some(enc), self.ahead, self.frame.clone());
-            n.visited = self.visited.clone();
-            n.begin(host, &head);
-            n.data(host, &raw);
-            self.doc = Some(n);
+            self.restart_with(host, enc);
         }
         self.sync(host);
+    }
+
+    /// Un `<meta charset>` tardio: se vuelve a empezar con esa codificacion y lo ya recibido.
+    fn restart_with(&mut self, host: &mut dyn Host, enc: Encoding) {
+        let Some(d) = &mut self.doc else { return };
+        let (head, raw, script) = (d.head(), d.raw.take().unwrap_or_default(), d.script_options.take());
+        d.cancel_all(host);
+        d.media_close(host);
+        d.detach_all_frames(host);
+        let mut n = Doc::new(self.env.clone(), &head, script, Some(enc), self.ahead, self.frame.clone());
+        n.visited = self.visited.clone();
+        n.begin(host, &head);
+        n.data(host, &raw);
+        self.doc = Some(n);
     }
 
     /// Fin del documento; `failed` si la descarga se corto.
     pub fn document_end(&mut self, host: &mut dyn Host, failed: bool) {
         if let Some(d) = &mut self.doc {
             d.failed = failed;
-            d.finish(host);
+            // El `<meta>` tardio puede aparecer al final (la deteccion espera a tener texto).
+            if let Some(enc) = d.finish(host) {
+                self.restart_with(host, enc);
+                if let Some(d) = &mut self.doc {
+                    d.failed = failed;
+                    d.finish(host);
+                }
+            }
         }
         self.sync(host);
     }
@@ -423,6 +449,25 @@ impl Page {
             d.js(move |w| w.ws_notice(u64::from(socket), notice));
         }
         self.sync(host);
+    }
+
+    /// El anfitrion no siguio una redireccion de la peticion `id` por la CSP (`connect-src`);
+    /// `blocked` es el origen del destino. Despues llega su [`Page::fetch_end`].
+    pub fn fetch_blocked(&mut self, _host: &mut dyn Host, id: RequestId, blocked: &str) {
+        if let Some(d) = &mut self.doc
+            && let Some(Fetch::Script(sid, ..)) = d.fetches.get(&id)
+        {
+            let sid = *sid;
+            d.js(|w| w.fetch_blocked(sid, blocked));
+        }
+    }
+
+    /// Comprueba `url` con la directiva efectiva `names` de la CSP del documento (cabeceras y
+    /// `<meta>`, tambien sin scripts) y avisa de lo que niega; `false` si alguna politica que
+    /// bloquea lo niega. `directive`: la que se nombra en el aviso.
+    pub fn csp_allows(&mut self, host: &mut dyn Host, directive: &'static str, names: &[&str], url: &str) -> bool {
+        let (Some(d), Ok(u)) = (&mut self.doc, Url::parse(url)) else { return true };
+        d.csp_allows(host, directive, names, &u)
     }
 
     pub fn fetch_end(&mut self, host: &mut dyn Host, id: RequestId, ok: bool) {
@@ -848,7 +893,9 @@ impl Doc {
         let about_base = frame.as_ref().filter(|_| url.scheme() == "about").and_then(|f| Url::parse(&f.base).ok());
         let charset = forced.map(|e| e.name().to_string()).or_else(|| head.charset());
         let parser = |scripting: bool| {
-            let opts = ParserOptions { scripting, ..ParserOptions::default() };
+            // Sin BOM, cabecera ni `<meta>`, deteccion por el contenido (con la pista del dominio).
+            let detection = Some(Detection::for_url(url.scheme(), url.host_str().unwrap_or("")));
+            let opts = ParserOptions { scripting, detection, ..ParserOptions::default() };
             match (kind, forced) {
                 (DocKind::Html, Some(e)) => Parser::with_encoding(e, opts),
                 (DocKind::Html, None) => Parser::for_bytes(charset.as_deref(), opts),
@@ -857,6 +904,13 @@ impl Doc {
         };
         let now = Instant::now() + ahead;
         let csp: Vec<String> = head.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-security-policy")).map(|h| h.1.clone()).collect();
+        let csp_report_only: Vec<String> =
+            head.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-security-policy-report-only")).map(|h| h.1.clone()).collect();
+        let csp_policies = csp
+            .iter()
+            .flat_map(|h| rsm_webapi::CspPolicy::parse_list(h))
+            .chain(csp_report_only.iter().flat_map(|h| rsm_webapi::CspPolicy::parse_report_only_list(h)))
+            .collect();
         let window = script.as_ref().and_then(|o| {
             let content_type = if mime.is_empty() { "text/html" } else { &mime };
             Script::new(
@@ -871,7 +925,12 @@ impl Doc {
             .ok()
         });
         let dom = match window {
-            Some(s) => Dom::scripted_with(s),
+            Some(mut s) => {
+                for h in &csp_report_only {
+                    s.window.add_csp_report_only(h);
+                }
+                Dom::scripted_with(s)
+            }
             None => Dom::plain(parser(false)),
         };
         env.scripting = dom.scripted();
@@ -881,6 +940,8 @@ impl Doc {
             frames: Default::default(),
             frame,
             csp,
+            csp_report_only,
+            csp_policies,
             loads: Vec::new(),
             frame_at: None,
             scroll_seen: (0.0, 0.0),
@@ -898,6 +959,7 @@ impl Doc {
             decoder: None,
             raw: (kind == DocKind::Html && forced.is_none()).then(Vec::new),
             charset,
+            encoding: forced,
             received: 0,
             parsed: false,
             finished: false,
@@ -912,6 +974,7 @@ impl Doc {
             next_load: 0,
             sheets: 0,
             fetches: HashMap::new(),
+            script_csp: HashMap::new(),
             queue: VecDeque::new(),
             buffers: HashMap::new(),
             counts: (0, 0),
@@ -940,9 +1003,40 @@ impl Doc {
         }
     }
 
+    /// Comprueba `url` con la directiva efectiva `names` (p. ej. `["img-src", "default-src"]`) de
+    /// las politicas del documento, tambien sin scripts, y avisa de cada una que lo niega (con
+    /// scripts, `securitypolicyviolation`; sin ellos, la consola). Las de solo aviso no bloquean.
+    pub(crate) fn csp_allows(&mut self, host: &mut dyn Host, directive: &'static str, names: &[&str], url: &Url) -> bool {
+        if self.csp_policies.is_empty() {
+            return true;
+        }
+        let (allowed, notices) = {
+            let verdict = rsm_webapi::csp_evaluate(&self.csp_policies, |p| p.allows(names, url, &self.url));
+            let notices: Vec<(String, bool)> =
+                verdict.violated.iter().map(|p| (p.text().to_string(), p.disposition() == rsm_webapi::CspDisposition::Report)).collect();
+            (verdict.allowed, notices)
+        };
+        for (original, report_only) in notices {
+            if self.dom.scripted() {
+                self.js(|w| w.report_csp(directive, url.as_str(), &original, report_only));
+            } else {
+                let prefix = if report_only { "[Report Only] " } else { "" };
+                let msg =
+                    format!("{prefix}Refused to load '{}' because it violates the following Content Security Policy directive: \"{directive}\".", url.as_str());
+                host.console(ConsoleLevel::Error, &msg, "", 0);
+            }
+        }
+        allowed
+    }
+
     /// Cabecera con la que se puede volver a crear el documento.
     fn head(&self) -> ResponseHead {
-        let headers = self.csp.iter().map(|c| ("content-security-policy".to_string(), c.clone())).collect();
+        let headers = self
+            .csp
+            .iter()
+            .map(|c| ("content-security-policy".to_string(), c.clone()))
+            .chain(self.csp_report_only.iter().map(|c| ("content-security-policy-report-only".to_string(), c.clone())))
+            .collect();
         ResponseHead { url: self.url.as_str().into(), status: 200, content_type: "text/html".into(), headers, ..ResponseHead::default() }
     }
 
@@ -959,7 +1053,8 @@ impl Doc {
         match self.kind {
             DocKind::Html => {}
             DocKind::Text => {
-                self.decoder = Some(Decoder::new(self.charset.as_deref().and_then(|c| Encoding::for_label(c.as_bytes())).unwrap_or(Encoding::Utf8)));
+                let enc = self.charset.as_deref().and_then(|c| Encoding::for_label(c.as_bytes())).unwrap_or(Encoding::Utf8);
+                self.decoder = Some(Decoder::with_options(enc, false, Bom::Sniff));
                 self.dom.feed_str("<!DOCTYPE html><html><head><meta name=\"color-scheme\" content=\"light dark\"></head><body><pre style=\"word-wrap: break-word; white-space: pre-wrap;\">");
             }
             DocKind::Image => {
@@ -984,6 +1079,24 @@ impl Doc {
     }
 
     /// Recibe datos del documento. Devuelve la codificacion con la que hay que volver a empezar.
+    /// Resuelve `href` contra `base` con la consulta en la codificacion del documento ("encoding-parse a
+    /// URL"), con la que ya se sabe.
+    pub(crate) fn join_in_doc_encoding(&self, base: &Url, href: &str) -> Option<Url> {
+        let enc = self.encoding.or_else(|| self.charset.as_deref().and_then(|c| Encoding::for_label(c.as_bytes()))).unwrap_or(Encoding::Utf8);
+        match enc.output_encoding() {
+            Encoding::Utf8 => base.join(href).ok(),
+            e => Url::parse_with_base_encoded(href, Some(base), &|q, sink| rsm_html::encoding::encode_or_fail_for_url(e, q, sink)).ok(),
+        }
+    }
+
+    /// Codificacion del documento: la del parser (se guarda) o la de la cabecera.
+    pub(crate) fn doc_encoding(&mut self) -> Encoding {
+        if let Some(e) = self.dom.encoding() {
+            self.encoding = Some(e);
+        }
+        self.encoding.or_else(|| self.charset.as_deref().and_then(|c| Encoding::for_label(c.as_bytes()))).unwrap_or(Encoding::Utf8)
+    }
+
     fn data(&mut self, host: &mut dyn Host, data: &[u8]) -> Option<Encoding> {
         if self.stopped || self.received >= MAX_DOCUMENT {
             return None;
@@ -1000,6 +1113,7 @@ impl Doc {
                     }
                 }
                 self.dom.feed(data);
+                self.doc_encoding();
                 let enc = self.pump(host);
                 self.speculate(host, data);
                 return enc;
@@ -1028,9 +1142,11 @@ impl Doc {
     }
 
     /// No llegaran mas datos del documento.
-    fn finish(&mut self, host: &mut dyn Host) {
+    /// Fin de los datos. Devuelve la codificacion de un `<meta>` tardio que obliga a empezar de nuevo.
+    fn finish(&mut self, host: &mut dyn Host) -> Option<Encoding> {
         if self.finished {
-            return self.report(host);
+            self.report(host);
+            return None;
         }
         self.finished = true;
         if self.kind == DocKind::Image {
@@ -1050,8 +1166,9 @@ impl Doc {
             self.dom.finish();
         }
         // Si el parser espera a un script, seguira cuando llegue (`resume`).
-        self.pump(host);
+        let restart = self.pump(host);
         self.report(host);
+        restart
     }
 
     /// Anota en el historial una navegacion dentro del documento.
@@ -1094,6 +1211,9 @@ impl Doc {
             match ev {
                 ParseEvent::NeedInput | ParseEvent::InsertionPoint => break,
                 ParseEvent::Script(node) => {
+                    // Tras ejecutar un script ya no se rehace el documento por un `<meta>` tardio:
+                    // repetiria sus efectos.
+                    self.raw = None;
                     // El parser se detiene aqui hasta que el script haya corrido.
                     let outcome = self.js(move |w| w.parser_script(node));
                     if outcome == Some(w::ScriptOutcome::Blocking) {
@@ -1119,6 +1239,7 @@ impl Doc {
                     }
                 }
                 ParseEvent::Done => {
+                    self.doc_encoding();
                     self.parsed = true;
                     self.raw = None;
                     self.scanner = None;
@@ -1177,6 +1298,8 @@ impl Doc {
                     // Solo vale la que el parser encuentra dentro de `<head>`.
                     let head = doc.ancestors(n).any(|a| doc.element(a).is_some_and(|e| e.is_html("head")));
                     if head && !scripted {
+                        // Tambien sin scripts: la CSP rige lo que pide el motor.
+                        self.csp_policies.extend(rsm_webapi::CspPolicy::parse_list(&content));
                         self.js(move |w| w.add_csp(&content));
                     }
                 } else if e.attr("name").is_some_and(|h| trim(h).eq_ignore_ascii_case("referrer")) {
@@ -1308,7 +1431,9 @@ impl Doc {
     /// Mira por delante lo recibido mientras el parser espera a un script, y adelanta las
     /// peticiones de lo que encuentra.
     fn speculate(&mut self, host: &mut dyn Host, data: &[u8]) {
+        let encoding = self.encoding;
         let Some(scanner) = &mut self.scanner else { return };
+        scanner.encoding = encoding;
         let mut found = Vec::new();
         scanner.feed(data, &mut found);
         // Sin espera, el parser ya ha visto estos mismos bytes y pedido lo suyo.
@@ -1317,6 +1442,7 @@ impl Doc {
         }
         use crate::preload::Found;
         for f in found {
+            let mut nonce_of = String::new();
             let base = self.scan_base.as_ref().unwrap_or(&self.base);
             let (url, dest, cors) = match f {
                 Found::Base(h) => {
@@ -1329,12 +1455,16 @@ impl Doc {
                     if media.as_deref().is_some_and(|m| !MediaList::parse_str(m).matches(self.view.styles.device())) {
                         continue;
                     }
-                    (base.join(trim(&href)), Destination::Style, cors)
+                    (self.join_in_doc_encoding(base, trim(&href)), Destination::Style, cors)
                 }
-                Found::Script { src, cors } => (base.join(trim(&src)), Destination::Script, cors),
-                Found::Image { src, cors } => (base.join(trim(&src)), Destination::Image, cors),
+                Found::Script { src, cors, nonce } => {
+                    nonce_of = nonce;
+                    (self.join_in_doc_encoding(base, trim(&src)), Destination::Script, cors)
+                }
+                Found::Image { src, cors } => (self.join_in_doc_encoding(base, trim(&src)), Destination::Image, cors),
             };
-            let Some(mut url) = url.ok().filter(allowed).filter(|u| matches!(u.scheme(), "http" | "https")) else { continue };
+            // En la codificacion del documento, como la pedira despues el parser.
+            let Some(mut url) = url.filter(allowed).filter(|u| matches!(u.scheme(), "http" | "https")) else { continue };
             if dest == Destination::Image {
                 url.set_fragment(None);
             }
@@ -1346,13 +1476,39 @@ impl Doc {
                 // Como los pide la ventana (ver `rsm_webapi`).
                 req.credentials = Credentials::SameOrigin;
             }
-            let id = host.fetch(req.clone());
+            // Un script adelantado lleva su `script-src` (cabeceras y `<meta>`) para las
+            // redirecciones; de las politicas con nonce o `'strict-dynamic'`, nada (no se sabe su
+            // nonce: la ventana comprueba la URL final antes de ejecutarlo).
+            // Un script que la CSP del documento negaria a su elemento (sin su nonce, o por
+            // `'strict-dynamic'`, que no admite los del parser sin nonce) no se adelanta: la
+            // peticion misma podria filtrar datos.
+            let lists = if dest == Destination::Script {
+                match self.preload_script_lists(&url, &nonce_of) {
+                    Some(l) => l,
+                    None => continue,
+                }
+            } else {
+                Vec::new()
+            };
+            let id = if lists.is_empty() { host.fetch(req.clone()) } else { host.fetch_csp(req.clone(), lists.clone()) };
             if let Some(t) = perf_initiator(dest) {
                 let url = req.url.clone();
                 self.js(move |w| w.resource_started(perf_key(id), &url, t));
             }
-            self.preloads.push(Preload { req, id, head: None, body: Vec::new(), done: None, timing: None, body_timing: None });
+            self.preloads.push(Preload { req, lists, id, head: None, body: Vec::new(), done: None, timing: None, body_timing: None });
         }
+    }
+
+    /// `script-src` con el que sale un script adelantado con `nonce` (las mismas listas que llevaria
+    /// su elemento), o `None` si la CSP del documento se lo negaria y no hay que pedirlo. Con mas
+    /// politicas de las que caben en el mensaje, una lista vacia (lo niega todo).
+    fn preload_script_lists(&self, url: &Url, nonce: &str) -> Option<Vec<Vec<String>>> {
+        let enforcing = || self.csp_policies.iter().filter(|p| p.disposition() == rsm_webapi::CspDisposition::Enforce);
+        if !enforcing().all(|p| p.allows_url(url, &self.url, nonce, true)) {
+            return None;
+        }
+        let lists: Vec<Vec<String>> = enforcing().filter_map(|p| p.script_url_list(nonce)).map(<[String]>::to_vec).collect();
+        Some(if lists.len() > 8 { vec![Vec::new()] } else { lists })
     }
 
     /// Cancela y olvida lo adelantado que nadie reclamo.
@@ -1365,9 +1521,14 @@ impl Doc {
     }
 
     /// Lo adelantado para `req`, si lo hay: pasa a ser la peticion de `what`.
-    fn adopt(&mut self, host: &mut dyn Host, req: &FetchRequest, what: Fetch) -> Result<(), Fetch> {
-        let same = |p: &FetchRequest| {
-            p.url == req.url
+    /// Reclama lo que se adelanto con la misma peticion. Solo si salio con las mismas listas de la
+    /// CSP que llevaria `req` (`lists`): una precarga sin ellas (no sabia el nonce del elemento)
+    /// pudo seguir redirecciones que el elemento no podria; entonces se pide de nuevo.
+    fn adopt(&mut self, host: &mut dyn Host, req: &FetchRequest, lists: &[Vec<String>], what: Fetch) -> Result<(), Fetch> {
+        let same = |p: &Preload| {
+            let (l, p) = (&p.lists, &p.req);
+            l.as_slice() == lists
+                && p.url == req.url
                 && p.destination == req.destination
                 && p.mode == req.mode
                 && p.credentials == req.credentials
@@ -1375,7 +1536,7 @@ impl Doc {
                 && req.body.is_none()
                 && req.headers.is_empty()
         };
-        let Some(i) = self.preloads.iter().position(|p| same(&p.req)) else { return Err(what) };
+        let Some(i) = self.preloads.iter().position(same) else { return Err(what) };
         let p = self.preloads.swap_remove(i);
         self.fetches.insert(p.id, what);
         if let Some(t) = p.timing {
@@ -1421,10 +1582,15 @@ impl Doc {
     /// Pide un recurso, o lo deja en cola si ya hay demasiados en curso.
     pub(crate) fn start(&mut self, host: &mut dyn Host, req: FetchRequest, what: Fetch) {
         self.counts.0 += 1;
+        // Su `connect-src`, si es de un script (y no se queda en la tabla si no llega a salir).
+        let csp = match &what {
+            Fetch::Script(sid, ..) => self.script_csp.remove(sid),
+            _ => None,
+        };
         if self.asked.len() < 4096 {
             self.asked.insert(req.url.as_str().into());
         }
-        let what = match self.adopt(host, &req, what) {
+        let what = match self.adopt(host, &req, csp.as_deref().unwrap_or(&[]), what) {
             Ok(()) => return,
             Err(what) => what,
         };
@@ -1452,6 +1618,9 @@ impl Doc {
             return;
         }
         if self.fetches.len() >= MAX_FETCHES {
+            if let (Some(lists), Fetch::Script(sid, ..)) = (csp, &what) {
+                self.script_csp.insert(*sid, lists);
+            }
             self.queue.push_back((req, what));
             return;
         }
@@ -1464,7 +1633,10 @@ impl Doc {
             Fetch::Script(..) | Fetch::Icon => None,
         };
         let url = req.url.clone();
-        let id = host.fetch(req);
+        let id = match csp {
+            Some(lists) => host.fetch_csp(req, lists),
+            None => host.fetch(req),
+        };
         self.fetches.insert(id, what);
         if let Some(t) = initiator {
             self.js(move |w| w.resource_started(perf_key(id), &url, t));
@@ -1642,7 +1814,8 @@ impl Doc {
                         // Tras una redireccion, las URL relativas son respecto a la final.
                         l.url = u.as_str().into();
                     }
-                    let text = decode_css(&bytes, head.charset());
+                    let env = self.doc_encoding();
+                    let text = decode_css(&bytes, head.charset(), env);
                     self.parse_sheet(host, load, &text);
                 } else {
                     if ok && !css {

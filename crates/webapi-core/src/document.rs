@@ -472,18 +472,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             sv(rt, &u)
         })
         .getter("compatMode", compat_mode)
-        .getter("characterSet", |cx, rt, _| {
-            let c = cx.page.borrow().charset.clone();
-            sv(rt, &c)
-        })
-        .getter("charset", |cx, rt, _| {
-            let c = cx.page.borrow().charset.clone();
-            sv(rt, &c)
-        })
-        .getter("inputEncoding", |cx, rt, _| {
-            let c = cx.page.borrow().charset.clone();
-            sv(rt, &c)
-        })
+        .getter("characterSet", |cx, rt, _| sv(rt, crate::page::doc_encoding(cx).name()))
+        .getter("charset", |cx, rt, _| sv(rt, crate::page::doc_encoding(cx).name()))
+        .getter("inputEncoding", |cx, rt, _| sv(rt, crate::page::doc_encoding(cx).name()))
         .getter("contentType", content_type)
         .getter("doctype", doc_getter(|_, d, doc| d.children(doc).find(|&c| domcore::is_doctype(d, c))))
         .getter("documentElement", doc_getter(|_, d, doc| document_element(d, doc)))

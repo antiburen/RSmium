@@ -72,6 +72,7 @@ version = "0.1.0"
 dependencies = [
  "rsm-css",
  "rsm-dom",
+ "rsm-encoding",
  "rsm-html",
  "rsm-layout",
  "rsm-text",
@@ -125,6 +126,7 @@ dependencies = [
 name = "rsm-host"
 version = "0.1.0"
 dependencies = [
+ "rsm-encoding",
  "rsm-gfx",
  "rsm-gpuproc",
  "rsm-idb",
@@ -154,6 +156,7 @@ name = "rsm-idb"
 version = "0.1.0"
 dependencies = [
  "rsm-codec",
+ "rsm-sys",
 ]
 
 [[package]]
@@ -335,6 +338,7 @@ version = "0.1.0"
 dependencies = [
  "rsm-css",
  "rsm-dom",
+ "rsm-url",
  "rsm-webgl",
 ]
 

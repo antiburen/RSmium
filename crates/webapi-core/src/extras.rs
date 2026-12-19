@@ -200,6 +200,10 @@ fn send_beacon(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
     if body.as_ref().is_some_and(|b| b.len() > MAX_BEACON_BYTES) {
         return boolean(false);
     }
+    // CSP `connect-src`: no sale, pero se acepto (como en el estandar, la negativa llega despues).
+    if !crate::csp::check_connect(cx, &url) {
+        return boolean(true);
+    }
     let mut headers = Vec::new();
     if let Some(t) = ctype {
         headers.push(("content-type".to_string(), t.to_string()));
@@ -217,9 +221,18 @@ fn send_beacon(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
         integrity: String::new(),
         keepalive: true,
         destination: Destination::Empty,
+        csp_src: crate::csp::connect_lists(cx),
     };
-    // La respuesta no le llega a nadie: la ventana ignora las de peticiones que no conoce.
+    // La respuesta no le llega a nadie: la ventana ignora las de peticiones que no conoce. Se
+    // recuerda solo para avisar si una redireccion suya choca con la CSP.
     let id = cx.host().fetch(req);
+    if let Some(id) = id {
+        let mut p = cx.page.borrow_mut();
+        if p.net.beacons.len() >= crate::net::MAX_BEACONS {
+            p.net.beacons.pop_front();
+        }
+        p.net.beacons.push_back(id);
+    }
     boolean(id.is_some())
 }
 

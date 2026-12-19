@@ -439,6 +439,109 @@ fn content_security_policy_restricts_scripts() {
     assert_eq!(t.logs(), ["antes"]);
 }
 
+/// El motor conoce la CSP del documento tambien sin JavaScript (cabeceras y `<meta>`), para lo
+/// que pide el mismo; las de solo aviso (`Content-Security-Policy-Report-Only`) avisan y no
+/// bloquean. Con scripts, el aviso es `securitypolicyviolation`.
+#[test]
+fn csp_applies_without_scripts_and_report_only_never_blocks() {
+    const IMG: &[&str] = &["img-src", "default-src"];
+    // Sin JavaScript: la de `<meta>` vale; la de solo aviso, no bloquea.
+    let mut t = Test::new();
+    t.headers = vec![("Content-Security-Policy-Report-Only".into(), "img-src 'none'".into())];
+    t.load("<!DOCTYPE html><head><meta http-equiv=Content-Security-Policy content=\"img-src https://ok.test\"></head><p>x</p>");
+    assert!(t.page.csp_allows(&mut t.host, "img-src", IMG, "https://ok.test/a.png"));
+    assert!(!t.page.csp_allows(&mut t.host, "img-src", IMG, "https://otro.test/b.png"));
+    let errs = t.errors().join("\n");
+    assert!(errs.contains("Refused to load 'https://otro.test/b.png'") && errs.contains("[Report Only] Refused to load 'https://ok.test/a.png'"), "{errs}");
+    // Solo de aviso: nunca bloquea.
+    let mut t = Test::new();
+    t.headers = vec![("Content-Security-Policy-Report-Only".into(), "img-src 'none'".into())];
+    t.load("<!DOCTYPE html><p>x</p>");
+    assert!(t.page.csp_allows(&mut t.host, "img-src", IMG, "https://otro.test/b.png"));
+    // Con scripts, el aviso llega a la pagina con su disposicion.
+    let mut t = Test::scripted();
+    t.headers = vec![("Content-Security-Policy".into(), "img-src 'self'".into()), ("Content-Security-Policy-Report-Only".into(), "img-src 'none'".into())];
+    t.load("<!DOCTYPE html><script>addEventListener('securitypolicyviolation', e => console.log(e.disposition + ' ' + e.violatedDirective + ' ' + e.blockedURI))</script>");
+    assert!(!t.page.csp_allows(&mut t.host, "img-src", IMG, "https://otro.test/b.png"));
+    t.tick(10);
+    let mut logs = t.logs();
+    logs.sort_unstable();
+    assert_eq!(logs, ["enforce img-src https://otro.test/b.png", "report img-src https://otro.test/b.png"]);
+}
+
+/// Un script adelantado mientras el parser espera lleva su `script-src` (aqui de un `<meta>`)
+/// para las redirecciones, y si una redireccion lo lleva a donde la politica no deja, el
+/// elemento que lo adopta no lo ejecuta: la ventana comprueba la URL final y avisa.
+#[test]
+fn preloaded_script_redirected_to_a_blocked_origin_does_not_run() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/a.js", "text/javascript", "console.log('a')");
+    t.resource("https://evil.test/b.js", "text/javascript", "console.log('malo')");
+    t.host.redirects.insert("https://ok.test/b.js".into(), "https://evil.test/b.js".into());
+    t.load(
+        "<!DOCTYPE html><head><meta http-equiv=Content-Security-Policy content=\"script-src 'self' https://ok.test 'unsafe-inline'\"></head>\
+         <script>addEventListener('securitypolicyviolation', e => console.log('csp ' + e.violatedDirective + ' ' + e.blockedURI))</script>\
+         <script src=a.js></script><script src=https://ok.test/b.js onerror=\"console.log('error b')\"></script>",
+    );
+    // El adelantado salio con su lista (del `<meta>`).
+    let lists: Vec<_> = t.host.requests.iter().filter(|r| r.1.url == "https://ok.test/b.js").map(|r| t.host.csp_src.get(&r.0).cloned()).collect();
+    assert!(!lists.is_empty() && lists.iter().all(|l| l.as_ref().is_some_and(|l| l.iter().any(|x| x.iter().any(|s| s == "https://ok.test")))), "{lists:?}");
+    // Una sola peticion: el elemento adopto la precarga, que el navegador corto con sus listas (la
+    // respuesta es opaca: la ventana no ve la URL final).
+    assert_eq!(lists.len(), 1, "{lists:?}");
+    let logs = t.logs();
+    assert!(logs.contains(&"a") && !logs.contains(&"malo"), "{logs:?}");
+    assert!(logs.contains(&"csp script-src-elem https://evil.test") && logs.contains(&"error b"), "{logs:?}");
+}
+
+/// Con `script-src 'nonce-n' https://ok.test`, un script sin nonce se adelanta con las mismas
+/// listas que llevaria su elemento (el escaner conoce su nonce), el elemento adopta la
+/// precarga y el navegador corta la redireccion a evil.test. Si la precarga no hubiera salido
+/// con esas listas, el elemento no la adoptaria y la pediria de nuevo con las suyas (ver
+/// `Doc::adopt`). La respuesta es opaca: la ventana no ve la URL final.
+#[test]
+fn preload_without_the_elements_lists_is_not_adopted() {
+    let mut t = Test::scripted();
+    t.headers = vec![("Content-Security-Policy".into(), "script-src 'nonce-n' https://ok.test".into())];
+    t.resource("https://example.test/dir/a.js", "text/javascript", "console.log('a')");
+    t.resource("https://evil.test/x.js", "text/javascript", "console.log('malo')");
+    t.host.redirects.insert("https://ok.test/redir".into(), "https://evil.test/x.js".into());
+    t.load(
+        "<!DOCTYPE html><script nonce=n>addEventListener('securitypolicyviolation', e => console.log('csp ' + e.violatedDirective + ' ' + e.blockedURI));\
+         document.addEventListener('error', e => console.log('error'), true)</script>\
+         <script nonce=n src=a.js></script><script src=https://ok.test/redir></script>",
+    );
+    let asked: Vec<_> = t.host.requests.iter().filter(|r| r.1.url == "https://ok.test/redir").map(|r| t.host.csp_src.get(&r.0).cloned()).collect();
+    // Una sola peticion, la precarga con las listas del elemento, que este adopto.
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked.iter().any(|l| l.as_ref().is_some_and(|l| l.iter().any(|x| x.iter().any(|s| s == "https://ok.test")))), "{asked:?}");
+    let logs = t.logs();
+    assert!(logs.contains(&"a") && !logs.contains(&"malo"), "{logs:?}");
+    assert!(logs.contains(&"csp script-src-elem https://evil.test") && logs.contains(&"error"), "{logs:?}");
+}
+
+/// Un script inyectado sin nonce (marcado colgante) que la CSP negaria no se adelanta mientras
+/// el parser espera: ni con nonces ni con `'strict-dynamic'` sale ninguna peticion a evil.test.
+/// Los que si valdrian (con su nonce) se siguen adelantando, con las listas de su elemento.
+#[test]
+fn directo_evil() {
+    for policy in ["script-src 'nonce-n' https://ok.test", "script-src 'nonce-n' 'strict-dynamic'"] {
+        let mut t = Test::scripted();
+        t.headers = vec![("Content-Security-Policy".into(), policy.into())];
+        t.resource("https://example.test/dir/a.js", "text/javascript", "console.log('a')");
+        t.resource("https://ok.test/b.js", "text/javascript", "console.log('b')");
+        t.load(
+            "<!DOCTYPE html><script nonce=n src=a.js></script>\
+             <script src=\"https://evil.test/x.js?secreto=1\"></script><script nonce=n src=https://ok.test/b.js></script>",
+        );
+        let evil: Vec<_> = t.host.requests.iter().filter(|r| r.1.url.starts_with("https://evil.test")).map(|r| r.1.url.clone()).collect();
+        assert!(evil.is_empty(), "{policy}: {evil:?}");
+        // El de nonce se adelanto una sola vez (el elemento adopto la precarga) y se ejecuto.
+        assert_eq!(t.host.requests.iter().filter(|r| r.1.url == "https://ok.test/b.js").count(), 1, "{policy}");
+        assert_eq!(t.logs(), ["a", "b"], "{policy}");
+    }
+}
+
 #[test]
 fn runaway_scripts_are_stopped_and_heap_is_bounded() {
     let mut t = Test::scripted();
@@ -778,4 +881,127 @@ fn a_hidden_page_with_pending_frames_does_not_spin() {
     // Al volver a verse, los fotogramas siguen.
     t.page.set_visible(&mut t.host, true);
     assert!(t.page.tick(&mut t.host, now + std::time::Duration::from_millis(500)).is_some());
+}
+
+/// Documentos en codificaciones heredadas: deteccion sin declaracion, `<meta>`, `characterSet`,
+/// URL y texto de las hojas en la codificacion del documento.
+#[test]
+fn legacy_encoded_documents() {
+    use rsm_html::encoding::{Encoding, encode};
+    // Con la pista del dominio `.jp` bastan `MIN_CHARS_WITH_HINT` caracteres.
+    let text = "日本語のページです。文字コードの判定をためします。ひらがなとカタカナと漢字。".repeat(5);
+    let text = text.as_str();
+    let mut page = b"<!doctype html><title>t</title><link rel=stylesheet href=s.css><p id=p>".to_vec();
+    page.extend_from_slice(&encode(Encoding::ShiftJis, text));
+    let mut t = Test::scripted();
+    t.resource("https://example.jp/s.css", "text/css", encode(Encoding::ShiftJis, "#p::before { content: '日' }"));
+    t.load_as("https://example.jp/p.html", "text/html", &page);
+    assert_eq!(t.js("document.characterSet"), "Shift_JIS");
+    assert_eq!(t.js("document.getElementById('p').textContent"), text);
+    assert_eq!(t.js("const a = document.createElement('a'); a.href = '/x?日'; a.href"), "https://example.jp/x?%93%FA");
+    assert_eq!(t.js("document.styleSheets[0].cssRules[0].style.content"), "\"日\"");
+    // Con `<meta>`, en otro dominio.
+    let mut page = b"<!doctype html><meta charset=euc-kr><p id=p>".to_vec();
+    page.extend_from_slice(&encode(Encoding::EucKr, "한국어"));
+    let mut t = Test::scripted();
+    t.load_as("https://example.test/p.html", "text/html", &page);
+    assert_eq!(t.js("document.characterSet"), "EUC-KR");
+    assert_eq!(t.js("document.getElementById('p').textContent"), "한국어");
+}
+
+/// Un `<meta charset>` tardio no vuelve a analizar el documento si ya corrio algun script: sus
+/// efectos no se repiten. Sin scripts ejecutados, si se reinicia con la codificacion nueva.
+#[test]
+fn late_meta_never_reruns_scripts() {
+    let mut body = b"<!DOCTYPE html><script>console.log('una vez'); fetch('/efecto')</script><!--".to_vec();
+    body.extend(std::iter::repeat_n(b'x', 3000));
+    body.extend_from_slice(b"--><p>\xe1</p><meta charset=iso-8859-5><title>\xd0\xd1</title>");
+    let mut t = Test::scripted();
+    t.load_as("https://example.test/", "text/html", &body);
+    assert_eq!(t.logs(), ["una vez"]);
+    assert_eq!(t.host.requests.iter().filter(|r| r.1.url.ends_with("/efecto")).count(), 1);
+    assert_eq!(t.js("document.title"), "\u{d0}\u{d1}");
+    // El mismo documento sin el script se rehace en ISO-8859-5.
+    let mut raw = b"<!DOCTYPE html><!--".to_vec();
+    raw.extend(std::iter::repeat_n(b'x', 3000));
+    raw.extend_from_slice(b"--><p>\xe1</p><meta charset=iso-8859-5><title>\xd0\xd1</title>");
+    let mut t = Test::scripted();
+    t.load_as("https://example.test/", "text/html", &raw);
+    assert_eq!(t.js("document.title"), "\u{430}\u{431}");
+}
+
+/// Los scripts grandes (compilados en otro hilo) sin `charset` en la respuesta usan el atributo
+/// `charset` del elemento o la codificacion del documento, igual que los pequenos.
+#[test]
+fn large_legacy_scripts_use_element_or_document_charset() {
+    use rsm_html::encoding::{Encoding, encode};
+    let pad = format!("/*{}*/", "x".repeat(6000));
+    let mut t = Test::scripted();
+    t.resource("https://example.test/a.js", "text/javascript", encode(Encoding::ShiftJis, &format!("{pad}window.a = '日本';")));
+    t.resource("https://example.test/b.js", "text/javascript", encode(Encoding::EucKr, &format!("{pad}window.b = '한국';")));
+    t.load_as(
+        "https://example.test/p.html",
+        "text/html",
+        b"<!doctype html><meta charset=shift_jis><script src=a.js></script><script src=b.js charset=euc-kr></script>",
+    );
+    assert_eq!(t.js("a + b"), "日本한국");
+}
+
+/// Tampoco se rehace si ya corrio JS que no viene de un `<script>`: un `onerror` de una imagen
+/// que falla entre dos trozos de datos se ejecuta una sola vez.
+#[test]
+fn late_meta_never_reruns_event_handlers() {
+    let mut t = Test::scripted();
+    let url = "https://example.test/p.html";
+    t.host.doc_url = url.into();
+    let h = head(url, "text/html");
+    t.page.load_document(&mut t.host, &h, t.script.clone());
+    let mut first = b"<!DOCTYPE html><img src=/no-existe.png onerror=\"console.log('onerror')\"><!--".to_vec();
+    // Mas de lo que espera la deteccion: el analisis avanza con lo recibido.
+    first.extend(std::iter::repeat_n(b'x', 20_000));
+    first.extend_from_slice(b"-->\xe1");
+    t.page.document_data(&mut t.host, &first);
+    t.settle();
+    assert_eq!(t.logs(), ["onerror"]);
+    t.page.document_data(&mut t.host, b"<meta charset=iso-8859-5><title>\xd0\xd1</title>");
+    t.page.document_end(&mut t.host, false);
+    t.settle();
+    assert_eq!(t.logs(), ["onerror"]);
+    assert_eq!(t.js("document.title"), "\u{d0}\u{d1}");
+}
+
+/// Al rehacer el documento por un `<meta charset>` tardio, sus marcos dejan de existir.
+#[test]
+fn late_meta_restart_detaches_frames() {
+    let mut body = b"<!DOCTYPE html><iframe src=/marco.html></iframe><!--".to_vec();
+    body.extend(std::iter::repeat_n(b'x', 20_000));
+    body.extend_from_slice(b"--><p>\xe1</p><meta charset=iso-8859-5><title>\xd0\xd1</title>");
+    let mut t = Test::new();
+    t.load_as("https://example.test/", "text/html", &body);
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("\u{430}\u{431}"));
+    assert!(!t.host.frame_detached.is_empty(), "el marco del documento descartado sigue vivo");
+}
+
+/// El analisis especulativo pide las mismas URL que luego pide el parser: en la codificacion del
+/// documento (la precarga no se desperdicia).
+#[test]
+fn preload_uses_document_encoding() {
+    use rsm_html::encoding::{Encoding, encode};
+    let mut t = Test::scripted();
+    t.resource("https://example.test/i.png?%93%FA", "image/png", png(2, 2, [0, 0, 0, 255]));
+    let mut page = b"<!doctype html><meta charset=shift_jis><!--".to_vec();
+    // Mas de lo que mira el prescan, para que el analisis empiece sin esperar al final.
+    page.extend(std::iter::repeat_n(b'x', 2000));
+    page.extend_from_slice(b"--><script src=lento.js></script><img src='i.png?");
+    page.extend_from_slice(&encode(Encoding::ShiftJis, "日"));
+    page.extend_from_slice(b"'>");
+    let url = "https://example.test/p.html";
+    t.host.doc_url = url.into();
+    let h = head(url, "text/html");
+    t.page.load_document(&mut t.host, &h, t.script.clone());
+    t.page.document_data(&mut t.host, &page);
+    // El script sigue sin llegar: lo que se ha pedido es lo especulativo.
+    let asked: Vec<String> = t.host.requests.iter().map(|r| r.1.url.clone()).collect();
+    assert!(asked.iter().any(|u| u == "https://example.test/i.png?%93%FA"), "{asked:?}");
+    assert!(!asked.iter().any(|u| u.contains("%EF%BF%BD") || u.contains("%E6%97%A5") || u.contains("65533")), "{asked:?}");
 }

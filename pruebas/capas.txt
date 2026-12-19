@@ -27,7 +27,7 @@ crate rsm-html       1  rsm-dom rsm-encoding
 crate rsm-selectors  1  rsm-css-syntax rsm-dom
 crate rsm-css-values 1  rsm-css-syntax
 crate rsm-image      1  rsm-codec
-crate rsm-idb        1  rsm-codec
+crate rsm-idb        1  rsm-codec dev:rsm-sys
 crate rsm-text       1  rsm-codec
 crate rsm-webgl-gpu  1  rsm-sys rsm-webgl
 crate rsm-crypto     1  rsm-sys
@@ -44,12 +44,12 @@ crate rsm-js-compiler 2 rsm-js-base rsm-js-syntax
 # Capa 3: layout, maquina virtual de JS y contratos de la API web con el integrador.
 crate rsm-layout     3  rsm-dom rsm-css rsm-text
 crate rsm-js         3  rsm-js-base rsm-js-syntax rsm-js-compiler
-crate rsm-webapi-host 3 rsm-dom rsm-css rsm-webgl
+crate rsm-webapi-host 3 rsm-url rsm-dom rsm-css rsm-webgl
 
 # Capa 4: nucleo de la API web y piezas del motor sin JavaScript.
 crate rsm-canvas     4  rsm-gfx rsm-image rsm-text rsm-webapi-host
 crate rsm-anim       4  rsm-css rsm-dom rsm-webapi-host dev:rsm-html
-crate rsm-editing    4  rsm-css rsm-dom rsm-url rsm-text rsm-layout dev:rsm-html
+crate rsm-editing    4  rsm-css rsm-dom rsm-encoding rsm-url rsm-text rsm-layout dev:rsm-html
 crate rsm-webapi-core 4 rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-crypto rsm-webapi-host
 
 # Capa 5: areas de la API web que el nucleo llama por enganches.
@@ -68,7 +68,7 @@ crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host 
 crate rsm-engine     7  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media rsm-canvas rsm-anim rsm-editing dev:rsm-webgl-gpu
 
 # Capa 7 (con el motor): broker (ver `prohibido`).
-crate rsm-host       7  rsm-sys rsm-url rsm-net rsm-protocol rsm-media rsm-idb rsm-gfx rsm-text rsm-webgl rsm-webapi rsm-strings rsm-profile rsm-mediaproc rsm-gpuproc
+crate rsm-host       7  rsm-sys rsm-url rsm-encoding rsm-net rsm-protocol rsm-media rsm-idb rsm-gfx rsm-text rsm-webgl rsm-webapi rsm-strings rsm-profile rsm-mediaproc rsm-gpuproc
 
 # Capa 8: proceso renderer (en sandbox; ver `prohibido`).
 crate rsm-renderer   8  rsm-sys rsm-url rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-webgl rsm-strings

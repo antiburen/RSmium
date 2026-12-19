@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 rsm-css.workspace = true
 rsm-dom.workspace = true
+rsm-encoding.workspace = true
 rsm-url.workspace = true
 rsm-text.workspace = true
 rsm-layout.workspace = true

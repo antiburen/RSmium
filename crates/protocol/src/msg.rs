@@ -38,6 +38,9 @@ wire_enum! {
         NetData = 10 { page: PageId, request: RequestId, data: Bytes },
         /// `body`: fin y tamanos (Resource Timing) si termino bien.
         NetEnd = 11 { page: PageId, request: RequestId, error: Option<NetErrorCode>, body: Option<BodyTiming> },
+        /// La peticion `request` no siguio una redireccion porque la CSP (`connect-src`) no deja
+        /// conectar con su destino. `blocked`: solo el origen de ese destino. Le sigue su `NetEnd`.
+        NetBlocked = 35 { page: PageId, request: RequestId, blocked: String },
         Input = 12 { page: PageId, event: InputEvent },
         Resize = 13 { page: PageId, width: u32, height: u32, scale: f32 },
         Visibility = 14 { page: PageId, visible: bool },
@@ -168,6 +171,11 @@ wire_enum! {
             page: PageId, doc: DocumentId, request: RequestId, url: String, method: String,
             headers: Vec<(String, String)>, body: Option<Bytes>, destination: Destination, mode: RequestMode,
             credentials: Credentials, cache: CacheMode, redirect: RedirectMode, referrer_policy: ReferrerPolicy,
+            /// Del documento que se va (`sendBeacon`, `fetch` con `keepalive`): sin respuesta.
+            keepalive: bool,
+            /// Fuentes de `connect-src` (o `default-src`) de cada politica del documento, para
+            /// comprobar cada redireccion. Solo restringen: el navegador las suma a las que conoce.
+            csp_src: Vec<Vec<String>>,
         },
         CancelFetch = 19 { page: PageId, request: RequestId },
         FontRequest = 20 { file: u32 },
@@ -341,6 +349,7 @@ impl ToRenderer {
                 check_zoom(*zoom)
             }
             Surface { width, height, .. } => check(SurfaceLayout::new(*width, *height).is_some(), "superficie"),
+            NetBlocked { blocked, .. } => max_len(blocked, limits::MAX_ORIGIN, "origen negado"),
             SurfaceAck { buffer, .. } => check(*buffer < SurfaceLayout::BUFFERS, "buffer"),
             LoadDocument { response, .. } => check_head(response),
             NetResponse { head, timing, .. } => {
@@ -475,8 +484,15 @@ impl ToBrowser {
                 max_len(message, limits::MAX_CONSOLE_TEXT, "consola")?;
                 max_len(source, limits::MAX_URL, "origen")
             }
-            Fetch { url, method, headers, body, .. } => {
+            Fetch { url, method, headers, body, csp_src, .. } => {
                 check_url(url)?;
+                check(csp_src.len() <= limits::MAX_CSP_LISTS, "politicas")?;
+                for l in csp_src {
+                    check(
+                        l.len() <= limits::MAX_CSP_SOURCES && l.iter().all(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE),
+                        "fuentes de connect-src",
+                    )?;
+                }
                 check(!method.is_empty() && method.len() <= 32 && method.bytes().all(|b| b.is_ascii_graphic()), "metodo")?;
                 check_headers(headers)?;
                 check(body.as_ref().is_none_or(|b| b.0.len() <= limits::MAX_REQUEST_BODY), "cuerpo")

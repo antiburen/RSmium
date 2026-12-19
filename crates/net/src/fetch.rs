@@ -273,6 +273,15 @@ impl Fetcher {
         loop {
             self.ctx.check()?;
             let url = self.url.clone();
+            // Fetch, "main fetch": en modo same-origin, una URL de otro origen es un error de red
+            // antes de enviar nada (tambien tras cada redireccion); `data:` es del mismo origen.
+            if self.req.mode == Mode::SameOrigin
+                && let Some(init) = &self.req.initiator
+                && url.scheme() != "data"
+                && (self.tainted || !init.same_origin(&url.origin()))
+            {
+                return Err(NetError::Blocked(BlockReason::Cors("modo same-origin".into())));
+            }
             let resp = match url.scheme() {
                 "about" => {
                     if url.path() != "blank" {
@@ -910,6 +919,12 @@ impl Fetcher {
         let next = url.join(&loc).map_err(|_| NetError::InvalidUrl)?;
         if !matches!(next.scheme(), "http" | "https") {
             return Err(NetError::Blocked(BlockReason::Scheme));
+        }
+        // Antes de abrir nada hacia el destino del salto.
+        if let Some(check) = &self.req.redirect_check
+            && !(check.0)(&next)
+        {
+            return Err(NetError::Blocked(BlockReason::Csp));
         }
         if self.url_list.len() > MAX_REDIRECTS {
             return Err(NetError::TooManyRedirects);

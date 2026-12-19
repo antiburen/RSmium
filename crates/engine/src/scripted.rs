@@ -47,6 +47,11 @@ impl Doc {
     /// Ejecuta `f` con la ventana de scripts, con el documento y la vista prestados. `None`
     /// si el documento no tiene scripts.
     pub(crate) fn js<R>(&mut self, f: impl FnOnce(&mut w::Window) -> R) -> Option<R> {
+        // Desde que la ventana puede ejecutar JS (scripts, manejadores, temporizadores), un
+        // `<meta charset>` tardio ya no rehace el documento: repetiria sus efectos.
+        if self.dom.scripted() {
+            self.raw = None;
+        }
         let ahead = self.ahead;
         let view = &mut self.view;
         let (r, controls) = self.dom.lend(|s| {
@@ -185,9 +190,26 @@ impl Doc {
             w.before_unload();
             w.unload();
         });
-        // De lo que pidieron al irse solo sale la consola.
+        // De lo que pidieron al irse solo sale la consola y lo que pidieron que saliera aun asi
+        // (`sendBeacon`, `fetch` con `keepalive`), sin respuesta: el documento ya no esta. El
+        // navegador lo acepta del documento recien retirado hasta su tope (64 KiB, 16).
         if let Some(q) = self.dom.script().map(|s| s.q.borrow_mut().take()) {
             self.console(host, q.console, q.console_dropped);
+            let (mut n, mut bytes) = (0, 0);
+            for (_, r) in q.fetches.into_iter().filter(|(_, r)| r.keepalive) {
+                let size = r.body.as_ref().map_or(0, |b| b.len());
+                if n == KEEPALIVE_REQUESTS {
+                    break;
+                }
+                // La que no cabe falla sola; las siguientes pueden caber.
+                if bytes + size > KEEPALIVE_BYTES {
+                    continue;
+                }
+                if Url::parse(&r.url).is_ok_and(|u| crate::view::allowed(&u) && matches!(u.scheme(), "http" | "https")) {
+                    (n, bytes) = (n + 1, bytes + size);
+                    host.fetch_keepalive(script::fetch_request(&r), r.csp_src.clone());
+                }
+            }
         }
     }
 
@@ -520,6 +542,9 @@ impl Doc {
         let blocks = r.destination == w::Destination::Script;
         let integrity = Some(r.integrity.clone()).filter(|i| !trim(i).is_empty());
         let req = script::fetch_request(&r);
+        if !r.csp_src.is_empty() {
+            self.script_csp.insert(sid, r.csp_src.clone());
+        }
         self.start(host, req, Fetch::Script(sid, blocks, integrity));
     }
 
@@ -605,3 +630,8 @@ impl Queue {
             && !self.scrolled
     }
 }
+
+/// Peticiones con `keepalive` que salen al irse un documento, y sus cuerpos en total: los
+/// topes del estandar, que tambien aplica el navegador.
+const KEEPALIVE_REQUESTS: usize = 16;
+const KEEPALIVE_BYTES: usize = 64 << 10;

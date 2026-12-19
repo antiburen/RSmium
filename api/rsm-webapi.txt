@@ -1,5 +1,6 @@
 # Interfaz publica de rsm-webapi (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 Window:: fn add_csp(&mut self, header: &str)
+Window:: fn add_csp_report_only(&mut self, header: &str)
 Window:: fn before_unload(&mut self) -> bool
 Window:: fn blocking_script_ready(&self) -> bool
 Window:: fn blocks_back_forward_cache(&self) -> bool
@@ -14,6 +15,7 @@ Window:: fn element_loaded(&mut self, node: NodeId, ok: bool)
 Window:: fn element_state(&self, node: NodeId) -> rsm_css::StateFlags
 Window:: fn eval(&mut self, source: &str, name: &str) -> Result<String, String>
 Window:: fn fail_pending_fetches(&mut self)
+Window:: fn fetch_blocked(&mut self, id: crate::RequestId, blocked: &str)
 Window:: fn fetch_data(&mut self, id: crate::RequestId, data: &[u8])
 Window:: fn fetch_finished(&mut self, id: crate::RequestId, ok: bool)
 Window:: fn fetch_response(&mut self, id: crate::RequestId, head: &crate::ResponseHead)
@@ -45,6 +47,7 @@ Window:: fn parser_script(&mut self, node: NodeId) -> crate::ScriptOutcome
 Window:: fn pending_scripts(&self) -> usize
 Window:: fn port_message(&mut self, port: u64, data: &[u8], ports: &[(u64, u64)])
 Window:: fn preload_module(&mut self, link: NodeId)
+Window:: fn report_csp(&mut self, directive: &str, blocked: &str, original: &str, report_only: bool)
 Window:: fn resized(&mut self)
 Window:: fn resolve_blob_url(&self, url: &str) -> Option<(String, std::rc::Rc<[u8]>)>
 Window:: fn resource_finished(&mut self, key: u64, ok: bool)
@@ -90,9 +93,11 @@ use idb::{extract as idb_extract, extractor as idb_extractor, injector as idb_in
 use input::{Modifiers, MouseData, TrustedEvent}
 use message::{MAX_MESSAGE_PORTS, validate as validate_message}
 use rsm_webapi_core::limits
+use rsm_webapi_host::csp::redirect_allowed as csp_redirect_allowed
+use rsm_webapi_host::csp::{Disposition as CspDisposition, evaluate as csp_evaluate}
 use scripts::ScriptOutcome
 use window::Window
-use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, set_identity, set_realm_prelude, user_agent}
+use window_api::{ HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, approximated_device_memory, set_identity, set_physical_memory_mb, set_realm_prelude, user_agent }
 use worker::PageBudget
 use worker::{MAX_WORKERS, WORKER_HEAP_BYTES, WORKERS_TOTAL_HEAP_BYTES}
 window: struct Window

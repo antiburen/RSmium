@@ -7,6 +7,12 @@
 
 /// Profundidad maxima de listas anidadas (las claves de tipo array cuentan).
 pub const MAX_DEPTH: u32 = 96;
+/// Memoria de estructura que puede crear una decodificacion (cada elemento ocupa
+/// `size_of::<Item>()` aunque en el formato sea un byte): 64 MiB, unos dos millones de elementos.
+/// Los bytes y textos no cuentan aqui: se copian uno a uno y los acota el tamano de la entrada.
+pub const MAX_DECODED: usize = 64 << 20;
+/// Elementos que se reservan de golpe para una lista; el resto crece a medida que llegan.
+const PREALLOC: usize = 1024;
 
 const UNDEF: u8 = 0;
 const NULL: u8 = 1;
@@ -123,7 +129,7 @@ impl Item {
 
     /// Lee exactamente un elemento que ocupa todo `data`.
     pub fn decode(data: &[u8]) -> Option<Item> {
-        let mut r = Reader { data, pos: 0 };
+        let mut r = Reader { data, pos: 0, budget: MAX_DECODED };
         let it = r.item(0)?;
         (r.pos == data.len()).then_some(it)
     }
@@ -142,6 +148,8 @@ impl Item {
 struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
+    /// Memoria de estructura que aun se puede crear.
+    budget: usize,
 }
 
 impl Reader<'_> {
@@ -164,6 +172,7 @@ impl Reader<'_> {
         self.data.len() - self.pos
     }
     fn item(&mut self, depth: u32) -> Option<Item> {
+        self.budget = self.budget.checked_sub(std::mem::size_of::<Item>())?;
         let tag = *self.take(1)?.first()?;
         Some(match tag {
             UNDEF => Item::Undef,
@@ -190,7 +199,8 @@ impl Reader<'_> {
                 if n > self.left() {
                     return None;
                 }
-                let mut l = Vec::with_capacity(n);
+                // Nunca `n` a ciegas: un byte del formato son `size_of::<Item>()` en memoria.
+                let mut l = Vec::with_capacity(n.min(PREALLOC));
                 for _ in 0..n {
                     l.push(self.item(depth + 1)?);
                 }
@@ -267,6 +277,23 @@ pub fn chunks(data: &[u8], max: usize) -> impl Iterator<Item = &[u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listas_enormes_no_reservan_a_ciegas() {
+        // Una lista que dice tener muchos elementos de un byte: se rechaza al pasar del presupuesto
+        // de memoria, no despues de crear un elemento de 32 bytes por cada byte.
+        let n = MAX_DECODED / std::mem::size_of::<Item>() + 10;
+        let mut b = vec![LIST];
+        b.extend_from_slice(&(n as u32).to_le_bytes());
+        b.resize(5 + n, NULL);
+        assert!(Item::decode(&b).is_none());
+        // Justo dentro del presupuesto, se lee.
+        let n = MAX_DECODED / std::mem::size_of::<Item>() - 2;
+        let mut b = vec![LIST];
+        b.extend_from_slice(&(n as u32).to_le_bytes());
+        b.resize(5 + n, NULL);
+        assert_eq!(Item::decode(&b).and_then(|i| i.into_list()).map(|l| l.len()), Some(n));
+    }
 
     #[test]
     fn roundtrip_and_stream() {

@@ -91,7 +91,7 @@ pub(super) struct Node {
     /// Donde los muestra, segun su compositor.
     placements: Vec<FramePlacement>,
     /// Cabeceras `Content-Security-Policy` de su documento.
-    csp: Vec<String>,
+    pub(super) csp: Vec<String>,
     /// Ultimo cursor que pidio.
     cursor: Option<Cursor>,
     // --- Solo en la pagina de nivel superior ---
@@ -132,11 +132,6 @@ fn irect(r: &Rect) -> rsm_gfx::IRect {
 
 fn inside(r: &Rect, x: i32, y: i32) -> bool {
     x >= r.x && y >= r.y && x < r.x.saturating_add(r.width) && y < r.y.saturating_add(r.height)
-}
-
-/// Cabeceras con las que un documento sin red recibe la politica que hereda.
-fn csp_headers(csp: &[String]) -> Vec<(String, String)> {
-    csp.iter().filter(|c| c.len() <= limits::MAX_HEADER_VALUE).map(|c| ("content-security-policy".to_string(), c.clone())).collect()
 }
 
 /// Copia `src` (BGRA premultiplicado) sobre `dst` en `at`, dentro de `clip` y fuera de `holes`.
@@ -538,7 +533,7 @@ impl Processes {
                     status: 200,
                     status_text: "OK".into(),
                     content_type: "text/html; charset=utf-8".into(),
-                    headers: csp_headers(&csp),
+                    headers: crate::csp::inherited_headers(&csp),
                     kind: rsm_protocol::ResponseKind::Basic,
                     redirected: false,
                 };
@@ -583,13 +578,15 @@ impl Processes {
                 // HTTPS primero tambien aqui: solo se vuelve a HTTP si la pestana ya es HTTP.
                 r.allow_http_fallback = self.pages.get(&top).and_then(|p| p.ctx.as_ref()).is_some_and(|c| c.url.scheme() == "http");
                 r.allow_local_network = false;
-                if let Some(m) = rsm_net::Method::parse(&method) {
-                    r.method = m;
-                }
-                if let Some(b) = body {
+                // Solo GET y POST con los tipos de un formulario: el renderer no elige otra cosa.
+                let Some((m, ct, b)) = broker::form_navigation(&method, content_type.as_deref(), body) else {
+                    return self.block_frame(id, url.as_str(), "metodo o tipo de la navegacion");
+                };
+                r.method = m;
+                if let Some(b) = b {
                     r.body = rsm_net::Body::from(b);
                 }
-                if let Some(ct) = &content_type {
+                if let Some(ct) = &ct {
                     r.headers.set("content-type", ct);
                 }
                 let fetch = net.client.fetch(r);
@@ -677,7 +674,8 @@ impl Processes {
             c.cancel();
         }
         p.fetches.clear();
-        p.retired = super::storage_access::retire(p, cross_before);
+        let old_csp = p.tree.csp.clone();
+        p.retired = super::storage_access::retire(p, cross_before, old_csp);
         p.doc = doc;
         p.dialog_open = false;
         p.pending_edit = None;
@@ -751,7 +749,7 @@ impl Processes {
                 // Los documentos `data:` van en el proceso de quien los escribio, con su politica.
                 let inherits = url.scheme() == "data";
                 if inherits {
-                    doc_head.headers.extend(csp_headers(&parent_csp));
+                    doc_head.headers.extend(crate::csp::inherited_headers(&parent_csp));
                     doc_head.headers.truncate(limits::MAX_HEADERS);
                     csp = parent_csp;
                 }

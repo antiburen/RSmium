@@ -77,7 +77,6 @@ ObjData:: fn area_new<T: Any>(v: T) -> ObjData
 PageBudget:: fn shared(&self) -> bool
 PageState:: fn new(url: Url) -> PageState
 PageState:: fn origin(&self) -> rsm_url::Origin
-Policy:: fn parse(header: &str) -> Policy
 Reg:: fn get(&self, name: &str) -> ClassId
 ScriptState:: fn module_ready(&mut self, g: u32, outcome: Result<ModuleId, Fail>)
 ScriptState:: fn pending_count(&self) -> usize
@@ -173,7 +172,10 @@ collections: CollKind::Tag(Rc<str>)
 collections: CollKind::TagNs(Option<Rc<str>>, Rc<str>), Class(Rc<[String]>), Forms, Images, Links, Scripts, Embeds, Anchors, FormElements, Options, SelectedOptions, Rows, Bodies, Cells, Areas, DatalistOptions, FieldsetElements,
 collections: enum CollKind
 collections: struct CollData
-csp: struct Policy
+csp: fn policy_lists(policies: &[Policy], names: &[&str]) -> Vec<Vec<String>>
+csp: fn report_raw(cx: &Cx, directive: String, blocked: String, original: String, report_only: bool)
+csp: use rsm_webapi_host::csp::{CONNECT, SCRIPT, WORKER}
+csp: use rsm_webapi_host::csp::{Disposition, Kind, Policy}
 cssom: SheetData.href: Option<String>
 cssom: SheetData.id: u64
 cssom: SheetData.media: String
@@ -256,12 +258,10 @@ cx: type Res<T> = Result<T, Value>
 data: BlobData.bytes: Rc<[u8]>
 data: BlobData.file: Option<(String, f64)>
 data: BlobData.ty: String
-data: CodecData.bom_seen: bool
 data: CodecData.decoder: Option<rsm_html::encoding::Decoder>
 data: CodecData.encoding: rsm_html::encoding::Encoding
 data: CodecData.fatal: bool
 data: CodecData.ignore_bom: bool
-data: CodecData.pending: Vec<u8>
 data: FdValue::File(BlobData)
 data: FdValue::Str(String)
 data: FormDataData.entries: Vec<(String, FdValue)>
@@ -429,7 +429,6 @@ impl Item
 impl ObjData
 impl PageBudget
 impl PageState
-impl Policy
 impl Reg
 impl ScriptState
 impl ShadowState
@@ -594,7 +593,9 @@ net: Inflight.clones: Vec<Rooted>
 net: Inflight.promise: Option<Rooted>
 net: Inflight.response: Option<Rooted>
 net: Inflight.signal: Option<Rooted>
+net: Inflight.url: String
 net: Inflight.xhr: Option<Rooted>
+net: NetState.beacons: std::collections::VecDeque<RequestId>
 net: NetState.inflight: HashMap<RequestId, Inflight>
 net: NetState.waiters: Vec<(Rooted, Rooted, u8)>
 net: RequestData.body: Body
@@ -636,6 +637,7 @@ net: XhrData.url: String
 net: XhrData.with_credentials: bool
 net: enum Body
 net: enum Guard
+net: fn on_blocked(cx: &Cx, rt: &mut Runtime, id: RequestId, blocked: &str) -> Res<()>
 net: fn on_data(cx: &Cx, rt: &mut Runtime, id: RequestId, bytes: &[u8]) -> Res<()>
 net: fn on_finished(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<()>
 net: fn on_response(cx: &Cx, rt: &mut Runtime, id: RequestId, head: &ResponseHead) -> Res<()>
@@ -801,7 +803,7 @@ scripts: ScriptState.compiling: usize
 scripts: ScriptState.current: Option<NodeId>
 scripts: ScriptState.dcl_fired: bool
 scripts: ScriptState.defer: Vec<Pending>
-scripts: ScriptState.fetches: HashMap<RequestId, (Vec<u8>, Option<String>, u16)>
+scripts: ScriptState.fetches: HashMap<RequestId, (Vec<u8>, Option<String>, u16, String)>
 scripts: ScriptState.in_order: Vec<Pending>
 scripts: ScriptState.module_nodes: Vec<NodeId>
 scripts: ScriptState.modules: crate::modules::State
@@ -815,7 +817,7 @@ scripts: fn blocking_ready(cx: &Cx) -> bool
 scripts: fn decode(bytes: &[u8], charset: Option<&str>, attr: Option<&str>) -> String
 scripts: fn fetch_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool
 scripts: fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<bool>
-scripts: fn fetch_head(cx: &Cx, id: RequestId, status: u16, content_type: Option<&str>) -> bool
+scripts: fn fetch_head(cx: &Cx, id: RequestId, status: u16, content_type: Option<&str>, final_url: Option<&str>) -> bool
 scripts: fn has_blocking(cx: &Cx) -> bool
 scripts: fn has_compiled(cx: &Cx) -> bool
 scripts: fn mark_parser_inserted(cx: &Cx, n: NodeId)
@@ -851,7 +853,7 @@ use host::*
 use input::{Modifiers, MouseData, TrustedEvent}
 use message::{MAX_MESSAGE_PORTS, validate as validate_message}
 use scripts::ScriptOutcome
-use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, set_identity, set_realm_prelude, user_agent}
+use window_api::{ HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, approximated_device_memory, set_identity, set_physical_memory_mb, set_realm_prelude, user_agent }
 use worker::PageBudget
 use worker::{MAX_WORKERS, WORKER_HEAP_BYTES, WORKERS_TOTAL_HEAP_BYTES}
 websocket: WsData.blob: bool
@@ -870,11 +872,13 @@ window_api: MqlData.media: String
 window_api: const HARDWARE_CONCURRENCY: u32
 window_api: const USER_AGENT: &str
 window_api: const WINDOW_CHROME_DEFAULT: bool
+window_api: fn approximated_device_memory(physical_mb: u64) -> f64
 window_api: fn coarse(ms: f64) -> f64
 window_api: fn coarse_now(cx: &Cx) -> f64
 window_api: fn evaluate_media(cx: &Cx, rt: &mut Runtime) -> Res<()>
 window_api: fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &str) -> Res<()>
 window_api: fn set_identity(user_agent: Option<&str>, window_chrome: Option<bool>)
+window_api: fn set_physical_memory_mb(mb: u64)
 window_api: fn set_realm_prelude(source: String)
 window_api: fn user_agent() -> &'static str
 window_api: struct MqlData
@@ -927,7 +931,7 @@ worker: Up::Abort(u64)
 worker: Up::Console(ConsoleLevel, String, String, u32)
 worker: Up::Error(String, String, u32, u32)
 worker: Up::Exited
-worker: Up::Fetch(u64, NetRequest)
+worker: Up::Fetch(u64, Box<NetRequest>)
 worker: Up::Idb(Vec<u8>)
 worker: Up::LoadError(String)
 worker: Up::Message(Vec<Item>, usize)
@@ -952,7 +956,7 @@ worker: enum Item
 worker: enum Up
 worker: fn closing(cx: &Cx) -> bool
 worker: fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Value, Vec<Value>)>
-worker: fn fetch_sync(child: &Child, url: &str, destination: Destination, mode: &str, credentials: &str, check_mime: bool) -> Result<String, Option<String>>
+worker: fn fetch_sync(child: &Child, url: &str, destination: Destination, (mode, credentials): (&str, &str), check_mime: bool, csp_src: Vec<Vec<String>>) -> Result<String, Option<String>>
 worker: fn global_names(rt: &mut Runtime) -> Result<Vec<String>, rsm_js::JsError>
 worker: fn has_pending(cx: &Cx) -> bool
 worker: fn idb_to_worker(cx: &Cx, id: u32, data: &[u8])
