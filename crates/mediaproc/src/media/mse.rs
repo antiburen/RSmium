@@ -89,6 +89,8 @@ struct State {
     ended: bool,
     closed: bool,
     bytes: usize,
+    /// Tramos seguidos de imagen ([`video_runs`]); `None` si cambio algo desde que se calcularon.
+    runs: Option<Vec<(i64, i64)>>,
 }
 
 /// Lo que la pagina anadio, compartido entre el hilo del canal y el del reproductor.
@@ -126,6 +128,7 @@ impl Store {
     pub fn apply(&self, op: MseOp) -> Result<(), &'static str> {
         let mut g = lock(&self.st);
         let st = &mut *g;
+        st.runs = None;
         match op {
             MseOp::Tracks { tracks } => {
                 for t in tracks {
@@ -250,6 +253,19 @@ impl Store {
         Ok(())
     }
 
+    /// Fin del tramo de imagen en el que esta `at` mientras la pagina aun pueda anadir mas: el
+    /// reloj no debe pasar de ahi ([`rsm_media::shared::Control::video_limit`]). `None` si ya no
+    /// llegara nada, si no hay video o si `at` no cae en ningun tramo.
+    pub fn video_limit(&self, at: i64) -> Option<i64> {
+        let mut g = lock(&self.st);
+        let State { tracks, ended, closed, runs, .. } = &mut *g;
+        if *ended || *closed {
+            return None;
+        }
+        let t = tracks.iter().find(|t| t.video)?;
+        runs.get_or_insert_with(|| video_runs(t)).iter().find(|r| r.0 <= at + SNAP && at <= r.1).map(|r| r.1)
+    }
+
     /// Espera a conocer las pistas (llegan justo detras de la apertura). `false` si se cerro.
     pub fn wait_tracks(&self) -> bool {
         let mut g = lock(&self.st);
@@ -330,6 +346,21 @@ impl Store {
             g = self.cv.wait_timeout(g, WAIT).map(|r| r.0).unwrap_or_else(|p| p.into_inner().0);
         }
     }
+}
+
+/// Tramos seguidos de una pista en orden de presentacion. Un hueco de menos de [`SNAP`] no corta
+/// el tramo: el reproductor lo cruza entregando la muestra siguiente, como antes de haber tope.
+fn video_runs(t: &Track) -> Vec<(i64, i64)> {
+    let mut spans: Vec<(i64, i64)> = t.frames.iter().map(|f| (f.pts, f.pts.saturating_add(f.duration.max(0)))).collect();
+    spans.sort_unstable();
+    let mut out: Vec<(i64, i64)> = Vec::new();
+    for (start, end) in spans {
+        match out.last_mut() {
+            Some(l) if start <= l.1.saturating_add(SNAP) => l.1 = l.1.max(end),
+            _ => out.push((start, end)),
+        }
+    }
+    out
 }
 
 /// Lo siguiente de una pista, si ya lo hay: una muestra, el fin o un cambio de configuracion.
@@ -565,6 +596,36 @@ mod tests {
         store.apply(MseOp::Tracks { tracks: vec![quality(2, 640)] }).unwrap();
         append(&store, 8..10, 8);
         assert_eq!(delivered(&store), ["8k2", "9"]);
+    }
+
+    /// El tope del reloj es el final del tramo de imagen en el que esta: crece al anadir lo que
+    /// sigue (o lo que tapa un hueco), un hueco pequeno no lo corta y desaparece al terminar.
+    #[test]
+    fn the_video_limit_is_the_end_of_the_run_the_clock_is_in() {
+        const FRAME: i64 = 333_333;
+        let add = |store: &Store, frames: std::ops::Range<i64>| {
+            let list: Vec<MseFrame> = frames.clone().map(|i| MseFrame { pts: i * FRAME, dts: i * FRAME, duration: FRAME, size: 6, key: i % 30 == 0 }).collect();
+            let data: Vec<u8> = frames.flat_map(|i| if i % 30 == 0 { [0, 0, 0, 2, 0x65, 0x88] } else { [0, 0, 0, 2, 0x41, 0x9a] }).collect();
+            store.apply(MseOp::Data { track: 1, data: rsm_protocol::Bytes(data) }).unwrap();
+            store.apply(MseOp::Frames { track: 1, frames: list }).unwrap();
+        };
+        let store = Store::default();
+        store.apply(MseOp::Tracks { tracks: vec![quality(1, 320)] }).unwrap();
+        assert_eq!(store.video_limit(0), None, "sin imagen no hay tramo");
+        add(&store, 0..60);
+        assert_eq!(store.video_limit(0), Some(60 * FRAME));
+        assert_eq!(store.video_limit(60 * FRAME), Some(60 * FRAME), "parado en el tope, sigue siendo el tope");
+        // Lo de mas alla de un hueco de 2 s no cuenta hasta que se tapa el hueco.
+        add(&store, 120..180);
+        assert_eq!(store.video_limit(30 * FRAME), Some(60 * FRAME));
+        assert_eq!(store.video_limit(90 * FRAME), None, "en el hueco no hay tope");
+        add(&store, 60..120);
+        assert_eq!(store.video_limit(30 * FRAME), Some(180 * FRAME));
+        // Un hueco de menos de medio segundo (aqui, tres fotogramas) no corta el tramo.
+        add(&store, 183..200);
+        assert_eq!(store.video_limit(0), Some(200 * FRAME));
+        store.apply(MseOp::End { ended: true }).unwrap();
+        assert_eq!(store.video_limit(0), None, "terminado, no llegara mas: sin tope");
     }
 
     /// Las configuraciones guardadas estan acotadas: las que nadie usa se olvidan y una pagina

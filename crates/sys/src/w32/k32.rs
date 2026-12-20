@@ -407,6 +407,7 @@ unsafe extern "system" {
     pub fn OpenProcess(access: u32, inherit: BOOL, pid: u32) -> HANDLE;
     pub fn K32GetProcessMemoryInfo(h: HANDLE, counters: *mut PROCESS_MEMORY_COUNTERS_EX, cb: u32) -> BOOL;
     pub fn GlobalMemoryStatusEx(status: *mut MEMORYSTATUSEX) -> BOOL;
+    pub fn GetDiskFreeSpaceExW(dir: *const u16, free_to_caller: *mut u64, total: *mut u64, total_free: *mut u64) -> BOOL;
     pub fn CreateMemoryResourceNotification(kind: i32) -> HANDLE;
     pub fn QueryMemoryResourceNotification(h: HANDLE, state: *mut BOOL) -> BOOL;
     pub fn CreateMutexW(sa: *const SECURITY_ATTRIBUTES, owner: BOOL, name: *const u16) -> HANDLE;
@@ -477,6 +478,23 @@ unsafe extern "system" {
     pub fn InitializeAcl(acl: *mut ACL, len: u32, revision: u32) -> BOOL;
     pub fn AddAccessAllowedAce(acl: *mut ACL, revision: u32, mask: u32, sid: PSID) -> BOOL;
     pub fn RegGetValueW(key: isize, subkey: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut c_void, len: *mut u32) -> i32;
+}
+
+/// `OSVERSIONINFOW`.
+#[repr(C)]
+pub struct OSVERSIONINFOW {
+    pub dwOSVersionInfoSize: u32,
+    pub dwMajorVersion: u32,
+    pub dwMinorVersion: u32,
+    pub dwBuildNumber: u32,
+    pub dwPlatformId: u32,
+    pub szCSDVersion: [u16; 128],
+}
+
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    /// La version real (`GetVersionEx` miente segun el manifiesto).
+    pub fn RtlGetVersion(info: *mut OSVERSIONINFOW) -> i32;
 }
 
 #[link(name = "bcrypt", kind = "raw-dylib")]

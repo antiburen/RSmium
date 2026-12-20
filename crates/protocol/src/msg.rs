@@ -20,6 +20,7 @@ wire_enum! {
     // rango 110..=119: IndexedDB
     // rango 200..=299: modo de prueba y diagnostico
     // rango 300..=399: WebGL
+    // rango 400..=499: Cache Storage
     /// Del navegador al renderer.
     pub enum ToRenderer {
         /// Primer mensaje tras `Hello`. `font_index` es el indice de caras de `rsm_text::db::encode_index`.
@@ -34,9 +35,10 @@ wire_enum! {
         LoadDocument = 6 { page: PageId, doc: DocumentId, response: ResponseHead, secure_context: bool },
         DocumentData = 7 { page: PageId, doc: DocumentId, data: Bytes },
         DocumentEnd = 8 { page: PageId, doc: DocumentId, error: Option<NetErrorCode> },
-        NetResponse = 9 { page: PageId, request: RequestId, head: ResponseHead },
+        NetResponse = 9 { page: PageId, request: RequestId, head: ResponseHead, timing: ResourceTiming },
         NetData = 10 { page: PageId, request: RequestId, data: Bytes },
-        NetEnd = 11 { page: PageId, request: RequestId, error: Option<NetErrorCode> },
+        /// `body`: fin y tamanos (Resource Timing) si termino bien.
+        NetEnd = 11 { page: PageId, request: RequestId, error: Option<NetErrorCode>, body: Option<BodyTiming> },
         /// La peticion `request` no siguio una redireccion porque la CSP (`connect-src`) no deja
         /// conectar con su destino. `blocked`: solo el origen de ese destino. Le sigue su `NetEnd`.
         NetBlocked = 35 { page: PageId, request: RequestId, blocked: String },
@@ -99,8 +101,8 @@ wire_enum! {
         /// acceso con `requestStorageAccess` (un `PermissionRequest` de `StorageAccess`, que
         /// decide el navegador). `tab` agrupa los documentos de una pestana que
         /// comparten proceso, para sus limites.
-        /// `no_scrollbars`: el elemento del marco lleva `scrolling="no"`.
-        FrameContext = 60 { page: PageId, doc: DocumentId, tab: PageId, depth: u8, origin: String, base: String, sandbox: u32, name: String, cookies_blocked: bool, no_scrollbars: bool },
+        /// `look`: lo que el elemento del marco dice de como se ve (`scrolling`, margenes).
+        FrameContext = 60 { page: PageId, doc: DocumentId, tab: PageId, depth: u8, origin: String, base: String, sandbox: u32, name: String, cookies_blocked: bool, look: FrameLook },
         /// El marco `frame` del documento termino de cargar (bien o mal: no se dice cual).
         FrameLoaded = 61 { page: PageId, doc: DocumentId, frame: u32 },
         /// `postMessage` de otra ventana. `origin` lo pone el navegador: es el del documento
@@ -116,6 +118,9 @@ wire_enum! {
         /// hay WebGL (un byte, 1 o 0).
         Gl = 300 { ctx: u32, data: Bytes },
         Idb = 110 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
+        /// Trozo de la corriente de respuestas de Cache Storage (formato de `rsm_cache_wire`) para
+        /// el documento (`ctx` 0) o uno de sus workers.
+        Cache = 400 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
         /// WebSocket `socket` de este documento: el apreton de manos termino. Estos mensajes
         /// llevan el documento para que el renderer ignore lo que llegue tras una navegacion.
         WsOpened = 100 { page: PageId, doc: DocumentId, socket: u32, protocol: String, extensions: String },
@@ -143,6 +148,7 @@ wire_enum! {
     // rango 110..=119: IndexedDB
     // rango 200..=299: modo de prueba y diagnostico
     // rango 300..=399: WebGL
+    // rango 400..=499: Cache Storage
     /// Del renderer al navegador. Todo se valida como hostil.
     pub enum ToBrowser {
         Hello = 1 { version: u16 },
@@ -157,6 +163,9 @@ wire_enum! {
         Navigate = 8 {
             page: PageId, doc: DocumentId, url: String, method: String, body: Option<Bytes>,
             content_type: Option<String>, disposition: Disposition, user_gesture: bool, replace: bool,
+            /// Envio de un formulario (lo rige `form-action`). Un renderer comprometido puede
+            /// callarlo: es una segunda barrera; la primera la pone el renderer.
+            form: bool,
         },
         Dialog = 9 { page: PageId, doc: DocumentId, dialog: u32, kind: DialogKind, message: String, default_text: String },
         ContextMenu = 10 { page: PageId, doc: DocumentId, info: ContextMenuInfo },
@@ -175,7 +184,7 @@ wire_enum! {
             keepalive: bool,
             /// Fuentes de `connect-src` (o `default-src`) de cada politica del documento, para
             /// comprobar cada redireccion. Solo restringen: el navegador las suma a las que conoce.
-            connect_src: Vec<Vec<String>>,
+            csp_src: Vec<Vec<String>>,
         },
         CancelFetch = 19 { page: PageId, request: RequestId },
         FontRequest = 20 { file: u32 },
@@ -201,7 +210,7 @@ wire_enum! {
         /// Carga `url` (o `srcdoc`) en el marco `frame` del documento, creandolo si no existia.
         FrameNavigate = 60 {
             page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String,
-            sandbox: u32, referrer_policy: ReferrerPolicy, replace: bool, no_scrollbars: bool,
+            sandbox: u32, referrer_policy: ReferrerPolicy, replace: bool, look: FrameLook,
         },
         /// El elemento del marco salio del documento.
         FrameDetach = 61 { page: PageId, doc: DocumentId, frame: u32 },
@@ -212,10 +221,11 @@ wire_enum! {
         /// navegador los sustituye por los que valen en el destino.
         PostMessage = 63 { page: PageId, doc: DocumentId, target: WindowRef, target_origin: String, data: Bytes, ports: Vec<(u64, u64)> },
         /// Navegacion de otra ventana: `window` (por referencia) o, si falta, la que se llame
-        /// `name` (`_parent`, `_top` o el nombre de un marco).
+        /// `name` (`_parent`, `_top` o el nombre de un marco). `form`: es el envio de un
+        /// formulario, y el navegador aplica `form-action` (ver `Navigate`).
         NavigateFrame = 64 {
             page: PageId, doc: DocumentId, window: Option<WindowRef>, name: String, url: String, method: String,
-            body: Option<Bytes>, content_type: Option<String>, user_gesture: bool, replace: bool,
+            body: Option<Bytes>, content_type: Option<String>, user_gesture: bool, replace: bool, form: bool,
         },
         /// Mensaje para un puerto que este documento entrego a otra ventana (o cuyo par recibio).
         PortMessage = 65 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },
@@ -231,6 +241,10 @@ wire_enum! {
         /// sin datos pregunta si hay WebGL. Espera siempre un `Gl` de vuelta.
         Gl = 300 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
         Idb = 110 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
+        /// Trozo de la corriente de peticiones de Cache Storage (formato de `rsm_cache_wire`) del
+        /// documento (`ctx` 0) o de uno de sus workers. El navegador la reensambla y valida cada
+        /// elemento; la particion la pone el.
+        Cache = 400 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
         /// Abre el WebSocket `socket` (numero que elige el renderer, unico en la pagina). La
         /// conexion la hace el navegador, que comprueba origen, contenido mixto y red local.
         WsOpen = 100 { page: PageId, doc: DocumentId, socket: u32, url: String, protocols: Vec<String> },
@@ -296,6 +310,16 @@ fn check_head(h: &ResponseHead) -> Result<(), DecodeError> {
     check_headers(&h.headers)
 }
 
+fn check_timing(t: &ResourceTiming) -> Result<(), DecodeError> {
+    check(t.marks.len() == limits::TIMING_MARKS, "marcas de tiempo")?;
+    check(t.marks.iter().all(|m| *m <= limits::MAX_TIMING), "tiempo")?;
+    // Opaca: todo a 0. Si no, de fetchStart a responseStart sin retroceder.
+    check(t.timing_allow_passed || (t.marks.iter().all(|m| *m == 0) && t.next_hop_protocol.is_empty() && !t.from_cache), "tiempos opacos")?;
+    let seq = [2, 3, 4, 5, 6, 8, 10].map(|i| t.marks[i]);
+    check(seq.windows(2).all(|w| w[0] <= w[1]), "orden de los tiempos")?;
+    max_len(&t.next_hop_protocol, 16, "protocolo")
+}
+
 fn check_input(e: &InputEvent) -> Result<(), DecodeError> {
     match e {
         InputEvent::Text { text } | InputEvent::ImeCommit { text } => max_len(text, limits::MAX_INPUT_TEXT, "texto"),
@@ -344,7 +368,12 @@ impl ToRenderer {
             Surface { width, height, .. } => check(SurfaceLayout::new(*width, *height).is_some(), "superficie"),
             NetBlocked { blocked, .. } => max_len(blocked, limits::MAX_ORIGIN, "origen negado"),
             SurfaceAck { buffer, .. } => check(*buffer < SurfaceLayout::BUFFERS, "buffer"),
-            LoadDocument { response, .. } | NetResponse { head: response, .. } => check_head(response),
+            LoadDocument { response, .. } => check_head(response),
+            NetResponse { head, timing, .. } => {
+                check_head(head)?;
+                check_timing(timing)
+            }
+            NetEnd { body: Some(b), .. } => check(b.response_end <= limits::MAX_TIMING, "fin"),
             DocumentData { data, .. } | NetData { data, .. } => check(data.0.len() <= limits::MAX_DATA_CHUNK, "trozo"),
             Input { event, .. } => check_input(event),
             Resize { width, height, scale, .. } => check_size(*width, *height, *scale),
@@ -369,11 +398,11 @@ impl ToRenderer {
             }
             MediaEvent { event, .. } => check(event.is_valid(), "evento de medios"),
             MediaFormats { formats } => check(formats.len() <= 64 && formats.iter().all(|f| f.len() <= 64), "formatos de medios"),
-            FrameContext { origin, base, name, depth, sandbox, .. } => {
+            FrameContext { origin, base, name, depth, sandbox, look, .. } => {
                 max_len(origin, limits::MAX_ORIGIN, "origen")?;
                 max_len(base, limits::MAX_URL, "url base")?;
                 max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;
-                check(u32::from(*depth) <= limits::MAX_FRAME_DEPTH && *sandbox <= crate::sandbox::ALL, "marco")
+                check(u32::from(*depth) <= limits::MAX_FRAME_DEPTH && *sandbox <= crate::sandbox::ALL && look.is_valid(), "marco")
             }
             FrameMessage { origin, data, ports, source, .. } => {
                 check(source.is_valid(), "ventana")?;
@@ -383,6 +412,7 @@ impl ToRenderer {
             PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
             Gl { data, .. } => check(data.0.len() <= limits::MAX_GL_MESSAGE, "webgl"),
             Idb { data, .. } => check(data.0.len() <= limits::MAX_IDB_CHUNK && !data.0.is_empty(), "indexeddb"),
+            Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
             WsOpened { protocol, extensions, .. } => {
                 max_len(protocol, 1024, "subprotocolo")?;
                 max_len(extensions, 1024, "extensiones")
@@ -472,10 +502,10 @@ impl ToBrowser {
                 max_len(message, limits::MAX_CONSOLE_TEXT, "consola")?;
                 max_len(source, limits::MAX_URL, "origen")
             }
-            Fetch { url, method, headers, body, connect_src, .. } => {
+            Fetch { url, method, headers, body, csp_src, .. } => {
                 check_url(url)?;
-                check(connect_src.len() <= limits::MAX_CSP_LISTS, "politicas")?;
-                for l in connect_src {
+                check(csp_src.len() <= limits::MAX_CSP_LISTS, "politicas")?;
+                for l in csp_src {
                     check(
                         l.len() <= limits::MAX_CSP_SOURCES && l.iter().all(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE),
                         "fuentes de connect-src",
@@ -493,11 +523,11 @@ impl ToBrowser {
             }
             MediaCommand { command, .. } => check(command.is_valid(), "orden de medios"),
             MediaMse { op, .. } => check(op.is_valid(), "MediaSource"),
-            FrameNavigate { url, srcdoc, name, sandbox, .. } => {
+            FrameNavigate { url, srcdoc, name, sandbox, look, .. } => {
                 check_url(url)?;
                 check(srcdoc.as_ref().is_none_or(|s| s.len() <= limits::MAX_SRCDOC), "srcdoc")?;
                 max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;
-                check(*sandbox <= crate::sandbox::ALL, "sandbox")
+                check(*sandbox <= crate::sandbox::ALL && look.is_valid(), "sandbox o margenes")
             }
             FramePlacements { frames, .. } => {
                 check(frames.len() <= limits::MAX_FRAMES_PER_DOCUMENT, "demasiados marcos")?;
@@ -517,6 +547,7 @@ impl ToBrowser {
             PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
             Gl { ctx, data, .. } => check(data.0.len() <= limits::MAX_GL_MESSAGE && (*ctx != 0 || data.0.is_empty()), "webgl"),
             Idb { data, .. } => check(data.0.len() <= limits::MAX_IDB_CHUNK && !data.0.is_empty(), "indexeddb"),
+            Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
             NavigateFrame { name, url, method, body, content_type, window, .. } => {
                 check(window.as_ref().is_none_or(WindowRef::is_valid), "ventana")?;
                 check_url(url)?;

@@ -91,6 +91,7 @@ const INCOGNITO: &str
 const INCOGNITO_TEXT: &str
 const INCOGNITO_TITLE: &str
 const JAVASCRIPT: &str
+const MULTIPLE_DOWNLOADS: &str
 const MUTE_TAB: &str
 const NAV_BLOCKED_FRAME: &str
 const NAV_BLOCKED_SCHEME: &str

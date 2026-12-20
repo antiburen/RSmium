@@ -1,0 +1,81 @@
+# Interfaz publica de rsm-cache-wire (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+BatchOp::Delete(Request, Options)
+BatchOp::Put(Request, Response)
+Call:: fn decode(item: &Item) -> Option<(u32, Call)>
+Call:: fn encode(&self, id: u32) -> Item
+Call::Batch { handle: u32, ops: Vec<BatchOp> }
+Call::Delete { name: Vec<u16> }
+Call::Has { name: Vec<u16> }
+Call::Match { target: Target, query: Option<Request>, options: Options, mode: Mode, skip: u32 }
+Call::Names
+Call::Open { name: Vec<u16> }
+Call::Release { handle: u32 }
+Failure::InvalidState
+Failure::Quota
+Failure::Type
+Failure::Unknown
+Mode::All
+Mode::First
+Mode::Keys
+Options.ignore_method: bool
+Options.ignore_search: bool
+Options.ignore_vary: bool
+Outcome::Bool(bool)
+Outcome::Handle(u32)
+Outcome::Names(Vec<Vec<u16>>), Entries { entries: Vec<(Request, Option<Response>)>, more: bool }, Batch(Vec<bool>), Failed(Failure),
+Reply.id: u32
+Reply.outcome: Outcome
+Reply:: fn decode(item: &Item) -> Option<Reply>
+Reply:: fn encode(&self) -> Item
+Request.headers: Headers
+Request.method: String
+Request.url: String
+Request:: fn from_item(i: &Item) -> Option<Request>
+Request:: fn to_item(&self) -> Item
+Response.body: Vec<u8>
+Response.headers: Headers
+Response.kind: ResponseType
+Response.status: u16
+Response.status_text: String
+Response.url_list: Vec<String>
+Response:: fn from_item(i: &Item) -> Option<Response>
+Response:: fn to_item(&self) -> Item
+ResponseType:: fn is_opaque(self) -> bool
+ResponseType::Basic
+ResponseType::Cors
+ResponseType::Default
+ResponseType::Opaque
+ResponseType::OpaqueRedirect
+Target::Handle(u32)
+Target::Storage { cache_name: Option<Vec<u16>> },
+const MAX_BATCH: usize
+const MAX_BODY: usize
+const MAX_CALL: usize
+const MAX_HEADERS: usize
+const MAX_HEADER_BYTES: usize
+const MAX_IN_FLIGHT: usize
+const MAX_METHOD: usize
+const MAX_NAME: usize
+const MAX_RESULTS: usize
+const MAX_STATUS_TEXT: usize
+const MAX_URL: usize
+const MAX_URL_LIST: usize
+enum BatchOp
+enum Call
+enum Failure
+enum Mode
+enum Outcome
+enum ResponseType
+enum Target
+impl Call
+impl Failure
+impl Options
+impl Reply
+impl Request
+impl Response
+impl ResponseType
+struct Options
+struct Reply
+struct Request
+struct Response
+type Headers = Vec<(String, String)>

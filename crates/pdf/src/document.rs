@@ -437,7 +437,7 @@ impl Document {
     /// Devuelve una copia: lo que cuesta copiar el objeto se cobra al presupuesto (bytes
     /// decodificados). Para no copiar, [`Document::resolve_shared`] o [`Document::get`].
     pub fn resolve(&self, o: &Object) -> Result<Object, Error> {
-        let Object::Ref(mut r) = *o else { return Ok(o.clone()) };
+        let Object::Ref(mut r) = *o else { return self.copy(o) };
         for _ in 0..=self.limits.max_ref_depth {
             let cur = self.get(r)?;
             match *cur {
@@ -450,6 +450,18 @@ impl Document {
             }
         }
         Err(Error::Limit("cadena de referencias"))
+    }
+
+    /// Copia de un objeto directo, cobrada como la de uno de la cache: lo pequeno (hasta 256
+    /// bytes) no se cuenta.
+    pub(crate) fn copy(&self, o: &Object) -> Result<Object, Error> {
+        if matches!(o, Object::Array(_) | Object::Dict(_) | Object::Stream(_)) {
+            let size = copy_size(o);
+            if size > 256 {
+                self.budget.borrow_mut().decoded(size)?;
+            }
+        }
+        Ok(o.clone())
     }
 
     /// Como [`Document::resolve`], pero sin copiar: comparte el objeto de la cache.

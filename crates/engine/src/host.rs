@@ -180,6 +180,8 @@ pub struct NavigationRequest {
     pub disposition: Disposition,
     pub user_gesture: bool,
     pub replace: bool,
+    /// Envio de un formulario (lo rige `form-action`).
+    pub form: bool,
 }
 
 pub use rsm_webapi::{FrameSel, NamedBase, PageBudget, WindowRef, WsNotice, validate_message};
@@ -198,6 +200,8 @@ pub struct FrameRequest {
     pub replace: bool,
     /// `scrolling="no"`: el documento del marco no muestra barras.
     pub no_scrollbars: bool,
+    /// `marginwidth` y `marginheight`: margenes del `body` del documento del marco, en px CSS.
+    pub margin: (Option<u32>, Option<u32>),
 }
 
 /// Lo que el anfitrion decidio de la pagina cuando es un marco dentro de otra.
@@ -214,6 +218,8 @@ pub struct FrameOptions {
     pub forms_blocked: bool,
     /// `scrolling="no"` en el elemento del marco: sin barras en el viewport.
     pub no_scrollbars: bool,
+    /// `marginwidth` y `marginheight` del elemento del marco: margenes de `body`, en px CSS.
+    pub margin: (Option<u32>, Option<u32>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -397,14 +403,14 @@ pub trait Host {
     /// Como [`Host::fetch`], con las fuentes de `connect-src` del documento: el anfitrion no
     /// sigue una redireccion a donde no dejan conectar (y lo avisa con
     /// [`crate::Page::fetch_blocked`]). Solo restringen.
-    fn fetch_csp(&mut self, req: FetchRequest, connect_src: Vec<Vec<String>>) -> RequestId {
-        let _ = connect_src;
+    fn fetch_csp(&mut self, req: FetchRequest, csp_src: Vec<Vec<String>>) -> RequestId {
+        let _ = csp_src;
         self.fetch(req)
     }
     /// Peticion que un script pidio con `keepalive` (`sendBeacon`, `fetch`) mientras su documento
     /// se iba: sale sin respuesta. Solo la usa el motor, con lo que pidio el script.
-    fn fetch_keepalive(&mut self, req: FetchRequest, connect_src: Vec<Vec<String>>) {
-        let _ = (req, connect_src);
+    fn fetch_keepalive(&mut self, req: FetchRequest, csp_src: Vec<Vec<String>>) {
+        let _ = (req, csp_src);
     }
     fn cancel_fetch(&mut self, id: RequestId);
     /// Abre el WebSocket `socket` (numero unico en el documento). Lo que llegue de el entra

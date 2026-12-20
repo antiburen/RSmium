@@ -32,7 +32,7 @@ Fases:
   los fallos de carga se recuerdan salvo los que dependen del contexto (`Error::Context`); los recursos
   heredados se comparten entre páginas. El léxico cobra un paso por token y uno por cada 16 bytes, con
   1,5·10⁸ pasos por documento: unas cinco pasadas sobre un archivo de 512 MB.
-- F2, hecha y revisada (con los arreglos de la tercera revisión): `Document::render(página, escala, fuentes)`
+- F2, hecha y revisada (con los arreglos de la tercera y la cuarta revisión): `Document::render(página, escala, fuentes)`
   interpreta el contenido y graba una display list de `rsm-gfx` en píxeles de dispositivo (recorte, `/Rotate`
   y escala).
   - Trazados, relleno no nulo y par-impar, trazos con grosor, extremos, uniones y discontinuas, recortes,
@@ -62,11 +62,15 @@ Fases:
     instrucciones PostScript ejecutadas, las esquinas interpoladas), cada color nuevo de una imagen, la carga
     de cada fuente (4 096 pasos más uno por cada 16 bytes del programa), cada `Do` (256 pasos) y lo que
     costará rasterizar lo grabado: un paso por cada 4 píxeles del área de cada relleno, trazo, imagen,
-    tesela, sombreado y máscara, más sus segmentos y los tramos de las discontinuas. Calibrado en release
+    tesela, sombreado y máscara, más sus segmentos y los tramos de las discontinuas. Cada tesela de un
+    patrón se cobra antes de grabarla, por el área que ocupan sus elementos donde cae en la página (las
+    imágenes, el doble); los píxeles de imágenes de más de cuatro componentes, a un paso. Calibrado en release
     con las sondas de la revisión: lo peor cuesta 1 a 2 s por página entre analizar y rasterizar (20 000
     rellenos de página entera se cortan en ~1 650; un millón de `Do`, hacia los 780 000). La memoria que
-    reserva la pintura (datos, muestras de funciones, RGBA de imágenes y su copia) va a `max_page_bytes`.
-    Las fuentes (directas o no, y sus programas por referencia), los sombreados y el contenido de los
+    reserva la pintura (datos, muestras de funciones, RGBA de imágenes y su copia, 64 bytes por elemento
+    de la lista y 8 por punto de sus trazados) va a `max_page_bytes`. Los recursos se buscan sin copiar
+    su categoría, y copiar un objeto directo grande se cobra como uno indirecto. Las fuentes (las
+    directas, por sus recursos y su nombre, hasta 64; y sus programas por referencia), los sombreados y el contenido de los
     formularios (hasta 32 MB) se cargan una vez por pintada; las funciones con referencia, una vez por
     documento. Las cachés del documento se vacían al pasar de `Limits::max_cache_bytes` (128 MB).
     Al pasarse un límite, la página se queda con lo pintado y lo dice en `Rendered::error`; lo que no se

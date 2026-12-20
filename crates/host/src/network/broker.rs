@@ -63,7 +63,7 @@ pub fn destination(d: p::Destination) -> Destination {
     }
 }
 
-pub(super) fn referrer_policy(r: p::ReferrerPolicy) -> Option<ReferrerPolicy> {
+pub(crate) fn referrer_policy(r: p::ReferrerPolicy) -> Option<ReferrerPolicy> {
     Some(match r {
         p::ReferrerPolicy::Default => return None,
         p::ReferrerPolicy::NoReferrer => ReferrerPolicy::NoReferrer,
@@ -317,14 +317,7 @@ fn is_javascript_mime(m: &str) -> bool {
 
 /// Cabecera de un documento o respuesta no opaca: sin `Set-Cookie` y con limites.
 pub fn to_document_head(h: &rsm_net::ResponseHead) -> p::ResponseHead {
-    let headers = h
-        .headers
-        .iter()
-        .filter(|(n, _)| !n.eq_ignore_ascii_case("set-cookie") && !n.eq_ignore_ascii_case("set-cookie2"))
-        .filter(|(n, v)| n.len() <= p::limits::MAX_HEADER_NAME && v.len() <= p::limits::MAX_HEADER_VALUE)
-        .take(p::limits::MAX_HEADERS)
-        .map(|(n, v)| (n.to_string(), v.to_string()))
-        .collect();
+    let headers = crate::csp::renderer_headers(h.headers.iter());
     p::ResponseHead {
         url: h.url.as_str().chars().take(p::limits::MAX_URL).collect(),
         status: h.status,
@@ -346,20 +339,8 @@ pub fn error_code(e: &NetError) -> p::NetErrorCode {
     }
 }
 
-/// Comprobacion de las redirecciones de una peticion con `connect-src` (las listas de sus
-/// cabeceras y las del renderer). Al negar deja en `blocked` solo el origen del destino.
-pub fn csp_redirect_check(lists: Vec<Vec<String>>, own: Url, blocked: Arc<std::sync::Mutex<Option<String>>>) -> rsm_net::RedirectCheck {
-    rsm_net::RedirectCheck(Arc::new(move |u: &Url| {
-        let ok = super::embed::connect_allowed(&lists, u, &own);
-        if !ok && let Ok(mut b) = blocked.lock() {
-            *b = Some(u.origin().serialize());
-        }
-        ok
-    }))
-}
-
 /// Envia con reintentos si la cola del renderer esta llena (el renderer no lee: se corta).
-pub(super) fn send(chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option<Instant>) -> bool {
+pub(crate) fn send(chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option<Instant>) -> bool {
     let bytes = m.encode();
     loop {
         match chan.send(bytes.clone()) {
@@ -379,7 +360,33 @@ pub(super) fn send(chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option
     }
 }
 
+/// Que hacer con el cuerpo de una respuesta mientras se bombea hacia el renderer.
+enum Gate {
+    /// Se entrega tal cual.
+    Open,
+    /// No se entrega nada (bloqueada): el renderer ve un cuerpo vacio.
+    Withhold,
+    /// Respuesta opaca en olfateo (ORB): cabecera y datos retenidos hasta decidir.
+    Sniff { head: p::ResponseHead, raw_type: String, orb: rsm_net::orb::Orb, held: Vec<Vec<u8>>, timing: Box<rsm_net::Timing> },
+}
+
+/// Cabecera opaca con el tipo que corresponde a la decision: la clase (con `charset` normalizado)
+/// si se entrega, `application/octet-stream` a secas si no.
+fn decided_head(mut head: p::ResponseHead, raw_type: &str, allow: bool) -> p::ResponseHead {
+    if matches!(head.kind, p::ResponseKind::Opaque | p::ResponseKind::OpaqueRedirect) {
+        head.content_type = if allow { opaque_content_class(raw_type) } else { "application/octet-stream".into() };
+    }
+    head
+}
+
 /// Bombea los eventos de una peticion hacia el renderer. Se ejecuta en su propio hilo.
+///
+/// Las respuestas opacas pasan por ORB ([`rsm_net::orb`]): hasta decidir no se envia ni la cabecera, y si
+/// se bloquean el renderer recibe la cabecera opaca y un cuerpo vacio, igual que una respuesta
+/// vacia (el cuerpo de una respuesta opaca no lo puede leer ningun script). La descarga bloqueada
+/// se cancela, como en Chrome; el renderer recibe lo mismo que con una respuesta vacia: la
+/// cabecera y el fin sin error.
+///
 /// `csp`: donde la comprobacion de las redirecciones deja el origen que nego, para avisar al
 /// renderer (`NetBlocked`) antes del `NetEnd`. Con `log`, deja la peticion en el registro de
 /// red de prueba al terminar.
@@ -391,8 +398,25 @@ pub fn pump(
     csp: Option<Arc<std::sync::Mutex<Option<String>>>>,
     mut log: Option<crate::netlog::Entry>,
 ) {
-    let mut withhold = false;
+    let cancel = fetch.canceller();
+    let end = |deadline: &mut Option<Instant>| {
+        send(&chan, &p::ToRenderer::NetEnd { page, request, error: None, body: None }, deadline);
+        cancel.cancel();
+    };
+    // Hasta la cabecera no se entrega nada.
+    let mut gate = Gate::Withhold;
     let mut deadline = None;
+    let data = |d: &[u8], deadline: &mut Option<Instant>| {
+        d.chunks(p::limits::MAX_DATA_CHUNK).all(|c| send(&chan, &p::ToRenderer::NetData { page, request, data: p::Bytes(c.to_vec()) }, deadline))
+    };
+    // Decide una respuesta en olfateo: envia la cabecera y, si pasa, lo retenido.
+    let release = |gate: &mut Gate, allow: bool, deadline: &mut Option<Instant>| -> bool {
+        let Gate::Sniff { head, raw_type, held, timing, .. } = std::mem::replace(gate, if allow { Gate::Open } else { Gate::Withhold }) else { return true };
+        let head = decided_head(head, &raw_type, allow);
+        let timing = crate::timing::resource_timing(&timing, !allow);
+        let ok = send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing }, deadline);
+        ok && (!allow || held.iter().all(|d| data(d, deadline)))
+    };
     for ev in fetch {
         if let Some(e) = log.as_mut() {
             match &ev {
@@ -405,23 +429,79 @@ pub fn pump(
         }
         let ok = match ev {
             Event::Head(h) => {
-                let (head, blocked) = filter_head(&h);
-                withhold = blocked;
-                if blocked && let Some(e) = log.as_mut() {
-                    e.blocked(if head.kind == p::ResponseKind::OpaqueRedirect {
-                        "redireccion opaca (redirect: manual)"
-                    } else {
-                        "ORB: respuesta opaca no entregada"
-                    });
+                let (head, _) = filter_head(&h);
+                let raw_type = h.headers.get("content-type").unwrap_or("").chars().take(1024).collect::<String>();
+                let decision = match head.kind {
+                    p::ResponseKind::OpaqueRedirect => rsm_net::orb::Start::Block,
+                    p::ResponseKind::Opaque => rsm_net::orb::start(h.status, &h.headers),
+                    _ => rsm_net::orb::Start::Allow,
+                };
+                match decision {
+                    rsm_net::orb::Start::Sniff(orb) => {
+                        gate = Gate::Sniff { head, raw_type, orb, held: Vec::new(), timing: Box::new(h.timing.clone()) };
+                        true
+                    }
+                    d => {
+                        let allow = d == rsm_net::orb::Start::Allow;
+                        if !allow && let Some(e) = log.as_mut() {
+                            e.blocked(if head.kind == p::ResponseKind::OpaqueRedirect {
+                                "redireccion opaca (redirect: manual)"
+                            } else {
+                                "ORB: respuesta opaca no entregada"
+                            });
+                        }
+                        gate = if allow { Gate::Open } else { Gate::Withhold };
+                        let head = decided_head(head, &raw_type, allow);
+                        let timing = crate::timing::resource_timing(&h.timing, !allow);
+                        let ok = send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing }, &mut deadline);
+                        if !allow {
+                            if ok {
+                                end(&mut deadline)
+                            } else {
+                                cancel.cancel()
+                            }
+                            break;
+                        }
+                        ok
+                    }
                 }
-                send(&chan, &p::ToRenderer::NetResponse { page, request, head }, &mut deadline)
             }
-            Event::Data(d) if !withhold => {
-                d.chunks(p::limits::MAX_DATA_CHUNK).all(|c| send(&chan, &p::ToRenderer::NetData { page, request, data: p::Bytes(c.to_vec()) }, &mut deadline))
-            }
-            Event::Data(_) | Event::Progress { .. } => true,
-            Event::Done { .. } => {
-                send(&chan, &p::ToRenderer::NetEnd { page, request, error: None }, &mut deadline);
+            Event::Data(d) => match &mut gate {
+                Gate::Open => data(&d, &mut deadline),
+                Gate::Withhold => true,
+                Gate::Sniff { orb, held, .. } => {
+                    let verdict = orb.feed(&d);
+                    held.push(d);
+                    match verdict {
+                        Some(false) => {
+                            if let Some(e) = log.as_mut() {
+                                e.blocked("ORB: respuesta opaca no entregada");
+                            }
+                            if release(&mut gate, false, &mut deadline) {
+                                end(&mut deadline)
+                            } else {
+                                cancel.cancel()
+                            }
+                            break;
+                        }
+                        Some(true) => release(&mut gate, true, &mut deadline),
+                        None => true,
+                    }
+                }
+            },
+            Event::Progress { .. } => true,
+            Event::Done { timing, .. } => {
+                if let Gate::Sniff { orb, .. } = &mut gate {
+                    let allow = orb.finish();
+                    if !allow && let Some(e) = log.as_mut() {
+                        e.blocked("ORB: respuesta opaca no entregada");
+                    }
+                    if !release(&mut gate, allow, &mut deadline) {
+                        break;
+                    }
+                }
+                let body = Some(crate::timing::body_timing(&timing, matches!(gate, Gate::Withhold)));
+                send(&chan, &p::ToRenderer::NetEnd { page, request, error: None, body }, &mut deadline);
                 break;
             }
             Event::Error(e) => {
@@ -430,7 +510,7 @@ pub fn pump(
                 {
                     send(&chan, &p::ToRenderer::NetBlocked { page, request, blocked }, &mut deadline);
                 }
-                send(&chan, &p::ToRenderer::NetEnd { page, request, error: Some(error_code(&e)) }, &mut deadline);
+                send(&chan, &p::ToRenderer::NetEnd { page, request, error: Some(error_code(&e)), body: None }, &mut deadline);
                 break;
             }
         };

@@ -1,33 +1,58 @@
 # RSmium
 
-Navegador web escrito desde cero en Rust: motor, JavaScript, red e interfaz propios, sin crates de terceros.
-Toma Chromium como referencia de arquitectura y de experiencia de uso, no como base de código.
+A web browser written from scratch in Rust: its own HTML/CSS engine, JavaScript engine, networking stack and
+user interface, with no third-party crates. Chromium serves as a reference for architecture and user
+experience, not as a code base.
 
-**Estado: en desarrollo temprano. Muestra páginas reales y ejecuta sus scripts clásicos (aún sin módulos ES); no está listo para uso diario ni ha pasado una auditoría de seguridad.**
+*[Leer en español](README.es.md)*
 
-- Privacidad y seguridad obligatorias: sin telemetría, renderizado aislado por sitio y cookies de terceros bloqueadas.
-- Uso de RAM medido y con presupuestos explícitos.
-- La criptografía y la validación de certificados usan las API del sistema operativo.
+**Status: early development. RSmium renders real websites and runs their scripts, but it is not ready for
+daily use and has not had a security audit.**
 
-Estos puntos son objetivos de diseño; lo que ya funciona se detalla en [docs/ESTADO.md](docs/ESTADO.md).
+## Goals
 
-## Compilar
+- **Privacy and security by default:** no telemetry, site-isolated renderer processes in a sandbox, and
+  third-party cookies blocked.
+- **Measured memory use,** with explicit budgets.
+- **Operating system APIs for cryptography and certificate validation;** the rest is written in this
+  repository.
 
-Windows 11, Rust estable (edición 2024) y Visual Studio Build Tools:
+These are design goals. [docs/ESTADO.md](docs/ESTADO.md) (in Spanish) describes what already works.
+
+## What is in the tree
+
+Around 50 crates in a single Cargo workspace. Among them:
+
+- **Parsing and layout:** HTML parser, DOM, CSS cascade and layout (block, inline, flex, grid, tables), and text
+  shaping.
+- **Scripting:** a JavaScript engine (ES2023, bytecode VM, own garbage collector) with ES modules and workers, and Web APIs such as fetch, IndexedDB,
+  WebCrypto, Cache Storage, BroadcastChannel and Web Locks.
+- **WebAssembly:** an interpreter that passes the core specification test suite.
+- **Graphics:** Canvas 2D, and WebGL on the GPU process.
+- **Media:** audio and video through Media Foundation in a separate media process, MSE, and our own VP9 decoder.
+- **Processes and security:** a multi-process architecture (browser, renderers, network, GPU, media) with a
+  hardened IPC protocol and Content Security Policy.
+- **Viewer:** a built-in PDF viewer, in progress.
+
+## Building
+
+You need Windows 11, stable Rust (edition 2024) and the Visual Studio Build Tools.
 
 ```
 cargo test --workspace
 cargo run --release -p rsmium
 ```
 
-Consulta [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md) y [docs/NORMAS.md](docs/NORMAS.md).
+The architecture and the project rules are documented in [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md) and
+[docs/NORMAS.md](docs/NORMAS.md). Most internal documentation and code comments are in Spanish.
 
-## Licencia
+## License
 
 Copyright (C) 2026 antiburen
 
-RSmium es software libre bajo la [GNU General Public License, versión 3](LICENSE) (`GPL-3.0-only`).
-Se distribuye sin ninguna garantía. Los datos de terceros que se incluyan conservan su propia licencia,
-indicada junto a ellos. La lista está en [docs/NORMAS.md](docs/NORMAS.md).
+RSmium is free software under the [GNU General Public License, version 3](LICENSE) (`GPL-3.0-only`).
+It comes with no warranty. Any third-party data it includes keeps its own license, stated next to it and
+listed in [docs/NORMAS.md](docs/NORMAS.md).
 
-Por ahora no se aceptan contribuciones de código externas.
+RSmium is currently a solo project. Issues, bug reports about websites that do not render correctly, and
+architectural feedback are very welcome. Pull requests are not being accepted yet.

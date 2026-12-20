@@ -11,9 +11,16 @@ use rsm_mediaproc::media;
 use rsm_profile::storage;
 use rsm_strings as strings;
 
+pub mod cache;
+mod csp;
 pub mod embed;
+mod frames;
+mod graphics;
 pub mod host;
 pub mod idb;
 pub mod inbox;
 mod keepalive;
 pub mod netlog;
+mod network;
+mod playback;
+pub mod timing;

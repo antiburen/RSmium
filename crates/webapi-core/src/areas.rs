@@ -33,6 +33,10 @@ pub struct Areas {
     pub crypto_register: Register,
     /// `PluginArray`, `MimeTypeArray`, `Plugin` y `MimeType` (los del visor de PDF).
     pub plugins_register: Register,
+    /// `WebAssembly` (area de WebAssembly).
+    pub wasm_register: Register,
+    /// `NavigatorUAData`, si el proceso anuncia Client Hints.
+    pub uadata_register: Register,
     /// `getContext('webgl' | 'webgl2')` de un `<canvas>` (con su nodo) o de un `OffscreenCanvas`.
     pub webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult,
     /// Imagen actual de un lienzo con contexto WebGL, si lo tiene.
@@ -54,6 +58,13 @@ pub struct Areas {
     pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>,
     /// `CryptoKey` de este realm para una clave.
     pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>,
+    /// Linea de tiempo de rendimiento: `performance` y sus entradas; `PerformanceObserver` y las
+    /// entradas de navegacion (cada uno en su punto del registro); sus ayudantes en la ventana.
+    pub perf_register: Register,
+    pub perf_register_observers: Register,
+    pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// Empieza una peticion que tendra su entrada de Resource Timing (URL y `initiatorType`).
+    pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>,
 }
 
 static AREAS: OnceLock<Areas> = OnceLock::new();
@@ -80,6 +91,8 @@ static SIN_AREAS: Areas = Areas {
     webgl_register: |_, _, _| Ok(()),
     crypto_register: |_, _, _| Ok(()),
     plugins_register: |_, _, _| Ok(()),
+    wasm_register: |_, _, _| Ok(()),
+    uadata_register: |_, _, _| Ok(()),
     webgl_context: |_, _, _, _, _, _, _, _| Ok(Value::NULL),
     webgl_snapshot: |_, _, _| Ok(None),
     webgl_is_global: |_| false,
@@ -94,6 +107,10 @@ static SIN_AREAS: Areas = Areas {
     worker_main: |_| {},
     crypto_key_of: |_, _, _| None,
     crypto_wrap_key: |cx, rt, _| Err(cx.type_error(rt, "Illegal invocation")),
+    perf_register: |_, _, _| Ok(()),
+    perf_register_observers: |_, _, _| Ok(()),
+    perf_install: |_, _| Ok(()),
+    perf_request: |_, _, _, _, _| Ok(()),
 };
 
 // ---- estado de las areas que guarda el nucleo ----

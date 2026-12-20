@@ -7,26 +7,21 @@
 //! malformado o imposible expulsa al renderer.
 
 mod autofill;
-pub mod broker;
 pub use crate::embed;
+pub use crate::frames::storage_access;
+use crate::frames::{self, ports};
+pub use crate::graphics::gpu;
+use crate::graphics::{vsync, webgl};
 pub mod fonts;
-mod frames;
-pub mod gpu;
 mod idb;
 use crate::keepalive;
-pub mod media;
-mod mediastream;
-pub mod mixer;
-mod ports;
-pub mod scripts;
-mod sockets;
-pub mod storage_access;
-mod vsync;
-mod webgl;
+use crate::network::sockets;
+pub use crate::network::{broker, scripts};
+pub use crate::playback::{media, mixer};
 
 use crate::inbox::{Inbox, Waker};
 use crate::storage::LocalStorage;
-use broker::DocContext;
+pub(crate) use broker::DocContext;
 use rsm_net::{Canceller, Client};
 use rsm_protocol::{
     ContextMenuInfo, Cursor, DialogKind, Disposition, DocumentId, EditCommand, InputEvent, LoadState, NetErrorCode, PROTOCOL_VERSION, PageId, PermissionKind,
@@ -206,6 +201,8 @@ pub struct PageNavigation {
     pub disposition: Disposition,
     pub user_gesture: bool,
     pub replace: bool,
+    /// Envio de un formulario: `form-action` de sus cabeceras en cada redireccion.
+    pub form_check: Option<rsm_net::RedirectCheck>,
 }
 
 /// Eventos hacia la interfaz.
@@ -366,7 +363,7 @@ pub struct ProcessInfo {
     pub working_set: u64,
 }
 
-enum HostMsg {
+pub(crate) enum HostMsg {
     Renderer {
         host: u32,
         msg: Result<Vec<u8>, String>,
@@ -398,13 +395,13 @@ struct Counters {
     flooded: AtomicBool,
 }
 
-struct RendererHost {
+pub(crate) struct RendererHost {
     key: SiteKey,
     process: Arc<SandboxedProcess>,
     chan: Arc<AsyncChannel>,
     counters: Arc<Counters>,
     hello: bool,
-    pages: Vec<PageId>,
+    pub(crate) pages: Vec<PageId>,
     closed_pages: HashSet<PageId>,
     ping: Option<(u32, Instant)>,
     last_ping: Instant,
@@ -422,36 +419,39 @@ struct Surface {
     layout: SurfaceLayout,
 }
 
-struct PageState {
-    host: u32,
-    net: NetContext,
-    doc: DocumentId,
-    ctx: Option<DocContext>,
-    width: u32,
-    height: u32,
-    scale: f32,
-    zoom: f32,
-    visible: bool,
+pub(crate) struct PageState {
+    pub(crate) host: u32,
+    pub(crate) net: NetContext,
+    pub(crate) doc: DocumentId,
+    pub(crate) ctx: Option<DocContext>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) scale: f32,
+    pub(crate) zoom: f32,
+    pub(crate) visible: bool,
     surface: Option<Surface>,
-    content: Option<Arc<rsm_gfx::Image>>,
+    pub(crate) content: Option<Arc<rsm_gfx::Image>>,
     /// Donde `content` tapa los videos; se olvida lo que la pagina repinta.
     cover: Mutex<rsm_media::scale::Cover>,
     /// Videos que se componen por debajo de `content`, y los de la superficie que viene.
     videos: Vec<rsm_protocol::VideoRect>,
     next_videos: Option<(u32, Vec<rsm_protocol::VideoRect>)>,
-    fetches: HashMap<RequestId, Canceller>,
-    last_input: Option<Instant>,
-    pending_edit: Option<(u32, Instant)>,
-    dialog_open: bool,
+    pub(crate) fetches: HashMap<RequestId, Canceller>,
+    pub(crate) last_input: Option<Instant>,
+    /// Pulsacion (su `last_input`) que ya abrio una ventana emergente: cada una abre como mucho
+    /// una, como el bloqueador de Chrome.
+    pub(crate) popup_input: Option<Instant>,
+    pub(crate) pending_edit: Option<(u32, Instant)>,
+    pub(crate) dialog_open: bool,
     /// Documento que obtuvo acceso a sus cookies sin particionar (Storage Access API).
-    storage_access: Option<DocumentId>,
+    pub(crate) storage_access: Option<DocumentId>,
     /// Pregunta al usuario pendiente de `requestStorageAccess`: (peticion, documento).
-    saa_prompt: Option<(RequestId, DocumentId)>,
+    pub(crate) saa_prompt: Option<(RequestId, DocumentId)>,
     console: VecDeque<String>,
     /// Lugar de la pagina en el arbol de marcos de su pestana.
-    tree: frames::Node,
+    pub(crate) tree: frames::Node,
     /// El documento anterior, para sus ultimas escrituras.
-    retired: Option<storage_access::Retired>,
+    pub(crate) retired: Option<storage_access::Retired>,
 }
 
 /// Opciones de una pagina nueva.
@@ -467,16 +467,16 @@ pub struct PageOptions {
 
 /// Gestor de procesos renderer y de sus paginas.
 pub struct Processes {
-    cfg: HostConfig,
-    hosts: HashMap<u32, RendererHost>,
-    by_key: HashMap<SiteKey, u32>,
-    pages: HashMap<PageId, PageState>,
-    inbox: Arc<Inbox<HostMsg>>,
+    pub(crate) cfg: HostConfig,
+    pub(crate) hosts: HashMap<u32, RendererHost>,
+    pub(crate) by_key: HashMap<SiteKey, u32>,
+    pub(crate) pages: HashMap<PageId, PageState>,
+    pub(crate) inbox: Arc<Inbox<HostMsg>>,
     fonts: Arc<fonts::FontShare>,
     font_server: fonts::FontServer,
     next_host: u32,
     next_page: PageId,
-    next_doc: DocumentId,
+    pub(crate) next_doc: DocumentId,
     next_surface: u32,
     next_edit: u32,
     last_memory_check: Instant,
@@ -487,12 +487,12 @@ pub struct Processes {
     pub violations: Vec<String>,
     vsync: vsync::Vsync,
     /// Marcos de todas las pestanas (ver [`frames`]).
-    frames: HashMap<rsm_protocol::FrameId, frames::Frame>,
-    next_frame: rsm_protocol::FrameId,
+    pub(crate) frames: HashMap<rsm_protocol::FrameId, frames::Frame>,
+    pub(crate) next_frame: rsm_protocol::FrameId,
     /// Canales de mensajes entre ventanas.
-    ports: ports::Ports,
+    pub(crate) ports: ports::Ports,
     /// Eventos nacidos fuera de `poll`, que salen en el siguiente.
-    deferred: Vec<PageEvent>,
+    pub(crate) deferred: Vec<PageEvent>,
     /// Peticiones con `keepalive` de documentos retirados, en vuelo.
     keepalive: keepalive::Keepalive,
     pub media: media::MediaHub,
@@ -502,16 +502,18 @@ pub struct Processes {
     pub gpu_incognito: gpu::GpuHost,
     /// IndexedDB de los dos perfiles.
     pub idb: crate::idb::IdbHub,
+    /// Cache Storage de los dos perfiles.
+    pub cache: crate::cache::CacheHub,
     /// WebSocket de las paginas (ver [`sockets`]).
     sockets: sockets::Sockets,
     /// Contextos WebGL de las paginas (ver [`webgl`]).
-    gl: webgl::GlRoutes,
+    pub(crate) gl: webgl::GlRoutes,
 }
 
 /// Mensajes maximos procesados por llamada a `poll`.
 const MAX_MESSAGES_PER_POLL: usize = 2000;
 /// Plazo de la activacion de usuario tras una entrada.
-const USER_ACTIVATION: Duration = Duration::from_secs(5);
+pub(crate) const USER_ACTIVATION: Duration = Duration::from_secs(5);
 /// Mensajes de consola guardados por pagina.
 const CONSOLE_LINES: usize = 200;
 
@@ -524,7 +526,7 @@ fn channel_limits() -> Limits {
     }
 }
 
-fn image_bytes_mut(img: &mut Arc<rsm_gfx::Image>) -> &mut [u8] {
+pub(crate) fn image_bytes_mut(img: &mut Arc<rsm_gfx::Image>) -> &mut [u8] {
     if Arc::get_mut(img).is_none_or(|i| Arc::get_mut(&mut i.data).is_none())
         && let Some(n) = rsm_gfx::Image::new(img.width, img.height, img.data.to_vec())
     {
@@ -540,6 +542,9 @@ impl Processes {
     pub fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes {
         let font_server = fonts::FontServer::new(fonts.source.clone(), fonts.files);
         let inbox = Inbox::new(waker.clone());
+        let mut cache = crate::cache::CacheHub::new();
+        let woken = inbox.clone();
+        cache.set_waker(Arc::new(move || woken.wake()));
         let events = inbox.clone();
         let media = media::MediaHub::new(cfg.media.clone(), Arc::new(move |e| events.push(HostMsg::Media(e))));
         media.probe();
@@ -573,7 +578,8 @@ impl Processes {
             media,
             gpu,
             gpu_incognito,
-            idb: crate::idb::IdbHub::new(),
+            idb: crate::idb::IdbHub::with_usage(cache.usage(false), cache.usage(true)),
+            cache,
             sockets: sockets::Sockets::default(),
             gl: webgl::GlRoutes::default(),
         }
@@ -583,11 +589,11 @@ impl Processes {
         &self.cfg
     }
 
-    fn send(&self, host: u32, m: ToRenderer) -> bool {
+    pub(crate) fn send(&self, host: u32, m: ToRenderer) -> bool {
         self.hosts.get(&host).is_some_and(|h| h.chan.send(m.encode()).is_ok())
     }
 
-    fn send_page(&self, page: PageId, m: ToRenderer) -> bool {
+    pub(crate) fn send_page(&self, page: PageId, m: ToRenderer) -> bool {
         self.pages.get(&page).is_some_and(|p| self.send(p.host, m))
     }
 
@@ -706,6 +712,7 @@ impl Processes {
                 next_videos: None,
                 fetches: HashMap::new(),
                 last_input: None,
+                popup_input: None,
                 pending_edit: None,
                 dialog_open: false,
                 storage_access: None,
@@ -778,6 +785,7 @@ impl Processes {
         self.keepalive.close_host(id);
         let Some(h) = self.hosts.remove(&id) else { return };
         self.idb.gone(|c| c.host == id);
+        self.cache.gone(|c| c.host == id);
         if self.by_key.get(&h.key) == Some(&id) {
             self.by_key.remove(&h.key);
         }
@@ -804,7 +812,7 @@ impl Processes {
         }
     }
 
-    fn violation(&mut self, host: u32, what: String, out: &mut Vec<PageEvent>) {
+    pub(crate) fn violation(&mut self, host: u32, what: String, out: &mut Vec<PageEvent>) {
         eprintln!("rsmium: renderer {host} expulsado: {what}");
         self.violations.push(what.clone());
         self.kill_host(host, GoneReason::Killed(what), out);
@@ -943,8 +951,9 @@ impl Processes {
         self.drop_frames(page);
         self.ports.forget(page);
         self.idb.gone(|c| c.page == page);
+        self.cache.gone(|c| c.page == page);
         let old_csp = self.pages.get(&page).map(|p| p.tree.csp.clone()).unwrap_or_default();
-        self.set_csp(page, head.headers.get_all("content-security-policy").map(str::to_string).take(16).collect());
+        self.set_csp(page, crate::csp::document_headers(head.headers.get_all("content-security-policy")));
         let p = self.pages.get_mut(&page)?;
         for c in p.fetches.values() {
             c.cancel();
@@ -1182,6 +1191,9 @@ impl Processes {
         if self.idb.has_out() {
             self.deliver_idb();
         }
+        if self.cache.has_out() {
+            self.deliver_cache(out);
+        }
         self.retry_gl(out);
         let msgs = self.inbox.drain(MAX_MESSAGES_PER_POLL);
         for m in msgs {
@@ -1347,9 +1359,7 @@ impl Processes {
     /// lo que el navegador sabia de el, con la misma politica que las demas (contenido mixto, red
     /// local) y sin respuesta al renderer. Fuera de sus topes se ignora.
     fn retired_keepalive(&mut self, host_id: u32, page: PageId, doc: DocumentId, m: ToBrowser) {
-        let ToBrowser::Fetch {
-            url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, keepalive: true, connect_src, ..
-        } = m
+        let ToBrowser::Fetch { url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, keepalive: true, csp_src, .. } = m
         else {
             return;
         };
@@ -1363,9 +1373,8 @@ impl Processes {
         let Some((ctx, access, csp)) = p.retired.as_mut().and_then(|r| r.keepalive(host_id, doc, size)) else { return };
         // CSP `connect-src` del documento retirado (sus cabeceras) mas las que manda el renderer.
         let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
-        let mut lists = embed::connect_lists(csp);
-        lists.extend(connect_src);
-        if Url::parse(&url).is_ok_and(|u| !embed::connect_allowed(&lists, &u, &own)) {
+        let lists = crate::csp::lists(csp, destination, csp_src);
+        if Url::parse(&url).is_ok_and(|u| !crate::csp::allowed(&lists, &u, &own)) {
             return;
         }
         let Ok(mut req) =
@@ -1378,7 +1387,7 @@ impl Processes {
         }
         req.timeout = Some(keepalive::TIMEOUT);
         if !lists.is_empty() {
-            req.redirect_check = Some(broker::csp_redirect_check(lists, own, Arc::new(Mutex::new(None))));
+            req.redirect_check = Some(crate::csp::redirect_check(lists, own, Arc::new(Mutex::new(None))));
         }
         let fetch = p.net.client.fetch(req);
         let id = self.keepalive.start(host_id, incognito, size, fetch.canceller());
@@ -1440,6 +1449,7 @@ impl Processes {
             | B::PortMessage { page, doc, .. }
             | B::PortClose { page, doc, .. }
             | B::Idb { page, doc, .. }
+            | B::Cache { page, doc, .. }
             | B::Gl { page, doc, .. }
             | B::FrameRendered { page, doc, .. }
             | B::WsOpen { page, doc, .. }
@@ -1506,8 +1516,8 @@ impl Processes {
             }
         }
         match m {
-            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, no_scrollbars, .. } => {
-                return self.on_frame_navigate(page, frame, &url, srcdoc, (name, no_scrollbars), sandbox, referrer_policy);
+            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, look, .. } => {
+                return self.on_frame_navigate(page, frame, &url, srcdoc, (name, look), sandbox, referrer_policy);
             }
             B::FrameDetach { frame, .. } => return self.on_frame_detach(page, frame, out),
             B::FramePlacements { frames, .. } => return self.on_placements(page, frames, out),
@@ -1518,12 +1528,13 @@ impl Processes {
             B::PortMessage { port, data, ports, .. } => return self.on_port_message(page, port, data, &ports),
             B::PortClose { port, .. } => return self.ports.close(page, port),
             B::Idb { doc, ctx, data, .. } => return self.on_idb(host_id, page, doc, ctx, &data.0, out),
+            B::Cache { doc, ctx, data, .. } => return self.on_cache(host_id, page, doc, ctx, &data.0, out),
             B::Gl { ctx, data, .. } => return self.on_gl(host_id, page, ctx, data.0, out),
             B::FrameRendered { frame, rendered, .. } => return self.on_frame_rendered(page, frame, rendered),
             // Los marcos aun no tienen pantalla completa: su video ocupa el marco.
             B::Fullscreen { .. } if framed => return,
-            B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, .. } => {
-                return self.on_navigate_frame(page, window, &name, &url, method, body.map(|b| b.0), content_type, user_gesture, replace, out);
+            B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, form, .. } => {
+                return self.on_navigate_frame(page, window, &name, &url, method, body.map(|b| b.0), content_type, (user_gesture, replace, form), out);
             }
             B::AutofillFocus { doc, field, .. } => return self.on_autofill_focus(page, doc, field, out),
             B::FormSubmitted { form, .. } => return self.on_form_submitted(page, form, out),
@@ -1591,7 +1602,7 @@ impl Processes {
                     out.push(PageEvent::HoverLink { page: top, url });
                 }
             }
-            B::Navigate { url, method, body, content_type, disposition, user_gesture, replace, .. } => {
+            B::Navigate { url, method, body, content_type, disposition, user_gesture, replace, form, .. } => {
                 let Some(ctx) = &p.ctx else { return };
                 let Ok(url) = Url::parse(&url) else { return };
                 if !matches!(url.scheme(), "http" | "https") {
@@ -1603,11 +1614,12 @@ impl Processes {
                 if !matches!(method.as_str(), "GET" | "POST") {
                     return;
                 }
+                let Ok(check) = crate::csp::form_action(form, &p.tree.csp, &url, ctx) else { return push_console(p, "CSP form-action".into()) };
                 let gesture = user_gesture && p.last_input.is_some_and(|t| t.elapsed() < USER_ACTIVATION);
                 if framed {
                     if disposition == Disposition::CurrentTab {
                         // Un marco que navega se navega a si mismo: la pestana no se entera.
-                        return self.navigate_own_frame(page, url, method, body.map(|b| b.0), content_type, gesture);
+                        return self.navigate_own_frame(page, frames::Source::Net { url, method, body: body.map(|b| b.0), content_type, check }, gesture);
                     }
                     if !rsm_protocol::sandbox::allows(frame_flags, rsm_protocol::sandbox::POPUPS)
                         || !rsm_protocol::sandbox::allows(frame_flags, rsm_protocol::sandbox::POPUPS_ESCAPE)
@@ -1615,9 +1627,13 @@ impl Processes {
                         return;
                     }
                 }
-                if disposition != Disposition::CurrentTab && !gesture {
-                    out.push(PageEvent::PopupBlocked { page: top, url });
-                    return;
+                if disposition != Disposition::CurrentTab {
+                    // Una pulsacion, una ventana: las demas de la misma se bloquean (y se avisa).
+                    if !gesture || p.popup_input == p.last_input {
+                        out.push(PageEvent::PopupBlocked { page: top, url });
+                        return;
+                    }
+                    p.popup_input = p.last_input;
                 }
                 if gesture && !p.net.incognito {
                     // El sitio llevo al usuario a este enlace: ya lo sabe, y es lo unico que
@@ -1634,6 +1650,7 @@ impl Processes {
                     disposition,
                     user_gesture: gesture,
                     replace,
+                    form_check: check,
                 };
                 out.push(PageEvent::Navigate { page: top, nav: Box::new(nav) });
             }
@@ -1710,21 +1727,20 @@ impl Processes {
                 let Some(c) = &p.ctx else { return };
                 out.push(PageEvent::Permission { page, request, kind, origin: c.origin.clone() });
             }
-            B::Fetch { request, url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, connect_src, .. } => {
+            B::Fetch { request, url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, csp_src, .. } => {
                 if p.fetches.contains_key(&request) {
                     return self.violation(host_id, format!("peticion {request} repetida"), out);
                 }
                 let Some(ctx) = &p.ctx else { return };
-                // CSP `connect-src`: las listas de sus cabeceras, que el navegador conoce, mas las que
-                // manda el renderer (las de `<meta>`). Todas solo restringen.
+                // CSP: las listas de sus cabeceras, que el navegador conoce, mas las que manda el
+                // renderer (las de `<meta>`). Todas solo restringen.
                 let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
-                let mut lists = embed::connect_lists(&p.tree.csp);
-                lists.extend(connect_src);
-                if !lists.is_empty() && Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && !embed::connect_allowed(&lists, &u, &own)) {
-                    let _ = self.send(host_id, ToRenderer::NetEnd { page, request, error: Some(NetErrorCode::Blocked) });
+                let lists = crate::csp::lists(&p.tree.csp, destination, csp_src);
+                if !lists.is_empty() && Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && !crate::csp::allowed(&lists, &u, &own)) {
+                    let _ = self.send(host_id, ToRenderer::NetEnd { page, request, error: Some(NetErrorCode::Blocked), body: None });
                     return;
                 }
-                let reply_err = |code: NetErrorCode| ToRenderer::NetEnd { page, request, error: Some(code) };
+                let reply_err = |code: NetErrorCode| ToRenderer::NetEnd { page, request, error: Some(code), body: None };
                 let mut log = self.cfg.net_log.as_ref().map(|l| {
                     let who = format!("{} {page:?} {}", if framed { "marco" } else { "pagina" }, ctx.url.as_str().chars().take(300).collect::<String>());
                     l.begin(&method, &url, who, format!("{destination:?} {mode:?} {credentials:?} {redirect:?}"))
@@ -1770,7 +1786,7 @@ impl Processes {
                 }
                 let csp = (!lists.is_empty()).then(|| Arc::new(Mutex::new(None)));
                 if let Some(c) = &csp {
-                    req.redirect_check = Some(broker::csp_redirect_check(lists, own, c.clone()));
+                    req.redirect_check = Some(crate::csp::redirect_check(lists, own, c.clone()));
                 }
                 let fetch = p.net.client.fetch(req);
                 p.fetches.insert(request, fetch.canceller());
@@ -1805,18 +1821,22 @@ impl Processes {
                     MediaCors::Anonymous => (RequestMode::Cors, Credentials::SameOrigin),
                     MediaCors::UseCredentials => (RequestMode::Cors, Credentials::Include),
                 };
-                let req = broker::build_request(
-                    ctx,
-                    &url,
-                    "GET",
-                    &[],
-                    None,
-                    Destination::Media,
-                    mode,
-                    credentials,
-                    CacheMode::Default,
-                    RedirectMode::Follow,
-                    ReferrerPolicy::Default,
+                let req = crate::csp::media(
+                    broker::build_request(
+                        ctx,
+                        &url,
+                        "GET",
+                        &[],
+                        None,
+                        Destination::Media,
+                        mode,
+                        credentials,
+                        CacheMode::Default,
+                        RedirectMode::Follow,
+                        ReferrerPolicy::Default,
+                    ),
+                    &p.tree.csp,
+                    ctx.network_url().unwrap_or_else(|| ctx.url.clone()),
                 );
                 match req {
                     Ok(r) => {
@@ -1889,13 +1909,13 @@ impl Processes {
             B::Frozen { ok, .. } => out.push(PageEvent::Frozen { page, ok }),
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
-            B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Gl { .. } => {}
+            B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Cache { .. } | B::Gl { .. } => {}
             B::AutofillFocus { .. } | B::FormSubmitted { .. } => {}
         }
     }
 }
 
-fn push_console(p: &mut PageState, line: String) {
+pub(crate) fn push_console(p: &mut PageState, line: String) {
     if p.console.len() >= CONSOLE_LINES {
         p.console.pop_front();
     }

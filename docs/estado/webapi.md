@@ -46,7 +46,7 @@ sobre todo `SharedWorker`, workers anidados y pruebas que necesitan esos manejad
 WebSocket (`WebSocket`, `CloseEvent`; ventana y workers): estados, `open`/`message`/`error`/`close`, `binaryType`
 (`blob` y `arraybuffer`), `bufferedAmount` (baja cuando el navegador confirma que salieron los bytes), `protocol`,
 `extensions`, `close(code, reason)` con sus excepciones y CSP `connect-src` (con `default-src`; `ws:` se compara como `http:`
-y `wss:` como `https:`). La conexión la abre solo el navegador (`host/sockets.rs`): el renderer pide abrir, enviar, cerrar
+y `wss:` como `https:`). La conexión la abre solo el navegador (`rsm-host`, `network/sockets.rs`): el renderer pide abrir, enviar, cerrar
 y cortar por IPC, y el navegador valida origen, sitio de nivel superior, contenido mixto (`ws:` desde `https:` lanza
 `SecurityError`), red local, cookies y límites: 128 conexiones por página, 64 por origen, ritmo de envío, colas acotadas en
 bytes y mensajes de hasta 4 MiB por la IPC (uno mayor hace fallar la conexión); al navegar o cerrar una pestaña se cortan
@@ -105,9 +105,14 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Shadow DOM: `delegatesFocus` y la navegación con tabulador no entran en las sombras; `elementFromPoint` y
   `relatedTarget` no se redirigen; las `<link rel=stylesheet>` de un árbol de sombra no se cargan; no se clonan ni
   serializan raíces de sombra (`clonable`, `getHTML`). Con varios elementos del mismo nombre, la ventana da el primero.
-- `PerformanceObserver` solo conoce `mark`, `measure` y `navigation` (sin `paint` ni `resource`), y los tiempos de la
-  navegación son los del cambio de `readyState`; los de red de su petición (`fetchStart`, `requestStart`...) y los tamaños
-  valen 0. `document.fonts.check` responde según haya terminado la carga y
+- Resource Timing (`rsm-webapi-perf`): entradas `resource` de `fetch()`, XHR, `<script src>`, imágenes, hojas
+  (`link`), fuentes y archivos de `<use>`, también en los workers (con sus propios tiempos), con los tiempos y tamaños que
+  da la red (opacos sin `Timing-Allow-Origin`, decidido en el navegador), anclados al reloj del documento y acotados entre
+  su inicio y ahora; una imagen repetida da una entrada; el icono de la página no la tiene. Búfer de 250 con
+  `setResourceTimingBufferSize`, `clearResourceTimings` y `resourcetimingbufferfull`. Aún sin entradas para los módulos
+  ni los marcos, sin distinguir `css` de `img` en las imágenes de las hojas ni `@import` de `link`, y sin `serverTiming`. `PerformanceObserver`
+  no conoce `paint`, y los tiempos de la navegación son los del cambio de `readyState`; los de red de su petición
+  (`fetchStart`, `requestStart`...) y los tamaños valen 0. `document.fonts.check` responde según haya terminado la carga y
   `load` no devuelve fuentes; no existe `FontFace`.
 - Falta Resource Timing: `performance.getEntriesByType('resource')` da 0 entradas y no hay `PerformanceResourceTiming`.
   Es un hueco de compatibilidad real (algunas páginas y bibliotecas de analítica lo leen); queda para más adelante.

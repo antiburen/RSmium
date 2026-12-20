@@ -180,7 +180,7 @@ fn integrator_blocked_redirects() {
         navigator.sendBeacon('https://ok.test/b', 'x');
         "#,
     );
-    let reqs: Vec<(u64, Vec<Vec<String>>)> = sh.fetches.borrow().iter().map(|f| (f.0, f.1.connect_src.clone())).collect();
+    let reqs: Vec<(u64, Vec<Vec<String>>)> = sh.fetches.borrow().iter().map(|f| (f.0, f.1.csp_src.clone())).collect();
     assert_eq!(reqs.len(), 3);
     // Cada peticion lleva las fuentes de `connect-src` para que el integrador compruebe los saltos.
     for (_, lists) in &reqs {
@@ -199,4 +199,136 @@ fn integrator_blocked_redirects() {
     assert!(log.contains("fetch negado") && log.contains("xhr error"), "{log}");
     assert_eq!(log.matches("csp:connect-src:connect-src:https://evil.test:true").count(), 3, "{log}");
     assert!(!log.contains("camino") && !log.contains("secreto"), "{log}");
+}
+
+/// `Content-Security-Policy-Report-Only`: avisa (con `disposition` "report") y nunca bloquea, ni
+/// se manda al integrador para las redirecciones.
+#[test]
+fn report_only_reports_and_never_blocks() {
+    let (mut w, sh) = page("connect-src 'self' https://ok.test");
+    w.add_csp_report_only("connect-src 'none'");
+    js(&mut w, "fetch('https://ok.test/a').then(() => log.push('ok')); fetch('https://evil.test/b').catch(() => log.push('negada'))");
+    w.run_tasks(10);
+    // La de solo aviso no bloquea ok.test; la que bloquea niega evil.test.
+    assert_eq!(urls(&sh), ["https://ok.test/a"]);
+    let log = js(&mut w, "log.join('|')");
+    assert!(log.contains("csp:connect-src:connect-src:https://ok.test/a:true:report"), "{log}");
+    assert!(log.contains("csp:connect-src:connect-src:https://evil.test/b:true:enforce"), "{log}");
+    assert!(log.contains("csp:connect-src:connect-src:https://evil.test/b:true:report"), "{log}");
+    assert!(errors(&sh).iter().any(|e| e.starts_with("[Report Only] Refused to connect to 'https://ok.test/a'")), "{:?}", errors(&sh));
+    // Al integrador solo van las listas de las que bloquean.
+    let lists = sh.fetches.borrow()[0].1.csp_src.clone();
+    assert_eq!(lists, vec![vec!["'self'".to_string(), "https://ok.test".to_string()]]);
+    // Solo de aviso: nada se bloquea.
+    let (mut w, sh) = page("script-src 'self' 'unsafe-inline'");
+    w.add_csp_report_only("connect-src 'none'");
+    js(&mut w, "fetch('https://evil.test/c')");
+    w.run_tasks(10);
+    assert_eq!(urls(&sh), ["https://evil.test/c"]);
+}
+
+/// Lo que niega `script-src` tambien se avisa con `securitypolicyviolation`, y la de solo aviso
+/// no impide ejecutar.
+#[test]
+fn script_src_violations_are_reported() {
+    let (mut w, sh) = page("script-src 'nonce-n' 'unsafe-eval'");
+    w.add_csp_report_only("script-src 'none'");
+    js(&mut w, "setTimeout('log.push(\"cadena\")', 0)");
+    w.run_tasks(10);
+    let log = js(&mut w, "log.join('|')");
+    // La cadena se ejecuta ('unsafe-eval' en la que bloquea) y la de solo aviso la avisa.
+    assert!(log.contains("cadena") && log.contains("csp:script-src:script-src:eval:true:report"), "{log}");
+    let _ = sh;
+}
+
+/// Con mas politicas de las que caben en el mensaje, al integrador va una lista vacia (lo niega
+/// todo) en vez de recortar politicas, que quitaria restricciones.
+#[test]
+fn too_many_policies_deny_instead_of_dropping() {
+    let (mut w, sh) = page("connect-src https://ok.test");
+    for _ in 0..8 {
+        w.add_csp("connect-src https://ok.test");
+    }
+    js(&mut w, "fetch('https://ok.test/a')");
+    w.run_tasks(10);
+    let lists = sh.fetches.borrow()[0].1.csp_src.clone();
+    assert_eq!(lists, vec![Vec::<String>::new()]);
+}
+
+/// Una cabecera con varias politicas separadas por comas: la segunda tambien rige.
+#[test]
+fn comma_separated_policies_all_apply() {
+    let (mut w, _) = page("connect-src 'self', script-src 'none'");
+    js(&mut w, "setTimeout('log.push(\"ejecutada\")', 0)");
+    w.run_tasks(10);
+    let log = js(&mut w, "log.join('|')");
+    assert!(!log.contains("ejecutada") && log.contains("csp:script-src:script-src:eval:true:enforce"), "{log}");
+}
+
+/// Un script que el integrador no deja seguir por la CSP en una redireccion tambien se avisa,
+/// con su directiva; su error llega con el fin de la peticion.
+#[test]
+fn blocked_script_redirects_are_reported() {
+    let (mut w, sh) = page("script-src 'self' https://ok.test 'unsafe-inline'");
+    js(&mut w, "const s = document.createElement('script'); s.src = 'https://ok.test/s.js'; s.onerror = () => log.push('error'); document.body.append(s)");
+    let (id, lists) = sh.fetches.borrow().iter().map(|f| (f.0, f.1.csp_src.clone())).next().unwrap();
+    // El script lleva su `script-src` para los saltos.
+    assert_eq!(lists, vec![vec!["'self'".to_string(), "https://ok.test".to_string(), "'unsafe-inline'".to_string()]]);
+    w.fetch_blocked(id, "https://evil.test/x.js");
+    w.fetch_finished(id, false);
+    w.run_tasks(10);
+    let log = js(&mut w, "log.join('|')");
+    assert!(log.contains("csp:script-src-elem:script-src-elem:https://evil.test:true:enforce") && log.contains("error"), "{log}");
+}
+
+/// Un modulo redirigido a donde `script-src` no deja no se evalua: la ventana comprueba la URL
+/// final, avisa y el import falla.
+#[test]
+fn redirected_module_to_a_blocked_origin_fails() {
+    let (mut w, sh) = page("script-src 'self' https://ok.test 'unsafe-inline'");
+    js(&mut w, "import('https://ok.test/m.js').then(() => log.push('cargado'), () => log.push('fallo'))");
+    let id = sh.fetches.borrow().iter().find(|f| f.1.url == "https://ok.test/m.js").map(|f| f.0).unwrap();
+    let head = ResponseHead {
+        url: "https://evil.test/m.js".into(),
+        status: 200,
+        status_text: "OK".into(),
+        headers: vec![("content-type".into(), "text/javascript".into())],
+        response_type: "cors".into(),
+        redirected: true,
+    };
+    w.fetch_response(id, &head);
+    w.fetch_data(id, b"globalThis.malo = 1");
+    w.fetch_finished(id, true);
+    w.run_tasks(20);
+    let log = js(&mut w, "log.join('|') + '|' + (globalThis.malo === undefined)");
+    assert!(log.contains("fallo") && log.contains("csp:script-src-elem:script-src-elem:https://evil.test") && log.ends_with("|true"), "{log}");
+}
+
+/// `form-action` y `base-uri` en la ventana: un envio negado no navega (y se avisa); un `<base>`
+/// negado no cambia `document.baseURI`.
+#[test]
+fn form_action_and_base_uri() {
+    let (mut w, sh) = page("form-action 'self'; base-uri 'self'; script-src 'unsafe-inline' 'unsafe-eval'");
+    js(
+        &mut w,
+        r#"
+        const f = document.createElement('form');
+        f.action = 'https://evil.test/robar';
+        document.body.append(f);
+        f.submit();
+        const g = document.createElement('form');
+        g.action = '/ok';
+        document.body.append(g);
+        g.submit();
+        const b = document.createElement('base');
+        b.href = 'https://evil.test/';
+        document.head.append(b);
+        log.push(document.baseURI);
+        "#,
+    );
+    w.run_tasks(10);
+    let navs: Vec<(String, bool)> = sh.navigations.borrow().iter().map(|n| (n.url.clone(), n.form)).collect();
+    assert_eq!(navs, [("https://example.test/ok".to_string(), true)], "{navs:?}");
+    let log = js(&mut w, "log.join('|')");
+    assert!(log.starts_with("https://example.test/p") && log.contains("csp:form-action:form-action:https://evil.test/robar"), "{log}");
 }

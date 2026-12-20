@@ -1,0 +1,126 @@
+//! Resource Timing desde los scripts: entradas de `fetch()` y `XMLHttpRequest` con los tiempos y
+//! tamanos que da el navegador (anclados y acotados al reloj del documento), el bufer y los
+//! observadores.
+
+mod common;
+use common::*;
+use rsm_webapi::*;
+
+fn head(kind: &str) -> ResponseHead {
+    ResponseHead {
+        url: "https://example.test/a".into(),
+        status: 200,
+        status_text: "OK".into(),
+        headers: vec![("Content-Type".into(), "text/plain".into())],
+        response_type: kind.into(),
+        redirected: false,
+    }
+}
+
+fn timing(marks: [f64; 11], tao: bool) -> ResourceTiming {
+    ResourceTiming { marks: marks.to_vec(), next_hop_protocol: if tao { "h2".into() } else { String::new() }, from_cache: false, timing_allow_passed: tao }
+}
+
+/// Responde a `id` con sus tiempos, su cuerpo y su fin.
+fn respond(w: &mut Window, id: RequestId, kind: &str, t: &ResourceTiming, end: f64) {
+    w.resource_timing(id, t);
+    w.fetch_response(id, &head(kind));
+    w.fetch_data(id, b"hola");
+    w.body_timing(id, &BodyTiming { response_end: end, transfer_size: 304, encoded_body_size: 4, decoded_body_size: 4 });
+    w.fetch_finished(id, true);
+}
+
+#[test]
+fn fetch_and_xhr_entries() {
+    let (mut w, sh) = window();
+    sh.now.set(100.0);
+    js(
+        &mut w,
+        "fetch('https://example.test/a'); const x = new XMLHttpRequest(); x.open('GET', '/b'); x.send();
+         fetch('https://otro.example/c', { mode: 'no-cors' }); fetch('/falla'); fetch('data:,hola'); 'ok'",
+    );
+    let reqs: Vec<RequestId> = sh.fetches.borrow().iter().map(|r| r.0).collect();
+    assert_eq!(reqs.len(), 4, "data: no va a la red");
+    sh.now.set(150.0);
+    // Normal; el de XHR miente (tiempos enormes): se acotan a lo que ya paso.
+    respond(&mut w, reqs[0], "basic", &timing([0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 5.0, 4.0, 6.0, 0.0, 10.0], true), 20.0);
+    respond(&mut w, reqs[1], "basic", &timing([1e9; 11], true), 1e12);
+    // Otro origen sin TAO (el navegador ya lo da opaco): opaca; y un error de red.
+    respond(&mut w, reqs[2], "opaque", &timing([0.0; 11], false), 30.0);
+    w.fetch_finished(reqs[3], false);
+    w.run_tasks(10);
+    let get = |w: &mut Window, i: usize, k: &str| js(w, &format!("String(performance.getEntriesByType('resource')[{i}].{k})"));
+    assert_eq!(js(&mut w, "performance.getEntriesByType('resource').length"), "4");
+    assert_eq!(js(&mut w, "PerformanceObserver.supportedEntryTypes.includes('resource')"), "true");
+    // La primera: anclada en su inicio (100 ms).
+    for (k, v) in [
+        ("name", "https://example.test/a"),
+        ("entryType", "resource"),
+        ("initiatorType", "fetch"),
+        ("startTime", "100"),
+        ("redirectStart", "0"),
+        ("fetchStart", "101"),
+        ("domainLookupStart", "102"),
+        ("connectEnd", "105"),
+        ("secureConnectionStart", "104"),
+        ("requestStart", "106"),
+        ("responseStart", "110"),
+        ("responseEnd", "120"),
+        ("duration", "20"),
+        ("nextHopProtocol", "h2"),
+        ("transferSize", "304"),
+        ("decodedBodySize", "4"),
+        ("responseStatus", "200"),
+    ] {
+        assert_eq!(get(&mut w, 0, k), v, "{k}");
+    }
+    assert_eq!(js(&mut w, "JSON.stringify(performance.getEntriesByType('resource')[0].toJSON()).includes('\"requestStart\":106')"), "true");
+    // La que mentia: nada despues de ahora (150) ni antes de su inicio.
+    assert_eq!(get(&mut w, 1, "initiatorType"), "xmlhttprequest");
+    for k in ["fetchStart", "responseStart", "responseEnd"] {
+        assert_eq!(get(&mut w, 1, k), "150", "{k}");
+    }
+    // Opaca: solo inicio y fin; estado 0.
+    for (k, v) in
+        [("fetchStart", "100"), ("domainLookupStart", "0"), ("requestStart", "0"), ("responseStart", "0"), ("nextHopProtocol", ""), ("responseStatus", "0")]
+    {
+        assert_eq!(get(&mut w, 2, k), v, "{k}");
+    }
+    // Error de red: entrada opaca que acaba ahora.
+    for (k, v) in [("fetchStart", "100"), ("responseEnd", "150"), ("transferSize", "0"), ("responseStatus", "0")] {
+        assert_eq!(get(&mut w, 3, k), v, "{k}");
+    }
+    // Junto a las demas entradas, por su `startTime`.
+    assert_eq!(
+        js(&mut w, "performance.mark('m', { startTime: 125 }); performance.getEntries().map(e => e.entryType).join()"),
+        "navigation,resource,resource,resource,resource,mark"
+    );
+}
+
+#[test]
+fn buffer_full_and_observers() {
+    let (mut w, sh) = window();
+    sh.now.set(10.0);
+    js(
+        &mut w,
+        "window.seen = []; window.full = 0;
+         new PerformanceObserver(l => seen.push(...l.getEntries().map(e => e.name))).observe({ type: 'resource' });
+         performance.onresourcetimingbufferfull = () => { full++; if (full === 2) performance.setResourceTimingBufferSize(10); };
+         performance.setResourceTimingBufferSize(2);
+         for (let i = 0; i < 3; i++) fetch('https://example.test/' + i); 'ok'",
+    );
+    let reqs: Vec<RequestId> = sh.fetches.borrow().iter().map(|r| r.0).collect();
+    for id in &reqs {
+        respond(&mut w, *id, "basic", &timing([0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 2.0], true), 3.0);
+    }
+    w.run_tasks(10);
+    // Sin sitio tras el aviso: la tercera se pierde del bufer, pero el observador la recibio.
+    assert_eq!(js(&mut w, "full + ' ' + performance.getEntriesByType('resource').length + ' ' + seen.length"), "1 2 3");
+    // Otra vez lleno: esta vez el aviso hace sitio y entra.
+    js(&mut w, "fetch('https://example.test/3'); 'ok'");
+    let id = sh.fetches.borrow().last().unwrap().0;
+    respond(&mut w, id, "basic", &timing([0.0; 11], false), 1.0);
+    w.run_tasks(10);
+    assert_eq!(js(&mut w, "full + ' ' + performance.getEntriesByType('resource').length + ' ' + seen.length"), "2 3 4");
+    assert_eq!(js(&mut w, "performance.clearResourceTimings(); performance.getEntriesByType('resource').length"), "0");
+}

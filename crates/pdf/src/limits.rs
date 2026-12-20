@@ -84,17 +84,19 @@ pub struct Budget {
     max_decoded: u64,
     steps: u64,
     max_steps: u64,
+    /// De la pintura de una pagina (cambia el mensaje al pasarse).
+    page: bool,
 }
 
 impl Budget {
     /// `max_steps` acota el trabajo de analisis (tokens, objetos, entradas de xref...).
     pub fn new(limits: &Limits, max_steps: u64) -> Budget {
-        Budget { decoded: 0, max_decoded: limits.max_decoded_total, steps: 0, max_steps }
+        Budget { decoded: 0, max_decoded: limits.max_decoded_total, steps: 0, max_steps, page: false }
     }
 
     /// Presupuesto de la pintura de una pagina.
     pub fn for_page(limits: &Limits) -> Budget {
-        Budget { decoded: 0, max_decoded: limits.max_page_bytes, steps: 0, max_steps: limits.max_page_steps }
+        Budget { decoded: 0, max_decoded: limits.max_page_bytes, steps: 0, max_steps: limits.max_page_steps, page: true }
     }
 
     /// Presupuesto de un documento con los limites dados.
@@ -105,13 +107,25 @@ impl Budget {
     /// Cobra `n` bytes decodificados.
     pub fn decoded(&mut self, n: usize) -> Result<(), Error> {
         self.decoded = self.decoded.saturating_add(n as u64);
-        if self.decoded > self.max_decoded { Err(Error::Limit("bytes decodificados del documento")) } else { Ok(()) }
+        if self.decoded <= self.max_decoded {
+            Ok(())
+        } else if self.page {
+            Err(Error::Limit("bytes decodificados de la pagina"))
+        } else {
+            Err(Error::Limit("bytes decodificados del documento"))
+        }
     }
 
     /// Cobra `n` pasos de trabajo.
     pub fn steps(&mut self, n: u64) -> Result<(), Error> {
         self.steps = self.steps.saturating_add(n);
-        if self.steps > self.max_steps { Err(Error::Limit("trabajo del documento")) } else { Ok(()) }
+        if self.steps <= self.max_steps {
+            Ok(())
+        } else if self.page {
+            Err(Error::Limit("trabajo de la pagina"))
+        } else {
+            Err(Error::Limit("trabajo del documento"))
+        }
     }
 
     pub fn decoded_total(&self) -> u64 {

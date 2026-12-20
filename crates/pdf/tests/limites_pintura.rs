@@ -11,8 +11,8 @@ use rsm_pdf::function::Function;
 use rsm_pdf::shading::{Shade, Shading};
 use rsm_pdf::{Document, Error, Limits, NoFonts, Object, Ref, Rendered};
 
-const BUDGET: Error = Error::Limit("trabajo del documento");
-const BYTES: Error = Error::Limit("bytes decodificados del documento");
+const BUDGET: Error = Error::Limit("trabajo de la pagina");
+const BYTES: Error = Error::Limit("bytes decodificados de la pagina");
 
 fn z(data: &[u8]) -> Vec<u8> {
     rsm_codec::deflate::zlib_compress(data)
@@ -588,7 +588,7 @@ fn sampled_functions_are_capped_and_charged() {
     assert_eq!(parse(rsm_pdf::function::MAX_SAMPLES + 8, 1, Limits::default()), Some(Error::Limit("muestras de una funcion")));
     // Un millon de muestras: 1 MB de datos y 4 de muestras, mas que los 3 MB que se permiten.
     let small = Limits { max_decoded_total: 3 << 20, ..Limits::default() };
-    assert_eq!(parse(1 << 20, 8, small.clone()), Some(BYTES));
+    assert_eq!(parse(1 << 20, 8, small.clone()), Some(Error::Limit("bytes decodificados del documento")));
     assert_eq!(parse(1 << 16, 8, small), None);
 }
 
@@ -788,4 +788,314 @@ fn document_caches_are_capped() {
     }
     // Lo que se vacio se vuelve a leer.
     assert_eq!(doc.resolve(&r(10)).unwrap().as_str().map(<[u8]>::len), Some(200 << 10));
+}
+
+// --- Cuarta revision ---
+
+/// Patron de teselas de un punto cuya celda de origen cae fuera de la pagina (`/Matrix` la lleva
+/// 50 puntos por unidad y 5 000 a la izquierda) y que cubre la pagina con teselas de 50 x 50.
+fn offpage_pattern(cell: &[u8], res: &str) -> Vec<u8> {
+    doc_with(
+        b"/Pattern cs /P scn 0 0 100 100 re f",
+        "/Pattern << /P 10 0 R >>",
+        "",
+        &[],
+        &[stream(
+            10,
+            &format!("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Matrix [50 0 0 50 -5000 0] /Resources << {res} >>"),
+            cell,
+        )],
+    )
+}
+
+#[test]
+fn tiles_charge_the_area_they_cover_on_the_page() {
+    // 200 rellenos de celda entera: en cada una de las 4 teselas de la pagina cuestan 200 x 2 500
+    // pixeles, aunque en la tesela de origen (fuera de la pagina) no ocupen nada.
+    let per_tile = 200 * 2500 / rsm_pdf::render::AREA_PER_STEP as u64;
+    let r = render(offpage_pattern(&b"0 0 1 1 re f\n".repeat(200), ""));
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert!(r.work.0 >= 4 * per_tile, "{:?}", r.work);
+    // Las imagenes de la celda, igual (el doble, como al pintarlas fuera de un patron).
+    let img = stream(12, "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray", &[0, 255, 255, 0]);
+    let content = b"/Pattern cs /P scn 0 0 100 100 re f";
+    let cell = b"q 1 0 0 1 0 0 cm /I Do Q\n".repeat(200);
+    let pat =
+        "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Matrix [50 0 0 50 -5000 0] /Resources << /XObject << /I 12 0 R >> >>";
+    let r = render(doc_with(content, "/Pattern << /P 10 0 R >>", "", &[], &[stream(10, pat, &cell), img]));
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert!(r.work.0 >= 8 * per_tile, "{:?}", r.work);
+}
+
+#[test]
+fn tiles_are_charged_before_they_are_recorded() {
+    // Cada tesela en la pagina cuesta 625 pasos, mas de lo que queda: ninguna se graba (las de
+    // los bordes, fuera de la pagina, si).
+    let small = Limits { max_page_steps: 300, ..Limits::default() };
+    let r = render_with(offpage_pattern(b"0 0 1 1 re f", ""), small, 1.0);
+    assert_eq!(r.error, Some(BUDGET));
+    let page = rsm_gfx::Rect::new(0.0, 0.0, 100.0, 100.0);
+    let mut at = vec![(0.0f32, 0.0f32)];
+    for it in &r.list.items {
+        match it {
+            Item::PushTransform(t) => {
+                let (x, y) = *at.last().unwrap();
+                at.push((x + t.e, y + t.f));
+            }
+            Item::PopTransform => {
+                at.pop();
+            }
+            Item::FillPath { path, .. } => {
+                let (x, y) = *at.last().unwrap();
+                let b = path.bounds().translate(x, y).intersect(&page);
+                assert!(b.is_empty(), "tesela grabada en la pagina: {b:?}");
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn resource_categories_are_not_copied() {
+    // Categoria con una entrada de 100 000 numeros: mil `gs` solo copian su entrada.
+    let junk = "0 ".repeat(100_000);
+    let r = render(doc_with(&b"/G gs\n".repeat(1000), &format!("/ExtGState << /G << /LW 2 >> /Junk [{junk}] >>"), "", &[], &[]));
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert!(r.work.1 < 1 << 20, "{:?}", r.work);
+}
+
+#[test]
+fn direct_object_copies_are_charged() {
+    let junk = "0 ".repeat(100_000);
+    let doc = objects(&[obj(10, &format!("<< /A [{junk}] >>"))], &[], Limits::default());
+    let d = doc.resolve(&r(10)).unwrap();
+    let a = d.as_dict().unwrap().get("A").unwrap().clone();
+    let w = doc.work().1;
+    doc.resolve(&a).unwrap();
+    assert!(doc.work().1 - w >= 100_000, "{}", doc.work().1 - w);
+}
+
+#[test]
+fn direct_fonts_are_found_by_name() {
+    // Fuente directa con una clave enorme: mil `Tf` ni la copian ni la comparan.
+    let junk = "0 ".repeat(100_000);
+    let font = format!("<< /Type /Font /Subtype /TrueType /BaseFont /X /Junk [{junk}] >>");
+    let r = render(doc_with(&b"BT /F 12 Tf ET\n".repeat(1000), &format!("/Font << /F {font} >>"), "", &[], &[]));
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert!(r.work.1 < 16 << 20, "{:?}", r.work);
+}
+
+#[test]
+fn direct_fonts_are_remembered_up_to_a_cap() {
+    // Mas fuentes directas que el tope, usadas dos veces: las que no caben se cargan otra vez.
+    let max = rsm_pdf::render::MAX_DIRECT_FONTS;
+    let n = max + 16;
+    let fonts: String = (0..n).map(|i| format!("/F{i} << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> ")).collect();
+    let tfs: String = (0..n).map(|i| format!("BT /F{i} 12 Tf ET\n")).collect::<String>().repeat(2);
+    let r = render(doc_with(tfs.as_bytes(), &format!("/Font << {fonts} >>"), "", &[], &[]));
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert!(r.work.0 >= (n + 16) as u64 * rsm_pdf::render::FONT_STEPS, "{:?}", r.work);
+}
+
+/// Imagen DeviceN de `n` tintas y `side` x `side` pixeles iguales, con una funcion barata.
+fn cheap_devicen(n: usize, side: usize) -> Vec<u8> {
+    let (d, s) = ps_function(2, n);
+    let names: String = (0..n).map(|i| format!("/t{i} ")).collect();
+    let dict = format!(
+        "/Type /XObject /Subtype /Image /Width {side} /Height {side} /ColorSpace [/DeviceN [{names}] /DeviceGray 11 0 R] /BitsPerComponent 8 /Filter /FlateDecode"
+    );
+    doc_with(b"100 0 0 100 0 0 cm /I Do", "/XObject << /I 10 0 R >>", "", &[], &[stream(10, &dict, &z(&vec![3; side * side * n])), stream(11, &d, &s)])
+}
+
+#[test]
+fn wide_devicen_pixels_are_charged() {
+    // Con mas de cuatro tintas cada pixel cuesta un paso, aunque todos sean del mismo color.
+    let r = render(cheap_devicen(5, 512));
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert!(r.work.0 >= 512 * 512, "{:?}", r.work);
+    // Con cuatro, no.
+    let r = render(cheap_devicen(4, 512));
+    assert!(r.work.0 < 512 * 512 / 4, "{:?}", r.work);
+}
+
+#[test]
+fn display_list_memory_is_charged() {
+    // Lo mismo con `f` (graba un elemento) que con `n` (no graba nada): la diferencia es lo que
+    // ocupa lo grabado.
+    let bytes = |content: &[u8]| render(doc_with(content, "", "", &[], &[])).work.1;
+    // Diez mil rectangulos: cada uno, un elemento y sus cuatro puntos como poco.
+    let rects = bytes(&b"0 0 1 1 re f\n".repeat(10_000)) - bytes(&b"0 0 1 1 re n\n".repeat(10_000));
+    let per = rsm_pdf::render::LIST_ITEM_BYTES as u64 + 4 * 8;
+    assert!(rects >= 10_000 * per, "{rects}");
+    // Un trazado de 200 000 puntos.
+    let path = |end: &str| format!("0 0 m\n{}{end}\n", "1 1 l 0 0 l\n".repeat(100_000));
+    let points = bytes(path("f").as_bytes()) - bytes(path("n").as_bytes());
+    assert!(points >= 200_000 * 8, "{points}");
+}
+
+#[test]
+fn page_budget_errors_name_the_page() {
+    let small = Limits { max_page_steps: 10, ..Limits::default() };
+    let r = render_with(doc_with(&b"0 0 100 100 re f\n".repeat(10), "", "", &[], &[]), small, 1.0);
+    assert_eq!(r.error, Some(Error::Limit("trabajo de la pagina")));
+}
+
+#[test]
+fn sampled_evaluation_is_charged() {
+    // Sombreado de tipo 1 con una funcion muestreada de dos entradas: cada evaluacion interpola
+    // cuatro esquinas.
+    let side = rsm_pdf::shading::FUNCTION_SIDE as u64;
+    let doc = objects(
+        &[obj(10, "<< /ShadingType 1 /ColorSpace /DeviceGray /Function 11 0 R >>")],
+        &[stream(11, "/FunctionType 0 /Domain [0 1 0 1] /Range [0 1] /Size [2 2] /BitsPerSample 8", &[0, 255, 255, 0])],
+        Limits::default(),
+    );
+    let w = doc.work().0;
+    Shading::parse(&doc, &r(10), None).unwrap();
+    assert!(doc.work().0 - w >= 5 * side * side, "{}", doc.work().0 - w);
+}
+
+#[test]
+fn postscript_parsing_is_charged() {
+    let (d, s) = ps_function(40_000, 1);
+    let doc = objects(&[], &[stream(10, &d, &s)], Limits::default());
+    let w = doc.work().0;
+    Function::parse(&doc, &r(10)).unwrap();
+    assert!(doc.work().0 - w >= 40_000, "{}", doc.work().0 - w);
+}
+
+#[test]
+fn function_work_is_charged_after_each_operator() {
+    // Cada relleno convierte su color con una funcion de 60 000 operaciones: la cuenta se pasa
+    // aunque ningun otro cobro mire las funciones.
+    let (d, s) = ps_function(60_000, 1);
+    let content = [b"/C cs 0.5 scn\n".as_slice(), &b"0 0 1 1 re f\n".repeat(5000)].concat();
+    let r = render(doc_with(&content, "/ColorSpace << /C [/Separation /a /DeviceGray 11 0 R] >>", "", &[], &[stream(11, &d, &s)]));
+    assert_eq!(r.error, Some(BUDGET));
+}
+
+#[test]
+fn cff_analysis_is_charged() {
+    let d = cff_same_sid(16 << 10, 4000);
+    let info = rsm_pdf::fontfile::cff_info(&d).unwrap();
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /X /FontDescriptor 11 0 R >>";
+    let pdf = doc_with(
+        b"BT /F 10 Tf ET",
+        "/Font << /F 10 0 R >>",
+        "",
+        &[obj(10, font), obj(11, "<< /Type /FontDescriptor /FontName /X /Flags 32 /FontFile3 12 0 R >>")],
+        &[stream(12, "/Subtype /Type1C", &d)],
+    );
+    let r = render(pdf);
+    let want = rsm_pdf::render::FONT_STEPS + d.len() as u64 / 16 + info.work / 16;
+    assert!(r.work.0 >= want, "{:?} < {want}", r.work);
+}
+
+#[test]
+fn stroked_text_is_charged() {
+    // Texto en modo 1 (trazado) a 80 puntos: cada glifo cuesta su area; en modo 3 (invisible), no.
+    let text = |mode: u8| format!("BT {mode} Tr /F 80 Tf 0 10 Td (AAAAAAAAAA) Tj ET").into_bytes();
+    let prog = common::fonts::truetype();
+    let stroked = render_with(truetype_page(&prog, &text(1), false), Limits::default(), 4.0);
+    let hidden = render_with(truetype_page(&prog, &text(3), false), Limits::default(), 4.0);
+    assert!(stroked.error.is_none(), "{:?}", stroked.error);
+    assert!(stroked.work.0 >= hidden.work.0 + 10_000, "{:?} {:?}", stroked.work, hidden.work);
+}
+
+#[test]
+fn mesh_vertex_colors_are_charged_as_they_are_read() {
+    // 100 000 vertices con una funcion de 1 000 operaciones: se corta a los pocos miles, no al
+    // final de la malla.
+    let (fd, fs) = ps_function(1000, 1);
+    let data: Vec<u8> = (0..100_000u32).flat_map(|i| [0, (i % 3 * 10) as u8, (i % 7) as u8, 0]).collect();
+    let l = Limits { max_steps: 4_000_000, ..Limits::default() };
+    let doc = objects(
+        &[],
+        &[
+            stream(
+                10,
+                "/ShadingType 4 /ColorSpace /DeviceGray /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 100 0 100 0 1] /Function 11 0 R",
+                &data,
+            ),
+            stream(11, &fd, &fs),
+        ],
+        l,
+    );
+    assert!(Shading::parse(&doc, &r(10), None).is_err());
+    assert!(doc.work().0 < 2 * 4_000_000, "{:?}", doc.work());
+}
+
+#[test]
+fn eviction_keeps_failures() {
+    // El objeto 10 no esta donde dice la tabla (que lo manda a la cadena del 20): leerlo cuesta
+    // recorrer esa cadena, y el fallo se recuerda aunque las caches se vacien.
+    let l = Limits { max_cache_bytes: 1 << 20, ..Limits::default() };
+    let objs: Vec<_> = (0..8).map(|i| obj(20 + i, &format!("({})", "x".repeat(300 << 10)))).chain([obj(10, "[1 2 3]")]).collect();
+    let mut pdf = doc_with(b"", "", "", &objs, &[]);
+    let at10 = pdf.windows(9).position(|x| x == b"\n10 0 obj").unwrap() + 1;
+    pdf[at10 + 7] = b'X';
+    let at20 = pdf.windows(9).position(|x| x == b"\n20 0 obj").unwrap() + 1;
+    let entry = format!("{at10:010} 00000 n ");
+    let line = pdf.windows(entry.len()).rposition(|x| x == entry.as_bytes()).unwrap();
+    pdf[line..line + 10].copy_from_slice(format!("{at20:010}").as_bytes());
+    let doc = Document::open(pdf, l).unwrap();
+    assert!(doc.get(Ref::new(10, 0)).is_err());
+    for i in 0..8 {
+        doc.get(Ref::new(20 + i, 0)).unwrap();
+    }
+    let w = doc.work();
+    assert!(doc.get(Ref::new(10, 0)).is_err());
+    assert_eq!(doc.work(), w);
+}
+
+#[test]
+fn pages_do_not_pay_for_earlier_function_work() {
+    // Lo que se evaluo fuera de una pintura no se cobra a la siguiente.
+    let (d, s) = ps_function(60_000, 1);
+    let pdf = doc_with(b"0 0 1 1 re f", "", "", &[], &[stream(10, &d, &s)]);
+    let doc = Document::open(pdf, Limits::default()).unwrap();
+    let f = Function::parse(&doc, &r(10)).unwrap();
+    let mut out = Vec::new();
+    for _ in 0..100 {
+        f.eval(&[0.5], &mut out);
+    }
+    let page = doc.pages().unwrap().remove(0);
+    let r = doc.render(&page, 1.0, &NoFonts);
+    assert!(r.work.0 < 100_000, "{:?}", r.work);
+}
+
+/// Calibracion, contando pasos: veinte mil rellenos de pagina entera a 8 pixeles por punto
+/// (640 000 pixeles cada uno) se cortan hacia los 1 250.
+#[test]
+fn full_page_fills_are_calibrated() {
+    let r = render_with(doc_with(&b"0 0 100 100 re f\n".repeat(20_000), "", "", &[], &[]), Limits::default(), 8.0);
+    assert_eq!(r.error, Some(BUDGET));
+    assert!((1000..1500).contains(&fills(&r)), "{}", fills(&r));
+}
+
+#[test]
+fn operators_are_calibrated() {
+    // Tres millones de operadores baratos pasan del tope de la pagina.
+    let r = render(doc_with(&b"n ".repeat(3_000_000), "", "", &[], &[]));
+    assert_eq!(r.error, Some(Error::Limit("operadores de la pagina")));
+}
+
+#[test]
+fn tiles_never_overflow_the_list() {
+    // Celda de 600 000 rellenos diminutos y 16 teselas en la pagina: la lista se corta antes de
+    // grabar la tesela que no cabe.
+    let pdf = doc_with(
+        b"/Pattern cs /P scn 0 0 100 100 re f",
+        "/Pattern << /P 10 0 R >>",
+        "",
+        &[],
+        &[stream(
+            10,
+            "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Matrix [25 0 0 25 0 0] /Filter /FlateDecode",
+            &z(&b"0 0 0.01 0.01 re f\n".repeat(600_000)),
+        )],
+    );
+    let r = render(pdf);
+    assert_eq!(r.error, Some(Error::Limit("elementos de la pagina")));
+    assert!(r.list.items.len() <= rsm_pdf::render::MAX_ITEMS, "{}", r.list.items.len());
 }

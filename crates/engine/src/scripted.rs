@@ -207,7 +207,7 @@ impl Doc {
                 }
                 if Url::parse(&r.url).is_ok_and(|u| crate::view::allowed(&u) && matches!(u.scheme(), "http" | "https")) {
                     (n, bytes) = (n + 1, bytes + size);
-                    host.fetch_keepalive(script::fetch_request(&r), r.connect_src.clone());
+                    host.fetch_keepalive(script::fetch_request(&r), r.csp_src.clone());
                 }
             }
         }
@@ -468,7 +468,16 @@ impl Doc {
             host.idb_send(ctx, data);
         }
         for (target, url, replace, user_gesture) in q.window_navs {
-            let req = NavigationRequest { url, method: "GET", body: None, content_type: None, disposition: Disposition::CurrentTab, user_gesture, replace };
+            let req = NavigationRequest {
+                url,
+                method: "GET",
+                body: None,
+                content_type: None,
+                disposition: Disposition::CurrentTab,
+                user_gesture,
+                replace,
+                form: false,
+            };
             host.navigate_frame(Some(target), "", req);
         }
         if q.reload {
@@ -502,8 +511,16 @@ impl Doc {
                 host.warn("envio de formulario bloqueado: el marco esta aislado sin allow-forms", "");
                 continue;
             }
-            let req =
-                NavigationRequest { url: n.url, method, body, content_type: n.content_type, disposition, user_gesture: n.user_gesture, replace: n.replace };
+            let req = NavigationRequest {
+                url: n.url,
+                method,
+                body,
+                content_type: n.content_type,
+                disposition,
+                user_gesture: n.user_gesture,
+                replace: n.replace,
+                form: n.form,
+            };
             self.go(host, Some(&target), req);
         }
         if q.scrolled {
@@ -542,8 +559,8 @@ impl Doc {
         let blocks = r.destination == w::Destination::Script;
         let integrity = Some(r.integrity.clone()).filter(|i| !trim(i).is_empty());
         let req = script::fetch_request(&r);
-        if !r.connect_src.is_empty() {
-            self.script_csp.insert(sid, r.connect_src.clone());
+        if !r.csp_src.is_empty() {
+            self.script_csp.insert(sid, r.csp_src.clone());
         }
         self.start(host, req, Fetch::Script(sid, blocks, integrity));
     }

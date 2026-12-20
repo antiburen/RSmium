@@ -40,6 +40,8 @@ enum Drag {
     Media(NodeId, Part),
     /// Tirador de una barra: elemento, si es la vertical, barra y punto de agarre.
     Bar(NodeId, bool, Bar, f32),
+    /// Borde entre marcos de un `<frameset>`.
+    Frameset(crate::frameset::Gap),
 }
 
 #[derive(Default)]
@@ -300,6 +302,8 @@ impl Doc {
         let text = doc.get(h.node).is_some_and(|n| n.as_text().is_some()) && st.as_ref().is_some_and(|s| s.misc.user_select != UserSelect::None);
         let cursor = if h.scrollbar {
             Cursor::Arrow
+        } else if let Some(g) = self.frameset_gap(h.element, x, y) {
+            g.cursor()
         } else {
             own.unwrap_or(if link.is_some() {
                 Cursor::Hand
@@ -445,6 +449,11 @@ impl Doc {
         if h.scrollbar {
             self.input.pressed = None;
             return self.press_bar(h.element, x, y);
+        }
+        if let Some(g) = self.frameset_gap(h.element, x, y) {
+            self.input.pressed = None;
+            self.input.drag = Drag::Frameset(g);
+            return;
         }
         self.input.pressed = Some(h.element);
         if !self.dispatch(h.element, DomEvent::Mouse { kind: "mousedown", x, y, button: 0, clicks }) {
@@ -595,9 +604,13 @@ impl Doc {
     }
 
     fn drag(&mut self, x: f32, y: f32) {
+        if let Drag::Frameset(g) = &self.input.drag {
+            let g = g.clone();
+            return self.frameset_drag(&g, x, y);
+        }
         let doc = self.dom.doc();
         match self.input.drag {
-            Drag::None => {}
+            Drag::None | Drag::Frameset(_) => {}
             Drag::Select => {
                 if let (Some(p), Some(s)) = (self.view.layout.position_at(doc, x, y), self.view.selection)
                     && p != s.focus
@@ -817,7 +830,16 @@ impl Doc {
         self.go(
             host,
             target,
-            NavigationRequest { url: url.into_string(), method: "GET", body: None, content_type: None, disposition, user_gesture: true, replace: false },
+            NavigationRequest {
+                url: url.into_string(),
+                method: "GET",
+                body: None,
+                content_type: None,
+                disposition,
+                user_gesture: true,
+                replace: false,
+                form: false,
+            },
         );
     }
 
@@ -886,6 +908,10 @@ impl Doc {
         if self.frame.as_ref().is_some_and(|f| f.forms_blocked) {
             return host.warn("envio de formulario bloqueado: el marco esta aislado sin allow-forms", "");
         }
+        // CSP `form-action` (sin respaldo de `default-src`), tambien sin JS: negada, no se envia.
+        if Url::parse(&s.url).is_ok_and(|u| !self.csp_allows(host, "form-action", crate::page::FORM_ACTION, &u)) {
+            return;
+        }
         self.report_submission(host, form);
         let target = s.target.clone().or(self.default_target.clone());
         let blank = target.as_deref().is_some_and(|t| trim(t).eq_ignore_ascii_case("_blank"));
@@ -897,6 +923,7 @@ impl Doc {
             disposition: if blank { Disposition::ForegroundTab } else { Disposition::CurrentTab },
             user_gesture: true,
             replace: false,
+            form: true,
         };
         self.go(host, target.as_deref(), req);
     }

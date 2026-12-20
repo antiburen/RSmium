@@ -77,7 +77,7 @@ pub struct FetchRequest {
     pub redirect: RedirectMode,
     pub referrer_policy: ReferrerPolicy,
     /// Fuentes de `connect-src` del documento para las redirecciones (ver `ToBrowser::Fetch`).
-    pub connect_src: Vec<Vec<String>>,
+    pub csp_src: Vec<Vec<String>>,
 }
 
 impl FetchRequest {
@@ -93,7 +93,7 @@ impl FetchRequest {
             cache: CacheMode::Default,
             redirect: RedirectMode::Follow,
             referrer_policy: ReferrerPolicy::Default,
-            connect_src: Vec::new(),
+            csp_src: Vec::new(),
         }
     }
 }
@@ -109,6 +109,8 @@ pub struct NavigationRequest {
     /// Lo comprueba el navegador contra la entrada real que envio.
     pub user_gesture: bool,
     pub replace: bool,
+    /// Envio de un formulario (`form-action`).
+    pub form: bool,
 }
 
 /// Servicios del proceso renderer para el motor. Todo es asincrono: las respuestas llegan
@@ -210,7 +212,7 @@ pub struct FrameNavigation {
     pub sandbox: u32,
     pub referrer_policy: ReferrerPolicy,
     pub replace: bool,
-    pub no_scrollbars: bool,
+    pub look: rsm_protocol::FrameLook,
 }
 
 /// Lo que el navegador decidio de una pagina que es un marco.
@@ -225,7 +227,7 @@ pub struct FrameContext {
     pub sandbox: u32,
     pub name: String,
     pub cookies_blocked: bool,
-    pub no_scrollbars: bool,
+    pub look: rsm_protocol::FrameLook,
 }
 
 /// Motor de una pagina. Los metodos por defecto no hacen nada.
@@ -241,6 +243,16 @@ pub trait PageEngine {
     fn fetch_response(&mut self, host: &mut dyn EngineHost, id: RequestId, head: &ResponseHead) {}
     fn fetch_data(&mut self, host: &mut dyn EngineHost, id: RequestId, data: &[u8]) {}
     fn fetch_end(&mut self, host: &mut dyn EngineHost, id: RequestId, error: Option<NetErrorCode>) {}
+    /// Tiempos de Resource Timing de una respuesta (antes de `fetch_response`) o el fin de su
+    /// cuerpo (antes de `fetch_end`).
+    fn resource_timing(
+        &mut self,
+        host: &mut dyn EngineHost,
+        id: RequestId,
+        timing: Option<&rsm_protocol::ResourceTiming>,
+        body: Option<&rsm_protocol::BodyTiming>,
+    ) {
+    }
     /// El navegador no siguio una redireccion de `id` por la CSP; `blocked`: el origen negado.
     fn fetch_blocked(&mut self, host: &mut dyn EngineHost, id: RequestId, blocked: &str) {}
     /// Novedad de un WebSocket del documento actual.

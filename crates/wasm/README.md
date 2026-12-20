@@ -21,6 +21,9 @@ Ninguna (solo `std`). `#![forbid(unsafe_code)]`.
   de tamano como los de los navegadores (`limits.rs`). Ninguna reserva depende de una cuenta declarada sin
   comprobar antes que caben esos bytes.
 - GC: el monton tiene tope (`MAX_GC_HEAP_BYTES`) y se comprueba antes de reservar; el recolector no recursa.
+- `MemoryBudget` (compartido por proceso) cubre memorias, tablas y monton de GC: se cobra antes de reservar
+  y se devuelve al crecer que falla, al recolectar, al soltar el `Store` y cuando una instanciacion falla
+  sin dejar escapar nada (antes de los segmentos de tablas importadas y de la funcion de inicio).
   Lo que el anfitrion guarde de `Val::AnyRef` debe protegerlo con `Store::gc_root`.
 - Excepciones heredadas y `exnref` no se mezclan en un modulo (como exige la propuesta).
 - Ejecucion: cada acceso a memoria y tabla se comprueba; llamadas sin recursion de Rust (marcos en el

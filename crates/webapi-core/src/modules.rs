@@ -346,7 +346,7 @@ fn fetch_entry(cx: &Cx, url: &Url, json: bool, options: Rc<Options>, integrity: 
         if !crate::csp::check_connect(cx, url) {
             return refuse(format!("Refused to load the JSON module '{}' because it violates the Content Security Policy.", url.as_str()));
         }
-    } else if !cx.page.borrow().scripts.policies.iter().all(|p| p.allows_url(url, &doc_url, &options.nonce, options.parser_inserted)) {
+    } else if !crate::csp::check(cx, "script-src-elem", url.as_str(), |p| p.allows_url(url, &doc_url, &options.nonce, options.parser_inserted)) {
         return refuse(format!("Refused to load the script '{}' because it violates the Content Security Policy.", url.as_str()));
     }
     let integrity = integrity.or_else(|| cx.page.borrow().scripts.modules.import_map.integrity.get(url.as_str()).cloned()).unwrap_or_default();
@@ -362,9 +362,10 @@ fn fetch_entry(cx: &Cx, url: &Url, json: bool, options: Rc<Options>, integrity: 
         referrer_policy: options.referrer_policy.clone(),
         integrity,
         keepalive: false,
-        destination: Destination::Module,
+        // Un JSON se pide como dato (`connect-src` tambien en el navegador).
+        destination: if json { Destination::Empty } else { Destination::Module },
         // Los modulos JSON los rige `connect-src`, tambien en cada redireccion.
-        connect_src: if json { crate::csp::connect_lists(cx) } else { Vec::new() },
+        csp_src: if json { crate::csp::connect_lists(cx) } else { crate::csp::script_lists(cx, &options.nonce) },
     };
     let Some(id) = cx.host().fetch(req) else { return refuse(format!("Failed to fetch module '{}'.", url.as_str())) };
     let entry = push_entry(cx, Load::Loading, depth, json, options);
@@ -725,12 +726,32 @@ fn essence(content_type: &str) -> String {
     content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase()
 }
 
+/// Si `id` es la descarga de un modulo: si es JSON.
+pub(crate) fn transfer_is_json(cx: &Cx, id: RequestId) -> Option<bool> {
+    let p = cx.page.borrow();
+    let t = p.scripts.modules.transfers.get(&id)?;
+    p.scripts.modules.entries.get(t.entry).map(|e| e.json)
+}
+
 /// Cabecera de una respuesta: devuelve si era de un modulo.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn fetch_head(cx: &Cx, id: RequestId, head: &ResponseHead) -> bool {
+    // Tras una redireccion, la URL final tiene que estar permitida (`script-src`, o
+    // `connect-src` si es JSON) antes de evaluar nada.
+    let who = {
+        let p = cx.page.borrow();
+        let st = &p.scripts.modules;
+        st.transfers.get(&id).and_then(|t| st.entries.get(t.entry)).map(|e| (e.json, e.options.nonce.clone()))
+    };
+    let Some((json, nonce)) = who else { return false };
+    let blocked = head.redirected
+        && !head.url.is_empty()
+        && Url::parse(&head.url)
+            .is_ok_and(|u| if json { !crate::csp::check_connect(cx, &u) } else { !crate::csp::check_script_redirect(cx, &head.url, &nonce) });
     let mut p = cx.page.borrow_mut();
     let Some(t) = p.scripts.modules.transfers.get_mut(&id) else { return false };
-    t.status = head.status;
+    // Negada: como una respuesta de error.
+    t.status = if blocked { 0 } else { head.status };
     t.mime = head.headers.iter().find(|h| h.0.eq_ignore_ascii_case("content-type")).map(|h| essence(&h.1)).unwrap_or_default();
     if !head.url.is_empty() {
         t.url = head.url.clone();

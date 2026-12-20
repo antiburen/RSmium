@@ -10,6 +10,7 @@
 pub mod cache;
 mod clear;
 mod client;
+mod client_hints;
 mod connect;
 pub mod cookies;
 mod decode;
@@ -19,6 +20,7 @@ mod h1;
 mod h2;
 pub mod headers;
 pub mod hsts;
+pub mod orb;
 mod policy;
 mod pool;
 mod request;
@@ -26,12 +28,16 @@ mod response;
 mod schemes;
 mod store;
 pub mod time;
+pub mod timing;
 pub mod ws;
 mod wsframe;
 
 pub use clear::ClearFilter;
 pub use client::{Client, Config, Proxy};
+pub use client_hints::ClientHints;
 pub use connect::address_space;
+#[cfg(feature = "pruebas")]
+pub use connect::test_public_port;
 pub use error::{BlockReason, CertErrorKind, NetError, TimeoutPhase};
 pub use headers::Headers;
 pub use policy::{CHROME_MAJOR, compute_referrer, default_user_agent};
@@ -39,6 +45,7 @@ pub use request::{AddressSpace, Body, CacheMode, CredentialsMode, Destination, M
 pub use response::{Canceller, ContentRange, Event, Fetch, HttpVersion, ResponseHead, ResponseType, SecurityInfo};
 pub use rsm_sys::tls::{CertificateInfo, ConnectionInfo, TlsVersion};
 pub use schemes::{DataUrl, parse_data_url};
+pub use timing::{BodyTiming, Timing};
 pub use ws::{
     MAX_MESSAGE as WS_MAX_MESSAGE, MAX_QUEUED_OUT as WS_MAX_QUEUED_OUT, SendError as WsSendError, WebSocket, WsController, WsEvent, WsRequest,
     valid_close_code as ws_valid_close_code,

@@ -92,15 +92,22 @@ fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
                     return;
                 }
                 // Documento con su CSP en la cabecera, que el navegador conoce.
-                let csp = if path == "/csp" { "Content-Security-Policy: connect-src 'self'\r\n" } else { "" };
+                let csp = match path.as_str() {
+                    "/csp" => "Content-Security-Policy: connect-src 'self'; img-src 'self'\r\n",
+                    "/csp-ro" => "Content-Security-Policy-Report-Only: connect-src 'self'\r\n",
+                    "/csp-form" => "Content-Security-Policy: form-action 'self'\r\n",
+                    _ => "",
+                };
                 let (ct, body): (&str, Vec<u8>) = match path.as_str() {
-                    "/csp" => ("text/html; charset=utf-8", b"<html><title>csp</title></html>".to_vec()),
+                    "/csp" | "/csp-ro" | "/csp-form" => ("text/html; charset=utf-8", b"<html><title>csp</title></html>".to_vec()),
                     "/" => (
                         "text/html; charset=utf-8",
                         b"<html><head><title>Prueba local</title></head><body>Hola RSmium desde el servidor local</body></html>".to_vec(),
                     ),
                     "/ocupada" => ("text/html; charset=utf-8", BUSY.as_bytes().to_vec()),
-                    "/secreto" => ("text/html", b"SECRETO-DE-OTRO-ORIGEN".to_vec()),
+                    // Un documento HTML de verdad: ORB lo bloquea. (Un texto sin marcas servido como
+                    // HTML pasaria, como en Chrome: riesgo aceptado en docs/estado/net.md.)
+                    "/secreto" => ("text/html", b"<!doctype html><title>x</title><p>SECRETO-DE-OTRO-ORIGEN".to_vec()),
                     "/dato.txt" => ("text/plain", b"dato publico".to_vec()),
                     _ => ("text/plain", b"no encontrado".to_vec()),
                 };
@@ -123,7 +130,11 @@ fn net() -> NetContext {
 }
 
 fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
-    let cfg = HostConfig {
+    processes_with(entry, env, |_| {})
+}
+
+fn processes_with(entry: &str, env: Vec<(OsString, OsString)>, tweak: impl FnOnce(&mut HostConfig)) -> Processes {
+    let mut cfg = HostConfig {
         launch_args: [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
         launch_env: env,
         ping_interval: Duration::from_millis(300),
@@ -131,6 +142,7 @@ fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
         gpu: gpu_on(),
         ..HostConfig::default()
     };
+    tweak(&mut cfg);
     Processes::new(cfg, fonts(), Arc::new(|| {}))
 }
 
@@ -319,7 +331,7 @@ fn fetch(page: u32, doc: u64, request: u32, url: &str, headers: Vec<(String, Str
         redirect: RedirectMode::Follow,
         referrer_policy: ReferrerPolicy::UnsafeUrl,
         keepalive: false,
-        connect_src: Vec::new(),
+        csp_src: Vec::new(),
     }
 }
 
@@ -491,10 +503,12 @@ fn hostile_main() -> ! {
             let own = vec![vec!["'self'".to_string()]];
             let mk = |request: u32, doc: u64, to: &str, keepalive: bool, lists: Vec<Vec<String>>| {
                 let mut m = fetch(page, doc, request, &format!("{base}redir?a={target}/{to}"), vec![]);
-                if let ToBrowser::Fetch { mode, keepalive: k, connect_src, method, body, .. } = &mut m {
+                if let ToBrowser::Fetch { mode, keepalive: k, csp_src, method, body, destination, .. } = &mut m {
+                    // Como un `fetch` de la pagina: lo rige `connect-src`.
+                    *destination = Destination::Empty;
                     *mode = RequestMode::NoCors;
                     *k = keepalive;
-                    *connect_src = lists;
+                    *csp_src = lists;
                     if keepalive {
                         *method = "POST".into();
                         *body = Some(rsm_protocol::Bytes(b"x".to_vec()));
@@ -507,7 +521,9 @@ fn hostile_main() -> ! {
             // Sin listas del renderer: rige la cabecera del documento, que el navegador conoce.
             send(&mk(3, doc, "sin-listas", false, Vec::new()));
             let mut direct = fetch(page, doc, 4, &format!("{target}/directa"), vec![]);
-            if let ToBrowser::Fetch { mode, .. } = &mut direct {
+            // Un renderer que miente: sin listas y como imagen. Rige `img-src` de la cabecera.
+            if let ToBrowser::Fetch { mode, destination, .. } = &mut direct {
+                *destination = Destination::Image;
                 *mode = RequestMode::NoCors;
             }
             send(&direct);
@@ -517,7 +533,14 @@ fn hostile_main() -> ! {
             while let Ok(b) = chan.recv() {
                 match ToRenderer::decode(&b) {
                     Ok(ToRenderer::NetBlocked { request, blocked: o, .. }) => blocked.push(format!("{request}:{o}")),
-                    Ok(ToRenderer::NetEnd { .. }) => ended += 1,
+                    Ok(ToRenderer::NetEnd { .. }) => {
+                        ended += 1;
+                        // Las cuatro acabaron: la prueba ya puede navegar (antes navegaba tras un
+                        // plazo fijo, y con el equipo cargado alguna aun no habia contestado).
+                        if ended == 4 {
+                            send(&report("listas".into()));
+                        }
+                    }
                     Ok(ToRenderer::LoadDocument { doc: d, .. }) => {
                         next = d;
                         send(&mk(5, doc, "retirada", true, own.clone()));
@@ -530,6 +553,43 @@ fn hostile_main() -> ! {
             blocked.sort();
             let message = format!("negadas {} fin {ended}", blocked.join(","));
             send(&ToBrowser::Console { page, doc: next, level: ConsoleLevel::Log, message, source: String::new(), line: 0 });
+        }
+        // Un documento con CSP de solo aviso: el navegador no bloquea nada con ella.
+        "csp_ro" => {
+            let target = format!("http://127.0.0.1:{port2}");
+            let base = url.trim_end_matches("csp-ro").to_string();
+            let mut a = fetch(page, doc, 1, &format!("{base}redir?a={target}/ro-salto"), vec![]);
+            let mut b = fetch(page, doc, 2, &format!("{target}/ro-directa"), vec![]);
+            for m in [&mut a, &mut b] {
+                if let ToBrowser::Fetch { mode, destination, .. } = m {
+                    *destination = Destination::Empty;
+                    *mode = RequestMode::NoCors;
+                }
+            }
+            send(&a);
+            send(&b);
+        }
+        // `form-action` en el navegador: un envio directo a otro sitio, uno a una redireccion
+        // abierta del propio origen y el mismo envio sin marcar como formulario (un renderer que
+        // miente: la segunda barrera no lo ve).
+        "csp_form" => {
+            let target = format!("http://127.0.0.1:{port2}");
+            let base = url.trim_end_matches("csp-form").to_string();
+            let nav = |to: String, form: bool| ToBrowser::Navigate {
+                page,
+                doc,
+                url: to,
+                method: "POST".into(),
+                body: Some(rsm_protocol::Bytes(b"a=1".to_vec())),
+                content_type: Some("application/x-www-form-urlencoded".into()),
+                disposition: rsm_protocol::Disposition::CurrentTab,
+                user_gesture: false,
+                replace: false,
+                form,
+            };
+            send(&nav(format!("{target}/directo"), true));
+            send(&nav(format!("{base}redir?a={target}/salto"), true));
+            send(&nav(format!("{target}/sin-marcar"), false));
         }
         "doc_futuro" => {
             send(&fetch(page, doc + 5, 1, "https://example.org/", vec![]));
@@ -555,7 +615,11 @@ fn hostile_main() -> ! {
             }
         }
         "ws_duplicado" => {
-            let open = |socket| ToBrowser::WsOpen { page, doc, socket, url: "ws://127.0.0.1:1/".into(), protocols: vec![] };
+            // A un servidor que acepta y no contesta: la primera sigue abierta cuando llega la
+            // segunda, por mucho que tarde (con un puerto cerrado, si la segunda llegaba despues
+            // del fallo de la primera ya no era repetida y nadie expulsaba al renderer).
+            let url = format!("ws://127.0.0.1:{port2}/");
+            let open = |socket| ToBrowser::WsOpen { page, doc, socket, url: url.clone(), protocols: vec![] };
             send(&open(1));
             send(&open(1));
         }
@@ -633,18 +697,28 @@ fn hostile_main() -> ! {
 }
 
 fn hostile(scenario: &str, extra: Vec<(OsString, OsString)>) -> (Processes, u32, NetContext) {
+    hostile_with(scenario, extra, |_| {})
+}
+
+fn hostile_with(scenario: &str, extra: Vec<(OsString, OsString)>, tweak: impl FnOnce(&mut HostConfig)) -> (Processes, u32, NetContext) {
     let (port, _) = server();
     let mut env = vec![("RSM_HOSTIL".into(), scenario.into())];
     env.extend(extra);
     let net = net();
-    let mut p = processes("hostile_child_entry", env);
+    let mut p = processes_with("hostile_child_entry", env, tweak);
     let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
     (p, page, net)
 }
 
 fn expect_killed(scenario: &str) -> Vec<String> {
-    let (mut p, page, _) = hostile(scenario, vec![]);
-    let evs = pump_until(&mut p, Duration::from_secs(20), |e| matches!(e, PageEvent::Gone { .. }));
+    expect_killed_with(scenario, vec![], |_| {})
+}
+
+/// Espera a que el navegador mate al renderer. El plazo solo corta un cuelgue: termina en cuanto
+/// llega el aviso, tarde lo que tarde la maquina.
+fn expect_killed_with(scenario: &str, extra: Vec<(OsString, OsString)>, tweak: impl FnOnce(&mut HostConfig)) -> Vec<String> {
+    let (mut p, page, _) = hostile_with(scenario, extra, tweak);
+    let evs = pump_until(&mut p, Duration::from_secs(120), |e| matches!(e, PageEvent::Gone { .. }));
     let gone = evs.iter().find_map(|e| match e {
         PageEvent::Gone { page: x, reason } if *x == page => Some(reason.clone()),
         _ => None,
@@ -727,8 +801,10 @@ fn retired_document_writes_with_its_own_origin() {
     // referente).
     let asked =
         |prefix: &str| log1.lock().unwrap().iter().filter(|l| l.split_whitespace().nth(1).is_some_and(|p| p.starts_with(prefix))).cloned().collect::<Vec<_>>();
+    // Se espera a la primera (cada peticion va en su hilo y llegan en cualquier orden: con el equipo
+    // cargado, al llegar otra la primera aun podia no haber salido).
     let end = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < end && asked("/ka-").is_empty() {
+    while Instant::now() < end && asked("/ka-1").is_empty() {
         pump_until(&mut p, Duration::from_millis(100), |_| false);
     }
     pump_until(&mut p, Duration::from_millis(500), |_| false);
@@ -778,7 +854,10 @@ fn connect_src_blocks_redirects_before_connecting() {
     let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "csp_redir".into()), ("RSM_PUERTO2".into(), target.to_string().into())]);
     let url = format!("http://127.0.0.1:{port}/csp");
     let (page, _) = load(&mut p, &net, &url);
-    pump_until(&mut p, Duration::from_secs(2), |_| false);
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && !p.console(page).iter().any(|l| l.contains("listas")) {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
     // Navega (el mismo sitio): la ultima peticion sale del documento retirado.
     let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap())).collect().unwrap();
     let doc = p.load_document(page, &head, String::new(), 1).unwrap();
@@ -795,6 +874,55 @@ fn connect_src_blocks_redirects_before_connecting() {
     assert!(said.contains(&format!("negadas 1:{origin},2:{origin},3:{origin} fin 4")), "{said}");
     assert!(target_log.lock().unwrap().is_empty(), "el destino negado recibio: {:?}", target_log.lock().unwrap());
     assert!(p.violations.is_empty(), "{:?}", p.violations);
+    p.close_page(page);
+}
+
+/// `Content-Security-Policy-Report-Only` nunca bloquea en el navegador: ni la peticion directa ni
+/// la redireccion a un destino que negaria.
+#[test]
+fn report_only_csp_never_blocks_in_the_browser() {
+    let (target, target_log) = server();
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "csp_ro".into()), ("RSM_PUERTO2".into(), target.to_string().into())]);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/csp-ro"));
+    let asked = |path: &str| target_log.lock().unwrap().iter().any(|l| l.starts_with(&format!("GET {path} ")));
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && !(asked("/ro-salto") && asked("/ro-directa")) {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    assert!(asked("/ro-salto") && asked("/ro-directa"), "{:?}", target_log.lock().unwrap());
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+    p.close_page(page);
+}
+
+/// `form-action` de la cabecera en el navegador: el envio directo a un destino negado no navega;
+/// el que pasa por una redireccion lleva la comprobacion de cada salto. Lo que el renderer no
+/// marca como formulario no se comprueba aqui (segunda barrera).
+#[test]
+fn form_action_in_the_browser() {
+    let (target, _) = server();
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "csp_form".into()), ("RSM_PUERTO2".into(), target.to_string().into())]);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/csp-form"));
+    let mut navs = Vec::new();
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && navs.len() < 2 {
+        for e in pump_until(&mut p, Duration::from_millis(100), |_| false) {
+            if let PageEvent::Navigate { nav, .. } = e {
+                navs.push(nav);
+            }
+        }
+    }
+    pump_until(&mut p, Duration::from_millis(500), |_| false);
+    let paths: Vec<String> = navs.iter().map(|n| n.url.path().to_string()).collect();
+    assert!(!paths.iter().any(|u| u == "/directo"), "{paths:?}");
+    let salto = navs.iter().find(|n| n.url.path() == "/redir").expect("el envio por la redireccion");
+    let check = salto.form_check.clone().expect("con su comprobacion de saltos");
+    assert!(!(check.0)(&Url::parse(&format!("http://127.0.0.1:{target}/salto")).unwrap()));
+    assert!((check.0)(&Url::parse(&format!("http://127.0.0.1:{port}/otro")).unwrap()));
+    assert!(navs.iter().any(|n| n.url.path() == "/sin-marcar" && n.form_check.is_none()), "{paths:?}");
     p.close_page(page);
 }
 
@@ -885,7 +1013,14 @@ fn renderer_over_memory_limit_is_killed() {
 
 #[test]
 fn hostile_flood_is_killed() {
-    let v = expect_killed("inundacion");
+    // Sin reposicion del cupo: lo agotan los mensajes, no el reloj. Con el ritmo por defecto, una
+    // maquina cargada envia mas despacio de lo que se repone y la inundacion no se cortaria (la
+    // reposicion la prueba `quota_allows_bursts_but_not_sustained_floods`). Ni el aviso de cuelgue:
+    // el navegador ocupado con la inundacion no debe confundirla con un renderer que no responde.
+    let v = expect_killed_with("inundacion", vec![], |c| {
+        c.message_rate = 0;
+        c.hang_timeout = Duration::from_secs(600);
+    });
     assert!(v[0].contains("mensajes"), "{v:?}");
 }
 
@@ -975,7 +1110,16 @@ fn websockets_are_opened_by_the_browser_and_mediated() {
 
 #[test]
 fn hostile_websocket_orders_are_killed() {
-    let v = expect_killed("ws_duplicado");
+    // Acepta conexiones y nunca contesta al saludo: el WebSocket queda abierto (conectando).
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for s in silent.incoming() {
+            held.push(s);
+        }
+    });
+    let v = expect_killed_with("ws_duplicado", vec![("RSM_PUERTO2".into(), port.to_string().into())], |_| {});
     assert!(v[0].contains("repetido"), "{v:?}");
     let v = expect_killed("ws_ajeno");
     assert!(v[0].contains("documento"), "{v:?}");

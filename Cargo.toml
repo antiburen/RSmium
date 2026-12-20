@@ -46,19 +46,27 @@ rsm-webapi-webgl = { path = "crates/webapi-webgl" }
 rsm-webapi-idb = { path = "crates/webapi-idb" }
 rsm-webapi-media = { path = "crates/webapi-media" }
 rsm-webapi-crypto = { path = "crates/webapi-crypto" }
+rsm-webapi-perf = { path = "crates/webapi-perf" }
 rsm-webapi = { path = "crates/webapi" }
 rsm-media = { path = "crates/media" }
 rsm-pdf = { path = "crates/pdf" }
 rsm-webgl = { path = "crates/webgl" }
 rsm-webgl-gpu = { path = "crates/webgl-gpu" }
 rsm-idb = { path = "crates/idb" }
+rsm-wasm = { path = "crates/wasm" }
+rsm-webapi-wasm = { path = "crates/webapi-wasm" }
 rsm-crypto = { path = "crates/crypto" }
+rsm-cache-wire = { path = "crates/cache-wire" }
+rsm-cache = { path = "crates/cache" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
 unused_must_use = "deny"
 
 [profile.dev]
+# Solo tablas de lineas: los errores siguen diciendo archivo y linea, y los
+# binarios de prueba ocupan varias veces menos en disco y enlazan antes.
+debug = "line-tables-only"
 opt-level = 1
 
 [profile.release]

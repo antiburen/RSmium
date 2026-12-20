@@ -295,3 +295,17 @@ fn quota_and_clear() {
     assert!(r.iter().any(|m| code(m) == R_ABORTED) && r.iter().any(|m| code(m) == R_FORCE_CLOSE), "{r:?}");
     assert_eq!(t.b.live(), (0, 0));
 }
+
+/// Lo que otras APIs (Cache Storage) usan del sitio cuenta en la cuota de IndexedDB.
+#[test]
+fn la_cuota_se_comparte_con_otras_apis() {
+    let mut t = T::new();
+    t.b.set_quota(Quota { per_origin: 10_000, total: 1 << 30 });
+    t.b.set_other_usage(Box::new(|o| if o.1 == "https://a.test" { 9_000 } else { 0 }));
+    open_with_store(&mut t, A, 1, 1);
+    t.send(A, vec![n(BEGIN as f64), n(1.0), n(2.0), n(1.0), Item::List(vec![n(1.0)])]);
+    let r = put(&mut t, A, 2, 1, val(&[("id", n(1.0)), ("v", Item::str(&"x".repeat(2000)))]));
+    assert_eq!(r[2].as_str().map(String::from_utf16_lossy), Some("QuotaExceededError".into()));
+    let r = put(&mut t, A, 2, 2, val(&[("id", n(2.0)), ("v", Item::str("poco"))]));
+    assert_eq!(code(&r), R_OK, "{r:?}");
+}

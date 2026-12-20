@@ -14,6 +14,8 @@ rsm-net.workspace = true
 rsm-protocol.workspace = true
 rsm-media.workspace = true
 rsm-idb.workspace = true
+rsm-cache.workspace = true
+rsm-cache-wire.workspace = true
 rsm-gfx.workspace = true
 rsm-text.workspace = true
 rsm-webgl.workspace = true
@@ -25,7 +27,7 @@ rsm-gpuproc.workspace = true
 
 [features]
 # Ganchos de prueba (los activa `rsmium/pruebas` para sus pruebas de integracion); nunca en el binario.
-pruebas = []
+pruebas = ["rsm-net/pruebas"]
 
 [lints]
 workspace = true

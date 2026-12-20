@@ -17,7 +17,7 @@ pub mod engine;
 pub mod key;
 pub mod tlv;
 
-pub use engine::{Backend, Client, Extracted, Extractor, Injector, OriginKey, Quota};
+pub use engine::{Backend, Client, Extracted, Extractor, Injector, OriginKey, OtherUsage, Quota};
 pub use key::{Key, KeyPath, Range};
 pub use tlv::Item;
 

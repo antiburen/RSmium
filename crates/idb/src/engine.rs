@@ -421,7 +421,11 @@ pub struct Backend {
     inject: Option<Injector>,
     pub(crate) disk: Option<Disk>,
     quota: Quota,
+    other: Option<OtherUsage>,
 }
+
+/// Lo que otras APIs (Cache Storage) usan del sitio de un origen: cuenta en la misma cuota.
+pub type OtherUsage = Box<dyn Fn(&OriginKey) -> u64 + Send>;
 
 fn str_item(it: Option<&Item>) -> Option<Vec<u16>> {
     let s = it?.as_str()?;
@@ -442,6 +446,7 @@ impl Backend {
             inject: None,
             disk: None,
             quota: Quota::default(),
+            other: None,
         }
     }
 
@@ -463,6 +468,21 @@ impl Backend {
 
     pub fn set_quota(&mut self, q: Quota) {
         self.quota = q;
+    }
+
+    /// Uso de otras APIs del sitio de cada origen que cuenta en su cuota.
+    pub fn set_other_usage(&mut self, f: OtherUsage) {
+        self.other = Some(f);
+    }
+
+    /// Bytes de cada origen conocido (cargado o solo en disco).
+    pub fn usages(&self) -> Vec<(OriginKey, u64)> {
+        self.origins.iter().map(|(k, o)| (k.clone(), o.bytes)).collect()
+    }
+
+    /// Bytes de un origen conocido, sin cargarlo (0 si no se conoce).
+    pub fn known_usage(&self, ok: &OriginKey) -> u64 {
+        self.origins.get(ok).map_or(0, |o| o.bytes)
     }
 
     fn id(&mut self) -> u64 {
@@ -1159,6 +1179,10 @@ impl Backend {
         let inject = self.inject.clone();
         let quota = self.quota;
         let total = self.total_bytes();
+        let other = match (self.txns.get(&tid), &self.other) {
+            (Some(t), Some(f)) => f(&t.origin),
+            _ => 0,
+        };
         let Some((t, org)) = self.db_mut(tid) else { return Err("transaccion") };
         let Some(db) = org.dbs.get_mut(&t.db) else { return Err("base de datos") };
         let Some(s) = db.stores.get_mut(&store) else { return Ok(Err(err("InvalidStateError", "The object store has been deleted."))) };
@@ -1212,7 +1236,7 @@ impl Backend {
         }
         let new_size = rec_size(&key, &value);
         let grow = new_size.saturating_sub(old_size.unwrap_or(0));
-        if grow > 0 && (org.bytes + grow > quota.per_origin || total + grow > quota.total) {
+        if grow > 0 && (org.bytes + grow + other > quota.per_origin || total + grow > quota.total) {
             return Ok(Err(err("QuotaExceededError", "The quota has been exceeded.")));
         }
         // El generador solo avanza si la escritura sale adelante.

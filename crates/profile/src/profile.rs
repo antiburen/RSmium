@@ -117,6 +117,11 @@ pub const SEARCH_ENGINES: &[(&str, &str)] = &[
 pub const THEME_SYSTEM: u8 = 0;
 pub const THEME_LIGHT: u8 = 1;
 pub const THEME_DARK: u8 = 2;
+/// Tipo, entre los permisos del perfil, de «descargar varios archivos automaticamente» (sin gesto
+/// del usuario, tras la primera descarga automatica de un sitio). Lejos de los de
+/// `PermissionKind` (0 a 7), con los que comparte la lista.
+pub const PERMISSION_AUTO_DOWNLOADS: u32 = 64;
+
 pub const STARTUP_NEW_TAB: u8 = 0;
 pub const STARTUP_CONTINUE: u8 = 1;
 

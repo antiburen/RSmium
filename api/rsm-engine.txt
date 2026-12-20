@@ -15,10 +15,12 @@ Composer:: fn wheel(&mut self, x: i32, y: i32, by: (f32, f32), smooth: bool, now
 Frame:: fn memory(&self) -> usize
 Frame:: fn still(list: Arc<DisplayList>, width: u32, height: u32) -> Frame
 Page:: fn autofill(&mut self, host: &mut dyn Host, field: u32, values: &[(crate::autofill::Role, String)]) -> usize
+Page:: fn body_timing(&mut self, id: RequestId, b: rsm_webapi::BodyTiming)
 Page:: fn collect_garbage(&mut self)
 Page:: fn commit(&mut self, host: &mut dyn Host) -> Option<Commit>
 Page:: fn computed(&mut self, node: NodeId, property: &str) -> Option<String>
 Page:: fn control_value(&self, node: NodeId) -> Option<String>
+Page:: fn csp_allows(&mut self, host: &mut dyn Host, directive: &'static str, names: &[&str], url: &str) -> bool
 Page:: fn document(&self) -> Option<&Document>
 Page:: fn document_data(&mut self, host: &mut dyn Host, data: &[u8])
 Page:: fn document_end(&mut self, host: &mut dyn Host, failed: bool)
@@ -46,6 +48,7 @@ Page:: fn node_rect(&mut self, node: NodeId) -> Option<[f32; 4]>
 Page:: fn paint(&mut self, host: &mut dyn Host) -> Painted
 Page:: fn port_message(&mut self, host: &mut dyn Host, port: u64, data: &[u8], ports: &[(u64, u64)])
 Page:: fn resize(&mut self, host: &mut dyn Host, width: u32, height: u32, scale: f32)
+Page:: fn resource_timing(&mut self, id: RequestId, t: rsm_webapi::ResourceTiming)
 Page:: fn restore_same_document(&mut self, host: &mut dyn Host, url: &str, index: u32)
 Page:: fn scripted(&self) -> bool
 Page:: fn scroll_position(&self) -> (f32, f32)
@@ -215,9 +218,11 @@ host: FetchRequest.url: String
 host: FrameOptions.base: String
 host: FrameOptions.depth: u8
 host: FrameOptions.forms_blocked: bool
+host: FrameOptions.margin: (Option<u32>, Option<u32>)
 host: FrameOptions.name: String
 host: FrameOptions.no_scrollbars: bool
 host: FrameOptions.origin: String
+host: FrameRequest.margin: (Option<u32>, Option<u32>)
 host: FrameRequest.name: String
 host: FrameRequest.no_scrollbars: bool
 host: FrameRequest.referrer_policy: Option<ReferrerPolicy>
@@ -236,8 +241,8 @@ host: Host: fn console(&mut self, level: ConsoleLevel, message: &str, source: &s
 host: Host: fn context_menu(&mut self, menu: ContextMenu)
 host: Host: fn digest(&mut self, alg: HashAlg, data: &[u8]) -> Option<Vec<u8>>
 host: Host: fn fetch(&mut self, req: FetchRequest) -> RequestId
-host: Host: fn fetch_csp(&mut self, req: FetchRequest, connect_src: Vec<Vec<String>>) -> RequestId
-host: Host: fn fetch_keepalive(&mut self, req: FetchRequest, connect_src: Vec<Vec<String>>)
+host: Host: fn fetch_csp(&mut self, req: FetchRequest, csp_src: Vec<Vec<String>>) -> RequestId
+host: Host: fn fetch_keepalive(&mut self, req: FetchRequest, csp_src: Vec<Vec<String>>)
 host: Host: fn find_result(&mut self, find_id: u32, matches: u32, active: u32)
 host: Host: fn form_submitted(&mut self, form: crate::autofill::Submitted)
 host: Host: fn frame_detach(&mut self, key: u32)
@@ -314,7 +319,7 @@ host: MouseButton::Left
 host: MouseButton::Middle
 host: MouseButton::Other
 host: MouseButton::Right
-host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool,
+host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form: bool,
 host: NavigationRequest.method: &'static str
 host: NavigationRequest.url: String
 host: PageOptions.composited: bool

@@ -8,11 +8,22 @@
 use crate::host::{DigestAlgorithm, Host};
 use rsm_url::Url;
 
+/// Que se hace con lo que una politica niega.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Disposition {
+    /// `Content-Security-Policy`: se bloquea y se avisa.
+    #[default]
+    Enforce,
+    /// `Content-Security-Policy-Report-Only`: solo se avisa; nunca bloquea.
+    Report,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Policy {
     directives: Vec<(String, Vec<String>)>,
     /// El texto de la politica, para los avisos de violacion (`originalPolicy`).
     text: String,
+    disposition: Disposition,
 }
 
 impl Policy {
@@ -20,6 +31,45 @@ impl Policy {
     pub fn text(&self) -> &str {
         &self.text
     }
+    /// Una cabecera `Content-Security-Policy-Report-Only`: avisa de lo que negaria, sin
+    /// bloquear nada. (En un `<meta>` no vale: el estandar la ignora.)
+    pub fn parse_report_only(header: &str) -> Policy {
+        Policy { disposition: Disposition::Report, ..Policy::parse(header) }
+    }
+    /// Una cabecera (o `<meta>`) puede traer varias politicas separadas por comas: cada una
+    /// restringe por su cuenta. Las vacias no cuentan.
+    pub fn parse_list(header: &str) -> Vec<Policy> {
+        header.split(',').filter(|p| !p.trim().is_empty()).map(Policy::parse).collect()
+    }
+    /// Como [`Policy::parse_list`], de solo aviso.
+    pub fn parse_report_only_list(header: &str) -> Vec<Policy> {
+        header.split(',').filter(|p| !p.trim().is_empty()).map(Policy::parse_report_only).collect()
+    }
+    pub fn disposition(&self) -> Disposition {
+        self.disposition
+    }
+    /// Fuentes de la primera directiva de `names` que declara (`None`: no restringe).
+    pub fn effective(&self, names: &[&str]) -> Option<&[String]> {
+        names.iter().find_map(|d| self.directives.iter().find(|(n, _)| n == d).map(|x| x.1.as_slice()))
+    }
+    /// `url` cumple las fuentes de la primera directiva de `names` (sin ella, no restringe).
+    pub fn allows(&self, names: &[&str], url: &Url, doc: &Url) -> bool {
+        self.effective(names).is_none_or(|l| l.iter().any(|s| source_matches(s, url, doc)))
+    }
+}
+
+/// Lo que dicen unas politicas de algo: si se permite (solo cuentan las que bloquean) y cuales
+/// lo niegan, para avisar (las de solo aviso tambien).
+pub struct Verdict<'a> {
+    pub allowed: bool,
+    pub violated: Vec<&'a Policy>,
+}
+
+/// Comprueba `ok` con cada politica. Las de solo aviso nunca hacen que se bloquee.
+pub fn evaluate<'a>(policies: &'a [Policy], mut ok: impl FnMut(&Policy) -> bool) -> Verdict<'a> {
+    let violated: Vec<&Policy> = policies.iter().filter(|p| !ok(p)).collect();
+    let allowed = violated.iter().all(|p| p.disposition == Disposition::Report);
+    Verdict { allowed, violated }
 }
 
 /// Tipo de comprobacion.
@@ -27,6 +77,8 @@ impl Policy {
 pub enum Kind {
     Element,
     Attribute,
+    /// `eval`, temporizadores con cadena y WebAssembly: `script-src` y `default-src` (no `script-src-elem`).
+    Eval,
 }
 
 impl Policy {
@@ -42,13 +94,25 @@ impl Policy {
             }
             directives.push((name, tokens.map(str::to_string).collect()));
         }
-        Policy { directives, text: header.trim().to_string() }
+        Policy { directives, text: header.trim().to_string(), disposition: Disposition::Enforce }
+    }
+
+    /// Fuentes con las que se juzga por su URL un script externo (y cada redireccion suya), o
+    /// `None` si esta politica no lo juzga por la URL: no restringe scripts, el script lleva su
+    /// nonce, o hay `'strict-dynamic'` (el script ya paso o ya se nego antes de pedirlo).
+    pub fn script_url_list(&self, nonce: &str) -> Option<&[String]> {
+        let list = self.list(Kind::Element)?;
+        if Self::nonce_ok(list, nonce) || Self::has(list, "'strict-dynamic'") {
+            return None;
+        }
+        Some(list)
     }
 
     fn list(&self, kind: Kind) -> Option<&[String]> {
         let order: &[&str] = match kind {
             Kind::Element => &["script-src-elem", "script-src", "default-src"],
             Kind::Attribute => &["script-src-attr", "script-src", "default-src"],
+            Kind::Eval => &["script-src", "default-src"],
         };
         order.iter().find_map(|d| self.directives.iter().find(|(n, _)| n == d).map(|x| x.1.as_slice()))
     }
@@ -58,8 +122,16 @@ impl Policy {
 
     /// `eval` y temporizadores con cadena.
     pub fn allows_eval(&self) -> bool {
-        match self.list(Kind::Element) {
+        match self.list(Kind::Eval) {
             Some(l) => Self::has(l, "'unsafe-eval'"),
+            None => true,
+        }
+    }
+
+    /// Compilar WebAssembly: `'wasm-unsafe-eval'` o `'unsafe-eval'`.
+    pub fn allows_wasm(&self) -> bool {
+        match self.list(Kind::Eval) {
+            Some(l) => Self::has(l, "'unsafe-eval'") || Self::has(l, "'wasm-unsafe-eval'"),
             None => true,
         }
     }
@@ -165,7 +237,10 @@ fn source_matches_with(src: &str, url: &Url, doc: &Url, paths: bool) -> bool {
     if s == "'self'" {
         let o = url.origin();
         let d = doc.origin();
-        return o.same_origin(&d) || (d.scheme() == Some("http") && url.scheme() == "https" && url.host_str() == doc.host_str());
+        // CSP3: tambien la subida de http a https del mismo servidor, con el mismo puerto o los
+        // dos por defecto (80 y 443).
+        let ports = url.port() == doc.port() || (url.port().is_none_or(|p| p == 443) && doc.port().is_none_or(|p| p == 80));
+        return o.same_origin(&d) || (d.scheme() == Some("http") && url.scheme() == "https" && url.host_str() == doc.host_str() && ports);
     }
     if s.starts_with('\'') {
         return false;
@@ -199,7 +274,14 @@ fn source_matches_with(src: &str, url: &Url, doc: &Url, paths: bool) -> bool {
         _ => (hostport, None),
     };
     let uh = url.host_str().unwrap_or("").to_ascii_lowercase();
-    let host_ok = if let Some(suffix) = host.strip_prefix("*.") { uh.ends_with(&format!(".{suffix}")) } else { uh == host };
+    // `*` como servidor (`https://*`, `*:8080`): cualquiera que tenga servidor.
+    let host_ok = if host == "*" {
+        url.host_str().is_some_and(|h| !h.is_empty())
+    } else if let Some(suffix) = host.strip_prefix("*.") {
+        uh.ends_with(&format!(".{suffix}"))
+    } else {
+        uh == host
+    };
     if !host_ok {
         return false;
     }
@@ -246,4 +328,86 @@ fn base64(data: &[u8]) -> String {
         }
     }
     out
+}
+
+/// `connect-src`, `script-src` de un script externo y `worker-src`, con sus respaldos.
+pub const CONNECT: &[&str] = &["connect-src", "default-src"];
+pub const SCRIPT: &[&str] = &["script-src-elem", "script-src", "default-src"];
+pub const WORKER: &[&str] = &["worker-src", "child-src", "script-src", "default-src"];
+
+/// Politicas, fuentes por politica y longitud de fuente que caben en una peticion al
+/// integrador (los topes del mensaje).
+const MAX_LISTS: usize = 8;
+const MAX_SOURCES: usize = 64;
+const MAX_SOURCE: usize = 256;
+
+/// Las listas que da `pick` de cada politica que bloquea (las de solo aviso no se mandan: el
+/// integrador no debe bloquear con ellas), dentro de los topes del mensaje. Quitar fuentes (o
+/// las demasiado largas) solo hace una lista mas estricta; con mas politicas de las que caben,
+/// una lista vacia, que lo niega todo (recortar politicas quitaria restricciones).
+pub fn enforced_lists<'a>(policies: &'a [Policy], pick: impl FnMut(&'a Policy) -> Option<&'a [String]>) -> Vec<Vec<String>> {
+    let lists: Vec<&[String]> = policies.iter().filter(|p| p.disposition == Disposition::Enforce).filter_map(pick).collect();
+    if lists.len() > MAX_LISTS {
+        return vec![Vec::new()];
+    }
+    lists.into_iter().map(|l| l.iter().filter(|s| !s.is_empty() && s.len() <= MAX_SOURCE).take(MAX_SOURCES).cloned().collect()).collect()
+}
+
+/// La politica que bloquea a la que se atribuye una redireccion negada a `url` (un origen): la
+/// primera que lo niega o, sin camino que comparar, la primera que restringe.
+pub fn blocking_policy<'a>(policies: &'a [Policy], names: &[&str], url: &Url, doc: &Url) -> Option<&'a Policy> {
+    let enforcing = || policies.iter().filter(|p| p.disposition == Disposition::Enforce);
+    enforcing().find(|p| !p.allows(names, url, doc)).or_else(|| enforcing().find(|p| p.effective(names).is_some()))
+}
+
+/// Texto del aviso en la consola, como el de Chrome.
+pub fn violation_message(directive: &str, blocked: &str, report_only: bool) -> String {
+    let prefix = if report_only { "[Report Only] " } else { "" };
+    let what = match (directive, blocked) {
+        ("script-src-attr", "inline") => "execute inline event handler".to_string(),
+        (_, "inline") => "execute inline script".to_string(),
+        (_, "eval") => "evaluate a string as JavaScript".to_string(),
+        (_, "wasm-eval") => "compile or instantiate WebAssembly module".to_string(),
+        ("connect-src", b) => format!("connect to '{b}'"),
+        ("worker-src", b) => format!("create a worker from '{b}'"),
+        (d, b) if d.starts_with("script-src") => format!("load the script '{b}'"),
+        (_, b) => format!("load '{b}'"),
+    };
+    format!("{prefix}Refused to {what} because it violates the following Content Security Policy directive: \"{directive}\".")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `*` como servidor solo casa URL que tienen servidor.
+    #[test]
+    fn host_wildcard_needs_a_host() {
+        let doc = Url::parse("data:text/html,x").unwrap();
+        let blob = Url::parse("data:text/plain,y").unwrap();
+        assert!(!source_matches("*:*", &blob, &doc));
+        let web = Url::parse("https://a.test/").unwrap();
+        assert!(source_matches("https://*", &Url::parse("https://b.test/").unwrap(), &web));
+    }
+
+    /// `eval` y WebAssembly miran `script-src` (o `default-src`), nunca `script-src-elem`.
+    #[test]
+    fn eval_and_wasm_ignore_script_src_elem() {
+        let p = Policy::parse("script-src-elem 'unsafe-eval' 'wasm-unsafe-eval'; script-src 'self'");
+        assert!(!p.allows_eval() && !p.allows_wasm());
+        let p = Policy::parse("script-src-elem 'self'; script-src 'self' 'unsafe-eval'");
+        assert!(p.allows_eval() && p.allows_wasm());
+        let p = Policy::parse("default-src 'self' 'wasm-unsafe-eval'");
+        assert!(!p.allows_eval() && p.allows_wasm());
+    }
+
+    /// Una cabecera con varias politicas separadas por comas: cada una cuenta.
+    #[test]
+    fn comma_separated_policies() {
+        let ps = Policy::parse_list("connect-src 'self', script-src 'none'");
+        assert_eq!(ps.len(), 2);
+        assert!(!ps[1].allows_eval());
+        assert!(!ps[1].allows_wasm());
+        assert_eq!(Policy::parse_report_only_list("img-src *,").len(), 1);
+    }
 }

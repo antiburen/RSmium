@@ -940,15 +940,191 @@ impl Runtime {
             _ => None,
         }
     }
-    /// Separa un ArrayBuffer (transferencia): queda vacio y devuelve sus bytes.
+    /// Separa un ArrayBuffer (transferencia): queda vacio y devuelve sus bytes. La memoria de
+    /// WebAssembly no se separa asi (`None`): solo al crecer, con [`Runtime::wasm_buffer_detach`].
     pub fn detach_array_buffer(&mut self, v: Value) -> Option<Vec<u8>> {
         match &mut self.heap.obj_mut(v.as_obj()?).kind {
-            Kind::Buffer(d) if !d.detached => {
+            Kind::Buffer(d) if !d.detached && !d.wasm => {
                 d.detached = true;
                 Some(std::mem::take(&mut d.data))
             }
             _ => None,
         }
+    }
+
+    // ---- memoria de WebAssembly ----
+    //
+    // Los bytes de una memoria lineal viven en un ArrayBuffer marcado (`wasm`): sin copia y sin contar en
+    // el montón de JS. Mientras corre WebAssembly se le prestan moviendo el `Vec` (nada se copia) y el
+    // buffer se ve separado, con longitud 0, por todos los caminos que ya miran `detached`: ningun JS
+    // puede leerlos ni separarlos mientras tanto. El integrador debe tener el buffer como raiz.
+
+    /// ArrayBuffer de memoria de WebAssembly que se queda con `data` (sin copiarlo).
+    pub fn wasm_memory_buffer(&mut self, data: Vec<u8>) -> Result<Value, JsError> {
+        self.enter();
+        let proto = Value::obj(self.proto(P::ArrayBuffer));
+        let o = self.new_obj_proto(proto, Kind::Buffer(Box::new(crate::heap::BufData { data, detached: false, wasm: true, lent: false, lent_len: 0 })));
+        self.leave(Ok(Value::obj(o)))
+    }
+
+    /// Si `v` es un ArrayBuffer de memoria de WebAssembly.
+    pub fn is_wasm_memory_buffer(&self, v: Value) -> bool {
+        v.as_obj().is_some_and(|o| matches!(&self.heap.obj(o).kind, Kind::Buffer(d) if d.wasm))
+    }
+
+    /// Presta los bytes de un buffer de memoria de WebAssembly mientras corre `f` y los devuelve siempre
+    /// al terminar, falle o no `f` (el prestamo no sale de aqui: `f` solo lo toma prestado). Mientras
+    /// tanto el buffer se ve separado (longitud 0) y no se puede volver a prestar ni separar. `None` si no
+    /// se puede prestar (no es de WebAssembly, ya esta prestado o separado). Al terminar los bytes vuelven
+    /// al buffer actual del prestamo (puede haber cambiado, ver [`Runtime::show_wasm_loan`]); si cambio
+    /// la longitud (la memoria crecio), ese buffer queda separado para siempre y los bytes vuelven en el
+    /// `Err` para crear otro con [`Runtime::wasm_memory_buffer`].
+    pub fn with_wasm_buffer_lent<R>(&mut self, v: Value, f: impl FnOnce(&mut Runtime, &mut WasmLoan) -> R) -> Option<(R, Result<(), Vec<u8>>)> {
+        let (r, mut back) = self.with_wasm_buffers_lent(&[v], |rt, loans| f(rt, &mut loans[0]))?;
+        Some((r, back.pop().unwrap_or(Err(Vec::new()))))
+    }
+
+    /// Como [`Runtime::with_wasm_buffer_lent`] para varios buffers (una instancia con varias memorias).
+    /// `None` si alguno no se puede prestar (los ya prestados se devuelven antes). Al terminar, un
+    /// resultado por buffer, en el mismo orden.
+    pub fn with_wasm_buffers_lent<R>(&mut self, vs: &[Value], f: impl FnOnce(&mut Runtime, &mut [WasmLoan]) -> R) -> Option<(R, Vec<Returned>)> {
+        let mut loans: Vec<WasmLoan> = Vec::with_capacity(vs.len());
+        for &v in vs {
+            match self.wasm_buffer_lend(v) {
+                Some(bytes) => loans.push(WasmLoan { buffer: v, bytes, lent: true }),
+                None => {
+                    for l in loans {
+                        let _ = self.wasm_buffer_return(l.buffer, l.bytes);
+                    }
+                    return None;
+                }
+            }
+        }
+        let r = f(self, &mut loans);
+        let back = loans.into_iter().map(|l| if l.lent { self.wasm_buffer_return(l.buffer, l.bytes) } else { Err(l.bytes) }).collect();
+        Some((r, back))
+    }
+
+    /// Prestamos que pueden crecer mientras corre `f`: [`Runtime::lend_more`] anade buffers (una memoria
+    /// cuyo buffer aparecio dentro de una importacion de JS). Al terminar se devuelven todos, falle o no
+    /// `f`, con un resultado por prestamo en el orden en que se anadieron.
+    pub fn with_wasm_loans<R>(&mut self, f: impl FnOnce(&mut Runtime, &mut WasmLoans) -> R) -> (R, Vec<Returned>) {
+        let mut loans = WasmLoans { loans: Vec::new() };
+        let r = f(self, &mut loans);
+        let back = loans.loans.into_iter().map(|l| if l.lent { self.wasm_buffer_return(l.buffer, l.bytes) } else { Err(l.bytes) }).collect();
+        (r, back)
+    }
+
+    /// Anade un prestamo del buffer `v` a `loans`; su indice, o `None` si no se puede prestar.
+    pub fn lend_more(&mut self, loans: &mut WasmLoans, v: Value) -> Option<usize> {
+        let bytes = self.wasm_buffer_lend(v)?;
+        loans.loans.push(WasmLoan { buffer: v, bytes, lent: true });
+        Some(loans.loans.len() - 1)
+    }
+
+    /// Dentro de un prestamo, ensena la memoria a JS mientras corre `f` (una importacion de JS llamada
+    /// desde WebAssembly): los bytes vuelven al buffer y despues se vuelven a prestar.
+    ///
+    /// Si la memoria crecio desde que se presto (otra longitud), el buffer viejo queda separado y los
+    /// bytes van a uno nuevo, que `f` recibe para guardarlo como el actual de esa memoria. `f` devuelve el
+    /// buffer actual de la memoria al terminar (si JS la hizo crecer, el nuevo) y de el se vuelve a
+    /// prestar. Si no se puede (no es de WebAssembly o ya esta separado o prestado), el prestamo queda sin
+    /// bytes: estan en ese buffer o en manos de quien lo separo, nunca se pierden.
+    pub fn show_wasm_loan<R>(&mut self, loan: &mut WasmLoan, f: impl FnOnce(&mut Runtime, Option<Value>) -> (R, Value)) -> R {
+        self.show_wasm_loans(std::slice::from_mut(loan), |rt, nuevos| {
+            let (r, cur) = f(rt, nuevos[0]);
+            (r, vec![cur])
+        })
+    }
+
+    /// Como [`Runtime::show_wasm_loan`] para varios prestamos: `f` recibe el buffer nuevo de cada uno (si
+    /// lo hubo) y devuelve el buffer actual de cada uno, en el mismo orden.
+    pub fn show_wasm_loans<R>(&mut self, loans: &mut [WasmLoan], f: impl FnOnce(&mut Runtime, &[Option<Value>]) -> (R, Vec<Value>)) -> R {
+        let mut replaced = Vec::with_capacity(loans.len());
+        for loan in loans.iter_mut() {
+            let bytes = std::mem::take(&mut loan.bytes);
+            let mut nuevo = None;
+            if loan.lent {
+                loan.lent = false;
+                if let Err(bytes) = self.wasm_buffer_return(loan.buffer, bytes) {
+                    // Crecio mientras corria WebAssembly: buffer nuevo con los bytes; el viejo ya quedo separado.
+                    let nb = self.new_wasm_buffer_object(bytes);
+                    loan.buffer = nb;
+                    nuevo = Some(nb);
+                }
+            } else if !bytes.is_empty() {
+                let nb = self.new_wasm_buffer_object(bytes);
+                loan.buffer = nb;
+                nuevo = Some(nb);
+            }
+            replaced.push(nuevo);
+        }
+        let (r, current) = f(self, &replaced);
+        for (loan, cur) in loans.iter_mut().zip(current) {
+            loan.buffer = cur;
+            if let Some(b) = self.wasm_buffer_lend(cur) {
+                loan.bytes = b;
+                loan.lent = true;
+            }
+        }
+        r
+    }
+
+    fn new_wasm_buffer_object(&mut self, data: Vec<u8>) -> Value {
+        let proto = Value::obj(self.proto(P::ArrayBuffer));
+        let o = self.new_obj_proto(proto, Kind::Buffer(Box::new(crate::heap::BufData { data, detached: false, wasm: true, lent: false, lent_len: 0 })));
+        Value::obj(o)
+    }
+
+    /// Presta los bytes a WebAssembly: el buffer se ve separado hasta [`Runtime::wasm_buffer_return`].
+    fn wasm_buffer_lend(&mut self, v: Value) -> Option<Vec<u8>> {
+        match &mut self.heap.obj_mut(v.as_obj()?).kind {
+            Kind::Buffer(d) if d.wasm && !d.lent && !d.detached => {
+                d.lent = true;
+                d.detached = true;
+                d.lent_len = d.data.len();
+                Some(std::mem::take(&mut d.data))
+            }
+            _ => None,
+        }
+    }
+
+    /// Devuelve los bytes prestados. Si la longitud cambio (la memoria crecio), el buffer queda separado
+    /// para siempre y se devuelven los bytes (`Err`) para crear otro con [`Runtime::wasm_memory_buffer`].
+    fn wasm_buffer_return(&mut self, v: Value, data: Vec<u8>) -> Result<(), Vec<u8>> {
+        let Some(o) = v.as_obj() else { return Err(data) };
+        match &mut self.heap.obj_mut(o).kind {
+            Kind::Buffer(d) if d.wasm && d.lent => {
+                d.lent = false;
+                if data.len() == d.lent_len {
+                    d.detached = false;
+                    d.data = data;
+                    Ok(())
+                } else {
+                    Err(data)
+                }
+            }
+            _ => Err(data),
+        }
+    }
+
+    /// Separa un buffer de memoria de WebAssembly que no esta prestado (al crecer la memoria desde JS) y
+    /// devuelve sus bytes.
+    pub fn wasm_buffer_detach(&mut self, v: Value) -> Option<Vec<u8>> {
+        match &mut self.heap.obj_mut(v.as_obj()?).kind {
+            Kind::Buffer(d) if d.wasm && !d.lent && !d.detached => {
+                d.detached = true;
+                Some(std::mem::take(&mut d.data))
+            }
+            _ => None,
+        }
+    }
+
+    /// Consulta la interrupcion y el presupuesto de tiempo sin ejecutar JS (para el codigo del anfitrion
+    /// que corre mucho, como WebAssembly). `Err` es el valor que debe devolver la funcion del anfitrion
+    /// para terminar el script como lo haria una interrupcion.
+    pub fn poll_interrupt(&mut self) -> Result<(), Value> {
+        self.check_interrupt()
     }
 
     // ---- llamadas ----
@@ -1468,5 +1644,44 @@ impl Runtime {
         // En estres cada menor se comprueba con un marcado completo.
         self.heap.verify = on;
         self.heap.gc_pending = on;
+    }
+}
+
+/// Resultado de devolver los bytes de un prestamo: `Err` con los bytes si el buffer no los admitio.
+type Returned = Result<(), Vec<u8>>;
+
+/// Prestamo de la memoria de un buffer de WebAssembly ([`Runtime::with_wasm_buffer_lent`]): el buffer
+/// actual y sus bytes, que el integrador usa como memoria lineal mientras corre WebAssembly.
+pub struct WasmLoan {
+    buffer: Value,
+    /// Bytes de la memoria (vacios si estan ahora en un buffer de JS).
+    pub bytes: Vec<u8>,
+    lent: bool,
+}
+
+impl WasmLoan {
+    /// Buffer actual de la memoria.
+    pub fn buffer(&self) -> Value {
+        self.buffer
+    }
+}
+
+/// Coleccion de prestamos de [`Runtime::with_wasm_loans`].
+pub struct WasmLoans {
+    loans: Vec<WasmLoan>,
+}
+
+impl WasmLoans {
+    /// Los prestamos, en el orden en que se anadieron (para [`Runtime::show_wasm_loans`]).
+    pub fn loans(&mut self) -> &mut [WasmLoan] {
+        &mut self.loans
+    }
+
+    pub fn len(&self) -> usize {
+        self.loans.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.loans.is_empty()
     }
 }

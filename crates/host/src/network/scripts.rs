@@ -12,8 +12,8 @@
 //!   tiempos: un enlace a una pagina que el usuario visito por otro camino no se marca. Vive
 //!   en memoria durante la sesion y no se guarda en incognito.
 
-use super::NetContext;
 use super::broker::DocContext;
+use crate::host::NetContext;
 use rsm_net::cookies::{CookieContext, SameSiteContext};
 use rsm_protocol::{DocumentId, PageId, StorageOp, StorageResult, ToRenderer, limits};
 use rsm_url::Url;
@@ -180,7 +180,7 @@ impl ScriptPolicy {
             if cookies.len() > limits::MAX_COOKIE_STRING {
                 cookies.clear();
             }
-            let (partition, origin) = (super::storage_access::storage_partition(ctx, net), ctx.origin.serialize());
+            let (partition, origin) = (crate::frames::storage_access::storage_partition(ctx, net), ctx.origin.serialize());
             if let StorageResult::Keys { keys } = net.storage.apply(&partition, &origin, &StorageOp::Keys {}) {
                 let mut bytes = 0;
                 for key in keys {

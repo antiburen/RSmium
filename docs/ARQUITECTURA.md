@@ -15,7 +15,7 @@ Las paginas se pintan en memoria compartida que el navegador compone. Un rendere
 la pestana en error sin afectar al resto.
 
 ## Marcos
-El árbol de marcos de cada pestaña solo existe en el navegador (`host/frames.rs`). El documento de un marco es una página más del
+El árbol de marcos de cada pestaña solo existe en el navegador (`rsm-host`, `frames.rs`). El documento de un marco es una página más del
 renderer de su sitio; la clave de proceso es sitio, perfil y, si el marco es de otro sitio, sitio de nivel superior. Los documentos
 sin red (`srcdoc`, `data:`) van con quien los escribió. Cada documento cargado tiene su propio runtime de JavaScript; el documento
 inicial en blanco de un marco es otro realm del runtime de quien lo contiene (`rsm-webapi-core/blank.rs`), y cada ventana solo
@@ -26,7 +26,7 @@ El navegador fija el origen de cada documento, su sitio de nivel superior y su a
 resuelve; el origen de un mensaje lo pone él. Hablar en nombre de una página ajena expulsa al renderer.
 
 Los mensajes usan el formato de los workers (`webapi-core/worker.rs`), pasado a bytes por `webapi-core/message.rs`; el navegador comprueba su
-forma. Los puertos transferidos se identifican en cada documento con números que reparte el navegador (`host/ports.rs`): uno que
+forma. Los puertos transferidos se identifican en cada documento con números que reparte el navegador (`rsm-host`, `frames/ports.rs`): uno que
 nadie entregó a una página no existe para ella.
 
 Cada marco pinta en su superficie. El renderer que lo contiene dice dónde va, cómo se recorta y qué lo tapa; el navegador compone
@@ -67,7 +67,7 @@ navegador: reloj maestro (bloque de control que leen los otros dos)
 
 ## WebSocket y EventSource
 ```
-pagina (JS) --Host::ws_*--> motor --ToBrowser::Ws*--> navegador (host/sockets.rs) --rsm_net::WebSocket--> servidor
+pagina (JS) --Host::ws_*--> motor --ToBrowser::Ws*--> navegador (rsm-host: network/sockets.rs) --rsm_net::WebSocket--> servidor
                  <--WsNotice-- <--ToRenderer::Ws*--  (un hilo por conexion)
 worker --Up::Ws*--> pagina (reparte por identificador) --> igual que arriba
 ```
@@ -85,7 +85,7 @@ worker --Up::Ws*--> pagina (reparte por identificador) --> igual que arriba
 ## WebGL
 ```
 pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes validas--> RemoteGl (renderer)
-   --ToBrowser::Gl--> navegador (host/webgl.rs) --ToGpu::GlCommands (trozos de 4 MiB)--> proceso de GPU:
+   --ToBrowser::Gl--> navegador (rsm-host: graphics/webgl.rs) --ToGpu::GlCommands (trozos de 4 MiB)--> proceso de GPU:
    Server (webgl-gpu): Assembler + State::apply otra vez --> Direct3D 11 (el dispositivo de la composicion)
    <--FromGpu::GlReply (Ok, Lost, Rejected, pixeles por franjas)-- navegador <--ToRenderer::Gl--
 ```
@@ -118,9 +118,12 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | js-compiler | js-base, js-syntax | compilador del motor JS: AST a bytecode, ambitos y capturas |
 | js | js-base, js-syntax, js-compiler | VM, GC, builtins, `Intl` y modulos, sin conocer el DOM; reexporta `Value` de js-base |
 | wasm | - | WebAssembly: decodificador, validador e interprete (sin JIT), almacen e instanciacion |
+| webapi-wasm | wasm, js, webapi-core | API JS de WebAssembly (area de la API web) |
 | image | codec | PNG, JPEG, GIF, WebP, BMP, ICO |
 | idb | codec | IndexedDB: claves, formato de mensajes y motor de almacenamiento del navegador |
 | crypto | sys | WebCrypto: algoritmos, formatos de claves (DER, JWK) y operaciones sobre las primitivas de CNG |
+| cache-wire | idb | Cache Storage: formato de los mensajes entre renderer y navegador (valida quien recibe) |
+| cache | sys, idb, cache-wire | Cache Storage del navegador: caches por particion, consultas, lotes, cuotas y relleno |
 | text | codec | TrueType/CFF, shaping, rasterizado de glifos |
 | gfx | text | display list y rasterizador |
 | media | - | estado de `HTMLMediaElement`, formatos, MP4 fragmentado, YUV a BGRA, composicion, memoria compartida |
@@ -132,6 +135,7 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | webapi-idb | idb, js, webapi-host, webapi-core | IndexedDB para scripts (`idb.js`) |
 | webapi-media | dom, js, media, webapi-host, webapi-core | `HTMLMediaElement`, pistas de texto y Media Source Extensions |
 | webapi-crypto | crypto, js, webapi-core | WebCrypto (`crypto.subtle`, `CryptoKey`) |
+| webapi-perf | js, webapi-host, webapi-core | línea de tiempo de rendimiento: `performance`, `PerformanceObserver`, entradas de navegación y de recursos (Resource Timing) |
 | webapi | url, dom, html, css, js, webapi-host, webapi-core y las areas | fachada: `Window`, hilo de los workers, tabla de enganches; reexporta la interfaz de todos; geometria, red y almacenamiento los da el integrador |
 | webgl | - | GLSL ES a HLSL, estado de GL de WebGL validado, órdenes y mensajes con el proceso de GPU |
 | webgl-gpu | sys, webgl | ejecutor de órdenes de WebGL sobre Direct3D 11 y servidor de contextos (proceso de GPU) |

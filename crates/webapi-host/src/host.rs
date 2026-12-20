@@ -342,7 +342,7 @@ pub struct FetchRequest {
     pub destination: Destination,
     /// Fuentes de `connect-src` (o `default-src`) de cada politica del documento, para que el
     /// integrador compruebe cada redireccion antes de seguirla. Vacio si no aplica.
-    pub connect_src: Vec<Vec<String>>,
+    pub csp_src: Vec<Vec<String>>,
 }
 
 /// Cabecera de la respuesta, tal como el integrador la deja ver al script
@@ -356,6 +356,28 @@ pub struct ResponseHead {
     /// `basic`, `cors`, `opaque`, `opaqueredirect`, `default` o `error`.
     pub response_type: String,
     pub redirected: bool,
+}
+
+/// Tiempos de Resource Timing de una respuesta, como los da el navegador (ya opacos si no paso
+/// `Timing-Allow-Origin`): milisegundos desde que empezo la peticion, sin acotar (la linea de
+/// tiempo los ancla a su reloj y los acota). `marks`, en el orden de la interfaz: redirectStart,
+/// redirectEnd, fetchStart, domainLookupStart, domainLookupEnd, connectStart, connectEnd,
+/// secureConnectionStart, requestStart, firstInterimResponseStart, responseStart.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResourceTiming {
+    pub marks: Vec<f64>,
+    pub next_hop_protocol: String,
+    pub from_cache: bool,
+    pub timing_allow_passed: bool,
+}
+
+/// Fin del cuerpo (ms desde que empezo la peticion) y sus tamanos.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BodyTiming {
+    pub response_end: f64,
+    pub transfer_size: u64,
+    pub encoded_body_size: u64,
+    pub decoded_body_size: u64,
 }
 
 /// Otra ventana del arbol de marcos de la pestana, vista desde este documento. El navegador
@@ -402,6 +424,8 @@ pub struct NavigationRequest {
     pub user_gesture: bool,
     /// Reemplazar la entrada actual del historial.
     pub replace: bool,
+    /// Envio de un formulario (`form-action`).
+    pub form: bool,
 }
 /// El integrador. Lo implementa `rsm-engine`; en las pruebas, un `Host` de mentira.
 ///
@@ -779,6 +803,13 @@ pub trait Host {
     fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<crate::ImageSource> {
         let _ = (doc, node);
         None
+    }
+    /// Un `<video>` con fotograma actual (`readyState` de 2 en adelante) que no es del mismo
+    /// origen. Lo usa un lienzo cuando [`Host::image_bitmap`] no tiene sus pixeles a mano (en la
+    /// GPU sin respuesta, o al cambiar de decodificador): no dibuja nada, pero queda contaminado.
+    fn video_tainted(&mut self, doc: &Document, node: NodeId) -> bool {
+        let _ = (doc, node);
+        false
     }
     /// Nuevo contenido de un `<canvas>` (`None`: sin pixeles).
     fn canvas_frame(&mut self, doc: &Document, node: NodeId, frame: Option<crate::Bitmap>) {

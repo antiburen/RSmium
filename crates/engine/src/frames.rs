@@ -1,4 +1,7 @@
-//! Marcos (`<iframe>`): lo que un documento sabe de los suyos.
+//! Marcos (`<iframe>` y `<frame>`): lo que un documento sabe de los suyos. Un `<frame>` va por el
+//! mismo camino que un `<iframe>` (la misma peticion al anfitrion, que aplica las mismas politicas),
+//! sin `srcdoc`, `sandbox` ni carga diferida, que no tiene; su sitio en la pagina lo da el
+//! `<frameset>` (una rejilla, ver `rsm-css`).
 //!
 //! El contenido de un marco es otra [`crate::Page`], que el anfitrion crea donde le parezca
 //! (otro proceso si es de otro sitio). Este documento solo pide que se cargue algo en el marco
@@ -15,9 +18,9 @@
 //! `type`, la ruta acaba en `.pdf`): los muestra el visor de PDF del navegador, en su propio
 //! proceso. Si el navegador no abre los PDF, el marco queda vacio.
 //!
-//! No soportado: `<frame>`/`<frameset>`, `<object>` y `<embed>` con otros documentos (se
-//! muestra el contenido alternativo de `<object>`), y `allowfullscreen` (no hay pantalla
-//! completa).
+//! No soportado: `<object>` y `<embed>` con otros documentos (se muestra el contenido
+//! alternativo de `<object>`), `allowfullscreen` (no hay pantalla completa) y redimensionar los
+//! marcos de un `<frameset>` arrastrando sus bordes.
 
 use crate::host::*;
 use crate::limits::*;
@@ -28,7 +31,7 @@ use std::collections::HashMap;
 
 /// El elemento aloja otro documento.
 pub(crate) fn is_frame(e: &Element) -> bool {
-    e.is_html("iframe") || is_pdf_embed(e)
+    e.is_html("iframe") || e.is_html("frame") || is_pdf_embed(e)
 }
 
 /// Atributo con la URL del contenido de un marco.
@@ -131,10 +134,12 @@ impl Doc {
             url: wanted.0.clone(),
             srcdoc: wanted.1.clone(),
             name: e.attr("name").unwrap_or("").chars().take(256).collect(),
+            // `sandbox` solo es de `<iframe>`: un `<frame>` (o un PDF) no lo tiene ni lo hereda.
             sandbox: e.attr("sandbox").filter(|_| iframe).map(|s| s.chars().take(1024).collect()),
             referrer_policy: e.attr("referrerpolicy").and_then(ReferrerPolicy::parse).or(self.policy),
             replace: !scripted || !self.frames.live.contains_key(&n),
             no_scrollbars: e.attr("scrolling").is_some_and(|s| trim(s).eq_ignore_ascii_case("no")),
+            margin: (margin(e.attr("marginwidth")), margin(e.attr("marginheight"))),
         };
         let rendered = self.frames.live.get(&n).is_none_or(|l| l.rendered);
         self.frames.live.insert(n, Live { wanted, loading: true, rendered });
@@ -224,4 +229,11 @@ impl Doc {
         }
         host.navigate(req);
     }
+}
+
+/// `marginwidth`/`marginheight`: entero no negativo (lo que sigue a las cifras no cuenta).
+fn margin(v: Option<&str>) -> Option<u32> {
+    let v = trim(v?).strip_prefix('+').unwrap_or(trim(v?));
+    let digits = v.find(|c: char| !c.is_ascii_digit()).map_or(v, |i| &v[..i]);
+    digits.parse::<u64>().ok().map(|m| m.min(10_000) as u32)
 }

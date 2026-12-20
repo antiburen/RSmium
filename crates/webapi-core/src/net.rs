@@ -848,13 +848,14 @@ pub(crate) fn fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         integrity,
         keepalive,
         destination: Destination::Empty,
-        connect_src: crate::csp::connect_lists(cx),
+        csp_src: crate::csp::connect_lists(cx),
     });
     let Some(id) = id else {
         let e = network_error(cx, rt);
         rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?;
         return Ok(p);
     };
+    (crate::areas::areas().perf_request)(cx, rt, id, u.as_str(), "fetch")?;
     let sr = rt.root(signal);
     let pr = rt.root(p);
     cx.page
@@ -995,6 +996,15 @@ pub fn on_blocked(cx: &Cx, rt: &mut Runtime, id: RequestId, blocked: &str) -> Re
         return Ok(());
     }
     if !cx.page.borrow().net.inflight.contains_key(&id) {
+        // Un script (o un modulo) de la pagina: se avisa con su directiva; su error llega con el
+        // fin de la peticion, que sigue.
+        let script = cx.page.borrow().scripts.fetches.contains_key(&id);
+        match crate::modules::transfer_is_json(cx, id) {
+            Some(true) => crate::csp::report_redirect_blocked(cx, blocked),
+            Some(false) => crate::csp::report_blocked_as(cx, blocked, "script-src-elem", crate::csp::SCRIPT),
+            None if script => crate::csp::report_blocked_as(cx, blocked, "script-src-elem", crate::csp::SCRIPT),
+            None => {}
+        }
         return Ok(());
     }
     crate::csp::report_redirect_blocked(cx, blocked);
@@ -1299,7 +1309,7 @@ fn xhr_send_sync(
             integrity: String::new(),
             keepalive: false,
             destination: Destination::Empty,
-            connect_src: crate::csp::connect_lists(cx),
+            csp_src: crate::csp::connect_lists(cx),
         };
         let limit = if timeout > 0 { std::time::Duration::from_millis(u64::from(timeout)).min(MAX_SYNC_XHR_WAIT) } else { MAX_SYNC_XHR_WAIT };
         let Some(r) = crate::worker::fetch_blocking(cx, req, limit, MAX_BLOB_BYTES) else {
@@ -1444,7 +1454,7 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             integrity: String::new(),
             keepalive: false,
             destination: Destination::Empty,
-            connect_src: crate::csp::connect_lists(cx),
+            csp_src: crate::csp::connect_lists(cx),
         })
     } else {
         None
@@ -1460,6 +1470,9 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         );
         return UNDEF;
     };
+    if let Some(u) = &u {
+        (crate::areas::areas().perf_request)(cx, rt, id, u.as_str(), "xmlhttprequest")?;
+    }
     with_xhr(cx, d, |r| r.request = Some(id));
     let me = rt.root(call.this);
     cx.page.borrow_mut().net.inflight.insert(
@@ -2097,6 +2110,16 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
             events::fire_at(cx, rt, target, &ty, false, false)?;
         }
         UNDEF
+    });
+    // Y resuelve su URL con la codificacion del documento ("encoding-parse a URL"), como pide HTML.
+    let c3 = cx.clone();
+    rt.register_function("__rsm_resolve", 1, move |rt, call| {
+        let cx = &*c3;
+        let s = arg_str(cx, rt, call, 0)?;
+        match crate::page::resolve(cx, &s) {
+            Some(u) => sv(rt, u.as_str()),
+            None => Ok(Value::NULL),
+        }
     });
     let src = include_str!("eventsource.js").replace("__RSM_CSP_FETCH_ERROR__", CSP_FETCH_ERROR);
     rt.eval(&src, "rsm:eventsource").map_err(|e| cx.jerr(e))?;

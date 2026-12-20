@@ -68,6 +68,12 @@ pub fn child_main(factory: EngineFactory) -> ! {
 
 fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     crate::identity::apply_in_renderer();
+    // Tope de memoria lineal de WebAssembly de todo el proceso: min(4 GiB, 1/4 de la RAM fisica).
+    if let Ok(m) = rsm_sys::system::memory_status() {
+        rsm_webapi::set_wasm_memory_cap(m.total_physical / 4);
+    }
+    // `navigator.deviceMemory`: la memoria real, que las paginas solo ven redondeada.
+    rsm_webapi::set_physical_memory_mb(rsm_sys::system::memory_status().map_or(0, |m| m.total_physical >> 20));
     if chan.send(&ToBrowser::Hello { version: PROTOCOL_VERSION }.encode()).is_err() {
         return 4;
     }
@@ -249,13 +255,16 @@ impl PageCtx {
             redirect: req.redirect,
             referrer_policy: req.referrer_policy,
             keepalive,
-            // Dentro de los topes del mensaje: sin las fuentes que no caben (mas estricto).
-            connect_src: req
-                .connect_src
-                .into_iter()
-                .take(limits::MAX_CSP_LISTS)
-                .map(|l| l.into_iter().filter(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE).take(limits::MAX_CSP_SOURCES).collect())
-                .collect(),
+            // Dentro de los topes del mensaje: sin las fuentes que no caben (mas estricto); con mas
+            // politicas de las que caben, una lista vacia, que lo niega todo.
+            csp_src: if req.csp_src.len() > limits::MAX_CSP_LISTS {
+                vec![Vec::new()]
+            } else {
+                req.csp_src
+                    .into_iter()
+                    .map(|l| l.into_iter().filter(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE).take(limits::MAX_CSP_SOURCES).collect())
+                    .collect()
+            },
         });
         request
     }
@@ -325,6 +334,7 @@ impl EngineHost for PageCtx {
             disposition: req.disposition,
             user_gesture: req.user_gesture,
             replace: req.replace,
+            form: req.form,
         });
     }
     fn dialog(&mut self, kind: DialogKind, message: &str, default_text: &str) -> u32 {
@@ -394,8 +404,8 @@ impl EngineHost for PageCtx {
         self.out.push(ToBrowser::Reload { page: self.id, doc: self.doc });
     }
     fn frame_navigate(&mut self, frame: u32, req: engine::FrameNavigation) {
-        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, no_scrollbars } = req;
-        self.out.push(ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, no_scrollbars });
+        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, look } = req;
+        self.out.push(ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, look });
     }
     fn frame_detach(&mut self, frame: u32) {
         self.out.push(ToBrowser::FrameDetach { page: self.id, doc: self.doc, frame });
@@ -433,6 +443,7 @@ impl EngineHost for PageCtx {
             content_type: req.content_type,
             user_gesture: req.user_gesture,
             replace: req.replace,
+            form: req.form,
         });
     }
     fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str) {
@@ -556,6 +567,8 @@ impl Process {
                 return true;
             }
             T::Init { .. } | T::FontData { .. } | T::Gl { .. } => return true,
+            // Cache Storage aun no tiene API en la pagina (paso 3): nada que entregar.
+            T::Cache { .. } => return true,
             T::Environment { reduced_motion, time_zone, languages, pdf_viewer } => {
                 self.environment = Arc::new(Environment {
                     reduced_motion: *reduced_motion,
@@ -683,9 +696,15 @@ impl Process {
             T::LoadDocument { doc, response, secure_context, .. } => start_document(e.as_mut(), h, doc, &response, secure_context),
             T::DocumentData { doc, data, .. } if doc == h.doc => e.document_data(h, &data.0),
             T::DocumentEnd { doc, error, .. } if doc == h.doc => e.document_end(h, error),
-            T::NetResponse { request, head, .. } => e.fetch_response(h, request, &head),
+            T::NetResponse { request, head, timing, .. } => {
+                e.resource_timing(h, request, Some(&timing), None);
+                e.fetch_response(h, request, &head)
+            }
             T::NetData { request, data, .. } => e.fetch_data(h, request, &data.0),
-            T::NetEnd { request, error, .. } => e.fetch_end(h, request, error),
+            T::NetEnd { request, error, body, .. } => {
+                e.resource_timing(h, request, None, body.as_ref());
+                e.fetch_end(h, request, error)
+            }
             T::NetBlocked { request, blocked, .. } => e.fetch_blocked(h, request, &blocked),
             T::Input { event, .. } => e.input(h, &event),
             T::Resize { width, height, scale, .. } => {
@@ -737,8 +756,8 @@ impl Process {
                 h.dirty = true;
                 p.next_tick = Some(Instant::now());
             }
-            T::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, no_scrollbars, .. } => {
-                e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, no_scrollbars })
+            T::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look, .. } => {
+                e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look })
             }
             T::FrameLoaded { doc, frame, .. } if doc == h.doc => e.frame_loaded(h, frame),
             T::FrameMessage { doc, source, origin, data, ports, .. } if doc == h.doc => e.frame_message(h, source, &origin, &data.0, &ports),
@@ -866,7 +885,7 @@ mod tests {
                     sandbox: 0,
                     name: String::new(),
                     cookies_blocked: false,
-                    no_scrollbars: false,
+                    look: Default::default(),
                 },
             );
         }

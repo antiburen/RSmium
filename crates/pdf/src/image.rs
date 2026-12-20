@@ -20,6 +20,8 @@ pub const MAX_OUTPUT_PIXELS: u64 = 1 << 24;
 pub const MAX_SIDE: u32 = 32768;
 /// Colores distintos que se recuerdan al convertir una imagen de un espacio caro.
 pub const MAX_COLOR_CACHE: usize = 65536;
+/// Casillas de la cache de colores de correspondencia directa: `1 << COLOR_SLOT_BITS`.
+pub const COLOR_SLOT_BITS: u32 = 16;
 
 /// Imagen RGBA8 sin premultiplicar.
 #[derive(Clone, Debug, PartialEq)]
@@ -263,15 +265,24 @@ fn samples(doc: &Document, data: &[u8], w: u32, h: u32, f: u32, bpc: u32, cs: &C
     let lut: Option<Vec<[u8; 3]>> = (n == 1 && bpc <= 8).then(|| (0..=max as u32).map(|v| cs.to_rgb(&[dmap(0, v)]).map(to8)).collect());
     doc.charge_functions()?;
     let fast = matches!(cs, ColorSpace::Rgb | ColorSpace::Cmyk) && bpc == 8 && decode.chunks(2).take(n).all(|p| p == [0.0, 1.0]);
-    // Cache de colores de espacios caros (DeviceN, Lab) por valor crudo: hasta cuatro
-    // componentes con clave fija; mas, con la lista de valores.
-    let mut cache: std::collections::HashMap<[u32; 4], [u8; 3]> = std::collections::HashMap::new();
-    let mut wide: std::collections::HashMap<Box<[u32]>, [u8; 3]> = std::collections::HashMap::new();
+    // Cache de colores de espacios caros (DeviceN, Lab) por valor crudo. Con hasta 16
+    // componentes (de 8 bits como mucho) la clave cabe en un entero de 128 bits y la cache es
+    // de correspondencia directa: cada clave tiene una casilla y una colision solo obliga a
+    // calcular otra vez el color, que se cobra. Con mas, un mapa con la lista de valores. Con
+    // mas de cuatro componentes cada pixel se cobra entero (un paso): leerlos y buscar su
+    // color ya cuesta lo suyo.
+    let bits = if bpc == 16 { 8 } else { bpc as usize };
+    let packed = n * bits <= 128;
+    let mut slots: Vec<(u128, [u8; 3], bool)> = Vec::new();
+    let mut wider: std::collections::HashMap<Box<[u32]>, [u8; 3]> = std::collections::HashMap::new();
     let mut comps = vec![0f64; n];
     let mut raw = vec![0u32; n];
     for oy in 0..oh {
         let y = oy * fu;
         let line = data.get(y * row_bytes..).unwrap_or(&[]);
+        if !fast && lut.is_none() && n > 4 {
+            doc.budget().steps(ow as u64)?;
+        }
         for ox in 0..ow {
             let x = ox * fu;
             let o = (oy * ow + ox) * 4;
@@ -294,28 +305,30 @@ fn samples(doc: &Document, data: &[u8], w: u32, h: u32, f: u32, bpc: u32, cs: &C
                 if let Some(l) = &lut {
                     l[raw[0] as usize]
                 } else {
-                    let key = [raw[0], raw.get(1).copied().unwrap_or(0), raw.get(2).copied().unwrap_or(0), raw.get(3).copied().unwrap_or(0)];
-                    let narrow = n <= 4;
-                    let hit = if narrow { cache.get(&key) } else { wide.get(raw.as_slice()) };
-                    if let Some(c) = hit {
-                        *c
-                    } else {
-                        let m = if bpc == 16 { 255.0 } else { max };
-                        for k in 0..n {
-                            comps[k] = decode[2 * k] + raw[k] as f64 * (decode[2 * k + 1] - decode[2 * k]) / m;
-                        }
-                        let c = cs.to_rgb(&comps).map(to8);
-                        // Cada color nuevo se cobra: lo que cueste su funcion y su entrada.
-                        doc.charge_functions()?;
-                        doc.budget().steps(8)?;
-                        if cache.len() + wide.len() < MAX_COLOR_CACHE {
-                            if narrow {
-                                cache.insert(key, c);
-                            } else {
-                                wide.insert(raw.clone().into_boxed_slice(), c);
+                    let key = if packed { raw.iter().fold(0u128, |a, &v| (a << bits) | v as u128) } else { 0 };
+                    let slot = (((key as u64) ^ ((key >> 64) as u64)).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - COLOR_SLOT_BITS)) as usize;
+                    let hit = if packed { slots.get(slot).filter(|s| s.2 && s.0 == key).map(|s| s.1) } else { wider.get(raw.as_slice()).copied() };
+                    match hit {
+                        Some(c) => c,
+                        None => {
+                            let m = if bpc == 16 { 255.0 } else { max };
+                            for k in 0..n {
+                                comps[k] = decode[2 * k] + raw[k] as f64 * (decode[2 * k + 1] - decode[2 * k]) / m;
                             }
+                            let c = cs.to_rgb(&comps).map(to8);
+                            // Cada color calculado se cobra: lo que cueste su funcion y su entrada.
+                            doc.charge_functions()?;
+                            doc.budget().steps(8)?;
+                            if packed {
+                                if slots.is_empty() {
+                                    slots = vec![(0, [0; 3], false); 1 << COLOR_SLOT_BITS];
+                                }
+                                slots[slot] = (key, c, true);
+                            } else if wider.len() < MAX_COLOR_CACHE {
+                                wider.insert(raw.clone().into_boxed_slice(), c);
+                            }
+                            c
                         }
-                        c
                     }
                 }
             };

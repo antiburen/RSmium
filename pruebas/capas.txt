@@ -22,15 +22,17 @@ crate rsm-xtask      0
 crate rsm-css-syntax 0
 
 # Capa 1: red, analizadores y decodificadores.
-crate rsm-net        1  rsm-sys rsm-codec rsm-url
+crate rsm-net        1  rsm-sys rsm-codec rsm-url dev:rsm-net
 crate rsm-html       1  rsm-dom rsm-encoding
 crate rsm-selectors  1  rsm-css-syntax rsm-dom
 crate rsm-css-values 1  rsm-css-syntax
 crate rsm-image      1  rsm-codec
-crate rsm-idb        1  rsm-codec
+crate rsm-idb        1  rsm-codec dev:rsm-sys
 crate rsm-text       1  rsm-codec
 crate rsm-webgl-gpu  1  rsm-sys rsm-webgl
 crate rsm-crypto     1  rsm-sys
+crate rsm-cache-wire 2  rsm-idb
+crate rsm-cache      3  rsm-sys rsm-url rsm-idb rsm-cache-wire
 crate rsm-mediaproc  1  rsm-sys rsm-media rsm-protocol
 crate rsm-profile    1  rsm-sys rsm-url rsm-protocol
 crate rsm-js-syntax  1  rsm-js-base
@@ -60,9 +62,11 @@ crate rsm-webapi-webgl 5 rsm-dom rsm-js rsm-webgl rsm-webapi-host rsm-webapi-cor
 crate rsm-webapi-idb 5  rsm-idb rsm-js rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-media 5 rsm-dom rsm-js rsm-media rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-crypto 5 rsm-crypto rsm-js rsm-webapi-core
+crate rsm-webapi-wasm 5  rsm-wasm rsm-js rsm-webapi-core
+crate rsm-webapi-perf 5 rsm-js rsm-webapi-host rsm-webapi-core
 
 # Capa 6: fachada de la API web.
-crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host rsm-webapi-core rsm-webapi-webgl rsm-webapi-idb rsm-webapi-media rsm-webapi-crypto dev:rsm-idb dev:rsm-webgl dev:rsm-webgl-gpu dev:rsm-sys
+crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host rsm-webapi-core rsm-webapi-webgl rsm-webapi-idb rsm-webapi-media rsm-webapi-crypto rsm-webapi-wasm rsm-webapi-perf dev:rsm-idb dev:rsm-webgl dev:rsm-webgl-gpu dev:rsm-sys
 
 # Capa 7: motor de paginas (nunca net ni el protocolo: no conoce procesos ni red; ver `prohibido`). No depende
 # de sys directamente, pero lo alcanza por rsm-webapi-core -> rsm-crypto -> rsm-sys: pendiente de partir
@@ -70,13 +74,13 @@ crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host 
 crate rsm-engine     7  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media rsm-canvas rsm-anim rsm-editing dev:rsm-webgl-gpu
 
 # Capa 7 (con el motor): broker (ver `prohibido`).
-crate rsm-host       7  rsm-sys rsm-url rsm-encoding rsm-net rsm-protocol rsm-media rsm-idb rsm-gfx rsm-text rsm-webgl rsm-webapi rsm-strings rsm-profile rsm-mediaproc rsm-gpuproc
+crate rsm-host       7  rsm-sys rsm-url rsm-encoding rsm-net rsm-protocol rsm-media rsm-idb rsm-cache rsm-cache-wire rsm-gfx rsm-text rsm-webgl rsm-webapi rsm-strings rsm-profile rsm-mediaproc rsm-gpuproc
 
 # Capa 8: proceso renderer (en sandbox; ver `prohibido`).
 crate rsm-renderer   8  rsm-sys rsm-url rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-webgl rsm-strings rsm-pdf
 
 # Capa 9: la aplicacion.
-crate rsmium         9  rsm-sys rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-strings rsm-mediaproc rsm-gpuproc rsm-renderer rsm-profile rsm-host dev:rsm-codec dev:rsm-idb dev:rsm-webapi dev:rsm-webgl dev:rsmium
+crate rsmium         9  rsm-sys rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-strings rsm-mediaproc rsm-gpuproc rsm-renderer rsm-profile rsm-host dev:rsm-codec dev:rsm-cache-wire dev:rsm-idb dev:rsm-webapi dev:rsm-webgl dev:rsmium
 
 # Aristas prohibidas: `prohibido <crate> <crates...>`. El crate no puede llegar a ninguno de esos ni
 # directa ni indirectamente (dependencias normales). Son fronteras de seguridad: lo que corre en un
@@ -91,6 +95,10 @@ prohibido rsm-gpuproc    rsm-net rsm-host rsm-profile rsm-renderer rsm-engine rs
 prohibido rsm-host       rsm-renderer rsm-engine rsm-layout
 prohibido rsm-profile    rsm-renderer rsm-engine rsm-webapi
 prohibido rsm-pdf        rsm-net rsm-js rsm-dom rsm-webapi rsm-engine rsm-protocol rsm-host rsm-renderer rsm-profile
+prohibido rsm-cache      rsm-js rsm-webapi rsm-webapi-core
+prohibido rsm-renderer   rsm-cache
+prohibido rsm-engine     rsm-cache
+prohibido rsm-webapi     rsm-cache
 
 # Presupuestos de lineas de src/ (sin tablas generadas): aviso desde el 90 %, error al pasarse.
 # Un modulo es el de primer nivel con sus submodulos (`rsm-js/builtins`).
@@ -104,5 +112,4 @@ excepcion rsm-webapi-core      36000  2027-06-30  segunda ronda de la division d
 excepcion rsm-js               40000  2027-06-30  division propuesta en docs/DIVISION-DE-CRATES.md
 excepcion rsm-js/builtins       9500  2027-06-30  partir por familias de builtins al dividir rsm-js
 excepcion rsmium/app            8500  2027-06-30  interfaz y orquestacion; partir con rsmium
-excepcion rsm-host/host         8500  2027-06-30  el broker es un solo modulo (host/); partir host/mod.rs y frames por modulos
 excepcion rsm-webgl/glsl        8000  2027-06-30  compilador GLSL propio; candidato a crate aparte
