@@ -18,6 +18,22 @@ fn alpn_codificado() {
 }
 
 #[test]
+fn el_buffer_de_entrada_no_es_texto_claro() {
+    let d = ffi::SECBUFFER_DATA;
+    let e = ffi::SECBUFFER_EMPTY;
+    // close_notify: Schannel deja el primer buffer como DATA con el registro cifrado.
+    let cierre = [(d, 0, 24, false), (e, 0, 0, true), (e, 0, 0, true), (e, 0, 0, true)];
+    assert_eq!(decrypted_parts(&cierre, 24), Some((vec![], 0)));
+    // Registro normal con otro detras.
+    let datos =
+        [(ffi::SECBUFFER_STREAM_HEADER, 0, 5, false), (d, 5, 10, false), (ffi::SECBUFFER_STREAM_TRAILER, 15, 16, false), (ffi::SECBUFFER_EXTRA, 31, 7, false)];
+    assert_eq!(decrypted_parts(&datos, 38), Some((vec![(5, 10)], 7)));
+    // Un tramo fuera de la entrada.
+    let fuera = [(e, 0, 0, true), (d, 30, 10, false), (e, 0, 0, true), (e, 0, 0, true)];
+    assert_eq!(decrypted_parts(&fuera, 38), None);
+}
+
+#[test]
 fn filetime() {
     // 2000-01-01T00:00:00Z
     let t: u64 = 125_911_584_000_000_000;

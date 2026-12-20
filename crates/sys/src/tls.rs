@@ -583,6 +583,27 @@ fn query_alpn(ctx: &mut SecHandle) -> Option<Vec<u8>> {
 
 // ---------------------------------------------------------------------------
 
+/// Tramos descifrados y bytes sobrantes tras `DecryptMessage`, a partir de los buffers
+/// (tipo, desplazamiento en la entrada, tamano, puntero nulo). El primer buffer es el de
+/// entrada: Schannel lo deja como `SECBUFFER_DATA` con el registro cifrado cuando no lo
+/// reescribe (un `close_notify`, `SEC_I_CONTEXT_EXPIRED`), asi que nunca cuenta como texto
+/// claro; lo descifrado va en los siguientes. `None` si un tramo se sale de la entrada.
+fn decrypted_parts(bufs: &[(u32, usize, usize, bool)], len: usize) -> Option<(Vec<(usize, usize)>, usize)> {
+    let mut data = Vec::new();
+    let mut extra = 0usize;
+    for &(kind, off, n, null) in bufs.iter().skip(1) {
+        if kind == ffi::SECBUFFER_DATA && n > 0 && !null {
+            if off > len || n > len - off {
+                return None;
+            }
+            data.push((off, n));
+        } else if kind == ffi::SECBUFFER_EXTRA {
+            extra = n.min(len);
+        }
+    }
+    Some((data, extra))
+}
+
 enum Decrypted {
     Data,
     NeedMore,
@@ -908,20 +929,13 @@ impl<S: Read + Write> TlsStream<S> {
         match st {
             ffi::SEC_E_OK | ffi::SEC_I_RENEGOTIATE | ffi::SEC_I_CONTEXT_EXPIRED => {
                 let base = self.incoming.as_ptr() as usize;
-                let mut extra = 0usize;
-                for x in &b {
-                    if x.BufferType == ffi::SECBUFFER_DATA && x.cbBuffer > 0 && !x.pvBuffer.is_null() {
-                        let off = (x.pvBuffer as usize).wrapping_sub(base);
-                        let n = x.cbBuffer as usize;
-                        if off <= len && n <= len - off {
-                            self.plain.extend_from_slice(&self.incoming[off..off + n]);
-                        } else {
-                            self.broken = true;
-                            return Err(io::Error::new(io::ErrorKind::InvalidData, "buffer TLS inesperado"));
-                        }
-                    } else if x.BufferType == ffi::SECBUFFER_EXTRA {
-                        extra = (x.cbBuffer as usize).min(len);
-                    }
+                let bufs = b.map(|x| (x.BufferType, (x.pvBuffer as usize).wrapping_sub(base), x.cbBuffer as usize, x.pvBuffer.is_null()));
+                let Some((data, extra)) = decrypted_parts(&bufs, len) else {
+                    self.broken = true;
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "buffer TLS inesperado"));
+                };
+                for (off, n) in data {
+                    self.plain.extend_from_slice(&self.incoming[off..off + n]);
                 }
                 self.incoming.drain(..len - extra);
                 Ok(match st {
