@@ -112,7 +112,7 @@ fn child_main(test: Option<String>) -> ! {
     let compositor = Compositor::new(&device);
     // Pruebas: `sin-dxva` hace como si la GPU no decodificara video (se decodifica en el proceso de medios).
     let sin_dxva = test == Some("sin-dxva");
-    let dxva_h264 = !sin_dxva && rsm_sys::media::VideoDecoder::h264_gpu(1280, 720, &[], &device).is_ok();
+    let dxva_h264 = !sin_dxva && rsm_sys::media::VideoDecoder::h264_gpu(1280, 720, &[], &device, true).is_ok();
     let dxva_hevc = !sin_dxva && device.supports_hw_codec(rsm_sys::gpu::HwCodec::HevcMain);
     let error = match (&adapter, &compositor) {
         (None, _) => "adaptador desconocido".to_string(),

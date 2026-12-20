@@ -202,12 +202,20 @@ fn hostil_lienzos_gigantes() {
     assert_eq!(t.js("try { x.createImageData(1e6, 1e6); 'no' } catch (e) { e.name }"), "RangeError");
 }
 
+/// Un trazado de un millon de puntos (por debajo de `MAX_PATH_POINTS`) se rellena y se traza
+/// entero: tambien se pinta el ultimo segmento (de 99,93 a 199,93), fuera de la figura que
+/// repiten los demas. Lo que cuesta depende de la maquina (varios segundos, y el presupuesto de
+/// las demas pruebas es de 2 s): aqui el presupuesto solo corta un cuelgue, y lo que se comprueba
+/// es el dibujo.
 #[test]
 fn hostil_millon_de_puntos() {
-    let mut t = hostil();
-    let start = Instant::now();
-    t.js("x.beginPath(); x.moveTo(0, 0); for (let i = 0; i < 1000000; i++) x.lineTo(i % 100, (i * 7) % 100); x.fill(); x.stroke();");
-    assert!(start.elapsed() < Duration::from_secs(60), "{:?}", start.elapsed());
+    let mut t = Test::scripted();
+    t.script.as_mut().unwrap().task_time = Duration::from_secs(600);
+    t.load("<!DOCTYPE html><body style='margin:0'><canvas id=c width=200 height=100></canvas><script>window.x = c.getContext('2d');</script>");
+    t.js("x.beginPath(); x.moveTo(0, 0); for (let i = 0; i < 1000000; i++) x.lineTo(i % 100, (i * 7) % 100); x.lineTo(199, 93); x.lineWidth = 6; x.fill(); x.stroke();");
+    assert!(px(&mut t, "x", 50, 50)[3] > 128, "la figura de los puntos");
+    assert!(px(&mut t, "x", 190, 93)[3] > 128, "el ultimo segmento");
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
 }
 
 #[test]

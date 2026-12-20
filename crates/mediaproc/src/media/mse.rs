@@ -286,9 +286,11 @@ impl Store {
         lock(&self.st).tracks.iter().map(|t| (t.id, if t.video { StreamKind::Video } else { StreamKind::Audio })).collect()
     }
 
+    /// Con baja latencia: lo que la pagina ha anadido sale entero sin esperar a mas entrada, y el
+    /// reloj llega al final de la imagen como en Chrome (tambien en directo).
     pub fn video_decoder(&self, id: u32) -> io::Result<VideoDecoder> {
         let (w, h, header) = self.h264_config(id).ok_or_else(|| invalid("pista de video sin configuracion"))?;
-        VideoDecoder::h264(w, h, &header)
+        VideoDecoder::h264(w, h, &header, true)
     }
 
     /// Tamano y SPS/PPS con codigos de inicio de una pista H.264: los de las muestras que se

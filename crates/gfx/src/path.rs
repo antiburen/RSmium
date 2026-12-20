@@ -220,7 +220,8 @@ impl Path {
     pub fn flatten(&self, t: &Transform, tolerance: f32) -> Vec<(Vec<(f32, f32)>, bool)> {
         let mut out: Vec<(Vec<(f32, f32)>, bool)> = Vec::new();
         let mut cur: Vec<(f32, f32)> = Vec::new();
-        let mut total = 0usize;
+        // Puntos ya pasados a `out`: el limite cuenta estos mas los de `cur`, cada uno una vez.
+        let mut flushed = 0usize;
         let tol = tolerance.max(0.01);
         let mut pi = 0usize;
         let mut last = (0.0f32, 0.0f32);
@@ -235,6 +236,7 @@ impl Path {
             match v {
                 Verb::Move => {
                     if cur.len() > 1 {
+                        flushed += cur.len();
                         out.push((std::mem::take(&mut cur), false));
                     }
                     cur.clear();
@@ -277,14 +279,14 @@ impl Path {
                 Verb::Close => {
                     if !cur.is_empty() {
                         let start = cur[0];
+                        flushed += cur.len();
                         out.push((std::mem::take(&mut cur), true));
                         cur.push(start);
                         last = start;
                     }
                 }
             }
-            total += cur.len();
-            if total > MAX_FLAT_POINTS {
+            if flushed + cur.len() > MAX_FLAT_POINTS {
                 break;
             }
         }
@@ -550,4 +552,23 @@ pub fn stroke_polygons(polys: &[(Vec<(f32, f32)>, bool)], s: &Stroke, tol: f32) 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// El limite de puntos aplanados cuenta cada punto una vez. Antes sumaba la longitud de la
+    /// polilinea en curso tras cada orden (n²/2): un trazado de unos 2900 segmentos ya se cortaba,
+    /// y en un lienzo no se pintaba lo ultimo de una linea de 3000 puntos.
+    #[test]
+    fn flattening_keeps_every_point_of_a_long_path() {
+        let mut p = Path::new();
+        p.move_to(0.0, 0.0);
+        for i in 0..5000 {
+            p.line_to((i % 100) as f32, ((i * 7) % 100) as f32);
+        }
+        let flat = p.flatten(&Transform::IDENTITY, 0.05);
+        assert_eq!(flat.iter().map(|f| f.0.len()).sum::<usize>(), 5001);
+    }
 }

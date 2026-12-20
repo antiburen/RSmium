@@ -945,7 +945,8 @@ fn silent_aac(seconds: u32) -> Vec<u8> {
 }
 
 /// Pagina con audio de 4 s y solo los 2 primeros segundos de video: el reloj tiene que pararse
-/// al acabarse la imagen (`waiting`) y seguir cuando llega el resto.
+/// al acabarse la imagen (`waiting`), como en Chrome justo en su final (2 s, no antes: se espera
+/// a que llegue, sin plazo que dependa de la carga) y seguir cuando llega el resto.
 const SHORT_VIDEO_PAGE: &str = "<!doctype html><body style='margin:0'><video muted width=640 height=360></video><script>
 const v = document.querySelector('video'), sleep = ms => new Promise(r => setTimeout(r, ms));
 (async () => {
@@ -957,13 +958,13 @@ const v = document.querySelector('video'), sleep = ms => new Promise(r => setTim
     await add(sv, '/baja.mp4', 0); await add(sa, '/audio.mp4', 0);
     let waited = false; v.addEventListener('waiting', () => { if (v.currentTime > 1) waited = true; });
     await v.play();
-    for (const end = performance.now() + 30000; !waited && performance.now() < end; ) await sleep(20);
+    for (const end = performance.now() + 30000; !(waited && v.currentTime >= 1.9) && performance.now() < end; ) await sleep(20);
     const at = v.currentTime; await sleep(1000); const later = v.currentTime;
     await add(sv, '/alta.mp4', 2); ms.endOfStream();
     for (const end = performance.now() + 30000; !v.ended && performance.now() < end; ) await sleep(20);
     const b = v.buffered, ranges = [...Array(b.length).keys()].map(i => b.start(i).toFixed(2) + '-' + b.end(i).toFixed(2)).join(' ');
     // Lo de detras de «fin» explica un fallo: tiempos, estado y lo almacenado.
-    document.title = 'mse: espera ' + waited + ' ' + (at <= 2.1) + ' ' + (later <= 2.1) + ' fin ' + v.ended + ' | ' + [at, later, v.currentTime].map(t => t.toFixed(2)) + ' rs ' + v.readyState + ' [' + ranges + '] ' + (v.error ? 'error ' + v.error.code : '');
+    document.title = 'mse: espera ' + waited + ' ' + (at >= 1.9 && at <= 2.1) + ' ' + (later <= 2.1) + ' fin ' + v.ended + ' | ' + [at, later, v.currentTime].map(t => t.toFixed(2)) + ' rs ' + v.readyState + ' [' + ranges + '] ' + (v.error ? 'error ' + v.error.code : '');
   } catch (e) { document.title = 'mse: excepcion ' + e; }
 })();
 </script></body>";

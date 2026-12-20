@@ -51,7 +51,9 @@ pub enum Decoder {
 /// numeros de fotograma, composicion y caida a software) no depende del codec.
 pub fn open_decoder(codec: u8, width: u32, height: u32, config: &[u8], dev: &Device) -> io::Result<Decoder> {
     match codec {
-        VIDEO_CODEC_H264 => VideoDecoder::h264_gpu(width, height, config, dev).map(Decoder::Mf),
+        // Con baja latencia: sin ella retiene una docena de fotogramas, y con Media Source
+        // Extensions el reloj se para antes del final de lo anadido. El orden no cambia.
+        VIDEO_CODEC_H264 => VideoDecoder::h264_gpu(width, height, config, dev, true).map(Decoder::Mf),
         VIDEO_CODEC_HEVC => {
             if !dev.supports_hw_codec(HwCodec::HevcMain) {
                 return Err(io::Error::new(io::ErrorKind::Unsupported, "sin HEVC por hardware"));

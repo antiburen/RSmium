@@ -403,6 +403,58 @@ fn dxva_decodes_like_software() {
     assert!(sw.2.abs_diff(hw.2) <= 2, "la imagen debe coincidir: {} frente a {}", sw.2, hw.2);
 }
 
+/// Fotogramas que da un decodificador H.264 de configuracion (el de Media Source Extensions y
+/// el del proceso de GPU) con todas las muestras dentro y sin vaciarlo: lo que veria el
+/// reproductor al acabarse lo que la pagina ha anadido. Se espera a que salgan, no un plazo:
+/// el limite solo corta un decodificador que no los da nunca.
+fn frames_without_draining(device: Option<&Device>, low_latency: bool) -> u32 {
+    let demux = Demuxer::open(Arc::new(Mem(make_mp4())), Container::Mp4, Duration::from_secs(20)).unwrap();
+    let v = demux.streams().iter().find(|s| s.kind == StreamKind::Video).map(|s| s.index).unwrap();
+    demux.select(v, true).unwrap();
+    let (_, w, h, header) = demux.video_config(v).unwrap();
+    let mut dec = match device {
+        Some(d) => rsm_sys::media::VideoDecoder::h264_gpu(w, h, &header, d, low_latency).unwrap(),
+        None => rsm_sys::media::VideoDecoder::h264(w, h, &header, low_latency).unwrap(),
+    };
+    let mut frames = 0;
+    loop {
+        match demux.read().unwrap() {
+            Demuxed::Packet(p) => {
+                while !dec.push(&p).unwrap() {
+                    frames += u32::from(dec.pull().unwrap().is_some());
+                }
+            }
+            Demuxed::StreamEnd(_) => break,
+            _ => {}
+        }
+        while dec.pull().unwrap().is_some() {
+            frames += 1;
+        }
+    }
+    let give_up = std::time::Instant::now() + Duration::from_secs(20);
+    while frames < VFRAMES && std::time::Instant::now() < give_up {
+        match dec.pull().unwrap() {
+            Some(_) => frames += 1,
+            None => std::thread::sleep(Duration::from_millis(2)),
+        }
+    }
+    frames
+}
+
+/// Con baja latencia, el decodificador no se guarda fotogramas: sin ella, el de software retiene
+/// unos 15 y el reloj de Media Source Extensions se paraba medio segundo antes del final de lo
+/// anadido (Chrome llega al final).
+#[test]
+fn low_latency_h264_gives_every_frame_without_draining() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    assert_eq!(frames_without_draining(None, true), VFRAMES, "por software");
+    let Some(_) = hardware("low_latency_h264_gives_every_frame_without_draining (DXVA)") else { return };
+    let dev = Device::create(Driver::Hardware, true).unwrap();
+    assert_eq!(frames_without_draining(Some(&dev), true), VFRAMES, "por DXVA");
+}
+
 // ---------------------------------------------------------------------------------------
 // Dentro del sandbox
 // ---------------------------------------------------------------------------------------
