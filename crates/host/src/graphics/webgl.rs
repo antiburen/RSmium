@@ -6,7 +6,7 @@
 //! perdido: el renderer nunca espera para siempre. Si el proceso de GPU dice que las ordenes no
 //! eran validas, el renderer miente y se le expulsa.
 
-use super::{HostMsg, PageEvent, Processes};
+use crate::host::{HostMsg, PageEvent, Processes};
 use rsm_protocol::{PageId, ToRenderer};
 use rsm_webgl::gl::remote::{Reply, Request, VIDEO_PIXELS_CTX};
 use std::collections::{HashMap, HashSet};
@@ -34,7 +34,7 @@ struct Client {
 
 /// Correspondencia entre los contextos de los renderers y los del proceso de GPU.
 #[derive(Default)]
-pub(super) struct GlRoutes {
+pub(crate) struct GlRoutes {
     by_client: HashMap<(u32, PageId, u32), u32>,
     by_gid: HashMap<u32, Client>,
     next: u32,
@@ -56,7 +56,7 @@ impl GlRoutes {
 }
 
 impl Processes {
-    pub(super) fn on_gl(&mut self, host: u32, page: PageId, ctx: u32, data: Vec<u8>, out: &mut Vec<PageEvent>) {
+    pub(crate) fn on_gl(&mut self, host: u32, page: PageId, ctx: u32, data: Vec<u8>, out: &mut Vec<PageEvent>) {
         if !self.pages.contains_key(&page) {
             return;
         }
@@ -168,7 +168,7 @@ impl Processes {
         }
     }
 
-    pub(super) fn on_gl_reply(&mut self, gid: u32, data: Vec<u8>, out: &mut Vec<PageEvent>) {
+    pub(crate) fn on_gl_reply(&mut self, gid: u32, data: Vec<u8>, out: &mut Vec<PageEvent>) {
         let Some(c) = self.gl.by_gid.get_mut(&gid) else { return };
         // Por el contexto de las lecturas de video solo van lecturas: cada respuesta es la de una.
         c.video_pending = false;
@@ -211,7 +211,7 @@ impl Processes {
     }
 
     /// Reintenta lo que esperaba al proceso de GPU (en cada `poll`).
-    pub(super) fn retry_gl(&mut self, out: &mut Vec<PageEvent>) {
+    pub(crate) fn retry_gl(&mut self, out: &mut Vec<PageEvent>) {
         if self.gl.waiting.is_empty() {
             return;
         }
@@ -230,7 +230,7 @@ impl Processes {
     }
 
     /// Cierra los contextos de paginas que ya no existen o cambiaron de renderer.
-    pub(super) fn sweep_gl(&mut self) {
+    pub(crate) fn sweep_gl(&mut self) {
         let dead: Vec<u32> = self.gl.by_gid.iter().filter(|(_, c)| !self.pages.get(&c.page).is_some_and(|p| p.host == c.host)).map(|(g, _)| *g).collect();
         for g in dead {
             self.close_gl(g);

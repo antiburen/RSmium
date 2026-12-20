@@ -63,7 +63,7 @@ pub fn destination(d: p::Destination) -> Destination {
     }
 }
 
-pub(super) fn referrer_policy(r: p::ReferrerPolicy) -> Option<ReferrerPolicy> {
+pub(crate) fn referrer_policy(r: p::ReferrerPolicy) -> Option<ReferrerPolicy> {
     Some(match r {
         p::ReferrerPolicy::Default => return None,
         p::ReferrerPolicy::NoReferrer => ReferrerPolicy::NoReferrer,
@@ -335,7 +335,7 @@ pub fn error_code(e: &NetError) -> p::NetErrorCode {
 }
 
 /// Envia con reintentos si la cola del renderer esta llena (el renderer no lee: se corta).
-pub(super) fn send(chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option<Instant>) -> bool {
+pub(crate) fn send(chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option<Instant>) -> bool {
     let bytes = m.encode();
     loop {
         match chan.send(bytes.clone()) {

@@ -176,6 +176,46 @@ cache: struct SharedUsage(Arc<Mutex<Usage>>)
 cache: type Wake = Arc<dyn Fn() + Send + Sync>
 embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
 embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
+frames::storage_access: const ACCESS_KIND: u32
+frames::storage_access: const ACCESS_PREFIX: &str
+frames::storage_access: const EXCEPTION_KIND: u32
+frames::storage_access: const EXCEPTION_PREFIX: &str
+frames::storage_access: fn is_cookie_setting(key: &str) -> bool
+frames::storage_access: fn load(permissions: &[(String, u32)], jar: &CookieJar)
+frames::storage_access: fn parse_site(s: &str) -> Option<Site>
+frames::storage_access: fn remember_access(permissions: &mut Vec<(String, u32)>, embedded: &Site, top: &Site, decision: Option<bool>)
+frames::storage_access: fn remember_exception(permissions: &mut Vec<(String, u32)>, site: &Site, allow: bool)
+graphics::gpu: AdapterInfo.description: String
+graphics::gpu: AdapterInfo.device: u32
+graphics::gpu: AdapterInfo.driver: u64
+graphics::gpu: AdapterInfo.dxva_h264: bool
+graphics::gpu: AdapterInfo.dxva_hevc: bool
+graphics::gpu: AdapterInfo.vendor: u32
+graphics::gpu: GpuConfig.enabled: bool
+graphics::gpu: GpuConfig.launch_args: Option<Vec<OsString>>, pub launch_env: Vec<(OsString, OsString)>, pub start_stall: Option<Duration>, pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>,
+graphics::gpu: GpuStatus::Idle
+graphics::gpu: GpuStatus::Off
+graphics::gpu: GpuStatus::Running(AdapterInfo)
+graphics::gpu: GpuStatus::Starting
+graphics::gpu: GpuStatus::Unavailable(String)
+graphics::gpu: PendingState::Failed
+graphics::gpu: PendingState::Ready(GpuWindow)
+graphics::gpu: PendingState::Waiting(GpuPending)
+graphics::gpu: const BLOCKLIST: &[(u32, Option<u32>, Option<u64>)]
+graphics::gpu: const CRASH_WINDOW: Duration
+graphics::gpu: const HANG_TIMEOUT: Duration
+graphics::gpu: const MAX_CRASHES: usize
+graphics::gpu: const PRESENT_TIMEOUT: Duration
+graphics::gpu: enum GpuStatus
+graphics::gpu: enum PendingState
+graphics::gpu: fn driver_text(v: u64) -> String
+graphics::gpu: struct AdapterInfo
+graphics::gpu: struct GpuConfig
+graphics::gpu: struct GpuHost
+graphics::gpu: struct GpuPending
+graphics::gpu: struct GpuWindow
+graphics::gpu: type GlSink = Arc<dyn Fn(u32, Vec<u8>) + Send + Sync>
+graphics::gpu: type VideoSink = Arc<dyn Fn(FromGpu) + Send + Sync>
 host: GoneReason::Crashed(Option<u32>)
 host: GoneReason::Killed(String)
 host: GoneReason::LaunchFailed(String)
@@ -255,23 +295,10 @@ host: struct ProcessInfo
 host: struct Processes
 host: struct SiteKey
 host: use crate::embed
-host::broker: DocContext.address_space: rsm_net::AddressSpace
-host::broker: DocContext.origin: Origin
-host::broker: DocContext.top_site: Site
-host::broker: DocContext.url: Url
-host::broker: Reject::Policy(&'static str)
-host::broker: const MAX_FETCHES_PER_PAGE: usize
-host::broker: enum Reject
-host::broker: fn build_request(doc: &DocContext, url: &str, method: &str, headers: &[(String, String)], body: Option<Vec<u8>>, dest: p::Destination, mode: p::RequestMode, credentials: p::Credentials, cache: p::CacheMode, redirect: p::RedirectMode, referrer: p::ReferrerPolicy) -> Result<Request, Reject>
-host::broker: fn destination(d: p::Destination) -> Destination
-host::broker: fn error_code(e: &NetError) -> p::NetErrorCode
-host::broker: fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, bool)
-host::broker: fn form_navigation(method: &str, content_type: Option<&str>, body: Option<Vec<u8>>) -> Option<(Method, Option<String>, Option<Vec<u8>>)>
-host::broker: fn mime_essence(content_type: &str) -> String
-host::broker: fn opaque_content_class(content_type: &str) -> String
-host::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, csp: Option<Arc<std::sync::Mutex<Option<String>>>>)
-host::broker: fn to_document_head(h: &rsm_net::ResponseHead) -> p::ResponseHead
-host::broker: struct DocContext
+host: use crate::frames::storage_access
+host: use crate::graphics::gpu
+host: use crate::network::{broker, scripts}
+host: use crate::playback::{media, mixer}
 host::fonts: FontShare.db: Arc<FontDb>
 host::fonts: FontShare.index: Arc<Vec<u8>>, pub files: u32,
 host::fonts: FontShare.source: Arc<DirSource>
@@ -279,83 +306,6 @@ host::fonts: const MAX_SERVED_PER_RENDERER: u64
 host::fonts: const UI_FONT_BUDGET: usize
 host::fonts: struct FontServer
 host::fonts: struct FontShare
-host::gpu: AdapterInfo.description: String
-host::gpu: AdapterInfo.device: u32
-host::gpu: AdapterInfo.driver: u64
-host::gpu: AdapterInfo.dxva_h264: bool
-host::gpu: AdapterInfo.dxva_hevc: bool
-host::gpu: AdapterInfo.vendor: u32
-host::gpu: GpuConfig.enabled: bool
-host::gpu: GpuConfig.launch_args: Option<Vec<OsString>>, pub launch_env: Vec<(OsString, OsString)>, pub start_stall: Option<Duration>, pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>,
-host::gpu: GpuStatus::Idle
-host::gpu: GpuStatus::Off
-host::gpu: GpuStatus::Running(AdapterInfo)
-host::gpu: GpuStatus::Starting
-host::gpu: GpuStatus::Unavailable(String)
-host::gpu: PendingState::Failed
-host::gpu: PendingState::Ready(GpuWindow)
-host::gpu: PendingState::Waiting(GpuPending)
-host::gpu: const BLOCKLIST: &[(u32, Option<u32>, Option<u64>)]
-host::gpu: const CRASH_WINDOW: Duration
-host::gpu: const HANG_TIMEOUT: Duration
-host::gpu: const MAX_CRASHES: usize
-host::gpu: const PRESENT_TIMEOUT: Duration
-host::gpu: enum GpuStatus
-host::gpu: enum PendingState
-host::gpu: fn driver_text(v: u64) -> String
-host::gpu: struct AdapterInfo
-host::gpu: struct GpuConfig
-host::gpu: struct GpuHost
-host::gpu: struct GpuPending
-host::gpu: struct GpuWindow
-host::gpu: type GlSink = Arc<dyn Fn(u32, Vec<u8>) + Send + Sync>
-host::gpu: type VideoSink = Arc<dyn Fn(FromGpu) + Send + Sync>
-host::media: HubEvent::Audible { page: PageId, audible: bool }
-host::media: HubEvent::Formats(Formats)
-host::media: HubEvent::Frame { page: PageId }
-host::media: MediaConfig.launch_args: Option<Vec<OsString>>, pub extensions: bool,
-host::media: MediaConfig.null_audio: bool
-host::media: const MAX_PLAYERS_PER_PAGE: usize
-host::media: enum HubEvent
-host::media: fn gpu_stats() -> [u32; 4]
-host::media: struct MediaConfig
-host::media: struct MediaHub
-host::media: type HubListener = Arc<dyn Fn(HubEvent) + Send + Sync>
-host::mixer: Meter.clock: f64
-host::mixer: Meter.device_energy: f64
-host::mixer: Meter.device_open: bool
-host::mixer: Meter.mean_energy: f64
-host::mixer: Meter.samples: u64
-host::mixer: Meter.stats: [u32; rsm_media::shared::STATS]
-host::mixer: Notice::Audible { player: u32, audible: bool }
-host::mixer: Notice::Data { player: u32, enough: bool }
-host::mixer: enum Notice
-host::mixer: struct Meter
-host::mixer: struct Mixer
-host::mixer: type Listener = Arc<dyn Fn(Notice) + Send + Sync>
-host::scripts: ScriptPolicy.enabled: bool
-host::scripts: ScriptPolicy.languages: Vec<String>
-host::scripts: ScriptPolicy.reduced_motion: bool
-host::scripts: ScriptPolicy.sites: HashMap<String, bool>
-host::scripts: const GPU_OFF_KEY: &str
-host::scripts: const KIND: u32
-host::scripts: const WEBM_KEY: &str
-host::scripts: const ZONE_YEARS: i64
-host::scripts: fn gpu_enabled(permissions: &[(String, u32)]) -> bool
-host::scripts: fn set_gpu_enabled(permissions: &mut Vec<(String, u32)>, on: bool)
-host::scripts: fn set_webm_allowed(permissions: &mut Vec<(String, u32)>, on: bool)
-host::scripts: fn webm_allowed(permissions: &[(String, u32)]) -> bool
-host::scripts: fn zone_table(from: i64, to: i64, offset: &dyn Fn(i64) -> i32) -> Vec<(i64, i32)>
-host::scripts: struct ScriptPolicy
-host::storage_access: const ACCESS_KIND: u32
-host::storage_access: const ACCESS_PREFIX: &str
-host::storage_access: const EXCEPTION_KIND: u32
-host::storage_access: const EXCEPTION_PREFIX: &str
-host::storage_access: fn is_cookie_setting(key: &str) -> bool
-host::storage_access: fn load(permissions: &[(String, u32)], jar: &CookieJar)
-host::storage_access: fn parse_site(s: &str) -> Option<Site>
-host::storage_access: fn remember_access(permissions: &mut Vec<(String, u32)>, embedded: &Site, top: &Site, decision: Option<bool>)
-host::storage_access: fn remember_exception(permissions: &mut Vec<(String, u32)>, site: &Site, allow: bool)
 idb: fn host_of(origin: &str) -> &str
 idb: struct IdbHub
 impl CacheHub
@@ -387,15 +337,63 @@ inbox: type Waker = Arc<dyn Fn() + Send + Sync>
 mod cache
 mod embed
 mod host
-mod host::broker
 mod host::fonts
-mod host::gpu
-mod host::media
-mod host::mixer
-mod host::scripts
-mod host::storage_access
 mod idb
 mod inbox
 mod timing
+network::broker: DocContext.address_space: rsm_net::AddressSpace
+network::broker: DocContext.origin: Origin
+network::broker: DocContext.top_site: Site
+network::broker: DocContext.url: Url
+network::broker: Reject::Policy(&'static str)
+network::broker: const MAX_FETCHES_PER_PAGE: usize
+network::broker: enum Reject
+network::broker: fn build_request(doc: &DocContext, url: &str, method: &str, headers: &[(String, String)], body: Option<Vec<u8>>, dest: p::Destination, mode: p::RequestMode, credentials: p::Credentials, cache: p::CacheMode, redirect: p::RedirectMode, referrer: p::ReferrerPolicy) -> Result<Request, Reject>
+network::broker: fn destination(d: p::Destination) -> Destination
+network::broker: fn error_code(e: &NetError) -> p::NetErrorCode
+network::broker: fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, bool)
+network::broker: fn form_navigation(method: &str, content_type: Option<&str>, body: Option<Vec<u8>>) -> Option<(Method, Option<String>, Option<Vec<u8>>)>
+network::broker: fn mime_essence(content_type: &str) -> String
+network::broker: fn opaque_content_class(content_type: &str) -> String
+network::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, csp: Option<Arc<std::sync::Mutex<Option<String>>>>)
+network::broker: fn to_document_head(h: &rsm_net::ResponseHead) -> p::ResponseHead
+network::broker: struct DocContext
+network::scripts: ScriptPolicy.enabled: bool
+network::scripts: ScriptPolicy.languages: Vec<String>
+network::scripts: ScriptPolicy.reduced_motion: bool
+network::scripts: ScriptPolicy.sites: HashMap<String, bool>
+network::scripts: const GPU_OFF_KEY: &str
+network::scripts: const KIND: u32
+network::scripts: const WEBM_KEY: &str
+network::scripts: const ZONE_YEARS: i64
+network::scripts: fn gpu_enabled(permissions: &[(String, u32)]) -> bool
+network::scripts: fn set_gpu_enabled(permissions: &mut Vec<(String, u32)>, on: bool)
+network::scripts: fn set_webm_allowed(permissions: &mut Vec<(String, u32)>, on: bool)
+network::scripts: fn webm_allowed(permissions: &[(String, u32)]) -> bool
+network::scripts: fn zone_table(from: i64, to: i64, offset: &dyn Fn(i64) -> i32) -> Vec<(i64, i32)>
+network::scripts: struct ScriptPolicy
+playback::media: HubEvent::Audible { page: PageId, audible: bool }
+playback::media: HubEvent::Formats(Formats)
+playback::media: HubEvent::Frame { page: PageId }
+playback::media: MediaConfig.launch_args: Option<Vec<OsString>>, pub extensions: bool,
+playback::media: MediaConfig.null_audio: bool
+playback::media: const MAX_PLAYERS_PER_PAGE: usize
+playback::media: enum HubEvent
+playback::media: fn gpu_stats() -> [u32; 4]
+playback::media: struct MediaConfig
+playback::media: struct MediaHub
+playback::media: type HubListener = Arc<dyn Fn(HubEvent) + Send + Sync>
+playback::mixer: Meter.clock: f64
+playback::mixer: Meter.device_energy: f64
+playback::mixer: Meter.device_open: bool
+playback::mixer: Meter.mean_energy: f64
+playback::mixer: Meter.samples: u64
+playback::mixer: Meter.stats: [u32; rsm_media::shared::STATS]
+playback::mixer: Notice::Audible { player: u32, audible: bool }
+playback::mixer: Notice::Data { player: u32, enough: bool }
+playback::mixer: enum Notice
+playback::mixer: struct Meter
+playback::mixer: struct Mixer
+playback::mixer: type Listener = Arc<dyn Fn(Notice) + Send + Sync>
 timing: fn body_timing(b: &rsm_net::BodyTiming, withheld: bool) -> p::BodyTiming
 timing: fn resource_timing(t: &rsm_net::Timing, withheld: bool) -> p::ResourceTiming
