@@ -62,6 +62,7 @@ use rsm_webapi_wasm::wasm;
 use rsm_webapi_webgl::webgl;
 
 pub use rsm_webapi_core::limits;
+mod permissions;
 mod uadata;
 mod window;
 mod worker_thread;
