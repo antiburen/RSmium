@@ -54,7 +54,9 @@ pub struct ScriptState {
     pub in_order: Vec<Pending>,
     pub async_set: Vec<Pending>,
     /// Peticion -> (bytes recibidos, charset de la respuesta, estado HTTP).
-    pub fetches: HashMap<RequestId, (Vec<u8>, Option<String>, u16)>,
+    /// Descargas de scripts clasicos: cuerpo, `charset`, estado y el nonce del elemento (para
+    /// comprobar la URL final tras una redireccion).
+    pub fetches: HashMap<RequestId, (Vec<u8>, Option<String>, u16, String)>,
     pub modules: crate::modules::State,
     /// Elementos `<script type=module>` preparados.
     pub module_nodes: Vec<NodeId>,
@@ -86,19 +88,29 @@ impl ScriptState {
 
 /// `eval` y temporizadores con cadena.
 pub(crate) fn eval_allowed(cx: &Cx) -> bool {
-    cx.page.borrow().scripts.policies.iter().all(|p| p.allows_eval())
+    crate::csp::check(cx, "script-src", "eval", |p| p.allows_eval())
+}
+
+/// Compilar WebAssembly (`'wasm-unsafe-eval'` o `'unsafe-eval'` en `script-src`). Si no se permite, lo
+/// avisa en la consola.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn wasm_allowed(cx: &Cx) -> bool {
+    // Como `eval`: avisa de cada politica que lo niega y solo bloquean las que no son de solo aviso.
+    crate::csp::check(cx, "script-src", "wasm-eval", |p| p.allows_wasm())
 }
 fn csp_inline(cx: &Cx, kind: Kind, nonce: &str, source: &str) -> bool {
+    // Los hashes necesitan al integrador: se decide primero, se avisa despues.
     let policies = cx.page.borrow().scripts.policies.clone();
-    let mut h = cx.host();
-    policies.iter().all(|p| p.allows_inline(kind, nonce, source, &mut **h))
+    let oks: Vec<bool> = {
+        let mut h = cx.host();
+        policies.iter().map(|p| p.allows_inline(kind, nonce, source, &mut **h)).collect()
+    };
+    let mut it = oks.into_iter();
+    let directive = if kind == Kind::Attribute { "script-src-attr" } else { "script-src-elem" };
+    crate::csp::check(cx, directive, "inline", |_| it.next().unwrap_or(true))
 }
 pub(crate) fn inline_handler_allowed(cx: &Cx, _rt: &mut Runtime, _el: Option<NodeId>, code: &str) -> Res<bool> {
-    let ok = csp_inline(cx, Kind::Attribute, "", code);
-    if !ok {
-        cx.console(ConsoleLevel::Error, "Refused to execute inline event handler because it violates the Content Security Policy.");
-    }
-    Ok(ok)
+    Ok(csp_inline(cx, Kind::Attribute, "", code))
 }
 
 /// Hasta ahora no hay politicas que restrinjan atributos concretos.
@@ -215,7 +227,6 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
     };
     if !has_src {
         if !csp_inline(cx, Kind::Element, &nonce, &text) {
-            cx.console(ConsoleLevel::Error, "Refused to execute inline script because it violates the Content Security Policy.");
             return Ok(ScriptOutcome::Continue);
         }
         match ty {
@@ -236,9 +247,8 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
         return Ok(ScriptOutcome::Continue);
     }
     let doc_url = crate::page::policy_url(cx);
-    let csp_ok = cx.page.borrow().scripts.policies.iter().all(|p| p.allows_url(&url, &doc_url, &nonce, parser));
+    let csp_ok = crate::csp::check(cx, "script-src-elem", url.as_str(), |p| p.allows_url(&url, &doc_url, &nonce, parser));
     if !csp_ok {
-        cx.console(ConsoleLevel::Error, &format!("Refused to load the script '{}' because it violates the Content Security Policy.", url.as_str()));
         crate::eventloop::queue_fire(cx, rt, Tgt::Node(n), "error", false, false)?;
         return Ok(ScriptOutcome::Continue);
     }
@@ -256,11 +266,13 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
         integrity: crate::domcore::get_attr(&cx.doc(), n, "integrity").unwrap_or_default(),
         keepalive: false,
         destination: Destination::Script,
+        csp_src: crate::csp::script_lists(cx, &nonce),
     };
     let id = cx.host().fetch(req);
     let pending = Pending { node: rt.root(w), url: url.as_str().to_string(), source: None, failed: id.is_none(), request: id, module: None, prepared: None };
     if let Some(id) = id {
-        cx.page.borrow_mut().scripts.fetches.insert(id, (Vec::new(), None, 0));
+        (crate::areas::areas().perf_request)(cx, rt, id, url.as_str(), "script")?;
+        cx.page.borrow_mut().scripts.fetches.insert(id, (Vec::new(), None, 0, nonce.clone()));
     }
     let mut p = cx.page.borrow_mut();
     let st = &mut p.scripts;
@@ -410,11 +422,19 @@ pub fn decode(bytes: &[u8], charset: Option<&str>, attr: Option<&str>) -> String
 
 /// Respuesta de red para un script: devuelve si la peticion era de un script.
 #[doc(hidden)] // interno de rsm-webapi
-pub fn fetch_head(cx: &Cx, id: RequestId, status: u16, content_type: Option<&str>) -> bool {
+pub fn fetch_head(cx: &Cx, id: RequestId, status: u16, content_type: Option<&str>, final_url: Option<&str>) -> bool {
+    // Tras una redireccion (tambien la de una precarga que el elemento adopto), la URL final
+    // tiene que estar permitida antes de ejecutar nada.
+    let nonce = cx.page.borrow().scripts.fetches.get(&id).map(|f| f.3.clone());
+    let blocked = match (nonce, final_url) {
+        (Some(nonce), Some(u)) => !crate::csp::check_script_redirect(cx, u, &nonce),
+        _ => false,
+    };
     let mut p = cx.page.borrow_mut();
     match p.scripts.fetches.get_mut(&id) {
         Some(f) => {
-            f.2 = status;
+            // Negada: como una respuesta de error (el elemento recibe `error`).
+            f.2 = if blocked { u16::MAX } else { status };
             f.1 = content_type.and_then(|ct| ct.split(';').find_map(|x| x.trim().strip_prefix("charset=").map(|c| c.trim_matches('"').to_string())));
             true
         }
@@ -438,7 +458,7 @@ pub fn fetch_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool {
 }
 #[doc(hidden)] // interno de rsm-webapi
 pub fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<bool> {
-    let Some((bytes, charset, status)) = cx.page.borrow_mut().scripts.fetches.remove(&id) else { return Ok(false) };
+    let Some((bytes, charset, status, _)) = cx.page.borrow_mut().scripts.fetches.remove(&id) else { return Ok(false) };
     let good = ok && (status == 0 || (200..300).contains(&status));
     let (bytes, charset) = match good && bytes.len() >= OFF_THREAD_BYTES {
         true => match compile_off_thread(cx, rt, id, bytes, charset) {
@@ -448,10 +468,10 @@ pub fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<boo
         false => (bytes, charset),
     };
     {
-        let mut p = cx.page.borrow_mut();
         // Sin `charset` en la respuesta vale el atributo `charset` del elemento y, si no, la
         // codificacion del documento.
-        let doc_charset = p.charset.clone();
+        let doc_charset = crate::page::doc_encoding(cx).name().to_string();
+        let mut p = cx.page.borrow_mut();
         let st = &mut p.scripts;
         let all = st.blocking.iter_mut().chain(st.defer.iter_mut()).chain(st.in_order.iter_mut()).chain(st.async_set.iter_mut());
         for s in all {
@@ -507,19 +527,23 @@ pub(crate) fn spawn_compile(
 /// Decodifica y compila en un hilo de compilacion el script de la peticion `id`, si lo espera un
 /// solo elemento: hasta que termine, el script no esta listo. Si no se puede, devuelve los datos.
 fn compile_off_thread(cx: &Cx, rt: &mut Runtime, id: RequestId, bytes: Vec<u8>, charset: Option<String>) -> Result<(), (Vec<u8>, Option<String>)> {
-    let url = {
+    let doc_charset = crate::page::doc_encoding(cx).name().to_string();
+    let (url, node) = {
         let p = cx.page.borrow();
         let st = &p.scripts;
         let mut waiting = st.blocking.iter().chain(&st.defer).chain(&st.in_order).chain(&st.async_set).filter(|s| s.request == Some(id));
         match (waiting.next(), waiting.next()) {
-            (Some(s), None) => s.url.clone(),
+            (Some(s), None) => (s.url.clone(), s.node.get(rt)),
             _ => return Err((bytes, charset)),
         }
     };
+    // Sin `charset` en la respuesta, el del elemento o la codificacion del documento (como en el hilo principal).
+    let own = cx.node_of(rt, node).and_then(|n| cx.doc().attr(n, "charset").map(str::to_string));
+    let attr = own.filter(|c| rsm_html::encoding::Encoding::for_label(c.trim().as_bytes()).is_some()).unwrap_or(doc_charset);
     let Some(ctx) = off_thread(cx) else { return Err((bytes, charset)) };
     let limits = rt.limits().clone();
     let compile = move || {
-        let text: Vec<u16> = decode(&bytes, charset.as_deref(), None).encode_utf16().collect();
+        let text: Vec<u16> = decode(&bytes, charset.as_deref(), Some(&attr)).encode_utf16().collect();
         drop(bytes);
         Done::Script(id, Prepared::script(text, &url, &limits))
     };

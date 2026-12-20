@@ -894,6 +894,9 @@ impl w::Host for Bridge {
             Some(w::ImageSource { bitmap: w::Bitmap::new(b.width, b.height, b.data.clone())?, clean })
         })
     }
+    fn video_tainted(&mut self, doc: &Document, node: NodeId) -> bool {
+        self.view(false, |v, _| doc.element(node).is_some_and(|e| e.is_html("video")) && v.shared.media.borrow().tainted(node))
+    }
     fn canvas_frame(&mut self, _doc: &Document, node: NodeId, frame: Option<w::Bitmap>) {
         let mut q = self.q.borrow_mut();
         q.canvases.retain(|c| c.0 != node);

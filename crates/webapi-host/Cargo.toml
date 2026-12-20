@@ -7,6 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+rsm-url.workspace = true
 rsm-dom.workspace = true
 rsm-css.workspace = true
 rsm-webgl.workspace = true

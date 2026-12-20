@@ -246,3 +246,20 @@ fn pantalla_y_ventana_reales() {
         "#,
     );
 }
+
+/// `deviceMemory` redondeado como Chrome: potencia de dos de MiB mas cercana, en GiB, entre 0,25 y 8.
+#[test]
+fn memoria_redondeada() {
+    let gb = |mb: u64| approximated_device_memory(mb);
+    assert_eq!(gb(16_236), 8.0);
+    assert_eq!(gb(8_000), 8.0);
+    assert_eq!(gb(5_000), 4.0);
+    assert_eq!(gb(6_200), 8.0);
+    assert_eq!(gb(3_900), 4.0);
+    assert_eq!(gb(2_048), 2.0);
+    assert_eq!(gb(1_500), 1.0);
+    assert_eq!(gb(700), 0.5);
+    assert_eq!(gb(100), 0.25);
+    assert_eq!(gb(0), 0.25);
+    assert_eq!(gb(u64::MAX), 8.0);
+}

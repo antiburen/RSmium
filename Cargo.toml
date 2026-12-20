@@ -46,11 +46,14 @@ rsm-webapi-webgl = { path = "crates/webapi-webgl" }
 rsm-webapi-idb = { path = "crates/webapi-idb" }
 rsm-webapi-media = { path = "crates/webapi-media" }
 rsm-webapi-crypto = { path = "crates/webapi-crypto" }
+rsm-webapi-perf = { path = "crates/webapi-perf" }
 rsm-webapi = { path = "crates/webapi" }
 rsm-media = { path = "crates/media" }
 rsm-webgl = { path = "crates/webgl" }
 rsm-webgl-gpu = { path = "crates/webgl-gpu" }
 rsm-idb = { path = "crates/idb" }
+rsm-wasm = { path = "crates/wasm" }
+rsm-webapi-wasm = { path = "crates/webapi-wasm" }
 rsm-crypto = { path = "crates/crypto" }
 rsm-cache-wire = { path = "crates/cache-wire" }
 rsm-cache = { path = "crates/cache" }

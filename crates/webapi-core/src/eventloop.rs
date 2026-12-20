@@ -373,7 +373,7 @@ fn port_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
 }
 
 /// Clona un valor con el algoritmo de clonado estructurado.
-pub(crate) fn structured_clone(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> HostResult {
+pub fn structured_clone(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> HostResult {
     let f = cx.misc(rt, "clone");
     call_fn(cx, rt, f, &[v, transfer])
 }

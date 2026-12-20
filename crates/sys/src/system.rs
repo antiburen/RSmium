@@ -36,6 +36,21 @@ pub fn disk_space(dir: &Path) -> io::Result<(u64, u64)> {
     Ok((free, total))
 }
 
+/// Version de Windows: (mayor, menor, compilacion). `None` si no se pudo leer.
+pub fn windows_version() -> Option<(u32, u32, u32)> {
+    let mut v = k32::OSVERSIONINFOW {
+        dwOSVersionInfoSize: size_of::<k32::OSVERSIONINFOW>() as u32,
+        dwMajorVersion: 0,
+        dwMinorVersion: 0,
+        dwBuildNumber: 0,
+        dwPlatformId: 0,
+        szCSDVersion: [0; 128],
+    };
+    // SAFETY: `v` es escribible y lleva su tamano.
+    let status = unsafe { k32::RtlGetVersion(&mut v) };
+    (status == 0).then_some((v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber))
+}
+
 /// Aviso del sistema de memoria fisica baja.
 #[derive(Debug)]
 pub struct LowMemoryMonitor {

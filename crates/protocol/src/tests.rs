@@ -16,6 +16,31 @@ fn head() -> ResponseHead {
     }
 }
 
+fn timing() -> ResourceTiming {
+    ResourceTiming { marks: vec![0, 0, 1, 2, 3, 4, 5, 0, 6, 0, 7], next_hop_protocol: "h2".into(), from_cache: false, timing_allow_passed: true }
+}
+
+/// Los tiempos de Resource Timing se validan: once marcas, acotadas, en orden, y todo a 0 si son
+/// opacos (el navegador ya decidio que lo son).
+#[test]
+fn resource_timing_is_validated() {
+    let msg = |t: ResourceTiming| ToRenderer::NetResponse { page: 1, request: 4, head: head(), timing: t };
+    assert!(msg(timing()).validate().is_ok());
+    let opaque = ResourceTiming { marks: vec![0; 11], next_hop_protocol: String::new(), from_cache: false, timing_allow_passed: false };
+    assert!(msg(opaque.clone()).validate().is_ok());
+    for bad in [
+        ResourceTiming { marks: vec![0; 10], ..timing() },
+        ResourceTiming { marks: vec![0, 0, 9, 2, 3, 4, 5, 0, 6, 0, 7], ..timing() },
+        ResourceTiming { marks: vec![u32::MAX; 11], ..timing() },
+        ResourceTiming { timing_allow_passed: false, ..timing() },
+        ResourceTiming { next_hop_protocol: "h2".into(), ..opaque.clone() },
+        // Opaca no dice si vino de la cache.
+        ResourceTiming { from_cache: true, ..opaque },
+    ] {
+        assert!(msg(bad).validate().is_err());
+    }
+}
+
 fn samples_to_renderer() -> Vec<ToRenderer> {
     vec![
         ToRenderer::Init { version: PROTOCOL_VERSION, font_index: Bytes(vec![1, 2, 3]), font_files: 3, scheme: ColorScheme::Dark, locale: "es".into() },
@@ -27,9 +52,14 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::LoadDocument { page: 1, doc: 9, response: head(), secure_context: true },
         ToRenderer::DocumentData { page: 1, doc: 9, data: Bytes(b"<p>hola</p>".to_vec()) },
         ToRenderer::DocumentEnd { page: 1, doc: 9, error: Some(NetErrorCode::Aborted) },
-        ToRenderer::NetResponse { page: 1, request: 4, head: head() },
+        ToRenderer::NetResponse { page: 1, request: 4, head: head(), timing: timing() },
         ToRenderer::NetData { page: 1, request: 4, data: Bytes(vec![0; 10]) },
-        ToRenderer::NetEnd { page: 1, request: 4, error: None },
+        ToRenderer::NetEnd {
+            page: 1,
+            request: 4,
+            error: None,
+            body: Some(BodyTiming { response_end: 90, transfer_size: 1300, encoded_body_size: 1000, decoded_body_size: 4000 }),
+        },
         ToRenderer::Input { page: 1, event: InputEvent::MouseDown { button: MouseButton::Left, x: 3, y: -4, clicks: 2, mods: mods() } },
         ToRenderer::Input { page: 1, event: InputEvent::Wheel { x: 1, y: 2, dx: 0.0, dy: -1.5, precise: true, mods: mods() } },
         ToRenderer::Input { page: 1, event: InputEvent::ImePreedit { text: "ñá".into(), cursor: Some(2) } },
@@ -76,7 +106,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             sandbox: sandbox::ON | sandbox::SCRIPTS,
             name: "mapa".into(),
             cookies_blocked: true,
-            no_scrollbars: true,
+            look: FrameLook { no_scrollbars: true, margin: (Some(0), None) },
         },
         ToRenderer::FrameLoaded { page: 1, doc: 2, frame: 3 },
         ToRenderer::FrameMessage {
@@ -117,6 +147,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             disposition: Disposition::NewBackgroundTab,
             user_gesture: true,
             replace: false,
+            form: true,
         },
         ToBrowser::Dialog { page: 1, doc: 2, dialog: 1, kind: DialogKind::Prompt, message: "?".into(), default_text: "x".into() },
         ToBrowser::ContextMenu {
@@ -155,6 +186,8 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             cache: CacheMode::Default,
             redirect: RedirectMode::Follow,
             referrer_policy: ReferrerPolicy::Default,
+            keepalive: false,
+            csp_src: Vec::new(),
         },
         ToBrowser::CancelFetch { page: 1, request: 1 },
         ToBrowser::FontRequest { file: 3 },
@@ -175,7 +208,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             sandbox: sandbox::parse(Some("allow-scripts allow-forms")),
             referrer_policy: ReferrerPolicy::NoReferrer,
             replace: false,
-            no_scrollbars: true,
+            look: FrameLook { no_scrollbars: true, margin: (None, Some(7)) },
         },
         ToBrowser::FrameDetach { page: 1, doc: 2, frame: 3 },
         ToBrowser::FramePlacements {
@@ -203,6 +236,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             content_type: None,
             user_gesture: true,
             replace: false,
+            form: true,
         },
         ToBrowser::WsOpen { page: 1, doc: 2, socket: 3, url: "wss://a.example/s".into(), protocols: vec!["a".into(), "b".into()] },
         ToBrowser::WsSend { page: 1, doc: 2, socket: 3, binary: false, data: Bytes(b"hola".to_vec()) },
@@ -275,6 +309,7 @@ fn semantic_validation() {
             disposition: Disposition::CurrentTab,
             user_gesture: false,
             replace: false,
+            form: false,
         },
     ];
     for m in bad {
@@ -394,11 +429,25 @@ fn frame_messages_are_bounded() {
         sandbox,
         referrer_policy: ReferrerPolicy::Default,
         replace: false,
-        no_scrollbars: false,
+        look: FrameLook::default(),
     };
     assert!(nav("ok", 0).validate().is_ok());
     assert!(nav(&"n".repeat(limits::MAX_FRAME_NAME + 1), 0).validate().is_err());
     assert!(nav("ok", sandbox::ALL + 1).validate().is_err());
+    let margin = |m: Option<u32>| ToBrowser::FrameNavigate {
+        page: 1,
+        doc: 1,
+        frame: 1,
+        url: "about:blank".into(),
+        srcdoc: None,
+        name: "ok".into(),
+        sandbox: 0,
+        referrer_policy: ReferrerPolicy::Default,
+        replace: false,
+        look: FrameLook { margin: (m, m), ..FrameLook::default() },
+    };
+    assert!(margin(Some(limits::MAX_FRAME_MARGIN)).validate().is_ok());
+    assert!(margin(Some(limits::MAX_FRAME_MARGIN + 1)).validate().is_err());
     // Un marco por nombre o posicion: base conocida, y nombre o posicion, no los dos.
     let post = |target: WindowRef| ToBrowser::PostMessage { page: 1, doc: 1, target, target_origin: "*".into(), data: Bytes(vec![0]), ports: vec![] };
     let named = |base: u8, index: u32, name: &str| WindowRef::Named { base, id: 0, index, name: name.into() };

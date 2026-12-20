@@ -149,7 +149,7 @@ impl Runtime {
             return Err(self.range_err("Array buffer allocation failed"));
         }
         self.charge(len)?;
-        Ok(self.new_obj_proto(proto, Kind::Buffer(Box::new(BufData { data: vec![0; len], detached: false }))))
+        Ok(self.new_obj_proto(proto, Kind::Buffer(Box::new(BufData { data: vec![0; len], detached: false, wasm: false, lent: false, lent_len: 0 }))))
     }
     fn new_typed(&mut self, kind: TKind, buffer: ObjId, offset: usize, length: usize, proto: Value) -> ObjId {
         self.new_obj_proto(proto, Kind::Typed(Box::new(TypedData { buffer, offset, length: Some(length), kind })))

@@ -147,6 +147,21 @@ pub(crate) const HTML_CLASSES: &[ClassDef] = &[
         ],
     ),
     ("HTMLFrameSetElement", "HTMLElement", &["frameset"], &[("cols", R::S("cols")), ("rows", R::S("rows"))]),
+    (
+        "HTMLFrameElement",
+        "HTMLElement",
+        &["frame"],
+        &[
+            ("name", R::S("name")),
+            ("scrolling", R::S("scrolling")),
+            ("src", R::U("src")),
+            ("frameBorder", R::S("frameborder")),
+            ("longDesc", R::U("longdesc")),
+            ("noResize", R::B("noresize")),
+            ("marginHeight", R::S("marginheight")),
+            ("marginWidth", R::S("marginwidth")),
+        ],
+    ),
     ("HTMLHeadingElement", "HTMLElement", &["h1", "h2", "h3", "h4", "h5", "h6"], &[("align", R::S("align"))]),
     ("HTMLHeadElement", "HTMLElement", &["head"], &[]),
     (

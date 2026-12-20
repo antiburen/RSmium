@@ -19,10 +19,16 @@ pub use types::*;
 pub use wire::{Bytes, DecodeError};
 
 /// Version del protocolo; ambos extremos deben coincidir.
-pub const PROTOCOL_VERSION: u16 = 20;
+pub const PROTOCOL_VERSION: u16 = 23;
 
 /// Limites semanticos de los mensajes.
 pub mod limits {
+    /// `connect-src` que el renderer manda con una peticion: politicas, fuentes por politica y
+    /// longitud de cada fuente. Lo que pase de ahi el renderer lo acota antes (menos fuentes es
+    /// mas estricto).
+    pub const MAX_CSP_LISTS: usize = 8;
+    pub const MAX_CSP_SOURCES: usize = 64;
+    pub const MAX_CSP_SOURCE: usize = 256;
     /// Escrituras de cookies y almacenamiento que el navegador acepta aun de un documento recien
     /// retirado (las de sus oyentes de `pagehide` y `unload` y las que tenia en cola).
     pub const MAX_RETIRED_WRITES: usize = 256;
@@ -35,6 +41,10 @@ pub mod limits {
     pub const MAX_URL: usize = 2 << 20;
     pub const MAX_TITLE: usize = 4096;
     pub const MAX_HEADERS: usize = 128;
+    /// Marcas de [`crate::ResourceTiming`].
+    pub const TIMING_MARKS: usize = 11;
+    /// Tiempo maximo de una peticion en Resource Timing (decimas de ms): una hora.
+    pub const MAX_TIMING: u32 = 36_000_000;
     pub const MAX_HEADER_NAME: usize = 256;
     pub const MAX_HEADER_VALUE: usize = 8192;
     pub const MAX_REQUEST_BODY: usize = 4 << 20;
@@ -63,6 +73,8 @@ pub mod limits {
     /// Zonas que tapan un marco; si hay mas, el renderer las une.
     pub const MAX_FRAME_COVERS: usize = 32;
     pub const MAX_FRAME_NAME: usize = 1024;
+    /// `marginwidth` y `marginheight` de un marco, en px CSS.
+    pub const MAX_FRAME_MARGIN: u32 = 10_000;
     /// Origen serializado.
     pub const MAX_ORIGIN: usize = 2048;
     /// Bytes del atributo `srcdoc`.

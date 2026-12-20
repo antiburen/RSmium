@@ -247,7 +247,7 @@ fn a_page_that_is_a_frame() {
         base: "https://padre.test/dir/pagina".into(),
         name: "caja".into(),
         forms_blocked: true,
-        no_scrollbars: false,
+        ..FrameOptions::default()
     });
     t.load_as("about:srcdoc", "text/html", b"<!DOCTYPE html><a id=a href='rel'>x</a><form id=fo method=post action='/envio'><button id=bo>enviar</button></form><a id=arriba target=_top href='/fuera'>salir</a><script>parent.postMessage('hola', '*'); top.postMessage('arriba', 'https://cima.test');</script>");
     assert_eq!(
@@ -307,6 +307,7 @@ fn frames_without_scrollbars() {
             name: String::new(),
             forms_blocked: false,
             no_scrollbars,
+            ..FrameOptions::default()
         });
         t.load("<!DOCTYPE html><body style='margin:0'><div style='width:3000px;height:3000px'></div>");
         t.input(InputEvent::Wheel { x: 100, y: 100, dx: 0.0, dy: -1.0, precise: true, mods: Default::default() });
@@ -314,4 +315,136 @@ fn frames_without_scrollbars() {
         let script = t.js("scrollTo(0, 50); scrollY");
         assert_eq!((wheel > 0.0, script.as_str()), (!no_scrollbars, "50"), "scrolling=no {no_scrollbars}");
     }
+}
+
+/// Un `<frameset>` reparte la ventana entre sus `<frame>` como una rejilla: `cols="18,82"` (sin
+/// `*`, en proporcion), `rows="100,*"` anidado, y el borde entre marcos (`border`).
+#[test]
+fn frameset_divides_the_window_between_its_frames() {
+    use rsm_engine::compose::Composer;
+    use rsm_gfx::IRect;
+    let place = |html: &str| {
+        let mut t = Test::scripted_composited();
+        open(&mut t, html);
+        let keys: Vec<u32> = t.host.frame_loads.iter().map(|f| f.0).collect();
+        let mut c = Composer::default();
+        c.commit(t.page.commit(&mut t.host).and_then(|c| c.frame).expect("fotograma"), None, std::time::Instant::now());
+        let rects: Vec<IRect> = keys.iter().map(|k| c.frames().iter().find(|f| f.key == *k).expect("marco colocado").rect).collect();
+        (t, rects)
+    };
+    let (mut t, rects) = place(
+        "<!DOCTYPE html><html><head><title>t</title></head>
+         <frameset cols='18,82' border=0><frame src='menu.html' name=menu>
+           <frameset rows='100,*'><frame src='arriba.html'><frame src='main.html' name=main></frameset>
+         </frameset><noframes><p>sin marcos</p></noframes></html>",
+    );
+    assert_eq!(rects, [IRect::new(0, 0, 144, 600), IRect::new(144, 0, 656, 100), IRect::new(144, 100, 656, 500)]);
+    let urls: Vec<&str> = (0..3).map(|i| frame_url(&t, i)).collect();
+    assert_eq!(urls, ["https://example.test/dir/menu.html", "https://example.test/dir/arriba.html", "https://example.test/dir/main.html"]);
+    // Son marcos para la ventana, con su nombre y su `load`; `<noframes>` no se ve.
+    assert_eq!(t.js("[length, frames[0] === document.querySelector('frame').contentWindow, document.querySelector('frame').contentWindow !== null, menu === frames[0], String(document.querySelector('frame'))].join()"), "3,true,true,true,[object HTMLFrameElement]");
+    assert_eq!(
+        t.js("const f = document.querySelector('frame'); f.noResize = true; [f.name, f.src, f.getAttribute('noresize'), f.contentDocument].join()"),
+        "menu,https://example.test/dir/menu.html,,"
+    );
+    t.js("window.cargas = []; for (const f of document.querySelectorAll('frame')) f.addEventListener('load', () => cargas.push(f.name || 'sin'));");
+    for k in t.host.frame_loads.iter().map(|f| f.0).collect::<Vec<_>>() {
+        t.page.frame_loaded(&mut t.host, k);
+    }
+    t.settle();
+    assert_eq!(t.js("cargas.join()"), "menu,sin,main");
+    // Un enlace con `target` lleva al marco por su nombre, como con un `<iframe>`.
+    let n = t.host.frame_navigations.len();
+    t.js("const a = document.createElement('a'); a.href = 'otra.html'; a.target = 'main'; document.body.append(a); a.click()");
+    let nav = t.host.frame_navigations.get(n).map(|(w, name, r)| (w.clone(), name.clone(), r.url.clone()));
+    let main = t.host.frame_loads[2].0;
+    assert!(
+        matches!(&nav, Some((w, name, url)) if url == "https://example.test/dir/otra.html" && (*w == Some(WindowRef::Child(main)) || name == "main")),
+        "{nav:?}"
+    );
+
+    // Sin `border`, 6 px entre marcos; los porcentajes y los `*` se reparten lo que queda.
+    let (_, rects) = place("<!DOCTYPE html><frameset rows='25%,*,2*'><frame><frame><frame></frameset>");
+    assert_eq!(rects, [IRect::new(0, 0, 800, 147), IRect::new(0, 153, 800, 147), IRect::new(0, 306, 800, 294)]);
+}
+
+/// Lo que un `<frame>` pide al anfitrion es lo mismo que pediria un `<iframe>` (asi pasa por las
+/// mismas politicas del navegador), salvo lo que un `<frame>` no tiene: `sandbox` y `srcdoc`.
+#[test]
+fn frame_asks_the_host_like_an_iframe() {
+    // En un documento normal `<frame>` no se crea (el analizador lo descarta); por DOM, si.
+    let mut t = Test::scripted();
+    open(&mut t, "<!DOCTYPE html><meta name=referrer content=origin><body>");
+    t.js("const f = document.createElement('frame'); for (const [k, v] of [['src', 'https://otro.test/x'], ['name', 'n'], ['sandbox', ''], ['srcdoc', '<p>no</p>'], ['referrerpolicy', 'no-referrer'], ['loading', 'lazy'], ['style', 'margin-top:5000px']]) f.setAttribute(k, v); document.body.append(f)");
+    assert_eq!(t.host.frame_loads.len(), 1);
+    let frame = format!("{:?}", t.host.frame_loads[0].1);
+    let mut plain = Test::scripted();
+    open(&mut plain, "<!DOCTYPE html><meta name=referrer content=origin><body><iframe src='https://otro.test/x' name=n referrerpolicy=no-referrer></iframe>");
+    assert_eq!(frame, format!("{:?}", plain.host.frame_loads[0].1), "frame frente a iframe sin sandbox ni srcdoc");
+    assert!(frame.contains("otro.test") && frame.contains("sandbox: None") && frame.contains("srcdoc: None"), "{frame}");
+}
+
+/// `marginwidth`/`marginheight`: el elemento del marco los pide al anfitrion y el documento del
+/// marco los aplica a su `body`, por debajo de los estilos del documento.
+#[test]
+fn frame_margins_reach_the_body() {
+    let mut t = Test::scripted();
+    open(&mut t, "<!DOCTYPE html><iframe src=a marginwidth=0 marginheight=' 12px'></iframe><iframe src=b marginwidth=-3></iframe><iframe src=c></iframe>");
+    let margins: Vec<_> = t.host.frame_loads.iter().map(|f| f.1.margin).collect();
+    assert_eq!(margins, [(Some(0), Some(12)), (None, None), (None, None)]);
+    let body = |margin: (Option<u32>, Option<u32>), html: &str| {
+        let mut t = Test::scripted();
+        t.page.set_frame(FrameOptions { depth: 1, origin: "https://padre.test".into(), margin, ..FrameOptions::default() });
+        t.load(html);
+        t.js("const s = getComputedStyle(document.body); [s.marginTop, s.marginRight, s.marginBottom, s.marginLeft].join(' ')")
+    };
+    assert_eq!(body((Some(0), Some(0)), "<p>x"), "0px 0px 0px 0px");
+    assert_eq!(body((Some(3), None), "<p>x"), "8px 3px 8px 3px");
+    assert_eq!(body((None, None), "<p>x"), "8px 8px 8px 8px");
+    // Los estilos del documento mandan.
+    assert_eq!(body((Some(0), Some(0)), "<style>body { margin: 20px }</style><p>x"), "20px 20px 20px 20px");
+}
+
+/// Los bordes de un `<frameset>` se arrastran (columnas y filas, anidados) salvo junto a un marco
+/// con `noresize`; los atributos no cambian y lo relativo sigue siendolo.
+#[test]
+fn frameset_borders_can_be_dragged() {
+    let drag = |t: &mut Test, from: (i32, i32), to: (i32, i32)| {
+        let m = Modifiers::default();
+        t.move_to(from.0, from.1);
+        t.input(InputEvent::MouseDown { button: MouseButton::Left, x: from.0, y: from.1, clicks: 1, mods: m });
+        t.input(InputEvent::MouseMove { x: to.0, y: to.1, left: true, mods: m });
+        t.input(InputEvent::MouseUp { button: MouseButton::Left, x: to.0, y: to.1, mods: m });
+    };
+    let mut t = Test::scripted();
+    open(
+        &mut t,
+        "<!DOCTYPE html><html><frameset cols='200,*'><frame id=a>
+         <frameset rows='50%,*'><frame id=b><frame id=c></frameset></frameset></html>",
+    );
+    assert_eq!(t.rect("a"), [0.0, 0.0, 200.0, 600.0]);
+    assert_eq!(t.rect("b"), [206.0, 0.0, 594.0, 297.0]);
+    // Sobre el borde, el cursor de cambiar el tamano.
+    t.host.cursors.clear();
+    t.move_to(203, 300);
+    assert_eq!(t.host.cursors.last(), Some(&Cursor::ResizeEW));
+    drag(&mut t, (203, 300), (303, 320));
+    assert_eq!(t.rect("a"), [0.0, 0.0, 300.0, 600.0]);
+    assert_eq!(t.rect("b"), [306.0, 0.0, 494.0, 297.0]);
+    drag(&mut t, (500, 300), (500, 100));
+    // El porcentaje nuevo da la fila con decimales.
+    let round = |r: [f32; 4]| r.map(f32::round);
+    assert_eq!((round(t.rect("b")), round(t.rect("c"))), ([306.0, 0.0, 494.0, 97.0], [306.0, 103.0, 494.0, 497.0]));
+    // No se sale de los marcos de los lados.
+    drag(&mut t, (303, 300), (900, 300));
+    assert_eq!(t.rect("a")[2], 794.0);
+    assert_eq!(t.js("document.querySelector('frameset').cols + ' ' + document.querySelectorAll('frameset')[1].rows"), "200,* 50%,*");
+
+    let mut t = Test::scripted();
+    open(&mut t, "<!DOCTYPE html><html><frameset cols='200,*'><frame id=a><frame id=b noresize></frameset></html>");
+    t.host.cursors.clear();
+    t.move_to(203, 300);
+    assert_ne!(t.host.cursors.last(), Some(&Cursor::ResizeEW));
+    drag(&mut t, (203, 300), (303, 300));
+    assert_eq!(t.rect("a"), [0.0, 0.0, 200.0, 600.0]);
 }

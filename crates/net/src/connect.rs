@@ -38,6 +38,28 @@ pub fn address_space(ip: IpAddr) -> AddressSpace {
     }
 }
 
+/// Clasifica el extremo de una conexion: como [`address_space`], salvo los puertos de loopback
+/// que una prueba declaro publicos ([`test_public_port`]).
+pub(crate) fn socket_space(addr: SocketAddr) -> AddressSpace {
+    #[cfg(any(test, feature = "pruebas"))]
+    if addr.ip().is_loopback() && PUBLIC_PORTS.lock().map(|g| g.contains(&addr.port())).unwrap_or(false) {
+        return AddressSpace::Public;
+    }
+    address_space(addr.ip())
+}
+
+#[cfg(any(test, feature = "pruebas"))]
+static PUBLIC_PORTS: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+
+/// Solo pruebas (caracteristica `pruebas`): un servidor de 127.0.0.1 en `port` cuenta como de la
+/// red publica, para probar la proteccion de red local sin salir del equipo.
+#[cfg(any(test, feature = "pruebas"))]
+pub fn test_public_port(port: u16) {
+    if let Ok(mut g) = PUBLIC_PORTS.lock() {
+        g.push(port);
+    }
+}
+
 fn v4_space(ip: Ipv4Addr) -> AddressSpace {
     let o = ip.octets();
     if ip.is_loopback() || o[0] == 0 {
@@ -128,9 +150,9 @@ fn interleave(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
 
 /// Conecta con la primera direccion que responda (Happy Eyeballs).
 /// `allowed` decide por IP ya resuelta si se puede usar (proteccion de red local).
-pub(crate) fn connect(addrs: Vec<SocketAddr>, timeout: Duration, cancel: &AtomicBool, allowed: &dyn Fn(IpAddr) -> bool) -> Result<TcpStream, NetError> {
+pub(crate) fn connect(addrs: Vec<SocketAddr>, timeout: Duration, cancel: &AtomicBool, allowed: &dyn Fn(SocketAddr) -> bool) -> Result<TcpStream, NetError> {
     let total = addrs.len();
-    let addrs: Vec<SocketAddr> = interleave(addrs.into_iter().filter(|a| allowed(a.ip())).collect());
+    let addrs: Vec<SocketAddr> = interleave(addrs.into_iter().filter(|a| allowed(*a)).collect());
     if addrs.is_empty() {
         return Err(if total > 0 { NetError::Blocked(crate::error::BlockReason::LocalNetwork) } else { NetError::Connect(std::io::ErrorKind::NotFound) });
     }

@@ -11,7 +11,19 @@
 use std::ffi::OsString;
 
 // Lo que tambien lee el renderer (entorno y Client Hints) vive en `rsm-renderer`.
-pub use rsm_renderer::identity::{ClientHints, ENV_CLIENT_HINTS, ENV_USER_AGENT, ENV_WINDOW_CHROME, apply_in_renderer};
+pub use rsm_renderer::identity::{ClientHints, ENV_CLIENT_HINTS, ENV_USER_AGENT, ENV_WINDOW_CHROME, apply_in_renderer, platform_version};
+
+/// Client Hints de la red con estas marcas: las mismas versiones que ve `navigator.userAgentData`
+/// en el renderer, y la misma `platformVersion` (de este Windows).
+pub fn net_client_hints(h: ClientHints) -> rsm_net::ClientHints {
+    let full = h.brands().iter().map(|(b, _, f)| format!("\"{b}\";v=\"{f}\"")).collect::<Vec<_>>().join(", ");
+    rsm_net::ClientHints {
+        brands: h.header(),
+        full_version_list: full,
+        full_version: format!("{}.0.0.0", rsm_url::ua::CHROME_MAJOR),
+        platform_version: rsm_renderer::identity::platform_version().to_string(),
+    }
+}
 
 /// Agente de usuario que se anuncia.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

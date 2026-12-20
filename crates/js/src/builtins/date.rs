@@ -394,7 +394,8 @@ fn date_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
     if a.new_target.is_empty() {
         let now = rt.now_ms();
         let f = fields(now + rt.tz_at(now));
-        let s = format!("{} {}:{}:{} {}", fmt_date(&f), two(f[3]), two(f[4]), two(f[5]), fmt_tz(rt.tz_min_at(now)));
+        let zone = crate::intl::datetime::local_zone_label(rt, now);
+        let s = format!("{} {}:{}:{} {} ({zone})", fmt_date(&f), two(f[3]), two(f[4]), two(f[5]), fmt_tz(rt.tz_min_at(now)));
         return Ok(rt.str(&s));
     }
     let t = match a.argc {
@@ -561,7 +562,11 @@ fn to_string(rt: &mut Runtime, a: Args) -> Res<Value> {
         _ => {
             let f = fields(t + rt.tz_at(t));
             let date = fmt_date(&f);
-            let time = format!("{}:{}:{} {}", two(f[3]), two(f[4]), two(f[5]), fmt_tz(rt.tz_min_at(t)));
+            let mut time = format!("{}:{}:{} {}", two(f[3]), two(f[4]), two(f[5]), fmt_tz(rt.tz_min_at(t)));
+            if which != 1 {
+                // Como Chrome: el nombre de la zona en el idioma de la interfaz.
+                time = format!("{time} ({})", crate::intl::datetime::local_zone_label(rt, t));
+            }
             match which {
                 1 => date,
                 2 => time,

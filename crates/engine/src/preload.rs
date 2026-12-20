@@ -17,9 +17,24 @@ const MAX_PENDING: usize = 16 << 10;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Found {
     Base(String),
-    Sheet { href: String, media: Option<String>, cors: Option<String> },
-    Script { src: String, cors: Option<String> },
-    Image { src: String, cors: Option<String> },
+    /// `<meta http-equiv=Content-Security-Policy>`: rige lo que se adelante despues, como en
+    /// Chrome (aunque el parser aun no haya llegado).
+    Csp(String),
+    Sheet {
+        href: String,
+        media: Option<String>,
+        cors: Option<String>,
+    },
+    /// `nonce`: el del elemento (para decidir con la CSP si se adelanta y con que listas).
+    Script {
+        src: String,
+        cors: Option<String>,
+        nonce: String,
+    },
+    Image {
+        src: String,
+        cors: Option<String>,
+    },
 }
 
 #[derive(Default)]
@@ -37,6 +52,8 @@ pub(crate) struct Scanner {
     pending: Vec<u8>,
     /// Dentro de `<picture>`: la imagen la elige un `<source>`.
     picture: u32,
+    /// Codificacion del documento, si ya se sabe: con ella se leen los valores de los atributos.
+    pub encoding: Option<rsm_html::Encoding>,
 }
 
 impl Scanner {
@@ -108,12 +125,19 @@ impl Scanner {
             }
             return;
         }
-        let attrs = attributes(&body[name_len..]);
+        let attrs = attributes(&body[name_len..], self.encoding.filter(|e| e.is_ascii_compatible()));
         let get = |n: &str| attrs.iter().find(|a| a.0 == n).map(|a| a.1.clone());
         match &*name {
             "base" => {
                 if let Some(h) = get("href") {
                     out.push(Found::Base(h));
+                }
+            }
+            "meta" => {
+                if get("http-equiv").is_some_and(|h| h.trim().eq_ignore_ascii_case("content-security-policy"))
+                    && let Some(c) = get("content")
+                {
+                    out.push(Found::Csp(c));
                 }
             }
             "link" => {
@@ -132,7 +156,7 @@ impl Scanner {
             "script" => {
                 let classic = get("type").is_none_or(|t| is_js(&t)) && get("nomodule").is_none();
                 if classic && let Some(src) = get("src").filter(|s| !s.trim().is_empty()) {
-                    out.push(Found::Script { src, cors: get("crossorigin") });
+                    out.push(Found::Script { src, cors: get("crossorigin"), nonce: get("nonce").unwrap_or_default() });
                 }
                 self.mode = Mode::Raw("script");
             }
@@ -213,7 +237,7 @@ fn tag_len(s: &[u8]) -> Option<usize> {
     None
 }
 
-fn attributes(mut s: &[u8]) -> Vec<(String, String)> {
+fn attributes(mut s: &[u8], encoding: Option<rsm_html::Encoding>) -> Vec<(String, String)> {
     let mut out = Vec::new();
     while out.len() < 64 {
         while let [b, rest @ ..] = s
@@ -250,7 +274,10 @@ fn attributes(mut s: &[u8]) -> Vec<(String, String)> {
                     (&s[..e], &s[e..])
                 }
             };
-            value = String::from_utf8_lossy(v);
+            value = match encoding {
+                Some(e) if !v.is_ascii() => Cow::Owned(rsm_html::encoding::decode_without_bom(v, e)),
+                _ => String::from_utf8_lossy(v),
+            };
             s = rest;
         }
         if !out.iter().any(|a: &(String, String)| a.0 == name) {
@@ -327,7 +354,7 @@ mod tests {
         let want = vec![
             Found::Base("/b/".into()),
             Found::Sheet { href: "a.css?x=1&y=2".into(), media: Some("print".into()), cors: None },
-            Found::Script { src: "b.js".into(), cors: Some(String::new()) },
+            Found::Script { src: "b.js".into(), cors: Some(String::new()), nonce: String::new() },
             Found::Image { src: "c.png".into(), cors: None },
             Found::Image { src: "d.png".into(), cors: None },
         ];

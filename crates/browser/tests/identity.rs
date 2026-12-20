@@ -10,7 +10,7 @@ use rsm_sys::sandbox;
 use rsm_url::Url;
 use rsmium::host::fonts::FontShare;
 use rsmium::host::{HostConfig, NetContext, PageEvent, PageOptions, Processes, SiteKey};
-use rsmium::identity::{ClientHints, UaVariant, renderer_env};
+use rsmium::identity::{ClientHints, UaVariant, net_client_hints, platform_version, renderer_env};
 use rsmium::storage::LocalStorage;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -43,7 +43,8 @@ uad().then(d => {
 
 const WORKER: &str = "importScripts('/uad.js'); fetch('/eco-worker').then(uad).then(d => postMessage({ ua: navigator.userAgent, av: navigator.appVersion, chrome: typeof self.chrome, uad: d }));";
 
-/// Ruta, `User-Agent` y `Sec-CH-UA` (vacia si no vino) de cada peticion que recibe el servidor.
+/// Ruta, `User-Agent` y `Sec-CH-UA|Sec-CH-UA-Platform-Version` (vacias si no vinieron) de cada
+/// peticion que recibe el servidor. La pagina pide la version de la plataforma con `Accept-CH`.
 type Log = Arc<Mutex<Vec<(String, String, String)>>>;
 
 /// Servidor en 127.0.0.1 que apunta la ruta y el `User-Agent` de cada peticion.
@@ -72,14 +73,16 @@ fn server() -> (String, Log) {
                         .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()))
                         .unwrap_or_default()
                 };
-                log.lock().unwrap().push((path.clone(), header("user-agent"), header("sec-ch-ua")));
+                let ch = format!("{}|{}", header("sec-ch-ua"), header("sec-ch-ua-platform-version"));
+                log.lock().unwrap().push((path.clone(), header("user-agent"), ch));
                 let (ty, body) = match path.as_str() {
                     "/" => ("text/html; charset=utf-8", PAGE),
                     "/w.js" => ("text/javascript", WORKER),
                     "/uad.js" => ("text/javascript", UAD),
                     _ => ("text/plain", "ok"),
                 };
-                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {ty}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let accept_ch = if path == "/" { "Accept-CH: Sec-CH-UA-Platform-Version\r\n" } else { "" };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {ty}\r\nContent-Length: {}\r\n{accept_ch}Connection: close\r\n\r\n", body.len());
                 let _ = s.write_all(head.as_bytes());
                 let _ = s.write_all(body.as_bytes());
             });
@@ -92,7 +95,7 @@ fn server() -> (String, Log) {
 fn run(ua: Option<UaVariant>, window_chrome: Option<bool>, hints: Option<ClientHints>) -> (String, Vec<(String, String, String)>) {
     let (base, log) = server();
     let user_agent = ua.map_or_else(rsm_net::default_user_agent, UaVariant::user_agent);
-    let client = Client::new(Config { incognito: true, user_agent, client_hints: hints.map(ClientHints::header), ..Config::default() }).unwrap();
+    let client = Client::new(Config { incognito: true, user_agent, client_hints: hints.map(net_client_hints), ..Config::default() }).unwrap();
     client.allow_http("127.0.0.1");
     let net = NetContext { client, storage: Arc::new(LocalStorage::new()), incognito: true };
     let cfg = HostConfig {
@@ -154,8 +157,9 @@ fn expected_uad(hints: Option<ClientHints>) -> String {
     };
     let low = format!("\"brands\":{},\"mobile\":false,\"platform\":\"Windows\"", list(false));
     let high = format!(
-        "{{{low},\"fullVersionList\":{},\"platformVersion\":\"10.0.0\",\"architecture\":\"x86\",\"bitness\":\"64\",\"uaFullVersion\":\"{}.0.0.0\",\"model\":\"\",\"wow64\":false,\"formFactors\":[\"Desktop\"]}}",
+        "{{{low},\"fullVersionList\":{},\"platformVersion\":\"{}\",\"architecture\":\"x86\",\"bitness\":\"64\",\"uaFullVersion\":\"{}.0.0.0\",\"model\":\"\",\"wow64\":false,\"formFactors\":[\"Desktop\"]}}",
         list(true),
+        platform_version(),
         rsm_net::CHROME_MAJOR
     );
     format!("{{{low}}}|{high}|[object NavigatorUAData]")
@@ -164,14 +168,20 @@ fn expected_uad(hints: Option<ClientHints>) -> String {
 fn check(ua: Option<UaVariant>, window_chrome: Option<bool>, hints: Option<ClientHints>, page_ua: &str, chrome: &str) {
     let (title, seen) = run(ua, window_chrome, hints);
     let net_ua = ua.map_or_else(rsm_net::default_user_agent, UaVariant::user_agent);
-    let net_ch = hints.map(ClientHints::header).unwrap_or_default();
+    // Las de baja entropia en todas; la version de la plataforma (alta entropia) solo despues de
+    // que la pagina la pidiera con `Accept-CH`: no en su propia navegacion.
+    let want_ch = |path: &str| {
+        let low = hints.map(ClientHints::header).unwrap_or_default();
+        let pv = if hints.is_some() && path != "/" { format!("\"{}\"", platform_version()) } else { String::new() };
+        format!("{low}|{pv}")
+    };
     // La red: la navegacion, el `fetch` de la pagina, el script del worker y su `fetch`.
     for (path, u, c) in &seen {
-        assert_eq!((u.as_str(), c.as_str()), (net_ua.as_str(), net_ch.as_str()), "{path}");
+        assert_eq!((u.as_str(), c.as_str()), (net_ua.as_str(), want_ch(path).as_str()), "{path}");
     }
     for path in ["/", "/eco", "/w.js", "/eco-worker"] {
-        let got: Vec<(&str, &str)> = seen.iter().filter(|(p, _, _)| p == path).map(|(_, u, c)| (u.as_str(), c.as_str())).collect();
-        assert_eq!(got, vec![(net_ua.as_str(), net_ch.as_str())], "{path}: {seen:?}");
+        let got: Vec<&str> = seen.iter().filter(|(p, _, _)| p == path).map(|(_, u, _)| u.as_str()).collect();
+        assert_eq!(got, vec![net_ua.as_str()], "{path}: {seen:?}");
     }
     let av = page_ua.strip_prefix("Mozilla/").unwrap_or(page_ua);
     let uad = expected_uad(hints).replace('\\', "\\\\").replace('"', "\\\"");

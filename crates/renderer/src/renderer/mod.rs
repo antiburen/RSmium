@@ -67,6 +67,12 @@ pub fn child_main(factory: EngineFactory) -> ! {
 
 fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     crate::identity::apply_in_renderer();
+    // Tope de memoria lineal de WebAssembly de todo el proceso: min(4 GiB, 1/4 de la RAM fisica).
+    if let Ok(m) = rsm_sys::system::memory_status() {
+        rsm_webapi::set_wasm_memory_cap(m.total_physical / 4);
+    }
+    // `navigator.deviceMemory`: la memoria real, que las paginas solo ven redondeada.
+    rsm_webapi::set_physical_memory_mb(rsm_sys::system::memory_status().map_or(0, |m| m.total_physical >> 20));
     if chan.send(&ToBrowser::Hello { version: PROTOCOL_VERSION }.encode()).is_err() {
         return 4;
     }
@@ -230,19 +236,8 @@ impl PageCtx {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.next_id
     }
-}
 
-impl EngineHost for PageCtx {
-    fn page(&self) -> PageId {
-        self.id
-    }
-    fn document(&self) -> DocumentId {
-        self.doc
-    }
-    fn fonts(&self) -> &Arc<FontDb> {
-        &self.fonts
-    }
-    fn fetch(&mut self, req: FetchRequest) -> RequestId {
+    fn send_fetch(&mut self, req: FetchRequest, keepalive: bool) -> RequestId {
         let request = self.id();
         self.out.push(ToBrowser::Fetch {
             page: self.id,
@@ -258,8 +253,37 @@ impl EngineHost for PageCtx {
             cache: req.cache,
             redirect: req.redirect,
             referrer_policy: req.referrer_policy,
+            keepalive,
+            // Dentro de los topes del mensaje: sin las fuentes que no caben (mas estricto); con mas
+            // politicas de las que caben, una lista vacia, que lo niega todo.
+            csp_src: if req.csp_src.len() > limits::MAX_CSP_LISTS {
+                vec![Vec::new()]
+            } else {
+                req.csp_src
+                    .into_iter()
+                    .map(|l| l.into_iter().filter(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE).take(limits::MAX_CSP_SOURCES).collect())
+                    .collect()
+            },
         });
         request
+    }
+}
+
+impl EngineHost for PageCtx {
+    fn page(&self) -> PageId {
+        self.id
+    }
+    fn document(&self) -> DocumentId {
+        self.doc
+    }
+    fn fonts(&self) -> &Arc<FontDb> {
+        &self.fonts
+    }
+    fn fetch(&mut self, req: FetchRequest) -> RequestId {
+        self.send_fetch(req, false)
+    }
+    fn fetch_keepalive(&mut self, req: FetchRequest) {
+        self.send_fetch(req, true);
     }
     fn cancel_fetch(&mut self, id: RequestId) {
         self.out.push(ToBrowser::CancelFetch { page: self.id, request: id });
@@ -309,6 +333,7 @@ impl EngineHost for PageCtx {
             disposition: req.disposition,
             user_gesture: req.user_gesture,
             replace: req.replace,
+            form: req.form,
         });
     }
     fn dialog(&mut self, kind: DialogKind, message: &str, default_text: &str) -> u32 {
@@ -375,8 +400,8 @@ impl EngineHost for PageCtx {
         self.out.push(ToBrowser::Reload { page: self.id, doc: self.doc });
     }
     fn frame_navigate(&mut self, frame: u32, req: engine::FrameNavigation) {
-        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, no_scrollbars } = req;
-        self.out.push(ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, no_scrollbars });
+        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, look } = req;
+        self.out.push(ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, look });
     }
     fn frame_detach(&mut self, frame: u32) {
         self.out.push(ToBrowser::FrameDetach { page: self.id, doc: self.doc, frame });
@@ -414,6 +439,7 @@ impl EngineHost for PageCtx {
             content_type: req.content_type,
             user_gesture: req.user_gesture,
             replace: req.replace,
+            form: req.form,
         });
     }
     fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str) {
@@ -590,6 +616,7 @@ impl Process {
             | T::NetResponse { page, .. }
             | T::NetData { page, .. }
             | T::NetEnd { page, .. }
+            | T::NetBlocked { page, .. }
             | T::Input { page, .. }
             | T::Resize { page, .. }
             | T::Screen { page, .. }
@@ -628,9 +655,16 @@ impl Process {
             T::LoadDocument { doc, response, secure_context, .. } => start_document(e.as_mut(), h, doc, &response, secure_context),
             T::DocumentData { doc, data, .. } if doc == h.doc => e.document_data(h, &data.0),
             T::DocumentEnd { doc, error, .. } if doc == h.doc => e.document_end(h, error),
-            T::NetResponse { request, head, .. } => e.fetch_response(h, request, &head),
+            T::NetResponse { request, head, timing, .. } => {
+                e.resource_timing(h, request, Some(&timing), None);
+                e.fetch_response(h, request, &head)
+            }
             T::NetData { request, data, .. } => e.fetch_data(h, request, &data.0),
-            T::NetEnd { request, error, .. } => e.fetch_end(h, request, error),
+            T::NetEnd { request, error, body, .. } => {
+                e.resource_timing(h, request, None, body.as_ref());
+                e.fetch_end(h, request, error)
+            }
+            T::NetBlocked { request, blocked, .. } => e.fetch_blocked(h, request, &blocked),
             T::Input { event, .. } => e.input(h, &event),
             T::Resize { width, height, scale, .. } => {
                 e.resize(h, width, height, scale);
@@ -677,8 +711,8 @@ impl Process {
                 h.dirty = true;
                 p.next_tick = Some(Instant::now());
             }
-            T::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, no_scrollbars, .. } => {
-                e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, no_scrollbars })
+            T::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look, .. } => {
+                e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look })
             }
             T::FrameLoaded { doc, frame, .. } if doc == h.doc => e.frame_loaded(h, frame),
             T::FrameMessage { doc, source, origin, data, ports, .. } if doc == h.doc => e.frame_message(h, source, &origin, &data.0, &ports),
@@ -806,7 +840,7 @@ mod tests {
                     sandbox: 0,
                     name: String::new(),
                     cookies_blocked: false,
-                    no_scrollbars: false,
+                    look: Default::default(),
                 },
             );
         }
@@ -939,6 +973,54 @@ mod tests {
             e.tick(&mut h, Instant::now());
         }
         assert_eq!(errors(&h), 1);
+    }
+
+    /// Lo que el documento pide con `keepalive` al irse (`sendBeacon`, `fetch`) sale en su nombre,
+    /// marcado, hasta 16 peticiones y 64 KiB de cuerpos; lo demas que pida entonces no sale. La
+    /// marca solo sale de lo que pidio el script: ni sus peticiones normales ni las del motor la
+    /// llevan, tampoco un `keepalive` mientras el documento sigue.
+    #[test]
+    fn keepalive_requests_leave_with_the_old_document() {
+        let (mut e, mut h) = engine();
+        let old = r#"<!DOCTYPE html><script>
+            fetch('/vivo', { keepalive: true });
+            addEventListener('pagehide', () => {
+                navigator.sendBeacon('/baliza', 'x');
+                fetch('/ka', { method: 'POST', body: 'y', keepalive: true });
+                fetch('/normal', { method: 'POST', body: 'z' });
+                fetch('/sin', { method: 'POST', body: 'z', keepalive: false });
+                new Image().src = '/imagen.png';
+                try { fetch('/grande', { method: 'POST', body: 'g'.repeat(70000), keepalive: true }); } catch (e) {}
+                for (let i = 0; i < 30; i++) navigator.sendBeacon('/muchas-' + i, 'x');
+            });
+        </script><img src="/al-cargar.png">"#;
+        load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", false, ("", &[]), old);
+        let alive: Vec<(String, bool)> = h
+            .out
+            .iter()
+            .filter_map(|m| match m {
+                ToBrowser::Fetch { url, keepalive, .. } => Some((url.clone(), *keepalive)),
+                _ => None,
+            })
+            .collect();
+        assert!(alive.iter().any(|(u, _)| u.ends_with("/vivo")), "{alive:?}");
+        assert!(alive.iter().all(|(_, k)| !k), "con el documento vivo nada sale marcado: {alive:?}");
+        h.out.clear();
+        load(e.as_mut(), &mut h, 2, "https://a.ejemplo.test/otra", false, ("", &[]), "<!DOCTYPE html>");
+        let gone: Vec<(String, u64, bool)> = h
+            .out
+            .iter()
+            .filter_map(|m| match m {
+                ToBrowser::Fetch { url, doc, keepalive, .. } => Some((url.clone(), *doc, *keepalive)),
+                _ => None,
+            })
+            .collect();
+        assert!(gone.iter().all(|(_, d, k)| *d == 1 && *k), "{gone:?}");
+        let urls: Vec<&str> = gone.iter().map(|(u, ..)| u.rsplit('/').next().unwrap()).collect();
+        let mut want = vec!["baliza", "ka"];
+        let many: Vec<String> = (0..14).map(|i| format!("muchas-{i}")).collect();
+        want.extend(many.iter().map(String::as_str));
+        assert_eq!(urls, want);
     }
 
     #[test]

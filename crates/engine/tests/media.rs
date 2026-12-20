@@ -99,3 +99,43 @@ fn mse_audio_and_video_tracks() {
     ];
     assert_eq!(title, want.join("|"));
 }
+
+/// Un video de otro origen (sin CORS) con datos (`readyState` 2 o mas) cuyo fotograma el
+/// renderer no tiene a mano (en la GPU sin respuesta, o al pasar de la GPU al software; aqui, el
+/// reproductor de pruebas no da fotogramas) contamina igual el lienzo 2D y `texImage2D` lo
+/// rechaza: la decision es del origen, no de si hubo pixeles que copiar. El del mismo origen no.
+#[test]
+fn cross_origin_video_without_a_frame_still_taints() {
+    let mut t = Test::scripted();
+    t.services.borrow_mut().webgl = true;
+    t.resource("https://example.test/dir/v.mp4", "video/mp4", init_segment());
+    t.resource("https://other.test/v.mp4", "video/mp4", init_segment());
+    t.load(
+        "<!DOCTYPE html><body><script>
+        const check = (el) => {
+          const c = document.createElement('canvas'); c.width = c.height = 8;
+          const x = c.getContext('2d'); x.drawImage(el, 0, 0, 8, 8);
+          let r; try { x.getImageData(0, 0, 1, 1); r = 'lee'; } catch (e) { r = e.name; }
+          const g = document.createElement('canvas').getContext('webgl');
+          let u = 'sin-gl';
+          if (g) { g.bindTexture(g.TEXTURE_2D, g.createTexture()); try { g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, el); u = 'sube'; } catch (e) { u = e.name; } }
+          return r + ',' + u;
+        };
+        const video = (src) => new Promise(ok => { const v = document.createElement('video'); v.muted = true; v.src = src;
+          v.addEventListener('loadeddata', () => ok(v), { once: true }); document.body.appendChild(v); });
+        (async () => {
+          const [own, other] = await Promise.all([video('v.mp4'), video('https://other.test/v.mp4')]);
+          document.title = 'fin ' + [own.readyState >= 2, other.readyState >= 2, check(own), check(other)].join('|');
+        })();
+        </script>",
+    );
+    for _ in 0..200 {
+        if t.host.titles.last().is_some_and(|s| s.starts_with("fin")) {
+            break;
+        }
+        t.serve();
+        t.tick(10);
+    }
+    let title = t.host.titles.last().cloned().unwrap_or_default();
+    assert_eq!(title, "fin true|true|lee,sube|SecurityError,SecurityError");
+}

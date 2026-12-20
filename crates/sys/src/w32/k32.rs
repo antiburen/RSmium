@@ -480,6 +480,23 @@ unsafe extern "system" {
     pub fn RegGetValueW(key: isize, subkey: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut c_void, len: *mut u32) -> i32;
 }
 
+/// `OSVERSIONINFOW`.
+#[repr(C)]
+pub struct OSVERSIONINFOW {
+    pub dwOSVersionInfoSize: u32,
+    pub dwMajorVersion: u32,
+    pub dwMinorVersion: u32,
+    pub dwBuildNumber: u32,
+    pub dwPlatformId: u32,
+    pub szCSDVersion: [u16; 128],
+}
+
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    /// La version real (`GetVersionEx` miente segun el manifiesto).
+    pub fn RtlGetVersion(info: *mut OSVERSIONINFOW) -> i32;
+}
+
 #[link(name = "bcrypt", kind = "raw-dylib")]
 unsafe extern "system" {
     pub fn BCryptGenRandom(alg: *mut c_void, buf: *mut u8, len: u32, flags: u32) -> i32;

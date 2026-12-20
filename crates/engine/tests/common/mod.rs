@@ -35,6 +35,10 @@ pub type PortPairs = Vec<(u64, u64)>;
 pub struct Fake {
     pub next: RequestId,
     pub requests: Vec<(RequestId, FetchRequest)>,
+    /// `connect-src` de las peticiones que lo llevan (para las redirecciones), por su numero.
+    pub csp_src: std::collections::HashMap<RequestId, Vec<Vec<String>>>,
+    /// Redirecciones que sigue `serve` (URL pedida -> URL final).
+    pub redirects: std::collections::HashMap<String, String>,
     pub cancelled: Vec<RequestId>,
     pub titles: Vec<String>,
     pub favicons: Vec<(u32, u32)>,
@@ -129,6 +133,14 @@ impl Host for Fake {
         self.next += 1;
         self.requests.push((self.next, req));
         self.next
+    }
+    fn fetch_csp(&mut self, req: FetchRequest, csp_src: Vec<Vec<String>>) -> RequestId {
+        let id = self.fetch(req);
+        self.csp_src.insert(id, csp_src);
+        id
+    }
+    fn fetch_keepalive(&mut self, req: FetchRequest, csp_src: Vec<Vec<String>>) {
+        let _ = self.fetch_csp(req, csp_src);
     }
     fn cancel_fetch(&mut self, id: RequestId) {
         self.cancelled.push(id);
@@ -469,14 +481,45 @@ impl Test {
             if self.host.cancelled.contains(&id) {
                 continue;
             }
-            match self.host.resources.get(&req.url).cloned().or_else(|| self.host.disk_resource(&req.url)) {
+            let to = self.host.redirects.get(&req.url).cloned();
+            let url = to.clone().unwrap_or_else(|| req.url.clone());
+            // Como el navegador: una redireccion se comprueba con las listas de la CSP de la
+            // peticion antes de seguirla; negada, `fetch_blocked` con el origen y fallo.
+            if let (Some(t), Some(lists)) = (&to, self.host.csp_src.get(&id))
+                && let (Ok(t), Ok(doc)) = (rsm_url::Url::parse(t), rsm_url::Url::parse(&self.host.doc_url))
+                && !rsm_webapi::csp_redirect_allowed(lists, &t, &doc)
+            {
+                self.page.fetch_blocked(&mut self.host, id, &t.origin().serialize());
+                self.page.fetch_end(&mut self.host, id, false);
+                continue;
+            }
+            match self.host.resources.get(&url).cloned().or_else(|| self.host.disk_resource(&url)) {
                 Some((ct, body)) => {
-                    let mut h = head(&req.url, &ct);
+                    let mut h = head(&url, &ct);
+                    h.redirected = to.is_some();
                     h.opaque = req.mode == RequestMode::NoCors && origin_of(&req.url) != origin_of(&self.host.doc_url);
+                    // Tiempos de Resource Timing como los daria el navegador (sin TAO si es opaca).
+                    let tao = !h.opaque;
+                    let marks = if tao { vec![0.0, 0.0, 0.0, 0.1, 0.2, 0.2, 0.3, 0.0, 0.3, 0.0, 0.5] } else { vec![0.0; 11] };
+                    let next_hop_protocol = if tao { "http/1.1".into() } else { String::new() };
+                    self.page.resource_timing(id, rsm_webapi::ResourceTiming { marks, next_hop_protocol, from_cache: false, timing_allow_passed: tao });
+                    // Como el navegador: una respuesta opaca no deja ver su URL ni si se redirigio.
+                    if h.opaque {
+                        h.url.clear();
+                        h.redirected = false;
+                    }
                     self.page.fetch_response(&mut self.host, id, &h);
                     for c in body.chunks(1000) {
                         self.page.fetch_data(&mut self.host, id, c);
                     }
+                    let size = if tao { body.len() as u64 } else { 0 };
+                    let b = rsm_webapi::BodyTiming {
+                        response_end: 0.6,
+                        transfer_size: if tao { size + 300 } else { 0 },
+                        encoded_body_size: size,
+                        decoded_body_size: size,
+                    };
+                    self.page.body_timing(id, b);
                     self.page.fetch_end(&mut self.host, id, true);
                 }
                 None => self.page.fetch_end(&mut self.host, id, false),
