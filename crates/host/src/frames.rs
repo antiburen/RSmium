@@ -517,7 +517,16 @@ impl Processes {
     }
 
     /// Empieza a cargar `source` en el marco, por encargo del documento de `initiator`.
-    fn start_frame_load(&mut self, id: FrameId, source: Source, initiator: PageId, user_gesture: bool) {
+    /// Carga `source` en el marco `id`; si ya tiene documento, tras su `beforeunload` (ver
+    /// `before_unload`).
+    fn start_frame_load(&mut self, id: FrameId, source: Source, initiator: PageId, gesture: bool) {
+        if let Some(l) = self.hold_frame_load(before_unload::FrameLoad { id, source, initiator, gesture }) {
+            self.load_frame_now(l);
+        }
+    }
+
+    pub(crate) fn load_frame_now(&mut self, l: before_unload::FrameLoad) {
+        let before_unload::FrameLoad { id, source, initiator, gesture: user_gesture } = l;
         let Some(f) = self.frames.get_mut(&id) else { return };
         if let Some((_, c)) = f.nav.take() {
             c.cancel();

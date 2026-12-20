@@ -245,6 +245,8 @@ pub struct App {
     last_mem: Instant,
     low_mem: Option<rsm_sys::system::LowMemoryMonitor>,
     pub exiting: bool,
+    /// Se esta repitiendo una navegacion de la pagina que ya paso por `beforeunload` (ver `leave`).
+    leave_replay: bool,
 }
 
 fn net_context(profile: &Profile, incognito: bool, user_agent: Option<&str>, client_hints: Option<&rsm_net::ClientHints>) -> NetContext {
@@ -369,6 +371,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         autofill: autofill::AutofillState::open(profile_dir.as_deref(), test),
     };
     let mut app = App {
+        leave_replay: false,
         windows: Vec::new(),
         s,
         test: None,
@@ -1553,6 +1556,15 @@ impl App {
             return self.on_frozen(page, ok);
         }
         let Some((w, t)) = self.find_page(page) else { return };
+        // Lo que la pagina pide para la pestana entera pasa antes por `beforeunload`.
+        let leaves = match &e {
+            PageEvent::Navigate { nav, .. } => nav.disposition == rsm_protocol::Disposition::CurrentTab,
+            PageEvent::HistoryGo { .. } | PageEvent::Reload { .. } => true,
+            _ => false,
+        };
+        if leaves && !std::mem::take(&mut self.leave_replay) && self.page_leave_asks(w, t, &e) {
+            return;
+        }
         let active = self.windows[w].active == t;
         let incog = self.windows[w].incognito;
         match e {
@@ -1777,7 +1789,7 @@ impl App {
             PageEvent::HistoryGo { delta, .. } => self.go_history(w, t, delta),
             PageEvent::Reload { .. } => self.reload(w, t, false),
             PageEvent::Frozen { .. } => {}
-            PageEvent::BeforeUnload { ask, .. } => self.on_before_unload(w, t, ask),
+            PageEvent::BeforeUnload { ask, frame, .. } => self.on_before_unload(el, w, t, ask, frame),
             PageEvent::Unresponsive { hung, .. } => {
                 self.windows[w].tabs[t].hung = hung;
                 self.windows[w].redraw();
@@ -1793,7 +1805,7 @@ impl App {
                 tb.nav = None;
                 tb.view = View::Error(ErrorKind::Crashed(reason));
                 self.windows[w].redraw();
-                self.leave_gone(w, t);
+                self.leave_gone(el, w, t);
             }
         }
     }
@@ -1806,7 +1818,7 @@ impl App {
         if w >= self.windows.len() {
             return;
         }
-        if self.leave_first(w, &c) {
+        if self.leave_first(el, w, &c) {
             return;
         }
         let active = self.windows[w].active;
@@ -1999,10 +2011,8 @@ impl App {
                 win.win.set_fullscreen(fs);
                 win.redraw();
             }
-            Cmd::Exit => {
-                self.save(true);
-                self.exiting = true;
-            }
+            // Pasa antes por `leave_first`, que pregunta a las pestanas.
+            Cmd::Exit => self.quit_now(),
             Cmd::CloseWindow => {
                 self.close_window(w);
                 if self.windows.is_empty() {
@@ -2088,7 +2098,7 @@ impl App {
             }
             Cmd::DialogReply { accepted, .. } if self.windows[w].tab().dialog.as_ref().is_some_and(|d| d.kind == rsm_protocol::DialogKind::BeforeUnload) => {
                 self.windows[w].tab_mut().dialog = None;
-                self.leave_reply(w, active, accepted);
+                self.leave_reply(el, w, active, accepted);
             }
             Cmd::DialogReply { accepted, text } => {
                 if let Some(d) = self.windows[w].tab_mut().dialog.take() {

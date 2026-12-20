@@ -17,7 +17,9 @@
 //! dialogo de credenciales de Windows nunca se muestra: `contrasenas reautenticar si|no`.
 //! El dialogo de salida (`beforeunload`) tampoco: lo contesta `salida salir|cancelar` (por
 //! defecto, salir), `esperar_salida <n> [s]` espera a que haya habido `n` y `salidas <archivo>`
-//! anota cuantos hubo. `esperar_cache <n> [s]` espera a que la pestana activa tenga `n` paginas
+//! anota cuantos hubo; con `anotar_salidas <archivo>`, cada uno anota al momento una linea con el
+//! titulo de su pestana. `orden salir_navegador` sale como el menu (preguntando a las pestanas).
+//! `esperar_cache <n> [s]` espera a que la pestana activa tenga `n` paginas
 //! congeladas en la cache de ida y vuelta (con la confirmacion de su renderer).
 
 use crate::app::App;
@@ -52,6 +54,8 @@ pub struct Runner {
     leave: (bool, u32),
     wait_leave: Option<(u32, Instant)>,
     wait_cache: Option<(usize, Instant)>,
+    /// Archivo donde cada dialogo de salida anota el titulo de su pestana (`anotar_salidas`).
+    leave_log: Option<PathBuf>,
 }
 
 impl Runner {
@@ -76,12 +80,17 @@ impl Runner {
             leave: (true, 0),
             wait_leave: None,
             wait_cache: None,
+            leave_log: None,
         })
     }
 
-    /// Aparecio un dialogo de salida: lo anota y devuelve si se sale.
-    pub(crate) fn leave_dialog(&mut self) -> bool {
+    /// Aparecio un dialogo de salida en la pestana de titulo `title`: lo anota y devuelve si se
+    /// sale.
+    pub(crate) fn leave_dialog(&mut self, title: &str) -> bool {
         self.leave.1 += 1;
+        if let Some(path) = &self.leave_log {
+            let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{title}"));
+        }
         self.leave.0
     }
 
@@ -291,6 +300,8 @@ impl Runner {
                         "marcador" => Some(Cmd::ToggleBookmark),
                         "barra_marcadores" => Some(Cmd::ToggleBookmarksBar),
                         "volver" => Some(Cmd::Back),
+                        "salir_navegador" => Some(Cmd::Exit),
+                        "nueva_ventana" => Some(Cmd::NewWindow),
                         "recargar" => Some(Cmd::Reload),
                         "permitir" => Some(Cmd::PermissionReply(true)),
                         "bloquear" => Some(Cmd::PermissionReply(false)),
@@ -382,6 +393,7 @@ impl Runner {
                     self.wait_cache = Some((num(0) as usize, now + Duration::from_secs(secs)));
                     return false;
                 }
+                "anotar_salidas" => self.leave_log = Some(self.path(rest)),
                 "salidas" => {
                     let path = self.path(rest);
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{}", self.leave.1));

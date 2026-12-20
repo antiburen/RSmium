@@ -296,9 +296,12 @@ pub enum PageEvent {
         ok: bool,
     },
     /// Respuesta a [`Processes::before_unload`]: `ask`, preguntar al usuario antes de seguir.
+    /// `frame`: la pregunta es por la carga de un marco de la pestana, que espera a
+    /// [`Processes::frame_leave_answer`].
     BeforeUnload {
         page: PageId,
         ask: bool,
+        frame: bool,
     },
     /// La pagina empezo o dejo de emitir sonido.
     Audible {
@@ -392,8 +395,11 @@ pub(crate) struct RendererHost {
     background: Option<bool>,
     font_requests: u32,
     fetches: usize,
-    /// Sin paginas: termina en este momento, tras dar tiempo a los oyentes de salida.
+    /// Sin paginas: termina al contestar al `Ping` de `retire_seq`, que va tras el ultimo
+    /// `ClosePage` (los mensajes se atienden en orden: ya corrieron sus oyentes de salida y llego
+    /// lo que enviaron), o en este momento si no contesta (colgado).
     retiring: Option<Instant>,
+    retire_seq: Option<u32>,
 }
 
 struct Surface {
@@ -672,6 +678,7 @@ impl Processes {
                 font_requests: 0,
                 fetches: 0,
                 retiring: None,
+                retire_seq: None,
             },
         );
         self.by_key.insert(key.clone(), id);
@@ -719,7 +726,7 @@ impl Processes {
         );
         if let Some(h) = self.hosts.get_mut(&host) {
             h.pages.push(page);
-            h.retiring = None;
+            (h.retiring, h.retire_seq) = (None, None);
         }
         let p = &self.pages[&page];
         let m = ToRenderer::CreatePage { page, width: p.width, height: p.height, scale: p.scale, zoom: p.zoom, visible: p.visible };
@@ -736,6 +743,7 @@ impl Processes {
         let cross = self.cross_site(page);
         self.page_closing(page);
         let Some(mut p) = self.pages.remove(&page) else { return };
+        self.forget_before_unload(page);
         self.closed.add(page, &mut p, cross);
         for c in p.fetches.values() {
             c.cancel();
@@ -751,7 +759,11 @@ impl Processes {
             false
         };
         if let Some(h) = self.hosts.get_mut(&p.host).filter(|_| empty) {
-            h.retiring = Some(Instant::now() + storage_access::RETIRE_HOST);
+            // Lo que no conteste en el plazo de un renderer colgado no va a enviar ya nada.
+            h.retiring = Some(Instant::now() + self.cfg.hang_timeout);
+            h.seq = h.seq.wrapping_add(1);
+            h.retire_seq = Some(h.seq);
+            let _ = h.chan.send(ToRenderer::Ping { seq: h.seq }.encode());
         } else {
             self.update_priority(p.host);
         }
@@ -1328,6 +1340,10 @@ impl Processes {
         }
         match msg {
             ToBrowser::Hello { .. } => self.violation(host_id, "Hello repetido".into(), out),
+            ToBrowser::Pong { seq } if h.retire_seq == Some(seq) && h.pages.is_empty() => {
+                // Ya llego todo lo de sus paginas cerradas.
+                self.shutdown_host(host_id);
+            }
             ToBrowser::Pong { seq } => {
                 if h.ping.is_some_and(|(s, _)| s == seq) {
                     h.ping = None;
