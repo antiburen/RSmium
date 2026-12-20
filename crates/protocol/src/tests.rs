@@ -125,6 +125,14 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::WsSent { page: 1, doc: 2, socket: 3, bytes: 99 },
         ToRenderer::WsFailed { page: 1, doc: 2, socket: 3 },
         ToRenderer::WsClosed { page: 1, doc: 2, socket: 3, code: 1006, reason: "x".into(), clean: false },
+        ToRenderer::Broadcast { page: 1, doc: 2, ctx: 3, channels: vec![1, 2], data: Bytes(vec![9]) },
+        ToRenderer::Locks { page: 1, doc: 2, ctx: 0, event: LockEvent::Granted { id: 4 } },
+        ToRenderer::Locks {
+            page: 1,
+            doc: 2,
+            ctx: 0,
+            event: LockEvent::Snapshot { id: 5, held: vec![LockInfo { name: "a".into(), exclusive: true, client: "c".into() }], pending: vec![] },
+        },
     ]
 }
 
@@ -243,6 +251,12 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::WsClose { page: 1, doc: 2, socket: 3, code: Some(1000), reason: "adios".into() },
         ToBrowser::WsClose { page: 1, doc: 2, socket: 3, code: None, reason: String::new() },
         ToBrowser::WsAbort { page: 1, doc: 2, socket: 3 },
+        ToBrowser::Broadcast { page: 1, doc: 2, ctx: 0, op: BroadcastOp::Open { channel: 1, name: "canal".into() } },
+        ToBrowser::Broadcast { page: 1, doc: 2, ctx: 3, op: BroadcastOp::Post { channel: 1, data: Bytes(vec![1, 2]) } },
+        ToBrowser::Broadcast { page: 1, doc: 2, ctx: 0, op: BroadcastOp::Delivered { bytes: 2 } },
+        ToBrowser::Locks { page: 1, doc: 2, ctx: 0, op: LockOp::Request { id: 1, name: "l".into(), exclusive: true, if_available: false, steal: true } },
+        ToBrowser::Locks { page: 1, doc: 2, ctx: 0, op: LockOp::Query { id: 2 } },
+        ToBrowser::CoordGone { page: 1, doc: 2, ctx: 3 },
     ]
 }
 
@@ -521,4 +535,46 @@ fn websocket_messages_are_bounded() {
     assert!(close(Some(1000), &"x".repeat(limits::MAX_WS_REASON + 1)).validate().is_err());
     let msg = |n: usize| ToRenderer::WsMessage { page: 1, doc: 1, socket: 1, binary: false, data: Bytes(vec![b'a'; n]) };
     assert!(msg(limits::MAX_WS_MESSAGE).validate().is_ok() && msg(limits::MAX_WS_MESSAGE + 1).validate().is_err());
+}
+
+/// `BroadcastChannel` y Web Locks: nombres y mensajes acotados, y lo que el estandar no permite
+/// (nombres con `-` delante, `steal` con `ifAvailable` o compartido) ni siquiera llega.
+#[test]
+fn coordination_messages_are_bounded() {
+    let bc = |op: BroadcastOp| ToBrowser::Broadcast { page: 1, doc: 1, ctx: 0, op };
+    let name = |n: usize| "x".repeat(n);
+    assert!(bc(BroadcastOp::Open { channel: 1, name: name(limits::MAX_COORD_NAME) }).validate().is_ok());
+    assert!(bc(BroadcastOp::Open { channel: 1, name: name(limits::MAX_COORD_NAME + 1) }).validate().is_err());
+    assert!(bc(BroadcastOp::Post { channel: 1, data: Bytes(vec![0; limits::MAX_MESSAGE]) }).validate().is_ok());
+    assert!(bc(BroadcastOp::Post { channel: 1, data: Bytes(vec![0; limits::MAX_MESSAGE + 1]) }).validate().is_err());
+    let lock = |name: &str, exclusive, if_available, steal| ToBrowser::Locks {
+        page: 1,
+        doc: 1,
+        ctx: 0,
+        op: LockOp::Request { id: 1, name: name.into(), exclusive, if_available, steal },
+    };
+    assert!(lock("a", true, false, true).validate().is_ok() && lock("a", false, true, false).validate().is_ok());
+    // Con `-` solo los codificados (unidades UTF-16 en hexadecimal).
+    assert!(lock("-d800", true, false, false).validate().is_ok() && lock("-dc00d800", true, false, false).validate().is_ok());
+    for bad in [
+        lock("-a", true, false, false),
+        lock("-", true, false, false),
+        lock("-foo", true, false, false),
+        lock("-zzzz", true, false, false),
+        lock("-d800d", true, false, false),
+        lock("a", true, true, true),
+        lock("a", false, false, true),
+        lock(&name(limits::MAX_COORD_NAME + 1), true, false, false),
+    ] {
+        assert!(bad.validate().is_err(), "{bad:?}");
+    }
+    assert!(ToBrowser::CoordGone { page: 1, doc: 1, ctx: 0 }.validate().is_err(), "el documento no es un worker");
+    let to = |channels: Vec<u32>| ToRenderer::Broadcast { page: 1, doc: 1, ctx: 0, channels, data: Bytes(vec![]) };
+    assert!(to(vec![1]).validate().is_ok());
+    assert!(to(vec![]).validate().is_err() && to(vec![1; limits::MAX_CLIENT_CHANNELS + 1]).validate().is_err());
+    let info = |client: usize| LockInfo { name: "a".into(), exclusive: false, client: name(client) };
+    let snap = |held: Vec<LockInfo>| ToRenderer::Locks { page: 1, doc: 1, ctx: 0, event: LockEvent::Snapshot { id: 1, held, pending: vec![] } };
+    assert!(snap(vec![info(limits::MAX_CLIENT_ID)]).validate().is_ok());
+    assert!(snap(vec![info(limits::MAX_CLIENT_ID + 1)]).validate().is_err());
+    assert!(snap(vec![info(1); limits::MAX_LOCK_SNAPSHOT + 1]).validate().is_err());
 }

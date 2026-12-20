@@ -656,6 +656,11 @@ impl e::Host for Bridge<'_> {
     fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
         self.0.idb(ctx, data);
     }
+    fn coord_send(&mut self, ctx: u32, op: rsm_webapi::CoordOp) {
+        if let Some(m) = coord_msg(op) {
+            self.0.coord(ctx, m);
+        }
+    }
     fn navigate_frame(&mut self, window: Option<e::WindowRef>, name: &str, r: e::NavigationRequest) {
         let req = NavigationRequest {
             url: r.url,
@@ -902,6 +907,10 @@ impl PageEngine for Engine {
     }
     fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {
         self.page.idb_message(&mut Bridge(host), ctx, data);
+        self.after(host);
+    }
+    fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent) {
+        self.page.coord_event(&mut Bridge(host), ctx, ev);
         self.after(host);
     }
     fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {
@@ -1206,6 +1215,43 @@ impl PageEngine for Engine {
     }
     fn memory_bytes(&self) -> usize {
         self.page.memory_bytes()
+    }
+}
+
+/// Orden de `BroadcastChannel` o Web Locks para el navegador. `None` si no pasaria su
+/// validacion (el navegador expulsaria al renderer): la pagina ya no deberia haberla dado.
+fn coord_msg(op: rsm_webapi::CoordOp) -> Option<super::engine::CoordMsg> {
+    use super::engine::CoordMsg as M;
+    use rsm_protocol::{BroadcastOp as B, LockOp as L};
+    use rsm_webapi::CoordOp as O;
+    let m = match op {
+        O::Open { channel, name } => M::Broadcast(B::Open { channel, name }),
+        O::Close { channel } => M::Broadcast(B::Close { channel }),
+        O::Post { channel, data } => M::Broadcast(B::Post { channel, data: rsm_protocol::Bytes(data) }),
+        O::Delivered { bytes } => M::Broadcast(B::Delivered { bytes }),
+        O::Request { id, name, exclusive, if_available, steal } => M::Locks(L::Request { id, name, exclusive, if_available, steal }),
+        O::Release { id } => M::Locks(L::Release { id }),
+        O::Query { id } => M::Locks(L::Query { id }),
+        O::Gone => M::Gone,
+    };
+    let ok = match &m {
+        M::Broadcast(b) => b.is_valid(),
+        M::Locks(l) => l.is_valid(),
+        M::Gone => true,
+    };
+    ok.then_some(m)
+}
+
+/// Novedad de Web Locks del navegador, para la pagina.
+pub(super) fn lock_event(ev: p::LockEvent) -> rsm_webapi::CoordEvent {
+    use rsm_webapi::CoordEvent as C;
+    let entries = |l: Vec<p::LockInfo>| l.into_iter().map(|i| rsm_webapi::LockEntry { name: i.name, exclusive: i.exclusive, client: i.client }).collect();
+    match ev {
+        p::LockEvent::Granted { id } => C::Granted(id),
+        p::LockEvent::NotAvailable { id } => C::NotAvailable(id),
+        p::LockEvent::Stolen { id } => C::Stolen(id),
+        p::LockEvent::Failed { id } => C::Failed(id),
+        p::LockEvent::Snapshot { id, held, pending } => C::Snapshot { id, held: entries(held), pending: entries(pending) },
     }
 }
 

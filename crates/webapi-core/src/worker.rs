@@ -746,6 +746,8 @@ pub enum Up {
     LoadError(String),
     /// Mensajes de IndexedDB para el navegador.
     Idb(Vec<u8>),
+    /// `BroadcastChannel` y Web Locks.
+    Coord(crate::host::CoordOp),
     Exited,
 }
 
@@ -762,6 +764,7 @@ pub enum Down {
     Done(u64, bool),
     /// Respuestas de IndexedDB.
     Idb(Vec<u8>),
+    Coord(crate::host::CoordEvent),
     Ws(u64, crate::host::WsNotice),
     Terminate,
 }
@@ -841,6 +844,8 @@ struct Parent {
     owners: HashMap<u64, u32>,
     /// Workers que hablaron con IndexedDB (al terminar, el navegador cierra lo suyo).
     idb_users: HashSet<u32>,
+    /// Workers que usaron `BroadcastChannel` o Web Locks (lo mismo).
+    coord_users: HashSet<u32>,
 }
 impl Drop for Parent {
     fn drop(&mut self) {
@@ -1033,6 +1038,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             ws_routes: HashMap::new(),
             owners: HashMap::new(),
             idb_users: HashSet::new(),
+            coord_users: HashSet::new(),
         }
     });
     // Limites de la pagina.
@@ -1326,6 +1332,18 @@ pub fn pump(cx: &Cx) -> bool {
                     cx.host().idb_send(id, data);
                 }
             }
+            Up::Coord(op) => {
+                let alive = match cx.wk.parent.borrow_mut().as_mut() {
+                    Some(p) if p.workers.get(&id).is_some_and(|h| !h.shared.closing.load(Ordering::SeqCst)) => {
+                        p.coord_users.insert(id);
+                        true
+                    }
+                    _ => false,
+                };
+                if alive && op != crate::host::CoordOp::Gone {
+                    cx.host().coord_send(id, op);
+                }
+            }
             Up::Port(target, items, size) => {
                 if let Some(h) = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)) {
                     h.shared.up_bytes.fetch_sub(size, Ordering::SeqCst);
@@ -1394,6 +1412,7 @@ pub fn pump(cx: &Cx) -> bool {
             }
             Up::Exited => {
                 let mut gone = None;
+                let coord_gone;
                 let aborts = {
                     let mut slot = cx.wk.parent.borrow_mut();
                     let Some(p) = slot.as_mut() else { continue };
@@ -1406,6 +1425,7 @@ pub fn pump(cx: &Cx) -> bool {
                     for s in &socks {
                         p.ws_routes.remove(s);
                     }
+                    coord_gone = p.coord_users.remove(&id);
                     if p.idb_users.remove(&id) {
                         let mut b = Vec::new();
                         rsm_idb::tlv::frame(&rsm_idb::Item::List(vec![rsm_idb::Item::Num(f64::from(rsm_idb::engine::op::GONE))]), &mut b);
@@ -1415,6 +1435,9 @@ pub fn pump(cx: &Cx) -> bool {
                 };
                 if let Some(b) = gone.take() {
                     cx.host().idb_send(id, b);
+                }
+                if coord_gone {
+                    cx.host().coord_send(id, crate::host::CoordOp::Gone);
                 }
                 for a in aborts.0 {
                     cx.host().abort_fetch(a);
@@ -1485,6 +1508,14 @@ pub(crate) fn finalized(cx: &Cx, data: &[u64]) {
 pub fn idb_to_worker(cx: &Cx, id: u32, data: &[u8]) {
     if let Some(h) = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)) {
         let _ = h.down.send(Down::Idb(data.to_vec()));
+    }
+}
+
+/// Novedad de `BroadcastChannel` o Web Locks para el worker `id`.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn coord_to_worker(cx: &Cx, id: u32, ev: crate::host::CoordEvent) {
+    if let Some(h) = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)) {
+        let _ = h.down.send(Down::Coord(ev));
     }
 }
 
@@ -1568,6 +1599,12 @@ impl Host for WorkerHost {
     fn idb_send(&mut self, _ctx: u32, data: Vec<u8>) {
         if !self.child.closing() {
             self.child.send(Up::Idb(data));
+        }
+    }
+    fn coord_send(&mut self, ctx: u32, op: crate::host::CoordOp) {
+        // Los de un worker anidado no llegan al navegador (no tienen numero propio alli).
+        if ctx == 0 && !self.child.closing() {
+            self.child.send(Up::Coord(op));
         }
     }
     fn ws_open(&mut self, request: crate::host::WsOpen) -> Option<crate::host::WsId> {
@@ -2027,15 +2064,15 @@ pub fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc<Child>
     for name in now {
         if before.contains(&name)
             || WORKER_GLOBALS.contains(&name.as_str())
-            || (crate::areas::areas().idb_is_global)(&name)
+            || (crate::areas::areas().lazy_is_global)(&name)
             || (crate::areas::areas().webgl_is_global)(&name)
         {
             continue;
         }
         rt.delete_property(g, &name).map_err(|e| cx.jerr(e))?;
     }
-    // IndexedDB se instala en el prototipo del global, que acaba de cambiar.
-    (crate::areas::areas().idb_install)(&cx.self_rc(), rt)?;
+    // IndexedDB y las demas perezosas se instalan en el prototipo del global, que acaba de cambiar.
+    (crate::areas::areas().lazy_install)(&cx.self_rc(), rt)?;
     cx.cv.set_budget(link.canvas_budget.clone());
     *cx.wk.child.borrow_mut() = Some(link);
     Ok(())

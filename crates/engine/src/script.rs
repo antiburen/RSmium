@@ -63,6 +63,9 @@ pub(crate) struct Queue {
     pub messages: Vec<Outgoing>,
     /// IndexedDB: (contexto, bytes). No se descartan: sin ellos las transacciones no acaban.
     pub idb: Vec<(u32, Vec<u8>)>,
+    /// `BroadcastChannel` y Web Locks: (contexto, orden). Tampoco se descartan (un lock sin
+    /// soltar bloquea a otras pestanas).
+    pub coord: Vec<(u32, w::CoordOp)>,
     /// Bytes que suman.
     queued: usize,
     /// Navegaciones de otras ventanas: (destino, URL, reemplaza, con gesto).
@@ -738,6 +741,9 @@ impl w::Host for Bridge {
     }
     fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
         self.q.borrow_mut().idb.push((ctx, data));
+    }
+    fn coord_send(&mut self, ctx: u32, op: w::CoordOp) {
+        self.q.borrow_mut().coord.push((ctx, op));
     }
     fn navigate_window(&mut self, target: w::WindowRef, url: &str, replace: bool, user_gesture: bool) {
         let mut q = self.q.borrow_mut();

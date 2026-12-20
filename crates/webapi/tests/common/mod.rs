@@ -1,6 +1,8 @@
 //! `Host` de mentira para las pruebas y utilidades comunes.
 #![allow(dead_code)]
 
+pub mod coord_hub;
+
 use rsm_dom::{Document, NodeId};
 use rsm_webapi::*;
 use std::cell::{Cell, RefCell};
@@ -43,6 +45,8 @@ pub struct Shared {
     pub animations: RefCell<BTreeMap<u64, Option<ScriptAnimation>>>,
     /// Corrientes de IndexedDB enviadas: (contexto, bytes).
     pub idb: RefCell<Vec<(u32, Vec<u8>)>>,
+    /// Ordenes de `BroadcastChannel` y Web Locks: (contexto, orden).
+    pub coord: RefCell<Vec<(u32, CoordOp)>>,
     /// Error de todos los elementos multimedia (`MediaError`): codigo y mensaje.
     pub media_error: RefCell<Option<(u8, String)>>,
     /// `canPlayType` contesta "probably" a todo (para crear `SourceBuffer`).
@@ -263,6 +267,9 @@ impl Host for TestHost {
     }
     fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
         self.0.idb.borrow_mut().push((ctx, data));
+    }
+    fn coord_send(&mut self, ctx: u32, op: CoordOp) {
+        self.0.coord.borrow_mut().push((ctx, op));
     }
 }
 

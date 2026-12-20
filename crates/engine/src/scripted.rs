@@ -467,6 +467,9 @@ impl Doc {
         for (ctx, data) in q.idb {
             host.idb_send(ctx, data);
         }
+        for (ctx, op) in q.coord {
+            host.coord_send(ctx, op);
+        }
         for (target, url, replace, user_gesture) in q.window_navs {
             let req = NavigationRequest {
                 url,
@@ -635,6 +638,7 @@ impl Queue {
             && self.go.is_empty()
             && self.messages.is_empty()
             && self.idb.is_empty()
+            && self.coord.is_empty()
             && self.window_navs.is_empty()
             && self.title.is_none()
             && !self.frame

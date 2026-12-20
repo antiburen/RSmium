@@ -236,6 +236,8 @@ pub struct Cx {
     pub idb: crate::areas::IdbState,
     /// Estado de WebCrypto (operaciones en otros hilos); lo maneja `rsm-webapi-crypto`.
     pub crypto: RefCell<Option<Box<dyn std::any::Any>>>,
+    /// Estado de `BroadcastChannel` y Web Locks; lo maneja `rsm-webapi-coord`.
+    pub coord: RefCell<Option<Box<dyn std::any::Any>>>,
 }
 
 impl Cx {
@@ -275,6 +277,7 @@ impl Cx {
             blank: Default::default(),
             idb: Default::default(),
             crypto: RefCell::new(None),
+            coord: RefCell::new(None),
         }
     }
 

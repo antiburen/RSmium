@@ -1,4 +1,10 @@
 # Interfaz publica de rsm-host (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+CoordHub:: fn broadcast(&mut self, c: Client, key: &Key, op: BroadcastOp) -> Result<(), String>
+CoordHub:: fn gone(&mut self, f: impl Fn(&Client) -> bool)
+CoordHub:: fn has_out(&self) -> bool
+CoordHub:: fn locks(&mut self, c: Client, key: &Key, op: LockOp) -> Result<(), String>
+CoordHub:: fn new() -> CoordHub
+CoordHub:: fn take_out(&mut self) -> Vec<Out>
 DocContext:: fn may_become(&self, url: &Url) -> bool
 DocContext:: fn network_url(&self) -> Option<Url>
 FontServer:: fn new(source: Arc<DirSource>, files: u32) -> FontServer
@@ -146,6 +152,18 @@ ScriptPolicy:: fn set_site(&mut self, permissions: &mut Vec<(String, u32)>, host
 ScriptPolicy:: fn visited(&mut self, from: &DocContext, url: &Url)
 SiteKey:: fn for_frame(url: &Url, top: &Site, incognito: bool) -> SiteKey
 SiteKey:: fn for_url(url: &Url, incognito: bool) -> SiteKey
+coord: Client.ctx: u32
+coord: Client.doc: DocumentId
+coord: Client.host: u32
+coord: Client.page: PageId
+coord: Key.incognito: bool
+coord: Key.origin: Origin
+coord: Key.partition: String
+coord: Out::Message { to: Client, channels: Vec<u32>, data: Arc<Vec<u8>> }, Lock { to: Client, event: LockEvent },
+coord: enum Out
+coord: struct Client
+coord: struct CoordHub
+coord: struct Key
 embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
 embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 host: GoneReason::Crashed(Option<u32>)
@@ -227,6 +245,7 @@ host: struct ProcessInfo
 host: struct Processes
 host: struct SiteKey
 host: use crate::embed
+host: use crate::mixer
 host::broker: DocContext.address_space: rsm_net::AddressSpace
 host::broker: DocContext.origin: Origin
 host::broker: DocContext.top_site: Site
@@ -293,18 +312,6 @@ host::media: fn gpu_stats() -> [u32; 4]
 host::media: struct MediaConfig
 host::media: struct MediaHub
 host::media: type HubListener = Arc<dyn Fn(HubEvent) + Send + Sync>
-host::mixer: Meter.clock: f64
-host::mixer: Meter.device_energy: f64
-host::mixer: Meter.device_open: bool
-host::mixer: Meter.mean_energy: f64
-host::mixer: Meter.samples: u64
-host::mixer: Meter.stats: [u32; rsm_media::shared::STATS]
-host::mixer: Notice::Audible { player: u32, audible: bool }
-host::mixer: Notice::Data { player: u32, enough: bool }
-host::mixer: enum Notice
-host::mixer: struct Meter
-host::mixer: struct Mixer
-host::mixer: type Listener = Arc<dyn Fn(Notice) + Send + Sync>
 host::scripts: ScriptPolicy.enabled: bool
 host::scripts: ScriptPolicy.languages: Vec<String>
 host::scripts: ScriptPolicy.reduced_motion: bool
@@ -330,6 +337,7 @@ host::storage_access: fn remember_access(permissions: &mut Vec<(String, u32)>, e
 host::storage_access: fn remember_exception(permissions: &mut Vec<(String, u32)>, site: &Site, allow: bool)
 idb: fn host_of(origin: &str) -> &str
 idb: struct IdbHub
+impl CoordHub
 impl Default for HostConfig
 impl Default for IdbHub
 impl Default for ScriptPolicy
@@ -353,17 +361,30 @@ impl SiteKey
 impl<T> Inbox<T>
 inbox: struct Inbox<T>
 inbox: type Waker = Arc<dyn Fn() + Send + Sync>
+mixer: Meter.clock: f64
+mixer: Meter.device_energy: f64
+mixer: Meter.device_open: bool
+mixer: Meter.mean_energy: f64
+mixer: Meter.samples: u64
+mixer: Meter.stats: [u32; rsm_media::shared::STATS]
+mixer: Notice::Audible { player: u32, audible: bool }
+mixer: Notice::Data { player: u32, enough: bool }
+mixer: enum Notice
+mixer: struct Meter
+mixer: struct Mixer
+mixer: type Listener = Arc<dyn Fn(Notice) + Send + Sync>
+mod coord
 mod embed
 mod host
 mod host::broker
 mod host::fonts
 mod host::gpu
 mod host::media
-mod host::mixer
 mod host::scripts
 mod host::storage_access
 mod idb
 mod inbox
+mod mixer
 mod timing
 timing: fn body_timing(b: &rsm_net::BodyTiming, withheld: bool) -> p::BodyTiming
 timing: fn resource_timing(t: &rsm_net::Timing, withheld: bool) -> p::ResourceTiming

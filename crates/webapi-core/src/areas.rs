@@ -38,8 +38,10 @@ pub struct Areas {
     /// Imagen actual de un lienzo con contexto WebGL, si lo tiene.
     pub webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>,
     pub webgl_is_global: fn(&str) -> bool,
-    pub idb_is_global: fn(&str) -> bool,
-    pub idb_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// APIs que se instalan la primera vez que se tocan (IndexedDB, `BroadcastChannel`, Web
+    /// Locks): sus nombres globales (que tambien existen en los workers) y la instalacion.
+    pub lazy_is_global: fn(&str) -> bool,
+    pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     pub media_element: fn(Cls) -> Cls,
     pub media_video: fn(Cls) -> Cls,
     pub media_track_element: fn(Cls) -> Cls,
@@ -90,8 +92,8 @@ static SIN_AREAS: Areas = Areas {
     webgl_context: |_, _, _, _, _, _, _, _| Ok(Value::NULL),
     webgl_snapshot: |_, _, _| Ok(None),
     webgl_is_global: |_| false,
-    idb_is_global: |_| false,
-    idb_install: |_, _| Ok(()),
+    lazy_is_global: |_| false,
+    lazy_install: |_, _| Ok(()),
     media_element: |c| c,
     media_video: |c| c,
     media_track_element: |c| c,

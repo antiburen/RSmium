@@ -395,6 +395,76 @@ pub enum WindowRef {
     Named(NamedBase, FrameSel),
 }
 
+/// Orden de `BroadcastChannel` o de Web Locks de la ventana o de un worker para el navegador
+/// ([`Host::coord_send`]). Los numeros de canal y de peticion los elige la pagina, unicos en su
+/// ventana o worker; el ambito (origen y particion) lo pone el navegador.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CoordOp {
+    Open {
+        channel: u32,
+        name: String,
+    },
+    Close {
+        channel: u32,
+    },
+    /// Mensaje ya serializado (clonado estructurado, sin transferencias).
+    Post {
+        channel: u32,
+        data: Vec<u8>,
+    },
+    /// Bytes de mensajes recibidos que ya se entregaron a la pagina.
+    Delivered {
+        bytes: u64,
+    },
+    Request {
+        id: u32,
+        name: String,
+        exclusive: bool,
+        if_available: bool,
+        steal: bool,
+    },
+    /// Suelta el lock concedido o retira la peticion pendiente.
+    Release {
+        id: u32,
+    },
+    Query {
+        id: u32,
+    },
+    /// Termino el worker (solo con un numero de worker): se van sus canales y locks.
+    Gone,
+}
+
+/// Lock concedido o pedido, para `navigator.locks.query()`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LockEntry {
+    pub name: String,
+    pub exclusive: bool,
+    pub client: String,
+}
+
+/// Novedad de `BroadcastChannel` o de Web Locks para la ventana o un worker
+/// ([`crate::Window::coord_event`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum CoordEvent {
+    /// Mensaje para esos canales.
+    Message {
+        channels: Vec<u32>,
+        data: Vec<u8>,
+    },
+    Granted(u32),
+    /// `ifAvailable` y no se podia conceder ya.
+    NotAvailable(u32),
+    /// Otro lo pidio con `steal`.
+    Stolen(u32),
+    /// Demasiados locks o peticiones en el proceso.
+    Failed(u32),
+    Snapshot {
+        id: u32,
+        held: Vec<LockEntry>,
+        pending: Vec<LockEntry>,
+    },
+}
+
 /// Ventana en la que se busca un [`WindowRef::Named`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NamedBase {
@@ -712,6 +782,11 @@ pub trait Host {
     /// terminan nunca.
     fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
         let _ = (ctx, data);
+    }
+    /// `BroadcastChannel` y Web Locks: orden para el navegador. `ctx` como en
+    /// [`Host::idb_send`]; las novedades llegan con [`crate::Window::coord_event`].
+    fn coord_send(&mut self, ctx: u32, op: CoordOp) {
+        let _ = (ctx, op);
     }
     /// `document.cookie` (solo cookies no `HttpOnly`, decididas por el navegador).
     fn cookie_get(&mut self) -> String {

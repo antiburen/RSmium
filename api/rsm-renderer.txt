@@ -53,11 +53,15 @@ renderer::compositor: fn route(m: &ToRenderer) -> Option<bool>
 renderer::compositor: fn spawn(chan: Arc<Channel>, main: Sender<Wake>) -> std::io::Result<(Sender<Msg>, Positions)>
 renderer::compositor: struct Compositor
 renderer::compositor: type Positions = Arc<Mutex<HashMap<PageId, ((f32, f32), u32)>>>
+renderer::engine: CoordMsg::Broadcast(rsm_protocol::BroadcastOp)
+renderer::engine: CoordMsg::Gone
+renderer::engine: CoordMsg::Locks(rsm_protocol::LockOp)
 renderer::engine: EngineHost: fn autofill_focus(&mut self, field: Option<rsm_protocol::autofill::AutofillField>)
 renderer::engine: EngineHost: fn cancel_fetch(&mut self, id: RequestId)
 renderer::engine: EngineHost: fn clipboard_write(&mut self, command_id: u32, text: &str)
 renderer::engine: EngineHost: fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32)
 renderer::engine: EngineHost: fn context_menu(&mut self, info: ContextMenuInfo)
+renderer::engine: EngineHost: fn coord(&mut self, ctx: u32, m: CoordMsg)
 renderer::engine: EngineHost: fn dialog(&mut self, kind: DialogKind, message: &str, default_text: &str) -> u32
 renderer::engine: EngineHost: fn document(&self) -> DocumentId
 renderer::engine: EngineHost: fn fetch(&mut self, req: FetchRequest) -> RequestId
@@ -139,6 +143,7 @@ renderer::engine: NavigationRequest.url: String
 renderer::engine: PageEngine: fn autofill(&mut self, host: &mut dyn EngineHost, field: u32, values: &[(rsm_protocol::autofill::FieldRole, String)])
 renderer::engine: PageEngine: fn commit(&mut self, host: &mut dyn EngineHost) -> Option<Commit>
 renderer::engine: PageEngine: fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str)
+renderer::engine: PageEngine: fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent)
 renderer::engine: PageEngine: fn dialog_reply(&mut self, host: &mut dyn EngineHost, dialog: u32, accepted: bool, text: Option<&str>)
 renderer::engine: PageEngine: fn document_data(&mut self, host: &mut dyn EngineHost, data: &[u8])
 renderer::engine: PageEngine: fn document_end(&mut self, host: &mut dyn EngineHost, error: Option<NetErrorCode>)
@@ -189,6 +194,7 @@ renderer::engine: ScriptContext.local: Vec<(String, String)>
 renderer::engine: ScriptContext.referrer: String
 renderer::engine: ScriptContext.time_origin_ms: i64
 renderer::engine: ScriptContext.visited: Vec<String>
+renderer::engine: enum CoordMsg
 renderer::engine: struct EngineInit
 renderer::engine: struct Environment
 renderer::engine: struct FetchRequest

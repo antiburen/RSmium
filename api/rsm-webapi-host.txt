@@ -232,6 +232,20 @@ host: ConsoleLevel::Error
 host: ConsoleLevel::Info
 host: ConsoleLevel::Log
 host: ConsoleLevel::Warn
+host: CoordEvent::Failed(u32)
+host: CoordEvent::Granted(u32)
+host: CoordEvent::Message { channels: Vec<u32>, data: Vec<u8> }
+host: CoordEvent::NotAvailable(u32)
+host: CoordEvent::Snapshot { id: u32, held: Vec<LockEntry>, pending: Vec<LockEntry> }
+host: CoordEvent::Stolen(u32)
+host: CoordOp::Close { channel: u32 }
+host: CoordOp::Delivered { bytes: u64 }
+host: CoordOp::Gone
+host: CoordOp::Open { channel: u32, name: String }
+host: CoordOp::Post { channel: u32, data: Vec<u8> }
+host: CoordOp::Query { id: u32 }
+host: CoordOp::Release { id: u32 }
+host: CoordOp::Request { id: u32, name: String, exclusive: bool, if_available: bool, steal: bool }
 host: Destination::Document
 host: Destination::Empty
 host: Destination::Image
@@ -261,6 +275,7 @@ host: Host: fn confirm(&mut self, message: &str) -> bool
 host: Host: fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32)
 host: Host: fn cookie_get(&mut self) -> String
 host: Host: fn cookie_set(&mut self, cookie: &str)
+host: Host: fn coord_send(&mut self, ctx: u32, op: CoordOp)
 host: Host: fn decode_image(&mut self, bytes: &[u8]) -> Option<crate::Bitmap>
 host: Host: fn digest(&mut self, algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>>
 host: Host: fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId>
@@ -335,6 +350,9 @@ host: Intersection.bounding: Rect
 host: Intersection.intersection: Rect
 host: Intersection.is_intersecting: bool
 host: Intersection.root_bounds: Rect
+host: LockEntry.client: String
+host: LockEntry.exclusive: bool
+host: LockEntry.name: String
 host: MediaAction::DefaultRate(f64)
 host: MediaAction::Load
 host: MediaAction::Muted(bool)
@@ -474,6 +492,8 @@ host: WsNotice::Text(String)
 host: WsOpen.protocols: Vec<String>
 host: WsOpen.url: String
 host: enum ConsoleLevel
+host: enum CoordEvent
+host: enum CoordOp
 host: enum Destination
 host: enum DigestAlgorithm
 host: enum FrameSel
@@ -493,6 +513,7 @@ host: struct BoxSizes
 host: struct FetchRequest
 host: struct ImageState
 host: struct Intersection
+host: struct LockEntry
 host: struct MediaState
 host: struct MseSample
 host: struct MseTrackInfo

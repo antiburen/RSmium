@@ -113,6 +113,15 @@ pub struct NavigationRequest {
 
 /// Servicios del proceso renderer para el motor. Todo es asincrono: las respuestas llegan
 /// por los metodos correspondientes de [`PageEngine`] con el identificador devuelto.
+/// Orden de `BroadcastChannel` o Web Locks para el navegador.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CoordMsg {
+    Broadcast(rsm_protocol::BroadcastOp),
+    Locks(rsm_protocol::LockOp),
+    /// Termino el worker.
+    Gone,
+}
+
 pub trait EngineHost {
     fn page(&self) -> PageId;
     /// Documento actual (el de la ultima `load_document`).
@@ -175,6 +184,11 @@ pub trait EngineHost {
     /// Corriente de IndexedDB del documento (`ctx` 0) o de uno de sus workers.
     fn idb(&mut self, ctx: u32, data: Vec<u8>) {
         let _ = (ctx, data);
+    }
+    /// `BroadcastChannel` y Web Locks del documento (`ctx` 0) o de uno de sus workers, ya
+    /// validado.
+    fn coord(&mut self, ctx: u32, m: CoordMsg) {
+        let _ = (ctx, m);
     }
     /// El elemento del marco tiene caja, o dejo de tenerla.
     fn frame_rendered(&mut self, frame: u32, rendered: bool);
@@ -288,6 +302,8 @@ pub trait PageEngine {
     fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)]) {}
     /// Respuestas de IndexedDB para el documento (`ctx` 0) o uno de sus workers.
     fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
+    /// Novedad de `BroadcastChannel` o Web Locks para el documento (`ctx` 0) o uno de sus workers.
+    fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent) {}
     /// Quien contiene a este marco dejo de mostrarlo, o volvio a hacerlo.
     fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {}
     /// Llega antes del `load_document` del documento `ctx.doc`.

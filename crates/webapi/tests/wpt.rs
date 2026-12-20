@@ -14,6 +14,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 const ORIGIN: &str = "http://web-platform.test";
+/// El de los archivos `.https.`, que necesitan un contexto seguro (Web Locks, WebCrypto...).
+const SECURE_ORIGIN: &str = "https://web-platform.test";
 
 /// Sustituto de `testharnessreport.js`: recoge los resultados.
 const REPORT: &str = r#"
@@ -73,7 +75,8 @@ fn serve(w: &mut Window, sh: &Shared, root: &Path, served: &mut usize) {
         }
         *served += reqs.len();
         for (id, r) in reqs {
-            let path = r.url.strip_prefix(ORIGIN).unwrap_or("").split(['?', '#']).next().unwrap_or("").to_string();
+            let path =
+                r.url.strip_prefix(ORIGIN).or_else(|| r.url.strip_prefix(SECURE_ORIGIN)).unwrap_or("").split(['?', '#']).next().unwrap_or("").to_string();
             let body: Option<Vec<u8>> = if path == "/resources/testharnessreport.js" {
                 Some(REPORT.as_bytes().to_vec())
             } else if !path.is_empty() && !path.contains("..") {
@@ -165,7 +168,8 @@ fn run_file(root: &Path, path: &Path) -> (usize, usize, String) {
     let mut parser = rsm_html::Parser::new(rsm_html::ParserOptions::default());
     parser.feed_str(&html);
     parser.finish();
-    let opts = WindowOptions { url: format!("{ORIGIN}{url_path}"), task_time_limit: Duration::from_secs(5), ..Default::default() };
+    let origin = if rel.contains(".https.") { SECURE_ORIGIN } else { ORIGIN };
+    let opts = WindowOptions { url: format!("{origin}{url_path}"), task_time_limit: Duration::from_secs(5), ..Default::default() };
     let Ok(mut w) = Window::with_parser(Box::new(TestHost(shared.clone())), opts, parser) else { return (0, 0, "ventana".into()) };
     let mut served = 0;
     let mut steps = 0;
@@ -198,12 +202,14 @@ fn run_file(root: &Path, path: &Path) -> (usize, usize, String) {
     let mut idb = rsm_idb::Backend::new(idb_extractor());
     idb.set_injector(idb_injector());
     let mut streams = std::collections::HashMap::new();
+    let mut coord = coord_hub::CoordHub::default();
     let mut idle = 0;
     let start = std::time::Instant::now();
     for _ in 0..200_000 {
         serve(&mut w, &shared, root, &mut served);
         w.run_tasks(1000);
-        if serve_idb(&mut w, &shared, &mut idb, &mut streams) {
+        let ops = std::mem::take(&mut *shared.coord.borrow_mut());
+        if serve_idb(&mut w, &shared, &mut idb, &mut streams) | coord.serve(&mut w, ops) {
             w.run_tasks(1000);
             if start.elapsed() < Duration::from_secs(20) {
                 continue;

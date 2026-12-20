@@ -547,7 +547,7 @@ impl Window {
     /// tiene workers vivos.
     pub fn blocks_back_forward_cache(&self) -> bool {
         let unload = self.cx.s.borrow().listeners.get(&0).is_some_and(|v| v.iter().any(|l| &*l.ty == "unload"));
-        unload || self.worker_threads() > 0 || self.cx.idb.busy.get()
+        unload || self.worker_threads() > 0 || self.cx.idb.busy.get() || rsm_webapi_coord::busy(&self.cx)
     }
     /// `pagehide` y `unload` antes de descartar la pagina.
     pub fn unload(&mut self) {
@@ -648,6 +648,15 @@ impl Window {
             crate::idb::receive(&self.cx, data);
         } else {
             crate::worker::idb_to_worker(&self.cx, ctx, data);
+        }
+    }
+    /// Novedad de `BroadcastChannel` o Web Locks del navegador (ver [`Host::coord_send`]): `ctx`
+    /// 0 es esta ventana; otro, el worker con ese numero.
+    pub fn coord_event(&mut self, ctx: u32, ev: crate::host::CoordEvent) {
+        if ctx == 0 {
+            rsm_webapi_coord::receive(&self.cx, ev);
+        } else {
+            crate::worker::coord_to_worker(&self.cx, ctx, ev);
         }
     }
     /// Mensaje de otra ventana para un puerto que esta aqui (ver [`Host::port_message`]).
@@ -789,8 +798,11 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     webgl_context: crate::webgl::get_context,
     webgl_snapshot: crate::webgl::canvas_snapshot,
     webgl_is_global: crate::webgl::is_global,
-    idb_is_global: crate::idb::is_global,
-    idb_install: crate::idb::install,
+    lazy_is_global: |n| crate::idb::is_global(n) || rsm_webapi_coord::is_global(n),
+    lazy_install: |cx, rt| {
+        crate::idb::install(cx, rt)?;
+        rsm_webapi_coord::install(cx, rt)
+    },
     media_element: crate::media::element,
     media_video: crate::media::video,
     media_track_element: crate::media::track_element,

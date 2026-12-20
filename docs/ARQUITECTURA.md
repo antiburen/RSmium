@@ -40,6 +40,15 @@ los workers suben la suya por la ventana que los creo. La particion y el origen 
 conexiones, transacciones y peticiones los elige el renderer y el motor los comprueba. Las claves de los indices y las generadas
 se evaluan sobre el clon guardado con funciones de `rsm-webapi` que el navegador le pasa al motor.
 
+## BroadcastChannel y Web Locks
+Los reparte el navegador (`rsm_host::coord::CoordHub`). El ambito es el de `localStorage`: perfil (normal o incognito),
+particion y origen, que el navegador saca del documento; un origen opaco solo se encuentra a si mismo. El renderer
+(`rsm-webapi-coord`) solo elige numeros de canal y de peticion, propios de cada documento o worker, en mensajes
+`Broadcast`, `Locks` y `CoordGone`. Cada mensaje sale una vez por cliente que lo recibe, con la lista de sus canales; lo no
+acusado tiene tope por cliente y por proceso, y por encima se descarta para ese receptor. Lo que tenia un documento o un
+worker se suelta al irse (navegacion, cierre, worker terminado o renderer caido), y un documento con canales o locks no
+entra en la cache de ida y vuelta.
+
 ## Medios
 ```
 red (navegador) --bytes--> proceso de medios --NV12 en memoria compartida--> renderer --> compositor
@@ -133,6 +142,7 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | webapi-media | dom, js, media, webapi-host, webapi-core | `HTMLMediaElement`, pistas de texto y Media Source Extensions |
 | webapi-crypto | crypto, js, webapi-core | WebCrypto (`crypto.subtle`, `CryptoKey`) |
 | webapi-perf | js, webapi-host, webapi-core | línea de tiempo de rendimiento: `performance`, `PerformanceObserver`, entradas de navegación y de recursos (Resource Timing) |
+| webapi-coord | js, webapi-host, webapi-core | `BroadcastChannel` y Web Locks para scripts (`coord.js`); el reparto lo hace el navegador |
 | webapi | url, dom, html, css, js, webapi-host, webapi-core y las areas | fachada: `Window`, hilo de los workers, tabla de enganches; reexporta la interfaz de todos; geometria, red y almacenamiento los da el integrador |
 | webgl | - | GLSL ES a HLSL, estado de GL de WebGL validado, órdenes y mensajes con el proceso de GPU |
 | webgl-gpu | sys, webgl | ejecutor de órdenes de WebGL sobre Direct3D 11 y servidor de contextos (proceso de GPU) |

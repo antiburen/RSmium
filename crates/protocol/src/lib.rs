@@ -19,7 +19,7 @@ pub use types::*;
 pub use wire::{Bytes, DecodeError};
 
 /// Version del protocolo; ambos extremos deben coincidir.
-pub const PROTOCOL_VERSION: u16 = 22;
+pub const PROTOCOL_VERSION: u16 = 23;
 
 /// Limites semanticos de los mensajes.
 pub mod limits {
@@ -93,6 +93,14 @@ pub mod limits {
     pub const MAX_WS_REASON: usize = 123;
     /// Subprotocolos que puede pedir una conexion.
     pub const MAX_WS_PROTOCOLS: usize = 32;
+    /// Bytes del nombre de un `BroadcastChannel` o de un lock de Web Locks.
+    pub const MAX_COORD_NAME: usize = 1024;
+    /// `BroadcastChannel` abiertos de un documento o worker (y destinos de un mensaje).
+    pub const MAX_CLIENT_CHANNELS: usize = 1000;
+    /// Entradas de cada lista de `navigator.locks.query()`.
+    pub const MAX_LOCK_SNAPSHOT: usize = 4096;
+    /// Bytes del `clientId` de Web Locks.
+    pub const MAX_CLIENT_ID: usize = 64;
 
     pub const MIN_SCALE: f32 = 0.5;
     pub const MAX_SCALE: f32 = 8.0;

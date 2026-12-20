@@ -1,0 +1,10 @@
+# Interfaz publica de rsm-webapi-coord (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+const MAX_CHANNELS: u32
+const MAX_MESSAGE: usize
+const MAX_NAME: usize
+fn busy(cx: &Cx) -> bool
+fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
+fn is_global(name: &str) -> bool
+fn receive(cx: &Cx, ev: CoordEvent)
+fn unwire_name(s: &str) -> Option<Vec<u16>>
+fn wire_name(units: &[u16]) -> String
