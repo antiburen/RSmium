@@ -18,7 +18,7 @@ use rsm_dom::{Attribute, Document, Element, NodeId, QuirksMode};
 use std::cell::Cell;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::hash::Hasher;
+use std::hash::{BuildHasher, Hasher};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -136,6 +136,19 @@ struct Dirty {
 /// Hijos hasta los que un cambio entre hermanos los recorre en el acto en vez de agruparlo.
 const FEW_CHILDREN: usize = 16;
 
+/// Atributos `style` admitidos por la CSP: de cada elemento, un resumen de su texto (con clave
+/// propia de este motor), no el texto, para que no ocupe lo que ocupan los atributos.
+struct StyleGate {
+    admitted: FastMap<NodeId, u64>,
+    keys: std::hash::RandomState,
+}
+
+impl StyleGate {
+    fn admits(&self, node: NodeId, text: &str) -> bool {
+        self.admitted.get(&node).is_some_and(|h| *h == self.keys.hash_one(text))
+    }
+}
+
 pub struct StyleEngine {
     device: Device,
     sheets: Vec<(SheetId, Rc<StyleSheet>, Origin)>,
@@ -159,7 +172,9 @@ pub struct StyleEngine {
     animated: FastMap<NodeId, Rc<[PropertyValue]>>,
     /// Con la CSP del documento restringiendo los atributos `style`: el texto admitido de cada
     /// elemento. Solo se aplica ese; lo que nadie juzgo, no (ver [`StyleEngine::set_style_gate`]).
-    style_gate: Option<FastMap<NodeId, Rc<str>>>,
+    style_gate: Option<StyleGate>,
+    /// Se quitaron nodos: hay que olvidar los admitidos de los ya liberados.
+    gate_sweep: bool,
     base: Rc<ComputedStyle>,
     stamp: u32,
     viewport_used: bool,
@@ -235,7 +250,7 @@ struct Pass<'a> {
     inline: &'a mut InlineCache,
     containers: &'a FastMap<NodeId, (f32, f32)>,
     animated: &'a FastMap<NodeId, Rc<[PropertyValue]>>,
-    style_gate: &'a Option<FastMap<NodeId, Rc<str>>>,
+    style_gate: &'a Option<StyleGate>,
     filter: AncestorFilter,
     use_filter: bool,
     scratch: Scratch,
@@ -500,7 +515,7 @@ impl<'a> Pass<'a> {
         if !hints.is_empty() {
             own.extend(author(self.inline.get(&hints, self.quirks), false, 0));
         }
-        let admitted = |t: &str| self.style_gate.as_ref().is_none_or(|g| g.get(&node).is_some_and(|a| **a == *t));
+        let admitted = |t: &str| self.style_gate.as_ref().is_none_or(|g| g.admits(node, t));
         if let Some(text) = Names::attr(e, names.style).filter(|t| !t.trim().is_empty() && admitted(t)) {
             own.extend(author(self.inline.get(text, self.quirks), true, 0));
         }
@@ -685,6 +700,7 @@ impl StyleEngine {
             containers: FastMap::default(),
             animated: FastMap::default(),
             style_gate: None,
+            gate_sweep: false,
             stamp: 0,
             viewport_used: false,
             needs_sweep: false,
@@ -894,9 +910,13 @@ impl StyleEngine {
     /// Con `on`, los atributos `style` solo se aplican si se admitieron con
     /// [`StyleEngine::admit_style_attr`] (y con el mismo texto): lo no juzgado no se aplica.
     /// `admitted`: los que se admiten al activarlo (los que ya habia).
-    pub fn set_style_gate(&mut self, on: bool, admitted: impl IntoIterator<Item = (NodeId, Rc<str>)>) {
+    pub fn set_style_gate<'t>(&mut self, on: bool, admitted: impl IntoIterator<Item = (NodeId, &'t str)>) {
         if on != self.style_gate.is_some() {
-            self.style_gate = on.then(|| admitted.into_iter().collect());
+            self.style_gate = on.then(|| {
+                let mut g = StyleGate { admitted: FastMap::default(), keys: std::hash::RandomState::new() };
+                g.admitted = admitted.into_iter().map(|(n, t)| (n, g.keys.hash_one(t))).collect();
+                g
+            });
             self.invalidate_all();
         }
     }
@@ -905,22 +925,23 @@ impl StyleEngine {
     pub fn admit_style_attr(&mut self, node: NodeId, text: Option<&str>) {
         let Some(g) = &mut self.style_gate else { return };
         let changed = match text {
-            Some(t) => g.insert(node, t.into()).is_none_or(|old| *old != *t),
-            None => g.remove(&node).is_some(),
+            Some(t) => g.admitted.insert(node, g.keys.hash_one(t)).is_none_or(|old| old != g.keys.hash_one(t)),
+            None => g.admitted.remove(&node).is_some(),
         };
         if changed {
             self.mark(node, false);
         }
     }
 
-    /// Hay filtro de atributos `style` (ver [`StyleEngine::set_style_gate`]).
-    pub fn has_style_gate(&self) -> bool {
-        self.style_gate.is_some()
+    /// Atributos `style` admitidos que se recuerdan (`None` sin filtro, ver
+    /// [`StyleEngine::set_style_gate`]): los de nodos liberados se olvidan al recalcular.
+    pub fn style_gate_len(&self) -> Option<usize> {
+        self.style_gate.as_ref().map(|g| g.admitted.len())
     }
 
     /// El atributo `style` de `node` con `text` se aplica.
     pub fn style_attr_admitted(&self, node: NodeId, text: &str) -> bool {
-        self.style_gate.as_ref().is_none_or(|g| g.get(&node).is_some_and(|a| **a == *text))
+        self.style_gate.as_ref().is_none_or(|g| g.admits(node, text))
     }
 
     pub fn invalidate_subtree(&mut self, node: NodeId) {
@@ -1274,6 +1295,7 @@ impl StyleEngine {
     /// Avisa de que un nodo se separo de `parent`, donde estaba entre `prev` y `next` (sus
     /// antiguos hermanos, si los tenia). Puede llamarse antes o despues de liberarlo.
     pub fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>) {
+        self.gate_sweep |= self.style_gate.is_some();
         if doc.get(node).is_some() {
             if self.data.remove(&node).is_some() {
                 note(&mut self.removed, node);
@@ -1383,6 +1405,9 @@ impl StyleEngine {
             let s = self.deps_stylist().unwrap_or_else(|| stylist.clone());
             self.mark_has_subjects(doc, &s);
             self.mark_sibling_subjects(doc, &s);
+        }
+        if let Some(g) = self.style_gate.as_mut().filter(|_| std::mem::take(&mut self.gate_sweep)) {
+            g.admitted.retain(|n, _| doc.get(*n).is_some());
         }
         if !self.dirty.all && self.dirty.nodes.is_empty() {
             return RestyleStats::default();

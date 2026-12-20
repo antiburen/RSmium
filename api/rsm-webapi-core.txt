@@ -546,6 +546,7 @@ modules: Options.include: bool
 modules: Options.nonce: String
 modules: Options.parser_inserted: bool
 modules: Options.referrer_policy: String
+modules: Options.worker: bool
 modules: enum Fail
 modules: fn fetch_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool
 modules: fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<bool>

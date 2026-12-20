@@ -300,6 +300,7 @@ fn prepare_module(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool, source: Re
             include: attr("crossorigin").is_some_and(|c| c.eq_ignore_ascii_case("use-credentials")),
             referrer_policy: attr("referrerpolicy").unwrap_or_default(),
             parser_inserted: parser,
+            worker: false,
         };
         (options, attr("integrity"), crate::domcore::has_attr(&d, n, "async"))
     };

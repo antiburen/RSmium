@@ -246,6 +246,11 @@ fn source_matches_with(src: &str, url: &Url, doc: &Url, paths: bool) -> bool {
     if s == "'none'" {
         return false;
     }
+    // CSP3 (como Chrome): `'self'` y `*` no admiten los esquemas locales; solo una fuente que
+    // nombre el esquema (`blob:`, `data:`, `filesystem:`).
+    if matches!(url.scheme(), "blob" | "data" | "filesystem") && (s == "'self'" || s == "*") {
+        return false;
+    }
     if s == "'self'" {
         let o = url.origin();
         let d = doc.origin();
@@ -408,6 +413,23 @@ mod tests {
         assert!(!source_matches("*:*", &blob, &doc));
         let web = Url::parse("https://a.test/").unwrap();
         assert!(source_matches("https://*", &Url::parse("https://b.test/").unwrap(), &web));
+    }
+
+    /// `'self'` y `*` no admiten `blob:`, `data:` ni `filesystem:` (aunque una `blob:` tenga el
+    /// origen del documento); una fuente con el esquema, si.
+    #[test]
+    fn local_schemes_need_their_name() {
+        let doc = Url::parse("https://a.test/p").unwrap();
+        for u in ["blob:https://a.test/0b1c", "data:image/png,x", "filesystem:https://a.test/temporary/f"] {
+            let url = Url::parse(u).unwrap();
+            for src in ["'self'", "*"] {
+                assert!(!source_matches(src, &url, &doc), "{src} {u}");
+            }
+            assert!(source_matches(&format!("{}:", url.scheme()), &url, &doc), "{u}");
+        }
+        let p = Policy::parse("img-src 'self' *");
+        assert!(!p.allows(IMG, &Url::parse("blob:https://a.test/0b1c").unwrap(), &doc));
+        assert!(p.allows(IMG, &Url::parse("https://a.test/i.png").unwrap(), &doc));
     }
 
     /// Una cabecera con varias politicas separadas por comas: cada una cuenta.

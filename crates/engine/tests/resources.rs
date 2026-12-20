@@ -477,12 +477,8 @@ fn csp_inline_styles_from_scripts() {
 fn csp_media_src() {
     for blob in [false, true] {
         let mut t = Test::scripted();
-        // Con una fuente de servidor: `'self'` aqui admite las `blob:` de la pagina (su origen).
-        let policy = if blob {
-            "media-src https://example.test blob:; script-src 'unsafe-inline'"
-        } else {
-            "media-src https://example.test; script-src 'unsafe-inline'"
-        };
+        // `'self'` no admite las `blob:` de la pagina: hay que nombrar el esquema.
+        let policy = if blob { "media-src 'self' blob:; script-src 'unsafe-inline'" } else { "media-src 'self'; script-src 'unsafe-inline'" };
         t.headers = vec![("Content-Security-Policy".into(), policy.into())];
         t.load(
             "<!DOCTYPE html><video id=m src=https://evil.test/v.mp4 onerror=\"console.log('error ' + this.error.code)\"></video><video id=b src=bien.mp4></video>\
@@ -495,7 +491,7 @@ fn csp_media_src() {
         }
         let opened: Vec<String> = t.host.media_csp.iter().map(|m| m.0.clone()).collect();
         assert_eq!(opened, ["https://example.test/dir/bien.mp4"], "blob {blob}");
-        let want: &[&str] = if blob { &["https://example.test", "blob:"] } else { &["https://example.test"] };
+        let want: &[&str] = if blob { &["'self'", "blob:"] } else { &["'self'"] };
         assert_eq!(t.host.media_csp[0].1, vec![want.iter().map(|s| s.to_string()).collect::<Vec<_>>()]);
         let mut logs = t.logs();
         logs.sort_unstable();
@@ -580,4 +576,39 @@ fn csp_shadow_styles() {
     t.tick(10).paint();
     t.tick(10).paint();
     assert_eq!(t.js("const x = host.shadowRoot.getElementById('x').getBoundingClientRect(); x.width + ',' + x.height"), "11,11");
+}
+
+/// Un `<meta>` CSP que llega despues invalida lo ya juzgado de los `<style>` en sombra: el
+/// mismo texto, admitido antes por su hash, se vuelve a juzgar con la politica nueva.
+#[test]
+fn csp_shadow_verdicts_follow_a_late_meta() {
+    const ADD: &str = "{ const d = document.createElement('div'); d.id = ID; document.documentElement.append(d); \
+        d.attachShadow({ mode: 'open' }).innerHTML = '<style>div{display:block;width:23px;height:23px}</style><div></div>'; }";
+    let mut t = Test::scripted();
+    let mut h = head("https://example.test/dir/page.html", "text/html; charset=utf-8");
+    // Resumen de mentira del anfitrion de pruebas: cuatro bytes con la longitud (41).
+    h.headers = vec![("Content-Security-Policy".into(), "style-src 'nonce-abc' 'sha256-KSkpKQ=='; script-src 'unsafe-inline'".into())];
+    t.host.doc_url = "https://example.test/dir/page.html".into();
+    t.page.load_document(&mut t.host, &h, t.script.clone());
+    let first = format!("<!DOCTYPE html><html><head><script>const ID = 'h1'; {ADD}</script>");
+    t.page.document_data(&mut t.host, first.as_bytes());
+    for _ in 0..5 {
+        t.tick(10).paint();
+    }
+    let width = |t: &mut Test, id: &str| t.js(&format!("getComputedStyle(document.getElementById('{id}').shadowRoot.querySelector('div')).width"));
+    // El primer calculo deja el `<style>` pendiente; el documento lo juzga en la vuelta siguiente.
+    width(&mut t, "h1");
+    t.tick(10).paint();
+    assert_eq!(width(&mut t, "h1"), "23px");
+    let rest = format!(
+        "<meta http-equiv=Content-Security-Policy content=\"style-src 'nonce-abc'\"></head><body><script>const ID2 = 'h2'; {}</script>",
+        ADD.replace("= ID;", "= ID2;")
+    );
+    t.page.document_data(&mut t.host, rest.as_bytes());
+    t.page.document_end(&mut t.host, false);
+    t.settle();
+    t.tick(0).paint();
+    width(&mut t, "h2");
+    t.tick(10).paint();
+    assert_ne!(width(&mut t, "h2"), "23px", "{:?}", t.errors());
 }

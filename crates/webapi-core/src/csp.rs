@@ -72,6 +72,12 @@ pub(crate) fn check_script_redirect(cx: &Cx, url: &str, nonce: &str) -> bool {
     })
 }
 
+/// Como [`check_script_redirect`] para el grafo de un worker de modulo (`worker-src`).
+pub(crate) fn check_worker_redirect(cx: &Cx, u: &Url) -> bool {
+    let doc = crate::page::policy_url(cx);
+    check(cx, "worker-src", &u.origin().serialize(), |p| p.effective(WORKER).is_none_or(|l| rsm_webapi_host::csp::redirect_allowed(&[l.to_vec()], u, &doc)))
+}
+
 /// Aviso de una redireccion que el integrador no siguio por `connect-src`. `blocked` llega del
 /// navegador y solo puede ser un origen: si trae mas (camino, consulta), se queda en su origen.
 pub(crate) fn report_redirect_blocked(cx: &Cx, blocked: &str) {

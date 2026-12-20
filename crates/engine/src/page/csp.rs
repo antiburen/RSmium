@@ -96,7 +96,7 @@ impl Doc {
             return;
         }
         let text = self.dom.doc().element(n).and_then(|e| e.attr("style")).unwrap_or("").to_string();
-        if text.trim().is_empty() || (self.view.styles.has_style_gate() && self.view.styles.style_attr_admitted(n, &text)) {
+        if text.trim().is_empty() || (self.view.styles.style_gate_len().is_some() && self.view.styles.style_attr_admitted(n, &text)) {
             return;
         }
         let ok = self.inline_style_allowed(host, true, "", &text);
@@ -143,9 +143,11 @@ impl Doc {
     pub(super) fn sync_style_csp(&mut self) {
         let restricts = |p: &&CspPolicy| p.effective(rsm_webapi::CSP_STYLE).is_some();
         self.view.style_csp = self.csp_policies.iter().filter(restricts).cloned().collect();
+        // Los veredictos de los `<style>` en sombra eran de las politicas de antes.
+        self.view.style_verdicts.clear();
         let gate = self.csp_policies.iter().any(|p| p.disposition() == CspDisposition::Enforce && p.effective(rsm_webapi::CSP_STYLE_ATTR).is_some());
         let doc = self.dom.doc();
-        let existing = doc.descendants(doc.root()).filter_map(|n| Some((n, std::rc::Rc::from(doc.element(n)?.attr("style")?))));
+        let existing = doc.descendants(doc.root()).filter_map(|n| Some((n, doc.element(n)?.attr("style")?)));
         self.view.styles.set_style_gate(gate, existing);
     }
 

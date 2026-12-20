@@ -39,6 +39,9 @@ pub struct Fake {
     pub csp_src: std::collections::HashMap<RequestId, Vec<Vec<String>>>,
     /// Redirecciones que sigue `serve` (URL pedida -> URL final).
     pub redirects: std::collections::HashMap<String, String>,
+    /// No comprobar las redirecciones con las listas CSP (un navegador que no lo hiciera): para
+    /// probar la comprobacion del renderer sola.
+    pub no_browser_csp: bool,
     pub cancelled: Vec<RequestId>,
     pub titles: Vec<String>,
     pub favicons: Vec<(u32, u32)>,
@@ -491,7 +494,7 @@ impl Test {
             let url = to.clone().unwrap_or_else(|| req.url.clone());
             // Como el navegador: una redireccion se comprueba con las listas de la CSP de la
             // peticion antes de seguirla; negada, `fetch_blocked` con el origen y fallo.
-            if let (Some(t), Some(lists)) = (&to, self.host.csp_src.get(&id))
+            if let (Some(t), Some(lists)) = (&to, self.host.csp_src.get(&id).filter(|_| !self.host.no_browser_csp))
                 && let (Ok(t), Ok(doc)) = (rsm_url::Url::parse(t), rsm_url::Url::parse(&self.host.doc_url))
                 && !rsm_webapi::csp_redirect_allowed(lists, &t, &doc)
             {

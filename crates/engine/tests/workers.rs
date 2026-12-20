@@ -46,3 +46,48 @@ fn worker_script_goes_out_as_a_worker() {
     assert_eq!(req.destination, rsm_engine::host::Destination::Worker);
     assert_eq!(t.host.csp_src.get(&id), Some(&vec![vec!["https://w.test".to_string(), "'self'".to_string()]]));
 }
+
+/// Worker de modulo: el principal y sus `import` estaticos los rige `worker-src` (y salen como
+/// worker, con sus listas); un `import()` dinamico, `script-src`.
+#[test]
+fn module_worker_graph_uses_worker_src() {
+    let mut t = Test::scripted();
+    t.headers = vec![("Content-Security-Policy".into(), "script-src 'unsafe-inline' https://s.test; worker-src 'self'".into())];
+    t.resource("https://example.test/dir/m.js", "text/javascript", "import { x } from './dep.js'; import('./dyn.js').then(() => 'si', () => 'no').then(a => import('https://s.test/d.js').then(m => postMessage(x + ':' + a + ':' + m.y), e => postMessage('fallo ' + e)));");
+    t.resource("https://example.test/dir/dep.js", "text/javascript", "export const x = 'dep';");
+    t.resource("https://example.test/dir/dyn.js", "text/javascript", "export const z = 1;");
+    t.resource("https://s.test/d.js", "text/javascript", "export const y = 'd';");
+    t.load("<!DOCTYPE html><script>const w = new Worker('m.js', { type: 'module' }); w.onmessage = e => { document.title = e.data; };</script>");
+    wait_title(&mut t, "dep:no:d");
+    let find = |t: &Test, u: &str| t.host.requests.iter().find(|r| r.1.url == u).cloned();
+    for u in ["https://example.test/dir/m.js", "https://example.test/dir/dep.js"] {
+        let (id, req) = find(&t, u).expect(u);
+        assert_eq!(req.destination, rsm_engine::host::Destination::Worker, "{u}");
+        assert_eq!(t.host.csp_src.get(&id), Some(&vec![vec!["'self'".to_string()]]), "{u}");
+    }
+    assert!(find(&t, "https://example.test/dir/dyn.js").is_none());
+    let (_, d) = find(&t, "https://s.test/d.js").expect("d.js");
+    assert_eq!(d.destination, rsm_engine::host::Destination::Script);
+}
+
+/// Las redirecciones del grafo de un worker de modulo se juzgan con `worker-src` (que niega
+/// otro servidor que `script-src` admite): en el navegador, con las listas de la peticion, y en
+/// el renderer, tambien si el navegador no lo hiciera (las listas que lleva la peticion las mira
+/// `module_worker_graph_uses_worker_src`).
+#[test]
+fn module_worker_redirects_use_worker_src() {
+    for browser in [true, false] {
+        let mut t = Test::scripted();
+        t.host.no_browser_csp = !browser;
+        t.headers = vec![("Content-Security-Policy".into(), "script-src 'unsafe-inline' https://s.test; worker-src 'self'".into())];
+        t.resource("https://s.test/r.js", "text/javascript", "export const b = 2;");
+        t.host.redirects.insert("https://example.test/dir/r.js".into(), "https://s.test/r.js".into());
+        t.resource("https://example.test/dir/m2.js", "text/javascript", "import './r.js'; postMessage('cargado');");
+        t.load("<!DOCTYPE html><script>const w = new Worker('m2.js', { type: 'module' }); w.onmessage = e => { document.title = e.data; }; w.onerror = () => { document.title = 'error'; };</script>");
+        wait_title(&mut t, "error");
+        // El aviso del navegador no llega aun a la consola del worker: solo se mira el del renderer.
+        if !browser {
+            assert!(t.errors().iter().any(|e| e.contains("worker-src")), "{:?}", t.errors());
+        }
+    }
+}

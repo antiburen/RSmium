@@ -1194,3 +1194,21 @@ fn appended_sheets_match_a_full_rebuild() {
     }
     assert_eq!(e.stylist_appends(), 5, "tras insertar y retirar se rehace");
 }
+
+/// Los atributos `style` admitidos (filtro de la CSP) de los nodos liberados se olvidan al
+/// recalcular: la lista no crece sin fin. Los separados pero vivos se recuerdan (pueden volver).
+#[test]
+fn style_gate_forgets_freed_nodes() {
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, "");
+    let (p1, p2) = (by_id(&doc, "p1"), by_id(&doc, "p2"));
+    e.set_style_gate(true, [(p1, "top: 1px"), (p2, "top: 2px")]);
+    e.restyle(&doc, &NoState);
+    assert_eq!(e.style_gate_len(), Some(2));
+    remove(&mut doc, &mut e, p2, false);
+    e.restyle(&doc, &NoState);
+    assert_eq!(e.style_gate_len(), Some(2));
+    remove(&mut doc, &mut e, p1, true);
+    e.restyle(&doc, &NoState);
+    assert_eq!(e.style_gate_len(), Some(1));
+}
