@@ -82,6 +82,30 @@ fn objetos_nuevos_por_el_cache() {
     ]);
 }
 
+/// `new` por el marco sencillo y llamadas desde codigo nativo por el suyo: `new.target`, valor
+/// devuelto, clases derivadas, y lo que necesita el marco completo (`arguments`, resto, clases
+/// llamadas sin `new`).
+#[test]
+fn marcos_sencillos_de_new_y_de_callbacks() {
+    check(&[
+        ("function F(a, b) { this.s = a + b; this.t = new.target === F } const f = new F(1, 2); f.s + ':' + f.t", "3:true"),
+        ("function G() { this.x = 1; return { y: 2 } } function H() { this.x = 1; return 5 } JSON.stringify([new G(), new H()])", "[{\"y\":2},{\"x\":1}]"),
+        (
+            "class A { constructor(v) { this.v = v } } class B extends A { constructor() { super(7); this.w = 1 } } const b = new B(); b.v + b.w + (b instanceof A)",
+            "9",
+        ),
+        ("function K() { this.n = arguments.length } function L(...r) { this.n = r.length } new K(1, 2, 3).n + new L(4, 5).n", "5"),
+        ("let n = 0; function M() { n++; if (n < 50) new M() } new M(); n", "50"),
+        ("[3, 1, 2].sort(function () { return arguments[0] - arguments[1] }).join() + [1, 2].map((...r) => r.length).join()", "1,2,33,3"),
+        ("try { [1].map(class C {}) } catch (e) { e instanceof TypeError }", "true"),
+        (
+            "const o = { k: 2, f(x) { return x * this.k } }; [1, 2, 3].map(o.f, o).join() + [1, 2].map(function (x) { return this === undefined }).join()",
+            "2,4,6false,false",
+        ),
+        ("'use strict'; [1].map(function () { return this === undefined }).join()", "true"),
+    ]);
+}
+
 #[test]
 fn ambitos_y_closures() {
     check(&[

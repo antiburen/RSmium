@@ -381,6 +381,8 @@ struct Ser {
     shapes: IdMap<ShapeId, Rc<Vec<(PropKey, StrBuf)>>>,
     /// Recoleccion en la que se llenaron: despues los identificadores se reutilizan.
     gc: u64,
+    /// Prototipos cuya cadena no tiene `toJSON`, con la version de esa clave al comprobarlo.
+    no_to_json: Vec<(ObjId, u32)>,
 }
 
 impl Ser {
@@ -414,6 +416,41 @@ impl Ser {
         }
         Some(list)
     }
+    /// `toJSON` no esta en `o` ni en su cadena de prototipos: lo habitual, y asi no se busca en
+    /// cada objeto. Solo objetos corrientes y arrays; los prototipos comprobados quedan vigilados,
+    /// de modo que anadirles `toJSON` (o cambiar su prototipo) cambia la version de la clave.
+    fn lacks_to_json(&mut self, rt: &mut Runtime, o: ObjId) -> bool {
+        let ob = rt.heap.obj(o);
+        if !matches!(ob.kind, Kind::Plain | Kind::Array(_)) {
+            return false;
+        }
+        let (shape, proto) = (ob.shape, ob.proto.as_obj());
+        if rt.heap.lookup(shape, atom::TO_JSON).is_some() {
+            return false;
+        }
+        let Some(p) = proto else { return true };
+        let epoch = rt.heap.epoch_of(atom::TO_JSON);
+        if self.no_to_json.iter().any(|&(q, e)| q == p && e == epoch) {
+            return true;
+        }
+        let mut chain = Some(p);
+        for _ in 0..32 {
+            let Some(q) = chain else {
+                if self.no_to_json.len() >= 4 {
+                    self.no_to_json.remove(0);
+                }
+                self.no_to_json.push((p, epoch));
+                return true;
+            };
+            let x = rt.heap.obj(q);
+            if !matches!(x.kind, Kind::Plain | Kind::Array(_)) || rt.heap.lookup(x.shape, atom::TO_JSON).is_some() {
+                return false;
+            }
+            rt.heap.obj_mut(q).flags |= oflags::WATCHED;
+            chain = rt.heap.obj(q).proto.as_obj();
+        }
+        false
+    }
     fn newline(&mut self) {
         if self.gap.len() > 0 {
             self.out.push(10);
@@ -429,7 +466,7 @@ impl Ser {
     }
     /// Serializa `v`, leido de `holder[key]`.
     fn emit(&mut self, rt: &mut Runtime, holder: ObjId, key: PropKey, mut v: Value) -> Res<bool> {
-        if v.is_object() || v.is_bigint() {
+        if v.is_bigint() || v.as_obj().is_some_and(|o| !self.lacks_to_json(rt, o)) {
             let f = rt.get_v(v, atom::TO_JSON)?;
             if rt.is_callable(f) {
                 let kv = rt.key_value(key);
@@ -590,8 +627,16 @@ impl Ser {
 
 fn stringify(rt: &mut Runtime, a: Args) -> Res<Value> {
     let (value, replacer, space) = (rt.arg(&a, 0), rt.arg(&a, 1), rt.arg(&a, 2));
-    let mut ser =
-        Ser { out: StrBuf::new(), replacer: Value::UNDEFINED, allow: None, gap: Str::EMPTY, stack: Vec::new(), shapes: IdMap::default(), gc: rt.heap.gc_count };
+    let mut ser = Ser {
+        out: StrBuf::new(),
+        replacer: Value::UNDEFINED,
+        allow: None,
+        gap: Str::EMPTY,
+        stack: Vec::new(),
+        shapes: IdMap::default(),
+        gc: rt.heap.gc_count,
+        no_to_json: Vec::new(),
+    };
     if rt.is_callable(replacer) {
         ser.replacer = replacer;
     } else if rt.is_array(replacer)?

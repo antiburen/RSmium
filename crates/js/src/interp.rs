@@ -195,6 +195,17 @@ impl Runtime {
     /// Llama o construye con los argumentos ya en la pila; devuelve el resultado.
     fn call_at(&mut self, fo: ObjId, this: Value, args: usize, argc: usize, new_target: Value) -> Res<Value> {
         match &self.heap.obj(fo).kind {
+            // Lo habitual desde codigo nativo (callbacks de `sort`, `map`...): el marco sencillo.
+            Kind::Func(d) if new_target.is_empty() && d.code.flags & (flags::CLASS | flags::HAS_REST | flags::HAS_ARGS | flags::LAZY) == 0 => {
+                let stop = self.frames.len();
+                let d = d.clone();
+                if self.push_simple::<false>(fo, &d.code, this, args, argc, NO_DST, Value::EMPTY) {
+                    drop(d);
+                    return self.run(stop);
+                }
+                self.push_frame(fo, this, args, argc, new_target, NO_DST, 0)?;
+                self.run(stop)
+            }
             Kind::Func(d) => {
                 let stop = self.frames.len();
                 let mut this = this;

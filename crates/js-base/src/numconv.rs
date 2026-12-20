@@ -203,29 +203,38 @@ pub fn digit_char(d: u32) -> char {
     char::from_digit(d, 36).unwrap_or('0')
 }
 
+/// Entero exacto (|x| < 2^53) en base `radix` (2 a 36), escrito al final de `buf`: lo
+/// habitual, con division entera y sin reservas. `None` si `x` no es un entero exacto.
+#[doc(hidden)] // interno de rsm-js
+pub fn int_radix(x: f64, radix: u32, buf: &mut [u8; 65]) -> Option<&[u8]> {
+    if x.trunc() != x || x.abs() >= 9_007_199_254_740_992.0 || !(2..=36).contains(&radix) {
+        return None;
+    }
+    let (r, mut n) = (radix as u64, x.abs() as u64);
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b"0123456789abcdefghijklmnopqrstuvwxyz"[(n % r) as usize];
+        n /= r;
+        if n == 0 {
+            break;
+        }
+    }
+    if x < 0.0 {
+        i -= 1;
+        buf[i] = b'-';
+    }
+    Some(&buf[i..])
+}
+
 #[doc(hidden)] // interno de rsm-js
 pub fn to_radix(x: f64, radix: u32) -> String {
     if radix == 10 || !x.is_finite() || x == 0.0 {
         return num_to_string(x);
     }
-    // Enteros exactos (lo habitual): division entera, sin la expansion general.
-    if x.trunc() == x && x.abs() < 9_007_199_254_740_992.0 {
-        let (r, mut n) = (radix as u64, x.abs() as u64);
-        let mut buf = [0u8; 65];
-        let mut i = buf.len();
-        loop {
-            i -= 1;
-            buf[i] = b"0123456789abcdefghijklmnopqrstuvwxyz"[(n % r) as usize];
-            n /= r;
-            if n == 0 {
-                break;
-            }
-        }
-        if x < 0.0 {
-            i -= 1;
-            buf[i] = b'-';
-        }
-        return std::str::from_utf8(&buf[i..]).unwrap_or("").to_string();
+    let mut buf = [0u8; 65];
+    if let Some(b) = int_radix(x, radix, &mut buf) {
+        return std::str::from_utf8(b).unwrap_or("").to_string();
     }
     let r = radix as f64;
     let a = x.abs();
