@@ -75,7 +75,7 @@ impl Default for WindowOptions {
 const HELPERS: &str = r#"(function () {
 'use strict';
 const O = Object, create = O.create, setProto = O.setPrototypeOf, freeze = O.freeze, gopd = O.getOwnPropertyDescriptor, defProp = O.defineProperty;
-const apply = Reflect.apply, ownKeys = Reflect.ownKeys;
+const apply = Reflect.apply, ownKeys = Reflect.ownKeys, hasOwn = Object.prototype.hasOwnProperty;
 const isProto = O.prototype.isPrototypeOf;
 const ArrayC = Array, from = Array.from, isArray = Array.isArray;
 const WeakRefC = WeakRef, deref = WeakRef.prototype.deref;
@@ -171,8 +171,12 @@ function clone(v, transfer) {
 const typedTags = create(null);
 for (const n in ctors) typedTags['[object ' + n + ']'] = true;
 let isHost = () => false, detach = null, cloneHost = null, noDetach = null;
+// Presupuesto de entradas por mensaje: como la vista previa de Chrome, un objeto grande se resume
+// y registrar no cuesta mas por ser grande (hay scripts que miden lo que tarda `console.log`).
+let inspectLeft = 0;
 function inspect(v, depth) {
   depth = depth || 0;
+  if (!depth) inspectLeft = 100;
   const t = typeof v;
   if (t === 'string') return depth ? apply(jsonStr, undefined, [v]) : v;
   if (t === 'function') return '[Function' + (v.name ? ': ' + StringC(v.name) : '') + ']';
@@ -182,19 +186,25 @@ function inspect(v, depth) {
   try {
     const k = tag(v);
     if (k === '[object Error]') { const d = gopd(v, 'stack'); return d && 'value' in d ? StringC(d.value) : StringC(v); }
-    if (depth > 2) return k === '[object Array]' ? '[Array]' : '[Object]';
+    if (depth > 2 || inspectLeft <= 0) return k === '[object Array]' ? '[Array]' : '[Object]';
     if (k === '[object Array]') {
       const parts = []; const n = v.length > 100 ? 100 : v.length;
-      for (let i = 0; i < n; i++) { const d = gopd(v, StringC(i)); push(parts, d && 'value' in d ? inspect(d.value, depth + 1) : ''); }
-      if (v.length > 100) push(parts, '...');
+      let i = 0;
+      for (; i < n && inspectLeft > 0; i++) { inspectLeft--; const d = gopd(v, StringC(i)); push(parts, d && 'value' in d ? inspect(d.value, depth + 1) : ''); }
+      if (v.length > i) push(parts, '...');
       return '[' + parts.join(', ') + ']';
     }
     if (k !== '[object Object]') return k;
-    const keys = ownKeys(v), parts = [];
-    for (let i = 0; i < keys.length && i < 100; i++) {
-      const key = keys[i]; if (typeof key !== 'string') continue;
+    // Dentro de otro valor, solo las primeras propiedades (con `for-in` no hace falta pedirlas todas).
+    const parts = [], max = depth ? 5 : 100;
+    let more = false;
+    for (const key in v) {
+      if (!apply(hasOwn, v, [key])) continue;
+      if (parts.length >= max || inspectLeft <= 0) { more = true; break; }
+      inspectLeft--;
       const d = gopd(v, key); push(parts, key + ': ' + (d && 'value' in d ? inspect(d.value, depth + 1) : '[Getter]'));
     }
+    if (more) push(parts, '...');
     return '{' + parts.join(', ') + '}';
   } catch (e) { return '[object]'; }
 }

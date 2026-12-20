@@ -384,6 +384,7 @@ mod tests {
         assert!(needs_preflight(&Method::Get, &req));
         assert!(!needs_preflight(&Method::Post, &h(&[("content-type", "text/plain;charset=utf-8")])));
         assert!(needs_preflight(&Method::Put, &Headers::new()));
+        assert!(needs_preflight(&Method::Get, &h(&[("authorization", "Bearer t")])));
         let o = "https://a.com";
         let resp = h(&[
             ("access-control-allow-origin", o),

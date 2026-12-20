@@ -147,10 +147,9 @@ pub fn build_request(
     for (n, v) in headers {
         let lower = n.to_ascii_lowercase();
         // Cabeceras que solo puede poner el navegador (ademas de las prohibidas por Fetch).
-        if matches!(lower.as_str(), "cookie" | "cookie2" | "origin" | "referer" | "host" | "authorization")
-            || lower.starts_with("sec-")
-            || lower.starts_with("proxy-")
-        {
+        // `Authorization` no lo es: la pagina la pone (APIs con token, como la de X) y, hacia otro
+        // origen, obliga a un preflight que el servidor debe aceptar; en `no-cors` se cae abajo.
+        if matches!(lower.as_str(), "cookie" | "cookie2" | "origin" | "referer" | "host") || lower.starts_with("sec-") || lower.starts_with("proxy-") {
             continue;
         }
         // `no-cors`: solo las cabeceras "no-CORS-safelisted" de Fetch (sin CORS no hay preflight
@@ -497,6 +496,7 @@ mod tests {
             ("Origin".to_string(), "https://victima.example".to_string()),
             ("Sec-Fetch-Site".to_string(), "same-origin".to_string()),
             ("X-Propia".to_string(), "1".to_string()),
+            ("Authorization".to_string(), "Bearer t".to_string()),
         ];
         let r = build_request(
             &doc(),
@@ -516,6 +516,23 @@ mod tests {
         assert_eq!(r.top_level_site.as_ref().unwrap(), &doc().top_site);
         assert!(r.headers.get("cookie").is_none() && r.headers.get("origin").is_none() && r.headers.get("sec-fetch-site").is_none());
         assert_eq!(r.headers.get("x-propia"), Some("1"));
+        // `Authorization` la pone la pagina (con preflight hacia otro origen); sin CORS, no.
+        assert_eq!(r.headers.get("authorization"), Some("Bearer t"));
+        let opaque = build_request(
+            &doc(),
+            "https://b.example/datos",
+            "GET",
+            &headers,
+            None,
+            p::Destination::Empty,
+            p::RequestMode::NoCors,
+            p::Credentials::Include,
+            p::CacheMode::Default,
+            p::RedirectMode::Follow,
+            p::ReferrerPolicy::Default,
+        )
+        .unwrap();
+        assert!(opaque.headers.get("authorization").is_none() && opaque.headers.get("x-propia").is_none());
         let bad = |u: &str| {
             build_request(
                 &doc(),

@@ -196,7 +196,7 @@ fn object_shows_an_image_or_its_fallback() {
     t.load(
         "<!DOCTYPE html><body style='margin:0;font:10px/10px sans-serif'>\
          <object id=u data='data:application/x-unknown,ERROR'><span id=fu>alt</span></object>\
-         <object id=h data='nada/' type='text/html'><span id=fh>alt</span></object>\
+         <object id=h data='a.png' type='text/html'><span id=fh>alt</span></object>\
          <object id=b data='roto.png' type='image/png'><span id=fb>alt</span></object>\
          <object id=i data='a.png' style='display:block'><span id=fi>alt</span></object>\
          <object id=t data='a.png' type='image/png' style='display:block;padding:3px'>alt</object>\

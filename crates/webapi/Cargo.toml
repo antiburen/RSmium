@@ -29,6 +29,7 @@ rsm-cache-wire.workspace = true
 rsm-webgl.workspace = true
 rsm-webgl-gpu.workspace = true
 rsm-sys.workspace = true
+rsm-strings.workspace = true
 
 [lints]
 workspace = true

@@ -943,6 +943,23 @@ pub fn bytes(n: u64) -> String {
     if en() { s } else { s.replace('.', ",") }
 }
 
+/// Por que se quedo vacio un marco cuyo proceso termino: el codigo de salida (en hexadecimal si es
+/// una excepcion de Windows), que no responde o que se quedo sin memoria.
+pub fn frame_lost(code: Option<u32>, hung: bool, out_of_memory: bool) -> String {
+    let (es, en) = if hung {
+        ("dejó de responder y se terminó".to_string(), "stopped responding and was ended".to_string())
+    } else if out_of_memory {
+        ("se quedó sin memoria".to_string(), "ran out of memory".to_string())
+    } else {
+        let c = code.map(|c| if c >= 0xC000_0000 { format!("0x{c:08X}") } else { c.to_string() });
+        match c {
+            Some(c) => (format!("terminó de forma inesperada (código {c})"), format!("ended unexpectedly (code {c})")),
+            None => ("terminó de forma inesperada".to_string(), "ended unexpectedly".to_string()),
+        }
+    };
+    tr(format!("El proceso de un marco {es}; el marco queda vacío"), format!("A frame's process {en}; the frame is left empty"))
+}
+
 pub fn pw_imported(added: usize, skipped: usize) -> String {
     tr(format!("Importadas {added} contraseñas; {skipped} filas no válidas."), format!("Imported {added} passwords; {skipped} invalid rows."))
 }

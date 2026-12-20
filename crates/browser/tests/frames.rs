@@ -1191,10 +1191,12 @@ fn form_action_for_frame_submissions() {
 /// La caida o el bloqueo del renderer de un marco no se lleva la pestana.
 #[test]
 fn crashed_or_hung_frame_does_not_take_the_tab_down() {
-    for scenario in ["caida", "colgado"] {
+    // La consola dice por que: el codigo de salida o que no respondia.
+    for (scenario, why) in [("caida", "terminó de forma inesperada (código 9)"), ("colgado", "dejó de responder")] {
         let (mut p, page, _a, _b) = hostile(scenario);
         let mut seen = Seen::default();
         assert!(console_has(&mut p, &mut seen, page, "El proceso de un marco"), "{scenario}: {:#?}", p.console(page));
+        assert!(p.console(page).iter().any(|l| l.contains(why)), "{scenario}: {:#?}", p.console(page));
         assert!(console_has(&mut p, &mut seen, page, "cargado 7"), "{scenario}");
         assert!(p.has_page(page) && p.frame_pages(page).is_empty(), "{scenario}");
         assert_eq!(p.process_count(), 1, "{scenario}");
