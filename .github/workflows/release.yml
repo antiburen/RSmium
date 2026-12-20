@@ -1,0 +1,88 @@
+name: Release
+
+# Publica el ejecutable de Windows en Releases.
+# - Al empujar una etiqueta v*: release pública.
+# - A mano (workflow_dispatch): solo un borrador (draft), para revisarlo antes de publicar.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Etiqueta de la release (se crea al publicar el borrador)"
+        required: true
+        default: "v0.0.0-prueba"
+
+# Sin acciones de terceros: solo las herramientas que ya trae el runner (git, rustup, gh, pwsh).
+# Es el unico workflow con permiso de escritura.
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - name: Obtener el código
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 1 origin "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+      - name: Rust estable
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustc -vV
+      # --remap-path-prefix: el ejecutable no lleva la ruta de la carpeta de trabajo del runner.
+      - name: Compilar
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=$(cygpath -w "$PWD")=. --remap-path-prefix=$(cygpath -w "$HOME/.cargo")=.cargo --remap-path-prefix=$(cygpath -w "$HOME/.rustup")=.rustup"
+          cargo build --release --locked -p rsmium
+      - name: Empaquetar
+        shell: pwsh
+        run: |
+          .github/scripts/package-release.ps1 -Exe target/release/rsmium.exe -Tag $env:TAG -OutDir dist
+          Get-ChildItem dist
+      - name: Comprobar el contenido del zip
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem dist -Filter *.zip | Select-Object -First 1
+          $dir = Join-Path $env:RUNNER_TEMP 'unzip'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dir
+          $exe = Get-ChildItem $dir -Recurse -Filter rsmium.exe | Select-Object -First 1
+          if (-not $exe) { throw 'rsmium.exe no esta en el zip' }
+          Get-ChildItem (Split-Path $exe.FullName) | Format-Table Name, Length
+      - name: Publicar
+        run: |
+          cat > notes-fijas.md <<'NOTES'
+          ## Try it
+          Download `rsmium-*-windows-x64.zip`, extract it and run `rsmium.exe`. No installation and no Rust needed.
+          Windows 11, 64-bit.
+
+          > **Early development software.** RSmium is not ready for daily use and has had no security audit.
+          > The executable is **not digitally signed**, so Windows SmartScreen will warn you ("Windows protected
+          > your PC"): click *More info* → *Run anyway* if you trust it.
+          >
+          > Verify the download with the attached `.sha256` file:
+          > `(Get-FileHash rsmium-*-windows-x64.zip -Algorithm SHA256).Hash` must match its contents.
+
+          ## What's changed
+          NOTES
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then borrador="--draft"; else borrador=""; fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* $borrador --target "$GITHUB_SHA" \
+              --title "RSmium $TAG" --notes-file notes-fijas.md --generate-notes
+          fi
