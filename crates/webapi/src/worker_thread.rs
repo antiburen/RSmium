@@ -56,7 +56,7 @@ pub(crate) fn thread_main(init: Init) {
         ..crate::WindowOptions::default()
     };
     // Las redirecciones del script principal cumplen el `worker-src` de quien lo creo.
-    let worker_lists = crate::csp::policy_lists(&init.csp, crate::csp::WORKER);
+    let worker_lists = rsm_webapi_host::csp::enforced_lists(&init.csp, |p| p.worker_list());
     let mut w = match crate::Window::new_worker(Box::new(host), options, child.clone(), init.csp) {
         Ok(w) => w,
         Err(e) => {

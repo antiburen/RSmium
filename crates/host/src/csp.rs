@@ -84,12 +84,13 @@ pub(crate) fn lists(headers: &[String], dest: Destination, from_renderer: Vec<Ve
     let mut out = Vec::new();
     for p in headers.iter().flat_map(|h| CspPolicy::parse_list(h)) {
         let Some(list) = p.effective(names) else { continue };
-        if matches!(dest, Destination::Script | Destination::Style)
-            && list.iter().any(|s| {
-                let s = s.to_ascii_lowercase();
-                s.starts_with("'nonce-") || (s == "'strict-dynamic'" && dest == Destination::Script)
-            })
-        {
+        // Un worker no lleva nonce; con `'strict-dynamic'` se admite (CSP3), como un script que
+        // no inserta el parser.
+        let skip = |s: &String| {
+            let s = s.to_ascii_lowercase();
+            (s.starts_with("'nonce-") && dest != Destination::Worker) || (s == "'strict-dynamic'" && matches!(dest, Destination::Script | Destination::Worker))
+        };
+        if matches!(dest, Destination::Script | Destination::Style | Destination::Worker) && list.iter().any(skip) {
             continue;
         }
         out.push(list.to_vec());
@@ -207,6 +208,11 @@ mod tests {
         let sd = vec!["default-src 'self' 'strict-dynamic'".to_string()];
         assert!(!allowed(&lists(&sd, Destination::Style, Vec::new()), &other, &own));
         assert!(lists(&sd, Destination::Script, Vec::new()).is_empty());
+        // Workers: con 'strict-dynamic' se admiten (CSP3); un nonce no los admite.
+        let sdw = vec!["script-src 'nonce-x' 'strict-dynamic'".to_string()];
+        assert!(lists(&sdw, Destination::Worker, Vec::new()).is_empty());
+        let nw = vec!["worker-src 'nonce-x'".to_string()];
+        assert!(!allowed(&lists(&nw, Destination::Worker, Vec::new()), &other, &own));
         // Las imagenes no llevan nonce: esa politica las sigue negando.
         let dn = vec!["default-src 'nonce-x'".to_string()];
         assert!(!allowed(&lists(&dn, Destination::Image, Vec::new()), &other, &own));

@@ -42,6 +42,9 @@ pub struct Fake {
     /// No comprobar las redirecciones con las listas CSP (un navegador que no lo hiciera): para
     /// probar la comprobacion del renderer sola.
     pub no_browser_csp: bool,
+    /// Lo contrario: las respuestas no dicen que se redirigieron, y el renderer no puede
+    /// comprobarlas; solo protege el navegador (con las listas que recibio).
+    pub no_renderer_csp: bool,
     pub cancelled: Vec<RequestId>,
     pub titles: Vec<String>,
     pub favicons: Vec<(u32, u32)>,
@@ -505,7 +508,7 @@ impl Test {
             match self.host.resources.get(&url).cloned().or_else(|| self.host.disk_resource(&url)) {
                 Some((ct, body)) => {
                     let mut h = head(&url, &ct);
-                    h.redirected = to.is_some();
+                    h.redirected = to.is_some() && !self.host.no_renderer_csp;
                     h.opaque = req.mode == RequestMode::NoCors && origin_of(&req.url) != origin_of(&self.host.doc_url);
                     // Como el navegador: una respuesta opaca no deja ver su URL ni si se redirigio.
                     if h.opaque {

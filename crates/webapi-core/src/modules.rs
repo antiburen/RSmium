@@ -357,8 +357,8 @@ fn fetch_entry(cx: &Cx, url: &Url, json: bool, options: Rc<Options>, integrity: 
     let integrity = integrity.or_else(|| cx.page.borrow().scripts.modules.import_map.integrity.get(url.as_str()).cloned()).unwrap_or_default();
     // Un JSON se pide como dato (`connect-src`, tambien en cada redireccion y en el navegador).
     let (dest, csp_src) = match (json, options.worker) {
-        (true, _) => (Destination::Empty, crate::csp::connect_lists(cx)),
-        (false, true) => (Destination::Worker, crate::csp::source_lists(cx, crate::csp::WORKER)),
+        (true, _) => (Destination::Empty, crate::csp::source_lists(cx, crate::csp::CONNECT)),
+        (false, true) => (Destination::Worker, rsm_webapi_host::csp::enforced_lists(&cx.page.borrow().scripts.policies, |p| p.worker_list())),
         (false, false) => (Destination::Module, crate::csp::script_lists(cx, &options.nonce)),
     };
     let req = FetchRequest {
@@ -537,7 +537,7 @@ pub fn start_worker(cx: &Cx, rt: &mut Runtime, url: &Url, include: bool) {
 #[doc(hidden)] // interno de rsm-webapi
 pub fn start_worker_inline(cx: &Cx, rt: &mut Runtime, source: &str, base: Url) {
     let g = new_graph(cx);
-    let e = push_entry(cx, Load::Loading, 0, false, Rc::default());
+    let e = push_entry(cx, Load::Loading, 0, false, Rc::new(Options { worker: true, ..Options::default() }));
     let load = compile(cx, rt, e, source, base);
     cx.page.borrow_mut().scripts.modules.entries[e].load = load;
     start(cx, rt, g, e, Waiting::Worker);

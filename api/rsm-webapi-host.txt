@@ -32,6 +32,7 @@ Policy:: fn parse_report_only_list(header: &str) -> Vec<Policy>
 Policy:: fn script_url_list(&self, nonce: &str) -> Option<&[String]>
 Policy:: fn text(&self) -> &str
 Policy:: fn url_list(&self, names: &[&str], nonce: &str) -> Option<&[String]>
+Policy:: fn worker_list(&self) -> Option<&[String]>
 RemoteGl:: fn new(send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>) -> RemoteGl
 canvas_api: Bitmap.data: Arc<[u8]>
 canvas_api: Bitmap.height: u32
@@ -201,7 +202,9 @@ csp: const STYLE_ATTR: &[&str]
 csp: const WORKER: &[&str]
 csp: enum Disposition
 csp: enum Kind
+csp: fn blocked_origin(blocked: &str) -> Option<Url>
 csp: fn blocking_policy<'a>(policies: &'a [Policy], names: &[&str], url: &Url, doc: &Url) -> Option<&'a Policy>
+csp: fn destination_directive(destination: crate::host::Destination) -> (&'static str, &'static [&'static str])
 csp: fn enforced_lists<'a>(policies: &'a [Policy], pick: impl FnMut(&'a Policy) -> Option<&'a [String]>) -> Vec<Vec<String>>
 csp: fn evaluate<'a>(policies: &'a [Policy], mut ok: impl FnMut(&Policy) -> bool) -> Verdict<'a>
 csp: fn redirect_allowed(lists: &[Vec<String>], url: &Url, doc: &Url) -> bool

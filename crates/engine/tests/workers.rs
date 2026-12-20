@@ -91,3 +91,64 @@ fn module_worker_redirects_use_worker_src() {
         }
     }
 }
+
+/// Las redirecciones de las peticiones de un worker que corta el navegador (con las listas que
+/// recibio: `worker-src` para el grafo de un modulo, `connect-src` para `fetch`) se avisan en la
+/// consola del documento. El renderer no las ve: si las listas fueran otras, cargarian.
+#[test]
+fn browser_cut_worker_redirects_are_reported() {
+    let mut t = Test::scripted();
+    t.host.no_renderer_csp = true;
+    t.headers = vec![("Content-Security-Policy".into(), "script-src 'unsafe-inline' https://s.test; worker-src 'self'; connect-src 'self'".into())];
+    t.resource("https://example.test/dir/m.js", "text/javascript", "import './r.js'; postMessage('cargado');");
+    t.resource("https://s.test/r.js", "text/javascript", "export const b = 2;");
+    t.host.redirects.insert("https://example.test/dir/r.js".into(), "https://s.test/r.js".into());
+    t.resource("https://example.test/dir/c.js", "text/javascript", "fetch('d.txt').then(() => postMessage('leido'), () => postMessage('cortado'));");
+    t.resource("https://c.test/d.txt", "text/plain", "x");
+    t.host.redirects.insert("https://example.test/dir/d.txt".into(), "https://c.test/d.txt".into());
+    t.load(
+        "<!DOCTYPE html><script>const log = [];\
+         const m = new Worker('m.js', { type: 'module' }); m.onmessage = e => log.push(e.data); m.onerror = () => log.push('error');\
+         const c = new Worker('c.js'); c.onmessage = e => log.push(e.data);\
+         const done = () => { if (log.length === 2) document.title = log.sort().join(); else setTimeout(done, 5); }; done();</script>",
+    );
+    wait_title(&mut t, "cortado,error");
+    let errors = t.errors();
+    assert!(errors.iter().any(|e| e.contains("'https://s.test'") && e.contains("\"worker-src\"")), "{errors:?}");
+    assert!(errors.iter().any(|e| e.contains("'https://c.test'") && e.contains("\"connect-src\"")), "{errors:?}");
+}
+
+/// Con `'strict-dynamic'` en la lista que rige los workers (aqui `script-src`, sin `worker-src`),
+/// un worker se admite: no lo inserta el parser (CSP3). Su script sale sin listas de redireccion.
+#[test]
+fn strict_dynamic_admits_workers() {
+    let mut t = Test::scripted();
+    t.headers = vec![("Content-Security-Policy".into(), "script-src 'nonce-x' 'strict-dynamic'".into())];
+    t.resource("https://example.test/dir/w.js", "text/javascript", "postMessage('hola')");
+    t.resource("https://example.test/dir/m.js", "text/javascript", "import './dep.js'; postMessage('modulo')");
+    t.resource("https://example.test/dir/dep.js", "text/javascript", "");
+    t.load(
+        "<!DOCTYPE html><script nonce=x>const log = []; for (const [u, o] of [['w.js', {}], ['m.js', { type: 'module' }]]) \
+         new Worker(u, o).onmessage = e => { log.push(e.data); if (log.length === 2) document.title = log.sort().join(); };</script>",
+    );
+    wait_title(&mut t, "hola,modulo");
+    for u in ["w.js", "m.js", "dep.js"] {
+        let (id, _) = t.host.requests.iter().find(|r| r.1.url.ends_with(u)).cloned().expect(u);
+        assert_eq!(t.host.csp_src.get(&id).map(|l| l.len()).unwrap_or(0), 0, "{u}");
+    }
+}
+
+/// Un worker de modulo creado desde `blob:` tambien juzga sus `import` estaticos con `worker-src`.
+#[test]
+fn blob_module_worker_imports_use_worker_src() {
+    let mut t = Test::scripted();
+    t.headers = vec![("Content-Security-Policy".into(), "script-src 'unsafe-inline' https://s.test; worker-src 'self' blob:".into())];
+    t.resource("https://s.test/dep.js", "text/javascript", "export const x = 1;");
+    t.load(
+        "<!DOCTYPE html><script>const src = \"import 'https://s.test/dep.js'; postMessage('cargado');\";\
+         const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })), { type: 'module' });\
+         w.onmessage = e => { document.title = e.data; }; w.onerror = () => { document.title = 'error'; };</script>",
+    );
+    wait_title(&mut t, "error");
+    assert!(t.errors().iter().any(|e| e.contains("https://s.test/dep.js") && e.contains("worker-src")), "{:?}", t.errors());
+}

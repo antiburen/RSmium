@@ -193,13 +193,15 @@ impl Policy {
     /// Script de un worker: `worker-src`, con `child-src`, `script-src` y `default-src` de respaldo.
     /// Las URL `blob:` y `data:` solo pasan si la lista nombra su esquema.
     pub fn allows_worker(&self, url: &Url, doc: &Url) -> bool {
-        let order = ["worker-src", "child-src", "script-src", "default-src"];
-        let Some(list) = order.iter().find_map(|d| self.directives.iter().find(|(n, _)| n == d).map(|x| x.1.as_slice())) else { return true };
-        if matches!(url.scheme(), "blob" | "data") {
-            let want = format!("{}:", url.scheme());
-            return list.iter().any(|s| s.eq_ignore_ascii_case(&want));
-        }
-        list.iter().any(|s| source_matches(s, url, doc))
+        self.worker_list().is_none_or(|l| l.iter().any(|s| source_matches(s, url, doc)))
+    }
+
+    /// La lista que juzga la URL del script de un worker (y sus redirecciones): `None` sin
+    /// directiva o si lleva `'strict-dynamic'`. CSP3 (comprobacion previa de las directivas de
+    /// scripts, que `worker-src` tambien hace): lo que no inserta el parser, como un worker, se
+    /// admite con `'strict-dynamic'`; los nonces no cuentan (un worker no lleva).
+    pub fn worker_list(&self) -> Option<&[String]> {
+        self.effective(WORKER).filter(|l| !Self::has(l, "'strict-dynamic'"))
     }
 
     /// Conexiones de red de la pagina (`WebSocket`): `connect-src`, con `default-src` de respaldo.
@@ -365,6 +367,26 @@ pub const STYLE_ATTR: &[&str] = &["style-src-attr", "style-src", "default-src"];
 const MAX_LISTS: usize = 8;
 const MAX_SOURCES: usize = 64;
 const MAX_SOURCE: usize = 256;
+
+/// Directiva con la que se avisa de una peticion de `destination` que se nego, y los nombres
+/// de su directiva efectiva.
+pub fn destination_directive(destination: crate::host::Destination) -> (&'static str, &'static [&'static str]) {
+    use crate::host::Destination as D;
+    match destination {
+        D::Script | D::Module => ("script-src-elem", SCRIPT),
+        D::Worker => ("worker-src", WORKER),
+        D::Style => ("style-src-elem", STYLE),
+        D::Image => ("img-src", IMG),
+        D::Empty | D::Document => ("connect-src", CONNECT),
+    }
+}
+
+/// Lo que se nombra (`blockedURI`) de algo negado que llega del navegador: solo su origen, y
+/// solo de una URL de red.
+pub fn blocked_origin(blocked: &str) -> Option<Url> {
+    let u = Url::parse(blocked).ok().filter(|u| matches!(u.scheme(), "http" | "https" | "ws" | "wss"))?;
+    Url::parse(&u.origin().serialize()).ok()
+}
 
 /// Las listas que da `pick` de cada politica que bloquea (las de solo aviso no se mandan: el
 /// integrador no debe bloquear con ellas), dentro de los topes del mensaje. Quitar fuentes (o
