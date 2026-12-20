@@ -263,3 +263,29 @@ fn memoria_redondeada() {
     assert_eq!(gb(0), 0.25);
     assert_eq!(gb(u64::MAX), 8.0);
 }
+
+/// Registrar un objeto grande lo resume (como la vista previa de Chrome) en vez de recorrerlo
+/// entero: `console.log` cuesta lo mismo sea cual sea su tamano. Algunos scripts lo miden para
+/// adivinar si las herramientas de desarrollo estan abiertas.
+#[test]
+fn console_summarizes_large_values() {
+    let (mut w, sh) = window();
+    let reads = js(
+        &mut w,
+        r#"
+        let reads = 0;
+        const o = {}; for (let j = 0; j < 500; j++) o['k' + j] = j;
+        const items = []; for (let i = 0; i < 5000; i++) items.push(o);
+        // Se cuentan los elementos que se miran.
+        const big = new Proxy(items, { getOwnPropertyDescriptor(t, k) { reads++; return Reflect.getOwnPropertyDescriptor(t, k); } });
+        console.log(big);
+        console.log({ uno: 1, dos: { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 } });
+        reads
+        "#,
+    );
+    let reads: usize = reads.parse().unwrap();
+    assert!(reads <= 30, "elementos leidos: {reads}");
+    let logs: Vec<String> = sh.console.borrow().iter().map(|c| c.1.clone()).collect();
+    assert!(logs[0].len() < 2000 && logs[0].starts_with("[{k0: 0, k1: 1, k2: 2, k3: 3, k4: 4, ...}"), "{}", &logs[0][..200.min(logs[0].len())]);
+    assert_eq!(logs[1], "{uno: 1, dos: {a: 1, b: 2, c: 3, d: 4, e: 5, ...}}");
+}

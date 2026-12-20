@@ -385,7 +385,7 @@ impl Processes {
 
     /// El renderer de `page` cayo o fue expulsado. Devuelve `true` si era un marco: la
     /// pestana sigue, con el marco vacio.
-    pub(crate) fn page_lost(&mut self, page: PageId, out: &mut Vec<PageEvent>) -> bool {
+    pub(crate) fn page_lost(&mut self, page: PageId, reason: &GoneReason, out: &mut Vec<PageEvent>) -> bool {
         self.drop_frames(page);
         self.leave(page);
         let Some((id, top)) = self.frame_of(page).map(|f| (f.0, f.1.top)) else { return false };
@@ -399,7 +399,14 @@ impl Processes {
         self.forget_page(top, page);
         self.notify_loaded(id);
         if let Some(t) = self.pages.get_mut(&top) {
-            push_console(t, crate::strings::FRAME_CRASHED.to_string());
+            // El motivo en la consola: sin el no hay forma de saber por que fallo un marco ajeno.
+            let msg = match reason {
+                GoneReason::Crashed(code) => crate::strings::frame_lost(*code, false, false),
+                GoneReason::OutOfMemory => crate::strings::frame_lost(None, false, true),
+                r if *r == hung_reason() => crate::strings::frame_lost(None, true, false),
+                _ => crate::strings::FRAME_CRASHED.to_string(),
+            };
+            push_console(t, msg);
         }
         self.recompose_all(top, out);
         true

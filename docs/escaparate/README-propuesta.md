@@ -127,12 +127,12 @@ Tested with a fresh profile, signed out, on 2026-12-20.
 | TodoMVC (React) | ✅ | |
 | three.js examples | ✅ | WebGL |
 | BBC News | ✅ | |
+| X / Twitter | ✅ | Logged-out profile pages |
 | Acid2 | ✅ | Matches the reference image; the site has no working HTTPS, so the HTTPS-First warning comes first, as in Chrome |
 | WebGL Aquarium | ⚠️ | Renders correctly, but at 4–9 fps |
 | Lichess | ⚠️ | Pages render; live games don't connect (WebSocket blocked by a CSP bug) |
-| X / Twitter | ❌ | "Something went wrong" |
 | Google Search | ❌ | Bot check (reCAPTCHA) |
-| The New York Times | ❌ | Bot check |
+| The New York Times | ❌ | Bot check (DataDome slider captcha) |
 | Squoosh | ❌ | Stays on the loading spinner after choosing an image |
 
 Found a site that breaks? Please [open an issue](https://github.com/antiburen/RSmium/issues) with the URL and a

@@ -774,7 +774,7 @@ impl Processes {
                 continue;
             }
             // Si era un marco, la pestana que lo contiene sigue con el marco vacio.
-            let frame = self.page_lost(page, out);
+            let frame = self.page_lost(page, &reason, out);
             self.media.forget_page(page);
             self.sockets.close_page(page);
             if let Some(p) = self.pages.remove(&page) {

@@ -276,6 +276,7 @@ fn form_over_max(max: &str) -> String
 fn form_too_long(max: usize, len: usize) -> String
 fn form_too_short(min: usize, len: usize) -> String
 fn form_under_min(min: &str) -> String
+fn frame_lost(code: Option<u32>, hung: bool, out_of_memory: bool) -> String
 fn http_text(host: &str) -> String
 fn lang() -> Lang
 fn omnibox_placeholder(engine: &str) -> String
