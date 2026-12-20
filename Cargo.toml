@@ -61,6 +61,9 @@ unsafe_code = "deny"
 unused_must_use = "deny"
 
 [profile.dev]
+# Solo tablas de lineas: los errores siguen diciendo archivo y linea, y los
+# binarios de prueba ocupan varias veces menos en disco y enlazan antes.
+debug = "line-tables-only"
 opt-level = 1
 
 [profile.release]
