@@ -124,6 +124,25 @@ fn crossorigin_despues_de_cargar_no_limpia() {
     assert_eq!(t.js("try { y.getImageData(0, 0, 1, 1).data[1] } catch (e) { e.name }"), "255");
 }
 
+/// Un SVG se dibuja a su tamano natural aunque no este en la pagina (`new Image()`, como hace
+/// Squoosh), y tambien pasa por `createImageBitmap`.
+#[test]
+fn svg_fuera_de_la_pagina_se_dibuja() {
+    let mut t = Test::scripted();
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'><rect width='20' height='20' fill='#f00'/><rect x='20' width='20' height='20' fill='#00f'/></svg>";
+    t.resource("https://example.test/dir/dos.svg", "image/svg+xml", svg.as_bytes());
+    t.load("<!DOCTYPE html><canvas id=c width=40 height=20></canvas><canvas id=d width=40 height=20></canvas>");
+    t.js("window.i = new Image(); i.src = 'dos.svg'; window.bm = null; i.onload = () => createImageBitmap(i).then(b => { bm = b; });");
+    t.settle();
+    assert_eq!(t.js("i.naturalWidth + 'x' + i.naturalHeight"), "40x20");
+    t.js("window.x = c.getContext('2d'); x.drawImage(i, 0, 0);");
+    assert!(near(px(&mut t, "x", 5, 10), [255, 0, 0, 255], 1));
+    assert!(near(px(&mut t, "x", 35, 10), [0, 0, 255, 255], 1));
+    assert_eq!(t.js("bm && bm.width + 'x' + bm.height"), "40x20");
+    t.js("window.y = d.getContext('2d'); y.drawImage(bm, 0, 0);");
+    assert!(near(px(&mut t, "y", 35, 10), [0, 0, 255, 255], 1));
+}
+
 #[test]
 fn imagenes_y_contaminacion() {
     let mut t = Test::scripted();

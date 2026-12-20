@@ -86,6 +86,29 @@ pub(crate) enum Ins {
         t: u32,
         cost: u32,
     },
+    /// Almacen de una constante en la memoria 0 de 32 bits (extendida con ceros hasta el ancho
+    /// del almacen `k`, su codigo).
+    StoreI {
+        k: u8,
+        a: u32,
+        off: u32,
+        imm: u32,
+    },
+    /// `d = c != 0 ? a : b` con tres operandos (sin copiar `a` antes; el destino se puede redirigir).
+    SelectR {
+        d: u16,
+        a: u16,
+        b: u16,
+        c: u16,
+    },
+    /// `d = (c != 0) != inv ? a : imm` (el otro valor, constante).
+    SelectRI {
+        d: u16,
+        a: u16,
+        c: u16,
+        inv: bool,
+        imm: u32,
+    },
     /// Dos `BrCmp` seguidos al mismo destino: salta si se cumple cualquiera; si no, sigue detras del
     /// segundo.
     BrCmpOr {
@@ -459,6 +482,13 @@ pub(crate) enum Ins {
     // ---------- con inmediato ----------
     I32AddI(I),
     I32MulI(I),
+    /// `d = imm - a`.
+    I32RSubI(I),
+    /// Division y resto por una constante que no puede atrapar (distinta de 0, y de -1 con signo).
+    I32DivSI(I),
+    I32DivUI(I),
+    I32RemSI(I),
+    I32RemUI(I),
     I32AndI(I),
     I32OrI(I),
     I32XorI(I),
@@ -594,7 +624,7 @@ impl Ins {
                 Err(_) => false,
             };
         }
-        if let Ins::LoadShlI { v, .. } = self {
+        if let Ins::SelectR { d: v, .. } | Ins::SelectRI { d: v, .. } | Ins::LoadShlI { v, .. } = self {
             return match u16::try_from(d) {
                 Ok(d) => {
                     *v = d;
@@ -639,9 +669,10 @@ impl Ins {
             | I64Add(b) | I64Sub(b) | I64Mul(b) | I64DivS(b) | I64DivU(b) | I64RemS(b) | I64RemU(b) | I64And(b) | I64Or(b) | I64Xor(b) | I64Shl(b)
             | I64ShrS(b) | I64ShrU(b) | I64Rotl(b) | I64Rotr(b) | F32Add(b) | F32Sub(b) | F32Mul(b) | F32Div(b) | F32Min(b) | F32Max(b) | F32Copysign(b)
             | F64Add(b) | F64Sub(b) | F64Mul(b) | F64Div(b) | F64Min(b) | F64Max(b) | F64Copysign(b) => Some(&mut b.d),
-            I32AddI(i) | I32MulI(i) | I32AndI(i) | I32OrI(i) | I32XorI(i) | I32ShlI(i) | I32ShrSI(i) | I32ShrUI(i) | I32EqI(i) | I32NeI(i) | I32LtSI(i)
-            | I32LtUI(i) | I32GtSI(i) | I32GtUI(i) | I32LeSI(i) | I32LeUI(i) | I32GeSI(i) | I32GeUI(i) | I64AddI(i) | I64AndI(i) | I64OrI(i) | I64XorI(i)
-            | I64ShlI(i) | I64ShrSI(i) | I64ShrUI(i) | I64EqI(i) | I64NeI(i) | I64LtSI(i) | I64LtUI(i) | I64GtSI(i) | I64GtUI(i) => Some(&mut i.d),
+            I32AddI(i) | I32MulI(i) | I32RSubI(i) | I32DivSI(i) | I32DivUI(i) | I32RemSI(i) | I32RemUI(i) | I32AndI(i) | I32OrI(i) | I32XorI(i)
+            | I32ShlI(i) | I32ShrSI(i) | I32ShrUI(i) | I32EqI(i) | I32NeI(i) | I32LtSI(i) | I32LtUI(i) | I32GtSI(i) | I32GtUI(i) | I32LeSI(i) | I32LeUI(i)
+            | I32GeSI(i) | I32GeUI(i) | I64AddI(i) | I64AndI(i) | I64OrI(i) | I64XorI(i) | I64ShlI(i) | I64ShrSI(i) | I64ShrUI(i) | I64EqI(i) | I64NeI(i)
+            | I64LtSI(i) | I64LtUI(i) | I64GtSI(i) | I64GtUI(i) => Some(&mut i.d),
             _ => None,
         }
     }
@@ -808,6 +839,10 @@ pub(crate) fn binary_imm(code: u16, d: u32, a: u32, v: u64) -> Option<Ins> {
         0x6a => I32AddI(x),
         0x6b => I32AddI(I { imm: i32v.wrapping_neg(), ..x }),
         0x6c => I32MulI(x),
+        0x6d if i32v != 0 && i32v != u32::MAX => I32DivSI(x),
+        0x6e if i32v != 0 => I32DivUI(x),
+        0x6f if i32v != 0 && i32v != u32::MAX => I32RemSI(x),
+        0x70 if i32v != 0 => I32RemUI(x),
         0x71 => I32AndI(x),
         0x72 => I32OrI(x),
         0x73 => I32XorI(x),

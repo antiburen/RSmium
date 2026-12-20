@@ -372,6 +372,9 @@ fn hostile_main() -> ! {
         }
     }
     let report = |text: String| ToBrowser::Console { page, doc, level: ConsoleLevel::Log, message: text, source: String::new(), line: 0 };
+    // Ya arrancado: las pruebas cuentan sus plazos desde aqui, no desde el lanzamiento (que con
+    // la maquina cargada puede tardar mas que el plazo entero).
+    send(&report("hostil: listo".into()));
     match scenario.as_str() {
         "basura" => {
             let _ = chan.send(&[0xFF, 0xFE, 1, 2, 3]);
@@ -832,6 +835,8 @@ fn hostile_main() -> ! {
         }
         _ => {}
     }
+    // Todo enviado: si el navegador lo lee sin haberlo expulsado, el escenario no se detecto.
+    send(&report("hostil: fin".into()));
     while chan.recv().is_ok() {}
     std::process::exit(0);
 }
@@ -850,15 +855,54 @@ fn hostile_with(scenario: &str, extra: Vec<(OsString, OsString)>, tweak: impl Fn
     (p, page, net)
 }
 
+/// Espera a que el renderer hostil diga que ha arrancado (o a que ya no exista). El tope solo
+/// protege contra un cuelgue de la prueba: arrancar no es lo que se comprueba.
+fn wait_started(p: &mut Processes, page: u32) -> Vec<PageEvent> {
+    let t0 = Instant::now();
+    let mut evs = Vec::new();
+    while t0.elapsed() < Duration::from_secs(300)
+        && !p.console(page).iter().any(|l| l.contains("hostil: listo"))
+        && !evs.iter().any(|e| matches!(e, PageEvent::Gone { .. }))
+    {
+        evs.extend(pump_until(p, Duration::from_millis(100), |e| matches!(e, PageEvent::Gone { .. })));
+    }
+    println!("renderer hostil arrancado en {:?}", t0.elapsed());
+    evs
+}
+
+/// Eventos hasta que la pagina desaparezca: como mucho `limit` desde que el renderer arranco.
+fn wait_gone(p: &mut Processes, page: u32, limit: Duration) -> Vec<PageEvent> {
+    let mut evs = wait_started(p, page);
+    if !evs.iter().any(|e| matches!(e, PageEvent::Gone { .. })) {
+        evs.extend(pump_until(p, limit, |e| matches!(e, PageEvent::Gone { .. })));
+    }
+    evs
+}
+
+/// Un escenario que debe acabar en expulsion: se espera a que la pagina desaparezca o a que el
+/// renderer diga que ya lo envio todo (entonces el navegador lo leyo todo sin expulsarlo). No hay
+/// plazo de tiempo real: la inundacion se mide en mensajes por segundo, y con la maquina muy
+/// cargada el propio renderer los envia mas despacio y la deteccion tarda mas. El tope solo
+/// protege contra un cuelgue de la prueba.
+fn wait_killed_or_done(p: &mut Processes, page: u32) -> Vec<PageEvent> {
+    let mut evs = wait_started(p, page);
+    let t0 = Instant::now();
+    let gone = |evs: &[PageEvent]| evs.iter().any(|e| matches!(e, PageEvent::Gone { .. }));
+    while !gone(&evs) && t0.elapsed() < Duration::from_secs(300) && !p.console(page).iter().any(|l| l.contains("hostil: fin")) {
+        evs.extend(pump_until(p, Duration::from_millis(100), |e| matches!(e, PageEvent::Gone { .. })));
+    }
+    println!("expulsado o terminado {:?} despues de arrancar", t0.elapsed());
+    evs
+}
+
 fn expect_killed(scenario: &str) -> Vec<String> {
     expect_killed_with(scenario, vec![], |_| {})
 }
 
-/// Espera a que el navegador mate al renderer. El plazo solo corta un cuelgue: termina en cuanto
-/// llega el aviso, tarde lo que tarde la maquina.
+/// Espera a que el navegador mate al renderer (ver `wait_killed_or_done`).
 fn expect_killed_with(scenario: &str, extra: Vec<(OsString, OsString)>, tweak: impl FnOnce(&mut HostConfig)) -> Vec<String> {
     let (mut p, page, _) = hostile_with(scenario, extra, tweak);
-    let evs = pump_until(&mut p, Duration::from_secs(120), |e| matches!(e, PageEvent::Gone { .. }));
+    let evs = wait_killed_or_done(&mut p, page);
     let gone = evs.iter().find_map(|e| match e {
         PageEvent::Gone { page: x, reason } if *x == page => Some(reason.clone()),
         _ => None,
@@ -1298,7 +1342,7 @@ fn hung_renderer_is_detected_and_can_be_killed() {
 #[test]
 fn crashed_renderer_reports_gone() {
     let (mut p, page, _) = hostile("caida", vec![]);
-    let evs = pump_until(&mut p, Duration::from_secs(15), |e| matches!(e, PageEvent::Gone { .. }));
+    let evs = wait_gone(&mut p, page, Duration::from_secs(15));
     let r = evs.iter().find_map(|e| match e {
         PageEvent::Gone { page: x, reason } if *x == page => Some(reason.clone()),
         _ => None,
@@ -1319,7 +1363,7 @@ fn renderer_over_memory_limit_is_killed() {
     };
     let mut p = Processes::new(cfg, fonts(), Arc::new(|| {}));
     let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
-    let evs = pump_until(&mut p, Duration::from_secs(20), |e| matches!(e, PageEvent::Gone { .. }));
+    let evs = wait_gone(&mut p, page, Duration::from_secs(20));
     assert!(evs.iter().any(|e| matches!(e, PageEvent::Gone { page: x, reason: GoneReason::OutOfMemory } if *x == page)), "{evs:?}");
 }
 

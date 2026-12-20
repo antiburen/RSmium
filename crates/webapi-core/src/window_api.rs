@@ -58,6 +58,10 @@ pub(crate) fn finish_realm(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     if no_uad {
         gone.push("userAgentData");
     }
+    // Sin su area, `navigator.permissions` no existe.
+    if !rt.has_property(g, "Permissions").map_err(|e| cx.jerr(e))? {
+        gone.push("permissions");
+    }
     for class in ["Navigator", "WorkerNavigator"] {
         let ctor = rt.get_property(g, class).map_err(|e| cx.jerr(e))?;
         if !ctor.is_object() {
@@ -628,6 +632,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("doNotTrack", |_, _, _| Ok(Value::NULL))
         .getter("plugins", |cx, rt, _| plain(cx, rt, "PluginArray", "plugins"))
         .getter("mimeTypes", |cx, rt, _| plain(cx, rt, "MimeTypeArray", "mimeTypes"))
+        .getter("permissions", |cx, rt, _| plain(cx, rt, "Permissions", "permissions"))
         .method("javaEnabled", 0, |_, _, _| boolean(false))
         .obj(rt, reg);
     for name in ["PluginArray", "MimeTypeArray"] {
@@ -794,6 +799,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     (crate::areas::areas().crypto_register)(cx, rt, reg)?;
     (crate::areas::areas().wasm_register)(cx, rt, reg)?;
     (crate::areas::areas().uadata_register)(cx, rt, reg)?;
+    (crate::areas::areas().permissions_register)(cx, rt, reg)?;
     Cls::new(cx, "Crypto")
         .method("getRandomValues", 1, get_random_values)
         .method("randomUUID", 0, random_uuid)

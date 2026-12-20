@@ -617,6 +617,23 @@ impl Store {
                         r[ix(d + 1)] = y;
                     }
                     Ins::Const { d, v } => r[ix(d)] = v,
+                    Ins::StoreI { k, a, off, imm } => {
+                        let ea = (r[ix(a)] as u32 as usize) + off as usize;
+                        let n = match k {
+                            0x37 | 0x39 => 8,
+                            0x36 | 0x38 | 0x3e => 4,
+                            0x3b | 0x3d => 2,
+                            _ => 1,
+                        };
+                        let Some(dst) = mem.get_mut(ea..ea + n) else { trap!(MemoryOutOfBounds) };
+                        dst.copy_from_slice(&(imm as u64).to_le_bytes()[..n]);
+                    }
+                    Ins::SelectR { d, a, b, c } => {
+                        r[ix(d as u32)] = if r[ix(c as u32)] as u32 != 0 { r[ix(a as u32)] } else { r[ix(b as u32)] };
+                    }
+                    Ins::SelectRI { d, a, c, inv, imm } => {
+                        r[ix(d as u32)] = if (r[ix(c as u32)] as u32 != 0) != inv { r[ix(a as u32)] } else { imm as u64 };
+                    }
                     Ins::Select { d, b, c } => {
                         if r[ix(c)] as u32 == 0 {
                             r[ix(d)] = r[ix(b)];
@@ -980,6 +997,11 @@ impl Store {
                     Ins::I64TruncSatF64U(u) => un!(r, u, f64, |a| a as u64),
                     Ins::I32AddI(x) => imm32!(r, x, |a, b| a.wrapping_add(b)),
                     Ins::I32MulI(x) => imm32!(r, x, |a, b| a.wrapping_mul(b)),
+                    Ins::I32RSubI(x) => imm32!(r, x, |a, b| b.wrapping_sub(a)),
+                    Ins::I32DivSI(x) => imm32!(r, x, |a, b| ((a as i32) / (b as i32)) as u32),
+                    Ins::I32DivUI(x) => imm32!(r, x, |a, b| a / b),
+                    Ins::I32RemSI(x) => imm32!(r, x, |a, b| ((a as i32) % (b as i32)) as u32),
+                    Ins::I32RemUI(x) => imm32!(r, x, |a, b| a % b),
                     Ins::I32AndI(x) => imm32!(r, x, |a, b| a & b),
                     Ins::I32OrI(x) => imm32!(r, x, |a, b| a | b),
                     Ins::I32XorI(x) => imm32!(r, x, |a, b| a ^ b),

@@ -363,6 +363,86 @@ fn constant_base_loads_and_fused_compares() {
     }
 }
 
+/// Traductor: constantes a la izquierda como inmediato, division y resto por constante,
+/// `select` de tres operandos escrito en la local, y la copia de una local leida antes de un
+/// `local.tee` que la cambia.
+#[test]
+fn translator_immediates_select_and_tee() {
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let i = instance(
+        &mut s,
+        &mut h,
+        r#"(module
+            (memory 1)
+            (func (export "rsub") (param i32) (result i32) (i32.sub (i32.const 32) (local.get 0)))
+            (func (export "lt") (param i32) (result i32) (i32.lt_s (i32.const 5) (local.get 0)))
+            (func (export "leu") (param i32) (result i32) (i32.le_u (i32.const 5) (local.get 0)))
+            (func (export "and") (param i32) (result i32) (i32.and (i32.const 0xff) (local.get 0)))
+            (func (export "divs") (param i32) (result i32) (i32.div_s (local.get 0) (i32.const -3)))
+            (func (export "rems") (param i32) (result i32) (i32.rem_s (local.get 0) (i32.const 3)))
+            (func (export "divu") (param i32) (result i32) (i32.div_u (local.get 0) (i32.const 3)))
+            (func (export "remu") (param i32) (result i32) (i32.rem_u (local.get 0) (i32.const 12)))
+            (func (export "divs_m1") (param i32) (result i32) (i32.div_s (local.get 0) (i32.const -1)))
+            (func (export "rems_m1") (param i32) (result i32) (i32.rem_s (local.get 0) (i32.const -1)))
+            (func (export "sel") (param i32 i32 i32) (result i32) (local i32)
+              (local.set 3 (select (local.get 0) (local.get 1) (local.get 2)))
+              (i32.add (local.get 3) (local.get 0)))
+            (func (export "sel0") (param i32 i32) (result i32) (select (local.get 0) (i32.const 0) (local.get 1)))
+            (func (export "sel7") (param i32 i32) (result i32) (select (i32.const 7) (local.get 0) (local.get 1)))
+            (func (export "sel64") (param i64 i32) (result i64) (select (local.get 0) (i64.const -1) (local.get 1)))
+            (func (export "consts") (param i32) (result i64)
+              (i64.store (local.get 0) (i64.const -1))
+              (i32.store8 offset=1 (local.get 0) (i32.const 0x1234))
+              (i32.store16 offset=2 (local.get 0) (i32.const 0xabcd))
+              (i64.store32 offset=4 (local.get 0) (i64.const 0))
+              (i64.load (local.get 0)))
+            (func (export "fconsts") (param i32) (result i64)
+              (f64.store (local.get 0) (f64.const 0))
+              (f32.store offset=4 (local.get 0) (f32.const 1))
+              (i64.store8 offset=7 (local.get 0) (i64.const 0x80))
+              (i64.load (local.get 0)))
+            (func (export "dec") (param i32) (result i32)
+              (i32.store (local.get 0) (i32.const 10))
+              (i32.store (local.get 0) (local.tee 0 (i32.add (i32.load (local.get 0)) (i32.const -1))))
+              (i32.add (i32.load (i32.const 0)) (local.get 0))))"#,
+        &[],
+    );
+    let call = |s: &mut Store, h: &mut TestHost, n: &str, a: &[i32]| {
+        let args: Vec<Val> = a.iter().map(|x| Val::I32(*x)).collect();
+        s.call(func(s, i, n), &args, h)
+    };
+    let one = |v: i32| Ok(vec![Val::I32(v)]);
+    assert_eq!(call(&mut s, &mut h, "rsub", &[40]), one(-8));
+    assert_eq!(call(&mut s, &mut h, "lt", &[6]), one(1));
+    assert_eq!(call(&mut s, &mut h, "lt", &[5]), one(0));
+    assert_eq!(call(&mut s, &mut h, "leu", &[-1]), one(1));
+    assert_eq!(call(&mut s, &mut h, "leu", &[4]), one(0));
+    assert_eq!(call(&mut s, &mut h, "and", &[0x1234]), one(0x34));
+    assert_eq!(call(&mut s, &mut h, "divs", &[-7]), one(2));
+    assert_eq!(call(&mut s, &mut h, "rems", &[-7]), one(-1));
+    assert_eq!(call(&mut s, &mut h, "divu", &[-1]), one(0x5555_5555));
+    assert_eq!(call(&mut s, &mut h, "remu", &[-1]), one(3));
+    assert_eq!(call(&mut s, &mut h, "divs_m1", &[i32::MIN]).unwrap_err().kind, TrapKind::IntOverflow);
+    assert_eq!(call(&mut s, &mut h, "rems_m1", &[i32::MIN]), one(0));
+    assert_eq!(call(&mut s, &mut h, "sel", &[3, 4, 1]), one(6));
+    assert_eq!(call(&mut s, &mut h, "sel", &[3, 4, 0]), one(7));
+    assert_eq!(call(&mut s, &mut h, "sel0", &[9, 1]), one(9));
+    assert_eq!(call(&mut s, &mut h, "sel0", &[9, 0]), one(0));
+    assert_eq!(call(&mut s, &mut h, "sel7", &[9, 1]), one(7));
+    assert_eq!(call(&mut s, &mut h, "sel7", &[9, 0]), one(9));
+    let sel64 = func(&s, i, "sel64");
+    assert_eq!(s.call(sel64, &[Val::I64(5), Val::I32(0)], &mut h), Ok(vec![Val::I64(-1)]));
+    assert_eq!(s.call(sel64, &[Val::I64(5), Val::I32(1)], &mut h), Ok(vec![Val::I64(5)]));
+    let consts = func(&s, i, "consts");
+    assert_eq!(s.call(consts, &[Val::I32(16)], &mut h), Ok(vec![Val::I64(0x0000_0000_abcd_34ff)]));
+    assert_eq!(s.call(consts, &[Val::I32(65530)], &mut h).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    let fconsts = func(&s, i, "fconsts");
+    assert_eq!(s.call(fconsts, &[Val::I32(32)], &mut h), Ok(vec![Val::I64(0x8080_0000_0000_0000u64 as i64)]));
+    // La direccion del `store` es la local antes del `tee`: 9 en la direccion 0, y la local vale 9.
+    assert_eq!(call(&mut s, &mut h, "dec", &[0]), one(18));
+}
+
 /// Un bucle de mas de 65 535 instrucciones que acaba en `i32.add` + `br` se cobra entero (la
 /// fusion de los dos lleva el coste en 16 bits y no debe recortarlo).
 #[test]
@@ -589,4 +669,116 @@ fn start_that_stores_a_reference_and_traps_keeps_it_alive() {
           (func $start (table.set 0 (i32.const 0) (ref.func $g)) unreachable)
           (start $start))"#,
     );
+}
+
+/// Cada comparacion con la constante a la izquierda (que el traductor cambia de lado) da lo mismo
+/// que la definicion, en los bordes de la constante y del otro operando; tambien como condicion.
+#[test]
+fn constant_on_the_left_of_every_comparison() {
+    type Cmp32 = fn(i32, i32) -> bool;
+    type Cmp64 = fn(i64, i64) -> bool;
+    let ops32: [(&str, Cmp32); 10] = [
+        ("eq", |a, b| a == b),
+        ("ne", |a, b| a != b),
+        ("lt_s", |a, b| a < b),
+        ("lt_u", |a, b| (a as u32) < b as u32),
+        ("gt_s", |a, b| a > b),
+        ("gt_u", |a, b| a as u32 > b as u32),
+        ("le_s", |a, b| a <= b),
+        ("le_u", |a, b| a as u32 <= b as u32),
+        ("ge_s", |a, b| a >= b),
+        ("ge_u", |a, b| a as u32 >= b as u32),
+    ];
+    let ops64: [(&str, Cmp64); 10] = [
+        ("eq", |a, b| a == b),
+        ("ne", |a, b| a != b),
+        ("lt_s", |a, b| a < b),
+        ("lt_u", |a, b| (a as u64) < b as u64),
+        ("gt_s", |a, b| a > b),
+        ("gt_u", |a, b| a as u64 > b as u64),
+        ("le_s", |a, b| a <= b),
+        ("le_u", |a, b| a as u64 <= b as u64),
+        ("ge_s", |a, b| a >= b),
+        ("ge_u", |a, b| a as u64 >= b as u64),
+    ];
+    let consts32 = [i32::MIN, -1, 0, 1, 5, i32::MAX];
+    let consts64 = [i64::MIN, -1, 0, 1, 5, i64::MAX, u32::MAX as i64];
+    let mut text = String::from("(module\n");
+    for (op, _) in &ops32 {
+        for (k, c) in consts32.iter().enumerate() {
+            text += &format!("(func (export \"{op}{k}\") (param i32) (result i32) (i32.{op} (i32.const {c}) (local.get 0)))\n");
+            text += &format!(
+                "(func (export \"{op}{k}if\") (param i32) (result i32) (if (result i32) (i32.{op} (i32.const {c}) (local.get 0)) (then (i32.const 1)) (else (i32.const 0))))\n"
+            );
+        }
+    }
+    for (op, _) in &ops64 {
+        for (k, c) in consts64.iter().enumerate() {
+            text += &format!("(func (export \"q{op}{k}\") (param i64) (result i32) (i64.{op} (i64.const {c}) (local.get 0)))\n");
+        }
+    }
+    text += ")";
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let i = instance(&mut s, &mut h, &text, &[]);
+    for (op, f) in &ops32 {
+        for (k, &c) in consts32.iter().enumerate() {
+            for x in [c.wrapping_sub(1), c, c.wrapping_add(1), i32::MIN, -1, 0, i32::MAX] {
+                let want = Ok(vec![Val::I32(f(c, x) as i32)]);
+                for suffix in ["", "if"] {
+                    let got = s.call(func(&s, i, &format!("{op}{k}{suffix}")), &[Val::I32(x)], &mut h);
+                    assert_eq!(got, want, "i32.{op} ({c}) ({x}) {suffix}");
+                }
+            }
+        }
+    }
+    for (op, f) in &ops64 {
+        for (k, &c) in consts64.iter().enumerate() {
+            for x in [c.wrapping_sub(1), c, c.wrapping_add(1), i64::MIN, -1, 0, i64::MAX] {
+                let got = s.call(func(&s, i, &format!("q{op}{k}")), &[Val::I64(x)], &mut h);
+                assert_eq!(got, Ok(vec![Val::I32(f(c, x) as i32)]), "i64.{op} ({c}) ({x})");
+            }
+        }
+    }
+}
+
+/// Cada store de una constante escribe exactamente su ancho: los bytes de alrededor no cambian.
+#[test]
+fn constant_stores_touch_only_their_bytes() {
+    // (instruccion, constante, bytes que escribe)
+    let stores: [(&str, &str, &[u8]); 9] = [
+        ("i32.store8", "i32.const 0x7654_3281", &[0x81]),
+        ("i32.store16", "i32.const 0x7654_3281", &[0x81, 0x32]),
+        ("i32.store", "i32.const 0x7654_3281", &[0x81, 0x32, 0x54, 0x76]),
+        ("i64.store8", "i64.const 0x7654_3281", &[0x81]),
+        ("i64.store16", "i64.const 0x7654_3281", &[0x81, 0x32]),
+        ("i64.store32", "i64.const 0x7654_3281", &[0x81, 0x32, 0x54, 0x76]),
+        ("i64.store", "i64.const 0x7654_3281", &[0x81, 0x32, 0x54, 0x76, 0, 0, 0, 0]),
+        ("f32.store", "f32.const 1", &[0, 0, 0x80, 0x3f]),
+        ("f64.store", "f64.const 0", &[0; 8]),
+    ];
+    let mut text = String::from("(module (memory 1)\n(func (export \"rd\") (param i32) (result i64) (i64.load (local.get 0)))\n");
+    text += "(func (export \"fill\") (param i32) (i64.store (local.get 0) (i64.const -0x5555_5555_5555_5556)) (i64.store offset=8 (local.get 0) (i64.const -0x5555_5555_5555_5556)) (i64.store offset=16 (local.get 0) (i64.const -0x5555_5555_5555_5556)))\n";
+    for (k, (op, c, _)) in stores.iter().enumerate() {
+        text += &format!("(func (export \"s{k}\") (param i32) ({op} offset=8 (local.get 0) ({c})))\n");
+    }
+    text += ")";
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let i = instance(&mut s, &mut h, &text, &[]);
+    for (k, (op, _, bytes)) in stores.iter().enumerate() {
+        for base in [0, 3] {
+            s.call(func(&s, i, "fill"), &[Val::I32(base)], &mut h).expect("fill");
+            s.call(func(&s, i, &format!("s{k}")), &[Val::I32(base)], &mut h).expect("store");
+            let mut got = Vec::new();
+            for w in 0..3 {
+                let Ok(v) = s.call(func(&s, i, "rd"), &[Val::I32(base + 8 * w)], &mut h) else { panic!("rd") };
+                let [Val::I64(v)] = v[..] else { panic!("rd") };
+                got.extend_from_slice(&v.to_le_bytes());
+            }
+            let mut want = vec![0xaa_u8; 24];
+            want[8..8 + bytes.len()].copy_from_slice(bytes);
+            assert_eq!(got, want, "{op} en {base}");
+        }
+    }
 }

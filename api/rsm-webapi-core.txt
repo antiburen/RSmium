@@ -90,6 +90,7 @@ Slab:: fn remove(&mut self, data: u64) -> Option<ObjData>
 areas: Areas.crypto_register: Register
 areas: Areas.media_register: Register
 areas: Areas.mse_register: Register
+areas: Areas.permissions_register: Register
 areas: Areas.uadata_register: Register
 areas: Areas.wasm_register: Register
 areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult
