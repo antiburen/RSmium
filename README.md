@@ -54,4 +54,5 @@ RSmium is free software under the [GNU General Public License, version 3](LICENS
 It comes with no warranty. Any third-party data it includes keeps its own license, stated next to it and
 listed in [docs/NORMAS.md](docs/NORMAS.md).
 
-External code contributions are not accepted for now.
+RSmium is currently a solo project. Issues, bug reports about websites that do not render correctly, and
+architectural feedback are very welcome. Pull requests are not being accepted yet.
