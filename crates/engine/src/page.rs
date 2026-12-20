@@ -16,7 +16,7 @@ use crate::host::*;
 use crate::images::looks_like_svg;
 use crate::input::InputState;
 use crate::limits::*;
-use crate::script::Script;
+use crate::script::{Script, TimeBase};
 use crate::svg;
 use crate::util::{self, collapse, trim};
 use crate::view::{Env, SheetSlot, View, allowed};
@@ -169,7 +169,7 @@ pub(crate) struct Doc {
     /// El compositor movio el documento desde el ultimo `tick`.
     moved: bool,
     pub caret_at: Instant,
-    pub(crate) ahead: Duration,
+    pub(crate) ahead: TimeBase,
     /// Analisis especulativo del HTML que el parser aun no ha alcanzado (ver `preload`).
     scanner: Option<crate::preload::Scanner>,
     /// Base que fijaria un `<base>` visto por el escaner.
@@ -219,8 +219,8 @@ pub struct Commit {
 /// Una pagina: como mucho un documento a la vez.
 pub struct Page {
     env: Env,
-    /// Adelanto del reloj que dicta `tick` sobre el del sistema.
-    ahead: Duration,
+    /// Reloj que dicta `tick` (adelanto sobre el del sistema, o fijo).
+    ahead: TimeBase,
     /// Enlaces que el anfitrion da por visitados para los documentos siguientes.
     visited: Rc<std::collections::HashSet<String>>,
     /// La pagina es un marco dentro de otra.
@@ -277,7 +277,7 @@ impl Page {
             video_overlay: false,
             screen: None,
         };
-        Page { env, ahead: Duration::ZERO, visited: Rc::default(), frame: None, doc: None, laid: None }
+        Page { env, ahead: TimeBase::default(), visited: Rc::default(), frame: None, doc: None, laid: None }
     }
 
     /// La pagina es un marco dentro de otra: vale para los documentos que se carguen a partir
@@ -694,10 +694,20 @@ impl Page {
         self.sync(host);
     }
 
+    /// Reloj fijo en `at`: desde ahora el instante de la pagina (temporizadores, fotogramas,
+    /// `performance.now()`) solo avanza con [`Page::tick`], sin contar el tiempo real que pase
+    /// entre medias. Para pruebas que no deben depender de la carga de la maquina.
+    pub fn fix_clock(&mut self, at: Instant) {
+        self.ahead = TimeBase::Fixed(at);
+        if let Some(d) = self.doc.as_mut() {
+            d.ahead = self.ahead;
+        }
+    }
+
     /// Temporizadores, animaciones y trabajo terminado en otros hilos. Devuelve cuando quiere
     /// la siguiente llamada.
     pub fn tick(&mut self, host: &mut dyn Host, now: Instant) -> Option<Instant> {
-        self.ahead = now.saturating_duration_since(Instant::now());
+        self.ahead = self.ahead.at(now);
         let d = self.doc.as_mut()?;
         d.ahead = self.ahead;
         let next = d.tick(host, now);
@@ -903,7 +913,7 @@ pub(crate) const BASE_URI: &[&str] = &["base-uri"];
 pub(crate) const FORM_ACTION: &[&str] = &["form-action"];
 
 impl Doc {
-    fn new(mut env: Env, head: &ResponseHead, script: Option<ScriptOptions>, forced: Option<Encoding>, ahead: Duration, frame: Option<FrameOptions>) -> Doc {
+    fn new(mut env: Env, head: &ResponseHead, script: Option<ScriptOptions>, forced: Option<Encoding>, ahead: TimeBase, frame: Option<FrameOptions>) -> Doc {
         let url = Url::parse(&head.url).or_else(|_| Url::parse("about:blank")).expect("about:blank es valida");
         let mime = head.mime();
         let kind = match &*mime {
@@ -927,7 +937,7 @@ impl Doc {
                 _ => Parser::new(opts),
             }
         };
-        let now = Instant::now() + ahead;
+        let now = ahead.now();
         let csp: Vec<String> = head.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-security-policy")).map(|h| h.1.clone()).collect();
         let csp_report_only: Vec<String> =
             head.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-security-policy-report-only")).map(|h| h.1.clone()).collect();
@@ -1069,7 +1079,7 @@ impl Doc {
 
     /// Instante actual segun el reloj que marca `tick`.
     pub fn now(&self) -> Instant {
-        Instant::now() + self.ahead
+        self.ahead.now()
     }
 
     fn begin(&mut self, host: &mut dyn Host, head: &ResponseHead) {

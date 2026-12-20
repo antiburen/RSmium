@@ -297,12 +297,21 @@ impl Doc {
         }
         self.drain(host);
         let started = Instant::now();
+        // Mirar si hay tareas no ejecuta nada: sin ninguna, el documento conserva lo que hace
+        // falta para rehacerse con un `<meta charset>` tardio (ver `Doc::js`). Si no, que se
+        // rehiciera o no dependeria de si un `tick` cayo antes de que llegaran los datos.
+        let raw = self.raw.take();
+        let mut ran = false;
         while self.js(|w| w.run_tasks(1)).unwrap_or(0) > 0 {
+            ran = true;
             self.drain(host);
             self.resume(host);
             if started.elapsed() >= TASK_SLICE {
                 break;
             }
+        }
+        if !ran {
+            self.raw = raw;
         }
         let due = self.frame_at.is_none_or(|f| now >= f + FRAME);
         // Mientras el primer pintado espera a las hojas no hay "actualizar el renderizado": un

@@ -11,6 +11,7 @@ fn serializes_as_void(doc: &Document, id: NodeId) -> bool {
 
 fn escape(s: &str, attr: bool, out: &mut String) {
     for c in s.chars() {
+        crate::work::add(1);
         match c {
             '&' => out.push_str("&amp;"),
             '\u{A0}' => out.push_str("&nbsp;"),
@@ -49,6 +50,7 @@ fn open(doc: &Document, id: NodeId, scripting: bool, out: &mut String) {
             out.push('<');
             out.push_str(&name);
             for a in &e.attributes {
+                crate::work::add(1);
                 out.push(' ');
                 if let Some(p) = a.prefix {
                     out.push_str(&p.as_str());
@@ -110,6 +112,7 @@ fn serialize_into(doc: &Document, top: NodeId, include_self: bool, scripting: bo
         return;
     }
     while let Some(id) = next {
+        crate::work::add(1);
         open(doc, id, scripting, out);
         let child = if doc.element(id).is_some() && !serializes_as_void(doc, id) { first_child(doc, id) } else { None };
         if let Some(c) = child {

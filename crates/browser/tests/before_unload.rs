@@ -102,7 +102,7 @@ fn serve(s: &mut TcpStream, b: u16, log: &Mutex<Vec<String>>) {
         let path = head.split(' ').nth(1).unwrap_or("/").to_string();
         let (route, query) = path.split_once('?').unwrap_or((&path, ""));
         let param = |k: &str| query.split('&').find_map(|kv| kv.strip_prefix(k)?.strip_prefix('=')).unwrap_or("").to_string();
-        if route != "/favicon.ico" {
+        if route != "/favicon.ico" && route != "/cuenta" {
             log.lock().unwrap().push(path.clone());
         }
         let body = match route {
@@ -126,7 +126,14 @@ fn serve(s: &mut TcpStream, b: u16, log: &Mutex<Vec<String>>) {
                     handler(&param("mode"))
                 )
             }
-            "/fin" => "<!doctype html><title>fin</title><p>fin".to_string(),
+            // `n`: el titulo `fin` espera a que hayan llegado `n` balizas (sin plazos).
+            "/fin" => match param("n").parse::<u32>().unwrap_or(0) {
+                0 => "<!doctype html><title>fin</title><p>fin".to_string(),
+                n => format!(
+                    "<!doctype html><title>esperando</title><script>(async () => {{ for (;;) {{ const c = await (await fetch('/cuenta')).text(); if (+c >= {n}) break; await new Promise(r => setTimeout(r, 20)); }} document.title = 'fin'; }})();</script>"
+                ),
+            },
+            "/cuenta" => log.lock().unwrap().iter().filter(|l| l.starts_with("/log")).count().to_string(),
             _ => String::new(),
         };
         let out = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}", body.len());
@@ -172,7 +179,7 @@ fn without_activation_there_is_no_dialog() {
     let a = s.a;
     let script = format!(
         "navegar http://127.0.0.1:{a}/bu?mode=pd\nesperar_carga\nesperar_titulo listo 120\n\
-         navegar http://127.0.0.1:{a}/fin\nesperar_carga\nesperar_titulo fin 120\nsalidas res.txt\ntitulo res.txt\nsalir\n"
+         navegar http://127.0.0.1:{a}/fin?n=1\nesperar_carga\nesperar_titulo fin 120\nsalidas res.txt\ntitulo res.txt\nsalir\n"
     );
     assert_eq!(run("sin", &script), ["0", "fin"]);
     assert!(s.log.lock().unwrap().iter().any(|l| l == "/log?who=top"), "{:?}", s.log.lock().unwrap());

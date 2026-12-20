@@ -23,7 +23,7 @@ crate rsm-css-syntax 0
 
 # Capa 1: red, analizadores y decodificadores.
 crate rsm-net        1  rsm-sys rsm-codec rsm-url dev:rsm-net
-crate rsm-html       1  rsm-dom rsm-encoding
+crate rsm-html       1  rsm-dom rsm-encoding dev:rsm-html
 crate rsm-selectors  1  rsm-css-syntax rsm-dom
 crate rsm-css-values 1  rsm-css-syntax
 crate rsm-image      1  rsm-codec

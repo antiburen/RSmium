@@ -207,7 +207,7 @@ fn back_forward_cache_hides_in_order() {
     let (a, b) = (s.a, s.b);
     let script = format!(
         "navegar http://127.0.0.1:{a}/top?unload=0\nesperar_carga\nesperar_titulo listo 120\n\
-         navegar http://127.0.0.2:{b}/fin?n=0\nesperar_carga\nesperar_titulo hecho 120\n\
+         navegar http://127.0.0.2:{b}/fin?n=0\nesperar_carga\nesperar_titulo hecho 120\nesperar_cache 1 120\n\
          orden volver\nesperar_titulo vuelta 120\ntitulo titulos.txt\nsalir\n"
     );
     let titles = run("cache", &script);

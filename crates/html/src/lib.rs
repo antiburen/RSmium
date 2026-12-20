@@ -14,6 +14,12 @@ mod serialize;
 mod tags;
 pub mod tokenizer;
 mod tree_builder;
+mod work;
+
+/// Contador de trabajo para las pruebas de coste (ver la caracteristica `contador`).
+#[cfg(feature = "contador")]
+#[doc(hidden)]
+pub use work::take as work_taken;
 
 use rsm_dom::{Document, NodeId};
 

@@ -32,6 +32,7 @@ Page:: fn fetch_data(&mut self, _host: &mut dyn Host, id: RequestId, data: &[u8]
 Page:: fn fetch_end(&mut self, host: &mut dyn Host, id: RequestId, ok: bool)
 Page:: fn fetch_response(&mut self, host: &mut dyn Host, id: RequestId, head: &ResponseHead)
 Page:: fn find(&mut self, host: &mut dyn Host, find_id: u32, text: &str, forward: bool, match_case: bool, next: bool)
+Page:: fn fix_clock(&mut self, at: Instant)
 Page:: fn frame_boxes(&self) -> Vec<(u32, IRect)>
 Page:: fn frame_loaded(&mut self, host: &mut dyn Host, key: u32)
 Page:: fn frame_message(&mut self, host: &mut dyn Host, source: WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)])

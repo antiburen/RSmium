@@ -108,6 +108,7 @@ impl Input {
     fn drop_empty(&mut self) {
         let floor = self.floor().max(1);
         while self.chunks.len() > floor {
+            crate::work::add(1);
             let top = self.chunks.last().map(|c| c.pos >= c.text.len()).unwrap_or(false);
             if !top {
                 break;
@@ -169,6 +170,7 @@ impl Input {
     }
 
     fn advance_raw(&mut self, n: usize) {
+        crate::work::add(n);
         let idx = self.chunks.len() - 1;
         let c = &mut self.chunks[idx];
         if idx == 0 {
@@ -209,7 +211,9 @@ impl Input {
         let mut skip = self.skip_lf;
         let mut pending_cr = false;
         for c in self.chunks[floor..].iter().rev() {
+            crate::work::add(1);
             for ch in c.text[c.pos..].chars() {
+                crate::work::add(1);
                 if out.len() >= max {
                     return false;
                 }
@@ -232,6 +236,7 @@ impl Input {
     /// Consume `n` caracteres normalizados (los vistos con `lookahead`).
     pub(crate) fn skip(&mut self, n: usize) {
         for _ in 0..n {
+            crate::work::add(1);
             if self.peek().is_none() {
                 return;
             }
@@ -247,6 +252,7 @@ mod tests {
     fn drain(i: &mut Input) -> String {
         let mut s = String::new();
         while let Some(c) = i.peek() {
+            crate::work::add(1);
             s.push(c);
             i.advance();
         }

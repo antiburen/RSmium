@@ -1114,6 +1114,10 @@ fn before_unload_for_the_browser() {
     assert_eq!(t.urls().len(), before, "{:?}", t.urls());
     assert!(t.host.alerts.is_empty() && t.host.navigations.is_empty(), "{:?}", t.host.navigations);
     let mut t = Test::scripted();
+    // Un plazo general propio, distinto del de salida, para ver que vuelve tras el evento.
+    if let Some(o) = &mut t.script {
+        o.task_time = std::time::Duration::from_secs(2);
+    }
     t.load("<!DOCTYPE html><script>addEventListener('beforeunload', e => { e.preventDefault(); for (;;) {} });</script>");
     assert!(!t.page.before_unload(&mut t.host));
     assert!(t.errors().iter().any(|e| e.starts_with("A script exceeded its time budget (500 ms)")), "{:?}", t.errors());

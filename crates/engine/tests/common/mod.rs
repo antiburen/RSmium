@@ -350,8 +350,6 @@ pub struct Test {
     pub services: Rc<RefCell<Services>>,
     /// Cabeceras extra de la respuesta del documento.
     pub headers: Vec<(String, String)>,
-    /// Reloj real en el ultimo `tick`.
-    real: Instant,
 }
 
 /// `esquema://anfitrion:puerto` de una URL.
@@ -382,8 +380,12 @@ impl Test {
             composited: false,
             waker: Arc::new(|| {}),
         };
+        // Reloj fijo: la pagina solo ve pasar el tiempo que piden las pruebas con `tick`, nunca
+        // el real (una maquina lenta u otras pruebas en paralelo no cambian lo que vence).
         let now = Instant::now();
-        Test { page: Page::new(o), host: Fake::default(), now, script: None, services: Rc::default(), headers: Vec::new(), real: now }
+        let mut page = Page::new(o);
+        page.fix_clock(now);
+        Test { page, host: Fake::default(), now, script: None, services: Rc::default(), headers: Vec::new() }
     }
 
     /// Pagina cuyo desplazamiento presenta un compositor.
@@ -414,7 +416,9 @@ impl Test {
             languages: vec!["es-ES".into(), "es".into()],
             cookies_allowed: true,
             heap_bytes: 64 << 20,
-            task_time: Duration::from_secs(2),
+            // Holgado: el plazo cuenta tiempo real, y con la maquina cargada un script pesado de
+            // una prueba no debe cortarse (RULES, regla 9). Las pruebas del plazo ponen el suyo.
+            task_time: Duration::from_secs(120),
             time_origin_ms: 1_700_000_000_000.0,
             budget: Default::default(),
             canvas_noise: true,
@@ -466,6 +470,9 @@ impl Test {
         h.headers = self.headers.clone();
         self.host.doc_url = url.into();
         self.page.load_document(&mut self.host, &h, self.script.clone());
+        // El cuerpo llega 1 ms despues del origen de tiempo del documento, como en una carga de
+        // verdad: lo que mide desde el origen (`performance`, fotogramas) no empieza en cero.
+        self.tick(1);
         self.page.document_data(&mut self.host, body);
         self.page.document_end(&mut self.host, false);
         self.settle()
@@ -574,15 +581,10 @@ impl Test {
         self
     }
 
-    /// Avanza el reloj de la pagina.
-    ///
-    /// `ms` se cuenta desde el instante que la pagina ve ahora, no desde el ultimo `tick`: el
-    /// tiempo real gastado entre medias (una maquina lenta, otras pruebas en paralelo) no
-    /// acorta el avance pedido.
+    /// Avanza `ms` el reloj de la pagina, que esta fijo (ver [`Test::sized`]): el tiempo real
+    /// gastado entre medias no cuenta.
     pub fn tick(&mut self, ms: u64) -> &mut Self {
-        let real = Instant::now();
-        self.now += real.saturating_duration_since(self.real) + Duration::from_millis(ms);
-        self.real = real;
+        self.now += Duration::from_millis(ms);
         self.page.tick(&mut self.host, self.now);
         self
     }

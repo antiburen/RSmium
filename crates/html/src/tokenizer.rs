@@ -308,11 +308,11 @@ impl Tokenizer {
             return;
         }
         if self.attr_set.is_none() && self.tag.attrs.len() >= ATTR_SET_THRESHOLD {
-            self.attr_set = Some(self.tag.attrs.iter().map(|a| a.name.clone()).collect());
+            self.attr_set = Some(crate::work::counted(&self.tag.attrs).map(|a| a.name.clone()).collect());
         }
         self.attr_dup = match &self.attr_set {
             Some(set) => set.contains(&self.attr_name),
-            None => self.tag.attrs.iter().any(|a| a.name == self.attr_name),
+            None => crate::work::counted(&self.tag.attrs).any(|a| a.name == self.attr_name),
         };
     }
 
@@ -352,6 +352,7 @@ impl Tokenizer {
             self.attr_value.push_str(&temp);
         } else {
             for c in temp.chars() {
+                crate::work::add(1);
                 self.emit_char(c);
             }
         }
@@ -507,7 +508,7 @@ impl Tokenizer {
         let max = entities::MAX_NAME_LEN + 2;
         let mut look = std::mem::take(&mut self.look);
         let starved = input.lookahead(max, &mut look);
-        let run = look.iter().position(|c| !c.is_ascii_alphanumeric()).unwrap_or(look.len());
+        let run = crate::work::counted(&look).position(|c| !c.is_ascii_alphanumeric()).unwrap_or(look.len());
         if run == look.len() && starved && run <= entities::MAX_NAME_LEN && !Self::eof_ready(input) {
             self.look = look;
             return false;
@@ -523,6 +524,7 @@ impl Tokenizer {
                 input.skip(len);
                 if self.in_attribute() && !last_semicolon && next.is_some_and(|n| n == '=' || n.is_ascii_alphanumeric()) {
                     for &b in &bytes[..len] {
+                        crate::work::add(1);
                         self.temp.push(b as char);
                     }
                 } else {
@@ -1401,6 +1403,7 @@ pub fn tokenize(text: &str, state: State, last_start_tag: Option<&str>) -> Vec<T
     let mut out = Vec::new();
     loop {
         while let Some(tok) = t.pop_token() {
+            crate::work::add(1);
             let eof = tok == Token::Eof;
             out.push(tok);
             if eof {

@@ -19,6 +19,7 @@ pub(crate) fn longest_match(s: &[u8]) -> Option<(usize, char, Option<char>)> {
     let (mut lo, mut hi) = (0usize, COUNT);
     let mut best = None;
     for (k, &b) in s.iter().enumerate() {
+        crate::work::add(1);
         // Dentro de [lo, hi) todos comparten los primeros k bytes; los de longitud k van primero.
         let first = lo + partition(lo..hi, |i| byte_at(i, k) < Some(b));
         let end = first + partition(first..hi, |i| byte_at(i, k) == Some(b));
@@ -49,6 +50,7 @@ fn byte_at(i: usize, k: usize) -> Option<u8> {
 fn partition(range: std::ops::Range<usize>, pred: impl Fn(usize) -> bool) -> usize {
     let (mut a, mut b) = (range.start, range.end);
     while a < b {
+        crate::work::add(1);
         let m = a + (b - a) / 2;
         if pred(m) { a = m + 1 } else { b = m }
     }
@@ -62,6 +64,7 @@ mod tests {
     #[test]
     fn table_is_sorted_and_bounded() {
         for i in 1..COUNT {
+            crate::work::add(1);
             assert!(name(i - 1) < name(i));
         }
         assert!((0..COUNT).all(|i| name(i).len() <= MAX_NAME_LEN + 1));

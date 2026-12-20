@@ -17,7 +17,8 @@
 //! dialogo de credenciales de Windows nunca se muestra: `contrasenas reautenticar si|no`.
 //! El dialogo de salida (`beforeunload`) tampoco: lo contesta `salida salir|cancelar` (por
 //! defecto, salir), `esperar_salida <n> [s]` espera a que haya habido `n` y `salidas <archivo>`
-//! anota cuantos hubo.
+//! anota cuantos hubo. `esperar_cache <n> [s]` espera a que la pestana activa tenga `n` paginas
+//! congeladas en la cache de ida y vuelta (con la confirmacion de su renderer).
 
 use crate::app::App;
 use crate::app::cmd::{Cmd, PageAction, SettingChange};
@@ -50,6 +51,7 @@ pub struct Runner {
     /// haya habido `n`.
     leave: (bool, u32),
     wait_leave: Option<(u32, Instant)>,
+    wait_cache: Option<(usize, Instant)>,
 }
 
 impl Runner {
@@ -73,6 +75,7 @@ impl Runner {
             mouse: None,
             leave: (true, 0),
             wait_leave: None,
+            wait_cache: None,
         })
     }
 
@@ -155,6 +158,14 @@ impl Runner {
                 return false;
             }
             self.wait_leave = None;
+        }
+        if let Some((n, limit)) = self.wait_cache {
+            let w = self.window.min(app.windows.len().saturating_sub(1));
+            let have = app.windows.get(w).map_or(0, |x| app.cached_pages(w, x.active));
+            if have < n && now < limit {
+                return false;
+            }
+            self.wait_cache = None;
         }
         if let Some((prefix, limit)) = &self.wait_title {
             let w = self.window.min(app.windows.len().saturating_sub(1));
@@ -364,6 +375,11 @@ impl Runner {
                 "esperar_salida" => {
                     let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(30).clamp(1, 600);
                     self.wait_leave = Some((num(0) as u32, now + Duration::from_secs(secs)));
+                    return false;
+                }
+                "esperar_cache" => {
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(30).clamp(1, 600);
+                    self.wait_cache = Some((num(0) as usize, now + Duration::from_secs(secs)));
                     return false;
                 }
                 "salidas" => {

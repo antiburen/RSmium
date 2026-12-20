@@ -115,9 +115,42 @@ impl Queue {
     }
 }
 
+/// De donde sale el instante actual del documento.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TimeBase {
+    /// El reloj del sistema adelantado lo que dicto el ultimo `tick`.
+    Ahead(Duration),
+    /// Fijo en el ultimo `tick`: solo avanza con el (pruebas deterministas, ver
+    /// `Page::fix_clock`). El tiempo real que pase entre dos `tick` no cuenta.
+    Fixed(Instant),
+}
+
+impl Default for TimeBase {
+    fn default() -> Self {
+        TimeBase::Ahead(Duration::ZERO)
+    }
+}
+
+impl TimeBase {
+    pub(crate) fn now(self) -> Instant {
+        match self {
+            TimeBase::Ahead(d) => Instant::now() + d,
+            TimeBase::Fixed(t) => t,
+        }
+    }
+
+    /// La base tras un `tick` en `now`.
+    pub(crate) fn at(self, now: Instant) -> TimeBase {
+        match self {
+            TimeBase::Ahead(_) => TimeBase::Ahead(now.saturating_duration_since(Instant::now())),
+            TimeBase::Fixed(_) => TimeBase::Fixed(now),
+        }
+    }
+}
+
 struct Clock {
     start: Instant,
-    ahead: Cell<Duration>,
+    ahead: Cell<TimeBase>,
     /// Instante fijo mientras corre una tarea de los scripts, para lo que hacen con la vista:
     /// una animacion puesta en un instante y su estilo leido despues en la misma tarea se
     /// muestrean en el mismo momento, como en los navegadores (el estilo no avanza dentro de una
@@ -127,7 +160,7 @@ struct Clock {
 
 impl Clock {
     fn now(&self) -> Instant {
-        Instant::now() + self.ahead.get()
+        self.ahead.get().now()
     }
     fn view_now(&self) -> Instant {
         self.held.get().unwrap_or_else(|| self.now())
@@ -154,7 +187,7 @@ impl Script {
         parser: Parser,
         doc: (&Url, &str, &str),
         csp: Vec<String>,
-        clock: (Instant, Duration),
+        clock: (Instant, TimeBase),
         frame: Option<&host::FrameOptions>,
         env: (host::Waker, std::sync::Arc<rsm_text::FontDb>),
     ) -> Result<Script, String> {
@@ -197,7 +230,7 @@ impl Script {
         Ok(Script { window, loan, q, clock })
     }
 
-    pub fn set_ahead(&self, ahead: Duration) {
+    pub(crate) fn set_ahead(&self, ahead: TimeBase) {
         self.clock.ahead.set(ahead);
     }
 
