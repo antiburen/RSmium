@@ -22,16 +22,43 @@
 - Valores de Chrome en Windows: `sampleRate` 48 000 (o el de las opciones, 3 000 a 768 000),
   `baseLatency` 0,01, `outputLatency` 0, `destination.maxChannelCount` 2, `renderQuantumSize` 128.
 - Salida: el contexto en marcha calcula 50 ms por delante del reloj y lo entrega al integrador
-  (`Host::audio_open/audio_write/audio_pause/audio_close`). Sin salida (sin dispositivo o en pruebas)
-  se calcula igual y se descarta: `currentTime`, `ended` y los analizadores se comportan igual.
+  (`Host::audio_open/audio_write/audio_position/audio_pause/audio_close`). Sin salida (sin dispositivo
+  o en pruebas) se calcula igual y se descarta: `currentTime`, `ended` y los analizadores se comportan
+  igual. Con salida que da su posicion, el reloj del contexto es el del dispositivo (lo que ya sono
+  mas lo que no cupo), no el del `Host`, y no calcula mas de 100 ms por delante de el.
+- En el motor (`rsm-engine`, `webaudio.rs`) cada salida es un reproductor mas, con un numero del
+  mismo espacio que los de `<video>`: `AudioOpen { player, sample_rate }` al navegador, que responde
+  con `MediaEvent::Control` (bloque de control de solo lectura, con el reloj) y
+  `MediaEvent::AudioRing` (anillo `rsm_media::shared` que escribe el renderer, en estereo: mono se
+  duplica y de mas de dos canales quedan los dos primeros). `resume`/`suspend` son
+  `MediaCommand::Play`/`Pause`; `close`, `MediaClose`. Hasta que llega el anillo no se acepta nada
+  y el contexto sigue con su reloj.
 - `decodeAudioData` (promesa y retrollamadas, el `ArrayBuffer` queda separado como en Chrome): WAV
   (PCM de 8, 16, 24 y 32 bits y coma flotante de 32 y 64), remuestreado a la frecuencia del contexto.
-- Limites: 64 contextos vivos por ventana, 65 536 nodos por contexto, 256 MiB por `decodeAudioData`,
-  2^28 muestras por `AudioBuffer`.
+- Limites: 64 contextos vivos por ventana, 65 536 nodos por contexto, 4096 conexiones por entrada o
+  parametro (las demas se ignoran; Chrome no tiene tope), 256 MiB por `decodeAudioData` (WAV de 3000
+  a 768 000 Hz), 2^28 muestras por `AudioBuffer`, y 512 MiB de memoria propia por pagina (muestras
+  que usan los nodos, una copia por `AudioBuffer` aunque la usen muchos; respuestas de los
+  convolvers; lineas de retardo, contadas con dos canales; decodificaciones en curso): lo que no
+  cabe da `NotSupportedError` (en `decodeAudioData`, `EncodingError`).
+- El calculo va en el hilo de la pagina, acotado por tarea: en tiempo real, 0,1 s de audio y 15 ms
+  de CPU como mucho (un retraso de hasta 2 s se recupera en las tareas siguientes; uno mayor queda
+  como hueco); sin conexion, trozos de 32 768 tramas con el mismo presupuesto. `decodeAudioData`
+  remuestrea por pasos de trabajo acotado, cada uno en su tarea. Pendiente: calcular fuera del
+  hilo de la pagina (con el anillo del mezclador).
+- `ConvolverNode`: particiones crecientes (de un cuanto a 2^15 tramas), sin latencia; espectros en
+  `f32`.
+- Los primordiales de `audio.js` se capturan al crear la ventana (`audio_boot.js`): lo que la
+  pagina cambie despues en los globales no le afecta.
 
 ## Pendiente
-- Salida real por el mezclador del navegador: el integrador aun no implementa `Host::audio_*`, asi
-  que hoy no suena nada (el contexto avanza con su reloj y descarta lo calculado).
+- Salida real por el mezclador: el navegador ignora `AudioOpen` (no da anillo), asi que hoy no suena
+  nada. Falta, en `rsm-host`: crear el bloque de control (compartido con el renderer de solo lectura)
+  y el anillo (de lectura y escritura), `Mixer::add` con ellos y el numero de reproductor, enviar
+  `Control` y `AudioRing`, llevar `Play`/`Pause`/`MediaClose`/volumen de pestana a esa voz como a las
+  de los reproductores, y que la voz no se cierre por quedarse sin datos (un contexto parado o
+  lento). El anillo lo escribe un proceso no fiable: su cabecera (frecuencia, generacion, base) se
+  valida al leer.
 - `decodeAudioData` de MP3, AAC, Opus y Vorbis: necesita los decodificadores del proceso de medios
   (Media Foundation); hoy rechaza con `EncodingError`.
 - `MediaElementAudioSourceNode` existe pero no lleva el sonido del elemento al grafo: el elemento sigue
@@ -40,6 +67,19 @@
   `audioprocess` y da silencio. `AudioWorklet.addModule` rechaza con `AbortError` y `AudioWorkletNode`
   falla como con un procesador sin registrar.
 - `createMediaStreamSource` y `createMediaStreamDestination`: sin `MediaStream`, fallan.
+- `DynamicsCompressorNode` no da las muestras de Chrome (y por eso tampoco su huella de audio). La
+  especificacion fija la estructura (pre-retardo de 6 ms, `[[detector average]]`, `[[compressor gain]]`,
+  makeup `(1/curva(1))^0.6`) y deja al navegador la forma de la rodilla, la curva del detector y la de
+  la envolvente. Medido contra Chrome 159 (`cargo run --release -p rsm-webaudio --example medir_compresor`):
+  - Curva estatica (continua de -60 a +12 dB, y con otros `threshold`/`knee`/`ratio`): a menos del
+    0,03 %, salvo con `ratio` 1 (Chrome sigue comprimiendo un poco: ganancia 1,026 a -60 dB).
+  - Dinamica: Chrome cae mucho al empezar (ganancia 0,24 a los 6 ms con `attack` 0,003 frente a 0,495
+    del regimen) y se recupera en unos 10 000 cuadros; su liberacion depende de `release` de forma
+    adaptativa. La nuestra (detector instantaneo, ataque y liberacion exponenciales) no cae.
+  - Huella (triangulo de 10 kHz, 4410 cuadros): 1932,04 frente a 1079,888 (+79 %). Un modelo ajustado a
+    las medidas de Chrome (detector lento y mas rapido cuanto mas se comprime) la deja en 1146,7
+    (+6,2 %), pero no la iguala y su detector decrece con la atenuacion (la especificacion pide que
+    crezca). Igualarla al bit exigiria reproducir el codigo de Chromium (regla 1): pendiente de decision.
 - `PannerNode` con `HRTF` usa equal-power. `playbackStats`, `onsinkchange` y dispositivos de salida
   (`setSinkId` solo acepta el predeterminado).
 - `latencyHint` se valida pero no cambia `baseLatency`.

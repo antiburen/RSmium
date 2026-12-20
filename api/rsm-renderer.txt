@@ -53,6 +53,7 @@ renderer::compositor: fn route(m: &ToRenderer) -> Option<bool>
 renderer::compositor: fn spawn(chan: Arc<Channel>, main: Sender<Wake>) -> std::io::Result<(Sender<Msg>, Positions)>
 renderer::compositor: struct Compositor
 renderer::compositor: type Positions = Arc<Mutex<HashMap<PageId, ((f32, f32), u32)>>>
+renderer::engine: EngineHost: fn audio_open(&mut self, player: PlayerId, sample_rate: u32)
 renderer::engine: EngineHost: fn autofill_focus(&mut self, field: Option<rsm_protocol::autofill::AutofillField>)
 renderer::engine: EngineHost: fn cancel_fetch(&mut self, id: RequestId)
 renderer::engine: EngineHost: fn clipboard_write(&mut self, command_id: u32, text: &str)

@@ -128,7 +128,9 @@ impl Param {
             return;
         }
         // Mismo tiempo y mismo tipo: se sustituye.
-        if let Some(i) = self.events.iter().position(|e| e.time == ev.time && e.kind.same_type(&ev.kind)) {
+        // Solo los del mismo tiempo (busqueda binaria: insertar `n` eventos no cuesta `n^2`).
+        let lo = self.events.partition_point(|e| e.time < ev.time);
+        if let Some(i) = (lo..self.events.len()).take_while(|&i| self.events[i].time == ev.time).find(|&i| self.events[i].kind.same_type(&ev.kind)) {
             self.events[i] = ev;
             self.invalidate(i);
             return;
@@ -166,20 +168,24 @@ impl Param {
         if !finite {
             return Ok(());
         }
-        // Reglas de solapamiento con setValueCurveAtTime.
-        for e in &self.events {
-            if let Kind::Curve { duration, .. } = &e.kind
-                && time >= e.time
-                && time < e.time + duration
-            {
+        // Reglas de solapamiento con setValueCurveAtTime. Dentro de una curva no hay mas eventos
+        // (eso es lo que se impide), asi que la unica que puede contener `time` empieza en el
+        // ultimo tiempo con eventos que no pasa de `time`: basta mirar los de ese tiempo.
+        let at = self.events.partition_point(|e| e.time <= time);
+        if let Some(last) = at.checked_sub(1).map(|i| self.events[i].time) {
+            let covered = self.events[..at]
+                .iter()
+                .rev()
+                .take_while(|e| e.time == last)
+                .any(|e| matches!(&e.kind, Kind::Curve { duration, .. } if time >= e.time && time < e.time + duration));
+            if covered {
                 return Err(AutomationError::Overlap);
             }
         }
-        if let Kind::Curve { duration, .. } = &kind {
-            let end = time + duration;
-            if self.events.iter().any(|e| e.time > time && e.time < end) {
-                return Err(AutomationError::Overlap);
-            }
+        if let Kind::Curve { duration, .. } = &kind
+            && self.events.get(at).is_some_and(|e| e.time < time + duration)
+        {
+            return Err(AutomationError::Overlap);
         }
         let end_set = match &kind {
             Kind::Curve { values, duration } => values.last().map(|&v| (v, time + duration)),

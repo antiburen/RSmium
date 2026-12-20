@@ -588,9 +588,17 @@ pub trait Host {
         let _ = (sample_rate, channels);
         None
     }
-    /// Muestras entrelazadas para la salida `id`, al ritmo del reloj del contexto.
-    fn audio_write(&mut self, id: u32, samples: &[f32]) {
-        let _ = (id, samples);
+    /// Muestras entrelazadas para la salida `id`. Devuelve las tramas que acepto (las demas no
+    /// caben: el contexto va demasiado por delante).
+    fn audio_write(&mut self, id: u32, samples: &[f32]) -> usize {
+        let _ = id;
+        samples.len()
+    }
+    /// Segundos que ya ha sonado la salida `id` desde lo primero que acepto (el reloj del
+    /// dispositivo). `None` mientras no tenga dispositivo: el contexto sigue con el del `Host`.
+    fn audio_position(&mut self, id: u32) -> Option<f64> {
+        let _ = id;
+        None
     }
     /// Pausa (`suspend()`) o reanuda la salida: en pausa no consume ni suena.
     fn audio_pause(&mut self, id: u32, paused: bool) {

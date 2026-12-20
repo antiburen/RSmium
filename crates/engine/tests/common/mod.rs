@@ -84,6 +84,8 @@ pub struct Fake {
     /// Reproductores de los medios de la pagina ([`player`]) y lo que les pidio.
     pub media_calls: Vec<player::Call>,
     pub players: player::Players,
+    /// Salidas de Web Audio pedidas: (reproductor, frecuencia).
+    pub audio_opens: Vec<(u32, u32)>,
 }
 
 impl Fake {
@@ -119,6 +121,9 @@ impl Host for Fake {
     }
     fn media_open_mse(&mut self, player: u32) {
         self.media_calls.push(player::Call::OpenMse { player });
+    }
+    fn audio_open(&mut self, player: u32, sample_rate: u32) {
+        self.audio_opens.push((player, sample_rate));
     }
     fn media_source(&mut self, player: u32, request: MseRequest) {
         self.media_calls.push(player::Call::Source { player, request });

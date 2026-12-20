@@ -381,6 +381,22 @@ impl w::Host for Bridge {
         self.clock.ms()
     }
 
+    fn audio_open(&mut self, sample_rate: f32, channels: u32) -> Option<u32> {
+        self.view(None, |v, _| v.shared.media.borrow_mut().audio_open(sample_rate, channels))
+    }
+    fn audio_write(&mut self, id: u32, samples: &[f32]) -> usize {
+        self.view(0, |v, _| v.shared.media.borrow_mut().audio.write(id, samples))
+    }
+    fn audio_position(&mut self, id: u32) -> Option<f64> {
+        self.view(None, |v, _| v.shared.media.borrow().audio.position(id))
+    }
+    fn audio_pause(&mut self, id: u32, paused: bool) {
+        self.view((), |v, _| v.shared.media.borrow_mut().audio.pause(id, paused));
+    }
+    fn audio_close(&mut self, id: u32) {
+        self.view((), |v, _| v.shared.media.borrow_mut().audio.close(id));
+    }
+
     fn console(&mut self, l: w::ConsoleLevel, message: &str, source: &str, line: u32) {
         let mut q = self.q.borrow_mut();
         if q.console.len() >= MAX_CONSOLE {

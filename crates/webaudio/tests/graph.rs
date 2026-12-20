@@ -411,3 +411,30 @@ fn wav_round_trip_and_resample() {
         assert!((r.channels[0][2 * i] - a.channels[0][i]).abs() < 2e-3);
     }
 }
+
+/// Una entrada y un parametro admiten `MAX_FAN_IN` conexiones distintas; las demas se ignoran.
+#[test]
+fn fan_in_is_bounded() {
+    let mut g = Graph::new(SR, 1);
+    let sum = g.create(NodeKind::Gain).unwrap();
+    let carrier = g.create(NodeKind::ConstantSource).unwrap();
+    g.start(carrier, 0.0, 0.0, None);
+    let amp = g.create(NodeKind::Gain).unwrap();
+    g.connect(carrier, 0, amp, 0);
+    g.set_param_value(amp, 0, 0.0);
+    for _ in 0..MAX_FAN_IN + 100 {
+        let s = g.create(NodeKind::ConstantSource).unwrap();
+        g.start(s, 0.0, 0.0, None);
+        assert!(g.connect(s, 0, sum, 0));
+        assert!(g.connect_param(s, 0, amp, 0));
+    }
+    g.connect(sum, 0, Graph::DESTINATION, 0);
+    let a = render(&mut g, 1)[0][0];
+    assert_eq!(a, MAX_FAN_IN as f32);
+    // El parametro: 0 + una unidad por conexion.
+    let mut g2 = g;
+    g2.disconnect(sum, None, None, None);
+    g2.connect(amp, 0, Graph::DESTINATION, 0);
+    let b = render(&mut g2, 1)[0][0];
+    assert_eq!(b, MAX_FAN_IN as f32);
+}

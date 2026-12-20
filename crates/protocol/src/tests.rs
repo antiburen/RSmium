@@ -243,7 +243,21 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::WsClose { page: 1, doc: 2, socket: 3, code: Some(1000), reason: "adios".into() },
         ToBrowser::WsClose { page: 1, doc: 2, socket: 3, code: None, reason: String::new() },
         ToBrowser::WsAbort { page: 1, doc: 2, socket: 3 },
+        ToBrowser::AudioOpen { page: 1, doc: 2, player: 3, sample_rate: 48_000 },
     ]
+}
+
+/// Salida de Web Audio: frecuencia y anillo acotados.
+#[test]
+fn audio_output_is_validated() {
+    let open = |sample_rate| ToBrowser::AudioOpen { page: 1, doc: 2, player: 3, sample_rate };
+    assert!(open(3000).validate().is_ok() && open(768_000).validate().is_ok());
+    assert!(open(2999).validate().is_err() && open(768_001).validate().is_err() && open(0).validate().is_err());
+    let ring = |len| ToRenderer::MediaEvent { page: 1, doc: 2, player: 3, event: MediaEvent::AudioRing { handle: 9, len } };
+    assert!(ring(1 << 20).validate().is_ok());
+    assert!(ring(MAX_AUDIO_RING + 1).validate().is_err());
+    let m = ring(4096);
+    assert_eq!(ToRenderer::decode(&m.encode()).unwrap(), m);
 }
 
 #[test]

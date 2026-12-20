@@ -26,6 +26,11 @@ impl Delay {
         Delay { max_frames, len: max_frames + 2 * QUANTUM + 2, rings: Vec::new(), write: 0, channels: 1 }
     }
 
+    /// Bytes que se cuentan: lo reservado, y al menos dos canales (lo que reservara en cuanto suene).
+    pub(crate) fn bytes(&self) -> usize {
+        self.rings.len().max(2).min(MAX_DELAY_SAMPLES / self.len) * self.len * 4
+    }
+
     /// `connected`: la entrada tiene conexiones (si no, se mantiene el numero de canales para la cola).
     pub(crate) fn process(&mut self, rate: f64, time: &Param, input: &Bus, connected: bool, out: &mut Bus) {
         if connected {

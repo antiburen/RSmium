@@ -139,3 +139,51 @@ fn cross_origin_video_without_a_frame_still_taints() {
     let title = t.host.titles.last().cloned().unwrap_or_default();
     assert_eq!(title, "fin true|true|lee,sube|SecurityError,SecurityError");
 }
+
+/// La salida de un `AudioContext` es un reproductor mas: el motor la pide con un numero del mismo
+/// espacio que los de `<video>`, escribe sus muestras (en estereo) en el anillo que le da el
+/// navegador y, desde que tiene bloque de control, su reloj es el del mezclador.
+#[test]
+fn audio_context_output_goes_to_the_mixer_ring() {
+    use rsm_engine::MediaUpdate;
+    use rsm_media::element::Command;
+    use rsm_media::shared::{CONTROL_LEN, Control, LocalBytes, RingReader, ring_len};
+    use std::sync::Arc;
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body style='margin:0'><div style='width:50px;height:50px'></div></body>");
+    t.settle();
+    t.click(10, 10);
+    t.js("var c = new AudioContext({ sampleRate: 44100 }), o = c.createOscillator(); o.connect(c.destination); o.start(); c.state");
+    t.tick(30);
+    assert_eq!(t.host.audio_opens.len(), 1, "se pide una salida");
+    let (player, rate) = t.host.audio_opens[0];
+    assert_eq!(rate, 44_100);
+    assert!(t.host.media_calls.iter().any(|c| matches!(c, player::Call::Command { player: p, command: Command::Play } if *p == player)));
+    // El navegador da el bloque de control y el anillo.
+    let control = Arc::new(LocalBytes::new(CONTROL_LEN));
+    let ring = Arc::new(LocalBytes::new(ring_len(1 << 14)));
+    t.page.media_event(&mut t.host, player, MediaUpdate::Control(Box::new(control.clone())));
+    t.page.media_event(&mut t.host, player, MediaUpdate::AudioRing(Box::new(ring.clone())));
+    for _ in 0..5 {
+        t.tick(30);
+    }
+    let mut r = RingReader::new(ring.clone()).unwrap();
+    let (seg, _) = r.segment();
+    assert_eq!((seg.rate, seg.start), (44_100, 0));
+    let mut got = Vec::new();
+    let n = r.read(&mut got, 1 << 14);
+    assert!(n > 0 && got.iter().any(|s| s.abs() > 0.5), "suena el oscilador: {n}");
+    assert!(got.chunks(2).all(|f| f[0] == f[1]), "mono duplicado en los dos canales");
+    // El reloj del contexto es el del mezclador, por mucho tiempo que pase para la pagina (lo
+    // calculado antes de llegar el anillo no sono, pero ya paso: queda como desfase fijo).
+    let at = |t: &mut Test, s: f64| {
+        Control(control.clone()).set_clock(rsm_media::to_ticks(s), true);
+        t.tick(2000);
+        t.js("c.currentTime").parse::<f64>().unwrap()
+    };
+    let (t0, t1) = (at(&mut t, 0.25), at(&mut t, 0.75));
+    assert!((t1 - t0 - 0.5).abs() < 0.01, "{t0} {t1}");
+    t.js("c.close(); 0");
+    t.tick(30);
+    assert!(t.host.media_calls.iter().any(|c| matches!(c, player::Call::Close { player: p } if *p == player)));
+}

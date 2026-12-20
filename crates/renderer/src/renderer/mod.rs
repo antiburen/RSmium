@@ -457,6 +457,12 @@ impl EngineHost for PageCtx {
     fn media_open_mse(&mut self, player: PlayerId) {
         self.out.push(ToBrowser::MediaOpenMse { page: self.id, doc: self.doc, player });
     }
+    fn audio_open(&mut self, player: PlayerId, sample_rate: u32) {
+        let open = ToBrowser::AudioOpen { page: self.id, doc: self.doc, player, sample_rate };
+        if open.validate().is_ok() {
+            self.out.push(open);
+        }
+    }
     fn media_mse(&mut self, player: PlayerId, op: rsm_protocol::MseOp) {
         if op.is_valid() {
             self.out.push(ToBrowser::MediaMse { page: self.id, player, op });

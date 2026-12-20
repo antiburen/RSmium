@@ -36,6 +36,8 @@ pub struct Shared {
     pub audio: RefCell<Vec<String>>,
     pub audio_samples: Cell<usize>,
     pub audio_peak: Cell<f32>,
+    /// Reloj del "dispositivo" de la salida nula (segundos sonados), si lo tiene.
+    pub audio_clock: Cell<Option<f64>>,
     pub next_id: Cell<u64>,
     pub seed: Cell<u64>,
     pub threads: Arc<TestThreads>,
@@ -140,11 +142,15 @@ impl Host for TestHost {
         self.0.audio.borrow_mut().push(format!("open:{sample_rate}:{channels}"));
         self.0.audio_sink.get().then_some(1)
     }
-    fn audio_write(&mut self, id: u32, samples: &[f32]) {
+    fn audio_write(&mut self, id: u32, samples: &[f32]) -> usize {
         assert_eq!(id, 1);
         self.0.audio_samples.set(self.0.audio_samples.get() + samples.len());
         let peak = samples.iter().fold(self.0.audio_peak.get(), |m, x| m.max(x.abs()));
         self.0.audio_peak.set(peak);
+        samples.len() / 2
+    }
+    fn audio_position(&mut self, _id: u32) -> Option<f64> {
+        self.0.audio_clock.get()
     }
     fn audio_pause(&mut self, id: u32, paused: bool) {
         self.0.audio.borrow_mut().push(format!("pause:{id}:{paused}"));

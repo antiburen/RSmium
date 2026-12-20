@@ -583,6 +583,9 @@ impl e::Host for Bridge<'_> {
     fn media_open_mse(&mut self, player: u32) {
         self.0.media_open_mse(player);
     }
+    fn audio_open(&mut self, player: u32, sample_rate: u32) {
+        self.0.audio_open(player, sample_rate);
+    }
     fn media_source(&mut self, player: u32, r: e::MseRequest) {
         use e::MseRequest as R;
         match r {
@@ -779,10 +782,11 @@ fn media_update(ev: p::MediaEvent) -> Option<rsm_engine::MediaUpdate> {
     use p::MediaEvent as E;
     use rsm_engine::MediaUpdate as U;
     use rsm_media::element::Update as S;
-    let open = |handle: u64, len: usize| {
-        let shm = SharedMemory::open_received(SharedHandle(handle), len, SharedAccess::ReadOnly).ok()?;
+    let open_as = |handle: u64, len: usize, access| {
+        let shm = SharedMemory::open_received(SharedHandle(handle), len, access).ok()?;
         Some(Box::new(crate::media::Shm(shm)))
     };
+    let open = |handle: u64, len: usize| open_as(handle, len, SharedAccess::ReadOnly);
     Some(match ev {
         E::Control { handle } => U::Control(open(handle, rsm_media::shared::CONTROL_LEN)?),
         E::Frames { handle, len, width, height } => U::Frames { memory: open(handle, usize::try_from(len).ok()?)?, width, height },
@@ -797,6 +801,8 @@ fn media_update(ev: p::MediaEvent) -> Option<rsm_engine::MediaUpdate> {
         E::Error { code, message } => U::State(S::Error { code, message }),
         E::Origin { opaque } => U::Origin { opaque },
         E::Decoder { gpu } => U::Decoder { gpu },
+        // La escribe el renderer: es lo unico que abre con escritura.
+        E::AudioRing { handle, len } => U::AudioRing(open_as(handle, usize::try_from(len).ok()?, SharedAccess::ReadWrite)?),
     })
 }
 

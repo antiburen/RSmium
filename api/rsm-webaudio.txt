@@ -1,6 +1,7 @@
 # Interfaz publica de rsm-webaudio (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 AudioData.channels: Vec<Vec<f32>>,
 AudioData.sample_rate: f32
+AudioData:: fn bytes(&self) -> usize
 AudioData:: fn frames(&self) -> usize
 Automation::ExponentialRamp { value: f32, end_time: f64 }
 Automation::LinearRamp { value: f32, end_time: f64 }
@@ -42,6 +43,7 @@ Graph:: fn current_time(&self) -> f64
 Graph:: fn disconnect(&mut self, src: NodeId, output: Option<u32>, dst: Option<NodeId>, input: Option<u32>) -> bool
 Graph:: fn disconnect_param(&mut self, src: NodeId, output: Option<u32>, dst: NodeId, param: u32) -> bool
 Graph:: fn frequency_response(&self, id: NodeId, freqs: &[f32], mag: &mut [f32], phase: &mut [f32])
+Graph:: fn native_bytes(&self) -> usize
 Graph:: fn new(sample_rate: f32, destination_channels: u32) -> Graph
 Graph:: fn number_of_inputs(&self, id: NodeId) -> u32
 Graph:: fn number_of_outputs(&self, id: NodeId) -> u32
@@ -101,8 +103,13 @@ PannerSettings.ref_distance: f64
 PannerSettings.rolloff: f64
 PanningModel::EqualPower
 PanningModel::Hrtf
+Resampler:: fn fill(&self, ch: &[f32], first: usize, out: &mut [f32])
+Resampler:: fn new(from: f32, to: f32, len: usize) -> Option<Resampler>
+Resampler:: fn out_len(&self) -> usize
+Resampler:: fn taps(&self) -> usize
 analyser: const MAX_FFT_SIZE: usize
 const MAX_CHANNELS: u32
+const MAX_FAN_IN: usize
 const MAX_NODES: usize
 const MAX_PORTS: u32
 const MAX_SAMPLE_RATE: f32
@@ -122,13 +129,17 @@ enum OscType
 enum Oversample
 enum PanningModel
 filter: const MAX_IIR_COEFS: usize
+fn convolver_bytes(frames: usize, channels: usize) -> usize
+fn delay_bytes(max_time: f64, rate: f32) -> usize
 impl AudioData
 impl Default for PannerSettings
 impl Graph
+impl Resampler
 mod wav
 param: const MAX_EVENTS: usize
 resample: const MAX_RESAMPLED_SAMPLES: usize
 resample: fn resample(data: &AudioData, sample_rate: f32) -> AudioData
+resample: struct Resampler
 struct AudioData
 struct ChannelConfig
 struct Graph
@@ -139,10 +150,11 @@ use convolver::MAX_CONVOLVER_FRAMES
 use effects::{MAX_DELAY_FRAMES, MAX_DELAY_SAMPLES}
 use filter::MAX_IIR_COEFS
 use param::MAX_EVENTS
-use resample::{MAX_RESAMPLED_SAMPLES, resample}
+use resample::{MAX_RESAMPLED_SAMPLES, Resampler, resample}
 use wave::MAX_COEFFICIENTS
 wav: const MAX_CHUNKS: usize
 wav: const MAX_WAV_RATE: u32
 wav: const MAX_WAV_SAMPLES: usize
+wav: const MIN_WAV_RATE: u32
 wav: fn decode(bytes: &[u8]) -> Option<AudioData>
 wave: const MAX_COEFFICIENTS: usize

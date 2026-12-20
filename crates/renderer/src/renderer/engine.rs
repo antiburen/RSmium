@@ -185,6 +185,8 @@ pub trait EngineHost {
     fn media_close(&mut self, player: PlayerId);
     /// Reproductor de un `MediaSource` de la pagina, y lo que este le pasa.
     fn media_open_mse(&mut self, player: PlayerId);
+    /// Salida de un `AudioContext`, como reproductor `player`.
+    fn audio_open(&mut self, player: PlayerId, sample_rate: u32);
     fn media_mse(&mut self, player: PlayerId, op: rsm_protocol::MseOp);
     /// Un video pasa a ocupar toda la pantalla, o deja de hacerlo.
     fn set_fullscreen(&mut self, on: bool);

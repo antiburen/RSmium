@@ -1382,6 +1382,7 @@ impl Processes {
             | B::Fetch { page, doc, .. }
             | B::MediaOpen { page, doc, .. }
             | B::MediaOpenMse { page, doc, .. }
+            | B::AudioOpen { page, doc, .. }
             | B::HistoryGo { page, doc, .. }
             | B::Reload { page, doc, .. }
             | B::SameDocumentNavigation { page, doc, .. }
@@ -1781,6 +1782,9 @@ impl Processes {
                 self.media.open_mse(host_id, (page, doc), player, h.process.clone(), h.chan.clone(), !p.net.incognito);
             }
             B::MediaMse { player, op, .. } => self.media.mse(page, player, op),
+            // Pendiente de llevarla al mezclador (docs/estado/webaudio.md): sin anillo, el
+            // contexto sigue con su propio reloj y no suena.
+            B::AudioOpen { .. } => {}
             B::MediaCommand { player, command, .. } => self.media.command(page, player, command),
             B::MediaClose { player, .. } => self.media.close(page, player),
             // Entrar exige un gesto reciente del usuario en esa pagina; salir, no.

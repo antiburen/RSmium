@@ -60,15 +60,33 @@ pub const NAMES: &[&str] = &[
 pub const MAX_CONTEXTS: usize = 64;
 /// Lo que se calcula por delante del reloj en un contexto en marcha (segundos).
 pub const LEAD: f64 = 0.05;
-/// Lo que se recupera de una vez si el calculo se quedo atras (una pagina ocupada o dormida); mas
-/// alla, lo perdido no se calcula y el grafo sigue desde ahora.
+/// Audio que calcula como mucho una tarea del reloj (segundos): un retraso se recupera en varias.
+pub const MAX_PUMP: f64 = 2.0 * LEAD;
+/// Retraso del calculo que se recupera (segundos). Si el grafo va mas lento que el tiempo real o
+/// la pagina estuvo ocupada mas que esto, lo que falta no se calcula: queda un hueco y el grafo
+/// sigue desde ahora, con el reloj en su sitio.
 pub const MAX_CATCH_UP: f64 = 2.0;
+/// Tiempo de CPU de una tarea de calculo (del reloj o sin conexion): al pasarlo, el resto queda
+/// para la tarea siguiente. No hace falta para acotar el trabajo (lo acotan `MAX_PUMP` y
+/// `MAX_RENDER_CHUNK`); evita que un grafo caro bloquee la pagina.
+pub const RENDER_BUDGET: std::time::Duration = std::time::Duration::from_millis(15);
 /// Tramas por llamada de `render` (contexto sin conexion): el resto, en otra tarea.
 pub const MAX_RENDER_CHUNK: usize = 1 << 15;
 /// Bytes que acepta `decodeAudioData`.
 pub const MAX_DECODE_BYTES: usize = 256 << 20;
 /// Muestras de una `AudioBuffer` que se copian al grafo de una vez.
 pub const MAX_BUFFER_SAMPLES: usize = 1 << 28;
+/// Lo que cuenta un DelayNode contra `MAX_NATIVE_BYTES`.
+pub use rsm_webaudio::delay_bytes;
+
+/// Memoria propia de Web Audio por pagina: muestras de los buffers que usan los nodos, respuestas
+/// de los convolvers, lineas de retardo y decodificaciones en curso. La de los `Float32Array` la
+/// cuenta el tope del motor JS.
+pub const MAX_NATIVE_BYTES: usize = 512 << 20;
+/// Decodificaciones a la vez (las demas esperan su turno en `audio.js`).
+pub const MAX_DECODE_JOBS: usize = 4;
+/// Trabajo (muestras de entrada miradas) de un paso de remuestreo de `decodeAudioData`.
+pub const DECODE_STEP_WORK: usize = 1 << 22;
 /// Elementos de las listas que llegan de `audio.js` (canales, coeficientes, frecuencias).
 const MAX_LIST: usize = 1 << 16;
 
@@ -87,13 +105,34 @@ struct Ctx {
     /// Fuentes que acabaron, con la trama del calculo en que acabaron: `ended` sale cuando el reloj
     /// llega alli (lo calculado por delante aun no ha sonado).
     ended: Vec<(u64, NodeId)>,
+    /// Reloj del dispositivo, si la salida lo tiene: trama del grafo de lo primero que acepto, y
+    /// tramas que no cupieron (no suenan, pero el grafo ya las calculo).
+    device_start: Option<u64>,
+    dropped: u64,
+    /// Tramas sonadas segun el dispositivo en la ultima consulta.
+    device_played: Option<u64>,
 }
 
 impl Ctx {
+    /// Pregunta al integrador cuanto ha sonado la salida: con dispositivo, ese es el reloj.
+    fn sync_device(&mut self, cx: &Cx) {
+        let (Some(o), true) = (self.out, self.running) else { return };
+        // Antes de lo primero que acepte, no ha sonado nada del grafo.
+        let start = self.device_start.unwrap_or(self.graph.current_frame());
+        let rate = f64::from(self.graph.sample_rate());
+        self.device_played = cx
+            .with_host(|h, _| h.audio_position(o))
+            .filter(|p| p.is_finite() && *p >= 0.0)
+            .map(|p| start.saturating_add((p * rate) as u64).saturating_add(self.dropped));
+    }
+
     /// Tramas que ya deberian haber sonado.
     fn played(&self, now_ms: f64) -> u64 {
         if !self.running {
             return self.base_frames;
+        }
+        if let Some(d) = self.device_played {
+            return d;
         }
         let elapsed = ((now_ms - self.base_ms).max(0.0) / 1000.0 * f64::from(self.graph.sample_rate())) as u64;
         self.base_frames.saturating_add(elapsed)
@@ -104,40 +143,67 @@ impl Ctx {
 struct State {
     ctxs: HashMap<u32, Ctx>,
     next: u32,
+    /// Muestras de cada `AudioBuffer` (numero de `audio.js`) tal como se dieron al grafo, con la
+    /// huella de su contenido: asignar el mismo buffer a muchos nodos comparte una copia.
+    bufs: HashMap<u32, (u64, Arc<rsm_webaudio::AudioData>)>,
+    next_buf: u32,
+    /// Decodificaciones en curso.
+    jobs: HashMap<u32, Job>,
+    next_job: u32,
+}
+
+/// `decodeAudioData` a medias: lo decodificado y cuanto se ha remuestreado ya.
+struct Job {
+    data: rsm_webaudio::AudioData,
+    resampler: Option<rsm_webaudio::Resampler>,
+    frames: usize,
+    pos: usize,
+}
+
+impl State {
+    /// Memoria propia de la pagina (bytes): grafos, copias de buffers y decodificaciones.
+    fn native(&mut self) -> usize {
+        // Lo que ya no usa ningun nodo se suelta.
+        self.bufs.retain(|_, (_, d)| Arc::strong_count(d) > 1);
+        let graphs: usize = self.ctxs.values().map(|c| c.graph.native_bytes()).sum();
+        graphs + self.jobs.values().map(|j| j.data.bytes()).sum::<usize>()
+    }
+
+    /// Error si `more` bytes no caben en `MAX_NATIVE_BYTES`.
+    fn reserve(&mut self, cx: &Cx, rt: &mut Runtime, more: usize) -> Res<()> {
+        if self.native().saturating_add(more) > MAX_NATIVE_BYTES {
+            return Err(dom_err(cx, rt, "NotSupportedError", "Not enough memory for the audio data."));
+        }
+        Ok(())
+    }
 }
 
 type Prim = Box<dyn Fn(&Rc<Cx>, &mut Runtime, &CallInfo, &RefCell<State>) -> Res<Value>>;
 
 // ---- instalacion ----
 
-/// Accesores perezosos de los nombres globales: `audio.js` se evalua al primer uso.
+/// Accesores perezosos de los nombres globales: `audio.js` se evalua al primer uso, con los
+/// primordiales que `audio_boot.js` captura ahora (antes de cualquier script de la pagina).
 #[doc(hidden)] // interno de rsm-webapi
 pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let c = cx.clone();
     let done = Rc::new(Cell::new(false));
-    let inst = rt.new_function("", 0, move |rt, _| {
+    let inst = rt.new_function("", 1, move |rt, call| {
         if !done.replace(true) {
-            ensure(&c, rt)?;
+            ensure(&c, rt, call.arg(0))?;
         }
         Ok(Value::UNDEFINED)
     });
-    let boot = rt
-        .eval(
-            "(function (install, names) { 'use strict'; const g = globalThis, dp = Object.defineProperty, p = Object.getPrototypeOf(g); if (p === null || p === Object.prototype) return;\
-             for (let i = 0; i < names.length; i++) { const n = names[i];\
-               dp(p, n, { get() { install(); return g[n]; }, set(v) { dp(g, n, { value: v, writable: true, configurable: true, enumerable: false }); },\
-                 enumerable: false, configurable: true }); } })",
-            "rsm:audio-boot",
-        )
-        .map_err(|e| cx.jerr(e))?;
+    let boot = rt.eval(include_str!("audio_boot.js"), "rsm:audio-boot").map_err(|e| cx.jerr(e))?;
     let names: Vec<Value> = NAMES.iter().map(|n| rt.string(n)).collect::<Result<_, _>>()?;
     let arr = rt.array(&names)?;
     call(cx, rt, boot, Value::UNDEFINED, &[inst, arr])?;
     Ok(())
 }
 
-/// Evalua `audio.js` y le da las primitivas.
-fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
+/// Evalua `audio.js` y le da las primitivas y los primordiales.
+fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, primordials: Value) -> Res<()> {
+    let keep_p = rt.root(primordials);
     let init = rt.eval(include_str!("audio.js"), "rsm:audio").map_err(|e| cx.jerr(e))?;
     let n = rt.object();
     let keep = rt.root(n);
@@ -147,8 +213,8 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         let v = rt.new_function(name, arity, move |rt, call| f(&c, rt, call, &s));
         rt.set_property(n, name, v).map_err(|e| cx.jerr(e))?;
     }
-    call(cx, rt, init, Value::UNDEFINED, &[n])?;
-    drop(keep);
+    call(cx, rt, init, Value::UNDEFINED, &[n, primordials])?;
+    drop((keep, keep_p));
     Ok(())
 }
 
@@ -193,27 +259,64 @@ fn nums(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Vec<f64>> {
     list.into_iter().map(|x| to_num(cx, rt, x)).collect()
 }
 
-/// Canales (`Float32Array` de la misma longitud) de una `AudioBuffer` de `audio.js`.
-fn audio_data(cx: &Cx, rt: &mut Runtime, rate: Value, chans: Value) -> Res<Option<Arc<rsm_webaudio::AudioData>>> {
+/// Muestras (todos los canales) que admite una `AudioBuffer` que llega al lado nativo.
+fn buffer_fits(samples: usize) -> bool {
+    samples <= MAX_BUFFER_SAMPLES
+}
+
+/// Bytes que acepta `decodeAudioData`.
+fn decodable(len: usize) -> bool {
+    len <= MAX_DECODE_BYTES
+}
+
+/// Huella del contenido de unos canales (FNV-1a de 64 bits sobre palabras de 8 bytes).
+fn fingerprint(rate: f64, chans: &[&[u8]]) -> u64 {
+    let mut h = 0xCBF2_9CE4_8422_2325u64;
+    let mut mix = |w: u64| h = (h ^ w).wrapping_mul(0x0000_0100_0000_01B3);
+    mix(rate.to_bits());
+    for c in chans {
+        mix(c.len() as u64);
+        let (words, rest) = c.as_chunks::<8>();
+        for w in words {
+            mix(u64::from_le_bytes(*w));
+        }
+        for b in rest {
+            mix(u64::from(*b));
+        }
+    }
+    h
+}
+
+/// Muestras de la `AudioBuffer` `key` de `audio.js` (canales `Float32Array` de la misma longitud),
+/// compartidas mientras su contenido no cambie. La copia nueva cuenta contra `MAX_NATIVE_BYTES`.
+fn audio_data(cx: &Cx, rt: &mut Runtime, st: &RefCell<State>, key: Value, rate: Value, chans: Value) -> Res<Option<Arc<rsm_webaudio::AudioData>>> {
     if !chans.is_object() {
         return Ok(None);
     }
     let list = list_from(cx, rt, chans, rsm_webaudio::MAX_CHANNELS as usize)?;
-    let mut channels = Vec::with_capacity(list.len());
-    let mut total = 0usize;
-    for c in list {
-        let Some(d) = f32s(rt, c) else { return Ok(None) };
-        total = total.saturating_add(d.len());
-        if total > MAX_BUFFER_SAMPLES {
-            return Err(dom_err(cx, rt, "NotSupportedError", "The buffer is too large."));
-        }
-        channels.push(d);
-    }
     let sample_rate = num(rate) as f32;
-    if channels.is_empty() || !(sample_rate.is_finite() && sample_rate > 0.0) {
+    if list.is_empty() || !(sample_rate.is_finite() && sample_rate > 0.0) || list.iter().any(|c| rt.typed_array_type(*c) != Some("Float32Array")) {
         return Ok(None);
     }
-    Ok(Some(Arc::new(rsm_webaudio::AudioData { sample_rate, channels })))
+    let total: usize = list.iter().map(|c| rt.buffer_bytes(*c).map_or(0, |b| b.len() / 4)).sum();
+    if !buffer_fits(total) {
+        return Err(dom_err(cx, rt, "NotSupportedError", "The buffer is too large."));
+    }
+    let bytes: Vec<&[u8]> = list.iter().map(|c| rt.buffer_bytes(*c).unwrap_or(&[])).collect();
+    let print = fingerprint(f64::from(sample_rate), &bytes);
+    let key = u(key);
+    if let Some((p, d)) = st.borrow().bufs.get(&key)
+        && *p == print
+    {
+        return Ok(Some(d.clone()));
+    }
+    st.borrow_mut().reserve(cx, rt, total * 4)?;
+    let channels = list.iter().map(|c| f32s(rt, *c).unwrap_or_default()).collect();
+    let d = Arc::new(rsm_webaudio::AudioData { sample_rate, channels });
+    if key != 0 {
+        st.borrow_mut().bufs.insert(key, (print, d.clone()));
+    }
+    Ok(Some(d))
 }
 
 fn kind_of(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> Res<Option<NodeKind>> {
@@ -254,18 +357,18 @@ fn ended_list(rt: &mut Runtime, ids: Vec<NodeId>) -> Res<Value> {
 /// final ya alcanzo el reloj.
 fn pump(cx: &Cx, c: &mut Ctx) -> Vec<NodeId> {
     let now = cx.now();
+    c.sync_device(cx);
     if c.running {
         let rate = f64::from(c.graph.sample_rate());
-        let played = c.played(now);
-        if played > c.graph.current_frame() + (MAX_CATCH_UP * rate) as u64 {
-            // Lo perdido no se calcula: el grafo sigue desde aqui, con el reloj en su sitio.
-            let skip = played - c.graph.current_frame();
-            c.base_frames = c.base_frames.saturating_sub(skip);
+        if c.device_played.is_none() && c.played(now) > c.graph.current_frame() + (MAX_CATCH_UP * rate) as u64 {
+            (c.base_ms, c.base_frames) = (now, c.graph.current_frame());
         }
-        let target = c.played(now) + (LEAD * rate) as u64;
+        let first = c.graph.current_frame();
+        let target = (c.played(now) + (LEAD * rate) as u64).min(first + (MAX_PUMP * rate) as u64);
         let ch = c.channels as usize;
+        let start = std::time::Instant::now();
         c.scratch.clear();
-        while c.graph.current_frame() < target {
+        while c.graph.current_frame() < target && start.elapsed() < RENDER_BUDGET {
             let q = c.graph.render_quantum();
             if c.out.is_some() {
                 for i in 0..QUANTUM {
@@ -280,7 +383,10 @@ fn pump(cx: &Cx, c: &mut Ctx) -> Vec<NodeId> {
         if let Some(o) = c.out
             && !c.scratch.is_empty()
         {
-            cx.with_host(|h, _| h.audio_write(o, &c.scratch));
+            let frames = c.scratch.len() / ch.max(1);
+            let taken = cx.with_host(|h, _| h.audio_write(o, &c.scratch)).min(frames);
+            c.device_start.get_or_insert(first);
+            c.dropped += (frames - taken) as u64;
         }
     }
     let played = c.played(now);
@@ -311,8 +417,23 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                 s.next = s.next.wrapping_add(1).max(1);
                 let id = s.next;
                 let graph = Graph::new(rate, channels);
-                s.ctxs
-                    .insert(id, Ctx { graph, channels, live, out: None, running: false, base_ms: 0.0, base_frames: 0, scratch: Vec::new(), ended: Vec::new() });
+                s.ctxs.insert(
+                    id,
+                    Ctx {
+                        graph,
+                        channels,
+                        live,
+                        out: None,
+                        running: false,
+                        base_ms: 0.0,
+                        base_frames: 0,
+                        scratch: Vec::new(),
+                        ended: Vec::new(),
+                        device_start: None,
+                        dropped: 0,
+                        device_played: None,
+                    },
+                );
                 Ok(Value::number(f64::from(id)))
             }),
         ),
@@ -321,6 +442,10 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             5,
             Box::new(|cx, rt, c, st| {
                 let Some(k) = kind_of(cx, rt, c)? else { return Ok(Value::number(-1.0)) };
+                if let NodeKind::Delay { max_time } = k {
+                    let rate = with(st, c.arg(0), |x| x.graph.sample_rate()).unwrap_or(48_000.0);
+                    st.borrow_mut().reserve(cx, rt, rsm_webaudio::delay_bytes(max_time, rate))?;
+                }
                 Ok(Value::number(with(st, c.arg(0), |x| x.graph.create(k)).flatten().map_or(-1.0, f64::from)))
             }),
         ),
@@ -460,9 +585,9 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
         ),
         (
             "buffer",
-            4,
+            5,
             Box::new(|cx, rt, c, st| {
-                let d = audio_data(cx, rt, c.arg(2), c.arg(3))?;
+                let d = audio_data(cx, rt, st, c.arg(4), c.arg(2), c.arg(3))?;
                 with(st, c.arg(0), |x| x.graph.set_buffer(u(c.arg(1)), d));
                 Ok(Value::UNDEFINED)
             }),
@@ -573,9 +698,15 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
         ),
         (
             "convolver",
-            5,
+            6,
             Box::new(|cx, rt, c, st| {
-                let d = audio_data(cx, rt, c.arg(2), c.arg(3))?;
+                let d = audio_data(cx, rt, st, c.arg(5), c.arg(2), c.arg(3))?;
+                if let Some(d) = &d {
+                    // Lo que ocupara la respuesta, a la frecuencia del contexto.
+                    let rate = with(st, c.arg(0), |x| x.graph.sample_rate()).unwrap_or(d.sample_rate);
+                    let frames = (d.frames() as f64 * f64::from(rate) / f64::from(d.sample_rate)).ceil() as usize;
+                    st.borrow_mut().reserve(cx, rt, rsm_webaudio::convolver_bytes(frames, d.channels.len()))?;
+                }
                 let norm = rt.to_boolean(c.arg(4));
                 with(st, c.arg(0), |x| x.graph.set_convolver(u(c.arg(1)), d, norm));
                 Ok(Value::UNDEFINED)
@@ -614,6 +745,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             Box::new(|cx, _, c, st| {
                 let now = cx.now();
                 let t = with(st, c.arg(0), |x| {
+                    x.sync_device(cx);
                     if !x.live {
                         // Sin conexion: lo calculado.
                         return x.graph.current_time();
@@ -649,6 +781,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                     cx.with_host(|h, _| h.audio_pause(o, false));
                 }
                 (x.running, x.base_ms, x.base_frames) = (true, now, x.graph.current_frame());
+                x.device_played = None;
                 Ok(Value::TRUE)
             }),
         ),
@@ -659,6 +792,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                 let now = cx.now();
                 with(st, c.arg(0), |x| {
                     if x.running {
+                        x.sync_device(cx);
                         x.base_frames = x.played(now).min(x.graph.current_frame());
                         x.running = false;
                         if let Some(o) = x.out {
@@ -698,9 +832,11 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                 let at = u(c.arg(3)) as usize;
                 let outs = list_from(cx, rt, c.arg(2), rsm_webaudio::MAX_CHANNELS as usize)?;
                 let mut data: Vec<Vec<f32>> = vec![Vec::with_capacity(frames); outs.len()];
-                let ended = with(st, c.arg(0), |x| {
+                let start = std::time::Instant::now();
+                let (done, ended) = with(st, c.arg(0), |x| {
                     let mut done = 0;
-                    while done < frames {
+                    // Al pasar el presupuesto, el resto en otra tarea (siempre al menos un cuanto).
+                    while done < frames && (done == 0 || start.elapsed() < RENDER_BUDGET) {
                         let q = x.graph.render_quantum();
                         let n = (frames - done).min(QUANTUM);
                         for (k, d) in data.iter_mut().enumerate() {
@@ -708,9 +844,12 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                         }
                         done += n;
                     }
-                    x.graph.take_ended()
+                    (done, x.graph.take_ended())
                 })
-                .unwrap_or_default();
+                .unwrap_or((frames, Vec::new()));
+                // Primero las tramas calculadas; detras, las fuentes que acabaron.
+                let mut list = vec![Value::number(done as f64)];
+                list.extend(ended.into_iter().map(|i| Value::number(f64::from(i))));
                 for (o, d) in outs.into_iter().zip(&data) {
                     if rt.typed_array_type(o) != Some("Float32Array") {
                         continue;
@@ -721,7 +860,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                         }
                     }
                 }
-                ended_list(rt, ended)
+                Ok(rt.array(&list)?)
             }),
         ),
         (
@@ -744,18 +883,80 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
         (
             "decode",
             2,
-            Box::new(|cx, rt, c, _| {
-                let Some(bytes) = rt.buffer_bytes(c.arg(0)).filter(|b| b.len() <= MAX_DECODE_BYTES).map(<[u8]>::to_vec) else { return Ok(Value::NULL) };
-                let Some(d) = rsm_webaudio::wav::decode(&bytes) else { return Ok(Value::NULL) };
-                let rate = num(c.arg(1)) as f32;
-                let d = if rate.is_finite() && rate > 0.0 && rate != d.sample_rate { rsm_webaudio::resample(&d, rate) } else { d };
-                let mut out = vec![Value::number(f64::from(d.sample_rate))];
-                for ch in &d.channels {
-                    let bytes: Vec<u8> = ch.iter().flat_map(|v| v.to_le_bytes()).collect();
-                    let ab = rt.array_buffer(&bytes).map_err(|e| cx.jerr(e))?;
-                    out.push(ab);
+            Box::new(|_, rt, c, st| {
+                // Decodifica (WAV) y prepara el remuestreo, que se hace por pasos con `decodestep`.
+                // Devuelve [numero, frecuencia, tramas, canales], -1 si hay que esperar turno o
+                // null si no se puede decodificar.
+                if st.borrow().jobs.len() >= MAX_DECODE_JOBS {
+                    return Ok(Value::number(-1.0));
                 }
-                Ok(rt.array(&out)?)
+                let Some(d) = rt.buffer_bytes(c.arg(0)).filter(|b| decodable(b.len())).and_then(rsm_webaudio::wav::decode) else {
+                    return Ok(Value::NULL);
+                };
+                let rate = num(c.arg(1)) as f32;
+                let resampler =
+                    (rate.is_finite() && rate > 0.0 && rate != d.sample_rate).then(|| rsm_webaudio::Resampler::new(d.sample_rate, rate, d.frames())).flatten();
+                let frames = resampler.map_or(d.frames(), |r| r.out_len());
+                let nch = d.channels.len();
+                // La salida no pasa de lo que admite una `AudioBuffer`; la copia decodificada cuenta.
+                if frames == 0 || !buffer_fits(frames.saturating_mul(nch)) || st.borrow_mut().native().saturating_add(d.bytes()) > MAX_NATIVE_BYTES {
+                    return Ok(Value::NULL);
+                }
+                let out_rate = if resampler.is_some() { rate } else { d.sample_rate };
+                let mut s = st.borrow_mut();
+                s.next_job = s.next_job.wrapping_add(1).max(1);
+                let id = s.next_job;
+                s.jobs.insert(id, Job { data: d, resampler, frames, pos: 0 });
+                drop(s);
+                let v = [f64::from(id), f64::from(out_rate), frames as f64, nch as f64].map(Value::number);
+                Ok(rt.array(&v)?)
+            }),
+        ),
+        (
+            "decodestep",
+            2,
+            Box::new(|cx, rt, c, st| {
+                // Un paso de la decodificacion `id` en los canales (`Float32Array` de `tramas`):
+                // true al acabar, false si queda, null si no existe o los canales no valen.
+                let id = u(c.arg(0));
+                let outs = list_from(cx, rt, c.arg(1), rsm_webaudio::MAX_CHANNELS as usize)?;
+                let mut s = st.borrow_mut();
+                let Some(job) = s.jobs.get_mut(&id) else { return Ok(Value::NULL) };
+                if outs.len() != job.data.channels.len()
+                    || outs.iter().any(|o| rt.typed_array_type(*o) != Some("Float32Array") || rt.buffer_bytes(*o).map_or(0, |b| b.len() / 4) != job.frames)
+                {
+                    s.jobs.remove(&id);
+                    return Ok(Value::NULL);
+                }
+                // Tramas de este paso: acotadas por el trabajo (muestras de entrada que mira cada una).
+                let taps = job.resampler.map_or(1, |r| r.taps());
+                let n = (DECODE_STEP_WORK / (taps * outs.len()).max(1)).max(1).min(job.frames - job.pos);
+                let mut tmp = vec![0.0f32; n];
+                for (o, ch) in outs.iter().zip(&job.data.channels) {
+                    match &job.resampler {
+                        Some(r) => r.fill(ch, job.pos, &mut tmp),
+                        None => tmp.copy_from_slice(&ch[job.pos..job.pos + n]),
+                    }
+                    if let Some(b) = rt.buffer_bytes_mut(*o) {
+                        for (d, v) in b.as_chunks_mut::<4>().0[job.pos..job.pos + n].iter_mut().zip(&tmp) {
+                            *d = v.to_le_bytes();
+                        }
+                    }
+                }
+                job.pos += n;
+                let done = job.pos >= job.frames;
+                if done {
+                    s.jobs.remove(&id);
+                }
+                Ok(Value::boolean(done))
+            }),
+        ),
+        (
+            "decodedrop",
+            1,
+            Box::new(|_, _, c, st| {
+                st.borrow_mut().jobs.remove(&u(c.arg(0)));
+                Ok(Value::UNDEFINED)
             }),
         ),
         (
@@ -773,6 +974,16 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             }),
         ),
         (
+            "event",
+            2,
+            Box::new(|cx, rt, c, _| {
+                // Evento simple de confianza, creado aqui: nada de la pagina interviene.
+                let ty = to_str(cx, rt, c.arg(1))?;
+                crate::events::fire_at(cx, rt, c.arg(0), &ty, false, false)?;
+                Ok(Value::UNDEFINED)
+            }),
+        ),
+        (
             "warn",
             1,
             Box::new(|cx, rt, c, _| {
@@ -783,6 +994,15 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
         ),
         ("int", 1, Box::new(|_, _, c, _| Ok(n32(c.arg(0))))),
         (
+            "bufkey",
+            0,
+            Box::new(|_, _, _, st| {
+                let mut s = st.borrow_mut();
+                s.next_buf = s.next_buf.wrapping_add(1).max(1);
+                Ok(Value::number(f64::from(s.next_buf)))
+            }),
+        ),
+        (
             "get",
             2,
             Box::new(|cx, rt, c, _| {
@@ -791,4 +1011,29 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             }),
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Los topes que las pruebas de la ventana no alcanzan (piden mas memoria de la que tiene su
+    /// motor JS): en el borde.
+    #[test]
+    fn limits_at_the_edge() {
+        assert!(buffer_fits(MAX_BUFFER_SAMPLES) && !buffer_fits(MAX_BUFFER_SAMPLES + 1));
+        assert!(decodable(MAX_DECODE_BYTES) && !decodable(MAX_DECODE_BYTES + 1));
+    }
+
+    #[test]
+    fn fingerprint_sees_every_sample_and_the_rate() {
+        let a = [0u8; 17];
+        let mut b = a;
+        b[16] = 1;
+        let c = [0u8; 16];
+        assert_ne!(fingerprint(48000.0, &[&a]), fingerprint(48000.0, &[&b]));
+        assert_ne!(fingerprint(48000.0, &[&a]), fingerprint(44100.0, &[&a]));
+        assert_ne!(fingerprint(48000.0, &[&c, &c]), fingerprint(48000.0, &[&a[..15], &a]));
+        assert_eq!(fingerprint(48000.0, &[&a]), fingerprint(48000.0, &[&a]));
+    }
 }

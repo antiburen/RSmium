@@ -57,6 +57,8 @@ pub enum MediaUpdate {
         gpu: bool,
     },
     State(Update),
+    /// Anillo de muestras de una salida de Web Audio (lectura y escritura).
+    AudioRing(Box<dyn SharedBytes>),
 }
 
 /// Orden pendiente para el anfitrion.
@@ -135,6 +137,8 @@ pub(crate) struct Medias {
     resized: Vec<NodeId>,
     /// Video a pantalla completa.
     pub full: Option<NodeId>,
+    /// Salidas de los `AudioContext`, con numeros de reproductor de este mismo espacio.
+    pub audio: crate::webaudio::Outputs,
 }
 
 fn is_media(doc: &Document, n: NodeId) -> bool {
@@ -150,6 +154,15 @@ fn assumed() -> Formats {
 impl Medias {
     pub fn new(formats: Option<Formats>) -> Medias {
         Medias { formats, ..Medias::default() }
+    }
+
+    /// Salida para un `AudioContext`: un numero de reproductor nuevo.
+    pub fn audio_open(&mut self, rate: f32, channels: u32) -> Option<u32> {
+        let player = self.next.wrapping_add(1).max(1);
+        self.audio.open(player, rate, channels).then(|| {
+            self.next = player;
+            player
+        })
     }
 
     pub fn formats(&self) -> Formats {
@@ -513,8 +526,17 @@ impl Doc {
         let base = self.view.shared.base();
         let doc = self.dom.doc();
         let mut g = self.view.shared.media.borrow_mut();
+        if g.audio.owns(player) {
+            match u {
+                MediaUpdate::Control(mem) => g.audio.set_control(player, mem),
+                MediaUpdate::AudioRing(mem) => g.audio.set_ring(player, mem),
+                _ => {}
+            }
+            return;
+        }
         let Some(n) = g.map.iter().find(|(_, m)| m.player == Some(player)).map(|(n, _)| *n) else { return };
         match u {
+            MediaUpdate::AudioRing(_) => {}
             MediaUpdate::Control(mem) => {
                 if let Some(m) = g.map.get_mut(&n) {
                     m.control = Some(Control(mem)).filter(Control::valid);
@@ -669,10 +691,18 @@ impl Doc {
                 g.with(doc, n, &base, |e, m, _, _| e.stable(m));
             }
         }
-        let (orders, notices, resized) = {
+        let (orders, notices, resized, audio) = {
             let mut g = self.view.shared.media.borrow_mut();
-            (std::mem::take(&mut g.orders), std::mem::take(&mut g.notices), std::mem::take(&mut g.resized))
+            (std::mem::take(&mut g.orders), std::mem::take(&mut g.notices), std::mem::take(&mut g.resized), std::mem::take(&mut g.audio.orders))
         };
+        for o in audio {
+            use crate::webaudio::AudioOrder as A;
+            match o {
+                A::Open { player, rate } => host.audio_open(player, rate),
+                A::Play(p, on) => host.media_command(p, if on { Command::Play } else { Command::Pause }),
+                A::Close(p) => host.media_close(p),
+            }
+        }
         for o in orders {
             match o {
                 Order::Open { player, node, url, cors, mime } => {

@@ -26,7 +26,7 @@ pub use convolver::MAX_CONVOLVER_FRAMES;
 pub use effects::{MAX_DELAY_FRAMES, MAX_DELAY_SAMPLES};
 pub use filter::MAX_IIR_COEFS;
 pub use param::MAX_EVENTS;
-pub use resample::{MAX_RESAMPLED_SAMPLES, resample};
+pub use resample::{MAX_RESAMPLED_SAMPLES, Resampler, resample};
 pub use wave::MAX_COEFFICIENTS;
 
 use graph::{Constraint, Node, Quantum, State};
@@ -42,6 +42,9 @@ pub const MIN_SAMPLE_RATE: f32 = 3000.0;
 pub const MAX_SAMPLE_RATE: f32 = 768_000.0;
 /// Nodos como maximo por grafo (incluidos el destino y el oyente); `create` devuelve None a partir de ahi.
 pub const MAX_NODES: usize = 1 << 16;
+/// Conexiones como maximo de una entrada o un parametro; las demas se ignoran. Comprobar que una
+/// conexion no esta repetida recorre la lista: sin tope, conectar `n` nodos costaria `n^2`.
+pub const MAX_FAN_IN: usize = 1 << 12;
 /// Entradas o salidas como maximo de un nodo (divisor, mezclador, nodos silenciosos).
 pub const MAX_PORTS: u32 = 32;
 
@@ -79,6 +82,21 @@ impl AudioData {
     pub fn frames(&self) -> usize {
         self.channels.iter().map(Vec::len).min().unwrap_or(0)
     }
+
+    /// Bytes de las muestras.
+    pub fn bytes(&self) -> usize {
+        self.channels.iter().map(|c| c.len() * 4).sum()
+    }
+}
+
+/// Bytes que ocuparia un ConvolverNode con una respuesta de `frames` tramas y `channels` canales.
+pub fn convolver_bytes(frames: usize, channels: usize) -> usize {
+    convolver::Convolver::bytes_for(frames, channels)
+}
+
+/// Bytes que se cuentan por un DelayNode de `max_time` segundos (estereo).
+pub fn delay_bytes(max_time: f64, rate: f32) -> usize {
+    effects::Delay::new(max_time, f64::from(rate)).bytes()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -394,16 +412,13 @@ impl Graph {
         self.node(id).map_or(0, |n| n.outputs.len() as u32)
     }
 
-    /// Conexiones como maximo de una entrada o un parametro.
-    const MAX_FAN_IN: usize = MAX_NODES;
-
     pub fn connect(&mut self, src: NodeId, output: u32, dst: NodeId, input: u32) -> bool {
         if output >= self.number_of_outputs(src) || input >= self.number_of_inputs(dst) {
             return false;
         }
         let c = Conn { src, output };
         let list = &mut self.nodes[dst as usize].inputs[input as usize];
-        if !list.contains(&c) && list.len() < Self::MAX_FAN_IN {
+        if !list.contains(&c) && list.len() < MAX_FAN_IN {
             list.push(c);
             self.dirty = true;
         }
@@ -418,7 +433,7 @@ impl Graph {
             return false;
         };
         let c = Conn { src, output };
-        if !p.inputs.contains(&c) && p.inputs.len() < Self::MAX_FAN_IN {
+        if !p.inputs.contains(&c) && p.inputs.len() < MAX_FAN_IN {
             p.inputs.push(c);
             self.dirty = true;
         }
@@ -681,6 +696,23 @@ impl Graph {
         if let Some(State::Panner(p)) = self.node_mut(id).map(|n| &mut n.state) {
             **p = s;
         }
+    }
+
+    /// Memoria propia del grafo (bytes): las muestras de las fuentes (cada `AudioData` una vez),
+    /// los convolvers, las lineas de retardo y las curvas. Lo que se cuenta contra el tope de
+    /// memoria de la pagina.
+    pub fn native_bytes(&self) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        self.nodes
+            .iter()
+            .map(|n| match &n.state {
+                State::Buffer(b) => b.buffer.as_ref().filter(|d| seen.insert(Arc::as_ptr(d) as usize)).map_or(0, |d| d.bytes()),
+                State::Convolver(c) => c.bytes(),
+                State::Delay(d) => d.bytes(),
+                State::Shaper(s) => s.curve.as_ref().map_or(0, |c| c.len() * 4),
+                _ => 0,
+            })
+            .sum()
     }
 
     /// Atributo `reduction` (dB) del ultimo cuanto.

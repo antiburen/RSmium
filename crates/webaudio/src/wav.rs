@@ -6,7 +6,9 @@ use crate::{AudioData, MAX_CHANNELS};
 pub const MAX_WAV_SAMPLES: usize = 1 << 27;
 /// Trozos RIFF como maximo que se recorren buscando `fmt ` y `data`.
 pub const MAX_CHUNKS: usize = 4096;
-/// Frecuencia maxima admitida en la cabecera.
+/// Frecuencias admitidas en la cabecera (las de `createBuffer`): una frecuencia minuscula
+/// multiplicaria las muestras al remuestrear sin tope por bytes de entrada.
+pub const MIN_WAV_RATE: u32 = 3000;
 pub const MAX_WAV_RATE: u32 = 768_000;
 
 fn u16le(b: &[u8], i: usize) -> Option<u16> {
@@ -23,8 +25,13 @@ enum Fmt {
     Float,
 }
 
-/// Decodifica un WAV. None si no es un WAVE valido o no se admite su formato.
+/// Decodifica un WAV. None si no es un WAVE valido o no se admite su formato. De mas de
+/// `MAX_WAV_SAMPLES` muestras se queda con las primeras.
 pub fn decode(bytes: &[u8]) -> Option<AudioData> {
+    decode_max(bytes, MAX_WAV_SAMPLES)
+}
+
+fn decode_max(bytes: &[u8], max_samples: usize) -> Option<AudioData> {
     if bytes.get(0..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
         return None;
     }
@@ -68,7 +75,7 @@ pub fn decode(bytes: &[u8]) -> Option<AudioData> {
     }
     let (kind, nch, rate, block, bits) = fmt?;
     let data = data?;
-    if nch == 0 || nch > MAX_CHANNELS as usize || rate == 0 || rate > MAX_WAV_RATE {
+    if nch == 0 || nch > MAX_CHANNELS as usize || !(MIN_WAV_RATE..=MAX_WAV_RATE).contains(&rate) {
         return None;
     }
     let bps = match (kind, bits) {
@@ -82,7 +89,7 @@ pub fn decode(bytes: &[u8]) -> Option<AudioData> {
     let frame_bytes = bps * nch;
     // El bloque declarado puede traer relleno, pero no menos de lo necesario.
     let stride = if block >= frame_bytes { block } else { frame_bytes };
-    let frames = (data.len() / stride).min(MAX_WAV_SAMPLES / nch);
+    let frames = (data.len() / stride).min(max_samples / nch);
     let mut channels = vec![Vec::with_capacity(frames); nch];
     for f in 0..frames {
         for (c, ch) in channels.iter_mut().enumerate() {
@@ -173,6 +180,11 @@ mod tests {
         assert!(decode(&wav(1, 0, 8000, 16, &[0, 0], false)).is_none());
         assert!(decode(&wav(1, 33, 8000, 16, &[0, 0], false)).is_none());
         assert!(decode(&wav(1, 1, 0, 16, &[0, 0], false)).is_none());
+        // Frecuencias fuera de las de `createBuffer`, en los dos bordes.
+        assert!(decode(&wav(1, 1, MIN_WAV_RATE - 1, 16, &[0, 0], false)).is_none());
+        assert!(decode(&wav(1, 1, MIN_WAV_RATE, 16, &[0, 0], false)).is_some());
+        assert!(decode(&wav(1, 1, MAX_WAV_RATE, 16, &[0, 0], false)).is_some());
+        assert!(decode(&wav(1, 1, MAX_WAV_RATE + 1, 16, &[0, 0], false)).is_none());
         assert!(decode(&wav(2, 1, 8000, 16, &[0, 0], false)).is_none());
         assert!(decode(&wav(1, 1, 8000, 12, &[0, 0], false)).is_none());
         // data declara mas de lo que hay: se lee lo disponible.
@@ -180,6 +192,23 @@ mod tests {
         let n = w.len();
         w[n - 7..n - 3].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(decode(&w).unwrap().channels[0], vec![(16384.0f64 / 32767.0) as f32]);
+        // Tope de muestras (con uno pequeno: el de verdad pide cientos de MB): se queda con las
+        // primeras tramas enteras.
+        let big = wav(1, 2, 8000, 16, &[1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0], false);
+        assert_eq!(decode_max(&big, 5).unwrap().frames(), 2);
+        assert_eq!(decode_max(&big, 6).unwrap().frames(), 3);
+        // Trozos que se recorren buscando `fmt ` y `data`: los que pasen de `MAX_CHUNKS` no.
+        let pad = |n: usize| {
+            let mut w = b"RIFF\0\0\0\0WAVE".to_vec();
+            for _ in 0..n {
+                w.extend_from_slice(b"junk\0\0\0\0");
+            }
+            w.extend_from_slice(&wav(1, 1, 8000, 16, &[0, 64], false)[12..]);
+            w
+        };
+        // Con `LIST`, `fmt ` y `data` detras.
+        assert!(decode(&pad(MAX_CHUNKS - 3)).is_some());
+        assert!(decode(&pad(MAX_CHUNKS - 2)).is_none());
         // Todos los cortes posibles de un archivo valido.
         let full = wav(1, 2, 8000, 16, &[1, 2, 3, 4, 5, 6, 7, 8], true);
         for i in 0..full.len() {

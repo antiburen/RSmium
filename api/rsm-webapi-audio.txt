@@ -1,11 +1,17 @@
 # Interfaz publica de rsm-webapi-audio (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+audio: const DECODE_STEP_WORK: usize
 audio: const LEAD: f64
 audio: const MAX_BUFFER_SAMPLES: usize
 audio: const MAX_CATCH_UP: f64
 audio: const MAX_CONTEXTS: usize
 audio: const MAX_DECODE_BYTES: usize
+audio: const MAX_DECODE_JOBS: usize
+audio: const MAX_NATIVE_BYTES: usize
+audio: const MAX_PUMP: f64
 audio: const MAX_RENDER_CHUNK: usize
 audio: const NAMES: &[&str]
+audio: const RENDER_BUDGET: std::time::Duration
 audio: fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
+audio: use rsm_webaudio::delay_bytes
 mod audio
 use audio::install
