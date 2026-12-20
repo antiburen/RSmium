@@ -413,7 +413,7 @@ pub fn pump(
     for ev in fetch {
         let ok = match ev {
             Event::Head(h) => {
-                worker.iter().for_each(|w| crate::csp::note_worker(w, h.status, &h.headers));
+                worker.iter().for_each(|w| crate::csp::note_worker(w, &h.url, h.status, &h.headers));
                 let (head, _) = filter_head(&h);
                 let raw_type = h.headers.get("content-type").unwrap_or("").chars().take(1024).collect::<String>();
                 let decision = match head.kind {

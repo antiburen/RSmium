@@ -589,6 +589,43 @@ fn hostile_main() -> ! {
             }
             send(&report(format!("workers {}", said.join(" "))));
         }
+        // CSP de los workers en el navegador con una redireccion abierta del propio origen hacia
+        // otro: ni en `no-cors` (worker 11) ni en `same-origin` (worker 12) el script principal
+        // que acaba en otro origen registra su CSP (aqui, ninguna) para las peticiones del worker.
+        "csp_workers_redir" => {
+            let target = format!("http://127.0.0.1:{port2}");
+            let base = url.trim_end_matches("csp").to_string();
+            let mk = |request: u32, worker: u32, to: String, destination: Destination, m: RequestMode| {
+                let mut f = fetch(page, doc, request, &to, vec![]);
+                if let ToBrowser::Fetch { mode, destination: d, worker: w, .. } = &mut f {
+                    (*d, *w, *mode) = (destination, worker, m);
+                }
+                f
+            };
+            let wait = |request: u32| {
+                while let Ok(b) = chan.recv() {
+                    if let Ok(ToRenderer::NetEnd { request: r, error, .. }) = ToRenderer::decode(&b)
+                        && r == request
+                    {
+                        return format!("{request}:{}", if error.is_some() { "negada" } else { "bien" });
+                    }
+                }
+                String::new()
+            };
+            let main = format!("{base}redir?a={target}/w-libre.js");
+            let asks = [
+                (1, 11, main.clone(), Destination::Worker, RequestMode::NoCors),
+                (2, 12, main, Destination::Worker, RequestMode::SameOrigin),
+                (3, 11, format!("{target}/via-11"), Destination::Empty, RequestMode::NoCors),
+                (4, 12, format!("{target}/via-12"), Destination::Empty, RequestMode::NoCors),
+            ];
+            let mut said = Vec::new();
+            for (request, worker, to, destination, mode) in asks {
+                send(&mk(request, worker, to, destination, mode));
+                said.push(wait(request));
+            }
+            send(&report(format!("redir {}", said.join(" "))));
+        }
         "csp_ro" => {
             let target = format!("http://127.0.0.1:{port2}");
             let base = url.trim_end_matches("csp-ro").to_string();
@@ -911,6 +948,28 @@ fn workers_have_their_own_csp_in_the_browser() {
     assert!(said.contains("workers 1:bien 2:bien 3:bien 4:negada 5:bien 6:negada 7:negada 8:negada"), "{said}");
     let asked: Vec<String> = target_log.lock().unwrap().iter().filter_map(|l| l.split_whitespace().nth(1).map(str::to_string)).collect();
     assert_eq!(asked, ["/w-ajeno.js", "/libre"], "{asked:?}");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+    p.close_page(page);
+}
+
+/// CSP de los workers en el navegador: un renderer no registra como CSP de un worker la de una
+/// respuesta de otro origen pidiendo su script principal por una redireccion del propio origen,
+/// ni en `no-cors` ni en `same-origin`; las peticiones de ese worker siguen la del documento.
+#[test]
+fn workers_do_not_take_the_csp_of_a_redirect_to_another_origin() {
+    let (target, target_log) = server();
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "csp_workers_redir".into()), ("RSM_PUERTO2".into(), target.to_string().into())]);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/csp"));
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && !p.console(page).iter().any(|l| l.contains("redir ")) {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    let said = p.console(page).join("\n");
+    assert!(said.contains(" 3:negada 4:negada"), "{said}");
+    let asked: Vec<String> = target_log.lock().unwrap().iter().filter_map(|l| l.split_whitespace().nth(1).map(str::to_string)).collect();
+    assert!(!asked.iter().any(|a| a.starts_with("/via-")), "{asked:?}");
     assert!(p.violations.is_empty(), "{:?}", p.violations);
     p.close_page(page);
 }

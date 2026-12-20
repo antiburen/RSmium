@@ -1668,7 +1668,7 @@ impl Processes {
                 // CSP: las listas de sus cabeceras, que el navegador conoce, mas las que manda el
                 // renderer (las de `<meta>`). Todas solo restringen.
                 let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
-                let (lists, slot) = p.tree.workers.lists((p.doc, &p.tree.csp, &own), (worker, &url, destination), csp_src);
+                let (lists, slot) = p.tree.workers.lists((p.doc, &p.tree.csp, &own), (worker, &url, destination, mode), csp_src);
                 if !lists.is_empty() && Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && !crate::csp::allowed(&lists, &u, &own)) {
                     let _ = self.send(host_id, ToRenderer::NetEnd { page, request, error: Some(NetErrorCode::Blocked) });
                     return;

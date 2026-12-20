@@ -154,8 +154,13 @@ pub(crate) fn form_action(form: bool, headers: &[String], url: &Url, ctx: &crate
 }
 
 /// Hueco donde el que bombea la respuesta del script principal de un worker deja las cabeceras
-/// CSP de esa respuesta (`None` mientras no llegan, o si no es un script valido).
-pub(crate) type WorkerSlot = Arc<Mutex<Option<Vec<String>>>>;
+/// CSP de esa respuesta (`None` mientras no llegan, o si no es un script valido del mismo
+/// origen que el documento `origin`).
+#[derive(Clone)]
+pub struct WorkerSlot {
+    origin: rsm_url::Origin,
+    csp: Arc<Mutex<Option<Vec<String>>>>,
+}
 
 /// Workers de red que el navegador conoce de un documento: su CSP es la de la respuesta de su
 /// script principal, que el navegador recibio (el renderer no puede elegirla). Los que no conoce
@@ -173,13 +178,14 @@ impl Workers {
     ///
     /// Lo de destino `Worker` (el script principal y los `import` estaticos de un worker de
     /// modulo) se juzga siempre con la CSP del documento, que lo crea. Un worker solo se
-    /// registra con un script principal del mismo origen que el documento (como exige el
-    /// estandar): un renderer no puede hacer pasar las peticiones del documento por las de un
-    /// worker de otra procedencia.
+    /// registra con un script principal pedido en modo `same-origin` a una URL del mismo origen
+    /// que el documento (como exige el estandar), y su CSP solo cuenta si la respuesta final
+    /// tambien lo es ([`note_worker`]): un renderer no puede hacer pasar las peticiones del
+    /// documento por las de un worker de otra procedencia, ni con una redireccion.
     pub(crate) fn lists(
         &self,
         (doc, headers, own): (rsm_protocol::DocumentId, &[String], &Url),
-        (worker, url, dest): (u32, &str, Destination),
+        (worker, url, dest, mode): (u32, &str, Destination, rsm_protocol::RequestMode),
         from_renderer: Vec<Vec<String>>,
     ) -> (Vec<Vec<String>>, Option<WorkerSlot>) {
         let Ok(mut g) = self.0.lock() else { return (lists(headers, dest, from_renderer), None) };
@@ -190,24 +196,30 @@ impl Workers {
             return (lists(headers, dest, from_renderer), None);
         }
         if dest == Destination::Worker {
-            let same = Url::parse(url).is_ok_and(|u| u.origin().same_origin(&own.origin()));
-            let slot = (same && g.1.len() < MAX_WORKERS && !g.1.contains_key(&worker)).then(WorkerSlot::default);
+            let origin = own.origin();
+            let same = mode == rsm_protocol::RequestMode::SameOrigin && Url::parse(url).is_ok_and(|u| u.origin().same_origin(&origin));
+            let fresh = same && g.1.len() < MAX_WORKERS && !g.1.contains_key(&worker);
+            let slot = fresh.then(|| WorkerSlot { origin, csp: Arc::default() });
             if let Some(s) = &slot {
                 g.1.insert(worker, s.clone());
             }
             return (lists(headers, dest, from_renderer), slot);
         }
-        let own_csp = g.1.get(&worker).and_then(|s| s.lock().ok().and_then(|c| c.clone()));
+        let own_csp = g.1.get(&worker).and_then(|s| s.csp.lock().ok().and_then(|c| c.clone()));
         (lists(own_csp.as_deref().unwrap_or(headers), dest, from_renderer), None)
     }
 }
 
 /// Deja en `slot` las cabeceras CSP de la respuesta del script principal de un worker, si es un
-/// script (2xx y tipo JavaScript); si no, el worker se sigue juzgando con la CSP del documento.
-pub(crate) fn note_worker(slot: &WorkerSlot, status: u16, headers: &rsm_net::Headers) {
+/// script (2xx y tipo JavaScript) cuya URL final `url` es del mismo origen que el documento; si
+/// no, el worker se sigue juzgando con la CSP del documento.
+pub(crate) fn note_worker(slot: &WorkerSlot, url: &Url, status: u16, headers: &rsm_net::Headers) {
     let essence = headers.get("content-type").unwrap_or("").split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     let script = (200..300).contains(&status) && (essence.ends_with("/javascript") || essence.ends_with("/ecmascript"));
-    if script && let Ok(mut s) = slot.lock() {
+    if script
+        && url.origin().same_origin(&slot.origin)
+        && let Ok(mut s) = slot.csp.lock()
+    {
         *s = Some(document_headers(headers.get_all("content-security-policy")));
     }
 }
@@ -322,5 +334,29 @@ mod tests {
         assert!(!allowed(&lists(&kept, Destination::Image, Vec::new()), &u("https://b.test/"), &u("https://a.test/")));
         let long = vec!["img-src *".to_string() + &" https://x.test".repeat(limits::MAX_HEADER_VALUE / 10)];
         assert_eq!(inherited_headers(&long), [("content-security-policy".to_string(), DENY_ALL.to_string())]);
+    }
+
+    /// Un worker solo se registra con su script principal pedido en modo `same-origin` a una URL
+    /// del mismo origen, y su CSP solo cuenta si la respuesta final tambien es de ese origen: un
+    /// renderer no registra la CSP de otro origen pasando por una redireccion del propio.
+    #[test]
+    fn workers_need_a_same_origin_main_script() {
+        use rsm_protocol::RequestMode::{NoCors, SameOrigin};
+        let own = u("http://a.test/p");
+        let doc = ["connect-src 'self'".to_string()];
+        let w = Workers::default();
+        let main = "http://a.test/redir?a=http://b.test/w.js";
+        assert!(w.lists((1, &doc, &own), (11, main, Destination::Worker, NoCors), Vec::new()).1.is_none(), "no-cors no registra");
+        let slot = w.lists((1, &doc, &own), (12, main, Destination::Worker, SameOrigin), Vec::new()).1.expect("same-origin registra");
+        let mut js = rsm_net::Headers::new();
+        js.append("content-type", "text/javascript");
+        note_worker(&slot, &u("http://b.test/w.js"), 200, &js);
+        assert!(slot.csp.lock().unwrap().is_none(), "respuesta final de otro origen");
+        note_worker(&slot, &u("http://a.test/w.js"), 200, &js);
+        assert_eq!(slot.csp.lock().unwrap().as_deref(), Some(&[][..]), "respuesta final del mismo origen, sin CSP");
+        // Sin CSP propia, lo de otro origen pasa por ese worker; por uno sin registrar, no.
+        let ask = |worker| w.lists((1, &doc, &own), (worker, "http://b.test/x", Destination::Empty, NoCors), Vec::new()).0;
+        assert!(allowed(&ask(12), &u("http://b.test/x"), &own));
+        assert!(!allowed(&ask(11), &u("http://b.test/x"), &own));
     }
 }
