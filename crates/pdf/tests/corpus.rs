@@ -4,7 +4,8 @@
 //! `SUITE pdfjs <clave> <valor>` para `cargo x suites`: `lexico` (todos los tokens), `abiertos`,
 //! `paginas` (al menos una), `contenidos` (todas las paginas decodificadas), `con_contrasena` y
 //! `contrasena_correcta` (los cifrados de contrasena conocida, que la norma obliga a abrir con ella) y
-//! `pintados` (documentos cuyas primeras paginas se pintan sin error, a media escala y rasterizadas).
+//! `pintados` (documentos cuyas primeras paginas se pintan sin error, a escala 1 y rasterizadas;
+//! `RSM_PDF_ESCALA` cambia la escala).
 
 mod common;
 
@@ -23,6 +24,7 @@ fn pdfjs_corpus() {
         return;
     }
     let limits = Limits::default();
+    let scale: f64 = std::env::var("RSM_PDF_ESCALA").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
     let (mut lexed, mut opened, mut paged, mut contents, mut password, mut painted) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
     let (mut inked, mut skipped) = (0u64, 0u64);
     let fonts = common::raster::system_fonts();
@@ -47,7 +49,7 @@ fn pdfjs_corpus() {
         assert!(finished, "{}: el lexico no termino dentro de su presupuesto", p.display());
         lexed += 1;
         let w = common::walk::walk(data.clone(), limits.clone(), 64);
-        let pw = common::walk::walk_with(data, limits.clone(), PAINTED_PAGES, Some(common::walk::Paint { scale: 0.5, fonts }));
+        let pw = common::walk::walk_with(data, limits.clone(), PAINTED_PAGES, Some(common::walk::Paint { scale, fonts }));
         painted += u64::from(pw.pages > 0 && pw.painted == pw.pages.min(PAINTED_PAGES));
         inked += u64::from(pw.inked > 0);
         skipped += pw.skipped;

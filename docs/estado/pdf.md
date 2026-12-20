@@ -62,9 +62,10 @@ Fases:
     instrucciones PostScript ejecutadas, las esquinas interpoladas), cada color nuevo de una imagen, la carga
     de cada fuente (4 096 pasos más uno por cada 16 bytes del programa), cada `Do` (256 pasos) y lo que
     costará rasterizar lo grabado: un paso por cada 4 píxeles del área de cada relleno, trazo, imagen,
-    tesela, sombreado y máscara, más sus segmentos y los tramos de las discontinuas; cada capa de opacidad,
-    mezcla, grupo o máscara suave, por el doble del área del recorte en que se abre (también dentro de las
-    teselas). Cada tesela de un
+    tesela, sombreado y máscara (dentro del recorte), más sus segmentos y los tramos de las discontinuas;
+    cada capa de opacidad, grupo o máscara suave, por 1,5 veces el área en que se rasteriza, y una con modo
+    de mezcla, por 12 (medido en release). La capa de un relleno, trazo o imagen se recorta a la caja de lo
+    que pinta (también dentro de las teselas). Cada tesela de un
     patrón se cobra antes de grabarla, por el área que ocupan sus elementos donde cae en la página (las
     imágenes, el doble); los píxeles de imágenes de más de cuatro componentes, a un paso (y uno por cada
     cuatro componentes con más de 128 bits por píxel), y cada color recalculado de un espacio caro, a 64
@@ -81,8 +82,8 @@ Fases:
     documento. Las cachés del documento se vacían al pasar de `Limits::max_cache_bytes` (128 MB).
     Al pasarse un límite, la página se queda con lo pintado y lo dice en `Rendered::error`; lo que no se
     pudo pintar se cuenta en `Rendered::skipped`, y el trabajo hecho, en `Rendered::work`.
-  - Corpus de pdf.js (3 primeras páginas a media escala): se pintan sin error 1 114 documentos y 874 dejan
-    tinta.
+  - Corpus de pdf.js (3 primeras páginas a escala 1; `RSM_PDF_ESCALA` la cambia): se pintan sin error
+    1 114 documentos y 874 dejan tinta, igual a escala 0,5 y 2.
 - F3, hecha a falta de revisión:
   - Una respuesta `application/pdf` o `text/pdf` (por su `Content-Type`, nunca por olfateo) se abre en el
     visor (`rsm-renderer`, `pdf_view.rs`) en lugar del motor de páginas. Va a un proceso aparte del visor

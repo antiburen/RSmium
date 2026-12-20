@@ -331,6 +331,7 @@ render: Rendered.skipped: u32
 render: Rendered.width: u32
 render: Rendered.work: (u64, u64)
 render: const AREA_PER_STEP: f64
+render: const BLEND_LAYER_WEIGHT: f64
 render: const DO_STEPS: u64
 render: const FONT_STEPS: u64
 render: const LAYER_WEIGHT: f64

@@ -6,7 +6,7 @@
 //! `Set-Cookie`, `Authorization` y cualquiera cuyo nombre hable de claves, fichas o sesiones
 //! (`X-Api-Key`, `X-CSRF-Token`...) aparecen con el valor redactado, y en las URL (la pedida,
 //! la final, las del iniciador y las de `Referer` o `Location`) los valores de la consulta
-//! tambien: queda el nombre de cada parametro.
+//! tambien (queda el nombre de cada parametro), el fragmento entero y las credenciales.
 
 use rsm_net::{Headers, ResponseHead};
 use std::fmt::Write as _;
@@ -192,33 +192,59 @@ fn redact<'a>(it: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(String, Stri
         .collect()
 }
 
-/// Cambia el valor de cada parametro de las consultas de un texto (`?a=1&b=2` en una URL o en
-/// varias) por [`REDACTED`], y deja los nombres. La consulta acaba en un `#`, un espacio o el
-/// final del texto.
+/// Quita lo secreto de las URL de un texto (una o varias, separadas por espacios): las
+/// credenciales (`usuario:clave@`) desaparecen, todo lo que va tras `#` pasa a ser
+/// `#<redactado>` (fichas de OAuth implicito, estado de la pagina) y el valor de cada parametro
+/// de la consulta pasa a ser [`REDACTED`], con su nombre.
 fn redact_query(text: &str) -> String {
     let mut out = String::with_capacity(text.len().min(MAX_TEXT * 2));
-    let mut rest = text;
-    while let Some(q) = rest.find('?') {
-        out.push_str(&rest[..=q]);
-        rest = &rest[q + 1..];
-        let end = rest.find(|c: char| c == '#' || c.is_whitespace()).unwrap_or(rest.len());
-        for (i, pair) in rest[..end].split('&').enumerate() {
-            if i > 0 {
-                out.push('&');
-            }
-            match pair.split_once('=') {
-                Some((name, _)) => {
-                    out.push_str(name);
-                    out.push('=');
-                    out.push_str(REDACTED);
+    for piece in text.split_inclusive(char::is_whitespace) {
+        let word = piece.trim_end_matches(char::is_whitespace);
+        redact_word(word, &mut out);
+        out.push_str(&piece[word.len()..]);
+    }
+    out
+}
+
+fn redact_word(word: &str, out: &mut String) {
+    // Credenciales: entre `://` y el fin de la autoridad.
+    let owned;
+    let mut w = word;
+    if let Some(i) = w.find("://") {
+        let start = i + 3;
+        let end = w[start..].find(['/', '?', '#']).map_or(w.len(), |e| start + e);
+        if let Some(at) = w[start..end].rfind('@') {
+            owned = format!("{}{}", &w[..start], &w[start + at + 1..]);
+            w = &owned;
+        }
+    }
+    let (head, fragment) = match w.find('#') {
+        Some(h) => (&w[..h], true),
+        None => (w, false),
+    };
+    match head.find('?') {
+        Some(q) => {
+            out.push_str(&head[..=q]);
+            for (i, pair) in head[q + 1..].split('&').enumerate() {
+                if i > 0 {
+                    out.push('&');
                 }
-                None => out.push_str(pair),
+                match pair.split_once('=') {
+                    Some((name, _)) => {
+                        out.push_str(name);
+                        out.push('=');
+                        out.push_str(REDACTED);
+                    }
+                    None => out.push_str(pair),
+                }
             }
         }
-        rest = &rest[end..];
+        None => out.push_str(head),
     }
-    out.push_str(rest);
-    out
+    if fragment {
+        out.push('#');
+        out.push_str(REDACTED);
+    }
 }
 
 fn field(s: &mut String, name: &str, value: &str) {
@@ -323,23 +349,39 @@ mod tests {
         assert!(text.contains("[\"x-csrf-token\",\"<redactado>\"]"), "{text}");
         assert!(text.contains("[\"accept\",\"text/html\"]"), "{text}");
         assert!(text.contains("\"estado\":302"), "{text}");
-        assert!(text.contains("vuelta?code=<redactado>&state=<redactado>#f"), "{text}");
+        assert!(text.contains("vuelta?code=<redactado>&state=<redactado>#<redactado>"), "{text}");
         assert!(text.contains("\"url_final\":\"https://b.example/fin?ticket=<redactado>\""), "{text}");
     }
 
     #[test]
     fn query_values_are_redacted_but_names_kept() {
-        assert_eq!(redact_query("https://a.example/x?k=1&q&v=&w=a=b#h?z=2"), "https://a.example/x?k=<redactado>&q&v=<redactado>&w=<redactado>#h?z=<redactado>");
+        assert_eq!(redact_query("https://a.example/x?k=1&q&v=&w=a=b#h?z=2"), "https://a.example/x?k=<redactado>&q&v=<redactado>&w=<redactado>#<redactado>");
+        // Fragmento (OAuth implicito) y credenciales.
+        assert_eq!(redact_query("https://a.example/cb#access_token=SECRETO&x=1"), "https://a.example/cb#<redactado>");
+        assert_eq!(redact_query("https://usuario:CLAVE@a.example/x?y=1"), "https://a.example/x?y=<redactado>");
+        assert_eq!(redact_query("https://usuario@a.example"), "https://a.example");
+        assert_eq!(redact_query("https://a.example/@b"), "https://a.example/@b");
         assert_eq!(redact_query("sin consulta"), "sin consulta");
         assert_eq!(
             redact_query("marco 3 pedido por https://a.example/?id=7 https://b.example/?t=9"),
             "marco 3 pedido por https://a.example/?id=<redactado> https://b.example/?t=<redactado>"
         );
         let text = line(|log| {
-            let e = log.begin("GET", "https://a.example/api?key=secreta&token=secreto", "pagina https://a.example/?sid=secreta".into(), "Empty".into());
+            let mut e = log.begin(
+                "GET",
+                "https://usuario:secreta@a.example/api?key=secreta&token=secreto",
+                "pagina https://a.example/app#secreto-estado".into(),
+                "Empty".into(),
+            );
+            let mut r = Headers::new();
+            r.append("Location", "https://a.example/cb#access_token=secreto-oauth");
+            e.response_parts(302, Some("https://b.example/cb#access_token=secreto-final"), &r);
             e.finish();
         });
         assert!(!text.contains("secret"), "{text}");
-        assert!(text.contains("api?key=<redactado>&token=<redactado>"), "{text}");
+        assert!(text.contains("\"url\":\"https://a.example/api?key=<redactado>&token=<redactado>\""), "{text}");
+        assert!(text.contains("\"iniciador\":\"pagina https://a.example/app#<redactado>\""), "{text}");
+        assert!(text.contains("cb#<redactado>"), "{text}");
+        assert!(!text.contains("usuario"), "{text}");
     }
 }

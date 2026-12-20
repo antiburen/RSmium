@@ -1109,42 +1109,82 @@ fn tiles_never_overflow_the_list() {
 const ALPHA_RES: &str = "/ExtGState << /G << /ca 0.5 /BM /Multiply >> >>";
 
 #[test]
-fn layers_are_charged_by_their_clip() {
-    // Rellenos diminutos con opacidad a 8 pixeles por punto: cada uno abre una capa del tamano
-    // del recorte (la pagina, 640 000 pixeles).
-    let content = format!("/G gs\n{}", "0 0 1 1 re f\n".repeat(2000));
-    let r = render_with(doc_with(content.as_bytes(), ALPHA_RES, "", &[], &[]), Limits::default(), 8.0);
-    assert_eq!(r.error, Some(BUDGET));
-    assert!(fills(&r) < 1000, "{}", fills(&r));
-    // Con un recorte de un punto, las capas son pequenas.
-    let content = format!("0 0 1 1 re W n /G gs\n{}", "0 0 1 1 re f\n".repeat(2000));
-    let r = render_with(doc_with(content.as_bytes(), ALPHA_RES, "", &[], &[]), Limits::default(), 8.0);
-    assert!(r.error.is_none(), "{:?}", r.error);
+fn layers_are_charged_by_what_they_paint() {
+    // A 8 pixeles por punto. Cada relleno con mezcla abre una capa del tamano de lo que pinta,
+    // dentro del recorte.
+    // Una capa con mezcla, doce veces su area (medido frente a los rellenos); una normal, 1,5.
+    assert_eq!(rsm_pdf::render::BLEND_LAYER_WEIGHT, 12.0);
+    assert_eq!(rsm_pdf::render::LAYER_WEIGHT, 1.5);
+    let weight = 12.0 / rsm_pdf::render::AREA_PER_STEP;
+    let steps = |content: String| {
+        let r = render_with(doc_with(content.as_bytes(), ALPHA_RES, "", &[], &[]), Limits::default(), 8.0);
+        assert!(r.error.is_none(), "{:?}", r.error);
+        r.work.0 as f64
+    };
+    // Veinte rellenos de pagina entera: veinte capas de 640 000 pixeles.
+    let full = steps(format!("/G gs\n{}", "0 0 100 100 re f\n".repeat(20))) - steps("0 0 100 100 re f\n".repeat(20));
+    assert!(full >= 20.0 * 640_000.0 * weight, "{full}");
+    // Rellenos diminutos: capas diminutas, aunque el recorte sea la pagina.
+    let tiny = steps(format!("/G gs\n{}", "0 0 1 1 re f\n".repeat(100))) - steps("0 0 1 1 re f\n".repeat(100));
+    assert!(tiny < 100.0 * 1000.0, "{tiny}");
+    // Rellenos de pagina entera con un recorte de diez puntos: capas del recorte.
+    let clipped = steps(format!("0 0 10 10 re W n /G gs\n{}", "0 0 100 100 re f\n".repeat(100)))
+        - steps(format!("0 0 10 10 re W n\n{}", "0 0 100 100 re f\n".repeat(100)));
+    assert!(clipped >= 100.0 * 6400.0 * weight && clipped < 100.0 * 2.0 * 6400.0 * weight + 1000.0, "{clipped}");
+}
+
+#[test]
+fn layers_paint_only_inside_their_box() {
+    // Fondo rojo y un cuadrado gris al 50 % que multiplica: fuera del cuadrado no cambia nada.
+    let content = b"1 0 0 rg 0 0 100 100 re f /G gs 0.5 g 25 25 50 50 re f";
+    let r = render(doc_with(content, ALPHA_RES, "", &[], &[]));
+    // La capa va dentro de un recorte con la caja del cuadrado (y un pixel de margen): el
+    // rasterizador no la crea en toda la pagina.
+    let at = r.list.items.iter().position(|i| matches!(i, Item::PushLayer { .. })).expect("sin capa");
+    match &r.list.items[at - 1] {
+        Item::PushClipRect(c) => assert!(c.w <= 52.0 && c.h <= 52.0, "{c:?}"),
+        other => panic!("{other:?}"),
+    }
+    let p = common::raster::raster(r);
+    assert_eq!(p.rendered.error, None);
+    assert_eq!(p.rgb(10, 10), (255, 0, 0));
+    assert_eq!(p.rgb(90, 90), (255, 0, 0));
+    let (r, g, b) = p.rgb(50, 50);
+    assert!((150..230).contains(&r) && g < 10 && b < 10, "{:?}", (r, g, b));
 }
 
 #[test]
 fn layers_in_tiles_are_charged() {
-    // Celda de 10 x 10 puntos (80 x 80 pixeles) con mil capas, en cien teselas.
-    let cell = format!("/G gs\n{}", "0 0 0.001 0.001 re f\n".repeat(1000));
-    let pdf = doc_with(
-        b"/Pattern cs /P scn 0 0 100 100 re f",
-        "/Pattern << /P 10 0 R >>",
-        "",
-        &[],
-        &[stream(
-            10,
-            &format!(
-                "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Matrix [10 0 0 10 0 0] /Resources << {ALPHA_RES} >> /Filter /FlateDecode"
-            ),
-            &z(cell.as_bytes()),
-        )],
-    );
-    assert_eq!(render_with(pdf, Limits::default(), 8.0).error, Some(BUDGET));
+    // Celda de 10 x 10 puntos (80 x 80 pixeles) con veinte capas que la cubren, en cien teselas:
+    // cada copia cobra sus capas.
+    let cell = |alpha: bool| format!("{}{}", if alpha { "/G gs\n" } else { "" }, "0 0 1 1 re f\n".repeat(20));
+    let steps = |alpha: bool| {
+        let pdf = doc_with(
+            b"/Pattern cs /P scn 0 0 100 100 re f",
+            "/Pattern << /P 10 0 R >>",
+            "",
+            &[],
+            &[stream(
+                10,
+                &format!(
+                    "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Matrix [10 0 0 10 0 0] /Resources << {ALPHA_RES} >> /Filter /FlateDecode"
+                ),
+                &z(cell(alpha).as_bytes()),
+            )],
+        );
+        let r = render_with(pdf, Limits::default(), 8.0);
+        assert!(r.error.is_none(), "{:?}", r.error);
+        r.work.0 as f64
+    };
+    let diff = steps(true) - steps(false);
+    let per_layer = 6400.0 * rsm_pdf::render::BLEND_LAYER_WEIGHT / rsm_pdf::render::AREA_PER_STEP;
+    assert!(diff >= 20.0 * 100.0 * per_layer, "{diff}");
 }
 
 #[test]
 fn group_and_pattern_layers_are_charged() {
-    let area = 640_000.0 * rsm_pdf::render::LAYER_WEIGHT / rsm_pdf::render::AREA_PER_STEP;
+    let area = 640_000.0 * rsm_pdf::render::BLEND_LAYER_WEIGHT / rsm_pdf::render::AREA_PER_STEP;
+    let normal = 640_000.0 * rsm_pdf::render::LAYER_WEIGHT / rsm_pdf::render::AREA_PER_STEP;
     let steps = |content: &[u8], res: &str, streams: &[Strm]| {
         let r = render_with(doc_with(content, res, "", &[], streams), Limits::default(), 8.0);
         assert!(r.error.is_none(), "{:?}", r.error);
@@ -1163,7 +1203,7 @@ fn group_and_pattern_layers_are_charged() {
     assert!(diff >= area, "{diff}");
     // Mascara suave: la capa del contenido y la de la mascara, ademas de rasterizarla.
     let masked = steps(b"/M gs 0 0 1 1 re f", MASK_RES, &[mask_group(b"")]);
-    assert!(masked >= 640_000.0 / rsm_pdf::render::AREA_PER_STEP + 2.0 * area, "{masked}");
+    assert!(masked >= 640_000.0 / rsm_pdf::render::AREA_PER_STEP + 2.0 * normal, "{masked}");
 }
 
 #[test]
@@ -1328,4 +1368,64 @@ fn mesh_polygons_are_charged() {
     let diff = bytes(b"/S sh /S sh") - bytes(b"/S sh");
     let per = (rsm_pdf::render::LIST_ITEM_BYTES + 3 * 8) as u64;
     assert!(diff >= n as u64 * per, "{diff} {}", n as u64 * per);
+}
+
+#[test]
+fn recomputed_colors_are_charged_at_their_calibration() {
+    // 4 096 colores distintos de 16 tintas (clave de 128 bits) frente a uno solo: cada color
+    // calculado cuesta 64 pasos mas su funcion (cinco instrucciones), medido con las sondas.
+    let n = 16;
+    let side = 64;
+    let image = |distinct: bool| {
+        let px: Vec<u8> = (0..side * side)
+            .flat_map(|i| {
+                let mut p = [0u8; 16];
+                if distinct {
+                    p[0] = i as u8;
+                    p[1] = (i >> 8) as u8;
+                }
+                p
+            })
+            .collect();
+        let r = render(devicen_pixels(n, side, side, &px));
+        assert!(r.error.is_none(), "{:?}", r.error);
+        r.work.0
+    };
+    let per = (image(true) - image(false)) as f64 / (side * side - 1) as f64;
+    assert!((64.0..64.0 + 40.0).contains(&per), "{per}");
+    assert_eq!(rsm_pdf::image::COLOR_STEPS, 64);
+}
+
+#[test]
+fn list_items_are_charged_what_they_take() {
+    // Lo medido: el elemento en una lista que crece al doble, su trazado compartido y sus verbos.
+    let item = std::mem::size_of::<Item>() as u64;
+    let floor = 2 * item + std::mem::size_of::<rsm_gfx::Path>() as u64 + 16;
+    assert!(rsm_pdf::render::LIST_ITEM_BYTES as u64 >= floor);
+    let bytes = |content: &[u8]| render(doc_with(content, "", "", &[], &[])).work.1;
+    let per = (bytes(&b"0 0 1 1 re f\n".repeat(10_000)) - bytes(&b"0 0 1 1 re n\n".repeat(10_000))) / 10_000;
+    assert!(per >= floor + 4 * 8, "{per}");
+}
+
+#[test]
+fn path_points_are_charged_by_what_they_reserve() {
+    // Cinco puntos reservan ocho: se cobran ocho.
+    let bytes = |content: &[u8]| render(doc_with(content, "", "", &[], &[])).work.1;
+    let five = b"0 0 m 1 0 l 1 1 l 0 1 l 0 0.5 l f\n";
+    let none = b"0 0 m 1 0 l 1 1 l 0 1 l 0 0.5 l n\n";
+    let per = (bytes(&five.repeat(10_000)) - bytes(&none.repeat(10_000))) / 10_000;
+    assert!(per >= rsm_pdf::render::LIST_ITEM_BYTES as u64 + 8 * 8, "{per}");
+}
+
+#[test]
+fn clipped_fills_are_charged_inside_the_clip() {
+    // Dos mil sombreados y rellenos de pagina entera a 8 pixeles por punto: sin recorte no caben
+    // en la pagina; dentro de un recorte de un punto, si (solo se rasteriza ahi).
+    let sh = "/Sh << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 100 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>";
+    let res = format!("/Shading << {sh} >>");
+    let body = "0 0 100 100 re f /Sh sh\n".repeat(1000);
+    let r = render_with(doc_with(body.as_bytes(), &res, "", &[], &[]), Limits::default(), 8.0);
+    assert_eq!(r.error, Some(BUDGET));
+    let r = render_with(doc_with(format!("0 0 1 1 re W n\n{body}").as_bytes(), &res, "", &[], &[]), Limits::default(), 8.0);
+    assert!(r.error.is_none(), "{:?}", r.error);
 }

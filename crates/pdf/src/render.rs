@@ -20,6 +20,12 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod layers;
+mod resources;
+mod tiles;
+
+use resources::{ResKey, inherit, res_key};
+
 /// Escala maxima (pixeles por punto) que se acepta al pintar.
 pub const MAX_SCALE: f64 = 64.0;
 /// Lado maximo de la pagina pintada, en pixeles.
@@ -55,9 +61,18 @@ pub const MAX_FORM_CACHE: usize = 32 << 20;
 const DASH_SEGMENTS: usize = 1 << 18;
 /// Fuentes directas (diccionario en `/Font`, sin referencia) que se recuerdan por pagina.
 pub const MAX_DIRECT_FONTS: usize = 64;
-/// Veces el area de su recorte que cuesta una capa de opacidad o mezcla (crearla vacia y
-/// componerla), en pixeles que valen como los de un relleno.
-pub const LAYER_WEIGHT: f64 = 2.0;
+/// Veces el area en que se rasteriza que cuesta una capa de opacidad normal (crearla vacia y
+/// componerla), en pixeles que valen como los de un relleno. Medido en release: unos 4 ns por
+/// pixel mas que pintar sin capa, frente a unos 3 de un relleno opaco (un cuarto de paso).
+pub const LAYER_WEIGHT: f64 = 1.5;
+/// Lo mismo para una capa con modo de mezcla (`Multiply`, `Screen`, `Hue`...): unos 32 ns por
+/// pixel mas.
+pub const BLEND_LAYER_WEIGHT: f64 = 12.0;
+
+/// Peso de una capa que se compone con `blend`.
+fn layer_weight(blend: BlendMode) -> f64 {
+    if blend == BlendMode::Normal { LAYER_WEIGHT } else { BLEND_LAYER_WEIGHT }
+}
 /// Memoria que se cobra por elemento de la lista de pintura, sin los puntos de su trazado
 /// (medida): el elemento en una lista que crece al doble, su trazado compartido (`Arc<Path>`) y
 /// sus verbos, con la cabecera del asignador de cada bloque.
@@ -210,38 +225,6 @@ enum Open {
 }
 
 /// Contexto de un stream de contenido (pagina, formulario, patron, glifo de Type3).
-/// De quien son los recursos de un stream: identifica sus fuentes directas sin comparar
-/// diccionarios.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum ResKey {
-    Page,
-    /// El diccionario de recursos indirecto.
-    Res(Ref),
-    /// El objeto (formulario, patron) que lleva sus recursos directos. Distinto de `Res`: un
-    /// formulario puede usar como recursos otro objeto que tiene los suyos directos.
-    Owner(Ref),
-}
-
-/// Clave de los recursos `/Resources` de `owner`: los suyos (por su referencia o la del dueño) o,
-/// si no tiene, los heredados.
-fn res_key(entry: Option<&Object>, owner: Option<Ref>, inherited: Option<ResKey>) -> Option<ResKey> {
-    match entry {
-        Some(Object::Ref(r)) => Some(ResKey::Res(*r)),
-        Some(_) => owner.map(ResKey::Owner),
-        None => inherited,
-    }
-}
-
-/// Recursos de un stream hijo (formulario, patron, glifo): los suyos (`own`, ya resueltos) o,
-/// si no tiene, los de `frame` compartidos, sin copiarlos: un formulario sin recursos pintado mil
-/// veces no copia mil veces los de la pagina.
-fn inherit(own: Option<Object>, frame: &Frame) -> Option<Rc<Dict>> {
-    match own {
-        Some(o) => o.as_dict().cloned().map(Rc::new),
-        None => frame.resources.clone(),
-    }
-}
-
 struct Frame {
     /// Recursos del stream; compartidos, no copiados, con los formularios, patrones y glifos que
     /// los heredan.
@@ -582,24 +565,6 @@ impl<'a> Painter<'a> {
         self.hidden.iter().any(|&h| h)
     }
 
-    /// Recurso `name` de la categoria `cat`. Solo se copia la entrada (cobrada si es grande),
-    /// nunca la categoria entera.
-    fn resource(&self, res: Option<&Dict>, cat: &str, name: &[u8]) -> Result<Option<Object>, Error> {
-        let Some(res) = res else { return Ok(None) };
-        let key = String::from_utf8_lossy(name);
-        let shared;
-        let d = match res.get(cat) {
-            None => return Ok(None),
-            Some(Object::Ref(r)) => {
-                shared = self.doc.resolve_shared(&self.doc.get(*r)?)?;
-                &*shared
-            }
-            Some(o) => o,
-        };
-        let Some(d) = d.as_dict() else { return Ok(None) };
-        d.get(&key).map(|o| self.doc.copy(o)).transpose()
-    }
-
     fn op(&mut self, name: &[u8], a: &[Object], res: Option<&Dict>, frame: &Frame) -> Result<(), Error> {
         let n = |i: usize| a.get(i).map(num).unwrap_or(0.0);
         match name {
@@ -780,10 +745,11 @@ impl<'a> Painter<'a> {
                 {
                     let Some(sh) = self.shading(&s, res)? else { return Ok(()) };
                     let (w, h) = self.size;
-                    let area = Path::rect(Rect::new(0.0, 0.0, w as f32, h as f32));
+                    let page = Rect::new(0.0, 0.0, w as f32, h as f32);
+                    let area = Path::rect(page);
                     let ctm = self.gs.ctm;
                     let alpha = self.gs.fill_alpha;
-                    self.with_blend(alpha, |p| p.paint_shading(&sh, &ctm, area, false))??;
+                    self.with_blend(alpha, page, |p| p.paint_shading(&sh, &ctm, area, false))??;
                 }
             }
             b"Do" => {
@@ -1025,26 +991,6 @@ impl Painter<'_> {
         Ok(())
     }
 
-    /// Cobra una capa que se rasteriza en `region` (en el dispositivo): se crea vacia en toda
-    /// ella y luego se compone sobre lo de debajo.
-    fn charge_layer(&self, region: Rect) -> Result<(), Error> {
-        self.charge(1 + (LAYER_WEIGHT * self.area_px(region) / AREA_PER_STEP) as u64)
-    }
-
-    /// Pinta con una capa de opacidad o mezcla si hace falta, cobrada por el area del recorte.
-    fn with_blend<R>(&mut self, alpha: f64, f: impl FnOnce(&mut Self) -> R) -> Result<R, Error> {
-        let layer = alpha < 1.0 || self.gs.blend != BlendMode::Normal;
-        if layer {
-            self.charge_layer(self.gs.clip)?;
-            self.b.push_layer(alpha.clamp(0.0, 1.0) as f32, self.gs.blend, Vec::new());
-        }
-        let r = f(self);
-        if layer {
-            self.b.pop_layer();
-        }
-        Ok(r)
-    }
-
     fn fill_current(&mut self, rule: FillRule, res: Option<&Dict>, frame: &Frame) -> Result<(), Error> {
         let ctm = self.gs.ctm;
         let p = self.device_path(&ctm);
@@ -1072,7 +1018,7 @@ impl Painter<'_> {
         if normal {
             self.b.fill_path(p, rule, c);
         } else {
-            self.with_blend(alpha, |s| {
+            self.with_blend(alpha, p.bounds(), |s| {
                 s.b.fill_path(p, rule, c);
             })?;
         }
@@ -1120,7 +1066,9 @@ impl Painter<'_> {
         if normal {
             draw(self);
         } else {
-            self.with_blend(alpha, draw)?;
+            // Lo que puede tocar el trazo: su caja con el grosor y las esquinas en inglete.
+            let reach = (width_px * self.gs.miter.max(1.0)).min(1e6) as f32;
+            self.with_blend(alpha, dev.bounds().inflate(reach, reach), draw)?;
         }
         Ok(())
     }
@@ -1130,9 +1078,10 @@ impl Painter<'_> {
         self.doc.budget().steps(n)
     }
 
-    /// Coste estimado de rasterizar un relleno de `p` (en el dispositivo).
+    /// Coste estimado de rasterizar un relleno de `p` (en el dispositivo): solo se rasteriza
+    /// dentro del recorte.
     fn fill_cost(&self, p: &Path) -> u64 {
-        1 + p.points.len() as u64 + (self.area_px(p.bounds()) / AREA_PER_STEP) as u64
+        1 + p.points.len() as u64 + (self.area_px(p.bounds().intersect(&self.gs.clip)) / AREA_PER_STEP) as u64
     }
 
     /// Area en pixeles de `r` dentro de la pagina.
@@ -1192,143 +1141,6 @@ impl Painter<'_> {
             }
         }
         Ok(())
-    }
-
-    fn set_soft_mask(&mut self, m: &Dict, res: Option<&Dict>) -> Result<(), Error> {
-        let doc = self.doc;
-        let group = m.get("G").cloned().unwrap_or_default();
-        let luminosity = !doc.get_key(m, "S")?.is_some_and(|s| s.is_name("Alpha"));
-        let bc: Option<Vec<f64>> = doc.get_key(m, "BC")?.and_then(|bc| bc.as_array().map(|a| a.iter().map(num).collect()));
-        let backdrop = bc.map(|c| {
-            // El color de fondo va en el espacio del grupo.
-            let cs = doc
-                .resolve(&group)
-                .ok()
-                .and_then(|g| g.as_dict().and_then(|gd| gd.get("Group").cloned()))
-                .and_then(|gr| doc.resolve(&gr).ok())
-                .and_then(|gr| gr.as_dict().and_then(|gd| gd.get("CS").cloned()))
-                .and_then(|cs| ColorSpace::parse(doc, &cs, res).ok())
-                .unwrap_or(match c.len() {
-                    1 => ColorSpace::Gray,
-                    4 => ColorSpace::Cmyk,
-                    _ => ColorSpace::Rgb,
-                });
-            cs.to_rgb(&c)
-        });
-        let transfer = m.get("TR").cloned().filter(|t| !doc.resolve(t).is_ok_and(|t| t.is_name("Identity")));
-        let sm = Rc::new(SoftMask { group, luminosity, backdrop, transfer, ctm: self.gs.ctm });
-        // La capa del contenido, la de la mascara y su imagen, en el recorte actual.
-        if self.masks < MAX_SOFT_MASKS {
-            self.charge_layer(self.gs.clip)?;
-            self.charge_layer(self.gs.clip)?;
-        }
-        if self.masks < MAX_SOFT_MASKS && self.push_open(Open::Masked(sm.clone())) {
-            self.masks += 1;
-            self.b.push_layer(1.0, BlendMode::Normal, Vec::new());
-            self.gs.smask = Some(sm);
-        } else {
-            self.skipped += 1;
-        }
-        Ok(())
-    }
-
-    /// Rasteriza una mascara suave al tamano de la pagina (reducido si es grande) como alfa.
-    fn mask_image(&mut self, m: &SoftMask) -> Option<Arc<Image>> {
-        let (w, h) = self.size;
-        let mut f = 1u32;
-        while (w.div_ceil(f) as u64) * (h.div_ceil(f) as u64) > MAX_MASK_PIXELS {
-            f += 1;
-        }
-        let (mw, mh) = (w.div_ceil(f), h.div_ceil(f));
-        let sx = mw as f64 / w as f64;
-        let sy = mh as f64 / h as f64;
-        let ctm = concat(&m.ctm, &[sx, 0.0, 0.0, sy, 0.0, 0.0]);
-        let mut sub = Painter::new(self.doc, self.fonts, ctm, (mw, mh));
-        sub.masks = MAX_SOFT_MASKS;
-        sub.ops = self.ops;
-        sub.forms = self.forms.clone();
-        sub.font_cache = std::mem::take(&mut self.font_cache);
-        sub.programs = std::mem::take(&mut self.programs);
-        sub.direct_fonts = std::mem::take(&mut self.direct_fonts);
-        sub.shadings = std::mem::take(&mut self.shadings);
-        sub.oc_off = self.oc_off.clone();
-        if m.luminosity {
-            let bc = m.backdrop.unwrap_or([0.0; 3]);
-            sub.b.rect(Rect::new(0.0, 0.0, mw as f32, mh as f32), color(bc, 1.0));
-        }
-        let group = self.doc.resolve(&m.group).ok();
-        let r = match group.as_ref().and_then(Object::as_stream) {
-            Some(s) => sub.draw_form(m.group.as_ref(), s, &Frame { resources: None, res_key: None, base: ctm, uncolored: false }),
-            None => Ok(()),
-        };
-        sub.close_all();
-        self.ops = sub.ops;
-        self.skipped += sub.skipped;
-        self.font_cache = std::mem::take(&mut sub.font_cache);
-        self.programs = std::mem::take(&mut sub.programs);
-        self.direct_fonts = std::mem::take(&mut sub.direct_fonts);
-        self.shadings = std::mem::take(&mut sub.shadings);
-        if r.is_err() {
-            return None;
-        }
-        let list = sub.b.finish();
-        // Rasterizar la mascara: su lista entera sobre su tamano.
-        if self.charge(list.items.len() as u64 + (mw as f64 * mh as f64 / AREA_PER_STEP) as u64).is_err() {
-            return None;
-        }
-        let renderer = rsm_gfx::Renderer::new(rsm_gfx::RenderOptions { threads: 1, ..Default::default() }, 1 << 20, 1 << 20);
-        let mut buf = vec![0u8; mw as usize * mh as usize * 4];
-        renderer.render(&list, &mut buf, mw, mh, mw as usize * 4, &[rsm_gfx::IRect::new(0, 0, mw as i32, mh as i32)]);
-        let tr = m.transfer.as_ref().and_then(|t| crate::function::Function::parse(self.doc, t).ok());
-        let mut out = Vec::new();
-        let lut: Vec<u8> = (0..256)
-            .map(|i| match &tr {
-                Some(f) => {
-                    f.eval(&[i as f64 / 255.0], &mut out);
-                    (out.first().copied().unwrap_or(0.0).clamp(0.0, 1.0) * 255.0 + 0.5) as u8
-                }
-                None => i as u8,
-            })
-            .collect();
-        if self.doc.charge_functions().is_err() {
-            return None;
-        }
-        let mut rgba = vec![0u8; buf.len()];
-        for (o, p) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(buf.as_chunks::<4>().0) {
-            // BGRA premultiplicado; con fondo opaco la luminosidad sale de los colores.
-            let v = if m.luminosity { (0.3 * p[2] as f32 + 0.59 * p[1] as f32 + 0.11 * p[0] as f32).round().min(255.0) as u8 } else { p[3] };
-            o[3] = lut[v as usize];
-        }
-        Image::from_rgba(mw, mh, &rgba)
-    }
-
-    /// Fuente de `Tf`: con referencia o directa, se carga una vez por pagina. Las directas se
-    /// recuerdan por `key` (sus recursos y su nombre).
-    fn load_font(&mut self, f: &Object, key: Option<(ResKey, Vec<u8>)>) -> Result<Option<Rc<PdfFont>>, Error> {
-        let r = f.as_ref();
-        if let Some(r) = r
-            && let Some(c) = self.font_cache.get(&r)
-        {
-            return Ok(c.clone());
-        }
-        self.charge(FONT_STEPS)?;
-        let d = self.doc.resolve(f)?;
-        let font = match d.as_dict().map(|d| PdfFont::load_with(self.doc, d, self.fonts, &mut self.programs)) {
-            Some(Ok(f)) => Some(Rc::new(f)),
-            Some(Err(Error::Limit(m))) => return Err(Error::Limit(m)),
-            _ => None,
-        };
-        if font.is_none() {
-            self.skipped += 1;
-        }
-        if let Some(r) = r {
-            self.font_cache.insert(r, font.clone());
-        } else if let Some(k) = key
-            && self.direct_fonts.len() < MAX_DIRECT_FONTS
-        {
-            self.direct_fonts.insert(k, font.clone());
-        }
-        Ok(font)
     }
 
     fn next_line(&mut self) {
@@ -1521,7 +1333,7 @@ impl Painter<'_> {
         let dest = rect_path(&[0.0, 0.0, 1.0, 1.0], &self.gs.ctm);
         self.charge(self.fill_cost(&dest) * 2)?;
         let alpha = self.gs.fill_alpha;
-        self.with_blend(alpha, |s| {
+        self.with_blend(alpha, dest.bounds(), |s| {
             s.b.push_transform(to_t(&m));
             s.b.draw_image(img, Rect::new(0.0, 0.0, 1.0, 1.0), ImageQuality::High);
             s.b.pop_transform();
@@ -1598,7 +1410,7 @@ impl Painter<'_> {
         let transparency = group.as_ref().is_some_and(|g| g.name("S") == Some(b"Transparency"));
         let group_layer = transparency && (self.gs.fill_alpha < 1.0 || self.gs.blend != BlendMode::Normal);
         if group_layer {
-            self.charge_layer(self.gs.clip)?;
+            self.charge_layer(self.gs.clip, self.gs.blend)?;
         }
         if group_layer && self.push_open(Open::Layer) {
             self.b.push_layer(self.gs.fill_alpha as f32, self.gs.blend, Vec::new());
@@ -1706,218 +1518,6 @@ impl Painter<'_> {
         }
         Ok(())
     }
-
-    #[allow(clippy::too_many_arguments)]
-    fn paint_pattern(&mut self, pat: &Object, area: Path, rule: FillRule, pc: &PaintColor, alpha: f64, res: Option<&Dict>, frame: &Frame) -> Result<(), Error> {
-        let pref = pat.as_ref();
-        let o = self.doc.resolve(pat)?;
-        let Some(d) = o.as_dict() else { return Ok(()) };
-        let matrix = get_matrix(self.doc, d, "Matrix");
-        let to_dev = concat(&matrix, &frame.base);
-        if !finite(&to_dev) || invert(&to_dev).is_none() {
-            return Ok(());
-        }
-        match self.doc.get_key(d, "PatternType")?.and_then(|t| t.as_int()) {
-            Some(2) => {
-                let Some(sh) = d.get("Shading") else { return Ok(()) };
-                let Some(sh) = self.shading(sh, res)? else { return Ok(()) };
-                self.with_blend(alpha, |s| s.paint_shading(&sh, &to_dev, area, rule == FillRule::EvenOdd))??;
-                Ok(())
-            }
-            Some(1) => {
-                let Some(s) = o.as_stream() else { return Ok(()) };
-                self.paint_tiling(pref, s, &to_dev, area, rule, pc, alpha, frame)
-            }
-            _ => Ok(()),
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn paint_tiling(
-        &mut self,
-        pref: Option<Ref>,
-        s: &crate::object::Stream,
-        to_dev: &M,
-        area: Path,
-        rule: FillRule,
-        pc: &PaintColor,
-        alpha: f64,
-        frame: &Frame,
-    ) -> Result<(), Error> {
-        let d = &s.dict;
-        let Some(bbox) = get_rect(self.doc, d, "BBox") else { return Ok(()) };
-        let xs = self.doc.get_key(d, "XStep")?.and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let ys = self.doc.get_key(d, "YStep")?.and_then(|v| v.as_f64()).unwrap_or(0.0);
-        if xs.abs() < 1e-6 || ys.abs() < 1e-6 || !xs.is_finite() || !ys.is_finite() {
-            return Ok(());
-        }
-        let uncolored = self.doc.get_key(d, "PaintType")?.and_then(|v| v.as_int()) == Some(2);
-        if pref.is_some_and(|r| self.forms.contains(&r)) || self.forms.len() >= self.doc.limits().max_form_depth {
-            return Err(Error::Syntax("patron recursivo", 0));
-        }
-        let Some(inv) = invert(to_dev) else { return Ok(()) };
-        // Teselas que cubren el area (en el espacio del patron).
-        let pb = area.bounds().intersect(&Rect::new(0.0, 0.0, self.size.0 as f32, self.size.1 as f32));
-        if pb.is_empty() || !pb.is_finite() {
-            return Ok(());
-        }
-        let corners = [(pb.x, pb.y), (pb.right(), pb.y), (pb.x, pb.bottom()), (pb.right(), pb.bottom())].map(|(x, y)| apply(&inv, x as f64, y as f64));
-        let (minx, maxx) = corners.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.0), b.max(p.0)));
-        let (miny, maxy) = corners.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
-        let (xs_a, ys_a) = (xs.abs(), ys.abs());
-        let i0 = ((minx - bbox[2]) / xs_a).floor();
-        let i1 = ((maxx - bbox[0]) / xs_a).ceil();
-        let j0 = ((miny - bbox[3]) / ys_a).floor();
-        let j1 = ((maxy - bbox[1]) / ys_a).ceil();
-        let count = (i1 - i0 + 1.0).max(0.0) * (j1 - j0 + 1.0).max(0.0);
-        if !count.is_finite() || count > MAX_TILES as f64 {
-            self.skipped += 1;
-            return Ok(());
-        }
-        // La celda se pinta una vez, en el dispositivo, para la tesela (0, 0).
-        let data = self.doc.stream_bytes(s)?;
-        let cell_res = inherit(self.doc.get_key(d, "Resources")?, frame);
-        let key = res_key(d.get("Resources"), pref, frame.res_key);
-        let mut sub = Painter::new(self.doc, self.fonts, *to_dev, self.size);
-        sub.ops = self.ops;
-        sub.forms = self.forms.clone();
-        sub.forms.push(pref.unwrap_or(Ref::new(u32::MAX, 0)));
-        sub.masks = self.masks;
-        sub.font_cache = std::mem::take(&mut self.font_cache);
-        sub.programs = std::mem::take(&mut self.programs);
-        sub.direct_fonts = std::mem::take(&mut self.direct_fonts);
-        sub.shadings = std::mem::take(&mut self.shadings);
-        sub.oc_off = self.oc_off.clone();
-        if uncolored {
-            let rgb = pc.rgb();
-            let c = PaintColor { cs: Rc::new(ColorSpace::Rgb), comps: rgb.iter().map(|&v| v as f64).collect(), pattern: None };
-            sub.gs.fill = c.clone();
-            sub.gs.stroke = c;
-        }
-        sub.clip(rect_path(&bbox, to_dev), FillRule::NonZero)?;
-        let r = sub.run(&data, Frame { resources: cell_res, res_key: key, base: *to_dev, uncolored: uncolored || frame.uncolored });
-        sub.close_all();
-        self.ops = sub.ops;
-        self.masks = sub.masks;
-        self.skipped += sub.skipped;
-        self.font_cache = std::mem::take(&mut sub.font_cache);
-        self.programs = std::mem::take(&mut sub.programs);
-        self.direct_fonts = std::mem::take(&mut sub.direct_fonts);
-        self.shadings = std::mem::take(&mut sub.shadings);
-        r?;
-        let cell = sub.b.finish();
-        if cell.items.is_empty() {
-            return Ok(());
-        }
-        let layer = alpha < 1.0 || self.gs.blend != BlendMode::Normal;
-        if layer {
-            self.charge_layer(self.gs.clip.intersect(&area.bounds()))?;
-        }
-        self.b.push_clip_path(area, rule);
-        if layer {
-            self.b.push_layer(alpha as f32, self.gs.blend, Vec::new());
-        }
-        // Lo que cuesta rasterizar una copia de la celda: lo fijo (elementos y puntos) y, por
-        // cada elemento, su caja en el dispositivo (recortada a la celda), que en cada tesela se
-        // mide donde cae en la pagina.
-        let cell_box = rect_path(&bbox, to_dev).bounds();
-        let (fixed, boxes) = cell_boxes(&cell.items, &cell_box);
-        let mut ids = HashMap::new();
-        let mut j = j0;
-        let mut result = Ok(());
-        'tiles: while j <= j1 {
-            let mut i = i0;
-            while i <= i1 {
-                let (dx, dy) = (to_dev[0] * i * xs + to_dev[2] * j * ys, to_dev[1] * i * xs + to_dev[3] * j * ys);
-                // Se cobra antes de grabar: una tesela sola ya puede costar mas que la pagina.
-                let area: f64 = boxes.iter().map(|(b, k)| *k as f64 * self.area_px(b.translate(dx as f32, dy as f32).intersect(&pb))).sum();
-                let fits = if self.b.len() + cell.items.len() + 2 > MAX_ITEMS { Err(Error::Limit("elementos de la pagina")) } else { Ok(()) };
-                if let Err(e) = fits.and_then(|()| self.charge(fixed + (area / AREA_PER_STEP) as u64)) {
-                    result = Err(e);
-                    break 'tiles;
-                }
-                self.b.push_transform(Transform::translate(dx as f32, dy as f32));
-                for it in &cell.items {
-                    let it = match it {
-                        Item::Image { image, dest, src, quality } => {
-                            let Some(img) = cell.images.get(image.0 as usize) else { continue };
-                            let id = *ids.entry(image.0).or_insert_with(|| self.b.image(img));
-                            Item::Image { image: id, dest: *dest, src: *src, quality: *quality }
-                        }
-                        Item::Glyphs { .. } => continue,
-                        other => other.clone(),
-                    };
-                    self.b.push(it);
-                }
-                self.b.pop_transform();
-                if let Err(e) = self.check_items() {
-                    result = Err(e);
-                    break 'tiles;
-                }
-                i += 1.0;
-            }
-            j += 1.0;
-        }
-        if layer {
-            self.b.pop_layer();
-        }
-        self.b.pop_clip();
-        result
-    }
-}
-
-/// Coste fijo de una copia de los elementos de una celda de patron (uno por elemento mas los
-/// puntos de sus trazados) y la caja en el dispositivo de cada uno que pinta, recortada a `cell`,
-/// con su peso (las imagenes cuentan doble, como al pintarlas fuera de un patron, y las capas
-/// [`LAYER_WEIGHT`] veces la caja del recorte en que se abren). Los glifos no se copian a las
-/// teselas.
-fn cell_boxes(items: &[Item], cell: &Rect) -> (u64, Vec<(Rect, u64)>) {
-    let mut stack = vec![Transform::IDENTITY];
-    let mut clips = vec![*cell];
-    let mut fixed = 0u64;
-    let mut boxes = Vec::new();
-    for it in items {
-        let top = *stack.last().expect("nunca vacia");
-        let clip = *clips.last().expect("nunca vacia");
-        match it {
-            Item::Glyphs { .. } => continue,
-            Item::PushTransform(t) => stack.push(top.pre(t)),
-            Item::PopTransform if stack.len() > 1 => {
-                stack.pop();
-            }
-            Item::PopClip if clips.len() > 1 => {
-                clips.pop();
-            }
-            _ => {}
-        }
-        fixed += 1;
-        if let Item::FillPath { path, .. } | Item::StrokePath { path, .. } | Item::PushClipPath(path, _) = it {
-            fixed += path.points.len() as u64;
-        }
-        // Un recorte se rasteriza como un relleno; un trazo, con su grosor; una capa, en todo el
-        // recorte en que se abre.
-        let b = match it {
-            Item::PushClipPath(path, _) => Some(path.bounds()),
-            Item::PushClipRect(r) | Item::PushClipRoundedRect(r, _) => Some(*r),
-            Item::PushLayer { .. } => {
-                if !clip.is_empty() && clip.is_finite() {
-                    boxes.push((clip, LAYER_WEIGHT as u64));
-                }
-                None
-            }
-            _ => it.bounds(),
-        };
-        if let Some(b) = b {
-            let b = top.map_rect(&b).intersect(cell);
-            if matches!(it, Item::PushClipPath(..) | Item::PushClipRect(_) | Item::PushClipRoundedRect(..)) {
-                clips.push(b.intersect(&clip));
-            }
-            if !b.is_empty() && b.is_finite() {
-                boxes.push((b, if matches!(it, Item::Image { .. }) { 2 } else { 1 }));
-            }
-        }
-    }
-    (fixed, boxes)
 }
 
 impl Painter<'_> {
@@ -1987,24 +1587,5 @@ impl Painter<'_> {
         let r = self.draw_form(form_ref, s, &Frame { resources: None, res_key: None, base, uncolored: false });
         self.restore();
         r
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn inherited_resources_are_shared() {
-        let mut d = Dict::default();
-        d.0.push((b"Junk".to_vec(), Object::Array(vec![Object::Int(0); 1000])));
-        let frame = Frame { resources: Some(Rc::new(d)), res_key: Some(ResKey::Page), base: IDENTITY, uncolored: false };
-        // Sin recursos propios, los mismos (no una copia).
-        let inherited = inherit(None, &frame).unwrap();
-        assert!(Rc::ptr_eq(&inherited, frame.resources.as_ref().unwrap()));
-        // Con los suyos, esos.
-        let own = inherit(Some(Object::Dict(Dict::default())), &frame).unwrap();
-        assert!(own.0.is_empty());
-        assert!(inherit(Some(Object::Null), &frame).is_none());
     }
 }
