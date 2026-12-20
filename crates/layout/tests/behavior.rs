@@ -316,3 +316,63 @@ fn white_space_only_runs_are_not_flex_or_grid_items() {
     // Fuera de flex y grid se siguen conservando.
     assert_eq!(p.rect("b").h, 40.0);
 }
+
+/// Pagina en modo estandar (con `<!DOCTYPE html>`): ahi un alto con porcentaje sobre un alto
+/// automatico cuenta como `auto`.
+fn standards_page(body: &str) -> Page {
+    let doc = dom(&format!("<!DOCTYPE html><html><head><style>body {{ margin: 0 }}</style></head><body>{body}</body></html>"));
+    let (mut layout, device) = new_layout();
+    let mut styles = engine_for(&doc, device);
+    styles.restyle(&doc, &NoState);
+    layout.update(&doc, &styles, StyleChange::Unknown);
+    Page { doc, styles, layout }
+}
+
+/// `height: 10%` con el contenedor sin alto definido es `auto` (10.5), asi que la caja sigue
+/// vacia y sus margenes se atraviesan (8.3.1), como en Acid2. Con el alto definido, no.
+#[test]
+fn percentage_height_on_auto_container_keeps_a_box_empty() {
+    let body = |h: &str| {
+        format!(
+            "<div style=\"{h}\"><div id=a style=\"height:12px\"></div>\
+             <div id=e style=\"margin:75px;height:10%\"><div style=\"margin:0 0 -72px\"></div></div>\
+             <div id=s style=\"margin:60px 0;height:10px\"></div></div>"
+        )
+    };
+    let p = standards_page(&body(""));
+    assert_eq!(p.rect("e").h, 0.0);
+    // Margenes 75, 75, -72 y 60 juntos: 75 - 72 = 3 tras el primero.
+    assert_eq!(p.rect("s").y, 15.0);
+    let p = standards_page(&body("height:500px"));
+    assert_eq!(p.rect("e").h, 50.0);
+    // El margen -72 del hijo vacio sube a juntarse con el de arriba: 12 + 3 + 50 + 75.
+    assert_eq!(p.rect("s").y, 140.0);
+}
+
+/// Acid2: `clear` con margenes que atraviesan una caja vacia y un flotado con margen inferior
+/// negativo; la holgura resulta negativa y la caja sube por encima de su posicion sin `clear`.
+#[test]
+fn clearance_after_empty_box_with_percentage_height() {
+    let p = standards_page(
+        "<div style=\"font:12px Arial;border:12px solid transparent\"><div style=\"margin:48px;height:12px\"></div>\
+         <div style=\"float:left;margin:-24px 24px -12px;border:solid 12px;border-top:0;max-height:36px;width:144px\">\
+         <div style=\"padding:12px 12px 36px;height:0\"></div></div>\
+         <div style=\"margin:75px;height:10%\"><div style=\"margin:0 24px -72px 48px\"></div></div>\
+         <div id=s style=\"margin:60px 36px;clear:both;height:10px\"></div></div>",
+    );
+    // Lo mismo que Chrome: el flotado acaba en 144 - 12 = 132.
+    assert_eq!(p.rect("s").y, 132.0);
+}
+
+/// Una caja vacia cuyos margenes se atraviesan se coloca sin su margen inferior (8.3.1): con
+/// `margin-bottom` negativo no sube. Es el `<strong>` de la sonrisa de Acid2.
+#[test]
+fn collapsed_through_box_is_placed_without_its_bottom_margin() {
+    let p = standards_page(
+        "<div style=\"border-top:12px solid;border-bottom:12px solid;width:72px\">\
+         <div id=s style=\"display:block;width:72px;margin-bottom:-12px\"></div></div>\
+         <div id=a style=\"height:5px\"></div>",
+    );
+    assert_eq!(p.rect("s").y, 12.0);
+    assert_eq!(p.rect("a").y, 24.0);
+}

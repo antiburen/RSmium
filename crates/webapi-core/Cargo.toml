@@ -15,6 +15,7 @@ rsm-js.workspace = true
 rsm-idb.workspace = true
 rsm-crypto.workspace = true
 rsm-webapi-host.workspace = true
+rsm-strings.workspace = true
 
 [lints]
 workspace = true

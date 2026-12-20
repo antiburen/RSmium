@@ -45,6 +45,8 @@ impl View {
         let Some(e) = doc.element(n) else { return Err(false) };
         let picked = if e.is_html("img") {
             pick_source(doc, n, &mut self.styles)
+        } else if e.is_html("object") {
+            object_image(e).map(|s| (s.to_string(), 1.0))
         } else {
             let a = if e.is_html("video") { "poster" } else { "src" };
             e.attr(a).map(|s| (s.to_string(), 1.0))
@@ -143,6 +145,24 @@ impl View {
         let images = self.shared.images.borrow();
         nodes.iter().filter(|(n, _)| !doc.is_connected(**n)).map(|(_, i)| images.bytes_of(&i.key)).sum()
     }
+}
+
+/// URL de un `<object>` que se muestra como imagen. Sin complementos ni documentos anidados, es
+/// lo unico que puede mostrar: el resto usa su contenido alternativo, como cuando falla la
+/// imagen. Su `type` (o el de una URL `data:`) debe ser de imagen; sin tipo, vale la extension.
+pub(crate) fn object_image(e: &rsm_dom::Element) -> Option<&str> {
+    let data = e.attr("data")?;
+    let image = |t: &str| trim(t).to_ascii_lowercase().starts_with("image/");
+    if let Some(t) = e.attr("type").filter(|t| !trim(t).is_empty()) {
+        return image(t).then_some(data);
+    }
+    let d = trim(data);
+    if d.len() >= 5 && d[..5].eq_ignore_ascii_case("data:") {
+        return image(d[5..].split([';', ',']).next().unwrap_or("")).then_some(data);
+    }
+    let path = d.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    let ext = path.rsplit_once('.').map_or("", |(_, x)| x);
+    matches!(ext, "png" | "apng" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "bmp" | "ico" | "svg").then_some(data)
 }
 
 impl Doc {

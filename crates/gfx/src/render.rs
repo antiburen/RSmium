@@ -560,36 +560,70 @@ impl Renderer {
         let outer_r = radii.normalized(&rect);
         let inner_rect = Rect::new(rect.x + w[3], rect.y + w[0], (rect.w - w[1] - w[3]).max(0.0), (rect.h - w[0] - w[2]).max(0.0));
         let inner_r = outer_r.adjusted(w);
-        let uniform = sides.iter().all(|s| s.color == sides[0].color && s.style == sides[0].style) && w.iter().all(|&x| x == w[0]);
-        // Region de cada lado: poligono desde las esquinas exteriores hacia el centro por las diagonales.
+        // Region de cada lado: poligono desde las esquinas exteriores por las diagonales.
         let (l, tp, r, b) = (rect.x, rect.y, rect.right(), rect.bottom());
-        let c = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-        let diag = |o: (f32, f32), d: (f32, f32)| -> (f32, f32) {
-            // Extiende la diagonal o->(o+d) hasta la linea media mas cercana.
-            let kx = if d.0.abs() > 1e-6 { (c.0 - o.0) / d.0 } else { f32::MAX };
-            let ky = if d.1.abs() > 1e-6 { (c.1 - o.1) / d.1 } else { f32::MAX };
-            let k = kx.abs().min(ky.abs());
-            if k == f32::MAX { c } else { (o.0 + d.0 * k, o.1 + d.1 * k) }
+        let polys: [Vec<(f32, f32)>; 4] = if outer_r.is_zero() {
+            // Esquinas rectas: hasta las esquinas interiores, como pide CSS. Si los bordes se
+            // solapan, se encuentran en proporcion a sus grosores; con el interior vacio un lado
+            // puede quedar en triangulo (el truco de las flechas con bordes).
+            let split = |a: f32, z: f32, wa: f32, wz: f32| {
+                if wa + wz <= z - a {
+                    (a + wa, z - wz)
+                } else {
+                    let m = a + (z - a) * wa / (wa + wz);
+                    (m, m)
+                }
+            };
+            let (x0, x1) = split(l, r, w[3], w[1]);
+            let (y0, y1) = split(tp, b, w[0], w[2]);
+            [
+                vec![(l, tp), (r, tp), (x1, y0), (x0, y0)],
+                vec![(r, tp), (r, b), (x1, y1), (x1, y0)],
+                vec![(r, b), (l, b), (x0, y1), (x1, y1)],
+                vec![(l, b), (l, tp), (x0, y0), (x0, y1)],
+            ]
+        } else {
+            // Esquinas redondeadas: la curva puede entrar en el rectangulo interior, asi que las
+            // diagonales siguen hasta las lineas medias y se cierran en el centro.
+            let c = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+            let diag = |o: (f32, f32), d: (f32, f32)| -> (f32, f32) {
+                let kx = if d.0.abs() > 1e-6 { (c.0 - o.0) / d.0 } else { f32::MAX };
+                let ky = if d.1.abs() > 1e-6 { (c.1 - o.1) / d.1 } else { f32::MAX };
+                let k = kx.abs().min(ky.abs());
+                if k == f32::MAX { c } else { (o.0 + d.0 * k, o.1 + d.1 * k) }
+            };
+            let tl = diag((l, tp), (w[3].max(1e-3), w[0].max(1e-3)));
+            let tr = diag((r, tp), (-w[1].max(1e-3), w[0].max(1e-3)));
+            let br = diag((r, b), (-w[1].max(1e-3), -w[2].max(1e-3)));
+            let bl = diag((l, b), (w[3].max(1e-3), -w[2].max(1e-3)));
+            [vec![(l, tp), (r, tp), tr, c, tl], vec![(r, tp), (r, b), br, c, tr], vec![(r, b), (l, b), bl, c, br], vec![(l, b), (l, tp), tl, c, bl]]
         };
-        let tl = diag((l, tp), (w[3].max(1e-3), w[0].max(1e-3)));
-        let tr = diag((r, tp), (-w[1].max(1e-3), w[0].max(1e-3)));
-        let br = diag((r, b), (-w[1].max(1e-3), -w[2].max(1e-3)));
-        let bl = diag((l, b), (w[3].max(1e-3), -w[2].max(1e-3)));
-        let polys = [vec![(l, tp), (r, tp), tr, c, tl], vec![(r, tp), (r, b), br, c, tr], vec![(r, b), (l, b), bl, c, br], vec![(l, b), (l, tp), tl, c, bl]];
+        // Los lados lisos del mismo color se pintan juntos: sin costura en la esquina que comparten.
+        let visible = |k: usize| w[k] > 0.0 && sides[k].color.a > 0;
+        let solid = |k: usize| matches!(sides[k].style, BorderStyle::Solid);
+        let same = |a: usize, k: usize| solid(a) && solid(k) && sides[a].color == sides[k].color;
+        let uniform_all = (0..4).filter(|&k| visible(k)).all(|k| (0..4).filter(|&a| visible(a)).all(|a| same(a, k)))
+            || (sides.iter().all(|s| s.color == sides[0].color && s.style == sides[0].style) && w.iter().all(|&x| x == w[0]));
+        let mut done = [false; 4];
         for side in 0..4 {
-            if w[side] <= 0.0 || sides[side].color.a == 0 {
+            if !visible(side) || done[side] {
                 continue;
             }
-            if uniform && side > 0 {
-                break;
+            let group: Vec<usize> = if uniform_all {
+                (0..4).filter(|&k| visible(k)).collect()
+            } else {
+                (side..4).filter(|&k| visible(k) && !done[k] && (k == side || same(side, k))).collect()
+            };
+            for &k in &group {
+                done[k] = true;
             }
             let s = sides[side];
-            let clip = if uniform {
+            let clip = if uniform_all {
                 None
             } else {
                 let mut v = Vec::new();
-                let tpoly: Vec<(f32, f32)> = polys[side].iter().map(|&(x, y)| t.apply_xy(x, y)).collect();
-                poly_lines(&[tpoly], &mut v);
+                let tpolys: Vec<Vec<(f32, f32)>> = group.iter().map(|&k| polys[k].iter().map(|&(x, y)| t.apply_xy(x, y)).collect()).collect();
+                poly_lines(&tpolys, &mut v);
                 Some(Geo::Lines(v.into(), FillRule::NonZero))
             };
             if let Some(g) = &clip {

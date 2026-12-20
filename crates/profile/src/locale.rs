@@ -97,6 +97,13 @@ pub fn preferred_for_ui(ui: &str, windows: &[String]) -> Vec<String> {
     }
 }
 
+/// Idiomas que se piden a los sitios. Si el idioma de la interfaz lo eligio el usuario (`--lang` o
+/// Configuracion), siguen a ese ([`preferred_for_ui`]); si salio de Windows, la lista de Windows tal
+/// cual: en un Windows en aleman con la interfaz en ingles, las webs siguen llegando en aleman.
+pub fn site_languages(ui: &str, chosen: bool, windows: &[String]) -> Vec<String> {
+    if chosen || windows.is_empty() { preferred_for_ui(ui, windows) } else { windows.to_vec() }
+}
+
 /// Idioma (en minusculas) y region (en mayusculas, si la hay) de una etiqueta BCP 47.
 fn split_tag(tag: &str) -> Option<(String, Option<String>)> {
     let mut parts = tag.trim().split(['-', '_']);
@@ -169,6 +176,20 @@ mod tests {
         assert_eq!(accept_language(&preferred_for_ui("es", &v(&["de-DE"]))), "es-ES,es;q=0.9");
         assert_eq!(accept_language(&preferred_for_ui("en", &v(&["en-GB"]))), "en");
         assert_eq!(accept_language(&preferred_for_ui("en", &[])), "en-US,en;q=0.9");
+    }
+
+    /// Con el idioma deducido de Windows, las webs reciben los de Windows aunque la interfaz no
+    /// los tenga; elegido por el usuario, el elegido.
+    #[test]
+    fn deduced_language_keeps_the_windows_list() {
+        let v = |tags: &[&str]| tags.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let german = v(&["de-DE", "en-US"]);
+        assert_eq!(accept_language(&site_languages("en", false, &german)), accept_language(&german));
+        assert_eq!(navigator_languages(&site_languages("en", false, &german))[0], "de-DE");
+        assert_eq!(accept_language(&site_languages("en", true, &german)), "en-US,en;q=0.9");
+        assert_eq!(accept_language(&site_languages("es", true, &german)), "es-ES,es;q=0.9");
+        assert_eq!(site_languages("es", false, &v(&["es-MX"])), ["es-MX"]);
+        assert_eq!(accept_language(&site_languages("en", false, &[])), "en-US,en;q=0.9");
     }
 
     #[test]

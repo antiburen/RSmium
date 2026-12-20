@@ -3,6 +3,7 @@
 //! El colapso de margenes se resuelve antes de colocar: si un borde esta expuesto y que cajas
 //! se atraviesan depende solo del estilo y del arbol, asi que basta una pasada.
 
+use crate::classify::pct_height;
 use crate::engine::{Engine, contained, margins, padding, ratio_of, rtl};
 use crate::fragment::*;
 use crate::geom::{Rect, Sides, snap};
@@ -203,6 +204,8 @@ impl Engine<'_> {
         let e = bd + pd;
         let w = cs.w.max(e.hor());
         let spec = self.spec_height(b, cs);
+        // Vacia y atravesable (8.3.1) solo si su alto con porcentaje no resulta definido aqui.
+        let flags = if flags & EMPTY != 0 && !self.collapses_now(b, cs.cb_w, cs.cb_h) { flags & !EMPTY } else { flags };
         let inner_h = |h: f32| (h - e.ver() - gutter.1).max(0.0);
         let definite = if cs.soft { self.definite_height(b, cs.cb_w, cs.cb_h) } else { spec };
         let by_ratio = match (spec, ratio_of(&st)) {
@@ -427,22 +430,29 @@ impl Engine<'_> {
     fn flow_block(&mut self, c: u32, pst: &ComputedStyle, a: &Area, bfc: &mut Bfc, f: &mut Flow) {
         let st = self.st(c);
         let x = self.t.b(c);
-        let (is_bfc, empty) = (x.is(BFC), x.is(EMPTY) && !x.is(BFC));
+        let (is_bfc, empty) = (x.is(BFC), x.is(EMPTY) && !x.is(BFC) && self.collapses_now(c, a.w, a.cb_h));
         let (ox, oy) = a.origin;
         let m = margins(&st, a.w);
         let mut top = Strut::default();
+        let mut place = 0.0;
         if !f.at_top {
             top = f.strut;
+            // Solo cuentan los flotados que llegan hasta aqui, los mismos que impiden
+            // reutilizar medidas.
+            let floats = bfc.busy_below(oy + f.y);
             if empty {
+                // Se atraviesa: todos sus margenes siguen hacia abajo, pero su borde superior va
+                // donde iria si tuviera borde inferior, sin su margen de abajo (8.3.1).
+                let mut at = f.strut;
+                self.top_strut(c, a.w, floats, &mut at);
+                place = at.sum();
                 self.empty_strut(c, a.w, &mut top);
             } else {
-                // Solo cuentan los flotados que llegan hasta aqui, los mismos que impiden
-                // reutilizar medidas.
-                let floats = bfc.busy_below(oy + f.y);
                 self.top_strut(c, a.w, floats, &mut top);
+                place = top.sum();
             }
         }
-        let mut y = f.y + top.sum();
+        let mut y = f.y + place;
         bfc.touch(oy + y.min(f.y));
         let mut cleared = false;
         if st.layout.clear != Clear::None
@@ -621,7 +631,8 @@ impl Engine<'_> {
                 if floats && x.style.layout.clear != Clear::None {
                     return;
                 }
-                if x.is(EMPTY) && !x.is(BFC) {
+                // Sin el alto del contenedor a mano, un porcentaje no se da por `auto`.
+                if x.is(EMPTY) && !x.is(BFC) && !pct_height(&x.style) {
                     self.empty_strut(c, inner, s);
                     continue;
                 }
@@ -633,6 +644,15 @@ impl Engine<'_> {
                 None => return,
             }
         }
+    }
+
+    /// Una caja marcada vacia sigue siendolo con este bloque contenedor: su `height` o
+    /// `min-height` con porcentaje no resultan en un alto distinto de cero (10.5: con alto del
+    /// contenedor sin definir, cuentan como `auto` y `0`).
+    fn collapses_now(&self, b: u32, cb_w: f32, cb_h: Option<f32>) -> bool {
+        let l = &self.t.b(b).style.layout;
+        let zero = |s: &Size| self.height_value(b, s, cb_w, cb_h).is_none_or(|h| h <= 0.0);
+        zero(&l.height) && zero(&l.min_height)
     }
 
     /// Todos los margenes de una caja que se atraviesa.

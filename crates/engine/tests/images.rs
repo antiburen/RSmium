@@ -184,3 +184,31 @@ fn loose_images_survive_while_loading_and_are_freed_after() {
     t.tick(1);
     assert_eq!(count(&t), 1);
 }
+
+/// `<object>` sin complementos ni documentos anidados: si `data` es una imagen (por `type`, por
+/// el tipo de una URL `data:` o por la extension) se muestra como un `<img>`; si no, o si falla,
+/// su contenido alternativo. Es lo que necesitan los ojos de Acid2.
+#[test]
+fn object_shows_an_image_or_its_fallback() {
+    let mut t = Test::new();
+    t.resource(&format!("{BASE}a.png"), "image/png", png(20, 10, [200, 0, 0, 255]));
+    t.resource(&format!("{BASE}roto.png"), "image/png", "esto no es una imagen");
+    t.load(
+        "<!DOCTYPE html><body style='margin:0;font:10px/10px sans-serif'>\
+         <object id=u data='data:application/x-unknown,ERROR'><span id=fu>alt</span></object>\
+         <object id=h data='nada/' type='text/html'><span id=fh>alt</span></object>\
+         <object id=b data='roto.png' type='image/png'><span id=fb>alt</span></object>\
+         <object id=i data='a.png' style='display:block'><span id=fi>alt</span></object>\
+         <object id=t data='a.png' type='image/png' style='display:block;padding:3px'>alt</object>\
+         <object id=d data=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='4'/>\" style='display:block'>alt</object>",
+    );
+    for f in ["fu", "fh", "fb"] {
+        assert!(t.rect(f)[2] > 0.0, "{f}: se ve el contenido alternativo");
+    }
+    assert_eq!(t.rect("i")[2..], [20.0, 10.0]);
+    let fi = t.id("fi");
+    assert!(t.page.node_rect(fi).is_none(), "con imagen, el contenido no se muestra");
+    assert_eq!(t.rect("t")[2..], [26.0, 16.0]);
+    assert_eq!(t.rect("d")[2..], [8.0, 4.0]);
+    assert!(images(&t.paint()) >= 2);
+}

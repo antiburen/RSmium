@@ -210,8 +210,7 @@ pub(crate) fn label(p: &mut Painter, st: &ComputedStyle, text: &str, x: f32, bas
     let (_, runs) = shaper.shape_paragraph(text, &style_of(st), None);
     let mut at = x;
     for r in &runs {
-        let font = p.v.fonts.unique(&r.font, r.face);
-        draw_run(&mut p.rec, &font, r, at, baseline, p.s, color);
+        draw_run(&mut p.rec, &r.font, r, at, baseline, p.s, color);
         at += r.width;
     }
     at - x
@@ -421,8 +420,7 @@ fn draw_lines(p: &mut Painter, t: &FieldText, o: (f32, f32), color: Color, clip:
             continue;
         }
         for (x, run) in &l.runs {
-            let font = p.v.fonts.unique(&run.font, run.face);
-            draw_run(&mut p.rec, &font, run, o.0 + x, y + t.baseline, p.s, color);
+            draw_run(&mut p.rec, &run.font, run, o.0 + x, y + t.baseline, p.s, color);
         }
     }
 }

@@ -6,7 +6,7 @@ mensajes y la instalacion del global de una ventana (`global.rs`). Salio de `rsm
 (docs/DIVISION-DE-CRATES.md); los integradores siguen usando la fachada `rsm-webapi`.
 
 ## Dependencias permitidas
-`rsm-url`, `rsm-dom`, `rsm-html`, `rsm-css`, `rsm-js`, `rsm-idb`, `rsm-crypto`, `rsm-webapi-host`.
+`rsm-url`, `rsm-dom`, `rsm-html`, `rsm-css`, `rsm-js`, `rsm-idb`, `rsm-crypto`, `rsm-webapi-host`, `rsm-strings` (textos de validacion en el idioma de la interfaz).
 
 ## Interfaz publica
 La reexporta `rsm-webapi`. Lo marcado `#[doc(hidden)]` es interno de rsm-webapi (lo usan las areas y la

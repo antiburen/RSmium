@@ -250,7 +250,8 @@ pub struct App {
     pub exiting: bool,
 }
 
-/// Idiomas que se piden a los sitios en esta sesion: siguen al de la interfaz ([`choose_language`]).
+/// Idiomas que se piden a los sitios en esta sesion: siguen al de la interfaz si lo eligio el
+/// usuario y, si salio de Windows, los de Windows (`locale::site_languages`).
 static LANGUAGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 fn requested_languages() -> Vec<String> {
@@ -331,7 +332,8 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     let ui_lang = choose_language(opts.lang, &profile.settings.permissions, &windows_languages);
     rsm_strings::set_lang(ui_lang);
     if let Ok(mut l) = LANGUAGES.lock() {
-        *l = crate::locale::preferred_for_ui(ui_lang.code(), &windows_languages);
+        let chosen = opts.lang.is_some() || crate::locale::ui_language(&profile.settings.permissions) != crate::locale::UI_LANGUAGE_SYSTEM;
+        *l = crate::locale::site_languages(ui_lang.code(), chosen, &windows_languages);
     }
     let user_agent = opts.user_agent.map(crate::identity::UaVariant::user_agent);
     let client_hints = opts.client_hints.map(crate::identity::net_client_hints);
@@ -2409,7 +2411,7 @@ impl App {
             ctx.client.cookies().clear_storage_access();
             if !incognito {
                 // La preferencia de JavaScript es un ajuste, no un dato de navegacion.
-                self.s.profile.settings.permissions.retain(|(k, _)| crate::host::scripts::ScriptPolicy::is_preference(k));
+                crate::host::scripts::ScriptPolicy::reset_site_settings(&mut self.s.profile.settings.permissions);
                 self.s.profile.dirty_settings = true;
             }
         }

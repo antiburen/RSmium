@@ -129,8 +129,10 @@ pub(crate) fn collapses_through(st: &ComputedStyle) -> bool {
         && s.border_bottom_width.0 == 0.0
         && s.padding_top.is_zero()
         && s.padding_bottom.is_zero()
-        && !matches!(&l.height, Size::Length(v) if !v.is_zero())
-        && !matches!(&l.min_height, Size::Length(v) if !v.is_zero())
+        // Un alto con porcentaje cuenta como `auto` si su bloque contenedor no tiene alto
+        // definido (10.5); eso solo se sabe al colocarla (`Engine::collapses_now`).
+        && !matches!(&l.height, Size::Length(v) if !v.is_zero() && !v.has_percent())
+        && !matches!(&l.min_height, Size::Length(v) if !v.is_zero() && !v.has_percent())
         && l.aspect_ratio.ratio.is_none()
 }
 

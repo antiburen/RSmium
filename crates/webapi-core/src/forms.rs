@@ -847,24 +847,42 @@ fn validity_of(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Validity> {
 fn validation_message(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<String> {
     let v = validity_of(cx, rt, n)?;
     let custom = cx.s.borrow().node_extra.get(&n).map(|x| x.custom_validity.clone()).unwrap_or_default();
-    Ok(if !custom.is_empty() {
-        custom
-    } else if v.value_missing {
-        "Please fill out this field.".into()
+    if !custom.is_empty() {
+        return Ok(custom);
+    }
+    // Los mismos textos que la burbuja del navegador, en el idioma de la interfaz.
+    let d = cx.doc();
+    let kind = if local(&d, n) == "input" { input_type(&d, n) } else { local(&d, n) };
+    let len = || control_value_in(&d, &cx.s.borrow(), n).encode_utf16().count();
+    let limit = |a: &str| get_attr(&d, n, a).and_then(|x| parse_int(&x)).map_or(0, |x| x.max(0) as usize);
+    let bound = |a: &str| get_attr(&d, n, a).map(|x| x.trim().to_string()).unwrap_or_default();
+    use rsm_strings as t;
+    Ok(if v.value_missing {
+        match kind.as_str() {
+            "checkbox" => t::FORM_CHECKBOX.into(),
+            "radio" => t::FORM_RADIO.into(),
+            "select" => t::FORM_SELECT.into(),
+            "file" => t::FORM_FILE.into(),
+            _ => t::FORM_REQUIRED.into(),
+        }
     } else if v.type_mismatch {
-        "Please enter a valid value.".into()
+        match kind.as_str() {
+            "email" => t::FORM_EMAIL.into(),
+            "url" => t::FORM_URL.into(),
+            _ => t::FORM_INVALID.into(),
+        }
     } else if v.pattern_mismatch {
-        "Please match the requested format.".into()
+        t::FORM_PATTERN.into()
     } else if v.too_long {
-        "Please shorten this text.".into()
+        t::form_too_long(limit("maxlength"), len())
     } else if v.too_short {
-        "Please lengthen this text.".into()
+        t::form_too_short(limit("minlength"), len())
     } else if v.range_underflow {
-        "Value must be greater than or equal to the minimum.".into()
+        t::form_under_min(&bound("min"))
     } else if v.range_overflow {
-        "Value must be less than or equal to the maximum.".into()
+        t::form_over_max(&bound("max"))
     } else if v.step_mismatch {
-        "Please enter a valid value.".into()
+        t::FORM_INVALID.into()
     } else {
         String::new()
     })

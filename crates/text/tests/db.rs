@@ -144,3 +144,24 @@ fn glyph_cache_budget_and_quality() {
     assert!(cache.bytes() <= 64 << 10, "{}", cache.bytes());
     assert!(!cache.is_empty());
 }
+
+/// Una cara con clave propia la lleva en la fuente que abre (y en sus instancias); las demas, la
+/// de su id. Las caras de una pagina cambian de id al rehacer su base: sin clave propia, una cara
+/// nueva heredaba la de otra y, con ella, su plan de shaping y sus glifos cacheados.
+#[test]
+fn faces_can_carry_their_own_font_key() {
+    let db = need!(db());
+    let faces = db.faces().to_vec();
+    let arial = db.match_family("Arial", &FontQuery::default()).unwrap();
+    let source = Arc::new(rsm_text::db::DirSource::system());
+    let mut page = FontDb::new(faces, source, 16 << 20);
+    let plain = page.load(arial).unwrap().key();
+    let mine = 0x1234_0000;
+    page.set_face_key(arial, mine);
+    assert_eq!(page.face_font_key(arial), mine);
+    assert_eq!(page.face_font_key(arial + 1), page.load(arial + 1).unwrap().key());
+    // La base nueva no tiene la fuente en cache: la abre con la clave fijada.
+    let f = page.load(arial).unwrap();
+    assert_eq!(f.key(), mine);
+    assert_ne!(f.key(), plain);
+}

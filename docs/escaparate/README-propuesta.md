@@ -126,14 +126,14 @@ Tested with a fresh profile, signed out, on 2026-12-20.
 | OpenStreetMap | ✅ | Map tiles render |
 | TodoMVC (React) | ✅ | |
 | three.js examples | ✅ | WebGL |
+| BBC News | ✅ | |
+| Acid2 | ✅ | Matches the reference image; the site has no working HTTPS, so the HTTPS-First warning comes first, as in Chrome |
 | WebGL Aquarium | ⚠️ | Renders correctly, but at 4–9 fps |
-| BBC News | ⚠️ | Some letters in the BBC web font render as the wrong glyph |
 | Lichess | ⚠️ | Pages render; live games don't connect (WebSocket blocked by a CSP bug) |
 | X / Twitter | ❌ | "Something went wrong" |
 | Google Search | ❌ | Bot check (reCAPTCHA) |
 | The New York Times | ❌ | Bot check |
 | Squoosh | ❌ | Stays on the loading spinner after choosing an image |
-| Acid2 | ❌ | The face is wrong |
 
 Found a site that breaks? Please [open an issue](https://github.com/antiburen/RSmium/issues) with the URL and a
 screenshot.

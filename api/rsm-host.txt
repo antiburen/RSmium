@@ -159,6 +159,7 @@ ScriptPolicy:: fn context(&self, page: PageId, doc: DocumentId, ctx: &DocContext
 ScriptPolicy:: fn environment(&self) -> ToRenderer
 ScriptPolicy:: fn is_preference(key: &str) -> bool
 ScriptPolicy:: fn load(&mut self, permissions: &[(String, u32)], languages: &[String])
+ScriptPolicy:: fn reset_site_settings(permissions: &mut Vec<(String, u32)>)
 ScriptPolicy:: fn set_enabled(&mut self, permissions: &mut Vec<(String, u32)>, enabled: bool)
 ScriptPolicy:: fn set_site(&mut self, permissions: &mut Vec<(String, u32)>, host: &str, allow: bool)
 ScriptPolicy:: fn visited(&mut self, from: &DocContext, url: &Url)

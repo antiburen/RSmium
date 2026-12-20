@@ -479,6 +479,7 @@ pub const FORM_EMAIL: &Text = &Text::new("Introduce una dirección de correo ele
 pub const FORM_URL: &Text = &Text::new("Introduce una URL.", "Please enter a URL.");
 pub const FORM_NUMBER: &Text = &Text::new("Introduce un número.", "Please enter a number.");
 pub const FORM_INVALID: &Text = &Text::new("Introduce un valor válido.", "Please enter a valid value.");
+pub const FORM_PATTERN: &Text = &Text::new("Utiliza un formato que coincida con el solicitado.", "Please match the requested format.");
 pub const FILE_BUTTON: &Text = &Text::new("Seleccionar archivo", "Choose File");
 pub const FILE_NONE: &Text = &Text::new("Ningún archivo seleccionado", "No file chosen");
 
@@ -723,6 +724,7 @@ pub const ALL: &[(&str, &Text)] = &[
     ("FORM_URL", FORM_URL),
     ("FORM_NUMBER", FORM_NUMBER),
     ("FORM_INVALID", FORM_INVALID),
+    ("FORM_PATTERN", FORM_PATTERN),
     ("FILE_BUTTON", FILE_BUTTON),
     ("FILE_NONE", FILE_NONE),
 ];

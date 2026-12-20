@@ -100,6 +100,7 @@ const FORM_EMAIL: &Text
 const FORM_FILE: &Text
 const FORM_INVALID: &Text
 const FORM_NUMBER: &Text
+const FORM_PATTERN: &Text
 const FORM_RADIO: &Text
 const FORM_REQUIRED: &Text
 const FORM_SELECT: &Text
