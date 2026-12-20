@@ -690,6 +690,38 @@ impl<'a> Tr<'a> {
                 }
             }
         }
+        // Constante a la izquierda: se cambia de lado (o resta al reves) para usarla como inmediato.
+        if let (Src::Const(v), false) = (a.src, matches!(b.src, Src::Const(_))) {
+            let swapped = match code {
+                0x6a | 0x6c | 0x71..=0x73 | 0x46 | 0x47 | 0x7c | 0x83..=0x85 | 0x51 | 0x52 => Some(code),
+                0x48 => Some(0x4a),
+                0x49 => Some(0x4b),
+                0x4a => Some(0x48),
+                0x4b => Some(0x49),
+                0x4c => Some(0x4e),
+                0x4d => Some(0x4f),
+                0x4e => Some(0x4c),
+                0x4f => Some(0x4d),
+                _ => None,
+            };
+            let sb = self.src(b);
+            let i = match swapped {
+                Some(c) => ins::binary_imm(c, d, sb, v),
+                None if code == 0x6b => Some(Ins::I32RSubI(ins::I { d, a: sb, imm: v as u32 })),
+                None => None,
+            };
+            if let Some(i) = i {
+                self.emit_val(i, d);
+                self.push_temp(false);
+                return;
+            }
+            let sa = self.src(a);
+            if let Some(i) = ins::binary(code, d, sa, sb) {
+                self.emit_val(i, d);
+            }
+            self.push_temp(false);
+            return;
+        }
         let sa = self.src(a);
         if let Src::Const(v) = b.src
             && let Some(i) = ins::binary_imm(code, d, sa, v)
@@ -782,6 +814,15 @@ impl<'a> Tr<'a> {
         } else {
             let val = self.pop();
             let addr = self.pop();
+            // Valor constante (los ceros de las inicializaciones, sobre todo): inmediato.
+            if fast
+                && let Src::Const(v) = val.src
+                && let Ok(imm) = u32::try_from(v)
+            {
+                let sa = self.src(addr);
+                self.emit(Ins::StoreI { k: code, a: sa, off: a.offset as u32, imm });
+                return;
+            }
             let sv = self.src(val);
             let sa = self.src(addr);
             if fast {
@@ -1150,9 +1191,30 @@ impl<'a> Tr<'a> {
                 let b = self.pop();
                 let a = self.pop();
                 let sc = self.src(c);
-                let sb = self.src(b);
                 let d = a.slot;
                 let w = a.wide || b.wide;
+                // Valores de una ranura: tres operandos y una constante como inmediato.
+                if !w {
+                    let small = |e: &Entry| match e.src {
+                        Src::Const(v) => u32::try_from(v).ok(),
+                        _ => None,
+                    };
+                    let n16 = |x: u32| x as u16;
+                    let (c16, d16) = (n16(sc), n16(d));
+                    let i = match (small(&a), small(&b)) {
+                        (None, Some(imm)) => Ins::SelectRI { d: d16, a: n16(self.src(a)), c: c16, inv: false, imm },
+                        (Some(imm), None) => Ins::SelectRI { d: d16, a: n16(self.src(b)), c: c16, inv: true, imm },
+                        _ => {
+                            let sa = self.src(a);
+                            let sb = self.src(b);
+                            Ins::SelectR { d: d16, a: n16(sa), b: n16(sb), c: c16 }
+                        }
+                    };
+                    self.emit_val(i, d);
+                    self.push_temp(false);
+                    return Ok(false);
+                }
+                let sb = self.src(b);
                 match a.src {
                     Src::Temp => {}
                     Src::Local(l) => {
@@ -1179,11 +1241,23 @@ impl<'a> Tr<'a> {
                 // Antes de cambiar la local, las demas entradas que la leen pasan a su ranura.
                 let refs_below = self.local_refs[i as usize] - if top.src == Src::Local(i) { 1 } else { 0 };
                 if refs_below > 0 {
+                    // Las copias van antes de la instruccion que calcula el valor nuevo (que no lee
+                    // esas ranuras ni escribe la local), para que esta siga pudiendo escribir en la
+                    // local directamente.
+                    let held = match (top.src, self.patch) {
+                        (Src::Temp, Some((at, slot))) if slot == top.slot && at + 1 == self.code.ins.len() => self.code.ins.pop(),
+                        _ => None,
+                    };
                     let len = self.stack.len();
                     for k in 0..len - 1 {
                         if self.stack[k].src == Src::Local(i) {
                             self.materialize(k);
                         }
+                    }
+                    if let Some(ins) = held {
+                        let at = self.code.ins.len();
+                        self.code.ins.push(ins);
+                        self.patch = Some((at, top.slot));
                     }
                 }
                 let e = self.pop();

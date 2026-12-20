@@ -12,7 +12,11 @@
   por ranura del marco, `local.get` y constantes sin copias, destino redirigido al `local.set` siguiente,
   variantes con inmediato, comparacion y salto fundidos, `x + (y << k)` y suma + carga (`i32.load`,
   `i32.load8_s/u`, `i32.load16_s/u`) fundidos, saltos ya resueltos; los saltos de vuelta a un bucle cobran
-  su presupuesto y `i32.add` con inmediato + salto va en una instruccion). Llamadas sin recursion de
+  su presupuesto; `i32.add` con inmediato + salto, `i32.add` + comparacion y salto, dos comparaciones al
+  mismo destino y `(x << k) + C` como direccion van en una instruccion; constantes como inmediato tambien a
+  la izquierda, en la resta al reves, la division y el resto, `select` y los almacenes; `select` de tres
+  operandos escrito en la local; las copias de una local leida antes de un `local.tee` que la cambia van
+  delante del calculo). Llamadas sin recursion de
   Rust; memoria lineal con comprobacion de limites en cada acceso; trampas exactas; NaN segun la
   especificacion; excepciones entre WebAssembly y el anfitrion; relaxed SIMD con la semantica determinista
   de la version no relajada.
@@ -32,11 +36,11 @@
 - Rendimiento (minimo de 5 ejecuciones; `--features perfil` cuenta las instrucciones internas ejecutadas):
   - inflate de 1 MiB x20 compilado de Rust (`examples/bench.rs`): 492 M instrucciones (751 M antes de las
     fusiones), 1,66 s frente a 133 ms en Chrome (unas 12 veces);
-  - decodificador Draco 1.5.7 de Emscripten (`bunny.drc`): 39,3 M instrucciones por decodificacion (47,1 M
+  - decodificador Draco 1.5.7 de Emscripten (`bunny.drc`): 37,1 M instrucciones por decodificacion (47,1 M
     antes), unos 75 ms frente a 10 ms en Chrome (unas 7,5 veces); compilar el modulo de 286 KB, 10 ms
     (Chrome, 4-5 ms);
-  - Squoosh, MozJPEG (worker, embind): la imagen de 13 KB, 215 M instrucciones (250 M antes de fundir los
-    saltos y las cargas estrechas), unos 0,5 s frente a 150 ms en Chrome; la foto de 2,8 MB, 19-27 s frente
+  - Squoosh, MozJPEG (worker, embind): la imagen de 13 KB, 188 M instrucciones (250 M antes de las fusiones
+    de saltos, cargas y comparaciones y de las mejoras del traductor), unos 0,5 s frente a 150 ms en Chrome; la foto de 2,8 MB, 19-27 s frente
     a 0,94 s (de 20 a 30 veces; casi todo es tiempo dentro de WebAssembly, unos 3,3 ns por instruccion
     interna). Compilar el modulo de 252 KB, 9 ms.
 
@@ -69,6 +73,8 @@
   el realm: falta el marcado cooperativo con el recolector de JS (paso 4).
 - GC: ciclos entre objetos de JS y de WebAssembly (integracion con el recolector de JS, fase 3). Las
   operaciones de GC pasan por el camino lento del interprete (fuera del bucle caliente).
+- `Sec-Fetch-Dest` de `<link rel=preload as=audio|track>`: el destino `Media` del protocolo, rsm-net y rsm-host
+  sale siempre como `video` (la CSP ya los juzga bien por `media-src`); faltan variantes `audio` y `track`.
 - Hilos (`shared` y atomicos, prefijo 0xfe): se rechazan los atomicos como opcode ilegal.
 - Los `exnref` y las excepciones creadas viven hasta que se libera el almacen (sin recoleccion propia).
 - `module quote` con texto mal formado (pruebas del formato de texto) no se cuenta: no es parte del navegador.
