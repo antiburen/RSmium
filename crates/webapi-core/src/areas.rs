@@ -31,6 +31,8 @@ pub struct Areas {
     pub mse_register: Register,
     pub webgl_register: Register,
     pub crypto_register: Register,
+    /// `PluginArray`, `MimeTypeArray`, `Plugin` y `MimeType` (los del visor de PDF).
+    pub plugins_register: Register,
     /// `getContext('webgl' | 'webgl2')` de un `<canvas>` (con su nodo) o de un `OffscreenCanvas`.
     pub webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult,
     /// Imagen actual de un lienzo con contexto WebGL, si lo tiene.
@@ -77,6 +79,7 @@ static SIN_AREAS: Areas = Areas {
     mse_register: |_, _, _| Ok(()),
     webgl_register: |_, _, _| Ok(()),
     crypto_register: |_, _, _| Ok(()),
+    plugins_register: |_, _, _| Ok(()),
     webgl_context: |_, _, _, _, _, _, _, _| Ok(Value::NULL),
     webgl_snapshot: |_, _, _| Ok(None),
     webgl_is_global: |_| false,

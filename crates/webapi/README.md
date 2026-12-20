@@ -31,5 +31,7 @@ layout: lo da el integrador por el trait `Host`.
 con `RSM_WPT_DIR` (minimos por carpeta en `pruebas/minimos.txt`). Humo: `-p rsm-webapi --test dom`.
 
 ## Archivos clave
-`src/window.rs` (`Window` y la tabla `AREAS`), `src/worker_thread.rs`. Del nucleo y las areas, ver sus fichas.
+`src/window.rs` (`Window` y la tabla `AREAS`), `src/worker_thread.rs`, `src/plugins.rs`
+(`navigator.plugins` y `mimeTypes`: las 5 entradas de PDF de Chrome si el visor esta activado; se registra
+por `areas`). Del nucleo y las areas, ver sus fichas.
 Propuesta de division del crate: `docs/DIVISION-DE-CRATES.md`.

@@ -51,8 +51,8 @@
 // Modulos de los crates de debajo con sus rutas de siempre (`crate::cx`...): la fachada
 // reexporta su interfaz publica tal como era antes de la division.
 use rsm_webapi_core::{
-    areas, blank, canvas, csp, custom, cx, data, document, eventloop, events, extras, focus, forms, frames, global, input, message, modules, net, observers,
-    range, scripts, state, websocket, window_api, worker,
+    areas, bind, blank, canvas, csp, custom, cx, data, document, eventloop, events, extras, focus, forms, frames, global, input, message, modules, net, obj,
+    observers, range, scripts, state, websocket, window_api, worker,
 };
 use rsm_webapi_crypto::subtle;
 use rsm_webapi_host::{canvas_api, canvas_path, gl_backend, host};
@@ -61,6 +61,7 @@ use rsm_webapi_media::{media, mse};
 use rsm_webapi_webgl::webgl;
 
 pub use rsm_webapi_core::limits;
+mod plugins;
 mod window;
 mod worker_thread;
 

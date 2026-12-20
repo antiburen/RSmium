@@ -8,8 +8,8 @@ provisional de texto. Tambien la identidad que lee del entorno al arrancar (`ide
 
 ## Dependencias permitidas
 `rsm-sys`, `rsm-url`, `rsm-image`, `rsm-text`, `rsm-gfx`, `rsm-protocol`, `rsm-engine`, `rsm-media`,
-`rsm-webapi`, `rsm-webgl`, `rsm-strings`. Prohibido llegar, ni indirectamente, a la red, el broker, el
-perfil o los procesos de medios y de GPU (`prohibido rsm-renderer` en `pruebas/capas.txt`).
+`rsm-webapi`, `rsm-webgl`, `rsm-pdf`, `rsm-strings`. Prohibido llegar, ni indirectamente, a la red, el
+broker, el perfil o los procesos de medios y de GPU (`prohibido rsm-renderer` en `pruebas/capas.txt`).
 
 ## Interfaz publica
 `renderer` (`child_main`, `engine::PageEngine`, `webgl::ENV_NO_WEBGL2`...), `identity` (`ClientHints`,
@@ -24,9 +24,10 @@ perfil o los procesos de medios y de GPU (`prohibido rsm-renderer` en `pruebas/c
   `rsmium`; el binario normal no los lleva.
 
 ## Como probarlo
-`cargo test -p rsm-renderer` (unitarias de `compositor`, `page`, `provisional`...). El proceso entero, por
+`cargo test -p rsm-renderer` (unitarias de `compositor`, `page`, `provisional`, `pdf_view`...). El proceso entero, por
 `rsmium`: `cargo test -p rsmium` (`processes`, `frames`, `webgl`, `identity`...).
 
 ## Archivos clave
 `src/renderer/mod.rs`, `src/renderer/page.rs`, `src/renderer/compositor.rs`, `src/renderer/engine.rs`,
-`src/renderer/webgl.rs`, `src/identity.rs`, `src/media.rs`.
+`src/renderer/webgl.rs`, `src/renderer/pdf_view.rs` (visor de PDF: sustituye al motor de paginas cuando
+la respuesta es un PDF; pinta con `rsm-pdf`, sin JavaScript), `src/identity.rs`, `src/media.rs`.

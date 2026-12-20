@@ -748,13 +748,13 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("cookieEnabled", |cx, _, _| boolean(crate::page::cookie_allowed(cx)))
         .getter("maxTouchPoints", |_, _, _| num(0.0))
         .getter("webdriver", |_, _, _| boolean(false))
-        .getter("pdfViewerEnabled", |cx, _, _| boolean(crate::plugins::enabled(cx)))
+        .getter("pdfViewerEnabled", |cx, _, _| boolean(cx.page.borrow().pdf_viewer))
         .getter("doNotTrack", |_, _, _| Ok(Value::NULL))
         .getter("plugins", |cx, rt, _| plain(cx, rt, "PluginArray", "plugins"))
         .getter("mimeTypes", |cx, rt, _| plain(cx, rt, "MimeTypeArray", "mimeTypes"))
         .method("javaEnabled", 0, |_, _, _| boolean(false))
         .obj(rt, reg);
-    crate::plugins::register(cx, rt, reg);
+    (crate::areas::areas().plugins_register)(cx, rt, reg)?;
     Cls::new(cx, "Screen")
         .getter("width", |cx, _, _| num(screen_size(cx).0))
         .getter("height", |cx, _, _| num(screen_size(cx).1))

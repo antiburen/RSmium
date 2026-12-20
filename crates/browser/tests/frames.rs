@@ -91,10 +91,9 @@ impl Site {
                         Some((extra, body)) => ("200 OK", extra, body),
                         None => ("404 Not Found", String::new(), "no encontrado".to_string()),
                     };
-                    let head = format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
-                        body.len()
-                    );
+                    // Las cabeceras extra pueden traer su propio tipo.
+                    let ty = if extra.to_ascii_lowercase().contains("content-type:") { "" } else { "Content-Type: text/html; charset=utf-8\r\n" };
+                    let head = format!("HTTP/1.1 {status}\r\n{ty}Content-Length: {}\r\n{extra}Connection: close\r\n\r\n", body.len());
                     let _ = s.write_all(head.as_bytes());
                     let _ = s.write_all(body.as_bytes());
                 });
@@ -1166,5 +1165,81 @@ addEventListener('mousedown', async () => {
     assert!(pump(&mut p, &mut seen, Duration::from_secs(40), wrote(third)), "{:?} {:#?}", seen.titles, p.console(third));
     let first = said(&p, third).into_iter().find(|t| t.starts_with("inicio")).unwrap_or_default();
     assert!(first.contains("sid=1") && first.ends_with("acceso=true ls=v"), "{first}");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// PDF de una pagina de 200 x 200 puntos con un cuadrado rojo en el centro.
+fn pdf_doc() -> String {
+    let c = "1 0 0 rg 50 50 100 100 re f";
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{c}\nendstream", c.len()),
+    ];
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.push_str(&format!("{} 0 obj\n{o}\nendobj\n", i + 1));
+    }
+    let xref = out.len();
+    out.push_str("xref\n0 5\n0000000000 65535 f \n");
+    for o in offs {
+        out.push_str(&format!("{o:010} 00000 n \n"));
+    }
+    out.push_str(&format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"));
+    out
+}
+
+/// Un PDF en `<embed>` va a un proceso del visor aparte (clave propia, aunque sea del mismo
+/// sitio), se pinta dentro de la pagina y anuncia los plugins; con el visor desactivado, el
+/// marco se bloquea y la lista de plugins queda vacia.
+#[test]
+fn pdf_embeds_open_in_their_own_viewer_process() {
+    let a = Site::start("127.0.0.1");
+    a.page_with("/doc.pdf", "Content-Type: application/pdf\r\n", &pdf_doc());
+    a.page(
+        "/",
+        "<!DOCTYPE html><title>espera</title><body style='margin:0;background:blue'>
+        <embed src='/doc.pdf' style='display:block;width:300px;height:200px'>
+        <script>document.title = 'plugins=' + navigator.plugins.length + ' mimes=' + navigator.mimeTypes.length + ' visor=' + navigator.pdfViewerEnabled;</script>",
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net, &a.url("/"));
+    wait_title(&mut p, &mut seen, "plugins=");
+    assert_eq!(seen.title(), "plugins=5 mimes=2 visor=true");
+    let ok = pump(&mut p, &mut seen, Duration::from_secs(40), |p, _| p.frame_pages(page).len() == 1);
+    assert!(ok, "sin marco; consola: {:#?}", p.console(page));
+    let frame = p.frame_pages(page)[0].0;
+    assert!(p.page_key(frame).is_some_and(|k| k.is_pdf()), "{:?}", p.page_key(frame));
+    assert!(!p.page_key(page).unwrap().is_pdf());
+    assert_ne!(p.page_pid(page), p.page_pid(frame));
+    // El visor pinta la pagina del PDF dentro del marco: su cuadrado rojo, bajo la barra.
+    let red = |p: &Processes| (0..300u32).flat_map(|x| (0..200u32).map(move |y| (x, y))).filter(|&(x, y)| pixel(p, page, x, y) == RED).count();
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), |p, _| p.content(page).is_some() && red(p) > 1000), "rojo: {}", red(&p));
+    // Descargar desde la barra del visor (estrecha: la flecha a la derecha) lo pide el navegador
+    // para la pestana, con la URL del PDF.
+    click(&mut p, page, 285, 22);
+    let want = a.url("/doc.pdf");
+    let asked = pump(&mut p, &mut seen, Duration::from_secs(20), |_, s| {
+        s.events.iter().any(|e| matches!(e, PageEvent::Download { page: pg, url } if *pg == page && url.as_str() == want))
+    });
+    assert!(asked, "sin descarga; consola: {:#?}", p.console(page));
+    p.close_page(page);
+
+    // Visor desactivado: sin plugins y el marco bloqueado.
+    let mut perms = Vec::new();
+    p.set_pdf_viewer(&mut perms, false);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net, &a.url("/"));
+    wait_title(&mut p, &mut seen, "plugins=");
+    assert_eq!(seen.title(), "plugins=0 mimes=0 visor=false");
+    let blocked = pump(&mut p, &mut seen, Duration::from_secs(20), |p, _| p.console(page).iter().any(|m| m.contains("visor de PDF desactivado")));
+    assert!(blocked, "consola: {:#?}", p.console(page));
+    assert!(p.frame_pages(page).iter().all(|f| !p.page_key(f.0).is_some_and(|k| k.is_pdf())));
+    p.close_page(page);
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }

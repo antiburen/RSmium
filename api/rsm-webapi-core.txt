@@ -90,6 +90,7 @@ Slab:: fn remove(&mut self, data: u64) -> Option<ObjData>
 areas: Areas.crypto_register: Register
 areas: Areas.media_register: Register
 areas: Areas.mse_register: Register
+areas: Areas.plugins_register: Register
 areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult
 areas: Areas.webgl_register: Register
 areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub idb_is_global: fn(&str) -> bool, pub idb_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>,
@@ -527,7 +528,6 @@ mod node
 mod obj
 mod observers
 mod page
-mod plugins
 mod popover
 mod range
 mod scripts
@@ -776,9 +776,6 @@ page: PageState.window_name: String
 page: PageState.ws: crate::websocket::WsState
 page: fn secure_context(cx: &Cx) -> bool
 page: struct PageState
-plugins: const MIME_TYPES: [&str; 2]
-plugins: const PLUGIN_NAMES: [&str; 5]
-plugins: fn enabled(cx: &Cx) -> bool
 range: RangeData.end: (NodeId, u32)
 range: RangeData.start: (NodeId, u32)
 range: const MAX_RANGE_DEPTH: usize

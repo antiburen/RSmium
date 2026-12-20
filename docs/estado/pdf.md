@@ -2,9 +2,9 @@
 
 **Resumen:** visor de PDF propio en construcción (`rsm-pdf`). Hecho: F0 (léxico, límites, presupuesto y
 arneses de fuzz y del corpus de pdf.js), F1 (objetos, xref, reparación, object streams, filtros y cifrado
-estándar) y F2 (pintura de páginas a una display list de `rsm-gfx`). Hasta que el visor exista y funcione (fin de F3),
-`navigator.plugins` y `navigator.mimeTypes` siguen vacíos y `navigator.pdfViewerEnabled` es false, como
-manda HTML para un navegador sin visor de PDF.
+estándar), F2 (pintura de páginas a una display list de `rsm-gfx`) y F3 (visor en el navegador, en su
+proceso, con barra, zoom, desplazamiento y descarga, también en `<embed>`, `<object>` y marcos). Con el visor
+activado, `navigator.plugins` anuncia las 5 entradas de PDF de Chrome y `navigator.pdfViewerEnabled` es true.
 
 Diseño:
 - El PDF se interpreta y se pinta en un renderer con sandbox, con origen opaco y proceso aparte (clave
@@ -73,15 +73,35 @@ Fases:
     pudo pintar se cuenta en `Rendered::skipped`, y el trabajo hecho, en `Rendered::work`.
   - Corpus de pdf.js (3 primeras páginas a media escala): se pintan sin error 1 114 documentos y 874 dejan
     tinta.
-- F3: integración (tipo MIME, proceso, visor, zoom, desplazamiento, descarga, marcos y `<embed>`, ajuste);
-  aquí se anuncian los plugins.
+- F3, hecha a falta de revisión:
+  - Una respuesta `application/pdf` o `text/pdf` (por su `Content-Type`, nunca por olfateo) se abre en el
+    visor (`rsm-renderer`, `pdf_view.rs`) en lugar del motor de páginas. Va a un proceso aparte con clave
+    `pdf` (`SiteKey::for_pdf`): origen opaco, sin scripts y sin compartir proceso con el sitio que lo sirve.
+  - Barra con página actual (se escribe el número y Intro; Escape cancela), zoom − y + por escalones del
+    25 % al 500 %, Ajustar (al ancho, sin ampliar por encima del 100 %) y Descargar; en ventanas estrechas
+    la descarga queda en una flecha y, por debajo de ~370 px, desaparece el grupo de zoom (queda el del
+    navegador). Rueda, flechas, Av Pág, Re Pág, espacio, Inicio y Fin; el zoom conserva el sitio.
+  - Pinta solo las páginas visibles, una por `tick`, a la resolución de la pantalla (hasta 16 Mpx por
+    página) y guarda los mapas de bits hasta 192 MB, soltando primero los más lejanos.
+  - Descargar pide al navegador que guarde el documento (`ToBrowser::SaveDocument`, sin URL: la pone el
+    navegador). Solo lo atiende si viene de un proceso de clave `pdf`, tras una pulsación real del usuario
+    y con URL http, https, file o data; la descarga es de la pestaña de arriba.
+  - Estados: cargando, documento de más de 256 MB, descarga incompleta, protegido con contraseña (aún no se
+    pide) y dañado; cada uno con su mensaje y la descarga a mano.
+  - `<embed>`, `<object>` e `<iframe>` con un PDF se abren como marcos con el visor dentro.
+  - Ajuste «Abrir los PDF en el navegador» (activado por defecto). Desactivado, el PDF se descarga, los
+    marcos con PDF se bloquean, `navigator.plugins` y `navigator.mimeTypes` quedan vacíos y
+    `pdfViewerEnabled` es false. Activado, se anuncian como Chrome: «PDF Viewer», «Chrome PDF Viewer»,
+    «Chromium PDF Viewer», «Microsoft Edge PDF Viewer» y «WebKit built-in PDF», cada uno con
+    `application/pdf` y `text/pdf` (`crates/webapi/src/plugins.rs`).
 - F4: Type1, Type0/CID y CMaps, ToUnicode, búsqueda, selección, copia y enlaces.
   Apuntado para F4: con cifrado parcial (`/Identity` en `/StmF` o `/StrF`, `/StrF` distinto de `/StmF`,
   ataques tipo PDFex), lo que llega sin cifrar no podrá disparar enlaces, formularios ni envíos.
 - F5: impresión (diálogo del sistema) e índice. Revisión de seguridad al final.
 
 No soportado o pendiente:
-- Todo lo de F3 a F5.
+- Todo lo de F4 y F5. Del visor: contraseñas, rotar, modo de dos páginas, miniaturas, texto
+  seleccionable, búsqueda (F4) e impresión (F5); los fragmentos `#page=` y `#zoom=` se ignoran.
 - Pintura: Type1 incrustada y Type0/CID (F4: hasta entonces su texto no se pinta); acentos por `seac` en
   CFF (falta en `rsm-text`); los glifos Type3 no recortan en los modos 4 a 7; el trazo con patrón pinta
   color liso; los radiales sin `/Extend` de círculos no concéntricos son aproximados; JPX, JBIG2 y CCITT se
@@ -89,13 +109,14 @@ No soportado o pendiente:
   aislados y knockout exactos.
 - Cifrado: manejadores de clave pública y contraseñas no ASCII en R6 (sin SASLprep: dos archivos del corpus,
   `issue21579.pdf` y `saslprep-r6.pdf`); los adjuntos cifrados con `/EFOpen` no se abren (el documento sí).
-- PDF de más de 512 MB (se ofrecerá descargarlos); carga progresiva de linealizados.
+- PDF de más de 256 MB en el visor (se ofrece descargarlos); carga progresiva de linealizados.
 - JavaScript de PDF: fuera de la v1, sin decidir para después. Punto de extensión apuntado: las acciones
   `/JS` y los `/AA` de documento, página y campos se reconocerán en F4 al leer acciones y se ignorarán;
   si un día se ejecutan, será en un realm propio sin acceso al DOM de ninguna página, como hace Chrome.
 - Formularios rellenables, JBIG2, CCITT, JPX, CMaps CJK predefinidos, carga por rangos y color ICC (v2).
 
-Pruebas: `cargo test -p rsm-pdf`. Corpus externo: el de pdf.js (`test/pdfs`, Apache 2.0), versión fijada en
+Pruebas: `cargo test -p rsm-pdf`; el visor, `cargo test -p rsm-renderer --lib pdf_view`, y de extremo a
+extremo, `cargo test -p rsmium --test frames pdf_` (marco con su proceso, pintura, descarga y ajuste). Corpus externo: el de pdf.js (`test/pdfs`, Apache 2.0), versión fijada en
 `pruebas/suites.txt`; se descarga aparte con `RSM_PDFJS_DIR` y nunca entra en el repositorio ni en el
 binario. Mínimos de la suite en `pruebas/minimos.txt` (`pdfjs lexico`, `abiertos`, `paginas`, `contenidos` y
 `contrasena_correcta`).

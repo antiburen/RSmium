@@ -265,21 +265,43 @@ impl PdfView {
         }
     }
 
-    /// Botones de la barra con su rectangulo, de izquierda a derecha.
+    /// Centro del grupo de pagina y zoom: el de la ventana, o mas a la izquierda si no cabe junto
+    /// a la descarga.
+    fn bar_mid(&self) -> f32 {
+        let (w, u) = (self.width as f32, self.ui());
+        (w / 2.0).min(w - 288.0 * u).max(150.0 * u)
+    }
+
+    /// Botones de la barra con su rectangulo, de izquierda a derecha. En una ventana estrecha,
+    /// la descarga queda en una flecha.
     fn buttons(&self) -> Vec<(Button, GRect)> {
         let u = self.ui();
         let (w, bar) = (self.width as f32, self.bar_h());
         let h = 30.0 * u;
         let y = ((bar - h) / 2.0).round();
-        let mid = w / 2.0;
+        let mid = self.bar_mid();
+        let compact_download = GRect::new((w - 42.0 * u).round(), y, 30.0 * u, h);
+        if self.narrow() {
+            // Sin sitio para el zoom (queda el del navegador): pagina y descarga.
+            return vec![(Button::Page, GRect::new((12.0 * u).round(), y, 96.0 * u, h)), (Button::Download, compact_download)];
+        }
         let mut out = vec![
             (Button::Page, GRect::new((mid - 150.0 * u).round(), y, 96.0 * u, h)),
             (Button::ZoomOut, GRect::new((mid - 36.0 * u).round(), y, 30.0 * u, h)),
             (Button::ZoomIn, GRect::new((mid + 54.0 * u).round(), y, 30.0 * u, h)),
             (Button::Fit, GRect::new((mid + 96.0 * u).round(), y, 72.0 * u, h)),
         ];
-        out.push((Button::Download, GRect::new((w - 112.0 * u).round(), y, 100.0 * u, h)));
+        if mid + 176.0 * u > w - 112.0 * u {
+            out.push((Button::Download, compact_download));
+        } else {
+            out.push((Button::Download, GRect::new((w - 112.0 * u).round(), y, 100.0 * u, h)));
+        }
         out
+    }
+
+    /// Ventana demasiado estrecha para el grupo de zoom.
+    fn narrow(&self) -> bool {
+        (self.width as f32) < 368.0 * self.ui()
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<Button> {
@@ -431,13 +453,17 @@ impl PdfView {
                 Button::ZoomOut => "\u{2212}".into(),
                 Button::ZoomIn => "+".into(),
                 Button::Fit => s::PDF_FIT.into(),
+                Button::Download if r.w < 50.0 * u => "\u{2193}".into(),
                 Button::Download => s::PDF_DOWNLOAD.into(),
             };
             self.centered(b, &label, &if matches!(k, Button::ZoomOut | Button::ZoomIn) { ui_style(18.0 * u) } else { st.clone() }, r, fg);
         }
         // Porcentaje entre - y +.
+        if self.narrow() {
+            return;
+        }
         let pct = format!("{} %", (self.view_zoom.unwrap_or(1.0) * 100.0).round());
-        let mid = self.width as f32 / 2.0;
+        let mid = self.bar_mid();
         self.centered(b, &pct, &st, GRect::new((mid - 6.0 * u).round(), 0.0, 60.0 * u, bar), dim);
     }
 }
@@ -631,5 +657,232 @@ mod tests {
         assert_eq!(percent_decode("a%ZZb%"), "a%ZZb%");
         assert_eq!(percent_decode("%FF.pdf"), "\u{FFFD}.pdf");
         assert_eq!(percent_decode("a%0Ab.pdf"), "ab.pdf");
+    }
+
+    use super::super::PageCtx;
+    use rsm_protocol::{Modifiers, ResponseKind, ToBrowser};
+
+    /// PDF de `n` paginas de 200 x 200 puntos, cada una con un cuadrado rojo.
+    fn pdf(n: usize) -> Vec<u8> {
+        let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string()];
+        let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 3 + 2 * i)).collect();
+        objs.push(format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")));
+        for i in 0..n {
+            objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents {} 0 R >>", 4 + 2 * i));
+            let c = "1 0 0 rg 50 50 100 100 re f";
+            objs.push(format!("<< /Length {} >>\nstream\n{c}\nendstream", c.len()));
+        }
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offs = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offs.push(out.len());
+            out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offs {
+            out.extend(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        out
+    }
+
+    fn view(width: u32, height: u32) -> (PdfView, PageCtx) {
+        let fonts = Arc::new(FontDb::new(Vec::new(), Arc::new(rsm_text::db::DirSource::new(std::path::Path::new("."))), 1 << 20));
+        let v = PdfView::new(EngineInit {
+            page: 1,
+            fonts: fonts.clone(),
+            width,
+            height,
+            scale: 1.0,
+            zoom: 1.0,
+            visible: true,
+            scheme: rsm_protocol::ColorScheme::Light,
+            waker: Arc::new(|| {}),
+            environment: Arc::default(),
+        });
+        (v, PageCtx { id: 1, doc: 2, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0 })
+    }
+
+    fn open(v: &mut PdfView, h: &mut PageCtx, url: &str, data: &[u8], error: Option<NetErrorCode>) {
+        let head = ResponseHead {
+            url: url.into(),
+            status: 200,
+            status_text: "OK".into(),
+            content_type: "application/pdf".into(),
+            headers: Vec::new(),
+            kind: ResponseKind::Basic,
+            redirected: false,
+        };
+        v.load_document(h, 2, &head, true);
+        // En dos trozos, como llega de la red.
+        let (a, b) = data.split_at(data.len() / 2);
+        v.document_data(h, a);
+        v.document_data(h, b);
+        v.document_end(h, error);
+    }
+
+    fn ready(pages: usize, width: u32, height: u32) -> (PdfView, PageCtx) {
+        let (mut v, mut h) = view(width, height);
+        open(&mut v, &mut h, "https://example.test/dir/informe%20anual.pdf?x=1", &pdf(pages), None);
+        assert!(matches!(v.state, State::Ready), "{:?}", failed(&v));
+        (v, h)
+    }
+
+    fn failed(v: &PdfView) -> Option<&str> {
+        match &v.state {
+            State::Failed(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    fn key(v: &mut PdfView, h: &mut PageCtx, key: u16) {
+        v.input(h, &InputEvent::Key { key, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() });
+    }
+
+    fn click(v: &mut PdfView, h: &mut PageCtx, b: Button) {
+        let r = v.buttons().into_iter().find(|x| x.0 == b).unwrap().1;
+        let (x, y) = ((r.x + r.w / 2.0) as i32, (r.y + r.h / 2.0) as i32);
+        v.input(h, &InputEvent::MouseDown { button: MouseButton::Left, x, y, clicks: 1, mods: Modifiers::default() });
+    }
+
+    #[test]
+    fn opens_fits_and_paints_only_visible_pages() {
+        let (mut v, mut h) = ready(5, 400, 300);
+        assert_eq!(v.pages.len(), 5);
+        assert_eq!(v.file_name(), "informe anual.pdf");
+        // 200 puntos son 267 px: caben a 100 % (no se amplia mas); en 200 px, se ajusta al ancho.
+        assert_eq!(v.view_zoom, Some(1.0));
+        let (mut narrow, mut hn) = view(200, 300);
+        open(&mut narrow, &mut hn, "https://example.test/a.pdf", &pdf(1), None);
+        assert!((narrow.page_px(0).0 - (200.0 - 2.0 * GAP)).abs() <= 2.0, "{:?}", narrow.page_px(0));
+        // Se pintan las visibles, de una en una, y luego nada mas.
+        let now = Instant::now();
+        let mut ticks = 0;
+        while v.tick(&mut h, now).is_some() {
+            ticks += 1;
+            assert!(ticks < 10);
+        }
+        let visible: Vec<usize> = v.visible().iter().map(|p| p.0).collect();
+        assert!(!visible.is_empty() && visible.len() < 5, "{visible:?}");
+        let mut cached: Vec<usize> = v.cache.keys().copied().collect();
+        cached.sort();
+        assert_eq!(cached, visible);
+        // La pagina pintada lleva el cuadrado rojo en el centro.
+        let img = &v.cache[&0].image;
+        let (w, hh) = (img.width as usize, img.height as usize);
+        let px = &img.data[(hh / 2 * w + w / 2) * 4..][..4];
+        assert!(px[2] > 200 && px[1] < 50 && px[0] < 50, "{px:?}");
+        assert!(v.commit(&mut h).and_then(|c| c.frame).is_some());
+    }
+
+    #[test]
+    fn keys_and_wheel_scroll_within_the_document() {
+        let (mut v, mut h) = ready(5, 400, 300);
+        key(&mut v, &mut h, vk::END);
+        assert_eq!(v.scroll.1, v.max_scroll().1);
+        assert_eq!(v.current_page(), 4);
+        key(&mut v, &mut h, vk::HOME);
+        assert_eq!(v.scroll, (0.0, 0.0));
+        key(&mut v, &mut h, vk::DOWN);
+        assert_eq!(v.scroll.1, ARROW_STEP);
+        key(&mut v, &mut h, vk::UP);
+        key(&mut v, &mut h, vk::UP);
+        assert_eq!(v.scroll.1, 0.0);
+        v.input(&mut h, &InputEvent::Wheel { x: 10, y: 100, dx: 0.0, dy: -2.0, precise: false, mods: Modifiers::default() });
+        assert_eq!(v.scroll.1, 2.0 * WHEEL_STEP);
+        // Sin documento mas ancho que la ventana no hay desplazamiento lateral.
+        key(&mut v, &mut h, vk::RIGHT);
+        assert_eq!(v.scroll.0, 0.0);
+    }
+
+    #[test]
+    fn zoom_buttons_keep_the_place() {
+        let (mut v, mut h) = ready(5, 400, 300);
+        let fit = v.view_zoom.unwrap();
+        click(&mut v, &mut h, Button::ZoomIn);
+        let z = v.view_zoom.unwrap();
+        assert!(z > fit && ZOOM_STEPS.contains(&z), "{z}");
+        // Mas ancho que la ventana: ya se desplaza de lado.
+        click(&mut v, &mut h, Button::ZoomIn);
+        click(&mut v, &mut h, Button::ZoomIn);
+        assert!(v.max_scroll().0 > 0.0);
+        // Bajando a mitad del documento, el zoom conserva la posicion relativa.
+        key(&mut v, &mut h, vk::END);
+        let page = v.current_page();
+        click(&mut v, &mut h, Button::ZoomOut);
+        assert_eq!(v.current_page(), page);
+        click(&mut v, &mut h, Button::Fit);
+        assert_eq!(v.view_zoom, Some(v.fit_zoom()));
+        // El zoom tiene tope.
+        for _ in 0..40 {
+            click(&mut v, &mut h, Button::ZoomOut);
+        }
+        assert_eq!(v.view_zoom, Some(ZOOM_STEPS[0]));
+    }
+
+    #[test]
+    fn page_numbers_can_be_typed() {
+        let (mut v, mut h) = ready(5, 400, 300);
+        click(&mut v, &mut h, Button::Page);
+        v.input(&mut h, &InputEvent::Text { text: "3x".into() });
+        assert_eq!(v.goto.as_deref(), Some("3"));
+        key(&mut v, &mut h, vk::RETURN);
+        assert_eq!((v.goto.as_deref(), v.current_page()), (None, 2));
+        // Fuera de rango: la ultima; Escape cancela.
+        click(&mut v, &mut h, Button::Page);
+        v.input(&mut h, &InputEvent::Text { text: "99999999999".into() });
+        assert_eq!(v.goto.as_ref().map(String::len), Some(MAX_GOTO_DIGITS));
+        key(&mut v, &mut h, vk::RETURN);
+        assert_eq!(v.current_page(), 4);
+        click(&mut v, &mut h, Button::Page);
+        key(&mut v, &mut h, vk::ESCAPE);
+        assert_eq!(v.goto, None);
+    }
+
+    #[test]
+    fn toolbar_buttons_never_overlap() {
+        for w in [200, 300, 400, 437, 438, 800, 1600] {
+            let (v, _) = view(w, 300);
+            let b = v.buttons();
+            for pair in b.windows(2) {
+                assert!(pair[0].1.right() <= pair[1].1.x, "{w}: {pair:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn download_asks_the_browser() {
+        let (mut v, mut h) = ready(1, 400, 300);
+        h.out.clear();
+        click(&mut v, &mut h, Button::Download);
+        assert!(h.out.iter().any(|m| matches!(m, ToBrowser::SaveDocument { page: 1, doc: 2 })));
+    }
+
+    #[test]
+    fn broken_documents_say_why() {
+        let (mut v, mut h) = view(400, 300);
+        let data = pdf(2);
+        open(&mut v, &mut h, "https://example.test/a.pdf", &data, Some(NetErrorCode::Failed));
+        assert_eq!(failed(&v), Some(s::PDF_INCOMPLETE));
+        let (mut v, mut h) = view(400, 300);
+        open(&mut v, &mut h, "https://example.test/b.pdf", b"esto no es un PDF", None);
+        assert!(failed(&v).is_some_and(|m| m.starts_with(s::PDF_FAILED)), "{:?}", failed(&v));
+        assert!(v.commit(&mut h).is_some());
+        // Descargar el documento siguiente empieza de cero.
+        v.unload_document(&mut h);
+        open(&mut v, &mut h, "https://example.test/c.pdf", &data, None);
+        assert_eq!((failed(&v), v.pages.len()), (None, 2));
+    }
+
+    #[test]
+    fn page_bitmaps_are_capped() {
+        // Una pagina enorme se pinta a menos resolucion.
+        let (mut v, mut h) = ready(1, 400, 300);
+        v.set_view_zoom(ZOOM_STEPS[ZOOM_STEPS.len() - 1]);
+        v.set_zoom(&mut h, 5.0);
+        while v.tick(&mut h, Instant::now()).is_some() {}
+        let img = &v.cache[&0].image;
+        assert!(u64::from(img.width) * u64::from(img.height) <= MAX_PAGE_PIXELS, "{}x{}", img.width, img.height);
     }
 }

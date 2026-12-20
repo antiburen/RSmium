@@ -4,7 +4,7 @@
 //! `Plugin` con los mismos dos `MimeType` (`application/pdf` y `text/pdf`), iguales en todos los
 //! navegadores para no dar huella. Sin visor (el usuario descarga los PDF), las dos listas
 //! estan vacias y `navigator.pdfViewerEnabled` es `false`. Los objetos son siempre los mismos
-//! en una ventana.
+//! en una ventana. Vive fuera del nucleo: el nucleo lo registra por `areas`.
 
 use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
@@ -85,7 +85,7 @@ fn by_name(cx: &Cx, rt: &mut Runtime, name: &str, mimes: bool) -> Result<Option<
     Ok(names.iter().position(|x| *x == name).and_then(|i| list.get(i).copied()))
 }
 
-pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) {
+pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     Cls::new(cx, "PluginArray")
         .getter("length", |cx, rt, _| num(plugins(cx, rt)?.len() as f64))
         .method("item", 1, |cx, rt, call| {
@@ -149,4 +149,5 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) {
         // El primer plugin, «PDF Viewer».
         .getter("enabledPlugin", |cx, rt, _| Ok(plugins(cx, rt)?.first().copied().unwrap_or(Value::NULL)))
         .obj(rt, reg);
+    Ok(())
 }
