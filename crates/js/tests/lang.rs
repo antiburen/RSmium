@@ -82,6 +82,49 @@ fn objetos_nuevos_por_el_cache() {
     ]);
 }
 
+/// Cadena mas numero por el camino rapido (sin ToPrimitive) y metodos de los numeros por el
+/// cache de primitivos, que se invalida al cambiar `Number.prototype`.
+#[test]
+fn cadenas_con_numeros_y_metodos_de_numeros() {
+    check(&[
+        (
+            "[1 + 'a', 'a' + 1.5, 'x' + -0, NaN + 's', 's' + 1e21, 's' + -1e-7, 0 + '' + 0, 'n' + 2 ** 53].join('|')",
+            "1a|a1.5|x0|NaNs|s1e+21|s-1e-7|00|n9007199254740992",
+        ),
+        ("let s = ''; for (let i = 0; i < 2000; i++) s = 'k' + i; s", "k1999"),
+        (
+            "[true + 1, 1 + false, null + 2, 3 + undefined, true + true, null + null, undefined + null, 1 + { valueOf() { return 5 } }, 's' + true, true + 's'].join()",
+            "2,1,2,NaN,2,0,NaN,6,strue,trues",
+        ),
+        ("let s = 0; for (let i = 0; i < 3000; i++) s += i % 3 > 0; s", "2000"),
+        (
+            "const P = Number.prototype; let r = new Set(); for (let i = 0; i < 3000; i++) { if (i === 1000) P.toString = function () { return 'P' }; if (i === 2000) delete P.toString; r.add(i % 2 ? (5).toString(2) : i.toString().length) } [...r].join()",
+            "1,101,2,3,P,15,[object Number]",
+        ),
+        (
+            "let r = new Set(); for (let i = 0; i < 3000; i++) { if (i === 1000) Number.prototype.toFixed = () => 'F'; if (i === 2000) Object.defineProperty(Number.prototype, 'toFixed', { get() { return () => 'G' } }); r.add((2).toFixed(1) + 'ab'.at(0)) } [...r].join()",
+            "2.0a,Fa,Ga",
+        ),
+        (
+            "String.prototype.big = function () { return 'S' }; Number.prototype.big = function () { return 'N' }; const xs = [1, 'a', 2.5, 'b']; let r = new Set(); for (let i = 0; i < 4000; i++) { const x = xs[i & 3]; r.add(x.big() + x.toString() + x.valueOf()) } [...r].join()",
+            "N11,Saa,N2.52.5,Sbb",
+        ),
+    ]);
+}
+
+/// Cierres con cero, uno, dos y mas valores capturados (los pocos van dentro de la funcion)
+/// que sobreviven a muchas recolecciones con lo capturado como unica referencia.
+#[test]
+fn cierres_con_pocos_y_muchos_capturados() {
+    check(&[(
+        "const fs = []; for (let i = 0; i < 3000; i++) { const o = { v: i }, s = 'k' + i, t = [i, i], u = { w: -i }; \
+         if (i % 4 === 0) fs.push(() => 1); else if (i % 4 === 1) fs.push(() => o.v); else if (i % 4 === 2) fs.push(() => o.v + s.length); \
+         else fs.push(() => o.v + s.length + t[1] + u.w); for (let j = 0; j < 30; j++) ({ a: j, b: [j] }) } \
+         let sum = 0; for (const f of fs) sum += f(); let c = 0; const inc = () => ++c, get = () => c; for (let i = 0; i < 1000; i++) inc(); sum + ':' + get()",
+        "3382696:1000",
+    )]);
+}
+
 /// `new` por el marco sencillo y llamadas desde codigo nativo por el suyo: `new.target`, valor
 /// devuelto, clases derivadas, y lo que necesita el marco completo (`arguments`, resto, clases
 /// llamadas sin `new`).

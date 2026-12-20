@@ -20,7 +20,8 @@ impl Runtime {
     }
 
     /// Crea el objeto funcion de un codigo compilado.
-    pub(crate) fn make_closure(&mut self, code_id: CodeId, code: Rc<Code>, upvals: Box<[Value]>) -> ObjId {
+    pub(crate) fn make_closure(&mut self, code_id: CodeId, code: Rc<Code>, upvals: impl Into<Upvals>) -> ObjId {
+        let upvals = upvals.into();
         let fl = code.flags;
         let proto = match (fl & flags::ASYNC != 0, fl & flags::GEN != 0) {
             (true, true) => P::AsyncGeneratorFn,
@@ -1174,7 +1175,7 @@ impl Runtime {
                         safepoint!();
                         let id = code.children[i as usize];
                         let Some(child) = self.code(id) else { throw!(self.type_err("bad bytecode")) };
-                        let captured: Box<[Value]> =
+                        let captured: Upvals =
                             child.upvals.iter().map(|u| if u.from_reg { self.stack[base + u.idx as usize] } else { ups[u.idx as usize] }).collect();
                         reg!(d) = Value::obj(self.make_closure(id, child, captured));
                     }
