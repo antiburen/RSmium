@@ -86,10 +86,24 @@ pub(crate) enum Ins {
         t: u32,
         cost: u32,
     },
-    /// Almacen de una constante en la memoria 0 de 32 bits (extendida con ceros hasta el ancho
-    /// del almacen `k`, su codigo).
-    StoreI {
-        k: u8,
+    /// Almacen de una constante en la memoria 0 de 32 bits (extendida con ceros hasta el ancho del
+    /// almacen). Una variante por ancho: sin decidirlo al ejecutar.
+    StoreI8 {
+        a: u32,
+        off: u32,
+        imm: u32,
+    },
+    StoreI16 {
+        a: u32,
+        off: u32,
+        imm: u32,
+    },
+    StoreI32 {
+        a: u32,
+        off: u32,
+        imm: u32,
+    },
+    StoreI64 {
         a: u32,
         off: u32,
         imm: u32,
@@ -135,6 +149,65 @@ pub(crate) enum Ins {
         a: u16,
         cost: u16,
         imm: u32,
+        t: u32,
+    },
+    /// Dos `I32AddIBr` encadenados (el primero salta al segundo): `d1 += imm1`, `d2 += imm2`, cobra
+    /// `cost` (el del segundo) y salta a `t`.
+    I32AddI2Br {
+        d1: u16,
+        imm1: i16,
+        d2: u16,
+        imm2: i16,
+        cost: u16,
+        t: u32,
+    },
+    /// `d += imm` y el `BrCmp` siguiente sobre `d` (y `c`): salta a `t` cobrando `cost` si `d op c`;
+    /// si no, sigue detras de el.
+    I32AddIBrCmp {
+        op: CmpOp,
+        d: u16,
+        imm: i16,
+        c: u16,
+        cost: u16,
+        t: u32,
+    },
+    /// Como `I32AddIBrCmp` comparando con la constante `k`.
+    I32AddIBrCmpI {
+        op: CmpOp,
+        d: u16,
+        imm: i16,
+        cost: u16,
+        k: u32,
+        t: u32,
+    },
+    /// Carga de 16 bits con el indice leido de una tabla de i32: `i2 = mem32[(i << sh1) + imm]` y
+    /// `v = mem16[b + (i2 << sh2)]` (con signo o sin el).
+    I32Load16SIdx {
+        v: u16,
+        i: u16,
+        b: u16,
+        sh1: u8,
+        sh2: u8,
+        imm: u32,
+    },
+    I32Load16UIdx {
+        v: u16,
+        i: u16,
+        b: u16,
+        sh1: u8,
+        sh2: u8,
+        imm: u32,
+    },
+    /// Salta a `t` si el i32 de la memoria 0 en `a + off` no es cero (`BrLoadZ`: si es cero). La
+    /// carga y el `br_if` sobre su resultado, que nadie mas usa.
+    BrLoadNz {
+        a: u32,
+        off: u32,
+        t: u32,
+    },
+    BrLoadZ {
+        a: u32,
+        off: u32,
         t: u32,
     },
     BrIf {
@@ -256,10 +329,37 @@ pub(crate) enum Ins {
         sh: u8,
         imm: u32,
     },
-    /// Carga de 32 bits de la memoria 0 en `((a << sh) + imm) + off` (la suma da la vuelta en 32
-    /// bits antes del desplazamiento). `k`: el codigo de la carga (`i32.load`, `load8_s/u`, `load16_s/u`).
-    LoadShlI {
-        k: u8,
+    /// Carga i32 de la memoria 0 en `((a << sh) + imm) + off` (la suma da la vuelta en 32 bits
+    /// antes del desplazamiento); una variante por carga (`i32.load`, `load8_s/u`, `load16_s/u`).
+    LoadShl32 {
+        sh: u8,
+        v: u16,
+        a: u16,
+        imm: u32,
+        off: u32,
+    },
+    LoadShl8S {
+        sh: u8,
+        v: u16,
+        a: u16,
+        imm: u32,
+        off: u32,
+    },
+    LoadShl8U {
+        sh: u8,
+        v: u16,
+        a: u16,
+        imm: u32,
+        off: u32,
+    },
+    LoadShl16S {
+        sh: u8,
+        v: u16,
+        a: u16,
+        imm: u32,
+        off: u32,
+    },
+    LoadShl16U {
         sh: u8,
         v: u16,
         a: u16,
@@ -444,16 +544,8 @@ pub(crate) enum Ins {
     F64Max(B),
     F64Copysign(B),
     I32WrapI64(U),
-    I32TruncF32S(U),
-    I32TruncF32U(U),
-    I32TruncF64S(U),
-    I32TruncF64U(U),
     I64ExtendI32S(U),
     I64ExtendI32U(U),
-    I64TruncF32S(U),
-    I64TruncF32U(U),
-    I64TruncF64S(U),
-    I64TruncF64U(U),
     F32ConvertI32S(U),
     F32ConvertI32U(U),
     F32ConvertI64S(U),
@@ -471,14 +563,13 @@ pub(crate) enum Ins {
     I64Extend8S(U),
     I64Extend16S(U),
     I64Extend32S(U),
-    I32TruncSatF32S(U),
-    I32TruncSatF32U(U),
-    I32TruncSatF64S(U),
-    I32TruncSatF64U(U),
-    I64TruncSatF32S(U),
-    I64TruncSatF32U(U),
-    I64TruncSatF64S(U),
-    I64TruncSatF64U(U),
+    /// Truncados de flotante a entero (poco frecuentes, en una sola variante): `k` 0-7 los que
+    /// atrapan (`i32.trunc_f32_s` .. `i64.trunc_f64_u`), 8-15 los saturados en el mismo orden.
+    Trunc {
+        k: u8,
+        d: u32,
+        a: u32,
+    },
     // ---------- con inmediato ----------
     I32AddI(I),
     I32MulI(I),
@@ -520,19 +611,21 @@ pub(crate) enum Ins {
     I64GtUI(I),
 }
 
-/// Comparacion entera de 32 bits de un salto fundido.
+/// Comparacion entera de 32 bits de un salto fundido. El valor de cada una es su tabla de verdad:
+/// el bit `2 * menor + igual` (0 mayor, 1 igual, 2 menor) y el bit 4 si es con signo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub(crate) enum CmpOp {
-    Eq,
-    Ne,
-    LtS,
-    LtU,
-    GtS,
-    GtU,
-    LeS,
-    LeU,
-    GeS,
-    GeU,
+    Eq = 0b0_0010,
+    Ne = 0b0_0101,
+    LtS = 0b1_0100,
+    LtU = 0b0_0100,
+    GtS = 0b1_0001,
+    GtU = 0b0_0001,
+    LeS = 0b1_0110,
+    LeU = 0b0_0110,
+    GeS = 0b1_0011,
+    GeU = 0b0_0011,
 }
 
 impl CmpOp {
@@ -569,21 +662,16 @@ impl CmpOp {
         }
     }
 
+    /// Sin saltos: el interprete ya paga uno por instruccion y un `match` aqui seria otro salto
+    /// indirecto. Las con signo se pasan a sin signo invirtiendo el bit alto y el resultado sale de
+    /// la tabla de verdad que es el propio valor de la comparacion.
     #[inline(always)]
     pub(crate) fn eval(self, a: u32, b: u32) -> bool {
-        use CmpOp::*;
-        match self {
-            Eq => a == b,
-            Ne => a != b,
-            LtS => (a as i32) < (b as i32),
-            LtU => a < b,
-            GtS => (a as i32) > (b as i32),
-            GtU => a > b,
-            LeS => (a as i32) <= (b as i32),
-            LeU => a <= b,
-            GeS => (a as i32) >= (b as i32),
-            GeU => a >= b,
-        }
+        let op = self as u32;
+        let flip = (op & 0b1_0000) << 27;
+        let (a, b) = (a ^ flip, b ^ flip);
+        let k = (((a < b) as u32) << 1) | (a == b) as u32;
+        (op >> k) & 1 != 0
     }
 }
 
@@ -624,7 +712,16 @@ impl Ins {
                 Err(_) => false,
             };
         }
-        if let Ins::SelectR { d: v, .. } | Ins::SelectRI { d: v, .. } | Ins::LoadShlI { v, .. } = self {
+        if let Ins::SelectR { d: v, .. }
+        | Ins::SelectRI { d: v, .. }
+        | Ins::LoadShl32 { v, .. }
+        | Ins::LoadShl8S { v, .. }
+        | Ins::LoadShl8U { v, .. }
+        | Ins::LoadShl16S { v, .. }
+        | Ins::LoadShl16U { v, .. }
+        | Ins::I32Load16SIdx { v, .. }
+        | Ins::I32Load16UIdx { v, .. } = self
+        {
             return match u16::try_from(d) {
                 Ok(d) => {
                     *v = d;
@@ -656,12 +753,10 @@ impl Ins {
             | I64Load16S(m) | I64Load16U(m) | I64Load32S(m) | I64Load32U(m) => Some(&mut m.v),
             I32Eqz(u) | I64Eqz(u) | I32Clz(u) | I32Ctz(u) | I32Popcnt(u) | I64Clz(u) | I64Ctz(u) | I64Popcnt(u) | F32Abs(u) | F32Neg(u) | F32Ceil(u)
             | F32Floor(u) | F32Trunc(u) | F32Nearest(u) | F32Sqrt(u) | F64Abs(u) | F64Neg(u) | F64Ceil(u) | F64Floor(u) | F64Trunc(u) | F64Nearest(u)
-            | F64Sqrt(u) | I32WrapI64(u) | I32TruncF32S(u) | I32TruncF32U(u) | I32TruncF64S(u) | I32TruncF64U(u) | I64ExtendI32S(u) | I64ExtendI32U(u)
-            | I64TruncF32S(u) | I64TruncF32U(u) | I64TruncF64S(u) | I64TruncF64U(u) | F32ConvertI32S(u) | F32ConvertI32U(u) | F32ConvertI64S(u)
+            | F64Sqrt(u) | I32WrapI64(u) | I64ExtendI32S(u) | I64ExtendI32U(u) | F32ConvertI32S(u) | F32ConvertI32U(u) | F32ConvertI64S(u)
             | F32ConvertI64U(u) | F32DemoteF64(u) | F64ConvertI32S(u) | F64ConvertI32U(u) | F64ConvertI64S(u) | F64ConvertI64U(u) | F64PromoteF32(u)
-            | Reinterpret32(u) | I32Extend8S(u) | I32Extend16S(u) | I64Extend8S(u) | I64Extend16S(u) | I64Extend32S(u) | I32TruncSatF32S(u)
-            | I32TruncSatF32U(u) | I32TruncSatF64S(u) | I32TruncSatF64U(u) | I64TruncSatF32S(u) | I64TruncSatF32U(u) | I64TruncSatF64S(u)
-            | I64TruncSatF64U(u) => Some(&mut u.d),
+            | Reinterpret32(u) | I32Extend8S(u) | I32Extend16S(u) | I64Extend8S(u) | I64Extend16S(u) | I64Extend32S(u) => Some(&mut u.d),
+            Trunc { d, .. } => Some(d),
             I32Eq(b) | I32Ne(b) | I32LtS(b) | I32LtU(b) | I32GtS(b) | I32GtU(b) | I32LeS(b) | I32LeU(b) | I32GeS(b) | I32GeU(b) | I64Eq(b) | I64Ne(b)
             | I64LtS(b) | I64LtU(b) | I64GtS(b) | I64GtU(b) | I64LeS(b) | I64LeU(b) | I64GeS(b) | I64GeU(b) | F32Eq(b) | F32Ne(b) | F32Lt(b) | F32Gt(b)
             | F32Le(b) | F32Ge(b) | F64Eq(b) | F64Ne(b) | F64Lt(b) | F64Gt(b) | F64Le(b) | F64Ge(b) | I32Add(b) | I32Sub(b) | I32Mul(b) | I32DivS(b)
@@ -706,16 +801,16 @@ pub(crate) fn unary(code: u16, d: u32, a: u32) -> Option<Ins> {
         0x9e => F64Nearest(u),
         0x9f => F64Sqrt(u),
         0xa7 => I32WrapI64(u),
-        0xa8 => I32TruncF32S(u),
-        0xa9 => I32TruncF32U(u),
-        0xaa => I32TruncF64S(u),
-        0xab => I32TruncF64U(u),
+        0xa8 => Trunc { k: 0, d, a },
+        0xa9 => Trunc { k: 1, d, a },
+        0xaa => Trunc { k: 2, d, a },
+        0xab => Trunc { k: 3, d, a },
         0xac => I64ExtendI32S(u),
         0xad => I64ExtendI32U(u),
-        0xae => I64TruncF32S(u),
-        0xaf => I64TruncF32U(u),
-        0xb0 => I64TruncF64S(u),
-        0xb1 => I64TruncF64U(u),
+        0xae => Trunc { k: 4, d, a },
+        0xaf => Trunc { k: 5, d, a },
+        0xb0 => Trunc { k: 6, d, a },
+        0xb1 => Trunc { k: 7, d, a },
         0xb2 => F32ConvertI32S(u),
         0xb3 => F32ConvertI32U(u),
         0xb4 => F32ConvertI64S(u),
@@ -733,14 +828,14 @@ pub(crate) fn unary(code: u16, d: u32, a: u32) -> Option<Ins> {
         0xc2 => I64Extend8S(u),
         0xc3 => I64Extend16S(u),
         0xc4 => I64Extend32S(u),
-        0x1000 => I32TruncSatF32S(u),
-        0x1001 => I32TruncSatF32U(u),
-        0x1002 => I32TruncSatF64S(u),
-        0x1003 => I32TruncSatF64U(u),
-        0x1004 => I64TruncSatF32S(u),
-        0x1005 => I64TruncSatF32U(u),
-        0x1006 => I64TruncSatF64S(u),
-        0x1007 => I64TruncSatF64U(u),
+        0x1000 => Trunc { k: 8, d, a },
+        0x1001 => Trunc { k: 9, d, a },
+        0x1002 => Trunc { k: 10, d, a },
+        0x1003 => Trunc { k: 11, d, a },
+        0x1004 => Trunc { k: 12, d, a },
+        0x1005 => Trunc { k: 13, d, a },
+        0x1006 => Trunc { k: 14, d, a },
+        0x1007 => Trunc { k: 15, d, a },
         _ => return None,
     })
 }

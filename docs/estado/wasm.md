@@ -40,9 +40,16 @@
     antes), unos 75 ms frente a 10 ms en Chrome (unas 7,5 veces); compilar el modulo de 286 KB, 10 ms
     (Chrome, 4-5 ms);
   - Squoosh, MozJPEG (worker, embind): la imagen de 13 KB, 188 M instrucciones (250 M antes de las fusiones
-    de saltos, cargas y comparaciones y de las mejoras del traductor), unos 0,5 s frente a 150 ms en Chrome; la foto de 2,8 MB, 19-27 s frente
-    a 0,94 s (de 20 a 30 veces; casi todo es tiempo dentro de WebAssembly, unos 3,3 ns por instruccion
-    interna). Compilar el modulo de 252 KB, 9 ms.
+    de saltos, cargas y comparaciones y de las mejoras del traductor), unos 0,5 s frente a 150 ms en Chrome. La
+    foto de 2,8 MB (3872x2592) en un banco fuera del navegador, en tiempo de CPU: 18,1-18,8 s antes, 11,9 s
+    despues del despacho mas ligero (la instruccion se lee por referencia y cada brazo decodifica solo sus
+    campos; el pc se enmascara sobre un codigo de longitud potencia de dos, sin comprobar limites; las
+    comparaciones de los saltos fundidos sin salto indirecto; la memoria 0 como porcion en registros) y de
+    fusiones nuevas (carga de 16 bits con el indice leido de una tabla, contador de bucle con su
+    comparacion, dos sumas encadenadas por un salto, `br_if` sobre una carga); 7,1 G instrucciones internas
+    (6,5 G despues). Chrome, 0,94 s: unas 12-13 veces. Compilar el modulo de 252 KB, 9 ms. Por debajo de
+    unas 10 veces no se llega con este interprete: unos 5 ciclos por instruccion interna incluso en un
+    bucle de sumas; la distancia restante es la de no generar codigo maquina.
 
 - API JS (`rsm-webapi-wasm`, area de la API web, en ventanas y workers): `Module`, `Instance`, `Memory`,
   `Table`, `Global`, `Tag`, `Exception`, `JSTag`, `compile`, `instantiate`, `validate`, `compileStreaming` e
