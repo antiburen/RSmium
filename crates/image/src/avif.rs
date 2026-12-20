@@ -732,26 +732,30 @@ pub(crate) fn parse(file: &[u8]) -> Result<Avif, Error> {
     Ok(Avif { color, alpha: alpha.map(|a| a.1), premultiplied, nclx, transforms, animated })
 }
 
-/// Lo que decodifica hoy [`av1`]: 8 bits, 4:2:0 o monocromo.
-fn supported(c: &Av1Config) -> bool {
-    c.depth == 8 && (c.monochrome || (c.sub_x && c.sub_y))
-}
-
-/// [`info`] para `read_info`: falla si el decodificador de AV1 no sabra decodificarlo. Si diera
-/// el tamano, la pagina recibiria `load` y una imagen vacia en vez de `error`, y no podria pasar a
-/// su alternativa.
+/// [`info`] para `read_info`: falla si el decodificador de AV1 no sabra decodificar alguna imagen
+/// (lo mira en sus cabeceras, sin decodificarla). Si diera el tamano, la pagina recibiria `load` y
+/// una imagen vacia en vez de `error`, y no podria pasar a su alternativa.
 pub(crate) fn public_info(file: &[u8]) -> Result<Info, Error> {
     let a = parse(file)?;
     for c in std::iter::once(&a.color).chain(a.alpha.as_ref()) {
-        let ok = match c {
-            Coded::Single(t) => supported(&t.config),
-            Coded::Grid { tiles, .. } => tiles.iter().all(|t| supported(&t.config)),
+        let tiles = match c {
+            Coded::Single(t) => std::slice::from_ref(t),
+            Coded::Grid { tiles, .. } => &tiles[..],
         };
-        if !ok {
-            return Err(Error::Unsupported("AV1 de mas de 8 bits o sin 4:2:0"));
+        for t in tiles {
+            rsm_av1::probe(&t.config.obus, &t.data).map_err(av1_error)?;
         }
     }
     info_of(&a)
+}
+
+fn av1_error(e: rsm_av1::Error) -> Error {
+    match e {
+        rsm_av1::Error::Truncated => Error::Truncated,
+        rsm_av1::Error::Corrupt(m) => Error::Corrupt(m),
+        rsm_av1::Error::Unsupported(m) => Error::Unsupported(m),
+        rsm_av1::Error::TooLarge => Error::TooLarge,
+    }
 }
 
 /// Dimensiones finales (tras recorte y giro) y propiedades.
@@ -785,12 +789,7 @@ pub(crate) fn av1(t: &Tile, limits: &Limits) -> Result<Planes, Error> {
         max_bytes: limits.max_bytes,
         exact_size: Some((t.width, t.height)),
     };
-    let f = rsm_av1::decode_still(&t.config.obus, &t.data, &lim).map_err(|e| match e {
-        rsm_av1::Error::Truncated => Error::Truncated,
-        rsm_av1::Error::Corrupt(m) => Error::Corrupt(m),
-        rsm_av1::Error::Unsupported(m) => Error::Unsupported(m),
-        rsm_av1::Error::TooLarge => Error::TooLarge,
-    })?;
+    let f = rsm_av1::decode_still(&t.config.obus, &t.data, &lim).map_err(av1_error)?;
     let cicp = f.color.map(|c| Cicp { primaries: c.primaries.into(), transfer: c.transfer.into(), matrix: c.matrix.into(), full_range: f.full_range });
     Ok(Planes {
         width: f.width,
@@ -860,18 +859,18 @@ fn paint(c: &Coded, limits: &Limits, reserved: u64, av1: Av1Decoder, put: &mut d
     let lim = Limits { max_bytes: limits.max_bytes.saturating_sub(reserved), ..*limits };
     let one = |t: &Tile, av1: &mut dyn FnMut(&Tile, &Limits) -> Result<Planes, Error>| -> Result<Planes, Error> {
         // Antes de decodificar: la imagen y la memoria de trabajo del decodificador (que incluye
-        // los planos de salida) caben en los limites.
+        // los planos de salida) caben en lo que queda.
         lim.check(t.width, t.height)?;
-        if rsm_av1::work_bytes(t.width, t.height) > lim.max_bytes {
+        // Con el formato que dice `av1C`; si el flujo trae otro, `rsm-av1` lo vuelve a mirar con la
+        // cabecera de secuencia, tambien antes de reservar.
+        let c = &t.config;
+        if rsm_av1::work_bytes(t.width, t.height, c.monochrome, c.sub_x, c.sub_y) > lim.max_bytes {
             return Err(Error::TooLarge);
         }
         let p = av1(t, &lim)?;
-        // El flujo tiene que ser lo que declara el contenedor.
-        if (p.width, p.height) != (t.width, t.height)
-            || p.depth != t.config.depth
-            || p.mono != t.config.monochrome
-            || (!p.mono && (p.sub_x, p.sub_y) != (t.config.sub_x, t.config.sub_y))
-        {
+        // El flujo tiene el tamano que declara el contenedor. El formato lo decide el flujo, como
+        // en libavif (no compara `av1C` con la cabecera de secuencia).
+        if (p.width, p.height) != (t.width, t.height) {
             return Err(Error::Corrupt("el flujo AV1 no coincide con el contenedor"));
         }
         // Los planos los valida quien los lee (`yuv::to_rgba` y `yuv::alpha_into`).

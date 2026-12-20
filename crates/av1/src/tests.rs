@@ -66,14 +66,15 @@ fn ivf_first_frame(file: &[u8]) -> Option<&[u8]> {
     file.get(header + 12..header + 12 + size)
 }
 
-/// Salida i420 de los vectores: en monocromo, croma gris.
-fn i420(f: &Frame) -> Vec<u8> {
-    let mut out: Vec<u8> = f.y.iter().chain(f.u.iter()).chain(f.v.iter()).map(|&v| v as u8).collect();
+/// Salida de los vectores (`--rawvideo` de libaom): planos seguidos, en 8 bits un byte por
+/// muestra y en mas, dos en little endian; en monocromo, croma gris.
+fn raw(f: &Frame) -> Vec<u8> {
+    let mut samples: Vec<u16> = f.y.iter().chain(f.u.iter()).chain(f.v.iter()).copied().collect();
     if f.mono {
         let (cw, ch) = f.chroma_size();
-        out.resize(out.len() + 2 * (cw * ch) as usize, 0x80);
+        samples.resize(samples.len() + 2 * (cw * ch) as usize, 1 << (f.bit_depth - 1));
     }
-    out
+    if f.bit_depth == 8 { samples.iter().map(|&v| v as u8).collect() } else { samples.iter().flat_map(|v| v.to_le_bytes()).collect() }
 }
 
 /// Vectores de AV1 (los de libaom, con su `.md5` por trama) en el directorio de
@@ -105,7 +106,7 @@ fn external_vectors() {
         };
         match decode_still(&[], tu, &Limits::default()) {
             Ok(f) => {
-                let got = hex(&md5(&i420(&f)));
+                let got = hex(&md5(&raw(&f)));
                 if got == want {
                     ok += 1;
                 } else {
@@ -203,6 +204,10 @@ struct Synth {
     width: u32,
     height: u32,
     mono: bool,
+    /// 8, 10 o 12.
+    bits: u32,
+    /// Submuestreo de croma (x, y): 4:2:0, 4:2:2 o 4:4:4.
+    sub: (bool, bool),
     sb128: bool,
     filter_intra: bool,
     edge_filter: bool,
@@ -210,6 +215,8 @@ struct Synth {
     restoration: bool,
     film_grain: bool,
     screen_content: bool,
+    /// `allow_intrabc` (con `screen_content`).
+    intrabc: bool,
     disable_cdf_update: bool,
     base_q: u32,
     delta_q_y_dc: i64,
@@ -227,6 +234,8 @@ impl Synth {
             width: 1 + r.below(200) as u32,
             height: 1 + r.below(200) as u32,
             mono: r.below(4) == 0,
+            bits: [8, 8, 10, 12][r.below(4) as usize],
+            sub: [(true, true), (true, true), (true, false), (false, false)][r.below(4) as usize],
             sb128: r.bool(),
             filter_intra: r.bool(),
             edge_filter: r.bool(),
@@ -234,6 +243,7 @@ impl Synth {
             restoration: r.bool(),
             film_grain: r.below(4) == 0,
             screen_content: r.bool(),
+            intrabc: r.bool(),
             disable_cdf_update: r.below(4) == 0,
             base_q: if r.below(6) == 0 { 0 } else { r.below(256) as u32 },
             delta_q_y_dc: if r.below(4) == 0 { r.below(30) as i64 - 15 } else { 0 },
@@ -248,7 +258,15 @@ impl Synth {
 
     fn sequence_header(&self) -> Vec<u8> {
         let mut w = BitWriter::default();
-        w.put(0, 3); // seq_profile
+        // Perfil 0: 4:2:0 o monocromo de 8 o 10 bits; 1: 4:4:4 de 8 o 10; 2: lo demas.
+        let profile = if self.bits == 12 || (!self.mono && self.sub == (true, false)) {
+            2
+        } else if !self.mono && self.sub == (false, false) {
+            1
+        } else {
+            0
+        };
+        w.put(profile, 3); // seq_profile
         w.flag(true); // still_picture
         w.flag(true); // reduced_still_picture_header
         w.put(8, 5); // seq_level_idx
@@ -262,12 +280,25 @@ impl Synth {
         w.flag(false); // enable_superres
         w.flag(self.cdef);
         w.flag(self.restoration);
-        w.flag(false); // high_bitdepth
-        w.flag(self.mono);
+        w.flag(self.bits > 8); // high_bitdepth
+        if profile == 2 && self.bits > 8 {
+            w.flag(self.bits == 12);
+        }
+        if profile != 1 {
+            w.flag(self.mono);
+        }
         w.flag(false); // color_description_present_flag
         w.flag(true); // color_range
         if !self.mono {
-            w.put(0, 2); // chroma_sample_position
+            if profile == 2 && self.bits == 12 {
+                w.flag(self.sub.0);
+                if self.sub.0 {
+                    w.flag(self.sub.1);
+                }
+            }
+            if self.sub == (true, true) {
+                w.put(0, 2); // chroma_sample_position
+            }
             w.flag(true); // separate_uv_delta_q
         }
         w.flag(self.film_grain);
@@ -286,8 +317,9 @@ impl Synth {
         }
         w.flag(false); // render_and_frame_size_different
         if self.screen_content {
-            w.flag(false); // allow_intrabc
+            w.flag(self.intrabc);
         }
+        let intrabc = self.screen_content && self.intrabc;
         // tile_info(): espaciado uniforme.
         let mi_cols = 2 * ((self.width as usize + 7) >> 3);
         let mi_rows = 2 * ((self.height as usize + 7) >> 3);
@@ -385,8 +417,10 @@ impl Synth {
         }
         if delta_q_present {
             w.put(r.below(4), 2);
-            w.flag(self.delta_lf);
-            if self.delta_lf {
+            if !intrabc {
+                w.flag(self.delta_lf);
+            }
+            if self.delta_lf && !intrabc {
                 w.put(r.below(4), 2);
                 w.flag(r.bool());
             }
@@ -398,7 +432,7 @@ impl Synth {
             };
             q == 0 && self.delta_q_y_dc == 0 && chroma.iter().all(|&c| c == 0)
         });
-        if !lossless {
+        if !lossless && !intrabc {
             // loop_filter_params()
             let l0 = r.below(64);
             let l1 = r.below(64);
@@ -459,6 +493,8 @@ impl Synth {
                     }
                 }
             }
+        }
+        if !lossless {
             w.flag(self.tx_select);
         }
         w.flag(self.reduced_tx_set);
@@ -477,7 +513,7 @@ impl Synth {
                     w.flag(cfl);
                 }
                 let (mut ncb, mut ncr) = (0, 0);
-                if !(self.mono || cfl || ny == 0) {
+                if !(self.mono || cfl || (self.sub == (true, true) && ny == 0)) {
                     ncb = r.below(11);
                     w.put(ncb, 4);
                     for _ in 0..ncb {
@@ -567,7 +603,8 @@ fn random_tiles_decode_without_panics() {
                 let (cw, ch) = f.chroma_size();
                 let c = if s.mono { 0 } else { (cw * ch) as usize };
                 assert_eq!((f.u.len(), f.v.len()), (c, c));
-                assert!(f.y.iter().all(|&v| v < 256));
+                assert!(f.y.iter().chain(&f.u).chain(&f.v).all(|&v| v < 1 << s.bits));
+                assert_eq!((f.bit_depth, f.sub_x, f.sub_y), (s.bits as u8, s.mono || s.sub.0, s.mono || s.sub.1));
             }
             Err(Error::Truncated | Error::Corrupt(_)) => {}
             Err(e) => panic!("error inesperado: {e}"),
@@ -655,7 +692,7 @@ fn dct_of_dc_is_flat() {
         let h = 1usize << tables::TX_HEIGHT_LOG2[tx];
         let mut buf = vec![0i32; w * h];
         buf[0] = 1024;
-        transform::inverse_2d(&mut buf, tx, consts::DCT_DCT, false, 8);
+        transform::inverse_2d(&mut buf, tx, consts::DCT_DCT, false, 8, 1);
         assert!(buf.iter().all(|&v| v == buf[0]), "tx {tx}: {:?}", &buf[..w.min(8)]);
         assert!(buf[0] > 0, "tx {tx}");
     }
@@ -666,7 +703,7 @@ fn dct_of_dc_is_flat() {
 fn lossless_wht_of_dc_is_flat() {
     let mut buf = vec![0i32; 16];
     buf[0] = 64;
-    transform::inverse_2d(&mut buf, consts::TX_4X4, consts::DCT_DCT, true, 8);
+    transform::inverse_2d(&mut buf, consts::TX_4X4, consts::DCT_DCT, true, 8, 1);
     assert!(buf.iter().all(|&v| v == buf[0]), "{buf:?}");
 }
 
@@ -687,7 +724,7 @@ fn inverse_transforms_survive_extreme_coefficients() {
                     *v = if r.bool() { (1 << 15) - 1 } else { -(1 << 15) };
                 }
             }
-            transform::inverse_2d(&mut buf, tx, tx_type, false, 8);
+            transform::inverse_2d(&mut buf, tx, tx_type, false, 8, h);
         }
     }
 }
@@ -710,19 +747,35 @@ fn limits_are_checked() {
     let mut s = Synth::random(&mut r);
     s.width = 100;
     s.height = 100;
+    // 4:4:4, el peor caso de `work_bytes`.
+    s.mono = false;
+    s.sub = (false, false);
     let data = s.stream(&mut r);
     let small = Limits { max_pixels: 9999, ..Limits::default() };
     assert_eq!(decode_still(&[], &data, &small).unwrap_err(), Error::TooLarge);
     let narrow = Limits { max_dimension: 99, ..Limits::default() };
     assert_eq!(decode_still(&[], &data, &narrow).unwrap_err(), Error::TooLarge);
-    // Memoria: 100x100 ocupa planos de 128x128.
-    assert_eq!(work_bytes(100, 100), 128 * 128 * 12);
-    let tight = Limits { max_bytes: work_bytes(100, 100) - 1, ..Limits::default() };
+    // Memoria: 100x100 ocupa planos de 128x128 (tres planos `u16`, 1/16 de filas guardadas, un
+    // byte por pixel por bloque, 200 filas de copias y 1 MiB fijo).
+    let planes = 128 * 128 * 6;
+    assert_eq!(work_bytes(100, 100, false, false, false), planes + planes / 16 + 128 * 128 + 200 * 128 * 6 + (1 << 20));
+    assert_eq!(work_bytes(100, 100, false, false, false), work_bytes(128, 128, false, false, false));
+    // En 4:2:0 la mitad de muestras: cabe con menos.
+    let mut s420 = s.clone();
+    s420.sub = (true, true);
+    let data420 = s420.stream(&mut Rng(5));
+    let need420 = work_bytes(100, 100, false, true, true);
+    assert_eq!(need420, 128 * 128 * 3 + 128 * 128 * 3 / 16 + 128 * 128 + 200 * 128 * 3 + (1 << 20));
+    let fits = Limits { max_bytes: need420, ..Limits::default() };
+    assert!(!matches!(decode_still(&[], &data420, &fits), Err(Error::TooLarge)));
+    let short = Limits { max_bytes: need420 - 1, ..Limits::default() };
+    assert_eq!(decode_still(&[], &data420, &short).unwrap_err(), Error::TooLarge);
+    let tight = Limits { max_bytes: work_bytes(100, 100, false, false, false) - 1, ..Limits::default() };
     assert_eq!(decode_still(&[], &data, &tight).unwrap_err(), Error::TooLarge);
     // Tamano exacto: el que declara el contenedor.
     let other = Limits { exact_size: Some((100, 99)), ..Limits::default() };
     assert!(matches!(decode_still(&[], &data, &other), Err(Error::Corrupt(_))));
-    let same = Limits { exact_size: Some((100, 100)), max_bytes: work_bytes(100, 100), ..Limits::default() };
+    let same = Limits { exact_size: Some((100, 100)), max_bytes: work_bytes(100, 100, false, false, false), ..Limits::default() };
     assert!(!matches!(decode_still(&[], &data, &same), Err(Error::TooLarge | Error::Corrupt("trama de otro tamano que el declarado"))));
 }
 
@@ -765,4 +818,110 @@ fn sequence_header_from_config() {
         (a, b) => assert_eq!(a.map(|_| ()), b.map(|_| ())),
     }
     assert_eq!(decode_still(&[], rest, &Limits::default()).unwrap_err(), Error::Corrupt("sin cabecera de secuencia"));
+}
+
+/// Una foto de 4000x3000 (y la de 4032x3024 de un movil) en 4:2:0 cabe en la memoria que deja el
+/// motor (160 MiB menos el lienzo RGBA): los filtros no copian la trama entera.
+#[test]
+fn twelve_megapixel_photo_fits_engine_limits() {
+    for (w, h) in [(4000u32, 3000u32), (4032, 3024)] {
+        let mut r = Rng(9);
+        let mut s = Synth::random(&mut r);
+        (s.width, s.height, s.mono, s.bits, s.sub) = (w, h, false, 8, (true, true));
+        s.tiles_log2 = (0, 0);
+        let mut data = obu(1, &s.sequence_header());
+        let (wr, _, _) = s.frame_header(&mut r);
+        let mut payload = wr.bytes;
+        payload.extend_from_slice(&[0x55; 64]);
+        data.extend(obu(6, &payload));
+        let budget = (160u64 << 20) - u64::from(w) * u64::from(h) * 4;
+        assert!(work_bytes(w, h, false, true, true) <= budget, "{w}x{h}");
+        let lim = Limits { max_bytes: budget, max_pixels: 40_000_000, ..Limits::default() };
+        // Los datos se acaban, pero no por falta de memoria.
+        assert_ne!(decode_still(&[], &data, &lim).unwrap_err(), Error::TooLarge, "{w}x{h}");
+    }
+}
+
+/// Intrabc: cabeceras con `allow_intrabc` y teselas aleatorias se decodifican (antes eran
+/// `Unsupported`), sin panicos, con vectores siempre validos y dentro de la tesela.
+#[test]
+fn intrabc_streams_decode() {
+    let mut r = Rng(0x0bc0_ffee_1234_5678);
+    let mut decoded = 0;
+    for i in 0..300 {
+        let mut s = Synth::random(&mut r);
+        (s.screen_content, s.intrabc) = (true, true);
+        // Bloques pequenos y mucho residuo: mas bloques intrabc.
+        if i % 2 == 0 {
+            (s.base_q, s.tx_select) = (1 + r.below(255) as u32, true);
+        }
+        let data = s.stream(&mut r);
+        match decode_still(&[], &data, &Limits::default()) {
+            Ok(f) => {
+                decoded += 1;
+                assert_eq!((f.width, f.height), (s.width, s.height));
+                assert!(f.y.iter().chain(&f.u).chain(&f.v).all(|&v| v < 1 << s.bits));
+            }
+            Err(Error::Truncated | Error::Corrupt(_)) => {}
+            Err(e) => panic!("error inesperado: {e}"),
+        }
+    }
+    assert!(decoded > 100, "solo {decoded} decodificadas");
+}
+
+/// `lower_mv_precision` con `force_integer_mv`: redondea a muestras enteras, la mitad hacia cero.
+#[test]
+fn intrabc_vectors_round_to_whole_samples() {
+    assert_eq!(intrabc::lower_precision([0, 8]), [0, 8]);
+    assert_eq!(intrabc::lower_precision([4, -4]), [0, 0]);
+    assert_eq!(intrabc::lower_precision([5, -5]), [8, -8]);
+    assert_eq!(intrabc::lower_precision([-20, 13]), [-16, 16]);
+}
+
+/// La prediccion intrabc copia muestras ya decodificadas (en 4:2:0, con medio pixel de croma
+/// promediado por el filtro bilineal) y solo admite vectores que respetan el retardo de cuatro
+/// superbloques y el frente de onda.
+#[test]
+fn intrabc_copies_decoded_samples() {
+    let mut r = Rng(3);
+    let mut s = Synth::random(&mut r);
+    (s.width, s.height, s.mono, s.bits, s.sub, s.sb128) = (384, 128, false, 8, (true, true), false);
+    (s.screen_content, s.intrabc, s.tiles_log2, s.segmentation) = (true, true, (0, 0), false);
+    let data = s.stream(&mut r);
+    let (seq, h, _) = parse(&[], &data, None).unwrap();
+    assert!(h.allow_intrabc);
+    let mut d = decode::Decoder::new(&seq, &h);
+    (d.mi_row_end, d.mi_col_end) = (h.mi_rows, h.mi_cols);
+    let sample = |x: usize, y: usize| ((x * 7 + y * 13) % 251) as i32;
+    for p in &mut d.cur {
+        for y in 0..p.rows {
+            for x in 0..p.stride {
+                p.set(x, y, sample(x, y));
+            }
+        }
+    }
+    // Bloque de 16x16 en la segunda fila de superbloques (luma y = 64).
+    d.b = decode::Block { mi_row: 16, mi_col: 0, mi_size: consts::BLOCK_16X16, bw4: 4, bh4: 4, has_chroma: true, is_inter: true, ..Default::default() };
+    let up = -64 * 8;
+    assert!(d.is_mv_valid([up, 0]) && d.is_mv_valid([up, 16 * 8]) && d.is_mv_valid([up, 8]));
+    // Superbloque 1 de la fila de arriba: dentro del retardo del frente de onda.
+    assert!(!d.is_mv_valid([up, 64 * 8]));
+    // Fracciones, fuera de la tesela o encima del propio bloque.
+    assert!(!d.is_mv_valid([up + 4, 0]) && !d.is_mv_valid([-65 * 8, 0]) && !d.is_mv_valid([0, 0]));
+    d.b.mv = [up, 8];
+    d.predict_intrabc();
+    for y in 0..16 {
+        for x in 0..16 {
+            assert_eq!(d.cur[0].get(x, 64 + y), sample(x + 1, y), "luma ({x}, {y})");
+        }
+    }
+    // Croma: medio pixel a la derecha, la media redondeada de dos vecinas.
+    for plane in 1..3 {
+        for y in 0..8 {
+            for x in 0..8 {
+                let want = (sample(x, y) + sample(x + 1, y) + 1) >> 1;
+                assert_eq!(d.cur[plane].get(x, 32 + y), want, "plano {plane} ({x}, {y})");
+            }
+        }
+    }
 }

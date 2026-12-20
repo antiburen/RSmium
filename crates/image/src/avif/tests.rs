@@ -194,8 +194,8 @@ fn single_image_info_and_decode() {
     assert_eq!(detect(&f), Some(Format::Avif));
     let i = info(&f).unwrap();
     assert_eq!((i.format, i.width, i.height, i.has_alpha, i.animated), (Format::Avif, 7, 5, false, false));
-    assert_eq!(read_info(&f).unwrap().width, 7);
-    // Tres bytes no son un flujo AV1.
+    // Tres bytes no son un flujo AV1: `read_info` lo ve en las cabeceras.
+    assert!(read_info(&f).is_err());
     assert!(decode(&f, &lim()).is_err());
     let img = run(&f).unwrap();
     assert_eq!((img.width, img.height), (7, 5));
@@ -739,11 +739,10 @@ fn tile_larger_than_the_limits() {
     let wide = Limits { max_pixels: 1 << 20, max_bytes: 16 << 20, max_dimension: 4096 };
     assert_eq!(decode_with(&f.build(), &wide, &mut fake).unwrap_err(), Error::TooLarge);
     assert!(decode_with(&f.build(), &Limits { max_dimension: 5000, ..wide }, &mut fake).is_ok());
-    // Por bytes: el lienzo RGBA (40 000) mas la memoria de trabajo de AV1 (planos de 128x128 a
-    // 12 bytes por pixel), y el decodificador recibe lo que queda.
+    // Por bytes: el lienzo RGBA (40 000) mas la memoria de trabajo de AV1 en el formato de `av1C`
+    // (4:2:0), y el decodificador recibe lo que queda.
     let one = File::new(vec![av01(1, 100, 100, [0, 128, 128])]).build();
-    let need = 100 * 100 * 4 + rsm_av1::work_bytes(100, 100);
-    assert_eq!(need, 40_000 + 128 * 128 * 12);
+    let need = 100 * 100 * 4 + rsm_av1::work_bytes(100, 100, false, true, true);
     let tight = Limits { max_pixels: 1 << 20, max_bytes: need - 1, max_dimension: 4096 };
     assert_eq!(decode_with(&one, &tight, &mut fake).unwrap_err(), Error::TooLarge);
     let roomy = Limits { max_bytes: need, ..tight };
@@ -758,7 +757,9 @@ fn tile_larger_than_the_limits() {
     assert_eq!(seen, need - 40_000);
 }
 
-/// El flujo tiene que ser lo que dice el contenedor: tamano, profundidad y submuestreo.
+/// El flujo tiene el tamano que dice el contenedor; el formato (profundidad, submuestreo,
+/// monocromo) lo decide el flujo, como en libavif: hay archivos con un `av1C` que no coincide
+/// (las muestras 4:2:2 de link-u dicen 4:4:4).
 #[test]
 fn decoder_output_must_match_the_container() {
     let f = File::new(vec![av01(1, 4, 4, [0, 128, 128])]).build();
@@ -776,7 +777,7 @@ fn decoder_output_must_match_the_container() {
         tweak(|p| {
             p.depth = 10;
         }),
-        mismatch
+        Ok(())
     );
     assert_eq!(
         tweak(|p| {
@@ -785,7 +786,14 @@ fn decoder_output_must_match_the_container() {
             p.u = vec![128; 16];
             p.v = vec![128; 16];
         }),
-        mismatch
+        Ok(())
+    );
+    // Planos que no cuadran con su propio formato: error, no lectura fuera.
+    assert!(
+        tweak(|p| {
+            p.sub_x = false;
+        })
+        .is_err()
     );
     // Otro tamano con planos coherentes.
     assert_eq!(
@@ -865,14 +873,29 @@ fn av1_frame_size_must_match_ispe_before_decoding() {
     }
 }
 
-/// `read_info` falla si el decodificador no sabra con el flujo (la pagina ve `error`).
+/// `read_info` mira las cabeceras de AV1: falla si el flujo no se sabra decodificar (la pagina
+/// ve `error`), aunque el contenedor este bien.
 #[test]
 fn info_fails_for_what_av1_cannot_decode() {
     let mut item = av01(1, 8, 8, [0; 3]);
-    item.props[1] = (av1c(10, false, (true, true)), true);
-    assert!(matches!(read_info(&File::new(vec![item.clone()]).build()), Err(Error::Unsupported(_))));
-    item.props[1] = (av1c(8, false, (false, false)), true);
-    assert!(matches!(read_info(&File::new(vec![item.clone()]).build()), Err(Error::Unsupported(_))));
-    item.props[1] = (av1c(8, true, (true, true)), true);
-    assert!(read_info(&File::new(vec![item]).build()).is_ok());
+    item.data = AV1_8X8.to_vec();
+    assert!(read_info(&File::new(vec![item.clone()]).build()).is_ok());
+    // Sin teselas o con el `av1C` de otro formato: lo que manda es el flujo.
+    item.props[1] = (av1c(10, false, (false, false)), true);
+    assert!(read_info(&File::new(vec![item.clone()]).build()).is_ok());
+    // Cortado en la cabecera de trama: no hay nada que pintar.
+    item.data.truncate(14);
+    assert!(read_info(&File::new(vec![item]).build()).is_err());
+}
+
+/// Con los topes del motor (160 MiB), una foto AVIF de 4000x3000 en 4:2:0 llega al decodificador:
+/// el lienzo RGBA (48 MB) y la memoria de trabajo de AV1 caben.
+#[test]
+fn twelve_megapixel_photo_fits_engine_limits() {
+    let engine = Limits { max_pixels: 40_000_000, max_bytes: 160 << 20, max_dimension: 32768 };
+    for (w, h) in [(4000, 3000), (4032, 3024)] {
+        let f = File::new(vec![av01(1, w, h, [10, 128, 128])]).build();
+        let img = decode_with(&f, &engine, &mut fake).unwrap();
+        assert_eq!((img.width, img.height), (w, h));
+    }
 }

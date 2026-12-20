@@ -24,7 +24,8 @@ Limits.max_dimension: u32
 Limits.max_pixels: u64
 enum Error
 fn decode_still(config: &[u8], data: &[u8], limits: &Limits) -> Result<Frame, Error>
-fn work_bytes(width: u32, height: u32) -> u64
+fn probe(config: &[u8], data: &[u8]) -> Result<(), Error>
+fn work_bytes(width: u32, height: u32, mono: bool, sub_x: bool, sub_y: bool) -> u64
 impl Default for Limits
 impl Frame
 impl std::error::Error for Error

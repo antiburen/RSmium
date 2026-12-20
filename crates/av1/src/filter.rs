@@ -91,7 +91,11 @@ impl Decoder<'_> {
         let k = self.mi(row, col);
         let segment = usize::from(self.segment_ids[k]);
         let i = if plane == 0 { pass } else { plane + 1 };
-        let delta_lf = if h.delta_lf_multi { self.delta_lfs[k][i] } else { self.delta_lfs[k][0] } as i32;
+        let delta_lf = match self.delta_lfs.get(k) {
+            Some(d) if h.delta_lf_multi => i32::from(d[i]),
+            Some(d) => i32::from(d[0]),
+            None => 0,
+        };
         let m = MAX_LOOP_FILTER as i32;
         let base = (delta_lf + h.loop_filter_level[i]).clamp(0, m);
         let mut lvl = base;
@@ -233,28 +237,49 @@ impl Decoder<'_> {
         }
     }
 
-    /// CDEF: devuelve los planos filtrados.
-    pub(crate) fn cdef(&self) -> Option<Vec<Plane>> {
-        if !self.seq.enable_cdef || self.h.coded_lossless {
-            return None;
+    /// CDEF (7.15) sobre `cur`, por filas de 64x64: cada fila lee de una copia de sus filas sin
+    /// filtrar (y dos de margen arriba y abajo), asi que no hace falta otra trama entera.
+    pub(crate) fn cdef(&mut self) {
+        if !self.seq.enable_cdef || self.h.coded_lossless || self.h.allow_intrabc {
+            return;
         }
-        let mut out: Vec<Plane> = self.cur.iter().map(|p| Plane { stride: p.stride, rows: p.rows, data: p.data.clone() }).collect();
-        let mut r = 0;
-        while r < self.mi_rows {
-            let mut c = 0;
-            while c < self.mi_cols {
-                let idx = self.cdef_idx[(r >> 4) * self.cdef_stride + (c >> 4)];
-                if idx >= 0 {
-                    self.cdef_block(&mut out, r, c, idx as usize);
+        let mut prev: Vec<Rows> = Vec::new();
+        let mut fbr = 0;
+        while fbr < self.mi_rows {
+            let mut band = Vec::with_capacity(self.num_planes);
+            for plane in 0..self.num_planes {
+                let (_, sy) = self.sub(plane);
+                let p = &self.cur[plane];
+                let y0 = (fbr * MI_SIZE) >> sy;
+                let y1 = (((fbr + 16) * MI_SIZE) >> sy).min(p.rows);
+                let first = y0.saturating_sub(2);
+                let last = (y1 + 2).min(p.rows);
+                let mut rows = Rows { first, stride: p.stride, data: Vec::with_capacity((last - first) * p.stride) };
+                for y in first..last {
+                    // Las dos de arriba ya estan filtradas en `cur`: salen de la copia anterior.
+                    let line = if y < y0 { prev[plane].line(y) } else { &p.data[y * p.stride..(y + 1) * p.stride] };
+                    rows.data.extend_from_slice(line);
                 }
-                c += 2;
+                band.push(rows);
             }
-            r += 2;
+            let mut r = fbr;
+            while r < (fbr + 16).min(self.mi_rows) {
+                let mut c = 0;
+                while c < self.mi_cols {
+                    let idx = self.cdef_idx[(r >> 4) * self.cdef_stride + (c >> 4)];
+                    if idx >= 0 {
+                        self.cdef_block(&band, r, c, idx as usize);
+                    }
+                    c += 2;
+                }
+                r += 2;
+            }
+            prev = band;
+            fbr += 16;
         }
-        Some(out)
     }
 
-    fn cdef_block(&self, out: &mut [Plane], r: usize, c: usize, idx: usize) {
+    fn cdef_block(&mut self, src: &[Rows], r: usize, c: usize, idx: usize) {
         let h = self.h;
         let coeff_shift = self.bit_depth as i32 - 8;
         let r1 = (r + 1).min(self.mi_rows - 1);
@@ -263,14 +288,14 @@ impl Decoder<'_> {
         if skip {
             return;
         }
-        let (y_dir, var) = self.cdef_direction(r, c);
+        let (y_dir, var) = self.cdef_direction(&src[0], r, c);
         let pri = h.cdef_y_pri_strength[idx] << coeff_shift;
         let sec = h.cdef_y_sec_strength[idx] << coeff_shift;
         let dir = if pri == 0 { 0 } else { y_dir };
         let var_str = if (var >> 6) != 0 { floor_log2(var >> 6).min(12) } else { 0 };
         let pri = if var != 0 { (pri * (4 + var_str) + 8) >> 4 } else { 0 };
         let damping = h.cdef_damping + coeff_shift;
-        self.cdef_filter(out, 0, r, c, pri, sec, damping, dir);
+        self.cdef_filter(src, 0, r, c, pri, sec, damping, dir);
         if self.num_planes == 1 {
             return;
         }
@@ -278,16 +303,15 @@ impl Decoder<'_> {
         let sec = h.cdef_uv_sec_strength[idx] << coeff_shift;
         let dir = if pri == 0 { 0 } else { usize::from(CDEF_UV_DIR[self.ssx][self.ssy][y_dir]) };
         let damping = h.cdef_damping + coeff_shift - 1;
-        self.cdef_filter(out, 1, r, c, pri, sec, damping, dir);
-        self.cdef_filter(out, 2, r, c, pri, sec, damping, dir);
+        self.cdef_filter(src, 1, r, c, pri, sec, damping, dir);
+        self.cdef_filter(src, 2, r, c, pri, sec, damping, dir);
     }
 
-    fn cdef_direction(&self, r: usize, c: usize) -> (usize, i32) {
+    fn cdef_direction(&self, p: &Rows, r: usize, c: usize) -> (usize, i32) {
         let mut cost = [0i64; 8];
         let mut partial = [[0i64; 15]; 8];
         let x0 = c << MI_SIZE_LOG2;
         let y0 = r << MI_SIZE_LOG2;
-        let p = &self.cur[0];
         for i in 0..8 {
             for j in 0..8 {
                 let x = i64::from((p.get(x0 + j, y0 + i) >> (self.bit_depth - 8)) - 128);
@@ -334,14 +358,14 @@ impl Decoder<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn cdef_filter(&self, out: &mut [Plane], plane: usize, r: usize, c: usize, pri: i32, sec: i32, damping: i32, dir: usize) {
+    fn cdef_filter(&mut self, src: &[Rows], plane: usize, r: usize, c: usize, pri: i32, sec: i32, damping: i32, dir: usize) {
         let coeff_shift = self.bit_depth as i32 - 8;
         let (sx, sy) = self.sub(plane);
         let x0 = (c * MI_SIZE) >> sx;
         let y0 = (r * MI_SIZE) >> sy;
         let w = 8 >> sx;
         let h = 8 >> sy;
-        let src = &self.cur[plane];
+        let src = &src[plane];
         let (mi_rows, mi_cols) = (self.mi_rows as isize, self.mi_cols as isize);
         let get = |i: usize, j: usize, d: usize, k: usize, sign: isize| -> Option<i32> {
             let y = (y0 + i) as isize + sign * isize::from(CDEF_DIRECTIONS[d][k][0]);
@@ -378,36 +402,82 @@ impl Decoder<'_> {
                     }
                 }
                 let v = x + ((8 + sum - i32::from(sum < 0)) >> 4);
-                out[plane].set(x0 + j, y0 + i, v.clamp(min, max));
+                self.cur[plane].set(x0 + j, y0 + i, v.clamp(min, max));
             }
         }
     }
 
-    /// Restauracion: `cur` es la trama desbloqueada y `cdef` la de CDEF; devuelve la final.
-    pub(crate) fn loop_restoration(&self, cdef: &[Plane]) -> Option<Vec<Plane>> {
+    /// Filas de la trama desbloqueada que la restauracion lee junto a los bordes de sus franjas
+    /// (dos a cada lado): se guardan antes de CDEF. `None` sin restauracion.
+    pub(crate) fn lr_saved_rows(&self) -> Option<Vec<Saved>> {
         if !self.h.uses_lr {
             return None;
         }
-        let mut out: Vec<Plane> = cdef.iter().map(|p| Plane { stride: p.stride, rows: p.rows, data: p.data.clone() }).collect();
-        let fw = self.h.frame_width as usize;
-        let fh = self.h.frame_height as usize;
-        let mut y = 0;
-        while y < fh {
-            let mut x = 0;
-            while x < fw {
-                for plane in 0..self.num_planes {
-                    if self.h.frame_restoration_type[plane] != RESTORE_NONE {
-                        self.lr_block(cdef, &mut out[plane], plane, y >> MI_SIZE_LOG2, x >> MI_SIZE_LOG2);
+        let mut out = Vec::with_capacity(self.num_planes);
+        for plane in 0..self.num_planes {
+            let (_, sy) = self.sub(plane);
+            let p = &self.cur[plane];
+            let unit = 64 >> sy;
+            let off = 8 >> sy;
+            let plane_h = crate::decode::round2(self.h.frame_height as usize, sy);
+            let mut data = Vec::new();
+            let mut k = 1;
+            while k * unit - off - 2 < plane_h {
+                for y in k * unit - off - 2..k * unit - off + 2 {
+                    if y < p.rows {
+                        data.extend_from_slice(&p.data[y * p.stride..(y + 1) * p.stride]);
+                    } else {
+                        data.resize(data.len() + p.stride, 0);
                     }
                 }
-                x += MI_SIZE;
+                k += 1;
             }
-            y += MI_SIZE;
+            out.push(Saved { unit, off, stride: p.stride, data });
         }
         Some(out)
     }
 
-    fn lr_block(&self, cdef: &[Plane], out: &mut Plane, plane: usize, row: usize, col: usize) {
+    /// Restauracion (7.17) sobre `cur`, franja a franja: cada una lee de una copia de sus filas
+    /// (solo lee las suyas) y de las filas desbloqueadas guardadas en `saved`.
+    pub(crate) fn loop_restoration(&mut self, saved: &[Saved]) {
+        let mut cur = std::mem::take(&mut self.cur);
+        let fh = self.h.frame_height as usize;
+        let fw = self.h.frame_width as usize;
+        for plane in 0..self.num_planes {
+            if self.h.frame_restoration_type[plane] == RESTORE_NONE {
+                continue;
+            }
+            let (_, sy) = self.sub(plane);
+            let unit = 64 >> sy;
+            let off = 8 >> sy;
+            let plane_h = crate::decode::round2(fh, sy);
+            let mut start = 0;
+            let mut s = 0;
+            while start < plane_h {
+                let end = ((s + 1) * unit - off).min(plane_h);
+                let p = &cur[plane];
+                let stripe = Rows { first: start, stride: p.stride, data: p.data[start * p.stride..end * p.stride].to_vec() };
+                // Filas de luma (en unidades de 4) cuyo trozo de este plano cae en la franja.
+                let mut row = (start << sy) / MI_SIZE;
+                while row * MI_SIZE < fh && (row * MI_SIZE) >> sy < end {
+                    if (row * MI_SIZE) >> sy >= start {
+                        let mut x = 0;
+                        while x < fw {
+                            self.lr_block(&stripe, &saved[plane], &mut cur[plane], plane, row, x >> MI_SIZE_LOG2);
+                            x += MI_SIZE;
+                        }
+                    }
+                    row += 1;
+                }
+                start = end;
+                s += 1;
+            }
+        }
+        self.cur = cur;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lr_block(&self, rows: &Rows, saved: &Saved, out: &mut Plane, plane: usize, row: usize, col: usize) {
         let (sx, sy) = self.sub(plane);
         let luma_y = row * MI_SIZE;
         let stripe = (luma_y + 8) / 64;
@@ -429,7 +499,7 @@ impl Decoder<'_> {
         }
         let (w, h) = (w as usize, h as usize);
         let u = &self.lr[plane][unit_row * unit_cols + unit_col];
-        let src = Source { cur: &self.cur[plane], cdef: &cdef[plane], end_x: plane_end_x, end_y: plane_end_y, stripe_start, stripe_end };
+        let src = Source { cur: saved, cdef: rows, end_x: plane_end_x, end_y: plane_end_y, stripe_start, stripe_end };
         let max = (1i32 << self.bit_depth) - 1;
         match usize::from(u.kind) {
             RESTORE_WIENER => {
@@ -482,7 +552,7 @@ impl Decoder<'_> {
                 let r1 = SGR_PARAMS[set][2];
                 for i in 0..h {
                     for j in 0..w {
-                        let uu = i64::from(cdef[plane].get(x + j, y + i)) << SGRPROJ_RST_BITS;
+                        let uu = i64::from(rows.get(x + j, y + i)) << SGRPROJ_RST_BITS;
                         let mut v = w1 * uu;
                         v += if r0 != 0 { w0 * flt0[i][j] } else { w0 * uu };
                         v += if r1 != 0 { w2 * flt1[i][j] } else { w2 * uu };
@@ -573,15 +643,50 @@ fn constrain(diff: i32, threshold: i32, damping: i32) -> i32 {
     if diff < 0 { -mag } else { mag }
 }
 
+/// Copia de unas filas seguidas de un plano, desde la fila `first`.
+pub(crate) struct Rows {
+    first: usize,
+    stride: usize,
+    data: Vec<u16>,
+}
+
+impl Rows {
+    #[inline]
+    fn get(&self, x: usize, y: usize) -> i32 {
+        i32::from(self.data[(y - self.first) * self.stride + x])
+    }
+
+    fn line(&self, y: usize) -> &[u16] {
+        &self.data[(y - self.first) * self.stride..(y - self.first + 1) * self.stride]
+    }
+}
+
+/// Filas desbloqueadas junto a los bordes de las franjas de restauracion: las cuatro de cada
+/// borde `k * unit - off` (k desde 1), en orden.
+pub(crate) struct Saved {
+    unit: usize,
+    off: usize,
+    stride: usize,
+    data: Vec<u16>,
+}
+
+impl Saved {
+    #[inline]
+    fn get(&self, x: usize, y: usize) -> i32 {
+        let k = (y + self.off + 2) / self.unit;
+        let row = (k - 1) * 4 + (y + self.off + 2 - k * self.unit);
+        i32::from(self.data[row * self.stride + x])
+    }
+}
+
 struct Source<'p> {
-    cur: &'p Plane,
-    cdef: &'p Plane,
+    cur: &'p Saved,
+    cdef: &'p Rows,
     end_x: isize,
     end_y: isize,
     stripe_start: isize,
     stripe_end: isize,
 }
-
 impl Source<'_> {
     /// `get_source_sample()`.
     fn sample(&self, x: isize, y: isize) -> i32 {

@@ -267,6 +267,14 @@ pub const TX_MODE_SELECT: usize = 2;
 pub const TX_SET_DCTONLY: usize = 0;
 pub const TX_SET_INTRA_1: usize = 1;
 pub const TX_SET_INTRA_2: usize = 2;
+pub const TX_SET_INTER_1: usize = 1;
+pub const TX_SET_INTER_2: usize = 2;
+pub const TX_SET_INTER_3: usize = 3;
+// Componentes no nulas de una diferencia de vector.
+pub const MV_JOINT_HNZVZ: usize = 1;
+pub const MV_JOINT_HZVNZ: usize = 2;
+pub const MV_JOINT_HNZVNZ: usize = 3;
+pub const MV_CLASS_0: usize = 0;
 // Signos de CfL.
 pub const CFL_SIGN_ZERO: usize = 0;
 pub const CFL_SIGN_NEG: usize = 1;

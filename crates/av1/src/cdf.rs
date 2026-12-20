@@ -1,10 +1,11 @@
 //! Copias de trabajo de las CDF de una tesela (seccion 8.2.2: `init_non_coeff_cdfs` e
-//! `init_coeff_cdfs`), solo las de las tramas intra.
+//! `init_coeff_cdfs`), solo las de las tramas intra (con intrabc).
 
 use crate::tables_base::*;
 use crate::tables_br::*;
 use crate::tables_cdf::*;
 use crate::tables_coef::*;
+use crate::tables_inter::*;
 
 #[derive(Clone)]
 pub(crate) struct Cdfs {
@@ -66,6 +67,17 @@ pub(crate) struct Cdfs {
     pub(crate) coeff_base_eob: [[[[u16; 4]; 4]; 2]; 5],
     pub(crate) coeff_base: [[[[u16; 5]; 42]; 2]; 5],
     pub(crate) coeff_br: [[[[u16; 5]; 21]; 2]; 5],
+    // Intrabc: el contexto de vectores es siempre `MV_INTRABC_CONTEXT`, asi que basta una copia.
+    pub(crate) intrabc: [u16; 3],
+    pub(crate) txfm_split: [[u16; 3]; 21],
+    pub(crate) mv_joint: [u16; 5],
+    pub(crate) mv_class: [[u16; 12]; 2],
+    pub(crate) mv_class0_bit: [[u16; 3]; 2],
+    pub(crate) mv_sign: [[u16; 3]; 2],
+    pub(crate) mv_bit: [[[u16; 3]; 10]; 2],
+    pub(crate) inter_tx_type_set1: [[u16; 17]; 2],
+    pub(crate) inter_tx_type_set2: [u16; 13],
+    pub(crate) inter_tx_type_set3: [[u16; 3]; 4],
 }
 
 impl Cdfs {
@@ -139,6 +151,16 @@ impl Cdfs {
             coeff_base_eob: DEFAULT_COEFF_BASE_EOB_CDF[q],
             coeff_base: DEFAULT_COEFF_BASE_CDF[q],
             coeff_br: DEFAULT_COEFF_BR_CDF[q],
+            intrabc: DEFAULT_INTRABC_CDF,
+            txfm_split: DEFAULT_TXFM_SPLIT_CDF,
+            mv_joint: DEFAULT_MV_JOINT_CDF,
+            mv_class: DEFAULT_MV_CLASS_CDF,
+            mv_class0_bit: [DEFAULT_MV_CLASS0_BIT_CDF; 2],
+            mv_sign: [DEFAULT_MV_SIGN_CDF; 2],
+            mv_bit: [DEFAULT_MV_BIT_CDF; 2],
+            inter_tx_type_set1: DEFAULT_INTER_TX_TYPE_SET1_CDF,
+            inter_tx_type_set2: DEFAULT_INTER_TX_TYPE_SET2_CDF,
+            inter_tx_type_set3: DEFAULT_INTER_TX_TYPE_SET3_CDF,
         })
     }
 }

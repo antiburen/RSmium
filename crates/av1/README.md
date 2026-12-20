@@ -6,18 +6,28 @@ Decodificador de AV1 para imagenes fijas (AVIF), escrito desde la especificacion
 Decodifica la trama intra que se muestra: OBU, cabeceras de secuencia y de trama, teselas, decodificador
 de simbolos con CDF adaptativas, prediccion intra (direccional con filtro y realce de bordes, DC, suave,
 Paeth, filtro recursivo, paleta y croma desde luma), coeficientes, cuantizacion por segmento y delta,
-transformadas inversas (DCT de 4 a 64, ADST, identidad y WHT sin perdidas), desbloqueo, CDEF y
-restauracion (Wiener y autoguiada).
+matrices de cuantizacion, transformadas inversas (DCT de 4 a 64, ADST, identidad y WHT sin perdidas),
+desbloqueo, CDEF y restauracion (Wiener y autoguiada), copia intra de bloques (intrabc: pila de vectores,
+arbol de transformadas y tipos inter, prediccion bilineal). 8, 10 y 12 bits; 4:2:0, 4:2:2, 4:4:4 y
+monocromo.
+
+## Memoria
+Una sola trama: CDEF filtra en su sitio por filas de superbloques de 64 (lee de una copia de la fila y dos
+de margen) y la restauracion por franjas (lee de una copia de la franja y de las filas desbloqueadas de
+sus bordes, guardadas antes de CDEF). La salida reutiliza los planos. `work_bytes` lo cuenta segun el
+formato: en 4:2:0, 3 B por pixel de planos (`u16`, 1,5 muestras por pixel) mas 1 B por pixel de datos
+por bloque y poco mas; una foto de 4000x3000 en 4:2:0 pide unos 56 MB.
 
 ## Dependencias permitidas
 Ninguna.
 
 ## Interfaz publica
-`decode_still(config, datos, limits) -> Frame` (planos `u16` sin margen), `work_bytes`, `Frame`, `Color`, `Limits`, `Error`.
+`decode_still(config, datos, limits) -> Frame` (planos `u16` sin margen), `probe(config, datos)` (solo
+cabeceras), `work_bytes(ancho, alto, mono, sub_x, sub_y)`, `Frame`, `Color`, `Limits`, `Error`.
 
 ## No soportado
-Devuelven `Error::Unsupported`: profundidad distinta de 8 bits, 4:2:2 y 4:4:4, superresolucion, matrices de
-cuantizacion, intrabc (contenido de pantalla), varias capas espaciales y tramas inter u ocultas. El grano de
+Devuelven `Error::Unsupported`: superresolucion, varias capas espaciales y tramas inter u ocultas. Un
+vector intrabc que no cumple `is_mv_valid` (fuera de la tesela o dentro del retardo) es `Corrupt`. El grano de
 pelicula se lee y no se sintetiza (la imagen sale sin grano).
 
 ## Invariantes de seguridad

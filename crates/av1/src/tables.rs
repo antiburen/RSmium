@@ -734,3 +734,6 @@ pub static ADJUSTED_TX_SIZE: [u8; 19] = [
     TX_16X32 as u8,
     TX_32X16 as u8,
 ];
+
+/// `Qm_Offset` de la especificacion.
+pub static QM_OFFSET: [u16; 19] = [0, 16, 80, 336, 336, 1360, 1392, 1424, 1552, 1680, 2192, 336, 336, 2704, 2768, 2832, 3088, 1680, 2192];

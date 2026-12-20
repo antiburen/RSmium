@@ -2,7 +2,7 @@
 
 Decodificadores PNG/APNG, JPEG, GIF, WebP (VP8 y VP8L), BMP e ICO, animaciones bajo demanda y
 codificador PNG. Todo a RGBA8 premultiplicado. AVIF: el contenedor HEIF (`avif.rs`), la conversion de YUV a RGB
-(`yuv.rs`) y AV1 con `rsm-av1` (8 bits, 4:2:0 o monocromo).
+(`yuv.rs`) y AV1 con `rsm-av1` (8 a 12 bits, cualquier submuestreo).
 
 ## Dependencias permitidas
 `rsm-codec`, `rsm-av1`.

@@ -5,8 +5,8 @@
 Contrastado con un decodificador independiente: PNG, GIF, BMP, ICO y WebP coinciden; JPEG dentro de ±3 por canal.
 
 AVIF (fase 2 de 5): contenedor HEIF (elemento principal sencillo o en mosaico `grid`, `ispe`, `pixi`, `av1C`,
-`colr` `nclx`, alfa auxiliar con o sin `prem`, `clap`, `irot` e `imir`) y AV1 con [`rsm-av1`](av1.md) (8 bits,
-4:2:0 o monocromo). La conversión de YUV a RGB sigue `colr` (o lo que diga el flujo; si no, BT.601 de rango
+`colr` `nclx`, alfa auxiliar con o sin `prem`, `clap`, `irot` e `imir`) y AV1 con [`rsm-av1`](av1.md) (8 a 12
+bits, cualquier submuestreo). La conversión de YUV a RGB sigue `colr` (o lo que diga el flujo; si no, BT.601 de rango
 completo): BT.601, BT.709, BT.2020, FCC, SMPTE 240M, YCgCo e identidad, rango completo o limitado, 8 a 12 bits,
 4:2:0, 4:2:2, 4:4:4 y monocromo, con croma interpolada. Probado con archivos generados, mutaciones al azar y las
 imágenes de muestra de link-u (`RSM_AVIF_IMAGENES`, externas): entre 36 y 42 dB de PSNR contra su PNG.

@@ -4,6 +4,7 @@
 use crate::Error;
 use crate::cdf::Cdfs;
 use crate::consts::*;
+use crate::intrabc::{MV_INTRA, MV_UNWRITTEN};
 use crate::obu::{FrameHeader, SequenceHeader};
 use crate::symbol::SymbolDecoder;
 use crate::tables::*;
@@ -72,6 +73,10 @@ pub(crate) struct Block {
     pub(crate) tx_size: usize,
     pub(crate) max_luma_w: usize,
     pub(crate) max_luma_h: usize,
+    /// Bloque intrabc (`use_intrabc`, y por tanto `is_inter`) y su vector (fila, columna) en
+    /// octavos de muestra.
+    pub(crate) is_inter: bool,
+    pub(crate) mv: [i32; 2],
 }
 
 pub(crate) struct Decoder<'a> {
@@ -94,7 +99,10 @@ pub(crate) struct Decoder<'a> {
     pub(crate) inter_tx_sizes: Vec<u8>,
     pub(crate) tx_types: Vec<u8>,
     pub(crate) lf_tx_sizes: [Vec<u8>; 3],
+    /// Solo con `delta_lf_present`.
     pub(crate) delta_lfs: Vec<[i8; 4]>,
+    /// Solo con `allow_intrabc`: vector de cada bloque intrabc, o `MV_INTRA` / `MV_UNWRITTEN`.
+    pub(crate) mvs: Vec<[i16; 2]>,
     /// Indice CDEF por bloque de 64x64.
     pub(crate) cdef_idx: Vec<i8>,
     pub(crate) cdef_stride: usize,
@@ -125,6 +133,10 @@ pub(crate) struct Decoder<'a> {
     pub(crate) color_map_y: Vec<u8>,
     pub(crate) color_map_uv: Vec<u8>,
     pub(crate) quant: Vec<i32>,
+    /// Coeficientes descuantificados del bloque en curso (64x64).
+    pub(crate) coefs: Vec<i32>,
+    /// Prediccion intrabc de un plano del bloque en curso.
+    pub(crate) pred: Vec<u16>,
 }
 
 /// Lado del mapa de `BlockDecoded`: 32 bloques de 4x4 y el borde.
@@ -182,7 +194,8 @@ impl<'a> Decoder<'a> {
             inter_tx_sizes: vec![0; n],
             tx_types: vec![0; n],
             lf_tx_sizes: [vec![0; n], vec![0; n], vec![0; n]],
-            delta_lfs: vec![[0; 4]; n],
+            delta_lfs: if h.delta_lf_present { vec![[0; 4]; n] } else { Vec::new() },
+            mvs: if h.allow_intrabc { vec![MV_UNWRITTEN; n] } else { Vec::new() },
             cdef_idx: vec![-1; cdef_stride * mi_rows.div_ceil(16)],
             cdef_stride,
             lr: [Vec::new(), Vec::new(), Vec::new()],
@@ -211,6 +224,8 @@ impl<'a> Decoder<'a> {
             color_map_y: vec![0; MAP_STRIDE * MAP_STRIDE],
             color_map_uv: vec![0; MAP_STRIDE * MAP_STRIDE],
             quant: vec![0; 1024],
+            coefs: vec![0; 64 * 64],
+            pred: Vec::new(),
         };
         for plane in 0..num_planes {
             if h.frame_restoration_type[plane] != RESTORE_NONE {
@@ -231,7 +246,7 @@ impl<'a> Decoder<'a> {
         row * self.mi_cols + col
     }
 
-    fn is_inside(&self, r: isize, c: isize) -> bool {
+    pub(crate) fn is_inside(&self, r: isize, c: isize) -> bool {
         c >= self.mi_col_start as isize && c < self.mi_col_end as isize && r >= self.mi_row_start as isize && r < self.mi_row_end as isize
     }
 
@@ -401,6 +416,10 @@ impl<'a> Decoder<'a> {
         if sub == BLOCK_INVALID {
             return Err(Error::Corrupt("particion invalida"));
         }
+        // En 4:2:2 algunos tamanos no tienen croma: el flujo no puede usarlos.
+        if self.num_planes > 1 && usize::from(SUBSAMPLED_SIZE[sub][self.ssx][self.ssy]) == BLOCK_INVALID {
+            return Err(Error::Corrupt("bloque sin tamano de croma"));
+        }
         match partition {
             PARTITION_NONE => self.decode_block(r, c, sub)?,
             PARTITION_HORZ => {
@@ -484,7 +503,7 @@ impl<'a> Decoder<'a> {
         self.b = Block { mi_row: r, mi_col: c, mi_size: sub, bw4, bh4, has_chroma, avail_u, avail_l, avail_u_chroma, avail_l_chroma, ..Block::default() };
         self.intra_frame_mode_info()?;
         self.palette_tokens();
-        self.read_tx_size();
+        self.read_block_tx_size();
         if self.b.skip {
             self.reset_block_context();
         }
@@ -504,8 +523,13 @@ impl<'a> Decoder<'a> {
                 self.segment_ids[i] = b.segment_id as u8;
                 self.palette_sizes[0][i] = b.palette_size_y as u8;
                 self.palette_sizes[1][i] = b.palette_size_uv as u8;
-                self.inter_tx_sizes[i] = b.tx_size as u8;
-                self.delta_lfs[i] = [self.delta_lf[0] as i8, self.delta_lf[1] as i8, self.delta_lf[2] as i8, self.delta_lf[3] as i8];
+                if let Some(d) = self.delta_lfs.get_mut(i) {
+                    *d = self.delta_lf.map(|v| v as i8);
+                }
+                if let Some(m) = self.mvs.get_mut(i) {
+                    // |mv| < 1 << 14, comprobado en `assign_intrabc_mv`.
+                    *m = if b.is_inter { b.mv.map(|v| v as i16) } else { MV_INTRA };
+                }
             }
         }
         for x in 0..cols {
@@ -515,6 +539,9 @@ impl<'a> Decoder<'a> {
         for y in 0..rows {
             self.left_palette[0][r + y] = b.palette_y;
             self.left_palette[1][r + y] = b.palette_u;
+        }
+        if self.b.is_inter {
+            self.predict_intrabc();
         }
         self.residual()?;
         Ok(())
@@ -566,6 +593,11 @@ impl<'a> Decoder<'a> {
         self.read_delta_qindex();
         self.read_delta_lf();
         self.read_deltas = false;
+        if h.allow_intrabc && self.sd.symbol(&mut self.cdf.intrabc) == 1 {
+            // Modos DC, sin paleta, filtro bilineal y vector entero.
+            self.b.is_inter = true;
+            return self.assign_intrabc_mv();
+        }
         // intra_frame_y_mode
         let (r, c) = (self.b.mi_row, self.b.mi_col);
         let above = if self.b.avail_u { usize::from(self.y_modes[self.mi(r - 1, c)]) } else { DC_PRED };
@@ -651,7 +683,7 @@ impl<'a> Decoder<'a> {
     }
 
     fn read_cdef(&mut self) {
-        if self.b.skip || self.h.coded_lossless || !self.seq.enable_cdef {
+        if self.b.skip || self.h.coded_lossless || !self.seq.enable_cdef || self.h.allow_intrabc {
             return;
         }
         let r = self.b.mi_row & !15;
@@ -981,7 +1013,100 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    fn read_tx_size(&mut self) {
+    /// `read_block_tx_size()`: los bloques intrabc con residuo leen un arbol de transformadas.
+    fn read_block_tx_size(&mut self) {
+        let (r, c, bw4, bh4) = (self.b.mi_row, self.b.mi_col, self.b.bw4, self.b.bh4);
+        let mi_size = self.b.mi_size;
+        if self.h.tx_mode == TX_MODE_SELECT && mi_size > BLOCK_4X4 && self.b.is_inter && !self.b.skip && !self.b.lossless {
+            let max = usize::from(MAX_TX_SIZE_RECT[mi_size]);
+            let tw4 = usize::from(TX_WIDTH[max]) / MI_SIZE;
+            let th4 = usize::from(TX_HEIGHT[max]) / MI_SIZE;
+            for row in (r..r + bh4).step_by(th4) {
+                for col in (c..c + bw4).step_by(tw4) {
+                    self.read_var_tx_size(row, col, max, 0);
+                }
+            }
+        } else {
+            self.read_tx_size(!self.b.skip || !self.b.is_inter);
+            for row in r..(r + bh4).min(self.mi_rows) {
+                for col in c..(c + bw4).min(self.mi_cols) {
+                    let k = self.mi(row, col);
+                    self.inter_tx_sizes[k] = self.b.tx_size as u8;
+                }
+            }
+        }
+    }
+
+    fn read_var_tx_size(&mut self, row: usize, col: usize, tx: usize, depth: usize) {
+        if row >= self.mi_rows || col >= self.mi_cols {
+            return;
+        }
+        let split = if tx == TX_4X4 || depth == MAX_VARTX_DEPTH {
+            false
+        } else {
+            let above = self.above_tx_width(row, col) < usize::from(TX_WIDTH[tx]);
+            let left = self.left_tx_height(row, col) < usize::from(TX_HEIGHT[tx]);
+            let size = block_width(self.b.mi_size).max(block_height(self.b.mi_size)).min(64);
+            let max = find_tx_size(size, size);
+            let ctx = usize::from(usize::from(TX_SIZE_SQR_UP[tx]) != max) * 3 + (TX_SIZES - 1 - max) * 6 + usize::from(above) + usize::from(left);
+            self.sd.symbol(&mut self.cdf.txfm_split[ctx]) == 1
+        };
+        let w4 = usize::from(TX_WIDTH[tx]) / MI_SIZE;
+        let h4 = usize::from(TX_HEIGHT[tx]) / MI_SIZE;
+        if split {
+            let sub = usize::from(SPLIT_TX_SIZE[tx]);
+            let step_w = usize::from(TX_WIDTH[sub]) / MI_SIZE;
+            let step_h = usize::from(TX_HEIGHT[sub]) / MI_SIZE;
+            for i in (0..h4).step_by(step_h) {
+                for j in (0..w4).step_by(step_w) {
+                    self.read_var_tx_size(row + i, col + j, sub, depth + 1);
+                }
+            }
+        } else {
+            for i in row..(row + h4).min(self.mi_rows) {
+                for j in col..(col + w4).min(self.mi_cols) {
+                    let k = self.mi(i, j);
+                    self.inter_tx_sizes[k] = tx as u8;
+                }
+            }
+            self.b.tx_size = tx;
+        }
+    }
+
+    /// Bloque intrabc en `(row, col)`, que ya esta decodificado.
+    fn is_inter_at(&self, row: usize, col: usize) -> bool {
+        self.intrabc_mv(row, col).is_some()
+    }
+
+    /// `get_above_tx_width()`.
+    fn above_tx_width(&self, row: usize, col: usize) -> usize {
+        if row == self.b.mi_row {
+            if !self.b.avail_u {
+                return 64;
+            }
+            let k = self.mi(row - 1, col);
+            if self.skips[k] && self.is_inter_at(row - 1, col) {
+                return block_width(usize::from(self.mi_sizes[k]));
+            }
+        }
+        usize::from(TX_WIDTH[usize::from(self.inter_tx_sizes[self.mi(row - 1, col)])])
+    }
+
+    /// `get_left_tx_height()`.
+    fn left_tx_height(&self, row: usize, col: usize) -> usize {
+        if col == self.b.mi_col {
+            if !self.b.avail_l {
+                return 64;
+            }
+            let k = self.mi(row, col - 1);
+            if self.skips[k] && self.is_inter_at(row, col - 1) {
+                return block_height(usize::from(self.mi_sizes[k]));
+            }
+        }
+        usize::from(TX_HEIGHT[usize::from(self.inter_tx_sizes[self.mi(row, col - 1)])])
+    }
+
+    fn read_tx_size(&mut self, allow_select: bool) {
         let mi_size = self.b.mi_size;
         if self.b.lossless {
             self.b.tx_size = TX_4X4;
@@ -990,13 +1115,24 @@ impl<'a> Decoder<'a> {
         let max_rect = usize::from(MAX_TX_SIZE_RECT[mi_size]);
         let max_depth = usize::from(MAX_TX_DEPTH[mi_size]);
         self.b.tx_size = max_rect;
-        if mi_size > BLOCK_4X4 && self.h.tx_mode == TX_MODE_SELECT {
+        if mi_size > BLOCK_4X4 && allow_select && self.h.tx_mode == TX_MODE_SELECT {
             let (r, c) = (self.b.mi_row, self.b.mi_col);
             let max_w = usize::from(TX_WIDTH[max_rect]);
             let max_h = usize::from(TX_HEIGHT[max_rect]);
-            // En tramas intra ningun vecino es inter.
-            let above_w = if self.b.avail_u { usize::from(TX_WIDTH[usize::from(self.inter_tx_sizes[self.mi(r - 1, c)])]) } else { 0 };
-            let left_h = if self.b.avail_l { usize::from(TX_HEIGHT[usize::from(self.inter_tx_sizes[self.mi(r, c - 1)])]) } else { 0 };
+            let above_w = if !self.b.avail_u {
+                0
+            } else if self.is_inter_at(r - 1, c) {
+                block_width(usize::from(self.mi_sizes[self.mi(r - 1, c)]))
+            } else {
+                self.above_tx_width(r, c)
+            };
+            let left_h = if !self.b.avail_l {
+                0
+            } else if self.is_inter_at(r, c - 1) {
+                block_height(usize::from(self.mi_sizes[self.mi(r, c - 1)]))
+            } else {
+                self.left_tx_height(r, c)
+            };
             let ctx = usize::from(above_w >= max_w) + usize::from(left_h >= max_h);
             let depth = match max_depth {
                 4 => self.sd.symbol(&mut self.cdf.tx_64x64[ctx]),
@@ -1112,6 +1248,11 @@ impl<'a> Decoder<'a> {
             }
         }
     }
+}
+
+/// `find_tx_size()`.
+pub(crate) fn find_tx_size(w: usize, h: usize) -> usize {
+    (0..TX_SIZES_ALL).find(|&t| usize::from(TX_WIDTH[t]) == w && usize::from(TX_HEIGHT[t]) == h).unwrap_or(TX_4X4)
 }
 
 fn bd_index(y: isize, x: isize) -> usize {

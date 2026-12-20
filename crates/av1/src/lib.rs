@@ -9,9 +9,11 @@
 //! Toda entrada se trata como hostil: los tamanos se comprueban contra [`Limits`] antes de
 //! reservar memoria y ningun dato del flujo hace leer fuera de los buffers.
 //!
-//! Por ahora (fase 2): solo 8 bits, 4:2:0 o monocromo; sin superresolucion, matrices de
-//! cuantizacion, intrabc ni capas espaciales (devuelven [`Error::Unsupported`]); el grano de
-//! pelicula se lee y no se sintetiza.
+//! 8, 10 y 12 bits; 4:2:0, 4:2:2, 4:4:4 y monocromo; con matrices de cuantizacion y copia intra
+//! de bloques (intrabc). Sin superresolucion ni capas espaciales (devuelven
+//! [`Error::Unsupported`]); el grano de pelicula se lee y no se sintetiza. CDEF y la restauracion
+//! filtran la trama en su sitio, por franjas, asi que la memoria de trabajo es la de los planos y
+//! poco mas ([`work_bytes`]).
 
 #![forbid(unsafe_code)]
 #![allow(clippy::needless_range_loop, clippy::too_many_lines, clippy::collapsible_if, clippy::collapsible_else_if, clippy::manual_range_contains)]
@@ -21,6 +23,7 @@ mod cdf;
 mod consts;
 mod decode;
 mod filter;
+mod intrabc;
 mod obu;
 mod predict;
 mod residual;
@@ -30,6 +33,10 @@ mod tables_base;
 mod tables_br;
 mod tables_cdf;
 mod tables_coef;
+mod tables_inter;
+mod tables_qm0;
+mod tables_qm1;
+mod tables_qm2;
 mod tables_scan;
 mod transform;
 
@@ -81,16 +88,31 @@ impl Default for Limits {
     }
 }
 
-/// Bytes por pixel de luma, con los planos alineados a 128: la trama, la copia de CDEF y la de
-/// restauracion (tres planos `u16` de 4:2:0, 3 bytes cada uno) y los datos por bloque de 4x4
-/// (1 byte), con margen.
-const WORK_BYTES_PER_PIXEL: u64 = 12;
+/// Memoria de trabajo de una trama de `width` x `height` en el formato dado (monocromo o
+/// submuestreo de croma): ver [`work`]. La salida cabe en ella (reutiliza los planos).
+pub fn work_bytes(width: u32, height: u32, mono: bool, sub_x: bool, sub_y: bool) -> u64 {
+    work(width, height, quarters(mono, sub_x, sub_y))
+}
 
-/// Memoria de trabajo de una trama de `width` x `height` en el peor caso (la salida cabe en ella:
-/// se crea cuando ya se han soltado la trama y la copia de CDEF).
-pub fn work_bytes(width: u32, height: u32) -> u64 {
+/// Muestras por pixel de luma, en cuartos.
+fn quarters(mono: bool, sub_x: bool, sub_y: bool) -> u64 {
+    match (mono, sub_x, sub_y) {
+        (true, ..) => 4,
+        (_, true, true) => 6,
+        (_, true, false) => 8,
+        _ => 12,
+    }
+}
+
+/// Memoria de trabajo con `quarters` muestras por pixel de luma, en cuartos (12 en 4:4:4, 8 en
+/// 4:2:2, 6 en 4:2:0 y 4 en monocromo): los planos `u16` alineados a 128, un 1/16 mas de filas
+/// guardadas para la restauracion, 1 byte por pixel de datos por bloque de 4x4, unas 200 filas
+/// de copias para CDEF y la restauracion, y 1 MiB fijo (CDF, tablas por bloque).
+fn work(width: u32, height: u32, quarters: u64) -> u64 {
     let align = |v: u32| u64::from(v).div_ceil(128) * 128;
-    align(width) * align(height) * WORK_BYTES_PER_PIXEL
+    let (aw, ah) = (align(width), align(height));
+    let planes = aw * ah * quarters / 2;
+    planes + planes / 16 + aw * ah + 200 * aw * quarters / 2 + (1 << 20)
 }
 
 /// Color que declara la cabecera de secuencia (H.273).
@@ -129,6 +151,34 @@ impl Frame {
 /// Decodifica la imagen fija de `data` (OBU en formato de bajo coste, como en AVIF). La
 /// cabecera de secuencia puede ir en `data` o en `config` (las OBU de `av1C`).
 pub fn decode_still(config: &[u8], data: &[u8], limits: &Limits) -> Result<Frame, Error> {
+    let (seq, h, tiles) = parse(config, data, Some(limits))?;
+    let mut d = decode::Decoder::new(&seq, &h);
+    for (i, t) in tiles.iter().enumerate() {
+        d.decode_tile(t, i / h.tile_cols, i % h.tile_cols)?;
+    }
+    d.loop_filter();
+    // Todo sobre la misma trama: CDEF y la restauracion trabajan por franjas con copias pequenas.
+    let saved = d.lr_saved_rows();
+    d.cdef();
+    if let Some(saved) = &saved {
+        d.loop_restoration(saved);
+    }
+    let planes = std::mem::take(&mut d.cur);
+    drop(d);
+    drop(saved);
+    Ok(output(&seq, &h, planes))
+}
+
+/// Lee las cabeceras y localiza las teselas sin decodificarlas: `Ok` si [`decode_still`] sabria
+/// decodificarlo (sin mirar tamanos ni topes). Es barato: para decidir antes de reservar.
+pub fn probe(config: &[u8], data: &[u8]) -> Result<(), Error> {
+    parse(config, data, None).map(|_| ())
+}
+
+/// Cabeceras y datos de cada tesela.
+type Parsed<'d> = (obu::SequenceHeader, obu::FrameHeader, Vec<&'d [u8]>);
+
+fn parse<'d>(config: &[u8], data: &'d [u8], limits: Option<&Limits>) -> Result<Parsed<'d>, Error> {
     let config_obus = obu::split(config)?;
     let obus = obu::split(data)?;
     let mut seq_data = None;
@@ -141,12 +191,6 @@ pub fn decode_still(config: &[u8], data: &[u8], limits: &Limits) -> Result<Frame
     // Varias capas espaciales: la que se muestra es la ultima y se predice de las otras.
     if ((seq.operating_point_idc >> 8) & 0xf).count_ones() > 1 {
         return Err(Error::Unsupported("capas espaciales"));
-    }
-    if seq.bit_depth != 8 {
-        return Err(Error::Unsupported("profundidad distinta de 8 bits"));
-    }
-    if !seq.subsampling_x || !seq.subsampling_y {
-        return Err(Error::Unsupported("submuestreo distinto de 4:2:0"));
     }
     let mut header: Option<obu::FrameHeader> = None;
     let mut tiles: Vec<&[u8]> = Vec::new();
@@ -161,7 +205,12 @@ pub fn decode_still(config: &[u8], data: &[u8], limits: &Limits) -> Result<Frame
                     return Err(Error::Corrupt("trama sin teselas"));
                 }
                 let (h, size) = obu::frame_header(o.payload, &seq, o.temporal_id, o.spatial_id)?;
-                check_size(&h, &seq, limits)?;
+                if h.frame_width > seq.max_frame_width || h.frame_height > seq.max_frame_height {
+                    return Err(Error::Corrupt("trama mayor que la secuencia"));
+                }
+                if let Some(limits) = limits {
+                    check_size(&seq, &h, limits)?;
+                }
                 let n = h.tile_cols * h.tile_rows;
                 tiles = vec![&[][..]; n];
                 header = Some(h);
@@ -183,30 +232,18 @@ pub fn decode_still(config: &[u8], data: &[u8], limits: &Limits) -> Result<Frame
     if !done {
         return Err(Error::Truncated);
     }
-    let mut d = decode::Decoder::new(&seq, &h);
-    for (i, t) in tiles.iter().enumerate() {
-        d.decode_tile(t, i / h.tile_cols, i % h.tile_cols)?;
-    }
-    d.loop_filter();
-    let cdef = d.cdef();
-    let restored = d.loop_restoration(cdef.as_deref().unwrap_or(&d.cur));
-    // Lo que no se va a leer se suelta antes de crear la salida.
-    let planes = restored.or(cdef).unwrap_or_else(|| std::mem::take(&mut d.cur));
-    drop(d);
-    Ok(output(&seq, &h, &planes))
+    Ok((seq, h, tiles))
 }
 
-fn check_size(h: &obu::FrameHeader, seq: &obu::SequenceHeader, limits: &Limits) -> Result<(), Error> {
-    if h.frame_width > seq.max_frame_width || h.frame_height > seq.max_frame_height {
-        return Err(Error::Corrupt("trama mayor que la secuencia"));
-    }
+fn check_size(seq: &obu::SequenceHeader, h: &obu::FrameHeader, limits: &Limits) -> Result<(), Error> {
+    let quarters = quarters(seq.mono_chrome, seq.subsampling_x, seq.subsampling_y);
     if limits.exact_size.is_some_and(|s| s != (h.frame_width, h.frame_height)) {
         return Err(Error::Corrupt("trama de otro tamano que el declarado"));
     }
     if h.frame_width > limits.max_dimension
         || h.frame_height > limits.max_dimension
         || u64::from(h.frame_width) * u64::from(h.frame_height) > limits.max_pixels
-        || work_bytes(h.frame_width, h.frame_height) > limits.max_bytes
+        || work(h.frame_width, h.frame_height, quarters) > limits.max_bytes
     {
         return Err(Error::TooLarge);
     }
@@ -247,16 +284,17 @@ fn tile_group<'d>(h: &obu::FrameHeader, data: &'d [u8], tiles: &mut [&'d [u8]]) 
     Ok(end == num_tiles - 1)
 }
 
-fn output(seq: &obu::SequenceHeader, h: &obu::FrameHeader, planes: &[decode::Plane]) -> Frame {
-    let w = h.frame_width as usize;
-    let hh = h.frame_height as usize;
-    let crop = |p: &decode::Plane, w: usize, h: usize| {
-        let mut out = Vec::with_capacity(w * h);
-        for y in 0..h {
-            out.extend_from_slice(&p.data[y * p.stride..y * p.stride + w]);
+/// La salida reutiliza la memoria de los planos: cada fila se mueve a su sitio sin margen.
+fn output(seq: &obu::SequenceHeader, h: &obu::FrameHeader, planes: Vec<decode::Plane>) -> Frame {
+    let crop = |p: decode::Plane, w: usize, h: usize| {
+        let mut data = p.data;
+        for y in 1..h {
+            data.copy_within(y * p.stride..y * p.stride + w, y * w);
         }
-        out
+        data.truncate(w * h);
+        data
     };
+    let mut planes = planes.into_iter();
     let mut f = Frame {
         width: h.frame_width,
         height: h.frame_height,
@@ -266,17 +304,22 @@ fn output(seq: &obu::SequenceHeader, h: &obu::FrameHeader, planes: &[decode::Pla
         sub_y: seq.subsampling_y,
         full_range: seq.color_range,
         color: None,
-        y: crop(&planes[0], w, hh),
+        y: Vec::new(),
         u: Vec::new(),
         v: Vec::new(),
     };
+    if let Some(p) = planes.next() {
+        f.y = crop(p, h.frame_width as usize, h.frame_height as usize);
+    }
     if seq.color_primaries != 2 || seq.transfer_characteristics != 2 || seq.matrix_coefficients != 2 {
         f.color = Some(Color { primaries: seq.color_primaries as u8, transfer: seq.transfer_characteristics as u8, matrix: seq.matrix_coefficients as u8 });
     }
     if !seq.mono_chrome {
         let (cw, ch) = f.chroma_size();
-        f.u = crop(&planes[1], cw as usize, ch as usize);
-        f.v = crop(&planes[2], cw as usize, ch as usize);
+        if let (Some(u), Some(v)) = (planes.next(), planes.next()) {
+            f.u = crop(u, cw as usize, ch as usize);
+            f.v = crop(v, cw as usize, ch as usize);
+        }
     }
     f
 }

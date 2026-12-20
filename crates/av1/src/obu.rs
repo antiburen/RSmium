@@ -302,6 +302,11 @@ pub(crate) struct FrameHeader {
     pub(crate) delta_lf_multi: bool,
     pub(crate) coded_lossless: bool,
     pub(crate) lossless_array: [bool; 8],
+    /// `using_qmatrix` y `qm_y`, `qm_u`, `qm_v`.
+    pub(crate) using_qmatrix: bool,
+    pub(crate) qm: [u32; 3],
+    /// `SegQMLevel[ plane ][ segment ]` (15: sin matriz).
+    pub(crate) seg_qm_level: [[u32; 8]; 3],
     // Filtro de bucle.
     pub(crate) loop_filter_level: [i32; 4],
     pub(crate) loop_filter_sharpness: i32,
@@ -321,6 +326,8 @@ pub(crate) struct FrameHeader {
     pub(crate) uses_lr: bool,
     pub(crate) tx_mode: usize,
     pub(crate) reduced_tx_set: bool,
+    /// Copia intra de bloques (contenido de pantalla): sin filtros de bucle, CDEF ni restauracion.
+    pub(crate) allow_intrabc: bool,
 }
 
 impl FrameHeader {
@@ -433,8 +440,9 @@ pub(crate) fn frame_header(data: &[u8], seq: &SequenceHeader, temporal_id: u32, 
         r.f(16)?;
         r.f(16)?;
     }
-    if h.allow_screen_content_tools && r.flag()? {
-        return Err(Error::Unsupported("intrabc"));
+    // Sin superresolucion, UpscaledWidth es FrameWidth.
+    if h.allow_screen_content_tools {
+        h.allow_intrabc = r.flag()?;
     }
     // disable_frame_end_update_cdf: solo importa para tramas siguientes.
     if !(seq.reduced_still_picture_header || h.disable_cdf_update) {
@@ -449,8 +457,10 @@ pub(crate) fn frame_header(data: &[u8], seq: &SequenceHeader, temporal_id: u32, 
     }
     if h.delta_q_present {
         h.delta_q_res = r.f(2)?;
-        // delta_lf_params(): allow_intrabc es 0.
-        h.delta_lf_present = r.flag()?;
+        // delta_lf_params()
+        if !h.allow_intrabc {
+            h.delta_lf_present = r.flag()?;
+        }
         if h.delta_lf_present {
             h.delta_lf_res = r.f(2)?;
             h.delta_lf_multi = r.flag()?;
@@ -463,6 +473,9 @@ pub(crate) fn frame_header(data: &[u8], seq: &SequenceHeader, temporal_id: u32, 
         h.lossless_array[segment] = lossless;
         if !lossless {
             h.coded_lossless = false;
+        }
+        for plane in 0..3 {
+            h.seg_qm_level[plane][segment] = if h.using_qmatrix && !lossless { h.qm[plane] } else { 15 };
         }
     }
     let all_lossless = h.coded_lossless;
@@ -595,14 +608,12 @@ fn quantization_params(r: &mut BitReader<'_>, seq: &SequenceHeader, h: &mut Fram
             h.delta_q_v_ac = h.delta_q_u_ac;
         }
     }
-    if r.flag()? {
+    h.using_qmatrix = r.flag()?;
+    if h.using_qmatrix {
         let qm_y = r.f(4)?;
         let qm_u = r.f(4)?;
         let qm_v = if seq.separate_uv_delta_q { r.f(4)? } else { qm_u };
-        // Las matrices de cuantizacion no estan; con nivel 15 equivalen a no usarlas.
-        if qm_y < 15 || qm_u < 15 || qm_v < 15 {
-            return Err(Error::Unsupported("matrices de cuantizacion"));
-        }
+        h.qm = [qm_y, qm_u, qm_v];
     }
     Ok(())
 }
@@ -645,7 +656,7 @@ fn segmentation_params(r: &mut BitReader<'_>, h: &mut FrameHeader) -> Result<(),
 fn loop_filter_params(r: &mut BitReader<'_>, seq: &SequenceHeader, h: &mut FrameHeader) -> Result<(), Error> {
     h.loop_filter_ref_deltas = [1, 0, 0, 0, -1, 0, -1, -1];
     h.loop_filter_mode_deltas = [0, 0];
-    if h.coded_lossless {
+    if h.coded_lossless || h.allow_intrabc {
         return Ok(());
     }
     h.loop_filter_level[0] = r.f(6)? as i32;
@@ -673,7 +684,7 @@ fn loop_filter_params(r: &mut BitReader<'_>, seq: &SequenceHeader, h: &mut Frame
 
 fn cdef_params(r: &mut BitReader<'_>, seq: &SequenceHeader, h: &mut FrameHeader) -> Result<(), Error> {
     h.cdef_damping = 3;
-    if h.coded_lossless || !seq.enable_cdef {
+    if h.coded_lossless || h.allow_intrabc || !seq.enable_cdef {
         h.cdef_bits = 0;
         return Ok(());
     }
@@ -698,7 +709,7 @@ fn cdef_params(r: &mut BitReader<'_>, seq: &SequenceHeader, h: &mut FrameHeader)
 
 fn lr_params(r: &mut BitReader<'_>, seq: &SequenceHeader, h: &mut FrameHeader, all_lossless: bool) -> Result<(), Error> {
     h.frame_restoration_type = [RESTORE_NONE; 3];
-    if all_lossless || !seq.enable_restoration {
+    if all_lossless || h.allow_intrabc || !seq.enable_restoration {
         return Ok(());
     }
     let mut uses_chroma_lr = false;

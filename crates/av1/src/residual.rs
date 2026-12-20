@@ -3,8 +3,12 @@
 
 use crate::Error;
 use crate::consts::*;
-use crate::decode::{Decoder, block_height, block_width};
+use crate::decode::{Decoder, block_height, block_width, find_tx_size};
 use crate::tables::*;
+use crate::tables_inter::*;
+use crate::tables_qm0::QUANTIZER_MATRIX_0;
+use crate::tables_qm1::QUANTIZER_MATRIX_1;
+use crate::tables_qm2::QUANTIZER_MATRIX_2;
 use crate::tables_scan::*;
 use crate::transform;
 
@@ -100,7 +104,7 @@ impl Decoder<'_> {
         uv
     }
 
-    /// `residual()` (solo bloques intra).
+    /// `residual()`.
     pub(crate) fn residual(&mut self) -> Result<(), Error> {
         let mi_size = self.b.mi_size;
         let wc = (block_width(mi_size) >> 6).max(1);
@@ -126,6 +130,12 @@ impl Decoder<'_> {
                     let n4w = usize::from(NUM_4X4_BLOCKS_WIDE[psz]);
                     let n4h = usize::from(NUM_4X4_BLOCKS_HIGH[psz]);
                     let (sx, sy) = self.sub(plane);
+                    if self.b.is_inter && !self.b.lossless && plane == 0 {
+                        let x = (self.b.mi_col + (cx << 4)) * MI_SIZE;
+                        let y = (self.b.mi_row + (cy << 4)) * MI_SIZE;
+                        self.transform_tree(x, y, n4w * 4, n4h * 4)?;
+                        continue;
+                    }
                     let base_x = (self.b.mi_col >> sx) * MI_SIZE;
                     let base_y = (self.b.mi_row >> sy) * MI_SIZE;
                     let mut y = 0;
@@ -141,6 +151,29 @@ impl Decoder<'_> {
             }
         }
         Ok(())
+    }
+
+    /// `transform_tree()`: el arbol de transformadas de luma de un bloque intrabc.
+    fn transform_tree(&mut self, x: usize, y: usize, w: usize, h: usize) -> Result<(), Error> {
+        if x >= self.mi_cols * MI_SIZE || y >= self.mi_rows * MI_SIZE {
+            return Ok(());
+        }
+        let luma = usize::from(self.inter_tx_sizes[self.mi(y >> MI_SIZE_LOG2, x >> MI_SIZE_LOG2)]);
+        if w <= usize::from(TX_WIDTH[luma]) && h <= usize::from(TX_HEIGHT[luma]) {
+            return self.transform_block(0, x, y, find_tx_size(w, h), 0, 0);
+        }
+        if w > h {
+            self.transform_tree(x, y, w / 2, h)?;
+            self.transform_tree(x + w / 2, y, w / 2, h)
+        } else if w < h {
+            self.transform_tree(x, y, w, h / 2)?;
+            self.transform_tree(x, y + h / 2, w, h / 2)
+        } else {
+            self.transform_tree(x, y, w / 2, h / 2)?;
+            self.transform_tree(x + w / 2, y, w / 2, h / 2)?;
+            self.transform_tree(x, y + h / 2, w / 2, h / 2)?;
+            self.transform_tree(x + w / 2, y + h / 2, w / 2, h / 2)
+        }
     }
 
     fn transform_block(&mut self, plane: usize, base_x: usize, base_y: usize, tx: usize, x: usize, y: usize) -> Result<(), Error> {
@@ -160,7 +193,9 @@ impl Decoder<'_> {
             return Ok(());
         }
         let palette = if plane == 0 { self.b.palette_size_y } else { self.b.palette_size_uv };
-        if palette > 0 {
+        if self.b.is_inter {
+            // Ya predicho entero por `predict_intrabc`.
+        } else if palette > 0 {
             self.predict_palette(plane, start_x, start_y, x, y, tx);
         } else {
             let is_cfl = plane > 0 && self.b.uv_mode == UV_CFL_PRED;
@@ -190,7 +225,7 @@ impl Decoder<'_> {
                 self.predict_cfl(plane, start_x, start_y, tx);
             }
         }
-        if plane == 0 {
+        if plane == 0 && !self.b.is_inter {
             self.b.max_luma_w = start_x + step_x * 4;
             self.b.max_luma_h = start_y + step_y * 4;
         }
@@ -216,7 +251,17 @@ impl Decoder<'_> {
     fn tx_set(&self, tx: usize) -> usize {
         let sqr = usize::from(TX_SIZE_SQR[tx]);
         let sqr_up = usize::from(TX_SIZE_SQR_UP[tx]);
-        if sqr_up >= TX_32X32 {
+        if sqr_up > TX_32X32 {
+            TX_SET_DCTONLY
+        } else if self.b.is_inter {
+            if self.h.reduced_tx_set || sqr_up == TX_32X32 {
+                TX_SET_INTER_3
+            } else if sqr == TX_16X16 {
+                TX_SET_INTER_2
+            } else {
+                TX_SET_INTER_1
+            }
+        } else if sqr_up == TX_32X32 {
             TX_SET_DCTONLY
         } else if self.h.reduced_tx_set || sqr == TX_16X16 {
             TX_SET_INTRA_2
@@ -234,6 +279,13 @@ impl Decoder<'_> {
             return usize::from(self.tx_types[self.mi(y4.min(self.mi_rows - 1), x4.min(self.mi_cols - 1))]);
         }
         let set = self.tx_set(tx);
+        if self.b.is_inter {
+            let (sx, sy) = (self.ssx, self.ssy);
+            let x = (x4 << sx).max(self.b.mi_col).min(self.mi_cols - 1);
+            let y = (y4 << sy).max(self.b.mi_row).min(self.mi_rows - 1);
+            let t = usize::from(self.tx_types[self.mi(y, x)]);
+            return if TX_TYPE_IN_SET_INTER[set][t] == 0 { DCT_DCT } else { t };
+        }
         let t = usize::from(MODE_TO_TXFM[self.b.uv_mode]);
         if TX_TYPE_IN_SET_INTRA[set][t] == 0 { DCT_DCT } else { t }
     }
@@ -242,7 +294,14 @@ impl Decoder<'_> {
         let set = self.tx_set(tx);
         let q = if self.h.segmentation_enabled { self.h.qindex_ignoring_delta(self.b.segment_id) } else { self.h.base_q_idx };
         let mut t = DCT_DCT;
-        if set > 0 && q > 0 {
+        if set > 0 && q > 0 && self.b.is_inter {
+            let sqr = usize::from(TX_SIZE_SQR[tx]);
+            t = match set {
+                TX_SET_INTER_1 => usize::from(TX_TYPE_INTER_INV_SET1[self.sd.symbol(&mut self.cdf.inter_tx_type_set1[sqr.min(1)])]),
+                TX_SET_INTER_2 => usize::from(TX_TYPE_INTER_INV_SET2[self.sd.symbol(&mut self.cdf.inter_tx_type_set2)]),
+                _ => usize::from(TX_TYPE_INTER_INV_SET3[self.sd.symbol(&mut self.cdf.inter_tx_type_set3[sqr.min(3)])]),
+            };
+        } else if set > 0 && q > 0 {
             let dir = if self.b.use_filter_intra { usize::from(FILTER_INTRA_MODE_TO_INTRA_DIR[self.b.filter_intra_mode]) } else { self.b.y_mode };
             let sqr = usize::from(TX_SIZE_SQR[tx]);
             if set == TX_SET_INTRA_1 {
@@ -590,26 +649,48 @@ impl Decoder<'_> {
         let ac_quant = self.ac_q(qindex + ac_delta);
         let bd = self.bit_depth;
         let lim = 1i64 << (7 + bd);
-        let mut coefs = vec![0i32; 64 * 64];
+        // Matriz de cuantizacion (7.12.3): solo para tipos por debajo de IDTX.
+        let level = self.h.seg_qm_level[plane][self.b.segment_id] as usize;
+        let qm = (self.h.using_qmatrix && tx_type < IDTX && level < 15).then(|| {
+            let m = match level {
+                0..5 => &QUANTIZER_MATRIX_0[level],
+                5..10 => &QUANTIZER_MATRIX_1[level - 5],
+                _ => &QUANTIZER_MATRIX_2[level - 10],
+            };
+            &m[usize::from(plane > 0)][usize::from(QM_OFFSET[tx])..]
+        });
+        // Solo hay coeficientes en las primeras filas: las demas no se transforman.
+        let mut rows = 0;
+        let mut coefs = std::mem::take(&mut self.coefs);
+        coefs[..w * h].fill(0);
         for i in 0..th {
             for j in 0..tw {
-                let q = if i == 0 && j == 0 { dc_quant } else { ac_quant };
-                let dq = i64::from(self.quant[i * tw + j]) * q;
+                let v = self.quant[i * tw + j];
+                if v == 0 {
+                    continue;
+                }
+                rows = i + 1;
+                let mut q = if i == 0 && j == 0 { dc_quant } else { ac_quant };
+                if let Some(m) = qm {
+                    q = (q * i64::from(m[i * tw + j]) + 16) >> 5;
+                }
+                let dq = i64::from(v) * q;
                 let mag = (dq.abs() & 0xFFFFFF) / dq_denom;
                 let dq2 = if dq < 0 { -mag } else { mag };
                 coefs[i * w + j] = dq2.clamp(-lim, lim - 1) as i32;
             }
         }
-        transform::inverse_2d(&mut coefs, tx, tx_type, self.b.lossless, bd);
+        transform::inverse_2d(&mut coefs[..w * h], tx, tx_type, self.b.lossless, bd, rows);
         let max = (1i32 << bd) - 1;
         let p = &mut self.cur[plane];
         for i in 0..h {
+            let yy = if flip_ud { h - i - 1 } else { i };
             for j in 0..w {
                 let xx = if flip_lr { w - j - 1 } else { j };
-                let yy = if flip_ud { h - i - 1 } else { i };
                 let v = p.get(x + xx, y + yy) + coefs[i * w + j];
                 p.set(x + xx, y + yy, v.clamp(0, max));
             }
         }
+        self.coefs = coefs;
     }
 }

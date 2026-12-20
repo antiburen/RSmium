@@ -400,8 +400,9 @@ fn col_kind(t: usize) -> u8 {
 }
 
 /// Proceso 2D: `buf` llega con los coeficientes descuantificados (`w * h`, solo los 32x32 de
-/// arriba a la izquierda pueden ser distintos de cero) y sale con el residuo.
-pub(crate) fn inverse_2d(buf: &mut [i32], tx: usize, tx_type: usize, lossless: bool, bit_depth: u32) {
+/// arriba a la izquierda pueden ser distintos de cero, y de ellos solo las `rows` primeras filas)
+/// y sale con el residuo.
+pub(crate) fn inverse_2d(buf: &mut [i32], tx: usize, tx_type: usize, lossless: bool, bit_depth: u32, rows: usize) {
     let log2w = u32::from(TX_WIDTH_LOG2[tx]);
     let log2h = u32::from(TX_HEIGHT_LOG2[tx]);
     let w = 1usize << log2w;
@@ -415,7 +416,7 @@ pub(crate) fn inverse_2d(buf: &mut [i32], tx: usize, tx_type: usize, lossless: b
     let col_lo = -(1i64 << (col_range - 1));
     let col_hi = (1i64 << (col_range - 1)) - 1;
     for i in 0..h {
-        if i >= 32 {
+        if i >= rows.min(32) {
             // Filas sin coeficientes: la transformada de ceros es cero.
             for j in 0..w {
                 buf[i * w + j] = 0;
@@ -444,7 +445,16 @@ pub(crate) fn inverse_2d(buf: &mut [i32], tx: usize, tx_type: usize, lossless: b
             buf[i * w + j] = round2(t.t[j], row_shift).clamp(col_lo, col_hi) as i32;
         }
     }
+    // Con una sola fila y constante (DCT con solo DC, lo mas comun), todas las columnas son iguales:
+    // se transforma una y se copia.
+    let flat = rows == 1 && buf[1..w].iter().all(|&v| v == buf[0]);
     for j in 0..w {
+        if flat && j > 0 {
+            for i in 0..h {
+                buf[i * w + j] = buf[i * w];
+            }
+            continue;
+        }
         for i in 0..h {
             t.t[i] = i64::from(buf[i * w + j]);
         }
