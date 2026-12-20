@@ -433,9 +433,11 @@ impl Test {
             languages: vec!["es-ES".into(), "es".into()],
             cookies_allowed: true,
             heap_bytes: 64 << 20,
-            // Holgado: el plazo cuenta tiempo real, y con la maquina cargada un script pesado de
-            // una prueba no debe cortarse (RULES, regla 9). Las pruebas del plazo ponen el suyo.
+            // Holgado: un script pesado de una prueba en debug no debe cortarse; las pruebas del plazo
+            // ponen el suyo. El plazo cuenta CPU del hilo, no reloj de pared (RULES, regla 9).
             task_time: Duration::from_secs(120),
+            // Como en el renderer: el presupuesto cuenta CPU del hilo (regla 9).
+            budget_clock: Some(|| rsm_sys::process::current_thread_cpu_time().ok()),
             time_origin_ms: 1_700_000_000_000.0,
             budget: Default::default(),
             canvas_noise: true,

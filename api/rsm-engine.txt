@@ -364,7 +364,7 @@ host: ResponseHead.redirected: bool
 host: ResponseHead.status: u16
 host: ResponseHead.status_text: String
 host: ResponseHead.url: String
-host: ScriptOptions.services: std::rc::Rc<std::cell::RefCell<dyn ScriptServices>>, pub referrer: String, pub languages: Vec<String>, pub cookies_allowed: bool, pub heap_bytes: usize, pub task_time: std::time::Duration, pub time_origin_ms: f64, pub time_zone: Vec<TimeChange>, pub budget: PageBudget, pub canvas_noise: bool,
+host: ScriptOptions.services: std::rc::Rc<std::cell::RefCell<dyn ScriptServices>>, pub referrer: String, pub languages: Vec<String>, pub cookies_allowed: bool, pub heap_bytes: usize, pub task_time: std::time::Duration, pub budget_clock: Option<rsm_js::BudgetClock>, pub time_origin_ms: f64, pub time_zone: Vec<TimeChange>, pub budget: PageBudget, pub canvas_noise: bool,
 host: ScriptServices: fn cookies(&mut self) -> String
 host: ScriptServices: fn digest(&mut self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>
 host: ScriptServices: fn history_length(&mut self) -> u32

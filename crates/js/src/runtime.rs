@@ -328,6 +328,10 @@ pub struct Runtime {
     pub(crate) free_host_fns: Vec<u32>,
     pub(crate) spare_roots: Vec<u32>,
     pub(crate) budget: Option<std::time::Duration>,
+    /// Reloj del presupuesto (tiempo de CPU del hilo) y su lectura al entrar: si lo hay, el
+    /// presupuesto cuenta trabajo y no espera (otro proceso con turno, una respuesta sincrona).
+    pub(crate) budget_clock: Option<crate::BudgetClock>,
+    pub(crate) budget_start: Option<std::time::Duration>,
     pub(crate) classes: Vec<crate::api::HostClass>,
     /// Huecos de `classes` libres, y los que lo seran al acabar la recoleccion en curso.
     pub(crate) free_classes: Vec<u32>,
@@ -431,6 +435,8 @@ impl Runtime {
             free_host_fns: Vec::new(),
             spare_roots: Vec::new(),
             budget: None,
+            budget_clock: None,
+            budget_start: None,
             classes: Vec::new(),
             free_classes: Vec::new(),
             dying_classes: Vec::new(),
@@ -1220,6 +1226,18 @@ impl Runtime {
         if let Some(d) = self.deadline
             && Instant::now() >= d
         {
+            // Con reloj de CPU, el plazo de pared es solo cuando mirarlo: el hilo no puede haber
+            // gastado mas CPU que tiempo ha pasado. Si aun le queda, se vuelve a mirar entonces.
+            // Si el reloj no se puede leer, manda el de pared.
+            if let (Some(clock), Some(budget), Some(start)) = (self.budget_clock, self.budget, self.budget_start)
+                && let Some(now) = clock()
+            {
+                let used = now.saturating_sub(start);
+                if used < budget {
+                    self.deadline = Some(Instant::now() + (budget - used));
+                    return Ok(());
+                }
+            }
             self.stop = Some(Stop::Timeout);
             self.stop_trace = self.trace();
             return Err(Value::TERMINATE);
