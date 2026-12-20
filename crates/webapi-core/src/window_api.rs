@@ -180,7 +180,7 @@ pub fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &
         let _ = rt;
         return Ok(());
     }
-    let user_gesture = cx.page.borrow().user_activation;
+    let user_gesture = crate::page::transient_activation(cx);
     cx.host().navigate(NavigationRequest {
         url: url.as_str().to_string(),
         method: "GET".into(),
@@ -633,13 +633,11 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("userActivation", |cx, rt, _| plain(cx, rt, "UserActivation", "userActivation"))
         .obj(rt, reg);
     Cls::new(cx, "UserActivation")
-        .getter("hasBeenActive", |cx, _, _| boolean(cx.page.borrow().last_activation.is_some()))
-        .getter("isActive", |cx, _, _| {
-            let pg = cx.page.borrow();
-            boolean(pg.user_activation || pg.last_activation.is_some_and(|t| t.elapsed() < crate::page::ACTIVATION_EXPIRY))
-        })
+        .getter("hasBeenActive", |cx, _, _| boolean(cx.page.borrow().has_been_active))
+        .getter("isActive", |cx, _, _| boolean(crate::page::transient_activation(cx)))
         .obj(rt, reg);
-    // `locationbar`, `menubar`... de la ventana: todas visibles (las ventanas siempre las tienen).
+    // `locationbar`, `menubar`... de la ventana: visibles, porque RSmium abre toda ventana nueva
+    // (tambien las que pide un `window.open` con medidas) como ventana normal, con sus barras.
     Cls::new(cx, "BarProp").getter("visible", |_, _, _| boolean(true)).obj(rt, reg);
     for name in ["PluginArray", "MimeTypeArray"] {
         let c = Cls::new(cx, name)
@@ -995,6 +993,8 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             let u = if url.is_empty() { Url::parse("about:blank").ok() } else { crate::page::resolve(cx, &url) };
             let Some(u) = u else { return Err(dom_err(cx, rt, "SyntaxError", &format!("Unable to open a window with invalid URL '{url}'."))) };
             navigate_to(cx, rt, u, false, &target)?;
+            // Abrir una ventana gasta la activacion: otra llamada ya no cuenta como gesto (Chrome).
+            crate::page::consume_activation(cx);
             // Sin acceso a la otra ventana (como con `noopener`).
             Ok(Value::NULL)
         })

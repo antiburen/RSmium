@@ -139,6 +139,7 @@ pub fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>, ev: &
         let mut pg = cx.page.borrow_mut();
         pg.user_activation = true;
         pg.last_activation = Some(std::time::Instant::now());
+        pg.has_been_active = true;
     }
     let (class, ty, bubbles, cancelable) = match ev {
         TrustedEvent::Mouse { kind, .. } => {

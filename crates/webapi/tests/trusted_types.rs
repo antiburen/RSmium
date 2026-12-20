@@ -10,7 +10,10 @@ use rsm_webapi::WindowOptions;
 fn page(csp: Option<&str>) -> (rsm_webapi::Window, std::rc::Rc<Shared>) {
     let opts = WindowOptions { url: "https://example.test/p".into(), csp: csp.map(|c| vec![c.into()]).unwrap_or_default(), ..Default::default() };
     let (mut w, sh) = window_with("<!DOCTYPE html><html><body></body></html>", opts);
-    js(&mut w, "window.log = []; addEventListener('securitypolicyviolation', e => log.push('csp:' + e.violatedDirective + ':' + e.blockedURI))");
+    js(
+        &mut w,
+        "window.log = []; addEventListener('securitypolicyviolation', e => log.push('csp:' + e.violatedDirective + ':' + e.blockedURI + ':' + e.sample))",
+    );
     (w, sh)
 }
 
@@ -46,10 +49,14 @@ fn factory_and_values() {
             try { new TrustedHTML(); r.push('construyo'); } catch (e) { r.push(e instanceof TypeError); }
             r.push(trustedTypes.isHTML(Object.create(TrustedHTML.prototype)));
             try { TrustedHTML.prototype.toString.call({}); r.push('leyo'); } catch (e) { r.push(e instanceof TypeError); }
+            // Cada tipo solo lee los suyos: el `toString` de TrustedHTML no vale para un TrustedScript.
+            const sc = trustedTypes.createPolicy('sc', { createScript: s => s }).createScript('x');
+            try { TrustedHTML.prototype.toString.call(sc); r.push('leyo'); } catch (e) { r.push(e instanceof TypeError); }
+            try { TrustedScript.prototype.toJSON.call(trustedTypes.emptyHTML); r.push('leyo'); } catch (e) { r.push(e instanceof TypeError); }
             r.join('|')
             "#
         ),
-        "true|true|false|true"
+        "true|true|false|true|true|true"
     );
     assert_eq!(
         js(
@@ -98,6 +105,21 @@ fn eval_runs_trusted_script() {
         ),
         "42|42|true|object|5"
     );
+    // Un documento en blanco de un marco comparte el runtime: sus valores tambien se ejecutan, desde
+    // su ventana y desde la de la pagina.
+    assert_eq!(
+        js(
+            &mut w,
+            r#"
+            const f = document.createElement('iframe');
+            document.body.appendChild(f);
+            const fw = f.contentWindow;
+            const s = fw.trustedTypes.createPolicy('marco', { createScript: s => s }).createScript('3 * 4');
+            [fw.eval(s), eval(s), fw.trustedTypes !== trustedTypes].join('|')
+            "#
+        ),
+        "12|12|true"
+    );
 }
 
 #[test]
@@ -117,7 +139,8 @@ fn csp_trusted_types_directive() {
         "uno|uno|dos|no:true"
     );
     w.run_tasks(5);
-    assert_eq!(js(&mut w, "log.join('|')"), "csp:trusted-types:trusted-types-policy");
+    // Como Chrome: la muestra del aviso es el nombre de la politica negada.
+    assert_eq!(js(&mut w, "log.join('|')"), "csp:trusted-types:trusted-types-policy:tres");
     assert!(errors(&sh).iter().any(|e| e.contains("trusted-types")), "{:?}", errors(&sh));
 
     let (mut w, _) = page(Some("trusted-types uno"));

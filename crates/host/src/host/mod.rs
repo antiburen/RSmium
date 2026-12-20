@@ -385,6 +385,9 @@ pub(crate) struct RendererHost {
     hung: bool,
     quota: MessageQuota,
     background: Option<bool>,
+    /// Estaba en segundo plano, no respondio a tiempo y se le devolvio la prioridad normal: hasta
+    /// que responda (Hello o Pong) no vuelve a segundo plano ni tiene otro plazo.
+    boosted: bool,
     font_requests: u32,
     fetches: usize,
 }
@@ -653,6 +656,7 @@ impl Processes {
                 hung: false,
                 quota: MessageQuota::new(now, self.cfg.message_burst),
                 background: None,
+                boosted: false,
                 font_requests: 0,
                 fetches: 0,
             },
@@ -797,6 +801,7 @@ impl Processes {
     fn update_priority(&mut self, host: u32) {
         let visible = self.pages.values().any(|p| p.host == host && p.visible);
         if let Some(h) = self.hosts.get_mut(&host)
+            && !h.boosted
             && h.background != Some(!visible)
         {
             h.background = Some(!visible);
@@ -1215,10 +1220,12 @@ impl Processes {
             } else {
                 now.duration_since(h.last_ping) > self.cfg.hang_timeout * 2
             };
-            if late && !h.hung && h.background == Some(true) {
+            if late && !h.hung && !h.boosted && h.background == Some(true) {
                 // En segundo plano (prioridad ociosa) un proceso sano puede no recibir CPU mientras
                 // el equipo esta ocupado: no es un bloqueo. Vuelve a prioridad normal y el plazo
-                // empieza de nuevo; al responder recupera la de segundo plano.
+                // empieza de nuevo, una sola vez por espera; al responder recupera la de segundo
+                // plano. Si tampoco responde asi, esta colgado.
+                h.boosted = true;
                 h.background = Some(false);
                 let _ = h.process.set_background(false);
                 h.last_ping = now;
@@ -1295,6 +1302,7 @@ impl Processes {
             return match msg {
                 ToBrowser::Hello { version } if version == PROTOCOL_VERSION => {
                     h.hello = true;
+                    h.boosted = false;
                     h.last_ping = now;
                     // Si se le subio la prioridad para arrancar, vuelve a la que le toca.
                     self.update_priority(host_id);
@@ -1307,6 +1315,7 @@ impl Processes {
             ToBrowser::Pong { seq } => {
                 if h.ping.is_some_and(|(s, _)| s == seq) {
                     h.ping = None;
+                    h.boosted = false;
                     if h.hung {
                         h.hung = false;
                         self.emit_hung(host_id, false, out);

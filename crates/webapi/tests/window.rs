@@ -54,6 +54,22 @@ fn vendor_barras_y_activacion() {
     assert_eq!(js(&mut w, "[durante, navigator.userActivation.hasBeenActive, navigator.userActivation.isActive].join('|')"), "true|true|true");
 }
 
+/// Activacion transitoria como Chrome: tras un gesto de verdad dura un rato (tambien fuera del
+/// evento) y la mira lo que exige un gesto; `window.open` la gasta, la persistente sigue.
+#[test]
+fn activacion_transitoria_y_window_open() {
+    let (mut w, sh) = window();
+    js(&mut w, "window.open('/sin-gesto')");
+    let click = TrustedEvent::Mouse { kind: "click".into(), data: MouseData { client_x: 1.0, client_y: 1.0, detail: 1, ..Default::default() } };
+    w.dispatch_event(None, click);
+    // Ya fuera del evento: la activacion sigue y la primera ventana cuenta como gesto.
+    js(&mut w, "window.open('/primera'); window.open('/segunda')");
+    let estado = js(&mut w, "[navigator.userActivation.isActive, navigator.userActivation.hasBeenActive].join('|')");
+    assert_eq!(estado, "false|true", "window.open gasta la transitoria, no la persistente");
+    let gestos: Vec<(String, bool)> = sh.navigations.borrow().iter().map(|n| (n.url.rsplit('/').next().unwrap().to_string(), n.user_gesture)).collect();
+    assert_eq!(gestos, [("sin-gesto".into(), false), ("primera".into(), true), ("segunda".into(), false)]);
+}
+
 #[test]
 fn antihuellas() {
     let (mut w, _) = window();

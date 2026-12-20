@@ -14,10 +14,17 @@ pub use rsm_webapi_host::csp::{CONNECT, SCRIPT};
 /// (`blockedURI`). Devuelve si se permite: solo bloquean las politicas que no son de solo aviso.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn check(cx: &Cx, directive: &'static str, blocked: &str, ok: impl FnMut(&Policy) -> bool) -> bool {
+    check_sample(cx, directive, blocked, "", ok)
+}
+
+/// Como [`check`], con la muestra (`sample`) que lleva el aviso: p. ej. el nombre de la politica de
+/// Trusted Types negada.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn check_sample(cx: &Cx, directive: &'static str, blocked: &str, sample: &str, ok: impl FnMut(&Policy) -> bool) -> bool {
     let policies = cx.page.borrow().scripts.policies.clone();
     let verdict = rsm_webapi_host::csp::evaluate(&policies, ok);
     for p in &verdict.violated {
-        report(cx, directive, blocked.to_string(), p);
+        report_sample(cx, directive, blocked.to_string(), sample, p);
     }
     verdict.allowed
 }
@@ -85,20 +92,29 @@ pub(crate) fn report_blocked_as(cx: &Cx, blocked: &str, directive: &'static str,
 /// Aviso de lo que niega una politica: en la consola y, en una tarea, el evento
 /// `securitypolicyviolation` en el documento (o en el global de un worker).
 pub(crate) fn report(cx: &Cx, directive: &'static str, blocked: String, policy: &Policy) {
-    report_raw(cx, directive.to_string(), blocked, policy.text().to_string(), policy.disposition() == Disposition::Report);
+    report_sample(cx, directive, blocked, "", policy);
+}
+
+fn report_sample(cx: &Cx, directive: &'static str, blocked: String, sample: &str, policy: &Policy) {
+    let report_only = policy.disposition() == Disposition::Report;
+    report_with(cx, directive.to_string(), blocked, policy.text().to_string(), sample.to_string(), report_only);
 }
 
 /// Como [`report`], con los datos sueltos (lo que comprueba el motor con sus propias copias de
 /// las politicas).
 #[doc(hidden)] // interno de rsm-webapi
 pub fn report_raw(cx: &Cx, directive: String, blocked: String, original: String, report_only: bool) {
+    report_with(cx, directive, blocked, original, String::new(), report_only);
+}
+
+fn report_with(cx: &Cx, directive: String, blocked: String, original: String, sample: String, report_only: bool) {
     cx.console(crate::host::ConsoleLevel::Error, &rsm_webapi_host::csp::violation_message(&directive, &blocked, report_only));
-    crate::eventloop::queue_task(cx, Box::new(move |cx, rt| fire_violation(cx, rt, &directive, &blocked, &original, report_only)));
+    crate::eventloop::queue_task(cx, Box::new(move |cx, rt| fire_violation(cx, rt, &directive, &blocked, &original, &sample, report_only)));
 }
 
 /// `SecurityPolicyViolationEvent` (que sube y atraviesa sombras) en el documento o, en un worker,
 /// en su global.
-fn fire_violation(cx: &Cx, rt: &mut rsm_js::Runtime, directive: &str, blocked: &str, original: &str, report_only: bool) -> crate::cx::Res<()> {
+fn fire_violation(cx: &Cx, rt: &mut rsm_js::Runtime, directive: &str, blocked: &str, original: &str, sample: &str, report_only: bool) -> crate::cx::Res<()> {
     use crate::events::{Tgt, dispatch, new_event, with_event};
     let doc_url = cx.page.borrow().url.as_str().to_string();
     let (ev, d) = new_event(cx, rt, "SecurityPolicyViolationEvent", "securitypolicyviolation", true, false)?;
@@ -111,6 +127,7 @@ fn fire_violation(cx: &Cx, rt: &mut rsm_js::Runtime, directive: &str, blocked: &
         e.set_str("violatedDirective", s(directive));
         e.set_str("effectiveDirective", s(directive));
         e.set_str("originalPolicy", s(original));
+        e.set_str("sample", s(sample));
         e.set_str("disposition", s(if report_only { "report" } else { "enforce" }));
         e.set_num("statusCode", 200.0);
     });

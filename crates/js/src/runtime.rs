@@ -1162,19 +1162,24 @@ impl Runtime {
         }
         out
     }
-    /// Descripcion corta de un valor para mensajes de error.
-    /// La clave de una propiedad como la nombran los errores de V8 (`(reading 'x')`): entre
-    /// comillas simples, tambien los indices.
+    /// La clave de una propiedad como la nombran los errores de V8 (`(reading 'x')`): su texto como
+    /// clave, entre comillas simples (`'0'`, `'Symbol(s)'`, `'[object Object]'`...). No llama a
+    /// codigo del script: un objeto se nombra sin convertirlo.
     pub(crate) fn show_key(&mut self, v: Value) -> String {
-        match v.v() {
-            V::Str(s) => {
-                let t: String = self.s(s).view().to_utf8().chars().take(40).collect();
-                format!("'{t}'")
+        let t: String = match v.v() {
+            V::Str(s) => self.s(s).view().to_utf8().chars().take(40).collect(),
+            V::Sym(s) => {
+                let d = self.heap.syms.items[s.0 as usize].desc;
+                let d: String = d.map(|d| self.s(d).view().to_utf8().chars().take(40).collect()).unwrap_or_default();
+                format!("Symbol({d})")
             }
-            V::Num(n) => format!("'{}'", numconv::num_to_string(n)),
-            _ => self.show(v),
-        }
+            V::Big(b) => self.big(b).to_string_radix(10),
+            V::Obj(_) => "[object Object]".into(),
+            _ => return format!("'{}'", self.show(v)),
+        };
+        format!("'{t}'")
     }
+    /// Descripcion corta de un valor para mensajes de error.
     pub(crate) fn show(&mut self, v: Value) -> String {
         match v.v() {
             V::Undef => "undefined".into(),

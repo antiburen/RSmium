@@ -1109,7 +1109,7 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
         rsm_html::encoding::encode_or_fail(enc, s, sink)
     });
     let scheme = url.scheme().to_string();
-    let user_gesture = cx.page.borrow().user_activation;
+    let user_gesture = crate::page::transient_activation(cx);
     let req = if method == "post" && (scheme == "http" || scheme == "https") {
         let (body, ct) = match enctype.as_str() {
             "multipart/form-data" => {

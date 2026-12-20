@@ -145,8 +145,9 @@ fn create_policy(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     rsm_webapi_core::bind::need(cx, rt, call, 1, "createPolicy")?;
     let name = rsm_webapi_core::bind::arg_str(cx, rt, call, 0)?;
     let created = factory_names(cx, rt, call.this).ok_or_else(|| cx.type_error(rt, "Illegal invocation"))?;
-    let allowed =
-        rsm_webapi_core::csp::check(cx, "trusted-types", "trusted-types-policy", |p| policy_name_allowed(p.effective(&["trusted-types"]), &name, &created));
+    let allowed = rsm_webapi_core::csp::check_sample(cx, "trusted-types", "trusted-types-policy", &name, |p| {
+        policy_name_allowed(p.effective(&["trusted-types"]), &name, &created)
+    });
     if !allowed {
         return Err(cx.type_error(rt, &format!("Failed to execute 'createPolicy' on 'TrustedTypePolicyFactory': Policy \"{name}\" disallowed.")));
     }
@@ -279,18 +280,23 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             type_or_null(rt, property_type(&tag, &prop, el_ns.as_deref()))
         })
         .obj(rt, reg);
-    // `eval(trustedScript)` ejecuta su texto. El runtime puede alojar varias ventanas (los
-    // documentos en blanco de los marcos): cada una reconoce los suyos y pasa al resto.
-    let weak: Weak<Cx> = Rc::downgrade(cx);
-    let prev = rt.code_for_eval_hook();
-    rt.set_code_for_eval(Rc::new(move |rt, v| {
-        if let Some(cx) = weak.upgrade()
-            && let Some((TrustedKind::Script, s)) = trusted_of(&cx, rt, v)
-        {
-            return rt.string(&s).ok();
-        }
-        prev.as_ref().and_then(|p| p(rt, v))
-    }));
+    // `eval(trustedScript)` ejecuta su texto. Un enganche por runtime, puesto por la primera
+    // ventana (la de la pagina): los valores de los documentos en blanco de sus marcos, que
+    // comparten el runtime, se buscan en la ventana duena de su realm.
+    if rt.code_for_eval_hook().is_none() {
+        let weak: Weak<Cx> = Rc::downgrade(cx);
+        rt.set_code_for_eval(Rc::new(move |rt, v| {
+            let cx = weak.upgrade()?;
+            let found = match trusted_of(&cx, rt, v) {
+                Some(t) => Some(t),
+                None => rsm_webapi_core::blank::owner_of(&cx, rt, v).and_then(|(owner, _)| trusted_of(&owner, rt, v)),
+            };
+            match found {
+                Some((TrustedKind::Script, s)) => rt.string(&s).ok(),
+                _ => None,
+            }
+        }));
+    }
     Ok(())
 }
 
