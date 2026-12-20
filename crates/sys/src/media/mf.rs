@@ -56,6 +56,9 @@ pub(crate) const MF_MT_AUDIO_AVG_BYTES_PER_SECOND: GUID = guid(0x1aab75c8, 0xcfe
 const MF_PD_DURATION: GUID = guid(0x6c990d33, 0xbb8e, 0x477a, [0x85, 0x98, 0x0d, 0x5d, 0x96, 0xfc, 0xd8, 0x8a]);
 /// Hilos del decodificador de video (`CODECAPI_AVDecNumWorkerThreads`).
 const CODECAPI_AV_DEC_NUM_WORKER_THREADS: GUID = guid(0x9561c3e8, 0xea9e, 0x4435, [0x9b, 0x1e, 0xa9, 0x3e, 0x69, 0x18, 0x94, 0xd8]);
+/// Baja latencia (`CODECAPI_AVLowLatencyMode`, el mismo GUID que `MF_LOW_LATENCY`): el decodificador
+/// entrega cada fotograma en cuanto puede, en vez de llenar antes su memoria de fotogramas.
+const CODECAPI_AV_LOW_LATENCY_MODE: GUID = guid(0x9c27891a, 0xed7a, 0x40e1, [0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee]);
 const MF_MT_MPEG_SEQUENCE_HEADER: GUID = guid(0x3c036de7, 0x3ad0, 0x4c9e, [0x92, 0x16, 0xee, 0x6d, 0x6a, 0xc2, 0x1c, 0xb3]);
 const MF_MT_USER_DATA: GUID = guid(0xb6bc765f, 0x4c3b, 0x40a4, [0xbd, 0x51, 0x25, 0x35, 0xb6, 0x6f, 0xe0, 0x9d]);
 const MF_MT_AAC_PAYLOAD_TYPE: GUID = guid(0xbfbabe79, 0x7434, 0x4d1c, [0x94, 0xf0, 0x72, 0xa3, 0xb9, 0xe1, 0x71, 0x88]);
@@ -521,11 +524,12 @@ impl Demuxer {
     /// Decodificador de video para el flujo `index`.
     pub fn video_decoder(&self, index: u32) -> io::Result<VideoDecoder> {
         let info = self.streams.iter().find(|s| s.index == index && s.kind == StreamKind::Video).ok_or_else(|| invalid("flujo de video inexistente"))?;
-        self.video_decoder_with(index, video_threads(info.width, info.height))
+        self.video_decoder_with(index, video_threads(info.width, info.height), false)
     }
 
-    /// Como [`Self::video_decoder`], con `threads` hilos de decodificacion.
-    pub fn video_decoder_with(&self, index: u32, threads: u32) -> io::Result<VideoDecoder> {
+    /// Como [`Self::video_decoder`], con `threads` hilos de decodificacion (0: los de siempre) y,
+    /// con `low_latency`, sin retener fotogramas (ver [`VideoDecoder::h264`]).
+    pub fn video_decoder_with(&self, index: u32, threads: u32, low_latency: bool) -> io::Result<VideoDecoder> {
         let info = self.streams.iter().find(|s| s.index == index && s.kind == StreamKind::Video).ok_or_else(|| invalid("flujo de video inexistente"))?;
         if info.width == 0
             || info.height == 0
@@ -537,7 +541,11 @@ impl Demuxer {
         }
         let (dll, clsid) = info.codec.decoder().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "codec de video sin decodificador"))?;
         let mft = Transform::create_with(dll, &clsid, &self.native_type(index)?, |a| {
-            let _ = a.set_u32(&CODECAPI_AV_DEC_NUM_WORKER_THREADS, threads.clamp(1, 64));
+            let threads = if threads == 0 { video_threads(info.width, info.height) } else { threads.min(64) };
+            let _ = a.set_u32(&CODECAPI_AV_DEC_NUM_WORKER_THREADS, threads);
+            if low_latency {
+                let _ = a.set_u32(&CODECAPI_AV_LOW_LATENCY_MODE, 1);
+            }
         })?;
         let mut d = VideoDecoder { mft, gpu: None, format: None, pool: Arc::new(Mutex::new(Vec::new())), generation: 0 };
         d.negotiate()?;
@@ -876,7 +884,9 @@ impl Drop for VideoFrame {
 
 /// Hilos para decodificar un video de este tamano. Por defecto el decodificador usa uno por
 /// procesador logico, y con 16 gasta casi el doble de CPU en coordinarlos que con 4 (medido con
-/// 1080p30). Los mismos escalones que usa Chrome con FFmpeg.
+/// 1080p30). Los mismos escalones que usa Chrome con FFmpeg. En videos pequenos (640x360, con
+/// el ejemplo `medir_h264`) la CPU por fotograma es la misma de 1 a 4 hilos, y con uno solo el
+/// decodificador a veces tarda mas en devolverlos: 2.
 fn video_threads(width: u32, height: u32) -> u32 {
     let cpus = std::thread::available_parallelism().map_or(2, |n| n.get() as u32);
     let want = match u64::from(width) * u64::from(height) {
@@ -954,16 +964,20 @@ fn new_type(major: &GUID, sub: &GUID) -> io::Result<ComPtr> {
 impl VideoDecoder {
     /// Decodificador H.264 sin demultiplexador del sistema. `sequence_header`: SPS y PPS con
     /// codigos de inicio. Las muestras deben llevar codigos de inicio, no longitudes.
-    pub fn h264(width: u32, height: u32, sequence_header: &[u8]) -> io::Result<VideoDecoder> {
-        Self::h264_on(width, height, sequence_header, None)
+    ///
+    /// Con `low_latency` entrega cada fotograma en cuanto lo puede mostrar en orden; si no, retiene
+    /// hasta llenar su memoria de fotogramas (unos 15 con el de software), que solo salen con mas
+    /// entrada o al vaciarlo.
+    pub fn h264(width: u32, height: u32, sequence_header: &[u8], low_latency: bool) -> io::Result<VideoDecoder> {
+        Self::h264_on(width, height, sequence_header, None, low_latency)
     }
 
     /// Como [`Self::h264`], decodificando en la GPU de `device` (DXVA).
-    pub fn h264_gpu(width: u32, height: u32, sequence_header: &[u8], device: &crate::gpu::Device) -> io::Result<VideoDecoder> {
-        Self::h264_on(width, height, sequence_header, Some(device))
+    pub fn h264_gpu(width: u32, height: u32, sequence_header: &[u8], device: &crate::gpu::Device, low_latency: bool) -> io::Result<VideoDecoder> {
+        Self::h264_on(width, height, sequence_header, Some(device), low_latency)
     }
 
-    fn h264_on(width: u32, height: u32, sequence_header: &[u8], device: Option<&crate::gpu::Device>) -> io::Result<VideoDecoder> {
+    fn h264_on(width: u32, height: u32, sequence_header: &[u8], device: Option<&crate::gpu::Device>, low_latency: bool) -> io::Result<VideoDecoder> {
         if width == 0 || height == 0 || width > MAX_VIDEO_SIDE || height > MAX_VIDEO_SIDE || u64::from(width) * u64::from(height) > MAX_VIDEO_PIXELS {
             return Err(invalid("tamano de video no admitido"));
         }
@@ -984,6 +998,9 @@ impl VideoDecoder {
             |a| {
                 if manager.is_none() {
                     let _ = a.set_u32(&CODECAPI_AV_DEC_NUM_WORKER_THREADS, threads);
+                }
+                if low_latency {
+                    let _ = a.set_u32(&CODECAPI_AV_LOW_LATENCY_MODE, 1);
                 }
             },
             manager.as_ref(),

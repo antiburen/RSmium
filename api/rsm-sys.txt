@@ -58,7 +58,7 @@ Demuxer:: fn streams(&self) -> &[StreamInfo]
 Demuxer:: fn video_config(&self, index: u32) -> io::Result<(Codec, u32, u32, Vec<u8>)>
 Demuxer:: fn video_decoder(&self, index: u32) -> io::Result<VideoDecoder>
 Demuxer:: fn video_decoder_gpu(&self, index: u32, device: &crate::gpu::Device) -> io::Result<VideoDecoder>
-Demuxer:: fn video_decoder_with(&self, index: u32, threads: u32) -> io::Result<VideoDecoder>
+Demuxer:: fn video_decoder_with(&self, index: u32, threads: u32, low_latency: bool) -> io::Result<VideoDecoder>
 Device:: fn adapter(&self) -> io::Result<AdapterInfo>
 Device:: fn blend_state(&self, rts: &[BlendDesc]) -> io::Result<BlendState>
 Device:: fn buffer(&self, size: u32, kind: BufferKind) -> io::Result<Buffer>
@@ -202,8 +202,8 @@ VertexFormat:: fn supported(self) -> bool
 VideoDecoder:: fn drain(&mut self)
 VideoDecoder:: fn flush(&mut self)
 VideoDecoder:: fn format(&self) -> Option<VideoFormat>
-VideoDecoder:: fn h264(width: u32, height: u32, sequence_header: &[u8]) -> io::Result<VideoDecoder>
-VideoDecoder:: fn h264_gpu(width: u32, height: u32, sequence_header: &[u8], device: &crate::gpu::Device) -> io::Result<VideoDecoder>
+VideoDecoder:: fn h264(width: u32, height: u32, sequence_header: &[u8], low_latency: bool) -> io::Result<VideoDecoder>
+VideoDecoder:: fn h264_gpu(width: u32, height: u32, sequence_header: &[u8], device: &crate::gpu::Device, low_latency: bool) -> io::Result<VideoDecoder>
 VideoDecoder:: fn is_hardware(&self) -> bool
 VideoDecoder:: fn pull(&mut self) -> io::Result<Option<VideoFrame>>
 VideoDecoder:: fn push(&mut self, p: &Packet) -> io::Result<bool>

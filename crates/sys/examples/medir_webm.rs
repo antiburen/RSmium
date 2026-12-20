@@ -58,7 +58,7 @@ fn main() -> io::Result<()> {
     let t0 = Instant::now();
     for _ in 0..times {
         if video {
-            let mut dec = if threads == 0 { demux.video_decoder(info.index)? } else { demux.video_decoder_with(info.index, threads)? };
+            let mut dec = if threads == 0 { demux.video_decoder(info.index)? } else { demux.video_decoder_with(info.index, threads, false)? };
             for p in &packets {
                 loop {
                     let pushed = dec.push(p)?;

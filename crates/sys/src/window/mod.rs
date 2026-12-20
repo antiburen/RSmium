@@ -199,35 +199,38 @@ fn module() -> w32::HMODULE {
     unsafe { k32::GetModuleHandleW(std::ptr::null()) }
 }
 
+/// Registra las clases de ventana si no lo estan. No basta con hacerlo una vez por proceso:
+/// Windows las borra cuando termina el ultimo hilo del proceso con ventanas (y se veia al
+/// ejecutar la aplicacion por segunda vez en otro hilo, como en las pruebas de una en una).
 fn register_classes(gui: Gui) -> io::Result<()> {
-    static DONE: OnceLock<Result<(), String>> = OnceLock::new();
-    let r = DONE.get_or_init(|| {
-        for (name, style, proc_) in
-            [(CLASS_MAIN, 0u32, wndproc as gui::WNDPROC), (CLASS_POPUP, CS_DROPSHADOW, wndproc as gui::WNDPROC), (CLASS_LOOP, 0u32, loop_proc as gui::WNDPROC)]
-        {
-            let n = class_name(name);
-            let wc = gui::WNDCLASSEXW {
-                cbSize: size_of::<gui::WNDCLASSEXW>() as u32,
-                style,
-                lpfnWndProc: proc_,
-                cbClsExtra: 0,
-                cbWndExtra: 0,
-                hInstance: module(),
-                hIcon: std::ptr::null_mut(),
-                hCursor: std::ptr::null_mut(),
-                hbrBackground: std::ptr::null_mut(),
-                lpszMenuName: std::ptr::null(),
-                lpszClassName: n.as_ptr(),
-                hIconSm: std::ptr::null_mut(),
-            };
-            // SAFETY: estructura valida; el nombre se copia durante el registro.
-            if unsafe { (gui.u.RegisterClassExW)(&wc) } == 0 {
-                return Err(io::Error::last_os_error().to_string());
+    const ERROR_CLASS_ALREADY_EXISTS: i32 = 1410;
+    for (name, style, proc_) in
+        [(CLASS_MAIN, 0u32, wndproc as gui::WNDPROC), (CLASS_POPUP, CS_DROPSHADOW, wndproc as gui::WNDPROC), (CLASS_LOOP, 0u32, loop_proc as gui::WNDPROC)]
+    {
+        let n = class_name(name);
+        let wc = gui::WNDCLASSEXW {
+            cbSize: size_of::<gui::WNDCLASSEXW>() as u32,
+            style,
+            lpfnWndProc: proc_,
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: module(),
+            hIcon: std::ptr::null_mut(),
+            hCursor: std::ptr::null_mut(),
+            hbrBackground: std::ptr::null_mut(),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: n.as_ptr(),
+            hIconSm: std::ptr::null_mut(),
+        };
+        // SAFETY: estructura valida; el nombre se copia durante el registro.
+        if unsafe { (gui.u.RegisterClassExW)(&wc) } == 0 {
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() != Some(ERROR_CLASS_ALREADY_EXISTS) {
+                return Err(e);
             }
         }
-        Ok(())
-    });
-    r.clone().map_err(io::Error::other)
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------
