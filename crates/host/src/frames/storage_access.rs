@@ -116,6 +116,11 @@ impl ClosedPages {
         }
     }
 
+    /// Olvida las del perfil (se cerro o se borraron sus datos): ya no envian nada.
+    pub(crate) fn forget(&mut self, incognito: bool) {
+        self.0.retain(|c| c.1.incognito != incognito);
+    }
+
     /// El documento retirado de la pagina cerrada `page`, si es de `host` y sigue en plazo.
     pub(crate) fn get(&mut self, host: u32, page: PageId) -> Option<(&NetContext, &mut Retired)> {
         let now = std::time::Instant::now();

@@ -9,7 +9,7 @@ JavaScript se puede desactivar en Configuración (general) y por sitio desde la 
 internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts necesitan del navegador:
 - Cookies y `localStorage`: copia en el renderer, enviada con cada documento; las escrituras se aplican a la copia y las
   valida el navegador. Las cookies se vuelven a pedir tras cada escritura y cada petición de red.
-- Diálogos: `alert` se muestra sin bloquear; `confirm` devuelve `false` y `prompt` `null` al momento. `beforeunload` no retiene.
+- Diálogos: `alert` se muestra sin bloquear; `confirm` devuelve `false` y `prompt` `null` al momento. `beforeunload` solo pregunta con activación del usuario y nunca retiene (ver abajo).
 - Zona horaria: tabla de cambios de hora de 40 años antes y después del actual; fuera de ahí, el desplazamiento del extremo.
 - Enlaces visitados: cada sitio solo ve los que él mismo llevó a seguir (por sitio de nivel superior y origen, en memoria).
 - Aleatoriedad y resúmenes: CNG dentro del renderer, comprobado en el sandbox real.
@@ -55,15 +55,25 @@ Historial y cache de ida y vuelta:
   ni diálogos, ni permisos, ni lecturas). En vuelo, como mucho 4 (64 KiB) por renderer y 8 (256 KiB) por perfil, con
   30 s de plazo: lo que no cabe se descarta, y se cortan si su renderer cae o se le expulsa o al cerrarse el perfil, no
   al cerrarse en orden. Las que tenía en curso al irse se cancelan. El navegador recuerda 10 s las 32 últimas páginas
-  cerradas, cada una solo para su renderer, que sigue 1 s tras quedarse sin páginas.
+  cerradas, cada una solo para su renderer, que sigue 1 s tras quedarse sin páginas. Al cerrar el perfil de incógnito
+  o borrar los datos se olvida lo que sus documentos retirados aún podían enviar, y los renderers de incógnito en
+  retirada terminan en el acto (una sesión nueva nunca reutiliza su proceso).
+- Antes de dejar una página por algo que hace el usuario (barra de direcciones, atrás y adelante, recargar, cerrar la
+  pestaña o la ventana), como Chrome: `beforeunload` en ella y en sus marcos, y si alguno pide confirmar y su documento
+  tiene activación del usuario, un diálogo del navegador con texto fijo ("¿Salir del sitio?"). La activación la decide
+  el navegador con la entrada que entregó, solo la del documento actual; vale también para los que lo contienen y para
+  los de su mismo origen en la pestaña, no para un marco de otro sitio; un marco aislado sin `allow-modals` no pide.
+  Los oyentes tienen 500 ms y el navegador no espera a un renderer más de 1 s; lo que intentan entonces (diálogos,
+  ventanas, navegaciones, permisos) no sale. Un diálogo por pestaña; al cerrar una ventana se pregunta pestaña a pestaña
+  y la que pregunta se pone delante.
 - Entrada: el renderer atiende la entrada del usuario antes que la red y los avisos de sus hilos (como las tareas de
   entrada de Chrome). Un clic en Wikipedia tras cargar se atendía en 0,6-1,1 s; ahora en 16-60 ms.
 
 No soportado o pendiente:
 - `document.referrer` sale de la navegación con su política (vacío al volver atrás o recargar); `history.length` es el
   de la pestaña, con un máximo de 50. `sessionStorage` se pierde si la pestaña cambia de sitio.
-- `beforeunload` solo llega cuando la propia página navega (enlaces, `location`, formularios), no cuando la navegación
-  la empieza el navegador (barra de direcciones, atrás y adelante, recargar), y no retiene.
+- `beforeunload` de lo que empieza la propia página (enlaces, `location`, formularios) se dispara pero no pregunta
+  nada: en Chrome sí, con activación del usuario. Al salir del navegador (todas las ventanas a la vez) no se pregunta.
 - Otra pestaña no ve los cambios de `localStorage` hasta recargar (no hay evento `storage`).
 - Los enlaces visitados no se guardan entre sesiones.
 - Accesibilidad con lector de pantalla (UIA) e información emergente.

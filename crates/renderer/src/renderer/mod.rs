@@ -285,6 +285,9 @@ impl EngineHost for PageCtx {
     fn fetch_keepalive(&mut self, req: FetchRequest) {
         self.send_fetch(req, true);
     }
+    fn before_unload_listeners(&mut self, any: bool) {
+        self.out.push(ToBrowser::BeforeUnloadListeners { page: self.id, doc: self.doc, any });
+    }
     fn cancel_fetch(&mut self, id: RequestId) {
         self.out.push(ToBrowser::CancelFetch { page: self.id, request: id });
     }
@@ -641,6 +644,7 @@ impl Process {
             | T::RestoreSameDocument { page, .. }
             | T::Freeze { page }
             | T::Thaw { page }
+            | T::BeforeUnload { page, .. }
             | T::FrameContext { page, .. }
             | T::FrameLoaded { page, .. }
             | T::FrameMessage { page, .. }
@@ -706,6 +710,10 @@ impl Process {
             T::WsFailed { doc, socket, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Error),
             T::WsClosed { doc, socket, code, reason, clean, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Closed { code, reason, clean }),
             T::RestoreSameDocument { doc, url, index, .. } if doc == h.doc => e.restore_same_document(h, &url, index),
+            T::BeforeUnload { page, request } => {
+                let wants = !p.frozen && e.before_unload(h);
+                h.out.push(ToBrowser::BeforeUnloadReply { page, doc: h.doc, request, wants });
+            }
             T::Freeze { page } => {
                 let ok = e.freeze(h);
                 p.frozen = ok;

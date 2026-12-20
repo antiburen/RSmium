@@ -5,7 +5,9 @@
 //! `hostile_child_entry` solo actuan si el proceso fue lanzado por `sandbox::launch`.
 
 use rsm_net::{Client, Config, Request};
-use rsm_protocol::{CacheMode, ConsoleLevel, Credentials, Destination, LoadState, RedirectMode, ReferrerPolicy, RequestMode, ToBrowser, ToRenderer};
+use rsm_protocol::{
+    CacheMode, ConsoleLevel, Credentials, Destination, InputEvent, LoadState, RedirectMode, ReferrerPolicy, RequestMode, ToBrowser, ToRenderer,
+};
 use rsm_sys::sandbox;
 use rsm_url::Url;
 use rsmium::host::fonts::FontShare;
@@ -408,6 +410,18 @@ fn hostile_main() -> ! {
             send(&report(format!("respuestas {}", got.join(" "))));
             send(&report("terminado".into()));
         }
+        // `beforeunload`: dice tener oyentes y a todo `BeforeUnload` contesta que pide confirmar,
+        // y tambien en nombre de un documento que no es el suyo.
+        "salida" => {
+            send(&ToBrowser::BeforeUnloadListeners { page, doc, any: true });
+            send(&report("listo".into()));
+            while let Ok(b) = chan.recv() {
+                if let Ok(ToRenderer::BeforeUnload { request, .. }) = ToRenderer::decode(&b) {
+                    send(&ToBrowser::BeforeUnloadReply { page, doc: doc - 1, request, wants: true });
+                    send(&ToBrowser::BeforeUnloadReply { page, doc, request, wants: true });
+                }
+            }
+        }
         // Oyentes de salida de una pagina cerrada: tras `ClosePage` manda lo que podria mandar su
         // documento retirado y lo que no. Con `?pagina=P&doc=D` en la URL hace de otro renderer
         // que escribe en nombre de la pagina cerrada P.
@@ -434,6 +448,11 @@ fn hostile_main() -> ! {
                 }
                 send(&m);
                 send(&report("despues de cerrar".into()));
+                // Con `RSM_CERRADA_FIN`, despues algo que el navegador castiga: la prueba sabe asi
+                // que ya proceso todo lo anterior.
+                if std::env::var("RSM_CERRADA_FIN").is_ok() {
+                    send(&fetch(page + 1000, doc, 5, "https://example.org/", vec![]));
+                }
             }
         }
         // Ultimas escrituras de un documento retirado. Con `?pagina=P&doc=D` en la URL hace de
@@ -893,6 +912,83 @@ fn closed_page_sends_only_what_a_retired_document_may() {
     assert!(evs.iter().any(|e| matches!(e, PageEvent::Gone { page: x, reason: GoneReason::Killed(_) } if *x == intruder)), "{evs:?}");
     assert!(p.violations.iter().any(|v| v.contains("ajena")), "{:?}", p.violations);
     assert!(!cookie("intruso"));
+}
+
+/// Al cerrar la ultima ventana de incognito (cierra sus paginas y en seguida el perfil, en ese
+/// orden): lo que sus oyentes de salida envian despues no sale (ni `keepalive` ni escrituras), y
+/// sus renderers en retirada terminan ya, asi que una sesion nueva de incognito no reutiliza su
+/// proceso.
+#[test]
+fn closing_incognito_forgets_its_closed_pages_and_renderers() {
+    let (port, log) = server();
+    let net = net();
+    assert!(net.incognito);
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "cerrada".into())]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let (page, _) = load(&mut p, &net, &url);
+    let old: Vec<u32> = p.memory_report().iter().map(|r| r.pid).collect();
+    assert_eq!(old.len(), 1);
+    p.close_page(page);
+    p.close_profile_requests(true);
+    assert!(p.memory_report().is_empty(), "renderer en retirada: {:?}", p.memory_report().iter().map(|r| r.pid).collect::<Vec<_>>());
+    pump_until(&mut p, Duration::from_millis(500), |_| false);
+    let asked = |path: &str| log.lock().unwrap().iter().any(|l| l.split_whitespace().nth(1) == Some(path));
+    assert!(!asked("/ka-cerrada"));
+    assert!(!net.client.cookies().all().iter().any(|c| c.name == "cerrada"));
+    // Otra sesion de incognito, mismo sitio: otro proceso.
+    let (page2, _) = load(&mut p, &net, &url);
+    let new: Vec<u32> = p.memory_report().iter().map(|r| r.pid).collect();
+    assert!(new.len() == 1 && new != old, "{old:?} {new:?}");
+    p.close_page(page2);
+}
+
+/// Borrar los datos del perfil olvida tambien lo que sus paginas cerradas aun podian enviar: lo
+/// que llega despues (escrituras y `keepalive`) no sale.
+#[test]
+fn clearing_data_forgets_what_closed_pages_could_send() {
+    let (port, log) = server();
+    let net = net();
+    let env = vec![("RSM_HOSTIL".into(), "cerrada".into()), ("RSM_CERRADA_FIN".into(), "1".into())];
+    let mut p = processes("hostile_child_entry", env);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
+    p.close_page(page);
+    p.forget_retired(true);
+    // Hasta que el navegador procese lo ultimo que envia el renderer (y lo castigue).
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && !p.violations.iter().any(|v| v.contains("ajena")) {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    assert!(p.violations.iter().any(|v| v.contains("ajena")), "{:?}", p.violations);
+    assert!(!log.lock().unwrap().iter().any(|l| l.split_whitespace().nth(1) == Some("/ka-cerrada")));
+    assert!(!net.client.cookies().all().iter().any(|c| c.name == "cerrada"));
+}
+
+/// `beforeunload`: la activacion la decide el navegador. Un renderer que siempre pide confirmar
+/// no consigue la pregunta sin entrada del usuario en su documento; con ella si, una por cada
+/// intento, y lo que contesta en nombre de otro documento no cuenta.
+#[test]
+fn before_unload_needs_activation_the_browser_saw() {
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "salida".into())]);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && !p.console(page).iter().any(|l| l.contains("listo")) {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    // Sin entrada: ni se espera.
+    assert!(!p.before_unload(page));
+    // Con entrada en su documento: se espera y se pregunta.
+    p.input(page, InputEvent::MouseDown { button: rsm_protocol::MouseButton::Left, x: 5, y: 5, clicks: 1, mods: Default::default() });
+    for _ in 0..2 {
+        assert!(p.before_unload(page));
+        let evs = pump_until(&mut p, Duration::from_secs(20), |e| matches!(e, PageEvent::BeforeUnload { .. }));
+        let asked: Vec<bool> =
+            evs.iter().filter_map(|e| if let PageEvent::BeforeUnload { page: x, ask } = e { (*x == page).then_some(*ask) } else { None }).collect();
+        assert_eq!(asked, [true]);
+    }
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+    p.close_page(page);
 }
 
 /// CSP `connect-src` en el navegador: ni una redireccion abierta del propio origen (en `no-cors`,

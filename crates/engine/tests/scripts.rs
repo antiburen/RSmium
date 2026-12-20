@@ -1085,6 +1085,42 @@ fn unload_fires_in_order_and_cannot_hold_the_page() {
     t.load("<!DOCTYPE html><script>addEventListener('pagehide', () => { console.log('dentro'); for (;;) {} }); addEventListener('unload', () => console.log('nunca'));</script>");
     t.page.unload_document(&mut t.host);
     assert_eq!(t.logs(), ["dentro"]);
+    // Lo corta el plazo de los oyentes de salida, no el de cualquier tarea.
+    assert!(t.errors().iter().any(|e| e.starts_with("A script exceeded its time budget (500 ms)")), "{:?}", t.errors());
     t.load("<!DOCTYPE html><script>console.log('siguiente')</script>");
     assert!(t.logs().contains(&"siguiente"), "{:?}", t.logs());
+}
+
+/// `beforeunload` que pide el navegador: si piden confirmar, con su plazo propio (despues las
+/// tareas vuelven al general), y sin dejar salir lo que intentan entonces (dialogos, ventanas,
+/// navegaciones).
+#[test]
+fn before_unload_for_the_browser() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><script>addEventListener('beforeunload', e => console.log('b'));</script>");
+    assert!(t.page.has_before_unload_listeners());
+    assert!(!t.page.before_unload(&mut t.host));
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><p>x");
+    assert!(!t.page.has_before_unload_listeners());
+    t.js("onbeforeunload = () => 'texto'");
+    assert!(t.page.has_before_unload_listeners());
+    assert!(t.page.before_unload(&mut t.host));
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><script>addEventListener('beforeunload', e => { e.preventDefault(); alert('x'); window.open('/otra'); location.href = '/desvio'; });</script>");
+    let before = t.urls().len();
+    assert!(t.page.before_unload(&mut t.host));
+    t.tick(10);
+    assert_eq!(t.urls().len(), before, "{:?}", t.urls());
+    assert!(t.host.alerts.is_empty() && t.host.navigations.is_empty(), "{:?}", t.host.navigations);
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><script>addEventListener('beforeunload', e => { e.preventDefault(); for (;;) {} });</script>");
+    assert!(!t.page.before_unload(&mut t.host));
+    assert!(t.errors().iter().any(|e| e.starts_with("A script exceeded its time budget (500 ms)")), "{:?}", t.errors());
+    // El documento sigue, con el plazo general.
+    t.js("console.log('sigue')");
+    t.js("setTimeout(() => { for (;;) {} }, 0)");
+    t.tick(10);
+    assert!(t.logs().contains(&"sigue"));
+    assert!(t.errors().iter().any(|e| e.starts_with("A script exceeded its time budget (2000 ms)")), "{:?}", t.errors());
 }

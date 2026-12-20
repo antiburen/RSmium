@@ -646,6 +646,17 @@ impl Page {
         d.can_freeze()
     }
 
+    /// El navegador va a dejar el documento: `beforeunload` (ver `Doc::before_unload`).
+    /// Verdadero si sus oyentes piden confirmar la salida.
+    pub fn before_unload(&mut self, host: &mut dyn Host) -> bool {
+        self.doc.as_mut().is_some_and(|d| d.before_unload(host))
+    }
+
+    /// El documento tiene oyentes de `beforeunload`: sin ellos el navegador no pregunta.
+    pub fn has_before_unload_listeners(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.has_before_unload_listeners())
+    }
+
     /// Sale de la cache de ida y vuelta: `pageshow` con `persisted` y a pintar.
     pub fn thaw(&mut self, host: &mut dyn Host) {
         if let Some(d) = &mut self.doc {

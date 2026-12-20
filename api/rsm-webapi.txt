@@ -2,6 +2,7 @@
 Window:: fn add_csp(&mut self, header: &str)
 Window:: fn add_csp_report_only(&mut self, header: &str)
 Window:: fn before_unload(&mut self) -> bool
+Window:: fn before_unload_within(&mut self, budget: Duration) -> bool
 Window:: fn blocking_script_ready(&self) -> bool
 Window:: fn blocks_back_forward_cache(&self) -> bool
 Window:: fn body_timing(&mut self, id: crate::RequestId, body: &crate::BodyTiming)
@@ -24,6 +25,7 @@ Window:: fn fire_load(&mut self)
 Window:: fn focused(&self) -> Option<NodeId>
 Window:: fn fragment_navigated(&mut self, url: &str)
 Window:: fn gc_count(&self) -> u64
+Window:: fn has_before_unload_listeners(&self) -> bool
 Window:: fn has_blocking_script(&self) -> bool
 Window:: fn has_new_observations(&self) -> bool
 Window:: fn history_traversed(&mut self, url: &str, index: u32)

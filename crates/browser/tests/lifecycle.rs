@@ -158,9 +158,9 @@ fn run(name: &str, script: &str) -> Vec<String> {
     titles
 }
 
-/// Una navegacion que deja la pagina y sus marcos: cada documento recibe `pagehide` (sin
-/// `persisted`), `visibilitychange` a `hidden` y `unload`, en ese orden y sin `beforeunload`
-/// (que no empezo la pagina). Sus balizas de `unload` llegan aunque su renderer ya no tenga
+/// Una navegacion que deja la pagina y sus marcos: cada documento recibe `beforeunload` (sin
+/// dialogo, porque no hubo activacion; como Chrome, que lo envia a todo documento con oyente),
+/// `pagehide` (sin `persisted`), `visibilitychange` a `hidden` y `unload`, en ese orden. Sus balizas de `unload` llegan aunque su renderer ya no tenga
 /// paginas. `cross`: el destino es del otro sitio (otro proceso para el documento de arriba).
 fn leave_with_frames(cross: bool) {
     let s = sites();
@@ -175,7 +175,7 @@ fn leave_with_frames(cross: bool) {
     assert_eq!(titles, ["hecho"]);
     let mut log = s.log.lock().unwrap().clone();
     log.sort();
-    let seq = "pagehide-false-visible,visibilitychange-undefined-hidden,unload-undefined-hidden";
+    let seq = "beforeunload-undefined-visible,pagehide-false-visible,visibilitychange-undefined-hidden,unload-undefined-hidden";
     assert_eq!(log, [format!("mismo {seq}"), format!("otro {seq}"), format!("top {seq}")]);
 }
 
@@ -195,7 +195,7 @@ fn leaving_within_the_site_unloads_the_page_and_its_frames_in_order() {
     leave_with_frames(false);
 }
 
-/// Cache de ida y vuelta: `pagehide` con `persisted` y despues `visibilitychange`; al volver,
+/// Cache de ida y vuelta: `beforeunload`, `pagehide` con `persisted` y despues `visibilitychange`; al volver,
 /// el mismo documento (con lo que anoto) vuelve a ser visible y recibe `pageshow` con
 /// `persisted`.
 #[test]
@@ -211,7 +211,7 @@ fn back_forward_cache_hides_in_order() {
          orden volver\nesperar_titulo vuelta 120\ntitulo titulos.txt\nsalir\n"
     );
     let titles = run("cache", &script);
-    assert_eq!(titles, ["vuelta pagehide-true-visible,visibilitychange-undefined-hidden,visibilitychange-undefined-visible"]);
+    assert_eq!(titles, ["vuelta beforeunload-undefined-visible,pagehide-true-visible,visibilitychange-undefined-hidden,visibilitychange-undefined-visible"]);
 }
 
 /// Un oyente de salida que no termina no retiene al usuario: la pagina siguiente (del mismo
@@ -231,6 +231,6 @@ fn an_endless_unload_handler_does_not_hold_the_navigation() {
     assert_eq!(titles, ["hecho"]);
     let mut log = s.log.lock().unwrap().clone();
     log.sort();
-    let seq = "pagehide-false-visible,visibilitychange-undefined-hidden,unload-undefined-hidden";
+    let seq = "beforeunload-undefined-visible,pagehide-false-visible,visibilitychange-undefined-hidden,unload-undefined-hidden";
     assert_eq!(log, [format!("mismo {seq}"), format!("otro {seq}")]);
 }

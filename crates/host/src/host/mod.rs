@@ -295,6 +295,11 @@ pub enum PageEvent {
         page: PageId,
         ok: bool,
     },
+    /// Respuesta a [`Processes::before_unload`]: `ask`, preguntar al usuario antes de seguir.
+    BeforeUnload {
+        page: PageId,
+        ask: bool,
+    },
     /// La pagina empezo o dejo de emitir sonido.
     Audible {
         page: PageId,
@@ -419,6 +424,9 @@ pub(crate) struct PageState {
     /// Pulsacion (su `last_input`) que ya abrio una ventana emergente: cada una abre como mucho
     /// una, como el bloqueador de Chrome.
     pub(crate) popup_input: Option<Instant>,
+    /// Documento que recibio entrada del usuario, y el que tiene oyentes de `beforeunload`.
+    pub(crate) activated: Option<DocumentId>,
+    pub(crate) before_unload: Option<DocumentId>,
     pub(crate) pending_edit: Option<(u32, Instant)>,
     pub(crate) dialog_open: bool,
     /// Documento que obtuvo acceso a sus cookies sin particionar (Storage Access API).
@@ -475,6 +483,8 @@ pub struct Processes {
     keepalive: keepalive::Keepalive,
     /// Paginas cerradas cuyo documento aun puede enviar lo de un documento retirado.
     closed: storage_access::ClosedPages,
+    /// Preguntas de `beforeunload` en curso (ver [`frames::before_unload`]).
+    pub(crate) leave: frames::before_unload::BeforeUnload,
     pub media: media::MediaHub,
     /// Proceso de GPU (ver [`gpu`]).
     pub gpu: gpu::GpuHost,
@@ -551,6 +561,7 @@ impl Processes {
             deferred: Vec::new(),
             keepalive: keepalive::Keepalive::default(),
             closed: Default::default(),
+            leave: Default::default(),
             media,
             gpu,
             gpu_incognito,
@@ -689,6 +700,8 @@ impl Processes {
                 fetches: HashMap::new(),
                 last_input: None,
                 popup_input: None,
+                activated: None,
+                before_unload: None,
                 pending_edit: None,
                 dialog_open: false,
                 storage_access: None,
@@ -980,7 +993,7 @@ impl Processes {
         if let Some(p) = self.pages.get_mut(&page)
             && matches!(event, InputEvent::MouseDown { .. } | InputEvent::Key { pressed: true, .. } | InputEvent::Text { .. })
         {
-            p.last_input = Some(Instant::now());
+            (p.last_input, p.activated) = (Some(Instant::now()), Some(p.doc));
         }
         self.send_page(page, ToRenderer::Input { page, event });
     }
@@ -1109,10 +1122,26 @@ impl Processes {
         self.hosts.values().filter(|h| h.retiring.is_none()).count()
     }
 
-    /// Corta las peticiones con `keepalive` en vuelo del perfil (al cerrarse la ultima ventana de
-    /// incognito).
+    /// Se cierra el perfil (la ultima ventana de incognito): corta sus peticiones con
+    /// `keepalive` en vuelo, olvida lo que aun podian enviar sus documentos retirados (ver
+    /// [`Self::forget_retired`]) y termina ya sus renderers en retirada, que ninguna pagina de una
+    /// sesion nueva debe reutilizar.
     pub fn close_profile_requests(&mut self, incognito: bool) {
         self.keepalive.close_profile(incognito);
+        self.forget_retired(incognito);
+        let ids: Vec<u32> = self.hosts.iter().filter(|(_, h)| h.key.incognito == incognito && h.retiring.is_some()).map(|(&id, _)| id).collect();
+        for id in ids {
+            self.shutdown_host(id);
+        }
+    }
+
+    /// Lo que los documentos retirados y las paginas cerradas del perfil aun podian enviar
+    /// (escrituras y `keepalive`) ya no sale: el perfil se cerro o se borraron sus datos.
+    pub fn forget_retired(&mut self, incognito: bool) {
+        self.closed.forget(incognito);
+        for p in self.pages.values_mut().filter(|p| p.net.incognito == incognito) {
+            p.retired = None;
+        }
     }
 
     /// Peticiones con `keepalive` en vuelo (diagnostico y pruebas).
@@ -1206,6 +1235,7 @@ impl Processes {
 
     fn housekeeping(&mut self, out: &mut Vec<PageEvent>) {
         let now = Instant::now();
+        self.before_unload_expired(out);
         let retired: Vec<u32> = self.hosts.iter().filter(|(_, h)| h.retiring.is_some_and(|t| now >= t)).map(|(&id, _)| id).collect();
         for id in retired {
             self.shutdown_host(id);
@@ -1402,6 +1432,8 @@ impl Processes {
             | B::Reload { page, doc, .. }
             | B::SameDocumentNavigation { page, doc, .. }
             | B::Frozen { page, doc, .. }
+            | B::BeforeUnloadReply { page, doc, .. }
+            | B::BeforeUnloadListeners { page, doc, .. }
             | B::FrameNavigate { page, doc, .. }
             | B::FrameDetach { page, doc, .. }
             | B::PostMessage { page, doc, .. }
@@ -1460,6 +1492,10 @@ impl Processes {
             p.retired = None;
         }
         let Some(p) = self.pages.get(&page) else { return };
+        if self.leave.waiting(page) && matches!(m, B::Dialog { .. } | B::PermissionRequest { .. } | B::Navigate { .. } | B::HistoryGo { .. } | B::Reload { .. })
+        {
+            return;
+        }
         // Si la pagina es un marco, la interfaz solo oye hablar de su pestana (`top`), y lo
         // que es de la pestana entera (titulo, icono, busqueda) no sale de el.
         let framed = p.tree.link.is_some();
@@ -1500,6 +1536,7 @@ impl Processes {
                 return self.on_navigate_frame(page, window, &name, &url, method, body.map(|b| b.0), content_type, (user_gesture, replace, form), out);
             }
             B::AutofillFocus { doc, field, .. } => return self.on_autofill_focus(page, doc, field, out),
+            B::BeforeUnloadReply { doc, request, wants, .. } => return self.before_unload_reply(page, doc, request, wants, out),
             B::FormSubmitted { form, .. } => return self.on_form_submitted(page, form, out),
             _ => {}
         }
@@ -1846,6 +1883,8 @@ impl Processes {
             }
             B::Reload { .. } => out.push(PageEvent::Reload { page }),
             B::Frozen { ok, .. } => out.push(PageEvent::Frozen { page, ok }),
+            B::BeforeUnloadListeners { doc, any, .. } => p.before_unload = any.then_some(doc),
+            B::BeforeUnloadReply { .. } => {}
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
             B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Gl { .. } => {}

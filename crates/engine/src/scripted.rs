@@ -11,8 +11,9 @@
 //! - La activacion de un clic (enlaces, envios, casillas, etiquetas, `<summary>`) la hace la
 //!   ventana, que es quien conoce el orden que exige el estandar (la casilla cambia antes de
 //!   que corran los oyentes y se deshace si cancelan). El motor no la repite.
-//! - `beforeunload` se dispara, pero la pagina no puede retener al usuario: su respuesta se
-//!   ignora.
+//! - `beforeunload` de lo que empieza la pagina se dispara, pero su respuesta se ignora: no
+//!   retiene al usuario. El de lo que hace el usuario lo pide el navegador (ver
+//!   `Doc::before_unload`), que decide si preguntar.
 //! - Las hojas de estilo que anade un script van al final del orden de la cascada, no en su
 //!   posicion del documento.
 //!
@@ -179,6 +180,33 @@ impl Doc {
             w.focused()
         })
         .unwrap_or(n)
+    }
+
+    /// `beforeunload` antes de que el navegador deje el documento (lo que hace el usuario con la
+    /// pestana): sus oyentes tienen [`UNLOAD_BUDGET`]. Verdadero si piden confirmar la salida. Lo
+    /// que intentan entonces (dialogos, ventanas, navegaciones), como en Chrome, no sale.
+    pub(crate) fn before_unload(&mut self, host: &mut dyn Host) -> bool {
+        let Some(q) = self.dom.script().map(|s| s.q.clone()) else { return false };
+        let mark = {
+            let q = q.borrow();
+            (q.alerts.len(), q.navigations.len(), q.window_navs.len(), q.go.len(), q.reload)
+        };
+        let wants = self.js(|w| w.before_unload_within(UNLOAD_BUDGET)).unwrap_or(false);
+        {
+            let mut q = q.borrow_mut();
+            q.alerts.truncate(mark.0);
+            q.navigations.truncate(mark.1);
+            q.window_navs.truncate(mark.2);
+            q.go.truncate(mark.3);
+            q.reload = mark.4;
+        }
+        self.drain(host);
+        wants
+    }
+
+    /// Tiene oyentes de `beforeunload`.
+    pub(crate) fn has_before_unload_listeners(&self) -> bool {
+        self.dom.script().is_some_and(|s| s.window.has_before_unload_listeners())
     }
 
     /// `pagehide`, `visibilitychange` y `unload` antes de descartar el documento.
