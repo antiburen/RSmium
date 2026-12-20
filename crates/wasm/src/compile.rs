@@ -677,6 +677,12 @@ impl<'a> Tr<'a> {
                 {
                     self.code.ins.pop();
                     self.patch = None;
+                    // Con una constante (array de direccion fija), sin cargarla en una ranura.
+                    if let Src::Const(v) = other.src {
+                        self.emit_val(Ins::I32ShlAddI { d, a: i.a, sh: i.imm as u8, imm: v as u32 }, d);
+                        self.push_temp(false);
+                        return;
+                    }
                     let so = self.src(other);
                     self.emit_val(Ins::I32ShlAdd { d, a: i.a, b: so, sh: i.imm as u8 }, d);
                     self.push_temp(false);
@@ -741,7 +747,19 @@ impl<'a> Tr<'a> {
                 _ => None,
             };
             let fused = fused.filter(|_| self.patch.is_some_and(|(at, s)| s == sa && at + 1 == self.code.ins.len()));
-            if let Some((x, y, sh)) = fused {
+            // `(x << k) + C` o `x + C` como direccion: una sola carga.
+            let shl_imm = match (code, self.code.ins.last()) {
+                (0x28 | 0x2c..=0x2f, Some(&Ins::I32ShlAddI { d: fd, a: fa, sh, imm })) if fast && fd == sa => Some((fa, sh, imm)),
+                (0x28 | 0x2c..=0x2f, Some(&Ins::I32AddI(x))) if fast && x.d == sa => Some((x.a, 0, x.imm)),
+                _ => None,
+            };
+            let shl_imm = shl_imm.filter(|_| sa == addr.slot && self.patch.is_some_and(|(at, s)| s == sa && at + 1 == self.code.ins.len()));
+            if let Some((x, sh, imm)) = shl_imm {
+                self.code.ins.pop();
+                self.patch = None;
+                let i = Ins::LoadShlI { k: code, sh, v: d as u16, a: x as u16, imm, off: a.offset as u32 };
+                self.emit_val(i, d);
+            } else if let Some((x, y, sh)) = fused {
                 self.code.ins.pop();
                 self.patch = None;
                 let la = ins::LA { v: d as u16, a: x as u16, b: y as u16, sh, off: a.offset as u32 };
@@ -1448,10 +1466,29 @@ fn fuse_branches(ins: &mut [Ins]) {
             x => x,
         };
     }
+    // `I32Add` + `BrCmp` sobre su resultado, y dos `BrCmp` al mismo destino (de izquierda a
+    // derecha: cada fusion lee la instruccion siguiente antes de que se funda con la otra).
+    for i in 0..ins.len().saturating_sub(1) {
+        match (ins[i], ins[i + 1]) {
+            (Ins::I32Add(x), Ins::BrCmp { op, a, b, t }) if a == x.d || b == x.d => {
+                let (op, c) = if a == x.d { (op, b) } else { (op.swap(), a) };
+                ins[i] = Ins::I32AddBrCmp { op, d: n16(x.d), a: n16(x.a), b: n16(x.b), c: n16(c), t };
+            }
+            (Ins::BrCmp { op: op1, a: a1, b: b1, t }, Ins::BrCmp { op: op2, a: a2, b: b2, t: t2 }) if t == t2 => {
+                ins[i] = Ins::BrCmpOr { op1, op2, a1: n16(a1), b1: n16(b1), a2: n16(a2), b2: n16(b2), t };
+            }
+            _ => {}
+        }
+    }
     for i in 1..ins.len() {
+        // El coste va en 16 bits: un bucle mas largo conserva su `BrFuel` (cobrarlo de menos
+        // retrasaria las interrupciones).
         let (t, cost) = match ins[i] {
             Ins::Br(t) => (t, 0),
-            Ins::BrFuel { t, cost } => (t, cost.min(u16::MAX as u32) as u16),
+            Ins::BrFuel { t, cost } => match u16::try_from(cost) {
+                Ok(c) => (t, c),
+                Err(_) => continue,
+            },
             _ => continue,
         };
         if let Ins::I32AddI(x) = ins[i - 1] {

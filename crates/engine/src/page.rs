@@ -2018,7 +2018,11 @@ impl Doc {
                 "fetch" | "json" => Destination::Empty,
                 _ => return,
             };
-            let req = self.request(url.as_str(), dest, cors.as_deref(), policy.as_deref());
+            let mut req = self.request(url.as_str(), dest, cors.as_deref(), policy.as_deref());
+            // Un worker se pide siempre del mismo origen, como lo hara `new Worker`.
+            if dest == Destination::Worker && cors.is_none() {
+                (req.mode, req.credentials) = (RequestMode::SameOrigin, Credentials::SameOrigin);
+            }
             return self.start(host, req, Fetch::Preload(n));
         }
         let (style, icon) = (has("stylesheet") && !has("alternate"), has("icon"));

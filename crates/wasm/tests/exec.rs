@@ -314,6 +314,95 @@ fn narrow_fused_loads_extend_like_unfused() {
 
 /// Los saltos de vuelta cobran el presupuesto del bucle (la cabecera solo cobra al entrar): cada
 /// forma de salto se interrumpe y los bucles finitos dan el mismo resultado.
+/// Fusiones de la segunda tanda: direccion `(x << k) + C` o `x + C` en la carga, suma y
+/// comparacion con salto, y dos comparaciones al mismo destino.
+#[test]
+fn constant_base_loads_and_fused_compares() {
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let i = instance(
+        &mut s,
+        &mut h,
+        r#"(module
+            (memory 1)
+            (data (i32.const 8) "\01\80\ff\7f\10\20\30\40")
+            (func (export "arr16") (param i32) (result i32) (i32.load16_s offset=2 (i32.add (i32.shl (local.get 0) (i32.const 1)) (i32.const 6))))
+            (func (export "arr32") (param i32) (result i32) (i32.load (i32.add (i32.const 8) (i32.shl (local.get 0) (i32.const 2)))))
+            (func (export "plus") (param i32) (result i32) (i32.load8_s offset=1 (i32.add (local.get 0) (i32.const 8))))
+            (func (export "sum_gt") (param i32 i32 i32) (result i32)
+              (block $b (br_if $b (i32.gt_u (i32.add (local.get 0) (local.get 1)) (local.get 2))) (return (i32.const 0)))
+              (i32.const 1))
+            (func (export "gt_sum") (param i32 i32 i32) (result i32)
+              (block $b (br_if $b (i32.gt_u (local.get 2) (i32.add (local.get 0) (local.get 1)))) (return (i32.const 0)))
+              (i32.const 1))
+            (func (export "outside") (param i32 i32 i32) (result i32)
+              (block $b (br_if $b (i32.lt_s (local.get 0) (local.get 1))) (br_if $b (i32.gt_s (local.get 0) (local.get 2))) (return (i32.const 0)))
+              (i32.const 1)))"#,
+        &[],
+    );
+    let call = |s: &mut Store, h: &mut TestHost, n: &str, a: &[i32]| {
+        let args: Vec<Val> = a.iter().map(|x| Val::I32(*x)).collect();
+        s.call(func(s, i, n), &args, h)
+    };
+    let one = |v: i32| Ok(vec![Val::I32(v)]);
+    assert_eq!(call(&mut s, &mut h, "arr16", &[0]), one(-32767));
+    assert_eq!(call(&mut s, &mut h, "arr16", &[1]), one(0x7fff));
+    assert_eq!(call(&mut s, &mut h, "arr32", &[1]), one(0x4030_2010));
+    assert_eq!(call(&mut s, &mut h, "plus", &[1]), one(-1));
+    // La suma da la vuelta en 32 bits antes de sumar el desplazamiento.
+    assert_eq!(call(&mut s, &mut h, "plus", &[-9]).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    assert_eq!(call(&mut s, &mut h, "arr16", &[-4]).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    assert_eq!(call(&mut s, &mut h, "arr32", &[16382]).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    assert_eq!(call(&mut s, &mut h, "sum_gt", &[2, 3, 4]), one(1));
+    assert_eq!(call(&mut s, &mut h, "sum_gt", &[2, 2, 4]), one(0));
+    assert_eq!(call(&mut s, &mut h, "sum_gt", &[-1, 1, 4]), one(0));
+    assert_eq!(call(&mut s, &mut h, "gt_sum", &[2, 1, 4]), one(1));
+    assert_eq!(call(&mut s, &mut h, "gt_sum", &[2, 2, 4]), one(0));
+    for (x, want) in [(-5, 1), (0, 0), (10, 0), (11, 1)] {
+        assert_eq!(call(&mut s, &mut h, "outside", &[x, 0, 10]), one(want), "{x}");
+    }
+}
+
+/// Un bucle de mas de 65 535 instrucciones que acaba en `i32.add` + `br` se cobra entero (la
+/// fusion de los dos lleva el coste en 16 bits y no debe recortarlo).
+#[test]
+fn long_loop_ending_in_add_and_br_is_charged_in_full() {
+    fn leb(mut v: u32, out: &mut Vec<u8>) {
+        loop {
+            let b = (v & 0x7f) as u8;
+            v >>= 7;
+            if v == 0 {
+                out.push(b);
+                return;
+            }
+            out.push(b | 0x80);
+        }
+    }
+    const BODY: usize = 140_000;
+    // (param $n) (local $i $acc): block loop (br_if 1 (i >= n)) acc += 1 x BODY; i += 1; br 0
+    let mut code = vec![0x01, 0x02, 0x7f, 0x02, 0x40, 0x03, 0x40, 0x20, 0x01, 0x20, 0x00, 0x4f, 0x0d, 0x01];
+    for _ in 0..BODY {
+        code.extend([0x20, 0x02, 0x41, 0x01, 0x6a, 0x21, 0x02]);
+    }
+    code.extend([0x20, 0x01, 0x41, 0x01, 0x6a, 0x21, 0x01, 0x0c, 0x00, 0x0b, 0x0b, 0x0b]);
+    let mut body = Vec::new();
+    leb(code.len() as u32, &mut body);
+    body.extend(code);
+    let mut sec = vec![0x01];
+    sec.extend(body);
+    let mut m = b"\0asm\x01\0\0\0".to_vec();
+    m.extend([0x01, 0x05, 0x01, 0x60, 0x01, 0x7f, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01, 0x03, b'r', b'u', b'n', 0x00, 0x00, 0x0a]);
+    leb(sec.len() as u32, &mut m);
+    m.extend(sec);
+    let cm = rsm_wasm::compile(&m).expect("compila");
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let i = s.instantiate(&cm, &[], &mut h).expect("instancia");
+    // 200 vueltas de unas 140 000 instrucciones: 28 M, unas 6 consultas (una cada 4 M).
+    assert_eq!(s.call(func(&s, i, "run"), &[Val::I32(200)], &mut h), Ok(vec![]));
+    assert!(h.checks >= 6, "consultas de interrupcion: {}", h.checks);
+}
+
 #[test]
 fn back_edges_charge_the_loop_budget() {
     let mut s = Store::new();

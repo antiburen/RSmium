@@ -453,6 +453,7 @@ impl Store {
                         self.prof_pairs.entry((std::mem::discriminant(&p), std::mem::discriminant(&ins))).or_insert((0, p, ins)).0 += 1;
                     }
                     self.prof_prev = Some(ins);
+                    *self.prof_pc.entry((inst_idx as u32, fr.func, pc as u32 - 1)).or_default() += 1;
                 }
                 match ins {
                     Ins::Unreachable => trap!(Unreachable),
@@ -484,6 +485,22 @@ impl Store {
                         if op.eval(r[ix(a as u32)] as u32, imm) {
                             fuel!(cost);
                             pc = t as usize;
+                        }
+                    }
+                    Ins::BrCmpOr { op1, op2, a1, b1, a2, b2, t } => {
+                        if op1.eval(r[ix(a1 as u32)] as u32, r[ix(b1 as u32)] as u32) || op2.eval(r[ix(a2 as u32)] as u32, r[ix(b2 as u32)] as u32) {
+                            pc = t as usize;
+                        } else {
+                            pc += 1;
+                        }
+                    }
+                    Ins::I32AddBrCmp { op, d, a, b, c, t } => {
+                        let v = (r[ix(a as u32)] as u32).wrapping_add(r[ix(b as u32)] as u32);
+                        r[ix(d as u32)] = v as u64;
+                        if op.eval(v, r[ix(c as u32)] as u32) {
+                            pc = t as usize;
+                        } else {
+                            pc += 1;
                         }
                     }
                     Ins::I32AddIBr { d, a, cost, imm, t } => {
@@ -660,6 +677,25 @@ impl Store {
                         let v = [b[0], b[1]];
                         r[ix(x.v as u32)] =
                             if matches!(ins, Ins::I32Load16SAdd(_)) { i16::from_le_bytes(v) as i32 as u32 as u64 } else { u16::from_le_bytes(v) as u64 };
+                    }
+                    Ins::I32ShlAddI { d, a, sh, imm } => {
+                        r[ix(d)] = (r[ix(a)] as u32).wrapping_shl(sh as u32).wrapping_add(imm) as u64;
+                    }
+                    Ins::LoadShlI { k, sh, v, a, imm, off } => {
+                        let ea = (r[ix(a as u32)] as u32).wrapping_shl(sh as u32).wrapping_add(imm) as usize + off as usize;
+                        let n = match k {
+                            0x28 => 4,
+                            0x2e | 0x2f => 2,
+                            _ => 1,
+                        };
+                        let Some(b) = mem.get(ea..ea + n) else { trap!(MemoryOutOfBounds) };
+                        r[ix(v as u32)] = match k {
+                            0x28 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as u64,
+                            0x2c => b[0] as i8 as i32 as u32 as u64,
+                            0x2d => b[0] as u64,
+                            0x2e => i16::from_le_bytes([b[0], b[1]]) as i32 as u32 as u64,
+                            _ => u16::from_le_bytes([b[0], b[1]]) as u64,
+                        };
                     }
                     Ins::I32ShlAdd { d, a, b, sh } => {
                         r[ix(d)] = (r[ix(b)] as u32).wrapping_add((r[ix(a)] as u32).wrapping_shl(sh as u32)) as u64;

@@ -284,6 +284,9 @@ pub struct Store {
     pub(crate) prof_pairs: HashMap<(InsKind, InsKind), (u64, crate::ins::Ins, crate::ins::Ins)>,
     #[cfg(feature = "perfil")]
     pub(crate) prof_prev: Option<crate::ins::Ins>,
+    /// Veces que se ejecuto cada instruccion: (instancia, funcion, pc).
+    #[cfg(feature = "perfil")]
+    pub(crate) prof_pc: HashMap<(u32, u32, u32), u64>,
 }
 
 fn wide(t: ValType) -> bool {
@@ -616,6 +619,30 @@ impl Store {
         let mut v: Vec<(u64, String)> = self.prof.values().map(|(n, i)| (*n, format!("{i:?}"))).collect();
         v.sort_by_key(|x| std::cmp::Reverse(x.0));
         v
+    }
+
+    /// Listado de las `n` funciones con mas instrucciones ejecutadas: cada instruccion con sus
+    /// veces (feature `perfil`; para elegir fusiones a mano).
+    #[cfg(feature = "perfil")]
+    pub fn profile_listing(&self, n: usize) -> String {
+        let mut per: HashMap<(u32, u32), u64> = HashMap::new();
+        for (&(i, f, _), &c) in &self.prof_pc {
+            *per.entry((i, f)).or_default() += c;
+        }
+        let mut fs: Vec<_> = per.into_iter().collect();
+        fs.sort_by_key(|x| std::cmp::Reverse(x.1));
+        let mut out = String::new();
+        for ((i, f), total) in fs.into_iter().take(n) {
+            let Some(inst) = self.instances.get(i as usize) else { continue };
+            let cm = &inst.module;
+            let Some(code) = f.checked_sub(cm.module.num_imported_funcs).and_then(|k| cm.code.get(k as usize)) else { continue };
+            out += &format!("== funcion {f} de la instancia {i}: {total}\n");
+            for (pc, ins) in code.ins.iter().enumerate() {
+                let c = self.prof_pc.get(&(i, f, pc as u32)).copied().unwrap_or(0);
+                out += &format!("{c:>10} {pc:>5} {ins:?}\n");
+            }
+        }
+        out
     }
 
     /// Pares de instrucciones consecutivas mas frecuentes (feature `perfil`).

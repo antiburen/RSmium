@@ -451,7 +451,7 @@ fn link_preload_requests_follow_as_crossorigin_and_referrerpolicy() {
     let mut t = Test::scripted();
     t.load(
         "<!DOCTYPE html><link rel=preload as=font href=f.woff2 crossorigin><link rel=preload as=image href=i.png referrerpolicy=no-referrer>
-         <link rel=preload as=video href=v.mp4><link rel=preload as=worker href=w.js crossorigin=use-credentials><link rel=preload as=json href=d.json>
+         <link rel=preload as=video href=v.mp4><link rel=preload as=worker href=w.js crossorigin=use-credentials><link rel=preload as=worker href=w2.js><link rel=preload as=json href=d.json>
          <link rel=preload as=style href=s.css><link rel=preload as=document href=no.html><link rel=preload as=desconocido href=no.bin>",
     );
     t.settle();
@@ -466,6 +466,7 @@ fn link_preload_requests_follow_as_crossorigin_and_referrerpolicy() {
         ("i.png", Destination::Image, RequestMode::NoCors, Credentials::Include, Some(ReferrerPolicy::NoReferrer)),
         ("v.mp4", Destination::Media, RequestMode::NoCors, Credentials::Include, None),
         ("w.js", Destination::Worker, RequestMode::Cors, Credentials::Include, None),
+        ("w2.js", Destination::Worker, RequestMode::SameOrigin, Credentials::SameOrigin, None),
         ("d.json", Destination::Empty, RequestMode::NoCors, Credentials::Include, None),
         ("s.css", Destination::Style, RequestMode::NoCors, Credentials::Include, None),
     ];
