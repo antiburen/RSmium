@@ -32,6 +32,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod csp;
+
 /// Espera maxima del primer pintado por las hojas de estilo.
 const PAINT_BLOCK: Duration = Duration::from_secs(5);
 /// Heap de scripts a partir del cual compensa compactarlo.
@@ -50,7 +52,11 @@ enum DocKind {
     Image,
 }
 
+/// Listas de la CSP con las que sale una peticion (para sus redirecciones).
+type CspLists = Vec<Vec<String>>;
+
 /// A que pertenece una peticion en curso.
+#[derive(Clone)]
 pub(crate) enum Fetch {
     /// Peticion de un script: su identificador en la ventana, si retrasa `load` (es de un
     /// `<script src>`) y el `integrity` que debe cumplir.
@@ -78,6 +84,8 @@ struct Loading {
     url: Rc<str>,
     media: Option<String>,
     integrity: Option<String>,
+    /// El `nonce` de su `<link>` (para `style-src`).
+    nonce: String,
 }
 
 pub(crate) struct Doc {
@@ -140,7 +148,7 @@ pub(crate) struct Doc {
     pub(crate) fetches: HashMap<RequestId, Fetch>,
     /// `connect-src` de las peticiones de scripts que aun no salieron, por su numero en la ventana.
     pub(crate) script_csp: HashMap<u64, Vec<Vec<String>>>,
-    queue: VecDeque<(FetchRequest, Fetch)>,
+    queue: VecDeque<(FetchRequest, Fetch, Option<CspLists>)>,
     buffers: HashMap<RequestId, (ResponseHead, Vec<u8>)>,
     /// Recursos pedidos y terminados, para el progreso.
     counts: (u32, u32),
@@ -459,12 +467,14 @@ impl Page {
 
     /// El anfitrion no siguio una redireccion de la peticion `id` por la CSP (`connect-src`);
     /// `blocked` es el origen del destino. Despues llega su [`Page::fetch_end`].
-    pub fn fetch_blocked(&mut self, _host: &mut dyn Host, id: RequestId, blocked: &str) {
-        if let Some(d) = &mut self.doc
-            && let Some(Fetch::Script(sid, ..)) = d.fetches.get(&id)
-        {
-            let sid = *sid;
-            d.js(|w| w.fetch_blocked(sid, blocked));
+    pub fn fetch_blocked(&mut self, host: &mut dyn Host, id: RequestId, blocked: &str) {
+        let Some(d) = &mut self.doc else { return };
+        match d.fetches.get(&id).cloned() {
+            Some(Fetch::Script(sid, ..)) => {
+                d.js(|w| w.fetch_blocked(sid, blocked));
+            }
+            Some(what) => d.redirect_blocked(host, &what, blocked),
+            None => {}
         }
     }
 
@@ -473,7 +483,7 @@ impl Page {
     /// bloquea lo niega. `directive`: la que se nombra en el aviso.
     pub fn csp_allows(&mut self, host: &mut dyn Host, directive: &'static str, names: &[&str], url: &str) -> bool {
         let (Some(d), Ok(u)) = (&mut self.doc, Url::parse(url)) else { return true };
-        d.csp_allows(host, directive, names, &u)
+        d.csp_allows(host, directive, names, &u, "")
     }
 
     pub fn fetch_end(&mut self, host: &mut dyn Host, id: RequestId, ok: bool) {
@@ -699,6 +709,7 @@ impl Page {
             (self.env.waker)();
         }
         d.start_wanted(host);
+        d.judge_shadow_styles(host);
         if !self.env.visible {
             return;
         }
@@ -1014,32 +1025,6 @@ impl Doc {
         }
     }
 
-    /// Comprueba `url` con la directiva efectiva `names` (p. ej. `["img-src", "default-src"]`) de
-    /// las politicas del documento, tambien sin scripts, y avisa de cada una que lo niega (con
-    /// scripts, `securitypolicyviolation`; sin ellos, la consola). Las de solo aviso no bloquean.
-    pub(crate) fn csp_allows(&mut self, host: &mut dyn Host, directive: &'static str, names: &[&str], url: &Url) -> bool {
-        if self.csp_policies.is_empty() {
-            return true;
-        }
-        let (allowed, notices) = {
-            let verdict = rsm_webapi::csp_evaluate(&self.csp_policies, |p| p.allows(names, url, &self.url));
-            let notices: Vec<(String, bool)> =
-                verdict.violated.iter().map(|p| (p.text().to_string(), p.disposition() == rsm_webapi::CspDisposition::Report)).collect();
-            (verdict.allowed, notices)
-        };
-        for (original, report_only) in notices {
-            if self.dom.scripted() {
-                self.js(|w| w.report_csp(directive, url.as_str(), &original, report_only));
-            } else {
-                let prefix = if report_only { "[Report Only] " } else { "" };
-                let msg =
-                    format!("{prefix}Refused to load '{}' because it violates the following Content Security Policy directive: \"{directive}\".", url.as_str());
-                host.console(ConsoleLevel::Error, &msg, "", 0);
-            }
-        }
-        allowed
-    }
-
     /// Cabecera con la que se puede volver a crear el documento.
     fn head(&self) -> ResponseHead {
         let headers = self
@@ -1057,6 +1042,7 @@ impl Doc {
     }
 
     fn begin(&mut self, host: &mut dyn Host, head: &ResponseHead) {
+        self.sync_style_csp();
         if let Some(r) = head.header("refresh") {
             self.set_refresh(r);
         }
@@ -1283,6 +1269,9 @@ impl Doc {
     /// Un elemento entro en el documento: lo que carga o registra segun su etiqueta.
     /// `scripted` indica que lo inserto (o lo cambio) un script.
     pub(crate) fn element_added(&mut self, host: &mut dyn Host, n: NodeId, scripted: bool) {
+        if self.dom.doc().element(n).is_some_and(|e| e.attr("style").is_some()) {
+            self.check_style_attr(host, n);
+        }
         let doc = self.dom.doc();
         let Some(e) = doc.element(n) else { return };
         if e.namespace != Namespace::Html {
@@ -1299,7 +1288,7 @@ impl Doc {
                     // Decide el primero, tambien si la CSP (`base-uri`, sin respaldo de
                     // `default-src`) lo niega: entonces se queda la URL del documento.
                     self.base_set = true;
-                    if self.csp_allows(host, "base-uri", BASE_URI, &u) {
+                    if self.csp_allows(host, "base-uri", BASE_URI, &u, "") {
                         self.view.set_base(&u);
                         self.base = u;
                     }
@@ -1315,6 +1304,7 @@ impl Doc {
                     if head && !scripted {
                         // Tambien sin scripts: la CSP rige lo que pide el motor.
                         self.csp_policies.extend(rsm_webapi::CspPolicy::parse_list(&content));
+                        self.sync_style_csp();
                         self.js(move |w| w.add_csp(&content));
                     }
                 } else if e.attr("name").is_some_and(|h| trim(h).eq_ignore_ascii_case("referrer")) {
@@ -1392,10 +1382,23 @@ impl Doc {
                 let css = e.attr("type").is_none_or(|t| matches!(&*trim(t).to_ascii_lowercase(), "" | "text/css"));
                 let text = doc.text_content(n);
                 if css && (!text.trim().is_empty() || self.dom.scripted()) {
-                    let media = e.attr("media").map(str::to_string);
+                    let (media, nonce) = (e.attr("media").map(str::to_string), e.attr("nonce").unwrap_or("").to_string());
+                    if !text.trim().is_empty() && !self.inline_style_allowed(host, false, &nonce, &text) {
+                        return;
+                    }
                     let slot = self.slot(Some(n), None, media.clone());
                     let url: Rc<str> = self.base.as_str().into();
-                    let id = self.new_loading(Loading { slot: Some(slot), parent: None, sheet: None, pending: 0, depth: 0, url, media, integrity: None });
+                    let id = self.new_loading(Loading {
+                        slot: Some(slot),
+                        parent: None,
+                        sheet: None,
+                        pending: 0,
+                        depth: 0,
+                        url,
+                        media,
+                        integrity: None,
+                        nonce: String::new(),
+                    });
                     self.parse_sheet(host, id, &text);
                 }
             }
@@ -1475,7 +1478,8 @@ impl Doc {
                     }
                     continue;
                 }
-                Found::Sheet { href, media, cors } => {
+                Found::Sheet { href, media, cors, nonce } => {
+                    nonce_of = nonce;
                     if media.as_deref().is_some_and(|m| !MediaList::parse_str(m).matches(self.view.styles.device())) {
                         continue;
                     }
@@ -1500,20 +1504,9 @@ impl Doc {
                 // Como los pide la ventana (ver `rsm_webapi`).
                 req.credentials = Credentials::SameOrigin;
             }
-            // Un script adelantado lleva su `script-src` (cabeceras y `<meta>`) para las
-            // redirecciones; de las politicas con nonce o `'strict-dynamic'`, nada (no se sabe su
-            // nonce: la ventana comprueba la URL final antes de ejecutarlo).
-            // Un script que la CSP del documento negaria a su elemento (sin su nonce, o por
-            // `'strict-dynamic'`, que no admite los del parser sin nonce) no se adelanta: la
-            // peticion misma podria filtrar datos.
-            let lists = if dest == Destination::Script {
-                match self.preload_script_lists(&url, &nonce_of) {
-                    Some(l) => l,
-                    None => continue,
-                }
-            } else {
-                Vec::new()
-            };
+            // Sale con las listas de la CSP que llevaria su elemento, para las redirecciones; lo
+            // que la CSP negaria al elemento no se adelanta.
+            let Some(lists) = self.preload_lists(dest, &url, &nonce_of) else { continue };
             let id = if lists.is_empty() { host.fetch(req.clone()) } else { host.fetch_csp(req.clone(), lists.clone()) };
             if let Some(t) = perf_initiator(dest) {
                 let url = req.url.clone();
@@ -1521,23 +1514,6 @@ impl Doc {
             }
             self.preloads.push(Preload { req, lists, id, head: None, body: Vec::new(), done: None, timing: None, body_timing: None });
         }
-    }
-
-    /// `script-src` con el que sale un script adelantado con `nonce` (las mismas listas que llevaria
-    /// su elemento), o `None` si la CSP del documento se lo negaria y no hay que pedirlo. Con mas
-    /// politicas de las que caben en el mensaje, una lista vacia (lo niega todo).
-    fn preload_script_lists(&self, url: &Url, nonce: &str) -> Option<Vec<Vec<String>>> {
-        // Las del documento y las de `<meta>` que el escaner vio antes que el parser (sin repetir
-        // las que el parser ya puso: el escaner tambien ve lo que el parser ya leyo). Una de solo
-        // aviso con el mismo texto no es la misma.
-        let seen = |p: &rsm_webapi::CspPolicy| !self.csp_policies.iter().any(|q| q.text() == p.text() && q.disposition() == p.disposition());
-        let enforcing =
-            || self.csp_policies.iter().chain(self.scan_csp.iter().filter(|p| seen(p))).filter(|p| p.disposition() == rsm_webapi::CspDisposition::Enforce);
-        if !enforcing().all(|p| p.allows_url(url, &self.url, nonce, true)) {
-            return None;
-        }
-        let lists: Vec<Vec<String>> = enforcing().filter_map(|p| p.script_url_list(nonce)).map(<[String]>::to_vec).collect();
-        Some(if lists.len() > 8 { vec![Vec::new()] } else { lists })
     }
 
     /// Cancela y olvida lo adelantado que nadie reclamo.
@@ -1608,14 +1584,27 @@ impl Doc {
         true
     }
 
-    /// Pide un recurso, o lo deja en cola si ya hay demasiados en curso.
+    /// Pide un recurso, o lo deja en cola si ya hay demasiados en curso. Lo que niega la CSP
+    /// termina como un fallo de red, sin salir.
     pub(crate) fn start(&mut self, host: &mut dyn Host, req: FetchRequest, what: Fetch) {
         self.counts.0 += 1;
-        // Su `connect-src`, si es de un script (y no se queda en la tabla si no llega a salir).
+        // Las listas de la CSP con las que sale: las de un script las dio la ventana.
         let csp = match &what {
             Fetch::Script(sid, ..) => self.script_csp.remove(sid),
-            _ => None,
+            _ => match self.resource_csp(host, &req, &what) {
+                Ok(l) => l,
+                Err(()) => {
+                    let id = RequestId::MAX - self.counts.0;
+                    self.fetches.insert(id, what);
+                    return self.end(host, id, false);
+                }
+            },
         };
+        self.launch(host, req, what, csp);
+    }
+
+    /// Pide un recurso ya juzgado por la CSP (sale con `csp`, sus listas).
+    fn launch(&mut self, host: &mut dyn Host, req: FetchRequest, what: Fetch, csp: Option<CspLists>) {
         if self.asked.len() < 4096 {
             self.asked.insert(req.url.as_str().into());
         }
@@ -1647,10 +1636,7 @@ impl Doc {
             return;
         }
         if self.fetches.len() >= MAX_FETCHES {
-            if let (Some(lists), Fetch::Script(sid, ..)) = (csp, &what) {
-                self.script_csp.insert(*sid, lists);
-            }
-            self.queue.push_back((req, what));
+            self.queue.push_back((req, what, csp));
             return;
         }
         // El icono de la pagina lo pide el navegador para si: no es un recurso del documento.
@@ -1896,9 +1882,8 @@ impl Doc {
     /// Lanza las peticiones que esperaban turno.
     fn next_queued(&mut self, host: &mut dyn Host) {
         while self.fetches.len() < MAX_FETCHES {
-            let Some((req, what)) = self.queue.pop_front() else { break };
-            self.counts.0 -= 1;
-            self.start(host, req, what);
+            let Some((req, what, csp)) = self.queue.pop_front() else { break };
+            self.launch(host, req, what, csp);
         }
     }
 
@@ -2031,6 +2016,7 @@ impl Doc {
         let css = e.attr("type").is_none_or(|t| matches!(&*trim(t).to_ascii_lowercase(), "" | "text/css"));
         let disabled = e.attr("disabled").is_some();
         let (media, integrity) = (e.attr("media").map(str::to_string), e.attr("integrity").map(str::to_string));
+        let nonce = e.attr("nonce").unwrap_or("").to_string();
         if style {
             if !css || disabled || self.sheets >= MAX_SHEETS {
                 return;
@@ -2041,8 +2027,17 @@ impl Doc {
             }
             self.sheets += 1;
             let slot = self.slot(Some(n), Some(url.as_str().to_string()), media.clone());
-            let id =
-                self.new_loading(Loading { slot: Some(slot), parent: None, sheet: None, pending: 0, depth: 0, url: url.as_str().into(), media, integrity });
+            let id = self.new_loading(Loading {
+                slot: Some(slot),
+                parent: None,
+                sheet: None,
+                pending: 0,
+                depth: 0,
+                url: url.as_str().into(),
+                media,
+                integrity,
+                nonce,
+            });
             let req = self.request(url.as_str(), Destination::Style, cors.as_deref(), policy.as_deref());
             self.start(host, req, Fetch::Sheet(id));
         } else if icon && self.icon.is_none() {
@@ -2087,6 +2082,7 @@ impl Doc {
                 url: u.as_str().into(),
                 media: None,
                 integrity: None,
+                nonce: String::new(),
             });
             let req = self.request(u.as_str(), Destination::Style, None, None);
             self.start(host, req, Fetch::Sheet(child));

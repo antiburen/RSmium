@@ -314,6 +314,8 @@ pub enum Destination {
     Script,
     /// Modulo ES (o JSON): como `Script`, pero no retrasa por si mismo el evento `load`.
     Module,
+    /// Script principal de un worker clasico (`worker-src`).
+    Worker,
     Style,
     Image,
     Document,
@@ -833,6 +835,17 @@ pub trait Host {
     /// Cambio un atributo; `old` es el valor anterior.
     fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>) {
         let _ = (doc, node, name, old);
+    }
+    /// El atributo `style` de `node` va a pasar a ser `text` por el CSSOM (`el.style`): la CSP no
+    /// lo rige (a un `setAttribute`, si).
+    fn cssom_style(&mut self, node: NodeId, text: &str) {
+        let _ = (node, text);
+    }
+    /// El atributo `style` actual de `node` se aplica (no lo nego la CSP): si no, el CSSOM
+    /// empieza sin sus declaraciones, como en Chrome (no las blanquea al escribir otra).
+    fn style_attr_applied(&mut self, doc: &Document, node: NodeId) -> bool {
+        let _ = (doc, node);
+        true
     }
     /// Cambio el texto de un nodo de caracteres hijo de `parent`.
     fn text_changed(&mut self, doc: &Document, parent: NodeId) {

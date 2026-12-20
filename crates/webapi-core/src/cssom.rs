@@ -77,8 +77,8 @@ fn opts(cx: &Cx) -> ParseOptions {
 }
 
 fn inline_block(cx: &Cx, n: NodeId) -> DeclarationBlock {
-    let text = crate::domcore::get_attr(&cx.doc(), n, "style").unwrap_or_default();
-    DeclarationBlock::parse(&rsm_css::svg::preprocess(&text), &opts(cx))
+    let text = if cx.with_host(|h, d| h.style_attr_applied(d, n)) { crate::domcore::get_attr(&cx.doc(), n, "style") } else { None };
+    DeclarationBlock::parse(&rsm_css::svg::preprocess(&text.unwrap_or_default()), &opts(cx))
 }
 
 /// Texto de un bloque como lo ven los scripts: las propiedades de SVG con su nombre.
@@ -167,7 +167,11 @@ fn block_of(cx: &Cx, s: &StyleData) -> Option<DeclarationBlock> {
 }
 fn write_block(cx: &Cx, rt: &mut Runtime, s: &StyleData, b: &DeclarationBlock) -> Res<()> {
     match s {
-        StyleData::Inline(n) => crate::domcore::set_attribute(cx, rt, *n, None, None, "style", &b.css_text()),
+        StyleData::Inline(n) => {
+            let text = b.css_text();
+            cx.with_host(|h, _| h.cssom_style(*n, &text));
+            crate::domcore::set_attribute(cx, rt, *n, None, None, "style", &text)
+        }
         StyleData::Rule { sheet, path } => {
             let p = path.clone();
             let nb = b.clone();
@@ -254,6 +258,7 @@ pub(crate) fn style_mixin(c: Cls) -> Cls {
         |cx, rt, call| {
             let n = crate::element::this_element(cx, rt, call)?;
             let v = arg_str(cx, rt, call, 0)?;
+            cx.with_host(|h, _| h.cssom_style(n, &v));
             crate::domcore::set_attribute(cx, rt, n, None, None, "style", &v)?;
             UNDEF
         },

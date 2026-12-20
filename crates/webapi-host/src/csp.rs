@@ -54,7 +54,17 @@ impl Policy {
     }
     /// `url` cumple las fuentes de la primera directiva de `names` (sin ella, no restringe).
     pub fn allows(&self, names: &[&str], url: &Url, doc: &Url) -> bool {
-        self.effective(names).is_none_or(|l| l.iter().any(|s| source_matches(s, url, doc)))
+        self.allows_nonced(names, url, doc, "")
+    }
+    /// Como [`Policy::allows`], para un elemento con `nonce` (una hoja de estilo): si la lista lo
+    /// nombra, pasa sin mirar la URL.
+    pub fn allows_nonced(&self, names: &[&str], url: &Url, doc: &Url, nonce: &str) -> bool {
+        self.url_list(names, nonce).is_none_or(|l| l.iter().any(|s| source_matches(s, url, doc)))
+    }
+    /// Fuentes con las que se juzga por su URL (y la de cada redireccion) un recurso de `names`
+    /// con `nonce`: `None` si no restringe o si su nonce lo admite.
+    pub fn url_list(&self, names: &[&str], nonce: &str) -> Option<&[String]> {
+        self.effective(names).filter(|l| !Self::nonce_ok(l, nonce))
     }
 }
 
@@ -139,7 +149,7 @@ impl Policy {
     fn nonce_ok(list: &[String], nonce: &str) -> bool {
         !nonce.is_empty() && list.iter().any(|s| s.strip_prefix("'nonce-").and_then(|x| x.strip_suffix('\'')) == Some(nonce))
     }
-    fn hash_ok(list: &[String], source: &str, host: &mut dyn Host) -> bool {
+    fn hash_ok(list: &[String], source: &str, digest: &mut dyn FnMut(DigestAlgorithm, &[u8]) -> Option<Vec<u8>>) -> bool {
         for s in list {
             let Some(inner) = s.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) else { continue };
             let (alg, want) = match inner.split_once('-') {
@@ -148,7 +158,7 @@ impl Policy {
                 Some(("sha512", v)) => (DigestAlgorithm::Sha512, v),
                 _ => continue,
             };
-            if let Some(h) = host.digest(alg, source.as_bytes()) {
+            if let Some(h) = digest(alg, source.as_bytes()) {
                 let got = base64(&h);
                 let norm = |x: &str| x.replace('-', "+").replace('_', "/").trim_end_matches('=').to_string();
                 if norm(&got) == norm(want) {
@@ -171,23 +181,38 @@ impl Policy {
         if kind == Kind::Element && Self::nonce_ok(list, nonce) {
             return true;
         }
-        if (kind == Kind::Element || Self::has(list, "'unsafe-hashes'")) && Self::hash_ok(list, source, host) {
+        if (kind == Kind::Element || Self::has(list, "'unsafe-hashes'")) && Self::hash_ok(list, source, &mut |a, d| host.digest(a, d)) {
             return true;
         }
         // Con nonce, hash o strict-dynamic, 'unsafe-inline' se ignora.
         Self::has(list, "'unsafe-inline'") && !Self::has_nonce_or_hash(list) && !Self::has(list, "'strict-dynamic'")
     }
 
+    /// Estilo en linea: un `<style>` (`attr` falso, con su `nonce`) o un atributo `style` (solo
+    /// con hash y `'unsafe-hashes'`). `digest`: el resumen de su texto, para los hashes.
+    pub fn allows_inline_style(&self, attr: bool, nonce: &str, source: &str, digest: &mut dyn FnMut(DigestAlgorithm, &[u8]) -> Option<Vec<u8>>) -> bool {
+        let Some(list) = self.effective(if attr { STYLE_ATTR } else { STYLE }) else { return true };
+        if !attr && Self::nonce_ok(list, nonce) {
+            return true;
+        }
+        if (!attr || Self::has(list, "'unsafe-hashes'")) && Self::hash_ok(list, source, digest) {
+            return true;
+        }
+        Self::has(list, "'unsafe-inline'") && !Self::has_nonce_or_hash(list)
+    }
+
     /// Script de un worker: `worker-src`, con `child-src`, `script-src` y `default-src` de respaldo.
     /// Las URL `blob:` y `data:` solo pasan si la lista nombra su esquema.
     pub fn allows_worker(&self, url: &Url, doc: &Url) -> bool {
-        let order = ["worker-src", "child-src", "script-src", "default-src"];
-        let Some(list) = order.iter().find_map(|d| self.directives.iter().find(|(n, _)| n == d).map(|x| x.1.as_slice())) else { return true };
-        if matches!(url.scheme(), "blob" | "data") {
-            let want = format!("{}:", url.scheme());
-            return list.iter().any(|s| s.eq_ignore_ascii_case(&want));
-        }
-        list.iter().any(|s| source_matches(s, url, doc))
+        self.worker_list().is_none_or(|l| l.iter().any(|s| source_matches(s, url, doc)))
+    }
+
+    /// La lista que juzga la URL del script de un worker (y sus redirecciones): `None` sin
+    /// directiva o si lleva `'strict-dynamic'`. CSP3 (comprobacion previa de las directivas de
+    /// scripts, que `worker-src` tambien hace): lo que no inserta el parser, como un worker, se
+    /// admite con `'strict-dynamic'`; los nonces no cuentan (un worker no lleva).
+    pub fn worker_list(&self) -> Option<&[String]> {
+        self.effective(WORKER).filter(|l| !Self::has(l, "'strict-dynamic'"))
     }
 
     /// Conexiones de red de la pagina (`WebSocket`): `connect-src`, con `default-src` de respaldo.
@@ -232,6 +257,11 @@ fn source_matches(src: &str, url: &Url, doc: &Url) -> bool {
 fn source_matches_with(src: &str, url: &Url, doc: &Url, paths: bool) -> bool {
     let s = src.to_ascii_lowercase();
     if s == "'none'" {
+        return false;
+    }
+    // CSP3 (como Chrome): `'self'` y `*` no admiten los esquemas locales; solo una fuente que
+    // nombre el esquema (`blob:`, `data:`, `filesystem:`).
+    if matches!(url.scheme(), "blob" | "data" | "filesystem") && (s == "'self'" || s == "*") {
         return false;
     }
     if s == "'self'" {
@@ -334,12 +364,40 @@ fn base64(data: &[u8]) -> String {
 pub const CONNECT: &[&str] = &["connect-src", "default-src"];
 pub const SCRIPT: &[&str] = &["script-src-elem", "script-src", "default-src"];
 pub const WORKER: &[&str] = &["worker-src", "child-src", "script-src", "default-src"];
+/// Imagenes, hojas de estilo externas y fuentes que pide el motor.
+pub const IMG: &[&str] = &["img-src", "default-src"];
+pub const STYLE: &[&str] = &["style-src-elem", "style-src", "default-src"];
+pub const FONT: &[&str] = &["font-src", "default-src"];
+/// Audio y video.
+pub const MEDIA: &[&str] = &["media-src", "default-src"];
+/// Atributos `style`.
+pub const STYLE_ATTR: &[&str] = &["style-src-attr", "style-src", "default-src"];
 
 /// Politicas, fuentes por politica y longitud de fuente que caben en una peticion al
 /// integrador (los topes del mensaje).
 const MAX_LISTS: usize = 8;
 const MAX_SOURCES: usize = 64;
 const MAX_SOURCE: usize = 256;
+
+/// Directiva con la que se avisa de una peticion de `destination` que se nego, y los nombres
+/// de su directiva efectiva.
+pub fn destination_directive(destination: crate::host::Destination) -> (&'static str, &'static [&'static str]) {
+    use crate::host::Destination as D;
+    match destination {
+        D::Script | D::Module => ("script-src-elem", SCRIPT),
+        D::Worker => ("worker-src", WORKER),
+        D::Style => ("style-src-elem", STYLE),
+        D::Image => ("img-src", IMG),
+        D::Empty | D::Document => ("connect-src", CONNECT),
+    }
+}
+
+/// Lo que se nombra (`blockedURI`) de algo negado que llega del navegador: solo su origen, y
+/// solo de una URL de red.
+pub fn blocked_origin(blocked: &str) -> Option<Url> {
+    let u = Url::parse(blocked).ok().filter(|u| matches!(u.scheme(), "http" | "https" | "ws" | "wss"))?;
+    Url::parse(&u.origin().serialize()).ok()
+}
 
 /// Las listas que da `pick` de cada politica que bloquea (las de solo aviso no se mandan: el
 /// integrador no debe bloquear con ellas), dentro de los topes del mensaje. Quitar fuentes (o
@@ -365,6 +423,7 @@ pub fn violation_message(directive: &str, blocked: &str, report_only: bool) -> S
     let prefix = if report_only { "[Report Only] " } else { "" };
     let what = match (directive, blocked) {
         ("script-src-attr", "inline") => "execute inline event handler".to_string(),
+        (d, "inline") if d.starts_with("style-src") => "apply inline style".to_string(),
         (_, "inline") => "execute inline script".to_string(),
         (_, "eval") => "evaluate a string as JavaScript".to_string(),
         (_, "wasm-eval") => "compile or instantiate WebAssembly module".to_string(),
@@ -399,6 +458,23 @@ mod tests {
         assert!(p.allows_eval() && p.allows_wasm());
         let p = Policy::parse("default-src 'self' 'wasm-unsafe-eval'");
         assert!(!p.allows_eval() && p.allows_wasm());
+    }
+
+    /// `'self'` y `*` no admiten `blob:`, `data:` ni `filesystem:` (aunque una `blob:` tenga el
+    /// origen del documento); una fuente con el esquema, si.
+    #[test]
+    fn local_schemes_need_their_name() {
+        let doc = Url::parse("https://a.test/p").unwrap();
+        for u in ["blob:https://a.test/0b1c", "data:image/png,x", "filesystem:https://a.test/temporary/f"] {
+            let url = Url::parse(u).unwrap();
+            for src in ["'self'", "*"] {
+                assert!(!source_matches(src, &url, &doc), "{src} {u}");
+            }
+            assert!(source_matches(&format!("{}:", url.scheme()), &url, &doc), "{u}");
+        }
+        let p = Policy::parse("img-src 'self' *");
+        assert!(!p.allows(IMG, &Url::parse("blob:https://a.test/0b1c").unwrap(), &doc));
+        assert!(p.allows(IMG, &Url::parse("https://a.test/i.png").unwrap(), &doc));
     }
 
     /// Una cabecera con varias politicas separadas por comas: cada una cuenta.

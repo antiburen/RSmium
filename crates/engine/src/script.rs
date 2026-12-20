@@ -79,6 +79,9 @@ pub(crate) struct Queue {
     pub removed: bool,
     /// Elementos cuyo texto cambio.
     pub texts: Vec<NodeId>,
+    /// Elementos cuyo atributo `style` cambio un script (lo juzga la CSP; el que pone el CSSOM ya
+    /// queda admitido).
+    pub style_attrs: Vec<NodeId>,
     /// Controles cuyo valor o marca cambiaron los scripts.
     pub controls: Vec<NodeId>,
     pub focus: Option<Option<NodeId>>,
@@ -975,7 +978,20 @@ impl w::Host for Bridge {
             }
             return;
         }
+        if name == "style" {
+            let mut q = self.q.borrow_mut();
+            if q.style_attrs.len() < MAX_QUEUED {
+                q.style_attrs.push(node);
+            }
+        }
         self.view((), |v, _| v.attribute_changed(doc, node, name, old));
+    }
+    fn cssom_style(&mut self, node: NodeId, text: &str) {
+        self.view((), |v, _| v.styles.admit_style_attr(node, Some(text)));
+    }
+    fn style_attr_applied(&mut self, doc: &Document, node: NodeId) -> bool {
+        let text = doc.attr(node, "style").unwrap_or("");
+        self.view(true, |v, _| v.styles.style_attr_admitted(node, text))
     }
     fn text_changed(&mut self, doc: &Document, parent: NodeId) {
         self.view((), |v, _| v.text_changed(doc, parent));
@@ -1133,6 +1149,7 @@ pub(crate) fn fetch_request(r: &w::FetchRequest) -> host::FetchRequest {
         url: r.url.clone(),
         destination: match r.destination {
             w::Destination::Script | w::Destination::Module => host::Destination::Script,
+            w::Destination::Worker => host::Destination::Worker,
             w::Destination::Style => host::Destination::Style,
             w::Destination::Image => host::Destination::Image,
             w::Destination::Empty | w::Destination::Document => host::Destination::Empty,

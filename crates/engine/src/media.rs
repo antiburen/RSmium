@@ -676,6 +676,13 @@ impl Doc {
         for o in orders {
             match o {
                 Order::Open { player, node, url, cors, mime } => {
+                    // `media-src`, tambien de un `MediaSource`: lo negado falla como una fuente
+                    // que no se puede usar.
+                    let Some(lists) = self.media_csp(host, &url) else {
+                        let error = Update::Error { code: 4, message: "Content Security Policy (media-src)".into() };
+                        self.media_event(player, MediaUpdate::State(error));
+                        continue;
+                    };
                     // Una URL `blob:` puede ser de un `MediaSource` de la pagina: no hay red.
                     let mse = url.starts_with("blob:") && self.dom.scripted() && self.js(|w| w.media_source_attach(&url, node)).unwrap_or(false);
                     if mse {
@@ -684,7 +691,7 @@ impl Doc {
                         }
                         host.media_open_mse(player);
                     } else {
-                        host.media_open(player, &url, cors, &mime);
+                        host.media_open_csp(player, &url, cors, &mime, lists);
                     }
                 }
                 Order::Command(p, c) => host.media_command(p, c),

@@ -76,18 +76,21 @@ pub(crate) fn renderer_headers<N: AsRef<str>, V: AsRef<str>>(all: impl Iterator<
 
 /// Listas de la CSP de una peticion: las de las cabeceras del documento para su destino mas
 /// las que manda el renderer. De los scripts solo cuentan las politicas sin nonces ni
-/// `'strict-dynamic'`: las demas admiten URL que el navegador no puede juzgar.
+/// `'strict-dynamic'`, y de las hojas de estilo las sin nonces (alli `'strict-dynamic'` no hace
+/// nada): las demas admiten URL que el navegador no puede juzgar (la del elemento con su nonce;
+/// el renderer manda entonces las suyas).
 pub(crate) fn lists(headers: &[String], dest: Destination, from_renderer: Vec<Vec<String>>) -> Vec<Vec<String>> {
     let names = directive(dest);
     let mut out = Vec::new();
     for p in headers.iter().flat_map(|h| CspPolicy::parse_list(h)) {
         let Some(list) = p.effective(names) else { continue };
-        if dest == Destination::Script
-            && list.iter().any(|s| {
-                let s = s.to_ascii_lowercase();
-                s.starts_with("'nonce-") || s == "'strict-dynamic'"
-            })
-        {
+        // Un worker no lleva nonce; con `'strict-dynamic'` se admite (CSP3), como un script que
+        // no inserta el parser.
+        let skip = |s: &String| {
+            let s = s.to_ascii_lowercase();
+            (s.starts_with("'nonce-") && dest != Destination::Worker) || (s == "'strict-dynamic'" && matches!(dest, Destination::Script | Destination::Worker))
+        };
+        if matches!(dest, Destination::Script | Destination::Style | Destination::Worker) && list.iter().any(skip) {
             continue;
         }
         out.push(list.to_vec());
@@ -113,15 +116,14 @@ pub(crate) fn redirect_check(lists: Vec<Vec<String>>, own: Url, blocked: Arc<Mut
     }))
 }
 
-/// La peticion de un reproductor (`media-src`): negada con la cabecera, o con sus redirecciones
-/// comprobadas. `own`: la URL del documento.
+/// La peticion de un reproductor (`media-src`): negada con sus listas (ver [`lists`]), o con sus
+/// redirecciones comprobadas. `own`: la URL del documento.
 pub(crate) fn media(
     req: Result<rsm_net::Request, crate::host::broker::Reject>,
-    headers: &[String],
+    lists: Vec<Vec<String>>,
     own: Url,
 ) -> Result<rsm_net::Request, crate::host::broker::Reject> {
     let mut r = req?;
-    let lists = lists(headers, Destination::Media, Vec::new());
     if lists.is_empty() {
         return Ok(r);
     }
@@ -199,9 +201,39 @@ mod tests {
         // Scripts: las politicas con nonce o 'strict-dynamic' no se juzgan aqui.
         let n = vec!["script-src 'nonce-x' https://ok.test".to_string(), "script-src 'strict-dynamic'".to_string()];
         assert!(lists(&n, Destination::Script, Vec::new()).is_empty());
+        // Hojas de estilo igual: un `<link nonce>` que la politica admite no se niega aqui.
+        let s = vec!["style-src 'nonce-x'".to_string()];
+        assert!(lists(&s, Destination::Style, Vec::new()).is_empty());
+        // 'strict-dynamic' no cambia nada en las hojas: el navegador las sigue juzgando.
+        let sd = vec!["default-src 'self' 'strict-dynamic'".to_string()];
+        assert!(!allowed(&lists(&sd, Destination::Style, Vec::new()), &other, &own));
+        assert!(lists(&sd, Destination::Script, Vec::new()).is_empty());
+        // Workers: con 'strict-dynamic' se admiten (CSP3); un nonce no los admite.
+        let sdw = vec!["script-src 'nonce-x' 'strict-dynamic'".to_string()];
+        assert!(lists(&sdw, Destination::Worker, Vec::new()).is_empty());
+        let nw = vec!["worker-src 'nonce-x'".to_string()];
+        assert!(!allowed(&lists(&nw, Destination::Worker, Vec::new()), &other, &own));
+        // Las imagenes no llevan nonce: esa politica las sigue negando.
+        let dn = vec!["default-src 'nonce-x'".to_string()];
+        assert!(!allowed(&lists(&dn, Destination::Image, Vec::new()), &other, &own));
         // Varias politicas en una cabecera, separadas por comas: cada una cuenta.
         let c = vec!["connect-src *, img-src 'none'".to_string()];
         assert!(!allowed(&lists(&c, Destination::Image, Vec::new()), &u("https://a.test/i"), &own));
+    }
+
+    /// Medios: las listas de `<meta>` que manda el renderer se suman a las de las cabeceras y
+    /// solo restringen; lo admitido sale con la comprobacion de sus redirecciones.
+    #[test]
+    fn media_adds_the_renderers_lists() {
+        let own = u("https://a.test/");
+        let req = |s: &str| Ok(rsm_net::Request::get(u(s)));
+        let h = vec!["media-src https://a.test https://b.test".to_string()];
+        let meta = vec![vec!["https://a.test".to_string()]];
+        assert!(media(req("https://b.test/v.mp4"), lists(&h, Destination::Media, Vec::new()), own.clone()).is_ok());
+        assert!(media(req("https://b.test/v.mp4"), lists(&h, Destination::Media, meta.clone()), own.clone()).is_err());
+        let ok = media(req("https://a.test/v.mp4"), lists(&[], Destination::Media, meta), own.clone()).expect("admitido");
+        assert!(ok.redirect_check.is_some());
+        assert!(media(req("https://b.test/v.mp4"), lists(&[], Destination::Media, Vec::new()), own).unwrap().redirect_check.is_none());
     }
 
     /// Una CSP que no cabe en la cabecera que recibe el renderer (9 KB, o pasado el tope de

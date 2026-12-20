@@ -7,7 +7,7 @@ use crate::cx::Cx;
 use rsm_url::Url;
 pub use rsm_webapi_host::csp::{Disposition, Kind, Policy};
 
-pub use rsm_webapi_host::csp::{CONNECT, SCRIPT, WORKER};
+pub use rsm_webapi_host::csp::{CONNECT, SCRIPT};
 
 /// Comprueba algo con las politicas de la pagina (`ok` dice si una politica lo admite) y avisa
 /// de cada una que lo niega. `directive`: la que se nombra en el aviso; `blocked`: lo negado
@@ -27,21 +27,10 @@ pub(crate) fn source_lists(cx: &Cx, names: &[&str]) -> Vec<Vec<String>> {
     rsm_webapi_host::csp::enforced_lists(&cx.page.borrow().scripts.policies, |p| p.effective(names))
 }
 
-/// Como [`source_lists`] con unas politicas sueltas (las que hereda un worker).
-#[doc(hidden)] // interno de rsm-webapi
-pub fn policy_lists(policies: &[Policy], names: &[&str]) -> Vec<Vec<String>> {
-    rsm_webapi_host::csp::enforced_lists(policies, |p| p.effective(names))
-}
-
 /// `script-src` de un script externo con `nonce`, para sus redirecciones (las politicas que lo
 /// admiten por su nonce o con `'strict-dynamic'` no lo juzgan por la URL).
 pub(crate) fn script_lists(cx: &Cx, nonce: &str) -> Vec<Vec<String>> {
     rsm_webapi_host::csp::enforced_lists(&cx.page.borrow().scripts.policies, |p| p.script_url_list(nonce))
-}
-
-/// `connect-src` para las redirecciones de una peticion.
-pub(crate) fn connect_lists(cx: &Cx) -> Vec<Vec<String>> {
-    source_lists(cx, CONNECT)
 }
 
 /// Comprueba `url` con `connect-src` (`fetch`, XHR, `EventSource`, `sendBeacon`, `WebSocket`,
@@ -72,6 +61,12 @@ pub(crate) fn check_script_redirect(cx: &Cx, url: &str, nonce: &str) -> bool {
     })
 }
 
+/// Como [`check_script_redirect`] para el grafo de un worker de modulo (`worker-src`).
+pub(crate) fn check_worker_redirect(cx: &Cx, u: &Url) -> bool {
+    let doc = crate::page::policy_url(cx);
+    check(cx, "worker-src", &u.origin().serialize(), |p| p.worker_list().is_none_or(|l| rsm_webapi_host::csp::redirect_allowed(&[l.to_vec()], u, &doc)))
+}
+
 /// Aviso de una redireccion que el integrador no siguio por `connect-src`. `blocked` llega del
 /// navegador y solo puede ser un origen: si trae mas (camino, consulta), se queda en su origen.
 pub(crate) fn report_redirect_blocked(cx: &Cx, blocked: &str) {
@@ -80,14 +75,10 @@ pub(crate) fn report_redirect_blocked(cx: &Cx, blocked: &str) {
 
 /// Como [`report_redirect_blocked`] con otra directiva (`names`, la efectiva y sus respaldos).
 pub(crate) fn report_blocked_as(cx: &Cx, blocked: &str, directive: &'static str, names: &[&str]) {
-    let origin = match Url::parse(blocked) {
-        Ok(u) if matches!(u.scheme(), "http" | "https" | "ws" | "wss") => u.origin().serialize(),
-        _ => return,
-    };
-    let Ok(url) = Url::parse(&origin) else { return };
+    let Some(url) = rsm_webapi_host::csp::blocked_origin(blocked) else { return };
     let policies = cx.page.borrow().scripts.policies.clone();
     let p = rsm_webapi_host::csp::blocking_policy(&policies, names, &url, &crate::page::policy_url(cx));
-    report(cx, directive, origin, &p.cloned().unwrap_or_default());
+    report(cx, directive, url.origin().serialize(), &p.cloned().unwrap_or_default());
 }
 
 /// Aviso de lo que niega una politica: en la consola y, en una tarea, el evento

@@ -366,9 +366,9 @@ fn fetch_request(r: e::FetchRequest) -> FetchRequest {
             e::Destination::Image => p::Destination::Image,
             e::Destination::Font => p::Destination::Font,
             e::Destination::Script => p::Destination::Script,
+            e::Destination::Worker => p::Destination::Worker,
             e::Destination::Empty => p::Destination::Empty,
             e::Destination::Media => p::Destination::Media,
-            e::Destination::Worker => p::Destination::Worker,
         },
     );
     req.method = r.method;
@@ -560,12 +560,15 @@ impl e::Host for Bridge<'_> {
         self.0.ws_abort(socket);
     }
     fn media_open(&mut self, player: u32, url: &str, cors: e::MediaCors, mime: &str) {
+        self.media_open_csp(player, url, cors, mime, Vec::new());
+    }
+    fn media_open_csp(&mut self, player: u32, url: &str, cors: e::MediaCors, mime: &str, csp_src: Vec<Vec<String>>) {
         let cors = match cors {
             e::MediaCors::None => p::MediaCors::None,
             e::MediaCors::Anonymous => p::MediaCors::Anonymous,
             e::MediaCors::UseCredentials => p::MediaCors::UseCredentials,
         };
-        self.0.media_open(player, url, cors, mime);
+        self.0.media_open(player, url, cors, mime, csp_src);
     }
     fn media_command(&mut self, player: u32, c: rsm_media::element::Command) {
         use rsm_media::element::Command as C;

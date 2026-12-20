@@ -842,8 +842,8 @@ struct Parent {
     services: Arc<dyn ThreadServices>,
     workers: HashMap<u32, Handle>,
     next: u32,
-    /// Peticion de la ventana -> (worker, peticion del worker).
-    routes: HashMap<RequestId, (u32, u64)>,
+    /// Peticion de la ventana -> (worker, peticion del worker, destino).
+    routes: HashMap<RequestId, (u32, u64, Destination)>,
     /// Conexion WebSocket de la ventana -> (worker, conexion del worker).
     ws_routes: HashMap<crate::host::WsId, (u32, u64)>,
     /// Puerto -> donde esta ahora (0 es la ventana).
@@ -1251,12 +1251,13 @@ pub fn pump(cx: &Cx) -> bool {
         match m {
             Up::Fetch(wid, req) => {
                 let alive = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)).is_some_and(|h| !h.shared.closing.load(Ordering::SeqCst));
+                let dest = req.destination;
                 let rid = if alive { cx.host().fetch((*req).into()) } else { None };
                 let mut slot = cx.wk.parent.borrow_mut();
                 let Some(p) = slot.as_mut() else { continue };
                 match rid {
                     Some(r) => {
-                        p.routes.insert(r, (id, wid));
+                        p.routes.insert(r, (id, wid, dest));
                     }
                     None => {
                         if let Some(h) = p.workers.get(&id) {
@@ -1269,7 +1270,7 @@ pub fn pump(cx: &Cx) -> bool {
                 let rid = {
                     let mut slot = cx.wk.parent.borrow_mut();
                     let Some(p) = slot.as_mut() else { continue };
-                    let r = p.routes.iter().find(|(_, v)| **v == (id, wid)).map(|(k, _)| *k);
+                    let r = p.routes.iter().find(|(_, v)| (v.0, v.1) == (id, wid)).map(|(k, _)| *k);
                     if let Some(r) = r {
                         p.routes.remove(&r);
                     }
@@ -1533,10 +1534,17 @@ pub fn route_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool {
 pub fn route_done(cx: &Cx, id: RequestId, ok: bool) -> bool {
     route(cx, id, true, |wid| Down::Done(wid, ok))
 }
+/// Aviso, en el documento dueno, de una redireccion de un worker que corto el navegador.
+pub(crate) fn report_blocked(cx: &Cx, id: RequestId, blocked: &str) {
+    let dest = cx.wk.parent.borrow().as_ref().and_then(|p| p.routes.get(&id)).map(|r| r.2);
+    if let Some((directive, names)) = dest.map(rsm_webapi_host::csp::destination_directive) {
+        crate::csp::report_blocked_as(cx, blocked, directive, names);
+    }
+}
 fn route(cx: &Cx, id: RequestId, last: bool, f: impl FnOnce(u64) -> Down) -> bool {
     let mut slot = cx.wk.parent.borrow_mut();
     let Some(p) = slot.as_mut() else { return false };
-    let Some(&(w, wid)) = p.routes.get(&id) else { return false };
+    let Some(&(w, wid, _)) = p.routes.get(&id) else { return false };
     if last {
         p.routes.remove(&id);
     }

@@ -24,6 +24,7 @@ pub(crate) enum Found {
         href: String,
         media: Option<String>,
         cors: Option<String>,
+        nonce: String,
     },
     /// `nonce`: el del elemento (para decidir con la CSP si se adelanta y con que listas).
     Script {
@@ -150,7 +151,7 @@ impl Scanner {
                     && get("disabled").is_none()
                     && let Some(href) = get("href").filter(|h| !h.trim().is_empty())
                 {
-                    out.push(Found::Sheet { href, media: get("media"), cors: get("crossorigin") });
+                    out.push(Found::Sheet { href, media: get("media"), cors: get("crossorigin"), nonce: get("nonce").unwrap_or_default() });
                 }
             }
             "script" => {
@@ -353,7 +354,7 @@ mod tests {
             <textarea><img src=t.png></TEXTAREA><IMG SRC=d.png>";
         let want = vec![
             Found::Base("/b/".into()),
-            Found::Sheet { href: "a.css?x=1&y=2".into(), media: Some("print".into()), cors: None },
+            Found::Sheet { href: "a.css?x=1&y=2".into(), media: Some("print".into()), cors: None, nonce: String::new() },
             Found::Script { src: "b.js".into(), cors: Some(String::new()), nonce: String::new() },
             Found::Image { src: "c.png".into(), cors: None },
             Found::Image { src: "d.png".into(), cors: None },

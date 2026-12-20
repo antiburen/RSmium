@@ -198,7 +198,8 @@ wire_enum! {
         /// Pide un `FrameTick` tras el proximo refresco del monitor.
         FrameRequest = 26 { page: PageId },
         /// Abre un reproductor para `url`. `mime`: tipo declarado por la pagina, si lo hay.
-        MediaOpen = 27 { page: PageId, doc: DocumentId, player: PlayerId, url: String, cors: MediaCors, mime: String },
+        /// `csp_src`: listas de `media-src` que cada redireccion tiene que cumplir (como en `Fetch`).
+        MediaOpen = 27 { page: PageId, doc: DocumentId, player: PlayerId, url: String, cors: MediaCors, mime: String, csp_src: Vec<Vec<String>> },
         MediaCommand = 28 { page: PageId, player: PlayerId, command: MediaCommand },
         MediaClose = 29 { page: PageId, player: PlayerId },
         /// Un video de la pagina pasa a ocupar toda la pantalla, o deja de hacerlo.
@@ -277,6 +278,15 @@ fn no_controls(s: &str, what: &'static str) -> Result<(), DecodeError> {
 fn check_url(s: &str) -> Result<(), DecodeError> {
     max_len(s, limits::MAX_URL, "url")?;
     check(!s.is_empty(), "url vacia")
+}
+
+/// Listas de la CSP de una peticion, dentro de los topes.
+fn check_csp(lists: &[Vec<String>]) -> Result<(), DecodeError> {
+    check(lists.len() <= limits::MAX_CSP_LISTS, "politicas")?;
+    for l in lists {
+        check(l.len() <= limits::MAX_CSP_SOURCES && l.iter().all(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE), "fuentes de la CSP")?;
+    }
+    Ok(())
 }
 
 fn check_size(width: u32, height: u32, scale: f32) -> Result<(), DecodeError> {
@@ -500,20 +510,15 @@ impl ToBrowser {
             }
             Fetch { url, method, headers, body, csp_src, .. } => {
                 check_url(url)?;
-                check(csp_src.len() <= limits::MAX_CSP_LISTS, "politicas")?;
-                for l in csp_src {
-                    check(
-                        l.len() <= limits::MAX_CSP_SOURCES && l.iter().all(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE),
-                        "fuentes de connect-src",
-                    )?;
-                }
+                check_csp(csp_src)?;
                 check(!method.is_empty() && method.len() <= 32 && method.bytes().all(|b| b.is_ascii_graphic()), "metodo")?;
                 check_headers(headers)?;
                 check(body.as_ref().is_none_or(|b| b.0.len() <= limits::MAX_REQUEST_BODY), "cuerpo")
             }
             FontRequest { file } => check(*file < limits::MAX_FONT_FILES, "archivo de fuente"),
-            MediaOpen { url, mime, .. } => {
+            MediaOpen { url, mime, csp_src, .. } => {
                 check_url(url)?;
+                check_csp(csp_src)?;
                 max_len(mime, 256, "tipo de medio")?;
                 no_controls(mime, "tipo de medio")
             }

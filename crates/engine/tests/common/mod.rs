@@ -39,6 +39,12 @@ pub struct Fake {
     pub csp_src: std::collections::HashMap<RequestId, Vec<Vec<String>>>,
     /// Redirecciones que sigue `serve` (URL pedida -> URL final).
     pub redirects: std::collections::HashMap<String, String>,
+    /// No comprobar las redirecciones con las listas CSP (un navegador que no lo hiciera): para
+    /// probar la comprobacion del renderer sola.
+    pub no_browser_csp: bool,
+    /// Lo contrario: las respuestas no dicen que se redirigieron, y el renderer no puede
+    /// comprobarlas; solo protege el navegador (con las listas que recibio).
+    pub no_renderer_csp: bool,
     pub cancelled: Vec<RequestId>,
     pub titles: Vec<String>,
     pub favicons: Vec<(u32, u32)>,
@@ -83,6 +89,8 @@ pub struct Fake {
     pub submitted: Vec<rsm_engine::autofill::Submitted>,
     /// Reproductores de los medios de la pagina ([`player`]) y lo que les pidio.
     pub media_calls: Vec<player::Call>,
+    /// Listas de `media-src` con las que se abrio cada reproductor (por la URL).
+    pub media_csp: Vec<(String, Vec<Vec<String>>)>,
     pub players: player::Players,
 }
 
@@ -116,6 +124,10 @@ impl Fake {
 impl Host for Fake {
     fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, _mime: &str) {
         self.media_calls.push(player::Call::Open { player, url: url.into(), cors });
+    }
+    fn media_open_csp(&mut self, player: u32, url: &str, cors: MediaCors, mime: &str, csp_src: Vec<Vec<String>>) {
+        self.media_csp.push((url.into(), csp_src));
+        self.media_open(player, url, cors, mime);
     }
     fn media_open_mse(&mut self, player: u32) {
         self.media_calls.push(player::Call::OpenMse { player });
@@ -485,7 +497,7 @@ impl Test {
             let url = to.clone().unwrap_or_else(|| req.url.clone());
             // Como el navegador: una redireccion se comprueba con las listas de la CSP de la
             // peticion antes de seguirla; negada, `fetch_blocked` con el origen y fallo.
-            if let (Some(t), Some(lists)) = (&to, self.host.csp_src.get(&id))
+            if let (Some(t), Some(lists)) = (&to, self.host.csp_src.get(&id).filter(|_| !self.host.no_browser_csp))
                 && let (Ok(t), Ok(doc)) = (rsm_url::Url::parse(t), rsm_url::Url::parse(&self.host.doc_url))
                 && !rsm_webapi::csp_redirect_allowed(lists, &t, &doc)
             {
@@ -496,7 +508,7 @@ impl Test {
             match self.host.resources.get(&url).cloned().or_else(|| self.host.disk_resource(&url)) {
                 Some((ct, body)) => {
                     let mut h = head(&url, &ct);
-                    h.redirected = to.is_some();
+                    h.redirected = to.is_some() && !self.host.no_renderer_csp;
                     h.opaque = req.mode == RequestMode::NoCors && origin_of(&req.url) != origin_of(&self.host.doc_url);
                     // Tiempos de Resource Timing como los daria el navegador (sin TAO si es opaca).
                     let tao = !h.opaque;

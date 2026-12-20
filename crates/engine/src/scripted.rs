@@ -398,6 +398,7 @@ impl Doc {
                 self.picture(host, n, forced);
             }
         }
+        self.style_attrs(host, q.style_attrs);
         self.resources(host, &q.resources);
         self.texts(host, &q.texts);
         if q.removed {
@@ -642,6 +643,7 @@ impl Queue {
             && self.images.is_empty()
             && !self.removed
             && self.texts.is_empty()
+            && self.style_attrs.is_empty()
             && self.focus.is_none()
             && self.reveal.is_empty()
             && !self.scrolled

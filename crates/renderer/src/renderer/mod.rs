@@ -256,14 +256,7 @@ impl PageCtx {
             keepalive,
             // Dentro de los topes del mensaje: sin las fuentes que no caben (mas estricto); con mas
             // politicas de las que caben, una lista vacia, que lo niega todo.
-            csp_src: if req.csp_src.len() > limits::MAX_CSP_LISTS {
-                vec![Vec::new()]
-            } else {
-                req.csp_src
-                    .into_iter()
-                    .map(|l| l.into_iter().filter(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE).take(limits::MAX_CSP_SOURCES).collect())
-                    .collect()
-            },
+            csp_src: csp_within_limits(req.csp_src),
         });
         request
     }
@@ -442,9 +435,10 @@ impl EngineHost for PageCtx {
             form: req.form,
         });
     }
-    fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str) {
+    fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str, csp_src: Vec<Vec<String>>) {
         let mime: String = mime.chars().filter(|c| !c.is_control()).take(64).collect();
-        self.out.push(ToBrowser::MediaOpen { page: self.id, doc: self.doc, player, url: url.into(), cors, mime });
+        let csp_src = csp_within_limits(csp_src);
+        self.out.push(ToBrowser::MediaOpen { page: self.id, doc: self.doc, player, url: url.into(), cors, mime, csp_src });
     }
     fn media_command(&mut self, player: PlayerId, command: MediaCommand) {
         if command.is_valid() {
@@ -770,6 +764,15 @@ impl Process {
 /// Empieza el documento `doc` de una pagina. El anterior se retira antes, aun con su
 /// identidad: lo que pidan sus oyentes de `unload` sale en su nombre (y el navegador, que ya
 /// cambio de documento, lo descarta), nunca en el del nuevo.
+/// Listas de la CSP de una peticion dentro de los topes del mensaje: sin las fuentes que no caben
+/// (mas estricto); con mas politicas de las que caben, una lista vacia, que lo niega todo.
+fn csp_within_limits(lists: Vec<Vec<String>>) -> Vec<Vec<String>> {
+    if lists.len() > limits::MAX_CSP_LISTS {
+        return vec![Vec::new()];
+    }
+    lists.into_iter().map(|l| l.into_iter().filter(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE).take(limits::MAX_CSP_SOURCES).collect()).collect()
+}
+
 fn start_document(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, response: &rsm_protocol::ResponseHead, secure_context: bool) {
     e.unload_document(h);
     h.doc = doc;

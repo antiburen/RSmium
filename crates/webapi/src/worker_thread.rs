@@ -56,7 +56,7 @@ pub(crate) fn thread_main(init: Init) {
         ..crate::WindowOptions::default()
     };
     // Las redirecciones del script principal cumplen el `worker-src` de quien lo creo.
-    let worker_lists = crate::csp::policy_lists(&init.csp, crate::csp::WORKER);
+    let worker_lists = rsm_webapi_host::csp::enforced_lists(&init.csp, |p| p.worker_list());
     let mut w = match crate::Window::new_worker(Box::new(host), options, child.clone(), init.csp) {
         Ok(w) => w,
         Err(e) => {
@@ -84,7 +84,7 @@ pub(crate) fn thread_main(init: Init) {
     } else {
         let src = match init.source {
             Some(b) => Ok(crate::scripts::decode(&b, None, None)),
-            None => fetch_sync(&child, &init.url, Destination::Script, ("same-origin", &credentials), true, worker_lists),
+            None => fetch_sync(&child, &init.url, Destination::Worker, ("same-origin", &credentials), true, worker_lists),
         };
         match src {
             Ok(s) => {

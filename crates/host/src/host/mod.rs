@@ -1747,7 +1747,7 @@ impl Processes {
             B::WsSend { doc, socket, binary, data, .. } => self.sockets.send(page, doc, socket, binary, data.0),
             B::WsClose { doc, socket, code, reason, .. } => self.sockets.close(page, doc, socket, code, &reason),
             B::WsAbort { doc, socket, .. } => self.sockets.abort(page, doc, socket),
-            B::MediaOpen { doc, player, url, cors, mime, .. } => {
+            B::MediaOpen { doc, player, url, cors, mime, csp_src, .. } => {
                 let Some(ctx) = &p.ctx else { return };
                 use rsm_protocol::{CacheMode, Credentials, Destination, MediaCors, RedirectMode, ReferrerPolicy, RequestMode};
                 let (mode, credentials) = match cors {
@@ -1769,7 +1769,7 @@ impl Processes {
                         RedirectMode::Follow,
                         ReferrerPolicy::Default,
                     ),
-                    &p.tree.csp,
+                    crate::csp::lists(&p.tree.csp, Destination::Media, csp_src),
                     ctx.network_url().unwrap_or_else(|| ctx.url.clone()),
                 );
                 match req {
