@@ -1,30 +1,30 @@
 # rsm-engine
 
-Motor de paginas: carga progresiva, estilo, layout, pintura, imagenes, fuentes web, SVG basico,
-interaccion, formularios, animaciones CSS, medios y scripts. No conoce procesos, IPC ni red.
+Page engine: progressive loading, style, layout, painting, images, web fonts, basic SVG,
+interaction, forms, CSS animations, media and scripts. It knows nothing about processes, IPC or the network.
 
-## Dependencias permitidas
-Los crates del renderer: `rsm-url`, `rsm-dom`, `rsm-html`, `rsm-css`, `rsm-image`, `rsm-text`,
-`rsm-gfx`, `rsm-layout`, `rsm-js`, `rsm-webapi`, `rsm-media`. Nunca `rsm-sys`, `rsm-net` ni el protocolo.
+## Allowed dependencies
+The renderer crates: `rsm-url`, `rsm-dom`, `rsm-html`, `rsm-css`, `rsm-image`, `rsm-text`,
+`rsm-gfx`, `rsm-layout`, `rsm-js`, `rsm-webapi`, `rsm-media`. Never `rsm-sys`, `rsm-net` or the protocol.
 
-## Interfaz publica
-`Page` (bytes del documento, entrada, `Commit` con la display list de lo visible), `host::Host` (lo
-que pide al anfitrion: recursos, reloj, dialogos), `compose`, `autofill`, `limits`, `MediaUpdate`.
+## Public interface
+`Page` (document bytes, input, `Commit` with the display list of what is visible), `host::Host` (what
+it asks the host for: resources, clock, dialogs), `compose`, `autofill`, `limits`, `MediaUpdate`.
 
-## Invariantes de seguridad
-- Todo lo que carga una pagina es hostil: presupuestos de memoria para imagenes, fuentes y SVG
-  (`src/limits.rs`); los recursos solo llegan por el `Host`.
-- Las zonas danadas se calculan para no repintar ni filtrar contenido de otra pagina.
+## Security invariants
+- Everything a page loads is hostile: memory budgets for images, fonts and SVG
+  (`src/limits.rs`); resources only arrive through the `Host`.
+- Damaged regions are computed so as not to repaint or leak content from another page.
 
-## Como probarlo
-`cargo test -p rsm-engine` (pruebas de extremo a extremo con un `Host` falso en `tests/common`).
-WPT a traves del motor (carpetas con minimos en `pruebas/minimos.txt`): `cargo x suites --solo wpt-engine`; a mano,
-`RSM_WPT_DIR`, `RSM_WPT_DIRS` (carpetas separadas por comas), `RSM_WPT_HILOS` y `RSM_WPT_VERBOSE` con `--test wpt`.
-Solo cuentan para los minimos las subpruebas de los archivos que terminan: uno que se cuelga se da por perdido tras
-300 vueltas y 10 s reales sin subpruebas nuevas, y lo que llegue a sumar antes depende de la maquina. El servidor de
-WPT (archivos, `.headers`, `.sub.`, manejadores `.py` reescritos, WebSocket) va en `tests/wptserve`, sin red.
-Humo: `--test lifecycle` y `--test scripts`.
+## How to test
+`cargo test -p rsm-engine` (end-to-end tests with a fake `Host` in `tests/common`).
+WPT through the engine (folders with minimums in `pruebas/minimos.txt`): `cargo x suites --solo wpt-engine`; by hand,
+`RSM_WPT_DIR`, `RSM_WPT_DIRS` (comma-separated folders), `RSM_WPT_HILOS` and `RSM_WPT_VERBOSE` with `--test wpt`.
+Only subtests from files that finish count toward the minimums: one that hangs is given up as lost after
+300 turns and 10 real seconds without new subtests, and whatever it manages to add before that depends on the machine. The
+WPT server (files, `.headers`, `.sub.`, rewritten `.py` handlers, WebSocket) lives in `tests/wptserve`, with no network.
+Smoke: `--test lifecycle` and `--test scripts`.
 
-## Archivos clave
+## Key files
 `src/page.rs`, `src/view.rs`, `src/paint/`, `src/script.rs`, `src/scripted.rs`, `src/input.rs`,
 `src/forms.rs`, `src/images.rs`, `src/fonts.rs`, `src/svg/`, `src/media.rs`, `src/host.rs`.

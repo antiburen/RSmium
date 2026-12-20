@@ -1,6 +1,6 @@
 # Minimos de las suites externas: cifras de casos o subpruebas superados que no pueden bajar.
 # Formato: `suite clave valor`. `cargo x suites` las mide y avisa cuando conviene subirlas;
-# bajarlas es debilitar las pruebas (NORMAS, regla 8) y `cargo x vigilar-pruebas` lo senala.
+# bajarlas es debilitar las pruebas (RULES, regla 8) y `cargo x vigilar-pruebas` lo senala.
 # Versiones de las suites: pruebas/suites.txt. Carpetas: RSM_TEST262_DIR, RSM_WPT_DIR,
 # RSM_HTML5LIB_DIR, WEBGL_CTS_DIR, RSM_WASM_SPEC_DIR (ver crates/xtask/README.md).
 

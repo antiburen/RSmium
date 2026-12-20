@@ -1,300 +1,295 @@
-# Decodificador propio de WebM (VP8, VP9, Opus, Vorbis): estudio previo
+# In-house WebM decoder (VP8, VP9, Opus, Vorbis): preliminary study
 
-Hoy WebM se decodifica con los códecs de la Tienda de Windows, que solo se encuentran con la identidad del usuario; por eso
-existe el perfil de medios «extensiones», con menos aislamiento y apagado por defecto (ver `docs/ARQUITECTURA.md`). Con
-decodificadores propios dentro del proceso de medios estricto esa relajación desaparece. Este documento reúne lo que hay
-publicado, cuánto gasta hoy Chrome, cuánto se puede lograr sin `unsafe` y en qué orden hacerlo. Aún no hay código de
-decodificación.
+Today WebM is decoded with the Microsoft Store codecs, which can only be found with the user's identity; that is why the
+"extensions" media profile exists, with less isolation and off by default (see `docs/ARCHITECTURE.md`). With in-house
+decoders inside the strict media process, that relaxation goes away. This document gathers what has been published, how
+much CPU Chrome spends today, how much can be achieved without `unsafe`, and in what order to do it. There is no decoding
+code yet.
 
-Resumen:
-- Hay decodificadores en Rust de los cuatro códecs, casi todos de 2026 y de un solo autor. Ninguno puede ser base: la regla 1
-  de `docs/NORMAS.md` prohíbe copiar código. Valen como guía los VP9 con conformidad declarada completa (`vp9dec`,
-  `rusty_vp9`), los Opus que publican medidas contra libopus (`opus-pure`, `opus-rs`) y, para Vorbis, `lewton`. La guía
-  principal siguen siendo las especificaciones.
-- Cifra a igualar en este equipo, en CPU por fotograma: VP9 1080p unos 5 ms y 2160p unos 28-34 ms (Chrome, libvpx).
-  Media Foundation gasta 7,5-11 ms y 33-46 ms. En Opus, Media Foundation es más rápido que Chrome.
-- Igualar a libvpx en VP9 **no es alcanzable con Rust seguro solo**: en Rust 1.100 ninguna intrínseca SIMD se puede llamar sin
-  `unsafe` desde una función normal, y la autovectorización deja los núcleos entre 2 y 4 veces por detrás del SIMD escrito a
-  mano. Es alcanzable si `rsm-sys` ofrece un punto de entrada seguro (unas 300 líneas, ver «Propuesta»), lo que pide una
-  decisión sobre la regla 3. Opus y Vorbis gastan tan poco que el SIMD no decide nada.
+Summary:
+- There are Rust decoders for all four codecs, almost all from 2026 and by a single author. None of them can serve as a
+  base: rule 1 of `docs/RULES.md` forbids copying code. Useful as guides are the VP9 decoders that claim full conformance
+  (`vp9dec`, `rusty_vp9`), the Opus decoders that publish measurements against libopus (`opus-pure`, `opus-rs`) and, for
+  Vorbis, `lewton`. The specifications remain the main guide.
+- Figure to match on this machine, in CPU per video frame: VP9 1080p about 5 ms and 2160p about 28-34 ms (Chrome, libvpx).
+  Media Foundation spends 7.5-11 ms and 33-46 ms. For Opus, Media Foundation is faster than Chrome.
+- Matching libvpx on VP9 **is not achievable with safe Rust alone**: in Rust 1.100 no SIMD intrinsic can be called without
+  `unsafe` from a normal function, and autovectorization leaves the kernels 2 to 4 times behind hand-written SIMD. It is
+  achievable if `rsm-sys` offers a safe entry point (about 300 lines, see "Proposal"), which requires a decision on rule 3.
+  Opus and Vorbis cost so little that SIMD makes no difference.
 
-## 1. Decodificadores existentes en Rust
+## 1. Existing decoders in Rust
 
-Licencias, versiones y tamaño (líneas de código) salen de crates.io a fecha de este estudio; madurez, conformidad y
-rendimiento son lo que declara cada proyecto, sin comprobar aquí. No se ha descargado ni copiado código de ninguno.
+Licenses, versions and size (lines of code) come from crates.io as of this study; maturity, conformance and performance
+are what each project claims, not verified here. No code from any of them has been downloaded or copied.
 
-Compatibilidad con GPL-3.0-only: MIT, BSD-3-Clause y Apache-2.0 son compatibles. MIT y BSD exigen conservar el aviso de copyright
-y el texto de la licencia. Apache-2.0 exige además conservar el `NOTICE` y señalar los archivos modificados. MPL-2.0 es compatible
-por su cláusula de licencias secundarias (§3.3): los archivos derivados siguen siendo MPL y el conjunto puede ser GPL. Una
-licencia «source-available» o la AGPL no son compatibles. Todo esto solo importaría si se cambiara la regla 1: leer un proyecto
-como guía y escribir el código propio no hereda su licencia, aunque conviene citarlo en el código.
+Compatibility with GPL-3.0-only: MIT, BSD-3-Clause and Apache-2.0 are compatible. MIT and BSD require keeping the copyright
+notice and the license text. Apache-2.0 additionally requires keeping the `NOTICE` and marking modified files. MPL-2.0 is
+compatible through its secondary licenses clause (§3.3): derived files remain MPL and the whole can be GPL. A
+"source-available" license or the AGPL are not compatible. All of this would only matter if rule 1 were changed: reading a
+project as a guide and writing our own code does not inherit its license, although it is worth citing it in the code.
 
 ### VP9
 
-| Proyecto | Licencia | Estado declarado | `unsafe` / SIMD / dependencias | Rendimiento publicado | Uso |
+| Project | License | Claimed status | `unsafe` / SIMD / dependencies | Published performance | Use |
 |---|---|---|---|---|---|
-| [`vp9dec`](https://github.com/ChanyaVRC/vp9dec) 0.2 | MIT | Perfiles 0-3, 315/315 vectores oficiales con MD5 y los `invalid-*` fallan donde libvpx; 13,5 k líneas | `unsafe` en las vistas de los hilos ([notas](https://github.com/ChanyaVRC/vp9dec/blob/main/docs/implementation-notes.md)); AVX2 detectado en ejecución para predicción inter, filtro y transformadas; solo `std` | Ninguna cifra | Guía, la mejor: escrito desde la especificación, sin dependencias, y explica hilos por columnas de teselas y filtro en frente de onda |
-| [`rusty_vp9`](https://github.com/Remade-With-Rust/remade_ffmpeg_rs/tree/main/crates/rusty_vp9) 0.4 | Apache-2.0 | Perfiles 0-3, 314 vectores de libvpx; también codifica; 30 k líneas | AVX2 y NEON en ejecución; sin dependencias | Un hilo contra el VP9 nativo de FFmpeg: 0,84x en 1080p, 0,54x en 1080p de baja tasa, 1,02-1,11x en CIF ([README](https://github.com/Remade-With-Rust/remade_ffmpeg_rs/blob/main/crates/rusty_vp9/README.md)) | Guía; su propia medida muestra que ni con AVX2 llega a FFmpeg |
-| [`vp9-mt`](https://github.com/alhazen-rs/vp9-mt) 0.1 | Apache-2.0 | Bifurcación de `rusty_vp9` 0.1.1 con hilos; idéntico a libvpx con 1-16 hilos | Sin `unsafe` en los hilos, Miri limpio | 2,6x con 12 hilos en 4K de 10 bits | Guía para los hilos sin `unsafe` |
-| [`veloster-vp9`](https://docs.rs/veloster-vp9/latest/veloster_vp9/) 0.1 | MIT o Apache-2.0 | Desde la especificación v0.6; 7 k líneas; 92 descargas | No consta | No consta | No sirve: sin conformidad demostrada |
-| [`oxideav-vp9`](https://github.com/OxideAV/oxideav-vp9) 0.0.16 | MIT | «Cabecera, decodificador booleano e intra parcial» | No consta | No consta | No sirve: incompleto |
-| [`rivet-vp9`](https://github.com/safewords/rivet-vp9) | Open Encoding Attribution 1.0 («source-available») | 352/353 vectores | SSE4.1/AVX2/NEON | 95 fps 1080p un hilo (Ryzen 9 9950X) | No sirve: licencia incompatible |
+| [`vp9dec`](https://github.com/ChanyaVRC/vp9dec) 0.2 | MIT | Profiles 0-3, 315/315 official vectors with MD5, and the `invalid-*` ones fail where libvpx does; 13.5 k lines | `unsafe` in the thread views ([notes](https://github.com/ChanyaVRC/vp9dec/blob/main/docs/implementation-notes.md)); AVX2 detected at runtime for inter prediction, loop filter and transforms; `std` only | No figures | Guide, the best one: written from the specification, no dependencies, and explains threading by tile columns and a wavefront loop filter |
+| [`rusty_vp9`](https://github.com/Remade-With-Rust/remade_ffmpeg_rs/tree/main/crates/rusty_vp9) 0.4 | Apache-2.0 | Profiles 0-3, 314 libvpx vectors; also encodes; 30 k lines | AVX2 and NEON at runtime; no dependencies | Single thread against FFmpeg's native VP9: 0.84x at 1080p, 0.54x at low-bitrate 1080p, 1.02-1.11x at CIF ([README](https://github.com/Remade-With-Rust/remade_ffmpeg_rs/blob/main/crates/rusty_vp9/README.md)) | Guide; its own measurement shows that even with AVX2 it does not reach FFmpeg |
+| [`vp9-mt`](https://github.com/alhazen-rs/vp9-mt) 0.1 | Apache-2.0 | Fork of `rusty_vp9` 0.1.1 with threads; identical to libvpx with 1-16 threads | No `unsafe` in the threading, clean under Miri | 2.6x with 12 threads on 10-bit 4K | Guide for threading without `unsafe` |
+| [`veloster-vp9`](https://docs.rs/veloster-vp9/latest/veloster_vp9/) 0.1 | MIT or Apache-2.0 | From specification v0.6; 7 k lines; 92 downloads | Not stated | Not stated | Not usable: no demonstrated conformance |
+| [`oxideav-vp9`](https://github.com/OxideAV/oxideav-vp9) 0.0.16 | MIT | "Header, boolean decoder and partial intra" | Not stated | Not stated | Not usable: incomplete |
+| [`rivet-vp9`](https://github.com/safewords/rivet-vp9) | Open Encoding Attribution 1.0 ("source-available") | 352/353 vectors | SSE4.1/AVX2/NEON | 95 fps 1080p single thread (Ryzen 9 9950X) | Not usable: incompatible license |
 
-En AV1, [rav1d](https://www.memorysafety.org/blog/rav1d-perf-bounty/) (traducción de dav1d que conserva su ensamblador) quedó
-un 5 % por detrás de dav1d. [`rav1d-safe`](https://docs.rs/crate/rav1d-safe/0.5.7/source/README.md) (AGPL) sustituye el
-ensamblador por SIMD seguro y es 1,47-1,56 veces más lento. Es la referencia pública más cercana de lo que cuesta renunciar al
-SIMD hecho a mano.
+For AV1, [rav1d](https://www.memorysafety.org/blog/rav1d-perf-bounty/) (a translation of dav1d that keeps its assembly)
+ended up 5 % behind dav1d. [`rav1d-safe`](https://docs.rs/crate/rav1d-safe/0.5.7/source/README.md) (AGPL) replaces the
+assembly with safe SIMD and is 1.47-1.56 times slower. It is the closest public reference for what giving up hand-written
+SIMD costs.
 
 ### VP8
 
-| Proyecto | Licencia | Estado | Uso |
+| Project | License | Status | Use |
 |---|---|---|---|
-| [`oxideav-vp8`](https://docs.rs/oxideav-vp8) 0.2 | MIT | Reescritura «clean-room» en curso; dice decodificar inter con referencias dorada y alternativa, sin vectores oficiales | No sirve como base; como mucho, contraste |
-| [`oximedia-codec`](https://docs.rs/crate/oximedia-codec/0.1.5/source/src/vp8/decoder.rs) 0.1.5 | Apache-2.0 | Los fotogramas inter salen grises: no hay compensación de movimiento | No sirve |
-| `image-webp`, `zenwebp` | MIT/Apache | Solo fotogramas clave (WebP) | No aportan nada sobre lo nuestro |
+| [`oxideav-vp8`](https://docs.rs/oxideav-vp8) 0.2 | MIT | "Clean-room" rewrite in progress; claims to decode inter frames with golden and alternate references, no official vectors | Not usable as a base; at most, for cross-checking |
+| [`oximedia-codec`](https://docs.rs/crate/oximedia-codec/0.1.5/source/src/vp8/decoder.rs) 0.1.5 | Apache-2.0 | Inter frames come out grey: there is no motion compensation | Not usable |
+| `image-webp`, `zenwebp` | MIT/Apache | Key frames only (WebP) | Add nothing over what we have |
 
-Lo mejor para VP8 es lo propio: `crates/image/src/vp8.rs` ya decodifica fotogramas clave (decodificador booleano, coeficientes,
-intra, IDCT/WHT y filtro de bucle, 1.100 líneas) según el [RFC 6386](https://www.rfc-editor.org/rfc/rfc6386). El RFC trae el
-decodificador de referencia completo, que sirve de guía.
+The best option for VP8 is our own: `crates/image/src/vp8.rs` already decodes key frames (boolean decoder, coefficients,
+intra, IDCT/WHT and loop filter, 1,100 lines) according to [RFC 6386](https://www.rfc-editor.org/rfc/rfc6386). The RFC
+includes the complete reference decoder, which serves as a guide.
 
 ### Opus
 
-| Proyecto | Licencia | Estado declarado | `unsafe` / SIMD / dependencias | Rendimiento publicado | Uso |
+| Project | License | Claimed status | `unsafe` / SIMD / dependencies | Published performance | Use |
 |---|---|---|---|---|---|
-| [`opus-pure`](https://github.com/stephenberry/opus-pure) 0.2 | BSD-3-Clause | 12/12 vectores RFC 6716; SILK idéntico a libopus; la ocultación CELT no es exacta (83-112 dB); 35 k líneas | SIMD a mano (SSE/AVX/AVX2/NEON); sin dependencias | Decodificar: 0,84-1,02x libopus (M1 Pro) | Guía para rendimiento |
-| [`opus-rs`](https://github.com/restsend/opus-rs) 0.1 | BSD-3-Clause | Traducción de libopus, comparada bit a bit; 34 k líneas | `forbid(unsafe_code)`; SIMD seguro con el crate `fearless_simd` | Decodificar: tarda 0,911 veces lo que libopus de media y 1,005 veces en CELT de alta tasa (Zen 5, AVX2) | Guía: es traducción, sirve para entender libopus, no para copiar estructura |
-| [`rusty-opus`](https://crates.io/crates/rusty-opus) 1.2 | BSD-3-Clause | Dice ser bit-exacto en los 12 vectores; 34,5 k líneas | Sin C ni FFI | No consta | Guía secundaria |
-| [`symphonia-opus`](https://docs.rs/symphonia-opus/latest/symphonia_opus/) 0.1.3 | MPL-2.0 | 120 ejecuciones oficiales (12 vectores x frecuencias x canales); SILK exacto, CELT a 1 LSB; 20 k líneas | `forbid(unsafe_code)`; depende de `symphonia-core` y `log` | No consta | Guía de arquitectura en Rust seguro |
-| [`opus-decoder`](https://docs.rs/opus-decoder) 0.1 | MIT o Apache-2.0 | Rust seguro, porta algoritmos de libopus; 12 k líneas | Sin `unsafe` | No consta | Guía secundaria |
-| `ruopus`, `oxideav-opus` | MIT | Jóvenes, sin conformidad publicada | | | No sirven |
+| [`opus-pure`](https://github.com/stephenberry/opus-pure) 0.2 | BSD-3-Clause | 12/12 RFC 6716 vectors; SILK identical to libopus; CELT concealment is not exact (83-112 dB); 35 k lines | Hand-written SIMD (SSE/AVX/AVX2/NEON); no dependencies | Decoding: 0.84-1.02x libopus (M1 Pro) | Guide for performance |
+| [`opus-rs`](https://github.com/restsend/opus-rs) 0.1 | BSD-3-Clause | Translation of libopus, compared bit by bit; 34 k lines | `forbid(unsafe_code)`; safe SIMD with the `fearless_simd` crate | Decoding: takes 0.911 times as long as libopus on average and 1.005 times on high-bitrate CELT (Zen 5, AVX2) | Guide: it is a translation, useful for understanding libopus, not for copying its structure |
+| [`rusty-opus`](https://crates.io/crates/rusty-opus) 1.2 | BSD-3-Clause | Claims to be bit-exact on the 12 vectors; 34.5 k lines | No C or FFI | Not stated | Secondary guide |
+| [`symphonia-opus`](https://docs.rs/symphonia-opus/latest/symphonia_opus/) 0.1.3 | MPL-2.0 | 120 official runs (12 vectors x sample rates x channels); SILK exact, CELT within 1 LSB; 20 k lines | `forbid(unsafe_code)`; depends on `symphonia-core` and `log` | Not stated | Architecture guide in safe Rust |
+| [`opus-decoder`](https://docs.rs/opus-decoder) 0.1 | MIT or Apache-2.0 | Safe Rust, ports libopus algorithms; 12 k lines | No `unsafe` | Not stated | Secondary guide |
+| `ruopus`, `oxideav-opus` | MIT | Young, no published conformance | | | Not usable |
 
-La referencia normativa es el código del [RFC 6716](https://www.rfc-editor.org/rfc/rfc6716) con la errata del RFC 8251.
+The normative reference is the code of [RFC 6716](https://www.rfc-editor.org/rfc/rfc6716) with the RFC 8251 errata.
 
 ### Vorbis
 
-| Proyecto | Licencia | Estado | Uso |
+| Project | License | Status | Use |
 |---|---|---|---|
-| [`lewton`](https://github.com/RustAudio/lewton) 0.10 | MIT o Apache-2.0 | Maduro (desde 2015, 12 M de descargas), `forbid(unsafe_code)`, escrito desde la especificación con `stb_vorbis` de contraste; sin cambios desde 2021; 4,7 k líneas | Guía |
-| [`symphonia-codec-vorbis`](https://github.com/pdeljanov/Symphonia) 0.6 | MPL-2.0 | Maduro, 2 k líneas; según su [banco](https://www.github.com/pdeljanov/Symphonia/blob/master/BENCHMARKS.md), entre un 5 y un 12 % más lento que FFmpeg | Guía |
+| [`lewton`](https://github.com/RustAudio/lewton) 0.10 | MIT or Apache-2.0 | Mature (since 2015, 12 M downloads), `forbid(unsafe_code)`, written from the specification with `stb_vorbis` for cross-checking; unchanged since 2021; 4.7 k lines | Guide |
+| [`symphonia-codec-vorbis`](https://github.com/pdeljanov/Symphonia) 0.6 | MPL-2.0 | Mature, 2 k lines; according to its [benchmarks](https://www.github.com/pdeljanov/Symphonia/blob/master/BENCHMARKS.md), between 5 and 12 % slower than FFmpeg | Guide |
 
-La guía principal es la especificación Vorbis I de Xiph.
+The main guide is Xiph's Vorbis I specification.
 
-## 2. Banco de medida: la cifra que hay que igualar
+## 2. Benchmark: the figure to match
 
-### Cómo se midió
-- Equipo: Intel Core i5-12600KF (6 núcleos P con HT y 4 E, 16 hilos), Windows 11, Chrome 159, Rust 1.100.1. El equipo tenía
-  otra carga ajena durante las medidas, así que cada cifra se repitió entre 4 y 8 veces y se dan la mediana y el mínimo. El
-  mínimo es la medida menos perturbada.
-- Material, fuera del repositorio: «007 Volcano eruption of Litli-Hrútur in Iceland in 2023», de Giles Laurent (Wikimedia
-  Commons, CC BY-SA 4.0). El original es VP9 de 3840x2160 a 30 fps, 23,8 s, 714 fotogramas, 18 Mb/s y audio Opus estéreo a
-  48 kHz. La versión 1080p VP9 de Commons tiene 4 Mb/s.
-- Chrome, sin ventana y todo por software: `--headless --disable-gpu`, un `--user-data-dir` temporal, `--mute-audio` y sin
-  extensiones ni red de fondo. Las páginas y los archivos se sirven desde 127.0.0.1. Para el vídeo, WebCodecs `VideoDecoder`
-  con `hardwareAcceleration: "prefer-software"` (en Chrome es libvpx): se demultiplexa el WebM en JavaScript antes de medir y
-  se decodifica todo lo más rápido posible. Para el audio, `OfflineAudioContext.decodeAudioData` 40 veces (FFmpeg con libopus,
-  que además demultiplexa y convierte). Se suma la CPU de todos los procesos de Chrome entre dos marcas de la página. Ese
-  arnés lanza procesos, así que no está en el repositorio (la regla del proyecto prohíbe `std::process::Command`).
-- Media Foundation (lo actual): `cargo run --release -p rsm-sys --example medir_webm -- <archivo.webm> video|audio [veces]`.
-  Demultiplexa todo antes de medir, decodifica con los hilos del reproductor y mide la CPU del proceso
+### How it was measured
+- Machine: Intel Core i5-12600KF (6 P-cores with HT and 4 E-cores, 16 threads), Windows 11, Chrome 159, Rust 1.100.1. The
+  machine had other unrelated load during the measurements, so each figure was repeated between 4 and 8 times and the median
+  and minimum are given. The minimum is the least disturbed measurement.
+- Material, outside the repository: "007 Volcano eruption of Litli-Hrútur in Iceland in 2023", by Giles Laurent (Wikimedia
+  Commons, CC BY-SA 4.0). The original is VP9 at 3840x2160, 30 fps, 23.8 s, 714 video frames, 18 Mb/s, with stereo Opus audio
+  at 48 kHz. The 1080p VP9 version on Commons is 4 Mb/s.
+- Chrome, headless and entirely in software: `--headless --disable-gpu`, a temporary `--user-data-dir`, `--mute-audio`, and
+  no extensions or background network traffic. Pages and files are served from 127.0.0.1. For video, WebCodecs
+  `VideoDecoder` with `hardwareAcceleration: "prefer-software"` (in Chrome this is libvpx): the WebM is demuxed in JavaScript
+  before measuring and everything is decoded as fast as possible. For audio, `OfflineAudioContext.decodeAudioData` 40 times
+  (FFmpeg with libopus, which also demuxes and converts). The CPU of all Chrome processes is summed between two marks on the
+  page. That harness launches processes, so it is not in the repository (the project rules forbid `std::process::Command`).
+- Media Foundation (the current path): `cargo run --release -p rsm-sys --example medir_webm -- <archivo.webm> video|audio [veces]`.
+  It demuxes everything before measuring, decodes with the player's threads and measures the process CPU
   (`rsm_sys::process::current_cpu_time`).
 
-### Resultados
+### Results
 
-CPU por fotograma (todos los hilos), en ms:
+CPU per video frame (all threads), in ms:
 
-| | Chrome (libvpx) mediana / mínimo | Media Foundation mediana / mínimo |
+| | Chrome (libvpx) median / minimum | Media Foundation median / minimum |
 |---|---|---|
-| VP9 1920x1080 (n = 8) | 7,5 / **4,8** | 9,3 / 7,5 |
-| VP9 3840x2160 (n = 7-8) | 34,1 / **28,4** | 42,4 / 32,6 |
+| VP9 1920x1080 (n = 8) | 7.5 / **4.8** | 9.3 / 7.5 |
+| VP9 3840x2160 (n = 7-8) | 34.1 / **28.4** | 42.4 / 32.6 |
 
-Opus a 48 kHz estéreo, en segundos de audio por segundo de CPU (mayor es mejor):
+Opus at 48 kHz stereo, in seconds of audio per second of CPU (higher is better):
 
 | | Chrome (decodeAudioData) | Media Foundation |
 |---|---|---|
-| Mediana / máximo (n = 7-8) | 701x / 859x | 1080x / **1454x** |
+| Median / maximum (n = 7-8) | 701x / 859x | 1080x / **1454x** |
 
-Reproducción en tiempo real en Chrome (`<video>` en silencio, 15 s): 1080p30, 54 % de un núcleo en total (36 % el renderer);
-2160p30, 167 % de un núcleo y 9 fotogramas perdidos de 452.
+Real-time playback in Chrome (muted `<video>`, 15 s): 1080p30, 54 % of one core in total (36 % in the renderer);
+2160p30, 167 % of one core and 9 dropped video frames out of 452.
 
-Objetivo:
-- VP9 8 bits: como mucho **5 ms de CPU por fotograma en 1080p y 28-30 ms en 2160p** con este material, medido como arriba.
-  libvpx es entre 1,15 y 1,55 veces más eficiente que el decodificador de la Tienda.
-- Opus: como mucho **1,2 ms de CPU por segundo de audio estéreo** (Chrome, que además demultiplexa). Lo que se mide en Chrome
-  no es solo libopus: la cifra a igualar es su máximo, y conviene acercarse a la de Media Foundation, que ya es mejor. En
-  números absolutos es del orden del 0,1 % de un núcleo.
-- Cuando exista el decodificador propio, `medir_webm` recibirá un modo para medirlo en las mismas condiciones.
+Target:
+- VP9 8-bit: at most **5 ms of CPU per video frame at 1080p and 28-30 ms at 2160p** with this material, measured as above.
+  libvpx is between 1.15 and 1.55 times more efficient than the Store decoder.
+- Opus: at most **1.2 ms of CPU per second of stereo audio** (Chrome, which also demuxes). What is measured in Chrome is not
+  just libopus: the figure to match is its maximum, and it is worth getting close to Media Foundation's, which is already
+  better. In absolute terms it is on the order of 0.1 % of one core.
+- Once the in-house decoder exists, `medir_webm` will get a mode to measure it under the same conditions.
 
-## 3. ¿Se puede igualar a libvpx sin `unsafe`?
+## 3. Can libvpx be matched without `unsafe`?
 
-### Lo que permite Rust 1.100 (comprobado compilando)
-- Las intrínsecas de valor (`_mm_add_epi16`, `_mm_madd_epi16`...) son seguras **solo dentro de una función con
-  `#[target_feature]`** que incluya su característica. Fuera de ella, incluso SSE2 (que todo x86-64 tiene) da E0133. Activar la
-  característica para todo el binario (`-C target-cpu=x86-64-v3`) no cambia nada; el compilador lo avisa: «the avx target feature
-  being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`».
-- Una función `#[target_feature]` se puede declarar segura (no `unsafe fn`). Se puede llamar sin `unsafe` desde otra que tenga
-  la misma característica, pero no desde una función normal: siempre hace falta un `unsafe` en la entrada.
-- Las cargas y almacenes (`_mm_loadu_si128`, `_mm256_storeu_si256`) toman punteros y son `unsafe` siempre. `__m128i` no se
-  construye desde un `[i16; 8]` con `From`, y `std::simd` sigue siendo inestable (`portable_simd`).
-- Conclusión: con la regla 3 tal como está, el código de `rsm-media` no puede usar ni una intrínseca. Solo queda la
-  autovectorización, con SSE2 o con la base que se fije para todo el binario. Windows 11 24H2 exige x86-64-v2 (SSE4.2), pero no
-  AVX2, que falta en algunos Pentium y Celeron admitidos.
+### What Rust 1.100 allows (verified by compiling)
+- Value intrinsics (`_mm_add_epi16`, `_mm_madd_epi16`...) are safe **only inside a function with `#[target_feature]`** that
+  includes their feature. Outside one, even SSE2 (which every x86-64 has) gives E0133. Enabling the feature for the whole
+  binary (`-C target-cpu=x86-64-v3`) changes nothing; the compiler warns about it: "the avx target feature being enabled in
+  the build configuration does not remove the requirement to list it in `#[target_feature]`".
+- A `#[target_feature]` function can be declared safe (not `unsafe fn`). It can be called without `unsafe` from another one
+  with the same feature, but not from a normal function: an `unsafe` is always needed at the entry.
+- Loads and stores (`_mm_loadu_si128`, `_mm256_storeu_si256`) take pointers and are always `unsafe`. `__m128i` cannot be
+  built from an `[i16; 8]` with `From`, and `std::simd` is still unstable (`portable_simd`).
+- Conclusion: with rule 3 as it stands, the code in `rsm-media` cannot use a single intrinsic. Only autovectorization is
+  left, with SSE2 or with whatever baseline is set for the whole binary. Windows 11 24H2 requires x86-64-v2 (SSE4.2), but not
+  AVX2, which is missing on some supported Pentium and Celeron CPUs.
 
-### Microbanco
-`cargo run --release -p rsm-media --example medir_vp9` mide la DCT inversa 8x8 con suma al destino (`vpx_idct8x8_64_add`) y la
-convolución de 8 tomas en dos pasadas de la predicción de movimiento (`vpx_convolve8`), en 8x8, 16x16 y 64x64. Cada núcleo
-tiene una versión escalar como la de C y versiones escritas para el autovectorizador: carriles fijos de 32 bits, o de 16 bits
-con sumas saturadas en el orden de libvpx, que es exacto. El programa comprueba que todas dan el mismo resultado. Las variantes
-con intrínsecas al estilo de libvpx (SSE2 en la DCT, SSSE3 y AVX2 en la convolución) necesitan `unsafe` y se midieron fuera del
-repositorio con el mismo arnés. Son mínimos de 3 pasadas fijadas a un núcleo P, en ns por bloque:
+### Microbenchmark
+`cargo run --release -p rsm-media --example medir_vp9` measures the 8x8 inverse DCT with addition to the destination
+(`vpx_idct8x8_64_add`) and the two-pass 8-tap convolution of motion prediction (`vpx_convolve8`), at 8x8, 16x16 and 64x64.
+Each kernel has a scalar version like the C one and versions written for the autovectorizer: fixed 32-bit lanes, or 16-bit
+lanes with saturating additions in libvpx's order, which is exact. The program checks that they all give the same result.
+The variants with libvpx-style intrinsics (SSE2 for the DCT, SSSE3 and AVX2 for the convolution) need `unsafe` and were
+measured outside the repository with the same harness. Figures are minimums of 3 passes pinned to a P-core, in ns per block:
 
-| Núcleo | Escalar | Autovectorizado, binario base (SSE2) | Autovectorizado, x86-64-v2 | Autovectorizado dentro de una función AVX2 | A mano, como libvpx |
+| Kernel | Scalar | Autovectorized, baseline binary (SSE2) | Autovectorized, x86-64-v2 | Autovectorized inside an AVX2 function | Hand-written, like libvpx |
 |---|---|---|---|---|---|
 | IDCT 8x8 | 323 | 89 | 63 | 42 | **26** (SSE2) |
-| Convolución 8x8 | 619 | 63 | 64 | 56 | **33** (SSSE3) |
-| Convolución 16x16 | 1977 | 211 | 210 | 120 | **71** (AVX2) |
-| Convolución 64x64 | 10312 | 2880 | 3089 | 1582 | **662** (AVX2) |
+| Convolution 8x8 | 619 | 63 | 64 | 56 | **33** (SSSE3) |
+| Convolution 16x16 | 1977 | 211 | 210 | 120 | **71** (AVX2) |
+| Convolution 64x64 | 10312 | 2880 | 3089 | 1582 | **662** (AVX2) |
 
-Diferencia con lo hecho a mano: autovectorizado sin nada, 1,9-4,3 veces más lento; dentro de una función AVX2 (un `unsafe`
-por tesela o fotograma), 1,6-2,4 veces. Con las mismas intrínsecas escritas en código seguro (propuesta de abajo), el código
-máquina es el de la columna «a mano».
+Gap with the hand-written code: plain autovectorized, 1.9-4.3 times slower; inside an AVX2 function (one `unsafe` per tile
+or video frame), 1.6-2.4 times. With the same intrinsics written in safe code (proposal below), the machine code is the one
+in the "hand-written" column.
 
-### Estimación para un decodificador completo
-Estimación propia, no medida: en un decodificador VP9 como libvpx, la mitad o algo más del tiempo se va en núcleos SIMD
-(predicción inter, filtro de bucle, transformadas, intra). El resto es entropía y control, escalar en C también; en Rust ahí
-se pierde un 5-10 % por las comprobaciones de límites si no se cuidan. Con eso:
+### Estimate for a complete decoder
+Our own estimate, not measured: in a VP9 decoder like libvpx, half or a bit more of the time goes into SIMD kernels (inter
+prediction, loop filter, transforms, intra). The rest is entropy decoding and control, scalar in C too; in Rust, 5-10 % is
+lost there to bounds checks if they are not taken care of. With that:
 
-| Opción | Núcleos frente a libvpx | Decodificador entero frente a libvpx |
+| Option | Kernels vs. libvpx | Whole decoder vs. libvpx |
 |---|---|---|
-| A. Solo Rust seguro, autovectorizado | 2-4x | **1,6-2,2x** de CPU |
-| B. Un `unsafe` de entrada por tesela en `rsm-sys` y autovectorizado dentro | 1,6-2,4x | 1,4-1,8x |
-| C. B más intrínsecas escritas en código seguro sobre envoltorios de `rsm-sys` | ~1x | **1,0-1,1x** |
+| A. Safe Rust only, autovectorized | 2-4x | **1.6-2.2x** CPU |
+| B. One entry `unsafe` per tile in `rsm-sys`, autovectorized inside | 1.6-2.4x | 1.4-1.8x |
+| C. B plus intrinsics written in safe code on top of `rsm-sys` wrappers | ~1x | **1.0-1.1x** |
 
-Lo publicado concuerda: `rusty_vp9`, con AVX2, queda entre 0,54 y 1,1 veces la velocidad de FFmpeg; `rav1d-safe`, sin
-ensamblador, 1,5 veces más lento que dav1d; `opus-rs` y `opus-pure`, con SIMD, igualan a libopus.
+The published figures agree: `rusty_vp9`, with AVX2, runs at between 0.54 and 1.1 times FFmpeg's speed; `rav1d-safe`,
+without assembly, is 1.5 times slower than dav1d; `opus-rs` and `opus-pure`, with SIMD, match libopus.
 
-**Respuesta:** sin ningún `unsafe`, no. Lo esperable es gastar entre 1,6 y 2,2 veces la CPU de Chrome en VP9, que está por
-debajo de Media Foundation hoy en 4K. Con la opción C, sí, con un margen pequeño que habrá que medir pieza a pieza. En Opus
-y Vorbis la regla no importa en la práctica: decodificar es del orden del 0,1 % de un núcleo, y el SIMD solo afecta a la
-MDCT y a unas pocas correlaciones de CELT.
+**Answer:** without any `unsafe`, no. The expected outcome is spending between 1.6 and 2.2 times Chrome's CPU on VP9, which
+is below Media Foundation today at 4K. With option C, yes, with a small margin that will have to be measured piece by piece.
+For Opus and Vorbis the rule does not matter in practice: decoding is on the order of 0.1 % of one core, and SIMD only
+affects the MDCT and a few CELT correlations.
 
-### Propuesta para la opción C (necesita el visto bueno sobre la regla 3)
-Un módulo `rsm_sys::simd`, con todo su `unsafe` dentro de `rsm-sys`:
-- Testigos de capacidad (`Ssse3`, `Avx2`): tipos de tamaño cero que solo construye la detección de la CPU.
-- Una macro que declara, en el crate que la usa, una función `#[target_feature]` con el cuerpo escrito por el usuario y un
-  envoltorio seguro que exige el testigo. La llamada `unsafe` está en el texto de la macro, en `rsm-sys`. Comprobado: con
-  `unsafe_code = "deny"` en el crate usuario, la expansión compila, y un `unsafe` escrito en el cuerpo sigue rechazándose. Es
-  sólido porque el testigo demuestra la característica y el cuerpo se comprueba como código seguro.
-- Cargas y almacenes desde referencias de tamaño fijo (`&[u8; 16]`, `&mut [i16; 8]`...), como funciones `#[target_feature]`
-  seguras.
+### Proposal for option C (needs approval regarding rule 3)
+An `rsm_sys::simd` module, with all its `unsafe` inside `rsm-sys`:
+- Capability witness tokens (`Ssse3`, `Avx2`): zero-sized types that only CPU detection constructs.
+- A macro that declares, in the crate using it, a `#[target_feature]` function with a body written by the user and a safe
+  wrapper that requires the witness token. The `unsafe` call is in the macro's text, in `rsm-sys`. Verified: with
+  `unsafe_code = "deny"` in the user crate, the expansion compiles, and an `unsafe` written in the body is still rejected.
+  It is sound because the witness token proves the feature and the body is checked as safe code.
+- Loads and stores from fixed-size references (`&[u8; 16]`, `&mut [i16; 8]`...), as safe `#[target_feature]` functions.
 
-La duda es de interpretación: la regla dice «`unsafe` solo en `rsm-sys`», y el texto lo cumple, pero el efecto se produce en
-otro crate. Si no se acepta, la opción A es la que queda y el objetivo de rendimiento no se cumpliría en VP9.
+The open question is one of interpretation: the rule says "`unsafe` only in `rsm-sys`", and the text complies, but the
+effect takes place in another crate. If it is not accepted, option A is what remains and the performance target would not
+be met for VP9.
 
 ## 4. Plan
 
-Cada pieza se acepta cuando cumple su conformidad y su objetivo de rendimiento, y cuando aguanta datos hostiles: archivos
-truncados y mutados con semilla fija, sin pánicos, con límites en constantes, y reservando memoria solo para tamaños ya
-validados contra `MAX_VIDEO_SIDE`/`MAX_VIDEO_PIXELS`. Los vectores oficiales nunca entran en el repositorio: las pruebas
-los leen de una carpeta que indica una variable de entorno y se saltan si no existe. Las sumas MD5 de los vectores se
-calculan con CNG (`rsm-sys`), no con un MD5 propio (regla 2).
+Each piece is accepted when it meets its conformance and performance targets and when it withstands hostile data:
+truncated and mutated files with a fixed seed, no panics, limits in constants, and memory reserved only for sizes already
+validated against `MAX_VIDEO_SIDE`/`MAX_VIDEO_PIXELS`. The official vectors never go into the repository: the tests read
+them from a folder given by an environment variable and are skipped if it does not exist. The MD5 sums of the vectors are
+computed with CNG (`rsm-sys`), not with an in-house MD5 (rule 2).
 
-Los códecs irían en un crate nuevo sin dependencias del sistema, que depende solo de `std`, o en módulos de `rsm-media`.
-Estimación de tamaño, en líneas de Rust con pruebas; entre paréntesis, el tamaño de los proyectos de referencia:
+The codecs would go in a new crate with no system dependencies, depending only on `std`, or in modules of `rsm-media`.
+Size estimate, in lines of Rust including tests; in parentheses, the size of the reference projects:
 
-| Orden | Pieza | Tamaño | Conformidad |
+| Order | Piece | Size | Conformance |
 |---|---|---|---|
-| 0 | Demultiplexor WebM/Matroska (EBML, pistas, clústeres, bloques y encajes, `Cues` para saltar, tamaños desconocidos) en `rsm-media`, como `fmp4` | 1,5-2 k | Archivos de Commons y los `.webm` de los vectores de libvpx; datos mutados |
-| 1 | Opus: decodificador de rango, SILK, CELT (MDCT con FFT propia), híbrido, estéreo, ocultación básica, mapeo de canales de WebM | 9-12 k (12-35 k) | Los 12 vectores de RFC 6716/8251 con la medida de calidad `opus_compare`, que hay que reescribir (~200 líneas) |
-| 2 | VP9 perfil 0, 8 bits: cabeceras, probabilidades y adaptación, árbol de particiones, intra, inter (8 tomas, escalado de referencias), las cuatro transformadas de 4 a 32 y ADST, filtro de bucle, segmentación, teselas e hilos por columnas y filtro en frente de onda; luego los núcleos SIMD | 13-17 k (13,5-30 k) | Los `vp90-2-*` de libvpx de perfil 0, MD5 por fotograma |
-| 3 | VP8 inter: reutiliza `crates/image/src/vp8.rs` (que pasaría a compartirse) y añade vectores de movimiento, partición, seis tomas y bilineal, referencias dorada y alternativa, probabilidades persistentes y mapa de segmentos | 3-4 k nuevas | `vp80-00-comprehensive-001` a `-017`, MD5 |
-| 4 | Vorbis: cabeceras, suelo 0 y 1, residuo 0-2, acoplamiento, IMDCT y ventanas | 3-4 k (2-4,7 k) | No hay vectores oficiales: comparar con otra decodificación de referencia, por ejemplo la de Chrome, con tolerancia |
-| - | `rsm_sys::simd` (si se aprueba) | ~300 | Pruebas de los envoltorios |
+| 0 | WebM/Matroska demuxer (EBML, tracks, clusters, blocks and lacing, `Cues` for seeking, unknown sizes) in `rsm-media`, like `fmp4` | 1.5-2 k | Files from Commons and the `.webm` files from the libvpx vectors; mutated data |
+| 1 | Opus: range decoder, SILK, CELT (MDCT with an in-house FFT), hybrid, stereo, basic concealment, WebM channel mapping | 9-12 k (12-35 k) | The 12 vectors of RFC 6716/8251 with the `opus_compare` quality measure, which has to be rewritten (~200 lines) |
+| 2 | VP9 profile 0, 8-bit: headers, probabilities and adaptation, partition tree, intra, inter (8 taps, reference scaling), the four transforms from 4 to 32 and ADST, loop filter, segmentation, tiles and threading by columns and wavefront loop filter; then the SIMD kernels | 13-17 k (13.5-30 k) | The libvpx profile 0 `vp90-2-*` vectors, MD5 per video frame |
+| 3 | VP8 inter: reuses `crates/image/src/vp8.rs` (which would become shared) and adds motion vectors, partitioning, six-tap and bilinear filters, golden and alternate references, persistent probabilities and segment map | 3-4 k new | `vp80-00-comprehensive-001` to `-017`, MD5 |
+| 4 | Vorbis: headers, floor 0 and 1, residue 0-2, coupling, IMDCT and windows | 3-4 k (2-4.7 k) | There are no official vectors: compare against another reference decode, for example Chrome's, with a tolerance |
+| - | `rsm_sys::simd` (if approved) | ~300 | Tests for the wrappers |
 
-Integración, sin relajar nada:
-- En el proceso de medios, `Container::WebM` deja de ir a Media Foundation: demultiplexor y decodificadores propios.
-  Entregan fotogramas I420 (el camino de `publish` ya los acepta) y muestras `f32` entrelazadas al mismo anillo de audio. El
-  reloj, la caché acotada, los saltos y el resto del reproductor no cambian. Media Source Extensions podría admitir WebM con el
-  mismo demultiplexor (`isTypeSupported` respondería `true` para VP9/Opus).
-- WebM se reproduce en el perfil **estricto** por defecto. `MediaProfile::Extensions`, su ajuste y su prueba se retiran cuando
-  VP8 y VP9 propios estén completos. Mientras tanto, lo que aún no sea propio sigue tras el ajuste, como hoy.
-- Para un proceso que solo decodifica con código propio ni siquiera hace falta `registryRead`, que existe por `MFStartup`.
-  Un tercer perfil, «propio», sería exactamente el sandbox del renderer sin ninguna relajación. Es opcional, y lo decide el
-  navegador al lanzar según el contenedor.
-- `canPlayType` responde según lo propio, no según lo que haya instalado en Windows. `docs/ESTADO.md` se actualiza con lo que se
-  reproduce y lo que no (Vorbis en Ogg u Opus en Ogg siguen fuera mientras no haya demultiplexor Ogg).
-- Hilos: los mismos escalones que `video_threads` para VP9; el audio, uno por reproductor como hoy.
-- Puerta de rendimiento: antes de cambiar el valor por defecto, `medir_webm` con el decodificador propio frente a las cifras de
-  la sección 2, en el mismo equipo y en las mismas condiciones.
+Integration, without relaxing anything:
+- In the media process, `Container::WebM` stops going to Media Foundation: in-house demuxer and decoders. They deliver I420
+  video frames (the `publish` path already accepts them) and interleaved `f32` samples into the same audio ring. The clock,
+  the bounded cache, seeking and the rest of the player do not change. Media Source Extensions could accept WebM with the
+  same demuxer (`isTypeSupported` would answer `true` for VP9/Opus).
+- WebM plays in the **"strict"** profile by default. `MediaProfile::Extensions`, its setting and its test are removed once
+  the in-house VP8 and VP9 are complete. In the meantime, whatever is not yet in-house stays behind the setting, as today.
+- A process that only decodes with in-house code does not even need `registryRead`, which exists because of `MFStartup`. A
+  third profile, "in-house", would be exactly the renderer sandbox without any relaxation. It is optional, and the browser
+  decides it at launch according to the container.
+- `canPlayType` answers according to what is in-house, not according to what is installed on Windows. `docs/STATUS.md` is
+  updated with what plays and what does not (Vorbis in Ogg or Opus in Ogg stay out until there is an Ogg demuxer).
+- Threads: the same steps as `video_threads` for VP9; audio, one per player as today.
+- Performance gate: before changing the default, `medir_webm` with the in-house decoder against the figures in section 2,
+  on the same machine and under the same conditions.
 
-## 5. Progreso de la fase 2
+## 5. Phase 2 progress
 
-Decisión tomada: decodificación por GPU (DXVA) cuando esté disponible y, si no, decodificadores propios acelerados con
-`rsm_sys::simd`. No se copia código de ningún proyecto ajeno.
+Decision taken: GPU decoding (DXVA) when available and, otherwise, in-house decoders accelerated with `rsm_sys::simd`. No
+code is copied from any third-party project.
 
-- Hecho: `rsm_sys::simd` (justificantes `Ssse3`/`Sse41`/`Avx2`, `simd_fn!`, cargas y almacenes desde referencias y `chunk`).
-  Hay pruebas, y doctests `compile_fail` que demuestran que un `unsafe` escrito en el cuerpo y un justificante fabricado a
-  mano se rechazan. Es la única vía para SIMD según `docs/NORMAS.md`.
-- Hecho: `rsm_media::webm`, el demultiplexor. Lee cabeceras, pistas (VP8, VP9, AV1, Opus, Vorbis; las cifradas o comprimidas
-  se marcan), bloques simples y grupos, lacing Xiph, fijo y EBML, `DiscardPadding`, segmentos y clústeres de tamaño
-  desconocido, y salta por `Cues` o recorriendo clústeres. Tiene 6000 variantes mutadas con semilla fija y lee los archivos
-  reales de la carpeta `RSM_WEBM_MUESTRAS` si existe. Aún no lo usa el proceso de medios.
-- Hecho: Opus en el crate `rsm-codecs` (`#![forbid(unsafe_code)]`, sin dependencias en tiempo de ejecución). Incluye
-  la capa SILK en el punto fijo exacto de la especificación con su remuestreo a 48 kHz, la capa CELT en coma flotante,
-  los modos híbridos, la redundancia, las transiciones entre modos y la ocultación de pérdidas. Las correcciones de
-  RFC 8251 están aplicadas. Además lee `OpusHead` y decodifica multiflujo (familia 1, hasta 8 canales): Media
-  Foundation no decodifica el 5.1 que usa Wikimedia Commons.
-  - Conformidad: los 12 vectores oficiales de RFC 8251, leídos de la carpeta `RSM_OPUS_VECTORES`. El estado final del
-    decodificador de rango coincide en todos los paquetes. La calidad es de 99,2-100 en estéreo y de 96-99,8 en mono,
-    medida con la misma métrica que la herramienta de comparación de la RFC, reescrita en las pruebas. La RFC
-    recomienda más de 90 a 48 kHz.
-  - Entradas hostiles: 40.000 paquetes aleatorios con cada configuración de TOC y todos los paquetes de los vectores
-    mutados o truncados, con comprobación de desbordamientos (perfil de desarrollo), sin pánicos y sin muestras no
-    finitas.
-  - Rendimiento: `cargo run --release -p rsm-codecs --example medir_codecs -- <archivo.webm> audio` demultiplexa y
-    decodifica dentro del tiempo medido, como `decodeAudioData`. Con la banda sonora 5.1 de Big Buck Bunny (Wikimedia
-    Commons, 634 s, 4 flujos) y cinco rondas intercaladas con Chrome en el mismo equipo cargado: mediana de 212x tiempo
-    real por segundo de CPU, frente a 180x de Chrome (libopus).
-  - Las tablas numéricas (`silk_tables.rs` y `celt_tables.rs`) se generan desde el texto de RFC 6716 (sección 4 y su
-    implementación de referencia, que la RFC declara normativa). Son datos de la especificación; todo el código es
-    propio. Llevan en su cabecera la procedencia exacta y el aviso de licencia BSD de esa implementación; están en la
-    lista de datos de terceros de `docs/NORMAS.md`.
-  - La prueba de conformidad imprime `SUITE codec-opus vectores N` (vector y número de canales que pasan) para
+- Done: `rsm_sys::simd` (witness tokens `Ssse3`/`Sse41`/`Avx2`, `simd_fn!`, loads and stores from references, and
+  `chunk`). There are tests, and `compile_fail` doctests that show that an `unsafe` written in the body and a hand-forged
+  witness token are rejected. It is the only route to SIMD according to `docs/RULES.md`.
+- Done: `rsm_media::webm`, the demuxer. It reads headers, tracks (VP8, VP9, AV1, Opus, Vorbis; encrypted or compressed ones
+  are flagged), simple blocks and block groups, Xiph, fixed and EBML lacing, `DiscardPadding`, segments and clusters of
+  unknown size, and seeks via `Cues` or by walking clusters. It has 6000 mutated variants with a fixed seed and reads the
+  real files in the `RSM_WEBM_MUESTRAS` folder if it exists. The media process does not use it yet.
+- Done: Opus in the `rsm-codecs` crate (`#![forbid(unsafe_code)]`, no runtime dependencies). It includes the SILK layer in
+  the specification's exact fixed point with its resampling to 48 kHz, the CELT layer in floating point, the hybrid modes,
+  redundancy, mode transitions and packet loss concealment. The RFC 8251 corrections are applied. It also reads `OpusHead`
+  and decodes multistream (family 1, up to 8 channels): Media Foundation does not decode the 5.1 used by Wikimedia Commons.
+  - Conformance: the 12 official RFC 8251 vectors, read from the `RSM_OPUS_VECTORES` folder. The final range decoder state
+    matches on every packet. Quality is 99.2-100 in stereo and 96-99.8 in mono, measured with the same metric as the RFC's
+    comparison tool, rewritten in the tests. The RFC recommends more than 90 at 48 kHz.
+  - Hostile input: 40,000 random packets with every TOC configuration, and all packets from the vectors mutated or
+    truncated, with overflow checks (dev profile), no panics and no non-finite samples.
+  - Performance: `cargo run --release -p rsm-codecs --example medir_codecs -- <archivo.webm> audio` demuxes and decodes
+    within the measured time, like `decodeAudioData`. With the 5.1 soundtrack of Big Buck Bunny (Wikimedia Commons, 634 s,
+    4 streams) and five rounds interleaved with Chrome on the same loaded machine: median of 212x real time per second of
+    CPU, against 180x for Chrome (libopus).
+  - The numeric tables (`silk_tables.rs` and `celt_tables.rs`) are generated from the text of RFC 6716 (section 4 and its
+    reference implementation, which the RFC declares normative). They are specification data; all the code is our own.
+    Their header carries the exact provenance and the BSD license notice of that implementation; they are on the list of
+    third-party data in `docs/RULES.md`.
+  - The conformance test prints `SUITE codec-opus vectores N` (vector and number of channels that pass) for
     `pruebas/minimos.txt`.
-- En curso: VP9 perfil 0 (8 bits, 4:2:0) en `rsm-codecs`, escrito desde el documento de la especificación (v0.7);
-  cada tabla de `vp9/tables.rs` indica la sección de la que sale. Superfotogramas (anexo B), las tres referencias
-  con escalado, teselas, segmentación, adaptación de probabilidades, vectores del fotograma anterior y filtro de bucle.
-  - Conformidad: los 303 vectores oficiales de VP9 perfil 0 (WebM e IVF, carpeta `RSM_VP9_VECTORES`) coinciden bit a
-    bit, por MD5 de cada fotograma calculado con CNG; incluidos escalado de referencias, tamaños de 2 a 19200 píxeles y
-    SVC con tres capas espaciales (como libvpx, de una supertrama se muestra el último fotograma visible). Imprime
+- In progress: VP9 profile 0 (8-bit, 4:2:0) in `rsm-codecs`, written from the specification document (v0.7); each table in
+  `vp9/tables.rs` states the section it comes from. Superframes (annex B), the three references with scaling, tiles,
+  segmentation, probability adaptation, motion vectors from the previous video frame, and loop filter.
+  - Conformance: the 303 official VP9 profile 0 vectors (WebM and IVF, `RSM_VP9_VECTORES` folder) match bit for bit, by
+    MD5 of each video frame computed with CNG; including reference scaling, sizes from 2 to 19200 pixels and SVC with three
+    spatial layers (like libvpx, the last visible video frame of a superframe is shown). It prints
     `SUITE codec-vp9 vectores N`.
-  - Entradas hostiles: 3000 paquetes aleatorios (la mitad con cabecera de fotograma clave válida) y tres vectores con
-    bits cambiados en 20 rondas, sin pánicos.
-  - Rendimiento (en curso; 1080p del volcán, CPU por fotograma, mínimo de varias pasadas intercaladas fijadas a un
-    núcleo P con el equipo cargado por otros agentes): de 89 ms en la versión directa de la especificación a unos
-    7,5 ms con el trabajo anterior y a unos 6,7 ms ahora (7,76 → 6,72 en la misma tanda; las medianas, 9,4 → 7,2).
-    Chrome gasta 5 ms. Lo que hay:
-    - Transformadas 1D en línea recta (`vp9/txfm.rs`) y su versión AVX2 de ocho columnas (`dsp/txfm_x8.rs`),
-      generadas ejecutando simbólicamente el proceso de la especificación (en 32 bits es idéntico porque 8.7.2 limita
-      los valores a 16 bits; lo prueba una comparación con la escalar). El caso de solo DC y la suma del residuo al
-      destino van en SIMD (`dsp/kernels.rs`).
-    - Predicción inter (`dsp/mc.rs`): una llamada AVX2 por bloque y referencia para el filtro horizontal, el vertical,
-      los dos o la copia, sin memoria intermedia. Los bloques de 4, 8 y 16 de ancho llevan dos filas por registro
-      (`[R(j) | R(j+1)]`): al entrelazarlo con el siguiente salen a la vez los pares de dos filas de salida, y cada par
-      sirve a cuatro. Los de 32 y 64 van por tiras de 32 columnas con un anillo de pares. Es exacta: `pmaddubsw` por
-      pares de tomas con la suma desplazada, comprobado sobre la tabla. Aislado, de 3 a 3,5 veces más rápido que antes
-      (4x4: de 5,4 a 1,6 ns por muestra; 64x64: de 0,50 a 0,18). La predicción compuesta promedia con `pavgb`.
-    - Filtro de bucle: en cuanto se decodifica una fila de superbloques se filtra la anterior, con las muestras aún en
-      caché (la intra de la fila siguiente necesita la última fila sin filtrar, por eso va una por detrás). Lo que se
-      filtra sale de una tabla por bloque de 8x8 del plano: una consulta decide el borde del bloque y el interior de
-      4 muestras. El núcleo (`dsp/lf16.rs`) hace dos tramos de 8 por llamada en carriles de 8 bits, cada tramo con sus
-      umbrales y su tamaño. Es exacto: las decisiones y el filtro estrecho caben en aritmética saturada de 8 bits, y
-      la cabecera del archivo explica por qué. Los bordes verticales de una tira de 16 filas se trasponen una sola vez
-      cuando hay muchos.
-    - Análisis: tablas de vecinos de coeficientes, probabilidades de Pareto completas precalculadas, decodificador
-      booleano que lee de 8 en 8 bytes. Se reutilizan los fotogramas y la información de modo (la del fotograma
-      anterior se intercambia, no se copia).
-    - Perfil del estado actual (muestreo con nombres y líneas): análisis de símbolos ~25 % (coeficientes ~11 %,
-      vectores candidatos ~6 %), filtro de bucle ~25 % (núcleos ~15 %, decisiones ~7 %), predicción inter ~25 %
-      (filtros ~18 %), reconstrucción ~6 %, resto (reservas, copia de bordes) ~5 %. La diferencia con Chrome
-      (~1,7 ms) se reparte entre análisis y filtro; la interpolación ya no es lo que más pesa.
-- Pendiente: optimizar VP9, VP8, Vorbis, integración en el perfil estricto y ruta DXVA.
+  - Hostile input: 3000 random packets (half with a valid key frame header) and three vectors with flipped bits over 20
+    rounds, no panics.
+  - Performance (in progress; volcano 1080p, CPU per video frame, minimum of several interleaved passes pinned to a P-core
+    with the machine loaded by other agents): from 89 ms in the direct version of the specification to about 7.5 ms with
+    the earlier work and to about 6.7 ms now (7.76 → 6.72 in the same batch; the medians, 9.4 → 7.2). Chrome spends 5 ms.
+    What is in place:
+    - Straight-line 1D transforms (`vp9/txfm.rs`) and their eight-column AVX2 version (`dsp/txfm_x8.rs`), generated by
+      symbolically executing the specification's process (in 32 bits it is identical because 8.7.2 limits values to 16
+      bits; a comparison against the scalar version proves it). The DC-only case and adding the residual to the
+      destination are done in SIMD (`dsp/kernels.rs`).
+    - Inter prediction (`dsp/mc.rs`): one AVX2 call per block and reference for the horizontal filter, the vertical one,
+      both, or the copy, with no intermediate buffer. Blocks 4, 8 and 16 wide carry two rows per register
+      (`[R(j) | R(j+1)]`): interleaving it with the next one yields the pairs of two output rows at once, and each pair
+      serves four. Widths 32 and 64 go in 32-column strips with a ring of pairs. It is exact: `pmaddubsw` over pairs of
+      taps with the shifted sum, verified against the table. In isolation, 3 to 3.5 times faster than before (4x4: from
+      5.4 to 1.6 ns per sample; 64x64: from 0.50 to 0.18). Compound prediction averages with `pavgb`.
+    - Loop filter: as soon as a superblock row is decoded, the previous one is filtered, with the samples still in cache
+      (intra prediction for the next row needs the last unfiltered row, which is why it runs one behind). What gets
+      filtered comes from a table per 8x8 block of the plane: one lookup decides the block edge and the 4-sample interior.
+      The kernel (`dsp/lf16.rs`) does two 8-sample segments per call in 8-bit lanes, each segment with its own thresholds
+      and size. It is exact: the decisions and the narrow filter fit in 8-bit saturating arithmetic, and the file header
+      explains why. The vertical edges of a 16-row strip are transposed only once when there are many of them.
+    - Parsing: coefficient neighbour tables, fully precomputed Pareto probabilities, a boolean decoder that reads 8 bytes
+      at a time. Video frames and mode info are reused (the previous video frame's info is swapped, not copied).
+    - Profile of the current state (sampling with names and lines): symbol parsing ~25 % (coefficients ~11 %, candidate
+      vectors ~6 %), loop filter ~25 % (kernels ~15 %, decisions ~7 %), inter prediction ~25 % (filters ~18 %),
+      reconstruction ~6 %, the rest (allocations, edge copying) ~5 %. The gap with Chrome (~1.7 ms) is split between
+      parsing and loop filter; interpolation is no longer the heaviest part.
+- Pending: optimizing VP9, VP8, Vorbis, integration into the "strict" profile, and the DXVA path.

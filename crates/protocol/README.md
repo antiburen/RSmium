@@ -1,27 +1,27 @@
 # rsm-protocol
 
-Mensajes binarios entre el navegador y los renderers (`ToRenderer`, `ToBrowser`) y con el proceso de
-medios (`ToMedia`, `FromMedia`), con validacion completa al decodificar.
+Binary messages between the browser and the renderers (`ToRenderer`, `ToBrowser`) and with the media
+process (`ToMedia`, `FromMedia`), fully validated on decoding.
 
-## Dependencias permitidas
-Ninguna.
+## Allowed dependencies
+None.
 
-## Interfaz publica
-`ToRenderer`, `ToBrowser`, `PROTOCOL_VERSION`, `limits`, los tipos de `types`, `media`, `autofill`, y
+## Public interface
+`ToRenderer`, `ToBrowser`, `PROTOCOL_VERSION`, `limits`, the types in `types`, `media`, `autofill`, and
 `wire` (`Wire`, `Reader`, `Writer`, macros `wire_enum!`, `wire_struct!`, `wire_unit_enum!`).
 
-## Invariantes de seguridad
-- Decodificar valida longitudes, UTF-8, etiquetas, booleanos, numeros finitos, bytes sobrantes y
-  limites semanticos. Que un mensaje se decodifique no lo hace legitimo: el navegador comprueba que
-  pagina, documento y peticion pertenecen al renderer.
-- Etiquetas por area: cada enum de mensajes declara sus rangos (`// rango A..=B: area`) junto a el.
-  Un mensaje nuevo toma la siguiente etiqueta libre de su area; un area nueva reserva un bloque de 100
-  a partir de 200. `cargo x comprobar` rechaza etiquetas repetidas, rangos solapados y etiquetas fuera
-  de rango. Cambiar una etiqueta existente obliga a subir `PROTOCOL_VERSION`.
+## Security invariants
+- Decoding validates lengths, UTF-8, tags, booleans, finite numbers, trailing bytes and
+  semantic limits. A message that decodes is not thereby legitimate: the browser checks that
+  the page, document and request belong to the renderer.
+- Tags per area: each message enum declares its ranges (`// rango A..=B: area`) next to it.
+  A new message takes the next free tag in its area; a new area reserves a block of 100
+  starting at 200. `cargo x comprobar` rejects duplicate tags, overlapping ranges and out-of-range
+  tags. Changing an existing tag requires bumping `PROTOCOL_VERSION`.
 
-## Como probarlo
-`cargo test -p rsm-protocol` (ida y vuelta de cada mensaje y entradas mal formadas). Humo:
+## How to test
+`cargo test -p rsm-protocol` (round trip of every message and malformed input). Smoke:
 `-p rsm-protocol --lib`.
 
-## Archivos clave
-`src/msg.rs` (mensajes y rangos), `src/types.rs`, `src/wire.rs`, `src/media.rs`, `src/tests.rs`.
+## Key files
+`src/msg.rs` (messages and ranges), `src/types.rs`, `src/wire.rs`, `src/media.rs`, `src/tests.rs`.

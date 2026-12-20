@@ -179,7 +179,7 @@ pub fn probar(raiz: &Path, nombre: &str, seleccion: &[String], tocados: &BTreeSe
     let mut registros = Vec::new();
     for vuelta in 1..=op.repetir {
         // Primero, en paralelo, lo que no lanza procesos; despues, una a una y sin nada mas corriendo, las
-        // pruebas que lanzan procesos (las mas sensibles a la carga: NORMAS, regla 9).
+        // pruebas que lanzan procesos (las mas sensibles a la carga: RULES, regla 9).
         let resultados: Mutex<Vec<(Tarea, Resultado)>> = Mutex::new(Vec::new());
         for (fase, hilos) in [(false, paralelo.max(1)), (true, 1)] {
             let cola = Mutex::new(tareas.iter().filter(|t| t.procesos == fase).cloned().collect::<VecDeque<Tarea>>());
@@ -232,7 +232,7 @@ pub fn probar(raiz: &Path, nombre: &str, seleccion: &[String], tocados: &BTreeSe
                         eprintln!("FALLA SIEMPRE  {} {que}.{salida}", t.clave());
                     } else {
                         eprintln!(
-                            "INESTABLE      {} {que} (a solas paso {pasa} de {}). Sigue siendo un fallo (NORMAS, regla 9).{salida}",
+                            "INESTABLE      {} {que} (a solas paso {pasa} de {}). Sigue siendo un fallo (RULES, regla 9).{salida}",
                             t.clave(),
                             ejecucion::REPETICIONES_AISLADAS
                         );

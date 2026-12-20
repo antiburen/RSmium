@@ -270,7 +270,7 @@ fn class_triggered_transitions_fire_events() {
 /// Menus como el de apple.com: esperan `transitionend` de una propiedad concreta y `animationend`
 /// de una animacion por su nombre, y se cancelan al cambiar de opinion.
 ///
-/// El reloj de la prueba suma el tiempo real entre fotogramas (NORMAS, regla 9): lo que no debe
+/// El reloj de la prueba suma el tiempo real entre fotogramas (RULES, regla 9): lo que no debe
 /// acabar dura 200 s y lo que se comprueba no depende de cuanto mas pase.
 #[test]
 fn animation_events_carry_names_and_cancel() {

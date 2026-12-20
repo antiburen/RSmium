@@ -1,22 +1,22 @@
 # rsm-gfx
 
-Display list con formato binario validado y rasterizador 2D por software, por tiles, en paralelo y por
-zonas danadas.
+Display list with a validated binary format and a 2D software rasterizer, tiled, parallel and driven by
+damaged regions.
 
-## Dependencias permitidas
+## Allowed dependencies
 `rsm-text`.
 
-## Interfaz publica
-`list` (`DisplayList`, `Builder`), `codec` (codificar y decodificar listas), `render` (`Renderer`,
+## Public interface
+`list` (`DisplayList`, `Builder`), `codec` (encoding and decoding lists), `render` (`Renderer`,
 `RenderOptions`, `scroll`), `geom`, `path`, `paint`, `blend`.
 
-## Invariantes de seguridad
-- Una display list que llega de un renderer es hostil: `codec` valida todo al decodificar.
-- Las capas y buffers temporales se acotan al area visible.
+## Security invariants
+- A display list coming from a renderer is hostile: `codec` validates everything when decoding.
+- Layers and temporary buffers are bounded to the visible area.
 
-## Como probarlo
-`cargo test -p rsm-gfx` (`tests/pixels.rs` compara pixeles). Lo cubre el humo a traves de
+## How to test
+`cargo test -p rsm-gfx` (`tests/pixels.rs` compares pixels). Covered by the smoke tests through
 `rsm-engine --test lifecycle`.
 
-## Archivos clave
+## Key files
 `src/render.rs`, `src/list.rs`, `src/codec.rs`, `src/path.rs`, `src/paint.rs`, `src/blend.rs`.

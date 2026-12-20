@@ -83,7 +83,7 @@ fn animated_images_only_run_while_visible() {
     t.load("<!DOCTYPE html><img id=g src=a.gif width=20 height=20><div style='height:3000px'></div>");
     assert_eq!(&t.rect("g")[2..], [20.0, 20.0]);
     // Cada fotograma de la animacion se decodifica en otro hilo: se espera a que termine
-    // (`settle`), no a que pase un tiempo (NORMAS, regla 9).
+    // (`settle`), no a que pase un tiempo (RULES, regla 9).
     let mut seen = 0;
     for _ in 0..40 {
         t.tick(120);

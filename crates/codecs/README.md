@@ -1,28 +1,28 @@
 # rsm-codecs
 
-Decodificadores propios de WebM: Opus (con multiflujo) y VP9 perfil 0 de 8 bits; VP8 y Vorbis pendientes.
-Los usara solo el proceso de medios; el renderer no los enlaza. Estudio y plan en `docs/WEBM.md`.
+In-house WebM decoders: Opus (with multistream) and VP9 profile 0, 8-bit; VP8 and Vorbis pending.
+Only the media process will use them; the renderer does not link them. Study and plan in `docs/WEBM.md`.
 
-## Dependencias permitidas
-`rsm-sys`, solo por la capa SIMD segura (`rsm_sys::simd`). En pruebas y ejemplos, ademas `rsm-media` (demultiplexor
-WebM) y de `rsm-sys` el MD5 por CNG y la CPU del proceso.
+## Allowed dependencies
+`rsm-sys`, only for the safe SIMD layer (`rsm_sys::simd`). In tests and examples, also `rsm-media` (WebM
+demuxer) and, from `rsm-sys`, MD5 via CNG and the process CPU time.
 
-## Interfaz publica
+## Public interface
 `opus` (`OpusDecoder`, `MultiDecoder`, `Head`, `parse_packet_ext`), `vp9` (`Decoder`, `Frame`, `Plane`).
 
-## Invariantes de seguridad
+## Security invariants
 - `#![forbid(unsafe_code)]`.
-- Todo paquete es hostil: sin panicos, tamanos acotados (`vp9::MAX_DIMENSION`, `vp9::MAX_PIXELS`) y ninguna reserva
-  dictada por la entrada sin limite.
-- Tablas: las de VP9 salen del documento de la especificacion (seccion indicada en cada una); las de Opus, de
-  RFC 6716 con su aviso BSD (datos de terceros, `docs/NORMAS.md`).
+- Every packet is hostile: no panics, bounded sizes (`vp9::MAX_DIMENSION`, `vp9::MAX_PIXELS`) and no unbounded
+  allocation dictated by the input.
+- Tables: the VP9 ones come from the specification document (each one names its section); the Opus ones, from
+  RFC 6716 with its BSD notice (third-party data, `docs/RULES.md`).
 
-## Como probarlo
-`cargo test -p rsm-codecs --release`. Conformidad con los vectores oficiales si se indican sus carpetas:
-`RSM_OPUS_VECTORES` (RFC 8251) y `RSM_VP9_VECTORES` (vectores de VP9 con su `.md5`); imprimen lineas `SUITE`
-para `pruebas/minimos.txt`. Rendimiento: `cargo run --release -p rsm-codecs --example medir_codecs -- <webm> audio|video`.
+## How to test
+`cargo test -p rsm-codecs --release`. Conformance against the official vectors if their folders are given:
+`RSM_OPUS_VECTORES` (RFC 8251) and `RSM_VP9_VECTORES` (VP9 vectors with their `.md5`); they print `SUITE` lines
+for `pruebas/minimos.txt`. Performance: `cargo run --release -p rsm-codecs --example medir_codecs -- <webm> audio|video`.
 
-## Archivos clave
+## Key files
 `src/opus/mod.rs`, `src/opus/silk.rs`, `src/opus/celt.rs`, `src/vp9/mod.rs`, `src/vp9/decode.rs`, `src/vp9/recon.rs`,
-`src/vp9/lf.rs`, `src/vp9/tests.rs`. Nucleos SIMD (prediccion inter, filtro de bucle, transformadas), cada uno probado
-contra su version escalar: `src/dsp/` (`mc.rs`, `lf16.rs`, `kernels.rs`, `txfm_x8.rs`).
+`src/vp9/lf.rs`, `src/vp9/tests.rs`. SIMD kernels (inter prediction, loop filter, transforms), each one tested
+against its scalar version: `src/dsp/` (`mc.rs`, `lf16.rs`, `kernels.rs`, `txfm_x8.rs`).

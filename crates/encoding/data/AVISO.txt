@@ -1,4 +1,4 @@
-Datos de terceros de rsm-encoding (NORMAS, regla 1: datos, nunca codigo)
+Datos de terceros de rsm-encoding (RULES, regla 1: datos, nunca codigo)
 =========================================================================
 
 indices.bin y ../src/tables.rs contienen los indices y las etiquetas del Encoding Standard de

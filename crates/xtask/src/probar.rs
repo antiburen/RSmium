@@ -300,7 +300,7 @@ mod pruebas {
         assert_eq!(lista(c), Some(vec!["rsm-a".into(), "rsm-b".into(), "rsm-c".into()]));
         let (c, _) = afectados(&g, &["crates/c/src/x.rs".into(), "crates/d/tests/t.rs".into()]);
         assert_eq!(lista(c), Some(vec!["rsm-c".into(), "rsm-d".into()]));
-        let (c, _) = afectados(&g, &["docs/ARQUITECTURA.md".into()]);
+        let (c, _) = afectados(&g, &["docs/ARCHITECTURE.md".into()]);
         assert_eq!(lista(c), Some(vec![]));
         let (c, m) = afectados(&g, &["crates/a/src/x.rs".into(), "Cargo.toml".into()]);
         assert_eq!(c, None);

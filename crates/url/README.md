@@ -1,26 +1,26 @@
 # rsm-url
 
-URL Standard (WHATWG), origenes, sitios (eTLD+1 con la Public Suffix List), IDNA (UTS #46) y
+URL Standard (WHATWG), origins, sites (eTLD+1 with the Public Suffix List), IDNA (UTS #46) and
 percent-encoding.
 
-## Dependencias permitidas
-Ninguna.
+## Allowed dependencies
+None.
 
-## Interfaz publica
-- `Url`: analisis con todos los estados, setters de la interfaz URL, resolucion relativa, serializacion.
+## Public interface
+- `Url`: parsing with every state, URL interface setters, relative resolution, serialization.
 - `Host`, `Origin`, `Site`, `psl`.
 - `UrlSearchParams`, `form_urlencoded`, `percent`.
-- `ua`: agente de usuario y version de Chrome que anuncian la red y `navigator` (una sola fuente).
+- `ua`: user agent and Chrome version announced by the network stack and `navigator` (a single source).
 
-## Invariantes de seguridad
-- La entrada es hostil: sin recursion ni reservas dictadas por la entrada.
-- El origen y el sitio son la base de la politica de cookies, del aislamiento por sitio y de CORS:
-  cualquier cambio en `origin.rs` o `psl.rs` necesita prueba de regresion.
+## Security invariants
+- Input is hostile: no recursion and no allocations dictated by the input.
+- Origin and site are the basis of the cookie policy, site isolation and CORS:
+  any change to `origin.rs` or `psl.rs` needs a regression test.
 
-## Como probarlo
-`cargo test -p rsm-url`. Con `RSM_WPT_URL_DIR` (datos de WPT de URL) se pasan ademas
-`urltestdata` y los setters. No esta en el humo.
+## How to test
+`cargo test -p rsm-url`. With `RSM_WPT_URL_DIR` (WPT URL data) `urltestdata` and the setters
+are run as well. Not part of the smoke level.
 
-## Archivos clave
-`src/parser.rs`, `src/url.rs`, `src/host.rs`, `src/origin.rs`, `src/psl.rs`. Tablas generadas:
-`src/idna/tables.rs` (por `tools/gen_tables.py`) y `data/public_suffix_list.txt` (datos de terceros).
+## Key files
+`src/parser.rs`, `src/url.rs`, `src/host.rs`, `src/origin.rs`, `src/psl.rs`. Generated tables:
+`src/idna/tables.rs` (by `tools/gen_tables.py`) and `data/public_suffix_list.txt` (third-party data).

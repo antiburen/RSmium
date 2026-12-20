@@ -261,7 +261,7 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
     let finished = |t: &mut Test| t.page.eval(&mut t.host, "self.__wptDone || 0").and_then(|r| r.ok()).unwrap_or_default();
     // El plazo de la prueba no lo pone su reloj: el de la pagina corre mas que el real (cada vuelta
     // suma tiempo), y con el equipo cargado los workers no llegaban y el resultado dependia de la
-    // carga (NORMAS, regla 9). Se da por colgada tras `MIN_TURNS` vueltas y `PATIENCE` sin que acabe
+    // carga (RULES, regla 9). Se da por colgada tras `MIN_TURNS` vueltas y `PATIENCE` sin que acabe
     // ninguna subprueba; entonces se le dice al arnes que se acabo el tiempo, como hace el de WPT.
     let (mut last, mut since) = (String::new(), Instant::now());
     let mut i = 0usize;

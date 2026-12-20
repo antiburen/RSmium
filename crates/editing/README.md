@@ -1,28 +1,28 @@
 # rsm-editing
 
-Edicion de texto del motor: el editor de un campo con deshacer (`edit`), su disposicion en lineas
-(`fieldtext`), el estado de los controles y el envio de formularios (`forms`), y la seleccion, la busqueda
-en la pagina y la copia (`selection`). Salio de `rsm-engine` (docs/DIVISION-DE-CRATES.md); el motor lo usa
-con sus rutas de siempre (`crate::forms`...) y reexporta sus limites en `rsm_engine::limits`.
+The engine's text editing: a field's editor with undo (`edit`), its line layout
+(`fieldtext`), the state of form controls and form submission (`forms`), and selection, find
+in page and copy (`selection`). Split out of `rsm-engine` (docs/CRATE-SPLIT.md); the engine uses it
+through its usual paths (`crate::forms`...) and re-exports its limits in `rsm_engine::limits`.
 
-## Dependencias permitidas
-`rsm-css`, `rsm-dom`, `rsm-url`, `rsm-text`, `rsm-layout` (en pruebas, `rsm-html`). Prohibido llegar, ni
-indirectamente, a JavaScript, a la API web ni a la red (`prohibido rsm-editing` en `pruebas/capas.txt`).
+## Allowed dependencies
+`rsm-css`, `rsm-dom`, `rsm-url`, `rsm-text`, `rsm-layout` (in tests, `rsm-html`). It must not reach, not even
+indirectly, JavaScript, the web API or the network (`prohibido rsm-editing` in `pruebas/capas.txt`).
 
-## Interfaz publica
-`limits` (`MAX_FIELD`, `MAX_UNDO`, `MAX_FORM_BODY`, `MAX_MATCHES`, `MAX_COPY`, reexportados por
-`rsm_engine::limits`). Lo demas es interno del motor.
+## Public interface
+`limits` (`MAX_FIELD`, `MAX_UNDO`, `MAX_FORM_BODY`, `MAX_MATCHES`, `MAX_COPY`, re-exported by
+`rsm_engine::limits`). Everything else is internal to the engine.
 
-## Invariantes de seguridad
-- Entradas hostiles acotadas: campos de como mucho `MAX_FIELD` (2 MiB), `MAX_UNDO` pasos de deshacer,
-  cuerpos de formulario de `MAX_FORM_BODY` (4 MiB), `MAX_MATCHES` coincidencias y `MAX_COPY` (4 MiB)
-  copiados.
-- El autorrelleno de contrasenas y direcciones (`autofill.rs`) sigue en el motor y usa `forms` con la
-  misma interfaz.
+## Security invariants
+- Bounded hostile input: fields of at most `MAX_FIELD` (2 MiB), `MAX_UNDO` undo steps,
+  form bodies of `MAX_FORM_BODY` (4 MiB), `MAX_MATCHES` matches and `MAX_COPY` (4 MiB)
+  copied.
+- Password and address autofill (`autofill.rs`) stays in the engine and uses `forms` through the
+  same interface.
 
-## Como probarlo
-`cargo test -p rsm-editing`; por `rsm-engine` (formularios, edicion, seleccion) y la suite `wpt-engine`
+## How to test
+`cargo test -p rsm-editing`; through `rsm-engine` (forms, editing, selection) and the `wpt-engine` suite
 (`uievents`, `pointerevents`).
 
-## Archivos clave
+## Key files
 `src/forms.rs`, `src/edit.rs`, `src/selection.rs`, `src/fieldtext.rs`, `src/limits.rs`, `src/util.rs`.

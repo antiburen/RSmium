@@ -1,22 +1,22 @@
 # rsm-webapi-media
 
-Elementos multimedia para scripts: `HTMLMediaElement`, `TimeRanges`, `MediaError`, pistas de texto y Media Source Extensions (`MediaSource`, `SourceBuffer`). Salio de `rsm-webapi` (docs/DIVISION-DE-CRATES.md): el nucleo
-(`rsm-webapi-core`) lo llama por sus enganches (`areas.rs`) y la fachada `rsm-webapi` lo registra y lo
-reexporta.
+Media elements for scripts: `HTMLMediaElement`, `TimeRanges`, `MediaError`, text tracks and Media Source Extensions (`MediaSource`, `SourceBuffer`). Split out of `rsm-webapi` (docs/CRATE-SPLIT.md): the core
+(`rsm-webapi-core`) calls it through its hooks (`areas.rs`) and the `rsm-webapi` facade registers and
+re-exports it.
 
-## Dependencias permitidas
+## Allowed dependencies
 `rsm-dom`, `rsm-js`, `rsm-media`, `rsm-webapi-host`, `rsm-webapi-core`.
 
-## Interfaz publica
-Ninguna para integradores: lo marcado `#[doc(hidden)]` es interno de rsm-webapi.
+## Public interface
+None for embedders: whatever is marked `#[doc(hidden)]` is internal to rsm-webapi.
 
-## Invariantes de seguridad
-- Su estado va en `ObjData::Area` con tipos propios del area: un objeto de otra area, de otro tipo o un
-  objeto corriente da el mismo error que siempre (`crates/webapi/tests/areas.rs`).
-- Limites de promesas de `play()`, de pistas anadidas por script y de los datos de MSE.
+## Security invariants
+- Its state lives in `ObjData::Area` with the area's own types: an object from another area, of another type or a
+  plain object gives the same error as always (`crates/webapi/tests/areas.rs`).
+- Limits on `play()` promises, on tracks added by script and on MSE data.
 
-## Como probarlo
-Por la fachada: `cargo test -p rsm-webapi` (`tests/extras.rs`, `tests/areas.rs`) y la suite `wpt-engine` (`media-source`, `media-elements`).
+## How to test
+Through the facade: `cargo test -p rsm-webapi` (`tests/extras.rs`, `tests/areas.rs`) and the `wpt-engine` suite (`media-source`, `media-elements`).
 
-## Archivos clave
+## Key files
 `src/media.rs`, `src/mse.rs`.

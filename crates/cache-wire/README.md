@@ -1,26 +1,26 @@
 # rsm-cache-wire
 
-Formato compartido de los mensajes de Cache Storage entre el renderer (`rsm-webapi-cache`) y el navegador (`rsm-cache`):
-listas de `rsm_idb::tlv` con un codigo de operacion (`Call`) y su respuesta (`Reply`). No tiene motor ni disco: existe
-para que el renderer no enlace el motor del navegador (`prohibido rsm-renderer rsm-cache` en `pruebas/capas.txt`).
+Shared format of the Cache Storage messages between the renderer (`rsm-webapi-cache`) and the browser (`rsm-cache`):
+`rsm_idb::tlv` lists with an operation code (`Call`) and its response (`Reply`). It has no engine and no disk: it exists
+so that the renderer does not link the browser's engine (`prohibido rsm-renderer rsm-cache` in `pruebas/capas.txt`).
 
-## Dependencias permitidas
-`rsm-idb` (solo por `tlv`; ver `docs/DIVISION-DE-CRATES.md`).
+## Allowed dependencies
+`rsm-idb` (only for `tlv`; see `docs/CRATE-SPLIT.md`).
 
-## Interfaz publica
-- `Call` (peticiones del renderer) y `Reply`/`Outcome` (respuestas del navegador), con `encode` y `decode`.
+## Public interface
+- `Call` (renderer requests) and `Reply`/`Outcome` (browser responses), with `encode` and `decode`.
 - `Request`, `Response`, `ResponseType`, `Options`, `Mode`, `Target`, `BatchOp`, `Failure`.
-- Limites: `MAX_NAME`, `MAX_URL`, `MAX_HEADERS`, `MAX_HEADER_BYTES`, `MAX_BODY`, `MAX_BATCH`, `MAX_RESULTS`...
+- Limits: `MAX_NAME`, `MAX_URL`, `MAX_HEADERS`, `MAX_HEADER_BYTES`, `MAX_BODY`, `MAX_BATCH`, `MAX_RESULTS`...
 
-## Invariantes de seguridad
-- La validacion la hace siempre el lado que recibe: `decode` comprueba forma, tipos, cuentas, longitudes y caracteres
-  (URL http(s) sin espacios ni controles, nombres de cabecera en minusculas y validos, valores sin saltos de linea).
-- El navegador nunca se fia de lo que llega: un `Call` que no se lee es una violacion y expulsa al renderer. El renderer
-  tampoco se fia de las respuestas.
-- Nada reserva memoria por un tamano declarado: los tamanos son los de los datos presentes.
+## Security invariants
+- Validation is always done by the receiving side: `decode` checks shape, types, counts, lengths and characters
+  (http(s) URLs without spaces or control characters, valid lowercase header names, values without line breaks).
+- The browser never trusts what arrives: a `Call` that cannot be read is a violation and gets the renderer killed. The
+  renderer does not trust the responses either.
+- Nothing allocates memory based on a declared size: sizes are those of the data actually present.
 
-## Como probarlo
-`cargo test -p rsm-cache-wire` (ida y vuelta, mensajes mal formados y bytes al azar).
+## How to test
+`cargo test -p rsm-cache-wire` (round trips, malformed messages and random bytes).
 
-## Archivos clave
+## Key files
 `src/lib.rs`.

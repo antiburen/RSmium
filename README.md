@@ -17,7 +17,8 @@ daily use and has not had a security audit.**
 - **Operating system APIs for cryptography and certificate validation;** the rest is written in this
   repository.
 
-These are design goals. [docs/ESTADO.md](docs/ESTADO.md) (in Spanish) describes what already works.
+These are design goals. [docs/STATUS.md](docs/STATUS.md) describes what already works (the per-area files it links
+to are in Spanish).
 
 ## What is in the tree
 
@@ -43,8 +44,9 @@ cargo test --workspace
 cargo run --release -p rsmium
 ```
 
-The architecture and the project rules are documented in [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md) and
-[docs/NORMAS.md](docs/NORMAS.md). Most internal documentation and code comments are in Spanish.
+The architecture and the project rules are documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
+[docs/RULES.md](docs/RULES.md). Code comments, tool messages and the per-area status files
+are in Spanish.
 
 ## License
 
@@ -52,7 +54,7 @@ Copyright (C) 2026 antiburen
 
 RSmium is free software under the [GNU General Public License, version 3](LICENSE) (`GPL-3.0-only`).
 It comes with no warranty. Any third-party data it includes keeps its own license, stated next to it and
-listed in [docs/NORMAS.md](docs/NORMAS.md).
+listed in [docs/RULES.md](docs/RULES.md).
 
 RSmium is currently a solo project. Issues, bug reports about websites that do not render correctly, and
 architectural feedback are very welcome. Pull requests are not being accepted yet.

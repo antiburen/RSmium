@@ -1,24 +1,24 @@
 # rsm-css-syntax
 
-Base de los crates de CSS: tokenizador de CSS Syntax 3, cursor sobre tokens, utilidades de
-serializacion (identificadores, cadenas, hash rapido) y limites frente a hojas hostiles. Salio de
-`rsm-css` (docs/DIVISION-DE-CRATES.md); los integradores siguen usando la fachada `rsm-css`.
+Foundation of the CSS crates: CSS Syntax 3 tokenizer, cursor over tokens, serialization utilities
+(identifiers, strings, fast hash) and limits against hostile style sheets. Split out of
+`rsm-css` (docs/CRATE-SPLIT.md); embedders keep using the `rsm-css` facade.
 
-## Dependencias permitidas
-Ninguna.
+## Allowed dependencies
+None.
 
-## Interfaz publica
-- `limits` (reexportado por `rsm-css` como `rsm_css::limits`).
-- `token`, `parser`, `util`: internos de rsm-css (`#[doc(hidden)]`), para `rsm-selectors`,
-  `rsm-css-values` y la fachada.
+## Public interface
+- `limits` (re-exported by `rsm-css` as `rsm_css::limits`).
+- `token`, `parser`, `util`: internal to rsm-css (`#[doc(hidden)]`), for `rsm-selectors`,
+  `rsm-css-values` and the facade.
 
-## Invariantes de seguridad
-- Las hojas son hostiles: todos los limites viven en `src/limits.rs`; superarlos invalida la
-  construccion afectada, nunca aborta. El tokenizador no recurre y empareja bloques en una pasada.
+## Security invariants
+- Style sheets are hostile: all limits live in `src/limits.rs`; exceeding them invalidates the
+  affected construct, never aborts. The tokenizer does not recurse and matches blocks in a single pass.
 
-## Como probarlo
-`cargo test -p rsm-css-syntax`. Las pruebas de integracion estan en `rsm-css` (`tests/syntax.rs`,
+## How to test
+`cargo test -p rsm-css-syntax`. The integration tests are in `rsm-css` (`tests/syntax.rs`,
 `tests/hostile.rs`).
 
-## Archivos clave
+## Key files
 `src/token.rs`, `src/parser.rs`, `src/limits.rs`, `src/util.rs`.

@@ -1,23 +1,23 @@
 # rsm-webapi-webgl
 
-WebGL 1 y 2 para scripts: contextos, objetos de GL, extensiones y su validacion con el estado de GL de `rsm-webgl`; las ordenes van al integrador por `WebGlBackend`. Salio de `rsm-webapi` (docs/DIVISION-DE-CRATES.md): el nucleo
-(`rsm-webapi-core`) lo llama por sus enganches (`areas.rs`) y la fachada `rsm-webapi` lo registra y lo
-reexporta.
+WebGL 1 and 2 for scripts: contexts, GL objects, extensions and their validation against the GL state in `rsm-webgl`; commands go to the embedder through `WebGlBackend`. Split out of `rsm-webapi` (docs/CRATE-SPLIT.md): the core
+(`rsm-webapi-core`) calls it through its hooks (`areas.rs`) and the `rsm-webapi` facade registers and
+re-exports it.
 
-## Dependencias permitidas
+## Allowed dependencies
 `rsm-dom`, `rsm-js`, `rsm-webgl`, `rsm-webapi-host`, `rsm-webapi-core`.
 
-## Interfaz publica
-Ninguna para integradores: lo marcado `#[doc(hidden)]` es interno de rsm-webapi.
+## Public interface
+None for embedders: whatever is marked `#[doc(hidden)]` is internal to rsm-webapi.
 
-## Invariantes de seguridad
-- Su estado va en `ObjData::Area` con tipos propios del area: un objeto de otra area, de otro tipo o un
-  objeto corriente da el mismo error que siempre (`crates/webapi/tests/areas.rs`).
-- Toda orden se valida aqui antes de enviarse; el renderer no toca la GPU. Huella digital acotada
-  (parametros genericos, perturbacion de `readPixels`).
+## Security invariants
+- Its state lives in `ObjData::Area` with the area's own types: an object from another area, of another type or a
+  plain object gives the same error as always (`crates/webapi/tests/areas.rs`).
+- Every command is validated here before being sent; the renderer does not touch the GPU. Limited fingerprinting
+  surface (generic parameters, `readPixels` perturbation).
 
-## Como probarlo
-Por la fachada: `cargo test -p rsm-webapi` (`tests/webgl.rs`, `tests/webgl2.rs`, `tests/webgl_scenes.rs`) y las suites de Khronos (`webgl-khronos`, `webgl2-khronos`).
+## How to test
+Through the facade: `cargo test -p rsm-webapi` (`tests/webgl.rs`, `tests/webgl2.rs`, `tests/webgl_scenes.rs`) and the Khronos suites (`webgl-khronos`, `webgl2-khronos`).
 
-## Archivos clave
+## Key files
 `src/webgl.rs`, `src/webgl/` (`methods`, `v2`, `exts`, `upload`, `params`).

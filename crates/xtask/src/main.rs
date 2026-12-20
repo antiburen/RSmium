@@ -65,7 +65,7 @@ cargo x <orden>
       debilitar las pruebas. Sale con 1 si encuentra algo.
 
   vigilar-alcance [archivo-diff] [--declarados <lista>] [--maximo N]
-      Senala lo que se sale del alcance (NORMAS, regla 10): formato en archivos de
+      Senala lo que se sale del alcance (RULES, regla 10): formato en archivos de
       pruebas/formato-pendiente.txt, archivos no declarados, borrados, vaciados, reducidos o
       reescritos, y mas de N archivos (60). Sale con 1 si encuentra algo.
 

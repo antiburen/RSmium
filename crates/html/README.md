@@ -1,25 +1,25 @@
 # rsm-html
 
-Parser y serializador HTML (WHATWG): tokenizador, construccion del arbol y fragmentos. Las
-codificaciones son de `rsm-encoding` (reexportado como `rsm_html::encoding`).
+HTML parser and serializer (WHATWG): tokenizer, tree construction and fragments. The
+encodings come from `rsm-encoding` (re-exported as `rsm_html::encoding`).
 
-## Dependencias permitidas
+## Allowed dependencies
 `rsm-dom`, `rsm-encoding`.
 
-## Interfaz publica
-- `Parser` incremental (bytes o texto por trozos; se detiene en cada `<script>` para `document.write`).
+## Public interface
+- Incremental `Parser` (bytes or text in chunks; it stops at each `<script>` for `document.write`).
 - `parse_document`, `parse_bytes`, `parse_fragment`.
-- `serialize`, `serialize_outer`, `Encoding`, `encoding` (reexportados de `rsm-encoding`).
-- `ParserOptions::detection`: deteccion por el contenido sin BOM, cabecera ni `<meta>`.
+- `serialize`, `serialize_outer`, `Encoding`, `encoding` (re-exported from `rsm-encoding`).
+- `ParserOptions::detection`: content-based detection when there is no BOM, header or `<meta>`.
 
-## Invariantes de seguridad
-- El resultado no depende de como lleguen troceados los datos.
-- Profundidad y elementos de formato activos acotados (`MAX_DEPTH`, `MAX_ACTIVE_FORMATTING`).
+## Security invariants
+- The result does not depend on how the data is chunked when it arrives.
+- Depth and active formatting elements are bounded (`MAX_DEPTH`, `MAX_ACTIVE_FORMATTING`).
 
-## Como probarlo
-`cargo test -p rsm-html`. Con `RSM_HTML5LIB_DIR` se pasa html5lib-tests (`tests/html5lib.rs`, la
-suite `html5lib` de `cargo x suites`). Humo: `-p rsm-html --test api`.
+## How to test
+`cargo test -p rsm-html`. With `RSM_HTML5LIB_DIR` it runs html5lib-tests (`tests/html5lib.rs`, the
+`html5lib` suite of `cargo x suites`). Smoke: `-p rsm-html --test api`.
 
-## Archivos clave
+## Key files
 `src/tokenizer.rs`, `src/tree_builder.rs`, `src/parser.rs`, `src/serialize.rs`.
-Generado: `src/entities_data.rs`.
+Generated: `src/entities_data.rs`.

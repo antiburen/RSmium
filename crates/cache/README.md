@@ -1,35 +1,35 @@
 # rsm-cache
 
-Cache Storage del lado del navegador: caches por particion de almacenamiento (sitio superior y origen, que fija el
-navegador), manejadores por cliente, el algoritmo de consulta (URL, metodo y `Vary`), lotes atomicos (`put`, `delete`,
-`addAll`), cuotas compartidas con IndexedDB y el relleno de las respuestas opacas.
+Browser-side Cache Storage: caches per storage partition (top-level site and origin, set by the
+browser), per-client handles, the query algorithm (URL, method and `Vary`), atomic batches (`put`, `delete`,
+`addAll`), quotas shared with IndexedDB and the padding of opaque responses.
 
-## Dependencias permitidas
-`rsm-sys` (aleatoriedad y HMAC de CNG para el relleno), `rsm-idb` (`tlv`, `Client`, `OriginKey`), `rsm-cache-wire`.
-Nunca `rsm-js` ni `rsm-webapi`; y el renderer nunca llega a este crate (`pruebas/capas.txt`).
+## Allowed dependencies
+`rsm-sys` (CNG randomness and HMAC for the padding), `rsm-idb` (`tlv`, `Client`, `OriginKey`), `rsm-cache-wire`.
+Never `rsm-js` or `rsm-webapi`; and the renderer never reaches this crate (`pruebas/capas.txt`).
 
-## Interfaz publica
-- `Engine` (`new` en memoria, `with_store` con disco): `handle` (un mensaje de un cliente en su particion),
+## Public interface
+- `Engine` (`new` in memory, `with_store` with disk): `handle` (one message from a client in its partition),
   `clients_gone`, `clear`, `usage`, `flush`, `dirty`, `memory`, `loaded`, `set_quota`, `set_memory_budget`,
-  `set_other_usage` (la cuota compartida).
-- `Store` y `DiskStore`: carpeta por particion con indice y cuerpos sellados por el `Cipher` del perfil.
-- `Quota`, `Violation`, `Entry`, `matches`, `vary_star` y los limites (`MAX_CACHES`, `MAX_ENTRIES`, `MAX_HANDLES`,
+  `set_other_usage` (the shared quota).
+- `Store` and `DiskStore`: one folder per partition with an index and bodies sealed by the profile's `Cipher`.
+- `Quota`, `Violation`, `Entry`, `matches`, `vary_star` and the limits (`MAX_CACHES`, `MAX_ENTRIES`, `MAX_HANDLES`,
   `MAX_REPLY_BYTES`, `PADDING_RANGE`).
 
-## Invariantes de seguridad
-- La particion la pone el navegador. Un manejador solo vale para el cliente que lo abrio y en su particion; si no,
-  `Violation` y el navegador expulsa al renderer.
-- El cuerpo, las cabeceras, el estado y las URL de una respuesta opaca no se guardan ni vuelven al renderer; cuenta en la
-  cuota con un relleno de `[0, PADDING_RANGE)` bytes, HMAC-SHA-256 de la URL con una clave aleatoria por particion
-  (fijo por URL: guardar la misma respuesta varias veces no permite promediar).
-- Los lotes son atomicos: un fallo (tipo, estado invalido, cuota) deja la cache como estaba.
-- Limites de caches, entradas, manejadores y bytes por respuesta de consulta (paginada con `skip`).
-- El disco se lee como un mensaje hostil: la particion va dentro del indice y de cada cuerpo y se comprueba; un
-  indice o cuerpo que no se lee o no cuadra se trata como ausente; cuerpos huerfanos fuera al cargar.
+## Security invariants
+- The partition is set by the browser. A handle is only valid for the client that opened it and in its partition;
+  otherwise, `Violation` and the browser kills the renderer.
+- The body, headers, status and URLs of an opaque response are neither stored nor returned to the renderer; it counts
+  toward the quota with a padding of `[0, PADDING_RANGE)` bytes, an HMAC-SHA-256 of the URL with a random key per partition
+  (fixed per URL: storing the same response several times does not allow averaging).
+- Batches are atomic: a failure (type, invalid state, quota) leaves the cache as it was.
+- Limits on caches, entries, handles and bytes per query response (paginated with `skip`).
+- The disk is read like a hostile message: the partition is stored inside the index and each body and is checked; an
+  index or body that cannot be read or does not match is treated as absent; orphaned bodies are removed on load.
 
-## Como probarlo
-`cargo test -p rsm-cache` (sin procesos: consultas, `Vary`, lotes, cuotas, particiones, manejadores ajenos, opacas,
-borrado y mensajes al azar).
+## How to test
+`cargo test -p rsm-cache` (no processes: queries, `Vary`, batches, quotas, partitions, foreign handles, opaque
+responses, deletion and random messages).
 
-## Archivos clave
+## Key files
 `src/engine.rs`, `src/query.rs`, `src/store.rs`, `src/persist.rs`.

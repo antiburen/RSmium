@@ -1,7 +1,7 @@
 # Nivel de humo (`cargo x probar humo`): tras compilar el workspace con sus pruebas, se ejecuta
 # cada linea como `cargo test --locked -q <argumentos>`. Pocas pruebas de extremo a extremo que
 # cubren el camino principal; todo debe tardar menos de un minuto en caliente. Quitar una linea es
-# debilitar las pruebas (NORMAS, regla 8): `cargo x vigilar-pruebas` lo senala.
+# debilitar las pruebas (RULES, regla 8): `cargo x vigilar-pruebas` lo senala.
 
 # Protocolo: codificar y decodificar cada mensaje, y rechazar los mal formados.
 -p rsm-protocol --lib

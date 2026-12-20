@@ -1,35 +1,35 @@
 # rsm-webapi
 
-API web para scripts: DOM, Shadow DOM, custom elements, eventos, bucle de eventos, CSSOM, fetch, XHR,
-streams, workers, mensajes, WebSocket, EventSource, IndexedDB, Canvas 2D, MSE, formularios y
-almacenamiento. Une `rsm-js` con `rsm-dom`. Es la fachada: aqui solo estan `Window`, el hilo de los
-workers y la tabla de enganches de las areas (`window.rs`, `worker_thread.rs`). El nucleo esta en
-`rsm-webapi-core`; WebGL, IndexedDB, medios y WebCrypto en `rsm-webapi-webgl`, `-idb`, `-media` y
-`-crypto`; el rasgo `Host` y los contratos del lienzo y de WebGL en `rsm-webapi-host`. Este crate lo
-reexporta todo con los mismos nombres.
+Web API for scripts: DOM, Shadow DOM, custom elements, events, event loop, CSSOM, fetch, XHR,
+streams, workers, messaging, WebSocket, EventSource, IndexedDB, Canvas 2D, MSE, forms and
+storage. It joins `rsm-js` with `rsm-dom`. It is the facade: only `Window`, the worker
+thread and the table of area hooks live here (`window.rs`, `worker_thread.rs`). The core is in
+`rsm-webapi-core`; WebGL, IndexedDB, media and WebCrypto in `rsm-webapi-webgl`, `-idb`, `-media` and
+`-crypto`; the `Host` trait and the canvas and WebGL contracts in `rsm-webapi-host`. This crate
+re-exports all of it under the same names.
 
-## Dependencias permitidas
-`rsm-url`, `rsm-dom`, `rsm-html`, `rsm-css`, `rsm-js`, `rsm-webapi-host`, `rsm-webapi-core` y las cuatro
-areas (en pruebas tambien `rsm-idb`, `rsm-webgl`, `rsm-webgl-gpu`, `rsm-sys`). Nada de red, procesos ni
-layout: lo da el integrador por el trait `Host`.
+## Allowed dependencies
+`rsm-url`, `rsm-dom`, `rsm-html`, `rsm-css`, `rsm-js`, `rsm-webapi-host`, `rsm-webapi-core` and the four
+areas (in tests also `rsm-idb`, `rsm-webgl`, `rsm-webgl-gpu`, `rsm-sys`). No networking, processes or
+layout: the embedder provides them through the `Host` trait.
 
-## Interfaz publica
-`Window` (contexto de una pagina: `eval`, tareas, temporizadores, `swap_tree`, `control_state`),
-`Host` (lo que pide al integrador), `WindowOptions`, workers y `limits`.
+## Public interface
+`Window` (the context of a page: `eval`, tasks, timers, `swap_tree`, `control_state`),
+`Host` (what it asks of the embedder), `WindowOptions`, workers and `limits`.
 
-## Invariantes de seguridad
-- Los scripts son hostiles: limites de nodos, profundidad, oyentes, temporizadores, tareas, workers y
-  colas de mensajes (`rsm-webapi-core`, `src/limits.rs`).
-- CSP (`webapi-core/src/csp.rs`), contaminacion de lienzos de otro origen y realms: cada ventana solo
-  reconoce como suyos los objetos de su realm.
-- El clonado estructurado (`webapi-core/src/message.rs`) valida lo que recibe de otros documentos y workers.
-- Las areas guardan su estado con tipos propios (`ObjData::Area`, acceso por tipo exacto): un objeto de un
-  area nunca pasa por otra (`tests/areas.rs`). La tabla de enganches se pone una vez y no la ve JavaScript.
+## Security invariants
+- Scripts are hostile: limits on nodes, depth, listeners, timers, tasks, workers and
+  message queues (`rsm-webapi-core`, `src/limits.rs`).
+- CSP (`webapi-core/src/csp.rs`), tainting of cross-origin canvases and realms: each window only
+  recognizes the objects of its own realm as its own.
+- Structured cloning (`webapi-core/src/message.rs`) validates what it receives from other documents and workers.
+- Areas keep their state in their own types (`ObjData::Area`, accessed by exact type): an object from one
+  area never passes through another (`tests/areas.rs`). The hook table is set once and is not visible to JavaScript.
 
-## Como probarlo
-`cargo test -p rsm-webapi` (pruebas por area en `tests/`). WPT: `cargo x suites --solo wpt-webapi`
-con `RSM_WPT_DIR` (minimos por carpeta en `pruebas/minimos.txt`). Humo: `-p rsm-webapi --test dom`.
+## How to test
+`cargo test -p rsm-webapi` (per-area tests in `tests/`). WPT: `cargo x suites --solo wpt-webapi`
+with `RSM_WPT_DIR` (per-folder minimums in `pruebas/minimos.txt`). Smoke: `-p rsm-webapi --test dom`.
 
-## Archivos clave
-`src/window.rs` (`Window` y la tabla `AREAS`), `src/worker_thread.rs`. Del nucleo y las areas, ver sus fichas.
-Propuesta de division del crate: `docs/DIVISION-DE-CRATES.md`.
+## Key files
+`src/window.rs` (`Window` and the `AREAS` table), `src/worker_thread.rs`. For the core and the areas, see their crate sheets.
+Proposed split of this crate: `docs/CRATE-SPLIT.md`.

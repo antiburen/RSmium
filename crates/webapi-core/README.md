@@ -1,30 +1,30 @@
 # rsm-webapi-core
 
-Nucleo de la API web para scripts: DOM y Shadow DOM, custom elements, eventos y bucle de eventos,
-CSSOM, formularios, fetch, XHR, streams, WebSocket, EventSource, almacenamiento, lienzo 2D, workers,
-mensajes y la instalacion del global de una ventana (`global.rs`). Salio de `rsm-webapi`
-(docs/DIVISION-DE-CRATES.md); los integradores siguen usando la fachada `rsm-webapi`.
+Core of the web API for scripts: DOM and Shadow DOM, custom elements, events and event loop,
+CSSOM, forms, fetch, XHR, streams, WebSocket, EventSource, storage, 2D canvas, workers,
+messaging and the installation of a window's global object (`global.rs`). Split out of `rsm-webapi`
+(docs/CRATE-SPLIT.md); embedders keep using the `rsm-webapi` facade.
 
-## Dependencias permitidas
+## Allowed dependencies
 `rsm-url`, `rsm-dom`, `rsm-html`, `rsm-css`, `rsm-js`, `rsm-idb`, `rsm-crypto`, `rsm-webapi-host`.
 
-## Interfaz publica
-La reexporta `rsm-webapi`. Lo marcado `#[doc(hidden)]` es interno de rsm-webapi (lo usan las areas y la
-fachada).
+## Public interface
+Re-exported by `rsm-webapi`. Whatever is marked `#[doc(hidden)]` is internal to rsm-webapi (used by the areas and the
+facade).
 
-## Invariantes de seguridad
-- Los scripts son hostiles: limites en `src/limits.rs`; CSP en `src/csp.rs`; clonado estructurado que
-  valida lo recibido en `src/message.rs`.
-- Las areas (WebGL, IndexedDB, medios, WebCrypto) guardan su estado en `ObjData::Area` y solo se lee con su
-  tipo exacto (`ObjData::area::<T>`), con el mismo error que antes si no lo es. El nucleo las llama por la
-  tabla de `src/areas.rs`, que se pone una sola vez al crear la primera ventana y no es accesible desde
-  JavaScript; los enganches que reciben `&ObjData` no tocan `cx.s` ni vuelven a JavaScript.
+## Security invariants
+- Scripts are hostile: limits in `src/limits.rs`; CSP in `src/csp.rs`; structured cloning that
+  validates what it receives in `src/message.rs`.
+- The areas (WebGL, IndexedDB, media, WebCrypto) keep their state in `ObjData::Area`, which can only be read with its
+  exact type (`ObjData::area::<T>`), giving the same error as before if it is not. The core calls them through the
+  table in `src/areas.rs`, which is set only once when the first window is created and is not reachable from
+  JavaScript; hooks that receive `&ObjData` do not touch `cx.s` or call back into JavaScript.
 
-## Como probarlo
-`cargo test -p rsm-webapi-core` (unitarias). El resto, por la fachada: `cargo test -p rsm-webapi`, las
-suites `wpt-webapi` y `wpt-engine`.
+## How to test
+`cargo test -p rsm-webapi-core` (unit tests). The rest, through the facade: `cargo test -p rsm-webapi`, the
+`wpt-webapi` and `wpt-engine` suites.
 
-## Archivos clave
+## Key files
 `src/cx.rs`, `src/obj.rs`, `src/areas.rs`, `src/global.rs`, `src/bind.rs`, `src/events.rs`,
 `src/eventloop.rs`, `src/node.rs`, `src/element.rs`, `src/forms.rs`, `src/net.rs`, `src/worker.rs`,
-`src/message.rs`, `src/canvas.rs`, `src/window_api.rs`. JavaScript propio: `*.js` en `src/`.
+`src/message.rs`, `src/canvas.rs`, `src/window_api.rs`. In-house JavaScript: `*.js` in `src/`.

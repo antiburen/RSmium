@@ -1,23 +1,23 @@
 # rsm-strings
 
-Textos de la interfaz del navegador (espanol): constantes y funciones que solo usan tipos primitivos.
-Salio de `rsmium` (`src/strings.rs`, docs/DIVISION-DE-CRATES.md) para que el renderer, el broker y la
-aplicacion los compartan sin depender unos de otros. Los textos que necesitan tipos del broker (red,
-procesos, pestanas) siguen en `rsmium::strings`, que reexporta todo esto.
+The browser's interface strings (Spanish): constants and functions that only use primitive types.
+Split out of `rsmium` (`src/strings.rs`, docs/CRATE-SPLIT.md) so that the renderer, the broker and the
+application can share them without depending on one another. Strings that need broker types (network,
+processes, tabs) remain in `rsmium::strings`, which re-exports all of this.
 
-## Dependencias permitidas
-Ninguna.
+## Allowed dependencies
+None.
 
-## Interfaz publica
-Constantes de texto y funciones que los componen (`err_dns`, `bytes`, `dl_progress`...).
+## Public interface
+String constants and the functions that compose them (`err_dns`, `bytes`, `dl_progress`...).
 
-## Invariantes de seguridad
-- Sin dependencias: lo puede usar el renderer aislado sin enlazar nada del broker.
-- Los textos que incluyen datos de la pagina (hosts, origenes) los reciben ya como texto; quien los
-  muestra decide como escaparlos.
+## Security invariants
+- No dependencies: the sandboxed renderer can use it without linking anything from the broker.
+- Strings that include page data (hosts, origins) receive it already as text; whoever
+  displays them decides how to escape them.
 
-## Como probarlo
-`cargo test -p rsm-strings`; lo usan las pruebas de `rsmium`.
+## How to test
+`cargo test -p rsm-strings`; the `rsmium` tests use it.
 
-## Archivos clave
+## Key files
 `src/lib.rs`.
