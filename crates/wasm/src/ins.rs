@@ -46,6 +46,9 @@ pub(crate) struct LA {
     pub off: u32,
 }
 
+// Instrucciones de 16 bytes: las fundidas no pueden crecer mas (cache del interprete).
+const _: () = assert!(std::mem::size_of::<Ins>() <= 16);
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Ins {
     // ---------- control ----------
@@ -53,6 +56,64 @@ pub(crate) enum Ins {
     /// Cabecera de bucle: gasta presupuesto (las instrucciones del cuerpo del bucle).
     Fuel(u32),
     Br(u32),
+    /// Saltos de vuelta a un bucle (los pone `fuse_back_edges`): cobran `cost`, el presupuesto de
+    /// la cabecera, y saltan detras de ella.
+    BrFuel {
+        t: u32,
+        cost: u32,
+    },
+    BrIfFuel {
+        c: u32,
+        t: u32,
+        cost: u32,
+    },
+    BrIfNotFuel {
+        c: u32,
+        t: u32,
+        cost: u32,
+    },
+    BrCmpFuel {
+        op: CmpOp,
+        a: u16,
+        b: u16,
+        cost: u32,
+        t: u32,
+    },
+    BrCmpIFuel {
+        op: CmpOp,
+        a: u16,
+        imm: u32,
+        t: u32,
+        cost: u32,
+    },
+    /// Dos `BrCmp` seguidos al mismo destino: salta si se cumple cualquiera; si no, sigue detras del
+    /// segundo.
+    BrCmpOr {
+        op1: CmpOp,
+        op2: CmpOp,
+        a1: u16,
+        b1: u16,
+        a2: u16,
+        b2: u16,
+        t: u32,
+    },
+    /// `d = a + b` y el `BrCmp` siguiente sobre `d`: salta si `d op c`; si no, sigue detras de el.
+    I32AddBrCmp {
+        op: CmpOp,
+        d: u16,
+        a: u16,
+        b: u16,
+        c: u16,
+        t: u32,
+    },
+    /// `d = a + imm` y salto a `t` (cobrando `cost`, cero si no vuelve a un bucle).
+    I32AddIBr {
+        d: u16,
+        a: u16,
+        cost: u16,
+        imm: u32,
+        t: u32,
+    },
     BrIf {
         c: u32,
         t: u32,
@@ -155,12 +216,32 @@ pub(crate) enum Ins {
     I32Load(M),
     I32LoadAdd(LA),
     I32Load8UAdd(LA),
+    I32Load8SAdd(LA),
+    I32Load16SAdd(LA),
+    I32Load16UAdd(LA),
     /// `d = b + (a << sh)` (indexado de arrays fundido).
     I32ShlAdd {
         d: u32,
         a: u32,
         b: u32,
         sh: u8,
+    },
+    /// `d = (a << sh) + imm` (indexado de un array de direccion fija).
+    I32ShlAddI {
+        d: u32,
+        a: u32,
+        sh: u8,
+        imm: u32,
+    },
+    /// Carga de 32 bits de la memoria 0 en `((a << sh) + imm) + off` (la suma da la vuelta en 32
+    /// bits antes del desplazamiento). `k`: el codigo de la carga (`i32.load`, `load8_s/u`, `load16_s/u`).
+    LoadShlI {
+        k: u8,
+        sh: u8,
+        v: u16,
+        a: u16,
+        imm: u32,
+        off: u32,
     },
     I64Load(M),
     F32Load(M),
@@ -425,6 +506,23 @@ pub(crate) enum CmpOp {
 }
 
 impl CmpOp {
+    /// La misma comparacion con los operandos cambiados de lado.
+    pub(crate) fn swap(self) -> CmpOp {
+        use CmpOp::*;
+        match self {
+            Eq => Eq,
+            Ne => Ne,
+            LtS => GtS,
+            LtU => GtU,
+            GtS => LtS,
+            GtU => LtU,
+            LeS => GeS,
+            LeU => GeU,
+            GeS => LeS,
+            GeU => LeU,
+        }
+    }
+
     pub(crate) fn negate(self) -> CmpOp {
         use CmpOp::*;
         match self {
@@ -487,10 +585,19 @@ pub(crate) enum Cold {
 impl Ins {
     /// Cambia la ranura de destino; `false` si esta instruccion no lo admite.
     pub(crate) fn retarget(&mut self, d: u32) -> bool {
-        if let Ins::I32LoadAdd(x) | Ins::I32Load8UAdd(x) = self {
+        if let Ins::I32LoadAdd(x) | Ins::I32Load8UAdd(x) | Ins::I32Load8SAdd(x) | Ins::I32Load16SAdd(x) | Ins::I32Load16UAdd(x) = self {
             return match u16::try_from(d) {
                 Ok(v) => {
                     x.v = v;
+                    true
+                }
+                Err(_) => false,
+            };
+        }
+        if let Ins::LoadShlI { v, .. } = self {
+            return match u16::try_from(d) {
+                Ok(d) => {
+                    *v = d;
                     true
                 }
                 Err(_) => false,
@@ -510,11 +617,11 @@ impl Ins {
         use Ins::*;
         match self {
             Copy { d, .. } | Const { d, .. } | GlobalGet { d, .. } | RefFunc { d, .. } => Some(d),
-            I32LoadAdd(x) | I32Load8UAdd(x) => {
+            I32LoadAdd(x) | I32Load8UAdd(x) | I32Load8SAdd(x) | I32Load16SAdd(x) | I32Load16UAdd(x) => {
                 let _ = x;
                 None
             }
-            I32ShlAdd { d, .. } => Some(d),
+            I32ShlAdd { d, .. } | I32ShlAddI { d, .. } => Some(d),
             I32Load(m) | I64Load(m) | F32Load(m) | F64Load(m) | I32Load8S(m) | I32Load8U(m) | I32Load16S(m) | I32Load16U(m) | I64Load8S(m) | I64Load8U(m)
             | I64Load16S(m) | I64Load16U(m) | I64Load32S(m) | I64Load32U(m) => Some(&mut m.v),
             I32Eqz(u) | I64Eqz(u) | I32Clz(u) | I32Ctz(u) | I32Popcnt(u) | I64Clz(u) | I64Ctz(u) | I64Popcnt(u) | F32Abs(u) | F32Neg(u) | F32Ceil(u)

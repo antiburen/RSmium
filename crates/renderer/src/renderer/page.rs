@@ -367,6 +367,8 @@ fn fetch_request(r: e::FetchRequest) -> FetchRequest {
             e::Destination::Font => p::Destination::Font,
             e::Destination::Script => p::Destination::Script,
             e::Destination::Empty => p::Destination::Empty,
+            e::Destination::Media => p::Destination::Media,
+            e::Destination::Worker => p::Destination::Worker,
         },
     );
     req.method = r.method;

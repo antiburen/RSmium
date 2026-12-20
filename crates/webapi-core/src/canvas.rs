@@ -13,7 +13,8 @@
 //! - Memoria: [`MAX_CANVAS_BYTES`] de lienzos por pagina; lo que no cabe se comporta como un
 //!   lienzo sin pixeles. `save()` hasta [`MAX_STATE_DEPTH`] niveles.
 //!
-//! No soportado: WebGL y `bitmaprenderer` (`getContext` devuelve null), `captureStream`,
+//! `bitmaprenderer` muestra el `ImageBitmap` transferido escalado al lienzo. WebGL va en su area.
+//! No soportado: `captureStream`,
 //! regiones de pulsacion, `drawFocusIfNeeded` y `scrollPathIntoView` (no hacen nada),
 //! `getTransform` devuelve un objeto con `a`..`f` (no hay `DOMMatrix`), `currentcolor` es negro,
 //! `alpha: false` solo pinta el fondo negro inicial, y JPEG se codifica como PNG.
@@ -1507,6 +1508,9 @@ fn get_context(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     if kind == "webgl2" {
         return (crate::areas::areas().webgl_context)(cx, rt, Some(n), el, existing, mode, call.arg(1), true);
     }
+    if kind == "bitmaprenderer" {
+        return bitmap_renderer(cx, rt, el, existing, mode);
+    }
     if kind != "2d" || mode.as_number().is_some_and(|m| m >= 3.0) {
         return Ok(Value::NULL);
     }
@@ -1522,6 +1526,65 @@ fn get_context(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     cx.slot_set(rt, el, "ctx", o)?;
     cx.slot_set(rt, el, "mode", Value::number(1.0))?;
     Ok(o)
+}
+
+/// `ImageBitmapRenderingContext` de un `<canvas>` (modo 5): muestra el `ImageBitmap` que se le
+/// transfiere, escalado al tamano del lienzo.
+fn bitmap_renderer(cx: &Cx, rt: &mut Runtime, el: Value, existing: Value, mode: Value) -> HostResult {
+    match mode.as_number() {
+        Some(5.0) => return Ok(existing),
+        Some(_) => return Ok(Value::NULL),
+        None => {}
+    }
+    let o = cx.new_obj(rt, cx.c().get("ImageBitmapRenderingContext"), ObjData::Plain)?;
+    cx.slot_set(rt, o, "canvas", el)?;
+    cx.slot_set(rt, el, "ctx", o)?;
+    cx.slot_set(rt, el, "mode", Value::number(5.0))?;
+    Ok(o)
+}
+
+fn transfer_from_image_bitmap(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    const NOT_BITMAP: &str = "Failed to execute 'transferFromImageBitmap' on 'ImageBitmapRenderingContext': parameter 1 is not of type 'ImageBitmap'.";
+    let el = cx.slot_get(rt, call.this, "canvas")?;
+    let mine = cx.node_of(rt, el).filter(|_| cx.slot_get(rt, el, "ctx").is_ok_and(|c| c == call.this));
+    let Some(n) = mine else { return Err(cx.type_error(rt, "Illegal invocation")) };
+    need(cx, rt, call, 1, "transferFromImageBitmap")?;
+    let v = call.arg(0);
+    let img = if v.is_null() {
+        None
+    } else {
+        let Some(d) = cx.obj_data(rt, v) else { return Err(cx.type_error(rt, NOT_BITMAP)) };
+        let taken = match cx.s.borrow_mut().objs.get_mut(d) {
+            Some(ObjData::Bitmap(b)) => Ok(b.image.take().map(|i| (i, b.clean))),
+            _ => Err(()),
+        };
+        match taken {
+            Ok(Some(x)) => Some(x),
+            Ok(None) => {
+                return Err(dom_err(
+                    cx,
+                    rt,
+                    "InvalidStateError",
+                    "Failed to execute 'transferFromImageBitmap' on 'ImageBitmapRenderingContext': The input ImageBitmap has been detached.",
+                ));
+            }
+            Err(()) => return Err(cx.type_error(rt, NOT_BITMAP)),
+        }
+    };
+    let s = element_surface(cx, n);
+    {
+        let mut b = s.borrow_mut();
+        let (w, h) = (b.width, b.height);
+        // Borra el lienzo; sin imagen (`null`) queda transparente.
+        b.resize(cx, w, h);
+        b.origin_clean = img.as_ref().is_none_or(|i| i.1);
+        if let (Some((image, _)), Some(be)) = (&img, b.backend.as_mut()) {
+            let src = [0.0, 0.0, image.width as f32, image.height as f32];
+            be.draw(&draw_state(&St::default()), DrawOp::Image { image, src, dst: [0.0, 0.0, w as f32, h as f32] });
+        }
+    }
+    touch(cx, &s);
+    UNDEF
 }
 
 fn new_context(cx: &Cx, rt: &mut Runtime, surface: Rc<RefCell<Surface>>, opts: Value, offscreen: bool) -> HostResult {
@@ -2592,6 +2655,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .getter("data", |cx, rt, call| cx.slot_get(rt, call.this, "data"))
         .getter("colorSpace", |_, rt, _| sv(rt, "srgb"))
+        .obj(rt, reg);
+    Cls::new(cx, "ImageBitmapRenderingContext")
+        .getter("canvas", |cx, rt, call| cx.slot_get(rt, call.this, "canvas"))
+        .method("transferFromImageBitmap", 1, transfer_from_image_bitmap)
         .obj(rt, reg);
     Cls::new(cx, "ImageBitmap")
         .getter("width", |cx, rt, call| {

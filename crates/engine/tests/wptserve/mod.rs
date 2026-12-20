@@ -1188,6 +1188,8 @@ impl Server {
                     Destination::Font => "font",
                     Destination::Script => "script",
                     Destination::Empty => "empty",
+                    Destination::Media => "video",
+                    Destination::Worker => "worker",
                 };
                 let mode = match req.mode {
                     RequestMode::Cors => "cors",

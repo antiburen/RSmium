@@ -62,6 +62,8 @@ pub(crate) enum Fetch {
     Icon,
     /// Archivo SVG citado por un `<use>`.
     Sprite(Rc<str>),
+    /// `<link rel=preload>`: al acabar, `load` o `error` en su elemento.
+    Preload(NodeId),
 }
 
 /// Hoja en carga, con las que importa.
@@ -1657,6 +1659,7 @@ impl Doc {
             Fetch::Sheet(_) => Some("link"),
             Fetch::Font(_) => Some("css"),
             Fetch::Sprite(_) => Some("other"),
+            Fetch::Preload(_) => Some("link"),
             Fetch::Script(..) | Fetch::Icon => None,
         };
         let url = req.url.clone();
@@ -1751,6 +1754,10 @@ impl Doc {
             Some(Fetch::Sheet(_) | Fetch::Icon | Fetch::Sprite(_)) => {
                 self.buffers.insert(id, (head.clone(), Vec::new()));
             }
+            // Del cuerpo no se guarda nada: solo hace falta saber si la respuesta fue buena.
+            Some(Fetch::Preload(_)) => {
+                self.buffers.insert(id, (head.clone(), Vec::new()));
+            }
             // De una fuente solo se recuerda la cabecera si la respuesta es un error.
             Some(Fetch::Font(_)) if !head.ok() => {
                 self.buffers.insert(id, (head.clone(), Vec::new()));
@@ -1790,6 +1797,7 @@ impl Doc {
                     self.image_changed(&key);
                 }
             }
+            Some(Fetch::Preload(_)) => {}
             Some(Fetch::Font(i)) if !self.buffers.contains_key(&id) => self.view.fonts.receive(*i, data),
             Some(Fetch::Font(_)) => {}
             None => {}
@@ -1873,6 +1881,11 @@ impl Doc {
             Fetch::Icon => {
                 if let Some((_, bytes)) = buffered.filter(|_| ok) {
                     self.favicon(host, &bytes);
+                }
+            }
+            Fetch::Preload(n) => {
+                if self.dom.scripted() {
+                    self.loads.push((n, ok));
                 }
             }
         }
@@ -1992,6 +2005,27 @@ impl Doc {
         if has("modulepreload") {
             self.js(|w| w.preload_module(n));
             return self.drain(host);
+        }
+        // `<link rel=preload as=...>`: se pide y avisa con `load` o `error` (los cargadores de
+        // modulos AMD esperan ese `load` para insertar el `<script>`). Sin `as` valido, nada.
+        // El destino de `as` es el que juzga la CSP; `crossorigin` y `referrerpolicy`, los del enlace.
+        if has("preload") {
+            let dest = match &*e.attr("as").map(|a| trim(a).to_ascii_lowercase()).unwrap_or_default() {
+                "script" => Destination::Script,
+                "style" => Destination::Style,
+                "image" => Destination::Image,
+                "font" => Destination::Font,
+                "audio" | "video" | "track" => Destination::Media,
+                "worker" => Destination::Worker,
+                "fetch" | "json" => Destination::Empty,
+                _ => return,
+            };
+            let mut req = self.request(url.as_str(), dest, cors.as_deref(), policy.as_deref());
+            // Un worker se pide siempre del mismo origen, como lo hara `new Worker`.
+            if dest == Destination::Worker && cors.is_none() {
+                (req.mode, req.credentials) = (RequestMode::SameOrigin, Credentials::SameOrigin);
+            }
+            return self.start(host, req, Fetch::Preload(n));
         }
         let (style, icon) = (has("stylesheet") && !has("alternate"), has("icon"));
         let css = e.attr("type").is_none_or(|t| matches!(&*trim(t).to_ascii_lowercase(), "" | "text/css"));
