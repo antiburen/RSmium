@@ -383,9 +383,25 @@ struct Ser {
     gc: u64,
     /// Prototipos cuya cadena no tiene `toJSON`, con la version de esa clave al comprobarlo.
     no_to_json: Vec<(ObjId, u32)>,
+    /// Recoleccion en la que se lleno `no_to_json`: tras otra, el identificador de un prototipo
+    /// liberado puede ser ya el de otro objeto.
+    no_to_json_gc: u64,
 }
 
 impl Ser {
+    fn new(rt: &Runtime) -> Ser {
+        Ser {
+            out: StrBuf::new(),
+            replacer: Value::UNDEFINED,
+            allow: None,
+            gap: Str::EMPTY,
+            stack: Vec::new(),
+            shapes: IdMap::default(),
+            gc: rt.heap.gc_count,
+            no_to_json: Vec::new(),
+            no_to_json_gc: rt.heap.gc_count,
+        }
+    }
     /// Claves de un objeto corriente con forma compartida y solo propiedades de datos
     /// enumerables, en el orden de sus ranuras.
     fn shape_keys(&mut self, rt: &mut Runtime, o: ObjId) -> Option<Rc<Vec<(PropKey, StrBuf)>>> {
@@ -429,6 +445,10 @@ impl Ser {
             return false;
         }
         let Some(p) = proto else { return true };
+        if self.no_to_json_gc != rt.heap.gc_count {
+            self.no_to_json_gc = rt.heap.gc_count;
+            self.no_to_json.clear();
+        }
         let epoch = rt.heap.epoch_of(atom::TO_JSON);
         if self.no_to_json.iter().any(|&(q, e)| q == p && e == epoch) {
             return true;
@@ -627,16 +647,7 @@ impl Ser {
 
 fn stringify(rt: &mut Runtime, a: Args) -> Res<Value> {
     let (value, replacer, space) = (rt.arg(&a, 0), rt.arg(&a, 1), rt.arg(&a, 2));
-    let mut ser = Ser {
-        out: StrBuf::new(),
-        replacer: Value::UNDEFINED,
-        allow: None,
-        gap: Str::EMPTY,
-        stack: Vec::new(),
-        shapes: IdMap::default(),
-        gc: rt.heap.gc_count,
-        no_to_json: Vec::new(),
-    };
+    let mut ser = Ser::new(rt);
     if rt.is_callable(replacer) {
         ser.replacer = replacer;
     } else if rt.is_array(replacer)?
@@ -691,4 +702,28 @@ pub(super) fn init(rt: &mut Runtime) {
     rt.tag(j, "JSON");
     let (g, k) = (rt.global, rt.key("JSON"));
     rt.def(g, k, Value::obj(j), A_WC);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// El cache de prototipos sin `toJSON` no sobrevive a una recoleccion completa: el
+    /// identificador de un prototipo liberado se reutiliza y el objeto nuevo puede tener `toJSON`.
+    #[test]
+    fn cache_de_tojson_tras_recoleccion() {
+        let mut rt = Runtime::new(crate::Limits::default());
+        let p = rt.new_object();
+        let a = rt.new_object();
+        rt.heap.obj_mut(a).proto = Value::obj(p).into();
+        let mut ser = Ser::new(&rt);
+        assert!(ser.lacks_to_json(&mut rt, a));
+        // Nada mas alcanza a `p` ni a `a`: se liberan y sus identificadores vuelven a usarse.
+        rt.collect_garbage();
+        let q = (0..100_000).map(|_| rt.new_object()).find(|&q| q == p).expect("identificador reutilizado");
+        rt.heap.add_prop(q, atom::TO_JSON, A_WEC, Value::TRUE);
+        let b = rt.new_object();
+        rt.heap.obj_mut(b).proto = Value::obj(q).into();
+        assert!(!ser.lacks_to_json(&mut rt, b));
+    }
 }
