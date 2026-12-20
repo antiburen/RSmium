@@ -581,14 +581,7 @@ impl Player {
             }
             return;
         }
-        let mut due = None;
-        if self.preview {
-            due = v.ready.pop_front();
-        }
-        while v.ready.front().is_some_and(|f| f.time <= clock) {
-            due = v.ready.pop_front();
-        }
-        let Some(f) = due else { return };
+        let Some(f) = take_due(&mut v.ready, clock, self.preview, |f| (f.time, f.size()), (w, h)) else { return };
         v.end = f.time + f.duration;
         self.preview = false;
         if let (Some(w), Decoded::Local(frame)) = (&mut v.writer, &f.frame) {
@@ -997,6 +990,21 @@ fn reopen(v: &mut Video, demux: &Source, o: &Shared) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Fotograma que toca mostrar con el reloj en `clock` (con `preview`, al menos el primero),
+/// descartando los que ya pasaron. Solo los de tamano `size`, el de la memoria compartida actual:
+/// tras un cambio de calidad, el primero del tamano nuevo se queda delante hasta que llegue su
+/// memoria (se pide al verlo primero). Publicarlo en la del tamano anterior lo recortaba.
+fn take_due<T>(q: &mut VecDeque<T>, clock: i64, preview: bool, key: impl Fn(&T) -> (i64, (u32, u32)), size: (u32, u32)) -> Option<T> {
+    let mut due = None;
+    if preview && q.front().is_some_and(|f| key(f).1 == size) {
+        due = q.pop_front();
+    }
+    while q.front().is_some_and(|f| key(f).0 <= clock && key(f).1 == size) {
+        due = q.pop_front();
+    }
+    due
+}
+
 /// Tamano natural: la zona visible con la relacion de aspecto del pixel aplicada.
 fn display_size(f: &VideoFormat) -> (u32, u32) {
     let w = u64::from(f.width) * u64::from(f.par.0) / u64::from(f.par.1.max(1));
@@ -1047,4 +1055,25 @@ fn publish(w: &mut FrameWriter<Shm>, control: &Control<Arc<Shm>>, f: &VideoFrame
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_of_another_size_waits_for_its_own_memory() {
+        // Ultimos fotogramas de la calidad baja y primeros de la alta, todos ya vencidos.
+        let (low, high) = ((320, 180), (640, 360));
+        let mut q: VecDeque<(i64, (u32, u32))> = [(10, low), (20, low), (30, high), (40, high)].into();
+        let key = |f: &(i64, (u32, u32))| *f;
+        assert_eq!(take_due(&mut q, 100, false, key, low), Some((20, low)), "el ultimo del tamano de la memoria");
+        assert_eq!(q.front(), Some(&(30, high)), "el de otro tamano no se publica en ella");
+        assert_eq!(take_due(&mut q, 100, false, key, low), None);
+        assert_eq!(take_due(&mut q, 100, false, key, high), Some((40, high)), "con su memoria, sale");
+        // Con vista previa sale el primero aunque no le toque, si es del tamano.
+        let mut q: VecDeque<(i64, (u32, u32))> = [(50, high), (60, high)].into();
+        assert_eq!(take_due(&mut q, 0, true, key, high), Some((50, high)));
+        assert_eq!(take_due(&mut q, 0, true, key, low), None);
+    }
 }
