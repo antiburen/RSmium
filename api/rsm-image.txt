@@ -10,6 +10,7 @@ Error::TooLarge
 Error::Truncated
 Error::UnknownFormat
 Error::Unsupported(&'static str)
+Format::Avif
 Format::Bmp
 Format::Gif
 Format::Ico

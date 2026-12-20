@@ -12,6 +12,10 @@ Chromium es referencia de arquitectura y comportamiento, nunca una dependencia.
      referencia (BSD, aviso reproducido en la cabecera de cada archivo).
    - `crates/encoding/data/indices.bin` y `crates/encoding/src/tables.rs`: indices y etiquetas del Encoding
      Standard de WHATWG (CC BY 4.0, aviso en `crates/encoding/data/AVISO.txt`).
+   - `crates/av1/src/tables*.rs` (fase 2 de AVIF): tablas numericas de la especificacion de AV1 (AV1 Bitstream &
+     Decoding Process Specification, Copyright 2018 The Alliance for Open Media; licencias en aomedia.org/license,
+     de patentes libre de regalias): probabilidades iniciales, cuantizadores y nucleos de filtros, cada una con su
+     seccion y el aviso en la cabecera del archivo.
    Las tablas de VP9 salen del documento de su especificacion (cada una indica su seccion).
 2. **No se implementa criptografia propia.** TLS, hashes y aleatoriedad van por Schannel/CNG (`rsm-sys`).
    La validacion de certificados nunca se desactiva ni se hace opcional.

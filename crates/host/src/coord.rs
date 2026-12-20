@@ -51,12 +51,30 @@ const MAX_QUEUED_QUERIES: usize = 256;
 const MAX_SNAPSHOT_BYTES: usize = 256 << 10;
 
 /// Documento (`ctx` 0) o worker de un renderer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, Hash)]
+#[cfg_attr(not(test), derive(PartialEq))]
+#[cfg_attr(test, allow(clippy::derived_hash_with_manual_eq))]
 pub struct Client {
     pub host: u32,
     pub page: PageId,
     pub doc: DocumentId,
     pub ctx: u32,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Comparaciones de clientes hechas en este hilo: una busqueda lineal entre los clientes
+    /// (coste cuadratico al repartir) se nota aqui aunque no cuente pasos.
+    static COMPARISONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// En las pruebas, igual que la derivada pero contando cada comparacion.
+#[cfg(test)]
+impl PartialEq for Client {
+    fn eq(&self, o: &Client) -> bool {
+        COMPARISONS.with(|c| c.set(c.get() + 1));
+        (self.host, self.page, self.doc, self.ctx) == (o.host, o.page, o.doc, o.ctx)
+    }
 }
 
 /// Ambito: origen y particion, aparte en incognito. Un origen opaco solo es igual a si mismo.
@@ -170,8 +188,8 @@ pub struct CoordHub {
     /// Clientes de cada documento: (proceso, pagina, documento).
     docs: HashMap<(u32, PageId, DocumentId), usize>,
     out: Vec<Out>,
-    /// Pasos de trabajo hechos (suscriptores recorridos y entradas de respuestas): las pruebas
-    /// comprueban con el que el coste es lineal, sin medir tiempos.
+    /// Pasos de trabajo hechos (suscriptores recorridos, turnos de consultas y entradas de
+    /// respuestas): las pruebas comprueban con el que el coste es lineal, sin medir tiempos.
     steps: u64,
 }
 
@@ -838,8 +856,13 @@ mod tests {
         }
         assert_eq!(h.clients.len(), n as usize);
         let before = h.steps;
+        let compared = COMPARISONS.with(|c| c.get());
         post(&mut h, client(0), &a(), 1, b"");
         assert_eq!(h.steps - before, n as u64, "un paso por suscriptor");
+        // Agrupar por cliente compara unas pocas veces por suscriptor, no una por cada cliente
+        // ya visto (eso serian n * n / 2).
+        let compared = COMPARISONS.with(|c| c.get()) - compared;
+        assert!(compared <= 4 * n as u64, "{compared} comparaciones para {n} suscriptores");
         assert_eq!(messages(&mut h).len(), n as usize - 1);
         // Sin acuses: en cuanto se llena la cuenta del proceso, nada mas sale.
         let mut sent = n as usize - 1;

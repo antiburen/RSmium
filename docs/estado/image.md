@@ -4,7 +4,16 @@
 
 Contrastado con un decodificador independiente: PNG, GIF, BMP, ICO y WebP coinciden; JPEG dentro de ±3 por canal.
 
+AVIF (fase 1 de 5): se lee el contenedor HEIF (elemento principal sencillo o en mosaico `grid`, `ispe`, `pixi`, `av1C`,
+`colr` `nclx`, alfa auxiliar con o sin `prem`, `clap`, `irot` e `imir`) y `read_info` da las dimensiones finales.
+La conversión de YUV a RGB sigue `colr` (o lo que diga el flujo; si no, BT.601 de rango completo): BT.601, BT.709,
+BT.2020, FCC, SMPTE 240M, YCgCo e identidad, rango completo o limitado, 8 a 12 bits, 4:2:0, 4:2:2, 4:4:4 y monocromo,
+con croma interpolada. Probado con archivos generados y un decodificador de prueba, más mutaciones al azar.
+
 No soportado o pendiente:
+- AVIF: falta el decodificador de AV1 (fase 2: `rsm-av1`), así que `decode` da error y `image/avif` no se anuncia en
+  `Accept` ni en `<picture>`. Sin gestión de color: el perfil ICC se ignora y no hay PQ ni HLG. De una secuencia
+  animada (`avis`) solo la imagen fija; sin `lsel` ni capas (una propiedad esencial desconocida rechaza el archivo).
 - JPEG aritmético, jerárquico, sin pérdida y de 12 bits.
 - Perfiles de color ICC (PNG, JPEG, WebP); de PNG solo se expone gAMA.
 - La decodificación reducida de JPEG difiere de otras implementaciones en bordes duros.
