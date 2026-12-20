@@ -11,6 +11,7 @@ use rsm_js::{Runtime, Value};
 use rsm_url::Url;
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
+use std::time::Duration;
 
 /// Contexto de una pagina: `Runtime`, documento y objetos del DOM.
 pub struct Window {
@@ -549,15 +550,29 @@ impl Window {
         let unload = self.cx.s.borrow().listeners.get(&0).is_some_and(|v| v.iter().any(|l| &*l.ty == "unload"));
         unload || self.worker_threads() > 0 || self.cx.idb.busy.get()
     }
-    /// `pagehide` y `unload` antes de descartar la pagina.
-    pub fn unload(&mut self) {
-        self.run(|cx, rt| {
+    /// Antes de descartar la pagina, como Chrome: `pagehide` (sin `persisted`), `visibilitychange`
+    /// a `hidden` si se veia y `unload`, en una sola tarea con `budget` en total. Despues el
+    /// documento ya no ejecuta nada mas, asi que el presupuesto no se restaura.
+    /// Sin `pagehide` si ya lo recibio al intentar guardarla en la cache de ida y vuelta.
+    pub fn unload(&mut self, budget: Duration, pagehide: bool) {
+        self.rt.set_time_budget(Some(budget));
+        self.run(move |cx, rt| {
             let g = rt.global_object();
-            if let Ok((ev, d)) = crate::events::new_event(cx, rt, "PageTransitionEvent", "pagehide", false, false) {
-                crate::events::with_event(cx, d, |e| e.trusted = true);
+            if pagehide && let Ok((ev, d)) = crate::events::new_event(cx, rt, "PageTransitionEvent", "pagehide", false, false) {
+                crate::events::with_event(cx, d, |e| {
+                    e.trusted = true;
+                    e.set_num("persisted", 0.0);
+                });
                 let _ = crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d);
             }
-            let _ = crate::events::fire(cx, rt, crate::events::Tgt::Window, "unload", false, false, true);
+            // Si un oyente agoto el plazo, el documento ya no ejecuta nada mas.
+            if !std::mem::replace(&mut cx.page.borrow_mut().hidden, true) && !cx.terminated.get() {
+                let root = cx.doc().root();
+                let _ = crate::events::fire(cx, rt, crate::events::Tgt::Node(root), "visibilitychange", true, false, true);
+            }
+            if !cx.terminated.get() {
+                let _ = crate::events::fire(cx, rt, crate::events::Tgt::Window, "unload", false, false, true);
+            }
         });
     }
     /// El usuario recorrio el historial a una entrada del mismo documento.

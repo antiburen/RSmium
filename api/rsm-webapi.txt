@@ -69,7 +69,7 @@ Window:: fn set_selection(&mut self, anchor: (NodeId, u32), focus: (NodeId, u32)
 Window:: fn set_timezone(&mut self, changes: &[(i64, i32)])
 Window:: fn storage_access_reply(&mut self, id: u32, granted: bool)
 Window:: fn swap_tree(&mut self, tree: &mut crate::Tree)
-Window:: fn unload(&mut self)
+Window:: fn unload(&mut self, budget: Duration, pagehide: bool)
 Window:: fn wants_animation_frame(&self) -> bool
 Window:: fn wants_idle(&self) -> bool
 Window:: fn wheel_blockers(&self) -> Vec<NodeId>

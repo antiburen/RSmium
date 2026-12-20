@@ -4,8 +4,9 @@
 //! Comparten el ejecutor de red del perfil con la navegacion, asi que se acotan las que hay en
 //! vuelo, no las que pide cada documento: por renderer y por perfil, en numero y en bytes de
 //! cuerpo. Las del perfil no pasan de una fraccion fija de los hilos del ejecutor, cada una
-//! tiene un plazo corto y se cortan al terminar su renderer o al cerrarse su perfil. Lo que no
-//! cabe se descarta (como en Chrome, que tambien las limita en vuelo).
+//! tiene un plazo corto y se cortan si su renderer cae o se le expulsa, o al cerrarse su perfil
+//! (no si el renderer se cierra en orden, sin paginas). Lo que no cabe se descarta (como en
+//! Chrome, que tambien las limita en vuelo).
 
 use rsm_net::Canceller;
 use std::collections::HashMap;

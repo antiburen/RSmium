@@ -157,6 +157,8 @@ pub(crate) struct Doc {
     /// desplazamiento con que se dejo cada una.
     entry: u32,
     entry_scroll: HashMap<u32, (f32, f32)>,
+    /// Ya recibio `pagehide` (al intentar congelarlo): al retirarlo no se repite.
+    pub(crate) hid: bool,
     /// El parser ya abrio `<body>` (o `<frameset>`): las hojas del `<head>` ya se conocen.
     body_seen: bool,
     reported: Option<(LoadState, u8)>,
@@ -358,7 +360,7 @@ impl Page {
         self.visited = Rc::new(urls.into_iter().take(MAX_VISITED).collect());
     }
 
-    /// Retira el documento actual (cancela lo suyo y le avisa con `beforeunload`, `pagehide` y
+    /// Retira el documento actual (cancela lo suyo y le avisa con `pagehide`, `visibilitychange` y
     /// `unload`). El anfitrion debe llamarlo mientras aun habla en nombre de ese documento: lo
     /// que hagan sus oyentes es suyo, no del siguiente.
     pub fn unload_document(&mut self, host: &mut dyn Host) {
@@ -635,7 +637,10 @@ impl Page {
         if !d.can_freeze() {
             return false;
         }
+        // Como Chrome: `pagehide` y despues `visibilitychange` (a `hidden`).
         d.js(|w| w.page_transition(false, true));
+        d.js(|w| w.set_hidden(true));
+        d.hid = true;
         d.drain(host);
         // Un oyente de `pagehide` pudo pedir algo a la red: entonces ya no se puede.
         d.can_freeze()
@@ -644,6 +649,7 @@ impl Page {
     /// Sale de la cache de ida y vuelta: `pageshow` con `persisted` y a pintar.
     pub fn thaw(&mut self, host: &mut dyn Host) {
         if let Some(d) = &mut self.doc {
+            d.hid = false;
             d.js(|w| w.page_transition(true, true));
         }
         host.invalidate(None);
@@ -998,6 +1004,7 @@ impl Doc {
             painted: false,
             entry: 0,
             entry_scroll: HashMap::new(),
+            hid: false,
             body_seen: false,
             reported: None,
             styles_seen: u64::MAX,

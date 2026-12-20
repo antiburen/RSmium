@@ -1071,3 +1071,20 @@ fn preload_uses_document_encoding() {
     assert!(asked.iter().any(|u| u == "https://example.test/i.png?%93%FA"), "{asked:?}");
     assert!(!asked.iter().any(|u| u.contains("%EF%BF%BD") || u.contains("%E6%97%A5") || u.contains("65533")), "{asked:?}");
 }
+
+/// Al retirar el documento: `pagehide` (sin `persisted`), `visibilitychange` y `unload`, en ese
+/// orden y sin `beforeunload` (ese llega al empezar la navegacion). Un oyente que no termina no
+/// retiene la pagina: el plazo es de los tres juntos y despues el documento ya no ejecuta nada.
+#[test]
+fn unload_fires_in_order_and_cannot_hold_the_page() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><script>for (const ev of ['beforeunload', 'pagehide', 'unload']) addEventListener(ev, e => console.log(ev + ' ' + e.persisted + ' ' + document.visibilityState)); document.addEventListener('visibilitychange', () => console.log('visibilitychange ' + document.visibilityState));</script>");
+    t.page.unload_document(&mut t.host);
+    assert_eq!(t.logs(), ["pagehide false visible", "visibilitychange hidden", "unload undefined hidden"]);
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><script>addEventListener('pagehide', () => { console.log('dentro'); for (;;) {} }); addEventListener('unload', () => console.log('nunca'));</script>");
+    t.page.unload_document(&mut t.host);
+    assert_eq!(t.logs(), ["dentro"]);
+    t.load("<!DOCTYPE html><script>console.log('siguiente')</script>");
+    assert!(t.logs().contains(&"siguiente"), "{:?}", t.logs());
+}

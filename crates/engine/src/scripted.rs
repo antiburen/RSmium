@@ -181,15 +181,14 @@ impl Doc {
         .unwrap_or(n)
     }
 
-    /// `beforeunload`, `pagehide` y `unload` antes de descartar el documento.
+    /// `pagehide`, `visibilitychange` y `unload` antes de descartar el documento.
     pub(crate) fn unload(&mut self, host: &mut dyn Host) {
         if !self.dom.scripted() {
             return;
         }
-        self.js(|w| {
-            w.before_unload();
-            w.unload();
-        });
+        // `beforeunload` ya llego al empezar la navegacion (si la empezo la pagina).
+        let pagehide = !self.hid;
+        self.js(|w| w.unload(UNLOAD_BUDGET, pagehide));
         // De lo que pidieron al irse solo sale la consola y lo que pidieron que saliera aun asi
         // (`sendBeacon`, `fetch` con `keepalive`), sin respuesta: el documento ya no esta. El
         // navegador lo acepta del documento recien retirado hasta su tope (64 KiB, 16).
