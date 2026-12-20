@@ -295,6 +295,11 @@ pub enum PageEvent {
         page: PageId,
         ok: bool,
     },
+    /// Respuesta a [`Processes::before_unload`]: `ask`, preguntar al usuario antes de seguir.
+    BeforeUnload {
+        page: PageId,
+        ask: bool,
+    },
     /// La pagina empezo o dejo de emitir sonido.
     Audible {
         page: PageId,
@@ -387,6 +392,8 @@ pub(crate) struct RendererHost {
     background: Option<bool>,
     font_requests: u32,
     fetches: usize,
+    /// Sin paginas: termina en este momento, tras dar tiempo a los oyentes de salida.
+    retiring: Option<Instant>,
 }
 
 struct Surface {
@@ -417,6 +424,9 @@ pub(crate) struct PageState {
     /// Pulsacion (su `last_input`) que ya abrio una ventana emergente: cada una abre como mucho
     /// una, como el bloqueador de Chrome.
     pub(crate) popup_input: Option<Instant>,
+    /// Documento que recibio entrada del usuario, y el que tiene oyentes de `beforeunload`.
+    pub(crate) activated: Option<DocumentId>,
+    pub(crate) before_unload: Option<DocumentId>,
     pub(crate) pending_edit: Option<(u32, Instant)>,
     pub(crate) dialog_open: bool,
     /// Documento que obtuvo acceso a sus cookies sin particionar (Storage Access API).
@@ -471,6 +481,10 @@ pub struct Processes {
     pub(crate) deferred: Vec<PageEvent>,
     /// Peticiones con `keepalive` de documentos retirados, en vuelo.
     keepalive: keepalive::Keepalive,
+    /// Paginas cerradas cuyo documento aun puede enviar lo de un documento retirado.
+    closed: storage_access::ClosedPages,
+    /// Preguntas de `beforeunload` en curso (ver [`frames::before_unload`]).
+    pub(crate) leave: frames::before_unload::BeforeUnload,
     pub media: media::MediaHub,
     /// Proceso de GPU (ver [`gpu`]).
     pub gpu: gpu::GpuHost,
@@ -551,6 +565,8 @@ impl Processes {
             ports: ports::Ports::default(),
             deferred: Vec::new(),
             keepalive: keepalive::Keepalive::default(),
+            closed: Default::default(),
+            leave: Default::default(),
             media,
             gpu,
             gpu_incognito,
@@ -655,6 +671,7 @@ impl Processes {
                 background: None,
                 font_requests: 0,
                 fetches: 0,
+                retiring: None,
             },
         );
         self.by_key.insert(key.clone(), id);
@@ -689,6 +706,8 @@ impl Processes {
                 fetches: HashMap::new(),
                 last_input: None,
                 popup_input: None,
+                activated: None,
+                before_unload: None,
                 pending_edit: None,
                 dialog_open: false,
                 storage_access: None,
@@ -700,6 +719,7 @@ impl Processes {
         );
         if let Some(h) = self.hosts.get_mut(&host) {
             h.pages.push(page);
+            h.retiring = None;
         }
         let p = &self.pages[&page];
         let m = ToRenderer::CreatePage { page, width: p.width, height: p.height, scale: p.scale, zoom: p.zoom, visible: p.visible };
@@ -713,8 +733,10 @@ impl Processes {
 
     /// Cierra una pagina; si el renderer se queda sin paginas, termina.
     pub fn close_page(&mut self, page: PageId) {
+        let cross = self.cross_site(page);
         self.page_closing(page);
-        let Some(p) = self.pages.remove(&page) else { return };
+        let Some(mut p) = self.pages.remove(&page) else { return };
+        self.closed.add(page, &mut p, cross);
         for c in p.fetches.values() {
             c.cancel();
         }
@@ -728,15 +750,15 @@ impl Processes {
         } else {
             false
         };
-        if empty {
-            self.shutdown_host(p.host);
+        if let Some(h) = self.hosts.get_mut(&p.host).filter(|_| empty) {
+            h.retiring = Some(Instant::now() + storage_access::RETIRE_HOST);
         } else {
             self.update_priority(p.host);
         }
     }
 
+    /// Cierre ordenado: sus peticiones con `keepalive` siguen hasta su plazo.
     fn shutdown_host(&mut self, id: u32) {
-        self.keepalive.close_host(id);
         if let Some(h) = self.hosts.remove(&id) {
             let _ = h.chan.send(ToRenderer::Shutdown {}.encode());
             if self.by_key.get(&h.key) == Some(&id) {
@@ -947,8 +969,8 @@ impl Processes {
     /// Cache de ida y vuelta: oculta la pagina y le pide que se congele (responde con
     /// [`PageEvent::Frozen`]).
     pub fn freeze(&mut self, page: PageId) {
-        self.set_visible(page, false);
         self.send_page(page, ToRenderer::Freeze { page });
+        self.set_visible(page, false);
     }
 
     /// Saca una pagina de la cache de ida y vuelta; el llamante la hace visible antes.
@@ -979,7 +1001,7 @@ impl Processes {
         if let Some(p) = self.pages.get_mut(&page)
             && matches!(event, InputEvent::MouseDown { .. } | InputEvent::Key { pressed: true, .. } | InputEvent::Text { .. })
         {
-            p.last_input = Some(Instant::now());
+            (p.last_input, p.activated) = (Some(Instant::now()), Some(p.doc));
         }
         self.send_page(page, ToRenderer::Input { page, event });
     }
@@ -1103,14 +1125,31 @@ impl Processes {
         v
     }
 
+    /// Renderers con paginas: los que se retiran tras cerrar la ultima no cuentan.
     pub fn process_count(&self) -> usize {
-        self.hosts.len()
+        self.hosts.values().filter(|h| h.retiring.is_none()).count()
     }
 
-    /// Corta las peticiones con `keepalive` en vuelo del perfil (al cerrarse la ultima ventana de
-    /// incognito).
+    /// Se cierra el perfil (la ultima ventana de incognito): corta sus peticiones con
+    /// `keepalive` en vuelo, olvida lo que aun podian enviar sus documentos retirados (ver
+    /// [`Self::forget_retired`]) y termina ya sus renderers en retirada, que ninguna pagina de una
+    /// sesion nueva debe reutilizar.
     pub fn close_profile_requests(&mut self, incognito: bool) {
         self.keepalive.close_profile(incognito);
+        self.forget_retired(incognito);
+        let ids: Vec<u32> = self.hosts.iter().filter(|(_, h)| h.key.incognito == incognito && h.retiring.is_some()).map(|(&id, _)| id).collect();
+        for id in ids {
+            self.shutdown_host(id);
+        }
+    }
+
+    /// Lo que los documentos retirados y las paginas cerradas del perfil aun podian enviar
+    /// (escrituras y `keepalive`) ya no sale: el perfil se cerro o se borraron sus datos.
+    pub fn forget_retired(&mut self, incognito: bool) {
+        self.closed.forget(incognito);
+        for p in self.pages.values_mut().filter(|p| p.net.incognito == incognito) {
+            p.retired = None;
+        }
     }
 
     /// Peticiones con `keepalive` en vuelo (diagnostico y pruebas).
@@ -1207,6 +1246,11 @@ impl Processes {
 
     fn housekeeping(&mut self, out: &mut Vec<PageEvent>) {
         let now = Instant::now();
+        self.before_unload_expired(out);
+        let retired: Vec<u32> = self.hosts.iter().filter(|(_, h)| h.retiring.is_some_and(|t| now >= t)).map(|(&id, _)| id).collect();
+        for id in retired {
+            self.shutdown_host(id);
+        }
         let mut hung_change: Vec<(u32, bool)> = Vec::new();
         for (&id, h) in self.hosts.iter_mut() {
             if !h.hello {
@@ -1313,14 +1357,21 @@ impl Processes {
         else {
             return;
         };
-        let Some(p) = self.pages.get_mut(&page) else { return };
+        // De la pagina, o de una ya cerrada.
+        let (net, retired) = match self.pages.get_mut(&page) {
+            Some(p) => (&p.net, p.retired.as_mut()),
+            None => match self.closed.get(host_id, page) {
+                Some((n, r)) => (n, Some(r)),
+                None => return,
+            },
+        };
         let size = body.as_ref().map_or(0, |b| b.0.len());
         // Las que hay en vuelo, acotadas por renderer y por perfil (ver [`keepalive`]).
-        let incognito = p.net.incognito;
+        let incognito = net.incognito;
         if !self.keepalive.fits(host_id, incognito, size) {
             return;
         }
-        let Some((ctx, access, csp)) = p.retired.as_mut().and_then(|r| r.keepalive(host_id, doc, size)) else { return };
+        let Some((ctx, access, csp)) = retired.and_then(|r| r.keepalive(host_id, doc, size)) else { return };
         // CSP `connect-src` del documento retirado (sus cabeceras) mas las que manda el renderer.
         let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
         let lists = crate::csp::lists(csp, destination, csp_src);
@@ -1339,7 +1390,7 @@ impl Processes {
         if !lists.is_empty() {
             req.redirect_check = Some(crate::csp::redirect_check(lists, own, Arc::new(Mutex::new(None))));
         }
-        let fetch = p.net.client.fetch(req);
+        let fetch = net.client.fetch(req);
         let id = self.keepalive.start(host_id, incognito, size, fetch.canceller());
         let inbox = self.inbox.clone();
         // Nadie espera la respuesta: basta con que la peticion salga; la descarga se corta al
@@ -1392,6 +1443,8 @@ impl Processes {
             | B::Reload { page, doc, .. }
             | B::SameDocumentNavigation { page, doc, .. }
             | B::Frozen { page, doc, .. }
+            | B::BeforeUnloadReply { page, doc, .. }
+            | B::BeforeUnloadListeners { page, doc, .. }
             | B::FrameNavigate { page, doc, .. }
             | B::FrameDetach { page, doc, .. }
             | B::PostMessage { page, doc, .. }
@@ -1415,6 +1468,12 @@ impl Processes {
             let known = self.hosts.get(&host_id).is_some_and(|h| h.closed_pages.contains(&page));
             if !known {
                 self.violation(host_id, format!("pagina {page} ajena"), out);
+            } else if let Some(d) = doc {
+                // Lo que su documento retirado aun puede enviar (oyentes de salida al cerrarla).
+                if matches!(m, B::Fetch { keepalive: true, .. }) {
+                    return self.retired_keepalive(host_id, page, d, m);
+                }
+                self.closed.write(host_id, page, d, &m);
             }
             return;
         };
@@ -1445,6 +1504,10 @@ impl Processes {
             p.retired = None;
         }
         let Some(p) = self.pages.get(&page) else { return };
+        if self.leave.waiting(page) && matches!(m, B::Dialog { .. } | B::PermissionRequest { .. } | B::Navigate { .. } | B::HistoryGo { .. } | B::Reload { .. })
+        {
+            return;
+        }
         // Si la pagina es un marco, la interfaz solo oye hablar de su pestana (`top`), y lo
         // que es de la pestana entera (titulo, icono, busqueda) no sale de el.
         let framed = p.tree.link.is_some();
@@ -1486,6 +1549,7 @@ impl Processes {
                 return self.on_navigate_frame(page, window, &name, &url, method, body.map(|b| b.0), content_type, (user_gesture, replace, form), out);
             }
             B::AutofillFocus { doc, field, .. } => return self.on_autofill_focus(page, doc, field, out),
+            B::BeforeUnloadReply { doc, request, wants, .. } => return self.before_unload_reply(page, doc, request, wants, out),
             B::FormSubmitted { form, .. } => return self.on_form_submitted(page, form, out),
             _ => {}
         }
@@ -1832,6 +1896,8 @@ impl Processes {
             }
             B::Reload { .. } => out.push(PageEvent::Reload { page }),
             B::Frozen { ok, .. } => out.push(PageEvent::Frozen { page, ok }),
+            B::BeforeUnloadListeners { doc, any, .. } => p.before_unload = any.then_some(doc),
+            B::BeforeUnloadReply { .. } => {}
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
             B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Cache { .. } | B::Gl { .. } => {}

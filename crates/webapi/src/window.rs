@@ -11,11 +11,15 @@ use rsm_js::{Runtime, Value};
 use rsm_url::Url;
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
+use std::time::Duration;
 
 /// Contexto de una pagina: `Runtime`, documento y objetos del DOM.
 pub struct Window {
     rt: Runtime,
     cx: Rc<Cx>,
+    /// Plazo de cada tarea (el de las opciones), y el que rige ahora (el aviso al cortar lo dice).
+    task_limit: Duration,
+    budget: Duration,
 }
 
 impl Window {
@@ -54,7 +58,7 @@ impl Window {
         // El mismo idioma que anuncia `navigator.language`, no el del sistema.
         rt.set_default_locale(o.languages.first().map_or("en-US", |s| s.as_str()));
         let cx = crate::global::install(&mut rt, host, &o, doc, worker.is_some(), None)?;
-        let mut w = Window { rt, cx };
+        let mut w = Window { rt, cx, task_limit: o.task_time_limit, budget: o.task_time_limit };
         if let Some(link) = worker {
             crate::worker::setup_scope(&w.cx, &mut w.rt, &before, link).map_err(|v| w.rt.to_js_error(v).to_string())?;
         }
@@ -93,8 +97,8 @@ impl Window {
         if self.cx.terminated.replace(false) && !crate::worker::closing(&self.cx) {
             self.rt.interrupt_handle().clear();
             let trace = self.rt.take_timeout_trace();
-            let msg = "A script exceeded its time budget and was stopped.";
-            self.cx.console(crate::host::ConsoleLevel::Error, &if trace.is_empty() { msg.to_string() } else { format!("{msg}\n{}", trace.trim_end()) });
+            let msg = format!("A script exceeded its time budget ({} ms) and was stopped.", self.budget.as_millis());
+            self.cx.console(crate::host::ConsoleLevel::Error, &if trace.is_empty() { msg } else { format!("{msg}\n{}", trace.trim_end()) });
         }
         self.after_task();
         out.borrow_mut().take()
@@ -528,6 +532,23 @@ impl Window {
         .flatten()
         .unwrap_or(false)
     }
+    /// `beforeunload` antes de que el navegador deje el documento, con `budget` para sus oyentes
+    /// (despues las tareas vuelven a su plazo). Verdadero si piden confirmar la salida; si se
+    /// agota el plazo, no.
+    pub fn before_unload_within(&mut self, budget: Duration) -> bool {
+        self.set_budget(budget);
+        let wants = self.before_unload();
+        self.set_budget(self.task_limit);
+        wants
+    }
+    fn set_budget(&mut self, budget: Duration) {
+        self.budget = budget;
+        self.rt.set_time_budget(Some(budget));
+    }
+    /// Tiene oyentes de `beforeunload` (tambien `onbeforeunload`).
+    pub fn has_before_unload_listeners(&self) -> bool {
+        self.cx.s.borrow().listeners.get(&0).is_some_and(|v| v.iter().any(|l| &*l.ty == "beforeunload"))
+    }
     /// `pagehide` (al guardarla en la cache de ida y vuelta, con `persisted`) o `pageshow` (al
     /// sacarla de ella).
     pub fn page_transition(&mut self, show: bool, persisted: bool) {
@@ -549,15 +570,29 @@ impl Window {
         let unload = self.cx.s.borrow().listeners.get(&0).is_some_and(|v| v.iter().any(|l| &*l.ty == "unload"));
         unload || self.worker_threads() > 0 || self.cx.idb.busy.get()
     }
-    /// `pagehide` y `unload` antes de descartar la pagina.
-    pub fn unload(&mut self) {
-        self.run(|cx, rt| {
+    /// Antes de descartar la pagina, como Chrome: `pagehide` (sin `persisted`), `visibilitychange`
+    /// a `hidden` si se veia y `unload`, en una sola tarea con `budget` en total. Despues el
+    /// documento ya no ejecuta nada mas, asi que el presupuesto no se restaura.
+    /// Sin `pagehide` si ya lo recibio al intentar guardarla en la cache de ida y vuelta.
+    pub fn unload(&mut self, budget: Duration, pagehide: bool) {
+        self.set_budget(budget);
+        self.run(move |cx, rt| {
             let g = rt.global_object();
-            if let Ok((ev, d)) = crate::events::new_event(cx, rt, "PageTransitionEvent", "pagehide", false, false) {
-                crate::events::with_event(cx, d, |e| e.trusted = true);
+            if pagehide && let Ok((ev, d)) = crate::events::new_event(cx, rt, "PageTransitionEvent", "pagehide", false, false) {
+                crate::events::with_event(cx, d, |e| {
+                    e.trusted = true;
+                    e.set_num("persisted", 0.0);
+                });
                 let _ = crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d);
             }
-            let _ = crate::events::fire(cx, rt, crate::events::Tgt::Window, "unload", false, false, true);
+            // Si un oyente agoto el plazo, el documento ya no ejecuta nada mas.
+            if !std::mem::replace(&mut cx.page.borrow_mut().hidden, true) && !cx.terminated.get() {
+                let root = cx.doc().root();
+                let _ = crate::events::fire(cx, rt, crate::events::Tgt::Node(root), "visibilitychange", true, false, true);
+            }
+            if !cx.terminated.get() {
+                let _ = crate::events::fire(cx, rt, crate::events::Tgt::Window, "unload", false, false, true);
+            }
         });
     }
     /// El usuario recorrio el historial a una entrada del mismo documento.

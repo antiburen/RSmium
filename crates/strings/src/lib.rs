@@ -167,6 +167,12 @@ pub const HANG_TITLE: &str = "La página no responde";
 pub const HANG_TEXT: &str = "Puedes esperar a que responda o salir de la página.";
 pub const HANG_KILL: &str = "Salir de la página";
 pub const HANG_WAIT: &str = "Esperar";
+/// Dialogo del navegador antes de dejar una pagina que pide confirmarlo (`beforeunload`).
+pub const LEAVE_TITLE: &str = "¿Salir del sitio?";
+pub const LEAVE_RELOAD_TITLE: &str = "¿Volver a cargar el sitio?";
+pub const LEAVE_TEXT: &str = "Es posible que no se guarden los cambios que hayas hecho.";
+pub const LEAVE: &str = "Salir";
+pub const LEAVE_RELOAD: &str = "Volver a cargar";
 
 pub fn page_says(origin: &str) -> String {
     format!("{origin} dice")

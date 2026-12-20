@@ -84,8 +84,59 @@ pub(crate) fn retire(p: &mut PageState, cross: bool, csp: Vec<String>) -> Option
 /// Escritura del documento retirado `doc` de `p` desde el renderer `host`. Lo demas, o fuera de
 /// plazo o de presupuesto, se ignora.
 pub(crate) fn retired_write(p: &mut PageState, host: u32, doc: DocumentId, m: &rsm_protocol::ToBrowser) {
+    if let Some(r) = p.retired.as_mut() {
+        write(r, &p.net, host, doc, m);
+    }
+}
+
+/// Paginas cerradas que pueden enviar aun lo de su documento retirado: el renderer corre sus
+/// oyentes de salida tras cerrarlas. Como mucho [`MAX_CLOSED`], cada una solo desde su renderer
+/// y con los topes y el plazo de [`Retired`].
+#[derive(Default)]
+pub(crate) struct ClosedPages(std::collections::VecDeque<(PageId, NetContext, Retired)>);
+
+/// Lo que sigue vivo un renderer tras cerrar su ultima pagina: el plazo de sus oyentes de salida
+/// (500 ms) y lo que tarden en llegar sus ultimos mensajes. Despues se termina.
+pub(crate) const RETIRE_HOST: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Paginas cerradas que se recuerdan a la vez; las mas antiguas se olvidan.
+pub(crate) const MAX_CLOSED: usize = 32;
+
+impl ClosedPages {
+    /// Recuerda el documento de `p`, que se cierra. `cross`: un marco con otro sitio por medio.
+    pub(crate) fn add(&mut self, page: PageId, p: &mut PageState, cross: bool) {
+        let now = std::time::Instant::now();
+        self.0.retain(|c| c.2.until > now && c.0 != page);
+        let csp = p.tree.csp.clone();
+        if let Some(r) = retire(p, cross, csp) {
+            if self.0.len() == MAX_CLOSED {
+                self.0.pop_front();
+            }
+            self.0.push_back((page, p.net.clone(), r));
+        }
+    }
+
+    /// Olvida las del perfil (se cerro o se borraron sus datos): ya no envian nada.
+    pub(crate) fn forget(&mut self, incognito: bool) {
+        self.0.retain(|c| c.1.incognito != incognito);
+    }
+
+    /// El documento retirado de la pagina cerrada `page`, si es de `host` y sigue en plazo.
+    pub(crate) fn get(&mut self, host: u32, page: PageId) -> Option<(&NetContext, &mut Retired)> {
+        let now = std::time::Instant::now();
+        self.0.iter_mut().find(|c| c.0 == page && c.2.host == host && c.2.until > now).map(|c| (&c.1, &mut c.2))
+    }
+
+    /// Escritura de la pagina cerrada `page` (ver [`retired_write`]).
+    pub(crate) fn write(&mut self, host: u32, page: PageId, doc: DocumentId, m: &rsm_protocol::ToBrowser) {
+        if let Some((net, r)) = self.get(host, page) {
+            write(r, net, host, doc, m);
+        }
+    }
+}
+
+fn write(r: &mut Retired, net: &NetContext, host: u32, doc: DocumentId, m: &rsm_protocol::ToBrowser) {
     use rsm_protocol::ToBrowser as B;
-    let Some(r) = p.retired.as_mut() else { return };
     if r.doc != doc || r.host != host || r.left == 0 || std::time::Instant::now() >= r.until {
         return;
     }
@@ -95,13 +146,13 @@ pub(crate) fn retired_write(p: &mut PageState, host: u32, doc: DocumentId, m: &r
             if let Some(url) = r.ctx.network_url() {
                 let same_site = if r.cross { SameSiteContext::CrossSite } else { SameSiteContext::SameSite };
                 let cc = CookieContext { url: &url, top_level_site: &r.ctx.top_site, same_site, http_api: false, storage_access: r.access };
-                p.net.client.cookies().set_from_script(&cc, line);
+                net.client.cookies().set_from_script(&cc, line);
             }
         }
         B::Storage { op: op @ (StorageOp::Set { .. } | StorageOp::Remove { .. } | StorageOp::Clear {}), .. } => {
             r.left -= 1;
             if !r.ctx.origin.is_opaque() {
-                let _ = p.net.storage.apply(&r.partition, &r.ctx.origin.serialize(), op);
+                let _ = net.storage.apply(&r.partition, &r.ctx.origin.serialize(), op);
             }
         }
         _ => {}

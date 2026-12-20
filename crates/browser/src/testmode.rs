@@ -15,6 +15,10 @@
 //! presenta cada ventana), `gpu_matar` (lo termina como si fallara), `descartar <pestana>`, `cerrar_ventana`, `salir`.
 //! Gestor de contrasenas: `autorrelleno <fila>` y `contrasenas <orden>` (ver [`passwords`]); el
 //! dialogo de credenciales de Windows nunca se muestra: `contrasenas reautenticar si|no`.
+//! El dialogo de salida (`beforeunload`) tampoco: lo contesta `salida salir|cancelar` (por
+//! defecto, salir), `esperar_salida <n> [s]` espera a que haya habido `n` y `salidas <archivo>`
+//! anota cuantos hubo. `esperar_cache <n> [s]` espera a que la pestana activa tenga `n` paginas
+//! congeladas en la cache de ida y vuelta (con la confirmacion de su renderer).
 
 use crate::app::App;
 use crate::app::cmd::{Cmd, PageAction, SettingChange};
@@ -42,6 +46,12 @@ pub struct Runner {
     base: PathBuf,
     /// Ultima posicion del raton que movio el guion (px fisicos de la ventana).
     mouse: Option<(i32, i32)>,
+    /// Dialogos de salida (`beforeunload`): la respuesta (`salida salir|cancelar`) y cuantos
+    /// hubo (`salidas <archivo>`). Ni se pintan ni esperan. `esperar_salida <n> [s]`: hasta que
+    /// haya habido `n`.
+    leave: (bool, u32),
+    wait_leave: Option<(u32, Instant)>,
+    wait_cache: Option<(usize, Instant)>,
 }
 
 impl Runner {
@@ -63,7 +73,16 @@ impl Runner {
             window: 0,
             base: path.parent().map(Path::to_path_buf).unwrap_or_default(),
             mouse: None,
+            leave: (true, 0),
+            wait_leave: None,
+            wait_cache: None,
         })
+    }
+
+    /// Aparecio un dialogo de salida: lo anota y devuelve si se sale.
+    pub(crate) fn leave_dialog(&mut self) -> bool {
+        self.leave.1 += 1;
+        self.leave.0
     }
 
     /// El raton real del sistema no participa en la prueba: solo pasan los movimientos que
@@ -133,6 +152,20 @@ impl Runner {
             self.wait_gpu = None;
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
+        }
+        if let Some((n, limit)) = self.wait_leave {
+            if self.leave.1 < n && now < limit {
+                return false;
+            }
+            self.wait_leave = None;
+        }
+        if let Some((n, limit)) = self.wait_cache {
+            let w = self.window.min(app.windows.len().saturating_sub(1));
+            let have = app.windows.get(w).map_or(0, |x| app.cached_pages(w, x.active));
+            if have < n && now < limit {
+                return false;
+            }
+            self.wait_cache = None;
         }
         if let Some((prefix, limit)) = &self.wait_title {
             let w = self.window.min(app.windows.len().saturating_sub(1));
@@ -338,6 +371,21 @@ impl Runner {
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(out.as_bytes()));
                 }
                 "gpu_matar" => app.s.procs.gpu.crash_for_test(),
+                "salida" => self.leave.0 = rest != "cancelar",
+                "esperar_salida" => {
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(30).clamp(1, 600);
+                    self.wait_leave = Some((num(0) as u32, now + Duration::from_secs(secs)));
+                    return false;
+                }
+                "esperar_cache" => {
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(30).clamp(1, 600);
+                    self.wait_cache = Some((num(0) as usize, now + Duration::from_secs(secs)));
+                    return false;
+                }
+                "salidas" => {
+                    let path = self.path(rest);
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{}", self.leave.1));
+                }
                 "titulo" => {
                     // Titulo de la pestana activa (las paginas de prueba dejan ahi su resultado).
                     let path = self.path(rest);

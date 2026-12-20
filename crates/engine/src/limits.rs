@@ -2,6 +2,9 @@
 
 /// Bytes de documento que se analizan; el resto se ignora.
 pub const MAX_DOCUMENT: usize = 64 << 20;
+/// Tiempo en total de los oyentes de `pagehide`, `visibilitychange` y `unload` de un documento
+/// que se va (el mismo plazo que da Chrome a `unload`).
+pub const UNLOAD_BUDGET: std::time::Duration = std::time::Duration::from_millis(500);
 /// Bytes que se guardan para volver a empezar si cambia la codificacion.
 pub const MAX_RESTART_BYTES: usize = 8 << 20;
 /// Bytes de texto plano que se muestran.

@@ -123,6 +123,10 @@ pub trait EngineHost {
     fn fetch_keepalive(&mut self, req: FetchRequest) {
         let _ = req;
     }
+    /// El documento actual tiene (o dejo de tener) oyentes de `beforeunload`.
+    fn before_unload_listeners(&mut self, any: bool) {
+        let _ = any;
+    }
     fn cancel_fetch(&mut self, id: RequestId);
     /// WebSocket `socket` del documento actual: abrir, enviar, cerrar y cortar.
     fn ws_open(&mut self, socket: u32, url: &str, protocols: Vec<String>) {
@@ -279,6 +283,11 @@ pub trait PageEngine {
         false
     }
     fn thaw(&mut self, host: &mut dyn EngineHost) {}
+    /// El navegador va a dejar el documento: `beforeunload`, con plazo. Verdadero si sus oyentes
+    /// piden confirmar la salida.
+    fn before_unload(&mut self, host: &mut dyn EngineHost) -> bool {
+        false
+    }
     /// Llega antes del `load_document` del documento `ctx.doc` cuando la pagina es un marco.
     fn frame_context(&mut self, host: &mut dyn EngineHost, ctx: FrameContext) {}
     /// El marco `frame` del documento termino de cargar.

@@ -34,6 +34,7 @@
 //! encadenada al padre, permisos en
 //! marcos (se deniegan) y descargas iniciadas en un marco.
 
+pub(crate) mod before_unload;
 pub(crate) mod ports;
 pub mod storage_access;
 
@@ -1349,7 +1350,7 @@ impl Processes {
             if matches!(event, InputEvent::MouseDown { .. } | InputEvent::Key { pressed: true, .. } | InputEvent::Text { .. })
                 && let Some(p) = s.pages.get_mut(&page)
             {
-                p.last_input = Some(now);
+                (p.last_input, p.activated) = (Some(now), Some(p.doc));
             }
             s.send_page(page, ToRenderer::Input { page, event });
         };

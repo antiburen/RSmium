@@ -92,6 +92,9 @@ wire_enum! {
         Freeze = 48 { page: PageId },
         /// La pagina congelada vuelve a mostrarse (`pageshow` con `persisted`).
         Thaw = 49 { page: PageId },
+        /// El navegador va a dejar el documento (barra de direcciones, historial, recargar,
+        /// cerrar): `beforeunload`, con un plazo, y responde con `BeforeUnloadReply`.
+        BeforeUnload = 56 { page: PageId, request: u32 },
         /// Precede al `LoadDocument` de `doc` cuando la pagina es un marco: lo que el
         /// navegador decidio de el. `origin` es su origen serializado (`null` si es opaco) y
         /// `base`, la URL base de un documento `about:` (vacia en los demas). Con
@@ -252,6 +255,12 @@ wire_enum! {
         WsAbort = 103 { page: PageId, doc: DocumentId, socket: u32 },
         /// Respuesta a `Freeze`: `ok` si el documento quedo congelado; si no, sigue como estaba.
         Frozen = 48 { page: PageId, doc: DocumentId, ok: bool },
+        /// Respuesta a `BeforeUnload`: `wants` si un oyente pidio confirmar la salida. Decide el
+        /// navegador (solo cuenta con activacion del usuario).
+        BeforeUnloadReply = 56 { page: PageId, doc: DocumentId, request: u32, wants: bool },
+        /// El documento tiene (o dejo de tener) oyentes de `beforeunload`: sin ellos el navegador
+        /// no pregunta antes de dejarlo.
+        BeforeUnloadListeners = 57 { page: PageId, doc: DocumentId, any: bool },
         /// El foco paso a un campo rellenable (o salio, con `None`).
         AutofillFocus = 90 { page: PageId, doc: DocumentId, field: Option<AutofillField> },
         /// Se va a enviar un formulario con contrasena.

@@ -91,6 +91,11 @@ const INCOGNITO: &str
 const INCOGNITO_TEXT: &str
 const INCOGNITO_TITLE: &str
 const JAVASCRIPT: &str
+const LEAVE: &str
+const LEAVE_RELOAD: &str
+const LEAVE_RELOAD_TITLE: &str
+const LEAVE_TEXT: &str
+const LEAVE_TITLE: &str
 const MULTIPLE_DOWNLOADS: &str
 const MUTE_TAB: &str
 const NAV_BLOCKED_FRAME: &str

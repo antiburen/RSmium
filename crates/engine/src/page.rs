@@ -16,7 +16,7 @@ use crate::host::*;
 use crate::images::looks_like_svg;
 use crate::input::InputState;
 use crate::limits::*;
-use crate::script::Script;
+use crate::script::{Script, TimeBase};
 use crate::svg;
 use crate::util::{self, collapse, trim};
 use crate::view::{Env, SheetSlot, View, allowed};
@@ -167,6 +167,8 @@ pub(crate) struct Doc {
     /// desplazamiento con que se dejo cada una.
     entry: u32,
     entry_scroll: HashMap<u32, (f32, f32)>,
+    /// Ya recibio `pagehide` (al intentar congelarlo): al retirarlo no se repite.
+    pub(crate) hid: bool,
     /// El parser ya abrio `<body>` (o `<frameset>`): las hojas del `<head>` ya se conocen.
     body_seen: bool,
     reported: Option<(LoadState, u8)>,
@@ -177,7 +179,7 @@ pub(crate) struct Doc {
     /// El compositor movio el documento desde el ultimo `tick`.
     moved: bool,
     pub caret_at: Instant,
-    pub(crate) ahead: Duration,
+    pub(crate) ahead: TimeBase,
     /// Analisis especulativo del HTML que el parser aun no ha alcanzado (ver `preload`).
     scanner: Option<crate::preload::Scanner>,
     /// Base que fijaria un `<base>` visto por el escaner.
@@ -227,8 +229,8 @@ pub struct Commit {
 /// Una pagina: como mucho un documento a la vez.
 pub struct Page {
     env: Env,
-    /// Adelanto del reloj que dicta `tick` sobre el del sistema.
-    ahead: Duration,
+    /// Reloj que dicta `tick` (adelanto sobre el del sistema, o fijo).
+    ahead: TimeBase,
     /// Enlaces que el anfitrion da por visitados para los documentos siguientes.
     visited: Rc<std::collections::HashSet<String>>,
     /// La pagina es un marco dentro de otra.
@@ -285,7 +287,7 @@ impl Page {
             video_overlay: false,
             screen: None,
         };
-        Page { env, ahead: Duration::ZERO, visited: Rc::default(), frame: None, doc: None, laid: None }
+        Page { env, ahead: TimeBase::default(), visited: Rc::default(), frame: None, doc: None, laid: None }
     }
 
     /// La pagina es un marco dentro de otra: vale para los documentos que se carguen a partir
@@ -368,7 +370,7 @@ impl Page {
         self.visited = Rc::new(urls.into_iter().take(MAX_VISITED).collect());
     }
 
-    /// Retira el documento actual (cancela lo suyo y le avisa con `beforeunload`, `pagehide` y
+    /// Retira el documento actual (cancela lo suyo y le avisa con `pagehide`, `visibilitychange` y
     /// `unload`). El anfitrion debe llamarlo mientras aun habla en nombre de ese documento: lo
     /// que hagan sus oyentes es suyo, no del siguiente.
     pub fn unload_document(&mut self, host: &mut dyn Host) {
@@ -647,15 +649,30 @@ impl Page {
         if !d.can_freeze() {
             return false;
         }
+        // Como Chrome: `pagehide` y despues `visibilitychange` (a `hidden`).
         d.js(|w| w.page_transition(false, true));
+        d.js(|w| w.set_hidden(true));
+        d.hid = true;
         d.drain(host);
         // Un oyente de `pagehide` pudo pedir algo a la red: entonces ya no se puede.
         d.can_freeze()
     }
 
+    /// El navegador va a dejar el documento: `beforeunload` (ver `Doc::before_unload`).
+    /// Verdadero si sus oyentes piden confirmar la salida.
+    pub fn before_unload(&mut self, host: &mut dyn Host) -> bool {
+        self.doc.as_mut().is_some_and(|d| d.before_unload(host))
+    }
+
+    /// El documento tiene oyentes de `beforeunload`: sin ellos el navegador no pregunta.
+    pub fn has_before_unload_listeners(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.has_before_unload_listeners())
+    }
+
     /// Sale de la cache de ida y vuelta: `pageshow` con `persisted` y a pintar.
     pub fn thaw(&mut self, host: &mut dyn Host) {
         if let Some(d) = &mut self.doc {
+            d.hid = false;
             d.js(|w| w.page_transition(true, true));
         }
         host.invalidate(None);
@@ -689,10 +706,20 @@ impl Page {
         self.sync(host);
     }
 
+    /// Reloj fijo en `at`: desde ahora el instante de la pagina (temporizadores, fotogramas,
+    /// `performance.now()`) solo avanza con [`Page::tick`], sin contar el tiempo real que pase
+    /// entre medias. Para pruebas que no deben depender de la carga de la maquina.
+    pub fn fix_clock(&mut self, at: Instant) {
+        self.ahead = TimeBase::Fixed(at);
+        if let Some(d) = self.doc.as_mut() {
+            d.ahead = self.ahead;
+        }
+    }
+
     /// Temporizadores, animaciones y trabajo terminado en otros hilos. Devuelve cuando quiere
     /// la siguiente llamada.
     pub fn tick(&mut self, host: &mut dyn Host, now: Instant) -> Option<Instant> {
-        self.ahead = now.saturating_duration_since(Instant::now());
+        self.ahead = self.ahead.at(now);
         let d = self.doc.as_mut()?;
         d.ahead = self.ahead;
         let next = d.tick(host, now);
@@ -899,7 +926,7 @@ pub(crate) const BASE_URI: &[&str] = &["base-uri"];
 pub(crate) const FORM_ACTION: &[&str] = &["form-action"];
 
 impl Doc {
-    fn new(mut env: Env, head: &ResponseHead, script: Option<ScriptOptions>, forced: Option<Encoding>, ahead: Duration, frame: Option<FrameOptions>) -> Doc {
+    fn new(mut env: Env, head: &ResponseHead, script: Option<ScriptOptions>, forced: Option<Encoding>, ahead: TimeBase, frame: Option<FrameOptions>) -> Doc {
         let url = Url::parse(&head.url).or_else(|_| Url::parse("about:blank")).expect("about:blank es valida");
         let mime = head.mime();
         let kind = match &*mime {
@@ -923,7 +950,7 @@ impl Doc {
                 _ => Parser::new(opts),
             }
         };
-        let now = Instant::now() + ahead;
+        let now = ahead.now();
         let csp: Vec<String> = head.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-security-policy")).map(|h| h.1.clone()).collect();
         let csp_report_only: Vec<String> =
             head.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-security-policy-report-only")).map(|h| h.1.clone()).collect();
@@ -1011,6 +1038,7 @@ impl Doc {
             painted: false,
             entry: 0,
             entry_scroll: HashMap::new(),
+            hid: false,
             body_seen: false,
             reported: None,
             styles_seen: u64::MAX,
@@ -1038,7 +1066,7 @@ impl Doc {
 
     /// Instante actual segun el reloj que marca `tick`.
     pub fn now(&self) -> Instant {
-        Instant::now() + self.ahead
+        self.ahead.now()
     }
 
     fn begin(&mut self, host: &mut dyn Host, head: &ResponseHead) {

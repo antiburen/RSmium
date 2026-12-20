@@ -82,6 +82,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::Ping { seq: 5 },
         ToRenderer::Shutdown {},
         ToRenderer::Freeze { page: 3 },
+        ToRenderer::BeforeUnload { page: 3, request: 7 },
         ToRenderer::Thaw { page: 3 },
         ToRenderer::Environment { reduced_motion: true, time_zone: vec![(0, 60), (1_711_846_800_000, 120)], languages: vec!["es-ES".into(), "es".into()] },
         ToRenderer::ScriptContext {
@@ -198,6 +199,8 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::Reload { page: 1, doc: 2 },
         ToBrowser::FrameRequest { page: 1 },
         ToBrowser::Frozen { page: 1, doc: 2, ok: true },
+        ToBrowser::BeforeUnloadReply { page: 1, doc: 2, request: 7, wants: true },
+        ToBrowser::BeforeUnloadListeners { page: 1, doc: 2, any: true },
         ToBrowser::FrameNavigate {
             page: 1,
             doc: 2,

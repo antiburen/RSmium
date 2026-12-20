@@ -75,6 +75,7 @@ pub fn create(init: EngineInit) -> Box<dyn PageEngine> {
         access_requests: Vec::new(),
         access_after_cookies: Vec::new(),
         quota: (now, OUT_BURST),
+        listeners: None,
     })
 }
 
@@ -99,6 +100,8 @@ struct Engine {
     access_after_cookies: Vec<u32>,
     /// Cupo de mensajes de los scripts: ultima reposicion y cuantos quedan.
     quota: (Instant, f64),
+    /// Lo ultimo que se dijo al navegador de los oyentes de `beforeunload`: (documento, hay).
+    listeners: Option<(p::DocumentId, bool)>,
 }
 
 /// Presupuesto de workers y lienzos de una pestana: el mismo para todos sus documentos que
@@ -816,6 +819,14 @@ impl Engine {
     }
 
     fn flush(&mut self, host: &mut dyn EngineHost) {
+        // Si tiene oyentes de `beforeunload` (sin ellos el navegador no pregunta): solo cuando cambia.
+        let (doc, any) = (host.document(), self.page.has_before_unload_listeners());
+        if self.listeners != Some((doc, any)) {
+            if any || self.listeners == Some((doc, true)) {
+                host.before_unload_listeners(any);
+            }
+            self.listeners = Some((doc, any));
+        }
         let now = Instant::now();
         let mut s = self.services.borrow_mut();
         let (at, left) = self.quota;
@@ -1177,6 +1188,20 @@ impl PageEngine for Engine {
     fn thaw(&mut self, host: &mut dyn EngineHost) {
         self.page.thaw(&mut Bridge(host));
         self.after(host);
+    }
+    fn before_unload(&mut self, host: &mut dyn EngineHost) -> bool {
+        let mark = self.services.borrow().out.len();
+        let wants = self.page.before_unload(&mut Bridge(host));
+        // Tampoco sale lo que pidio entonces al usuario (`requestStorageAccess`).
+        let mut s = self.services.borrow_mut();
+        let mut i = 0;
+        s.out.retain(|m| {
+            i += 1;
+            i <= mark || !matches!(m, Out::StorageAccess(_))
+        });
+        drop(s);
+        self.after(host);
+        wants
     }
     fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32) {
         self.page.restore_same_document(&mut Bridge(host), url, index);

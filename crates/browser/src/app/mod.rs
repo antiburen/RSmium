@@ -3,6 +3,7 @@
 pub mod autofill;
 mod bfcache;
 pub mod cmd;
+mod leave;
 pub mod nav;
 pub mod omnibox;
 mod pages;
@@ -443,10 +444,7 @@ impl App {
     pub fn window_event(&mut self, el: &EventLoop, w: usize, ev: WindowEvent) {
         match &ev {
             WindowEvent::CloseRequested => {
-                self.close_window(w);
-                if self.windows.is_empty() {
-                    self.exiting = true;
-                }
+                self.close_window_asking(w, 0);
                 return;
             }
             WindowEvent::RedrawRequested => {
@@ -1546,6 +1544,7 @@ impl App {
             | PageEvent::Fullscreen { page, .. }
             | PageEvent::VideoFrame { page }
             | PageEvent::Frozen { page, .. }
+            | PageEvent::BeforeUnload { page, .. }
             | PageEvent::AutofillFocus { page, .. }
             | PageEvent::FormSubmitted { page, .. }
             | PageEvent::Gone { page, .. } => *page,
@@ -1688,6 +1687,10 @@ impl App {
                 self.windows[w].tabs[t].opener_popup_blocked = Some(url);
                 self.windows[w].damage_strip();
             }
+            // Con el dialogo de salida delante, los de la pagina se descartan.
+            PageEvent::Dialog { dialog, .. } if self.windows[w].tabs[t].dialog.as_ref().is_some_and(|d| d.kind == rsm_protocol::DialogKind::BeforeUnload) => {
+                self.s.procs.dialog_reply(page, dialog, false, None)
+            }
             PageEvent::Dialog { dialog, kind, message, default_text, origin, .. } => {
                 self.windows[w].tabs[t].dialog =
                     Some(tab::PageDialog { page, id: dialog, kind, message, origin, edit: crate::ui::edit::TextEdit::new(&default_text) });
@@ -1774,6 +1777,7 @@ impl App {
             PageEvent::HistoryGo { delta, .. } => self.go_history(w, t, delta),
             PageEvent::Reload { .. } => self.reload(w, t, false),
             PageEvent::Frozen { .. } => {}
+            PageEvent::BeforeUnload { ask, .. } => self.on_before_unload(w, t, ask),
             PageEvent::Unresponsive { hung, .. } => {
                 self.windows[w].tabs[t].hung = hung;
                 self.windows[w].redraw();
@@ -1789,6 +1793,7 @@ impl App {
                 tb.nav = None;
                 tb.view = View::Error(ErrorKind::Crashed(reason));
                 self.windows[w].redraw();
+                self.leave_gone(w, t);
             }
         }
     }
@@ -1799,6 +1804,9 @@ impl App {
 
     pub fn exec(&mut self, el: &EventLoop, w: usize, c: Cmd) {
         if w >= self.windows.len() {
+            return;
+        }
+        if self.leave_first(w, &c) {
             return;
         }
         let active = self.windows[w].active;
@@ -2077,6 +2085,10 @@ impl App {
                 let t = self.new_tab(w, i + 1, true);
                 self.navigate_internal(w, t, Internal::NewTab, Transition::Typed);
                 self.windows[w].focus_omnibox(Some(String::new()));
+            }
+            Cmd::DialogReply { accepted, .. } if self.windows[w].tab().dialog.as_ref().is_some_and(|d| d.kind == rsm_protocol::DialogKind::BeforeUnload) => {
+                self.windows[w].tab_mut().dialog = None;
+                self.leave_reply(w, active, accepted);
             }
             Cmd::DialogReply { accepted, text } => {
                 if let Some(d) = self.windows[w].tab_mut().dialog.take() {
@@ -2366,6 +2378,7 @@ impl App {
             ctx.storage.clear();
             self.s.procs.idb.clear(incognito, |_, _, modified| modified >= since);
             self.s.procs.cache.clear(incognito, move |_, _, modified| modified >= since);
+            self.s.procs.forget_retired(incognito);
             if !incognito {
                 self.s.procs.scripts.clear_visited();
             }

@@ -9,7 +9,7 @@ JavaScript se puede desactivar en Configuración (general) y por sitio desde la 
 internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts necesitan del navegador:
 - Cookies y `localStorage`: copia en el renderer, enviada con cada documento; las escrituras se aplican a la copia y las
   valida el navegador. Las cookies se vuelven a pedir tras cada escritura y cada petición de red.
-- Diálogos: `alert` se muestra sin bloquear; `confirm` devuelve `false` y `prompt` `null` al momento. `beforeunload` no retiene.
+- Diálogos: `alert` se muestra sin bloquear; `confirm` devuelve `false` y `prompt` `null` al momento. `beforeunload` solo pregunta con activación del usuario y nunca retiene (ver abajo).
 - Zona horaria: tabla de cambios de hora de 40 años antes y después del actual; fuera de ahí, el desplazamiento del extremo.
 - Enlaces visitados: cada sitio solo ve los que él mismo llevó a seguir (por sitio de nivel superior y origen, en memoria).
 - Aleatoriedad y resúmenes: CNG dentro del renderer, comprobado en el sandbox real.
@@ -46,19 +46,34 @@ Historial y cache de ida y vuelta:
   (también `fetch`/XHR), con reproductores de medios abiertos, con workers o con oyentes de `unload`; tampoco al recargar
   ni al sustituir la entrada, ni las páginas internas o de error.
 - Mientras la página nueva no pinta, se sigue viendo la imagen de la anterior (como mucho 5 s).
+- Al dejar un documento (también al cerrar la pestaña o cuando su página va a otro proceso), él y sus marcos reciben,
+  como en Chrome, `pagehide` sin `persisted`, `visibilitychange` a `hidden` y `unload`; al entrar en la cache de ida y
+  vuelta, `pagehide` con `persisted` y `visibilitychange`. Los tres oyentes tienen 500 ms en total (lo que da Chrome a
+  `unload`); si se agotan, el documento ya no ejecuta nada más y la navegación sigue. Sus últimas escrituras de cookies y
+  almacenamiento se aplican con su origen, y lo que pida entonces con `keepalive` (`sendBeacon`, `fetch`) sale en su
+  nombre y sin respuesta, hasta 16 peticiones y 64 KiB de cuerpos por documento; nada más (ni ventanas, ni navegación,
+  ni diálogos, ni permisos, ni lecturas). En vuelo, como mucho 4 (64 KiB) por renderer y 8 (256 KiB) por perfil, con
+  30 s de plazo: lo que no cabe se descarta, y se cortan si su renderer cae o se le expulsa o al cerrarse el perfil, no
+  al cerrarse en orden. Las que tenía en curso al irse se cancelan. El navegador recuerda 10 s las 32 últimas páginas
+  cerradas, cada una solo para su renderer, que sigue 1 s tras quedarse sin páginas. Al cerrar el perfil de incógnito
+  o borrar los datos se olvida lo que sus documentos retirados aún podían enviar, y los renderers de incógnito en
+  retirada terminan en el acto (una sesión nueva nunca reutiliza su proceso).
+- Antes de dejar una página por algo que hace el usuario (barra de direcciones, atrás y adelante, recargar, cerrar la
+  pestaña o la ventana), como Chrome: `beforeunload` en ella y en sus marcos, y si alguno pide confirmar y su documento
+  tiene activación del usuario, un diálogo del navegador con texto fijo ("¿Salir del sitio?"). La activación la decide
+  el navegador con la entrada que entregó, solo la del documento actual; vale también para los que lo contienen y para
+  los de su mismo origen en la pestaña, no para un marco de otro sitio; un marco aislado sin `allow-modals` no pide.
+  Los oyentes tienen 500 ms y el navegador no espera a un renderer más de 1 s; lo que intentan entonces (diálogos,
+  ventanas, navegaciones, permisos) no sale. Un diálogo por pestaña; al cerrar una ventana se pregunta pestaña a pestaña
+  y la que pregunta se pone delante.
 - Entrada: el renderer atiende la entrada del usuario antes que la red y los avisos de sus hilos (como las tareas de
   entrada de Chrome). Un clic en Wikipedia tras cargar se atendía en 0,6-1,1 s; ahora en 16-60 ms.
 
 No soportado o pendiente:
 - `document.referrer` sale de la navegación con su política (vacío al volver atrás o recargar); `history.length` es el
   de la pestaña, con un máximo de 50. `sessionStorage` se pierde si la pestaña cambia de sitio.
-- Al navegar a otro sitio (otro proceso) sin pasar por la cache de ida y vuelta, el documento que se deja no recibe
-  `pagehide` ni `unload`: su renderer suelta la página sin avisarle, y lo que guardaría al irse se pierde. En el mismo
-  proceso sí los recibe: sus últimas escrituras de cookies y almacenamiento se aplican con su origen, y lo que pida
-  entonces con `keepalive` (`sendBeacon`, `fetch`) sale en su nombre y sin respuesta, hasta 16 peticiones y 64 KiB de
-  cuerpos por documento. En vuelo, como mucho 4 (64 KiB) por renderer y 8 (256 KiB) por perfil, con 30 s de plazo: lo que
-  no cabe se descarta, y se cortan al terminar su renderer o cerrarse el perfil. Las que tenía en curso al irse se
-  cancelan.
+- `beforeunload` de lo que empieza la propia página (enlaces, `location`, formularios) se dispara pero no pregunta
+  nada: en Chrome sí, con activación del usuario. Al salir del navegador (todas las ventanas a la vez) no se pregunta.
 - Otra pestaña no ve los cambios de `localStorage` hasta recargar (no hay evento `storage`).
 - Los enlaces visitados no se guardan entre sesiones.
 - Accesibilidad con lector de pantalla (UIA) e información emergente.

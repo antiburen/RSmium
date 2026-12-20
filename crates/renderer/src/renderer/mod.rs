@@ -278,6 +278,9 @@ impl EngineHost for PageCtx {
     fn fetch_keepalive(&mut self, req: FetchRequest) {
         self.send_fetch(req, true);
     }
+    fn before_unload_listeners(&mut self, any: bool) {
+        self.out.push(ToBrowser::BeforeUnloadListeners { page: self.id, doc: self.doc, any });
+    }
     fn cancel_fetch(&mut self, id: RequestId) {
         self.out.push(ToBrowser::CancelFetch { page: self.id, request: id });
     }
@@ -599,7 +602,15 @@ impl Process {
                 return true;
             }
             T::ClosePage { page } => {
-                self.pages.remove(page);
+                // El documento se va (otra pagina, otro sitio, la pestana se cierra): sus oyentes
+                // de salida corren con su plazo y solo sale lo que puede enviar un documento
+                // retirado. Uno congelado ya recibio `pagehide`.
+                if let Some(mut p) = self.pages.remove(page)
+                    && !p.frozen
+                {
+                    p.engine.unload_document(&mut p.ctx);
+                    Self::flush(&self.chan, &mut p.ctx);
+                }
                 return true;
             }
             // Son del compositor.
@@ -629,6 +640,7 @@ impl Process {
             | T::RestoreSameDocument { page, .. }
             | T::Freeze { page }
             | T::Thaw { page }
+            | T::BeforeUnload { page, .. }
             | T::FrameContext { page, .. }
             | T::FrameLoaded { page, .. }
             | T::FrameMessage { page, .. }
@@ -694,6 +706,10 @@ impl Process {
             T::WsFailed { doc, socket, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Error),
             T::WsClosed { doc, socket, code, reason, clean, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Closed { code, reason, clean }),
             T::RestoreSameDocument { doc, url, index, .. } if doc == h.doc => e.restore_same_document(h, &url, index),
+            T::BeforeUnload { page, request } => {
+                let wants = !p.frozen && e.before_unload(h);
+                h.out.push(ToBrowser::BeforeUnloadReply { page, doc: h.doc, request, wants });
+            }
             T::Freeze { page } => {
                 let ok = e.freeze(h);
                 p.frozen = ok;
@@ -871,7 +887,7 @@ mod tests {
     }
 
     /// Al navegar a otro origen del mismo sitio (la misma pagina del renderer), lo que el
-    /// documento viejo hace al irse (`beforeunload`, `pagehide`, `unload`) ve sus propios datos y
+    /// documento viejo hace al irse (`pagehide`, `visibilitychange`, `unload`) ve sus propios datos y
     /// nada sale en nombre del nuevo: ni cookies, ni almacenamiento, ni red, ni mensajes, ni IDB.
     fn unload_keeps_its_identity(framed: bool) {
         let (mut e, mut h) = engine();
@@ -892,6 +908,7 @@ mod tests {
             }
             addEventListener('beforeunload', () => irse('beforeunload'));
             addEventListener('pagehide', () => irse('pagehide'));
+            document.addEventListener('visibilitychange', () => irse('visibilitychange'));
             addEventListener('unload', () => irse('unload'));
         </script>"#;
         load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", framed, ("x=viejo", &[("k", "viejo")]), old);
@@ -926,8 +943,10 @@ mod tests {
             console(&h.out, 1).into_iter().chain(console(&h.out, 2)).collect::<Vec<_>>()
         );
         // Sus escrituras salen en su nombre (el navegador las aplica con su origen): las de los
-        // tres oyentes, y ninguna peticion de acceso al almacenamiento.
-        for ev in ["beforeunload", "pagehide", "unload"] {
+        // tres oyentes, y ninguna peticion de acceso al almacenamiento. `beforeunload` no se repite
+        // al retirarlo (llega, si acaso, al empezar la navegacion).
+        assert!(!h.out.iter().any(|m| matches!(m, ToBrowser::SetCookie { line, .. } if line.starts_with("zbeforeunload"))));
+        for ev in ["pagehide", "visibilitychange", "unload"] {
             assert!(h.out.iter().any(|m| matches!(m, ToBrowser::SetCookie { doc: 1, line, .. } if *line == format!("z{ev}=viejo"))), "cookie de {ev}");
             assert!(
                 h.out.iter().any(|m| matches!(m, ToBrowser::Storage { doc: 1, op: StorageOp::Set { key, .. }, .. } if *key == format!("w{ev}"))),

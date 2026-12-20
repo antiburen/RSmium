@@ -7,7 +7,9 @@
 //! la pestana o la ventana (tambien la de incognito) o borrar los datos la vacia.
 //!
 //! Presupuesto: las [`MAX_PER_TAB`] mas recientes por pestana y [`MAX_TOTAL`] en todo el
-//! navegador, durante [`MAX_AGE`], y ninguna si falta memoria ([`memory_allows`]).
+//! navegador, durante [`MAX_AGE`], y ninguna si falta memoria ([`memory_allows`]). En modo
+//! prueba la memoria que usa el resto de la maquina no cuenta: lo que se guarda no depende de
+//! la carga (NORMAS, regla 9).
 
 use super::App;
 use super::tab::{Cached, View};
@@ -25,16 +27,16 @@ const MIN_FREE: u64 = 1 << 30;
 /// Porcentaje de memoria en uso a partir del cual no se guarda nada.
 const MAX_LOAD: u32 = 80;
 
-/// Hay memoria para guardar paginas.
-pub fn memory_allows() -> bool {
-    rsm_sys::system::memory_status().map_or(true, |m| m.available_physical >= MIN_FREE && m.load_percent < MAX_LOAD)
+/// Hay memoria para guardar paginas (en modo prueba, siempre).
+pub fn memory_allows(test: bool) -> bool {
+    test || rsm_sys::system::memory_status().map_or(true, |m| m.available_physical >= MIN_FREE && m.load_percent < MAX_LOAD)
 }
 
 impl App {
     /// Congela la pagina de la pestana en vez de cerrarla o reutilizarla, si su documento es
     /// candidato. Devuelve `true` si la pestana se quedo sin pagina.
     pub(super) fn park_current(&mut self, w: usize, t: usize) -> bool {
-        if !memory_allows() {
+        if !memory_allows(self.s.test) {
             return false;
         }
         let tab = &mut self.windows[w].tabs[t];
@@ -132,6 +134,11 @@ impl App {
         true
     }
 
+    /// Paginas de la pestana ya congeladas (con la confirmacion del renderer).
+    pub fn cached_pages(&self, w: usize, t: usize) -> usize {
+        self.windows[w].tabs[t].bfcache.iter().filter(|c| c.confirmed).count()
+    }
+
     /// Respuesta del renderer a una congelacion.
     pub(super) fn on_frozen(&mut self, page: PageId, ok: bool) {
         for win in &mut self.windows {
@@ -152,7 +159,7 @@ impl App {
     /// Aplica el presupuesto: fuera lo caducado, lo que ya no esta en el historial, lo que
     /// sobra y, si falta memoria, todo.
     pub(super) fn prune_bfcache(&mut self) {
-        let low = !memory_allows();
+        let low = !memory_allows(self.s.test);
         let mut close = Vec::new();
         let mut all: Vec<(Instant, PageId)> = Vec::new();
         let procs = &self.s.procs;

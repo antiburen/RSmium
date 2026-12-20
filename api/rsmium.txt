@@ -1,5 +1,6 @@
 # Interfaz publica de rsmium (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 App:: fn activate_tab(&mut self, w: usize, i: usize)
+App:: fn cached_pages(&self, w: usize, t: usize) -> usize
 App:: fn clear_data(&mut self, incognito: bool, range: u8, flags: u8)
 App:: fn close_tab(&mut self, w: usize, i: usize)
 App:: fn discard(&mut self, w: usize, t: usize)
@@ -420,6 +421,7 @@ app::tab: Tab.id: u64
 app::tab: Tab.index: Option<usize>
 app::tab: Tab.input_seq: u64
 app::tab: Tab.last_active: Instant
+app::tab: Tab.leaving: Option<super::cmd::Cmd>
 app::tab: Tab.load_start: Instant
 app::tab: Tab.loading: bool
 app::tab: Tab.muted: bool

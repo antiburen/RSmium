@@ -15,6 +15,7 @@ Composer:: fn wheel(&mut self, x: i32, y: i32, by: (f32, f32), smooth: bool, now
 Frame:: fn memory(&self) -> usize
 Frame:: fn still(list: Arc<DisplayList>, width: u32, height: u32) -> Frame
 Page:: fn autofill(&mut self, host: &mut dyn Host, field: u32, values: &[(crate::autofill::Role, String)]) -> usize
+Page:: fn before_unload(&mut self, host: &mut dyn Host) -> bool
 Page:: fn body_timing(&mut self, id: RequestId, b: rsm_webapi::BodyTiming)
 Page:: fn collect_garbage(&mut self)
 Page:: fn commit(&mut self, host: &mut dyn Host) -> Option<Commit>
@@ -31,10 +32,12 @@ Page:: fn fetch_data(&mut self, _host: &mut dyn Host, id: RequestId, data: &[u8]
 Page:: fn fetch_end(&mut self, host: &mut dyn Host, id: RequestId, ok: bool)
 Page:: fn fetch_response(&mut self, host: &mut dyn Host, id: RequestId, head: &ResponseHead)
 Page:: fn find(&mut self, host: &mut dyn Host, find_id: u32, text: &str, forward: bool, match_case: bool, next: bool)
+Page:: fn fix_clock(&mut self, at: Instant)
 Page:: fn frame_boxes(&self) -> Vec<(u32, IRect)>
 Page:: fn frame_loaded(&mut self, host: &mut dyn Host, key: u32)
 Page:: fn frame_message(&mut self, host: &mut dyn Host, source: WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)])
 Page:: fn freeze(&mut self, host: &mut dyn Host) -> bool
+Page:: fn has_before_unload_listeners(&self) -> bool
 Page:: fn idb_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8])
 Page:: fn idle(&self) -> bool
 Page:: fn image_count(&self) -> usize
@@ -473,6 +476,7 @@ limits: const MAX_TILES: usize
 limits: const MAX_URL: usize
 limits: const MAX_VISITED: usize
 limits: const MAX_WEB_FONTS: usize
+limits: const UNLOAD_BUDGET: std::time::Duration
 limits: use rsm_anim::limits::MAX_ANIMATIONS
 limits: use rsm_editing::limits::{MAX_COPY, MAX_FIELD, MAX_FORM_BODY, MAX_MATCHES, MAX_UNDO}
 media: MediaUpdate::Control(Box<dyn SharedBytes>)

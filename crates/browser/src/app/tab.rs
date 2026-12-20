@@ -209,6 +209,8 @@ pub struct Tab {
     pub bfcache: Vec<Cached>,
     /// El documento actual podria entrar en ella (HTTP(S), sin `Cache-Control: no-store`).
     pub cacheable: bool,
+    /// Lo que pidio el usuario y espera a `beforeunload` (ver `leave`).
+    pub leaving: Option<super::cmd::Cmd>,
     /// Ultima imagen del documento anterior, que se sigue viendo hasta el primer fotograma de una
     /// pagina nueva (la del documento anterior quedo congelada o cerrada).
     pub held: Option<(Arc<rsm_gfx::Image>, Instant)>,
@@ -248,6 +250,7 @@ impl Tab {
             opener_popup_blocked: None,
             bfcache: Vec::new(),
             cacheable: false,
+            leaving: None,
             held: None,
         }
     }

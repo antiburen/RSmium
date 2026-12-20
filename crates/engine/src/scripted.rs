@@ -11,8 +11,9 @@
 //! - La activacion de un clic (enlaces, envios, casillas, etiquetas, `<summary>`) la hace la
 //!   ventana, que es quien conoce el orden que exige el estandar (la casilla cambia antes de
 //!   que corran los oyentes y se deshace si cancelan). El motor no la repite.
-//! - `beforeunload` se dispara, pero la pagina no puede retener al usuario: su respuesta se
-//!   ignora.
+//! - `beforeunload` de lo que empieza la pagina se dispara, pero su respuesta se ignora: no
+//!   retiene al usuario. El de lo que hace el usuario lo pide el navegador (ver
+//!   `Doc::before_unload`), que decide si preguntar.
 //! - Las hojas de estilo que anade un script van al final del orden de la cascada, no en su
 //!   posicion del documento.
 //!
@@ -181,15 +182,41 @@ impl Doc {
         .unwrap_or(n)
     }
 
-    /// `beforeunload`, `pagehide` y `unload` antes de descartar el documento.
+    /// `beforeunload` antes de que el navegador deje el documento (lo que hace el usuario con la
+    /// pestana): sus oyentes tienen [`UNLOAD_BUDGET`]. Verdadero si piden confirmar la salida. Lo
+    /// que intentan entonces (dialogos, ventanas, navegaciones), como en Chrome, no sale.
+    pub(crate) fn before_unload(&mut self, host: &mut dyn Host) -> bool {
+        let Some(q) = self.dom.script().map(|s| s.q.clone()) else { return false };
+        let mark = {
+            let q = q.borrow();
+            (q.alerts.len(), q.navigations.len(), q.window_navs.len(), q.go.len(), q.reload)
+        };
+        let wants = self.js(|w| w.before_unload_within(UNLOAD_BUDGET)).unwrap_or(false);
+        {
+            let mut q = q.borrow_mut();
+            q.alerts.truncate(mark.0);
+            q.navigations.truncate(mark.1);
+            q.window_navs.truncate(mark.2);
+            q.go.truncate(mark.3);
+            q.reload = mark.4;
+        }
+        self.drain(host);
+        wants
+    }
+
+    /// Tiene oyentes de `beforeunload`.
+    pub(crate) fn has_before_unload_listeners(&self) -> bool {
+        self.dom.script().is_some_and(|s| s.window.has_before_unload_listeners())
+    }
+
+    /// `pagehide`, `visibilitychange` y `unload` antes de descartar el documento.
     pub(crate) fn unload(&mut self, host: &mut dyn Host) {
         if !self.dom.scripted() {
             return;
         }
-        self.js(|w| {
-            w.before_unload();
-            w.unload();
-        });
+        // `beforeunload` ya llego al empezar la navegacion (si la empezo la pagina).
+        let pagehide = !self.hid;
+        self.js(|w| w.unload(UNLOAD_BUDGET, pagehide));
         // De lo que pidieron al irse solo sale la consola y lo que pidieron que saliera aun asi
         // (`sendBeacon`, `fetch` con `keepalive`), sin respuesta: el documento ya no esta. El
         // navegador lo acepta del documento recien retirado hasta su tope (64 KiB, 16).
@@ -270,12 +297,21 @@ impl Doc {
         }
         self.drain(host);
         let started = Instant::now();
+        // Mirar si hay tareas no ejecuta nada: sin ninguna, el documento conserva lo que hace
+        // falta para rehacerse con un `<meta charset>` tardio (ver `Doc::js`). Si no, que se
+        // rehiciera o no dependeria de si un `tick` cayo antes de que llegaran los datos.
+        let raw = self.raw.take();
+        let mut ran = false;
         while self.js(|w| w.run_tasks(1)).unwrap_or(0) > 0 {
+            ran = true;
             self.drain(host);
             self.resume(host);
             if started.elapsed() >= TASK_SLICE {
                 break;
             }
+        }
+        if !ran {
+            self.raw = raw;
         }
         let due = self.frame_at.is_none_or(|f| now >= f + FRAME);
         // Mientras el primer pintado espera a las hojas no hay "actualizar el renderizado": un
