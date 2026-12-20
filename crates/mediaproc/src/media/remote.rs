@@ -22,7 +22,9 @@ const MAX_IN_FLIGHT: usize = 24;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 /// Con el cupo lleno y sin fotogramas durante este tiempo, el proceso de GPU no decodifica este
-/// video: se sigue por software.
+/// video: se sigue por software. Solo si hay software al que pasar: con HEVC (solo por hardware)
+/// rendirse es romper el video, y un proceso de GPU lento por un equipo cargado no es uno que no
+/// decodifica (si de verdad se cuelga, el navegador lo ve por su latido y llega [`Shared::lost`]).
 const STALL_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Fotograma decodificado en el proceso de GPU.
@@ -107,6 +109,11 @@ impl Shared {
     }
 }
 
+/// Si se deja de esperar al proceso de GPU tras `idle` sin fotogramas.
+fn gives_up(fallback: bool, idle: Duration) -> bool {
+    fallback && idle > STALL_TIMEOUT
+}
+
 fn lost_error() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "proceso de GPU perdido")
 }
@@ -122,6 +129,8 @@ pub struct Remote {
     progress: Instant,
     /// Ya se aviso del cierre ([`Self::close`]).
     closed: bool,
+    /// Hay decodificador por software al que pasar si este se atasca ([`STALL_TIMEOUT`]).
+    fallback: bool,
     pub width: u32,
     pub height: u32,
 }
@@ -149,7 +158,13 @@ impl Remote {
             g = shared.cv.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
         }
         drop(g);
-        Ok(Remote { player, chan, shared, generation: 0, in_flight: 0, draining: false, progress: Instant::now(), closed: false, width, height })
+        let fallback = codec != rsm_protocol::gpu::VIDEO_CODEC_HEVC;
+        Ok(Remote { player, chan, shared, generation: 0, in_flight: 0, draining: false, progress: Instant::now(), closed: false, fallback, width, height })
+    }
+
+    /// Sin fotogramas de vuelta desde hace [`STALL_TIMEOUT`], y con otro decodificador al que pasar.
+    fn stalled(&self) -> bool {
+        gives_up(self.fallback, self.progress.elapsed())
     }
 
     fn send(&self, m: FromMedia) -> io::Result<()> {
@@ -167,14 +182,14 @@ impl Remote {
                 // Espera breve a que vuelva algo: sin ella el reproductor giraria en vacio.
                 g = self.shared.cv.wait_timeout(g, Duration::from_millis(20)).unwrap_or_else(|e| e.into_inner()).0;
                 if g.frames.is_empty() {
-                    if self.progress.elapsed() > STALL_TIMEOUT {
+                    if self.stalled() {
                         return Err(io::Error::new(io::ErrorKind::TimedOut, "el proceso de GPU no entrega fotogramas"));
                     }
                     return Ok(false);
                 }
             }
             if self.in_flight >= MAX_IN_FLIGHT {
-                if g.frames.is_empty() && self.progress.elapsed() > STALL_TIMEOUT {
+                if g.frames.is_empty() && self.stalled() {
                     return Err(io::Error::new(io::ErrorKind::TimedOut, "el proceso de GPU no entrega fotogramas"));
                 }
                 return Ok(false);
@@ -261,5 +276,19 @@ impl Remote {
 impl Drop for Remote {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un proceso de GPU que tarda (equipo cargado) solo hace pasar a software lo que tiene
+    /// software: HEVC sigue esperando, que rendirse era romper el video.
+    #[test]
+    fn only_videos_with_software_give_up_on_a_slow_gpu_process() {
+        assert!(!gives_up(true, Duration::from_secs(1)));
+        assert!(gives_up(true, STALL_TIMEOUT + Duration::from_millis(1)));
+        assert!(!gives_up(false, Duration::from_secs(600)));
     }
 }

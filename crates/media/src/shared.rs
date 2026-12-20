@@ -154,6 +154,8 @@ const C_MEDIA_FLAGS: usize = 40;
 const C_BLOCKED: usize = 44;
 const C_LEVEL: usize = 48;
 const C_STATS: usize = 56;
+/// Detras de los contadores (`C_STATS + STATS * 4` = 88).
+const C_VIDEO_LIMIT: usize = 96;
 
 /// Contadores del bucle del reproductor (diagnostico de CPU): vueltas, vueltas sin esperar,
 /// lecturas de muestras, fotogramas de video decodificados, y microsegundos (de reloj) dentro de
@@ -255,6 +257,18 @@ impl<M: SharedBytes> Control<M> {
 
     pub fn stats(&self) -> [u32; STATS] {
         std::array::from_fn(|i| self.0.load_u32(C_STATS + i * 4))
+    }
+
+    /// Fin de la imagen que hay por delante del reloj cuando la pagina aun puede anadir mas (Media
+    /// Source Extensions), en unidades de 100 ns: el reloj no pasa de ahi aunque quede sonido.
+    /// `None`: sin tope. Lo escribe solo el proceso de medios.
+    pub fn video_limit(&self) -> Option<i64> {
+        let v = self.0.load_u64(C_VIDEO_LIMIT) as i64;
+        (v > 0).then_some(v)
+    }
+
+    pub fn set_video_limit(&self, limit: Option<i64>) {
+        self.0.store_u64(C_VIDEO_LIMIT, limit.map_or(0, |l| l.max(1) as u64));
     }
 }
 

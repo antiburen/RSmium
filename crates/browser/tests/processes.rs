@@ -533,7 +533,14 @@ fn hostile_main() -> ! {
             while let Ok(b) = chan.recv() {
                 match ToRenderer::decode(&b) {
                     Ok(ToRenderer::NetBlocked { request, blocked: o, .. }) => blocked.push(format!("{request}:{o}")),
-                    Ok(ToRenderer::NetEnd { .. }) => ended += 1,
+                    Ok(ToRenderer::NetEnd { .. }) => {
+                        ended += 1;
+                        // Las cuatro acabaron: la prueba ya puede navegar (antes navegaba tras un
+                        // plazo fijo, y con el equipo cargado alguna aun no habia contestado).
+                        if ended == 4 {
+                            send(&report("listas".into()));
+                        }
+                    }
                     Ok(ToRenderer::LoadDocument { doc: d, .. }) => {
                         next = d;
                         send(&mk(5, doc, "retirada", true, own.clone()));
@@ -608,7 +615,11 @@ fn hostile_main() -> ! {
             }
         }
         "ws_duplicado" => {
-            let open = |socket| ToBrowser::WsOpen { page, doc, socket, url: "ws://127.0.0.1:1/".into(), protocols: vec![] };
+            // A un servidor que acepta y no contesta: la primera sigue abierta cuando llega la
+            // segunda, por mucho que tarde (con un puerto cerrado, si la segunda llegaba despues
+            // del fallo de la primera ya no era repetida y nadie expulsaba al renderer).
+            let url = format!("ws://127.0.0.1:{port2}/");
+            let open = |socket| ToBrowser::WsOpen { page, doc, socket, url: url.clone(), protocols: vec![] };
             send(&open(1));
             send(&open(1));
         }
@@ -700,13 +711,13 @@ fn hostile_with(scenario: &str, extra: Vec<(OsString, OsString)>, tweak: impl Fn
 }
 
 fn expect_killed(scenario: &str) -> Vec<String> {
-    expect_killed_with(scenario, |_| {})
+    expect_killed_with(scenario, vec![], |_| {})
 }
 
 /// Espera a que el navegador mate al renderer. El plazo solo corta un cuelgue: termina en cuanto
 /// llega el aviso, tarde lo que tarde la maquina.
-fn expect_killed_with(scenario: &str, tweak: impl FnOnce(&mut HostConfig)) -> Vec<String> {
-    let (mut p, page, _) = hostile_with(scenario, vec![], tweak);
+fn expect_killed_with(scenario: &str, extra: Vec<(OsString, OsString)>, tweak: impl FnOnce(&mut HostConfig)) -> Vec<String> {
+    let (mut p, page, _) = hostile_with(scenario, extra, tweak);
     let evs = pump_until(&mut p, Duration::from_secs(120), |e| matches!(e, PageEvent::Gone { .. }));
     let gone = evs.iter().find_map(|e| match e {
         PageEvent::Gone { page: x, reason } if *x == page => Some(reason.clone()),
@@ -790,8 +801,10 @@ fn retired_document_writes_with_its_own_origin() {
     // referente).
     let asked =
         |prefix: &str| log1.lock().unwrap().iter().filter(|l| l.split_whitespace().nth(1).is_some_and(|p| p.starts_with(prefix))).cloned().collect::<Vec<_>>();
+    // Se espera a la primera (cada peticion va en su hilo y llegan en cualquier orden: con el equipo
+    // cargado, al llegar otra la primera aun podia no haber salido).
     let end = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < end && asked("/ka-").is_empty() {
+    while Instant::now() < end && asked("/ka-1").is_empty() {
         pump_until(&mut p, Duration::from_millis(100), |_| false);
     }
     pump_until(&mut p, Duration::from_millis(500), |_| false);
@@ -841,7 +854,10 @@ fn connect_src_blocks_redirects_before_connecting() {
     let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "csp_redir".into()), ("RSM_PUERTO2".into(), target.to_string().into())]);
     let url = format!("http://127.0.0.1:{port}/csp");
     let (page, _) = load(&mut p, &net, &url);
-    pump_until(&mut p, Duration::from_secs(2), |_| false);
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && !p.console(page).iter().any(|l| l.contains("listas")) {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
     // Navega (el mismo sitio): la ultima peticion sale del documento retirado.
     let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap())).collect().unwrap();
     let doc = p.load_document(page, &head, String::new(), 1).unwrap();
@@ -1001,7 +1017,7 @@ fn hostile_flood_is_killed() {
     // maquina cargada envia mas despacio de lo que se repone y la inundacion no se cortaria (la
     // reposicion la prueba `quota_allows_bursts_but_not_sustained_floods`). Ni el aviso de cuelgue:
     // el navegador ocupado con la inundacion no debe confundirla con un renderer que no responde.
-    let v = expect_killed_with("inundacion", |c| {
+    let v = expect_killed_with("inundacion", vec![], |c| {
         c.message_rate = 0;
         c.hang_timeout = Duration::from_secs(600);
     });
@@ -1094,7 +1110,16 @@ fn websockets_are_opened_by_the_browser_and_mediated() {
 
 #[test]
 fn hostile_websocket_orders_are_killed() {
-    let v = expect_killed("ws_duplicado");
+    // Acepta conexiones y nunca contesta al saludo: el WebSocket queda abierto (conectando).
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for s in silent.incoming() {
+            held.push(s);
+        }
+    });
+    let v = expect_killed_with("ws_duplicado", vec![("RSM_PUERTO2".into(), port.to_string().into())], |_| {});
     assert!(v[0].contains("repetido"), "{v:?}");
     let v = expect_killed("ws_ajeno");
     assert!(v[0].contains("documento"), "{v:?}");
