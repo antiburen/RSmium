@@ -54,6 +54,7 @@ renderer::compositor: fn spawn(chan: Arc<Channel>, main: Sender<Wake>) -> std::i
 renderer::compositor: struct Compositor
 renderer::compositor: type Positions = Arc<Mutex<HashMap<PageId, ((f32, f32), u32)>>>
 renderer::engine: EngineHost: fn autofill_focus(&mut self, field: Option<rsm_protocol::autofill::AutofillField>)
+renderer::engine: EngineHost: fn before_unload_listeners(&mut self, any: bool)
 renderer::engine: EngineHost: fn cache(&mut self, ctx: u32, data: Vec<u8>)
 renderer::engine: EngineHost: fn cancel_fetch(&mut self, id: RequestId)
 renderer::engine: EngineHost: fn clipboard_write(&mut self, command_id: u32, text: &str)
@@ -77,7 +78,7 @@ renderer::engine: EngineHost: fn load_state(&mut self, state: LoadState, progres
 renderer::engine: EngineHost: fn media_close(&mut self, player: PlayerId)
 renderer::engine: EngineHost: fn media_command(&mut self, player: PlayerId, command: MediaCommand)
 renderer::engine: EngineHost: fn media_mse(&mut self, player: PlayerId, op: rsm_protocol::MseOp)
-renderer::engine: EngineHost: fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str)
+renderer::engine: EngineHost: fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str, csp_src: Vec<Vec<String>>)
 renderer::engine: EngineHost: fn media_open_mse(&mut self, player: PlayerId)
 renderer::engine: EngineHost: fn navigate(&mut self, req: NavigationRequest)
 renderer::engine: EngineHost: fn navigate_frame(&mut self, window: Option<rsm_protocol::WindowRef>, name: &str, req: NavigationRequest)
@@ -138,6 +139,7 @@ renderer::engine: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Opt
 renderer::engine: NavigationRequest.method: String
 renderer::engine: NavigationRequest.url: String
 renderer::engine: PageEngine: fn autofill(&mut self, host: &mut dyn EngineHost, field: u32, values: &[(rsm_protocol::autofill::FieldRole, String)])
+renderer::engine: PageEngine: fn before_unload(&mut self, host: &mut dyn EngineHost) -> bool
 renderer::engine: PageEngine: fn cache_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8])
 renderer::engine: PageEngine: fn commit(&mut self, host: &mut dyn EngineHost) -> Option<Commit>
 renderer::engine: PageEngine: fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str)
