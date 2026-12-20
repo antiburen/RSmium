@@ -262,3 +262,33 @@ fn cambiar_el_tamano_redimensiona_y_reinicia() {
     assert!(near(px(&mut t, "x", 250, 150), [0, 0, 255, 255], 1));
     assert!(near(px(&mut t, "x", 5, 5), [0, 0, 0, 0], 1), "el lienzo se borra al cambiar de tamano");
 }
+
+#[test]
+fn bitmaprenderer_muestra_el_imagebitmap() {
+    let mut t = page(
+        "<canvas id=c width=20 height=10 style='width:40px;height:20px'></canvas><script>
+         window.b = c.getContext('bitmaprenderer');
+         const o = new OffscreenCanvas(4, 2); const y = o.getContext('2d'); y.fillStyle = 'rgb(0, 128, 0)'; y.fillRect(0, 0, 4, 2);
+         window.bmp = o.transferToImageBitmap(); b.transferFromImageBitmap(bmp);</script>",
+    );
+    assert_eq!(t.js("[b === c.getContext('bitmaprenderer'), c.getContext('2d'), c.getContext('webgl'), b.canvas === c, bmp.width].join()"), "true,,,true,0");
+    // El ImageBitmap ya transferido, otro objeto o un contexto ajeno: errores.
+    assert_eq!(t.js("try { b.transferFromImageBitmap(bmp); 'no' } catch (e) { e.name }"), "InvalidStateError");
+    assert_eq!(t.js("try { b.transferFromImageBitmap({}); 'no' } catch (e) { e.name }"), "TypeError");
+    assert_eq!(
+        t.js("const d = document.createElement('canvas'); try { b.transferFromImageBitmap.call(d.getContext('2d'), null); 'no' } catch (e) { e.name }"),
+        "TypeError"
+    );
+    // Se pinta escalado al lienzo y se puede leer como fuente de otro lienzo.
+    t.settle();
+    let r = raster(&t.paint(), 100, 60);
+    assert_eq!(pixel(&r, 100, 30, 15), (0, 128, 0));
+    assert_eq!(pixel(&r, 100, 60, 15), (255, 255, 255));
+    t.js("const e = document.createElement('canvas'); e.width = 20; e.height = 10; window.z = e.getContext('2d'); z.drawImage(c, 0, 0);");
+    assert!(near(px(&mut t, "z", 15, 8), [0, 128, 0, 255], 1));
+    // `null` lo deja transparente.
+    t.js("b.transferFromImageBitmap(null)");
+    t.settle();
+    let r = raster(&t.paint(), 100, 60);
+    assert_eq!(pixel(&r, 100, 30, 15), (255, 255, 255));
+}

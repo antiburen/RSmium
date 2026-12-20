@@ -425,6 +425,23 @@ fn images_and_sheets_added_by_script_load() {
 }
 
 #[test]
+fn link_preload_fires_load_and_error() {
+    // Cargadores AMD (Squoosh) insertan el <script> en el `load` de su <link rel=preload as=script>.
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/m.js", "text/javascript", "console.log('modulo')");
+    t.load("<!DOCTYPE html><script>
+        const add = (as, href, then) => { const l = document.createElement('link'); l.rel = 'preload'; if (as) l.as = as; l.href = href; l.onload = () => { console.log('load ' + href); if (then) then(); }; l.onerror = () => console.log('error ' + href); document.head.appendChild(l); };
+        add('script', 'm.js', () => { const s = document.createElement('script'); s.src = 'm.js'; document.head.appendChild(s); });
+        add('fetch', 'no.json');
+        add('', 'sin-as.js');</script>");
+    t.settle().tick(1);
+    t.settle().tick(1);
+    let mut logs = t.logs();
+    logs.sort_unstable();
+    assert_eq!(logs, ["error no.json", "load m.js", "modulo"]);
+}
+
+#[test]
 fn content_security_policy_restricts_scripts() {
     let mut t = Test::scripted();
     t.headers = vec![("Content-Security-Policy".into(), "script-src 'nonce-abc'".into())];
