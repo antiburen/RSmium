@@ -84,8 +84,15 @@ impl PasswordStore
 impl Profile
 impl SecretCopy
 impl Settings
+locale: const UI_LANGUAGE_EN: u32
+locale: const UI_LANGUAGE_ES: u32
+locale: const UI_LANGUAGE_KEY: &str
+locale: const UI_LANGUAGE_SYSTEM: u32
 locale: fn accept_language(preferred: &[String]) -> String
 locale: fn navigator_languages(preferred: &[String]) -> Vec<String>
+locale: fn preferred_for_ui(ui: &str, windows: &[String]) -> Vec<String>
+locale: fn set_ui_language(permissions: &mut Vec<(String, u32)>, v: u32)
+locale: fn ui_language(permissions: &[(String, u32)]) -> u32
 mod downloads
 mod locale
 mod passwords

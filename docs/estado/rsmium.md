@@ -70,4 +70,6 @@ No soportado o pendiente:
 - `localStorage` y los permisos se borran enteros, sin intervalo de tiempo. IndexedDB se borra por el último cambio de cada
   origen (entero el origen si cambió dentro del intervalo).
 - Las descargas interrumpidas solo se reanudan en la misma sesión: al salir se borran sus temporales.
-- La interfaz solo está en español (el idioma de las peticiones sale de Windows).
+- La interfaz está en español y en inglés, como Chrome: español si la interfaz de Windows lo está; si no, inglés (o
+  `--lang=en|es`, o el ajuste Idioma, que se aplica al reiniciar). No hay más idiomas. `Accept-Language` y
+  `navigator.languages` siguen al idioma elegido. Los avisos de la consola de desarrollo siguen solo en español.

@@ -543,6 +543,19 @@ fn settings(g: &mut Pg, sh: &Shared) {
         g.text(&label, Rect::new(card.x + 16.0, ry, cw - 150.0, 44.0), 13.0, t.text, false);
         g.button(Rect::new(card.right() - 120.0, ry + 7.0, 104.0, 30.0), s::REMOVE, PageAction::RemoveCookieSetting(key), false);
     }
+    // Idioma (se aplica al reiniciar, como en Chrome).
+    let card = section(g, x, &mut y, cw, s::SET_LANGUAGE, 4);
+    g.p.paragraph(s::SET_LANGUAGE_TEXT, card.x + 16.0, card.y + 8.0, cw - 32.0, 12.0, t.text_dim, 19.0);
+    let chosen = crate::locale::ui_language(&st.permissions);
+    let options = [
+        (crate::locale::UI_LANGUAGE_SYSTEM, s::LANGUAGE_SYSTEM),
+        (crate::locale::UI_LANGUAGE_EN, s::LANGUAGE_ENGLISH),
+        (crate::locale::UI_LANGUAGE_ES, s::LANGUAGE_SPANISH),
+    ];
+    for (i, (v, label)) in options.into_iter().enumerate() {
+        let ry = card.y + 48.0 + i as f32 * 44.0;
+        g.radio(Rect::new(card.x, ry, cw, 44.0), label, chosen == v, PageAction::Setting(SettingChange::Language(v)));
+    }
     // Sistema.
     let card = section(g, x, &mut y, cw, s::SET_SYSTEM, 3);
     let gpu = sh.procs.gpu.enabled();
@@ -642,7 +655,7 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
     let y = l.omnibox.bottom() + 6.0;
     let mut lines: Vec<(String, bool, Color)> = Vec::new();
     let host = tab.url().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
-    let (icon, head, body, col) = match (&tab.security, &tab.view) {
+    let (icon, head, body, col): (Icon, &str, &str, Color) = match (&tab.security, &tab.view) {
         (_, View::Error(ErrorKind::Cert { .. })) | (Security::Dangerous, _) => (Icon::Warning, s::CONN_DANGEROUS, s::CONN_DANGEROUS_TEXT, t.danger),
         (Security::Secure(_), _) => (Icon::Lock, s::CONN_SECURE, s::CONN_SECURE_TEXT, t.text),
         (Security::Insecure, _) => (Icon::Warning, s::CONN_INSECURE, s::CONN_INSECURE_TEXT, t.warning),

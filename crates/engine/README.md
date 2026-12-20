@@ -5,7 +5,7 @@ interaccion, formularios, animaciones CSS, medios y scripts. No conoce procesos,
 
 ## Dependencias permitidas
 Los crates del renderer: `rsm-url`, `rsm-dom`, `rsm-html`, `rsm-css`, `rsm-image`, `rsm-text`,
-`rsm-gfx`, `rsm-layout`, `rsm-js`, `rsm-webapi`, `rsm-media`. Nunca `rsm-sys`, `rsm-net` ni el protocolo.
+`rsm-gfx`, `rsm-layout`, `rsm-js`, `rsm-webapi`, `rsm-media`, `rsm-strings` (textos visibles de los controles). Nunca `rsm-sys`, `rsm-net` ni el protocolo.
 
 ## Interfaz publica
 `Page` (bytes del documento, entrada, `Commit` con la display list de lo visible), `host::Host` (lo

@@ -386,7 +386,7 @@ impl App {
                     return;
                 }
                 let filters = [rsm_sys::window::dialog::FileFilter { name: "CSV".into(), patterns: "*.csv".into() }];
-                if let Ok(Some(p)) = rsm_sys::window::dialog::save_file(Some(&self.windows[w].win), s::PW_EXPORT, &filters, "Contraseñas de RSmium.csv") {
+                if let Ok(Some(p)) = rsm_sys::window::dialog::save_file(Some(&self.windows[w].win), s::PW_EXPORT, &filters, s::PW_EXPORT_FILE) {
                     self.export_passwords(w, &p);
                 }
             }

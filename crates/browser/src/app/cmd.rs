@@ -19,6 +19,8 @@ pub enum SettingChange {
     Webm(bool),
     /// «Usar aceleracion por hardware cuando este disponible» (se aplica al reiniciar).
     Gpu(bool),
+    /// Idioma de la interfaz (`rsm_profile::locale::UI_LANGUAGE_*`; se aplica al reiniciar).
+    Language(u32),
 }
 
 /// Accion de un elemento de una pagina interna o de error.
@@ -142,7 +144,7 @@ pub struct MenuItem {
 
 impl MenuItem {
     pub fn new(label: &str, accel: &str, cmd: Cmd) -> MenuItem {
-        MenuItem { label: label.into(), accel: accel.into(), cmd: Some(cmd), enabled: true, ..Default::default() }
+        MenuItem { label: label.into(), accel: crate::strings::shortcut(accel), cmd: Some(cmd), enabled: true, ..Default::default() }
     }
     pub fn sep() -> MenuItem {
         MenuItem { separator: true, ..Default::default() }
@@ -166,18 +168,18 @@ pub fn app_menu(incognito: bool, bookmarks_bar: bool) -> Vec<MenuItem> {
     vec![
         MenuItem::new(s::NEW_TAB, "Ctrl+T", Cmd::NewTab).icon(Icon::Plus),
         MenuItem::new(s::NEW_WINDOW, "Ctrl+N", Cmd::NewWindow).icon(Icon::NewWindow),
-        MenuItem::new(s::NEW_INCOGNITO, "Ctrl+Mayús+N", Cmd::NewIncognito).icon(Icon::Incognito),
+        MenuItem::new(s::NEW_INCOGNITO, "Ctrl+Shift+N", Cmd::NewIncognito).icon(Icon::Incognito),
         MenuItem::sep(),
         MenuItem::new(s::HISTORY, "Ctrl+H", Cmd::Show(Internal::History)).icon(Icon::History),
         MenuItem::new(s::DOWNLOADS, "Ctrl+J", Cmd::Show(Internal::Downloads)).icon(Icon::Download),
         MenuItem::new(s::BOOKMARK_THIS, "Ctrl+D", Cmd::ToggleBookmark).icon(Icon::Star),
-        MenuItem::new(s::SHOW_BOOKMARKS_BAR, "Ctrl+Mayús+B", Cmd::ToggleBookmarksBar).icon(Icon::Bookmark).checked(bookmarks_bar),
-        MenuItem::new(s::BOOKMARK_MANAGER, "Ctrl+Mayús+O", Cmd::Show(Internal::Bookmarks)).icon(Icon::Folder),
+        MenuItem::new(s::SHOW_BOOKMARKS_BAR, "Ctrl+Shift+B", Cmd::ToggleBookmarksBar).icon(Icon::Bookmark).checked(bookmarks_bar),
+        MenuItem::new(s::BOOKMARK_MANAGER, "Ctrl+Shift+O", Cmd::Show(Internal::Bookmarks)).icon(Icon::Folder),
         MenuItem::sep(),
         MenuItem { zoom_row: true, enabled: true, label: s::ZOOM.into(), ..Default::default() },
         MenuItem::sep(),
         MenuItem::new(s::FIND, "Ctrl+F", Cmd::Find { text: String::new(), forward: true, next: false }).icon(Icon::Search),
-        MenuItem::new(s::CLEAR_DATA, "Ctrl+Mayús+Supr", Cmd::Show(Internal::ClearData)).icon(Icon::Trash),
+        MenuItem::new(s::CLEAR_DATA, "Ctrl+Shift+Del", Cmd::Show(Internal::ClearData)).icon(Icon::Trash),
         MenuItem::new(s::SETTINGS, "", Cmd::Show(Internal::Settings)).icon(Icon::Settings),
         MenuItem::sep(),
         MenuItem::new(s::EXIT, "", Cmd::Exit),
@@ -197,7 +199,7 @@ pub fn tab_menu(i: usize, pinned: bool, muted: bool, count: usize, can_reopen: b
         MenuItem::new(s::CLOSE_OTHERS, "", Cmd::CloseOthers(i)).disabled(count < 2),
         MenuItem::new(s::CLOSE_RIGHT, "", Cmd::CloseRight(i)).disabled(i + 1 >= count),
         MenuItem::sep(),
-        MenuItem::new(s::REOPEN_CLOSED, "Ctrl+Mayús+T", Cmd::ReopenClosed).disabled(!can_reopen),
+        MenuItem::new(s::REOPEN_CLOSED, "Ctrl+Shift+T", Cmd::ReopenClosed).disabled(!can_reopen),
     ]
 }
 
@@ -240,8 +242,8 @@ pub fn page_menu(info: &rsm_protocol::ContextMenuInfo, can_back: bool, can_fwd: 
         v.push(MenuItem::sep());
     }
     if v.is_empty() || info.link_url.is_none() && info.selection.is_empty() {
-        v.push(MenuItem::new(s::BACK, "Alt+Izquierda", Cmd::Back).disabled(!can_back));
-        v.push(MenuItem::new(s::FORWARD, "Alt+Derecha", Cmd::Forward).disabled(!can_fwd));
+        v.push(MenuItem::new(s::BACK, "Alt+Left", Cmd::Back).disabled(!can_back));
+        v.push(MenuItem::new(s::FORWARD, "Alt+Right", Cmd::Forward).disabled(!can_fwd));
         v.push(MenuItem::new(s::RELOAD, "Ctrl+R", Cmd::Reload));
         v.push(MenuItem::sep());
         v.push(MenuItem::new(s::SELECT_ALL, "Ctrl+A", Cmd::Edit(EditCommand::SelectAll)));

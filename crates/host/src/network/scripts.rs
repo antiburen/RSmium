@@ -122,7 +122,7 @@ impl ScriptPolicy {
 
     /// Es una preferencia de JavaScript: sobrevive a "restablecer permisos".
     pub fn is_preference(key: &str) -> bool {
-        key.starts_with(PREFIX) || key == WEBM_KEY || key == GPU_OFF_KEY
+        key.starts_with(PREFIX) || key == WEBM_KEY || key == GPU_OFF_KEY || key == rsm_profile::locale::UI_LANGUAGE_KEY
     }
 
     /// Si los documentos de `url` pueden ejecutar scripts.

@@ -92,6 +92,7 @@ dependencies = [
  "rsm-encoding",
  "rsm-html",
  "rsm-layout",
+ "rsm-strings",
  "rsm-text",
  "rsm-url",
 ]
@@ -115,6 +116,7 @@ dependencies = [
  "rsm-js",
  "rsm-layout",
  "rsm-media",
+ "rsm-strings",
  "rsm-text",
  "rsm-url",
  "rsm-webapi",

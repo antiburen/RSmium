@@ -6,7 +6,7 @@ en la pagina y la copia (`selection`). Salio de `rsm-engine` (docs/DIVISION-DE-C
 con sus rutas de siempre (`crate::forms`...) y reexporta sus limites en `rsm_engine::limits`.
 
 ## Dependencias permitidas
-`rsm-css`, `rsm-dom`, `rsm-url`, `rsm-text`, `rsm-layout` (en pruebas, `rsm-html`). Prohibido llegar, ni
+`rsm-css`, `rsm-dom`, `rsm-url`, `rsm-text`, `rsm-layout`, `rsm-strings` (mensajes de validacion) (en pruebas, `rsm-html`). Prohibido llegar, ni
 indirectamente, a JavaScript, a la API web ni a la red (`prohibido rsm-editing` en `pruebas/capas.txt`).
 
 ## Interfaz publica

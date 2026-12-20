@@ -84,6 +84,8 @@ pub struct Options {
     pub incognito: bool,
     pub urls: Vec<String>,
     pub log_console: bool,
+    /// `--lang=en|es`: idioma de la interfaz en esta sesion, por encima del ajuste y de Windows.
+    pub lang: Option<rsm_strings::Lang>,
     pub window_size: Option<(u32, u32)>,
     /// Sin proceso de GPU en esta sesion, se diga lo que se diga en la configuracion.
     pub no_gpu: bool,
@@ -131,6 +133,8 @@ pub fn parse_args(args: &[String]) -> Options {
             o.scale = v.parse::<f32>().ok().filter(|s| (0.5..=4.0).contains(s));
         } else if let Some(v) = a.strip_prefix("--tamano=") {
             o.window_size = v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+        } else if let Some(v) = a.strip_prefix("--lang=") {
+            o.lang = rsm_strings::Lang::parse(v);
         } else if a == "--incognito" {
             o.incognito = true;
         } else if a == "--sin-gpu" {
@@ -246,8 +250,28 @@ pub struct App {
     pub exiting: bool,
 }
 
+/// Idiomas que se piden a los sitios en esta sesion: siguen al de la interfaz ([`choose_language`]).
+static LANGUAGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn requested_languages() -> Vec<String> {
+    let chosen = LANGUAGES.lock().map(|l| l.clone()).unwrap_or_default();
+    if chosen.is_empty() { rsm_sys::system::preferred_languages().unwrap_or_default() } else { chosen }
+}
+
+/// Idioma de la interfaz, como Chrome: `--lang`, si no el elegido en Configuracion y, si no, el de la
+/// interfaz de Windows (espanol si lo es; ingles en cualquier otro caso).
+pub fn choose_language(opt: Option<rsm_strings::Lang>, permissions: &[(String, u32)], windows: &[String]) -> rsm_strings::Lang {
+    use crate::locale::{UI_LANGUAGE_EN, UI_LANGUAGE_ES, ui_language};
+    use rsm_strings::Lang;
+    opt.unwrap_or_else(|| match ui_language(permissions) {
+        UI_LANGUAGE_EN => Lang::En,
+        UI_LANGUAGE_ES => Lang::Es,
+        _ => Lang::from_ui_languages(windows),
+    })
+}
+
 fn net_context(profile: &Profile, incognito: bool, user_agent: Option<&str>, client_hints: Option<&rsm_net::ClientHints>) -> NetContext {
-    let languages = rsm_sys::system::preferred_languages().unwrap_or_default();
+    let languages = requested_languages();
     let cfg = Config {
         incognito,
         profile_dir: if incognito { None } else { profile.net_dir() },
@@ -303,6 +327,12 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         Some(d) => Profile::open(&d),
         None => Profile::memory(),
     };
+    let windows_languages = rsm_sys::system::preferred_languages().unwrap_or_default();
+    let ui_lang = choose_language(opts.lang, &profile.settings.permissions, &windows_languages);
+    rsm_strings::set_lang(ui_lang);
+    if let Ok(mut l) = LANGUAGES.lock() {
+        *l = crate::locale::preferred_for_ui(ui_lang.code(), &windows_languages);
+    }
     let user_agent = opts.user_agent.map(crate::identity::UaVariant::user_agent);
     let client_hints = opts.client_hints.map(crate::identity::net_client_hints);
     let normal = net_context(&profile, false, user_agent.as_deref(), client_hints.as_ref());
@@ -326,6 +356,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
                 env.push((crate::renderer::webgl::ENV_NO_WEBGL2.into(), "1".into()));
             }
             env.extend(crate::identity::renderer_env(opts.user_agent, opts.window_chrome, opts.client_hints));
+            env.push((rsm_strings::ENV_LANG.into(), ui_lang.code().into()));
             env
         },
         ..HostConfig::default()
@@ -335,7 +366,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         procs.idb.open_profile(&d.join("IndexedDB"), true);
         procs.cache.open_profile(&d.join("Cache Storage"), true);
     }
-    let languages = crate::locale::navigator_languages(&rsm_sys::system::preferred_languages().unwrap_or_default());
+    let languages = crate::locale::navigator_languages(&requested_languages());
     procs.scripts.load(&profile.settings.permissions, &languages);
     let test = opts.test_script.is_some();
     let raster = rsm_gfx::Renderer::new(rsm_gfx::RenderOptions::default(), 4 << 20, 1 << 20);
@@ -2227,6 +2258,7 @@ impl App {
                 crate::host::scripts::set_gpu_enabled(&mut st.permissions, v);
                 self.s.procs.gpu.set_enabled(v);
             }
+            SettingChange::Language(v) => crate::locale::set_ui_language(&mut st.permissions, v),
         }
         self.s.profile.dirty_settings = true;
         if theme {
@@ -2399,4 +2431,26 @@ impl App {
 pub fn frame_options(t: &crate::ui::theme::Theme) -> FrameOptions {
     let rgb = |c: rsm_gfx::Color| (u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b);
     FrameOptions { backdrop: rsm_sys::window::Backdrop::None, dark: Some(t.dark), caption_color: Some(rgb(t.frame)), border_color: Some(rgb(t.frame)) }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+    use rsm_strings::Lang;
+
+    /// Como Chrome: `--lang`, despues el ajuste y por ultimo el idioma de la interfaz de Windows.
+    #[test]
+    fn interface_language_is_chosen_like_chrome() {
+        let es = vec!["es-ES".to_string(), "en-US".to_string()];
+        let de = vec!["de-DE".to_string()];
+        let mut perms = Vec::new();
+        assert_eq!(choose_language(None, &perms, &es), Lang::Es);
+        assert_eq!(choose_language(None, &perms, &de), Lang::En);
+        crate::locale::set_ui_language(&mut perms, crate::locale::UI_LANGUAGE_EN);
+        assert_eq!(choose_language(None, &perms, &es), Lang::En);
+        assert_eq!(choose_language(Some(Lang::Es), &perms, &de), Lang::Es);
+        let o = parse_args(&["--lang=en".to_string()]);
+        assert_eq!(o.lang, Some(Lang::En));
+        assert_eq!(parse_args(&["--lang=fr".to_string()]).lang, None);
+    }
 }

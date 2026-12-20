@@ -25,8 +25,7 @@ const TRACK: Color = Color::rgb(241, 241, 241);
 const THUMB: Color = Color::rgb(193, 193, 193);
 /// Filas que muestra como mucho una lista desplegada.
 const POPUP_ROWS: usize = 20;
-const FILE_BUTTON: &str = "Seleccionar archivo";
-const FILE_NONE: &str = "Ningún archivo seleccionado";
+use rsm_strings::{FILE_BUTTON, FILE_NONE};
 
 /// Lista desplegada de un `<select>`.
 pub(crate) struct Popup {

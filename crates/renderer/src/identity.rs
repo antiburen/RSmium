@@ -86,6 +86,7 @@ pub fn platform_version() -> &'static str {
 
 /// En el renderer, al arrancar: aplica lo que el navegador puso en el entorno.
 pub fn apply_in_renderer() {
+    rsm_strings::set_lang_from_env();
     let ua = std::env::var(ENV_USER_AGENT).ok();
     let chrome = match std::env::var(ENV_WINDOW_CHROME).ok().as_deref() {
         Some("1") => Some(true),
