@@ -485,32 +485,32 @@ impl Forms {
             return None;
         }
         match c.kind {
-            Kind::Check => return (required && !self.checked(doc, n)).then(|| "Marca esta casilla si quieres continuar.".into()),
+            Kind::Check => return (required && !self.checked(doc, n)).then(|| rsm_strings::FORM_CHECKBOX.into()),
             Kind::Radio => {
                 let g = self.group(doc, n);
                 let need = g.iter().any(|o| doc.attr(*o, "required").is_some());
-                return (need && !g.iter().any(|o| self.checked(doc, *o))).then(|| "Selecciona una de estas opciones.".into());
+                return (need && !g.iter().any(|o| self.checked(doc, *o))).then(|| rsm_strings::FORM_RADIO.into());
             }
             Kind::Select => {
                 let list = choices(doc, n);
                 let empty = self.selected(doc, n, &list).iter().all(|i| option_value(doc, list[*i].node).is_empty());
-                return (required && empty).then(|| "Selecciona un elemento de la lista.".into());
+                return (required && empty).then(|| rsm_strings::FORM_SELECT.into());
             }
-            Kind::File => return required.then(|| "Selecciona un archivo.".into()),
+            Kind::File => return required.then(|| rsm_strings::FORM_FILE.into()),
             _ => {}
         }
         let v = c.edit.text();
         if v.is_empty() {
-            return required.then(|| "Rellena este campo.".into());
+            return required.then(|| rsm_strings::FORM_REQUIRED.into());
         }
         let len = v.encode_utf16().count();
         // Los limites de longitud solo cuentan para lo que escribio el usuario.
         if c.dirty {
             if let Some(min) = e.attr("minlength").and_then(|m| trim(m).parse::<usize>().ok()).filter(|m| len < *m) {
-                return Some(format!("Aumenta la longitud del texto a {min} caracteres como mínimo (actualmente, el texto tiene {len})."));
+                return Some(rsm_strings::form_too_short(min, len));
             }
             if let Some(max) = max_length(doc, n).filter(|m| len > *m) {
-                return Some(format!("Reduce la longitud del texto a {max} caracteres como máximo (actualmente, el texto tiene {len})."));
+                return Some(rsm_strings::form_too_long(max, len));
             }
         }
         if c.kind != Kind::Text {
@@ -520,22 +520,22 @@ impl Forms {
             Some("email") => {
                 let many = e.attr("multiple").is_some();
                 let ok = if many { v.split(',').all(|p| email(trim(p))) } else { email(trim(v)) };
-                (!ok).then(|| "Introduce una dirección de correo electrónico.".into())
+                (!ok).then(|| rsm_strings::FORM_EMAIL.into())
             }
-            Some("url") => Url::parse(trim(v)).is_err().then(|| "Introduce una URL.".into()),
+            Some("url") => Url::parse(trim(v)).is_err().then(|| rsm_strings::FORM_URL.into()),
             Some("number") => {
-                let Some(x) = number(v) else { return Some("Introduce un número.".into()) };
+                let Some(x) = number(v) else { return Some(rsm_strings::FORM_NUMBER.into()) };
                 let get = |a: &str| e.attr(a).and_then(number);
                 if let Some(m) = get("min").filter(|m| x < *m) {
-                    return Some(format!("El valor debe ser superior o igual a {}.", format_number(m)));
+                    return Some(rsm_strings::form_under_min(&format_number(m)));
                 }
                 if let Some(m) = get("max").filter(|m| x > *m) {
-                    return Some(format!("El valor debe ser inferior o igual a {}.", format_number(m)));
+                    return Some(rsm_strings::form_over_max(&format_number(m)));
                 }
                 let any = e.attr("step").is_some_and(|s| trim(s).eq_ignore_ascii_case("any"));
                 let step = get("step").filter(|s| *s > 0.0).unwrap_or(1.0);
                 let k = (x - get("min").unwrap_or(0.0)) / step;
-                (!any && (k - k.round()).abs() > 1e-6).then(|| "Introduce un valor válido.".into())
+                (!any && (k - k.round()).abs() > 1e-6).then(|| rsm_strings::FORM_INVALID.into())
             }
             _ => None,
         }

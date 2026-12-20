@@ -743,12 +743,13 @@ impl BrowserWindow {
                 p.hit(f, Hit::DialogField);
             }
             let by = r.bottom() - 48.0;
+            let reload = leave && d.origin == **s::LEAVE_RELOAD_TITLE;
             let ok = match leave {
-                true if d.origin == s::LEAVE_RELOAD_TITLE => s::LEAVE_RELOAD,
+                true if reload => s::LEAVE_RELOAD,
                 true => s::LEAVE,
                 false => s::OK,
             };
-            let ow = if ok == s::LEAVE_RELOAD { 140.0 } else { 90.0 };
+            let ow = if reload { 140.0 } else { 90.0 };
             self.button(p, t, Rect::new(r.right() - 24.0 - ow, by, ow, 34.0), ok, Hit::DialogOk, true);
             if d.kind != rsm_protocol::DialogKind::Alert {
                 self.button(p, t, Rect::new(r.right() - 24.0 - ow - 100.0, by, 92.0, 34.0), s::CANCEL, Hit::DialogCancel, false);

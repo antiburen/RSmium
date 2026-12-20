@@ -205,6 +205,30 @@ fn box_shadow_outset_inset() {
     assert!(at(&px, 9, 32)[0] < at(&px, 32, 32)[0]);
 }
 
+/// Bordes con el interior vacio forman triangulos que llegan hasta la esquina interior (el truco
+/// de las flechas con bordes, y la nariz de Acid2); los lados del mismo color no dejan costura.
+#[test]
+fn border_triangles_and_seamless_same_color_corners() {
+    let side = |width: f32, color: Color| BorderSide { width, color, style: BorderStyle::Solid };
+    let (yellow, black) = (Color::rgb(255, 255, 0), Color::BLACK);
+    let mut b = white();
+    // 24x12 sin borde arriba: el de abajo es un triangulo con la punta arriba en el centro.
+    b.border(Rect::new(8.0, 8.0, 24.0, 12.0), Radii::default(), [side(0.0, black), side(12.0, yellow), side(12.0, black), side(12.0, yellow)]);
+    let px = draw(&b.finish());
+    assert_eq!(at(&px, 19, 9), [0, 0, 0, 255], "punta del triangulo");
+    assert_eq!(at(&px, 20, 9), [0, 0, 0, 255]);
+    assert_eq!(at(&px, 14, 10), [0, 255, 255, 255], "lado izquierdo junto a la punta (BGRA)");
+    assert_eq!(at(&px, 25, 10), [0, 255, 255, 255]);
+    assert_eq!(at(&px, 10, 19), [0, 0, 0, 255], "base del triangulo");
+    // Lados negros de distinto grosor y uno sin borde: la esquina que comparten es negra entera.
+    let mut b = white();
+    b.border(Rect::new(4.0, 4.0, 40.0, 30.0), Radii::default(), [side(0.0, black), side(12.0, black), side(7.0, black), side(12.0, black)]);
+    let px = draw(&b.finish());
+    for i in 0..7 {
+        assert_eq!(at(&px, 43 - i, 33 - i), [0, 0, 0, 255], "diagonal de la esquina, paso {i}");
+    }
+}
+
 fn rich_list() -> DisplayList {
     let mut b = Builder::new().with_background(Color::rgb(250, 250, 250));
     b.rect(Rect::new(1.0, 1.0, 20.0, 10.0), Color::rgb(200, 10, 10));

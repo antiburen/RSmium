@@ -33,7 +33,7 @@ No soportado o pendiente:
   `getComputedStyle` solo cubren `width` y `height`; el aviso de validación nativo no sale si el envío lo inicia un clic.
 - `Content-Security-Policy` solo restringe scripts (cabecera y `<meta>`), no imágenes ni estilos.
 - Al abrir un menú desplegable hecho con scripts puede quedar una franja sin repintar junto a él.
-- `<object>`, `<embed>`, `<meta name=viewport>` y hojas alternativas.
+- `<embed>` y `<object>` con algo que no sea una imagen (se muestra su contenido alternativo), `<meta name=viewport>` y hojas alternativas.
 - Desplazamiento: lo anima y lo pinta un hilo compositor del renderer con una lista grabada de varias pantallas (con
   presupuesto en bytes), al ritmo del refresco del monitor y sin esperar a scripts ni a layout. Solo el del documento:
   las cajas con barra propia y las páginas con fondos fijos o `sticky` dentro de transformaciones los mueve la página.

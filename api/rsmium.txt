@@ -53,6 +53,7 @@ Fonts:: fn runs(&self, s: &str, size: f32, bold: bool) -> Vec<ShapedRun>
 Fonts:: fn style(size: f32, bold: bool) -> TextStyle
 Internal:: fn from_url(u: &Url) -> Option<Internal>
 Internal:: fn url(self) -> &'static str
+Internal:: fn url_in(self, lang: rsm_strings::Lang) -> &'static str
 MenuItem:: fn checked(mut self, c: bool) -> MenuItem
 MenuItem:: fn disabled(mut self, off: bool) -> MenuItem
 MenuItem:: fn icon(mut self, i: Icon) -> MenuItem
@@ -132,6 +133,7 @@ app: Options.custom_profile: bool
 app: Options.gpu_block_vendor: Option<u32>
 app: Options.gpu_test: Option<String>
 app: Options.incognito: bool
+app: Options.lang: Option<rsm_strings::Lang>
 app: Options.log_console: bool
 app: Options.no_gpu: bool
 app: Options.no_webgl2: bool
@@ -154,6 +156,7 @@ app: Shared.profile: Profile
 app: Shared.raster: rsm_gfx::Renderer
 app: Shared.ui: Fonts
 app: const ZOOM_LEVELS: [f32; 17]
+app: fn choose_language(opt: Option<rsm_strings::Lang>, permissions: &[(String, u32)], windows: &[String]) -> rsm_strings::Lang
 app: fn frame_options(t: &crate::ui::theme::Theme) -> FrameOptions
 app: fn parse_args(args: &[String]) -> Options
 app: fn run(opts: Options, started: Instant) -> i32
@@ -300,6 +303,7 @@ app::cmd: SettingChange::Engine(u8)
 app::cmd: SettingChange::Gpu(bool)
 app::cmd: SettingChange::HomeButton(bool)
 app::cmd: SettingChange::Javascript(bool)
+app::cmd: SettingChange::Language(u32)
 app::cmd: SettingChange::Startup(u8)
 app::cmd: SettingChange::Theme(u8)
 app::cmd: SettingChange::Webm(bool)

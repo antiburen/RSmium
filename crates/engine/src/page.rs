@@ -5,7 +5,7 @@
 //! este modulo solo lo lee; lo que los scripts provocan se atiende en `scripted.rs`.
 //!
 //! No soportado: `Content-Security-Policy` fuera de los scripts (no restringe imagenes ni
-//! estilos), `<frame>`, `<object>` y `<embed>` (los `<iframe>` estan en `frames.rs`), `<meta name=viewport>` (el viewport es siempre el de la ventana), hojas
+//! estilos), `<frame>`, `<embed>` y `<object>` salvo con imagenes (`pictures.rs`; los `<iframe>` estan en `frames.rs`), `<meta name=viewport>` (el viewport es siempre el de la ventana), hojas
 //! alternativas y el icono implicito `/favicon.ico`, que la pagina no pide.
 
 use crate::compose::{Frame, ScrollOrder};
@@ -1360,7 +1360,7 @@ impl Doc {
                 }
                 self.link(host, n)
             }
-            "img" => self.picture(host, n, false),
+            "img" | "object" => self.picture(host, n, false),
             "audio" | "video" | "source" => {
                 let video = e.is_html("video");
                 self.view.shared.media.borrow_mut().added(doc, n, &self.base);

@@ -122,7 +122,12 @@ impl ScriptPolicy {
 
     /// Es una preferencia de JavaScript: sobrevive a "restablecer permisos".
     pub fn is_preference(key: &str) -> bool {
-        key.starts_with(PREFIX) || key == WEBM_KEY || key == GPU_OFF_KEY
+        key.starts_with(PREFIX) || key == WEBM_KEY || key == GPU_OFF_KEY || key == rsm_profile::locale::UI_LANGUAGE_KEY
+    }
+
+    /// "Restablecer permisos": quita los de los sitios y se queda con las preferencias.
+    pub fn reset_site_settings(permissions: &mut Vec<(String, u32)>) {
+        permissions.retain(|(k, _)| Self::is_preference(k));
     }
 
     /// Si los documentos de `url` pueden ejecutar scripts.
@@ -285,6 +290,19 @@ mod tests {
         q.set_site(&mut saved, "a.example", false);
         assert!(!q.sites.contains_key("a.example") && saved.iter().all(|(k, _)| k != "js:a.example"));
         assert!(saved.iter().all(|(k, _)| ScriptPolicy::is_preference(k)));
+    }
+
+    /// Restablecer los permisos de los sitios no cambia el idioma de la interfaz.
+    #[test]
+    fn reset_keeps_the_interface_language() {
+        use rsm_profile::locale::{UI_LANGUAGE_EN, set_ui_language, ui_language};
+        let mut saved = vec![("camara:https://a.example".to_string(), 1)];
+        set_ui_language(&mut saved, UI_LANGUAGE_EN);
+        ScriptPolicy::default().set_site(&mut saved, "b.example", false);
+        ScriptPolicy::reset_site_settings(&mut saved);
+        assert_eq!(ui_language(&saved), UI_LANGUAGE_EN);
+        assert!(saved.iter().all(|(k, _)| k != "camara:https://a.example"), "{saved:?}");
+        assert!(saved.iter().any(|(k, _)| k == "js:b.example"), "la preferencia de JavaScript se queda");
     }
 
     #[test]

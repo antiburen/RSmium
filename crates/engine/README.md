@@ -5,7 +5,8 @@ interaction, forms, CSS animations, media and scripts. It knows nothing about pr
 
 ## Allowed dependencies
 The renderer crates: `rsm-url`, `rsm-dom`, `rsm-html`, `rsm-css`, `rsm-image`, `rsm-text`,
-`rsm-gfx`, `rsm-layout`, `rsm-js`, `rsm-webapi`, `rsm-media`. Never `rsm-sys`, `rsm-net` or the protocol.
+`rsm-gfx`, `rsm-layout`, `rsm-js`, `rsm-webapi`, `rsm-media`, `rsm-strings` (visible text of the controls). Never
+`rsm-sys`, `rsm-net` or the protocol.
 
 ## Public interface
 `Page` (document bytes, input, `Commit` with the display list of what is visible), `host::Host` (what

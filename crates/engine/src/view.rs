@@ -176,8 +176,13 @@ impl ReplacedContent for Shared {
             "audio" => Some(NaturalSize::control(300.0, 54.0, None)),
             "video" if self.media.borrow().size(n).is_some() => self.media.borrow().size(n).map(|(w, h)| NaturalSize::fixed(w as f32, h as f32)),
             "video" => Some(self.node_image(n).and_then(|i| i.2).unwrap_or(NaturalSize::fixed(300.0, 150.0))),
-            // Sin complementos, se muestra su contenido alternativo.
-            "object" | "embed" => None,
+            // Sin complementos ni documentos anidados: una imagen o su contenido alternativo
+            // (tambien mientras llega o si falla).
+            "object" => match self.node_image(n) {
+                Some((_, Status::Ready, Some(size))) => Some(size),
+                _ => None,
+            },
+            "embed" => None,
             "img" => Some(match self.node_image(n) {
                 Some((_, Status::Ready | Status::Loading, Some(size))) => size,
                 Some((_, Status::Loading, None)) => NaturalSize::fixed(0.0, 0.0),

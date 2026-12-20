@@ -171,6 +171,53 @@ fn late_font_failure_reveals_text() {
     assert_eq!(glyph_runs(&t.paint()), 1);
 }
 
+/// (familia, clave) de las fuentes con que se pintan los textos de una lista.
+fn painted_fonts(list: &rsm_gfx::DisplayList) -> Vec<(String, u64)> {
+    let mut v: Vec<(String, u64)> = list
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            rsm_gfx::Item::Glyphs { font, .. } => list.fonts.get(font.0 as usize).map(|f| (f.names().family, f.key())),
+            _ => None,
+        })
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Una fuente web que llega despues de otra que va antes en la hoja cambia el id de las caras de
+/// la pagina. La clave de una fuente salia de ese id, asi que la cara nueva heredaba la clave de
+/// la anterior, y con ella su plan de shaping (cacheado por clave, con los indices de lookups de
+/// otra fuente) y sus glifos: en BBC News la «o» y la «a» de una cara de Reith Sans pasaban por
+/// las sustituciones ordinales de otra («H°me», «Tr°vel»). Cada cara de la pagina tiene su clave.
+/// Usa dos fuentes del sistema servidas como fuentes web.
+#[test]
+fn web_font_faces_keep_their_own_key_when_the_page_fonts_change() {
+    let dir = std::path::PathBuf::from(std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into())).join("Fonts");
+    let (Ok(arial), Ok(times)) = (std::fs::read(dir.join("arial.ttf")), std::fs::read(dir.join("times.ttf"))) else { return };
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/b.ttf", "font/ttf", times).resource("https://example.test/dir/a.ttf", "font/ttf", arial);
+    // La cara de B va primero en la hoja, pero solo se pide cuando aparece su texto.
+    t.load(
+        "<!DOCTYPE html><style>@font-face{font-family:B;src:url(b.ttf)} @font-face{font-family:A;src:url(a.ttf)}\
+         #a{font-family:A;font-size:20px} .b{font-family:B;font-size:20px}</style><p id=a>Home Sport</p>",
+    );
+    assert_eq!(t.urls(), ["https://example.test/dir/a.ttf"]);
+    let before = painted_fonts(&t.paint());
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].0, "Arial");
+    t.js("const p = document.createElement('p'); p.className = 'b'; p.textContent = 'Home Sport'; document.body.append(p); p.offsetWidth");
+    t.settle();
+    assert_eq!(t.urls(), ["https://example.test/dir/a.ttf", "https://example.test/dir/b.ttf"]);
+    let after = painted_fonts(&t.paint());
+    let families: Vec<&str> = after.iter().map(|(f, _)| f.as_str()).collect();
+    assert_eq!(families, ["Arial", "Times New Roman"]);
+    // La de A conserva su clave y la de B no toma la que A tenia.
+    assert_eq!(after[0].1, before[0].1);
+    assert_ne!(after[1].1, before[0].1);
+}
+
 /// Cambiar las hojas con fuentes a medio descargar no repite las descargas ni deja la carga colgada.
 #[test]
 fn web_fonts_survive_style_sheet_changes() {

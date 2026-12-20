@@ -66,6 +66,44 @@ pub fn navigator_languages(preferred: &[String]) -> Vec<String> {
     accept_language(preferred).split(',').filter_map(|t| t.split(';').next()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect()
 }
 
+/// Clave, entre los permisos del perfil, del idioma de la interfaz elegido en Configuracion. Sin
+/// ella (o con [`UI_LANGUAGE_SYSTEM`]), el de Windows.
+pub const UI_LANGUAGE_KEY: &str = "sistema:idioma";
+pub const UI_LANGUAGE_SYSTEM: u32 = 0;
+pub const UI_LANGUAGE_EN: u32 = 1;
+pub const UI_LANGUAGE_ES: u32 = 2;
+
+pub fn ui_language(permissions: &[(String, u32)]) -> u32 {
+    permissions.iter().find(|(k, _)| k == UI_LANGUAGE_KEY).map_or(UI_LANGUAGE_SYSTEM, |(_, v)| *v)
+}
+
+pub fn set_ui_language(permissions: &mut Vec<(String, u32)>, v: u32) {
+    permissions.retain(|(k, _)| k != UI_LANGUAGE_KEY);
+    if v == UI_LANGUAGE_EN || v == UI_LANGUAGE_ES {
+        permissions.push((UI_LANGUAGE_KEY.into(), v));
+    }
+}
+
+/// Idiomas preferidos que se piden a los sitios con la interfaz en `ui` (`en`, `es`), como Chrome,
+/// que los saca del idioma de su interfaz: los de Windows si empiezan por ese idioma (asi se
+/// conserva la region, `es-MX`); si no, solo el de la interfaz con su region habitual.
+pub fn preferred_for_ui(ui: &str, windows: &[String]) -> Vec<String> {
+    match windows.iter().find_map(|t| split_tag(t)) {
+        Some((lang, _)) if lang == ui => windows.to_vec(),
+        _ => {
+            let region = USUAL_REGION.iter().find(|(l, _)| *l == ui).map_or("", |(_, r)| *r);
+            vec![if region.is_empty() { ui.to_string() } else { format!("{ui}-{region}") }]
+        }
+    }
+}
+
+/// Idiomas que se piden a los sitios. Si el idioma de la interfaz lo eligio el usuario (`--lang` o
+/// Configuracion), siguen a ese ([`preferred_for_ui`]); si salio de Windows, la lista de Windows tal
+/// cual: en un Windows en aleman con la interfaz en ingles, las webs siguen llegando en aleman.
+pub fn site_languages(ui: &str, chosen: bool, windows: &[String]) -> Vec<String> {
+    if chosen || windows.is_empty() { preferred_for_ui(ui, windows) } else { windows.to_vec() }
+}
+
 /// Idioma (en minusculas) y region (en mayusculas, si la hay) de una etiqueta BCP 47.
 fn split_tag(tag: &str) -> Option<(String, Option<String>)> {
     let mut parts = tag.trim().split(['-', '_']);
@@ -125,5 +163,45 @@ mod tests {
             let langs = navigator_languages(&v);
             assert_eq!(header.split(',').map(|t| t.split(';').next().unwrap()).collect::<Vec<_>>(), langs);
         }
+    }
+
+    /// Como Chrome: lo que se pide a los sitios sigue al idioma de la interfaz.
+    #[test]
+    fn requested_language_follows_the_ui() {
+        let v = |tags: &[&str]| tags.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let windows = v(&["es-MX", "en-US"]);
+        assert_eq!(accept_language(&preferred_for_ui("es", &windows)), "es");
+        assert_eq!(accept_language(&preferred_for_ui("en", &windows)), "en-US,en;q=0.9");
+        assert_eq!(navigator_languages(&preferred_for_ui("en", &windows)), ["en-US", "en"]);
+        assert_eq!(accept_language(&preferred_for_ui("es", &v(&["de-DE"]))), "es-ES,es;q=0.9");
+        assert_eq!(accept_language(&preferred_for_ui("en", &v(&["en-GB"]))), "en");
+        assert_eq!(accept_language(&preferred_for_ui("en", &[])), "en-US,en;q=0.9");
+    }
+
+    /// Con el idioma deducido de Windows, las webs reciben los de Windows aunque la interfaz no
+    /// los tenga; elegido por el usuario, el elegido.
+    #[test]
+    fn deduced_language_keeps_the_windows_list() {
+        let v = |tags: &[&str]| tags.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let german = v(&["de-DE", "en-US"]);
+        assert_eq!(accept_language(&site_languages("en", false, &german)), accept_language(&german));
+        assert_eq!(navigator_languages(&site_languages("en", false, &german))[0], "de-DE");
+        assert_eq!(accept_language(&site_languages("en", true, &german)), "en-US,en;q=0.9");
+        assert_eq!(accept_language(&site_languages("es", true, &german)), "es-ES,es;q=0.9");
+        assert_eq!(site_languages("es", false, &v(&["es-MX"])), ["es-MX"]);
+        assert_eq!(accept_language(&site_languages("en", false, &[])), "en-US,en;q=0.9");
+    }
+
+    #[test]
+    fn ui_language_setting() {
+        let mut p = vec![("https://a.example".to_string(), 3)];
+        assert_eq!(ui_language(&p), UI_LANGUAGE_SYSTEM);
+        set_ui_language(&mut p, UI_LANGUAGE_EN);
+        set_ui_language(&mut p, UI_LANGUAGE_ES);
+        assert_eq!(ui_language(&p), UI_LANGUAGE_ES);
+        assert_eq!(p.iter().filter(|(k, _)| k == UI_LANGUAGE_KEY).count(), 1);
+        set_ui_language(&mut p, UI_LANGUAGE_SYSTEM);
+        assert_eq!(ui_language(&p), UI_LANGUAGE_SYSTEM);
+        assert_eq!(p.len(), 1, "los demas permisos se quedan");
     }
 }

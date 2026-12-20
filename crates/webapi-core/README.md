@@ -6,7 +6,8 @@ messaging and the installation of a window's global object (`global.rs`). Split 
 (docs/CRATE-SPLIT.md); embedders keep using the `rsm-webapi` facade.
 
 ## Allowed dependencies
-`rsm-url`, `rsm-dom`, `rsm-html`, `rsm-css`, `rsm-js`, `rsm-idb`, `rsm-crypto`, `rsm-webapi-host`.
+`rsm-url`, `rsm-dom`, `rsm-html`, `rsm-css`, `rsm-js`, `rsm-idb`, `rsm-crypto`, `rsm-webapi-host`, `rsm-strings`
+(validation messages in the interface language).
 
 ## Public interface
 Re-exported by `rsm-webapi`. Whatever is marked `#[doc(hidden)]` is internal to rsm-webapi (used by the areas and the

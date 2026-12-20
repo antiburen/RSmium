@@ -49,6 +49,7 @@ FontDb:: fn add_memory_font(&mut self, bytes: Vec<u8>, family: Option<&str>) -> 
 FontDb:: fn cached_bytes(&self) -> usize
 FontDb:: fn default_face(&self, q: &FontQuery) -> Option<u32>
 FontDb:: fn face(&self, id: u32) -> Option<&FaceInfo>
+FontDb:: fn face_font_key(&self, face: u32) -> u64
 FontDb:: fn faces(&self) -> &[FaceInfo]
 FontDb:: fn fallback(&self, c: char, q: &FontQuery, lang: Option<&str>) -> Option<u32>
 FontDb:: fn family_faces(&self, family: &str) -> &[u32]
@@ -58,6 +59,7 @@ FontDb:: fn load(&self, face: u32) -> Option<Font>
 FontDb:: fn match_families(&self, families: &[FamilyName], q: &FontQuery) -> Option<u32>
 FontDb:: fn match_family(&self, family: &str, q: &FontQuery) -> Option<u32>
 FontDb:: fn new(faces: Vec<FaceInfo>, source: Arc<dyn FontSource>, budget_bytes: usize) -> FontDb
+FontDb:: fn set_face_key(&mut self, face: u32, key: u64)
 FontDb:: fn system(budget_bytes: usize) -> FontDb
 Gdef:: fn glyph_class(&self, g: u16) -> u8
 Gdef:: fn has_classes(&self) -> bool

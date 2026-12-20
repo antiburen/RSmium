@@ -6,8 +6,9 @@ in page and copy (`selection`). Split out of `rsm-engine` (docs/CRATE-SPLIT.md);
 through its usual paths (`crate::forms`...) and re-exports its limits in `rsm_engine::limits`.
 
 ## Allowed dependencies
-`rsm-css`, `rsm-dom`, `rsm-url`, `rsm-text`, `rsm-layout` (in tests, `rsm-html`). It must not reach, not even
-indirectly, JavaScript, the web API or the network (`prohibido rsm-editing` in `pruebas/capas.txt`).
+`rsm-css`, `rsm-dom`, `rsm-url`, `rsm-text`, `rsm-layout`, `rsm-strings` (validation messages) (in tests,
+`rsm-html`). It must not reach, not even indirectly, JavaScript, the web API or the network (`prohibido rsm-editing`
+in `pruebas/capas.txt`).
 
 ## Public interface
 `limits` (`MAX_FIELD`, `MAX_UNDO`, `MAX_FORM_BODY`, `MAX_MATCHES`, `MAX_COPY`, re-exported by

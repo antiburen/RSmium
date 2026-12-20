@@ -133,7 +133,7 @@ impl Painter<'_> {
         if let Some(v) = visited.filter(|_| *fill == rsm_css::Color::Current) {
             color = util::color(v.color);
         }
-        let font = self.v.fonts.unique(&run.font.font, run.font.face);
+        let font = &run.font.font;
         // La linea base cae en un pixel entero para que las letras de una linea queden alineadas.
         let base = (run.baseline * s).round();
         let dy = base - run.baseline * s;
@@ -176,7 +176,7 @@ impl Painter<'_> {
                 self.rec.push_layer(1.0, BlendMode::Normal, vec![Filter::Blur(sh.blur * s / 2.0)]);
             }
             let moved: Vec<GlyphInstance> = glyphs.iter().map(|g| GlyphInstance { x: g.x + dx, y: g.y + dy, ..*g }).collect();
-            self.rec.glyphs(&font, size, synth, c, moved, ink.translate(dx, dy));
+            self.rec.glyphs(font, size, synth, c, moved, ink.translate(dx, dy));
             lines(self, false, dx, dy, Some(c));
             lines(self, true, dx, dy, Some(c));
             if blurred {
@@ -184,7 +184,7 @@ impl Painter<'_> {
             }
         }
         lines(self, false, 0.0, 0.0, None);
-        self.rec.glyphs(&font, size, synth, color, glyphs, ink);
+        self.rec.glyphs(font, size, synth, color, glyphs, ink);
         lines(self, true, 0.0, 0.0, None);
     }
 
@@ -230,8 +230,7 @@ impl Painter<'_> {
         let (_, runs) = shaper.shape_paragraph(text, &style, None);
         let mut x = i.rect.x;
         for r in &runs {
-            let font = self.v.fonts.unique(&r.font, r.face);
-            draw_run(&mut self.rec, &font, r, x, i.rect.y + ascent, self.s, color);
+            draw_run(&mut self.rec, &r.font, r, x, i.rect.y + ascent, self.s, color);
             x += r.width;
         }
     }

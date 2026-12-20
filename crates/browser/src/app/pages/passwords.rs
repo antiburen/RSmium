@@ -116,7 +116,7 @@ pub(super) fn passwords(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
         g.card(row);
         g.p.icon(Icon::Globe, Rect::new(row.x + 14.0, row.y + 19.0, 18.0, 18.0), t.icon);
         g.p.text_in(&display_origin(&c.origin), Rect::new(row.x + 44.0, row.y + 6.0, cw * 0.4, 22.0), 13.0, t.text, true, Align::Left);
-        let user = if c.username.is_empty() { s::PW_NO_USERNAME } else { &c.username };
+        let user: &str = if c.username.is_empty() { s::PW_NO_USERNAME } else { &c.username };
         g.p.text_in(user, Rect::new(row.x + 44.0, row.y + 28.0, cw * 0.4, 20.0), 12.0, t.text_dim, false, Align::Left);
         if in_edit {
             form_field(g, w, Rect::new(row.x + 44.0, row.y + 52.0, cw * 0.4, 50.0), s::PW_USERNAME, 0, false);

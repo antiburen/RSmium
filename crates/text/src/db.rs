@@ -331,6 +331,9 @@ pub struct FontDb {
     cache: Mutex<LoadCache>,
     budget: usize,
     fallback: Mutex<HashMap<(u32, u32), Option<u32>>>,
+    /// Claves propias de algunas caras (las de una pagina): siguen a la cara aunque la base se
+    /// rehaga con otro orden. Las demas usan su id de cara.
+    keys: HashMap<u32, u64>,
 }
 
 /// Identificadores de archivo a partir de este valor son fuentes en memoria.
@@ -347,6 +350,7 @@ impl FontDb {
             cache: Mutex::new(LoadCache { data: HashMap::new(), fonts: HashMap::new(), bytes: 0, clock: 0 }),
             budget: budget_bytes,
             fallback: Mutex::new(HashMap::new()),
+            keys: HashMap::new(),
         };
         for f in faces {
             db.push_face(f);
@@ -490,7 +494,21 @@ impl FontDb {
         Some(d)
     }
 
-    /// Abre una cara (instancia por defecto). La clave de la fuente es estable: el id de cara.
+    /// Fija la clave de una cara. La cache de glifos del rasterizador va por clave y es comun a
+    /// todo el proceso: una cara que no es la misma en todas las bases (las de una pagina, cuyo id
+    /// cambia al rehacerla) necesita una clave propia, o sus glifos se confunden con los de otra.
+    pub fn set_face_key(&mut self, face: u32, key: u64) {
+        self.keys.insert(face, key);
+        self.cache.get_mut().unwrap_or_else(|e| e.into_inner()).fonts.remove(&face);
+    }
+
+    /// Clave de la fuente de una cara: la fijada con [`FontDb::set_face_key`] o, si no, su id.
+    pub fn face_font_key(&self, face: u32) -> u64 {
+        self.keys.get(&face).copied().unwrap_or_else(|| face_key(face))
+    }
+
+    /// Abre una cara (instancia por defecto). La clave de la fuente es estable: la de
+    /// [`FontDb::face_font_key`].
     pub fn load(&self, face: u32) -> Option<Font> {
         {
             let c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -505,7 +523,7 @@ impl FontDb {
         }
         let info = self.faces.get(face as usize)?;
         let data = self.load_data(info.file)?;
-        let f = Font::from_data(data, info.index).ok()?.with_key(face_key(face));
+        let f = Font::from_data(data, info.index).ok()?.with_key(self.face_font_key(face));
         let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         if c.data.contains_key(&info.file) || info.file >= MEMORY_FILE_BASE {
             c.fonts.insert(face, f.clone());
