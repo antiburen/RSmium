@@ -95,7 +95,7 @@ areas: Areas.uadata_register: Register
 areas: Areas.wasm_register: Register
 areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult
 areas: Areas.webgl_register: Register
-areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub idb_is_global: fn(&str) -> bool, pub idb_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, bool) -> Res<()>,
+areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub idb_is_global: fn(&str) -> bool, pub idb_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_relay: fn(&Cx, u32, Vec<u8>), pub cache_relay_gone: fn(&Cx, u32), pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, bool) -> Res<()>,
 areas: IdbState.out: RefCell<Vec<u8>>, pub stream: RefCell<Stream>, pub inbox: RefCell<VecDeque<Item>>, pub queued: Cell<bool>, pub woken: Cell<bool>, pub cleanup: Cell<bool>, pub installed: Cell<bool>, pub busy: Cell<bool>, pub broken: Cell<bool>,
 areas: Pending.next: u32
 areas: Pending.playing: HashMap<NodeId, Rooted>
@@ -894,6 +894,7 @@ worker: Child.services: Arc<dyn ThreadServices>
 worker: Child.shared: Arc<Shared>
 worker: Child.up: Sender<(u32, Up)>
 worker: Down::Body(u64, crate::host::BodyTiming)
+worker: Down::Cache(Vec<u8>)
 worker: Down::Data(u64, Vec<u8>)
 worker: Down::Done(u64, bool)
 worker: Down::Head(u64, ResponseHead)
@@ -931,6 +932,7 @@ worker: Item::Str(Vec<u16>)
 worker: Item::Undef
 worker: Shared.interrupt: Mutex<Option<InterruptHandle>>, pub(crate) up_bytes: AtomicUsize, pub(crate) up_count: AtomicUsize, pub down_bytes: AtomicUsize, pub down_count: AtomicUsize,
 worker: Up::Abort(u64)
+worker: Up::Cache(Vec<u8>)
 worker: Up::Console(ConsoleLevel, String, String, u32)
 worker: Up::Error(String, String, u32, u32)
 worker: Up::Exited
@@ -957,6 +959,7 @@ worker: enum Down
 worker: enum HostItem
 worker: enum Item
 worker: enum Up
+worker: fn cache_to_worker(cx: &Cx, id: u32, data: &[u8])
 worker: fn closing(cx: &Cx) -> bool
 worker: fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Value, Vec<Value>)>
 worker: fn fetch_sync(child: &Child, url: &str, destination: Destination, (mode, credentials): (&str, &str), check_mime: bool, csp_src: Vec<Vec<String>>) -> Result<String, Option<String>>

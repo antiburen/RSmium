@@ -11,16 +11,23 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 const ORIGIN: &str = "https://example.test";
+/// Trozos de las respuestas.
+const CHUNK: usize = 7;
 
 /// El "navegador": el motor, la corriente de la ventana y la cuenta de bytes sin atender que
 /// lleva el de verdad (`MAX_QUEUED` por renderer).
 struct Browser {
     e: Engine,
-    stream: Stream,
-    /// Llamadas recibidas y aun sin atender, con sus bytes.
-    held: VecDeque<(Item, usize)>,
+    /// Corriente de cada contexto (0, la ventana; otro, un worker).
+    streams: std::collections::HashMap<u32, Stream>,
+    /// Llamadas recibidas y aun sin atender: contexto, llamada y bytes.
+    held: VecDeque<(u32, Item, usize)>,
+    /// Contextos que cerraron su corriente con `Gone`.
+    gone: Vec<u32>,
     /// No atender hasta que la prueba lo diga.
     hold: bool,
+    /// No atender los lotes de los workers (lo demas si).
+    hold_worker_batches: bool,
     outstanding: usize,
     max_outstanding: usize,
     /// Las respuestas se cambian por estos bytes (para probar un navegador que habla mal).
@@ -34,9 +41,11 @@ impl Browser {
     fn new() -> Browser {
         Browser {
             e: Engine::new(),
-            stream: Stream::default(),
+            streams: Default::default(),
+            gone: Vec::new(),
             held: VecDeque::new(),
             hold: false,
+            hold_worker_batches: false,
             outstanding: 0,
             max_outstanding: 0,
             corrupt: None,
@@ -48,22 +57,37 @@ impl Browser {
     fn serve(&mut self, w: &mut Window, sh: &Shared) {
         let msgs: Vec<(u32, Vec<u8>)> = std::mem::take(&mut *sh.cache.borrow_mut());
         for (ctx, data) in msgs {
-            assert_eq!(ctx, 0);
-            for f in self.stream.push(&data).expect("corriente valida") {
+            assert!(!self.gone.contains(&ctx), "nada detras de Gone");
+            for f in self.streams.entry(ctx).or_default().push(&data).expect("corriente valida") {
+                if matches!(rsm_cache_wire::Call::decode(&f), Some((_, rsm_cache_wire::Call::Gone))) {
+                    // Como el navegador: se cierra la corriente y su cuenta se suelta ya.
+                    self.gone.push(ctx);
+                    self.streams.remove(&ctx);
+                    let n: usize = self.held.iter().filter(|h| h.0 == ctx).map(|h| h.2).sum();
+                    self.outstanding -= n;
+                    self.held.retain(|h| h.0 != ctx);
+                    self.e.clients_gone(|c| c.ctx == ctx);
+                    break;
+                }
                 let mut b = Vec::new();
                 frame(&f, &mut b);
                 self.outstanding += b.len();
                 self.max_outstanding = self.max_outstanding.max(self.outstanding);
-                self.held.push_back((f, b.len()));
+                self.held.push_back((ctx, f, b.len()));
             }
         }
         if self.hold {
             return;
         }
         let part = (ORIGIN.to_string(), ORIGIN.to_string());
-        while let Some((f, size)) = self.held.pop_front() {
+        let mut kept = VecDeque::new();
+        while let Some((ctx, f, size)) = self.held.pop_front() {
+            if self.hold_worker_batches && ctx != 0 && matches!(rsm_cache_wire::Call::decode(&f), Some((_, rsm_cache_wire::Call::Batch { .. }))) {
+                kept.push_back((ctx, f, size));
+                continue;
+            }
             self.outstanding -= size;
-            let r = self.e.handle(Client { host: 1, page: 1, doc: 1, ctx: 0 }, &part, &f).expect("mensaje valido: el renderer no se salta los limites");
+            let r = self.e.handle(Client { host: 1, page: 1, doc: 1, ctx }, &part, &f).expect("mensaje valido: el renderer no se salta los limites");
             if let Some(mut r) = r {
                 if let Some(t) = self.tweak {
                     let mut rep = rsm_cache_wire::Reply::decode(&r).expect("respuesta del motor");
@@ -75,9 +99,14 @@ impl Browser {
                 if let Some(c) = &self.corrupt {
                     out = c.clone();
                 }
-                w.cache_message(0, &out);
+                // En trozos, como el navegador (aqui pequenos: la ventana tiene que encontrar el
+                // identificador de las de sus workers aunque llegue partido).
+                for c in out.chunks(if ctx == 0 { 1 << 20 } else { CHUNK }) {
+                    w.cache_message(ctx, c);
+                }
             }
         }
+        self.held = kept;
     }
 }
 
@@ -308,9 +337,15 @@ fn origen_opaco_falla_sin_enviar() {
     let (mut w, sh) =
         window_with("<!DOCTYPE html><body>", WindowOptions { url: format!("{ORIGIN}/a.html"), origin: Some("null".into()), ..Default::default() });
     let mut br = Browser::new();
-    start(&mut w, &format!("{R} log.push(await rej(caches.open('a')) + ' ' + await rej(caches.keys()) + ' ' + await rej(caches.match('/x')));"));
+    start(
+        &mut w,
+        &format!(
+            "{R} log.push(await rej(caches.open('a')) + ' ' + await rej(caches.keys()) + ' ' + await rej(caches.match('/x')) + ' ' + await rej(navigator.storage.estimate()) + ' ' + await rej(navigator.storage.persisted()));"
+        ),
+    );
     pump(&mut w, &sh, &mut br, |_, _| {});
-    assert_eq!(js(&mut w, "log.join('\\n')"), "SecurityError SecurityError SecurityError");
+    // StorageManager rechaza con TypeError (como Chrome).
+    assert_eq!(js(&mut w, "log.join('\\n')"), "SecurityError SecurityError SecurityError TypeError TypeError");
     assert_eq!(br.max_outstanding, 0, "no se envio nada");
 }
 
@@ -504,4 +539,172 @@ fn respuesta_que_no_se_puede_construir() {
     );
     pump(&mut w, &sh, &mut br, |_, _| {});
     assert_eq!(js(&mut w, "log.join('\\n')"), "UnknownError true");
+}
+
+/// `navigator.storage.estimate()`: el uso de la particion (Cache Storage e IndexedDB, por
+/// separado en `usageDetails` solo si no es cero) y la cuota de Chrome, el uso mas 10 GiB.
+#[test]
+fn estimate_de_la_particion() {
+    let (mut w, sh) = window_with("<!DOCTYPE html><body>", WindowOptions { url: format!("{ORIGIN}/a.html"), ..Default::default() });
+    let mut br = Browser::new();
+    br.e.set_idb_usage(Box::new(|_| 0));
+    start(
+        &mut w,
+        &format!(
+            "{R}
+            const G = 10 * 1024 * 1024 * 1024;
+            let e = await navigator.storage.estimate();
+            log.push('vacio ' + e.usage + ' ' + (e.quota === G) + ' ' + JSON.stringify(e.usageDetails));
+            const c = await caches.open('v');
+            await c.put('/a', new Response('x'.repeat(1000)));
+            e = await navigator.storage.estimate();
+            log.push('con cache ' + (e.usage >= 1000) + ' ' + (e.usageDetails.caches === e.usage) + ' ' + (e.quota === e.usage + G) + ' ' + Object.keys(e.usageDetails));
+            log.push('persist ' + await navigator.storage.persisted() + ' ' + await navigator.storage.persist());
+            log.push(typeof StorageManager + ' ' + (navigator.storage === navigator.storage) + ' ' + (navigator.storage instanceof StorageManager) + ' ' + Object.prototype.toString.call(navigator.storage));
+            const get = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(navigator), 'storage').get;
+            try {{ get.call({{}}); log.push('sin error'); }} catch (x) {{ log.push(x.name); }}
+            log.push(await rej(StorageManager.prototype.estimate.call({{}})));
+            try {{ new StorageManager(); }} catch (x) {{ log.push('constructor ' + x.name); }}
+            "
+        ),
+    );
+    pump(&mut w, &sh, &mut br, |_, _| {});
+    assert_eq!(
+        js(&mut w, "log.join('\\n')"),
+        "vacio 0 true {}\ncon cache true true true caches\npersist false false\nfunction true true [object StorageManager]\nTypeError\nTypeError\nconstructor TypeError"
+    );
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+}
+
+/// IndexedDB cuenta en `estimate()` (lo da el navegador por particion).
+#[test]
+fn estimate_suma_indexeddb() {
+    let (mut w, sh) = window_with("<!DOCTYPE html><body>", WindowOptions { url: format!("{ORIGIN}/a.html"), ..Default::default() });
+    let mut br = Browser::new();
+    br.e.set_idb_usage(Box::new(|_| 777));
+    start(&mut w, "const e = await navigator.storage.estimate(); log.push(e.usage + ' ' + JSON.stringify(e.usageDetails));");
+    pump(&mut w, &sh, &mut br, |_, _| {});
+    assert_eq!(js(&mut w, "log.join('\\n')"), "777 {\"indexedDB\":777}");
+}
+
+/// En una pagina http no hay `navigator.storage` (es `[SecureContext]`, como en Chrome).
+#[test]
+fn storage_solo_en_contexto_seguro() {
+    let (log, _) = run_in("http://inseguro.test/a.html", "log.push(('storage' in navigator) + ' ' + typeof StorageManager);");
+    assert_eq!(log, "false undefined");
+}
+
+/// Un worker dedicado tiene `caches` y `navigator.storage`, con la misma particion que su
+/// ventana; al terminar, el navegador cierra su corriente.
+#[test]
+fn caches_en_un_worker() {
+    let (mut w, sh) = window_with("<!DOCTYPE html><body>", WindowOptions { url: format!("{ORIGIN}/a.html"), ..Default::default() });
+    let mut br = Browser::new();
+    start(
+        &mut w,
+        r#"
+        const src = `(async () => {
+          try {
+            const c = await caches.open('w');
+            await c.put(location.origin + '/w', new Response('del worker'));
+            const r = await caches.match(location.origin + '/w');
+            const e = await navigator.storage.estimate();
+            postMessage(typeof Cache + ' ' + await r.text() + ' ' + (e.usage > 0) + ' ' + (await caches.keys()).join() + ' ' + ('persist' in navigator.storage) + ' ' + await navigator.storage.persisted());
+          } catch (e) { postMessage('error ' + e.name + ' ' + e.message); }
+        })();`;
+        const wk = new Worker(URL.createObjectURL(new Blob([src])));
+        log.push(await new Promise(res => { wk.onmessage = e => res(e.data); }));
+        log.push('ventana ' + await (await caches.match('/w')).text());
+        wk.terminate();
+        "#,
+    );
+    pump(&mut w, &sh, &mut br, |_, _| {});
+    assert_eq!(js(&mut w, "log.join('\\n')"), "function del worker true w false false\nventana del worker");
+    let end = Instant::now() + Duration::from_secs(60);
+    while br.gone.is_empty() {
+        assert!(Instant::now() < end, "sin Gone del worker");
+        w.run_tasks(1000);
+        br.serve(&mut w, &sh);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(br.gone.iter().all(|c| *c != 0));
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+}
+
+/// Lo de los workers sale por la ventana y cuenta con lo suyo: el total sin respuesta del renderer
+/// nunca pasa del tope, aunque el worker (con su propia cuenta) envie mas.
+#[test]
+fn los_workers_cuentan_en_la_ventana() {
+    const LIMIT: usize = 4000;
+    cache_in_flight_limit_for_tests(Some(LIMIT));
+    let (mut w, sh) = window_with("<!DOCTYPE html><body>", WindowOptions { url: format!("{ORIGIN}/a.html"), ..Default::default() });
+    let mut br = Browser::new();
+    br.hold = true;
+    start(
+        &mut w,
+        r#"
+        const src = `(async () => {
+          const c = await caches.open('v');
+          const body = 'x'.repeat(1500);
+          await Promise.all([0, 1, 2, 3, 4, 5, 6, 7].map(i => c.put(location.origin + '/p' + i, new Response(body))));
+          postMessage((await c.keys()).length + ' ' + (await (await c.match(location.origin + '/p7')).text()).length);
+        })();`;
+        const wk = new Worker(URL.createObjectURL(new Blob([src])));
+        log.push(await new Promise(res => { wk.onmessage = e => res(e.data); }));
+        wk.terminate();
+        "#,
+    );
+    let mut turns = 0;
+    pump(&mut w, &sh, &mut br, |w, br| {
+        turns += 1;
+        if turns % 3 == 0 {
+            br.hold = false;
+            br.serve(w, &Shared::default());
+            br.hold = true;
+        }
+    });
+    cache_in_flight_limit_for_tests(None);
+    assert_eq!(js(&mut w, "log.join('\\n')"), "8 1500");
+    assert!(br.max_outstanding <= LIMIT, "sin respuesta: {} > {LIMIT}", br.max_outstanding);
+    assert!(br.max_outstanding > LIMIT / 2, "la prueba llena la cola: {}", br.max_outstanding);
+}
+
+/// Al terminar un worker con llamadas sin respuesta, su cuenta se suelta en la ventana: lo que
+/// la ventana pide despues no se queda esperando sitio.
+#[test]
+fn un_worker_que_termina_suelta_su_cuenta() {
+    const LIMIT: usize = 4000;
+    cache_in_flight_limit_for_tests(Some(LIMIT));
+    let (mut w, sh) = window_with("<!DOCTYPE html><body>", WindowOptions { url: format!("{ORIGIN}/a.html"), ..Default::default() });
+    let mut br = Browser::new();
+    br.hold_worker_batches = true;
+    start(
+        &mut w,
+        r#"
+        const src = `(async () => {
+          const c = await caches.open('v');
+          const body = 'x'.repeat(1500);
+          c.put(location.origin + '/a', new Response(body));
+          c.put(location.origin + '/b', new Response(body));
+          postMessage('enviado');
+        })();`;
+        const wk = new Worker(URL.createObjectURL(new Blob([src])));
+        await new Promise(res => { wk.onmessage = e => res(e.data); });
+        self.sent = true;
+        wk.terminate();
+        while (!self.go) await new Promise(r => setTimeout(r, 0));
+        const c = await caches.open('v');
+        await c.put('/ventana', new Response('y'.repeat(2000)));
+        log.push((await c.keys()).map(r => new URL(r.url).pathname).join());
+        "#,
+    );
+    pump(&mut w, &sh, &mut br, |w, br| {
+        // Las dos del worker llegaron al navegador (retenidas) y luego su `Gone`.
+        if !br.gone.is_empty() && js(w, "String(self.go === true)") == "false" {
+            assert!(js(w, "String(self.sent === true)") == "true");
+            js(w, "self.go = true");
+        }
+    });
+    cache_in_flight_limit_for_tests(None);
+    assert_eq!(js(&mut w, "log.join('\\n')"), "/ventana");
 }

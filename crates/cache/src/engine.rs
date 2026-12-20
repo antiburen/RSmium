@@ -252,6 +252,8 @@ impl Part {
 pub type OtherUsage = Box<dyn Fn(&str) -> u64 + Send>;
 /// Avisa del uso de Cache Storage de una particion cada vez que cambia (para la otra API).
 pub type UsageSink = Box<dyn Fn(&OriginKey, u64) + Send>;
+/// Uso de IndexedDB de una particion (para `navigator.storage.estimate()`).
+pub type PartUsage = Box<dyn Fn(&OriginKey) -> u64 + Send>;
 
 /// Sitio de un origen serializado: esquema y dominio registrable (o el host si no tiene).
 pub fn site_of(origin: &str) -> String {
@@ -288,6 +290,7 @@ pub struct Engine {
     quota: Quota,
     other: Option<OtherUsage>,
     sink: Option<UsageSink>,
+    idb_usage: Option<PartUsage>,
     store: Option<Box<dyn Store>>,
     /// Todas las particiones (las del disco, al primer uso del catalogo).
     catalog: HashMap<OriginKey, Cat>,
@@ -344,6 +347,7 @@ impl Engine {
             quota: Quota::default(),
             other: None,
             sink: None,
+            idb_usage: None,
             store: None,
             catalog: HashMap::new(),
             cataloged: true,
@@ -398,6 +402,11 @@ impl Engine {
     /// Uso de otras APIs del sitio que cuenta en la misma cuota.
     pub fn set_other_usage(&mut self, f: OtherUsage) {
         self.other = Some(f);
+    }
+
+    /// Uso de IndexedDB de cada particion, que `estimate` suma al de Cache Storage.
+    pub fn set_idb_usage(&mut self, f: PartUsage) {
+        self.idb_usage = Some(f);
     }
 
     /// A quien contar el uso de cada particion cuando cambia.
@@ -580,6 +589,15 @@ impl Engine {
             }
             Call::Release { handle } => {
                 self.release(client, part, handle)?;
+                return Ok(None);
+            }
+            // Solo de la particion del que pregunta: ni otros origenes ni otros perfiles.
+            Call::Estimate => {
+                let cache = self.usage(part);
+                Outcome::Usage { idb: self.idb_usage.as_ref().map_or(0, |f| f(part)), cache }
+            }
+            Call::Gone => {
+                self.clients_gone(|c| *c == client);
                 return Ok(None);
             }
         };

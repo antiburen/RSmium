@@ -755,6 +755,8 @@ pub enum Up {
     LoadError(String),
     /// Mensajes de IndexedDB para el navegador.
     Idb(Vec<u8>),
+    /// Llamadas de Cache Storage: la ventana las reenvia contandolas con las suyas.
+    Cache(Vec<u8>),
     Exited,
 }
 
@@ -771,6 +773,7 @@ pub enum Down {
     Done(u64, bool),
     /// Respuestas de IndexedDB.
     Idb(Vec<u8>),
+    Cache(Vec<u8>),
     Ws(u64, crate::host::WsNotice),
     Terminate,
 }
@@ -1339,6 +1342,12 @@ pub fn pump(cx: &Cx) -> bool {
                     cx.host().idb_send(id, data);
                 }
             }
+            Up::Cache(data) => {
+                let alive = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)).is_some_and(|h| !h.shared.closing.load(Ordering::SeqCst));
+                if alive {
+                    (crate::areas::areas().cache_relay)(cx, id, data);
+                }
+            }
             Up::Port(target, items, size) => {
                 if let Some(h) = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)) {
                     h.shared.up_bytes.fetch_sub(size, Ordering::SeqCst);
@@ -1429,6 +1438,7 @@ pub fn pump(cx: &Cx) -> bool {
                 if let Some(b) = gone.take() {
                     cx.host().idb_send(id, b);
                 }
+                (crate::areas::areas().cache_relay_gone)(cx, id);
                 for a in aborts.0 {
                     cx.host().abort_fetch(a);
                 }
@@ -1498,6 +1508,14 @@ pub(crate) fn finalized(cx: &Cx, data: &[u64]) {
 pub fn idb_to_worker(cx: &Cx, id: u32, data: &[u8]) {
     if let Some(h) = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)) {
         let _ = h.down.send(Down::Idb(data.to_vec()));
+    }
+}
+
+/// Respuestas de Cache Storage para el worker `id`.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn cache_to_worker(cx: &Cx, id: u32, data: &[u8]) {
+    if let Some(h) = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)) {
+        let _ = h.down.send(Down::Cache(data.to_vec()));
     }
 }
 
@@ -1588,6 +1606,11 @@ impl Host for WorkerHost {
     fn idb_send(&mut self, _ctx: u32, data: Vec<u8>) {
         if !self.child.closing() {
             self.child.send(Up::Idb(data));
+        }
+    }
+    fn cache_send(&mut self, _ctx: u32, data: Vec<u8>) {
+        if !self.child.closing() {
+            self.child.send(Up::Cache(data));
         }
     }
     fn ws_open(&mut self, request: crate::host::WsOpen) -> Option<crate::host::WsId> {
@@ -2056,8 +2079,9 @@ pub fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc<Child>
         }
         rt.delete_property(g, &name).map_err(|e| cx.jerr(e))?;
     }
-    // IndexedDB se instala en el prototipo del global, que acaba de cambiar.
+    // IndexedDB y Cache Storage se instalan en el prototipo del global, que acaba de cambiar.
     (crate::areas::areas().idb_install)(&cx.self_rc(), rt)?;
+    (crate::areas::areas().cache_install)(&cx.self_rc(), rt)?;
     cx.cv.set_budget(link.canvas_budget.clone());
     *cx.wk.child.borrow_mut() = Some(link);
     Ok(())

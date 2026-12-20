@@ -46,6 +46,36 @@ const READ: &str = r#"<!DOCTYPE html><title>empezando</title><script>
 })();
 </script>"#;
 
+/// IndexedDB, Cache Storage y un worker; `estimate()` desde los dos.
+const MEASURE: &str = r#"<!DOCTYPE html><title>empezando</title><script>
+(async () => {
+  try {
+    const db = await new Promise((res, rej) => { const r = indexedDB.open('m'); r.onupgradeneeded = () => r.result.createObjectStore('s'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    await new Promise((res, rej) => { const t = db.transaction('s', 'readwrite'); t.objectStore('s').put('x'.repeat(100000), 1); t.oncomplete = res; t.onerror = () => rej(t.error); });
+    const c = await caches.open('v');
+    await c.put('/a', new Response('y'.repeat(50000)));
+    const src = `(async () => {
+      try {
+        const c = await caches.open('w');
+        await c.put(location.origin + '/w', new Response('del worker'));
+        const e = await navigator.storage.estimate();
+        postMessage((e.usageDetails.caches > 50000) + ' ' + (e.quota - e.usage) + ' ' + await (await caches.match(location.origin + '/w')).text());
+      } catch (e) { postMessage('error ' + e.name + ' ' + e.message); }
+    })();`;
+    const wk = new Worker(URL.createObjectURL(new Blob([src])));
+    const fromWorker = await new Promise(res => { wk.onmessage = e => res(e.data); });
+    wk.terminate();
+    const e = await navigator.storage.estimate();
+    document.title = 'medido ' + (e.usageDetails.indexedDB > 0) + ' ' + (e.usageDetails.caches > 50000) + ' ' + (e.quota - e.usage) + ' / ' + fromWorker;
+  } catch (e) { document.title = 'error ' + e.name + ' ' + e.message; }
+})();
+</script>"#;
+
+/// Cuota que se anuncia con el almacenamiento vacio.
+const QUOTA: &str = r#"<!DOCTYPE html><title>empezando</title><script>
+navigator.storage.estimate().then(e => { document.title = 'cuota ' + e.usage + ' ' + e.quota + ' ' + JSON.stringify(e.usageDetails); }, e => { document.title = 'error ' + e.name; });
+</script>"#;
+
 const LIST: &str = r#"<!DOCTYPE html><title>empezando</title><script>
 caches.keys().then(k => { document.title = 'caches [' + k.join(',') + ']'; }, e => { document.title = 'error ' + e.name; });
 </script>"#;
@@ -77,6 +107,8 @@ fn server() -> u16 {
                     "/escribir" => ("text/html; charset=utf-8", WRITE),
                     "/leer" => ("text/html; charset=utf-8", READ),
                     "/listar" => ("text/html; charset=utf-8", LIST),
+                    "/medir" => ("text/html; charset=utf-8", MEASURE),
+                    "/cuota" => ("text/html; charset=utf-8", QUOTA),
                     "/dato" => ("text/plain", "dato-del-servidor"),
                     _ => ("text/html; charset=utf-8", "<!DOCTYPE html><title>vacia</title>"),
                 };
@@ -192,4 +224,21 @@ fn guarda_lee_y_aisla_desde_la_pagina() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
     drop(p);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `navigator.storage.estimate()` con procesos reales: cuenta IndexedDB y Cache Storage de la
+/// particion (tambien lo que guarda un worker, que sale por su ventana) y anuncia la cuota de
+/// Chrome, el uso mas 10 GiB, igual en incognito.
+#[test]
+fn estimate_y_workers_desde_la_pagina() {
+    let port = server();
+    let mut p = processes();
+    let page = load(&mut p, &net(false), &format!("http://127.0.0.1:{port}/medir"));
+    assert_eq!(title_of(&mut p, page), "medido true true 10737418240 / true 10737418240 del worker");
+    // Incognito, y otro origen: vacios, con la misma cuota.
+    let page = load(&mut p, &net(true), &format!("http://127.0.0.1:{port}/cuota"));
+    assert_eq!(title_of(&mut p, page), "cuota 0 10737418240 {}");
+    let page = load(&mut p, &net(false), &format!("http://localhost:{port}/cuota"));
+    assert_eq!(title_of(&mut p, page), "cuota 0 10737418240 {}");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
 }

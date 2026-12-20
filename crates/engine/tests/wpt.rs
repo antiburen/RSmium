@@ -149,7 +149,8 @@ struct Served {
 #[derive(Default)]
 struct CacheSide {
     engine: Option<rsm_cache::Engine>,
-    stream: rsm_idb::tlv::Stream,
+    /// Corriente de cada contexto (0, la ventana; otro, un worker).
+    streams: std::collections::HashMap<u32, rsm_idb::tlv::Stream>,
 }
 
 /// Atiende la corriente de Cache Storage del documento. Lo que un renderer correcto no manda
@@ -160,16 +161,15 @@ fn serve_cache(t: &mut Test, side: &mut CacheSide) -> usize {
     let origin = rsm_url::Url::parse(&t.host.doc_url).map(|u| u.origin().serialize()).unwrap_or_default();
     let part = (origin.clone(), origin);
     for (ctx, data) in msgs {
-        assert_eq!(ctx, 0, "Cache Storage solo en la ventana");
-        let frames = side.stream.push(&data).expect("corriente de Cache Storage valida");
+        let frames = side.streams.entry(ctx).or_default().push(&data).expect("corriente de Cache Storage valida");
         for f in frames {
             n += 1;
             let e = side.engine.get_or_insert_with(rsm_cache::Engine::new);
-            let client = rsm_idb::Client { host: 1, page: 1, doc: 1, ctx: 0 };
+            let client = rsm_idb::Client { host: 1, page: 1, doc: 1, ctx };
             if let Some(r) = e.handle(client, &part, &f).expect("llamada de Cache Storage valida") {
                 let mut out = Vec::new();
                 rsm_idb::tlv::frame(&r, &mut out);
-                t.page.cache_message(&mut t.host, 0, &out);
+                t.page.cache_message(&mut t.host, ctx, &out);
             }
         }
     }

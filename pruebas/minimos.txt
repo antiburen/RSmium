@@ -38,7 +38,8 @@ wpt-engine websockets 1384
 wpt-engine workers 655
 wpt-engine webstorage 1179
 wpt-engine FileAPI 806
-wpt-engine service-workers/cache-storage 144
+wpt-engine service-workers/cache-storage 289
+wpt-engine storage 19
 wpt-engine infrastructure 63
 # CSP `connect-src` (37 subpruebas). Las que faltan: XHR sincrono en la ventana, modulos `text`, `SharedWorker`,
 # `WebTransport`, los `.asis` del arnes y la CSP propia del script de un worker.
