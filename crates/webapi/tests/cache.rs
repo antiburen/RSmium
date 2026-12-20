@@ -25,11 +25,23 @@ struct Browser {
     max_outstanding: usize,
     /// Las respuestas se cambian por estos bytes (para probar un navegador que habla mal).
     corrupt: Option<Vec<u8>>,
+    /// Cambia cada respuesta antes de enviarla (bien formada, pero con datos que la pagina no
+    /// puede convertir en objetos).
+    tweak: Option<fn(&mut rsm_cache_wire::Reply)>,
 }
 
 impl Browser {
     fn new() -> Browser {
-        Browser { e: Engine::new(), stream: Stream::default(), held: VecDeque::new(), hold: false, outstanding: 0, max_outstanding: 0, corrupt: None }
+        Browser {
+            e: Engine::new(),
+            stream: Stream::default(),
+            held: VecDeque::new(),
+            hold: false,
+            outstanding: 0,
+            max_outstanding: 0,
+            corrupt: None,
+            tweak: None,
+        }
     }
 
     /// Recibe lo enviado por la ventana y, si no retiene, lo atiende y contesta.
@@ -52,7 +64,12 @@ impl Browser {
         while let Some((f, size)) = self.held.pop_front() {
             self.outstanding -= size;
             let r = self.e.handle(Client { host: 1, page: 1, doc: 1, ctx: 0 }, &part, &f).expect("mensaje valido: el renderer no se salta los limites");
-            if let Some(r) = r {
+            if let Some(mut r) = r {
+                if let Some(t) = self.tweak {
+                    let mut rep = rsm_cache_wire::Reply::decode(&r).expect("respuesta del motor");
+                    t(&mut rep);
+                    r = rep.encode();
+                }
                 let mut out = Vec::new();
                 frame(&r, &mut out);
                 if let Some(c) = &self.corrupt {
@@ -406,4 +423,85 @@ fn respuesta_a_peticion_desconocida() {
     start(&mut w, &format!("{R} log.push(await rej(caches.has('a')));"));
     pump(&mut w, &sh, &mut br, |_, _| {});
     assert_eq!(js(&mut w, "log.join('\\n')"), "UnknownError");
+}
+
+/// `Response.error()` se guarda y vuelve como tal; una respuesta sin cuerpo se guarda sin quedar
+/// usada; la misma peticion (GET, sin cuerpo) sirve para dos `add`.
+#[test]
+fn respuestas_y_peticiones_especiales() {
+    let (log, errs) = run(&format!(
+        "{R}
+        const c = await caches.open('v');
+        log.push('error ' + await rej(c.put('/e', Response.error())));
+        const e = await c.match('/e');
+        log.push('vuelve ' + e.type + ' ' + e.status + ' ' + e.body);
+        const n = new Response(null);
+        await c.put('/n', n);
+        log.push('nulo ' + n.bodyUsed + ' ' + JSON.stringify(await (await c.match('/n')).text()));
+        const q = new Request('/uno');
+        await c.add(q);
+        log.push('copia ' + q.bodyUsed + ' ' + await rej(c.add(q)));
+        "
+    ));
+    assert_eq!(log, "error ok\nvuelve error 0 null\nnulo false \"\"\ncopia false ok");
+    assert!(errs.is_empty(), "{errs:?}");
+}
+
+/// El documento inicial en blanco de un marco no tiene particion propia: falla sin enviar.
+#[test]
+fn marco_en_blanco_falla_sin_enviar() {
+    let (mut w, sh) = window_with("<!DOCTYPE html><body>", WindowOptions { url: format!("{ORIGIN}/a.html"), ..Default::default() });
+    let mut br = Browser::new();
+    start(
+        &mut w,
+        &format!(
+            "{R} const f = document.createElement('iframe'); document.body.append(f);
+             const cw = f.contentWindow;
+             log.push(typeof cw.caches + ' ' + await rej(cw.caches.open('a')) + ' ' + await rej(cw.caches.keys()));"
+        ),
+    );
+    pump(&mut w, &sh, &mut br, |_, _| {});
+    assert_eq!(js(&mut w, "log.join('\\n')"), "object SecurityError SecurityError");
+    assert_eq!(br.max_outstanding, 0, "no se envio nada");
+}
+
+/// Con llamadas sin respuesta la pagina no entra en la cache de ida y vuelta; al responderse, si.
+#[test]
+fn llamadas_pendientes_impiden_la_cache_de_ida_y_vuelta() {
+    let (mut w, sh) = window_with("<!DOCTYPE html><body>", WindowOptions { url: format!("{ORIGIN}/a.html"), ..Default::default() });
+    let mut br = Browser::new();
+    assert!(!w.blocks_back_forward_cache());
+    br.hold = true;
+    start(&mut w, "await caches.keys();");
+    let end = Instant::now() + Duration::from_secs(60);
+    while br.held.is_empty() {
+        assert!(Instant::now() < end, "no se envio la llamada");
+        w.run_tasks(1000);
+        br.serve(&mut w, &sh);
+    }
+    assert!(w.blocks_back_forward_cache(), "llamada sin respuesta");
+    br.hold = false;
+    pump(&mut w, &sh, &mut br, |_, _| {});
+    assert!(!w.blocks_back_forward_cache(), "todo respondido");
+}
+
+/// Una respuesta bien formada que no se puede convertir en objetos (una URL con credenciales, que
+/// `Request` rechaza) falla con UnknownError; lo demas sigue funcionando.
+#[test]
+fn respuesta_que_no_se_puede_construir() {
+    let (mut w, sh) = window_with("<!DOCTYPE html><body>", WindowOptions { url: format!("{ORIGIN}/a.html"), ..Default::default() });
+    let mut br = Browser::new();
+    br.tweak = Some(|r| {
+        if let rsm_cache_wire::Outcome::Entries { entries, .. } = &mut r.outcome {
+            for (q, _) in entries {
+                q.url = "https://u:p@example.test/x".into();
+            }
+        }
+    });
+    start(
+        &mut w,
+        &format!("{R} const c = await caches.open('v'); await c.put('/x', new Response('a')); log.push(await rej(c.keys()) + ' ' + await caches.has('v'));"),
+    );
+    pump(&mut w, &sh, &mut br, |_, _| {});
+    assert_eq!(js(&mut w, "log.join('\\n')"), "UnknownError true");
 }

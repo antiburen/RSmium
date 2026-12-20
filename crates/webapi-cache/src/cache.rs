@@ -708,3 +708,22 @@ fn cached_response(cx: &Cx, rt: &mut Runtime, p: Response) -> Res<Value> {
     };
     crate::fetchobj::cached_response(cx, rt, parts, (!null_body).then_some(p.body))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `fits_decode` acepta exactamente lo que el navegador decodifica con su presupuesto.
+    #[test]
+    fn fits_decode_igual_que_el_navegador() {
+        let max = rsm_idb::tlv::MAX_DECODED / std::mem::size_of::<Item>();
+        for (n, ok) in [(max, true), (max + 1, false)] {
+            // La lista y sus `n - 1` elementos: `n` en total.
+            let it = Item::List(vec![Item::Null; n - 1]);
+            let mut enc = Vec::new();
+            it.encode(&mut enc);
+            assert_eq!(fits_decode(&it), ok, "{n}");
+            assert_eq!(Item::decode_with_budget(&enc, rsm_idb::tlv::MAX_DECODED).is_some(), ok, "{n}");
+        }
+    }
+}

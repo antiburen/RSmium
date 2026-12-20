@@ -275,8 +275,7 @@
     let left = reqs.length, done = null, failed = null;
     const all = new PromiseC((res, rej) => { done = res; failed = rej; });
     for (let i = 0; i < reqs.length; i++) {
-      // Se pide una copia, como el estandar: la peticion de la pagina no queda usada.
-      then(apply(fetchF, g, [new RequestC(reqs[i])]), r => {
+      then(apply(fetchF, g, [reqs[i]]), r => {
         try { checkResponse(r, where, true); } catch (e) { failed(e); return; }
         resps[i] = r;
         if (--left === 0) done();
