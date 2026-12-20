@@ -13,8 +13,8 @@ imágenes de muestra de link-u (`RSM_AVIF_IMAGENES`, externas): entre 36 y 42 dB
 
 No soportado o pendiente:
 - AVIF: `image/avif` aún no se anuncia en `Accept` ni en `<picture>` (fase 3). AV1 de 10 o 12 bits, 4:2:2 y
-  4:4:4 da error, también en `read_info` (la página ve `error` y pasa a su alternativa). `clap` con recorte no
-  entero se rechaza. Sin gestión de color: el perfil ICC se ignora y no hay PQ ni HLG. De una secuencia animada
+  4:4:4 da error, también en `read_info` (la página ve `error` y pasa a su alternativa). Como Chrome, un `clap` no
+  válido o que no empieza en (0, 0) se ignora y se ve la imagen entera. Sin gestión de color: el perfil ICC se ignora y no hay PQ ni HLG. De una secuencia animada
   (`avis`) solo la imagen fija; sin `lsel` ni capas (una propiedad esencial desconocida rechaza el archivo).
 - JPEG aritmético, jerárquico, sin pérdida y de 12 bits.
 - Perfiles de color ICC (PNG, JPEG, WebP); de PNG solo se expone gAMA.

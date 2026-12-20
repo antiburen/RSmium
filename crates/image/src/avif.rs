@@ -701,11 +701,13 @@ pub(crate) fn parse(file: &[u8]) -> Result<Avif, Error> {
                 continue;
             }
             Prop::Clap(c) => {
-                let t = clap(*c, w, h)?;
-                if let Transform::Crop(_, _, cw, ch) = t {
+                // Como Chrome: un `clap` invalido o que no empieza en (0, 0) se ignora y se ve la
+                // imagen entera (Chrome no recorta fuera del origen por privacidad: un recorte no
+                // debe esconder partes de la imagen que otro programa si mostraria).
+                if let Ok(Transform::Crop(0, 0, cw, ch)) = clap(*c, w, h) {
                     (w, h) = (cw, ch);
+                    transforms.push(Transform::Crop(0, 0, cw, ch));
                 }
-                transforms.push(t);
                 0
             }
             Prop::Irot(a) => {
@@ -775,7 +777,14 @@ pub(crate) type Av1Decoder<'f> = &'f mut dyn FnMut(&Tile, &Limits) -> Result<Pla
 
 /// El decodificador de AV1 de `rsm-av1`.
 pub(crate) fn av1(t: &Tile, limits: &Limits) -> Result<Planes, Error> {
-    let lim = rsm_av1::Limits { max_pixels: limits.max_pixels, max_dimension: limits.max_dimension };
+    // El tamano de `ispe` se exige al leer la cabecera de trama, antes de reservar: un flujo
+    // mayor que lo declarado no llega a decodificarse.
+    let lim = rsm_av1::Limits {
+        max_pixels: limits.max_pixels,
+        max_dimension: limits.max_dimension,
+        max_bytes: limits.max_bytes,
+        exact_size: Some((t.width, t.height)),
+    };
     let f = rsm_av1::decode_still(&t.config.obus, &t.data, &lim).map_err(|e| match e {
         rsm_av1::Error::Truncated => Error::Truncated,
         rsm_av1::Error::Corrupt(m) => Error::Corrupt(m),
@@ -804,7 +813,8 @@ pub(crate) fn decode_with(file: &[u8], limits: &Limits, av1: Av1Decoder) -> Resu
     let (w, h) = a.color.size();
     let mut rgba = alloc_rgba(limits, w, h)?;
     let mut cicp = a.nclx;
-    paint(&a.color, limits, av1, &mut |p, x0, y0| {
+    let reserved = rgba.len() as u64;
+    paint(&a.color, limits, reserved, av1, &mut |p, x0, y0| {
         // Sin `colr`, vale lo que diga el flujo; y si tampoco, lo que fija AVIF.
         let c = cicp.or(p.cicp).unwrap_or(Cicp::AVIF_DEFAULT);
         cicp = Some(c);
@@ -812,7 +822,7 @@ pub(crate) fn decode_with(file: &[u8], limits: &Limits, av1: Av1Decoder) -> Resu
         yuv::to_rgba(p, c.matrix, full, &mut rgba, w, h, x0, y0)
     })?;
     if let Some(alpha) = &a.alpha {
-        paint(alpha, limits, av1, &mut |p, x0, y0| yuv::alpha_into(p, &mut rgba, w, h, x0, y0))?;
+        paint(alpha, limits, reserved, av1, &mut |p, x0, y0| yuv::alpha_into(p, &mut rgba, w, h, x0, y0))?;
         if !a.premultiplied {
             for px in rgba.chunks_exact_mut(4) {
                 let al = px[3];
@@ -843,15 +853,19 @@ pub(crate) fn decode_with(file: &[u8], limits: &Limits, av1: Av1Decoder) -> Resu
     Ok(Image { width: w, height: h, rgba, complete: true, gamma: None })
 }
 
-/// Decodifica cada imagen de `c` y la entrega con su posicion en el lienzo.
-fn paint(c: &Coded, limits: &Limits, av1: Av1Decoder, put: &mut dyn FnMut(&Planes, u32, u32) -> Result<(), Error>) -> Result<(), Error> {
+/// Decodifica cada imagen de `c` y la entrega con su posicion en el lienzo; `reserved` son los
+/// bytes que ya ocupa el lienzo.
+fn paint(c: &Coded, limits: &Limits, reserved: u64, av1: Av1Decoder, put: &mut dyn FnMut(&Planes, u32, u32) -> Result<(), Error>) -> Result<(), Error> {
+    // Lo que queda para decodificar, con el lienzo ya reservado.
+    let lim = Limits { max_bytes: limits.max_bytes.saturating_sub(reserved), ..*limits };
     let one = |t: &Tile, av1: &mut dyn FnMut(&Tile, &Limits) -> Result<Planes, Error>| -> Result<Planes, Error> {
-        // Antes de decodificar: la imagen cabe en los limites, tambien en planos de 16 bits.
-        limits.check(t.width, t.height)?;
-        if t.width as u64 * t.height as u64 * 6 > limits.max_bytes {
+        // Antes de decodificar: la imagen y la memoria de trabajo del decodificador (que incluye
+        // los planos de salida) caben en los limites.
+        lim.check(t.width, t.height)?;
+        if rsm_av1::work_bytes(t.width, t.height) > lim.max_bytes {
             return Err(Error::TooLarge);
         }
-        let p = av1(t, limits)?;
+        let p = av1(t, &lim)?;
         // El flujo tiene que ser lo que declara el contenedor.
         if (p.width, p.height) != (t.width, t.height)
             || p.depth != t.config.depth

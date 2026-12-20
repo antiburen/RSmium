@@ -282,6 +282,21 @@ fn grid() {
     assert!(matches!(run(&f.build()), Err(Error::Corrupt(_))));
 }
 
+/// `clap` con desplazamientos negativos y tamanos nulos.
+#[test]
+fn clap_signed_offsets_and_empty_sizes() {
+    // Desplazamiento de -2 sobre un recorte del tamano entero: sale por la izquierda.
+    assert!(clap([8, 1, 8, 1, (-2i32) as u32, 1, 0, 1], 8, 8).is_err());
+    // -1 sobre un recorte de 6 de ancho: izquierda = -1 + (8 - 6) / 2 = 0.
+    assert_eq!(clap([6, 1, 8, 1, (-1i32) as u32, 1, 0, 1], 8, 8).unwrap(), Transform::Crop(0, 0, 6, 8));
+    // Ancho nulo.
+    assert!(clap([0, 1, 8, 1, 0, 1, 0, 1], 8, 8).is_err());
+    assert!(clap([8, 1, 0, 1, 0, 1, 0, 1], 8, 8).is_err());
+    // Por arriba, igual.
+    assert!(clap([8, 1, 8, 1, 0, 1, (-2i32) as u32, 1], 8, 8).is_err());
+    assert_eq!(clap([8, 1, 6, 1, 0, 1, 1, 1], 8, 8).unwrap(), Transform::Crop(0, 2, 8, 6));
+}
+
 /// `clap`, `irot` e `imir`, en el orden de `ipma`, sobre un mosaico con una tesela de cada color.
 #[test]
 fn transforms() {
@@ -305,13 +320,17 @@ fn transforms() {
     let mut f = base();
     f.items[0].props.push((bx(b"imir", &[1]), true));
     assert_eq!(corners(&run(&f.build()).unwrap()), [20, 10, 40, 30]);
-    // Recorte de 6x2 centrado y desplazado 2 hacia abajo: filas 5 y 6, columnas 1 a 6.
-    let mut clap = Vec::new();
-    for v in [6u32, 1, 2, 1, 0, 1, 2, 1] {
-        clap.extend_from_slice(&v.to_be_bytes());
-    }
+    // Recorte de 6x2 arriba a la izquierda (desplazamientos -1 y -3 desde el centro): filas 0 y
+    // 1, columnas 0 a 5.
+    let clap_box = |v: [i32; 8]| {
+        let mut c = Vec::new();
+        for x in v {
+            c.extend_from_slice(&x.to_be_bytes());
+        }
+        bx(b"clap", &c)
+    };
     let mut f = base();
-    f.items[0].props.push((bx(b"clap", &clap), true));
+    f.items[0].props.push((clap_box([6, 1, 2, 1, -1, 1, -3, 1]), true));
     f.items[0].props.push((bx(b"irot", &[3]), true));
     let bytes = f.build();
     let i = info(&bytes).unwrap();
@@ -319,16 +338,18 @@ fn transforms() {
     let img = run(&bytes).unwrap();
     assert_eq!((img.width, img.height), (2, 6));
     // Tres cuartos de vuelta a la izquierda (uno a la derecha): la columna izquierda del recorte
-    // (de la tesela 30) queda arriba.
-    assert_eq!(corners(&img), [30, 30, 40, 40]);
-    // Recorte fuera de la imagen o no entero.
-    let mut bad = Vec::new();
-    for v in [20u32, 1, 2, 1, 0, 1, 0, 1] {
-        bad.extend_from_slice(&v.to_be_bytes());
+    // queda arriba, y la tesela 20 abajo.
+    assert_eq!(corners(&img), [10, 10, 20, 20]);
+    // Como Chrome: un recorte que no empieza en (0, 0) (centrado, desplazado o no entero) o que
+    // sale de la imagen se ignora y se ve la imagen entera.
+    for v in [[6, 1, 2, 1, 0, 1, 2, 1], [6, 1, 2, 1, 1, 1, 3, 1], [5, 1, 8, 1, 0, 1, 0, 1], [20, 1, 2, 1, 0, 1, 0, 1], [0, 1, 8, 1, 0, 1, 0, 1]] {
+        let mut f = base();
+        f.items[0].props.push((clap_box(v), true));
+        let bytes = f.build();
+        let i = info(&bytes).unwrap();
+        assert_eq!((i.width, i.height), (8, 8), "{v:?}");
+        assert_eq!(corners(&run(&bytes).unwrap()), [10, 20, 30, 40], "{v:?}");
     }
-    let mut f = base();
-    f.items[0].props.push((bx(b"clap", &bad), true));
-    assert!(info(&f.build()).is_err());
     // Repetida.
     let mut f = base();
     f.items[0].props.push((bx(b"irot", &[1]), true));
@@ -718,12 +739,23 @@ fn tile_larger_than_the_limits() {
     let wide = Limits { max_pixels: 1 << 20, max_bytes: 16 << 20, max_dimension: 4096 };
     assert_eq!(decode_with(&f.build(), &wide, &mut fake).unwrap_err(), Error::TooLarge);
     assert!(decode_with(&f.build(), &Limits { max_dimension: 5000, ..wide }, &mut fake).is_ok());
-    // Por bytes: los planos de 16 bits ocupan 6 bytes por pixel, mas que el lienzo RGBA.
+    // Por bytes: el lienzo RGBA (40 000) mas la memoria de trabajo de AV1 (planos de 128x128 a
+    // 12 bytes por pixel), y el decodificador recibe lo que queda.
     let one = File::new(vec![av01(1, 100, 100, [0, 128, 128])]).build();
-    let tight = Limits { max_pixels: 1 << 20, max_bytes: 50_000, max_dimension: 4096 };
+    let need = 100 * 100 * 4 + rsm_av1::work_bytes(100, 100);
+    assert_eq!(need, 40_000 + 128 * 128 * 12);
+    let tight = Limits { max_pixels: 1 << 20, max_bytes: need - 1, max_dimension: 4096 };
     assert_eq!(decode_with(&one, &tight, &mut fake).unwrap_err(), Error::TooLarge);
-    let roomy = Limits { max_bytes: 60_000, ..tight };
-    assert!(decode_with(&one, &roomy, &mut fake).is_ok());
+    let roomy = Limits { max_bytes: need, ..tight };
+    let mut seen = 0;
+    assert!(
+        decode_with(&one, &roomy, &mut |t, l| {
+            seen = l.max_bytes;
+            fake(t, l)
+        })
+        .is_ok()
+    );
+    assert_eq!(seen, need - 40_000);
 }
 
 /// El flujo tiene que ser lo que dice el contenedor: tamano, profundidad y submuestreo.
@@ -819,6 +851,18 @@ fn real_av1_stream() {
     let mut short = av01(1, 8, 8, [0; 3]);
     short.data = AV1_8X8[..20].to_vec();
     assert!(decode(&File::new(vec![short]).build(), &lim()).is_err());
+}
+
+/// Un flujo mayor que su `ispe` se rechaza con la cabecera de trama, antes de reservar los planos
+/// (no con la comparacion de despues, que llegaria tras decodificarlo entero).
+#[test]
+fn av1_frame_size_must_match_ispe_before_decoding() {
+    for (w, h) in [(4, 4), (8, 4), (16, 16)] {
+        let mut item = av01(1, w, h, [0; 3]);
+        item.data = AV1_8X8.to_vec();
+        let f = File::new(vec![item]).build();
+        assert_eq!(decode(&f, &lim()).unwrap_err(), Error::Corrupt("trama de otro tamano que el declarado"), "{w}x{h}");
+    }
 }
 
 /// `read_info` falla si el decodificador no sabra con el flujo (la pagina ve `error`).

@@ -711,10 +711,19 @@ fn limits_are_checked() {
     s.width = 100;
     s.height = 100;
     let data = s.stream(&mut r);
-    let small = Limits { max_pixels: 9999, max_dimension: 32768 };
+    let small = Limits { max_pixels: 9999, ..Limits::default() };
     assert_eq!(decode_still(&[], &data, &small).unwrap_err(), Error::TooLarge);
-    let narrow = Limits { max_pixels: 1 << 20, max_dimension: 99 };
+    let narrow = Limits { max_dimension: 99, ..Limits::default() };
     assert_eq!(decode_still(&[], &data, &narrow).unwrap_err(), Error::TooLarge);
+    // Memoria: 100x100 ocupa planos de 128x128.
+    assert_eq!(work_bytes(100, 100), 128 * 128 * 12);
+    let tight = Limits { max_bytes: work_bytes(100, 100) - 1, ..Limits::default() };
+    assert_eq!(decode_still(&[], &data, &tight).unwrap_err(), Error::TooLarge);
+    // Tamano exacto: el que declara el contenedor.
+    let other = Limits { exact_size: Some((100, 99)), ..Limits::default() };
+    assert!(matches!(decode_still(&[], &data, &other), Err(Error::Corrupt(_))));
+    let same = Limits { exact_size: Some((100, 100)), max_bytes: work_bytes(100, 100), ..Limits::default() };
+    assert!(!matches!(decode_still(&[], &data, &same), Err(Error::TooLarge | Error::Corrupt("trama de otro tamano que el declarado"))));
 }
 
 /// Cortes y bits cambiados en flujos validos: error o imagen, nunca panico.

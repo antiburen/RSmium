@@ -357,7 +357,13 @@ fn external_avif_images() {
             ok += 1;
             continue;
         };
-        let want = decode(&png, &lim()).unwrap();
+        let mut want = decode(&png, &lim()).unwrap();
+        // Como Chrome, un `clap` que no empieza en (0, 0) se ignora: se ve el original entero.
+        if stem.contains(".crop") && (want.width, want.height) != (img.width, img.height) {
+            if let Ok(png) = fs::read(dir.join(format!("{}.png", &stem[..stem.find('.').unwrap()]))) {
+                want = decode(&png, &lim()).unwrap();
+            }
+        }
         if (want.width, want.height) != (img.width, img.height) {
             bad.push(format!("{name}: {}x{}, la referencia {}x{}", img.width, img.height, want.width, want.height));
             continue;

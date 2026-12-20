@@ -64,17 +64,33 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Topes de la trama.
+/// Topes de la trama. Se comprueban con la cabecera de trama, antes de reservar nada.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub max_pixels: u64,
     pub max_dimension: u32,
+    /// Memoria de trabajo maxima, segun [`work_bytes`].
+    pub max_bytes: u64,
+    /// Tamano exacto que tiene que tener la trama (el que declara el contenedor), si se sabe.
+    pub exact_size: Option<(u32, u32)>,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { max_pixels: 50_000_000, max_dimension: 32768 }
+        Limits { max_pixels: 50_000_000, max_dimension: 32768, max_bytes: 1 << 30, exact_size: None }
     }
+}
+
+/// Bytes por pixel de luma, con los planos alineados a 128: la trama, la copia de CDEF y la de
+/// restauracion (tres planos `u16` de 4:2:0, 3 bytes cada uno) y los datos por bloque de 4x4
+/// (1 byte), con margen.
+const WORK_BYTES_PER_PIXEL: u64 = 12;
+
+/// Memoria de trabajo de una trama de `width` x `height` en el peor caso (la salida cabe en ella:
+/// se crea cuando ya se han soltado la trama y la copia de CDEF).
+pub fn work_bytes(width: u32, height: u32) -> u64 {
+    let align = |v: u32| u64::from(v).div_ceil(128) * 128;
+    align(width) * align(height) * WORK_BYTES_PER_PIXEL
 }
 
 /// Color que declara la cabecera de secuencia (H.273).
@@ -174,7 +190,9 @@ pub fn decode_still(config: &[u8], data: &[u8], limits: &Limits) -> Result<Frame
     d.loop_filter();
     let cdef = d.cdef();
     let restored = d.loop_restoration(cdef.as_deref().unwrap_or(&d.cur));
+    // Lo que no se va a leer se suelta antes de crear la salida.
     let planes = restored.or(cdef).unwrap_or_else(|| std::mem::take(&mut d.cur));
+    drop(d);
     Ok(output(&seq, &h, &planes))
 }
 
@@ -182,7 +200,13 @@ fn check_size(h: &obu::FrameHeader, seq: &obu::SequenceHeader, limits: &Limits) 
     if h.frame_width > seq.max_frame_width || h.frame_height > seq.max_frame_height {
         return Err(Error::Corrupt("trama mayor que la secuencia"));
     }
-    if h.frame_width > limits.max_dimension || h.frame_height > limits.max_dimension || u64::from(h.frame_width) * u64::from(h.frame_height) > limits.max_pixels
+    if limits.exact_size.is_some_and(|s| s != (h.frame_width, h.frame_height)) {
+        return Err(Error::Corrupt("trama de otro tamano que el declarado"));
+    }
+    if h.frame_width > limits.max_dimension
+        || h.frame_height > limits.max_dimension
+        || u64::from(h.frame_width) * u64::from(h.frame_height) > limits.max_pixels
+        || work_bytes(h.frame_width, h.frame_height) > limits.max_bytes
     {
         return Err(Error::TooLarge);
     }
