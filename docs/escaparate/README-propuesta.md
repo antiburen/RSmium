@@ -68,7 +68,7 @@ RSmium is written by AI coding agents, directed by one person. That is the exper
 how far a browser built this way can get, and whether it can stay correct and safe as it grows.
 
 - **The human** sets the goals and the architecture, writes the rules ([docs/RULES.md](docs/RULES.md)),
-  decides what gets merged and makes every commit.
+  reviews the results and decides what gets merged.
 - **The agents** write the code, the tests and the documentation, several at a time, each in its own crates.
 - **Every change** has to pass the test suites (unit tests, external suites such as test262, WPT and the
   WebAssembly spec tests, and end-to-end tests of the real browser) and an independent security review
