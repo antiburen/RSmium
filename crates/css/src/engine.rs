@@ -157,6 +157,8 @@ pub struct StyleEngine {
     inline: InlineCache,
     containers: FastMap<NodeId, (f32, f32)>,
     animated: FastMap<NodeId, Rc<[PropertyValue]>>,
+    /// Elementos cuyo atributo `style` no se aplica (lo nego la CSP del documento).
+    blocked_style: FastMap<NodeId, ()>,
     base: Rc<ComputedStyle>,
     stamp: u32,
     viewport_used: bool,
@@ -232,6 +234,7 @@ struct Pass<'a> {
     inline: &'a mut InlineCache,
     containers: &'a FastMap<NodeId, (f32, f32)>,
     animated: &'a FastMap<NodeId, Rc<[PropertyValue]>>,
+    blocked_style: &'a FastMap<NodeId, ()>,
     filter: AncestorFilter,
     use_filter: bool,
     scratch: Scratch,
@@ -496,7 +499,7 @@ impl<'a> Pass<'a> {
         if !hints.is_empty() {
             own.extend(author(self.inline.get(&hints, self.quirks), false, 0));
         }
-        if let Some(text) = Names::attr(e, names.style).filter(|t| !t.trim().is_empty()) {
+        if let Some(text) = Names::attr(e, names.style).filter(|t| !t.trim().is_empty() && !self.blocked_style.contains_key(&node)) {
             own.extend(author(self.inline.get(text, self.quirks), true, 0));
         }
         if let Some(b) = extra_block {
@@ -679,6 +682,7 @@ impl StyleEngine {
             inline: InlineCache::default(),
             containers: FastMap::default(),
             animated: FastMap::default(),
+            blocked_style: FastMap::default(),
             stamp: 0,
             viewport_used: false,
             needs_sweep: false,
@@ -883,6 +887,14 @@ impl StyleEngine {
         self.dirty.parents.clear();
         self.dirty.has_anchors.clear();
         self.dirty.sibling_scans.clear();
+    }
+
+    /// Aplica o no el atributo `style` de `node` (la CSP decide fuera).
+    pub fn block_style_attr(&mut self, node: NodeId, blocked: bool) {
+        let changed = if blocked { self.blocked_style.insert(node, ()).is_none() } else { self.blocked_style.remove(&node).is_some() };
+        if changed {
+            self.mark(node, false);
+        }
     }
 
     pub fn invalidate_subtree(&mut self, node: NodeId) {
@@ -1388,6 +1400,7 @@ impl StyleEngine {
             inline: &mut self.inline,
             containers: &self.containers,
             animated: &self.animated,
+            blocked_style: &self.blocked_style,
             filter: AncestorFilter::default(),
             use_filter: true,
             scratch: Scratch::default(),
@@ -1707,6 +1720,7 @@ impl StyleEngine {
             inline: &mut self.inline,
             containers: &self.containers,
             animated: &self.animated,
+            blocked_style: &self.blocked_style,
             filter: AncestorFilter::default(),
             use_filter: false,
             scratch: Scratch::default(),

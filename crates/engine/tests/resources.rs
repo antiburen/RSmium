@@ -376,3 +376,92 @@ fn csp_applies_to_preloaded_images_and_sheets() {
     assert!(to(&t, "https://evil.test").is_empty(), "{:?}", t.urls());
     assert_eq!(t.urls().iter().filter(|u| u.ends_with("bien.png")).count(), 1, "{:?}", t.urls());
 }
+
+// ------------------------------------------------------------------------------------------
+// CSP: estilo en linea (`<style>` y atributos `style`)
+// ------------------------------------------------------------------------------------------
+
+/// Ancho y alto de la caja de `id`.
+fn size(t: &mut Test, id: &str) -> [f32; 2] {
+    let r = t.rect(id);
+    [r[2], r[3]]
+}
+
+/// Sin `'unsafe-inline'`, ni los `<style>` ni los atributos `style` se aplican (tambien sin
+/// JavaScript) y se avisa; pasan los `<style>` con su nonce o su hash y los atributos con hash y
+/// `'unsafe-hashes'`. Las de solo aviso no bloquean.
+#[test]
+fn csp_inline_styles_without_scripts() {
+    const DOC: &str = "<!DOCTYPE html><style>#a{width:5px; height:5px}</style><style nonce=abc>#n{width:6px;height:6px}</style>\
+        <style>#h{width:7px;height:7px}</style><div id=a></div><div id=n></div><div id=h></div>\
+        <div id=s style='width:8px; height:8px'></div><div id=u style='width:9px;height:9px'></div>";
+    let mut t = Test::new();
+    // Resumenes de mentira del anfitrion de pruebas: cuatro bytes con la longitud del texto.
+    t.headers = vec![("Content-Security-Policy".into(), "style-src 'nonce-abc' 'sha256-GBgYGA=='; style-src-attr 'unsafe-hashes' 'sha256-FBQUFA=='".into())];
+    t.load(DOC);
+    t.paint();
+    assert_ne!(size(&mut t, "a"), [5.0, 5.0]);
+    assert_eq!(size(&mut t, "n"), [6.0, 6.0]);
+    assert_eq!(size(&mut t, "h"), [7.0, 7.0]);
+    assert_ne!(size(&mut t, "s"), [8.0, 8.0]);
+    assert_eq!(size(&mut t, "u"), [9.0, 9.0]);
+    let errs = t.errors().join("\n");
+    assert_eq!(
+        errs.matches("Refused to apply inline style because it violates the following Content Security Policy directive: \"style-src-elem\"").count(),
+        1,
+        "{errs}"
+    );
+    assert_eq!(
+        errs.matches("Refused to apply inline style because it violates the following Content Security Policy directive: \"style-src-attr\"").count(),
+        1,
+        "{errs}"
+    );
+    // Con `'unsafe-inline'` pasa todo; con solo aviso, tambien, y avisa.
+    for (header, warns) in [("Content-Security-Policy", false), ("Content-Security-Policy-Report-Only", true)] {
+        let mut t = Test::new();
+        let policy = if warns { "style-src 'self'" } else { "style-src 'unsafe-inline'" };
+        t.headers = vec![(header.into(), policy.into())];
+        t.load(DOC);
+        t.paint();
+        assert_eq!(size(&mut t, "a"), [5.0, 5.0], "{header}");
+        assert_eq!(size(&mut t, "s"), [8.0, 8.0], "{header}");
+        assert_eq!(t.errors().iter().any(|e| e.starts_with("[Report Only] Refused to apply inline style")), warns, "{header}");
+    }
+}
+
+/// Con scripts: `setAttribute('style')` y lo que inserta `innerHTML` se juzgan; lo que pone el
+/// CSSOM (`el.style`) no. Un `<style>` insertado sin nonce no se aplica y avisa a la pagina;
+/// con el, si. En un arbol de sombra, igual.
+#[test]
+fn csp_inline_styles_from_scripts() {
+    let mut t = Test::scripted();
+    t.headers = vec![("Content-Security-Policy".into(), "style-src 'nonce-abc'; script-src 'unsafe-inline'".into())];
+    t.load(
+        "<!DOCTYPE html><div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div><div id=f></div><div id=g></div><div id=host></div>\
+         <script>addEventListener('securitypolicyviolation', e => console.log(e.violatedDirective + ' ' + e.blockedURI));\
+         a.setAttribute('style', 'width:5px;height:5px'); b.style.width = '6px'; b.style.height = '6px';\
+         c.innerHTML = '<p id=p style=\"width:7px;height:7px\"></p>'; d.style.cssText = 'width:8px;height:8px';\
+         const s = document.createElement('style'); s.textContent = '#e{width:9px;height:9px}'; document.head.append(s);\
+         const n = document.createElement('style'); n.nonce = 'abc'; n.setAttribute('nonce', 'abc'); n.textContent = '#f{width:10px;height:10px}'; document.head.append(n);\
+         const r = host.attachShadow({mode:'open'}); r.innerHTML = '<style>#x{width:11px;height:11px}</style><div id=x></div><style nonce=abc>#y{width:12px;height:12px}</style><div id=y></div>';\
+         g.style = 'width:13px;height:13px';</script>",
+    );
+    t.tick(10).paint();
+    assert_ne!(size(&mut t, "a"), [5.0, 5.0]);
+    assert_eq!(size(&mut t, "b"), [6.0, 6.0]);
+    assert_ne!(size(&mut t, "p"), [7.0, 7.0]);
+    assert_eq!(size(&mut t, "d"), [8.0, 8.0]);
+    assert_ne!(size(&mut t, "e"), [9.0, 9.0]);
+    assert_eq!(size(&mut t, "f"), [10.0, 10.0]);
+    assert_eq!(size(&mut t, "g"), [13.0, 13.0]);
+    assert_ne!(t.js("const x = host.shadowRoot.getElementById('x').getBoundingClientRect(); x.width + ',' + x.height"), "11,11");
+    assert_eq!(t.js("const y = host.shadowRoot.getElementById('y').getBoundingClientRect(); y.width + ',' + y.height"), "12,12");
+    // Un cambio despues por el CSSOM de un atributo negado si se aplica.
+    t.js("a.style.width = '15px'");
+    t.tick(10).paint();
+    assert_eq!(size(&mut t, "a")[0], 15.0);
+    let mut logs = t.logs();
+    logs.sort_unstable();
+    logs.dedup();
+    assert_eq!(logs, ["style-src-attr inline", "style-src-elem inline"]);
+}

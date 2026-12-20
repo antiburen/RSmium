@@ -75,9 +75,10 @@ pub(crate) fn renderer_headers<N: AsRef<str>, V: AsRef<str>>(all: impl Iterator<
 }
 
 /// Listas de la CSP de una peticion: las de las cabeceras del documento para su destino mas
-/// las que manda el renderer. De los scripts y las hojas de estilo solo cuentan las politicas sin
-/// nonces ni `'strict-dynamic'`: las demas admiten URL que el navegador no puede juzgar (la del
-/// elemento con su nonce; el renderer manda entonces las suyas).
+/// las que manda el renderer. De los scripts solo cuentan las politicas sin nonces ni
+/// `'strict-dynamic'`, y de las hojas de estilo las sin nonces (alli `'strict-dynamic'` no hace
+/// nada): las demas admiten URL que el navegador no puede juzgar (la del elemento con su nonce;
+/// el renderer manda entonces las suyas).
 pub(crate) fn lists(headers: &[String], dest: Destination, from_renderer: Vec<Vec<String>>) -> Vec<Vec<String>> {
     let names = directive(dest);
     let mut out = Vec::new();
@@ -86,7 +87,7 @@ pub(crate) fn lists(headers: &[String], dest: Destination, from_renderer: Vec<Ve
         if matches!(dest, Destination::Script | Destination::Style)
             && list.iter().any(|s| {
                 let s = s.to_ascii_lowercase();
-                s.starts_with("'nonce-") || s == "'strict-dynamic'"
+                s.starts_with("'nonce-") || (s == "'strict-dynamic'" && dest == Destination::Script)
             })
         {
             continue;
@@ -203,6 +204,10 @@ mod tests {
         // Hojas de estilo igual: un `<link nonce>` que la politica admite no se niega aqui.
         let s = vec!["style-src 'nonce-x'".to_string()];
         assert!(lists(&s, Destination::Style, Vec::new()).is_empty());
+        // 'strict-dynamic' no cambia nada en las hojas: el navegador las sigue juzgando.
+        let sd = vec!["default-src 'self' 'strict-dynamic'".to_string()];
+        assert!(!allowed(&lists(&sd, Destination::Style, Vec::new()), &other, &own));
+        assert!(lists(&sd, Destination::Script, Vec::new()).is_empty());
         // Las imagenes no llevan nonce: esa politica las sigue negando.
         let dn = vec!["default-src 'nonce-x'".to_string()];
         assert!(!allowed(&lists(&dn, Destination::Image, Vec::new()), &other, &own));

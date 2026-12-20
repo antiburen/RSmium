@@ -108,6 +108,8 @@ pub(crate) struct Doc {
     pub(crate) csp_policies: Vec<rsm_webapi::CspPolicy>,
     /// Las de `<meta>` que el escaner vio por delante del parser (ver [`Doc::speculate`]).
     scan_csp: Vec<rsm_webapi::CspPolicy>,
+    /// Ultimo texto que el CSSOM puso en el atributo `style` de cada elemento: la CSP no lo rige.
+    style_trusted: HashMap<NodeId, String>,
     /// Elementos cuyo recurso termino: falta avisar a los scripts con `load` o `error`.
     pub(crate) loads: Vec<(NodeId, bool)>,
     /// Ultimo fotograma ofrecido a `requestAnimationFrame`.
@@ -925,6 +927,7 @@ impl Doc {
             csp_report_only,
             csp_policies,
             scan_csp: Vec::new(),
+            style_trusted: HashMap::new(),
             loads: Vec::new(),
             frame_at: None,
             scroll_seen: (0.0, 0.0),
@@ -1003,6 +1006,7 @@ impl Doc {
     }
 
     fn begin(&mut self, host: &mut dyn Host, head: &ResponseHead) {
+        self.sync_style_csp();
         if let Some(r) = head.header("refresh") {
             self.set_refresh(r);
         }
@@ -1229,6 +1233,9 @@ impl Doc {
     /// Un elemento entro en el documento: lo que carga o registra segun su etiqueta.
     /// `scripted` indica que lo inserto (o lo cambio) un script.
     pub(crate) fn element_added(&mut self, host: &mut dyn Host, n: NodeId, scripted: bool) {
+        if self.dom.doc().element(n).is_some_and(|e| e.attr("style").is_some()) {
+            self.check_style_attr(host, n);
+        }
         let doc = self.dom.doc();
         let Some(e) = doc.element(n) else { return };
         if e.namespace != Namespace::Html {
@@ -1261,6 +1268,7 @@ impl Doc {
                     if head && !scripted {
                         // Tambien sin scripts: la CSP rige lo que pide el motor.
                         self.csp_policies.extend(rsm_webapi::CspPolicy::parse_list(&content));
+                        self.sync_style_csp();
                         self.js(move |w| w.add_csp(&content));
                     }
                 } else if e.attr("name").is_some_and(|h| trim(h).eq_ignore_ascii_case("referrer")) {
@@ -1338,7 +1346,10 @@ impl Doc {
                 let css = e.attr("type").is_none_or(|t| matches!(&*trim(t).to_ascii_lowercase(), "" | "text/css"));
                 let text = doc.text_content(n);
                 if css && (!text.trim().is_empty() || self.dom.scripted()) {
-                    let media = e.attr("media").map(str::to_string);
+                    let (media, nonce) = (e.attr("media").map(str::to_string), e.attr("nonce").unwrap_or("").to_string());
+                    if !text.trim().is_empty() && !self.inline_style_allowed(host, false, &nonce, &text) {
+                        return;
+                    }
                     let slot = self.slot(Some(n), None, media.clone());
                     let url: Rc<str> = self.base.as_str().into();
                     let id = self.new_loading(Loading {

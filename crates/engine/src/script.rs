@@ -79,6 +79,9 @@ pub(crate) struct Queue {
     pub removed: bool,
     /// Elementos cuyo texto cambio.
     pub texts: Vec<NodeId>,
+    /// Atributos `style` que cambiaron, en orden: por un script (`None`, lo juzga la CSP) o por el
+    /// CSSOM (con el texto, que no juzga).
+    pub style_attrs: Vec<(NodeId, Option<String>)>,
     /// Controles cuyo valor o marca cambiaron los scripts.
     pub controls: Vec<NodeId>,
     pub focus: Option<Option<NodeId>>,
@@ -972,7 +975,19 @@ impl w::Host for Bridge {
             }
             return;
         }
+        if name == "style" {
+            let mut q = self.q.borrow_mut();
+            if q.style_attrs.len() < MAX_QUEUED {
+                q.style_attrs.push((node, None));
+            }
+        }
         self.view((), |v, _| v.attribute_changed(doc, node, name, old));
+    }
+    fn cssom_style(&mut self, node: NodeId, text: &str) {
+        let mut q = self.q.borrow_mut();
+        if q.style_attrs.len() < MAX_QUEUED {
+            q.style_attrs.push((node, Some(text.into())));
+        }
     }
     fn text_changed(&mut self, doc: &Document, parent: NodeId) {
         self.view((), |v, _| v.text_changed(doc, parent));

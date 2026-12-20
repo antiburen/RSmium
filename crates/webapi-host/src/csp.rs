@@ -138,7 +138,7 @@ impl Policy {
     fn nonce_ok(list: &[String], nonce: &str) -> bool {
         !nonce.is_empty() && list.iter().any(|s| s.strip_prefix("'nonce-").and_then(|x| x.strip_suffix('\'')) == Some(nonce))
     }
-    fn hash_ok(list: &[String], source: &str, host: &mut dyn Host) -> bool {
+    fn hash_ok(list: &[String], source: &str, digest: &mut dyn FnMut(DigestAlgorithm, &[u8]) -> Option<Vec<u8>>) -> bool {
         for s in list {
             let Some(inner) = s.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) else { continue };
             let (alg, want) = match inner.split_once('-') {
@@ -147,7 +147,7 @@ impl Policy {
                 Some(("sha512", v)) => (DigestAlgorithm::Sha512, v),
                 _ => continue,
             };
-            if let Some(h) = host.digest(alg, source.as_bytes()) {
+            if let Some(h) = digest(alg, source.as_bytes()) {
                 let got = base64(&h);
                 let norm = |x: &str| x.replace('-', "+").replace('_', "/").trim_end_matches('=').to_string();
                 if norm(&got) == norm(want) {
@@ -170,11 +170,24 @@ impl Policy {
         if kind == Kind::Element && Self::nonce_ok(list, nonce) {
             return true;
         }
-        if (kind == Kind::Element || Self::has(list, "'unsafe-hashes'")) && Self::hash_ok(list, source, host) {
+        if (kind == Kind::Element || Self::has(list, "'unsafe-hashes'")) && Self::hash_ok(list, source, &mut |a, d| host.digest(a, d)) {
             return true;
         }
         // Con nonce, hash o strict-dynamic, 'unsafe-inline' se ignora.
         Self::has(list, "'unsafe-inline'") && !Self::has_nonce_or_hash(list) && !Self::has(list, "'strict-dynamic'")
+    }
+
+    /// Estilo en linea: un `<style>` (`attr` falso, con su `nonce`) o un atributo `style` (solo
+    /// con hash y `'unsafe-hashes'`). `digest`: el resumen de su texto, para los hashes.
+    pub fn allows_inline_style(&self, attr: bool, nonce: &str, source: &str, digest: &mut dyn FnMut(DigestAlgorithm, &[u8]) -> Option<Vec<u8>>) -> bool {
+        let Some(list) = self.effective(if attr { STYLE_ATTR } else { STYLE }) else { return true };
+        if !attr && Self::nonce_ok(list, nonce) {
+            return true;
+        }
+        if (!attr || Self::has(list, "'unsafe-hashes'")) && Self::hash_ok(list, source, digest) {
+            return true;
+        }
+        Self::has(list, "'unsafe-inline'") && !Self::has_nonce_or_hash(list)
     }
 
     /// Script de un worker: `worker-src`, con `child-src`, `script-src` y `default-src` de respaldo.
@@ -337,6 +350,8 @@ pub const WORKER: &[&str] = &["worker-src", "child-src", "script-src", "default-
 pub const IMG: &[&str] = &["img-src", "default-src"];
 pub const STYLE: &[&str] = &["style-src-elem", "style-src", "default-src"];
 pub const FONT: &[&str] = &["font-src", "default-src"];
+/// Atributos `style`.
+pub const STYLE_ATTR: &[&str] = &["style-src-attr", "style-src", "default-src"];
 
 /// Politicas, fuentes por politica y longitud de fuente que caben en una peticion al
 /// integrador (los topes del mensaje).
@@ -368,6 +383,7 @@ pub fn violation_message(directive: &str, blocked: &str, report_only: bool) -> S
     let prefix = if report_only { "[Report Only] " } else { "" };
     let what = match (directive, blocked) {
         ("script-src-attr", "inline") => "execute inline event handler".to_string(),
+        (d, "inline") if d.starts_with("style-src") => "apply inline style".to_string(),
         (_, "inline") => "execute inline script".to_string(),
         (_, "eval") => "evaluate a string as JavaScript".to_string(),
         ("connect-src", b) => format!("connect to '{b}'"),

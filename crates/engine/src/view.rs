@@ -329,6 +329,9 @@ pub(crate) struct View {
     hidden_since: Option<Instant>,
     /// Hojas de los arboles de sombra.
     shadow: crate::shadow::ShadowSheets,
+    /// Politicas de la CSP que rigen los `<style>` (ver [`View::style_allowed`]); vacio si
+    /// ninguna los restringe.
+    pub(crate) style_csp: Vec<rsm_webapi::CspPolicy>,
     /// Elementos con oyentes de la rueda que pueden cancelarla.
     pub wheel_blockers: Vec<NodeId>,
     /// Destino de la ultima animacion pedida al compositor y cuando acaba.
@@ -399,6 +402,7 @@ impl View {
             glides: Vec::new(),
             hidden_since: (!env.visible).then(Instant::now),
             shadow: Default::default(),
+            style_csp: Vec::new(),
             wheel_blockers: Vec::new(),
             goal: None,
             env,
@@ -578,6 +582,10 @@ impl View {
     /// siguen el camino normal, que sabe esperarlas.
     pub fn install_style(&mut self, doc: &Document, n: NodeId) {
         let Some((text, media, sum)) = Self::style_source(doc, n) else { return };
+        // Lo que la CSP no deja pasar sin mas lo decide el documento, que avisa.
+        if !Self::style_allowed(&self.style_csp, doc.element(n).and_then(|e| e.attr("nonce")).unwrap_or(""), &text) {
+            return;
+        }
         let base = self.shared.base.borrow().as_str().to_string();
         let mut sheet = rsm_css::StyleSheet::parse(&crate::svg::preprocess(&text), Self::parse_options(doc, &base));
         if !sheet.pending_imports().is_empty() || self.slots.iter().any(|s| s.owner == Some(n) && s.loading) {
@@ -595,6 +603,12 @@ impl View {
         let id = self.styles.add_sheet(Rc::new(sheet), rsm_css::Origin::Author);
         self.slots.push(SheetSlot { id: Some(id), loading: false, owner: Some(n), href: None, media, source: Some(sum) });
         self.sheets_changed();
+    }
+    /// Un `<style>` con `nonce` y `text` pasa todas las politicas (tambien las de solo aviso, que
+    /// avisa el documento) sin calcular hashes. Lo que no, lo juzga el documento con hashes y
+    /// avisos; en los arboles de sombra, no se aplica.
+    pub(crate) fn style_allowed(csp: &[rsm_webapi::CspPolicy], nonce: &str, text: &str) -> bool {
+        csp.iter().all(|p| p.allows_inline_style(false, nonce, text, &mut |_, _| None))
     }
     /// La hoja de un `<style>` ya corresponde a su contenido actual.
     pub fn style_is_current(&self, doc: &Document, n: NodeId) -> bool {
@@ -624,7 +638,8 @@ impl View {
             }
         }
         let base = self.shared.base.borrow().as_str().to_string();
-        if let Some((roots, document)) = self.shadow.collect(doc, &base) {
+        let csp = &self.style_csp;
+        if let Some((roots, document)) = self.shadow.collect(doc, &base, &|nonce, text| Self::style_allowed(csp, nonce, text)) {
             for (root, sheets) in roots {
                 self.styles.set_shadow_sheets(root, sheets);
             }

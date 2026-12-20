@@ -1,10 +1,13 @@
 //! CSP de lo que pide el motor, tambien sin scripts: imagenes (`img-src`), hojas de estilo
 //! externas (`style-src-elem`) y fuentes (`font-src`), cuando las pide y cuando las adelanta el
 //! escaner. Lo negado no sale; lo permitido lleva sus listas para que el navegador compruebe cada
-//! redireccion. Las de solo aviso avisan y nunca bloquean.
+//! redireccion. Y el estilo en linea: `<style>` (`style-src-elem`, con nonces y hashes) y
+//! atributos `style` (`style-src-attr`) del parser y de `setAttribute`; los que pone el CSSOM
+//! (`el.style`) no los rige. Las de solo aviso avisan y nunca bloquean.
 
 use super::{Doc, Fetch};
-use crate::host::{ConsoleLevel, Destination, FetchRequest, Host};
+use crate::host::{ConsoleLevel, Destination, FetchRequest, HashAlg, Host};
+use rsm_dom::NodeId;
 use rsm_url::Url;
 use rsm_webapi::{CspDisposition, CspPolicy};
 
@@ -42,22 +45,79 @@ impl Doc {
         if self.csp_policies.is_empty() {
             return true;
         }
+        let doc = self.url.clone();
+        self.judge(host, directive, url.as_str(), |p, _| p.allows_nonced(names, url, &doc, nonce))
+    }
+
+    /// Comprueba `ok` con cada politica y avisa de las que lo niegan (`blocked`: lo negado, una
+    /// URL o `inline`). `false` si alguna que bloquea lo niega.
+    fn judge(&mut self, host: &mut dyn Host, directive: &'static str, blocked: &str, mut ok: impl FnMut(&CspPolicy, &mut dyn Host) -> bool) -> bool {
         let (allowed, notices) = {
-            let verdict = rsm_webapi::csp_evaluate(&self.csp_policies, |p| p.allows_nonced(names, url, &self.url, nonce));
+            let verdict = rsm_webapi::csp_evaluate(&self.csp_policies, |p| ok(p, &mut *host));
             let notices: Vec<(String, bool)> = verdict.violated.iter().map(|p| (p.text().to_string(), p.disposition() == CspDisposition::Report)).collect();
             (verdict.allowed, notices)
         };
         for (original, report_only) in notices {
             if self.dom.scripted() {
-                self.js(|w| w.report_csp(directive, url.as_str(), &original, report_only));
+                self.js(|w| w.report_csp(directive, blocked, &original, report_only));
             } else {
-                let prefix = if report_only { "[Report Only] " } else { "" };
-                let msg =
-                    format!("{prefix}Refused to load '{}' because it violates the following Content Security Policy directive: \"{directive}\".", url.as_str());
-                host.console(ConsoleLevel::Error, &msg, "", 0);
+                host.console(ConsoleLevel::Error, &rsm_webapi::csp_violation_message(directive, blocked, report_only), "", 0);
             }
         }
         allowed
+    }
+
+    /// Un `<style>` (`attr` falso, con su `nonce`) o un atributo `style` con `text` cumple la CSP;
+    /// avisa de lo que no.
+    pub(super) fn inline_style_allowed(&mut self, host: &mut dyn Host, attr: bool, nonce: &str, text: &str) -> bool {
+        if self.csp_policies.is_empty() {
+            return true;
+        }
+        let directive = if attr { "style-src-attr" } else { "style-src-elem" };
+        self.judge(host, directive, "inline", |p, h| {
+            let mut digest = |a: rsm_webapi::DigestAlgorithm, data: &[u8]| {
+                let alg = match a {
+                    rsm_webapi::DigestAlgorithm::Sha256 => HashAlg::Sha256,
+                    rsm_webapi::DigestAlgorithm::Sha384 => HashAlg::Sha384,
+                    rsm_webapi::DigestAlgorithm::Sha512 => HashAlg::Sha512,
+                    _ => return None,
+                };
+                h.digest(alg, data)
+            };
+            p.allows_inline_style(attr, nonce, text, &mut digest)
+        })
+    }
+
+    /// Juzga el atributo `style` actual de `n` (salvo el que puso el CSSOM) y lo aplica o no.
+    pub(super) fn check_style_attr(&mut self, host: &mut dyn Host, n: NodeId) {
+        if !self.csp_policies.iter().any(|p| p.effective(rsm_webapi::CSP_STYLE_ATTR).is_some()) {
+            return;
+        }
+        let text = self.dom.doc().element(n).and_then(|e| e.attr("style")).unwrap_or("").to_string();
+        let blocked = !text.trim().is_empty() && self.style_trusted.get(&n) != Some(&text) && !self.inline_style_allowed(host, true, "", &text);
+        self.view.styles.block_style_attr(n, blocked);
+    }
+
+    /// Cambios del atributo `style` hechos por scripts, en orden (ver `Queue::style_attrs`).
+    pub(crate) fn style_attrs(&mut self, host: &mut dyn Host, changes: Vec<(NodeId, Option<String>)>) {
+        for (n, cssom) in changes {
+            match cssom {
+                Some(text) => {
+                    if self.style_trusted.len() >= 4096 {
+                        self.style_trusted.clear();
+                    }
+                    self.style_trusted.insert(n, text);
+                }
+                None if self.dom.doc().get(n).is_some() => self.check_style_attr(host, n),
+                None => {}
+            }
+        }
+    }
+
+    /// Pasa a la vista las politicas que restringen los `<style>` (para los que instala sola).
+    pub(super) fn sync_style_csp(&mut self) {
+        let restricts = |p: &&CspPolicy| p.effective(rsm_webapi::CSP_STYLE).is_some();
+        self.view.style_csp = self.csp_policies.iter().filter(restricts).cloned().collect();
     }
 
     /// CSP de un recurso que pide el motor: `Err` si lo niega (ya avisado); si no, las listas con

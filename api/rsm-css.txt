@@ -3,6 +3,7 @@ CssRule:: fn child_rules(&self) -> &[CssRule]
 CssRule:: fn css_text(&self) -> String
 StyleEngine:: fn add_sheet(&mut self, sheet: Rc<StyleSheet>, origin: Origin) -> SheetId
 StyleEngine:: fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>)
+StyleEngine:: fn block_style_attr(&mut self, node: NodeId, blocked: bool)
 StyleEngine:: fn computed_style(&mut self, doc: &Document, state: &dyn ElementState, node: NodeId, extra: Option<&Rc<DeclarationBlock>>) -> Option<Rc<ComputedStyle>>
 StyleEngine:: fn device(&self) -> &Device
 StyleEngine:: fn font_faces(&self) -> Vec<Rc<FontFaceRule>>
