@@ -32,7 +32,7 @@ Fases:
   los fallos de carga se recuerdan salvo los que dependen del contexto (`Error::Context`); los recursos
   heredados se comparten entre páginas. El léxico cobra un paso por token y uno por cada 16 bytes, con
   1,5·10⁸ pasos por documento: unas cinco pasadas sobre un archivo de 512 MB.
-- F2, hecha y revisada (con los arreglos de la tercera y la cuarta revisión): `Document::render(página, escala, fuentes)`
+- F2, hecha y revisada (con los arreglos de la tercera, la cuarta y la quinta revisión): `Document::render(página, escala, fuentes)`
   interpreta el contenido y graba una display list de `rsm-gfx` en píxeles de dispositivo (recorte, `/Rotate`
   y escala).
   - Trazados, relleno no nulo y par-impar, trazos con grosor, extremos, uniones y discontinuas, recortes,
@@ -54,7 +54,7 @@ Fases:
     `crates/pdf/tools/gen_nombres.py` a partir de las tablas de pdf.js (Apache 2.0).
   - Contenido opcional (`/OCProperties` con `/OFF`, `/OC` en `BDC` y en XObjects, `/OCMD` con `/P`) y
     apariencias `/AP /N` de las anotaciones (sin las ocultas).
-  - Límites (constantes en `render.rs`): escala 64, lado 32 768 px, 2 M elementos de display list, 200
+  - Límites (constantes en `render.rs`): escala 64, lado 32 768 px, 1 M elementos de display list, 200
     recortes y capas abiertos, 1 M segmentos por trazado, 16 384 teselas por relleno, 32 máscaras suaves por
     página de 4 Mpx y 4 096 anotaciones. Cada pintada tiene su presupuesto (volver a pintar no gasta el del
     documento): `Limits::max_page_steps` (2·10⁸ pasos), `max_page_bytes` (512 MB) y `max_ops_per_page`
@@ -62,14 +62,20 @@ Fases:
     instrucciones PostScript ejecutadas, las esquinas interpoladas), cada color nuevo de una imagen, la carga
     de cada fuente (4 096 pasos más uno por cada 16 bytes del programa), cada `Do` (256 pasos) y lo que
     costará rasterizar lo grabado: un paso por cada 4 píxeles del área de cada relleno, trazo, imagen,
-    tesela, sombreado y máscara, más sus segmentos y los tramos de las discontinuas. Cada tesela de un
+    tesela, sombreado y máscara, más sus segmentos y los tramos de las discontinuas; cada capa de opacidad,
+    mezcla, grupo o máscara suave, por el doble del área del recorte en que se abre (también dentro de las
+    teselas). Cada tesela de un
     patrón se cobra antes de grabarla, por el área que ocupan sus elementos donde cae en la página (las
-    imágenes, el doble); los píxeles de imágenes de más de cuatro componentes, a un paso. Calibrado en release
+    imágenes, el doble); los píxeles de imágenes de más de cuatro componentes, a un paso (y uno por cada
+    cuatro componentes con más de 128 bits por píxel), y cada color recalculado de un espacio caro, a 64
+    más su función. Calibrado en release
     con las sondas de la revisión: lo peor cuesta 1 a 2 s por página entre analizar y rasterizar (20 000
     rellenos de página entera se cortan en ~1 650; un millón de `Do`, hacia los 780 000). La memoria que
-    reserva la pintura (datos, muestras de funciones, RGBA de imágenes y su copia, 64 bytes por elemento
-    de la lista y 8 por punto de sus trazados) va a `max_page_bytes`. Los recursos se buscan sin copiar
-    su categoría, y copiar un objeto directo grande se cobra como uno indirecto. Las fuentes (las
+    reserva la pintura (datos, muestras de funciones, RGBA de imágenes y su copia, los polígonos de las
+    mallas, 312 bytes por elemento de la lista, medidos, y 8 por punto reservado de sus trazados) va a
+    `max_page_bytes`. Los recursos se buscan sin copiar su categoría, copiar un objeto directo grande se
+    cobra como uno indirecto, y los heredados (formularios, patrones y glifos Type3 sin `/Resources`) se
+    comparten sin copiarse. Las fuentes (las
     directas, por sus recursos y su nombre, hasta 64; y sus programas por referencia), los sombreados y el contenido de los
     formularios (hasta 32 MB) se cargan una vez por pintada; las funciones con referencia, una vez por
     documento. Las cachés del documento se vacían al pasar de `Limits::max_cache_bytes` (128 MB).
@@ -79,8 +85,10 @@ Fases:
     tinta.
 - F3, hecha a falta de revisión:
   - Una respuesta `application/pdf` o `text/pdf` (por su `Content-Type`, nunca por olfateo) se abre en el
-    visor (`rsm-renderer`, `pdf_view.rs`) en lugar del motor de páginas. Va a un proceso aparte con clave
-    `pdf` (`SiteKey::for_pdf`): origen opaco, sin scripts y sin compartir proceso con el sitio que lo sirve.
+    visor (`rsm-renderer`, `pdf_view.rs`) en lugar del motor de páginas. Va a un proceso aparte del visor
+    (`SiteKey::for_pdf`), uno por sitio del PDF, sitio de la pestaña y perfil: origen opaco, sin scripts, sin
+    compartir proceso con el sitio que lo sirve ni con PDF de otros sitios incrustados en la misma página.
+    Un proceso del visor solo carga PDF de su sitio, y uno de páginas nunca carga un PDF.
   - Barra con página actual (se escribe el número y Intro; Escape cancela), zoom − y + por escalones del
     25 % al 500 %, Ajustar (al ancho, sin ampliar por encima del 100 %) y Descargar; en ventanas estrechas
     la descarga queda en una flecha y, por debajo de ~370 px, desaparece el grupo de zoom (queda el del
@@ -92,7 +100,10 @@ Fases:
     y con URL http, https, file o data; la descarga es de la pestaña de arriba.
   - Estados: cargando, documento de más de 256 MB, descarga incompleta, protegido con contraseña (aún no se
     pide) y dañado; cada uno con su mensaje y la descarga a mano.
-  - `<embed>`, `<object>` e `<iframe>` con un PDF se abren como marcos con el visor dentro.
+  - `<embed>`, `<object>` e `<iframe>` con un PDF se abren como marcos con el visor dentro. Como en Chrome,
+    el visor es un complemento: lo frena `object-src` (o `default-src`) de quien lo incrusta y no se carga
+    en un documento con `sandbox` ni en un marco con él. Diferencia: `frame-src` se aplica también a
+    `<embed>` y `<object>` (el navegador no distingue el elemento; Chrome solo mira `object-src`).
   - Ajuste «Abrir los PDF en el navegador» (activado por defecto). Desactivado, el PDF se descarga, los
     marcos con PDF se bloquean, `navigator.plugins` y `navigator.mimeTypes` quedan vacíos y
     `pdfViewerEnabled` es false. Activado, se anuncian como Chrome: «PDF Viewer», «Chrome PDF Viewer»,

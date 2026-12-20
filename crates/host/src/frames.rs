@@ -665,7 +665,7 @@ impl Processes {
         let parent_url = pp.ctx.as_ref()?.url.clone();
         let (net, scale, zoom) = (pp.net.clone(), pp.scale, pp.zoom);
         let key = if pdf {
-            SiteKey::for_pdf(&ctx.top_site, net.incognito)
+            SiteKey::for_pdf(&ctx.url, &ctx.top_site, net.incognito)
         } else if inherits_process {
             self.page_key(parent)?.clone()
         } else {
@@ -780,6 +780,17 @@ impl Processes {
                 let pdf = broker::is_pdf_mime(&mime);
                 if pdf && !self.scripts.pdf_viewer {
                     return self.block_frame(id, url.as_str(), "visor de PDF desactivado");
+                }
+                // El visor es un complemento, como en Chrome: rige `object-src` de quien lo
+                // incrusta y no se carga en un documento con `sandbox` (ni en un marco con el).
+                if pdf {
+                    let own = self.pages.get(&parent).and_then(|p| p.ctx.as_ref()).map(|c| c.network_url().unwrap_or_else(|| c.url.clone()));
+                    if !own.is_some_and(|own| embed::object_src_allowed(&parent_csp, &own, &url)) {
+                        return self.block_frame(id, url.as_str(), "object-src");
+                    }
+                    if self.frames.get(&id).is_none_or(|f| f.sandbox & sandbox::ON != 0) {
+                        return self.block_frame(id, url.as_str(), "complemento en un documento con sandbox");
+                    }
                 }
                 let shown = mime.is_empty()
                     || pdf

@@ -2,8 +2,11 @@
 //!
 //! Sin esa opcion no existe: no hay registro en memoria ni se escribe nada. Con ella, cada
 //! peticion que pasa por el intermediario deja una linea JSON en el archivo indicado al
-//! terminar. Nunca se escriben cuerpos (solo su tamano) ni cookies: las cabeceras `Cookie`,
-//! `Authorization`, `Proxy-Authorization` y `Set-Cookie` aparecen con el valor redactado.
+//! terminar. Nunca se escriben cuerpos (solo su tamano) ni secretos: las cabeceras `Cookie`,
+//! `Set-Cookie`, `Authorization` y cualquiera cuyo nombre hable de claves, fichas o sesiones
+//! (`X-Api-Key`, `X-CSRF-Token`...) aparecen con el valor redactado, y en las URL (la pedida,
+//! la final, las del iniciador y las de `Referer` o `Location`) los valores de la consulta
+//! tambien: queda el nombre de cada parametro.
 
 use rsm_net::{Headers, ResponseHead};
 use std::fmt::Write as _;
@@ -17,7 +20,7 @@ use std::time::Instant;
 const MAX_TEXT: usize = 2048;
 /// Cabeceras de una peticion o respuesta que se registran como mucho.
 const MAX_HEADERS: usize = 64;
-const REDACTED: &str = "<redactada>";
+const REDACTED: &str = "<redactado>";
 
 /// Archivo del registro, compartido por los hilos de las peticiones.
 pub struct NetLog {
@@ -44,8 +47,8 @@ impl NetLog {
             log: self.clone(),
             at: Instant::now(),
             method: method.to_string(),
-            url: clip(url),
-            initiator,
+            url: clip(&redact_query(url)),
+            initiator: clip(&redact_query(&initiator)),
             destination,
             request_headers: Vec::new(),
             request_bytes: 0,
@@ -96,12 +99,15 @@ impl Entry {
 
     /// Cabecera de la respuesta.
     pub fn response(&mut self, head: &ResponseHead) {
-        self.status = Some(head.status);
-        if head.url_list.len() > 1 {
-            self.final_url = Some(clip(head.url.as_str()));
-        }
-        self.content_type = clip(head.headers.get("content-type").unwrap_or(""));
-        self.response_headers = redact(head.headers.iter());
+        self.response_parts(head.status, (head.url_list.len() > 1).then(|| head.url.as_str()), &head.headers);
+    }
+
+    /// Estado, URL final (si hubo redirecciones) y cabeceras de la respuesta.
+    fn response_parts(&mut self, status: u16, final_url: Option<&str>, headers: &Headers) {
+        self.status = Some(status);
+        self.final_url = final_url.map(|u| clip(&redact_query(u)));
+        self.content_type = clip(headers.get("content-type").unwrap_or(""));
+        self.response_headers = redact(headers.iter());
     }
 
     /// Bytes del cuerpo recibidos (descomprimidos).
@@ -157,12 +163,62 @@ fn clip(s: &str) -> String {
     s.chars().take(MAX_TEXT).collect()
 }
 
+/// Partes del nombre de una cabecera que delatan un secreto: `X-Api-Key`, `X-CSRF-Token`,
+/// `Proxy-Authorization`, `X-Session-Id`, `Set-Cookie`...
+const SECRET_WORDS: [&str; 9] = ["cookie", "auth", "token", "key", "secret", "session", "csrf", "xsrf", "password"];
+
 fn sensitive(name: &str) -> bool {
-    ["cookie", "cookie2", "set-cookie", "set-cookie2", "authorization", "proxy-authorization"].iter().any(|n| name.eq_ignore_ascii_case(n))
+    let n = name.to_ascii_lowercase();
+    SECRET_WORDS.iter().any(|w| n.contains(w))
+}
+
+/// Cabeceras cuyo valor es una URL: se registran sin los valores de su consulta.
+fn url_valued(name: &str) -> bool {
+    ["referer", "location", "content-location"].iter().any(|n| name.eq_ignore_ascii_case(n))
 }
 
 fn redact<'a>(it: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(String, String)> {
-    it.take(MAX_HEADERS).map(|(n, v)| (clip(n), if sensitive(n) { REDACTED.to_string() } else { clip(v) })).collect()
+    it.take(MAX_HEADERS)
+        .map(|(n, v)| {
+            let v = if sensitive(n) {
+                REDACTED.to_string()
+            } else if url_valued(n) {
+                clip(&redact_query(v))
+            } else {
+                clip(v)
+            };
+            (clip(n), v)
+        })
+        .collect()
+}
+
+/// Cambia el valor de cada parametro de las consultas de un texto (`?a=1&b=2` en una URL o en
+/// varias) por [`REDACTED`], y deja los nombres. La consulta acaba en un `#`, un espacio o el
+/// final del texto.
+fn redact_query(text: &str) -> String {
+    let mut out = String::with_capacity(text.len().min(MAX_TEXT * 2));
+    let mut rest = text;
+    while let Some(q) = rest.find('?') {
+        out.push_str(&rest[..=q]);
+        rest = &rest[q + 1..];
+        let end = rest.find(|c: char| c == '#' || c.is_whitespace()).unwrap_or(rest.len());
+        for (i, pair) in rest[..end].split('&').enumerate() {
+            if i > 0 {
+                out.push('&');
+            }
+            match pair.split_once('=') {
+                Some((name, _)) => {
+                    out.push_str(name);
+                    out.push('=');
+                    out.push_str(REDACTED);
+                }
+                None => out.push_str(pair),
+            }
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn field(s: &mut String, name: &str, value: &str) {
@@ -228,5 +284,62 @@ mod tests {
         assert!(text.contains("\"bloqueada\":\"ORB\""), "{text}");
         assert!(text.contains("x?\\\"q\\\""), "{text}");
         assert!(text.contains("application/x-protobuf"), "{text}");
+    }
+
+    fn line(f: impl FnOnce(&Arc<NetLog>)) -> String {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("rsm-netlog-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("red.jsonl");
+        f(&NetLog::create(&path).unwrap());
+        let text = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        text
+    }
+
+    #[test]
+    fn response_cookies_and_secret_headers_are_redacted() {
+        let text = line(|log| {
+            let mut e = log.begin("GET", "https://a.example/", "pagina 1".into(), "Document".into());
+            let mut h = Headers::new();
+            h.append("X-Api-Key", "secreta-api");
+            h.append("X-CSRF-Token", "secreta-csrf");
+            h.append("X-Goog-AuthUser", "secreta-auth");
+            h.append("Accept", "text/html");
+            e.request(&h, 0);
+            let mut r = Headers::new();
+            r.append("Set-Cookie", "sid=secreta-cookie; Secure");
+            r.append("Set-Cookie", "otra=secreta-cookie2");
+            r.append("X-Session-Id", "secreta-sesion");
+            r.append("Location", "https://b.example/vuelta?code=secreta-code&state=secreto-estado#f");
+            r.append("Content-Type", "text/html");
+            e.response_parts(302, Some("https://b.example/fin?ticket=secreto-ticket"), &r);
+            e.finish();
+        });
+        assert!(!text.contains("secret"), "{text}");
+        assert_eq!(text.matches("[\"set-cookie\",\"<redactado>\"]").count(), 2, "{text}");
+        assert!(text.contains("[\"x-api-key\",\"<redactado>\"]"), "{text}");
+        assert!(text.contains("[\"x-csrf-token\",\"<redactado>\"]"), "{text}");
+        assert!(text.contains("[\"accept\",\"text/html\"]"), "{text}");
+        assert!(text.contains("\"estado\":302"), "{text}");
+        assert!(text.contains("vuelta?code=<redactado>&state=<redactado>#f"), "{text}");
+        assert!(text.contains("\"url_final\":\"https://b.example/fin?ticket=<redactado>\""), "{text}");
+    }
+
+    #[test]
+    fn query_values_are_redacted_but_names_kept() {
+        assert_eq!(redact_query("https://a.example/x?k=1&q&v=&w=a=b#h?z=2"), "https://a.example/x?k=<redactado>&q&v=<redactado>&w=<redactado>#h?z=<redactado>");
+        assert_eq!(redact_query("sin consulta"), "sin consulta");
+        assert_eq!(
+            redact_query("marco 3 pedido por https://a.example/?id=7 https://b.example/?t=9"),
+            "marco 3 pedido por https://a.example/?id=<redactado> https://b.example/?t=<redactado>"
+        );
+        let text = line(|log| {
+            let e = log.begin("GET", "https://a.example/api?key=secreta&token=secreto", "pagina https://a.example/?sid=secreta".into(), "Empty".into());
+            e.finish();
+        });
+        assert!(!text.contains("secret"), "{text}");
+        assert!(text.contains("api?key=<redactado>&token=<redactado>"), "{text}");
     }
 }

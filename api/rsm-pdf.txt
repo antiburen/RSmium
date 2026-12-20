@@ -220,6 +220,7 @@ image: Raster.height: u32
 image: Raster.rgba: Vec<u8>
 image: Raster.width: u32
 image: const COLOR_SLOT_BITS: u32
+image: const COLOR_STEPS: u64
 image: const MAX_COLOR_CACHE: usize
 image: const MAX_OUTPUT_PIXELS: u64
 image: const MAX_SIDE: u32
@@ -332,6 +333,7 @@ render: Rendered.work: (u64, u64)
 render: const AREA_PER_STEP: f64
 render: const DO_STEPS: u64
 render: const FONT_STEPS: u64
+render: const LAYER_WEIGHT: f64
 render: const LIST_ITEM_BYTES: usize
 render: const MAX_ANNOTS: usize
 render: const MAX_DIRECT_FONTS: usize
@@ -352,12 +354,14 @@ shading: Shade::Polys(Vec<(Vec<Point>, Color)>)
 shading: Shading.background: Option<Color>
 shading: Shading.bbox: Option<[f64; 4]>
 shading: Shading.shade: Shade
+shading: const ALLOC_HEADER: usize
 shading: const FUNCTION_SIDE: u32
 shading: const MAX_POLYS: usize
 shading: const MAX_VERTICES: usize
 shading: const PATCH_STEPS: usize
 shading: const STOPS: usize
 shading: enum Shade
+shading: fn polys_bytes(polys: &[(Vec<Point>, Color)]) -> usize
 shading: struct Shading
 use document::{Document, Page}
 use error::Error

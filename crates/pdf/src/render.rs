@@ -24,8 +24,9 @@ use std::sync::Arc;
 pub const MAX_SCALE: f64 = 64.0;
 /// Lado maximo de la pagina pintada, en pixeles.
 pub const MAX_PAGE_SIDE: u32 = 32768;
-/// Elementos de la display list de una pagina (por debajo de lo que acepta su codec).
-pub const MAX_ITEMS: usize = 1 << 21;
+/// Elementos de la display list de una pagina (por debajo de lo que acepta su codec, y de lo
+/// que cabe en `max_page_bytes` a [`LIST_ITEM_BYTES`] cada uno).
+pub const MAX_ITEMS: usize = 1 << 20;
 /// Recortes y capas abiertos a la vez (la pila de `rsm-gfx` es de 256).
 pub const MAX_OPEN: usize = 200;
 /// Segmentos de un trazado.
@@ -54,8 +55,13 @@ pub const MAX_FORM_CACHE: usize = 32 << 20;
 const DASH_SEGMENTS: usize = 1 << 18;
 /// Fuentes directas (diccionario en `/Font`, sin referencia) que se recuerdan por pagina.
 pub const MAX_DIRECT_FONTS: usize = 64;
-/// Memoria que se cobra por elemento de la lista de pintura (sin los puntos de su trazado).
-pub const LIST_ITEM_BYTES: usize = 64;
+/// Veces el area de su recorte que cuesta una capa de opacidad o mezcla (crearla vacia y
+/// componerla), en pixeles que valen como los de un relleno.
+pub const LAYER_WEIGHT: f64 = 2.0;
+/// Memoria que se cobra por elemento de la lista de pintura, sin los puntos de su trazado
+/// (medida): el elemento en una lista que crece al doble, su trazado compartido (`Arc<Path>`) y
+/// sus verbos, con la cabecera del asignador de cada bloque.
+pub const LIST_ITEM_BYTES: usize = 2 * std::mem::size_of::<Item>() + 16 + std::mem::size_of::<Path>() + 8 + 3 * crate::shading::ALLOC_HEADER;
 
 /// Matriz de PDF `[a b c d e f]`.
 type M = [f64; 6];
@@ -155,6 +161,8 @@ struct GState {
     leading: f64,
     rise: f64,
     render_mode: i64,
+    /// Caja en el dispositivo del recorte actual: una capa se rasteriza en toda ella.
+    clip: Rect,
 }
 
 impl GState {
@@ -180,6 +188,7 @@ impl GState {
             leading: 0.0,
             rise: 0.0,
             render_mode: 0,
+            clip: Rect::new(-1e9, -1e9, 2e9, 2e9),
         }
     }
 }
@@ -206,22 +215,37 @@ enum Open {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum ResKey {
     Page,
-    /// El diccionario de recursos indirecto, o el objeto (formulario, patron) que los lleva directos.
-    Obj(Ref),
+    /// El diccionario de recursos indirecto.
+    Res(Ref),
+    /// El objeto (formulario, patron) que lleva sus recursos directos. Distinto de `Res`: un
+    /// formulario puede usar como recursos otro objeto que tiene los suyos directos.
+    Owner(Ref),
 }
 
 /// Clave de los recursos `/Resources` de `owner`: los suyos (por su referencia o la del dueño) o,
 /// si no tiene, los heredados.
 fn res_key(entry: Option<&Object>, owner: Option<Ref>, inherited: Option<ResKey>) -> Option<ResKey> {
     match entry {
-        Some(Object::Ref(r)) => Some(ResKey::Obj(*r)),
-        Some(_) => owner.map(ResKey::Obj),
+        Some(Object::Ref(r)) => Some(ResKey::Res(*r)),
+        Some(_) => owner.map(ResKey::Owner),
         None => inherited,
     }
 }
 
+/// Recursos de un stream hijo (formulario, patron, glifo): los suyos (`own`, ya resueltos) o,
+/// si no tiene, los de `frame` compartidos, sin copiarlos: un formulario sin recursos pintado mil
+/// veces no copia mil veces los de la pagina.
+fn inherit(own: Option<Object>, frame: &Frame) -> Option<Rc<Dict>> {
+    match own {
+        Some(o) => o.as_dict().cloned().map(Rc::new),
+        None => frame.resources.clone(),
+    }
+}
+
 struct Frame {
-    resources: Option<Dict>,
+    /// Recursos del stream; compartidos, no copiados, con los formularios, patrones y glifos que
+    /// los heredan.
+    resources: Option<Rc<Dict>>,
     /// De quien son `resources` (`None`: sin cache de fuentes directas).
     res_key: Option<ResKey>,
     /// Matriz base del stream: la de los patrones que use.
@@ -414,7 +438,7 @@ impl<'a> Painter<'a> {
             }
         }
         let base = self.gs.ctm;
-        self.run(&data, Frame { resources: res, res_key: Some(ResKey::Page), base, uncolored: false })
+        self.run(&data, Frame { resources: res.map(Rc::new), res_key: Some(ResKey::Page), base, uncolored: false })
     }
 
     /// Cierra todo lo que quede abierto (contenido con `q` sin su `Q`).
@@ -467,7 +491,7 @@ impl<'a> Painter<'a> {
 
     /// Memoria de los puntos de un trazado que se graba en la lista.
     fn hold(&self, p: &Path) -> Result<(), Error> {
-        self.doc.budget().decoded(p.points.len() * std::mem::size_of::<Point>())
+        self.doc.budget().decoded(p.points.capacity() * std::mem::size_of::<Point>())
     }
 
     /// Interpreta un stream de contenido.
@@ -498,13 +522,13 @@ impl<'a> Painter<'a> {
                 return Err(Error::Limit("operadores de la pagina"));
             }
             let r = match op {
-                Op::Op(name, args) => self.op(name, &args, res.as_ref(), &frame).and_then(|()| self.doc.charge_functions()),
+                Op::Op(name, args) => self.op(name, &args, res.as_deref(), &frame).and_then(|()| self.doc.charge_functions()),
                 Op::InlineImage(dict, bytes) => {
                     if self.is_hidden() {
                         Ok(())
                     } else {
                         let decoded = self.doc.inline_data(&dict, bytes);
-                        decoded.and_then(|d| self.draw_image_data(&dict, d, res.as_ref(), None))
+                        decoded.and_then(|d| self.draw_image_data(&dict, d, res.as_deref(), None))
                     }
                 }
             };
@@ -759,7 +783,7 @@ impl<'a> Painter<'a> {
                     let area = Path::rect(Rect::new(0.0, 0.0, w as f32, h as f32));
                     let ctm = self.gs.ctm;
                     let alpha = self.gs.fill_alpha;
-                    self.with_blend(alpha, |p| p.paint_shading(&sh, &ctm, area, false))?;
+                    self.with_blend(alpha, |p| p.paint_shading(&sh, &ctm, area, false))??;
                 }
             }
             b"Do" => {
@@ -995,22 +1019,30 @@ impl Painter<'_> {
     fn clip(&mut self, p: Path, rule: FillRule) -> Result<(), Error> {
         self.hold(&p)?;
         if self.push_open(Open::Clip) {
+            self.gs.clip = self.gs.clip.intersect(&p.bounds());
             self.b.push_clip_path(p, rule);
         }
         Ok(())
     }
 
-    /// Pinta con una capa de opacidad o mezcla si hace falta.
-    fn with_blend<R>(&mut self, alpha: f64, f: impl FnOnce(&mut Self) -> R) -> R {
+    /// Cobra una capa que se rasteriza en `region` (en el dispositivo): se crea vacia en toda
+    /// ella y luego se compone sobre lo de debajo.
+    fn charge_layer(&self, region: Rect) -> Result<(), Error> {
+        self.charge(1 + (LAYER_WEIGHT * self.area_px(region) / AREA_PER_STEP) as u64)
+    }
+
+    /// Pinta con una capa de opacidad o mezcla si hace falta, cobrada por el area del recorte.
+    fn with_blend<R>(&mut self, alpha: f64, f: impl FnOnce(&mut Self) -> R) -> Result<R, Error> {
         let layer = alpha < 1.0 || self.gs.blend != BlendMode::Normal;
         if layer {
+            self.charge_layer(self.gs.clip)?;
             self.b.push_layer(alpha.clamp(0.0, 1.0) as f32, self.gs.blend, Vec::new());
         }
         let r = f(self);
         if layer {
             self.b.pop_layer();
         }
-        r
+        Ok(r)
     }
 
     fn fill_current(&mut self, rule: FillRule, res: Option<&Dict>, frame: &Frame) -> Result<(), Error> {
@@ -1042,7 +1074,7 @@ impl Painter<'_> {
         } else {
             self.with_blend(alpha, |s| {
                 s.b.fill_path(p, rule, c);
-            });
+            })?;
         }
         Ok(())
     }
@@ -1088,7 +1120,7 @@ impl Painter<'_> {
         if normal {
             draw(self);
         } else {
-            self.with_blend(alpha, draw);
+            self.with_blend(alpha, draw)?;
         }
         Ok(())
     }
@@ -1185,6 +1217,11 @@ impl Painter<'_> {
         });
         let transfer = m.get("TR").cloned().filter(|t| !doc.resolve(t).is_ok_and(|t| t.is_name("Identity")));
         let sm = Rc::new(SoftMask { group, luminosity, backdrop, transfer, ctm: self.gs.ctm });
+        // La capa del contenido, la de la mascara y su imagen, en el recorte actual.
+        if self.masks < MAX_SOFT_MASKS {
+            self.charge_layer(self.gs.clip)?;
+            self.charge_layer(self.gs.clip)?;
+        }
         if self.masks < MAX_SOFT_MASKS && self.push_open(Open::Masked(sm.clone())) {
             self.masks += 1;
             self.b.push_layer(1.0, BlendMode::Normal, Vec::new());
@@ -1221,7 +1258,7 @@ impl Painter<'_> {
         }
         let group = self.doc.resolve(&m.group).ok();
         let r = match group.as_ref().and_then(Object::as_stream) {
-            Some(s) => sub.draw_form(m.group.as_ref(), s, None, &Frame { resources: None, res_key: None, base: ctm, uncolored: false }),
+            Some(s) => sub.draw_form(m.group.as_ref(), s, &Frame { resources: None, res_key: None, base: ctm, uncolored: false }),
             None => Ok(()),
         };
         sub.close_all();
@@ -1319,7 +1356,7 @@ impl Painter<'_> {
                         if !hidden && finite(&trm) {
                             if font.type3.is_some() {
                                 if fill || clip {
-                                    self.type3_glyph(&font, code, &trm, res, frame)?;
+                                    self.type3_glyph(&font, code, &trm, frame)?;
                                 }
                             } else if (fill || stroke || clip)
                                 && let Some(o) = font.outline(code)
@@ -1374,7 +1411,7 @@ impl Painter<'_> {
         Ok(())
     }
 
-    fn type3_glyph(&mut self, font: &PdfFont, code: u8, trm: &M, res: Option<&Dict>, frame: &Frame) -> Result<(), Error> {
+    fn type3_glyph(&mut self, font: &PdfFont, code: u8, trm: &M, frame: &Frame) -> Result<(), Error> {
         let Some(t3) = &font.type3 else { return Ok(()) };
         let Some(Some(name)) = t3.names.get(code as usize) else { return Ok(()) };
         let Some(proc_) = t3.procs.get(&String::from_utf8_lossy(name)) else { return Ok(()) };
@@ -1390,10 +1427,7 @@ impl Painter<'_> {
         if !finite(&ctm) {
             return Ok(());
         }
-        let resources = match &t3.resources {
-            Some(r) => self.doc.resolve(r)?.as_dict().cloned(),
-            None => res.cloned(),
-        };
+        let resources = inherit(t3.resources.as_ref().map(|r| self.doc.resolve(r)).transpose()?, frame);
         let key = res_key(t3.resources.as_ref(), None, frame.res_key);
         self.save()?;
         self.gs.ctm = ctm;
@@ -1474,7 +1508,7 @@ impl Painter<'_> {
                 let data = self.doc.stream_data(s)?;
                 self.draw_image_data(&s.dict, data, res, if is_mask { None } else { r })
             }
-            Some(b"Form") => self.draw_form(r, s, res, frame),
+            Some(b"Form") => self.draw_form(r, s, frame),
             _ => Ok(()),
         }
     }
@@ -1491,7 +1525,7 @@ impl Painter<'_> {
             s.b.push_transform(to_t(&m));
             s.b.draw_image(img, Rect::new(0.0, 0.0, 1.0, 1.0), ImageQuality::High);
             s.b.pop_transform();
-        });
+        })?;
         Ok(())
     }
 
@@ -1524,7 +1558,7 @@ impl Painter<'_> {
         Ok(())
     }
 
-    fn draw_form(&mut self, r: Option<Ref>, s: &crate::object::Stream, res: Option<&Dict>, frame: &Frame) -> Result<(), Error> {
+    fn draw_form(&mut self, r: Option<Ref>, s: &crate::object::Stream, frame: &Frame) -> Result<(), Error> {
         if self.forms.len() >= self.doc.limits().max_form_depth {
             return Err(Error::Syntax("formularios anidados de mas", 0));
         }
@@ -1547,10 +1581,7 @@ impl Painter<'_> {
                 d
             }
         };
-        let form_res = match self.doc.get_key(d, "Resources")? {
-            Some(o) => o.as_dict().cloned(),
-            None => res.cloned(),
-        };
+        let form_res = inherit(self.doc.get_key(d, "Resources")?, frame);
         let key = res_key(d.get("Resources"), r, frame.res_key);
         let group = self.doc.get_key(d, "Group")?.and_then(|g| g.as_dict().cloned());
         let ctm = concat(&matrix, &self.gs.ctm);
@@ -1565,7 +1596,11 @@ impl Painter<'_> {
         }
         // Grupo de transparencia: la opacidad y la mezcla se aplican al grupo entero.
         let transparency = group.as_ref().is_some_and(|g| g.name("S") == Some(b"Transparency"));
-        if transparency && (self.gs.fill_alpha < 1.0 || self.gs.blend != BlendMode::Normal) && self.push_open(Open::Layer) {
+        let group_layer = transparency && (self.gs.fill_alpha < 1.0 || self.gs.blend != BlendMode::Normal);
+        if group_layer {
+            self.charge_layer(self.gs.clip)?;
+        }
+        if group_layer && self.push_open(Open::Layer) {
             self.b.push_layer(self.gs.fill_alpha as f32, self.gs.blend, Vec::new());
             self.gs.fill_alpha = 1.0;
             self.gs.stroke_alpha = 1.0;
@@ -1686,12 +1721,12 @@ impl Painter<'_> {
             Some(2) => {
                 let Some(sh) = d.get("Shading") else { return Ok(()) };
                 let Some(sh) = self.shading(sh, res)? else { return Ok(()) };
-                self.with_blend(alpha, |s| s.paint_shading(&sh, &to_dev, area, rule == FillRule::EvenOdd))?;
+                self.with_blend(alpha, |s| s.paint_shading(&sh, &to_dev, area, rule == FillRule::EvenOdd))??;
                 Ok(())
             }
             Some(1) => {
                 let Some(s) = o.as_stream() else { return Ok(()) };
-                self.paint_tiling(pref, s, &to_dev, area, rule, pc, alpha, res, frame)
+                self.paint_tiling(pref, s, &to_dev, area, rule, pc, alpha, frame)
             }
             _ => Ok(()),
         }
@@ -1707,7 +1742,6 @@ impl Painter<'_> {
         rule: FillRule,
         pc: &PaintColor,
         alpha: f64,
-        res: Option<&Dict>,
         frame: &Frame,
     ) -> Result<(), Error> {
         let d = &s.dict;
@@ -1742,10 +1776,7 @@ impl Painter<'_> {
         }
         // La celda se pinta una vez, en el dispositivo, para la tesela (0, 0).
         let data = self.doc.stream_bytes(s)?;
-        let cell_res = match self.doc.get_key(d, "Resources")? {
-            Some(o) => o.as_dict().cloned(),
-            None => res.cloned(),
-        };
+        let cell_res = inherit(self.doc.get_key(d, "Resources")?, frame);
         let key = res_key(d.get("Resources"), pref, frame.res_key);
         let mut sub = Painter::new(self.doc, self.fonts, *to_dev, self.size);
         sub.ops = self.ops;
@@ -1778,8 +1809,11 @@ impl Painter<'_> {
         if cell.items.is_empty() {
             return Ok(());
         }
-        self.b.push_clip_path(area, rule);
         let layer = alpha < 1.0 || self.gs.blend != BlendMode::Normal;
+        if layer {
+            self.charge_layer(self.gs.clip.intersect(&area.bounds()))?;
+        }
+        self.b.push_clip_path(area, rule);
         if layer {
             self.b.push_layer(alpha as f32, self.gs.blend, Vec::new());
         }
@@ -1834,19 +1868,25 @@ impl Painter<'_> {
 
 /// Coste fijo de una copia de los elementos de una celda de patron (uno por elemento mas los
 /// puntos de sus trazados) y la caja en el dispositivo de cada uno que pinta, recortada a `cell`,
-/// con su peso (las imagenes cuentan doble, como al pintarlas fuera de un patron). Los glifos no
-/// se copian a las teselas.
+/// con su peso (las imagenes cuentan doble, como al pintarlas fuera de un patron, y las capas
+/// [`LAYER_WEIGHT`] veces la caja del recorte en que se abren). Los glifos no se copian a las
+/// teselas.
 fn cell_boxes(items: &[Item], cell: &Rect) -> (u64, Vec<(Rect, u64)>) {
     let mut stack = vec![Transform::IDENTITY];
+    let mut clips = vec![*cell];
     let mut fixed = 0u64;
     let mut boxes = Vec::new();
     for it in items {
         let top = *stack.last().expect("nunca vacia");
+        let clip = *clips.last().expect("nunca vacia");
         match it {
             Item::Glyphs { .. } => continue,
             Item::PushTransform(t) => stack.push(top.pre(t)),
             Item::PopTransform if stack.len() > 1 => {
                 stack.pop();
+            }
+            Item::PopClip if clips.len() > 1 => {
+                clips.pop();
             }
             _ => {}
         }
@@ -1854,13 +1894,24 @@ fn cell_boxes(items: &[Item], cell: &Rect) -> (u64, Vec<(Rect, u64)>) {
         if let Item::FillPath { path, .. } | Item::StrokePath { path, .. } | Item::PushClipPath(path, _) = it {
             fixed += path.points.len() as u64;
         }
-        // Un recorte se rasteriza como un relleno; un trazo, con su grosor.
+        // Un recorte se rasteriza como un relleno; un trazo, con su grosor; una capa, en todo el
+        // recorte en que se abre.
         let b = match it {
             Item::PushClipPath(path, _) => Some(path.bounds()),
+            Item::PushClipRect(r) | Item::PushClipRoundedRect(r, _) => Some(*r),
+            Item::PushLayer { .. } => {
+                if !clip.is_empty() && clip.is_finite() {
+                    boxes.push((clip, LAYER_WEIGHT as u64));
+                }
+                None
+            }
             _ => it.bounds(),
         };
         if let Some(b) = b {
             let b = top.map_rect(&b).intersect(cell);
+            if matches!(it, Item::PushClipPath(..) | Item::PushClipRect(_) | Item::PushClipRoundedRect(..)) {
+                clips.push(b.intersect(&clip));
+            }
             if !b.is_empty() && b.is_finite() {
                 boxes.push((b, if matches!(it, Item::Image { .. }) { 2 } else { 1 }));
             }
@@ -1933,8 +1984,27 @@ impl Painter<'_> {
         self.save()?;
         self.gs.ctm = concat(&a_m, &self.page_ctm);
         let base = self.gs.ctm;
-        let r = self.draw_form(form_ref, s, None, &Frame { resources: None, res_key: None, base, uncolored: false });
+        let r = self.draw_form(form_ref, s, &Frame { resources: None, res_key: None, base, uncolored: false });
         self.restore();
         r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inherited_resources_are_shared() {
+        let mut d = Dict::default();
+        d.0.push((b"Junk".to_vec(), Object::Array(vec![Object::Int(0); 1000])));
+        let frame = Frame { resources: Some(Rc::new(d)), res_key: Some(ResKey::Page), base: IDENTITY, uncolored: false };
+        // Sin recursos propios, los mismos (no una copia).
+        let inherited = inherit(None, &frame).unwrap();
+        assert!(Rc::ptr_eq(&inherited, frame.resources.as_ref().unwrap()));
+        // Con los suyos, esos.
+        let own = inherit(Some(Object::Dict(Dict::default())), &frame).unwrap();
+        assert!(own.0.is_empty());
+        assert!(inherit(Some(Object::Null), &frame).is_none());
     }
 }

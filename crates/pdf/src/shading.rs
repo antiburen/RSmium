@@ -160,7 +160,10 @@ impl Shading {
             4..=7 => {
                 let s = o.as_stream().ok_or(Error::Syntax("malla sin stream", 0))?;
                 let data = doc.stream_bytes(s)?;
-                Shade::Polys(mesh(doc, &d, kind, &data, &cs, func.as_ref())?)
+                let polys = mesh(doc, &d, kind, &data, &cs, func.as_ref())?;
+                // Lo que ocupan, que se guarda mientras dure la pagina.
+                doc.budget().decoded(polys_bytes(&polys))?;
+                Shade::Polys(polys)
             }
             _ => return Err(Error::Unsupported("tipo de sombreado")),
         };
@@ -386,6 +389,15 @@ fn mesh(doc: &Document, d: &Dict, kind: i64, data: &[u8], cs: &ColorSpace, f: Op
     doc.budget().steps(steps + polys.len() as u64)?;
     Ok(polys)
 }
+
+/// Memoria de los poligonos de una malla: cada uno, su entrada, sus puntos y la cabecera del
+/// asignador.
+pub fn polys_bytes(polys: &[(Vec<Point>, Color)]) -> usize {
+    polys.iter().map(|(p, _)| std::mem::size_of::<(Vec<Point>, Color)>() + p.capacity() * std::mem::size_of::<Point>() + ALLOC_HEADER).sum()
+}
+
+/// Lo que el asignador anade a cada bloque, como poco.
+pub const ALLOC_HEADER: usize = 16;
 
 fn triangle(t: &[Vtx], out: &mut Vec<(Vec<Point>, Color)>) {
     // El tope de poligonos lo pone `split`.

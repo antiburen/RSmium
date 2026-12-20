@@ -22,6 +22,9 @@ pub const MAX_SIDE: u32 = 32768;
 pub const MAX_COLOR_CACHE: usize = 65536;
 /// Casillas de la cache de colores de correspondencia directa: `1 << COLOR_SLOT_BITS`.
 pub const COLOR_SLOT_BITS: u32 = 16;
+/// Pasos que cuesta cada color calculado de un espacio caro, ademas de su funcion: leer las
+/// componentes, escalarlas y guardar el resultado (medido con DeviceN de 16 tintas).
+pub const COLOR_STEPS: u64 = 64;
 
 /// Imagen RGBA8 sin premultiplicar.
 #[derive(Clone, Debug, PartialEq)]
@@ -269,8 +272,8 @@ fn samples(doc: &Document, data: &[u8], w: u32, h: u32, f: u32, bpc: u32, cs: &C
     // componentes (de 8 bits como mucho) la clave cabe en un entero de 128 bits y la cache es
     // de correspondencia directa: cada clave tiene una casilla y una colision solo obliga a
     // calcular otra vez el color, que se cobra. Con mas, un mapa con la lista de valores. Con
-    // mas de cuatro componentes cada pixel se cobra entero (un paso): leerlos y buscar su
-    // color ya cuesta lo suyo.
+    // mas de cuatro componentes cada pixel se cobra entero (un paso) y, sin clave de 128 bits,
+    // un paso por cada cuatro componentes: leerlos, buscar su lista y compararla cuesta lo suyo.
     let bits = if bpc == 16 { 8 } else { bpc as usize };
     let packed = n * bits <= 128;
     let mut slots: Vec<(u128, [u8; 3], bool)> = Vec::new();
@@ -281,7 +284,8 @@ fn samples(doc: &Document, data: &[u8], w: u32, h: u32, f: u32, bpc: u32, cs: &C
         let y = oy * fu;
         let line = data.get(y * row_bytes..).unwrap_or(&[]);
         if !fast && lut.is_none() && n > 4 {
-            doc.budget().steps(ow as u64)?;
+            let per_pixel = if packed { 1 } else { (n as u64).div_ceil(4) };
+            doc.budget().steps(ow as u64 * per_pixel)?;
         }
         for ox in 0..ow {
             let x = ox * fu;
@@ -298,9 +302,17 @@ fn samples(doc: &Document, data: &[u8], w: u32, h: u32, f: u32, bpc: u32, cs: &C
                     }
                 }
             } else {
-                let mut br = BitReader { data: line, pos: x * n * bpc as usize };
-                for r in raw.iter_mut() {
-                    *r = if bpc == 16 { br.read(16) >> 8 } else { br.read(bpc) };
+                if bpc == 8 {
+                    // Un byte por componente: sin leer bit a bit.
+                    let i = x * n;
+                    for (k, r) in raw.iter_mut().enumerate() {
+                        *r = line.get(i + k).copied().unwrap_or(0) as u32;
+                    }
+                } else {
+                    let mut br = BitReader { data: line, pos: x * n * bpc as usize };
+                    for r in raw.iter_mut() {
+                        *r = if bpc == 16 { br.read(16) >> 8 } else { br.read(bpc) };
+                    }
                 }
                 if let Some(l) = &lut {
                     l[raw[0] as usize]
@@ -318,7 +330,7 @@ fn samples(doc: &Document, data: &[u8], w: u32, h: u32, f: u32, bpc: u32, cs: &C
                             let c = cs.to_rgb(&comps).map(to8);
                             // Cada color calculado se cobra: lo que cueste su funcion y su entrada.
                             doc.charge_functions()?;
-                            doc.budget().steps(8)?;
+                            doc.budget().steps(COLOR_STEPS)?;
                             if packed {
                                 if slots.is_empty() {
                                     slots = vec![(0, [0; 3], false); 1 << COLOR_SLOT_BITS];

@@ -1437,6 +1437,85 @@ fn pdf_embeds_open_in_their_own_viewer_process() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
+/// Cada PDF va al visor de su propio sitio: dos PDF de sitios distintos en la misma pagina no
+/// comparten proceso (un PDF hostil no convive con el extracto del banco), y el mismo sitio
+/// tampoco comparte el visor de otra pestana de otro sitio.
+#[test]
+fn pdf_viewers_are_split_by_the_pdf_site() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    a.page_with("/doc.pdf", "Content-Type: application/pdf\r\n", &pdf_doc());
+    b.page_with("/doc.pdf", "Content-Type: application/pdf\r\n", &pdf_doc());
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>dos</title><body style='margin:0'>
+            <embed src='/doc.pdf' style='display:block;width:300px;height:100px'>
+            <embed src='{}' style='display:block;width:300px;height:100px'>",
+            b.url("/doc.pdf")
+        ),
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net, &a.url("/"));
+    let ok = pump(&mut p, &mut seen, Duration::from_secs(40), |p, _| p.frame_pages(page).len() == 2);
+    assert!(ok, "marcos: {:?}; consola: {:#?}", p.frame_pages(page), p.console(page));
+    let frames: Vec<_> = p.frame_pages(page).iter().map(|f| f.0).collect();
+    let keys: Vec<SiteKey> = frames.iter().map(|&f| p.page_key(f).unwrap().clone()).collect();
+    assert!(keys.iter().all(|k| k.is_pdf()), "{keys:?}");
+    assert_ne!(keys[0], keys[1]);
+    assert_ne!(p.page_pid(frames[0]), p.page_pid(frames[1]));
+    // La clave lleva los dos sitios: el del PDF y el de la pestana.
+    let top = rsm_url::Site::from_url(&Url::parse(&a.url("/")).unwrap());
+    let bpdf = Url::parse(&b.url("/doc.pdf")).unwrap();
+    assert!(keys.contains(&SiteKey::for_pdf(&bpdf, &top, true)), "{keys:?}");
+    let other = rsm_url::Site::from_url(&bpdf);
+    assert_ne!(SiteKey::for_pdf(&bpdf, &top, false), SiteKey::for_pdf(&bpdf, &other, false));
+    assert_ne!(SiteKey::for_pdf(&bpdf, &top, false), SiteKey::for_pdf(&bpdf, &top, true));
+    p.close_page(page);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// El visor de PDF es un complemento, como en Chrome: lo frena `object-src` (o `default-src`)
+/// de quien lo incrusta, aunque `frame-src` lo deje, y no se carga en un documento con `sandbox`.
+#[test]
+fn pdf_embeds_obey_object_src_and_sandbox() {
+    let a = Site::start("127.0.0.1");
+    a.page_with("/doc.pdf", "Content-Type: application/pdf\r\n", &pdf_doc());
+    let embed = "<embed src='/doc.pdf' style='display:block;width:300px;height:100px'>";
+    a.page_with("/none", "Content-Security-Policy: frame-src *; object-src 'none'\r\n", &format!("<!DOCTYPE html><title>t</title>{embed}"));
+    a.page_with(
+        "/default",
+        "Content-Security-Policy: default-src 'none'; frame-src *; style-src 'unsafe-inline'\r\n",
+        &format!("<!DOCTYPE html><title>t</title>{embed}"),
+    );
+    a.page_with("/self", "Content-Security-Policy: object-src 'self'\r\n", &format!("<!DOCTYPE html><title>t</title>{embed}"));
+    a.page(
+        "/caja",
+        &format!(
+            "<!DOCTYPE html><title>t</title><iframe sandbox='allow-same-origin' srcdoc=\"<embed src='{}' style='width:200px;height:100px'>\"></iframe>",
+            a.url("/doc.pdf")
+        ),
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let pdf_frames = |p: &Processes, page| p.frame_pages(page).iter().filter(|f| p.page_key(f.0).is_some_and(|k| k.is_pdf())).count();
+    for (path, why) in [("/none", "object-src"), ("/default", "object-src"), ("/caja", "complemento en un documento con sandbox")] {
+        let mut seen = Seen::default();
+        let page = load(&mut p, &net, &a.url(path));
+        let blocked = pump(&mut p, &mut seen, Duration::from_secs(30), |p, _| p.console(page).iter().any(|m| m.contains(why)));
+        assert!(blocked, "{path}: {:#?}", p.console(page));
+        assert_eq!(pdf_frames(&p, page), 0, "{path}");
+        p.close_page(page);
+    }
+    // Lo que la politica admite, se carga.
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net, &a.url("/self"));
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), |p, _| pdf_frames(p, page) == 1), "{:#?}", p.console(page));
+    p.close_page(page);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
 /// Un PDF solo se carga en un proceso del visor, y un proceso del visor solo carga PDF: si la
 /// clave de la pagina y el tipo de la respuesta no casan, el navegador no empieza el documento.
 #[test]
@@ -1453,7 +1532,7 @@ fn pdf_and_viewer_processes_do_not_mix() {
     };
     let site = rsm_url::Site::from_url(&pdf.url);
     let normal = page(&mut p, SiteKey::for_url(&pdf.url, true));
-    let viewer = page(&mut p, SiteKey::for_pdf(&site, true));
+    let viewer = page(&mut p, SiteKey::for_pdf(&pdf.url, &site, true));
     assert_eq!(p.load_document(normal, &pdf, String::new(), 1), None);
     assert_eq!(p.load_document(viewer, &html, String::new(), 1), None);
     // Lo que casa, si.

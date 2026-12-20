@@ -8,6 +8,8 @@
 //! - `frame-src` (o `child-src`, o `default-src`) de la `Content-Security-Policy` del
 //!   documento que incrusta ([`frame_src_allowed`]). Solo cuentan las cabeceras, y
 //!   la politica que hereda un documento `about:srcdoc` o `data:`.
+//! - `object-src` (o `default-src`) para un PDF en un marco, que muestra el visor como un
+//!   complemento ([`object_src_allowed`]).
 //!
 //! No soportado: `frame-src` en un `<meta>`, la directiva `sandbox`, `report-uri`/`report-to`, `Content-Security-Policy-Report-Only` y
 //! `ALLOW-FROM` de `X-Frame-Options` (obsoleto: se ignora, como en Chrome).
@@ -157,6 +159,23 @@ pub fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool {
     true
 }
 
+/// `object-src` (o `default-src`) de las politicas del documento que incrusta admite mostrar
+/// `target` con el visor de PDF. Como en Chrome, el visor es un complemento: un PDF en un marco
+/// (`<embed>`, `<object>` o `<iframe>`) cumple tambien esta directiva.
+pub fn object_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool {
+    for header in policies {
+        for policy in header.split(',') {
+            let sources = ["object-src", "default-src"].iter().find_map(|d| directive(policy, d));
+            if let Some(sources) = sources
+                && !sources.iter().any(|s| source_matches(s, target, own))
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,5 +261,22 @@ mod tests {
         assert!(frame_src_allowed(&p("frame-src data:"), &own, &u("data:text/html,x")));
         // Una fuente sin esquema no baja de `https` a `http`.
         assert!(!frame_src_allowed(&p("frame-src pagos.example"), &own, &u("http://pagos.example/")));
+    }
+
+    #[test]
+    fn object_src() {
+        let own = u("https://tienda.example/carro");
+        let p = |v: &str| vec![v.to_string()];
+        let pdf = u("https://docs.example/a.pdf");
+        assert!(object_src_allowed(&[], &own, &pdf));
+        assert!(!object_src_allowed(&p("object-src 'none'"), &own, &pdf));
+        assert!(object_src_allowed(&p("object-src docs.example"), &own, &pdf));
+        // Sin `object-src` vale `default-src`; `frame-src` y `child-src` no cuentan.
+        assert!(!object_src_allowed(&p("default-src 'self'"), &own, &pdf));
+        assert!(object_src_allowed(&p("default-src 'self'; object-src *"), &own, &pdf));
+        assert!(object_src_allowed(&p("frame-src 'none'; child-src 'none'"), &own, &pdf));
+        // Varias politicas: deben admitirlo todas.
+        assert!(!object_src_allowed(&["object-src *".into(), "object-src 'self'".into()], &own, &pdf));
+        assert!(!object_src_allowed(&p("object-src *, object-src 'none'"), &own, &pdf));
     }
 }

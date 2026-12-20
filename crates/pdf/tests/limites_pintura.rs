@@ -913,6 +913,10 @@ fn wide_devicen_pixels_are_charged() {
     let r = render(cheap_devicen(5, 512));
     assert!(r.error.is_none(), "{:?}", r.error);
     assert!(r.work.0 >= 512 * 512, "{:?}", r.work);
+    // Con 32 (mas de 128 bits por pixel), uno por cada cuatro.
+    let r = render(cheap_devicen(32, 256));
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert!(r.work.0 >= 256 * 256 * 8, "{:?}", r.work);
     // Con cuatro, no.
     let r = render(cheap_devicen(4, 512));
     assert!(r.work.0 < 512 * 512 / 4, "{:?}", r.work);
@@ -1082,7 +1086,7 @@ fn operators_are_calibrated() {
 
 #[test]
 fn tiles_never_overflow_the_list() {
-    // Celda de 600 000 rellenos diminutos y 16 teselas en la pagina: la lista se corta antes de
+    // Celda de 400 000 rellenos diminutos y 16 teselas en la pagina: la lista se corta antes de
     // grabar la tesela que no cabe.
     let pdf = doc_with(
         b"/Pattern cs /P scn 0 0 100 100 re f",
@@ -1092,10 +1096,236 @@ fn tiles_never_overflow_the_list() {
         &[stream(
             10,
             "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Matrix [25 0 0 25 0 0] /Filter /FlateDecode",
-            &z(&b"0 0 0.01 0.01 re f\n".repeat(600_000)),
+            &z(&b"0 0 0.01 0.01 re f\n".repeat(400_000)),
         )],
     );
     let r = render(pdf);
     assert_eq!(r.error, Some(Error::Limit("elementos de la pagina")));
     assert!(r.list.items.len() <= rsm_pdf::render::MAX_ITEMS, "{}", r.list.items.len());
+}
+
+// --- Quinta revision ---
+
+const ALPHA_RES: &str = "/ExtGState << /G << /ca 0.5 /BM /Multiply >> >>";
+
+#[test]
+fn layers_are_charged_by_their_clip() {
+    // Rellenos diminutos con opacidad a 8 pixeles por punto: cada uno abre una capa del tamano
+    // del recorte (la pagina, 640 000 pixeles).
+    let content = format!("/G gs\n{}", "0 0 1 1 re f\n".repeat(2000));
+    let r = render_with(doc_with(content.as_bytes(), ALPHA_RES, "", &[], &[]), Limits::default(), 8.0);
+    assert_eq!(r.error, Some(BUDGET));
+    assert!(fills(&r) < 1000, "{}", fills(&r));
+    // Con un recorte de un punto, las capas son pequenas.
+    let content = format!("0 0 1 1 re W n /G gs\n{}", "0 0 1 1 re f\n".repeat(2000));
+    let r = render_with(doc_with(content.as_bytes(), ALPHA_RES, "", &[], &[]), Limits::default(), 8.0);
+    assert!(r.error.is_none(), "{:?}", r.error);
+}
+
+#[test]
+fn layers_in_tiles_are_charged() {
+    // Celda de 10 x 10 puntos (80 x 80 pixeles) con mil capas, en cien teselas.
+    let cell = format!("/G gs\n{}", "0 0 0.001 0.001 re f\n".repeat(1000));
+    let pdf = doc_with(
+        b"/Pattern cs /P scn 0 0 100 100 re f",
+        "/Pattern << /P 10 0 R >>",
+        "",
+        &[],
+        &[stream(
+            10,
+            &format!(
+                "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Matrix [10 0 0 10 0 0] /Resources << {ALPHA_RES} >> /Filter /FlateDecode"
+            ),
+            &z(cell.as_bytes()),
+        )],
+    );
+    assert_eq!(render_with(pdf, Limits::default(), 8.0).error, Some(BUDGET));
+}
+
+#[test]
+fn group_and_pattern_layers_are_charged() {
+    let area = 640_000.0 * rsm_pdf::render::LAYER_WEIGHT / rsm_pdf::render::AREA_PER_STEP;
+    let steps = |content: &[u8], res: &str, streams: &[Strm]| {
+        let r = render_with(doc_with(content, res, "", &[], streams), Limits::default(), 8.0);
+        assert!(r.error.is_none(), "{:?}", r.error);
+        r.work.0 as f64
+    };
+    // Formulario con grupo de transparencia pintado con opacidad: una capa del tamano de su caja.
+    let form = stream(10, "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency >>", b"0 0 1 1 re f");
+    let res = format!("{ALPHA_RES} /XObject << /X 10 0 R >>");
+    let diff = steps(b"/G gs /X Do", &res, std::slice::from_ref(&form)) - steps(b"/X Do", &res, std::slice::from_ref(&form));
+    assert!(diff >= area, "{diff}");
+    // Patron con opacidad: una capa en la zona que rellena.
+    let pat = stream(11, "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] /XStep 50 /YStep 50", b"0 0 1 1 re f");
+    let res = format!("{ALPHA_RES} /Pattern << /P 11 0 R >>");
+    let fill = b"/Pattern cs /P scn 0 0 100 100 re f";
+    let diff = steps(&[b"/G gs ".as_slice(), fill].concat(), &res, std::slice::from_ref(&pat)) - steps(fill, &res, std::slice::from_ref(&pat));
+    assert!(diff >= area, "{diff}");
+    // Mascara suave: la capa del contenido y la de la mascara, ademas de rasterizarla.
+    let masked = steps(b"/M gs 0 0 1 1 re f", MASK_RES, &[mask_group(b"")]);
+    assert!(masked >= 640_000.0 / rsm_pdf::render::AREA_PER_STEP + 2.0 * area, "{masked}");
+}
+
+#[test]
+fn resource_entries_are_copied_with_charge() {
+    // Una entrada directa grande: cada `BDC` que la nombra la copia y se cobra (sin contenido
+    // opcional apagado no se mira mas).
+    let junk = "0 ".repeat(100_000);
+    let res = format!("/Properties << /P << /Type /OCG /Name (x) /Junk [{junk}] >> >>");
+    let bytes = |n: usize| render(doc_with(&b"/OC /P BDC EMC\n".repeat(n), &res, "", &[], &[])).work.1;
+    let diff = bytes(20) - bytes(10);
+    let copy = 100_000 * std::mem::size_of::<Object>() as u64;
+    assert!(diff >= 10 * copy, "{diff}");
+}
+
+/// Fuentes directas de prueba: una TrueType con programa (pinta) y una Type1 estandar sin
+/// fuentes del sistema (no pinta nada).
+const TT: &str = "<< /Type /Font /Subtype /TrueType /BaseFont /T /FirstChar 65 /LastChar 66 /Widths [600 600] /FontDescriptor 11 0 R >>";
+const STD: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+
+fn fonts_page(content: &[u8], res: &str, forms: &[(u32, String, &[u8])], objs: &[Obj]) -> Rendered {
+    let mut all = vec![obj(11, "<< /Type /FontDescriptor /FontName /T /Flags 32 /FontFile2 12 0 R >>")];
+    all.extend_from_slice(objs);
+    let mut streams = vec![stream(12, "/Filter /FlateDecode", &z(&common::fonts::truetype()))];
+    for (n, d, c) in forms {
+        streams.push(stream(*n, &format!("/Type /XObject /Subtype /Form /BBox [0 0 100 100] {d}"), c));
+    }
+    render(doc_with(content, res, "", &all, &streams))
+}
+
+const TEXT: &[u8] = b"BT /F 10 Tf 10 10 Td (A) Tj ET";
+
+#[test]
+fn forms_with_direct_fonts_paint_their_own() {
+    // Dos formularios con una /F directa distinta cada uno, y la pagina con otra: cada uno pinta
+    // con la suya aunque se llamen igual.
+    let r = fonts_page(
+        &[TEXT, b" /X Do /Y Do /X Do"].concat(),
+        &format!("/Font << /F {STD} >> /XObject << /X 20 0 R /Y 21 0 R >>"),
+        &[(20, format!("/Resources << /Font << /F {TT} >> >>"), TEXT), (21, format!("/Resources << /Font << /F {STD} >> >>"), TEXT)],
+        &[],
+    );
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(fills(&r), 2);
+}
+
+#[test]
+fn resources_borrowed_from_another_object_are_not_its_own() {
+    // `Y` usa como recursos el objeto de `X` (que lleva sus recursos directos, no una /Font):
+    // no ve la fuente directa de `X`.
+    let r = fonts_page(
+        b"/X Do /Y Do",
+        "/XObject << /X 20 0 R /Y 21 0 R >>",
+        &[(20, format!("/Resources << /Font << /F {TT} >> >>"), TEXT), (21, "/Resources 20 0 R".into(), TEXT)],
+        &[],
+    );
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(fills(&r), 1);
+}
+
+#[test]
+fn direct_fonts_of_shared_and_inherited_resources_load_once() {
+    let font = rsm_pdf::render::FONT_STEPS;
+    // Recursos indirectos con una fuente directa, en un formulario pintado cien veces.
+    let r = fonts_page(
+        &b"/X Do\n".repeat(100),
+        "/XObject << /X 20 0 R >>",
+        &[(20, "/Resources 30 0 R".into(), TEXT)],
+        &[obj(30, &format!("<< /Font << /F {TT} >> >>"))],
+    );
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(fills(&r), 100);
+    assert!(r.work.0 < 50 * font, "{:?}", r.work);
+    // Un formulario sin recursos hereda los de la pagina, y su fuente directa.
+    let r = fonts_page(&b"/X Do\n".repeat(100), &format!("/Font << /F {TT} >> /XObject << /X 20 0 R >>"), &[(20, String::new(), TEXT)], &[]);
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(fills(&r), 100);
+    assert!(r.work.0 < 50 * font, "{:?}", r.work);
+}
+
+/// Imagen DeviceN de `n` tintas de 8 bits, `w` x `h`, con estos pixeles y una funcion que da
+/// la primera tinta como gris.
+fn devicen_pixels(n: usize, w: usize, h: usize, px: &[u8]) -> Vec<u8> {
+    let domain = "0 1 ".repeat(n);
+    let f = format!("{{ {}}}", "pop ".repeat(n - 1));
+    let names: String = (0..n).map(|i| format!("/t{i} ")).collect();
+    let dict = format!(
+        "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace [/DeviceN [{names}] /DeviceGray 11 0 R] /BitsPerComponent 8 /Filter /FlateDecode"
+    );
+    doc_with(
+        b"100 0 0 100 0 0 cm /I Do",
+        "/XObject << /I 10 0 R >>",
+        "",
+        &[],
+        &[stream(10, &dict, &z(px)), stream(11, &format!("/FunctionType 4 /Domain [{domain}] /Range [0 1] /Filter /FlateDecode"), &z(f.as_bytes()))],
+    )
+}
+
+#[test]
+fn devicen_colors_in_the_same_slot_stay_apart() {
+    // Con 16 tintas, estos dos colores caen en la misma casilla (sus mitades de 64 bits dan el
+    // mismo xor): negro y blanco, alternos.
+    let (a, mut b) = ([0u8; 16], [0u8; 16]);
+    b[0] = 255;
+    b[8] = 255;
+    let px: Vec<u8> = (0..4).flat_map(|i| if i % 2 == 0 { a } else { b }).collect();
+    let p = common::raster::raster(render(devicen_pixels(16, 4, 1, &px)));
+    assert_eq!(p.rendered.error, None);
+    let gray = |x: u32| p.rgb(x, 50).0;
+    assert!(gray(12) < 16 && gray(62) < 16, "{} {}", gray(12), gray(62));
+    assert!(gray(37) > 240 && gray(87) > 240, "{} {}", gray(37), gray(87));
+}
+
+#[test]
+fn wide_devicen_color_cache_is_capped() {
+    // 32 tintas: la cache es un mapa con tope. Dos pasadas por mas colores que el tope: en la
+    // segunda, los que no cupieron se calculan (y cobran) otra vez.
+    let max = rsm_pdf::image::MAX_COLOR_CACHE;
+    let distinct = max + 1000;
+    let (w, h) = (4096, (2 * distinct).div_ceil(4096));
+    let color = |c: usize| {
+        let mut p = [0u8; 32];
+        p[..3].copy_from_slice(&[c as u8, (c >> 8) as u8, (c >> 16) as u8]);
+        p
+    };
+    let image = |second: &dyn Fn(usize) -> usize| {
+        let px: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                color(if i < distinct {
+                    i
+                } else if i < 2 * distinct {
+                    second(i - distinct)
+                } else {
+                    0
+                })
+            })
+            .collect();
+        let r = render(devicen_pixels(32, w, h, &px));
+        assert!(r.error.is_none(), "{:?}", r.error);
+        r.work.0
+    };
+    // Segunda pasada igual que la primera, o toda de un color ya guardado.
+    let again = image(&|c| c);
+    let cached = image(&|_| 0);
+    assert!(again - cached >= 1000 * rsm_pdf::image::COLOR_STEPS, "{again} {cached}");
+}
+
+#[test]
+fn mesh_polygons_are_charged() {
+    // Malla de 128 x 128 vertices: unos 32 000 triangulos.
+    let side = 128usize;
+    let dict = format!("/ShadingType 5 /ColorSpace /DeviceGray /BitsPerCoordinate 8 /BitsPerComponent 8 /VerticesPerRow {side} /Decode [0 100 0 100 0 1]");
+    let data: Vec<u8> = (0..side * side).flat_map(|i| [(i % side * 2) as u8, (i / side * 2) as u8, (i % 256) as u8]).collect();
+    let doc = objects(&[], &[stream(10, &dict, &data)], Limits::default());
+    let before = doc.work().1;
+    let sh = Shading::parse(&doc, &r(10), None).unwrap();
+    let Shade::Polys(polys) = &sh.shade else { panic!("sin poligonos") };
+    let n = polys.len();
+    assert!(n > 30_000, "{n}");
+    assert!(doc.work().1 - before >= rsm_pdf::shading::polys_bytes(polys) as u64, "{}", doc.work().1 - before);
+    // Pintarlo graba los poligonos: cada uno, un elemento y sus puntos.
+    let bytes = |content: &[u8]| render(doc_with(content, "/Shading << /S 10 0 R >>", "", &[], &[stream(10, &dict, &data)])).work.1;
+    let diff = bytes(b"/S sh /S sh") - bytes(b"/S sh");
+    let per = (rsm_pdf::render::LIST_ITEM_BYTES + 3 * 8) as u64;
+    assert!(diff >= n as u64 * per, "{diff} {}", n as u64 * per);
 }
