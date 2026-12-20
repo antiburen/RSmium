@@ -663,7 +663,12 @@ fn backgrounds_and_gradients() {
         ("background-image: radial-gradient(circle 10%, red, blue)", "background-image", "none"),
         ("background-image: linear-gradient(red blue)", "background-image", "none"),
         ("background-image: image-set('a.png' 1x, 'b.png' 2x)", "background-image", "url(\"a.png\")"),
-        ("background-image: image-set(url(a.avif) type('image/avif'), url(a.png) type('image/png'))", "background-image", "url(\"a.png\")"),
+        ("background-image: image-set(url(a.jxl) type('image/jxl'), url(a.png) type('image/png'))", "background-image", "url(\"a.png\")"),
+        (
+            "background-image: image-set(url(a.jxl) type('image/jxl'), url(a.avif) type('image/avif'), url(a.png) type('image/png'))",
+            "background-image",
+            "url(\"a.avif\")",
+        ),
     ]);
 }
 

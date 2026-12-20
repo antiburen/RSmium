@@ -359,6 +359,10 @@ impl Decoder<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn cdef_filter(&mut self, src: &[Rows], plane: usize, r: usize, c: usize, pri: i32, sec: i32, damping: i32, dir: usize) {
+        // Sin intensidad, la suma es cero y la muestra no cambia.
+        if pri == 0 && sec == 0 {
+            return;
+        }
         let coeff_shift = self.bit_depth as i32 - 8;
         let (sx, sy) = self.sub(plane);
         let x0 = (c * MI_SIZE) >> sx;
@@ -366,43 +370,56 @@ impl Decoder<'_> {
         let w = 8 >> sx;
         let h = 8 >> sy;
         let src = &src[plane];
-        let (mi_rows, mi_cols) = (self.mi_rows as isize, self.mi_cols as isize);
-        let get = |i: usize, j: usize, d: usize, k: usize, sign: isize| -> Option<i32> {
-            let y = (y0 + i) as isize + sign * isize::from(CDEF_DIRECTIONS[d][k][0]);
-            let x = (x0 + j) as isize + sign * isize::from(CDEF_DIRECTIONS[d][k][1]);
-            if y < 0 || x < 0 {
-                return None;
+        // Las muestras del bloque y dos de margen. Las que no existen (fuera de la trama) no cuentan
+        // ni para la suma ni para el minimo y el maximo: valen `LARGE`, que `constrain` deja en
+        // cero (la diferencia supera `threshold << adj`, menor que 2^11 con muestras de 12 bits) y
+        // que nunca es el minimo; para el maximo se descarta aparte.
+        const LARGE: i32 = 1 << 14;
+        const S: usize = 12;
+        let mut buf = [LARGE; S * S];
+        for i in 0..h + 4 {
+            let y = (y0 + i) as isize - 2;
+            if y < 0 || ((y as usize) << sy) >> MI_SIZE_LOG2 >= self.mi_rows {
+                continue;
             }
-            let cr = (y << sy) >> MI_SIZE_LOG2;
-            let cc = (x << sx) >> MI_SIZE_LOG2;
-            if cr < mi_rows && cc < mi_cols { Some(src.get(x as usize, y as usize)) } else { None }
-        };
+            for j in 0..w + 4 {
+                let x = (x0 + j) as isize - 2;
+                if x >= 0 && ((x as usize) << sx) >> MI_SIZE_LOG2 < self.mi_cols {
+                    buf[i * S + j] = src.get(x as usize, y as usize);
+                }
+            }
+        }
+        let adj = |t: i32| if t == 0 { 0 } else { (damping - floor_log2(t)).max(0) };
+        let (pri_adj, sec_adj) = (adj(pri), adj(sec));
         let taps = ((pri >> coeff_shift) & 1) as usize;
+        let off = |d: usize, k: usize| isize::from(CDEF_DIRECTIONS[d][k][0]) * S as isize + isize::from(CDEF_DIRECTIONS[d][k][1]);
+        let po = [off(dir, 0), off(dir, 1)];
+        let so = [[off((dir + 2) & 7, 0), off((dir + 6) & 7, 0)], [off((dir + 2) & 7, 1), off((dir + 6) & 7, 1)]];
+        let (pt, st) = (CDEF_PRI_TAPS[taps], CDEF_SEC_TAPS[taps]);
+        let p = &mut self.cur[plane];
         for i in 0..h {
             for j in 0..w {
-                let mut sum = 0;
-                let x = src.get(x0 + j, y0 + i);
-                let mut max = x;
-                let mut min = x;
+                let c = ((i + 2) * S + j + 2) as isize;
+                let x = buf[c as usize];
+                let (mut sum, mut max, mut min) = (0, x, x);
+                let mut tap = |o: isize, t: i32, threshold: i32, a: i32| {
+                    let v = buf[(c + o) as usize];
+                    sum += t * constrain(v - x, threshold, a);
+                    if v != LARGE {
+                        max = max.max(v);
+                    }
+                    min = min.min(v);
+                };
                 for k in 0..2 {
-                    for sign in [-1isize, 1] {
-                        if let Some(p) = get(i, j, dir, k, sign) {
-                            sum += CDEF_PRI_TAPS[taps][k] * constrain(p - x, pri, damping);
-                            max = max.max(p);
-                            min = min.min(p);
-                        }
-                        for off in [-2isize, 2] {
-                            let d = ((dir as isize + off) & 7) as usize;
-                            if let Some(s) = get(i, j, d, k, sign) {
-                                sum += CDEF_SEC_TAPS[taps][k] * constrain(s - x, sec, damping);
-                                max = max.max(s);
-                                min = min.min(s);
-                            }
-                        }
+                    tap(po[k], pt[k], pri, pri_adj);
+                    tap(-po[k], pt[k], pri, pri_adj);
+                    for &o in &so[k] {
+                        tap(o, st[k], sec, sec_adj);
+                        tap(-o, st[k], sec, sec_adj);
                     }
                 }
                 let v = x + ((8 + sum - i32::from(sum < 0)) >> 4);
-                self.cur[plane].set(x0 + j, y0 + i, v.clamp(min, max));
+                p.set(x0 + j, y0 + i, v.clamp(min, max));
             }
         }
     }
@@ -441,33 +458,29 @@ impl Decoder<'_> {
     /// (solo lee las suyas) y de las filas desbloqueadas guardadas en `saved`.
     pub(crate) fn loop_restoration(&mut self, saved: &[Saved]) {
         let mut cur = std::mem::take(&mut self.cur);
+        let mut scratch = LrScratch::default();
         let fh = self.h.frame_height as usize;
         let fw = self.h.frame_width as usize;
         for plane in 0..self.num_planes {
             if self.h.frame_restoration_type[plane] == RESTORE_NONE {
                 continue;
             }
-            let (_, sy) = self.sub(plane);
+            let (sx, sy) = self.sub(plane);
             let unit = 64 >> sy;
             let off = 8 >> sy;
             let plane_h = crate::decode::round2(fh, sy);
+            let plane_w = crate::decode::round2(fw, sx);
             let mut start = 0;
             let mut s = 0;
             while start < plane_h {
                 let end = ((s + 1) * unit - off).min(plane_h);
                 let p = &cur[plane];
                 let stripe = Rows { first: start, stride: p.stride, data: p.data[start * p.stride..end * p.stride].to_vec() };
-                // Filas de luma (en unidades de 4) cuyo trozo de este plano cae en la franja.
-                let mut row = (start << sy) / MI_SIZE;
-                while row * MI_SIZE < fh && (row * MI_SIZE) >> sy < end {
-                    if (row * MI_SIZE) >> sy >= start {
-                        let mut x = 0;
-                        while x < fw {
-                            self.lr_block(&stripe, &saved[plane], &mut cur[plane], plane, row, x >> MI_SIZE_LOG2);
-                            x += MI_SIZE;
-                        }
-                    }
-                    row += 1;
+                // Trozos de 32 columnas: las unidades de restauracion miden 32 o mas y empiezan en
+                // multiplos de 32, asi que cada trozo cae en una sola.
+                for x in (0..plane_w).step_by(32) {
+                    let w = 32.min(plane_w - x);
+                    self.lr_region(&stripe, &saved[plane], &mut cur[plane], plane, x, w, s, &mut scratch);
                 }
                 start = end;
                 s += 1;
@@ -476,117 +489,124 @@ impl Decoder<'_> {
         self.cur = cur;
     }
 
+    /// Restaura las filas de la franja `stripe` (todas las de `rows`) en las columnas `x..x + w`,
+    /// dentro de una unidad: copia la fuente con tres de margen (`get_source_sample`) y filtra.
     #[allow(clippy::too_many_arguments)]
-    fn lr_block(&self, rows: &Rows, saved: &Saved, out: &mut Plane, plane: usize, row: usize, col: usize) {
+    fn lr_region(&self, rows: &Rows, saved: &Saved, out: &mut Plane, plane: usize, x: usize, w: usize, stripe: usize, t: &mut LrScratch) {
         let (sx, sy) = self.sub(plane);
-        let luma_y = row * MI_SIZE;
-        let stripe = (luma_y + 8) / 64;
+        let y = rows.first;
+        let h = rows.data.len() / rows.stride;
         let stripe_start = ((stripe * 64) as isize - 8) >> sy;
         let stripe_end = stripe_start + (64 >> sy) - 1;
         let unit = self.h.loop_restoration_size[plane];
         let unit_rows = self.lr_rows[plane];
         let unit_cols = self.lr_cols[plane];
-        let unit_row = (unit_rows - 1).min(((row * MI_SIZE + 8) >> sy) / unit);
-        let unit_col = (unit_cols - 1).min(((col * MI_SIZE) >> sx) / unit);
-        let plane_end_x = crate::decode::round2(self.h.frame_width as usize, sx) as isize - 1;
-        let plane_end_y = crate::decode::round2(self.h.frame_height as usize, sy) as isize - 1;
-        let x = (col * MI_SIZE) >> sx;
-        let y = (row * MI_SIZE) >> sy;
-        let w = ((MI_SIZE >> sx) as isize).min(plane_end_x - x as isize + 1);
-        let h = ((MI_SIZE >> sy) as isize).min(plane_end_y - y as isize + 1);
-        if w <= 0 || h <= 0 {
+        let unit_row = (unit_rows - 1).min(((stripe * 64) >> sy) / unit);
+        let unit_col = (unit_cols - 1).min(x / unit);
+        let u = &self.lr[plane][unit_row * unit_cols + unit_col];
+        let kind = usize::from(u.kind);
+        if kind != RESTORE_WIENER && kind != RESTORE_SGRPROJ {
             return;
         }
-        let (w, h) = (w as usize, h as usize);
-        let u = &self.lr[plane][unit_row * unit_cols + unit_col];
+        let plane_end_x = crate::decode::round2(self.h.frame_width as usize, sx) as isize - 1;
+        let plane_end_y = crate::decode::round2(self.h.frame_height as usize, sy) as isize - 1;
         let src = Source { cur: saved, cdef: rows, end_x: plane_end_x, end_y: plane_end_y, stripe_start, stripe_end };
-        let max = (1i32 << self.bit_depth) - 1;
-        match usize::from(u.kind) {
-            RESTORE_WIENER => {
-                let round0: u32 = if self.bit_depth == 12 { 5 } else { 3 };
-                let round1: u32 = if self.bit_depth == 12 { 9 } else { 11 };
-                let coef = |c: &[i32; 3]| {
-                    let mut f = [0i32; 7];
-                    f[3] = 128;
-                    for i in 0..3 {
-                        f[i] = c[i];
-                        f[6 - i] = c[i];
-                        f[3] -= 2 * c[i];
-                    }
-                    f
-                };
-                let vfilter = coef(&u.wiener[0]);
-                let hfilter = coef(&u.wiener[1]);
-                let bd = self.bit_depth;
-                let offset = 1i32 << (bd + FILTER_BITS as u32 - round0 - 1);
-                let limit = (1i32 << (bd + 1 + FILTER_BITS as u32 - round0)) - 1;
-                let mut inter = [[0i32; 4]; 10];
-                for r in 0..h + 6 {
-                    for c in 0..w {
-                        let mut s = 0;
-                        for t in 0..7 {
-                            s += hfilter[t] * src.sample(x as isize + c as isize + t as isize - 3, y as isize + r as isize - 3);
-                        }
-                        let v = round2(s, round0);
-                        inter[r][c] = v.clamp(-offset, limit - offset);
-                    }
-                }
-                for r in 0..h {
-                    for c in 0..w {
-                        let mut s = 0;
-                        for t in 0..7 {
-                            s += vfilter[t] * inter[r + t][c];
-                        }
-                        out.set(x + c, y + r, round2(s, round1).clamp(0, max));
-                    }
-                }
+        // Fuente con 3 de margen: lo que leen Wiener (7 tomas) y la autoguiada (radio 2 y 1 mas).
+        let bw = w + 6;
+        t.buf.clear();
+        for i in 0..h + 6 {
+            for j in 0..bw {
+                t.buf.push(src.sample((x + j) as isize - 3, (y + i) as isize - 3));
             }
-            RESTORE_SGRPROJ => {
-                let set = usize::from(u.sgr_set);
-                let flt0 = self.box_filter(&src, x, y, w, h, set, 0);
-                let flt1 = self.box_filter(&src, x, y, w, h, set, 1);
-                let w0 = i64::from(u.sgr_xqd[0]);
-                let w1 = i64::from(u.sgr_xqd[1]);
-                let w2 = (1i64 << SGRPROJ_PRJ_BITS) - w0 - w1;
-                let r0 = SGR_PARAMS[set][0];
-                let r1 = SGR_PARAMS[set][2];
-                for i in 0..h {
-                    for j in 0..w {
-                        let uu = i64::from(rows.get(x + j, y + i)) << SGRPROJ_RST_BITS;
-                        let mut v = w1 * uu;
-                        v += if r0 != 0 { w0 * flt0[i][j] } else { w0 * uu };
-                        v += if r1 != 0 { w2 * flt1[i][j] } else { w2 * uu };
-                        let s = round2_64(v, (SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS) as u32);
-                        out.set(x + j, y + i, s.clamp(0, i64::from(max)) as i32);
-                    }
-                }
-            }
-            _ => {}
         }
+        let buf = &t.buf;
+        let max = (1i32 << self.bit_depth) - 1;
+        if kind == RESTORE_WIENER {
+            let round0: u32 = if self.bit_depth == 12 { 5 } else { 3 };
+            let round1: u32 = if self.bit_depth == 12 { 9 } else { 11 };
+            let coef = |c: &[i32; 3]| {
+                let mut f = [0i32; 7];
+                f[3] = 128;
+                for i in 0..3 {
+                    f[i] = c[i];
+                    f[6 - i] = c[i];
+                    f[3] -= 2 * c[i];
+                }
+                f
+            };
+            let vfilter = coef(&u.wiener[0]);
+            let hfilter = coef(&u.wiener[1]);
+            let bd = self.bit_depth;
+            let offset = 1i32 << (bd + FILTER_BITS as u32 - round0 - 1);
+            let limit = (1i32 << (bd + 1 + FILTER_BITS as u32 - round0)) - 1;
+            t.inter.clear();
+            for r in 0..h + 6 {
+                let line = &buf[r * bw..(r + 1) * bw];
+                for c in 0..w {
+                    let s: i32 = (0..7).map(|k| hfilter[k] * line[c + k]).sum();
+                    t.inter.push(round2(s, round0).clamp(-offset, limit - offset));
+                }
+            }
+            for r in 0..h {
+                for c in 0..w {
+                    let s: i32 = (0..7).map(|k| vfilter[k] * t.inter[(r + k) * w + c]).sum();
+                    out.set(x + c, y + r, round2(s, round1).clamp(0, max));
+                }
+            }
+            return;
+        }
+        let set = usize::from(u.sgr_set);
+        let w0 = i64::from(u.sgr_xqd[0]);
+        let w1 = i64::from(u.sgr_xqd[1]);
+        let w2 = (1i64 << SGRPROJ_PRJ_BITS) - w0 - w1;
+        let r0 = SGR_PARAMS[set][0];
+        let r1 = SGR_PARAMS[set][2];
+        let mut flt0 = std::mem::take(&mut t.flt0);
+        let mut flt1 = std::mem::take(&mut t.flt1);
+        self.box_filter(t, w, h, set, 0, &mut flt0);
+        self.box_filter(t, w, h, set, 1, &mut flt1);
+        let buf = &t.buf;
+        for i in 0..h {
+            for j in 0..w {
+                let uu = i64::from(buf[(i + 3) * bw + j + 3]) << SGRPROJ_RST_BITS;
+                let mut v = w1 * uu;
+                v += if r0 != 0 { w0 * flt0[i * w + j] } else { w0 * uu };
+                v += if r1 != 0 { w2 * flt1[i * w + j] } else { w2 * uu };
+                let s = round2_64(v, (SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS) as u32);
+                out.set(x + j, y + i, s.clamp(0, i64::from(max)) as i32);
+            }
+        }
+        (t.flt0, t.flt1) = (flt0, flt1);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn box_filter(&self, src: &Source<'_>, x: usize, y: usize, w: usize, h: usize, set: usize, pass: usize) -> [[i64; 4]; 4] {
-        let mut f = [[0i64; 4]; 4];
-        let r = SGR_PARAMS[set][pass * 2] as isize;
+    /// Filtro de caja de la autoguiada (7.17.3) sobre la fuente con margen de `t.buf` (ancho
+    /// `w + 6`): deja en `f` las `w * h` salidas, o nada si el radio del paso es 0.
+    fn box_filter(&self, t: &mut LrScratch, w: usize, h: usize, set: usize, pass: usize, f: &mut Vec<i64>) {
+        f.clear();
+        let r = SGR_PARAMS[set][pass * 2] as usize;
         if r == 0 {
-            return f;
+            return;
         }
+        let bw = w + 6;
         let eps = i64::from(SGR_PARAMS[set][pass * 2 + 1]);
         let bd = self.bit_depth;
         let n = ((2 * r + 1) * (2 * r + 1)) as i64;
         let n2e = n * n * eps;
         let s = ((1i64 << SGRPROJ_MTABLE_BITS) + n2e / 2) / n2e;
         let one_over_n = ((1i64 << SGRPROJ_RECIP_BITS) + n / 2) / n;
-        let mut a_arr = [[0i64; 6]; 6];
-        let mut b_arr = [[0i64; 6]; 6];
-        for i in -1..(h as isize + 1) {
-            for j in -1..(w as isize + 1) {
+        // A y B en (h + 2) x (w + 2) posiciones, de la fila y columna -1 a h y w.
+        let aw = w + 2;
+        t.a.clear();
+        t.b.clear();
+        for i in 0..h + 2 {
+            for j in 0..aw {
+                // Centro en la fuente: (i - 1 + 3, j - 1 + 3).
+                let (ci, cj) = (i + 2, j + 2);
                 let mut a = 0i64;
                 let mut b = 0i64;
-                for dy in -r..=r {
-                    for dx in -r..=r {
-                        let c = i64::from(src.sample(x as isize + j + dx, y as isize + i + dy));
+                for yy in ci - r..=ci + r {
+                    for &c in &t.buf[yy * bw + cj - r..=yy * bw + cj + r] {
+                        let c = i64::from(c);
                         a += c * c;
                         b += c;
                     }
@@ -603,8 +623,8 @@ impl Decoder<'_> {
                     ((z << SGRPROJ_SGR_BITS) + (z / 2)) / (z + 1)
                 };
                 let b2 = ((1i64 << SGRPROJ_SGR_BITS) - a2) * b * one_over_n;
-                a_arr[(i + 1) as usize][(j + 1) as usize] = a2;
-                b_arr[(i + 1) as usize][(j + 1) as usize] = round2_64(b2, SGRPROJ_RECIP_BITS as u32);
+                t.a.push(a2);
+                t.b.push(round2_64(b2, SGRPROJ_RECIP_BITS as u32));
             }
         }
         for i in 0..h {
@@ -612,33 +632,44 @@ impl Decoder<'_> {
             for j in 0..w {
                 let mut a = 0i64;
                 let mut b = 0i64;
-                for dy in -1isize..=1 {
-                    for dx in -1isize..=1 {
+                for dy in 0..3 {
+                    for dx in 0..3 {
                         let weight = if pass == 0 {
-                            if ((i as isize + dy) & 1) != 0 { if dx == 0 { 6 } else { 5 } } else { 0 }
-                        } else if dx == 0 || dy == 0 {
+                            if (i + dy + 1) & 1 != 0 { if dx == 1 { 6 } else { 5 } } else { 0 }
+                        } else if dx == 1 || dy == 1 {
                             4
                         } else {
                             3
                         };
-                        let (ii, jj) = ((i as isize + dy + 1) as usize, (j as isize + dx + 1) as usize);
-                        a += weight * a_arr[ii][jj];
-                        b += weight * b_arr[ii][jj];
+                        let k = (i + dy) * aw + j + dx;
+                        a += weight * t.a[k];
+                        b += weight * t.b[k];
                     }
                 }
-                let v = a * i64::from(src.cdef.get(x + j, y + i)) + b;
-                f[i][j] = round2_64(v, (SGRPROJ_SGR_BITS + shift - SGRPROJ_RST_BITS) as u32);
+                let v = a * i64::from(t.buf[(i + 3) * bw + j + 3]) + b;
+                f.push(round2_64(v, (SGRPROJ_SGR_BITS + shift - SGRPROJ_RST_BITS) as u32));
             }
         }
-        f
     }
 }
 
-fn constrain(diff: i32, threshold: i32, damping: i32) -> i32 {
+/// Memoria de trabajo de la restauracion, reutilizada entre regiones.
+#[derive(Default)]
+struct LrScratch {
+    buf: Vec<i32>,
+    inter: Vec<i32>,
+    a: Vec<i64>,
+    b: Vec<i64>,
+    flt0: Vec<i64>,
+    flt1: Vec<i64>,
+}
+
+/// `constrain()` con `adj = Max(0, damping - FloorLog2(threshold))` ya calculado.
+#[inline]
+fn constrain(diff: i32, threshold: i32, adj: i32) -> i32 {
     if threshold == 0 {
         return 0;
     }
-    let adj = (damping - floor_log2(threshold)).max(0);
     let mag = (threshold - (diff.abs() >> adj)).clamp(0, diff.abs());
     if diff < 0 { -mag } else { mag }
 }
@@ -651,7 +682,7 @@ pub(crate) struct Rows {
 }
 
 impl Rows {
-    #[inline]
+    #[inline(always)]
     fn get(&self, x: usize, y: usize) -> i32 {
         i32::from(self.data[(y - self.first) * self.stride + x])
     }
@@ -671,7 +702,7 @@ pub(crate) struct Saved {
 }
 
 impl Saved {
-    #[inline]
+    #[inline(always)]
     fn get(&self, x: usize, y: usize) -> i32 {
         let k = (y + self.off + 2) / self.unit;
         let row = (k - 1) * 4 + (y + self.off + 2 - k * self.unit);

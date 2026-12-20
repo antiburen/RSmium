@@ -925,3 +925,66 @@ fn intrabc_copies_decoded_samples() {
         }
     }
 }
+
+/// Flujos sinteticos de una tesela que se decodifican enteros (el relleno fijo no agota los
+/// datos), con CDEF y restauracion: 8 bits, 4:2:0 o monocromo, superbloques de 64 o 128 y
+/// tamanos que cruzan varias filas de superbloques y franjas de restauracion.
+fn filtered_streams() -> Vec<Vec<u8>> {
+    let mut r = Rng(0x5eed_cdef);
+    let mut out = Vec::new();
+    for i in 0..12u32 {
+        let mut s = Synth::random(&mut r);
+        (s.bits, s.sub, s.mono, s.sb128) = (8, (true, true), i % 3 == 2, i % 2 == 1);
+        (s.cdef, s.restoration, s.segmentation, s.intrabc, s.tiles_log2) = (true, true, false, false, (0, 0));
+        s.base_q = 1 + r.below(255) as u32;
+        s.width = 70 + r.below(200) as u32;
+        s.height = 130 + r.below(160) as u32;
+        let (w, tiles, _) = s.frame_header(&mut r);
+        assert_eq!(tiles, 1);
+        let mut payload = w.bytes;
+        let fill = [0u8, 0xff, 0x55, 0x80][i as usize % 4];
+        for k in 0..2000 {
+            payload.push(if k < 40 { r.next() as u8 } else { fill });
+        }
+        let mut data = obu(1, &s.sequence_header());
+        data.extend(obu(6, &payload));
+        out.push(data);
+    }
+    out
+}
+
+/// Sumas fijas de la salida de `filtered_streams`, tomadas de la version que filtraba sobre copias
+/// enteras de la trama (63feb91, igual bit a bit que los vectores de libaom): CDEF y la
+/// restauracion en su sitio deben dar lo mismo (CDEF lee las filas sin filtrar de la fila de
+/// superbloques anterior y la restauracion lee fuera de su franja las filas desbloqueadas).
+#[test]
+fn in_place_filters_match_full_copies() {
+    let mut got = Vec::new();
+    for data in filtered_streams() {
+        got.push(match decode_still(&[], &data, &Limits::default()) {
+            Ok(f) => {
+                let mut b = Vec::new();
+                for &v in f.y.iter().chain(&f.u).chain(&f.v) {
+                    b.extend_from_slice(&v.to_le_bytes());
+                }
+                format!("{}x{} {}", f.width, f.height, hex(&md5(&b)))
+            }
+            Err(e) => format!("error {e}"),
+        });
+    }
+    let want = [
+        "266x226 39f2250ff58c75763029555555c66cfb",
+        "112x280 e1fd7a51be36e6316ebcd1c1c50ba219",
+        "197x230 bfafd3621857855f14a0c6aa428b42ac",
+        "199x257 8ec72b20bbb00cc406c2306d18ba4f9f",
+        "249x261 abf7020bc57bcff90b99182044a2d02b",
+        "231x270 39844cfa8fb7cfa278d8c8c13aa8e323",
+        "209x134 11e47c63bf60826c72364e554c86edd1",
+        "109x165 d8da6850cc2cb14cbcc760e764de79f2",
+        "183x156 2c0cfa795ecbe734a6ee958e418d0e5e",
+        "209x224 3ec0b979b931607345b30ceb17dbda35",
+        "113x151 7d4dc6a71910e5f5edd02df93928c646",
+        "139x277 d90057a6b77858223822f25cfde75415",
+    ];
+    assert_eq!(got, want);
+}

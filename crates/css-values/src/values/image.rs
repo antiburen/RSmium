@@ -150,8 +150,10 @@ fn image_set(mut p: Parser, cx: &Ctx) -> Option<Image> {
         let (mut res, mut supported) = (1.0, true);
         loop {
             if let Some(mut t) = p.function("type") {
-                supported =
-                    matches!(t.string()?, "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp" | "image/x-icon" | "image/vnd.microsoft.icon");
+                supported = matches!(
+                    t.string()?,
+                    "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif" | "image/bmp" | "image/x-icon" | "image/vnd.microsoft.icon"
+                );
             } else if let Some(n) = parse_numeric(p, cx) {
                 if n.unit != Unit::Resolution {
                     return None;
