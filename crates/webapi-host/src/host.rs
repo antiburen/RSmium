@@ -580,6 +580,27 @@ pub trait Host {
         ""
     }
 
+    // ---- Web Audio ----
+    /// Abre una salida para un `AudioContext`: muestras entrelazadas de `channels` canales a
+    /// `sample_rate`. `None` si no hay donde sonar; el contexto sigue entonces con su propio reloj
+    /// y lo que genera se descarta (como Chrome sin dispositivo).
+    fn audio_open(&mut self, sample_rate: f32, channels: u32) -> Option<u32> {
+        let _ = (sample_rate, channels);
+        None
+    }
+    /// Muestras entrelazadas para la salida `id`, al ritmo del reloj del contexto.
+    fn audio_write(&mut self, id: u32, samples: &[f32]) {
+        let _ = (id, samples);
+    }
+    /// Pausa (`suspend()`) o reanuda la salida: en pausa no consume ni suena.
+    fn audio_pause(&mut self, id: u32, paused: bool) {
+        let _ = (id, paused);
+    }
+    /// Cierra la salida (`close()` o el documento se va).
+    fn audio_close(&mut self, id: u32) {
+        let _ = id;
+    }
+
     // ---- estilos ----
     /// Estilo computado (resolviendo `restyle` si hace falta). `pseudo` es
     /// `before`, `after`, `marker`...

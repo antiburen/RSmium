@@ -1,0 +1,712 @@
+//! Motor DSP de la Web Audio API: grafo de nodos, AudioParam y procesado por cuantos de 128 muestras.
+//!
+//! Puro y determinista: ni JS, ni sistema operativo, ni hilos, ni reloj, ni aleatoriedad. Las mismas
+//! llamadas dan siempre las mismas muestras, bit a bit. Las llamadas con identificadores desconocidos,
+//! tipos de nodo equivocados o parametros fuera de rango no hacen nada (o devuelven valores neutros).
+
+// Los bucles de DSP siguen los indices de muestra y canal de la especificacion.
+#![allow(clippy::needless_range_loop)]
+
+mod analyser;
+mod compressor;
+mod convolver;
+mod effects;
+mod fft;
+mod filter;
+mod graph;
+mod mix;
+mod param;
+mod resample;
+mod source;
+pub mod wav;
+mod wave;
+
+pub use analyser::MAX_FFT_SIZE;
+pub use convolver::MAX_CONVOLVER_FRAMES;
+pub use effects::{MAX_DELAY_FRAMES, MAX_DELAY_SAMPLES};
+pub use filter::MAX_IIR_COEFS;
+pub use param::MAX_EVENTS;
+pub use resample::{MAX_RESAMPLED_SAMPLES, resample};
+pub use wave::MAX_COEFFICIENTS;
+
+use graph::{Constraint, Node, Quantum, State};
+use param::{Conn, Param};
+use std::sync::Arc;
+use wave::WaveTable;
+
+/// Muestras por cuanto de render.
+pub const QUANTUM: usize = 128;
+/// Canales como maximo en cualquier bus.
+pub const MAX_CHANNELS: u32 = 32;
+pub const MIN_SAMPLE_RATE: f32 = 3000.0;
+pub const MAX_SAMPLE_RATE: f32 = 768_000.0;
+/// Nodos como maximo por grafo (incluidos el destino y el oyente); `create` devuelve None a partir de ahi.
+pub const MAX_NODES: usize = 1 << 16;
+/// Entradas o salidas como maximo de un nodo (divisor, mezclador, nodos silenciosos).
+pub const MAX_PORTS: u32 = 32;
+
+pub type NodeId = u32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CountMode {
+    Max,
+    ClampedMax,
+    Explicit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interpretation {
+    Speakers,
+    Discrete,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChannelConfig {
+    pub count: u32,
+    pub mode: CountMode,
+    pub interpretation: Interpretation,
+}
+
+/// PCM de un AudioBuffer: todos los canales miden lo mismo.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AudioData {
+    pub sample_rate: f32,
+    pub channels: Vec<Vec<f32>>,
+}
+
+impl AudioData {
+    /// Muestras por canal (la del canal mas corto si no coinciden).
+    pub fn frames(&self) -> usize {
+        self.channels.iter().map(Vec::len).min().unwrap_or(0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OscType {
+    Sine,
+    Square,
+    Sawtooth,
+    Triangle,
+    Custom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilterType {
+    Lowpass,
+    Highpass,
+    Bandpass,
+    Lowshelf,
+    Highshelf,
+    Peaking,
+    Notch,
+    Allpass,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Oversample {
+    None,
+    X2,
+    X4,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanningModel {
+    EqualPower,
+    Hrtf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DistanceModel {
+    Linear,
+    Inverse,
+    Exponential,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PannerSettings {
+    pub model: PanningModel,
+    pub distance_model: DistanceModel,
+    pub ref_distance: f64,
+    pub max_distance: f64,
+    pub rolloff: f64,
+    pub cone_inner: f64,
+    pub cone_outer: f64,
+    pub cone_outer_gain: f64,
+}
+
+impl Default for PannerSettings {
+    /// Valores por defecto de la especificacion.
+    fn default() -> PannerSettings {
+        PannerSettings {
+            model: PanningModel::EqualPower,
+            distance_model: DistanceModel::Inverse,
+            ref_distance: 1.0,
+            max_distance: 10000.0,
+            rolloff: 1.0,
+            cone_inner: 360.0,
+            cone_outer: 360.0,
+            cone_outer_gain: 0.0,
+        }
+    }
+}
+
+pub enum NodeKind {
+    Gain,
+    ConstantSource,
+    Oscillator,
+    BufferSource,
+    Analyser,
+    Delay {
+        max_time: f64,
+    },
+    StereoPanner,
+    Biquad,
+    /// El llamador ya valido longitudes 1..=20 y `feedback[0] != 0`.
+    IirFilter {
+        feedforward: Vec<f64>,
+        feedback: Vec<f64>,
+    },
+    WaveShaper,
+    ChannelSplitter {
+        outputs: u32,
+    },
+    ChannelMerger {
+        inputs: u32,
+    },
+    DynamicsCompressor,
+    Panner,
+    Convolver,
+    /// Existe con la forma de Chrome pero da silencio (ScriptProcessor, MediaElementSource,
+    /// MediaStreamSource, MediaStreamDestination, AudioWorkletNode).
+    Silent {
+        inputs: u32,
+        outputs: u32,
+        output_channels: u32,
+    },
+}
+
+pub enum Automation {
+    SetValue { value: f32, time: f64 },
+    LinearRamp { value: f32, end_time: f64 },
+    ExponentialRamp { value: f32, end_time: f64 },
+    SetTarget { target: f32, start: f64, time_constant: f64 },
+    SetCurve { values: Vec<f32>, start: f64, duration: f64 },
+}
+
+/// Reglas de solapamiento de setValueCurveAtTime (NotSupportedError en JS).
+#[derive(Debug, PartialEq, Eq)]
+pub enum AutomationError {
+    Overlap,
+}
+
+/// Grafo de audio de un contexto.
+pub struct Graph {
+    rate: f32,
+    frame: u64,
+    nodes: Vec<Node>,
+    order: Vec<NodeId>,
+    muted: Vec<bool>,
+    dirty: bool,
+    ended: Vec<NodeId>,
+    out: Vec<Vec<f32>>,
+    waves: [Option<Arc<WaveTable>>; 4],
+    listener: Box<effects::ListenerBlock>,
+}
+
+const BIG: f32 = f32::MAX;
+/// 1200 * log2(f32::MAX).
+const MAX_DETUNE: f32 = 153_600.0;
+/// 40 * log10(f32::MAX).
+const MAX_GAIN_DB: f32 = 1541.2749;
+
+fn p(default: f32, min: f32, max: f32) -> Param {
+    Param::new(default, min, max, true)
+}
+
+fn cfg(count: u32, mode: CountMode, interpretation: Interpretation) -> ChannelConfig {
+    ChannelConfig { count, mode, interpretation }
+}
+
+const DEFAULT_CFG: ChannelConfig = ChannelConfig { count: 2, mode: CountMode::Max, interpretation: Interpretation::Speakers };
+
+const STEREO_CFG: ChannelConfig = ChannelConfig { count: 2, mode: CountMode::ClampedMax, interpretation: Interpretation::Speakers };
+
+impl Graph {
+    pub const DESTINATION: NodeId = 0;
+    /// Nodo oculto con los parametros del AudioListener.
+    pub const LISTENER: NodeId = 1;
+
+    pub fn new(sample_rate: f32, destination_channels: u32) -> Graph {
+        let rate = if sample_rate.is_finite() { sample_rate.clamp(MIN_SAMPLE_RATE, MAX_SAMPLE_RATE) } else { 44100.0 };
+        let dch = destination_channels.clamp(1, MAX_CHANNELS);
+        let mut dest = Node::new(State::Destination, 1, 0, Vec::new(), cfg(dch, CountMode::Explicit, Interpretation::Speakers));
+        dest.constraint = Constraint::Destination(dch);
+        let lp = |d: f32| p(d, -BIG, BIG);
+        let listener = Node::new(State::Listener, 0, 0, vec![lp(0.0), lp(0.0), lp(0.0), lp(0.0), lp(0.0), lp(-1.0), lp(0.0), lp(1.0), lp(0.0)], DEFAULT_CFG);
+        Graph {
+            rate,
+            frame: 0,
+            nodes: vec![dest, listener],
+            order: Vec::new(),
+            muted: Vec::new(),
+            dirty: true,
+            ended: Vec::new(),
+            out: vec![vec![0.0; QUANTUM]; dch as usize],
+            waves: [None, None, None, None],
+            listener: Box::new(effects::ListenerBlock::new()),
+        }
+    }
+
+    pub fn sample_rate(&self) -> f32 {
+        self.rate
+    }
+
+    /// Muestras procesadas hasta ahora (multiplo de QUANTUM).
+    pub fn current_frame(&self) -> u64 {
+        self.frame
+    }
+
+    pub fn current_time(&self) -> f64 {
+        self.frame as f64 / self.rate as f64
+    }
+
+    fn builtin_wave(&mut self, t: OscType) -> Arc<WaveTable> {
+        let i = match t {
+            OscType::Square => 1,
+            OscType::Sawtooth => 2,
+            OscType::Triangle => 3,
+            _ => 0,
+        };
+        let t = if t == OscType::Custom { OscType::Sine } else { t };
+        let rate = self.rate;
+        self.waves[i].get_or_insert_with(|| Arc::new(wave::builtin(t, rate))).clone()
+    }
+
+    pub fn create(&mut self, kind: NodeKind) -> Option<NodeId> {
+        if self.nodes.len() >= MAX_NODES {
+            return None;
+        }
+        let nyq = self.rate / 2.0;
+        let rate = self.rate as f64;
+        let node = match kind {
+            NodeKind::Gain => Node::new(State::Gain, 1, 1, vec![p(1.0, -BIG, BIG)], DEFAULT_CFG),
+            NodeKind::ConstantSource => Node::new(State::Constant(source::Constant::default()), 0, 1, vec![p(1.0, -BIG, BIG)], DEFAULT_CFG),
+            NodeKind::Oscillator => {
+                let w = self.builtin_wave(OscType::Sine);
+                Node::new(
+                    State::Oscillator(Box::new(source::Oscillator::new(w))),
+                    0,
+                    1,
+                    vec![p(440.0, -nyq, nyq), p(0.0, -MAX_DETUNE, MAX_DETUNE)],
+                    DEFAULT_CFG,
+                )
+            }
+            NodeKind::BufferSource => {
+                Node::new(State::Buffer(Box::default()), 0, 1, vec![p(1.0, -BIG, BIG).k_rate_only(), p(0.0, -BIG, BIG).k_rate_only()], DEFAULT_CFG)
+            }
+            NodeKind::Analyser => Node::new(State::Analyser(Box::new(analyser::Analyser::new())), 1, 1, Vec::new(), DEFAULT_CFG),
+            NodeKind::Delay { max_time } => {
+                let max_time = if max_time.is_finite() && max_time > 0.0 { max_time } else { 1.0 };
+                Node::new(State::Delay(Box::new(effects::Delay::new(max_time, rate))), 1, 1, vec![p(0.0, 0.0, max_time as f32)], DEFAULT_CFG)
+            }
+            NodeKind::StereoPanner => {
+                let mut n = Node::new(State::StereoPanner, 1, 1, vec![p(0.0, -1.0, 1.0)], STEREO_CFG);
+                n.constraint = Constraint::Stereo;
+                n
+            }
+            NodeKind::Biquad => Node::new(
+                State::Biquad(Box::new(filter::Biquad::new())),
+                1,
+                1,
+                vec![p(350.0, 0.0, nyq), p(0.0, -MAX_DETUNE, MAX_DETUNE), p(1.0, -BIG, BIG), p(0.0, -BIG, MAX_GAIN_DB)],
+                DEFAULT_CFG,
+            ),
+            NodeKind::IirFilter { feedforward, feedback } => {
+                Node::new(State::Iir(Box::new(filter::Iir::new(&feedforward, &feedback))), 1, 1, Vec::new(), DEFAULT_CFG)
+            }
+            NodeKind::WaveShaper => Node::new(State::Shaper(Box::new(effects::Shaper::new())), 1, 1, Vec::new(), DEFAULT_CFG),
+            NodeKind::ChannelSplitter { outputs } => {
+                let n = outputs.clamp(1, MAX_PORTS);
+                let mut node = Node::new(State::Splitter, 1, n, Vec::new(), cfg(n, CountMode::Explicit, Interpretation::Discrete));
+                node.constraint = Constraint::Fixed;
+                node
+            }
+            NodeKind::ChannelMerger { inputs } => {
+                let n = inputs.clamp(1, MAX_PORTS);
+                let mut node = Node::new(State::Merger, n, 1, Vec::new(), cfg(1, CountMode::Explicit, Interpretation::Speakers));
+                node.constraint = Constraint::Fixed;
+                node
+            }
+            NodeKind::DynamicsCompressor => {
+                let k = |d: f32, lo: f32, hi: f32| p(d, lo, hi).k_rate_only();
+                let mut n = Node::new(
+                    State::Compressor(Box::new(compressor::Compressor::new(rate))),
+                    1,
+                    1,
+                    vec![k(-24.0, -100.0, 0.0), k(30.0, 0.0, 40.0), k(12.0, 1.0, 20.0), k(0.003, 0.0, 1.0), k(0.25, 0.0, 1.0)],
+                    STEREO_CFG,
+                );
+                n.constraint = Constraint::Stereo;
+                n
+            }
+            NodeKind::Panner => {
+                let a = |d: f32| p(d, -BIG, BIG);
+                let mut n = Node::new(State::Panner(Box::default()), 1, 1, vec![a(0.0), a(0.0), a(0.0), a(1.0), a(0.0), a(0.0)], STEREO_CFG);
+                n.constraint = Constraint::Stereo;
+                n
+            }
+            NodeKind::Convolver => {
+                let mut n = Node::new(State::Convolver(Box::new(convolver::Convolver::new())), 1, 1, Vec::new(), STEREO_CFG);
+                n.constraint = Constraint::Stereo;
+                n
+            }
+            NodeKind::Silent { inputs, outputs, output_channels } => Node::new(
+                State::Silent { channels: output_channels.clamp(1, MAX_CHANNELS) },
+                inputs.min(MAX_PORTS),
+                outputs.min(MAX_PORTS),
+                Vec::new(),
+                DEFAULT_CFG,
+            ),
+        };
+        let id = self.nodes.len() as NodeId;
+        self.nodes.push(node);
+        self.dirty = true;
+        Some(id)
+    }
+
+    fn node(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.get(id as usize)
+    }
+
+    fn node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        self.nodes.get_mut(id as usize)
+    }
+
+    fn param_mut(&mut self, id: NodeId, param: u32) -> Option<&mut Param> {
+        self.node_mut(id)?.params.get_mut(param as usize)
+    }
+
+    pub fn number_of_inputs(&self, id: NodeId) -> u32 {
+        self.node(id).map_or(0, |n| n.inputs.len() as u32)
+    }
+
+    pub fn number_of_outputs(&self, id: NodeId) -> u32 {
+        self.node(id).map_or(0, |n| n.outputs.len() as u32)
+    }
+
+    /// Conexiones como maximo de una entrada o un parametro.
+    const MAX_FAN_IN: usize = MAX_NODES;
+
+    pub fn connect(&mut self, src: NodeId, output: u32, dst: NodeId, input: u32) -> bool {
+        if output >= self.number_of_outputs(src) || input >= self.number_of_inputs(dst) {
+            return false;
+        }
+        let c = Conn { src, output };
+        let list = &mut self.nodes[dst as usize].inputs[input as usize];
+        if !list.contains(&c) && list.len() < Self::MAX_FAN_IN {
+            list.push(c);
+            self.dirty = true;
+        }
+        true
+    }
+
+    pub fn connect_param(&mut self, src: NodeId, output: u32, dst: NodeId, param: u32) -> bool {
+        if output >= self.number_of_outputs(src) {
+            return false;
+        }
+        let Some(p) = self.param_mut(dst, param) else {
+            return false;
+        };
+        let c = Conn { src, output };
+        if !p.inputs.contains(&c) && p.inputs.len() < Self::MAX_FAN_IN {
+            p.inputs.push(c);
+            self.dirty = true;
+        }
+        true
+    }
+
+    /// Quita conexiones de `src` (filtradas por salida, nodo destino y entrada). Sin destino quita
+    /// tambien las conexiones a parametros. Devuelve si se quito algo.
+    pub fn disconnect(&mut self, src: NodeId, output: Option<u32>, dst: Option<NodeId>, input: Option<u32>) -> bool {
+        if self.node(src).is_none() {
+            return false;
+        }
+        let matches = |c: &Conn| c.src == src && output.is_none_or(|o| c.output == o);
+        let mut removed = false;
+        for (id, node) in self.nodes.iter_mut().enumerate() {
+            if dst.is_some_and(|d| d as usize != id) {
+                continue;
+            }
+            for (i, list) in node.inputs.iter_mut().enumerate() {
+                if input.is_some_and(|x| x as usize != i) {
+                    continue;
+                }
+                let before = list.len();
+                list.retain(|c| !matches(c));
+                removed |= list.len() != before;
+            }
+            if dst.is_none() {
+                for p in node.params.iter_mut() {
+                    let before = p.inputs.len();
+                    p.inputs.retain(|c| !matches(c));
+                    removed |= p.inputs.len() != before;
+                }
+            }
+        }
+        if removed {
+            self.dirty = true;
+        }
+        removed
+    }
+
+    pub fn disconnect_param(&mut self, src: NodeId, output: Option<u32>, dst: NodeId, param: u32) -> bool {
+        let Some(p) = self.param_mut(dst, param) else {
+            return false;
+        };
+        let before = p.inputs.len();
+        p.inputs.retain(|c| !(c.src == src && output.is_none_or(|o| c.output == o)));
+        let removed = p.inputs.len() != before;
+        if removed {
+            self.dirty = true;
+        }
+        removed
+    }
+
+    /// Cambia channelCount/channelCountMode/channelInterpretation; lo que viola las restricciones del
+    /// tipo de nodo se ignora entero.
+    pub fn set_channel_config(&mut self, id: NodeId, c: ChannelConfig) {
+        let Some(node) = self.node_mut(id) else { return };
+        if c.count == 0 || c.count > MAX_CHANNELS {
+            return;
+        }
+        let ok = match node.constraint {
+            Constraint::None => true,
+            Constraint::Stereo => c.count <= 2 && c.mode != CountMode::Max,
+            Constraint::Fixed => c.count == node.config.count && c.mode == node.config.mode,
+            Constraint::Destination(max) => c.count <= max,
+        };
+        if ok {
+            node.config = c;
+        }
+    }
+
+    /// Getter de AudioParam.value.
+    pub fn param_value(&self, id: NodeId, param: u32) -> f32 {
+        self.node(id).and_then(|n| n.params.get(param as usize)).map_or(0.0, Param::value)
+    }
+
+    /// Setter de AudioParam.value (los valores no finitos se ignoran).
+    pub fn set_param_value(&mut self, id: NodeId, param: u32, v: f32) {
+        let now = self.current_time();
+        if let Some(p) = self.param_mut(id, param) {
+            p.set_value(v, now);
+        }
+    }
+
+    pub fn schedule(&mut self, id: NodeId, param: u32, ev: Automation) -> Result<(), AutomationError> {
+        let now = self.current_time();
+        match self.param_mut(id, param) {
+            Some(p) => p.schedule(ev, now),
+            None => Ok(()),
+        }
+    }
+
+    pub fn cancel(&mut self, id: NodeId, param: u32, time: f64) {
+        let now = self.current_time();
+        if let Some(p) = self.param_mut(id, param) {
+            p.cancel(time.max(now));
+        }
+    }
+
+    pub fn cancel_and_hold(&mut self, id: NodeId, param: u32, time: f64) {
+        let now = self.current_time();
+        if let Some(p) = self.param_mut(id, param) {
+            p.cancel_and_hold(time.max(now));
+        }
+    }
+
+    /// Cambia a a-rate o k-rate (los parametros solo k-rate no cambian).
+    pub fn set_automation_rate(&mut self, id: NodeId, param: u32, a_rate: bool) {
+        if let Some(p) = self.param_mut(id, param)
+            && !p.fixed_rate
+        {
+            p.a_rate = a_rate;
+        }
+    }
+
+    /// start(); `offset` y `duration` solo cuentan en AudioBufferSourceNode.
+    pub fn start(&mut self, id: NodeId, when: f64, offset: f64, duration: Option<f64>) {
+        let (rate, now) = (self.rate as f64, self.frame);
+        let Some(node) = self.node_mut(id) else { return };
+        match &mut node.state {
+            State::Constant(s) => s.sched.set_start(when, rate, now),
+            State::Oscillator(s) => s.sched.set_start(when, rate, now),
+            State::Buffer(s) => {
+                if s.sched.start.is_none() {
+                    s.offset = if offset.is_finite() { offset.max(0.0) } else { 0.0 };
+                    s.duration = duration.filter(|d| !d.is_nan());
+                }
+                s.sched.set_start(when, rate, now);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn stop(&mut self, id: NodeId, when: f64) {
+        let (rate, now) = (self.rate as f64, self.frame);
+        let Some(node) = self.node_mut(id) else { return };
+        match &mut node.state {
+            State::Constant(s) => s.sched.set_stop(when, rate, now),
+            State::Oscillator(s) => s.sched.set_stop(when, rate, now),
+            State::Buffer(s) => s.sched.set_stop(when, rate, now),
+            _ => {}
+        }
+    }
+
+    /// Fuentes que han terminado desde la ultima llamada, en orden.
+    pub fn take_ended(&mut self) -> Vec<NodeId> {
+        std::mem::take(&mut self.ended)
+    }
+
+    /// Tipo integrado del oscilador (`Custom` se fija con `set_periodic_wave`).
+    pub fn set_oscillator_type(&mut self, id: NodeId, t: OscType) {
+        if t == OscType::Custom || !matches!(self.node(id).map(|n| &n.state), Some(State::Oscillator(_))) {
+            return;
+        }
+        let w = self.builtin_wave(t);
+        if let Some(State::Oscillator(o)) = self.node_mut(id).map(|n| &mut n.state) {
+            o.wave = w;
+        }
+    }
+
+    /// Forma de onda propia (PeriodicWave). Se usan como mucho `MAX_COEFFICIENTS` coeficientes.
+    pub fn set_periodic_wave(&mut self, id: NodeId, real: &[f32], imag: &[f32], normalize: bool) {
+        let rate = self.rate;
+        if let Some(State::Oscillator(o)) = self.node_mut(id).map(|n| &mut n.state) {
+            o.wave = Arc::new(WaveTable::new(real, imag, normalize, rate));
+        }
+    }
+
+    /// Buffer de un AudioBufferSourceNode (se remuestrea al vuelo si su frecuencia es otra).
+    pub fn set_buffer(&mut self, id: NodeId, data: Option<Arc<AudioData>>) {
+        if let Some(State::Buffer(b)) = self.node_mut(id).map(|n| &mut n.state) {
+            b.buffer = data;
+        }
+    }
+
+    pub fn set_loop(&mut self, id: NodeId, looping: bool, start: f64, end: f64) {
+        if let Some(State::Buffer(b)) = self.node_mut(id).map(|n| &mut n.state) {
+            b.looping = looping;
+            b.loop_start = if start.is_finite() { start } else { 0.0 };
+            b.loop_end = if end.is_finite() { end } else { 0.0 };
+        }
+    }
+
+    pub fn set_filter_type(&mut self, id: NodeId, t: FilterType) {
+        if let Some(State::Biquad(b)) = self.node_mut(id).map(|n| &mut n.state) {
+            b.kind = t;
+        }
+    }
+
+    /// getFrequencyResponse de BiquadFilterNode e IIRFilterNode (con los valores actuales).
+    pub fn frequency_response(&self, id: NodeId, freqs: &[f32], mag: &mut [f32], phase: &mut [f32]) {
+        let rate = self.rate as f64;
+        match self.node(id) {
+            Some(Node { state: State::Biquad(b), params, .. }) => b.frequency_response(params, rate, freqs, mag, phase),
+            Some(Node { state: State::Iir(f), .. }) => f.frequency_response(rate, freqs, mag, phase),
+            _ => {}
+        }
+    }
+
+    pub fn set_curve(&mut self, id: NodeId, curve: Option<Vec<f32>>) {
+        if let Some(State::Shaper(s)) = self.node_mut(id).map(|n| &mut n.state) {
+            s.curve = curve.filter(|c| !c.is_empty());
+        }
+    }
+
+    pub fn set_oversample(&mut self, id: NodeId, o: Oversample) {
+        if let Some(State::Shaper(s)) = self.node_mut(id).map(|n| &mut n.state) {
+            s.oversample = o;
+        }
+    }
+
+    pub fn set_analyser(&mut self, id: NodeId, fft_size: u32, min_db: f64, max_db: f64, smoothing: f64) {
+        if let Some(State::Analyser(a)) = self.node_mut(id).map(|n| &mut n.state) {
+            a.configure(fft_size, min_db, max_db, smoothing);
+        }
+    }
+
+    pub fn analyser_float_frequency(&mut self, id: NodeId, out: &mut [f32]) {
+        let frame = self.frame;
+        if let Some(State::Analyser(a)) = self.node_mut(id).map(|n| &mut n.state) {
+            a.float_frequency(frame, out);
+        }
+    }
+
+    pub fn analyser_byte_frequency(&mut self, id: NodeId, out: &mut [u8]) {
+        let frame = self.frame;
+        if let Some(State::Analyser(a)) = self.node_mut(id).map(|n| &mut n.state) {
+            a.byte_frequency(frame, out);
+        }
+    }
+
+    pub fn analyser_float_time(&self, id: NodeId, out: &mut [f32]) {
+        if let Some(State::Analyser(a)) = self.node(id).map(|n| &n.state) {
+            a.float_time(out);
+        }
+    }
+
+    pub fn analyser_byte_time(&self, id: NodeId, out: &mut [u8]) {
+        if let Some(State::Analyser(a)) = self.node(id).map(|n| &n.state) {
+            a.byte_time(out);
+        }
+    }
+
+    /// Respuesta al impulso del ConvolverNode (1, 2 o 4 canales; se remuestrea si hace falta).
+    pub fn set_convolver(&mut self, id: NodeId, data: Option<Arc<AudioData>>, normalize: bool) {
+        let rate = self.rate;
+        if let Some(State::Convolver(c)) = self.node_mut(id).map(|n| &mut n.state) {
+            match data {
+                Some(d) if d.sample_rate != rate => {
+                    let r = resample(&d, rate);
+                    c.set(Some(&r), normalize);
+                }
+                Some(d) => c.set(Some(&d), normalize),
+                None => c.set(None, normalize),
+            }
+        }
+    }
+
+    pub fn set_panner(&mut self, id: NodeId, s: PannerSettings) {
+        if let Some(State::Panner(p)) = self.node_mut(id).map(|n| &mut n.state) {
+            **p = s;
+        }
+    }
+
+    /// Atributo `reduction` (dB) del ultimo cuanto.
+    pub fn compressor_reduction(&self, id: NodeId) -> f32 {
+        match self.node(id).map(|n| &n.state) {
+            Some(State::Compressor(c)) => c.reduction,
+            _ => 0.0,
+        }
+    }
+
+    /// Procesa un cuanto y devuelve los canales del destino (QUANTUM muestras cada uno).
+    pub fn render_quantum(&mut self) -> &[Vec<f32>] {
+        if self.dirty || self.order.len() != self.nodes.len() {
+            let o = graph::compute_order(&self.nodes, Graph::LISTENER);
+            self.order = o.order;
+            self.muted = o.muted;
+            self.dirty = false;
+        }
+        let mut q = Quantum { frame: self.frame, rate: self.rate as f64, listener: &mut self.listener, out: &mut self.out };
+        for &id in &self.order {
+            let muted = self.muted.get(id as usize).copied().unwrap_or(false);
+            if graph::process_node(&mut self.nodes, id as usize, muted, &mut q) {
+                self.ended.push(id);
+            }
+        }
+        self.frame += QUANTUM as u64;
+        &self.out
+    }
+}

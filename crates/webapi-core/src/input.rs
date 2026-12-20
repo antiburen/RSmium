@@ -136,7 +136,8 @@ pub fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>, ev: &
         || matches!(ev, TrustedEvent::Mouse { kind, .. } | TrustedEvent::Pointer { kind, .. } if matches!(kind.as_str(), "mousedown" | "pointerdown" | "click" | "pointerup" | "mouseup"));
     let prev = cx.page.borrow().user_activation;
     if user {
-        cx.page.borrow_mut().user_activation = true;
+        let mut p = cx.page.borrow_mut();
+        (p.user_activation, p.has_been_active) = (true, true);
     }
     let (class, ty, bubbles, cancelable) = match ev {
         TrustedEvent::Mouse { kind, .. } => {

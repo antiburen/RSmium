@@ -1,0 +1,198 @@
+//! Buses de audio de un cuanto y reglas de mezcla de canales (subida y bajada) de la especificacion.
+
+use crate::QUANTUM;
+
+/// Bloque de `n` canales de `QUANTUM` muestras, contiguos.
+#[derive(Clone, Debug)]
+pub(crate) struct Bus {
+    n: usize,
+    data: Vec<f32>,
+}
+
+impl Default for Bus {
+    fn default() -> Bus {
+        Bus::new()
+    }
+}
+
+impl Bus {
+    /// Un canal de silencio.
+    pub(crate) fn new() -> Bus {
+        Bus { n: 1, data: vec![0.0; QUANTUM] }
+    }
+
+    pub(crate) fn channels(&self) -> usize {
+        self.n
+    }
+
+    /// Cambia el numero de canales sin limpiar los que ya existian.
+    pub(crate) fn set_channels(&mut self, n: usize) {
+        let n = n.max(1);
+        self.n = n;
+        self.data.resize(n * QUANTUM, 0.0);
+    }
+
+    /// `n` canales de silencio.
+    pub(crate) fn silence(&mut self, n: usize) {
+        self.set_channels(n);
+        self.data.fill(0.0);
+    }
+
+    pub(crate) fn ch(&self, c: usize) -> &[f32] {
+        let c = c.min(self.n - 1);
+        &self.data[c * QUANTUM..(c + 1) * QUANTUM]
+    }
+
+    pub(crate) fn ch_mut(&mut self, c: usize) -> &mut [f32] {
+        let c = c.min(self.n - 1);
+        &mut self.data[c * QUANTUM..(c + 1) * QUANTUM]
+    }
+
+    /// Dos canales distintos a la vez (`a != b`).
+    pub(crate) fn pair_mut(&mut self, a: usize, b: usize) -> (&mut [f32], &mut [f32]) {
+        let (lo, hi, swap) = if a < b { (a, b, false) } else { (b, a, true) };
+        let (x, y) = self.data.split_at_mut(hi * QUANTUM);
+        let x = &mut x[lo * QUANTUM..(lo + 1) * QUANTUM];
+        let y = &mut y[..QUANTUM];
+        if swap { (y, x) } else { (x, y) }
+    }
+
+    pub(crate) fn copy_from(&mut self, other: &Bus) {
+        self.n = other.n;
+        self.data.clear();
+        self.data.extend_from_slice(&other.data);
+    }
+}
+
+const SQRT_HALF: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+fn add(dst: &mut [f32], src: &[f32], k: f32) {
+    for (d, s) in dst.iter_mut().zip(src) {
+        *d += k * s;
+    }
+}
+
+fn add1(dst: &mut [f32], src: &[f32]) {
+    for (d, s) in dst.iter_mut().zip(src) {
+        *d += s;
+    }
+}
+
+/// Suma `src` en `dst`, adaptando los canales de `src` a los de `dst`.
+/// `speakers` aplica las reglas de altavoces para 1, 2, 4 y 6 canales; si no, discretas.
+pub(crate) fn mix_into(dst: &mut Bus, src: &Bus, speakers: bool) {
+    let (a, b) = (src.n, dst.n);
+    if a == b {
+        add1(&mut dst.data, &src.data);
+        return;
+    }
+    if speakers && mix_speakers(dst, src) {
+        return;
+    }
+    // Discreto: se copian los canales comunes; los que sobran se descartan y los que faltan quedan en silencio.
+    for c in 0..a.min(b) {
+        add1(dst.ch_mut(c), src.ch(c));
+    }
+}
+
+fn mix_speakers(dst: &mut Bus, src: &Bus) -> bool {
+    let s = |c: usize| src.ch(c);
+    match (src.n, dst.n) {
+        (1, 2) | (1, 4) => {
+            add1(dst.ch_mut(0), s(0));
+            add1(dst.ch_mut(1), s(0));
+        }
+        (1, 6) => add1(dst.ch_mut(2), s(0)),
+        (2, 4) | (2, 6) => {
+            add1(dst.ch_mut(0), s(0));
+            add1(dst.ch_mut(1), s(1));
+        }
+        (4, 6) => {
+            add1(dst.ch_mut(0), s(0));
+            add1(dst.ch_mut(1), s(1));
+            add1(dst.ch_mut(4), s(2));
+            add1(dst.ch_mut(5), s(3));
+        }
+        (2, 1) => {
+            let d = dst.ch_mut(0);
+            add(d, s(0), 0.5);
+            add(d, s(1), 0.5);
+        }
+        (4, 1) => {
+            let d = dst.ch_mut(0);
+            for c in 0..4 {
+                add(d, s(c), 0.25);
+            }
+        }
+        (6, 1) => {
+            let d = dst.ch_mut(0);
+            for i in 0..QUANTUM {
+                d[i] += SQRT_HALF * (s(0)[i] + s(1)[i]) + s(2)[i] + 0.5 * (s(4)[i] + s(5)[i]);
+            }
+        }
+        (4, 2) => {
+            for (o, (x, y)) in [(0, (0, 2)), (1, (1, 3))] {
+                let d = dst.ch_mut(o);
+                for i in 0..QUANTUM {
+                    d[i] += 0.5 * (s(x)[i] + s(y)[i]);
+                }
+            }
+        }
+        (6, 2) => {
+            for (o, (x, y)) in [(0, (0, 4)), (1, (1, 5))] {
+                let d = dst.ch_mut(o);
+                for i in 0..QUANTUM {
+                    d[i] += s(x)[i] + SQRT_HALF * (s(2)[i] + s(y)[i]);
+                }
+            }
+        }
+        (6, 4) => {
+            for o in 0..2 {
+                let d = dst.ch_mut(o);
+                for i in 0..QUANTUM {
+                    d[i] += s(o)[i] + SQRT_HALF * s(2)[i];
+                }
+            }
+            add1(dst.ch_mut(2), s(4));
+            add1(dst.ch_mut(3), s(5));
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Baja `src` a mono (reglas de altavoces) y lo suma en `dst`.
+pub(crate) fn add_mono(dst: &mut [f32], src: &Bus) {
+    let mut tmp = Bus::new();
+    tmp.silence(1);
+    mix_into(&mut tmp, src, true);
+    add1(dst, tmp.ch(0));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bus(vals: &[f32]) -> Bus {
+        let mut b = Bus::new();
+        b.silence(vals.len());
+        for (c, v) in vals.iter().enumerate() {
+            b.ch_mut(c).fill(*v);
+        }
+        b
+    }
+
+    #[test]
+    fn same_count_adds() {
+        let mut d = bus(&[1.0, 2.0]);
+        mix_into(&mut d, &bus(&[0.5, 0.25]), true);
+        assert_eq!((d.ch(0)[5], d.ch(1)[5]), (1.5, 2.25));
+    }
+
+    #[test]
+    fn pair_mut_order() {
+        let mut b = bus(&[1.0, 2.0, 3.0]);
+        let (x, y) = b.pair_mut(2, 0);
+        assert_eq!((x[0], y[0]), (3.0, 1.0));
+    }
+}

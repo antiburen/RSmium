@@ -47,6 +47,8 @@ rsm-webapi-idb = { path = "crates/webapi-idb" }
 rsm-webapi-media = { path = "crates/webapi-media" }
 rsm-webapi-crypto = { path = "crates/webapi-crypto" }
 rsm-webapi-perf = { path = "crates/webapi-perf" }
+rsm-webapi-audio = { path = "crates/webapi-audio" }
+rsm-webaudio = { path = "crates/webaudio" }
 rsm-webapi = { path = "crates/webapi" }
 rsm-media = { path = "crates/media" }
 rsm-webgl = { path = "crates/webgl" }

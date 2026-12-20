@@ -24,6 +24,8 @@ pub struct PageState {
     pub content_type: String,
     pub charset: String,
     pub user_activation: bool,
+    /// Activacion persistente: el usuario ya interactuo con el documento (politica de autoplay).
+    pub has_been_active: bool,
     pub languages: Vec<String>,
     pub time_origin: f64,
     pub cookies_allowed: bool,
@@ -65,6 +67,7 @@ impl PageState {
             content_type: "text/html".into(),
             charset: "UTF-8".into(),
             user_activation: false,
+            has_been_active: false,
             languages: vec!["en-US".into(), "en".into()],
             time_origin: 0.0,
             cookies_allowed: true,

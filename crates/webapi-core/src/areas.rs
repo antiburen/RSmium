@@ -63,6 +63,8 @@ pub struct Areas {
     pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     /// Empieza una peticion que tendra su entrada de Resource Timing (URL y `initiatorType`).
     pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>,
+    /// Web Audio (`AudioContext` y los suyos), solo en ventanas.
+    pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
 }
 
 static AREAS: OnceLock<Areas> = OnceLock::new();
@@ -108,6 +110,7 @@ static SIN_AREAS: Areas = Areas {
     perf_register_observers: |_, _, _| Ok(()),
     perf_install: |_, _| Ok(()),
     perf_request: |_, _, _, _, _| Ok(()),
+    audio_install: |_, _| Ok(()),
 };
 
 // ---- estado de las areas que guarda el nucleo ----

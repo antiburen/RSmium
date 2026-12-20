@@ -14,6 +14,7 @@ crate rsm-encoding   0
 crate rsm-dom        0
 crate rsm-js-base    0
 crate rsm-media      0
+crate rsm-webaudio   0
 crate rsm-protocol   0
 crate rsm-webgl      0  dev:rsm-sys
 crate rsm-wasm       0
@@ -59,9 +60,10 @@ crate rsm-webapi-media 5 rsm-dom rsm-js rsm-media rsm-webapi-host rsm-webapi-cor
 crate rsm-webapi-crypto 5 rsm-crypto rsm-js rsm-webapi-core
 crate rsm-webapi-wasm 5  rsm-wasm rsm-js rsm-webapi-core
 crate rsm-webapi-perf 5 rsm-js rsm-webapi-host rsm-webapi-core
+crate rsm-webapi-audio 5 rsm-js rsm-webaudio rsm-webapi-host rsm-webapi-core
 
 # Capa 6: fachada de la API web.
-crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host rsm-webapi-core rsm-webapi-webgl rsm-webapi-idb rsm-webapi-media rsm-webapi-crypto rsm-webapi-wasm rsm-webapi-perf dev:rsm-idb dev:rsm-webgl dev:rsm-webgl-gpu dev:rsm-sys
+crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host rsm-webapi-core rsm-webapi-webgl rsm-webapi-idb rsm-webapi-media rsm-webapi-crypto rsm-webapi-wasm rsm-webapi-perf rsm-webapi-audio dev:rsm-idb dev:rsm-webgl dev:rsm-webgl-gpu dev:rsm-sys
 
 # Capa 7: motor de paginas (nunca net ni el protocolo: no conoce procesos ni red; ver `prohibido`). No depende
 # de sys directamente, pero lo alcanza por rsm-webapi-core -> rsm-crypto -> rsm-sys: pendiente de partir

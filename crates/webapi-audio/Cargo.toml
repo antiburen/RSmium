@@ -1,0 +1,16 @@
+[package]
+name = "rsm-webapi-audio"
+description = "Web Audio para scripts: AudioContext, OfflineAudioContext, nodos, AudioParam y AudioBuffer"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-js.workspace = true
+rsm-webaudio.workspace = true
+rsm-webapi-host.workspace = true
+rsm-webapi-core.workspace = true
+
+[lints]
+workspace = true

@@ -354,6 +354,9 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
     crate::canvas::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     setup_global(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     (crate::areas::areas().idb_install)(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+    if !worker {
+        (crate::areas::areas().audio_install)(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+    }
     cx.realm.set(Some(rt.current_realm()));
     Ok(cx)
 }
