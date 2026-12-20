@@ -13,6 +13,16 @@ pub const PROV_STATUS: &str = "Estado:";
 pub const PROV_INCOMPLETE: &str = "respuesta incompleta";
 pub const PROV_TRUNCATED: &str = "[Texto recortado: solo se muestra el primer MiB]";
 
+// Visor de PDF
+pub const PDF_DOWNLOAD: &str = "Descargar";
+pub const PDF_FIT: &str = "Ajustar";
+pub const PDF_LOADING: &str = "Cargando el PDF…";
+pub const PDF_FAILED: &str = "No se pudo abrir el PDF";
+pub const PDF_PASSWORD: &str = "Este PDF está protegido con contraseña; el visor aún no pide contraseñas. Descárgalo para abrirlo con otro programa.";
+pub const PDF_TOO_BIG: &str = "El PDF es demasiado grande para el visor. Descárgalo para abrirlo con otro programa.";
+pub const PDF_INCOMPLETE: &str = "La descarga del PDF no terminó";
+pub const PDF_GO_TO_PAGE: &str = "Ir a la página";
+
 // Orquestacion
 pub const NAV_BLOCKED_SCHEME: &str = "Navegación bloqueada: esquema no permitido";
 pub const FETCH_REJECTED: &str = "Petición rechazada por el navegador";
@@ -235,6 +245,7 @@ pub const STARTUP_NEW_TAB: &str = "Abrir la página Nueva pestaña";
 pub const STARTUP_CONTINUE: &str = "Seguir donde lo dejaste (las pestañas se cargan al seleccionarlas)";
 pub const SET_DOWNLOAD_DIR: &str = "Ubicación";
 pub const SET_ASK_DOWNLOAD: &str = "Preguntar dónde se guardará cada archivo antes de descargarlo";
+pub const SET_OPEN_PDF: &str = "Abrir los PDF en RSmium (si no, se descargan)";
 pub const SET_WEBM: &str = "Permitir vídeo WebM/VP9 con un aislamiento menor";
 pub const SET_WEBM_TEXT: &str = "Windows solo carga estos códecs en un proceso que puede leer el registro de tu usuario. Sigue sin red ni acceso a tus archivos. Desactivado, los vídeos WebM no se reproducen.";
 pub const SET_PRIVACY: &str = "Privacidad y seguridad";

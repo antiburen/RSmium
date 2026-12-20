@@ -256,6 +256,7 @@ dependencies = [
  "rsm-gfx",
  "rsm-image",
  "rsm-media",
+ "rsm-pdf",
  "rsm-protocol",
  "rsm-strings",
  "rsm-sys",

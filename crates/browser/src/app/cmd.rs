@@ -14,6 +14,8 @@ pub enum SettingChange {
     Engine(u8),
     Startup(u8),
     AskDownload(bool),
+    /// «Abrir los PDF en RSmium»; si no, se descargan.
+    OpenPdf(bool),
     Javascript(bool),
     /// Permite el video WebM/VP9, que se decodifica con un aislamiento menor.
     Webm(bool),

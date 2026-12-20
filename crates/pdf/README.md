@@ -14,10 +14,12 @@ DOM, JavaScript, protocolo ni broker (`prohibido rsm-pdf` en `pruebas/capas.txt`
 ## Invariantes de seguridad
 - Corre en un renderer con sandbox, nunca en el navegador.
 - Sin recursion sin cota, sin panicos y sin reservas dictadas por la entrada: todo por `Limits`.
-- El trabajo y los bytes decodificados se cobran a un `Budget` antes de hacerlos.
+- El trabajo y los bytes decodificados se cobran a un `Budget` antes de hacerlos; al pintar, al de la pagina
+  (`Limits::max_page_steps` y `max_page_bytes`), con el coste estimado de rasterizar lo grabado.
 
 ## Como probarlo
-`cargo test -p rsm-pdf`. Fuzz por mutacion con semilla fija en `tests/hostile.rs` (`RSM_FUZZ_ITERS` sube
+`cargo test -p rsm-pdf`. Una prueba por limite en `tests/limites.rs` (documento) y `tests/limites_pintura.rs`
+(pintura y arreglos de la tercera revision). Fuzz por mutacion con semilla fija en `tests/hostile.rs` (`RSM_FUZZ_ITERS` sube
 las iteraciones). Corpus externo de pdf.js con `RSM_PDFJS_DIR` (suite `pdfjs`, `tests/corpus.rs`). Los PDF de
 prueba se generan en `tests/common/mod.rs`. No esta en el humo.
 

@@ -90,6 +90,7 @@ impl Shading {
         let bbox = (bbox.len() == 4).then(|| [bbox[0].min(bbox[2]), bbox[1].min(bbox[3]), bbox[0].max(bbox[2]), bbox[1].max(bbox[3])]);
         let bg = nums(doc, &d, "Background", 32)?;
         let background = (!bg.is_empty()).then(|| color(cs.to_rgb(&bg), 1.0));
+        doc.charge_functions()?;
         let kind = doc.get_key(&d, "ShadingType")?.and_then(|t| t.as_int()).unwrap_or(0);
         let mut tmp = Vec::new();
         let shade = match kind {
@@ -110,6 +111,8 @@ impl Shading {
                         let px = color(c, 1.0);
                         rgba[(y * n + x) * 4..(y * n + x) * 4 + 4].copy_from_slice(&[px.r, px.g, px.b, 255]);
                     }
+                    // La funcion puede ser cara: se cobra por filas, y se corta a tiempo.
+                    doc.charge_functions()?;
                 }
                 let raster = Raster { width: FUNCTION_SIDE, height: FUNCTION_SIDE, rgba };
                 // Cuadrado unidad -> dominio -> `/Matrix`.
@@ -139,6 +142,7 @@ impl Shading {
                         (s as f32, color(c, 1.0))
                     })
                     .collect();
+                doc.charge_functions()?;
                 let p = |i: usize| coords[i] as f32;
                 if kind == 2 {
                     let (a, b) = (Point::new(p(0), p(1)), Point::new(p(2), p(3)));
@@ -283,6 +287,9 @@ fn mesh(doc: &Document, d: &Dict, kind: i64, data: &[u8], cs: &ColorSpace, f: Op
                 }
                 verts.push(Vtx { p, c });
                 flags.push(flag);
+                if verts.len().is_multiple_of(256) {
+                    doc.charge_functions()?;
+                }
             }
             steps += verts.len() as u64;
             if kind == 4 {
@@ -369,15 +376,20 @@ fn mesh(doc: &Document, d: &Dict, kind: i64, data: &[u8], cs: &ColorSpace, f: Op
                 patch(&pts, &cols, &mut polys);
                 prev = Some((pts, cols));
                 steps += 1;
+                if steps.is_multiple_of(64) {
+                    doc.charge_functions()?;
+                }
             }
         }
     }
+    doc.charge_functions()?;
     doc.budget().steps(steps + polys.len() as u64)?;
     Ok(polys)
 }
 
 fn triangle(t: &[Vtx], out: &mut Vec<(Vec<Point>, Color)>) {
-    if t.len() != 3 || out.len() >= MAX_POLYS {
+    // El tope de poligonos lo pone `split`.
+    if t.len() != 3 {
         return;
     }
     // Se divide en 4 si los colores de los vertices difieren mucho.

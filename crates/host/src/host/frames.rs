@@ -653,13 +653,21 @@ impl Processes {
         let f = self.frames.get(&id)?;
         let (parent, top, depth, flags, name, old, no_scrollbars) = (f.parent, f.top, f.depth, f.sandbox, f.name.clone(), f.page, f.no_scrollbars);
         let isolated = flags & sandbox::ON != 0 && flags & sandbox::SAME_ORIGIN == 0;
-        if isolated {
+        // Un PDF va en el proceso del visor de la pestana, con origen opaco y sin scripts.
+        let pdf = broker::is_pdf_mime(&response.content_type);
+        if isolated || pdf {
             ctx.origin = Origin::new_opaque();
         }
         let pp = self.pages.get(&parent)?;
         let parent_url = pp.ctx.as_ref()?.url.clone();
         let (net, scale, zoom) = (pp.net.clone(), pp.scale, pp.zoom);
-        let key = if inherits_process { self.page_key(parent)?.clone() } else { SiteKey::for_frame(&ctx.url, &ctx.top_site, net.incognito) };
+        let key = if pdf {
+            SiteKey::for_pdf(&ctx.top_site, net.incognito)
+        } else if inherits_process {
+            self.page_key(parent)?.clone()
+        } else {
+            SiteKey::for_frame(&ctx.url, &ctx.top_site, net.incognito)
+        };
         if !self.by_key.contains_key(&key) {
             let hosts: std::collections::HashSet<u32> =
                 self.frames.values().filter(|f| f.top == top).filter_map(|f| Some(self.pages.get(&f.page?)?.host)).collect();
@@ -696,7 +704,7 @@ impl Processes {
         // Lo que decide el usuario sobre scripts sigue al documento de la red; los que no
         // vienen de ella siguen al que los contiene.
         let policy_url = if matches!(ctx.url.scheme(), "http" | "https") { ctx.url.clone() } else { parent_url.clone() };
-        let enabled = scripts_allowed && self.scripts.allows(&policy_url);
+        let enabled = scripts_allowed && !pdf && self.scripts.allows(&policy_url);
         self.media.close_page(page);
         self.ports.forget(page);
         self.idb.gone(|c| c.page == page);
@@ -768,7 +776,12 @@ impl Processes {
                     return self.block_frame(id, url.as_str(), "frame-src");
                 }
                 let mime = broker::mime_essence(head.headers.get("content-type").unwrap_or(""));
+                let pdf = broker::is_pdf_mime(&mime);
+                if pdf && !self.scripts.pdf_viewer {
+                    return self.block_frame(id, url.as_str(), "visor de PDF desactivado");
+                }
                 let shown = mime.is_empty()
+                    || pdf
                     || mime == "text/html"
                     || mime == "application/xhtml+xml"
                     || mime.starts_with("text/")
@@ -783,7 +796,7 @@ impl Processes {
                 let mut csp: Vec<String> = head.headers.get_all("content-security-policy").map(str::to_string).take(16).collect();
                 let mut doc_head = broker::to_document_head(&head);
                 // Los documentos `data:` van en el proceso de quien los escribio, con su politica.
-                let inherits = url.scheme() == "data";
+                let inherits = url.scheme() == "data" && !pdf;
                 if inherits {
                     doc_head.headers.extend(csp_headers(&parent_csp));
                     doc_head.headers.truncate(limits::MAX_HEADERS);

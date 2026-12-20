@@ -190,6 +190,7 @@ impl Script {
             base_url: frame.filter(|f| !f.base.is_empty() && url.scheme() == "about").map(|f| f.base.clone()),
             budget: o.budget.clone(),
             canvas_noise: o.canvas_noise,
+            pdf_viewer: o.pdf_viewer,
         };
         let mut window = w::Window::with_parser(Box::new(bridge), options, parser)?;
         let zone: Vec<(i64, i32)> = o.time_zone.iter().map(|c| (c.from_ms, c.offset_min)).collect();

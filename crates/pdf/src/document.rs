@@ -7,6 +7,7 @@
 
 use crate::crypt::Handler;
 use crate::filters::{self, Decoded};
+use crate::function::Function;
 use crate::object::{Dict, Object, Ref, Stream};
 use crate::parser::Parser;
 use crate::xref::{self, Entry, Table};
@@ -43,6 +44,10 @@ pub struct Document {
     failed: RefCell<HashMap<u32, Error>>,
     /// Lo que cuesta copiar cada objeto de la cache (se cobra en [`Document::resolve`]).
     sizes: RefCell<HashMap<u32, usize>>,
+    /// Funciones ya analizadas, por referencia.
+    functions: RefCell<HashMap<Ref, Rc<Function>>>,
+    /// Memoria aproximada de las caches; al pasar de `Limits::max_cache_bytes` se vacian.
+    cache_bytes: Cell<usize>,
 }
 
 /// Entradas de un diccionario que se copia (parametros de filtro, `/Encrypt` y su `/CF`).
@@ -113,6 +118,8 @@ impl Document {
             depth: Cell::new(0),
             failed: RefCell::new(HashMap::new()),
             sizes: RefCell::new(HashMap::new()),
+            functions: RefCell::new(HashMap::new()),
+            cache_bytes: Cell::new(0),
         };
         // Un catalogo sin `/Pages` tambien delata una tabla que no lleva al documento. Primero la
         // tabla y el trailer reconstruidos; los object streams se leen ya con la clave de cifrado.
@@ -164,11 +171,13 @@ impl Document {
         self.budget.borrow_mut()
     }
 
-    /// Ejecuta `f` con un presupuesto propio de `steps` pasos y los bytes decodificados de
-    /// `Limits`: pintar una pagina otra vez (zoom, desplazamiento) no gasta el del documento.
-    /// Devuelve tambien el trabajo hecho.
-    pub(crate) fn with_budget<R>(&self, steps: u64, f: impl FnOnce() -> R) -> (R, (u64, u64)) {
-        let saved = std::mem::replace(&mut *self.budget.borrow_mut(), Budget::new(&self.limits, steps));
+    /// Ejecuta `f` con el presupuesto de una pagina (`max_page_steps` y `max_page_bytes`):
+    /// pintar una pagina otra vez (zoom, desplazamiento) no gasta el del documento. Devuelve
+    /// tambien el trabajo hecho.
+    pub(crate) fn with_page_budget<R>(&self, f: impl FnOnce() -> R) -> (R, (u64, u64)) {
+        let saved = std::mem::replace(&mut *self.budget.borrow_mut(), Budget::for_page(&self.limits));
+        // Lo que quedara sin cobrar de otra pintura no es de esta.
+        crate::function::take_work();
         let r = f();
         let used = std::mem::replace(&mut *self.budget.borrow_mut(), saved);
         (r, (used.steps_total(), used.decoded_total()))
@@ -182,10 +191,48 @@ impl Document {
     }
 
     fn clear_caches(&self) {
+        self.evict();
+        self.failed.borrow_mut().clear();
+    }
+
+    /// Vacia las caches de lo que se puede volver a leer (no los fallos).
+    fn evict(&self) {
         self.cache.borrow_mut().clear();
         self.objstms.borrow_mut().clear();
-        self.failed.borrow_mut().clear();
         self.sizes.borrow_mut().clear();
+        self.functions.borrow_mut().clear();
+        self.cache_bytes.set(0);
+    }
+
+    /// Anota `n` bytes mas en las caches; si pasan del tope, se vacian antes.
+    fn cache_grows(&self, n: usize) {
+        let total = self.cache_bytes.get().saturating_add(n);
+        if total > self.limits.max_cache_bytes {
+            self.evict();
+            self.cache_bytes.set(n);
+        } else {
+            self.cache_bytes.set(total);
+        }
+    }
+
+    /// Memoria que ocupan ahora las caches (aproximada).
+    pub fn cache_bytes(&self) -> usize {
+        self.cache_bytes.get()
+    }
+
+    pub(crate) fn cached_function(&self, r: Ref) -> Option<Rc<Function>> {
+        self.functions.borrow().get(&r).cloned()
+    }
+
+    pub(crate) fn cache_function(&self, r: Ref, f: Rc<Function>) {
+        self.cache_grows(f.mem_size());
+        self.functions.borrow_mut().insert(r, f);
+    }
+
+    /// Cobra el trabajo de las funciones evaluadas desde la ultima vez.
+    pub(crate) fn charge_functions(&self) -> Result<(), Error> {
+        let w = crate::function::take_work();
+        if w == 0 { Ok(()) } else { self.budget.borrow_mut().steps(w) }
     }
 
     /// Sustituye la tabla por la reconstruida (objetos en el archivo y trailers).
@@ -456,6 +503,7 @@ impl Document {
         };
         // Lo que costara copiarlo (solo si es grande: lo pequeno no merece la cuenta).
         let size = copy_size(&o);
+        self.cache_grows(size);
         if size > 256 {
             self.sizes.borrow_mut().insert(r.num, size);
         }
@@ -566,6 +614,7 @@ impl Document {
             }
         }
         let stm = Rc::new(ObjStm { data, objects });
+        self.cache_grows(stm.data.len() + stm.objects.len() * 16);
         self.objstms.borrow_mut().insert(num, stm.clone());
         Ok(stm)
     }

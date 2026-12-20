@@ -105,6 +105,14 @@ const OPEN_LINK_TAB: &str
 const OPEN_LINK_WINDOW: &str
 const PASSWORDS: &str
 const PASTE: &str
+const PDF_DOWNLOAD: &str
+const PDF_FAILED: &str
+const PDF_FIT: &str
+const PDF_GO_TO_PAGE: &str
+const PDF_INCOMPLETE: &str
+const PDF_LOADING: &str
+const PDF_PASSWORD: &str
+const PDF_TOO_BIG: &str
 const PIN: &str
 const PROTOCOL: &str
 const PROV_BANNER: &str
@@ -172,6 +180,7 @@ const SET_GPU: &str
 const SET_GPU_TEXT: &str
 const SET_HOME_BUTTON: &str
 const SET_JAVASCRIPT: &str
+const SET_OPEN_PDF: &str
 const SET_PRIVACY: &str
 const SET_PRIVACY_TEXT: &str
 const SET_SEARCH: &str

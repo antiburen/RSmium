@@ -1194,11 +1194,17 @@ impl App {
         }
     }
 
-    fn should_download(head: &rsm_net::ResponseHead) -> bool {
+    /// Si la respuesta se descarga en vez de mostrarse. Los PDF se muestran en el visor salvo
+    /// que el usuario prefiera descargarlos (`pdf_viewer`).
+    fn should_download(head: &rsm_net::ResponseHead, pdf_viewer: bool) -> bool {
         if head.headers.get("content-disposition").is_some_and(crate::downloads::is_attachment) {
             return true;
         }
-        let m = crate::host::broker::mime_essence(head.headers.get("content-type").unwrap_or(""));
+        let ct = head.headers.get("content-type").unwrap_or("");
+        if crate::host::broker::is_pdf_mime(ct) {
+            return !pdf_viewer;
+        }
+        let m = crate::host::broker::mime_essence(ct);
         let render = m.is_empty()
             || m.starts_with("text/")
             || m.starts_with("image/")
@@ -1228,7 +1234,7 @@ impl App {
             self.windows[w].redraw();
             return;
         }
-        if Self::should_download(&head) {
+        if Self::should_download(&head, self.s.procs.scripts.pdf_viewer) {
             return self.start_download(w, t, &head, decide);
         }
         // El documento que se deja, a la cache de ida y vuelta si puede (no al recargar ni al
@@ -1239,8 +1245,12 @@ impl App {
         if park {
             self.park_current(w, t);
         }
-        // Renderer del sitio de la URL final.
-        let key = SiteKey::for_url(&head.url, incog);
+        // Renderer del sitio de la URL final; un PDF, en el del visor.
+        let key = if crate::host::broker::is_pdf_mime(head.headers.get("content-type").unwrap_or("")) {
+            SiteKey::for_pdf(&rsm_url::Site::from_url(&head.url), incog)
+        } else {
+            SiteKey::for_url(&head.url, incog)
+        };
         let host = head.url.host_str().unwrap_or("").to_string();
         let zoom = self.s.profile.settings.zoom_for(&host);
         let win = &mut self.windows[w];
@@ -1331,20 +1341,54 @@ impl App {
         self.prune_bfcache();
     }
 
-    fn start_download(&mut self, w: usize, t: usize, head: &rsm_net::ResponseHead, decide: std::sync::mpsc::Sender<Decision>) {
-        let incog = self.windows[w].incognito;
-        let mime = crate::host::broker::mime_essence(head.headers.get("content-type").unwrap_or(""));
-        let name = crate::downloads::suggested_name(head.headers.get("content-disposition"), &head.url, &mime);
+    /// Donde guardar una descarga llamada `name`: la carpeta de descargas o lo que elija el
+    /// usuario si quiere que se le pregunte (`None` si cancela).
+    fn download_path(&self, w: usize, name: &str) -> Option<PathBuf> {
         let dir = self.s.profile.download_dir(self.s.custom_profile);
-        let path = if self.s.profile.settings.ask_download_location && !self.s.test {
-            match rsm_sys::window::dialog::save_file_in(Some(&self.windows[w].win), s::SAVE_AS, &[], &name, Some(&dir)) {
+        if self.s.profile.settings.ask_download_location && !self.s.test {
+            match rsm_sys::window::dialog::save_file_in(Some(&self.windows[w].win), s::SAVE_AS, &[], name, Some(&dir)) {
                 Ok(Some(p)) => Some(p),
                 _ => None,
             }
         } else {
             let _ = std::fs::create_dir_all(&dir);
-            Some(crate::downloads::unique_path(&dir, &name))
+            Some(crate::downloads::unique_path(&dir, name))
+        }
+    }
+
+    /// Descarga `url` sin navegar (boton «Descargar» del visor de PDF). La peticion sale del
+    /// navegador, con las cookies del perfil de la ventana, como al reanudar una descarga.
+    fn download_url(&mut self, w: usize, url: Url) {
+        let incog = self.windows[w].incognito;
+        let name = crate::downloads::suggested_name(None, &url, "application/pdf");
+        let Some(path) = self.download_path(w, &name) else { return };
+        let id = self.s.id();
+        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
+        let rec = DownloadRecord {
+            id,
+            url: url.as_str().chars().take(2048).collect(),
+            path: path.display().to_string(),
+            name: file,
+            received: 0,
+            total: 0,
+            state: profile::DL_IN_PROGRESS,
+            started: profile::now(),
         };
+        let fetch = self.s.ctx(incog).client.fetch(Request::get(url));
+        let cancel = fetch.canceller();
+        self.s.downloads.push(Download { id, incognito: incog, rec, cancel: Some(cancel), validator: None, partial: None });
+        nav::spawn_resume(fetch, self.s.inbox.clone(), id, path, 0);
+        if let Some(win) = self.windows.get_mut(w) {
+            win.overlay = Some(Overlay::Downloads);
+            win.redraw();
+        }
+    }
+
+    fn start_download(&mut self, w: usize, t: usize, head: &rsm_net::ResponseHead, decide: std::sync::mpsc::Sender<Decision>) {
+        let incog = self.windows[w].incognito;
+        let mime = crate::host::broker::mime_essence(head.headers.get("content-type").unwrap_or(""));
+        let name = crate::downloads::suggested_name(head.headers.get("content-disposition"), &head.url, &mime);
+        let path = self.download_path(w, &name);
         let tb = &mut self.windows[w].tabs[t];
         let cancel = tb.nav.as_mut().and_then(|n| n.cancel.take());
         tb.nav = None;
@@ -1425,6 +1469,7 @@ impl App {
             | PageEvent::Unresponsive { page, .. }
             | PageEvent::HistoryGo { page, .. }
             | PageEvent::Reload { page }
+            | PageEvent::Download { page, .. }
             | PageEvent::Audible { page, .. }
             | PageEvent::Fullscreen { page, .. }
             | PageEvent::VideoFrame { page }
@@ -1642,6 +1687,7 @@ impl App {
             }
             PageEvent::HistoryGo { delta, .. } => self.go_history(w, t, delta),
             PageEvent::Reload { .. } => self.reload(w, t, false),
+            PageEvent::Download { url, .. } => self.download_url(w, url),
             PageEvent::Frozen { .. } => {}
             PageEvent::Unresponsive { hung, .. } => {
                 self.windows[w].tabs[t].hung = hung;
@@ -2070,6 +2116,7 @@ impl App {
             SettingChange::Engine(v) => st.search_engine = v,
             SettingChange::Startup(v) => st.startup = v,
             SettingChange::AskDownload(v) => st.ask_download_location = v,
+            SettingChange::OpenPdf(v) => self.s.procs.set_pdf_viewer(&mut st.permissions, v),
             SettingChange::Javascript(v) => self.s.procs.scripts.set_enabled(&mut st.permissions, v),
             SettingChange::Webm(v) => {
                 crate::host::scripts::set_webm_allowed(&mut st.permissions, v);

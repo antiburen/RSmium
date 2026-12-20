@@ -1231,7 +1231,7 @@ impl Doc {
                     self.picture(host, n, false);
                 }
             }
-            "iframe" => self.frame_changed(host, n, scripted),
+            "iframe" | "embed" | "object" => self.frame_changed(host, n, scripted),
             "input" | "select" | "textarea" | "button" => {
                 // Un script pudo darle valor o marca antes de insertarlo: se conservan.
                 self.view.shared.forms.borrow_mut().refresh(doc, n);

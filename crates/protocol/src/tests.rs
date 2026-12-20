@@ -53,7 +53,12 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::Shutdown {},
         ToRenderer::Freeze { page: 3 },
         ToRenderer::Thaw { page: 3 },
-        ToRenderer::Environment { reduced_motion: true, time_zone: vec![(0, 60), (1_711_846_800_000, 120)], languages: vec!["es-ES".into(), "es".into()] },
+        ToRenderer::Environment {
+            reduced_motion: true,
+            time_zone: vec![(0, 60), (1_711_846_800_000, 120)],
+            languages: vec!["es-ES".into(), "es".into()],
+            pdf_viewer: true,
+        },
         ToRenderer::ScriptContext {
             page: 1,
             doc: 9,
@@ -164,6 +169,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::SameDocumentNavigation { page: 1, doc: 2, url: "https://a.example/#b".into(), replace: false },
         ToBrowser::TextInputState { page: 1, editable: true, caret: Rect::new(1, 2, 1, 16) },
         ToBrowser::HistoryGo { page: 1, doc: 2, delta: -1 },
+        ToBrowser::SaveDocument { page: 1, doc: 2 },
         ToBrowser::Reload { page: 1, doc: 2 },
         ToBrowser::FrameRequest { page: 1 },
         ToBrowser::Frozen { page: 1, doc: 2, ok: true },

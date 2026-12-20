@@ -226,6 +226,11 @@ pub fn mime_essence(content_type: &str) -> String {
     content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase()
 }
 
+/// Tipos que abre el visor de PDF (`application/pdf` y `text/pdf`, como Chrome).
+pub fn is_pdf_mime(content_type: &str) -> bool {
+    matches!(mime_essence(content_type).as_str(), "application/pdf" | "text/pdf")
+}
+
 /// Respuestas opacas que nunca se entregan a un renderer (como CORB): documentos de datos que
 /// no pueden ser subrecursos legitimos sin CORS.
 fn opaque_body_blocked(content_type: &str) -> bool {

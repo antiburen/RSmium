@@ -24,6 +24,8 @@ impl FontReplies
 impl FontSource for IpcFontSource
 impl GlLink
 impl IpcFontSource
+impl PageEngine for PdfView
+impl PdfView
 impl SharedBytes for Shm
 media: struct Shm(pub SharedMemory)
 mod identity
@@ -33,6 +35,7 @@ mod renderer::compositor
 mod renderer::engine
 mod renderer::fonts
 mod renderer::page
+mod renderer::pdf_view
 mod renderer::provisional
 mod renderer::webgl
 renderer: Wake::Engine
@@ -87,6 +90,7 @@ renderer::engine: EngineHost: fn reload(&mut self)
 renderer::engine: EngineHost: fn request_animation_frame(&mut self)
 renderer::engine: EngineHost: fn request_permission(&mut self, kind: PermissionKind) -> RequestId
 renderer::engine: EngineHost: fn same_document_navigation(&mut self, url: &str, replace: bool)
+renderer::engine: EngineHost: fn save_document(&mut self)
 renderer::engine: EngineHost: fn set_cookie(&mut self, line: &str)
 renderer::engine: EngineHost: fn set_cursor(&mut self, cursor: Cursor)
 renderer::engine: EngineHost: fn set_favicon(&mut self, width: u32, height: u32, rgba: Vec<u8>)
@@ -110,6 +114,7 @@ renderer::engine: EngineInit.waker: Arc<dyn Fn() + Send + Sync>
 renderer::engine: EngineInit.width: u32
 renderer::engine: EngineInit.zoom: f32
 renderer::engine: Environment.languages: Vec<String>
+renderer::engine: Environment.pdf_viewer: bool
 renderer::engine: Environment.reduced_motion: bool
 renderer::engine: Environment.time_zone: Vec<(i64, i32)>
 renderer::engine: FetchRequest.body: Option<Vec<u8>>, pub destination: Destination, pub mode: RequestMode, pub credentials: Credentials, pub cache: CacheMode, pub redirect: RedirectMode, pub referrer_policy: ReferrerPolicy, pub connect_src: Vec<Vec<String>>,
@@ -200,6 +205,12 @@ renderer::engine: type EngineFactory = fn(EngineInit) -> Box<dyn PageEngine>
 renderer::fonts: struct FontReplies
 renderer::fonts: struct IpcFontSource
 renderer::page: fn create(init: EngineInit) -> Box<dyn PageEngine>
+renderer::pdf_view: const MAX_CACHE_BYTES: usize
+renderer::pdf_view: const MAX_PAGE_PIXELS: u64
+renderer::pdf_view: const MAX_PDF_BYTES: usize
+renderer::pdf_view: fn create(init: EngineInit) -> Box<dyn PageEngine>
+renderer::pdf_view: fn is_pdf(content_type: &str) -> bool
+renderer::pdf_view: struct PdfView
 renderer::provisional: fn create(init: EngineInit) -> Box<dyn PageEngine>
 renderer::webgl: const ENV_NO_WEBGL2: &str
 renderer::webgl: const ENV_PROBE: &str

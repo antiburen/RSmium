@@ -18,6 +18,8 @@ use crate::object::{Dict, Object};
 pub const MAX_OUTPUT_PIXELS: u64 = 1 << 24;
 /// Lado maximo de una imagen (lo que acepta `rsm-gfx`).
 pub const MAX_SIDE: u32 = 32768;
+/// Colores distintos que se recuerdan al convertir una imagen de un espacio caro.
+pub const MAX_COLOR_CACHE: usize = 65536;
 
 /// Imagen RGBA8 sin premultiplicar.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,6 +86,8 @@ pub fn decode(doc: &Document, dict: &Dict, data: Decoded, res: Option<&Dict>, fi
     let f = reduction(w, h);
     let (ow, oh) = (w.div_ceil(f), h.div_ceil(f));
     doc.budget().steps((ow as u64 * oh as u64) / 16)?;
+    // El RGBA que se entrega (y la copia que hace quien lo pinta) es memoria de la pagina.
+    doc.budget().decoded(ow as usize * oh as usize * 8)?;
     let mut out = if is_mask {
         let inverted = decode_arr.as_ref().is_some_and(|a| a.first() == Some(&1.0));
         let bits = stencil(&data.data, w, h, f);
@@ -257,9 +261,12 @@ fn samples(doc: &Document, data: &[u8], w: u32, h: u32, f: u32, bpc: u32, cs: &C
     let dmap = |k: usize, raw: u32| -> f64 { decode[2 * k] + raw as f64 * (decode[2 * k + 1] - decode[2 * k]) / max };
     // Tabla por valor crudo cuando el espacio tiene un componente y pocos bits.
     let lut: Option<Vec<[u8; 3]>> = (n == 1 && bpc <= 8).then(|| (0..=max as u32).map(|v| cs.to_rgb(&[dmap(0, v)]).map(to8)).collect());
+    doc.charge_functions()?;
     let fast = matches!(cs, ColorSpace::Rgb | ColorSpace::Cmyk) && bpc == 8 && decode.chunks(2).take(n).all(|p| p == [0.0, 1.0]);
-    // Cache de colores de espacios caros (DeviceN, Lab) por valor crudo.
+    // Cache de colores de espacios caros (DeviceN, Lab) por valor crudo: hasta cuatro
+    // componentes con clave fija; mas, con la lista de valores.
     let mut cache: std::collections::HashMap<[u32; 4], [u8; 3]> = std::collections::HashMap::new();
+    let mut wide: std::collections::HashMap<Box<[u32]>, [u8; 3]> = std::collections::HashMap::new();
     let mut comps = vec![0f64; n];
     let mut raw = vec![0u32; n];
     for oy in 0..oh {
@@ -288,8 +295,9 @@ fn samples(doc: &Document, data: &[u8], w: u32, h: u32, f: u32, bpc: u32, cs: &C
                     l[raw[0] as usize]
                 } else {
                     let key = [raw[0], raw.get(1).copied().unwrap_or(0), raw.get(2).copied().unwrap_or(0), raw.get(3).copied().unwrap_or(0)];
-                    let cacheable = n <= 4;
-                    if let Some(c) = cacheable.then(|| cache.get(&key)).flatten() {
+                    let narrow = n <= 4;
+                    let hit = if narrow { cache.get(&key) } else { wide.get(raw.as_slice()) };
+                    if let Some(c) = hit {
                         *c
                     } else {
                         let m = if bpc == 16 { 255.0 } else { max };
@@ -297,10 +305,15 @@ fn samples(doc: &Document, data: &[u8], w: u32, h: u32, f: u32, bpc: u32, cs: &C
                             comps[k] = decode[2 * k] + raw[k] as f64 * (decode[2 * k + 1] - decode[2 * k]) / m;
                         }
                         let c = cs.to_rgb(&comps).map(to8);
-                        if cacheable && cache.len() < 65536 {
-                            cache.insert(key, c);
-                        } else {
-                            doc.budget().steps(8)?;
+                        // Cada color nuevo se cobra: lo que cueste su funcion y su entrada.
+                        doc.charge_functions()?;
+                        doc.budget().steps(8)?;
+                        if cache.len() + wide.len() < MAX_COLOR_CACHE {
+                            if narrow {
+                                cache.insert(key, c);
+                            } else {
+                                wide.insert(raw.clone().into_boxed_slice(), c);
+                            }
                         }
                         c
                     }

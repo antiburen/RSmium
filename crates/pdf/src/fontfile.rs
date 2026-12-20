@@ -239,6 +239,9 @@ pub struct CffInfo {
     pub cid: bool,
     pub matrix: [f64; 6],
     by_name: HashMap<Vec<u8>, u16>,
+    /// Trabajo del analisis: glifos recorridos y bytes de los nombres copiados (lo cobra quien
+    /// carga la fuente).
+    pub work: u64,
     /// Codificacion propia: codigo -> glifo (0 = ninguno).
     pub builtin: Option<Box<[u16; 256]>>,
 }
@@ -312,8 +315,16 @@ pub fn cff_info(d: &[u8]) -> Option<CffInfo> {
         }
     }
     if !cid {
+        // Cada SID se mira una vez: muchos glifos con la misma cadena larga no copian ni
+        // resumen la cadena cada vez (el trabajo queda en lo que ocupan las cadenas).
+        let mut seen = std::collections::HashSet::with_capacity(n.min(4096));
         for (g, &s) in sids.iter().enumerate() {
+            info.work += 1;
+            if !seen.insert(s) {
+                continue;
+            }
             if let Some(name) = sid_name(d, &strings, s) {
+                info.work += name.len() as u64;
                 info.by_name.entry(name.to_vec()).or_insert(g as u16);
             }
         }

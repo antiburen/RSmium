@@ -38,6 +38,15 @@ pub struct Limits {
     pub max_form_depth: usize,
     /// Pixeles de una imagen (F2).
     pub max_image_pixels: u64,
+    /// Pasos de trabajo al pintar una pagina (analisis, funciones, imagenes y el coste estimado
+    /// de rasterizar lo que se graba). Cada pagina tiene los suyos (F2).
+    pub max_page_steps: u64,
+    /// Bytes que puede reservar la pintura de una pagina: datos decodificados, imagenes y
+    /// muestras (F2).
+    pub max_page_bytes: u64,
+    /// Memoria de las caches del documento (objetos, object streams y funciones). Al pasarla se
+    /// vacian: lo que se vuelva a pedir se lee otra vez del archivo, cobrando de nuevo (F2).
+    pub max_cache_bytes: usize,
 }
 
 impl Default for Limits {
@@ -56,10 +65,13 @@ impl Default for Limits {
             // 1,5·10^8 pasos a 16 bytes por paso: el lexico recorre como mucho 2,4 GB, unas cinco
             // pasadas sobre un archivo del tamano maximo.
             max_steps: 150_000_000,
-            max_ops_per_page: 20_000_000,
+            max_ops_per_page: 2_000_000,
             max_gstate_depth: 256,
             max_form_depth: 16,
             max_image_pixels: 1 << 28,
+            max_page_steps: crate::render::PAGE_STEPS,
+            max_page_bytes: 512 << 20,
+            max_cache_bytes: 128 << 20,
         }
     }
 }
@@ -78,6 +90,11 @@ impl Budget {
     /// `max_steps` acota el trabajo de analisis (tokens, objetos, entradas de xref...).
     pub fn new(limits: &Limits, max_steps: u64) -> Budget {
         Budget { decoded: 0, max_decoded: limits.max_decoded_total, steps: 0, max_steps }
+    }
+
+    /// Presupuesto de la pintura de una pagina.
+    pub fn for_page(limits: &Limits) -> Budget {
+        Budget { decoded: 0, max_decoded: limits.max_page_bytes, steps: 0, max_steps: limits.max_page_steps }
     }
 
     /// Presupuesto de un documento con los limites dados.

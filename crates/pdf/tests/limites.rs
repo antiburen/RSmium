@@ -497,3 +497,40 @@ fn repaired_encrypted_files_decrypt_their_object_streams() {
         assert_eq!(doc.pages().unwrap().len(), 1);
     }
 }
+
+#[test]
+fn copied_dictionaries_are_capped() {
+    // /Encrypt con mas claves que el tope.
+    let keys: String = (0..rsm_pdf::document::MAX_COPIED_KEYS + 1).map(|i| format!("/K{i} 1 ")).collect();
+    let pdf = encrypt_doc(&format!("<< /Filter /Standard /V 2 /R 3 {keys}>>"), &[]);
+    assert_eq!(Document::open(pdf, Limits::default()).err(), Some(Error::Limit("claves de un diccionario copiado")));
+    // Parametros de filtro con mas claves que el tope.
+    let (doc, c) = stream_doc(&format!("<< {keys}>>"), &[]);
+    assert_eq!(doc.stream_bytes(c.as_stream().unwrap()).err(), Some(Error::Limit("claves de parametros de filtro")));
+}
+
+#[test]
+fn copies_stop_at_their_levels() {
+    // Una cadena de 1 MB a tres niveles de /Encrypt: no se copia.
+    let l = Limits { max_decoded_total: 512 << 10, ..Limits::default() };
+    let big = [(9, "<< /S 8 0 R >>".to_string()), (8, format!("({})", "x".repeat(1 << 20)))];
+    let pdf = encrypt_doc("<< /Filter /Standard /V 2 /R 3 /A << /B << /C 9 0 R >> >> /O <00> /U <00> /P -4 >>", &big);
+    assert_eq!(Document::open(pdf, l).err(), Some(Error::Password));
+}
+
+#[test]
+fn png_predictor_charges_its_rows_and_its_buffers() {
+    let charged = |rows: usize, columns: usize| {
+        let data: Vec<u8> = (0..rows).flat_map(|_| std::iter::once(2u8).chain(std::iter::repeat_n(1u8, columns))).collect();
+        let l = Limits::default();
+        let dict = format!("<< /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns {columns} >> >>");
+        let mut b = Budget::for_document(&l);
+        decode(&rsm_codec::deflate::zlib_compress(&data), &chain(&dict, &l), &l, &mut b).unwrap();
+        b.steps_total()
+    };
+    // Cada fila cuesta un paso aunque sea corta.
+    assert!(charged(100_000, 1) >= 100_000, "{}", charged(100_000, 1));
+    // Una fila larga cuesta lo que se recorre y lo que se reserva (dos filas).
+    let w = 1 << 20;
+    assert!(charged(1, w) >= 3 * w as u64 / 64, "{}", charged(1, w));
+}

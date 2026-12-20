@@ -1,7 +1,8 @@
 //! `Window` y sus objetos: `location`, `history`, `navigator`, `screen`,
 //! `matchMedia`, `performance`, `console`, dialogos, `btoa`/`atob` y `crypto`.
 //!
-//! Antihuellas: `navigator` da valores genericos; no se enumeran plugins, fuentes ni hardware
+//! Antihuellas: `navigator` da valores genericos; no se enumeran fuentes ni hardware, y los
+//! plugins son solo la lista fija del visor de PDF que define HTML
 //! real. `screen` y la ventana (`outerWidth`, `screenX`...) son los reales que da el integrador,
 //! como en Chrome, para que no contradigan al viewport; sin ellos, los del viewport.
 
@@ -747,20 +748,13 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("cookieEnabled", |cx, _, _| boolean(crate::page::cookie_allowed(cx)))
         .getter("maxTouchPoints", |_, _, _| num(0.0))
         .getter("webdriver", |_, _, _| boolean(false))
-        .getter("pdfViewerEnabled", |_, _, _| boolean(false))
+        .getter("pdfViewerEnabled", |cx, _, _| boolean(crate::plugins::enabled(cx)))
         .getter("doNotTrack", |_, _, _| Ok(Value::NULL))
         .getter("plugins", |cx, rt, _| plain(cx, rt, "PluginArray", "plugins"))
         .getter("mimeTypes", |cx, rt, _| plain(cx, rt, "MimeTypeArray", "mimeTypes"))
         .method("javaEnabled", 0, |_, _, _| boolean(false))
         .obj(rt, reg);
-    for name in ["PluginArray", "MimeTypeArray"] {
-        let c = Cls::new(cx, name)
-            .getter("length", |_, _, _| num(0.0))
-            .method("item", 1, |_, _, _| Ok(Value::NULL))
-            .method("namedItem", 1, |_, _, _| Ok(Value::NULL));
-        let c = if name == "PluginArray" { c.method("refresh", 0, |_, _, _| UNDEF) } else { c };
-        c.obj(rt, reg);
-    }
+    crate::plugins::register(cx, rt, reg);
     Cls::new(cx, "Screen")
         .getter("width", |cx, _, _| num(screen_size(cx).0))
         .getter("height", |cx, _, _| num(screen_size(cx).1))

@@ -12,6 +12,8 @@ Chromium es referencia de arquitectura y comportamiento, nunca una dependencia.
      referencia (BSD, aviso reproducido en la cabecera de cada archivo).
    - `crates/encoding/data/indices.bin` y `crates/encoding/src/tables.rs`: indices y etiquetas del Encoding
      Standard de WHATWG (CC BY 4.0, aviso en `crates/encoding/data/AVISO.txt`).
+   - `crates/pdf/src/names.rs`: codificaciones de fuentes de PDF (ISO 32000-2 anexo D), cadenas estandar de CFF
+     (Adobe TN 5176) y Adobe Glyph List (BSD de Adobe); procedencia en `crates/pdf/tools/gen_nombres.py`.
    Las tablas de VP9 salen del documento de su especificacion (cada una indica su seccion).
 2. **No se implementa criptografia propia.** TLS, hashes y aleatoriedad van por Schannel/CNG (`rsm-sys`).
    La validacion de certificados nunca se desactiva ni se hace opcional.

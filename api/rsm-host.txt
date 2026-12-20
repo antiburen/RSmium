@@ -129,6 +129,7 @@ Processes:: fn process_count(&self) -> usize
 Processes:: fn resize(&mut self, page: PageId, width: u32, height: u32, scale: f32)
 Processes:: fn restore_same_document(&mut self, page: PageId, doc: DocumentId, url: &Url, index: u32) -> bool
 Processes:: fn set_color_scheme(&mut self, dark: bool)
+Processes:: fn set_pdf_viewer(&mut self, permissions: &mut Vec<(String, u32)>, on: bool)
 Processes:: fn set_tab_muted(&mut self, top: PageId, muted: bool)
 Processes:: fn set_tab_screen(&mut self, top: PageId, screen: Rect, avail: Rect, window: Rect)
 Processes:: fn set_visible(&mut self, page: PageId, visible: bool)
@@ -153,7 +154,9 @@ ScriptPolicy:: fn set_enabled(&mut self, permissions: &mut Vec<(String, u32)>, e
 ScriptPolicy:: fn set_site(&mut self, permissions: &mut Vec<(String, u32)>, host: &str, allow: bool)
 ScriptPolicy:: fn visited(&mut self, from: &DocContext, url: &Url)
 SiteKey:: fn for_frame(url: &Url, top: &Site, incognito: bool) -> SiteKey
+SiteKey:: fn for_pdf(top: &Site, incognito: bool) -> SiteKey
 SiteKey:: fn for_url(url: &Url, incognito: bool) -> SiteKey
+SiteKey:: fn is_pdf(&self) -> bool
 embed: fn connect_allowed(lists: &[Vec<String>], url: &Url, own: &Url) -> bool
 embed: fn connect_lists(policies: &[String]) -> Vec<Vec<String>>
 embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
@@ -188,6 +191,7 @@ host: PageEvent::Clipboard { page: PageId, text: String }
 host: PageEvent::ContextMenu { page: PageId, info: ContextMenuInfo }
 host: PageEvent::Cursor { page: PageId, cursor: Cursor }
 host: PageEvent::Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String }
+host: PageEvent::Download { page: PageId, url: Url }
 host: PageEvent::Favicon { page: PageId, image: Arc<rsm_gfx::Image> }
 host: PageEvent::FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }
 host: PageEvent::FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool }
@@ -251,6 +255,7 @@ host::broker: fn destination(d: p::Destination) -> Destination
 host::broker: fn error_code(e: &NetError) -> p::NetErrorCode
 host::broker: fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, bool)
 host::broker: fn form_navigation(method: &str, content_type: Option<&str>, body: Option<Vec<u8>>) -> Option<(Method, Option<String>, Option<Vec<u8>>)>
+host::broker: fn is_pdf_mime(content_type: &str) -> bool
 host::broker: fn mime_essence(content_type: &str) -> String
 host::broker: fn opaque_content_class(content_type: &str) -> String
 host::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, csp: Option<Arc<std::sync::Mutex<Option<String>>>>, mut log: Option<crate::netlog::Entry>)
@@ -319,14 +324,18 @@ host::mixer: struct Mixer
 host::mixer: type Listener = Arc<dyn Fn(Notice) + Send + Sync>
 host::scripts: ScriptPolicy.enabled: bool
 host::scripts: ScriptPolicy.languages: Vec<String>
+host::scripts: ScriptPolicy.pdf_viewer: bool
 host::scripts: ScriptPolicy.reduced_motion: bool
 host::scripts: ScriptPolicy.sites: HashMap<String, bool>
 host::scripts: const GPU_OFF_KEY: &str
 host::scripts: const KIND: u32
+host::scripts: const PDF_DOWNLOAD_KEY: &str
 host::scripts: const WEBM_KEY: &str
 host::scripts: const ZONE_YEARS: i64
 host::scripts: fn gpu_enabled(permissions: &[(String, u32)]) -> bool
+host::scripts: fn pdf_viewer_enabled(permissions: &[(String, u32)]) -> bool
 host::scripts: fn set_gpu_enabled(permissions: &mut Vec<(String, u32)>, on: bool)
+host::scripts: fn set_pdf_viewer(permissions: &mut Vec<(String, u32)>, on: bool)
 host::scripts: fn set_webm_allowed(permissions: &mut Vec<(String, u32)>, on: bool)
 host::scripts: fn webm_allowed(permissions: &[(String, u32)]) -> bool
 host::scripts: fn zone_table(from: i64, to: i64, offset: &dyn Fn(i64) -> i32) -> Vec<(i64, i32)>

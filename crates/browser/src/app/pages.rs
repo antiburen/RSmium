@@ -487,7 +487,7 @@ fn settings(g: &mut Pg, sh: &Shared) {
         PageAction::Setting(SettingChange::Startup(profile::STARTUP_CONTINUE)),
     );
     // Descargas.
-    let card = section(g, x, &mut y, cw, s::DOWNLOADS, 2);
+    let card = section(g, x, &mut y, cw, s::DOWNLOADS, 3);
     let dir = sh.profile.download_dir(sh.custom_profile).display().to_string();
     g.text(s::SET_DOWNLOAD_DIR, Rect::new(card.x + 16.0, card.y + 4.0, 160.0, 44.0), 13.0, t.text, false);
     g.text(&dir, Rect::new(card.x + 180.0, card.y + 4.0, cw - 316.0, 44.0), 12.0, t.text_dim, false);
@@ -498,6 +498,8 @@ fn settings(g: &mut Pg, sh: &Shared) {
         st.ask_download_location,
         PageAction::Setting(SettingChange::AskDownload(!st.ask_download_location)),
     );
+    let pdf = sh.procs.scripts.pdf_viewer;
+    g.toggle(Rect::new(card.x, card.y + 92.0, cw, 44.0), s::SET_OPEN_PDF, pdf, PageAction::Setting(SettingChange::OpenPdf(!pdf)));
     // Autocompletar y contrasenas.
     let card = section(g, x, &mut y, cw, s::AUTOFILL, 2);
     for (k, (label, icon, page)) in [(s::PASSWORDS, Icon::Lock, Internal::Passwords), (s::ADDRESSES, Icon::Home, Internal::Addresses)].into_iter().enumerate() {

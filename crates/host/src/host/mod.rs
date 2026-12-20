@@ -135,6 +135,9 @@ pub struct NetContext {
     pub incognito: bool,
 }
 
+/// Sitio de las claves del visor de PDF.
+const PDF_SITE: &str = "pdf";
+
 /// Clave de asignacion de procesos: sitio y perfil.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SiteKey {
@@ -157,6 +160,17 @@ impl SiteKey {
             site.serialize()
         };
         SiteKey { site: s, incognito, within: None }
+    }
+
+    /// Proceso del visor de PDF: uno por sitio de nivel superior y perfil, aparte de los de
+    /// paginas. Ningun sitio se serializa como `pdf` (llevan esquema), asi que no se confunde.
+    pub fn for_pdf(top: &Site, incognito: bool) -> SiteKey {
+        SiteKey { site: PDF_SITE.into(), incognito, within: Some(top.serialize()) }
+    }
+
+    /// Si es la clave de un proceso del visor de PDF.
+    pub fn is_pdf(&self) -> bool {
+        self.site == PDF_SITE
     }
 
     /// Clave del documento de un marco dentro de una pestana de `top`.
@@ -292,6 +306,12 @@ pub enum PageEvent {
     /// `location.reload()` de la pagina.
     Reload {
         page: PageId,
+    },
+    /// El usuario pulso «Descargar» en el visor de PDF de `page` (o de uno de sus marcos):
+    /// descargar `url`, la del documento.
+    Download {
+        page: PageId,
+        url: Url,
     },
     Gone {
         page: PageId,
@@ -885,6 +905,18 @@ impl Processes {
         self.pages.get(&page).map(|p| p.console.iter().cloned().collect()).unwrap_or_default()
     }
 
+    /// «Abrir los PDF en RSmium»: lo guarda en `permissions` y lo dice a los renderers, que
+    /// lo reflejan en `navigator.pdfViewerEnabled` y `navigator.plugins`.
+    pub fn set_pdf_viewer(&mut self, permissions: &mut Vec<(String, u32)>, on: bool) {
+        scripts::set_pdf_viewer(permissions, on);
+        self.scripts.pdf_viewer = on;
+        let env = self.scripts.environment();
+        let ids: Vec<u32> = self.hosts.keys().copied().collect();
+        for h in ids {
+            self.send(h, env.clone());
+        }
+    }
+
     pub fn set_color_scheme(&mut self, dark: bool) {
         let s = if dark { rsm_protocol::ColorScheme::Dark } else { rsm_protocol::ColorScheme::Light };
         if s == self.scheme {
@@ -899,6 +931,12 @@ impl Processes {
 
     /// Empieza un documento: fija lo que el navegador sabe de el y cancela lo anterior.
     pub fn load_document(&mut self, page: PageId, head: &rsm_net::ResponseHead, referrer: String, history_length: u32) -> Option<DocumentId> {
+        // Un PDF va solo en un proceso del visor, con origen opaco y sin scripts ni cookies; y
+        // ese proceso no recibe otra cosa.
+        let pdf = broker::is_pdf_mime(head.headers.get("content-type").unwrap_or(""));
+        if pdf != self.page_key(page)?.is_pdf() {
+            return None;
+        }
         let doc = self.next_doc;
         self.next_doc += 1;
         // Los marcos del documento anterior se van con el.
@@ -919,13 +957,21 @@ impl Processes {
         p.dialog_open = false;
         p.pending_edit = None;
         let url = head.url.clone();
-        let origin = url.origin();
-        p.ctx = Some(DocContext { top_site: Site::from_url(&url), origin: origin.clone(), address_space: head.address_space, url });
+        let origin = if pdf { Origin::new_opaque() } else { url.origin() };
+        let secure = url.origin().is_potentially_trustworthy();
+        p.ctx = Some(DocContext { top_site: Site::from_url(&url), origin, address_space: head.address_space, url });
         let response = broker::to_document_head(head);
-        let secure = origin.is_potentially_trustworthy();
         // Antes del documento, lo que sus scripts pueden usar con respuesta inmediata.
         let p = self.pages.get(&page)?;
-        let context = self.scripts.context(page, doc, p.ctx.as_ref()?, &p.net, referrer, history_length);
+        let mut context = self.scripts.context(page, doc, p.ctx.as_ref()?, &p.net, referrer, history_length);
+        if let ToRenderer::ScriptContext { enabled, cookies_allowed, cookies, local, visited, .. } = &mut context
+            && pdf
+        {
+            (*enabled, *cookies_allowed) = (false, false);
+            cookies.clear();
+            local.clear();
+            visited.clear();
+        }
         let _ = self.send_page(page, context);
         self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure }).then_some(doc)
     }
@@ -1384,6 +1430,7 @@ impl Processes {
             | B::MediaOpen { page, doc, .. }
             | B::MediaOpenMse { page, doc, .. }
             | B::HistoryGo { page, doc, .. }
+            | B::SaveDocument { page, doc }
             | B::Reload { page, doc, .. }
             | B::SameDocumentNavigation { page, doc, .. }
             | B::Frozen { page, doc, .. }
@@ -1830,6 +1877,15 @@ impl Processes {
                 }
             }
             B::Reload { .. } => out.push(PageEvent::Reload { page }),
+            B::SaveDocument { .. } => {
+                // Solo el visor lo pide, y solo tras una pulsacion real del usuario.
+                let gesture = p.last_input.is_some_and(|t| t.elapsed() < USER_ACTIVATION);
+                let pdf = self.hosts.get(&host_id).is_some_and(|h| h.key.is_pdf());
+                if let Some(url) = p.ctx.as_ref().map(|c| c.url.clone()).filter(|u| gesture && pdf && matches!(u.scheme(), "http" | "https" | "file" | "data"))
+                {
+                    out.push(PageEvent::Download { page: top, url });
+                }
+            }
             B::Frozen { ok, .. } => out.push(PageEvent::Frozen { page, ok }),
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}

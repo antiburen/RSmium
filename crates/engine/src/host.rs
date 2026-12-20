@@ -679,4 +679,6 @@ pub struct ScriptOptions {
     /// Perturbar los pixeles que leen los scripts de los lienzos (defensa contra la huella
     /// digital). Solo se desactiva para medir conformidad.
     pub canvas_noise: bool,
+    /// El navegador abre los PDF: `navigator.pdfViewerEnabled` y la lista fija de plugins.
+    pub pdf_viewer: bool,
 }

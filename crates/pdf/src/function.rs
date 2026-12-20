@@ -2,14 +2,24 @@
 //! calculadora PostScript (4). Las usan los espacios de color Separation y DeviceN, los sombreados y
 //! las mascaras suaves.
 //!
-//! Todo esta acotado: entradas y salidas por [`MAX_IO`], muestras por los bytes del stream, tramos
-//! anidados por [`MAX_DEPTH`] y la calculadora por pila ([`MAX_STACK`]) y por pasos de cada llamada
-//! ([`MAX_PS_STEPS`]). Una funcion que falla al evaluarse da ceros, nunca un panico.
+//! Todo esta acotado: entradas y salidas por [`MAX_IO`], muestras por los bytes del stream y por
+//! [`MAX_SAMPLES`], tramos anidados por [`MAX_DEPTH`], nodos de una funcion por [`MAX_NODES`] y la
+//! calculadora por pila ([`MAX_STACK`]) y por tamano del programa ([`MAX_PS_OPS`]: no tiene bucles,
+//! asi que una llamada ejecuta como mucho tantas instrucciones como tiene). Una funcion que falla al
+//! evaluarse da ceros, nunca un panico.
+//!
+//! Cada evaluacion anota su trabajo (instrucciones, esquinas interpoladas...) en un contador del
+//! hilo que el documento cobra a su presupuesto ([`Document::charge_functions`]): asi lo cobran
+//! tambien los espacios de color y los sombreados, que evaluan sin ver el documento. Las funciones
+//! con referencia se analizan una vez por documento (una funcion de tramos que repite referencias
+//! no se expande).
 
 use crate::Error;
 use crate::document::Document;
 use crate::lexer::{Lexer, Token};
 use crate::object::{Dict, Object};
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// Entradas o salidas de una funcion.
 pub const MAX_IO: usize = 32;
@@ -23,8 +33,24 @@ pub const MAX_STITCH: usize = 1024;
 pub const MAX_STACK: usize = 100;
 /// Operadores de un programa PostScript.
 pub const MAX_PS_OPS: usize = 65536;
-/// Pasos de una evaluacion PostScript.
-pub const MAX_PS_STEPS: usize = 100_000;
+/// Muestras de una funcion muestreada (cada una ocupa 4 bytes).
+pub const MAX_SAMPLES: u64 = 16 << 20;
+/// Funciones que crea el analisis de una funcion (las de tramos y los arrays cuentan sus hijas).
+pub const MAX_NODES: usize = 4096;
+
+thread_local! {
+    /// Trabajo de las evaluaciones aun sin cobrar.
+    static WORK: Cell<u64> = const { Cell::new(0) };
+}
+
+fn work(n: u64) {
+    WORK.with(|w| w.set(w.get().saturating_add(n)));
+}
+
+/// Trabajo de las evaluaciones desde la ultima llamada (lo cobra el documento).
+pub(crate) fn take_work() -> u64 {
+    WORK.with(|w| w.replace(0))
+}
 
 #[derive(Clone, Debug)]
 pub enum Function {
@@ -38,7 +64,7 @@ pub enum Function {
     },
     Stitching {
         domain: [f64; 2],
-        functions: Vec<Function>,
+        functions: Vec<Rc<Function>>,
         bounds: Vec<f64>,
         encode: Vec<f64>,
         range: Option<Vec<f64>>,
@@ -46,10 +72,10 @@ pub enum Function {
     PostScript {
         domain: Vec<f64>,
         range: Vec<f64>,
-        code: Vec<Ps>,
+        code: Rc<[Ps]>,
     },
     /// Array de funciones de una salida (forma alternativa de `/Function` en sombreados).
-    Array(Vec<Function>),
+    Array(Vec<Rc<Function>>),
 }
 
 #[derive(Clone, Debug)]
@@ -60,7 +86,7 @@ pub struct Sampled {
     encode: Vec<f64>,
     decode: Vec<f64>,
     /// Muestras normalizadas a 0..1, `outputs` por punto.
-    samples: Vec<f32>,
+    samples: Rc<[f32]>,
     outputs: usize,
 }
 
@@ -148,13 +174,31 @@ fn interpolate(x: f64, x0: f64, x1: f64, y0: f64, y1: f64) -> f64 {
 impl Function {
     /// Lee una funcion (diccionario o stream, o un array de ellas).
     pub fn parse(doc: &Document, o: &Object) -> Result<Function, Error> {
-        Function::parse_at(doc, o, 0)
+        let mut nodes = 0;
+        Function::parse_at(doc, o, 0, &mut nodes).map(Rc::unwrap_or_clone)
     }
 
-    fn parse_at(doc: &Document, o: &Object, depth: usize) -> Result<Function, Error> {
+    /// Analiza `o`; con referencia, una vez por documento.
+    fn parse_at(doc: &Document, o: &Object, depth: usize, nodes: &mut usize) -> Result<Rc<Function>, Error> {
         if depth > MAX_DEPTH {
             return Err(Error::Limit("funciones anidadas"));
         }
+        let r = o.as_ref();
+        if let Some(f) = r.and_then(|r| doc.cached_function(r)) {
+            return Ok(f);
+        }
+        *nodes += 1;
+        if *nodes > MAX_NODES {
+            return Err(Error::Limit("nodos de una funcion"));
+        }
+        let f = Rc::new(Function::parse_node(doc, o, depth, nodes)?);
+        if let Some(r) = r {
+            doc.cache_function(r, f.clone());
+        }
+        Ok(f)
+    }
+
+    fn parse_node(doc: &Document, o: &Object, depth: usize, nodes: &mut usize) -> Result<Function, Error> {
         let o = doc.resolve(o)?;
         if let Some(a) = o.as_array() {
             if a.is_empty() || a.len() > MAX_IO {
@@ -162,7 +206,7 @@ impl Function {
             }
             let mut v = Vec::with_capacity(a.len());
             for f in a {
-                v.push(Function::parse_at(doc, f, depth + 1)?);
+                v.push(Function::parse_at(doc, f, depth + 1, nodes)?);
             }
             return Ok(Function::Array(v));
         }
@@ -194,12 +238,15 @@ impl Function {
             Some(3) => {
                 let fs = doc.get_key(d, "Functions")?.ok_or(Error::Syntax("/Functions", 0))?;
                 let fs = fs.as_array().ok_or(Error::Syntax("/Functions", 0))?;
-                if fs.is_empty() || fs.len() > MAX_STITCH {
+                if fs.is_empty() {
                     return Err(Error::Syntax("/Functions", 0));
+                }
+                if fs.len() > MAX_STITCH {
+                    return Err(Error::Limit("tramos de una funcion"));
                 }
                 let mut functions = Vec::with_capacity(fs.len());
                 for f in fs {
-                    functions.push(Function::parse_at(doc, f, depth + 1)?);
+                    functions.push(Function::parse_at(doc, f, depth + 1, nodes)?);
                 }
                 let bounds = nums(doc, d, "Bounds")?.unwrap_or_default();
                 let encode = nums(doc, d, "Encode")?.unwrap_or_default();
@@ -212,10 +259,23 @@ impl Function {
                 let s = o.as_stream().ok_or(Error::Syntax("funcion PostScript sin stream", 0))?;
                 let src = doc.stream_bytes(s)?;
                 let code = parse_ps(&src, doc.limits())?;
+                doc.budget().steps(code.len() as u64)?;
                 let range = range.ok_or(Error::Syntax("/Range", 0))?;
-                Ok(Function::PostScript { domain, range, code })
+                Ok(Function::PostScript { domain, range, code: code.into() })
             }
             _ => Err(Error::Unsupported("tipo de funcion")),
+        }
+    }
+
+    /// Memoria aproximada de la funcion (para la cache del documento).
+    pub(crate) fn mem_size(&self) -> usize {
+        let base = std::mem::size_of::<Function>();
+        match self {
+            Function::Sampled(s) => base + s.samples.len() * 4,
+            Function::PostScript { code, .. } => base + code.len() * std::mem::size_of::<Ps>(),
+            Function::Stitching { functions, .. } => base + functions.len() * 64,
+            Function::Array(v) => base + v.len() * 8,
+            Function::Exponential { c0, .. } => base + c0.len() * 16,
         }
     }
 
@@ -224,13 +284,14 @@ impl Function {
         match self {
             Function::Sampled(s) => s.outputs,
             Function::Exponential { c0, .. } => c0.len(),
-            Function::Stitching { functions, .. } => functions.first().map_or(1, Function::outputs),
+            Function::Stitching { functions, .. } => functions.first().map_or(1, |f| f.outputs()),
             Function::PostScript { range, .. } => range.len() / 2,
             Function::Array(v) => v.len(),
         }
     }
 
-    /// Evalua la funcion. `out` se vacia y recibe las salidas.
+    /// Evalua la funcion. `out` se vacia y recibe las salidas. El trabajo queda anotado para
+    /// [`Document::charge_functions`].
     pub fn eval(&self, input: &[f64], out: &mut Vec<f64>) {
         out.clear();
         self.eval_at(input, out, 0);
@@ -240,6 +301,7 @@ impl Function {
         if depth > MAX_DEPTH {
             return;
         }
+        work(1);
         match self {
             Function::Sampled(s) => s.eval(input, out),
             Function::Exponential { domain, c0, c1, n, range } => {
@@ -264,7 +326,9 @@ impl Function {
                 for (i, &x) in input.iter().enumerate().take(domain.len() / 2) {
                     stack.push(clip(x, domain[2 * i], domain[2 * i + 1]));
                 }
-                if run_ps(code, &mut stack).is_none() {
+                let (ok, steps) = run_ps(code, &mut stack);
+                work(steps as u64);
+                if ok.is_none() {
                     stack.clear();
                 }
                 let n = range.len() / 2;
@@ -326,6 +390,10 @@ impl Sampled {
         if total > avail {
             return Err(Error::Syntax("funcion muestreada sin datos suficientes", 0));
         }
+        if total > MAX_SAMPLES {
+            return Err(Error::Limit("muestras de una funcion"));
+        }
+        doc.budget().decoded(total as usize * 4)?;
         let encode = nums(doc, d, "Encode")?.filter(|e| e.len() >= 2 * m).unwrap_or_else(|| size.iter().flat_map(|&n| [0.0, (n - 1) as f64]).collect());
         let decode = nums(doc, d, "Decode")?.filter(|e| e.len() >= 2 * outputs).unwrap_or_else(|| range.clone());
         let max = ((1u64 << bps) - 1) as f64;
@@ -334,7 +402,7 @@ impl Sampled {
         for _ in 0..total {
             samples.push((bits.read(bps as u32) as f64 / max) as f32);
         }
-        Ok(Sampled { domain, range, size, encode, decode, samples, outputs })
+        Ok(Sampled { domain, range, size, encode, decode, samples: samples.into(), outputs })
     }
 
     fn eval(&self, input: &[f64], out: &mut Vec<f64>) {
@@ -354,6 +422,7 @@ impl Sampled {
                 frac[i] = 0.0;
             }
         }
+        work((self.outputs << m) as u64);
         for j in 0..self.outputs {
             // Interpolacion multilineal sobre las 2^m esquinas.
             let mut acc = 0.0;
@@ -532,15 +601,22 @@ fn parse_ps(src: &[u8], limits: &crate::Limits) -> Result<Vec<Ps>, Error> {
     Err(Error::Truncated(src.len()))
 }
 
-/// Ejecuta el programa; `None` si la pila se sale de sus limites o falta un operando.
-fn run_ps(code: &[Ps], st: &mut Vec<f64>) -> Option<()> {
+/// Ejecuta el programa y devuelve las instrucciones ejecutadas; `None` si la pila se sale de sus
+/// limites o falta un operando.
+fn run_ps(code: &[Ps], st: &mut Vec<f64>) -> (Option<()>, usize) {
+    let mut steps = 0usize;
+    let r = run_ps_counted(code, st, &mut steps);
+    (r, steps)
+}
+
+fn run_ps_counted(code: &[Ps], st: &mut Vec<f64>, steps: &mut usize) -> Option<()> {
     use PsOp::*;
     let mut pc = 0usize;
-    let mut steps = 0usize;
-    // Los booleanos van en la pila como 1.0 y 0.0, igual que hacen los lectores reales.
+    // Los booleanos van en la pila como 1.0 y 0.0, igual que hacen los lectores reales. Los
+    // saltos van siempre hacia delante: cada instruccion se ejecuta como mucho una vez.
     while let Some(&ins) = code.get(pc) {
-        steps += 1;
-        if steps > MAX_PS_STEPS || st.len() > MAX_STACK {
+        *steps += 1;
+        if st.len() > MAX_STACK {
             return None;
         }
         pc += 1;
@@ -674,7 +750,7 @@ mod tests {
     fn ps(src: &str, input: &[f64]) -> Option<Vec<f64>> {
         let code = parse_ps(src.as_bytes(), &crate::Limits::default()).ok()?;
         let mut st = input.to_vec();
-        run_ps(&code, &mut st)?;
+        run_ps(&code, &mut st).0?;
         Some(st)
     }
 

@@ -10,6 +10,7 @@ pub mod compositor;
 pub mod engine;
 pub mod fonts;
 pub mod page;
+pub mod pdf_view;
 pub mod provisional;
 pub mod webgl;
 
@@ -383,6 +384,9 @@ impl EngineHost for PageCtx {
     fn request_animation_frame(&mut self) {
         self.raf = true;
     }
+    fn save_document(&mut self) {
+        self.out.push(ToBrowser::SaveDocument { page: self.id, doc: self.doc });
+    }
     fn history_go(&mut self, delta: i32) {
         self.out.push(ToBrowser::HistoryGo { page: self.id, doc: self.doc, delta: delta.clamp(-1000, 1000) });
     }
@@ -469,6 +473,10 @@ struct Page {
     in_flight: Option<Instant>,
     /// En la cache de ida y vuelta: ni tareas ni fotogramas.
     frozen: bool,
+    /// El motor es el visor de PDF (ver [`pdf_view`]).
+    pdf: bool,
+    /// Ancho, alto, escala y zoom actuales, para crear otro motor para la pagina.
+    geometry: (u32, u32, f32, f32),
 }
 
 struct Process {
@@ -548,8 +556,13 @@ impl Process {
                 return true;
             }
             T::Init { .. } | T::FontData { .. } | T::Gl { .. } => return true,
-            T::Environment { reduced_motion, time_zone, languages } => {
-                self.environment = Arc::new(Environment { reduced_motion: *reduced_motion, time_zone: time_zone.clone(), languages: languages.clone() });
+            T::Environment { reduced_motion, time_zone, languages, pdf_viewer } => {
+                self.environment = Arc::new(Environment {
+                    reduced_motion: *reduced_motion,
+                    time_zone: time_zone.clone(),
+                    languages: languages.clone(),
+                    pdf_viewer: *pdf_viewer,
+                });
                 for p in self.pages.values_mut() {
                     p.engine.set_environment(&mut p.ctx, self.environment.clone());
                     Self::flush(&self.chan, &mut p.ctx);
@@ -588,7 +601,11 @@ impl Process {
                     engine.set_media_formats(&self.formats);
                 }
                 let ctx = PageCtx { id: *page, doc: 0, fonts: self.fonts.clone(), out: Vec::new(), dirty: true, raf: false, next_id: 0 };
-                self.pages.insert(*page, Page { engine, ctx, visible: *visible, next_tick: None, asked: false, frame: false, in_flight: None, frozen: false });
+                let geometry = (*width, *height, *scale, *zoom);
+                self.pages.insert(
+                    *page,
+                    Page { engine, ctx, visible: *visible, next_tick: None, asked: false, frame: false, in_flight: None, frozen: false, pdf: false, geometry },
+                );
                 return true;
             }
             T::ClosePage { page } => {
@@ -637,6 +654,30 @@ impl Process {
             | T::TestEval { page, .. } => *page,
         };
         let Some(p) = self.pages.get_mut(&page_id) else { return true };
+        // Un PDF lo muestra el visor y lo demas el motor de paginas: si cambia, cambia el motor.
+        if let T::LoadDocument { response, .. } = &m
+            && pdf_view::is_pdf(&response.content_type) != p.pdf
+        {
+            p.engine.unload_document(&mut p.ctx);
+            p.pdf = !p.pdf;
+            let (width, height, scale, zoom) = p.geometry;
+            let init = EngineInit {
+                page: page_id,
+                fonts: self.fonts.clone(),
+                width,
+                height,
+                scale,
+                zoom,
+                visible: p.visible,
+                scheme: self.scheme,
+                waker: self.waker.clone(),
+                environment: self.environment.clone(),
+            };
+            p.engine = if p.pdf { pdf_view::create(init) } else { (self.factory)(init) };
+            if !self.formats.is_empty() {
+                p.engine.set_media_formats(&self.formats);
+            }
+        }
         let (e, h) = (&mut p.engine, &mut p.ctx);
         match m {
             T::LoadDocument { doc, response, secure_context, .. } => start_document(e.as_mut(), h, doc, &response, secure_context),
@@ -648,6 +689,7 @@ impl Process {
             T::NetBlocked { request, blocked, .. } => e.fetch_blocked(h, request, &blocked),
             T::Input { event, .. } => e.input(h, &event),
             T::Resize { width, height, scale, .. } => {
+                (p.geometry.0, p.geometry.1, p.geometry.2) = (width, height, scale);
                 e.resize(h, width, height, scale);
                 h.dirty = true;
             }
@@ -663,7 +705,10 @@ impl Process {
             }
             T::Find { find_id, text, forward, match_case, find_next, .. } => e.find(h, find_id, &text, forward, match_case, find_next),
             T::StopFind { action, .. } => e.stop_find(h, action),
-            T::Zoom { factor, .. } => e.set_zoom(h, factor),
+            T::Zoom { factor, .. } => {
+                p.geometry.3 = factor;
+                e.set_zoom(h, factor);
+            }
             T::Stop { .. } => e.stop(h),
             T::TestEval { code, .. } => e.test_eval(h, &code),
             T::Edit { command, command_id, text, .. } => e.edit(h, command, command_id, text.as_deref()),

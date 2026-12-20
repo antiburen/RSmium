@@ -41,6 +41,8 @@ pub struct Environment {
     /// Cambios de desplazamiento de la zona horaria: (ms UTC desde 1970, minutos al este).
     pub time_zone: Vec<(i64, i32)>,
     pub languages: Vec<String>,
+    /// El usuario abre los PDF en el navegador: las paginas ven el visor y sus plugins.
+    pub pdf_viewer: bool,
 }
 
 /// Lo que el navegador concede a los scripts del proximo documento de una pagina.
@@ -162,6 +164,8 @@ pub trait EngineHost {
     fn history_go(&mut self, delta: i32);
     /// `location.reload()` de la pagina.
     fn reload(&mut self);
+    /// El usuario pidio guardar el documento (boton «Descargar» del visor de PDF).
+    fn save_document(&mut self) {}
     /// Carga algo en el marco `frame` del documento.
     fn frame_navigate(&mut self, frame: u32, req: FrameNavigation);
     fn frame_detach(&mut self, frame: u32);

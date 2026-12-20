@@ -89,6 +89,8 @@ pub mod observers;
 #[doc(hidden)]
 pub mod page;
 #[doc(hidden)]
+pub mod plugins;
+#[doc(hidden)]
 pub mod popover;
 #[doc(hidden)]
 pub mod range;

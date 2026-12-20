@@ -2,6 +2,7 @@
 Budget:: fn decoded(&mut self, n: usize) -> Result<(), Error>
 Budget:: fn decoded_total(&self) -> u64
 Budget:: fn for_document(limits: &Limits) -> Budget
+Budget:: fn for_page(limits: &Limits) -> Budget
 Budget:: fn new(limits: &Limits, max_steps: u64) -> Budget
 Budget:: fn steps(&mut self, n: u64) -> Result<(), Error>
 Budget:: fn steps_total(&self) -> u64
@@ -21,6 +22,7 @@ Dict:: fn int(&self, key: &str) -> Option<i64>
 Dict:: fn is_empty(&self) -> bool
 Dict:: fn len(&self) -> usize
 Dict:: fn name(&self, key: &str) -> Option<&[u8]>
+Document:: fn cache_bytes(&self) -> usize
 Document:: fn catalog(&self) -> Result<Dict, Error>
 Document:: fn get(&self, r: Ref) -> Result<Rc<Object>, Error>
 Document:: fn get_key(&self, d: &Dict, key: &str) -> Result<Option<Object>, Error>
@@ -77,6 +79,7 @@ Parser:: fn pos(&self) -> usize
 Parser:: fn seek(&mut self, pos: usize)
 PdfFont:: fn has_face(&self) -> bool
 PdfFont:: fn load(doc: &Document, d: &Dict, fonts: &dyn FontSource) -> Result<PdfFont, Error>
+PdfFont:: fn load_with(doc: &Document, d: &Dict, fonts: &dyn FontSource, programs: &mut Programs) -> Result<PdfFont, Error>
 PdfFont:: fn outline(&self, code: u8) -> Option<Arc<Path>>
 PdfFont:: fn width(&self, code: u8) -> f32
 Ref:: fn new(num: u32, generation: u16) -> Ref
@@ -137,24 +140,25 @@ font: Type3.matrix: [f64; 6]
 font: Type3.names: Vec<Option<Vec<u8>>>,
 font: Type3.procs: Dict
 font: Type3.resources: Option<Object>
-font: const MAX_CACHED_GLYPHS: usize
 font: const MAX_FONT_BYTES: usize
 font: const SUBSTITUTES: [&str; 5]
 font: fn glyph_unicode(name: &[u8]) -> Option<char>
 font: struct NoFonts
 font: struct PdfFont
+font: struct Programs(HashMap<Ref, Option<Loaded>>)
 font: struct Type3
 font: trait FontSource
 fontfile: CffInfo.builtin: Option<Box<[u16; 256]>>,
 fontfile: CffInfo.cid: bool
 fontfile: CffInfo.glyphs: u16
 fontfile: CffInfo.matrix: [f64; 6]
+fontfile: CffInfo.work: u64
 fontfile: fn cff_info(d: &[u8]) -> Option<CffInfo>
 fontfile: fn cmap_lookup(cmap: &[u8], off: usize, code: u32) -> Option<u16>
 fontfile: fn cmap_subtable(cmap: &[u8], platform: u16, encoding: u16) -> Option<usize>
 fontfile: fn wrap_cff(cff: &[u8], glyphs: u16) -> Vec<u8>
 fontfile: struct CffInfo
-function: Function::Exponential { domain: [f64; 2], c0: Vec<f64>, c1: Vec<f64>, n: f64, range: Option<Vec<f64>> }, Stitching { domain: [f64; 2], functions: Vec<Function>, bounds: Vec<f64>, encode: Vec<f64>, range: Option<Vec<f64>> }, PostScript { domain: Vec<f64>, range: Vec<f64>, code: Vec<Ps> }, Array(Vec<Function>),
+function: Function::Exponential { domain: [f64; 2], c0: Vec<f64>, c1: Vec<f64>, n: f64, range: Option<Vec<f64>> }, Stitching { domain: [f64; 2], functions: Vec<Rc<Function>>, bounds: Vec<f64>, encode: Vec<f64>, range: Option<Vec<f64>> }, PostScript { domain: Vec<f64>, range: Vec<f64>, code: Rc<[Ps]> }, Array(Vec<Rc<Function>>),
 function: Function::Sampled(Sampled)
 function: Ps::Bool(bool)
 function: Ps::Jump(usize)
@@ -201,9 +205,10 @@ function: PsOp::Truncate
 function: PsOp::Xor
 function: const MAX_DEPTH: usize
 function: const MAX_IO: usize
+function: const MAX_NODES: usize
 function: const MAX_PS_OPS: usize
-function: const MAX_PS_STEPS: usize
 function: const MAX_SAMPLED_INPUTS: usize
+function: const MAX_SAMPLES: u64
 function: const MAX_STACK: usize
 function: const MAX_STITCH: usize
 function: enum Function
@@ -214,6 +219,7 @@ image: Missing::Codec
 image: Raster.height: u32
 image: Raster.rgba: Vec<u8>
 image: Raster.width: u32
+image: const MAX_COLOR_CACHE: usize
 image: const MAX_OUTPUT_PIXELS: u64
 image: const MAX_SIDE: u32
 image: enum Missing
@@ -257,6 +263,7 @@ lexer: fn is_regular(b: u8) -> bool
 lexer: fn is_white(b: u8) -> bool
 lexer: fn parse_number(s: &[u8]) -> Option<Token<'static>>
 lexer: struct Lexer<'a>
+limits: Limits.max_cache_bytes: usize
 limits: Limits.max_decoded_total: u64
 limits: Limits.max_file_bytes: usize
 limits: Limits.max_filters: usize
@@ -266,6 +273,8 @@ limits: Limits.max_image_pixels: u64
 limits: Limits.max_nesting: usize
 limits: Limits.max_objects: usize
 limits: Limits.max_ops_per_page: u64
+limits: Limits.max_page_bytes: u64
+limits: Limits.max_page_steps: u64
 limits: Limits.max_parsed_items: usize
 limits: Limits.max_ref_depth: usize
 limits: Limits.max_steps: u64
@@ -318,7 +327,13 @@ render: Rendered.height: u32
 render: Rendered.list: DisplayList
 render: Rendered.skipped: u32
 render: Rendered.width: u32
+render: Rendered.work: (u64, u64)
+render: const AREA_PER_STEP: f64
+render: const DO_STEPS: u64
+render: const FONT_STEPS: u64
 render: const MAX_ANNOTS: usize
+render: const MAX_DIRECT_FONTS: usize
+render: const MAX_FORM_CACHE: usize
 render: const MAX_ITEMS: usize
 render: const MAX_MASK_PIXELS: u64
 render: const MAX_OPEN: usize

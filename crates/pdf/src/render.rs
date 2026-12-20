@@ -40,6 +40,20 @@ pub const MAX_MASK_PIXELS: u64 = 1 << 22;
 pub const PAGE_STEPS: u64 = 200_000_000;
 /// Anotaciones que se pintan por pagina.
 pub const MAX_ANNOTS: usize = 4096;
+/// Pixeles por paso en el coste estimado de rasterizar lo que se graba (rellenos, trazos,
+/// imagenes, teselas y mascaras): una pagina que tardaria demasiado en pintarse se corta antes.
+pub const AREA_PER_STEP: f64 = 4.0;
+/// Pasos que cuesta cada `Do` (busca el objeto y su stream aunque no pinte nada).
+pub const DO_STEPS: u64 = 256;
+/// Pasos que cuesta cargar una fuente, mas uno por cada 16 bytes de su programa.
+pub const FONT_STEPS: u64 = 4096;
+/// Bytes de contenido de formularios que se guardan decodificados por pagina (un formulario
+/// pintado muchas veces no se descomprime cada vez).
+pub const MAX_FORM_CACHE: usize = 32 << 20;
+/// Tramos de discontinuo que `rsm-gfx` genera como mucho por trazo.
+const DASH_SEGMENTS: usize = 1 << 18;
+/// Fuentes directas (diccionario en `/Font`, sin referencia) que se recuerdan por pagina.
+pub const MAX_DIRECT_FONTS: usize = 64;
 
 /// Matriz de PDF `[a b c d e f]`.
 type M = [f64; 6];
@@ -84,6 +98,8 @@ pub struct Rendered {
     pub error: Option<Error>,
     /// Cosas que no se pudieron pintar (operadores con errores, imagenes sin codec...).
     pub skipped: u32,
+    /// Trabajo de la pintura: pasos y bytes cobrados al presupuesto de la pagina.
+    pub work: (u64, u64),
 }
 
 #[derive(Clone)]
@@ -211,6 +227,15 @@ struct Painter<'a> {
     forms: Vec<Ref>,
     images: HashMap<Ref, Option<Arc<Image>>>,
     font_cache: HashMap<Ref, Option<Rc<PdfFont>>>,
+    /// Fuentes directas ya cargadas, por su diccionario.
+    direct_fonts: Vec<(Dict, Option<Rc<PdfFont>>)>,
+    /// Programas de fuente ya leidos, por la referencia de su stream.
+    programs: crate::font::Programs,
+    /// Sombreados ya analizados, por referencia.
+    shadings: HashMap<Ref, Option<Rc<Shading>>>,
+    /// Contenido ya decodificado de los formularios, por referencia, y lo que ocupa.
+    form_data: HashMap<Ref, Rc<Vec<u8>>>,
+    form_bytes: usize,
     masks: usize,
     skipped: u32,
     /// Contenido opcional apagado (`/OC`) y anidado de `BDC` dentro de el.
@@ -287,7 +312,7 @@ impl Document {
             270 => [0.0, -s, -s, 0.0, c[3] * s, c[2] * s],
             _ => [s, 0.0, 0.0, -s, -c[0] * s, c[3] * s],
         };
-        let ((list, error, skipped), _) = self.with_budget(PAGE_STEPS, || {
+        let ((list, error, skipped), work) = self.with_page_budget(|| {
             let mut p = Painter::new(self, fonts, base, (w, h));
             p.b.rect(Rect::new(0.0, 0.0, w as f32, h as f32), Color::WHITE);
             p.b.push_clip_rect(Rect::new(0.0, 0.0, w as f32, h as f32));
@@ -301,7 +326,7 @@ impl Document {
             p.close_all();
             (p.b.finish(), error, p.skipped)
         });
-        Rendered { list, width: w, height: h, error, skipped }
+        Rendered { list, width: w, height: h, error, skipped, work }
     }
 }
 
@@ -326,6 +351,11 @@ impl<'a> Painter<'a> {
             forms: Vec::new(),
             images: HashMap::new(),
             font_cache: HashMap::new(),
+            direct_fonts: Vec::new(),
+            programs: Default::default(),
+            shadings: HashMap::new(),
+            form_data: HashMap::new(),
+            form_bytes: 0,
             masks: 0,
             skipped: 0,
             oc_off,
@@ -427,7 +457,7 @@ impl<'a> Painter<'a> {
                 return Err(Error::Limit("operadores de la pagina"));
             }
             let r = match op {
-                Op::Op(name, args) => self.op(name, &args, res.as_ref(), &frame),
+                Op::Op(name, args) => self.op(name, &args, res.as_ref(), &frame).and_then(|()| self.doc.charge_functions()),
                 Op::InlineImage(dict, bytes) => {
                     if self.is_hidden() {
                         Ok(())
@@ -606,7 +636,7 @@ impl<'a> Painter<'a> {
                         self.fill_current(rule, res, frame)?;
                     }
                     if stroke {
-                        self.stroke_current();
+                        self.stroke_current()?;
                     }
                 }
                 if let Some(rule) = self.pending_clip.take() {
@@ -673,15 +703,16 @@ impl<'a> Painter<'a> {
                 if let Some(Object::Name(nm)) = a.first()
                     && let Some(s) = self.resource(res, "Shading", nm)?
                 {
-                    let sh = Shading::parse(self.doc, &s, res)?;
+                    let Some(sh) = self.shading(&s, res)? else { return Ok(()) };
                     let (w, h) = self.size;
                     let area = Path::rect(Rect::new(0.0, 0.0, w as f32, h as f32));
                     let ctm = self.gs.ctm;
                     let alpha = self.gs.fill_alpha;
-                    self.with_blend(alpha, |p| p.paint_shading(&sh, &ctm, area, false));
+                    self.with_blend(alpha, |p| p.paint_shading(&sh, &ctm, area, false))?;
                 }
             }
             b"Do" => {
+                self.charge(DO_STEPS)?;
                 if self.is_hidden() {
                     return Ok(());
                 }
@@ -712,7 +743,7 @@ impl<'a> Painter<'a> {
                 self.gs.font_size = a.get(1).map(num).unwrap_or(0.0);
                 if let Some(Object::Name(nm)) = a.first() {
                     self.gs.font = match self.resource(res, "Font", nm)? {
-                        Some(f) => self.load_font(&f),
+                        Some(f) => self.load_font(&f)?,
                         None => None,
                     };
                 }
@@ -779,6 +810,11 @@ impl<'a> Painter<'a> {
 }
 
 /// Trazado de `rsm-gfx` con los puntos llevados por `m`.
+/// Largo aproximado de un trazado (sus puntos unidos por rectas).
+fn path_length(p: &Path) -> f64 {
+    p.points.windows(2).map(|w| ((w[1].x - w[0].x) as f64).hypot((w[1].y - w[0].y) as f64)).filter(|l| l.is_finite()).sum()
+}
+
 fn transform_path(p: &Path, m: &M) -> Path {
     let mut out = Path::new();
     out.verbs = p.verbs.clone();
@@ -908,15 +944,16 @@ impl Painter<'_> {
     }
 
     /// Pinta con una capa de opacidad o mezcla si hace falta.
-    fn with_blend(&mut self, alpha: f64, f: impl FnOnce(&mut Self)) {
+    fn with_blend<R>(&mut self, alpha: f64, f: impl FnOnce(&mut Self) -> R) -> R {
         let layer = alpha < 1.0 || self.gs.blend != BlendMode::Normal;
         if layer {
             self.b.push_layer(alpha.clamp(0.0, 1.0) as f32, self.gs.blend, Vec::new());
         }
-        f(self);
+        let r = f(self);
         if layer {
             self.b.pop_layer();
         }
+        r
     }
 
     fn fill_current(&mut self, rule: FillRule, res: Option<&Dict>, frame: &Frame) -> Result<(), Error> {
@@ -939,6 +976,7 @@ impl Painter<'_> {
             let Some(pat) = self.resource(res, "Pattern", nm)? else { return Ok(()) };
             return self.paint_pattern(&pat, p, rule, pc, alpha, res, frame);
         }
+        self.charge(self.fill_cost(&p))?;
         let normal = self.gs.blend == BlendMode::Normal;
         let c = color(pc.rgb(), if normal { alpha as f32 } else { 1.0 });
         if normal {
@@ -951,11 +989,20 @@ impl Painter<'_> {
         Ok(())
     }
 
-    fn stroke_current(&mut self) {
+    fn stroke_current(&mut self) -> Result<(), Error> {
         let ctm = self.gs.ctm;
         if self.path.is_empty() || invert(&ctm).is_none() || self.gs.stroke.cs.paints_nothing() {
-            return;
+            return Ok(());
         }
+        // Coste: el trazado en el dispositivo, su area aproximada (largo por ancho) y los
+        // tramos de su discontinuo.
+        let dev = self.device_path(&ctm);
+        let sc = scale_of(&ctm);
+        let len = path_length(&dev);
+        let width_px = (self.gs.line_width * sc).max(1.0);
+        let period: f64 = self.gs.dash.0.iter().sum::<f64>() * sc;
+        let dashes = if period > 0.0 { (len / period).min(DASH_SEGMENTS as f64) * 4.0 } else { 0.0 };
+        self.charge(1 + dev.points.len() as u64 + (len * width_px / AREA_PER_STEP).min(1e15) as u64 + dashes as u64)?;
         let user = self.device_path(&IDENTITY);
         let sc = scale_of(&ctm);
         // Ninguna linea mas fina que un pixel (como los lectores reales).
@@ -984,6 +1031,23 @@ impl Painter<'_> {
         } else {
             self.with_blend(alpha, draw);
         }
+        Ok(())
+    }
+
+    /// Cobra `n` pasos al presupuesto de la pagina.
+    fn charge(&self, n: u64) -> Result<(), Error> {
+        self.doc.budget().steps(n)
+    }
+
+    /// Coste estimado de rasterizar un relleno de `p` (en el dispositivo).
+    fn fill_cost(&self, p: &Path) -> u64 {
+        1 + p.points.len() as u64 + (self.area_px(p.bounds()) / AREA_PER_STEP) as u64
+    }
+
+    /// Area en pixeles de `r` dentro de la pagina.
+    fn area_px(&self, r: Rect) -> f64 {
+        let b = r.intersect(&Rect::new(0.0, 0.0, self.size.0 as f32, self.size.1 as f32));
+        if b.is_empty() || !b.is_finite() { 0.0 } else { b.w as f64 * b.h as f64 }
     }
 
     fn ext_gstate(&mut self, g: &Object, res: Option<&Dict>) -> Result<(), Error> {
@@ -1017,7 +1081,7 @@ impl Painter<'_> {
                         && let Some(f) = a.first()
                     {
                         let f = f.clone();
-                        self.gs.font = self.load_font(&f);
+                        self.gs.font = self.load_font(&f)?;
                         self.gs.font_size = a.get(1).map(num).unwrap_or(0.0);
                     }
                 }
@@ -1088,6 +1152,9 @@ impl Painter<'_> {
         sub.ops = self.ops;
         sub.forms = self.forms.clone();
         sub.font_cache = std::mem::take(&mut self.font_cache);
+        sub.programs = std::mem::take(&mut self.programs);
+        sub.direct_fonts = std::mem::take(&mut self.direct_fonts);
+        sub.shadings = std::mem::take(&mut self.shadings);
         sub.oc_off = self.oc_off.clone();
         if m.luminosity {
             let bc = m.backdrop.unwrap_or([0.0; 3]);
@@ -1102,10 +1169,17 @@ impl Painter<'_> {
         self.ops = sub.ops;
         self.skipped += sub.skipped;
         self.font_cache = std::mem::take(&mut sub.font_cache);
+        self.programs = std::mem::take(&mut sub.programs);
+        self.direct_fonts = std::mem::take(&mut sub.direct_fonts);
+        self.shadings = std::mem::take(&mut sub.shadings);
         if r.is_err() {
             return None;
         }
         let list = sub.b.finish();
+        // Rasterizar la mascara: su lista entera sobre su tamano.
+        if self.charge(list.items.len() as u64 + (mw as f64 * mh as f64 / AREA_PER_STEP) as u64).is_err() {
+            return None;
+        }
         let renderer = rsm_gfx::Renderer::new(rsm_gfx::RenderOptions { threads: 1, ..Default::default() }, 1 << 20, 1 << 20);
         let mut buf = vec![0u8; mw as usize * mh as usize * 4];
         renderer.render(&list, &mut buf, mw, mh, mw as usize * 4, &[rsm_gfx::IRect::new(0, 0, mw as i32, mh as i32)]);
@@ -1120,6 +1194,9 @@ impl Painter<'_> {
                 None => i as u8,
             })
             .collect();
+        if self.doc.charge_functions().is_err() {
+            return None;
+        }
         let mut rgba = vec![0u8; buf.len()];
         for (o, p) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(buf.as_chunks::<4>().0) {
             // BGRA premultiplicado; con fondo opaco la luminosidad sale de los colores.
@@ -1129,22 +1206,38 @@ impl Painter<'_> {
         Image::from_rgba(mw, mh, &rgba)
     }
 
-    fn load_font(&mut self, f: &Object) -> Option<Rc<PdfFont>> {
+    /// Fuente de `Tf`: con referencia o directa, se carga una vez por pagina.
+    fn load_font(&mut self, f: &Object) -> Result<Option<Rc<PdfFont>>, Error> {
         let r = f.as_ref();
         if let Some(r) = r
             && let Some(c) = self.font_cache.get(&r)
         {
-            return c.clone();
+            return Ok(c.clone());
         }
-        let d = self.doc.resolve(f).ok()?;
-        let font = d.as_dict().and_then(|d| PdfFont::load(self.doc, d, self.fonts).ok()).map(Rc::new);
+        if r.is_none()
+            && let Some(d) = f.as_dict()
+            && let Some((_, c)) = self.direct_fonts.iter().find(|(k, _)| k == d)
+        {
+            return Ok(c.clone());
+        }
+        self.charge(FONT_STEPS)?;
+        let d = self.doc.resolve(f)?;
+        let font = match d.as_dict().map(|d| PdfFont::load_with(self.doc, d, self.fonts, &mut self.programs)) {
+            Some(Ok(f)) => Some(Rc::new(f)),
+            Some(Err(Error::Limit(m))) => return Err(Error::Limit(m)),
+            _ => None,
+        };
         if font.is_none() {
             self.skipped += 1;
         }
         if let Some(r) = r {
             self.font_cache.insert(r, font.clone());
+        } else if let Some(d) = f.as_dict()
+            && self.direct_fonts.len() < MAX_DIRECT_FONTS
+        {
+            self.direct_fonts.push((d.clone(), font.clone()));
         }
-        font
+        Ok(font)
     }
 
     fn next_line(&mut self) {
@@ -1215,6 +1308,7 @@ impl Painter<'_> {
             let w = (self.gs.line_width * sc).max(1.0) as f32;
             let s = Stroke { width: w, cap: self.gs.cap, join: self.gs.join, miter_limit: self.gs.miter as f32, dashes: Vec::new(), dash_offset: 0.0 };
             let c = color(self.gs.stroke.rgb(), self.gs.stroke_alpha as f32);
+            self.charge(self.fill_cost(&run) * 2)?;
             self.b.stroke_path(run.clone(), s, c);
         }
         if fill {
@@ -1317,7 +1411,7 @@ impl Painter<'_> {
                     && let Some(cached) = self.images.get(&r).cloned()
                 {
                     if let Some(img) = cached {
-                        self.draw_image(&img);
+                        self.draw_image(&img)?;
                     }
                     return Ok(());
                 }
@@ -1329,17 +1423,20 @@ impl Painter<'_> {
         }
     }
 
-    fn draw_image(&mut self, img: &Arc<Image>) {
+    fn draw_image(&mut self, img: &Arc<Image>) -> Result<(), Error> {
         let m = concat(&[1.0, 0.0, 0.0, -1.0, 0.0, 1.0], &self.gs.ctm);
         if !finite(&m) || invert(&m).is_none() {
-            return;
+            return Ok(());
         }
+        let dest = rect_path(&[0.0, 0.0, 1.0, 1.0], &self.gs.ctm);
+        self.charge(self.fill_cost(&dest) * 2)?;
         let alpha = self.gs.fill_alpha;
         self.with_blend(alpha, |s| {
             s.b.push_transform(to_t(&m));
             s.b.draw_image(img, Rect::new(0.0, 0.0, 1.0, 1.0), ImageQuality::High);
             s.b.pop_transform();
         });
+        Ok(())
     }
 
     fn draw_image_data(&mut self, dict: &Dict, data: crate::filters::Decoded, res: Option<&Dict>, cache: Option<Ref>) -> Result<(), Error> {
@@ -1366,7 +1463,7 @@ impl Painter<'_> {
             self.images.insert(r, img.clone());
         }
         if let Some(img) = img {
-            self.draw_image(&img);
+            self.draw_image(&img)?;
         }
         Ok(())
     }
@@ -1381,7 +1478,19 @@ impl Painter<'_> {
         let d = &s.dict;
         let matrix = get_matrix(self.doc, d, "Matrix");
         let bbox = get_rect(self.doc, d, "BBox");
-        let data = self.doc.stream_bytes(s)?;
+        let data = match r.and_then(|r| self.form_data.get(&r)) {
+            Some(d) => d.clone(),
+            None => {
+                let d = Rc::new(self.doc.stream_bytes(s)?);
+                if let Some(r) = r
+                    && self.form_bytes + d.len() <= MAX_FORM_CACHE
+                {
+                    self.form_bytes += d.len();
+                    self.form_data.insert(r, d.clone());
+                }
+                d
+            }
+        };
         let form_res = match self.doc.get_key(d, "Resources")? {
             Some(o) => o.as_dict().cloned(),
             None => res.cloned(),
@@ -1412,8 +1521,36 @@ impl Painter<'_> {
         out
     }
 
+    /// Sombreado analizado; con referencia, una vez por pagina (un fallo que no es de limites
+    /// tambien se recuerda).
+    fn shading(&mut self, o: &Object, res: Option<&Dict>) -> Result<Option<Rc<Shading>>, Error> {
+        let r = o.as_ref();
+        if let Some(c) = r.and_then(|r| self.shadings.get(&r)) {
+            return Ok(c.clone());
+        }
+        let sh = match Shading::parse(self.doc, o, res) {
+            Ok(sh) => Some(Rc::new(sh)),
+            Err(Error::Limit(m)) => return Err(Error::Limit(m)),
+            Err(e) => {
+                if let Some(r) = r {
+                    self.shadings.insert(r, None);
+                }
+                return Err(e);
+            }
+        };
+        if let Some(r) = r {
+            self.shadings.insert(r, sh.clone());
+        }
+        Ok(sh)
+    }
+
     /// Pinta un sombreado (llevado por `to_dev`) dentro de `area`.
-    fn paint_shading(&mut self, sh: &Shading, to_dev: &M, area: Path, eo: bool) {
+    fn paint_shading(&mut self, sh: &Shading, to_dev: &M, area: Path, eo: bool) -> Result<(), Error> {
+        let polys = match &sh.shade {
+            Shade::Polys(p) => p.iter().map(|q| 2 + q.0.len() as u64).sum(),
+            _ => 0,
+        };
+        self.charge(self.fill_cost(&area) + polys)?;
         let rule = if eo { FillRule::EvenOdd } else { FillRule::NonZero };
         let mut pushed = 0;
         if let Some(bb) = &sh.bbox {
@@ -1473,6 +1610,7 @@ impl Painter<'_> {
         for _ in 0..pushed {
             self.b.pop_clip();
         }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1488,8 +1626,8 @@ impl Painter<'_> {
         match self.doc.get_key(d, "PatternType")?.and_then(|t| t.as_int()) {
             Some(2) => {
                 let Some(sh) = d.get("Shading") else { return Ok(()) };
-                let sh = Shading::parse(self.doc, sh, res)?;
-                self.with_blend(alpha, |s| s.paint_shading(&sh, &to_dev, area, rule == FillRule::EvenOdd));
+                let Some(sh) = self.shading(sh, res)? else { return Ok(()) };
+                self.with_blend(alpha, |s| s.paint_shading(&sh, &to_dev, area, rule == FillRule::EvenOdd))?;
                 Ok(())
             }
             Some(1) => {
@@ -1555,6 +1693,9 @@ impl Painter<'_> {
         sub.forms.push(pref.unwrap_or(Ref::new(u32::MAX, 0)));
         sub.masks = self.masks;
         sub.font_cache = std::mem::take(&mut self.font_cache);
+        sub.programs = std::mem::take(&mut self.programs);
+        sub.direct_fonts = std::mem::take(&mut self.direct_fonts);
+        sub.shadings = std::mem::take(&mut self.shadings);
         sub.oc_off = self.oc_off.clone();
         if uncolored {
             let rgb = pc.rgb();
@@ -1569,6 +1710,9 @@ impl Painter<'_> {
         self.masks = sub.masks;
         self.skipped += sub.skipped;
         self.font_cache = std::mem::take(&mut sub.font_cache);
+        self.programs = std::mem::take(&mut sub.programs);
+        self.direct_fonts = std::mem::take(&mut sub.direct_fonts);
+        self.shadings = std::mem::take(&mut sub.shadings);
         r?;
         let cell = sub.b.finish();
         if cell.items.is_empty() {
@@ -1579,6 +1723,15 @@ impl Painter<'_> {
         if layer {
             self.b.push_layer(alpha as f32, self.gs.blend, Vec::new());
         }
+        // Lo que cuesta rasterizar una copia de la celda.
+        let cell_cost: u64 = cell
+            .items
+            .iter()
+            .map(|it| match it {
+                Item::FillPath { path, .. } | Item::StrokePath { path, .. } | Item::PushClipPath(path, _) => self.fill_cost(path),
+                _ => 1,
+            })
+            .sum();
         let mut ids = HashMap::new();
         let mut j = j0;
         let mut result = Ok(());
@@ -1600,7 +1753,7 @@ impl Painter<'_> {
                     self.b.push(it);
                 }
                 self.b.pop_transform();
-                if let Err(e) = self.check_items() {
+                if let Err(e) = self.check_items().and_then(|()| self.charge(cell_cost)) {
                     result = Err(e);
                     break 'tiles;
                 }

@@ -32,8 +32,9 @@ Fases:
   los fallos de carga se recuerdan salvo los que dependen del contexto (`Error::Context`); los recursos
   heredados se comparten entre páginas. El léxico cobra un paso por token y uno por cada 16 bytes, con
   1,5·10⁸ pasos por documento: unas cinco pasadas sobre un archivo de 512 MB.
-- F2, hecha (pendiente de su revisión de seguridad): `Document::render(página, escala, fuentes)` interpreta
-  el contenido y graba una display list de `rsm-gfx` en píxeles de dispositivo (recorte, `/Rotate` y escala).
+- F2, hecha y revisada (con los arreglos de la tercera revisión): `Document::render(página, escala, fuentes)`
+  interpreta el contenido y graba una display list de `rsm-gfx` en píxeles de dispositivo (recorte, `/Rotate`
+  y escala).
   - Trazados, relleno no nulo y par-impar, trazos con grosor, extremos, uniones y discontinuas, recortes,
     pila `q`/`Q` y `cm`.
   - Color: gris, RGB, CMYK (conversión ingenua), Lab, ICCBased por su número de componentes o su
@@ -55,9 +56,21 @@ Fases:
     apariencias `/AP /N` de las anotaciones (sin las ocultas).
   - Límites (constantes en `render.rs`): escala 64, lado 32 768 px, 2 M elementos de display list, 200
     recortes y capas abiertos, 1 M segmentos por trazado, 16 384 teselas por relleno, 32 máscaras suaves por
-    página de 4 Mpx, 4 096 anotaciones y 2·10⁸ pasos por página, con un presupuesto propio por pintada (volver
-    a pintar no gasta el del documento). Al pasarse, la página se queda con lo pintado y lo dice en
-    `Rendered::error`; lo que no se pudo pintar se cuenta en `Rendered::skipped`.
+    página de 4 Mpx y 4 096 anotaciones. Cada pintada tiene su presupuesto (volver a pintar no gasta el del
+    documento): `Limits::max_page_steps` (2·10⁸ pasos), `max_page_bytes` (512 MB) y `max_ops_per_page`
+    (2·10⁶ operadores, glifos incluidos). Se cobra el análisis, cada evaluación de función (las
+    instrucciones PostScript ejecutadas, las esquinas interpoladas), cada color nuevo de una imagen, la carga
+    de cada fuente (4 096 pasos más uno por cada 16 bytes del programa), cada `Do` (256 pasos) y lo que
+    costará rasterizar lo grabado: un paso por cada 4 píxeles del área de cada relleno, trazo, imagen,
+    tesela, sombreado y máscara, más sus segmentos y los tramos de las discontinuas. Calibrado en release
+    con las sondas de la revisión: lo peor cuesta 1 a 2 s por página entre analizar y rasterizar (20 000
+    rellenos de página entera se cortan en ~1 650; un millón de `Do`, hacia los 780 000). La memoria que
+    reserva la pintura (datos, muestras de funciones, RGBA de imágenes y su copia) va a `max_page_bytes`.
+    Las fuentes (directas o no, y sus programas por referencia), los sombreados y el contenido de los
+    formularios (hasta 32 MB) se cargan una vez por pintada; las funciones con referencia, una vez por
+    documento. Las cachés del documento se vacían al pasar de `Limits::max_cache_bytes` (128 MB).
+    Al pasarse un límite, la página se queda con lo pintado y lo dice en `Rendered::error`; lo que no se
+    pudo pintar se cuenta en `Rendered::skipped`, y el trabajo hecho, en `Rendered::work`.
   - Corpus de pdf.js (3 primeras páginas a media escala): se pintan sin error 1 114 documentos y 874 dejan
     tinta.
 - F3: integración (tipo MIME, proceso, visor, zoom, desplazamiento, descarga, marcos y `<embed>`, ajuste);

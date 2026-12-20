@@ -11,17 +11,16 @@ use crate::Error;
 use crate::document::Document;
 use crate::fontfile::{self, CffInfo};
 use crate::names;
-use crate::object::{Dict, Object};
+use crate::object::{Dict, Object, Ref};
 use rsm_gfx::Path;
 use rsm_text::Font;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// Bytes de un programa de fuente incrustado.
 pub const MAX_FONT_BYTES: usize = 32 << 20;
-/// Contornos de glifo guardados por fuente.
-pub const MAX_CACHED_GLYPHS: usize = 4096;
 
 /// Fuentes del sistema para sustituir las no incrustadas. `family` es una de las familias de
 /// [`SUBSTITUTES`] o el nombre de familia que trae el PDF (p. ej. `Calibri`).
@@ -52,6 +51,14 @@ enum Program {
     /// Fuente Symbol del sistema (cmap 3,0 con codigos en F0xx).
     SystemSymbol,
 }
+
+/// Programa de fuente leido: la cara, de que tipo es y, si es CFF desnudo, lo que se sabe de el.
+type Loaded = (Font, Program, Option<Rc<CffInfo>>);
+
+/// Programas de fuente ya leidos, por la referencia de su stream: varias fuentes (o la misma
+/// cargada otra vez) que comparten programa no lo vuelven a leer ni a analizar.
+#[derive(Default)]
+pub struct Programs(HashMap<Ref, Option<Loaded>>);
 
 /// Fuente de tipo 3: glifos que son streams de contenido.
 pub struct Type3 {
@@ -169,9 +176,42 @@ fn family_of(name: &str) -> String {
     out
 }
 
+/// Lee y analiza un programa incrustado (`/FontFile2` o `/FontFile3`); `None` si no sirve.
+fn read_program(doc: &Document, key: &str, s: &crate::object::Stream) -> Result<Option<Loaded>, Error> {
+    let bytes = match doc.stream_bytes(s) {
+        Ok(b) => b,
+        Err(Error::Limit(m)) => return Err(Error::Limit(m)),
+        Err(_) => return Ok(None),
+    };
+    if bytes.len() > MAX_FONT_BYTES {
+        return Ok(None);
+    }
+    // Analizarlo cuesta lo que ocupa.
+    doc.budget().steps(1 + bytes.len() as u64 / 16)?;
+    let sub = s.dict.get("Subtype").map(|o| doc.resolve(o)).transpose()?.and_then(|o| o.as_name().map(<[u8]>::to_vec));
+    let bare_cff = key == "FontFile3" && sub.as_deref() != Some(b"OpenType") && bytes.first() == Some(&1);
+    if bare_cff {
+        let info = fontfile::cff_info(&bytes);
+        doc.budget().steps(info.as_ref().map_or(0, |i| i.work / 16))?;
+        if let Some(info) = info
+            && !info.cid
+            && let Ok(f) = Font::from_bytes(fontfile::wrap_cff(&bytes, info.glyphs), 0)
+        {
+            return Ok(Some((f, Program::Cff, Some(Rc::new(info)))));
+        }
+        return Ok(None);
+    }
+    Ok(Font::from_bytes(bytes, 0).ok().map(|f| (f, Program::TrueType, None)))
+}
+
 impl PdfFont {
     /// Carga una fuente de un diccionario `/Font`. Las fuentes compuestas (Type0) aun no: error.
     pub fn load(doc: &Document, d: &Dict, fonts: &dyn FontSource) -> Result<PdfFont, Error> {
+        PdfFont::load_with(doc, d, fonts, &mut Programs::default())
+    }
+
+    /// Como [`PdfFont::load`], reutilizando los programas de `programs`.
+    pub fn load_with(doc: &Document, d: &Dict, fonts: &dyn FontSource, programs: &mut Programs) -> Result<PdfFont, Error> {
         let subtype = doc.get_key(d, "Subtype")?.and_then(|s| s.as_name().map(<[u8]>::to_vec)).unwrap_or_default();
         if subtype == b"Type0" {
             return Err(Error::Unsupported("fuentes compuestas (F4)"));
@@ -240,28 +280,26 @@ impl PdfFont {
 
         // Programa de fuente: incrustado o del sistema.
         let mut program = None;
-        let mut cff: Option<CffInfo> = None;
+        let mut cff: Option<Rc<CffInfo>> = None;
         for key in ["FontFile2", "FontFile3"] {
             if program.is_some() {
                 break;
             }
-            let Some(Object::Stream(s)) = doc.get_key(&desc, key)? else { continue };
-            let Ok(bytes) = doc.stream_bytes(&s) else { continue };
-            if bytes.len() > MAX_FONT_BYTES {
-                continue;
-            }
-            let sub = s.dict.get("Subtype").map(|o| doc.resolve(o)).transpose()?.and_then(|o| o.as_name().map(<[u8]>::to_vec));
-            let bare_cff = key == "FontFile3" && sub.as_deref() != Some(b"OpenType") && bytes.first() == Some(&1);
-            if bare_cff {
-                if let Some(info) = fontfile::cff_info(&bytes)
-                    && !info.cid
-                    && let Ok(f) = Font::from_bytes(fontfile::wrap_cff(&bytes, info.glyphs), 0)
-                {
-                    program = Some((f, Program::Cff));
-                    cff = Some(info);
+            let sref = desc.get(key).and_then(Object::as_ref);
+            let loaded = match sref.and_then(|r| programs.0.get(&r)) {
+                Some(c) => c.clone(),
+                None => {
+                    let Some(Object::Stream(s)) = doc.get_key(&desc, key)? else { continue };
+                    let l = read_program(doc, key, &s)?;
+                    if let Some(r) = sref {
+                        programs.0.insert(r, l.clone());
+                    }
+                    l
                 }
-            } else if let Ok(f) = Font::from_bytes(bytes, 0) {
-                program = Some((f, Program::TrueType));
+            };
+            if let Some((f, prog, info)) = loaded {
+                program = Some((f, prog));
+                cff = info;
             }
         }
         if program.is_none() {
@@ -415,11 +453,9 @@ impl PdfFont {
         }
         let mut sink = PathSink(Path::new());
         let p = (face.outline(gid, &mut sink) && !sink.0.is_empty()).then(|| Arc::new(sink.0));
-        let mut cache = self.paths.borrow_mut();
-        if cache.len() >= MAX_CACHED_GLYPHS {
-            cache.clear();
-        }
-        cache.insert(gid, p.clone());
+        // Como mucho 256 contornos: los codigos de una fuente simple son de un byte. Las fuentes
+        // de dos bytes (F4) necesitaran tope.
+        self.paths.borrow_mut().insert(gid, p.clone());
         p
     }
 
