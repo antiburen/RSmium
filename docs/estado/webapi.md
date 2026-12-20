@@ -134,8 +134,10 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - `BroadcastChannel` y Web Locks (`navigator.locks`, solo en contextos seguros) existen en la ventana y en los workers
   dedicados, con el ambito de `localStorage` (perfil, particion y origen) que pone el navegador. Limites: 1 000 canales
   por documento o worker, nombres de 1 024 bytes, mensajes de 4 MiB, 16 MiB sin consumir por receptor y 64 MiB por
-  proceso (lo que pasa se descarta para ese receptor), y 4 096 clientes, canales y locks por proceso (mas alla, el canal
-  no oye y el lock falla con `UnknownError`). Los workers anidados no los tienen todavia.
+  proceso, y 4 096 mensajes sin consumir por receptor y 16 384 por proceso aunque esten vacios (lo que pasa se
+  descarta para ese receptor); 64 clientes por documento y 4 096 clientes, canales y locks por proceso (mas alla, el
+  canal no oye y el lock falla con `UnknownError`). `query()` contesta hasta 256 KiB, con 2 respuestas sin leer por
+  cliente y 16 por proceso; las demas esperan turno (256 por cliente). Los workers anidados no los tienen todavia.
   web-platform-tests en el arnes de rsm-webapi (una sola ventana, con un reparto local de prueba): `web-locks` 74 de
   101 subpruebas y `webmessaging/broadcastchannel` 21 de 58; lo que falta necesita marcos, `SharedWorker`, service
   workers o varias ventanas, que ese arnes no tiene. El reparto entre pestanas se prueba con procesos reales en

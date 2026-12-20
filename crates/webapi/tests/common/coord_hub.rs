@@ -48,7 +48,7 @@ impl CoordHub {
                         out.push((c, CoordEvent::Message { channels, data: data.clone() }));
                     }
                 }
-                CoordOp::Delivered { .. } => {}
+                CoordOp::Delivered { .. } | CoordOp::SnapshotRead => {}
                 CoordOp::Request { id, name, exclusive, if_available, steal } => {
                     let l = Lock { ctx, id, name, exclusive };
                     if steal {

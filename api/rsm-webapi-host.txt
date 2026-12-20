@@ -246,6 +246,7 @@ host: CoordOp::Post { channel: u32, data: Vec<u8> }
 host: CoordOp::Query { id: u32 }
 host: CoordOp::Release { id: u32 }
 host: CoordOp::Request { id: u32, name: String, exclusive: bool, if_available: bool, steal: bool }
+host: CoordOp::SnapshotRead
 host: Destination::Document
 host: Destination::Empty
 host: Destination::Image

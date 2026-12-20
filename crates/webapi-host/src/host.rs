@@ -412,7 +412,7 @@ pub enum CoordOp {
         channel: u32,
         data: Vec<u8>,
     },
-    /// Bytes de mensajes recibidos que ya se entregaron a la pagina.
+    /// Un mensaje recibido, de `bytes` bytes, ya se entrego a la pagina (o se descarto).
     Delivered {
         bytes: u64,
     },
@@ -430,6 +430,8 @@ pub enum CoordOp {
     Query {
         id: u32,
     },
+    /// Ya se leyo una respuesta a `Query` (o se descarto).
+    SnapshotRead,
     /// Termino el worker (solo con un numero de worker): se van sus canales y locks.
     Gone,
 }

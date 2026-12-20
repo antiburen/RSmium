@@ -10,9 +10,12 @@
 //! se cierra, muere su renderer o termina el worker), [`CoordHub::gone`] le quita los canales,
 //! los locks y las peticiones, y concede lo que esperaba detras.
 //!
-//! Limites: canales y locks por proceso, y bytes de mensajes entregados al renderer que la
-//! pagina aun no ha procesado (por cliente y por proceso). Pasado ese tope, los mensajes para
-//! ese cliente se descartan: ni el navegador ni el renderer acumulan memoria sin fin.
+//! Limites: clientes por documento y por proceso, canales y locks por proceso, y mensajes
+//! entregados al renderer que la pagina aun no ha procesado (en bytes y en numero, por cliente y
+//! por proceso). Pasado ese tope, los mensajes para ese cliente se descartan: ni el navegador ni
+//! el renderer acumulan memoria sin fin, y un mensaje vacio tambien cuenta. Las respuestas a
+//! `query()` tienen tope de bytes y pocas en vuelo por cliente; las demas esperan a que la
+//! pagina lea las anteriores. El trabajo de cada orden es lineal en lo que toca.
 
 use rsm_protocol::{BroadcastOp, DocumentId, LockEvent, LockInfo, LockOp, PageId, limits};
 use rsm_url::Origin;
@@ -25,10 +28,27 @@ const MAX_HOST_CHANNELS: usize = 4096;
 const MAX_HOST_LOCKS: usize = 4096;
 /// Clientes (documentos y workers) por proceso que usan alguna de las dos interfaces.
 const MAX_HOST_CLIENTS: usize = 4096;
+/// Clientes de un documento: el y sus workers dedicados vivos (16 por pagina en el renderer),
+/// con margen para los que terminan y aun no avisaron. El numero de worker lo elige el
+/// renderer: sin tope, un renderer comprometido haria que cada mensaje saliera miles de veces.
+const MAX_DOC_CLIENTS: usize = 64;
 /// Bytes de mensajes enviados a un cliente que aun no dijo haber entregado.
 const MAX_CLIENT_PENDING: u64 = 16 << 20;
 /// Lo mismo, sumando todos los clientes de un proceso.
 const MAX_HOST_PENDING: u64 = 64 << 20;
+/// Mensajes enviados a un cliente y aun no entregados, cuenten lo que cuenten sus bytes.
+const MAX_CLIENT_MESSAGES: usize = 4096;
+/// Lo mismo, por proceso.
+const MAX_HOST_MESSAGES: usize = 16384;
+/// Respuestas a `query()` enviadas a un cliente y aun no leidas.
+const MAX_SNAPSHOTS_IN_FLIGHT: usize = 2;
+/// Lo mismo, sumando los clientes de un proceso.
+const MAX_HOST_SNAPSHOTS: usize = 16;
+/// Consultas que esperan turno por cliente; mas alla fallan.
+const MAX_QUEUED_QUERIES: usize = 256;
+/// Bytes de nombres y `clientId` de una respuesta a `query()` (con el maximo de locks y nombres
+/// largos serian varios MiB por consulta). Lo que no cabe no se lista.
+const MAX_SNAPSHOT_BYTES: usize = 256 << 10;
 
 /// Documento (`ctx` 0) o worker de un renderer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -69,8 +89,16 @@ struct ClientState {
     channels: HashMap<u32, String>,
     /// Bytes enviados que el cliente aun no entrego.
     pending: u64,
-    /// Locks concedidos mas peticiones pendientes.
-    locks: usize,
+    /// Mensajes enviados que el cliente aun no entrego.
+    messages: usize,
+    /// Locks concedidos y peticiones pendientes: numero -> nombre (para soltarlos sin buscar).
+    locks: HashMap<u32, String>,
+    /// Respuestas a `query()` enviadas y aun no leidas.
+    snapshots: usize,
+    /// Consultas que esperan turno.
+    queries: VecDeque<u32>,
+    /// Esta en la lista de espera de su proceso.
+    waiting: bool,
 }
 
 #[derive(Default)]
@@ -79,6 +107,11 @@ struct HostUse {
     channels: usize,
     locks: usize,
     pending: u64,
+    messages: usize,
+    /// Respuestas a `query()` en vuelo.
+    snapshots: usize,
+    /// Clientes con consultas que esperan turno, en orden.
+    waiting: VecDeque<Client>,
 }
 
 struct Lock {
@@ -134,7 +167,12 @@ pub struct CoordHub {
     subs: HashMap<(Key, String), Vec<(Client, u32)>>,
     spaces: HashMap<Key, Space>,
     hosts: HashMap<u32, HostUse>,
+    /// Clientes de cada documento: (proceso, pagina, documento).
+    docs: HashMap<(u32, PageId, DocumentId), usize>,
     out: Vec<Out>,
+    /// Pasos de trabajo hechos (suscriptores recorridos y entradas de respuestas): las pruebas
+    /// comprueban con el que el coste es lineal, sin medir tiempos.
+    steps: u64,
 }
 
 /// `clientId` nuevo: 128 bits al azar (no deja ver cuantos clientes hay de otros origenes).
@@ -155,17 +193,29 @@ impl CoordHub {
 
     /// Estado del cliente; el ambito se fija la primera vez (si despues cambia una excepcion del
     /// usuario, el documento sigue con el suyo hasta que se va).
-    /// `None`: el proceso ya tiene demasiados clientes (los numeros de worker los elige el
-    /// renderer; sin tope, el navegador guardaria estado sin fin).
+    /// `None`: el documento o el proceso ya tienen demasiados clientes (los numeros de worker los
+    /// elige el renderer; sin tope, el navegador guardaria estado sin fin).
     fn client(&mut self, c: Client, key: &Key) -> Option<&mut ClientState> {
         if !self.clients.contains_key(&c) {
+            let d = self.docs.get(&(c.host, c.page, c.doc)).copied().unwrap_or(0);
             let h = self.hosts.entry(c.host).or_default();
-            if h.clients >= MAX_HOST_CLIENTS {
+            if h.clients >= MAX_HOST_CLIENTS || d >= MAX_DOC_CLIENTS {
                 return None;
             }
             h.clients += 1;
+            *self.docs.entry((c.host, c.page, c.doc)).or_default() += 1;
         }
-        Some(self.clients.entry(c).or_insert_with(|| ClientState { key: key.clone(), id: client_id(), channels: HashMap::new(), pending: 0, locks: 0 }))
+        Some(self.clients.entry(c).or_insert_with(|| ClientState {
+            key: key.clone(),
+            id: client_id(),
+            channels: HashMap::new(),
+            pending: 0,
+            messages: 0,
+            locks: HashMap::new(),
+            snapshots: 0,
+            queries: VecDeque::new(),
+            waiting: false,
+        }))
     }
 
     /// Orden de un `BroadcastChannel`. `Err`: el renderer mintio (violacion del protocolo).
@@ -208,15 +258,21 @@ impl CoordHub {
                 let Some(st) = self.clients.get(&c) else { return Ok(()) };
                 let Some(name) = st.channels.get(&channel) else { return Ok(()) };
                 let Some(subs) = self.subs.get(&(st.key.clone(), name.clone())) else { return Ok(()) };
-                // Un mensaje por cliente con todos sus canales, menos el que lo envia.
+                // Un mensaje por cliente con todos sus canales, menos el que lo envia, en el orden
+                // en que se abrieron.
                 let mut targets: Vec<(Client, Vec<u32>)> = Vec::new();
+                let mut index: HashMap<Client, usize> = HashMap::new();
                 for &(to, ch) in subs {
+                    self.steps += 1;
                     if (to, ch) == (c, channel) {
                         continue;
                     }
-                    match targets.iter_mut().find(|t| t.0 == to) {
-                        Some(t) => t.1.push(ch),
-                        None => targets.push((to, vec![ch])),
+                    match index.get(&to) {
+                        Some(&i) => targets[i].1.push(ch),
+                        None => {
+                            index.insert(to, targets.len());
+                            targets.push((to, vec![ch]));
+                        }
                     }
                 }
                 let data = Arc::new(data.0);
@@ -224,11 +280,17 @@ impl CoordHub {
                 for (to, channels) in targets {
                     let Some(st) = self.clients.get_mut(&to) else { continue };
                     let h = self.hosts.entry(to.host).or_default();
-                    if st.pending + len > MAX_CLIENT_PENDING || h.pending + len > MAX_HOST_PENDING {
+                    if st.pending + len > MAX_CLIENT_PENDING
+                        || h.pending + len > MAX_HOST_PENDING
+                        || st.messages >= MAX_CLIENT_MESSAGES
+                        || h.messages >= MAX_HOST_MESSAGES
+                    {
                         continue;
                     }
                     st.pending += len;
                     h.pending += len;
+                    st.messages += 1;
+                    h.messages += 1;
                     self.out.push(Out::Message { to, channels, data: data.clone() });
                 }
             }
@@ -236,8 +298,11 @@ impl CoordHub {
                 let Some(st) = self.clients.get_mut(&c) else { return Ok(()) };
                 let n = bytes.min(st.pending);
                 st.pending -= n;
+                let m = usize::from(st.messages > 0);
+                st.messages -= m;
                 if let Some(h) = self.hosts.get_mut(&c.host) {
                     h.pending = h.pending.saturating_sub(n);
+                    h.messages = h.messages.saturating_sub(m);
                 }
             }
         }
@@ -258,11 +323,10 @@ impl CoordHub {
         let key = st.key.clone();
         match op {
             LockOp::Request { id, name, exclusive, if_available, steal } => {
-                let space = self.spaces.entry(key).or_default();
-                let mine = |l: &Lock| l.client == c && l.id == id;
-                if space.held.values().flatten().chain(space.queue.values().flatten()).any(mine) {
+                if st.locks.contains_key(&id) {
                     return Err("Web Locks: peticion repetida".into());
                 }
+                let space = self.spaces.entry(key).or_default();
                 let h = self.hosts.entry(c.host).or_default();
                 if h.locks >= MAX_HOST_LOCKS {
                     self.out.push(Out::Lock { to: c, event: LockEvent::Failed { id } });
@@ -274,7 +338,7 @@ impl CoordHub {
                     // Los que lo tenian lo pierden; la peticion pasa delante de todas.
                     for l in space.held.remove(&name).unwrap_or_default() {
                         self.out.push(Out::Lock { to: l.client, event: LockEvent::Stolen { id: l.id } });
-                        uncount(&mut self.clients, &mut self.hosts, l.client);
+                        uncount(&mut self.clients, &mut self.hosts, l.client, l.id);
                     }
                     space.queue.entry(name.clone()).or_default().push_front(lock);
                 } else {
@@ -290,58 +354,126 @@ impl CoordHub {
                     space.queue.entry(name.clone()).or_default().push_back(lock);
                 }
                 if let Some(st) = self.clients.get_mut(&c) {
-                    st.locks += 1;
+                    st.locks.insert(id, name.clone());
                 }
                 self.hosts.entry(c.host).or_default().locks += 1;
                 space.process(&name, &mut self.out);
             }
             LockOp::Release { id } => {
+                let Some(name) = st.locks.get(&id).cloned() else { return Ok(()) };
                 let Some(space) = self.spaces.get_mut(&key) else { return Ok(()) };
-                let has = |l: &Lock| l.client == c && l.id == id;
-                let found = space
-                    .held
-                    .iter()
-                    .find(|(_, v)| v.iter().any(has))
-                    .map(|(n, _)| n.clone())
-                    .or_else(|| space.queue.iter().find(|(_, q)| q.iter().any(has)).map(|(n, _)| n.clone()));
-                let Some(name) = found else { return Ok(()) };
                 remove_from(space, &name, |l| l.client == c && l.id == id);
-                uncount(&mut self.clients, &mut self.hosts, c);
+                uncount(&mut self.clients, &mut self.hosts, c, id);
                 space.process(&name, &mut self.out);
                 if space.is_empty() {
                     self.spaces.remove(&key);
                 }
             }
             LockOp::Query { id } => {
-                let ids = |l: &Lock| LockInfo {
-                    name: String::new(),
-                    exclusive: l.exclusive,
-                    client: self.clients.get(&l.client).map_or_else(String::new, |s| s.id.clone()),
-                };
-                let (mut held, mut pending) = (Vec::new(), Vec::new());
-                if let Some(space) = self.spaces.get(&key) {
-                    for (n, v) in &space.held {
-                        held.extend(v.iter().map(|l| (l.seq, LockInfo { name: n.clone(), ..ids(l) })));
-                    }
-                    for (n, v) in &space.queue {
-                        pending.extend(v.iter().map(|l| (l.seq, LockInfo { name: n.clone(), ..ids(l) })));
+                if st.queries.len() >= MAX_QUEUED_QUERIES {
+                    self.out.push(Out::Lock { to: c, event: LockEvent::Failed { id } });
+                    return Ok(());
+                }
+                st.queries.push_back(id);
+                if !st.waiting {
+                    st.waiting = true;
+                    self.hosts.entry(c.host).or_default().waiting.push_back(c);
+                }
+                self.serve_queries(c.host);
+            }
+            LockOp::SnapshotRead {} => {
+                if st.snapshots > 0 {
+                    st.snapshots -= 1;
+                    if let Some(h) = self.hosts.get_mut(&c.host) {
+                        h.snapshots = h.snapshots.saturating_sub(1);
                     }
                 }
-                held.sort_by_key(|x| x.0);
-                pending.sort_by_key(|x| x.0);
-                let take = |v: Vec<(u64, LockInfo)>| v.into_iter().take(limits::MAX_LOCK_SNAPSHOT).map(|x| x.1).collect();
-                self.out.push(Out::Lock { to: c, event: LockEvent::Snapshot { id, held: take(held), pending: take(pending) } });
+                self.serve_queries(c.host);
             }
         }
         Ok(())
+    }
+
+    /// Contesta, por turno, las consultas que esperan en el proceso `host` mientras quepan en
+    /// vuelo (por cliente y por proceso). Una vuelta como mucho por la lista de espera.
+    fn serve_queries(&mut self, host: u32) {
+        let Some(h) = self.hosts.get_mut(&host) else { return };
+        let mut todo = Vec::new();
+        for _ in 0..h.waiting.len() {
+            self.steps += 1;
+            if h.snapshots >= MAX_HOST_SNAPSHOTS {
+                break;
+            }
+            let Some(c) = h.waiting.pop_front() else { break };
+            let Some(st) = self.clients.get_mut(&c) else { continue };
+            if st.snapshots < MAX_SNAPSHOTS_IN_FLIGHT
+                && let Some(id) = st.queries.pop_front()
+            {
+                st.snapshots += 1;
+                h.snapshots += 1;
+                todo.push((c, st.key.clone(), id));
+            }
+            if st.queries.is_empty() {
+                st.waiting = false;
+            } else {
+                h.waiting.push_back(c);
+            }
+        }
+        for (c, key, id) in todo {
+            self.answer(c, &key, id);
+        }
+    }
+
+    /// Responde a la consulta `id` de `c` con lo que hay ahora en su ambito: lo concedido por
+    /// orden de concesion y lo pedido por orden de peticion, hasta [`MAX_SNAPSHOT_BYTES`].
+    fn answer(&mut self, c: Client, key: &Key, id: u32) {
+        let (mut held, mut pending) = (Vec::new(), Vec::new());
+        if let Some(space) = self.spaces.get(key) {
+            for (n, v) in &space.held {
+                held.extend(v.iter().map(|l| (l.seq, n, l)));
+            }
+            for (n, v) in &space.queue {
+                pending.extend(v.iter().map(|l| (l.seq, n, l)));
+            }
+        }
+        held.sort_by_key(|x| x.0);
+        pending.sort_by_key(|x| x.0);
+        let mut budget = MAX_SNAPSHOT_BYTES;
+        let mut steps = 0;
+        let mut take = |v: Vec<(u64, &String, &Lock)>| -> Vec<LockInfo> {
+            let mut out = Vec::new();
+            for (_, name, l) in v.into_iter().take(limits::MAX_LOCK_SNAPSHOT) {
+                steps += 1;
+                let client = self.clients.get(&l.client).map_or_else(String::new, |s| s.id.clone());
+                let cost = name.len() + client.len() + 16;
+                if cost > budget {
+                    break;
+                }
+                budget -= cost;
+                out.push(LockInfo { name: name.clone(), exclusive: l.exclusive, client });
+            }
+            out
+        };
+        let (held, pending) = (take(held), take(pending));
+        self.steps += steps;
+        self.out.push(Out::Lock { to: c, event: LockEvent::Snapshot { id, held, pending } });
     }
 
     /// Se van los clientes que cumplen `f`: sus canales, locks y peticiones. Lo que esperaba
     /// detras de sus locks se concede.
     pub fn gone(&mut self, f: impl Fn(&Client) -> bool) {
         let gone: Vec<Client> = self.clients.keys().filter(|c| f(c)).copied().collect();
+        let mut hosts: Vec<u32> = gone.iter().map(|c| c.host).collect();
+        hosts.sort_unstable();
+        hosts.dedup();
         for c in gone {
             let Some(st) = self.clients.remove(&c) else { continue };
+            if let Some(d) = self.docs.get_mut(&(c.host, c.page, c.doc)) {
+                *d -= 1;
+                if *d == 0 {
+                    self.docs.remove(&(c.host, c.page, c.doc));
+                }
+            }
             for (ch, name) in &st.channels {
                 let k = (st.key.clone(), name.clone());
                 if let Some(v) = self.subs.get_mut(&k) {
@@ -353,18 +485,20 @@ impl CoordHub {
             }
             if let Some(h) = self.hosts.get_mut(&c.host) {
                 h.channels -= st.channels.len();
-                h.locks -= st.locks;
+                h.locks -= st.locks.len();
+                h.snapshots = h.snapshots.saturating_sub(st.snapshots);
                 h.pending = h.pending.saturating_sub(st.pending);
+                h.messages = h.messages.saturating_sub(st.messages);
                 h.clients -= 1;
                 if h.clients == 0 {
                     self.hosts.remove(&c.host);
                 }
             }
-            if st.locks == 0 {
+            if st.locks.is_empty() {
                 continue;
             }
             let Some(space) = self.spaces.get_mut(&st.key) else { continue };
-            let mut names: Vec<String> = space.held.keys().chain(space.queue.keys()).cloned().collect();
+            let mut names: Vec<String> = st.locks.into_values().collect();
             names.sort();
             names.dedup();
             for name in names {
@@ -374,6 +508,10 @@ impl CoordHub {
             if space.is_empty() {
                 self.spaces.remove(&st.key);
             }
+        }
+        // Las respuestas en vuelo de los que se fueron dejan sitio a las que esperan.
+        for h in hosts {
+            self.serve_queries(h);
         }
     }
 
@@ -402,12 +540,11 @@ fn remove_from(space: &mut Space, name: &str, f: impl Fn(&Lock) -> bool) {
     }
 }
 
-/// Un lock o peticion menos en la cuenta del cliente y de su proceso.
-fn uncount(clients: &mut HashMap<Client, ClientState>, hosts: &mut HashMap<u32, HostUse>, c: Client) {
-    if let Some(st) = clients.get_mut(&c) {
-        st.locks = st.locks.saturating_sub(1);
-    }
-    if let Some(h) = hosts.get_mut(&c.host) {
+/// El lock o peticion `id` de `c` ya no cuenta, ni para el cliente ni para su proceso.
+fn uncount(clients: &mut HashMap<Client, ClientState>, hosts: &mut HashMap<u32, HostUse>, c: Client, id: u32) {
+    if clients.get_mut(&c).and_then(|st| st.locks.remove(&id)).is_some()
+        && let Some(h) = hosts.get_mut(&c.host)
+    {
         h.locks = h.locks.saturating_sub(1);
     }
 }
@@ -662,18 +799,132 @@ mod tests {
         // Otro proceso sigue pudiendo.
         req(&mut h, cl(2, 3, 0), 1, "s", true);
         assert_eq!(events(&mut h), vec![(cl(2, 3, 0), LockEvent::Granted { id: 1 })]);
-        // Clientes inventados (numeros de worker): tope por proceso.
-        for ctx in 0..MAX_HOST_CLIENTS as u32 {
-            h.locks(cl(3, 4, ctx), &a(), LockOp::Query { id: 1 }).unwrap();
+        // Clientes inventados (numeros de worker): tope por documento y por proceso.
+        for ctx in 0..MAX_DOC_CLIENTS as u32 {
+            open(&mut h, cl(5, 6, ctx), &a(), 1, "c");
         }
         events(&mut h);
-        h.locks(cl(3, 4, 99_999), &a(), LockOp::Query { id: 1 }).unwrap();
-        assert_eq!(events(&mut h), vec![(cl(3, 4, 99_999), LockEvent::Failed { id: 1 })]);
+        h.locks(cl(5, 6, 99_999), &a(), LockOp::Query { id: 1 }).unwrap();
+        assert_eq!(events(&mut h), vec![(cl(5, 6, 99_999), LockEvent::Failed { id: 1 })]);
+        // Al irse uno, cabe otro.
+        h.gone(|c| *c == cl(5, 6, 0));
+        h.locks(cl(5, 6, 99_999), &a(), LockOp::Query { id: 1 }).unwrap();
+        assert!(matches!(events(&mut h)[..], [(_, LockEvent::Snapshot { id: 1, .. })]));
+        for i in 0..MAX_HOST_CLIENTS as u32 {
+            open(&mut h, cl(3, 100 + i / MAX_DOC_CLIENTS as u32, i % MAX_DOC_CLIENTS as u32), &a(), 1, "c");
+        }
+        events(&mut h);
+        h.locks(cl(3, 9_999, 0), &a(), LockOp::Query { id: 1 }).unwrap();
+        assert_eq!(events(&mut h), vec![(cl(3, 9_999, 0), LockEvent::Failed { id: 1 })]);
         // Canales: tope por cliente (mentira) y por proceso (se ignora).
         let w = cl(4, 5, 0);
         for ch in 0..limits::MAX_CLIENT_CHANNELS as u32 {
             open(&mut h, w, &a(), ch, "c");
         }
         assert!(h.broadcast(w, &a(), BroadcastOp::Open { channel: 999_999, name: "c".into() }).is_err());
+    }
+
+    /// Un renderer comprometido con muchos clientes en un canal y mensajes vacios: cada mensaje
+    /// cuesta lo lineal (un paso por suscriptor), y lo que sale tiene tope aunque no pese nada.
+    /// Antes, agrupar por cliente era cuadratico y los mensajes vacios no contaban.
+    #[test]
+    fn empty_messages_to_many_clients_are_bounded() {
+        let mut h = CoordHub::new();
+        // Tantos clientes como admite el proceso, repartidos en documentos.
+        let n = MAX_HOST_CLIENTS as u32;
+        let client = |i: u32| cl(1, 10 + i / MAX_DOC_CLIENTS as u32, i % MAX_DOC_CLIENTS as u32);
+        for i in 0..n {
+            open(&mut h, client(i), &a(), 1, "c");
+        }
+        assert_eq!(h.clients.len(), n as usize);
+        let before = h.steps;
+        post(&mut h, client(0), &a(), 1, b"");
+        assert_eq!(h.steps - before, n as u64, "un paso por suscriptor");
+        assert_eq!(messages(&mut h).len(), n as usize - 1);
+        // Sin acuses: en cuanto se llena la cuenta del proceso, nada mas sale.
+        let mut sent = n as usize - 1;
+        for _ in 0..200 {
+            post(&mut h, client(0), &a(), 1, b"");
+            sent += messages(&mut h).len();
+        }
+        assert_eq!(sent, MAX_HOST_MESSAGES);
+        assert!(h.steps - before <= 201 * n as u64);
+        // Un acuse por mensaje devuelve el sitio.
+        h.broadcast(client(1), &a(), BroadcastOp::Delivered { bytes: 0 }).unwrap();
+        post(&mut h, client(0), &a(), 1, b"");
+        assert_eq!(messages(&mut h), vec![(client(1), vec![1], vec![])]);
+        // Por cliente: otro proceso que no acusa tampoco recibe sin fin.
+        let (s, t) = (cl(2, 1, 0), cl(3, 1, 0));
+        open(&mut h, s, &a(), 1, "d");
+        open(&mut h, t, &a(), 1, "d");
+        let mut got = 0;
+        for _ in 0..MAX_CLIENT_MESSAGES + 10 {
+            post(&mut h, s, &a(), 1, b"");
+            got += messages(&mut h).len();
+        }
+        assert_eq!(got, MAX_CLIENT_MESSAGES);
+    }
+
+    /// `query()` con el maximo de locks y nombres largos: la respuesta tiene tope de bytes y
+    /// solo hay pocas en vuelo por cliente; las demas esperan a que lea las anteriores.
+    #[test]
+    fn lock_queries_are_bounded() {
+        let mut h = CoordHub::new();
+        let name = |i: usize| format!("{i:04}{}", "x".repeat(limits::MAX_COORD_NAME - 4));
+        for i in 0..MAX_HOST_LOCKS {
+            let c = cl(1, 10 + (i / MAX_DOC_CLIENTS) as u32, (i % MAX_DOC_CLIENTS) as u32);
+            h.locks(c, &a(), LockOp::Request { id: 1, name: name(i), exclusive: true, if_available: false, steal: false }).unwrap();
+        }
+        events(&mut h);
+        let q = cl(2, 1, 0);
+        for id in 1..=10 {
+            h.locks(q, &a(), LockOp::Query { id }).unwrap();
+        }
+        let snaps = |h: &mut CoordHub| -> Vec<(u32, usize)> {
+            events(h)
+                .into_iter()
+                .map(|(_, e)| match e {
+                    LockEvent::Snapshot { id, held, pending } => (id, held.iter().chain(&pending).map(|l| l.name.len() + l.client.len() + 16).sum::<usize>()),
+                    e => panic!("{e:?}"),
+                })
+                .collect()
+        };
+        let first = snaps(&mut h);
+        assert_eq!(first.iter().map(|x| x.0).collect::<Vec<_>>(), [1, 2], "dos en vuelo");
+        assert!(first.iter().all(|x| x.1 <= MAX_SNAPSHOT_BYTES && x.1 > MAX_SNAPSHOT_BYTES / 2), "{first:?}");
+        h.locks(q, &a(), LockOp::SnapshotRead {}).unwrap();
+        assert_eq!(snaps(&mut h).iter().map(|x| x.0).collect::<Vec<_>>(), [3]);
+        for _ in 0..5 {
+            h.locks(q, &a(), LockOp::SnapshotRead {}).unwrap();
+        }
+        assert_eq!(snaps(&mut h).iter().map(|x| x.0).collect::<Vec<_>>(), [4, 5, 6, 7, 8]);
+        // Esperan 9 y 10: la cola admite hasta su tope y lo demas falla.
+        let last = 10 + MAX_QUEUED_QUERIES as u32 - 2 + 1;
+        for id in 11..=last {
+            h.locks(q, &a(), LockOp::Query { id }).unwrap();
+        }
+        assert_eq!(events(&mut h), vec![(q, LockEvent::Failed { id: last })]);
+        // Se vacia la cola; los acuses de mas no dan credito.
+        for _ in 0..MAX_QUEUED_QUERIES + 10 {
+            h.locks(q, &a(), LockOp::SnapshotRead {}).unwrap();
+        }
+        assert_eq!(snaps(&mut h).len(), MAX_QUEUED_QUERIES);
+        for id in 1..=3 {
+            h.locks(q, &a(), LockOp::Query { id }).unwrap();
+        }
+        assert_eq!(snaps(&mut h).iter().map(|x| x.0).collect::<Vec<_>>(), [1, 2]);
+        // Por proceso: muchos clientes que no leen tienen pocas en vuelo entre todos; las demas
+        // salen cuando alguno lee o se va.
+        let w = |i: u32| cl(7, 1 + i / MAX_DOC_CLIENTS as u32, i % MAX_DOC_CLIENTS as u32);
+        for i in 0..MAX_HOST_SNAPSHOTS as u32 + 4 {
+            h.locks(w(i), &a(), LockOp::Query { id: 1 }).unwrap();
+        }
+        assert_eq!(snaps(&mut h).len(), MAX_HOST_SNAPSHOTS);
+        h.locks(w(0), &a(), LockOp::SnapshotRead {}).unwrap();
+        assert_eq!(snaps(&mut h).len(), 1);
+        h.gone(|c| *c == w(1) || *c == w(2));
+        assert_eq!(snaps(&mut h).len(), 2);
+        h.locks(w(0), &a(), LockOp::SnapshotRead {}).unwrap();
+        assert_eq!(snaps(&mut h).len(), 0, "un acuse de quien no tiene nada en vuelo no deja sitio");
     }
 }

@@ -1232,6 +1232,7 @@ fn coord_msg(op: rsm_webapi::CoordOp) -> Option<super::engine::CoordMsg> {
         O::Request { id, name, exclusive, if_available, steal } => M::Locks(L::Request { id, name, exclusive, if_available, steal }),
         O::Release { id } => M::Locks(L::Release { id }),
         O::Query { id } => M::Locks(L::Query { id }),
+        O::SnapshotRead => M::Locks(L::SnapshotRead {}),
         O::Gone => M::Gone,
     };
     let ok = match &m {

@@ -220,17 +220,28 @@ fn send(cx: &Cx, op: CoordOp) {
 /// Novedad del navegador (o, en un worker, de la ventana).
 #[doc(hidden)]
 pub fn receive(cx: &Cx, ev: CoordEvent) {
-    let full = with(cx, |s| {
+    let dropped = with(cx, |s| {
         if s.inbox.len() >= MAX_INBOX {
-            return true;
+            return Some(ev);
         }
         s.inbox.push_back(ev);
-        false
+        None
     });
-    if full {
+    if let Some(ev) = dropped {
+        ack(cx, &ev);
         cx.console(rsm_webapi_host::host::ConsoleLevel::Warn, "BroadcastChannel/Web Locks: too many pending notifications; some were dropped.");
     }
     schedule(cx);
+}
+
+/// Lo que el navegador cuenta como pendiente y no se va a procesar (bandeja llena o sin API):
+/// se le dice igual, para que no deje de enviar a este cliente.
+fn ack(cx: &Cx, ev: &CoordEvent) {
+    match ev {
+        CoordEvent::Message { data, .. } => send(cx, CoordOp::Delivered { bytes: data.len() as u64 }),
+        CoordEvent::Snapshot { .. } => send(cx, CoordOp::SnapshotRead),
+        _ => {}
+    }
 }
 
 /// Encola la tarea que atiende las novedades, si hace falta.
@@ -255,6 +266,7 @@ fn drain_inner(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     for _ in 0..STEPS_PER_TASK {
         let Some(ev) = with(cx, |s| s.inbox.pop_front()) else { break };
         if api.is_undefined() {
+            ack(cx, &ev);
             continue;
         }
         let r = match ev {
@@ -263,7 +275,7 @@ fn drain_inner(cx: &Cx, rt: &mut Runtime) -> Res<()> {
                     let r = deliver(cx, rt, api, ch, &data);
                     settle(cx, rt, r)?;
                 }
-                // La pagina ya proceso estos bytes: el navegador deja de contarlos.
+                // La pagina ya proceso el mensaje: el navegador deja de contarlo.
                 send(cx, CoordOp::Delivered { bytes: data.len() as u64 });
                 continue;
             }
@@ -271,7 +283,10 @@ fn drain_inner(cx: &Cx, rt: &mut Runtime) -> Res<()> {
             CoordEvent::NotAvailable(id) => lock(cx, rt, api, 2, id),
             CoordEvent::Stolen(id) => lock(cx, rt, api, 3, id),
             CoordEvent::Failed(id) => lock(cx, rt, api, 4, id),
-            CoordEvent::Snapshot { id, held, pending } => snapshot(cx, rt, api, id, &held, &pending),
+            CoordEvent::Snapshot { id, held, pending } => {
+                send(cx, CoordOp::SnapshotRead);
+                snapshot(cx, rt, api, id, &held, &pending)
+            }
         };
         settle(cx, rt, r)?;
     }

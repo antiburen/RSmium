@@ -185,6 +185,8 @@ fn lock_query() {
         js(&mut w, "q"),
         r#"{"held":[{"name":"a","mode":"exclusive","clientId":"c1"}],"pending":[{"name":"a","mode":"shared","clientId":"c2"},{"name":"b","mode":"exclusive","clientId":"c1"}]}"#
     );
+    // Se dice al navegador que ya se leyo, para que conteste la siguiente.
+    assert_eq!(take(&sh), vec![(0, CoordOp::SnapshotRead)]);
 }
 
 /// Web Locks solo existe en contextos seguros; `BroadcastChannel`, en todos.

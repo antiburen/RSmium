@@ -589,8 +589,8 @@ wire_enum! {
         Close = 2 { channel: u32 },
         /// Mensaje ya serializado (structured clone, sin transferencias).
         Post = 3 { channel: u32, data: Bytes },
-        /// Ya se entregaron a la pagina `bytes` de los mensajes recibidos: el navegador deja de
-        /// contarlos como pendientes.
+        /// Ya se entrego a la pagina un mensaje recibido, de `bytes` bytes: el navegador deja de
+        /// contarlo como pendiente.
         Delivered = 4 { bytes: u64 },
     }
 }
@@ -603,6 +603,9 @@ wire_enum! {
         Release = 2 { id: u32 },
         /// `navigator.locks.query()`: responde con `LockEvent::Snapshot`.
         Query = 3 { id: u32 },
+        /// La pagina ya leyo una `LockEvent::Snapshot`: el navegador puede contestar la siguiente
+        /// consulta (tiene pocas en vuelo por cliente).
+        SnapshotRead = 4 {},
     }
 }
 
@@ -650,7 +653,7 @@ impl LockOp {
                     && name.strip_prefix('-').is_none_or(|h| !h.is_empty() && h.len() % 4 == 0 && h.bytes().all(|b| b.is_ascii_hexdigit()))
                     && !(*steal && (*if_available || !*exclusive))
             }
-            LockOp::Release { .. } | LockOp::Query { .. } => true,
+            LockOp::Release { .. } | LockOp::Query { .. } | LockOp::SnapshotRead {} => true,
         }
     }
 }

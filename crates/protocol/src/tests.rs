@@ -256,6 +256,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::Broadcast { page: 1, doc: 2, ctx: 0, op: BroadcastOp::Delivered { bytes: 2 } },
         ToBrowser::Locks { page: 1, doc: 2, ctx: 0, op: LockOp::Request { id: 1, name: "l".into(), exclusive: true, if_available: false, steal: true } },
         ToBrowser::Locks { page: 1, doc: 2, ctx: 0, op: LockOp::Query { id: 2 } },
+        ToBrowser::Locks { page: 1, doc: 2, ctx: 0, op: LockOp::SnapshotRead {} },
         ToBrowser::CoordGone { page: 1, doc: 2, ctx: 3 },
     ]
 }

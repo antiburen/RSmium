@@ -439,6 +439,7 @@ types: LockInfo.name: String
 types: LockOp::Query = 3 { id: u32 }
 types: LockOp::Release = 2 { id: u32 }
 types: LockOp::Request = 1 { id: u32, name: String, exclusive: bool, if_available: bool, steal: bool }
+types: LockOp::SnapshotRead = 4 {}
 types: MediaCommand::Loop = 7 { on: bool }
 types: MediaCommand::Pause = 2 {}
 types: MediaCommand::Play = 1 {}
