@@ -67,6 +67,10 @@ pub fn child_main(factory: EngineFactory) -> ! {
 
 fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     crate::identity::apply_in_renderer();
+    // Tope de memoria lineal de WebAssembly de todo el proceso: min(4 GiB, 1/4 de la RAM fisica).
+    if let Ok(m) = rsm_sys::system::memory_status() {
+        rsm_webapi::set_wasm_memory_cap(m.total_physical / 4);
+    }
     // `navigator.deviceMemory`: la memoria real, que las paginas solo ven redondeada.
     rsm_webapi::set_physical_memory_mb(rsm_sys::system::memory_status().map_or(0, |m| m.total_physical >> 20));
     if chan.send(&ToBrowser::Hello { version: PROTOCOL_VERSION }.encode()).is_err() {
@@ -329,6 +333,7 @@ impl EngineHost for PageCtx {
             disposition: req.disposition,
             user_gesture: req.user_gesture,
             replace: req.replace,
+            form: req.form,
         });
     }
     fn dialog(&mut self, kind: DialogKind, message: &str, default_text: &str) -> u32 {
@@ -434,6 +439,7 @@ impl EngineHost for PageCtx {
             content_type: req.content_type,
             user_gesture: req.user_gesture,
             replace: req.replace,
+            form: req.form,
         });
     }
     fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str) {
@@ -647,9 +653,15 @@ impl Process {
             T::LoadDocument { doc, response, secure_context, .. } => start_document(e.as_mut(), h, doc, &response, secure_context),
             T::DocumentData { doc, data, .. } if doc == h.doc => e.document_data(h, &data.0),
             T::DocumentEnd { doc, error, .. } if doc == h.doc => e.document_end(h, error),
-            T::NetResponse { request, head, .. } => e.fetch_response(h, request, &head),
+            T::NetResponse { request, head, timing, .. } => {
+                e.resource_timing(h, request, Some(&timing), None);
+                e.fetch_response(h, request, &head)
+            }
             T::NetData { request, data, .. } => e.fetch_data(h, request, &data.0),
-            T::NetEnd { request, error, .. } => e.fetch_end(h, request, error),
+            T::NetEnd { request, error, body, .. } => {
+                e.resource_timing(h, request, None, body.as_ref());
+                e.fetch_end(h, request, error)
+            }
             T::NetBlocked { request, blocked, .. } => e.fetch_blocked(h, request, &blocked),
             T::Input { event, .. } => e.input(h, &event),
             T::Resize { width, height, scale, .. } => {

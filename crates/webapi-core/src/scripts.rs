@@ -90,6 +90,14 @@ impl ScriptState {
 pub(crate) fn eval_allowed(cx: &Cx) -> bool {
     crate::csp::check(cx, "script-src", "eval", |p| p.allows_eval())
 }
+
+/// Compilar WebAssembly (`'wasm-unsafe-eval'` o `'unsafe-eval'` en `script-src`). Si no se permite, lo
+/// avisa en la consola.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn wasm_allowed(cx: &Cx) -> bool {
+    // Como `eval`: avisa de cada politica que lo niega y solo bloquean las que no son de solo aviso.
+    crate::csp::check(cx, "script-src", "wasm-eval", |p| p.allows_wasm())
+}
 fn csp_inline(cx: &Cx, kind: Kind, nonce: &str, source: &str) -> bool {
     // Los hashes necesitan al integrador: se decide primero, se avisa despues.
     let policies = cx.page.borrow().scripts.policies.clone();
@@ -263,6 +271,7 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
     let id = cx.host().fetch(req);
     let pending = Pending { node: rt.root(w), url: url.as_str().to_string(), source: None, failed: id.is_none(), request: id, module: None, prepared: None };
     if let Some(id) = id {
+        (crate::areas::areas().perf_request)(cx, rt, id, url.as_str(), "script")?;
         cx.page.borrow_mut().scripts.fetches.insert(id, (Vec::new(), None, 0, nonce.clone()));
     }
     let mut p = cx.page.borrow_mut();

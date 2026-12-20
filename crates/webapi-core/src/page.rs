@@ -121,8 +121,17 @@ pub(crate) fn base_url(cx: &Cx) -> Url {
             d.descendants(d.root()).find_map(|n| d.element(n).filter(|e| e.is_html("base")).and_then(|e| e.attr("href")).map(str::to_string))
         }
     };
+    // CSP `base-uri` (sin respaldo de `default-src`): negada, vale la URL del documento. El aviso
+    // lo da el integrador al ver el `<base>`.
     let base = match href {
-        Some(h) => Url::parse_with_base(&h, Some(&url)).ok().filter(|u| !matches!(u.scheme(), "data" | "javascript")).unwrap_or(url),
+        Some(h) => Url::parse_with_base(&h, Some(&url))
+            .ok()
+            .filter(|u| !matches!(u.scheme(), "data" | "javascript"))
+            .filter(|u| {
+                let doc = policy_url(cx);
+                cx.page.borrow().scripts.policies.iter().all(|p| p.disposition() == crate::csp::Disposition::Report || p.allows(&["base-uri"], u, &doc))
+            })
+            .unwrap_or(url),
         None => url,
     };
     cx.page.borrow_mut().base_cache = Some((version, base.clone()));

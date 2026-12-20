@@ -151,6 +151,7 @@ tlv: Item::Null
 tlv: Item::Num(f64)
 tlv: Item::Str(Vec<u16>)
 tlv: Item::Undef
+tlv: const MAX_DECODED: usize
 tlv: const MAX_DEPTH: u32
 tlv: const MAX_FRAME: usize
 tlv: enum Item

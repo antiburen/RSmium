@@ -77,6 +77,8 @@ pub fn evaluate<'a>(policies: &'a [Policy], mut ok: impl FnMut(&Policy) -> bool)
 pub enum Kind {
     Element,
     Attribute,
+    /// `eval`, temporizadores con cadena y WebAssembly: `script-src` y `default-src` (no `script-src-elem`).
+    Eval,
 }
 
 impl Policy {
@@ -110,6 +112,7 @@ impl Policy {
         let order: &[&str] = match kind {
             Kind::Element => &["script-src-elem", "script-src", "default-src"],
             Kind::Attribute => &["script-src-attr", "script-src", "default-src"],
+            Kind::Eval => &["script-src", "default-src"],
         };
         order.iter().find_map(|d| self.directives.iter().find(|(n, _)| n == d).map(|x| x.1.as_slice()))
     }
@@ -119,8 +122,16 @@ impl Policy {
 
     /// `eval` y temporizadores con cadena.
     pub fn allows_eval(&self) -> bool {
-        match self.list(Kind::Element) {
+        match self.list(Kind::Eval) {
             Some(l) => Self::has(l, "'unsafe-eval'"),
+            None => true,
+        }
+    }
+
+    /// Compilar WebAssembly: `'wasm-unsafe-eval'` o `'unsafe-eval'`.
+    pub fn allows_wasm(&self) -> bool {
+        match self.list(Kind::Eval) {
+            Some(l) => Self::has(l, "'unsafe-eval'") || Self::has(l, "'wasm-unsafe-eval'"),
             None => true,
         }
     }
@@ -356,6 +367,7 @@ pub fn violation_message(directive: &str, blocked: &str, report_only: bool) -> S
         ("script-src-attr", "inline") => "execute inline event handler".to_string(),
         (_, "inline") => "execute inline script".to_string(),
         (_, "eval") => "evaluate a string as JavaScript".to_string(),
+        (_, "wasm-eval") => "compile or instantiate WebAssembly module".to_string(),
         ("connect-src", b) => format!("connect to '{b}'"),
         ("worker-src", b) => format!("create a worker from '{b}'"),
         (d, b) if d.starts_with("script-src") => format!("load the script '{b}'"),
@@ -378,12 +390,24 @@ mod tests {
         assert!(source_matches("https://*", &Url::parse("https://b.test/").unwrap(), &web));
     }
 
+    /// `eval` y WebAssembly miran `script-src` (o `default-src`), nunca `script-src-elem`.
+    #[test]
+    fn eval_and_wasm_ignore_script_src_elem() {
+        let p = Policy::parse("script-src-elem 'unsafe-eval' 'wasm-unsafe-eval'; script-src 'self'");
+        assert!(!p.allows_eval() && !p.allows_wasm());
+        let p = Policy::parse("script-src-elem 'self'; script-src 'self' 'unsafe-eval'");
+        assert!(p.allows_eval() && p.allows_wasm());
+        let p = Policy::parse("default-src 'self' 'wasm-unsafe-eval'");
+        assert!(!p.allows_eval() && p.allows_wasm());
+    }
+
     /// Una cabecera con varias politicas separadas por comas: cada una cuenta.
     #[test]
     fn comma_separated_policies() {
         let ps = Policy::parse_list("connect-src 'self', script-src 'none'");
         assert_eq!(ps.len(), 2);
         assert!(!ps[1].allows_eval());
+        assert!(!ps[1].allows_wasm());
         assert_eq!(Policy::parse_report_only_list("img-src *,").len(), 1);
     }
 }

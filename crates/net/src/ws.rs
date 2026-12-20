@@ -18,7 +18,6 @@ use rsm_sys::crypto::{HashAlg, hash, random_bytes};
 use rsm_sys::tls::TlsStream;
 use rsm_url::{Origin, Site, Url};
 use std::io::{Read, Write};
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -385,9 +384,9 @@ fn open(inner: &Arc<Inner>, req: &WsRequest, sh: &Shared) -> Result<Opened, NetE
         None => (bare.clone(), port),
     };
     let proxied = cfg.proxy.is_some();
-    let ip_ok = |ip: IpAddr| {
+    let ip_ok = |addr: std::net::SocketAddr| {
         let Some(init) = &req.initiator else { return true };
-        proxied || req.allow_local_network || connect::address_space(ip) >= req.initiator_address_space || inner.is_local_allowed(&init.serialize())
+        proxied || req.allow_local_network || connect::socket_space(addr) >= req.initiator_address_space || inner.is_local_allowed(&init.serialize())
     };
     let addrs = connect::resolve(&chost, cport, cfg.dns_timeout, &sh.cancel)?;
     let mut tcp = connect::connect(addrs, cfg.connect_timeout, &sh.cancel, &ip_ok)?;

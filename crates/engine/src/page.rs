@@ -98,6 +98,8 @@ pub(crate) struct Doc {
     /// Politicas del documento (cabeceras y `<meta>`), tambien sin scripts: lo que pide el motor
     /// (imagenes, hojas, fuentes...) se comprueba con ellas (ver [`Doc::csp_allows`]).
     pub(crate) csp_policies: Vec<rsm_webapi::CspPolicy>,
+    /// Las de `<meta>` que el escaner vio por delante del parser (ver [`Doc::speculate`]).
+    scan_csp: Vec<rsm_webapi::CspPolicy>,
     /// Elementos cuyo recurso termino: falta avisar a los scripts con `load` o `error`.
     pub(crate) loads: Vec<(NodeId, bool)>,
     /// Ultimo fotograma ofrecido a `requestAnimationFrame`.
@@ -184,6 +186,26 @@ struct Preload {
     head: Option<ResponseHead>,
     body: Vec<u8>,
     done: Option<bool>,
+    /// Tiempos de Resource Timing que llegaron antes de que nadie la reclamara.
+    timing: Option<rsm_webapi::ResourceTiming>,
+    body_timing: Option<rsm_webapi::BodyTiming>,
+}
+
+/// Clave en la linea de tiempo de la ventana de un recurso que pide el motor (imagenes, hojas,
+/// fuentes): aparte de los identificadores de las peticiones de la ventana.
+fn perf_key(id: RequestId) -> u64 {
+    (1 << 40) | u64::from(id)
+}
+
+/// `initiatorType` de un recurso del motor con entrada de Resource Timing (los iconos y los
+/// archivos SVG de `<use>` no la tienen).
+fn perf_initiator(dest: Destination) -> Option<&'static str> {
+    match dest {
+        Destination::Image => Some("img"),
+        Destination::Style => Some("link"),
+        Destination::Font => Some("css"),
+        _ => None,
+    }
 }
 
 /// Novedades para el compositor. Sin `frame`, sigue valiendo el anterior.
@@ -402,6 +424,20 @@ impl Page {
     pub fn fetch_response(&mut self, host: &mut dyn Host, id: RequestId, head: &ResponseHead) {
         if let Some(d) = &mut self.doc {
             d.response(host, id, head);
+        }
+    }
+
+    /// Tiempos de Resource Timing de una respuesta (para la linea de tiempo de la ventana).
+    pub fn resource_timing(&mut self, id: RequestId, t: rsm_webapi::ResourceTiming) {
+        if let Some(d) = &mut self.doc {
+            d.resource_timing(id, t);
+        }
+    }
+
+    /// Fin y tamanos del cuerpo de una respuesta (para la linea de tiempo de la ventana).
+    pub fn body_timing(&mut self, id: RequestId, b: rsm_webapi::BodyTiming) {
+        if let Some(d) = &mut self.doc {
+            d.body_timing(id, b);
         }
     }
 
@@ -845,6 +881,10 @@ impl Page {
     }
 }
 
+/// CSP `base-uri` y `form-action`: no tienen respaldo de `default-src`.
+pub(crate) const BASE_URI: &[&str] = &["base-uri"];
+pub(crate) const FORM_ACTION: &[&str] = &["form-action"];
+
 impl Doc {
     fn new(mut env: Env, head: &ResponseHead, script: Option<ScriptOptions>, forced: Option<Encoding>, ahead: Duration, frame: Option<FrameOptions>) -> Doc {
         let url = Url::parse(&head.url).or_else(|_| Url::parse("about:blank")).expect("about:blank es valida");
@@ -910,6 +950,7 @@ impl Doc {
             csp,
             csp_report_only,
             csp_policies,
+            scan_csp: Vec::new(),
             loads: Vec::new(),
             frame_at: None,
             scroll_seen: (0.0, 0.0),
@@ -1253,9 +1294,13 @@ impl Doc {
                 if !self.base_set
                     && let Some(u) = e.attr("href").and_then(|h| self.url.join(trim(h)).ok()).filter(|u| !matches!(u.scheme(), "data" | "javascript"))
                 {
+                    // Decide el primero, tambien si la CSP (`base-uri`, sin respaldo de
+                    // `default-src`) lo niega: entonces se queda la URL del documento.
                     self.base_set = true;
-                    self.view.set_base(&u);
-                    self.base = u;
+                    if self.csp_allows(host, "base-uri", BASE_URI, &u) {
+                        self.view.set_base(&u);
+                        self.base = u;
+                    }
                 }
             }
             "meta" => {
@@ -1419,6 +1464,15 @@ impl Doc {
                     }
                     continue;
                 }
+                // Solo para decidir que se adelanta: la del documento la pone el parser al verla.
+                Found::Csp(c) => {
+                    for p in rsm_webapi::CspPolicy::parse_list(&c) {
+                        if !self.scan_csp.iter().any(|q| q.text() == p.text()) {
+                            self.scan_csp.push(p);
+                        }
+                    }
+                    continue;
+                }
                 Found::Sheet { href, media, cors } => {
                     if media.as_deref().is_some_and(|m| !MediaList::parse_str(m).matches(self.view.styles.device())) {
                         continue;
@@ -1459,7 +1513,11 @@ impl Doc {
                 Vec::new()
             };
             let id = if lists.is_empty() { host.fetch(req.clone()) } else { host.fetch_csp(req.clone(), lists.clone()) };
-            self.preloads.push(Preload { req, lists, id, head: None, body: Vec::new(), done: None });
+            if let Some(t) = perf_initiator(dest) {
+                let url = req.url.clone();
+                self.js(move |w| w.resource_started(perf_key(id), &url, t));
+            }
+            self.preloads.push(Preload { req, lists, id, head: None, body: Vec::new(), done: None, timing: None, body_timing: None });
         }
     }
 
@@ -1467,7 +1525,12 @@ impl Doc {
     /// su elemento), o `None` si la CSP del documento se lo negaria y no hay que pedirlo. Con mas
     /// politicas de las que caben en el mensaje, una lista vacia (lo niega todo).
     fn preload_script_lists(&self, url: &Url, nonce: &str) -> Option<Vec<Vec<String>>> {
-        let enforcing = || self.csp_policies.iter().filter(|p| p.disposition() == rsm_webapi::CspDisposition::Enforce);
+        // Las del documento y las de `<meta>` que el escaner vio antes que el parser (sin repetir
+        // las que el parser ya puso: el escaner tambien ve lo que el parser ya leyo). Una de solo
+        // aviso con el mismo texto no es la misma.
+        let seen = |p: &rsm_webapi::CspPolicy| !self.csp_policies.iter().any(|q| q.text() == p.text() && q.disposition() == p.disposition());
+        let enforcing =
+            || self.csp_policies.iter().chain(self.scan_csp.iter().filter(|p| seen(p))).filter(|p| p.disposition() == rsm_webapi::CspDisposition::Enforce);
         if !enforcing().all(|p| p.allows_url(url, &self.url, nonce, true)) {
             return None;
         }
@@ -1503,11 +1566,17 @@ impl Doc {
         let Some(i) = self.preloads.iter().position(same) else { return Err(what) };
         let p = self.preloads.swap_remove(i);
         self.fetches.insert(p.id, what);
+        if let Some(t) = p.timing {
+            self.resource_timing(p.id, t);
+        }
         if let Some(h) = &p.head {
             self.response(host, p.id, h);
         }
         if !p.body.is_empty() {
             self.body(p.id, &p.body);
+        }
+        if let Some(b) = p.body_timing {
+            self.body_timing(p.id, b);
         }
         if let Some(ok) = p.done {
             self.end(host, p.id, ok);
@@ -1582,11 +1651,23 @@ impl Doc {
             self.queue.push_back((req, what));
             return;
         }
+        // El icono de la pagina lo pide el navegador para si: no es un recurso del documento.
+        let initiator = match what {
+            Fetch::Image(_) => Some("img"),
+            Fetch::Sheet(_) => Some("link"),
+            Fetch::Font(_) => Some("css"),
+            Fetch::Sprite(_) => Some("other"),
+            Fetch::Script(..) | Fetch::Icon => None,
+        };
+        let url = req.url.clone();
         let id = match csp {
             Some(lists) => host.fetch_csp(req, lists),
             None => host.fetch(req),
         };
         self.fetches.insert(id, what);
+        if let Some(t) = initiator {
+            self.js(move |w| w.resource_started(perf_key(id), &url, t));
+        }
     }
 
     fn cancel_all(&mut self, host: &mut dyn Host) {
@@ -1611,9 +1692,48 @@ impl Doc {
         self.view.slots.iter_mut().for_each(|s| s.loading = false);
     }
 
+    /// Pasa a la ventana los tiempos de una peticion suya (de los scripts), con su identificador.
+    /// Clave de una peticion en la linea de tiempo de la ventana: la de la ventana para sus
+    /// peticiones (scripts, `fetch()`...), la del motor para las suyas.
+    fn perf_key(&self, id: RequestId) -> u64 {
+        match self.fetches.get(&id) {
+            Some(Fetch::Script(sid, _, _)) => *sid,
+            _ => perf_key(id),
+        }
+    }
+
+    /// Tiempos de Resource Timing de una respuesta; si es de algo adelantado que nadie reclamo,
+    /// esperan a que se reclame.
+    pub(crate) fn resource_timing(&mut self, id: RequestId, t: rsm_webapi::ResourceTiming) {
+        if !self.fetches.contains_key(&id)
+            && let Some(p) = self.preloads.iter_mut().find(|p| p.id == id)
+        {
+            p.timing = Some(t);
+            return;
+        }
+        let key = self.perf_key(id);
+        self.js(move |w| w.resource_timing(key, &t));
+    }
+
+    /// Fin y tamanos del cuerpo de una respuesta (como [`Doc::resource_timing`]).
+    pub(crate) fn body_timing(&mut self, id: RequestId, b: rsm_webapi::BodyTiming) {
+        if !self.fetches.contains_key(&id)
+            && let Some(p) = self.preloads.iter_mut().find(|p| p.id == id)
+        {
+            p.body_timing = Some(b);
+            return;
+        }
+        let key = self.perf_key(id);
+        self.js(move |w| w.body_timing(key, &b));
+    }
+
     pub(crate) fn response(&mut self, _host: &mut dyn Host, id: RequestId, head: &ResponseHead) {
         if !self.fetches.contains_key(&id) && self.preload_event(id, Some(head), None, None) {
             return;
+        }
+        if !matches!(self.fetches.get(&id), Some(Fetch::Script(..))) {
+            let (status, opaque) = (head.status, head.opaque);
+            self.js(move |w| w.resource_status(perf_key(id), status, opaque));
         }
         match self.fetches.get(&id) {
             // Con `integrity`, el script no ve nada hasta comprobar el cuerpo entero.
@@ -1682,6 +1802,9 @@ impl Doc {
         }
         let Some(what) = self.fetches.remove(&id) else { return };
         self.counts.1 += 1;
+        if !matches!(what, Fetch::Script(..)) {
+            self.js(move |w| w.resource_finished(perf_key(id), ok));
+        }
         let buffered = self.buffers.remove(&id);
         if let Fetch::Script(sid, _, integrity) = what {
             let mut ok = ok;
@@ -2161,6 +2284,7 @@ impl Doc {
                     disposition: Disposition::CurrentTab,
                     user_gesture: false,
                     replace: true,
+                    form: false,
                 });
             } else {
                 wake(Some(*at));

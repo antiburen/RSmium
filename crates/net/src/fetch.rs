@@ -12,7 +12,7 @@ use crate::h2::{H2Conn, H2Stream};
 use crate::headers::{Headers, is_forbidden_request_header};
 use crate::policy;
 use crate::pool::{Acquired, Lease, PoolKey};
-use crate::request::{Body, CacheMode, CredentialsMode, Destination, Method, Mode, RedirectMode, ReferrerPolicy, Request};
+use crate::request::{AddressSpace, Body, CacheMode, CredentialsMode, Destination, Method, Mode, RedirectMode, ReferrerPolicy, Request};
 use crate::response::{Event, HttpVersion, ResponseHead, ResponseType, SecurityInfo};
 use crate::time;
 use rsm_sys::tls::{ConnectionInfo, TlsStream};
@@ -134,6 +134,8 @@ struct Resp {
     headers: Headers,
     version: HttpVersion,
     remote: Option<SocketAddr>,
+    /// Espacio de direcciones conocido sin conexion (cache, documentos heredados).
+    space: Option<AddressSpace>,
     tls: Option<ConnectionInfo>,
     from_cache: bool,
     body: BodySrc,
@@ -152,7 +154,15 @@ impl Resp {
     fn local(status: u16, mime: &str, body: BodySrc) -> Resp {
         let mut headers = Headers::new();
         headers.append("content-type", mime);
-        Resp { status, reason: "OK".into(), headers, version: HttpVersion::None, remote: None, tls: None, from_cache: false, body, store: None }
+        // Sin red, sin espacio propio: lo pone quien la crea (si no, cuenta como publica).
+        Resp { status, reason: "OK".into(), headers, version: HttpVersion::None, remote: None, space: None, tls: None, from_cache: false, body, store: None }
+    }
+
+    /// Espacio de direcciones de donde viene: el del servidor, el guardado con la respuesta
+    /// (cache) o el heredado de quien la pidio (`data:`, `about:blank`). Sin ninguno, publico:
+    /// lo mas restrictivo para lo que la pagina pueda pedir despues.
+    fn space(&self) -> AddressSpace {
+        self.remote.map(connect::socket_space).or(self.space).unwrap_or(AddressSpace::Public)
     }
 
     fn from_cache(c: &CachedResponse) -> Resp {
@@ -162,6 +172,7 @@ impl Resp {
             headers: c.headers.clone(),
             version: HttpVersion::None,
             remote: None,
+            space: Some(c.address_space),
             tls: None,
             from_cache: true,
             body: BodySrc::Mem(c.body.clone(), 0),
@@ -189,6 +200,8 @@ struct Fetcher {
     manual_redirect: bool,
     /// Limite del intento de subida a HTTPS en curso.
     upgrade_deadline: Option<Instant>,
+    /// Tiempos para Resource Timing.
+    rec: crate::timing::Recorder,
 }
 
 /// Hosts que HTTPS primero deja ir por HTTP: `localhost`, `*.localhost` y direcciones de
@@ -244,6 +257,7 @@ impl Fetcher {
             security: SecurityInfo::default(),
             manual_redirect: false,
             upgrade_deadline: None,
+            rec: crate::timing::Recorder::new(),
         }
     }
 
@@ -273,11 +287,16 @@ impl Fetcher {
                     if url.path() != "blank" {
                         return Err(NetError::UnsupportedScheme(url.as_str().into()));
                     }
-                    Resp::local(200, "text/html;charset=utf-8", BodySrc::None)
+                    let mut r = Resp::local(200, "text/html;charset=utf-8", BodySrc::None);
+                    // Hereda el espacio de quien lo crea (publico si nadie).
+                    r.space = Some(self.req.initiator_address_space);
+                    r
                 }
                 "data" => {
                     let d = crate::schemes::parse_data_url(&url).ok_or(NetError::InvalidUrl)?;
-                    Resp::local(200, &d.mime, BodySrc::Mem(Arc::new(d.body), 0))
+                    let mut r = Resp::local(200, &d.mime, BodySrc::Mem(Arc::new(d.body), 0));
+                    r.space = Some(self.req.initiator_address_space);
+                    r
                 }
                 "file" => self.file_response(&url)?,
                 "http" | "https" => self.http_step(&url)?,
@@ -443,10 +462,11 @@ impl Fetcher {
         h.append("host", &url.host_port());
         let ua = self.author_headers.get("user-agent").map(str::to_string).unwrap_or_else(|| cfg.user_agent.clone());
         h.append("user-agent", &ua);
-        if let Some(brands) = cfg.client_hints.as_deref().filter(|_| policy::is_trustworthy(url)) {
-            h.append("sec-ch-ua", brands);
-            h.append("sec-ch-ua-mobile", "?0");
-            h.append("sec-ch-ua-platform", "\"Windows\"");
+        if let Some(ch) = cfg.client_hints.as_ref().filter(|_| policy::is_trustworthy(url)) {
+            // Las de alta entropia, solo a un origen que las pidio y en primera parte.
+            let first_party = self.top_site(url) == url.origin().site();
+            let mask = if first_party { self.inner.accept_ch.get(url) } else { 0 };
+            crate::client_hints::append(&mut h, ch, mask);
         }
         if !self.author_headers.contains("accept") {
             h.append("accept", policy::default_accept(self.req.destination));
@@ -558,8 +578,19 @@ impl Fetcher {
         if let Some(entry) = revalidate
             && resp.status == 304
         {
-            let updated = entry.updated_with(&resp.headers, request_time, response_time);
-            if cache::is_storable(updated.status, &self.author_headers, &updated.headers, false) {
+            // Si la fusion pasaria del tope de cabeceras, la entrada se descarta y se sirve la
+            // guardada tal cual (con sus cabeceras completas), sin volver a guardarla.
+            self.rec.revalidated();
+            let (mut updated, merged) = match entry.updated_with(&resp.headers, request_time, response_time) {
+                Some(u) => (u, true),
+                None => {
+                    self.inner.cache.remove(&key);
+                    ((*entry).clone(), false)
+                }
+            };
+            // Lo que vale es de donde vino la revalidacion.
+            updated.address_space = resp.space();
+            if merged && cache::is_storable(updated.status, &self.author_headers, &updated.headers, false) {
                 self.inner.cache.store(&key, updated.clone());
             }
             let mut r = Resp::from_cache(&updated);
@@ -657,12 +688,12 @@ impl Fetcher {
     }
 
     /// Proteccion de red local sobre la IP ya resuelta.
-    fn ip_allowed(&self, ip: IpAddr) -> bool {
+    fn ip_allowed(&self, addr: SocketAddr) -> bool {
         let Some(init) = &self.req.initiator else { return true };
         if self.req.allow_local_network {
             return true;
         }
-        if connect::address_space(ip) >= self.req.initiator_address_space {
+        if connect::socket_space(addr) >= self.req.initiator_address_space {
             return true;
         }
         self.inner.is_local_allowed(&init.serialize())
@@ -673,7 +704,7 @@ impl Fetcher {
         let host = url.host_str().ok_or(NetError::InvalidUrl)?.to_string();
         let port = url.port_or_default().ok_or(NetError::InvalidUrl)?;
         let key = PoolKey { https, host, port, partition: self.partition(url) };
-        let ip_ok = |ip: IpAddr| self.ip_allowed(ip);
+        let ip_ok = |addr: SocketAddr| self.ip_allowed(addr);
         let mut last_err = NetError::ConnectionClosed;
         for attempt in 0..2 {
             let acq = self.inner.pool.acquire(&key, attempt > 0, &self.ctx.cancel, self.ctx.deadline, &ip_ok)?;
@@ -721,8 +752,11 @@ impl Fetcher {
             Some(p) => (p.host.clone(), p.port),
             None => (bare.clone(), port),
         };
+        let dns_start = Instant::now();
         let addrs = connect::resolve(&chost, cport, cfg.dns_timeout, &self.ctx.cancel)?;
-        let ip_ok = |ip: IpAddr| proxy.is_some() || self.ip_allowed(ip);
+        self.rec.dns(dns_start);
+        let ip_ok = |addr: SocketAddr| proxy.is_some() || self.ip_allowed(addr);
+        let connect_start = self.rec.connect_start();
         let tcp = connect::connect(addrs, self.limit(cfg.connect_timeout), &self.ctx.cancel, &ip_ok)?;
         let handshake = self.limit(cfg.connect_timeout);
         let _ = tcp.set_read_timeout(Some(handshake));
@@ -732,10 +766,13 @@ impl Fetcher {
             proxy_connect(&mut tcp, &url.host_port())?;
         }
         if !https {
+            self.rec.connected(connect_start);
             return Ok(Stream::Plain(tcp));
         }
         self.ctx.check()?;
+        self.rec.tls_start();
         let tls = TlsStream::connect(tcp, &bare, ALPN).map_err(NetError::from_tls)?;
+        self.rec.connected(connect_start);
         // La conexion puede reutilizarse despues: recupera los plazos normales.
         let _ = tls.get_ref().set_read_timeout(Some(cfg.connect_timeout));
         let _ = tls.get_ref().set_write_timeout(Some(cfg.read_timeout));
@@ -759,8 +796,10 @@ impl Fetcher {
             let r = reused && e.is_stale_connection();
             (e, r)
         };
+        self.rec.request_start();
         conn.write_all(&data).map_err(retry)?;
         let head = h1::read_head(&mut conn, &self.ctx, self.limit(self.inner.config.response_timeout)).map_err(retry)?;
+        self.rec.response_start();
         let (framing, reusable) = h1::framing(&head, *method == Method::Head).map_err(|e| (e, false))?;
         let remote = conn.stream.tcp().peer_addr().ok();
         let tls = match &conn.stream {
@@ -774,6 +813,7 @@ impl Fetcher {
             headers: head.headers,
             version: HttpVersion::Http11,
             remote,
+            space: None,
             tls,
             from_cache: false,
             body: BodySrc::H1 { reader: Box::new(reader), lease: Some(lease) },
@@ -798,14 +838,17 @@ impl Fetcher {
             fields.push((b"content-length".to_vec(), body.len().to_string().into_bytes()));
         }
         let data: Arc<[u8]> = Arc::from(body.bytes());
+        self.rec.request_start();
         let mut stream = conn.open(fields, data).map_err(|e| (e, true))?;
         let (status, headers) = stream.wait_head(&self.ctx, self.limit(self.inner.config.response_timeout)).map_err(|e| (e.error, e.retryable))?;
+        self.rec.response_start();
         Ok(Resp {
             status,
             reason: String::new(),
             headers,
             version: HttpVersion::Http2,
             remote: conn.remote,
+            space: None,
             tls: conn.tls.clone(),
             from_cache: false,
             body: BodySrc::H2(stream),
@@ -833,6 +876,11 @@ impl Fetcher {
     /// Procesa un salto: cookies, HSTS y redirecciones. `Some` si es la respuesta final.
     fn process(&mut self, resp: Resp) -> Result<Option<Resp>, NetError> {
         let url = self.url.clone();
+        // `Timing-Allow-Origin` de este salto (redirecciones incluidas).
+        let origin = self.req.initiator.as_ref().map(|o| o.serialize());
+        let navigate_cross = self.req.mode == Mode::Navigate && self.req.initiator.as_ref().is_some_and(|o| !o.same_origin(&url.origin()));
+        let basic = self.response_tainting(&url) == ResponseType::Basic;
+        self.rec.check(origin.as_deref(), &resp.headers, navigate_cross, basic);
         if !resp.from_cache && matches!(url.scheme(), "http" | "https") {
             if self.include_credentials(&url) {
                 let top = self.top_site(&url);
@@ -849,6 +897,9 @@ impl Fetcher {
                 && let (Some(v), Some(h)) = (resp.headers.get("strict-transport-security"), url.host_str())
             {
                 self.inner.hsts.observe(h, v);
+            }
+            if self.inner.config.client_hints.is_some() && self.req.destination == crate::request::Destination::Document {
+                self.inner.accept_ch.observe(&url, resp.headers.get_combined("accept-ch").as_deref());
             }
         }
         if let Some(p) = resp.headers.get_combined("referrer-policy").and_then(|v| ReferrerPolicy::from_header(&v))
@@ -909,6 +960,7 @@ impl Fetcher {
         }
         self.fetch_site = policy::worse_site(self.fetch_site, policy::fetch_site(self.req.initiator.as_ref(), &next));
         drop(resp);
+        self.rec.redirected();
         self.url = next.clone();
         self.url_list.push(next);
         Ok(None)
@@ -928,10 +980,11 @@ impl Fetcher {
             response_type,
             from_cache: resp.from_cache,
             remote_addr: resp.remote,
-            address_space: resp.remote.map(|a| connect::address_space(a.ip())).unwrap_or(crate::request::AddressSpace::Local),
+            address_space: resp.space(),
             security,
             content_length,
             referrer_policy: resp.headers.get_combined("referrer-policy").and_then(|v| ReferrerPolicy::from_header(&v)),
+            timing: self.rec.timing(resp.version, resp.from_cache, matches!(response_type, ResponseType::Opaque | ResponseType::OpaqueRedirect)),
         }
     }
 
@@ -943,7 +996,7 @@ impl Fetcher {
             let head = self.head(&resp, ResponseType::OpaqueRedirect);
             drop(resp);
             sink.send(Event::Head(Box::new(head)))?;
-            return sink.send(Event::Done { trailers: Headers::new() });
+            return sink.send(Event::Done { trailers: Headers::new(), timing: self.rec.body(0, 0, false, true) });
         }
         let tainting = self.response_tainting(&url);
         if self.req.mode == Mode::SameOrigin && tainting != ResponseType::Basic {
@@ -966,7 +1019,11 @@ impl Fetcher {
         let mut received: u64 = 0;
         let mut tee: Option<Vec<u8>> = resp.store.as_ref().map(|_| Vec::new());
         let max_entry = self.inner.cache.max_entry;
-        let mut emit = |v: Vec<u8>| sink.send(Event::Data(v));
+        let mut decoded: u64 = 0;
+        let mut emit = |v: Vec<u8>| {
+            decoded += v.len() as u64;
+            sink.send(Event::Data(v))
+        };
         let body_ctx = Ctx { idle: self.inner.config.read_timeout, ..self.ctx.clone() };
         loop {
             let chunk = resp.body.next(&body_ctx)?;
@@ -1003,10 +1060,12 @@ impl Fetcher {
                     request_time: plan.request_time,
                     response_time: plan.response_time,
                     vary: plan.vary,
+                    address_space: resp.space(),
                 },
             );
         }
-        sink.send(Event::Done { trailers })
+        let timing = self.rec.body(received, decoded, resp.from_cache, tainting == ResponseType::Opaque);
+        sink.send(Event::Done { trailers, timing })
     }
 }
 

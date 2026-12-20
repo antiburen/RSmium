@@ -4,6 +4,7 @@ Window:: fn add_csp_report_only(&mut self, header: &str)
 Window:: fn before_unload(&mut self) -> bool
 Window:: fn blocking_script_ready(&self) -> bool
 Window:: fn blocks_back_forward_cache(&self) -> bool
+Window:: fn body_timing(&mut self, id: crate::RequestId, body: &crate::BodyTiming)
 Window:: fn collect_garbage(&mut self)
 Window:: fn control_state(&self, node: NodeId) -> Option<ControlState>
 Window:: fn dispatch_event(&mut self, target: Option<NodeId>, event: crate::TrustedEvent) -> bool
@@ -49,6 +50,10 @@ Window:: fn preload_module(&mut self, link: NodeId)
 Window:: fn report_csp(&mut self, directive: &str, blocked: &str, original: &str, report_only: bool)
 Window:: fn resized(&mut self)
 Window:: fn resolve_blob_url(&self, url: &str) -> Option<(String, std::rc::Rc<[u8]>)>
+Window:: fn resource_finished(&mut self, key: u64, ok: bool)
+Window:: fn resource_started(&mut self, key: u64, url: &str, initiator: &'static str)
+Window:: fn resource_status(&mut self, key: u64, status: u16, opaque: bool)
+Window:: fn resource_timing(&mut self, id: crate::RequestId, timing: &crate::ResourceTiming)
 Window:: fn run_animation_frame(&mut self, now: f64)
 Window:: fn run_blocking_script(&mut self)
 Window:: fn run_idle_callbacks(&mut self, deadline: f64)
@@ -73,6 +78,11 @@ Window:: fn worker_threads(&self) -> usize
 Window:: fn wrapper_count(&self) -> usize
 Window:: fn ws_notice(&mut self, id: crate::WsId, notice: crate::WsNotice)
 impl Window
+uadata: UaData.brands: Vec<(String, String, String)>
+uadata: UaData.full_version: String
+uadata: UaData.platform_version: String
+uadata: fn set_ua_data(d: UaData) -> bool
+uadata: struct UaData
 use canvas::{MAX_CANVAS_BYTES, MAX_CANVAS_SIDE}
 use canvas_api::*
 use canvas_path::MAX_PATH_POINTS
@@ -91,8 +101,11 @@ use rsm_webapi_core::limits
 use rsm_webapi_host::csp::redirect_allowed as csp_redirect_allowed
 use rsm_webapi_host::csp::{Disposition as CspDisposition, evaluate as csp_evaluate}
 use scripts::ScriptOutcome
+use uadata::{UaData, set_ua_data}
+use wasm::{keep_natives_for_tests as wasm_keep_natives_for_tests, natives_for_tests as wasm_natives_for_tests}
+use wasm::{memory_in_use as wasm_memory_in_use, set_memory_cap as set_wasm_memory_cap}
 use window::Window
-use window_api::{ HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, approximated_device_memory, set_identity, set_physical_memory_mb, set_realm_prelude, user_agent }
+use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, approximated_device_memory, set_identity, set_physical_memory_mb, user_agent}
 use worker::PageBudget
 use worker::{MAX_WORKERS, WORKER_HEAP_BYTES, WORKERS_TOTAL_HEAP_BYTES}
 window: struct Window

@@ -855,6 +855,7 @@ pub(crate) fn fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?;
         return Ok(p);
     };
+    (crate::areas::areas().perf_request)(cx, rt, id, u.as_str(), "fetch")?;
     let sr = rt.root(signal);
     let pr = rt.root(p);
     cx.page
@@ -1469,6 +1470,9 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         );
         return UNDEF;
     };
+    if let Some(u) = &u {
+        (crate::areas::areas().perf_request)(cx, rt, id, u.as_str(), "xmlhttprequest")?;
+    }
     with_xhr(cx, d, |r| r.request = Some(id));
     let me = rt.root(call.this);
     cx.page.borrow_mut().net.inflight.insert(

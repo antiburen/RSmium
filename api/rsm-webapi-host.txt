@@ -19,6 +19,7 @@ Policy:: fn allows_connect(&self, url: &Url, doc: &Url) -> bool
 Policy:: fn allows_eval(&self) -> bool
 Policy:: fn allows_inline(&self, kind: Kind, nonce: &str, source: &str, host: &mut dyn Host) -> bool
 Policy:: fn allows_url(&self, url: &Url, doc: &Url, nonce: &str, parser_inserted: bool) -> bool
+Policy:: fn allows_wasm(&self) -> bool
 Policy:: fn allows_worker(&self, url: &Url, doc: &Url) -> bool
 Policy:: fn connect_list(&self) -> Option<&[String]>
 Policy:: fn disposition(&self) -> Disposition
@@ -186,6 +187,7 @@ csp: Disposition::Enforce
 csp: Disposition::Report
 csp: Kind::Attribute
 csp: Kind::Element
+csp: Kind::Eval
 csp: Verdict.allowed: bool
 csp: Verdict.violated: Vec<&'a Policy>
 csp: const CONNECT: &[&str]
@@ -219,6 +221,10 @@ gl_backend: enum GlPixelFormat
 gl_backend: struct GlPixels
 gl_backend: struct RemoteGl
 gl_backend: trait WebGlBackend
+host: BodyTiming.decoded_body_size: u64
+host: BodyTiming.encoded_body_size: u64
+host: BodyTiming.response_end: f64
+host: BodyTiming.transfer_size: u64
 host: BoxSizes.border_box: (f64, f64)
 host: BoxSizes.content: Rect
 host: BoxSizes.content_box: (f64, f64)
@@ -315,6 +321,7 @@ host: Host: fn thread_services(&mut self) -> Option<Arc<dyn ThreadServices>>
 host: Host: fn title_changed(&mut self, title: &str)
 host: Host: fn used_value(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String>
 host: Host: fn video_player(&mut self, doc: &Document, node: NodeId) -> Option<(u32, u32, u32)>
+host: Host: fn video_tainted(&mut self, doc: &Document, node: NodeId) -> bool
 host: Host: fn viewport(&mut self) -> Viewport
 host: Host: fn webgl2_enabled(&mut self) -> bool
 host: Host: fn webgl_backend(&mut self) -> Option<Box<dyn crate::WebGlBackend>>
@@ -381,7 +388,7 @@ host: NamedBase::Child(u32)
 host: NamedBase::Frame(u32)
 host: NamedBase::Parent
 host: NamedBase::Top
-host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub target: String, pub user_gesture: bool, pub replace: bool,
+host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub target: String, pub user_gesture: bool, pub replace: bool, pub form: bool,
 host: NavigationRequest.method: String
 host: NavigationRequest.url: String
 host: OffsetBox.height: f64
@@ -393,6 +400,10 @@ host: Rect.height: f64
 host: Rect.width: f64
 host: Rect.x: f64
 host: Rect.y: f64
+host: ResourceTiming.from_cache: bool
+host: ResourceTiming.marks: Vec<f64>
+host: ResourceTiming.next_hop_protocol: String
+host: ResourceTiming.timing_allow_passed: bool
 host: ResponseHead.headers: Vec<(String, String)>
 host: ResponseHead.redirected: bool
 host: ResponseHead.response_type: String
@@ -479,6 +490,7 @@ host: enum StorageKind
 host: enum WindowRef
 host: enum WsData
 host: enum WsNotice
+host: struct BodyTiming
 host: struct BoxSizes
 host: struct FetchRequest
 host: struct ImageState
@@ -489,6 +501,7 @@ host: struct MseTrackInfo
 host: struct NavigationRequest
 host: struct OffsetBox
 host: struct Rect
+host: struct ResourceTiming
 host: struct ResponseHead
 host: struct ScreenInfo
 host: struct ScriptAnimation

@@ -184,6 +184,7 @@ limits: const MAX_SRCDOC: usize
 limits: const MAX_STORAGE_ITEM: usize
 limits: const MAX_TEST_CODE: usize
 limits: const MAX_TIME_CHANGES: usize
+limits: const MAX_TIMING: u32
 limits: const MAX_TITLE: usize
 limits: const MAX_TO_BROWSER: usize
 limits: const MAX_TO_RENDERER: usize
@@ -195,6 +196,7 @@ limits: const MAX_WS_REASON: usize
 limits: const MAX_ZOOM: f32
 limits: const MIN_SCALE: f32
 limits: const MIN_ZOOM: f32
+limits: const TIMING_MARKS: usize
 macro wire_enum!
 macro wire_struct!
 macro wire_unit_enum!
@@ -254,14 +256,14 @@ msg: ToBrowser::ContextMenu = 10 { page: PageId, doc: DocumentId, info: ContextM
 msg: ToBrowser::CursorChanged = 6 { page: PageId, cursor: Cursor }
 msg: ToBrowser::Dialog = 9 { page: PageId, doc: DocumentId, dialog: u32, kind: DialogKind, message: String, default_text: String }
 msg: ToBrowser::FaviconChanged = 5 { page: PageId, doc: DocumentId, width: u32, height: u32, rgba: Bytes }
-msg: ToBrowser::Fetch = 18 { page: PageId, doc: DocumentId, request: RequestId, url: String, method: String, headers: Vec<(String, String)>, body: Option<Bytes>, destination: Destination, mode: RequestMode, credentials: Credentials, cache: CacheMode, redirect: RedirectMode, referrer_policy: ReferrerPolicy, keepalive: bool, csp_src: Vec<Vec<String>> }, CancelFetch = 19 { page: PageId, request: RequestId }, FontRequest = 20 { file: u32 }, ClipboardWrite = 21 { page: PageId, command_id: u32, text: String }, SameDocumentNavigation = 22 { page: PageId, doc: DocumentId, url: String, replace: bool }, TextInputState = 23 { page: PageId, editable: bool, caret: Rect }, HistoryGo = 24 { page: PageId, doc: DocumentId, delta: i32 }, Reload = 25 { page: PageId, doc: DocumentId }, FrameRequest = 26 { page: PageId }, MediaOpen = 27 { page: PageId, doc: DocumentId, player: PlayerId, url: String, cors: MediaCors, mime: String }, MediaCommand = 28 { page: PageId, player: PlayerId, command: MediaCommand }, MediaClose = 29 { page: PageId, player: PlayerId }, Fullscreen = 30 { page: PageId, on: bool }, FrameNavigate = 60 { page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String, sandbox: u32, referrer_policy: ReferrerPolicy, replace: bool, look: FrameLook }, FrameDetach = 61 { page: PageId, doc: DocumentId, frame: u32 }, FramePlacements = 62 { page: PageId, frames: Vec<FramePlacement> }, PostMessage = 63 { page: PageId, doc: DocumentId, target: WindowRef, target_origin: String, data: Bytes, ports: Vec<(u64, u64)> }, NavigateFrame = 64 { page: PageId, doc: DocumentId, window: Option<WindowRef>, name: String, url: String, method: String, body: Option<Bytes>, content_type: Option<String>, user_gesture: bool, replace: bool }, PortMessage = 65 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> }, PortClose = 66 { page: PageId, doc: DocumentId, port: u64 }, FrameRendered = 67 { page: PageId, doc: DocumentId, frame: u32, rendered: bool }, VideoLayers = 31 { page: PageId, surface: u32, videos: Vec<VideoRect> }, Gl = 300 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }, Idb = 110 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }, WsOpen = 100 { page: PageId, doc: DocumentId, socket: u32, url: String, protocols: Vec<String> }, WsSend = 101 { page: PageId, doc: DocumentId, socket: u32, binary: bool, data: Bytes }, WsClose = 102 { page: PageId, doc: DocumentId, socket: u32, code: Option<u16>, reason: String }, WsAbort = 103 { page: PageId, doc: DocumentId, socket: u32 }, Frozen = 48 { page: PageId, doc: DocumentId, ok: bool }, AutofillFocus = 90 { page: PageId, doc: DocumentId, field: Option<AutofillField> }, FormSubmitted = 91 { page: PageId, doc: DocumentId, form: SubmittedForm }, MediaOpenMse = 32 { page: PageId, doc: DocumentId, player: PlayerId }, MediaMse = 33 { page: PageId, player: PlayerId, op: MseOp },
+msg: ToBrowser::Fetch = 18 { page: PageId, doc: DocumentId, request: RequestId, url: String, method: String, headers: Vec<(String, String)>, body: Option<Bytes>, destination: Destination, mode: RequestMode, credentials: Credentials, cache: CacheMode, redirect: RedirectMode, referrer_policy: ReferrerPolicy, keepalive: bool, csp_src: Vec<Vec<String>> }, CancelFetch = 19 { page: PageId, request: RequestId }, FontRequest = 20 { file: u32 }, ClipboardWrite = 21 { page: PageId, command_id: u32, text: String }, SameDocumentNavigation = 22 { page: PageId, doc: DocumentId, url: String, replace: bool }, TextInputState = 23 { page: PageId, editable: bool, caret: Rect }, HistoryGo = 24 { page: PageId, doc: DocumentId, delta: i32 }, Reload = 25 { page: PageId, doc: DocumentId }, FrameRequest = 26 { page: PageId }, MediaOpen = 27 { page: PageId, doc: DocumentId, player: PlayerId, url: String, cors: MediaCors, mime: String }, MediaCommand = 28 { page: PageId, player: PlayerId, command: MediaCommand }, MediaClose = 29 { page: PageId, player: PlayerId }, Fullscreen = 30 { page: PageId, on: bool }, FrameNavigate = 60 { page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String, sandbox: u32, referrer_policy: ReferrerPolicy, replace: bool, look: FrameLook }, FrameDetach = 61 { page: PageId, doc: DocumentId, frame: u32 }, FramePlacements = 62 { page: PageId, frames: Vec<FramePlacement> }, PostMessage = 63 { page: PageId, doc: DocumentId, target: WindowRef, target_origin: String, data: Bytes, ports: Vec<(u64, u64)> }, NavigateFrame = 64 { page: PageId, doc: DocumentId, window: Option<WindowRef>, name: String, url: String, method: String, body: Option<Bytes>, content_type: Option<String>, user_gesture: bool, replace: bool, form: bool }, PortMessage = 65 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> }, PortClose = 66 { page: PageId, doc: DocumentId, port: u64 }, FrameRendered = 67 { page: PageId, doc: DocumentId, frame: u32, rendered: bool }, VideoLayers = 31 { page: PageId, surface: u32, videos: Vec<VideoRect> }, Gl = 300 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }, Idb = 110 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }, WsOpen = 100 { page: PageId, doc: DocumentId, socket: u32, url: String, protocols: Vec<String> }, WsSend = 101 { page: PageId, doc: DocumentId, socket: u32, binary: bool, data: Bytes }, WsClose = 102 { page: PageId, doc: DocumentId, socket: u32, code: Option<u16>, reason: String }, WsAbort = 103 { page: PageId, doc: DocumentId, socket: u32 }, Frozen = 48 { page: PageId, doc: DocumentId, ok: bool }, AutofillFocus = 90 { page: PageId, doc: DocumentId, field: Option<AutofillField> }, FormSubmitted = 91 { page: PageId, doc: DocumentId, form: SubmittedForm }, MediaOpenMse = 32 { page: PageId, doc: DocumentId, player: PlayerId }, MediaMse = 33 { page: PageId, player: PlayerId, op: MseOp },
 msg: ToBrowser::FindResult = 12 { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }
 msg: ToBrowser::FrameReady = 3 { page: PageId, surface: u32, buffer: u8, seq: u32, damage: Vec<Rect> }
 msg: ToBrowser::GetCookies = 13 { page: PageId, doc: DocumentId, request: RequestId }
 msg: ToBrowser::Hello = 1 { version: u16 }
 msg: ToBrowser::HoverLink = 7 { page: PageId, doc: DocumentId, url: Option<String> }
 msg: ToBrowser::LoadStateChanged = 11 { page: PageId, doc: DocumentId, state: LoadState, progress: f32 }
-msg: ToBrowser::Navigate = 8 { page: PageId, doc: DocumentId, url: String, method: String, body: Option<Bytes>, content_type: Option<String>, disposition: Disposition, user_gesture: bool, replace: bool }
+msg: ToBrowser::Navigate = 8 { page: PageId, doc: DocumentId, url: String, method: String, body: Option<Bytes>, content_type: Option<String>, disposition: Disposition, user_gesture: bool, replace: bool, form: bool }
 msg: ToBrowser::PermissionRequest = 17 { page: PageId, doc: DocumentId, request: RequestId, kind: PermissionKind }
 msg: ToBrowser::Pong = 2 { seq: u32 }
 msg: ToBrowser::SetCookie = 14 { page: PageId, doc: DocumentId, line: String }
@@ -293,8 +295,8 @@ msg: ToRenderer::MediaEvent = 32 { page: PageId, doc: DocumentId, player: Player
 msg: ToRenderer::MediaFormats = 33 { formats: Vec<String> }
 msg: ToRenderer::NetBlocked = 35 { page: PageId, request: RequestId, blocked: String }
 msg: ToRenderer::NetData = 10 { page: PageId, request: RequestId, data: Bytes }
-msg: ToRenderer::NetEnd = 11 { page: PageId, request: RequestId, error: Option<NetErrorCode> }
-msg: ToRenderer::NetResponse = 9 { page: PageId, request: RequestId, head: ResponseHead }
+msg: ToRenderer::NetEnd = 11 { page: PageId, request: RequestId, error: Option<NetErrorCode>, body: Option<BodyTiming> }
+msg: ToRenderer::NetResponse = 9 { page: PageId, request: RequestId, head: ResponseHead, timing: ResourceTiming }
 msg: ToRenderer::PermissionReply = 22 { page: PageId, request: RequestId, granted: bool }
 msg: ToRenderer::Ping = 27 { seq: u32 }
 msg: ToRenderer::PortMessage = 63 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> }
@@ -320,6 +322,10 @@ msg: ToRenderer::WsSent = 102 { page: PageId, doc: DocumentId, socket: u32, byte
 msg: ToRenderer::Zoom = 17 { page: PageId, factor: f32 }
 msg: enum ToBrowser
 msg: enum ToRenderer
+types: BodyTiming.decoded_body_size: u64
+types: BodyTiming.encoded_body_size: u64
+types: BodyTiming.response_end: u32
+types: BodyTiming.transfer_size: u64
 types: CacheMode::Default = 0
 types: CacheMode::ForceCache = 4
 types: CacheMode::NoCache = 3
@@ -490,6 +496,10 @@ types: ReferrerPolicy::UnsafeUrl = 8
 types: RequestMode::Cors = 2
 types: RequestMode::NoCors = 1
 types: RequestMode::SameOrigin = 0
+types: ResourceTiming.from_cache: bool
+types: ResourceTiming.marks: Vec<u32>
+types: ResourceTiming.next_hop_protocol: String
+types: ResourceTiming.timing_allow_passed: bool
 types: ResponseHead.content_type: String
 types: ResponseHead.headers: Vec<(String, String)>
 types: ResponseHead.kind: ResponseKind
@@ -559,6 +569,7 @@ types: enum StopFindAction
 types: enum StorageOp
 types: enum StorageResult
 types: enum WindowRef
+types: struct BodyTiming
 types: struct ContextMenuInfo
 types: struct FrameLook
 types: struct FramePlacement
@@ -566,6 +577,7 @@ types: struct Modifiers
 types: struct MseFrame
 types: struct MseTrack
 types: struct Rect
+types: struct ResourceTiming
 types: struct ResponseHead
 types: struct SurfaceLayout
 types: struct VideoRect

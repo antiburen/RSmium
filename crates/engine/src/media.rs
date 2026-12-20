@@ -436,6 +436,12 @@ impl Medias {
         self.map.get(&n).is_some_and(|m| m.player.is_some() && m.clean == Some(true))
     }
 
+    /// Tiene fotograma actual (`HAVE_CURRENT_DATA` o mas) y no es del mismo origen (o aun no se
+    /// sabe): dibujarlo contamina el lienzo aunque el renderer no tenga ahora sus pixeles.
+    pub fn tainted(&self, n: NodeId) -> bool {
+        self.map.get(&n).is_some_and(|m| m.player.is_some() && m.el.ready >= 2 && m.clean != Some(true))
+    }
+
     /// Reproductor cuyo fotograma esta en el proceso de GPU (no en la memoria compartida).
     pub fn gpu_player(&self, n: NodeId) -> Option<u32> {
         self.map.get(&n).filter(|m| m.gpu).and_then(|m| m.player)

@@ -5,7 +5,7 @@
 
 use crate::compile::{Code, HKind, NONE, Side};
 use crate::ins::{Cold, Ins};
-use crate::store::{FUEL_CHECK, Frame, FuncInst, Host, MAX_FRAMES, MAX_STACK_SLOTS, Store, Trap, TrapKind, Val, grow_memory, grow_table, slots};
+use crate::store::{FUEL_CHECK, Frame, FuncInst, Host, MAX_FRAMES, MAX_STACK_SLOTS, Store, Trap, TrapKind, Val, slots};
 use crate::types;
 
 trait Get {
@@ -1042,11 +1042,12 @@ impl Store {
                 r[b] = self.memories[mem(x)].data.len() as u64 / crate::limits::PAGE_SIZE;
             }
             Cold::MemoryGrow => {
-                let m = &mut self.memories[mem(x)];
-                let delta = if m.memory64 { r[b] } else { r[b] as u32 as u64 };
-                r[b] = match grow_memory(&mut m.data, m.max_pages, delta) {
+                let idx = mem(x);
+                let m64 = self.memories[idx].memory64;
+                let delta = if m64 { r[b] } else { r[b] as u32 as u64 };
+                r[b] = match self.grow_mem(idx, delta) {
                     Some(old) => old,
-                    None if m.memory64 => u64::MAX,
+                    None if m64 => u64::MAX,
                     None => u32::MAX as u64,
                 };
             }
@@ -1092,9 +1093,10 @@ impl Store {
                     Cold::TableSize => r[b] = t.elems.len() as u64,
                     Cold::TableGrow => {
                         let n = idx(r[b + 1]);
-                        r[b] = match grow_table(&mut t.elems, t.max, n, r[b]) {
+                        let (t64, ti) = (t.table64, i.tables[x as usize] as usize);
+                        r[b] = match self.grow_tab(ti, n, r[b]) {
                             Some(old) => old,
-                            None if t.table64 => u64::MAX,
+                            None if t64 => u64::MAX,
                             None => u32::MAX as u64,
                         };
                     }

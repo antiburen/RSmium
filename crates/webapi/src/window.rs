@@ -320,7 +320,49 @@ impl Window {
         }
         let head = head.clone();
         self.run(move |cx, rt| {
+            let _ = rsm_webapi_perf::resource::status(cx, rt, id, head.status, head.response_type == "opaque");
             let _ = crate::net::on_response(cx, rt, id, &head);
+        });
+    }
+    /// Tiempos de Resource Timing de una respuesta (antes de su [`Window::fetch_response`]).
+    pub fn resource_timing(&mut self, id: crate::RequestId, timing: &crate::ResourceTiming) {
+        if crate::worker::route_timing(&self.cx, id, timing) {
+            return;
+        }
+        let t = timing.clone();
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_perf::resource::timing(cx, rt, id, &t);
+        });
+    }
+    /// Fin y tamanos del cuerpo (antes de su [`Window::fetch_finished`]).
+    pub fn body_timing(&mut self, id: crate::RequestId, body: &crate::BodyTiming) {
+        if crate::worker::route_body(&self.cx, id, body) {
+            return;
+        }
+        let b = body.clone();
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_perf::resource::body(cx, rt, id, &b);
+        });
+    }
+    /// Un recurso que pide el integrador por su cuenta (imagenes, hojas, fuentes) y que tendra
+    /// su entrada de Resource Timing: `key` lo identifica en las llamadas siguientes y no debe
+    /// coincidir con ninguna peticion de [`Host::fetch`].
+    pub fn resource_started(&mut self, key: u64, url: &str, initiator: &'static str) {
+        let url = url.to_string();
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_perf::resource::request(cx, rt, key, &url, initiator);
+        });
+    }
+    /// Estado de la respuesta de un recurso de [`Window::resource_started`].
+    pub fn resource_status(&mut self, key: u64, status: u16, opaque: bool) {
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_perf::resource::status(cx, rt, key, status, opaque);
+        });
+    }
+    /// Fin de un recurso de [`Window::resource_started`]: crea su entrada.
+    pub fn resource_finished(&mut self, key: u64, ok: bool) {
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_perf::resource::finished(cx, rt, key, ok);
         });
     }
     /// Datos del cuerpo de una respuesta.
@@ -342,6 +384,8 @@ impl Window {
             return;
         }
         self.run(move |cx, rt| {
+            // La entrada de Resource Timing existe antes de que los scripts sepan del fin.
+            let _ = rsm_webapi_perf::resource::finished(cx, rt, id, ok);
             if !crate::scripts::fetch_done(cx, rt, id, ok).unwrap_or(true) && !crate::modules::fetch_done(cx, rt, id, ok).unwrap_or(true) {
                 let _ = crate::net::on_finished(cx, rt, id, ok);
             }
@@ -741,6 +785,8 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     mse_register: crate::mse::register,
     webgl_register: crate::webgl::register,
     crypto_register: crate::subtle::register,
+    wasm_register: crate::wasm::register,
+    uadata_register: crate::uadata::register,
     webgl_context: crate::webgl::get_context,
     webgl_snapshot: crate::webgl::canvas_snapshot,
     webgl_is_global: crate::webgl::is_global,
@@ -755,4 +801,8 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     worker_main: crate::worker_thread::thread_main,
     crypto_key_of: crate::subtle::key_of,
     crypto_wrap_key: crate::subtle::wrap_key_object,
+    perf_register: rsm_webapi_perf::timeline::register,
+    perf_register_observers: rsm_webapi_perf::observer::register_observers,
+    perf_install: rsm_webapi_perf::observer::install,
+    perf_request: rsm_webapi_perf::resource::request,
 };

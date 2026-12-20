@@ -362,7 +362,7 @@ enum Gate {
     /// No se entrega nada (bloqueada): el renderer ve un cuerpo vacio.
     Withhold,
     /// Respuesta opaca en olfateo (ORB): cabecera y datos retenidos hasta decidir.
-    Sniff { head: p::ResponseHead, raw_type: String, orb: rsm_net::orb::Orb, held: Vec<Vec<u8>> },
+    Sniff { head: p::ResponseHead, raw_type: String, orb: rsm_net::orb::Orb, held: Vec<Vec<u8>>, timing: Box<rsm_net::Timing> },
 }
 
 /// Cabecera opaca con el tipo que corresponde a la decision: la clase (con `charset` normalizado)
@@ -387,7 +387,7 @@ fn decided_head(mut head: p::ResponseHead, raw_type: &str, allow: bool) -> p::Re
 pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, csp: Option<Arc<std::sync::Mutex<Option<String>>>>) {
     let cancel = fetch.canceller();
     let end = |deadline: &mut Option<Instant>| {
-        send(&chan, &p::ToRenderer::NetEnd { page, request, error: None }, deadline);
+        send(&chan, &p::ToRenderer::NetEnd { page, request, error: None, body: None }, deadline);
         cancel.cancel();
     };
     // Hasta la cabecera no se entrega nada.
@@ -398,9 +398,10 @@ pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::
     };
     // Decide una respuesta en olfateo: envia la cabecera y, si pasa, lo retenido.
     let release = |gate: &mut Gate, allow: bool, deadline: &mut Option<Instant>| -> bool {
-        let Gate::Sniff { head, raw_type, held, .. } = std::mem::replace(gate, if allow { Gate::Open } else { Gate::Withhold }) else { return true };
+        let Gate::Sniff { head, raw_type, held, timing, .. } = std::mem::replace(gate, if allow { Gate::Open } else { Gate::Withhold }) else { return true };
         let head = decided_head(head, &raw_type, allow);
-        let ok = send(&chan, &p::ToRenderer::NetResponse { page, request, head }, deadline);
+        let timing = crate::timing::resource_timing(&timing, !allow);
+        let ok = send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing }, deadline);
         ok && (!allow || held.iter().all(|d| data(d, deadline)))
     };
     for ev in fetch {
@@ -415,14 +416,15 @@ pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::
                 };
                 match decision {
                     rsm_net::orb::Start::Sniff(orb) => {
-                        gate = Gate::Sniff { head, raw_type, orb, held: Vec::new() };
+                        gate = Gate::Sniff { head, raw_type, orb, held: Vec::new(), timing: Box::new(h.timing.clone()) };
                         true
                     }
                     d => {
                         let allow = d == rsm_net::orb::Start::Allow;
                         gate = if allow { Gate::Open } else { Gate::Withhold };
                         let head = decided_head(head, &raw_type, allow);
-                        let ok = send(&chan, &p::ToRenderer::NetResponse { page, request, head }, &mut deadline);
+                        let timing = crate::timing::resource_timing(&h.timing, !allow);
+                        let ok = send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing }, &mut deadline);
                         if !allow {
                             return if ok { end(&mut deadline) } else { cancel.cancel() };
                         }
@@ -444,14 +446,15 @@ pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::
                 }
             },
             Event::Progress { .. } => true,
-            Event::Done { .. } => {
+            Event::Done { timing, .. } => {
                 if let Gate::Sniff { orb, .. } = &mut gate {
                     let allow = orb.finish();
                     if !release(&mut gate, allow, &mut deadline) {
                         break;
                     }
                 }
-                send(&chan, &p::ToRenderer::NetEnd { page, request, error: None }, &mut deadline);
+                let body = Some(crate::timing::body_timing(&timing, matches!(gate, Gate::Withhold)));
+                send(&chan, &p::ToRenderer::NetEnd { page, request, error: None, body }, &mut deadline);
                 break;
             }
             Event::Error(e) => {
@@ -460,7 +463,7 @@ pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::
                 {
                     send(&chan, &p::ToRenderer::NetBlocked { page, request, blocked }, &mut deadline);
                 }
-                send(&chan, &p::ToRenderer::NetEnd { page, request, error: Some(error_code(&e)) }, &mut deadline);
+                send(&chan, &p::ToRenderer::NetEnd { page, request, error: Some(error_code(&e)), body: None }, &mut deadline);
                 break;
             }
         };

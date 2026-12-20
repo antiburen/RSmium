@@ -218,6 +218,32 @@ impl Store {
         }
     }
 
+    /// Bytes del montón de GC (cobrados al presupuesto del almacen).
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.heap.bytes
+    }
+
+    /// Cobra `bytes` del montón (y del presupuesto del proceso) antes de reservar nada; recolecta antes
+    /// si toca o si no cabe (`stack` son raíces conservadoras).
+    pub(crate) fn gc_reserve(&mut self, bytes: usize, stack: Option<&[u64]>) -> Result<(), Trap> {
+        if let Some(stack) = stack
+            && self.heap.since_gc > GC_MIN_TRIGGER.max(self.heap.bytes / 2)
+        {
+            self.gc_collect(stack);
+        }
+        let fits = |s: &Store| s.heap.bytes + bytes <= MAX_GC_HEAP_BYTES;
+        if !(fits(self) && self.charge(bytes as u64)) {
+            let Some(stack) = stack else { return Err(trap(TrapKind::OutOfMemory)) };
+            self.gc_collect(stack);
+            if !(fits(self) && self.charge(bytes as u64)) {
+                return Err(trap(TrapKind::OutOfMemory));
+            }
+        }
+        self.heap.bytes += bytes;
+        self.heap.since_gc += bytes;
+        Ok(())
+    }
+
     /// Reserva un objeto; recolecta antes si toca (`stack` son raíces conservadoras).
     pub(crate) fn gc_alloc(&mut self, obj_ty: u32, kind: ObjKind, stack: Option<&[u64]>) -> Result<u64, Trap> {
         let bytes = OBJ_OVERHEAD
@@ -225,19 +251,12 @@ impl Store {
                 ObjKind::Struct(f) => f.len() * 8,
                 ObjKind::Array(d) => d.len() * d.elem_bytes(),
             };
-        if let Some(stack) = stack {
-            if self.heap.since_gc > GC_MIN_TRIGGER.max(self.heap.bytes / 2) {
-                self.gc_collect(stack);
-            }
-            if self.heap.bytes + bytes > MAX_GC_HEAP_BYTES {
-                self.gc_collect(stack);
-            }
-        }
-        if self.heap.bytes + bytes > MAX_GC_HEAP_BYTES {
-            return Err(trap(TrapKind::OutOfMemory));
-        }
-        self.heap.bytes += bytes;
-        self.heap.since_gc += bytes;
+        self.gc_reserve(bytes, stack)?;
+        Ok(self.gc_insert(obj_ty, kind, bytes))
+    }
+
+    /// Anade un objeto ya cobrado.
+    fn gc_insert(&mut self, obj_ty: u32, kind: ObjKind, bytes: usize) -> u64 {
         let o = Obj { ty: obj_ty, kind, bytes, mark: false };
         let idx = match self.heap.free.pop() {
             Some(i) => {
@@ -249,7 +268,7 @@ impl Store {
                 self.heap.objs.len() as u32 - 1
             }
         };
-        Ok(TAG_OBJ | idx as u64)
+        TAG_OBJ | idx as u64
     }
 
     /// Comprueba que un array de `n` elementos de `w` bytes cabe antes de reservar sus datos.
@@ -323,17 +342,20 @@ impl Store {
                 consider(c, &mut self.heap, &mut work);
             }
         }
+        let mut freed = 0usize;
         for (i, slot) in self.heap.objs.iter_mut().enumerate() {
             match slot {
                 Some(o) if o.mark => o.mark = false,
                 Some(o) => {
-                    self.heap.bytes -= o.bytes;
+                    freed += o.bytes;
                     *slot = None;
                     self.heap.free.push(i as u32);
                 }
                 None => {}
             }
         }
+        self.heap.bytes -= freed;
+        self.release(freed as u64);
         self.heap.since_gc = 0;
     }
 
@@ -641,6 +663,90 @@ impl Store {
             d.fill(0, n, pack(f.storage, lo), hi);
         }
         self.gc_alloc(ty, ObjKind::Array(d), None)
+    }
+}
+
+/// Referencia `i31` con el valor `n` (sus 31 bits bajos).
+pub fn i31_ref(n: i32) -> crate::Val {
+    crate::Val::AnyRef(TAG_I31 | (n as u32 as u64 & 0x7fff_ffff))
+}
+
+impl Store {
+    /// Si un valor de referencia es del tipo `t` (canonico, de [`Store::func_type`] o de una global, tabla
+    /// o etiqueta del almacen). Los numericos solo encajan con su tipo.
+    pub fn val_matches(&self, v: &crate::Val, t: ValType) -> bool {
+        use crate::Val;
+        use crate::types::{HeapType as H, Hierarchy, hierarchy};
+        let ValType::Ref(rt) = t else {
+            return matches!(
+                (v, t),
+                (Val::I32(_), ValType::I32)
+                    | (Val::I64(_), ValType::I64)
+                    | (Val::F32(_), ValType::F32)
+                    | (Val::F64(_), ValType::F64)
+                    | (Val::V128(_), ValType::V128)
+            );
+        };
+        let h = hierarchy(&self.registry.types, rt.heap);
+        match (v, h) {
+            (Val::FuncRef(None), Hierarchy::Func) | (Val::ExternRef(None), Hierarchy::Extern | Hierarchy::Any) | (Val::ExnRef(None), Hierarchy::Exn) => {
+                rt.nullable
+            }
+            (Val::AnyRef(0), Hierarchy::Extern | Hierarchy::Any) => rt.nullable,
+            (Val::FuncRef(Some(f)), Hierarchy::Func) => match rt.heap {
+                H::Func => true,
+                H::Concrete(c) => {
+                    self.funcs.get(*f as usize).is_some_and(|fi| fi.ty() == c || crate::types::concrete_subtype(&self.registry.types, fi.ty(), c))
+                }
+                _ => false,
+            },
+            (Val::ExternRef(Some(_)), Hierarchy::Extern) => rt.heap == H::Extern,
+            (Val::ExternRef(Some(_)), Hierarchy::Any) => rt.heap == H::Any,
+            (Val::AnyRef(_), Hierarchy::Extern) => rt.heap == H::Extern,
+            (Val::AnyRef(raw), Hierarchy::Any) => match rt.heap {
+                H::Any => true,
+                H::Eq => raw & TAG_MASK == TAG_I31 || self.obj(*raw).is_some(),
+                H::I31 => raw & TAG_MASK == TAG_I31,
+                H::Struct => matches!(self.obj(*raw).map(|o| &o.kind), Some(ObjKind::Struct(_))),
+                H::Array => matches!(self.obj(*raw).map(|o| &o.kind), Some(ObjKind::Array(_))),
+                H::Concrete(c) => self.obj(*raw).is_some_and(|o| o.ty == c || crate::types::concrete_subtype(&self.registry.types, o.ty, c)),
+                _ => false,
+            },
+            (Val::ExnRef(Some(_)), Hierarchy::Exn) => rt.heap == H::Exn,
+            _ => false,
+        }
+    }
+
+    /// Jerarquia de un tipo de monton canonico.
+    pub fn heap_hierarchy(&self, h: crate::types::HeapType) -> crate::types::Hierarchy {
+        crate::types::hierarchy(&self.registry.types, h)
+    }
+
+    /// Tipo de una global (canonico).
+    pub fn global_val_type(&self, g: u32) -> Option<ValType> {
+        self.globals.get(g as usize).map(|g| g.ty.val)
+    }
+
+    /// Tipo de los elementos de una tabla (canonico).
+    pub fn table_elem_type(&self, t: u32) -> Option<crate::types::RefType> {
+        self.tables.get(t as usize).map(|t| t.elem)
+    }
+
+    /// Parametros de una etiqueta.
+    pub fn tag_params(&self, t: u32) -> Option<Vec<ValType>> {
+        let ty = *self.tags.get(t as usize)?;
+        Some(self.registry.func(ty).params.clone())
+    }
+
+    /// Etiqueta de una excepcion.
+    pub fn exception_tag(&self, e: u32) -> Option<u32> {
+        self.exns.get(e as usize).map(|x| x.tag)
+    }
+
+    /// Paginas actuales y maximo de una memoria (y si es de 64 bits).
+    pub fn memory_info(&self, m: u32) -> Option<(u64, Option<u64>, bool)> {
+        let mi = self.memories.get(m as usize)?;
+        Some((mi.charged / crate::limits::PAGE_SIZE, if mi.declared { Some(mi.max_pages) } else { None }, mi.memory64))
     }
 }
 

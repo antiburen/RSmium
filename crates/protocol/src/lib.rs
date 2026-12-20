@@ -19,7 +19,7 @@ pub use types::*;
 pub use wire::{Bytes, DecodeError};
 
 /// Version del protocolo; ambos extremos deben coincidir.
-pub const PROTOCOL_VERSION: u16 = 20;
+pub const PROTOCOL_VERSION: u16 = 22;
 
 /// Limites semanticos de los mensajes.
 pub mod limits {
@@ -41,6 +41,10 @@ pub mod limits {
     pub const MAX_URL: usize = 2 << 20;
     pub const MAX_TITLE: usize = 4096;
     pub const MAX_HEADERS: usize = 128;
+    /// Marcas de [`crate::ResourceTiming`].
+    pub const TIMING_MARKS: usize = 11;
+    /// Tiempo maximo de una peticion en Resource Timing (decimas de ms): una hora.
+    pub const MAX_TIMING: u32 = 36_000_000;
     pub const MAX_HEADER_NAME: usize = 256;
     pub const MAX_HEADER_VALUE: usize = 8192;
     pub const MAX_REQUEST_BODY: usize = 4 << 20;

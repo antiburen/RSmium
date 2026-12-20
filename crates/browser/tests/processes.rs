@@ -95,10 +95,11 @@ fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
                 let csp = match path.as_str() {
                     "/csp" => "Content-Security-Policy: connect-src 'self'; img-src 'self'\r\n",
                     "/csp-ro" => "Content-Security-Policy-Report-Only: connect-src 'self'\r\n",
+                    "/csp-form" => "Content-Security-Policy: form-action 'self'\r\n",
                     _ => "",
                 };
                 let (ct, body): (&str, Vec<u8>) = match path.as_str() {
-                    "/csp" | "/csp-ro" => ("text/html; charset=utf-8", b"<html><title>csp</title></html>".to_vec()),
+                    "/csp" | "/csp-ro" | "/csp-form" => ("text/html; charset=utf-8", b"<html><title>csp</title></html>".to_vec()),
                     "/" => (
                         "text/html; charset=utf-8",
                         b"<html><head><title>Prueba local</title></head><body>Hola RSmium desde el servidor local</body></html>".to_vec(),
@@ -561,6 +562,28 @@ fn hostile_main() -> ! {
             send(&a);
             send(&b);
         }
+        // `form-action` en el navegador: un envio directo a otro sitio, uno a una redireccion
+        // abierta del propio origen y el mismo envio sin marcar como formulario (un renderer que
+        // miente: la segunda barrera no lo ve).
+        "csp_form" => {
+            let target = format!("http://127.0.0.1:{port2}");
+            let base = url.trim_end_matches("csp-form").to_string();
+            let nav = |to: String, form: bool| ToBrowser::Navigate {
+                page,
+                doc,
+                url: to,
+                method: "POST".into(),
+                body: Some(rsm_protocol::Bytes(b"a=1".to_vec())),
+                content_type: Some("application/x-www-form-urlencoded".into()),
+                disposition: rsm_protocol::Disposition::CurrentTab,
+                user_gesture: false,
+                replace: false,
+                form,
+            };
+            send(&nav(format!("{target}/directo"), true));
+            send(&nav(format!("{base}redir?a={target}/salto"), true));
+            send(&nav(format!("{target}/sin-marcar"), false));
+        }
         "doc_futuro" => {
             send(&fetch(page, doc + 5, 1, "https://example.org/", vec![]));
         }
@@ -854,6 +877,36 @@ fn report_only_csp_never_blocks_in_the_browser() {
     }
     assert!(asked("/ro-salto") && asked("/ro-directa"), "{:?}", target_log.lock().unwrap());
     assert!(p.violations.is_empty(), "{:?}", p.violations);
+    p.close_page(page);
+}
+
+/// `form-action` de la cabecera en el navegador: el envio directo a un destino negado no navega;
+/// el que pasa por una redireccion lleva la comprobacion de cada salto. Lo que el renderer no
+/// marca como formulario no se comprueba aqui (segunda barrera).
+#[test]
+fn form_action_in_the_browser() {
+    let (target, _) = server();
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "csp_form".into()), ("RSM_PUERTO2".into(), target.to_string().into())]);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/csp-form"));
+    let mut navs = Vec::new();
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && navs.len() < 2 {
+        for e in pump_until(&mut p, Duration::from_millis(100), |_| false) {
+            if let PageEvent::Navigate { nav, .. } = e {
+                navs.push(nav);
+            }
+        }
+    }
+    pump_until(&mut p, Duration::from_millis(500), |_| false);
+    let paths: Vec<String> = navs.iter().map(|n| n.url.path().to_string()).collect();
+    assert!(!paths.iter().any(|u| u == "/directo"), "{paths:?}");
+    let salto = navs.iter().find(|n| n.url.path() == "/redir").expect("el envio por la redireccion");
+    let check = salto.form_check.clone().expect("con su comprobacion de saltos");
+    assert!(!(check.0)(&Url::parse(&format!("http://127.0.0.1:{target}/salto")).unwrap()));
+    assert!((check.0)(&Url::parse(&format!("http://127.0.0.1:{port}/otro")).unwrap()));
+    assert!(navs.iter().any(|n| n.url.path() == "/sin-marcar" && n.form_check.is_none()), "{paths:?}");
     p.close_page(page);
 }
 

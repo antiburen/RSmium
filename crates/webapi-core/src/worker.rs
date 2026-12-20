@@ -341,6 +341,15 @@ pub fn serialize(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> Res<Ve
         }
         items.push(it);
     }
+    // La memoria de WebAssembly no se puede transferir (no es separable): se comprueba toda la lista
+    // antes de separar nada.
+    let tn = get(cx, rt, tl, "length")?.as_number().unwrap_or(0.0) as u32;
+    for i in 0..tn {
+        let t = rt.get_index(tl, i).map_err(|e| cx.jerr(e))?;
+        if rt.is_wasm_memory_buffer(t) {
+            return Err(dom_err(cx, rt, "DataCloneError", "An ArrayBuffer is not detachable and could not be transferred."));
+        }
+    }
     // Todo ha ido bien: ahora se separan los transferidos (sin copiar sus bytes).
     for (k, i) in moved {
         let x = rt.get_index(flat, i).map_err(|e| cx.jerr(e))?;
@@ -755,6 +764,9 @@ pub enum Down {
     Message(Vec<Item>, usize),
     Port(u64, Vec<Item>, usize),
     Head(u64, ResponseHead),
+    /// Tiempos de Resource Timing de una respuesta y fin de su cuerpo.
+    Timing(u64, crate::host::ResourceTiming),
+    Body(u64, crate::host::BodyTiming),
     Data(u64, Vec<u8>),
     Done(u64, bool),
     /// Respuestas de IndexedDB.
@@ -1506,6 +1518,14 @@ pub fn route_head(cx: &Cx, id: RequestId, head: &ResponseHead) -> bool {
     route(cx, id, false, |wid| Down::Head(wid, head.clone()))
 }
 #[doc(hidden)] // interno de rsm-webapi
+pub fn route_timing(cx: &Cx, id: RequestId, t: &crate::host::ResourceTiming) -> bool {
+    route(cx, id, false, |wid| Down::Timing(wid, t.clone()))
+}
+#[doc(hidden)] // interno de rsm-webapi
+pub fn route_body(cx: &Cx, id: RequestId, b: &crate::host::BodyTiming) -> bool {
+    route(cx, id, false, |wid| Down::Body(wid, b.clone()))
+}
+#[doc(hidden)] // interno de rsm-webapi
 pub fn route_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool {
     route(cx, id, false, |wid| Down::Data(wid, data.to_vec()))
 }
@@ -1886,6 +1906,7 @@ const WORKER_GLOBALS: &[&str] = &[
     "Crypto",
     "SubtleCrypto",
     "CryptoKey",
+    "WebAssembly",
     "DOMRect",
     "DOMRectReadOnly",
     "DOMPoint",

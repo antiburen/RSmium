@@ -44,7 +44,16 @@ impl App {
             return false;
         }
         self.s.procs.freeze(page);
-        tab.bfcache.push(Cached { page, doc, entry: i, security: tab.security.clone(), zoom: tab.zoom, at: Instant::now(), confirmed: false });
+        tab.bfcache.push(Cached {
+            page,
+            doc,
+            entry: i,
+            security: tab.security.clone(),
+            address_space: tab.address_space,
+            zoom: tab.zoom,
+            at: Instant::now(),
+            confirmed: false,
+        });
         tab.page = None;
         tab.audible = false;
         true
@@ -84,6 +93,7 @@ impl App {
         tab.page = Some(page);
         tab.view = View::Web;
         tab.security = c.security;
+        tab.address_space = c.address_space;
         tab.zoom = c.zoom;
         tab.loading = false;
         tab.progress = 1.0;
@@ -94,6 +104,9 @@ impl App {
         tab.hung = false;
         tab.dialog = None;
         tab.permission = None;
+        if let Some(p) = tab.download_prompt.take() {
+            p.reject();
+        }
         tab.opener_popup_blocked = None;
         let url = tab.entries[j].url.clone();
         // Se dejo en otra entrada de su historial: ademas, `popstate` hasta esta.

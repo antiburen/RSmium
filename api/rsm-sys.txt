@@ -909,6 +909,7 @@ system: fn preferred_languages() -> io::Result<Vec<String>>
 system: fn prefers_dark_theme() -> bool
 system: fn system_directory() -> io::Result<PathBuf>
 system: fn validate_external_url(url: &str) -> Result<String, ExternalUrlError>
+system: fn windows_version() -> Option<(u32, u32, u32)>
 system: fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()>
 system: struct LowMemoryMonitor
 system: struct MemoryStatus

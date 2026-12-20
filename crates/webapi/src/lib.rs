@@ -58,9 +58,11 @@ use rsm_webapi_crypto::subtle;
 use rsm_webapi_host::{canvas_api, canvas_path, gl_backend, host};
 use rsm_webapi_idb::idb;
 use rsm_webapi_media::{media, mse};
+use rsm_webapi_wasm::wasm;
 use rsm_webapi_webgl::webgl;
 
 pub use rsm_webapi_core::limits;
+mod uadata;
 mod window;
 mod worker_thread;
 
@@ -81,9 +83,11 @@ pub use message::{MAX_MESSAGE_PORTS, validate as validate_message};
 pub use rsm_webapi_host::csp::redirect_allowed as csp_redirect_allowed;
 pub use rsm_webapi_host::csp::{Disposition as CspDisposition, evaluate as csp_evaluate};
 pub use scripts::ScriptOutcome;
+pub use uadata::{UaData, set_ua_data};
+#[doc(hidden)] // solo para pruebas
+pub use wasm::{keep_natives_for_tests as wasm_keep_natives_for_tests, natives_for_tests as wasm_natives_for_tests};
+pub use wasm::{memory_in_use as wasm_memory_in_use, set_memory_cap as set_wasm_memory_cap};
 pub use window::Window;
-pub use window_api::{
-    HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, approximated_device_memory, set_identity, set_physical_memory_mb, set_realm_prelude, user_agent,
-};
+pub use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, approximated_device_memory, set_identity, set_physical_memory_mb, user_agent};
 pub use worker::PageBudget;
 pub use worker::{MAX_WORKERS, WORKER_HEAP_BYTES, WORKERS_TOTAL_HEAP_BYTES};

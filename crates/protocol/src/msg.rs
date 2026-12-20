@@ -34,9 +34,10 @@ wire_enum! {
         LoadDocument = 6 { page: PageId, doc: DocumentId, response: ResponseHead, secure_context: bool },
         DocumentData = 7 { page: PageId, doc: DocumentId, data: Bytes },
         DocumentEnd = 8 { page: PageId, doc: DocumentId, error: Option<NetErrorCode> },
-        NetResponse = 9 { page: PageId, request: RequestId, head: ResponseHead },
+        NetResponse = 9 { page: PageId, request: RequestId, head: ResponseHead, timing: ResourceTiming },
         NetData = 10 { page: PageId, request: RequestId, data: Bytes },
-        NetEnd = 11 { page: PageId, request: RequestId, error: Option<NetErrorCode> },
+        /// `body`: fin y tamanos (Resource Timing) si termino bien.
+        NetEnd = 11 { page: PageId, request: RequestId, error: Option<NetErrorCode>, body: Option<BodyTiming> },
         /// La peticion `request` no siguio una redireccion porque la CSP (`connect-src`) no deja
         /// conectar con su destino. `blocked`: solo el origen de ese destino. Le sigue su `NetEnd`.
         NetBlocked = 35 { page: PageId, request: RequestId, blocked: String },
@@ -156,6 +157,9 @@ wire_enum! {
         Navigate = 8 {
             page: PageId, doc: DocumentId, url: String, method: String, body: Option<Bytes>,
             content_type: Option<String>, disposition: Disposition, user_gesture: bool, replace: bool,
+            /// Envio de un formulario (lo rige `form-action`). Un renderer comprometido puede
+            /// callarlo: es una segunda barrera; la primera la pone el renderer.
+            form: bool,
         },
         Dialog = 9 { page: PageId, doc: DocumentId, dialog: u32, kind: DialogKind, message: String, default_text: String },
         ContextMenu = 10 { page: PageId, doc: DocumentId, info: ContextMenuInfo },
@@ -208,10 +212,11 @@ wire_enum! {
         /// navegador los sustituye por los que valen en el destino.
         PostMessage = 63 { page: PageId, doc: DocumentId, target: WindowRef, target_origin: String, data: Bytes, ports: Vec<(u64, u64)> },
         /// Navegacion de otra ventana: `window` (por referencia) o, si falta, la que se llame
-        /// `name` (`_parent`, `_top` o el nombre de un marco).
+        /// `name` (`_parent`, `_top` o el nombre de un marco). `form`: es el envio de un
+        /// formulario, y el navegador aplica `form-action` (ver `Navigate`).
         NavigateFrame = 64 {
             page: PageId, doc: DocumentId, window: Option<WindowRef>, name: String, url: String, method: String,
-            body: Option<Bytes>, content_type: Option<String>, user_gesture: bool, replace: bool,
+            body: Option<Bytes>, content_type: Option<String>, user_gesture: bool, replace: bool, form: bool,
         },
         /// Mensaje para un puerto que este documento entrego a otra ventana (o cuyo par recibio).
         PortMessage = 65 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },
@@ -292,6 +297,16 @@ fn check_head(h: &ResponseHead) -> Result<(), DecodeError> {
     check_headers(&h.headers)
 }
 
+fn check_timing(t: &ResourceTiming) -> Result<(), DecodeError> {
+    check(t.marks.len() == limits::TIMING_MARKS, "marcas de tiempo")?;
+    check(t.marks.iter().all(|m| *m <= limits::MAX_TIMING), "tiempo")?;
+    // Opaca: todo a 0. Si no, de fetchStart a responseStart sin retroceder.
+    check(t.timing_allow_passed || (t.marks.iter().all(|m| *m == 0) && t.next_hop_protocol.is_empty() && !t.from_cache), "tiempos opacos")?;
+    let seq = [2, 3, 4, 5, 6, 8, 10].map(|i| t.marks[i]);
+    check(seq.windows(2).all(|w| w[0] <= w[1]), "orden de los tiempos")?;
+    max_len(&t.next_hop_protocol, 16, "protocolo")
+}
+
 fn check_input(e: &InputEvent) -> Result<(), DecodeError> {
     match e {
         InputEvent::Text { text } | InputEvent::ImeCommit { text } => max_len(text, limits::MAX_INPUT_TEXT, "texto"),
@@ -340,7 +355,12 @@ impl ToRenderer {
             Surface { width, height, .. } => check(SurfaceLayout::new(*width, *height).is_some(), "superficie"),
             NetBlocked { blocked, .. } => max_len(blocked, limits::MAX_ORIGIN, "origen negado"),
             SurfaceAck { buffer, .. } => check(*buffer < SurfaceLayout::BUFFERS, "buffer"),
-            LoadDocument { response, .. } | NetResponse { head: response, .. } => check_head(response),
+            LoadDocument { response, .. } => check_head(response),
+            NetResponse { head, timing, .. } => {
+                check_head(head)?;
+                check_timing(timing)
+            }
+            NetEnd { body: Some(b), .. } => check(b.response_end <= limits::MAX_TIMING, "fin"),
             DocumentData { data, .. } | NetData { data, .. } => check(data.0.len() <= limits::MAX_DATA_CHUNK, "trozo"),
             Input { event, .. } => check_input(event),
             Resize { width, height, scale, .. } => check_size(*width, *height, *scale),

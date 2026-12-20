@@ -180,6 +180,8 @@ pub struct NavigationRequest {
     pub disposition: Disposition,
     pub user_gesture: bool,
     pub replace: bool,
+    /// Envio de un formulario (lo rige `form-action`).
+    pub form: bool,
 }
 
 pub use rsm_webapi::{FrameSel, NamedBase, PageBudget, WindowRef, WsNotice, validate_message};
