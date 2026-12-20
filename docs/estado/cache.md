@@ -1,0 +1,54 @@
+# Cache Storage
+
+**Resumen:** `caches` y `Cache` (Service Workers, seccion de Cache), en construccion por pasos. Hecho: el motor del
+navegador (`rsm-cache`), el formato de los mensajes (`rsm-cache-wire`), el disco y el broker. Falta: la API en la
+pagina, `navigator.storage.estimate()` y las pruebas de extremo a extremo de la API.
+
+Broker y disco: los mensajes `Cache` del protocolo (area 400) van al motor del perfil de la pagina con la particion que
+fija el navegador (la misma que IndexedDB); un mensaje mal formado, un manejador ajeno o de otro documento expulsan al
+renderer. El perfil normal guarda en `Cache Storage/` del perfil: una carpeta por particion (nombre: resumen de la
+particion) con un indice (caches, entradas sin cuerpo, relleno y la clave del relleno) y un archivo por cuerpo, cada uno
+sellado con DPAPI con su propia entropia (`rsmium-cache-storage-v1`) y con la particion dentro, que se comprueba al leer.
+Cada perfil tiene su motor en su propio hilo (sellar, escribir, buscar o borrar nunca detiene al broker, que es el hilo
+de la interfaz). Las llamadas de cada cliente se atienden en orden y por turnos entre renderers y, dentro de cada uno,
+entre sus documentos y workers, asi que las lecturas grandes de una pestana no dejan sin servicio a las demas; un
+borrado de datos va detras de todo lo encolado antes y, si se cierra antes de llegar a el, se aplica al cerrar. Las violaciones vuelven al broker y expulsan al renderer. Contrapresion: con mas de 128 MiB de
+respuestas sin recoger el hilo deja de atender llamadas (no de guardar, borrar ni soltar clientes), y el broker recoge
+como mucho 64 MiB por vuelta. El guardado periodico de la interfaz solo lo pide; solo el cierre espera a que este en
+disco, sin esperar a la cola. Por renderer (no por documento ni worker): 4096 corrientes, una llamada a medias de
+como mucho `MAX_CALL` (cabe el mayor `put`) y `MAX_IN_FLIGHT` bytes de llamadas sin respuesta; pasarse expulsa, y la API
+de la pagina tendra que respetarlo (rechazar antes un lote mayor y esperar respuestas). Escritura atomica; los cuerpos
+van a disco al guardarse y los indices como mucho cada segundo, con tope (100.000 entradas, 64 MiB de indice y 192 MiB
+de memoria al leerlo por particion, la misma con la que se lee: por encima, `QuotaExceededError`); los cuerpos que ningun indice cita se borran al cargar. Un indice que no
+se puede leer no se pisa: esa particion no se usa en la sesion. Las particiones se cargan al usarse y, por encima de 64
+MiB de indices en memoria, se descargan las que no tienen caches abiertas ni cambios pendientes; por encima del doble,
+tambien las abiertas que se pueden recargar sin perder nada. Cada entrada se busca por su URL sin consulta (indice por
+cache) y los lotes se deshacen con un registro, sin copiar la cache. El borrado de datos del sitio (por sitio y por
+intervalo, con la fecha guardada de cada particion) llega tambien a lo que esta solo en disco; las caches que siguen
+abiertas pasan a vivir solo en memoria y la particion estrena clave de relleno. Los cuerpos nuevos de una cache borrada
+que sigue abierta no van a disco: cuentan en la memoria, con un tope de 256 MiB (64 MiB por sitio), y se sueltan con su
+ultimo manejador. Borrar todo (o un intervalo sin sitio) quita tambien las particiones con el indice ilegible. El incognito va en memoria, con tope
+(256 MiB por sitio y 512 MiB en total, cuerpos incluidos), y se olvida, como su IndexedDB, al cerrar su ultima ventana
+(el hilo viejo descarta su cola sin esperarlo y deja de contar su uso).
+
+Motor (probado sin procesos): caches por particion (sitio superior y origen), `open`, `has`, `delete`, `keys` de las
+caches, `match`, `matchAll`, `keys` (paginadas) y lotes atomicos de `put` y `delete` con el algoritmo de consulta (URL
+sin fragmento, `ignoreSearch`, `ignoreMethod`, `Vary` e `ignoreVary`) y `InvalidStateError` entre operaciones del mismo
+lote. Una cache borrada sigue valiendo para quien la tiene abierta. Cuota por sitio (dominio registrable, como Chrome:
+los subdominios la comparten), sumando IndexedDB del mismo sitio (que a su vez cuenta lo de Cache Storage); al llegar a
+la cuota total se desalojan enteras las particiones usadas hace mas tiempo (fecha guardada en disco) sin caches
+abiertas, en vez de fallar a todos; un mismo sitio o un mismo renderer no puede desalojar mas de la mitad del total por
+hora (se decide con lo que hace falta liberar, no con lo que ocupa la victima, para que no sirva de oraculo). Con disco, el total es el 60 % del espacio libre mas lo ya usado (al menos 1 GiB) y cada sitio, una quinta parte
+(al menos 512 MiB). Las respuestas opacas no guardan cuerpo, cabeceras ni estado: cuentan con un relleno de
+hasta 14.431 KiB fijo por URL y particion.
+
+## No soportado (por ahora)
+- Todo lo que necesita el broker y la pagina: aun no hay `caches` en JavaScript.
+- Cuerpos de mas de 128 MiB por entrada, y lotes (`addAll`) de mas de `MAX_CALL` en total.
+- El indice de una particion se guarda entero en cada cambio (con el tope de arriba), no por partes.
+- Un mismo renderer con muchos sitios registrables distintos (`*.github.io`) puede ocupar varias cuotas de sitio; el
+  tope de desalojo por renderer y hora lo limita, pero no hay cuota por renderer.
+- Un solo hilo por perfil: los turnos reparten entre pestanas, pero una lectura enorme ocupa el hilo mientras dura.
+- El cuerpo de las respuestas opacas no se guarda (el renderer tampoco lo recibe nunca): sin service workers, la pagina no
+  puede usarlo. `match` devuelve una respuesta opaca vacia.
+- `navigator.storage.persist()` dara `false`.

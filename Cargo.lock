@@ -13,6 +13,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsm-cache"
+version = "0.1.0"
+dependencies = [
+ "rsm-cache-wire",
+ "rsm-idb",
+ "rsm-sys",
+ "rsm-url",
+]
+
+[[package]]
+name = "rsm-cache-wire"
+version = "0.1.0"
+dependencies = [
+ "rsm-idb",
+]
+
+[[package]]
 name = "rsm-canvas"
 version = "0.1.0"
 dependencies = [
@@ -126,6 +143,8 @@ dependencies = [
 name = "rsm-host"
 version = "0.1.0"
 dependencies = [
+ "rsm-cache",
+ "rsm-cache-wire",
  "rsm-encoding",
  "rsm-gfx",
  "rsm-gpuproc",
@@ -416,6 +435,7 @@ version = "0.1.0"
 name = "rsmium"
 version = "0.1.0"
 dependencies = [
+ "rsm-cache-wire",
  "rsm-codec",
  "rsm-engine",
  "rsm-gfx",

@@ -360,6 +360,7 @@ impl Processes {
     fn leave(&mut self, page: PageId) {
         self.ports.forget(page);
         self.idb.gone(|c| c.page == page);
+        self.cache.gone(|c| c.page == page);
         if self.is_frame_page(page) && self.pages.get(&page).is_some_and(|p| p.tree.audible) {
             let mut deferred = std::mem::take(&mut self.deferred);
             self.page_audible(page, false, &mut deferred);
@@ -668,6 +669,7 @@ impl Processes {
         self.media.close_page(page);
         self.ports.forget(page);
         self.idb.gone(|c| c.page == page);
+        self.cache.gone(|c| c.page == page);
         let origin = ctx.origin.serialize();
         let secure =
             ctx.origin.is_potentially_trustworthy() && self.pages.get(&top).and_then(|t| t.ctx.as_ref()).is_some_and(|c| c.origin.is_potentially_trustworthy());

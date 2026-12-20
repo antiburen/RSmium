@@ -483,6 +483,8 @@ pub struct Processes {
     pub gpu_incognito: gpu::GpuHost,
     /// IndexedDB de los dos perfiles.
     pub idb: crate::idb::IdbHub,
+    /// Cache Storage de los dos perfiles.
+    pub cache: crate::cache::CacheHub,
     /// WebSocket de las paginas (ver [`sockets`]).
     sockets: sockets::Sockets,
     /// Contextos WebGL de las paginas (ver [`webgl`]).
@@ -521,6 +523,9 @@ impl Processes {
     pub fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes {
         let font_server = fonts::FontServer::new(fonts.source.clone(), fonts.files);
         let inbox = Inbox::new(waker.clone());
+        let mut cache = crate::cache::CacheHub::new();
+        let woken = inbox.clone();
+        cache.set_waker(Arc::new(move || woken.wake()));
         let events = inbox.clone();
         let media = media::MediaHub::new(cfg.media.clone(), Arc::new(move |e| events.push(HostMsg::Media(e))));
         media.probe();
@@ -554,7 +559,8 @@ impl Processes {
             media,
             gpu,
             gpu_incognito,
-            idb: crate::idb::IdbHub::new(),
+            idb: crate::idb::IdbHub::with_usage(cache.usage(false), cache.usage(true)),
+            cache,
             sockets: sockets::Sockets::default(),
             gl: webgl::GlRoutes::default(),
         }
@@ -760,6 +766,7 @@ impl Processes {
         self.keepalive.close_host(id);
         let Some(h) = self.hosts.remove(&id) else { return };
         self.idb.gone(|c| c.host == id);
+        self.cache.gone(|c| c.host == id);
         if self.by_key.get(&h.key) == Some(&id) {
             self.by_key.remove(&h.key);
         }
@@ -907,6 +914,7 @@ impl Processes {
         self.drop_frames(page);
         self.ports.forget(page);
         self.idb.gone(|c| c.page == page);
+        self.cache.gone(|c| c.page == page);
         let old_csp = self.pages.get(&page).map(|p| p.tree.csp.clone()).unwrap_or_default();
         self.set_csp(page, crate::csp::document_headers(head.headers.get_all("content-security-policy")));
         let p = self.pages.get_mut(&page)?;
@@ -1137,6 +1145,9 @@ impl Processes {
         self.idb.tick();
         if self.idb.has_out() {
             self.deliver_idb();
+        }
+        if self.cache.has_out() {
+            self.deliver_cache(out);
         }
         self.retry_gl(out);
         let msgs = self.inbox.drain(MAX_MESSAGES_PER_POLL);
@@ -1392,6 +1403,7 @@ impl Processes {
             | B::PortMessage { page, doc, .. }
             | B::PortClose { page, doc, .. }
             | B::Idb { page, doc, .. }
+            | B::Cache { page, doc, .. }
             | B::Gl { page, doc, .. }
             | B::FrameRendered { page, doc, .. }
             | B::WsOpen { page, doc, .. }
@@ -1470,6 +1482,7 @@ impl Processes {
             B::PortMessage { port, data, ports, .. } => return self.on_port_message(page, port, data, &ports),
             B::PortClose { port, .. } => return self.ports.close(page, port),
             B::Idb { doc, ctx, data, .. } => return self.on_idb(host_id, page, doc, ctx, &data.0, out),
+            B::Cache { doc, ctx, data, .. } => return self.on_cache(host_id, page, doc, ctx, &data.0, out),
             B::Gl { ctx, data, .. } => return self.on_gl(host_id, page, ctx, data.0, out),
             B::FrameRendered { frame, rendered, .. } => return self.on_frame_rendered(page, frame, rendered),
             // Los marcos aun no tienen pantalla completa: su video ocupa el marco.
@@ -1826,7 +1839,7 @@ impl Processes {
             B::Frozen { ok, .. } => out.push(PageEvent::Frozen { page, ok }),
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
-            B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Gl { .. } => {}
+            B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Cache { .. } | B::Gl { .. } => {}
             B::AutofillFocus { .. } | B::FormSubmitted { .. } => {}
         }
     }

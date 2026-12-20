@@ -129,7 +129,13 @@ impl Item {
 
     /// Lee exactamente un elemento que ocupa todo `data`.
     pub fn decode(data: &[u8]) -> Option<Item> {
-        let mut r = Reader { data, pos: 0, budget: MAX_DECODED };
+        Item::decode_with_budget(data, MAX_DECODED)
+    }
+
+    /// Como [`Item::decode`] con otro tope de memoria de estructura: `size_of::<Item>()` por
+    /// elemento (para formatos propios que acotan lo que escriben, como un indice en disco).
+    pub fn decode_with_budget(data: &[u8], budget: usize) -> Option<Item> {
+        let mut r = Reader { data, pos: 0, budget };
         let it = r.item(0)?;
         (r.pos == data.len()).then_some(it)
     }

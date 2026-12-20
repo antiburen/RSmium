@@ -31,6 +31,7 @@ pruebas = ["rsm-renderer/pruebas", "rsm-host/pruebas"]
 
 [dev-dependencies]
 rsm-codec.workspace = true
+rsm-cache-wire.workspace = true
 rsm-idb.workspace = true
 rsm-webapi.workspace = true
 rsm-webgl.workspace = true

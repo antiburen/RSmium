@@ -1,4 +1,20 @@
 # Interfaz publica de rsm-host (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+CacheHub:: fn clear(&mut self, incognito: bool, pred: impl Fn(&str, &str, i64) -> bool + Send + 'static)
+CacheHub:: fn flush(&mut self)
+CacheHub:: fn flush_wait(&mut self)
+CacheHub:: fn forget_incognito(&mut self)
+CacheHub:: fn gone(&mut self, pred: impl Fn(&Client) -> bool)
+CacheHub:: fn has_out(&mut self) -> bool
+CacheHub:: fn memory(&self) -> u64
+CacheHub:: fn messages(&mut self) -> Vec<(Client, Result<rsm_protocol::ToRenderer, String>)>
+CacheHub:: fn new() -> CacheHub
+CacheHub:: fn open_profile(&mut self, dir: &Path, encrypt: bool)
+CacheHub:: fn open_store(&mut self, store: Box<dyn Store>)
+CacheHub:: fn receive(&mut self, incognito: bool, client: Client, part: &OriginKey, data: &[u8]) -> Result<(), String>
+CacheHub:: fn set_waker(&mut self, w: Wake)
+CacheHub:: fn tick(&mut self)
+CacheHub:: fn usage(&self, incognito: bool) -> SharedUsage
+CacheHub:: fn with_incognito_quota(q: Quota) -> CacheHub
 DocContext:: fn may_become(&self, url: &Url) -> bool
 DocContext:: fn network_url(&self) -> Option<Url>
 FontServer:: fn new(source: Arc<DirSource>, files: u32) -> FontServer
@@ -31,6 +47,7 @@ GpuWindow:: fn pid(&self) -> u32
 GpuWindow:: fn wants_redraw(&self) -> bool
 IdbHub:: fn clear(&mut self, incognito: bool, pred: impl Fn(&str, &str, i64) -> bool)
 IdbHub:: fn flush(&mut self)
+IdbHub:: fn forget_incognito(&mut self)
 IdbHub:: fn gone(&mut self, pred: impl Fn(&Client) -> bool)
 IdbHub:: fn has_out(&self) -> bool
 IdbHub:: fn memory(&self) -> u64
@@ -39,6 +56,7 @@ IdbHub:: fn open_profile(&mut self, dir: &Path, encrypt: bool)
 IdbHub:: fn receive(&mut self, incognito: bool, client: Client, origin: &OriginKey, data: &[u8]) -> Result<(), String>
 IdbHub:: fn take_out(&mut self) -> Vec<(Client, Vec<u8>)>
 IdbHub:: fn tick(&mut self)
+IdbHub:: fn with_usage(normal: SharedUsage, incognito: SharedUsage) -> IdbHub
 Inbox:: fn drain(&self, max: usize) -> Vec<T>
 Inbox:: fn is_empty(&self) -> bool
 Inbox:: fn len(&self) -> usize
@@ -144,8 +162,18 @@ ScriptPolicy:: fn load(&mut self, permissions: &[(String, u32)], languages: &[St
 ScriptPolicy:: fn set_enabled(&mut self, permissions: &mut Vec<(String, u32)>, enabled: bool)
 ScriptPolicy:: fn set_site(&mut self, permissions: &mut Vec<(String, u32)>, host: &str, allow: bool)
 ScriptPolicy:: fn visited(&mut self, from: &DocContext, url: &Url)
+SharedUsage:: fn cache_of_site(&self, origin: &str) -> u64
+SharedUsage:: fn idb_of_site(&self, site: &str) -> u64
+SharedUsage:: fn replace_idb(&self, all: Vec<(OriginKey, u64)>)
+SharedUsage:: fn set_idb(&self, k: &OriginKey, bytes: u64)
 SiteKey:: fn for_frame(url: &Url, top: &Site, incognito: bool) -> SiteKey
 SiteKey:: fn for_url(url: &Url, incognito: bool) -> SiteKey
+cache: const INCOGNITO_QUOTA: Quota
+cache: const MAX_DRAIN: usize
+cache: const MAX_OUT: usize
+cache: struct CacheHub
+cache: struct SharedUsage(Arc<Mutex<Usage>>)
+cache: type Wake = Arc<dyn Fn() + Send + Sync>
 embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
 embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 host: GoneReason::Crashed(Option<u32>)
@@ -330,6 +358,8 @@ host::storage_access: fn remember_access(permissions: &mut Vec<(String, u32)>, e
 host::storage_access: fn remember_exception(permissions: &mut Vec<(String, u32)>, site: &Site, allow: bool)
 idb: fn host_of(origin: &str) -> &str
 idb: struct IdbHub
+impl CacheHub
+impl Default for CacheHub
 impl Default for HostConfig
 impl Default for IdbHub
 impl Default for ScriptPolicy
@@ -349,10 +379,12 @@ impl MediaHub
 impl Mixer
 impl Processes
 impl ScriptPolicy
+impl SharedUsage
 impl SiteKey
 impl<T> Inbox<T>
 inbox: struct Inbox<T>
 inbox: type Waker = Arc<dyn Fn() + Send + Sync>
+mod cache
 mod embed
 mod host
 mod host::broker

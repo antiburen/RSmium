@@ -559,6 +559,8 @@ impl Process {
                 return true;
             }
             T::Init { .. } | T::FontData { .. } | T::Gl { .. } => return true,
+            // Cache Storage aun no tiene API en la pagina (paso 3): nada que entregar.
+            T::Cache { .. } => return true,
             T::Environment { reduced_motion, time_zone, languages } => {
                 self.environment = Arc::new(Environment { reduced_motion: *reduced_motion, time_zone: time_zone.clone(), languages: languages.clone() });
                 for p in self.pages.values_mut() {

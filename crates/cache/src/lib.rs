@@ -1,0 +1,34 @@
+//! Cache Storage del navegador (`caches`, `Cache`): caches por particion de almacenamiento (sitio
+//! superior y origen, que fija el navegador), consultas con `Vary`, lotes atomicos, cuotas y el
+//! relleno de las respuestas opacas.
+//!
+//! Todo lo que llega del renderer es hostil: los mensajes se leen con `rsm-cache-wire`, que valida
+//! formas y limites, y aqui se comprueba que cada manejador es del cliente y de la particion que
+//! lo usan; lo que no cuadra es una [`Violation`] y el navegador expulsa al renderer.
+//!
+//! El cuerpo de una respuesta opaca nunca se guarda ni vuelve al renderer: solo cuenta su relleno
+//! (determinista por URL y particion, en `[0, PADDING_RANGE)`), para que la cuota no revele el
+//! tamano real de un recurso de otro origen.
+//!
+//! En el perfil normal todo va a disco ([`DiskStore`]): una carpeta por particion con su indice y un
+//! archivo por cuerpo, sellados con el `Cipher` del perfil (DPAPI). Las particiones se cargan al
+//! usarse y se descargan las menos usadas por encima de un presupuesto de memoria.
+//!
+//! La cuota es por sitio (dominio registrable, como Chrome) y se comparte con IndexedDB; al llegar a
+//! la total se desalojan las particiones menos usadas que no esten abiertas.
+#![forbid(unsafe_code)]
+
+mod engine;
+mod persist;
+mod query;
+mod store;
+
+pub use engine::{
+    Engine, Entry, INDEX_DECODE_BUDGET, MAX_CACHES, MAX_ENTRIES, MAX_HANDLES, MAX_INDEX_BYTES, MAX_PART_ENTRIES, MAX_RAM_BODIES, MAX_RAM_BODIES_SITE,
+    MAX_REPLY_BYTES, MEMORY_BUDGET, MIN_TOTAL, OtherUsage, PADDING_RANGE, Quota, UsageSink, Violation, quota_for_disk, site_of,
+};
+pub use query::{matches, vary_star};
+pub use store::{DiskStore, Store};
+
+#[cfg(test)]
+mod tests;
