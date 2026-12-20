@@ -210,6 +210,7 @@ csp: fn destination_directive(destination: crate::host::Destination) -> (&'stati
 csp: fn enforced_lists<'a>(policies: &'a [Policy], pick: impl FnMut(&'a Policy) -> Option<&'a [String]>) -> Vec<Vec<String>>
 csp: fn evaluate<'a>(policies: &'a [Policy], mut ok: impl FnMut(&Policy) -> bool) -> Verdict<'a>
 csp: fn redirect_allowed(lists: &[Vec<String>], url: &Url, doc: &Url) -> bool
+csp: fn response_policies(headers: &[(String, String)]) -> Vec<Policy>
 csp: fn violation_message(directive: &str, blocked: &str, report_only: bool) -> String
 csp: struct Policy
 csp: struct Verdict<'a>
@@ -281,6 +282,7 @@ host: Host: fn decode_image(&mut self, bytes: &[u8]) -> Option<crate::Bitmap>
 host: Host: fn digest(&mut self, algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>>
 host: Host: fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId>
 host: Host: fn fetch(&mut self, request: FetchRequest) -> Option<RequestId>
+host: Host: fn fetch_from_worker(&mut self, request: FetchRequest, worker: u32) -> Option<RequestId>
 host: Host: fn focus_changed(&mut self, doc: &Document, node: Option<NodeId>)
 host: Host: fn form_submitted(&mut self, form: NodeId)
 host: Host: fn has_focus(&mut self) -> bool

@@ -223,7 +223,7 @@ impl Doc {
         if let Some(q) = self.dom.script().map(|s| s.q.borrow_mut().take()) {
             self.console(host, q.console, q.console_dropped);
             let (mut n, mut bytes) = (0, 0);
-            for (_, r) in q.fetches.into_iter().filter(|(_, r)| r.keepalive) {
+            for (_, r, _) in q.fetches.into_iter().filter(|(_, r, _)| r.keepalive) {
                 let size = r.body.as_ref().map_or(0, |b| b.len());
                 if n == KEEPALIVE_REQUESTS {
                     break;
@@ -449,8 +449,8 @@ impl Doc {
             }
         }
         // Red.
-        for (sid, r) in q.fetches {
-            self.script_fetch(host, sid, r);
+        for (sid, r, worker) in q.fetches {
+            self.script_fetch(host, sid, r, worker);
         }
         for op in q.ws {
             match op {
@@ -569,7 +569,7 @@ impl Doc {
     }
 
     /// Lanza una peticion pedida por un script.
-    fn script_fetch(&mut self, host: &mut dyn Host, sid: u64, r: w::FetchRequest) {
+    fn script_fetch(&mut self, host: &mut dyn Host, sid: u64, r: w::FetchRequest, worker: u32) {
         // Las URL `blob:` son de la propia pagina: se sirven aqui.
         if r.url.starts_with("blob:") {
             let blob = self.dom.script().and_then(|s| s.window.resolve_blob_url(&r.url));
@@ -598,7 +598,7 @@ impl Doc {
         }
         let blocks = r.destination == w::Destination::Script;
         let integrity = Some(r.integrity.clone()).filter(|i| !trim(i).is_empty());
-        let req = script::fetch_request(&r);
+        let req = crate::host::FetchRequest { worker, ..script::fetch_request(&r) };
         if !r.csp_src.is_empty() {
             self.script_csp.insert(sid, r.csp_src.clone());
         }

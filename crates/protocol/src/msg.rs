@@ -187,6 +187,10 @@ wire_enum! {
             /// Fuentes de `connect-src` (o `default-src`) de cada politica del documento, para
             /// comprobar cada redireccion. Solo restringen: el navegador las suma a las que conoce.
             csp_src: Vec<Vec<String>>,
+            /// Worker de la pagina que la pide (0: el documento). Con un worker de red, el
+            /// navegador aplica la CSP de la respuesta de su script principal (la que conoce); con
+            /// uno que no conoce (`blob:`, `data:`), la del documento.
+            worker: u32,
         },
         CancelFetch = 19 { page: PageId, request: RequestId },
         FontRequest = 20 { file: u32 },

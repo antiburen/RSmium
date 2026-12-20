@@ -98,6 +98,10 @@ fn number_to_string(rt: &mut Runtime, a: Args) -> Res<Value> {
     if r == 10 {
         return Ok(rt.num_to_str(x));
     }
+    let mut buf = [0u8; 65];
+    if let Some(b) = numconv::int_radix(x, r, &mut buf) {
+        return Ok(rt.new_string(Str::from_l1(b)));
+    }
     Ok(rt.str(&numconv::to_radix(x, r)))
 }
 fn number_to_locale_string(rt: &mut Runtime, a: Args) -> Res<Value> {

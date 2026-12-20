@@ -205,6 +205,29 @@ fn json_y_date() {
     ]);
 }
 
+/// `JSON.stringify` recuerda que la cadena de prototipos no tiene `toJSON`: un `toJSON` que
+/// aparece a mitad de la serializacion (en un prototipo ya comprobado, o cambiando el prototipo
+/// de un objeto) se respeta en los objetos siguientes.
+#[test]
+fn json_y_tojson_que_aparece_despues() {
+    check(&[
+        (
+            "const a = [{ x: 1 }, { get x() { Object.prototype.toJSON = () => 'T'; return 2 } }, { x: 3 }, [4]]; const r = JSON.stringify(a); delete Object.prototype.toJSON; r",
+            "[{\"x\":1},{\"x\":2},\"T\",\"T\"]",
+        ),
+        ("Array.prototype.toJSON = () => 'A'; const r = JSON.stringify({ a: [1], b: {} }); delete Array.prototype.toJSON; r", "{\"a\":\"A\",\"b\":{}}"),
+        (
+            "const p = {}; const o1 = Object.create(p), o2 = Object.create(p); JSON.stringify([o1, { get y() { p.toJSON = () => 'P'; return 0 } }, o2])",
+            "[{},{\"y\":0},\"P\"]",
+        ),
+        (
+            "const q = { toJSON() { return 'Q' } }; const o = {}; JSON.stringify([o, { get z() { Object.setPrototypeOf(o, q); return 1 } }, o, { toJSON: () => 'own' }])",
+            "[{},{\"z\":1},\"Q\",\"own\"]",
+        ),
+        ("JSON.stringify([Object.create(null), new Proxy({}, { get: (t, k) => k === 'toJSON' ? () => 'X' : undefined })])", "[{},\"X\"]"),
+    ]);
+}
+
 #[test]
 fn regexp() {
     check(&[

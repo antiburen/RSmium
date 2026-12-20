@@ -130,6 +130,8 @@ pub struct FetchRequest {
     pub body: Option<Vec<u8>>,
     pub cache: CacheMode,
     pub redirect: RedirectMode,
+    /// Worker de la pagina que la pide (0: el documento; ver `ToBrowser::Fetch`).
+    pub worker: u32,
 }
 
 /// Cabecera de una respuesta. Las opacas llegan con `url` vacia y estado 0.

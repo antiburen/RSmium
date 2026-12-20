@@ -50,7 +50,8 @@ pub(crate) struct Queue {
     pub console: Vec<(ConsoleLevel, String, String, u32)>,
     pub console_dropped: u32,
     pub alerts: Vec<String>,
-    pub fetches: Vec<(u64, w::FetchRequest)>,
+    /// Con el worker que la pidio (0: el documento).
+    pub fetches: Vec<(u64, w::FetchRequest, u32)>,
     pub aborts: Vec<u64>,
     /// Ordenes de WebSocket, en orden.
     pub ws: Vec<WsOp>,
@@ -703,13 +704,16 @@ impl w::Host for Bridge {
     }
 
     fn fetch(&mut self, request: w::FetchRequest) -> Option<w::RequestId> {
+        self.fetch_from_worker(request, 0)
+    }
+    fn fetch_from_worker(&mut self, request: w::FetchRequest, worker: u32) -> Option<w::RequestId> {
         let mut q = self.q.borrow_mut();
         if q.fetches.len() >= MAX_QUEUED {
             return None;
         }
         q.next_fetch += 1;
         let id = q.next_fetch;
-        q.fetches.push((id, request));
+        q.fetches.push((id, request, worker));
         Some(id)
     }
     fn abort_fetch(&mut self, id: w::RequestId) {
@@ -1219,6 +1223,7 @@ pub(crate) fn fetch_request(r: &w::FetchRequest) -> host::FetchRequest {
             "manual" => R::Manual,
             _ => R::Follow,
         },
+        worker: 0,
     }
 }
 

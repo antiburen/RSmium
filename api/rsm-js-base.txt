@@ -122,6 +122,7 @@ mod unicode
 mod value
 numconv: fn decimal_prefix(b: &[u8]) -> usize
 numconv: fn digit_char(d: u32) -> char
+numconv: fn int_radix(x: f64, radix: u32, buf: &mut [u8; 65]) -> Option<&[u8]>
 numconv: fn num_to_string(x: f64) -> String
 numconv: fn parse_decimal(b: &[u8]) -> f64
 numconv: fn parse_radix(digits: &[u8], radix: u32) -> f64

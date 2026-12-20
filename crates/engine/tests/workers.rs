@@ -56,6 +56,9 @@ fn module_worker_graph_uses_worker_src() {
     t.headers = vec![("Content-Security-Policy".into(), "script-src 'unsafe-inline' https://s.test; worker-src 'self'".into())];
     t.resource("https://example.test/dir/m.js", "text/javascript", "import { x } from './dep.js'; import('./dyn.js').then(() => 'si', () => 'no').then(a => import('https://s.test/d.js').then(m => postMessage(x + ':' + a + ':' + m.y), e => postMessage('fallo ' + e)));");
     t.resource("https://example.test/dir/dep.js", "text/javascript", "export const x = 'dep';");
+    // El `import()` lo rige la CSP propia del worker (la de su respuesta).
+    let own = vec![("Content-Security-Policy".to_string(), "script-src https://s.test".to_string())];
+    t.host.resource_headers.insert("https://example.test/dir/m.js".into(), own);
     t.resource("https://example.test/dir/dyn.js", "text/javascript", "export const z = 1;");
     t.resource("https://s.test/d.js", "text/javascript", "export const y = 'd';");
     t.load("<!DOCTYPE html><script>const w = new Worker('m.js', { type: 'module' }); w.onmessage = e => { document.title = e.data; };</script>");
@@ -105,6 +108,8 @@ fn browser_cut_worker_redirects_are_reported() {
     t.resource("https://s.test/r.js", "text/javascript", "export const b = 2;");
     t.host.redirects.insert("https://example.test/dir/r.js".into(), "https://s.test/r.js".into());
     t.resource("https://example.test/dir/c.js", "text/javascript", "fetch('d.txt').then(() => postMessage('leido'), () => postMessage('cortado'));");
+    // El worker clasico se rige por la CSP de su respuesta.
+    t.host.resource_headers.insert("https://example.test/dir/c.js".into(), vec![("Content-Security-Policy".into(), "connect-src 'self'".into())]);
     t.resource("https://c.test/d.txt", "text/plain", "x");
     t.host.redirects.insert("https://example.test/dir/d.txt".into(), "https://c.test/d.txt".into());
     t.load(
@@ -152,4 +157,41 @@ fn blob_module_worker_imports_use_worker_src() {
     );
     wait_title(&mut t, "error");
     assert!(t.errors().iter().any(|e| e.contains("https://s.test/dep.js") && e.contains("worker-src")), "{:?}", t.errors());
+}
+
+/// Un worker de red se rige por la CSP de la respuesta de su script principal, no por la del
+/// documento: la suya puede negar lo que el documento permite, y al reves; clasico y de modulo.
+/// Uno de `blob:` hereda la del documento.
+#[test]
+fn network_workers_have_their_own_csp() {
+    let own = |doc: &str, worker: Option<&str>, kind: &str| {
+        let mut t = Test::scripted();
+        t.headers = vec![("Content-Security-Policy".into(), doc.into())];
+        t.resource("https://example.test/dir/w.js", "text/javascript", "fetch('n.txt').then(r => r.text(), () => 'negado').then(t => postMessage(t));");
+        if let Some(w) = worker {
+            t.host.resource_headers.insert("https://example.test/dir/w.js".into(), vec![("Content-Security-Policy".into(), w.into())]);
+        }
+        t.resource("https://example.test/dir/n.txt", "text/plain", "leido");
+        t.load(&format!("<!DOCTYPE html><script>new Worker('w.js', {{ type: '{kind}' }}).onmessage = e => {{ document.title = e.data; }};</script>"));
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while !t.host.titles.last().is_some_and(|s| s == "leido" || s == "negado") && std::time::Instant::now() < end {
+            t.serve();
+            t.tick(0);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        t.host.titles.last().cloned().unwrap_or_default()
+    };
+    for kind in ["classic", "module"] {
+        assert_eq!(own("script-src 'self' 'unsafe-inline'", Some("connect-src 'none'"), kind), "negado", "{kind}: la suya niega");
+        assert_eq!(own("script-src 'self' 'unsafe-inline'; connect-src 'none'", None, kind), "leido", "{kind}: la suya permite");
+    }
+    // `blob:` hereda la del documento.
+    let mut t = Test::scripted();
+    t.headers = vec![("Content-Security-Policy".into(), "script-src 'self' 'unsafe-inline'; worker-src blob:; connect-src 'none'".into())];
+    t.resource("https://example.test/dir/n.txt", "text/plain", "leido");
+    t.load(
+        "<!DOCTYPE html><script>const src = \"fetch('https://example.test/dir/n.txt').then(r => r.text(), () => 'negado').then(t => postMessage(t));\";\
+         new Worker(URL.createObjectURL(new Blob([src]))).onmessage = e => { document.title = e.data; };</script>",
+    );
+    wait_title(&mut t, "negado");
 }

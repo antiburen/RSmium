@@ -94,8 +94,9 @@ pub(crate) struct Node {
     pub children: Vec<FrameId>,
     /// Donde los muestra, segun su compositor.
     placements: Vec<FramePlacement>,
-    /// Cabeceras `Content-Security-Policy` de su documento.
+    /// Cabeceras `Content-Security-Policy` de su documento, y las de sus workers de red.
     pub(crate) csp: Vec<String>,
+    pub(crate) workers: crate::csp::Workers,
     /// Ultimo cursor que pidio.
     cursor: Option<Cursor>,
     // --- Solo en la pagina de nivel superior ---

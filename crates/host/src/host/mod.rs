@@ -1756,7 +1756,7 @@ impl Processes {
                 let Some(c) = &p.ctx else { return };
                 out.push(PageEvent::Permission { page, request, kind, origin: c.origin.clone() });
             }
-            B::Fetch { request, url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, csp_src, .. } => {
+            B::Fetch { request, url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, csp_src, worker, .. } => {
                 if p.fetches.contains_key(&request) {
                     return self.violation(host_id, format!("peticion {request} repetida"), out);
                 }
@@ -1764,7 +1764,7 @@ impl Processes {
                 // CSP: las listas de sus cabeceras, que el navegador conoce, mas las que manda el
                 // renderer (las de `<meta>`). Todas solo restringen.
                 let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
-                let lists = crate::csp::lists(&p.tree.csp, destination, csp_src);
+                let (lists, slot) = p.tree.workers.lists((p.doc, &p.tree.csp, &own), (worker, &url, destination, mode), csp_src);
                 if !lists.is_empty() && Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && !crate::csp::allowed(&lists, &u, &own)) {
                     let _ = self.send(host_id, ToRenderer::NetEnd { page, request, error: Some(NetErrorCode::Blocked), body: None });
                     return;
@@ -1809,7 +1809,7 @@ impl Processes {
                 let chan = h.chan.clone();
                 let inbox = self.inbox.clone();
                 let spawned = std::thread::Builder::new().name("rsm-fetch".into()).stack_size(256 << 10).spawn(move || {
-                    broker::pump(fetch, chan, page, request, csp);
+                    broker::pump(fetch, chan, page, request, csp, slot);
                     inbox.push(HostMsg::FetchDone { host: host_id, page, request });
                 });
                 if spawned.is_err() {

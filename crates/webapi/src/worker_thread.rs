@@ -35,6 +35,7 @@ pub(crate) fn thread_main(init: Init) {
         closing: Cell::new(false),
         started: Cell::new(false),
         canvas_budget: init.canvas_budget,
+        csp: RefCell::default(),
     });
     if child.closing() {
         return;
@@ -74,6 +75,7 @@ pub(crate) fn thread_main(init: Init) {
     // Script principal.
     let url = Url::parse(&init.url).ok();
     let credentials = init.credentials;
+    let net_module = child.module && init.source.is_none();
     if child.module {
         let src = init.source.map(|b| crate::scripts::decode(&b, None, None));
         w.run(move |cx, rt| match (src, url) {
@@ -84,7 +86,12 @@ pub(crate) fn thread_main(init: Init) {
     } else {
         let src = match init.source {
             Some(b) => Ok(crate::scripts::decode(&b, None, None)),
-            None => fetch_sync(&child, &init.url, Destination::Worker, ("same-origin", &credentials), true, worker_lists),
+            None => fetch_sync(&child, &init.url, Destination::Worker, ("same-origin", &credentials), true, worker_lists).inspect(|_| {
+                // Un worker de red se rige por la CSP de su propia respuesta (`blob:` y `data:`
+                // heredan la de quien lo creo).
+                let own = child.csp.take();
+                w.run(move |cx, _| cx.page.borrow_mut().scripts.policies = own);
+            }),
         };
         match src {
             Ok(s) => {
@@ -101,12 +108,16 @@ pub(crate) fn thread_main(init: Init) {
             Err(None) => return,
         }
     }
-    event_loop(&mut w, &child);
+    event_loop(&mut w, &child, net_module);
 }
 
 /// Bucle de eventos del worker.
-fn event_loop(w: &mut crate::Window, child: &Rc<Child>) {
+/// `net_module`: worker de modulo de red. Su primera peticion es la de su script principal, y la
+/// CSP de esa respuesta lo rige desde que el grafo esta completo (los `import` estaticos se
+/// juzgan con la de quien lo creo, como en el estandar).
+fn event_loop(w: &mut crate::Window, child: &Rc<Child>, net_module: bool) {
     let mut held: VecDeque<Down> = VecDeque::new();
+    let mut own_csp = None;
     loop {
         if child.closing() {
             return;
@@ -156,7 +167,12 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>) {
                         let _ = port_incoming(cx, rt, target, items);
                     });
                 }
-                Down::Head(id, head) => w.fetch_response(id, &head),
+                Down::Head(id, head) => {
+                    if net_module && id == 1 && !child.started.get() {
+                        own_csp = Some(rsm_webapi_host::csp::response_policies(&head.headers));
+                    }
+                    w.fetch_response(id, &head);
+                }
                 Down::Timing(id, t) => w.resource_timing(id, &t),
                 Down::Body(id, b) => w.body_timing(id, &b),
                 Down::Data(id, data) => w.fetch_data(id, &data),
@@ -169,6 +185,10 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>) {
             return;
         }
         if child.module && !child.started.get() {
+            let ready = w.run(|cx, _| cx.page.borrow().scripts.modules.worker_main.is_some()).unwrap_or(false);
+            if ready && let Some(own) = own_csp.take() {
+                w.run(move |cx, _| cx.page.borrow_mut().scripts.policies = own);
+            }
             let ran = w.run(|cx, rt| crate::modules::run_worker_main(cx, rt).unwrap_or(true)).unwrap_or(true);
             if ran {
                 child.started.set(true);

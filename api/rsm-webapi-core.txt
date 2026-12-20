@@ -94,7 +94,7 @@ areas: Areas.uadata_register: Register
 areas: Areas.wasm_register: Register
 areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult
 areas: Areas.webgl_register: Register
-areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub idb_is_global: fn(&str) -> bool, pub idb_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>,
+areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub idb_is_global: fn(&str) -> bool, pub idb_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, bool) -> Res<()>,
 areas: IdbState.out: RefCell<Vec<u8>>, pub stream: RefCell<Stream>, pub inbox: RefCell<VecDeque<Item>>, pub queued: Cell<bool>, pub woken: Cell<bool>, pub cleanup: Cell<bool>, pub installed: Cell<bool>, pub busy: Cell<bool>, pub broken: Cell<bool>,
 areas: Pending.next: u32
 areas: Pending.playing: HashMap<NodeId, Rooted>
@@ -884,7 +884,7 @@ window_api: fn set_identity(user_agent: Option<&str>, window_chrome: Option<bool
 window_api: fn set_physical_memory_mb(mb: u64)
 window_api: fn user_agent() -> &'static str
 window_api: struct MqlData
-worker: Child.deferred: RefCell<VecDeque<Down>>, pub module: bool, pub name: String, pub closing: Cell<bool>, pub started: Cell<bool>, pub canvas_budget: Arc<AtomicUsize>,
+worker: Child.deferred: RefCell<VecDeque<Down>>, pub module: bool, pub name: String, pub closing: Cell<bool>, pub started: Cell<bool>, pub canvas_budget: Arc<AtomicUsize>, pub csp: RefCell<Vec<crate::csp::Policy>>,
 worker: Child.down: Receiver<Down>
 worker: Child.id: u32
 worker: Child.next_req: Cell<u64>
@@ -963,6 +963,7 @@ worker: fn global_names(rt: &mut Runtime) -> Result<Vec<String>, rsm_js::JsError
 worker: fn has_pending(cx: &Cx) -> bool
 worker: fn idb_to_worker(cx: &Cx, id: u32, data: &[u8])
 worker: fn import(cx: &Cx, data: &[u8], ports: &[(u64, u64)]) -> Option<Vec<Item>>
+worker: fn is_worker(cx: &Cx) -> bool
 worker: fn live_threads(cx: &Cx) -> usize
 worker: fn load_failed(cx: &Cx, msg: &str)
 worker: fn port_from_window(cx: &Cx, target: u64, data: &[u8], ports: &[(u64, u64)])

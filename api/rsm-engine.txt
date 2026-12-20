@@ -213,7 +213,7 @@ host: EditFlags.paste: bool
 host: EditFlags.redo: bool
 host: EditFlags.select_all: bool
 host: EditFlags.undo: bool
-host: FetchRequest.body: Option<Vec<u8>>, pub cache: CacheMode, pub redirect: RedirectMode,
+host: FetchRequest.body: Option<Vec<u8>>, pub cache: CacheMode, pub redirect: RedirectMode, pub worker: u32,
 host: FetchRequest.credentials: Credentials
 host: FetchRequest.destination: Destination
 host: FetchRequest.headers: Vec<(String, String)>

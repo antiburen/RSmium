@@ -1027,6 +1027,7 @@ fn hostile_main() -> ! {
                     referrer_policy: ReferrerPolicy::Default,
                     keepalive: false,
                     csp_src: Vec::new(),
+                    worker: 0,
                 });
             }
             // Envios de formulario del marco, que solo admite los de su origen. Las redirecciones

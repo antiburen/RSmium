@@ -384,7 +384,14 @@ fn decided_head(mut head: p::ResponseHead, raw_type: &str, allow: bool) -> p::Re
 ///
 /// `csp`: donde la comprobacion de las redirecciones deja el origen que nego, para avisar al
 /// renderer (`NetBlocked`) antes del `NetEnd`.
-pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, csp: Option<Arc<std::sync::Mutex<Option<String>>>>) {
+pub fn pump(
+    fetch: Fetch,
+    chan: Arc<AsyncChannel>,
+    page: p::PageId,
+    request: p::RequestId,
+    csp: Option<Arc<std::sync::Mutex<Option<String>>>>,
+    worker: Option<crate::csp::WorkerSlot>,
+) {
     let cancel = fetch.canceller();
     let end = |deadline: &mut Option<Instant>| {
         send(&chan, &p::ToRenderer::NetEnd { page, request, error: None, body: None }, deadline);
@@ -407,6 +414,7 @@ pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::
     for ev in fetch {
         let ok = match ev {
             Event::Head(h) => {
+                worker.iter().for_each(|w| crate::csp::note_worker(w, &h.url, h.status, &h.headers));
                 let (head, _) = filter_head(&h);
                 let raw_type = h.headers.get("content-type").unwrap_or("").chars().take(1024).collect::<String>();
                 let decision = match head.kind {

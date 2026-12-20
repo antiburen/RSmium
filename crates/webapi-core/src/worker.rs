@@ -880,6 +880,8 @@ pub struct Child {
     pub started: Cell<bool>,
     /// Presupuesto de lienzos de la pagina.
     pub canvas_budget: Arc<AtomicUsize>,
+    /// CSP de la respuesta del ultimo [`fetch_sync`] (la del script principal rige el worker).
+    pub csp: RefCell<Vec<crate::csp::Policy>>,
 }
 impl Child {
     #[doc(hidden)] // interno de rsm-webapi
@@ -924,7 +926,8 @@ fn child(cx: &Cx) -> Option<Rc<Child>> {
 }
 
 /// Este contexto es un worker.
-pub(crate) fn is_worker(cx: &Cx) -> bool {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn is_worker(cx: &Cx) -> bool {
     cx.wk.child.borrow().is_some()
 }
 
@@ -1252,7 +1255,7 @@ pub fn pump(cx: &Cx) -> bool {
             Up::Fetch(wid, req) => {
                 let alive = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)).is_some_and(|h| !h.shared.closing.load(Ordering::SeqCst));
                 let dest = req.destination;
-                let rid = if alive { cx.host().fetch((*req).into()) } else { None };
+                let rid = if alive { cx.host().fetch_from_worker((*req).into(), id) } else { None };
                 let mut slot = cx.wk.parent.borrow_mut();
                 let Some(p) = slot.as_mut() else { continue };
                 match rid {
@@ -1686,6 +1689,7 @@ pub fn fetch_sync(
         };
         match m {
             Down::Head(i, h) if i == id => {
+                *child.csp.borrow_mut() = rsm_webapi_host::csp::response_policies(&h.headers);
                 status = h.status;
                 ct = h.headers.iter().find(|x| x.0.eq_ignore_ascii_case("content-type")).map(|x| x.1.clone());
             }

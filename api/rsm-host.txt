@@ -359,7 +359,7 @@ network::broker: fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, 
 network::broker: fn form_navigation(method: &str, content_type: Option<&str>, body: Option<Vec<u8>>) -> Option<(Method, Option<String>, Option<Vec<u8>>)>
 network::broker: fn mime_essence(content_type: &str) -> String
 network::broker: fn opaque_content_class(content_type: &str) -> String
-network::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, csp: Option<Arc<std::sync::Mutex<Option<String>>>>)
+network::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, csp: Option<Arc<std::sync::Mutex<Option<String>>>>, worker: Option<crate::csp::WorkerSlot>)
 network::broker: fn to_document_head(h: &rsm_net::ResponseHead) -> p::ResponseHead
 network::broker: struct DocContext
 network::scripts: ScriptPolicy.enabled: bool

@@ -237,7 +237,8 @@ impl Runtime {
             && let Some(e) = self.heap.mega_w_get(o, key)
         {
             let epoch = self.heap.epoch_of(key);
-            let x = self.heap.obj_mut(o);
+            self.heap.dirty(o);
+            let x = &mut self.heap.objs.items[o.0 as usize];
             let done = match e.kind {
                 IcKind::OwnRw => {
                     x.slots[e.slot as usize] = v;
@@ -245,7 +246,7 @@ impl Runtime {
                 }
                 IcKind::Add if e.epoch == epoch && x.flags & (oflags::EXTENSIBLE | oflags::WATCHED) == oflags::EXTENSIBLE => {
                     x.shape = ShapeId(e.slot);
-                    x.slots.push(v);
+                    push_slot(&mut self.heap.pool, &mut x.slots, v);
                     self.heap.charge(8);
                     true
                 }
@@ -416,10 +417,22 @@ impl Runtime {
     }
 
     /// Apila el marco de una funcion sin argumentos especiales; el resto usa `push_frame`.
+    /// Con `NEW`, llamada con `new` y `new_target` (las clases se admiten entonces).
     #[inline(always)]
-    fn push_simple(&mut self, func: ObjId, code: &Code, this: Value, args: usize, argc: usize, dst: u32) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_simple<const NEW: bool>(
+        &mut self,
+        func: ObjId,
+        code: &Code,
+        this: Value,
+        args: usize,
+        argc: usize,
+        dst: u32,
+        new_target: Value,
+    ) -> bool {
         let end = args + code.nregs as usize;
-        if code.flags & (flags::CLASS | flags::HAS_REST | flags::HAS_ARGS | flags::LAZY) != 0
+        let class = if NEW { 0 } else { flags::CLASS };
+        if code.flags & (class | flags::HAS_REST | flags::HAS_ARGS | flags::LAZY) != 0
             || self.frames.len() >= self.limits.call_depth
             || end > self.limits.stack_values
             || self.heap.obj(func).realm != self.heap.realm
@@ -428,8 +441,17 @@ impl Runtime {
         }
         self.stack.truncate(args + argc.min(code.nparams as usize));
         self.stack.resize(end, Value::UNDEFINED);
-        self.frames.push(Frame { pc: 0, base: args as u32, func, this, new_target: Value::EMPTY, dst, flags: 0, co: None, realm: 0 });
+        let flags = if NEW { F_CONSTRUCT } else { 0 };
+        self.frames.push(Frame { pc: 0, base: args as u32, func, this, new_target, dst, flags, co: None, realm: 0 });
         true
+    }
+
+    /// [`Self::push_simple`] de una llamada con `new`, fuera de linea: asi no engorda el bucle
+    /// principal (lo notaban las llamadas corrientes).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn push_simple_new(&mut self, func: ObjId, code: &Code, this: Value, args: usize, argc: usize, dst: u32, new_target: Value) -> bool {
+        self.push_simple::<true>(func, code, this, args, argc, dst, new_target)
     }
 
     /// Ejecuta el marco superior hasta que termine, lance o necesite `run`.
@@ -1006,7 +1028,7 @@ impl Runtime {
                                         && x.flags & (oflags::EXTENSIBLE | oflags::WATCHED) == oflags::EXTENSIBLE =>
                                 {
                                     x.shape = ShapeId(ic.slot);
-                                    x.slots.push(v);
+                                    push_slot(&mut self.heap.pool, &mut x.slots, v);
                                     self.heap.charge(8);
                                     continue;
                                 }
@@ -1019,7 +1041,8 @@ impl Runtime {
                 Op::DefField(o, k, s) => {
                     let (Some(ob), v) = (reg!(o).as_obj(), reg!(s)) else { slow!() };
                     if let Some(ics) = code.ics.get() {
-                        let x = self.heap.obj_mut(ob);
+                        self.heap.dirty(ob);
+                        let x = &mut self.heap.objs.items[ob.0 as usize];
                         let p = &ics[k as usize];
                         let mut ic = p.0.get();
                         if ic.shape != x.shape || ic.kind != IcKind::Def {
@@ -1027,7 +1050,7 @@ impl Runtime {
                         }
                         if ic.shape == x.shape && ic.kind == IcKind::Def && x.flags & (oflags::EXTENSIBLE | oflags::WATCHED) == oflags::EXTENSIBLE {
                             x.shape = ShapeId(ic.slot);
-                            x.slots.push(v);
+                            push_slot(&mut self.heap.pool, &mut x.slots, v);
                             self.heap.charge(8);
                             continue;
                         }
@@ -1118,7 +1141,7 @@ impl Runtime {
                             sync!();
                             let dst = (base + d as usize) as u32;
                             let next = f.clone();
-                            if self.push_simple(fo, &next.code, this, args, argc as usize, dst) {
+                            if self.push_simple::<false>(fo, &next.code, this, args, argc as usize, dst, Value::EMPTY) {
                                 fi += 1;
                                 data = next;
                                 code = &data.code;
@@ -1153,9 +1176,21 @@ impl Runtime {
                     match &x.kind {
                         Kind::Func(fd) if x.flags & oflags::CTOR != 0 => {
                             sync!();
-                            let this = if fd.code.flags & flags::DERIVED != 0 { Value::EMPTY } else { tri!(self.construct_this(f)) };
-                            tri!(self.push_frame(fo, this, args, argc as usize, f, (base + d as usize) as u32, F_CONSTRUCT));
-                            enter!();
+                            let next = fd.clone();
+                            let this = if next.code.flags & flags::DERIVED != 0 { Value::EMPTY } else { tri!(self.construct_this(f)) };
+                            let dst = (base + d as usize) as u32;
+                            if self.push_simple_new(fo, &next.code, this, args, argc as usize, dst, f) {
+                                fi += 1;
+                                data = next;
+                                code = &data.code;
+                                (base, pc) = (args, 0);
+                                ops = &code.ops[..];
+                                reload!();
+                            } else {
+                                drop(next);
+                                tri!(self.push_frame(fo, this, args, argc as usize, f, dst, F_CONSTRUCT));
+                                enter!();
+                            }
                         }
                         &(Kind::Native(nf, _) | Kind::NativeData(nf, _)) if x.flags & oflags::CTOR != 0 && x.realm == self.heap.realm => {
                             let a = Args { this: Value::UNDEFINED, base: args as u32, argc: argc as u32, new_target: f, callee: fo };

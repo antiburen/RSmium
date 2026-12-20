@@ -50,6 +50,62 @@ fn expresiones() {
     ]);
 }
 
+/// Caminos rapidos de numeros: resto entero (signo del dividendo, -0, limites de 2^53),
+/// `toString` de enteros en otra base y digitos minimos de un double sin reservas.
+#[test]
+fn numeros_por_el_camino_rapido() {
+    check(&[
+        ("Object.is(-6 % 3, -0) && Object.is(-0 % 5, -0) && Object.is(6 % -3, 0)", "true"),
+        ("[-7 % 2, 7 % -2, 5.5 % 2, 9007199254740992 % 3, -9007199254740992 % 7]", "-1,1,1.5,2,-4"),
+        ("[5 % 0, Infinity % 2, 2 % Infinity, -2 % -Infinity, 1e300 % 7]", "NaN,NaN,2,-2,1"),
+        ("let s = 0; for (let i = -50; i < 50; i++) s += i % 7 + (i * 3) % -4; s", "-3"),
+        ("[(255).toString(16), (-255).toString(2), (35).toString(36), (-0).toString(2), (0.5).toString(2)]", "ff,-11111111,z,0,0.1"),
+        ("[(9007199254740991).toString(36), (-9007199254740991).toString(2).length, (2 ** 60).toString(16)]", "2gosa7pa2gv,54,1000000000000000"),
+        (
+            "[1 / 3, 1e21, 123e-20, -1.5e-7, 5e-324, 1.7976931348623157e308, -0.000001].join()",
+            "0.3333333333333333,1e+21,1.23e-18,-1.5e-7,5e-324,1.7976931348623157e+308,-0.000001",
+        ),
+        ("(1 / 3).toExponential() + ' ' + JSON.stringify([0.1, -2.5e30, 1e-7])", "3.333333333333333e-1 [0.1,-2.5e+30,1e-7]"),
+    ]);
+}
+
+/// Objetos nuevos por el cache (escritura que anade, campo de clase) tras muchas recolecciones
+/// menores, y `prototype` del constructor por el camino rapido y el general.
+#[test]
+fn objetos_nuevos_por_el_cache() {
+    check(&[
+        ("let s = 0; for (let i = 0; i < 200000; i++) { const o = {}; o.a = i; o.b = i + 1; s += o.b - o.a } s", "200000"),
+        ("class C { x = 1; y = 2 } let s = 0; for (let i = 0; i < 100000; i++) { const c = new C(); c.z = i; s += c.x + c.y + (c.z === i) } s", "400000"),
+        ("function F() {} F.prototype = 5; Object.getPrototypeOf(new F()) === Object.prototype", "true"),
+        ("function G() { this.w = 2 } G.prototype = { z: 1 }; const g = new G(); g.z + g.w", "3"),
+        ("class A {} const B = A.bind(); Object.getPrototypeOf(new B()) === A.prototype", "true"),
+    ]);
+}
+
+/// `new` por el marco sencillo y llamadas desde codigo nativo por el suyo: `new.target`, valor
+/// devuelto, clases derivadas, y lo que necesita el marco completo (`arguments`, resto, clases
+/// llamadas sin `new`).
+#[test]
+fn marcos_sencillos_de_new_y_de_callbacks() {
+    check(&[
+        ("function F(a, b) { this.s = a + b; this.t = new.target === F } const f = new F(1, 2); f.s + ':' + f.t", "3:true"),
+        ("function G() { this.x = 1; return { y: 2 } } function H() { this.x = 1; return 5 } JSON.stringify([new G(), new H()])", "[{\"y\":2},{\"x\":1}]"),
+        (
+            "class A { constructor(v) { this.v = v } } class B extends A { constructor() { super(7); this.w = 1 } } const b = new B(); b.v + b.w + (b instanceof A)",
+            "9",
+        ),
+        ("function K() { this.n = arguments.length } function L(...r) { this.n = r.length } new K(1, 2, 3).n + new L(4, 5).n", "5"),
+        ("let n = 0; function M() { n++; if (n < 50) new M() } new M(); n", "50"),
+        ("[3, 1, 2].sort(function () { return arguments[0] - arguments[1] }).join() + [1, 2].map((...r) => r.length).join()", "1,2,33,3"),
+        ("try { [1].map(class C {}) } catch (e) { e instanceof TypeError }", "true"),
+        (
+            "const o = { k: 2, f(x) { return x * this.k } }; [1, 2, 3].map(o.f, o).join() + [1, 2].map(function (x) { return this === undefined }).join()",
+            "2,4,6false,false",
+        ),
+        ("'use strict'; [1].map(function () { return this === undefined }).join()", "true"),
+    ]);
+}
+
 #[test]
 fn ambitos_y_closures() {
     check(&[

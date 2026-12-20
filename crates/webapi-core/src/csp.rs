@@ -92,33 +92,5 @@ pub(crate) fn report(cx: &Cx, directive: &'static str, blocked: String, policy: 
 #[doc(hidden)] // interno de rsm-webapi
 pub fn report_raw(cx: &Cx, directive: String, blocked: String, original: String, report_only: bool) {
     cx.console(crate::host::ConsoleLevel::Error, &rsm_webapi_host::csp::violation_message(&directive, &blocked, report_only));
-    crate::eventloop::queue_task(cx, Box::new(move |cx, rt| fire_violation(cx, rt, &directive, &blocked, &original, report_only)));
-}
-
-/// `SecurityPolicyViolationEvent` (que sube y atraviesa sombras) en el documento o, en un worker,
-/// en su global.
-fn fire_violation(cx: &Cx, rt: &mut rsm_js::Runtime, directive: &str, blocked: &str, original: &str, report_only: bool) -> crate::cx::Res<()> {
-    use crate::events::{Tgt, dispatch, new_event, with_event};
-    let doc_url = cx.page.borrow().url.as_str().to_string();
-    let (ev, d) = new_event(cx, rt, "SecurityPolicyViolationEvent", "securitypolicyviolation", true, false)?;
-    with_event(cx, d, |e| {
-        e.trusted = true;
-        e.composed = true;
-        let s = |v: &str| Some(std::rc::Rc::<str>::from(v));
-        e.set_str("documentURI", s(&doc_url));
-        e.set_str("blockedURI", s(blocked));
-        e.set_str("violatedDirective", s(directive));
-        e.set_str("effectiveDirective", s(directive));
-        e.set_str("originalPolicy", s(original));
-        e.set_str("disposition", s(if report_only { "report" } else { "enforce" }));
-        e.set_num("statusCode", 200.0);
-    });
-    let (target, tv) = if crate::worker::is_worker(cx) {
-        (Tgt::Window, rt.global_object())
-    } else {
-        let root = cx.doc().root();
-        (Tgt::Node(root), cx.wrap(rt, root)?)
-    };
-    dispatch(cx, rt, target, tv, ev, d)?;
-    Ok(())
+    crate::eventloop::queue_task(cx, Box::new(move |cx, rt| (crate::areas::areas().csp_violation)(cx, rt, &directive, &blocked, &original, report_only)));
 }

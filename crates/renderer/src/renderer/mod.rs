@@ -257,6 +257,7 @@ impl PageCtx {
             // Dentro de los topes del mensaje: sin las fuentes que no caben (mas estricto); con mas
             // politicas de las que caben, una lista vacia, que lo niega todo.
             csp_src: csp_within_limits(req.csp_src),
+            worker: req.worker,
         });
         request
     }

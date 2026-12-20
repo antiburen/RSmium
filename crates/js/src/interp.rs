@@ -141,6 +141,17 @@ impl Runtime {
     /// Prototipo para un objeto creado con `new`: `new_target.prototype` o el intrinseco.
     pub(crate) fn proto_from_ctor(&mut self, new_target: Value, default: P) -> Res<Value> {
         if let Some(nt) = new_target.as_obj() {
+            // Lo habitual: una funcion con `prototype` propio de datos que es un objeto.
+            let ob = self.heap.obj(nt);
+            if matches!(ob.kind, Kind::Func(_))
+                && let Some((slot, attrs)) = self.heap.lookup(ob.shape, atom::PROTOTYPE)
+                && attrs & A_ACC == 0
+            {
+                let p = self.heap.obj(nt).slots[slot as usize];
+                if p.is_object() {
+                    return Ok(p);
+                }
+            }
             let p = self.get_o(nt, atom::PROTOTYPE)?;
             if p.is_object() {
                 return Ok(p);
@@ -184,6 +195,17 @@ impl Runtime {
     /// Llama o construye con los argumentos ya en la pila; devuelve el resultado.
     fn call_at(&mut self, fo: ObjId, this: Value, args: usize, argc: usize, new_target: Value) -> Res<Value> {
         match &self.heap.obj(fo).kind {
+            // Lo habitual desde codigo nativo (callbacks de `sort`, `map`...): el marco sencillo.
+            Kind::Func(d) if new_target.is_empty() && d.code.flags & (flags::CLASS | flags::HAS_REST | flags::HAS_ARGS | flags::LAZY) == 0 => {
+                let stop = self.frames.len();
+                let d = d.clone();
+                if self.push_simple::<false>(fo, &d.code, this, args, argc, NO_DST, Value::EMPTY) {
+                    drop(d);
+                    return self.run(stop);
+                }
+                self.push_frame(fo, this, args, argc, new_target, NO_DST, 0)?;
+                self.run(stop)
+            }
             Kind::Func(d) => {
                 let stop = self.frames.len();
                 let mut this = this;

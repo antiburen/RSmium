@@ -45,6 +45,8 @@ pub struct Fake {
     /// Lo contrario: las respuestas no dicen que se redirigieron, y el renderer no puede
     /// comprobarlas; solo protege el navegador (con las listas que recibio).
     pub no_renderer_csp: bool,
+    /// Cabeceras de mas de la respuesta de una URL.
+    pub resource_headers: std::collections::HashMap<String, Vec<(String, String)>>,
     pub cancelled: Vec<RequestId>,
     pub titles: Vec<String>,
     pub favicons: Vec<(u32, u32)>,
@@ -521,6 +523,7 @@ impl Test {
                 Some((ct, body)) => {
                     let mut h = head(&url, &ct);
                     h.redirected = to.is_some() && !self.host.no_renderer_csp;
+                    h.headers.extend(self.host.resource_headers.get(&url).cloned().unwrap_or_default());
                     h.opaque = req.mode == RequestMode::NoCors && origin_of(&req.url) != origin_of(&self.host.doc_url);
                     // Tiempos de Resource Timing como los daria el navegador (sin TAO si es opaca).
                     let tao = !h.opaque;
