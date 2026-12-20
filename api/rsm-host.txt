@@ -103,6 +103,7 @@ Processes:: fn document_end(&mut self, page: PageId, doc: DocumentId, error: Opt
 Processes:: fn edit(&mut self, page: PageId, command: EditCommand, text: Option<String>)
 Processes:: fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool)
 Processes:: fn forget_retired(&mut self, incognito: bool)
+Processes:: fn frame_leave_answer(&mut self, top: PageId, go: bool)
 Processes:: fn frame_pages(&self, top: PageId) -> Vec<(PageId, u8, String)>
 Processes:: fn freeze(&mut self, page: PageId)
 Processes:: fn has_frames(&self, top: PageId) -> bool
@@ -215,7 +216,7 @@ host: NetContext.incognito: bool
 host: NetContext.storage: Arc<LocalStorage>
 host: PageEvent::Audible { page: PageId, audible: bool }
 host: PageEvent::AutofillFocus { page: PageId, frame: PageId, doc: DocumentId, field: Option<rsm_protocol::autofill::AutofillField>, origin: Origin }
-host: PageEvent::BeforeUnload { page: PageId, ask: bool }
+host: PageEvent::BeforeUnload { page: PageId, ask: bool, frame: bool }
 host: PageEvent::Clipboard { page: PageId, text: String }
 host: PageEvent::ContextMenu { page: PageId, info: ContextMenuInfo }
 host: PageEvent::Cursor { page: PageId, cursor: Cursor }

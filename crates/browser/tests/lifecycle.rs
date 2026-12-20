@@ -172,7 +172,7 @@ fn leave_with_frames(cross: bool) {
          navegar {dest}\nesperar_carga\nesperar_titulo hecho 120\ntitulo titulos.txt\nsalir\n"
     );
     let titles = run(if cross { "otro" } else { "mismo" }, &script);
-    assert_eq!(titles, ["hecho"]);
+    assert_eq!(titles, ["hecho"], "balizas: {:?}", s.log.lock().unwrap());
     let mut log = s.log.lock().unwrap().clone();
     log.sort();
     let seq = "beforeunload-undefined-visible,pagehide-false-visible,visibilitychange-undefined-hidden,unload-undefined-hidden";

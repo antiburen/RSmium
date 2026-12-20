@@ -421,7 +421,8 @@ app::tab: Tab.id: u64
 app::tab: Tab.index: Option<usize>
 app::tab: Tab.input_seq: u64
 app::tab: Tab.last_active: Instant
-app::tab: Tab.leaving: Option<super::cmd::Cmd>
+app::tab: Tab.leave_refused: Option<u64>
+app::tab: Tab.leaving: Option<super::leave::Leave>
 app::tab: Tab.load_start: Instant
 app::tab: Tab.loading: bool
 app::tab: Tab.muted: bool

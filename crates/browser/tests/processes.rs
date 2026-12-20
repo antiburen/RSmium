@@ -87,6 +87,11 @@ fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
                 let req = String::from_utf8_lossy(&buf).to_string();
                 log.lock().unwrap().push(req.clone());
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                // Sin respuesta: un `keepalive` que salio sigue en vuelo mientras dura la prueba.
+                if path == "/ka-cerrada" {
+                    std::thread::sleep(Duration::from_secs(600));
+                    return;
+                }
                 // Redireccion abierta del propio origen: `/redir?a=<url>`.
                 if let Some(to) = path.strip_prefix("/redir?a=") {
                     let head = format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -430,11 +435,13 @@ fn hostile_main() -> ! {
                 let get = |k: &str| q.split('&').find_map(|kv| kv.strip_prefix(k)?.strip_prefix('=')?.parse::<u64>().ok()).unwrap_or(0);
                 send(&ToBrowser::SetCookie { page: get("pagina") as u32, doc: get("doc"), line: "intruso=1".into() });
             } else {
+                // Otra pagina que el navegador abra en este renderer (sin documento).
+                let mut other = None;
                 while let Ok(b) = chan.recv() {
-                    if let Ok(ToRenderer::ClosePage { page: p }) = ToRenderer::decode(&b)
-                        && p == page
-                    {
-                        break;
+                    match ToRenderer::decode(&b) {
+                        Ok(ToRenderer::CreatePage { page: p, .. }) => other = Some(p),
+                        Ok(ToRenderer::ClosePage { page: p }) if p == page => break,
+                        _ => {}
                     }
                 }
                 send(&ToBrowser::SetCookie { page, doc, line: "cerrada=1".into() });
@@ -448,10 +455,13 @@ fn hostile_main() -> ! {
                 }
                 send(&m);
                 send(&report("despues de cerrar".into()));
-                // Con `RSM_CERRADA_FIN`, despues algo que el navegador castiga: la prueba sabe asi
-                // que ya proceso todo lo anterior.
-                if std::env::var("RSM_CERRADA_FIN").is_ok() {
-                    send(&fetch(page + 1000, doc, 5, "https://example.org/", vec![]));
+                // Con `RSM_CERRADA_FIN`, despues el titulo de la otra pagina: la prueba sabe asi que
+                // el navegador ya proceso todo lo anterior (los mensajes de un renderer se atienden
+                // en orden).
+                if std::env::var("RSM_CERRADA_FIN").is_ok()
+                    && let Some(o) = other
+                {
+                    send(&ToBrowser::TitleChanged { page: o, doc: 0, title: "fin".into() });
                 }
             }
         }
@@ -950,15 +960,23 @@ fn clearing_data_forgets_what_closed_pages_could_send() {
     let net = net();
     let env = vec![("RSM_HOSTIL".into(), "cerrada".into()), ("RSM_CERRADA_FIN".into(), "1".into())];
     let mut p = processes("hostile_child_entry", env);
-    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
+    let url = format!("http://127.0.0.1:{port}/");
+    let (page, _) = load(&mut p, &net, &url);
+    // Otra pagina (sin documento) en el mismo renderer: no se queda sin paginas, asi que no se
+    // retira ni se termina por tiempo, y todo lo que envia llega al navegador por lenta que vaya
+    // la maquina (NORMAS, regla 9).
+    let key = SiteKey::for_url(&Url::parse(&url).unwrap(), true);
+    let keep = p.create_page(PageOptions { key, net: net.clone(), width: 64, height: 64, scale: 1.0, zoom: 1.0, visible: false }).unwrap();
+    assert_eq!(p.memory_report().len(), 1, "las dos paginas en el mismo renderer");
     p.close_page(page);
     p.forget_retired(true);
-    // Hasta que el navegador procese lo ultimo que envia el renderer (y lo castigue).
-    let end = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < end && !p.violations.iter().any(|v| v.contains("ajena")) {
-        pump_until(&mut p, Duration::from_millis(100), |_| false);
-    }
-    assert!(p.violations.iter().any(|v| v.contains("ajena")), "{:?}", p.violations);
+    // Hasta que el navegador atienda el titulo de la otra pagina, lo ultimo que envia el renderer.
+    // El plazo solo evita que la prueba cuelgue si algo se rompe.
+    let evs = pump_until(&mut p, Duration::from_secs(300), |e| matches!(e, PageEvent::Title { page: x, .. } if *x == keep));
+    assert!(evs.iter().any(|e| matches!(e, PageEvent::Title { page: x, .. } if *x == keep)), "{evs:?}");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+    // El servidor no contesta a `/ka-cerrada`: si hubiera salido, seguiria en vuelo.
+    assert_eq!(p.keepalive_in_flight(), 0, "salio el keepalive de la pagina cerrada");
     assert!(!log.lock().unwrap().iter().any(|l| l.split_whitespace().nth(1) == Some("/ka-cerrada")));
     assert!(!net.client.cookies().all().iter().any(|c| c.name == "cerrada"));
 }
@@ -984,7 +1002,7 @@ fn before_unload_needs_activation_the_browser_saw() {
         assert!(p.before_unload(page));
         let evs = pump_until(&mut p, Duration::from_secs(20), |e| matches!(e, PageEvent::BeforeUnload { .. }));
         let asked: Vec<bool> =
-            evs.iter().filter_map(|e| if let PageEvent::BeforeUnload { page: x, ask } = e { (*x == page).then_some(*ask) } else { None }).collect();
+            evs.iter().filter_map(|e| if let PageEvent::BeforeUnload { page: x, ask, .. } = e { (*x == page).then_some(*ask) } else { None }).collect();
         assert_eq!(asked, [true]);
     }
     assert!(p.violations.is_empty(), "{:?}", p.violations);

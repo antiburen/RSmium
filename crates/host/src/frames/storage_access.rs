@@ -95,10 +95,6 @@ pub(crate) fn retired_write(p: &mut PageState, host: u32, doc: DocumentId, m: &r
 #[derive(Default)]
 pub(crate) struct ClosedPages(std::collections::VecDeque<(PageId, NetContext, Retired)>);
 
-/// Lo que sigue vivo un renderer tras cerrar su ultima pagina: el plazo de sus oyentes de salida
-/// (500 ms) y lo que tarden en llegar sus ultimos mensajes. Despues se termina.
-pub(crate) const RETIRE_HOST: std::time::Duration = std::time::Duration::from_secs(1);
-
 /// Paginas cerradas que se recuerdan a la vez; las mas antiguas se olvidan.
 pub(crate) const MAX_CLOSED: usize = 32;
 

@@ -1,4 +1,5 @@
-//! `beforeunload` de lo que hace el usuario (barra de direcciones, atras, recargar, cerrar), de
+//! `beforeunload` de lo que hace el usuario (barra de direcciones, atras, recargar, cerrar, salir)
+//! y de lo que empieza la propia pagina (`location`, enlaces, formularios, `history`, sus marcos), de
 //! extremo a extremo con el navegador entero y dos sitios (127.0.0.1 y 127.0.0.2). El dialogo de
 //! salida no se pinta en el modo de prueba: lo contesta el guion (`salida`), que anota cuantos
 //! hubo (`salidas`). Todo se espera por llegada (titulos, dialogos), no por plazos.
@@ -120,15 +121,21 @@ fn serve(s: &mut TcpStream, b: u16, log: &Mutex<Vec<String>>) {
                         )
                     }
                 };
+                // `nombre`: el titulo queda `listo <nombre>`.
+                let title = if param("nombre").is_empty() { "listo".to_string() } else { format!("listo {}", param("nombre")) };
                 format!(
-                    "<!doctype html><title>cargando</title><body style='margin:0'><div style='height:150px'>arriba</div>{frame}<script>\
-                     function b() {{ navigator.sendBeacon('/log?who={who}', 'x'); }}\n{}\nonload = () => document.title = 'listo';</script>",
+                    "<!doctype html><title>cargando</title><body style='margin:0'><div style='height:150px'>arriba \
+                     <a id=l href='/fin?enlace'>enlace</a><form id=f action='/fin'><input name=formulario></form></div>{frame}<script>\
+                     function b() {{ navigator.sendBeacon('/log?who={who}', 'x'); }}\n{}\nonload = () => document.title = '{title}';\n\
+                     onmessage = e => {{ const d = String(e.data); if (d.startsWith('js:')) setTimeout(() => eval(d.slice(3)), 0); else document.title = d; }};</script>",
                     handler(&param("mode"))
                 )
             }
             // `n`: el titulo `fin` espera a que hayan llegado `n` balizas (sin plazos).
             "/fin" => match param("n").parse::<u32>().unwrap_or(0) {
-                0 => "<!doctype html><title>fin</title><p>fin".to_string(),
+                // En un marco, avisa a la pagina de donde esta.
+                0 => "<!doctype html><title>fin</title><p>fin<script>if (parent !== window) parent.postMessage('marco ' + location.pathname, '*');</script>"
+                    .to_string(),
                 n => format!(
                     "<!doctype html><title>esperando</title><script>(async () => {{ for (;;) {{ const c = await (await fetch('/cuenta')).text(); if (+c >= {n}) break; await new Promise(r => setTimeout(r, 20)); }} document.title = 'fin'; }})();</script>"
                 ),
@@ -145,6 +152,11 @@ fn serve(s: &mut TcpStream, b: u16, log: &Mutex<Vec<String>>) {
 
 /// Ejecuta el guion en un perfil nuevo; devuelve las lineas que anoto en `res.txt`.
 fn run(name: &str, script: &str) -> Vec<String> {
+    run_with(name, script, "res.txt")
+}
+
+/// Como [`run`], con las lineas de `file`.
+fn run_with(name: &str, script: &str, file: &str) -> Vec<String> {
     let dir: PathBuf = std::env::temp_dir().join(format!("rsmium-salida-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -160,7 +172,7 @@ fn run(name: &str, script: &str) -> Vec<String> {
         ..Options::default()
     };
     assert_eq!(rsmium::app::run(opts, std::time::Instant::now()), 0);
-    let out = std::fs::read_to_string(dir.join("res.txt")).unwrap_or_default().lines().map(str::to_string).collect();
+    let out = std::fs::read_to_string(dir.join(file)).unwrap_or_default().lines().map(str::to_string).collect();
     let _ = std::fs::remove_dir_all(&dir);
     out
 }
@@ -258,4 +270,122 @@ fn a_hostile_page_cannot_escape_or_hold_the_user() {
     assert_eq!(run("hostil", &script), ["listo", "2", "fin"]);
     let log = s.log.lock().unwrap();
     assert!(!log.iter().any(|l| l == "/abierta" || l == "/desvio" || l == "/fin?1"), "{log:?}");
+}
+
+/// Lo que empieza la propia pagina para la pestana (`location`, enlaces, formularios,
+/// `history.back()`, `location.reload()`), como Chrome (medido): sin activacion no pregunta; con
+/// ella, pregunta, y quedarse deja la pagina como estaba. A diferencia de Chrome, si la pagina lo
+/// vuelve a intentar sin otra entrada del usuario, no pregunta otra vez (se va).
+#[test]
+fn page_initiated_navigations_ask_only_with_activation() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let s = sites();
+    let a = s.a;
+    let kinds = [
+        ("location.href = '/fin?loc'", "fin"),
+        ("document.getElementById('l').click()", "fin"),
+        ("document.getElementById('f').submit()", "fin"),
+        ("history.back()", "fin"),
+        ("location.reload()", "listo"),
+    ];
+    let open = format!(
+        "navegar http://127.0.0.1:{a}/fin?antes\nesperar_carga\nesperar_titulo fin 120\n\
+         navegar http://127.0.0.1:{a}/bu?mode=pd\nesperar_carga\nesperar_titulo listo 120\n"
+    );
+    let mark = "js document.title = 'viejo'\nesperar_titulo viejo 120\n";
+    let mut script = String::new();
+    let mut asked = 0;
+    for (i, (go, end)) in kinds.iter().enumerate() {
+        // Sin activacion: se va sin preguntar.
+        script += &format!("{open}{mark}js setTimeout(() => {go}, 0)\nesperar_titulo {end} 120\n");
+        // Con activacion: pregunta; quedarse la deja como estaba; con otro clic, vuelve a
+        // preguntar, y salir la deja ir.
+        asked += 2;
+        script += &format!(
+            "{open}{CLICK_TOP}\n{mark}salida cancelar\njs setTimeout(() => {go}, 0)\nesperar_salida {} 120\ntitulo res.txt\n\
+             {CLICK_TOP}\nsalida salir\njs setTimeout(() => {go}, 0)\nesperar_salida {asked} 120\nesperar_titulo {end} 120\n",
+            asked - 1
+        );
+        if i == 0 {
+            // Tras quedarse, la pagina que insiste sin otro clic se va sin preguntar.
+            script += &format!(
+                "{open}{CLICK_TOP}\n{mark}salida cancelar\njs setTimeout(() => {go}, 0)\nesperar_salida {} 120\n\
+                 js setTimeout(() => {go}, 0)\nesperar_titulo {end} 120\n",
+                asked + 1
+            );
+            asked += 1;
+        }
+    }
+    // Lo que no deja el documento (`#`, `pushState`) no pregunta.
+    script += &format!(
+        "{open}{CLICK_TOP}\njs location.hash = '#x'; history.pushState(null, '', '/bu?push'); document.title = 'misma ' + location.search\n\
+         esperar_titulo misma 120\ntitulo res.txt\nsalidas res.txt\nsalir\n"
+    );
+    let mut want = vec!["viejo".to_string(); kinds.len()];
+    want.push("misma ?push".into());
+    want.push(asked.to_string());
+    assert_eq!(run("pagina", &script), want);
+}
+
+/// Marcos, como Chrome (medido): el marco que navega, al que navega la pagina, su `src` y
+/// recargarlo pasan por su `beforeunload` y preguntan con su activacion (la de la pagina vale para
+/// un marco de su origen, no para uno de otro sitio); el marco que navega la pestana pregunta por
+/// toda ella. Quedarse deja el marco como estaba. Al marco se le habla con mensajes (`js:`), y el
+/// contesta poniendo el titulo de la pagina.
+#[test]
+fn page_initiated_frame_navigations_ask_like_chrome() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let s = sites();
+    let a = s.a;
+    let where_frame = "js frames[0].postMessage(\"js:parent.postMessage('marco ' + location.pathname, '*')\", '*')\nesperar_titulo marco 120\ntitulo res.txt\n";
+    let frame_done = "esperar_titulo marco 120\ntitulo res.txt\n";
+    // Salir de la pagina del caso anterior tambien pregunta si su marco tenia activacion (se
+    // contesta salir); en la nueva, quedarse.
+    let open = |query: &str, click: &str| {
+        format!("salida salir\nnavegar http://127.0.0.1:{a}/bu?mode=nada&{query}\nesperar_carga\nesperar_titulo listo 120\n{click}\nsalida cancelar\n")
+    };
+    let cases = [
+        // (pagina y clic, lo que hace, dialogos tras ello si pregunta)
+        (open("marco=pd", CLICK_FRAME), "frames[0].postMessage(\"js:location.href = '/fin'\", '*')", Some(1)),
+        (open("marco=pd", CLICK_TOP), "document.querySelector('iframe').src = '/fin'", Some(3)),
+        (open("marco=pd", CLICK_FRAME), "frames[0].postMessage('js:location.reload()', '*')", Some(5)),
+        // El marco de otro sitio no tiene activacion con el clic en la pagina: no pregunta (al
+        // llegar se pregunto por la salida del caso anterior, el 6).
+        (open("marco=pd&otro=1", CLICK_TOP), "frames[0].location.href = '/fin'", None),
+        (open("marco=pd", CLICK_FRAME), "frames[0].postMessage(\"js:top.location.href = '/fin?arriba'\", '*')", Some(7)),
+    ];
+    let mut script = String::new();
+    for (page, go, n) in &cases {
+        script += &format!("{page}js {go}\n");
+        script += &match n {
+            Some(n) => format!("esperar_salida {n} 120\n{where_frame}"),
+            None => format!("esperar_salida 6 120\n{frame_done}"),
+        };
+    }
+    // Saliendo, el marco navega (el 8 es el de dejar la pagina del caso anterior).
+    script += &format!("{}salida salir\njs {}\nesperar_salida 9 120\n{frame_done}salidas res.txt\nsalir\n", cases[0].0, cases[0].1);
+    assert_eq!(run("marcos-pagina", &script), ["marco /bu", "marco /bu", "marco /bu", "marco /fin", "marco /bu", "marco /fin", "9"]);
+}
+
+/// Salir del navegador (menu) pregunta a las pestanas de todas las ventanas, en orden y una a
+/// una, como Chrome; si el usuario se queda en una, no se cierra nada.
+#[test]
+fn quitting_asks_every_window_in_turn() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let s = sites();
+    let a = s.a;
+    let script = format!(
+        "navegar http://127.0.0.1:{a}/bu?mode=pd&nombre=uno\nesperar_carga\nesperar_titulo listo 120\n{CLICK_TOP}\n\
+         orden nueva_ventana\nventana 1\nnavegar http://127.0.0.1:{a}/bu?mode=pd&nombre=dos\nesperar_carga\nesperar_titulo listo 120\n{CLICK_TOP}\n\
+         ventana 0\nanotar_salidas log.txt\nsalida cancelar\norden salir_navegador\nesperar_salida 1 120\ntitulo log.txt\n\
+         salida salir\norden salir_navegador\nesperar_salida 99 120\ntitulo log.txt\nsalir\n"
+    );
+    // Si no saliera, el guion seguiria y anotaria otro titulo.
+    assert_eq!(run_with("salir", &script, "log.txt"), ["listo uno", "listo uno", "listo uno", "listo dos"]);
 }

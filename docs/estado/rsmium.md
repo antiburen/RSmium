@@ -55,25 +55,31 @@ Historial y cache de ida y vuelta:
   ni diálogos, ni permisos, ni lecturas). En vuelo, como mucho 4 (64 KiB) por renderer y 8 (256 KiB) por perfil, con
   30 s de plazo: lo que no cabe se descarta, y se cortan si su renderer cae o se le expulsa o al cerrarse el perfil, no
   al cerrarse en orden. Las que tenía en curso al irse se cancelan. El navegador recuerda 10 s las 32 últimas páginas
-  cerradas, cada una solo para su renderer, que sigue 1 s tras quedarse sin páginas. Al cerrar el perfil de incógnito
+  cerradas, cada una solo para su renderer. Un renderer sin páginas termina en cuanto contesta a un `Ping` enviado tras
+  la última (ya corrieron sus oyentes de salida y llegó lo que enviaron), o a los 8 s si no contesta. Al cerrar el perfil de incógnito
   o borrar los datos se olvida lo que sus documentos retirados aún podían enviar, y los renderers de incógnito en
   retirada terminan en el acto (una sesión nueva nunca reutiliza su proceso).
-- Antes de dejar una página por algo que hace el usuario (barra de direcciones, atrás y adelante, recargar, cerrar la
-  pestaña o la ventana), como Chrome: `beforeunload` en ella y en sus marcos, y si alguno pide confirmar y su documento
+- Antes de dejar una página, por algo que hace el usuario (barra de direcciones, atrás y adelante, recargar, cerrar la
+  pestaña o la ventana, salir del navegador) o que empieza ella misma (`location`, enlaces, formularios, `history`,
+  `location.reload()`), como Chrome (medido): `beforeunload` en ella y en sus marcos, y si alguno pide confirmar y su documento
   tiene activación del usuario, un diálogo del navegador con texto fijo ("¿Salir del sitio?"). La activación la decide
   el navegador con la entrada que entregó, solo la del documento actual; vale también para los que lo contienen y para
   los de su mismo origen en la pestaña, no para un marco de otro sitio; un marco aislado sin `allow-modals` no pide.
   Los oyentes tienen 500 ms y el navegador no espera a un renderer más de 1 s; lo que intentan entonces (diálogos,
-  ventanas, navegaciones, permisos) no sale. Un diálogo por pestaña; al cerrar una ventana se pregunta pestaña a pestaña
-  y la que pregunta se pone delante.
+  ventanas, navegaciones, permisos) no sale. Un diálogo por pestaña; al cerrar una ventana o salir del navegador se
+  pregunta pestaña a pestaña (todas las ventanas, en orden), la que pregunta se pone delante, y si el usuario se queda
+  no se cierra nada. La carga de un marco que ya tiene documento (navega él, lo navega su página o cualquiera por su
+  nombre, su `src`, recargarlo) pasa por `beforeunload` en el marco y los suyos, con las mismas reglas. Tras quedarse
+  el usuario, lo que pida la página sale sin preguntar hasta otra entrada suya: Chrome la deja preguntar otra vez en
+  seguida (medido), y así una página no encadena diálogos.
 - Entrada: el renderer atiende la entrada del usuario antes que la red y los avisos de sus hilos (como las tareas de
   entrada de Chrome). Un clic en Wikipedia tras cargar se atendía en 0,6-1,1 s; ahora en 16-60 ms.
 
 No soportado o pendiente:
 - `document.referrer` sale de la navegación con su política (vacío al volver atrás o recargar); `history.length` es el
   de la pestaña, con un máximo de 50. `sessionStorage` se pierde si la pestaña cambia de sitio.
-- `beforeunload` de lo que empieza la propia página (enlaces, `location`, formularios) se dispara pero no pregunta
-  nada: en Chrome sí, con activación del usuario. Al salir del navegador (todas las ventanas a la vez) no se pregunta.
+- `beforeunload` de lo que empieza la propia página llega cuando termina el script que navega; en Chrome, dentro de
+  la misma llamada (antes de que vuelva `location.href = ...`).
 - Otra pestaña no ve los cambios de `localStorage` hasta recargar (no hay evento `storage`).
 - Los enlaces visitados no se guardan entre sesiones.
 - Accesibilidad con lector de pantalla (UIA) e información emergente.
