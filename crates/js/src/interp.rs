@@ -141,6 +141,17 @@ impl Runtime {
     /// Prototipo para un objeto creado con `new`: `new_target.prototype` o el intrinseco.
     pub(crate) fn proto_from_ctor(&mut self, new_target: Value, default: P) -> Res<Value> {
         if let Some(nt) = new_target.as_obj() {
+            // Lo habitual: una funcion con `prototype` propio de datos que es un objeto.
+            let ob = self.heap.obj(nt);
+            if matches!(ob.kind, Kind::Func(_))
+                && let Some((slot, attrs)) = self.heap.lookup(ob.shape, atom::PROTOTYPE)
+                && attrs & A_ACC == 0
+            {
+                let p = self.heap.obj(nt).slots[slot as usize];
+                if p.is_object() {
+                    return Ok(p);
+                }
+            }
             let p = self.get_o(nt, atom::PROTOTYPE)?;
             if p.is_object() {
                 return Ok(p);

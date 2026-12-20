@@ -4,8 +4,46 @@ use crate::strings::{Str, View, trim};
 
 /// Descompone en digitos decimales minimos (round-trip) y exponente `n` tal que
 /// el valor es 0.d1d2d3... * 10^n.
-fn shortest(x: f64) -> (String, i32) {
-    split_exp(&format!("{x:e}"))
+fn shortest(x: f64) -> (Digits, i32) {
+    // Sin reservas: `{:e}` se escribe en la pila y de ahi salen digitos y exponente.
+    let mut w = Digits { b: [0; 32], n: 0 };
+    let _ = std::fmt::Write::write_fmt(&mut w, format_args!("{x:e}"));
+    let (mut d, mut exp, mut neg, mut in_exp) = (Digits { b: [0; 32], n: 0 }, 0i32, false, false);
+    for &c in &w.b[..w.n] {
+        match c {
+            b'e' => in_exp = true,
+            b'-' if in_exp => neg = true,
+            b'0'..=b'9' if in_exp => exp = exp * 10 + (c - b'0') as i32,
+            b'0'..=b'9' if d.n < d.b.len() => {
+                d.b[d.n] = c;
+                d.n += 1;
+            }
+            _ => {}
+        }
+    }
+    (d, if neg { -exp } else { exp } + 1)
+}
+
+/// Digitos (o el texto de `{:e}`) de un double en la pila: como mucho 17 digitos y exponente.
+struct Digits {
+    b: [u8; 32],
+    n: usize,
+}
+
+impl Digits {
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.b[..self.n]).unwrap_or("")
+    }
+}
+
+impl std::fmt::Write for Digits {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let end = self.n + s.len();
+        let dst = self.b.get_mut(self.n..end).ok_or(std::fmt::Error)?;
+        dst.copy_from_slice(s.as_bytes());
+        self.n = end;
+        Ok(())
+    }
 }
 
 fn split_exp(s: &str) -> (String, i32) {
@@ -29,14 +67,15 @@ pub fn num_to_string(x: f64) -> String {
     if x.abs() < 9e15 && x.trunc() == x {
         return (x as i64).to_string();
     }
-    let mut out = String::new();
+    let mut out = String::with_capacity(24);
     if x < 0.0 {
         out.push('-');
     }
-    let (d, n) = shortest(x.abs());
+    let (digits, n) = shortest(x.abs());
+    let d = digits.as_str();
     let k = d.len() as i32;
     if k <= n && n <= 21 {
-        out.push_str(&d);
+        out.push_str(d);
         zeros(&mut out, n - k);
     } else if 0 < n && n <= 21 {
         out.push_str(&d[..n as usize]);
@@ -45,9 +84,9 @@ pub fn num_to_string(x: f64) -> String {
     } else if -6 < n && n <= 0 {
         out.push_str("0.");
         zeros(&mut out, -n);
-        out.push_str(&d);
+        out.push_str(d);
     } else {
-        push_exp(&mut out, &d, n - 1);
+        push_exp(&mut out, d, n - 1);
     }
     out
 }
@@ -128,7 +167,7 @@ pub fn to_exponential(x: f64, f: Option<usize>) -> String {
         Some(f) => sci_digits(a, f + 1),
         None => {
             let (d, n) = shortest(a);
-            (d, n - 1)
+            (d.as_str().to_string(), n - 1)
         }
     };
     push_exp(&mut out, &d, e);
@@ -168,6 +207,25 @@ pub fn digit_char(d: u32) -> char {
 pub fn to_radix(x: f64, radix: u32) -> String {
     if radix == 10 || !x.is_finite() || x == 0.0 {
         return num_to_string(x);
+    }
+    // Enteros exactos (lo habitual): division entera, sin la expansion general.
+    if x.trunc() == x && x.abs() < 9_007_199_254_740_992.0 {
+        let (r, mut n) = (radix as u64, x.abs() as u64);
+        let mut buf = [0u8; 65];
+        let mut i = buf.len();
+        loop {
+            i -= 1;
+            buf[i] = b"0123456789abcdefghijklmnopqrstuvwxyz"[(n % r) as usize];
+            n /= r;
+            if n == 0 {
+                break;
+            }
+        }
+        if x < 0.0 {
+            i -= 1;
+            buf[i] = b'-';
+        }
+        return std::str::from_utf8(&buf[i..]).unwrap_or("").to_string();
     }
     let r = radix as f64;
     let a = x.abs();

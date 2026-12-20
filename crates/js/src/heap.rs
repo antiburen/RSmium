@@ -24,7 +24,7 @@ const CACHE_SIZE: usize = 1 << 12;
 /// Capacidad de los vectores de ranuras y elementos que se guardan para reutilizar
 /// (la que tienen los objetos y arrays pequenos) y cuantos se guardan como mucho.
 const POOLED: usize = 4;
-const MAX_POOL: usize = 4096;
+const MAX_POOL: usize = 1 << 15;
 /// Elementos a partir de los cuales una tabla deja de crecer doblando.
 const GENTLE_GROWTH: usize = 64 << 10;
 
@@ -388,6 +388,18 @@ impl Object {
             _ => &mut self.slots,
         }
     }
+}
+
+/// Anade una propiedad a los slots de un objeto: el primero toma un vector de la reserva en
+/// vez de pedir memoria (los objetos pequenos y efimeros son lo habitual).
+#[inline(always)]
+pub(crate) fn push_slot(pool: &mut Vec<Vec<Value>>, slots: &mut Vec<Value>, v: Value) {
+    if slots.capacity() == 0
+        && let Some(p) = pool.pop()
+    {
+        *slots = p;
+    }
+    slots.push(v);
 }
 
 pub(crate) type NativeFn = fn(&mut crate::Runtime, Args) -> Result<Value, Value>;
@@ -900,7 +912,7 @@ pub(crate) struct Heap {
     /// Version de los objetos vigilados por los caches de propiedades, por grupo de claves.
     pub epochs: Box<[u32; EPOCH_BUCKETS]>,
     /// Vectores vacios de capacidad `POOLED` procedentes de objetos liberados.
-    pool: Vec<Vec<Value>>,
+    pub(crate) pool: Vec<Vec<Value>>,
     /// Cadenas de un caracter Latin1 ya creadas (u32::MAX si no).
     chars: Vec<StrId>,
     /// Cadenas fijas (atomos) que nunca se liberan.

@@ -237,7 +237,8 @@ impl Runtime {
             && let Some(e) = self.heap.mega_w_get(o, key)
         {
             let epoch = self.heap.epoch_of(key);
-            let x = self.heap.obj_mut(o);
+            self.heap.dirty(o);
+            let x = &mut self.heap.objs.items[o.0 as usize];
             let done = match e.kind {
                 IcKind::OwnRw => {
                     x.slots[e.slot as usize] = v;
@@ -245,7 +246,7 @@ impl Runtime {
                 }
                 IcKind::Add if e.epoch == epoch && x.flags & (oflags::EXTENSIBLE | oflags::WATCHED) == oflags::EXTENSIBLE => {
                     x.shape = ShapeId(e.slot);
-                    x.slots.push(v);
+                    push_slot(&mut self.heap.pool, &mut x.slots, v);
                     self.heap.charge(8);
                     true
                 }
@@ -1006,7 +1007,7 @@ impl Runtime {
                                         && x.flags & (oflags::EXTENSIBLE | oflags::WATCHED) == oflags::EXTENSIBLE =>
                                 {
                                     x.shape = ShapeId(ic.slot);
-                                    x.slots.push(v);
+                                    push_slot(&mut self.heap.pool, &mut x.slots, v);
                                     self.heap.charge(8);
                                     continue;
                                 }
@@ -1019,7 +1020,8 @@ impl Runtime {
                 Op::DefField(o, k, s) => {
                     let (Some(ob), v) = (reg!(o).as_obj(), reg!(s)) else { slow!() };
                     if let Some(ics) = code.ics.get() {
-                        let x = self.heap.obj_mut(ob);
+                        self.heap.dirty(ob);
+                        let x = &mut self.heap.objs.items[ob.0 as usize];
                         let p = &ics[k as usize];
                         let mut ic = p.0.get();
                         if ic.shape != x.shape || ic.kind != IcKind::Def {
@@ -1027,7 +1029,7 @@ impl Runtime {
                         }
                         if ic.shape == x.shape && ic.kind == IcKind::Def && x.flags & (oflags::EXTENSIBLE | oflags::WATCHED) == oflags::EXTENSIBLE {
                             x.shape = ShapeId(ic.slot);
-                            x.slots.push(v);
+                            push_slot(&mut self.heap.pool, &mut x.slots, v);
                             self.heap.charge(8);
                             continue;
                         }

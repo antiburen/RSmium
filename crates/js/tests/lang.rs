@@ -50,6 +50,38 @@ fn expresiones() {
     ]);
 }
 
+/// Caminos rapidos de numeros: resto entero (signo del dividendo, -0, limites de 2^53),
+/// `toString` de enteros en otra base y digitos minimos de un double sin reservas.
+#[test]
+fn numeros_por_el_camino_rapido() {
+    check(&[
+        ("Object.is(-6 % 3, -0) && Object.is(-0 % 5, -0) && Object.is(6 % -3, 0)", "true"),
+        ("[-7 % 2, 7 % -2, 5.5 % 2, 9007199254740992 % 3, -9007199254740992 % 7]", "-1,1,1.5,2,-4"),
+        ("[5 % 0, Infinity % 2, 2 % Infinity, -2 % -Infinity, 1e300 % 7]", "NaN,NaN,2,-2,1"),
+        ("let s = 0; for (let i = -50; i < 50; i++) s += i % 7 + (i * 3) % -4; s", "-3"),
+        ("[(255).toString(16), (-255).toString(2), (35).toString(36), (-0).toString(2), (0.5).toString(2)]", "ff,-11111111,z,0,0.1"),
+        ("[(9007199254740991).toString(36), (-9007199254740991).toString(2).length, (2 ** 60).toString(16)]", "2gosa7pa2gv,54,1000000000000000"),
+        (
+            "[1 / 3, 1e21, 123e-20, -1.5e-7, 5e-324, 1.7976931348623157e308, -0.000001].join()",
+            "0.3333333333333333,1e+21,1.23e-18,-1.5e-7,5e-324,1.7976931348623157e+308,-0.000001",
+        ),
+        ("(1 / 3).toExponential() + ' ' + JSON.stringify([0.1, -2.5e30, 1e-7])", "3.333333333333333e-1 [0.1,-2.5e+30,1e-7]"),
+    ]);
+}
+
+/// Objetos nuevos por el cache (escritura que anade, campo de clase) tras muchas recolecciones
+/// menores, y `prototype` del constructor por el camino rapido y el general.
+#[test]
+fn objetos_nuevos_por_el_cache() {
+    check(&[
+        ("let s = 0; for (let i = 0; i < 200000; i++) { const o = {}; o.a = i; o.b = i + 1; s += o.b - o.a } s", "200000"),
+        ("class C { x = 1; y = 2 } let s = 0; for (let i = 0; i < 100000; i++) { const c = new C(); c.z = i; s += c.x + c.y + (c.z === i) } s", "400000"),
+        ("function F() {} F.prototype = 5; Object.getPrototypeOf(new F()) === Object.prototype", "true"),
+        ("function G() { this.w = 2 } G.prototype = { z: 1 }; const g = new G(); g.z + g.w", "3"),
+        ("class A {} const B = A.bind(); Object.getPrototypeOf(new B()) === A.prototype", "true"),
+    ]);
+}
+
 #[test]
 fn ambitos_y_closures() {
     check(&[
