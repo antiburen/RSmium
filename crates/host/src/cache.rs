@@ -165,11 +165,14 @@ struct Flow {
 
 type FlowRef = Arc<(Mutex<Flow>, Condvar)>;
 
-/// Llamadas de un tramo de la cola: por cliente, en orden, y se atienden por turnos (una de cada
-/// cliente), asi que las lecturas grandes de una pestana no dejan sin servicio a las demas.
+/// Llamadas de un tramo de la cola: por cliente, en orden, y se atienden por turnos entre
+/// renderers y, dentro de cada uno, entre sus clientes (documentos y workers, que elige el
+/// renderer): las lecturas grandes de una pestana no dejan sin servicio a las demas, y abrir muchos
+/// `ctx` no da mas turnos.
 #[derive(Default)]
 struct Segment {
-    turn: VecDeque<Client>,
+    turn: VecDeque<u32>,
+    clients: HashMap<u32, VecDeque<Client>>,
     calls: HashMap<Client, VecDeque<(OriginKey, Item, usize)>>,
     /// Borrado que va despues de todas las llamadas del tramo (y antes de las siguientes).
     barrier: Option<ClearPred>,
@@ -194,7 +197,11 @@ impl Sched {
         let seg = self.segs.back_mut().expect("tramo");
         let q = seg.calls.entry(c).or_default();
         if q.is_empty() {
-            seg.turn.push_back(c);
+            let cs = seg.clients.entry(c.host).or_default();
+            if cs.is_empty() {
+                seg.turn.push_back(c.host);
+            }
+            cs.push_back(c);
         }
         q.push_back(call);
     }
@@ -222,8 +229,14 @@ impl Sched {
                 if let Some(q) = seg.calls.remove(c) {
                     freed.push((c.host, q.iter().map(|x| x.2).sum()));
                 }
+                if let Some(l) = seg.clients.get_mut(&c.host) {
+                    l.retain(|x| x != c);
+                    if l.is_empty() {
+                        seg.clients.remove(&c.host);
+                        seg.turn.retain(|h| *h != c.host);
+                    }
+                }
             }
-            seg.turn.retain(|c| !cs.contains(c));
         }
         freed
     }
@@ -232,17 +245,24 @@ impl Sched {
     fn next(&mut self, calls: bool) -> Option<Step> {
         loop {
             let seg = self.segs.front_mut()?;
-            if let Some(c) = seg.turn.front().copied() {
+            if let Some(h) = seg.turn.front().copied() {
                 if !calls {
                     return None;
                 }
                 seg.turn.pop_front();
+                let cs = seg.clients.get_mut(&h).expect("clientes del renderer");
+                let c = cs.pop_front().expect("cliente");
                 let q = seg.calls.get_mut(&c).expect("cola del cliente");
                 let (part, item, size) = q.pop_front().expect("llamada");
                 if q.is_empty() {
                     seg.calls.remove(&c);
                 } else {
-                    seg.turn.push_back(c);
+                    cs.push_back(c);
+                }
+                if cs.is_empty() {
+                    seg.clients.remove(&h);
+                } else {
+                    seg.turn.push_back(h);
                 }
                 return Some(Step::Call(c, part, item, size));
             }
@@ -252,6 +272,12 @@ impl Sched {
                 return Some(Step::Clear(b));
             }
         }
+    }
+
+    /// Los borrados pendientes, en orden, sin las llamadas (al cerrar: lo que se pidio borrar se
+    /// borra aunque no se atienda lo demas).
+    fn take_clears(&mut self) -> Vec<ClearPred> {
+        self.segs.drain(..).filter_map(|s| s.barrier).collect()
     }
 
     fn is_empty(&self) -> bool {
@@ -296,6 +322,9 @@ fn run(mut engine: Engine, jobs: Receiver<Job>, out: Sender<Out>, memory: Arc<At
                     None
                 }
                 Err(RecvTimeoutError::Disconnected) => {
+                    for p in sched.take_clears() {
+                        engine.clear(p);
+                    }
                     engine.flush();
                     return;
                 }
@@ -331,6 +360,9 @@ fn run(mut engine: Engine, jobs: Receiver<Job>, out: Sender<Out>, memory: Arc<At
             }
         }
         if lock(&flow.0).closing {
+            for p in sched.take_clears() {
+                engine.clear(p);
+            }
             engine.flush();
             return;
         }
@@ -1022,5 +1054,102 @@ mod tests {
             t.join().unwrap();
         }
         assert_eq!(hub.usage(true).cache_of_site("https://a.example"), 0);
+    }
+
+    /// Un borrado pedido con llamadas en cola se aplica aunque se cierre antes de atenderlas.
+    #[test]
+    fn borrado_pendiente_al_cerrar() {
+        let d = std::env::temp_dir().join(format!("rsm-cache-cierre-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let part: OriginKey = ("https://a.example".into(), "https://a.example".into());
+        {
+            let mut hub = CacheHub::new();
+            hub.open_profile(&d, false);
+            let c = client(1);
+            let h = open_handle(&mut hub, false, c);
+            send(&mut hub, false, c, put_call(h, "https://a.example/x", vec![3; 8 << 20]), 2);
+            let mut got = Vec::new();
+            wait_until("put", || {
+                replies(&mut hub, &mut got);
+                !got.is_empty()
+            });
+            let q =
+                Call::Match { target: rsm_cache_wire::Target::Handle(h), query: None, options: Default::default(), mode: rsm_cache_wire::Mode::All, skip: 0 };
+            let mut b = Vec::new();
+            for i in 0..40 {
+                frame(&q.encode(100 + i), &mut b);
+            }
+            hub.receive(false, c, &part, &b).unwrap();
+            wait_until("el hilo espera", || lock(&hub.normal.flow.0).waiting);
+            hub.clear(false, |_, _, _| true);
+            hub.flush();
+            hub.flush_wait();
+        }
+        let mut hub = CacheHub::new();
+        hub.open_profile(&d, false);
+        send(&mut hub, false, client(9), Call::Names, 1);
+        let mut got = Vec::new();
+        wait_until("names", || {
+            replies(&mut hub, &mut got);
+            !got.is_empty()
+        });
+        drop(hub);
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(got[0].1, Outcome::Names(vec![]), "el borrado pedido no se aplico");
+    }
+
+    /// Los turnos son por renderer: abrir muchos `ctx` no da mas turnos que a otra pestana.
+    #[test]
+    fn turnos_por_renderer() {
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let mut hub = CacheHub::new();
+        hub.open_store(Box::new(Gated { gate: gate.clone(), bodies: HashMap::new() }));
+        let a0 = Client { host: 1, page: 1, doc: 1, ctx: 0 };
+        let h = open_handle(&mut hub, false, a0);
+        send(&mut hub, false, a0, put_call(h, "https://a.example/x", vec![1; 1 << 20]), 2);
+        // El renderer 1 encola una llamada en cada uno de 8 ctx; el renderer 2, una.
+        for ctx in 1..9 {
+            send(&mut hub, false, Client { host: 1, page: 1, doc: 1, ctx }, Call::Names, 10 + ctx);
+        }
+        let b = Client { host: 2, page: 2, doc: 1, ctx: 0 };
+        send(&mut hub, false, b, Call::Names, 50);
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        let mut got = Vec::new();
+        wait_until("todas", || {
+            replies(&mut hub, &mut got);
+            got.len() == 10
+        });
+        let pos_b = got.iter().position(|(p, _)| *p == 2).unwrap();
+        assert!(pos_b <= 2, "el renderer 2 espera a todos los ctx del 1: {:?}", got.iter().map(|x| x.0).collect::<Vec<_>>());
+    }
+
+    /// Un borrado va detras de lo que se pidio antes: lo escrito justo antes tambien se borra.
+    #[test]
+    fn el_borrado_va_detras_de_lo_encolado() {
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let mut hub = CacheHub::new();
+        hub.open_store(Box::new(Gated { gate: gate.clone(), bodies: HashMap::new() }));
+        let c = client(1);
+        let h = open_handle(&mut hub, false, c);
+        // El hilo se queda en la primera escritura; la segunda y el borrado esperan detras.
+        send(&mut hub, false, c, put_call(h, "https://a.example/1", vec![1; 1024]), 2);
+        send(&mut hub, false, c, put_call(h, "https://a.example/2", vec![1; 1024]), 3);
+        hub.clear(false, |_, _, _| true);
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        send(
+            &mut hub,
+            false,
+            c,
+            Call::Match { target: rsm_cache_wire::Target::Handle(h), query: None, options: Default::default(), mode: rsm_cache_wire::Mode::All, skip: 0 },
+            4,
+        );
+        let mut got = Vec::new();
+        wait_until("respuestas", || {
+            replies(&mut hub, &mut got);
+            got.len() == 3
+        });
+        assert_eq!(got[2].1, Outcome::Entries { entries: vec![], more: false });
     }
 }

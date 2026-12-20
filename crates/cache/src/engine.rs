@@ -28,6 +28,8 @@ pub const INDEX_DECODE_OVERHEAD: u64 = ((8 + 4 * MAX_CACHES) * std::mem::size_of
 /// Bytes de cuerpos en memoria de las caches sin nombre (borradas con manejadores abiertos) de un
 /// perfil con disco: no se escriben en disco y se sueltan con el ultimo manejador.
 pub const MAX_RAM_BODIES: u64 = 256 << 20;
+/// Lo mismo, por sitio: un sitio no se queda con todo el de su perfil.
+pub const MAX_RAM_BODIES_SITE: u64 = 64 << 20;
 /// Manejadores abiertos por cliente como mucho.
 pub const MAX_HANDLES: usize = 10_000;
 /// Bytes de entradas por respuesta de consulta como mucho (el resto, en otra peticion con `skip`).
@@ -303,6 +305,7 @@ pub struct Engine {
     index_budget: u64,
     /// Tope de cuerpos en memoria de caches sin nombre (ver [`MAX_RAM_BODIES`]).
     ram_limit: u64,
+    ram_site_limit: u64,
 }
 
 impl Default for Engine {
@@ -352,6 +355,7 @@ impl Engine {
             evicted: HashMap::new(),
             index_budget: INDEX_DECODE_BUDGET,
             ram_limit: MAX_RAM_BODIES,
+            ram_site_limit: MAX_RAM_BODIES_SITE,
         }
     }
 
@@ -375,8 +379,10 @@ impl Engine {
     }
 
     /// Tope de cuerpos en memoria de caches sin nombre (por omision [`MAX_RAM_BODIES`]).
-    pub fn set_ram_bodies_limit(&mut self, bytes: u64) {
-        self.ram_limit = bytes;
+    /// y por sitio (por omision [`MAX_RAM_BODIES_SITE`]).
+    pub fn set_ram_bodies_limit(&mut self, total: u64, per_site: u64) {
+        self.ram_limit = total;
+        self.ram_site_limit = per_site;
     }
 
     /// Particiones cargadas en memoria.
@@ -752,9 +758,30 @@ impl Engine {
     /// nada abierto y no sean de `keep`, hasta bajar de `target` en total. Asi, llegar a la cuota
     /// total no hace fallar a todo el mundo ni deja ver por biseccion lo que usan otros.
     fn free_total(&mut self, target: u64, keep: &OriginKey, renderer: u32) -> bool {
-        loop {
+        let need = self.total_usage().saturating_sub(target);
+        if need == 0 {
+            return true;
+        }
+        // Un mismo sitio o un mismo renderer no puede vaciar a los demas: como mucho la mitad del
+        // total por hora. Se decide con lo que hace falta liberar, antes de mirar a las victimas,
+        // para que el resultado no diga cuanto ocupa ninguna; lo liberado de verdad se cobra
+        // despues.
+        let t = now();
+        let cap = self.quota.total / 2;
+        let who = [format!("sitio {}", site_of(&keep.1)), format!("renderer {renderer}")];
+        for w in &who {
+            let e = self.evicted.entry(w.clone()).or_insert((t, 0));
+            if t - e.0 >= EVICT_WINDOW {
+                *e = (t, 0);
+            }
+            if e.1 + need > cap {
+                return false;
+            }
+        }
+        let mut freed = 0;
+        let ok = loop {
             if self.total_usage() <= target {
-                return true;
+                break true;
             }
             let open: HashSet<OriginKey> = self.handles.values().map(|(p, _)| p.clone()).collect();
             let victim = self
@@ -763,25 +790,8 @@ impl Engine {
                 .filter(|(k, _)| *k != keep && !open.contains(*k))
                 .min_by_key(|(_, c)| (c.used, c.last_use))
                 .map(|(k, c)| (k.clone(), c.usage));
-            let Some((v, bytes)) = victim else { return false };
-            // Un mismo sitio o un mismo renderer no puede vaciar a los demas: como mucho la mitad
-            // del total por hora.
-            let t = now();
-            let cap = self.quota.total / 2;
-            for who in [format!("sitio {}", site_of(&keep.1)), format!("renderer {renderer}")] {
-                let w = self.evicted.entry(who).or_insert((t, 0));
-                if t - w.0 >= EVICT_WINDOW {
-                    *w = (t, 0);
-                }
-                if w.1 + bytes > cap {
-                    return false;
-                }
-            }
-            for who in [format!("sitio {}", site_of(&keep.1)), format!("renderer {renderer}")] {
-                if let Some(w) = self.evicted.get_mut(&who) {
-                    w.1 += bytes;
-                }
-            }
+            let Some((v, bytes)) = victim else { break false };
+            freed += bytes;
             self.parts.remove(&v);
             self.catalog.remove(&v);
             self.dirty.remove(&v);
@@ -791,7 +801,13 @@ impl Engine {
             if let Some(s) = &self.sink {
                 s(&v, 0);
             }
+        };
+        for w in &who {
+            if let Some(e) = self.evicted.get_mut(w) {
+                e.1 += freed;
+            }
         }
+        ok
     }
 
     /// Lote atomico (Service Workers, "Batch Cache Operations"): o se aplica entero o nada. Sin
@@ -890,7 +906,8 @@ impl Engine {
             let p = &self.parts[part];
             let over_index = p.entry_count() > MAX_PART_ENTRIES || p.meta() > MAX_INDEX_BYTES || p.cost() > self.index_budget;
             let ram_after: u64 = self.parts.values().map(Part::ram).sum();
-            if over_index || (in_store && ram_after > ram_before && ram_after > self.ram_limit) {
+            let site_ram = || self.parts.iter().filter(|(k, _)| site_of(&k.1) == site).map(|(_, p)| p.ram()).sum::<u64>();
+            if over_index || (in_store && ram_after > ram_before && (ram_after > self.ram_limit || site_ram() > self.ram_site_limit)) {
                 fail = Some(Failure::Quota);
             }
         }
@@ -944,12 +961,21 @@ impl Engine {
     }
 
     /// Borra los datos de las particiones que cumplen `pred` (sitio superior, origen, ultimo
-    /// cambio en segundos desde 1970), cargadas o solo en disco. Los manejadores abiertos siguen
+    /// cambio en segundos desde 1970), cargadas o solo en disco. Las que tienen el indice ilegible
+    /// se preguntan con sitio y origen vacios. Los manejadores abiertos siguen
     /// valiendo, sobre caches vacias y sin nombre que viven solo en memoria, y la particion estrena
     /// clave de relleno.
     pub fn clear(&mut self, pred: impl Fn(&str, &str, i64) -> bool) {
         let mut targets: Vec<OriginKey> = self.parts.iter().filter(|(k, p)| pred(&k.0, &k.1, p.modified)).map(|(k, _)| k.clone()).collect();
         if let Some(store) = self.store.as_mut() {
+            // Las que no se pueden atribuir a un sitio: solo con un borrado que no mira el sitio
+            // (borrar todo, o todo lo de un intervalo), que se pregunta con sitio y origen vacios.
+            for (name, m) in store.unreadable() {
+                if pred("", "", m) {
+                    store.remove_unreadable(&name);
+                }
+            }
+            self.broken.retain(|k| store.exists(k));
             for (k, m) in store.list() {
                 if !self.parts.contains_key(&k) && pred(&k.0, &k.1, m) {
                     store.remove(&k);

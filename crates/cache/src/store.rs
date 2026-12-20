@@ -64,6 +64,13 @@ pub trait Store: Send {
     fn free_space(&self) -> Option<u64> {
         None
     }
+    /// Carpetas de particiones que no se pueden atribuir (indice ilegible o sin indice): nombre y
+    /// fecha del indice (0 si no hay).
+    fn unreadable(&mut self) -> Vec<(String, i64)> {
+        Vec::new()
+    }
+    /// Borra una de las de [`Store::unreadable`].
+    fn remove_unreadable(&mut self, _name: &str) {}
 }
 
 /// Disco sellado.
@@ -260,6 +267,29 @@ impl Store for DiskStore {
             }
         }
         out
+    }
+
+    fn unreadable(&mut self) -> Vec<(String, i64)> {
+        let Ok(rd) = std::fs::read_dir(&self.root) else { return Vec::new() };
+        let mut out = Vec::new();
+        for d in rd.flatten() {
+            let p = d.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let ok = self.index_part(&p).is_some_and(|k| self.dir(&k) == p);
+            if !ok {
+                out.push((d.file_name().to_string_lossy().into_owned(), file_time(&p.join(INDEX)).unwrap_or(0)));
+            }
+        }
+        out
+    }
+
+    fn remove_unreadable(&mut self, name: &str) {
+        // Solo un nombre de carpeta de particion (hexadecimal), nunca una ruta.
+        if !name.is_empty() && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let _ = std::fs::remove_dir_all(self.root.join(name));
+        }
     }
 
     fn size(&self, part: Option<&OriginKey>) -> u64 {

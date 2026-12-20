@@ -602,7 +602,7 @@ fn cuerpos_de_caches_sin_nombre_en_memoria() {
     let d = dir("sinnombre");
     let a = part("https://a.example");
     let mut t = disk(&d);
-    t.e.set_ram_bodies_limit(10_000);
+    t.e.set_ram_bodies_limit(10_000, 10_000);
     let h = t.open(cl(1), &a, "c");
     t.put(cl(1), &a, h, "https://a.example/1", b"uno");
     t.e.flush();
@@ -737,5 +737,102 @@ fn desalojo_limitado_por_sitio() {
     // La primera vez desaloja una particion (unos 4 KB).
     assert_eq!(t.put(cl(9), &x, hx, "https://x.example/1", &[0; 5000]), Outcome::Batch(vec![true]));
     // La segunda pasaria de la mitad del total: falla en vez de seguir desalojando.
-    assert_eq!(t.put(cl(9), &x, hx, "https://x.example/2", &[0; 4000]), Outcome::Failed(Failure::Quota));
+    assert_eq!(t.put(cl(9), &x, hx, "https://x.example/2", &[0; 6000]), Outcome::Failed(Failure::Quota));
+    // Lo que se le niega no destruye nada.
+    for o in ["https://b.example", "https://c.example"] {
+        assert_eq!(t.call(cl(1), &part(o), Call::Names), Outcome::Names(vec![name("c")]), "{o}");
+    }
+}
+
+/// El tope de desalojo no dice cuanto ocupa la victima: con el mismo uso total, el resultado de
+/// un `put` que necesita desalojar es el mismo sea la victima grande o pequena.
+#[test]
+fn el_tope_de_desalojo_no_es_un_oraculo() {
+    let probe = |v: usize| {
+        let mut t = t();
+        t.e.set_quota(Quota { per_site: 1 << 30, total: 100_000 });
+        let fill = |t: &mut T, c: u64, o: &str, n: usize, release: bool| {
+            let p = part(o);
+            let h = t.open(cl(c), &p, "c");
+            let r = t.put(cl(c), &p, h, &format!("{o}/x"), &vec![0; n]);
+            if release {
+                t.e.handle(cl(c), &p, &Call::Release { handle: h }.encode(1)).unwrap();
+            }
+            r
+        };
+        fill(&mut t, 1, "https://x.atacante.example", 30_000, true);
+        fill(&mut t, 2, "https://victima.example", v, true);
+        fill(&mut t, 3, "https://f.relleno.example", 100_000 - (30_000 + v + 200) - 1_000, false);
+        fill(&mut t, 4, "https://sonda.example", 40_000, false)
+    };
+    assert_eq!(probe(15_000), probe(25_000));
+}
+
+/// Al cargar una particion se apunta su ultimo uso en disco.
+#[test]
+fn cargar_apunta_el_ultimo_uso() {
+    let d = dir("touch");
+    let a = part("https://a.example");
+    {
+        let mut t = disk(&d);
+        let h = t.open(cl(1), &a, "c");
+        t.put(cl(1), &a, h, "https://a.example/1", b"uno");
+        t.e.flush();
+    }
+    let used = dir_of(&d, "https://a.example").join("uso");
+    assert!(!used.exists());
+    let mut t = disk(&d);
+    t.e.usage(&a);
+    let m = std::fs::metadata(&used).unwrap().modified().unwrap();
+    assert!(m.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 >= super::engine::now() - 60);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// El tope de cuerpos en memoria de caches sin nombre tambien es por sitio.
+#[test]
+fn cuerpos_en_memoria_con_tope_por_sitio() {
+    let d = dir("ramsitio");
+    let mut t = disk(&d);
+    t.e.set_ram_bodies_limit(100_000, 10_000);
+    let mut hs = Vec::new();
+    for (i, o) in ["https://a.example", "https://sub.a.example", "https://b.example"].iter().enumerate() {
+        let p = part(o);
+        let h = t.open(cl(i as u64), &p, "c");
+        assert_eq!(t.call(cl(i as u64), &p, Call::Delete { name: name("c") }), Outcome::Bool(true));
+        hs.push((p, h));
+    }
+    let (pa, ha) = hs[0].clone();
+    let (ps, hsub) = hs[1].clone();
+    let (pb, hb) = hs[2].clone();
+    assert_eq!(t.put(cl(0), &pa, ha, "https://a.example/1", &[1; 6000]), Outcome::Batch(vec![true]));
+    // El mismo sitio (otro subdominio) ya no cabe; otro sitio si.
+    assert_eq!(t.put(cl(1), &ps, hsub, "https://sub.a.example/1", &[1; 6000]), Outcome::Failed(Failure::Quota));
+    assert_eq!(t.put(cl(2), &pb, hb, "https://b.example/1", &[1; 6000]), Outcome::Batch(vec![true]));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Borrar todo llega tambien a las particiones con el indice ilegible; un borrado de un sitio, no.
+#[test]
+fn borrar_todo_quita_las_ilegibles() {
+    let d = dir("ilegibles");
+    let a = part("https://a.example");
+    {
+        let mut t = disk(&d);
+        let h = t.open(cl(1), &a, "c");
+        t.put(cl(1), &a, h, "https://a.example/1", b"uno");
+        t.e.flush();
+    }
+    let da = dir_of(&d, "https://a.example");
+    let mut raw = std::fs::read(da.join("index")).unwrap();
+    raw[0] ^= 0xFF;
+    std::fs::write(da.join("index"), &raw).unwrap();
+    let mut t = disk(&d);
+    t.e.usage(&a);
+    t.e.clear(|_, o, _| o == "https://a.example");
+    assert!(da.exists(), "un borrado por sitio no sabe de quien es");
+    t.e.clear(|_, _, _| true);
+    assert!(!da.exists());
+    // Y la particion vuelve a poder usarse.
+    assert!(matches!(t.call(cl(2), &a, Call::Open { name: name("c") }), Outcome::Handle(_)));
+    let _ = std::fs::remove_dir_all(&d);
 }
