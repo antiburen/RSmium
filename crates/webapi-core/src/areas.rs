@@ -44,6 +44,9 @@ pub struct Areas {
     pub idb_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     /// `caches` y las interfaces de Cache Storage (solo en contexto seguro).
     pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// Llamadas de Cache Storage del worker `ctx`, que la ventana reenvia; y su final.
+    pub cache_relay: fn(&Cx, u32, Vec<u8>),
+    pub cache_relay_gone: fn(&Cx, u32),
     pub media_element: fn(Cls) -> Cls,
     pub media_video: fn(Cls) -> Cls,
     pub media_track_element: fn(Cls) -> Cls,
@@ -98,6 +101,8 @@ static SIN_AREAS: Areas = Areas {
     idb_is_global: |_| false,
     idb_install: |_, _| Ok(()),
     cache_install: |_, _| Ok(()),
+    cache_relay: |_, _, _| {},
+    cache_relay_gone: |_, _| {},
     media_element: |c| c,
     media_video: |c| c,
     media_track_element: |c| c,

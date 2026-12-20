@@ -26,7 +26,10 @@
   const run = f => new PromiseC(res => { res(f()); });
 
   // Codigos de `Outcome` en `cache.rs`.
-  const HANDLE = 0, BOOL = 1, NAMES = 2, ENTRIES = 3, BATCH = 4, FAILED = 5;
+  const HANDLE = 0, BOOL = 1, NAMES = 2, ENTRIES = 3, BATCH = 4, FAILED = 5, USAGE = 6;
+  // Lo que `estimate()` suma al uso como cuota: lo mismo que Chrome (10 GiB, tambien en incognito,
+  // para no delatarlo ni el tamano del disco).
+  const QUOTA_EXTRA = 10 * 1024 * 1024 * 1024;
   // Modos de consulta.
   const FIRST = 0, ALL = 1, KEYS = 2;
   // `rsm_cache_wire::MAX_BATCH`.
@@ -337,10 +340,45 @@
     }
   }
 
+  // `navigator.storage`: el uso de la particion (solo la suya) y la cuota de Chrome. Sin
+  // particion (origen opaco) rechaza con TypeError, como Chrome.
+  function storageAllowed(where) {
+    if (!N.allowed()) throw new TE(`Failed to execute '${where}' on 'StorageManager': Access to storage is not allowed in this context.`);
+  }
+  class StorageManager {
+    constructor(t) { illegal(t); }
+    estimate() {
+      return run(() => {
+        own(this, 'manager'); storageAllowed('estimate');
+        return then(call(id => { N.estimate(id); }), r => {
+          const idb = want(r, USAGE), cache = r[2], usage = idb + cache;
+          const usageDetails = {};
+          if (idb > 0) usageDetails.indexedDB = idb;
+          if (cache > 0) usageDetails.caches = cache;
+          return { quota: usage + QUOTA_EXTRA, usage, usageDetails };
+        });
+      });
+    }
+    // Sin permiso de almacenamiento persistente (como Chrome en un sitio sin interaccion).
+    persisted() {
+      return run(() => { own(this, 'manager'); storageAllowed('persisted'); return false; });
+    }
+    persist() {
+      return run(() => { own(this, 'manager'); storageAllowed('persist'); return false; });
+    }
+  }
+
   finish(Cache, 'Cache');
   finish(CacheStorage, 'CacheStorage');
+  // `persist()` solo existe en la ventana.
+  if (typeof g.WorkerGlobalScope === 'function') delete StorageManager.prototype.persist;
+  finish(StorageManager, 'StorageManager');
   const storage = new CacheStorage(KEY);
   bind(storage, { kind: 'storage' });
   dp(g, 'caches', { get() { return storage; }, enumerable: true, configurable: true });
+  const manager = new StorageManager(KEY);
+  bind(manager, { kind: 'manager' });
+  const nav = g.navigator, navP = nav !== null && typeof nav === 'object' ? O.getPrototypeOf(nav) : null;
+  if (navP !== null) dp(navP, 'storage', { get() { if (this !== nav) throw new TE('Illegal invocation'); return manager; }, enumerable: true, configurable: true });
   return { receive, broken: fail };
 })

@@ -12,7 +12,13 @@
 //! Lo que un renderer tiene pendiente con el navegador esta acotado ([`MAX_IN_FLIGHT`] bytes de
 //! llamadas sin respuesta, sumando sus documentos): lo que no cabe espera en la cola de su
 //! documento, en orden, hasta que lleguen respuestas. La cuenta es del hilo, que en un renderer es
-//! el de todas sus ventanas (los workers aun no tienen Cache Storage).
+//! el de todas sus ventanas. Los workers (en sus hilos) tienen su propia API y su propia cuenta,
+//! pero sus llamadas salen por la ventana que los creo ([`relay_up`]), que las cuenta con las suyas
+//! antes de enviarlas: el total del renderer nunca pasa del tope.
+//!
+//! `navigator.storage` (`StorageManager`) va por el mismo canal: `estimate()` pregunta al
+//! navegador el uso de la particion (IndexedDB y Cache Storage) y la cuota es la que da Chrome:
+//! el uso mas 10 GiB, la misma en incognito.
 
 use crate::bind::*;
 use crate::cx::{Cx, Res};
@@ -24,7 +30,7 @@ use rsm_cache_wire::{
 use rsm_idb::tlv::{Item, Stream, frame};
 use rsm_js::{Runtime, Value};
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::rc::{Rc, Weak};
 
 /// Respuestas que se entregan por tarea.
@@ -33,7 +39,7 @@ const REPLIES_PER_TASK: usize = 64;
 const COALESCE: usize = 64 << 10;
 
 /// Nombres globales que instalan la API la primera vez que se leen.
-const NAMES: &[&str] = &["caches", "CacheStorage", "Cache"];
+const NAMES: &[&str] = &["caches", "CacheStorage", "Cache", "StorageManager"];
 
 thread_local! {
     /// Bytes de llamadas enviadas al navegador y aun sin respuesta de las ventanas de este hilo
@@ -77,7 +83,27 @@ struct State {
     broken: Cell<bool>,
     /// Manejadores abiertos o pedidos y aun no soltados.
     handles: Cell<usize>,
+    /// Corrientes de los workers de esta ventana, por numero de worker.
+    relays: RefCell<HashMap<u32, Relay>>,
 }
+
+/// Llamadas de un worker que la ventana reenvia (cuentan en su [`State::in_flight`]).
+#[derive(Default)]
+struct Relay {
+    /// Trama del worker a medias.
+    up: Vec<u8>,
+    out: VecDeque<Out>,
+    sent: VecDeque<Sent>,
+    in_flight: usize,
+    /// Respuestas: cabecera de la trama en curso y bytes que quedan de ella.
+    head: Vec<u8>,
+    skip: usize,
+    /// Algo no cuadra: se deja de reenviar (el worker lo vera como falta de respuesta).
+    broken: bool,
+}
+
+/// Bytes del principio de una trama con los que se lee su identificador.
+const PEEK: usize = 14;
 
 impl Drop for State {
     fn drop(&mut self) {
@@ -113,7 +139,9 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
             "(function (install, names) { 'use strict'; const g = globalThis, dp = Object.defineProperty, p = Object.getPrototypeOf(g); if (p === null || p === Object.prototype) return;\
              for (let i = 0; i < names.length; i++) { const n = names[i];\
                dp(p, n, { get() { install(); return g[n]; }, set(v) { dp(g, n, { value: v, writable: true, configurable: true, enumerable: n === 'caches' }); },\
-                 enumerable: n === 'caches', configurable: true }); } })",
+                 enumerable: n === 'caches', configurable: true }); }\
+             const nav = g.navigator, np = nav !== null && typeof nav === 'object' ? Object.getPrototypeOf(nav) : null;\
+             if (np !== null) dp(np, 'storage', { get() { install(); return Reflect.get(np, 'storage', this); }, enumerable: true, configurable: true }); })",
             "rsm:cache-boot",
         )
         .map_err(|e| cx.jerr(e))?;
@@ -171,6 +199,15 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
             Box::new(|cx, rt, call| {
                 let id = id_of(cx, rt, call.arg(0))?;
                 push(cx, &Call::Names, Some(id), false);
+                Ok(Value::UNDEFINED)
+            }),
+        ),
+        (
+            "estimate",
+            1,
+            Box::new(|cx, rt, call| {
+                let id = id_of(cx, rt, call.arg(0))?;
+                push(cx, &Call::Estimate, Some(id), false);
                 Ok(Value::UNDEFINED)
             }),
         ),
@@ -347,9 +384,8 @@ fn response_type(ty: &str) -> Option<ResponseType> {
 fn wire_response(cx: &Cx, rt: &mut Runtime, v: Value, body: Value) -> Res<Response> {
     let Some(p) = crate::fetchobj::response_parts(cx, rt, v)? else { return Err(cx.type_error(rt, "Illegal invocation")) };
     let Some(kind) = response_type(&p.ty) else { return Err(cx.type_error(rt, "This response can not be stored.")) };
-    if kind.is_opaque() || kind == ResponseType::Error {
-        // Ni cuerpo, ni cabeceras, ni estado: la pagina no puede verlos.
-        return Ok(Response { kind, status: 0, status_text: String::new(), headers: Vec::new(), url_list: Vec::new(), body: Vec::new() });
+    if let Some(r) = hidden(kind) {
+        return Ok(r);
     }
     if p.status_text.len() > MAX_STATUS_TEXT {
         return Err(cx.type_error(rt, "The status text is too long to store."));
@@ -367,6 +403,19 @@ fn wire_response(cx: &Cx, rt: &mut Runtime, v: Value, body: Value) -> Res<Respon
         (true, true) => vec![p.url.clone(), p.url],
     };
     Ok(Response { kind, status: p.status.min(999), status_text: p.status_text, headers, url_list, body })
+}
+
+/// Lo que se guarda de una respuesta opaca o de error: ni cuerpo, ni cabeceras, ni estado (la
+/// pagina no puede verlos, y asi no los envia aunque los tuviera por dentro). `None` para las demas.
+fn hidden(kind: ResponseType) -> Option<Response> {
+    (kind.is_opaque() || kind == ResponseType::Error).then(|| Response {
+        kind,
+        status: 0,
+        status_text: String::new(),
+        headers: Vec::new(),
+        url_list: Vec::new(),
+        body: Vec::new(),
+    })
 }
 
 /// `batch(id, manejador, operaciones)`: cada una `[0, peticion, respuesta, cuerpo]` (`put`) o
@@ -492,6 +541,140 @@ pub fn after_task(cx: &Cx) {
     if !small.is_empty() {
         cx.host().cache_send(0, small);
     }
+    relay_send(cx, s);
+}
+
+/// Lo que cabe de los workers sale hacia el navegador, en orden por worker.
+fn relay_send(cx: &Cx, s: &State) {
+    let mut relays = s.relays.borrow_mut();
+    let mut ctxs: Vec<u32> = relays.keys().copied().collect();
+    ctxs.sort_unstable();
+    for ctx in ctxs {
+        let r = relays.get_mut(&ctx).expect("existe");
+        while let Some(head) = r.out.front() {
+            if !reserve(head.bytes.len()) {
+                block(cx);
+                return;
+            }
+            let o = r.out.pop_front().expect("hay cabeza");
+            let n = o.bytes.len();
+            s.in_flight.set(s.in_flight.get() + n);
+            r.in_flight += n;
+            r.sent.push_back(Sent { id: o.id, size: n, open: false });
+            cx.host().cache_send(ctx, o.bytes);
+        }
+    }
+}
+
+/// Llamadas del worker `ctx` (tramas completas o a medias): esperan su turno en la ventana.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn relay_up(cx: &Cx, ctx: u32, data: Vec<u8>) {
+    let s = state(cx);
+    {
+        let mut relays = s.relays.borrow_mut();
+        let r = relays.entry(ctx).or_default();
+        if r.broken {
+            return;
+        }
+        if r.up.is_empty() {
+            r.up = data
+        } else {
+            r.up.extend_from_slice(&data)
+        }
+        let mut pos = 0;
+        while let Some(h) = r.up.get(pos..pos + 4) {
+            let n = u32::from_le_bytes([h[0], h[1], h[2], h[3]]) as usize;
+            if !(PEEK..=MAX_CALL).contains(&n) {
+                r.broken = true;
+                break;
+            }
+            let Some(body) = r.up.get(pos + 4..pos + 4 + n) else { break };
+            let Some(id) = rsm_cache_wire::peek_call_id(body) else {
+                r.broken = true;
+                break;
+            };
+            r.out.push_back(Out { bytes: r.up[pos..pos + 4 + n].to_vec(), id: (id != 0).then_some(id), open: false });
+            pos += 4 + n;
+        }
+        if r.broken {
+            r.up = Vec::new();
+            r.out.clear();
+        } else {
+            r.up.drain(..pos);
+        }
+    }
+    // Sale al final de una tarea.
+    crate::eventloop::queue_task(cx, Box::new(|_, _| Ok(())));
+}
+
+/// Respuestas del navegador para el worker `ctx` (la ventana se las reenvia tal cual): se
+/// descuentan sus llamadas.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn relay_down(cx: &Cx, ctx: u32, mut data: &[u8]) {
+    let Some(s) = state_if(cx) else { return };
+    let mut relays = s.relays.borrow_mut();
+    let Some(r) = relays.get_mut(&ctx) else { return };
+    let mut freed = 0;
+    while !data.is_empty() && !r.broken {
+        if r.skip > 0 {
+            let k = r.skip.min(data.len());
+            r.skip -= k;
+            data = &data[k..];
+            continue;
+        }
+        let want = if r.head.len() < 4 { 4 } else { 4 + PEEK };
+        let k = (want - r.head.len()).min(data.len());
+        r.head.extend_from_slice(&data[..k]);
+        data = &data[k..];
+        if r.head.len() == 4 {
+            let n = u32::from_le_bytes([r.head[0], r.head[1], r.head[2], r.head[3]]) as usize;
+            if !(PEEK..=rsm_idb::tlv::MAX_FRAME).contains(&n) {
+                r.broken = true;
+            }
+        } else if r.head.len() == 4 + PEEK {
+            let n = u32::from_le_bytes([r.head[0], r.head[1], r.head[2], r.head[3]]) as usize;
+            let id = rsm_cache_wire::peek_reply_id(&r.head[4..]);
+            match id.and_then(|id| r.sent.iter().position(|x| x.id == Some(id))) {
+                Some(pos) => {
+                    for x in r.sent.drain(..=pos) {
+                        freed += x.size;
+                    }
+                }
+                None => r.broken = true,
+            }
+            r.skip = n - PEEK;
+            r.head.clear();
+        }
+    }
+    if r.broken {
+        // Lo pendiente de este worker ya no se puede contar con certeza: se suelta y no se
+        // reenvia nada mas suyo.
+        freed += r.sent.drain(..).map(|x| x.size).sum::<usize>();
+        r.out.clear();
+    }
+    if freed > 0 {
+        r.in_flight -= freed;
+        drop(relays);
+        IN_FLIGHT.with(|f| f.set(f.get() - freed));
+        s.in_flight.set(s.in_flight.get() - freed);
+        unblock();
+    }
+}
+
+/// El worker `ctx` termino: su cuenta se suelta y el navegador cierra su corriente.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn relay_gone(cx: &Cx, ctx: u32) {
+    let Some(s) = state_if(cx) else { return };
+    let Some(r) = s.relays.borrow_mut().remove(&ctx) else { return };
+    if r.in_flight > 0 {
+        IN_FLIGHT.with(|f| f.set(f.get() - r.in_flight));
+        s.in_flight.set(s.in_flight.get() - r.in_flight);
+        unblock();
+    }
+    // Fuera de la cuenta: el navegador la suelta en cuanto lo lee.
+    let mut b = Vec::new();
+    frame(&Call::Gone.encode(0), &mut b);
+    cx.host().cache_send(ctx, b);
 }
 
 /// Este documento espera sitio: se le avisara cuando otro lo libere.
@@ -682,6 +865,7 @@ fn reply_args(cx: &Cx, rt: &mut Runtime, r: Reply) -> Res<Vec<Value>> {
             };
             vec![id, n(5), rt.string(name)?, rt.string(msg)?]
         }
+        Outcome::Usage { idb, cache } => vec![id, n(6), Value::number(idb as f64), Value::number(cache as f64)],
     })
 }
 
@@ -712,6 +896,18 @@ fn cached_response(cx: &Cx, rt: &mut Runtime, p: Response) -> Res<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Las opacas y las de error se envian vacias; las demas, no por aqui.
+    #[test]
+    fn opacas_y_de_error_vacias() {
+        for kind in [ResponseType::Opaque, ResponseType::OpaqueRedirect, ResponseType::Error] {
+            let r = hidden(kind).expect("vacia");
+            assert_eq!((r.kind, r.status, r.status_text.len(), r.headers.len(), r.url_list.len(), r.body.len()), (kind, 0, 0, 0, 0, 0));
+        }
+        for kind in [ResponseType::Basic, ResponseType::Cors, ResponseType::Default] {
+            assert!(hidden(kind).is_none());
+        }
+    }
 
     /// `fits_decode` acepta exactamente lo que el navegador decodifica con su presupuesto.
     #[test]

@@ -16,6 +16,7 @@
 //! partir de lo que sabe del documento.
 
 use rsm_cache::{DiskStore, Engine, Quota, Store, site_of};
+use rsm_cache_wire::Call;
 use rsm_idb::disk::Cipher;
 use rsm_idb::tlv::{Item, Stream, frame};
 use rsm_idb::{Client, OriginKey};
@@ -126,6 +127,11 @@ impl SharedUsage {
         let mut u = lock(&self.0);
         alive.store(false, Ordering::Relaxed);
         *u = Usage::default();
+    }
+
+    /// IndexedDB de una particion (para `navigator.storage.estimate()`).
+    pub fn idb_of(&self, k: &OriginKey) -> u64 {
+        lock(&self.0).idb.get(k).map_or(0, |e| e.1)
     }
 
     /// IndexedDB del sitio (para Cache Storage).
@@ -406,8 +412,9 @@ fn run(mut engine: Engine, jobs: Receiver<Job>, out: Sender<Out>, memory: Arc<At
 impl Worker {
     fn start(mut engine: Engine, usage: &SharedUsage, wake: Arc<Mutex<Option<Wake>>>) -> Worker {
         let alive = Arc::new(AtomicBool::new(true));
-        let (u1, u2, a) = (usage.clone(), usage.clone(), alive.clone());
+        let (u1, u2, u3, a) = (usage.clone(), usage.clone(), usage.clone(), alive.clone());
         engine.set_other_usage(Box::new(move |site| u1.idb_of_site(site)));
+        engine.set_idb_usage(Box::new(move |k| u3.idb_of(k)));
         engine.set_usage_sink(Box::new(move |k, b| u2.set_cache_if(&a, k, b)));
         let (tx, jobs) = channel();
         let (out, rx) = channel();
@@ -566,9 +573,18 @@ impl CacheHub {
         }
         let s = self.streams.entry((incognito, client)).or_insert_with(|| ClientStream { st: Stream::default(), part: part.clone() });
         let before = s.st.pending();
-        let frames = s.st.push(data).map_err(|_| "Cache Storage: corriente mal formada".to_string())?;
+        let mut frames = s.st.push(data).map_err(|_| "Cache Storage: corriente mal formada".to_string())?;
         if frames.is_empty() {
             return Ok(());
+        }
+        // `Gone` (termino un worker) cierra la corriente: lo anterior se atiende o se descarta como
+        // al cerrarse una pagina, y su cuenta se suelta ya. Nada puede venir detras.
+        let gone = frames.iter().position(|f| f.list().is_some_and(|l| l.len() == 2) && matches!(Call::decode(f), Some((_, Call::Gone))));
+        if let Some(i) = gone {
+            if i + 1 != frames.len() || s.st.pending() > 0 {
+                return Err("Cache Storage: llamadas detras de Gone".into());
+            }
+            frames.truncate(i);
         }
         // Bytes de las llamadas completas: lo que habia a medias, lo nuevo y lo que queda.
         let size = before + data.len() - s.st.pending();
@@ -586,6 +602,9 @@ impl CacheHub {
         let n = frames.len();
         for (i, f) in frames.into_iter().enumerate() {
             w.send(Job::Handle(client, part.clone(), f, if i + 1 == n { size } else { 0 }));
+        }
+        if gone.is_some() {
+            self.gone(|c| *c == client);
         }
         Ok(())
     }
@@ -682,7 +701,7 @@ impl CacheHub {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsm_cache_wire::{BatchOp, Call, Outcome, Reply, Request, Response, ResponseType};
+    use rsm_cache_wire::{BatchOp, Outcome, Reply, Request, Response, ResponseType};
     use std::collections::HashSet;
     use std::sync::Condvar;
     use std::time::Instant;
@@ -977,6 +996,27 @@ mod tests {
         });
         assert_eq!(got[1], (2, Outcome::Batch(vec![true])));
         assert_eq!(hub.normal.queued(1), 0);
+    }
+
+    /// `Gone` (un worker que termino) cierra su corriente en el acto y suelta sus caches; lo que
+    /// llegue detras en la misma corriente es una violacion.
+    #[test]
+    fn gone_cierra_la_corriente_de_un_worker() {
+        let mut hub = CacheHub::new();
+        let w = Client { host: 1, page: 1, doc: 1, ctx: 3 };
+        let h = open_handle(&mut hub, false, w);
+        send(&mut hub, false, w, Call::Gone, 0);
+        assert!(hub.streams.is_empty());
+        assert_eq!(hub.normal.queued(1), 0);
+        // Su manejador ya no existe: usarlo (como haria otro contexto con ese numero) expulsa.
+        send(&mut hub, false, w, Call::Release { handle: h }, 0);
+        wait_until("violacion", || hub.messages().into_iter().any(|(_, r)| matches!(r, Err(e) if e.contains("manejador"))));
+        // Una llamada detras de `Gone` en el mismo envio.
+        let mut b = Vec::new();
+        frame(&Call::Gone.encode(0), &mut b);
+        frame(&Call::Names.encode(9), &mut b);
+        let part: OriginKey = ("https://a.example".into(), "https://a.example".into());
+        assert!(hub.receive(false, Client { ctx: 4, ..w }, &part, &b).is_err());
     }
 
     /// Bytes a medias, corrientes y llamadas sin respuesta se cuentan por renderer, no por `ctx`.

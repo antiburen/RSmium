@@ -163,6 +163,7 @@ ScriptPolicy:: fn set_enabled(&mut self, permissions: &mut Vec<(String, u32)>, e
 ScriptPolicy:: fn set_site(&mut self, permissions: &mut Vec<(String, u32)>, host: &str, allow: bool)
 ScriptPolicy:: fn visited(&mut self, from: &DocContext, url: &Url)
 SharedUsage:: fn cache_of_site(&self, origin: &str) -> u64
+SharedUsage:: fn idb_of(&self, k: &OriginKey) -> u64
 SharedUsage:: fn idb_of_site(&self, site: &str) -> u64
 SharedUsage:: fn replace_idb(&self, all: Vec<(OriginKey, u64)>)
 SharedUsage:: fn set_idb(&self, k: &OriginKey, bytes: u64)

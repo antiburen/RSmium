@@ -651,11 +651,14 @@ impl Window {
             crate::worker::idb_to_worker(&self.cx, ctx, data);
         }
     }
-    /// Respuestas de Cache Storage del navegador (ver [`Host::cache_send`]). Solo la ventana
-    /// (`ctx` 0) usa Cache Storage por ahora.
+    /// Respuestas de Cache Storage del navegador (ver [`Host::cache_send`]): `ctx` 0 es esta
+    /// ventana; otro, el worker con ese numero (la ventana descuenta lo que le reenvio).
     pub fn cache_message(&mut self, ctx: u32, data: &[u8]) {
         if ctx == 0 {
             rsm_webapi_cache::receive(&self.cx, data);
+        } else {
+            rsm_webapi_cache::relay_down(&self.cx, ctx, data);
+            crate::worker::cache_to_worker(&self.cx, ctx, data);
         }
     }
     /// Mensaje de otra ventana para un puerto que esta aqui (ver [`Host::port_message`]).
@@ -801,6 +804,8 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     idb_is_global: crate::idb::is_global,
     idb_install: crate::idb::install,
     cache_install: rsm_webapi_cache::install,
+    cache_relay: rsm_webapi_cache::relay_up,
+    cache_relay_gone: rsm_webapi_cache::relay_gone,
     media_element: crate::media::element,
     media_video: crate::media::video,
     media_track_element: crate::media::track_element,

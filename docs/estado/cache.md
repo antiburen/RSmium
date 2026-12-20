@@ -2,17 +2,31 @@
 
 **Resumen:** `caches` y `Cache` (Service Workers, seccion de Cache), en construccion por pasos. Hecho: el motor del
 navegador (`rsm-cache`), el formato de los mensajes (`rsm-cache-wire`), el disco, el broker y la API en la ventana
-(`rsm-webapi-cache`), con WPT y una prueba de extremo a extremo con procesos. Falta: `caches` en los workers y
-`navigator.storage.estimate()`.
+(`rsm-webapi-cache`) y en los workers dedicados, y `navigator.storage` (`estimate`, `persisted`, `persist`), con WPT
+y pruebas de extremo a extremo con procesos.
 
 Pruebas: `crates/webapi/tests/cache.rs` (la ventana con el motor en el mismo hilo), WPT de
 `service-workers/cache-storage` por el motor (`crates/engine/tests/wpt.rs`, con el motor de Cache Storage en el
-proceso; minimo en `pruebas/minimos.txt`: 144 de 306, todas las de ventana salvo las que dependen de otras areas) y
+proceso; minimos en `pruebas/minimos.txt`), WPT de `storage` (los de `navigator.storage`) y
 `crates/browser/tests/cache_pagina.rs` (renderer en sandbox: guardar, reiniciar, leer, aislamiento por origen e
-incognito y borrado de datos del sitio). Los WPT que fallan: las variantes de worker (sin `caches` en workers), las
-que necesitan service worker, marcos aislados o cookies en el servidor de pruebas, y tres de otras areas: `Request.url`
-pierde el fragmento, `request.text()` sin cuerpo marca la peticion como usada y `response.body.getReader()` no falla
-tras consumir el cuerpo.
+incognito, borrado de datos del sitio, un worker y `estimate`). Los WPT que fallan: los que necesitan service worker,
+marcos aislados, `storageBuckets`, `navigator.permissions` o cookies en el servidor de pruebas; los de IndexedDB en
+`estimate` (el arnes del motor no atiende IndexedDB); y tres de otras areas: `Request.url` pierde el fragmento,
+`request.text()` sin cuerpo marca la peticion como usada y `response.body.getReader()` no falla tras consumir el
+cuerpo.
+
+Workers: tienen la misma API (y `navigator.storage`, sin `persist`, como en Chrome), con su propia cuenta de bytes
+sin respuesta, pero sus llamadas salen por la ventana que los creo, que las cuenta con las suyas antes de enviarlas
+(lee el identificador de cada llamada y de cada respuesta sin decodificarlas): el total del renderer no pasa del tope
+aunque haya varios workers. Al terminar un worker, la ventana suelta su cuenta y envia `Gone`, con lo que el navegador
+cierra su corriente y sus caches en el acto (lo que venga detras en esa corriente expulsa al renderer).
+
+`navigator.storage` (`[SecureContext]`): `estimate()` pregunta al navegador por el mismo canal; el motor de Cache
+Storage responde con el uso de la particion que fija el navegador (el de Cache Storage, con el relleno de las opacas,
+y el de IndexedDB que le pasa el broker), nunca el de otras. La cuota es la que anuncia Chrome (`CalculateReportedQuota`
+en `quota_manager_impl.cc`): el uso mas 10 GiB, igual en incognito, asi que no delata el modo ni el tamano del disco.
+`usageDetails` lleva `indexedDB` y `caches` solo si no son cero. `persisted()` y `persist()` dan `false`. Sin
+particion (origen opaco, o el documento inicial en blanco de un marco) rechazan con `TypeError`.
 
 API en la pagina (`rsm-webapi-cache`, en JavaScript sobre primitivas de Rust): `caches` (`CacheStorage`: `match`,
 `has`, `open`, `delete`, `keys`) y `Cache` (`match`, `matchAll`, `add`, `addAll`, `put`, `delete`, `keys`), solo en
@@ -68,7 +82,11 @@ hora (se decide con lo que hace falta liberar, no con lo que ocupa la victima, p
 hasta 14.431 KiB fijo por URL y particion.
 
 ## No soportado (por ahora)
-- `caches` en los workers (dedicados): aun no; la cuenta de bytes sin respuesta es del hilo de las ventanas.
+- `SharedWorker` y service workers no existen todavia; `navigator.storage.getDirectory()` (OPFS) y `storageBuckets`
+  tampoco.
+- En el documento inicial en blanco de un marco, `caches` y `navigator.storage` fallan (Chrome los atiende con la
+  particion de quien lo contiene).
+- Chrome, con discos de menos de 10 GiB, anuncia el disco redondeado; aqui siempre 10 GiB.
 - `addAll` no cancela las demas peticiones de red cuando una falla (se descartan sus respuestas).
 - La lista de URL de una respuesta guardada solo conserva la ultima y si hubo redireccion (`url` y `redirected`).
 - Una respuesta sin cuerpo (`body` nulo) se guarda sin leerla (no queda usada), pero vuelve con cuerpo vacio, salvo
@@ -82,4 +100,4 @@ hasta 14.431 KiB fijo por URL y particion.
 - Un solo hilo por perfil: los turnos reparten entre pestanas, pero una lectura enorme ocupa el hilo mientras dura.
 - El cuerpo de las respuestas opacas no se guarda (el renderer tampoco lo recibe nunca): sin service workers, la pagina no
   puede usarlo. `match` devuelve una respuesta opaca vacia.
-- `navigator.storage.persist()` dara `false`.
+- `navigator.storage.persist()` da siempre `false` (no hay permiso de almacenamiento persistente).

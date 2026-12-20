@@ -354,7 +354,7 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
     crate::canvas::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     setup_global(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     (crate::areas::areas().idb_install)(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
-    // En los workers, aun no (ver docs/estado/cache.md).
+    // En los workers, en `worker::setup_scope` (con el prototipo del global ya cambiado).
     if !worker {
         (crate::areas::areas().cache_install)(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     }
