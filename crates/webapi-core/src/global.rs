@@ -26,6 +26,9 @@ pub struct WindowOptions {
     /// Tiempo maximo de cada tarea (script, temporizador, evento...): un script
     /// colgado se corta al superarlo.
     pub task_time_limit: Duration,
+    /// Reloj con el que se mide `task_time_limit` (el anfitrion da el tiempo de CPU del hilo:
+    /// lo que el hilo pasa sin turno o esperando una respuesta no cuenta). Sin el, reloj de pared.
+    pub budget_clock: Option<rsm_js::BudgetClock>,
     /// Cabeceras `Content-Security-Policy` del documento. (Las de solo aviso, con
     /// `Window::add_csp_report_only`.)
     pub csp: Vec<String>,
@@ -57,6 +60,7 @@ impl Default for WindowOptions {
             languages: vec!["en-US".into(), "en".into()],
             limits: Limits { heap_bytes: 256 << 20, ..Limits::default() },
             task_time_limit: Duration::from_secs(10),
+            budget_clock: None,
             csp: Vec::new(),
             cookies_allowed: true,
             time_origin: 0.0,

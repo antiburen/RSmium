@@ -46,6 +46,9 @@ impl Window {
         crate::areas::install(AREAS);
         let mut rt = Runtime::new(o.limits.clone());
         rt.set_time_budget(Some(o.task_time_limit));
+        if let Some(clock) = o.budget_clock {
+            rt.set_budget_clock(clock);
+        }
         // Nombres del lenguaje en el global, para quitar despues lo que no existe en un worker.
         let before = match worker {
             Some(_) => crate::worker::global_names(&mut rt).map_err(|e| e.to_string())?,

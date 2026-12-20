@@ -96,6 +96,7 @@ Runtime:: fn remove_realm(&mut self, realm: RealmId) -> bool
 Runtime:: fn root(&mut self, v: Value) -> Rooted
 Runtime:: fn run_microtasks(&mut self) -> Result<(), JsError>
 Runtime:: fn run_prepared(&mut self, p: Prepared) -> Result<Value, crate::JsError>
+Runtime:: fn set_budget_clock(&mut self, clock: BudgetClock)
 Runtime:: fn set_default_locale(&mut self, tag: &str)
 Runtime:: fn set_dynamic_import_hook(&mut self, f: impl Fn(&mut Runtime, DynamicImport) + 'static)
 Runtime:: fn set_emulates_undefined(&mut self, v: Value)
@@ -176,6 +177,7 @@ api: struct RealmId(pub(crate) u16, pub(crate) u16)
 api: struct Rooted
 api: struct WasmLoan
 api: struct WasmLoans
+api: type BudgetClock = fn() -> Option<Duration>
 api: type HostResult = Result<Value, Value>
 eval: fn compile_threads() -> bool
 eval: fn set_compile_thread_init(f: Box<dyn Fn() + Send + Sync>)
@@ -218,7 +220,7 @@ runtime: Limits.stack_values: usize
 runtime: const MAX_REALMS: usize
 runtime: struct Limits
 runtime: struct Runtime
-use api::{ CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType, WasmLoan, WasmLoans }
+use api::{ BudgetClock, CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType, WasmLoan, WasmLoans }
 use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_compile}
 use modules::{DynamicImport, ModuleId, ModuleRequest}
 use runtime::{Limits, MAX_REALMS, Runtime}

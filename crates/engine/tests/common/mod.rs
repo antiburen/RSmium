@@ -427,6 +427,8 @@ impl Test {
             cookies_allowed: true,
             heap_bytes: 64 << 20,
             task_time: Duration::from_secs(2),
+            // Como en el renderer: el presupuesto cuenta CPU del hilo (regla 9).
+            budget_clock: Some(|| rsm_sys::process::current_thread_cpu_time().ok()),
             time_origin_ms: 1_700_000_000_000.0,
             budget: Default::default(),
             canvas_noise: true,

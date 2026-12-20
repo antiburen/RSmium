@@ -319,7 +319,10 @@ pub fn window_with(html: &str, opts: WindowOptions) -> (Window, Rc<Shared>) {
 }
 
 /// Como [`window_with`], con el estado del `Host` ya preparado.
-pub fn window_with_shared(html: &str, opts: WindowOptions, shared: Rc<Shared>) -> (Window, Rc<Shared>) {
+pub fn window_with_shared(html: &str, mut opts: WindowOptions, shared: Rc<Shared>) -> (Window, Rc<Shared>) {
+    // Como en el renderer: el presupuesto de cada tarea cuenta CPU del hilo (regla 9), no lo que
+    // la prueba pasa sin turno con el equipo cargado.
+    opts.budget_clock.get_or_insert(|| rsm_sys::process::current_thread_cpu_time().ok());
     let mut parser = rsm_html::Parser::new(rsm_html::ParserOptions::default());
     parser.feed_str(html);
     parser.finish();

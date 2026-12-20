@@ -11,5 +11,9 @@ rsm-js-base.workspace = true
 rsm-js-syntax.workspace = true
 rsm-js-compiler.workspace = true
 
+[dev-dependencies]
+# Solo para medir el presupuesto de las pruebas con el tiempo de CPU del hilo.
+rsm-sys.workspace = true
+
 [lints]
 workspace = true

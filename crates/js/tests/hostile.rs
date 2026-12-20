@@ -366,3 +366,35 @@ fn fuzz_de_integrados() {
         rt.collect_garbage();
     }
 }
+
+/// Con reloj de presupuesto (el anfitrion da el tiempo de CPU del hilo), lo que el hilo pasa
+/// esperando no cuenta: un script que espera mas que su presupuesto (sin turno en un equipo
+/// cargado, o a una respuesta sincrona) no se corta; uno que trabaja de mas, si.
+#[test]
+fn presupuesto_con_reloj_cuenta_trabajo_y_no_espera() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CPU_MS: AtomicU64 = AtomicU64::new(0);
+    let mut rt = Runtime::new(Limits::default());
+    rt.set_time_budget(Some(Duration::from_millis(100)));
+    rt.set_budget_clock(|| Some(Duration::from_millis(CPU_MS.load(Ordering::Relaxed))));
+    // Espera 300 ms de pared sin gastar del reloj del presupuesto.
+    rt.register_function("espera", 0, |_, _| {
+        std::thread::sleep(Duration::from_millis(300));
+        Ok(rsm_js::Value::UNDEFINED)
+    });
+    let r = rt.eval("espera(); let n = 0; for (let i = 0; i < 200000; i++) n++; n", "t.js");
+    assert!(r.is_ok(), "la espera conto como trabajo: {:?}", r.err().map(|e| e.to_string()));
+    // El reloj avanza (trabajo): el mismo bucle sin fin se corta.
+    rt.register_function("gasta", 0, |_, _| {
+        CPU_MS.fetch_add(1000, Ordering::Relaxed);
+        Ok(rsm_js::Value::UNDEFINED)
+    });
+    let e = rt.eval("gasta(); for (;;) {}", "t.js").unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Timeout);
+    // Un reloj que no se puede leer no deja el script sin limite: manda el de pared.
+    let mut rt = Runtime::new(Limits::default());
+    rt.set_time_budget(Some(Duration::from_millis(100)));
+    rt.set_budget_clock(|| None);
+    let e = rt.eval("for (;;) {}", "t.js").unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Timeout);
+}

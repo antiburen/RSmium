@@ -115,6 +115,7 @@ dependencies = [
  "rsm-js",
  "rsm-layout",
  "rsm-media",
+ "rsm-sys",
  "rsm-text",
  "rsm-url",
  "rsm-webapi",
@@ -192,6 +193,7 @@ dependencies = [
  "rsm-js-base",
  "rsm-js-compiler",
  "rsm-js-syntax",
+ "rsm-sys",
 ]
 
 [[package]]
