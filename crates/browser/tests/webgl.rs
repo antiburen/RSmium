@@ -116,6 +116,14 @@ impl Outcome {
         img.rgba.as_chunks::<4>().0.iter().filter(|p| p[0] > 240 && p[1] < 16 && p[2] < 16).count()
     }
 
+    /// Lo que dejo el guion para diagnosticar un fallo: consola, informe y registro de la prueba.
+    fn diagnosis(&self) -> String {
+        ["informe.txt", "consola.txt", "prueba.log"]
+            .iter()
+            .map(|f| format!("== {f}\n{}", std::fs::read_to_string(self.dir.join(f)).unwrap_or_default()))
+            .collect()
+    }
+
     fn titles(&self) -> Vec<String> {
         std::fs::read_to_string(self.dir.join("titulos.txt")).unwrap_or_default().lines().map(str::to_string).collect()
     }
@@ -202,14 +210,17 @@ fn without_gpu_webgl_does_not_exist() {
         return;
     }
     let port = server();
-    let s = format!("navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo webgl: 60\ntitulo titulos.txt\nsalir\n");
+    // Si la pagina no deja su titulo, el informe dice en que estado quedo cada pestana.
+    let s = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo webgl: 60\ntitulo titulos.txt\nconsola consola.txt\ninforme informe.txt\nsalir\n"
+    );
     let o = run("sin-gpu", &s, None, true);
     assert_eq!(o.code, 0);
-    assert_eq!(o.titles(), vec!["webgl:sin-interfaz".to_string()]);
+    assert_eq!(o.titles(), vec!["webgl:sin-interfaz".to_string()], "en {:?}\n{}", o.elapsed, o.diagnosis());
     // Proceso de GPU sin dispositivo (o en la lista de bloqueo): tampoco.
     let o = run("sin-dispositivo", &format!("esperar_gpu\n{s}"), Some("sin-gpu"), false);
     assert_eq!(o.code, 0);
-    assert_eq!(o.titles(), vec!["webgl:sin-interfaz".to_string()]);
+    assert_eq!(o.titles(), vec!["webgl:sin-interfaz".to_string()], "en {:?}\n{}", o.elapsed, o.diagnosis());
 }
 
 /// WebGL 2 esta activo por defecto; `--sin-webgl2` lo quita (contexto e interfaces).

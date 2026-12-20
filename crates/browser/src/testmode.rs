@@ -305,11 +305,24 @@ impl Runner {
                 "informe" => {
                     let path = self.path(rest);
                     let t = app.s.first_paint.map_or(-1.0, |d| d.as_secs_f64() * 1000.0);
-                    let _ = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(path)
-                        .and_then(|mut f| writeln!(f, "primer fotograma: {t:.1} ms desde el inicio del proceso"));
+                    // Y el estado de cada pestana de la ventana (para diagnosticar una prueba que no acaba).
+                    let mut out = format!("primer fotograma: {t:.1} ms desde el inicio del proceso\n");
+                    for (i, tb) in app.windows[w].tabs.iter().enumerate() {
+                        out += &format!(
+                            "pestana {i}: vista={:?} cargando={} colgada={} pagina={:?} navegando={} dialogo={} permiso={} progreso={:.2} desde_carga={:?} titulo={:?}\n",
+                            tb.view,
+                            tb.loading,
+                            tb.hung,
+                            tb.page,
+                            tb.nav.is_some(),
+                            tb.dialog.is_some(),
+                            tb.permission.is_some(),
+                            tb.progress,
+                            tb.load_start.elapsed(),
+                            tb.title()
+                        );
+                    }
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(out.as_bytes()));
                 }
                 "gpu" => {
                     // Estado del proceso de GPU y como presenta cada ventana.
