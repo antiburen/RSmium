@@ -4,9 +4,10 @@
 //! Interno de rsm-webapi: el nucleo lo llama por sus enganches (`areas`) y la fachada lo registra.
 
 // Modulos del nucleo con sus rutas de siempre (`crate::cx`...).
-use rsm_webapi_core::{bind, blank, cx, eventloop, events, exc, limits, net, page};
+use rsm_webapi_core::{bind, blank, cx, eventloop, events, exc, limits, net, obj, page};
 use rsm_webapi_host::host;
 
 mod cache;
+mod fetchobj;
 
 pub use cache::{after_task, busy, install, receive, set_in_flight_limit_for_tests};

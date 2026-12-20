@@ -44,6 +44,7 @@ ResponseType:: fn is_opaque(self) -> bool
 ResponseType::Basic
 ResponseType::Cors
 ResponseType::Default
+ResponseType::Error
 ResponseType::Opaque
 ResponseType::OpaqueRedirect
 Target::Handle(u32)

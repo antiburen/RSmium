@@ -69,7 +69,7 @@ crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host 
 # Capa 7: motor de paginas (nunca net ni el protocolo: no conoce procesos ni red; ver `prohibido`). No depende
 # de sys directamente, pero lo alcanza por rsm-webapi-core -> rsm-crypto -> rsm-sys: pendiente de partir
 # rsm-sys (docs/DIVISION-DE-CRATES.md).
-crate rsm-engine     7  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media rsm-canvas rsm-anim rsm-editing dev:rsm-webgl-gpu
+crate rsm-engine     7  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media rsm-canvas rsm-anim rsm-editing dev:rsm-webgl-gpu dev:rsm-cache dev:rsm-idb
 
 # Capa 7 (con el motor): broker (ver `prohibido`).
 crate rsm-host       7  rsm-sys rsm-url rsm-encoding rsm-net rsm-protocol rsm-media rsm-idb rsm-cache rsm-cache-wire rsm-gfx rsm-text rsm-webgl rsm-webapi rsm-strings rsm-profile rsm-mediaproc rsm-gpuproc

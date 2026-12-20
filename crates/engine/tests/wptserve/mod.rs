@@ -407,6 +407,16 @@ impl Server {
         let query = req.url.query().filter(|q| !q.is_empty()).map_or_else(|| "NO".to_string(), str::to_string);
         let mut r = Reply::ok(Vec::new());
         match (dir, name) {
+            ("/service-workers/cache-storage/resources/", "fetch-status.py") => {
+                r = Reply::new(q("status").and_then(|c| c.parse().ok()).unwrap_or(200), "");
+            }
+            // Sin la cookie que sustituye la cabecera (este servidor no guarda cookies).
+            ("/service-workers/cache-storage/resources/", "vary.py") => {
+                if let Some(v) = q("vary").filter(|v| !v.is_empty()) {
+                    r.add("Vary", v);
+                }
+                r.body = b"vary response".to_vec();
+            }
             ("/fetch/api/resources/" | "/xhr/resources/", "status.py") => {
                 let code = q("code").and_then(|c| c.parse().ok()).unwrap_or(200);
                 r = Reply::new(code, &q("text").unwrap_or_else(|| "OMG".into()));

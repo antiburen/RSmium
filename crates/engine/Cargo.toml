@@ -25,6 +25,9 @@ rsm-editing.workspace = true
 [dev-dependencies]
 # Solo la suite de Khronos de WebGL (tests/webgl_cts.rs): un ejecutor WARP en el proceso.
 rsm-webgl-gpu.workspace = true
+# Cache Storage del navegador en el proceso para web-platform-tests (tests/wpt.rs).
+rsm-cache.workspace = true
+rsm-idb.workspace = true
 
 [lints]
 workspace = true

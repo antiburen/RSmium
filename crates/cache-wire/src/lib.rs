@@ -58,6 +58,8 @@ pub enum ResponseType {
     Default,
     Opaque,
     OpaqueRedirect,
+    /// `Response.error()`: sin estado, cabeceras ni cuerpo.
+    Error,
 }
 
 impl ResponseType {
@@ -68,6 +70,7 @@ impl ResponseType {
             ResponseType::Default => 2,
             ResponseType::Opaque => 3,
             ResponseType::OpaqueRedirect => 4,
+            ResponseType::Error => 5,
         }
     }
 
@@ -78,6 +81,7 @@ impl ResponseType {
             2 => ResponseType::Default,
             3 => ResponseType::Opaque,
             4 => ResponseType::OpaqueRedirect,
+            5 => ResponseType::Error,
             _ => return None,
         })
     }

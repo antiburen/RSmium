@@ -620,13 +620,6 @@ net: ResponseData.status_text: String
 net: ResponseData.ty: String
 net: ResponseData.url: String
 net: ResponseData.used: bool
-net: ResponseParts.headers: Vec<(String, String)>
-net: ResponseParts.redirected: bool
-net: ResponseParts.status: u16
-net: ResponseParts.status_text: String
-net: ResponseParts.ty: String
-net: ResponseParts.unusable: bool
-net: ResponseParts.url: String
 net: XhrData.body: Vec<u8>
 net: XhrData.error: bool
 net: XhrData.headers: HeadersData
@@ -646,20 +639,15 @@ net: XhrData.url: String
 net: XhrData.with_credentials: bool
 net: enum Body
 net: enum Guard
-net: fn cached_request(cx: &Cx, rt: &mut Runtime, url: &str, method: &str, headers: Vec<(String, String)>) -> HostResult
-net: fn cached_response(cx: &Cx, rt: &mut Runtime, parts: ResponseParts, body: Option<Vec<u8>>) -> HostResult
 net: fn on_blocked(cx: &Cx, rt: &mut Runtime, id: RequestId, blocked: &str) -> Res<()>
 net: fn on_data(cx: &Cx, rt: &mut Runtime, id: RequestId, bytes: &[u8]) -> Res<()>
 net: fn on_finished(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<()>
 net: fn on_response(cx: &Cx, rt: &mut Runtime, id: RequestId, head: &ResponseHead) -> Res<()>
-net: fn request_parts(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<(String, String, Vec<(String, String)>)>>
-net: fn response_parts(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<ResponseParts>>
 net: struct HeadersData
 net: struct Inflight
 net: struct NetState
 net: struct RequestData
 net: struct ResponseData
-net: struct ResponseParts
 net: struct XhrData
 obj: AttrData.local: Atom
 obj: AttrData.namespace: Option<Atom>

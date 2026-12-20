@@ -105,12 +105,14 @@ name = "rsm-engine"
 version = "0.1.0"
 dependencies = [
  "rsm-anim",
+ "rsm-cache",
  "rsm-canvas",
  "rsm-css",
  "rsm-dom",
  "rsm-editing",
  "rsm-gfx",
  "rsm-html",
+ "rsm-idb",
  "rsm-image",
  "rsm-js",
  "rsm-layout",

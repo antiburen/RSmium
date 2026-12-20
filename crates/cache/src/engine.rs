@@ -824,7 +824,9 @@ impl Engine {
         // en `memory()`, con tope, y se sueltan con el ultimo manejador).
         let persist = in_store && cache.named;
         let mut undo: Vec<Undo> = Vec::new();
-        let mut added: Vec<Request> = Vec::new();
+        // Lo anadido en el lote, con las cabeceras de su respuesta: el estandar compara con el
+        // `Vary` de la entrada anterior (Batch Cache Operations, con Query Cache sobre lo anadido).
+        let mut added: Vec<(Request, Response)> = Vec::new();
         let mut written: Vec<u64> = Vec::new();
         let mut grow: i64 = 0;
         let mut results = Vec::with_capacity(ops.len());
@@ -832,7 +834,7 @@ impl Engine {
         for op in ops {
             match op {
                 BatchOp::Delete(req, o) => {
-                    if added.iter().any(|a| matches(&req, a, None, &o)) {
+                    if added.iter().any(|(a, r)| matches(&req, a, Some(r), &o)) {
                         fail = Some(Failure::InvalidState);
                         break;
                     }
@@ -847,7 +849,7 @@ impl Engine {
                 }
                 BatchOp::Put(req, mut resp) => {
                     let o = Options::default();
-                    if added.iter().any(|a| matches(&req, a, None, &o)) {
+                    if added.iter().any(|(a, r)| matches(&req, a, Some(r), &o)) {
                         fail = Some(Failure::InvalidState);
                         break;
                     }
@@ -887,7 +889,16 @@ impl Engine {
                         written.push(body_id);
                         resp.body = Vec::new();
                     }
-                    added.push(req.clone());
+                    // Sin copiar el cuerpo: solo cuentan las cabeceras (`Vary`).
+                    let head = Response {
+                        kind: resp.kind,
+                        status: resp.status,
+                        status_text: String::new(),
+                        headers: resp.headers.clone(),
+                        url_list: Vec::new(),
+                        body: Vec::new(),
+                    };
+                    added.push((req.clone(), head));
                     let e = Entry { req, resp, padding: pad, body_id, body_len };
                     grow += e.size() as i64;
                     let seq = cache.insert(e);

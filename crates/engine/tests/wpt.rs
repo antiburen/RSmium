@@ -142,10 +142,41 @@ struct Served {
     requests: usize,
     sockets: usize,
     endless: Vec<(rsm_engine::host::RequestId, wptserve::Endless)>,
+    cache: CacheSide,
+}
+
+/// Cache Storage del "navegador": el motor de verdad, en memoria, con la particion del documento.
+#[derive(Default)]
+struct CacheSide {
+    engine: Option<rsm_cache::Engine>,
+    stream: rsm_idb::tlv::Stream,
+}
+
+/// Atiende la corriente de Cache Storage del documento. Lo que un renderer correcto no manda
+/// (el navegador lo expulsaria) hace fallar el archivo.
+fn serve_cache(t: &mut Test, side: &mut CacheSide) -> usize {
+    let msgs = std::mem::take(&mut t.host.cache);
+    let mut n = 0;
+    let origin = rsm_url::Url::parse(&t.host.doc_url).map(|u| u.origin().serialize()).unwrap_or_default();
+    let part = (origin.clone(), origin);
+    for (ctx, data) in msgs {
+        assert_eq!(ctx, 0, "Cache Storage solo en la ventana");
+        let frames = side.stream.push(&data).expect("corriente de Cache Storage valida");
+        for f in frames {
+            n += 1;
+            let e = side.engine.get_or_insert_with(rsm_cache::Engine::new);
+            let client = rsm_idb::Client { host: 1, page: 1, doc: 1, ctx: 0 };
+            if let Some(r) = e.handle(client, &part, &f).expect("llamada de Cache Storage valida") {
+                let mut out = Vec::new();
+                rsm_idb::tlv::frame(&r, &mut out);
+                t.page.cache_message(&mut t.host, 0, &out);
+            }
+        }
+    }
+    n
 }
 
 fn serve(t: &mut Test, server: &wptserve::Server, served: &mut Served) -> usize {
-    let mut n = 0;
     // Las respuestas sin fin acaban cuando la pagina las corta o cuando se pide cerrarlas.
     let mut still = Vec::new();
     for (id, e) in std::mem::take(&mut served.endless) {
@@ -159,6 +190,7 @@ fn serve(t: &mut Test, server: &wptserve::Server, served: &mut Served) -> usize 
         }
     }
     served.endless = still;
+    let mut n = serve_cache(t, &mut served.cache);
     // Solo lo pedido hasta ahora: una pagina que pide otra cosa al recibir cada respuesta (un bucle
     // de `await fetch`) no puede dejar al arnes atendiendola sin fin dentro de esta llamada.
     let pending = t.host.requests.len();
@@ -240,7 +272,11 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
     }
     let url = format!("{origin}{url_path}");
     let (mut h, body) = match html {
-        Some(page) => (head(&url, "text/html; charset=utf-8"), page.as_bytes().to_vec()),
+        Some(page) => {
+            // La pagina generada tambien se puede pedir por red (`fetch(location.href)`).
+            t.resource(&url, "text/html; charset=utf-8", page.as_bytes());
+            (head(&url, "text/html; charset=utf-8"), page.as_bytes().to_vec())
+        }
         None => {
             // La pagina misma, con su tipo, su `.headers` y su `.sub.`, como la serviria wptserve.
             let Ok(u) = rsm_url::Url::parse(&url) else { return (0, 0, "url invalida".into()) };

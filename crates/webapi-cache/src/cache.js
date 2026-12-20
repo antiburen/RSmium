@@ -150,7 +150,7 @@
     if (info[0] === 206) throw new TE(`Failed to execute '${where}' on 'Cache': Partial response (status code 206) is unsupported`);
     if (info[2]) throw new TE(`Failed to execute '${where}' on 'Cache': Vary header contains *`);
     if (info[1]) throw new TE(`Failed to execute '${where}' on 'Cache': Response body is already used`);
-    return info[3];
+    return info;
   }
   function checkRequest(r, where) {
     if (!N.httpUrl(r)) throw new TE(`Failed to execute '${where}' on 'Cache': Request scheme '${schemeOf(r)}' is unsupported`);
@@ -166,7 +166,9 @@
     const bodies = nil();
     let left = resps.length, done = null, failed = null;
     const all = new PromiseC((res, rej) => { done = res; failed = rej; });
+    // Sin cuerpo no se lee nada (la respuesta no queda usada).
     for (let i = 0; i < resps.length; i++) {
+      if (N.respInfo(resps[i])[4]) { bodies[i] = null; if (--left === 0) done(); continue; }
       then(apply(abF, resps[i], []), b => { bodies[i] = b; if (--left === 0) done(); }, e => failed(e));
     }
     const sent = then(all, () => call(id => {
@@ -273,7 +275,8 @@
     let left = reqs.length, done = null, failed = null;
     const all = new PromiseC((res, rej) => { done = res; failed = rej; });
     for (let i = 0; i < reqs.length; i++) {
-      then(apply(fetchF, g, [reqs[i]]), r => {
+      // Se pide una copia, como el estandar: la peticion de la pagina no queda usada.
+      then(apply(fetchF, g, [new RequestC(reqs[i])]), r => {
         try { checkResponse(r, where, true); } catch (e) { failed(e); return; }
         resps[i] = r;
         if (--left === 0) done();

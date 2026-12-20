@@ -143,12 +143,12 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
                 Ok(Value::boolean(!o.is_opaque() && !crate::blank::is_blank_frame(cx)))
             }),
         ),
-        ("isRequest", 1, Box::new(|cx, rt, call| Ok(Value::boolean(crate::net::request_parts(cx, rt, call.arg(0))?.is_some())))),
-        ("isResponse", 1, Box::new(|cx, rt, call| Ok(Value::boolean(crate::net::response_parts(cx, rt, call.arg(0))?.is_some())))),
+        ("isRequest", 1, Box::new(|cx, rt, call| Ok(Value::boolean(crate::fetchobj::request_parts(cx, rt, call.arg(0))?.is_some())))),
+        ("isResponse", 1, Box::new(|cx, rt, call| Ok(Value::boolean(crate::fetchobj::response_parts(cx, rt, call.arg(0))?.is_some())))),
         (
             "method",
             1,
-            Box::new(|cx, rt, call| match crate::net::request_parts(cx, rt, call.arg(0))? {
+            Box::new(|cx, rt, call| match crate::fetchobj::request_parts(cx, rt, call.arg(0))? {
                 Some((_, m, _)) => Ok(rt.string(&m)?),
                 None => Ok(Value::UNDEFINED),
             }),
@@ -156,7 +156,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         (
             "httpUrl",
             1,
-            Box::new(|cx, rt, call| match crate::net::request_parts(cx, rt, call.arg(0))? {
+            Box::new(|cx, rt, call| match crate::fetchobj::request_parts(cx, rt, call.arg(0))? {
                 Some((u, _, _)) => Ok(Value::boolean(is_http(&u))),
                 None => Ok(Value::FALSE),
             }),
@@ -280,7 +280,7 @@ fn header_err(cx: &Cx, rt: &mut Runtime, (name, msg): (&str, &str)) -> Value {
 /// Peticion de una entrada o consulta. `Ok(None)` si su URL no es http(s) (no puede estar en
 /// ninguna cache).
 fn wire_request(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<Request>> {
-    let Some((url, method, headers)) = crate::net::request_parts(cx, rt, v)? else {
+    let Some((url, method, headers)) = crate::fetchobj::request_parts(cx, rt, v)? else {
         return Err(cx.type_error(rt, "Illegal invocation"));
     };
     if !is_http(&url) {
@@ -296,12 +296,12 @@ fn wire_request(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<Request>> {
     }
 }
 
-/// `respInfo(respuesta)`: `[estado, cuerpo inservible, Vary con *, tipo]`.
+/// `respInfo(respuesta)`: `[estado, cuerpo inservible, Vary con *, tipo, sin cuerpo]`.
 fn resp_info(cx: &Rc<Cx>, rt: &mut Runtime, call: &rsm_js::CallInfo) -> Res<Value> {
-    let Some(p) = crate::net::response_parts(cx, rt, call.arg(0))? else { return Err(cx.type_error(rt, "Illegal invocation")) };
+    let Some(p) = crate::fetchobj::response_parts(cx, rt, call.arg(0))? else { return Err(cx.type_error(rt, "Illegal invocation")) };
     let vary_star = p.headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("vary")).any(|(_, v)| v.split(',').any(|x| x.trim() == "*"));
     let ty = rt.string(&p.ty)?;
-    Ok(rt.array(&[Value::number(f64::from(p.status)), Value::boolean(p.unusable), Value::boolean(vary_star), ty])?)
+    Ok(rt.array(&[Value::number(f64::from(p.status)), Value::boolean(p.unusable), Value::boolean(vary_star), ty, Value::boolean(p.null_body)])?)
 }
 
 /// `query(id, manejador o -1, nombre de cache, peticion o null, ignoreSearch, ignoreMethod,
@@ -338,15 +338,16 @@ fn response_type(ty: &str) -> Option<ResponseType> {
         "default" => ResponseType::Default,
         "opaque" => ResponseType::Opaque,
         "opaqueredirect" => ResponseType::OpaqueRedirect,
+        "error" => ResponseType::Error,
         _ => return None,
     })
 }
 
 /// Respuesta de una entrada, con el cuerpo ya leido por el JavaScript.
 fn wire_response(cx: &Cx, rt: &mut Runtime, v: Value, body: Value) -> Res<Response> {
-    let Some(p) = crate::net::response_parts(cx, rt, v)? else { return Err(cx.type_error(rt, "Illegal invocation")) };
-    let Some(kind) = response_type(&p.ty) else { return Err(cx.type_error(rt, "A network error response can not be stored.")) };
-    if kind.is_opaque() {
+    let Some(p) = crate::fetchobj::response_parts(cx, rt, v)? else { return Err(cx.type_error(rt, "Illegal invocation")) };
+    let Some(kind) = response_type(&p.ty) else { return Err(cx.type_error(rt, "This response can not be stored.")) };
+    if kind.is_opaque() || kind == ResponseType::Error {
         // Ni cuerpo, ni cabeceras, ni estado: la pagina no puede verlos.
         return Ok(Response { kind, status: 0, status_text: String::new(), headers: Vec::new(), url_list: Vec::new(), body: Vec::new() });
     }
@@ -650,7 +651,7 @@ fn reply_args(cx: &Cx, rt: &mut Runtime, r: Reply) -> Res<Vec<Value>> {
             let mut vals = Vec::with_capacity(entries.len());
             let mut keep = Vec::with_capacity(entries.len() * 3);
             for (q, resp) in entries {
-                let rq = crate::net::cached_request(cx, rt, &q.url, &q.method, q.headers)?;
+                let rq = crate::fetchobj::cached_request(cx, rt, &q.url, &q.method, q.headers)?;
                 keep.push(rt.root(rq));
                 let rs = match resp {
                     Some(p) => {
@@ -692,9 +693,10 @@ fn cached_response(cx: &Cx, rt: &mut Runtime, p: Response) -> Res<Value> {
         ResponseType::Default => "default",
         ResponseType::Opaque => "opaque",
         ResponseType::OpaqueRedirect => "opaqueredirect",
+        ResponseType::Error => "error",
     };
-    let null_body = p.kind.is_opaque() || (p.body.is_empty() && matches!(p.status, 101 | 103 | 204 | 205 | 304));
-    let parts = crate::net::ResponseParts {
+    let null_body = p.kind.is_opaque() || p.kind == ResponseType::Error || (p.body.is_empty() && matches!(p.status, 101 | 103 | 204 | 205 | 304));
+    let parts = crate::fetchobj::ResponseParts {
         status: p.status,
         status_text: p.status_text,
         ty: ty.into(),
@@ -702,6 +704,7 @@ fn cached_response(cx: &Cx, rt: &mut Runtime, p: Response) -> Res<Value> {
         redirected: p.url_list.len() > 1,
         headers: p.headers,
         unusable: false,
+        null_body,
     };
-    crate::net::cached_response(cx, rt, parts, (!null_body).then_some(p.body))
+    crate::fetchobj::cached_response(cx, rt, parts, (!null_body).then_some(p.body))
 }

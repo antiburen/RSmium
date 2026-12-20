@@ -2,8 +2,17 @@
 
 **Resumen:** `caches` y `Cache` (Service Workers, seccion de Cache), en construccion por pasos. Hecho: el motor del
 navegador (`rsm-cache`), el formato de los mensajes (`rsm-cache-wire`), el disco, el broker y la API en la ventana
-(`rsm-webapi-cache`). Falta: los WPT, `caches` en los workers, `navigator.storage.estimate()` y las pruebas de
-extremo a extremo con procesos.
+(`rsm-webapi-cache`), con WPT y una prueba de extremo a extremo con procesos. Falta: `caches` en los workers y
+`navigator.storage.estimate()`.
+
+Pruebas: `crates/webapi/tests/cache.rs` (la ventana con el motor en el mismo hilo), WPT de
+`service-workers/cache-storage` por el motor (`crates/engine/tests/wpt.rs`, con el motor de Cache Storage en el
+proceso; minimo en `pruebas/minimos.txt`: 144 de 306, todas las de ventana salvo las que dependen de otras areas) y
+`crates/browser/tests/cache_pagina.rs` (renderer en sandbox: guardar, reiniciar, leer, aislamiento por origen e
+incognito y borrado de datos del sitio). Los WPT que fallan: las variantes de worker (sin `caches` en workers), las
+que necesitan service worker, marcos aislados o cookies en el servidor de pruebas, y tres de otras areas: `Request.url`
+pierde el fragmento, `request.text()` sin cuerpo marca la peticion como usada y `response.body.getReader()` no falla
+tras consumir el cuerpo.
 
 API en la pagina (`rsm-webapi-cache`, en JavaScript sobre primitivas de Rust): `caches` (`CacheStorage`: `match`,
 `has`, `open`, `delete`, `keys`) y `Cache` (`match`, `matchAll`, `add`, `addAll`, `put`, `delete`, `keys`), solo en
@@ -62,7 +71,8 @@ hasta 14.431 KiB fijo por URL y particion.
 - `caches` en los workers (dedicados): aun no; la cuenta de bytes sin respuesta es del hilo de las ventanas.
 - `addAll` no cancela las demas peticiones de red cuando una falla (se descartan sus respuestas).
 - La lista de URL de una respuesta guardada solo conserva la ultima y si hubo redireccion (`url` y `redirected`).
-- Una respuesta sin cuerpo (`body` nulo) se guarda como cuerpo vacio, salvo con estados sin cuerpo (204, 304...).
+- Una respuesta sin cuerpo (`body` nulo) se guarda sin leerla (no queda usada), pero vuelve con cuerpo vacio, salvo
+  con estados sin cuerpo (204, 304...). `Response.error()` se guarda y vuelve como tal.
 - El tamano de los cuerpos que se pueden guardar lo limita tambien la memoria de JavaScript de la pagina (256 MiB):
   el cuerpo se lee entero antes de enviarlo.
 - Cuerpos de mas de 128 MiB por entrada, y lotes (`addAll`) de mas de `MAX_CALL` en total.
