@@ -418,6 +418,11 @@ impl EngineHost for PageCtx {
             self.out.push(ToBrowser::Idb { page: self.id, doc: self.doc, ctx, data: Bytes(c.to_vec()) });
         }
     }
+    fn cache(&mut self, ctx: u32, data: Vec<u8>) {
+        for c in data.chunks(limits::MAX_CACHE_CHUNK) {
+            self.out.push(ToBrowser::Cache { page: self.id, doc: self.doc, ctx, data: Bytes(c.to_vec()) });
+        }
+    }
     fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
         if data.len() <= limits::MAX_MESSAGE && !target_origin.is_empty() && target_origin.len() <= limits::MAX_ORIGIN {
             self.out.push(ToBrowser::PostMessage { page: self.id, doc: self.doc, target, target_origin: target_origin.into(), data: Bytes(data), ports });
@@ -556,8 +561,6 @@ impl Process {
                 return true;
             }
             T::Init { .. } | T::FontData { .. } | T::Gl { .. } => return true,
-            // Cache Storage aun no tiene API en la pagina (paso 3): nada que entregar.
-            T::Cache { .. } => return true,
             T::Environment { reduced_motion, time_zone, languages } => {
                 self.environment = Arc::new(Environment { reduced_motion: *reduced_motion, time_zone: time_zone.clone(), languages: languages.clone() });
                 for p in self.pages.values_mut() {
@@ -646,6 +649,7 @@ impl Process {
             | T::FrameMessage { page, .. }
             | T::PortMessage { page, .. }
             | T::Idb { page, .. }
+            | T::Cache { page, .. }
             | T::FrameRendered { page, .. }
             | T::WsOpened { page, .. }
             | T::WsMessage { page, .. }
@@ -728,6 +732,7 @@ impl Process {
             T::FrameMessage { doc, source, origin, data, ports, .. } if doc == h.doc => e.frame_message(h, source, &origin, &data.0, &ports),
             T::PortMessage { doc, port, data, ports, .. } if doc == h.doc => e.port_message(h, port, &data.0, &ports),
             T::Idb { doc, ctx, data, .. } if doc == h.doc => e.idb_message(h, ctx, &data.0),
+            T::Cache { doc, ctx, data, .. } if doc == h.doc => e.cache_message(h, ctx, &data.0),
             T::FrameRendered { rendered, .. } => e.set_rendered(h, rendered),
             T::AutofillFill { doc, field, values, .. } if doc == h.doc => e.autofill(h, field, &values),
             T::ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, .. } => {

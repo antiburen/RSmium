@@ -80,6 +80,8 @@ pub use host::*;
 pub use idb::{extract as idb_extract, extractor as idb_extractor, injector as idb_injector};
 pub use input::{Modifiers, MouseData, TrustedEvent};
 pub use message::{MAX_MESSAGE_PORTS, validate as validate_message};
+#[doc(hidden)] // solo para pruebas
+pub use rsm_webapi_cache::set_in_flight_limit_for_tests as cache_in_flight_limit_for_tests;
 pub use rsm_webapi_host::csp::redirect_allowed as csp_redirect_allowed;
 pub use rsm_webapi_host::csp::{
     CONNECT as CSP_CONNECT, FONT as CSP_FONT, IMG as CSP_IMG, MEDIA as CSP_MEDIA, SCRIPT as CSP_SCRIPT, STYLE as CSP_STYLE, STYLE_ATTR as CSP_STYLE_ATTR,

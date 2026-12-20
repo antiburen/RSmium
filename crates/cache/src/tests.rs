@@ -155,6 +155,39 @@ fn lotes_atomicos_y_estado_invalido() {
     assert_eq!(t.e.usage(&p), 0);
 }
 
+/// Dentro de un lote, dos `put` de la misma URL solo chocan si la peticion posterior coincide con la
+/// anterior segun el `Vary` de la respuesta anterior (como Batch Cache Operations).
+#[test]
+fn lote_duplicado_segun_vary_de_la_anterior() {
+    let mut t = t();
+    let (c, p) = (cl(1), part("https://a.example"));
+    let h = t.open(c, &p, "c");
+    let req = |shape: &str, size: &str| {
+        let mut r = rq("https://a.example/v");
+        r.headers = vec![("x-shape".into(), shape.into()), ("x-size".into(), size.into())];
+        r
+    };
+    let resp = |vary: &str| {
+        let mut r = rs(b"x");
+        r.headers.push(("vary".into(), vary.into()));
+        r
+    };
+    // Difieren en la cabecera que nombra el Vary de la primera: se guardan las dos.
+    let r = t.call(
+        c,
+        &p,
+        Call::Batch { handle: h, ops: vec![BatchOp::Put(req("circle", "big"), resp("x-shape")), BatchOp::Put(req("square", "big"), resp("x-size"))] },
+    );
+    assert_eq!(r, Outcome::Batch(vec![true, true]));
+    // En el otro orden, segun el Vary de la primera (x-size) son la misma: InvalidStateError.
+    let r = t.call(
+        c,
+        &p,
+        Call::Batch { handle: h, ops: vec![BatchOp::Put(req("square", "big"), resp("x-size")), BatchOp::Put(req("circle", "big"), resp("x-shape"))] },
+    );
+    assert_eq!(r, Outcome::Failed(Failure::InvalidState));
+}
+
 #[test]
 fn cuotas_por_sitio() {
     let mut t = t();

@@ -1,8 +1,33 @@
 # Cache Storage
 
 **Resumen:** `caches` y `Cache` (Service Workers, seccion de Cache), en construccion por pasos. Hecho: el motor del
-navegador (`rsm-cache`), el formato de los mensajes (`rsm-cache-wire`), el disco y el broker. Falta: la API en la
-pagina, `navigator.storage.estimate()` y las pruebas de extremo a extremo de la API.
+navegador (`rsm-cache`), el formato de los mensajes (`rsm-cache-wire`), el disco, el broker y la API en la ventana
+(`rsm-webapi-cache`), con WPT y una prueba de extremo a extremo con procesos. Falta: `caches` en los workers y
+`navigator.storage.estimate()`.
+
+Pruebas: `crates/webapi/tests/cache.rs` (la ventana con el motor en el mismo hilo), WPT de
+`service-workers/cache-storage` por el motor (`crates/engine/tests/wpt.rs`, con el motor de Cache Storage en el
+proceso; minimo en `pruebas/minimos.txt`: 144 de 306, todas las de ventana salvo las que dependen de otras areas) y
+`crates/browser/tests/cache_pagina.rs` (renderer en sandbox: guardar, reiniciar, leer, aislamiento por origen e
+incognito y borrado de datos del sitio). Los WPT que fallan: las variantes de worker (sin `caches` en workers), las
+que necesitan service worker, marcos aislados o cookies en el servidor de pruebas, y tres de otras areas: `Request.url`
+pierde el fragmento, `request.text()` sin cuerpo marca la peticion como usada y `response.body.getReader()` no falla
+tras consumir el cuerpo.
+
+API en la pagina (`rsm-webapi-cache`, en JavaScript sobre primitivas de Rust): `caches` (`CacheStorage`: `match`,
+`has`, `open`, `delete`, `keys`) y `Cache` (`match`, `matchAll`, `add`, `addAll`, `put`, `delete`, `keys`), solo en
+contexto seguro (`[SecureContext]`: en una pagina http no existen) y con origen no opaco (si no, `SecurityError` sin
+llegar al navegador). La particion la pone el navegador. `put` y `addAll` comprueban como el estandar (http(s) y GET,
+206, `Vary: *`, cuerpo ya usado; `addAll`, ademas, estado 2xx) y leen el cuerpo, que queda usado; `match` y `keys`
+devuelven `Response` y `Request` con cabeceras inmutables y los arrays congelados; las consultas grandes se piden por
+paginas. Lo que el navegador no acepta se rechaza en la pagina antes de enviarlo: cuerpos de mas de 128 MiB,
+lotes de mas de 1000 operaciones o de mas de `MAX_CALL` bytes, mas de 256 cabeceras o 64 KiB de cabeceras
+(`QuotaExceededError`), nombres de cache de mas de 1024 unidades (`TypeError`) y mas de 10.000 `Cache` abiertos por
+documento (`QuotaExceededError`; se sueltan cuando la pagina los deja de tener, con un `FinalizationRegistry`). Los
+bytes de llamadas sin respuesta de las ventanas de un renderer no pasan de `MAX_IN_FLIGHT`: lo que no cabe espera en
+la cola de su documento, en orden. Una respuesta ilegible del navegador (o a una peticion que no se hizo) rechaza lo
+pendiente con `UnknownError` y deja Cache Storage sin funcionar en esa pagina. Las llamadas pendientes impiden la
+cache de ida y vuelta.
 
 Broker y disco: los mensajes `Cache` del protocolo (area 400) van al motor del perfil de la pagina con la particion que
 fija el navegador (la misma que IndexedDB); un mensaje mal formado, un manejador ajeno o de otro documento expulsan al
@@ -43,7 +68,13 @@ hora (se decide con lo que hace falta liberar, no con lo que ocupa la victima, p
 hasta 14.431 KiB fijo por URL y particion.
 
 ## No soportado (por ahora)
-- Todo lo que necesita el broker y la pagina: aun no hay `caches` en JavaScript.
+- `caches` en los workers (dedicados): aun no; la cuenta de bytes sin respuesta es del hilo de las ventanas.
+- `addAll` no cancela las demas peticiones de red cuando una falla (se descartan sus respuestas).
+- La lista de URL de una respuesta guardada solo conserva la ultima y si hubo redireccion (`url` y `redirected`).
+- Una respuesta sin cuerpo (`body` nulo) se guarda sin leerla (no queda usada), pero vuelve con cuerpo vacio, salvo
+  con estados sin cuerpo (204, 304...). `Response.error()` se guarda y vuelve como tal.
+- El tamano de los cuerpos que se pueden guardar lo limita tambien la memoria de JavaScript de la pagina (256 MiB):
+  el cuerpo se lee entero antes de enviarlo.
 - Cuerpos de mas de 128 MiB por entrada, y lotes (`addAll`) de mas de `MAX_CALL` en total.
 - El indice de una particion se guarda entero en cada cambio (con el tope de arriba), no por partes.
 - Un mismo renderer con muchos sitios registrables distintos (`*.github.io`) puede ocupar varias cuotas de sitio; el

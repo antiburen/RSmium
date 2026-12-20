@@ -44,6 +44,7 @@ ResponseType:: fn is_opaque(self) -> bool
 ResponseType::Basic
 ResponseType::Cors
 ResponseType::Default
+ResponseType::Error
 ResponseType::Opaque
 ResponseType::OpaqueRedirect
 Target::Handle(u32)
@@ -51,6 +52,7 @@ Target::Storage { cache_name: Option<Vec<u16>> },
 const MAX_BATCH: usize
 const MAX_BODY: usize
 const MAX_CALL: usize
+const MAX_HANDLES: usize
 const MAX_HEADERS: usize
 const MAX_HEADER_BYTES: usize
 const MAX_IN_FLIGHT: usize

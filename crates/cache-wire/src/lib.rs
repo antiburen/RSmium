@@ -32,6 +32,9 @@ pub const MAX_RESULTS: usize = 1000;
 /// [`MAX_BODY`] con su peticion y sus cabeceras). Un lote mayor no se manda: el renderer lo
 /// rechaza antes (`QuotaExceededError`), y el navegador expulsa al que lo manda.
 pub const MAX_CALL: usize = MAX_BODY + (16 << 20);
+/// `Cache` abiertos (manejadores sin soltar) por documento o worker como mucho: el renderer no
+/// abre mas (`QuotaExceededError`), y el navegador expulsa al que lo hace.
+pub const MAX_HANDLES: usize = 10_000;
 /// Bytes de llamadas sin respuesta de un renderer como mucho (sumando sus documentos y workers):
 /// el renderer espera respuestas antes de mandar mas; pasarse expulsa.
 pub const MAX_IN_FLIGHT: usize = 2 * MAX_CALL;
@@ -55,6 +58,8 @@ pub enum ResponseType {
     Default,
     Opaque,
     OpaqueRedirect,
+    /// `Response.error()`: sin estado, cabeceras ni cuerpo.
+    Error,
 }
 
 impl ResponseType {
@@ -65,6 +70,7 @@ impl ResponseType {
             ResponseType::Default => 2,
             ResponseType::Opaque => 3,
             ResponseType::OpaqueRedirect => 4,
+            ResponseType::Error => 5,
         }
     }
 
@@ -75,6 +81,7 @@ impl ResponseType {
             2 => ResponseType::Default,
             3 => ResponseType::Opaque,
             4 => ResponseType::OpaqueRedirect,
+            5 => ResponseType::Error,
             _ => return None,
         })
     }

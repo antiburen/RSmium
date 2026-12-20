@@ -92,6 +92,8 @@ pub struct Fake {
     /// Listas de `media-src` con las que se abrio cada reproductor (por la URL).
     pub media_csp: Vec<(String, Vec<Vec<String>>)>,
     pub players: player::Players,
+    /// Corrientes de Cache Storage enviadas: (contexto, bytes); las atiende quien use el anfitrion.
+    pub cache: Vec<(u32, Vec<u8>)>,
 }
 
 impl Fake {
@@ -243,6 +245,9 @@ impl Host for Fake {
     }
     fn port_close(&mut self, port: u64) {
         self.port_closed.push(port);
+    }
+    fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
+        self.cache.push((ctx, data));
     }
     fn frame_rendered(&mut self, key: u32, rendered: bool) {
         self.frame_rendered.push((key, rendered));
