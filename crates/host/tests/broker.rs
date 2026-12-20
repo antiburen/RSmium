@@ -286,7 +286,7 @@ fn through_pump(ct: &'static str, body: &'static [u8]) -> (String, Vec<u8>, Opti
     let page: p::PageId = 1;
     // El canal sigue vivo hasta leerlo todo (al cerrarlo se pierde lo que quede en cola).
     let sender = chan.clone();
-    let pumping = std::thread::spawn(move || rsm_host::host::broker::pump(client().fetch(req), sender, page, 7, None));
+    let pumping = std::thread::spawn(move || rsm_host::host::broker::pump(client().fetch(req), sender, page, 7, None, None));
     let (mut class, mut got) = (None, Vec::new());
     let error;
     loop {
@@ -369,7 +369,7 @@ fn blocked_download_is_cancelled() {
     let (a, b) = rsm_sys::ipc::Channel::pair().unwrap();
     let chan = std::sync::Arc::new(a.spawn(|_| {}).unwrap());
     let sender = chan.clone();
-    let pumping = std::thread::spawn(move || rsm_host::host::broker::pump(client().fetch(req), sender, 1, 9, None));
+    let pumping = std::thread::spawn(move || rsm_host::host::broker::pump(client().fetch(req), sender, 1, 9, None, None));
     let mut seen = Vec::new();
     loop {
         let m = p::ToRenderer::decode(&b.recv().unwrap()).unwrap();

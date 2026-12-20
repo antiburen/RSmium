@@ -1405,6 +1405,7 @@ impl Doc {
             body: None,
             cache: CacheMode::Default,
             redirect: RedirectMode::Follow,
+            worker: 0,
         }
     }
 

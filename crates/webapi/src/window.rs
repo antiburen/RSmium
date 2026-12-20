@@ -755,4 +755,5 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     worker_main: crate::worker_thread::thread_main,
     crypto_key_of: crate::subtle::key_of,
     crypto_wrap_key: crate::subtle::wrap_key_object,
+    csp_violation: crate::violation::fire,
 };

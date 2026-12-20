@@ -241,7 +241,7 @@ host::broker: fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, boo
 host::broker: fn form_navigation(method: &str, content_type: Option<&str>, body: Option<Vec<u8>>) -> Option<(Method, Option<String>, Option<Vec<u8>>)>
 host::broker: fn mime_essence(content_type: &str) -> String
 host::broker: fn opaque_content_class(content_type: &str) -> String
-host::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, csp: Option<Arc<std::sync::Mutex<Option<String>>>>)
+host::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, csp: Option<Arc<std::sync::Mutex<Option<String>>>>, worker: Option<crate::csp::WorkerSlot>)
 host::broker: fn to_document_head(h: &rsm_net::ResponseHead) -> p::ResponseHead
 host::broker: struct DocContext
 host::fonts: FontShare.db: Arc<FontDb>

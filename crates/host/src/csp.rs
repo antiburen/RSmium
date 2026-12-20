@@ -153,6 +153,65 @@ pub(crate) fn form_action(form: bool, headers: &[String], url: &Url, ctx: &crate
     Ok(Some(redirect_check(lists, own, Arc::new(Mutex::new(None)))))
 }
 
+/// Hueco donde el que bombea la respuesta del script principal de un worker deja las cabeceras
+/// CSP de esa respuesta (`None` mientras no llegan, o si no es un script valido).
+pub(crate) type WorkerSlot = Arc<Mutex<Option<Vec<String>>>>;
+
+/// Workers de red que el navegador conoce de un documento: su CSP es la de la respuesta de su
+/// script principal, que el navegador recibio (el renderer no puede elegirla). Los que no conoce
+/// (`blob:`, `data:`, o pasado el tope) se juzgan con la del documento, que heredan.
+#[derive(Default)]
+pub(crate) struct Workers(Mutex<(rsm_protocol::DocumentId, std::collections::HashMap<u32, WorkerSlot>)>);
+
+/// Workers que se recuerdan por documento.
+const MAX_WORKERS: usize = 64;
+
+impl Workers {
+    /// Listas CSP de una peticion del documento `doc` (cabeceras `headers`) o de su worker
+    /// `worker` (0: el documento), mas las que manda el renderer; y, si es el script principal de
+    /// un worker nuevo, el hueco para la CSP de su respuesta.
+    ///
+    /// Lo de destino `Worker` (el script principal y los `import` estaticos de un worker de
+    /// modulo) se juzga siempre con la CSP del documento, que lo crea. Un worker solo se
+    /// registra con un script principal del mismo origen que el documento (como exige el
+    /// estandar): un renderer no puede hacer pasar las peticiones del documento por las de un
+    /// worker de otra procedencia.
+    pub(crate) fn lists(
+        &self,
+        (doc, headers, own): (rsm_protocol::DocumentId, &[String], &Url),
+        (worker, url, dest): (u32, &str, Destination),
+        from_renderer: Vec<Vec<String>>,
+    ) -> (Vec<Vec<String>>, Option<WorkerSlot>) {
+        let Ok(mut g) = self.0.lock() else { return (lists(headers, dest, from_renderer), None) };
+        if g.0 != doc {
+            *g = (doc, Default::default());
+        }
+        if worker == 0 {
+            return (lists(headers, dest, from_renderer), None);
+        }
+        if dest == Destination::Worker {
+            let same = Url::parse(url).is_ok_and(|u| u.origin().same_origin(&own.origin()));
+            let slot = (same && g.1.len() < MAX_WORKERS && !g.1.contains_key(&worker)).then(WorkerSlot::default);
+            if let Some(s) = &slot {
+                g.1.insert(worker, s.clone());
+            }
+            return (lists(headers, dest, from_renderer), slot);
+        }
+        let own_csp = g.1.get(&worker).and_then(|s| s.lock().ok().and_then(|c| c.clone()));
+        (lists(own_csp.as_deref().unwrap_or(headers), dest, from_renderer), None)
+    }
+}
+
+/// Deja en `slot` las cabeceras CSP de la respuesta del script principal de un worker, si es un
+/// script (2xx y tipo JavaScript); si no, el worker se sigue juzgando con la CSP del documento.
+pub(crate) fn note_worker(slot: &WorkerSlot, status: u16, headers: &rsm_net::Headers) {
+    let essence = headers.get("content-type").unwrap_or("").split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let script = (200..300).contains(&status) && (essence.ends_with("/javascript") || essence.ends_with("/ecmascript"));
+    if script && let Ok(mut s) = slot.lock() {
+        *s = Some(document_headers(headers.get_all("content-security-policy")));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

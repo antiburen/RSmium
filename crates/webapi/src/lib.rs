@@ -61,6 +61,7 @@ use rsm_webapi_media::{media, mse};
 use rsm_webapi_webgl::webgl;
 
 pub use rsm_webapi_core::limits;
+mod violation;
 mod window;
 mod worker_thread;
 

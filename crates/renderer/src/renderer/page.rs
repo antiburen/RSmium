@@ -397,6 +397,7 @@ fn fetch_request(r: e::FetchRequest) -> FetchRequest {
         e::Credentials::Include => p::Credentials::Include,
     };
     req.referrer_policy = referrer(r.referrer_policy);
+    req.worker = r.worker;
     req
 }
 

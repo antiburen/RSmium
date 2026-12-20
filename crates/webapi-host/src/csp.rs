@@ -238,6 +238,13 @@ impl Policy {
     }
 }
 
+/// CSP3 (§6.7.2.8, como Chrome): el esquema `a` de una fuente admite el `b` de una URL. Una
+/// fuente `http` admite `https`; una `ws`, tambien `wss`, `http` y `https`; una `wss`, `https`
+/// (las conexiones `WebSocket` se comprueban con su URL `http(s)`, como en Fetch).
+fn scheme_part_matches(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || matches!((a.to_ascii_lowercase().as_str(), b), ("http", "https") | ("ws", "wss" | "http" | "https") | ("wss", "https"))
+}
+
 fn source_matches(src: &str, url: &Url, doc: &Url) -> bool {
     source_matches_with(src, url, doc, true)
 }
@@ -254,12 +261,11 @@ fn source_matches_with(src: &str, url: &Url, doc: &Url, paths: bool) -> bool {
         return false;
     }
     if s == "'self'" {
-        let o = url.origin();
-        let d = doc.origin();
-        // CSP3: tambien la subida de http a https del mismo servidor, con el mismo puerto o los
-        // dos por defecto (80 y 443).
+        // CSP3: el mismo origen, o el mismo servidor (con el mismo puerto o los dos por defecto)
+        // con `https:`/`wss:`, o `http:`/`ws:` desde un documento `http:`.
         let ports = url.port() == doc.port() || (url.port().is_none_or(|p| p == 443) && doc.port().is_none_or(|p| p == 80));
-        return o.same_origin(&d) || (d.scheme() == Some("http") && url.scheme() == "https" && url.host_str() == doc.host_str() && ports);
+        let schemes = matches!(url.scheme(), "https" | "wss") || (doc.scheme() == "http" && matches!(url.scheme(), "http" | "ws"));
+        return url.origin().same_origin(&doc.origin()) || (url.host_str() == doc.host_str() && ports && schemes);
     }
     if s.starts_with('\'') {
         return false;
@@ -270,18 +276,14 @@ fn source_matches_with(src: &str, url: &Url, doc: &Url, paths: bool) -> bool {
     if let Some(scheme) = s.strip_suffix(':')
         && !scheme.contains('/')
     {
-        return url.scheme() == scheme || (scheme == "http" && url.scheme() == "https") || (scheme == "ws" && url.scheme() == "wss");
+        return scheme_part_matches(scheme, url.scheme());
     }
     // host-source: [esquema://]host[:puerto][/ruta]
     let (scheme, rest) = match s.split_once("://") {
         Some((a, b)) => (Some(a), b),
         None => (None, s.as_str()),
     };
-    if let Some(sc) = scheme {
-        if !(url.scheme() == sc || (sc == "http" && url.scheme() == "https")) {
-            return false;
-        }
-    } else if !(url.scheme() == doc.scheme() || (doc.scheme() == "http" && url.scheme() == "https")) {
+    if !scheme_part_matches(scheme.unwrap_or(doc.scheme()), url.scheme()) {
         return false;
     }
     let (hostport, path) = match rest.find('/') {
@@ -368,6 +370,20 @@ const MAX_LISTS: usize = 8;
 const MAX_SOURCES: usize = 64;
 const MAX_SOURCE: usize = 256;
 
+/// Politicas de las cabeceras de una respuesta (`Content-Security-Policy` y la de solo aviso),
+/// como las de un worker de red. Con mas de las que caben, una que lo niega todo.
+pub fn response_policies(headers: &[(String, String)]) -> Vec<Policy> {
+    let mut out = Vec::new();
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("content-security-policy") {
+            out.extend(Policy::parse_list(value));
+        } else if name.eq_ignore_ascii_case("content-security-policy-report-only") {
+            out.extend(Policy::parse_report_only_list(value));
+        }
+    }
+    if out.len() > MAX_LISTS { Policy::parse_list("default-src 'none'") } else { out }
+}
+
 /// Directiva con la que se avisa de una peticion de `destination` que se nego, y los nombres
 /// de su directiva efectiva.
 pub fn destination_directive(destination: crate::host::Destination) -> (&'static str, &'static [&'static str]) {
@@ -452,6 +468,27 @@ mod tests {
         let p = Policy::parse("img-src 'self' *");
         assert!(!p.allows(IMG, &Url::parse("blob:https://a.test/0b1c").unwrap(), &doc));
         assert!(p.allows(IMG, &Url::parse("https://a.test/i.png").unwrap(), &doc));
+    }
+
+    /// Comparacion de esquemas de CSP3 (§6.7.2.8), como Chrome: el `connect-src` real de
+    /// lichess.org (`ws://*.lichess.org`) admite su `wss://socket3.lichess.org`; `'self'` en un
+    /// documento https admite `wss:` del mismo servidor (no `ws:`); una fuente `https://` admite
+    /// `wss://`. Las listas que viajan al navegador para las redirecciones comparan igual.
+    #[test]
+    fn websocket_schemes_match_like_csp3() {
+        let doc = Url::parse("https://lichess.org/").unwrap();
+        let p = Policy::parse("connect-src 'self' blob: data: ws://*.lichess.org https://explorer.lichess.org https://tablebase.lichess.org");
+        let ok = |u: &str| p.allows_connect(&Url::parse(u).unwrap(), &doc);
+        assert!(ok("wss://socket3.lichess.org/socket/v5"));
+        assert!(ok("wss://lichess.org/x"));
+        assert!(ok("wss://explorer.lichess.org/x"));
+        assert!(!ok("ws://lichess.org/x"), "'self' no baja de https a ws");
+        assert!(!ok("wss://otro.test/x"));
+        let lists = [vec!["ws://*.lichess.org".to_string()]];
+        assert!(redirect_allowed(&lists, &Url::parse("wss://socket3.lichess.org/").unwrap(), &doc));
+        assert!(redirect_allowed(&lists, &Url::parse("https://socket3.lichess.org/").unwrap(), &doc));
+        assert!(redirect_allowed(&[vec!["'self'".to_string()]], &Url::parse("wss://lichess.org/").unwrap(), &doc));
+        assert!(!redirect_allowed(&[vec!["wss://*.lichess.org".to_string()]], &Url::parse("http://a.lichess.org/").unwrap(), &doc));
     }
 
     /// Una cabecera con varias politicas separadas por comas: cada una cuenta.

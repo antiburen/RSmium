@@ -600,6 +600,12 @@ pub trait Host {
         let _ = request;
         None
     }
+    /// Como [`Host::fetch`], de parte del worker `worker` de la pagina: el navegador la juzga
+    /// con la CSP de la respuesta del script principal de ese worker, si la conoce.
+    fn fetch_from_worker(&mut self, request: FetchRequest, worker: u32) -> Option<RequestId> {
+        let _ = worker;
+        self.fetch(request)
+    }
     fn abort_fetch(&mut self, id: RequestId) {
         let _ = id;
     }
