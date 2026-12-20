@@ -27,5 +27,7 @@ indirectamente, al renderer o al motor de paginas (`prohibido rsm-host` en `prue
 `idb`, `media`, `gpu`, `webgl`...).
 
 ## Archivos clave
-`src/host/mod.rs`, `src/host/frames.rs`, `src/host/broker.rs`, `src/host/media.rs`, `src/host/gpu.rs`,
-`src/host/sockets.rs`, `src/idb.rs`, `src/inbox.rs`.
+`src/host/mod.rs` (procesos y paginas), `src/frames.rs` (marcos, puertos, acceso al almacenamiento),
+`src/network/` (intermediario de red, sockets, scripts), `src/playback/` (medios y mezcla),
+`src/graphics/` (GPU, WebGL, vsync), `src/embed.rs`, `src/idb.rs`, `src/inbox.rs`. Los modulos
+publicos siguen en sus rutas de siempre (`host::gpu`, `host::media`, `host::broker`...).

@@ -100,5 +100,4 @@ excepcion rsm-webapi-core      36000  2027-06-30  segunda ronda de la division d
 excepcion rsm-js               40000  2027-06-30  division propuesta en docs/DIVISION-DE-CRATES.md
 excepcion rsm-js/builtins       9500  2027-06-30  partir por familias de builtins al dividir rsm-js
 excepcion rsmium/app            8500  2027-06-30  interfaz y orquestacion; partir con rsmium
-excepcion rsm-host/host         8500  2027-06-30  el broker es un solo modulo (host/); partir host/mod.rs y frames por modulos
 excepcion rsm-webgl/glsl        8000  2027-06-30  compilador GLSL propio; candidato a crate aparte

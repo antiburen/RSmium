@@ -405,7 +405,7 @@ ejecuta sobre Direct3D 11.
 ### 5.4 Conexión con el proceso de GPU (hecha)
 
 ```
-renderer --ToBrowser::Gl {page, doc, ctx} (300)--> navegador (host/webgl.rs) --ToGpu::GlCommands {context}-->
+renderer --ToBrowser::Gl {page, doc, ctx} (300)--> navegador (rsm-host: graphics/webgl.rs) --ToGpu::GlCommands {context}-->
 proceso de GPU: rsm_webgl_gpu::Server por contexto, sobre el mismo dispositivo y el mismo hilo que la composición
 <--FromGpu::GlReply {context}-- navegador --ToRenderer::Gl {ctx} (300)--> hilo lector del renderer --> la llamada que espera
 ```

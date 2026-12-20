@@ -7,26 +7,21 @@
 //! malformado o imposible expulsa al renderer.
 
 mod autofill;
-pub mod broker;
 pub use crate::embed;
+pub use crate::frames::storage_access;
+use crate::frames::{self, ports};
+pub use crate::graphics::gpu;
+use crate::graphics::{vsync, webgl};
 pub mod fonts;
-mod frames;
-pub mod gpu;
 mod idb;
 use crate::keepalive;
-pub mod media;
-mod mediastream;
-pub mod mixer;
-mod ports;
-pub mod scripts;
-mod sockets;
-pub mod storage_access;
-mod vsync;
-mod webgl;
+use crate::network::sockets;
+pub use crate::network::{broker, scripts};
+pub use crate::playback::{media, mixer};
 
 use crate::inbox::{Inbox, Waker};
 use crate::storage::LocalStorage;
-use broker::DocContext;
+pub(crate) use broker::DocContext;
 use rsm_net::{Canceller, Client};
 use rsm_protocol::{
     ContextMenuInfo, Cursor, DialogKind, Disposition, DocumentId, EditCommand, InputEvent, LoadState, NetErrorCode, PROTOCOL_VERSION, PageId, PermissionKind,
@@ -344,7 +339,7 @@ pub struct ProcessInfo {
     pub working_set: u64,
 }
 
-enum HostMsg {
+pub(crate) enum HostMsg {
     Renderer {
         host: u32,
         msg: Result<Vec<u8>, String>,
@@ -376,13 +371,13 @@ struct Counters {
     flooded: AtomicBool,
 }
 
-struct RendererHost {
+pub(crate) struct RendererHost {
     key: SiteKey,
     process: Arc<SandboxedProcess>,
     chan: Arc<AsyncChannel>,
     counters: Arc<Counters>,
     hello: bool,
-    pages: Vec<PageId>,
+    pub(crate) pages: Vec<PageId>,
     closed_pages: HashSet<PageId>,
     ping: Option<(u32, Instant)>,
     last_ping: Instant,
@@ -400,39 +395,39 @@ struct Surface {
     layout: SurfaceLayout,
 }
 
-struct PageState {
-    host: u32,
-    net: NetContext,
-    doc: DocumentId,
-    ctx: Option<DocContext>,
-    width: u32,
-    height: u32,
-    scale: f32,
-    zoom: f32,
-    visible: bool,
+pub(crate) struct PageState {
+    pub(crate) host: u32,
+    pub(crate) net: NetContext,
+    pub(crate) doc: DocumentId,
+    pub(crate) ctx: Option<DocContext>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) scale: f32,
+    pub(crate) zoom: f32,
+    pub(crate) visible: bool,
     surface: Option<Surface>,
-    content: Option<Arc<rsm_gfx::Image>>,
+    pub(crate) content: Option<Arc<rsm_gfx::Image>>,
     /// Donde `content` tapa los videos; se olvida lo que la pagina repinta.
     cover: Mutex<rsm_media::scale::Cover>,
     /// Videos que se componen por debajo de `content`, y los de la superficie que viene.
     videos: Vec<rsm_protocol::VideoRect>,
     next_videos: Option<(u32, Vec<rsm_protocol::VideoRect>)>,
-    fetches: HashMap<RequestId, Canceller>,
-    last_input: Option<Instant>,
+    pub(crate) fetches: HashMap<RequestId, Canceller>,
+    pub(crate) last_input: Option<Instant>,
     /// Pulsacion (su `last_input`) que ya abrio una ventana emergente: cada una abre como mucho
     /// una, como el bloqueador de Chrome.
-    popup_input: Option<Instant>,
-    pending_edit: Option<(u32, Instant)>,
-    dialog_open: bool,
+    pub(crate) popup_input: Option<Instant>,
+    pub(crate) pending_edit: Option<(u32, Instant)>,
+    pub(crate) dialog_open: bool,
     /// Documento que obtuvo acceso a sus cookies sin particionar (Storage Access API).
-    storage_access: Option<DocumentId>,
+    pub(crate) storage_access: Option<DocumentId>,
     /// Pregunta al usuario pendiente de `requestStorageAccess`: (peticion, documento).
-    saa_prompt: Option<(RequestId, DocumentId)>,
+    pub(crate) saa_prompt: Option<(RequestId, DocumentId)>,
     console: VecDeque<String>,
     /// Lugar de la pagina en el arbol de marcos de su pestana.
-    tree: frames::Node,
+    pub(crate) tree: frames::Node,
     /// El documento anterior, para sus ultimas escrituras.
-    retired: Option<storage_access::Retired>,
+    pub(crate) retired: Option<storage_access::Retired>,
 }
 
 /// Opciones de una pagina nueva.
@@ -448,16 +443,16 @@ pub struct PageOptions {
 
 /// Gestor de procesos renderer y de sus paginas.
 pub struct Processes {
-    cfg: HostConfig,
-    hosts: HashMap<u32, RendererHost>,
-    by_key: HashMap<SiteKey, u32>,
-    pages: HashMap<PageId, PageState>,
-    inbox: Arc<Inbox<HostMsg>>,
+    pub(crate) cfg: HostConfig,
+    pub(crate) hosts: HashMap<u32, RendererHost>,
+    pub(crate) by_key: HashMap<SiteKey, u32>,
+    pub(crate) pages: HashMap<PageId, PageState>,
+    pub(crate) inbox: Arc<Inbox<HostMsg>>,
     fonts: Arc<fonts::FontShare>,
     font_server: fonts::FontServer,
     next_host: u32,
     next_page: PageId,
-    next_doc: DocumentId,
+    pub(crate) next_doc: DocumentId,
     next_surface: u32,
     next_edit: u32,
     last_memory_check: Instant,
@@ -468,12 +463,12 @@ pub struct Processes {
     pub violations: Vec<String>,
     vsync: vsync::Vsync,
     /// Marcos de todas las pestanas (ver [`frames`]).
-    frames: HashMap<rsm_protocol::FrameId, frames::Frame>,
-    next_frame: rsm_protocol::FrameId,
+    pub(crate) frames: HashMap<rsm_protocol::FrameId, frames::Frame>,
+    pub(crate) next_frame: rsm_protocol::FrameId,
     /// Canales de mensajes entre ventanas.
-    ports: ports::Ports,
+    pub(crate) ports: ports::Ports,
     /// Eventos nacidos fuera de `poll`, que salen en el siguiente.
-    deferred: Vec<PageEvent>,
+    pub(crate) deferred: Vec<PageEvent>,
     /// Peticiones con `keepalive` de documentos retirados, en vuelo.
     keepalive: keepalive::Keepalive,
     pub media: media::MediaHub,
@@ -486,13 +481,13 @@ pub struct Processes {
     /// WebSocket de las paginas (ver [`sockets`]).
     sockets: sockets::Sockets,
     /// Contextos WebGL de las paginas (ver [`webgl`]).
-    gl: webgl::GlRoutes,
+    pub(crate) gl: webgl::GlRoutes,
 }
 
 /// Mensajes maximos procesados por llamada a `poll`.
 const MAX_MESSAGES_PER_POLL: usize = 2000;
 /// Plazo de la activacion de usuario tras una entrada.
-const USER_ACTIVATION: Duration = Duration::from_secs(5);
+pub(crate) const USER_ACTIVATION: Duration = Duration::from_secs(5);
 /// Mensajes de consola guardados por pagina.
 const CONSOLE_LINES: usize = 200;
 
@@ -505,7 +500,7 @@ fn channel_limits() -> Limits {
     }
 }
 
-fn image_bytes_mut(img: &mut Arc<rsm_gfx::Image>) -> &mut [u8] {
+pub(crate) fn image_bytes_mut(img: &mut Arc<rsm_gfx::Image>) -> &mut [u8] {
     if Arc::get_mut(img).is_none_or(|i| Arc::get_mut(&mut i.data).is_none())
         && let Some(n) = rsm_gfx::Image::new(img.width, img.height, img.data.to_vec())
     {
@@ -564,11 +559,11 @@ impl Processes {
         &self.cfg
     }
 
-    fn send(&self, host: u32, m: ToRenderer) -> bool {
+    pub(crate) fn send(&self, host: u32, m: ToRenderer) -> bool {
         self.hosts.get(&host).is_some_and(|h| h.chan.send(m.encode()).is_ok())
     }
 
-    fn send_page(&self, page: PageId, m: ToRenderer) -> bool {
+    pub(crate) fn send_page(&self, page: PageId, m: ToRenderer) -> bool {
         self.pages.get(&page).is_some_and(|p| self.send(p.host, m))
     }
 
@@ -786,7 +781,7 @@ impl Processes {
         }
     }
 
-    fn violation(&mut self, host: u32, what: String, out: &mut Vec<PageEvent>) {
+    pub(crate) fn violation(&mut self, host: u32, what: String, out: &mut Vec<PageEvent>) {
         eprintln!("rsmium: renderer {host} expulsado: {what}");
         self.violations.push(what.clone());
         self.kill_host(host, GoneReason::Killed(what), out);
@@ -1832,7 +1827,7 @@ impl Processes {
     }
 }
 
-fn push_console(p: &mut PageState, line: String) {
+pub(crate) fn push_console(p: &mut PageState, line: String) {
     if p.console.len() >= CONSOLE_LINES {
         p.console.pop_front();
     }
