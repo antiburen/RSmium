@@ -932,9 +932,14 @@ fn intrabc_copies_decoded_samples() {
 fn filtered_streams() -> Vec<Vec<u8>> {
     let mut r = Rng(0x5eed_cdef);
     let mut out = Vec::new();
-    for i in 0..12u32 {
+    for i in 0..36u32 {
         let mut s = Synth::random(&mut r);
-        (s.bits, s.sub, s.mono, s.sb128) = (8, (true, true), i % 3 == 2, i % 2 == 1);
+        // 12 de 8 bits 4:2:0 o monocromos; luego 24 de 10 y 12 bits en 4:2:0, 4:2:2 y 4:4:4.
+        (s.bits, s.sub, s.mono, s.sb128) = if i < 12 {
+            (8, (true, true), i % 3 == 2, i % 2 == 1)
+        } else {
+            (if i % 2 == 0 { 10 } else { 12 }, [(true, true), (true, false), (false, false)][i as usize % 3], false, i % 4 >= 2)
+        };
         (s.cdef, s.restoration, s.segmentation, s.intrabc, s.tiles_log2) = (true, true, false, false, (0, 0));
         s.base_q = 1 + r.below(255) as u32;
         s.width = 70 + r.below(200) as u32;
@@ -957,6 +962,9 @@ fn filtered_streams() -> Vec<Vec<u8>> {
 /// enteras de la trama (63feb91, igual bit a bit que los vectores de libaom): CDEF y la
 /// restauracion en su sitio deben dar lo mismo (CDEF lee las filas sin filtrar de la fila de
 /// superbloques anterior y la restauracion lee fuera de su franja las filas desbloqueadas).
+/// 63feb91 solo aceptaba 8 bits 4:2:0; las sumas de 10 y 12 bits, 4:2:2 y 4:4:4 son las de esa
+/// version quitando esas dos comprobaciones. Los errores son flujos 4:2:2 que el sintetizador hace
+/// invalidos o cortos; su texto es el de ahora.
 #[test]
 fn in_place_filters_match_full_copies() {
     let mut got = Vec::new();
@@ -985,6 +993,30 @@ fn in_place_filters_match_full_copies() {
         "209x224 3ec0b979b931607345b30ceb17dbda35",
         "113x151 7d4dc6a71910e5f5edd02df93928c646",
         "139x277 d90057a6b77858223822f25cfde75415",
+        "error AV1 truncado",
+        "error AV1 corrupto: bloque sin tamano de croma",
+        "146x185 d3cd3b1e47a9054d10a770d2d0197c4b",
+        "75x252 95ba8838f98a6a7c70c702aabf2ca445",
+        "error AV1 corrupto: bloque sin tamano de croma",
+        "162x225 4931f0820681a521d37300313c9f3ed4",
+        "113x279 b4baaa79f5c3d71198cebc5f961f99e3",
+        "84x217 bfbd0f6b16611d555c8ecd1a4a84fa00",
+        "159x276 7dc49a03a4a65205e69d80123f998dfc",
+        "error AV1 truncado",
+        "error AV1 corrupto: bloque sin tamano de croma",
+        "186x219 90ab36e097280698207304b85f299eac",
+        "87x141 afb31bceac67f25430d3a1854cd528e6",
+        "error AV1 corrupto: bloque sin tamano de croma",
+        "257x225 08d832ea7bc664dd28d9c2ef16d35290",
+        "249x202 2eb1374241e5994888aac9ddc0d7d1e6",
+        "error AV1 corrupto: bloque sin tamano de croma",
+        "error AV1 truncado",
+        "96x234 aa5d52b52e3f1022275f2380b9b3e0cd",
+        "235x156 357015762450d1e37eb8f4d5c3e752c2",
+        "167x202 08d02f3df4dfda04894f227fc276310e",
+        "110x219 18de9c21cfff861a48e49c05d477e58b",
+        "121x141 d85986f9e9957e0b9944b43314ce8ba4",
+        "162x166 35215a8ec33c7f7295775690c861e7a4",
     ];
     assert_eq!(got, want);
 }

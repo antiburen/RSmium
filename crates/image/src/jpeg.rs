@@ -305,6 +305,9 @@ struct Dec<'a> {
     eoi: bool,
 }
 
+/// Scans que se aceptan en una imagen, como Chrome; el siguiente hace fallar la decodificacion.
+const MAX_SCANS: u32 = 99;
+
 pub(crate) fn decode(d: &[u8], limits: &Limits, denom: u8) -> Result<Image, Error> {
     let mut dec = Dec {
         d,
@@ -388,6 +391,12 @@ impl Dec<'_> {
                 0xc0..=0xc2 => self.sof(m, seg),
                 0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => Err(Error::Unsupported("JPEG aritmetico, jerarquico o sin perdida")),
                 0xda => {
+                    // Cada scan recorre la imagen entera: sin tope, un archivo pequeno con miles de scans cuesta
+                    // un tiempo sin limite. Chrome (ProgressMonitor de su decodificador JPEG) falla la imagen
+                    // entera al empezar el scan 100; medido: con 99 se pinta y con 100 no se pinta nada.
+                    if self.scans >= MAX_SCANS {
+                        return Err(Error::Corrupt("demasiados scans"));
+                    }
                     if short {
                         self.complete = false;
                         break;

@@ -283,6 +283,48 @@ fn jpeg_exif_orientation_changes_info() {
     }
 }
 
+/// JPEG progresivo gris de 8x8 con los `n` primeros de 883 scans legales: DC (+50, gris 178) y luego cada
+/// coeficiente AC por aproximaciones sucesivas (Al 13 y 13 refinamientos), todos a cero.
+fn progressive_jpeg(n: usize) -> Vec<u8> {
+    fn seg(out: &mut Vec<u8>, m: u8, body: &[u8]) {
+        out.extend_from_slice(&[0xff, m]);
+        out.extend_from_slice(&((body.len() + 2) as u16).to_be_bytes());
+        out.extend_from_slice(body);
+    }
+    let mut scans = vec![(0u8, 0u8, 0u8)];
+    for k in 1..64u8 {
+        scans.push((k, 0, 13));
+        for al in (0..13u8).rev() {
+            scans.push((k, al + 1, al));
+        }
+    }
+    let mut j = vec![0xff, 0xd8];
+    seg(&mut j, 0xdb, &[[0u8].as_slice(), &[8; 64]].concat());
+    seg(&mut j, 0xc2, &[8, 0, 8, 0, 8, 1, 1, 0x11, 0]);
+    // DC: simbolo 0 -> '0', simbolo 6 -> '10'. AC: solo fin de bloque -> '0'.
+    seg(&mut j, 0xc4, &[[0x00, 1, 1].as_slice(), &[0; 14], &[0, 6]].concat());
+    seg(&mut j, 0xc4, &[[0x10, 1].as_slice(), &[0; 15], &[0]].concat());
+    for &(k, ah, al) in &scans[..n] {
+        seg(&mut j, 0xda, &[1, 1, 0, k, k, (ah << 4) | al]);
+        // DC: '10' + 50 en 6 bits (110010); AC: '0' (fin de bloque) y relleno con unos.
+        j.push(if k == 0 { 0b1011_0010 } else { 0b0111_1111 });
+    }
+    j.extend_from_slice(&[0xff, 0xd9]);
+    j
+}
+
+#[test]
+fn jpeg_scan_limit_like_chrome() {
+    // Medido en Chrome 159: con 99 scans pinta la imagen; con 100 o mas no pinta nada.
+    let img = decode(&progressive_jpeg(99), &lim()).unwrap();
+    assert_eq!((img.width, img.height), (8, 8));
+    assert!(img.complete);
+    assert!(img.rgba.chunks(4).all(|p| p == [178, 178, 178, 255]));
+    for n in [100, 101, 883] {
+        assert!(decode(&progressive_jpeg(n), &lim()).is_err(), "{n} scans");
+    }
+}
+
 /// PSNR en dB entre dos imagenes RGBA del mismo tamano (canales de color).
 fn psnr(a: &[u8], b: &[u8]) -> f64 {
     let mut se = 0f64;

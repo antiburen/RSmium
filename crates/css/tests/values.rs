@@ -669,6 +669,9 @@ fn backgrounds_and_gradients() {
             "background-image",
             "url(\"a.avif\")",
         ),
+        // `type()` no distingue mayusculas y APNG se decodifica, como en Chrome.
+        ("background-image: image-set(url(a.jxl) type('image/jxl'), url(a.webp) type('Image/WebP'))", "background-image", "url(\"a.webp\")"),
+        ("background-image: image-set(url(a.jxl) type('image/jxl'), url(a.apng) type('image/apng'))", "background-image", "url(\"a.apng\")"),
     ]);
 }
 

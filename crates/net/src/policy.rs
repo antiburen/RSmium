@@ -127,7 +127,9 @@ pub fn mode_str(m: Mode) -> &'static str {
 /// (los servidores eligen formato con esta cabecera).
 pub fn default_accept(d: Destination) -> &'static str {
     match d {
-        Destination::Document | Destination::Iframe => "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+        Destination::Document | Destination::Iframe => {
+            "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"
+        }
         Destination::Image => "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
         Destination::Style => "text/css,*/*;q=0.1",
         _ => "*/*",
@@ -423,10 +425,15 @@ mod tests {
     /// con esta cabecera.
     #[test]
     fn accept_announces_decoded_formats() {
-        let img = default_accept(Destination::Image);
-        assert!(img.starts_with("image/avif,image/webp,image/apng,"), "{img}");
-        assert!(default_accept(Destination::Document).contains(",image/avif,image/webp,image/apng,"));
+        // Las cadenas exactas de Chrome por destino.
+        let nav = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7";
+        assert_eq!(default_accept(Destination::Document), nav);
+        assert_eq!(default_accept(Destination::Iframe), nav);
+        assert_eq!(default_accept(Destination::Image), "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8");
         assert_eq!(default_accept(Destination::Style), "text/css,*/*;q=0.1");
+        for d in [Destination::Script, Destination::Font, Destination::Media, Destination::Worker, Destination::Manifest, Destination::Empty] {
+            assert_eq!(default_accept(d), "*/*", "{d:?}");
+        }
     }
 
     #[test]

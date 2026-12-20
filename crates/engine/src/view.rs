@@ -1149,8 +1149,9 @@ pub(crate) fn pick_source(doc: &Document, n: NodeId, styles: &mut StyleEngine) -
             let Some(src) = doc.element(s).filter(|x| x.is_html("source")) else { continue };
             let Some(set) = src.attr("srcset") else { continue };
             let media = src.attr("media").is_none_or(|m| MediaList::parse_str(m).matches(styles.device()));
+            // Como Chrome, cuentan el tipo sin parametros (`image/avif; foo=1`) y sin distinguir mayusculas.
             let known = src.attr("type").is_none_or(|t| {
-                let t = trim(t).to_ascii_lowercase();
+                let t = trim(t.split(';').next().unwrap_or("")).to_ascii_lowercase();
                 matches!(
                     &*t,
                     "" | "image/png" | "image/apng" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif" | "image/bmp" | "image/x-icon" | "image/svg+xml"
@@ -1345,6 +1346,9 @@ mod tests {
         assert_eq!(pick(h, 1.0, 800.0).unwrap().0, "small");
         // AVIF se decodifica: su `<source>` vale.
         let h = "<picture><source type=image/jxl srcset=x.jxl><source type=' Image/AVIF ' srcset=y.avif><img src=z></picture>";
+        assert_eq!(pick(h, 1.0, 800.0).unwrap().0, "y.avif");
+        // Los parametros del tipo no lo hacen desconocido, como en Chrome.
+        let h = "<picture><source type='image/jxl; q=1' srcset=x.jxl><source type='image/avif; foo=1' srcset=y.avif><img src=z></picture>";
         assert_eq!(pick(h, 1.0, 800.0).unwrap().0, "y.avif");
     }
 

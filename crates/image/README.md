@@ -13,6 +13,8 @@ codificador PNG. Todo a RGBA8 premultiplicado. AVIF: el contenedor HEIF (`avif.r
 ## Invariantes de seguridad
 - Las dimensiones declaradas se comparan con `Limits` antes de reservar nada.
 - Una imagen truncada devuelve lo decodificado hasta el corte (`complete == false`), sin panico.
+- JPEG: como mucho 99 scans (cada uno recorre la imagen entera); con 100 o mas la decodificacion falla, como en
+  Chrome.
 - AVIF: topes de cajas, elementos, trozos, propiedades, referencias, teselas, OBU de `av1C` e ICC (`avif::MAX_*`); los
   datos de los elementos no suman mas que el archivo; cada imagen se comprueba con `Limits` (tambien en planos de
   16 bits) antes de decodificarla, y los planos que entrega el decodificador se validan antes de leerlos.

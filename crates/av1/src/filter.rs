@@ -370,12 +370,7 @@ impl Decoder<'_> {
         let w = 8 >> sx;
         let h = 8 >> sy;
         let src = &src[plane];
-        // Las muestras del bloque y dos de margen. Las que no existen (fuera de la trama) no cuentan
-        // ni para la suma ni para el minimo y el maximo: valen `LARGE`, que `constrain` deja en
-        // cero (la diferencia supera `threshold << adj`, menor que 2^11 con muestras de 12 bits) y
-        // que nunca es el minimo; para el maximo se descarta aparte.
-        const LARGE: i32 = 1 << 14;
-        const S: usize = 12;
+        // Las muestras del bloque y dos de margen; las que no existen (fuera de la trama) valen `LARGE`.
         let mut buf = [LARGE; S * S];
         for i in 0..h + 4 {
             let y = (y0 + i) as isize - 2;
@@ -389,39 +384,8 @@ impl Decoder<'_> {
                 }
             }
         }
-        let adj = |t: i32| if t == 0 { 0 } else { (damping - floor_log2(t)).max(0) };
-        let (pri_adj, sec_adj) = (adj(pri), adj(sec));
-        let taps = ((pri >> coeff_shift) & 1) as usize;
-        let off = |d: usize, k: usize| isize::from(CDEF_DIRECTIONS[d][k][0]) * S as isize + isize::from(CDEF_DIRECTIONS[d][k][1]);
-        let po = [off(dir, 0), off(dir, 1)];
-        let so = [[off((dir + 2) & 7, 0), off((dir + 6) & 7, 0)], [off((dir + 2) & 7, 1), off((dir + 6) & 7, 1)]];
-        let (pt, st) = (CDEF_PRI_TAPS[taps], CDEF_SEC_TAPS[taps]);
         let p = &mut self.cur[plane];
-        for i in 0..h {
-            for j in 0..w {
-                let c = ((i + 2) * S + j + 2) as isize;
-                let x = buf[c as usize];
-                let (mut sum, mut max, mut min) = (0, x, x);
-                let mut tap = |o: isize, t: i32, threshold: i32, a: i32| {
-                    let v = buf[(c + o) as usize];
-                    sum += t * constrain(v - x, threshold, a);
-                    if v != LARGE {
-                        max = max.max(v);
-                    }
-                    min = min.min(v);
-                };
-                for k in 0..2 {
-                    tap(po[k], pt[k], pri, pri_adj);
-                    tap(-po[k], pt[k], pri, pri_adj);
-                    for &o in &so[k] {
-                        tap(o, st[k], sec, sec_adj);
-                        tap(-o, st[k], sec, sec_adj);
-                    }
-                }
-                let v = x + ((8 + sum - i32::from(sum < 0)) >> 4);
-                p.set(x0 + j, y0 + i, v.clamp(min, max));
-            }
-        }
+        cdef_block(&buf, w, h, dir, pri, sec, damping, coeff_shift, |i, j, v| p.set(x0 + j, y0 + i, v));
     }
 
     /// Filas de la trama desbloqueada que la restauracion lee junto a los bordes de sus franjas
@@ -664,6 +628,51 @@ struct LrScratch {
     flt1: Vec<i64>,
 }
 
+/// Lado del bloque de CDEF con su margen (8 muestras y 2 a cada lado).
+const S: usize = 12;
+/// Valor de las muestras que no existen (fuera de la trama): `constrain` lo deja en cero (la
+/// diferencia supera `threshold << adj`, menor que 2^11 con muestras de 12 bits), nunca es el minimo
+/// y para el maximo se descarta aparte.
+const LARGE: i32 = 1 << 14;
+
+/// Filtro de CDEF de un bloque de `w`x`h` muestras que empieza en (2, 2) de `buf`; entrega cada
+/// muestra filtrada a `put(fila, columna, valor)`.
+#[allow(clippy::too_many_arguments)]
+fn cdef_block(buf: &[i32; S * S], w: usize, h: usize, dir: usize, pri: i32, sec: i32, damping: i32, coeff_shift: i32, mut put: impl FnMut(usize, usize, i32)) {
+    let adj = |t: i32| if t == 0 { 0 } else { (damping - floor_log2(t)).max(0) };
+    let (pri_adj, sec_adj) = (adj(pri), adj(sec));
+    let taps = ((pri >> coeff_shift) & 1) as usize;
+    let off = |d: usize, k: usize| isize::from(CDEF_DIRECTIONS[d][k][0]) * S as isize + isize::from(CDEF_DIRECTIONS[d][k][1]);
+    let po = [off(dir, 0), off(dir, 1)];
+    let so = [[off((dir + 2) & 7, 0), off((dir + 6) & 7, 0)], [off((dir + 2) & 7, 1), off((dir + 6) & 7, 1)]];
+    let (pt, st) = (CDEF_PRI_TAPS[taps], CDEF_SEC_TAPS[taps]);
+    for i in 0..h {
+        for j in 0..w {
+            let c = ((i + 2) * S + j + 2) as isize;
+            let x = buf[c as usize];
+            let (mut sum, mut max, mut min) = (0, x, x);
+            let mut tap = |o: isize, t: i32, threshold: i32, a: i32| {
+                let v = buf[(c + o) as usize];
+                sum += t * constrain(v - x, threshold, a);
+                if v != LARGE {
+                    max = max.max(v);
+                }
+                min = min.min(v);
+            };
+            for k in 0..2 {
+                tap(po[k], pt[k], pri, pri_adj);
+                tap(-po[k], pt[k], pri, pri_adj);
+                for &o in &so[k] {
+                    tap(o, st[k], sec, sec_adj);
+                    tap(-o, st[k], sec, sec_adj);
+                }
+            }
+            let v = x + ((8 + sum - i32::from(sum < 0)) >> 4);
+            put(i, j, v.clamp(min, max));
+        }
+    }
+}
+
 /// `constrain()` con `adj = Max(0, damping - FloorLog2(threshold))` ya calculado.
 #[inline]
 fn constrain(diff: i32, threshold: i32, adj: i32) -> i32 {
@@ -732,5 +741,31 @@ impl Source<'_> {
         } else {
             self.cdef.get(x, y as usize)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Borde superior de la trama: las dos filas de encima no existen. Todas las muestras valen 102
+    /// salvo la del centro (fila 1, columna 3), a 100. Los vecinos tiran hacia arriba con mas peso que
+    /// 16, pero el resultado no puede pasar del maximo de los vecinos que existen.
+    #[test]
+    fn cdef_at_frame_edge_clamps_to_existing_neighbours() {
+        let mut buf = [102; S * S];
+        buf[..2 * S].fill(LARGE);
+        buf[3 * S + 5] = 100;
+        let mut reached = 0;
+        for dir in 0..8 {
+            cdef_block(&buf, 8, 8, dir, 14, 4, 6, 0, |i, j, v| {
+                if (i, j) == (1, 3) {
+                    assert!((100..=102).contains(&v), "direccion {dir}: {v}");
+                    reached += usize::from(v == 102);
+                }
+            });
+        }
+        // El filtro llega al maximo en alguna direccion: si no, el tope no se pondria a prueba.
+        assert!(reached > 0);
     }
 }
