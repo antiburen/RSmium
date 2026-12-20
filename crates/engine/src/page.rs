@@ -2006,12 +2006,16 @@ impl Doc {
         }
         // `<link rel=preload as=...>`: se pide y avisa con `load` o `error` (los cargadores de
         // modulos AMD esperan ese `load` para insertar el `<script>`). Sin `as` valido, nada.
+        // El destino de `as` es el que juzga la CSP; `crossorigin` y `referrerpolicy`, los del enlace.
         if has("preload") {
             let dest = match &*e.attr("as").map(|a| trim(a).to_ascii_lowercase()).unwrap_or_default() {
                 "script" => Destination::Script,
                 "style" => Destination::Style,
                 "image" => Destination::Image,
-                "font" | "fetch" | "track" | "audio" | "video" | "document" | "worker" | "json" => Destination::Empty,
+                "font" => Destination::Font,
+                "audio" | "video" | "track" => Destination::Media,
+                "worker" => Destination::Worker,
+                "fetch" | "json" => Destination::Empty,
                 _ => return,
             };
             let req = self.request(url.as_str(), dest, cors.as_deref(), policy.as_deref());

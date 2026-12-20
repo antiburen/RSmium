@@ -46,6 +46,9 @@ pub(crate) struct LA {
     pub off: u32,
 }
 
+// Instrucciones de 16 bytes: las fundidas no pueden crecer mas (cache del interprete).
+const _: () = assert!(std::mem::size_of::<Ins>() <= 16);
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Ins {
     // ---------- control ----------
@@ -53,6 +56,44 @@ pub(crate) enum Ins {
     /// Cabecera de bucle: gasta presupuesto (las instrucciones del cuerpo del bucle).
     Fuel(u32),
     Br(u32),
+    /// Saltos de vuelta a un bucle (los pone `fuse_back_edges`): cobran `cost`, el presupuesto de
+    /// la cabecera, y saltan detras de ella.
+    BrFuel {
+        t: u32,
+        cost: u32,
+    },
+    BrIfFuel {
+        c: u32,
+        t: u32,
+        cost: u32,
+    },
+    BrIfNotFuel {
+        c: u32,
+        t: u32,
+        cost: u32,
+    },
+    BrCmpFuel {
+        op: CmpOp,
+        a: u16,
+        b: u16,
+        cost: u32,
+        t: u32,
+    },
+    BrCmpIFuel {
+        op: CmpOp,
+        a: u16,
+        imm: u32,
+        t: u32,
+        cost: u32,
+    },
+    /// `d = a + imm` y salto a `t` (cobrando `cost`, cero si no vuelve a un bucle).
+    I32AddIBr {
+        d: u16,
+        a: u16,
+        cost: u16,
+        imm: u32,
+        t: u32,
+    },
     BrIf {
         c: u32,
         t: u32,
@@ -155,6 +196,9 @@ pub(crate) enum Ins {
     I32Load(M),
     I32LoadAdd(LA),
     I32Load8UAdd(LA),
+    I32Load8SAdd(LA),
+    I32Load16SAdd(LA),
+    I32Load16UAdd(LA),
     /// `d = b + (a << sh)` (indexado de arrays fundido).
     I32ShlAdd {
         d: u32,
@@ -487,7 +531,7 @@ pub(crate) enum Cold {
 impl Ins {
     /// Cambia la ranura de destino; `false` si esta instruccion no lo admite.
     pub(crate) fn retarget(&mut self, d: u32) -> bool {
-        if let Ins::I32LoadAdd(x) | Ins::I32Load8UAdd(x) = self {
+        if let Ins::I32LoadAdd(x) | Ins::I32Load8UAdd(x) | Ins::I32Load8SAdd(x) | Ins::I32Load16SAdd(x) | Ins::I32Load16UAdd(x) = self {
             return match u16::try_from(d) {
                 Ok(v) => {
                     x.v = v;
@@ -510,7 +554,7 @@ impl Ins {
         use Ins::*;
         match self {
             Copy { d, .. } | Const { d, .. } | GlobalGet { d, .. } | RefFunc { d, .. } => Some(d),
-            I32LoadAdd(x) | I32Load8UAdd(x) => {
+            I32LoadAdd(x) | I32Load8UAdd(x) | I32Load8SAdd(x) | I32Load16SAdd(x) | I32Load16UAdd(x) => {
                 let _ = x;
                 None
             }

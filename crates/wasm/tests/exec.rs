@@ -286,6 +286,74 @@ fn fused_loads_match_unfused_semantics() {
 }
 
 #[test]
+fn narrow_fused_loads_extend_like_unfused() {
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let i = instance(
+        &mut s,
+        &mut h,
+        r#"(module
+            (memory 1)
+            (data (i32.const 0) "\ff\80\01\fe")
+            (func (export "s16") (param i32 i32) (result i32) (i32.load16_s (i32.add (local.get 0) (i32.shl (local.get 1) (i32.const 1)))))
+            (func (export "u16") (param i32 i32) (result i32) (i32.load16_u (i32.add (local.get 0) (i32.shl (local.get 1) (i32.const 1)))))
+            (func (export "s8") (param i32 i32) (result i32) (i32.load8_s offset=1 (i32.add (local.get 0) (local.get 1)))))"#,
+        &[],
+    );
+    let call = |s: &mut Store, h: &mut TestHost, n: &str, a: i32, b: i32| s.call(func(s, i, n), &[Val::I32(a), Val::I32(b)], h);
+    assert_eq!(call(&mut s, &mut h, "s16", 0, 0), Ok(vec![Val::I32(-32513)]));
+    assert_eq!(call(&mut s, &mut h, "u16", 0, 1), Ok(vec![Val::I32(0xfe01)]));
+    assert_eq!(call(&mut s, &mut h, "s16", 2, 0), Ok(vec![Val::I32(-511)]));
+    assert_eq!(call(&mut s, &mut h, "s8", 0, 0), Ok(vec![Val::I32(-128)]));
+    assert_eq!(call(&mut s, &mut h, "s8", -1, 3), Ok(vec![Val::I32(-2)]));
+    // Fuera de limites, tambien cuando la suma da la vuelta en 32 bits.
+    assert_eq!(call(&mut s, &mut h, "u16", 65535, 0).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    assert_eq!(call(&mut s, &mut h, "s16", -2, 0).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    assert_eq!(call(&mut s, &mut h, "s8", 65534, 1).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+}
+
+/// Los saltos de vuelta cobran el presupuesto del bucle (la cabecera solo cobra al entrar): cada
+/// forma de salto se interrumpe y los bucles finitos dan el mismo resultado.
+#[test]
+fn back_edges_charge_the_loop_budget() {
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let i = instance(
+        &mut s,
+        &mut h,
+        r#"(module
+            (func (export "br_if") (param i32) (loop $l (br_if $l (local.get 0))))
+            (func (export "br_if_not") (param i32) (loop $l (br_if $l (i32.eqz (local.get 0)))))
+            (func (export "cmp") (param i32 i32) (loop $l (br_if $l (i32.lt_u (local.get 0) (local.get 1)))))
+            (func (export "cmpi") (param i32) (loop $l (br_if $l (i32.ne (local.get 0) (i32.const 7)))))
+            (func (export "add_br") (param i32) (loop $l (local.set 0 (i32.add (local.get 0) (i32.const 1))) (br $l)))
+            (func (export "table") (param i32) (loop $l (br_table $l $l (local.get 0))))
+            (func (export "count") (param i32) (result i32) (local i32)
+              (block $out (loop $l
+                (br_if $out (i32.ge_u (local.get 1) (local.get 0)))
+                (local.set 1 (i32.add (local.get 1) (i32.const 3)))
+                (br $l)))
+              (local.get 1)))"#,
+        &[],
+    );
+    for (name, args) in [
+        ("br_if", vec![Val::I32(1)]),
+        ("br_if_not", vec![Val::I32(0)]),
+        ("cmp", vec![Val::I32(0), Val::I32(1)]),
+        ("cmpi", vec![Val::I32(0)]),
+        ("add_br", vec![Val::I32(0)]),
+        ("table", vec![Val::I32(5)]),
+    ] {
+        h.checks = 0;
+        h.limit = Some(3);
+        assert_eq!(s.call(func(&s, i, name), &args, &mut h).unwrap_err().kind, TrapKind::Interrupted, "{name}");
+    }
+    h.limit = None;
+    assert_eq!(s.call(func(&s, i, "cmpi"), &[Val::I32(7)], &mut h), Ok(vec![]));
+    assert_eq!(s.call(func(&s, i, "count"), &[Val::I32(100)], &mut h), Ok(vec![Val::I32(102)]));
+}
+
+#[test]
 fn memory_budget_is_shared_charged_on_grow_and_released() {
     use rsm_wasm::{InstantiateError, MemoryBudget};
     use std::sync::Arc;

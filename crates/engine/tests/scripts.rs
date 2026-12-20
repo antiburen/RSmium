@@ -439,6 +439,38 @@ fn link_preload_fires_load_and_error() {
     let mut logs = t.logs();
     logs.sort_unstable();
     assert_eq!(logs, ["error no.json", "load m.js", "modulo"]);
+    // Resource Timing: una precarga es de `link`.
+    assert_eq!(
+        t.js("performance.getEntriesByType('resource').map(e => e.initiatorType + ' ' + e.name.split('/').pop()).sort().join('|')"),
+        "link m.js|link no.json|script m.js"
+    );
+}
+
+#[test]
+fn link_preload_requests_follow_as_crossorigin_and_referrerpolicy() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><link rel=preload as=font href=f.woff2 crossorigin><link rel=preload as=image href=i.png referrerpolicy=no-referrer>
+         <link rel=preload as=video href=v.mp4><link rel=preload as=worker href=w.js crossorigin=use-credentials><link rel=preload as=json href=d.json>
+         <link rel=preload as=style href=s.css><link rel=preload as=document href=no.html><link rel=preload as=desconocido href=no.bin>",
+    );
+    t.settle();
+    let got: Vec<_> = t
+        .host
+        .requests
+        .iter()
+        .map(|(_, r)| (r.url.rsplit('/').next().unwrap_or("").to_string(), r.destination, r.mode, r.credentials, r.referrer_policy))
+        .collect();
+    let want = [
+        ("f.woff2", Destination::Font, RequestMode::Cors, Credentials::SameOrigin, None),
+        ("i.png", Destination::Image, RequestMode::NoCors, Credentials::Include, Some(ReferrerPolicy::NoReferrer)),
+        ("v.mp4", Destination::Media, RequestMode::NoCors, Credentials::Include, None),
+        ("w.js", Destination::Worker, RequestMode::Cors, Credentials::Include, None),
+        ("d.json", Destination::Empty, RequestMode::NoCors, Credentials::Include, None),
+        ("s.css", Destination::Style, RequestMode::NoCors, Credentials::Include, None),
+    ];
+    let want: Vec<_> = want.iter().map(|w| (w.0.to_string(), w.1, w.2, w.3, w.4)).collect();
+    assert_eq!(got, want);
 }
 
 #[test]

@@ -42,6 +42,10 @@ pub enum Destination {
     Script,
     /// `fetch` y `XMLHttpRequest`.
     Empty,
+    /// Audio, video y pistas (`<link rel=preload as=video>`...).
+    Media,
+    /// Script de un worker (`<link rel=preload as=worker>`).
+    Worker,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

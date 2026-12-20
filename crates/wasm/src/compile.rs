@@ -736,8 +736,8 @@ impl<'a> Tr<'a> {
             let d = addr.slot;
             // Direccion calculada por la instruccion anterior (`base + indice`): carga fundida.
             let fused = match (code, self.code.ins.last()) {
-                (0x28 | 0x2d, Some(&Ins::I32Add(b))) if fast && sa == addr.slot && b.d == sa => Some((b.a, b.b, 0u8)),
-                (0x28 | 0x2d, Some(&Ins::I32ShlAdd { d: fd, a: fa, b: fb, sh })) if fast && sa == addr.slot && fd == sa => Some((fa, fb, sh)),
+                (0x28 | 0x2c..=0x2f, Some(&Ins::I32Add(b))) if fast && sa == addr.slot && b.d == sa => Some((b.a, b.b, 0u8)),
+                (0x28 | 0x2c..=0x2f, Some(&Ins::I32ShlAdd { d: fd, a: fa, b: fb, sh })) if fast && sa == addr.slot && fd == sa => Some((fa, fb, sh)),
                 _ => None,
             };
             let fused = fused.filter(|_| self.patch.is_some_and(|(at, s)| s == sa && at + 1 == self.code.ins.len()));
@@ -745,7 +745,13 @@ impl<'a> Tr<'a> {
                 self.code.ins.pop();
                 self.patch = None;
                 let la = ins::LA { v: d as u16, a: x as u16, b: y as u16, sh, off: a.offset as u32 };
-                let i = if code == 0x28 { Ins::I32LoadAdd(la) } else { Ins::I32Load8UAdd(la) };
+                let i = match code {
+                    0x28 => Ins::I32LoadAdd(la),
+                    0x2c => Ins::I32Load8SAdd(la),
+                    0x2d => Ins::I32Load8UAdd(la),
+                    0x2e => Ins::I32Load16SAdd(la),
+                    _ => Ins::I32Load16UAdd(la),
+                };
                 self.emit_val(i, d);
             } else if fast {
                 let i = ins::mem_fast(code, M { v: d, a: sa, off: a.offset as u32 }).expect("carga");
@@ -1414,7 +1420,44 @@ pub(crate) fn compile_func(m: &Module, f: u32, body: &FuncBody) -> Result<Code, 
         return Err(Error::invalid(body.code.start, "function frame too large"));
     }
     t.code.frame_slots = t.max_slot;
+    fuse_branches(&mut t.code.ins);
     Ok(t.code)
+}
+
+/// Saltos ya resueltos: los de vuelta a un bucle cobran ellos el presupuesto de la cabecera
+/// (`Fuel`, que solo se ejecuta al entrar) y `i32.add` con inmediato seguido de salto se funde.
+/// No cambia la posicion de ninguna instruccion: la que queda detras sigue ahi para quien salte a
+/// ella. Las ranuras caben en 16 bits (ventana del marco).
+fn fuse_branches(ins: &mut [Ins]) {
+    let n16 = |x: u32| x as u16;
+    for i in 0..ins.len() {
+        let t = match ins[i] {
+            Ins::Br(t) => t,
+            Ins::BrIf { t, .. } | Ins::BrIfNot { t, .. } | Ins::BrCmp { t, .. } | Ins::BrCmpI { t, .. } => t,
+            _ => continue,
+        };
+        let back = t as usize <= i;
+        let Some(&Ins::Fuel(cost)) = ins.get(t as usize).filter(|_| back) else { continue };
+        let t = t + 1;
+        ins[i] = match ins[i] {
+            Ins::Br(_) => Ins::BrFuel { t, cost },
+            Ins::BrIf { c, .. } => Ins::BrIfFuel { c, t, cost },
+            Ins::BrIfNot { c, .. } => Ins::BrIfNotFuel { c, t, cost },
+            Ins::BrCmp { op, a, b, .. } => Ins::BrCmpFuel { op, a: n16(a), b: n16(b), cost, t },
+            Ins::BrCmpI { op, a, imm, .. } => Ins::BrCmpIFuel { op, a: n16(a), imm, t, cost },
+            x => x,
+        };
+    }
+    for i in 1..ins.len() {
+        let (t, cost) = match ins[i] {
+            Ins::Br(t) => (t, 0),
+            Ins::BrFuel { t, cost } => (t, cost.min(u16::MAX as u32) as u16),
+            _ => continue,
+        };
+        if let Ins::I32AddI(x) = ins[i - 1] {
+            ins[i - 1] = Ins::I32AddIBr { d: n16(x.d), a: n16(x.a), cost, imm: x.imm, t };
+        }
+    }
 }
 
 /// Ranuras extra que necesita el cuerpo: una por `try` heredado y las de los parametros de cada `if`.

@@ -182,8 +182,10 @@ host: Cursor::Wait
 host: Destination::Empty
 host: Destination::Font
 host: Destination::Image
+host: Destination::Media
 host: Destination::Script
 host: Destination::Style
+host: Destination::Worker
 host: DigestAlg::Sha1
 host: DigestAlg::Sha256
 host: DigestAlg::Sha384

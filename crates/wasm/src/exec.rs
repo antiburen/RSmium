@@ -434,6 +434,15 @@ impl Store {
                 };
             }
             let code_ins: &[Ins] = &code.ins;
+            macro_rules! fuel {
+                ($cost:expr) => {{
+                    self.fuel -= $cost as i64;
+                    if self.fuel <= 0 {
+                        self.fuel = FUEL_CHECK;
+                        host.check_interrupt()?;
+                    }
+                }};
+            }
             loop {
                 let Some(&ins) = code_ins.get(pc) else { trap!(Unreachable) };
                 pc += 1;
@@ -447,14 +456,41 @@ impl Store {
                 }
                 match ins {
                     Ins::Unreachable => trap!(Unreachable),
-                    Ins::Fuel(cost) => {
-                        self.fuel -= cost as i64;
-                        if self.fuel <= 0 {
-                            self.fuel = FUEL_CHECK;
-                            host.check_interrupt()?;
+                    Ins::Fuel(cost) => fuel!(cost),
+                    Ins::Br(t) => pc = t as usize,
+                    Ins::BrFuel { t, cost } => {
+                        fuel!(cost);
+                        pc = t as usize;
+                    }
+                    Ins::BrIfFuel { c, t, cost } => {
+                        if r[ix(c)] as u32 != 0 {
+                            fuel!(cost);
+                            pc = t as usize;
                         }
                     }
-                    Ins::Br(t) => pc = t as usize,
+                    Ins::BrIfNotFuel { c, t, cost } => {
+                        if r[ix(c)] as u32 == 0 {
+                            fuel!(cost);
+                            pc = t as usize;
+                        }
+                    }
+                    Ins::BrCmpFuel { op, a, b, cost, t } => {
+                        if op.eval(r[ix(a as u32)] as u32, r[ix(b as u32)] as u32) {
+                            fuel!(cost);
+                            pc = t as usize;
+                        }
+                    }
+                    Ins::BrCmpIFuel { op, a, imm, t, cost } => {
+                        if op.eval(r[ix(a as u32)] as u32, imm) {
+                            fuel!(cost);
+                            pc = t as usize;
+                        }
+                    }
+                    Ins::I32AddIBr { d, a, cost, imm, t } => {
+                        r[ix(d as u32)] = (r[ix(a as u32)] as u32).wrapping_add(imm) as u64;
+                        fuel!(cost);
+                        pc = t as usize;
+                    }
                     Ins::BrIf { c, t } => {
                         if r[ix(c)] as u32 != 0 {
                             pc = t as usize;
@@ -609,6 +645,21 @@ impl Store {
                             Some(b) => r[ix(x.v as u32)] = *b as u64,
                             None => trap!(MemoryOutOfBounds),
                         }
+                    }
+                    Ins::I32Load8SAdd(x) => {
+                        let base = (r[ix(x.b as u32)] as u32).wrapping_add((r[ix(x.a as u32)] as u32).wrapping_shl(x.sh as u32));
+                        match mem.get(base as usize + x.off as usize) {
+                            Some(b) => r[ix(x.v as u32)] = *b as i8 as i32 as u32 as u64,
+                            None => trap!(MemoryOutOfBounds),
+                        }
+                    }
+                    Ins::I32Load16SAdd(x) | Ins::I32Load16UAdd(x) => {
+                        let base = (r[ix(x.b as u32)] as u32).wrapping_add((r[ix(x.a as u32)] as u32).wrapping_shl(x.sh as u32));
+                        let ea = base as usize + x.off as usize;
+                        let Some(b) = mem.get(ea..ea + 2) else { trap!(MemoryOutOfBounds) };
+                        let v = [b[0], b[1]];
+                        r[ix(x.v as u32)] =
+                            if matches!(ins, Ins::I32Load16SAdd(_)) { i16::from_le_bytes(v) as i32 as u32 as u64 } else { u16::from_le_bytes(v) as u64 };
                     }
                     Ins::I32ShlAdd { d, a, b, sh } => {
                         r[ix(d)] = (r[ix(b)] as u32).wrapping_add((r[ix(a)] as u32).wrapping_shl(sh as u32)) as u64;
