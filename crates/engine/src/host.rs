@@ -488,6 +488,11 @@ pub trait Host {
     fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
         let _ = (ctx, data);
     }
+    /// Mensajes de Cache Storage del documento (`ctx` 0) para el navegador; las respuestas llegan
+    /// con [`crate::Page::cache_message`].
+    fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
+        let _ = (ctx, data);
+    }
     /// El elemento del marco `key` tiene caja en la pagina, o dejo de tenerla.
     fn frame_rendered(&mut self, key: u32, rendered: bool) {
         let _ = (key, rendered);

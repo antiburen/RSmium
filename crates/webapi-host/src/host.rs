@@ -713,6 +713,12 @@ pub trait Host {
     fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
         let _ = (ctx, data);
     }
+    /// Mensajes de Cache Storage para el proceso navegador (corriente de `rsm_idb::tlv` con las
+    /// llamadas de `rsm-cache-wire`), como [`Host::idb_send`]. Las respuestas llegan con
+    /// [`crate::Window::cache_message`].
+    fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
+        let _ = (ctx, data);
+    }
     /// `document.cookie` (solo cookies no `HttpOnly`, decididas por el navegador).
     fn cookie_get(&mut self) -> String {
         String::new()

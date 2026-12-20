@@ -5,6 +5,7 @@ Window:: fn before_unload(&mut self) -> bool
 Window:: fn blocking_script_ready(&self) -> bool
 Window:: fn blocks_back_forward_cache(&self) -> bool
 Window:: fn body_timing(&mut self, id: crate::RequestId, body: &crate::BodyTiming)
+Window:: fn cache_message(&mut self, ctx: u32, data: &[u8])
 Window:: fn collect_garbage(&mut self)
 Window:: fn control_state(&self, node: NodeId) -> Option<ControlState>
 Window:: fn dispatch_event(&mut self, target: Option<NodeId>, event: crate::TrustedEvent) -> bool
@@ -97,6 +98,7 @@ use host::*
 use idb::{extract as idb_extract, extractor as idb_extractor, injector as idb_injector}
 use input::{Modifiers, MouseData, TrustedEvent}
 use message::{MAX_MESSAGE_PORTS, validate as validate_message}
+use rsm_webapi_cache::set_in_flight_limit_for_tests as cache_in_flight_limit_for_tests
 use rsm_webapi_core::limits
 use rsm_webapi_host::csp::redirect_allowed as csp_redirect_allowed
 use rsm_webapi_host::csp::{Disposition as CspDisposition, evaluate as csp_evaluate}

@@ -254,6 +254,7 @@ host: Host: fn abort_fetch(&mut self, id: RequestId)
 host: Host: fn alert(&mut self, message: &str)
 host: Host: fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>)
 host: Host: fn box_sizes(&mut self, doc: &Document, node: NodeId) -> Option<BoxSizes>
+host: Host: fn cache_send(&mut self, ctx: u32, data: Vec<u8>)
 host: Host: fn can_play_type(&mut self, mime: &str) -> &'static str
 host: Host: fn canvas_backend(&mut self) -> Option<Box<dyn crate::CanvasBackend>>
 host: Host: fn canvas_frame(&mut self, doc: &Document, node: NodeId, frame: Option<crate::Bitmap>)

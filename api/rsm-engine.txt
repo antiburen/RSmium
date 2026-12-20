@@ -16,6 +16,7 @@ Frame:: fn memory(&self) -> usize
 Frame:: fn still(list: Arc<DisplayList>, width: u32, height: u32) -> Frame
 Page:: fn autofill(&mut self, host: &mut dyn Host, field: u32, values: &[(crate::autofill::Role, String)]) -> usize
 Page:: fn body_timing(&mut self, id: RequestId, b: rsm_webapi::BodyTiming)
+Page:: fn cache_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8])
 Page:: fn collect_garbage(&mut self)
 Page:: fn commit(&mut self, host: &mut dyn Host) -> Option<Commit>
 Page:: fn computed(&mut self, node: NodeId, property: &str) -> Option<String>
@@ -235,6 +236,7 @@ host: HashAlg::Sha384
 host: HashAlg::Sha512
 host: Host: fn alert(&mut self, message: &str)
 host: Host: fn autofill_focus(&mut self, field: Option<crate::autofill::FocusedField>)
+host: Host: fn cache_send(&mut self, ctx: u32, data: Vec<u8>)
 host: Host: fn cancel_fetch(&mut self, id: RequestId)
 host: Host: fn clipboard_write(&mut self, command_id: u32, text: &str)
 host: Host: fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32)

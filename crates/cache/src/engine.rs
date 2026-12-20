@@ -30,8 +30,8 @@ pub const INDEX_DECODE_OVERHEAD: u64 = ((8 + 4 * MAX_CACHES) * std::mem::size_of
 pub const MAX_RAM_BODIES: u64 = 256 << 20;
 /// Lo mismo, por sitio: un sitio no se queda con todo el de su perfil.
 pub const MAX_RAM_BODIES_SITE: u64 = 64 << 20;
-/// Manejadores abiertos por cliente como mucho.
-pub const MAX_HANDLES: usize = 10_000;
+/// Manejadores abiertos por cliente como mucho (pasarse expulsa: la pagina no lo intenta).
+pub const MAX_HANDLES: usize = rsm_cache_wire::MAX_HANDLES;
 /// Bytes de entradas por respuesta de consulta como mucho (el resto, en otra peticion con `skip`).
 pub const MAX_REPLY_BYTES: usize = 64 << 20;
 /// Bytes que se anaden a cada entrada por su estructura.

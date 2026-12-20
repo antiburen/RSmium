@@ -84,6 +84,7 @@ impl Window {
                 }
             }
             crate::idb::after_task(&cx2, rt);
+            rsm_webapi_cache::after_task(&cx2);
         }));
         let t = self.cx.hp().trampoline.get(&self.rt);
         let r = self.rt.call_function(t, Value::UNDEFINED, &[]);
@@ -547,7 +548,7 @@ impl Window {
     /// tiene workers vivos.
     pub fn blocks_back_forward_cache(&self) -> bool {
         let unload = self.cx.s.borrow().listeners.get(&0).is_some_and(|v| v.iter().any(|l| &*l.ty == "unload"));
-        unload || self.worker_threads() > 0 || self.cx.idb.busy.get()
+        unload || self.worker_threads() > 0 || self.cx.idb.busy.get() || rsm_webapi_cache::busy(&self.cx)
     }
     /// `pagehide` y `unload` antes de descartar la pagina.
     pub fn unload(&mut self) {
@@ -648,6 +649,13 @@ impl Window {
             crate::idb::receive(&self.cx, data);
         } else {
             crate::worker::idb_to_worker(&self.cx, ctx, data);
+        }
+    }
+    /// Respuestas de Cache Storage del navegador (ver [`Host::cache_send`]). Solo la ventana
+    /// (`ctx` 0) usa Cache Storage por ahora.
+    pub fn cache_message(&mut self, ctx: u32, data: &[u8]) {
+        if ctx == 0 {
+            rsm_webapi_cache::receive(&self.cx, data);
         }
     }
     /// Mensaje de otra ventana para un puerto que esta aqui (ver [`Host::port_message`]).
@@ -792,6 +800,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     webgl_is_global: crate::webgl::is_global,
     idb_is_global: crate::idb::is_global,
     idb_install: crate::idb::install,
+    cache_install: rsm_webapi_cache::install,
     media_element: crate::media::element,
     media_video: crate::media::video,
     media_track_element: crate::media::track_element,

@@ -43,6 +43,8 @@ pub struct Shared {
     pub animations: RefCell<BTreeMap<u64, Option<ScriptAnimation>>>,
     /// Corrientes de IndexedDB enviadas: (contexto, bytes).
     pub idb: RefCell<Vec<(u32, Vec<u8>)>>,
+    /// Corrientes de Cache Storage enviadas: (contexto, bytes).
+    pub cache: RefCell<Vec<(u32, Vec<u8>)>>,
     /// Error de todos los elementos multimedia (`MediaError`): codigo y mensaje.
     pub media_error: RefCell<Option<(u8, String)>>,
     /// `canPlayType` contesta "probably" a todo (para crear `SourceBuffer`).
@@ -263,6 +265,9 @@ impl Host for TestHost {
     }
     fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
         self.0.idb.borrow_mut().push((ctx, data));
+    }
+    fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
+        self.0.cache.borrow_mut().push((ctx, data));
     }
 }
 

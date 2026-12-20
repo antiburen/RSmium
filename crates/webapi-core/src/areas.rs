@@ -1,5 +1,5 @@
 //! Enganches del nucleo hacia las areas que pueden vivir en su propio crate: WebGL, IndexedDB,
-//! medios y MSE, y WebCrypto. El nucleo no nombra sus modulos ni sus tipos; los llama por esta
+//! Cache Storage, medios y MSE, y WebCrypto. El nucleo no nombra sus modulos ni sus tipos; los llama por esta
 //! tabla, que la ventana rellena una sola vez (la primera que se crea; las siguientes ya la
 //! encuentran puesta) y que despues no cambia. Son punteros a funciones de Rust: nada de esto es
 //! accesible desde JavaScript.
@@ -42,6 +42,8 @@ pub struct Areas {
     pub webgl_is_global: fn(&str) -> bool,
     pub idb_is_global: fn(&str) -> bool,
     pub idb_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// `caches` y las interfaces de Cache Storage (solo en contexto seguro).
+    pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     pub media_element: fn(Cls) -> Cls,
     pub media_video: fn(Cls) -> Cls,
     pub media_track_element: fn(Cls) -> Cls,
@@ -95,6 +97,7 @@ static SIN_AREAS: Areas = Areas {
     webgl_is_global: |_| false,
     idb_is_global: |_| false,
     idb_install: |_, _| Ok(()),
+    cache_install: |_, _| Ok(()),
     media_element: |c| c,
     media_video: |c| c,
     media_track_element: |c| c,

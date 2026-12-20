@@ -1,0 +1,17 @@
+[package]
+name = "rsm-webapi-cache"
+description = "Cache Storage para scripts: caches, CacheStorage y Cache"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-idb.workspace = true
+rsm-cache-wire.workspace = true
+rsm-js.workspace = true
+rsm-webapi-host.workspace = true
+rsm-webapi-core.workspace = true
+
+[lints]
+workspace = true

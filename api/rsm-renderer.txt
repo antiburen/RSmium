@@ -54,6 +54,7 @@ renderer::compositor: fn spawn(chan: Arc<Channel>, main: Sender<Wake>) -> std::i
 renderer::compositor: struct Compositor
 renderer::compositor: type Positions = Arc<Mutex<HashMap<PageId, ((f32, f32), u32)>>>
 renderer::engine: EngineHost: fn autofill_focus(&mut self, field: Option<rsm_protocol::autofill::AutofillField>)
+renderer::engine: EngineHost: fn cache(&mut self, ctx: u32, data: Vec<u8>)
 renderer::engine: EngineHost: fn cancel_fetch(&mut self, id: RequestId)
 renderer::engine: EngineHost: fn clipboard_write(&mut self, command_id: u32, text: &str)
 renderer::engine: EngineHost: fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32)
@@ -137,6 +138,7 @@ renderer::engine: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Opt
 renderer::engine: NavigationRequest.method: String
 renderer::engine: NavigationRequest.url: String
 renderer::engine: PageEngine: fn autofill(&mut self, host: &mut dyn EngineHost, field: u32, values: &[(rsm_protocol::autofill::FieldRole, String)])
+renderer::engine: PageEngine: fn cache_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8])
 renderer::engine: PageEngine: fn commit(&mut self, host: &mut dyn EngineHost) -> Option<Commit>
 renderer::engine: PageEngine: fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str)
 renderer::engine: PageEngine: fn dialog_reply(&mut self, host: &mut dyn EngineHost, dialog: u32, accepted: bool, text: Option<&str>)
