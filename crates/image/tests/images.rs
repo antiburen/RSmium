@@ -282,3 +282,106 @@ fn jpeg_exif_orientation_changes_info() {
         assert_eq!((img.width, img.height), (i.width, i.height));
     }
 }
+
+/// PSNR en dB entre dos imagenes RGBA del mismo tamano (canales de color).
+fn psnr(a: &[u8], b: &[u8]) -> f64 {
+    let mut se = 0f64;
+    let mut n = 0f64;
+    for (p, q) in a.chunks(4).zip(b.chunks(4)) {
+        for c in 0..3 {
+            let d = p[c] as f64 - q[c] as f64;
+            se += d * d;
+            n += 1.0;
+        }
+    }
+    if se == 0.0 { 99.0 } else { 10.0 * (255.0 * 255.0 * n / se).log10() }
+}
+
+/// Muestras de link-u mal codificadas: se decodifican, pero no se parecen a su PNG.
+const BROKEN_SAMPLES: [(&str, &str); 2] = [
+    ("star-8bpc.avifs", "el flujo dice rango completo y sus valores son de rango limitado (16 a 235)"),
+    ("star-8bpc-with-alpha.avifs", "su `auxl` apunta al elemento 0, que no existe: el alfa no es de nadie"),
+];
+
+/// Imagenes AVIF externas (como las de muestra de link-u o libavif) en `RSM_AVIF_IMAGENES`, cada
+/// una junto a su PNG de referencia: `nombre.avif` con `nombre.png`, `base.profile...avif` con
+/// `base.png` y, con giro o espejo, `base.rotate90.avif` con `base.png`. Las de 8 bits en 4:2:0 o monocromas se decodifican y se parecen a la referencia
+/// (son con perdidas: PSNR minimo; las monocromas, contra la luma); las demas, no soportadas.
+#[test]
+fn external_avif_images() {
+    let Some(dir) = std::env::var_os("RSM_AVIF_IMAGENES") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    let mut names: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().to_string()))
+        .filter(|n| n.ends_with(".avif") || n.ends_with(".avifs"))
+        .collect();
+    names.sort();
+    let (mut ok, mut unsupported, mut bad) = (0, 0, Vec::new());
+    for name in names {
+        let data = fs::read(dir.join(&name)).unwrap();
+        let stem = &name[..name.rfind('.').unwrap()];
+        let mut reference = dir.join(format!("{stem}.png"));
+        // Con giro o espejo, el PNG del mismo nombre es lo que se codifico; lo que se ve es el
+        // original.
+        if stem.contains(".rotate") || stem.contains(".mirror") {
+            reference = dir.join(format!("{}.png", &stem[..stem.find('.').unwrap()]));
+        } else if !reference.exists() {
+            if let Some(i) = stem.find(".profile") {
+                let rest = &stem[i..];
+                let odd: String = ["odd-width", "odd-height"].iter().filter(|o| rest.contains(*o)).map(|o| format!(".{o}")).collect();
+                reference = dir.join(format!("{}{odd}.png", &stem[..i]));
+            } else if let Some(i) = stem.find("-8bpc") {
+                reference = dir.join(format!("{}.png", &stem[..i]));
+            }
+        }
+        let img = match decode(&data, &lim()) {
+            Ok(img) => img,
+            Err(Error::Unsupported(m)) => {
+                assert!(read_info(&data).is_err(), "{name}: read_info da tamano a algo que no se decodifica");
+                eprintln!("{name}: no soportado ({m})");
+                unsupported += 1;
+                continue;
+            }
+            Err(e) => {
+                bad.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        let info = read_info(&data).unwrap();
+        assert_eq!((info.width, info.height), (img.width, img.height), "{name}");
+        let Ok(png) = fs::read(&reference) else {
+            eprintln!("{name}: {}x{} sin referencia", img.width, img.height);
+            ok += 1;
+            continue;
+        };
+        let want = decode(&png, &lim()).unwrap();
+        if (want.width, want.height) != (img.width, img.height) {
+            bad.push(format!("{name}: {}x{}, la referencia {}x{}", img.width, img.height, want.width, want.height));
+            continue;
+        }
+        let mut want_rgba = want.rgba.clone();
+        if name.contains("monochrome") {
+            for p in want_rgba.chunks_mut(4) {
+                let y = (0.299 * p[0] as f64 + 0.587 * p[1] as f64 + 0.114 * p[2] as f64).round() as u8;
+                p[..3].fill(y);
+            }
+        }
+        let db = psnr(&img.rgba, &want_rgba);
+        if let Some((_, why)) = BROKEN_SAMPLES.iter().find(|(n, _)| *n == name) {
+            eprintln!("{name}: PSNR {db:.1} dB, sin comparar: {why}");
+            ok += 1;
+            continue;
+        }
+        eprintln!("{name}: {}x{}, PSNR {db:.1} dB", img.width, img.height);
+        if db < 25.0 {
+            bad.push(format!("{name}: PSNR {db:.1} dB"));
+        } else {
+            ok += 1;
+        }
+    }
+    eprintln!("AVIF externas: {ok} bien, {unsupported} no soportadas, {} mal", bad.len());
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}

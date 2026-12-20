@@ -68,6 +68,7 @@ Runtime:: fn interrupt_handle(&self) -> InterruptHandle
 Runtime:: fn is_array_value(&self, v: Value) -> bool
 Runtime:: fn is_wasm_memory_buffer(&self, v: Value) -> bool
 Runtime:: fn js_profile_report(&mut self, top: usize) -> String
+Runtime:: fn lend_more(&mut self, loans: &mut WasmLoans, v: Value) -> Option<usize>
 Runtime:: fn limits(&self) -> &Limits
 Runtime:: fn link_module(&mut self, module: ModuleId) -> Result<(), JsError>
 Runtime:: fn memory_usage(&self) -> usize
@@ -109,6 +110,8 @@ Runtime:: fn set_property(&mut self, obj: Value, name: &str, value: Value) -> Re
 Runtime:: fn set_time_budget(&mut self, budget: Option<Duration>)
 Runtime:: fn set_timezone(&mut self, changes: &[(i64, i32)])
 Runtime:: fn set_timezone_offset(&mut self, minutes_east: i32)
+Runtime:: fn show_wasm_loan<R>(&mut self, loan: &mut WasmLoan, f: impl FnOnce(&mut Runtime, Option<Value>) -> (R, Value)) -> R
+Runtime:: fn show_wasm_loans<R>(&mut self, loans: &mut [WasmLoan], f: impl FnOnce(&mut Runtime, &[Option<Value>]) -> (R, Vec<Value>)) -> R
 Runtime:: fn strict_equals(&mut self, a: Value, b: Value) -> bool
 Runtime:: fn string(&mut self, s: &str) -> Result<Value, JsError>
 Runtime:: fn string_utf16(&mut self, s: &[u16]) -> Result<Value, JsError>
@@ -123,7 +126,13 @@ Runtime:: fn value_to_string(&mut self, v: Value) -> Result<String, JsError>
 Runtime:: fn value_to_utf16(&mut self, v: Value) -> Result<Vec<u16>, JsError>
 Runtime:: fn wasm_buffer_detach(&mut self, v: Value) -> Option<Vec<u8>>
 Runtime:: fn wasm_memory_buffer(&mut self, data: Vec<u8>) -> Result<Value, JsError>
-Runtime:: fn with_wasm_buffer_lent<R>(&mut self, v: Value, f: impl FnOnce(&mut Runtime, &mut Vec<u8>) -> R) -> Option<(R, Result<(), Vec<u8>>)>
+Runtime:: fn with_wasm_buffer_lent<R>(&mut self, v: Value, f: impl FnOnce(&mut Runtime, &mut WasmLoan) -> R) -> Option<(R, Result<(), Vec<u8>>)>
+Runtime:: fn with_wasm_buffers_lent<R>(&mut self, vs: &[Value], f: impl FnOnce(&mut Runtime, &mut [WasmLoan]) -> R) -> Option<(R, Vec<Returned>)>
+Runtime:: fn with_wasm_loans<R>(&mut self, f: impl FnOnce(&mut Runtime, &mut WasmLoans) -> R) -> (R, Vec<Returned>)
+WasmLoan:: fn buffer(&self) -> Value
+WasmLoans:: fn is_empty(&self) -> bool
+WasmLoans:: fn len(&self) -> usize
+WasmLoans:: fn loans(&mut self) -> &mut [WasmLoan]
 api: CallInfo.args: HostArgs
 api: CallInfo.callee: Value
 api: CallInfo.new_target: Option<Value>
@@ -153,6 +162,7 @@ api: ValueType::Object
 api: ValueType::String
 api: ValueType::Symbol
 api: ValueType::Undefined
+api: WasmLoan.bytes: Vec<u8>
 api: enum ErrorKind
 api: enum ErrorType
 api: enum ValueType
@@ -164,6 +174,8 @@ api: struct InterruptHandle(Arc<AtomicBool>)
 api: struct JsError
 api: struct RealmId(pub(crate) u16, pub(crate) u16)
 api: struct Rooted
+api: struct WasmLoan
+api: struct WasmLoans
 api: type HostResult = Result<Value, Value>
 eval: fn compile_threads() -> bool
 eval: fn set_compile_thread_init(f: Box<dyn Fn() + Send + Sync>)
@@ -181,6 +193,8 @@ impl LazyWork
 impl Prepared
 impl Rooted
 impl Runtime
+impl WasmLoan
+impl WasmLoans
 impl std::error::Error for JsError
 impl std::fmt::Display for JsError
 impl std::ops::Deref for HostArgs
@@ -204,7 +218,7 @@ runtime: Limits.stack_values: usize
 runtime: const MAX_REALMS: usize
 runtime: struct Limits
 runtime: struct Runtime
-use api::{CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType}
+use api::{ CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType, WasmLoan, WasmLoans }
 use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_compile}
 use modules::{DynamicImport, ModuleId, ModuleRequest}
 use runtime::{Limits, MAX_REALMS, Runtime}

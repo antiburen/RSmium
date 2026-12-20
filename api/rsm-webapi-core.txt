@@ -91,6 +91,7 @@ areas: Areas.crypto_register: Register
 areas: Areas.media_register: Register
 areas: Areas.mse_register: Register
 areas: Areas.uadata_register: Register
+areas: Areas.wasm_register: Register
 areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult
 areas: Areas.webgl_register: Register
 areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub lazy_is_global: fn(&str) -> bool, pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>,
@@ -827,6 +828,7 @@ scripts: fn pump_compiled(cx: &Cx) -> bool
 scripts: fn run_blocking(cx: &Cx, rt: &mut Runtime) -> Res<()>
 scripts: fn run_source(cx: &Cx, rt: &mut Runtime, source: &str, name: &str) -> Res<()>
 scripts: fn try_finish_defer(cx: &Cx, rt: &mut Runtime) -> Res<()>
+scripts: fn wasm_allowed(cx: &Cx) -> bool
 scripts: struct Pending
 scripts: struct ScriptState
 shadow: const MAX_ADOPTED: usize

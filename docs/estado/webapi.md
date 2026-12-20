@@ -46,7 +46,7 @@ sobre todo `SharedWorker`, workers anidados y pruebas que necesitan esos manejad
 WebSocket (`WebSocket`, `CloseEvent`; ventana y workers): estados, `open`/`message`/`error`/`close`, `binaryType`
 (`blob` y `arraybuffer`), `bufferedAmount` (baja cuando el navegador confirma que salieron los bytes), `protocol`,
 `extensions`, `close(code, reason)` con sus excepciones y CSP `connect-src` (con `default-src`; `ws:` se compara como `http:`
-y `wss:` como `https:`). La conexión la abre solo el navegador (`host/sockets.rs`): el renderer pide abrir, enviar, cerrar
+y `wss:` como `https:`). La conexión la abre solo el navegador (`rsm-host`, `network/sockets.rs`): el renderer pide abrir, enviar, cerrar
 y cortar por IPC, y el navegador valida origen, sitio de nivel superior, contenido mixto (`ws:` desde `https:` lanza
 `SecurityError`), red local, cookies y límites: 128 conexiones por página, 64 por origen, ritmo de envío, colas acotadas en
 bytes y mensajes de hasta 4 MiB por la IPC (uno mayor hace fallar la conexión); al navegar o cerrar una pestaña se cortan

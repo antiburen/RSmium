@@ -573,6 +573,10 @@ impl Parser {
             match &kind {
                 b"moov" => {
                     self.moof = None;
+                    // Otro archivo: sin `tfdt`, sus fragmentos cuentan desde su principio (el
+                    // `moov` de un segmento de inicializacion no tiene muestras), no desde donde
+                    // acabo el anterior. Asi se anade otra calidad con su `timestampOffset`.
+                    self.next = Next::default();
                     return parse_init(&whole[head..]).map(|i| Some(Item::Init(i)));
                 }
                 b"moof" => {
@@ -697,8 +701,13 @@ mod tests {
 
     /// Fragmento de video: dos muestras (clave y no clave) con desplazamiento de composicion.
     fn media_segment(base: u64) -> Vec<u8> {
+        media_segment_at(Some(base))
+    }
+
+    /// Como [`media_segment`]; sin `tfdt` si `base` es `None` (como los del Sink Writer de Windows).
+    fn media_segment_at(base: Option<u64>) -> Vec<u8> {
         let tfhd = bx(b"tfhd", &full(0, 0x20000, &1u32.to_be_bytes()));
-        let tfdt = bx(b"tfdt", &full(1, 0, &base.to_be_bytes()));
+        let tfdt = base.map(|b| bx(b"tfdt", &full(1, 0, &b.to_be_bytes()))).unwrap_or_default();
         let samples = cat(&[&[0, 0, 0, 3, 0x65, 0xAA, 0xBB], &[0, 0, 0, 2, 0x41, 0xCC]]);
         let trun_body = |off: u32| {
             full(
@@ -785,6 +794,24 @@ mod tests {
             assert_eq!(got[1].0[0].dts, 5000);
             assert_eq!(p.pending(), 0);
         }
+    }
+
+    /// Fragmentos sin `tfdt`: siguen donde acabo el anterior del mismo archivo, y los de otro
+    /// archivo (otra calidad, tras su segmento de inicializacion) empiezan en su principio.
+    #[test]
+    fn fragments_without_tfdt_count_from_their_own_file() {
+        let file = cat(&[&init_segment(), &media_segment_at(None), &media_segment_at(None)]);
+        let mut p = Parser::default();
+        p.push(&cat(&[&file, &file]));
+        let mut init: Option<Init> = None;
+        let mut dts = Vec::new();
+        while let Some(item) = p.next(init.as_ref()).unwrap() {
+            match item {
+                Item::Init(i) => init = Some(i),
+                Item::Media { frames, .. } => dts.extend(frames.iter().map(|f| f.dts)),
+            }
+        }
+        assert_eq!(dts, [0, 1000, 2000, 3000, 0, 1000, 2000, 3000]);
     }
 
     #[test]

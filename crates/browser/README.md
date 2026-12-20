@@ -25,5 +25,5 @@ IndexedDB, medios), `renderer` (proceso renderer), `media` (proceso de medios), 
 `autofill.rs`). Humo: `-p rsmium --test processes`. Servidores de prueba solo en 127.0.0.1.
 
 ## Archivos clave
-`src/host/mod.rs`, `src/host/frames.rs`, `src/host/broker.rs`, `src/host/embed.rs`, `src/renderer/`,
+el broker en `rsm-host` (`crates/host`), `src/renderer/`,
 `src/app/mod.rs`, `src/app/window.rs`, `src/profile.rs`.

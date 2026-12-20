@@ -239,3 +239,8 @@ declaraciones para `style=""`); esa funcion pasa a `rsm-css-values` junto a `dec
 Cada paso deja el arbol compilando, con `cargo x comprobar` limpio, `cargo x probar completo` verde y las suites
 nocturnas sin bajar de `pruebas/minimos.txt`. Si un paso obliga a cambiar el comportamiento, no es un paso de
 division: se para y se trata aparte.
+
+## Pendiente: `tlv` en una hoja propia
+`rsm_idb::tlv` (listas con etiqueta y longitud, y su corriente troceada) lo usan IndexedDB y Cache Storage. Hoy
+`rsm-cache-wire` enlaza `rsm-idb` solo por eso. Moverlo a una hoja (`rsm-tlv`, capa 0) dejaria a `rsm-cache-wire` sin el
+motor de IndexedDB. No se hace aun.

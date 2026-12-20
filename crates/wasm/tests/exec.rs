@@ -284,3 +284,152 @@ fn fused_loads_match_unfused_semantics() {
     let shladd = func(&s, i, "shladd");
     assert_eq!(s.call(shladd, &[Val::I32(1), Val::I32(i32::MIN)], &mut h), Ok(vec![Val::I32(1)]));
 }
+
+#[test]
+fn memory_budget_is_shared_charged_on_grow_and_released() {
+    use rsm_wasm::{InstantiateError, MemoryBudget};
+    use std::sync::Arc;
+    let page = 65536u64;
+    let budget = Arc::new(MemoryBudget::new(4 * page));
+    let mut h = TestHost::default();
+    let mut s = Store::new();
+    s.set_memory_budget(budget.clone());
+    let i = {
+        let cm =
+            rsm_wasm::compile(&wasm(r#"(module (memory 2) (func (export "grow") (param i32) (result i32) (memory.grow (local.get 0))))"#)).expect("compila");
+        s.instantiate(&cm, &[], &mut h).expect("instancia")
+    };
+    assert_eq!(budget.used(), 2 * page);
+    let grow = func(&s, i, "grow");
+    assert_eq!(s.call(grow, &[Val::I32(1)], &mut h), Ok(vec![Val::I32(2)]));
+    assert_eq!(budget.used(), 3 * page);
+    // No cabe: -1, sin reservar nada ni abortar.
+    assert_eq!(s.call(grow, &[Val::I32(2)], &mut h), Ok(vec![Val::I32(-1)]));
+    assert_eq!(budget.used(), 3 * page);
+    // Otro almacen con el mismo presupuesto: solo queda una pagina.
+    let mut s2 = Store::new();
+    s2.set_memory_budget(budget.clone());
+    assert!(matches!(s2.alloc_memory(2, None, false, false), Err(InstantiateError::Resource(_))));
+    assert!(s2.alloc_memory(1, None, false, false).is_ok());
+    assert_eq!(budget.used(), 4 * page);
+    drop(s);
+    assert_eq!(budget.used(), page);
+    drop(s2);
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn asking_for_more_than_allowed_fails_cleanly() {
+    use rsm_wasm::{InstantiateError, MemoryBudget};
+    use std::sync::Arc;
+    let mut s = Store::new();
+    s.set_memory_budget(Arc::new(MemoryBudget::new(64 << 20)));
+    // 4 GiB de golpe y 16 GiB de memory64: se rechazan antes de reservar.
+    assert!(matches!(s.alloc_memory(65536, None, false, false), Err(InstantiateError::Resource(_))));
+    assert!(matches!(s.alloc_memory(262_144, None, true, false), Err(InstantiateError::Resource(_))));
+    let m = s.alloc_memory(1, None, false, false).expect("una pagina");
+    assert_eq!(s.memory_grow(m, 65535), None);
+    assert_eq!(s.memory_grow(m, 1), Some(1));
+}
+
+#[test]
+fn tables_and_gc_heap_are_charged_to_the_budget() {
+    use rsm_wasm::types::RefType;
+    use rsm_wasm::{InstantiateError, MemoryBudget};
+    use std::sync::Arc;
+    let budget = Arc::new(MemoryBudget::new(1 << 20));
+    let mut h = TestHost::default();
+    let mut s = Store::new();
+    s.set_memory_budget(budget.clone());
+    let i = {
+        let cm = rsm_wasm::compile(&wasm(
+            r#"(module (type $a (array (mut i8))) (table 1000 funcref)
+                (func (export "tgrow") (param i32) (result i32) (table.grow (ref.null func) (local.get 0)))
+                (func (export "arr") (param i32) (result i32) (array.len (array.new_default $a (local.get 0)))))"#,
+        ))
+        .expect("compila");
+        s.instantiate(&cm, &[], &mut h).expect("instancia")
+    };
+    let base = budget.used();
+    assert!(base >= 8000, "la tabla se cobra: {base}");
+    let tgrow = func(&s, i, "tgrow");
+    assert_eq!(s.call(tgrow, &[Val::I32(1000)], &mut h), Ok(vec![Val::I32(1000)]));
+    assert_eq!(budget.used(), base + 8000);
+    // Una tabla que no cabe en el presupuesto falla sin reservar.
+    assert_eq!(s.call(tgrow, &[Val::I32(1 << 20)], &mut h), Ok(vec![Val::I32(-1)]));
+    assert_eq!(budget.used(), base + 8000);
+    assert!(matches!(s.alloc_table(RefType::FUNCREF, 1 << 20, None, false, Val::FuncRef(None)), Err(InstantiateError::Resource(_))));
+    // El monton de GC tambien: un array mayor que lo que queda es un trap de memoria.
+    let arr = func(&s, i, "arr");
+    let used = budget.used();
+    assert_eq!(s.call(arr, &[Val::I32(1000)], &mut h), Ok(vec![Val::I32(1000)]));
+    assert!(budget.used() > used + 1000);
+    assert_eq!(s.call(arr, &[Val::I32(2 << 20)], &mut h).unwrap_err().kind, TrapKind::OutOfMemory);
+    drop(s);
+    assert_eq!(budget.used(), 0, "todo se devuelve al soltar el almacen");
+}
+
+#[test]
+fn failed_instantiation_returns_its_budget() {
+    use rsm_wasm::MemoryBudget;
+    use std::sync::Arc;
+    let budget = Arc::new(MemoryBudget::new(64 << 20));
+    let mut h = TestHost::default();
+    let mut s = Store::new();
+    s.set_memory_budget(budget.clone());
+    // 160 paginas (10 MiB) y una tabla; el segmento de datos se sale: trampa al instanciar.
+    let bad = rsm_wasm::compile(&wasm(r#"(module (memory 160) (table 1000 funcref) (data (i32.const 10485760) "x"))"#)).expect("compila");
+    // Mas memoria de la que cabe a la vez: sin deshacer, la septima ya no cabria.
+    for _ in 0..20 {
+        assert!(s.instantiate(&bad, &[], &mut h).is_err());
+        assert_eq!(budget.used(), 0);
+    }
+    // Una que falla al reservar la segunda memoria devuelve tambien la primera.
+    let big = rsm_wasm::compile(&wasm(r#"(module (memory 160) (memory 2000))"#)).expect("compila");
+    assert!(s.instantiate(&big, &[], &mut h).is_err());
+    assert_eq!(budget.used(), 0);
+    // El almacen sigue sano: una buena funciona y cobra lo suyo.
+    let good = rsm_wasm::compile(&wasm(r#"(module (memory 1) (func (export "size") (result i32) (memory.size)))"#)).expect("compila");
+    let i = s.instantiate(&good, &[], &mut h).expect("instancia");
+    assert_eq!(s.call(func(&s, i, "size"), &[], &mut h), Ok(vec![Val::I32(1)]));
+    assert_eq!(budget.used(), 65536);
+}
+
+/// Tabla exportada y una funcion que llama a lo que haya en su elemento 0.
+const TABLE_HOLDER: &str = r#"(module (table (export "t") 1 funcref) (type $r (func (result i32)))
+  (func (export "call0") (result i32) (call_indirect (type $r) (i32.const 0))))"#;
+
+/// Tras una instanciacion fallida que dejo escapar una funcion a la tabla, otra instancia que reutilizaria
+/// sus huecos (funcion que devuelve 7, memoria con 7) no cambia lo que la tabla llama.
+fn escaped_function_survives(failing: &str) {
+    let mut h = TestHost::default();
+    let mut s = Store::new();
+    let holder = instance(&mut s, &mut h, TABLE_HOLDER, &[]);
+    let Some(t @ Extern::Table(_)) = s.export(holder, "t") else { panic!("sin tabla") };
+    let cm = rsm_wasm::compile(&wasm(failing)).expect("compila");
+    assert!(s.instantiate(&cm, &[t], &mut h).is_err(), "la instanciacion tiene que fallar");
+    instance(&mut s, &mut h, r#"(module (memory 1) (data (i32.const 0) "\07") (func (export "seven") (result i32) (i32.const 7)))"#, &[]);
+    let call0 = func(&s, holder, "call0");
+    assert_eq!(s.call(call0, &[], &mut h), Ok(vec![Val::I32(42)]));
+}
+
+#[test]
+fn segment_into_imported_table_then_failing_data_keeps_the_function() {
+    escaped_function_survives(
+        r#"(module (import "x" "t" (table 1 funcref)) (memory 1)
+          (func $f (result i32) (i32.const 42))
+          (elem (i32.const 0) $f)
+          (data (i32.const 65536) "x"))"#,
+    );
+}
+
+#[test]
+fn start_that_stores_a_reference_and_traps_keeps_it_alive() {
+    escaped_function_survives(
+        r#"(module (import "x" "t" (table 1 funcref)) (memory 1) (data (i32.const 0) "\2a")
+          (func $g (result i32) (i32.load8_u (i32.const 0)))
+          (elem declare func $g)
+          (func $start (table.set 0 (i32.const 0) (ref.func $g)) unreachable)
+          (start $start))"#,
+    );
+}

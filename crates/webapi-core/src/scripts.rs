@@ -90,6 +90,14 @@ impl ScriptState {
 pub(crate) fn eval_allowed(cx: &Cx) -> bool {
     crate::csp::check(cx, "script-src", "eval", |p| p.allows_eval())
 }
+
+/// Compilar WebAssembly (`'wasm-unsafe-eval'` o `'unsafe-eval'` en `script-src`). Si no se permite, lo
+/// avisa en la consola.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn wasm_allowed(cx: &Cx) -> bool {
+    // Como `eval`: avisa de cada politica que lo niega y solo bloquean las que no son de solo aviso.
+    crate::csp::check(cx, "script-src", "wasm-eval", |p| p.allows_wasm())
+}
 fn csp_inline(cx: &Cx, kind: Kind, nonce: &str, source: &str) -> bool {
     // Los hashes necesitan al integrador: se decide primero, se avisa despues.
     let policies = cx.page.borrow().scripts.policies.clone();

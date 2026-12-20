@@ -17,6 +17,18 @@ pub struct CompiledModule {
     pub(crate) code: Vec<Code>,
 }
 
+impl CompiledModule {
+    /// Bytes que ocupa aproximadamente (el binario, los tipos y el codigo traducido).
+    pub fn memory_estimate(&self) -> usize {
+        let code: usize = self
+            .code
+            .iter()
+            .map(|c| c.ins.len() * std::mem::size_of::<crate::ins::Ins>() + c.side.len() * 24 + c.handlers.len() * 32 + c.consts.len() * 16 + 128)
+            .sum();
+        self.module.bytes.len() + self.module.types.len() * 96 + self.module.funcs.len() * 8 + code
+    }
+}
+
 /// Decodifica, valida y traduce un modulo.
 pub fn compile(bytes: &[u8]) -> Result<Arc<CompiledModule>, Error> {
     let module = decode(bytes)?;
@@ -182,6 +194,8 @@ pub(crate) struct Instance {
 #[derive(Debug)]
 pub(crate) struct MemInst {
     pub data: Vec<u8>,
+    /// Bytes cobrados al presupuesto (la memoria puede estar prestada fuera y `data` vacio).
+    pub charged: u64,
     pub max_pages: u64,
     /// Si el maximo se declaro (si no, `max_pages` es el limite del navegador).
     pub declared: bool,
@@ -192,6 +206,8 @@ pub(crate) struct MemInst {
 #[derive(Debug)]
 pub(crate) struct TableInst {
     pub elems: Vec<u64>,
+    /// Bytes cobrados al presupuesto.
+    pub charged: u64,
     pub max: Option<u64>,
     pub elem: RefType,
     pub table64: bool,
@@ -259,6 +275,7 @@ pub struct Store {
     pub(crate) fuel: i64,
     pub(crate) activations: u32,
     pub(crate) heap: crate::gc::Heap,
+    budget: Option<Arc<MemoryBudget>>,
     /// Instrucciones ejecutadas por clase (con una de muestra).
     #[cfg(feature = "perfil")]
     pub(crate) prof: HashMap<InsKind, (u64, crate::ins::Ins)>,
@@ -421,7 +438,9 @@ pub(crate) fn canon_ref(map: &[u32], r: RefType) -> RefType {
 
 impl Store {
     pub fn new() -> Store {
-        Store { fuel: FUEL_CHECK, ..Store::default() }
+        let mut s = Store::default();
+        s.fuel = FUEL_CHECK;
+        s
     }
 
     // ---------- valores ----------
@@ -469,6 +488,31 @@ impl Store {
         self.funcs.len() as u32 - 1
     }
 
+    /// Identidad canonica de cada tipo de un modulo en este almacen (para crear funciones del anfitrion y
+    /// globales con los tipos exactos de sus importaciones).
+    pub fn module_types(&mut self, m: &Module) -> Vec<u32> {
+        self.registry.intern(m)
+    }
+
+    /// Tipo de valor de un modulo pasado a identidades canonicas (`map` de [`Store::module_types`]).
+    pub fn canonical_val(map: &[u32], v: ValType) -> ValType {
+        canon_val(map, v)
+    }
+
+    /// Funcion del anfitrion con un tipo canonico (de [`Store::module_types`]).
+    pub fn alloc_host_func_canonical(&mut self, ty: u32, id: u32) -> u32 {
+        self.funcs.push(FuncInst::Host { ty, id });
+        self.funcs.len() as u32 - 1
+    }
+
+    /// Indice de una funcion de WebAssembly dentro de su modulo, o el `id` de una del anfitrion.
+    pub fn func_origin(&self, f: u32) -> Option<Result<u32, u32>> {
+        Some(match self.funcs.get(f as usize)? {
+            FuncInst::Wasm { idx, .. } => Ok(*idx),
+            FuncInst::Host { id, .. } => Err(*id),
+        })
+    }
+
     /// Memoria nueva (tipos sin referencias a tipos del modulo).
     pub fn alloc_memory(&mut self, min: u64, max: Option<u64>, memory64: bool, shared: bool) -> Result<u32, InstantiateError> {
         let cap = if memory64 { limits::MAX_MEMORY64_PAGES } else { limits::MAX_MEMORY32_PAGES };
@@ -476,10 +520,16 @@ impl Store {
             return Err(InstantiateError::Resource("memory too large".into()));
         }
         let bytes = (min * limits::PAGE_SIZE) as usize;
+        if !self.charge(bytes as u64) {
+            return Err(InstantiateError::Resource("out of memory".into()));
+        }
         let mut data = Vec::new();
-        data.try_reserve_exact(bytes).map_err(|_| InstantiateError::Resource("out of memory".into()))?;
+        if data.try_reserve_exact(bytes).is_err() {
+            self.release(bytes as u64);
+            return Err(InstantiateError::Resource("out of memory".into()));
+        }
         data.resize(bytes, 0);
-        self.memories.push(MemInst { data, max_pages: max.unwrap_or(cap).min(cap), declared: max.is_some(), memory64, shared });
+        self.memories.push(MemInst { data, charged: bytes as u64, max_pages: max.unwrap_or(cap).min(cap), declared: max.is_some(), memory64, shared });
         Ok(self.memories.len() as u32 - 1)
     }
 
@@ -490,11 +540,59 @@ impl Store {
         }
         let mut v = Vec::new();
         Self::val_to_slots(init, &mut v);
-        let mut elems = Vec::new();
-        elems.try_reserve_exact(min as usize).map_err(|_| InstantiateError::Resource("out of memory".into()))?;
-        elems.resize(min as usize, v[0]);
-        self.tables.push(TableInst { elems, max, elem, table64 });
+        let elems = self.table_elems(min, v[0])?;
+        self.tables.push(TableInst { elems, charged: min * 8, max, elem, table64 });
         Ok(self.tables.len() as u32 - 1)
+    }
+
+    /// Elementos de una tabla nueva, cobrados al presupuesto antes de reservar.
+    fn table_elems(&mut self, n: u64, init: u64) -> Result<Vec<u64>, InstantiateError> {
+        if !self.charge(n * 8) {
+            return Err(InstantiateError::Resource("out of memory".into()));
+        }
+        let mut elems = Vec::new();
+        if elems.try_reserve_exact(n as usize).is_err() {
+            self.release(n * 8);
+            return Err(InstantiateError::Resource("out of memory".into()));
+        }
+        elems.resize(n as usize, init);
+        Ok(elems)
+    }
+
+    /// Hace crecer la tabla `t` cobrando el presupuesto antes; `None` si no cabe.
+    pub(crate) fn grow_tab(&mut self, t: usize, delta: u64, init: u64) -> Option<u64> {
+        let ti = &self.tables[t];
+        let new = (ti.elems.len() as u64).checked_add(delta)?;
+        if new > ti.max.unwrap_or(u32::MAX as u64).min(limits::MAX_TABLE_SIZE) {
+            return None;
+        }
+        if !self.charge(delta * 8) {
+            return None;
+        }
+        let ti = &mut self.tables[t];
+        match grow_table(&mut ti.elems, ti.max, delta, init) {
+            Some(o) => {
+                ti.charged += delta * 8;
+                Some(o)
+            }
+            None => {
+                self.release(delta * 8);
+                None
+            }
+        }
+    }
+
+    /// Instancias creadas en este almacen.
+    pub fn instance_count(&self) -> usize {
+        self.instances.len()
+    }
+
+    /// Si la memoria `m` puede crecer `delta` paginas (maximo y presupuesto), sin intentarlo.
+    pub fn memory_can_grow(&self, m: u32, delta: u64) -> bool {
+        let Some(mi) = self.memories.get(m as usize) else { return false };
+        let pages = mi.charged / limits::PAGE_SIZE;
+        pages.checked_add(delta).is_some_and(|n| n <= mi.max_pages)
+            && self.budget.as_ref().is_none_or(|b| b.used().saturating_add(delta * limits::PAGE_SIZE) <= b.cap())
     }
 
     pub fn alloc_global(&mut self, val: ValType, mutable: bool, v: Val) -> u32 {
@@ -572,8 +670,53 @@ impl Store {
 
     /// Hace crecer una memoria `delta` paginas; devuelve las paginas anteriores o `None`.
     pub fn memory_grow(&mut self, m: u32, delta: u64) -> Option<u64> {
-        let mi = self.memories.get_mut(m as usize)?;
-        grow_memory(&mut mi.data, mi.max_pages, delta)
+        if m as usize >= self.memories.len() {
+            return None;
+        }
+        self.grow_mem(m as usize, delta)
+    }
+
+    /// Hace crecer la memoria `m` cobrando el presupuesto antes de reservar; `None` si no cabe.
+    pub(crate) fn grow_mem(&mut self, m: usize, delta: u64) -> Option<u64> {
+        let (len, max) = (self.memories[m].data.len() as u64, self.memories[m].max_pages);
+        let old = len / limits::PAGE_SIZE;
+        let new = old.checked_add(delta).filter(|n| *n <= max)?;
+        let add = (new - old) * limits::PAGE_SIZE;
+        if !self.charge(add) {
+            return None;
+        }
+        let mi = &mut self.memories[m];
+        match grow_memory(&mut mi.data, mi.max_pages, delta) {
+            Some(o) => {
+                mi.charged += add;
+                Some(o)
+            }
+            None => {
+                self.release(add);
+                None
+            }
+        }
+    }
+
+    /// Bytes de la memoria `m`, para que el integrador los cambie por los suyos (prestamo de la memoria
+    /// a un buffer de JS). La longitud solo debe cambiar por [`Store::memory_grow`].
+    pub fn memory_data_mut(&mut self, m: u32) -> Option<&mut Vec<u8>> {
+        self.memories.get_mut(m as usize).map(|m| &mut m.data)
+    }
+
+    /// Fija el presupuesto de memoria lineal (compartido con otros almacenes). Va antes de crear memorias.
+    pub fn set_memory_budget(&mut self, b: Arc<MemoryBudget>) {
+        self.budget = Some(b);
+    }
+
+    pub(crate) fn charge(&self, n: u64) -> bool {
+        self.budget.as_ref().is_none_or(|b| b.try_charge(n))
+    }
+
+    pub(crate) fn release(&self, n: u64) {
+        if let Some(b) = &self.budget {
+            b.release(n);
+        }
     }
 
     pub fn table_size(&self, t: u32) -> Option<u64> {
@@ -601,8 +744,10 @@ impl Store {
     pub fn table_grow(&mut self, t: u32, delta: u64, init: Val) -> Option<u64> {
         let mut s = Vec::new();
         Self::val_to_slots(init, &mut s);
-        let ti = self.tables.get_mut(t as usize)?;
-        grow_table(&mut ti.elems, ti.max, delta, s[0])
+        if t as usize >= self.tables.len() {
+            return None;
+        }
+        self.grow_tab(t as usize, delta, s[0])
     }
 
     /// Etiqueta y valores de una excepcion.
@@ -636,6 +781,32 @@ impl Store {
 
     /// Instancia un modulo con sus importaciones (en el orden del modulo).
     pub fn instantiate(&mut self, cm: &Arc<CompiledModule>, imports: &[Extern], host: &mut dyn Host) -> Result<u32, InstantiateError> {
+        let marks = (self.funcs.len(), self.tables.len(), self.memories.len(), self.globals.len(), self.tags.len(), self.instances.len());
+        let mut escaped = false;
+        let r = self.instantiate_inner(cm, imports, host, &mut escaped);
+        if r.is_err() && !escaped {
+            self.roll_back(marks);
+        }
+        r
+    }
+
+    /// Deshace una instanciacion fallida que no dejo escapar nada: suelta (y devuelve al presupuesto) sus
+    /// tablas y memorias y quita sus funciones, globales, etiquetas e instancia, que estan al final.
+    fn roll_back(&mut self, (f, t, m, g, tg, i): (usize, usize, usize, usize, usize, usize)) {
+        let charged: u64 = self.tables[t..].iter().map(|x| x.charged).sum::<u64>() + self.memories[m..].iter().map(|x| x.charged).sum::<u64>();
+        self.release(charged);
+        self.funcs.truncate(f);
+        self.tables.truncate(t);
+        self.memories.truncate(m);
+        self.globals.truncate(g);
+        self.tags.truncate(tg);
+        self.instances.truncate(i);
+    }
+
+    /// `escaped` pasa a `true` en cuanto algo de la instancia puede quedar al alcance de fuera aunque
+    /// falle (un segmento que escribe en una tabla importada, o la funcion de inicio): desde ahi no se
+    /// deshace.
+    fn instantiate_inner(&mut self, cm: &Arc<CompiledModule>, imports: &[Extern], host: &mut dyn Host, escaped: &mut bool) -> Result<u32, InstantiateError> {
         let m = &cm.module;
         let tmap = self.registry.intern(m);
         if imports.len() != m.imports.len() {
@@ -726,10 +897,8 @@ impl Store {
             if t.ty.limits.min > limits::MAX_TABLE_SIZE {
                 return Err(InstantiateError::Resource("table too large".into()));
             }
-            let mut elems = Vec::new();
-            elems.try_reserve_exact(t.ty.limits.min as usize).map_err(|_| InstantiateError::Resource("out of memory".into()))?;
-            elems.resize(t.ty.limits.min as usize, init);
-            self.tables.push(TableInst { elems, max: t.ty.limits.max, elem: canon_ref(&tmap, t.ty.elem), table64: t.ty.table64 });
+            let elems = self.table_elems(t.ty.limits.min, init)?;
+            self.tables.push(TableInst { elems, charged: t.ty.limits.min * 8, max: t.ty.limits.max, elem: canon_ref(&tmap, t.ty.elem), table64: t.ty.table64 });
             inst.tables.push(self.tables.len() as u32 - 1);
         }
         // Memorias.
@@ -783,6 +952,9 @@ impl Store {
                 ElemMode::Active { table, .. } => {
                     let off = elem_off[i];
                     let n = self.instances[inst_idx as usize].elems[i].len() as u64;
+                    if *table < m.num_imported_tables {
+                        *escaped = true;
+                    }
                     self.table_init(inst_idx, *table, i as u32, off, 0, n).map_err(InstantiateError::Trap)?;
                     self.instances[inst_idx as usize].elems[i] = Vec::new();
                 }
@@ -799,6 +971,7 @@ impl Store {
             }
         }
         if let Some(s) = m.start {
+            *escaped = true;
             let f = self.instances[inst_idx as usize].funcs[s as usize];
             self.call(f, &[], host).map_err(InstantiateError::Trap)?;
         }
@@ -890,6 +1063,51 @@ impl Store {
         }
         mm.data[d as usize..(d + n) as usize].copy_from_slice(&bytes[s as usize..(s + n) as usize]);
         Ok(())
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        let total: u64 = self.memories.iter().map(|m| m.charged).sum::<u64>() + self.tables.iter().map(|t| t.charged).sum::<u64>() + self.heap_bytes() as u64;
+        self.release(total);
+    }
+}
+
+/// Presupuesto de memoria lineal compartido por varios almacenes (por ejemplo, todo un proceso): cada
+/// memoria se cobra al crearse y al crecer, antes de reservar, y se devuelve al soltar su almacen.
+#[derive(Debug, Default)]
+pub struct MemoryBudget {
+    used: std::sync::atomic::AtomicU64,
+    cap: std::sync::atomic::AtomicU64,
+}
+
+impl MemoryBudget {
+    pub fn new(cap: u64) -> MemoryBudget {
+        MemoryBudget { used: 0.into(), cap: cap.into() }
+    }
+
+    pub fn set_cap(&self, cap: u64) {
+        self.cap.store(cap, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn cap(&self) -> u64 {
+        self.cap.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn used(&self) -> u64 {
+        self.used.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Cobra `n` bytes si caben.
+    pub fn try_charge(&self, n: u64) -> bool {
+        use std::sync::atomic::Ordering;
+        let cap = self.cap();
+        self.used.try_update(Ordering::AcqRel, Ordering::Acquire, |u| u.checked_add(n).filter(|t| *t <= cap)).is_ok()
+    }
+
+    pub fn release(&self, n: u64) {
+        use std::sync::atomic::Ordering;
+        let _ = self.used.try_update(Ordering::AcqRel, Ordering::Acquire, |u| Some(u.saturating_sub(n)));
     }
 }
 

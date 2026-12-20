@@ -7,9 +7,9 @@
 //! Un reproductor de Media Source Extensions no descarga nada: [`run_mse`] le pasa lo que la
 //! pagina anade a sus `SourceBuffer`, ya demultiplexado por el renderer.
 
-use super::broker;
 use super::media::{Inner, Player, Process, Want, lock};
 use crate::media::Shm;
+use crate::network::broker;
 use rsm_media::mime::Container;
 use rsm_media::shared::{CONTROL_LEN, ring_len};
 use rsm_net::{Client, Event, Fetch, Request};
@@ -30,7 +30,7 @@ const MAX_RETRIES: u32 = 3;
 const MAX_RESTARTS: u32 = 5_000;
 
 /// Codigo de `MediaError` y causa.
-pub(super) type Failure = (u8, String);
+pub(crate) type Failure = (u8, String);
 
 enum Step {
     Data,
@@ -212,7 +212,7 @@ fn send(p: &Player, proc: &Process, m: &ToMedia) -> bool {
 }
 
 /// Abre el medio y atiende su descarga hasta que se cierre. Se ejecuta en su propio hilo.
-pub(super) fn run(inner: &Arc<Inner>, p: &Arc<Player>, client: &Client, request: &Request, mime: &str) -> Result<(), Failure> {
+pub(crate) fn run(inner: &Arc<Inner>, p: &Arc<Player>, client: &Client, request: &Request, mime: &str) -> Result<(), Failure> {
     let mut d = Download { client, request, fetch: None, pos: 0, rest: Vec::new(), skip: 0, ranges: true, validator: None, final_url: None };
     let head = d.start(p, 0)?;
     // Primeros bytes, para saber que es.
@@ -243,7 +243,7 @@ pub(super) fn run(inner: &Arc<Inner>, p: &Arc<Player>, client: &Client, request:
 }
 
 /// Reproductor de un `MediaSource`: espera a tener las pistas y pasa lo que llegue de la pagina.
-pub(super) fn run_mse(inner: &Arc<Inner>, p: &Arc<Player>, rx: &std::sync::mpsc::Receiver<MseOp>) -> Result<(), Failure> {
+pub(crate) fn run_mse(inner: &Arc<Inner>, p: &Arc<Player>, rx: &std::sync::mpsc::Receiver<MseOp>) -> Result<(), Failure> {
     let mut early = Vec::new();
     // Hasta las pistas no hay reproductor: lo que llegue antes se guarda (acotado por la cuota
     // de la pagina, que ya lo comprobo).

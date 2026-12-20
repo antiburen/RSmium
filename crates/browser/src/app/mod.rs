@@ -333,6 +333,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     let mut procs = Processes::new(cfg, fonts.clone(), waker.clone());
     if let Some(d) = &profile.dir {
         procs.idb.open_profile(&d.join("IndexedDB"), true);
+        procs.cache.open_profile(&d.join("Cache Storage"), true);
     }
     let languages = crate::locale::navigator_languages(&rsm_sys::system::preferred_languages().unwrap_or_default());
     procs.scripts.load(&profile.settings.permissions, &languages);
@@ -603,6 +604,7 @@ impl App {
     pub fn save(&mut self, force_session: bool) {
         self.s.profile.save();
         self.s.procs.idb.flush();
+        self.s.procs.cache.flush();
         self.s.autofill.save();
         if let Some(items) = self.s.normal.storage.take_dirty() {
             self.s.profile.save_storage(items);
@@ -635,6 +637,7 @@ impl App {
 
     fn shutdown(&mut self) {
         self.save(true);
+        self.s.procs.cache.flush_wait();
         let _ = self.s.normal.client.flush();
         // Lo que quede a medias no sobrevive a la sesion: se cancela y se borra el temporal.
         for d in &mut self.s.downloads {
@@ -763,6 +766,8 @@ impl App {
             // Sin ventanas de incognito: se olvida todo su estado.
             self.s.procs.close_profile_requests(true);
             self.s.incog = None;
+            self.s.procs.idb.forget_incognito();
+            self.s.procs.cache.forget_incognito();
             for d in self.s.downloads.iter_mut().filter(|d| d.incognito) {
                 if let Some(c) = d.cancel.take() {
                     c.cancel();
@@ -2136,6 +2141,8 @@ impl App {
                     ctx.client.cache().clear_matching(&site);
                     ctx.storage.clear_host(&host);
                     self.s.procs.idb.clear(incog, |p, o, _| crate::idb::host_of(p) == host || crate::idb::host_of(o) == host);
+                    let h = host.clone();
+                    self.s.procs.cache.clear(incog, move |p, o, _| crate::idb::host_of(p) == h || crate::idb::host_of(o) == h);
                     self.s.profile.settings.permissions.retain(|(o, _)| *o != origin);
                     self.s.profile.dirty_settings = true;
                 }
@@ -2358,6 +2365,7 @@ impl App {
             // cada origen.
             ctx.storage.clear();
             self.s.procs.idb.clear(incognito, |_, _, modified| modified >= since);
+            self.s.procs.cache.clear(incognito, move |_, _, modified| modified >= since);
             if !incognito {
                 self.s.procs.scripts.clear_visited();
             }

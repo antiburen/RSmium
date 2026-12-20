@@ -113,6 +113,11 @@ impl File {
             ipma.extend_from_slice(&(it.id as u16).to_be_bytes());
             ipma.push(it.props.len() as u8);
             for (p, essential) in &it.props {
+                // `REF!` y un indice: la misma propiedad que otro elemento.
+                if let Some(&[i]) = p.strip_prefix(b"REF!") {
+                    ipma.push(i | (*essential as u8) << 7);
+                    continue;
+                }
                 ipco.extend_from_slice(p);
                 ipma.push(index | (*essential as u8) << 7);
                 index += 1;
@@ -189,10 +194,9 @@ fn single_image_info_and_decode() {
     assert_eq!(detect(&f), Some(Format::Avif));
     let i = info(&f).unwrap();
     assert_eq!((i.format, i.width, i.height, i.has_alpha, i.animated), (Format::Avif, 7, 5, false, false));
-    // Sin decodificador de AV1, el error de siempre, tambien al pedir el tamano (la pagina ve
-    // `error`, no una imagen vacia).
-    assert_eq!(decode(&f, &lim()).unwrap_err(), Error::Unsupported("AV1"));
-    assert_eq!(read_info(&f).unwrap_err(), Error::Unsupported("AV1"));
+    assert_eq!(read_info(&f).unwrap().width, 7);
+    // Tres bytes no son un flujo AV1.
+    assert!(decode(&f, &lim()).is_err());
     let img = run(&f).unwrap();
     assert_eq!((img.width, img.height), (7, 5));
     assert!(img.rgba.chunks(4).all(|p| p == [128, 128, 128, 255]));
@@ -292,13 +296,15 @@ fn transforms() {
     let mut f = base();
     f.items[0].props.push((bx(b"irot", &[1]), true));
     assert_eq!(corners(&run(&f.build()).unwrap()), [20, 40, 10, 30]);
-    // Espejo sobre el eje vertical: izquierda y derecha.
+    // Espejo, `mode` 0: arriba por abajo (ISO/IEC 23008-12:2022, 6.5.12; asi lo escriben libavif
+    // y las imagenes de muestra `mirror-vertical`).
     let mut f = base();
     f.items[0].props.push((bx(b"imir", &[0]), true));
-    assert_eq!(corners(&run(&f.build()).unwrap()), [20, 10, 40, 30]);
+    assert_eq!(corners(&run(&f.build()).unwrap()), [30, 40, 10, 20]);
+    // `mode` 1: izquierda por derecha.
     let mut f = base();
     f.items[0].props.push((bx(b"imir", &[1]), true));
-    assert_eq!(corners(&run(&f.build()).unwrap()), [30, 40, 10, 20]);
+    assert_eq!(corners(&run(&f.build()).unwrap()), [20, 10, 40, 30]);
     // Recorte de 6x2 centrado y desplazado 2 hacia abajo: filas 5 y 6, columnas 1 a 6.
     let mut clap = Vec::new();
     for v in [6u32, 1, 2, 1, 0, 1, 2, 1] {
@@ -453,7 +459,7 @@ fn fuzz_containers() {
     let l = lim();
     for i in 0..iters {
         let mut m = seeds[i as usize % 2].clone();
-        match next() % 4 {
+        match next() % 6 {
             0 => {
                 for _ in 0..1 + next() % 4 {
                     let p = next() as usize % m.len();
@@ -468,10 +474,26 @@ fn fuzz_containers() {
                 let n = next() as usize % m.len();
                 m.truncate(n);
             }
-            _ => {
+            3 => {
                 // Un tamano de caja cualquiera.
                 let p = next() as usize % (m.len() - 4);
                 m[p..p + 4].copy_from_slice(&(next() as u32).to_be_bytes());
+            }
+            4 => {
+                // Un campo de 64 bits cualquiera, o cerca del maximo (largesize, base de iloc).
+                let p = next() as usize % (m.len() - 8);
+                let v = if next() % 2 == 0 { next() } else { u64::MAX - next() % 64 };
+                m[p..p + 8].copy_from_slice(&v.to_be_bytes());
+            }
+            _ => {
+                // Una caja con largesize, al final o en cualquier sitio.
+                let v = if next() % 2 == 0 { next() } else { u64::MAX - next() % 64 };
+                let mut b = 1u32.to_be_bytes().to_vec();
+                b.extend_from_slice(b"free");
+                b.extend_from_slice(&v.to_be_bytes());
+                b.extend_from_slice(&[0; 8]);
+                let p = if next() % 2 == 0 { m.len() } else { next() as usize % m.len() };
+                m.splice(p..p, b);
             }
         }
         let _ = info(&m);
@@ -480,4 +502,333 @@ fn fuzz_containers() {
             l.check(img.width, img.height).unwrap();
         }
     }
+}
+
+// ---- topes, uno a uno, con su error ----
+
+/// Cuerpo de `meta` con `hdlr` y `pitm` y las cajas `extra`, ya analizado.
+fn meta_of(extra: &[u8]) -> Result<(), Error> {
+    let mut inner = full(b"hdlr", 0, 0, &[0, 0, 0, 0, b'p', b'i', b'c', b't', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    inner.extend(full(b"pitm", 0, 0, &1u16.to_be_bytes()));
+    inner.extend_from_slice(extra);
+    let meta = full(b"meta", 0, 0, &inner);
+    parse_meta(&meta[8..], &mut Budget { boxes: 0 }).map(|_| ())
+}
+
+fn infe(id: u16) -> Vec<u8> {
+    let mut e = id.to_be_bytes().to_vec();
+    e.extend_from_slice(&[0, 0]);
+    e.extend_from_slice(b"av01");
+    e.push(0);
+    full(b"infe", 2, 0, &e)
+}
+
+/// `iloc` v1 con campos de 8 bytes: (id, base, trozos).
+/// Elemento de `iloc`: id, base y trozos (desplazamiento, longitud).
+type LocItem = (u16, u64, Vec<(u64, u64)>);
+
+fn iloc(items: &[LocItem]) -> Vec<u8> {
+    let mut b = vec![0x88, 0x80];
+    b.extend_from_slice(&(items.len() as u16).to_be_bytes());
+    for (id, base, extents) in items {
+        b.extend_from_slice(&id.to_be_bytes());
+        b.extend_from_slice(&[0, 0, 0, 0]);
+        b.extend_from_slice(&base.to_be_bytes());
+        b.extend_from_slice(&(extents.len() as u16).to_be_bytes());
+        for (o, l) in extents {
+            b.extend_from_slice(&o.to_be_bytes());
+            b.extend_from_slice(&l.to_be_bytes());
+        }
+    }
+    full(b"iloc", 1, 0, &b)
+}
+
+/// `ipma` con indices de 15 bits: (id, propiedades).
+fn ipma(items: &[(u16, Vec<u16>)]) -> Vec<u8> {
+    let mut b = (items.len() as u32).to_be_bytes().to_vec();
+    for (id, props) in items {
+        b.extend_from_slice(&id.to_be_bytes());
+        b.push(props.len() as u8);
+        for p in props {
+            b.extend_from_slice(&p.to_be_bytes());
+        }
+    }
+    full(b"ipma", 0, 1, &b)
+}
+
+#[test]
+fn item_limits() {
+    // iinf: la cuenta declarada y las cajas `infe` de verdad.
+    let mut b = ((MAX_ITEMS + 1) as u16).to_be_bytes().to_vec();
+    b.extend(infe(1));
+    assert_eq!(meta_of(&full(b"iinf", 0, 0, &b)), Err(Error::Corrupt("demasiados elementos")));
+    let mut b = (MAX_ITEMS as u16).to_be_bytes().to_vec();
+    for id in 0..MAX_ITEMS as u16 {
+        b.extend(infe(id + 1));
+    }
+    assert_eq!(meta_of(&full(b"iinf", 0, 0, &b)), Ok(()));
+    b.extend(infe(MAX_ITEMS as u16 + 1));
+    assert_eq!(meta_of(&full(b"iinf", 0, 0, &b)), Err(Error::Corrupt("demasiados elementos")));
+    // iloc: elementos y trozos.
+    let many: Vec<_> = (0..=MAX_ITEMS as u16).map(|i| (i + 1, 0, vec![(0, 1)])).collect();
+    assert_eq!(meta_of(&iloc(&many)), Err(Error::Corrupt("demasiados elementos en iloc")));
+    assert_eq!(meta_of(&iloc(&many[..MAX_ITEMS])), Ok(()));
+    assert_eq!(meta_of(&iloc(&[(1, 0, vec![(0, 1); MAX_EXTENTS])])), Ok(()));
+    assert_eq!(meta_of(&iloc(&[(1, 0, vec![(0, 1); MAX_EXTENTS + 1])])), Err(Error::Corrupt("trozos de un elemento")));
+    // ipma: elementos y propiedades por elemento, tambien repartidas en dos entradas.
+    let many: Vec<_> = (0..=MAX_ITEMS as u16).map(|i| (i + 1, vec![])).collect();
+    assert_eq!(meta_of(&bx(b"iprp", &ipma(&many))), Err(Error::Corrupt("demasiados elementos en ipma")));
+    assert_eq!(meta_of(&bx(b"iprp", &ipma(&many[..MAX_ITEMS]))), Ok(()));
+    let props: Vec<u16> = (1..=MAX_ASSOCIATIONS as u16).collect();
+    assert_eq!(meta_of(&bx(b"iprp", &ipma(&[(1, props.clone())]))), Ok(()));
+    let split = ipma(&[(1, props.clone()), (1, vec![1])]);
+    assert_eq!(meta_of(&bx(b"iprp", &split)), Err(Error::Corrupt("demasiadas propiedades de un elemento")));
+}
+
+#[test]
+fn property_and_reference_limits() {
+    let free = ispe(1, 1);
+    let ipco = |n: usize| bx(b"iprp", &bx(b"ipco", &free.repeat(n)));
+    assert_eq!(meta_of(&ipco(MAX_PROPERTIES)), Ok(()));
+    assert_eq!(meta_of(&ipco(MAX_PROPERTIES + 1)), Err(Error::Corrupt("demasiadas propiedades")));
+    // iref: los destinos se suman entre cajas.
+    let r = |n: usize| {
+        let mut b = 1u16.to_be_bytes().to_vec();
+        b.extend_from_slice(&(n as u16).to_be_bytes());
+        b.extend(std::iter::repeat_n([0u8, 2], n).flatten());
+        bx(b"dimg", &b)
+    };
+    let half = MAX_REFERENCES / 2;
+    let mut refs = r(half);
+    refs.extend(r(half));
+    assert_eq!(meta_of(&full(b"iref", 0, 0, &refs)), Ok(()));
+    refs.extend(r(1));
+    assert_eq!(meta_of(&full(b"iref", 0, 0, &refs)), Err(Error::Corrupt("demasiadas referencias")));
+    // auxC: el texto tiene tope.
+    let aux = |n: usize| {
+        let mut t = vec![b'a'; n];
+        t.push(0);
+        parse_prop(Bx { kind: *b"auxC", body: &[&[0u8, 0, 0, 0][..], &t].concat() }).map(|_| ())
+    };
+    assert_eq!(aux(MAX_AUX_TYPE), Ok(()));
+    assert_eq!(aux(MAX_AUX_TYPE + 1), Err(Error::Corrupt("texto sin terminar")));
+    // av1C: las OBU de configuracion tienen tope.
+    let av1c = |n: usize| parse_prop(Bx { kind: *b"av1C", body: &[&[0x81u8, 0, 0x0c, 0][..], &vec![0; n]].concat() }).map(|_| ());
+    assert_eq!(av1c(MAX_AV1C_OBUS), Ok(()));
+    assert_eq!(av1c(MAX_AV1C_OBUS + 1), Err(Error::Corrupt("av1C demasiado grande")));
+}
+
+/// Revision: una caja con largesize que hace dar la vuelta a `inicio + tamano` era un panico
+/// (en release, al cortar el slice).
+#[test]
+fn largesize_does_not_wrap() {
+    let ok = File::new(vec![av01(1, 4, 4, [0, 128, 128])]).build();
+    for size in [u64::MAX - 7, u64::MAX, u64::MAX - 15, 1 << 63] {
+        let mut f = ok.clone();
+        f.extend_from_slice(&1u32.to_be_bytes());
+        f.extend_from_slice(b"free");
+        f.extend_from_slice(&size.to_be_bytes());
+        f.extend_from_slice(&[0u8; 16]);
+        assert!(info(&f).is_err(), "{size}");
+    }
+    // Y en una caja de dentro.
+    let mut b = 1u32.to_be_bytes().to_vec();
+    b.extend_from_slice(b"free");
+    b.extend_from_slice(&(u64::MAX - 7).to_be_bytes());
+    assert!(meta_of(&b).is_err());
+}
+
+/// Revision: el av1C de un mosaico se copiaba en cada tesela (16 MB por 256 teselas eran 4 GB).
+/// Ahora tiene tope y las teselas que usan la misma propiedad la comparten.
+#[test]
+fn av1c_is_shared_by_the_tiles() {
+    let mut g = grid_file((8, 8), [[0; 3]; 4]);
+    let mut prop = av1c(8, false, (true, true));
+    prop.extend_from_slice(&[0x0a, 0x0b, 0, 0, 0]);
+    let len = (prop.len() as u32).to_be_bytes();
+    prop[..4].copy_from_slice(&len);
+    // Propiedades: 1 ispe del grid, 2 ispe y 3 av1C de la primera tesela; las demas usan la 3.
+    g.items[1].props[1] = (prop, true);
+    for it in &mut g.items[2..] {
+        it.props[1] = (b"REF!\x03".to_vec(), true);
+    }
+    let a = parse(&g.build()).unwrap();
+    let Coded::Grid { tiles, .. } = &a.color else { panic!("no es un grid") };
+    assert_eq!(&tiles[0].config.obus[..], &[0x0a, 0x0b, 0, 0, 0]);
+    assert!(tiles.iter().all(|t| Arc::ptr_eq(&t.config.obus, &tiles[0].config.obus)));
+}
+
+/// Revision: `clap` con valores extremos desbordaba i64 en debug.
+#[test]
+fn clap_extremes() {
+    for c in [
+        [u32::MAX, 1, 1, 1, 0, u32::MAX, 0, 1],
+        [u32::MAX, 1, u32::MAX, 1, i32::MIN as u32, u32::MAX, i32::MAX as u32, u32::MAX],
+        [1, 1, 1, 1, i32::MIN as u32, 1, 0, 1],
+    ] {
+        assert!(clap(c, 8, 8).is_err(), "{c:?}");
+    }
+    // Dentro de la imagen por la izquierda y por arriba, pero no por la derecha ni por abajo.
+    assert_eq!(clap([6, 1, 2, 1, 4, 1, 0, 1], 8, 8), Err(Error::Corrupt("clap fuera de la imagen")));
+    assert_eq!(clap([2, 1, 6, 1, 0, 1, 4, 1], 8, 8), Err(Error::Corrupt("clap fuera de la imagen")));
+    assert_eq!(clap([6, 1, 2, 1, 1, 1, 3, 1], 8, 8), Ok(Transform::Crop(2, 6, 6, 2)));
+}
+
+/// `iloc` con base cerca del maximo: error, sin dar la vuelta.
+#[test]
+fn iloc_base_near_the_maximum() {
+    let file = File::new(vec![av01(1, 4, 4, [0, 128, 128])]).build();
+    let loc = |base, extents| Loc { method: 0, base, extents };
+    let m = Meta {
+        primary: 1,
+        types: HashMap::new(),
+        locs: HashMap::from([(1, loc(u64::MAX - 1, vec![(4, 1)])), (2, loc(u64::MAX - 1, vec![(0, 0)])), (3, loc(0, vec![(u64::MAX, 2)]))]),
+        props: vec![],
+        assoc: HashMap::new(),
+        refs: vec![],
+        idat: &[],
+    };
+    let mut budget = file.len();
+    assert_eq!(m.data(&file, 1, &mut budget), Err(Error::Corrupt("iloc")));
+    assert_eq!(m.data(&file, 2, &mut budget), Err(Error::Truncated));
+    assert_eq!(m.data(&file, 3, &mut budget), Err(Error::Truncated));
+    // Por el archivo, con campos de 8 bytes.
+    assert_eq!(meta_of(&iloc(&[(1, u64::MAX, vec![(u64::MAX, 1)])])), Ok(()));
+}
+
+/// Un mosaico de 1x1 con una tesela mucho mayor que el lienzo: la tesela tambien pasa los limites.
+#[test]
+fn tile_larger_than_the_limits() {
+    let mut g = Item { id: 10, kind: *b"grid", data: vec![0, 0, 0, 0, 0, 4, 0, 4], props: vec![(ispe(4, 4), false)] };
+    g.props.push((nclx(0, true), false));
+    let mut f = File::new(vec![g, av01(1, 30000, 30000, [0; 3])]);
+    f.refs.push((*b"dimg", 10, vec![1]));
+    let mut called = false;
+    let r = decode_with(&f.build(), &lim(), &mut |t, l| {
+        called = true;
+        fake(t, l)
+    });
+    assert_eq!(r.unwrap_err(), Error::TooLarge);
+    assert!(!called);
+    // Por lado: una tesela de 5000x4 en un mosaico de 4x4 (pocos pixeles, pocos bytes).
+    let mut g = Item { id: 10, kind: *b"grid", data: vec![0, 0, 0, 0, 0, 4, 0, 4], props: vec![(ispe(4, 4), false)] };
+    g.props.push((nclx(0, true), false));
+    let mut f = File::new(vec![g, av01(1, 5000, 4, [0; 3])]);
+    f.refs.push((*b"dimg", 10, vec![1]));
+    let wide = Limits { max_pixels: 1 << 20, max_bytes: 16 << 20, max_dimension: 4096 };
+    assert_eq!(decode_with(&f.build(), &wide, &mut fake).unwrap_err(), Error::TooLarge);
+    assert!(decode_with(&f.build(), &Limits { max_dimension: 5000, ..wide }, &mut fake).is_ok());
+    // Por bytes: los planos de 16 bits ocupan 6 bytes por pixel, mas que el lienzo RGBA.
+    let one = File::new(vec![av01(1, 100, 100, [0, 128, 128])]).build();
+    let tight = Limits { max_pixels: 1 << 20, max_bytes: 50_000, max_dimension: 4096 };
+    assert_eq!(decode_with(&one, &tight, &mut fake).unwrap_err(), Error::TooLarge);
+    let roomy = Limits { max_bytes: 60_000, ..tight };
+    assert!(decode_with(&one, &roomy, &mut fake).is_ok());
+}
+
+/// El flujo tiene que ser lo que dice el contenedor: tamano, profundidad y submuestreo.
+#[test]
+fn decoder_output_must_match_the_container() {
+    let f = File::new(vec![av01(1, 4, 4, [0, 128, 128])]).build();
+    let tweak = |g: fn(&mut Planes)| {
+        let mut d = move |t: &Tile, l: &Limits| {
+            let mut p = fake(t, l)?;
+            g(&mut p);
+            Ok(p)
+        };
+        decode_with(&f, &lim(), &mut d).map(|_| ())
+    };
+    let mismatch = Err(Error::Corrupt("el flujo AV1 no coincide con el contenedor"));
+    assert_eq!(tweak(|_| {}), Ok(()));
+    assert_eq!(
+        tweak(|p| {
+            p.depth = 10;
+        }),
+        mismatch
+    );
+    assert_eq!(
+        tweak(|p| {
+            p.sub_x = false;
+            p.sub_y = false;
+            p.u = vec![128; 16];
+            p.v = vec![128; 16];
+        }),
+        mismatch
+    );
+    // Otro tamano con planos coherentes.
+    assert_eq!(
+        tweak(|p| {
+            p.width = 2;
+            p.y.truncate(8);
+            p.u.truncate(2);
+            p.v.truncate(2);
+        }),
+        mismatch
+    );
+}
+
+#[test]
+fn grid_tiles_must_match() {
+    // Una tesela monocroma entre teselas en color.
+    let mut f = grid_file((8, 8), [[0; 3]; 4]);
+    f.items[2].props[1] = (av1c(8, true, (true, true)), true);
+    assert_eq!(info(&f.build()).unwrap_err(), Error::Corrupt("teselas distintas"));
+    // Teselas de mas.
+    let mut f = grid_file((8, 8), [[0; 3]; 4]);
+    f.refs[0].2.push(1);
+    assert_eq!(info(&f.build()).unwrap_err(), Error::Corrupt("teselas de grid"));
+}
+
+/// Flujo AV1 de 8x8 (4:2:0, 8 bits, rango completo, sin descripcion de color): cabecera de
+/// secuencia reducida de imagen fija y una OBU de trama con `base_q_idx` 100 y ocho bytes de
+/// tesela escritos a mano.
+const AV1_8X8: [u8; 29] = [
+    0x0a, 0x09, 0x1a, 0x3f, 0xc0, 0x01, 0xc0, 0x01, 0xc0, 0x12, 0x80, 0x32, 0x10, 0x16, 0x44, 0xfe, 0x00, 0x4d, 0xe1, 0x5c, 0x00, 0x5a, 0x3c, 0x99, 0x12, 0x80,
+    0x44, 0x21, 0xe7,
+];
+
+/// El decodificador de AV1 de verdad: lo que pinta `decode` es lo que entrega `rsm-av1`
+/// pasado por la matriz de AVIF por defecto.
+#[test]
+fn real_av1_stream() {
+    let mut item = av01(1, 8, 8, [0; 3]);
+    item.data = AV1_8X8.to_vec();
+    let f = File::new(vec![item]).build();
+    assert_eq!(read_info(&f).unwrap().width, 8);
+    let img = decode(&f, &lim()).unwrap();
+    let fr = rsm_av1::decode_still(&[], &AV1_8X8, &rsm_av1::Limits::default()).unwrap();
+    let p = Planes {
+        width: 8,
+        height: 8,
+        depth: 8,
+        mono: false,
+        sub_x: true,
+        sub_y: true,
+        full_range: true,
+        cicp: None,
+        y: fr.y.clone(),
+        u: fr.u.clone(),
+        v: fr.v.clone(),
+    };
+    let mut want = vec![0u8; 8 * 8 * 4];
+    yuv::to_rgba(&p, Cicp::AVIF_DEFAULT.matrix, true, &mut want, 8, 8, 0, 0).unwrap();
+    assert_eq!(img.rgba, want);
+    // No es un bloque plano: hay residuo.
+    assert!(fr.y.iter().any(|&v| v != fr.y[0]));
+    // Cortado, el flujo falla en vez de pintar.
+    let mut short = av01(1, 8, 8, [0; 3]);
+    short.data = AV1_8X8[..20].to_vec();
+    assert!(decode(&File::new(vec![short]).build(), &lim()).is_err());
+}
+
+/// `read_info` falla si el decodificador no sabra con el flujo (la pagina ve `error`).
+#[test]
+fn info_fails_for_what_av1_cannot_decode() {
+    let mut item = av01(1, 8, 8, [0; 3]);
+    item.props[1] = (av1c(10, false, (true, true)), true);
+    assert!(matches!(read_info(&File::new(vec![item.clone()]).build()), Err(Error::Unsupported(_))));
+    item.props[1] = (av1c(8, false, (false, false)), true);
+    assert!(matches!(read_info(&File::new(vec![item.clone()]).build()), Err(Error::Unsupported(_))));
+    item.props[1] = (av1c(8, true, (true, true)), true);
+    assert!(read_info(&File::new(vec![item]).build()).is_ok());
 }

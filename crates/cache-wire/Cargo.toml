@@ -1,0 +1,13 @@
+[package]
+name = "rsm-cache-wire"
+description = "Cache Storage: formato de los mensajes entre el renderer y el navegador"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-idb.workspace = true
+
+[lints]
+workspace = true

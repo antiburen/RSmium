@@ -10,9 +10,9 @@
 //! sitios no comparten decodificador. Si muere, sus reproductores reciben un error y el
 //! siguiente que se abra lanza otro.
 
-use super::gpu::GpuHost;
 use super::mediastream;
 use super::mixer::{Listener, Meter, Mixer, Notice};
+use crate::graphics::gpu::GpuHost;
 use crate::media;
 use rsm_media::mime::Formats;
 use rsm_media::scale::{Cover, Placement, compose};
@@ -54,7 +54,7 @@ fn count(i: usize) {
 /// Numero de salto de la vuelta de `loop` (los de la pagina empiezan en 1).
 const LOOP_SEQ: u32 = 0;
 
-pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
@@ -83,7 +83,7 @@ pub struct MediaConfig {
     pub extensions: bool,
 }
 
-pub(super) struct Process {
+pub(crate) struct Process {
     pub process: SandboxedProcess,
     pub chan: AsyncChannel,
     /// Desde cuando no tiene reproductores.
@@ -93,13 +93,13 @@ pub(super) struct Process {
 
 /// Lo que el proceso de medios pide: numero de descarga, desde donde y hasta donde.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Want {
+pub(crate) struct Want {
     pub stream: u32,
     pub offset: u64,
     pub upto: u64,
 }
 
-pub(super) struct Player {
+pub(crate) struct Player {
     pub key: u32,
     pub page: PageId,
     /// Documento que lo abrio: sus eventos solo valen para el.
@@ -148,7 +148,7 @@ pub(super) struct Player {
 
 /// Ultimo valor de cada orden que llego antes de tiempo.
 #[derive(Default)]
-pub(super) struct Early {
+pub(crate) struct Early {
     /// El reproductor ya recibe las ordenes directamente.
     pub open: bool,
     pub playing: bool,
@@ -215,7 +215,7 @@ impl Player {
 /// Nombres de formato del perfil estricto y del de extensiones.
 type Probed = (Option<Vec<String>>, Option<Vec<String>>);
 
-pub(super) struct Inner {
+pub(crate) struct Inner {
     cfg: MediaConfig,
     processes: Mutex<HashMap<(u32, MediaProfile), Arc<Process>>>,
     players: Mutex<HashMap<u32, Arc<Player>>>,
@@ -520,7 +520,7 @@ impl Inner {
         lock(&self.gpu).clone()
     }
 
-    pub(super) fn gpu_h264(&self) -> bool {
+    pub(crate) fn gpu_h264(&self) -> bool {
         self.gpu_compositing.load(Ordering::Acquire) && self.gpu().is_some_and(|g| g.dxva_h264() || g.dxva_hevc())
     }
 
@@ -540,7 +540,7 @@ impl Inner {
         p.gpu_only.store(hevc, Ordering::Release);
         p.set_gpu(true);
         let weak = Arc::downgrade(p);
-        let sink: super::gpu::VideoSink = Arc::new(move |m: FromGpu| {
+        let sink: crate::graphics::gpu::VideoSink = Arc::new(move |m: FromGpu| {
             let Some(p) = weak.upgrade() else { return };
             let player = p.key;
             let to = match m {

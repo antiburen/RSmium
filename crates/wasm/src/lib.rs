@@ -26,11 +26,13 @@ mod store;
 pub mod types;
 mod validate;
 
-pub use gc::{MAX_GC_HEAP_BYTES, RefKind};
+pub use gc::{MAX_GC_HEAP_BYTES, RefKind, i31_ref};
 pub use module::Module;
 use std::borrow::Cow;
 use std::fmt;
-pub use store::{CompiledModule, Extern, Host, InstantiateError, MAX_ACTIVATIONS, MAX_FRAMES, MAX_STACK_SLOTS, Store, Trap, TrapKind, Val, compile};
+pub use store::{
+    CompiledModule, Extern, Host, InstantiateError, MAX_ACTIVATIONS, MAX_FRAMES, MAX_STACK_SLOTS, MemoryBudget, Store, Trap, TrapKind, Val, compile,
+};
 
 /// Clase de error de compilacion: mal codificado (el binario no se puede leer) o invalido (se lee pero
 /// no valida). En JS los dos son `WebAssembly.CompileError`.

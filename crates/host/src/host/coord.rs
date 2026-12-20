@@ -38,17 +38,19 @@ impl Processes {
         self.deliver_coord();
     }
 
-    /// Se van los clientes de IndexedDB, `BroadcastChannel` y Web Locks de la pagina (su
+    /// Se van los clientes de IndexedDB, Cache Storage, `BroadcastChannel` y Web Locks de la pagina (su
     /// documento cambia o la pagina se cierra o se pierde).
-    pub(super) fn page_clients_gone(&mut self, page: PageId) {
+    pub(crate) fn page_clients_gone(&mut self, page: PageId) {
         self.idb.gone(|c| c.page == page);
+        self.cache.gone(|c| c.page == page);
         self.coord.gone(|c| c.page == page);
         self.deliver_coord();
     }
 
     /// Lo mismo, para todo un renderer que cae.
-    pub(super) fn host_clients_gone(&mut self, host: u32) {
+    pub(crate) fn host_clients_gone(&mut self, host: u32) {
         self.idb.gone(|c| c.host == host);
+        self.cache.gone(|c| c.host == host);
         self.coord.gone(|c| c.host == host);
         self.deliver_coord();
     }

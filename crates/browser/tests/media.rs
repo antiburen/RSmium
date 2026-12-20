@@ -467,14 +467,23 @@ impl Run {
         self.p.console(self.page).iter().filter_map(|l| l.split_once("R:").map(|x| x.1.to_string())).collect()
     }
 
-    /// Espera a que la pagina diga algo que empiece por `what`.
+    /// Espera a que la pagina diga algo que empiece por `what`. El plazo cuenta desde lo ultimo que
+    /// dijo, no desde el principio: una pagina que recorre varios casos, cada uno reproduciendo en
+    /// tiempo real, tarda en total lo que el equipo le deje (27 s en uno libre; en la CI cargada se
+    /// pasaba de 60 s a mitad de camino, cada vez en un caso distinto), y lo que se comprueba es que
+    /// cada paso llega, no cuanto tarda la suma.
     fn until(&mut self, what: &str) -> Vec<String> {
-        let end = Instant::now() + Duration::from_secs(60);
+        let mut end = Instant::now() + Duration::from_secs(60);
+        let mut heard = self.said().len();
         while Instant::now() < end {
             self.pump(Duration::from_millis(50));
             let s = self.said();
             if s.iter().any(|l| l.starts_with(what)) {
                 return s;
+            }
+            if s.len() != heard {
+                heard = s.len();
+                end = Instant::now() + Duration::from_secs(60);
             }
         }
         panic!("no llego «{what}»: {:?}\n{:?}", self.said(), self.p.console(self.page));
@@ -661,8 +670,11 @@ fn media_in_a_frame() {
     assert!(r.audible.is_empty() && !r.said().iter().any(|l| l.contains("gesto")));
     r.click(20, 190);
     r.until("con gesto si");
-    r.run_for(Duration::from_millis(400));
-    assert_eq!(r.audible, [true], "suena la pestana");
+    // Lo primero que cambia es que la pestana suena. Despues puede dejar de sonar un momento: una
+    // pestana deja de contar como audible tras 2 s sin sonido, y en la CI cargada el audio llego a
+    // quedarse sin turno ese tiempo ([true, false, true]); eso no es lo que se prueba aqui.
+    r.wait_for(|r| !r.audible.is_empty());
+    assert_eq!(r.audible.first(), Some(&true), "suena la pestana: {:?}", r.audible);
     let frame = r.p.frame_pages(r.page)[0].0;
     r.p.set_tab_muted(r.page, true);
     r.mixed_since_now(frame);
@@ -680,7 +692,7 @@ fn media_in_a_frame() {
         assert!(Instant::now() < end, "{:?}", r.said());
         r.pump(Duration::from_millis(20));
     }
-    r.run_for(Duration::from_millis(400));
+    r.wait_for(|r| r.audible.last() == Some(&false));
     assert_eq!(r.audible.last(), Some(&false), "{:?}", r.audible);
 }
 
@@ -869,11 +881,15 @@ fn a_busy_page_does_not_freeze_the_video() {
         from.saturating_sub(looks.first().map_or(from, |l| l.0)),
         cpu_report(&cpu, &after, wall)
     );
-    // Un video de 320x180 se decodifica con una fraccion pequena de un nucleo (aqui, 0,05): mas es
-    // girar en vacio. En la CI, con el equipo saturado, el proceso de medios llego a 1,34 nucleos
-    // preguntando sin parar a un decodificador lleno. Se mide tiempo de CPU, no de reloj.
+    // El bucle del reproductor no gira en vacio: cada vuelta sin esperar hace algo (leer una
+    // muestra, darla al decodificador o recoger un fotograma), asi que se cuentan contra lo hecho.
+    // En la CI llego a preguntar sin parar a un decodificador lleno. No se compara la CPU con el
+    // reloj: en un equipo saturado el decodificador del sistema gasta mucho mas por fotograma (en la
+    // CI, 1,33 nucleos para 30 fotogramas en 8 s, todo dentro de su `ProcessOutput`) sin que el
+    // reproductor gire, y esa cuenta depende de la carga (NORMAS, regla 9).
     let media = cpu_used(&cpu, &after, "medios");
-    assert!(media.as_secs_f64() <= 0.5 * wall.as_secs_f64(), "el proceso de medios gasto {media:?} de CPU en {wall:?}: {report}");
+    let (eager, work) = (loops[1], loops[2] + loops[3]);
+    assert!(eager <= 4 * work + 100, "{eager} vueltas sin esperar para {work} lecturas y fotogramas (CPU de medios {media:?}): {report}");
     let mut seen = Vec::new();
     for (_, _, l) in looks.iter().filter(|(before, after, _)| *before >= from && *after <= to) {
         if let Some(level) = (0..3).find(|s| near(*l, shown(luma(*s))))

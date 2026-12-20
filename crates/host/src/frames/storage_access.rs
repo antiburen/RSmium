@@ -7,15 +7,15 @@
 //! lo concedio para el par (sitio incrustado, sitio de nivel superior). La primera vez hace
 //! falta un gesto del usuario en el propio marco y se le pregunta; la decision se recuerda.
 
-use super::{DocContext, NetContext, PageEvent, PageState, Processes, USER_ACTIVATION};
+use crate::host::{DocContext, NetContext, PageEvent, PageState, Processes, USER_ACTIVATION};
 use rsm_net::cookies::{CookieContext, CookieJar, SameSiteContext};
 use rsm_protocol::{DocumentId, PageId, RequestId, StorageOp, ToRenderer, limits, sandbox};
 use rsm_url::{Site, Url};
 
 /// Peticiones con `keepalive` de un documento retirado, y sus cuerpos en total (los topes del
 /// estandar).
-pub(super) const KEEPALIVE_REQUESTS: usize = 16;
-pub(super) const KEEPALIVE_BYTES: usize = 64 << 10;
+pub(crate) const KEEPALIVE_REQUESTS: usize = 16;
+pub(crate) const KEEPALIVE_BYTES: usize = 64 << 10;
 
 /// Plazo para las ultimas escrituras de un documento retirado (ver [`Retired`]).
 const RETIRED_FOR: std::time::Duration = std::time::Duration::from_secs(10);
@@ -30,7 +30,7 @@ const RETIRED_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 /// [`limits::MAX_RETIRED_WRITES`], [`KEEPALIVE_REQUESTS`] y [`KEEPALIVE_BYTES`] y [`RETIRED_FOR`],
 /// y hasta que llegue el primer mensaje del documento nuevo: el renderer envia todo lo del viejo
 /// antes. Es lo que ese mismo renderer podia hacer mientras el documento vivia.
-pub(super) struct Retired {
+pub(crate) struct Retired {
     doc: DocumentId,
     host: u32,
     ctx: DocContext,
@@ -49,7 +49,7 @@ pub(super) struct Retired {
 impl Retired {
     /// Admite una peticion con `keepalive` de `size` bytes del documento `doc` desde `host` y la
     /// descuenta: su contexto y si tenia acceso a sus cookies sin particionar.
-    pub(super) fn keepalive(&mut self, host: u32, doc: DocumentId, size: usize) -> Option<(&DocContext, bool, &[String])> {
+    pub(crate) fn keepalive(&mut self, host: u32, doc: DocumentId, size: usize) -> Option<(&DocContext, bool, &[String])> {
         if self.doc != doc || self.host != host || std::time::Instant::now() >= self.until || self.beacons == 0 || size > self.beacon_bytes {
             return None;
         }
@@ -62,7 +62,7 @@ impl Retired {
 /// Retira el documento actual de `p` (se queda sin contexto) y devuelve lo que hace falta para
 /// sus ultimas escrituras. `cross`: la pagina es un marco con otro sitio por medio.
 /// `csp`: las cabeceras `Content-Security-Policy` del documento que se retira.
-pub(super) fn retire(p: &mut PageState, cross: bool, csp: Vec<String>) -> Option<Retired> {
+pub(crate) fn retire(p: &mut PageState, cross: bool, csp: Vec<String>) -> Option<Retired> {
     let access = has_access(p);
     let ctx = p.ctx.take()?;
     let partition = storage_partition(&ctx, &p.net);
@@ -83,7 +83,7 @@ pub(super) fn retire(p: &mut PageState, cross: bool, csp: Vec<String>) -> Option
 
 /// Escritura del documento retirado `doc` de `p` desde el renderer `host`. Lo demas, o fuera de
 /// plazo o de presupuesto, se ignora.
-pub(super) fn retired_write(p: &mut PageState, host: u32, doc: DocumentId, m: &rsm_protocol::ToBrowser) {
+pub(crate) fn retired_write(p: &mut PageState, host: u32, doc: DocumentId, m: &rsm_protocol::ToBrowser) {
     use rsm_protocol::ToBrowser as B;
     let Some(r) = p.retired.as_mut() else { return };
     if r.doc != doc || r.host != host || r.left == 0 || std::time::Instant::now() >= r.until {
@@ -110,20 +110,20 @@ pub(super) fn retired_write(p: &mut PageState, host: u32, doc: DocumentId, m: &r
 
 /// El documento actual de la pagina tiene acceso concedido a sus cookies sin particionar
 /// (y el usuario no lo ha revocado desde entonces).
-pub(super) fn has_access(p: &PageState) -> bool {
+pub(crate) fn has_access(p: &PageState) -> bool {
     let Some(c) = p.ctx.as_ref().filter(|_| p.storage_access == Some(p.doc)) else { return false };
     p.net.client.cookies().storage_access(&Site::from_origin(&c.origin), &c.top_site) == Some(true)
 }
 
 /// Contexto de cookies de `document.cookie` del documento de `p` en `url`.
-pub(super) fn script_cookies<'a>(p: &PageState, c: &'a DocContext, url: &'a Url, cross: bool) -> CookieContext<'a> {
+pub(crate) fn script_cookies<'a>(p: &PageState, c: &'a DocContext, url: &'a Url, cross: bool) -> CookieContext<'a> {
     let same_site = if cross { SameSiteContext::CrossSite } else { SameSiteContext::SameSite };
     CookieContext { url, top_level_site: &c.top_site, same_site, http_api: false, storage_access: has_access(p) }
 }
 
 /// Particion de `localStorage` de un documento: su sitio de nivel superior, salvo en un marco de
 /// otro sitio de una pagina con excepcion de cookies de terceros, que usa la suya propia.
-pub(super) fn storage_partition(ctx: &DocContext, net: &NetContext) -> String {
+pub(crate) fn storage_partition(ctx: &DocContext, net: &NetContext) -> String {
     let own = Site::from_origin(&ctx.origin);
     if !own.is_opaque() && own != ctx.top_site && net.client.cookies().third_party_allowed(&ctx.top_site) {
         return own.serialize();
@@ -184,7 +184,7 @@ pub fn is_cookie_setting(key: &str) -> bool {
 impl Processes {
     /// `document.requestStorageAccess()` de un marco. Responde al momento salvo si hay que
     /// preguntar al usuario: entonces avisa a la interfaz y espera a `storage_access_reply`.
-    pub(super) fn on_storage_access_request(&mut self, page: PageId, request: RequestId, top: PageId, out: &mut Vec<PageEvent>) {
+    pub(crate) fn on_storage_access_request(&mut self, page: PageId, request: RequestId, top: PageId, out: &mut Vec<PageEvent>) {
         let granted = self.storage_access_decision(page, request, top, out);
         if let Some(g) = granted {
             self.send_page(page, ToRenderer::PermissionReply { page, request, granted: g });

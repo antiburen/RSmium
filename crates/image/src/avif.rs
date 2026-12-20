@@ -16,11 +16,10 @@ use crate::common::{Image, Limits, alloc_rgba, orient, premul};
 use crate::yuv::{self, Cicp, Planes};
 use crate::{Error, Format, Info};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Cajas como mucho en todo el archivo.
 pub const MAX_BOXES: usize = 4096;
-/// Anidamiento de cajas.
-pub const MAX_DEPTH: u32 = 8;
 /// Elementos (`infe`) y entradas de `iloc` e `ipma`.
 pub const MAX_ITEMS: usize = 1024;
 /// Trozos (`extent`) de un elemento.
@@ -37,8 +36,8 @@ pub const MAX_TILES: usize = 256;
 pub const MAX_ICC: usize = 1 << 20;
 /// Texto de `auxC`.
 const MAX_AUX_TYPE: usize = 256;
-/// Bits por canal admitidos.
-const MAX_DEPTH_BITS: u8 = 12;
+/// OBU de configuracion de `av1C` (una cabecera de secuencia ocupa unas decenas de bytes).
+pub const MAX_AV1C_OBUS: usize = 4096;
 
 /// Tipo de alfa auxiliar (MIAF y la version de HEVC que aun usan algunos archivos).
 const ALPHA_URNS: [&[u8]; 2] = [b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha", b"urn:mpeg:hevc:2015:auxid:1"];
@@ -51,8 +50,9 @@ pub(crate) struct Av1Config {
     pub monochrome: bool,
     pub sub_x: bool,
     pub sub_y: bool,
-    /// OBU de configuracion (normalmente la cabecera de secuencia), quiza vacio.
-    pub obus: Vec<u8>,
+    /// OBU de configuracion (normalmente la cabecera de secuencia), quiza vacio. Compartido
+    /// entre las teselas que usan la misma propiedad.
+    pub obus: Arc<[u8]>,
 }
 
 /// Una imagen AV1 del archivo: sus dimensiones declaradas y su flujo.
@@ -61,8 +61,7 @@ pub(crate) struct Tile {
     pub width: u32,
     pub height: u32,
     pub config: Av1Config,
-    /// El flujo AV1. Lo leera el decodificador de AV1 (fase 2 de AVIF); hoy solo las pruebas.
-    #[allow(dead_code)]
+    /// El flujo AV1.
     pub data: Vec<u8>,
 }
 
@@ -89,7 +88,8 @@ pub(crate) enum Transform {
     Crop(u32, u32, u32, u32),
     /// Giro en sentido contrario a las agujas del reloj, en cuartos de vuelta (1..=3).
     Rotate(u8),
-    /// Espejo: 0 sobre el eje vertical (izquierda y derecha), 1 sobre el horizontal.
+    /// Espejo (`mode` de ISO/IEC 23008-12:2022, 6.5.12): 0 cambia arriba por abajo (como la
+    /// orientacion EXIF 4), 1 izquierda por derecha (EXIF 2).
     Mirror(u8),
 }
 
@@ -181,10 +181,8 @@ struct Budget {
 }
 
 /// Las cajas seguidas de `d`.
-fn boxes<'a>(d: &'a [u8], depth: u32, budget: &mut Budget) -> Result<Vec<Bx<'a>>, Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Corrupt("cajas demasiado anidadas"));
-    }
+/// El anidamiento lo fija quien llama (como mucho `meta/iprp/ipco/propiedad`).
+fn boxes<'a>(d: &'a [u8], budget: &mut Budget) -> Result<Vec<Bx<'a>>, Error> {
     let mut out = Vec::new();
     let mut r = Reader::new(d);
     while !r.done() {
@@ -204,11 +202,15 @@ fn boxes<'a>(d: &'a [u8], depth: u32, budget: &mut Budget) -> Result<Vec<Bx<'a>>
         if size < header {
             return Err(Error::Corrupt("tamano de caja"));
         }
-        let end = start as u64 + size;
+        // Con `largesize` la suma puede dar la vuelta.
+        let end = (start as u64).checked_add(size).ok_or(Error::Corrupt("tamano de caja"))?;
         if end > d.len() as u64 {
             return Err(Error::Truncated);
         }
         let end = end as usize;
+        if end < r.p {
+            return Err(Error::Corrupt("tamano de caja"));
+        }
         out.push(Bx { kind, body: &d[r.p..end] });
         r.p = end;
     }
@@ -276,7 +278,7 @@ struct Meta<'a> {
 fn parse_meta<'a>(meta: &'a [u8], budget: &mut Budget) -> Result<Meta<'a>, Error> {
     let mut r = Reader::new(meta);
     r.full()?;
-    let bs = boxes(r.rest(), 2, budget)?;
+    let bs = boxes(r.rest(), budget)?;
     let hdlr = find(&bs, b"hdlr").ok_or(Error::Corrupt("meta sin hdlr"))?;
     if hdlr.body.get(8..12) != Some(b"pict") {
         return Err(Error::Unsupported("meta que no es de imagen"));
@@ -304,9 +306,9 @@ fn parse_meta<'a>(meta: &'a [u8], budget: &mut Budget) -> Result<Meta<'a>, Error
         parse_iref(b.body, &mut m, budget)?;
     }
     if let Some(b) = find(&bs, b"iprp") {
-        let inner = boxes(b.body, 3, budget)?;
+        let inner = boxes(b.body, budget)?;
         if let Some(ipco) = find(&inner, b"ipco") {
-            for p in boxes(ipco.body, 4, budget)? {
+            for p in boxes(ipco.body, budget)? {
                 if m.props.len() >= MAX_PROPERTIES {
                     return Err(Error::Corrupt("demasiadas propiedades"));
                 }
@@ -327,7 +329,7 @@ fn parse_iinf(d: &[u8], m: &mut Meta, budget: &mut Budget) -> Result<(), Error> 
     if count > MAX_ITEMS {
         return Err(Error::Corrupt("demasiados elementos"));
     }
-    for b in boxes(r.rest(), 3, budget)?.into_iter().filter(|b| &b.kind == b"infe") {
+    for b in boxes(r.rest(), budget)?.into_iter().filter(|b| &b.kind == b"infe") {
         if m.types.len() >= MAX_ITEMS {
             return Err(Error::Corrupt("demasiados elementos"));
         }
@@ -392,7 +394,7 @@ fn parse_iref(d: &[u8], m: &mut Meta, budget: &mut Budget) -> Result<(), Error> 
     let mut r = Reader::new(d);
     let (v, _) = r.full()?;
     let mut total = 0;
-    for b in boxes(r.rest(), 3, budget)? {
+    for b in boxes(r.rest(), budget)? {
         let mut r = Reader::new(b.body);
         let from = if v == 0 { r.u16()? } else { r.u32()? };
         let n = r.u16()? as usize;
@@ -466,7 +468,11 @@ fn parse_prop(b: Bx) -> Result<Prop, Error> {
                 (true, false) => 10,
                 (true, true) => 12,
             };
-            Prop::Av1c(Av1Config { profile: b1 >> 5, depth, monochrome: b2 & 0x10 != 0, sub_x: b2 & 0x08 != 0, sub_y: b2 & 0x04 != 0, obus: r.rest().to_vec() })
+            if r.rest().len() > MAX_AV1C_OBUS {
+                return Err(Error::Corrupt("av1C demasiado grande"));
+            }
+            let obus = r.rest().into();
+            Prop::Av1c(Av1Config { profile: b1 >> 5, depth, monochrome: b2 & 0x10 != 0, sub_x: b2 & 0x08 != 0, sub_y: b2 & 0x04 != 0, obus })
         }
         b"colr" => match r.bytes(4)? {
             b"nclx" => {
@@ -572,9 +578,6 @@ impl Meta<'_> {
         if width == 0 || height == 0 {
             return Err(Error::Corrupt("dimensiones nulas"));
         }
-        if config.depth > MAX_DEPTH_BITS {
-            return Err(Error::Unsupported("profundidad de color"));
-        }
         if let Some(b) = pixi
             && b.iter().any(|&x| x != config.depth)
         {
@@ -641,16 +644,17 @@ fn clap(c: [u32; 8], w: u32, h: u32) -> Result<Transform, Error> {
     if wd == 0 || hd == 0 || xd == 0 || yd == 0 {
         return Err(Error::Corrupt("clap con denominador nulo"));
     }
-    let exact = |n: i64, d: i64| -> Result<i64, Error> { if n % d == 0 { Ok(n / d) } else { Err(Error::Unsupported("clap no entero")) } };
-    let cw = exact(wn as i64, wd as i64)?;
-    let ch = exact(hn as i64, hd as i64)?;
+    // En i128 nada desborda: los productos son de numeros de 33 bits como mucho.
+    let exact = |n: i128, d: i128| -> Result<i128, Error> { if n % d == 0 { Ok(n / d) } else { Err(Error::Unsupported("clap no entero")) } };
+    let cw = exact(wn as i128, wd as i128)?;
+    let ch = exact(hn as i128, hd as i128)?;
     // Desplazamientos con signo.
-    let (xn, yn) = (xn as i32 as i64, yn as i32 as i64);
-    let (xd, yd) = (xd as i64, yd as i64);
+    let (xn, yn) = (xn as i32 as i128, yn as i32 as i128);
+    let (xd, yd) = (xd as i128, yd as i128);
     // izquierda = desplazamiento + (w - cw) / 2, en fraccion de denominador 2 * xd.
-    let left = exact(2 * xn + (w as i64 - cw) * xd, 2 * xd)?;
-    let top = exact(2 * yn + (h as i64 - ch) * yd, 2 * yd)?;
-    if cw <= 0 || ch <= 0 || left < 0 || top < 0 || left + cw > w as i64 || top + ch > h as i64 {
+    let left = exact(2 * xn + (w as i128 - cw) * xd, 2 * xd)?;
+    let top = exact(2 * yn + (h as i128 - ch) * yd, 2 * yd)?;
+    if cw <= 0 || ch <= 0 || left < 0 || top < 0 || left + cw > w as i128 || top + ch > h as i128 {
         return Err(Error::Corrupt("clap fuera de la imagen"));
     }
     Ok(Transform::Crop(left as u32, top as u32, cw as u32, ch as u32))
@@ -662,7 +666,7 @@ pub(crate) fn parse(file: &[u8]) -> Result<Avif, Error> {
         return Err(Error::UnknownFormat);
     }
     let mut budget = Budget { boxes: 0 };
-    let top = boxes(file, 0, &mut budget)?;
+    let top = boxes(file, &mut budget)?;
     let ftyp = find(&top, b"ftyp").ok_or(Error::Corrupt("sin ftyp"))?;
     let animated = brands(ftyp.body).any(|b| b == b"avis") && find(&top, b"moov").is_some();
     let meta = find(&top, b"meta").ok_or(if animated { Error::Unsupported("AVIF animado sin imagen fija") } else { Error::Corrupt("sin meta") })?;
@@ -726,23 +730,35 @@ pub(crate) fn parse(file: &[u8]) -> Result<Avif, Error> {
     Ok(Avif { color, alpha: alpha.map(|a| a.1), premultiplied, nclx, transforms, animated })
 }
 
-/// Aun no hay decodificador de AV1 (fase 2 de AVIF). Mientras tanto `read_info` tambien falla:
-/// si diera el tamano, la pagina recibiria `load` y una imagen vacia en vez de `error`, y no
-/// podria pasar a su alternativa.
-pub(crate) const AV1_DECODER: bool = false;
+/// Lo que decodifica hoy [`av1`]: 8 bits, 4:2:0 o monocromo.
+fn supported(c: &Av1Config) -> bool {
+    c.depth == 8 && (c.monochrome || (c.sub_x && c.sub_y))
+}
 
-/// [`info`] para `read_info`: falla mientras no haya decodificador de AV1.
+/// [`info`] para `read_info`: falla si el decodificador de AV1 no sabra decodificarlo. Si diera
+/// el tamano, la pagina recibiria `load` y una imagen vacia en vez de `error`, y no podria pasar a
+/// su alternativa.
 pub(crate) fn public_info(file: &[u8]) -> Result<Info, Error> {
-    let i = info(file)?;
-    if !AV1_DECODER {
-        return Err(Error::Unsupported("AV1"));
+    let a = parse(file)?;
+    for c in std::iter::once(&a.color).chain(a.alpha.as_ref()) {
+        let ok = match c {
+            Coded::Single(t) => supported(&t.config),
+            Coded::Grid { tiles, .. } => tiles.iter().all(|t| supported(&t.config)),
+        };
+        if !ok {
+            return Err(Error::Unsupported("AV1 de mas de 8 bits o sin 4:2:0"));
+        }
     }
-    Ok(i)
+    info_of(&a)
 }
 
 /// Dimensiones finales (tras recorte y giro) y propiedades.
+#[cfg(test)]
 pub(crate) fn info(file: &[u8]) -> Result<Info, Error> {
-    let a = parse(file)?;
+    info_of(&parse(file)?)
+}
+
+fn info_of(a: &Avif) -> Result<Info, Error> {
     let (mut w, mut h) = a.color.size();
     for t in &a.transforms {
         match *t {
@@ -757,9 +773,29 @@ pub(crate) fn info(file: &[u8]) -> Result<Info, Error> {
 /// Decodificador de AV1: de una imagen del archivo a sus planos.
 pub(crate) type Av1Decoder<'f> = &'f mut dyn FnMut(&Tile, &Limits) -> Result<Planes, Error>;
 
-/// Aun no hay decodificador de AV1: el archivo se entiende, pero no se puede pintar.
-pub(crate) fn no_av1(_: &Tile, _: &Limits) -> Result<Planes, Error> {
-    Err(Error::Unsupported("AV1"))
+/// El decodificador de AV1 de `rsm-av1`.
+pub(crate) fn av1(t: &Tile, limits: &Limits) -> Result<Planes, Error> {
+    let lim = rsm_av1::Limits { max_pixels: limits.max_pixels, max_dimension: limits.max_dimension };
+    let f = rsm_av1::decode_still(&t.config.obus, &t.data, &lim).map_err(|e| match e {
+        rsm_av1::Error::Truncated => Error::Truncated,
+        rsm_av1::Error::Corrupt(m) => Error::Corrupt(m),
+        rsm_av1::Error::Unsupported(m) => Error::Unsupported(m),
+        rsm_av1::Error::TooLarge => Error::TooLarge,
+    })?;
+    let cicp = f.color.map(|c| Cicp { primaries: c.primaries.into(), transfer: c.transfer.into(), matrix: c.matrix.into(), full_range: f.full_range });
+    Ok(Planes {
+        width: f.width,
+        height: f.height,
+        depth: f.bit_depth,
+        mono: f.mono,
+        sub_x: f.sub_x,
+        sub_y: f.sub_y,
+        full_range: f.full_range,
+        cicp,
+        y: f.y,
+        u: f.u,
+        v: f.v,
+    })
 }
 
 /// Decodifica a RGBA8 premultiplicado con el decodificador de AV1 `av1`.
@@ -801,7 +837,7 @@ pub(crate) fn decode_with(file: &[u8], limits: &Limits, av1: Av1Decoder) -> Resu
             Transform::Crop(x, y, cw, ch) => (crop(&rgba, w, x, y, cw, ch), cw, ch),
             // Cuartos de vuelta en sentido contrario a las agujas: orientaciones EXIF 8, 3 y 6.
             Transform::Rotate(r) => orient(rgba, w, h, [1, 8, 3, 6][r as usize & 3]),
-            Transform::Mirror(axis) => orient(rgba, w, h, if axis == 0 { 2 } else { 4 }),
+            Transform::Mirror(mode) => orient(rgba, w, h, if mode == 0 { 4 } else { 2 }),
         };
     }
     Ok(Image { width: w, height: h, rgba, complete: true, gamma: None })
@@ -824,7 +860,7 @@ fn paint(c: &Coded, limits: &Limits, av1: Av1Decoder, put: &mut dyn FnMut(&Plane
         {
             return Err(Error::Corrupt("el flujo AV1 no coincide con el contenedor"));
         }
-        p.check()?;
+        // Los planos los valida quien los lee (`yuv::to_rgba` y `yuv::alpha_into`).
         Ok(p)
     };
     match c {

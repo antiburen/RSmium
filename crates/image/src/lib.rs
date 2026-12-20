@@ -155,7 +155,7 @@ pub fn decode(data: &[u8], limits: &Limits) -> Result<Image, Error> {
         Format::WebP => webp::decode(data, limits),
         Format::Bmp => bmp::decode(data, limits),
         Format::Ico => ico::decode(data, limits),
-        Format::Avif => avif::decode_with(data, limits, &mut avif::no_av1),
+        Format::Avif => avif::decode_with(data, limits, &mut avif::av1),
     }
 }
 
