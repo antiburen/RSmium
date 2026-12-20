@@ -465,3 +465,119 @@ fn csp_inline_styles_from_scripts() {
     logs.dedup();
     assert_eq!(logs, ["style-src-attr inline", "style-src-elem inline"]);
 }
+
+// ------------------------------------------------------------------------------------------
+// CSP: media-src
+// ------------------------------------------------------------------------------------------
+
+/// `media-src` (con `default-src`), tambien sin JavaScript y para un `MediaSource`: lo negado no
+/// abre reproductor, falla como fuente no admitida y avisa; lo permitido se abre con sus listas
+/// para las redirecciones.
+#[test]
+fn csp_media_src() {
+    for blob in [false, true] {
+        let mut t = Test::scripted();
+        // Con una fuente de servidor: `'self'` aqui admite las `blob:` de la pagina (su origen).
+        let policy = if blob {
+            "media-src https://example.test blob:; script-src 'unsafe-inline'"
+        } else {
+            "media-src https://example.test; script-src 'unsafe-inline'"
+        };
+        t.headers = vec![("Content-Security-Policy".into(), policy.into())];
+        t.load(
+            "<!DOCTYPE html><video id=m src=https://evil.test/v.mp4 onerror=\"console.log('error ' + this.error.code)\"></video><video id=b src=bien.mp4></video>\
+             <video id=v></video><script>addEventListener('securitypolicyviolation', e => console.log(e.violatedDirective + ' ' + e.blockedURI.slice(0, 5)));\
+             const ms = new MediaSource(); ms.addEventListener('sourceopen', () => console.log('abierto')); v.src = URL.createObjectURL(ms);</script>",
+        );
+        for _ in 0..10 {
+            t.serve();
+            t.tick(10);
+        }
+        let opened: Vec<String> = t.host.media_csp.iter().map(|m| m.0.clone()).collect();
+        assert_eq!(opened, ["https://example.test/dir/bien.mp4"], "blob {blob}");
+        let want: &[&str] = if blob { &["https://example.test", "blob:"] } else { &["https://example.test"] };
+        assert_eq!(t.host.media_csp[0].1, vec![want.iter().map(|s| s.to_string()).collect::<Vec<_>>()]);
+        let mut logs = t.logs();
+        logs.sort_unstable();
+        let want: &[&str] = if blob { &["abierto", "error 4", "media-src https"] } else { &["error 4", "media-src blob:", "media-src https"] };
+        assert_eq!(logs, want, "blob {blob}: {:?}", t.errors());
+    }
+    // Sin JavaScript, en la consola.
+    let mut t = Test::new();
+    t.headers = vec![("Content-Security-Policy".into(), "default-src 'self'".into())];
+    t.load("<!DOCTYPE html><audio src=https://evil.test/a.mp3></audio>");
+    t.tick(50);
+    assert!(t.host.media_csp.is_empty());
+    assert!(t.errors().iter().any(|e| e.contains("Refused to load 'https://evil.test/a.mp3'") && e.contains("media-src")), "{:?}", t.errors());
+}
+
+/// Con una politica que restringe los atributos `style`, lo que no se llega a juzgar (un
+/// `innerHTML` con mas elementos de los que se miran de una vez) no se aplica: el lado seguro
+/// gana. Lo que pone el CSSOM se aplica aunque sea mucho.
+#[test]
+fn csp_unjudged_style_attributes_are_not_applied() {
+    for n in [10usize, 5000] {
+        let mut t = Test::scripted();
+        t.headers = vec![("Content-Security-Policy".into(), "style-src 'nonce-abc'; script-src 'unsafe-inline'".into())];
+        t.load(&format!(
+            "<!DOCTYPE html><div id=c></div><div id=m></div><script>c.innerHTML = '<b></b>'.repeat({n}) + '<p id=p style=\"width:7px;height:7px\"></p>';\
+             for (let i = 0; i < 3000; i++) m.append(document.createElement('i')); m.style.width = '8px'; m.style.height = '8px';\
+             for (const i of m.children) i.style.display = 'block';</script>"
+        ));
+        t.tick(10).paint();
+        assert_ne!(size(&mut t, "p"), [7.0, 7.0], "{n}");
+        assert_eq!(size(&mut t, "m"), [8.0, 8.0], "{n}");
+    }
+}
+
+/// El CSSOM de un elemento cuyo atributo `style` nego la CSP empieza vacio, como en Chrome: lo
+/// inyectado no vuelve al escribir la pagina otra propiedad.
+#[test]
+fn csp_cssom_starts_without_a_denied_attribute() {
+    let mut t = Test::scripted();
+    t.headers = vec![("Content-Security-Policy".into(), "style-src 'nonce-abc'; script-src 'unsafe-inline'".into())];
+    t.load("<!DOCTYPE html><div id=b style='width:7px;height:7px'></div><script>console.log('[' + b.style.height + ']'); b.style.width = '9px';</script>");
+    t.tick(10).paint();
+    assert_eq!(size(&mut t, "b"), [9.0, 0.0]);
+    assert_eq!(t.logs(), ["[]"]);
+    assert_eq!(t.js("b.getAttribute('style')"), "width: 9px;");
+}
+
+/// `<style>` en arboles de sombra, tambien declarativos y sin JavaScript: lo negado no se
+/// aplica; con su nonce o su hash, si; con solo aviso, se aplica y avisa.
+#[test]
+fn csp_shadow_styles() {
+    const DOC: &str = "<!DOCTYPE html>\
+        <div id=h1><template shadowrootmode=open><style>#d{display:block;width:5px;height:5px}</style><div id=d></div></template></div>\
+        <div id=h2><template shadowrootmode=open><style nonce=abc>#n{display:block;width:6px;height:6px}</style><div id=n></div></template></div>\
+        <div id=h3><template shadowrootmode=open><style>div{display:block;width:23px;height:23px}</style><div></div></template></div>";
+    let height = |t: &mut Test, id: &str| t.rect(id)[3];
+    for scripted in [false, true] {
+        let mut t = if scripted { Test::scripted() } else { Test::new() };
+        // Resumen de mentira del anfitrion de pruebas: cuatro bytes con la longitud (41).
+        t.headers = vec![("Content-Security-Policy".into(), "style-src 'nonce-abc' 'sha256-KSkpKQ=='".into())];
+        t.load(DOC);
+        t.tick(10).paint();
+        t.tick(10).paint();
+        assert_eq!([height(&mut t, "h1"), height(&mut t, "h2"), height(&mut t, "h3")], [0.0, 6.0, 23.0], "scripted {scripted}");
+        if !scripted {
+            assert!(t.errors().iter().any(|e| e.contains("Refused to apply inline style")), "{:?}", t.errors());
+        }
+        let mut t = if scripted { Test::scripted() } else { Test::new() };
+        t.headers = vec![("Content-Security-Policy-Report-Only".into(), "style-src 'self'".into())];
+        t.load(DOC);
+        t.tick(10).paint();
+        t.tick(10).paint();
+        assert_eq!([height(&mut t, "h1"), height(&mut t, "h2"), height(&mut t, "h3")], [5.0, 6.0, 23.0], "solo aviso, scripted {scripted}");
+        if !scripted {
+            assert!(t.errors().iter().any(|e| e.starts_with("[Report Only] Refused to apply inline style")), "{:?}", t.errors());
+        }
+    }
+    // Con scripts, un arbol de sombra de `attachShadow` y una de solo aviso: se aplica.
+    let mut t = Test::scripted();
+    t.headers = vec![("Content-Security-Policy-Report-Only".into(), "style-src 'self'".into())];
+    t.load("<!DOCTYPE html><div id=host></div><script>host.attachShadow({mode:'open'}).innerHTML = '<style>#x{display:block;width:11px;height:11px}</style><div id=x></div>';</script>");
+    t.tick(10).paint();
+    t.tick(10).paint();
+    assert_eq!(t.js("const x = host.shadowRoot.getElementById('x').getBoundingClientRect(); x.width + ',' + x.height"), "11,11");
+}

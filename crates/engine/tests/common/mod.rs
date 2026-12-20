@@ -83,6 +83,8 @@ pub struct Fake {
     pub submitted: Vec<rsm_engine::autofill::Submitted>,
     /// Reproductores de los medios de la pagina ([`player`]) y lo que les pidio.
     pub media_calls: Vec<player::Call>,
+    /// Listas de `media-src` con las que se abrio cada reproductor (por la URL).
+    pub media_csp: Vec<(String, Vec<Vec<String>>)>,
     pub players: player::Players,
 }
 
@@ -116,6 +118,10 @@ impl Fake {
 impl Host for Fake {
     fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, _mime: &str) {
         self.media_calls.push(player::Call::Open { player, url: url.into(), cors });
+    }
+    fn media_open_csp(&mut self, player: u32, url: &str, cors: MediaCors, mime: &str, csp_src: Vec<Vec<String>>) {
+        self.media_csp.push((url.into(), csp_src));
+        self.media_open(player, url, cors, mime);
     }
     fn media_open_mse(&mut self, player: u32) {
         self.media_calls.push(player::Call::OpenMse { player });

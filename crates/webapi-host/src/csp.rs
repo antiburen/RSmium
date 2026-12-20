@@ -350,6 +350,8 @@ pub const WORKER: &[&str] = &["worker-src", "child-src", "script-src", "default-
 pub const IMG: &[&str] = &["img-src", "default-src"];
 pub const STYLE: &[&str] = &["style-src-elem", "style-src", "default-src"];
 pub const FONT: &[&str] = &["font-src", "default-src"];
+/// Audio y video.
+pub const MEDIA: &[&str] = &["media-src", "default-src"];
 /// Atributos `style`.
 pub const STYLE_ATTR: &[&str] = &["style-src-attr", "style-src", "default-src"];
 

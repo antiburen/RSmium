@@ -77,8 +77,8 @@ fn opts(cx: &Cx) -> ParseOptions {
 }
 
 fn inline_block(cx: &Cx, n: NodeId) -> DeclarationBlock {
-    let text = crate::domcore::get_attr(&cx.doc(), n, "style").unwrap_or_default();
-    DeclarationBlock::parse(&rsm_css::svg::preprocess(&text), &opts(cx))
+    let text = if cx.with_host(|h, d| h.style_attr_applied(d, n)) { crate::domcore::get_attr(&cx.doc(), n, "style") } else { None };
+    DeclarationBlock::parse(&rsm_css::svg::preprocess(&text.unwrap_or_default()), &opts(cx))
 }
 
 /// Texto de un bloque como lo ven los scripts: las propiedades de SVG con su nombre.

@@ -30,7 +30,7 @@ pub(crate) fn adopted(doc: &Document, root: NodeId) -> Vec<Rc<StyleSheet>> {
 impl ShadowSheets {
     /// Hojas de cada raiz si el documento cambio desde la ultima vez. `None` si no hay nada que hacer.
     /// `allowed`: si la CSP deja aplicar un `<style>` (por su nonce y su texto).
-    pub fn collect(&mut self, doc: &Document, base: &str, allowed: &dyn Fn(&str, &str) -> bool) -> Option<(Vec<RootSheets>, Vec<Rc<StyleSheet>>)> {
+    pub fn collect(&mut self, doc: &Document, base: &str, allowed: &mut dyn FnMut(&str, &str) -> bool) -> Option<(Vec<RootSheets>, Vec<Rc<StyleSheet>>)> {
         let any = doc.has_shadow_trees() || doc.adopted_version() > 0;
         if !any && !self.had_any {
             return None;
@@ -63,6 +63,11 @@ impl ShadowSheets {
             out.push((root, sheets));
         }
         Some((out, adopted(doc, doc.root())))
+    }
+
+    /// Olvida la version vista: la proxima vez se reune todo.
+    pub fn reset(&mut self) {
+        self.version = u64::MAX;
     }
 
     fn parse(&mut self, text: &str, base: &str, quirks: bool, media: Option<&str>) -> Rc<StyleSheet> {

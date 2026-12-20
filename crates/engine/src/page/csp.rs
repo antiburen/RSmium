@@ -88,36 +88,65 @@ impl Doc {
         })
     }
 
-    /// Juzga el atributo `style` actual de `n` (salvo el que puso el CSSOM) y lo aplica o no.
+    /// Juzga el atributo `style` actual de `n` y lo admite o no en el estilo. Con la CSP
+    /// restringiendolos, el estilo solo aplica lo admitido: lo que no llega a juzgarse (colas
+    /// llenas) no se aplica. Lo que puso el CSSOM ya esta admitido y no se vuelve a juzgar.
     pub(super) fn check_style_attr(&mut self, host: &mut dyn Host, n: NodeId) {
         if !self.csp_policies.iter().any(|p| p.effective(rsm_webapi::CSP_STYLE_ATTR).is_some()) {
             return;
         }
         let text = self.dom.doc().element(n).and_then(|e| e.attr("style")).unwrap_or("").to_string();
-        let blocked = !text.trim().is_empty() && self.style_trusted.get(&n) != Some(&text) && !self.inline_style_allowed(host, true, "", &text);
-        self.view.styles.block_style_attr(n, blocked);
+        if text.trim().is_empty() || (self.view.styles.has_style_gate() && self.view.styles.style_attr_admitted(n, &text)) {
+            return;
+        }
+        let ok = self.inline_style_allowed(host, true, "", &text);
+        self.view.styles.admit_style_attr(n, ok.then_some(text.as_str()));
     }
 
-    /// Cambios del atributo `style` hechos por scripts, en orden (ver `Queue::style_attrs`).
-    pub(crate) fn style_attrs(&mut self, host: &mut dyn Host, changes: Vec<(NodeId, Option<String>)>) {
-        for (n, cssom) in changes {
-            match cssom {
-                Some(text) => {
-                    if self.style_trusted.len() >= 4096 {
-                        self.style_trusted.clear();
-                    }
-                    self.style_trusted.insert(n, text);
-                }
-                None if self.dom.doc().get(n).is_some() => self.check_style_attr(host, n),
-                None => {}
+    /// Elementos cuyo atributo `style` cambio un script (ver `Queue::style_attrs`).
+    pub(crate) fn style_attrs(&mut self, host: &mut dyn Host, changed: Vec<NodeId>) {
+        for n in changed {
+            if self.dom.doc().get(n).is_some() {
+                self.check_style_attr(host, n);
             }
         }
     }
 
-    /// Pasa a la vista las politicas que restringen los `<style>` (para los que instala sola).
+    /// Juzga los `<style>` de los arboles de sombra que la vista no pudo decidir sola (con hashes
+    /// y avisos), y le pide que los vuelva a reunir.
+    pub(crate) fn judge_shadow_styles(&mut self, host: &mut dyn Host) {
+        let pending = std::mem::take(&mut self.view.shadow_pending);
+        if pending.is_empty() {
+            return;
+        }
+        for (key, nonce, text) in pending {
+            let ok = self.inline_style_allowed(host, false, &nonce, &text);
+            self.view.style_verdicts.insert(key, ok);
+        }
+        self.view.shadow_changed();
+        host.request_frame();
+    }
+
+    /// `media-src` de un reproductor para `url`: las listas con las que se abre (vacias sin
+    /// ninguna), o `None` si lo niega (ya avisado).
+    pub(crate) fn media_csp(&mut self, host: &mut dyn Host, url: &str) -> Option<Vec<Vec<String>>> {
+        let Ok(u) = Url::parse(url) else { return Some(Vec::new()) };
+        if !self.csp_allows(host, "media-src", rsm_webapi::CSP_MEDIA, &u, "") {
+            return None;
+        }
+        Some(lists(&self.csp_policies, rsm_webapi::CSP_MEDIA, ""))
+    }
+
+    /// Pasa a la vista las politicas que restringen los `<style>` (para los que instala sola), y
+    /// activa el filtro de los atributos `style` si alguna que bloquea los restringe (los que ya
+    /// habia quedan admitidos: la politica rige lo que viene despues).
     pub(super) fn sync_style_csp(&mut self) {
         let restricts = |p: &&CspPolicy| p.effective(rsm_webapi::CSP_STYLE).is_some();
         self.view.style_csp = self.csp_policies.iter().filter(restricts).cloned().collect();
+        let gate = self.csp_policies.iter().any(|p| p.disposition() == CspDisposition::Enforce && p.effective(rsm_webapi::CSP_STYLE_ATTR).is_some());
+        let doc = self.dom.doc();
+        let existing = doc.descendants(doc.root()).filter_map(|n| Some((n, std::rc::Rc::from(doc.element(n)?.attr("style")?))));
+        self.view.styles.set_style_gate(gate, existing);
     }
 
     /// CSP de un recurso que pide el motor: `Err` si lo niega (ya avisado); si no, las listas con

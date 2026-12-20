@@ -182,6 +182,7 @@ host: Destination::Font
 host: Destination::Image
 host: Destination::Script
 host: Destination::Style
+host: Destination::Worker
 host: DigestAlg::Sha1
 host: DigestAlg::Sha256
 host: DigestAlg::Sha384
@@ -251,6 +252,7 @@ host: Host: fn load_state(&mut self, state: LoadState, progress: f32)
 host: Host: fn media_close(&mut self, player: u32)
 host: Host: fn media_command(&mut self, player: u32, command: rsm_media::element::Command)
 host: Host: fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, mime: &str)
+host: Host: fn media_open_csp(&mut self, player: u32, url: &str, cors: MediaCors, mime: &str, csp_src: Vec<Vec<String>>)
 host: Host: fn media_open_mse(&mut self, player: u32)
 host: Host: fn media_source(&mut self, player: u32, request: MseRequest)
 host: Host: fn navigate(&mut self, req: NavigationRequest)

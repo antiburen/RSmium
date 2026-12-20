@@ -157,8 +157,9 @@ pub struct StyleEngine {
     inline: InlineCache,
     containers: FastMap<NodeId, (f32, f32)>,
     animated: FastMap<NodeId, Rc<[PropertyValue]>>,
-    /// Elementos cuyo atributo `style` no se aplica (lo nego la CSP del documento).
-    blocked_style: FastMap<NodeId, ()>,
+    /// Con la CSP del documento restringiendo los atributos `style`: el texto admitido de cada
+    /// elemento. Solo se aplica ese; lo que nadie juzgo, no (ver [`StyleEngine::set_style_gate`]).
+    style_gate: Option<FastMap<NodeId, Rc<str>>>,
     base: Rc<ComputedStyle>,
     stamp: u32,
     viewport_used: bool,
@@ -234,7 +235,7 @@ struct Pass<'a> {
     inline: &'a mut InlineCache,
     containers: &'a FastMap<NodeId, (f32, f32)>,
     animated: &'a FastMap<NodeId, Rc<[PropertyValue]>>,
-    blocked_style: &'a FastMap<NodeId, ()>,
+    style_gate: &'a Option<FastMap<NodeId, Rc<str>>>,
     filter: AncestorFilter,
     use_filter: bool,
     scratch: Scratch,
@@ -499,7 +500,8 @@ impl<'a> Pass<'a> {
         if !hints.is_empty() {
             own.extend(author(self.inline.get(&hints, self.quirks), false, 0));
         }
-        if let Some(text) = Names::attr(e, names.style).filter(|t| !t.trim().is_empty() && !self.blocked_style.contains_key(&node)) {
+        let admitted = |t: &str| self.style_gate.as_ref().is_none_or(|g| g.get(&node).is_some_and(|a| **a == *t));
+        if let Some(text) = Names::attr(e, names.style).filter(|t| !t.trim().is_empty() && admitted(t)) {
             own.extend(author(self.inline.get(text, self.quirks), true, 0));
         }
         if let Some(b) = extra_block {
@@ -682,7 +684,7 @@ impl StyleEngine {
             inline: InlineCache::default(),
             containers: FastMap::default(),
             animated: FastMap::default(),
-            blocked_style: FastMap::default(),
+            style_gate: None,
             stamp: 0,
             viewport_used: false,
             needs_sweep: false,
@@ -889,12 +891,36 @@ impl StyleEngine {
         self.dirty.sibling_scans.clear();
     }
 
-    /// Aplica o no el atributo `style` de `node` (la CSP decide fuera).
-    pub fn block_style_attr(&mut self, node: NodeId, blocked: bool) {
-        let changed = if blocked { self.blocked_style.insert(node, ()).is_none() } else { self.blocked_style.remove(&node).is_some() };
+    /// Con `on`, los atributos `style` solo se aplican si se admitieron con
+    /// [`StyleEngine::admit_style_attr`] (y con el mismo texto): lo no juzgado no se aplica.
+    /// `admitted`: los que se admiten al activarlo (los que ya habia).
+    pub fn set_style_gate(&mut self, on: bool, admitted: impl IntoIterator<Item = (NodeId, Rc<str>)>) {
+        if on != self.style_gate.is_some() {
+            self.style_gate = on.then(|| admitted.into_iter().collect());
+            self.invalidate_all();
+        }
+    }
+
+    /// Admite (`Some`) o no el atributo `style` de `node` con ese texto.
+    pub fn admit_style_attr(&mut self, node: NodeId, text: Option<&str>) {
+        let Some(g) = &mut self.style_gate else { return };
+        let changed = match text {
+            Some(t) => g.insert(node, t.into()).is_none_or(|old| *old != *t),
+            None => g.remove(&node).is_some(),
+        };
         if changed {
             self.mark(node, false);
         }
+    }
+
+    /// Hay filtro de atributos `style` (ver [`StyleEngine::set_style_gate`]).
+    pub fn has_style_gate(&self) -> bool {
+        self.style_gate.is_some()
+    }
+
+    /// El atributo `style` de `node` con `text` se aplica.
+    pub fn style_attr_admitted(&self, node: NodeId, text: &str) -> bool {
+        self.style_gate.as_ref().is_none_or(|g| g.get(&node).is_some_and(|a| **a == *text))
     }
 
     pub fn invalidate_subtree(&mut self, node: NodeId) {
@@ -1400,7 +1426,7 @@ impl StyleEngine {
             inline: &mut self.inline,
             containers: &self.containers,
             animated: &self.animated,
-            blocked_style: &self.blocked_style,
+            style_gate: &self.style_gate,
             filter: AncestorFilter::default(),
             use_filter: true,
             scratch: Scratch::default(),
@@ -1720,7 +1746,7 @@ impl StyleEngine {
             inline: &mut self.inline,
             containers: &self.containers,
             animated: &self.animated,
-            blocked_style: &self.blocked_style,
+            style_gate: &self.style_gate,
             filter: AncestorFilter::default(),
             use_filter: false,
             scratch: Scratch::default(),

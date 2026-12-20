@@ -89,7 +89,7 @@ use input::{Modifiers, MouseData, TrustedEvent}
 use message::{MAX_MESSAGE_PORTS, validate as validate_message}
 use rsm_webapi_core::limits
 use rsm_webapi_host::csp::redirect_allowed as csp_redirect_allowed
-use rsm_webapi_host::csp::{ FONT as CSP_FONT, IMG as CSP_IMG, STYLE as CSP_STYLE, STYLE_ATTR as CSP_STYLE_ATTR, violation_message as csp_violation_message }
+use rsm_webapi_host::csp::{ FONT as CSP_FONT, IMG as CSP_IMG, MEDIA as CSP_MEDIA, STYLE as CSP_STYLE, STYLE_ATTR as CSP_STYLE_ATTR, violation_message as csp_violation_message }
 use rsm_webapi_host::csp::{Disposition as CspDisposition, enforced_lists as csp_enforced_lists, evaluate as csp_evaluate}
 use scripts::ScriptOutcome
 use window::Window

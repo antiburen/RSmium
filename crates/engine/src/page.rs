@@ -108,8 +108,6 @@ pub(crate) struct Doc {
     pub(crate) csp_policies: Vec<rsm_webapi::CspPolicy>,
     /// Las de `<meta>` que el escaner vio por delante del parser (ver [`Doc::speculate`]).
     scan_csp: Vec<rsm_webapi::CspPolicy>,
-    /// Ultimo texto que el CSSOM puso en el atributo `style` de cada elemento: la CSP no lo rige.
-    style_trusted: HashMap<NodeId, String>,
     /// Elementos cuyo recurso termino: falta avisar a los scripts con `load` o `error`.
     pub(crate) loads: Vec<(NodeId, bool)>,
     /// Ultimo fotograma ofrecido a `requestAnimationFrame`.
@@ -673,6 +671,7 @@ impl Page {
             (self.env.waker)();
         }
         d.start_wanted(host);
+        d.judge_shadow_styles(host);
         if !self.env.visible {
             return;
         }
@@ -927,7 +926,6 @@ impl Doc {
             csp_report_only,
             csp_policies,
             scan_csp: Vec::new(),
-            style_trusted: HashMap::new(),
             loads: Vec::new(),
             frame_at: None,
             scroll_seen: (0.0, 0.0),

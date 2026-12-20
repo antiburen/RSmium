@@ -115,15 +115,14 @@ pub(crate) fn redirect_check(lists: Vec<Vec<String>>, own: Url, blocked: Arc<Mut
     }))
 }
 
-/// La peticion de un reproductor (`media-src`): negada con la cabecera, o con sus redirecciones
-/// comprobadas. `own`: la URL del documento.
+/// La peticion de un reproductor (`media-src`): negada con sus listas (ver [`lists`]), o con sus
+/// redirecciones comprobadas. `own`: la URL del documento.
 pub(crate) fn media(
     req: Result<rsm_net::Request, crate::host::broker::Reject>,
-    headers: &[String],
+    lists: Vec<Vec<String>>,
     own: Url,
 ) -> Result<rsm_net::Request, crate::host::broker::Reject> {
     let mut r = req?;
-    let lists = lists(headers, Destination::Media, Vec::new());
     if lists.is_empty() {
         return Ok(r);
     }
@@ -214,6 +213,21 @@ mod tests {
         // Varias politicas en una cabecera, separadas por comas: cada una cuenta.
         let c = vec!["connect-src *, img-src 'none'".to_string()];
         assert!(!allowed(&lists(&c, Destination::Image, Vec::new()), &u("https://a.test/i"), &own));
+    }
+
+    /// Medios: las listas de `<meta>` que manda el renderer se suman a las de las cabeceras y
+    /// solo restringen; lo admitido sale con la comprobacion de sus redirecciones.
+    #[test]
+    fn media_adds_the_renderers_lists() {
+        let own = u("https://a.test/");
+        let req = |s: &str| Ok(rsm_net::Request::get(u(s)));
+        let h = vec!["media-src https://a.test https://b.test".to_string()];
+        let meta = vec![vec!["https://a.test".to_string()]];
+        assert!(media(req("https://b.test/v.mp4"), lists(&h, Destination::Media, Vec::new()), own.clone()).is_ok());
+        assert!(media(req("https://b.test/v.mp4"), lists(&h, Destination::Media, meta.clone()), own.clone()).is_err());
+        let ok = media(req("https://a.test/v.mp4"), lists(&[], Destination::Media, meta), own.clone()).expect("admitido");
+        assert!(ok.redirect_check.is_some());
+        assert!(media(req("https://b.test/v.mp4"), lists(&[], Destination::Media, Vec::new()), own).unwrap().redirect_check.is_none());
     }
 
     /// Una CSP que no cabe en la cabecera que recibe el renderer (9 KB, o pasado el tope de

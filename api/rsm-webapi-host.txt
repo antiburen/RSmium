@@ -194,6 +194,7 @@ csp: Verdict.violated: Vec<&'a Policy>
 csp: const CONNECT: &[&str]
 csp: const FONT: &[&str]
 csp: const IMG: &[&str]
+csp: const MEDIA: &[&str]
 csp: const SCRIPT: &[&str]
 csp: const STYLE: &[&str]
 csp: const STYLE_ATTR: &[&str]
@@ -241,6 +242,7 @@ host: Destination::Image
 host: Destination::Module
 host: Destination::Script
 host: Destination::Style
+host: Destination::Worker
 host: DigestAlgorithm::Sha1
 host: DigestAlgorithm::Sha256
 host: DigestAlgorithm::Sha384
@@ -315,6 +317,7 @@ host: Host: fn storage_get(&mut self, kind: StorageKind, key: &str) -> Result<Op
 host: Host: fn storage_keys(&mut self, kind: StorageKind) -> Result<Vec<String>, StorageError>
 host: Host: fn storage_remove(&mut self, kind: StorageKind, key: &str) -> Result<(), StorageError>
 host: Host: fn storage_set(&mut self, kind: StorageKind, key: &str, value: &str) -> Result<(), StorageError>
+host: Host: fn style_attr_applied(&mut self, doc: &Document, node: NodeId) -> bool
 host: Host: fn style_sheet(&mut self, id: u64) -> Option<Rc<rsm_css::StyleSheet>>
 host: Host: fn style_sheets(&mut self, doc: &Document) -> Vec<SheetInfo>
 host: Host: fn svg_geometry(&mut self, doc: &Document, node: NodeId, at: Option<f64>) -> Option<SvgGeometry>

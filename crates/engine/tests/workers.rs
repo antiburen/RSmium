@@ -32,3 +32,17 @@ fn worker_colgado_se_termina() {
     wait_title(&mut t, "fin");
     assert!(t.errors().is_empty(), "{:?}", t.errors());
 }
+
+/// El script principal de un worker sale como tal (`worker-src`, no `script-src`), con las
+/// listas de `worker-src` para sus redirecciones: el navegador lo juzga con su directiva.
+#[test]
+fn worker_script_goes_out_as_a_worker() {
+    let mut t = Test::scripted();
+    t.headers = vec![("Content-Security-Policy".into(), "script-src 'self' 'unsafe-inline'; worker-src https://w.test 'self'".into())];
+    t.resource("https://example.test/dir/w.js", "text/javascript", "postMessage('hola')");
+    t.load("<!DOCTYPE html><script>const w = new Worker('w.js'); w.onmessage = e => { document.title = e.data; };</script>");
+    wait_title(&mut t, "hola");
+    let (id, req) = t.host.requests.iter().find(|r| r.1.url == "https://example.test/dir/w.js").cloned().expect("pedido");
+    assert_eq!(req.destination, rsm_engine::host::Destination::Worker);
+    assert_eq!(t.host.csp_src.get(&id), Some(&vec![vec!["https://w.test".to_string(), "'self'".to_string()]]));
+}

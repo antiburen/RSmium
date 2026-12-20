@@ -40,6 +40,8 @@ pub enum Destination {
     Font,
     /// `<script src>`.
     Script,
+    /// Script principal de un worker (`worker-src`).
+    Worker,
     /// `fetch` y `XMLHttpRequest`.
     Empty,
 }
@@ -499,6 +501,12 @@ pub trait Host {
     /// Abre un reproductor para `url`; sus novedades llegan con [`crate::Page::media_event`].
     fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, mime: &str) {
         let _ = (player, url, cors, mime);
+    }
+    /// Como [`Self::media_open`], con las listas de `media-src` de la CSP que cada redireccion
+    /// tiene que cumplir (como [`Self::fetch_csp`]).
+    fn media_open_csp(&mut self, player: u32, url: &str, cors: MediaCors, mime: &str, csp_src: Vec<Vec<String>>) {
+        let _ = csp_src;
+        self.media_open(player, url, cors, mime);
     }
     /// Abre un reproductor alimentado por un `MediaSource` de la pagina (ver [`Self::media_source`]).
     fn media_open_mse(&mut self, player: u32) {
