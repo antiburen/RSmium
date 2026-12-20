@@ -849,6 +849,18 @@ impl Player {
         if want != flags {
             self.o.control.set_media_flags(want);
         }
+        // Lo de arriba llega cuando este bucle mira, y para entonces el reloj puede haber pasado del
+        // final de la imagen (en un equipo cargado, decimas de segundo). El tope se publica en cuanto
+        // la pagina anade, mucho antes de que el reloj llegue: el navegador no lo pasa.
+        let limit = match &self.demux {
+            Source::Mse(store) if self.visible && !self.preview && self.seeking.is_none() && self.video.as_ref().is_some_and(|v| !v.finished) => {
+                store.video_limit(clock)
+            }
+            _ => None,
+        };
+        if self.o.control.video_limit() != limit {
+            self.o.control.set_video_limit(limit);
+        }
     }
 
     /// Cuenta al navegador lo que cambio.

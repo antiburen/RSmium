@@ -197,15 +197,22 @@ impl Voice {
         let was = self.starved;
         // El proceso de medios no tiene imagen para este instante (falta video por anadir).
         let no_video = flags & MEDIA_STARVING != 0 && !finished;
+        // Hasta donde hay imagen (Media Source Extensions con la pagina aun anadiendo): el reloj no
+        // pasa de ahi. Es un tope, no un aviso: no depende de cuanto tarde nadie en darse cuenta.
+        let limit = self.control.video_limit().filter(|_| !finished).map(|l| l as f64 / TICKS as f64);
         if self.has_audio && no_video {
             // Con el sonido parado: el reloj espera a la imagen.
             self.starved = true;
         } else if self.has_audio {
-            self.audio(null_audio, now, dt, finished || flags & MEDIA_AUDIO_DONE != 0, fresh);
+            self.audio(null_audio, now, dt, finished || flags & MEDIA_AUDIO_DONE != 0, fresh, limit);
         } else {
-            self.starved = (self.control.blocked() || no_video) && !finished;
+            let at_limit = limit.is_some_and(|l| self.clock >= l);
+            self.starved = (self.control.blocked() || no_video || at_limit) && !finished;
             if !self.starved {
                 self.clock += dt * self.rate;
+                if let Some(l) = limit {
+                    self.clock = self.clock.min(l);
+                }
             }
         }
         self.control.set_clock(to_ticks(self.clock), !self.starved);
@@ -230,7 +237,9 @@ impl Voice {
         changed
     }
 
-    fn audio(&mut self, null_audio: bool, now: Instant, dt: f64, finished: bool, fresh: bool) {
+    /// `limit`: hasta donde hay imagen; no se entrega sonido de mas alla, asi que el reloj (que
+    /// sale de lo entregado) tampoco pasa.
+    fn audio(&mut self, null_audio: bool, now: Instant, dt: f64, finished: bool, fresh: bool, limit: Option<f64>) {
         if !self.begun {
             self.starved = true;
             return;
@@ -253,11 +262,14 @@ impl Voice {
         let queued = self.queued();
         let room = (QUEUE_SECONDS * hz - queued).max(0.0) as usize;
         let mut out = Vec::new();
-        if room > 0 {
+        // Tramas de entrada que caben antes del tope.
+        let cap = limit.map(|l| ((l - self.fed) * hz).max(0.0) as usize);
+        if room > 0 && cap != Some(0) {
             let need = (room as f64 * self.rate) as usize + 8;
             let have = self.input.len() / 2;
             self.ring.read(&mut self.input, need.saturating_sub(have));
-            let used = self.resampler.process(&self.input, self.rate, &mut out, room);
+            let usable = cap.map_or(self.input.len(), |c| self.input.len().min(c * 2));
+            let used = self.resampler.process(&self.input[..usable], self.rate, &mut out, room);
             self.input.drain(..used * 2);
             self.fed += used as f64 / hz;
         }
@@ -555,6 +567,33 @@ mod tests {
                 step(&mut v, 20);
             }
             assert!(!v.starved && v.clock > waiting + 0.5, "audio {audio}: con imagen sigue: {waiting} -> {}", v.clock);
+        }
+    }
+
+    /// Con tope de imagen el reloj no pasa de el, con o sin audio y con pasos cortos o largos (un
+    /// equipo cargado da pocos turnos y largos); al subir el tope, sigue; sin tope, tambien.
+    #[test]
+    fn the_clock_never_passes_the_video_limit() {
+        for (audio, step_ms) in [(false, 20u64), (false, 700), (true, 10), (true, 100)] {
+            let t0 = Instant::now();
+            let (control, ring) = (SharedMemory::create(CONTROL_LEN).unwrap(), SharedMemory::create(ring_len(48_000 * 4)).unwrap());
+            let (media, mut w) = (Control(twin(&control)), RingWriter::new(twin(&ring)).unwrap());
+            let mut v = Voice::new(Arc::new(Shm(control)), Shm(ring), t0).unwrap();
+            (v.has_video, v.has_audio, v.playing) = (true, audio, true);
+            if audio {
+                w.begin(48_000, 0);
+                assert!(w.write(&vec![0.0; 48_000 * 2 * 3]) > 48_000 * 2);
+            }
+            let mut at = t0;
+            for (limit, steps, reach) in [(Some(1), 4000 / step_ms, 0.85), (Some(2), 4000 / step_ms, 1.85), (None, 1000 / step_ms + 2, 2.0)] {
+                media.set_video_limit(limit.map(|l| l * TICKS));
+                for _ in 0..steps {
+                    at += Duration::from_millis(step_ms);
+                    v.tick(true, at);
+                    assert!(limit.is_none_or(|l| v.clock <= l as f64 + 1e-9), "audio {audio}, pasos de {step_ms} ms: {} pasa de {limit:?}", v.clock);
+                }
+                assert!(v.clock > reach && (limit.is_none() || v.starved), "audio {audio}, pasos de {step_ms} ms, tope {limit:?}: llega y espera: {}", v.clock);
+            }
         }
     }
 }

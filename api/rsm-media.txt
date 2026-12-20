@@ -32,8 +32,10 @@ Control:: fn set_blocked(&self, on: bool)
 Control:: fn set_clock(&self, ticks: i64, running: bool)
 Control:: fn set_level(&self, v: f32)
 Control:: fn set_media_flags(&self, flags: u32)
+Control:: fn set_video_limit(&self, limit: Option<i64>)
 Control:: fn stats(&self) -> [u32; STATS]
 Control:: fn valid(&self) -> bool
+Control:: fn video_limit(&self) -> Option<i64>
 Converter:: fn half_row(&self, y0: &[u8], y1: &[u8], uv: &[u8], out: &mut [u8])
 Converter:: fn new(matrix: Matrix, full_range: bool) -> Converter
 Converter:: fn nv12(&self, y: &[u8], y_stride: usize, uv: &[u8], uv_stride: usize, width: usize, height: usize, out: &mut [u8], out_stride: usize) -> bool
