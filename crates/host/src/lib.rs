@@ -11,6 +11,7 @@ use rsm_profile::storage;
 use rsm_strings as strings;
 
 pub mod cache;
+pub mod coord;
 mod csp;
 pub mod embed;
 mod frames;

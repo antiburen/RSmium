@@ -18,6 +18,7 @@ rsm-renderer = { path = "crates/renderer" }
 rsm-profile = { path = "crates/profile" }
 rsm-host = { path = "crates/host" }
 rsm-codec = { path = "crates/codec" }
+rsm-av1 = { path = "crates/av1" }
 rsm-url = { path = "crates/url" }
 rsm-encoding = { path = "crates/encoding" }
 rsm-net = { path = "crates/net" }
@@ -48,6 +49,7 @@ rsm-webapi-cache = { path = "crates/webapi-cache" }
 rsm-webapi-media = { path = "crates/webapi-media" }
 rsm-webapi-crypto = { path = "crates/webapi-crypto" }
 rsm-webapi-perf = { path = "crates/webapi-perf" }
+rsm-webapi-coord = { path = "crates/webapi-coord" }
 rsm-webapi = { path = "crates/webapi" }
 rsm-media = { path = "crates/media" }
 rsm-webgl = { path = "crates/webgl" }

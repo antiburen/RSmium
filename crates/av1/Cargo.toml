@@ -1,0 +1,12 @@
+[package]
+name = "rsm-av1"
+description = "Decodificador de AV1 para imagenes fijas (AVIF), desde la especificacion"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,4 +1,5 @@
 # Interfaz publica de rsm-protocol (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+BroadcastOp:: fn is_valid(&self) -> bool
 FieldRole:: fn is_credential(self) -> bool
 FieldRole:: fn is_password(self) -> bool
 FrameLook:: fn is_valid(&self) -> bool
@@ -8,6 +9,8 @@ FromGpu:: fn validate(&self) -> Result<(), DecodeError>
 FromMedia:: fn decode(data: &[u8]) -> Result<FromMedia, DecodeError>
 FromMedia:: fn encode(&self) -> Vec<u8>
 FromMedia:: fn validate(&self) -> Result<(), DecodeError>
+LockEvent:: fn is_valid(&self) -> bool
+LockOp:: fn is_valid(&self) -> bool
 MediaCommand:: fn is_valid(&self) -> bool
 MediaEvent:: fn is_valid(&self) -> bool
 MseOp:: fn is_valid(&self) -> bool
@@ -128,10 +131,13 @@ gpu: const VIDEO_CODEC_VP9: u8
 gpu: enum FromGpu
 gpu: enum ToGpu
 gpu: struct VideoLayer
+impl BroadcastOp
 impl FieldRole
 impl FrameLook
 impl FromGpu
 impl FromMedia
+impl LockEvent
+impl LockOp
 impl MediaCommand
 impl MediaEvent
 impl MseOp
@@ -150,10 +156,13 @@ impl fmt::Display for DecodeError
 impl std::error::Error for DecodeError
 impl<'a> Reader<'a>
 limits: const MAX_CACHE_CHUNK: usize
+limits: const MAX_CLIENT_CHANNELS: usize
+limits: const MAX_CLIENT_ID: usize
 limits: const MAX_CLIPBOARD_TEXT: usize
 limits: const MAX_CONSOLE_TEXT: usize
 limits: const MAX_COOKIE_LINE: usize
 limits: const MAX_COOKIE_STRING: usize
+limits: const MAX_COORD_NAME: usize
 limits: const MAX_CSP_LISTS: usize
 limits: const MAX_CSP_SOURCE: usize
 limits: const MAX_CSP_SOURCES: usize
@@ -175,6 +184,7 @@ limits: const MAX_HEADER_NAME: usize
 limits: const MAX_HEADER_VALUE: usize
 limits: const MAX_IDB_CHUNK: usize
 limits: const MAX_INPUT_TEXT: usize
+limits: const MAX_LOCK_SNAPSHOT: usize
 limits: const MAX_MESSAGE: usize
 limits: const MAX_MESSAGE_PORTS: usize
 limits: const MAX_ORIGIN: usize
@@ -257,7 +267,7 @@ msg: ToBrowser::ContextMenu = 10 { page: PageId, doc: DocumentId, info: ContextM
 msg: ToBrowser::CursorChanged = 6 { page: PageId, cursor: Cursor }
 msg: ToBrowser::Dialog = 9 { page: PageId, doc: DocumentId, dialog: u32, kind: DialogKind, message: String, default_text: String }
 msg: ToBrowser::FaviconChanged = 5 { page: PageId, doc: DocumentId, width: u32, height: u32, rgba: Bytes }
-msg: ToBrowser::Fetch = 18 { page: PageId, doc: DocumentId, request: RequestId, url: String, method: String, headers: Vec<(String, String)>, body: Option<Bytes>, destination: Destination, mode: RequestMode, credentials: Credentials, cache: CacheMode, redirect: RedirectMode, referrer_policy: ReferrerPolicy, keepalive: bool, csp_src: Vec<Vec<String>>, worker: u32 }, CancelFetch = 19 { page: PageId, request: RequestId }, FontRequest = 20 { file: u32 }, ClipboardWrite = 21 { page: PageId, command_id: u32, text: String }, SameDocumentNavigation = 22 { page: PageId, doc: DocumentId, url: String, replace: bool }, TextInputState = 23 { page: PageId, editable: bool, caret: Rect }, HistoryGo = 24 { page: PageId, doc: DocumentId, delta: i32 }, Reload = 25 { page: PageId, doc: DocumentId }, FrameRequest = 26 { page: PageId }, MediaOpen = 27 { page: PageId, doc: DocumentId, player: PlayerId, url: String, cors: MediaCors, mime: String, csp_src: Vec<Vec<String>> }, MediaCommand = 28 { page: PageId, player: PlayerId, command: MediaCommand }, MediaClose = 29 { page: PageId, player: PlayerId }, Fullscreen = 30 { page: PageId, on: bool }, FrameNavigate = 60 { page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String, sandbox: u32, referrer_policy: ReferrerPolicy, replace: bool, look: FrameLook }, FrameDetach = 61 { page: PageId, doc: DocumentId, frame: u32 }, FramePlacements = 62 { page: PageId, frames: Vec<FramePlacement> }, PostMessage = 63 { page: PageId, doc: DocumentId, target: WindowRef, target_origin: String, data: Bytes, ports: Vec<(u64, u64)> }, NavigateFrame = 64 { page: PageId, doc: DocumentId, window: Option<WindowRef>, name: String, url: String, method: String, body: Option<Bytes>, content_type: Option<String>, user_gesture: bool, replace: bool, form: bool }, PortMessage = 65 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> }, PortClose = 66 { page: PageId, doc: DocumentId, port: u64 }, FrameRendered = 67 { page: PageId, doc: DocumentId, frame: u32, rendered: bool }, VideoLayers = 31 { page: PageId, surface: u32, videos: Vec<VideoRect> }, Gl = 300 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }, Idb = 110 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }, Cache = 400 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }, WsOpen = 100 { page: PageId, doc: DocumentId, socket: u32, url: String, protocols: Vec<String> }, WsSend = 101 { page: PageId, doc: DocumentId, socket: u32, binary: bool, data: Bytes }, WsClose = 102 { page: PageId, doc: DocumentId, socket: u32, code: Option<u16>, reason: String }, WsAbort = 103 { page: PageId, doc: DocumentId, socket: u32 }, Frozen = 48 { page: PageId, doc: DocumentId, ok: bool }, BeforeUnloadReply = 56 { page: PageId, doc: DocumentId, request: u32, wants: bool }, BeforeUnloadListeners = 57 { page: PageId, doc: DocumentId, any: bool }, AutofillFocus = 90 { page: PageId, doc: DocumentId, field: Option<AutofillField> }, FormSubmitted = 91 { page: PageId, doc: DocumentId, form: SubmittedForm }, MediaOpenMse = 32 { page: PageId, doc: DocumentId, player: PlayerId }, MediaMse = 33 { page: PageId, player: PlayerId, op: MseOp },
+msg: ToBrowser::Fetch = 18 { page: PageId, doc: DocumentId, request: RequestId, url: String, method: String, headers: Vec<(String, String)>, body: Option<Bytes>, destination: Destination, mode: RequestMode, credentials: Credentials, cache: CacheMode, redirect: RedirectMode, referrer_policy: ReferrerPolicy, keepalive: bool, csp_src: Vec<Vec<String>>, worker: u32 }, CancelFetch = 19 { page: PageId, request: RequestId }, FontRequest = 20 { file: u32 }, ClipboardWrite = 21 { page: PageId, command_id: u32, text: String }, SameDocumentNavigation = 22 { page: PageId, doc: DocumentId, url: String, replace: bool }, TextInputState = 23 { page: PageId, editable: bool, caret: Rect }, HistoryGo = 24 { page: PageId, doc: DocumentId, delta: i32 }, Reload = 25 { page: PageId, doc: DocumentId }, FrameRequest = 26 { page: PageId }, MediaOpen = 27 { page: PageId, doc: DocumentId, player: PlayerId, url: String, cors: MediaCors, mime: String, csp_src: Vec<Vec<String>> }, MediaCommand = 28 { page: PageId, player: PlayerId, command: MediaCommand }, MediaClose = 29 { page: PageId, player: PlayerId }, Fullscreen = 30 { page: PageId, on: bool }, FrameNavigate = 60 { page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String, sandbox: u32, referrer_policy: ReferrerPolicy, replace: bool, look: FrameLook }, FrameDetach = 61 { page: PageId, doc: DocumentId, frame: u32 }, FramePlacements = 62 { page: PageId, frames: Vec<FramePlacement> }, PostMessage = 63 { page: PageId, doc: DocumentId, target: WindowRef, target_origin: String, data: Bytes, ports: Vec<(u64, u64)> }, NavigateFrame = 64 { page: PageId, doc: DocumentId, window: Option<WindowRef>, name: String, url: String, method: String, body: Option<Bytes>, content_type: Option<String>, user_gesture: bool, replace: bool, form: bool }, PortMessage = 65 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> }, PortClose = 66 { page: PageId, doc: DocumentId, port: u64 }, FrameRendered = 67 { page: PageId, doc: DocumentId, frame: u32, rendered: bool }, VideoLayers = 31 { page: PageId, surface: u32, videos: Vec<VideoRect> }, Gl = 300 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }, Idb = 110 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }, Cache = 400 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }, Broadcast = 410 { page: PageId, doc: DocumentId, ctx: u32, op: BroadcastOp }, Locks = 411 { page: PageId, doc: DocumentId, ctx: u32, op: LockOp }, CoordGone = 412 { page: PageId, doc: DocumentId, ctx: u32 }, WsOpen = 100 { page: PageId, doc: DocumentId, socket: u32, url: String, protocols: Vec<String> }, WsSend = 101 { page: PageId, doc: DocumentId, socket: u32, binary: bool, data: Bytes }, WsClose = 102 { page: PageId, doc: DocumentId, socket: u32, code: Option<u16>, reason: String }, WsAbort = 103 { page: PageId, doc: DocumentId, socket: u32 }, Frozen = 48 { page: PageId, doc: DocumentId, ok: bool }, BeforeUnloadReply = 56 { page: PageId, doc: DocumentId, request: u32, wants: bool }, BeforeUnloadListeners = 57 { page: PageId, doc: DocumentId, any: bool }, AutofillFocus = 90 { page: PageId, doc: DocumentId, field: Option<AutofillField> }, FormSubmitted = 91 { page: PageId, doc: DocumentId, form: SubmittedForm }, MediaOpenMse = 32 { page: PageId, doc: DocumentId, player: PlayerId }, MediaMse = 33 { page: PageId, player: PlayerId, op: MseOp },
 msg: ToBrowser::FindResult = 12 { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }
 msg: ToBrowser::FrameReady = 3 { page: PageId, surface: u32, buffer: u8, seq: u32, damage: Vec<Rect> }
 msg: ToBrowser::GetCookies = 13 { page: PageId, doc: DocumentId, request: RequestId }
@@ -272,6 +282,7 @@ msg: ToBrowser::Storage = 15 { page: PageId, doc: DocumentId, request: RequestId
 msg: ToBrowser::TitleChanged = 4 { page: PageId, doc: DocumentId, title: String }
 msg: ToRenderer::AutofillFill = 90 { page: PageId, doc: DocumentId, field: u32, values: Vec<(FieldRole, String)> }
 msg: ToRenderer::BeforeUnload = 56 { page: PageId, request: u32 }
+msg: ToRenderer::Broadcast = 410 { page: PageId, doc: DocumentId, ctx: u32, channels: Vec<u32>, data: Bytes }
 msg: ToRenderer::Cache = 400 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }
 msg: ToRenderer::ClosePage = 3 { page: PageId }
 msg: ToRenderer::CookieReply = 23 { page: PageId, request: RequestId, cookies: String }
@@ -294,6 +305,7 @@ msg: ToRenderer::Idb = 110 { page: PageId, doc: DocumentId, ctx: u32, data: Byte
 msg: ToRenderer::Init = 1 { version: u16, font_index: Bytes, font_files: u32, scheme: ColorScheme, locale: String }
 msg: ToRenderer::Input = 12 { page: PageId, event: InputEvent }
 msg: ToRenderer::LoadDocument = 6 { page: PageId, doc: DocumentId, response: ResponseHead, secure_context: bool }
+msg: ToRenderer::Locks = 411 { page: PageId, doc: DocumentId, ctx: u32, event: LockEvent }
 msg: ToRenderer::MediaEvent = 32 { page: PageId, doc: DocumentId, player: PlayerId, event: MediaEvent }
 msg: ToRenderer::MediaFormats = 33 { formats: Vec<String> }
 msg: ToRenderer::NetBlocked = 35 { page: PageId, request: RequestId, blocked: String }
@@ -329,6 +341,10 @@ types: BodyTiming.decoded_body_size: u64
 types: BodyTiming.encoded_body_size: u64
 types: BodyTiming.response_end: u32
 types: BodyTiming.transfer_size: u64
+types: BroadcastOp::Close = 2 { channel: u32 }
+types: BroadcastOp::Delivered = 4 { bytes: u64 }
+types: BroadcastOp::Open = 1 { channel: u32, name: String }
+types: BroadcastOp::Post = 3 { channel: u32, data: Bytes }
 types: CacheMode::Default = 0
 types: CacheMode::ForceCache = 4
 types: CacheMode::NoCache = 3
@@ -415,6 +431,18 @@ types: LoadState::Complete = 2
 types: LoadState::Failed = 3
 types: LoadState::Interactive = 1
 types: LoadState::Started = 0
+types: LockEvent::Failed = 4 { id: u32 }
+types: LockEvent::Granted = 1 { id: u32 }
+types: LockEvent::NotAvailable = 2 { id: u32 }
+types: LockEvent::Snapshot = 5 { id: u32, held: Vec<LockInfo>, pending: Vec<LockInfo> }
+types: LockEvent::Stolen = 3 { id: u32 }
+types: LockInfo.client: String
+types: LockInfo.exclusive: bool
+types: LockInfo.name: String
+types: LockOp::Query = 3 { id: u32 }
+types: LockOp::Release = 2 { id: u32 }
+types: LockOp::Request = 1 { id: u32, name: String, exclusive: bool, if_available: bool, steal: bool }
+types: LockOp::SnapshotRead = 4 {}
 types: MediaCommand::Loop = 7 { on: bool }
 types: MediaCommand::Pause = 2 {}
 types: MediaCommand::Play = 1 {}
@@ -545,6 +573,7 @@ types: const MAX_MSE_TRACKS: usize
 types: const MAX_SIDE: u32
 types: const MAX_VIDEO_SIDE: u32
 types: const MEDIA_TICKS: i64
+types: enum BroadcastOp
 types: enum CacheMode
 types: enum ColorScheme
 types: enum ConsoleLevel
@@ -556,6 +585,8 @@ types: enum Disposition
 types: enum EditCommand
 types: enum InputEvent
 types: enum LoadState
+types: enum LockEvent
+types: enum LockOp
 types: enum MediaCommand
 types: enum MediaCors
 types: enum MediaEvent
@@ -576,6 +607,7 @@ types: struct BodyTiming
 types: struct ContextMenuInfo
 types: struct FrameLook
 types: struct FramePlacement
+types: struct LockInfo
 types: struct Modifiers
 types: struct MseFrame
 types: struct MseTrack

@@ -4,6 +4,7 @@ use crate::geom::{Color, Point, Rect, Transform};
 use crate::path::{Path, Radii, Stroke};
 use rsm_text::Font;
 use rsm_text::raster::FillRule;
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 /// Imagen BGRA8 premultiplicada.
@@ -389,6 +390,12 @@ pub struct Builder {
     list: DisplayList,
     /// Pila combinada: 0 recorte, 1 transformacion, 2 capa.
     stack: Vec<u8>,
+    /// Indice de cada imagen registrada, por la direccion de su `Arc` (la lista guarda una copia, asi que la
+    /// direccion no se reutiliza mientras dure el constructor).
+    image_ids: HashMap<usize, u32>,
+    /// Imagenes ya registradas examinadas al buscar (para medir el trabajo en las pruebas).
+    #[cfg(test)]
+    image_probes: usize,
 }
 
 impl Builder {
@@ -407,12 +414,19 @@ impl Builder {
         self.list.fonts.push(f.clone());
         FontId(self.list.fonts.len() as u32 - 1)
     }
+    /// Registra una imagen (sin repetir el mismo `Arc`). Coste constante: una pagina con cientos de miles de
+    /// imagenes no puede volverse cuadratica.
     pub fn image(&mut self, img: &Arc<Image>) -> ImageId {
-        if let Some(i) = self.list.images.iter().position(|x| Arc::ptr_eq(x, img)) {
-            return ImageId(i as u32);
+        #[cfg(test)]
+        {
+            self.image_probes += 1;
         }
-        self.list.images.push(img.clone());
-        ImageId(self.list.images.len() as u32 - 1)
+        let next = self.list.images.len() as u32;
+        let id = *self.image_ids.entry(Arc::as_ptr(img) as usize).or_insert(next);
+        if id == next {
+            self.list.images.push(img.clone());
+        }
+        ImageId(id)
     }
     /// Elementos grabados hasta ahora.
     pub fn len(&self) -> usize {
@@ -541,5 +555,26 @@ impl Builder {
             self.close(k);
         }
         self.list
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_registration_work_is_linear() {
+        let imgs: Vec<_> = (0..2000).map(|_| Image::new(1, 1, vec![0; 4]).unwrap()).collect();
+        let mut b = Builder::new();
+        for (i, img) in imgs.iter().enumerate() {
+            assert_eq!(b.image(img), ImageId(i as u32));
+        }
+        // La misma imagen otra vez devuelve su indice sin crecer la lista.
+        for (i, img) in imgs.iter().enumerate().rev() {
+            assert_eq!(b.image(img), ImageId(i as u32));
+        }
+        assert_eq!(b.list.images.len(), 2000);
+        // Una busqueda lineal examinaria unos 4 millones de imagenes; aqui, una por llamada.
+        assert!(b.image_probes <= 2 * 4000, "{} imagenes examinadas", b.image_probes);
     }
 }

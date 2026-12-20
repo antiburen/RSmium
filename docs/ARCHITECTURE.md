@@ -40,6 +40,15 @@ workers send theirs up through the window that created them. The partition and t
 connections, transactions and requests are chosen by the renderer and checked by the engine. Index keys and generated keys
 are evaluated on the stored clone with `rsm-webapi` functions that the browser passes to the engine.
 
+## BroadcastChannel and Web Locks
+The browser distributes them (`rsm_host::coord::CoordHub`). The scope is that of `localStorage`: profile (normal or
+incognito), partition and origin, which the browser takes from the document; an opaque origin only finds itself. The
+renderer (`rsm-webapi-coord`) only picks channel and request numbers, private to each document or worker, in
+`Broadcast`, `Locks` and `CoordGone` messages. Each message goes out once per receiving client, with the list of its
+channels; what is unacknowledged is capped per client and per process, and above the cap it is dropped for that
+receiver. Whatever a document or a worker held is released when it goes away (navigation, close, terminated worker or
+crashed renderer), and a document with channels or locks does not enter the back/forward cache.
+
 ## Media
 ```
 network (browser) --bytes--> media process --NV12 in shared memory--> renderer --> compositor
@@ -136,6 +145,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | webapi-media | dom, js, media, webapi-host, webapi-core | `HTMLMediaElement`, text tracks and Media Source Extensions |
 | webapi-crypto | crypto, js, webapi-core | WebCrypto (`crypto.subtle`, `CryptoKey`) |
 | webapi-perf | js, webapi-host, webapi-core | performance timeline: `performance`, `PerformanceObserver`, navigation and resource entries (Resource Timing) |
+| webapi-coord | js, webapi-host, webapi-core | `BroadcastChannel` and Web Locks for scripts (`coord.js`); the browser does the distribution |
 | webapi | url, dom, html, css, js, webapi-host, webapi-core and the areas | facade: `Window`, worker thread, hook table; re-exports the interface of all of them; geometry, network and storage are provided by the embedder |
 | webgl | - | GLSL ES to HLSL, validated WebGL GL state, commands and messages with the GPU process |
 | webgl-gpu | sys, webgl | WebGL command executor on Direct3D 11 and context server (GPU process) |

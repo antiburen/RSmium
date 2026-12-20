@@ -336,6 +336,14 @@ impl Page {
         self.sync(host);
     }
 
+    /// Novedad de `BroadcastChannel` o Web Locks para el documento (`ctx` 0) o uno de sus workers.
+    pub fn coord_event(&mut self, host: &mut dyn Host, ctx: u32, ev: rsm_webapi::CoordEvent) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.coord_event(ctx, ev));
+        }
+        self.sync(host);
+    }
+
     /// Respuesta del anfitrion a `document.requestStorageAccess()` (la peticion `id` de
     /// [`ScriptServices::request_storage_access`](crate::host::ScriptServices::request_storage_access)).
     pub fn storage_access_reply(&mut self, host: &mut dyn Host, id: u32, granted: bool) {

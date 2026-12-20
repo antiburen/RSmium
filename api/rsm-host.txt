@@ -15,6 +15,12 @@ CacheHub:: fn set_waker(&mut self, w: Wake)
 CacheHub:: fn tick(&mut self)
 CacheHub:: fn usage(&self, incognito: bool) -> SharedUsage
 CacheHub:: fn with_incognito_quota(q: Quota) -> CacheHub
+CoordHub:: fn broadcast(&mut self, c: Client, key: &Key, op: BroadcastOp) -> Result<(), String>
+CoordHub:: fn gone(&mut self, f: impl Fn(&Client) -> bool)
+CoordHub:: fn has_out(&self) -> bool
+CoordHub:: fn locks(&mut self, c: Client, key: &Key, op: LockOp) -> Result<(), String>
+CoordHub:: fn new() -> CoordHub
+CoordHub:: fn take_out(&mut self) -> Vec<Out>
 DocContext:: fn may_become(&self, url: &Url) -> bool
 DocContext:: fn network_url(&self) -> Option<Url>
 FontServer:: fn new(source: Arc<DirSource>, files: u32) -> FontServer
@@ -179,6 +185,18 @@ cache: const MAX_OUT: usize
 cache: struct CacheHub
 cache: struct SharedUsage(Arc<Mutex<Usage>>)
 cache: type Wake = Arc<dyn Fn() + Send + Sync>
+coord: Client.ctx: u32
+coord: Client.doc: DocumentId
+coord: Client.host: u32
+coord: Client.page: PageId
+coord: Key.incognito: bool
+coord: Key.origin: Origin
+coord: Key.partition: String
+coord: Out::Message { to: Client, channels: Vec<u32>, data: Arc<Vec<u8>> }, Lock { to: Client, event: LockEvent },
+coord: enum Out
+coord: struct Client
+coord: struct CoordHub
+coord: struct Key
 embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
 embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 frames::storage_access: const ACCESS_KIND: u32
@@ -315,6 +333,7 @@ host::fonts: struct FontShare
 idb: fn host_of(origin: &str) -> &str
 idb: struct IdbHub
 impl CacheHub
+impl CoordHub
 impl Default for CacheHub
 impl Default for HostConfig
 impl Default for IdbHub
@@ -341,6 +360,7 @@ impl<T> Inbox<T>
 inbox: struct Inbox<T>
 inbox: type Waker = Arc<dyn Fn() + Send + Sync>
 mod cache
+mod coord
 mod embed
 mod host
 mod host::fonts

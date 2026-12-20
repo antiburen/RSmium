@@ -138,6 +138,17 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   respuesta, los de `blob:` y `data:` heredan); hoy heredan la de la página, que es más estricto. `EventSource`: sin
   reintento tras un 5xx (como la especificación: cualquier respuesta que no sea 200 `text/event-stream` cierra),
   `window.stop()` no lo cierra y sus eventos no se crean en el reino de la ventana que lo contiene si es de un marco.
+- `BroadcastChannel` y Web Locks (`navigator.locks`, solo en contextos seguros) existen en la ventana y en los workers
+  dedicados, con el ambito de `localStorage` (perfil, particion y origen) que pone el navegador. Limites: 1 000 canales
+  por documento o worker, nombres de 1 024 bytes, mensajes de 4 MiB, 16 MiB sin consumir por receptor y 64 MiB por
+  proceso, y 4 096 mensajes sin consumir por receptor y 16 384 por proceso aunque esten vacios (lo que pasa se
+  descarta para ese receptor); 64 clientes por documento y 4 096 clientes, canales y locks por proceso (mas alla, el
+  canal no oye y el lock falla con `UnknownError`). `query()` contesta hasta 256 KiB, con 2 respuestas sin leer por
+  cliente y 16 por proceso; las demas esperan turno (256 por cliente). Los workers anidados no los tienen todavia.
+  web-platform-tests en el arnes de rsm-webapi (una sola ventana, con un reparto local de prueba): `web-locks` 74 de
+  101 subpruebas y `webmessaging/broadcastchannel` 21 de 58; lo que falta necesita marcos, `SharedWorker`, service
+  workers o varias ventanas, que ese arnes no tiene. El reparto entre pestanas se prueba con procesos reales en
+  `crates/browser/tests/coord.rs`.
 - `SharedWorker`, service workers y la Cache API (`caches`, `Cache`: faltan de verdad). IndexedDB tiene su propia sección.
 - WebGL, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
 - Documento y globales de otras ventanas (ver Marcos, en rsmium); `document.write` fuera del análisis.

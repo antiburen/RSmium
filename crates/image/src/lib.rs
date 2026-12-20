@@ -1,4 +1,6 @@
-//! Decodificadores de imagen: PNG/APNG, JPEG, GIF, WebP, BMP e ICO, y codificador PNG.
+//! Decodificadores de imagen: PNG/APNG, JPEG, GIF, WebP, BMP e ICO, y codificador PNG. De AVIF
+//! se lee el contenedor (dimensiones, transparencia, mosaico, color y transformaciones), pero
+//! aun no hay decodificador de AV1: `decode` da [`Error::Unsupported`].
 //!
 //! Todo se decodifica a RGBA8 con alfa premultiplicado. La entrada es hostil: las
 //! dimensiones declaradas se comparan con [`Limits`] antes de reservar nada, y las
@@ -24,6 +26,7 @@
 )]
 
 mod anim;
+mod avif;
 mod bmp;
 mod common;
 mod gif;
@@ -36,6 +39,7 @@ mod vp8_tables;
 mod vp8l;
 mod vp8l_tables;
 mod webp;
+mod yuv;
 
 pub use anim::{Animation, Frame};
 pub use common::{Image, Limits};
@@ -50,6 +54,7 @@ pub enum Format {
     WebP,
     Bmp,
     Ico,
+    Avif,
 }
 
 /// Errores de decodificacion.
@@ -121,6 +126,8 @@ pub fn detect(data: &[u8]) -> Option<Format> {
         Some(Format::Ico)
     } else if data.len() >= 14 && data.starts_with(b"BM") {
         Some(Format::Bmp)
+    } else if avif::is_avif(data) {
+        Some(Format::Avif)
     } else {
         None
     }
@@ -135,6 +142,7 @@ pub fn read_info(data: &[u8]) -> Result<Info, Error> {
         Format::WebP => webp::info(data),
         Format::Bmp => bmp::info(data),
         Format::Ico => ico::info(data),
+        Format::Avif => avif::public_info(data),
     }
 }
 
@@ -147,6 +155,7 @@ pub fn decode(data: &[u8], limits: &Limits) -> Result<Image, Error> {
         Format::WebP => webp::decode(data, limits),
         Format::Bmp => bmp::decode(data, limits),
         Format::Ico => ico::decode(data, limits),
+        Format::Avif => avif::decode_with(data, limits, &mut avif::av1),
     }
 }
 

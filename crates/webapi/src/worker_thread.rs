@@ -179,6 +179,7 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>, net_module: bool) {
                 Down::Done(id, ok) => w.fetch_finished(id, ok),
                 Down::Idb(data) => w.idb_message(0, &data),
                 Down::Cache(data) => w.cache_message(0, &data),
+                Down::Coord(ev) => w.coord_event(0, ev),
                 Down::Ws(id, n) => w.ws_notice(id, n),
             }
         }

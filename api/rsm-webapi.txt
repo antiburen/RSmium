@@ -9,6 +9,7 @@ Window:: fn body_timing(&mut self, id: crate::RequestId, body: &crate::BodyTimin
 Window:: fn cache_message(&mut self, ctx: u32, data: &[u8])
 Window:: fn collect_garbage(&mut self)
 Window:: fn control_state(&self, node: NodeId) -> Option<ControlState>
+Window:: fn coord_event(&mut self, ctx: u32, ev: crate::host::CoordEvent)
 Window:: fn dispatch_event(&mut self, target: Option<NodeId>, event: crate::TrustedEvent) -> bool
 Window:: fn document(&self) -> Ref<'_, Document>
 Window:: fn document_mut(&self) -> RefMut<'_, Document>

@@ -7,6 +7,7 @@
 //! malformado o imposible expulsa al renderer.
 
 mod autofill;
+mod coord;
 pub use crate::embed;
 pub use crate::frames::storage_access;
 use crate::frames::{self, ports};
@@ -498,6 +499,7 @@ pub struct Processes {
     pub gpu_incognito: gpu::GpuHost,
     /// IndexedDB de los dos perfiles.
     pub idb: crate::idb::IdbHub,
+    pub coord: crate::coord::CoordHub,
     /// Cache Storage de los dos perfiles.
     pub cache: crate::cache::CacheHub,
     /// WebSocket de las paginas (ver [`sockets`]).
@@ -578,6 +580,7 @@ impl Processes {
             gpu_incognito,
             idb: crate::idb::IdbHub::with_usage(cache.usage(false), cache.usage(true)),
             cache,
+            coord: crate::coord::CoordHub::new(),
             sockets: sockets::Sockets::default(),
             gl: webgl::GlRoutes::default(),
         }
@@ -794,8 +797,7 @@ impl Processes {
     fn kill_host(&mut self, id: u32, reason: GoneReason, out: &mut Vec<PageEvent>) {
         self.keepalive.close_host(id);
         let Some(h) = self.hosts.remove(&id) else { return };
-        self.idb.gone(|c| c.host == id);
-        self.cache.gone(|c| c.host == id);
+        self.host_clients_gone(id);
         if self.by_key.get(&h.key) == Some(&id) {
             self.by_key.remove(&h.key);
         }
@@ -942,8 +944,7 @@ impl Processes {
         // Los marcos del documento anterior se van con el.
         self.drop_frames(page);
         self.ports.forget(page);
-        self.idb.gone(|c| c.page == page);
-        self.cache.gone(|c| c.page == page);
+        self.page_clients_gone(page);
         let old_csp = self.pages.get(&page).map(|p| p.tree.csp.clone()).unwrap_or_default();
         self.set_csp(page, crate::csp::document_headers(head.headers.get_all("content-security-policy")));
         let p = self.pages.get_mut(&page)?;
@@ -1467,6 +1468,9 @@ impl Processes {
             | B::PortMessage { page, doc, .. }
             | B::PortClose { page, doc, .. }
             | B::Idb { page, doc, .. }
+            | B::Broadcast { page, doc, .. }
+            | B::Locks { page, doc, .. }
+            | B::CoordGone { page, doc, .. }
             | B::Cache { page, doc, .. }
             | B::Gl { page, doc, .. }
             | B::FrameRendered { page, doc, .. }
@@ -1556,6 +1560,9 @@ impl Processes {
             B::PortMessage { port, data, ports, .. } => return self.on_port_message(page, port, data, &ports),
             B::PortClose { port, .. } => return self.ports.close(page, port),
             B::Idb { doc, ctx, data, .. } => return self.on_idb(host_id, page, doc, ctx, &data.0, out),
+            B::Broadcast { doc, ctx, op, .. } => return self.on_broadcast(host_id, page, doc, ctx, op, out),
+            B::Locks { doc, ctx, op, .. } => return self.on_locks(host_id, page, doc, ctx, op, out),
+            B::CoordGone { doc, ctx, .. } => return self.on_coord_gone(host_id, page, doc, ctx),
             B::Cache { doc, ctx, data, .. } => return self.on_cache(host_id, page, doc, ctx, &data.0, out),
             B::Gl { ctx, data, .. } => return self.on_gl(host_id, page, ctx, data.0, out),
             B::FrameRendered { frame, rendered, .. } => return self.on_frame_rendered(page, frame, rendered),
@@ -1917,6 +1924,7 @@ impl Processes {
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
             B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Cache { .. } | B::Gl { .. } => {}
+            B::Broadcast { .. } | B::Locks { .. } | B::CoordGone { .. } => {}
             B::AutofillFocus { .. } | B::FormSubmitted { .. } => {}
         }
     }

@@ -580,3 +580,93 @@ impl MediaEvent {
         }
     }
 }
+
+wire_enum! {
+    /// Orden de un `BroadcastChannel`. `channel` lo elige el renderer, unico en su documento o
+    /// worker.
+    pub enum BroadcastOp {
+        Open = 1 { channel: u32, name: String },
+        Close = 2 { channel: u32 },
+        /// Mensaje ya serializado (structured clone, sin transferencias).
+        Post = 3 { channel: u32, data: Bytes },
+        /// Ya se entrego a la pagina un mensaje recibido, de `bytes` bytes: el navegador deja de
+        /// contarlo como pendiente.
+        Delivered = 4 { bytes: u64 },
+    }
+}
+
+wire_enum! {
+    /// Orden de Web Locks. `id` lo elige el renderer, unico en su documento o worker.
+    pub enum LockOp {
+        Request = 1 { id: u32, name: String, exclusive: bool, if_available: bool, steal: bool },
+        /// Suelta el lock concedido o retira la peticion pendiente.
+        Release = 2 { id: u32 },
+        /// `navigator.locks.query()`: responde con `LockEvent::Snapshot`.
+        Query = 3 { id: u32 },
+        /// La pagina ya leyo una `LockEvent::Snapshot`: el navegador puede contestar la siguiente
+        /// consulta (tiene pocas en vuelo por cliente).
+        SnapshotRead = 4 {},
+    }
+}
+
+wire_struct! {
+    /// Lock concedido o pedido, para `query()`. `client` es el `clientId` del que lo tiene.
+    pub struct LockInfo {
+        pub name: String,
+        pub exclusive: bool,
+        pub client: String,
+    }
+}
+
+wire_enum! {
+    /// Novedad de una peticion de Web Locks.
+    pub enum LockEvent {
+        Granted = 1 { id: u32 },
+        /// `ifAvailable` y no se podia conceder ya.
+        NotAvailable = 2 { id: u32 },
+        /// Otro lo pidio con `steal`: el lock concedido ya no es suyo.
+        Stolen = 3 { id: u32 },
+        /// Demasiados locks o peticiones en el proceso.
+        Failed = 4 { id: u32 },
+        Snapshot = 5 { id: u32, held: Vec<LockInfo>, pending: Vec<LockInfo> },
+    }
+}
+
+impl BroadcastOp {
+    pub fn is_valid(&self) -> bool {
+        match self {
+            BroadcastOp::Open { name, .. } => name.len() <= crate::limits::MAX_COORD_NAME,
+            BroadcastOp::Post { data, .. } => data.0.len() <= crate::limits::MAX_MESSAGE,
+            BroadcastOp::Close { .. } | BroadcastOp::Delivered { .. } => true,
+        }
+    }
+}
+
+impl LockOp {
+    pub fn is_valid(&self) -> bool {
+        match self {
+            // Los nombres que empiezan por `-` estan reservados: con `-` solo van los que llevan
+            // sustitutos sueltos, en unidades UTF-16 en hexadecimal. `steal` no va con
+            // `ifAvailable` ni en modo compartido.
+            LockOp::Request { name, exclusive, if_available, steal, .. } => {
+                name.len() <= crate::limits::MAX_COORD_NAME
+                    && name.strip_prefix('-').is_none_or(|h| !h.is_empty() && h.len() % 4 == 0 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+                    && !(*steal && (*if_available || !*exclusive))
+            }
+            LockOp::Release { .. } | LockOp::Query { .. } | LockOp::SnapshotRead {} => true,
+        }
+    }
+}
+
+impl LockEvent {
+    pub fn is_valid(&self) -> bool {
+        let ok = |l: &Vec<LockInfo>| {
+            l.len() <= crate::limits::MAX_LOCK_SNAPSHOT
+                && l.iter().all(|i| i.name.len() <= crate::limits::MAX_COORD_NAME && i.client.len() <= crate::limits::MAX_CLIENT_ID)
+        };
+        match self {
+            LockEvent::Snapshot { held, pending, .. } => ok(held) && ok(pending),
+            _ => true,
+        }
+    }
+}

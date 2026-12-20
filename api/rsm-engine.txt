@@ -22,6 +22,7 @@ Page:: fn collect_garbage(&mut self)
 Page:: fn commit(&mut self, host: &mut dyn Host) -> Option<Commit>
 Page:: fn computed(&mut self, node: NodeId, property: &str) -> Option<String>
 Page:: fn control_value(&self, node: NodeId) -> Option<String>
+Page:: fn coord_event(&mut self, host: &mut dyn Host, ctx: u32, ev: rsm_webapi::CoordEvent)
 Page:: fn csp_allows(&mut self, host: &mut dyn Host, directive: &'static str, names: &[&str], url: &str) -> bool
 Page:: fn document(&self) -> Option<&Document>
 Page:: fn document_data(&mut self, host: &mut dyn Host, data: &[u8])
@@ -246,6 +247,7 @@ host: Host: fn cancel_fetch(&mut self, id: RequestId)
 host: Host: fn clipboard_write(&mut self, command_id: u32, text: &str)
 host: Host: fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32)
 host: Host: fn context_menu(&mut self, menu: ContextMenu)
+host: Host: fn coord_send(&mut self, ctx: u32, op: rsm_webapi::CoordOp)
 host: Host: fn digest(&mut self, alg: HashAlg, data: &[u8]) -> Option<Vec<u8>>
 host: Host: fn fetch(&mut self, req: FetchRequest) -> RequestId
 host: Host: fn fetch_csp(&mut self, req: FetchRequest, csp_src: Vec<Vec<String>>) -> RequestId

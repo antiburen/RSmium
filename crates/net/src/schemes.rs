@@ -84,6 +84,7 @@ pub fn mime_for_path(p: &std::path::Path) -> &'static str {
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
+        "avif" => "image/avif",
         "bmp" => "image/bmp",
         "ico" => "image/x-icon",
         "woff" => "font/woff",
@@ -158,5 +159,6 @@ mod tests {
         assert_eq!(p, PathBuf::from("C:\\dir\\a b.txt"));
         assert!(file_path(&Url::parse("file://server/share/x").unwrap()).is_err());
         assert_eq!(mime_for_path(&p), "text/plain");
+        assert_eq!(mime_for_path(std::path::Path::new("C:\\x\\foto.AVIF")), "image/avif");
     }
 }

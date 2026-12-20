@@ -9,6 +9,7 @@
 crate rsm-sys        0
 crate rsm-strings    0
 crate rsm-codec      0
+crate rsm-av1        0
 crate rsm-url        0
 crate rsm-encoding   0
 crate rsm-dom        0
@@ -26,7 +27,7 @@ crate rsm-net        1  rsm-sys rsm-codec rsm-url dev:rsm-net
 crate rsm-html       1  rsm-dom rsm-encoding dev:rsm-html
 crate rsm-selectors  1  rsm-css-syntax rsm-dom
 crate rsm-css-values 1  rsm-css-syntax
-crate rsm-image      1  rsm-codec
+crate rsm-image      1  rsm-codec rsm-av1
 crate rsm-idb        1  rsm-codec dev:rsm-sys
 crate rsm-text       1  rsm-codec
 crate rsm-webgl-gpu  1  rsm-sys rsm-webgl
@@ -62,9 +63,10 @@ crate rsm-webapi-media 5 rsm-dom rsm-js rsm-media rsm-webapi-host rsm-webapi-cor
 crate rsm-webapi-crypto 5 rsm-crypto rsm-js rsm-webapi-core
 crate rsm-webapi-wasm 5  rsm-wasm rsm-js rsm-webapi-core
 crate rsm-webapi-perf 5 rsm-js rsm-webapi-host rsm-webapi-core
+crate rsm-webapi-coord 5 rsm-js rsm-webapi-host rsm-webapi-core
 
 # Capa 6: fachada de la API web.
-crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host rsm-webapi-core rsm-webapi-webgl rsm-webapi-idb rsm-webapi-cache rsm-webapi-media rsm-webapi-crypto rsm-webapi-wasm rsm-webapi-perf dev:rsm-idb dev:rsm-cache dev:rsm-cache-wire dev:rsm-webgl dev:rsm-webgl-gpu dev:rsm-sys dev:rsm-strings
+crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host rsm-webapi-core rsm-webapi-webgl rsm-webapi-idb rsm-webapi-cache rsm-webapi-media rsm-webapi-crypto rsm-webapi-wasm rsm-webapi-perf rsm-webapi-coord dev:rsm-idb dev:rsm-cache dev:rsm-cache-wire dev:rsm-webgl dev:rsm-webgl-gpu dev:rsm-sys dev:rsm-strings
 
 # Capa 7: motor de paginas (nunca net ni el protocolo: no conoce procesos ni red; ver `prohibido`). No depende
 # de sys directamente, pero lo alcanza por rsm-webapi-core -> rsm-crypto -> rsm-sys: pendiente de partir

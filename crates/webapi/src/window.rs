@@ -569,7 +569,7 @@ impl Window {
     /// tiene workers vivos.
     pub fn blocks_back_forward_cache(&self) -> bool {
         let unload = self.cx.s.borrow().listeners.get(&0).is_some_and(|v| v.iter().any(|l| &*l.ty == "unload"));
-        unload || self.worker_threads() > 0 || self.cx.idb.busy.get() || rsm_webapi_cache::busy(&self.cx)
+        unload || self.worker_threads() > 0 || self.cx.idb.busy.get() || rsm_webapi_cache::busy(&self.cx) || rsm_webapi_coord::busy(&self.cx)
     }
     /// Antes de descartar la pagina, como Chrome: `pagehide` (sin `persisted`), `visibilitychange`
     /// a `hidden` si se veia y `unload`, en una sola tarea con `budget` en total. Despues el
@@ -694,6 +694,15 @@ impl Window {
         } else {
             rsm_webapi_cache::relay_down(&self.cx, ctx, data);
             crate::worker::cache_to_worker(&self.cx, ctx, data);
+        }
+    }
+    /// Novedad de `BroadcastChannel` o Web Locks del navegador (ver [`Host::coord_send`]): `ctx`
+    /// 0 es esta ventana; otro, el worker con ese numero.
+    pub fn coord_event(&mut self, ctx: u32, ev: crate::host::CoordEvent) {
+        if ctx == 0 {
+            rsm_webapi_coord::receive(&self.cx, ev);
+        } else {
+            crate::worker::coord_to_worker(&self.cx, ctx, ev);
         }
     }
     /// Mensaje de otra ventana para un puerto que esta aqui (ver [`Host::port_message`]).
@@ -837,8 +846,11 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     webgl_context: crate::webgl::get_context,
     webgl_snapshot: crate::webgl::canvas_snapshot,
     webgl_is_global: crate::webgl::is_global,
-    idb_is_global: crate::idb::is_global,
-    idb_install: crate::idb::install,
+    lazy_is_global: |n| crate::idb::is_global(n) || rsm_webapi_coord::is_global(n),
+    lazy_install: |cx, rt| {
+        crate::idb::install(cx, rt)?;
+        rsm_webapi_coord::install(cx, rt)
+    },
     cache_install: rsm_webapi_cache::install,
     cache_relay: rsm_webapi_cache::relay_up,
     cache_relay_gone: rsm_webapi_cache::relay_gone,

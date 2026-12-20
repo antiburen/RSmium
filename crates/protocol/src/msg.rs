@@ -20,7 +20,8 @@ wire_enum! {
     // rango 110..=119: IndexedDB
     // rango 200..=299: modo de prueba y diagnostico
     // rango 300..=399: WebGL
-    // rango 400..=499: Cache Storage
+    // rango 400..=499: Cache Storage (400..=409) y coordinacion entre pestanas, BroadcastChannel y
+    // Web Locks (410..=419)
     /// Del navegador al renderer.
     pub enum ToRenderer {
         /// Primer mensaje tras `Hello`. `font_index` es el indice de caras de `rsm_text::db::encode_index`.
@@ -123,6 +124,11 @@ wire_enum! {
         /// Trozo de la corriente de respuestas de Cache Storage (formato de `rsm_cache_wire`) para
         /// el documento (`ctx` 0) o uno de sus workers.
         Cache = 400 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
+        /// Mensaje de un `BroadcastChannel` del mismo origen y particion para los canales
+        /// `channels` del documento (`ctx` 0) o de uno de sus workers (structured clone).
+        Broadcast = 410 { page: PageId, doc: DocumentId, ctx: u32, channels: Vec<u32>, data: Bytes },
+        /// Novedad de una peticion de Web Locks del documento o de uno de sus workers.
+        Locks = 411 { page: PageId, doc: DocumentId, ctx: u32, event: LockEvent },
         /// WebSocket `socket` de este documento: el apreton de manos termino. Estos mensajes
         /// llevan el documento para que el renderer ignore lo que llegue tras una navegacion.
         WsOpened = 100 { page: PageId, doc: DocumentId, socket: u32, protocol: String, extensions: String },
@@ -150,7 +156,8 @@ wire_enum! {
     // rango 110..=119: IndexedDB
     // rango 200..=299: modo de prueba y diagnostico
     // rango 300..=399: WebGL
-    // rango 400..=499: Cache Storage
+    // rango 400..=499: Cache Storage (400..=409) y coordinacion entre pestanas, BroadcastChannel y
+    // Web Locks (410..=419)
     /// Del renderer al navegador. Todo se valida como hostil.
     pub enum ToBrowser {
         Hello = 1 { version: u16 },
@@ -249,6 +256,13 @@ wire_enum! {
         /// documento (`ctx` 0) o de uno de sus workers. El navegador la reensambla y valida cada
         /// elemento; la particion la pone el.
         Cache = 400 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
+        /// `BroadcastChannel` del documento (`ctx` 0) o de uno de sus workers. El navegador
+        /// lo reparte entre los del mismo origen y particion (la de `localStorage`).
+        Broadcast = 410 { page: PageId, doc: DocumentId, ctx: u32, op: BroadcastOp },
+        /// Web Locks del documento o de uno de sus workers, con el mismo ambito.
+        Locks = 411 { page: PageId, doc: DocumentId, ctx: u32, op: LockOp },
+        /// Termino el worker `ctx` (nunca 0) del documento: se van sus canales, locks y peticiones.
+        CoordGone = 412 { page: PageId, doc: DocumentId, ctx: u32 },
         /// Abre el WebSocket `socket` (numero que elige el renderer, unico en la pagina). La
         /// conexion la hace el navegador, que comprueba origen, contenido mixto y red local.
         WsOpen = 100 { page: PageId, doc: DocumentId, socket: u32, url: String, protocols: Vec<String> },
@@ -431,6 +445,10 @@ impl ToRenderer {
             PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
             Gl { data, .. } => check(data.0.len() <= limits::MAX_GL_MESSAGE, "webgl"),
             Idb { data, .. } => check(data.0.len() <= limits::MAX_IDB_CHUNK && !data.0.is_empty(), "indexeddb"),
+            Broadcast { channels, data, .. } => {
+                check(!channels.is_empty() && channels.len() <= limits::MAX_CLIENT_CHANNELS && data.0.len() <= limits::MAX_MESSAGE, "BroadcastChannel")
+            }
+            Locks { event, .. } => check(event.is_valid(), "Web Locks"),
             Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
             WsOpened { protocol, extensions, .. } => {
                 max_len(protocol, 1024, "subprotocolo")?;
@@ -561,6 +579,9 @@ impl ToBrowser {
             PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
             Gl { ctx, data, .. } => check(data.0.len() <= limits::MAX_GL_MESSAGE && (*ctx != 0 || data.0.is_empty()), "webgl"),
             Idb { data, .. } => check(data.0.len() <= limits::MAX_IDB_CHUNK && !data.0.is_empty(), "indexeddb"),
+            Broadcast { op, .. } => check(op.is_valid(), "BroadcastChannel"),
+            Locks { op, .. } => check(op.is_valid(), "Web Locks"),
+            CoordGone { ctx, .. } => check(*ctx != 0, "worker"),
             Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
             NavigateFrame { name, url, method, body, content_type, window, .. } => {
                 check(window.as_ref().is_none_or(WindowRef::is_valid), "ventana")?;

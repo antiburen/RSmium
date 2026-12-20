@@ -500,6 +500,11 @@ pub trait Host {
     fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
         let _ = (ctx, data);
     }
+    /// `BroadcastChannel` y Web Locks del documento (`ctx` 0) o de un worker suyo; las
+    /// novedades llegan con [`crate::Page::coord_event`].
+    fn coord_send(&mut self, ctx: u32, op: rsm_webapi::CoordOp) {
+        let _ = (ctx, op);
+    }
     /// El elemento del marco `key` tiene caja en la pagina, o dejo de tenerla.
     fn frame_rendered(&mut self, key: u32, rendered: bool) {
         let _ = (key, rendered);

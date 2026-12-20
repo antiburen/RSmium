@@ -123,10 +123,14 @@ pub fn mode_str(m: Mode) -> &'static str {
     }
 }
 
+/// `Accept` por defecto, el de Chrome: AVIF, WebP y APNG se decodifican, asi que se anuncian
+/// (los servidores eligen formato con esta cabecera).
 pub fn default_accept(d: Destination) -> &'static str {
     match d {
-        Destination::Document | Destination::Iframe => "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-        Destination::Image => "image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5",
+        Destination::Document | Destination::Iframe => {
+            "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"
+        }
+        Destination::Image => "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
         Destination::Style => "text/css,*/*;q=0.1",
         _ => "*/*",
     }
@@ -416,6 +420,21 @@ mod tests {
         assert!(check_corp(Some(&a), Mode::NoCors, &u("https://cdn.a.com/x"), &ss).is_ok());
         assert!(check_corp(Some(&a), Mode::NoCors, &u("http://cdn.a.com/x"), &ss).is_err());
         assert!(check_corp(Some(&a), Mode::Cors, &u("https://b.com/x"), &corp).is_ok());
+    }
+
+    /// Se anuncia lo que se decodifica, en el orden de Chrome: los servidores eligen AVIF o WebP
+    /// con esta cabecera.
+    #[test]
+    fn accept_announces_decoded_formats() {
+        // Las cadenas exactas de Chrome por destino.
+        let nav = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7";
+        assert_eq!(default_accept(Destination::Document), nav);
+        assert_eq!(default_accept(Destination::Iframe), nav);
+        assert_eq!(default_accept(Destination::Image), "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8");
+        assert_eq!(default_accept(Destination::Style), "text/css,*/*;q=0.1");
+        for d in [Destination::Script, Destination::Font, Destination::Media, Destination::Worker, Destination::Manifest, Destination::Empty] {
+            assert_eq!(default_accept(d), "*/*", "{d:?}");
+        }
     }
 
     #[test]

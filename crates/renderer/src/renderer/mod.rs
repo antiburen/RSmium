@@ -424,6 +424,14 @@ impl EngineHost for PageCtx {
             self.out.push(ToBrowser::Cache { page: self.id, doc: self.doc, ctx, data: Bytes(c.to_vec()) });
         }
     }
+    fn coord(&mut self, ctx: u32, m: engine::CoordMsg) {
+        let (page, doc) = (self.id, self.doc);
+        self.out.push(match m {
+            engine::CoordMsg::Broadcast(op) => ToBrowser::Broadcast { page, doc, ctx, op },
+            engine::CoordMsg::Locks(op) => ToBrowser::Locks { page, doc, ctx, op },
+            engine::CoordMsg::Gone => ToBrowser::CoordGone { page, doc, ctx },
+        });
+    }
     fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
         if data.len() <= limits::MAX_MESSAGE && !target_origin.is_empty() && target_origin.len() <= limits::MAX_ORIGIN {
             self.out.push(ToBrowser::PostMessage { page: self.id, doc: self.doc, target, target_origin: target_origin.into(), data: Bytes(data), ports });
@@ -651,6 +659,8 @@ impl Process {
             | T::PortMessage { page, .. }
             | T::Idb { page, .. }
             | T::Cache { page, .. }
+            | T::Broadcast { page, .. }
+            | T::Locks { page, .. }
             | T::FrameRendered { page, .. }
             | T::WsOpened { page, .. }
             | T::WsMessage { page, .. }
@@ -734,6 +744,10 @@ impl Process {
             T::PortMessage { doc, port, data, ports, .. } if doc == h.doc => e.port_message(h, port, &data.0, &ports),
             T::Idb { doc, ctx, data, .. } if doc == h.doc => e.idb_message(h, ctx, &data.0),
             T::Cache { doc, ctx, data, .. } if doc == h.doc => e.cache_message(h, ctx, &data.0),
+            T::Broadcast { doc, ctx, channels, data, .. } if doc == h.doc => {
+                e.coord_event(h, ctx, rsm_webapi::CoordEvent::Message { channels, data: data.0 });
+            }
+            T::Locks { doc, ctx, event, .. } if doc == h.doc => e.coord_event(h, ctx, page::lock_event(event)),
             T::FrameRendered { rendered, .. } => e.set_rendered(h, rendered),
             T::AutofillFill { doc, field, values, .. } if doc == h.doc => e.autofill(h, field, &values),
             T::ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, .. } => {

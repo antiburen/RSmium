@@ -1,0 +1,35 @@
+# Interfaz publica de rsm-av1 (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Color.matrix: u8
+Color.primaries: u8
+Color.transfer: u8
+Error::Corrupt(&'static str)
+Error::TooLarge
+Error::Truncated
+Error::Unsupported(&'static str)
+Frame.bit_depth: u8
+Frame.color: Option<Color>
+Frame.full_range: bool
+Frame.height: u32
+Frame.mono: bool
+Frame.sub_x: bool
+Frame.sub_y: bool
+Frame.u: Vec<u16>
+Frame.v: Vec<u16>
+Frame.width: u32
+Frame.y: Vec<u16>
+Frame:: fn chroma_size(&self) -> (u32, u32)
+Limits.exact_size: Option<(u32, u32)>
+Limits.max_bytes: u64
+Limits.max_dimension: u32
+Limits.max_pixels: u64
+enum Error
+fn decode_still(config: &[u8], data: &[u8], limits: &Limits) -> Result<Frame, Error>
+fn probe(config: &[u8], data: &[u8]) -> Result<(), Error>
+fn work_bytes(width: u32, height: u32, mono: bool, sub_x: bool, sub_y: bool) -> u64
+impl Default for Limits
+impl Frame
+impl std::error::Error for Error
+impl std::fmt::Display for Error
+struct Color
+struct Frame
+struct Limits
