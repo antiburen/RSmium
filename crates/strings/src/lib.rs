@@ -20,6 +20,7 @@ pub const FRAME_BLOCKED: &str = "Marco bloqueado";
 pub const FRAME_LIMIT: &str = "Marco descartado: la página tiene demasiados marcos o demasiado anidados";
 pub const FRAME_CRASHED: &str = "El proceso de un marco terminó de forma inesperada; el marco queda vacío";
 pub const FRAME_HUNG: &str = "marco que no responde";
+pub const FRAME_HUNG_CLOSED: &str = "El proceso de un marco dejó de responder y se cerró; el marco queda vacío";
 pub const NAV_BLOCKED_FRAME: &str = "Navegación bloqueada";
 
 // Pestanas y ventanas

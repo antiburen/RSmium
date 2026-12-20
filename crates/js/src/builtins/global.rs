@@ -5,7 +5,7 @@ use crate::numconv;
 
 fn global_eval(rt: &mut Runtime, a: Args) -> Res<Value> {
     let x = rt.arg(&a, 0);
-    let Some(src) = x.as_str() else { return Ok(x) };
+    let Some(src) = rt.code_for_eval(x) else { return Ok(x) };
     let f = rt.compile_eval(src, None, Box::default())?;
     rt.call(Value::obj(f), Value::UNDEFINED, &[])
 }

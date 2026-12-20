@@ -631,6 +631,30 @@ impl Runtime {
     pub fn caller_realm(&self) -> RealmId {
         self.realm_id(self.frames.last().map_or(self.heap.realm, |f| self.heap.obj(f.func).realm))
     }
+    /// HostGetCodeForEval: `f` recibe el objeto que se pasa a `eval` y devuelve su codigo (una
+    /// cadena) si es un objeto "con codigo" del anfitrion (`TrustedScript`), o `None` si no lo es
+    /// (entonces `eval` lo devuelve tal cual, como a cualquier otro objeto).
+    pub fn set_code_for_eval(&mut self, f: crate::runtime::CodeForEval) {
+        self.code_for_eval = Some(f);
+    }
+    /// El enganche de [`Runtime::set_code_for_eval`] en uso, para encadenar otro delante.
+    pub fn code_for_eval_hook(&self) -> Option<crate::runtime::CodeForEval> {
+        self.code_for_eval.clone()
+    }
+    /// Codigo de `x` para `eval`: la propia cadena, el de un objeto con codigo o `None`.
+    pub(crate) fn code_for_eval(&mut self, x: Value) -> Option<crate::value::StrId> {
+        if let Some(s) = x.as_str() {
+            return Some(s);
+        }
+        if !x.is_object() {
+            return None;
+        }
+        let f = self.code_for_eval.clone()?;
+        let v = f(self, x)?;
+        let s = v.as_str()?;
+        self.keep(v);
+        Some(s)
+    }
     /// Marca un objeto para que emule `undefined` como `document.all` ([[IsHTMLDDA]]): `typeof`
     /// da `"undefined"`, es falso y `== null`, pero `=== undefined` no.
     pub fn set_emulates_undefined(&mut self, v: Value) {

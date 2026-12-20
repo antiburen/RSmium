@@ -97,18 +97,18 @@ mod tests {
         );
     }
 
-    /// Con la version 143 la marca GREASE y el orden coinciden con los de Chrome 143
-    /// (`"Google Chrome";v="143", "Chromium";v="143", "Not A(Brand";v="24"`), con RSmium en el
+    /// Con la version 159 la marca GREASE y el orden coinciden con los de Chrome 159
+    /// (`"Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159"`), con RSmium en el
     /// lugar de la marca del producto.
     #[test]
     fn brands_follow_chromium() {
-        assert_eq!(rsm_net::CHROME_MAJOR, 143, "revisar las marcas esperadas al cambiar de version");
+        assert_eq!(rsm_net::CHROME_MAJOR, 159, "revisar las marcas esperadas al cambiar de version");
         let v = env!("CARGO_PKG_VERSION");
         let major = v.split('.').next().unwrap();
-        assert_eq!(ClientHints::Own.header(), format!("\"RSmium\";v=\"{major}\", \"Not A(Brand\";v=\"24\""));
-        assert_eq!(ClientHints::WithChromium.header(), format!("\"RSmium\";v=\"{major}\", \"Chromium\";v=\"143\", \"Not A(Brand\";v=\"24\""));
+        assert_eq!(ClientHints::Own.header(), format!("\"RSmium\";v=\"{major}\", \"Not/A)Brand\";v=\"8\""));
+        assert_eq!(ClientHints::WithChromium.header(), format!("\"RSmium\";v=\"{major}\", \"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\""));
         let full: Vec<String> = ClientHints::WithChromium.brands().into_iter().map(|b| b.2).collect();
-        assert_eq!(full, vec![v.to_string(), "143.0.0.0".into(), "24.0.0.0".into()]);
+        assert_eq!(full, vec![v.to_string(), "8.0.0.0".into(), "159.0.0.0".into()]);
         assert_eq!(ClientHints::parse("rsmium"), Some(ClientHints::Own));
         assert_eq!(ClientHints::parse("rsmium-chromium"), Some(ClientHints::WithChromium));
         assert_eq!(ClientHints::parse("chrome"), None);

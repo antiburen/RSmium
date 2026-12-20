@@ -6,6 +6,9 @@ use rsm_html::encoding::Encoding;
 use rsm_url::Url;
 
 #[doc(hidden)] // interno de rsm-webapi
+/// Cuanto dura la activacion transitoria tras un gesto del usuario (la de Chrome).
+pub const ACTIVATION_EXPIRY: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub struct PageState {
     pub url: Url,
     pub focused: Option<NodeId>,
@@ -24,6 +27,9 @@ pub struct PageState {
     pub content_type: String,
     pub charset: String,
     pub user_activation: bool,
+    /// Ultima activacion por el usuario (tecla o clic de verdad): da `hasBeenActive` y, durante
+    /// [`ACTIVATION_EXPIRY`], `isActive` de `navigator.userActivation`.
+    pub last_activation: Option<std::time::Instant>,
     pub languages: Vec<String>,
     pub time_origin: f64,
     pub cookies_allowed: bool,
@@ -65,6 +71,7 @@ impl PageState {
             content_type: "text/html".into(),
             charset: "UTF-8".into(),
             user_activation: false,
+            last_activation: None,
             languages: vec!["en-US".into(), "en".into()],
             time_origin: 0.0,
             cookies_allowed: true,

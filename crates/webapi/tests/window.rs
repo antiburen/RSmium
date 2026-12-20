@@ -27,6 +27,33 @@ fn location_e_historial() {
     assert_eq!(sh.history.borrow().len(), 3);
 }
 
+/// Lo que lee BotGuard (la atestacion de YouTube) de la ventana: el `vendor` de los navegadores
+/// Chromium con su agente, las barras de la ventana y `navigator.userActivation`, que sigue a los
+/// gestos de verdad del usuario.
+#[test]
+fn vendor_barras_y_activacion() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        eq(navigator.vendor, 'Google Inc.');
+        for (const b of ['locationbar', 'menubar', 'personalbar', 'scrollbars', 'statusbar', 'toolbar']) {
+          eq(window[b] instanceof BarProp, true, b); eq(window[b].visible, true, b); eq(window[b] === window[b], true, b);
+        }
+        const ua = navigator.userActivation;
+        eq(ua instanceof UserActivation, true); eq(ua === navigator.userActivation, true);
+        eq(ua.hasBeenActive, false); eq(ua.isActive, false);
+        document.body.click();
+        eq(ua.hasBeenActive, false, 'un clic del script no activa');
+        window.durante = null;
+        addEventListener('click', () => { durante = navigator.userActivation.isActive; });
+        "#,
+    );
+    let click = TrustedEvent::Mouse { kind: "click".into(), data: MouseData { client_x: 1.0, client_y: 1.0, detail: 1, ..Default::default() } };
+    w.dispatch_event(None, click);
+    assert_eq!(js(&mut w, "[durante, navigator.userActivation.hasBeenActive, navigator.userActivation.isActive].join('|')"), "true|true|true");
+}
+
 #[test]
 fn antihuellas() {
     let (mut w, _) = window();

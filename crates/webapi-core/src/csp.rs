@@ -12,7 +12,8 @@ pub use rsm_webapi_host::csp::{CONNECT, SCRIPT};
 /// Comprueba algo con las politicas de la pagina (`ok` dice si una politica lo admite) y avisa
 /// de cada una que lo niega. `directive`: la que se nombra en el aviso; `blocked`: lo negado
 /// (`blockedURI`). Devuelve si se permite: solo bloquean las politicas que no son de solo aviso.
-pub(crate) fn check(cx: &Cx, directive: &'static str, blocked: &str, ok: impl FnMut(&Policy) -> bool) -> bool {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn check(cx: &Cx, directive: &'static str, blocked: &str, ok: impl FnMut(&Policy) -> bool) -> bool {
     let policies = cx.page.borrow().scripts.policies.clone();
     let verdict = rsm_webapi_host::csp::evaluate(&policies, ok);
     for p in &verdict.violated {

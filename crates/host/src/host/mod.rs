@@ -774,7 +774,7 @@ impl Processes {
                 continue;
             }
             // Si era un marco, la pestana que lo contiene sigue con el marco vacio.
-            let frame = self.page_lost(page, out);
+            let frame = self.page_lost(page, &reason, out);
             self.media.forget_page(page);
             self.sockets.close_page(page);
             if let Some(p) = self.pages.remove(&page) {
@@ -1209,15 +1209,33 @@ impl Processes {
         let now = Instant::now();
         let mut hung_change: Vec<(u32, bool)> = Vec::new();
         for (&id, h) in self.hosts.iter_mut() {
+            // Sin Hello (arrancando) o sin respuesta al ultimo Ping dentro del plazo.
+            let late = if h.hello {
+                h.ping.is_some_and(|(_, sent)| now.duration_since(sent) > self.cfg.hang_timeout)
+            } else {
+                now.duration_since(h.last_ping) > self.cfg.hang_timeout * 2
+            };
+            if late && !h.hung && h.background == Some(true) {
+                // En segundo plano (prioridad ociosa) un proceso sano puede no recibir CPU mientras
+                // el equipo esta ocupado: no es un bloqueo. Vuelve a prioridad normal y el plazo
+                // empieza de nuevo; al responder recupera la de segundo plano.
+                h.background = Some(false);
+                let _ = h.process.set_background(false);
+                h.last_ping = now;
+                if let Some((seq, _)) = h.ping {
+                    h.ping = Some((seq, now));
+                }
+                continue;
+            }
             if !h.hello {
-                if now.duration_since(h.last_ping) > self.cfg.hang_timeout * 2 && !h.hung {
+                if late && !h.hung {
                     h.hung = true;
                     hung_change.push((id, true));
                 }
                 continue;
             }
             match h.ping {
-                Some((_, sent)) if now.duration_since(sent) > self.cfg.hang_timeout && !h.hung => {
+                Some(_) if late && !h.hung => {
                     h.hung = true;
                     hung_change.push((id, true));
                 }
@@ -1278,6 +1296,8 @@ impl Processes {
                 ToBrowser::Hello { version } if version == PROTOCOL_VERSION => {
                     h.hello = true;
                     h.last_ping = now;
+                    // Si se le subio la prioridad para arrancar, vuelve a la que le toca.
+                    self.update_priority(host_id);
                 }
                 _ => self.violation(host_id, "primer mensaje distinto de Hello".into(), out),
             };
@@ -1291,6 +1311,7 @@ impl Processes {
                         h.hung = false;
                         self.emit_hung(host_id, false, out);
                     }
+                    self.update_priority(host_id);
                 }
             }
             ToBrowser::FontRequest { file } => {

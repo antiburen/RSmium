@@ -787,6 +787,8 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     crypto_register: crate::subtle::register,
     wasm_register: crate::wasm::register,
     uadata_register: crate::uadata::register,
+    trusted_register: crate::trusted::register,
+    trusted_types: crate::trusted::trusted_types,
     webgl_context: crate::webgl::get_context,
     webgl_snapshot: crate::webgl::canvas_snapshot,
     webgl_is_global: crate::webgl::is_global,

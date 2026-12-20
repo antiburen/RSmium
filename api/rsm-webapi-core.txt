@@ -90,6 +90,8 @@ Slab:: fn remove(&mut self, data: u64) -> Option<ObjData>
 areas: Areas.crypto_register: Register
 areas: Areas.media_register: Register
 areas: Areas.mse_register: Register
+areas: Areas.trusted_register: Register
+areas: Areas.trusted_types: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
 areas: Areas.uadata_register: Register
 areas: Areas.wasm_register: Register
 areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult
@@ -174,6 +176,7 @@ collections: CollKind::Tag(Rc<str>)
 collections: CollKind::TagNs(Option<Rc<str>>, Rc<str>), Class(Rc<[String]>), Forms, Images, Links, Scripts, Embeds, Anchors, FormElements, Options, SelectedOptions, Rows, Bodies, Cells, Areas, DatalistOptions, FieldsetElements,
 collections: enum CollKind
 collections: struct CollData
+csp: fn check(cx: &Cx, directive: &'static str, blocked: &str, ok: impl FnMut(&Policy) -> bool) -> bool
 csp: fn report_raw(cx: &Cx, directive: String, blocked: String, original: String, report_only: bool)
 csp: use rsm_webapi_host::csp::{CONNECT, SCRIPT}
 csp: use rsm_webapi_host::csp::{Disposition, Kind, Policy}
@@ -763,6 +766,7 @@ page: PageState.hidden: bool
 page: PageState.history_len: u32
 page: PageState.history_pos: u32
 page: PageState.languages: Vec<String>
+page: PageState.last_activation: Option<std::time::Instant>
 page: PageState.last_modified: String
 page: PageState.media: crate::areas::Pending
 page: PageState.media_sources: std::collections::HashMap<String, rsm_js::Rooted>
@@ -779,6 +783,7 @@ page: PageState.url: Url
 page: PageState.user_activation: bool
 page: PageState.window_name: String
 page: PageState.ws: crate::websocket::WsState
+page: const ACTIVATION_EXPIRY: std::time::Duration
 page: fn secure_context(cx: &Cx) -> bool
 page: struct PageState
 range: RangeData.end: (NodeId, u32)

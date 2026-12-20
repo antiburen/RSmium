@@ -939,10 +939,9 @@ fn hostile_main() -> ! {
             replace: true,
             look: Default::default(),
         });
-        send(&ToBrowser::FramePlacements {
-            page,
-            frames: vec![FramePlacement { frame: 7, rect: Rect::new(10, 10, 100, 100), clip: Rect::new(10, 10, 100, 100), covers: vec![] }],
-        });
+        // "hambre": el marco no se ve (como el de inicio de sesion de YouTube) y va en segundo plano.
+        let clip = if scenario == "hambre" { Rect::new(0, 0, 0, 0) } else { Rect::new(10, 10, 100, 100) };
+        send(&ToBrowser::FramePlacements { page, frames: vec![FramePlacement { frame: 7, rect: Rect::new(10, 10, 100, 100), clip, covers: vec![] }] });
     } else {
         // La pagina que lo contiene es la 1: la primera que creo el navegador.
         match scenario.as_str() {
@@ -1053,6 +1052,34 @@ fn hostile_main() -> ! {
             }
             "caida" => std::process::exit(9),
             "colgado" => std::thread::sleep(Duration::from_secs(120)),
+            "hambre" => {
+                // Sin CPU mientras esta en segundo plano, como un proceso de prioridad ociosa con el
+                // equipo ocupado: el ultimo Ping se responde cuando vuelve a la prioridad normal.
+                let pending = std::sync::Mutex::new(None::<u32>);
+                let done = std::sync::atomic::AtomicBool::new(false);
+                std::thread::scope(|s| {
+                    s.spawn(|| {
+                        while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                            if !rsm_sys::process::current_is_background().unwrap_or(true)
+                                && let Some(seq) = pending.lock().unwrap().take()
+                            {
+                                send(&ToBrowser::Pong { seq });
+                                say("despierto".into());
+                            }
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                    });
+                    while let Ok(b) = chan.recv() {
+                        match ToRenderer::decode(&b) {
+                            Ok(ToRenderer::Ping { seq }) => *pending.lock().unwrap() = Some(seq),
+                            Ok(ToRenderer::Shutdown {}) | Err(_) => break,
+                            Ok(_) => {}
+                        }
+                    }
+                    done.store(true, std::sync::atomic::Ordering::Relaxed);
+                });
+                std::process::exit(0)
+            }
             _ => {}
         }
     }
@@ -1200,6 +1227,21 @@ fn crashed_or_hung_frame_does_not_take_the_tab_down() {
         assert!(!seen.events.iter().any(|e| matches!(e, PageEvent::Gone { .. } | PageEvent::Unresponsive { .. })), "{scenario}: {:?}", seen.events);
         assert!(p.violations.is_empty(), "{scenario}");
     }
+}
+
+/// Un marco que no se ve va en segundo plano (prioridad ociosa) y, con el equipo ocupado, puede
+/// pasar mas que el plazo del vigilante sin CPU. Eso no es un bloqueo: se le devuelve la prioridad
+/// normal y responde, en vez de cerrarlo y avisar de que el proceso termino de forma inesperada.
+#[test]
+fn starved_background_frame_is_not_taken_for_hung() {
+    let (mut p, page, _a, _b) = hostile("hambre");
+    let mut seen = Seen::default();
+    let awake = |p: &Processes| p.console(page).iter().any(|l| l.contains("[marco]") && l.contains("despierto"));
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(30), |p, _| awake(p) || p.console(page).iter().any(|l| l.contains("El proceso de un marco"))));
+    assert!(awake(&p), "{:#?}", p.console(page));
+    assert!(!p.console(page).iter().any(|l| l.contains("El proceso de un marco")), "{:#?}", p.console(page));
+    assert_eq!(p.frame_pages(page).len(), 1);
+    assert!(!seen.events.iter().any(|e| matches!(e, PageEvent::Gone { .. } | PageEvent::Unresponsive { .. })), "{:?}", seen.events);
 }
 
 // ------------------------------------------------------------------------------------------

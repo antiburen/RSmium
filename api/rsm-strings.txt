@@ -76,6 +76,7 @@ const FORWARD: &str
 const FRAME_BLOCKED: &str
 const FRAME_CRASHED: &str
 const FRAME_HUNG: &str
+const FRAME_HUNG_CLOSED: &str
 const FRAME_LIMIT: &str
 const GO_BACK: &str
 const HANG_KILL: &str

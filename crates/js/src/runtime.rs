@@ -258,6 +258,8 @@ impl Default for Limits {
     }
 }
 
+/// Ver [`Runtime::set_code_for_eval`].
+pub type CodeForEval = Rc<dyn Fn(&mut Runtime, Value) -> Option<Value>>;
 pub(crate) type HostFn = Rc<dyn Fn(&mut Runtime, &crate::CallInfo) -> Result<Value, Value>>;
 
 /// Realms que puede crear un runtime a lo largo de su vida (los retirados no se reutilizan).
@@ -296,6 +298,8 @@ pub struct Runtime {
     pub(crate) kept: Vec<Value>,
     /// Perfil por funcion de JS, si esta activado.
     pub(crate) prof: Option<Box<crate::perfil::Profiler>>,
+    /// Texto de un objeto "con codigo" para `eval` (HostGetCodeForEval), del anfitrion.
+    pub(crate) code_for_eval: Option<CodeForEval>,
     /// Los mismos, para no repetirlos.
     pub(crate) kept_set: IdSet<u64>,
     /// Bytes por debajo de los que `enter` no repite la recoleccion por falta de memoria: la
@@ -408,6 +412,7 @@ impl Runtime {
             tmp: Vec::new(),
             kept: Vec::new(),
             prof: None,
+            code_for_eval: None,
             kept_set: IdSet::default(),
             pressure_floor: 0,
             runs: 0,
@@ -1158,6 +1163,18 @@ impl Runtime {
         out
     }
     /// Descripcion corta de un valor para mensajes de error.
+    /// La clave de una propiedad como la nombran los errores de V8 (`(reading 'x')`): entre
+    /// comillas simples, tambien los indices.
+    pub(crate) fn show_key(&mut self, v: Value) -> String {
+        match v.v() {
+            V::Str(s) => {
+                let t: String = self.s(s).view().to_utf8().chars().take(40).collect();
+                format!("'{t}'")
+            }
+            V::Num(n) => format!("'{}'", numconv::num_to_string(n)),
+            _ => self.show(v),
+        }
+    }
     pub(crate) fn show(&mut self, v: Value) -> String {
         match v.v() {
             V::Undef => "undefined".into(),
