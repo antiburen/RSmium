@@ -130,7 +130,11 @@ fn net() -> NetContext {
 }
 
 fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
-    let cfg = HostConfig {
+    processes_with(entry, env, |_| {})
+}
+
+fn processes_with(entry: &str, env: Vec<(OsString, OsString)>, tweak: impl FnOnce(&mut HostConfig)) -> Processes {
+    let mut cfg = HostConfig {
         launch_args: [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
         launch_env: env,
         ping_interval: Duration::from_millis(300),
@@ -138,6 +142,7 @@ fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
         gpu: gpu_on(),
         ..HostConfig::default()
     };
+    tweak(&mut cfg);
     Processes::new(cfg, fonts(), Arc::new(|| {}))
 }
 
@@ -681,18 +686,28 @@ fn hostile_main() -> ! {
 }
 
 fn hostile(scenario: &str, extra: Vec<(OsString, OsString)>) -> (Processes, u32, NetContext) {
+    hostile_with(scenario, extra, |_| {})
+}
+
+fn hostile_with(scenario: &str, extra: Vec<(OsString, OsString)>, tweak: impl FnOnce(&mut HostConfig)) -> (Processes, u32, NetContext) {
     let (port, _) = server();
     let mut env = vec![("RSM_HOSTIL".into(), scenario.into())];
     env.extend(extra);
     let net = net();
-    let mut p = processes("hostile_child_entry", env);
+    let mut p = processes_with("hostile_child_entry", env, tweak);
     let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
     (p, page, net)
 }
 
 fn expect_killed(scenario: &str) -> Vec<String> {
-    let (mut p, page, _) = hostile(scenario, vec![]);
-    let evs = pump_until(&mut p, Duration::from_secs(20), |e| matches!(e, PageEvent::Gone { .. }));
+    expect_killed_with(scenario, |_| {})
+}
+
+/// Espera a que el navegador mate al renderer. El plazo solo corta un cuelgue: termina en cuanto
+/// llega el aviso, tarde lo que tarde la maquina.
+fn expect_killed_with(scenario: &str, tweak: impl FnOnce(&mut HostConfig)) -> Vec<String> {
+    let (mut p, page, _) = hostile_with(scenario, vec![], tweak);
+    let evs = pump_until(&mut p, Duration::from_secs(120), |e| matches!(e, PageEvent::Gone { .. }));
     let gone = evs.iter().find_map(|e| match e {
         PageEvent::Gone { page: x, reason } if *x == page => Some(reason.clone()),
         _ => None,
@@ -982,7 +997,14 @@ fn renderer_over_memory_limit_is_killed() {
 
 #[test]
 fn hostile_flood_is_killed() {
-    let v = expect_killed("inundacion");
+    // Sin reposicion del cupo: lo agotan los mensajes, no el reloj. Con el ritmo por defecto, una
+    // maquina cargada envia mas despacio de lo que se repone y la inundacion no se cortaria (la
+    // reposicion la prueba `quota_allows_bursts_but_not_sustained_floods`). Ni el aviso de cuelgue:
+    // el navegador ocupado con la inundacion no debe confundirla con un renderer que no responde.
+    let v = expect_killed_with("inundacion", |c| {
+        c.message_rate = 0;
+        c.hang_timeout = Duration::from_secs(600);
+    });
     assert!(v[0].contains("mensajes"), "{v:?}");
 }
 

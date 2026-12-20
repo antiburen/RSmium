@@ -132,9 +132,19 @@ fn valores_del_anfitrion_bajo_estres() {
     );
 }
 
+/// Cada script agota la memoria antes de terminar. Sin presupuesto de tiempo: con la maquina
+/// cargada, el tiempo se acabaria antes que la memoria. Solo un vigilante muy holgado corta si un
+/// script se cuelga sin llegar al limite (eso ya es un fallo, no un caso lento).
 #[test]
 fn limite_de_memoria() {
     let mut rt = Runtime::new(Limits { heap_bytes: 8 << 20, ..Limits::default() });
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let guard = rt.interrupt_handle();
+    let watchdog = std::thread::spawn(move || {
+        if wait.recv_timeout(std::time::Duration::from_secs(600)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            guard.interrupt();
+        }
+    });
     for src in [
         "var a = []; for (;;) a.push({})",
         "var s = 'x'; for (;;) s += s + 'y'",
@@ -149,7 +159,6 @@ fn limite_de_memoria() {
         "JSON.stringify(Array(1e8))",
         "var a = [1]; for (;;) a = a.concat(a)",
     ] {
-        rt.set_time_budget(Some(std::time::Duration::from_secs(20)));
         let e = rt.eval(src, "m.js").unwrap_err();
         assert_eq!(e.name, "RangeError", "{src}: {e}");
         // Tras soltar los datos el runtime sigue siendo util.
@@ -161,6 +170,8 @@ fn limite_de_memoria() {
         let v = rt.eval("[1, 2, 3].map(x => x * 2).join()", "m.js").unwrap();
         assert_eq!(rt.value_to_string(v).unwrap(), "2,4,6");
     }
+    drop(done);
+    watchdog.join().unwrap();
 }
 
 /// Compactar a peticion no mueve nada vivo: ni objetos, ni cadenas, ni formas, ni codigo.
