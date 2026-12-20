@@ -50,6 +50,8 @@ pub struct Shared {
     /// Pantalla y ventana del navegador que da el `Host`, y su viewport.
     pub screen: Cell<Option<ScreenInfo>>,
     pub viewport: Cell<Option<Viewport>>,
+    /// Respuesta de `has_storage_access` (sin fijar, la del `Host` por defecto: si).
+    pub storage_access: Cell<Option<bool>>,
 }
 
 pub struct TestHost(pub Rc<Shared>);
@@ -223,6 +225,9 @@ impl Host for TestHost {
     }
     fn storage_keys(&mut self, kind: StorageKind) -> Result<Vec<String>, StorageError> {
         Ok(self.store(kind).borrow().keys().cloned().collect())
+    }
+    fn has_storage_access(&mut self) -> bool {
+        self.0.storage_access.get().unwrap_or(true)
     }
     fn cookie_get(&mut self) -> String {
         self.0.cookies.borrow().iter().map(|c| c.split(';').next().unwrap_or("").trim().to_string()).collect::<Vec<_>>().join("; ")

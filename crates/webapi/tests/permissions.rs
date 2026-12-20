@@ -194,3 +194,32 @@ fn forma_de_las_interfaces() {
         "#,
     );
 }
+
+/// En un marco, storage-access sale de lo que dice el navegador (lo mismo que
+/// `document.hasStorageAccess()`); en la ventana superior siempre es «granted».
+#[test]
+fn storage_access_en_un_marco_lo_decide_el_navegador() {
+    for (granted, want) in [(false, "prompt"), (true, "granted")] {
+        let shared = std::rc::Rc::new(Shared { seed: std::cell::Cell::new(1), storage_access: std::cell::Cell::new(Some(granted)), ..Default::default() });
+        let opts = WindowOptions { url: "https://otro.test/fr.html".into(), frame_depth: 1, ..Default::default() };
+        let (mut w, _) = window_with_shared("<!DOCTYPE html>", opts, shared);
+        assert_eq!(probe(&mut w, &["storage-access"]).lines().next(), Some(format!("storage-access={want}|storage-access").as_str()), "{granted}");
+    }
+}
+
+/// Ventana superior de origen opaco (CSP `sandbox allow-scripts`): como en Chrome, ni
+/// notificaciones ni Storage Access (y `document.hasStorageAccess()` tambien da `false`).
+#[test]
+fn origen_opaco_como_chrome() {
+    let opts = WindowOptions { url: "https://example.test/sbx".into(), origin: Some("null".into()), ..Default::default() };
+    let (mut w, _) = window_with("<!DOCTYPE html>", opts);
+    assert_eq!(js(&mut w, "origin"), "null");
+    let got = probe(&mut w, &["geolocation", "notifications", "storage-access", "background-sync"]);
+    let want = "geolocation=prompt|geolocation
+notifications=denied|notifications
+storage-access=prompt|storage-access
+background-sync=granted|background_sync
+push-uv=denied|notifications
+fs=denied|fullscreen";
+    assert_eq!(got, want);
+}

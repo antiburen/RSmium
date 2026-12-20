@@ -82,6 +82,8 @@ enum Answer {
 struct Context {
     secure: bool,
     frame: bool,
+    /// Origen opaco (p. ej. CSP `sandbox` sin `allow-same-origin`).
+    opaque: bool,
     /// Solo en un marco: tiene acceso a sus cookies sin particionar (Storage Access).
     storage_access: bool,
 }
@@ -102,6 +104,9 @@ fn answer(name: &str, flag: bool, c: Context) -> Answer {
         _ => {}
     }
     let state = match (n, c.secure, c.frame) {
+        // Un origen opaco no tiene almacenamiento ni puede notificar (como en Chrome).
+        ("storage-access", _, _) if c.opaque => "prompt",
+        ("notifications" | "push", true, false) if c.opaque => "denied",
         ("storage-access", false, _) => "prompt",
         ("storage-access", true, true) if c.storage_access => "granted",
         (_, false, _) => "denied",
@@ -149,9 +154,13 @@ fn query(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         };
         let flag = rt.to_boolean(flag);
         let secure = rsm_webapi_core::page::secure_context(cx);
-        let frame = cx.page.borrow().frame.depth > 0;
-        let storage_access = frame && name == "storage-access" && secure && cx.host().has_storage_access();
-        match answer(&name, flag, Context { secure, frame, storage_access }) {
+        let (frame, opaque) = {
+            let p = cx.page.borrow();
+            (p.frame.depth > 0, p.origin().is_opaque())
+        };
+        // Lo mismo que `document.hasStorageAccess()`: solo se pregunta al host en un marco.
+        let storage_access = frame && !opaque && name == "storage-access" && secure && cx.host().has_storage_access();
+        match answer(&name, flag, Context { secure, frame, opaque, storage_access }) {
             Answer::Status(name, state) => {
                 let c = cx.c().get("PermissionStatus");
                 cx.new_obj(rt, c, ObjData::area_new(Status { name, state }))
@@ -190,9 +199,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
 mod tests {
     use super::*;
 
-    const TOP: Context = Context { secure: true, frame: false, storage_access: false };
-    const FRAME: Context = Context { secure: true, frame: true, storage_access: false };
-    const INSECURE: Context = Context { secure: false, frame: false, storage_access: false };
+    const TOP: Context = Context { secure: true, frame: false, opaque: false, storage_access: false };
+    const FRAME: Context = Context { secure: true, frame: true, opaque: false, storage_access: false };
+    const INSECURE: Context = Context { secure: false, frame: false, opaque: false, storage_access: false };
 
     #[test]
     fn known_names_answer_like_chrome() {
@@ -207,6 +216,13 @@ mod tests {
         assert_eq!(answer("storage-access", false, granted), Answer::Status("storage-access", "granted"));
         assert_eq!(answer("background-sync", false, INSECURE), Answer::Status("background_sync", "denied"));
         assert_eq!(answer("storage-access", false, INSECURE), Answer::Status("storage-access", "prompt"));
+        // Ventana superior de origen opaco: lo medido en Chrome.
+        let opaque = Context { opaque: true, ..TOP };
+        assert_eq!(answer("notifications", false, opaque), Answer::Status("notifications", "denied"));
+        assert_eq!(answer("push", true, opaque), Answer::Status("notifications", "denied"));
+        assert_eq!(answer("storage-access", false, opaque), Answer::Status("storage-access", "prompt"));
+        assert_eq!(answer("geolocation", false, opaque), Answer::Status("geolocation", "prompt"));
+        assert_eq!(answer("background-sync", false, opaque), Answer::Status("background_sync", "granted"));
     }
 
     #[test]

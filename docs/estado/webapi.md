@@ -15,7 +15,7 @@ Contra la huella digital: `navigator` y `screen` dan valores genéricos y redond
 fuentes y no existen `deviceMemory`, `connection`, `getBattery` ni `userAgentData`.
 
 `navigator.permissions.query({name})` (en `rsm-webapi`, `permissions.rs`) contesta lo que da Chrome con un perfil sin
-decisiones, comparado con Chrome sin cabeza: el estado depende solo del nombre, del contexto seguro y de si es un marco,
+decisiones, comparado con Chrome sin cabeza: el estado depende solo del nombre, del contexto seguro, de si es un marco y de si el origen es opaco,
 así que no distingue orígenes ni incógnito. Los nombres desconocidos rechazan con `TypeError`. Pendiente: leer la decisión
 que guarda el navegador cuando alguna API pida estos permisos (hoy solo se pide Storage Access); en los marcos, el atributo
 `allow` y si son del mismo origen que la ventana superior (hoy se contesta como en uno de otro origen sin `allow`); y los
