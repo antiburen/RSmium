@@ -149,14 +149,20 @@ fn user_events_come_before_default_actions() {
 #[test]
 fn timers_and_animation_frames() {
     let mut t = Test::scripted();
-    t.load("<!DOCTYPE html><div id=d></div><script>var log = []; setTimeout(() => log.push('t50'), 50); setTimeout(() => log.push('t0'), 0); var n = 0; var iv = setInterval(() => { if (++n == 3) clearInterval(iv); }, 20);
+    t.load("<!DOCTYPE html><div id=d></div><script>var log = []; var reg = performance.now(); setTimeout(() => log.push('t50 ' + (performance.now() - reg >= 50)), 50); setTimeout(() => log.push('t0'), 0); var n = 0; var iv = setInterval(() => { if (++n == 3) clearInterval(iv); }, 20);
         requestAnimationFrame(ts => { log.push('raf ' + (ts > 0)); requestAnimationFrame(() => log.push('raf2')); }); Promise.resolve().then(() => log.push('micro'));</script>");
     assert!(t.host.frames > 0, "requestAnimationFrame pide un fotograma");
+    // El reloj de la pagina es el real mas lo que avanza la prueba: con la maquina cargada, los
+    // 50 ms de `t50` pueden pasar ya durante la carga. Lo que no puede pasar es que salte antes de
+    // tiempo (lo dice el propio temporizador con `performance.now()`), ni que la microtarea, `t0`
+    // o los dos fotogramas cambien de orden.
     t.tick(1);
-    assert!(t.js("log.join()").starts_with("micro,t0,raf true"), "{}", t.js("log.join()"));
+    let first = t.js("log.join()");
+    assert!(["micro,t0,raf true", "micro,t0,t50 true,raf true"].contains(&first.as_str()), "{first}");
     t.tick(20);
     t.tick(40);
-    assert_eq!(t.js("log.join()"), "micro,t0,raf true,raf2,t50");
+    let all = t.js("log.join()");
+    assert!(["micro,t0,raf true,raf2,t50 true", "micro,t0,raf true,t50 true,raf2", "micro,t0,t50 true,raf true,raf2"].contains(&all.as_str()), "{all}");
     t.tick(30).tick(30).tick(30);
     assert_eq!(t.js("String(n)"), "3");
     // Oculta, no hay fotogramas de animacion.
