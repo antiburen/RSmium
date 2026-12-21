@@ -39,6 +39,9 @@ pub struct Runner {
     wait_video_shown: Option<Instant>,
     /// `esperar_video_perdido`: plazo (solo un tope contra cuelgues).
     wait_video_lost: Option<Instant>,
+    /// `esperar_fotogramas_gpu`: fotogramas de video mostrados en la GPU (`gpu_stats`) a los que
+    /// llegar, y plazo (solo un tope contra cuelgues).
+    wait_gpu_frames: Option<(u32, Instant)>,
     /// Videos perdidos por el proceso de GPU (`gpu_stats`) al ejecutar la ultima `gpu_matar`.
     lost_at_kill: u32,
     /// `capturar` a la espera de que la pagina haya pintado en su superficie actual y la ventana
@@ -71,6 +74,7 @@ impl Runner {
             wait_video_gpu: None,
             wait_video_shown: None,
             wait_video_lost: None,
+            wait_gpu_frames: None,
             lost_at_kill: 0,
             wait_capture: None,
             wait_title: None,
@@ -160,6 +164,12 @@ impl Runner {
             }
             self.wait_video_lost = None;
         }
+        if let Some((target, limit)) = self.wait_gpu_frames {
+            if crate::host::media::gpu_stats()[2] < target && now < limit {
+                return false;
+            }
+            self.wait_gpu_frames = None;
+        }
         if let Some(limit) = self.wait_video_shown {
             // Que haya un video en la GPU no quiere decir que ya se vea: falta su primer fotograma
             // decodificado y que la ventana lo presente compuesto (con el equipo cargado, segundos).
@@ -230,6 +240,14 @@ impl Runner {
                     // prueba colgada).
                     let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
                     self.wait_video_lost = Some(now + Duration::from_secs(secs));
+                    return false;
+                }
+                "esperar_fotogramas_gpu" => {
+                    // `esperar_fotogramas_gpu <n> [s]`: hasta que la GPU haya mostrado `n` fotogramas de
+                    // video mas (el tope, 180 s por defecto, solo protege de una prueba colgada).
+                    let n = args.first().and_then(|a| a.parse::<u32>().ok()).unwrap_or(1);
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_gpu_frames = Some((crate::host::media::gpu_stats()[2].saturating_add(n), now + Duration::from_secs(secs)));
                     return false;
                 }
                 "esperar_video_compuesto" => {

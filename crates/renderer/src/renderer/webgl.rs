@@ -41,15 +41,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Lo llama el proceso al arrancar con su canal.
 pub fn install(chan: Arc<Channel>) {
-    let _ = LINK.set(Arc::new(GlLink {
-        chan,
-        slots: Mutex::default(),
-        cv: Condvar::new(),
-        busy: Mutex::new(()),
-        next: AtomicU32::new(0),
-        probe: Mutex::new(None),
-        closed: AtomicBool::new(false),
-    }));
+    let _ = LINK.set(Arc::new(GlLink::new(chan)));
 }
 
 /// Lo llama el hilo lector con cada `ToRenderer::Gl`.
@@ -63,9 +55,7 @@ pub fn deliver(ctx: u32, data: Vec<u8>) {
 /// Lo llama el hilo lector al cortarse el canal: las esperas acaban sin respuesta.
 pub fn disconnected() {
     if let Some(l) = LINK.get() {
-        let _g = lock(&l.slots);
-        l.closed.store(true, Ordering::Release);
-        l.cv.notify_all();
+        l.disconnect();
     }
 }
 
@@ -84,6 +74,25 @@ pub fn link() -> Option<Arc<GlLink>> {
 }
 
 impl GlLink {
+    fn new(chan: Arc<Channel>) -> GlLink {
+        GlLink {
+            chan,
+            slots: Mutex::default(),
+            cv: Condvar::new(),
+            busy: Mutex::new(()),
+            next: AtomicU32::new(0),
+            probe: Mutex::new(None),
+            closed: AtomicBool::new(false),
+        }
+    }
+
+    /// Se corto el canal: las esperas en curso y las siguientes acaban sin respuesta.
+    fn disconnect(&self) {
+        let _g = lock(&self.slots);
+        self.closed.store(true, Ordering::Release);
+        self.cv.notify_all();
+    }
+
     /// Envia y espera la respuesta del contexto `ctx` (`None` si se corto el canal).
     fn ask(&self, page: PageId, doc: DocumentId, ctx: u32, data: Vec<u8>) -> Option<Vec<u8>> {
         let _g = lock(&self.busy);
@@ -168,5 +177,28 @@ impl GlLink {
         let ctx = self.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1).max(1);
         let me = self.clone();
         Box::new(rsm_webapi::RemoteGl::new(Box::new(move |m| me.ask(page, doc, ctx, m.to_vec()))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Una espera de WebGL acaba cuando se corta el canal con el navegador (sin plazo de reloj, es
+    /// lo unico que la termina sin respuesta): si no, el renderer se quedaria colgado para siempre.
+    #[test]
+    fn a_wait_ends_when_the_browser_channel_is_cut() {
+        let (a, _b) = Channel::pair().unwrap();
+        let link = Arc::new(GlLink::new(Arc::new(a)));
+        let l2 = link.clone();
+        let waiter = std::thread::spawn(move || l2.ask(1, 1, 1, vec![1]));
+        // Que este esperando de verdad (enviada la peticion) antes de cortar: lo dice `busy`.
+        while link.busy.try_lock().is_ok() {
+            std::thread::yield_now();
+        }
+        link.disconnect();
+        assert_eq!(waiter.join().unwrap(), None);
+        // Y las siguientes no esperan.
+        assert_eq!(link.ask(1, 1, 2, vec![1]), None);
     }
 }

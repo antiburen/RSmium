@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::windows::io::AsHandle;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 /// Reproductores abiertos a la vez por pagina.
@@ -234,7 +234,14 @@ pub(crate) struct Inner {
     /// Alguna ventana del perfil normal se presenta por el proceso de GPU: solo entonces se
     /// decodifica alli (si no, nadie podria componer esos fotogramas).
     gpu_compositing: AtomicBool,
+    /// Videos HEVC (solo por la GPU) que esperan a que arranque el proceso de GPU para abrirse.
+    /// Esperan lo que dure el arranque, que tiene su propio vigilante por progreso: si acaba sin
+    /// proceso, se les contesta que no.
+    gpu_waiting: Mutex<Vec<GpuWaiting>>,
 }
+
+/// Apertura en la GPU que espera al arranque: reproductor, codec, ancho, alto y configuracion.
+type GpuWaiting = (Weak<Player>, u8, u32, u32, Vec<u8>);
 
 /// Todos los reproductores del navegador.
 pub struct MediaHub {
@@ -533,6 +540,18 @@ impl Inner {
         };
         // HEVC no tiene otra via: se decodifica aunque ahora mismo no se componga por GPU.
         let hevc = codec == rsm_protocol::gpu::VIDEO_CODEC_HEVC;
+        // Con el proceso de GPU arrancando (o relanzandose) aun no se sabe si decodifica HEVC: se
+        // espera a que acabe (ver `poll_gpu`).
+        if hevc
+            && p.gpu_ok
+            && let Some(g) = self.gpu()
+            && g.webgl_available()
+            && !g.running()
+        {
+            g.ensure_started();
+            lock(&self.gpu_waiting).push((Arc::downgrade(p), codec, width, height, config));
+            return;
+        }
         let Some(gpu) = self.gpu().filter(|g| p.gpu_ok && if hevc { g.dxva_hevc() } else { self.gpu_compositing.load(Ordering::Acquire) && g.dxva_h264() })
         else {
             return tell(p, ToMedia::GpuOpened { player: p.key, ok: false });
@@ -616,6 +635,7 @@ impl MediaHub {
                 hidden: Mutex::default(),
                 gpu: Mutex::new(None),
                 gpu_compositing: AtomicBool::new(false),
+                gpu_waiting: Mutex::default(),
             }),
         }
     }
@@ -623,6 +643,27 @@ impl MediaHub {
     /// Proceso de GPU con el que decodificar video (perfil normal).
     pub fn set_gpu(&self, gpu: GpuHost) {
         *lock(&self.inner.gpu) = Some(gpu);
+    }
+
+    /// Abre los videos que esperaban a que arrancara el proceso de GPU, si ya acabo de arrancar
+    /// (bien o mal). Se llama en cada vuelta del bucle del navegador.
+    pub fn poll_gpu(&self) {
+        let mut g = lock(&self.inner.gpu_waiting);
+        if g.is_empty() {
+            return;
+        }
+        let gpu = self.inner.gpu();
+        let starting = gpu.as_ref().is_some_and(|g| g.webgl_available() && !g.running());
+        if starting {
+            return;
+        }
+        let list = std::mem::take(&mut *g);
+        drop(g);
+        for (p, codec, width, height, config) in list {
+            if let Some(p) = p.upgrade().filter(|p| !p.closed()) {
+                self.inner.gpu_open(&p, codec, width, height, config);
+            }
+        }
     }
 
     /// Si alguna ventana se presenta por el proceso de GPU. Al dejar de haberla, los videos que

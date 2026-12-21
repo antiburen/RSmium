@@ -76,6 +76,17 @@ impl Outcome {
         }
         img.width > 100 && colors.len() >= 3
     }
+
+    /// Luz (verde medio de un cuadro de 8x8) en (300, 300) de la captura: dentro del video de
+    /// 640x360 que la pagina pone arriba a la izquierda, debajo de la barra.
+    fn video_luma(&self, name: &str) -> Option<u32> {
+        let data = std::fs::read(self.dir.join(name)).ok()?;
+        let limits = rsm_image::Limits { max_pixels: 1 << 26, max_bytes: 1 << 28, max_dimension: 1 << 14 };
+        let img = rsm_image::decode(&data, &limits).ok()?;
+        let w = img.width as usize;
+        let sum: u32 = (300..308).flat_map(|y| (300..308).map(move |x| (x, y))).map(|(x, y)| u32::from(img.rgba[(y * w + x) * 4 + 1])).sum();
+        Some(sum / 64)
+    }
 }
 
 fn run_app(tag: &str, script: &str, gpu_test: Option<&str>, block: Option<u32>, incognito_too: bool) -> Outcome {
@@ -312,6 +323,13 @@ fn clip() -> Vec<u8> {
     data
 }
 
+/// Con `window.mark` (la posicion del video en un momento dado), para el video cuando ya va 1,2 s
+/// mas alla (en un bucle de 4 s: otro tramo de [`clip`]) y pone el titulo `avanza`.
+const ADVANCE_SCRIPT: &str = "
+const v = document.querySelector('video');
+setInterval(() => { if (typeof window.mark === 'number' && (v.currentTime - window.mark + 4) % 4 > 1.2) { v.pause(); window.mark = undefined; document.title = 'avanza ' + v.currentTime; } }, 50);
+";
+
 /// Servidor local con una pagina que reproduce el video en bucle y en silencio.
 fn video_server(data: Vec<u8>) -> u16 {
     video_server_with(data, "")
@@ -381,7 +399,7 @@ fn video_decodes_on_gpu_and_survives_its_crash() {
         println!("OMITIDA: sin GPU de hardware");
         return;
     }
-    let port = video_server(clip());
+    let port = video_server_with(clip(), ADVANCE_SCRIPT);
     // Sin esperas fijas alrededor de la caida: el relanzamiento y el regreso a la GPU pueden
     // tardar menos de un segundo o varios (proceso nuevo en frio, siguiente fotograma clave, 2 s
     // de margen entre cambios), asi que se espera a cada estado con un plazo.
@@ -397,8 +415,15 @@ gpu gpu.txt
 gpu_matar
 esperar_video_perdido 120
 gpu gpu.txt
-esperar 300
+js { const x = document.querySelector('video'); x.pause(); window.mark = x.currentTime; document.title = 'parado ' + x.currentTime; }
+esperar_titulo parado 120
+titulo titulos.txt
 capturar b.png
+js document.querySelector('video').play()
+esperar_titulo avanza 120
+titulo titulos.txt
+capturar b2.png
+js document.querySelector('video').play()
 esperar_video_gpu 1 180
 esperar 1500
 gpu gpu.txt
@@ -441,8 +466,23 @@ salir
     assert!(counters(&r[3])[3] > counters(&r[2])[3], "tras la caida, deja la GPU: {} -> {}", r[2], r[3]);
     assert!(r[4].contains("videos_gpu 1"), "relanzado, el video vuelve a la GPU: {}", r[4]);
     assert!(counters(&r[4])[2] > counters(&r[3])[2], "de vuelta en la GPU, muestra fotogramas: {} -> {}", r[3], r[4]);
-    for n in ["a.png", "b.png", "c.png"] {
+    for n in ["a.png", "b.png", "b2.png", "c.png"] {
         assert!(o.painted(n), "{n} sin pintar");
+    }
+    // Tras la caida la imagen sigue, vaya por donde vaya (software o la GPU de vuelta): parado en
+    // un punto (b) y otra vez mas de 1,2 s mas alla (b2), la ventana muestra el tramo del clip de
+    // ese instante (cada segundo, otro gris). Un video congelado hasta que vuelva la GPU mostraria
+    // un tramo anterior.
+    let titles = std::fs::read_to_string(o.dir.join("titulos.txt")).unwrap_or_default();
+    let times: Vec<f64> = titles.lines().filter_map(|l| l.split_whitespace().nth(1)?.parse().ok()).collect();
+    assert_eq!(times.len(), 2, "{titles}");
+    for (shot, t) in [("b.png", times[0]), ("b2.png", times[1])] {
+        // Gris del tramo (Y = 64 + 40 k en x = 300, sin color): G = (Y - 16) * 1,164. En el borde
+        // entre tramos, cualquiera de los dos.
+        let expect = |t: f64| ((t.rem_euclid(4.0)).floor() * 40.0 + 48.0) * 1.164;
+        let luma = o.video_luma(shot).map(f64::from);
+        let ok = luma.is_some_and(|l| [t - 0.05, t, t + 0.05].iter().any(|&x| (l - expect(x)).abs() <= 15.0));
+        assert!(ok, "tras la caida, {shot} muestra el instante {t}: luz {luma:?}, {titles}");
     }
 }
 
@@ -730,10 +770,12 @@ fn translucent_page_over_gpu_video_blends_with_the_current_frame() {
     }
     let port = leak_server(clip());
     // Que el video pase a la GPU no es que ya se vea: se espera a que la ventana presente su primer
-    // fotograma compuesto (con el equipo cargado puede tardar mas que la pausa entre capturas).
+    // fotograma compuesto. Entre capturas, en vez de una pausa fija (con el equipo cargado podia
+    // no haber pasado nada), a que la GPU muestre 9 fotogramas mas (unos 300 ms a 30 fps): cada
+    // captura es de otro fotograma.
     let mut script = String::from("esperar_gpu\nesperar_video_gpu 1\nesperar_video_compuesto\n");
     for i in 0..12 {
-        script.push_str(&format!("esperar 300\ncapturar c{i}.png\n"));
+        script.push_str(&format!("esperar_fotogramas_gpu 9\ncapturar c{i}.png\n"));
     }
     script.push_str("gpu gpu.txt\nsalir\n");
     let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-capa", std::process::id()));
@@ -1070,14 +1112,18 @@ fn one_keyframe_clip() -> Vec<u8> {
 
 /// A un cuarto de velocidad, mira el video cada 50 ms desde que se gira: gris del tramo en curso
 /// (o del de al lado), hasta el ultimo tramo y sin saltos del reloj. La pagina no sabe cuando lo gira la prueba: lo ve en
-/// el estilo.
+/// el estilo. Un salto es que el reloj avance mas de 0,3 s por encima de lo que toca por el tiempo
+/// pasado: con el equipo cargado el temporizador de la pagina puede tardar segundos en volver, y
+/// entonces el reloj avanzo con razon.
 const ROTATE_SCRIPT: &str = "
 const v = document.querySelector('video'); v.playbackRate = 0.25; const c = document.createElement('canvas'); c.width = 64; c.height = 36;
 const g = c.getContext('2d', { willReadFrequently: true });
-let good = 0, bad = 0, jumps = 0, last = -1, reached = 0;
+let good = 0, bad = 0, jumps = 0, last = -1, lastAt = 0, reached = 0;
 const timer = setInterval(() => {
   if (!v.style.transform) return;
-  const t = v.currentTime; if (last >= 0 && t - last > 0.3) jumps++; last = t;
+  const t = v.currentTime, at = performance.now();
+  if (last >= 0 && t - last - 0.25 * (at - lastAt) / 1000 > 0.3) jumps++;
+  last = t; lastAt = at;
   // Dos franjas vecinas (4 pixeles cada una en el lienzo): una con el gris del segundo y otra 60 mas.
   g.drawImage(v, 0, 0, 64, 36); const d = g.getImageData(0, 18, 64, 1).data; const a = d[2 * 4 + 1], b = d[6 * 4 + 1];
   const lv = y => ((y - 16) * 298 + 128) >> 8, near = (x, y) => Math.abs(x - lv(y)) <= 14;

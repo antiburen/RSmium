@@ -937,16 +937,12 @@ fn align(a: &mut Audio, start: usize, time: i64, rate: u32, from: i64) {
     a.started = true;
 }
 
-/// Decodificador del flujo `index`: en el proceso de GPU si el navegador lo permite y es H.264,
-/// y si no (o si falla al abrirlo) por software.
-/// Lo que puede esperar un video HEVC a que el proceso de GPU este listo. En frio (primera
-/// ejecucion de un binario, comprobacion de firmas de lo que el controlador inyecta) se han
-/// visto mas de 10 s.
-const HEVC_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
-
 /// Decodificador del flujo `index`. H.264: en el proceso de GPU si el navegador lo permite
-/// (`ready`) y si no por software. HEVC: solo en el proceso de GPU (nunca por software); si aun
-/// no esta listo, se espera un poco a que lo este.
+/// (`ready`) y si no (o si falla al abrirlo) por software. HEVC: solo en el proceso de GPU (nunca
+/// por software), aunque el navegador aun no lo haya permitido: si el proceso de GPU esta
+/// arrancando, el navegador contesta cuando acaba (que si o que no), sin plazo de reloj.
+/// Esperar al proceso de GPU no es un decodificador atascado: como la red, no cuenta para el
+/// vigilante.
 fn open_video(
     demux: &Source,
     index: u32,
@@ -960,22 +956,20 @@ fn open_video(
         (shared, Some((VIDEO_CODEC_HEVC, w, h, config))) => {
             let unsupported = || io::Error::new(io::ErrorKind::Unsupported, "HEVC solo se decodifica por hardware");
             let shared = shared.ok_or_else(unsupported)?;
-            if !ready {
-                // Esperar al proceso de GPU no es un decodificador atascado: como la red, no cuenta
-                // para el vigilante.
-                control.set_blocked(true);
-                let ok = shared.wait_ready(HEVC_READY_TIMEOUT);
-                control.set_blocked(false);
-                if !ok {
-                    return Err(unsupported());
-                }
-            }
-            Remote::open(player, chan.clone(), shared.clone(), VIDEO_CODEC_HEVC, w, h, config).map(VDec::Gpu)
+            control.set_blocked(true);
+            let r = Remote::open(player, chan.clone(), shared.clone(), VIDEO_CODEC_HEVC, w, h, config);
+            control.set_blocked(false);
+            r.map(VDec::Gpu)
         }
-        (Some(shared), Some((codec, w, h, config))) if ready => match Remote::open(player, chan.clone(), shared.clone(), codec, w, h, config) {
-            Ok(r) => Ok(VDec::Gpu(r)),
-            Err(_) => demux.video_decoder(index).map(VDec::Local),
-        },
+        (Some(shared), Some((codec, w, h, config))) if ready => {
+            control.set_blocked(true);
+            let r = Remote::open(player, chan.clone(), shared.clone(), codec, w, h, config);
+            control.set_blocked(false);
+            match r {
+                Ok(r) => Ok(VDec::Gpu(r)),
+                Err(_) => demux.video_decoder(index).map(VDec::Local),
+            }
+        }
         _ => demux.video_decoder(index).map(VDec::Local),
     }
 }

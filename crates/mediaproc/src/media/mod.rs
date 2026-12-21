@@ -145,6 +145,10 @@ struct Handle {
 
 impl Drop for Handle {
     fn drop(&mut self) {
+        // Si su hilo esperaba al proceso de GPU (abrir, vaciar), deja de esperar.
+        if let Some(g) = &self.gpu {
+            g.lost();
+        }
         self.cache.close();
         if let Some(m) = &self.mse {
             m.close();

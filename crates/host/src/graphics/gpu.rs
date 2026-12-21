@@ -21,7 +21,7 @@ use rsm_sys::gpu::SurfaceView;
 use rsm_sys::ipc::{AsyncChannel, SharedAccess, SharedMemory};
 use rsm_sys::sandbox::{self, SandboxedProcess};
 use rsm_sys::window::{Rect as SRect, Window};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::os::windows::io::AsHandle;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -42,6 +42,10 @@ const START_LIMIT: Duration = Duration::from_secs(180);
 const START_PROGRESS: Duration = Duration::from_millis(20);
 /// Lo que se espera a una superficie antes de dejar de esperarla (sin bloquear la interfaz).
 const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
+/// Superficies pedidas que se dejaron de esperar y cuya respuesta aun no llego.
+const MAX_ABANDONED: usize = 64;
+/// Latidos sin contestar que se recuerdan (pasado el plazo de [`HANG_TIMEOUT`] el proceso muere).
+const MAX_PINGS: usize = 64;
 /// Lo que la interfaz espera a que se suba un fotograma. Pasado este tiempo la ventana vuelve a
 /// GDI en el acto (el latido decide aparte si el proceso esta colgado): como mucho un instante
 /// sin pintar.
@@ -115,6 +119,164 @@ pub fn driver_text(v: u64) -> String {
 /// GPU muere, cada contexto abierto recibe una respuesta de contexto perdido.
 pub type GlSink = Arc<dyn Fn(u32, Vec<u8>) + Send + Sync>;
 
+/// Un contexto WebGL en el proceso de GPU: a quien van sus respuestas (`None` si ya se cerro) y
+/// cuantas faltan.
+struct GlCtx {
+    sink: Option<GlSink>,
+    pending: u32,
+}
+
+/// Respuestas que debe el proceso de GPU: las de WebGL y las de video que alguien espera (abrir un
+/// decodificador, vaciarlo). El proceso atiende sus mensajes uno tras otro en un solo hilo y
+/// contesta cada una en el acto: las de WebGL llegan en el orden de las peticiones, y un latido
+/// contestado despues de una peticion la tiene ya contestada. Asi, sin plazos de reloj, se ve el
+/// proceso que deja a alguien esperando para siempre (un renderer, un reproductor) mientras
+/// contesta a los demas o al latido.
+#[derive(Default)]
+struct GlTable {
+    ctxs: HashMap<u32, GlCtx>,
+    /// Contexto de cada peticion en camino, en el orden en que se enviaron.
+    order: VecDeque<u32>,
+    /// Peticiones enviadas y respuestas recibidas desde que arranco el proceso.
+    sent: u64,
+    answered: u64,
+    /// Latidos en camino: su numero y las peticiones (de WebGL y de video) enviadas antes que el.
+    pings: VecDeque<(u32, u64, u64)>,
+    /// Flujos de video: si estan abiertos en el proceso y su generacion, aperturas y vaciados con
+    /// respuesta pendiente, y cuantas respuestas de video se pidieron y llegaron.
+    streams: HashMap<u32, VideoState>,
+    video_sent: u64,
+    video_answered: u64,
+}
+
+#[derive(Default)]
+struct VideoState {
+    open: bool,
+    generation: u32,
+    opening: u32,
+    draining: u32,
+}
+
+impl GlTable {
+    /// Anota una peticion para `context` (con `sink` como destino de su respuesta).
+    fn ask(&mut self, context: u32, sink: GlSink) {
+        let c = self.ctxs.entry(context).or_insert(GlCtx { sink: None, pending: 0 });
+        c.sink = Some(sink);
+        c.pending += 1;
+        self.order.push_back(context);
+        self.sent += 1;
+    }
+
+    /// Cierra `context`: sus respuestas en camino se descartaran. Falso si no estaba abierto.
+    fn close(&mut self, context: u32) -> bool {
+        match self.ctxs.get_mut(&context) {
+            Some(c) if c.sink.is_some() => {
+                c.sink = None;
+                if c.pending == 0 {
+                    self.ctxs.remove(&context);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Respuesta para `context`: `Ok(Some(destino))`, `Ok(None)` si el contexto ya se cerro (se
+    /// descarta) o `Err` si no es la respuesta que tocaba (nadie la pidio, o se salto otra).
+    fn reply(&mut self, context: u32) -> Result<Option<GlSink>, &'static str> {
+        match self.order.front() {
+            Some(&c) if c == context => {}
+            Some(_) => return Err("respuesta de WebGL fuera de orden"),
+            None => return Err("respuesta de WebGL que nadie pidio"),
+        }
+        self.order.pop_front();
+        self.answered += 1;
+        let Some(c) = self.ctxs.get_mut(&context) else { return Ok(None) };
+        c.pending = c.pending.saturating_sub(1);
+        let sink = c.sink.clone();
+        if sink.is_none() && c.pending == 0 {
+            self.ctxs.remove(&context);
+        }
+        Ok(sink)
+    }
+
+    /// Anota un latido enviado ahora.
+    fn ping(&mut self, seq: u32) {
+        if self.pings.len() >= MAX_PINGS {
+            self.pings.pop_front();
+        }
+        self.pings.push_back((seq, self.sent, self.video_sent));
+    }
+
+    /// Llego la respuesta al latido `seq`: falso si deja atras una peticion sin contestar.
+    fn pong(&mut self, seq: u32) -> bool {
+        while let Some((s, sent, video)) = self.pings.pop_front() {
+            if s == seq {
+                return self.answered >= sent && self.video_answered >= video;
+            }
+        }
+        true
+    }
+
+    /// Orden de video que se va a enviar: anota la respuesta que se le debe, si se le debe una.
+    fn video_order(&mut self, m: &ToGpu) {
+        match m {
+            ToGpu::VideoOpen { stream, .. } => {
+                let s = self.streams.entry(*stream).or_default();
+                (s.open, s.generation) = (false, 0);
+                s.opening += 1;
+                self.video_sent += 1;
+            }
+            ToGpu::VideoFlush { stream, generation } => {
+                if let Some(s) = self.streams.get_mut(stream) {
+                    s.generation = *generation;
+                }
+            }
+            // Solo contesta si el flujo esta abierto alli y es su generacion.
+            ToGpu::VideoDrain { stream, generation } => {
+                if let Some(s) = self.streams.get_mut(stream)
+                    && s.open
+                    && s.generation == *generation
+                {
+                    s.draining += 1;
+                    self.video_sent += 1;
+                }
+            }
+            ToGpu::VideoClose { stream } => {
+                if let Some(s) = self.streams.get_mut(stream) {
+                    s.open = false;
+                }
+            }
+            _ => {}
+        }
+        self.streams.retain(|_, s| s.open || s.opening > 0 || s.draining > 0);
+    }
+
+    /// Respuesta de video recibida: se descuenta si se debia.
+    fn video_reply(&mut self, m: &FromGpu) {
+        match m {
+            FromGpu::VideoOpened { stream, ok, .. } => {
+                if let Some(s) = self.streams.get_mut(stream)
+                    && s.opening > 0
+                {
+                    s.opening -= 1;
+                    s.open = *ok && s.opening == 0;
+                    self.video_answered += 1;
+                }
+            }
+            FromGpu::VideoDrained { stream, .. } => {
+                if let Some(s) = self.streams.get_mut(stream)
+                    && s.draining > 0
+                {
+                    s.draining -= 1;
+                    self.video_answered += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Video de un reproductor que el proceso de GPU decodifica (ver [`GpuHost::set_video_sink`]).
 pub type VideoSink = Arc<dyn Fn(FromGpu) + Send + Sync>;
 
@@ -125,13 +287,16 @@ pub(crate) struct Proc {
     last_pong: Mutex<Instant>,
     /// Superficies pedidas y aun sin respuesta, y las que ya tienen handle.
     asked: Mutex<HashSet<u32>>,
+    /// Pedidas que la ventana dejo de esperar: su respuesta aun llegara (el proceso contesta en
+    /// orden) y se descarta. Acotado por [`MAX_ABANDONED`].
+    abandoned: Mutex<HashSet<u32>>,
     ready: Mutex<HashMap<u32, u64>>,
     presented: Mutex<HashMap<u32, u32>>,
     cv: Condvar,
     /// Flujos de video abiertos y a quien van sus mensajes.
     videos: Mutex<HashMap<u32, VideoSink>>,
-    /// Contextos WebGL abiertos y a quien van sus respuestas.
-    gl: Mutex<HashMap<u32, GlSink>>,
+    /// Contextos WebGL abiertos, y los cerrados que aun esperan respuestas en camino.
+    gl: Mutex<GlTable>,
 }
 
 impl Proc {
@@ -275,15 +440,24 @@ impl GpuHost {
     /// hay proceso de GPU (el contexto se da por perdido).
     pub fn gl_send(&self, context: u32, data: Vec<u8>, sink: GlSink) -> bool {
         let Some(p) = self.process() else { return false };
-        lock(&p.gl).insert(context, sink);
+        if data.is_empty() {
+            // Sin datos seria el cierre, que no tiene respuesta: no es una peticion. El contexto
+            // se cierra y se da por perdido.
+            self.gl_close(context);
+            return false;
+        }
+        // Anotar y enviar a la vez: el orden de la tabla es el del canal.
+        let mut g = lock(&p.gl);
+        g.ask(context, sink);
         p.send(&ToGpu::GlCommands { context, data: Bytes(data) })
     }
 
-    /// Cierra un contexto WebGL (la pagina se fue).
+    /// Cierra un contexto WebGL (la pagina se fue). Las respuestas que aun esten en camino se
+    /// descartan al llegar; hasta entonces se recuerda cuantas faltan.
     pub fn gl_close(&self, context: u32) {
-        if let Some(p) = self.process()
-            && lock(&p.gl).remove(&context).is_some()
-        {
+        let Some(p) = self.process() else { return };
+        let closed = lock(&p.gl).close(context);
+        if closed {
             p.send(&ToGpu::GlCommands { context, data: Bytes(Vec::new()) });
         }
     }
@@ -292,7 +466,11 @@ impl GpuHost {
     pub fn open_video(&self, stream: u32, codec: u8, width: u32, height: u32, config: Vec<u8>, sink: VideoSink) -> bool {
         let Some(p) = self.process() else { return false };
         lock(&p.videos).insert(stream, sink);
-        p.send(&ToGpu::VideoOpen { stream, codec, width, height, config: Bytes(config) })
+        let m = ToGpu::VideoOpen { stream, codec, width, height, config: Bytes(config) };
+        // Anotar y enviar a la vez: el orden de la cuenta es el del canal.
+        let mut g = lock(&p.gl);
+        g.video_order(&m);
+        p.send(&m)
     }
 
     /// Orden de video para un flujo abierto con [`Self::open_video`].
@@ -301,6 +479,8 @@ impl GpuHost {
         if let ToGpu::VideoClose { stream } = &m {
             lock(&p.videos).remove(stream);
         }
+        let mut g = lock(&p.gl);
+        g.video_order(&m);
         p.send(&m)
     }
 }
@@ -459,11 +639,12 @@ impl Inner {
             dead: AtomicBool::new(false),
             last_pong: Mutex::new(Instant::now()),
             asked: Mutex::new(HashSet::new()),
+            abandoned: Mutex::new(HashSet::new()),
             ready: Mutex::new(HashMap::new()),
             presented: Mutex::new(HashMap::new()),
             cv: Condvar::new(),
             videos: Mutex::new(HashMap::new()),
-            gl: Mutex::new(HashMap::new()),
+            gl: Mutex::new(GlTable::default()),
         });
         *lock(&slot) = Some(Arc::downgrade(&p));
         self.heartbeat(&p);
@@ -485,6 +666,8 @@ impl Inner {
                     return;
                 }
                 seq = seq.wrapping_add(1);
+                let mut g = lock(&p.gl);
+                g.ping(seq);
                 p.send(&ToGpu::Ping { seq });
             }
         });
@@ -492,9 +675,19 @@ impl Inner {
 
     fn on_message(self: &Arc<Self>, p: &Arc<Proc>, m: FromGpu) {
         match m {
-            FromGpu::Pong { .. } => *lock(&p.last_pong) = Instant::now(),
+            FromGpu::Pong { seq } => {
+                *lock(&p.last_pong) = Instant::now();
+                let in_order = lock(&p.gl).pong(seq);
+                if !in_order {
+                    self.gone(p, "deja sin respuesta a WebGL");
+                }
+            }
             FromGpu::SurfaceReady { surface, handle } => {
                 if !lock(&p.asked).remove(&surface) {
+                    // Una que se dejo de esperar (el proceso iba lento): ya se pidio destruirla.
+                    if lock(&p.abandoned).remove(&surface) {
+                        return;
+                    }
                     return self.gone(p, "superficie que no se pidio");
                 }
                 lock(&p.ready).insert(surface, handle);
@@ -515,6 +708,7 @@ impl Inner {
                     | FromGpu::VideoDrained { stream, .. } => *stream,
                     _ => return,
                 };
+                lock(&p.gl).video_reply(&m);
                 let sink = lock(&p.videos).get(&stream).cloned();
                 // Un flujo cerrado puede tener mensajes en camino; uno que nunca existio no.
                 if let Some(sink) = sink {
@@ -522,11 +716,13 @@ impl Inner {
                 }
             }
             FromGpu::GlReply { context, data } => {
-                let sink = lock(&p.gl).get(&context).cloned();
-                match sink {
-                    Some(s) => s(context, data.0),
-                    // Un contexto que el navegador nunca abrio: el proceso de GPU miente.
-                    None => self.gone(p, "respuesta de WebGL de un contexto desconocido"),
+                // La de un contexto cerrado entre medias se descarta; una que no toca (nadie la
+                // pidio, o se salta otra) es que el proceso de GPU miente.
+                let delivery = lock(&p.gl).reply(context);
+                match delivery {
+                    Ok(Some(s)) => s(context, data.0),
+                    Ok(None) => {}
+                    Err(why) => self.gone(p, why),
                 }
             }
             FromGpu::Hello { .. } | FromGpu::Info { .. } => self.gone(p, "saludo repetido"),
@@ -545,7 +741,7 @@ impl Inner {
         for s in sinks {
             s(FromGpu::VideoError { stream: 0, message: "proceso de GPU terminado".into() });
         }
-        let gl: Vec<(u32, GlSink)> = lock(&p.gl).drain().collect();
+        let gl: Vec<(u32, GlSink)> = std::mem::take(&mut *lock(&p.gl)).ctxs.into_iter().filter_map(|(c, x)| x.sink.map(|s| (c, s))).collect();
         let lost = rsm_webgl::gl::remote::Reply::Lost.encode();
         for (c, s) in gl {
             s(c, lost.clone());
@@ -679,7 +875,22 @@ impl Drop for GpuPending {
     fn drop(&mut self) {
         // Si nunca llego a usarse, que el proceso de GPU la suelte (si ya se convirtio en
         // ventana, el id sigue vivo en ella y esta orden llegaria antes: no se manda).
-        if lock(&self.proc.asked).remove(&self.id) {
+        // Si aun no habia llegado, su respuesta llegara antes que esta orden y se descarta; si
+        // llego sin que se recogiera, tambien se suelta.
+        let unanswered = lock(&self.proc.asked).remove(&self.id);
+        if unanswered {
+            let too_many = {
+                let mut a = lock(&self.proc.abandoned);
+                a.insert(self.id);
+                a.len() > MAX_ABANDONED
+            };
+            if too_many {
+                // Tantas sin respuesta: no es un proceso lento, es uno que no crea superficies.
+                self.host.gone(&self.proc, "no entrega superficies");
+                return;
+            }
+        }
+        if unanswered || lock(&self.proc.ready).remove(&self.id).is_some() {
             self.proc.send(&ToGpu::DestroySurface { surface: self.id });
         }
     }
@@ -816,5 +1027,103 @@ mod tests {
         assert!(blocked(&list, 0x1002, 7, u64::MAX));
         assert!(!blocked(BLOCKLIST, 0x10DE, 0x1F08, 0));
         assert_eq!(driver_text(0x0020_0000_0010_0863), "32.0.16.2147");
+    }
+
+    fn sink() -> GlSink {
+        Arc::new(|_, _| {})
+    }
+
+    /// Hostil: se pide y se cierra el contexto en el acto. Su respuesta, que llega despues, se
+    /// descarta (antes se tomaba por una mentira del proceso de GPU y lo mataba).
+    #[test]
+    fn replies_of_closed_contexts_are_dropped() {
+        let mut t = GlTable::default();
+        t.ask(7, sink());
+        assert!(t.close(7));
+        assert!(!t.close(7), "cerrar dos veces no manda dos cierres");
+        assert!(matches!(t.reply(7), Ok(None)));
+        assert!(t.ctxs.is_empty() && t.order.is_empty(), "nada queda de el");
+        // Despues, una respuesta mas para ese contexto ya no la pidio nadie.
+        assert!(t.reply(7).is_err());
+    }
+
+    /// Un proceso que contesta lo que nadie pidio, o se salta una peticion, miente.
+    #[test]
+    fn replies_out_of_order_or_unasked_are_violations() {
+        let mut t = GlTable::default();
+        assert!(t.reply(1).is_err(), "contexto que nunca se abrio");
+        t.ask(1, sink());
+        t.ask(2, sink());
+        assert!(t.reply(2).is_err(), "se salta la de 1");
+        let mut t = GlTable::default();
+        t.ask(1, sink());
+        t.ask(2, sink());
+        t.ask(1, sink());
+        assert!(matches!(t.reply(1), Ok(Some(_))));
+        assert!(matches!(t.reply(2), Ok(Some(_))));
+        assert!(matches!(t.reply(1), Ok(Some(_))));
+        assert!(t.reply(1).is_err(), "mas respuestas que peticiones");
+    }
+
+    /// Un proceso que contesta al latido pero no a una peticion anterior deja a su renderer
+    /// esperando para siempre: se ve sin reloj, por el orden.
+    #[test]
+    fn a_pong_that_skips_a_gl_request_is_a_violation() {
+        let mut t = GlTable::default();
+        t.ping(1);
+        assert!(t.pong(1), "sin nada en camino");
+        t.ask(3, sink());
+        t.ping(2);
+        t.ask(4, sink());
+        t.ping(3);
+        assert!(t.reply(3).is_ok());
+        assert!(t.pong(2), "la peticion anterior al latido 2 ya tenia respuesta");
+        assert!(!t.pong(3), "la de 4, anterior al latido 3, sigue sin respuesta");
+        // Contestada tambien por un contexto cerrado: la respuesta descartada cuenta.
+        let mut t = GlTable::default();
+        t.ask(5, sink());
+        t.close(5);
+        t.ping(1);
+        assert!(t.reply(5).is_ok());
+        assert!(t.pong(1));
+    }
+
+    /// Lo mismo con el video: abrir siempre se contesta y vaciar un flujo abierto de su generacion
+    /// tambien; un latido contestado por delante deja al reproductor esperando para siempre.
+    #[test]
+    fn a_pong_that_skips_a_video_answer_is_a_violation() {
+        let open = |stream| ToGpu::VideoOpen { stream, codec: 1, width: 2, height: 2, config: Bytes(Vec::new()) };
+        let opened = |stream, ok| FromGpu::VideoOpened { stream, ok, message: String::new() };
+        let mut t = GlTable::default();
+        t.video_order(&open(1));
+        t.ping(1);
+        assert!(!t.pong(1), "apertura sin contestar");
+        t.video_reply(&opened(1, true));
+        t.ping(2);
+        assert!(t.pong(2));
+        // Vaciado de la generacion actual: se debe.
+        t.video_order(&ToGpu::VideoFlush { stream: 1, generation: 3 });
+        t.video_order(&ToGpu::VideoDrain { stream: 1, generation: 3 });
+        t.ping(3);
+        assert!(!t.pong(3), "vaciado sin contestar");
+        t.video_reply(&FromGpu::VideoDrained { stream: 1, generation: 3 });
+        t.ping(4);
+        assert!(t.pong(4));
+        // De otra generacion, de un flujo que no abrio o ya cerrado: el proceso no contesta y no se
+        // le pide.
+        t.video_order(&ToGpu::VideoDrain { stream: 1, generation: 2 });
+        t.video_order(&open(2));
+        t.video_reply(&opened(2, false));
+        t.video_order(&ToGpu::VideoDrain { stream: 2, generation: 0 });
+        t.video_order(&ToGpu::VideoClose { stream: 1 });
+        t.video_order(&ToGpu::VideoDrain { stream: 1, generation: 3 });
+        t.ping(5);
+        assert!(t.pong(5));
+        assert!(t.streams.is_empty(), "nada queda de los cerrados");
+        // Una respuesta que nadie pidio no salda una que se debe.
+        t.video_order(&open(3));
+        t.video_reply(&opened(4, true));
+        t.ping(6);
+        assert!(!t.pong(6));
     }
 }

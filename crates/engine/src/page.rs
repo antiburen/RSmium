@@ -16,7 +16,7 @@ use crate::host::*;
 use crate::images::looks_like_svg;
 use crate::input::InputState;
 use crate::limits::*;
-use crate::script::Script;
+use crate::script::{DocTime, Script};
 use crate::svg;
 use crate::util::{self, collapse, trim};
 use crate::view::{Env, SheetSlot, View, allowed};
@@ -177,7 +177,7 @@ pub(crate) struct Doc {
     /// El compositor movio el documento desde el ultimo `tick`.
     moved: bool,
     pub caret_at: Instant,
-    pub(crate) ahead: Duration,
+    pub(crate) clock: DocTime,
     /// Analisis especulativo del HTML que el parser aun no ha alcanzado (ver `preload`).
     scanner: Option<crate::preload::Scanner>,
     /// Base que fijaria un `<base>` visto por el escaner.
@@ -227,8 +227,10 @@ pub struct Commit {
 /// Una pagina: como mucho un documento a la vez.
 pub struct Page {
     env: Env,
-    /// Adelanto del reloj que dicta `tick` sobre el del sistema.
-    ahead: Duration,
+    /// Reloj que dicta `tick` (adelantado sobre el del sistema, o el manual).
+    clock: DocTime,
+    /// Reloj manual ([`Self::set_manual_clock`]).
+    manual: bool,
     /// Enlaces que el anfitrion da por visitados para los documentos siguientes.
     visited: Rc<std::collections::HashSet<String>>,
     /// La pagina es un marco dentro de otra.
@@ -285,7 +287,7 @@ impl Page {
             video_overlay: false,
             screen: None,
         };
-        Page { env, ahead: Duration::ZERO, visited: Rc::default(), frame: None, doc: None, laid: None }
+        Page { env, clock: DocTime::default(), manual: false, visited: Rc::default(), frame: None, doc: None, laid: None }
     }
 
     /// La pagina es un marco dentro de otra: vale para los documentos que se carguen a partir
@@ -384,7 +386,7 @@ impl Page {
     pub fn load_document(&mut self, host: &mut dyn Host, head: &ResponseHead, script: Option<ScriptOptions>) {
         self.unload_document(host);
         host.set_cursor(Cursor::Arrow);
-        let mut d = Doc::new(self.env.clone(), head, script, None, self.ahead, self.frame.clone());
+        let mut d = Doc::new(self.env.clone(), head, script, None, self.clock, self.frame.clone());
         d.visited = self.visited.clone();
         self.doc = Some(d);
         let d = self.doc.as_mut().expect("recien creado");
@@ -408,7 +410,7 @@ impl Page {
         d.cancel_all(host);
         d.media_close(host);
         d.detach_all_frames(host);
-        let mut n = Doc::new(self.env.clone(), &head, script, Some(enc), self.ahead, self.frame.clone());
+        let mut n = Doc::new(self.env.clone(), &head, script, Some(enc), self.clock, self.frame.clone());
         n.visited = self.visited.clone();
         n.begin(host, &head);
         n.data(host, &raw);
@@ -689,12 +691,23 @@ impl Page {
         self.sync(host);
     }
 
+    /// Reloj manual (pruebas): el documento ve solo el tiempo que marca cada `tick`, empezando en
+    /// `now`; entre dos `tick` no pasa, por mucho que tarde la maquina. Sin el, el reloj del
+    /// documento es el del sistema (adelantado lo que diga `tick`).
+    pub fn set_manual_clock(&mut self, now: Instant) {
+        self.manual = true;
+        self.clock = DocTime::fixed(now);
+        if let Some(d) = self.doc.as_mut() {
+            d.clock = self.clock;
+        }
+    }
+
     /// Temporizadores, animaciones y trabajo terminado en otros hilos. Devuelve cuando quiere
     /// la siguiente llamada.
     pub fn tick(&mut self, host: &mut dyn Host, now: Instant) -> Option<Instant> {
-        self.ahead = now.saturating_duration_since(Instant::now());
+        self.clock = if self.manual { DocTime::fixed(now) } else { DocTime::ahead(now.saturating_duration_since(Instant::now())) };
         let d = self.doc.as_mut()?;
-        d.ahead = self.ahead;
+        d.clock = self.clock;
         let next = d.tick(host, now);
         self.sync(host);
         next
@@ -899,7 +912,7 @@ pub(crate) const BASE_URI: &[&str] = &["base-uri"];
 pub(crate) const FORM_ACTION: &[&str] = &["form-action"];
 
 impl Doc {
-    fn new(mut env: Env, head: &ResponseHead, script: Option<ScriptOptions>, forced: Option<Encoding>, ahead: Duration, frame: Option<FrameOptions>) -> Doc {
+    fn new(mut env: Env, head: &ResponseHead, script: Option<ScriptOptions>, forced: Option<Encoding>, clock: DocTime, frame: Option<FrameOptions>) -> Doc {
         let url = Url::parse(&head.url).or_else(|_| Url::parse("about:blank")).expect("about:blank es valida");
         let mime = head.mime();
         let kind = match &*mime {
@@ -923,7 +936,7 @@ impl Doc {
                 _ => Parser::new(opts),
             }
         };
-        let now = Instant::now() + ahead;
+        let now = clock.now();
         let csp: Vec<String> = head.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-security-policy")).map(|h| h.1.clone()).collect();
         let csp_report_only: Vec<String> =
             head.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-security-policy-report-only")).map(|h| h.1.clone()).collect();
@@ -939,7 +952,7 @@ impl Doc {
                 parser(true),
                 (&url, content_type, charset.as_deref().unwrap_or("UTF-8")),
                 csp.clone(),
-                (now, ahead),
+                (now, clock),
                 frame.as_ref(),
                 (env.waker.clone(), env.fonts.clone()),
             )
@@ -956,7 +969,7 @@ impl Doc {
         };
         env.scripting = dom.scripted();
         Doc {
-            ahead,
+            clock,
             script_options: script,
             frames: Default::default(),
             frame,
@@ -1038,7 +1051,7 @@ impl Doc {
 
     /// Instante actual segun el reloj que marca `tick`.
     pub fn now(&self) -> Instant {
-        Instant::now() + self.ahead
+        self.clock.now()
     }
 
     fn begin(&mut self, host: &mut dyn Host, head: &ResponseHead) {

@@ -9,7 +9,8 @@ fn wait_title(t: &mut Test, want: &str) {
     while t.host.titles.last().map(String::as_str) != Some(want) {
         assert!(Instant::now() < end, "titulos {:?}, consola {:?}", t.host.titles, t.host.console);
         t.serve();
-        t.tick(0);
+        // Reloj manual: la pagina ve pasar 2 ms en cada vuelta (sus temporizadores avanzan).
+        t.tick(2);
         std::thread::sleep(Duration::from_millis(2));
     }
 }

@@ -56,6 +56,7 @@ Page:: fn scrolled(&mut self, host: &mut dyn Host, to: (f32, f32), serial: u32)
 Page:: fn selected_text(&self) -> String
 Page:: fn set_dark(&mut self, host: &mut dyn Host, dark: bool)
 Page:: fn set_frame(&mut self, frame: FrameOptions)
+Page:: fn set_manual_clock(&mut self, now: Instant)
 Page:: fn set_media_formats(&mut self, formats: rsm_media::mime::Formats)
 Page:: fn set_reduced_motion(&mut self, host: &mut dyn Host, reduced: bool)
 Page:: fn set_rendered(&mut self, host: &mut dyn Host, rendered: bool)

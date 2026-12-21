@@ -53,6 +53,7 @@ pub(crate) fn thread_main(init: Init) {
         time_origin: init.time_origin,
         origin: init.origin,
         canvas_noise: init.canvas_noise,
+        budget_clock: init.budget_clock,
         ..crate::WindowOptions::default()
     };
     // Las redirecciones del script principal cumplen el `worker-src` de quien lo creo.

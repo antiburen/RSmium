@@ -542,6 +542,8 @@ impl App {
         // El video solo se decodifica en la GPU mientras una ventana normal la usa para presentar.
         let composing = self.windows.iter().any(|w| !w.incognito && w.gpu.is_some());
         self.s.procs.media.set_gpu_compositing(composing);
+        // Los videos HEVC que esperaban a que arrancara el proceso de GPU.
+        self.s.procs.media.poll_gpu();
         // Si cambia lo que decodifica el proceso de GPU, los renderers lo saben (canPlayType).
         let hevc = self.s.procs.gpu.dxva_hevc();
         if self.s.gpu_hevc != hevc {

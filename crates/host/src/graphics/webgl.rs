@@ -14,8 +14,10 @@ use rsm_webgl::gl::remote::{Reply, Request, VIDEO_PIXELS_CTX};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-/// Mensajes en espera de que arranque el proceso de GPU.
+/// Mensajes en espera de que arranque el proceso de GPU, en total y de cada renderer (uno solo
+/// no llena la cola de todos: cada contexto espera su respuesta antes de mandar otro mensaje).
 const MAX_WAITING: usize = 256;
+const MAX_WAITING_PER_RENDERER: usize = 64;
 
 /// Contextos WebGL abiertos a la vez por pagina.
 pub const MAX_GL_PER_PAGE: usize = 16;
@@ -52,6 +54,11 @@ impl GlRoutes {
     /// La pagina tiene una lectura de fotograma de video sin contestar.
     fn video_read_pending(&self, host: u32, page: PageId) -> bool {
         self.by_gid.values().any(|c| c.host == host && c.page == page && c.video_pending)
+    }
+
+    /// No cabe otro mensaje de `host` en la espera del arranque.
+    fn waiting_full(&self, host: u32) -> bool {
+        self.waiting.len() >= MAX_WAITING || self.waiting.iter().filter(|w| w.0 == host).count() >= MAX_WAITING_PER_RENDERER
     }
 }
 
@@ -101,7 +108,7 @@ impl Processes {
         }
         // Proceso de GPU arrancando (incognito, o relanzandose): el mensaje espera.
         if gpu.webgl_available() && !gpu.running() {
-            if self.gl.waiting.len() >= MAX_WAITING {
+            if self.gl.waiting_full(host) {
                 self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) });
                 return;
             }
@@ -275,5 +282,26 @@ mod tests {
         assert!(!r.video_read_pending(1, 20) && !r.video_read_pending(2, 10));
         r.by_gid.get_mut(&1).unwrap().video_pending = true;
         assert!(r.video_read_pending(1, 10));
+    }
+
+    /// Un renderer no llena la espera del arranque de todos: tiene su cupo, y los demas el suyo.
+    #[test]
+    fn one_renderer_cannot_fill_the_startup_queue() {
+        let mut r = GlRoutes::default();
+        let page: PageId = 1;
+        for i in 0..MAX_WAITING_PER_RENDERER {
+            assert!(!r.waiting_full(1));
+            r.waiting.push((1, page, i as u32 + 1, vec![0]));
+        }
+        assert!(r.waiting_full(1));
+        assert!(!r.waiting_full(2));
+        let mut h = 2;
+        while r.waiting.len() < MAX_WAITING {
+            if r.waiting.iter().filter(|w| w.0 == h).count() == MAX_WAITING_PER_RENDERER {
+                h += 1;
+            }
+            r.waiting.push((h, page, 1, vec![0]));
+        }
+        assert!(r.waiting_full(99), "la cola total sigue acotada");
     }
 }

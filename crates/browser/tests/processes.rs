@@ -408,6 +408,55 @@ fn hostile_main() -> ! {
             send(&report(format!("respuestas {}", got.join(" "))));
             send(&report("terminado".into()));
         }
+        // WebGL espera cada respuesta: toda orden la recibe, aunque no haya a quien mandarla.
+        // Primero, sin sondeo previo, con el proceso de GPU (el de incognito) aun sin lanzar: se
+        // lanza y contesta. Despues, una para una pagina ya cerrada y otra para un documento
+        // retirado: contexto perdido, no silencio (el renderer se quedaria esperando siempre).
+        "gl_sin_respuesta" => {
+            use rsm_webgl::gl::remote::Request;
+            // Lo que va llegando: la otra pagina (que abre la prueba en este renderer), su
+            // documento, si ya se cerro la primera, y la respuesta de cada contexto.
+            #[derive(Default)]
+            struct Seen {
+                other: u32,
+                other_doc: u64,
+                closed: bool,
+                replies: std::collections::HashMap<u32, Vec<u8>>,
+            }
+            let step = |s: &mut Seen| -> bool {
+                let Ok(b) = chan.recv() else { return false };
+                match ToRenderer::decode(&b) {
+                    Ok(ToRenderer::Gl { ctx, data }) => {
+                        s.replies.insert(ctx, data.0);
+                    }
+                    Ok(ToRenderer::CreatePage { page: p, .. }) => s.other = p,
+                    Ok(ToRenderer::LoadDocument { page: p, doc: d, .. }) if p == s.other => s.other_doc = d,
+                    Ok(ToRenderer::ClosePage { page: p }) if p == page => s.closed = true,
+                    _ => {}
+                }
+                true
+            };
+            let cmd = || rsm_protocol::Bytes(Request::Commands(Vec::new()).encode());
+            let mut s = Seen::default();
+            send(&ToBrowser::Gl { page, doc, ctx: 1, data: cmd() });
+            while !s.replies.contains_key(&1) && step(&mut s) {}
+            while (s.other_doc == 0 || !s.closed) && step(&mut s) {}
+            send(&ToBrowser::Gl { page, doc, ctx: 2, data: cmd() });
+            while !s.replies.contains_key(&2) && step(&mut s) {}
+            send(&ToBrowser::Gl { page: s.other, doc: s.other_doc - 1, ctx: 3, data: cmd() });
+            while !s.replies.contains_key(&3) && step(&mut s) {}
+            use rsm_webgl::gl::remote::Reply;
+            let n = |c: u32| match s.replies.get(&c).map(|d| Reply::decode(d)) {
+                Some(Ok(Reply::Ok)) => "bien",
+                Some(Ok(Reply::Lost)) => "perdido",
+                Some(_) => "otra",
+                None => "ninguna",
+            };
+            let (other, other_doc) = (s.other, s.other_doc);
+            let log = |message: String| ToBrowser::Console { page: other, doc: other_doc, level: ConsoleLevel::Log, message, source: String::new(), line: 0 };
+            send(&log(format!("respuestas {} {} {}", n(1), n(2), n(3))));
+            send(&log("terminado".into()));
+        }
         // Ultimas escrituras de un documento retirado. Con `?pagina=P&doc=D` en la URL hace de
         // otro renderer que intenta usar la ventana del documento retirado de la pagina P.
         "retirado" => {
@@ -764,6 +813,37 @@ fn video_requests_wait_for_the_gpu_without_killing_the_renderer() {
     assert!(joined.contains("respuestas 0:1 1:1 4294967295:1"), "{joined}");
     assert!(p.violations.is_empty(), "{:?}", p.violations);
     p.close_page(page);
+}
+
+/// Toda orden de WebGL recibe respuesta: sin sondeo previo con el proceso de GPU sin lanzar (se
+/// lanza), de una pagina cerrada y de un documento retirado (contexto perdido). Sin respuesta, el
+/// renderer se quedaria esperando para siempre.
+#[test]
+fn every_gl_message_gets_an_answer() {
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "gl_sin_respuesta".into())]);
+    let (first, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
+    // La primera respuesta llega con el proceso de GPU ya lanzado (o sin el, si no hay GPU).
+    let end = Instant::now() + Duration::from_secs(240);
+    while Instant::now() < end && !p.gpu_incognito.running() && p.gpu_incognito.webgl_available() {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    // Mismo sitio: misma clave de proceso, el mismo renderer.
+    let (second, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/otra"));
+    p.close_page(first);
+    let end = Instant::now() + Duration::from_secs(240);
+    while Instant::now() < end && !p.console(second).iter().any(|l| l.contains("terminado")) {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    let joined = p.console(second).join("\n");
+    println!("{joined}");
+    // La primera la contesta el proceso de GPU recien lanzado (sin GPU, contexto perdido); las de
+    // la pagina cerrada y el documento retirado, el navegador.
+    let first = if p.gpu_incognito.webgl_available() { "bien" } else { "perdido" };
+    assert!(joined.contains(&format!("respuestas {first} perdido perdido")), "{joined}");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+    p.close_page(second);
 }
 
 /// Las ultimas escrituras de un documento retirado (las de sus oyentes de `pagehide` y `unload`)

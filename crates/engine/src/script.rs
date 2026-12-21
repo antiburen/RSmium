@@ -118,9 +118,32 @@ impl Queue {
     }
 }
 
+/// Reloj del documento: el del sistema adelantado lo que marca `tick` (el anfitrion puede ir por
+/// delante), o, con el reloj manual ([`crate::Page::set_manual_clock`], pruebas), solo el que marca
+/// `tick`: entre dos `tick` no pasa el tiempo, aunque la maquina tarde.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct DocTime {
+    ahead: Duration,
+    fixed: Option<Instant>,
+}
+
+impl DocTime {
+    /// El del sistema, `ahead` por delante.
+    pub(crate) fn ahead(ahead: Duration) -> DocTime {
+        DocTime { ahead, fixed: None }
+    }
+    /// Parado en `at` hasta el siguiente `tick`.
+    pub(crate) fn fixed(at: Instant) -> DocTime {
+        DocTime { ahead: Duration::ZERO, fixed: Some(at) }
+    }
+    pub(crate) fn now(self) -> Instant {
+        self.fixed.unwrap_or_else(|| Instant::now() + self.ahead)
+    }
+}
+
 struct Clock {
     start: Instant,
-    ahead: Cell<Duration>,
+    time: Cell<DocTime>,
     /// Instante fijo mientras corre una tarea de los scripts, para lo que hacen con la vista:
     /// una animacion puesta en un instante y su estilo leido despues en la misma tarea se
     /// muestrean en el mismo momento, como en los navegadores (el estilo no avanza dentro de una
@@ -130,7 +153,7 @@ struct Clock {
 
 impl Clock {
     fn now(&self) -> Instant {
-        Instant::now() + self.ahead.get()
+        self.time.get().now()
     }
     fn view_now(&self) -> Instant {
         self.held.get().unwrap_or_else(|| self.now())
@@ -157,14 +180,14 @@ impl Script {
         parser: Parser,
         doc: (&Url, &str, &str),
         csp: Vec<String>,
-        clock: (Instant, Duration),
+        clock: (Instant, DocTime),
         frame: Option<&host::FrameOptions>,
         env: (host::Waker, std::sync::Arc<rsm_text::FontDb>),
     ) -> Result<Script, String> {
-        let ((url, content_type, charset), (start, ahead), (waker, fonts)) = (doc, clock, env);
+        let ((url, content_type, charset), (start, time), (waker, fonts)) = (doc, clock, env);
         let loan: Loan<View> = Rc::default();
         let q: Rc<RefCell<Queue>> = Rc::default();
-        let clock = Rc::new(Clock { start, ahead: Cell::new(ahead), held: Cell::new(None) });
+        let clock = Rc::new(Clock { start, time: Cell::new(time), held: Cell::new(None) });
         let bridge = Bridge {
             view: loan.clone(),
             q: q.clone(),
@@ -201,8 +224,8 @@ impl Script {
         Ok(Script { window, loan, q, clock })
     }
 
-    pub fn set_ahead(&self, ahead: Duration) {
-        self.clock.ahead.set(ahead);
+    pub(crate) fn set_clock(&self, time: DocTime) {
+        self.clock.time.set(time);
     }
 
     /// Fija el instante de la vista hasta [`Script::release_clock`] (ver [`Clock::held`]);

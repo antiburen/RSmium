@@ -30,7 +30,8 @@ pub const ENV: &str = "RSM_GPU";
 /// el dispositivo en la primera presentacion), `escritor` (intenta escribir en los pixeles de las
 /// ventanas; si pudiera, terminaria con 77), `ajeno` (contesta con superficies que no se pidieron)
 /// `handle` (entrega un handle que no es una superficie), `caida-gl` (termina al recibir ordenes
-/// de WebGL, como si el controlador fallara en mitad de un dibujo), `lento` (trabaja 20 s antes de
+/// de WebGL, como si el controlador fallara en mitad de un dibujo), `gl-lento` (tarda 5 s en
+/// contestar cada `readPixels`: la respuesta esta en camino mucho tiempo), `lento` (trabaja 20 s antes de
 /// saludar) y `dormido` (duerme 60 s antes de saludar).
 pub const ENV_TEST: &str = "RSM_GPU_PRUEBA";
 /// Superficies (ventanas) por proceso.
@@ -38,6 +39,7 @@ const MAX_SURFACES: usize = 64;
 /// Codigos de `rsm_webgl::gl::remote::Request` que atiende el proceso de GPU fuera de los contextos.
 const GL_VIDEO_TEXTURE_AT: u8 = 7;
 const GL_VIDEO_PIXELS_AT: u8 = 8;
+const GL_READ_PIXELS: u8 = 1;
 
 /// Contextos WebGL por proceso (el navegador limita ademas los de cada pagina).
 pub const MAX_GL_CONTEXTS: usize = 256;
@@ -151,6 +153,7 @@ fn child_main(test: Option<String>) -> ! {
         Some("ajeno") => Mode::Foreign,
         Some("handle") => Mode::BadHandle,
         Some("caida-gl") => Mode::GlCrash,
+        Some("gl-lento") => Mode::GlSlow,
         _ => Mode::Normal,
     };
     let mut gpu = Gpu { device, compositor, surfaces: HashMap::new(), videos: Videos::default(), gl: HashMap::new(), mode, pixel_target: None };
@@ -194,6 +197,7 @@ enum Mode {
     Foreign,
     BadHandle,
     GlCrash,
+    GlSlow,
 }
 
 struct Gpu {
@@ -279,6 +283,10 @@ impl Gpu {
                 // Lectura de un fotograma de video (la pide el navegador, nunca el renderer): no
                 // es de ningun contexto.
                 let tag = data.0.first().copied();
+                // Prueba `gl-lento`.
+                if self.mode == Mode::GlSlow && tag == Some(GL_READ_PIXELS) {
+                    std::thread::sleep(Duration::from_secs(5));
+                }
                 if tag == Some(GL_VIDEO_PIXELS_AT) {
                     let reply = self.video_pixels(&data.0);
                     return vec![FromGpu::GlReply { context, data: rsm_protocol::Bytes(reply) }];

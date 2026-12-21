@@ -73,6 +73,8 @@ else if (typeof WebGLRenderingContext === 'undefined') { out('sin-interfaz'); } 
     const res = draw();
     // El titulo, tras dos fotogramas: para entonces el lienzo ya esta compuesto en la ventana.
     requestAnimationFrame(() => requestAnimationFrame(() => { if (!document.title.startsWith('webgl:')) out(res); }));
+    // `#bucle`: sigue dibujando y leyendo en cada fotograma (siempre hay una orden en camino).
+    if (location.hash === '#bucle') { const loop = () => { draw(); requestAnimationFrame(loop); }; requestAnimationFrame(loop); }
   }
 }
 </script></body>"#;
@@ -194,6 +196,35 @@ fn draws_through_the_gpu_process_in_both_profiles() {
         let red = o.red_pixels(shot);
         assert!(red >= 30_000, "{shot}: {red} pixeles rojos");
     }
+}
+
+/// Regresion: la respuesta de una orden de WebGL que llega despues de cerrar su contexto (se
+/// cierra la pestana con una lectura en camino y otra pagina usa WebGL, que barre los contextos
+/// de paginas cerradas) se descarta; antes el navegador la tomaba por una mentira del proceso de
+/// GPU y lo mataba. Con `gl-lento` cada `readPixels` tarda 5 s en contestarse: al
+/// cerrar la pestana hay uno en camino, y sigue en camino cuando la otra pagina ya usa WebGL.
+#[test]
+fn late_replies_of_closed_contexts_do_not_kill_the_gpu() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = server();
+    let mut s = String::from("esperar_gpu\n");
+    for i in 0..2 {
+        s += &format!(
+            "tecla ctrl+t\nnavegar http://127.0.0.1:{port}/?{i}#bucle\nesperar_carga\nesperar_titulo webgl: 180\ntitulo titulos.txt\ntecla ctrl+w\nnavegar http://127.0.0.1:{port}/?fin{i}\nesperar_carga\nesperar_titulo webgl: 180\ntitulo titulos.txt\n"
+        );
+    }
+    s += "gpu gpu.txt\nsalir\n";
+    let o = run("gl-tarde", &s, Some("gl-lento"), false);
+    assert_eq!(o.code, 0);
+    assert_eq!(o.titles(), vec!["webgl:rojo".to_string(); 4]);
+    let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
+    assert!(gpu.lines().any(|l| l == "caidas []"), "{gpu}");
 }
 
 #[test]

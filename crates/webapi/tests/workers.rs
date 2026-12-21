@@ -83,6 +83,38 @@ fn eco_y_ambito_del_worker() {
     assert_eq!(check_names(&mut w), "Worker:function|WorkerGlobalScope:undefined|WorkerNavigator:undefined|SharedWorker:undefined");
 }
 
+/// Hilos que leyeron el reloj espia de [`el_worker_mide_su_presupuesto_con_el_reloj_de_la_pagina`].
+static SPY_THREADS: std::sync::Mutex<Vec<std::thread::ThreadId>> = std::sync::Mutex::new(Vec::new());
+
+fn spy_clock() -> Option<Duration> {
+    SPY_THREADS.lock().unwrap_or_else(|p| p.into_inner()).push(std::thread::current().id());
+    rsm_sys::process::current_thread_cpu_time().ok()
+}
+
+/// El presupuesto de tiempo de un worker se mide con el reloj que da el anfitrion a la pagina (en
+/// el renderer, el de CPU de cada hilo), no con el de pared: lo lee tambien el hilo del worker.
+#[test]
+fn el_worker_mide_su_presupuesto_con_el_reloj_de_la_pagina() {
+    let opts = WindowOptions { url: "https://example.test/dir/page.html".into(), budget_clock: Some(spy_clock), ..Default::default() };
+    let (mut w, sh) = window_with("<!DOCTYPE html><html><body></body></html>", opts);
+    let net = Net::new();
+    let mut served = 0;
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        const w = new Worker(URL.createObjectURL(new Blob(['onmessage = e => postMessage(e.data + 1)'], { type: 'text/javascript' })));
+        w.onmessage = e => log.push(e.data);
+        w.postMessage(1);
+        "#,
+    );
+    assert_eq!(wait_log(&mut w, &sh, &net, &mut served, 1), "2");
+    let me = std::thread::current().id();
+    let seen = SPY_THREADS.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    assert!(seen.contains(&me), "la pagina lo usa");
+    assert!(seen.iter().any(|t| *t != me), "y el worker, en su hilo");
+}
+
 fn check_names(w: &mut Window) -> String {
     js(w, "['Worker', 'WorkerGlobalScope', 'WorkerNavigator', 'SharedWorker'].map(n => n + ':' + typeof window[n]).join('|')")
 }

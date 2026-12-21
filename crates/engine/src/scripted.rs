@@ -52,10 +52,10 @@ impl Doc {
         if self.dom.scripted() {
             self.raw = None;
         }
-        let ahead = self.ahead;
+        let time = self.clock;
         let view = &mut self.view;
         let (r, controls) = self.dom.lend(|s| {
-            s.set_ahead(ahead);
+            s.set_clock(time);
             let loan = s.loan.clone();
             let held = s.hold_clock();
             let r = view.lend(&loan, || f(&mut s.window));
