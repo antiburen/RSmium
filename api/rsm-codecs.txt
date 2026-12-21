@@ -10,6 +10,7 @@ Decoder:: fn new() -> Decoder
 Decoder:: fn new(info: StreamInfo) -> Decoder
 Decoder:: fn reset(&mut self)
 Decoder:: fn set_threads(&mut self, n: usize)
+Decoder:: fn work(&self) -> usize
 Frame:: fn new(width: usize, height: usize, ss_x: usize, ss_y: usize) -> Frame
 Frame:: fn rows(&self, plane: usize) -> impl Iterator<Item = &[u8]>
 FrameHeader:: fn channels(&self) -> usize

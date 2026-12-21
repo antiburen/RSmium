@@ -64,7 +64,10 @@
   `rsm-media::mp3`), a la frecuencia del archivo: la etiqueta ID3v2 del principio y la ID3v1 del
   final se saltan, hacen falta dos tramas seguidas que cuadren para reconocerlo, y se quitan las
   muestras que diga la etiqueta de LAME (`retraso + 529` al principio, `relleno - 529` al final) o
-  `iTunSMPB` (su retraso al principio, y se deja su longitud), como Chrome; sin ellas, nada. Una
+  `iTunSMPB` (su retraso al principio, y se deja su longitud), como Chrome; sin ellas, nada. Como
+  Chrome, una cabecera Xing sin numero de tramas ni de bytes no cuenta: su trama es audio (en
+  silencio) y de LAME solo se quita lo del principio; si lo que se quita no deja nada,
+  `EncodingError`. Formato libre (sin tasa en la cabecera): no se admite (Chrome si). Una
   trama que no se puede decodificar se salta; tras basura entre tramas se olvida el deposito de
   bits (las que lo pidan salen en silencio); si los canales cambian a mitad se acaba con lo que haya.
   Comprobado contra Chrome (`decodeAudioData`, flujos sinteticos que recorren toda la sintaxis): a
@@ -118,8 +121,9 @@
   salida y de cada canal de cada flujo decodificado, bytes leidos, bytes comprobados con el CRC de
   Ogg (tambien los de paginas falsas) y elementos de WebM recorridos (unos 3 ms de media de Opus
   estereo, 6 ms de ocho flujos acoplados; en MP3, dos unidades por muestra y canal, y 64 KiB por
-  cada busqueda de trama tras basura; en FLAC, una por muestra y canal, una trama rota como una
-  entera, y los bytes recorridos al buscar la siguiente) y remuestrea por pasos de 2^20 muestras de entrada
+  cada busqueda de trama tras basura; en FLAC, `1 + orden / 16` por muestra de cada subtrama
+  empezada, salga bien o no (un LPC de orden 32 cuesta unas cuatro veces una literal), y los bytes
+  recorridos al buscar la siguiente) y remuestrea por pasos de 2^20 muestras de entrada
   (con el nucleo en tabla), cada uno en su tarea. Lo decodificado crece (doblando, o lo justo si no
   cabe) solo dentro de la memoria propia de la pagina, con el estado de los decodificadores. Pendiente: calcular fuera del
   hilo de la pagina (con el anillo del mezclador).

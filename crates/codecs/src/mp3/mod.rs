@@ -233,16 +233,14 @@ impl SideInfo {
 /// Deposito de bits: los datos principales de las tramas anteriores que puede pedir la siguiente.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Reservoir {
+    /// Datos principales de las tramas seguidas anteriores (tras un salto se vacia: no valen).
     buf: Vec<u8>,
-    /// Bytes del deposito que vienen de tramas seguidas (tras un salto no valen).
-    valid: usize,
 }
 
 impl Reservoir {
     /// Olvida lo guardado (tras un salto en el flujo).
     pub(crate) fn clear(&mut self) {
         self.buf.clear();
-        self.valid = 0;
     }
 
     /// Junta los `main_data_begin` bytes del final del deposito con los datos de esta trama en
@@ -251,18 +249,16 @@ impl Reservoir {
     pub(crate) fn assemble(&mut self, main_data_begin: usize, main: &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
         let main = &main[..main.len().min(MAX_MAIN_DATA)];
         out.clear();
-        let ok = main_data_begin <= self.valid;
+        let ok = main_data_begin <= self.buf.len();
         if ok {
             out.extend_from_slice(&self.buf[self.buf.len() - main_data_begin..]);
             out.extend_from_slice(main);
         }
         self.buf.extend_from_slice(main);
-        self.valid += main.len();
         // Solo hace falta lo que pueda pedir la trama siguiente.
         if self.buf.len() > MAX_MAIN_DATA_BEGIN {
             self.buf.drain(..self.buf.len() - MAX_MAIN_DATA_BEGIN);
         }
-        self.valid = self.valid.min(self.buf.len());
         if ok { Ok(()) } else { Err(Error::MissingReservoir) }
     }
 }

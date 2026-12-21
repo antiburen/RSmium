@@ -241,13 +241,16 @@ fn side_len(h: &Header) -> usize {
     }
 }
 
-/// Cabecera Xing/Info de la primera trama: si la hay (la trama no es audio) y lo que diga LAME.
-fn xing(frame: &[u8], h: &Header) -> Option<Option<Gapless>> {
+/// Cabecera Xing/Info de la primera trama: si la hay, si la trama es audio y lo que diga LAME.
+/// Como Chrome, una cabecera sin numero de tramas ni de bytes no cuenta: la trama es audio (en
+/// silencio) y de LAME solo vale lo del principio.
+fn xing(frame: &[u8], h: &Header) -> Option<(bool, Option<Gapless>)> {
     let at = 4 + side_len(h);
     if !matches!(frame.get(at..at + 4), Some(b"Xing" | b"Info")) {
         return None;
     }
-    let Some(flags) = be32(frame, at + 4) else { return Some(None) };
+    let Some(flags) = be32(frame, at + 4) else { return Some((false, None)) };
+    let audio = flags & 3 == 0;
     // Campos presentes: tramas, bytes, tabla de 100 y calidad.
     let mut p = at + 8;
     for (bit, len) in [(1, 4), (2, 4), (4, 100), (8, 4)] {
@@ -255,13 +258,14 @@ fn xing(frame: &[u8], h: &Header) -> Option<Option<Gapless>> {
             p += len;
         }
     }
-    let Some(lame) = frame.get(p..p + 24) else { return Some(None) };
+    let Some(lame) = frame.get(p..p + 24) else { return Some((audio, None)) };
     if !(lame.starts_with(b"LAME") || lame.starts_with(b"Lavf") || lame.starts_with(b"Lavc")) {
-        return Some(None);
+        return Some((audio, None));
     }
     let v = u32::from_be_bytes([0, lame[21], lame[22], lame[23]]);
     let (delay, padding) = (u64::from(v >> 12), u64::from(v & 0xFFF));
-    Some(Some(Gapless { skip: delay + DECODER_DELAY, keep: None, end_trim: padding.saturating_sub(DECODER_DELAY) }))
+    let end_trim = if audio { 0 } else { padding.saturating_sub(DECODER_DELAY) };
+    Some((audio, Some(Gapless { skip: delay + DECODER_DELAY, keep: None, end_trim })))
 }
 
 /// Texto de un marco de texto o comentario de ID3v2 (latin-1, UTF-16 o UTF-8), acotado.
@@ -354,9 +358,11 @@ impl Demuxer {
             end,
             gap: false,
         };
-        if let Some(lame) = xing(&audio[start..start + first.len], &first) {
-            // La trama Xing/Info no es audio.
-            d.pos += first.len;
+        if let Some((is_audio, lame)) = xing(&audio[start..start + first.len], &first) {
+            // La trama Xing/Info no es audio (salvo sin numero de tramas ni de bytes).
+            if !is_audio {
+                d.pos += first.len;
+            }
             if let Some(g) = lame {
                 d.gapless = g;
             }
@@ -577,6 +583,23 @@ mod tests {
     }
 
     #[test]
+    fn resync_needs_the_next_frame_to_line_up() {
+        // Tras basura, una cabecera valida con algo que no es trama detras no se toma: se sigue
+        // buscando hasta una que tenga otra (o el final) donde acaba.
+        let mut f = stream(3);
+        f.extend([0u8; 50]);
+        let fake = f.len();
+        f.extend(frame(false));
+        f.extend([0x55u8; 30]);
+        let real = f.len();
+        f.extend(stream(3));
+        let fr = frames(&mut Demuxer::open(&f).unwrap(), &f);
+        assert_eq!(fr.len(), 6);
+        assert!(fr.iter().all(|(r, _)| r.start != fake));
+        assert_eq!((fr[3].0.start, fr[3].1), (real, true));
+    }
+
+    #[test]
     fn broken_headers_are_skipped_with_a_gap() {
         let mut f = stream(12);
         // Cabecera de la trama 5 rota.
@@ -608,13 +631,23 @@ mod tests {
 
     #[test]
     fn xing_and_lame_frames_are_not_audio_and_set_the_trim() {
-        for (tag, flags) in [(b"Info", 15), (b"Xing", 1), (b"Xing", 0)] {
+        for (tag, flags) in [(b"Info", 15), (b"Xing", 1), (b"Xing", 2)] {
             let mut f = xing_frame(tag, flags, Some((576, 1000)));
             f.extend(stream(5));
             let mut d = Demuxer::open(&f).unwrap();
             assert_eq!(d.gapless, Gapless { skip: 576 + 529, keep: None, end_trim: 1000 - 529 });
             let fr = frames(&mut d, &f);
             assert_eq!((fr.len(), fr[0].0.start), (5, 417));
+        }
+        // Sin numero de tramas ni de bytes, como en Chrome: la trama es audio y del final no se
+        // quita nada (medido: 4 tramas, retraso 2000 y relleno 2000 dan 4608 - 2529 muestras).
+        for flags in [0, 4, 8, 12] {
+            let mut f = xing_frame(b"Xing", flags, Some((2000, 2000)));
+            f.extend(stream(3));
+            let mut d = Demuxer::open(&f).unwrap();
+            assert_eq!(d.gapless, Gapless { skip: 2000 + 529, keep: None, end_trim: 0 }, "{flags}");
+            let fr = frames(&mut d, &f);
+            assert_eq!((fr.len(), fr[0].0.start), (4, 0), "{flags}");
         }
         // Relleno menor que el retraso del decodificador: nada al final.
         let mut f = xing_frame(b"Info", 15, Some((0, 100)));

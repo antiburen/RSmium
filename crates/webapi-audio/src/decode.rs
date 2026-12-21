@@ -419,19 +419,20 @@ impl Compressed {
                     if rest.is_empty() {
                         return self.end();
                     }
-                    let ch = self.out.len();
-                    match dec.decode(rest, true) {
+                    let res = dec.decode(rest, true);
+                    spent += dec.work();
+                    match res {
                         Ok((len, n)) => {
                             *pos += len;
-                            spent += n * ch + len;
+                            spent += len;
                             let scale = *scale;
                             if !self.push_flac(n, scale, &mut room) {
                                 return self.fail();
                             }
                         }
                         Err(_) => {
-                            // Una trama rota se salta: se busca la siguiente cabecera valida.
-                            spent += dec.info().max_block as usize * ch;
+                            // Una trama rota se salta: se busca la siguiente cabecera valida (lo
+                            // que costo hasta fallar ya esta contado).
                             let limit = work.saturating_sub(spent).max(MIN_SCAN).min(rest.len());
                             let found = (1..limit).find(|&i| rest[i] == 0xFF && flac::FrameHeader::parse(&rest[i..]).is_some());
                             *pos += found.unwrap_or(limit);
@@ -442,17 +443,14 @@ impl Compressed {
                 }
             };
             if let Some(Codec::Flac { dec, scale }) = &mut self.dec {
-                let ch = self.out.len();
                 // Cada paquete es una trama; con el CRC mal se usa igual, como Chrome.
-                match dec.decode(&data, false) {
-                    Ok((_, n)) => {
-                        spent += n * ch + data.len();
-                        let scale = *scale;
-                        if !self.push_flac(n, scale, &mut room) {
-                            return self.fail();
-                        }
+                let res = dec.decode(&data, false);
+                spent += dec.work() + data.len();
+                if let Ok((_, n)) = res {
+                    let scale = *scale;
+                    if !self.push_flac(n, scale, &mut room) {
+                        return self.fail();
                     }
-                    Err(_) => spent += dec.info().max_block as usize * ch + data.len(),
                 }
                 continue;
             }
@@ -751,12 +749,76 @@ mod tests {
     fn lame_frame(mono: bool, delay: u32, padding: u32) -> Vec<u8> {
         let mut f = mp3_frame(mono, 0, false);
         let at = 4 + if mono { 17 } else { 32 };
-        f[at..at + 8].copy_from_slice(b"Xing\0\0\0\0");
+        // Con el numero de tramas (sin el, Chrome la toma por audio y no quita nada al final).
+        f[at..at + 12].copy_from_slice(b"Xing\0\0\0\x01\0\0\0\x08");
         let mut lame = *b"LAME3.100\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
         let v = (delay << 12 | padding).to_be_bytes();
         lame[21..24].copy_from_slice(&v[1..]);
-        f[at + 8..at + 32].copy_from_slice(&lame);
+        f[at + 12..at + 36].copy_from_slice(&lame);
         f
+    }
+
+    #[test]
+    fn mp3_reservoir_is_not_taken_across_junk() {
+        // La trama `b` toma sus 20 primeros bytes de datos del final de `a` (deposito de bits).
+        let k = 20;
+        let a = mp3_frame(false, 7, false);
+        let b = mp3_frame(false, 11, false);
+        let c = mp3_frame(false, 15, false);
+        let mut a_res = a.clone();
+        a_res[417 - k..].copy_from_slice(&b[36..36 + k]);
+        let mut b_res = b[..36].to_vec();
+        b_res[4] = (k >> 1) as u8;
+        b_res[5] |= ((k & 1) << 7) as u8;
+        b_res.extend(&b[36 + k..]);
+        b_res.resize(417, 0);
+        // Seguidas, `b` sale como si no usara el deposito.
+        let file = [a_res.clone(), b_res.clone(), c.clone()].concat();
+        let want = mp3_direct(&[a.clone(), b.clone(), c.clone()]);
+        assert_eq!(decode_all(&file, 1 << 17).unwrap().0.channels, want);
+        // Con basura entre `a` y `b`, `b` no puede tomar los bytes de antes del salto: sus
+        // granulos salen en silencio (y `c` sigue bien), como al olvidar el deposito. Delante va
+        // otra trama: la primera tiene que tener otra detras para reconocer el archivo.
+        let z = mp3_frame(false, 3, false);
+        let junked = [z.clone(), a_res.clone(), vec![0x33; 50], b_res.clone(), c.clone()].concat();
+        let got = decode_all(&junked, 1 << 17).unwrap().0.channels;
+        let mut d = mp3::Decoder::new();
+        let mut pcm = vec![0.0; mp3::MAX_FRAME_SAMPLES * 2];
+        let mut expect = vec![Vec::new(); 2];
+        for (i, f) in [&z, &a_res, &b_res, &c].into_iter().enumerate() {
+            if i == 2 {
+                d.forget_reservoir();
+            }
+            let n = d.decode(f, &mut pcm).unwrap();
+            for (ch, o) in expect.iter_mut().enumerate() {
+                o.extend((0..n).map(|j| pcm[j * 2 + ch]));
+            }
+        }
+        assert_eq!(got, expect);
+        assert_ne!(got, mp3_direct(&[z, a, b, c]));
+    }
+
+    #[test]
+    fn mp3_id3v1_is_left_out() {
+        let frames: Vec<Vec<u8>> = (0..5).map(|i| mp3_frame(false, 2 + i, false)).collect();
+        let mut file = frames.concat();
+        file.extend(b"TAG");
+        file.resize(file.len() + 125, 0xFF);
+        assert_eq!(decode_all(&file, 1 << 17).unwrap().0.channels, mp3_direct(&frames));
+    }
+
+    #[test]
+    fn mp3_delay_beyond_the_end_is_an_error() {
+        // Como Chrome (medido con 3 tramas, 3456 muestras): un retraso de LAME de 4000, o uno que
+        // con los 529 del decodificador llega justo al final, no deja nada: `EncodingError`.
+        let frames: Vec<Vec<u8>> = (0..3).map(|i| mp3_frame(false, 2 + i, false)).collect();
+        for delay in [4000, 3456 - 529] {
+            assert!(decode_all(&[lame_frame(false, delay, 0), frames.concat()].concat(), 1 << 17).is_none(), "{delay}");
+        }
+        // Retraso y relleno que juntos pasan del total, tambien.
+        assert!(decode_all(&[lame_frame(false, 2000, 2000), frames.concat()].concat(), 1 << 17).is_none());
+        let (d, _) = decode_all(&[lame_frame(false, 100, 0), frames.concat()].concat(), 1 << 17).unwrap();
+        assert_eq!(d.channels[0].len(), 3456 - 629);
     }
 
     /// Lo que da `mp3::Decoder` con las tramas una tras otra: canales separados.
@@ -1274,6 +1336,48 @@ mod tests {
         let (d, steps) = decode_all(&g, 5000).unwrap();
         assert_eq!(d.channels[0].len(), 1024);
         assert!(steps >= 12, "{steps} pasos");
+    }
+
+    /// Trama FLAC mono de 16 bits y 1024 muestras con una subtrama LPC de orden 32 (todo a cero).
+    fn flac_lpc32(num: u8) -> Vec<u8> {
+        let mut f = vec![0xFF, 0xF8, 0x70, 0x08, num];
+        f.extend(1023u16.to_be_bytes());
+        f.push(flac::crc8(&f));
+        let mut bits: Vec<u8> = Vec::new();
+        let put = |bits: &mut Vec<u8>, v: u64, n: u32| bits.extend((0..n).rev().map(|i| ((v >> i) & 1) as u8));
+        put(&mut bits, 0, 1);
+        put(&mut bits, 63, 6);
+        put(&mut bits, 0, 1);
+        // 32 muestras iniciales de 16 bits, precision 15, desplazamiento 0, 32 coeficientes.
+        bits.extend(std::iter::repeat_n(0, 16 * 32));
+        put(&mut bits, 14, 4);
+        put(&mut bits, 0, 5);
+        bits.extend(std::iter::repeat_n(0, 15 * 32));
+        // Rice, orden de particion 0, parametro 0: un «1» por residuo 0.
+        put(&mut bits, 0, 2);
+        put(&mut bits, 0, 4);
+        put(&mut bits, 0, 4);
+        bits.extend(std::iter::repeat_n(1, 1024 - 32));
+        f.extend(bits.chunks(8).map(|c| c.iter().enumerate().fold(0u8, |a, (i, &b)| a | b << (7 - i))));
+        let crc = flac::crc16(&f);
+        f.extend(crc.to_be_bytes());
+        f
+    }
+
+    #[test]
+    fn flac_lpc_work_counts_its_order() {
+        // Cada muestra de una subtrama LPC de orden 32 cuesta 3 (1 + 32 / 16): 20 tramas de 1024
+        // muestras y unos 260 bytes, con pasos de 5000, van de dos en dos (contando 1 por
+        // muestra irian de cuatro en cuatro).
+        let mut file = b"fLaC".to_vec();
+        file.extend(streaminfo(44_100, 1, 1024, 0, true));
+        for i in 0..20 {
+            file.extend(flac_lpc32(i));
+        }
+        let (d, steps) = decode_all(&file, 5000).unwrap();
+        assert_eq!(d.channels[0].len(), 20 * 1024);
+        assert!(d.channels[0].iter().all(|&v| v == 0.0));
+        assert!(steps >= 9, "{steps} pasos");
     }
 
     #[test]

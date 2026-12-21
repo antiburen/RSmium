@@ -389,6 +389,103 @@ fn bad_frames_are_rejected() {
     assert_eq!(d2.channel(1)[..1024], want[1][..]);
 }
 
+/// Coeficientes del predictor de cada canal de `lpc_blowup`.
+const COEFS: [i64; 2] = [16383, -12345];
+
+/// Trama estereo de `n` muestras con un predictor LPC de orden 1 que multiplica por `COEFS[c]`
+/// en cada muestra (precision 15, desplazamiento 0, residuos 0), desde 1: los valores dan la
+/// vuelta a i64.
+fn lpc_blowup(n: usize, assignment: u8) -> Vec<u8> {
+    let mut h = vec![0xFF, 0xF8, 7 << 4, (assignment << 4) | (4 << 1), 0];
+    h.extend(((n - 1) as u16).to_be_bytes());
+    h.push(crc8(&h));
+    let mut w = W::default();
+    for (c, &coef) in COEFS.iter().enumerate() {
+        let side = matches!((assignment, c), (8, 1) | (9, 0) | (10, 1));
+        w.put(0, 1);
+        w.put(32, 6);
+        w.put(0, 1);
+        w.signed(1, 16 + u32::from(side));
+        w.put(14, 4);
+        w.signed(0, 5);
+        w.signed(coef, 15);
+        w.put(0, 2);
+        w.put(0, 4);
+        w.put(0, 4);
+        for _ in 1..n {
+            w.put(1, 1);
+        }
+    }
+    h.extend(w.bytes());
+    let crc = crc16(&h);
+    h.extend(crc.to_be_bytes());
+    h
+}
+
+#[test]
+fn hostile_predictors_wrap_instead_of_overflowing() {
+    let n = 64;
+    // Cada canal codificado: 1, k, k^2... con vuelta en i64.
+    let coded = |c: i64| -> Vec<i64> {
+        (0..n)
+            .scan(1i64, |v, i| {
+                if i > 0 {
+                    *v = v.wrapping_mul(c);
+                }
+                Some(*v)
+            })
+            .collect()
+    };
+    let (c0, c1) = (coded(COEFS[0]), coded(COEFS[1]));
+    for a in [8u8, 9, 10] {
+        let f = lpc_blowup(n, a);
+        let mut d = Decoder::new(info(2, 16));
+        assert_eq!(d.decode(&f, true), Ok((f.len(), n)), "asignacion {a}");
+        for i in 0..n {
+            let (x, y) = (c0[i], c1[i]);
+            let want = match a {
+                8 => (x, x.wrapping_sub(y)),
+                9 => (x.wrapping_add(y), y),
+                _ => {
+                    let mid = (x << 1) | (y & 1);
+                    (mid.wrapping_add(y) >> 1, mid.wrapping_sub(y) >> 1)
+                }
+            };
+            assert_eq!((d.channel(0)[i], d.channel(1)[i]), want, "asignacion {a}, muestra {i}");
+        }
+    }
+}
+
+#[test]
+fn precision_16_and_all_wasted_bits_are_invalid() {
+    let chans = vec![tone(256, 16, 3), tone(256, 16, 4)];
+    // Precision 15 vale; 16 (el codigo 1111) esta reservado.
+    let ok = frame(0, &chans, 16, 1, &[Kind::Lpc(2, 15, 10)], 0);
+    assert!(Decoder::new(info(2, 16)).decode(&ok, true).is_ok());
+    let f = frame(0, &chans, 16, 1, &[Kind::Lpc(2, 16, 10)], 0);
+    assert_eq!(Decoder::new(info(2, 16)).decode(&f, true), Err(Error::InvalidData));
+    // Tantos bits desperdiciados como bits por muestra no deja ninguno.
+    let zeros = vec![vec![0i64; 256], vec![0i64; 256]];
+    let ok = frame(0, &zeros, 16, 1, &[Kind::Constant], 15);
+    assert!(Decoder::new(info(2, 16)).decode(&ok, true).is_ok());
+    let mut h = frame(0, &zeros, 16, 1, &[Kind::Constant], 15);
+    let hl = FrameHeader::parse(&h).unwrap().len;
+    // Subtrama constante: 0, tipo 0, bit de desperdicio y 15 ceros y un 1 (unario de 14): se
+    // reescribe con 16 bits desperdiciados, sin muestra.
+    let mut w = W::default();
+    for _ in 0..2 {
+        w.put(0, 1);
+        w.put(0, 6);
+        w.put(1, 1);
+        w.unary(15);
+    }
+    h.truncate(hl);
+    h.extend(w.bytes());
+    let crc = crc16(&h);
+    h.extend(crc.to_be_bytes());
+    assert_eq!(Decoder::new(info(2, 16)).decode(&h, true), Err(Error::InvalidData));
+}
+
 #[test]
 fn metadata_is_parsed_and_checked() {
     let mut si = vec![0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0];

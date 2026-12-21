@@ -216,16 +216,25 @@ pub struct Decoder {
     info: StreamInfo,
     /// Muestras de cada canal de la ultima trama (el lado con un bit mas).
     chans: Vec<Vec<i64>>,
+    /// Trabajo de la ultima trama, salga bien o no.
+    work: usize,
 }
 
 impl Decoder {
     pub fn new(info: StreamInfo) -> Decoder {
         let n = info.max_block as usize;
-        Decoder { info, chans: vec![vec![0; n]; info.channels.min(MAX_CHANNELS)] }
+        Decoder { info, chans: vec![vec![0; n]; info.channels.min(MAX_CHANNELS)], work: 0 }
     }
 
     pub fn info(&self) -> &StreamInfo {
         &self.info
+    }
+
+    /// Trabajo de la ultima llamada a [`Decoder::decode`], haya salido bien o no: por cada muestra
+    /// de cada subtrama empezada, `1 + orden / 16` (un LPC de orden 32 cuesta unas cuatro veces lo
+    /// que una subtrama literal).
+    pub fn work(&self) -> usize {
+        self.work
     }
 
     /// Memoria que ocupa un decodificador de `info`.
@@ -237,6 +246,7 @@ impl Decoder {
     /// quedan en [`Decoder::channel`]. Sin `check_crc`, un CRC-16 que no cuadra no es un error
     /// (donde el contenedor ya separa las tramas).
     pub fn decode(&mut self, data: &[u8], check_crc: bool) -> Result<(usize, usize), Error> {
+        self.work = 0;
         let h = FrameHeader::parse(data).ok_or(Error::InvalidHeader)?;
         let bps = if h.bits_per_sample == 0 { self.info.bits_per_sample } else { h.bits_per_sample };
         let rate_ok = h.sample_rate == 0 || h.sample_rate == self.info.sample_rate;
@@ -248,7 +258,7 @@ impl Decoder {
         for (c, chan) in self.chans.iter_mut().enumerate().take(h.channels()) {
             // El canal de lado lleva un bit mas.
             let side = matches!((h.assignment, c), (8, 1) | (9, 0) | (10, 1));
-            subframe(&mut r, bps + u32::from(side), &mut chan[..n])?;
+            subframe(&mut r, bps + u32::from(side), &mut chan[..n], &mut self.work)?;
         }
         r.align();
         let crc_at = h.len + r.byte_pos();
@@ -274,17 +284,18 @@ fn decorrelate(assignment: u8, chans: &mut [Vec<i64>], n: usize) {
     }
     let (a, b) = chans.split_at_mut(1);
     let (l, r) = (&mut a[0][..n], &mut b[0][..n]);
+    // Aritmetica envolvente, como en `predict`: un predictor hostil da cualquier i64.
     for (x, y) in l.iter_mut().zip(r.iter_mut()) {
         match assignment {
             // Izquierdo y lado (izquierdo - derecho).
-            8 => *y = *x - *y,
+            8 => *y = x.wrapping_sub(*y),
             // Lado y derecho.
-            9 => *x += *y,
+            9 => *x = x.wrapping_add(*y),
             // Medio (sin su bit bajo) y lado.
             _ => {
                 let mid = (*x << 1) | (*y & 1);
-                *x = (mid + *y) >> 1;
-                *y = (mid - *y) >> 1;
+                *x = mid.wrapping_add(*y) >> 1;
+                *y = mid.wrapping_sub(*y) >> 1;
             }
         }
     }
@@ -293,11 +304,18 @@ fn decorrelate(assignment: u8, chans: &mut [Vec<i64>], n: usize) {
 /// Coeficientes de los predictores fijos de orden 0 a 4.
 const FIXED: [&[i64]; 5] = [&[], &[1], &[2, -1], &[3, -3, 1], &[4, -6, 4, -1]];
 
-fn subframe(r: &mut Bits, bps: u32, out: &mut [i64]) -> Result<(), Error> {
+/// Decodifica una subtrama en `out`, sumando su trabajo a `work` antes de leerla.
+fn subframe(r: &mut Bits, bps: u32, out: &mut [i64], work: &mut usize) -> Result<(), Error> {
     if r.read(1) != 0 {
         return Err(Error::InvalidData);
     }
     let kind = r.read(6);
+    let order = match kind {
+        8..=12 => kind - 8,
+        32..=63 => kind - 31,
+        _ => 0,
+    } as usize;
+    *work += out.len() * (1 + order / 16);
     // Bits desperdiciados: los bajos de todas las muestras son 0.
     let wasted = if r.read(1) == 1 { r.unary() + 1 } else { 0 };
     if wasted >= bps {
