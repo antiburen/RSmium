@@ -280,5 +280,194 @@ fn jpeg_exif_orientation_changes_info() {
             assert_eq!((i.width, i.height), (base.width, base.height));
         }
         assert_eq!((img.width, img.height), (i.width, i.height));
+        // Cada pixel va a su sitio, tambien en la decodificacion reducida.
+        for d in [1u8, 2] {
+            let up = decode_scaled(&data, &lim(), d).unwrap();
+            let img = decode_scaled(&j, &lim(), d).unwrap();
+            let (w, h) = (up.width as usize, up.height as usize);
+            let nw = img.width as usize;
+            for y in 0..h {
+                for x in 0..w {
+                    let (dx, dy) = match o {
+                        1 => (x, y),
+                        2 => (w - 1 - x, y),
+                        3 => (w - 1 - x, h - 1 - y),
+                        4 => (x, h - 1 - y),
+                        5 => (y, x),
+                        6 => (h - 1 - y, x),
+                        7 => (h - 1 - y, w - 1 - x),
+                        _ => (y, w - 1 - x),
+                    };
+                    let (s, t) = ((y * w + x) * 4, (dy * nw + dx) * 4);
+                    assert_eq!(up.rgba[s..s + 4], img.rgba[t..t + 4], "orientacion {o} 1/{d} ({x}, {y})");
+                }
+            }
+        }
     }
+}
+
+/// Escritor de bits de un scan JPEG (con el relleno tras 0xff).
+struct BitWriter {
+    out: Vec<u8>,
+    acc: u32,
+    n: u32,
+}
+
+impl BitWriter {
+    fn put(&mut self, v: u32, bits: u32) {
+        for i in (0..bits).rev() {
+            self.acc = (self.acc << 1) | ((v >> i) & 1);
+            self.n += 1;
+            if self.n == 8 {
+                self.out.push(self.acc as u8);
+                if self.acc == 0xff {
+                    self.out.push(0);
+                }
+                (self.acc, self.n) = (0, 0);
+            }
+        }
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        while self.n != 0 {
+            self.put(1, 1);
+        }
+        self.out
+    }
+}
+
+/// JPEG baseline de `w` x `h` con `comps` componentes de muestreo `hv` cuyos bloques solo tienen
+/// continua: cada uno, de una serie fija, sube o baja la anterior. Con `split`, un scan por
+/// componente; si no, todos en uno.
+fn dc_jpeg(w: u16, h: u16, comps: u8, hv: u8, split: bool, progressive: bool) -> Vec<u8> {
+    let mut j = vec![0xff, 0xd8, 0xff, 0xdb, 0, 67, 0];
+    j.extend([4u8; 64]);
+    j.extend([0xff, if progressive { 0xc2 } else { 0xc0 }, 0, 8 + 3 * comps, 8]);
+    j.extend(h.to_be_bytes());
+    j.extend(w.to_be_bytes());
+    j.push(comps);
+    for c in 1..=comps {
+        j.extend([c, hv, 0]);
+    }
+    // Continua: '00' es categoria 0 y '01' categoria 4. Alterna: '0' es fin de bloque.
+    j.extend([0xff, 0xc4, 0, 21, 0x00, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4]);
+    j.extend([0xff, 0xc4, 0, 20, 0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let (sh, sv) = ((hv >> 4) as usize, (hv & 15) as usize);
+    // Bloques de cada componente en orden de trama (todos tienen el mismo muestreo).
+    let (bw, bh) = ((w as usize).div_ceil(8 * sh) * sh, (h as usize).div_ceil(8 * sv) * sv);
+    let diff = |c: usize, x: usize, y: usize| {
+        let k = ((c * 7919 + x * 104729 + y * 1299709) as u32).wrapping_mul(2654435761);
+        [0, 9, -9, 15, -15][(k >> 16) as usize % 5]
+    };
+    let block = |bw_: &mut BitWriter, d: i32, progressive: bool| {
+        if d == 0 {
+            bw_.put(0b00, 2);
+        } else {
+            bw_.put(0b01, 2);
+            bw_.put(if d > 0 { d as u32 } else { (d + 15) as u32 }, 4);
+        }
+        if !progressive {
+            bw_.put(0, 1);
+        }
+    };
+    let sos = |j: &mut Vec<u8>, ids: &[u8], se: u8| {
+        j.extend([0xff, 0xda, 0, 6 + 2 * ids.len() as u8, ids.len() as u8]);
+        for &i in ids {
+            j.extend([i, 0x00]);
+        }
+        j.extend([0, se, 0]);
+    };
+    let se = if progressive { 0 } else { 63 };
+    if split || comps == 1 {
+        for c in 0..comps as usize {
+            sos(&mut j, &[c as u8 + 1], se);
+            let mut b = BitWriter { out: Vec::new(), acc: 0, n: 0 };
+            // Un scan de un componente recorre solo los bloques que cubren la imagen.
+            let (cw, ch) = ((w as usize).div_ceil(8), (h as usize).div_ceil(8));
+            for y in 0..ch {
+                for x in 0..cw {
+                    block(&mut b, diff(c, x, y), progressive);
+                }
+            }
+            j.extend(b.finish());
+        }
+    } else {
+        let ids: Vec<u8> = (1..=comps).collect();
+        sos(&mut j, &ids, se);
+        let mut b = BitWriter { out: Vec::new(), acc: 0, n: 0 };
+        for my in 0..bh / sv {
+            for mx in 0..bw / sh {
+                for c in 0..comps as usize {
+                    for y in 0..sv {
+                        for x in 0..sh {
+                            block(&mut b, diff(c, mx * sh + x, my * sv + y), progressive);
+                        }
+                    }
+                }
+            }
+        }
+        j.extend(b.finish());
+    }
+    if progressive {
+        for c in 1..=comps {
+            j.extend([0xff, 0xda, 0, 8, 1, c, 0x00, 1, 63, 0]);
+            let mut b = BitWriter { out: Vec::new(), acc: 0, n: 0 };
+            for _ in 0..bw * bh {
+                b.put(0, 1);
+            }
+            j.extend(b.finish());
+        }
+    }
+    j.extend([0xff, 0xd9]);
+    j
+}
+
+#[test]
+fn jpeg_single_scan_and_multi_scan_decode_alike() {
+    // Un scan con todo (se decodifica por filas de MCU) y un scan por componente (guarda los
+    // coeficientes de toda la imagen) dan lo mismo, completo, a todas las escalas.
+    for (w, h) in [(37u16, 29u16), (9, 17), (130, 3)] {
+        let one = dc_jpeg(w, h, 3, 0x11, false, false);
+        let split = dc_jpeg(w, h, 3, 0x11, true, false);
+        let prog = dc_jpeg(w, h, 3, 0x11, false, true);
+        for d in [1u8, 2, 4, 8] {
+            let a = decode_scaled(&one, &lim(), d).unwrap();
+            let b = decode_scaled(&split, &lim(), d).unwrap();
+            let p = decode_scaled(&prog, &lim(), d).unwrap();
+            assert!(a.complete && b.complete && p.complete, "{w}x{h} 1/{d}");
+            assert_eq!((a.width, a.height), (b.width, b.height));
+            assert_eq!(a.rgba, b.rgba, "{w}x{h} 1/{d}");
+            assert_eq!(a.rgba, p.rgba, "{w}x{h} 1/{d}");
+            // No es un gris uniforme.
+            assert!(a.rgba.chunks(4).any(|px| px != &a.rgba[..4]), "{w}x{h} 1/{d}");
+        }
+        // Un solo componente da igual con factores 2x2 (filas de MCU de dos filas de bloques).
+        let g11 = decode(&dc_jpeg(w, h, 1, 0x11, false, false), &lim()).unwrap();
+        let g22 = decode(&dc_jpeg(w, h, 1, 0x22, false, false), &lim()).unwrap();
+        assert_eq!(g11.rgba, g22.rgba, "{w}x{h} gris");
+        // Cortado: lo que falta sale gris, igual por los dos caminos.
+        for cut in [one.len() / 2, split.len() * 3 / 4] {
+            let a = decode(&one[..cut.min(one.len() - 3)], &lim());
+            let b = decode(&split[..cut.min(split.len() - 3)], &lim());
+            if let (Ok(a), Ok(b)) = (a, b) {
+                assert!(!a.complete && !b.complete);
+            }
+        }
+    }
+}
+
+#[test]
+fn jpeg_baseline_keeps_only_one_row_of_coefficients() {
+    // 33 x 33 con factores 4x4: los coeficientes de toda la imagen serian 64 x 64 x 3 muestras,
+    // casi el triple que el RGBA. El baseline de un scan no los guarda; el progresivo si.
+    let rgba = Limits { max_pixels: 1 << 20, max_bytes: 33 * 33 * 4, max_dimension: 1000 };
+    let base = decode(&dc_jpeg(33, 33, 3, 0x44, false, false), &rgba).unwrap();
+    assert!(base.complete);
+    assert_eq!(base.rgba.len(), 33 * 33 * 4);
+    let prog = dc_jpeg(33, 33, 3, 0x44, false, true);
+    assert_eq!(decode(&prog, &rgba).unwrap_err(), Error::TooLarge);
+    // Con sitio para sus coeficientes (2 bytes por muestra, hasta el doble del limite), si.
+    let coefs = Limits { max_bytes: 64 * 64 * 3, ..rgba };
+    let p = decode(&prog, &coefs).unwrap();
+    assert_eq!(p.rgba, decode(&dc_jpeg(33, 33, 3, 0x44, false, false), &coefs).unwrap().rgba);
 }

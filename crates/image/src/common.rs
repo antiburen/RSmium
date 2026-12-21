@@ -122,32 +122,17 @@ pub(crate) fn box_downscale(img: Image, denom: u32) -> Image {
     Image { width: nw, height: nh, rgba: out, complete: img.complete, gamma: img.gamma }
 }
 
-/// Aplica la orientacion EXIF (1..=8) a un RGBA de `w` x `h`; devuelve el buffer y las nuevas dimensiones.
-pub(crate) fn orient(rgba: Vec<u8>, w: u32, h: u32, o: u8) -> (Vec<u8>, u32, u32) {
-    if o <= 1 || o > 8 {
-        return (rgba, w, h);
+/// Destino del pixel (`x`, `y`) de una imagen de `w` x `h` con la orientacion EXIF `o` (2 a 8).
+pub(crate) fn orient_dest(o: u8, x: usize, y: usize, w: usize, h: usize) -> (usize, usize) {
+    match o {
+        2 => (w - 1 - x, y),
+        3 => (w - 1 - x, h - 1 - y),
+        4 => (x, h - 1 - y),
+        5 => (y, x),
+        6 => (h - 1 - y, x),
+        7 => (h - 1 - y, w - 1 - x),
+        _ => (y, w - 1 - x),
     }
-    let (w, h) = (w as usize, h as usize);
-    let (nw, nh) = if o >= 5 { (h, w) } else { (w, h) };
-    let mut out = vec![0u8; rgba.len()];
-    for y in 0..h {
-        for x in 0..w {
-            // Destino (dx, dy) segun la orientacion.
-            let (dx, dy) = match o {
-                2 => (w - 1 - x, y),
-                3 => (w - 1 - x, h - 1 - y),
-                4 => (x, h - 1 - y),
-                5 => (y, x),
-                6 => (h - 1 - y, x),
-                7 => (h - 1 - y, w - 1 - x),
-                _ => (y, w - 1 - x),
-            };
-            let s = (y * w + x) * 4;
-            let d = (dy * nw + dx) * 4;
-            out[d..d + 4].copy_from_slice(&rgba[s..s + 4]);
-        }
-    }
-    (out, nw as u32, nh as u32)
 }
 
 /// Lienzo de animacion: compone fotogramas premultiplicados con disposicion y mezcla.
