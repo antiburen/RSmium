@@ -386,6 +386,8 @@ struct Ser {
     /// Recoleccion en la que se lleno `no_to_json`: tras otra, el identificador de un prototipo
     /// liberado puede ser ya el de otro objeto.
     no_to_json_gc: u64,
+    /// Elementos escritos desde la ultima vez que se miro el limite del heap.
+    steps: u32,
 }
 
 impl Ser {
@@ -400,6 +402,7 @@ impl Ser {
             gc: rt.heap.gc_count,
             no_to_json: Vec::new(),
             no_to_json_gc: rt.heap.gc_count,
+            steps: 0,
         }
     }
     /// Claves de un objeto corriente con forma compartida y solo propiedades de datos
@@ -519,7 +522,11 @@ impl Ser {
             }
             V::Str(s) => {
                 let st = rt.s(s);
+                let long = st.len() > 1024;
                 quote(&mut self.out, st.view());
+                if long {
+                    self.room_now(rt)?;
+                }
             }
             V::Big(_) => return Err(rt.type_err("Do not know how to serialize a BigInt")),
             V::Obj(o) if !rt.is_callable(v) => {
@@ -634,7 +641,15 @@ impl Ser {
     }
     /// El texto que se va escribiendo ocupa memoria antes de ser cadena: cuenta para el limite
     /// del heap (sin esto, `JSON.stringify(Array(1e8))` escribiria medio GB antes de fallar).
-    fn room(&self, rt: &mut Runtime) -> Res<()> {
+    /// Se mira cada 64 elementos (y tras cada cadena larga): entre medias crece poco.
+    #[inline]
+    fn room(&mut self, rt: &mut Runtime) -> Res<()> {
+        self.steps += 1;
+        if self.steps < 64 { Ok(()) } else { self.room_now(rt) }
+    }
+    #[inline(never)]
+    fn room_now(&mut self, rt: &mut Runtime) -> Res<()> {
+        self.steps = 0;
         let bytes = match &self.out {
             StrBuf::L1(v) => v.len(),
             StrBuf::U16(v) => v.len() * 2,
