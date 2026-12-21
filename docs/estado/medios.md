@@ -90,7 +90,9 @@ de `avcC` y AudioSpecificConfig; HEVC (`hvcC`) va siempre al proceso de GPU, con
 responde según eso: `true` para MP4 con H.264 y AAC si el sistema los decodifica, y con HEVC (`hvc1`/`hev1`) solo si lo
 decodifica el proceso de GPU (lo mismo que `canPlayType`); `false` para WebM, VP9, AV1, Opus o E-AC-3 (así YouTube elige H.264 y AAC), y `false` sin `codecs`
 (`video/mp4` a secas, como Chrome). `navigator.mediaCapabilities` (`decodingInfo`, `encodingInfo`; también en los workers,
-con los formatos que tenía la página al crear el primero) responde lo mismo que
+con los formatos que tenía la página al crear el primero; **pendiente**: un worker ya creado no se entera si después cambian
+los formatos, p. ej. al arrancar o caerse el proceso de GPU o al activar WebM, y sigue respondiendo con los
+que se le dieron) responde lo mismo que
 `canPlayType` («probably») para `file` y que `isTypeSupported` para `media-source`, con la validación y los mensajes de
 Chrome; `powerEfficient` solo para H.264 y HEVC hasta 4K; `webrtc` no se admite (no hay WebRTC). HEVC por MSE: el analizador y
 la entrega al proceso de GPU tienen pruebas propias; la prueba extremo a extremo (fragmento generado con el codificador HEVC de
