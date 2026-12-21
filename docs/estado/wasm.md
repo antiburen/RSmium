@@ -47,9 +47,15 @@
     comparaciones de los saltos fundidos sin salto indirecto; la memoria 0 como porcion en registros) y de
     fusiones nuevas (carga de 16 bits con el indice leido de una tabla, contador de bucle con su
     comparacion, dos sumas encadenadas por un salto, `br_if` sobre una carga); 7,1 G instrucciones internas
-    (6,5 G despues). Chrome, 0,94 s: unas 12-13 veces. Compilar el modulo de 252 KB, 9 ms. Por debajo de
-    unas 10 veces no se llega con este interprete: unos 5 ciclos por instruccion interna incluso en un
-    bucle de sumas; la distancia restante es la de no generar codigo maquina.
+    (6,5 G despues). Chrome, 0,94 s: unas 12-13 veces. Compilar el modulo de 252 KB, 9 ms. Despues, sin
+    generar codigo maquina: el despacho sin comprobar el limite del codigo (el pc se enmascara con
+    `len - 1`), las trampas como camino frio y las cargas sin pasar por un `Result` con los bytes; mas
+    fusiones (tres sumandos, valor absoluto con su signo, base mas constante dentro de la carga con la suma
+    en 32 bits, carga a una local con su `br_if`, `x & ~y`, desplazamiento de una constante, copia y
+    post-incremento, carga f32 con suma); las operaciones poco frecuentes (redondeos, raices, conversiones
+    raras) en una sola variante para dejar sitio. A media resolucion, 1,67 G instrucciones internas pasan a
+    1,55 G (-7 %) y el tiempo de CPU baja un 12-16 % (minimo y mediana de 8, maquina cargada). Las ranuras de
+    constantes se probaron y se quitaron: en MozJPEG casi todas las constantes son asignaciones reales.
 
 - API JS (`rsm-webapi-wasm`, area de la API web, en ventanas y workers): `Module`, `Instance`, `Memory`,
   `Table`, `Global`, `Tag`, `Exception`, `JSTag`, `compile`, `instantiate`, `validate`, `compileStreaming` e

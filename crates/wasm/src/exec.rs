@@ -102,10 +102,12 @@ fn ix(x: u32) -> usize {
     (x as usize) & (FRAME_WINDOW - 1)
 }
 
+// Las trampas son el camino frio: asi el compilador deja en registros lo que usa el despacho.
 macro_rules! trap {
-    ($k:ident) => {
-        return Err(Trap::new(TrapKind::$k))
-    };
+    ($k:ident) => {{
+        std::hint::cold_path();
+        return Err(Trap::new(TrapKind::$k));
+    }};
 }
 
 // ---------- flotantes con la semantica de WebAssembly ----------
@@ -214,6 +216,98 @@ macro_rules! store {
     }};
 }
 
+/// Las operaciones de `Ins::Conv` (fuera del bucle de despacho: son poco frecuentes).
+#[inline(never)]
+fn conv(k: u8, x: u64) -> u64 {
+    match k {
+        0 => {
+            let a = <f32 as Get>::get(x);
+            Put::put(a.ceil())
+        }
+        1 => {
+            let a = <f32 as Get>::get(x);
+            Put::put(a.floor())
+        }
+        2 => {
+            let a = <f32 as Get>::get(x);
+            Put::put(a.trunc())
+        }
+        3 => {
+            let a = <f32 as Get>::get(x);
+            Put::put(a.round_ties_even())
+        }
+        4 => {
+            let a = <f32 as Get>::get(x);
+            Put::put(a.sqrt())
+        }
+        5 => {
+            let a = <f64 as Get>::get(x);
+            Put::put(a.ceil())
+        }
+        6 => {
+            let a = <f64 as Get>::get(x);
+            Put::put(a.floor())
+        }
+        7 => {
+            let a = <f64 as Get>::get(x);
+            Put::put(a.trunc())
+        }
+        8 => {
+            let a = <f64 as Get>::get(x);
+            Put::put(a.round_ties_even())
+        }
+        9 => {
+            let a = <f64 as Get>::get(x);
+            Put::put(a.sqrt())
+        }
+        10 => {
+            let a = <u32 as Get>::get(x);
+            Put::put(a as f32)
+        }
+        11 => {
+            let a = <i64 as Get>::get(x);
+            Put::put(a as f32)
+        }
+        12 => {
+            let a = <u64 as Get>::get(x);
+            Put::put(a as f32)
+        }
+        13 => {
+            let a = <f64 as Get>::get(x);
+            Put::put(a as f32)
+        }
+        14 => {
+            let a = <u32 as Get>::get(x);
+            Put::put(a as f64)
+        }
+        15 => {
+            let a = <i64 as Get>::get(x);
+            Put::put(a as f64)
+        }
+        16 => {
+            let a = <u64 as Get>::get(x);
+            Put::put(a as f64)
+        }
+        17 => {
+            let a = <f32 as Get>::get(x);
+            Put::put(a as f64)
+        }
+        18 => {
+            let a = <u64 as Get>::get(x);
+            Put::put(a as i8 as i64)
+        }
+        19 => {
+            let a = <u64 as Get>::get(x);
+            Put::put(a as i16 as i64)
+        }
+        20 => {
+            let a = <u64 as Get>::get(x);
+            Put::put(a as i32 as i64)
+        }
+        _ => x,
+    }
+}
+
 /// `Ins::Trunc`: flotante a entero; `k` 0-7 atrapan fuera de rango, 8-15 saturan.
 #[inline(never)]
 fn trunc(k: u8, x: u64) -> Result<u64, Trap> {
@@ -242,13 +336,27 @@ fn trunc(k: u8, x: u64) -> Result<u64, Trap> {
     })
 }
 
+/// Locales a cero de un marco nuevo en `base` (la pila ya alcanza).
+#[inline(always)]
+fn init_frame(stack: &mut [u64], base: usize, code: &Code) {
+    stack[base + code.param_slots as usize..base + code.local_slots as usize].fill(0);
+}
+
 /// Lee `N` bytes de la memoria en `ea`.
 #[inline(always)]
-fn load_n<const N: usize>(mem: &[u8], ea: usize) -> Result<[u8; N], Trap> {
-    match mem.get(ea..ea + N).and_then(|b| <[u8; N]>::try_from(b).ok()) {
-        Some(a) => Ok(a),
-        None => Err(Trap::new(TrapKind::MemoryOutOfBounds)),
-    }
+fn load_n<const N: usize>(mem: &[u8], ea: usize) -> Option<[u8; N]> {
+    mem.get(ea..ea + N).and_then(|b| <[u8; N]>::try_from(b).ok())
+}
+
+/// `load_n` o la trampa (sin pasar por un `Result` con los bytes: su error arrastraria el valor
+/// cargado por la pila en cada carga).
+macro_rules! mload {
+    ($n:literal, $mem:expr, $ea:expr) => {
+        match load_n::<$n>($mem, $ea) {
+            Some(b) => b,
+            None => trap!(MemoryOutOfBounds),
+        }
+    };
 }
 
 /// Escribe los `N` bytes bajos de `imm` (extendido con ceros) en `a + off`.
@@ -261,7 +369,10 @@ fn store_imm<const N: usize>(mem: &mut [u8], a: u64, off: u32, imm: u32) -> Resu
             *d = *b;
             Ok(())
         }
-        _ => Err(Trap::new(TrapKind::MemoryOutOfBounds)),
+        _ => {
+            std::hint::cold_path();
+            Err(Trap::new(TrapKind::MemoryOutOfBounds))
+        }
     }
 }
 
@@ -275,6 +386,12 @@ fn shl_imm_ea(a: u64, sh: u8, imm: u32, off: u32) -> usize {
 #[inline(always)]
 fn add_ea(r: &[u64; FRAME_WINDOW], x: crate::ins::LA) -> usize {
     (r[ix(x.b as u32)] as u32).wrapping_add((r[ix(x.a as u32)] as u32).wrapping_shl(x.sh as u32)) as usize + x.off as usize
+}
+
+/// Direccion de las cargas `...AddI`: `b + (a << sh) + off`, todo en 32 bits.
+#[inline(always)]
+fn add_imm_ea(r: &[u64; FRAME_WINDOW], x: crate::ins::LA) -> usize {
+    (r[ix(x.b as u32)] as u32).wrapping_add((r[ix(x.a as u32)] as u32).wrapping_shl(x.sh as u32)).wrapping_add(x.off) as usize
 }
 
 /// Resultado de buscar un manejador: (pc destino) o propagar al llamante.
@@ -390,7 +507,7 @@ impl Store {
         if stack.len() < end {
             stack.resize(end, 0);
         }
-        stack[base + code.param_slots as usize..base + code.local_slots as usize].fill(0);
+        init_frame(stack, base, code);
         self.frames.push(Frame { inst, func: idx, pc: 0, base: base as u32 });
         Ok(())
     }
@@ -465,11 +582,11 @@ impl Store {
             {
                 return Err(Trap::new(TrapKind::Exception(exn)));
             }
-            let depth = self.frames.len();
+            let mut depth = self.frames.len();
             if depth <= entry {
                 return Ok(());
             }
-            let fr = self.frames[depth - 1];
+            let mut fr = self.frames[depth - 1];
             let inst_idx = fr.inst as usize;
             if cm_inst != inst_idx {
                 cm = Some(self.instances[inst_idx].module.clone());
@@ -477,7 +594,7 @@ impl Store {
             }
             let Some(cm) = cm.as_deref() else { trap!(Unreachable) };
             let nimp = cm.module.num_imported_funcs;
-            let code = &cm.code[(fr.func - nimp) as usize];
+            let mut code = &cm.code[(fr.func - nimp) as usize];
             let want = self.instances[inst_idx].mems.first().copied().unwrap_or(NONE);
             if *mem_id != want {
                 if *mem_id != NONE {
@@ -488,10 +605,10 @@ impl Store {
                 }
                 *mem_id = want;
             }
-            let base = fr.base as usize;
+            let mut base = fr.base as usize;
             let mut pc = fr.pc as usize;
-            let fs = code.frame_slots as usize;
-            let Ok(r) = <&mut [u64; FRAME_WINDOW]>::try_from(&mut stack[base..base + FRAME_WINDOW]) else { trap!(StackExhausted) };
+            let mut fs = code.frame_slots as usize;
+            let Ok(mut r) = <&mut [u64; FRAME_WINDOW]>::try_from(&mut stack[base..base + FRAME_WINDOW]) else { trap!(StackExhausted) };
             macro_rules! put_back {
                 () => {
                     if *mem_id != NONE {
@@ -500,16 +617,67 @@ impl Store {
                     }
                 };
             }
-            let code_ins: &[Ins] = &code.ins;
-            // Potencia de dos (ver `compile_func`): el pc enmascarado siempre cae dentro.
+            let mut code_ins: &[Ins] = &code.ins;
+            // Potencia de dos (ver `compile_func`): el pc enmascarado con `len - 1` es el mismo pc
+            // mientras no se salga del codigo y el compilador no comprueba el limite en el despacho.
             if !code_ins.len().is_power_of_two() {
                 trap!(Unreachable);
             }
-            let pc_mask = code_ins.len() - 1;
+            // Cambia al marco de arriba sin salir a `'outer` si es de la misma instancia (misma
+            // memoria y mismo modulo): llamadas y retornos entre funciones de un modulo.
+            macro_rules! switch_frame {
+                () => {{
+                    depth = self.frames.len();
+                    if depth <= entry {
+                        return Ok(());
+                    }
+                    fr = self.frames[depth - 1];
+                    if fr.inst as usize != inst_idx {
+                        continue 'outer;
+                    }
+                    code = &cm.code[(fr.func - nimp) as usize];
+                    base = fr.base as usize;
+                    pc = fr.pc as usize;
+                    fs = code.frame_slots as usize;
+                    r = match <&mut [u64; FRAME_WINDOW]>::try_from(&mut stack[base..base + FRAME_WINDOW]) {
+                        Ok(r) => r,
+                        Err(_) => trap!(StackExhausted),
+                    };
+                    code_ins = &code.ins;
+                    if !code_ins.len().is_power_of_two() {
+                        trap!(Unreachable);
+                    }
+                }};
+            }
+            // Llamada a una funcion de WebAssembly de la misma instancia sin pasar por `do_call` ni
+            // por `'outer` (lo mismo que `do_call` + `push_frame`); si no cabe, por el camino general.
+            macro_rules! fast_call {
+                ($sf:expr, $b:expr) => {{
+                    if let Some(&FuncInst::Wasm { inst, idx, .. }) = self.funcs.get($sf as usize)
+                        && inst as usize == inst_idx
+                        && let Some(callee) = idx.checked_sub(nimp).and_then(|k| cm.code.get(k as usize))
+                    {
+                        let nb = base + $b as usize;
+                        let end = nb + FRAME_WINDOW.max(callee.frame_slots as usize);
+                        if self.frames.len() < MAX_FRAMES && end <= MAX_STACK_SLOTS {
+                            self.frames[depth - 1].pc = pc as u32;
+                            fuel!(callee.len);
+                            if stack.len() < end {
+                                stack.resize(end, 0);
+                            }
+                            init_frame(stack, nb, callee);
+                            self.frames.push(Frame { inst, func: idx, pc: 0, base: nb as u32 });
+                            switch_frame!();
+                            continue;
+                        }
+                    }
+                }};
+            }
             macro_rules! fuel {
                 ($cost:expr) => {{
                     self.fuel -= $cost as i64;
                     if self.fuel <= 0 {
+                        std::hint::cold_path();
                         self.fuel = FUEL_CHECK;
                         host.check_interrupt()?;
                     }
@@ -521,7 +689,7 @@ impl Store {
             loop {
                 // Por referencia: cada brazo lee solo los campos que usa (copiar la instruccion
                 // entera antes del `match` hace decodificarlos todos en el despacho comun).
-                let ins = &code_ins[pc & pc_mask];
+                let ins = &code_ins[pc & (code_ins.len() - 1)];
                 pc += 1;
                 #[cfg(feature = "perfil")]
                 {
@@ -612,24 +780,50 @@ impl Store {
                         }
                     }
                     Ins::I32Load16SIdx { v, i, b, sh1, sh2, imm } => {
-                        let k = u32::from_le_bytes(load_n::<4>(heap, shl_imm_ea(r[ix(i as u32)], sh1, imm, 0))?);
+                        let k = u32::from_le_bytes(mload!(4, heap, shl_imm_ea(r[ix(i as u32)], sh1, imm, 0)));
                         let ea = (r[ix(b as u32)] as u32).wrapping_add(k.wrapping_shl(sh2 as u32)) as usize;
-                        r[ix(v as u32)] = i16::from_le_bytes(load_n::<2>(heap, ea)?) as i32 as u32 as u64;
+                        r[ix(v as u32)] = i16::from_le_bytes(mload!(2, heap, ea)) as i32 as u32 as u64;
                     }
                     Ins::I32Load16UIdx { v, i, b, sh1, sh2, imm } => {
-                        let k = u32::from_le_bytes(load_n::<4>(heap, shl_imm_ea(r[ix(i as u32)], sh1, imm, 0))?);
+                        let k = u32::from_le_bytes(mload!(4, heap, shl_imm_ea(r[ix(i as u32)], sh1, imm, 0)));
                         let ea = (r[ix(b as u32)] as u32).wrapping_add(k.wrapping_shl(sh2 as u32)) as usize;
-                        r[ix(v as u32)] = u16::from_le_bytes(load_n::<2>(heap, ea)?) as u64;
+                        r[ix(v as u32)] = u16::from_le_bytes(mload!(2, heap, ea)) as u64;
                     }
                     Ins::BrLoadNz { a, off, t } => {
-                        if u32::from_le_bytes(load_n::<4>(heap, (r[ix(a)] as u32 as usize) + off as usize)?) != 0 {
+                        if u32::from_le_bytes(mload!(4, heap, (r[ix(a)] as u32 as usize) + off as usize)) != 0 {
                             pc = t as usize;
                         }
                     }
                     Ins::BrLoadZ { a, off, t } => {
-                        if u32::from_le_bytes(load_n::<4>(heap, (r[ix(a)] as u32 as usize) + off as usize)?) == 0 {
+                        if u32::from_le_bytes(mload!(4, heap, (r[ix(a)] as u32 as usize) + off as usize)) == 0 {
                             pc = t as usize;
                         }
+                    }
+                    Ins::LoadBrNz { v, a, off, t } => {
+                        let x = u32::from_le_bytes(mload!(4, heap, (r[ix(a as u32)] as u32 as usize) + off as usize));
+                        r[ix(v as u32)] = x as u64;
+                        pc = if x != 0 { t as usize } else { pc + 1 };
+                    }
+                    Ins::LoadBrZ { v, a, off, t } => {
+                        let x = u32::from_le_bytes(mload!(4, heap, (r[ix(a as u32)] as u32 as usize) + off as usize));
+                        r[ix(v as u32)] = x as u64;
+                        pc = if x == 0 { t as usize } else { pc + 1 };
+                    }
+                    Ins::I32Add3 { d, a, b, c } => {
+                        r[ix(d as u32)] = (r[ix(a as u32)] as u32).wrapping_add(r[ix(b as u32)] as u32).wrapping_add(r[ix(c as u32)] as u32) as u64;
+                    }
+                    Ins::I32CopyAddI { c, d, a, imm } => {
+                        let x = r[ix(a as u32)];
+                        r[ix(c as u32)] = x;
+                        r[ix(d as u32)] = (x as u32).wrapping_add(imm) as u64;
+                    }
+                    Ins::I32AndNot(x) => bin!(r, x, u32, |a, b| !a & b),
+                    Ins::I32ShlRI(x) => r[ix(x.d)] = x.imm.wrapping_shl(r[ix(x.a)] as u32) as u64,
+                    Ins::I32AbsSign { d, s, a } => {
+                        let x = r[ix(a as u32)] as u32 as i32;
+                        let sv = x >> 31;
+                        r[ix(s as u32)] = sv as u32 as u64;
+                        r[ix(d as u32)] = (x.wrapping_add(sv) ^ sv) as u32 as u64;
                     }
                     Ins::BrIf { c, t } => {
                         if r[ix(c)] as u32 != 0 {
@@ -657,10 +851,13 @@ impl Store {
                     }
                     Ins::Return => {
                         self.frames.pop();
-                        continue 'outer;
+                        switch_frame!();
                     }
                     Ins::Call { f, base: b } | Ins::ReturnCall { f, base: b } => {
                         let sf = self.instances[inst_idx].funcs[f as usize];
+                        if matches!(*ins, Ins::Call { .. }) {
+                            fast_call!(sf, b);
+                        }
                         let tail = matches!(*ins, Ins::ReturnCall { .. });
                         self.frames[depth - 1].pc = pc as u32;
                         match self.do_call(host, stack, mem_id, mem, base + fs, sf, base, b as usize, tail, depth) {
@@ -686,6 +883,9 @@ impl Store {
                         let have = self.funcs[sf as usize].ty();
                         if have != want_ty && !types::concrete_subtype(&self.registry.types, have, want_ty) {
                             trap!(IndirectCallTypeMismatch);
+                        }
+                        if matches!(*ins, Ins::CallIndirect { .. }) {
+                            fast_call!(sf, b);
                         }
                         let tail = matches!(*ins, Ins::ReturnCallIndirect { .. });
                         self.frames[depth - 1].pc = pc as u32;
@@ -804,34 +1004,58 @@ impl Store {
                         }
                     }
                     Ins::I32Load16SAdd(x) => {
-                        let b = load_n::<2>(heap, add_ea(r, x))?;
+                        let b = mload!(2, heap, add_ea(r, x));
                         r[ix(x.v as u32)] = i16::from_le_bytes(b) as i32 as u32 as u64;
                     }
                     Ins::I32Load16UAdd(x) => {
-                        let b = load_n::<2>(heap, add_ea(r, x))?;
+                        let b = mload!(2, heap, add_ea(r, x));
+                        r[ix(x.v as u32)] = u16::from_le_bytes(b) as u64;
+                    }
+                    Ins::F32LoadAdd(x) => {
+                        let b = mload!(4, heap, add_ea(r, x));
+                        r[ix(x.v as u32)] = u32::from_le_bytes(b) as u64;
+                    }
+                    Ins::I32LoadAddI(x) => {
+                        let b = mload!(4, heap, add_imm_ea(r, x));
+                        r[ix(x.v as u32)] = u32::from_le_bytes(b) as u64;
+                    }
+                    Ins::I32Load8SAddI(x) => {
+                        let b = mload!(1, heap, add_imm_ea(r, x));
+                        r[ix(x.v as u32)] = b[0] as i8 as i32 as u32 as u64;
+                    }
+                    Ins::I32Load8UAddI(x) => {
+                        let b = mload!(1, heap, add_imm_ea(r, x));
+                        r[ix(x.v as u32)] = b[0] as u64;
+                    }
+                    Ins::I32Load16SAddI(x) => {
+                        let b = mload!(2, heap, add_imm_ea(r, x));
+                        r[ix(x.v as u32)] = i16::from_le_bytes(b) as i32 as u32 as u64;
+                    }
+                    Ins::I32Load16UAddI(x) => {
+                        let b = mload!(2, heap, add_imm_ea(r, x));
                         r[ix(x.v as u32)] = u16::from_le_bytes(b) as u64;
                     }
                     Ins::I32ShlAddI { d, a, sh, imm } => {
                         r[ix(d)] = (r[ix(a)] as u32).wrapping_shl(sh as u32).wrapping_add(imm) as u64;
                     }
                     Ins::LoadShl32 { sh, v, a, imm, off } => {
-                        let b = load_n::<4>(heap, shl_imm_ea(r[ix(a as u32)], sh, imm, off))?;
+                        let b = mload!(4, heap, shl_imm_ea(r[ix(a as u32)], sh, imm, off));
                         r[ix(v as u32)] = u32::from_le_bytes(b) as u64;
                     }
                     Ins::LoadShl8S { sh, v, a, imm, off } => {
-                        let b = load_n::<1>(heap, shl_imm_ea(r[ix(a as u32)], sh, imm, off))?;
+                        let b = mload!(1, heap, shl_imm_ea(r[ix(a as u32)], sh, imm, off));
                         r[ix(v as u32)] = b[0] as i8 as i32 as u32 as u64;
                     }
                     Ins::LoadShl8U { sh, v, a, imm, off } => {
-                        let b = load_n::<1>(heap, shl_imm_ea(r[ix(a as u32)], sh, imm, off))?;
+                        let b = mload!(1, heap, shl_imm_ea(r[ix(a as u32)], sh, imm, off));
                         r[ix(v as u32)] = b[0] as u64;
                     }
                     Ins::LoadShl16S { sh, v, a, imm, off } => {
-                        let b = load_n::<2>(heap, shl_imm_ea(r[ix(a as u32)], sh, imm, off))?;
+                        let b = mload!(2, heap, shl_imm_ea(r[ix(a as u32)], sh, imm, off));
                         r[ix(v as u32)] = i16::from_le_bytes(b) as i32 as u32 as u64;
                     }
                     Ins::LoadShl16U { sh, v, a, imm, off } => {
-                        let b = load_n::<2>(heap, shl_imm_ea(r[ix(a as u32)], sh, imm, off))?;
+                        let b = mload!(2, heap, shl_imm_ea(r[ix(a as u32)], sh, imm, off));
                         r[ix(v as u32)] = u16::from_le_bytes(b) as u64;
                     }
                     Ins::I32ShlAdd { d, a, b, sh } => {
@@ -1029,11 +1253,6 @@ impl Store {
                     Ins::I64Rotr(x) => bin!(r, x, u64, |a, b| a.rotate_right((b & 63) as u32)),
                     Ins::F32Abs(u) => un!(r, u, u32, |a| a & 0x7fff_ffff),
                     Ins::F32Neg(u) => un!(r, u, u32, |a| a ^ 0x8000_0000),
-                    Ins::F32Ceil(u) => un!(r, u, f32, |a| a.ceil()),
-                    Ins::F32Floor(u) => un!(r, u, f32, |a| a.floor()),
-                    Ins::F32Trunc(u) => un!(r, u, f32, |a| a.trunc()),
-                    Ins::F32Nearest(u) => un!(r, u, f32, |a| a.round_ties_even()),
-                    Ins::F32Sqrt(u) => un!(r, u, f32, |a| a.sqrt()),
                     Ins::F32Add(x) => bin!(r, x, f32, |a, b| a + b),
                     Ins::F32Sub(x) => bin!(r, x, f32, |a, b| a - b),
                     Ins::F32Mul(x) => bin!(r, x, f32, |a, b| a * b),
@@ -1043,11 +1262,6 @@ impl Store {
                     Ins::F32Copysign(x) => bin!(r, x, u32, |a, b| (a & 0x7fff_ffff) | (b & 0x8000_0000)),
                     Ins::F64Abs(u) => un!(r, u, u64, |a| a & 0x7fff_ffff_ffff_ffff),
                     Ins::F64Neg(u) => un!(r, u, u64, |a| a ^ 0x8000_0000_0000_0000),
-                    Ins::F64Ceil(u) => un!(r, u, f64, |a| a.ceil()),
-                    Ins::F64Floor(u) => un!(r, u, f64, |a| a.floor()),
-                    Ins::F64Trunc(u) => un!(r, u, f64, |a| a.trunc()),
-                    Ins::F64Nearest(u) => un!(r, u, f64, |a| a.round_ties_even()),
-                    Ins::F64Sqrt(u) => un!(r, u, f64, |a| a.sqrt()),
                     Ins::F64Add(x) => bin!(r, x, f64, |a, b| a + b),
                     Ins::F64Sub(x) => bin!(r, x, f64, |a, b| a - b),
                     Ins::F64Mul(x) => bin!(r, x, f64, |a, b| a * b),
@@ -1057,24 +1271,14 @@ impl Store {
                     Ins::F64Copysign(x) => bin!(r, x, u64, |a, b| (a & 0x7fff_ffff_ffff_ffff) | (b & 0x8000_0000_0000_0000)),
                     Ins::I32WrapI64(u) => un!(r, u, u64, |a| a as u32),
                     Ins::Trunc { k, d, a } => r[ix(d)] = trunc(k, r[ix(a)])?,
+                    Ins::Conv { k, d, a } => r[ix(d)] = conv(k, r[ix(a)]),
                     Ins::I64ExtendI32S(u) => un!(r, u, i32, |a| a as i64),
                     Ins::I64ExtendI32U(u) => un!(r, u, u32, |a| a as u64),
                     Ins::F32ConvertI32S(u) => un!(r, u, i32, |a| a as f32),
-                    Ins::F32ConvertI32U(u) => un!(r, u, u32, |a| a as f32),
-                    Ins::F32ConvertI64S(u) => un!(r, u, i64, |a| a as f32),
-                    Ins::F32ConvertI64U(u) => un!(r, u, u64, |a| a as f32),
-                    Ins::F32DemoteF64(u) => un!(r, u, f64, |a| a as f32),
                     Ins::F64ConvertI32S(u) => un!(r, u, i32, |a| a as f64),
-                    Ins::F64ConvertI32U(u) => un!(r, u, u32, |a| a as f64),
-                    Ins::F64ConvertI64S(u) => un!(r, u, i64, |a| a as f64),
-                    Ins::F64ConvertI64U(u) => un!(r, u, u64, |a| a as f64),
-                    Ins::F64PromoteF32(u) => un!(r, u, f32, |a| a as f64),
                     Ins::Reinterpret32(u) => un!(r, u, u32, |a| a),
                     Ins::I32Extend8S(u) => un!(r, u, u32, |a| a as i8 as i32),
                     Ins::I32Extend16S(u) => un!(r, u, u32, |a| a as i16 as i32),
-                    Ins::I64Extend8S(u) => un!(r, u, u64, |a| a as i8 as i64),
-                    Ins::I64Extend16S(u) => un!(r, u, u64, |a| a as i16 as i64),
-                    Ins::I64Extend32S(u) => un!(r, u, u64, |a| a as i32 as i64),
                     Ins::I32AddI(x) => imm32!(r, x, |a, b| a.wrapping_add(b)),
                     Ins::I32MulI(x) => imm32!(r, x, |a, b| a.wrapping_mul(b)),
                     Ins::I32RSubI(x) => imm32!(r, x, |a, b| b.wrapping_sub(a)),
