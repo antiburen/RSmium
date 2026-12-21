@@ -80,11 +80,15 @@ pub struct Limits {
     pub max_bytes: u64,
     /// Tamano exacto que tiene que tener la trama (el que declara el contenedor), si se sabe.
     pub exact_size: Option<(u32, u32)>,
+    /// Hilos que puede usar la decodificacion (los filtros, por franjas), este incluido. Cada hilo
+    /// de mas cuesta unas 70 filas de trabajo, que cuentan en `max_bytes`: si no caben, se usan
+    /// menos.
+    pub threads: usize,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { max_pixels: 50_000_000, max_dimension: 32768, max_bytes: 1 << 30, exact_size: None }
+        Limits { max_pixels: 50_000_000, max_dimension: 32768, max_bytes: 1 << 30, exact_size: None, threads: 1 }
     }
 }
 
@@ -151,15 +155,22 @@ impl Frame {
 /// Decodifica la imagen fija de `data` (OBU en formato de bajo coste, como en AVIF). La
 /// cabecera de secuencia puede ir en `data` o en `config` (las OBU de `av1C`).
 pub fn decode_still(config: &[u8], data: &[u8], limits: &Limits) -> Result<Frame, Error> {
+    decode_with(config, data, limits, None)
+}
+
+/// [`decode_still`]; con `forced`, ese numero de hilos aunque la trama sea pequena (para probar el
+/// reparto con flujos pequenos).
+pub(crate) fn decode_with(config: &[u8], data: &[u8], limits: &Limits, forced: Option<usize>) -> Result<Frame, Error> {
     let (seq, h, tiles) = parse(config, data, Some(limits))?;
     let mut d = decode::Decoder::new(&seq, &h);
     for (i, t) in tiles.iter().enumerate() {
         d.decode_tile(t, i / h.tile_cols, i % h.tile_cols)?;
     }
-    d.loop_filter();
+    let threads = forced.unwrap_or_else(|| threads(&seq, &h, limits));
+    d.loop_filter(threads);
     // Todo sobre la misma trama: CDEF y la restauracion trabajan por franjas con copias pequenas.
     let saved = d.lr_saved_rows();
-    d.cdef();
+    d.cdef(threads);
     if let Some(saved) = &saved {
         d.loop_restoration(saved);
     }
@@ -233,6 +244,26 @@ fn parse<'d>(config: &[u8], data: &'d [u8], limits: Option<&Limits>) -> Result<P
         return Err(Error::Truncated);
     }
     Ok((seq, h, tiles))
+}
+
+/// Por debajo de esto no compensa crear hilos.
+const MIN_PIXELS_PER_THREAD: u64 = 1 << 17;
+
+/// Hilos para los filtros de una trama: los de `limits`, sin pasar de uno por cada
+/// [`MIN_PIXELS_PER_THREAD`] ni de lo que cabe en `max_bytes` (cada uno copia unas 70 filas).
+fn threads(seq: &obu::SequenceHeader, h: &obu::FrameHeader, limits: &Limits) -> usize {
+    let px = u64::from(h.frame_width) * u64::from(h.frame_height);
+    let quarters = quarters(seq.mono_chrome, seq.subsampling_x, seq.subsampling_y);
+    let base = work(h.frame_width, h.frame_height, quarters);
+    let each = thread_bytes(h.frame_width, quarters);
+    let fit = limits.max_bytes.saturating_sub(base) / each + 1;
+    (limits.threads.max(1) as u64).min(px / MIN_PIXELS_PER_THREAD + 1).min(fit) as usize
+}
+
+/// Memoria de cada hilo de mas: su copia de una franja de 64 filas con margen, en todos los planos.
+fn thread_bytes(width: u32, quarters: u64) -> u64 {
+    let aw = u64::from(width).div_ceil(128) * 128;
+    70 * aw * quarters / 2 + (64 << 10)
 }
 
 fn check_size(seq: &obu::SequenceHeader, h: &obu::FrameHeader, limits: &Limits) -> Result<(), Error> {

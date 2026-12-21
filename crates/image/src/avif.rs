@@ -788,6 +788,7 @@ pub(crate) fn av1(t: &Tile, limits: &Limits) -> Result<Planes, Error> {
         max_dimension: limits.max_dimension,
         max_bytes: limits.max_bytes,
         exact_size: Some((t.width, t.height)),
+        threads: crate::decode_threads(),
     };
     let f = rsm_av1::decode_still(&t.config.obus, &t.data, &lim).map_err(av1_error)?;
     let cicp = f.color.map(|c| Cicp { primaries: c.primaries.into(), transfer: c.transfer.into(), matrix: c.matrix.into(), full_range: f.full_range });

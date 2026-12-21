@@ -18,33 +18,58 @@ fn floor_log2(x: i32) -> i32 {
 }
 
 impl Decoder<'_> {
-    /// Desbloqueo de toda la trama.
-    pub(crate) fn loop_filter(&mut self) {
+    /// Desbloqueo de toda la trama, en `threads` hilos como mucho. Los bordes de un mismo paso no se
+    /// pisan entre si (cada filtro es como mucho tan largo como las transformadas de sus dos lados),
+    /// asi que el orden no cambia nada: el paso vertical va por grupos de franjas de 64 filas, y el
+    /// horizontal, que toca hasta 7 filas por encima de su borde, por franjas con esas filas de
+    /// margen, primero las pares y luego las impares.
+    pub(crate) fn loop_filter(&mut self, threads: usize) {
         let h = self.h;
         if h.loop_filter_level[0] == 0 && h.loop_filter_level[1] == 0 {
             return;
         }
-        for plane in 0..self.num_planes {
-            if plane == 0 || h.loop_filter_level[1 + plane] != 0 {
-                for pass in 0..2 {
-                    let (sx, sy) = self.sub(plane);
-                    let row_step = 1 << sy;
-                    let col_step = 1 << sx;
-                    let mut row = 0;
-                    while row < self.mi_rows {
-                        let mut col = 0;
-                        while col < self.mi_cols {
-                            self.edge(plane, pass, row, col);
-                            col += col_step;
-                        }
-                        row += row_step;
-                    }
-                }
+        let mut cur = std::mem::take(&mut self.cur);
+        let this = &*self;
+        for (plane, p) in cur.iter_mut().enumerate().take(self.num_planes) {
+            if plane != 0 && h.loop_filter_level[1 + plane] == 0 {
+                continue;
             }
+            let band = (16 * MI_SIZE) >> this.sub(plane).1;
+            let bands = p.rows.div_ceil(band);
+            // Paso vertical: grupos seguidos de franjas.
+            let per = bands.div_ceil(threads.max(1));
+            let ranges: Vec<_> = (0..bands).step_by(per).map(|b| (b * band, ((b + per) * band).min(p.rows), b * band)).collect();
+            run(threads, windows(p, &ranges), |mut w| this.edges(&mut w, plane, 0));
+            // Paso horizontal: franjas sueltas con 8 filas de margen encima, en dos tandas; con un
+            // hilo, la trama entera de una vez.
+            if threads <= 1 {
+                this.edges(&mut windows(p, &[(0, p.rows, 0)]).remove(0), plane, 1);
+                continue;
+            }
+            for parity in 0..2 {
+                let ranges: Vec<_> = (parity..bands).step_by(2).map(|b| ((b * band).saturating_sub(8), ((b + 1) * band).min(p.rows), b * band)).collect();
+                run(threads, windows(p, &ranges), |mut w| this.edges(&mut w, plane, 1));
+            }
+        }
+        self.cur = cur;
+    }
+
+    /// Los bordes de un paso cuyas filas (del plano) empiezan en la franja de `w`.
+    fn edges(&self, w: &mut Win, plane: usize, pass: usize) {
+        let (sx, sy) = self.sub(plane);
+        let end = w.first + w.data.len() / w.stride;
+        let mut row = (w.own << sy) >> MI_SIZE_LOG2;
+        while row < self.mi_rows && (row * MI_SIZE) >> sy < end {
+            let mut col = 0;
+            while col < self.mi_cols {
+                self.edge(w, plane, pass, row, col);
+                col += 1 << sx;
+            }
+            row += 1 << sy;
         }
     }
 
-    fn edge(&mut self, plane: usize, pass: usize, row: usize, col: usize) {
+    fn edge(&self, w: &mut Win, plane: usize, pass: usize, row: usize, col: usize) {
         let (sx, sy) = self.sub(plane);
         let (dx, dy) = if pass == 0 { (1usize, 0usize) } else { (0, 1) };
         let x = col * MI_SIZE;
@@ -81,24 +106,23 @@ impl Decoder<'_> {
         if lvl == 0 {
             return;
         }
-        self.filter_lines(xp, yp, plane, limit, blimit, thresh, dx, dy, filter_size);
+        self.filter_lines(w, xp, yp, plane, limit, blimit, thresh, dx, dy, filter_size);
     }
 
     /// Las cuatro lineas de un borde a la vez, con las mismas decisiones que `sample_filter` en
     /// cada una: las mascaras se calculan sobre vectores de cuatro. Si alguna muestra cae fuera del
     /// plano, linea a linea.
     #[allow(clippy::too_many_arguments)]
-    fn filter_lines(&mut self, x: usize, y: usize, plane: usize, limit: i32, blimit: i32, thresh: i32, dx: usize, dy: usize, filter_size: usize) {
+    fn filter_lines(&self, p: &mut Win, x: usize, y: usize, plane: usize, limit: i32, blimit: i32, thresh: i32, dx: usize, dy: usize, filter_size: usize) {
         let bd = self.bit_depth;
-        let p = &mut self.cur[plane];
         // `step` recorre una linea, `lane` pasa a la siguiente.
         let step = dy * p.stride + dx;
         let lane = dx * p.stride + dy;
-        let base = y * p.stride + x;
+        let base = (y - p.first) * p.stride + x;
         let reach = if filter_size >= 16 { 7 } else { 4 };
         if base < reach * step || base + (MI_SIZE - 1) * lane + (reach - 1) * step >= p.data.len() {
             for i in 0..MI_SIZE {
-                self.sample_filter(x + dy * i, y + dx * i, plane, limit, blimit, thresh, dx, dy, filter_size);
+                self.sample_filter(p, x + dy * i, y + dx * i, plane, limit, blimit, thresh, dx, dy, filter_size);
             }
             return;
         }
@@ -222,11 +246,10 @@ impl Decoder<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn sample_filter(&mut self, x: usize, y: usize, plane: usize, limit: i32, blimit: i32, thresh: i32, dx: usize, dy: usize, filter_size: usize) {
+    fn sample_filter(&self, p: &mut Win, x: usize, y: usize, plane: usize, limit: i32, blimit: i32, thresh: i32, dx: usize, dy: usize, filter_size: usize) {
         let bd = self.bit_depth;
-        let p = &mut self.cur[plane];
         let step = dy * p.stride + dx;
-        let base = y * p.stride + x;
+        let base = (y - p.first) * p.stride + x;
         let n = p.data.len();
         // Las muestras de la linea, `s[7 + k]` con k desde -7 (lado p) hasta 6 (lado q), se leen
         // una vez; las que caen fuera del plano valen cero.
@@ -292,7 +315,7 @@ impl Decoder<'_> {
                 || (q4 - q0).abs() > one;
             flat2 = !m;
         }
-        let set = |p: &mut Plane, k: isize, v: i32| {
+        let set = |p: &mut Win, k: isize, v: i32| {
             if let Some(i) = base.checked_add_signed(k * step as isize).filter(|&i| i < n) {
                 p.data[i] = v as u16;
             }
@@ -335,29 +358,78 @@ impl Decoder<'_> {
     }
 
     /// CDEF (7.15) sobre `cur`, por filas de 64x64: cada fila lee de una copia de sus filas sin
-    /// filtrar (y dos de margen arriba y abajo), asi que no hace falta otra trama entera.
-    pub(crate) fn cdef(&mut self) {
+    /// filtrar (y dos de margen arriba y abajo), asi que no hace falta otra trama entera. Con varios
+    /// hilos, cada uno lleva un grupo seguido de filas; las dos de encima y de debajo de cada grupo
+    /// se copian antes, sin filtrar, porque el vecino las filtra a la vez.
+    pub(crate) fn cdef(&mut self, threads: usize) {
         if !self.seq.enable_cdef || self.h.coded_lossless || self.h.allow_intrabc {
             return;
         }
-        let mut prev: Vec<Rows> = Vec::new();
-        let mut fbr = 0;
-        while fbr < self.mi_rows {
+        let sb_rows = self.mi_rows.div_ceil(16);
+        let per = sb_rows.div_ceil(threads.max(1));
+        let mut cur = std::mem::take(&mut self.cur);
+        let this = &*self;
+        // Por grupo: superbloques [a, b), y por plano las filas de margen ya copiadas.
+        let groups: Vec<(usize, usize)> = (0..sb_rows).step_by(per).map(|a| (a, (a + per).min(sb_rows))).collect();
+        let copy = |p: &Plane, a: usize, b: usize| {
+            let (a, b) = (a.min(p.rows), b.min(p.rows));
+            Rows { first: a, stride: p.stride, data: p.data[a * p.stride..b * p.stride].to_vec() }
+        };
+        let mut edges: Vec<Vec<(Rows, Rows)>> = Vec::with_capacity(groups.len());
+        for &(a, b) in &groups {
+            let mut e = Vec::with_capacity(self.num_planes);
+            for (plane, p) in cur.iter().enumerate().take(self.num_planes) {
+                let sy = this.sub(plane).1;
+                let (y0, y1) = ((a * 16 * MI_SIZE) >> sy, (b * 16 * MI_SIZE) >> sy);
+                e.push((copy(p, y0.saturating_sub(2), y0), copy(p, y1, y1 + 2)));
+            }
+            edges.push(e);
+        }
+        // Ventanas de cada grupo en cada plano.
+        let mut per_plane: Vec<std::vec::IntoIter<Win>> = Vec::new();
+        for (plane, p) in cur.iter_mut().enumerate().take(self.num_planes) {
+            let sy = this.sub(plane).1;
+            let ranges: Vec<_> =
+                groups.iter().map(|&(a, b)| ((a * 16 * MI_SIZE) >> sy, ((b * 16 * MI_SIZE) >> sy).min(p.rows), (a * 16 * MI_SIZE) >> sy)).collect();
+            per_plane.push(windows(p, &ranges).into_iter());
+        }
+        let jobs: Vec<_> = groups
+            .iter()
+            .zip(edges)
+            .map(|(&g, e)| (g, per_plane.iter_mut().map(|w| w.next().expect("una ventana por grupo")).collect::<Vec<_>>(), e))
+            .collect();
+        run(threads, jobs, |((a, b), mut wins, e)| this.cdef_group(a, b, &mut wins, &e));
+        self.cur = cur;
+    }
+
+    /// CDEF de las filas de superbloques [a, b), con sus ventanas y sus filas de margen.
+    fn cdef_group(&self, a: usize, b: usize, wins: &mut [Win], margins: &[(Rows, Rows)]) {
+        let mut prev: Vec<Rows> = margins.iter().map(|(up, _)| Rows { first: up.first, stride: up.stride, data: up.data.clone() }).collect();
+        for sb in a..b {
+            let fbr = sb * 16;
             let mut band = Vec::with_capacity(self.num_planes);
-            for plane in 0..self.num_planes {
-                let (_, sy) = self.sub(plane);
-                let p = &self.cur[plane];
+            for (plane, w) in wins.iter().enumerate() {
+                let sy = self.sub(plane).1;
+                let rows = w.rows;
                 let y0 = (fbr * MI_SIZE) >> sy;
-                let y1 = (((fbr + 16) * MI_SIZE) >> sy).min(p.rows);
+                let y1 = (((fbr + 16) * MI_SIZE) >> sy).min(rows);
                 let first = y0.saturating_sub(2);
-                let last = (y1 + 2).min(p.rows);
-                let mut rows = Rows { first, stride: p.stride, data: Vec::with_capacity((last - first) * p.stride) };
+                let last = (y1 + 2).min(rows);
+                let down = &margins[plane].1;
+                let mut r = Rows { first, stride: w.stride, data: Vec::with_capacity((last - first) * w.stride) };
                 for y in first..last {
-                    // Las dos de arriba ya estan filtradas en `cur`: salen de la copia anterior.
-                    let line = if y < y0 { prev[plane].line(y) } else { &p.data[y * p.stride..(y + 1) * p.stride] };
-                    rows.data.extend_from_slice(line);
+                    // Las dos de arriba ya estan filtradas: salen de la copia anterior; las de
+                    // debajo del grupo, de su copia sin filtrar.
+                    let line = if y < y0 {
+                        prev[plane].line(y)
+                    } else if y >= w.first + w.data.len() / w.stride {
+                        down.line(y)
+                    } else {
+                        &w.data[(y - w.first) * w.stride..(y - w.first + 1) * w.stride]
+                    };
+                    r.data.extend_from_slice(line);
                 }
-                band.push(rows);
+                band.push(r);
             }
             let mut r = fbr;
             while r < (fbr + 16).min(self.mi_rows) {
@@ -365,18 +437,17 @@ impl Decoder<'_> {
                 while c < self.mi_cols {
                     let idx = self.cdef_idx[(r >> 4) * self.cdef_stride + (c >> 4)];
                     if idx >= 0 {
-                        self.cdef_block(&band, r, c, idx as usize);
+                        self.cdef_block(&band, wins, r, c, idx as usize);
                     }
                     c += 2;
                 }
                 r += 2;
             }
             prev = band;
-            fbr += 16;
         }
     }
 
-    fn cdef_block(&mut self, src: &[Rows], r: usize, c: usize, idx: usize) {
+    fn cdef_block(&self, src: &[Rows], wins: &mut [Win], r: usize, c: usize, idx: usize) {
         let h = self.h;
         let coeff_shift = self.bit_depth as i32 - 8;
         let r1 = (r + 1).min(self.mi_rows - 1);
@@ -392,7 +463,7 @@ impl Decoder<'_> {
         let var_str = if (var >> 6) != 0 { floor_log2(var >> 6).min(12) } else { 0 };
         let pri = if var != 0 { (pri * (4 + var_str) + 8) >> 4 } else { 0 };
         let damping = h.cdef_damping + coeff_shift;
-        self.cdef_filter(src, 0, r, c, pri, sec, damping, dir);
+        self.cdef_filter(src, &mut wins[0], 0, r, c, pri, sec, damping, dir);
         if self.num_planes == 1 {
             return;
         }
@@ -400,8 +471,8 @@ impl Decoder<'_> {
         let sec = h.cdef_uv_sec_strength[idx] << coeff_shift;
         let dir = if pri == 0 { 0 } else { usize::from(CDEF_UV_DIR[self.ssx][self.ssy][y_dir]) };
         let damping = h.cdef_damping + coeff_shift - 1;
-        self.cdef_filter(src, 1, r, c, pri, sec, damping, dir);
-        self.cdef_filter(src, 2, r, c, pri, sec, damping, dir);
+        self.cdef_filter(src, &mut wins[1], 1, r, c, pri, sec, damping, dir);
+        self.cdef_filter(src, &mut wins[2], 2, r, c, pri, sec, damping, dir);
     }
 
     fn cdef_direction(&self, p: &Rows, r: usize, c: usize) -> (usize, i32) {
@@ -462,7 +533,7 @@ impl Decoder<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn cdef_filter(&mut self, src: &[Rows], plane: usize, r: usize, c: usize, pri: i32, sec: i32, damping: i32, dir: usize) {
+    fn cdef_filter(&self, src: &[Rows], p: &mut Win, plane: usize, r: usize, c: usize, pri: i32, sec: i32, damping: i32, dir: usize) {
         // Sin intensidad, la suma es cero y la muestra no cambia.
         if pri == 0 && sec == 0 {
             return;
@@ -493,10 +564,9 @@ impl Decoder<'_> {
                 *d = i32::from(v);
             }
         }
-        let p = &mut self.cur[plane];
-        let stride = p.stride;
+        let (stride, first) = (p.stride, p.first);
         cdef_block(&buf, w, h, dir, pri, sec, damping, coeff_shift, |i, row| {
-            let at = (y0 + i) * stride + x0;
+            let at = (y0 + i - first) * stride + x0;
             for (d, &v) in p.data[at..at + row.len()].iter_mut().zip(row) {
                 *d = v as u16;
             }
@@ -844,6 +914,56 @@ fn cdef_rows<const W: usize>(buf: &[i32; S * S], h: usize, taps: &[(isize, i32, 
         }
         put(i, &out);
     }
+}
+
+/// Filas seguidas de un plano que un hilo puede cambiar: desde la fila `first`; las suyas (las
+/// que filtra) empiezan en `own`, las de antes son margen.
+pub(crate) struct Win<'p> {
+    first: usize,
+    own: usize,
+    stride: usize,
+    /// Filas del plano entero.
+    rows: usize,
+    data: &'p mut [u16],
+}
+
+/// Ventanas de `p` para los tramos de filas `(desde, hasta, suyas desde)`, en orden y sin solaparse.
+fn windows<'p>(p: &'p mut Plane, ranges: &[(usize, usize, usize)]) -> Vec<Win<'p>> {
+    let (stride, rows) = (p.stride, p.rows);
+    let mut rest: &'p mut [u16] = &mut p.data[..];
+    let mut at = 0;
+    let mut out = Vec::with_capacity(ranges.len());
+    for &(a, b, own) in ranges {
+        let (_, tail) = std::mem::take(&mut rest).split_at_mut((a - at) * stride);
+        let (mine, tail) = tail.split_at_mut((b - a) * stride);
+        rest = tail;
+        at = b;
+        out.push(Win { first: a, own, stride, rows, data: mine });
+    }
+    out
+}
+
+/// Hace `jobs` con `threads` hilos como mucho (este incluido); si no se puede crear un hilo, los
+/// demas hacen su parte.
+fn run<T: Send>(threads: usize, jobs: Vec<T>, f: impl Fn(T) + Sync) {
+    let n = threads.min(jobs.len());
+    let queue = std::sync::Mutex::new(jobs);
+    let next = || queue.lock().ok().and_then(|mut q| q.pop());
+    let work = || {
+        while let Some(job) = next() {
+            f(job);
+        }
+    };
+    if n <= 1 {
+        work();
+        return;
+    }
+    std::thread::scope(|s| {
+        for _ in 1..n {
+            let _ = std::thread::Builder::new().spawn_scoped(s, work);
+        }
+        work();
+    });
 }
 
 /// Copia de unas filas seguidas de un plano, desde la fila `first`.

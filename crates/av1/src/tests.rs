@@ -978,6 +978,77 @@ fn filtered_streams() -> Vec<Vec<u8>> {
 /// superbloques anterior y la restauracion lee fuera de su franja las filas desbloqueadas).
 /// 63feb91 solo aceptaba 8 bits 4:2:0; las sumas de 10 y 12 bits, 4:2:2 y 4:4:4 son las de esa
 /// version quitando esas dos comprobaciones.
+/// Los filtros repartidos en hilos dan lo mismo que en uno: el desbloqueo por franjas (las
+/// horizontales con su margen de 8 filas encima, pares e impares por separado) y CDEF por grupos
+/// de filas de superbloques (con las filas sin filtrar de encima y de debajo copiadas antes).
+#[test]
+fn threaded_filters_match_one_thread() {
+    let planes = |f: Frame| [f.y, f.u, f.v];
+    for data in filtered_streams() {
+        let Ok(one) = crate::decode_with(&[], &data, &Limits::default(), Some(1)) else { continue };
+        let one = planes(one);
+        for n in [2, 3, 4, 7] {
+            let many = planes(crate::decode_with(&[], &data, &Limits::default(), Some(n)).unwrap());
+            assert!(one == many, "{n} hilos");
+        }
+    }
+}
+
+/// Lo mismo con planos suaves puestos a mano tras decodificar las teselas (con datos casi
+/// aleatorios las mascaras del desbloqueo casi nunca dejan filtrar): asi los filtros actuan
+/// tambien en los bordes entre franjas, que es donde un reparto mal hecho se nota.
+#[test]
+fn threaded_filters_on_smooth_planes() {
+    let mut changed = 0;
+    for data in filtered_streams() {
+        let Ok((seq, h, tiles)) = crate::parse(&[], &data, None) else { continue };
+        let run = |threads: usize| {
+            let mut d = decode::Decoder::new(&seq, &h);
+            for (i, t) in tiles.iter().enumerate() {
+                d.decode_tile(t, i / h.tile_cols, i % h.tile_cols).ok()?;
+            }
+            let max = (1u32 << d.bit_depth) - 1;
+            for (k, p) in d.cur.iter_mut().enumerate() {
+                for (i, v) in p.data.iter_mut().enumerate() {
+                    let (x, y) = ((i % p.stride) as u32, (i / p.stride) as u32);
+                    // Rampa suave con un poco de ruido determinista y un escalon cada 8 filas.
+                    let noise = (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)) >> 29;
+                    *v = ((x * 3 + y * 2 + 40 * k as u32 + noise + (y / 8) * 2) % (max + 1)) as u16;
+                }
+            }
+            let before: Vec<Vec<u16>> = d.cur.iter().map(|p| p.data.clone()).collect();
+            d.loop_filter(threads);
+            d.cdef(threads);
+            Some((before, d.cur.iter().map(|p| p.data.clone()).collect::<Vec<_>>()))
+        };
+        let Some((before, one)) = run(1) else { continue };
+        changed += usize::from(before != one);
+        for n in [2, 3, 5] {
+            assert!(run(n).unwrap().1 == one, "{n} hilos");
+        }
+    }
+    assert!(changed > 10, "{changed}");
+}
+
+/// Los hilos de mas cuentan en `max_bytes`: sin sitio, se usa uno; y una trama pequena no reparte.
+#[test]
+fn threads_fit_the_memory_budget() {
+    let data = &filtered_streams()[0];
+    let (seq, h, _) = crate::parse(&[], data, None).unwrap();
+    let q = crate::quarters(seq.mono_chrome, seq.subsampling_x, seq.subsampling_y);
+    let lim = |max_bytes: u64, threads: usize| Limits { max_bytes, threads, ..Limits::default() };
+    // Esta trama es pequena: un hilo aunque se pidan mas y quepan.
+    assert_eq!(crate::threads(&seq, &h, &lim(1 << 30, 8)), 1);
+    let mut big = h.clone();
+    (big.frame_width, big.frame_height) = (2048, 2048);
+    let base_big = crate::work(2048, 2048, q);
+    let each_big = crate::thread_bytes(2048, q);
+    assert_eq!(crate::threads(&seq, &big, &lim(1 << 30, 4)), 4);
+    assert_eq!(crate::threads(&seq, &big, &lim(base_big + 2 * each_big, 4)), 3);
+    assert_eq!(crate::threads(&seq, &big, &lim(base_big + each_big - 1, 4)), 1);
+    assert_eq!(crate::threads(&seq, &big, &lim(1 << 30, 0)), 1);
+}
+
 #[test]
 fn in_place_filters_match_full_copies() {
     let mut got = Vec::new();

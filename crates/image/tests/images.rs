@@ -433,3 +433,15 @@ fn external_avif_images() {
     eprintln!("AVIF externas: {ok} bien, {unsupported} no soportadas, {} mal", bad.len());
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+/// Los hilos de la decodificacion: lo que se pide, y por defecto los nucleos con tope.
+#[test]
+fn decode_threads_setting() {
+    set_decode_threads(3);
+    assert_eq!(decode_threads(), 3);
+    set_decode_threads(0);
+    let n = decode_threads();
+    assert!((1..=DEFAULT_MAX_DECODE_THREADS).contains(&n), "{n}");
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    assert_eq!(n, cores.min(DEFAULT_MAX_DECODE_THREADS));
+}
