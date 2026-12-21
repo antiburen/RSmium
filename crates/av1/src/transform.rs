@@ -9,10 +9,12 @@ const SINPI_2_9: i64 = 2482;
 const SINPI_3_9: i64 = 3344;
 const SINPI_4_9: i64 = 3803;
 
+#[inline(always)]
 fn round2(x: i64, n: u32) -> i64 {
     if n == 0 { x } else { (x + (1 << (n - 1))) >> n }
 }
 
+#[inline(always)]
 fn brev(bits: u32, x: usize) -> usize {
     let mut t = 0;
     for i in 0..bits {
@@ -22,6 +24,7 @@ fn brev(bits: u32, x: usize) -> usize {
     t
 }
 
+#[inline(always)]
 fn cos128(angle: i32) -> i64 {
     let a = (angle & 255) as usize;
     let v = if a <= 64 {
@@ -36,6 +39,7 @@ fn cos128(angle: i32) -> i64 {
     i64::from(v)
 }
 
+#[inline(always)]
 fn sin128(angle: i32) -> i64 {
     cos128(angle - 64)
 }
@@ -47,6 +51,7 @@ struct T {
 
 impl T {
     /// Rotacion `B( a, b, angle, flip )`.
+    #[inline(always)]
     fn b(&mut self, a: usize, b: usize, angle: i32, flip: bool) {
         let x = self.t[a] * cos128(angle) - self.t[b] * sin128(angle);
         let y = self.t[a] * sin128(angle) + self.t[b] * cos128(angle);
@@ -58,6 +63,7 @@ impl T {
     }
 
     /// Hadamard `H( a, b, flip )` con recorte a `r` bits.
+    #[inline(always)]
     fn h(&mut self, a: usize, b: usize, flip: bool) {
         let (a, b) = if flip { (b, a) } else { (a, b) };
         let x = self.t[a];
@@ -68,11 +74,28 @@ impl T {
         self.t[b] = (x - y).clamp(lo, hi);
     }
 
+    /// DCT de `2^n` puntos, con `n` constante para que los angulos y los indices se resuelvan al
+    /// compilar.
     fn dct(&mut self, n: u32) {
+        match n {
+            2 => self.dct_n::<2>(),
+            3 => self.dct_n::<3>(),
+            4 => self.dct_n::<4>(),
+            5 => self.dct_n::<5>(),
+            _ => self.dct_n::<6>(),
+        }
+    }
+
+    #[inline(always)]
+    fn dct_n<const N: u32>(&mut self) {
+        let n = N;
         let n0 = 1usize << n;
-        let copy = self.t;
+        // La inversion de bits es su propia inversa: se permuta con intercambios, sin copia.
         for i in 0..n0 {
-            self.t[i] = copy[brev(n, i)];
+            let k = brev(n, i);
+            if i < k {
+                self.t.swap(i, k);
+            }
         }
         let bi = |i: usize, bits: u32| brev(bits, i) as i32;
         if n == 6 {
@@ -240,7 +263,8 @@ impl T {
 
     fn adst_in_perm(&mut self, n: u32) {
         let n0 = 1usize << n;
-        let copy = self.t;
+        let mut copy = [0; 16];
+        copy.copy_from_slice(&self.t[..16]);
         for i in 0..n0 {
             let idx = if i & 1 == 1 { i - 1 } else { n0 - i - 1 };
             self.t[i] = copy[idx];
@@ -249,7 +273,8 @@ impl T {
 
     fn adst_out_perm(&mut self, n: u32) {
         let n0 = 1usize << n;
-        let copy = self.t;
+        let mut copy = [0; 16];
+        copy.copy_from_slice(&self.t[..16]);
         for i in 0..n0 {
             let a = (i >> 3) & 1;
             let b = ((i >> 2) & 1) ^ ((i >> 3) & 1);

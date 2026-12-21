@@ -309,22 +309,29 @@ impl Decoder<'_> {
 
     fn cdef_direction(&self, p: &Rows, r: usize, c: usize) -> (usize, i32) {
         let mut cost = [0i64; 8];
-        let mut partial = [[0i64; 15]; 8];
+        // Las muestras se llevan a 8 bits: cada suma parcial (como mucho 64 de ellas) cabe en i32.
+        let mut part = [[0i32; 15]; 8];
         let x0 = c << MI_SIZE_LOG2;
         let y0 = r << MI_SIZE_LOG2;
+        let shift = self.bit_depth - 8;
         for i in 0..8 {
-            for j in 0..8 {
-                let x = i64::from((p.get(x0 + j, y0 + i) >> (self.bit_depth - 8)) - 128);
-                partial[0][i + j] += x;
-                partial[1][i + j / 2] += x;
-                partial[2][i] += x;
-                partial[3][3 + i - j / 2] += x;
-                partial[4][7 + i - j] += x;
-                partial[5][3 - i / 2 + j] += x;
-                partial[6][j] += x;
-                partial[7][i / 2 + j] += x;
+            let line = &p.line(y0 + i)[x0..x0 + 8];
+            let mut x = [0i32; 8];
+            for (x, &v) in x.iter_mut().zip(line) {
+                *x = (i32::from(v) >> shift) - 128;
             }
+            for j in 0..8 {
+                part[0][i + j] += x[j];
+                part[1][i + j / 2] += x[j];
+                part[3][3 + i - j / 2] += x[j];
+                part[4][7 + i - j] += x[j];
+                part[5][3 - i / 2 + j] += x[j];
+                part[6][j] += x[j];
+                part[7][i / 2 + j] += x[j];
+            }
+            part[2][i] = x.iter().sum();
         }
+        let partial = part.map(|r| r.map(i64::from));
         for i in 0..8 {
             cost[2] += partial[2][i] * partial[2][i];
             cost[6] += partial[6][i] * partial[6][i];
@@ -372,20 +379,31 @@ impl Decoder<'_> {
         let src = &src[plane];
         // Las muestras del bloque y dos de margen; las que no existen (fuera de la trama) valen `LARGE`.
         let mut buf = [LARGE; S * S];
+        // Primeras columna y fila fuera de la trama: `(x << sx) >> 2 >= mi_cols`.
+        let x_end = ((self.mi_cols << MI_SIZE_LOG2) + (1 << sx) - 1) >> sx;
+        let y_end = ((self.mi_rows << MI_SIZE_LOG2) + (1 << sy) - 1) >> sy;
+        // Columnas de `buf` (j, con x = x0 + j - 2) que existen.
+        let ja = 2usize.saturating_sub(x0);
+        let jb = (w + 4).min((x_end + 2).saturating_sub(x0));
         for i in 0..h + 4 {
-            let y = (y0 + i) as isize - 2;
-            if y < 0 || ((y as usize) << sy) >> MI_SIZE_LOG2 >= self.mi_rows {
+            let Some(y) = (y0 + i).checked_sub(2) else { continue };
+            if y >= y_end || ja >= jb {
                 continue;
             }
-            for j in 0..w + 4 {
-                let x = (x0 + j) as isize - 2;
-                if x >= 0 && ((x as usize) << sx) >> MI_SIZE_LOG2 < self.mi_cols {
-                    buf[i * S + j] = src.get(x as usize, y as usize);
-                }
+            let at = (y - src.first) * src.stride + x0 + ja - 2;
+            let from = &src.data[at..at + jb - ja];
+            for (d, &v) in buf[i * S + ja..i * S + jb].iter_mut().zip(from) {
+                *d = i32::from(v);
             }
         }
         let p = &mut self.cur[plane];
-        cdef_block(&buf, w, h, dir, pri, sec, damping, coeff_shift, |i, j, v| p.set(x0 + j, y0 + i, v));
+        let stride = p.stride;
+        cdef_block(&buf, w, h, dir, pri, sec, damping, coeff_shift, |i, row| {
+            let at = (y0 + i) * stride + x0;
+            for (d, &v) in p.data[at..at + row.len()].iter_mut().zip(row) {
+                *d = v as u16;
+            }
+        });
     }
 
     /// Filas de la trama desbloqueada que la restauracion lee junto a los bordes de sus franjas
@@ -636,51 +654,58 @@ const S: usize = 12;
 const LARGE: i32 = 1 << 14;
 
 /// Filtro de CDEF de un bloque de `w`x`h` muestras que empieza en (2, 2) de `buf`; entrega cada
-/// muestra filtrada a `put(fila, columna, valor)`.
+/// fila filtrada a `put(fila, muestras)`.
 #[allow(clippy::too_many_arguments)]
-fn cdef_block(buf: &[i32; S * S], w: usize, h: usize, dir: usize, pri: i32, sec: i32, damping: i32, coeff_shift: i32, mut put: impl FnMut(usize, usize, i32)) {
+fn cdef_block(buf: &[i32; S * S], w: usize, h: usize, dir: usize, pri: i32, sec: i32, damping: i32, coeff_shift: i32, put: impl FnMut(usize, &[i32])) {
     let adj = |t: i32| if t == 0 { 0 } else { (damping - floor_log2(t)).max(0) };
-    let (pri_adj, sec_adj) = (adj(pri), adj(sec));
     let taps = ((pri >> coeff_shift) & 1) as usize;
     let off = |d: usize, k: usize| isize::from(CDEF_DIRECTIONS[d][k][0]) * S as isize + isize::from(CDEF_DIRECTIONS[d][k][1]);
-    let po = [off(dir, 0), off(dir, 1)];
-    let so = [[off((dir + 2) & 7, 0), off((dir + 6) & 7, 0)], [off((dir + 2) & 7, 1), off((dir + 6) & 7, 1)]];
     let (pt, st) = (CDEF_PRI_TAPS[taps], CDEF_SEC_TAPS[taps]);
-    for i in 0..h {
-        for j in 0..w {
-            let c = ((i + 2) * S + j + 2) as isize;
-            let x = buf[c as usize];
-            let (mut sum, mut max, mut min) = (0, x, x);
-            let mut tap = |o: isize, t: i32, threshold: i32, a: i32| {
-                let v = buf[(c + o) as usize];
-                sum += t * constrain(v - x, threshold, a);
-                if v != LARGE {
-                    max = max.max(v);
-                }
-                min = min.min(v);
-            };
-            for k in 0..2 {
-                tap(po[k], pt[k], pri, pri_adj);
-                tap(-po[k], pt[k], pri, pri_adj);
-                for &o in &so[k] {
-                    tap(o, st[k], sec, sec_adj);
-                    tap(-o, st[k], sec, sec_adj);
-                }
-            }
-            let v = x + ((8 + sum - i32::from(sum < 0)) >> 4);
-            put(i, j, v.clamp(min, max));
-        }
+    // Las doce tomas (desplazamiento, peso, umbral, ajuste): dos primarias y cuatro secundarias por
+    // distancia, cada una a los dos lados.
+    let mut t = [(0isize, 0, 0, 0); 12];
+    let (pa, sa) = (adj(pri), adj(sec));
+    for k in 0..2 {
+        let (po, s0, s1) = (off(dir, k), off((dir + 2) & 7, k), off((dir + 6) & 7, k));
+        t[k * 6] = (po, pt[k], pri, pa);
+        t[k * 6 + 1] = (-po, pt[k], pri, pa);
+        t[k * 6 + 2] = (s0, st[k], sec, sa);
+        t[k * 6 + 3] = (-s0, st[k], sec, sa);
+        t[k * 6 + 4] = (s1, st[k], sec, sa);
+        t[k * 6 + 5] = (-s1, st[k], sec, sa);
+    }
+    match w {
+        8 => cdef_rows::<8>(buf, h, &t, put),
+        _ => cdef_rows::<4>(buf, h, &t, put),
     }
 }
 
-/// `constrain()` con `adj = Max(0, damping - FloorLog2(threshold))` ya calculado.
-#[inline]
-fn constrain(diff: i32, threshold: i32, adj: i32) -> i32 {
-    if threshold == 0 {
-        return 0;
+/// Filas de `W` muestras de `cdef_block`: cada toma se aplica a la fila entera, sin saltos, para
+/// que el compilador la haga vectorial.
+fn cdef_rows<const W: usize>(buf: &[i32; S * S], h: usize, taps: &[(isize, i32, i32, i32); 12], mut put: impl FnMut(usize, &[i32])) {
+    for i in 0..h {
+        let base = (i + 2) * S + 2;
+        let x: [i32; W] = buf[base..base + W].try_into().unwrap_or([0; W]);
+        let (mut sum, mut max, mut min) = ([0i32; W], x, x);
+        for &(o, t, threshold, a) in taps {
+            let at = base.wrapping_add_signed(o);
+            let v: [i32; W] = buf[at..at + W].try_into().unwrap_or([0; W]);
+            for j in 0..W {
+                // `constrain()` sin saltos: con umbral cero el resultado ya es cero.
+                let diff = v[j] - x[j];
+                let mag = (threshold - (diff.abs() >> a)).max(0).min(diff.abs());
+                sum[j] += t * if diff < 0 { -mag } else { mag };
+                max[j] = max[j].max(if v[j] == LARGE { i32::MIN } else { v[j] });
+                min[j] = min[j].min(v[j]);
+            }
+        }
+        let mut out = [0i32; W];
+        for j in 0..W {
+            let s = sum[j];
+            out[j] = (x[j] + ((8 + s - i32::from(s < 0)) >> 4)).max(min[j]).min(max[j]);
+        }
+        put(i, &out);
     }
-    let mag = (threshold - (diff.abs() >> adj)).clamp(0, diff.abs());
-    if diff < 0 { -mag } else { mag }
 }
 
 /// Copia de unas filas seguidas de un plano, desde la fila `first`.
@@ -758,8 +783,9 @@ mod tests {
         buf[3 * S + 5] = 100;
         let mut reached = 0;
         for dir in 0..8 {
-            cdef_block(&buf, 8, 8, dir, 14, 4, 6, 0, |i, j, v| {
-                if (i, j) == (1, 3) {
+            cdef_block(&buf, 8, 8, dir, 14, 4, 6, 0, |i, row| {
+                if i == 1 {
+                    let v = row[3];
                     assert!((100..=102).contains(&v), "direccion {dir}: {v}");
                     reached += usize::from(v == 102);
                 }
