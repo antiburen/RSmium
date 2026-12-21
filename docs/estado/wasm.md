@@ -31,6 +31,12 @@
   funcion; cada 4 M de instrucciones se consulta al anfitrion (`Host::check_interrupt`).
 - Limites de ejecucion: 50 000 marcos, 64 MiB de pila de valores, 256 activaciones anidadas
   anfitrion-WebAssembly; marcos de hasta 65 535 ranuras (una funcion mayor no compila).
+- Fusiones del traductor contra la misma funcion sin fusiones: `tests/exec.rs` genera 500 modulos al azar
+  con semilla fija (bloques con salidas tempranas, bucles con contador, cargas con direcciones compuestas,
+  valor absoluto, copia y suma, indices leidos de tablas) y compara resultado, trampa y memoria con la
+  misma funcion con un `block end` vacio entre cada dos instrucciones (cada fin de bloque es una etiqueta y
+  corta las fusiones que miran atras). Las comprobaciones de etiqueta y de ranura de las fusiones
+  (mutantes) las detecta esta prueba sola.
 - Suite oficial (`WebAssembly/spec`, commit de `pruebas/suites.txt`) con lector propio de `.wast`/WAT:
   `test/core` 64 161 de 64 161 asertos (GC incluido) y `test/legacy` 164 de 164.
 - Rendimiento (minimo de 5 ejecuciones; `--features perfil` cuenta las instrucciones internas ejecutadas):
@@ -56,6 +62,38 @@
     raras) en una sola variante para dejar sitio. A media resolucion, 1,67 G instrucciones internas pasan a
     1,55 G (-7 %) y el tiempo de CPU baja un 12-16 % (minimo y mediana de 8, maquina cargada). Las ranuras de
     constantes se probaron y se quitaron: en MozJPEG casi todas las constantes son asignaciones reales.
+  - Distancia a Chrome por carga (2026-12-21, los dos navegadores uno detras de otro con la maquina igual de
+    cargada, al 90-100 % por otros procesos: las cifras absolutas estan infladas, las proporciones valen;
+    tiempo de reloj medido por la pagina):
+
+    | Carga | RSmium | Chrome | Veces |
+    |---|---|---|---|
+    | Squoosh MozJPEG, captura de 1,6 MB (706x1442) | 2,2 s | 0,39 s | ~6 |
+    | Squoosh OxiPNG nivel 2, la misma | 31,7 s | 2,26 s | ~14 |
+    | Squoosh WebP, la misma | 11,0-22,4 s | 0,23-0,25 s | 45-100 |
+    | Squoosh AVIF, la misma | no acaba en 120 s | 1,8-3,1 s | > 40 |
+    | Squoosh redimensionado lanczos3 de la foto de 2,8 MB | 6,3-9,5 s | 2,6-7,4 s | 1,3-2,4 |
+    | Rapier 3D 0.14 (fisica, modulo de 1,44 MB), 1000 cajas, 200 pasos | 13,0 s | 1,10 s | ~12 |
+    | Rapier: compilar, instanciar y crear el mundo | 399 ms | 252 ms | 1,6 |
+    | Draco 1.5.7, 10 decodificaciones de `bunny.drc` | 1,01 s | 81 ms | ~12,5 |
+    | Draco: compilar el modulo de 286 KB | 43 ms | 3,5 ms | ~12 |
+    | MozJPEG de la foto de 2,8 MB, banco fuera del navegador (CPU) | 14,6 s | 0,94 s (limpio) | ~15 con carga; ~12 limpio |
+
+    El codigo escalar (MozJPEG, OxiPNG, Rapier, Draco, inflate) queda a 6-15 veces de Chrome con su JIT. WebP y AVIF se
+    salen: Squoosh carga sus versiones SIMD si el navegador valida SIMD, y aqui cada operacion v128 sale del
+    despacho a `simd::exec` (una `match` de unas 250 operaciones), con los operandos copiados a temporales y el
+    v128 armado byte a byte. Medido aparte: unos 19 ns por operacion v128 frente a unos 2 ns por operacion
+    escalar, asi que ocho carriles de i16 cuestan como cuatro i32 escalares en lugar de uno. El redimensionado
+    sale cerca porque el de Chrome tambien es WebAssembly (Rust) y le toca compilarlo.
+
+    Juicio: en el camino escalar el interprete esta cerca de su limite. Las ultimas rondas de fusiones dieron
+    un 7 % de instrucciones y un 12-16 % de tiempo, y el perfil de MozJPEG es plano (ninguna instruccion pasa
+    del 10 %); lo que queda son fusiones de un punto o dos cada una y la representacion de los marcos. Lo que
+    no esta agotado es SIMD: llevar las operaciones v128 frecuentes (cargas y almacenes con direccion, sumas,
+    restas, productos y desplazamientos por carril, `shuffle`, `splat`, `extract_lane`, comparaciones,
+    `bitselect`) al despacho principal, con ranuras directas y el valor como `u128` o carriles nativos, deberia
+    acercar WebP y AVIF a la distancia del resto (estimacion por el banco aparte, sin medir aun). Despues de eso, bajar de
+    ~10 veces en codigo escalar pide generar codigo (regla 11).
 
 - API JS (`rsm-webapi-wasm`, area de la API web, en ventanas y workers): `Module`, `Instance`, `Memory`,
   `Table`, `Global`, `Tag`, `Exception`, `JSTag`, `compile`, `instantiate`, `validate`, `compileStreaming` e
