@@ -85,8 +85,8 @@ profile, so it has no window or toolbar to draw, while RSmium runs with its full
 
 | | RSmium | Chrome 159 |
 |---|---|---|
-| Memory after loading a Wikipedia article (all processes, private bytes) | **144 MB** (142–146) | 449 MB (390–462); 383 MB (369–420) with background networking and component updates off |
-| Memory after loading Hacker News | **89 MB** (88–92) | 342 MB (309–439) |
+| Memory after loading a Wikipedia article (all processes, private bytes) | **144 MB** (144–145) | 451 MB (396–455); 379 MB (371–437) with background networking and component updates off |
+| Memory after loading Hacker News | **89 MB** (88–92) | 358 MB (294–411); 330 MB (311–379) with background networking and component updates off |
 | Processes for one tab | 3 | 11–23 |
 | Download size | **17 MB** single `.exe` | 533 MB install folder (304 MB `chrome.dll`) |
 | Start to first page loaded (local page, machine mostly idle) | 289 ms (208–460) | 332 ms (298–1443) |
@@ -97,7 +97,7 @@ Honest notes:
 
 - RSmium has no JIT yet: JavaScript and WebAssembly are interpreted. Optimizing the interpreter comes first.
 - A fresh Chrome profile does background work on first start (component updates and similar). With that
-  turned off, Chrome still used 383 MB for the same Wikipedia article.
+  turned off, Chrome still used 379 MB for the same Wikipedia article.
 - Start-up time is very sensitive to machine load: with the CPU busy, RSmium's median rose to 1.2 s while
   Chrome stayed around 0.36 s. This is being investigated.
 - Chrome uses its own codecs, ICU and ANGLE inside `chrome.dll`; RSmium uses the ones in Windows. The size
@@ -105,7 +105,7 @@ Honest notes:
 
 ## Website compatibility
 
-Tested with a fresh profile, signed out, on 2026-12-20.
+Tested with a fresh profile, signed out, on 2026-12-21.
 
 | Site | Status | Notes |
 |---|---|---|
@@ -127,13 +127,13 @@ Tested with a fresh profile, signed out, on 2026-12-20.
 | TodoMVC (React) | ✅ | |
 | three.js examples | ✅ | WebGL |
 | BBC News | ✅ | |
-| X / Twitter | ✅ | Logged-out profile pages |
+| X / Twitter | ✅ | Logged-out profile pages (X then asks you to sign in to see the full profile) |
 | Acid2 | ✅ | Matches the reference image; the site has no working HTTPS, so the HTTPS-First warning comes first, as in Chrome |
+| Squoosh | ✅ | Compresses the sample image; its codecs are WebAssembly, interpreted for now, so MozJPEG takes about 6 s |
 | WebGL Aquarium | ⚠️ | Renders correctly, but at 4–9 fps |
 | Lichess | ⚠️ | Pages render; live games don't connect (WebSocket blocked by a CSP bug) |
 | Google Search | ❌ | Bot check (reCAPTCHA) |
 | The New York Times | ❌ | Bot check (DataDome slider captcha) |
-| Squoosh | ❌ | Stays on the loading spinner after choosing an image |
 
 Found a site that breaks? Please [open an issue](https://github.com/antiburen/RSmium/issues) with the URL and a
 screenshot.
