@@ -307,7 +307,8 @@ impl Window {
             // Cada trozo lee solo bytes ya definitivos: acaban antes de donde escribe.
             let mut k = 0;
             while k < len {
-                self.data.copy_within(s + k..s + k + CHUNK, d + k);
+                let (a, b) = self.data.split_at_mut(d + k);
+                b[..CHUNK].copy_from_slice(&a[s + k..s + k + CHUNK]);
                 k += CHUNK;
             }
         } else {
@@ -333,7 +334,7 @@ impl Window {
         let step = if step == CHUNK { CHUNK } else { step + dist };
         let mut k = CHUNK;
         while k < len {
-            self.data.copy_within(d + k - step..d + k - step + CHUNK, d + k);
+            chunk(&mut self.data, d + k - step, d + k);
             k += CHUNK;
         }
     }
@@ -348,7 +349,7 @@ impl Window {
         // lee bytes que aun no ha pisado. Lo que se pase de `size` es basura que se pisa luego.
         let mut k = 0;
         while k < first {
-            self.data.copy_within(s + k..s + k + CHUNK, d + k);
+            chunk(&mut self.data, s + k, d + k);
             k += CHUNK;
         }
         if first < len {
@@ -356,6 +357,15 @@ impl Window {
             self.copy_line(0, d + first, len - first);
         }
     }
+}
+
+/// Copia un trozo de 16 bytes de `s` a `d` (sin solaparse o con `s < d` a distancia de al
+/// menos un trozo). Con un arreglo intermedio de tamano fijo queda en una carga y un
+/// almacenamiento; `copy_within` con un rango variable llamaba a `memmove` en cada trozo.
+#[inline(always)]
+fn chunk(data: &mut [u8], s: usize, d: usize) {
+    let c: [u8; CHUNK] = data[s..s + CHUNK].try_into().expect("trozo");
+    data[d..d + CHUNK].copy_from_slice(&c);
 }
 
 impl Window {

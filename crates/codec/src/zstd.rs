@@ -183,6 +183,10 @@ fn read_fse_description(d: &[u8], max_log: u32, max_symbol: usize) -> Result<(No
     // Hasta 16 bits desde el bit `pos`; lo que pase del final se lee como ceros.
     let bits = |pos: usize, n: u32| -> u32 {
         let b = pos >> 3;
+        if let Some(w) = d.get(b..b + 8) {
+            let w = u64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]);
+            return ((w >> (pos & 7)) & ((1 << n) - 1)) as u32;
+        }
         let mut w = [0u8; 8];
         if b < d.len() {
             let end = (b + 8).min(d.len());
@@ -295,29 +299,38 @@ fn build_fse<T>(norm: &[i16], log: u32, out: &mut Vec<T>, f: impl Fn(u8, u8, u16
     let step = (size >> 1) + (size >> 3) + 3;
     let mask = size - 1;
     let mut pos = 0usize;
-    for (s, &c) in norm.iter().enumerate() {
-        for _ in 0..c.max(0) {
-            syms[pos] = s as u8;
-            pos = (pos + step) & mask;
-            while pos >= high {
+    if high == size {
+        // Sin simbolos "menos que 1" (lo normal): ninguna celda que saltar.
+        for (s, &c) in norm.iter().enumerate() {
+            for _ in 0..c.max(0) {
+                syms[pos] = s as u8;
                 pos = (pos + step) & mask;
+            }
+        }
+    } else {
+        for (s, &c) in norm.iter().enumerate() {
+            for _ in 0..c.max(0) {
+                syms[pos] = s as u8;
+                pos = (pos + step) & mask;
+                while pos >= high {
+                    pos = (pos + step) & mask;
+                }
             }
         }
     }
     // Las probabilidades suman `size` (lo comprueba la lectura): se recorre cada celda una vez.
     debug_assert_eq!(pos, 0);
     out.clear();
-    out.reserve_exact(size);
-    for &s in &syms[..size] {
+    out.extend(syms[..size].iter().map(|&s| {
         let n = next[s as usize];
         next[s as usize] += 1;
         let nb = log - (31 - n.leading_zeros());
-        out.push(f(s, nb as u8, ((n << nb) - size as u32) as u16));
-    }
+        f(s, nb as u8, ((n << nb) - size as u32) as u16)
+    }));
 }
 
-fn seq_table(kind: Kind, norm: &[i16], log: u32) -> Result<SeqTable, Error> {
-    let mut t = Vec::new();
+/// `t`: la tabla anterior, si la hay, para no reservar otra en cada bloque.
+fn seq_table(kind: Kind, norm: &[i16], log: u32, mut t: Vec<SeqEntry>) -> Result<SeqTable, Error> {
     build_fse(norm, log, &mut t, |s, nb, next| {
         let (base, extra) = kind.value(s as usize);
         SeqEntry { base, extra, nb, next }
@@ -336,7 +349,7 @@ fn rle_table(kind: Kind, sym: usize) -> Result<SeqTable, Error> {
 fn predefined(kind: Kind) -> &'static SeqTable {
     static T: OnceLock<[SeqTable; 3]> = OnceLock::new();
     let t = T.get_or_init(|| {
-        let mk = |k, n: &[i16], l| seq_table(k, n, l).unwrap_or(SeqTable { log: 0, t: vec![SeqEntry::default()] });
+        let mk = |k, n: &[i16], l| seq_table(k, n, l, Vec::new()).unwrap_or(SeqTable { log: 0, t: vec![SeqEntry::default()] });
         [mk(Kind::Ll, &LL_DEFAULT, 6), mk(Kind::Of, &OF_DEFAULT, 5), mk(Kind::Ml, &ML_DEFAULT, 6)]
     });
     &t[kind as usize]
@@ -1257,7 +1270,11 @@ impl State {
                 2 => {
                     let (norm, log, n) = read_fse_description(&d[p..], kind.max_log(), kind.max_symbol())?;
                     p += n;
-                    Cow::Owned(seq_table(kind, norm.get(), log)?)
+                    let old = match self.seq[i].take() {
+                        Some(Cow::Owned(t)) => t.t,
+                        _ => Vec::new(),
+                    };
+                    Cow::Owned(seq_table(kind, norm.get(), log, old)?)
                 }
                 _ => self.seq[i].take().ok_or(Error::Corrupt("tabla de secuencias repetida sin previa"))?,
             };
