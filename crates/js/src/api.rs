@@ -357,7 +357,7 @@ impl Drop for Runtime {
     fn drop(&mut self) {
         let classes = &mut self.classes;
         for (i, o) in self.heap.objs.items.iter().enumerate() {
-            if let Kind::Host(class, data) = o.kind
+            if let Kind::Host(class, data, _) = o.kind
                 && self.heap.objs.is_live(i as u32)
                 && let Some(f) = classes
                     .get_mut((class & CLASS_INDEX_MASK) as usize)
@@ -1319,7 +1319,7 @@ impl Runtime {
     /// Crea un objeto de la clase con un dato opaco de 64 bits.
     pub fn new_host_object(&mut self, class: ClassId, data: u64) -> Value {
         let proto = self.class_ref(class.0).map_or(Value::NULL, |c| Value::obj(c.proto));
-        let o = self.new_obj_proto(proto, Kind::Host(class.0, data));
+        let o = self.new_obj_proto(proto, Kind::Host(class.0, data, 0));
         if self.host_hooks(class.0) {
             self.heap.obj_mut(o).shape = EXOTIC_SHAPE;
         }
@@ -1351,7 +1351,7 @@ impl Runtime {
     /// Clase y dato opaco de un objeto del anfitrion.
     pub fn host_data(&self, v: Value) -> Option<(ClassId, u64)> {
         match self.heap.obj(v.as_obj()?).kind {
-            Kind::Host(c, d) if self.class_ref(c).is_some() => Some((ClassId(c), d)),
+            Kind::Host(c, d, _) if self.class_ref(c).is_some() => Some((ClassId(c), d)),
             _ => None,
         }
     }
@@ -1385,14 +1385,14 @@ impl Runtime {
     /// interceptan las mismas propiedades; `false` si no se puede.
     pub fn rehome_host_object(&mut self, v: Value, class: ClassId, data: u64, realm: RealmId) -> bool {
         let Some(o) = v.as_obj() else { return false };
-        let Kind::Host(old, _) = self.heap.obj(o).kind else { return false };
+        let Kind::Host(old, _, extra) = self.heap.obj(o).kind else { return false };
         let movable = |c: u32| self.class_ref(c).is_some_and(|c| c.movable && c.realm != crate::runtime::DEAD_REALM);
         let to_realm = self.class_ref(class.0).is_some_and(|c| c.realm == realm.0);
         if !self.realm_is_alive(realm) || !to_realm || !movable(old) || !movable(class.0) || self.host_hooks(old) != self.host_hooks(class.0) {
             return false;
         }
         let ob = self.heap.obj_mut(o);
-        ob.kind = Kind::Host(class.0, data);
+        ob.kind = Kind::Host(class.0, data, extra);
         ob.realm = realm.0;
         true
     }
@@ -1400,11 +1400,29 @@ impl Runtime {
     pub fn set_host_data(&mut self, v: Value, data: u64) -> bool {
         let Some(o) = v.as_obj() else { return false };
         match &mut self.heap.obj_mut(o).kind {
-            Kind::Host(_, d) => {
+            Kind::Host(_, d, _) => {
                 *d = data;
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Declara los bytes que el anfitrion guarda fuera del heap por un objeto suyo (un bitmap, una
+    /// lista de registros...). Cuentan como del heap: disparan la recoleccion, entran en el limite
+    /// y se descuentan al recogerlo. Sustituye la cifra anterior. Devuelve `false` si `v` no es
+    /// un objeto del anfitrion o si la cuenta ya pasa del limite: en ese caso la cifra se guarda
+    /// igual (la memoria existe) y la siguiente reserva del script falla con "Out of memory".
+    pub fn set_host_extra_bytes(&mut self, v: Value, bytes: u32) -> bool {
+        let Some(o) = v.as_obj() else { return false };
+        let Kind::Host(_, _, extra) = &mut self.heap.obj_mut(o).kind else { return false };
+        let old = std::mem::replace(extra, bytes) as usize;
+        let new = bytes as usize;
+        if new >= old {
+            self.heap.charge(new - old)
+        } else {
+            self.heap.bytes = self.heap.bytes.saturating_sub(old - new);
+            self.heap.bytes <= self.heap.limit
         }
     }
 

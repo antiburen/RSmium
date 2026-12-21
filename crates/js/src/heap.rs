@@ -367,6 +367,8 @@ pub(crate) struct Object {
     pub realm: u16,
 }
 const _: () = assert!(size_of::<Object>() <= 64);
+// Los bytes de fuera de un objeto del anfitrion caben en el hueco de su variante.
+const _: () = assert!(size_of::<Kind>() <= 24);
 
 impl Object {
     /// Elementos densos de un array o de `arguments`.
@@ -846,8 +848,9 @@ pub(crate) enum Kind {
     Arguments(Box<ArgsData>),
     Iter(Box<IterData>),
     ForIn(Box<ForInData>),
-    /// clase, dato opaco
-    Host(u32, u64),
+    /// clase, dato opaco y bytes que el anfitrion guarda fuera del heap por este objeto (cuentan
+    /// en el heap y en su limite; cabe en el hueco de la variante, sin coste por objeto).
+    Host(u32, u64, u32),
     /// Espacio de nombres de un modulo.
     Namespace(Box<NamespaceData>),
     /// Objeto de `Intl` con su estado interno.
@@ -2441,7 +2444,7 @@ impl Heap {
             freed += obj_bytes(o);
             watched |= o.flags & oflags::WATCHED != 0;
             match &o.kind {
-                Kind::Host(class, data) => finalize.push((*class, *data)),
+                Kind::Host(class, data, _) => finalize.push((*class, *data)),
                 Kind::HostFn(f) => finalize.push((u32::MAX, *f as u64)),
                 Kind::Iter(it) => {
                     if let Some(t) = it.target.as_obj() {
@@ -2590,7 +2593,7 @@ impl Heap {
                 }
             }
             match o.kind {
-                Kind::Host(class, data) => finalize.push((class, data)),
+                Kind::Host(class, data, _) => finalize.push((class, data)),
                 Kind::HostFn(i) => finalize.push((u32::MAX, i as u64)),
                 _ => {}
             }
@@ -2708,6 +2711,7 @@ fn obj_bytes(o: &Object) -> usize {
             Kind::Promise(p) => p.reactions.capacity() * 40 + 48,
             Kind::ForIn(f) => f.keys.capacity() * 8,
             Kind::Bound(b) => b.2.capacity() * 8 + 40,
+            Kind::Host(_, _, extra) => *extra as usize,
             // Compartido entre objetos: se reparte.
             Kind::RegExp(r) => r.re.bytes() / Rc::strong_count(&r.re).max(1) + 32,
             _ => 0,

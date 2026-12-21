@@ -336,3 +336,60 @@ fn perfil_sin_confundir_funciones_liberadas() {
         assert!(r.lines().any(|l| l.split('\t').nth(3) == Some(format!("f{i}").as_str())), "f{i}: {r}");
     }
 }
+
+/// Lo que un objeto del anfitrion declara fuera del heap cuenta en el heap: llena el limite (con
+/// cifras que sumadas pasarian de u32) y se descuenta al recogerlo o al rebajarla.
+#[test]
+fn bytes_de_fuera_de_objetos_del_anfitrion() {
+    let mut rt = Runtime::new(Limits { heap_bytes: 64 << 20, ..Limits::default() });
+    let class = rt.register_class(ClassBuilder::new("Lienzo"));
+    rt.register_function("lienzo", 1, move |rt, call| {
+        let o = rt.new_host_object(class, 0);
+        let n = call.arg(0).as_number().unwrap_or(0.0);
+        rt.set_host_extra_bytes(o, n as u32);
+        Ok(o)
+    });
+    let global = rt.global_object();
+    rt.collect_garbage();
+    let base = rt.memory_usage();
+
+    // De 1 MiB en 1 MiB, el script se queda sin memoria hacia los 64 MiB del limite.
+    assert_eq!(ev_in(&mut rt, "var ls; try { ls = []; for (let i = 0; i < 1000; i++) ls.push(lienzo(1 << 20)) } catch (e) { e.message }"), "Out of memory");
+    let n: usize = ev_in(&mut rt, "ls.length").parse().unwrap();
+    assert!((40..64).contains(&n), "{n} lienzos de 1 MiB");
+    assert!(rt.memory_usage() >= base + (n << 20));
+    // Soltados, la recoleccion los descuenta y el script vuelve a tener sitio.
+    ev_in(&mut rt, "ls = undefined");
+    rt.collect_garbage();
+    assert!(rt.memory_usage() < base + (1 << 20), "{} sobre {base}", rt.memory_usage());
+    assert_eq!(ev_in(&mut rt, "var ls2 = []; for (let i = 0; i < 20; i++) ls2.push(lienzo(1 << 20)); ls2.length"), "20");
+    ev_in(&mut rt, "ls2 = undefined");
+    rt.collect_garbage();
+
+    // Cifras de 4 GiB - 1: varias ya no caben en un u32 y la cuenta no se desborda.
+    let a = rt.new_host_object(class, 0);
+    let b = rt.new_host_object(class, 0);
+    rt.set_property(global, "a", a).unwrap();
+    rt.set_property(global, "b", b).unwrap();
+    rt.collect_garbage();
+    let before = rt.memory_usage();
+    assert!(!rt.set_host_extra_bytes(a, u32::MAX));
+    assert!(!rt.set_host_extra_bytes(b, u32::MAX));
+    assert_eq!(rt.memory_usage(), before + 2 * u32::MAX as usize);
+    rt.collect_garbage();
+    assert_eq!(rt.memory_usage(), before + 2 * u32::MAX as usize);
+    // Rebajar la cifra la descuenta; un valor que no es del anfitrion no cambia nada.
+    assert!(!rt.set_host_extra_bytes(a, 1 << 10));
+    assert!(rt.set_host_extra_bytes(b, 1 << 20));
+    assert_eq!(rt.memory_usage(), before + (1 << 10) + (1 << 20));
+    let plain = rt.eval("({})", "t.js").unwrap();
+    assert!(!rt.set_host_extra_bytes(plain, 1 << 20));
+    assert!(!rt.set_host_extra_bytes(Value::from(1), 1 << 20));
+    // La recoleccion completa cuenta lo mismo que se cargo; al soltarlos, se van.
+    rt.collect_garbage();
+    let after = rt.memory_usage();
+    ev_in(&mut rt, "a = b = undefined");
+    rt.collect_garbage();
+    assert!(after - rt.memory_usage() >= (1 << 10) + (1 << 20));
+    assert!(rt.memory_usage() < before);
+}
