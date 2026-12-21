@@ -5,23 +5,22 @@ use crate::strings::{Str, View, trim};
 /// Descompone en digitos decimales minimos (round-trip) y exponente `n` tal que
 /// el valor es 0.d1d2d3... * 10^n.
 fn shortest(x: f64) -> (Digits, i32) {
-    // Sin reservas: `{:e}` se escribe en la pila y de ahi salen digitos y exponente.
-    let mut w = Digits { b: [0; 32], n: 0 };
-    let _ = std::fmt::Write::write_fmt(&mut w, format_args!("{x:e}"));
-    let (mut d, mut exp, mut neg, mut in_exp) = (Digits { b: [0; 32], n: 0 }, 0i32, false, false);
-    for &c in &w.b[..w.n] {
-        match c {
-            b'e' => in_exp = true,
-            b'-' if in_exp => neg = true,
-            b'0'..=b'9' if in_exp => exp = exp * 10 + (c - b'0') as i32,
-            b'0'..=b'9' if d.n < d.b.len() => {
-                d.b[d.n] = c;
-                d.n += 1;
-            }
-            _ => {}
+    let (mut v, exp) = crate::shortest::shortest_digits(x);
+    // Como mucho 17 digitos: se escriben del ultimo al primero y se alinean al principio.
+    let mut d = Digits { b: [0; 32], n: 0 };
+    let mut i = d.b.len();
+    loop {
+        i -= 1;
+        d.b[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
         }
     }
-    (d, if neg { -exp } else { exp } + 1)
+    let n = d.b.len() - i;
+    d.b.copy_within(i.., 0);
+    d.n = n;
+    (d, exp + n as i32)
 }
 
 /// Digitos (o el texto de `{:e}`) de un double en la pila: como mucho 17 digitos y exponente.
@@ -43,6 +42,25 @@ impl std::fmt::Write for Digits {
         dst.copy_from_slice(s.as_bytes());
         self.n = end;
         Ok(())
+    }
+}
+
+/// Escribe un entero sin signo en decimal.
+fn push_uint(out: &mut Digits, mut v: u64) {
+    let mut tmp = [0u8; 20];
+    let mut i = tmp.len();
+    loop {
+        i -= 1;
+        tmp[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    let n = tmp.len() - i;
+    if let Some(dst) = out.b.get_mut(out.n..out.n + n) {
+        dst.copy_from_slice(&tmp[i..]);
+        out.n += n;
     }
 }
 
@@ -86,7 +104,10 @@ pub fn num_text(x: f64) -> NumText {
     } else if x.is_infinite() {
         let _ = out.write_str(if x > 0.0 { "Infinity" } else { "-Infinity" });
     } else if x.abs() < 9e15 && x.trunc() == x {
-        let _ = write!(out, "{}", x as i64);
+        if x < 0.0 {
+            let _ = out.write_char('-');
+        }
+        push_uint(&mut out, x.abs() as u64);
     } else {
         if x < 0.0 {
             let _ = out.write_char('-');
@@ -98,7 +119,9 @@ pub fn num_text(x: f64) -> NumText {
             let _ = out.write_str(d);
             zeros(&mut out, n - k);
         } else if 0 < n && n <= 21 {
-            let _ = write!(out, "{}.{}", &d[..n as usize], &d[n as usize..]);
+            let _ = out.write_str(&d[..n as usize]);
+            let _ = out.write_char('.');
+            let _ = out.write_str(&d[n as usize..]);
         } else if -6 < n && n <= 0 {
             let _ = out.write_str("0.");
             zeros(&mut out, -n);
@@ -107,9 +130,11 @@ pub fn num_text(x: f64) -> NumText {
             let e = n - 1;
             let _ = out.write_str(&d[..1]);
             if d.len() > 1 {
-                let _ = write!(out, ".{}", &d[1..]);
+                let _ = out.write_char('.');
+                let _ = out.write_str(&d[1..]);
             }
-            let _ = write!(out, "e{}{}", if e < 0 { '-' } else { '+' }, e.abs());
+            let _ = out.write_str(if e < 0 { "e-" } else { "e+" });
+            push_uint(&mut out, e.unsigned_abs() as u64);
         }
     }
     NumText(out)
@@ -460,4 +485,63 @@ pub fn to_uint64(n: f64) -> u64 {
         0
     };
     if n < 0.0 { v.wrapping_neg() } else { v }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Number::toString escrito con `format!`, paso a paso como en la especificacion (los digitos
+    /// se comprueban aparte, contra la biblioteca estandar, en `shortest`).
+    fn reference(x: f64) -> String {
+        if x.is_nan() {
+            return "NaN".into();
+        }
+        if x.is_infinite() {
+            return if x > 0.0 { "Infinity" } else { "-Infinity" }.into();
+        }
+        if x == 0.0 {
+            return "0".into();
+        }
+        let sign = if x < 0.0 { "-" } else { "" };
+        let (s, e) = crate::shortest::shortest_digits(x.abs());
+        let d = s.to_string();
+        let k = d.len() as i32;
+        let n = e + k;
+        let body = if k <= n && n <= 21 {
+            format!("{d}{}", "0".repeat((n - k) as usize))
+        } else if 0 < n && n <= 21 {
+            format!("{}.{}", &d[..n as usize], &d[n as usize..])
+        } else if -6 < n && n <= 0 {
+            format!("0.{}{d}", "0".repeat(-n as usize))
+        } else {
+            let frac = if k > 1 { format!(".{}", &d[1..]) } else { String::new() };
+            format!("{}{frac}e{}{}", &d[..1], if n - 1 < 0 { '-' } else { '+' }, (n - 1).abs())
+        };
+        format!("{sign}{body}")
+    }
+
+    /// El texto de los numeros sigue la especificacion: valores al azar, enteros, potencias de 10
+    /// y los cambios de notacion.
+    #[test]
+    fn texto_de_numeros_como_la_especificacion() {
+        let mut s = 0x1234_5678_9abc_def1u64;
+        let mut xs: Vec<f64> = Vec::new();
+        for _ in 0..200_000 {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            xs.push(f64::from_bits(s));
+            xs.push((s % 20_000_000_000_000_000) as f64 - 1e16);
+        }
+        for i in -330..330 {
+            let p: f64 = format!("1e{i}").parse().unwrap();
+            xs.extend([p, -p, p * 1.5, p * 9.999, f64::from_bits(p.to_bits() + 1)]);
+        }
+        xs.extend([0.0, -0.0, 9e15, -9e15, 8999999999999999.0, 1e21, 123456789012345680000.0, 0.000001, 0.0000001, f64::MAX, f64::MIN_POSITIVE, 5e-324]);
+        xs.extend([f64::NAN, f64::INFINITY, f64::NEG_INFINITY]);
+        for x in xs {
+            assert_eq!(num_text(x).as_str(), reference(x), "{:#x}", x.to_bits());
+        }
+    }
 }

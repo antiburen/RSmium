@@ -11,6 +11,7 @@
 pub mod bigint;
 #[doc(hidden)]
 pub mod numconv;
+mod shortest;
 #[doc(hidden)]
 pub mod strings;
 #[doc(hidden)]

@@ -82,6 +82,17 @@ fn objetos_nuevos_por_el_cache() {
     ]);
 }
 
+/// Un double justo en medio de dos candidatos igual de cortos se escribe con el par, como Chrome
+/// (comprobado en Chrome 159: 1658206780088562.2 por String, JSON y toString); la biblioteca
+/// estandar de Rust da ...562.3.
+#[test]
+fn empate_de_digitos_al_par_como_chrome() {
+    check(&[(
+        "const x = new Float64Array(new BigUint64Array([0x43179085685d83c9n]).buffer)[0]; [String(x), JSON.stringify([x]), x.toString(), '' + -x].join('|')",
+        "1658206780088562.2|[1658206780088562.2]|1658206780088562.2|-1658206780088562.2",
+    )]);
+}
+
 /// Texto de los numeros (escrito en la pila) en sus formas mas largas, por String, por la
 /// concatenacion y por JSON.
 #[test]

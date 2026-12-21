@@ -16,6 +16,11 @@ adelantado las funciones aplazadas (`Prepared::lazy_work`), cediendo a lo urgent
 7-10 MB más por página aun soltando lo no usado al acabar la carga. No hay caché de código: el bytecode no se guarda
 entre cargas.
 
+Numeros a texto: los digitos minimos salen de una implementacion propia de Ryu (Adams, PLDI 2018) con las tablas de
+potencias de 5 calculadas al primer uso; se comprueba contra la biblioteca estandar con 200 millones de doubles al azar
+y barridos de exponentes. Unica diferencia: justo en medio de dos candidatos se elige el par, como recomienda la
+especificacion y hace V8 (la biblioteca estandar redondea hacia arriba).
+
 Recolector generacional sin mover objetos: las recolecciones menores (cada 1-4 MiB nuevos, una fraccion del limite del heap)
 solo recorren lo creado desde la anterior, lo viejo modificado (barrera de escritura en objetos y celdas) y las raices; la
 completa llega cuando el heap supera su umbral. En el modo de estres cada menor se comprueba con un marcado completo.
