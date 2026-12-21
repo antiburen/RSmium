@@ -614,6 +614,10 @@ fn embedder_policy_corp_credentials_and_workers() {
         let cookie = req.header("cookie").unwrap_or_default();
         if line.contains("/set") {
             respond(s, "200 OK", &[("Set-Cookie", "sid=abc; Path=/")], b"")
+        } else if line.contains("/salta-corp") {
+            respond(s, "302 Found", &[("Location", "/corp"), ("Cross-Origin-Resource-Policy", "cross-origin")], b"")
+        } else if line.contains("/salta") {
+            respond(s, "302 Found", &[("Location", "/corp")], b"")
         } else if line.contains("/corp") {
             respond(s, "200 OK", &[("Cross-Origin-Resource-Policy", "cross-origin")], cookie.as_bytes())
         } else if line.contains("/w-coep") {
@@ -651,9 +655,49 @@ fn embedder_policy_corp_credentials_and_workers() {
         r.embedder_policy = coep;
         c.fetch(r).collect().map(|_| ())
     };
+    // CORP en cada salto: una redireccion de otro origen sin CORP no deja pasar aunque el destino
+    // final lo traiga.
+    assert_eq!(img(&other, "/salta-corp", Coep::RequireCorp).unwrap(), b"sid=abc");
+    assert!(matches!(img(&other, "/salta", Coep::RequireCorp), Err(NetError::Blocked(BlockReason::Corp))));
     assert!(worker("/w", Coep::UnsafeNone).is_ok());
     assert!(matches!(worker("/w", Coep::RequireCorp), Err(NetError::Blocked(BlockReason::Coep))));
     assert!(worker("/w-coep", Coep::RequireCorp).is_ok());
+}
+
+/// La cache HTTP separa lo pedido con credenciales de lo pedido sin ellas: una respuesta
+/// personalizada con cookies no llega despues a un documento `credentialless`.
+#[test]
+fn cache_is_split_by_credentials() {
+    use rsm_net::isolation::Coep;
+    let hits = Arc::new(AtomicUsize::new(0));
+    let h2 = hits.clone();
+    let srv = serve(move |s, req, _| {
+        let line = req.line().to_string();
+        let cookie = req.header("cookie").unwrap_or_default();
+        if line.contains("/set") {
+            return respond(s, "200 OK", &[("Set-Cookie", "sid=abc; Path=/")], b"");
+        }
+        h2.fetch_add(1, Ordering::SeqCst);
+        respond(s, "200 OK", &[("Cache-Control", "max-age=600"), ("Content-Type", "image/png")], format!("hola {cookie}").as_bytes())
+    });
+    let c = http_client();
+    c.fetch(Request::navigate(srv.url("/set"))).collect().unwrap();
+    let own = srv.url("/");
+    let other = Url::parse(&format!("http://127.0.0.1:{}/", own.port().unwrap().wrapping_add(1).max(1))).unwrap();
+    let img = |coep: Coep| {
+        let mut r = Request::subresource(srv.url("/img"), &other, Destination::Image, Site::from_url(&other));
+        r.credentials = CredentialsMode::Include;
+        r.allow_local_network = true;
+        r.embedder_policy = coep;
+        let (h, b, _) = c.fetch(r).collect().unwrap();
+        (String::from_utf8(b).unwrap(), h.from_cache)
+    };
+    assert_eq!(img(Coep::UnsafeNone), ("hola sid=abc".to_string(), false));
+    assert_eq!(img(Coep::UnsafeNone), ("hola sid=abc".to_string(), true), "con credenciales, de la cache");
+    assert_eq!(img(Coep::Credentialless), ("hola ".to_string(), false), "sin credenciales, a la red y sin la personalizada");
+    assert_eq!(img(Coep::Credentialless), ("hola ".to_string(), true));
+    assert_eq!(img(Coep::UnsafeNone), ("hola sid=abc".to_string(), true));
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
 }
 
 #[test]

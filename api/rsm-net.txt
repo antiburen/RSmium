@@ -91,6 +91,7 @@ HttpCache:: fn store(&self, key: &str, resp: CachedResponse)
 HttpCache:: fn usage(&self) -> (usize, u64)
 Isolation:: fn capability(&self) -> bool
 Isolation:: fn frame(parent: &Isolation, parent_origin: &Origin, container: Option<&Allowlist>, origin: &Origin, url: &Url, headers: &Headers) -> Isolation
+Isolation:: fn opens_cluster(url: &Url, headers: &Headers) -> bool
 Isolation:: fn top(url: &Url, headers: &Headers) -> Isolation
 Method:: fn as_str(&self) -> &str
 Method:: fn is_safe(&self) -> bool
@@ -136,7 +137,7 @@ cache: CachedResponse.headers: Headers
 cache: CachedResponse.reason: String
 cache: CachedResponse.status: u16
 cache: CachedResponse.url: String
-cache: fn cache_key(partition: &str, url: &str) -> String
+cache: fn cache_key(partition: &str, url: &str, credentials: bool) -> String
 cache: fn invalidation_targets(resp: &Headers) -> Vec<String>
 cache: fn is_storable(status: u16, req_headers: &Headers, resp_headers: &Headers, had_authorization: bool) -> bool
 cache: fn vary_matches(stored: &CachedResponse, req_headers: &Headers) -> bool
@@ -313,6 +314,7 @@ isolation: Isolation.coep: Coep
 isolation: Isolation.declared: Option<Allowlist>
 isolation: Isolation.feature: bool
 isolation: const FEATURE: &str
+isolation: const MAX_PERMISSIONS_POLICY: usize
 isolation: enum Coep
 isolation: enum Coop
 isolation: fn coep(headers: &Headers, secure: bool) -> Coep

@@ -10,7 +10,7 @@ impl SiteKey {
     /// Clave de un documento de nivel superior: la de su sitio o, si abre un grupo aislado, otra.
     pub fn for_document(url: &Url, headers: &rsm_net::Headers, incognito: bool) -> SiteKey {
         let k = SiteKey::for_url(url, incognito);
-        if Isolation::top(url, headers).cluster { k.isolate(&url.origin(), None) } else { k }
+        if Isolation::opens_cluster(url, headers) { k.isolate(&url.origin(), None) } else { k }
     }
 
     /// Clave en un grupo aislado: por origen, con el de nivel superior si es otro (ver `isolated`).

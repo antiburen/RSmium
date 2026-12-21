@@ -98,6 +98,8 @@ impl<'a> Sf<'a> {
         Sf { s: s.trim_matches([' ', '\t']), i: 0 }
     }
     fn peek(&self) -> Option<u8> {
+        #[cfg(test)]
+        tests::WORK.with(|w| w.set(w.get() + 1));
         self.s.as_bytes().get(self.i).copied()
     }
     fn eat(&mut self, c: u8) -> bool {
@@ -212,9 +214,10 @@ impl<'a> Sf<'a> {
         self.params()?;
         Some(out)
     }
-    /// Un diccionario: (clave, valores) en orden, el ultimo gana si se repite.
-    fn dictionary(&mut self) -> Option<Vec<(&'a str, Vec<Bare<'a>>)>> {
-        let mut out: Vec<(&'a str, Vec<Bare<'a>>)> = Vec::new();
+    /// El valor de `want` en un diccionario (el ultimo si se repite); `Some(None)` si no esta y
+    /// `None` si el diccionario no es valido. Una pasada: cada byte se mira un numero fijo de veces.
+    fn dictionary_member(&mut self, want: &str) -> Option<Option<Vec<Bare<'a>>>> {
+        let mut out = None;
         while !self.end() {
             let k = self.key()?;
             let v = if self.eat(b'=') {
@@ -223,8 +226,11 @@ impl<'a> Sf<'a> {
                 self.params()?;
                 vec![Bare::Other]
             };
-            out.retain(|(x, _)| *x != k);
-            out.push((k, v));
+            #[cfg(test)]
+            tests::WORK.with(|w| w.set(w.get() + 1));
+            if k == want {
+                out = Some(v);
+            }
             self.ows();
             if self.end() {
                 break;
@@ -240,6 +246,10 @@ impl<'a> Sf<'a> {
         Some(out)
     }
 }
+
+/// Tope de la cabecera `Permissions-Policy` (todas sus lineas juntas): mas larga, se ignora como
+/// una mal formada. La politica de verdad cabe de sobra (unas decenas de rasgos).
+pub const MAX_PERMISSIONS_POLICY: usize = 16 * 1024;
 
 enum Bare<'a> {
     Token(&'a str),
@@ -265,8 +275,10 @@ impl Allowlist {
 /// `feature`; `None` si no la declara (o la cabecera no se puede analizar: se ignora entera).
 pub fn declared_allowlist(headers: &Headers, feature: &str, own: &Origin) -> Option<Allowlist> {
     let v = headers.get_combined("permissions-policy")?;
-    let dict = Sf::new(&v).dictionary()?;
-    let (_, items) = dict.into_iter().find(|(k, _)| *k == feature)?;
+    if v.len() > MAX_PERMISSIONS_POLICY {
+        return None;
+    }
+    let items = Sf::new(&v).dictionary_member(feature)??;
     let mut out = Allowlist::default();
     for it in items {
         match it {
@@ -343,7 +355,8 @@ pub struct Isolation {
     pub coep: Coep,
     /// Esta en un grupo de contextos aislado (el de su pestana lo es).
     pub cluster: bool,
-    /// `cross-origin-isolated` habilitado en el documento (Permissions Policy).
+    /// `cross-origin-isolated` habilitado en el documento (Permissions Policy); solo se calcula
+    /// dentro de un grupo aislado.
     pub feature: bool,
     /// Lista que su cabecera `Permissions-Policy` declara para el rasgo.
     pub declared: Option<Allowlist>,
@@ -355,14 +368,21 @@ impl Isolation {
         self.cluster && self.feature
     }
 
-    /// Documento de nivel superior con la URL y las cabeceras de su respuesta.
-    pub fn top(url: &Url, headers: &Headers) -> Isolation {
+    /// Si un documento de nivel superior con esta respuesta abre un grupo aislado (sin mirar
+    /// `Permissions-Policy`).
+    pub fn opens_cluster(url: &Url, headers: &Headers) -> bool {
         let secure = url.is_potentially_trustworthy();
+        isolated(coop(headers, secure), coep(headers, secure))
+    }
+
+    /// Documento de nivel superior con la URL y las cabeceras de su respuesta. Fuera de un grupo
+    /// aislado el rasgo no da nada, asi que `Permissions-Policy` ni se analiza (`feature` falso).
+    pub fn top(url: &Url, headers: &Headers) -> Isolation {
+        let coep = coep(headers, url.is_potentially_trustworthy());
+        let cluster = Isolation::opens_cluster(url, headers);
         let origin = url.origin();
-        let coep = coep(headers, secure);
-        let cluster = isolated(coop(headers, secure), coep);
-        let declared = declared_allowlist(headers, FEATURE, &origin);
-        let feature = feature_enabled(true, declared.as_ref(), &origin);
+        let declared = if cluster { declared_allowlist(headers, FEATURE, &origin) } else { None };
+        let feature = cluster && feature_enabled(true, declared.as_ref(), &origin);
         Isolation { coep, cluster, feature, declared }
     }
 
@@ -372,9 +392,10 @@ impl Isolation {
     pub fn frame(parent: &Isolation, parent_origin: &Origin, container: Option<&Allowlist>, origin: &Origin, url: &Url, headers: &Headers) -> Isolation {
         let network = matches!(url.scheme(), "http" | "https");
         let coep = if network { coep(headers, url.is_potentially_trustworthy()) } else { parent.coep };
-        let declared = if network { declared_allowlist(headers, FEATURE, origin) } else { None };
+        // Solo cuenta dentro de un grupo aislado: fuera, ni se analiza.
+        let declared = if network && parent.cluster { declared_allowlist(headers, FEATURE, origin) } else { None };
         let inherited = inherited_in_frame(parent.feature, parent.declared.as_ref(), container, parent_origin, origin);
-        let feature = feature_enabled(inherited, declared.as_ref(), origin);
+        let feature = parent.cluster && feature_enabled(inherited, declared.as_ref(), origin);
         Isolation { coep, cluster: parent.cluster, feature, declared }
     }
 }
@@ -519,6 +540,36 @@ mod tests {
         assert_eq!(d("Cross-Origin-Isolated=()"), None);
     }
 
+    thread_local! {
+        /// Pasos del analizador de structured fields (cada byte mirado y cada clave comparada).
+        pub(super) static WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn work(f: impl FnOnce()) -> usize {
+        WORK.with(|w| w.set(0));
+        f();
+        WORK.with(|w| w.get())
+    }
+
+    /// Una cabecera enorme con miles de claves cuesta lo que mide, no su cuadrado; por encima del
+    /// tope ni se mira, y fuera de un grupo aislado tampoco.
+    #[test]
+    fn permissions_policy_work_is_linear_and_bounded() {
+        let me = o("https://a.com");
+        let dict = |n: usize| (0..n).map(|i| format!("k{i}=()")).collect::<Vec<_>>().join(", ") + ", cross-origin-isolated=()";
+        let steps = |v: &str| work(|| assert_eq!(declared_allowlist(&h(&[("permissions-policy", v)]), FEATURE, &me), Some(Allowlist::default())));
+        let (small, big) = (dict(100), dict(1500));
+        assert!(big.len() < MAX_PERMISSIONS_POLICY);
+        let (s, b) = (steps(&small), steps(&big));
+        assert!(b <= 4 * big.len() && b * small.len() <= 2 * s * big.len(), "{s} pasos para {} bytes, {b} para {}", small.len(), big.len());
+        let huge = dict(40_000);
+        assert_eq!(work(|| assert_eq!(declared_allowlist(&h(&[("permissions-policy", &huge)]), FEATURE, &me), None)), 0);
+        let (url, plain) = page("https://a.com/", &[("permissions-policy", &big)]);
+        assert!(work(|| assert!(!Isolation::top(&url, &plain).cluster)) < 100);
+        let parent = Isolation::default();
+        assert!(work(|| assert!(!Isolation::frame(&parent, &me, None, &me, &url, &plain).feature)) < 100);
+    }
+
     #[test]
     fn allow_attribute_and_inheritance() {
         let (a, b) = (o("https://a.com"), o("https://b.com"));
@@ -596,9 +647,13 @@ mod tests {
         // COEP sin COOP: politica de peticiones, pero sin grupo aislado.
         let i = top(page("https://a.example/", &COI[1..]));
         assert!(!i.capability() && i.coep == Coep::RequireCorp);
-        // Contexto no seguro: nada.
+        // Contexto no seguro: nada, ni COOP ni COEP por separado.
         let i = top(page("http://a.example/", COI));
-        assert!(!i.capability() && i.coep == Coep::UnsafeNone);
+        assert!(!i.capability() && !i.cluster && i.coep == Coep::UnsafeNone);
+        let (_, hs) = page("http://a.example/", COI);
+        assert_eq!((coop(&hs, false), coep(&hs, false)), (Coop::UnsafeNone, Coep::UnsafeNone));
+        assert_eq!((coop(&hs, true), coep(&hs, true)), (Coop::SameOrigin, Coep::RequireCorp));
+        assert!(!Isolation::opens_cluster(&u("http://a.example/"), &hs) && Isolation::opens_cluster(&u("https://a.example/"), &hs));
         // Loopback es seguro.
         assert!(top(page("http://127.0.0.1:8000/", COI)).capability());
         // La cabecera `Permissions-Policy` puede quitar la capacidad.

@@ -52,7 +52,11 @@ COOP, COEP y `crossOriginIsolated` (`rsm_net::isolation`; reparto en `docs/ARQUI
 structured fields (distinguen mayusculas; repetidas, con basura o fuera de un contexto seguro valen `unsafe-none`). Con la COEP
 del documento, `require-corp` exige CORP a lo `no-cors` de otro origen (`BlockReason::Corp`), `credentialless` quita las
 cookies a esas peticiones (ni las envia ni guarda las que lleguen) y el guion de un worker dedicado tiene que traer COEP
-(`BlockReason::Coep`). Permissions Policy solo para `cross-origin-isolated` (cabecera y atributo `allow`). Comparado con
+(`BlockReason::Coep`). CORP se comprueba en cada salto de una redireccion. La cache HTTP separa lo pedido sin credenciales
+(como `SplitCacheByIncludeCredentials` de Chrome): una respuesta personalizada con cookies no llega a un documento
+`credentialless`. Permissions Policy solo para `cross-origin-isolated` (cabecera y atributo `allow`), y solo se analiza
+dentro de un grupo aislado: una pasada lineal, con tope de 16 KiB (mas larga se ignora como una mal formada); el renderer
+pasa del atributo `allow` solo directivas enteras hasta 4 KiB. Comparado con
 Chrome con paginas propias en 127.0.0.1 (COOP+COEP, COOP+`credentialless`, con `Permissions-Policy` que lo quita, solo COOP,
 solo COEP, sin nada): mismo `crossOriginIsolated`, misma resolucion de `performance.now()` (5 us y 100 us), mismos scripts
 bloqueados o cargados, mismas cookies, mismos workers y mismos marcos cargados y aislados. Diferencia: `SharedArrayBuffer`
@@ -63,8 +67,7 @@ de cada peticion (22 casos): sin `crossorigin`, los scripts clasicos (del parser
 creados desde JS), `importScripts`, imagenes, hojas de estilo con su `@import` y sus `url()`, marcos, audio, `sendBeacon` y
 `<link rel=preload>` llevan cookies; las fuentes, los modulos, `fetch` y XHR por defecto y todo con `crossorigin=anonymous`,
 no. Igual que Chrome en los 22 (las cookies de terceros siguen su propia politica).
-Pendiente: informes (`report-to`, `-Report-Only`, Reporting API), marcos `credentialless` y CORP en cada redireccion (solo
-la respuesta final).
+Pendiente: informes (`report-to`, `-Report-Only`, Reporting API) y marcos `credentialless`.
 
 No soportado o pendiente:
 - HTTP/3 y autenticación HTTP. Las respuestas 206 no se guardan en caché.

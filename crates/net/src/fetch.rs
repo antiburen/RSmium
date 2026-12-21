@@ -549,7 +549,7 @@ impl Fetcher {
         self.preflight(url)?;
         let headers = self.build_headers(url);
         let partition = self.partition(url);
-        let key = cache::cache_key(&partition, url.without_fragment().as_str());
+        let key = cache::cache_key(&partition, url.without_fragment().as_str(), self.include_credentials(url));
         let mut mode = self.req.cache;
         // Con estas cabeceras la respuesta no es la normal: ni se toma de la cache ni se guarda.
         let conditional_author =
@@ -621,12 +621,11 @@ impl Fetcher {
             return Ok(r);
         }
         if !self.method.is_safe() && resp.status < 400 {
-            self.inner.cache.remove(&key);
-            for target in cache::invalidation_targets(&resp.headers) {
-                if let Ok(t) = url.join(&target)
-                    && t.origin().same_origin(&url.origin())
-                {
-                    self.inner.cache.remove(&cache::cache_key(&partition, t.without_fragment().as_str()));
+            let targets =
+                cache::invalidation_targets(&resp.headers).into_iter().filter_map(|t| url.join(&t).ok()).filter(|t| t.origin().same_origin(&url.origin()));
+            for t in std::iter::once(url.clone()).chain(targets) {
+                for credentials in [true, false] {
+                    self.inner.cache.remove(&cache::cache_key(&partition, t.without_fragment().as_str(), credentials));
                 }
             }
         }
@@ -927,6 +926,10 @@ impl Fetcher {
         if !is_redirect || !matches!(url.scheme(), "http" | "https") {
             return Ok(Some(resp));
         }
+        // CORP se comprueba en cada salto (Fetch 4.6, paso 4 de "HTTP fetch"), no solo en el ultimo.
+        let credentials = self.include_credentials(&url);
+        policy::check_corp(self.req.initiator.as_ref(), self.req.mode, &url, &resp.headers, self.req.embedder_policy, credentials)
+            .map_err(NetError::Blocked)?;
         match self.req.redirect {
             RedirectMode::Error => return Err(NetError::RedirectNotAllowed),
             RedirectMode::Manual => {

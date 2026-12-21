@@ -68,6 +68,7 @@ impl ClearFilter {
             return true;
         }
         let (partition, url) = key.split_once(' ').unwrap_or(("", key));
+        let partition = partition.strip_prefix('-').unwrap_or(partition);
         [partition, url].iter().any(|s| rsm_url::Url::parse(s).ok().and_then(|u| u.host_str().map(str::to_string)).is_some_and(|h| self.site_matches(&h)))
     }
 }
@@ -84,6 +85,7 @@ mod tests {
         assert!(f.cache_key_matches("https://otro.com https://cdn.ejemplo.com/a.js", 150));
         assert!(f.cache_key_matches("https://ejemplo.com https://cdn.otro.com/a.js", 150));
         assert!(!f.cache_key_matches("https://otro.com https://cdn.otro.com/a.js", 150));
+        assert!(f.cache_key_matches("-https://ejemplo.com https://cdn.otro.com/a.js", 150), "sin credenciales, la misma particion");
         assert!(!f.cache_key_matches("https://ejemplo.com https://ejemplo.com/", 250));
         assert!(ClearFilter::all().is_everything() && !ClearFilter::since(5).is_everything());
         assert!(ClearFilter::site("127.0.0.1").site_matches("127.0.0.1"));

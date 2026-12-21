@@ -844,11 +844,15 @@ fn cross_origin_isolation_follows_coop_and_coep() {
     let body = format!(
         "<!DOCTYPE html><title>espera</title><body><script>
         const r = {{ coi: crossOriginIsolated }};
+        // Sin plazos: acaba cuando los 5 marcos han cargado (o se han quedado vacios por COEP) y han
+        // hablado los que deben (3 si esta aislada, 5 si no); cada marco habla antes de su `load`.
         const marcos = [];
-        addEventListener('message', e => marcos.push(e.data));
+        let cargas = 0, listos = false;
+        const fin = () => {{ if (listos && cargas === 5 && marcos.length >= (r.coi ? 3 : 5)) {{ r.marcos = marcos.sort().join(' '); document.title = 'fin ' + JSON.stringify(r); }} }};
+        addEventListener('message', e => {{ marcos.push(e.data); fin(); }});
         const script = src => new Promise(ok => {{ const s = document.createElement('script'); s.src = src; s.onload = () => ok('carga'); s.onerror = () => ok('error'); document.head.append(s); }});
         const worker = src => new Promise(ok => {{ const w = new Worker(src); w.onmessage = e => ok('coi=' + e.data); w.onerror = () => ok('error'); }});
-        const marco = (src, allow) => {{ const f = document.createElement('iframe'); f.src = src; if (allow) f.allow = allow; document.body.append(f); }};
+        const marco = (src, allow) => {{ const f = document.createElement('iframe'); f.src = src; if (allow) f.allow = allow; f.onload = () => {{ cargas++; fin(); }}; document.body.append(f); }};
         // Algun instante que no es multiplo de 0,1 ms.
         const fino = () => {{ for (let i = 0; i < 200000; i++) {{ const t = performance.now() * 10; if (Math.abs(t - Math.round(t)) > 1e-6) return true; }} return false; }};
         (async () => {{
@@ -858,7 +862,8 @@ fn cross_origin_isolation_follows_coop_and_coep() {
           r.w = await worker('/w.js');
           r.wCoep = await worker('/w-coep.js');
           marco('/mismo'); marco('/sin-coep'); marco('{b}/otro'); marco('{b}/otro?permitido', 'cross-origin-isolated'); marco('{b}/otro-sin-corp');
-          setTimeout(() => {{ r.marcos = marcos.sort().join(' '); document.title = 'fin ' + JSON.stringify(r); }}, 3000);
+          listos = true;
+          fin();
         }})();
         </script>",
         b = b.base
