@@ -1,12 +1,16 @@
-//! `decodeAudioData` de audio comprimido, por pasos: contenedor (WebM/Matroska, Ogg o MP3) y
-//! codec (Opus o MP3), con decodificadores propios.
+//! `decodeAudioData` de audio comprimido, por pasos: contenedor (WebM/Matroska, Ogg, MP3 o FLAC)
+//! y codec (Opus, MP3 o FLAC), con decodificadores propios.
 //!
 //! Como Chrome: se decodifica la primera pista de audio; se quitan las muestras de relleno del
 //! principio (`CodecDelay` de WebM, `pre-skip` de `OpusHead`, LAME o `iTunSMPB` en MP3) y del
 //! final (`DiscardPadding` de WebM, posicion de granulo de la pagina final de Ogg, LAME o
 //! `iTunSMPB`); un paquete de Opus que no se puede decodificar acaba la decodificacion con lo que
-//! haya (sin nada, es un error), y una trama de MP3 rota se salta. Lo decodificado crece solo
-//! dentro del margen de memoria que da quien llama, y cada paso hace un trabajo acotado.
+//! haya (sin nada, es un error), y una trama de MP3 rota se salta. En FLAC no se recorta nada (ni
+//! con el total de `STREAMINFO` ni con la posicion de granulo); en un archivo `.flac` una trama
+//! rota se salta buscando la siguiente cabecera, y en Ogg y WebM, donde cada paquete es una trama,
+//! un CRC-16 que no cuadra no impide usarla. Lo decodificado crece solo dentro del margen de
+//! memoria que da quien llama, y cada paso hace un trabajo acotado.
+use rsm_codecs::flac::{self, StreamInfo};
 use rsm_codecs::mp3;
 use rsm_codecs::opus::{self, Head, MultiDecoder};
 use rsm_media::{mp3 as mp3_file, ogg, webm};
@@ -53,6 +57,12 @@ pub enum Step {
 const MP3_COST: usize = (32 << 10) + mp3::MAX_FRAME_SAMPLES * 2 * 4;
 /// Trabajo de cada muestra de cada canal de MP3 (unas 75 ns, como dos de Opus).
 const MP3_SAMPLE_WORK: usize = 2;
+/// Bloques de metadatos de FLAC que se recorren como mucho.
+const MAX_FLAC_BLOCKS: usize = 1024;
+/// Bytes que se buscan como minimo en un paso al resincronizar un archivo FLAC.
+const MIN_SCAN: usize = 4096;
+/// Memoria del estado de un decodificador de FLAC aparte de sus muestras.
+const FLAC_STATE: usize = 1 << 10;
 
 enum Container {
     WebM {
@@ -70,11 +80,62 @@ enum Container {
         keep: Option<u64>,
         end_trim: u64,
     },
+    /// Archivo `.flac`: posicion de la siguiente trama.
+    Flac {
+        pos: usize,
+    },
 }
 
 enum Codec {
     Opus(MultiDecoder),
     Mp3(Box<mp3::Decoder>),
+    /// `scale`: de enteros a [-1, 1).
+    Flac {
+        dec: Box<flac::Decoder>,
+        scale: f32,
+    },
+}
+
+/// Un decodificador que se crea en el primer paso, donde se cuenta su memoria.
+enum Pending {
+    /// Con las muestras que quitar al principio.
+    Opus(Head, u64),
+    /// Canales, frecuencia y muestras que quitar al principio.
+    Mp3(usize, f32, u64),
+    Flac(StreamInfo),
+}
+
+/// Memoria de un decodificador de FLAC recien empezado.
+fn flac_cost(info: &StreamInfo) -> usize {
+    flac::Decoder::bytes_for(info) + FLAC_STATE
+}
+
+/// `STREAMINFO` y fin de los metadatos de un flujo FLAC que empieza (`fLaC`) en `b`.
+fn flac_stream(b: &[u8]) -> Option<(StreamInfo, usize)> {
+    let (info, len) = flac::parse_metadata(b.strip_prefix(b"fLaC")?, MAX_FLAC_BLOCKS)?;
+    Some((info, len + 4))
+}
+
+/// `STREAMINFO` del primer paquete de FLAC en Ogg, desde `fLaC`.
+fn flac_first(b: &[u8]) -> Option<StreamInfo> {
+    let b = b.strip_prefix(b"fLaC")?;
+    // Un bloque `STREAMINFO` de 34 bytes.
+    if b.get(..4)? != [b[0] & 0x80, 0, 0, 34] {
+        return None;
+    }
+    StreamInfo::parse(&b[4..])
+}
+
+/// Bytes de una etiqueta ID3v2 al principio de `b` (0 si no hay).
+fn id3_len(b: &[u8]) -> usize {
+    match b.get(..10) {
+        Some(h) if h.starts_with(b"ID3") && h[6..10].iter().all(|&x| x < 0x80) => {
+            let size = h[6..10].iter().fold(0usize, |a, &x| (a << 7) | usize::from(x));
+            // Con pie, 10 bytes mas.
+            10 + size + if h[5] & 0x10 != 0 { 10 } else { 0 }
+        }
+        _ => 0,
+    }
 }
 
 /// Una decodificacion a medias.
@@ -82,13 +143,9 @@ pub struct Compressed {
     container: Container,
     /// Sin cabecera leida todavia, `None`.
     dec: Option<Codec>,
-    /// MP3 que se empieza en el primer paso: canales y muestras que quitar al principio.
-    pending_mp3: Option<(usize, u64)>,
     /// Frecuencia de lo decodificado.
     rate: f32,
-    /// Cabecera (y muestras que quitar al principio) de un decodificador que se crea en el primer
-    /// paso, donde se cuenta su memoria.
-    pending: Option<(Head, u64)>,
+    pending: Option<Pending>,
     /// Canal de Opus de cada canal de salida.
     order: Vec<usize>,
     /// Muestras entrelazadas de un paquete.
@@ -137,36 +194,42 @@ impl Compressed {
     /// Empieza a decodificar `bytes` si es un contenedor y un codec que se admiten: lee las
     /// cabeceras (acotadas por los demultiplexores).
     pub fn open(bytes: &[u8]) -> Option<Compressed> {
-        let mut pending_mp3 = None;
-        let mut rate = OPUS_RATE;
-        let (container, head, pre_skip) = if bytes.starts_with(b"OggS") {
-            let reader = ogg::Reader::open(bytes, |p| p.starts_with(b"OpusHead"))?;
+        let (container, pending) = if bytes.starts_with(b"OggS") {
+            let reader = ogg::Reader::open(bytes, |p| p.starts_with(b"OpusHead") || p.starts_with(b"\x7fFLAC"))?;
             // La cabecera es el primer paquete: se lee en el primer paso.
-            (Container::Ogg { reader, headers: 0 }, None, 0)
+            (Container::Ogg { reader, headers: 0 }, None)
         } else if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
             let demux = webm::Demuxer::open(&Mem(bytes)).ok()?;
             let t = demux.tracks.iter().find(|t| t.kind == webm::TrackKind::Audio)?;
-            if t.codec != webm::Codec::Opus || t.encoded {
+            if t.encoded {
                 return None;
             }
-            let head = if t.codec_private.is_empty() { plain_head(t.channels as usize)? } else { Head::parse(&t.codec_private)? };
-            let pre_skip = webm_skip(t.codec_delay_ns, demux.timestamp_scale, head.pre_skip);
+            let pending = if t.codec == webm::Codec::Opus {
+                let head = if t.codec_private.is_empty() { plain_head(t.channels as usize)? } else { Head::parse(&t.codec_private)? };
+                let pre_skip = webm_skip(t.codec_delay_ns, demux.timestamp_scale, head.pre_skip);
+                Pending::Opus(head, pre_skip)
+            } else if t.codec_id == "A_FLAC" {
+                // `CodecPrivate`: `fLaC` y los bloques de metadatos.
+                Pending::Flac(flac_stream(&t.codec_private)?.0)
+            } else {
+                return None;
+            };
             let track = t.number;
-            (Container::WebM { demux, track }, Some(head), pre_skip)
+            (Container::WebM { demux, track }, Some(pending))
+        } else if let Some((info, len)) = bytes.get(id3_len(bytes)..).and_then(flac_stream) {
+            // Un archivo FLAC, quiza tras una etiqueta ID3v2 (otra basura delante no vale).
+            (Container::Flac { pos: id3_len(bytes) + len }, Some(Pending::Flac(info)))
         } else {
             let demux = mp3_file::Demuxer::open(bytes)?;
             let g = demux.gapless;
-            pending_mp3 = Some((demux.channels as usize, g.skip));
-            rate = demux.sample_rate as f32;
-            (Container::Mp3 { demux, keep: g.keep, end_trim: g.end_trim }, None, 0)
+            let pending = Pending::Mp3(demux.channels as usize, demux.sample_rate as f32, g.skip);
+            (Container::Mp3 { demux, keep: g.keep, end_trim: g.end_trim }, Some(pending))
         };
         // El decodificador se crea en el primer paso (en Ogg, al leer la cabecera).
-        let pending = head.map(|h| (h, pre_skip));
         Some(Compressed {
             container,
             dec: None,
-            pending_mp3,
-            rate,
+            rate: OPUS_RATE,
             pending,
             order: Vec::new(),
             pcm: Vec::new(),
@@ -180,7 +243,16 @@ impl Compressed {
     }
 
     /// Crea el decodificador si su memoria cabe en `room` (y la descuenta).
-    fn start(&mut self, head: Head, pre_skip: u64, room: &mut usize) -> bool {
+    fn start(&mut self, pending: Pending, room: &mut usize) -> bool {
+        match pending {
+            Pending::Opus(head, skip) => self.start_opus(head, skip, room),
+            Pending::Mp3(channels, rate, skip) => self.start_mp3(channels, rate, skip, room),
+            Pending::Flac(info) => self.start_flac(info, room),
+        }
+    }
+
+    /// Crea el decodificador de Opus si cabe en `room`.
+    fn start_opus(&mut self, head: Head, pre_skip: u64, room: &mut usize) -> bool {
         let n = head.channels;
         // Mas flujos que canales no tiene ningun archivo real, y cada flujo cuesta su estado.
         if head.streams > n {
@@ -197,12 +269,48 @@ impl Compressed {
         self.pcm = vec![0.0; opus::MAX_PACKET_SAMPLES * n];
         self.out = vec![Vec::new(); n];
         self.skip = usize::try_from(pre_skip).unwrap_or(usize::MAX);
+        self.rate = OPUS_RATE;
         self.dec = Some(Codec::Opus(MultiDecoder::new(head)));
         true
     }
 
+    /// Crea el decodificador de FLAC si cabe en `room`. Sus muestras quedan en el decodificador
+    /// (`pcm` no se usa).
+    fn start_flac(&mut self, info: StreamInfo, room: &mut usize) -> bool {
+        let cost = flac_cost(&info);
+        if cost > *room {
+            return false;
+        }
+        *room -= cost;
+        self.dec_bytes = cost;
+        self.coded = 0;
+        self.order = (0..info.channels).collect();
+        self.out = vec![Vec::new(); info.channels];
+        self.skip = 0;
+        self.rate = info.sample_rate as f32;
+        let scale = 1.0 / (1u64 << (info.bits_per_sample - 1)) as f32;
+        self.dec = Some(Codec::Flac { dec: Box::new(flac::Decoder::new(info)), scale });
+        true
+    }
+
+    /// Lee un paquete de cabecera de Ogg (el `n`, desde 0): false si el flujo no vale.
+    fn ogg_header(&mut self, n: usize, p: &[u8], room: &mut usize) -> bool {
+        match (n, &self.dec) {
+            (0, _) if p.starts_with(b"OpusHead") => Head::parse(p).is_some_and(|h| {
+                let skip = h.pre_skip as u64;
+                self.start_opus(h, skip, room)
+            }),
+            // Correspondencia de FLAC: `\x7fFLAC`, version 1.x, numero de cabeceras, `fLaC` y
+            // `STREAMINFO`.
+            (0, _) => p.get(5) == Some(&1) && p.get(9..).and_then(flac_first).is_some_and(|i| self.start_flac(i, room)),
+            (_, Some(Codec::Opus(_))) => p.starts_with(b"OpusTags"),
+            // Como Chrome, tras la primera va `VORBIS_COMMENT`.
+            (_, _) => p.first().is_some_and(|b| b & 0x7F == 4),
+        }
+    }
+
     /// Crea el decodificador de MP3 si cabe en `room`.
-    fn start_mp3(&mut self, channels: usize, skip: u64, room: &mut usize) -> bool {
+    fn start_mp3(&mut self, channels: usize, rate: f32, skip: u64, room: &mut usize) -> bool {
         if MP3_COST > *room {
             return false;
         }
@@ -213,6 +321,7 @@ impl Compressed {
         self.pcm = vec![0.0; mp3::MAX_FRAME_SAMPLES * 2];
         self.out = vec![Vec::new(); channels];
         self.skip = usize::try_from(skip).unwrap_or(usize::MAX);
+        self.rate = rate;
         self.dec = Some(Codec::Mp3(Box::new(mp3::Decoder::new())));
         true
     }
@@ -229,13 +338,8 @@ impl Compressed {
         if self.done {
             return Step::Done;
         }
-        if let Some((h, skip)) = self.pending.take()
-            && !self.start(h, skip, &mut room)
-        {
-            return self.fail();
-        }
-        if let Some((ch, skip)) = self.pending_mp3.take()
-            && !self.start_mp3(ch, skip, &mut room)
+        if let Some(p) = self.pending.take()
+            && !self.start(p, &mut room)
         {
             return self.fail();
         }
@@ -262,15 +366,9 @@ impl Compressed {
                         ogg::Event::Packet(p) => {
                             spent += (reader.work() - before).max(1);
                             if *headers < 2 {
-                                // `OpusHead` y luego `OpusTags`.
+                                let n = *headers;
                                 *headers += 1;
-                                if *headers == 1 {
-                                    let Some(h) = Head::parse(&p.data) else { return self.fail() };
-                                    let skip = h.pre_skip as u64;
-                                    if !self.start(h, skip, &mut room) {
-                                        return self.fail();
-                                    }
-                                } else if !p.data.starts_with(b"OpusTags") {
+                                if !self.ogg_header(n, &p.data, &mut room) {
                                     return self.fail();
                                 }
                                 continue;
@@ -315,7 +413,49 @@ impl Compressed {
                     }
                     mp3_file::Event::End => return self.end_mp3(),
                 },
+                Container::Flac { pos } => {
+                    let Some(Codec::Flac { dec, scale }) = &mut self.dec else { return self.fail() };
+                    let rest = bytes.get(*pos..).unwrap_or_default();
+                    if rest.is_empty() {
+                        return self.end();
+                    }
+                    let ch = self.out.len();
+                    match dec.decode(rest, true) {
+                        Ok((len, n)) => {
+                            *pos += len;
+                            spent += n * ch + len;
+                            let scale = *scale;
+                            if !self.push_flac(n, scale, &mut room) {
+                                return self.fail();
+                            }
+                        }
+                        Err(_) => {
+                            // Una trama rota se salta: se busca la siguiente cabecera valida.
+                            spent += dec.info().max_block as usize * ch;
+                            let limit = work.saturating_sub(spent).max(MIN_SCAN).min(rest.len());
+                            let found = (1..limit).find(|&i| rest[i] == 0xFF && flac::FrameHeader::parse(&rest[i..]).is_some());
+                            *pos += found.unwrap_or(limit);
+                            spent += found.unwrap_or(limit);
+                        }
+                    }
+                    continue;
+                }
             };
+            if let Some(Codec::Flac { dec, scale }) = &mut self.dec {
+                let ch = self.out.len();
+                // Cada paquete es una trama; con el CRC mal se usa igual, como Chrome.
+                match dec.decode(&data, false) {
+                    Ok((_, n)) => {
+                        spent += n * ch + data.len();
+                        let scale = *scale;
+                        if !self.push_flac(n, scale, &mut room) {
+                            return self.fail();
+                        }
+                    }
+                    Err(_) => spent += dec.info().max_block as usize * ch + data.len(),
+                }
+                continue;
+            }
             let ch = self.order.len();
             let Some(Codec::Opus(dec)) = &mut self.dec else { return self.fail() };
             let Ok(n) = dec.decode(&data, &mut self.pcm) else { return self.end() };
@@ -341,11 +481,11 @@ impl Compressed {
         Step::More
     }
 
-    /// Anade las muestras `from..to` del paquete; false si no caben en `room`.
-    fn push(&mut self, from: usize, to: usize, room: &mut usize) -> bool {
+    /// Reserva sitio para `add` tramas mas; false si no caben en `room`.
+    fn reserve(&mut self, add: usize, room: &mut usize) -> bool {
         let ch = self.out.len();
         let len = self.out[0].len();
-        let need = len + (to - from);
+        let need = len + add;
         let cap = self.out[0].capacity();
         if need > cap {
             // Se dobla (con un minimo), y si eso no cabe, lo justo.
@@ -360,9 +500,33 @@ impl Compressed {
                 o.reserve_exact(target - o.len());
             }
         }
+        true
+    }
+
+    /// Anade las muestras `from..to` del paquete; false si no caben en `room`.
+    fn push(&mut self, from: usize, to: usize, room: &mut usize) -> bool {
+        if !self.reserve(to - from, room) {
+            return false;
+        }
+        let ch = self.out.len();
         for (i, o) in self.out.iter_mut().enumerate() {
             let c = self.order[i];
             o.extend((from..to).map(|s| self.pcm[s * ch + c]));
+        }
+        true
+    }
+
+    /// Anade las `n` muestras de la ultima trama de FLAC; false si no caben en `room`.
+    fn push_flac(&mut self, n: usize, scale: f32, room: &mut usize) -> bool {
+        if n == 0 {
+            return true;
+        }
+        if !self.reserve(n, room) {
+            return false;
+        }
+        let Some(Codec::Flac { dec, .. }) = &self.dec else { return false };
+        for (c, o) in self.out.iter_mut().enumerate() {
+            o.extend(dec.channel(c)[..n].iter().map(|&v| v as f32 * scale));
         }
         true
     }
@@ -747,6 +911,7 @@ mod tests {
         ogg::write_page(&mut f, 1, 0, ogg::BOS, 0, b"\x01vorbis");
         assert!(Compressed::open(&f).is_none());
         assert!(Compressed::open(b"ID3\x04 no es nada").is_none());
+        assert!(Compressed::open(b"fLaC").is_none());
         assert!(Compressed::open(&[]).is_none());
     }
 
@@ -899,6 +1064,253 @@ mod tests {
         assert!(steps >= 100_000 * 16 / (1 << 17), "{steps} pasos");
     }
 
+    /// Bloque `STREAMINFO` (con su cabecera) de un flujo FLAC de 16 bits.
+    fn streaminfo(rate: u64, channels: u64, max_block: u16, total: u64, last: bool) -> Vec<u8> {
+        let mut b = vec![if last { 0x80 } else { 0 }, 0, 0, 34];
+        b.extend(16u16.to_be_bytes());
+        b.extend(max_block.to_be_bytes());
+        b.extend([0; 6]);
+        b.extend(((rate << 44) | ((channels - 1) << 41) | (15 << 36) | total).to_be_bytes());
+        b.extend([0; 16]);
+        b
+    }
+
+    /// Trama FLAC de 16 bits con subtramas literales (`num` < 128).
+    fn flac_frame(num: u8, chans: &[Vec<i16>]) -> Vec<u8> {
+        let n = chans[0].len();
+        let mut f = vec![0xFF, 0xF8, 0x70, ((chans.len() as u8 - 1) << 4) | 0x08, num];
+        f.extend(((n - 1) as u16).to_be_bytes());
+        f.push(flac::crc8(&f));
+        for c in chans {
+            // Cabecera de subtrama (literal) y las muestras, alineadas a byte.
+            f.push(0x02);
+            for v in c {
+                f.extend(v.to_be_bytes());
+            }
+        }
+        let crc = flac::crc16(&f);
+        f.extend(crc.to_be_bytes());
+        f
+    }
+
+    /// `frames` tramas de `n` muestras y `ch` canales al azar.
+    fn flac_frames(r: &mut Rng, frames: usize, n: usize, ch: usize) -> Vec<Vec<Vec<i16>>> {
+        (0..frames).map(|_| (0..ch).map(|_| (0..n).map(|_| r.next() as i16).collect()).collect()).collect()
+    }
+
+    fn flac_file(frames: &[Vec<Vec<i16>>], total: u64) -> Vec<u8> {
+        let ch = frames[0].len() as u64;
+        let mut f = b"fLaC".to_vec();
+        f.extend(streaminfo(44_100, ch, 1024, total, false));
+        // Un bloque de relleno al final de los metadatos.
+        f.extend([0x81, 0, 0, 5, 0, 0, 0, 0, 0]);
+        for (i, fr) in frames.iter().enumerate() {
+            f.extend(flac_frame(i as u8, fr));
+        }
+        f
+    }
+
+    fn flac_ogg(frames: &[Vec<u8>], ch: u64, comment: bool, final_granule: i64) -> Vec<u8> {
+        let mut first = b"\x7fFLAC\x01\x00\x00\x01fLaC".to_vec();
+        first.extend(streaminfo(44_100, ch, 1024, 0, false));
+        let mut f = Vec::new();
+        ogg::write_page(&mut f, 9, 0, ogg::BOS, 0, &first);
+        let mut seq = 1;
+        if comment {
+            ogg::write_page(&mut f, 9, 1, 0, 0, &[0x04, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0]);
+            // Otro bloque de metadatos, que se salta.
+            ogg::write_page(&mut f, 9, 2, 0, 0, &[0x81, 0, 0, 2, 0, 0]);
+            seq = 3;
+        }
+        for (i, p) in frames.iter().enumerate() {
+            let last = i + 1 == frames.len();
+            ogg::write_page(&mut f, 9, seq, if last { ogg::EOS } else { 0 }, if last { final_granule } else { 0 }, p);
+            seq += 1;
+        }
+        f
+    }
+
+    /// Lo que deberia salir de unas tramas FLAC de 16 bits.
+    fn flac_want(frames: &[Vec<Vec<i16>>]) -> Vec<Vec<f32>> {
+        (0..frames[0].len()).map(|c| frames.iter().flat_map(|f| f[c].iter().map(|&v| f32::from(v) / 32768.0)).collect()).collect()
+    }
+
+    #[test]
+    fn flac_files_decode_exactly_and_skip_broken_frames() {
+        let mut r = Rng(29);
+        let frames = flac_frames(&mut r, 6, 1000, 3);
+        let want = flac_want(&frames);
+        // El total de `STREAMINFO` no recorta nada, como en Chrome.
+        let f = flac_file(&frames, 2500);
+        let (d, _) = decode_all(&f, usize::MAX).unwrap();
+        assert_eq!(d.sample_rate, 44_100.0);
+        assert_eq!(d.channels, want);
+        // Tras una etiqueta ID3v2 vale; tras otra basura, no.
+        let mut id3 = b"ID3\x04\x00\x00\x00\x00\x00\x05abcde".to_vec();
+        id3.extend(&f);
+        assert_eq!(decode_all(&id3, usize::MAX).unwrap().0.channels, want);
+        let mut junk = vec![0u8; 7];
+        junk.extend(&f);
+        assert!(Compressed::open(&junk).is_none());
+        // Una trama rota se salta, con basura entre tramas; la ultima cortada no sale.
+        let mut g = flac_file(&frames[..2], 0);
+        let mut broken = flac_frame(2, &frames[2]);
+        broken[100] ^= 0x40;
+        g.extend(broken);
+        g.extend([0xFF, 0xF8, 0x12, 0x34, 0, 0, 0]);
+        for (i, fr) in frames.iter().enumerate().skip(3) {
+            g.extend(flac_frame(i as u8, fr));
+        }
+        g.truncate(g.len() - 3);
+        let (d, _) = decode_all(&g, usize::MAX).unwrap();
+        let kept = [&frames[..2], &frames[3..5]].concat();
+        assert_eq!(d.channels, flac_want(&kept));
+        // Tramas que no cuadran con el flujo (otros canales): nada que dar.
+        let mut h = flac_file(&frames[..1], 0);
+        h.truncate(h.len() - flac_frame(0, &frames[0]).len());
+        h.extend(flac_frame(0, &frames[0][..2]));
+        assert!(decode_all(&h, usize::MAX).is_none());
+        // Solo cabeceras, o metadatos que no acaban.
+        assert!(decode_all(&flac_file(&frames, 0)[..4 + 38 + 9], usize::MAX).is_none());
+        let mut open_meta = b"fLaC".to_vec();
+        open_meta.extend(streaminfo(44_100, 3, 1024, 0, false));
+        open_meta.extend(flac_frame(0, &frames[0]));
+        assert!(Compressed::open(&open_meta).is_none());
+    }
+
+    #[test]
+    fn flac_in_ogg_and_webm_uses_every_frame() {
+        let mut r = Rng(31);
+        let frames = flac_frames(&mut r, 5, 700, 2);
+        let want = flac_want(&frames);
+        let mut packets: Vec<Vec<u8>> = frames.iter().enumerate().map(|(i, f)| flac_frame(i as u8, f)).collect();
+        // Un CRC-16 mal no impide usar la trama, como en Chrome.
+        *packets[1].last_mut().unwrap() ^= 0xFF;
+        // La posicion de granulo final no recorta.
+        let (d, _) = decode_all(&flac_ogg(&packets, 2, true, 100), usize::MAX).unwrap();
+        assert_eq!((d.sample_rate, &d.channels), (44_100.0, &want));
+        // Sin `VORBIS_COMMENT` tras la primera cabecera no vale (como en Chrome).
+        assert!(decode_all(&flac_ogg(&packets, 2, false, 0), usize::MAX).is_none());
+        let mut private = b"fLaC".to_vec();
+        private.extend(streaminfo(44_100, 2, 1024, 0, true));
+        let (d, _) = decode_all(&webm("A_FLAC", &private, 0, 2, &packets, 0), usize::MAX).unwrap();
+        assert_eq!((d.sample_rate, &d.channels), (44_100.0, &want));
+        // Sin `fLaC` en `CodecPrivate`, no.
+        assert!(Compressed::open(&webm("A_FLAC", &private[4..], 0, 2, &packets, 0)).is_none());
+        // Una trama que no se puede leer se salta.
+        packets[2].truncate(20);
+        let (d, _) = decode_all(&flac_ogg(&packets, 2, true, 0), usize::MAX).unwrap();
+        assert_eq!(d.channels, flac_want(&[&frames[..2], &frames[3..]].concat()));
+    }
+
+    /// Trama FLAC de 16 bits de `ch` canales constantes `v` y `n` muestras: pocos bytes y
+    /// muchas muestras.
+    fn flac_constant(num: u8, n: usize, ch: usize, v: i16) -> Vec<u8> {
+        let mut f = vec![0xFF, 0xF8, 0x70, ((ch as u8 - 1) << 4) | 0x08, num];
+        f.extend(((n - 1) as u16).to_be_bytes());
+        f.push(flac::crc8(&f));
+        for _ in 0..ch {
+            f.push(0x00);
+            f.extend(v.to_be_bytes());
+        }
+        let crc = flac::crc16(&f);
+        f.extend(crc.to_be_bytes());
+        f
+    }
+
+    #[test]
+    fn flac_headers_are_checked() {
+        let mut r = Rng(41);
+        let frames = flac_frames(&mut r, 3, 500, 2);
+        let want = flac_want(&frames);
+        let f = flac_file(&frames, 0);
+        // ID3v2 con pie: 10 bytes mas; un tamano que no es «syncsafe» no es una etiqueta.
+        let mut id3 = b"ID3\x04\x00\x10\x00\x00\x00\x05abcde3DI\x04\x00\x10\x00\x00\x00\x05".to_vec();
+        id3.extend(&f);
+        assert_eq!(decode_all(&id3, usize::MAX).unwrap().0.channels, want);
+        let mut bad = b"ID3\x04\x00\x00\x00\x00\x00\x85".to_vec();
+        bad.resize(10 + 0x85, 0);
+        bad.extend(&f);
+        assert!(Compressed::open(&bad).is_none());
+        let packets: Vec<Vec<u8>> = frames.iter().enumerate().map(|(i, fr)| flac_frame(i as u8, fr)).collect();
+        let good = flac_ogg(&packets, 2, true, 0);
+        assert_eq!(decode_all(&good, usize::MAX).unwrap().0.channels, want);
+        // En Ogg, solo la version 1 de la correspondencia y un primer bloque `STREAMINFO`.
+        for (off, v) in [(5, 2u8), (13, 0x01)] {
+            let mut first = b"\x7fFLAC\x01\x00\x00\x01fLaC".to_vec();
+            first.extend(streaminfo(44_100, 2, 1024, 0, false));
+            first[off] = v;
+            let mut g = Vec::new();
+            ogg::write_page(&mut g, 9, 0, ogg::BOS, 0, &first);
+            ogg::write_page(&mut g, 9, 1, 0, 0, &[0x84, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0]);
+            for (i, p) in packets.iter().enumerate() {
+                ogg::write_page(&mut g, 9, 2 + i as u32, 0, 0, p);
+            }
+            assert!(decode_all(&g, usize::MAX).is_none(), "{off}");
+        }
+        // En WebM, solo `A_FLAC`.
+        let mut private = b"fLaC".to_vec();
+        private.extend(streaminfo(44_100, 2, 1024, 0, true));
+        assert!(Compressed::open(&webm("A_ALAC", &private, 0, 2, &packets, 0)).is_none());
+    }
+
+    #[test]
+    fn flac_work_counts_samples_and_broken_frames() {
+        // Tramas de pocos bytes y 2 x 1024 muestras: el trabajo son las muestras.
+        let mut f = flac_file(&flac_frames(&mut Rng(43), 1, 1024, 2), 0);
+        for i in 1..40 {
+            f.extend(flac_constant(i, 1024, 2, 100));
+        }
+        let (d, steps) = decode_all(&f, 5000).unwrap();
+        assert_eq!(d.channels[0].len(), 40 * 1024);
+        assert!(steps >= 12, "{steps} pasos");
+        // Una trama rota cuesta como una entera aunque sea corta.
+        let mut g = flac_file(&flac_frames(&mut Rng(47), 1, 1024, 2), 0);
+        for i in 1..40 {
+            let mut b = flac_constant(i, 1024, 2, 100);
+            *b.last_mut().unwrap() ^= 1;
+            g.extend(b);
+        }
+        let (d, steps) = decode_all(&g, 5000).unwrap();
+        assert_eq!(d.channels[0].len(), 1024);
+        assert!(steps >= 12, "{steps} pasos");
+    }
+
+    #[test]
+    fn flac_steps_are_bounded_and_grow_within_the_room() {
+        let mut r = Rng(37);
+        let frames = flac_frames(&mut r, 40, 1024, 2);
+        let f = flac_file(&frames, 0);
+        // 2048 muestras por trama: con un trabajo de 5000, dos tramas por paso como mucho.
+        let (d, steps) = decode_all(&f, 5000).unwrap();
+        assert_eq!(d.channels, flac_want(&frames));
+        assert!(steps >= 20, "{steps} pasos");
+        // Basura larga: la busqueda de la siguiente trama tambien va por pasos.
+        let mut g = flac_file(&frames[..1], 0);
+        g.extend(vec![0x55; 1 << 20]);
+        g.extend(flac_frame(1, &frames[1]));
+        let (d, steps) = decode_all(&g, 5000).unwrap();
+        assert_eq!(d.channels[0].len(), 2048);
+        assert!(steps >= (1 << 20) / 5000, "{steps} pasos");
+        let need = 40 * 1024 * 2 * 4;
+        let start = flac_cost(&flac::parse_metadata(&f[4..], 8).unwrap().0);
+        let run = |room: usize| {
+            let mut c = Compressed::open(&f).unwrap();
+            assert_eq!(c.bytes(), 0);
+            loop {
+                let left = room.saturating_sub(c.bytes());
+                match c.step(&f, 1, left) {
+                    Step::More => assert!(c.bytes() <= room, "{} > {room}", c.bytes()),
+                    Step::Done => return Some(c.finish().bytes()),
+                    Step::Failed => return None,
+                }
+            }
+        };
+        assert_eq!(run(need + start), Some(need));
+        assert_eq!(run(need + start - 8), None);
+        assert_eq!(run(start - 1), None);
+    }
+
     #[test]
     fn hostile_files_never_panic_and_always_end() {
         let mut r = Rng(23);
@@ -911,6 +1323,8 @@ mod tests {
             ogg_file(&head, &packets, 11_000),
             ogg_file(&surround, &ms, 4000),
             webm("A_OPUS", &surround, 0, 6, &ms, 0),
+            flac_file(&flac_frames(&mut r, 4, 300, 2), 0),
+            flac_ogg(&flac_frames(&mut r, 4, 300, 1).iter().enumerate().map(|(i, f)| flac_frame(i as u8, f)).collect::<Vec<_>>(), 1, true, 0),
             [lame_frame(false, 100, 900), (0..10).map(|i| mp3_frame(i % 4 == 3, i, i % 5 == 4)).collect::<Vec<_>>().concat()].concat(),
         ];
         for base in &bases {

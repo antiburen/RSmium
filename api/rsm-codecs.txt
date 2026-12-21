@@ -1,12 +1,19 @@
 # Interfaz publica de rsm-codecs (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Decoder:: fn bytes_for(info: &StreamInfo) -> usize
+Decoder:: fn channel(&self, c: usize) -> &[i64]
 Decoder:: fn decode(&mut self, data: &[u8]) -> Result<Option<Arc<Frame>>, Error>
+Decoder:: fn decode(&mut self, data: &[u8], check_crc: bool) -> Result<(usize, usize), Error>
 Decoder:: fn decode(&mut self, frame: &[u8], pcm: &mut [f32]) -> Result<usize, Error>
 Decoder:: fn forget_reservoir(&mut self)
+Decoder:: fn info(&self) -> &StreamInfo
 Decoder:: fn new() -> Decoder
+Decoder:: fn new(info: StreamInfo) -> Decoder
 Decoder:: fn reset(&mut self)
 Decoder:: fn set_threads(&mut self, n: usize)
 Frame:: fn new(width: usize, height: usize, ss_x: usize, ss_y: usize) -> Frame
 Frame:: fn rows(&self, plane: usize) -> impl Iterator<Item = &[u8]>
+FrameHeader:: fn channels(&self) -> usize
+FrameHeader:: fn parse(b: &[u8]) -> Option<FrameHeader>
 Head:: fn parse(d: &[u8]) -> Option<Head>
 Header:: fn channels(&self) -> usize
 Header:: fn granules(&self) -> usize
@@ -41,15 +48,45 @@ RangeDecoder:: fn tell_frac(&self) -> u32
 RangeDecoder:: fn uint(&mut self, ft: u32) -> u32
 RangeDecoder:: fn update(&mut self, fl: u32, fh: u32, ft: u32)
 SideInfo:: fn parse(h: &Header, b: &[u8]) -> Result<SideInfo, Error>
+StreamInfo:: fn parse(b: &[u8]) -> Option<StreamInfo>
+flac: Error::BadCrc
+flac: Error::InvalidData
+flac: Error::InvalidHeader
+flac: Error::Mismatch
+flac: Error::Truncated
+flac: FrameHeader.assignment: u8
+flac: FrameHeader.bits_per_sample: u32
+flac: FrameHeader.block_size: usize
+flac: FrameHeader.len: usize
+flac: FrameHeader.sample_rate: u32
+flac: StreamInfo.bits_per_sample: u32
+flac: StreamInfo.channels: usize
+flac: StreamInfo.max_block: u32
+flac: StreamInfo.min_block: u32
+flac: StreamInfo.sample_rate: u32
+flac: StreamInfo.total_samples: u64
+flac: const MAX_BLOCK: usize
+flac: const MAX_CHANNELS: usize
+flac: const MAX_RATE: u32
+flac: enum Error
+flac: fn crc16(data: &[u8]) -> u16
+flac: fn crc8(data: &[u8]) -> u8
+flac: fn parse_metadata(b: &[u8], max_blocks: usize) -> Option<(StreamInfo, usize)>
+flac: struct Decoder
+flac: struct FrameHeader
+flac: struct StreamInfo
 impl Decoder
 impl Default for Decoder
 impl Frame
+impl FrameHeader
 impl Head
 impl Header
 impl MultiDecoder
 impl OpusDecoder
 impl SideInfo
+impl StreamInfo
 impl<'a> RangeDecoder<'a>
+mod flac
 mod mp3
 mod opus
 mod opus::range

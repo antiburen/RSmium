@@ -77,6 +77,16 @@
   norma y como Media Foundation; Chrome da silencio o ruido saturado en su parte corta. Ningun
   codificador conocido los usa. Unas 150 veces el tiempo real (sin optimizar aun la IMDCT ni la
   sintesis).
+- `decodeAudioData` de FLAC (`rsm-codecs::flac`, RFC 9639): archivo `.flac` (tambien tras una
+  etiqueta ID3v2), en Ogg y en WebM/Matroska (`A_FLAC`), de 4 a 32 bits y hasta 8 canales, a la
+  frecuencia del archivo. Como Chrome: no se recorta nada (ni con el total de `STREAMINFO` ni con la
+  posicion de granulo de Ogg); en un `.flac` una trama rota (CRC-8 o CRC-16 mal, o que no cuadra
+  con `STREAMINFO` en canales, frecuencia o tamano de bloque) se salta buscando la siguiente
+  cabecera; en Ogg y WebM un CRC-16 mal no impide usar la trama, y una trama que no se puede leer
+  se salta; en Ogg hace falta la version 1 de la correspondencia y `VORBIS_COMMENT` tras la primera
+  cabecera; metadatos sin su ultimo bloque, error. Comprobado contra Chrome (`decodeAudioData` de
+  archivos hechos a mano) y contra Media Foundation. Diferencia con Chrome: una trama con otros bits
+  por muestra que `STREAMINFO` se salta (Chrome la decodifica).
 - Limites: 64 contextos vivos por ventana, 65 536 nodos por contexto, 4096 conexiones por entrada o
   parametro (las demas se ignoran; Chrome no tiene tope), 256 MiB por `decodeAudioData` (WAV de 3000
   a 768 000 Hz), 2^28 muestras por `AudioBuffer`, y 512 MiB de memoria propia por pagina: los nodos
@@ -108,7 +118,8 @@
   salida y de cada canal de cada flujo decodificado, bytes leidos, bytes comprobados con el CRC de
   Ogg (tambien los de paginas falsas) y elementos de WebM recorridos (unos 3 ms de media de Opus
   estereo, 6 ms de ocho flujos acoplados; en MP3, dos unidades por muestra y canal, y 64 KiB por
-  cada busqueda de trama tras basura) y remuestrea por pasos de 2^20 muestras de entrada
+  cada busqueda de trama tras basura; en FLAC, una por muestra y canal, una trama rota como una
+  entera, y los bytes recorridos al buscar la siguiente) y remuestrea por pasos de 2^20 muestras de entrada
   (con el nucleo en tabla), cada uno en su tarea. Lo decodificado crece (doblando, o lo justo si no
   cabe) solo dentro de la memoria propia de la pagina, con el estado de los decodificadores. Pendiente: calcular fuera del
   hilo de la pagina (con el anillo del mezclador).
@@ -125,7 +136,7 @@
   pagina cambie despues en los globales no le afecta.
 
 ## Pendiente
-- `decodeAudioData` de AAC (MP4 y ADTS), Opus en MP4, Vorbis y FLAC: con decodificadores
+- `decodeAudioData` de AAC (MP4 y ADTS), Opus en MP4 y Vorbis: con decodificadores
   propios, en ese orden; hoy rechaza con `EncodingError`. MP3: optimizar la IMDCT y la sintesis
   (hoy por definicion).
 - `MediaElementAudioSourceNode` existe pero no lleva el sonido del elemento al grafo: el elemento sigue
