@@ -63,7 +63,10 @@ pub(crate) struct Handler {
 /// Funcion traducida.
 #[derive(Debug, Default)]
 pub(crate) struct Code {
+    /// Rellenas hasta una potencia de dos.
     pub ins: Vec<Ins>,
+    /// Instrucciones de verdad (sin el relleno).
+    pub len: u32,
     pub param_slots: u32,
     /// Parametros y locales.
     pub local_slots: u32,
@@ -83,6 +86,8 @@ enum Cond {
     Eqz(u32),
     Cmp(CmpOp, u32, u32),
     CmpI(CmpOp, u32, u32),
+    /// El i32 de la memoria 0 en `a + off`.
+    Load(u32, u32),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -157,6 +162,9 @@ struct Tr<'a> {
     temp_base: u32,
     /// (instruccion, ranura) cuyo destino se puede redirigir al `local.set` siguiente.
     patch: Option<(usize, u32)>,
+    /// Primera instruccion despues de la ultima etiqueta: los saltos pueden llegar ahi, asi que
+    /// las fusiones de varias instrucciones no tocan nada anterior.
+    fence: usize,
     dead: u32,
     pending_local: Vec<(usize, u32)>,
 }
@@ -187,6 +195,7 @@ impl<'a> Tr<'a> {
 
     fn label_here(&mut self) {
         self.patch = None;
+        self.fence = self.code.ins.len();
     }
 
     fn top_slot(&self) -> u32 {
@@ -461,6 +470,7 @@ impl<'a> Tr<'a> {
                 Ins::I32LeUI(i) => Some(Cond::CmpI(LeU, i.a, i.imm)),
                 Ins::I32GeSI(i) => Some(Cond::CmpI(GeS, i.a, i.imm)),
                 Ins::I32GeUI(i) => Some(Cond::CmpI(GeU, i.a, i.imm)),
+                Ins::I32Load(m) => Some(Cond::Load(m.a, m.off)),
                 _ => None,
             };
             if let Some(c) = c {
@@ -481,6 +491,8 @@ impl<'a> Tr<'a> {
             Cond::Eqz(c) => Ins::BrIfNot { c, t },
             Cond::Cmp(op, a, b) => Ins::BrCmp { op: if negate { op.negate() } else { op }, a, b, t },
             Cond::CmpI(op, a, imm) => Ins::BrCmpI { op: if negate { op.negate() } else { op }, a, imm, t },
+            Cond::Load(a, off) if negate => Ins::BrLoadZ { a, off, t },
+            Cond::Load(a, off) => Ins::BrLoadNz { a, off, t },
         };
         self.emit(i)
     }
@@ -492,6 +504,8 @@ impl<'a> Tr<'a> {
             | Ins::BrIfNot { t, .. }
             | Ins::BrCmp { t, .. }
             | Ins::BrCmpI { t, .. }
+            | Ins::BrLoadNz { t, .. }
+            | Ins::BrLoadZ { t, .. }
             | Ins::BrOnNull { t, .. }
             | Ins::BrOnNonNull { t, .. } => *t = target,
             _ => {}
@@ -690,6 +704,58 @@ impl<'a> Tr<'a> {
                 }
             }
         }
+        // `(x + y) + z`: la suma anterior (que solo lee esta) y esta en una.
+        if code == 0x6a && !matches!(a.src, Src::Const(_)) && !matches!(b.src, Src::Const(_)) {
+            for (e, other) in [(a, b), (b, a)] {
+                if let Some(Ins::I32Add(x)) = self.last_producer(&e) {
+                    self.code.ins.pop();
+                    self.patch = None;
+                    let so = self.src(other);
+                    self.emit_val(Ins::I32Add3 { d: d as u16, a: x.a as u16, b: x.b as u16, c: so as u16 }, d);
+                    self.push_temp(false);
+                    return;
+                }
+            }
+        }
+        // `x & ~y` (el `~y` calculado justo antes y que solo lee esta).
+        if code == 0x71 && !matches!(a.src, Src::Const(_)) && !matches!(b.src, Src::Const(_)) {
+            for (e, other) in [(a, b), (b, a)] {
+                if let Some(Ins::I32XorI(x)) = self.last_producer(&e)
+                    && x.imm == u32::MAX
+                {
+                    self.code.ins.pop();
+                    self.patch = None;
+                    let so = self.src(other);
+                    self.emit_val(Ins::I32AndNot(ins::B { d, a: x.a, b: so }), d);
+                    self.push_temp(false);
+                    return;
+                }
+            }
+        }
+        // `s = x >> 31; (x + s) ^ s` (valor absoluto; el signo se queda en la local `s`).
+        if code == 0x73 {
+            for (e, other) in [(a, b), (b, a)] {
+                let Src::Local(l) = other.src else { continue };
+                let so = self.local_slot[l as usize];
+                let Some(Ins::I32Add(x)) = self.last_producer(&e) else { continue };
+                let n = self.code.ins.len();
+                if n >= 2
+                    && n - 2 >= self.fence
+                    && let Ins::I32ShrSI(sh) = self.code.ins[n - 2]
+                    && sh.d == so
+                    && sh.imm == 31
+                    && sh.a != so
+                    && ((x.a == sh.a && x.b == so) || (x.a == so && x.b == sh.a))
+                {
+                    self.code.ins.truncate(n - 2);
+                    self.patch = None;
+                    let so = self.src(other);
+                    self.emit_val(Ins::I32AbsSign { d: d as u16, s: so as u16, a: sh.a as u16 }, d);
+                    self.push_temp(false);
+                    return;
+                }
+            }
+        }
         // Constante a la izquierda: se cambia de lado (o resta al reves) para usarla como inmediato.
         if let (Src::Const(v), false) = (a.src, matches!(b.src, Src::Const(_))) {
             let swapped = match code {
@@ -708,6 +774,7 @@ impl<'a> Tr<'a> {
             let i = match swapped {
                 Some(c) => ins::binary_imm(c, d, sb, v),
                 None if code == 0x6b => Some(Ins::I32RSubI(ins::I { d, a: sb, imm: v as u32 })),
+                None if code == 0x74 => Some(Ins::I32ShlRI(ins::I { d, a: sb, imm: v as u32 })),
                 None => None,
             };
             if let Some(i) = i {
@@ -723,6 +790,19 @@ impl<'a> Tr<'a> {
             return;
         }
         let sa = self.src(a);
+        // `local.tee x (local.get p)` y `x + C`: la copia y la suma en una (`x = p; p = x + 1`).
+        if code == 0x6a
+            && let (Src::Local(_), Src::Const(v)) = (a.src, b.src)
+            && self.code.ins.len() > self.fence
+            && let Some(&Ins::Copy { d: c, s }) = self.code.ins.last()
+            && c == sa
+            && s != c
+        {
+            self.code.ins.pop();
+            self.emit_val(Ins::I32CopyAddI { c: c as u16, d: d as u16, a: s as u16, imm: v as u32 }, d);
+            self.push_temp(false);
+            return;
+        }
         if let Src::Const(v) = b.src
             && let Some(i) = ins::binary_imm(code, d, sa, v)
         {
@@ -764,6 +844,17 @@ impl<'a> Tr<'a> {
         self.push_temp(rw);
     }
 
+    /// Carga de `b + (a << sh) + off` con la suma entera en 32 bits (sin desplazamiento de wasm).
+    fn load_add_imm(code: u8, la: ins::LA) -> Ins {
+        match code {
+            0x28 => Ins::I32LoadAddI(la),
+            0x2c => Ins::I32Load8SAddI(la),
+            0x2d => Ins::I32Load8UAddI(la),
+            0x2e => Ins::I32Load16SAddI(la),
+            _ => Ins::I32Load16UAddI(la),
+        }
+    }
+
     fn mem_access(&mut self, code: u8, a: &ops::MemArg, is_load: bool) {
         let mt = self.m.memories[a.mem as usize];
         let fast = a.mem == 0 && !mt.memory64 && a.offset <= u32::MAX as u64;
@@ -774,8 +865,8 @@ impl<'a> Tr<'a> {
             let d = addr.slot;
             // Direccion calculada por la instruccion anterior (`base + indice`): carga fundida.
             let fused = match (code, self.code.ins.last()) {
-                (0x28 | 0x2c..=0x2f, Some(&Ins::I32Add(b))) if fast && sa == addr.slot && b.d == sa => Some((b.a, b.b, 0u8)),
-                (0x28 | 0x2c..=0x2f, Some(&Ins::I32ShlAdd { d: fd, a: fa, b: fb, sh })) if fast && sa == addr.slot && fd == sa => Some((fa, fb, sh)),
+                (0x28 | 0x2a | 0x2c..=0x2f, Some(&Ins::I32Add(b))) if fast && sa == addr.slot && b.d == sa => Some((b.a, b.b, 0u8)),
+                (0x28 | 0x2a | 0x2c..=0x2f, Some(&Ins::I32ShlAdd { d: fd, a: fa, b: fb, sh })) if fast && sa == addr.slot && fd == sa => Some((fa, fb, sh)),
                 _ => None,
             };
             let fused = fused.filter(|_| self.patch.is_some_and(|(at, s)| s == sa && at + 1 == self.code.ins.len()));
@@ -789,14 +880,69 @@ impl<'a> Tr<'a> {
             if let Some((x, sh, imm)) = shl_imm {
                 self.code.ins.pop();
                 self.patch = None;
-                let i = Ins::LoadShlI { k: code, sh, v: d as u16, a: x as u16, imm, off: a.offset as u32 };
+                // `(p + (q << k)) + C`: la suma de antes (en un temporal que solo lee esta) tambien.
+                if sh == 0 && a.offset == 0 && x >= self.code.local_slots && self.code.ins.len() > self.fence {
+                    let prev = match self.code.ins.last() {
+                        Some(&Ins::I32Add(b)) if b.d == x => Some((b.a, b.b, 0u8)),
+                        Some(&Ins::I32ShlAdd { d: fd, a: fa, b: fb, sh }) if fd == x => Some((fa, fb, sh)),
+                        _ => None,
+                    };
+                    if let Some((p, q, k)) = prev {
+                        self.code.ins.pop();
+                        let la = ins::LA { v: d as u16, a: p as u16, b: q as u16, sh: k, off: imm };
+                        self.emit_val(Self::load_add_imm(code, la), d);
+                        self.push_temp(wide(t));
+                        return;
+                    }
+                }
+                let (v, a, off) = (d as u16, x as u16, a.offset as u32);
+                let i = match code {
+                    0x28 => Ins::LoadShl32 { sh, v, a, imm, off },
+                    0x2c => Ins::LoadShl8S { sh, v, a, imm, off },
+                    0x2d => Ins::LoadShl8U { sh, v, a, imm, off },
+                    0x2e => Ins::LoadShl16S { sh, v, a, imm, off },
+                    _ => Ins::LoadShl16U { sh, v, a, imm, off },
+                };
                 self.emit_val(i, d);
             } else if let Some((x, y, sh)) = fused {
                 self.code.ins.pop();
                 self.patch = None;
+                // Indice leido justo antes de una tabla de i32 en un temporal (solo lo usa esta
+                // carga): las dos cargas en una.
+                if matches!(code, 0x2e | 0x2f)
+                    && a.offset == 0
+                    && x >= self.code.local_slots
+                    && x != y
+                    && self.code.ins.len() > self.fence
+                    && let Some(&Ins::LoadShl32 { sh: sh1, v, a: i, imm, off: 0 }) = self.code.ins.last()
+                    && v as u32 == x
+                {
+                    self.code.ins.pop();
+                    let (v, b) = (d as u16, y as u16);
+                    let i = if code == 0x2e { Ins::I32Load16SIdx { v, i, b, sh1, sh2: sh, imm } } else { Ins::I32Load16UIdx { v, i, b, sh1, sh2: sh, imm } };
+                    self.emit_val(i, d);
+                    self.push_temp(wide(t));
+                    return;
+                }
+                // `p + C` sumado justo antes en un temporal que solo lee esta suma: dentro de la carga.
+                if a.offset == 0
+                    && self.code.ins.len() > self.fence
+                    && let Some(&Ins::I32AddI(ai)) = self.code.ins.last()
+                    && code != 0x2a
+                    && ai.d >= self.code.local_slots
+                    && ((ai.d == y && ai.d != x) || (sh == 0 && ai.d == x && ai.d != y))
+                {
+                    self.code.ins.pop();
+                    let other = if ai.d == y { x } else { y };
+                    let la = ins::LA { v: d as u16, a: other as u16, b: ai.a as u16, sh, off: ai.imm };
+                    self.emit_val(Self::load_add_imm(code, la), d);
+                    self.push_temp(wide(t));
+                    return;
+                }
                 let la = ins::LA { v: d as u16, a: x as u16, b: y as u16, sh, off: a.offset as u32 };
                 let i = match code {
                     0x28 => Ins::I32LoadAdd(la),
+                    0x2a => Ins::F32LoadAdd(la),
                     0x2c => Ins::I32Load8SAdd(la),
                     0x2d => Ins::I32Load8UAdd(la),
                     0x2e => Ins::I32Load16SAdd(la),
@@ -820,7 +966,13 @@ impl<'a> Tr<'a> {
                 && let Ok(imm) = u32::try_from(v)
             {
                 let sa = self.src(addr);
-                self.emit(Ins::StoreI { k: code, a: sa, off: a.offset as u32, imm });
+                let (a, off) = (sa, a.offset as u32);
+                self.emit(match code {
+                    0x37 | 0x39 => Ins::StoreI64 { a, off, imm },
+                    0x36 | 0x38 | 0x3e => Ins::StoreI32 { a, off, imm },
+                    0x3b | 0x3d => Ins::StoreI16 { a, off, imm },
+                    _ => Ins::StoreI8 { a, off, imm },
+                });
                 return;
             }
             let sv = self.src(val);
@@ -1245,7 +1397,9 @@ impl<'a> Tr<'a> {
                     // esas ranuras ni escribe la local), para que esta siga pudiendo escribir en la
                     // local directamente.
                     let held = match (top.src, self.patch) {
-                        (Src::Temp, Some((at, slot))) if slot == top.slot && at + 1 == self.code.ins.len() => self.code.ins.pop(),
+                        (Src::Temp, Some((at, slot))) if slot == top.slot && at + 1 == self.code.ins.len() && !self.code.ins[at].writes_more() => {
+                            self.code.ins.pop()
+                        }
                         _ => None,
                     };
                     let len = self.stack.len();
@@ -1480,6 +1634,7 @@ pub(crate) fn compile_func(m: &Module, f: u32, body: &FuncBody) -> Result<Code, 
         extra: slot,
         temp_base,
         patch: None,
+        fence: 0,
         dead: 0,
         pending_local: Vec::new(),
     };
@@ -1513,6 +1668,11 @@ pub(crate) fn compile_func(m: &Module, f: u32, body: &FuncBody) -> Result<Code, 
     }
     t.code.frame_slots = t.max_slot;
     fuse_branches(&mut t.code.ins);
+    // Longitud potencia de dos (relleno de `unreachable`): el interprete enmascara el contador y asi
+    // no comprueba limites en cada instruccion.
+    t.code.len = t.code.ins.len() as u32;
+    let n = t.code.ins.len().next_power_of_two();
+    t.code.ins.resize(n, Ins::Unreachable);
     Ok(t.code)
 }
 
@@ -1548,8 +1708,42 @@ fn fuse_branches(ins: &mut [Ins]) {
                 let (op, c) = if a == x.d { (op, b) } else { (op.swap(), a) };
                 ins[i] = Ins::I32AddBrCmp { op, d: n16(x.d), a: n16(x.a), b: n16(x.b), c: n16(c), t };
             }
+            // Carga que se queda en una ranura y `br_if` sobre ella.
+            (Ins::I32Load(m), Ins::BrIf { c, t }) if c == m.v => {
+                ins[i] = Ins::LoadBrNz { v: n16(m.v), a: n16(m.a), off: m.off, t };
+            }
+            (Ins::I32Load(m), Ins::BrIfNot { c, t }) if c == m.v => {
+                ins[i] = Ins::LoadBrZ { v: n16(m.v), a: n16(m.a), off: m.off, t };
+            }
             (Ins::BrCmp { op: op1, a: a1, b: b1, t }, Ins::BrCmp { op: op2, a: a2, b: b2, t: t2 }) if t == t2 => {
                 ins[i] = Ins::BrCmpOr { op1, op2, a1: n16(a1), b1: n16(b1), a2: n16(a2), b2: n16(b2), t };
+            }
+            // Contador de bucle: `d += imm` y comparacion de `d` (con otra ranura o una constante).
+            (Ins::I32AddI(x), next) if x.a == x.d && i16::try_from(x.imm as i32).is_ok() => {
+                let (d, imm) = (n16(x.d), x.imm as i32 as i16);
+                let cmp = match next {
+                    Ins::BrCmp { op, a, b, t } => Some((op, a, b, t, 0)),
+                    Ins::BrCmpFuel { op, a, b, cost, t } => Some((op, a as u32, b as u32, t, cost)),
+                    _ => None,
+                };
+                if let Some((op, a, b, t, cost)) = cmp
+                    && (a == x.d || b == x.d)
+                    && let Ok(cost) = u16::try_from(cost)
+                {
+                    let (op, c) = if a == x.d { (op, b) } else { (op.swap(), a) };
+                    ins[i] = Ins::I32AddIBrCmp { op, d, imm, c: n16(c), cost, t };
+                }
+                let cmpi = match next {
+                    Ins::BrCmpI { op, a, imm, t } => Some((op, a, imm, t, 0)),
+                    Ins::BrCmpIFuel { op, a, imm, t, cost } => Some((op, a as u32, imm, t, cost)),
+                    _ => None,
+                };
+                if let Some((op, a, k, t, cost)) = cmpi
+                    && a == x.d
+                    && let Ok(cost) = u16::try_from(cost)
+                {
+                    ins[i] = Ins::I32AddIBrCmpI { op, d, imm, cost, k, t };
+                }
             }
             _ => {}
         }
@@ -1567,6 +1761,15 @@ fn fuse_branches(ins: &mut [Ins]) {
         };
         if let Ins::I32AddI(x) = ins[i - 1] {
             ins[i - 1] = Ins::I32AddIBr { d: n16(x.d), a: n16(x.a), cost, imm: x.imm, t };
+        }
+    }
+    // Un `I32AddIBr` que salta a otro (sin cobrar el primero; los dos sobre su propia ranura): uno
+    // solo. El destino sigue ahi para los demas saltos.
+    for i in 0..ins.len() {
+        let Ins::I32AddIBr { d: d1, a: a1, cost: 0, imm: imm1, t } = ins[i] else { continue };
+        let Some(&Ins::I32AddIBr { d: d2, a: a2, cost, imm: imm2, t: t2 }) = ins.get(t as usize) else { continue };
+        if let (true, true, Ok(imm1), Ok(imm2)) = (d1 == a1, d2 == a2, i16::try_from(imm1 as i32), i16::try_from(imm2 as i32)) {
+            ins[i] = Ins::I32AddI2Br { d1, imm1, d2, imm2, cost, t: t2 };
         }
     }
 }

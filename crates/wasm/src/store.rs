@@ -637,7 +637,7 @@ impl Store {
             let cm = &inst.module;
             let Some(code) = f.checked_sub(cm.module.num_imported_funcs).and_then(|k| cm.code.get(k as usize)) else { continue };
             out += &format!("== funcion {f} de la instancia {i}: {total}\n");
-            for (pc, ins) in code.ins.iter().enumerate() {
+            for (pc, ins) in code.ins[..code.len as usize].iter().enumerate() {
                 let c = self.prof_pc.get(&(i, f, pc as u32)).copied().unwrap_or(0);
                 out += &format!("{c:>10} {pc:>5} {ins:?}\n");
             }

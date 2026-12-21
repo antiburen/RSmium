@@ -24,6 +24,9 @@ fn wasm(text: &str) -> Vec<u8> {
     wat::Module::build(&l[1..]).expect("wat")
 }
 
+/// Consultas de interrupcion que admite una prueba sin limite propio.
+const SAFETY_CHECKS: u32 = 200;
+
 /// Anfitrion de prueba: cuenta consultas de interrupcion y puede reentrar.
 #[derive(Default)]
 struct TestHost {
@@ -62,6 +65,9 @@ impl Host for TestHost {
         self.checks += 1;
         match self.limit {
             Some(l) if self.checks >= l => Err(Trap::new(TrapKind::Interrupted)),
+            // Sin limite pedido, un tope (unos 800 M pasos): un fallo que deje un bucle sin salida
+            // hace fallar la prueba en lugar de colgarla.
+            None if self.checks >= SAFETY_CHECKS => Err(Trap::new(TrapKind::Interrupted)),
             _ => Ok(()),
         }
     }
@@ -780,5 +786,567 @@ fn constant_stores_touch_only_their_bytes() {
             want[8..8 + bytes.len()].copy_from_slice(bytes);
             assert_eq!(got, want, "{op} en {base}");
         }
+    }
+}
+
+/// Almacenes de constante de cada ancho en el borde de la memoria: el ultimo que cabe escribe y el
+/// siguiente atrapa sin escribir nada (tampoco los bytes que si cabrian).
+#[test]
+fn constant_stores_at_the_end_of_memory() {
+    let stores: [(&str, &str, i32); 6] = [
+        ("i32.store8", "i32.const 0x11", 1),
+        ("i32.store16", "i32.const 0x2211", 2),
+        ("i32.store", "i32.const 0x4433_2211", 4),
+        ("i64.store32", "i64.const 0x4433_2211", 4),
+        ("i64.store", "i64.const 0x4433_2211", 8),
+        ("i64.store16", "i64.const 0x2211", 2),
+    ];
+    for (op, c, w) in stores {
+        let text = format!(
+            "(module (memory 1)
+              (func (export \"rd\") (param i32) (result i32) (i32.load8_u (local.get 0)))
+              (func (export \"st\") (param i32) ({op} offset=3 (local.get 0) ({c}))))"
+        );
+        let mut s = Store::new();
+        let mut h = TestHost::default();
+        let i = instance(&mut s, &mut h, &text, &[]);
+        let st = func(&s, i, "st");
+        let byte = |s: &mut Store, h: &mut TestHost, at: i32| match s.call(func(s, i, "rd"), &[Val::I32(at)], h).as_deref() {
+            Ok([Val::I32(v)]) => *v,
+            r => panic!("rd {r:?}"),
+        };
+        let last = 65536 - 3 - w;
+        assert_eq!(s.call(st, &[Val::I32(last + 1)], &mut h).unwrap_err().kind, TrapKind::MemoryOutOfBounds, "{op}");
+        assert_eq!(byte(&mut s, &mut h, 65535), 0, "{op}: el que atrapa no escribe");
+        assert_eq!(byte(&mut s, &mut h, 65536 - w), 0, "{op}: el que atrapa no escribe");
+        // La direccion mas el desplazamiento no da la vuelta en 32 bits.
+        assert_eq!(s.call(st, &[Val::I32(-3)], &mut h).unwrap_err().kind, TrapKind::MemoryOutOfBounds, "{op}");
+        assert_eq!(byte(&mut s, &mut h, 0), 0, "{op}");
+        assert_eq!(s.call(st, &[Val::I32(last)], &mut h), Ok(vec![]), "{op}");
+        assert_eq!(byte(&mut s, &mut h, 65536 - w), 0x11, "{op}");
+        assert_eq!(byte(&mut s, &mut h, 65536 - w - 1), 0, "{op}");
+    }
+}
+
+/// Carga de 16 bits con el indice leido de una tabla de i32 (`block[order[k]]`), fundida en una
+/// instruccion: resultados, signo, y trampas en la tabla y en la carga, en los bordes.
+#[test]
+fn table_indexed_loads() {
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let i = instance(
+        &mut s,
+        &mut h,
+        r#"(module
+            (memory 1)
+            ;; tabla de i32 en 16: 3, 0, 1, 0x7fff_fff0, 32760
+            (data (i32.const 16) "\03\00\00\00\00\00\00\00\01\00\00\00\f0\ff\ff\7f\f8\7f\00\00")
+            ;; bloque de i16 en 64: 1, -2, 0x7fff, -32768
+            (data (i32.const 64) "\01\00\fe\ff\ff\7f\00\80")
+            (func (export "s") (param $b i32) (param $k i32) (result i32)
+              (i32.load16_s (i32.add (local.get $b)
+                (i32.shl (i32.load (i32.add (i32.shl (local.get $k) (i32.const 2)) (i32.const 16))) (i32.const 1)))))
+            (func (export "u") (param $b i32) (param $k i32) (result i32)
+              (i32.load16_u (i32.add (local.get $b)
+                (i32.shl (i32.load (i32.add (i32.shl (local.get $k) (i32.const 2)) (i32.const 16))) (i32.const 1)))))
+            ;; El indice tambien se guarda en una local: no se puede perder.
+            (func (export "kept") (param $b i32) (param $k i32) (result i32) (local $x i32)
+              (i32.add
+                (i32.load16_s (i32.add (local.get $b)
+                  (i32.shl (local.tee $x (i32.load (i32.add (i32.shl (local.get $k) (i32.const 2)) (i32.const 16)))) (i32.const 1))))
+                (i32.mul (local.get $x) (i32.const 1000)))))"#,
+        &[],
+    );
+    let call = |s: &mut Store, h: &mut TestHost, n: &str, b: i32, k: i32| s.call(func(s, i, n), &[Val::I32(b), Val::I32(k)], h);
+    let one = |v: i32| Ok(vec![Val::I32(v)]);
+    assert_eq!(call(&mut s, &mut h, "s", 64, 0), one(-32768));
+    assert_eq!(call(&mut s, &mut h, "u", 64, 0), one(0x8000));
+    assert_eq!(call(&mut s, &mut h, "s", 64, 1), one(1));
+    assert_eq!(call(&mut s, &mut h, "s", 64, 2), one(-2));
+    assert_eq!(call(&mut s, &mut h, "u", 64, 2), one(0xfffe));
+    assert_eq!(call(&mut s, &mut h, "kept", 64, 2), one(-2 + 1000));
+    // El indice de la tabla, desplazado, da la vuelta en 32 bits: 0x7fff_fff0 * 2 + 96 = 64.
+    assert_eq!(call(&mut s, &mut h, "s", 96, 3), one(1));
+    // 32760 * 2 = 65520: la base puede llevar la carga hasta el ultimo par de bytes y no mas.
+    assert_eq!(call(&mut s, &mut h, "u", 14, 4), one(0));
+    assert_eq!(call(&mut s, &mut h, "u", 15, 4).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    assert_eq!(call(&mut s, &mut h, "s", 15, 4).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    // La tabla fuera de la memoria: ultimo i32 entero en 65532.
+    assert_eq!(call(&mut s, &mut h, "s", 0, (65532 - 16) / 4), one(0));
+    assert_eq!(call(&mut s, &mut h, "s", 0, (65536 - 16) / 4).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    // La direccion en la tabla da la vuelta en 32 bits: (0x3fff_fffc << 2) + 16 = 0, que guarda 0.
+    assert_eq!(call(&mut s, &mut h, "s", 64, 0x3fff_fffc), one(1));
+}
+
+/// Las fusiones de varias instrucciones no cruzan el final de un bloque: un salto con valor
+/// llega a la mitad y su valor no se puede perder.
+#[test]
+fn fusions_do_not_cross_block_ends() {
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let i = instance(
+        &mut s,
+        &mut h,
+        r#"(module
+            (memory 1)
+            (data (i32.const 16) "\02\00\00\00")
+            (data (i32.const 64) "\01\00\fe\ff\ff\7f")
+            ;; Indice de tabla al final del bloque o 1 por el salto.
+            (func (export "idx") (param $b i32) (param $k i32) (param $c i32) (result i32)
+              (i32.load16_s (i32.add (local.get $b)
+                (i32.shl
+                  (block (result i32)
+                    (drop (br_if 0 (i32.const 1) (local.get $c)))
+                    (i32.load (i32.add (i32.shl (local.get $k) (i32.const 2)) (i32.const 16))))
+                  (i32.const 1)))))
+            ;; Base mas constante al final del bloque o 64 por el salto.
+            (func (export "off") (param $b i32) (param $k i32) (param $c i32) (result i32)
+              (i32.load16_s (i32.add (local.get $k)
+                (block (result i32)
+                  (drop (br_if 0 (i32.const 64) (local.get $c)))
+                  (i32.add (local.get $b) (i32.const 60))))))
+            ;; Lo mismo para un almacen.
+            (func (export "st") (param $b i32) (param $k i32) (param $c i32) (result i32)
+              (i32.store16 (i32.add (local.get $k)
+                (block (result i32)
+                  (drop (br_if 0 (i32.const 64) (local.get $c)))
+                  (i32.add (local.get $b) (i32.const 60))))
+                (i32.const 7))
+              (i32.load16_s (i32.add (local.get $k) (i32.const 64))))
+            ;; Suma al final del bloque y constante despues.
+            (func (export "sh0") (param $b i32) (param $k i32) (param $c i32) (result i32)
+              (i32.load16_s (i32.add
+                (block (result i32)
+                  (drop (br_if 0 (i32.const 48) (local.get $c)))
+                  (i32.add (local.get $b) (local.get $k)))
+                (i32.const 16))))
+            ;; Copia al final de un bloque y suma despues.
+            (func (export "cpab") (param $p i32) (param $c i32) (param $u i32) (result i32) (local $x i32)
+              (local.set $x (i32.const 50))
+              (block $b (br_if $b (local.get $c)) (local.set $x (local.get $p)))
+              (i32.add (local.get $x) (i32.const 1)))
+            ;; Signo al final de un bloque del que se puede salir antes.
+            (func (export "absbr") (param $x i32) (param $c i32) (param $u i32) (result i32) (local $s i32)
+              (local.set $s (i32.const 5))
+              (block $b
+                (br_if $b (local.get $c))
+                (local.set $s (i32.shr_s (local.get $x) (i32.const 31))))
+              (i32.xor (i32.add (local.get $x) (local.get $s)) (local.get $s)))
+            ;; Signo antes del bucle y valor absoluto dentro: dos vueltas.
+            (func (export "absloop") (param $x i32) (result i32) (local $s i32) (local $r i32) (local $n i32)
+              (local.set $s (i32.shr_s (local.get $x) (i32.const 31)))
+              (loop $l
+                (local.set $r (i32.add (local.get $r) (i32.xor (i32.add (local.get $x) (local.get $s)) (local.get $s))))
+                (local.set $x (i32.sub (local.get $x) (i32.const 1)))
+                (local.set $n (i32.add (local.get $n) (i32.const 1)))
+                (br_if $l (i32.lt_u (local.get $n) (i32.const 2))))
+              (local.get $r)))"#,
+        &[],
+    );
+    let call = |s: &mut Store, h: &mut TestHost, n: &str, b: i32, k: i32, c: i32| s.call(func(s, i, n), &[Val::I32(b), Val::I32(k), Val::I32(c)], h);
+    let one = |v: i32| Ok(vec![Val::I32(v)]);
+    assert_eq!(call(&mut s, &mut h, "idx", 64, 0, 0), one(0x7fff));
+    assert_eq!(call(&mut s, &mut h, "idx", 64, 0, 1), one(-2));
+    assert_eq!(call(&mut s, &mut h, "off", 2, 2, 0), one(1));
+    assert_eq!(call(&mut s, &mut h, "off", 4, 2, 0), one(-2));
+    assert_eq!(call(&mut s, &mut h, "off", 4, 2, 1), one(-2));
+    assert_eq!(call(&mut s, &mut h, "off", 400, 0, 1), one(1));
+    assert_eq!(call(&mut s, &mut h, "st", 400, 4, 1), one(7));
+    assert_eq!(call(&mut s, &mut h, "st", 4, 4, 0), one(7));
+    assert_eq!(call(&mut s, &mut h, "sh0", 48, 2, 0), one(-2));
+    assert_eq!(call(&mut s, &mut h, "sh0", 400, 0, 1), one(1));
+    let abs = |s: &mut Store, h: &mut TestHost, x: i32| s.call(func(s, i, "absloop"), &[Val::I32(x)], h);
+    assert_eq!(abs(&mut s, &mut h, -5), one(11));
+    assert_eq!(abs(&mut s, &mut h, 5), one(9));
+    assert_eq!(call(&mut s, &mut h, "absbr", 3, 1, 0), one(13));
+    assert_eq!(call(&mut s, &mut h, "absbr", -3, 0, 0), one(3));
+    assert_eq!(call(&mut s, &mut h, "cpab", 7, 1, 0), one(51));
+    assert_eq!(call(&mut s, &mut h, "cpab", 7, 0, 0), one(8));
+}
+
+/// Contadores de bucle fundidos con su comparacion (`d += imm` y salto) y dos sumas encadenadas
+/// por un salto: mismo resultado que sin fundir, con cada comparacion y con incrementos negativos,
+/// y siguen cobrando el presupuesto del bucle.
+#[test]
+fn fused_loop_counters() {
+    let ops = ["eq", "ne", "lt_s", "lt_u", "gt_s", "gt_u", "le_s", "le_u", "ge_s", "ge_u"];
+    let mut text = String::from("(module\n");
+    for op in ops {
+        // Cuenta las vueltas hasta que `i op n` deja de cumplirse (como maximo 50).
+        text += &format!(
+            "(func (export \"r_{op}\") (param $i i32) (param $n i32) (result i32) (local $c i32)
+               (block $out (loop $l
+                 (local.set $c (i32.add (local.get $c) (i32.const 1)))
+                 (br_if $out (i32.ge_u (local.get $c) (i32.const 50)))
+                 (local.set $i (i32.add (local.get $i) (i32.const -3)))
+                 (br_if $l (i32.{op} (local.get $i) (local.get $n)))))
+               (local.get $c))
+             (func (export \"l_{op}\") (param $i i32) (param $n i32) (result i32) (local $c i32)
+               (block $out (loop $l
+                 (local.set $c (i32.add (local.get $c) (i32.const 1)))
+                 (br_if $out (i32.ge_u (local.get $c) (i32.const 50)))
+                 (local.set $i (i32.add (local.get $i) (i32.const -3)))
+                 (br_if $l (i32.{op} (local.get $n) (local.get $i)))))
+               (local.get $c))
+             (func (export \"k_{op}\") (param $i i32) (result i32) (local $c i32)
+               (block $out (loop $l
+                 (local.set $c (i32.add (local.get $c) (i32.const 1)))
+                 (br_if $out (i32.ge_u (local.get $c) (i32.const 50)))
+                 (local.set $i (i32.add (local.get $i) (i32.const 5)))
+                 (br_if $l (i32.{op} (local.get $i) (i32.const -2147483638)))))
+               (local.get $c))\n"
+        );
+    }
+    text += r#"(func (export "odd3") (param $n i32) (result i32) (local $k i32) (local $r i32)
+                 (block $exit (loop $top
+                   (br_if $exit (i32.ge_u (local.get $k) (local.get $n)))
+                   (block $cont
+                     (br_if $cont (i32.eqz (i32.and (local.get $k) (i32.const 1))))
+                     (local.set $r (i32.add (local.get $r) (i32.const 3)))
+                     (br $cont))
+                   (local.set $k (i32.add (local.get $k) (i32.const 1)))
+                   (br $top)))
+                 (local.get $r))
+               (func (export "odd3_forever") (local $k i32) (local $r i32)
+                 (loop $top
+                   (block $cont
+                     (br_if $cont (i32.eqz (i32.and (local.get $k) (i32.const 1))))
+                     (local.set $r (i32.add (local.get $r) (i32.const 3)))
+                     (br $cont))
+                   (local.set $k (i32.add (local.get $k) (i32.const 1)))
+                   (br $top)))
+               (func (export "count_forever") (local $i i32)
+                 (loop $l (local.set $i (i32.add (local.get $i) (i32.const 1))) (br_if $l (i32.ne (local.get $i) (i32.const 0))))))"#;
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let i = instance(&mut s, &mut h, &text, &[]);
+    let cmp = |op: &str, a: i32, b: i32| match op {
+        "eq" => a == b,
+        "ne" => a != b,
+        "lt_s" => a < b,
+        "lt_u" => (a as u32) < b as u32,
+        "gt_s" => a > b,
+        "gt_u" => a as u32 > b as u32,
+        "le_s" => a <= b,
+        "le_u" => a as u32 <= b as u32,
+        "ge_s" => a >= b,
+        _ => a as u32 >= b as u32,
+    };
+    // Lo que deberia dar el bucle, vuelta a vuelta (`left`: el contador a la derecha de la comparacion).
+    let model_side = |op: &str, mut x: i32, n: i32, step: i32, left: bool| {
+        let mut c = 0;
+        loop {
+            c += 1;
+            if c >= 50 {
+                return c;
+            }
+            x = x.wrapping_add(step);
+            if !(if left { cmp(op, n, x) } else { cmp(op, x, n) }) {
+                return c;
+            }
+        }
+    };
+    let model = |op: &str, x: i32, n: i32, step: i32| model_side(op, x, n, step, false);
+    for op in ops {
+        for (x, n) in [(10, 0), (0, 10), (i32::MIN + 2, i32::MAX), (1, i32::MIN), (-1, 0), (30, 30), (2, -1)] {
+            let got = s.call(func(&s, i, &format!("r_{op}")), &[Val::I32(x), Val::I32(n)], &mut h);
+            assert_eq!(got, Ok(vec![Val::I32(model(op, x, n, -3))]), "r_{op} {x} {n}");
+            let got = s.call(func(&s, i, &format!("l_{op}")), &[Val::I32(x), Val::I32(n)], &mut h);
+            assert_eq!(got, Ok(vec![Val::I32(model_side(op, x, n, -3, true))]), "l_{op} {x} {n}");
+        }
+        for x in [i32::MAX - 20, -2147483648, -2147483643, -2147483638, 0, -1] {
+            let got = s.call(func(&s, i, &format!("k_{op}")), &[Val::I32(x)], &mut h);
+            assert_eq!(got, Ok(vec![Val::I32(model(op, x, -2147483638, 5))]), "k_{op} {x}");
+        }
+    }
+    for n in [0, 1, 2, 7, 100] {
+        let got = s.call(func(&s, i, "odd3"), &[Val::I32(n)], &mut h);
+        assert_eq!(got, Ok(vec![Val::I32(3 * (n / 2))]), "odd3 {n}");
+    }
+    for name in ["odd3_forever", "count_forever"] {
+        h.checks = 0;
+        h.limit = Some(3);
+        assert_eq!(s.call(func(&s, i, name), &[], &mut h).unwrap_err().kind, TrapKind::Interrupted, "{name}");
+    }
+}
+
+/// `br_if` e `if` sobre un i32 recien cargado (carga y salto en una instruccion): cero y no cero,
+/// desplazamiento, la carga que atrapa en el borde y un bucle que recorre una lista hasta el cero.
+#[test]
+fn branches_on_a_loaded_value() {
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let i = instance(
+        &mut s,
+        &mut h,
+        r#"(module
+            (memory 1)
+            ;; lista enlazada: 8 -> 24 -> 40 -> 0
+            (data (i32.const 8) "\18\00\00\00")
+            (data (i32.const 24) "\28\00\00\00")
+            (data (i32.const 40) "\00\00\00\00")
+            (data (i32.const 60) "\00\00\00\80")
+            (func (export "br") (param i32) (result i32)
+              (block $b (br_if $b (i32.load offset=4 (local.get 0))) (return (i32.const 0)))
+              (i32.const 1))
+            (func (export "if") (param i32) (result i32)
+              (if (result i32) (i32.load (local.get 0)) (then (i32.const 7)) (else (i32.const 9))))
+            (func (export "len") (param $p i32) (result i32) (local $n i32)
+              (block $out (loop $l
+                (local.set $n (i32.add (local.get $n) (i32.const 1)))
+                (br_if $out (i32.eqz (local.tee $p (i32.load (local.get $p)))))
+                (br $l)))
+              (local.get $n))
+            (func (export "spin") (param i32) (loop $l (br_if $l (i32.load (local.get 0))))))"#,
+        &[],
+    );
+    let call = |s: &mut Store, h: &mut TestHost, n: &str, a: i32| s.call(func(s, i, n), &[Val::I32(a)], h);
+    let one = |v: i32| Ok(vec![Val::I32(v)]);
+    assert_eq!(call(&mut s, &mut h, "br", 4), one(1));
+    assert_eq!(call(&mut s, &mut h, "br", 0), one(0));
+    assert_eq!(call(&mut s, &mut h, "br", 56), one(1), "solo el bit alto");
+    assert_eq!(call(&mut s, &mut h, "br", 65528), one(0));
+    assert_eq!(call(&mut s, &mut h, "br", 65529).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    assert_eq!(call(&mut s, &mut h, "br", -4).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    assert_eq!(call(&mut s, &mut h, "if", 8), one(7));
+    assert_eq!(call(&mut s, &mut h, "if", 12), one(9));
+    assert_eq!(call(&mut s, &mut h, "if", 65533).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    assert_eq!(call(&mut s, &mut h, "len", 8), one(3));
+    assert_eq!(call(&mut s, &mut h, "len", 40), one(1));
+    h.limit = Some(3);
+    assert_eq!(call(&mut s, &mut h, "spin", 60).unwrap_err().kind, TrapKind::Interrupted);
+    h.limit = None;
+    assert_eq!(call(&mut s, &mut h, "spin", 40), Ok(vec![]));
+}
+
+/// Sumas de tres operandos, valor absoluto con signo, cargas con base mas constante y cargas que se
+/// quedan en una local antes de un `br_if`: mismos resultados (y trampas) que sin fundir.
+#[test]
+fn chained_adds_abs_and_address_constants() {
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let i = instance(
+        &mut s,
+        &mut h,
+        r#"(module
+            (memory 1)
+            (data (i32.const 16) "\01\02\03\04\05\06\07\08\f0\ff\ff\ff")
+            (data (i32.const 65532) "\0a\0b\0c\0d")
+            (func (export "add3") (param i32 i32 i32) (result i32)
+              (i32.add (i32.add (local.get 0) (local.get 1)) (local.get 2)))
+            (func (export "add3r") (param i32 i32 i32) (result i32)
+              (i32.add (local.get 2) (i32.add (local.get 0) (local.get 1))))
+            ;; |x| * 1000 + signo, con las dos sumas y los dos xor posibles.
+            (func (export "abs1") (param $x i32) (result i32) (local $s i32)
+              (local.set $s (i32.shr_s (local.get $x) (i32.const 31)))
+              (i32.add (i32.mul (i32.xor (i32.add (local.get $x) (local.get $s)) (local.get $s)) (i32.const 1000)) (local.get $s)))
+            (func (export "abs2") (param $x i32) (result i32) (local $s i32)
+              (local.set $s (i32.shr_s (local.get $x) (i32.const 31)))
+              (i32.add (i32.mul (i32.xor (local.get $s) (i32.add (local.get $s) (local.get $x))) (i32.const 1000)) (local.get $s)))
+            ;; El resultado en la misma local que el signo.
+            (func (export "abs3") (param $x i32) (result i32) (local $s i32)
+              (local.set $s (i32.shr_s (local.get $x) (i32.const 31)))
+              (local.set $s (i32.xor (i32.add (local.get $x) (local.get $s)) (local.get $s)))
+              (local.get $s))
+            ;; Desplazamiento 30: no es el valor absoluto.
+            (func (export "abs30") (param $x i32) (result i32) (local $s i32)
+              (local.set $s (i32.shr_s (local.get $x) (i32.const 30)))
+              (i32.xor (i32.add (local.get $x) (local.get $s)) (local.get $s)))
+            ;; El signo leido (sin copiar aun) antes de que la misma local reciba el valor absoluto.
+            (func (export "abs4") (param $x i32) (result i32) (local $s i32)
+              (local.set $s (i32.shr_s (local.get $x) (i32.const 31)))
+              (local.get $s)
+              (local.set $s (i32.xor (i32.add (local.get $x) (local.get $s)) (local.get $s)))
+              (i32.add (i32.mul (local.get $s) (i32.const 1000))))
+            (func (export "shlr") (param $n i32) (result i32) (i32.shl (i32.const -1) (local.get $n)))
+            (func (export "andn") (param $x i32) (param $m i32) (result i32)
+              (i32.and (local.get $x) (i32.xor (local.get $m) (i32.const -1))))
+            (func (export "andn2") (param $x i32) (param $m i32) (result i32)
+              (i32.and (i32.xor (local.get $m) (i32.const -1)) (local.get $x)))
+            ;; Copia y post-incremento: `x = p; p = x + 1`.
+            (func (export "cpa") (param $p i32) (result i32) (local $x i32)
+              (local.set $p (i32.add (local.tee $x (local.get $p)) (i32.const 1)))
+              (i32.add (i32.mul (local.get $x) (i32.const 1000)) (local.get $p)))
+            (func (export "cpa2") (param $p i32) (result i32) (local $x i32)
+              (local.set $x (i32.add (local.tee $x (local.get $p)) (i32.const 5)))
+              (i32.add (i32.mul (local.get $x) (i32.const 1000)) (local.get $p)))
+            ;; Con lecturas de `p` y de `x` aun sin copiar en la pila.
+            (func (export "cpa3") (param $p i32) (result i32) (local $x i32)
+              (local.get $p)
+              (local.set $p (i32.add (local.tee $x (local.get $p)) (i32.const 1)))
+              (i32.add (i32.mul (local.get $p) (i32.const 100)))
+              (i32.add (i32.mul (local.get $x) (i32.const 10000))))
+            (func (export "cpa4") (param $p i32) (result i32) (local $x i32)
+              (local.tee $x (local.get $p))
+              (local.set $x (i32.add (local.get $x) (i32.const 1)))
+              (i32.add (i32.mul (local.get $x) (i32.const 100))))
+            ;; k + (b + C)
+            (func (export "ld16") (param $b i32) (param $k i32) (result i32)
+              (i32.load16_s (i32.add (local.get $k) (i32.add (local.get $b) (i32.const -4)))))
+            ;; (b + C) + (k << 2)
+            (func (export "ldsh") (param $b i32) (param $k i32) (result i32)
+              (i32.load (i32.add (i32.add (local.get $b) (i32.const 8)) (i32.shl (local.get $k) (i32.const 2)))))
+            ;; (b + k) + C y (b + (k << 1)) + C
+            (func (export "ld8") (param $b i32) (param $k i32) (result i32)
+              (i32.load8_u (i32.add (i32.add (local.get $b) (local.get $k)) (i32.const 16))))
+            (func (export "ld8s") (param $b i32) (param $k i32) (result i32)
+              (i32.load8_s (i32.add (i32.add (local.get $b) (i32.shl (local.get $k) (i32.const 1))) (i32.const 16))))
+            ;; Con desplazamiento en la carga no se funde la constante: (k + b - 4) + 4.
+            (func (export "ldoff") (param $b i32) (param $k i32) (result i32)
+              (i32.load offset=4 (i32.add (local.get $k) (i32.add (local.get $b) (i32.const -4)))))
+            (func (export "f32") (param $b i32) (param $k i32) (result i32)
+              (i32.reinterpret_f32 (f32.load (i32.add (local.get $b) (local.get $k)))))
+            ;; Carga a una local y salto sobre ella; la local se sigue usando.
+            (func (export "lbr") (param $p i32) (result i32) (local $x i32)
+              (block $z
+                (local.set $x (i32.load (local.get $p)))
+                (br_if $z (local.get $x))
+                (return (i32.const -1)))
+              (local.get $x))
+            (func (export "lbrz") (param $p i32) (result i32) (local $x i32)
+              (block $z
+                (local.set $x (i32.load (local.get $p)))
+                (br_if $z (i32.eqz (local.get $x)))
+                (return (local.get $x)))
+              (i32.const -1)))"#,
+        &[],
+    );
+    let call2 = |s: &mut Store, h: &mut TestHost, n: &str, a: i32, b: i32| s.call(func(s, i, n), &[Val::I32(a), Val::I32(b)], h);
+    let call1 = |s: &mut Store, h: &mut TestHost, n: &str, a: i32| s.call(func(s, i, n), &[Val::I32(a)], h);
+    let call3 = |s: &mut Store, h: &mut TestHost, n: &str, a: i32, b: i32, c: i32| s.call(func(s, i, n), &[Val::I32(a), Val::I32(b), Val::I32(c)], h);
+    let one = |v: i32| Ok(vec![Val::I32(v)]);
+    let oob = TrapKind::MemoryOutOfBounds;
+    for n in ["add3", "add3r"] {
+        assert_eq!(call3(&mut s, &mut h, n, 1, 20, 300), one(321));
+        assert_eq!(call3(&mut s, &mut h, n, i32::MAX, 1, 5), one(i32::MIN + 5));
+        assert_eq!(call3(&mut s, &mut h, n, -7, 3, 1), one(-3));
+    }
+    for n in ["abs1", "abs2"] {
+        assert_eq!(call1(&mut s, &mut h, n, 7), one(7000));
+        assert_eq!(call1(&mut s, &mut h, n, 0), one(0));
+        assert_eq!(call1(&mut s, &mut h, n, -5), one(4999));
+        assert_eq!(call1(&mut s, &mut h, n, i32::MIN), one(i32::MIN.wrapping_mul(1000) - 1));
+    }
+    assert_eq!(call1(&mut s, &mut h, "abs3", -9), one(9));
+    assert_eq!(call1(&mut s, &mut h, "abs3", 9), one(9));
+    assert_eq!(call1(&mut s, &mut h, "abs4", -9), one(8999));
+    assert_eq!(call1(&mut s, &mut h, "abs4", 9), one(9000));
+    assert_eq!(call1(&mut s, &mut h, "shlr", 4), one(-16));
+    assert_eq!(call1(&mut s, &mut h, "shlr", 33), one(-2));
+    assert_eq!(call2(&mut s, &mut h, "andn", 0xff, 0x0f), one(0xf0));
+    assert_eq!(call2(&mut s, &mut h, "andn2", 0xff, 0x3c), one(0xc3));
+    assert_eq!(call1(&mut s, &mut h, "cpa", 7), one(7008));
+    assert_eq!(call1(&mut s, &mut h, "cpa", -1), one(-1000));
+    assert_eq!(call1(&mut s, &mut h, "cpa2", 7), one(12007));
+    assert_eq!(call1(&mut s, &mut h, "cpa3", 3), one(30403));
+    assert_eq!(call1(&mut s, &mut h, "cpa4", 3), one(403));
+    // -5 >> 30 = -1: (-5 - 1) ^ -1 = 5; 0x4000_0001 >> 30 = 1: 0x4000_0002 ^ 1 = 0x4000_0003.
+    assert_eq!(call1(&mut s, &mut h, "abs30", -5), one(5));
+    assert_eq!(call1(&mut s, &mut h, "abs30", 0x4000_0001), one(0x4000_0003));
+    // 16 + 4 - 4 = 16: bytes 01 02.
+    assert_eq!(call2(&mut s, &mut h, "ld16", 20, 0), one(0x0201));
+    assert_eq!(call2(&mut s, &mut h, "ld16", 6, 22), one(0xfff0u16 as i16 as i32));
+    // La constante negativa da la vuelta: 0 + 2 - 4 = 0xffff_fffe, fuera.
+    assert_eq!(call2(&mut s, &mut h, "ld16", 2, 0).unwrap_err().kind, oob);
+    assert_eq!(call2(&mut s, &mut h, "ld16", 0, 4), one(0));
+    assert_eq!(call2(&mut s, &mut h, "ld16", 65536, 2), one(0x0d0c));
+    assert_eq!(call2(&mut s, &mut h, "ld16", 65537, 2).unwrap_err().kind, oob);
+    assert_eq!(call2(&mut s, &mut h, "ldsh", 8, 0), one(0x0403_0201));
+    assert_eq!(call2(&mut s, &mut h, "ldsh", 8, 2), one(0xffff_fff0u32 as i32));
+    assert_eq!(call2(&mut s, &mut h, "ldsh", -8, 4), one(0x0403_0201));
+    assert_eq!(call2(&mut s, &mut h, "ldsh", 65524, 0), one(0x0d0c_0b0a));
+    assert_eq!(call2(&mut s, &mut h, "ldsh", 65525, 0).unwrap_err().kind, oob);
+    assert_eq!(call2(&mut s, &mut h, "ld8", 1, 2), one(4));
+    assert_eq!(call2(&mut s, &mut h, "ld8", -20, 20), one(1));
+    assert_eq!(call2(&mut s, &mut h, "ld8", 65519, 0), one(0x0d));
+    assert_eq!(call2(&mut s, &mut h, "ld8", 65520, 0).unwrap_err().kind, oob);
+    assert_eq!(call2(&mut s, &mut h, "ld8s", 0, 4), one(-16));
+    assert_eq!(call2(&mut s, &mut h, "ld8s", 1, 3), one(8));
+    assert_eq!(call2(&mut s, &mut h, "ldoff", 16, 4), one(0x0807_0605));
+    // k + b - 4 da la vuelta a 0xffff_fffc; mas 4 sin dar la vuelta: fuera.
+    assert_eq!(call2(&mut s, &mut h, "ldoff", 0, 0).unwrap_err().kind, oob);
+    assert_eq!(call2(&mut s, &mut h, "f32", 10, 6), one(0x0403_0201));
+    assert_eq!(call2(&mut s, &mut h, "f32", 65530, 3).unwrap_err().kind, oob);
+    assert_eq!(call1(&mut s, &mut h, "lbr", 16), one(0x0403_0201));
+    assert_eq!(call1(&mut s, &mut h, "lbr", 0), one(-1));
+    assert_eq!(call1(&mut s, &mut h, "lbr", 65533).unwrap_err().kind, oob);
+    assert_eq!(call1(&mut s, &mut h, "lbrz", 20), one(0x0807_0605));
+    assert_eq!(call1(&mut s, &mut h, "lbrz", 4), one(-1));
+}
+
+/// Truncados de flotante a entero que atrapan: los bordes de cada uno (justo dentro y justo fuera),
+/// NaN y los saturados en los mismos bordes.
+#[test]
+fn float_to_int_truncation_limits() {
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let ops = [
+        ("i32.trunc_f32_s", "f32", "i32"),
+        ("i32.trunc_f32_u", "f32", "i32"),
+        ("i32.trunc_f64_s", "f64", "i32"),
+        ("i32.trunc_f64_u", "f64", "i32"),
+        ("i64.trunc_f32_s", "f32", "i64"),
+        ("i64.trunc_f32_u", "f32", "i64"),
+        ("i64.trunc_f64_s", "f64", "i64"),
+        ("i64.trunc_f64_u", "f64", "i64"),
+    ];
+    let mut text = String::from("(module\n");
+    for (k, (op, from, to)) in ops.iter().enumerate() {
+        let sat = op.replace("trunc_", "trunc_sat_");
+        text += &format!("(func (export \"t{k}\") (param {from}) (result {to}) ({op} (local.get 0)))\n");
+        text += &format!("(func (export \"s{k}\") (param {from}) (result {to}) ({sat} (local.get 0)))\n");
+    }
+    text += ")";
+    let i = instance(&mut s, &mut h, &text, &[]);
+    let f32v = |x: f32| Val::F32(x.to_bits());
+    let f64v = |x: f64| Val::F64(x.to_bits());
+    let ovf = || Err(TrapKind::IntOverflow);
+    let nan = || Err(TrapKind::InvalidConversion);
+    // (k, argumento, resultado con trampa, resultado saturado)
+    let cases: Vec<(usize, Val, Result<Val, TrapKind>, Val)> = vec![
+        (0, f32v(2147483520.0), Ok(Val::I32(2147483520)), Val::I32(2147483520)),
+        (0, f32v(2147483648.0), ovf(), Val::I32(i32::MAX)),
+        (0, f32v(-2147483648.0), Ok(Val::I32(i32::MIN)), Val::I32(i32::MIN)),
+        (0, f32v(-2147483904.0), ovf(), Val::I32(i32::MIN)),
+        (0, f32v(-0.9), Ok(Val::I32(0)), Val::I32(0)),
+        (0, f32v(f32::NAN), nan(), Val::I32(0)),
+        (1, f32v(4294967040.0), Ok(Val::I32(-256)), Val::I32(-256)),
+        (1, f32v(4294967296.0), ovf(), Val::I32(-1)),
+        (1, f32v(-0.99), Ok(Val::I32(0)), Val::I32(0)),
+        (1, f32v(-1.0), ovf(), Val::I32(0)),
+        (1, f32v(f32::INFINITY), ovf(), Val::I32(-1)),
+        (1, f32v(f32::NAN), nan(), Val::I32(0)),
+        (2, f64v(2147483647.9), Ok(Val::I32(i32::MAX)), Val::I32(i32::MAX)),
+        (2, f64v(2147483648.0), ovf(), Val::I32(i32::MAX)),
+        (2, f64v(-2147483648.9), Ok(Val::I32(i32::MIN)), Val::I32(i32::MIN)),
+        (2, f64v(-2147483649.0), ovf(), Val::I32(i32::MIN)),
+        (2, f64v(f64::NAN), nan(), Val::I32(0)),
+        (3, f64v(4294967295.9), Ok(Val::I32(-1)), Val::I32(-1)),
+        (3, f64v(4294967296.0), ovf(), Val::I32(-1)),
+        (3, f64v(-0.9), Ok(Val::I32(0)), Val::I32(0)),
+        (3, f64v(-1.0), ovf(), Val::I32(0)),
+        (4, f32v(9223371487098961920.0), Ok(Val::I64(9223371487098961920)), Val::I64(9223371487098961920)),
+        (4, f32v(9223372036854775808.0), ovf(), Val::I64(i64::MAX)),
+        (4, f32v(-9223372036854775808.0), Ok(Val::I64(i64::MIN)), Val::I64(i64::MIN)),
+        (4, f32v(-9223373136366403584.0), ovf(), Val::I64(i64::MIN)),
+        (5, f32v(18446742974197923840.0), Ok(Val::I64(-1099511627776)), Val::I64(-1099511627776)),
+        (5, f32v(18446744073709551616.0), ovf(), Val::I64(-1)),
+        (5, f32v(-0.9), Ok(Val::I64(0)), Val::I64(0)),
+        (5, f32v(-1.0), ovf(), Val::I64(0)),
+        (6, f64v(9223372036854774784.0), Ok(Val::I64(9223372036854774784)), Val::I64(9223372036854774784)),
+        (6, f64v(9223372036854775808.0), ovf(), Val::I64(i64::MAX)),
+        (6, f64v(-9223372036854775808.0), Ok(Val::I64(i64::MIN)), Val::I64(i64::MIN)),
+        (6, f64v(-9223372036854777856.0), ovf(), Val::I64(i64::MIN)),
+        (7, f64v(18446744073709549568.0), Ok(Val::I64(-2048)), Val::I64(-2048)),
+        (7, f64v(18446744073709551616.0), ovf(), Val::I64(-1)),
+        (7, f64v(-0.9), Ok(Val::I64(0)), Val::I64(0)),
+        (7, f64v(-1.0), ovf(), Val::I64(0)),
+        (7, f64v(f64::NAN), nan(), Val::I64(0)),
+    ];
+    for (k, arg, trap, sat) in cases {
+        let got = s.call(func(&s, i, &format!("t{k}")), std::slice::from_ref(&arg), &mut h).map(|v| v[0]).map_err(|t| t.kind);
+        assert_eq!(got, trap, "t{k} {arg:?}");
+        let got = s.call(func(&s, i, &format!("s{k}")), std::slice::from_ref(&arg), &mut h);
+        assert_eq!(got, Ok(vec![sat]), "s{k} {arg:?}");
     }
 }
