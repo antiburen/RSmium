@@ -238,9 +238,21 @@ fn parse_exif(seg: &[u8]) -> Option<u8> {
     None
 }
 
+/// Dimensiones y orientacion: la del EXIF que haya antes del primer scan, como al decodificar.
+/// Tras el SOF, lo que no se pueda leer deja la orientacion que hubiera.
 fn sof_info(d: &[u8]) -> Result<(u32, u32, Meta), Error> {
-    let mut p = 2;
     let mut meta = Meta { orientation: 1, ..Default::default() };
+    let mut dims = None;
+    let r = walk_to_sos(d, &mut meta, &mut dims);
+    match (r, dims) {
+        (Err(e @ Error::Unsupported(_)), _) | (Err(e), None) => Err(e),
+        (_, Some((w, h))) => Ok((w, h, meta)),
+        (Ok(()), None) => Err(Error::Corrupt("sin SOF")),
+    }
+}
+
+fn walk_to_sos(d: &[u8], meta: &mut Meta, dims: &mut Option<(u32, u32)>) -> Result<(), Error> {
+    let mut p = 2;
     loop {
         while d.get(p) == Some(&0xff) && d.get(p + 1) == Some(&0xff) {
             p += 1;
@@ -268,14 +280,14 @@ fn sof_info(d: &[u8]) -> Result<(u32, u32, Meta), Error> {
                 if seg.len() < 6 {
                     return Err(Error::Truncated);
                 }
-                let h = be16(seg, 1).unwrap_or(0);
-                let w = be16(seg, 3).unwrap_or(0);
-                return Ok((w, h, meta));
+                if dims.is_none() {
+                    *dims = Some((be16(seg, 3).unwrap_or(0), be16(seg, 1).unwrap_or(0)));
+                }
             }
             0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
                 return Err(Error::Unsupported("JPEG aritmetico, jerarquico o sin perdida"));
             }
-            0xda | 0xd9 => return Err(Error::Corrupt("sin SOF")),
+            0xda | 0xd9 => return Ok(()),
             _ => {}
         }
         p += 2 + len;
@@ -368,7 +380,10 @@ impl Dec<'_> {
             let seg_end = p + 2 + len;
             let seg = &d[(p + 4).min(d.len())..seg_end.min(d.len())];
             let short = seg_end > d.len();
+            // Orientacion y color quedan fijados por lo visto antes del primer scan (como en
+            // `info`), lo decodifique el camino que lo decodifique.
             let r = match m {
+                0xe0 | 0xe1 | 0xee if self.scans > 0 => Ok(()),
                 0xdb => self.dqt(seg),
                 0xc4 => self.dht(seg),
                 0xdd => {
@@ -554,13 +569,18 @@ impl Dec<'_> {
             // Un baseline cuyo primer scan lleva todos los componentes esta completo con el: se
             // decodifica por filas de MCU guardando solo los coeficientes de una (como libjpeg).
             // Si no, hacen falta los de toda la imagen (2 bytes por muestra) hasta el ultimo scan.
+            // Lo que se reserva (muestras de los coeficientes guardados y, por filas, los anillos de
+            // muestras) cuenta contra `max_bytes`.
             let stream = !prog && idx.len() == f.comps.len();
-            let samples: u64 = f.comps.iter().map(|c| (c.bw * c.bh * 64) as u64).sum();
-            if !stream && samples > self.limits.max_bytes {
+            let kept = |c: &Comp| if stream { c.v } else { c.bh } * c.bw * 64;
+            let samples: u64 = f.comps.iter().map(|c| kept(c) as u64).sum();
+            let rings: u64 = if stream { f.comps.iter().map(|c| ring_bytes(f, c, 8 / self.denom) as u64).sum() } else { 0 };
+            if samples.saturating_add(rings) > self.limits.max_bytes {
                 return Err(Error::TooLarge);
             }
-            for c in &mut f.comps {
-                c.coef = vec![0i16; if stream { c.v } else { c.bh } * c.bw * 64];
+            for i in 0..f.comps.len() {
+                let n = kept(&f.comps[i]);
+                f.comps[i].coef = vec![0i16; n];
             }
             if stream {
                 self.out = Some(Out::new(f, &self.meta, self.denom, true));
@@ -609,6 +629,22 @@ impl Dec<'_> {
     }
 }
 
+/// Lado de la IDCT de un componente: como libjpeg, los submuestreados usan una IDCT mayor para no
+/// tener que ampliar.
+fn idct_side(f: &Frame, c: &Comp, n: usize) -> usize {
+    let mut ss = n;
+    while ss < 8 && (f.hmax * n) % (c.h * ss * 2) == 0 && (f.vmax * n) % (c.v * ss * 2) == 0 {
+        ss *= 2;
+    }
+    ss
+}
+
+/// Bytes del anillo de muestras de un componente (tres filas de MCU).
+fn ring_bytes(f: &Frame, c: &Comp, n: usize) -> usize {
+    let ss = idct_side(f, c, n);
+    c.bw * ss * 3 * c.v * ss
+}
+
 /// Las muestras de un componente de tres filas de MCU (la anterior, la que se emite y la
 /// siguiente, que hace falta para el submuestreo suave), en anillo.
 struct Ring {
@@ -648,16 +684,12 @@ impl Out {
         let (ow, oh) = (w.div_ceil(denom), h.div_ceil(denom));
         let mut rings = Vec::new();
         for c in &f.comps {
-            // Como libjpeg: los componentes submuestreados usan una IDCT mayor para no tener que ampliar.
-            let mut ss = n;
-            while ss < 8 && (f.hmax * n) % (c.h * ss * 2) == 0 && (f.vmax * n) % (c.v * ss * 2) == 0 {
-                ss *= 2;
-            }
+            let ss = idct_side(f, c, n);
             let stride = c.bw * ss;
             let rows = 3 * c.v * ss;
             let (nh, dh, nv, dv) = (f.hmax * n, c.h * ss, f.vmax * n, c.v * ss);
             rings.push(Ring {
-                buf: vec![0u8; stride * rows],
+                buf: vec![0u8; ring_bytes(f, c, n)],
                 stride,
                 rows,
                 ss,

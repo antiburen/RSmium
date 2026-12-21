@@ -458,16 +458,117 @@ fn jpeg_single_scan_and_multi_scan_decode_alike() {
 
 #[test]
 fn jpeg_baseline_keeps_only_one_row_of_coefficients() {
-    // 33 x 33 con factores 4x4: los coeficientes de toda la imagen serian 64 x 64 x 3 muestras,
-    // casi el triple que el RGBA. El baseline de un scan no los guarda; el progresivo si.
-    let rgba = Limits { max_pixels: 1 << 20, max_bytes: 33 * 33 * 4, max_dimension: 1000 };
-    let base = decode(&dc_jpeg(33, 33, 3, 0x44, false, false), &rgba).unwrap();
+    // 33 x 1025 con factores 4x4: los coeficientes de toda la imagen serian 64 x 1056 x 3 muestras,
+    // mas que el RGBA. El baseline de un scan guarda los de una fila de MCU (4 x 8 bloques por
+    // componente) y sus anillos de muestras (3 filas de MCU): 3 x (2048 + 6144). El progresivo
+    // los guarda todos. Lo reservado cuenta contra `max_bytes`.
+    let (w, h) = (33u16, 1025u16);
+    let rgba = Limits { max_pixels: 1 << 22, max_bytes: w as u64 * h as u64 * 4, max_dimension: 2000 };
+    let base = decode(&dc_jpeg(w, h, 3, 0x44, false, false), &rgba).unwrap();
     assert!(base.complete);
-    assert_eq!(base.rgba.len(), 33 * 33 * 4);
-    let prog = dc_jpeg(33, 33, 3, 0x44, false, true);
+    assert_eq!(base.rgba.len(), w as usize * h as usize * 4);
+    let prog = dc_jpeg(w, h, 3, 0x44, false, true);
     assert_eq!(decode(&prog, &rgba).unwrap_err(), Error::TooLarge);
     // Con sitio para sus coeficientes (2 bytes por muestra, hasta el doble del limite), si.
-    let coefs = Limits { max_bytes: 64 * 64 * 3, ..rgba };
+    let coefs = Limits { max_bytes: 64 * 1056 * 3, ..rgba };
     let p = decode(&prog, &coefs).unwrap();
-    assert_eq!(p.rgba, decode(&dc_jpeg(33, 33, 3, 0x44, false, false), &coefs).unwrap().rgba);
+    assert_eq!(p.rgba, decode(&dc_jpeg(w, h, 3, 0x44, false, false), &coefs).unwrap().rgba);
+    // Lo que reserva el baseline: justo lo que cabe.
+    let row = 3 * (4 * 8 * 64 + 8 * 8 * 3 * 4 * 8);
+    let tight = Limits { max_pixels: 1 << 22, max_bytes: row, max_dimension: 2000 };
+    let small = dc_jpeg(33, 17, 3, 0x44, false, false);
+    assert!(decode(&small, &Limits { max_bytes: row - 1, ..tight }).is_err());
+    assert!(decode(&small, &tight).unwrap().complete);
+}
+
+#[test]
+fn jpeg_row_path_charges_what_it_reserves() {
+    // 8192 x 1: el RGBA ocupa 32 KB, pero una fila de MCU guarda 1024 bloques de coeficientes.
+    let wide = dc_jpeg(8192, 1, 1, 0x11, false, false);
+    let l = Limits { max_pixels: 1 << 20, max_bytes: 32768, max_dimension: 10000 };
+    assert_eq!(decode(&wide, &l).unwrap_err(), Error::TooLarge);
+    assert!(decode(&wide, &Limits { max_bytes: 1 << 20, ..l }).unwrap().complete);
+}
+
+/// APP1 con EXIF de orientacion `o`.
+fn exif(o: u16) -> Vec<u8> {
+    let mut t = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01".to_vec();
+    t.extend(o.to_be_bytes());
+    t.extend([0, 0, 0, 0, 0, 0]);
+    let mut seg = vec![0xff, 0xe1];
+    seg.extend(((t.len() + 2) as u16).to_be_bytes());
+    seg.extend(t);
+    seg
+}
+
+/// `j` con `seg` insertado antes del marcador `m` numero `nth` (0 el primero).
+fn insert_before(j: &[u8], m: u8, nth: usize, seg: &[u8]) -> Vec<u8> {
+    let at = j.windows(2).enumerate().filter(|(_, w)| w[0] == 0xff && w[1] == m).nth(nth).unwrap().0;
+    [&j[..at], seg, &j[at..]].concat()
+}
+
+#[test]
+fn jpeg_orientation_is_what_comes_before_the_first_scan() {
+    let (w, h) = (24u16, 8u16);
+    let one = dc_jpeg(w, h, 3, 0x11, false, false);
+    let prog = dc_jpeg(w, h, 3, 0x11, false, true);
+    // Antes del primer scan: girada por los dos caminos, y `read_info` lo dice.
+    for j in [&one, &prog] {
+        let before = insert_before(j, 0xda, 0, &exif(6));
+        let i = decode(&before, &lim()).unwrap();
+        assert_eq!((i.width, i.height), (h as u32, w as u32));
+        let info = read_info(&before).unwrap();
+        assert_eq!((info.width, info.height, info.orientation), (h as u32, w as u32, 6));
+    }
+    // Despues del primer scan (antes del fin en el baseline, del segundo scan en el progresivo):
+    // no cuenta en ninguno, y `read_info` tampoco la ve.
+    let late = [insert_before(&one, 0xd9, 0, &exif(6)), insert_before(&prog, 0xda, 1, &exif(6))];
+    for (j, plain) in late.iter().zip([&one, &prog]) {
+        let i = decode(j, &lim()).unwrap();
+        assert_eq!((i.width, i.height), (w as u32, h as u32));
+        assert_eq!(i.rgba, decode(plain, &lim()).unwrap().rgba);
+        assert_eq!(read_info(j).unwrap().orientation, 1);
+    }
+    // Lo mismo con el APP14 de Adobe que pide RGB sin transformar.
+    let adobe = [0xff, 0xee, 0, 14, b'A', b'd', b'o', b'b', b'e', 0, 100, 0, 0, 0, 0, 0];
+    let rgb_before = decode(&insert_before(&one, 0xda, 0, &adobe), &lim()).unwrap();
+    assert_ne!(rgb_before.rgba, decode(&one, &lim()).unwrap().rgba);
+    assert_eq!(rgb_before.rgba, decode(&insert_before(&prog, 0xda, 0, &adobe), &lim()).unwrap().rgba);
+    for (j, plain) in [(insert_before(&one, 0xd9, 0, &adobe), &one), (insert_before(&prog, 0xda, 1, &adobe), &prog)] {
+        assert_eq!(decode(&j, &lim()).unwrap().rgba, decode(plain, &lim()).unwrap().rgba);
+    }
+}
+
+#[test]
+fn jpeg_row_path_ignores_later_scans() {
+    // Un baseline cuyo primer scan lo lleva todo ya esta completo: un segundo scan del primer
+    // componente (todo con diferencia 15) no cambia nada ni lo deja incompleto.
+    let (w, h) = (24u16, 16u16);
+    let one = dc_jpeg(w, h, 3, 0x11, false, false);
+    let mut extra = vec![0xff, 0xda, 0, 8, 1, 1, 0x00, 0, 63, 0];
+    let mut b = BitWriter { out: Vec::new(), acc: 0, n: 0 };
+    for _ in 0..(w as usize / 8) * (h as usize / 8) {
+        b.put(0b01, 2);
+        b.put(15, 4);
+        b.put(0, 1);
+    }
+    extra.extend(b.finish());
+    let twice = insert_before(&one, 0xd9, 0, &extra);
+    let a = decode(&one, &lim()).unwrap();
+    let t = decode(&twice, &lim()).unwrap();
+    assert!(a.complete && t.complete);
+    assert_eq!(a.rgba, t.rgba);
+    // Por scans separados, el segundo del componente 1 si cuenta (se guardan todos los coeficientes).
+    let split = dc_jpeg(w, h, 3, 0x11, true, false);
+    let s2 = decode(&insert_before(&split, 0xd9, 0, &extra), &lim()).unwrap();
+    assert_ne!(s2.rgba, decode(&split, &lim()).unwrap().rgba);
+    // Ni siquiera se lee: uno roto (codigos que no existen) tampoco lo deja incompleto.
+    let broken = [&[0xff, 0xda, 0, 8, 1, 1, 0x00, 0, 63, 0][..], &[0xff, 0xfe, 0xff, 0x00, 0xff, 0x00]].concat();
+    let t = decode(&insert_before(&one, 0xd9, 0, &broken), &lim()).unwrap();
+    assert!(t.complete);
+    assert_eq!(a.rgba, t.rgba);
+    // Sin el fin ni parte del scan, o con el scan cortado antes del fin: incompleto.
+    assert!(!decode(&one[..one.len() - 6], &lim()).unwrap().complete);
+    let short = [&one[..one.len() - 8], &[0xff, 0xd9]].concat();
+    assert!(!decode(&short, &lim()).unwrap().complete);
 }
