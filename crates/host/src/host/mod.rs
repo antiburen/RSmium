@@ -934,7 +934,7 @@ impl Processes {
         p.pending_edit = None;
         let url = head.url.clone();
         let origin = url.origin();
-        p.ctx = Some(DocContext { top_site: Site::from_url(&url), origin: origin.clone(), address_space: head.address_space, url });
+        p.ctx = Some(DocContext { top_site: Site::from_url(&url), top_origin: origin.clone(), origin: origin.clone(), address_space: head.address_space, url });
         let response = broker::to_document_head(head);
         let secure = origin.is_potentially_trustworthy();
         // Antes del documento, lo que sus scripts pueden usar con respuesta inmediata.

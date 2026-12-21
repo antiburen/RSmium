@@ -346,6 +346,7 @@ mod inbox
 mod timing
 network::broker: DocContext.address_space: rsm_net::AddressSpace
 network::broker: DocContext.origin: Origin
+network::broker: DocContext.top_origin: Origin
 network::broker: DocContext.top_site: Site
 network::broker: DocContext.url: Url
 network::broker: Reject::Policy(&'static str)

@@ -83,7 +83,13 @@ mod tests {
         let net = NetContext { client, storage: Arc::new(crate::storage::LocalStorage::new()), incognito: true };
         let url = Url::parse("https://widget.example/marco").unwrap();
         let top = Site::from_url(&Url::parse("https://blog.example/").unwrap());
-        let c = DocContext { origin: url.origin(), top_site: top.clone(), url, address_space: rsm_net::AddressSpace::Public };
+        let c = DocContext {
+            origin: url.origin(),
+            top_site: top.clone(),
+            top_origin: Url::parse("https://blog.example/").unwrap().origin(),
+            url,
+            address_space: rsm_net::AddressSpace::Public,
+        };
         // Marco de otro sitio: particionado por el sitio de nivel superior.
         assert_eq!(origin_key(&c, &net), ("https://blog.example".to_string(), "https://widget.example".to_string()));
         // Con excepcion de cookies de terceros para la pagina, usa la suya, como `localStorage`.
@@ -91,7 +97,7 @@ mod tests {
         assert_eq!(origin_key(&c, &net), ("https://widget.example".to_string(), "https://widget.example".to_string()));
         assert_eq!(origin_key(&c, &net).0, super::super::storage_access::storage_partition(&c, &net));
         // Un documento de nivel superior no cambia.
-        let own = DocContext { top_site: Site::from_origin(&c.origin), ..c };
+        let own = DocContext { top_site: Site::from_origin(&c.origin), top_origin: c.origin.clone(), ..c };
         assert_eq!(origin_key(&own, &net).0, "https://widget.example");
     }
 }

@@ -372,6 +372,7 @@ request: Request.referrer: Option<Url>
 request: Request.referrer_policy: Option<ReferrerPolicy>
 request: Request.storage_access: Option<Site>
 request: Request.timeout: Option<Duration>
+request: Request.top_level_origin: Option<Origin>
 request: Request.top_level_site: Option<Site>
 request: Request.url: Url
 request: Request.user_activated: bool

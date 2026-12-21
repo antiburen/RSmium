@@ -179,6 +179,100 @@ fn navigation_headers_in_chrome_order() {
     assert_eq!(req.header("sec-ch-ua-platform").as_deref(), Some("\"Windows\""));
 }
 
+fn hints() -> ClientHints {
+    ClientHints { brands: "\"B\";v=\"1\"".into(), full_version_list: String::new(), full_version: String::new(), platform_version: String::new() }
+}
+
+/// Las Client Hints de alta entropia, como Chrome: las pide con `Accept-CH` la respuesta a una
+/// navegacion de nivel superior (no un subrecurso ni un marco), se olvidan con una navegacion sin
+/// la cabecera y solo van al origen de nivel superior: ni a otro origen del mismo sitio ni a
+/// terceros, aunque ellos tambien las hayan pedido.
+#[test]
+fn high_entropy_hints_only_to_the_top_level_origin() {
+    // Responde pidiendo la arquitectura si la ruta empieza por /ch y el numero de bits si por /bits.
+    let handler = |s: &mut TcpStream, req: &Req, _: usize| {
+        let path = req.line().split(' ').nth(1).unwrap_or("").to_string();
+        let h: &[(&str, &str)] = if path.starts_with("/ch") {
+            &[("Accept-CH", "Sec-CH-UA-Arch")]
+        } else if path.starts_with("/bits") {
+            &[("Accept-CH", "Sec-CH-UA-Bitness")]
+        } else {
+            &[]
+        };
+        respond(s, "200 OK", h, b"x")
+    };
+    let (a, b) = (serve(handler), serve(handler));
+    let c = Client::new(Config { response_timeout: Duration::from_secs(5), client_hints: Some(hints()), ..Config::default() }).unwrap();
+    c.allow_http("127.0.0.1");
+    let last = |srv: &Server| srv.reqs.lock().unwrap().last().cloned().unwrap();
+    let arch = |srv: &Server| last(srv).header("sec-ch-ua-arch");
+    let bits = |srv: &Server| last(srv).header("sec-ch-ua-bitness");
+    let sub = |url: Url, top: &Url, dest: Destination| {
+        let mut r = Request::subresource(url, top, dest, Site::from_url(top));
+        r.top_level_origin = Some(top.origin());
+        r.allow_local_network = true;
+        c.fetch(r).collect().unwrap();
+    };
+    // Los dos origenes (mismo sitio: 127.0.0.1 con otro puerto) piden la arquitectura.
+    c.fetch(Request::navigate(a.url("/ch"))).collect().unwrap();
+    c.fetch(Request::navigate(b.url("/ch"))).collect().unwrap();
+    c.fetch(Request::navigate(a.url("/x"))).collect().unwrap();
+    assert_eq!(arch(&a).as_deref(), Some("\"x86\""));
+    c.fetch(Request::navigate(a.url("/ch"))).collect().unwrap();
+    // Con A arriba: a A si; a B (mismo sitio, otro origen) no, aunque B la pidiera.
+    let top = a.url("/");
+    sub(a.url("/img"), &top, Destination::Image);
+    assert_eq!(arch(&a).as_deref(), Some("\"x86\""));
+    sub(b.url("/img"), &top, Destination::Image);
+    assert_eq!(arch(&b), None);
+    assert_eq!(last(&b).header("sec-ch-ua").as_deref(), Some("\"B\";v=\"1\""));
+    // Con un tercero arriba (otro sitio), tampoco a A.
+    sub(a.url("/img"), &Url::parse("http://127.0.0.2/").unwrap(), Destination::Image);
+    assert_eq!(arch(&a), None);
+    // Sin origen de nivel superior en un subrecurso, ninguna.
+    let mut r = Request::subresource(a.url("/img"), &top, Destination::Image, Site::from_url(&top));
+    r.allow_local_network = true;
+    c.fetch(r).collect().unwrap();
+    assert_eq!(arch(&a), None);
+    // El Accept-CH de un subrecurso o de un marco no cuenta.
+    sub(a.url("/bits"), &top, Destination::Image);
+    let mut f = Request::navigate(a.url("/bits"));
+    f.destination = Destination::Iframe;
+    f.top_level_site = Some(Site::from_url(&top));
+    f.top_level_origin = Some(top.origin());
+    c.fetch(f).collect().unwrap();
+    c.fetch(Request::navigate(a.url("/x"))).collect().unwrap();
+    assert_eq!((arch(&a).as_deref(), bits(&a)), (Some("\"x86\""), None));
+    // Una navegacion sin Accept-CH olvida lo pedido.
+    c.fetch(Request::navigate(a.url("/x"))).collect().unwrap();
+    assert_eq!(arch(&a), None);
+}
+
+/// Sin origen confiable (HTTP fuera de loopback) no hay Client Hints, ni las de baja entropia.
+#[test]
+fn no_client_hints_over_insecure_http() {
+    let srv = serve(|s, req, _| {
+        if req.line().starts_with("CONNECT") {
+            return respond(s, "502 Bad Gateway", &[], b"");
+        }
+        respond(s, "200 OK", &[], b"x")
+    });
+    let c = Client::new(Config {
+        proxy: Some(Proxy { host: "127.0.0.1".into(), port: srv.addr.port() }),
+        response_timeout: Duration::from_secs(5),
+        client_hints: Some(hints()),
+        ..Config::default()
+    })
+    .unwrap();
+    let mut r = Request::navigate(Url::parse("http://sitio.example/").unwrap());
+    r.allow_http_fallback = true;
+    c.fetch(r).collect().unwrap();
+    let req = srv.reqs.lock().unwrap().last().cloned().unwrap();
+    assert!(req.line().starts_with("GET http://sitio.example/"), "{}", req.line());
+    assert_eq!(req.header("sec-ch-ua"), None);
+    assert!(req.header("user-agent").is_some());
+}
+
 /// Cliente que sale por un proxy local: asi un host cualquiera llega al servidor de pruebas
 /// sin ser de loopback.
 fn proxied(srv: &Server, https_upgrade_timeout: Duration) -> Client {
@@ -609,6 +703,9 @@ fn cors_and_preflight() {
     assert!(matches!(c.fetch(mk(Method::Get, "/closed")).collect(), Err(NetError::Blocked(BlockReason::Cors(_)))));
     let (h, b, _) = c.fetch(mk(Method::Get, "/open")).collect().unwrap();
     assert_eq!((h.response_type, b.as_slice()), (ResponseType::Cors, &b"ok"[..]));
+    // La peticion CORS lleva su origen (no solo la comprobacion previa).
+    let open = srv.reqs.lock().unwrap().iter().rfind(|r| r.line().contains("/open")).cloned().unwrap();
+    assert_eq!(open.header("origin").as_deref(), Some("https://app.example"));
     let mut put = mk(Method::Put, "/x");
     put.headers.append("x-token", "1");
     assert!(c.fetch(put).collect().is_ok());

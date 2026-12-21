@@ -16,7 +16,7 @@ use crate::request::{AddressSpace, Body, CacheMode, CredentialsMode, Destination
 use crate::response::{Event, HttpVersion, ResponseHead, ResponseType, SecurityInfo};
 use crate::time;
 use rsm_sys::tls::{ConnectionInfo, TlsStream};
-use rsm_url::{Site, Url};
+use rsm_url::{Origin, Site, Url};
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -397,6 +397,12 @@ impl Fetcher {
         self.req.effective_top_site(url)
     }
 
+    /// Origen de nivel superior: el de `url` en una navegacion de nivel superior; si no, el que
+    /// diga la peticion.
+    fn top_origin(&self, url: &Url) -> Option<Origin> {
+        if self.req.destination == crate::request::Destination::Document { Some(url.origin()) } else { self.req.top_level_origin.clone() }
+    }
+
     fn partition(&self, url: &Url) -> String {
         self.top_site(url).serialize()
     }
@@ -478,9 +484,12 @@ impl Fetcher {
             _ => {}
         }
         if let Some(ch) = cfg.client_hints.as_ref().filter(|_| policy::is_trustworthy(url)) {
-            // Las de alta entropia, solo a un origen que las pidio y en primera parte.
-            let first_party = self.top_site(url) == url.origin().site();
-            let mask = if first_party { self.inner.accept_ch.get(url) } else { 0 };
+            // Las de alta entropia, como Chrome: las que pidio el origen de nivel superior y solo a
+            // ese mismo origen (no se delegan con Permissions-Policy: a ningun otro).
+            let mask = match self.top_origin(url) {
+                Some(top) if top.same_origin(&url.origin()) => self.inner.accept_ch.get(url),
+                _ => 0,
+            };
             crate::client_hints::append(&mut h, ch, mask);
         }
         if let Some(o) = self.origin_header(url) {

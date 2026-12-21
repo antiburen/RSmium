@@ -1,8 +1,9 @@
 //! User-Agent Client Hints en la red, como Chrome: las de baja entropia (`Sec-CH-UA`,
 //! `Sec-CH-UA-Mobile`, `Sec-CH-UA-Platform`) van en toda peticion a una URL confiable; las de alta
 //! entropia (version de la plataforma, lista de versiones...) solo si el origen las pidio con
-//! `Accept-CH` en la respuesta a una navegacion de nivel superior, y solo en peticiones de primera
-//! parte (el sitio de nivel superior es el del origen). La preferencia vive en memoria mientras
+//! `Accept-CH` en la respuesta a una navegacion de nivel superior, y solo en peticiones a ese mismo
+//! origen cuando es el de nivel superior (`Request::top_level_origin`). No se delegan con
+//! Permissions-Policy: ningun otro origen las recibe. La preferencia vive en memoria mientras
 //! vive el cliente; no hay `Critical-CH` (no se repite la peticion).
 
 use crate::headers::Headers;
@@ -141,6 +142,24 @@ mod tests {
         let insecure = Url::parse("http://c.test/").unwrap();
         s.observe(&insecure, Some("sec-ch-ua-platform-version"));
         assert_eq!(s.get(&insecure), 0);
+    }
+
+    /// Olvidar libera el sitio: con el cupo lleno de origenes que dejaron de pedir, otro puede pedir.
+    #[test]
+    fn forgetting_frees_room() {
+        let s = AcceptCh::default();
+        let url = |i: usize| Url::parse(&format!("https://o{i}.test/")).unwrap();
+        for i in 0..MAX_ORIGINS {
+            s.observe(&url(i), Some("sec-ch-ua-arch"));
+        }
+        let extra = Url::parse("https://extra.test/").unwrap();
+        s.observe(&extra, Some("sec-ch-ua-arch"));
+        assert_eq!(s.get(&extra), 0);
+        for i in 0..MAX_ORIGINS {
+            s.observe(&url(i), None);
+        }
+        s.observe(&extra, Some("sec-ch-ua-arch"));
+        assert_eq!(s.get(&extra), 1);
     }
 
     #[test]

@@ -257,6 +257,17 @@ pub struct App {
     pub exiting: bool,
 }
 
+/// Entorno de los renderers: el pedido, mas el de la identidad (con las Client Hints que de
+/// verdad se usan, las mismas que la red).
+fn renderer_launch_env(opts: &Options) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let mut env = opts.renderer_env.clone();
+    if opts.no_webgl2 {
+        env.push((crate::renderer::webgl::ENV_NO_WEBGL2.into(), "1".into()));
+    }
+    env.extend(crate::identity::renderer_env(opts.user_agent, opts.window_chrome, opts.effective_client_hints()));
+    env
+}
+
 fn net_context(profile: &Profile, incognito: bool, user_agent: Option<&str>, client_hints: Option<&rsm_net::ClientHints>) -> NetContext {
     let languages = rsm_sys::system::preferred_languages().unwrap_or_default();
     let cfg = Config {
@@ -332,14 +343,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         autofill_loopback_http: opts.test_script.is_some(),
         gpu: gpu_config(&opts, &profile),
         launch_failures: opts.renderer_launch_failures,
-        launch_env: {
-            let mut env = opts.renderer_env.clone();
-            if opts.no_webgl2 {
-                env.push((crate::renderer::webgl::ENV_NO_WEBGL2.into(), "1".into()));
-            }
-            env.extend(crate::identity::renderer_env(opts.user_agent, opts.window_chrome, hints));
-            env
-        },
+        launch_env: renderer_launch_env(&opts),
         ..HostConfig::default()
     };
     let mut procs = Processes::new(cfg, fonts.clone(), waker.clone());
@@ -2411,4 +2415,22 @@ impl App {
 pub fn frame_options(t: &crate::ui::theme::Theme) -> FrameOptions {
     let rgb = |c: rsm_gfx::Color| (u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b);
     FrameOptions { backdrop: rsm_sys::window::Backdrop::None, dark: Some(t.dark), caption_color: Some(rgb(t.frame)), border_color: Some(rgb(t.frame)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Los renderers reciben las Client Hints que se usan de verdad (las del agente si no se
+    /// pidieron otras), no solo las de la opcion.
+    #[test]
+    fn renderers_get_the_effective_client_hints() {
+        let hints = |args: &[&str]| {
+            let o = parse_args(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+            renderer_launch_env(&o).into_iter().find(|(k, _)| k == crate::identity::ENV_CLIENT_HINTS).map(|(_, v)| v)
+        };
+        assert_eq!(hints(&[]), Some("rsmium-chromium".into()));
+        assert_eq!(hints(&["--client-hints=rsmium"]), Some("rsmium".into()));
+        assert_eq!(hints(&["--client-hints=no"]), None);
+    }
 }
