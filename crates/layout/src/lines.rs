@@ -122,6 +122,22 @@ impl Breaker {
     fn item(&self, s: &Seg) -> &Item {
         &self.c.items[s.item as usize]
     }
+    /// Medida ya tomada de una caja atomica. `atoms` se llena en el orden de los segmentos, asi
+    /// que esta ordenada por elemento y basta una busqueda binaria (con miles de cajas en una
+    /// linea, buscar de una en una hacia cuadratico el corte).
+    fn atom(&self, item: u32) -> Option<&(u32, u32, Sides, f32)> {
+        let i = self.atoms.partition_point(|a| a.0 < item);
+        self.atoms.get(i).filter(|a| a.0 == item)
+    }
+    fn push_atom(&mut self, a: (u32, u32, Sides, f32)) {
+        match self.atoms.last() {
+            Some(l) if l.0 >= a.0 => {
+                let i = self.atoms.partition_point(|x| x.0 < a.0);
+                self.atoms.insert(i, a);
+            }
+            _ => self.atoms.push(a),
+        }
+    }
 }
 
 impl Engine<'_> {
@@ -372,7 +388,7 @@ impl Engine<'_> {
 
     /// Mide un elemento atomico y devuelve su ancho con margenes.
     fn atomic_width(&mut self, k: &mut Breaker, s: &Seg, a: &LineArea) -> f32 {
-        if let Some(x) = k.atoms.iter().find(|x| x.0 == s.item) {
+        if let Some(x) = k.atom(s.item) {
             return x.3;
         }
         let bx = k.item(s).bx;
@@ -392,7 +408,7 @@ impl Engine<'_> {
             // Vineta interior: Chrome la separa 1em del texto.
             w += st.font.font_size.0 - 1.0;
         }
-        k.atoms.push((s.item, f, m, w));
+        k.push_atom((s.item, f, m, w));
         w
     }
 
@@ -401,15 +417,18 @@ impl Engine<'_> {
     fn tallest_ahead(&mut self, k: &mut Breaker, pos: usize, area: &LineArea) -> f32 {
         let (mut w, mut tallest) = (0.0, 0.0f32);
         for i in pos..k.segs.len() {
+            self.stats.line_steps += 1;
             let s = k.segs[i];
             match s.ty {
                 ItemType::Atomic => {
                     w += self.atomic_width(k, &s, area);
-                    if let Some(&(_, f, m, _)) = k.atoms.iter().find(|x| x.0 == s.item) {
+                    if let Some(&(_, f, m, _)) = k.atom(s.item) {
                         tallest = tallest.max(self.f.get(f).h + m.ver());
                     }
                 }
                 ItemType::Text => w += s.w,
+                // Un salto forzado acaba la linea: mirar mas alla hacia cubicas las lineas de `<br>`.
+                ItemType::Newline => break,
                 _ => {}
             }
             if w > area.w + EPS {
@@ -439,6 +458,7 @@ impl Engine<'_> {
         let mut i = pos;
         k.atoms.clear();
         while i < k.segs.len() {
+            self.stats.line_steps += 1;
             let s = k.segs[i];
             let mut width = s.w;
             match s.ty {
@@ -491,7 +511,7 @@ impl Engine<'_> {
                 }
                 ItemType::Atomic => {
                     width = self.atomic_width(k, &s, area);
-                    if let Some(&(_, f, m, _)) = k.atoms.iter().find(|x| x.0 == s.item) {
+                    if let Some(&(_, f, m, _)) = k.atom(s.item) {
                         let h = self.f.get(f).h + m.ver();
                         if h > band_h + EPS {
                             let (l, r) = bfc.band(oy + y, h, l0, r0);
@@ -576,7 +596,7 @@ impl Engine<'_> {
             let level = if s.ty == ItemType::Text && it.runs.0 != it.runs.1 { k.c.runs[s.run as usize].level } else { it.level };
             let w = match s.ty {
                 ItemType::Open | ItemType::Close => self.edge_of(&k.c, s, p.area.w),
-                ItemType::Atomic => k.atoms.iter().find(|a| a.0 == s.item).map_or(0.0, |a| a.3),
+                ItemType::Atomic => k.atom(s.item).map_or(0.0, |a| a.3),
                 _ => s.w,
             };
             leaves.push(Leaf { seg: *s, w, level });
@@ -670,7 +690,7 @@ impl Engine<'_> {
         if fit.forced && !strict {
             v.grow(0, -ra, rd);
         }
-        let mut atoms: Vec<(u32, f32, usize, usize)> = Vec::new();
+        let mut atoms: std::collections::HashMap<u32, (u32, f32, usize, usize)> = std::collections::HashMap::new();
         for l in &leaves {
             let it = *k.item(&l.seg);
             let up = self.open_box(&mut v, &k.c, owner(&l.seg, &it), p.area.w, &root_font);
@@ -699,7 +719,7 @@ impl Engine<'_> {
                 ItemType::Open | ItemType::Close => content |= l.w != 0.0,
                 ItemType::Atomic => {
                     content = true;
-                    let Some(&(_, frag, m, _)) = k.atoms.iter().find(|a| a.0 == l.seg.item) else {
+                    let Some(&(_, frag, m, _)) = k.atom(l.seg.item) else {
                         continue;
                     };
                     let base = self.atomic_baseline(it.bx, frag, &m);
@@ -711,7 +731,7 @@ impl Engine<'_> {
                     };
                     let (shift, group) = v.align(&st, (base, h - base), &parent);
                     v.grow(group, shift - base, shift + h - base);
-                    atoms.push((l.seg.item, shift - base, group, usize::MAX));
+                    atoms.entry(l.seg.item).or_insert((l.seg.item, shift - base, group, usize::MAX));
                 }
                 _ => {}
             }
@@ -782,8 +802,8 @@ impl Engine<'_> {
                     out.items.push(cut_text(&k.c, item, x, justify, cut));
                 }
                 ItemType::Atomic => {
-                    let a = k.atoms.iter().find(|a| a.0 == l.seg.item).copied();
-                    let pos = atoms.iter().find(|a| a.0 == l.seg.item).copied();
+                    let a = k.atom(l.seg.item).copied();
+                    let pos = atoms.get(&l.seg.item).copied();
                     if let (Some((_, frag, m, _)), Some((_, s, g, _))) = (a, pos) {
                         let st = self.st(it.bx);
                         let own = relative_offset(&st, p.area.w, p.area.cb_h);

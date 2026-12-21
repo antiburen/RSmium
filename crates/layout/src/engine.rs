@@ -25,6 +25,9 @@ pub struct LayoutStats {
     pub laid_out: usize,
     /// Medidas reutilizadas.
     pub reused: usize,
+    /// Segmentos que examino el corte de lineas, contando cada repeticion: mide el trabajo de
+    /// partir en lineas sin depender del reloj.
+    pub line_steps: usize,
 }
 
 pub(crate) struct Engine<'a> {

@@ -47,6 +47,8 @@ pub(crate) struct Profiler {
     host: Vec<(ObjId, HostFn)>,
     /// Cierre de Rust de cada funcion del anfitrion creada con el perfil activo.
     pub(crate) host_origin: HashMap<u32, &'static str>,
+    /// Entradas de lo que no es una funcion (compilar cada fuente), por nombre y lugar.
+    named: HashMap<(&'static str, String), u32>,
 }
 
 impl Runtime {
@@ -86,6 +88,40 @@ impl Runtime {
             Some(p) if !p.host.is_empty() => self.prof_host_charge(),
             Some(p) => p.last = Some(Instant::now()),
             None => {}
+        }
+    }
+
+    /// Cierra el tramo en curso antes de uno con entrada propia (vease [`Runtime::prof_named`]).
+    #[inline]
+    pub(crate) fn prof_mark(&mut self) {
+        if self.prof.is_some() {
+            self.prof_host_charge();
+        }
+    }
+    /// El tiempo desde la ultima marca va a la entrada `name` de `place` (por ejemplo, compilar
+    /// un script): sin esto se lo quedaba la funcion del anfitrion que lo pidio y el codigo de
+    /// nivel superior de una pagina grande no se distinguia de su cargador.
+    #[cold]
+    pub(crate) fn prof_named(&mut self, name: &'static str, place: &str) {
+        let Some(p) = self.prof.as_mut() else { return };
+        let now = Instant::now();
+        let dt = p.last.map_or(0, |l| now.duration_since(l).as_nanos() as u64);
+        p.last = Some(now);
+        let key = (name, place.chars().take(200).collect::<String>());
+        let i = match p.named.get(&key) {
+            Some(&i) => i,
+            None if p.funcs.len() < MAX_FUNCS - 1 => {
+                p.funcs.push(Func { _pin: Pin::None, name: name.into(), place: key.1.clone(), own: 0, incl: 0, samples: 0 });
+                let i = p.funcs.len() as u32 - 1;
+                p.named.insert(key, i);
+                i
+            }
+            None => MAX_FUNCS as u32 - 1,
+        };
+        if let Some(e) = p.funcs.get_mut(i as usize) {
+            e.own += dt;
+            e.incl += dt;
+            e.samples += 1;
         }
     }
 

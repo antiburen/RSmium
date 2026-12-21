@@ -1,11 +1,10 @@
 //! API pequenas que los sitios esperan: elementos con nombre como propiedades de la
-//! ventana, `PerformanceObserver` y la entrada de navegacion, `document.fonts`,
-//! `navigator.sendBeacon` y `visualViewport`.
+//! ventana, `PerformanceObserver` y la entrada de navegacion, `navigator.sendBeacon` y
+//! `visualViewport`. `document.fonts` y `FontFace` viven en `rsm-webapi-fonts`; aqui queda que
+//! `document.fonts.ready` se cumpla con la carga.
 //!
 //! Contra la huella digital: `visualViewport` da lo mismo que `innerWidth`/`innerHeight`
-//! (escala 1) y `document.fonts` solo enumera las caras `@font-face` del propio documento y las
-//! que crean sus scripts, nunca fuentes del sistema (las que solo tienen origenes `local()` no
-//! dicen si cargaron).
+//! (escala 1).
 
 use crate::bind::*;
 use crate::cx::{Cx, Res};
@@ -133,25 +132,6 @@ fn named_element(cx: &Cx, name: &str) -> Option<(NodeId, bool)> {
 fn round(v: f64) -> f64 {
     // La misma resolucion que `performance.now()`.
     (v * 10.0).round() / 10.0
-}
-
-// ---- document.fonts ----
-
-fn fonts_obj(cx: &Cx, rt: &mut Runtime) -> HostResult {
-    let g = rt.global_object();
-    let v = cx.slot_get(rt, g, "fontSet")?;
-    if v.is_object() {
-        return Ok(v);
-    }
-    let c = cx.c().get("FontFaceSet");
-    let v = cx.new_obj(rt, c, ObjData::Plain)?;
-    let p = rt.create_promise();
-    if cx.page.borrow().ready_state == "complete" {
-        rt.fulfill_promise(p, v).map_err(|e| cx.jerr(e))?;
-    }
-    cx.slot_set(rt, v, "ready", p)?;
-    cx.slot_set(rt, g, "fontSet", v)?;
-    Ok(v)
 }
 
 /// El documento termino de cargar: `document.fonts.ready` se cumple.
@@ -338,11 +318,6 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let def = rt
         .eval("(function(){const d=Object.defineProperty;return(o,n,g)=>d(o,n,{__proto__:null,get:g,enumerable:true,configurable:true});})()", "rsm:extras")
         .map_err(|e| cx.jerr(e))?;
-    let docp = rt.class_prototype(cx.c().get("Document"));
-    let c3 = cx.clone();
-    let g = rt.new_function("get fonts", 0, move |rt, _| fonts_obj(&c3, rt));
-    let k = rt.string("fonts")?;
-    call(cx, rt, def, Value::UNDEFINED, &[docp, k, g])?;
     let c4 = cx.clone();
     let g = rt.new_function("get visualViewport", 0, move |rt, _| viewport_obj(&c4, rt));
     let k = rt.string("visualViewport")?;
@@ -351,119 +326,7 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let c5 = cx.clone();
     let f = rt.new_function("sendBeacon", 1, move |rt, call| send_beacon(&c5, rt, call));
     rt.define_property(navp, "sendBeacon", f, false).map_err(|e| cx.jerr(e))?;
-    let c6 = cx.clone();
-    let data = rt.new_function("faces", 0, move |rt, _| face_data(&c6, rt));
-    let c7 = cx.clone();
-    let op = rt.new_function("op", 3, move |rt, call| face_op(&c7, rt, call));
-    let glue = rt.eval(FONT_FACES, "rsm:fonts").map_err(|e| cx.jerr(e))?;
-    let ctor = call(cx, rt, glue, Value::UNDEFINED, &[data, op])?;
-    let g = rt.global_object();
-    rt.define_property(g, "FontFace", ctor, false).map_err(|e| cx.jerr(e))?;
+    (crate::areas::areas().fonts_install)(cx, rt)?;
     let _ = Tgt::Window;
     Ok(())
 }
-
-/// Las caras `@font-face` del documento: `[clave, familia, estilo, peso, anchura, rango, display,
-/// rasgos, estado]` por cara.
-fn face_data(cx: &Cx, rt: &mut Runtime) -> HostResult {
-    let faces = cx.with_host(|h, d| h.font_faces(d));
-    let mut out = Vec::with_capacity(faces.len());
-    for f in faces {
-        let mut row = vec![num(f.key as f64)?];
-        for s in [&f.family, &f.style, &f.weight, &f.stretch, &f.unicode_range, &f.display, &f.feature_settings, f.status] {
-            row.push(sv(rt, s)?);
-        }
-        out.push(rt.array(&row).map_err(|e| cx.jerr(e))?);
-    }
-    rt.array(&out).map_err(|e| cx.jerr(e))
-}
-
-/// Operaciones de las caras creadas por scripts: `op(0, css)` crea (clave o -1), `op(1, clave)`
-/// da el estado, `op(2, clave)` y `op(3, clave)` la meten y la sacan de `document.fonts` y
-/// `op(4, clave)` la descarga.
-fn face_op(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
-    let which = c.arg(0).as_number().unwrap_or(-1.0);
-    if which == 0.0 {
-        let css = arg_str(cx, rt, c, 1)?;
-        let key = cx.with_host(|h, d| h.font_face_create(d, &css));
-        return num(key.map_or(-1.0, |k| k as f64));
-    }
-    let key = c.arg(1).as_number().filter(|k| *k >= 0.0).map_or(0, |k| k as usize);
-    match which {
-        1.0 => {
-            let st = cx.with_host(|h, _| h.font_face_status(key));
-            sv(rt, st)
-        }
-        2.0 | 3.0 => boolean(cx.with_host(|h, _| h.font_face_add(key, which == 2.0))),
-        4.0 => {
-            cx.with_host(|h, d| h.font_face_load(d, key));
-            Ok(Value::UNDEFINED)
-        }
-        _ => Ok(Value::UNDEFINED),
-    }
-}
-
-/// `FontFace` y `document.fonts` como conjunto (setlike) de caras: la misma regla da siempre el
-/// mismo objeto. Estan las de las hojas del documento y, detras, las que los scripts crean con
-/// `new FontFace(familia, 'url(...)', descriptores)` y anaden. Los origenes binarios
-/// (`ArrayBuffer`) no se cargan: la cara queda en `error`. `loaded` de una cara creada por un
-/// script se resuelve mirando su estado cada poco mientras se descarga.
-const FONT_FACES: &str = "((faces, op) => { const TE = TypeError, S = new WeakMap(), cache = new Map(), mine = new WeakMap();\
-  const d = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true });\
-  const later = globalThis.setTimeout;\
-  const quote = s => '\"' + s.replace(/[\\\\\"]/g, c => '\\\\' + c).replace(/\\n/g, '\\\\a ') + '\"';\
-  const DESC = [['style', 'font-style'], ['weight', 'font-weight'], ['stretch', 'font-stretch'], ['unicodeRange', 'unicode-range'], ['display', 'font-display'], ['featureSettings', 'font-feature-settings']];\
-  function FontFace(family, source) { const descriptors = arguments[2];\
-    if (!new.target) throw new TE(\"Failed to construct 'FontFace': Please use the 'new' operator, this DOM object constructor cannot be called as a function.\");\
-    if (arguments.length < 2) throw new TE(`Failed to construct 'FontFace': 2 arguments required, but only ${arguments.length} present.`);\
-    family = String(family); const ds = descriptors == null ? {} : Object(descriptors);\
-    const r = [-1, family, 'normal', 'normal', 'normal', 'U+0-10FFFF', 'auto', 'normal', 'error'];\
-    let css = '@font-face{font-family:' + quote(family) + ';';\
-    DESC.forEach(([k, p], i) => { const v = ds[k]; if (v !== undefined) { r[i + 2] = String(v); css += p + ':' + String(v) + ';'; } });\
-    const binary = source instanceof ArrayBuffer || ArrayBuffer.isView(source);\
-    if (!binary) { r[0] = op(0, css + 'src:' + String(source) + '}'); if (r[0] >= 0) { r[8] = 'unloaded'; cache.set(r[0], this); } }\
-    S.set(this, r);\
-    let ok, ko; const p = new Promise((a, b) => { ok = a; ko = b; }); p.catch(() => {});\
-    mine.set(this, { p, ok, ko, polling: false, settled: r[0] < 0 });\
-    if (r[0] < 0) ko(binary ? new DOMException('A network error occurred.', 'NetworkError') : new DOMException(`Failed to construct 'FontFace': The source provided ('${source}') could not be parsed as a value list.`, 'SyntaxError'));\
-  }\
-  const P = FontFace.prototype;\
-  const row = f => { const r = S.get(f); if (!r) throw new TE('Illegal invocation'); return r; };\
-  const settle = (f, st) => { const m = mine.get(f); if (!m || m.settled) return; if (st === 'loaded') { m.settled = true; m.ok(f); }\
-    else if (st === 'error') { m.settled = true; m.ko(new DOMException('A network error occurred.', 'NetworkError')); } };\
-  const watch = (f, patience) => { const m = mine.get(f); if (!m || m.polling || m.settled || !later) return; m.polling = true; let n = 0;\
-    const tick = () => { const st = f.status; settle(f, st); if (m.settled || (st === 'unloaded' && ++n > patience)) { m.polling = false; return; } later(tick, 50); };\
-    later(tick, 0); };\
-  ['family', 'style', 'weight', 'stretch', 'unicodeRange', 'display', 'featureSettings'].forEach((k, i) =>\
-    Object.defineProperty(P, k, { get() { return row(this)[i + 1]; }, enumerable: true, configurable: true }));\
-  Object.defineProperty(P, 'status', { get() { const r = row(this); if (!mine.has(this)) return r[8];\
-    const st = r[0] < 0 ? 'error' : op(1, r[0]); r[8] = st; settle(this, st); return st; }, enumerable: true, configurable: true });\
-  for (const k of ['variant', 'variationSettings', 'ascentOverride', 'descentOverride', 'lineGapOverride'])\
-    Object.defineProperty(P, k, { get() { row(this); return 'normal'; }, enumerable: true, configurable: true });\
-  const loaded = new WeakMap();\
-  Object.defineProperty(P, 'loaded', { get() { const r = row(this); const m = mine.get(this); if (m) { this.status; return m.p; } let p = loaded.get(this);\
-    if (!p) { p = document.fonts.ready.then(() => { if (r[8] === 'error') throw new DOMException('A network error occurred.', 'NetworkError'); return this; }); loaded.set(this, p); } return p; },\
-    enumerable: true, configurable: true });\
-  d(P, 'load', function load() { const r = row(this); if (r[0] >= 0) op(4, r[0]); if (mine.has(this)) watch(this, 40); return this.loaded; });\
-  Object.defineProperty(P, Symbol.toStringTag, { value: 'FontFace', configurable: true });\
-  const list = () => faces().map(r => { let f = cache.get(r[0]); if (!f) { f = Object.create(P); cache.set(r[0], f); } if (!mine.has(f)) S.set(f, r); return f; });\
-  const self = s => { if (!(s instanceof FontFaceSet)) throw new TE('Illegal invocation'); };\
-  const face = (f, m) => { if (!S.has(f)) throw new TE(`Failed to execute '${m}' on 'FontFaceSet': parameter 1 is not of type 'FontFace'.`); };\
-  const FP = FontFaceSet.prototype;\
-  const Iter = Object.getPrototypeOf([][Symbol.iterator]());\
-  const IP = Object.create(Iter); d(IP, 'next', function () { return this.n(); });\
-  Object.defineProperty(IP, Symbol.toStringTag, { value: 'FontFaceSet Iterator', configurable: true });\
-  const iter = (s, pair) => { self(s); const a = list(); let i = 0; const it = Object.create(IP);\
-    Object.defineProperty(it, 'n', { value: () => i < a.length ? { value: pair ? [a[i], a[i++]] : a[i++], done: false } : { value: undefined, done: true } }); return it; };\
-  Object.defineProperty(FP, 'size', { get() { self(this); return faces().length; }, enumerable: true, configurable: true });\
-  d(FP, 'has', function has(f) { self(this); face(f, 'has'); return list().includes(f); });\
-  d(FP, 'forEach', function forEach(cb, thisArg) { self(this); if (typeof cb !== 'function') throw new TE(\"Failed to execute 'forEach' on 'FontFaceSet': The callback provided as parameter 1 is not a function.\"); for (const f of list()) cb.call(thisArg, f, f, this); });\
-  d(FP, 'values', function values() { return iter(this, false); });\
-  d(FP, 'keys', function keys() { return iter(this, false); });\
-  d(FP, 'entries', function entries() { return iter(this, true); });\
-  d(FP, Symbol.iterator, FP.values);\
-  d(FP, 'add', function add(f) { self(this); face(f, 'add'); const r = S.get(f); if (mine.has(f) && r[0] >= 0 && op(2, r[0])) watch(f, 40); return this; });\
-  d(FP, 'delete', ({ delete(f) { self(this); face(f, 'delete'); const r = S.get(f); return mine.has(f) && r[0] >= 0 && op(3, r[0]); } }).delete);\
-  d(FP, 'clear', function clear() { self(this); for (const f of list()) if (mine.has(f)) op(3, S.get(f)[0]); });\
-  return FontFace;\
-})";

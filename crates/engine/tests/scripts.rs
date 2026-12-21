@@ -1149,3 +1149,48 @@ fn text_children_update_style_and_script_contents() {
         "1"
     );
 }
+
+/// Un `<script>` vacio que puso el parser tambien se ejecuta al recibir texto por el DOM, como en
+/// Chrome.
+#[test]
+fn empty_parser_script_runs_when_it_gets_text() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><script id=k></script><p>x</p>");
+    assert_eq!(t.js("window.runs = 0; k.append(document.createTextNode('runs++')); k.append(document.createTextNode(';runs++')); runs"), "1");
+}
+
+/// Las caras de letra no dejan ver direcciones de memoria: aunque la pagina cambie `Map`,
+/// `WeakMap` y `Array.prototype.map`, la cola de `FontFace` no le pasa nada que lo parezca.
+#[test]
+fn font_faces_never_show_addresses() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>@font-face{font-family:A;src:local(Arial)}</style><p>x</p>");
+    let seen = t.js(
+        "const seen = [], push = [].push, apply = Reflect.apply; const spy = (P, k) => { const o = P[k]; P[k] = function (...a) { apply(push, seen, a); return apply(o, this, a); }; };\
+         spy(Map.prototype, 'set'); spy(Map.prototype, 'get'); spy(WeakMap.prototype, 'set'); spy(WeakMap.prototype, 'get'); spy(Array.prototype, 'map');\
+         spy(Array.prototype, 'includes'); spy(Promise.prototype, 'then');\
+         const f = new FontFace('B', 'url(b.woff2)'); document.fonts.add(f); f.status; f.load();\
+         [...document.fonts].forEach(x => x.status); document.fonts.has(f); document.fonts.delete(f);\
+         const nums = []; const walk = v => { if (typeof v === 'number') apply(push, nums, [v]); else if (Array.isArray(v)) for (const x of v) walk(x); };\
+         for (const v of seen) walk(v); [seen.length, nums.filter(n => n > 1e6).length, document.fonts.size].join()",
+    );
+    let parts: Vec<&str> = seen.split(',').collect();
+    assert_eq!(parts.get(1), Some(&"0"), "{seen}");
+    assert_eq!(parts.get(2), Some(&"1"), "{seen}");
+}
+
+/// `console.error(e)` muestra la traza del error, tambien de una `DOMException`, con la fuente y
+/// la linea de quien llama, como Chrome: sin ella no se sabe de donde viene un `TypeError`.
+#[test]
+fn console_shows_error_stacks_and_where_it_was_called() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><script>\nfunction f(o) { return o.x.y }\ntry { f({}) } catch (e) { console.error(e) }\n\
+         try { document.querySelector('##') } catch (e) { console.error('fallo:', e) }\n</script>",
+    );
+    let e = t.errors();
+    assert!(e[0].starts_with("TypeError: Cannot read properties of undefined") && e[0].contains("\n    at f (https://example.test/dir/page.html:2:"), "{e:?}");
+    assert!(e[1].starts_with("fallo: SyntaxError: ") && e[1].contains("\n    at "), "{e:?}");
+    let at = &t.host.console_at;
+    assert_eq!(at[at.len() - 2..], [("https://example.test/dir/page.html".to_string(), 3), ("https://example.test/dir/page.html".to_string(), 4)]);
+}

@@ -472,7 +472,10 @@ impl w::Host for Bridge {
         })
     }
     fn font_faces(&mut self, doc: &Document) -> Vec<w::FontFaceEntry> {
-        self.fresh(doc, Vec::new(), |v| v.font_faces().iter().map(|r| crate::fonts::entry(r, v.fonts.status(r))).collect())
+        self.fresh(doc, Vec::new(), |v| {
+            let faces = v.font_faces();
+            faces.iter().map(|r| crate::fonts::entry(r, v.face_key(r), v.fonts.status(r))).collect()
+        })
     }
     fn font_face_create(&mut self, doc: &Document, css: &str) -> Option<usize> {
         self.view(None, |v, _| v.create_font_face(doc, css))

@@ -55,6 +55,8 @@ pub struct Fake {
     pub damage: Vec<Option<IRect>>,
     pub frames: u32,
     pub console: Vec<(ConsoleLevel, String)>,
+    /// Fuente y linea de cada mensaje de `console`.
+    pub console_at: Vec<(String, u32)>,
     pub alerts: Vec<String>,
     pub history: Vec<i32>,
     pub reloads: u32,
@@ -205,8 +207,9 @@ impl Host for Fake {
         // Resumen de mentira: basta para comprobar que se compara.
         Some(vec![data.len() as u8; 4])
     }
-    fn console(&mut self, level: ConsoleLevel, message: &str, _source: &str, _line: u32) {
+    fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32) {
         self.console.push((level, message.into()));
+        self.console_at.push((source.into(), line));
     }
     fn alert(&mut self, message: &str) {
         self.alerts.push(message.into());

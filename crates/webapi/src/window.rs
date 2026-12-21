@@ -805,4 +805,5 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     perf_register_observers: rsm_webapi_perf::observer::register_observers,
     perf_install: rsm_webapi_perf::observer::install,
     perf_request: rsm_webapi_perf::resource::request,
+    fonts_install: rsm_webapi_fonts::install,
 };

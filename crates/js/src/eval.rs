@@ -475,8 +475,13 @@ impl Runtime {
             return Err(self.range_err("Source text is too large"));
         }
         self.charge(text.len())?;
+        self.prof_mark();
         let unit = front_end(text, &goal, strict, self.limits.parse_depth, env, 0);
-        self.finish_source(text, name, &goal, unit, ups, None)
+        let r = self.finish_source(text, name, &goal, unit, ups, None);
+        if self.prof.is_some() {
+            self.prof_named("(compilar)", name);
+        }
+        r
     }
 
     /// Carga lo que dio el analisis de un fuente (ya cobrado) y devuelve su funcion raiz.

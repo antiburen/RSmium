@@ -320,6 +320,9 @@ pub(crate) struct View {
     check_fonts: bool,
     /// Caras creadas con `new FontFace(...)`; `true` si estan en `document.fonts`.
     script_faces: Vec<(Rc<rsm_css::FontFaceRule>, bool)>,
+    /// Clave opaca de cada cara que han visto los scripts (un contador, nunca una direccion).
+    face_keys: Vec<(std::rc::Weak<rsm_css::FontFaceRule>, u32)>,
+    next_face_key: u32,
     /// La pasada en curso la pidio un script: ver [`View::flush_for_script`].
     script_flush: bool,
     /// Cuenta los cambios de estilo, para las caches de pintura.
@@ -400,6 +403,8 @@ impl View {
             laid_out: false,
             check_fonts: true,
             script_faces: Vec::new(),
+            face_keys: Vec::new(),
+            next_face_key: 0,
             script_flush: false,
             style_gen: 0,
             images_due: None,
@@ -510,12 +515,24 @@ impl View {
             return None;
         }
         self.script_faces.push((rule.clone(), false));
-        Some(Rc::as_ptr(rule) as usize)
+        Some(self.face_key(rule) as usize)
+    }
+
+    /// Clave que ven los scripts para una cara: la misma mientras la cara exista.
+    pub(crate) fn face_key(&mut self, rule: &Rc<rsm_css::FontFaceRule>) -> u32 {
+        if let Some(k) = self.face_keys.iter().find(|f| f.0.upgrade().is_some_and(|r| Rc::ptr_eq(&r, rule))).map(|f| f.1) {
+            return k;
+        }
+        if self.face_keys.len() >= 256 {
+            self.face_keys.retain(|f| f.0.strong_count() > 0);
+        }
+        self.next_face_key += 1;
+        self.face_keys.push((Rc::downgrade(rule), self.next_face_key));
+        self.next_face_key
     }
 
     fn face_rule(&self, key: usize) -> Option<Rc<rsm_css::FontFaceRule>> {
-        let script = self.script_faces.iter().map(|f| &f.0).find(|r| Rc::as_ptr(r) as usize == key).cloned();
-        script.or_else(|| self.styles.font_faces().into_iter().find(|r| Rc::as_ptr(r) as usize == key))
+        self.face_keys.iter().find(|f| f.1 as usize == key).and_then(|f| f.0.upgrade())
     }
 
     /// Estado de una cara (`FontFace.status`).
@@ -526,7 +543,8 @@ impl View {
     /// Mete o saca de `document.fonts` una cara creada por un script. `false` si no es de un
     /// script o ya estaba asi.
     pub fn add_font_face(&mut self, key: usize, added: bool) -> bool {
-        let Some(f) = self.script_faces.iter_mut().find(|f| Rc::as_ptr(&f.0) as usize == key && f.1 != added) else { return false };
+        let Some(rule) = self.face_rule(key) else { return false };
+        let Some(f) = self.script_faces.iter_mut().find(|f| Rc::ptr_eq(&f.0, &rule) && f.1 != added) else { return false };
         f.1 = added;
         self.check_fonts = true;
         true

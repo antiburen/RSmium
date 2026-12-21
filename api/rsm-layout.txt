@@ -70,6 +70,7 @@ caret: TextPosition.offset: usize
 caret: struct TextPosition
 engine: LayoutStats.boxes: usize
 engine: LayoutStats.laid_out: usize
+engine: LayoutStats.line_steps: usize
 engine: LayoutStats.reused: usize
 engine: LayoutStats.shaped: usize
 engine: struct LayoutStats

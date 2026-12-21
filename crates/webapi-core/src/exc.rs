@@ -40,9 +40,21 @@ fn code_of(name: &str) -> u16 {
 pub fn dom_err(cx: &Cx, rt: &mut Runtime, name: &str, msg: &str) -> Value {
     let c = cx.c().get("DOMException");
     match cx.new_obj(rt, c, ObjData::DomException { name: name.into(), message: msg.to_string() }) {
-        Ok(v) => v,
+        Ok(v) => with_stack(rt, v, name, msg),
         Err(e) => e,
     }
+}
+
+/// `stack` propia, como la de los errores de JS y las `DOMException` de Chrome: la consola la
+/// muestra y las paginas la registran.
+fn with_stack(rt: &mut Runtime, v: Value, name: &str, msg: &str) -> Value {
+    let head = if msg.is_empty() { name.to_string() } else { format!("{name}: {}", msg.chars().take(4096).collect::<String>()) };
+    let trace = rt.stack_trace();
+    let s = format!("{head}\n{trace}");
+    if let Ok(s) = rt.string(s.trim_end()) {
+        let _ = rt.define_property(v, "stack", s, false);
+    }
+    v
 }
 
 fn data(cx: &Cx, rt: &Runtime, v: Value) -> Option<(Rc<str>, String)> {
@@ -59,7 +71,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let message = opt_str(cx, rt, call.arg(0))?.unwrap_or_default();
             let name = opt_str(cx, rt, call.arg(1))?.unwrap_or_else(|| "Error".into());
             let c = cx.c().get("DOMException");
-            cx.new_obj_for(rt, call, c, ObjData::DomException { name: name.into(), message })
+            let head = (name.clone(), message.clone());
+            let v = cx.new_obj_for(rt, call, c, ObjData::DomException { name: name.into(), message })?;
+            Ok(with_stack(rt, v, &head.0, &head.1))
         })
         .getter("name", |cx, rt, call| {
             let n = data(cx, rt, call.this).map(|x| x.0).unwrap_or_else(|| "Error".into());

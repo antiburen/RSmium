@@ -318,7 +318,9 @@ fn console_fn(level: ConsoleLevel) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> H
     move |cx, rt, call| {
         let s = format_args(cx, rt, &call.args)?;
         let indent = "  ".repeat(cx.page.borrow().ev_group_depth() as usize);
-        cx.console(level, &format!("{indent}{s}"));
+        // Con la fuente y la linea de quien llama, como Chrome.
+        let (src, line) = rt.caller_location().unwrap_or_default();
+        cx.host().console(level, &format!("{indent}{s}"), &src, line);
         UNDEF
     }
 }

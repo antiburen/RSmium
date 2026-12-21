@@ -510,7 +510,7 @@ fn describe(info: FaceInfo, r: &FontFaceRule) -> FaceInfo {
 
 /// Lo que `FontFace` muestra de una regla: los descriptores como se escribieron (como Chrome) y el
 /// rango de caracteres ya normalizado.
-pub(crate) fn entry(rule: &Rc<FontFaceRule>, status: &'static str) -> rsm_webapi::FontFaceEntry {
+pub(crate) fn entry(rule: &Rc<FontFaceRule>, key: u32, status: &'static str) -> rsm_webapi::FontFaceEntry {
     let desc = |name: &str, default: &str| {
         rule.descriptors.iter().rev().find(|d| d.0.eq_ignore_ascii_case(name)).map_or(default.to_string(), |d| d.1.trim().to_string())
     };
@@ -521,7 +521,7 @@ pub(crate) fn entry(rule: &Rc<FontFaceRule>, status: &'static str) -> rsm_webapi
         rule.unicode_range.iter().map(one).collect::<Vec<_>>().join(", ")
     };
     rsm_webapi::FontFaceEntry {
-        key: Rc::as_ptr(rule) as usize,
+        key: key as usize,
         family: rule.family.trim().to_string(),
         style: desc("font-style", "normal"),
         weight: desc("font-weight", "normal"),

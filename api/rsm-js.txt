@@ -31,6 +31,7 @@ Runtime:: fn buffer_bytes(&self, v: Value) -> Option<&[u8]>
 Runtime:: fn buffer_bytes_mut(&mut self, v: Value) -> Option<&mut [u8]>
 Runtime:: fn call_function(&mut self, f: Value, this: Value, args: &[Value]) -> Result<Value, JsError>
 Runtime:: fn call_raw(&mut self, f: Value, this: Value, args: &[Value]) -> HostResult
+Runtime:: fn caller_location(&self) -> Option<(String, u32)>
 Runtime:: fn caller_realm(&self) -> RealmId
 Runtime:: fn check_syntax_of(&mut self, source: &str, name: &str, module: bool) -> Result<(), JsError>
 Runtime:: fn class_constructor(&self, class: ClassId) -> Value
@@ -112,6 +113,7 @@ Runtime:: fn set_timezone(&mut self, changes: &[(i64, i32)])
 Runtime:: fn set_timezone_offset(&mut self, minutes_east: i32)
 Runtime:: fn show_wasm_loan<R>(&mut self, loan: &mut WasmLoan, f: impl FnOnce(&mut Runtime, Option<Value>) -> (R, Value)) -> R
 Runtime:: fn show_wasm_loans<R>(&mut self, loans: &mut [WasmLoan], f: impl FnOnce(&mut Runtime, &[Option<Value>]) -> (R, Vec<Value>)) -> R
+Runtime:: fn stack_trace(&self) -> String
 Runtime:: fn strict_equals(&mut self, a: Value, b: Value) -> bool
 Runtime:: fn string(&mut self, s: &str) -> Result<Value, JsError>
 Runtime:: fn string_utf16(&mut self, s: &[u16]) -> Result<Value, JsError>

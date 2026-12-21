@@ -273,6 +273,19 @@ fn perfil_por_funcion() {
     assert!(!rt.js_profile_report(10).contains("caliente"));
 }
 
+/// Compilar cada fuente tiene su entrada: un script grande no carga su coste a quien lo evalua.
+#[test]
+fn perfil_cuenta_lo_que_cuesta_compilar() {
+    let mut rt = runtime();
+    rt.set_js_profiling(true);
+    let big = "function f(a) { return a + 1 }\n".repeat(20_000);
+    rt.eval(&big, "grande.js").unwrap();
+    let r = rt.js_profile_report(10);
+    let linea = r.lines().find(|l| l.ends_with("\t(compilar)\tgrande.js")).unwrap_or_else(|| panic!("{r}"));
+    let ms: f64 = linea.split('\t').next().unwrap().parse().unwrap();
+    assert!(ms > 0.0, "{linea}");
+}
+
 /// Almacen oculto del anfitrion: no se ve desde JS, no atraviesa un Proxy y no se pone dos veces.
 #[test]
 fn almacen_oculto() {

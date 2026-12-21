@@ -194,10 +194,45 @@ fn large_flat_inputs_are_not_quadratic() {
             (0..3000).map(|i| format!("<div style=\"float:left;clear:left;width:{}px;height:1px\"></div>", i + 1)).collect::<String>(),
             (0..3000).map(|i| format!("<span style=\"display:inline-block;width:0;height:{}px\"></span>", i + 1)).collect::<String>()
         ),
+        // Lo mismo en lineas cortas de `<br>`.
+        format!(
+            "<div style=\"width:4000px\">{}{}</div>",
+            (0..16_000).map(|i| format!("<div style=\"float:left;clear:left;width:{}px;height:1px\"></div>", i % 8 + 1)).collect::<String>(),
+            ((1..=6).map(|h| format!("<span style=\"display:inline-block;width:0;height:{h}px\"></span>")).collect::<String>() + "<br>").repeat(2000)
+        ),
     ];
     for c in cases {
         let (_, t) = exercise(&c);
         assert!(t < Duration::from_secs(20), "{t:?}: {}", &c[..c.len().min(100)]);
+    }
+}
+
+/// Lineas junto a muchos flotados: el trabajo del corte de lineas (no el reloj, que con umbrales
+/// generosos no distingue lo cuadratico de lo lineal) debe crecer casi en proporcion.
+#[test]
+fn line_breaking_next_to_floats_scales_linearly() {
+    // Cajas cada vez mas altas junto a flotados cada vez mas anchos.
+    let growing = |n: usize| {
+        format!(
+            "<div style=\"width:4000px\">{}{}</div>",
+            (0..n).map(|i| format!("<div style=\"float:left;clear:left;width:{}px;height:1px\"></div>", i + 1)).collect::<String>(),
+            (0..n).map(|i| format!("<span style=\"display:inline-block;width:0;height:{}px\"></span>", i + 1)).collect::<String>()
+        )
+    };
+    // Lineas de `<br>` con cajas de alturas distintas: mirar mas alla del salto las hacia cubicas.
+    let breaks = |n: usize| {
+        let floats: String = (0..n * 8).map(|i| format!("<div style=\"float:left;clear:left;width:{}px;height:1px\"></div>", i % 8 + 1)).collect();
+        let line: String = (1..=6).map(|h| format!("<span style=\"display:inline-block;width:0;height:{h}px\"></span>")).collect::<String>() + "<br>";
+        format!("<div style=\"width:4000px\">{floats}{}</div>", line.repeat(n))
+    };
+    let steps = |body: String| {
+        let mut p = page(&body);
+        p.layout.invalidate_all();
+        p.update().line_steps as f64
+    };
+    for (name, make) in [("growing", &growing as &dyn Fn(usize) -> String), ("breaks", &breaks)] {
+        let (a, b) = (steps(make(200)), steps(make(400)));
+        assert!(b / a < 3.0, "{name}: {a} -> {b} pasos al doblar la entrada");
     }
 }
 
