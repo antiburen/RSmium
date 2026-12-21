@@ -169,6 +169,20 @@ struct Tr<'a> {
     pending_local: Vec<(usize, u32)>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Pruebas: traducir SIMD como antes (operandos copiados a ranuras seguidas, todo por
+    /// `simd::exec`), para comparar con la traduccion de ranuras directas.
+    pub(crate) static OLD_SIMD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn old_simd() -> bool {
+    #[cfg(test)]
+    return OLD_SIMD.with(|c| c.get());
+    #[cfg(not(test))]
+    false
+}
+
 fn wide(t: ValType) -> bool {
     t == ValType::V128
 }
@@ -838,9 +852,23 @@ impl<'a> Tr<'a> {
                 None => (0, true),
             },
         };
-        let base = self.pop_materialized(n);
-        let base = if n == 0 { self.top_slot() } else { base };
-        self.emit(Ins::Simd { op: sub, base, imm });
+        if old_simd() {
+            let base = self.pop_materialized(n);
+            let base = if n == 0 { self.top_slot() } else { base };
+            self.emit(Ins::Simd { op: sub, base, imm });
+            self.push_temp(rw);
+            return;
+        }
+        // Cada operando se lee de donde este (una local sin copiarla); el resultado va a la ranura
+        // del primero (o a la cima) y un `local.set` siguiente lo puede mandar a la local.
+        let mut slots = [0u16; 3];
+        for k in (0..n.min(3)).rev() {
+            let e = self.pop();
+            slots[k] = self.src(e) as u16;
+        }
+        let d = self.top_slot();
+        let [a, b, c] = slots;
+        self.emit_val(Ins::V { op: sub, d: d as u16, a, b, c, imm }, d);
         self.push_temp(rw);
     }
 
@@ -1538,6 +1566,20 @@ impl<'a> Tr<'a> {
                 if non_null {
                     self.pop();
                 }
+            }
+            Op::SimdLoad(0, a) if !old_simd() && a.mem == 0 && !self.m.memories[0].memory64 && a.offset <= u32::MAX as u64 => {
+                let addr = self.pop();
+                let sa = self.src(addr);
+                let d = addr.slot;
+                self.emit_val(Ins::V128Load(M { v: d, a: sa, off: a.offset as u32 }), d);
+                self.push_temp(true);
+            }
+            Op::SimdStore(a) if !old_simd() && a.mem == 0 && !self.m.memories[0].memory64 && a.offset <= u32::MAX as u64 => {
+                let v = self.pop();
+                let addr = self.pop();
+                let sv = self.src(v);
+                let sa = self.src(addr);
+                self.emit(Ins::V128Store(M { v: sv, a: sa, off: a.offset as u32 }));
             }
             Op::SimdLoad(sub, a) => {
                 let side = self.side(Side::Mem { mem: a.mem, off: a.offset, lane: 0 });

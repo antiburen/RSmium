@@ -31,6 +31,10 @@
   funcion; cada 4 M de instrucciones se consulta al anfitrion (`Host::check_interrupt`).
 - Limites de ejecucion: 50 000 marcos, 64 MiB de pila de valores, 256 activaciones anidadas
   anfitrion-WebAssembly; marcos de hasta 65 535 ranuras (una funcion mayor no compila).
+- SIMD contra la traduccion de antes (`src/simd_fuzz.rs`, prueba dentro del crate): 600 modulos al azar con
+  semilla fija (todas las operaciones v128 no relajadas, cargas y almacenes de carril, memoria de 64 bits y
+  segunda memoria, direcciones fuera de rango) comparan resultado, trampa y memoria con la traduccion que
+  copia los operandos y lo pasa todo por `simd::exec`.
 - Fusiones del traductor contra la misma funcion sin fusiones: `tests/exec.rs` genera 500 modulos al azar
   con semilla fija (bloques con salidas tempranas, bucles con contador, cargas con direcciones compuestas,
   valor absoluto, copia y suma, indices leidos de tablas) y compara resultado, trampa y memoria con la
@@ -94,6 +98,23 @@
     `bitselect`) al despacho principal, con ranuras directas y el valor como `u128` o carriles nativos, deberia
     acercar WebP y AVIF a la distancia del resto (estimacion por el banco aparte, sin medir aun). Despues de eso, bajar de
     ~10 veces en codigo escalar pide generar codigo (regla 11).
+  - SIMD con ranuras directas (2026-12-21): cada operacion v128 lee sus operandos donde esten (una local sin
+    copiarla) y escribe en su destino, que un `local.set` puede redirigir a la local (`Ins::V`); `v128.load`
+    y `v128.store` de la memoria 0 de 32 bits van por el despacho principal (`V128Load`, `V128Store`). Las
+    operaciones frecuentes (aritmetica, comparaciones, desplazamientos, extensiones y estrechamientos por
+    carril, `shuffle`, `swizzle`, `splat`, `extract_lane`, `replace_lane`, `bitselect`, constantes) se hacen
+    en el mismo despacho con el v128 como `u128` y los carriles como arrays: llamar a una funcion aparte
+    costaba mas que la operacion (unos 25 ns frente a 4-6 ns en el banco aparte). Las raras siguen en
+    `simd::exec`. En WebP de Squoosh (banco fuera del navegador, captura de 1,6 MB, tiempo de CPU) se pasa de
+    11,5 s a 5,2 s (2,2 veces), con el mismo resultado byte a byte; las instrucciones internas bajan de 476 M
+    a 333 M a media resolucion (las copias de v128 eran el 28 %). En el navegador, con la maquina al 100 %:
+    11,4 s frente a 1,2 s en Chrome (unas 10 veces; antes 45-100). Lo que queda en WebP es sobre todo codigo
+    escalar y `shuffle` (el 22 % de las operaciones v128; sin `pshufb` en Rust seguro).
+  - Squoosh elige la version: WebP con SIMD si `WebAssembly.validate` acepta SIMD (aqui si); AVIF y OxiPNG
+    no tienen version SIMD, sino una con hilos que Chrome usa en squoosh.app (aislamiento de origen cruzado,
+    `SharedArrayBuffer`) y RSmium todavia no (`crossOriginIsolated` es `false`, no hay `SharedArrayBuffer`).
+    Por eso AVIF (> 40 veces) y OxiPNG (~14) comparan un hilo contra varios: falta COOP/COEP y
+    `SharedArrayBuffer` en el navegador, no el interprete.
 
 - API JS (`rsm-webapi-wasm`, area de la API web, en ventanas y workers): `Module`, `Instance`, `Memory`,
   `Table`, `Global`, `Tag`, `Exception`, `JSTag`, `compile`, `instantiate`, `validate`, `compileStreaming` e

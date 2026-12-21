@@ -22,9 +22,33 @@ mod numsig;
 mod ops;
 mod reader;
 mod simd;
+#[cfg(test)]
+mod simd_fuzz;
 mod store;
 pub mod types;
 mod validate;
+
+// Lector de WAT de la suite (`examples/wast`), para las pruebas de dentro del crate.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../examples/wast/instr.rs"]
+mod instr;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../examples/wast/names.rs"]
+mod names;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../examples/wast/nums.rs"]
+mod nums;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../examples/wast/sexp.rs"]
+mod sexp;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../examples/wast/wat.rs"]
+mod wat;
 
 pub use gc::{MAX_GC_HEAP_BYTES, RefKind, i31_ref};
 pub use module::Module;
