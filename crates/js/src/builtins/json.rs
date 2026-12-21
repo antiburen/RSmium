@@ -512,7 +512,7 @@ impl Ser {
                 if n.trunc() == n && n.abs() < 1e15 {
                     self.out.push_str(&Str::from_int(n as i64));
                 } else if n.is_finite() {
-                    self.out.push_ascii(&numconv::num_to_string(n));
+                    self.out.push_ascii(numconv::num_text(n).as_str());
                 } else {
                     self.out.push_ascii("null");
                 }

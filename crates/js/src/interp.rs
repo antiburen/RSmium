@@ -13,6 +13,15 @@ use crate::value::*;
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
+/// Funcion que el codigo nativo llama muchas veces seguidas (callbacks de `map`, `forEach`,
+/// `sort`...): se mira una vez si es de bytecode y admite el marco sencillo.
+pub(crate) struct Callback {
+    f: Value,
+    simple: Option<(ObjId, Rc<FuncData>)>,
+    /// Una funcion aplazada se compila en su primera llamada: entonces se mira otra vez.
+    retry: bool,
+}
+
 impl Runtime {
     // ---- funciones ----
     pub(crate) fn code(&self, id: CodeId) -> Option<Rc<Code>> {
@@ -48,7 +57,6 @@ impl Runtime {
             ob.shape = shape;
             ob.slots = slots;
             ob.slots.extend_from_slice(&[len, name, Value::EMPTY][..2 + has_proto as usize]);
-            self.heap.charge(24);
             return f;
         }
         self.heap.add_prop(f, atom::LENGTH, A_C, len);
@@ -165,6 +173,46 @@ impl Runtime {
             return Ok(Value::obj(self.intrinsic_in(realm, default)));
         }
         Ok(Value::obj(self.proto(default)))
+    }
+
+    pub(crate) fn callback(&self, f: Value) -> Callback {
+        let simple = f.as_obj().and_then(|fo| match &self.heap.obj(fo).kind {
+            Kind::Func(d) if d.code.flags & (flags::CLASS | flags::HAS_REST | flags::HAS_ARGS | flags::LAZY) == 0 => Some((fo, d.clone())),
+            _ => None,
+        });
+        Callback { f, retry: simple.is_none() && f.as_obj().is_some_and(|fo| matches!(self.heap.obj(fo).kind, Kind::Func(_))), simple }
+    }
+    /// [`Self::call`] de un [`Callback`]: sin volver a mirar que funcion es.
+    pub(crate) fn call_cb(&mut self, cb: &mut Callback, this: Value, args: &[Value]) -> Res<Value> {
+        let Some((fo, d)) = &cb.simple else {
+            let r = self.call(cb.f, this, args);
+            if std::mem::take(&mut cb.retry) {
+                cb.simple = self.callback(cb.f).simple;
+            }
+            return r;
+        };
+        if self.native_depth >= self.limits.native_depth {
+            return Err(self.overflow());
+        }
+        self.tick()?;
+        if self.stack.len() + args.len() + 2 > self.limits.stack_values {
+            return Err(self.overflow());
+        }
+        self.native_depth += 1;
+        let sp = self.stack.len();
+        self.stack.push(cb.f);
+        self.stack.push(this);
+        self.stack.extend_from_slice(args);
+        let stop = self.frames.len();
+        let r = if self.push_simple::<false>(*fo, &d.code, this, sp + 2, args.len(), NO_DST, Value::EMPTY) {
+            self.run(stop)
+        } else {
+            self.call_at(*fo, this, sp + 2, args.len(), Value::EMPTY)
+        };
+        self.stack.truncate(sp);
+        self.native_depth -= 1;
+        let r = r?;
+        Ok(self.keep(r))
     }
 
     /// Llama a una funcion cualquiera desde codigo nativo.
@@ -2069,7 +2117,10 @@ impl Runtime {
         }
         let from = self.to_object(src)?;
         if let Some(props) = self.heap.plain_props(from) {
-            self.charge(props.len() * 8)?;
+            // Los slots se cargan al crearlos, por capacidad; aqui solo se mira el limite.
+            if self.heap.bytes.saturating_add(props.len() * 8) > self.heap.limit {
+                return Err(self.oom());
+            }
             let (a, b) = (self.heap.obj(from), self.heap.obj(dst));
             if excluded.is_empty()
                 && props.len() <= 64
