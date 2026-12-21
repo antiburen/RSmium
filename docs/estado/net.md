@@ -55,8 +55,14 @@ cookies a esas peticiones (ni las envia ni guarda las que lleguen) y el guion de
 (`BlockReason::Coep`). Permissions Policy solo para `cross-origin-isolated` (cabecera y atributo `allow`). Comparado con
 Chrome con paginas propias en 127.0.0.1 (COOP+COEP, COOP+`credentialless`, con `Permissions-Policy` que lo quita, solo COOP,
 solo COEP, sin nada): mismo `crossOriginIsolated`, misma resolucion de `performance.now()` (5 us y 100 us), mismos scripts
-bloqueados o cargados, mismas cookies, mismos workers y mismos marcos cargados y aislados. Diferencias: `SharedArrayBuffer`
-aun no existe, y los scripts clasicos `no-cors` ya salian sin cookies de otro origen del mismo sitio (Chrome las envia).
+bloqueados o cargados, mismas cookies, mismos workers y mismos marcos cargados y aislados. Diferencia: `SharedArrayBuffer`
+aun no existe.
+
+Credenciales de cada subrecurso, comparadas con Chrome con un servidor del mismo sitio y otro origen que apunta la cookie
+de cada peticion (22 casos): sin `crossorigin`, los scripts clasicos (del parser, adelantados por el analisis especulativo,
+creados desde JS), `importScripts`, imagenes, hojas de estilo con su `@import` y sus `url()`, marcos, audio, `sendBeacon` y
+`<link rel=preload>` llevan cookies; las fuentes, los modulos, `fetch` y XHR por defecto y todo con `crossorigin=anonymous`,
+no. Igual que Chrome en los 22 (las cookies de terceros siguen su propia politica).
 Pendiente: informes (`report-to`, `-Report-Only`, Reporting API), marcos `credentialless` y CORP en cada redireccion (solo
 la respuesta final).
 

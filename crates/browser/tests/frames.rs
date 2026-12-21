@@ -896,6 +896,50 @@ fn cross_origin_isolation_follows_coop_and_coep() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
+/// Un script clasico sin `crossorigin` lleva las cookies de su sitio aunque sea de otro origen, como
+/// una imagen (y como Chrome): del parser, el que adelanta el analisis especulativo (y se reutiliza),
+/// el creado desde JS e `importScripts`. Con `crossorigin` (anonimo), sin cookies.
+#[test]
+fn classic_scripts_carry_same_site_cookies() {
+    let (a, c) = (Site::start("127.0.0.1"), Site::start("127.0.0.1"));
+    const JS: &str = "Content-Type: text/javascript\r\n";
+    c.page_with("/set", "Set-Cookie: sid=1; Path=/; SameSite=Lax\r\n", "ok");
+    for (path, body) in [("/p.js", "window.p = 1"), ("/d.js", "window.d = 1"), ("/anon.js", "window.anon = 1"), ("/i.js", "self.i = 1")] {
+        c.page_with(path, &format!("{JS}Access-Control-Allow-Origin: {}\r\n", a.base), body);
+    }
+    a.page_with("/espera.js", JS, "window.e = 1");
+    a.page_with("/w.js", JS, &format!("importScripts('{}/i.js'); postMessage(self.i)", c.base));
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><script src='/espera.js'></script><script src='{c}/p.js'></script><body><script>
+            const s = document.createElement('script'); s.src = '{c}/d.js';
+            s.onload = () => {{
+              const x = document.createElement('script'); x.crossOrigin = 'anonymous'; x.src = '{c}/anon.js';
+              x.onload = () => {{ const w = new Worker('/w.js'); w.onmessage = e => document.title = 'fin ' + [window.p, window.d, window.anon, e.data]; }};
+              document.head.append(x);
+            }};
+            document.head.append(s);
+            </script>",
+            c = c.base
+        ),
+    );
+    let net = net();
+    net.client.fetch(Request::navigate(Url::parse(&c.url("/set")).unwrap())).collect().unwrap();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    load(&mut p, &net, &a.url("/"));
+    wait_title(&mut p, &mut seen, "fin ");
+    assert_eq!(seen.title(), "fin 1,1,1,1");
+    let cookie = |path: &str| {
+        let r = c.requests(path);
+        assert_eq!(r.len(), 1, "{path} se pide una vez (el adelantado se reutiliza): {r:?}");
+        r[0].to_ascii_lowercase().contains("\r\ncookie: sid=1")
+    };
+    assert!(cookie("/p.js") && cookie("/d.js") && cookie("/i.js"));
+    assert!(!cookie("/anon.js"));
+}
+
 // ------------------------------------------------------------------------------------------
 // Renderers hostiles
 // ------------------------------------------------------------------------------------------

@@ -1819,7 +1819,8 @@ fn import_scripts(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
                 None => return Err(net_err(cx, rt)),
             }
         } else {
-            match fetch_sync(&c, u.as_str(), Destination::Script, ("no-cors", "same-origin"), true, crate::csp::script_lists(cx, "")) {
+            // Con cookies tambien de otro origen, como Chrome (la norma deja el modo por defecto).
+            match fetch_sync(&c, u.as_str(), Destination::Script, ("no-cors", "include"), true, crate::csp::script_lists(cx, "")) {
                 Ok(s) => s,
                 Err(Some(_)) => return Err(net_err(cx, rt)),
                 Err(None) => {

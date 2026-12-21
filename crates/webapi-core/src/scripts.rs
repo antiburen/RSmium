@@ -259,7 +259,9 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
         headers: Vec::new(),
         body: None,
         mode: if cors.is_some() { "cors".into() } else { "no-cors".into() },
-        credentials: if cors.as_deref().is_some_and(|c| c.eq_ignore_ascii_case("use-credentials")) { "include".into() } else { "same-origin".into() },
+        // Sin `crossorigin`, con cookies tambien de otro origen, como una imagen o una hoja de estilo
+        // (peticion potencialmente CORS en el estado "No CORS"); `anonymous`, solo del mismo origen.
+        credentials: if cors.as_deref().is_none_or(|c| c.eq_ignore_ascii_case("use-credentials")) { "include".into() } else { "same-origin".into() },
         cache: "default".into(),
         redirect: "follow".into(),
         referrer_policy: crate::domcore::get_attr(&cx.doc(), n, "referrerpolicy").unwrap_or_default(),

@@ -128,6 +128,23 @@ fn scripts_dinamicos() {
     assert_eq!(w.module_scripts().len(), 1);
 }
 
+/// Modo y credenciales de cada script segun `crossorigin`: sin el, `no-cors` con cookies (como
+/// una imagen); `anonymous` (o cualquier otro valor), CORS sin ellas de otro origen.
+#[test]
+fn credenciales_segun_crossorigin() {
+    let (mut w, sh) = load("<!DOCTYPE html><body></body>", &[], &[], &[]);
+    js(
+        &mut w,
+        r#"for (const c of [null, '', 'anonymous', 'x', 'use-credentials', 'USE-CREDENTIALS']) {
+            const s = document.createElement('script'); if (c !== null) s.setAttribute('crossorigin', c);
+            s.src = 'https://otro.test/s.js'; document.body.appendChild(s);
+        }"#,
+    );
+    let got: Vec<(String, String)> = sh.fetches.borrow().iter().map(|r| (r.1.mode.clone(), r.1.credentials.clone())).collect();
+    let want = [("no-cors", "include"), ("cors", "same-origin"), ("cors", "same-origin"), ("cors", "same-origin"), ("cors", "include"), ("cors", "include")];
+    assert_eq!(got, want.map(|(m, c)| (m.to_string(), c.to_string())));
+}
+
 #[test]
 fn document_write() {
     let html = r#"<!DOCTYPE html><body><script>document.write('<p id=w>escrito</p><script>window.w2 = document.getElementById("w").textContent<\/script>');</script><span>fin</span></body>"#;
