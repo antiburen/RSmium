@@ -1364,7 +1364,7 @@ impl Runtime {
         if n.trunc() == n && n.abs() < 9e15 {
             return self.new_string(Str::from_int(n as i64));
         }
-        self.str(&numconv::num_to_string(n))
+        self.str(numconv::num_text(n).as_str())
     }
     pub(crate) fn to_string(&mut self, v: Value) -> Res<Value> {
         Ok(match v.v() {

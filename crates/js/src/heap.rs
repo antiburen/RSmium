@@ -24,7 +24,19 @@ const CACHE_SIZE: usize = 1 << 12;
 /// Capacidad de los vectores de ranuras y elementos que se guardan para reutilizar
 /// (la que tienen los objetos y arrays pequenos) y cuantos se guardan como mucho.
 const POOLED: usize = 4;
-const MAX_POOL: usize = 1 << 15;
+/// Bytes de un vector de la reserva (cuentan en el heap mientras estan en ella).
+const POOL_VEC_BYTES: usize = POOLED * 8;
+/// Tope absoluto de la reserva.
+const POOL_MAX_BYTES: usize = 4 << 20;
+/// Suelo de la reserva aunque haya poco vivo: lo que rota entre menores lo necesita.
+const POOL_FLOOR_MAX_BYTES: usize = 1 << 20;
+
+/// Vectores que puede guardar la reserva: un octavo de lo vivo tras la ultima completa, al menos
+/// una cuarta parte del presupuesto de lo nuevo (hasta 1 MiB) y nunca mas de 4 MiB. Solo se
+/// llena con lo que se libera: un realm sin basura no guarda nada.
+fn pool_cap_for(live: usize, young_budget: usize) -> usize {
+    (live / 8).max((young_budget / 4).min(POOL_FLOOR_MAX_BYTES)).min(POOL_MAX_BYTES) / POOL_VEC_BYTES
+}
 /// Elementos a partir de los cuales una tabla deja de crecer doblando.
 const GENTLE_GROWTH: usize = 64 << 10;
 
@@ -965,6 +977,8 @@ pub(crate) struct Heap {
     pub epochs: Box<[u32; EPOCH_BUCKETS]>,
     /// Vectores vacios de capacidad `POOLED` procedentes de objetos liberados.
     pub(crate) pool: Vec<Vec<Value>>,
+    /// Vectores que puede guardar la reserva: [`pool_cap_for`] de lo vivo tras la ultima completa.
+    pool_cap: usize,
     /// Cadenas de un caracter Latin1 ya creadas (u32::MAX si no).
     chars: Vec<StrId>,
     /// Cadenas fijas (atomos) que nunca se liberan.
@@ -1388,6 +1402,7 @@ impl Heap {
             epoch: 0,
             epochs: Box::new([0; EPOCH_BUCKETS]),
             pool: Vec::new(),
+            pool_cap: 0,
             chars: vec![StrId(u32::MAX); 256],
             pinned: 0,
             finalize: Vec::new(),
@@ -2138,7 +2153,7 @@ impl Heap {
     /// Libera lo reservado para acelerar asignaciones futuras y lo que se puede rehacer.
     /// Se llama justo despues de recolectar.
     pub fn trim(&mut self) {
-        let mut freed = self.pool.len() * POOLED * 8;
+        let mut freed = self.pool.len() * POOL_VEC_BYTES;
         self.pool = Vec::new();
         // Las formas intermedias de un objeto que crece propiedad a propiedad guardan cada
         // una su tabla de busqueda; la que vuelva a hacer falta se reconstruye.
@@ -2497,6 +2512,7 @@ impl Heap {
         let mut dead_cells = 0;
         self.cells.sweep_young(|_, _| dead_cells += 1);
         freed += dead_cells * 16;
+        let cap = self.pool_cap.max(pool_cap_for(0, self.young_budget()));
         let (finalize, pool) = (&mut self.finalize, &mut self.pool);
         let mut watched = false;
         let mut iters: Vec<(ObjId, u32)> = Vec::new();
@@ -2516,9 +2532,11 @@ impl Heap {
             }
             let elems = if let Kind::Array(v) = &mut o.kind { Some(v) } else { None };
             for v in std::iter::once(&mut o.slots).chain(elems) {
-                if v.capacity() == POOLED && pool.len() < MAX_POOL {
+                if v.capacity() == POOLED && pool.len() < cap {
                     v.clear();
                     pool.push(std::mem::take(v));
+                    // Sigue ocupando memoria: ahora en la reserva.
+                    freed -= POOL_VEC_BYTES;
                 }
             }
         });
@@ -2636,9 +2654,12 @@ impl Heap {
         self.bigs.sweep(|_, _| {});
         self.cells.sweep(|_, _| {});
         bytes += self.syms.count() * 16 + self.cells.count() * 16;
+        // Lo vivo ya esta contado: la reserva se ajusta a ello. Lo que sobro del ciclo anterior
+        // indica ademas que hacen falta menos vectores.
+        let cap = pool_cap_for(bytes, self.young_budget());
+        self.pool_cap = cap;
         let (finalize, pool) = (&mut self.finalize, &mut self.pool);
-        // Lo que sobro del ciclo anterior indica que hacen falta menos vectores de reserva.
-        pool.truncate(pool.len() / 2);
+        pool.truncate((pool.len() / 2).min(cap));
         let mut iters: Vec<(ObjId, u32)> = Vec::new();
         self.objs.sweep(|i, o| {
             if let Kind::Iter(it) = &o.kind
@@ -2648,7 +2669,7 @@ impl Heap {
             }
             let elems = if let Kind::Array(v) = &mut o.kind { Some(v) } else { None };
             for v in std::iter::once(&mut o.slots).chain(elems) {
-                if v.capacity() == POOLED && pool.len() < MAX_POOL {
+                if v.capacity() == POOLED && pool.len() < cap {
                     v.clear();
                     pool.push(std::mem::take(v));
                 }
@@ -2659,7 +2680,7 @@ impl Heap {
                 _ => {}
             }
         });
-        bytes += pool.len() * POOLED * 8;
+        bytes += pool.len() * POOL_VEC_BYTES;
         // Los iteradores muertos se retiran de sus colecciones.
         for (t, i) in iters {
             if self.objs.is_live(t.0)
@@ -2788,5 +2809,95 @@ pub(crate) fn weak_key(v: Value) -> Option<u64> {
         V::Obj(o) => Some(o.0 as u64),
         V::Sym(s) => Some(1 << 32 | s.0 as u64),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Limits, Runtime};
+
+    fn full(rt: &mut Runtime) {
+        rt.tmp.clear();
+        rt.heap.want_full = true;
+        rt.gc();
+    }
+    /// Objetos de cuatro ranuras numericas sin raiz (su vector es de la capacidad que se guarda).
+    fn garbage(rt: &mut Runtime, n: usize) -> usize {
+        let mut bytes = 0;
+        for i in 0..n {
+            let o = rt.new_object();
+            for k in ["a", "b", "c", "d"] {
+                let key = rt.key(k);
+                rt.heap.add_prop(o, key, A_WEC, Value::number(i as f64));
+            }
+            bytes += obj_bytes(rt.heap.obj(o));
+        }
+        rt.tmp.clear();
+        bytes
+    }
+    fn pool_bytes(rt: &Runtime) -> usize {
+        rt.heap.pool.len() * POOL_VEC_BYTES
+    }
+
+    /// La reserva de vectores cuenta en el heap y guarda como mucho un octavo de lo vivo tras la
+    /// ultima completa, con un maximo de 4 MiB. Se cuentan bytes, no tiempo.
+    #[test]
+    fn reserva_de_vectores_cuenta_y_tiene_tope() {
+        // El suelo no pasa de 1 MiB aunque el presupuesto de lo nuevo crezca; el techo, de 4 MiB.
+        assert_eq!(pool_cap_for(0, 64 << 20) * POOL_VEC_BYTES, POOL_FLOOR_MAX_BYTES);
+        assert_eq!(pool_cap_for(1 << 30, 1 << 20) * POOL_VEC_BYTES, POOL_MAX_BYTES);
+        // Antes de la primera completa, una menor ya guarda hasta el suelo.
+        let mut rt = Runtime::new(Limits::default());
+        garbage(&mut rt, 10_000);
+        rt.heap.want_full = false;
+        rt.gc();
+        let floor = (rt.heap.young_budget() / 4).min(POOL_FLOOR_MAX_BYTES);
+        assert!(pool_bytes(&rt) > 0 && pool_bytes(&rt) <= floor, "la menor guarda {}", pool_bytes(&rt));
+
+        // Un realm sin basura no guarda nada.
+        let mut rt = Runtime::new(Limits::default());
+        full(&mut rt);
+        full(&mut rt);
+        assert_eq!(pool_bytes(&rt), 0);
+        // Con basura y poco vivo, como mucho el suelo; en reposo vuelve a cero.
+        garbage(&mut rt, 60_000);
+        full(&mut rt);
+        let live = rt.heap.bytes - pool_bytes(&rt);
+        assert!(pool_bytes(&rt) > 0 && pool_bytes(&rt) <= floor.max(live / 8), "reserva {} con {live} vivos", pool_bytes(&rt));
+        // En reposo se vacia y su memoria deja de contar.
+        let (before, pooled) = (rt.heap.bytes, pool_bytes(&rt));
+        rt.heap.trim();
+        assert_eq!(pool_bytes(&rt), 0);
+        assert!(before - rt.heap.bytes >= pooled);
+        garbage(&mut rt, 60_000);
+        rt.collect_garbage();
+        assert_eq!(pool_bytes(&rt), 0);
+        // El tope sale de lo vivo contado hasta el barrido de objetos: algo menos que el total.
+        assert!(rt.heap.pool.len() <= rt.heap.pool_cap && rt.heap.pool_cap * POOL_VEC_BYTES <= floor.max(live / 8));
+
+        // Con mucho vivo, el tope absoluto: 4 MiB.
+        let mut rt = Runtime::new(Limits::default());
+        rt.eval("var vivos = []; for (let i = 0; i < 400000; i++) vivos.push({ a: i, b: [i] })", "t.js").unwrap();
+        full(&mut rt);
+        garbage(&mut rt, 300_000);
+        full(&mut rt);
+        assert_eq!(pool_bytes(&rt), POOL_MAX_BYTES);
+        assert_eq!(rt.heap.pool_cap * POOL_VEC_BYTES, POOL_MAX_BYTES);
+        // Lo que guarda cuenta en el heap: sin ella, la cuenta exacta baja justo eso.
+        let (with_pool, pooled) = (rt.heap.bytes, pool_bytes(&rt));
+        rt.heap.pool.clear();
+        full(&mut rt);
+        assert_eq!(rt.heap.pool.len(), 0);
+        assert_eq!(with_pool - rt.heap.bytes, pooled);
+
+        // En una menor, lo que pasa a la reserva no se descuenta como liberado.
+        let before = rt.heap.bytes;
+        let dead = garbage(&mut rt, 10_000);
+        let charged = rt.heap.bytes - before;
+        rt.heap.want_full = false;
+        rt.gc();
+        assert!(!rt.heap.pool.is_empty(), "la menor no ha guardado vectores");
+        assert_eq!(before + charged - rt.heap.bytes, dead - pool_bytes(&rt));
     }
 }

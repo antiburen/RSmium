@@ -416,3 +416,21 @@ fn operadores_en_el_camino_rapido() {
         ),
     ]);
 }
+
+/// Metodos de numeros y cadenas por el cache de primitivos: borrar el metodo cacheado, que
+/// aparezca en `Object.prototype` y que otra propiedad ocupe su sitio no deja leer la vieja ranura.
+#[test]
+fn metodos_de_primitivos() {
+    check(&[
+        (
+            "Number.prototype.m = function () { return 1 }; String.prototype.m = function () { return 2 }; var f = x => x.m(), h = x => x.m(); calentar(f, 5); calentar(h, 's'); \
+             delete Number.prototype.m; delete String.prototype.m; Object.prototype.m = function () { 'use strict'; return typeof this === 'number' ? 3 : 4 }; \
+             Number.prototype.z = function () { return 'Z' }; String.prototype.z = function () { return 'Z' }; f(5) + '/' + h('s') + '/' + calentar(f, 7) + '/' + calentar(h, 't')",
+            "3/4/3/4",
+        ),
+        (
+            "var g = x => x.toFixed(1); calentar(g, 2.25); delete Number.prototype.toFixed; Number.prototype.otra = 1; try { g(2.25) } catch (e) { e.name }",
+            "TypeError",
+        ),
+    ]);
+}

@@ -22,6 +22,7 @@ Big:: fn sub(&self, o: &Big) -> Big
 Big:: fn to_f64(&self) -> f64
 Big:: fn to_string_radix(&self, radix: u32) -> String
 Big:: fn wrap64(&self) -> u64
+NumText:: fn as_str(&self) -> &str
 Str:: const EMPTY: Str = Str::Inline(0, [0; INLINE])
 Str:: fn at(&self, i: usize) -> Option<u16>
 Str:: fn eq_ascii(&self, s: &str) -> bool
@@ -102,6 +103,7 @@ impl From<bool> for Value
 impl From<f64> for Value
 impl From<i32> for Value
 impl From<u32> for Value
+impl NumText
 impl PartialEq for Str
 impl PartialEq for View<'_>
 impl SeedHasher
@@ -123,6 +125,7 @@ mod value
 numconv: fn decimal_prefix(b: &[u8]) -> usize
 numconv: fn digit_char(d: u32) -> char
 numconv: fn int_radix(x: f64, radix: u32, buf: &mut [u8; 65]) -> Option<&[u8]>
+numconv: fn num_text(x: f64) -> NumText
 numconv: fn num_to_string(x: f64) -> String
 numconv: fn parse_decimal(b: &[u8]) -> f64
 numconv: fn parse_radix(digits: &[u8], radix: u32) -> f64
@@ -133,6 +136,7 @@ numconv: fn to_int32(n: f64) -> i32
 numconv: fn to_precision(x: f64, p: usize) -> String
 numconv: fn to_radix(x: f64, radix: u32) -> String
 numconv: fn to_uint64(n: f64) -> u64
+numconv: struct NumText(Digits)
 strings: Str::Inline(u8, [u8; INLINE])
 strings: Str::L1(Rc<[u8]>)
 strings: Str::Rope(StrId, StrId, u32, bool)

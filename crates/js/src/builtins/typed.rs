@@ -420,12 +420,13 @@ fn typed_map(rt: &mut Runtime, a: Args) -> Res<Value> {
     }
     let this_arg = rt.arg(&a, 1);
     let len = rt.typed_len(o);
+    let mut cb = rt.callback(f);
     if which == 0 {
         let (out, _) = rt.typed_species(o, &t, len)?;
         let mark = rt.tmp.len();
         for i in 0..len {
             let v = rt.typed_get(o, i).unwrap_or(Value::UNDEFINED);
-            let r = rt.call(f, this_arg, &[v, Value::number(i as f64), a.this])?;
+            let r = rt.call_cb(&mut cb, this_arg, &[v, Value::number(i as f64), a.this])?;
             rt.typed_set(out, i, r)?;
             rt.tmp.truncate(mark);
         }
@@ -434,7 +435,7 @@ fn typed_map(rt: &mut Runtime, a: Args) -> Res<Value> {
     let mut kept = Vec::new();
     for i in 0..len {
         let v = rt.typed_get(o, i).unwrap_or(Value::UNDEFINED);
-        let r = rt.call(f, this_arg, &[v, Value::number(i as f64), a.this])?;
+        let r = rt.call_cb(&mut cb, this_arg, &[v, Value::number(i as f64), a.this])?;
         if rt.truthy(r) {
             kept.push(v);
         }

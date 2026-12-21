@@ -82,6 +82,43 @@ fn objetos_nuevos_por_el_cache() {
     ]);
 }
 
+/// Texto de los numeros (escrito en la pila) en sus formas mas largas, por String, por la
+/// concatenacion y por JSON.
+#[test]
+fn texto_de_numeros_en_sus_formas_largas() {
+    let nums = "[0.1 + 0.2, -1.2345678901234567e-308, -0.0000012345678901234567, 1.2345678901234568e20, -1e21, 5e-324, -0, 2 ** 53, -(2 ** 60), 1 / 3, -Infinity, NaN, 1e-7, 123.456]";
+    let want = "0.30000000000000004|-1.2345678901234567e-308|-0.0000012345678901234567|123456789012345680000|-1e+21|5e-324|0|9007199254740992|-1152921504606847000|0.3333333333333333|-Infinity|NaN|1e-7|123.456";
+    check(&[
+        (&format!("{nums}.map(String).join('|')"), want),
+        (&format!("{nums}.map(x => '' + x).join('|')"), want),
+        (
+            &format!("JSON.stringify({nums})"),
+            "[0.30000000000000004,-1.2345678901234567e-308,-0.0000012345678901234567,123456789012345680000,-1e+21,5e-324,0,9007199254740992,-1152921504606847000,0.3333333333333333,null,null,1e-7,123.456]",
+        ),
+    ]);
+}
+
+/// Callbacks llamados desde codigo nativo por el camino preparado (map, filter, reduce, find,
+/// sort, typed arrays, Array.from): funciones que no lo admiten, excepciones, recursion sin
+/// fin, una funcion de compilacion aplazada, y todo tambien con el recolector en estres.
+#[test]
+fn callbacks_desde_codigo_nativo() {
+    let relleno =
+        "function relleno_N(a, b) { var t = a + b; for (var i = 0; i < 3; i++) { t += i * 2 } if (t > 100) { return t - 1 } return { t, lista: [a, b, t] } }\n";
+    let mut src: String = (0..200).map(|i| relleno.replace("_N", &format!("_{i}"))).collect();
+    src.push_str("var out = []; out.push([1, 2, 3].map(x => x * 2).join() + ';' + [5, 1, 4].sort((a, b) => a - b).join() + ';' + [1, 2, 3, 4].filter(x => x & 1).join() + ';' + [1, 2, 3].reduce((p, x) => p + x, 10) + ';' + [1, 2, 3].findLastIndex(x => x < 3)); out.push(['1', '2', '3'].map(Number).join() + ';' + ['10', '10', '10'].map(parseInt).join() + ';' + [1, 2].map(function () { return arguments.length }).join() + ';' + [1, 2].map((...r) => r.length).join()); out.push([1].map(function () { return typeof this }, 5) + ';' + [1].map(function () { 'use strict'; return typeof this }, 5) + ';' + [1].map(Math.max.bind(null, 7))); try { [1, 2, 3].forEach(x => { if (x === 2) throw new Error('corte' + x) }) } catch (e) { out.push(e.message) } try { [1].map(class C {}) } catch (e) { out.push(e.name) } function r(n) { return [n].map(x => r(x + 1)) } try { r(0) } catch (e) { out.push(e.name) } out.push([1, 2, 3].map(x => [x].map(y => [y, y].reduce((a, b) => a + b))).join()); var g = []; [3, 1, 2].sort((a, b) => { g.push(a + b); return a - b }); out.push(g.length > 0); var arr = [1, 2, 3, 4]; out.push(arr.map((x, i, a) => { if (i === 0) a.pop(); return x }).length + ':' + arr.length); out.push(new Int8Array([1, 2, 3]).map(x => x * 3).join() + ';' + new Int8Array([1, 2, 3]).filter(x => x > 1).join() + ';' + Array.from([1, 2], x => x + 1).join()); let k = 0; const objs = []; for (let i = 0; i < 2000; i++) objs.push({ v: i }); out.push(objs.map(o => ({ w: o.v * 2 })).filter(o => o.w % 4 === 0).reduce((s, o) => s + o.w, 0));");
+    src.push_str("; [1, 2, 3].map(relleno_5).map(o => o.t).join() + '/' + [1, 2, 3].map(relleno_6).map(o => o.t).join() + '/' + out.join('|')");
+    for stress in [false, true] {
+        let mut rt = common::runtime();
+        rt.set_gc_stress(stress);
+        assert_eq!(
+            common::ev_in(&mut rt, &src),
+            "7,9,11/7,9,11/2,4,6;1,4,5;1,3;16;1|1,2,3;10,NaN,2;3,3;3,3|object;number;7|corte2|TypeError|RangeError|2,4,6|true|4:3|3,6,9;2,3;2,3|1998000",
+            "estres: {stress}"
+        );
+    }
+}
+
 /// Cadena mas numero por el camino rapido (sin ToPrimitive) y metodos de los numeros por el
 /// cache de primitivos, que se invalida al cambiar `Number.prototype`.
 #[test]

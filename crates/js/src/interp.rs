@@ -13,6 +13,15 @@ use crate::value::*;
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
+/// Funcion que el codigo nativo llama muchas veces seguidas (callbacks de `map`, `forEach`,
+/// `sort`...): se mira una vez si es de bytecode y admite el marco sencillo.
+pub(crate) struct Callback {
+    f: Value,
+    simple: Option<(ObjId, Rc<FuncData>)>,
+    /// Una funcion aplazada se compila en su primera llamada: entonces se mira otra vez.
+    retry: bool,
+}
+
 impl Runtime {
     // ---- funciones ----
     pub(crate) fn code(&self, id: CodeId) -> Option<Rc<Code>> {
@@ -165,6 +174,46 @@ impl Runtime {
             return Ok(Value::obj(self.intrinsic_in(realm, default)));
         }
         Ok(Value::obj(self.proto(default)))
+    }
+
+    pub(crate) fn callback(&self, f: Value) -> Callback {
+        let simple = f.as_obj().and_then(|fo| match &self.heap.obj(fo).kind {
+            Kind::Func(d) if d.code.flags & (flags::CLASS | flags::HAS_REST | flags::HAS_ARGS | flags::LAZY) == 0 => Some((fo, d.clone())),
+            _ => None,
+        });
+        Callback { f, retry: simple.is_none() && f.as_obj().is_some_and(|fo| matches!(self.heap.obj(fo).kind, Kind::Func(_))), simple }
+    }
+    /// [`Self::call`] de un [`Callback`]: sin volver a mirar que funcion es.
+    pub(crate) fn call_cb(&mut self, cb: &mut Callback, this: Value, args: &[Value]) -> Res<Value> {
+        let Some((fo, d)) = &cb.simple else {
+            let r = self.call(cb.f, this, args);
+            if std::mem::take(&mut cb.retry) {
+                cb.simple = self.callback(cb.f).simple;
+            }
+            return r;
+        };
+        if self.native_depth >= self.limits.native_depth {
+            return Err(self.overflow());
+        }
+        self.tick()?;
+        if self.stack.len() + args.len() + 2 > self.limits.stack_values {
+            return Err(self.overflow());
+        }
+        self.native_depth += 1;
+        let sp = self.stack.len();
+        self.stack.push(cb.f);
+        self.stack.push(this);
+        self.stack.extend_from_slice(args);
+        let stop = self.frames.len();
+        let r = if self.push_simple::<false>(*fo, &d.code, this, sp + 2, args.len(), NO_DST, Value::EMPTY) {
+            self.run(stop)
+        } else {
+            self.call_at(*fo, this, sp + 2, args.len(), Value::EMPTY)
+        };
+        self.stack.truncate(sp);
+        self.native_depth -= 1;
+        let r = r?;
+        Ok(self.keep(r))
     }
 
     /// Llama a una funcion cualquiera desde codigo nativo.

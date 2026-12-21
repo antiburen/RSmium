@@ -58,37 +58,61 @@ fn zeros(out: &mut String, n: i32) {
 
 #[doc(hidden)] // interno de rsm-js
 pub fn num_to_string(x: f64) -> String {
+    num_text(x).as_str().to_string()
+}
+
+/// Texto de un numero (Number::toString en base 10) en la pila: como mucho 25 caracteres.
+#[doc(hidden)] // interno de rsm-js
+pub struct NumText(Digits);
+
+impl NumText {
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+/// [`num_to_string`] sin reservar memoria.
+#[doc(hidden)] // interno de rsm-js
+pub fn num_text(x: f64) -> NumText {
+    use std::fmt::Write;
+    let mut out = Digits { b: [0; 32], n: 0 };
+    let zeros = |out: &mut Digits, n: i32| {
+        for _ in 0..n.max(0) {
+            let _ = out.write_char('0');
+        }
+    };
     if x.is_nan() {
-        return "NaN".into();
-    }
-    if x.is_infinite() {
-        return if x > 0.0 { "Infinity".into() } else { "-Infinity".into() };
-    }
-    if x.abs() < 9e15 && x.trunc() == x {
-        return (x as i64).to_string();
-    }
-    let mut out = String::with_capacity(24);
-    if x < 0.0 {
-        out.push('-');
-    }
-    let (digits, n) = shortest(x.abs());
-    let d = digits.as_str();
-    let k = d.len() as i32;
-    if k <= n && n <= 21 {
-        out.push_str(d);
-        zeros(&mut out, n - k);
-    } else if 0 < n && n <= 21 {
-        out.push_str(&d[..n as usize]);
-        out.push('.');
-        out.push_str(&d[n as usize..]);
-    } else if -6 < n && n <= 0 {
-        out.push_str("0.");
-        zeros(&mut out, -n);
-        out.push_str(d);
+        let _ = out.write_str("NaN");
+    } else if x.is_infinite() {
+        let _ = out.write_str(if x > 0.0 { "Infinity" } else { "-Infinity" });
+    } else if x.abs() < 9e15 && x.trunc() == x {
+        let _ = write!(out, "{}", x as i64);
     } else {
-        push_exp(&mut out, d, n - 1);
+        if x < 0.0 {
+            let _ = out.write_char('-');
+        }
+        let (digits, n) = shortest(x.abs());
+        let d = digits.as_str();
+        let k = d.len() as i32;
+        if k <= n && n <= 21 {
+            let _ = out.write_str(d);
+            zeros(&mut out, n - k);
+        } else if 0 < n && n <= 21 {
+            let _ = write!(out, "{}.{}", &d[..n as usize], &d[n as usize..]);
+        } else if -6 < n && n <= 0 {
+            let _ = out.write_str("0.");
+            zeros(&mut out, -n);
+            let _ = out.write_str(d);
+        } else {
+            let e = n - 1;
+            let _ = out.write_str(&d[..1]);
+            if d.len() > 1 {
+                let _ = write!(out, ".{}", &d[1..]);
+            }
+            let _ = write!(out, "e{}{}", if e < 0 { '-' } else { '+' }, e.abs());
+        }
     }
-    out
+    NumText(out)
 }
 
 fn push_exp(out: &mut String, d: &str, e: i32) {
