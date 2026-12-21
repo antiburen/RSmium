@@ -145,19 +145,68 @@ fn closures_sin_capturas_independientes() {
     }
 }
 
+/// Recursion a traves de callbacks nativos (`map` que llama a JS que vuelve a llamar a `map`):
+/// corta el limite de reentradas nativas con un RangeError, mucho antes que el de marcos JS. En
+/// un hilo con pila amplia: sin ese limite, el de marcos lo pararia igual y el fallo se lee.
+#[test]
+fn recursion_por_callbacks_nativos() {
+    let h = std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(|| {
+            let mut rt = rsm_js::Runtime::new(rsm_js::Limits { native_depth: 40, call_depth: 3000, ..rsm_js::Limits::default() });
+            common::ev_in(&mut rt, "var d = 0; function r(n) { d = n; return [n].map(x => r(x + 1)) } try { r(0) } catch (e) { e.name + ':' + d }")
+        })
+        .unwrap();
+    let out = h.join().unwrap();
+    let (name, depth) = out.split_once(':').unwrap();
+    assert_eq!(name, "RangeError");
+    let depth: u32 = depth.parse().unwrap();
+    assert!((30..=40).contains(&depth), "profundidad {depth}: no la ha cortado el limite nativo");
+}
+
+/// Un bucle nativo que solo llama a callbacks cortos (sin llamadas ni bucles dentro) tambien
+/// atiende una interrupcion.
+#[test]
+fn callbacks_nativos_atienden_la_interrupcion() {
+    let mut rt = rsm_js::Runtime::new(rsm_js::Limits::default());
+    rt.register_function("corta", 0, |rt, _| {
+        rt.interrupt_handle().interrupt();
+        Ok(rsm_js::Value::UNDEFINED)
+    });
+    let e = rt.eval("var n = 0; const a = new Array(200000).fill(1); a[10] = 0; a.forEach(x => { n++; if (x === 0) corta() })", "t.js").unwrap_err();
+    assert_eq!(e.kind, rsm_js::ErrorKind::Interrupted);
+    rt.interrupt_handle().clear();
+    let n: f64 = common::ev_in(&mut rt, "n").parse().unwrap();
+    assert!(n < 20_000.0, "{n} callbacks despues de pedir la interrupcion");
+}
+
+/// Los argumentos de cada callback se quitan de la pila al volver: muchas llamadas seguidas no
+/// la agotan.
+#[test]
+fn callbacks_nativos_no_dejan_restos_en_la_pila() {
+    let mut rt = rsm_js::Runtime::new(rsm_js::Limits { stack_values: 20_000, ..rsm_js::Limits::default() });
+    assert_eq!(
+        common::ev_in(
+            &mut rt,
+            "let s = 0; const a = new Array(50000).fill(2); a.forEach(x => { s += x }); a.map(x => x + 1).filter(x => x > 2).length + ':' + s"
+        ),
+        "50000:100000"
+    );
+}
+
 #[test]
 fn callbacks_desde_codigo_nativo() {
     let relleno =
         "function relleno_N(a, b) { var t = a + b; for (var i = 0; i < 3; i++) { t += i * 2 } if (t > 100) { return t - 1 } return { t, lista: [a, b, t] } }\n";
     let mut src: String = (0..200).map(|i| relleno.replace("_N", &format!("_{i}"))).collect();
-    src.push_str("var out = []; out.push([1, 2, 3].map(x => x * 2).join() + ';' + [5, 1, 4].sort((a, b) => a - b).join() + ';' + [1, 2, 3, 4].filter(x => x & 1).join() + ';' + [1, 2, 3].reduce((p, x) => p + x, 10) + ';' + [1, 2, 3].findLastIndex(x => x < 3)); out.push(['1', '2', '3'].map(Number).join() + ';' + ['10', '10', '10'].map(parseInt).join() + ';' + [1, 2].map(function () { return arguments.length }).join() + ';' + [1, 2].map((...r) => r.length).join()); out.push([1].map(function () { return typeof this }, 5) + ';' + [1].map(function () { 'use strict'; return typeof this }, 5) + ';' + [1].map(Math.max.bind(null, 7))); try { [1, 2, 3].forEach(x => { if (x === 2) throw new Error('corte' + x) }) } catch (e) { out.push(e.message) } try { [1].map(class C {}) } catch (e) { out.push(e.name) } function r(n) { return [n].map(x => r(x + 1)) } try { r(0) } catch (e) { out.push(e.name) } out.push([1, 2, 3].map(x => [x].map(y => [y, y].reduce((a, b) => a + b))).join()); var g = []; [3, 1, 2].sort((a, b) => { g.push(a + b); return a - b }); out.push(g.length > 0); var arr = [1, 2, 3, 4]; out.push(arr.map((x, i, a) => { if (i === 0) a.pop(); return x }).length + ':' + arr.length); out.push(new Int8Array([1, 2, 3]).map(x => x * 3).join() + ';' + new Int8Array([1, 2, 3]).filter(x => x > 1).join() + ';' + Array.from([1, 2], x => x + 1).join()); let k = 0; const objs = []; for (let i = 0; i < 2000; i++) objs.push({ v: i }); out.push(objs.map(o => ({ w: o.v * 2 })).filter(o => o.w % 4 === 0).reduce((s, o) => s + o.w, 0));");
+    src.push_str("var out = []; out.push([1, 2, 3].map(x => x * 2).join() + ';' + [5, 1, 4].sort((a, b) => a - b).join() + ';' + [1, 2, 3, 4].filter(x => x & 1).join() + ';' + [1, 2, 3].reduce((p, x) => p + x, 10) + ';' + [1, 2, 3].findLastIndex(x => x < 3)); out.push(['1', '2', '3'].map(Number).join() + ';' + ['10', '10', '10'].map(parseInt).join() + ';' + [1, 2].map(function () { return arguments.length }).join() + ';' + [1, 2].map((...r) => r.length).join()); out.push([1].map(function () { return typeof this }, 5) + ';' + [1].map(function () { 'use strict'; return typeof this }, 5) + ';' + [1].map(Math.max.bind(null, 7))); try { [1, 2, 3].forEach(x => { if (x === 2) throw new Error('corte' + x) }) } catch (e) { out.push(e.message) } try { [1].map(class C {}) } catch (e) { out.push(e.name) } out.push([1, 2, 3].map(x => [x].map(y => [y, y].reduce((a, b) => a + b))).join()); var g = []; [3, 1, 2].sort((a, b) => { g.push(a + b); return a - b }); out.push(g.length > 0); var arr = [1, 2, 3, 4]; out.push(arr.map((x, i, a) => { if (i === 0) a.pop(); return x }).length + ':' + arr.length); out.push(new Int8Array([1, 2, 3]).map(x => x * 3).join() + ';' + new Int8Array([1, 2, 3]).filter(x => x > 1).join() + ';' + Array.from([1, 2], x => x + 1).join()); let k = 0; const objs = []; for (let i = 0; i < 2000; i++) objs.push({ v: i }); out.push(objs.map(o => ({ w: o.v * 2 })).filter(o => o.w % 4 === 0).reduce((s, o) => s + o.w, 0));");
     src.push_str("; [1, 2, 3].map(relleno_5).map(o => o.t).join() + '/' + [1, 2, 3].map(relleno_6).map(o => o.t).join() + '/' + out.join('|')");
     for stress in [false, true] {
         let mut rt = common::runtime();
         rt.set_gc_stress(stress);
         assert_eq!(
             common::ev_in(&mut rt, &src),
-            "7,9,11/7,9,11/2,4,6;1,4,5;1,3;16;1|1,2,3;10,NaN,2;3,3;3,3|object;number;7|corte2|TypeError|RangeError|2,4,6|true|4:3|3,6,9;2,3;2,3|1998000",
+            "7,9,11/7,9,11/2,4,6;1,4,5;1,3;16;1|1,2,3;10,NaN,2;3,3;3,3|object;number;7|corte2|TypeError|2,4,6|true|4:3|3,6,9;2,3;2,3|1998000",
             "estres: {stress}"
         );
     }

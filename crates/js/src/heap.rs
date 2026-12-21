@@ -2875,19 +2875,71 @@ mod tests {
         rt.heap.pool.len() * POOL_VEC_BYTES
     }
 
+    /// Las menores respetan el tope de la reserva, que sale del presupuesto de lo nuevo; una
+    /// completa con poco vivo lo baja y recorta lo guardado de antes.
+    #[test]
+    fn reserva_sigue_su_tope_en_menores_y_completas() {
+        let minor = |rt: &mut Runtime| {
+            rt.heap.want_full = false;
+            rt.gc();
+        };
+        for (heap, garbage_objs) in [(64usize << 20, 30_000), (512 << 20, 80_000)] {
+            let mut rt = Runtime::new(Limits { heap_bytes: heap, ..Limits::default() });
+            garbage(&mut rt, garbage_objs);
+            minor(&mut rt);
+            let floor = pool_floor(rt.heap.young_budget());
+            // 64 MiB: suelo de 512 KiB; 512 MiB: de 2 MiB, mas que 32 768 vectores.
+            let want = (garbage_objs * POOL_VEC_BYTES).min(floor);
+            assert_eq!(pool_bytes(&rt), want, "heap de {heap}");
+        }
+
+        // Mucho vivo: tope de 4 MiB y reserva llena.
+        let mut rt = Runtime::new(Limits::default());
+        rt.eval("var vivos = []; for (let i = 0; i < 400000; i++) vivos.push({ a: i, b: [i] })", "t.js").unwrap();
+        full(&mut rt);
+        garbage(&mut rt, 300_000);
+        full(&mut rt);
+        assert_eq!(pool_bytes(&rt), POOL_MAX_BYTES);
+        // Sin lo vivo, la completa baja el tope al suelo y la reserva no se queda por encima.
+        rt.eval("vivos = null", "t.js").unwrap();
+        full(&mut rt);
+        let floor = pool_floor(rt.heap.young_budget());
+        assert_eq!(rt.heap.pool_cap * POOL_VEC_BYTES, floor);
+        assert!(rt.heap.pool.len() <= rt.heap.pool_cap, "{} vectores con tope {}", rt.heap.pool.len(), rt.heap.pool_cap);
+    }
+
+    /// Un spread de objeto no pasa del limite del heap: se mira antes de copiar.
+    #[test]
+    fn spread_respeta_el_limite() {
+        let mut rt = Runtime::new(Limits::default());
+        // Deja sitio para el objeto (64) y casi todos sus slots, pero no todos.
+        rt.register_function("aprieta", 0, |rt, _| {
+            rt.heap.limit = rt.heap.bytes + 64 + 20 * 8 - 8;
+            Ok(Value::UNDEFINED)
+        });
+        let src = "var big = {}; for (let i = 0; i < 20; i++) big['p' + i] = i;
+            function copia(apretar) { if (apretar) aprieta(); try { const c = { ...big }; return 'copiado' } catch (e) { return 'sin memoria' } }
+            var r1 = copia(false), r2 = copia(true);";
+        rt.eval(src, "t.js").unwrap();
+        // Otra entrada: el limite vuelve a ser el de siempre.
+        let v = rt.eval("r1 + '/' + r2", "t.js").unwrap();
+        assert_eq!(rt.value_to_string(v).unwrap(), "copiado/sin memoria");
+    }
+
     /// Lo que se carga al crear objetos y arrays es lo que cuenta [`obj_bytes`] al recolectarlos:
     /// los slots y elementos por capacidad, tomen o no el vector de la reserva.
     #[test]
     fn la_cuenta_de_objetos_coincide_con_la_recoleccion() {
         let codigo = "class P { constructor(x) { this.x = x; this.y = x; } }
             function crea(i) {
-                switch (i % 7) {
+                switch (i % 8) {
                     case 0: return new P(i);
                     case 1: return { a: i, b: i, c: i, d: i, e: i, f: i };
                     case 2: { const o = {}; o.a = i; o.b = i; o.c = i; o.d = i; o.e = i; o.f = i; o.g = i; o.h = i; o.j = i; return o; }
                     case 3: return [i, i, i];
                     case 4: { const a = []; for (let k = 0; k < 11; k++) a.push(k); return a; }
                     case 5: return function () { return 5; };
+                    case 6: return Object.keys(vivos[0]);
                     default: return { ...vivos[0] };
                 }
             }
