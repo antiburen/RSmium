@@ -460,6 +460,13 @@ impl Window {
     pub(crate) fn now_ms(&self) -> f64 {
         self.cx.now()
     }
+    /// Adelanta el reloj de la activacion transitoria: el ultimo gesto paso hace `ago` mas (pruebas
+    /// de su caducidad sin esperar).
+    #[doc(hidden)]
+    pub fn age_user_activation(&mut self, ago: std::time::Duration) {
+        let mut pg = self.cx.page.borrow_mut();
+        pg.last_activation = pg.last_activation.and_then(|t| t.checked_sub(ago));
+    }
     /// Cambios de hora de la zona del usuario (como [`Runtime::set_timezone`]), tambien para
     /// los workers que cree la pagina.
     pub fn set_timezone(&mut self, changes: &[(i64, i32)]) {

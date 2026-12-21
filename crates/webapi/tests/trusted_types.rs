@@ -130,17 +130,17 @@ fn csp_trusted_types_directive() {
             &mut w,
             r#"
             const r = [];
-            for (const n of ['uno', 'uno', 'dos', 'tres']) {
+            for (const n of ['uno', 'uno', 'dos', 'tres', 'x'.repeat(39) + 'yz']) {
                 try { trustedTypes.createPolicy(n, {}); r.push(n); } catch (e) { r.push('no:' + (e instanceof TypeError)); }
             }
             r.join('|')
             "#
         ),
-        "uno|uno|dos|no:true"
+        "uno|uno|dos|no:true|no:true"
     );
     w.run_tasks(5);
-    // Como Chrome: la muestra del aviso es el nombre de la politica negada.
-    assert_eq!(js(&mut w, "log.join('|')"), "csp:trusted-types:trusted-types-policy:tres");
+    // Como Chrome: la muestra del aviso es el nombre de la politica negada, hasta 40 caracteres.
+    assert_eq!(js(&mut w, "log.join('|')"), format!("csp:trusted-types:trusted-types-policy:tres|csp:trusted-types:trusted-types-policy:{}y", "x".repeat(39)));
     assert!(errors(&sh).iter().any(|e| e.contains("trusted-types")), "{:?}", errors(&sh));
 
     let (mut w, _) = page(Some("trusted-types uno"));

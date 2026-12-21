@@ -70,6 +70,20 @@ fn activacion_transitoria_y_window_open() {
     assert_eq!(gestos, [("sin-gesto".into(), false), ("primera".into(), true), ("segunda".into(), false)]);
 }
 
+/// La activacion transitoria caduca a los 5 s del gesto, como en Chrome; la persistente sigue.
+#[test]
+fn activacion_transitoria_caduca() {
+    let (mut w, sh) = window();
+    let click = TrustedEvent::Mouse { kind: "click".into(), data: MouseData { client_x: 1.0, client_y: 1.0, detail: 1, ..Default::default() } };
+    w.dispatch_event(None, click);
+    w.age_user_activation(std::time::Duration::from_millis(4900));
+    assert_eq!(js(&mut w, "navigator.userActivation.isActive"), "true");
+    w.age_user_activation(std::time::Duration::from_millis(200));
+    assert_eq!(js(&mut w, "[navigator.userActivation.isActive, navigator.userActivation.hasBeenActive].join('|')"), "false|true");
+    js(&mut w, "window.open('/tarde')");
+    assert_eq!(sh.navigations.borrow().iter().map(|n| n.user_gesture).collect::<Vec<_>>(), [false]);
+}
+
 #[test]
 fn antihuellas() {
     let (mut w, _) = window();

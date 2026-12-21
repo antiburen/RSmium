@@ -97,7 +97,9 @@ pub(crate) fn report(cx: &Cx, directive: &'static str, blocked: String, policy: 
 
 fn report_sample(cx: &Cx, directive: &'static str, blocked: String, sample: &str, policy: &Policy) {
     let report_only = policy.disposition() == Disposition::Report;
-    report_with(cx, directive.to_string(), blocked, policy.text().to_string(), sample.to_string(), report_only);
+    // La muestra se queda en sus primeros 40 caracteres, como en Chrome.
+    let sample = sample.chars().take(40).collect();
+    report_with(cx, directive.to_string(), blocked, policy.text().to_string(), sample, report_only);
 }
 
 /// Como [`report`], con los datos sueltos (lo que comprueba el motor con sus propias copias de

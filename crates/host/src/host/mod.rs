@@ -388,6 +388,8 @@ pub(crate) struct RendererHost {
     /// Estaba en segundo plano, no respondio a tiempo y se le devolvio la prioridad normal: hasta
     /// que responda (Hello o Pong) no vuelve a segundo plano ni tiene otro plazo.
     boosted: bool,
+    /// Veces que se le devolvio la prioridad normal por no responder en segundo plano.
+    restores: u32,
     font_requests: u32,
     fetches: usize,
 }
@@ -657,6 +659,7 @@ impl Processes {
                 quota: MessageQuota::new(now, self.cfg.message_burst),
                 background: None,
                 boosted: false,
+                restores: 0,
                 font_requests: 0,
                 fetches: 0,
             },
@@ -707,11 +710,12 @@ impl Processes {
         }
         let p = &self.pages[&page];
         let m = ToRenderer::CreatePage { page, width: p.width, height: p.height, scale: p.scale, zoom: p.zoom, visible: p.visible };
+        // La prioridad que le toca, antes de que el proceso empiece a trabajar en la pagina.
+        self.update_priority(host);
         self.send(host, m);
         if o.visible {
             self.make_surface(page);
         }
-        self.update_priority(host);
         Ok(page)
     }
 
@@ -1108,6 +1112,21 @@ impl Processes {
         v
     }
 
+    /// Veces que el vigilante devolvio la prioridad normal al proceso de `page` (pruebas).
+    pub fn priority_restores(&self, page: PageId) -> u32 {
+        self.pages.get(&page).and_then(|p| self.hosts.get(&p.host)).map_or(0, |h| h.restores)
+    }
+
+    /// Si el proceso de `page` esta en segundo plano, segun el navegador (pruebas).
+    pub fn page_in_background(&self, page: PageId) -> Option<bool> {
+        self.pages.get(&page).and_then(|p| self.hosts.get(&p.host)).and_then(|h| h.background)
+    }
+
+    /// Si el proceso de `page` tiene la prioridad devuelta y aun no ha respondido (pruebas).
+    pub fn priority_boosted(&self, page: PageId) -> bool {
+        self.pages.get(&page).and_then(|p| self.hosts.get(&p.host)).is_some_and(|h| h.boosted)
+    }
+
     pub fn process_count(&self) -> usize {
         self.hosts.len()
     }
@@ -1226,6 +1245,7 @@ impl Processes {
                 // empieza de nuevo, una sola vez por espera; al responder recupera la de segundo
                 // plano. Si tampoco responde asi, esta colgado.
                 h.boosted = true;
+                h.restores += 1;
                 h.background = Some(false);
                 let _ = h.process.set_background(false);
                 h.last_ping = now;
@@ -1262,6 +1282,11 @@ impl Processes {
                 continue;
             }
             self.emit_hung(id, hung, out);
+            // Ya se sabe que esta colgado: la prioridad subida no sirvio y vuelve a la que le toca.
+            if let Some(h) = self.hosts.get_mut(&id) {
+                h.boosted = false;
+            }
+            self.update_priority(id);
         }
         if now.duration_since(self.last_memory_check) >= Duration::from_secs(2) {
             self.last_memory_check = now;
