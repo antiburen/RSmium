@@ -159,7 +159,7 @@ impl Shading {
             }
             4..=7 => {
                 let s = o.as_stream().ok_or(Error::Syntax("malla sin stream", 0))?;
-                let data = doc.stream_bytes(s)?;
+                let data = doc.shared_stream_bytes(s)?;
                 let polys = mesh(doc, &d, kind, &data, &cs, func.as_ref())?;
                 // Lo que ocupan, que se guarda mientras dure la pagina.
                 doc.budget().decoded(polys_bytes(&polys))?;

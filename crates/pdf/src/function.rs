@@ -257,7 +257,7 @@ impl Function {
             }
             Some(4) => {
                 let s = o.as_stream().ok_or(Error::Syntax("funcion PostScript sin stream", 0))?;
-                let src = doc.stream_bytes(s)?;
+                let src = doc.shared_stream_bytes(s)?;
                 let code = parse_ps(&src, doc.limits())?;
                 doc.budget().steps(code.len() as u64)?;
                 let range = range.ok_or(Error::Syntax("/Range", 0))?;
@@ -380,7 +380,7 @@ impl Sampled {
         if !matches!(bps, 1 | 2 | 4 | 8 | 12 | 16 | 24 | 32) {
             return Err(Error::Syntax("/BitsPerSample", 0));
         }
-        let data = doc.stream_bytes(s)?;
+        let data = doc.shared_stream_bytes(s)?;
         // Muestras que caben en los datos: el producto de /Size no puede pedir mas memoria.
         let mut total: u64 = outputs as u64;
         for &v in &size {

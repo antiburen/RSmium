@@ -46,6 +46,8 @@ impl Painter<'_> {
         let Some(res) = res else { return Ok(None) };
         let key = String::from_utf8_lossy(name);
         let shared;
+        // Buscar la categoria tambien recorre el diccionario de recursos entero.
+        self.charge(1 + res.0.len() as u64 * RESOURCE_ENTRY_STEPS)?;
         let d = match res.get(cat) {
             None => return Ok(None),
             Some(Object::Ref(r)) => {

@@ -80,9 +80,6 @@ pub const GLYPH_STEPS: u64 = 130;
 pub const DO_STEPS: u64 = 256;
 /// Pasos que cuesta cargar una fuente, mas uno por cada 16 bytes de su programa.
 pub const FONT_STEPS: u64 = 4096;
-/// Bytes de contenido de formularios que se guardan decodificados por pagina (un formulario
-/// pintado muchas veces no se descomprime cada vez).
-pub const MAX_FORM_CACHE: usize = 32 << 20;
 /// Tramos de discontinuo que `rsm-gfx` genera como mucho por trazo.
 const DASH_SEGMENTS: usize = 1 << 18;
 /// Fuentes directas (diccionario en `/Font`, sin referencia) que se recuerdan por pagina.
@@ -292,8 +289,6 @@ struct Painter<'a> {
     /// Sombreados ya analizados, por referencia.
     shadings: HashMap<Ref, Option<Rc<Shading>>>,
     /// Contenido ya decodificado de los formularios, por referencia, y lo que ocupa.
-    form_data: HashMap<Ref, Rc<Vec<u8>>>,
-    form_bytes: usize,
     masks: usize,
     skipped: u32,
     /// Contenido opcional apagado (`/OC`) y anidado de `BDC` dentro de el.
@@ -415,8 +410,6 @@ impl<'a> Painter<'a> {
             direct_fonts: HashMap::new(),
             programs: Default::default(),
             shadings: HashMap::new(),
-            form_data: HashMap::new(),
-            form_bytes: 0,
             masks: 0,
             skipped: 0,
             oc_off,
@@ -1275,7 +1268,7 @@ impl Painter<'_> {
         if self.forms.len() >= self.doc.limits().max_form_depth || proc_ref.is_some_and(|r| self.forms.contains(&r)) {
             return Err(Error::Syntax("glifo de Type3 recursivo", 0));
         }
-        let data = self.doc.stream_bytes(s)?;
+        let data = self.doc.shared_stream_bytes(s)?;
         let uncolored = data.windows(2).take(256).any(|w| w == b"d1");
         let ctm = concat(&t3.matrix, trm);
         if !finite(&ctm) {
@@ -1428,19 +1421,7 @@ impl Painter<'_> {
         let d = &s.dict;
         let matrix = get_matrix(self.doc, d, "Matrix");
         let bbox = get_rect(self.doc, d, "BBox");
-        let data = match r.and_then(|r| self.form_data.get(&r)) {
-            Some(d) => d.clone(),
-            None => {
-                let d = Rc::new(self.doc.stream_bytes(s)?);
-                if let Some(r) = r
-                    && self.form_bytes + d.len() <= MAX_FORM_CACHE
-                {
-                    self.form_bytes += d.len();
-                    self.form_data.insert(r, d.clone());
-                }
-                d
-            }
-        };
+        let data = self.doc.shared_stream_bytes(s)?;
         let form_res = inherit(self.doc.get_key(d, "Resources")?, frame);
         let key = res_key(d.get("Resources"), r, frame.res_key);
         let group = self.doc.get_key(d, "Group")?.and_then(|g| g.as_dict().cloned());

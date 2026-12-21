@@ -48,7 +48,15 @@ pub struct Document {
     functions: RefCell<HashMap<Ref, Rc<Function>>>,
     /// Memoria aproximada de las caches; al pasar de `Limits::max_cache_bytes` se vacian.
     cache_bytes: Cell<usize>,
+    /// Streams ya decodificados mientras se pinta una pagina (por su posicion en el archivo):
+    /// formularios, glifos de Type3, celdas de patron, tablas de Indexed, funciones y mallas no se
+    /// decodifican en cada uso. Se vacia al empezar y al acabar cada pagina.
+    streams: RefCell<HashMap<usize, Rc<Vec<u8>>>>,
+    stream_bytes_cached: Cell<usize>,
 }
+
+/// Bytes decodificados de streams que se guardan mientras se pinta una pagina.
+pub const MAX_STREAM_CACHE: usize = 32 << 20;
 
 /// Entradas de un diccionario que se copia (parametros de filtro, `/Encrypt` y su `/CF`).
 pub const MAX_COPIED_KEYS: usize = 64;
@@ -119,6 +127,8 @@ impl Document {
             failed: RefCell::new(HashMap::new()),
             sizes: RefCell::new(HashMap::new()),
             functions: RefCell::new(HashMap::new()),
+            streams: RefCell::new(HashMap::new()),
+            stream_bytes_cached: Cell::new(0),
             cache_bytes: Cell::new(0),
         };
         // Un catalogo sin `/Pages` tambien delata una tabla que no lleva al documento. Primero la
@@ -178,7 +188,9 @@ impl Document {
         let saved = std::mem::replace(&mut *self.budget.borrow_mut(), Budget::for_page(&self.limits));
         // Lo que quedara sin cobrar de otra pintura no es de esta.
         crate::function::take_work();
+        self.clear_streams();
         let r = f();
+        self.clear_streams();
         let used = std::mem::replace(&mut *self.budget.borrow_mut(), saved);
         (r, (used.steps_total(), used.decoded_total()))
     }
@@ -665,15 +677,19 @@ impl Document {
         let d = self.filter_dict(&s.dict, file_only)?;
         let chain = filters::filter_chain(&d, &self.limits)?;
         let raw = self.raw_stream(s);
+        // Sin cifrado, los filtros leen los bytes del archivo sin copiarlos.
+        let decrypted;
         let data = match (&self.crypt, s.id) {
             (Some(c), Some(id)) if !self.skip_decrypt(&d) => {
                 let own = chain.iter().find(|(n, _)| n == b"Crypt").map(|(_, p)| p.name("Name").unwrap_or(b"Identity").to_vec());
-                c.decrypt_stream(id, raw, own.as_deref())?
+                self.budget.borrow_mut().steps(1 + raw.len() as u64 / filters::INPUT_BYTES_PER_STEP)?;
+                decrypted = c.decrypt_stream(id, raw, own.as_deref())?;
+                &decrypted[..]
             }
-            _ => raw.to_vec(),
+            _ => raw,
         };
         let mut b = self.budget.borrow_mut();
-        filters::decode(&data, &chain, &self.limits, &mut b)
+        filters::decode(data, &chain, &self.limits, &mut b)
     }
 
     /// Streams que no se cifran: los de xref y, si asi se declara, los metadatos (7.6.2).
@@ -683,6 +699,28 @@ impl Document {
             Some(b"Metadata") => self.crypt.as_ref().is_some_and(|c| !c.encrypt_metadata()),
             _ => false,
         }
+    }
+
+    fn clear_streams(&self) {
+        self.streams.borrow_mut().clear();
+        self.stream_bytes_cached.set(0);
+    }
+
+    /// Como [`Document::stream_bytes`], pero lo guarda mientras se pinta la pagina: volver a
+    /// pedirlo cuesta un paso. Lo que no cabe en [`MAX_STREAM_CACHE`] se decodifica cada vez (y se
+    /// cobra cada vez).
+    pub(crate) fn shared_stream_bytes(&self, s: &Stream) -> Result<Rc<Vec<u8>>, Error> {
+        if let Some(d) = self.streams.borrow().get(&s.start) {
+            self.budget.borrow_mut().steps(1)?;
+            return Ok(d.clone());
+        }
+        let d = Rc::new(self.stream_bytes(s)?);
+        let total = self.stream_bytes_cached.get().saturating_add(d.len());
+        if total <= MAX_STREAM_CACHE {
+            self.stream_bytes_cached.set(total);
+            self.streams.borrow_mut().insert(s.start, d.clone());
+        }
+        Ok(d)
     }
 
     /// Bytes decodificados de un stream sin filtros de imagen.

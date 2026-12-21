@@ -82,7 +82,7 @@ impl Painter<'_> {
             return Ok(());
         }
         // La celda se pinta una vez, en el dispositivo, para la tesela (0, 0).
-        let data = self.doc.stream_bytes(s)?;
+        let data = self.doc.shared_stream_bytes(s)?;
         let cell_res = inherit(self.doc.get_key(d, "Resources")?, frame);
         let key = res_key(d.get("Resources"), pref, frame.res_key);
         let mut sub = Painter::new(self.doc, self.fonts, *to_dev, self.size);

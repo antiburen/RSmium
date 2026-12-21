@@ -50,9 +50,21 @@ pub fn filter_chain(dict: &Dict, limits: &Limits) -> Result<Vec<(Vec<u8>, Dict)>
     Ok(names.into_iter().enumerate().map(|(i, n)| (n, parm(i))).collect())
 }
 
-/// Aplica la cadena de filtros a `input`.
+/// Bytes de entrada por paso que cuesta recorrer un stream sin filtro (copiarlo) o pasarlo a un
+/// filtro binario (Flate, Brotli, LZW), que ademas cobran su salida.
+pub const INPUT_BYTES_PER_STEP: u64 = 16;
+/// Bytes de salida por paso de los filtros que la generan a partir de poca entrada (Flate, Brotli,
+/// LZW): medido, unos 2,2 ns por byte inflado.
+pub const OUTPUT_BYTES_PER_STEP: u64 = 4;
+/// Bytes de entrada por paso de ASCIIHexDecode (medido: unos 2,3 ns por byte, blancos incluidos).
+pub const HEX_BYTES_PER_STEP: u64 = 4;
+/// Bytes de entrada por paso de ASCII85Decode y RunLengthDecode (medido: de 5 a 6 ns por byte).
+pub const TEXT_BYTES_PER_STEP: u64 = 2;
+
+/// Aplica la cadena de filtros a `input`. Cada filtro cobra lo que recorre de su entrada (y los que
+/// inflan, lo que producen): un stream grande que decodifica a nada cuesta lo que se lee.
 pub fn decode(input: &[u8], chain: &[(Vec<u8>, Dict)], limits: &Limits, budget: &mut Budget) -> Result<Decoded, Error> {
-    let mut data = input.to_vec();
+    let mut data: std::borrow::Cow<'_, [u8]> = std::borrow::Cow::Borrowed(input);
     for (i, (name, parms)) in chain.iter().enumerate() {
         let image = match name.as_slice() {
             b"DCTDecode" | b"DCT" => Some(ImageCodec::Dct),
@@ -65,9 +77,17 @@ pub fn decode(input: &[u8], chain: &[(Vec<u8>, Dict)], limits: &Limits, budget: 
             if i + 1 != chain.len() {
                 return Err(Error::Unsupported("filtro de imagen seguido de otro filtro"));
             }
-            return Ok(Decoded { data, image: Some((codec, parms.clone())) });
+            budget.steps(1 + data.len() as u64 / INPUT_BYTES_PER_STEP)?;
+            return Ok(Decoded { data: data.into_owned(), image: Some((codec, parms.clone())) });
         }
         let max = limits.max_stream_bytes;
+        let (per_in, per_out) = match name.as_slice() {
+            b"ASCIIHexDecode" | b"AHx" => (HEX_BYTES_PER_STEP, 0),
+            b"ASCII85Decode" | b"A85" | b"RunLengthDecode" | b"RL" => (TEXT_BYTES_PER_STEP, 0),
+            b"Crypt" => (INPUT_BYTES_PER_STEP, 0),
+            _ => (INPUT_BYTES_PER_STEP, OUTPUT_BYTES_PER_STEP),
+        };
+        budget.steps(1 + data.len() as u64 / per_in)?;
         let out = match name.as_slice() {
             b"FlateDecode" | b"Fl" => predict(flate(&data, max, rsm_codec::Format::HttpDeflate)?, parms, max, budget)?,
             // Brotli: anadido a PDF 2.0 por ISO/TS 32001; mismos parametros que Flate.
@@ -80,13 +100,20 @@ pub fn decode(input: &[u8], chain: &[(Vec<u8>, Dict)], limits: &Limits, budget: 
             b"ASCII85Decode" | b"A85" => ascii85(&data, max)?,
             b"RunLengthDecode" | b"RL" => run_length(&data, max)?,
             // El cifrado se resuelve antes; `Crypt` con `Identity` no cambia nada.
-            b"Crypt" => data,
+            b"Crypt" => data.into_owned(),
             _ => return Err(Error::Unsupported("filtro desconocido")),
         };
+        if let Some(n) = (out.len() as u64).checked_div(per_out) {
+            budget.steps(n)?;
+        }
         budget.decoded(out.len())?;
-        data = out;
+        data = std::borrow::Cow::Owned(out);
     }
-    Ok(Decoded { data, image: None })
+    if let std::borrow::Cow::Borrowed(d) = data {
+        // Sin filtros: la copia.
+        budget.steps(1 + d.len() as u64 / INPUT_BYTES_PER_STEP)?;
+    }
+    Ok(Decoded { data: data.into_owned(), image: None })
 }
 
 /// Flate (`HttpDeflate`: zlib, o deflate sin envoltura si la cabecera no es de zlib) o Brotli.
@@ -183,27 +210,54 @@ fn lzw(data: &[u8], early: bool, max: usize) -> Result<Vec<u8>, Error> {
     }
 }
 
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
+/// Valor de cada byte en ASCIIHexDecode: 0 a 15 los digitos, `HEX_END` el `>` y `HEX_SKIP` lo
+/// demas (blancos y caracteres invalidos, que se saltan).
+const HEX_SKIP: u8 = 16;
+const HEX_END: u8 = 17;
+const HEX: [u8; 256] = {
+    let mut t = [HEX_SKIP; 256];
+    let mut i = 0;
+    while i < 10 {
+        t[b'0' as usize + i] = i as u8;
+        i += 1;
     }
-}
+    let mut i = 0;
+    while i < 6 {
+        t[b'a' as usize + i] = 10 + i as u8;
+        t[b'A' as usize + i] = 10 + i as u8;
+        i += 1;
+    }
+    t[b'>' as usize] = HEX_END;
+    t
+};
 
 /// ASCIIHexDecode: la salida nunca es mayor que la entrada.
 fn ascii_hex(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() / 2);
-    let mut hi = None;
-    for &b in data {
-        if b == b'>' {
-            break;
+    // Medio byte pendiente (en los 4 bits altos) o ninguno.
+    let mut hi: Option<u8> = None;
+    let mut rest = data;
+    'outer: loop {
+        // Pares de digitos seguidos: el caso comun, sin estado.
+        if hi.is_none() {
+            while let [a, b, tail @ ..] = rest {
+                let (x, y) = (HEX[*a as usize], HEX[*b as usize]);
+                if x >= 16 || y >= 16 {
+                    break;
+                }
+                out.push((x << 4) | y);
+                rest = tail;
+            }
         }
-        let Some(v) = hex_val(b) else { continue };
-        match hi.take() {
-            Some(h) => out.push((h << 4) | v),
-            None => hi = Some(v),
+        let Some((&b, tail)) = rest.split_first() else { break };
+        rest = tail;
+        match HEX[b as usize] {
+            HEX_END => break 'outer,
+            HEX_SKIP => {}
+            v => match hi.take() {
+                Some(h) => out.push((h << 4) | v),
+                None => hi = Some(v),
+            },
         }
     }
     if let Some(h) = hi {
@@ -438,6 +492,45 @@ mod tests {
         // Flate cortado: lo que se pudo.
         let z = rsm_codec::deflate::zlib_compress(&[7u8; 5000]);
         assert!(run(&z[..z.len() / 2], "<< /Filter /FlateDecode >>").is_ok());
+    }
+
+    #[test]
+    fn ascii_hex_skips_blanks_and_junk_and_pads_the_last_nibble() {
+        assert_eq!(ascii_hex(b"4a 4B\n\t6 c>7f"), b"JKl");
+        assert_eq!(ascii_hex(b"414"), b"A@");
+        assert_eq!(ascii_hex(b"4z1g4"), b"A@");
+        assert_eq!(ascii_hex(b">41"), b"");
+        assert_eq!(ascii_hex(b""), b"");
+        let all: Vec<u8> = (0..=255u8).collect();
+        let hex: String = all.iter().map(|b| format!("{b:02X} ")).collect();
+        assert_eq!(ascii_hex(hex.as_bytes()), all);
+    }
+
+    #[test]
+    fn every_filter_charges_the_input_it_reads() {
+        let l = Limits::default();
+        let n = 1 << 20;
+        let charged = |input: &[u8], chain: &[&[u8]]| {
+            let mut b = Budget::for_document(&l);
+            let chain: Vec<_> = chain.iter().map(|f| (f.to_vec(), Dict::default())).collect();
+            let _ = decode(input, &chain, &l, &mut b);
+            b.steps_total()
+        };
+        let blanks = vec![b' '; n];
+        let n = n as u64;
+        // Sin filtro (copiarlo) e imagenes que pasan sin decodificar.
+        assert!(charged(&blanks, &[]) >= n / INPUT_BYTES_PER_STEP);
+        assert!(charged(&blanks, &[b"DCTDecode"]) >= n / INPUT_BYTES_PER_STEP);
+        assert!(charged(&blanks, &[b"Crypt"]) >= n / INPUT_BYTES_PER_STEP);
+        // Blancos que decodifican a nada.
+        assert!(charged(&blanks, &[b"AHx"]) >= n / HEX_BYTES_PER_STEP);
+        assert!(charged(&blanks, &[b"A85"]) >= n / TEXT_BYTES_PER_STEP);
+        // Basura que no inflan.
+        assert!(charged(&vec![0xff; n as usize], &[b"FlateDecode"]) >= n / INPUT_BYTES_PER_STEP);
+        assert!(charged(&[1, b'a', b'b'].repeat(n as usize / 3), &[b"RunLengthDecode"]) >= n / TEXT_BYTES_PER_STEP);
+        // Lo que se infla, por su salida.
+        let z = rsm_codec::deflate::zlib_compress(&vec![0u8; n as usize]);
+        assert!(charged(&z, &[b"FlateDecode"]) >= n / OUTPUT_BYTES_PER_STEP);
     }
 
     #[test]

@@ -172,9 +172,10 @@ fn sensitive(name: &str) -> bool {
     SECRET_WORDS.iter().any(|w| n.contains(w))
 }
 
-/// Cabeceras cuyo valor es una URL: se registran sin los valores de su consulta.
+/// Cabeceras cuyo valor lleva URL (`Refresh: 0; url=...`, `Link: <...>; rel=...`): se
+/// registran sin credenciales, fragmento ni valores de su consulta.
 fn url_valued(name: &str) -> bool {
-    ["referer", "location", "content-location"].iter().any(|n| name.eq_ignore_ascii_case(n))
+    ["referer", "location", "content-location", "refresh", "link"].iter().any(|n| name.eq_ignore_ascii_case(n))
 }
 
 fn redact<'a>(it: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(String, String)> {
@@ -207,11 +208,12 @@ fn redact_query(text: &str) -> String {
 }
 
 fn redact_word(word: &str, out: &mut String) {
-    // Credenciales: entre `://` y el fin de la autoridad.
+    // Credenciales: entre `//` (con esquema o sin el) y el fin de la autoridad.
     let owned;
     let mut w = word;
-    if let Some(i) = w.find("://") {
-        let start = i + 3;
+    let before_query = w.find(['?', '#']).unwrap_or(w.len());
+    if let Some(i) = w[..before_query].find("//") {
+        let start = i + 2;
         let end = w[start..].find(['/', '?', '#']).map_or(w.len(), |e| start + e);
         if let Some(at) = w[start..end].rfind('@') {
             owned = format!("{}{}", &w[..start], &w[start + at + 1..]);
@@ -340,6 +342,9 @@ mod tests {
             r.append("X-Session-Id", "secreta-sesion");
             r.append("Location", "https://b.example/vuelta?code=secreta-code&state=secreto-estado#f");
             r.append("Content-Type", "text/html");
+            r.append("Content-Location", "/doc?sid=secreta-ubicacion");
+            r.append("Refresh", "0; url=https://c.example/r?t=secreto-refresco");
+            r.append("Link", "<//u:secreta-clave@d.example/f.css?v=secreta-version>; rel=preload");
             e.response_parts(302, Some("https://b.example/fin?ticket=secreto-ticket"), &r);
             e.finish();
         });
@@ -351,6 +356,9 @@ mod tests {
         assert!(text.contains("\"estado\":302"), "{text}");
         assert!(text.contains("vuelta?code=<redactado>&state=<redactado>#<redactado>"), "{text}");
         assert!(text.contains("\"url_final\":\"https://b.example/fin?ticket=<redactado>\""), "{text}");
+        assert!(text.contains("[\"content-location\",\"/doc?sid=<redactado>\"]"), "{text}");
+        assert!(text.contains("url=https://c.example/r?t=<redactado>"), "{text}");
+        assert!(text.contains("<//d.example/f.css?v=<redactado>"), "{text}");
     }
 
     #[test]
@@ -361,6 +369,9 @@ mod tests {
         assert_eq!(redact_query("https://usuario:CLAVE@a.example/x?y=1"), "https://a.example/x?y=<redactado>");
         assert_eq!(redact_query("https://usuario@a.example"), "https://a.example");
         assert_eq!(redact_query("https://a.example/@b"), "https://a.example/@b");
+        assert_eq!(redact_query("//usuario:CLAVE@a.example/x"), "//a.example/x");
+        assert_eq!(redact_query("<//usuario:CLAVE@a.example/x>;"), "<//a.example/x>;");
+        assert_eq!(redact_query("https://a.example/x?r=//u:CLAVE@b"), "https://a.example/x?r=<redactado>");
         assert_eq!(redact_query("sin consulta"), "sin consulta");
         assert_eq!(
             redact_query("marco 3 pedido por https://a.example/?id=7 https://b.example/?t=9"),

@@ -117,6 +117,7 @@ document: Page.media_box: [f64; 4]
 document: Page.resources: Option<Rc<Object>>,
 document: Page.rotate: i32
 document: const MAX_COPIED_KEYS: usize
+document: const MAX_STREAM_CACHE: usize
 document: struct Document
 document: struct Page
 error: Error::Context(&'static str)
@@ -132,6 +133,10 @@ filters: ImageCodec::Ccitt
 filters: ImageCodec::Dct
 filters: ImageCodec::Jbig2
 filters: ImageCodec::Jpx
+filters: const HEX_BYTES_PER_STEP: u64
+filters: const INPUT_BYTES_PER_STEP: u64
+filters: const OUTPUT_BYTES_PER_STEP: u64
+filters: const TEXT_BYTES_PER_STEP: u64
 filters: enum ImageCodec
 filters: fn decode(input: &[u8], chain: &[(Vec<u8>, Dict)], limits: &Limits, budget: &mut Budget) -> Result<Decoded, Error>
 filters: fn filter_chain(dict: &Dict, limits: &Limits) -> Result<Vec<(Vec<u8>, Dict)>, Error>
@@ -350,7 +355,6 @@ render: const LAYER_WEIGHT: f64
 render: const LIST_ITEM_BYTES: usize
 render: const MAX_ANNOTS: usize
 render: const MAX_DIRECT_FONTS: usize
-render: const MAX_FORM_CACHE: usize
 render: const MAX_ITEMS: usize
 render: const MAX_MASK_PIXELS: u64
 render: const MAX_OPEN: usize

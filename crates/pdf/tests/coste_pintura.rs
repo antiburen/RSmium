@@ -179,8 +179,9 @@ fn distinct_images_are_charged_for_the_recorder_search() {
     let n = 4000u64;
     let one = steps("q 0.01 0 0 0.01 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID x EI Q\n", "", &[], &[], 1.0);
     let all = steps(&"q 0.01 0 0 0.01 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID x EI Q\n".repeat(n as usize), "", &[], &[], 1.0);
-    // Cada grabacion cobra las anteriores entre 16, redondeando hacia abajo.
-    assert!(all >= n * one + n * (n - 16) / 2 / 16, "{all} {one}");
+    // Cada grabacion cobra las anteriores entre 16, redondeando hacia abajo. `one` lleva ademas
+    // leer su contenido comprimido (unos pasos), que repetido se comprime casi a nada.
+    assert!(all >= n * (one - 8) + n * (n - 16) / 2 / 16, "{all} {one}");
 }
 
 #[test]
@@ -259,4 +260,124 @@ fn shadings_are_charged_to_analyze_and_paint() {
     // En toda la pagina: el color de cada pixel.
     let n = steps(&"/S sh\n".repeat(100), sh, &[], &[], 4.0);
     assert!(n >= 100 * (1 + 5) * (400 * 400) as u64 / AREA_PER_STEP as u64, "{n}");
+}
+
+#[test]
+fn stroke_bodies_are_charged_by_length_and_width() {
+    // Lejos de la pagina no hay caja que pintar, pero el trazo se ensancha entero: 99 000 px de
+    // largo por 10 de ancho.
+    let n = steps(&"10 w 0 -1000 m 0 -100000 l S\n".repeat(10), "", &[], &[], 1.0);
+    assert!(n >= 10 * 99_000 * 10 / AREA_PER_STEP as u64, "{n}");
+}
+
+#[test]
+fn do_is_charged_even_without_an_object() {
+    let n = steps(&"/X Do\n".repeat(1000), "", &[], &[], 1.0);
+    assert!(n >= 1000 * (256 + 40), "{n}");
+}
+
+#[test]
+fn glyph_outline_points_are_charged() {
+    // La misma fuente, fuera de la pagina: el cuadrado 'A' (4 puntos y 4 lados) y el triangulo
+    // 'B' (3 y 3). Cada glifo cobra sus puntos y, al rellenar, dos pasos por lado: 1 + 2 mas por 'A'.
+    let font = |c: &str| {
+        let text = format!("BT /F 12 Tf -500 -500 Td ({}) Tj ET", c.repeat(10_000));
+        steps(
+            &text,
+            "/Font << /F 10 0 R >>",
+            &[
+                (10, "<< /Type /Font /Subtype /TrueType /BaseFont /T /FirstChar 65 /LastChar 66 /Widths [600 600] /FontDescriptor 11 0 R >>".into()),
+                (11, "<< /Type /FontDescriptor /FontName /T /Flags 32 /FontFile2 12 0 R >>".into()),
+            ],
+            &[(12, String::new(), common::fonts::truetype())],
+            1.0,
+        )
+    };
+    let (a, b) = (font("A"), font("B"));
+    assert!(a >= b + 10_000 * 3, "{a} {b}");
+}
+
+/// Stream de `blank` blancos y `body` en hexadecimal (ASCIIHexDecode).
+fn hex_blanks(blank: usize, body: &[u8]) -> Vec<u8> {
+    let mut v = vec![b' '; blank];
+    for b in body {
+        v.extend(format!("{b:02x}").bytes());
+    }
+    v.push(b'>');
+    v
+}
+
+#[test]
+fn filters_are_charged_by_their_input() {
+    // Un formulario de 4 MB de blancos que no pinta nada: se cobra lo que se lee.
+    let n = steps(
+        "/X Do",
+        "/XObject << /X 10 0 R >>",
+        &[],
+        &[(10, "/Subtype /Form /BBox [0 0 1 1] /Filter /ASCIIHexDecode".into(), hex_blanks(4 << 20, b""))],
+        1.0,
+    );
+    assert!(n >= (4 << 20) / rsm_pdf::filters::HEX_BYTES_PER_STEP, "{n}");
+    // Sin filtro, copiarlo.
+    let n = steps("/X Do", "/XObject << /X 10 0 R >>", &[], &[(10, "/Subtype /Form /BBox [0 0 1 1]".into(), vec![b' '; 16 << 20])], 1.0);
+    assert!(n >= (16 << 20) / rsm_pdf::filters::INPUT_BYTES_PER_STEP, "{n}");
+    // Flate: su salida.
+    let n =
+        steps("/X Do", "/XObject << /X 10 0 R >>", &[], &[(10, "/Subtype /Form /BBox [0 0 1 1] /Filter /FlateDecode".into(), z(&vec![b' '; 16 << 20]))], 1.0);
+    assert!(n >= (16 << 20) / rsm_pdf::filters::OUTPUT_BYTES_PER_STEP, "{n}");
+}
+
+#[test]
+fn streams_used_again_in_a_page_are_decoded_once() {
+    let big = 2 << 20;
+    let once = big as u64 / rsm_pdf::filters::HEX_BYTES_PER_STEP;
+    // Glifo de Type3 doscientas veces.
+    let t3 = |glyphs: usize| {
+        steps(
+            &format!("BT /T 12 Tf 10 10 Td ({}) Tj ET", "a".repeat(glyphs)),
+            "/Font << /T 10 0 R >>",
+            &[(10, "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 11 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] >>".into())],
+            &[(11, "/Filter /ASCIIHexDecode".into(), hex_blanks(big, b"0 0 m 1 1 l S"))],
+            1.0,
+        )
+    };
+    let (one, many) = (t3(1), t3(200));
+    assert!(one >= once, "{one}");
+    assert!(many < one + once, "{one} {many}");
+    // Celda de patron doscientas veces.
+    let cell = |fills: usize| {
+        steps(
+            &"/Pattern cs /P scn 0 0 10 10 re f\n".repeat(fills),
+            "/Pattern << /P 10 0 R >>",
+            &[],
+            &[(
+                10,
+                "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Filter /ASCIIHexDecode".into(),
+                hex_blanks(big, b"0 0 5 5 re f"),
+            )],
+            1.0,
+        )
+    };
+    let (one, many) = (cell(1), cell(200));
+    assert!(many < one + once, "{one} {many}");
+    // Tabla de un Indexed en un stream, con un `cs` doscientas veces.
+    let table: Vec<u8> = (0..768).map(|i| i as u8).collect();
+    let idx = |uses: usize| {
+        steps(
+            &"/C cs 3 sc 0 0 1 1 re f\n".repeat(uses),
+            "/ColorSpace << /C [/Indexed /DeviceRGB 255 10 0 R] >>",
+            &[],
+            &[(10, "/Filter /ASCIIHexDecode".into(), hex_blanks(big, &table))],
+            1.0,
+        )
+    };
+    let (one, many) = (idx(1), idx(200));
+    assert!(many < one + once, "{one} {many}");
+}
+
+#[test]
+fn resource_categories_are_charged_by_the_resources_they_skip() {
+    let junk: String = (0..100_000).map(|i| format!("/J{i} 0 ")).collect();
+    let n = steps(&"/G gs\n".repeat(10), &format!("{junk} /ExtGState << /G << /LW 1 >> >>"), &[], &[], 1.0);
+    assert!(n >= 10 * 100_000 * render::RESOURCE_ENTRY_STEPS, "{n}");
 }

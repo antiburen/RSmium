@@ -401,8 +401,10 @@ fn font_programs_are_capped() {
     assert_eq!(fills(&render(truetype_page(&padded_truetype(1000), text, false))), 1);
     let r = render(truetype_page(&padded_truetype(max + 1), text, false));
     assert_eq!(fills(&r), 0);
-    // No se analiza: se cobra solo decodificarlo.
-    assert!(r.work.0 < (max / 64) as u64, "{:?}", r.work);
+    // No se analiza: se cobra solo decodificarlo (lo que infla Flate) y poco mas.
+    let inflate = (max / 4) as u64;
+    assert_eq!(rsm_pdf::filters::OUTPUT_BYTES_PER_STEP, 4);
+    assert!(r.work.0 < inflate + (max / 64) as u64, "{:?}", r.work);
 }
 
 #[test]
@@ -411,8 +413,9 @@ fn direct_fonts_load_once() {
     let r = render(truetype_page(&prog, &b"BT /F 10 Tf ET\n".repeat(100), true));
     assert!(r.error.is_none(), "{:?}", r.error);
     assert!(r.work.1 < 3 * (64 << 10), "{:?}", r.work);
-    // Ni el diccionario: cien `Tf` cuestan como una carga.
-    assert!(r.work.0 < 10 * rsm_pdf::render::FONT_STEPS, "{:?}", r.work);
+    // Ni el diccionario: cien `Tf` cuestan como una carga (y sus operadores).
+    let one = render(truetype_page(&prog, b"BT /F 10 Tf ET\n", true));
+    assert!(r.work.0 < one.work.0 + 99 * rsm_pdf::render::FONT_STEPS / 8, "{:?} {:?}", r.work, one.work);
 }
 
 #[test]
@@ -918,9 +921,10 @@ fn wide_devicen_pixels_are_charged() {
     let r = render(cheap_devicen(32, 256));
     assert!(r.error.is_none(), "{:?}", r.error);
     assert!(r.work.0 >= 256 * 256 * (px + 8), "{:?}", r.work);
-    // Con cuatro, no.
+    // Con cuatro, no (mas inflar sus muestras).
     let r = render(cheap_devicen(4, 512));
-    assert!(r.work.0 < 512 * 512 * px + 512 * 512 / 4, "{:?}", r.work);
+    let inflate = 512 * 512 * 4 / rsm_pdf::filters::OUTPUT_BYTES_PER_STEP;
+    assert!(r.work.0 < 512 * 512 * px + inflate + 512 * 512 / 4, "{:?}", r.work);
 }
 
 #[test]

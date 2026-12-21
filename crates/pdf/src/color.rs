@@ -119,7 +119,7 @@ impl ColorSpace {
                         let hival = arg(2)?.as_int().unwrap_or(0).clamp(0, 255) as usize;
                         let lookup = match arg(3)? {
                             Object::Str(s) => s,
-                            Object::Stream(s) => doc.stream_bytes(&s)?,
+                            Object::Stream(s) => doc.shared_stream_bytes(&s)?.to_vec(),
                             _ => Vec::new(),
                         };
                         doc.budget().steps(lookup.len() as u64 / 2)?;
