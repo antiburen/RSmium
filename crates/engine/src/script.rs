@@ -679,8 +679,9 @@ impl w::Host for Bridge {
     fn media_matches(&mut self, query: &str) -> bool {
         self.view(false, |v, _| MediaList::parse_str(query).matches(v.styles.device()))
     }
-    fn style_sheets(&mut self, _doc: &Document) -> Vec<w::SheetInfo> {
+    fn style_sheets(&mut self, doc: &Document) -> Vec<w::SheetInfo> {
         self.view(Vec::new(), |v, _| {
+            v.install_pending_styles(doc);
             let list = v.slots.iter().enumerate().filter(|(_, s)| s.id.is_some());
             list.map(|(i, s)| w::SheetInfo {
                 id: i as u64,
@@ -1028,7 +1029,7 @@ impl w::Host for Bridge {
     }
     fn resource_element_changed(&mut self, doc: &Document, node: NodeId) {
         if doc.element(node).is_some_and(|e| e.is_html("style")) {
-            self.view((), |v, _| v.install_style(doc, node));
+            self.view((), |v, _| v.style_changed(doc, node));
         }
         let mut q = self.q.borrow_mut();
         if q.resources.len() < MAX_QUEUED {

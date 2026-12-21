@@ -379,6 +379,24 @@ fn open_connections_block_back_forward_cache() {
     assert!(!w.blocks_back_forward_cache(), "sin conexiones");
 }
 
+/// Con una conexion abierta, las tareas que no tocan IndexedDB no le preguntan si esta ocupado
+/// (era una llamada a JavaScript tras cada tarea: un 5 % del JS al cargar AliExpress).
+#[test]
+fn unrelated_tasks_do_not_ask_indexeddb_if_busy() {
+    let (mut w, sh) = window_with("<!DOCTYPE html><body>", WindowOptions { url: format!("{ORIGIN}/a.html"), ..Default::default() });
+    let mut br = Browser::new();
+    js(&mut w, "self.done = false; const r = indexedDB.open('ocupada'); r.onsuccess = () => { self.db = r.result; self.done = true; };");
+    pump(&mut w, &sh, &mut br, finished);
+    js(&mut w, "self.n = 0; for (let i = 0; i < 500; i++) setTimeout(() => n++, 0);");
+    let before = w.runtime().js_entries();
+    w.run_tasks(500);
+    let entries = w.runtime().js_entries() - before;
+    assert_eq!(js(&mut w, "String(n)"), "500");
+    // Una entrada por temporizador; antes, otra mas por tarea para preguntar a IndexedDB.
+    assert!(entries < 700, "{entries} entradas en JS para 500 temporizadores");
+    assert!(w.blocks_back_forward_cache(), "sigue abierta");
+}
+
 /// Una respuesta que no cabe en el heap al reconstruirla: la peticion se rechaza con
 /// `UnknownError` en vez de quedarse pendiente.
 #[test]

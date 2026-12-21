@@ -315,11 +315,16 @@ pub(crate) struct View {
     style_pending: bool,
     /// Pasadas de layout hechas (para pruebas y diagnostico).
     pub layout_passes: u64,
+    /// Veces que se leyo de nuevo la hoja de un `<style>` que cambio un script.
+    pub style_installs: u64,
     /// Ya hubo una pasada completa: los avisos del DOM sirven de algo.
     laid_out: bool,
     check_fonts: bool,
     /// Caras creadas con `new FontFace(...)`; `true` si estan en `document.fonts`.
     script_faces: Vec<(Rc<rsm_css::FontFaceRule>, bool)>,
+    /// `<style>` cuyo texto cambio un script y aun no se ha vuelto a leer: se leen al hacer falta
+    /// (estilos, layout, `document.styleSheets`), no en cada nodo de texto que se anade.
+    pending_styles: Vec<NodeId>,
     /// Clave opaca de cada cara que han visto los scripts (un contador, nunca una direccion).
     face_keys: Vec<(std::rc::Weak<rsm_css::FontFaceRule>, u32)>,
     next_face_key: u32,
@@ -400,9 +405,11 @@ impl View {
             relayout: true,
             style_pending: false,
             layout_passes: 0,
+            style_installs: 0,
             laid_out: false,
             check_fonts: true,
             script_faces: Vec::new(),
+            pending_styles: Vec::new(),
             face_keys: Vec::new(),
             next_face_key: 0,
             script_flush: false,
@@ -680,8 +687,31 @@ impl View {
     /// La hoja de un `<style>` que un script acaba de insertar o cambiar existe en el acto:
     /// el propio script puede pedir `sheet` y anadirle reglas. Las que importan otras hojas
     /// siguen el camino normal, que sabe esperarlas.
+    /// Apunta que el texto de un `<style>` cambio. Leerlo en cada cambio hacia cuadratico anadir
+    /// sus reglas nodo a nodo; Chrome tambien espera a que se necesite la hoja.
+    pub fn style_changed(&mut self, doc: &Document, n: NodeId) {
+        if self.pending_styles.last() != Some(&n) {
+            self.pending_styles.push(n);
+        }
+        if self.pending_styles.len() > 4096 {
+            self.install_pending_styles(doc);
+        }
+    }
+    /// Lee los `<style>` pendientes, cada uno una vez.
+    pub fn install_pending_styles(&mut self, doc: &Document) {
+        if self.pending_styles.is_empty() {
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        for n in std::mem::take(&mut self.pending_styles) {
+            if seen.insert(n) && doc.get(n).is_some() {
+                self.install_style(doc, n);
+            }
+        }
+    }
     pub fn install_style(&mut self, doc: &Document, n: NodeId) {
         let Some((text, media, sum)) = Self::style_source(doc, n) else { return };
+        self.style_installs += 1;
         let base = self.shared.base.borrow().as_str().to_string();
         let mut sheet = rsm_css::StyleSheet::parse(&crate::svg::preprocess(&text), Self::parse_options(doc, &base));
         if !sheet.pending_imports().is_empty() || self.slots.iter().any(|s| s.owner == Some(n) && s.loading) {
@@ -701,7 +731,8 @@ impl View {
         self.sheets_changed();
     }
     /// La hoja de un `<style>` ya corresponde a su contenido actual.
-    pub fn style_is_current(&self, doc: &Document, n: NodeId) -> bool {
+    pub fn style_is_current(&mut self, doc: &Document, n: NodeId) -> bool {
+        self.install_pending_styles(doc);
         let Some(s) = self.slots.iter().rev().find(|s| s.owner == Some(n)) else { return false };
         s.source.is_some() && s.source == Self::style_source(doc, n).map(|x| x.2)
     }
@@ -829,6 +860,7 @@ impl View {
 
     /// Pone al dia estilos y layout. Es barato si no hay nada pendiente.
     pub fn flush(&mut self, doc: &Document, now: Instant) {
+        self.install_pending_styles(doc);
         self.root = doc.document_element();
         self.sync_shadow(doc);
         let mut change = self.restyle_step(doc, now);

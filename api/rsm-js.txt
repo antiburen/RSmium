@@ -68,7 +68,10 @@ Runtime:: fn host_slot(&mut self, o: Value, key: Value) -> Value
 Runtime:: fn interrupt_handle(&self) -> InterruptHandle
 Runtime:: fn is_array_value(&self, v: Value) -> bool
 Runtime:: fn is_wasm_memory_buffer(&self, v: Value) -> bool
+Runtime:: fn js_entries(&self) -> u64
 Runtime:: fn js_profile_report(&mut self, top: usize) -> String
+Runtime:: fn js_profiling(&self) -> bool
+Runtime:: fn label_next_host_call(&mut self, place: String)
 Runtime:: fn lend_more(&mut self, loans: &mut WasmLoans, v: Value) -> Option<usize>
 Runtime:: fn limits(&self) -> &Limits
 Runtime:: fn link_module(&mut self, module: ModuleId) -> Result<(), JsError>

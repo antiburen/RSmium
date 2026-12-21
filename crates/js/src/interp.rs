@@ -425,7 +425,7 @@ impl Runtime {
     pub(crate) fn run(&mut self, stop: usize) -> Res<Value> {
         self.runs += 1;
         if self.prof.is_some() {
-            self.prof_host_charge();
+            self.prof_host_charge_at(stop);
         }
         let tmp_base = self.tmp.len();
         'frames: loop {

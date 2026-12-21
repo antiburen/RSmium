@@ -1150,6 +1150,21 @@ fn text_children_update_style_and_script_contents() {
     );
 }
 
+/// Anadir reglas a un `<style>` nodo a nodo no vuelve a leer la hoja en cada uno (era cuadratico):
+/// se lee cuando hace falta.
+#[test]
+fn style_text_nodes_are_read_once_when_needed() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><p id=p class=c999>x</p>");
+    let before = t.page.style_installs();
+    assert_eq!(
+        t.js("var s = document.createElement('style'); document.head.append(s); for (let i = 0; i < 2000; i++) s.append(document.createTextNode('.c' + i + '{color:rgb(0, 0, ' + (i % 256) + ')}')); [s.sheet.cssRules.length, getComputedStyle(p).color].join()"),
+        "2000,rgb(0, 0, 231)"
+    );
+    let n = t.page.style_installs() - before;
+    assert!(n <= 3, "{n} lecturas de la hoja");
+}
+
 /// Un `<script>` vacio que puso el parser tambien se ejecuta al recibir texto por el DOM, como en
 /// Chrome.
 #[test]

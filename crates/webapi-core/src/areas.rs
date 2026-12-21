@@ -140,6 +140,9 @@ pub struct IdbState {
     pub installed: Cell<bool>,
     /// Tiene conexiones abiertas o peticiones en curso (al final de la ultima tarea).
     pub busy: Cell<bool>,
+    /// En esta tarea el JavaScript de IndexedDB mando algo, pidio despertar o recibio respuestas:
+    /// solo entonces puede cambiar `busy` (mirarlo tras cada tarea costaba una llamada a JS).
+    pub activity: Cell<bool>,
     /// La corriente de entrada se rompio: el navegador no habla bien; se deja de escuchar.
     pub broken: Cell<bool>,
 }
