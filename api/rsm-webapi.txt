@@ -1,6 +1,7 @@
 # Interfaz publica de rsm-webapi (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 Window:: fn add_csp(&mut self, header: &str)
 Window:: fn add_csp_report_only(&mut self, header: &str)
+Window:: fn age_user_activation(&mut self, ago: std::time::Duration)
 Window:: fn before_unload(&mut self) -> bool
 Window:: fn before_unload_within(&mut self, budget: Duration) -> bool
 Window:: fn blocking_script_ready(&self) -> bool

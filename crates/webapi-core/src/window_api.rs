@@ -184,7 +184,7 @@ pub fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &
         let _ = rt;
         return Ok(());
     }
-    let user_gesture = cx.page.borrow().user_activation;
+    let user_gesture = crate::page::transient_activation(cx);
     cx.host().navigate(NavigationRequest {
         url: url.as_str().to_string(),
         method: "GET".into(),
@@ -539,7 +539,8 @@ pub(crate) fn navigator_common(c: Cls) -> Cls {
         .getter("appCodeName", |_, rt, _| sv(rt, "Mozilla"))
         .getter("product", |_, rt, _| sv(rt, "Gecko"))
         .getter("productSub", |_, rt, _| sv(rt, "20030107"))
-        .getter("vendor", |_, rt, _| sv(rt, ""))
+        // El de los navegadores Chromium (Chrome, Edge, Opera...) cuando se anuncia su agente.
+        .getter("vendor", |_, rt, _| sv(rt, if user_agent().contains(" Chrome/") { "Google Inc." } else { "" }))
         .getter("vendorSub", |_, rt, _| sv(rt, ""))
         .getter("platform", |_, rt, _| sv(rt, "Win32"))
         .getter("language", move |cx, rt, _| {
@@ -634,7 +635,15 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("mimeTypes", |cx, rt, _| plain(cx, rt, "MimeTypeArray", "mimeTypes"))
         .getter("permissions", |cx, rt, _| plain(cx, rt, "Permissions", "permissions"))
         .method("javaEnabled", 0, |_, _, _| boolean(false))
+        .getter("userActivation", |cx, rt, _| plain(cx, rt, "UserActivation", "userActivation"))
         .obj(rt, reg);
+    Cls::new(cx, "UserActivation")
+        .getter("hasBeenActive", |cx, _, _| boolean(cx.page.borrow().has_been_active))
+        .getter("isActive", |cx, _, _| boolean(crate::page::transient_activation(cx)))
+        .obj(rt, reg);
+    // `locationbar`, `menubar`... de la ventana: visibles, porque RSmium abre toda ventana nueva
+    // (tambien las que pide un `window.open` con medidas) como ventana normal, con sus barras.
+    Cls::new(cx, "BarProp").getter("visible", |_, _, _| boolean(true)).obj(rt, reg);
     for name in ["PluginArray", "MimeTypeArray"] {
         let c = Cls::new(cx, name)
             .getter("length", |_, _, _| num(0.0))
@@ -800,6 +809,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     (crate::areas::areas().wasm_register)(cx, rt, reg)?;
     (crate::areas::areas().uadata_register)(cx, rt, reg)?;
     (crate::areas::areas().permissions_register)(cx, rt, reg)?;
+    (crate::areas::areas().trusted_register)(cx, rt, reg)?;
     Cls::new(cx, "Crypto")
         .method("getRandomValues", 1, get_random_values)
         .method("randomUUID", 0, random_uuid)
@@ -943,7 +953,14 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .getter("screen", win_obj("Screen", "screen"))
         .getter("performance", win_obj("Performance", "performance"))
         .getter("crypto", win_obj("Crypto", "crypto"))
+        .getter("trustedTypes", |cx, rt, call| (crate::areas::areas().trusted_types)(cx, rt, call))
         .getter("console", win_obj("Console", "console"))
+        .getter("locationbar", win_obj("BarProp", "locationbar"))
+        .getter("menubar", win_obj("BarProp", "menubar"))
+        .getter("personalbar", win_obj("BarProp", "personalbar"))
+        .getter("scrollbars", win_obj("BarProp", "scrollbars"))
+        .getter("statusbar", win_obj("BarProp", "statusbar"))
+        .getter("toolbar", win_obj("BarProp", "toolbar"))
         .getter("isSecureContext", |cx, _, _| boolean(crate::page::secure_context(cx)))
         .getter("crossOriginIsolated", |_, _, _| boolean(false))
         .getter("origin", |cx, rt, _| {
@@ -982,6 +999,8 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             let u = if url.is_empty() { Url::parse("about:blank").ok() } else { crate::page::resolve(cx, &url) };
             let Some(u) = u else { return Err(dom_err(cx, rt, "SyntaxError", &format!("Unable to open a window with invalid URL '{url}'."))) };
             navigate_to(cx, rt, u, false, &target)?;
+            // Abrir una ventana gasta la activacion: otra llamada ya no cuenta como gesto (Chrome).
+            crate::page::consume_activation(cx);
             // Sin acceso a la otra ventana (como con `noopener`).
             Ok(Value::NULL)
         })

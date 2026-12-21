@@ -37,6 +37,9 @@ pub struct Areas {
     pub uadata_register: Register,
     /// `Permissions` y `PermissionStatus` (`navigator.permissions`).
     pub permissions_register: Register,
+    /// Trusted Types: sus clases y el getter `trustedTypes` de la ventana.
+    pub trusted_register: Register,
+    pub trusted_types: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
     /// `getContext('webgl' | 'webgl2')` de un `<canvas>` (con su nodo) o de un `OffscreenCanvas`.
     pub webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult,
     /// Imagen actual de un lienzo con contexto WebGL, si lo tiene.
@@ -72,8 +75,8 @@ pub struct Areas {
     pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     /// Empieza una peticion que tendra su entrada de Resource Timing (URL y `initiatorType`).
     pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>,
-    /// `securitypolicyviolation`: directiva, lo negado, la politica y si es de solo aviso.
-    pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, bool) -> Res<()>,
+    /// `securitypolicyviolation`: directiva, lo negado, la politica, la muestra y si es de solo aviso.
+    pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>,
 }
 
 static AREAS: OnceLock<Areas> = OnceLock::new();
@@ -102,6 +105,8 @@ static SIN_AREAS: Areas = Areas {
     wasm_register: |_, _, _| Ok(()),
     uadata_register: |_, _, _| Ok(()),
     permissions_register: |_, _, _| Ok(()),
+    trusted_register: |_, _, _| Ok(()),
+    trusted_types: |_, _, _| Ok(Value::UNDEFINED),
     webgl_context: |_, _, _, _, _, _, _, _| Ok(Value::NULL),
     webgl_snapshot: |_, _, _| Ok(None),
     webgl_is_global: |_| false,
@@ -123,7 +128,7 @@ static SIN_AREAS: Areas = Areas {
     perf_register_observers: |_, _, _| Ok(()),
     perf_install: |_, _| Ok(()),
     perf_request: |_, _, _, _, _| Ok(()),
-    csp_violation: |_, _, _, _, _, _| Ok(()),
+    csp_violation: |_, _, _, _, _, _, _| Ok(()),
 };
 
 // ---- estado de las areas que guarda el nucleo ----

@@ -109,6 +109,7 @@ const FORWARD: &Text
 const FRAME_BLOCKED: &Text
 const FRAME_CRASHED: &Text
 const FRAME_HUNG: &Text
+const FRAME_HUNG_CLOSED: &Text
 const FRAME_LIMIT: &Text
 const GO_BACK: &Text
 const HANG_KILL: &Text

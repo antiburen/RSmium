@@ -12,11 +12,19 @@ pub use rsm_webapi_host::csp::{CONNECT, SCRIPT};
 /// Comprueba algo con las politicas de la pagina (`ok` dice si una politica lo admite) y avisa
 /// de cada una que lo niega. `directive`: la que se nombra en el aviso; `blocked`: lo negado
 /// (`blockedURI`). Devuelve si se permite: solo bloquean las politicas que no son de solo aviso.
-pub(crate) fn check(cx: &Cx, directive: &'static str, blocked: &str, ok: impl FnMut(&Policy) -> bool) -> bool {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn check(cx: &Cx, directive: &'static str, blocked: &str, ok: impl FnMut(&Policy) -> bool) -> bool {
+    check_sample(cx, directive, blocked, "", ok)
+}
+
+/// Como [`check`], con la muestra (`sample`) que lleva el aviso: p. ej. el nombre de la politica de
+/// Trusted Types negada.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn check_sample(cx: &Cx, directive: &'static str, blocked: &str, sample: &str, ok: impl FnMut(&Policy) -> bool) -> bool {
     let policies = cx.page.borrow().scripts.policies.clone();
     let verdict = rsm_webapi_host::csp::evaluate(&policies, ok);
     for p in &verdict.violated {
-        report(cx, directive, blocked.to_string(), p);
+        report_sample(cx, directive, blocked.to_string(), sample, p);
     }
     verdict.allowed
 }
@@ -84,13 +92,27 @@ pub(crate) fn report_blocked_as(cx: &Cx, blocked: &str, directive: &'static str,
 /// Aviso de lo que niega una politica: en la consola y, en una tarea, el evento
 /// `securitypolicyviolation` en el documento (o en el global de un worker).
 pub(crate) fn report(cx: &Cx, directive: &'static str, blocked: String, policy: &Policy) {
-    report_raw(cx, directive.to_string(), blocked, policy.text().to_string(), policy.disposition() == Disposition::Report);
+    report_sample(cx, directive, blocked, "", policy);
+}
+
+fn report_sample(cx: &Cx, directive: &'static str, blocked: String, sample: &str, policy: &Policy) {
+    let report_only = policy.disposition() == Disposition::Report;
+    // La muestra se queda en sus primeros 40 caracteres, como en Chrome.
+    let sample = sample.chars().take(40).collect();
+    report_with(cx, directive.to_string(), blocked, policy.text().to_string(), sample, report_only);
 }
 
 /// Como [`report`], con los datos sueltos (lo que comprueba el motor con sus propias copias de
 /// las politicas).
 #[doc(hidden)] // interno de rsm-webapi
 pub fn report_raw(cx: &Cx, directive: String, blocked: String, original: String, report_only: bool) {
+    report_with(cx, directive, blocked, original, String::new(), report_only);
+}
+
+fn report_with(cx: &Cx, directive: String, blocked: String, original: String, sample: String, report_only: bool) {
     cx.console(crate::host::ConsoleLevel::Error, &rsm_webapi_host::csp::violation_message(&directive, &blocked, report_only));
-    crate::eventloop::queue_task(cx, Box::new(move |cx, rt| (crate::areas::areas().csp_violation)(cx, rt, &directive, &blocked, &original, report_only)));
+    crate::eventloop::queue_task(
+        cx,
+        Box::new(move |cx, rt| (crate::areas::areas().csp_violation)(cx, rt, &directive, &blocked, &original, &sample, report_only)),
+    );
 }

@@ -152,6 +152,10 @@ pub const FRAME_LIMIT: &Text = &Text::new(
 );
 pub const FRAME_CRASHED: &Text =
     &Text::new("El proceso de un marco terminó de forma inesperada; el marco queda vacío", "A frame's process ended unexpectedly; the frame is left empty");
+pub const FRAME_HUNG_CLOSED: &Text = &Text::new(
+    "El proceso de un marco dejó de responder y se cerró; el marco queda vacío",
+    "A frame's process stopped responding and was closed; the frame is left empty",
+);
 pub const FRAME_HUNG: &Text = &Text::new("marco que no responde", "unresponsive frame");
 pub const NAV_BLOCKED_FRAME: &Text = &Text::new("Navegación bloqueada", "Navigation blocked");
 
@@ -502,6 +506,7 @@ pub const ALL: &[(&str, &Text)] = &[
     ("FRAME_BLOCKED", FRAME_BLOCKED),
     ("FRAME_LIMIT", FRAME_LIMIT),
     ("FRAME_CRASHED", FRAME_CRASHED),
+    ("FRAME_HUNG_CLOSED", FRAME_HUNG_CLOSED),
     ("FRAME_HUNG", FRAME_HUNG),
     ("NAV_BLOCKED_FRAME", NAV_BLOCKED_FRAME),
     ("NEW_TAB", NEW_TAB),
@@ -946,9 +951,10 @@ pub fn bytes(n: u64) -> String {
 /// Por que se quedo vacio un marco cuyo proceso termino: el codigo de salida (en hexadecimal si es
 /// una excepcion de Windows), que no responde o que se quedo sin memoria.
 pub fn frame_lost(code: Option<u32>, hung: bool, out_of_memory: bool) -> String {
-    let (es, en) = if hung {
-        ("dejó de responder y se terminó".to_string(), "stopped responding and was ended".to_string())
-    } else if out_of_memory {
+    if hung {
+        return FRAME_HUNG_CLOSED.to_string();
+    }
+    let (es, en) = if out_of_memory {
         ("se quedó sin memoria".to_string(), "ran out of memory".to_string())
     } else {
         let c = code.map(|c| if c >= 0xC000_0000 { format!("0x{c:08X}") } else { c.to_string() });

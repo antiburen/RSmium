@@ -394,6 +394,11 @@ pub(crate) struct RendererHost {
     hung: bool,
     quota: MessageQuota,
     background: Option<bool>,
+    /// Estaba en segundo plano, no respondio a tiempo y se le devolvio la prioridad normal: hasta
+    /// que responda (Hello o Pong) no vuelve a segundo plano ni tiene otro plazo.
+    boosted: bool,
+    /// Veces que se le devolvio la prioridad normal por no responder en segundo plano.
+    restores: u32,
     font_requests: u32,
     fetches: usize,
     /// Sin paginas: termina al contestar al `Ping` de `retire_seq`, que va tras el ultimo
@@ -678,6 +683,8 @@ impl Processes {
                 hung: false,
                 quota: MessageQuota::new(now, self.cfg.message_burst),
                 background: None,
+                boosted: false,
+                restores: 0,
                 font_requests: 0,
                 fetches: 0,
                 retiring: None,
@@ -733,11 +740,12 @@ impl Processes {
         }
         let p = &self.pages[&page];
         let m = ToRenderer::CreatePage { page, width: p.width, height: p.height, scale: p.scale, zoom: p.zoom, visible: p.visible };
+        // La prioridad que le toca, antes de que el proceso empiece a trabajar en la pagina.
+        self.update_priority(host);
         self.send(host, m);
         if o.visible {
             self.make_surface(page);
         }
-        self.update_priority(host);
         Ok(page)
     }
 
@@ -833,6 +841,7 @@ impl Processes {
     fn update_priority(&mut self, host: u32) {
         let visible = self.pages.values().any(|p| p.host == host && p.visible);
         if let Some(h) = self.hosts.get_mut(&host)
+            && !h.boosted
             && h.background != Some(!visible)
         {
             h.background = Some(!visible);
@@ -1138,6 +1147,21 @@ impl Processes {
         v
     }
 
+    /// Veces que el vigilante devolvio la prioridad normal al proceso de `page` (pruebas).
+    pub fn priority_restores(&self, page: PageId) -> u32 {
+        self.pages.get(&page).and_then(|p| self.hosts.get(&p.host)).map_or(0, |h| h.restores)
+    }
+
+    /// Si el proceso de `page` esta en segundo plano, segun el navegador (pruebas).
+    pub fn page_in_background(&self, page: PageId) -> Option<bool> {
+        self.pages.get(&page).and_then(|p| self.hosts.get(&p.host)).and_then(|h| h.background)
+    }
+
+    /// Si el proceso de `page` tiene la prioridad devuelta y aun no ha respondido (pruebas).
+    pub fn priority_boosted(&self, page: PageId) -> bool {
+        self.pages.get(&page).and_then(|p| self.hosts.get(&p.host)).is_some_and(|h| h.boosted)
+    }
+
     /// Renderers con paginas: los que se retiran tras cerrar la ultima no cuentan.
     pub fn process_count(&self) -> usize {
         self.hosts.values().filter(|h| h.retiring.is_none()).count()
@@ -1266,15 +1290,36 @@ impl Processes {
         }
         let mut hung_change: Vec<(u32, bool)> = Vec::new();
         for (&id, h) in self.hosts.iter_mut() {
+            // Sin Hello (arrancando) o sin respuesta al ultimo Ping dentro del plazo.
+            let late = if h.hello {
+                h.ping.is_some_and(|(_, sent)| now.duration_since(sent) > self.cfg.hang_timeout)
+            } else {
+                now.duration_since(h.last_ping) > self.cfg.hang_timeout * 2
+            };
+            if late && !h.hung && !h.boosted && h.background == Some(true) {
+                // En segundo plano (prioridad ociosa) un proceso sano puede no recibir CPU mientras
+                // el equipo esta ocupado: no es un bloqueo. Vuelve a prioridad normal y el plazo
+                // empieza de nuevo, una sola vez por espera; al responder recupera la de segundo
+                // plano. Si tampoco responde asi, esta colgado.
+                h.boosted = true;
+                h.restores += 1;
+                h.background = Some(false);
+                let _ = h.process.set_background(false);
+                h.last_ping = now;
+                if let Some((seq, _)) = h.ping {
+                    h.ping = Some((seq, now));
+                }
+                continue;
+            }
             if !h.hello {
-                if now.duration_since(h.last_ping) > self.cfg.hang_timeout * 2 && !h.hung {
+                if late && !h.hung {
                     h.hung = true;
                     hung_change.push((id, true));
                 }
                 continue;
             }
             match h.ping {
-                Some((_, sent)) if now.duration_since(sent) > self.cfg.hang_timeout && !h.hung => {
+                Some(_) if late && !h.hung => {
                     h.hung = true;
                     hung_change.push((id, true));
                 }
@@ -1294,6 +1339,11 @@ impl Processes {
                 continue;
             }
             self.emit_hung(id, hung, out);
+            // Ya se sabe que esta colgado: la prioridad subida no sirvio y vuelve a la que le toca.
+            if let Some(h) = self.hosts.get_mut(&id) {
+                h.boosted = false;
+            }
+            self.update_priority(id);
         }
         if now.duration_since(self.last_memory_check) >= Duration::from_secs(2) {
             self.last_memory_check = now;
@@ -1334,7 +1384,10 @@ impl Processes {
             return match msg {
                 ToBrowser::Hello { version } if version == PROTOCOL_VERSION => {
                     h.hello = true;
+                    h.boosted = false;
                     h.last_ping = now;
+                    // Si se le subio la prioridad para arrancar, vuelve a la que le toca.
+                    self.update_priority(host_id);
                 }
                 _ => self.violation(host_id, "primer mensaje distinto de Hello".into(), out),
             };
@@ -1348,10 +1401,12 @@ impl Processes {
             ToBrowser::Pong { seq } => {
                 if h.ping.is_some_and(|(s, _)| s == seq) {
                     h.ping = None;
+                    h.boosted = false;
                     if h.hung {
                         h.hung = false;
                         self.emit_hung(host_id, false, out);
                     }
+                    self.update_priority(host_id);
                 }
             }
             ToBrowser::FontRequest { file } => {

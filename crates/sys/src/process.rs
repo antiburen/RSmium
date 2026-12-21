@@ -196,6 +196,13 @@ pub fn current_thread_cpu_time() -> io::Result<std::time::Duration> {
     Ok(filetime(&t[2]) + filetime(&t[3]))
 }
 
+/// Si el proceso actual esta en segundo plano (prioridad ociosa, ver [`set_background`]).
+pub fn current_is_background() -> io::Result<bool> {
+    // SAFETY: pseudo-handle del proceso actual, siempre valido.
+    let c = unsafe { k32::GetPriorityClass(k32::GetCurrentProcess()) };
+    if c == 0 { Err(io::Error::last_os_error()) } else { Ok(c == k32::IDLE_PRIORITY_CLASS) }
+}
+
 /// Clase de prioridad actual (valor Win32, p. ej. 0x40 = idle, 0x20 = normal).
 pub fn priority_class(process: BorrowedHandle<'_>) -> io::Result<u32> {
     // SAFETY: `process` es un handle valido.
@@ -232,5 +239,10 @@ mod tests {
         assert_eq!(priority_class(p.as_handle()).unwrap(), k32::NORMAL_PRIORITY_CLASS);
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    #[test]
+    fn current_process_is_not_background() {
+        assert!(!current_is_background().unwrap());
     }
 }

@@ -207,5 +207,5 @@ pub use api::{
 };
 pub use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_compile};
 pub use modules::{DynamicImport, ModuleId, ModuleRequest};
-pub use runtime::{Limits, MAX_REALMS, Runtime};
+pub use runtime::{CodeForEval, Limits, MAX_REALMS, Runtime};
 pub use value::Value;

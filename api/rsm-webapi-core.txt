@@ -91,11 +91,13 @@ areas: Areas.crypto_register: Register
 areas: Areas.media_register: Register
 areas: Areas.mse_register: Register
 areas: Areas.permissions_register: Register
+areas: Areas.trusted_register: Register
+areas: Areas.trusted_types: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
 areas: Areas.uadata_register: Register
 areas: Areas.wasm_register: Register
 areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult
 areas: Areas.webgl_register: Register
-areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub lazy_is_global: fn(&str) -> bool, pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_relay: fn(&Cx, u32, Vec<u8>), pub cache_relay_gone: fn(&Cx, u32), pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, bool) -> Res<()>,
+areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub lazy_is_global: fn(&str) -> bool, pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_relay: fn(&Cx, u32, Vec<u8>), pub cache_relay_gone: fn(&Cx, u32), pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>,
 areas: IdbState.out: RefCell<Vec<u8>>, pub stream: RefCell<Stream>, pub inbox: RefCell<VecDeque<Item>>, pub queued: Cell<bool>, pub woken: Cell<bool>, pub cleanup: Cell<bool>, pub installed: Cell<bool>, pub busy: Cell<bool>, pub broken: Cell<bool>,
 areas: Pending.next: u32
 areas: Pending.playing: HashMap<NodeId, Rooted>
@@ -136,6 +138,7 @@ blank: Child.realm: RealmId
 blank: fn descendants(cx: &Cx) -> Vec<Child>
 blank: fn in_realm<R>(rt: &mut Runtime, realm: RealmId, f: impl FnOnce(&mut Runtime) -> R) -> R
 blank: fn is_blank_frame(cx: &Cx) -> bool
+blank: fn owner_of(cx: &Cx, rt: &Runtime, this: Value) -> Option<(Rc<Cx>, RealmId)>
 blank: fn prune(cx: &Cx, rt: &mut Runtime)
 blank: struct Blank
 blank: struct Child
@@ -175,6 +178,8 @@ collections: CollKind::Tag(Rc<str>)
 collections: CollKind::TagNs(Option<Rc<str>>, Rc<str>), Class(Rc<[String]>), Forms, Images, Links, Scripts, Embeds, Anchors, FormElements, Options, SelectedOptions, Rows, Bodies, Cells, Areas, DatalistOptions, FieldsetElements,
 collections: enum CollKind
 collections: struct CollData
+csp: fn check(cx: &Cx, directive: &'static str, blocked: &str, ok: impl FnMut(&Policy) -> bool) -> bool
+csp: fn check_sample(cx: &Cx, directive: &'static str, blocked: &str, sample: &str, ok: impl FnMut(&Policy) -> bool) -> bool
 csp: fn report_raw(cx: &Cx, directive: String, blocked: String, original: String, report_only: bool)
 csp: use rsm_webapi_host::csp::{CONNECT, SCRIPT}
 csp: use rsm_webapi_host::csp::{Disposition, Kind, Policy}
@@ -761,10 +766,12 @@ page: PageState.ev: crate::eventloop::LoopState
 page: PageState.focus_visible: bool
 page: PageState.focused: Option<NodeId>
 page: PageState.frame: crate::frames::FrameState
+page: PageState.has_been_active: bool
 page: PageState.hidden: bool
 page: PageState.history_len: u32
 page: PageState.history_pos: u32
 page: PageState.languages: Vec<String>
+page: PageState.last_activation: Option<std::time::Instant>
 page: PageState.last_modified: String
 page: PageState.media: crate::areas::Pending
 page: PageState.media_sources: std::collections::HashMap<String, rsm_js::Rooted>
@@ -781,6 +788,7 @@ page: PageState.url: Url
 page: PageState.user_activation: bool
 page: PageState.window_name: String
 page: PageState.ws: crate::websocket::WsState
+page: const ACTIVATION_EXPIRY: std::time::Duration
 page: fn secure_context(cx: &Cx) -> bool
 page: struct PageState
 range: RangeData.end: (NodeId, u32)

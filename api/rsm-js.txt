@@ -35,6 +35,7 @@ Runtime:: fn caller_realm(&self) -> RealmId
 Runtime:: fn check_syntax_of(&mut self, source: &str, name: &str, module: bool) -> Result<(), JsError>
 Runtime:: fn class_constructor(&self, class: ClassId) -> Value
 Runtime:: fn class_prototype(&self, class: ClassId) -> Value
+Runtime:: fn code_for_eval_hook(&self) -> Option<crate::runtime::CodeForEval>
 Runtime:: fn collect_garbage(&mut self)
 Runtime:: fn compile_json_module(&mut self, source: &str, name: &str) -> Result<ModuleId, JsError>
 Runtime:: fn compile_module(&mut self, source: &str, name: &str) -> Result<ModuleId, JsError>
@@ -97,6 +98,7 @@ Runtime:: fn root(&mut self, v: Value) -> Rooted
 Runtime:: fn run_microtasks(&mut self) -> Result<(), JsError>
 Runtime:: fn run_prepared(&mut self, p: Prepared) -> Result<Value, crate::JsError>
 Runtime:: fn set_budget_clock(&mut self, clock: BudgetClock)
+Runtime:: fn set_code_for_eval(&mut self, f: crate::runtime::CodeForEval)
 Runtime:: fn set_default_locale(&mut self, tag: &str)
 Runtime:: fn set_dynamic_import_hook(&mut self, f: impl Fn(&mut Runtime, DynamicImport) + 'static)
 Runtime:: fn set_emulates_undefined(&mut self, v: Value)
@@ -220,8 +222,9 @@ runtime: Limits.stack_values: usize
 runtime: const MAX_REALMS: usize
 runtime: struct Limits
 runtime: struct Runtime
+runtime: type CodeForEval = Rc<dyn Fn(&mut Runtime, Value) -> Option<Value>>
 use api::{ BudgetClock, CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType, WasmLoan, WasmLoans }
 use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_compile}
 use modules::{DynamicImport, ModuleId, ModuleRequest}
-use runtime::{Limits, MAX_REALMS, Runtime}
+use runtime::{CodeForEval, Limits, MAX_REALMS, Runtime}
 use value::Value

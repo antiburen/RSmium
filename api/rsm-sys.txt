@@ -813,6 +813,7 @@ process: enum ProcessAccess
 process: fn cpu_cycles(process: BorrowedHandle<'_>) -> io::Result<u64>
 process: fn cpu_time(process: BorrowedHandle<'_>) -> io::Result<std::time::Duration>
 process: fn current_cpu_time() -> io::Result<std::time::Duration>
+process: fn current_is_background() -> io::Result<bool>
 process: fn current_memory_usage() -> io::Result<MemoryUsage>
 process: fn current_pid() -> u32
 process: fn current_process() -> BorrowedHandle<'static>

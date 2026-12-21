@@ -201,7 +201,7 @@ fn post(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 
 fn navigate(cx: &Cx, target: WindowRef, url: &str, replace: bool) {
     if let Some(u) = crate::page::resolve(cx, url).filter(|u| matches!(u.scheme(), "http" | "https" | "about" | "data")) {
-        let gesture = cx.page.borrow().user_activation;
+        let gesture = crate::page::transient_activation(cx);
         cx.host().navigate_window(target, u.as_str(), replace, gesture);
     }
 }

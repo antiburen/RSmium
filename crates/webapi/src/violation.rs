@@ -6,7 +6,7 @@ use rsm_js::Runtime;
 
 /// `SecurityPolicyViolationEvent` (que sube y atraviesa sombras) en el documento o, en un worker,
 /// en su global.
-pub(crate) fn fire(cx: &Cx, rt: &mut Runtime, directive: &str, blocked: &str, original: &str, report_only: bool) -> Res<()> {
+pub(crate) fn fire(cx: &Cx, rt: &mut Runtime, directive: &str, blocked: &str, original: &str, sample: &str, report_only: bool) -> Res<()> {
     use crate::events::{Tgt, dispatch, new_event, with_event};
     let doc_url = cx.page.borrow().url.as_str().to_string();
     let (ev, d) = new_event(cx, rt, "SecurityPolicyViolationEvent", "securitypolicyviolation", true, false)?;
@@ -19,6 +19,7 @@ pub(crate) fn fire(cx: &Cx, rt: &mut Runtime, directive: &str, blocked: &str, or
         e.set_str("violatedDirective", s(directive));
         e.set_str("effectiveDirective", s(directive));
         e.set_str("originalPolicy", s(original));
+        e.set_str("sample", s(sample));
         e.set_str("disposition", s(if report_only { "report" } else { "enforce" }));
         e.set_num("statusCode", 200.0);
     });
