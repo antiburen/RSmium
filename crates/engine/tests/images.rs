@@ -212,3 +212,24 @@ fn object_shows_an_image_or_its_fallback() {
     assert_eq!(t.rect("d")[2..], [8.0, 4.0]);
     assert!(images(&t.paint()) >= 2);
 }
+
+/// Regresion (logotipo de BBC News): un `<svg>` sin tamano natural, con `width: auto` y
+/// `height: 100%`, dentro de una rejilla de alto fijo toma el alto de su zona y el ancho de su
+/// proporcion, como en Chrome; antes ocupaba todo el ancho y desbordaba la fila.
+#[test]
+fn grid_svg_with_percentage_height_takes_its_area_height() {
+    let mut t = Test::new();
+    t.load(
+        "<!DOCTYPE html><body style='margin:0'>\
+         <h1 style='display:grid;place-items:center;height:26px;width:300px;margin:0'><svg id=a viewBox='0 0 104 27' style='display:block;width:auto;height:100%'></svg></h1>\
+         <div style='display:grid;height:26px;width:300px'><svg id=b viewBox='0 0 104 27' style='display:block;width:auto;height:100%'></svg></div>\
+         <div id=c style='display:grid;width:300px'><svg viewBox='0 0 104 27' style='display:block;width:50px;height:100%'></svg></div>",
+    );
+    for id in ["a", "b"] {
+        let r = t.rect(id);
+        assert!((r[2] - 100.15).abs() < 0.6 && (r[3] - 26.0).abs() < 0.01, "{id}: {r:?}");
+    }
+    assert!((t.rect("a")[0] - 99.93).abs() < 0.3, "centrado en su zona de 300px: {:?}", t.rect("a"));
+    // Con el alto del contenedor automatico el porcentaje no se resuelve: manda el ancho.
+    assert!((t.rect("c")[3] - 13.0).abs() < 0.6, "{:?}", t.rect("c"));
+}

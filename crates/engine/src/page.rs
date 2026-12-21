@@ -802,7 +802,10 @@ impl Page {
         }
         d.prepare(host, now);
         let (list, scroll) = d.view.present(d.dom.doc(), now);
-        d.first_paint();
+        if d.first_paint() {
+            // Sin esto, el salto al fragmento esperaria al siguiente suceso de la pagina.
+            host.request_frame();
+        }
         d.start_wanted(host);
         if d.view.animating() {
             host.request_frame();
@@ -820,7 +823,10 @@ impl Page {
         }
         d.prepare(host, now);
         let (frame, order) = d.view.hand_over(d.dom.doc(), now);
-        d.first_paint();
+        if d.first_paint() {
+            // Sin esto, el salto al fragmento esperaria al siguiente suceso de la pagina.
+            host.request_frame();
+        }
         d.start_wanted(host);
         if d.view.animating() {
             host.request_frame();
@@ -2256,11 +2262,14 @@ impl Doc {
         }
     }
 
-    fn first_paint(&mut self) {
+    /// Marca el primer pintado; dice si queda pendiente el salto al fragmento de la URL.
+    fn first_paint(&mut self) -> bool {
         if !self.painted {
             self.painted = true;
             self.fragment_pending = self.url.fragment().is_some();
+            return self.fragment_pending;
         }
+        false
     }
 
     /// El primer pintado espera a que el parser salga del `<head>` y a las hojas de estilo que ya

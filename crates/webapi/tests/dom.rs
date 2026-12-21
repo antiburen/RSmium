@@ -321,10 +321,24 @@ fn validation_messages_follow_the_interface_language() {
             "Introduce una dirección de correo electrónico.|Introduce una URL.|Utiliza un formato que coincida con el solicitado.|Reduce la longitud del texto a 3 caracteres como máximo (actualmente, el texto tiene 5).|El valor debe ser superior o igual a 10.|El valor debe ser inferior o igual a 10.|Rellena este campo.",
         ),
     ];
-    let before = rsm_strings::lang();
     for (lang, want) in cases {
-        rsm_strings::set_lang(lang);
-        assert_eq!(js(&mut w, probe), want, "{lang:?}");
+        with_lang(lang, || assert_eq!(js(&mut w, probe), want, "{lang:?}"));
     }
-    rsm_strings::set_lang(before);
+}
+
+/// El idioma de la interfaz es global del proceso y las pruebas de este binario corren en
+/// paralelo: toda prueba que lea textos de la interfaz (`validationMessage` y similares) lo fija
+/// con esto, que las serializa y deja el idioma como estaba aunque la prueba falle.
+fn with_lang<R>(lang: rsm_strings::Lang, f: impl FnOnce() -> R) -> R {
+    static LANG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    struct Restore(rsm_strings::Lang);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            rsm_strings::set_lang(self.0);
+        }
+    }
+    let _guard = LANG.lock().unwrap_or_else(|e| e.into_inner());
+    let _restore = Restore(rsm_strings::lang());
+    rsm_strings::set_lang(lang);
+    f()
 }
