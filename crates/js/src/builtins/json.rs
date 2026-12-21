@@ -554,6 +554,7 @@ impl Ser {
                 self.out.push_ascii("null");
             }
             rt.work(64)?;
+            self.room(rt)?;
         }
         if n > 0 {
             self.stack.pop();
@@ -593,6 +594,7 @@ impl Ser {
                     self.truncate(mark);
                 }
                 rt.work(64)?;
+                self.room(rt)?;
             }
             self.close(o, any);
             return Ok(());
@@ -625,9 +627,19 @@ impl Ser {
                 self.truncate(mark);
             }
             rt.work(64)?;
+            self.room(rt)?;
         }
         self.close(o, any);
         Ok(())
+    }
+    /// El texto que se va escribiendo ocupa memoria antes de ser cadena: cuenta para el limite
+    /// del heap (sin esto, `JSON.stringify(Array(1e8))` escribiria medio GB antes de fallar).
+    fn room(&self, rt: &mut Runtime) -> Res<()> {
+        let bytes = match &self.out {
+            StrBuf::L1(v) => v.len(),
+            StrBuf::U16(v) => v.len() * 2,
+        };
+        if rt.heap.bytes.saturating_add(bytes) > rt.heap.limit { Err(rt.oom()) } else { Ok(()) }
     }
     fn close(&mut self, o: ObjId, any: bool) {
         if any {

@@ -2261,6 +2261,16 @@ impl Heap {
             _ => None,
         }
     }
+    /// Objeto `home` de un metodo (para `super`), en sus datos propios: los compartidos se copian.
+    /// Un solo sitio para los dos bucles del interprete.
+    pub fn set_home(&mut self, f: Value, home: Value) {
+        if let Some(fo) = f.as_obj()
+            && let Some(fd) = self.func_own(fo)
+        {
+            fd.home.set(home);
+            self.remember(home);
+        }
+    }
     /// [`Self::func`] para cambiarla: si sus datos son compartidos con otras funciones, antes
     /// se copian (solo se comparten los de funciones sin capturas, sin `home` ni clase).
     #[inline(never)]
@@ -2877,6 +2887,46 @@ mod tests {
     }
     fn pool_bytes(rt: &Runtime) -> usize {
         rt.heap.pool.len() * POOL_VEC_BYTES
+    }
+
+    /// Datos compartidos de funciones sin capturas: la cache no retiene el codigo de funciones
+    /// muertas (se vacia en cada completa), y una entrada con el mismo `CodeId` pero otro codigo
+    /// (el id de un codigo liberado se reutiliza) no se da por buena.
+    #[test]
+    fn datos_compartidos_no_sobreviven_a_su_codigo() {
+        let mut rt = Runtime::new(Limits::default());
+        let code_of = |rt: &mut Runtime, name: &str| {
+            let g = rt.global_object().as_obj().unwrap();
+            let k = rt.key(name);
+            let f = rt.get_o(g, k).unwrap().as_obj().unwrap();
+            let id = rt.heap.func(f).unwrap().code_id;
+            (id, rt.code(id).unwrap())
+        };
+        rt.eval("var f = eval('(function () { return 1 })'); f(); var g = eval('(function () { return 2 })');", "t.js").unwrap();
+        let (fid, fcode) = code_of(&mut rt, "f");
+        let (_, gcode) = code_of(&mut rt, "g");
+        let fweak = Rc::downgrade(&fcode);
+
+        // Otro codigo con el mismo id: datos nuevos con ese codigo, no los de la cache.
+        let d = rt.shared_func_data(fid, fcode.clone());
+        assert!(Rc::ptr_eq(&d.code, &fcode));
+        assert!(Rc::ptr_eq(&rt.shared_func_data(fid, fcode.clone()), &d));
+        let d2 = rt.shared_func_data(fid, gcode.clone());
+        assert!(Rc::ptr_eq(&d2.code, &gcode));
+        // La cache se queda con los de `f`, como al crearla.
+        rt.shared_func_data(fid, fcode.clone());
+        drop((d, d2, fcode, gcode));
+
+        // Muerta la funcion, la completa libera su codigo aunque la cache lo tuviera.
+        rt.eval("f(); f = g = undefined", "t.js").unwrap();
+        rt.collect_garbage();
+        assert!(fweak.upgrade().is_none(), "la cache retiene el codigo de una funcion muerta");
+        assert_eq!(common_eval(&mut rt, "(function () { return 3 })()"), "3");
+    }
+
+    fn common_eval(rt: &mut Runtime, src: &str) -> String {
+        let v = rt.eval(src, "t.js").unwrap();
+        rt.value_to_string(v).unwrap()
     }
 
     /// Las menores respetan el tope de la reserva, que sale del presupuesto de lo nuevo; una

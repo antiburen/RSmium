@@ -1325,15 +1325,7 @@ impl Runtime {
                         _ => Value::UNDEFINED,
                     };
                 }
-                Op::SetHome(f, h) => {
-                    let home = reg!(h);
-                    if let Some(fo) = reg!(f).as_obj()
-                        && let Some(fd) = self.heap.func_own(fo)
-                    {
-                        fd.home.set(home);
-                        self.heap.remember(home);
-                    }
-                }
+                Op::SetHome(f, h) => self.heap.set_home(reg!(f), reg!(h)),
                 Op::SuperBase(p) => {
                     let h = reg!(p);
                     reg!(p) = call_rt!(self.super_base(h)).map_or(Value::NULL, Value::obj);

@@ -261,12 +261,17 @@ fn solo_los_objetos_de_clases_movibles_cambian_de_clase() {
     let b = rt.register_class(ClassBuilder::new("NodoB").movable());
     let plain_b = rt.register_class(ClassBuilder::new("PlanoB"));
     rt.enter_realm(main).unwrap();
+    assert!(rt.set_host_extra_bytes(va, 1 << 20));
     assert!(!rt.rehome_host_object(vp, b, 3, other), "de una clase no movible");
     assert!(!rt.rehome_host_object(va, plain_b, 3, other), "a una clase no movible");
     assert!(!rt.rehome_host_object(va, b, 3, main), "a un realm que no es el de la clase");
     assert!(rt.rehome_host_object(va, b, 3, other));
     assert_eq!(rt.realm_of(va), Some(other));
     assert_eq!(rt.host_data(va).map(|d| d.1), Some(3));
+    // Conserva los bytes que declaro fuera del heap: al quitarlos se descuentan.
+    let before = rt.memory_usage();
+    assert!(rt.set_host_extra_bytes(va, 0));
+    assert_eq!(before - rt.memory_usage(), 1 << 20);
     // A un realm retirado, no.
     let c = rt.new_host_object(a, 4);
     rt.remove_realm(other);

@@ -76,7 +76,7 @@ impl Runtime {
 
     /// Datos de una funcion sin capturas, de la cache si ya se crearon para el mismo codigo.
     #[inline(never)]
-    fn shared_func_data(&mut self, code_id: CodeId, code: Rc<Code>) -> Rc<FuncData> {
+    pub(crate) fn shared_func_data(&mut self, code_id: CodeId, code: Rc<Code>) -> Rc<FuncData> {
         let fns = self.shared_fns.get_or_insert_with(|| Box::new([const { None }; SHARED_FNS]));
         let e = &mut fns[code_id.0 as usize % SHARED_FNS];
         match e {
@@ -1244,15 +1244,7 @@ impl Runtime {
                             child.upvals.iter().map(|u| if u.from_reg { self.stack[base + u.idx as usize] } else { ups[u.idx as usize] }).collect();
                         reg!(d) = Value::obj(self.make_closure(id, child, captured));
                     }
-                    Op::SetHome(f, h) => {
-                        let home = reg!(h);
-                        if let Some(fo) = reg!(f).as_obj()
-                            && let Some(fd) = self.heap.func_own(fo)
-                        {
-                            fd.home.set(home);
-                            self.heap.remember(home);
-                        }
-                    }
+                    Op::SetHome(f, h) => self.heap.set_home(reg!(f), reg!(h)),
                     Op::NewClass(d, h, k) => {
                         sync!();
                         let i = target!();
