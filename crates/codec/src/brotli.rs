@@ -5,7 +5,7 @@
 use crate::Error;
 use crate::bits::Bits;
 use crate::brotli_tables::{LUT0, LUT1, LUT2, TRANSFORMS};
-use crate::huff::Huff;
+use crate::huff::Tree;
 use crate::window::Window;
 
 static DICT: &[u8; 122784] = include_bytes!("brotli_dict.bin");
@@ -36,14 +36,16 @@ struct Cur {
 struct Meta {
     cur: Cur,
     nbl: [u32; 3],
-    bt_tree: [Option<Huff>; 3],
-    bc_tree: [Option<Huff>; 3],
+    /// Tablas de todos los codigos del meta-bloque (ver [`Tree`]).
+    ht: Vec<u32>,
+    bt_tree: [Option<Tree>; 3],
+    bc_tree: [Option<Tree>; 3],
     modes: Vec<u8>,
     lit_map: Vec<u8>,
     dist_map: Vec<u8>,
-    lit: Vec<Huff>,
-    cmd: Vec<Huff>,
-    dist: Vec<Huff>,
+    lit: Vec<Tree>,
+    cmd: Vec<Tree>,
+    dist: Vec<Tree>,
     npostfix: u32,
     ndirect: u32,
     step: Step,
@@ -64,6 +66,9 @@ pub(crate) struct State {
     window: u64,
     rb: [u32; 4],
     meta: Option<Meta>,
+    /// Bufer de tablas del meta-bloque anterior (o de un intento de cabecera que pidio mas
+    /// entrada), para no reservarlo de nuevo.
+    ht: Vec<u32>,
 }
 
 enum Hdr {
@@ -75,7 +80,7 @@ enum Hdr {
 
 impl State {
     pub fn new() -> State {
-        State { ph: Ph::Stream, last: false, window: 0, rb: [16, 15, 11, 4], meta: None }
+        State { ph: Ph::Stream, last: false, window: 0, rb: [16, 15, 11, 4], meta: None, ht: Vec::new() }
     }
 
     pub fn run(&mut self, br: &mut Bits, win: &mut Window, out: &mut Vec<u8>, max: u64) -> Result<(), Error> {
@@ -95,7 +100,7 @@ impl State {
                 }
                 Ph::MetaHeader => {
                     let cp = *br;
-                    match read_meta_header(br, &mut self.last) {
+                    match read_meta_header(br, &mut self.last, &mut self.ht) {
                         Ok(Hdr::End) => self.ph = Ph::Done,
                         Ok(Hdr::Uncompressed(n)) => {
                             win.expect(n);
@@ -140,7 +145,9 @@ impl State {
                     let r = commands(meta, br, win, out, max, self.window);
                     self.rb = meta.cur.rb;
                     r?;
-                    self.meta = None;
+                    if let Some(m) = self.meta.take() {
+                        self.ht = m.ht;
+                    }
                     self.ph = if self.last { Ph::Done } else { Ph::MetaHeader };
                 }
             }
@@ -171,7 +178,7 @@ fn read_wbits(br: &mut Bits) -> Result<u32, Error> {
     }
 }
 
-fn read_meta_header(br: &mut Bits, last_out: &mut bool) -> Result<Hdr, Error> {
+fn read_meta_header(br: &mut Bits, last_out: &mut bool, ht: &mut Vec<u32>) -> Result<Hdr, Error> {
     let last = br.take(1)? == 1;
     *last_out = last;
     if last && br.take(1)? == 1 {
@@ -215,7 +222,18 @@ fn read_meta_header(br: &mut Bits, last_out: &mut bool) -> Result<Hdr, Error> {
         }
         return Ok(Hdr::Uncompressed(mlen as usize));
     }
-    read_compressed_header(br, mlen).map(|m| Hdr::Compressed(Box::new(m)))
+    let mut t = std::mem::take(ht);
+    t.clear();
+    match read_compressed_header(br, mlen, &mut t) {
+        Ok(mut m) => {
+            m.ht = t;
+            Ok(Hdr::Compressed(Box::new(m)))
+        }
+        Err(e) => {
+            *ht = t;
+            Err(e)
+        }
+    }
 }
 
 fn read_varlen(br: &mut Bits) -> Result<u32, Error> {
@@ -229,18 +247,18 @@ fn read_varlen(br: &mut Bits) -> Result<u32, Error> {
     Ok((1 << n) + 1 + br.take(n)?)
 }
 
-fn read_compressed_header(br: &mut Bits, mlen: u32) -> Result<Meta, Error> {
+fn read_compressed_header(br: &mut Bits, mlen: u32, ht: &mut Vec<u32>) -> Result<Meta, Error> {
     let mut nbl = [1u32; 3];
-    let mut bt_tree: [Option<Huff>; 3] = [None, None, None];
-    let mut bc_tree: [Option<Huff>; 3] = [None, None, None];
+    let mut bt_tree: [Option<Tree>; 3] = [None, None, None];
+    let mut bc_tree: [Option<Tree>; 3] = [None, None, None];
     let mut bc = [u32::MAX; 3];
     for c in 0..3 {
         nbl[c] = read_varlen(br)?;
         if nbl[c] >= 2 {
-            bt_tree[c] = Some(read_prefix(br, nbl[c] as usize + 2)?);
-            let t = read_prefix(br, 26)?;
+            bt_tree[c] = Some(read_prefix(br, nbl[c] as usize + 2, ht)?);
+            let t = read_prefix(br, 26, ht)?;
             br.refill();
-            let s = t.decode(br)? as usize;
+            let s = t.decode(ht, br)? as usize;
             bc[c] = BC_BASE[s] + br.take(BC_EXTRA[s] as u32)?;
             bc_tree[c] = Some(t);
         }
@@ -252,25 +270,29 @@ fn read_compressed_header(br: &mut Bits, mlen: u32) -> Result<Meta, Error> {
         modes.push(br.take(2)? as u8);
     }
     let ntl = read_varlen(br)? as usize;
-    let lit_map = if ntl >= 2 { read_context_map(br, 64 * nbl[0] as usize, ntl)? } else { vec![0; 64 * nbl[0] as usize] };
+    let lit_map = if ntl >= 2 { read_context_map(br, 64 * nbl[0] as usize, ntl, ht)? } else { vec![0; 64 * nbl[0] as usize] };
     let ntd = read_varlen(br)? as usize;
-    let dist_map = if ntd >= 2 { read_context_map(br, 4 * nbl[2] as usize, ntd)? } else { vec![0; 4 * nbl[2] as usize] };
+    let dist_map = if ntd >= 2 { read_context_map(br, 4 * nbl[2] as usize, ntd, ht)? } else { vec![0; 4 * nbl[2] as usize] };
+    // Las raices de todos los codigos que faltan, mas un poco por subtablas: casi nunca crece.
+    let dalpha = 16 + ndirect as usize + (48usize << npostfix);
+    let droot = if dalpha > 300 { 1024 } else { 256 };
+    ht.reserve(ntl * 320 + nbl[1] as usize * 1280 + ntd * (droot + 64));
     let mut lit = Vec::with_capacity(ntl);
     for _ in 0..ntl {
-        lit.push(read_prefix(br, 256)?);
+        lit.push(read_prefix(br, 256, ht)?);
     }
     let mut cmd = Vec::with_capacity(nbl[1] as usize);
     for _ in 0..nbl[1] {
-        cmd.push(read_prefix(br, 704)?);
+        cmd.push(read_prefix(br, 704, ht)?);
     }
-    let dalpha = 16 + ndirect as usize + (48usize << npostfix);
     let mut dist = Vec::with_capacity(ntd);
     for _ in 0..ntd {
-        dist.push(read_prefix(br, dalpha)?);
+        dist.push(read_prefix(br, dalpha, ht)?);
     }
     Ok(Meta {
         cur: Cur { remaining: mlen, bt: [0; 3], btp: [1; 3], bc, rb: [16, 15, 11, 4] },
         nbl,
+        ht: Vec::new(),
         bt_tree,
         bc_tree,
         modes,
@@ -285,13 +307,21 @@ fn read_compressed_header(br: &mut Bits, mlen: u32) -> Result<Meta, Error> {
     })
 }
 
-fn read_context_map(br: &mut Bits, size: usize, ntrees: usize) -> Result<Vec<u8>, Error> {
+fn read_context_map(br: &mut Bits, size: usize, ntrees: usize, ht: &mut Vec<u32>) -> Result<Vec<u8>, Error> {
     let rle = if br.take(1)? == 1 { br.take(4)? + 1 } else { 0 };
-    let h = read_prefix(br, ntrees + rle as usize)?;
+    // El codigo del mapa solo hace falta aqui: su tabla se quita al acabar.
+    let mark = ht.len();
+    let h = read_prefix(br, ntrees + rle as usize, ht)?;
+    let r = context_map_body(br, size, rle, h, ht);
+    ht.truncate(mark);
+    r
+}
+
+fn context_map_body(br: &mut Bits, size: usize, rle: u32, h: Tree, ht: &[u32]) -> Result<Vec<u8>, Error> {
     let mut map: Vec<u8> = Vec::with_capacity(size);
     while map.len() < size {
         br.refill();
-        let s = h.decode(br)?;
+        let s = h.decode(ht, br)?;
         if s == 0 {
             map.push(0);
         } else if s <= rle {
@@ -317,7 +347,8 @@ fn read_context_map(br: &mut Bits, size: usize, ntrees: usize) -> Result<Vec<u8>
     Ok(map)
 }
 
-fn read_prefix(br: &mut Bits, alpha: usize) -> Result<Huff, Error> {
+fn read_prefix(br: &mut Bits, alpha: usize, ht: &mut Vec<u32>) -> Result<Tree, Error> {
+    debug_assert!(alpha <= 704);
     let root = if alpha > 300 { 10 } else { 8 };
     let hskip = br.take(2)? as usize;
     if hskip == 1 {
@@ -335,9 +366,10 @@ fn read_prefix(br: &mut Bits, alpha: usize) -> Result<Huff, Error> {
             syms[i] = s;
         }
         if nsym == 1 {
-            return Ok(Huff::single(syms[0] as u32));
+            return Ok(Tree::single(ht, syms[0] as u32));
         }
-        let mut lens = vec![0u8; alpha];
+        let mut lens = [0u8; 704];
+        let lens = &mut lens[..alpha];
         match nsym {
             2 => {
                 lens[syms[0]] = 1;
@@ -361,7 +393,7 @@ fn read_prefix(br: &mut Bits, alpha: usize) -> Result<Huff, Error> {
                 }
             }
         }
-        return Huff::build(&lens, root, true);
+        return Tree::build(ht, lens, root, true);
     }
     let mut cl = [0u8; 18];
     let mut space = 32i32;
@@ -383,13 +415,22 @@ fn read_prefix(br: &mut Bits, alpha: usize) -> Result<Huff, Error> {
     if num != 1 && space != 0 {
         return Err(Error::Corrupt("codigos de longitud"));
     }
-    let clh = if num == 1 { Huff::single(cl.iter().position(|&x| x != 0).unwrap_or(0) as u32) } else { Huff::build(&cl, 8, true)? };
-    let mut lens = vec![0u8; alpha];
+    // El codigo de longitudes es temporal: su tabla se quita antes de escribir la del codigo.
+    let mark = ht.len();
+    let clh = if num == 1 { Tree::single(ht, cl.iter().position(|&x| x != 0).unwrap_or(0) as u32) } else { Tree::build(ht, &cl, 8, true)? };
+    let mut lens = [0u8; 704];
+    let lens = &mut lens[..alpha];
     let (mut sym, mut prev, mut rep, mut rep_len) = (0usize, 8u8, 0usize, 0u8);
     let mut space = 32768i32;
     while sym < alpha && space > 0 {
         br.refill();
-        let c = clh.decode(br)?;
+        let c = match clh.decode(ht, br) {
+            Ok(c) => c,
+            Err(e) => {
+                ht.truncate(mark);
+                return Err(e);
+            }
+        };
         if c < 16 {
             rep = 0;
             if c != 0 {
@@ -422,19 +463,20 @@ fn read_prefix(br: &mut Bits, alpha: usize) -> Result<Huff, Error> {
             sym += d;
         }
     }
+    ht.truncate(mark);
     if space != 0 {
         return Err(Error::Corrupt("codigo incompleto"));
     }
-    Huff::build(&lens, root, true)
+    Tree::build(ht, lens, root, true)
 }
 
 fn switch_block(m: &mut Meta, br: &mut Bits, cat: usize) -> Result<(), Error> {
-    let (Some(tt), Some(ct)) = (m.bt_tree[cat].as_ref(), m.bc_tree[cat].as_ref()) else {
+    let (Some(tt), Some(ct)) = (m.bt_tree[cat], m.bc_tree[cat]) else {
         return Err(Error::Corrupt("cambio de bloque"));
     };
     br.refill();
-    let t = tt.decode(br)?;
-    let c = ct.decode(br)? as usize;
+    let t = tt.decode(&m.ht, br)?;
+    let c = ct.decode(&m.ht, br)? as usize;
     let cnt = BC_BASE[c] + br.take(BC_EXTRA[c] as u32)?;
     let cur = &mut m.cur;
     let mut nt = match t {
@@ -600,7 +642,7 @@ fn read_command(m: &mut Meta, br: &mut Bits) -> Result<(u32, u32, u32), Error> {
         switch_block(m, br, 1)?;
     }
     m.cur.bc[1] -= 1;
-    let cmd = m.cmd[m.cur.bt[1] as usize].decode(br)? as usize;
+    let cmd = m.cmd[m.cur.bt[1] as usize].decode(&m.ht, br)? as usize;
     let cell = cmd >> 6;
     let ic = CELL_INS[cell] as usize + ((cmd >> 3) & 7);
     let cc = CELL_COPY[cell] as usize + (cmd & 7);
@@ -678,7 +720,7 @@ fn literal(m: &mut Meta, br: &mut Bits, p1: usize, p2: usize) -> Result<u8, Erro
         _ => ((LUT2[p1] << 3) | LUT2[p2]) as usize,
     };
     let tree = m.lit_map[bt * 64 + ctx] as usize;
-    Ok(m.lit[tree].decode(br)? as u8)
+    Ok(m.lit[tree].decode(&m.ht, br)? as u8)
 }
 
 /// Distancia de la orden: deja la copia lista (`Step::Copy`) o escribe la palabra del
@@ -699,7 +741,7 @@ fn distance(m: &mut Meta, br: &mut Bits, win: &mut Window, max: u64, window: u64
             _ => 3,
         };
         let tree = m.dist_map[m.cur.bt[2] as usize * 4 + ctx] as usize;
-        m.dist[tree].decode(br)?
+        m.dist[tree].decode(&m.ht, br)?
     };
     let rb = m.cur.rb;
     let (dist, push): (i64, bool) = if dcode < 16 {
@@ -838,12 +880,16 @@ mod tests {
         types[15] = 15;
         counts[24] = 15;
         counts[25] = 15;
-        let tree = |l: &[u8]| Some(Huff::build(l, 8, true).unwrap());
+        let mut ht = Vec::new();
+        let bt = Tree::build(&mut ht, &types, 8, true).unwrap();
+        let bcount = Tree::build(&mut ht, &counts, 8, true).unwrap();
+        let lit = Tree::build(&mut ht, &types, 8, true).unwrap();
         let mut m = Meta {
             cur: Cur { remaining: 1, bt: [0; 3], btp: [0; 3], bc: [0; 3], rb: [4, 11, 15, 16] },
             nbl: [14, 1, 1],
-            bt_tree: [tree(&types), None, None],
-            bc_tree: [tree(&counts), None, None],
+            ht,
+            bt_tree: [Some(bt), None, None],
+            bc_tree: [Some(bcount), None, None],
             modes: Vec::new(),
             lit_map: Vec::new(),
             dist_map: Vec::new(),
@@ -858,7 +904,6 @@ mod tests {
         let mut br = Bits::new(&data, 0).unwrap();
         switch_block(&mut m, &mut br, 0).unwrap();
         assert_eq!((m.cur.bt[0], m.cur.bc[0]), (13, BC_BASE[25] + (1 << 24) - 1));
-        let lit = Huff::build(&types, 8, true).unwrap();
-        assert_eq!(lit.decode(&mut br), Ok(15));
+        assert_eq!(lit.decode(&m.ht, &mut br), Ok(15));
     }
 }
