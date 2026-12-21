@@ -443,7 +443,10 @@ wire_enum! {
     /// Orden de la pagina a uno de sus reproductores.
     pub enum MediaCommand {
         Play = 1 {},
-        Pause = 2 {},
+        /// `at`: posicion (ticks) en la que la pagina vio el video al pararlo con `pause()`, o < 0.
+        /// La orden tarda en llegar y el reloj avanza algo mas: el navegador vuelve a `at`, para
+        /// que la imagen parada sea la de `currentTime`.
+        Pause = 2 { at: i64 },
         /// Salto a `ticks`; `seq` vuelve en `MediaEvent::Seeked`.
         Seek = 3 { ticks: i64, seq: u32 },
         Rate = 4 { rate: f32 },

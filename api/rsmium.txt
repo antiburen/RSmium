@@ -129,6 +129,7 @@ app: Options.child_launch: Option<ChildLaunch>
 app: Options.client_hints: Option<crate::identity::ClientHints>
 app: Options.custom_profile: bool
 app: Options.gpu_block_vendor: Option<u32>
+app: Options.gpu_start_cpu: Option<Duration>
 app: Options.gpu_test: Option<String>
 app: Options.incognito: bool
 app: Options.log_console: bool

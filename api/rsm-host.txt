@@ -39,8 +39,10 @@ GpuHost:: fn surfaces_in_flight(&self) -> usize
 GpuHost:: fn take_max_wait(&self) -> Duration
 GpuHost:: fn video(&self, m: ToGpu) -> bool
 GpuHost:: fn webgl_available(&self) -> bool
+GpuPending:: fn answered(&self) -> Option<bool>
 GpuPending:: fn poll(self, win: &Window) -> PendingState
 GpuPending:: fn request(host: &GpuHost, win: &Window) -> Option<GpuPending>
+GpuPending:: fn request_size(host: &GpuHost, w: u32, h: u32) -> Option<GpuPending>
 GpuWindow:: fn alive(&self) -> bool
 GpuWindow:: fn draw(&mut self, width: u32, height: u32, changed: &[SRect], videos: &[VideoLayer], paint: impl FnOnce(&mut [u8])) -> std::io::Result<()>
 GpuWindow:: fn has_surface(&self, width: u32, height: u32) -> bool
@@ -91,18 +93,21 @@ MediaHub:: fn probe(&self)
 MediaHub:: fn processes(&self) -> Vec<(u32, u64, u64)>
 MediaHub:: fn reconcile(&self, composited: impl Fn(PageId, PlayerId) -> bool)
 MediaHub:: fn refresh_formats(&self)
+MediaHub:: fn seeking(&self) -> bool
 MediaHub:: fn set_extensions(&self, on: bool)
 MediaHub:: fn set_gpu(&self, gpu: GpuHost)
 MediaHub:: fn set_gpu_compositing(&self, on: bool)
 MediaHub:: fn set_page_muted(&self, page: PageId, muted: bool)
 MediaHub:: fn set_page_visible(&self, page: PageId, visible: bool)
 Mixer:: fn add(&self, player: u32, control: Arc<Shm>, ring: Shm) -> bool
+Mixer:: fn clock(&self, player: u32) -> Option<i64>
 Mixer:: fn meter(&self, player: u32) -> Option<Meter>
 Mixer:: fn new(null_audio: bool, listener: Listener) -> Mixer
 Mixer:: fn play(&self, player: u32, on: bool)
 Mixer:: fn remove(&self, player: u32)
 Mixer:: fn seek(&self, player: u32, ticks: i64)
 Mixer:: fn seeked(&self, player: u32)
+Mixer:: fn seeking(&self) -> bool
 Mixer:: fn set_hidden(&self, player: u32, hidden: bool)
 Mixer:: fn set_rate(&self, player: u32, rate: f32)
 Mixer:: fn set_tab_muted(&self, player: u32, muted: bool)
@@ -196,7 +201,7 @@ graphics::gpu: AdapterInfo.dxva_h264: bool
 graphics::gpu: AdapterInfo.dxva_hevc: bool
 graphics::gpu: AdapterInfo.vendor: u32
 graphics::gpu: GpuConfig.enabled: bool
-graphics::gpu: GpuConfig.launch_args: Option<Vec<OsString>>, pub launch_env: Vec<(OsString, OsString)>, pub start_stall: Option<Duration>, pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>,
+graphics::gpu: GpuConfig.launch_args: Option<Vec<OsString>>, pub launch_env: Vec<(OsString, OsString)>, pub start_stall: Option<Duration>, pub start_cpu_limit: Option<Duration>, pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>,
 graphics::gpu: GpuStatus::Idle
 graphics::gpu: GpuStatus::Off
 graphics::gpu: GpuStatus::Running(AdapterInfo)

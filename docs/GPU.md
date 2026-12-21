@@ -123,8 +123,10 @@ y ritmo acotado (las órdenes de un cliente se procesan en orden y con cola de t
 - **No arranca, o el dispositivo no se crea** (sin GPU, controlador en la lista de bloqueo, adaptador de software):
   todo sigue como hoy (GDI y decodificación por software). WARP **no** se usa como alternativa: gasta más CPU que GDI.
 - **Arranca despacio**: mientras el proceso siga vivo y gastando CPU no cuenta como caída (con el equipo saturado o el
-  antivirus revisando el binario puede tardar decenas de segundos). Si en 15 s no avanza nada (ni mensajes ni tiempo de
-  CPU), o pasa de 180 s en total, sí cuenta. Mientras tanto, GDI.
+  antivirus revisando el binario puede tardar minutos). Si en 15 s no avanza nada (ni mensajes ni tiempo de CPU), o
+  gasta 60 s de CPU propia sin terminar, sí cuenta. El tope es de CPU y no de reloj: con otros procesos ocupando la CPU y
+  la GPU, un arranque llegó a pasar de 3 minutos con unos 5 s de CPU. Si muere al nacer, sin llegar a saludar (el
+  sistema no pudo cargarlo, 0xC0000142), se relanza hasta 3 veces sin contarlo. Mientras tanto, GDI.
 - **Se cuelga**: el navegador le manda un latido cada segundo; sin respuesta en 10 s (como el vigilante de Chrome: con
   el equipo saturado un proceso sano puede tardar segundos en tener turno, y cada falsa caída acerca la GPU a quedar
   desactivada) lo mata y relanza. La interfaz no espera ese plazo: cada fotograma espera como mucho 300 ms a que se

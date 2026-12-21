@@ -143,7 +143,7 @@ audio: fn to_stereo(input: &[f32], channels: usize, out: &mut Vec<f32>)
 audio: struct Resampler
 const TICKS: i64
 element: Command::Loop(bool)
-element: Command::Pause
+element: Command::Pause { at: Option<i64> }
 element: Command::Play
 element: Command::Rate(f64)
 element: Command::Seek { ticks: i64, seq: u32 }

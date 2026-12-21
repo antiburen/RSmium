@@ -78,7 +78,12 @@ pub struct Markup {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
     Play,
-    Pause,
+    /// `at`: posicion (ticks) que vio la pagina al parar, si la paro ella (`pause()`). La orden
+    /// tarda en llegar y el reloj avanza algo mas: el reproductor vuelve a esa posicion, para que
+    /// la imagen parada sea la de `currentTime`.
+    Pause {
+        at: Option<i64>,
+    },
     Seek {
         ticks: i64,
         seq: u32,
@@ -333,10 +338,15 @@ impl Element {
 
     /// Da la orden de avanzar o parar segun el estado.
     fn sync(&mut self) {
+        self.sync_at(None);
+    }
+
+    /// Como [`Self::sync`]; `at`, la posicion fijada por una pausa de la pagina.
+    fn sync_at(&mut self, at: Option<i64>) {
         let run = self.open && !self.paused && !self.ended && !self.suspended && self.error.is_none() && self.rate > 0.0;
         if run != self.running {
             self.running = run;
-            self.command(if run { Command::Play } else { Command::Pause });
+            self.command(if run { Command::Play } else { Command::Pause { at } });
         }
     }
 
@@ -549,7 +559,7 @@ impl Element {
         self.fire("timeupdate");
         self.fire("pause");
         self.reject(Refusal::Abort);
-        self.sync();
+        self.sync_at(Some(crate::to_ticks(self.position)));
     }
 
     /// Cierra el tramo reproducido y fija la posicion.
@@ -940,6 +950,20 @@ mod tests {
         assert!(log(&mut e).is_empty());
     }
 
+    /// La pausa de la pagina lleva la posicion que fijo (`currentTime` al parar): el reproductor,
+    /// al que la orden llega mas tarde, vuelve a ella. Una parada que la pagina no ve, no.
+    #[test]
+    fn page_pause_carries_its_position() {
+        let m = src("a");
+        let mut e = loaded(&m);
+        e.play(&m, None, true, Some(0));
+        e.update(Update::Ready(4), &m, true, Some(0));
+        e.take();
+        e.pause(&m, Some(3 * TICKS / 2));
+        assert_eq!(e.current_time(Some(2 * TICKS)), 1.5);
+        assert_eq!(commands(&mut e), [Out::Command(Command::Pause { at: Some(3 * TICKS / 2) })]);
+    }
+
     #[test]
     fn seeking_and_played() {
         let m = src("a");
@@ -1096,7 +1120,7 @@ mod tests {
         assert_eq!(log(&mut e), ["canplay", "playing", "canplaythrough"]);
         // Oculto: se para el reproductor sin que la pagina vea una pausa.
         e.set_suspended(true, Some(TICKS));
-        assert_eq!(commands(&mut e), [Out::Command(Command::Pause)]);
+        assert_eq!(commands(&mut e), [Out::Command(Command::Pause { at: None })]);
         assert!(!e.paused && !e.advancing());
         e.set_suspended(false, Some(TICKS));
         assert_eq!(commands(&mut e), [Out::Command(Command::Play)]);

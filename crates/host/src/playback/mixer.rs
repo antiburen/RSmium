@@ -416,6 +416,16 @@ impl Mixer {
         });
     }
 
+    /// Reloj del reproductor (ticks).
+    pub fn clock(&self, player: u32) -> Option<i64> {
+        self.inner.lock().get(&player).map(|v| to_ticks(v.clock))
+    }
+
+    /// Algun reproductor esta en mitad de un salto (pruebas).
+    pub fn seeking(&self) -> bool {
+        self.inner.lock().values().any(|v| v.seeking)
+    }
+
     /// Congela el reloj en `ticks` hasta que termine el salto.
     pub fn seek(&self, player: u32, ticks: i64) {
         self.with(player, |v| {

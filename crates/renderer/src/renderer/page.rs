@@ -576,7 +576,7 @@ impl e::Host for Bridge<'_> {
             player,
             match c {
                 C::Play => p::MediaCommand::Play {},
-                C::Pause => p::MediaCommand::Pause {},
+                C::Pause { at } => p::MediaCommand::Pause { at: at.map_or(-1, |t| t.clamp(0, p::MAX_MEDIA_TICKS)) },
                 C::Seek { ticks, seq } => p::MediaCommand::Seek { ticks: ticks.clamp(0, p::MAX_MEDIA_TICKS), seq },
                 C::Rate(r) => p::MediaCommand::Rate { rate: r as f32 },
                 C::Volume(v, muted) => p::MediaCommand::Volume { volume: v as f32, muted },

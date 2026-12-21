@@ -94,6 +94,8 @@ pub struct Options {
     /// que se anade a la lista de bloqueo.
     pub gpu_test: Option<String>,
     pub gpu_block_vendor: Option<u32>,
+    /// Pruebas: CPU que puede gastar el arranque del proceso de GPU (por omision, la de siempre).
+    pub gpu_start_cpu: Option<Duration>,
     /// `--sin-webgl2`: desactiva WebGL 2 (`getContext('webgl2')` da null).
     pub no_webgl2: bool,
     /// Pruebas: variables de entorno de mas para los renderers.
@@ -277,6 +279,7 @@ fn gpu_config(opts: &Options, profile: &Profile) -> crate::host::gpu::GpuConfig 
         if let Some(v) = opts.gpu_block_vendor.or(env_block) {
             c.extra_blocklist.push((v, None, None));
         }
+        c.start_cpu_limit = opts.gpu_start_cpu;
     }
     if let Some(l) = &opts.child_launch {
         c.launch_args = Some(l.gpu.clone());

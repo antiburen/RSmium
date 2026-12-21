@@ -51,8 +51,13 @@ fn count(i: usize) {
     GPU_STATS[i].fetch_add(1, Ordering::Relaxed);
 }
 
-/// Numero de salto de la vuelta de `loop` (los de la pagina empiezan en 1).
+/// Numero de los saltos que da el navegador por su cuenta: la vuelta de `loop` y la vuelta a la
+/// posicion de una pausa (los de la pagina empiezan en 1).
 const LOOP_SEQ: u32 = 0;
+/// Al parar, si el reloj paso de la posicion que vio la pagina en mas que esto (la orden tardo en
+/// llegar: con el equipo cargado, decimas de segundo), se vuelve a ella. Menos de un fotograma a
+/// 60 fps no se ve: no compensa decodificar de nuevo.
+const PAUSE_REWIND: i64 = rsm_media::TICKS / 60;
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -242,7 +247,14 @@ pub(crate) struct Inner {
 }
 
 /// Apertura en la GPU que espera al arranque: reproductor, codec, ancho, alto y configuracion.
-type GpuWaiting = (Weak<Player>, u8, u32, u32, Vec<u8>);
+type GpuWaiting = (Weak<Player>, (u8, u32, u32, Vec<u8>));
+
+/// Deja en `list` una espera por reproductor vivo: la de `me` sustituye a la que ya tuviera y las
+/// de reproductores que ya no existen se quitan.
+fn wait_once<T, X>(list: &mut Vec<(Weak<T>, X)>, me: Weak<T>, x: X) {
+    list.retain(|(q, _)| q.strong_count() > 0 && !q.ptr_eq(&me));
+    list.push((me, x));
+}
 
 /// Todos los reproductores del navegador.
 pub struct MediaHub {
@@ -550,10 +562,7 @@ impl Inner {
             && !g.running()
         {
             g.ensure_started();
-            let me = Arc::downgrade(p);
-            let mut w = lock(&self.gpu_waiting);
-            w.retain(|(q, ..)| q.strong_count() > 0 && !q.ptr_eq(&me));
-            w.push((me, codec, width, height, config));
+            wait_once(&mut lock(&self.gpu_waiting), Arc::downgrade(p), (codec, width, height, config));
             return;
         }
         let Some(gpu) = self.gpu().filter(|g| p.gpu_ok && if hevc { g.dxva_hevc() } else { self.gpu_compositing.load(Ordering::Acquire) && g.dxva_h264() })
@@ -663,7 +672,7 @@ impl MediaHub {
         }
         let list = std::mem::take(&mut *g);
         drop(g);
-        for (p, codec, width, height, config) in list {
+        for (p, (codec, width, height, config)) in list {
             if let Some(p) = p.upgrade().filter(|p| !p.closed()) {
                 self.inner.gpu_open(&p, codec, width, height, config);
             }
@@ -744,6 +753,12 @@ impl MediaHub {
                 let _ = proc.chan.send(ToMedia::GpuLost { player: p.key }.encode());
             }
         }
+    }
+
+    /// Algun reproductor esta en mitad de un salto, suyo o del navegador (pruebas: la imagen aun
+    /// no es la de su posicion).
+    pub fn seeking(&self) -> bool {
+        lock(&self.inner.mixer).as_ref().is_some_and(|m| m.seeking())
     }
 
     /// Reproductores cuyo video se decodifica ahora en el proceso de GPU.
@@ -1006,7 +1021,7 @@ impl MediaHub {
         if !early.open {
             match c {
                 MediaCommand::Play {} => early.playing = true,
-                MediaCommand::Pause {} => early.playing = false,
+                MediaCommand::Pause { .. } => early.playing = false,
                 MediaCommand::Seek { ticks, seq } => early.seek = Some((ticks, seq)),
                 MediaCommand::Rate { rate } => early.rate = Some(rate),
                 MediaCommand::Volume { volume, muted } => early.volume = Some((volume, muted)),
@@ -1021,7 +1036,18 @@ impl MediaHub {
                 // Despierta al reproductor, que en pausa duerme mas.
                 p.to_media(&ToMedia::Visible { player: p.key, visible: !early.hidden });
             }
-            MediaCommand::Pause {} => mixer.play(p.key, false),
+            MediaCommand::Pause { at } => {
+                mixer.play(p.key, false);
+                // La pagina ya dice que esta parado en `at` (`currentTime`): la imagen tiene que ser
+                // esa. Como la vuelta de `loop`, es un salto que la pagina no ve; si hay uno suyo en
+                // curso, manda el suyo.
+                let past = at >= 0 && mixer.clock(p.key).is_some_and(|c| c > at + PAUSE_REWIND);
+                if past && !p.seeking.load(Ordering::Acquire) && lock(&p.length).is_some() && !p.errored.load(Ordering::Acquire) {
+                    p.seek.store(LOOP_SEQ, Ordering::Release);
+                    mixer.seek(p.key, at);
+                    p.to_media(&ToMedia::Seek { player: p.key, ticks: at, seq: LOOP_SEQ });
+                }
+            }
             MediaCommand::Seek { ticks, seq } => {
                 mixer.seek(p.key, ticks);
                 p.to_media(&ToMedia::Seek { player: p.key, ticks, seq });
@@ -1197,5 +1223,28 @@ impl Drop for MediaHub {
         for p in all {
             let _ = p.process.kill();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un proceso de medios que repite la apertura de un mismo video mientras arranca el proceso
+    /// de GPU no hace crecer la lista: queda la ultima. Y las de reproductores cerrados se van.
+    #[test]
+    fn one_gpu_wait_per_live_player() {
+        let (a, b) = (Arc::new(1u32), Arc::new(2u32));
+        let mut list = Vec::new();
+        for i in 0..100 {
+            wait_once(&mut list, Arc::downgrade(&a), i);
+        }
+        wait_once(&mut list, Arc::downgrade(&b), 7);
+        assert_eq!(list.len(), 2, "una por reproductor");
+        assert!(list.iter().any(|(p, x)| p.ptr_eq(&Arc::downgrade(&a)) && *x == 99), "la ultima que pidio");
+        drop(b);
+        wait_once(&mut list, Arc::downgrade(&a), 100);
+        assert_eq!(list.len(), 1, "la del cerrado se quita");
+        assert_eq!(list[0].1, 100);
     }
 }

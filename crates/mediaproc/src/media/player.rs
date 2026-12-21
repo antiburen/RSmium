@@ -33,6 +33,8 @@ const DECODER_WAIT: Duration = Duration::from_millis(2);
 const MAX_PARKED: usize = 48 << 20;
 /// Retraso a partir del cual se salta al siguiente fotograma clave.
 const LATE: i64 = TICKS_PER_SECOND / 2;
+/// Margen con el que el reloj ya esta en el final del video (ver `fall_back`).
+const END_SLACK: i64 = TICKS_PER_SECOND / 20;
 /// Hueco de audio que se rellena con silencio como maximo.
 const MAX_SILENCE: i64 = 10 * TICKS_PER_SECOND;
 /// La cabecera puede tardar lo que tarde la red; de un analizador atascado se ocupa [`Pulse`].
@@ -530,11 +532,12 @@ impl Player {
         }
         let read_all = v.finished && v.parked.is_empty();
         let clock = self.o.control.clock();
+        let at_end = read_all && self.demux.duration().is_some_and(|d| clock >= d - END_SLACK);
         if let Err(e) = self.restart_at(clock) {
-            // Con todo leido, el reloj puede estar ya en el final o mas alla, adonde el sistema no
-            // deja saltar: no queda nada que mostrar (lo que retenia la GPU se pierde) y el video
-            // termina aqui, en vez de acabar en error.
-            if !read_all {
+            // Con todo leido y el reloj ya en el final o mas alla, adonde el sistema no deja saltar:
+            // no queda nada que mostrar (lo que retenia la GPU se pierde) y el video termina aqui,
+            // en vez de acabar en error. Cualquier otro error del salto es un error.
+            if !at_end {
                 return Err(e);
             }
             let v = self.video.as_mut().expect("hay video");

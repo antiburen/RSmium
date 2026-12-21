@@ -1,6 +1,7 @@
 # Interfaz publica de rsm-gpuproc (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 gpu: const ARG: &str
 gpu: const ENV: &str
+gpu: const ENV_ATTEMPT: &str
 gpu: const ENV_TEST: &str
 gpu: const MAX_GL_CONTEXTS: usize
 gpu: fn channel_limits() -> Limits

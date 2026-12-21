@@ -32,10 +32,16 @@ pub const ENV: &str = "RSM_GPU";
 /// `handle` (entrega un handle que no es una superficie), `caida-gl` (termina al recibir ordenes
 /// de WebGL, como si el controlador fallara en mitad de un dibujo), `gl-lento` (tarda 5 s en
 /// contestar cada `readPixels`: la respuesta esta en camino mucho tiempo), `sin-superficies`
-/// (no puede crear ninguna superficie: contesta `SurfaceFailed`), `vaciado-mudo` (no contesta a los
-/// vaciados de video pero si al latido: deja a un reproductor esperando para siempre), `lento` (trabaja 20 s antes de
-/// saludar) y `dormido` (duerme 60 s antes de saludar).
+/// (no puede crear ninguna superficie: contesta `SurfaceFailed`), `nace-muerto` (el primer intento
+/// de lanzarlo muere al nacer, como si el sistema no pudiera cargarlo), `vaciado-mudo` (no contesta a los
+/// vaciados de video pero si al latido: deja a un reproductor esperando para siempre),
+/// `colgado-al-vaciar` (deja de contestar a todo, latido incluido, al recibir un vaciado de video),
+/// `lento` (trabaja 20 s antes de
+/// saludar), `dormido` (duerme 60 s antes de saludar) y `vueltas` (trabaja sin parar y nunca saluda).
 pub const ENV_TEST: &str = "RSM_GPU_PRUEBA";
+/// Solo en pruebas (con [`ENV_TEST`]): numero de intento de lanzamiento (0 el primero), para
+/// el modo `nace-muerto`.
+pub const ENV_ATTEMPT: &str = "RSM_GPU_INTENTO";
 /// Superficies (ventanas) por proceso.
 const MAX_SURFACES: usize = 64;
 /// Codigos de `rsm_webgl::gl::remote::Request` que atiende el proceso de GPU fuera de los contextos.
@@ -59,6 +65,11 @@ pub fn child_entry() {
 }
 
 fn child_main(test: Option<String>) -> ! {
+    // Prueba `nace-muerto`: el primer intento muere al nacer, sin decir nada, como cuando el
+    // sistema no puede cargar el proceso (con el equipo saturado: 0xC0000142).
+    if test.as_deref() == Some("nace-muerto") && std::env::var(ENV_ATTEMPT).ok().as_deref() == Some("0") {
+        std::process::exit(0xC000_0142_u32 as i32);
+    }
     // Antes de nada: sin el aislamiento previsto no se carga el controlador.
     if sandbox::verify_current_gpu().is_err() {
         std::process::exit(2);
@@ -80,6 +91,13 @@ fn child_main(test: Option<String>) -> ! {
             }
         }
         Some("dormido") => std::thread::sleep(Duration::from_secs(60)),
+        // `vueltas`: no deja de trabajar y nunca saluda (como uno perdido en un bucle).
+        Some("vueltas") => {
+            let mut x = 0u64;
+            loop {
+                x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+            }
+        }
         _ => {}
     }
     if !send(FromGpu::Hello { version: GPU_PROTOCOL_VERSION }) {
@@ -100,10 +118,11 @@ fn child_main(test: Option<String>) -> ! {
         dxva_hevc: false,
         error,
     };
-    let device = match (test, Device::create(Driver::Hardware, true)) {
-        (Some("sin-gpu"), _) => Err("sin GPU (prueba)".to_string()),
-        (_, Ok(d)) => Ok(d),
-        (_, Err(e)) => Err(e.to_string()),
+    // `sin-gpu` ni toca el controlador: como un equipo sin GPU (antes creaba el dispositivo igual, y
+    // con la GPU ocupada por otros procesos eso podia tardar minutos).
+    let device = match test {
+        Some("sin-gpu") => Err("sin GPU (prueba)".to_string()),
+        _ => Device::create(Driver::Hardware, true).map_err(|e| e.to_string()),
     };
     let device = match device {
         Ok(d) => d,
@@ -158,6 +177,7 @@ fn child_main(test: Option<String>) -> ! {
         Some("gl-lento") => Mode::GlSlow,
         Some("sin-superficies") => Mode::NoSurfaces,
         Some("vaciado-mudo") => Mode::DrainMute,
+        Some("colgado-al-vaciar") => Mode::DrainHang,
         _ => Mode::Normal,
     };
     let mut gpu = Gpu { device, compositor, surfaces: HashMap::new(), videos: Videos::default(), gl: HashMap::new(), mode, pixel_target: None };
@@ -165,6 +185,12 @@ fn child_main(test: Option<String>) -> ! {
         let Ok(bytes) = chan.recv() else { std::process::exit(0) };
         // El navegador no deberia mandar nada invalido; si lo hace, se ignora.
         let Ok(m) = ToGpu::decode(&bytes) else { continue };
+        if gpu.mode == Mode::DrainHang && matches!(m, ToGpu::VideoDrain { .. }) {
+            gpu.mode = Mode::Hung;
+        }
+        if gpu.mode == Mode::Hung {
+            continue;
+        }
         let mut replies = gpu.handle(m);
         // Prueba `vaciado-mudo`: contesta a todo menos a los vaciados de video.
         if gpu.mode == Mode::DrainMute {
@@ -210,6 +236,10 @@ enum Mode {
     NoSurfaces,
     /// No contesta a los vaciados de video (`VideoDrained`); al latido, si.
     DrainMute,
+    /// Al recibir un vaciado de video pasa a [`Mode::Hung`].
+    DrainHang,
+    /// No contesta a nada (como colgado): el latido del navegador lo expulsa.
+    Hung,
 }
 
 struct Gpu {

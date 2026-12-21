@@ -35,9 +35,19 @@ use std::time::{Duration, Instant};
 pub const HANG_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(1);
 /// Arranque: mientras avance (mensajes o tiempo de CPU) no es una caida, aunque tarde (equipo
-/// saturado, antivirus). Sin avanzar en [`START_STALL`], o pasado [`START_LIMIT`], si lo es.
+/// saturado, antivirus). Sin avanzar en [`START_STALL`], o gastados [`START_CPU_LIMIT`] de CPU
+/// propia sin terminar, si lo es. El tope es de CPU y no de reloj: con el equipo saturado (otros
+/// procesos usando la CPU y la GPU) el arranque llego a pasar de 3 minutos con solo unos 5 s
+/// de CPU, y un tope de reloj lo contaba como caida; uno que se pierde dando vueltas si
+/// gasta CPU. Normalmente el arranque gasta menos de 1 s.
 const START_STALL: Duration = Duration::from_secs(15);
-const START_LIMIT: Duration = Duration::from_secs(180);
+const START_CPU_LIMIT: Duration = Duration::from_secs(60);
+/// Intentos de lanzar un proceso que muere al nacer (sin saludar) antes de contarlo como caida:
+/// con el equipo saturado el sistema a veces no puede cargarlo (0xC0000142). El proceso no llego
+/// a hacer nada: no dice nada de la GPU.
+const BIRTH_ATTEMPTS: u32 = 3;
+/// Espera antes de cada reintento, por intento.
+const BIRTH_RETRY: Duration = Duration::from_millis(500);
 /// Tiempo de CPU que cuenta como avance.
 const START_PROGRESS: Duration = Duration::from_millis(20);
 /// Lo que se espera a una superficie antes de dejar de esperarla (sin bloquear la interfaz).
@@ -77,6 +87,8 @@ pub struct GpuConfig {
     pub launch_env: Vec<(OsString, OsString)>,
     /// Pruebas: cuanto puede pasar el arranque sin avanzar (por omision [`START_STALL`]).
     pub start_stall: Option<Duration>,
+    /// Pruebas: CPU que puede gastar el arranque (por omision [`START_CPU_LIMIT`]).
+    pub start_cpu_limit: Option<Duration>,
     /// Entradas de lista de bloqueo anadidas (pruebas).
     pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>,
 }
@@ -318,6 +330,15 @@ impl Proc {
     }
 }
 
+/// Por que no arranco el proceso de GPU.
+struct LaunchFailure {
+    reason: String,
+    /// Cuenta como caida (si no, no hay GPU que usar: sin dispositivo, bloqueada).
+    crash: bool,
+    /// Murio al nacer, sin saludar: se reintenta antes de contarlo.
+    unborn: bool,
+}
+
 struct State {
     status: GpuStatus,
     proc: Option<Arc<Proc>>,
@@ -519,7 +540,16 @@ impl Inner {
         let me = Arc::downgrade(self);
         let r = std::thread::Builder::new().name("gpu-arranque".into()).spawn(move || {
             let Some(me) = me.upgrade() else { return };
-            let r = me.launch();
+            let mut attempt = 0;
+            let r = loop {
+                match me.launch(attempt) {
+                    Err(f) if f.unborn && attempt + 1 < BIRTH_ATTEMPTS => {
+                        attempt += 1;
+                        std::thread::sleep(BIRTH_RETRY * attempt);
+                    }
+                    r => break r,
+                }
+            };
             let mut g = lock(&me.state);
             g.launching = false;
             match r {
@@ -527,7 +557,7 @@ impl Inner {
                     g.proc = Some(p);
                     g.status = GpuStatus::Running(info);
                 }
-                Err((reason, crash)) => {
+                Err(LaunchFailure { reason, crash, .. }) => {
                     if crash {
                         drop(g);
                         me.crashed(&reason);
@@ -545,8 +575,9 @@ impl Inner {
         }
     }
 
-    /// Lanza el proceso y espera su saludo y su adaptador. El error dice si cuenta como caida.
-    fn launch(self: &Arc<Self>) -> Result<(Arc<Proc>, AdapterInfo), (String, bool)> {
+    /// Lanza el proceso (intento `attempt`, desde 0) y espera su saludo y su adaptador.
+    fn launch(self: &Arc<Self>, attempt: u32) -> Result<(Arc<Proc>, AdapterInfo), LaunchFailure> {
+        let fail = |reason: String, crash: bool| LaunchFailure { reason, crash, unborn: false };
         let cfg = lock(&self.cfg).clone();
         let mut sc = sandbox::gpu_config();
         match &cfg.launch_args {
@@ -554,6 +585,9 @@ impl Inner {
                 sc.args = a.clone();
                 sc.env = vec![(child::ENV.into(), "1".into())];
                 sc.env.extend(cfg.launch_env.iter().cloned());
+                if cfg.launch_env.iter().any(|(k, _)| k == child::ENV_TEST) {
+                    sc.env.push((child::ENV_ATTEMPT.into(), attempt.to_string().into()));
+                }
             }
             None => {
                 sc.args = vec![child::ARG.into()];
@@ -562,7 +596,7 @@ impl Inner {
         }
         sc.memory_limit = MEMORY_LIMIT;
         sc.limits = child::channel_limits();
-        let (process, chan) = sandbox::launch(&sc).map_err(|e| (format!("no se pudo lanzar: {e}"), false))?;
+        let (process, chan) = sandbox::launch(&sc).map_err(|e| fail(format!("no se pudo lanzar: {e}"), false))?;
         let (tx, rx) = std::sync::mpsc::channel::<FromGpu>();
         let weak: Weak<Inner> = Arc::downgrade(self);
         let slot: Arc<Mutex<Option<Weak<Proc>>>> = Arc::new(Mutex::new(None));
@@ -591,8 +625,9 @@ impl Inner {
                     None => inner.gone(&p, "canal roto o mensaje invalido"),
                 }
             })
-            .map_err(|e| (e.to_string(), true))?;
+            .map_err(|e| fail(e.to_string(), true))?;
         let stall = cfg.start_stall.unwrap_or(START_STALL);
+        let cpu_limit = cfg.start_cpu_limit.unwrap_or(START_CPU_LIMIT);
         let (start, mut last) = (Instant::now(), Instant::now());
         let mut cpu = rsm_sys::process::cpu_time(process.as_handle()).unwrap_or_default();
         let mut got = Vec::new();
@@ -611,7 +646,7 @@ impl Inner {
                     if now >= cpu + START_PROGRESS {
                         (cpu, last) = (now, Instant::now());
                     }
-                    if last.elapsed() >= stall || start.elapsed() >= START_LIMIT {
+                    if last.elapsed() >= stall || now >= cpu_limit {
                         break;
                     }
                 }
@@ -625,6 +660,7 @@ impl Inner {
             last.elapsed().as_millis(),
             start.elapsed().as_millis()
         );
+        let said_hello = matches!(got.first(), Some(FromGpu::Hello { .. }));
         let mut got = got.into_iter();
         let (hello, info) = (got.next().ok_or(()), got.next().ok_or(()));
         let (description, vendor, device, driver, software, dxva_h264, dxva_hevc, error) = match (hello, info) {
@@ -634,13 +670,20 @@ impl Inner {
                 (description, vendor, device, driver, software, dxva_h264, dxva_hevc, error)
             }
             _ => {
+                // Codigo de salida si ya termino (con el canal roto, termina enseguida): dice si fue
+                // el propio proceso (sus codigos de salida) o el sistema al cargarlo.
+                let code = process.wait(Some(Duration::from_millis(500))).ok().flatten();
+                let exit = code.map_or(String::new(), |c| format!(", salida 0x{c:08X}"));
                 let _ = process.kill();
-                return Err((format!("el proceso de GPU no arranco ({waited})"), true));
+                // Termino sin saludar: murio al nacer (se reintenta); uno vivo que no saluda (colgado
+                // o dormido) no.
+                let unborn = !said_hello && code.is_some();
+                return Err(LaunchFailure { reason: format!("el proceso de GPU no arranco ({waited}{exit})"), crash: true, unborn });
             }
         };
         let refuse = |why: String| {
             let _ = process.kill();
-            Err((why, false))
+            Err(fail(why, false))
         };
         if !error.is_empty() {
             return refuse(format!("sin dispositivo de hardware: {error}"));
@@ -851,8 +894,14 @@ impl GpuPending {
     /// Pide una superficie para `win`. `None` si no hay proceso de GPU o la ventana es mas
     /// grande de lo que admite (sigue por GDI).
     pub fn request(host: &GpuHost, win: &Window) -> Option<GpuPending> {
-        let p = host.process()?;
         let (w, h) = win.inner_size();
+        Self::request_size(host, w, h)
+    }
+
+    /// Como [`Self::request`], para una ventana de `w` x `h` (tambien pruebas: ventanas que el
+    /// sistema no dejaria crear).
+    pub fn request_size(host: &GpuHost, w: u32, h: u32) -> Option<GpuPending> {
+        let p = host.process()?;
         let (w, h) = (w.max(1), h.max(1));
         // El proceso de GPU descartaria la orden sin poder contestar: ni se pide.
         if w > MAX_SURFACE_SIDE || h > MAX_SURFACE_SIDE {
@@ -862,9 +911,16 @@ impl GpuPending {
         let id = host.inner.next_surface.fetch_add(1, Ordering::AcqRel);
         lock(&p.surfaces).asked.insert(id);
         if !p.send(&ToGpu::CreateSurface { surface: id, width: w, height: h }) {
+            // No salio: no llegara respuesta que esperar.
+            lock(&p.surfaces).asked.remove(&id);
             return None;
         }
         Some(GpuPending { host: host.inner.clone(), proc: p, epoch, id, since: Instant::now() })
+    }
+
+    /// Si ya llego la respuesta, sin recogerla: si el proceso creo la superficie (pruebas).
+    pub fn answered(&self) -> Option<bool> {
+        lock(&self.proc.surfaces).answered.get(&self.id).map(Option::is_some)
     }
 
     /// Mira, sin esperar, si ya llego la superficie, y si es asi la pone sobre `win`.

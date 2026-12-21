@@ -50,9 +50,19 @@ pub struct Runner {
     wait_capture: Option<(PathBuf, usize, bool, Instant)>,
     /// `esperar_titulo`: prefijo que espera en el titulo de la pestana activa y plazo.
     wait_title: Option<(String, Instant)>,
+    /// `esperar_videos_quietos`: plazo (solo un tope contra cuelgues).
+    wait_media_settled: Option<Instant>,
     /// `superficies_abandonadas`: las que faltan por pedir (0: ya pedidas, se espera a que se
     /// contesten todas) y plazo (solo un tope contra cuelgues).
     wait_abandoned: Option<(usize, Instant)>,
+    /// `superficies_sin_recoger`: las que faltan por pedir, las pedidas (que se sueltan, sin
+    /// recogerlas, cuando el proceso conteste a todas) y plazo (solo un tope contra cuelgues).
+    wait_unclaimed: Option<(usize, Vec<crate::host::gpu::GpuPending>, Instant)>,
+    /// Respuestas `SurfaceFailed` vistas por `superficies_sin_recoger`.
+    surfaces_failed: usize,
+    /// `superficie_enorme`: si se llego a pedir al proceso de GPU una superficie mas grande de lo
+    /// que admite (no deberia: no la contestaria).
+    huge_asked: Option<bool>,
     /// `esperar_titulo ... avance`: el plazo cuenta desde el ultimo cambio de titulo (el ultimo
     /// visto y lo que se alarga el plazo con cada cambio).
     title_progress: Option<(String, Duration)>,
@@ -85,6 +95,10 @@ impl Runner {
             wait_capture: None,
             wait_title: None,
             wait_abandoned: None,
+            wait_unclaimed: None,
+            surfaces_failed: 0,
+            huge_asked: None,
+            wait_media_settled: None,
             title_progress: None,
             last_step: None,
             max_gap: Duration::ZERO,
@@ -205,6 +219,12 @@ impl Runner {
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
         }
+        if let Some(limit) = self.wait_media_settled {
+            if app.s.procs.media.seeking() && now < limit {
+                return false;
+            }
+            self.wait_media_settled = None;
+        }
         if let Some((n, limit)) = self.wait_abandoned {
             let w = self.window.min(app.windows.len().saturating_sub(1));
             let Some(win) = app.windows.get(w) else { return true };
@@ -224,6 +244,27 @@ impl Runner {
                 return false;
             }
             self.wait_abandoned = None;
+        }
+        if let Some((n, list, limit)) = &mut self.wait_unclaimed {
+            let w = self.window.min(app.windows.len().saturating_sub(1));
+            let Some(win) = app.windows.get(w) else { return true };
+            let host = win.gpu_host(&app.s);
+            if *n > 0 {
+                if !host.running() && now < *limit {
+                    return false;
+                }
+                for _ in 0..*n {
+                    list.extend(crate::host::gpu::GpuPending::request(host, &win.win));
+                }
+                (*n, *limit) = (0, now + Duration::from_secs(60));
+                return false;
+            }
+            if list.iter().any(|p| p.answered().is_none()) && now < *limit {
+                return false;
+            }
+            // Contestadas todas y sin recoger: al soltarlas, el proceso tiene que liberarlas.
+            self.surfaces_failed += list.iter().filter(|p| p.answered() == Some(false)).count();
+            self.wait_unclaimed = None;
         }
         if let Some((prefix, limit)) = &mut self.wait_title {
             let w = self.window.min(app.windows.len().saturating_sub(1));
@@ -315,6 +356,15 @@ impl Runner {
                     self.wait_until = Some(now + Duration::from_millis(150));
                     return false;
                 }
+                "esperar_videos_quietos" => {
+                    // `esperar_videos_quietos [s]`: hasta que ningun reproductor este en mitad de un
+                    // salto (tambien los del navegador, como la vuelta a la posicion de una pausa):
+                    // su imagen ya es la de su posicion. Tope de 180 s por omision contra cuelgues.
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_media_settled = Some(now + Duration::from_secs(secs));
+                    self.wait_until = Some(now + Duration::from_millis(50));
+                    return false;
+                }
                 "superficies_abandonadas" => {
                     // `superficies_abandonadas <n>`: con el proceso de GPU en marcha, pide `n`
                     // superficies para la ventana y deja de esperarlas en el acto; luego espera a que
@@ -322,6 +372,22 @@ impl Runner {
                     let n = args.first().and_then(|a| a.parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
                     self.wait_abandoned = Some((n, now + Duration::from_secs(180)));
                     return false;
+                }
+                "superficies_sin_recoger" => {
+                    // `superficies_sin_recoger <n>`: con el proceso de GPU en marcha, pide `n`
+                    // superficies para la ventana, espera a que el proceso conteste a todas y las
+                    // suelta sin recogerlas (tope: 180 s para arrancar, 60 s para contestar). Las que
+                    // no pudo crear se cuentan en `superficies_fallidas` (orden `gpu`).
+                    let n = args.first().and_then(|a| a.parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
+                    self.wait_unclaimed = Some((n, Vec::new(), now + Duration::from_secs(180)));
+                    return false;
+                }
+                "superficie_enorme" => {
+                    // Pide una superficie mas ancha de lo que admite el proceso de GPU (el sistema no
+                    // dejaria crear una ventana asi): no debe llegar a pedirse.
+                    let host = app.windows[w].gpu_host(&app.s);
+                    let side = rsm_protocol::gpu::MAX_SURFACE_SIDE + 1;
+                    self.huge_asked = Some(crate::host::gpu::GpuPending::request_size(host, side, 1).is_some());
                 }
                 "esperar_titulo" => {
                     // `esperar_titulo <prefijo> [segundos] [avance]`: hasta que el titulo empiece por el
@@ -477,6 +543,7 @@ impl Runner {
                         crate::host::media::gpu_stats()
                     ));
                     self.max_gap = Duration::ZERO;
+                    out.push_str(&format!("superficies_fallidas {}\nsuperficie_enorme_pedida {:?}\n", self.surfaces_failed, self.huge_asked));
                     for (i, win) in app.windows.iter().enumerate() {
                         let how = win.gpu.as_ref().map_or("gdi".to_string(), |g| format!("gpu {}", g.pid()));
                         out.push_str(&format!("ventana {i} {} {how}\n", if win.incognito { "incognito" } else { "normal" }));

@@ -343,7 +343,42 @@ mod tests {
         drop(handle);
         // El tope solo corta un cuelgue: con el aviso, acaba en el acto.
         assert_eq!(waited.recv_timeout(Duration::from_secs(60)), Ok(true), "la espera acaba con error");
-        // Y una apertura que empieza despues del cierre (el hilo iba con retraso) no espera.
-        assert!(open());
+        // Y una apertura que empieza despues del cierre (el hilo iba con retraso) no espera: si
+        // esperara, la prueba falla por el tope en vez de colgarse.
+        let (done, waited) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(open());
+        });
+        assert_eq!(waited.recv_timeout(Duration::from_secs(60)), Ok(true), "abrir despues de cerrar no espera");
+    }
+
+    /// Un reproductor que se cierra antes de que su hilo llegue a pedir la apertura a la GPU: la
+    /// apertura no se pide y acaba en error en el acto (no se olvida el cierre al empezar).
+    #[test]
+    fn a_close_before_the_first_open_is_kept() {
+        let (mine, browser) = Channel::pair().unwrap();
+        let mine = Arc::new(mine);
+        let control = Arc::new(Control(Arc::new(Shm(SharedMemory::create(CONTROL_LEN).unwrap()))));
+        let shared = Arc::new(remote::Shared::default());
+        let handle = Handle { cache: Arc::new(Cache::new(1, None, false, mine.clone(), control)), tx: mpsc::channel().0, mse: None, gpu: Some(shared.clone()) };
+        drop(handle);
+        let (done, waited) = mpsc::channel();
+        let chan = mine.clone();
+        std::thread::spawn(move || {
+            let _ = done.send(remote::Remote::open(1, chan, shared, rsm_protocol::gpu::VIDEO_CODEC_H264, 64, 64, Vec::new()).is_err());
+        });
+        assert_eq!(waited.recv_timeout(Duration::from_secs(60)), Ok(true), "la apertura acaba con error");
+        // Y no se llego a pedir: entre lo que salio hacia el navegador (hasta que se suelta el
+        // ultimo extremo del proceso de medios) no hay ninguna apertura.
+        drop(mine);
+        let (done, read) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut opens = 0;
+            while let Ok(b) = browser.recv() {
+                opens += usize::from(matches!(FromMedia::decode(&b), Ok(FromMedia::GpuOpen { .. })));
+            }
+            let _ = done.send(opens);
+        });
+        assert_eq!(read.recv_timeout(Duration::from_secs(60)), Ok(0), "no pide la apertura");
     }
 }
