@@ -274,8 +274,10 @@ impl Runtime {
                 }
                 IcKind::Add if e.epoch == epoch && x.flags & (oflags::EXTENSIBLE | oflags::WATCHED) == oflags::EXTENSIBLE => {
                     x.shape = ShapeId(e.slot);
-                    push_slot(&mut self.heap.pool, &mut x.slots, v);
-                    self.heap.charge(8);
+                    let grown = push_slot(&mut self.heap.pool, &mut x.slots, v);
+                    if grown != 0 {
+                        self.heap.charge(grown);
+                    }
                     true
                 }
                 _ => false,
@@ -1074,8 +1076,10 @@ impl Runtime {
                                         && x.flags & (oflags::EXTENSIBLE | oflags::WATCHED) == oflags::EXTENSIBLE =>
                                 {
                                     x.shape = ShapeId(ic.slot);
-                                    push_slot(&mut self.heap.pool, &mut x.slots, v);
-                                    self.heap.charge(8);
+                                    let grown = push_slot(&mut self.heap.pool, &mut x.slots, v);
+                                    if grown != 0 {
+                                        self.heap.charge(grown);
+                                    }
                                     continue;
                                 }
                                 _ => {}
@@ -1096,8 +1100,10 @@ impl Runtime {
                         }
                         if ic.shape == x.shape && ic.kind == IcKind::Def && x.flags & (oflags::EXTENSIBLE | oflags::WATCHED) == oflags::EXTENSIBLE {
                             x.shape = ShapeId(ic.slot);
-                            push_slot(&mut self.heap.pool, &mut x.slots, v);
-                            self.heap.charge(8);
+                            let grown = push_slot(&mut self.heap.pool, &mut x.slots, v);
+                            if grown != 0 {
+                                self.heap.charge(grown);
+                            }
                             continue;
                         }
                     }

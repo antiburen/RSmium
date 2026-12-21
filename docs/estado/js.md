@@ -18,7 +18,13 @@ entre cargas.
 
 Recolector generacional sin mover objetos: las recolecciones menores (cada 1-4 MiB nuevos, una fraccion del limite del heap)
 solo recorren lo creado desde la anterior, lo viejo modificado (barrera de escritura en objetos y celdas) y las raices; la
-completa llega cuando el heap supera su umbral. En el modo de estres cada menor se comprueba con un marcado completo. Caches
+completa llega cuando el heap supera su umbral. En el modo de estres cada menor se comprueba con un marcado completo.
+Los slots y elementos se cuentan por capacidad, igual al crearlos que al recolectarlos. Reserva de vectores pequenos
+(4 valores) que llenan los barridos y toman los objetos nuevos; cuenta en el heap y `trim` la vacia en reposo (un realm
+sin basura no guarda nada). Tope: un octavo de lo vivo, al menos min(presupuesto de lo nuevo / 2, 2 MiB) y nunca mas de
+4 MiB. El suelo es lo que rota entre dos menores: un objeto con vector de la reserva cuesta al menos 64 + 32 bytes, asi
+que un presupuesto gastado solo en ellos libera como mucho un tercio en vectores; con un cuarto, los objetos pequenos de
+vida corta volvian a pedir memoria al sistema en cada menor (+14 % de ciclos). Caches
 de propiedades: dos entradas por clave en cada funcion y una cache comun de 4 096 entradas (128 KiB por runtime, al primer
 uso) para los sitios con mas formas; se invalidan por clave y sobreviven a la recoleccion. Los objetivos de `WeakRef` creados o leidos
 se conservan hasta el final del punto de microtareas (KeepDuringJob, como en la especificacion): un bucle de microtareas que

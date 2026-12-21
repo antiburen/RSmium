@@ -976,15 +976,20 @@ impl Runtime {
         self.new_obj(P::Object, Kind::Plain)
     }
     pub(crate) fn new_array(&mut self, elems: Vec<Value>) -> ObjId {
+        // Se cuenta por capacidad, como al recolectar.
+        self.heap.charge(elems.capacity() * 8);
+        self.new_array_counted(elems)
+    }
+    /// [`Self::new_array`] con un vector ya cargado en la cuenta (de [`Heap::values`]).
+    pub(crate) fn new_array_counted(&mut self, elems: Vec<Value>) -> ObjId {
         let len = elems.len() as u32;
-        self.heap.charge(elems.len() * 8);
         let proto = Value::obj(self.proto(P::Array));
         self.alloc(Object { proto: proto.into(), kind: Kind::Array(elems), flags: oflags::EXTENSIBLE, len, ..Object::default() })
     }
     /// Array vacio para un literal de `n` elementos.
     pub(crate) fn new_array_for(&mut self, n: usize) -> ObjId {
         let v = self.heap.values(n.min(1024));
-        self.new_array(v)
+        self.new_array_counted(v)
     }
     pub(crate) fn new_string(&mut self, s: Str) -> Value {
         let id = self.heap.alloc_str(s);

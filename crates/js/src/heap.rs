@@ -28,14 +28,22 @@ const POOLED: usize = 4;
 const POOL_VEC_BYTES: usize = POOLED * 8;
 /// Tope absoluto de la reserva.
 const POOL_MAX_BYTES: usize = 4 << 20;
-/// Suelo de la reserva aunque haya poco vivo: lo que rota entre menores lo necesita.
-const POOL_FLOOR_MAX_BYTES: usize = 1 << 20;
+/// Suelo de la reserva aunque haya poco vivo, como mucho.
+const POOL_FLOOR_MAX_BYTES: usize = 2 << 20;
+
+/// Suelo de la reserva: lo que rota entre dos menores. Un objeto con vector de la reserva cuesta
+/// al menos 64 + 32 bytes, asi que un presupuesto de lo nuevo gastado solo en ellos libera como
+/// mucho un tercio en vectores; con la mitad basta (con un cuarto, los objetos pequenos de vida
+/// corta volvian a pedir memoria al sistema en cada menor: +14 % de ciclos).
+fn pool_floor(young_budget: usize) -> usize {
+    (young_budget / 2).min(POOL_FLOOR_MAX_BYTES)
+}
 
 /// Vectores que puede guardar la reserva: un octavo de lo vivo tras la ultima completa, al menos
-/// una cuarta parte del presupuesto de lo nuevo (hasta 1 MiB) y nunca mas de 4 MiB. Solo se
-/// llena con lo que se libera: un realm sin basura no guarda nada.
+/// [`pool_floor`] y nunca mas de 4 MiB. Solo se llena con lo que se libera: un realm sin basura
+/// no guarda nada.
 fn pool_cap_for(live: usize, young_budget: usize) -> usize {
-    (live / 8).max((young_budget / 4).min(POOL_FLOOR_MAX_BYTES)).min(POOL_MAX_BYTES) / POOL_VEC_BYTES
+    (live / 8).max(pool_floor(young_budget)).min(POOL_MAX_BYTES) / POOL_VEC_BYTES
 }
 /// Elementos a partir de los cuales una tabla deja de crecer doblando.
 const GENTLE_GROWTH: usize = 64 << 10;
@@ -404,15 +412,22 @@ impl Object {
 }
 
 /// Anade una propiedad a los slots de un objeto: el primero toma un vector de la reserva en
-/// vez de pedir memoria (los objetos pequenos y efimeros son lo habitual).
+/// vez de pedir memoria (los objetos pequenos y efimeros son lo habitual). Devuelve los bytes
+/// que hay que cargar: lo que crece la capacidad, como cuenta [`obj_bytes`]; el vector de la
+/// reserva ya contaba mientras estaba en ella.
 #[inline(always)]
-pub(crate) fn push_slot(pool: &mut Vec<Vec<Value>>, slots: &mut Vec<Value>, v: Value) {
-    if slots.capacity() == 0
+#[must_use]
+pub(crate) fn push_slot(pool: &mut Vec<Vec<Value>>, slots: &mut Vec<Value>, v: Value) -> usize {
+    let cap = slots.capacity();
+    if cap == 0
         && let Some(p) = pool.pop()
     {
         *slots = p;
+        slots.push(v);
+        return 0;
     }
     slots.push(v);
+    (slots.capacity() - cap) * 8
 }
 
 pub(crate) type NativeFn = fn(&mut crate::Runtime, Args) -> Result<Value, Value>;
@@ -1768,13 +1783,14 @@ impl Heap {
         if elems.len() == elems.capacity() {
             let add = elems.len().max(POOLED);
             let first = elems.capacity() == 0;
-            if !self.charge(add * 8) {
+            // Un vector de la reserva ya cuenta; lo demas se carga por capacidad.
+            let new = if first { self.pool.pop() } else { None };
+            if new.is_none() && !self.charge(add * 8) {
                 return false;
             }
-            let new = if first { self.values(add) } else { Vec::new() };
             let Kind::Array(elems) = &mut self.objs.items[o.0 as usize].kind else { return false };
             if first {
-                *elems = new;
+                *elems = new.unwrap_or_else(|| Vec::with_capacity(add));
             } else {
                 elems.reserve_exact(add);
             }
@@ -2077,13 +2093,12 @@ impl Heap {
                     n
                 }
             };
-            if self.objs.items[o.0 as usize].slots.capacity() == 0 {
-                self.objs.items[o.0 as usize].slots = self.values(1);
-            }
             let ob = &mut self.objs.items[o.0 as usize];
             ob.shape = next;
-            ob.slots.push(v);
-            self.charge(8);
+            let grown = push_slot(&mut self.pool, &mut ob.slots, v);
+            if grown != 0 {
+                self.charge(grown);
+            }
             return;
         }
         self.to_dict(o);
@@ -2142,12 +2157,18 @@ impl Heap {
     }
 
     // ---- reservas ----
-    /// Vector vacio con sitio para `n` valores.
+    /// Vector vacio con sitio para `n` valores, ya cargado en la cuenta por su capacidad (el de
+    /// la reserva ya contaba).
     #[inline]
     pub fn values(&mut self, n: usize) -> Vec<Value> {
         if (1..=POOLED).contains(&n) {
-            return self.pool.pop().unwrap_or_else(|| Vec::with_capacity(POOLED));
+            if let Some(p) = self.pool.pop() {
+                return p;
+            }
+            self.charge(POOL_VEC_BYTES);
+            return Vec::with_capacity(POOLED);
         }
+        self.charge(n * 8);
         Vec::with_capacity(n)
     }
     /// Libera lo reservado para acelerar asignaciones futuras y lo que se puede rehacer.
@@ -2840,11 +2861,60 @@ mod tests {
         rt.heap.pool.len() * POOL_VEC_BYTES
     }
 
+    /// Lo que se carga al crear objetos y arrays es lo que cuenta [`obj_bytes`] al recolectarlos:
+    /// los slots y elementos por capacidad, tomen o no el vector de la reserva.
+    #[test]
+    fn la_cuenta_de_objetos_coincide_con_la_recoleccion() {
+        let codigo = "class P { constructor(x) { this.x = x; this.y = x; } }
+            function crea(i) {
+                switch (i % 7) {
+                    case 0: return new P(i);
+                    case 1: return { a: i, b: i, c: i, d: i, e: i, f: i };
+                    case 2: { const o = {}; o.a = i; o.b = i; o.c = i; o.d = i; o.e = i; o.f = i; o.g = i; o.h = i; o.j = i; return o; }
+                    case 3: return [i, i, i];
+                    case 4: { const a = []; for (let k = 0; k < 11; k++) a.push(k); return a; }
+                    case 5: return function () { return 5; };
+                    default: return { ...vivos[0] };
+                }
+            }
+            var vivos = [{ a: 1, b: 2 }];
+            for (let i = 0; i < 3000; i++) vivos.push(0);
+            function llena() { for (let i = 1; i <= 3000; i++) vivos[i] = crea(i); }
+            llena();
+            llena";
+        for pooled in [false, true] {
+            let mut rt = Runtime::new(Limits::default());
+            let llena = rt.eval(codigo, "t.js").unwrap();
+            rt.tmp.push(llena);
+            full(&mut rt);
+            if pooled {
+                // Con basura recogida, los vectores salen de la reserva.
+                garbage(&mut rt, 20_000);
+                full(&mut rt);
+                assert!(rt.heap.pool.len() > 3000);
+            }
+            let (before, gcs, pooled_before) = (rt.heap.bytes, rt.heap.gc_count, pool_bytes(&rt));
+            rt.call_function(llena, Value::UNDEFINED, &[]).unwrap();
+            assert_eq!(rt.heap.gc_count, gcs, "sin recolectar en medio");
+            // Lo que sale de la reserva ya contaba: pasa de ella a los objetos.
+            let charged = rt.heap.bytes - before + (pooled_before - pool_bytes(&rt));
+            let Some(arr) = rt.eval("vivos", "t.js").unwrap().as_obj() else { panic!() };
+            let Kind::Array(elems) = &rt.heap.obj(arr).kind else { panic!() };
+            let mut counted = 0;
+            for v in &elems[1..] {
+                let o = v.as_obj().unwrap();
+                counted += obj_bytes(rt.heap.obj(o));
+            }
+            assert_eq!(charged, counted, "con reserva: {pooled}");
+        }
+    }
+
     /// La reserva de vectores cuenta en el heap y guarda como mucho un octavo de lo vivo tras la
     /// ultima completa, con un maximo de 4 MiB. Se cuentan bytes, no tiempo.
     #[test]
     fn reserva_de_vectores_cuenta_y_tiene_tope() {
-        // El suelo no pasa de 1 MiB aunque el presupuesto de lo nuevo crezca; el techo, de 4 MiB.
+        // El suelo es la mitad del presupuesto de lo nuevo, sin pasar de 2 MiB; el techo, 4 MiB.
+        assert_eq!(pool_cap_for(0, 2 << 20) * POOL_VEC_BYTES, 1 << 20);
         assert_eq!(pool_cap_for(0, 64 << 20) * POOL_VEC_BYTES, POOL_FLOOR_MAX_BYTES);
         assert_eq!(pool_cap_for(1 << 30, 1 << 20) * POOL_VEC_BYTES, POOL_MAX_BYTES);
         // Antes de la primera completa, una menor ya guarda hasta el suelo.
@@ -2852,7 +2922,7 @@ mod tests {
         garbage(&mut rt, 10_000);
         rt.heap.want_full = false;
         rt.gc();
-        let floor = (rt.heap.young_budget() / 4).min(POOL_FLOOR_MAX_BYTES);
+        let floor = pool_floor(rt.heap.young_budget());
         assert!(pool_bytes(&rt) > 0 && pool_bytes(&rt) <= floor, "la menor guarda {}", pool_bytes(&rt));
 
         // Un realm sin basura no guarda nada.

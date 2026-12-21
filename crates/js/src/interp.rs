@@ -57,7 +57,6 @@ impl Runtime {
             ob.shape = shape;
             ob.slots = slots;
             ob.slots.extend_from_slice(&[len, name, Value::EMPTY][..2 + has_proto as usize]);
-            self.heap.charge(24);
             return f;
         }
         self.heap.add_prop(f, atom::LENGTH, A_C, len);
@@ -2118,7 +2117,10 @@ impl Runtime {
         }
         let from = self.to_object(src)?;
         if let Some(props) = self.heap.plain_props(from) {
-            self.charge(props.len() * 8)?;
+            // Los slots se cargan al crearlos, por capacidad; aqui solo se mira el limite.
+            if self.heap.bytes.saturating_add(props.len() * 8) > self.heap.limit {
+                return Err(self.oom());
+            }
             let (a, b) = (self.heap.obj(from), self.heap.obj(dst));
             if excluded.is_empty()
                 && props.len() <= 64
