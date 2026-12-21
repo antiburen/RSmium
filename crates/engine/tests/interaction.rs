@@ -98,6 +98,25 @@ fn first_paint_after_load_still_jumps_to_the_fragment() {
     assert_eq!(t.rect("b")[1], 0.0);
 }
 
+/// Lo mismo por el camino del compositor: el primer `commit` tambien pide el `tick` del salto.
+#[test]
+fn first_commit_after_load_still_jumps_to_the_fragment() {
+    let mut t = Test::new();
+    let url = "https://example.test/p#b";
+    let h = head(url, "text/html; charset=utf-8");
+    t.host.doc_url = url.into();
+    t.page.load_document(&mut t.host, &h, t.script.clone());
+    t.page.document_data(&mut t.host, b"<!DOCTYPE html><div style='height:3000px'></div><p id=b>b</p><div style='height:3000px'></div>");
+    t.page.document_end(&mut t.host, false);
+    t.tick(0);
+    assert_eq!(t.host.states.last(), Some(&LoadState::Complete));
+    let before = t.host.frames;
+    assert!(t.page.commit(&mut t.host).is_some());
+    assert!(t.host.frames > before, "el primer commit pide el tick del fragmento");
+    t.tick(0);
+    assert_eq!(t.rect("b")[1], 0.0);
+}
+
 #[test]
 fn scroll_padding_and_margin_keep_the_target_clear_of_a_fixed_bar() {
     let mut t = Test::new();
@@ -342,4 +361,34 @@ fn pointer_reaches_inline_svg_shapes() {
     t.click(82, 65);
     assert_eq!(t.js("vistos.join()"), "zona:mouse");
     assert_eq!(t.host.cursors.last(), Some(&Cursor::Hand));
+}
+
+/// `clientWidth`/`clientHeight` de la raiz son el viewport sin sus barras de desplazamiento (los
+/// scripts que se fian de ellos para medir dejaban la pagina 15 px mas ancha que la ventana).
+#[test]
+fn root_client_size_excludes_scrollbars() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body style='margin:0'><div id=d style='height:3000px'></div>");
+    let v = t.js("var e = document.documentElement; [e.clientWidth, innerWidth, document.getElementById('d').offsetWidth, e.scrollWidth].join()");
+    let n: Vec<f32> = v.split(',').map(|x| x.parse().unwrap()).collect();
+    assert!(n[0] < n[1], "con barra vertical: {v}");
+    assert_eq!((n[0], n[3]), (n[2], n[2]), "{v}");
+    t.js("document.getElementById('d').style.cssText = 'height:3000px;width:5000px'");
+    let v = t.js("var e = document.documentElement; [e.clientHeight, innerHeight].join()");
+    let n: Vec<f32> = v.split(',').map(|x| x.parse().unwrap()).collect();
+    assert!(n[0] < n[1], "con barra horizontal: {v}");
+    t.js("document.getElementById('d').style.cssText = 'height:10px'");
+    assert_eq!(t.js("document.documentElement.clientWidth == innerWidth"), "true");
+}
+
+/// Regresion (Wikipedia en arabe): de derecha a izquierda, lo que sobresale por la derecha (el
+/// principio) no da desplazamiento horizontal al documento.
+#[test]
+fn rtl_document_does_not_scroll_towards_its_start() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><html dir=rtl><body style='margin:0'><a style='position:absolute;width:1px;height:1px;margin:-1px'>x</a><p style='margin:0 -50px 0 0'>y</p><div style='height:3000px'></div>");
+    assert_eq!(t.js("var e = document.documentElement; e.scrollWidth == e.clientWidth"), "true");
+    // De izquierda a derecha, lo mismo si da desplazamiento.
+    t.js("document.documentElement.dir = 'ltr'");
+    assert_eq!(t.js("var e = document.documentElement; e.scrollWidth > e.clientWidth"), "true");
 }

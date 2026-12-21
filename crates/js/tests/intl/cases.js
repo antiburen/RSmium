@@ -151,5 +151,7 @@ var CASES = (function () {
   out.push("['es','en','zh-TW','pt','und-US','sr','ca-ES','en-Latn-GB','eu'].map(t => [new Intl.Locale(t).maximize().toString(), new Intl.Locale(t).minimize().toString()])");
   out.push("(l => [l.language, l.script, l.region, l.calendar, l.hourCycle, l.numeric, l.baseName, l.toString()])(new Intl.Locale('es-Latn-ES-u-ca-gregory-hc-h23-kn', {numberingSystem:'latn'}))");
   out.push("['I','İ','ß','ǆ','straße'].map(s => [s.toLocaleUpperCase('es'), s.toLocaleLowerCase('es')])");
+  // Nombres de unidad y de moneda con notacion cientifica o compacta: la forma del numero entero.
+  out.push("[1,1e4,1000,0.001].map(v => [new Intl.NumberFormat('en', {style:'unit',unit:'bit',unitDisplay:'long',notation:'scientific'}).format(v), new Intl.NumberFormat('en', {style:'unit',unit:'bit',unitDisplay:'long',notation:'compact'}).format(v), new Intl.NumberFormat('en', {style:'currency',currency:'USD',currencyDisplay:'name',notation:'engineering'}).format(v)])");
   return out;
 })();

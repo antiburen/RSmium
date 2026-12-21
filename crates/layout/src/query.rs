@@ -435,7 +435,16 @@ impl Layout {
     /// los del documento.
     pub fn scroll_metrics(&self, node: NodeId) -> ScrollMetrics {
         if self.is_root(node) && self.root != NONE {
-            return self.scroll_metrics_of(self.store.get(self.root), self.root_scroll, false);
+            let f = self.store.get(self.root);
+            let mut m = self.scroll_metrics_of(f, self.root_scroll, false);
+            if crate::engine::rtl(&self.tree.b(self.tree.root).style) {
+                // De derecha a izquierda, lo que sobresale por la derecha (el principio) no se
+                // alcanza desplazando. Lo que sobresale por la izquierda tampoco, de momento: el
+                // documento solo se desplaza hacia valores positivos (ver docs/estado).
+                m.width = f.padding_box().w;
+                m.max_left = 0.0;
+            }
+            return m;
         }
         let Some(f) = self.block_frag(node) else {
             return ScrollMetrics::default();

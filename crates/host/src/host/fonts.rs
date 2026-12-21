@@ -41,6 +41,10 @@ impl FontSource for MappedSource {
     fn file_name(&self, file: u32) -> String {
         self.0.file_name(file)
     }
+
+    fn mapped(&self) -> bool {
+        true
+    }
 }
 
 fn map(path: &Path) -> Option<SharedMemory> {

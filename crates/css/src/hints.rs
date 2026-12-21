@@ -19,6 +19,23 @@ fn dimension(v: &str, allow_zero: bool) -> Option<String> {
     Some(format!("{n}{unit}"))
 }
 
+/// Longitud de un atributo de SVG: numero (en px), porcentaje o numero con unidad absoluta o
+/// relativa a la fuente. Lo demas (`auto`, negativos, basura) no genera nada.
+fn svg_length(v: &str) -> Option<String> {
+    let v = v.trim();
+    let digits = v.bytes().take_while(|b| b.is_ascii_digit() || *b == b'.').count();
+    let n: f32 = v.get(..digits)?.parse().ok()?;
+    if !n.is_finite() {
+        return None;
+    }
+    let unit = v[digits..].to_ascii_lowercase();
+    match unit.as_str() {
+        "" => Some(format!("{n}px")),
+        "%" | "px" | "em" | "rem" | "ex" | "ch" | "pt" | "pc" | "in" | "cm" | "mm" | "q" | "vw" | "vh" | "vmin" | "vmax" => Some(format!("{n}{unit}")),
+        _ => None,
+    }
+}
+
 fn integer(v: &str) -> Option<i32> {
     let v = v.trim();
     let end = v.bytes().enumerate().take_while(|(i, b)| b.is_ascii_digit() || (*i == 0 && matches!(b, b'+' | b'-'))).count();
@@ -75,6 +92,16 @@ fn url(v: &str) -> String {
 /// Declaraciones equivalentes a los atributos de presentacion del elemento, o cadena vacia.
 pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element) -> String {
     let mut css = String::new();
+    if e.namespace == Namespace::Svg && &*e.name.as_str() == "svg" {
+        // En SVG 2, `width` y `height` de `<svg>` son atributos de presentacion de las propiedades
+        // CSS: el CSS del autor les gana, pero lo que no toque sigue valiendo (como en Chrome).
+        for prop in ["width", "height"] {
+            if let Some(v) = e.attr(prop).and_then(svg_length) {
+                let _ = write!(css, "{prop}:{v};");
+            }
+        }
+        return css;
+    }
     if e.namespace != Namespace::Html {
         return css;
     }

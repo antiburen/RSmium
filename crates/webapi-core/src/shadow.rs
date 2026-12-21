@@ -540,7 +540,7 @@ fn publish(cx: &Cx, root: NodeId) {
 
 fn parse_sheet(cx: &Cx, text: &str) -> rsm_css::StyleSheet {
     let base = cx.page.borrow().url.as_str().to_string();
-    let mut s = rsm_css::StyleSheet::parse(text, rsm_css::ParseOptions { quirks: false, base: Some(base.into()) });
+    let mut s = rsm_css::StyleSheet::parse(&rsm_css::svg::preprocess(text), rsm_css::ParseOptions { quirks: false, base: Some(base.into()) });
     // Las hojas construidas no admiten `@import`.
     s.rules
         .retain(|r| !matches!(r, rsm_css::CssRule::Import(_)) && !matches!(r, rsm_css::CssRule::Unknown { name, .. } if name.eq_ignore_ascii_case("import")));

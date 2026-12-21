@@ -602,7 +602,9 @@ impl Renderer {
         let visible = |k: usize| w[k] > 0.0 && sides[k].color.a > 0;
         let solid = |k: usize| matches!(sides[k].style, BorderStyle::Solid);
         let same = |a: usize, k: usize| solid(a) && solid(k) && sides[a].color == sides[k].color;
-        let uniform_all = (0..4).filter(|&k| visible(k)).all(|k| (0..4).filter(|&a| visible(a)).all(|a| same(a, k)))
+        // Un lado con grosor pero transparente tambien ocupa su region: sin el recorte, el anillo de
+        // los demas la invadiria (las flechas hechas con bordes saldrian rectangulos).
+        let uniform_all = (0..4).filter(|&k| w[k] > 0.0).all(|k| visible(k) && (0..4).filter(|&a| visible(a)).all(|a| same(a, k)))
             || (sides.iter().all(|s| s.color == sides[0].color && s.style == sides[0].style) && w.iter().all(|&x| x == w[0]));
         let mut done = [false; 4];
         for side in 0..4 {

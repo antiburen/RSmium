@@ -165,3 +165,47 @@ fn faces_can_carry_their_own_font_key() {
     assert_eq!(f.key(), mine);
     assert_ne!(f.key(), plain);
 }
+
+/// Origen que cuenta las cargas de archivos completos.
+struct Counting {
+    inner: rsm_text::db::DirSource,
+    mapped: bool,
+    loads: std::sync::atomic::AtomicUsize,
+}
+
+impl rsm_text::FontSource for Counting {
+    fn file_count(&self) -> u32 {
+        self.inner.file_count()
+    }
+    fn read(&self, file: u32, offset: u64, len: usize) -> Option<Vec<u8>> {
+        self.inner.read(file, offset, len)
+    }
+    fn load(&self, file: u32) -> Option<rsm_text::FontBytes> {
+        self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.load(file)
+    }
+    fn mapped(&self) -> bool {
+        self.mapped
+    }
+}
+
+/// Regresion (Wikipedia en japones): las fuentes que llegan mapeadas (las del renderer, por IPC)
+/// no se expulsan por presupuesto. Con unas cuantas fuentes CJK de 14-20 MB cada una se pedian
+/// una y otra vez, la pagina tardaba segundos en pintarse y, agotado el cupo de peticiones del
+/// renderer, el texto salia en cuadros vacios.
+#[test]
+fn mapped_fonts_are_not_evicted_by_the_budget() {
+    let db = need!(db());
+    let q = FontQuery::default();
+    let a = need!(db.match_family("Arial", &q));
+    let b = need!(db.match_family("Times New Roman", &q).or_else(|| db.match_family("Courier New", &q)));
+    for (mapped, want) in [(true, 2), (false, 3)] {
+        let source = Arc::new(Counting { inner: rsm_text::db::DirSource::system(), mapped, loads: Default::default() });
+        // Presupuesto menor que cualquiera de los dos archivos.
+        let page = FontDb::new(db.faces().to_vec(), source.clone(), 1 << 10);
+        for face in [a, b, a] {
+            assert!(page.load(face).is_some());
+        }
+        assert_eq!(source.loads.load(std::sync::atomic::Ordering::SeqCst), want, "mapped={mapped}");
+    }
+}

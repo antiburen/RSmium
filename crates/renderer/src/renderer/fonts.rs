@@ -89,4 +89,8 @@ impl FontSource for IpcFontSource {
     fn file_name(&self, file: u32) -> String {
         format!("ipc:{file}")
     }
+
+    fn mapped(&self) -> bool {
+        true
+    }
 }

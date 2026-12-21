@@ -456,8 +456,10 @@ impl w::Host for Bridge {
             let m = v.layout.scroll_metrics(n);
             let c = v.layout.client_rect(n);
             let (cw, ch) = if Some(n) == root {
+                // El viewport sin sus barras de desplazamiento (el marco de la raiz ya las resta).
                 let (vw, vh) = v.env.css_size();
-                (vw - (c.w - c.w.min(vw)).max(0.0), vh)
+                let inner = |c: f32, full: f32| if c > 0.0 { c.min(full) } else { full };
+                (inner(c.w, vw), inner(c.h, vh))
             } else {
                 (c.w, c.h)
             };

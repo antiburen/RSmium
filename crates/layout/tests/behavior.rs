@@ -376,3 +376,19 @@ fn collapsed_through_box_is_placed_without_its_bottom_margin() {
     assert_eq!(p.rect("s").y, 12.0);
     assert_eq!(p.rect("a").y, 24.0);
 }
+
+/// Regresion (aviso de cookies de CNN): una linea con un `inline-block` alto esquiva los flotados
+/// que alcanza con toda su altura, no solo los de su primer pixel. Valores de Chrome.
+#[test]
+fn tall_inline_block_avoids_every_float_it_reaches() {
+    let p = standards_page(
+        "<div style=\"width:1000px;font:16px Arial\"><div style=\"float:left;width:490px;height:25px;margin-bottom:10px\"></div>\
+         <div style=\"float:left;clear:both;width:490px;height:171px;padding-right:16px;border-right:1px solid\"></div>\
+         <div id=d style=\"display:inline-block;width:441px;height:166px\"></div></div>\
+         <div style=\"width:1000px;height:300px;font:16px Arial;clear:both\"><div style=\"float:left;width:100px;height:20px\"></div>\
+         <div style=\"float:left;clear:left;width:900px;height:180px\"></div><span id=a style=\"display:inline-block;width:200px;height:100px\"></span></div>",
+    );
+    assert_eq!((p.rect("d").x, p.rect("d").y), (507.0, 0.0));
+    // Junto al flotado ancho no cabe: baja hasta que no queda ninguno.
+    assert_eq!((p.rect("a").x, p.rect("a").y), (0.0, 406.0));
+}

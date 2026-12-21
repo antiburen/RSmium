@@ -76,6 +76,10 @@ enum Fit {
     Line(Break),
     /// No cabe nada junto a los flotados: hay que bajar.
     MoveDown,
+    /// Un elemento atomico de la linea llega a flotados que su primer pixel no toca: hay que
+    /// repetirla con el hueco que deja esa altura (como Chrome). Los flotados ya colocados quedan
+    /// marcados y no se colocan otra vez.
+    Taller(f32),
 }
 
 #[derive(Clone, Copy)]
@@ -301,17 +305,20 @@ impl Engine<'_> {
         while pos < k.segs.len() {
             let indent = if first { indent } else { 0.0 };
             let mut later = Vec::new();
+            // Alto de la franja en la que la linea esquiva flotados.
+            let mut band_h = 1.0;
             let fit = loop {
-                let fit = self.fit_line(&mut k, pos, (area, y, indent), bfc, &mut out, &mut later);
+                let fit = self.fit_line(&mut k, pos, (area, y, indent, band_h), bfc, &mut out, &mut later);
                 match fit {
                     Fit::Line(b) => break b,
                     Fit::MoveDown => match bfc.next_edge(oy + y) {
                         Some(n) => y = n - oy,
                         None => break Break::all(&k),
                     },
+                    Fit::Taller(h) => band_h = h,
                 }
             };
-            let (l, r) = bfc.band(oy + y, 1.0, l0, r0);
+            let (l, r) = bfc.band(oy + y, band_h, l0, r0);
             let mut span = (l - ox, (r - l).max(0.0));
             if rtl(&st) {
                 span.1 -= indent;
@@ -380,12 +387,12 @@ impl Engine<'_> {
     }
 
     /// Decide hasta donde llega la linea que empieza en `pos`.
-    fn fit_line(&mut self, k: &mut Breaker, pos: usize, at: (&LineArea, f32, f32), bfc: &mut Bfc, out: &mut LineOut, later: &mut Vec<u32>) -> Fit {
-        let (area, y, indent) = at;
+    fn fit_line(&mut self, k: &mut Breaker, pos: usize, at: (&LineArea, f32, f32, f32), bfc: &mut Bfc, out: &mut LineOut, later: &mut Vec<u32>) -> Fit {
+        let (area, y, indent, band_h) = at;
         let (ox, oy) = area.origin;
         let (l0, r0) = (ox + area.x, ox + area.x + area.w);
         let band = |bfc: &Bfc| {
-            let (l, r) = bfc.band(oy + y, 1.0, l0, r0);
+            let (l, r) = bfc.band(oy + y, band_h, l0, r0);
             (r - l, r - l < area.w - EPS)
         };
         let (mut avail, mut narrowed) = band(bfc);
@@ -449,7 +456,16 @@ impl Engine<'_> {
                     i += 1;
                     continue;
                 }
-                ItemType::Atomic => width = self.atomic_width(k, &s, area),
+                ItemType::Atomic => {
+                    width = self.atomic_width(k, &s, area);
+                    if let Some(&(_, f, m, _)) = k.atoms.iter().find(|x| x.0 == s.item) {
+                        let h = self.f.get(f).h + m.ver();
+                        let (l, r) = bfc.band(oy + y, h, l0, r0);
+                        if h > band_h + EPS && r - l < avail + indent - EPS {
+                            return Fit::Taller(h);
+                        }
+                    }
+                }
                 ItemType::Tab => {
                     width = self.tab_width(k, &s, w);
                     k.segs[i].w = width;

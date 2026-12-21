@@ -233,3 +233,49 @@ fn grid_svg_with_percentage_height_takes_its_area_height() {
     // Con el alto del contenedor automatico el porcentaje no se resuelve: manda el ancho.
     assert!((t.rect("c")[3] - 13.0).abs() < 0.6, "{:?}", t.rect("c"));
 }
+
+/// `max-height` porcentual en una rejilla, como Chrome: un `<svg>` de alto automatico es
+/// comprimible (la fila no crece por el y el porcentaje se resuelve contra la zona), pero un
+/// `<img>` aporta su alto natural y la fila crece hasta el aunque se salga del contenedor.
+#[test]
+fn grid_percentage_max_height_compresses_svg_but_not_images() {
+    let mut t = Test::new();
+    t.resource(&format!("{BASE}a.png"), "image/png", png(80, 40, [200, 0, 0, 255]));
+    t.load_as(
+        &format!("{BASE}p.html"),
+        "text/html; charset=utf-8",
+        b"<!DOCTYPE html><body style='margin:0'>\
+          <div style='display:grid;height:30px;width:300px'><svg id=s viewBox='0 0 80 40' style='display:block;max-height:50%'></svg></div>\
+          <div style='display:grid;height:30px;width:300px'><svg id=w viewBox='0 0 80 40' style='display:block;width:80px;max-height:50%'></svg></div>\
+          <div style='display:grid;height:30px;width:300px'><svg id=h viewBox='0 0 80 40' style='display:block;height:40px;max-height:50%'></svg></div>\
+          <div style='display:grid;height:30px;width:300px'><svg id=t width=80 height=40 style='display:block;max-height:50%'></svg></div>\
+          <div style='display:grid;height:30px;width:300px'><img id=a src=a.png style='max-height:50%'></div>\
+          <div style='display:grid;width:300px'><img id=b src=a.png style='max-height:50%'></div>\
+          <div style='display:grid;height:30px;width:300px'><img id=f src=a.png style='height:100%'></div>",
+    );
+    assert_eq!(&t.rect("s")[2..], [30.0, 15.0]);
+    assert_eq!(&t.rect("w")[2..], [80.0, 15.0], "ancho fijo: la fila sigue siendo la del contenedor");
+    // Con alto fijo (tambien el de los atributos) no es comprimible: fila de 40, la mitad.
+    assert_eq!(&t.rect("h")[2..], [40.0, 20.0]);
+    assert_eq!(&t.rect("t")[2..], [80.0, 20.0]);
+    assert_eq!(&t.rect("a")[2..], [40.0, 20.0], "fila de 40 (alto natural), la mitad");
+    assert_eq!(&t.rect("b")[2..], [40.0, 20.0], "rejilla de alto automatico");
+    assert_eq!(&t.rect("f")[2..], [80.0, 40.0], "un <img> con alto porcentual tampoco se comprime");
+}
+
+/// `width` y `height` de `<svg>` son atributos de presentacion (SVG 2): el CSS que solo cambia
+/// el alto deja el ancho del atributo, como en Chrome (iconos con `width=24 height=24` y
+/// `height: 1em`). Lo que no es una longitud valida no cuenta.
+#[test]
+fn svg_size_attributes_are_presentation_hints() {
+    let mut t = Test::new();
+    t.load(
+        "<!DOCTYPE html><body style='margin:0;font-size:10px'>\
+         <svg id=a width=80 height=40 style='display:block;height:30px'></svg>\
+         <svg id=b width=2em height=50% viewBox='0 0 1 1' style='display:block'></svg>\
+         <svg id=c width=auto height=-5 viewBox='0 0 2 1' style='display:block;width:60px'></svg>",
+    );
+    assert_eq!(&t.rect("a")[2..], [80.0, 30.0]);
+    assert_eq!(t.rect("b")[2], 20.0);
+    assert_eq!(&t.rect("c")[2..], [60.0, 30.0]);
+}

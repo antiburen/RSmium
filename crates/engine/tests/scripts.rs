@@ -759,6 +759,28 @@ fn style_sheets_exist_as_soon_as_they_are_inserted() {
     assert_eq!(t.rect("a")[3], 0.0);
 }
 
+/// Regresion (logotipo de Twitch, styled-components): `fill` y `stroke` insertados con
+/// `insertRule` o `replaceSync` cuentan igual que en una hoja, y `cssText` los da con su nombre.
+#[test]
+fn svg_properties_from_insert_rule_apply() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style id=v></style><svg id=s width=10 height=10><rect id=r width=10 height=10 /><circle id=c r=4 /></svg><script>
+        const v = document.getElementById('v').sheet;
+        v.insertRule('#s{fill:currentColor;color:rgb(145, 71, 255)}', 0);
+        v.insertRule('#c{stroke:rgb(0, 0, 255);stroke-width:2px}', 1);
+        const k = new CSSStyleSheet(); k.replaceSync('#r{fill:rgb(0, 128, 0)}'); document.adoptedStyleSheets = [k];
+        console.log(v.cssRules[0].cssText + ' | ' + k.cssRules[0].cssText);</script>",
+    );
+    // (Chrome escribe `currentcolor`; aqui el valor se guarda tal cual, sin normalizar.)
+    assert_eq!(t.logs(), ["#s { fill: currentColor; color: rgb(145, 71, 255); } | #r { fill: rgb(0, 128, 0); }"]);
+    let fill = |t: &mut Test, id: &str| t.js(&format!("getComputedStyle(document.getElementById('{id}')).fill"));
+    assert_eq!(fill(&mut t, "s"), "rgb(145, 71, 255)");
+    assert_eq!(fill(&mut t, "r"), "rgb(0, 128, 0)");
+    assert_eq!(fill(&mut t, "c"), "rgb(145, 71, 255)", "hereda del <svg>");
+    assert_eq!(t.js("getComputedStyle(document.getElementById('c')).stroke"), "rgb(0, 0, 255)");
+}
+
 #[test]
 fn accordion_rows_collapse_with_a_transition() {
     let mut t = Test::scripted();

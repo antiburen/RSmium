@@ -175,6 +175,7 @@ db: FontQuery.weight: f32
 db: FontSource: fn file_count(&self) -> u32
 db: FontSource: fn file_name(&self, _file: u32) -> String
 db: FontSource: fn load(&self, file: u32) -> Option<FontBytes>
+db: FontSource: fn mapped(&self) -> bool
 db: FontSource: fn read(&self, file: u32, offset: u64, len: usize) -> Option<Vec<u8>>
 db: FontStyle::Italic
 db: FontStyle::Normal

@@ -35,6 +35,12 @@ pub trait FontSource: Send + Sync {
     fn file_name(&self, _file: u32) -> String {
         String::new()
     }
+    /// Los archivos llegan como vistas de solo lectura de los archivos del sistema, compartidas
+    /// con otros procesos: no cuestan memoria privada, asi que no cuentan para el presupuesto ni
+    /// se expulsan. Volver a pedirlos solo costaria viajes (y cupo) por IPC.
+    fn mapped(&self) -> bool {
+        false
+    }
 }
 
 /// Fuente de bytes en un directorio local (proceso con disco).
@@ -478,6 +484,10 @@ impl FontDb {
         let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         c.clock += 1;
         let clock = c.clock;
+        if self.source.mapped() {
+            c.data.insert(file, (d.clone(), clock));
+            return Some(d);
+        }
         c.bytes += d.len();
         if let Some(old) = c.data.insert(file, (d.clone(), clock)) {
             c.bytes -= old.0.len();
