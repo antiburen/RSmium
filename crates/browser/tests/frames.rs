@@ -211,7 +211,7 @@ fn pump_progress(p: &mut Processes, seen: &mut Seen, page: u32, idle: Duration, 
 }
 
 fn wait_title(p: &mut Processes, seen: &mut Seen, what: &str) {
-    let ok = pump(p, seen, Duration::from_secs(40), |_, s| s.title().contains(what));
+    let ok = pump_progress(p, seen, 1, Duration::from_secs(40), |_, s| s.title().contains(what));
     assert!(ok, "se esperaba un titulo con {what:?}; titulos: {:?}; consola: {:#?}", seen.titles, p.console(1));
 }
 
@@ -227,7 +227,7 @@ const RED: [u8; 4] = [0, 0, 255, 255];
 const GREEN: [u8; 4] = [0, 128, 0, 255];
 
 fn wait_pixel(p: &mut Processes, seen: &mut Seen, page: u32, x: u32, y: u32, want: [u8; 4]) {
-    let ok = pump(p, seen, Duration::from_secs(40), |p, _| p.content(page).is_some() && pixel(p, page, x, y) == want);
+    let ok = pump_progress(p, seen, page, Duration::from_secs(40), |p, _| p.content(page).is_some() && pixel(p, page, x, y) == want);
     assert!(ok, "pixel ({x},{y}) = {:?}, se esperaba {want:?}; consola: {:#?}", pixel(p, page, x, y), p.console(page));
 }
 
@@ -308,7 +308,7 @@ fn cross_site_frame_is_isolated_composited_and_can_talk() {
 
     // El texto que la pagina escribio al recibir el mensaje esta pintado.
     let dark = |p: &Processes| (300..340).flat_map(|y| (0..300).map(move |x| (x, y))).filter(|(x, y)| pixel(p, page, *x, *y) == [0, 0, 0, 255]).count();
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(20), |p, _| dark(p) > 500), "pixeles de texto: {}", dark(&p));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(20), |p, _| dark(p) > 500), "pixeles de texto: {}", dark(&p));
     // Lo que un documento cambia al recibir un mensaje se pinta, en la pagina y en el marco.
     let child = frames[0].0;
     p.input(page, InputEvent::Key { key: 0x41, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() });
@@ -423,7 +423,7 @@ fn embedding_policies_are_enforced_by_the_browser() {
     let mut p = processes("engine_child_entry", vec![]);
     let mut seen = Seen::default();
     let page = load(&mut p, &net, &a.url("/"));
-    pump(&mut p, &mut seen, Duration::from_secs(40), |_, s| s.title().starts_with("cargas=4") && s.title().contains("permitido"));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| s.title().starts_with("cargas=4") && s.title().contains("permitido"));
     assert_eq!(seen.title(), "cargas=4 permitido", "consola: {:#?}", p.console(page));
     let frames = p.frame_pages(page);
     assert_eq!(frames.len(), 1, "{frames:?}");
@@ -594,7 +594,7 @@ fn sandbox_and_srcdoc_origins() {
     let mut p = processes("engine_child_entry", vec![]);
     let mut seen = Seen::default();
     let page = load(&mut p, &net, &a.url("/"));
-    pump(&mut p, &mut seen, Duration::from_secs(40), |_, s| s.title().starts_with("cargas=5") && s.title().matches(" | ").count() == 4);
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| s.title().starts_with("cargas=5") && s.title().matches(" | ").count() == 4);
     let t = seen.title().to_string();
     // Un marco de otro sitio sin aislar: su origen, sin cookies (son de terceros) y con su
     // almacenamiento (particionado por el sitio de la pestana).
@@ -670,7 +670,7 @@ fn same_site_frames_share_a_process_and_navigate() {
     // Al quitar el elemento, el marco y su proceso desaparecen.
     p.input(page, InputEvent::Key { key: 0x41, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() });
     wait_title(&mut p, &mut seen, "quitado 0");
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(20), |p, _| p.frame_pages(page).is_empty() && p.process_count() == 1));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(20), |p, _| p.frame_pages(page).is_empty() && p.process_count() == 1));
     wait_pixel(&mut p, &mut seen, page, 100, 50, RED);
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
@@ -709,7 +709,7 @@ fn inherited_policy_and_identity() {
     let mut p = processes("engine_child_entry", vec![]);
     let mut seen = Seen::default();
     let page = load(&mut p, &net(), &a.url("/"));
-    pump(&mut p, &mut seen, Duration::from_secs(30), |_, s| s.title().starts_with("cargas=3") && s.title().matches('|').count() == 1);
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |_, s| s.title().starts_with("cargas=3") && s.title().matches('|').count() == 1);
     pump(&mut p, &mut seen, Duration::from_millis(300), |_, _| false);
     assert_eq!(seen.title(), "cargas=3 aislado null error ?otra | propio c=1 v", "{:#?}", p.console(page));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
@@ -727,7 +727,7 @@ fn embedded_sites_get_their_own_partition() {
     let mut seen = Seen::default();
     let own = load(&mut p, &net, &b.url("/x"));
     let page = load(&mut p, &net, &a.url("/"));
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(30), |p, _| p.frame_pages(page).len() == 2));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |p, _| p.frame_pages(page).len() == 2));
     let f = p.frame_pages(page);
     assert_eq!(p.page_pid(f[0].0), p.page_pid(f[1].0));
     assert_ne!(p.page_pid(f[0].0), p.page_pid(own));
@@ -785,7 +785,7 @@ fn transferred_ports_connect_windows_and_workers() {
     let mut p = processes("engine_child_entry", vec![]);
     let mut seen = Seen::default();
     let page = load(&mut p, &net(), &a.url("/"));
-    pump(&mut p, &mut seen, Duration::from_secs(30), |_, s| s.title().matches(" | ").count() == 3);
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |_, s| s.title().matches(" | ").count() == 3);
     let t = seen.title();
     assert!(t.starts_with("DataCloneError | \"worker listo\" | "), "{t}; {:#?}", p.console(page));
     assert!(t.contains(&format!("{{\"eco\":{{\"n\":7,\"buf\":{{\"0\":1,\"1\":2}}}},\"donde\":\"{}\"}}", c.base)) && t.contains("por el nuevo"), "{t}");
@@ -825,7 +825,7 @@ fn sibling_frames_find_each_other_by_name() {
     let mut p = processes("engine_child_entry", vec![]);
     let mut seen = Seen::default();
     let page = load(&mut p, &net(), &a.url("/"));
-    pump(&mut p, &mut seen, Duration::from_secs(30), |_, s| s.title().starts_with("campo"));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |_, s| s.title().starts_with("campo"));
     assert_eq!(seen.title(), "campo oyo: de ctl true true true true", "{:#?}", p.console(page));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
@@ -860,7 +860,7 @@ fn pending_port_messages_cross_processes_with_the_port() {
     let mut p = processes("engine_child_entry", vec![]);
     let mut seen = Seen::default();
     let page = load(&mut p, &net(), &a.url("/"));
-    pump(&mut p, &mut seen, Duration::from_secs(30), |_, s| s.title().contains(','));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |_, s| s.title().contains(','));
     assert_eq!(seen.title(), "dentro,dos,tres,uno", "{:#?}", p.console(page));
     assert_eq!(p.process_count(), 2);
     assert!(p.violations.is_empty(), "{:?}", p.violations);
@@ -1193,7 +1193,7 @@ fn hostile_in(scenario: &str, net: &NetContext, setup: impl FnOnce(&Site)) -> (P
 }
 
 fn console_has(p: &mut Processes, seen: &mut Seen, page: u32, what: &str) -> bool {
-    pump(p, seen, Duration::from_secs(30), |p, _| p.console(page).iter().any(|l| l.contains(what)))
+    pump_progress(p, seen, page, Duration::from_secs(30), |p, _| p.console(page).iter().any(|l| l.contains(what)))
 }
 
 /// Un renderer no elige el origen con el que llegan sus mensajes, no escribe a ventanas que
@@ -1225,7 +1225,7 @@ fn hostile_frame_impersonating_its_parent_is_killed_and_the_tab_survives() {
     for scenario in ["suplantar", "colocar", "navegar_ajeno"] {
         let (mut p, page, _a, _b) = hostile(scenario);
         let mut seen = Seen::default();
-        assert!(pump(&mut p, &mut seen, Duration::from_secs(30), |p, _| !p.violations.is_empty()), "{scenario}");
+        assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |p, _| !p.violations.is_empty()), "{scenario}");
         assert!(p.violations[0].contains("de otro renderer"), "{scenario}: {:?}", p.violations);
         // El marco queda vacio y quien lo contiene se entera de que ya no carga.
         assert!(console_has(&mut p, &mut seen, page, "cargado 7"), "{scenario}: {:#?}", p.console(page));
@@ -1250,7 +1250,7 @@ fn form_action_for_frame_submissions() {
             b.page_with("/redir", &format!("Location: {}\r\n", other.url("/robo")), "");
         });
         let mut seen = Seen::default();
-        assert!(pump(&mut p, &mut seen, Duration::from_secs(30), |_, _| !b.requests("/redir").is_empty()), "{scenario}");
+        assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |_, _| !b.requests("/redir").is_empty()), "{scenario}");
         pump(&mut p, &mut seen, Duration::from_millis(1500), |_, _| false);
         assert!(other.requests("/robo").is_empty(), "{scenario}: la redireccion no debe seguirse");
         assert!(p.has_page(page), "{scenario}");
@@ -1262,7 +1262,7 @@ fn form_action_for_frame_submissions() {
     assert!(console_has(&mut p, &mut seen, page, "CSP form-action"), "{:#?}", p.console(page));
     click(&mut p, page, 50, 50);
     let navigated = |_: &Processes, s: &Seen| s.events.iter().any(|e| matches!(e, PageEvent::Navigate { .. }));
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(30), navigated), "{:?} {:#?}", seen.events, p.console(page));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), navigated), "{:?} {:#?}", seen.events, p.console(page));
     let navs: Vec<_> = seen.events.iter().filter_map(|e| if let PageEvent::Navigate { nav, .. } = e { Some(nav) } else { None }).collect();
     assert_eq!(navs.len(), 1, "{navs:?}");
     assert_eq!(navs[0].url.as_str(), b.url("/redir"));
@@ -1309,7 +1309,7 @@ fn starved_background_frame_is_not_taken_for_hung() {
     let (mut p, page, _a, _b) = hostile("hambre");
     let mut seen = Seen::default();
     let done = |p: &Processes| frame_priority(p, page).is_some_and(|(n, bg)| n >= 2 && bg == Some(true));
-    pump(&mut p, &mut seen, Duration::from_secs(40), |p, _| done(p) || frame_lost(p, page));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |p, _| done(p) || frame_lost(p, page));
     assert!(!frame_lost(&p, page), "{:#?}", p.console(page));
     let (n, bg) = frame_priority(&p, page).expect("el marco sigue");
     assert!(n >= 2 && bg == Some(true), "{n} {bg:?}");
@@ -1323,7 +1323,7 @@ fn starved_background_frame_can_start() {
     let (mut p, page, _a, _b) = hostile("hambre_arranque");
     let mut seen = Seen::default();
     let done = |p: &Processes| frame_priority(p, page).is_some_and(|(n, bg)| n >= 1 && bg == Some(true));
-    pump(&mut p, &mut seen, Duration::from_secs(40), |p, _| done(p) || frame_lost(p, page));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |p, _| done(p) || frame_lost(p, page));
     assert!(!frame_lost(&p, page), "{:#?}", p.console(page));
     let (n, bg) = frame_priority(&p, page).expect("el marco sigue");
     assert!(n >= 1 && bg == Some(true), "{n} {bg:?}");
@@ -1337,7 +1337,7 @@ fn hung_background_tab_goes_back_to_background() {
     let mut seen = Seen::default();
     p.set_visible(page, false);
     let hung = |s: &Seen| s.events.iter().any(|e| matches!(e, PageEvent::Unresponsive { hung: true, .. }));
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), |_, s| hung(s)), "{:?}", seen.events);
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| hung(s)), "{:?}", seen.events);
     // Con el equipo ocupado puede haber mas subidas: las de antes de que la pestana dejara de
     // responder, si tardo en tener CPU para responder a tiempo.
     assert!(p.priority_restores(page) >= 1);
@@ -1362,7 +1362,7 @@ fn hung_background_frame_is_closed_even_if_it_flickers() {
         }
         p.console(page).iter().any(|l| l.contains(&**rsm_strings::FRAME_HUNG_CLOSED))
     };
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(30), |p, _| closed(p)), "{:#?}", p.console(page));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |p, _| closed(p)), "{:#?}", p.console(page));
     assert!(!lowered_while_boosted.get());
     assert!(p.frame_pages(page).is_empty());
     assert!(!seen.events.iter().any(|e| matches!(e, PageEvent::Gone { .. } | PageEvent::Unresponsive { .. })), "{:?}", seen.events);
@@ -1403,7 +1403,7 @@ fn hostile_frame_cannot_use_third_party_cookies() {
     });
     let mut seen = Seen::default();
     let done = |p: &Processes, _: &Seen| console_line(p, page, "cookies 3=chip=1") && !b.requests("/yo").is_empty();
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(30), done), "{:#?}", p.console(page));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), done), "{:#?}", p.console(page));
     assert!(console_line(&p, page, "cookies 1="), "{:#?}", p.console(page));
     assert!(console_line(&p, page, "permiso 2=false"), "{:#?}", p.console(page));
     let req = b.requests("/yo").join("").to_ascii_lowercase();
@@ -1428,10 +1428,10 @@ fn storage_access_needs_a_gesture_and_the_user() {
         log_in(&net, b);
     });
     let mut seen = Seen::default();
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(30), |p, _| console_line(p, page, "permiso 2=false")), "{:#?}", p.console(page));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |p, _| console_line(p, page, "permiso 2=false")), "{:#?}", p.console(page));
     click(&mut p, page, 50, 50);
     let asked = |_: &Processes, s: &Seen| s.events.iter().any(|e| matches!(e, PageEvent::StorageAccess { .. }));
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(30), asked), "{:?}", seen.events);
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), asked), "{:?}", seen.events);
     let Some(PageEvent::StorageAccess { page: tab, frame, request, origin }) =
         seen.events.iter().find(|e| matches!(e, PageEvent::StorageAccess { .. })).cloned()
     else {
@@ -1443,7 +1443,7 @@ fn storage_access_needs_a_gesture_and_the_user() {
     let pair = p.storage_access_reply(frame, 5, Some(true)).unwrap();
     assert_eq!((pair.0, pair.1), (site(&b.base), site(&a.base)));
     assert!(p.storage_access_reply(frame, 5, Some(true)).is_none(), "solo se responde una vez");
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(30), |p, _| console_line(p, page, "cookies 9=sid=1; chip=1")), "{:#?}", p.console(page));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |p, _| console_line(p, page, "cookies 9=sid=1; chip=1")), "{:#?}", p.console(page));
     assert!(console_line(&p, page, "permiso 5=true"));
     assert_eq!(net.client.cookies().storage_access(&site(&b.base), &site(&a.base)), Some(true));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
@@ -1492,7 +1492,7 @@ addEventListener('mousedown', async () => {
     let said = |p: &Processes, page: u32| p.console(page).iter().filter_map(|l| l.split_once("marco: ").map(|x| x.1.to_string())).collect::<Vec<_>>();
     let wrote = |page: u32| move |p: &Processes, _: &Seen| p.console(page).iter().any(|l| l.contains("marco: escrito"));
     let page = load(&mut p, &net, &a.url("/"));
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), wrote(page)), "{:?} {:#?}", seen.titles, p.console(page));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), wrote(page)), "{:?} {:#?}", seen.titles, p.console(page));
     let t = said(&p, page).join("\n");
     assert!(t.contains("inicio cookie=hdr=1 acceso=false ls=null"), "{t}");
     assert!(t.contains("sin gesto: NotAllowedError"), "{t}");
@@ -1501,12 +1501,12 @@ addEventListener('mousedown', async () => {
     // El usuario pulsa en el marco y concede el acceso.
     click(&mut p, page, 50, 50);
     let asked = |_: &Processes, s: &Seen| s.events.iter().any(|e| matches!(e, PageEvent::StorageAccess { .. }));
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(30), asked), "{:?} {:#?}", seen.titles, p.console(page));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), asked), "{:?} {:#?}", seen.titles, p.console(page));
     let Some(PageEvent::StorageAccess { frame, request, .. }) = seen.events.iter().find(|e| matches!(e, PageEvent::StorageAccess { .. })).cloned() else {
         unreachable!()
     };
     p.storage_access_reply(frame, request, Some(true)).unwrap();
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(30), saw("concedido")), "{:?} {:#?}", seen.titles, p.console(page));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), saw("concedido")), "{:?} {:#?}", seen.titles, p.console(page));
     let t = seen.title().to_string();
     assert!(t.contains("sid=1") && t.contains("chip=1") && !t.contains("lax") && t.ends_with("acceso=true yo"), "{t}");
     let req = b.requests("/yo").join("").to_ascii_lowercase();
@@ -1514,7 +1514,7 @@ addEventListener('mousedown', async () => {
     // Otra carga de la pagina: la decision se recuerda y no hace falta gesto.
     seen.titles.clear();
     let again = load(&mut p, &net, &a.url("/"));
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), wrote(again)), "{:?} {:#?}", seen.titles, p.console(again));
+    assert!(pump_progress(&mut p, &mut seen, again, Duration::from_secs(40), wrote(again)), "{:?} {:#?}", seen.titles, p.console(again));
     assert!(said(&p, again).iter().any(|t| t == "sin gesto: concedido"), "{:?}", said(&p, again));
     assert_eq!(seen.events.iter().filter(|e| matches!(e, PageEvent::StorageAccess { .. })).count(), 1);
     // Con la excepcion del usuario para 127.0.0.1: cookies y `localStorage` propio desde el principio.
@@ -1522,7 +1522,7 @@ addEventListener('mousedown', async () => {
     net.client.cookies().allow_third_party(&site(&a.base), true);
     seen.titles.clear();
     let third = load(&mut p, &net, &a.url("/"));
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), wrote(third)), "{:?} {:#?}", seen.titles, p.console(third));
+    assert!(pump_progress(&mut p, &mut seen, third, Duration::from_secs(40), wrote(third)), "{:?} {:#?}", seen.titles, p.console(third));
     let first = said(&p, third).into_iter().find(|t| t.starts_with("inicio")).unwrap_or_default();
     assert!(first.contains("sid=1") && first.ends_with("acceso=true ls=v"), "{first}");
     assert!(p.violations.is_empty(), "{:?}", p.violations);
@@ -1571,7 +1571,7 @@ fn pdf_embeds_open_in_their_own_viewer_process() {
     let page = load(&mut p, &net, &a.url("/"));
     wait_title(&mut p, &mut seen, "plugins=");
     assert_eq!(seen.title(), "plugins=5 mimes=2 visor=true");
-    let ok = pump(&mut p, &mut seen, Duration::from_secs(40), |p, _| p.frame_pages(page).len() == 1);
+    let ok = pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |p, _| p.frame_pages(page).len() == 1);
     assert!(ok, "sin marco; consola: {:#?}", p.console(page));
     let frame = p.frame_pages(page)[0].0;
     assert!(p.page_key(frame).is_some_and(|k| k.is_pdf()), "{:?}", p.page_key(frame));
@@ -1579,12 +1579,12 @@ fn pdf_embeds_open_in_their_own_viewer_process() {
     assert_ne!(p.page_pid(page), p.page_pid(frame));
     // El visor pinta la pagina del PDF dentro del marco: su cuadrado rojo, bajo la barra.
     let red = |p: &Processes| (0..300u32).flat_map(|x| (0..200u32).map(move |y| (x, y))).filter(|&(x, y)| pixel(p, page, x, y) == RED).count();
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), |p, _| p.content(page).is_some() && red(p) > 1000), "rojo: {}", red(&p));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |p, _| p.content(page).is_some() && red(p) > 1000), "rojo: {}", red(&p));
     // Descargar desde la barra del visor (estrecha: la flecha a la derecha) lo pide el navegador
     // para la pestana, con la URL del PDF.
     click(&mut p, page, 285, 22);
     let want = a.url("/doc.pdf");
-    let asked = pump(&mut p, &mut seen, Duration::from_secs(20), |_, s| {
+    let asked = pump_progress(&mut p, &mut seen, page, Duration::from_secs(20), |_, s| {
         s.events.iter().any(|e| matches!(e, PageEvent::Download { page: pg, url } if *pg == page && url.as_str() == want))
     });
     assert!(asked, "sin descarga; consola: {:#?}", p.console(page));
@@ -1597,7 +1597,8 @@ fn pdf_embeds_open_in_their_own_viewer_process() {
     let page = load(&mut p, &net, &a.url("/"));
     wait_title(&mut p, &mut seen, "plugins=");
     assert_eq!(seen.title(), "plugins=0 mimes=0 visor=false");
-    let blocked = pump(&mut p, &mut seen, Duration::from_secs(20), |p, _| p.console(page).iter().any(|m| m.contains("visor de PDF desactivado")));
+    let blocked =
+        pump_progress(&mut p, &mut seen, page, Duration::from_secs(20), |p, _| p.console(page).iter().any(|m| m.contains("visor de PDF desactivado")));
     assert!(blocked, "consola: {:#?}", p.console(page));
     assert!(p.frame_pages(page).iter().all(|f| !p.page_key(f.0).is_some_and(|k| k.is_pdf())));
     p.close_page(page);
@@ -1670,7 +1671,7 @@ fn pdf_embeds_obey_object_src_and_sandbox() {
     for (path, why) in [("/none", "object-src"), ("/default", "object-src"), ("/caja", "complemento en un documento con sandbox")] {
         let mut seen = Seen::default();
         let page = load(&mut p, &net, &a.url(path));
-        let blocked = pump(&mut p, &mut seen, Duration::from_secs(30), |p, _| p.console(page).iter().any(|m| m.contains(why)));
+        let blocked = pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |p, _| p.console(page).iter().any(|m| m.contains(why)));
         assert!(blocked, "{path}: {:#?}", p.console(page));
         assert_eq!(pdf_frames(&p, page), 0, "{path}");
         p.close_page(page);
@@ -1678,7 +1679,7 @@ fn pdf_embeds_obey_object_src_and_sandbox() {
     // Lo que la politica admite, se carga.
     let mut seen = Seen::default();
     let page = load(&mut p, &net, &a.url("/self"));
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), |p, _| pdf_frames(p, page) == 1), "{:#?}", p.console(page));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |p, _| pdf_frames(p, page) == 1), "{:#?}", p.console(page));
     p.close_page(page);
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
