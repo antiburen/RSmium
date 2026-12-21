@@ -6,25 +6,10 @@
 use crate::archivos::{self, Entrada};
 use crate::grafo::{self, Grafo};
 use crate::toml::{self, Valor};
-use crate::{api, capas, proceso, protocolo, rust};
+use crate::{api, capas, confinamiento, proceso, protocolo, rust};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Instant;
-
-/// Crates que pueden usar `unsafe` (RULES, regla 3), uno por motivo y cada uno con una API segura pequena,
-/// `// SAFETY:` en cada bloque, sus pruebas y revision de seguridad en cada cambio. Todos los demas heredan
-/// `unsafe_code = "forbid"` de los lints del workspace. Anadir uno es cambiar esta lista, la regla 3 y la ficha
-/// del crate, y lo decide el coordinador; previsto: `("crates/jit-mem/", "memoria ejecutable del JIT")`.
-pub const CRATES_UNSAFE: &[(&str, &str)] = &[("crates/sys/", "llamadas al sistema operativo"), ("crates/arch/", "instrucciones de la CPU (precarga, SIMD)")];
-
-/// Si `rel` (ruta relativa a la raiz, con `/`) es de un crate de [`CRATES_UNSAFE`].
-pub fn admite_unsafe(rel: &str) -> bool {
-    CRATES_UNSAFE.iter().any(|(dir, _)| rel.starts_with(dir))
-}
-
-fn lista_unsafe() -> String {
-    CRATES_UNSAFE.iter().map(|(d, _)| d.trim_end_matches('/')).collect::<Vec<_>>().join(", ")
-}
 
 /// Lineas a partir de las que un archivo merece partirse (aviso).
 pub const LINEAS_MAXIMAS: usize = 2000;
@@ -49,7 +34,7 @@ pub struct Problema {
     pub mensaje: String,
 }
 
-fn error(ruta: &str, linea: usize, regla: &'static str, mensaje: String) -> Problema {
+pub(crate) fn error(ruta: &str, linea: usize, regla: &'static str, mensaje: String) -> Problema {
     Problema { gravedad: Gravedad::Error, ruta: ruta.to_string(), linea, regla, mensaje }
 }
 
@@ -156,7 +141,8 @@ fn es_dato(rel: &str) -> bool {
 }
 
 /// Comprobaciones de un archivo ya leido.
-pub fn comprobar_archivo(rel: &str, bytes: &[u8], vetadas: &[String]) -> Vec<Problema> {
+/// `paquetes`: carpetas de los paquetes del repositorio (para saber a cual pertenece el archivo).
+pub fn comprobar_archivo(rel: &str, bytes: &[u8], vetadas: &[String], paquetes: &BTreeSet<String>) -> Vec<Problema> {
     let mut out = Vec::new();
     if bytes.iter().take(8000).any(|&c| c == 0) {
         return out;
@@ -185,27 +171,7 @@ pub fn comprobar_archivo(rel: &str, bytes: &[u8], vetadas: &[String]) -> Vec<Pro
     }
     if ext == "rs" {
         let codigo = rust::solo_codigo(&texto);
-        if !admite_unsafe(rel) {
-            for p in rust::palabras(&codigo, "unsafe") {
-                out.push(error(
-                    rel,
-                    rust::linea_de(&codigo, p),
-                    "unsafe",
-                    format!("`unsafe` fuera de los crates permitidos ({}; RULES, regla 3)", lista_unsafe()),
-                ));
-            }
-            for p in rust::palabras(&codigo, "unsafe_code") {
-                let linea = codigo[..p].rsplit('\n').next().unwrap_or("").to_string() + codigo[p..].split('\n').next().unwrap_or("");
-                if linea.contains("allow(") || linea.contains("expect(") || linea.contains("warn(") {
-                    out.push(error(
-                        rel,
-                        rust::linea_de(&codigo, p),
-                        "unsafe",
-                        format!("se permite `unsafe_code` fuera de los crates permitidos ({})", lista_unsafe()),
-                    ));
-                }
-            }
-        }
+        out.extend(confinamiento::comprobar_rs(rel, &texto, &codigo, paquetes));
         if codigo.contains("wire_enum!") || codigo.contains("wire_unit_enum!") {
             for (l, m) in protocolo::comprobar(&texto) {
                 out.push(error(rel, l, "protocolo", m));
@@ -217,7 +183,8 @@ pub fn comprobar_archivo(rel: &str, bytes: &[u8], vetadas: &[String]) -> Vec<Pro
 
 // ------------------------------------------------------------------ manifiestos
 
-/// Dependencias que no son por ruta, tablas `patch`/`replace` y crates que se saltan los lints del workspace.
+/// Dependencias que no son por ruta, tablas `patch`/`replace`, crates que se saltan los lints del workspace y macros
+/// procedurales.
 pub fn comprobar_manifiesto(rel: &str, texto: &str) -> Vec<Problema> {
     let mut out = Vec::new();
     let e = toml::leer(texto);
@@ -234,16 +201,7 @@ pub fn comprobar_manifiesto(rel: &str, texto: &str) -> Vec<Problema> {
             out.push(error(rel, x.linea, "dependencias", "tablas [patch] o [replace]: solo se admiten dependencias internas".into()));
         }
     }
-    let es_paquete = e.iter().any(|x| x.tabla == ["package"]);
-    let lints_ws = e.iter().any(|x| x.tabla == ["lints"] && x.clave == ["workspace"] && x.valor == Valor::Bool(true));
-    if es_paquete && !lints_ws && !admite_unsafe(rel) {
-        out.push(error(rel, 1, "lints", "falta `[lints] workspace = true` (los lints del workspace prohiben `unsafe`)".into()));
-    }
-    let es_workspace = e.iter().any(|x| x.tabla == ["workspace"]);
-    let prohibe = e.iter().any(|x| x.tabla == ["workspace", "lints", "rust"] && x.clave == ["unsafe_code"] && x.valor == Valor::Cadena("forbid".into()));
-    if rel == "Cargo.toml" && es_workspace && !prohibe {
-        out.push(error(rel, 1, "lints", "los lints del workspace han de tener `unsafe_code = \"forbid\"` (RULES, regla 3)".into()));
-    }
+    out.extend(confinamiento::comprobar_manifiesto(rel, &e));
     out
 }
 
@@ -343,8 +301,9 @@ pub fn ejecutar(raiz: &Path, op: &Opciones) -> bool {
     let t = Instant::now();
     let lista = archivos::recorrer(raiz);
     let vetadas = palabras_vetadas();
+    let paquetes = confinamiento::paquetes(&lista);
     let por_archivo = archivos::en_paralelo(&lista, |e: &Entrada| match std::fs::read(&e.ruta) {
-        Ok(b) => comprobar_archivo(&e.rel, &b, &vetadas),
+        Ok(b) => comprobar_archivo(&e.rel, &b, &vetadas, &paquetes),
         Err(err) => vec![error(&e.rel, 0, "lectura", err.to_string())],
     });
     problemas.extend(por_archivo.into_iter().flatten());
@@ -356,6 +315,15 @@ pub fn ejecutar(raiz: &Path, op: &Opciones) -> bool {
     if let Ok(t) = std::fs::read_to_string(raiz.join("Cargo.lock")) {
         problemas.extend(comprobar_lock(&t));
     }
+    // La configuracion de Cargo, se versione o no (podria bajar los lints a todo el workspace).
+    let mut configs: BTreeSet<String> =
+        lista.iter().filter(|e| e.rel.ends_with(".cargo/config.toml") || e.rel.ends_with(".cargo/config")).map(|e| e.rel.clone()).collect();
+    configs.extend([".cargo/config.toml", ".cargo/config"].iter().filter(|r| raiz.join(r).is_file()).map(|r| r.to_string()));
+    for rel in configs {
+        if let Ok(t) = std::fs::read_to_string(raiz.join(&rel)) {
+            problemas.extend(confinamiento::comprobar_config_cargo(&rel, &t));
+        }
+    }
     let g = match Grafo::leer(raiz) {
         Ok(g) => g,
         Err(e) => {
@@ -363,6 +331,7 @@ pub fn ejecutar(raiz: &Path, op: &Opciones) -> bool {
             return false;
         }
     };
+    problemas.extend(confinamiento::comprobar_workspace(raiz, &g, &lista, &paquetes));
     let t_api = Instant::now();
     for (ruta, m) in api::comprobar(raiz, &g) {
         problemas.push(error(&ruta, 0, "api", m));
@@ -513,79 +482,102 @@ mod pruebas {
         assert!(privacidad_linea("-----BEGIN CERTIFICATE-----", &v()).is_empty());
     }
 
+    /// Paquetes de las pruebas: los de la lista, uno anidado en arch y algunos normales.
+    fn paq() -> BTreeSet<String> {
+        ["crates/sys", "crates/arch", "crates/arch/x", "crates/x", "crates/system", "crates/arch2", "crates/jit-mem", "crates/codecs", "crates/protocol"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    }
+
     #[test]
     fn unsafe_fuera_de_sys() {
-        let p = comprobar_archivo("crates/x/src/a.rs", b"// unsafe no\nlet s = \"unsafe\";\nunsafe { f() }\n#![allow(unsafe_code)]\n", &v());
+        let p = comprobar_archivo("crates/x/src/a.rs", b"// unsafe no\nlet s = \"unsafe\";\nunsafe { f() }\n#![allow(unsafe_code)]\n", &v(), &paq());
         assert_eq!(p.iter().map(|p| (p.regla, p.linea)).collect::<Vec<_>>(), [("unsafe", 3), ("unsafe", 4)]);
-        assert!(comprobar_archivo("crates/sys/src/a.rs", b"unsafe { f() }", &v()).is_empty());
-        assert!(comprobar_archivo("crates/x/src/a.rs", b"#![deny(unsafe_code)]\n#![forbid(unsafe_code)]", &v()).is_empty());
+        assert!(comprobar_archivo("crates/sys/src/a.rs", b"unsafe { f() }", &v(), &paq()).is_empty());
+        assert!(comprobar_archivo("crates/x/src/a.rs", b"#![deny(unsafe_code)]\n#![forbid(unsafe_code)]", &v(), &paq()).is_empty());
     }
 
     #[test]
     fn unsafe_solo_en_la_lista() {
         let u = b"unsafe { f() }\n#![allow(unsafe_code)]\n";
         for rel in ["crates/sys/src/a.rs", "crates/arch/src/a.rs", "crates/arch/tests/b.rs"] {
-            assert!(comprobar_archivo(rel, u, &v()).is_empty(), "{rel}");
+            assert!(comprobar_archivo(rel, u, &v(), &paq()).is_empty(), "{rel}");
         }
-        // Ni prefijos parecidos, ni el crate del JIT antes de que se anada a la lista, ni fuera de crates/.
-        for rel in ["crates/system/src/a.rs", "crates/arch2/src/a.rs", "crates/jit-mem/src/a.rs", "crates/codecs/src/arch/a.rs", "tools/a.rs", "sys/a.rs"] {
-            let p = comprobar_archivo(rel, u, &v());
+        // Ni prefijos parecidos, ni un paquete anidado en uno de la lista, ni el crate del JIT antes de que se anada a
+        // la lista, ni fuera de crates/.
+        for rel in [
+            "crates/system/src/a.rs",
+            "crates/arch2/src/a.rs",
+            "crates/arch/x/src/a.rs",
+            "crates/jit-mem/src/a.rs",
+            "crates/codecs/src/arch/a.rs",
+            "tools/a.rs",
+            "sys/a.rs",
+        ] {
+            let p = comprobar_archivo(rel, u, &v(), &paq());
             assert_eq!(p.iter().map(|p| (p.regla, p.linea)).collect::<Vec<_>>(), [("unsafe", 1), ("unsafe", 2)], "{rel}");
             assert!(p[0].mensaje.contains("crates/sys, crates/arch"), "{}", p[0].mensaje);
         }
-        for (dir, motivo) in CRATES_UNSAFE {
-            assert!(dir.starts_with("crates/") && dir.ends_with('/') && !motivo.is_empty(), "{dir}");
+        for c in confinamiento::CRATES_UNSAFE {
+            assert!(c.dir.starts_with("crates/") && !c.dir.ends_with('/') && !c.motivo.is_empty(), "{}", c.dir);
         }
     }
 
     #[test]
     fn repositorio_sin_unsafe_fuera_de_la_lista() {
-        // Cada crate de la lista existe, no hereda los lints del workspace (que prohiben `unsafe`) y es el unico
-        // sitio del repositorio con `unsafe`; el workspace lo prohibe con `forbid`.
+        // Cada crate de la lista existe, tiene codigo, no hereda los lints del workspace (que prohiben `unsafe`) y es
+        // el unico sitio del repositorio con `unsafe`; el workspace lo prohibe con `forbid` y todo lo que Cargo puede
+        // compilar es un miembro revisado.
         let raiz = proceso::raiz();
-        for (dir, _) in CRATES_UNSAFE {
-            let m = std::fs::read_to_string(raiz.join(dir).join("Cargo.toml")).expect(dir);
-            assert!(!toml::leer(&m).iter().any(|x| x.tabla == ["lints"] && x.clave == ["workspace"]), "{dir}");
+        let lista = archivos::recorrer(&raiz);
+        let paq = confinamiento::paquetes(&lista);
+        for c in confinamiento::CRATES_UNSAFE {
+            let m = std::fs::read_to_string(raiz.join(c.dir).join("Cargo.toml")).expect(c.dir);
+            assert!(!toml::leer(&m).iter().any(|x| x.tabla == ["lints"] && x.clave == ["workspace"]), "{}", c.dir);
+            let n = lista.iter().filter(|e| e.rel.ends_with(".rs") && confinamiento::crate_unsafe_de(&e.rel, &paq).is_some_and(|x| x.dir == c.dir)).count();
+            assert!(n > 0, "{} sin archivos .rs", c.dir);
         }
         let ws = std::fs::read_to_string(raiz.join("Cargo.toml")).unwrap();
         assert!(comprobar_manifiesto("Cargo.toml", &ws).is_empty());
-        let lista = archivos::recorrer(&raiz);
+        let config = std::fs::read_to_string(raiz.join(".cargo/config.toml")).unwrap();
+        assert!(confinamiento::comprobar_config_cargo(".cargo/config.toml", &config).is_empty());
+        let g = Grafo::leer(&raiz).unwrap();
+        let w = confinamiento::comprobar_workspace(&raiz, &g, &lista, &paq);
+        assert!(w.is_empty(), "{w:#?}");
         let vet = palabras_vetadas();
-        let fuera: Vec<Problema> = archivos::en_paralelo(&lista, |e| comprobar_archivo(&e.rel, &std::fs::read(&e.ruta).unwrap_or_default(), &vet))
+        let fuera: Vec<Problema> = archivos::en_paralelo(&lista, |e| comprobar_archivo(&e.rel, &std::fs::read(&e.ruta).unwrap_or_default(), &vet, &paq))
             .into_iter()
             .flatten()
             .filter(|p| p.regla == "unsafe")
             .collect();
         assert!(fuera.is_empty(), "{fuera:#?}");
-        let con_unsafe = lista.iter().filter(|e| e.rel.ends_with(".rs") && admite_unsafe(&e.rel)).count();
-        assert!(con_unsafe > 0);
     }
-
     #[test]
     fn tamano_y_generados() {
         let grande = "x\n".repeat(LINEAS_MAXIMAS + 1);
-        let p = comprobar_archivo("crates/x/src/a.rs", grande.as_bytes(), &v());
+        let p = comprobar_archivo("crates/x/src/a.rs", grande.as_bytes(), &v(), &paq());
         assert_eq!(p.len(), 1);
         assert_eq!((p[0].gravedad, p[0].regla), (Gravedad::Aviso, "tamano"));
         let generado = format!("// Tablas generadas por tools/x. No editar a mano.\n{grande}");
-        assert!(comprobar_archivo("crates/x/src/a.rs", generado.as_bytes(), &v()).is_empty());
-        assert!(comprobar_archivo("crates/x/data/a.txt", grande.as_bytes(), &v()).is_empty());
+        assert!(comprobar_archivo("crates/x/src/a.rs", generado.as_bytes(), &v(), &paq()).is_empty());
+        assert!(comprobar_archivo("crates/x/data/a.txt", grande.as_bytes(), &v(), &paq()).is_empty());
         // Binarios: no se miran.
         let mut bin = vec![0u8; 10];
         bin.extend(v()[0].as_bytes());
-        assert!(comprobar_archivo("crates/x/tests/data/a.bin", &bin, &v()).is_empty());
+        assert!(comprobar_archivo("crates/x/tests/data/a.bin", &bin, &v(), &paq()).is_empty());
     }
 
     #[test]
     fn licencias() {
-        assert!(comprobar_archivo("a.rs", b"// SPDX-License-Identifier: GPL-3.0-only\n", &v()).is_empty());
-        assert_eq!(comprobar_archivo("a.rs", b"// SPDX-License-Identifier: MIT\n", &v())[0].regla, "licencia");
+        assert!(comprobar_archivo("a.rs", b"// SPDX-License-Identifier: GPL-3.0-only\n", &v(), &paq()).is_empty());
+        assert_eq!(comprobar_archivo("a.rs", b"// SPDX-License-Identifier: MIT\n", &v(), &paq())[0].regla, "licencia");
     }
 
     #[test]
     fn protocolo_en_archivos() {
         let t = "wire_enum! {\n    pub enum A {\n        X = 1 {},\n        Y = 1 {},\n    }\n}\n";
-        let p = comprobar_archivo("crates/protocol/src/x.rs", t.as_bytes(), &v());
+        let p = comprobar_archivo("crates/protocol/src/x.rs", t.as_bytes(), &v(), &paq());
         assert_eq!(p.iter().map(|p| (p.regla, p.linea)).collect::<Vec<_>>(), [("protocolo", 4)]);
     }
 
@@ -627,7 +619,8 @@ mod pruebas {
         assert!(lista.iter().any(|e| e.rel == "crates/xtask/src/comprobar.rs"));
         assert!(!lista.iter().any(|e| e.rel.starts_with("target/") || e.rel.starts_with(".git/")));
         let vet = palabras_vetadas();
-        let errores: Vec<Problema> = archivos::en_paralelo(&lista, |e| comprobar_archivo(&e.rel, &std::fs::read(&e.ruta).unwrap_or_default(), &vet))
+        let paq = confinamiento::paquetes(&lista);
+        let errores: Vec<Problema> = archivos::en_paralelo(&lista, |e| comprobar_archivo(&e.rel, &std::fs::read(&e.ruta).unwrap_or_default(), &vet, &paq))
             .into_iter()
             .flatten()
             .filter(|p| p.gravedad == Gravedad::Error)

@@ -19,7 +19,7 @@ Chromium is a reference for architecture and behavior, never a dependency.
    The VP9 tables come from its specification document (each one names its section).
 2. **No home-grown cryptography.** TLS, hashes and randomness go through Schannel/CNG (`rsm-sys`).
    Certificate validation is never disabled or made optional.
-3. **`unsafe` only in a few isolated crates, one per reason**, listed in `CRATES_UNSAFE` (`crates/xtask/src/comprobar.rs`):
+3. **`unsafe` only in a few isolated crates, one per reason**, listed in `CRATES_UNSAFE` (`crates/xtask/src/confinamiento.rs`):
    - `rsm-sys`: operating system calls (FFI), and nothing else.
    - `rsm-arch`: CPU instructions (prefetch, SIMD, and later things such as PCLMUL CRC). It never touches the operating
      system, so it works the same on Windows and Linux.

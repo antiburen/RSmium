@@ -11,6 +11,7 @@ mod archivos;
 mod capas;
 mod codificaciones;
 mod comprobar;
+mod confinamiento;
 mod corredor;
 mod diff;
 mod ejecucion;

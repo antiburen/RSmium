@@ -23,14 +23,17 @@ None (only `std`). Layer 0: any crate may depend on it.
   every `unsafe` block carries `// SAFETY:` and sits behind a safe function, so no caller can cause undefined
   behavior with valid Rust arguments.
 - `simd`: an accelerated function can only be called with the witness token for its feature; the `unsafe` of
-  the call lives in the macro, inside this crate. A token cannot be built outside `detect()`.
+  the call lives in the macro, inside this crate. A token cannot be built outside `detect()`. Each arm of
+  `simd_fn!` fixes the token and its feature together; there are no exported helper macros that take a feature.
 - Loads and stores only take references to arrays of exactly the register size (sealed traits).
-- No operating system calls, no FFI, no executable memory (that will be `rsm-jit-mem`).
+- No operating system calls, no FFI, no exported or placed symbols, no executable memory (that will be
+  `rsm-jit-mem`); `cargo x comprobar` bans those constructs here (`CRATES_UNSAFE`, `crates/xtask/src/confinamiento.rs`).
 - Every change gets a security review.
 
 ## How to test
 `cargo test -p rsm-arch` (prefetch never panics and changes nothing; SIMD kernels and tokens on this CPU; doc
-tests check that `unsafe` in a `simd_fn!` body and forging a token do not compile). Callers' tests (the VP9
+tests check that `unsafe` in a `simd_fn!` body, forging a token, an unknown token and the old helper macros with
+any feature do not compile). Callers' tests (the VP9
 kernels in `rsm-codecs`) compare every SIMD path against the scalar one.
 
 ## Key files

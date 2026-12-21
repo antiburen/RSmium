@@ -87,16 +87,6 @@ impl Sse41 {
     }
 }
 
-/// Pasa a `__simd_fn_body!` la caracteristica de `target_feature` de cada justificante (el
-/// atributo solo admite un literal). Uso interno de [`simd_fn!`].
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __simd_feature {
-    (Ssse3 => $($rest:tt)*) => { $crate::__simd_fn_body! { "ssse3" Ssse3 $($rest)* } };
-    (Sse41 => $($rest:tt)*) => { $crate::__simd_fn_body! { "sse4.1" Sse41 $($rest)* } };
-    (Avx2 => $($rest:tt)*) => { $crate::__simd_fn_body! { "avx2" Avx2 $($rest)* } };
-}
-
 /// Declara una funcion acelerada con SIMD y su envoltorio seguro.
 ///
 /// ```
@@ -143,40 +133,77 @@ macro_rules! __simd_feature {
 /// ```compile_fail
 /// let t = rsm_arch::simd::Avx2(());
 /// ```
+/// Y no hay macros auxiliares exportadas que acepten una caracteristica cualquiera (con ellas se podria compilar
+/// para AVX-512 con un justificante de SSSE3: comportamiento indefinido desde codigo seguro):
+///
+/// ```compile_fail
+/// #![forbid(unsafe_code)]
+/// rsm_arch::__simd_fn_body! { "avx512f" Ssse3 fn f() {} }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// #![forbid(unsafe_code)]
+/// rsm_arch::__simd_feature! { Ssse3 => fn f() {} }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// #![forbid(unsafe_code)]
+/// rsm_arch::simd_fn! { fn f(Avx512; a: &[u8; 16]) {} }
+/// # fn main() {}
+/// ```
+//
+// Cada rama fija a la vez el justificante y su caracteristica: ninguna entrada de la macro permite elegir la
+// caracteristica por separado. Las tres ramas son iguales salvo esas dos cosas.
+//
+// SAFETY (de la llamada que genera cada rama): la unica condicion para llamar a `inner`, que es una funcion segura
+// con `#[target_feature]`, es que la CPU tenga la caracteristica. El justificante del primer argumento, del tipo que
+// corresponde a esa caracteristica en esta misma rama, solo lo construye `detect()` tras comprobarla (su campo es
+// privado de `rsm_arch::simd`). Los argumentos son variables ya evaluadas: dentro del bloque no hay codigo del
+// usuario. Sin `#[allow(unsafe_code)]`: el lint no se aplica a lo que expande una macro de otro crate, y un `allow`
+// chocaria con `#![forbid(unsafe_code)]` en quien la usa.
 #[macro_export]
 macro_rules! simd_fn {
     (
         $(#[$meta:meta])*
-        $vis:vis fn $name:ident $(<$(const $g:ident : $gt:ty),+ $(,)?>)? ($token:ident; $($arg:ident : $ty:ty),* $(,)?) $(-> $ret:ty)? $body:block
-    ) => {
-        $crate::__simd_feature! { $token =>
-            $(#[$meta])* $vis fn $name $(<$(const $g: $gt),+>)? ($($arg: $ty),*) $(-> $ret)? $body
-        }
-    };
-}
-
-/// Cuerpo de [`simd_fn!`] con la caracteristica ya como literal.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __simd_fn_body {
-    (
-        $feat:literal $token:ident
-        $(#[$meta:meta])*
-        $vis:vis fn $name:ident $(<$(const $g:ident : $gt:ty),+>)? ($($arg:ident : $ty:ty),*) $(-> $ret:ty)? $body:block
+        $vis:vis fn $name:ident $(<$(const $g:ident : $gt:ty),+ $(,)?>)? (Ssse3; $($arg:ident : $ty:ty),* $(,)?) $(-> $ret:ty)? $body:block
     ) => {
         $(#[$meta])*
         #[inline]
-        $vis fn $name $(<$(const $g: $gt),+>)? (_: $crate::simd::$token, $($arg: $ty),*) $(-> $ret)? {
-            #[target_feature(enable = $feat)]
+        $vis fn $name $(<$(const $g: $gt),+>)? (_: $crate::simd::Ssse3, $($arg: $ty),*) $(-> $ret)? {
+            #[target_feature(enable = "ssse3")]
             #[inline]
             fn inner $(<$(const $g: $gt),+>)? ($($arg: $ty),*) $(-> $ret)? $body
-            // SAFETY: la unica condicion para llamar a `inner`, que es una funcion segura con
-            // `#[target_feature]`, es que la CPU tenga la caracteristica. El justificante del
-            // primer argumento solo lo construye `detect()` tras comprobarla (su campo es
-            // privado de `rsm_arch::simd`). Los argumentos son variables ya evaluadas: dentro de
-            // este bloque no hay codigo del usuario.
-            // Sin `#[allow(unsafe_code)]`: el lint no se aplica a lo que expande una macro de otro
-            // crate, y un `allow` chocaria con `#![forbid(unsafe_code)]` en quien la usa.
+            // SAFETY: el justificante `Ssse3` prueba SSSE3 (ver el comentario de la macro).
+            unsafe { inner $(::<$($g),+>)? ($($arg),*) }
+        }
+    };
+    (
+        $(#[$meta:meta])*
+        $vis:vis fn $name:ident $(<$(const $g:ident : $gt:ty),+ $(,)?>)? (Sse41; $($arg:ident : $ty:ty),* $(,)?) $(-> $ret:ty)? $body:block
+    ) => {
+        $(#[$meta])*
+        #[inline]
+        $vis fn $name $(<$(const $g: $gt),+>)? (_: $crate::simd::Sse41, $($arg: $ty),*) $(-> $ret)? {
+            #[target_feature(enable = "sse4.1")]
+            #[inline]
+            fn inner $(<$(const $g: $gt),+>)? ($($arg: $ty),*) $(-> $ret)? $body
+            // SAFETY: el justificante `Sse41` prueba SSE4.1 (ver el comentario de la macro).
+            unsafe { inner $(::<$($g),+>)? ($($arg),*) }
+        }
+    };
+    (
+        $(#[$meta:meta])*
+        $vis:vis fn $name:ident $(<$(const $g:ident : $gt:ty),+ $(,)?>)? (Avx2; $($arg:ident : $ty:ty),* $(,)?) $(-> $ret:ty)? $body:block
+    ) => {
+        $(#[$meta])*
+        #[inline]
+        $vis fn $name $(<$(const $g: $gt),+>)? (_: $crate::simd::Avx2, $($arg: $ty),*) $(-> $ret)? {
+            #[target_feature(enable = "avx2")]
+            #[inline]
+            fn inner $(<$(const $g: $gt),+>)? ($($arg: $ty),*) $(-> $ret)? $body
+            // SAFETY: el justificante `Avx2` prueba AVX2 (ver el comentario de la macro).
             unsafe { inner $(::<$($g),+>)? ($($arg),*) }
         }
     };

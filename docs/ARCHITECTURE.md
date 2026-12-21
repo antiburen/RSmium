@@ -174,9 +174,20 @@ own and the rest of the code is safe Rust by construction:
 | arch | CPU instructions: prefetch, SIMD, later PCLMUL CRC and similar | no OS and no FFI, so it builds unchanged on Linux; layer 0, any crate may use it |
 | jit-mem (future) | executable memory for a JIT | never writable and executable at the same time (W^X); created only when a JIT is approved (rule 11) |
 
-The list is `CRATES_UNSAFE` in `crates/xtask/src/comprobar.rs`. `cargo x comprobar` checks that `unsafe` and
-`allow(unsafe_code)` appear only under those folders, that the workspace lints say `unsafe_code = "forbid"`, and that
-every other crate inherits them (`[lints] workspace = true`). The allowed crates declare their own lints instead:
+The list is `CRATES_UNSAFE` in `crates/xtask/src/confinamiento.rs`. `cargo x comprobar` checks:
+- the compiler side: the workspace lints say `unsafe_code = "forbid"`, every other crate inherits them
+  (`[lints] workspace = true`), and `.cargo/config.toml` holds only aliases (no `rustflags` or `--cap-lints` that
+  would lower the lints);
+- the text: `unsafe`, `allow(unsafe_code)` (even split across lines) and `proc_macro` only in files that belong exactly
+  to a listed package (not to a package nested inside it); each listed crate also has its own banned constructs (for
+  `rsm-arch`: FFI, `link`, `no_mangle`, `export_name`, `global_asm`, `std::fs`, `std::process`, `std::net`...), and
+  none of them may pull code from outside its folder (`include!`, `#[path]` to another folder, `[lib] path`, `build`);
+- the workspace: everything Cargo can build is a reviewed member. No path dependency to a folder that is not a member
+  (Cargo would build it even inside `target-*` or an ignored folder), no `[package]` outside the members, no member in
+  a folder that is not reviewed, no local package in `Cargo.lock` missing from the graph, and no procedural macros
+  (`proc-macro = true`): their expansions carry `unsafe` that the lint does not see.
+
+The allowed crates declare their own lints instead:
 `rsm-arch` adds `unsafe_op_in_unsafe_fn` and clippy's `undocumented_unsafe_blocks` and `missing_safety_doc` as errors.
 Each one exposes a small safe API, documents every block with `// SAFETY:`, has its own tests and gets a security
 review on every change. Unsafe code is never moved into a general-purpose crate "because it is convenient": a new

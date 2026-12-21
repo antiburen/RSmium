@@ -1,6 +1,4 @@
 # Interfaz publica de rsm-arch (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
-macro __simd_feature!
-macro __simd_fn_body!
 macro simd_fn!
 mod prefetch
 mod simd
