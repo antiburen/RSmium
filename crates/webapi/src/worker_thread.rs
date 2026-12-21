@@ -47,7 +47,6 @@ pub(crate) fn thread_main(init: Init) {
         charset: "UTF-8".into(),
         languages: init.languages,
         limits: rsm_js::Limits { heap_bytes: init.heap, ..rsm_js::Limits::default() },
-        task_time_limit: WORKER_TASK_TIME,
         csp: Vec::new(),
         cookies_allowed: false,
         time_origin: init.time_origin,

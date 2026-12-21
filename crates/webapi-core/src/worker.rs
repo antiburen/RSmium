@@ -14,6 +14,8 @@
 //!   reconstruyen en el otro hilo. Los `ArrayBuffer` transferidos se mueven sin copiarse.
 //! - `terminate()` marca el cierre e interrumpe el runtime desde fuera: corta tambien un bucle
 //!   infinito o una espera de `importScripts`.
+//! - Sin tope de tiempo por tarea (como Chrome): un worker puede calcular minutos sin bloquear la
+//!   pagina.
 //! - Limites por pagina: [`MAX_WORKERS`] vivos, [`WORKER_HEAP_BYTES`] de heap cada uno y
 //!   [`WORKERS_TOTAL_HEAP_BYTES`] entre todos; colas de mensajes acotadas en bytes.
 //!
@@ -47,8 +49,6 @@ pub const WORKERS_TOTAL_HEAP_BYTES: usize = MAX_WORKERS * WORKER_HEAP_BYTES;
 const MIN_WORKER_HEAP: usize = 16 << 20;
 /// Pila del hilo de cada worker.
 pub const WORKER_STACK_BYTES: usize = 4 << 20;
-/// Tiempo maximo de una tarea de un worker (un worker puede calcular mucho, pero no colgarse).
-pub const WORKER_TASK_TIME: Duration = Duration::from_secs(60);
 /// Bytes maximos de un mensaje.
 pub const MAX_MESSAGE_BYTES: usize = 128 << 20;
 /// Bytes de mensajes en cola en cada sentido: el worker espera; la ventana descarta y avisa.

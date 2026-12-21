@@ -958,7 +958,6 @@ worker: const MAX_WORKERS: usize
 worker: const WORKERS_TOTAL_HEAP_BYTES: usize
 worker: const WORKER_HEAP_BYTES: usize
 worker: const WORKER_STACK_BYTES: usize
-worker: const WORKER_TASK_TIME: Duration
 worker: enum Down
 worker: enum HostItem
 worker: enum Item
