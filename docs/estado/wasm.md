@@ -109,7 +109,12 @@
     11,5 s a 5,2 s (2,2 veces), con el mismo resultado byte a byte; las instrucciones internas bajan de 476 M
     a 333 M a media resolucion (las copias de v128 eran el 28 %). En el navegador, con la maquina al 100 %:
     11,4 s frente a 1,2 s en Chrome (unas 10 veces; antes 45-100). Lo que queda en WebP es sobre todo codigo
-    escalar y `shuffle` (el 22 % de las operaciones v128; sin `pshufb` en Rust seguro).
+    escalar y `shuffle` (el 22 % de las operaciones v128; sin `pshufb` en Rust seguro). El traductor
+    reconoce las formas frecuentes de `shuffle` (intercalar carriles bajos o altos de 1, 2, 4 u 8 bytes,
+    carriles pares o impares, `alignr`, giro de un solo v128, un carril repetido; en WebP son casi el 90 %
+    de los `shuffle` ejecutados) y las hace con desplazamientos y carriles en vez de byte a byte: WebP
+    pasa de 5,2 s a 4,6 s de CPU (-10 %), mismo resultado; MozJPEG igual. Las constantes v128 dentro de
+    bucles no se sacaron fuera: son el 2 % de las instrucciones de WebP y de las mas baratas.
   - Squoosh elige la version: WebP con SIMD si `WebAssembly.validate` acepta SIMD (aqui si); AVIF y OxiPNG
     no tienen version SIMD, sino una con hilos que Chrome usa en squoosh.app (aislamiento de origen cruzado,
     `SharedArrayBuffer`) y RSmium todavia no (`crossOriginIsolated` es `false`, no hay `SharedArrayBuffer`).

@@ -977,6 +977,130 @@ pub(crate) fn shuffle(x: u128, y: u128, l: u128) -> u128 {
     u128::from_le_bytes(std::array::from_fn(|i| t[l[i] as usize & 31]))
 }
 
+// ---------- `shuffle` con forma conocida ----------
+//
+// El traductor reconoce los patrones de carriles frecuentes y los cambia por una operacion propia
+// (`SHUF_UNPACK_LO`...: subopcodes internos por encima de los de 0xfd) con su parametro en `imm`; cada
+// una hace lo mismo que `shuffle` con esos carriles (`shuffle_lanes` da los carriles de cada una).
+
+/// Carriles bajos de `x` y de `y` intercalados; `imm`, el ancho del carril en bytes.
+pub(crate) const SHUF_UNPACK_LO: u16 = 0x200;
+/// Lo mismo con los carriles altos.
+pub(crate) const SHUF_UNPACK_HI: u16 = 0x201;
+/// Los carriles pares (o impares, `imm` & 0x100) de `x` y luego los de `y`; ancho en `imm` & 0xff.
+pub(crate) const SHUF_UNZIP: u16 = 0x202;
+/// Bytes `imm..imm+16` de `x` seguido de `y` (`alignr`).
+pub(crate) const SHUF_ALIGN: u16 = 0x203;
+/// Bytes de `x` girados: el byte `i` es el `(i + imm) % 16`.
+pub(crate) const SHUF_ROTATE: u16 = 0x204;
+/// Un carril de `x` repetido: ancho en `imm` & 0xff, carril en `imm >> 8`.
+pub(crate) const SHUF_BROADCAST: u16 = 0x205;
+
+/// Carriles de `shuffle` equivalentes a una operacion con forma conocida (para reconocerla y para
+/// las pruebas).
+pub(crate) fn shuffle_lanes(op: u16, imm: u32) -> Option<[u8; 16]> {
+    let w = (imm & 0xff) as usize;
+    let ok_w = matches!(w, 1 | 2 | 4 | 8);
+    Some(match op {
+        SHUF_UNPACK_LO | SHUF_UNPACK_HI if ok_w => {
+            let base = if op == SHUF_UNPACK_HI { 8 } else { 0 };
+            std::array::from_fn(|i| {
+                let (lane, byte) = (i / w, i % w);
+                let src = if lane % 2 == 0 { 0 } else { 16 };
+                (src + base + (lane / 2) * w + byte) as u8
+            })
+        }
+        SHUF_UNZIP if ok_w && w < 16 => {
+            let odd = (imm >> 8) & 1 != 0;
+            let per = 8 / w;
+            std::array::from_fn(|i| {
+                let (lane, byte) = (i / w, i % w);
+                let src = if lane < per { 0 } else { 16 };
+                let k = lane % per;
+                (src + (2 * k + odd as usize) * w + byte) as u8
+            })
+        }
+        SHUF_ALIGN if (1..16).contains(&imm) => std::array::from_fn(|i| (i + imm as usize) as u8),
+        SHUF_ROTATE if (1..16).contains(&imm) => std::array::from_fn(|i| ((i + imm as usize) % 16) as u8),
+        SHUF_BROADCAST if ok_w && ((imm >> 8) as usize) < 16 / w => {
+            let l = (imm >> 8) as usize;
+            std::array::from_fn(|i| (l * w + i % w) as u8)
+        }
+        _ => return None,
+    })
+}
+
+/// La operacion con forma conocida que hace estos carriles, si la hay.
+pub(crate) fn shuffle_kind(l: &[u8; 16]) -> Option<(u16, u32)> {
+    let mut cands: Vec<(u16, u32)> = Vec::new();
+    for w in [1u32, 2, 4, 8] {
+        cands.push((SHUF_UNPACK_LO, w));
+        cands.push((SHUF_UNPACK_HI, w));
+        cands.push((SHUF_UNZIP, w));
+        cands.push((SHUF_UNZIP, w | 0x100));
+        for lane in 0..16 / w {
+            cands.push((SHUF_BROADCAST, w | lane << 8));
+        }
+    }
+    for k in 1..16 {
+        cands.push((SHUF_ALIGN, k));
+        cands.push((SHUF_ROTATE, k));
+    }
+    cands.into_iter().find(|&(op, imm)| shuffle_lanes(op, imm).as_ref() == Some(l))
+}
+
+/// Las operaciones `SHUF_*` (en el despacho principal).
+#[inline(always)]
+pub(crate) fn shuffle_op(op: u16, x: u128, y: u128, imm: u32) -> u128 {
+    let w = imm & 0xff;
+    match (op, w) {
+        (SHUF_UNPACK_LO | SHUF_UNPACK_HI, 1) => unpack::<u8, 16>(x, y, op == SHUF_UNPACK_HI),
+        (SHUF_UNPACK_LO | SHUF_UNPACK_HI, 2) => unpack::<u16, 8>(x, y, op == SHUF_UNPACK_HI),
+        (SHUF_UNPACK_LO | SHUF_UNPACK_HI, 4) => unpack::<u32, 4>(x, y, op == SHUF_UNPACK_HI),
+        (SHUF_UNPACK_LO, _) => (x & u64::MAX as u128) | (y << 64),
+        (SHUF_UNPACK_HI, _) => (x >> 64) | (y >> 64 << 64),
+        (SHUF_UNZIP, 1) => unzip::<u8, 16>(x, y, imm & 0x100 != 0),
+        (SHUF_UNZIP, 2) => unzip::<u16, 8>(x, y, imm & 0x100 != 0),
+        (SHUF_UNZIP, 4) => unzip::<u32, 4>(x, y, imm & 0x100 != 0),
+        (SHUF_UNZIP, _) => {
+            if imm & 0x100 != 0 {
+                (x >> 64) | (y >> 64 << 64)
+            } else {
+                (x & u64::MAX as u128) | (y << 64)
+            }
+        }
+        (SHUF_ALIGN, _) => {
+            let k = (imm & 15) * 8;
+            if k == 0 { x } else { (x >> k) | (y << (128 - k)) }
+        }
+        (SHUF_ROTATE, _) => x.rotate_right((imm & 15) * 8),
+        (_, 1) => splat::<u8, 16>(split::<u8, 16>(x)[(imm >> 8) as usize & 15]),
+        (_, 2) => splat::<u16, 8>(split::<u16, 8>(x)[(imm >> 8) as usize & 7]),
+        (_, 4) => splat::<u32, 4>(split::<u32, 4>(x)[(imm >> 8) as usize & 3]),
+        _ => splat::<u64, 2>(split::<u64, 2>(x)[(imm >> 8) as usize & 1]),
+    }
+}
+
+#[inline(always)]
+fn unpack<T: Lane, const N: usize>(x: u128, y: u128, high: bool) -> u128 {
+    let (p, q) = (split::<T, N>(x), split::<T, N>(y));
+    let base = if high { N / 2 } else { 0 };
+    join::<T, N>(std::array::from_fn(|i| if i % 2 == 0 { p[base + i / 2] } else { q[base + i / 2] }))
+}
+
+#[inline(always)]
+fn unzip<T: Lane, const N: usize>(x: u128, y: u128, odd: bool) -> u128 {
+    let (p, q) = (split::<T, N>(x), split::<T, N>(y));
+    let o = odd as usize;
+    join::<T, N>(std::array::from_fn(|i| if i < N / 2 { p[2 * i + o] } else { q[2 * (i - N / 2) + o] }))
+}
+
+macro_rules! shuf_ops {
+    () => {
+        0x200..=0x205
+    };
+}
+
 /// `splat` de un escalar.
 #[inline(always)]
 pub(crate) fn splat_of(op: u16, s: u64) -> u128 {
@@ -1158,7 +1282,7 @@ macro_rules! shift_ops {
         107 | 108 | 109 | 139 | 140 | 141 | 171 | 172 | 173 | 203 | 204 | 205
     };
 }
-pub(crate) use {bin_ops, extract_ops, replace_ops, shift_ops, splat_ops, un_ops};
+pub(crate) use {bin_ops, extract_ops, replace_ops, shift_ops, shuf_ops, splat_ops, un_ops};
 
 /// Operacion SIMD sin memoria con los operandos en sus ranuras (`Ins::V`): los v128 se leen enteros
 /// antes de escribir `d`, que puede ser una de ellas.
@@ -1176,6 +1300,7 @@ pub(crate) fn fast(op: u16, r: &mut R, d: u16, a: u16, b: u16, c: u16, imm: u32,
         shift_ops!() => shift(op, x, sh),
         12 => consts.get(imm as usize).copied().unwrap_or(0),
         13 => shuffle(x, y, consts.get(imm as usize).copied().unwrap_or(0)),
+        shuf_ops!() => shuffle_op(op, x, y, imm),
         splat_ops!() => splat_of(op, sa),
         extract_ops!() => {
             r[at(d, 0)] = extract(op, x, imm);

@@ -236,6 +236,39 @@ fn canon(op: &str, e: String) -> String {
     format!("(v128.bitselect (local.tee $t {e}) (v128.const {nan}) ({eq} (local.get $t) (local.get $t)))")
 }
 
+use crate::simd::{SHUF_ALIGN, SHUF_BROADCAST, SHUF_ROTATE, SHUF_UNPACK_HI, SHUF_UNPACK_LO, SHUF_UNZIP};
+
+/// Formas de `shuffle` que reconoce el traductor (operacion y parametro).
+const KINDS: &[(u16, u32)] = &[
+    (SHUF_UNPACK_LO, 1),
+    (SHUF_UNPACK_LO, 2),
+    (SHUF_UNPACK_LO, 4),
+    (SHUF_UNPACK_LO, 8),
+    (SHUF_UNPACK_HI, 1),
+    (SHUF_UNPACK_HI, 2),
+    (SHUF_UNPACK_HI, 4),
+    (SHUF_UNPACK_HI, 8),
+    (SHUF_UNZIP, 1),
+    (SHUF_UNZIP, 2),
+    (SHUF_UNZIP, 4),
+    (SHUF_UNZIP, 8),
+    (SHUF_UNZIP, 0x101),
+    (SHUF_UNZIP, 0x102),
+    (SHUF_UNZIP, 0x104),
+    (SHUF_UNZIP, 0x108),
+    (SHUF_ALIGN, 1),
+    (SHUF_ALIGN, 4),
+    (SHUF_ALIGN, 8),
+    (SHUF_ALIGN, 15),
+    (SHUF_ROTATE, 2),
+    (SHUF_ROTATE, 8),
+    (SHUF_ROTATE, 13),
+    (SHUF_BROADCAST, 1 | 5 << 8),
+    (SHUF_BROADCAST, 2 | 7 << 8),
+    (SHUF_BROADCAST, 4 | 2 << 8),
+    (SHUF_BROADCAST, 8 | 1 << 8),
+];
+
 struct Gen {
     seed: u64,
     /// La memoria `$m0` es de 64 bits (direcciones i64).
@@ -392,7 +425,19 @@ impl Gen {
                 format!("({p}.replace_lane {l} {v} {s})")
             }
             12 => {
-                let l: Vec<String> = (0..16).map(|_| self.pick(32).to_string()).collect();
+                // La mitad de las veces, un patron con forma conocida (o casi: un carril cambiado).
+                let mut l: Vec<u64> = (0..16).map(|_| self.pick(32)).collect();
+                if self.pick(2) == 0 {
+                    let (op, imm) = KINDS[self.pick(KINDS.len() as u64) as usize];
+                    if let Some(k) = crate::simd::shuffle_lanes(op, imm) {
+                        l = k.iter().map(|&x| x as u64).collect();
+                        if self.pick(4) == 0 {
+                            let i = self.pick(16) as usize;
+                            l[i] = self.pick(32);
+                        }
+                    }
+                }
+                let l: Vec<String> = l.iter().map(|x| x.to_string()).collect();
                 format!("(i8x16.shuffle {} {} {})", l.join(" "), self.vec(depth + 1), self.vec(depth + 1))
             }
             13 => format!("(v128.bitselect {} {} {})", self.vec(depth + 1), self.vec(depth + 1), self.vec(depth + 1)),
@@ -489,4 +534,26 @@ fn simd_direct_slots_agree_with_old_translation() {
         ok += a.iter().filter(|(r, _)| r.is_ok()).count();
     }
     assert!(ok > 600, "solo {ok} llamadas sin trampa");
+}
+
+/// Cada forma reconocida de `shuffle` da lo mismo que `shuffle` con sus carriles, y el traductor
+/// la reconoce a partir de esos carriles.
+#[test]
+fn shuffle_kinds_match_their_lanes() {
+    let mut g = Gen { seed: 0x5_4bff, m64: false };
+    let mut n = 0;
+    for op in crate::simd::SHUF_UNPACK_LO..=crate::simd::SHUF_BROADCAST {
+        for imm in 0..0x1000u32 {
+            let Some(l) = crate::simd::shuffle_lanes(op, imm) else { continue };
+            let (kop, kimm) = crate::simd::shuffle_kind(&l).expect("reconocida");
+            assert_eq!(crate::simd::shuffle_lanes(kop, kimm), Some(l));
+            for _ in 0..8 {
+                let (x, y) = ((g.next() as u128) << 64 | g.next() as u128, (g.next() as u128) << 64 | g.next() as u128);
+                let want = crate::simd::shuffle(x, y, u128::from_le_bytes(l));
+                assert_eq!(crate::simd::shuffle_op(op, x, y, imm), want, "{op:#x} {imm:#x}");
+            }
+            n += 1;
+        }
+    }
+    assert!(n >= 60, "{n}");
 }

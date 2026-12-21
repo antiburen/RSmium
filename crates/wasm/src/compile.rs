@@ -844,7 +844,7 @@ impl<'a> Tr<'a> {
     fn simd(&mut self, sub: u16, imm: u32) {
         let (n, rw) = match sub {
             12 => (0, true),
-            13 => (2, true),
+            13 | crate::simd::shuf_ops!() => (2, true),
             21 | 22 | 24 | 25 | 27 | 29 | 31 | 33 => (1, false),
             23 | 26 | 28 | 30 | 32 | 34 => (2, true),
             _ => match num_sig(SIMD + sub) {
@@ -1601,6 +1601,10 @@ impl<'a> Tr<'a> {
                 self.emit(Ins::MemOp { k: 0x100 + 11, v: base + 1, a: base, side });
             }
             Op::SimdExtract(sub, lane) | Op::SimdReplace(sub, lane) => self.simd(*sub, *lane as u32),
+            Op::Shuffle(l) if !old_simd() && crate::simd::shuffle_kind(l).is_some() => {
+                let (op, imm) = crate::simd::shuffle_kind(l).unwrap_or((13, 0));
+                self.simd(op, imm);
+            }
             Op::Shuffle(l) => {
                 self.code.consts.push(u128::from_le_bytes(*l));
                 let k = self.code.consts.len() as u32 - 1;

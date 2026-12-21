@@ -1147,6 +1147,10 @@ impl Store {
                         let v = simd::shuffle(simd::rv(r, a), simd::rv(r, b), code.consts.get(imm as usize).copied().unwrap_or(0));
                         simd::wv(r, d, v);
                     }
+                    Ins::V { op: op @ simd::shuf_ops!(), d, a, b, imm, .. } => {
+                        let v = simd::shuffle_op(op, simd::rv(r, a), simd::rv(r, b), imm);
+                        simd::wv(r, d, v);
+                    }
                     Ins::V { op: op @ simd::splat_ops!(), d, a, .. } => simd::wv(r, d, simd::splat_of(op, r[ix(a as u32)])),
                     Ins::V { op: op @ simd::extract_ops!(), d, a, imm, .. } => r[ix(d as u32)] = simd::extract(op, simd::rv(r, a), imm),
                     Ins::V { op: op @ simd::replace_ops!(), d, a, b, imm, .. } => {
