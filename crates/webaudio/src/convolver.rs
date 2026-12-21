@@ -174,7 +174,9 @@ impl Convolver {
                 parts,
                 fft,
                 spectra,
-                fdl: Vec::new(),
+                // Lineas de retardo de las dos entradas posibles, ya aqui: en pleno calculo no
+                // hay margen para crearlas, y asi `bytes` cuenta todo desde que se asigna.
+                fdl: vec![vec![[0.0; 2]; parts * (block + 1)]; 2],
                 head: 0,
                 out: [vec![0.0; n], vec![0.0; n]],
                 acc: vec![0.0; 4 * (block + 1)],
@@ -184,6 +186,7 @@ impl Convolver {
         self.nir = nch;
         // 3B: la FFT de un bloque puede hacerse hasta B tramas despues de que acabe.
         self.hist_len = 3 * max_block;
+        self.hist = vec![vec![0.0; self.hist_len]; 2];
         self.re = vec![0.0; 2 * max_block];
         self.im = vec![0.0; 2 * max_block];
     }

@@ -53,18 +53,27 @@
   parametro (las demas se ignoran; Chrome no tiene tope), 256 MiB por `decodeAudioData` (WAV de 3000
   a 768 000 Hz), 2^28 muestras por `AudioBuffer`, y 512 MiB de memoria propia por pagina: los nodos
   (sus buses, parametros con sus eventos, analizadores, curvas, convolvers), las muestras que usan
-  (una copia por `AudioBuffer` aunque la usen muchos), las formas de onda (una por `PeriodicWave`,
+  (una copia por `AudioBuffer` aunque la usen muchos; la tabla que las comparte no las retiene: la
+  copia que ya no usa ningun nodo, como la de un `ConvolverNode` tras calcular su respuesta, se
+  suelta), las conexiones, las formas de onda (una por `PeriodicWave`,
   compartida por sus osciladores; las integradas, una por contexto), las lineas de retardo y los
   pre-retardos del compresor (contados con dos canales al crearlos) y las decodificaciones en curso.
   Crear o configurar lo que no cabe da `NotSupportedError` (en `decodeAudioData`, `EncodingError`);
-  los eventos de automatizacion que no caben se ignoran. Al calcular, lo que crecen buses y lineas
-  de retardo (hasta 32 canales) sale del mismo tope: sin margen no crecen y esos canales suenan a
-  silencio. Las lineas de retardo y los compresores dejan siempre 8 MiB del margen para los buses. Chrome no tiene este tope (solo el de la memoria del proceso).
+  los eventos de automatizacion y las conexiones que no caben se ignoran. Al calcular, lo que crecen
+  buses, lineas de retardo y el estado por canal de WaveShaper (sobremuestreo), IIRFilter y
+  BiquadFilter (hasta 32 canales) sale del mismo tope: sin margen no crecen y esos canales suenan a
+  silencio. El convolver reserva al asignar la respuesta todo lo que usara (lineas de retardo de
+  dos entradas incluidas), y el canal de sobra de cada bus cuenta desde que se crea. Las lineas de retardo y los compresores dejan siempre 8 MiB del margen para los buses. Chrome no tiene este tope (solo el de la memoria del proceso).
 - Cada grafo lleva su cuenta de memoria al dia (vuelve a contar solo los nodos que cambian), asi
   que comprobar el tope no cuesta lo que mide el grafo.
 - El calculo va en el hilo de la pagina, acotado por tarea: en tiempo real, 0,1 s de audio y 2^22
-  unidades de trabajo como mucho (una por muestra de cada canal que entra o sale de un nodo y de cada
-  parametro; en los convolvers, sus operaciones; unos 10 ms con un grafo corriente). Un retraso de
+  unidades de trabajo como mucho (una por muestra de cada canal que entra o sale de un nodo, de cada
+  parametro y de cada canal de cada conexion que se mezcla; por muestra de salida, ademas, un IIR
+  cuenta sus coeficientes, un WaveShaper con sobremuestreo sus pasos por los filtros (4 x 31 con x2,
+  12 x 31 con x4) y un biquad automatizado 64 por sus coeficientes; en los convolvers, sus
+  operaciones; unos 10 ms con un grafo corriente). Nunca menos de un cuanto por tarea: un cuanto muy
+  caro (cientos de miles de conexiones, decenas de WaveShaper x4 de 32 canales) ocupa su tarea
+  entera, como en Chrome ocupa su hilo de audio. Un retraso de
   hasta 2 s se recupera en las tareas siguientes; uno mayor queda como hueco. Sin conexion, trozos
   de 32 768 tramas con el mismo presupuesto. Se cuenta trabajo y no tiempo: no depende de la
   maquina. `decodeAudioData` remuestrea por pasos de 2^20 muestras de entrada (con el nucleo en

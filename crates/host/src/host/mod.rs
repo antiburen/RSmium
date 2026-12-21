@@ -944,6 +944,9 @@ impl Processes {
     /// Cache de ida y vuelta: oculta la pagina y le pide que se congele (responde con
     /// [`PageEvent::Frozen`]).
     pub fn freeze(&mut self, page: PageId) {
+        // Una pagina en la cache no suena: sin indicador ni silencio de pestana que la alcance.
+        // El motor no congela con medios abiertos, pero el renderer no es de fiar.
+        self.media.close_page(page);
         self.set_visible(page, false);
         self.send_page(page, ToRenderer::Freeze { page });
     }
@@ -1828,7 +1831,13 @@ impl Processes {
                 }
             }
             B::Reload { .. } => out.push(PageEvent::Reload { page }),
-            B::Frozen { ok, .. } => out.push(PageEvent::Frozen { page, ok }),
+            B::Frozen { ok, .. } => {
+                // Lo que abriera entre la orden y la respuesta, tampoco.
+                if ok {
+                    self.media.close_page(page);
+                }
+                out.push(PageEvent::Frozen { page, ok });
+            }
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
             B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Gl { .. } => {}

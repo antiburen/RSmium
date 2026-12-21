@@ -460,8 +460,211 @@ fn buses_grow_only_within_headroom() {
     let (c0, c31, grew) = run(usize::MAX);
     assert_eq!((c0, c31), (0.5, 0.5));
     assert!(grew > 3 * 31 * 128 * 4, "{grew}");
-    // Sin margen solo aparecen los destinos de lo que se pierde (1 KiB por bus que no crece).
+    // Sin margen no crece nada: el canal de sobra de cada bus (donde va lo que se pierde) ya
+    // contaba desde que se creo. Solo el orden de calculo (5 bytes por nodo) se hace al calcular.
     let (c0, c31, grew) = run(0);
     assert_eq!((c0, c31), (0.5, 0.0));
-    assert!(grew <= 3 * 1024, "{grew}");
+    assert!(grew <= 5 * 4, "{grew}");
+}
+
+/// El estado por canal de los nodos (filtros del sobremuestreo, historia de los IIR y biquads,
+/// anillos y lineas de retardo del convolver) no crece al calcular mas alla del margen: con 32
+/// canales de entrada, lo que crece cabe en el margen dado y, sin margen, los canales que no
+/// caben suenan a silencio. Con margen de sobra suenan todos.
+#[test]
+fn per_channel_state_grows_only_within_headroom() {
+    let make = |g: &mut Graph, kind: usize| -> NodeId {
+        match kind {
+            0 => {
+                let n = g.create(NodeKind::WaveShaper).unwrap();
+                assert!(g.set_curve(n, Some(vec![-1.0, 1.0])));
+                g.set_oversample(n, Oversample::X4);
+                n
+            }
+            1 => g.create(NodeKind::IirFilter { feedforward: vec![0.5; 20], feedback: vec![1.0; 20] }).unwrap(),
+            2 => g.create(NodeKind::Biquad).unwrap(),
+            _ => {
+                let n = g.create(NodeKind::Convolver).unwrap();
+                g.set_convolver(n, Some(Arc::new(AudioData { sample_rate: 48_000.0, channels: vec![vec![0.25; 1 << 14]; 2] })), false);
+                n
+            }
+        }
+    };
+    let run = |kind: usize, headroom: usize| {
+        let mut g = Graph::new(48_000.0, 32);
+        let s = g.create(NodeKind::BufferSource).unwrap();
+        g.set_buffer(s, Some(Arc::new(AudioData { sample_rate: 48_000.0, channels: vec![vec![0.5; 1 << 12]; 32] })));
+        let n = make(&mut g, kind);
+        g.connect(s, 0, n, 0);
+        g.connect(n, 0, Graph::DESTINATION, 0);
+        g.start(s, 0.0, 0.0, None);
+        let before = g.native_bytes();
+        g.set_headroom(headroom);
+        let mut last = Vec::new();
+        for _ in 0..4 {
+            last = g.render_quantum().iter().map(|c| c[127]).collect();
+        }
+        (g.native_bytes().saturating_sub(before), last)
+    };
+    for kind in 0..4 {
+        for headroom in [0, 4096, 64 << 10] {
+            let (grew, _) = run(kind, headroom);
+            // Mas el orden de calculo: 5 bytes por nodo.
+            assert!(grew <= headroom + 5 * 4, "nodo {kind}: crecio {grew} con margen {headroom}");
+        }
+        let (grew, last) = run(kind, usize::MAX);
+        let ch = if kind == 3 { 1 } else { 31 };
+        assert!(last.get(ch).is_some_and(|x| *x != 0.0), "nodo {kind}: con margen suena el canal {ch}: {last:?} ({grew})");
+    }
+}
+
+/// El trabajo de un cuanto cuenta lo que de verdad cuesta: cada conexion que se mezcla, cada
+/// coeficiente de un IIR, cada paso por los filtros del sobremuestreo de un WaveShaper y los
+/// coeficientes por muestra de un biquad automatizado.
+#[test]
+fn work_counts_mixing_and_costly_nodes() {
+    let quantum = |g: &mut Graph| {
+        let w = g.work();
+        g.render_quantum();
+        g.work() - w
+    };
+    let base = |g: &mut Graph, n: NodeId| {
+        let s = g.create(NodeKind::ConstantSource).unwrap();
+        g.start(s, 0.0, 0.0, None);
+        g.connect(s, 0, n, 0);
+        g.connect(n, 0, Graph::DESTINATION, 0);
+    };
+    // Una fuente con mil conexiones a un mismo nodo: mil mezclas por cuanto.
+    let mut g = Graph::new(48_000.0, 1);
+    let k = g.create(NodeKind::Gain).unwrap();
+    g.connect(k, 0, Graph::DESTINATION, 0);
+    for _ in 0..1000 {
+        let s = g.create(NodeKind::ConstantSource).unwrap();
+        g.start(s, 0.0, 0.0, None);
+        g.connect(s, 0, k, 0);
+    }
+    quantum(&mut g);
+    assert!(quantum(&mut g) >= 1000 * 128, "conexiones");
+    // IIR de orden 20: 40 productos por muestra.
+    let mut g = Graph::new(48_000.0, 1);
+    let n = g.create(NodeKind::IirFilter { feedforward: vec![0.1; 20], feedback: vec![1.0; 20] }).unwrap();
+    base(&mut g, n);
+    quantum(&mut g);
+    assert!(quantum(&mut g) >= 40 * 128, "iir");
+    // WaveShaper x4: 12 pasos por filtros de 31 coeficientes por muestra.
+    let mut g = Graph::new(48_000.0, 1);
+    let n = g.create(NodeKind::WaveShaper).unwrap();
+    assert!(g.set_curve(n, Some(vec![-1.0, 1.0])));
+    g.set_oversample(n, Oversample::X4);
+    base(&mut g, n);
+    quantum(&mut g);
+    assert!(quantum(&mut g) >= 12 * 31 * 128, "shaper");
+    // Biquad con la frecuencia automatizada: coeficientes en cada muestra.
+    let mut g = Graph::new(48_000.0, 1);
+    let n = g.create(NodeKind::Biquad).unwrap();
+    base(&mut g, n);
+    g.schedule(n, 0, Automation::LinearRamp { value: 100.0, end_time: 1.0 }).unwrap();
+    quantum(&mut g);
+    assert!(quantum(&mut g) >= 64 * 128, "biquad");
+}
+
+/// Sin margen no se anaden eventos de automatizacion, formas de onda propias ni tablas de las
+/// formas de onda de serie; con margen, si.
+#[test]
+fn growth_outside_rendering_needs_headroom() {
+    let mut g = Graph::new(768_000.0, 1);
+    let k = g.create(NodeKind::Gain).unwrap();
+    let o = g.create(NodeKind::Oscillator).unwrap();
+    let s = g.create(NodeKind::ConstantSource).unwrap();
+    g.connect(s, 0, k, 0);
+    g.connect(k, 0, Graph::DESTINATION, 0);
+    g.start(s, 0.0, 0.0, None);
+    g.set_headroom(0);
+    g.schedule(k, 0, Automation::SetValue { value: 5.0, time: 0.0 }).unwrap();
+    assert_eq!(g.render_quantum()[0][0], 1.0, "evento sin margen");
+    let (re, im) = (vec![0.0; 64], vec![1.0; 64]);
+    assert!(!g.set_periodic_wave(o, 0, &re, &im, true), "onda propia sin margen");
+    assert!(!g.set_oscillator_type(o, OscType::Square), "tabla de serie sin margen");
+    g.set_headroom(usize::MAX);
+    g.schedule(k, 0, Automation::SetValue { value: 5.0, time: 0.0 }).unwrap();
+    assert_eq!(g.render_quantum()[0][0], 5.0);
+    assert!(g.set_periodic_wave(o, 0, &re, &im, true) && g.set_oscillator_type(o, OscType::Square));
+}
+
+/// El margen se gasta: lo que crece en un cuanto ya no esta para el siguiente, y las conexiones
+/// tambien lo gastan.
+#[test]
+fn headroom_is_spent_across_quanta() {
+    let mut g = Graph::new(48_000.0, 32);
+    let s = g.create(NodeKind::BufferSource).unwrap();
+    g.set_buffer(s, Some(Arc::new(AudioData { sample_rate: 48_000.0, channels: vec![vec![0.5; 1 << 12]; 32] })));
+    g.start(s, 0.0, 0.0, None);
+    let paths: Vec<NodeId> = (0..4).map(|_| g.create(NodeKind::Gain).unwrap()).collect();
+    let before = g.native_bytes();
+    // Lo justo para unos dos caminos de 32 canales (entrada y salida de cada ganancia).
+    let headroom = 2 * 2 * 31 * 128 * 4 + 31 * 128 * 4;
+    g.set_headroom(headroom);
+    for p in paths {
+        g.connect(s, 0, p, 0);
+        g.connect(p, 0, Graph::DESTINATION, 0);
+        g.render_quantum();
+    }
+    let grew = g.native_bytes() - before;
+    assert!(grew <= headroom + 64, "crecio {grew} con margen {headroom}");
+    // Sin margen no se crean nodos ni conexiones (a entradas o a parametros).
+    g.set_headroom(0);
+    assert!(g.create(NodeKind::Gain).is_none());
+    g.set_headroom(usize::MAX);
+    let srcs: Vec<NodeId> = (0..100).map(|_| g.create(NodeKind::ConstantSource).unwrap()).collect();
+    let k = g.create(NodeKind::Gain).unwrap();
+    let before_conns = g.native_bytes();
+    g.set_headroom(0);
+    for s in &srcs {
+        g.connect_param(*s, 0, k, 0);
+        g.connect(*s, 0, k, 0);
+    }
+    assert_eq!(g.native_bytes(), before_conns, "conexiones sin margen");
+}
+
+/// Cambiar el buffer de una fuente suelta la cuenta del anterior.
+#[test]
+fn replaced_shared_data_is_no_longer_counted() {
+    let mut g = Graph::new(48_000.0, 1);
+    let s = g.create(NodeKind::BufferSource).unwrap();
+    let big = || Some(Arc::new(AudioData { sample_rate: 48_000.0, channels: vec![vec![0.5; 1 << 20]] }));
+    let base = g.native_bytes();
+    g.set_buffer(s, big());
+    let one = g.native_bytes() - base;
+    assert!(one >= 4 << 20, "{one}");
+    for _ in 0..4 {
+        g.set_buffer(s, big());
+    }
+    assert_eq!(g.native_bytes() - base, one);
+    g.set_buffer(s, None);
+    assert!(g.native_bytes() - base < 1 << 10);
+}
+
+/// El trabajo de un convolver cuenta sus FFT y productos.
+#[test]
+fn convolver_work_is_counted() {
+    let work = |conv: bool| {
+        let mut g = Graph::new(48_000.0, 1);
+        let s = g.create(NodeKind::ConstantSource).unwrap();
+        let n = if conv {
+            let n = g.create(NodeKind::Convolver).unwrap();
+            g.set_convolver(n, Some(Arc::new(AudioData { sample_rate: 48_000.0, channels: vec![vec![0.1; 1 << 16]] })), false);
+            n
+        } else {
+            g.create(NodeKind::Gain).unwrap()
+        };
+        g.connect(s, 0, n, 0);
+        g.connect(n, 0, Graph::DESTINATION, 0);
+        g.start(s, 0.0, 0.0, None);
+        for _ in 0..512 {
+            g.render_quantum();
+        }
+        g.work()
+    };
+    let (plain, conv) = (work(false), work(true));
+    assert!(conv > 10 * plain, "{plain} {conv}");
 }

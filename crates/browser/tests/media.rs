@@ -518,6 +518,39 @@ impl Run {
         }
     }
 
+    /// Espera a que se cumpla `f` sin plazo total: solo falla si en 60 s no cambia nada (ni lo que
+    /// dice la pagina, ni las salidas, ni el reloj de ningun reproductor). Un equipo cargado solo
+    /// lo hace mas lento.
+    fn settle(&mut self, what: &str, f: impl Fn(&Run) -> bool) {
+        let state = |r: &Run| {
+            let m = r.p.media.meters(r.page);
+            (r.said().len(), r.p.media.audio_outputs(r.page), m.iter().map(|m| m.clock).sum::<f64>().to_bits())
+        };
+        let (mut seen, mut end) = (state(self), Instant::now() + Duration::from_secs(60));
+        while !f(self) {
+            assert!(Instant::now() < end, "no llego: {what}: {:?}", self.p.media.meters(self.page));
+            self.pump(Duration::from_millis(20));
+            let now = state(self);
+            if now != seen {
+                (seen, end) = (now, Instant::now() + Duration::from_secs(60));
+            }
+        }
+    }
+
+    /// Espera a que el reloj del primer reproductor deje de moverse y lo devuelve.
+    fn still_clock(&mut self) -> f64 {
+        let mut last = f64::NAN;
+        for _ in 0..1000 {
+            self.run_for(Duration::from_millis(100));
+            let c = self.p.media.meters(self.page)[0].clock;
+            if c == last {
+                return c;
+            }
+            last = c;
+        }
+        panic!("el reloj no se para: {last}");
+    }
+
     /// Espera a que el mezclador haya mezclado algo despues de este momento (su reloj avanza):
     /// un cambio de ganancia se aplica en la siguiente mezcla, con una rampa corta para que no
     /// chasquee, asi que hasta entonces aun suena. Con el equipo cargado esa mezcla puede tardar
@@ -744,60 +777,78 @@ fn detached_audio_plays_with_its_volume() {
 
 /// Un `AudioContext` suena por el mezclador del navegador (aqui, el sumidero nulo): la pestana
 /// suena y se puede silenciar, `suspend()` para su reloj, cada pagina tiene un tope de salidas, y
-/// `close()` o el cambio de documento las sueltan en el navegador.
+/// `close()` o el cambio de documento las sueltan en el navegador. Todo se espera por condiciones:
+/// con el equipo cargado solo tarda mas.
 #[test]
 fn web_audio_plays_through_the_browser_mixer() {
+    use rsmium::host::media::MAX_AUDIO_OUTPUTS_PER_PAGE as CAP;
     let mut r = open("/webaudio");
     r.until("LISTO");
     r.click(500, 300);
     assert!(r.until("SUENA").contains(&"SUENA running".to_string()));
-    assert_eq!(r.p.media.audio_outputs(r.page), 1);
-    r.wait_for(|r| r.p.media.meters(r.page).first().is_some_and(|m| m.mean_energy > 0.05) && !r.audible.is_empty());
+    r.settle("una salida", |r| r.p.media.audio_outputs(r.page) == 1);
+    r.settle("suena", |r| r.p.media.meters(r.page).first().is_some_and(|m| m.mean_energy > 0.05) && !r.audible.is_empty());
     let m = r.p.media.meters(r.page)[0];
     // Seno de amplitud 0,5: energia media de 0,125 por muestra (menos al principio, antes de sonar).
     assert!((0.05..0.13).contains(&m.mean_energy) && m.clock > 0.0, "{m:?}");
     assert_eq!(r.audible.first(), Some(&true));
-    // Pestana en silencio: el reloj sigue y no sale nada mas.
+    // Pestana en silencio: el reloj sigue y no sale nada mas (tras la rampa de la mezcla en curso).
     r.p.set_tab_muted(r.page, true);
-    let page = r.page;
-    r.mixed_since_now(page);
+    let c = r.p.media.meters(r.page)[0].clock;
+    r.settle("mezcla tras silenciar", |r| r.p.media.meters(r.page)[0].clock > c + 0.05);
     let a = r.p.media.meters(r.page)[0];
-    r.wait_for(|r| r.p.media.meters(r.page)[0].clock > a.clock + 0.2);
+    r.settle("el reloj sigue en silencio", |r| r.p.media.meters(r.page)[0].clock > a.clock + 0.2);
     let b = r.p.media.meters(r.page)[0];
-    assert!(b.clock > a.clock + 0.2 && (b.mean_energy * b.samples as f64 - a.mean_energy * a.samples as f64).abs() < 1.0, "{a:?} {b:?}");
+    assert!((b.mean_energy * b.samples as f64 - a.mean_energy * a.samples as f64).abs() < 1.0, "{a:?} {b:?}");
     r.p.set_tab_muted(r.page, false);
-    // `suspend()`: el reloj se para.
+    // `suspend()`: el reloj se para (se espera a que deje de moverse y se comprueba que sigue
+    // quieto mientras la pagina trabaja).
     r.click(50, 300);
     r.until("PARADO suspended");
-    r.mixed_since_now(page);
-    r.run_for(Duration::from_millis(200));
-    let a = r.p.media.meters(r.page)[0].clock;
+    let still = r.still_clock();
     r.run_for(Duration::from_millis(300));
-    assert_eq!(r.p.media.meters(r.page)[0].clock, a);
+    assert_eq!(r.p.media.meters(r.page)[0].clock, still);
     r.click(150, 300);
     r.until("SIGUE running");
-    r.wait_for(|r| r.p.media.meters(r.page)[0].clock > a + 0.1);
-    assert!(r.p.media.meters(r.page)[0].clock > a + 0.1);
+    r.settle("el reloj sigue", |r| r.p.media.meters(r.page)[0].clock > still + 0.1);
     // Veinte contextos mas: todos en marcha, pero solo hasta el tope tienen salida.
     r.click(250, 300);
     assert!(r.until("MUCHOS").contains(&"MUCHOS 20".to_string()));
-    r.wait_for(|r| r.p.media.audio_outputs(r.page) >= rsmium::host::media::MAX_AUDIO_OUTPUTS_PER_PAGE);
-    r.run_for(Duration::from_millis(200));
-    assert_eq!(r.p.media.audio_outputs(r.page), rsmium::host::media::MAX_AUDIO_OUTPUTS_PER_PAGE);
+    r.settle("salidas hasta el tope", |r| r.p.media.audio_outputs(r.page) >= CAP);
+    assert_eq!(r.p.media.audio_outputs(r.page), CAP);
+    assert_eq!(r.p.media.clock_threads(), 1);
     r.click(350, 300);
     r.until("CERRADO closed");
-    r.wait_for(|r| r.p.media.audio_outputs(r.page) < rsmium::host::media::MAX_AUDIO_OUTPUTS_PER_PAGE);
-    assert_eq!(r.p.media.audio_outputs(r.page), rsmium::host::media::MAX_AUDIO_OUTPUTS_PER_PAGE - 1);
+    r.settle("cerrada", |r| r.p.media.audio_outputs(r.page) < CAP);
+    assert_eq!(r.p.media.audio_outputs(r.page), CAP - 1);
     // Otro documento en la pagina: no queda ninguna.
     let client = Client::new(Config { incognito: true, ..Config::default() }).unwrap();
     let url = format!("http://127.0.0.1:{}/webaudio", r.server.port);
     let (head, body, _) = client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
     let doc = r.p.load_document(r.page, &head, String::new(), 2).unwrap();
-    r.p.document_data(r.page, doc, &body);
-    r.p.document_end(r.page, doc, None);
-    r.run_for(Duration::from_millis(300));
     assert_eq!(r.p.media.audio_outputs(r.page), 0);
     assert!(r.p.media.meters(r.page).is_empty());
+    r.p.document_data(r.page, doc, &body);
+    r.p.document_end(r.page, doc, None);
+    r.until("LISTO");
+    assert_eq!(r.p.media.audio_outputs(r.page), 0);
+}
+
+/// Una pestana silenciada antes de que la pagina abra su `AudioContext` no suena desde el
+/// principio; al quitarle el silencio, si.
+#[test]
+fn web_audio_in_a_muted_tab_is_silent_from_the_start() {
+    let mut r = open("/webaudio");
+    r.until("LISTO");
+    r.p.set_tab_muted(r.page, true);
+    r.click(500, 300);
+    r.until("SUENA running");
+    r.settle("el reloj avanza", |r| r.p.media.meters(r.page).first().is_some_and(|m| m.clock > 0.3));
+    let m = r.p.media.meters(r.page)[0];
+    assert!(m.samples > 0 && m.mean_energy == 0.0, "{m:?}");
+    assert!(r.audible.is_empty());
+    r.p.set_tab_muted(r.page, false);
+    r.settle("suena al quitar el silencio", |r| r.p.media.meters(r.page)[0].mean_energy > 0.0);
 }
 
 /// Medios opacos (de otro origen sin CORS): solo se decodifica lo que empieza como audio o video;

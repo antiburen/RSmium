@@ -625,6 +625,22 @@ impl Inner {
         }
     }
 
+    /// Numero nuevo para un reproductor o una salida, que no use ninguno (el contador da la vuelta
+    /// tras 2^32). Se pide despues de comprobar el tope de la pagina: lo rechazado no gasta numeros.
+    fn new_key(&self) -> u32 {
+        loop {
+            let k = self.next.fetch_add(1, Ordering::Relaxed);
+            if k != 0 && !lock(&self.players).contains_key(&k) && !lock(&self.outputs).contains_key(&k) {
+                return k;
+            }
+        }
+    }
+
+    /// Reproductores de la pagina por encima de su tope.
+    fn players_full(&self, page: PageId) -> bool {
+        lock(&self.players).values().filter(|x| x.page == page).count() >= MAX_PLAYERS_PER_PAGE
+    }
+
     /// Numeros de reproductores y salidas de la pagina.
     fn keys_of(&self, page: PageId) -> Vec<u32> {
         let mut keys: Vec<u32> = lock(&self.players).values().filter(|p| p.page == page).map(|p| p.key).collect();
@@ -849,7 +865,12 @@ impl MediaHub {
         gpu_ok: bool,
     ) {
         let inner = &self.inner;
-        let key = inner.next.fetch_add(1, Ordering::Relaxed);
+        if inner.players_full(page) {
+            let event = MediaEvent::Error { code: 4, message: "demasiados reproductores en la pagina".into() };
+            let _ = chan.send(ToRenderer::MediaEvent { page, doc, player: id, event }.encode());
+            return;
+        }
+        let key = inner.new_key();
         let p = Arc::new(Player {
             key,
             page,
@@ -879,14 +900,7 @@ impl MediaHub {
             gpu_switched: Mutex::new(Some(Instant::now())),
             opaque: Mutex::new(None),
         });
-        {
-            let mut g = lock(&inner.players);
-            if g.values().filter(|x| x.page == page).count() >= MAX_PLAYERS_PER_PAGE {
-                drop(g);
-                return p.fail(4, "demasiados reproductores en la pagina");
-            }
-            g.insert(key, p.clone());
-        }
+        lock(&inner.players).insert(key, p.clone());
         let i2 = inner.clone();
         let spawned = std::thread::Builder::new().name("rsm-medios-red".into()).stack_size(512 << 10).spawn(move || {
             if let Err((code, why)) = mediastream::run(&i2, &p, &client, &request, &mime)
@@ -903,7 +917,12 @@ impl MediaHub {
     /// Abre un reproductor alimentado por un `MediaSource` de la pagina.
     pub fn open_mse(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, gpu_ok: bool) {
         let inner = &self.inner;
-        let key = inner.next.fetch_add(1, Ordering::Relaxed);
+        if inner.players_full(page) {
+            let event = MediaEvent::Error { code: 4, message: "demasiados reproductores en la pagina".into() };
+            let _ = chan.send(ToRenderer::MediaEvent { page, doc, player: id, event }.encode());
+            return;
+        }
+        let key = inner.new_key();
         let (tx, rx) = std::sync::mpsc::channel();
         let p = Arc::new(Player {
             key,
@@ -934,14 +953,7 @@ impl MediaHub {
             gpu_switched: Mutex::new(Some(Instant::now())),
             opaque: Mutex::new(None),
         });
-        {
-            let mut g = lock(&inner.players);
-            if g.values().filter(|x| x.page == page).count() >= MAX_PLAYERS_PER_PAGE {
-                drop(g);
-                return p.fail(4, "demasiados reproductores en la pagina");
-            }
-            g.insert(key, p.clone());
-        }
+        lock(&inner.players).insert(key, p.clone());
         // Los datos los da la propia pagina: no hay respuesta de otro origen.
         p.tell(MediaEvent::Origin { opaque: false });
         let i2 = inner.clone();
@@ -966,14 +978,11 @@ impl MediaHub {
         let inner = &self.inner;
         // El numero lo elige la pagina: si lo repite, la salida anterior se cierra.
         self.close_output_id(page, id);
-        let key = inner.next.fetch_add(1, Ordering::Relaxed);
-        {
-            let mut g = lock(&inner.outputs);
-            if g.values().filter(|o| o.page == page).count() >= MAX_AUDIO_OUTPUTS_PER_PAGE {
-                return;
-            }
-            g.insert(key, Output { page, id, host });
+        if lock(&inner.outputs).values().filter(|o| o.page == page).count() >= MAX_AUDIO_OUTPUTS_PER_PAGE {
+            return;
         }
+        let key = inner.new_key();
+        lock(&inner.outputs).insert(key, Output { page, id, host });
         let frames = output_frames(sample_rate);
         let shared = (|| {
             let control = SharedMemory::create(rsm_media::shared::CONTROL_LEN).ok()?;
@@ -1014,6 +1023,11 @@ impl MediaHub {
         for k in keys {
             self.inner.close_output(k);
         }
+    }
+
+    /// Hilos del reloj de los medios vivos (pruebas y diagnostico): nunca mas de uno.
+    pub fn clock_threads(&self) -> usize {
+        lock(&self.inner.mixer).as_ref().map_or(0, |m| m.clock_threads())
     }
 
     /// Salidas de Web Audio abiertas (pruebas y diagnostico).
@@ -1264,5 +1278,24 @@ impl Drop for MediaHub {
         for p in all {
             let _ = p.process.kill();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Cuando el contador da la vuelta, los numeros nuevos saltan el 0 y los que siguen en uso: una
+    /// salida nueva nunca reemplaza a otra viva.
+    #[test]
+    fn new_keys_skip_zero_and_keys_in_use() {
+        let hub = MediaHub::new(MediaConfig::default(), Arc::new(|_| {}));
+        let inner = &hub.inner;
+        for k in [u32::MAX, 1] {
+            lock(&inner.outputs).insert(k, Output { page: 1, id: 1, host: 1 });
+        }
+        inner.next.store(u32::MAX, Ordering::Relaxed);
+        assert_eq!(inner.new_key(), 2);
+        assert_eq!(inner.new_key(), 3);
     }
 }

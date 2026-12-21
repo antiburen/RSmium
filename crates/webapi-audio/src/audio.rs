@@ -148,8 +148,10 @@ struct State {
     ctxs: HashMap<u32, Ctx>,
     next: u32,
     /// Muestras de cada `AudioBuffer` (numero de `audio.js`) tal como se dieron al grafo, con la
-    /// huella de su contenido: asignar el mismo buffer a muchos nodos comparte una copia.
-    bufs: HashMap<u32, (u64, Arc<rsm_webaudio::AudioData>)>,
+    /// huella de su contenido: asignar el mismo buffer a muchos nodos comparte una copia. Sin
+    /// retenerla: la memoria la mantienen solo los nodos que la usan (y la cuentan sus grafos);
+    /// una copia que ya nadie usa (un `ConvolverNode` solo la lee al asignarla) se suelta sola.
+    bufs: HashMap<u32, (u64, std::sync::Weak<rsm_webaudio::AudioData>)>,
     next_buf: u32,
     /// Los ultimos contextos sin conexion que terminaron: como en Chrome, sus nodos conservan lo
     /// del final del calculo (`reduction`, analizadores). No cuentan en `MAX_CONTEXTS`.
@@ -172,9 +174,10 @@ struct Job {
 impl State {
     /// Memoria propia de la pagina (bytes): grafos, copias de buffers y decodificaciones.
     fn native(&mut self) -> usize {
-        // Lo que ya no usa ningun nodo se suelta (cuando la tabla dobla: recorrerla cada vez costaria `n^2`).
+        // Las entradas de copias ya sueltas se olvidan (cuando la tabla dobla: recorrerla cada vez
+        // costaria `n^2`). Su memoria ya no esta: solo la entrada.
         if self.bufs.len() >= self.bufs_mark {
-            self.bufs.retain(|_, (_, d)| Arc::strong_count(d) > 1);
+            self.bufs.retain(|_, (_, d)| d.strong_count() > 0);
             self.bufs_mark = (2 * self.bufs.len()).max(64);
         }
         // Cada grafo lleva su cuenta al dia: esto cuesta lo que hayan cambiado.
@@ -334,14 +337,15 @@ fn audio_data(cx: &Cx, rt: &mut Runtime, st: &RefCell<State>, key: Value, rate: 
     let key = u(key);
     if let Some((p, d)) = st.borrow().bufs.get(&key)
         && *p == print
+        && let Some(d) = d.upgrade()
     {
-        return Ok(Some(d.clone()));
+        return Ok(Some(d));
     }
     st.borrow_mut().reserve(cx, rt, total * 4)?;
     let channels = list.iter().map(|c| f32s(rt, *c).unwrap_or_default()).collect();
     let d = Arc::new(rsm_webaudio::AudioData { sample_rate, channels });
     if key != 0 {
-        st.borrow_mut().bufs.insert(key, (print, d.clone()));
+        st.borrow_mut().bufs.insert(key, (print, Arc::downgrade(&d)));
     }
     Ok(Some(d))
 }
@@ -503,14 +507,14 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             "connect",
             5,
             Box::new(|_, _, c, st| {
-                Ok(Value::boolean(with(st, c.arg(0), |x| x.graph.connect(u(c.arg(1)), u(c.arg(2)), u(c.arg(3)), u(c.arg(4)))).unwrap_or(false)))
+                Ok(Value::boolean(with_room(st, c.arg(0), |x| x.graph.connect(u(c.arg(1)), u(c.arg(2)), u(c.arg(3)), u(c.arg(4)))).unwrap_or(false)))
             }),
         ),
         (
             "connectParam",
             5,
             Box::new(|_, _, c, st| {
-                Ok(Value::boolean(with(st, c.arg(0), |x| x.graph.connect_param(u(c.arg(1)), u(c.arg(2)), u(c.arg(3)), u(c.arg(4)))).unwrap_or(false)))
+                Ok(Value::boolean(with_room(st, c.arg(0), |x| x.graph.connect_param(u(c.arg(1)), u(c.arg(2)), u(c.arg(3)), u(c.arg(4)))).unwrap_or(false)))
             }),
         ),
         (
@@ -1096,6 +1100,25 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La tabla de copias olvida las entradas de copias ya sueltas cuando dobla, y conserva las
+    /// que aun usa algun nodo.
+    #[test]
+    fn released_buffer_entries_are_forgotten() {
+        let mut s = State::default();
+        let live = Arc::new(rsm_webaudio::AudioData { sample_rate: 48_000.0, channels: vec![vec![0.0; 4]] });
+        s.bufs.insert(0, (1, Arc::downgrade(&live)));
+        for k in 1..1000 {
+            s.bufs.insert(k, (1, std::sync::Weak::new()));
+        }
+        s.native();
+        assert_eq!(s.bufs.len(), 1);
+        for k in 1..1000 {
+            s.bufs.insert(k, (1, std::sync::Weak::new()));
+            s.native();
+        }
+        assert!(s.bufs.len() <= 64, "{}", s.bufs.len());
+    }
 
     /// Los topes que las pruebas de la ventana no alcanzan (piden mas memoria de la que tiene su
     /// motor JS): en el borde.

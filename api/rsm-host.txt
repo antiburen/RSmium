@@ -47,6 +47,7 @@ Inbox:: fn push(&self, m: T)
 Inbox:: fn wait(&self, timeout: Duration)
 Inbox:: fn wake(&self)
 MediaHub:: fn audio_outputs(&self, page: PageId) -> usize
+MediaHub:: fn clock_threads(&self) -> usize
 MediaHub:: fn close(&self, page: PageId, id: PlayerId)
 MediaHub:: fn close_host(&self, host: u32)
 MediaHub:: fn close_page(&self, page: PageId)
@@ -78,6 +79,7 @@ MediaHub:: fn set_gpu_compositing(&self, on: bool)
 MediaHub:: fn set_page_muted(&self, page: PageId, muted: bool)
 MediaHub:: fn set_page_visible(&self, page: PageId, visible: bool)
 Mixer:: fn add(&self, player: u32, control: Arc<Shm>, ring: Shm) -> bool
+Mixer:: fn clock_threads(&self) -> usize
 Mixer:: fn meter(&self, player: u32) -> Option<Meter>
 Mixer:: fn new(null_audio: bool, listener: Listener) -> Mixer
 Mixer:: fn play(&self, player: u32, on: bool)

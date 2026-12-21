@@ -21,6 +21,22 @@ pub(crate) fn grow(bytes: usize) -> bool {
     })
 }
 
+/// Lleva `v` a `n` elementos (o lo recorta) si hay margen para lo que tenga que reservar;
+/// devuelve cuantos tiene de los `n`. Estado por canal de los nodos: los canales que no caben
+/// suenan a silencio, como en los buses.
+pub(crate) fn grow_vec<T: Clone>(v: &mut Vec<T>, n: usize, fill: T) -> usize {
+    if n <= v.len() {
+        v.truncate(n);
+    } else {
+        let extra = n.saturating_sub(v.capacity()) * std::mem::size_of::<T>();
+        if extra == 0 || grow(extra) {
+            v.reserve_exact(n - v.len());
+            v.resize(n, fill);
+        }
+    }
+    v.len()
+}
+
 /// Margen que no gastan las lineas de retardo al crecer: queda para los buses (si no, unas
 /// lineas largas se lo comerian todo y el destino se quedaria sin canales).
 pub(crate) const BUS_RESERVE: usize = 8 << 20;
@@ -75,7 +91,8 @@ impl Bus {
 
     /// Bytes propios (capacidad reservada).
     pub(crate) fn bytes(&self) -> usize {
-        std::mem::size_of::<Bus>() + (self.data.capacity() + self.spare.capacity()) * 4
+        // El canal de sobra (`spare`) cuenta desde el principio: se crea en pleno calculo, sin margen.
+        std::mem::size_of::<Bus>() + (self.data.capacity() + self.spare.capacity().max(2 * QUANTUM)) * 4
     }
 
     /// Canales con memoria.

@@ -165,7 +165,7 @@ impl Biquad {
 
     pub(crate) fn process(&mut self, rate: f64, params: &[Param], input: &Bus, out: &mut Bus) {
         let n = input.channels();
-        self.state.resize(n.min(MAX_CHANNELS as usize), [0.0; 4]);
+        let have = crate::mix::grow_vec(&mut self.state, n.min(MAX_CHANNELS as usize), [0.0; 4]);
         out.set_channels(n);
         let fixed = params.iter().take(4).all(|p| p.constant);
         let mut per: Vec<Coefs> = Vec::new();
@@ -174,6 +174,10 @@ impl Biquad {
         }
         let c0 = self.coefs_at(params, 0, rate);
         for ch in 0..n {
+            if ch >= have {
+                out.ch_mut(ch).fill(0.0);
+                continue;
+            }
             let st = &mut self.state[ch];
             let (src, dst) = (input.ch(ch), out.ch_mut(ch));
             let [mut x1, mut x2, mut y1, mut y2] = *st;
@@ -193,6 +197,12 @@ impl Biquad {
         }
     }
 
+    /// Trabajo por muestra de cada canal (ver `Graph::work`): cinco productos; con parametros
+    /// que cambian, ademas los coeficientes de cada muestra (exponenciales y trigonometria).
+    pub(crate) fn cost(params: &[Param]) -> usize {
+        if params.iter().take(4).all(|p| p.constant) { 5 } else { 5 + 64 }
+    }
+
     pub(crate) fn frequency_response(&self, params: &[Param], rate: f64, freqs: &[f32], mag: &mut [f32], phase: &mut [f32]) {
         let v = |p: &Param| p.value() as f64;
         let freq = v(&params[0]).clamp(0.0, rate / 2.0) * (v(&params[1]) / 1200.0).exp2();
@@ -209,7 +219,7 @@ pub(crate) struct Iir {
     b: Vec<f64>,
     a: Vec<f64>,
     /// Historia por canal: entradas y salidas pasadas (anillo de MAX_IIR_COEFS).
-    hist: Vec<([f64; MAX_IIR_COEFS], [f64; MAX_IIR_COEFS])>,
+    hist: Vec<([f64; 2 * MAX_IIR_COEFS], [f64; 2 * MAX_IIR_COEFS])>,
     pos: usize,
 }
 
@@ -217,7 +227,7 @@ impl Iir {
     pub(crate) fn bytes(&self) -> usize {
         std::mem::size_of::<Iir>()
             + (self.a.capacity() + self.b.capacity()) * 8
-            + self.hist.capacity() * std::mem::size_of::<([f64; MAX_IIR_COEFS], [f64; MAX_IIR_COEFS])>()
+            + self.hist.capacity() * std::mem::size_of::<([f64; 2 * MAX_IIR_COEFS], [f64; 2 * MAX_IIR_COEFS])>()
     }
 
     pub(crate) fn new(feedforward: &[f64], feedback: &[f64]) -> Iir {
@@ -239,34 +249,46 @@ impl Iir {
 
     pub(crate) fn process(&mut self, input: &Bus, out: &mut Bus) {
         let n = input.channels();
-        self.hist.resize(n.min(MAX_CHANNELS as usize), ([0.0; MAX_IIR_COEFS], [0.0; MAX_IIR_COEFS]));
+        let have = crate::mix::grow_vec(&mut self.hist, n.min(MAX_CHANNELS as usize), ([0.0; 2 * MAX_IIR_COEFS], [0.0; 2 * MAX_IIR_COEFS]));
         out.set_channels(n);
         let m = MAX_IIR_COEFS;
         let start = self.pos;
         for ch in 0..n {
+            if ch >= have {
+                out.ch_mut(ch).fill(0.0);
+                continue;
+            }
             let (xs, ys) = &mut self.hist[ch];
             let (src, dst) = (input.ch(ch), out.ch_mut(ch));
             let mut p = start;
             for i in 0..QUANTUM {
                 let x = src[i] as f64;
-                // p es la posicion de la muestra actual; k atras es (p + m - k) % m.
+                // p es la posicion de la muestra actual. Anillos duplicados: cada valor va en `p` y
+                // en `p + m`, y k atras esta en `p + m - k`, sin calcular restos.
                 xs[p] = x;
+                xs[p + m] = x;
                 let mut y = 0.0;
-                for (k, bk) in self.b.iter().enumerate() {
-                    y += bk * xs[(p + m - k) % m];
+                for (bk, v) in self.b.iter().zip(xs[p + 1..=p + m].iter().rev()) {
+                    y += bk * v;
                 }
-                for (k, ak) in self.a.iter().enumerate().skip(1) {
-                    y -= ak * ys[(p + m - k) % m];
+                for (ak, v) in self.a.iter().zip(ys[p + 1..=p + m].iter().rev()).skip(1) {
+                    y -= ak * v;
                 }
                 if !y.is_finite() || y.abs() < 1e-300 {
                     y = 0.0;
                 }
                 ys[p] = y;
+                ys[p + m] = y;
                 dst[i] = y as f32;
-                p = (p + 1) % m;
+                p = if p + 1 == m { 0 } else { p + 1 };
             }
         }
         self.pos = (start + QUANTUM) % m;
+    }
+
+    /// Trabajo por muestra de cada canal: un producto por coeficiente.
+    pub(crate) fn cost(&self) -> usize {
+        self.a.len() + self.b.len()
     }
 
     pub(crate) fn frequency_response(&self, rate: f64, freqs: &[f32], mag: &mut [f32], phase: &mut [f32]) {

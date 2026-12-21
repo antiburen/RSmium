@@ -229,7 +229,9 @@ pub(crate) fn compute_order(nodes: &[Node], listener: NodeId) -> Order {
 }
 
 /// Mezcla las conexiones de una entrada segun la configuracion de canales del nodo.
-fn mix_input(nodes: &[Node], conns: &[Conn], cfg: ChannelConfig, bus: &mut Bus) -> bool {
+/// Mezcla las conexiones `conns` en `bus`. Devuelve si hay alguna y el trabajo (una unidad por
+/// muestra de cada canal que se mezcla).
+fn mix_input(nodes: &[Node], conns: &[Conn], cfg: ChannelConfig, bus: &mut Bus) -> (bool, usize) {
     let count = cfg.count.max(1) as usize;
     let output = |c: &Conn| nodes.get(c.src as usize).and_then(|n| n.outputs.get(c.output as usize));
     let max = conns.iter().filter_map(|c| output(c).map(Bus::channels)).max().unwrap_or(1);
@@ -240,12 +242,14 @@ fn mix_input(nodes: &[Node], conns: &[Conn], cfg: ChannelConfig, bus: &mut Bus) 
     };
     bus.silence(n);
     let speakers = cfg.interpretation == Interpretation::Speakers;
+    let mut work = 0;
     for c in conns {
         if let Some(src) = output(c) {
             mix_into(bus, src, speakers);
+            work += n.max(src.channels()) * QUANTUM;
         }
     }
-    !conns.is_empty()
+    (!conns.is_empty(), work)
 }
 
 /// Contexto de un cuanto.
@@ -273,7 +277,8 @@ pub(crate) fn process_node(nodes: &mut [Node], id: usize, muted: bool, q: &mut Q
     {
         let node = &nodes[id];
         for (i, b) in in_bus.iter_mut().enumerate() {
-            let c = mix_input(nodes, &node.inputs[i], node.config, b);
+            let (c, w) = mix_input(nodes, &node.inputs[i], node.config, b);
+            q.work += w as u64;
             if i == 0 {
                 connected[0] = c;
             }
@@ -291,6 +296,7 @@ pub(crate) fn process_node(nodes: &mut [Node], id: usize, muted: bool, q: &mut Q
             for c in &p.inputs {
                 if let Some(src) = nodes.get(c.src as usize).and_then(|n| n.outputs.get(c.output as usize)) {
                     add_mono(&mut sum, src);
+                    q.work += (src.channels() * QUANTUM) as u64;
                 }
             }
             p.finish(Some(&sum));
@@ -364,9 +370,17 @@ pub(crate) fn process_node(nodes: &mut [Node], id: usize, muted: bool, q: &mut Q
             }
         }
     }
-    // Una muestra por canal de entrada y de salida, y un cuanto por parametro.
+    // Una muestra por canal de entrada y de salida, y un cuanto por parametro; mas lo que cueste
+    // cada muestra de salida en los nodos caros (coeficientes, sobremuestreo).
     let chans: usize = node.in_bus.iter().chain(node.outputs.iter()).map(Bus::channels).sum();
-    q.work += ((chans + node.params.len()) * QUANTUM) as u64;
+    let per_sample = match &node.state {
+        State::Iir(f) => f.cost(),
+        State::Shaper(s) => s.cost(),
+        State::Biquad(_) => Biquad::cost(&node.params),
+        _ => 0,
+    };
+    let out_chans: usize = node.outputs.iter().map(Bus::channels).sum();
+    q.work += ((chans + node.params.len() + per_sample * out_chans) * QUANTUM) as u64;
     ended
 }
 

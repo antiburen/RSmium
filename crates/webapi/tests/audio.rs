@@ -505,15 +505,25 @@ fn node_memory_is_capped() {
     let (mut w, _sh) = window();
     // Una tabla de 4096 armonicos a 768 kHz ocupa megas: compartida, valen miles de osciladores;
     // una por oscilador, se acaba la memoria mucho antes.
-    let r = js(
+    js(
         &mut w,
         "var re = new Float32Array(4096), im = new Float32Array(4096); for (let i = 1; i < 4096; i++) im[i] = 1 / i;
-         const c = new OfflineAudioContext(1, 128, 768000), pw = c.createPeriodicWave(re, im);
-         let shared = 0, own = 0, err = '';
-         for (let i = 0; i < 2000; i++) { const o = c.createOscillator(); o.setPeriodicWave(pw); shared++; }
-         try { for (let i = 0; i < 2000; i++) { const o = c.createOscillator(); o.setPeriodicWave(c.createPeriodicWave(re, im)); own++; } } catch (e) { err = e.name; }
-         shared + ' ' + own + ' ' + err",
+         var c = new OfflineAudioContext(1, 128, 768000), pw = c.createPeriodicWave(re, im);
+         var shared = 0, own = 0, err = '';
+         for (let i = 0; i < 2000; i++) { const o = c.createOscillator(); o.setPeriodicWave(pw); shared++; } 0",
     );
+    // Las tablas propias, de 20 en 20: cada llamada tiene su propio plazo de script, y en un equipo
+    // cargado 2000 seguidas no caben en uno.
+    for _ in 0..100 {
+        let more = js(
+            &mut w,
+            "try { for (let i = 0; i < 20; i++) { const o = c.createOscillator(); o.setPeriodicWave(c.createPeriodicWave(re, im)); own++; } } catch (e) { err = e.name; } err === ''",
+        );
+        if more != "true" {
+            break;
+        }
+    }
+    let r = js(&mut w, "shared + ' ' + own + ' ' + err");
     let v: Vec<&str> = r.split(' ').collect();
     assert_eq!((v[0], v[2]), ("2000", "NotSupportedError"), "{r}");
     assert!(v[1].parse::<usize>().unwrap() < 400, "{r}");
@@ -656,4 +666,20 @@ fn decodes_are_limited() {
     let steps = 320_000 * 33 / rsm_webapi_audio::audio::DECODE_STEP_WORK;
     let max = rsm_webapi_audio::audio::MAX_DECODE_JOBS;
     assert!(at[max] - at[max - 1] >= steps, "{at:?} ({steps} pasos)");
+}
+
+/// Un nodo que no cabe en la memoria de la pagina da `NotSupportedError` por falta de memoria al
+/// crearlo (no por demasiados nodos: aun no hay tantos).
+#[test]
+fn nodes_beyond_memory_throw() {
+    let (mut w, _sh) = window();
+    let r = js(
+        &mut w,
+        "var made = 0, err = ''; try { const c = new OfflineAudioContext(1, 128, 48000);
+           for (let i = 0; i < 60000; i++) { c.createChannelMerger(32); made++; } } catch (e) { err = e.name + ': ' + e.message; } made + ' ' + err",
+    );
+    let (made, err) = r.split_once(' ').unwrap();
+    // Muy por debajo de los 65 536 nodos por contexto.
+    assert!(made.parse::<usize>().unwrap() < 30_000, "{r}");
+    assert_eq!(err, "NotSupportedError: Not enough memory for the audio data.");
 }

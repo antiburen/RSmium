@@ -13,6 +13,7 @@ use rsm_media::shared::{Control, MEDIA_AUDIO_DONE, MEDIA_FINISHED, MEDIA_STARVIN
 use rsm_media::{TICKS, to_ticks};
 use rsm_sys::media::audio::{AudioOutput, device_lost};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -343,6 +344,11 @@ impl Voice {
 
 struct Inner {
     voices: Mutex<HashMap<u32, Voice>>,
+    /// Hay un hilo del reloj (se lee y escribe con `voices` tomado): el que sale lo apaga, y
+    /// `add` solo arranca otro si esta apagado. Asi nunca hay dos.
+    running: AtomicBool,
+    /// Hilos del reloj vivos (pruebas).
+    alive: AtomicUsize,
     cv: Condvar,
     null_audio: bool,
     listener: Listener,
@@ -374,22 +380,45 @@ impl Inner {
 impl Mixer {
     /// `null_audio`: nunca se abre un dispositivo de audio (modo de prueba).
     pub fn new(null_audio: bool, listener: Listener) -> Mixer {
-        let inner = Arc::new(Inner { voices: Mutex::new(HashMap::new()), cv: Condvar::new(), null_audio, listener });
+        let inner = Arc::new(Inner {
+            voices: Mutex::new(HashMap::new()),
+            running: AtomicBool::new(false),
+            alive: AtomicUsize::new(0),
+            cv: Condvar::new(),
+            null_audio,
+            listener,
+        });
         Mixer { inner }
     }
 
     /// Anade un reproductor. El hilo se arranca con el primero.
+    /// Un numero que ya tiene voz no se reemplaza (`false`).
     pub fn add(&self, player: u32, control: Arc<Shm>, ring: Shm) -> bool {
         let Some(v) = Voice::new(control, ring, Instant::now()) else { return false };
         let mut g = self.inner.lock();
-        let first = g.is_empty();
-        g.insert(player, v);
-        drop(g);
-        if first {
-            let weak = Arc::downgrade(&self.inner);
-            return std::thread::Builder::new().name("rsm-reloj-medios".into()).spawn(move || run(&weak)).is_ok();
+        if g.contains_key(&player) {
+            return false;
         }
-        true
+        g.insert(player, v);
+        if self.inner.running.load(Ordering::Acquire) {
+            drop(g);
+            self.inner.cv.notify_all();
+            return true;
+        }
+        let weak = Arc::downgrade(&self.inner);
+        let ok = std::thread::Builder::new().name("rsm-reloj-medios".into()).spawn(move || run(&weak)).is_ok();
+        if ok {
+            self.inner.running.store(true, Ordering::Release);
+            self.inner.alive.fetch_add(1, Ordering::AcqRel);
+        } else {
+            g.remove(&player);
+        }
+        ok
+    }
+
+    /// Hilos del reloj vivos (pruebas y diagnostico): nunca mas de uno.
+    pub fn clock_threads(&self) -> usize {
+        self.inner.alive.load(Ordering::Acquire)
     }
 
     fn with(&self, player: u32, f: impl FnOnce(&mut Voice)) {
@@ -497,10 +526,14 @@ impl Drop for Mixer {
 fn run(weak: &std::sync::Weak<Inner>) {
     let _ = rsm_sys::process::raise_current_thread();
     loop {
+        // Sin mezclador, el contador ya no lo lee nadie.
         let Some(inner) = weak.upgrade() else { return };
         let mut notices = Vec::new();
         let mut g = inner.lock();
         if g.is_empty() {
+            // Con el candado: un `add` que llegue despues ve el hilo apagado y arranca otro.
+            inner.running.store(false, Ordering::Release);
+            inner.alive.fetch_sub(1, Ordering::AcqRel);
             return;
         }
         let now = Instant::now();
@@ -550,6 +583,21 @@ mod tests {
         // Una parada enorme (suspension) no salta todo el tramo.
         v.tick(true, t0 + Duration::from_secs(3600));
         assert!(v.clock < 7.0 + MAX_STEP + 1e-6, "reloj {}", v.clock);
+    }
+
+    /// Quitar y anadir voces sin parar (cerrar un `AudioContext` y abrir otro) nunca deja mas de
+    /// un hilo del reloj; un numero que ya tiene voz no se reemplaza.
+    #[test]
+    fn there_is_never_more_than_one_clock_thread() {
+        let m = Mixer::new(true, Arc::new(|_| {}));
+        let shm = |len| Shm(SharedMemory::create(len).unwrap());
+        assert!(m.add(1, Arc::new(shm(CONTROL_LEN)), shm(ring_len(4096))));
+        assert!(!m.add(1, Arc::new(shm(CONTROL_LEN)), shm(ring_len(4096))));
+        for k in 2..202 {
+            m.remove(k - 1);
+            assert!(m.add(k, Arc::new(shm(CONTROL_LEN)), shm(ring_len(4096))));
+            assert_eq!(m.clock_threads(), 1, "vuelta {k}");
+        }
     }
 
     /// Otra vista de la misma memoria compartida (lo que escribe el proceso de medios).
@@ -638,6 +686,8 @@ mod tests {
                 v.tick(true, at);
             }
             assert_eq!(v.sample_rate, rate);
+            // El dispositivo se abre dentro de lo que admite (8000 a 192 000 Hz).
+            assert_eq!(v.out_rate(), rate.clamp(8000, 192_000));
             assert!(v.total_energy > 0.0, "{rate} Hz: suena");
             // 1 s de pared: el reloj sigue lo que sono, como mucho 0,12 s por detras.
             assert!(v.clock > 0.75 && v.clock <= 1.0 + 1e-9, "{rate} Hz: reloj {}", v.clock);

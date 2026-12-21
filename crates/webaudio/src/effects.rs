@@ -248,21 +248,27 @@ fn halfband() -> [f64; OS_TAPS] {
 
 #[derive(Clone, Debug)]
 struct Fir {
-    hist: [f64; OS_TAPS],
+    /// Anillo duplicado: cada muestra va en `p` y en `p + OS_TAPS`, asi las `OS_TAPS` ultimas
+    /// estan seguidas y se leen sin calcular restos.
+    hist: [f64; 2 * OS_TAPS],
     p: usize,
 }
 
 impl Fir {
     fn new() -> Fir {
-        Fir { hist: [0.0; OS_TAPS], p: 0 }
+        Fir { hist: [0.0; 2 * OS_TAPS], p: 0 }
     }
     fn push(&mut self, h: &[f64; OS_TAPS], x: f64) -> f64 {
-        self.hist[self.p] = x;
+        let p = self.p;
+        self.hist[p] = x;
+        self.hist[p + OS_TAPS] = x;
+        // k muestras atras esta en p + OS_TAPS - k.
+        let w = &self.hist[p + 1..=p + OS_TAPS];
         let mut y = 0.0;
-        for (k, hk) in h.iter().enumerate() {
-            y += hk * self.hist[(self.p + OS_TAPS - k) % OS_TAPS];
+        for (hk, v) in h.iter().zip(w.iter().rev()) {
+            y += hk * v;
         }
-        self.p = (self.p + 1) % OS_TAPS;
+        self.p = if p + 1 == OS_TAPS { 0 } else { p + 1 };
         y
     }
 }
@@ -309,6 +315,19 @@ impl Shaper {
         std::mem::size_of::<Shaper>() + self.curve.as_ref().map_or(0, |c| c.capacity() * 4) + self.chans.capacity() * std::mem::size_of::<OsChannel>()
     }
 
+    /// Trabajo por muestra de cada canal: con sobremuestreo, un producto por coeficiente de cada
+    /// filtro de media banda por el que pasa (4 pasos con x2, 12 con x4).
+    pub(crate) fn cost(&self) -> usize {
+        if self.curve.is_none() {
+            return 0;
+        }
+        match self.oversample {
+            Oversample::None => 1,
+            Oversample::X2 => 4 * OS_TAPS,
+            Oversample::X4 => 12 * OS_TAPS,
+        }
+    }
+
     pub(crate) fn process(&mut self, input: &Bus, out: &mut Bus) {
         let n = input.channels();
         out.set_channels(n);
@@ -321,7 +340,12 @@ impl Shaper {
             Oversample::X2 => 1,
             Oversample::X4 => 2,
         };
-        self.chans.resize(n.min(MAX_CHANNELS as usize), OsChannel { up: [Fir::new(), Fir::new()], down: [Fir::new(), Fir::new()] });
+        // El estado de los filtros solo hace falta con sobremuestreo; crece con el margen del cuanto.
+        let have = if stages == 0 {
+            n
+        } else {
+            crate::mix::grow_vec(&mut self.chans, n.min(MAX_CHANNELS as usize), OsChannel { up: [Fir::new(), Fir::new()], down: [Fir::new(), Fir::new()] })
+        };
         let h = &self.h;
         for c in 0..n {
             let (src, dst) = (input.ch(c), out.ch_mut(c));
@@ -329,6 +353,10 @@ impl Shaper {
                 for (y, x) in dst.iter_mut().zip(src) {
                     *y = shape(curve, *x);
                 }
+                continue;
+            }
+            if c >= have {
+                dst.fill(0.0);
                 continue;
             }
             let st = &mut self.chans[c];

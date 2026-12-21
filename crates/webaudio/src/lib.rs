@@ -89,6 +89,9 @@ impl AudioData {
     }
 }
 
+/// Margen que gasta una conexion nueva: la suya y lo que puede reservar de mas la lista al doblar.
+const CONN_BYTES: usize = 2 * std::mem::size_of::<param::Conn>();
+
 /// Bytes que ocuparia un ConvolverNode con una respuesta de `frames` tramas y `channels` canales.
 pub fn convolver_bytes(frames: usize, channels: usize) -> usize {
     convolver::Convolver::bytes_for(frames, channels)
@@ -536,9 +539,11 @@ impl Graph {
         }
         let c = Conn { src, output };
         self.mark(dst);
-        let list = &mut self.nodes[dst as usize].inputs[input as usize];
-        if !list.contains(&c) && list.len() < MAX_FAN_IN {
-            list.push(c);
+        let list = &self.nodes[dst as usize].inputs[input as usize];
+        // Cada conexion nueva gasta margen (con la lista doblando, como mucho el doble de lo suyo):
+        // sin el, se ignora, como las que pasan de `MAX_FAN_IN`.
+        if !list.contains(&c) && list.len() < MAX_FAN_IN && self.take(CONN_BYTES) {
+            self.nodes[dst as usize].inputs[input as usize].push(c);
             self.dirty = true;
         }
         true
@@ -548,12 +553,16 @@ impl Graph {
         if output >= self.number_of_outputs(src) {
             return false;
         }
-        let Some(p) = self.param_mut(dst, param) else {
-            return false;
-        };
         let c = Conn { src, output };
-        if !p.inputs.contains(&c) && p.inputs.len() < MAX_FAN_IN {
-            p.inputs.push(c);
+        let fits = match self.param_mut(dst, param) {
+            Some(p) => !p.inputs.contains(&c) && p.inputs.len() < MAX_FAN_IN,
+            None => return false,
+        };
+        self.mark(dst);
+        if fits && self.take(CONN_BYTES) {
+            if let Some(p) = self.param_mut(dst, param) {
+                p.inputs.push(c);
+            }
             self.dirty = true;
         }
         true
