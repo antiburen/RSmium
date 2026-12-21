@@ -779,8 +779,14 @@ impl w::CanvasBackend for GfxCanvas {
         m
     }
 
-    fn encode(&self, rgba: &[u8], width: u32, height: u32, _mime: &str, _quality: Option<f64>) -> Option<(String, Vec<u8>)> {
-        // Solo hay codificador PNG: cualquier otro tipo cae en PNG, como pide el estandar.
+    fn encode(&self, rgba: &[u8], width: u32, height: u32, mime: &str, quality: Option<f64>) -> Option<(String, Vec<u8>)> {
+        if mime.eq_ignore_ascii_case("image/jpeg") {
+            // Calidad fuera de 0..=1 o sin dar: la de Chrome.
+            let q = quality.filter(|q| (0.0..=1.0).contains(q)).unwrap_or(rsm_image::DEFAULT_JPEG_QUALITY);
+            let jpeg = rsm_image::encode_jpeg(width, height, rgba, rsm_image::PixelFormat::Straight, q).ok()?;
+            return Some(("image/jpeg".into(), jpeg));
+        }
+        // Cualquier otro tipo cae en PNG, como pide el estandar.
         let png = rsm_image::encode_png(width, height, rgba, rsm_image::PixelFormat::Straight).ok()?;
         Some(("image/png".into(), png))
     }

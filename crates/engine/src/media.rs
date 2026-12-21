@@ -619,6 +619,13 @@ impl Doc {
             }
             if watched && m.el.has_video && !m.overlay {
                 let seq = m.control.as_ref().map_or(0, Control::frame_seq);
+                if seq != 0 && m.gpu && m.seen.map(|s| s.0) != Some(seq) {
+                    // En la GPU no hay anillo ni nada que convertir: basta repintar una vez para
+                    // abrir el hueco donde el navegador lo compone (sin esto, un video parado sin
+                    // `poster` se quedaba sin su primer fotograma).
+                    m.seen = Some((seq, false));
+                    redraw = true;
+                }
                 redraw |= seq != 0 && m.frames.is_some() && m.seen.map(|s| s.0) != Some(seq);
                 if m.el.advancing() {
                     // Al ritmo del monitor: es quien marca cuando se puede mostrar otro.

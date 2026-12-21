@@ -322,6 +322,7 @@ dependencies = [
  "rsm-sys",
  "rsm-url",
  "rsm-webapi-cache",
+ "rsm-webapi-canvas",
  "rsm-webapi-core",
  "rsm-webapi-crypto",
  "rsm-webapi-host",
@@ -340,6 +341,16 @@ version = "0.1.0"
 dependencies = [
  "rsm-cache-wire",
  "rsm-idb",
+ "rsm-js",
+ "rsm-webapi-core",
+ "rsm-webapi-host",
+]
+
+[[package]]
+name = "rsm-webapi-canvas"
+version = "0.1.0"
+dependencies = [
+ "rsm-css",
  "rsm-js",
  "rsm-webapi-core",
  "rsm-webapi-host",

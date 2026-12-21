@@ -189,6 +189,10 @@ fn html(path: &str) -> Option<String> {
              v.playbackRate = 2; log.length = 0; v.play(); await when('ended'); say('fin ' + v.ended + ' ' + v.paused + ' ' + v.currentTime.toFixed(1) + ' ' + log.join());
              say('FIN');",
         ),
+        "/quieto" => page(
+            "<video src=/clip.mp4 preload=metadata muted width=320 height=180></video>",
+            "await when('loadeddata'); say('DATOS ' + v.readyState + ' ' + v.paused);",
+        ),
         "/politica" => page(
             "<video id=v src=/clip.mp4 width=320 height=180></video>",
             "await when('canplaythrough'); try { await v.play(); say('sono'); } catch (e) { say(e.name); } v.muted = true; await v.play(); say('en silencio si');
@@ -585,6 +589,18 @@ fn stalls_must_be_complete() {
     // Reanudar sin haber avisado de la parada no se perdona.
     let bad = "play,playing,canplay,playing,canplaythrough,pause";
     assert_eq!(without_stalls(bad), bad);
+}
+
+#[test]
+fn paused_video_without_poster_shows_its_first_frame() {
+    // Sin `poster` ni reproducir, el video muestra su primer fotograma en cuanto lo tiene (como
+    // Chrome), aunque llegue por la memoria compartida despues del ultimo repintado.
+    let mut r = open("/quieto");
+    let said = r.until("DATOS");
+    assert!(said.iter().any(|l| l.starts_with("DATOS ") && l.ends_with(" true")), "{said:?}");
+    r.wait_for(|r| near(r.light(160, 90), shown(luma(0))));
+    assert!(near(r.light(160, 90), shown(luma(0))), "luz {} esperada {} ({said:?})", r.light(160, 90), shown(luma(0)));
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
 }
 
 #[test]

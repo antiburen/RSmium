@@ -932,7 +932,8 @@ pub(crate) fn is_worker(cx: &Cx) -> bool {
 }
 
 /// Servicios del integrador si este contexto es un worker.
-pub(crate) fn thread_services(cx: &Cx) -> Option<Arc<dyn ThreadServices>> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn thread_services(cx: &Cx) -> Option<Arc<dyn ThreadServices>> {
     child(cx).map(|c| c.services.clone())
 }
 

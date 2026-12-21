@@ -23,14 +23,16 @@ pub struct BlobData {
     pub file: Option<(String, f64)>,
 }
 
-pub(crate) fn blob_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<BlobData> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn blob_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<BlobData> {
     let d = cx.obj_data(rt, v)?;
     match cx.s.borrow().objs.get(d) {
         Some(ObjData::Blob(b)) => Some((**b).clone()),
         _ => None,
     }
 }
-pub(crate) fn new_blob(cx: &Cx, rt: &mut Runtime, b: BlobData) -> HostResult {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn new_blob(cx: &Cx, rt: &mut Runtime, b: BlobData) -> HostResult {
     let class = if b.file.is_some() { "File" } else { "Blob" };
     let c = cx.c().get(class);
     cx.new_obj(rt, c, ObjData::Blob(Box::new(b)))

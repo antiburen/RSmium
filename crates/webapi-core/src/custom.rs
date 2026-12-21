@@ -184,7 +184,8 @@ impl Ce {
 // ---- ambito [CEReactions] ----
 
 /// Ejecuta un metodo del DOM dentro de su propia cola de elementos.
-pub(crate) fn scoped(cx: &Cx, rt: &mut Runtime, f: impl FnOnce(&mut Runtime) -> HostResult) -> HostResult {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn scoped(cx: &Cx, rt: &mut Runtime, f: impl FnOnce(&mut Runtime) -> HostResult) -> HostResult {
     if !cx.ce.on.get() {
         return f(rt);
     }

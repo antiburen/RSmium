@@ -120,9 +120,22 @@ pub struct RecData {
     removed: Vec<NodeId>,
     prev: Option<NodeId>,
     next: Option<NodeId>,
-    attr: Option<(String, Option<String>)>,
-    old: Option<String>,
+    attr: Option<(Text, Option<Text>)>,
+    old: Option<Text>,
 }
+
+/// Texto de un registro. Los cortos van aqui; los largos, como cadena de JS en una ranura del
+/// registro, para que el monton de JS los cuente (un registro sujeta el valor antiguo de un
+/// atributo, que puede ser enorme, mientras el script lo guarde).
+enum Text {
+    Here(String),
+    /// En la ranura de su mismo nombre (`oldValue`, `attributeName`, `attributeNamespace`).
+    Slot,
+}
+
+/// Mas largo que esto, el texto va al monton de JS (lo que queda fuera no llega a duplicar el
+/// tamano del propio registro).
+const TEXT_HERE: usize = 64;
 
 impl RecData {
     /// Nodos que el registro mantiene vivos.
@@ -133,6 +146,7 @@ impl RecData {
 }
 
 fn make_record(cx: &Cx, rt: &mut Runtime, target: NodeId, kind: &Kind<'_>, want_old: bool) -> Res<Value> {
+    let mut big: Vec<(&'static str, String)> = Vec::new();
     let mut r = RecData { ty: "childList", target, added: Vec::new(), removed: Vec::new(), prev: None, next: None, attr: None, old: None };
     match kind {
         Kind::ChildList { added, removed, prev, next } => {
@@ -140,12 +154,13 @@ fn make_record(cx: &Cx, rt: &mut Runtime, target: NodeId, kind: &Kind<'_>, want_
         }
         Kind::Attributes { name, ns, old } => {
             r.ty = "attributes";
-            r.attr = Some((name.to_string(), ns.as_ref().map(|n| n.as_str().to_string())));
-            r.old = old.filter(|_| want_old).map(str::to_string);
+            let ns = ns.as_ref().map(|n| n.as_str().to_string());
+            r.attr = Some((text(&mut big, "attributeName", name.to_string()), ns.map(|n| text(&mut big, "attributeNamespace", n))));
+            r.old = old.filter(|_| want_old).map(|o| text(&mut big, "oldValue", o.to_string()));
         }
         Kind::CharacterData { old } => {
             r.ty = "characterData";
-            r.old = want_old.then(|| old.to_string());
+            r.old = want_old.then(|| text(&mut big, "oldValue", old.to_string()));
         }
     }
     {
@@ -157,7 +172,21 @@ fn make_record(cx: &Cx, rt: &mut Runtime, target: NodeId, kind: &Kind<'_>, want_
     // Sin almacen privado: solo lo necesitan las listas, y se crea al leerlas.
     let c = cx.c().get("MutationRecord");
     let data = cx.s.borrow_mut().objs.insert(ObjData::MutationRecord(Box::new(r)));
-    Ok(rt.new_host_object(c, data))
+    let v = rt.new_host_object(c, data);
+    for (key, t) in big {
+        let js = rt.string(&t).map_err(|e| cx.jerr(e))?;
+        cx.slot_set(rt, v, key, js)?;
+    }
+    Ok(v)
+}
+
+/// `t` en el registro si es corto; si no, apartado en `big` para su ranura `key`.
+fn text(big: &mut Vec<(&'static str, String)>, key: &'static str, t: String) -> Text {
+    if t.len() <= TEXT_HERE {
+        return Text::Here(t);
+    }
+    big.push((key, t));
+    Text::Slot
 }
 
 fn observer_value(cx: &Cx, rt: &mut Runtime, obs: u64) -> Res<Option<Value>> {
@@ -443,6 +472,7 @@ fn rec_get(cx: &Cx, rt: &mut Runtime, this: Value, f: impl Fn(&RecData) -> Field
     Ok(match field {
         Field::Str(Some(v)) => rt.string(&v)?,
         Field::Str(None) => Value::NULL,
+        Field::Slot(key) => cx.slot_get(rt, this, key)?,
         Field::Node(n) => cx.wrap_opt(rt, n)?,
         Field::List(key, nodes) => {
             let v = cx.slot_get(rt, this, key)?;
@@ -460,6 +490,18 @@ enum Field {
     Str(Option<String>),
     Node(Option<NodeId>),
     List(&'static str, Vec<NodeId>),
+    /// Texto largo, en su ranura.
+    Slot(&'static str),
+}
+
+impl Field {
+    fn text(t: Option<&Text>, key: &'static str) -> Field {
+        match t {
+            Some(Text::Here(s)) => Field::Str(Some(s.clone())),
+            Some(Text::Slot) => Field::Slot(key),
+            None => Field::Str(None),
+        }
+    }
 }
 
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
@@ -489,9 +531,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("removedNodes", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::List("removedNodes", r.removed.clone())))
         .getter("previousSibling", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::Node(r.prev)))
         .getter("nextSibling", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::Node(r.next)))
-        .getter("attributeName", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::Str(r.attr.as_ref().map(|a| a.0.clone()))))
-        .getter("attributeNamespace", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::Str(r.attr.as_ref().and_then(|a| a.1.clone()))))
-        .getter("oldValue", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::Str(r.old.clone())))
+        .getter("attributeName", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::text(r.attr.as_ref().map(|a| &a.0), "attributeName")))
+        .getter("attributeNamespace", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::text(r.attr.as_ref().and_then(|a| a.1.as_ref()), "attributeNamespace")))
+        .getter("oldValue", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::text(r.old.as_ref(), "oldValue")))
         .obj(rt, reg);
     Ok(())
 }

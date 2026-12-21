@@ -4,12 +4,12 @@ API web para scripts: DOM, Shadow DOM, custom elements, eventos, bucle de evento
 streams, workers, mensajes, WebSocket, EventSource, IndexedDB, Canvas 2D, MSE, formularios y
 almacenamiento. Une `rsm-js` con `rsm-dom`. Es la fachada: aqui solo estan `Window`, el hilo de los
 workers y la tabla de enganches de las areas (`window.rs`, `worker_thread.rs`). El nucleo esta en
-`rsm-webapi-core`; WebGL, IndexedDB, medios y WebCrypto en `rsm-webapi-webgl`, `-idb`, `-media` y
-`-crypto`; el rasgo `Host` y los contratos del lienzo y de WebGL en `rsm-webapi-host`. Este crate lo
+`rsm-webapi-core`; WebGL, lienzo 2D, IndexedDB, medios y WebCrypto en `rsm-webapi-webgl`, `-canvas`,
+`-idb`, `-media` y `-crypto`; el rasgo `Host` y los contratos del lienzo y de WebGL en `rsm-webapi-host`. Este crate lo
 reexporta todo con los mismos nombres.
 
 ## Dependencias permitidas
-`rsm-url`, `rsm-dom`, `rsm-html`, `rsm-css`, `rsm-js`, `rsm-webapi-host`, `rsm-webapi-core` y las cuatro
+`rsm-url`, `rsm-dom`, `rsm-html`, `rsm-css`, `rsm-js`, `rsm-webapi-host`, `rsm-webapi-core` y las
 areas (en pruebas tambien `rsm-idb`, `rsm-webgl`, `rsm-webgl-gpu`, `rsm-sys`). Nada de red, procesos ni
 layout: lo da el integrador por el trait `Host`.
 

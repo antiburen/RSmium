@@ -58,6 +58,10 @@ pub(crate) fn finish_realm(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     if no_uad {
         gone.push("userAgentData");
     }
+    // Lo registra el area de medios: sin ella, no existe.
+    if !rt.has_property(g, "MediaCapabilities").map_err(|e| cx.jerr(e))? {
+        gone.push("mediaCapabilities");
+    }
     for class in ["Navigator", "WorkerNavigator"] {
         let ctor = rt.get_property(g, class).map_err(|e| cx.jerr(e))?;
         if !ctor.is_object() {
@@ -113,7 +117,8 @@ pub fn coarse_now(cx: &Cx) -> f64 {
     coarse(cx.now())
 }
 /// Numero como lo escribe JS (`ToString`) para los casos habituales.
-pub(crate) fn fmt_num(v: f64) -> String {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn fmt_num(v: f64) -> String {
     if v.is_nan() {
         return "NaN".into();
     }
@@ -332,7 +337,8 @@ impl crate::page::PageState {
 // ---- base64 ----
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-pub(crate) fn base64_encode(bytes: &[u8]) -> String {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn base64_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for ch in bytes.chunks(3) {
         let b = [ch[0], *ch.get(1).unwrap_or(&0), *ch.get(2).unwrap_or(&0)];
@@ -553,6 +559,7 @@ pub(crate) fn navigator_common(c: Cls) -> Cls {
         .getter("hardwareConcurrency", |_, _, _| num(HARDWARE_CONCURRENCY as f64))
         .getter("deviceMemory", |_, _, _| num(approximated_device_memory(PHYSICAL_MEMORY_MB.load(std::sync::atomic::Ordering::Relaxed))))
         .getter("userAgentData", win_obj("NavigatorUAData", "userAgentData"))
+        .getter("mediaCapabilities", win_obj("MediaCapabilities", "mediaCapabilities"))
 }
 
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {

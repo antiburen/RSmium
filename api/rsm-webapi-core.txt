@@ -87,6 +87,11 @@ Slab:: fn get_mut(&mut self, data: u64) -> Option<&mut ObjData>
 Slab:: fn insert(&mut self, d: ObjData) -> u64
 Slab:: fn len(&self) -> usize
 Slab:: fn remove(&mut self, data: u64) -> Option<ObjData>
+Surface:: fn new(budget: Arc<AtomicUsize>, node: Option<NodeId>) -> Surface
+Surface:: fn resize(&mut self, cx: &Cx, w: u32, h: u32)
+Surface:: fn snapshot(&self) -> Option<Bitmap>
+areas: Areas.canvas_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
+areas: Areas.canvas_register: Register
 areas: Areas.crypto_register: Register
 areas: Areas.media_register: Register
 areas: Areas.mse_register: Register
@@ -99,6 +104,7 @@ areas: IdbState.out: RefCell<Vec<u8>>, pub stream: RefCell<Stream>, pub inbox: R
 areas: Pending.next: u32
 areas: Pending.playing: HashMap<NodeId, Rooted>
 areas: Pending.promises: HashMap<u32, Rooted>
+areas: fn areas() -> &'static Areas
 areas: fn install(a: Areas)
 areas: struct Areas
 areas: struct IdbState
@@ -142,28 +148,52 @@ canvas: BitmapData.clean: bool
 canvas: BitmapData.image: Option<Bitmap>
 canvas: BitmapData.premul: Option<bool>
 canvas: BitmapData.straight: Option<Arc<Vec<u8>>>,
+canvas: CanvasState.budget: RefCell<Option<Arc<AtomicUsize>>>, pub elements: RefCell<HashMap<NodeId, Rc<RefCell<Surface>>>>, pub placeholders: RefCell<Vec<(NodeId, Arc<Placeholder>)>>, pub touched: RefCell<Vec<std::rc::Weak<RefCell<Surface>>>>, pub no_noise: std::cell::Cell<bool>,
+canvas: Offscreen.surface: Rc<RefCell<Surface>>, pub has_ctx: bool,
+canvas: Placeholder.frame: Mutex<Option<Bitmap>>, pub fresh: AtomicBool,
+canvas: Source::Image(Bitmap, bool)
+canvas: Source::NotReady
+canvas: Source::Tainted
+canvas: Surface.backend: Option<Box<dyn CanvasBackend>>, pub width: u32, pub height: u32, pub origin_clean: bool, pub node: Option<NodeId>, pub dirty: bool, pub bytes: usize, pub budget: Arc<AtomicUsize>, pub placeholder: Option<Arc<Placeholder>>, pub detached: bool,
 canvas: const MAX_CANVAS_BYTES: usize
 canvas: const MAX_CANVAS_SIDE: u32
-canvas: const MAX_STATE_DEPTH: usize
+canvas: const MAX_IMAGE_DATA: u64
+canvas: enum Source
+canvas: fn adopt_offscreen(cx: &Cx, rt: &mut Runtime, backend: Option<Box<dyn CanvasBackend>>, w: u32, h: u32, clean: bool, placeholder: Option<Arc<Placeholder>>) -> HostResult
+canvas: fn bitmap_from(cx: &Cx, rt: &mut Runtime, img: Option<Bitmap>, clean: bool) -> HostResult
 canvas: fn bitmap_premul(cx: &Cx, rt: &Runtime, v: Value) -> Option<(Option<bool>, Option<Arc<Vec<u8>>>)>
+canvas: fn blank(w: u32, h: u32) -> Option<Bitmap>
 canvas: fn canvas_size(cx: &Cx, n: NodeId) -> (u32, u32)
+canvas: fn element_size(cx: &Cx, n: NodeId) -> (u32, u32)
+canvas: fn element_surface(cx: &Cx, n: NodeId) -> Rc<RefCell<Surface>>
 canvas: fn flush(cx: &Cx)
 canvas: fn has_fresh_frames(cx: &Cx) -> bool
 canvas: fn has_placeholder(cx: &Cx, rt: &mut Runtime, v: Value) -> bool
 canvas: fn hide_if_unsupported(cx: &Cx, rt: &mut Runtime) -> Res<()>
+canvas: fn image_data_from(cx: &Cx, rt: &mut Runtime, w: u32, h: u32, rgba: &[u8]) -> HostResult
 canvas: fn image_data_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<(u32, u32, Vec<u8>)>>
+canvas: fn image_data_with(cx: &Cx, rt: &mut Runtime, w: u32, h: u32, arr: Value, proto_call: Option<&CallInfo>) -> HostResult
+canvas: fn image_source(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Source>
+canvas: fn new_backend(cx: &Cx) -> Option<Box<dyn CanvasBackend>>
+canvas: fn new_bitmap(cx: &Cx, rt: &mut Runtime, img: Option<Bitmap>, clean: bool) -> HostResult
+canvas: fn new_image_data(cx: &Cx, rt: &mut Runtime, w: u32, h: u32, bytes: Option<&[u8]>, proto_call: Option<&CallInfo>) -> HostResult
+canvas: fn new_offscreen(cx: &Cx, rt: &mut Runtime, surface: Rc<RefCell<Surface>>, call: Option<&CallInfo>) -> HostResult
 canvas: fn noise_key(cx: &Cx) -> Option<u64>
 canvas: fn offscreen_dims(cx: &Cx, rt: &mut Runtime, v: Value) -> Option<(u32, u32)>
+canvas: fn offscreen_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Rc<RefCell<Surface>>>
 canvas: fn poll_placeholders(cx: &Cx)
+canvas: fn site_of(cx: &Cx) -> String
 canvas: fn source_bitmap(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Option<(Bitmap, bool)>>
+canvas: fn take_offscreen(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<(Option<Box<dyn CanvasBackend>>, u32, u32, bool, Option<Arc<Placeholder>>)>
 canvas: fn to_placeholder(cx: &Cx, rt: &mut Runtime, v: Value, frame: Option<Bitmap>) -> bool
+canvas: fn touch(cx: &Cx, s: &Rc<RefCell<Surface>>)
 canvas: struct BitmapData
 canvas: struct CanvasState
-canvas: struct Ctx2D
 canvas: struct Offscreen
-canvas: struct PatternData
 canvas: struct Placeholder
+canvas: struct Surface
 canvas_style: fn perturb(rgba: &mut [u8], key: u64, x0: i32, y0: i32, width: u32)
+canvas_style: fn site_key(site: &str) -> u64
 classes: Classes.keeper: ClassId
 classes: fn constants(rt: &mut Runtime, class: ClassId, list: &[(&str, u16)]) -> Res<()>
 classes: struct Classes
@@ -212,6 +242,7 @@ custom: enum Arg
 custom: enum Reaction
 custom: fn candidate_scans() -> u64
 custom: fn catch_up(cx: &Cx, rt: &mut Runtime)
+custom: fn scoped(cx: &Cx, rt: &mut Runtime, f: impl FnOnce(&mut Runtime) -> HostResult) -> HostResult
 custom: struct Ce
 custom: struct CeState
 custom: struct Def
@@ -274,6 +305,8 @@ data: ReaderData.generation: u32
 data: ReaderData.state: u8
 data: UrlData.url: Url
 data: enum FdValue
+data: fn blob_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<BlobData>
+data: fn new_blob(cx: &Cx, rt: &mut Runtime, b: BlobData) -> HostResult
 data: fn resolve_blob_url(cx: &Cx, url: &str) -> Option<(String, Rc<[u8]>)>
 data: struct BlobData
 data: struct CodecData
@@ -424,6 +457,7 @@ impl Cx
 impl Default for WindowOptions
 impl DocSlot
 impl Drop for ExitGuard
+impl Drop for Surface
 impl EventData
 impl From<FetchRequest> for NetRequest
 impl HeadersData
@@ -438,6 +472,7 @@ impl ScriptState
 impl ShadowState
 impl Shared
 impl Slab
+impl Surface
 impl crate::obj::ScriptFlags
 impl crate::page::PageState
 input: Modifiers.alt: bool
@@ -693,7 +728,6 @@ obj: ObjData::Attributes(NodeId)
 obj: ObjData::Bitmap(Box<crate::canvas::BitmapData>)
 obj: ObjData::Blob(Box<crate::data::BlobData>)
 obj: ObjData::Collection(Box<crate::collections::CollData>)
-obj: ObjData::Ctx2D(Box<crate::canvas::Ctx2D>)
 obj: ObjData::Dataset(NodeId)
 obj: ObjData::DomException { name: Rc<str>, message: String }
 obj: ObjData::Event(Box<crate::events::EventData>)
@@ -709,7 +743,6 @@ obj: ObjData::Observer(Box<crate::observers::ObsData>)
 obj: ObjData::Offscreen(Box<crate::canvas::Offscreen>)
 obj: ObjData::Params(Box<crate::data::ParamsData>)
 obj: ObjData::Path2D(Box<crate::canvas_path::Builder>)
-obj: ObjData::Pattern(Box<crate::canvas::PatternData>)
 obj: ObjData::Plain
 obj: ObjData::Port(Box<crate::eventloop::PortData>)
 obj: ObjData::Range(Box<crate::range::RangeData>)
@@ -881,9 +914,11 @@ window_api: const HARDWARE_CONCURRENCY: u32
 window_api: const USER_AGENT: &str
 window_api: const WINDOW_CHROME_DEFAULT: bool
 window_api: fn approximated_device_memory(physical_mb: u64) -> f64
+window_api: fn base64_encode(bytes: &[u8]) -> String
 window_api: fn coarse(ms: f64) -> f64
 window_api: fn coarse_now(cx: &Cx) -> f64
 window_api: fn evaluate_media(cx: &Cx, rt: &mut Runtime) -> Res<()>
+window_api: fn fmt_num(v: f64) -> String
 window_api: fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &str) -> Res<()>
 window_api: fn set_identity(user_agent: Option<&str>, window_chrome: Option<bool>)
 window_api: fn set_physical_memory_mb(mb: u64)
@@ -985,6 +1020,7 @@ worker: fn route_timing(cx: &Cx, id: RequestId, t: &crate::host::ResourceTiming)
 worker: fn route_ws(cx: &Cx, id: crate::host::WsId, n: &crate::host::WsNotice) -> bool
 worker: fn serialize(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> Res<Vec<Item>>
 worker: fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc<Child>) -> Res<()>
+worker: fn thread_services(cx: &Cx) -> Option<Arc<dyn ThreadServices>>
 worker: struct Budget
 worker: struct Child
 worker: struct ExitGuard

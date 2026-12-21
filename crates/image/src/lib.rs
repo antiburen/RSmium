@@ -1,4 +1,4 @@
-//! Decodificadores de imagen: PNG/APNG, JPEG, GIF, WebP, BMP e ICO, y codificador PNG.
+//! Decodificadores de imagen: PNG/APNG, JPEG, GIF, WebP, BMP e ICO, y codificadores PNG y JPEG.
 //!
 //! Todo se decodifica a RGBA8 con alfa premultiplicado. La entrada es hostil: las
 //! dimensiones declaradas se comparan con [`Limits`] antes de reservar nada, y las
@@ -10,7 +10,7 @@
 //! * [`decode`] / [`decode_scaled`]: primer fotograma; el escalado 1/2, 1/4 y 1/8 es
 //!   nativo en JPEG (IDCT reducida) y por promedio en el resto.
 //! * [`Animation`]: fotogramas bajo demanda sobre un unico lienzo.
-//! * [`encode_png`]: codificador PNG para capturas.
+//! * [`encode_png`]: codificador PNG para capturas; [`encode_jpeg`]: JPEG baseline para el lienzo.
 
 #![allow(
     clippy::needless_range_loop,
@@ -29,6 +29,7 @@ mod common;
 mod gif;
 mod ico;
 mod jpeg;
+mod jpeg_enc;
 mod png;
 mod png_enc;
 mod vp8;
@@ -39,6 +40,7 @@ mod webp;
 
 pub use anim::{Animation, Frame};
 pub use common::{Image, Limits};
+pub use jpeg_enc::{DEFAULT_JPEG_QUALITY, encode_jpeg};
 pub use png_enc::{PixelFormat, encode_png};
 
 /// Formatos reconocidos.

@@ -52,10 +52,8 @@ pub enum ObjData {
     Mql(Box<crate::window_api::MqlData>),
     Validity(NodeId),
     Rects(Vec<crate::host::Rect>),
-    Ctx2D(Box<crate::canvas::Ctx2D>),
     Path2D(Box<crate::canvas_path::Builder>),
     Gradient(std::sync::Arc<crate::canvas_api::GradientSpec>),
-    Pattern(Box<crate::canvas::PatternData>),
     /// `ImageData` (ancho, alto); los bytes estan en su ranura `data`.
     ImageData(u32, u32),
     Bitmap(Box<crate::canvas::BitmapData>),

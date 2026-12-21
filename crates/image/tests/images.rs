@@ -182,6 +182,50 @@ fn png_encoder_roundtrip() {
     assert!(encode_png(2, 2, &[0; 15], PixelFormat::Straight).is_err());
 }
 
+#[test]
+fn jpeg_encoder_roundtrip() {
+    // Degradado suave de tamano que no es multiplo de 16: los bordes se repiten.
+    let (w, h) = (37u32, 21u32);
+    let mut rgba = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            rgba.extend_from_slice(&[(x * 6) as u8, (y * 11) as u8, 200 - (x + y) as u8, 255]);
+        }
+    }
+    let max_err = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(x, y)| (*x as i32 - *y as i32).abs()).max().unwrap_or(0);
+    let jpeg = encode_jpeg(w, h, &rgba, PixelFormat::Straight, DEFAULT_JPEG_QUALITY).unwrap();
+    assert_eq!(detect(&jpeg), Some(Format::Jpeg));
+    assert!(jpeg.starts_with(&[0xff, 0xd8]) && jpeg.ends_with(&[0xff, 0xd9]));
+    let back = decode(&jpeg, &lim()).unwrap();
+    assert!(back.complete);
+    assert_eq!((back.width, back.height), (w, h));
+    assert!(back.rgba.chunks_exact(4).all(|p| p[3] == 255), "JPEG es opaco");
+    let err = max_err(&back.rgba, &rgba);
+    assert!(err <= 12, "error maximo {err} con calidad 0,92");
+    // Menos calidad, menos bytes y mas error; la calidad 1 casi no pierde.
+    let low = encode_jpeg(w, h, &rgba, PixelFormat::Straight, 0.1).unwrap();
+    let best = encode_jpeg(w, h, &rgba, PixelFormat::Straight, 1.0).unwrap();
+    assert!(low.len() < jpeg.len() && jpeg.len() < best.len(), "{} {} {}", low.len(), jpeg.len(), best.len());
+    assert!(max_err(&decode(&best, &lim()).unwrap().rgba, &rgba) <= 6);
+    // Transparente: se mezcla sobre negro (como Chrome), recto o premultiplicado.
+    let half: Vec<u8> = (0..w * h).flat_map(|_| [200u8, 100, 50, 128]).collect();
+    let pre: Vec<u8> = (0..w * h).flat_map(|_| [100u8, 50, 25, 128]).collect();
+    for (px, f) in [(&half, PixelFormat::Straight), (&pre, PixelFormat::Premultiplied)] {
+        let back = decode(&encode_jpeg(w, h, px, f, 0.92).unwrap(), &lim()).unwrap();
+        let p = &back.rgba[(10 * w as usize + 10) * 4..][..4];
+        assert!(max_err(p, &[100, 50, 25, 255]) <= 4, "{p:?}");
+    }
+    // Un lienzo grande y liso ocupa poco (antes se codificaba como PNG).
+    let (bw, bh) = (320u32, 180u32);
+    let flat: Vec<u8> = (0..bw * bh).flat_map(|_| [37u8, 211, 103, 255]).collect();
+    let small = encode_jpeg(bw, bh, &flat, PixelFormat::Straight, 0.92).unwrap();
+    assert!(small.len() < 4096, "{}", small.len());
+    assert!(max_err(&decode(&small, &lim()).unwrap().rgba[..4], &[37, 211, 103, 255]) <= 3);
+    assert!(encode_jpeg(0, 5, &[], PixelFormat::Straight, 0.9).is_err());
+    assert!(encode_jpeg(2, 2, &[0; 15], PixelFormat::Straight, 0.9).is_err());
+    assert!(encode_jpeg(70_000, 1, &vec![0; 280_000], PixelFormat::Straight, 0.9).is_err(), "JPEG no pasa de 65535");
+}
+
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u64 {

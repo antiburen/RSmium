@@ -90,7 +90,9 @@ areas que el nucleo apenas nombra.
   en los metodos de la ventana (mismo `Cx`). Lo fija `crates/webapi/tests/areas.rs`.
 
 **Segunda ronda (planificada, sin ejecutar):** con el mismo patron de ganchos, sacar de `rsm-webapi-core`
-`net` + `websocket` + `eventsource.js` (unas 2 400), `canvas.rs` (2 431; muy enlazado con `worker` y webgl),
+`net` + `websocket` + `eventsource.js` (unas 2 400), `canvas.rs` (hecho: el contexto 2D y sus interfaces en
+`rsm-webapi-canvas`; las superficies, `ImageData`, `ImageBitmap` y su paso entre hilos, que usan `worker` y
+webgl, siguen en el nucleo),
 `forms` (2 511) y los workers (`worker`, `modules`, `scripts`, unas 3 600), hasta dejar el nucleo por debajo
 de 25 000 y quitar su excepcion. Sacar el JS propio a un crate de datos bajaria la cifra sin desatar nada: no
 se hace.

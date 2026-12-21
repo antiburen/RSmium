@@ -74,7 +74,11 @@ entero), decide qué muestras quedan (marcas de tiempo, `timestampOffset`, venta
 tramo, `remove`, expulsión por cuota de 150 MB con vídeo y 12 MB solo audio, `QuotaExceededError`) y calcula `buffered`; al
 proceso de medios solo le pasa las muestras, que este guarda y entrega a los mismos decodificadores de Windows creados a partir
 de `avcC` y AudioSpecificConfig. `MediaSource.isTypeSupported` responde según eso: `true` para MP4 con H.264 y AAC si el sistema
-los decodifica, `false` para WebM, VP9, HEVC, AV1, Opus o E-AC-3 (así YouTube elige H.264 y AAC). Probado con dos pruebas
+los decodifica, `false` para WebM, VP9, HEVC, AV1, Opus o E-AC-3 (así YouTube elige H.264 y AAC), y `false` sin `codecs`
+(`video/mp4` a secas, como Chrome). `navigator.mediaCapabilities` (`decodingInfo`, `encodingInfo`) responde lo mismo que
+`canPlayType` («probably») para `file` y que `isTypeSupported` para `media-source`, con la validación y los mensajes de
+Chrome; `powerEfficient` solo para H.264 y HEVC hasta 4K; `webrtc` no se admite (no hay WebRTC). HEVC: `canPlayType` dice
+«probably» (archivos, por el proceso de GPU) y MSE `false` (el analizador de MP4 fragmentado solo conoce `avcC`). Probado con dos pruebas
 extremo a extremo (vídeo y audio juntos y en dos `SourceBuffer`, a trozos que parten las cajas, salto, `remove`, volver a
 añadir, `endOfStream`, la imagen en pantalla y el audio en el sumidero) y en www.youtube.com: tras rechazar las cookies, «Big
 Buck Bunny 60fps 4K» se reproduce con imagen y sonido (al sumidero nulo) y avanza al ritmo del reloj; en la consola solo hay

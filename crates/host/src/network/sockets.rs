@@ -1,6 +1,6 @@
 //! WebSocket de las paginas: las conexiones las abre solo el navegador. El renderer pide abrir,
 //! enviar, cerrar y cortar; aqui se valida cada peticion (origen, contenido mixto, red local,
-//! cookies, limites por pagina y por origen, ritmo y colas acotadas en bytes) y lo que llega
+//! cookies, limites por pagina, origen, sitio de nivel superior y perfil, ritmo y colas acotadas en bytes) y lo que llega
 //! se reenvia a la pagina que lo pidio, con el documento al que pertenecia.
 
 use super::broker::{self, DocContext};
@@ -12,17 +12,16 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Conexiones por pagina (con sus marcos: cada uno es una pagina para el navegador).
+/// Conexiones por pagina (cada marco es una pagina para el navegador).
 pub const MAX_PER_PAGE: usize = 128;
-/// Conexiones simultaneas al mismo origen en todo el navegador.
+/// Conexiones simultaneas al mismo origen en un perfil.
 pub const MAX_PER_ORIGIN: usize = 64;
-/// Conexiones simultaneas en todo el navegador (las de Chrome).
+/// Conexiones simultaneas de un sitio de nivel superior (la pagina con todos sus marcos) en un
+/// perfil: menos que el tope, para que una pagina no deje sin conexiones a las demas.
+pub const MAX_PER_TOP_SITE: usize = 128;
+/// Conexiones simultaneas en un perfil (las de Chrome por contexto de red). Cada perfil
+/// (normal e incognito) tiene las suyas: uno no ve ni agota las del otro.
 pub const MAX_TOTAL: usize = 255;
-
-/// Cabe una conexion mas con estas cuentas (total, de la pagina, del origen).
-fn admits(total: usize, on_page: usize, on_origin: usize) -> bool {
-    total < MAX_TOTAL && on_page < MAX_PER_PAGE && on_origin < MAX_PER_ORIGIN
-}
 /// Mensajes que puede enviar de golpe una conexion, y los que sostiene por segundo.
 const SEND_BURST: f64 = 50_000.0;
 const SEND_RATE: f64 = 20_000.0;
@@ -30,26 +29,66 @@ const SEND_RATE: f64 = 20_000.0;
 struct Entry {
     ctl: WsController,
     doc: DocumentId,
-    origin: String,
+    slot: Slot,
     tokens: f64,
     last: Instant,
+}
+
+/// Donde cuenta una conexion: su perfil, su origen y el sitio de nivel superior de su pagina.
+#[derive(Clone, Debug)]
+struct Slot {
+    incognito: bool,
+    origin: String,
+    top: String,
+}
+
+/// Cuentas de conexiones abiertas, por perfil.
+#[derive(Default)]
+struct Counts {
+    total: [usize; 2],
+    per_origin: HashMap<(bool, String), usize>,
+    per_top: HashMap<(bool, String), usize>,
+}
+
+impl Counts {
+    /// Cabe una conexion mas en `s` (`on_page`: las que ya tiene su pagina).
+    fn admits(&self, s: &Slot, on_page: usize) -> bool {
+        let get = |m: &HashMap<(bool, String), usize>, k: &str| m.get(&(s.incognito, k.to_string())).copied().unwrap_or(0);
+        self.total[s.incognito as usize] < MAX_TOTAL
+            && on_page < MAX_PER_PAGE
+            && get(&self.per_origin, &s.origin) < MAX_PER_ORIGIN
+            && get(&self.per_top, &s.top) < MAX_PER_TOP_SITE
+    }
+    fn add(&mut self, s: &Slot) {
+        self.total[s.incognito as usize] += 1;
+        *self.per_origin.entry((s.incognito, s.origin.clone())).or_insert(0) += 1;
+        *self.per_top.entry((s.incognito, s.top.clone())).or_insert(0) += 1;
+    }
+    fn remove(&mut self, s: &Slot) {
+        let t = &mut self.total[s.incognito as usize];
+        *t = t.saturating_sub(1);
+        for (m, k) in [(&mut self.per_origin, &s.origin), (&mut self.per_top, &s.top)] {
+            let key = (s.incognito, k.clone());
+            if let Some(n) = m.get_mut(&key) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    m.remove(&key);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Default)]
 struct State {
     socks: HashMap<(PageId, u32), Entry>,
-    per_origin: HashMap<String, usize>,
+    counts: Counts,
 }
 
 impl State {
     fn remove(&mut self, key: (PageId, u32)) -> Option<Entry> {
         let e = self.socks.remove(&key)?;
-        if let Some(n) = self.per_origin.get_mut(&e.origin) {
-            *n = n.saturating_sub(1);
-            if *n == 0 {
-                self.per_origin.remove(&e.origin);
-            }
-        }
+        self.counts.remove(&e.slot);
         Some(e)
     }
 }
@@ -93,6 +132,7 @@ impl Sockets {
         &self,
         chan: Arc<AsyncChannel>,
         client: &Client,
+        incognito: bool,
         ctx: &DocContext,
         page: PageId,
         doc: DocumentId,
@@ -111,9 +151,9 @@ impl Sockets {
             refuse(&chan, page, doc, socket);
             return Verdict::Ok;
         };
-        let origin = parsed.origin().serialize();
+        let slot = Slot { incognito, origin: parsed.origin().serialize(), top: ctx.top_site.serialize() };
         let on_page = st.socks.keys().filter(|k| k.0 == page).count();
-        if !admits(st.socks.len(), on_page, st.per_origin.get(&origin).copied().unwrap_or(0)) {
+        if !st.counts.admits(&slot, on_page) {
             drop(st);
             refuse(&chan, page, doc, socket);
             return Verdict::Ok;
@@ -127,8 +167,8 @@ impl Sockets {
         // Un documento sin identidad (aislado, `data:`) no tiene cookies.
         req.credentials = !ctx.origin.is_opaque();
         let ws = client.websocket(req);
-        st.socks.insert(key, Entry { ctl: ws.controller(), doc, origin: origin.clone(), tokens: SEND_BURST, last: Instant::now() });
-        *st.per_origin.entry(origin).or_insert(0) += 1;
+        st.counts.add(&slot);
+        st.socks.insert(key, Entry { ctl: ws.controller(), doc, slot, tokens: SEND_BURST, last: Instant::now() });
         drop(st);
         let reg = self.state.clone();
         let c2 = chan.clone();
@@ -247,14 +287,54 @@ fn pump(mut ws: WebSocket, chan: &AsyncChannel, page: PageId, doc: DocumentId, s
 mod tests {
     use super::*;
 
+    fn slot(incognito: bool, origin: &str, top: &str) -> Slot {
+        Slot { incognito, origin: origin.into(), top: top.into() }
+    }
+
+    /// Abre en `c` todas las que quepan (por paginas distintas, sin tope de pagina).
+    fn fill(c: &mut Counts, s: &Slot) -> usize {
+        let mut n = 0;
+        while c.admits(s, 0) {
+            c.add(s);
+            n += 1;
+        }
+        n
+    }
+
     #[test]
-    fn limits_per_page_origin_and_browser() {
-        assert!(admits(0, 0, 0));
-        assert!(admits(MAX_TOTAL - 1, MAX_PER_PAGE - 1, MAX_PER_ORIGIN - 1));
-        assert!(!admits(MAX_TOTAL, 0, 0), "tope de todo el navegador");
-        assert!(!admits(0, MAX_PER_PAGE, 0));
-        assert!(!admits(0, 0, MAX_PER_ORIGIN));
-        // Muchas paginas y origenes no pasan del tope global.
-        const { assert!(MAX_TOTAL > MAX_PER_PAGE && MAX_TOTAL > MAX_PER_ORIGIN) };
+    fn limits_per_page_origin_site_and_profile() {
+        let mut c = Counts::default();
+        let a = slot(false, "wss://a.test", "https://a.test");
+        assert!(c.admits(&a, MAX_PER_PAGE - 1));
+        assert!(!c.admits(&a, MAX_PER_PAGE), "tope de la pagina");
+        assert_eq!(fill(&mut c, &a), MAX_PER_ORIGIN, "tope del origen");
+        // El mismo sitio de nivel superior con otros origenes (sus marcos) no pasa de su cuota.
+        let mut opened = MAX_PER_ORIGIN;
+        for i in 0.. {
+            let n = fill(&mut c, &slot(false, &format!("wss://{i}.otro.test"), "https://a.test"));
+            if n == 0 {
+                break;
+            }
+            opened += n;
+        }
+        assert_eq!(opened, MAX_PER_TOP_SITE, "cuota del sitio de nivel superior");
+        // Una pagina con sus marcos no agota el perfil: otro sitio aun puede abrir.
+        assert!(c.admits(&slot(false, "wss://b.test", "https://b.test"), 0), "otro sitio no se queda sin conexiones");
+        // Muchos sitios llegan al tope del perfil, que no afecta al otro perfil.
+        for i in 0.. {
+            if fill(&mut c, &slot(false, &format!("wss://x{i}.test"), &format!("https://s{i}.test"))) == 0 {
+                break;
+            }
+        }
+        assert_eq!(c.total[0], MAX_TOTAL, "tope del perfil");
+        let inc = slot(true, "wss://a.test", "https://a.test");
+        assert!(c.admits(&inc, 0), "incognito tiene sus propias conexiones");
+        assert_eq!(fill(&mut c, &inc), MAX_PER_ORIGIN);
+        // Al cerrarse una, vuelve a caber.
+        let x = slot(false, "wss://nuevo.test", "https://nuevo.test");
+        assert!(!c.admits(&x, 0));
+        c.remove(&a);
+        assert!(c.admits(&x, 0));
+        const { assert!(MAX_PER_TOP_SITE < MAX_TOTAL && MAX_PER_ORIGIN <= MAX_PER_TOP_SITE) };
     }
 }

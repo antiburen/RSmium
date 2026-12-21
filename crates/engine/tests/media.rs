@@ -105,6 +105,78 @@ fn mse_audio_and_video_tracks() {
 /// reproductor de pruebas no da fotogramas) contamina igual el lienzo 2D y `texImage2D` lo
 /// rechaza: la decision es del origen, no de si hubo pixeles que copiar. El del mismo origen no.
 #[test]
+fn media_capabilities_agree_with_can_play_type_and_mse() {
+    // Lo que responde `navigator.mediaCapabilities` sale de `canPlayType` (archivos) y de
+    // `MediaSource.isTypeSupported`, y valida como Chrome (mensajes medidos en Chrome).
+    let mut t = Test::scripted();
+    t.load(
+        r#"<!DOCTYPE html><body><script>
+        const out = [], mc = navigator.mediaCapabilities;
+        const V = (ct, x) => Object.assign({ contentType: ct, width: 1280, height: 720, bitrate: 2000000, framerate: 30 }, x || {});
+        const A = ct => ({ contentType: ct, channels: '2', bitrate: 128000, samplerate: 44100 });
+        const ask = async (name, p) => { try { const r = await p(); out.push(name + ' ' + [r.supported, r.smooth, r.powerEfficient, 'keySystemAccess' in r ? String(r.keySystemAccess) : '-'].join()); } catch (e) { out.push(name + ' ' + e.name + ': ' + e.message.replace("Failed to execute 'decodingInfo' on 'MediaCapabilities': ", '')); } };
+        const avc = 'video/mp4; codecs="avc1.42E01E"';
+        (async () => {
+          out.push('mse ' + ['video/mp4', 'audio/mp4', avc].map(t => MediaSource.isTypeSupported(t)).join());
+          await ask('file', () => mc.decodingInfo({ type: 'file', video: V(avc) }));
+          await ask('ms', () => mc.decodingInfo({ type: 'media-source', video: V(avc), audio: A('audio/mp4; codecs="mp4a.40.2"') }));
+          await ask('sincodec', () => mc.decodingInfo({ type: 'file', video: V('video/mp4') }));
+          await ask('mp3', () => mc.decodingInfo({ type: 'file', audio: A('audio/mpeg') }));
+          await ask('dos', () => mc.decodingInfo({ type: 'media-source', video: V('video/mp4; codecs="avc1.42E01E, mp4a.40.2"') }));
+          await ask('vp9', () => mc.decodingInfo({ type: 'media-source', video: V('video/webm; codecs="vp09.00.10.08"') }));
+          await ask('8k', () => mc.decodingInfo({ type: 'file', video: V(avc, { width: 7680, height: 4320 }) }));
+          await ask('webrtc', () => mc.decodingInfo({ type: 'webrtc', video: V(avc) }));
+          await ask('foo', () => mc.decodingInfo({ type: 'file', video: V('video/foo') }));
+          await ask('html', () => mc.decodingInfo({ type: 'file', video: V('text/html') }));
+          await ask('sintipo', () => mc.decodingInfo({ video: V(avc) }));
+          await ask('tipo', () => mc.decodingInfo({ type: 'x', video: V(avc) }));
+          await ask('nada', () => mc.decodingInfo({ type: 'file' }));
+          await ask('ancho', () => mc.decodingInfo({ type: 'file', video: { contentType: avc, height: 1, bitrate: 1, framerate: 1 } }));
+          await ask('fps', () => mc.decodingInfo({ type: 'file', video: V(avc, { framerate: 0 }) }));
+          await ask('vacio', () => mc.decodingInfo());
+          const e = await mc.encodingInfo({ type: 'webrtc', video: V('video/VP8') });
+          out.push('enc ' + Object.keys(e).join() + ' ' + e.supported);
+          try { await mc.encodingInfo({ type: 'record', video: V(avc) }); } catch (x) { out.push('record ' + x.name); }
+          try { new MediaCapabilities(); } catch (x) { out.push('ctor ' + x.name); }
+          out.push('mismo ' + (navigator.mediaCapabilities === mc) + ' ' + Object.prototype.toString.call(mc));
+          document.title = out.join('#');
+        })();
+        </script>"#,
+    );
+    for _ in 0..50 {
+        if t.host.titles.last().is_some_and(|s| s.contains("mismo")) {
+            break;
+        }
+        t.tick(10);
+    }
+    let title = t.host.titles.last().cloned().unwrap_or_default();
+    let want = [
+        "mse false,false,true",
+        "file true,true,true,null",
+        "ms true,true,true,null",
+        "sincodec false,false,false,null",
+        "mp3 true,true,true,null",
+        "dos false,false,false,null",
+        "vp9 false,false,false,null",
+        "8k true,true,false,null",
+        "webrtc false,false,false,null",
+        "foo false,false,false,null",
+        "html TypeError: The video configuration dictionary is not valid.",
+        "sintipo TypeError: Failed to read the 'type' property from 'MediaDecodingConfiguration': Required member is undefined.",
+        "tipo TypeError: Failed to read the 'type' property from 'MediaDecodingConfiguration': The provided value 'x' is not a valid enum value of type MediaDecodingType.",
+        "nada TypeError: The configuration dictionary has neither |video| nor |audio| specified and needs at least one of them.",
+        "ancho TypeError: Failed to read the 'video' property from 'MediaConfiguration': Failed to read the 'width' property from 'VideoConfiguration': Required member is undefined.",
+        "fps TypeError: The video configuration dictionary is not valid.",
+        "vacio TypeError: 1 argument required, but only 0 present.",
+        "enc powerEfficient,smooth,supported false",
+        "record TypeError",
+        "ctor TypeError",
+        "mismo true [object MediaCapabilities]",
+    ];
+    assert_eq!(title.split('#').collect::<Vec<_>>(), want);
+}
+
+#[test]
 fn cross_origin_video_without_a_frame_still_taints() {
     let mut t = Test::scripted();
     t.services.borrow_mut().webgl = true;

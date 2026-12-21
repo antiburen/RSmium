@@ -1,4 +1,4 @@
-//! Enganches del nucleo hacia las areas que pueden vivir en su propio crate: WebGL, IndexedDB,
+//! Enganches del nucleo hacia las areas que pueden vivir en su propio crate: WebGL, lienzo 2D, IndexedDB,
 //! Cache Storage, medios y MSE, y WebCrypto. El nucleo no nombra sus modulos ni sus tipos; los llama por esta
 //! tabla, que la ventana rellena una sola vez (la primera que se crea; las siguientes ya la
 //! encuentran puesta) y que despues no cambia. Son punteros a funciones de Rust: nada de esto es
@@ -30,6 +30,10 @@ pub struct Areas {
     pub media_register: Register,
     pub mse_register: Register,
     pub webgl_register: Register,
+    /// Contexto 2D, `Path2D`, gradientes, patrones, `ImageData`, `ImageBitmap` y `OffscreenCanvas`.
+    pub canvas_register: Register,
+    /// Metodos de `HTMLCanvasElement`, `createImageBitmap` y los ayudantes JS de `ImageData`.
+    pub canvas_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     pub crypto_register: Register,
     /// `WebAssembly` (area de WebAssembly).
     pub wasm_register: Register,
@@ -84,7 +88,8 @@ fn poner_una_vez(celda: &OnceLock<Areas>, a: Areas) {
 }
 
 /// La tabla. Antes de crear la primera ventana no hay areas: se comportan como si faltaran.
-pub(crate) fn areas() -> &'static Areas {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn areas() -> &'static Areas {
     AREAS.get().unwrap_or(&SIN_AREAS)
 }
 
@@ -92,6 +97,8 @@ static SIN_AREAS: Areas = Areas {
     media_register: |_, _, _| Ok(()),
     mse_register: |_, _, _| Ok(()),
     webgl_register: |_, _, _| Ok(()),
+    canvas_register: |_, _, _| Ok(()),
+    canvas_install: |_, _| Ok(()),
     crypto_register: |_, _, _| Ok(()),
     wasm_register: |_, _, _| Ok(()),
     uadata_register: |_, _, _| Ok(()),

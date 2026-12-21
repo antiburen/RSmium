@@ -130,8 +130,9 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | layout | dom, css, text | arbol de cajas y fragmentos |
 | codecs | (sys en pruebas) | decodificadores propios de WebM (Opus y VP9; VP8 y Vorbis en curso), solo para el proceso de medios |
 | webapi-host | dom, css, webgl | contratos de la API web con el integrador: rasgo `Host`, lienzo 2D (`CanvasBackend`, trazados), WebGL (`WebGlBackend`) |
-| webapi-core | url, dom, html, css, js, idb, crypto, webapi-host | nucleo de la API web: DOM, eventos, CSSOM, formularios, red, lienzo 2D, workers, instalacion del global; llama a las areas por enganches (`areas.rs`) |
+| webapi-core | url, dom, html, css, js, idb, crypto, webapi-host | nucleo de la API web: DOM, eventos, CSSOM, formularios, red, superficies del lienzo, workers, instalacion del global; llama a las areas por enganches (`areas.rs`) |
 | webapi-webgl | dom, js, webgl, webapi-host, webapi-core | WebGL 1 y 2 para scripts |
+| webapi-canvas | css, js, webapi-host, webapi-core | lienzo 2D para scripts: contexto 2D, `Path2D`, gradientes, patrones, `OffscreenCanvas`, `createImageBitmap` |
 | webapi-idb | idb, js, webapi-host, webapi-core | IndexedDB para scripts (`idb.js`) |
 | webapi-media | dom, js, media, webapi-host, webapi-core | `HTMLMediaElement`, pistas de texto y Media Source Extensions |
 | webapi-crypto | crypto, js, webapi-core | WebCrypto (`crypto.subtle`, `CryptoKey`) |

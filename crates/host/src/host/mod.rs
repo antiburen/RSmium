@@ -1739,7 +1739,7 @@ impl Processes {
             B::WsOpen { doc, socket, url, protocols, .. } => {
                 let Some(ctx) = &p.ctx else { return };
                 let Some(h) = self.hosts.get(&host_id) else { return };
-                let verdict = self.sockets.open(h.chan.clone(), &p.net.client, ctx, page, doc, socket, &url, protocols);
+                let verdict = self.sockets.open(h.chan.clone(), &p.net.client, p.net.incognito, ctx, page, doc, socket, &url, protocols);
                 if verdict == sockets::Verdict::Duplicate {
                     self.violation(host_id, format!("WebSocket {socket} repetido"), out);
                 }

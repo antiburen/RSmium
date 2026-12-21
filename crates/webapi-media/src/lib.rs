@@ -1,5 +1,5 @@
 //! Elementos multimedia para scripts: `HTMLMediaElement`, pistas de texto, `TimeRanges`,
-//! `MediaError` y Media Source Extensions.
+//! `MediaError`, Media Source Extensions y `navigator.mediaCapabilities`.
 //!
 //! Interno de rsm-webapi: el nucleo lo llama por sus enganches (`areas`) y la fachada lo registra.
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -8,6 +8,8 @@
 use rsm_webapi_core::{bind, cx, domcore, element, eventloop, events, exc, obj};
 use rsm_webapi_host::host;
 
+#[doc(hidden)]
+pub mod capabilities;
 #[doc(hidden)]
 pub mod media;
 #[doc(hidden)]

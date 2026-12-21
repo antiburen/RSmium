@@ -216,6 +216,33 @@ fn registros_sujetan_sus_nodos_hasta_leerlos() {
 }
 
 #[test]
+fn registros_cuentan_sus_valores_antiguos_en_el_monton() {
+    // Un registro sujeta el valor antiguo del atributo mientras el script lo guarde: ese texto
+    // tiene que contar en el monton de JS, o una pagina sujeta memoria sin limite.
+    let (mut w, _) = window();
+    js(
+        &mut w,
+        r#"(() => {
+            const d = document.createElement('div'); document.body.appendChild(d);
+            const mo = new MutationObserver(() => {}); mo.observe(d, { attributes: true, attributeOldValue: true });
+            const big = 'v'.repeat(256 * 1024);
+            for (let i = 0; i <= 40; i++) d.setAttribute('a', big + i);
+            window.rs = mo.takeRecords(); mo.disconnect(); d.removeAttribute('a');
+        })()"#,
+    );
+    w.collect_garbage();
+    let held = w.js_heap_bytes();
+    check(
+        &mut w,
+        "eq(rs.length, 41); eq(rs[40].oldValue.length, 256 * 1024 + 2); eq(rs[40].oldValue.slice(-2), '39'); eq(rs[0].oldValue, null); eq(rs[3].attributeName, 'a');",
+    );
+    js(&mut w, "rs = null");
+    w.collect_garbage();
+    let freed = held.saturating_sub(w.js_heap_bytes());
+    assert!(freed >= 40 * 256 * 1024, "los valores antiguos no cuentan en el monton: se liberaron {freed} bytes");
+}
+
+#[test]
 fn formularios() {
     let (mut w, sh) = window();
     check(

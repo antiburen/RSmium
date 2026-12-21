@@ -1,6 +1,6 @@
 //! Nucleo de la API web de RSmium: DOM, eventos, bucle de eventos, CSSOM, formularios, red,
-//! almacenamiento, lienzo 2D, workers y la instalacion del global. Las areas separables (WebGL,
-//! IndexedDB, medios y MSE, WebCrypto) viven en sus crates y se enganchan por `areas`.
+//! almacenamiento, superficies del lienzo, workers y la instalacion del global. Las areas separables
+//! (WebGL, lienzo 2D, IndexedDB, medios y MSE, WebCrypto) viven en sus crates y se enganchan por `areas`.
 //!
 //! Interno de rsm-webapi: los integradores usan la fachada `rsm-webapi`, que reexporta lo publico.
 // Los de rsm-webapi, mas `len_without_is_empty`: salta porque lo interno ya no es `pub(crate)`.

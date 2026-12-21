@@ -472,3 +472,17 @@ fn selectedcontent_update_records_removal_and_clones() {
     pump(&mut p);
     assert!(!html_of(p.document()).contains("VIEJO"));
 }
+
+#[test]
+fn stopping_the_record_frees_undelivered_removals() {
+    // Lo quitado de <selectedcontent> vive mientras su registro este pendiente; si el ultimo
+    // observador se va antes de entregarlo, se libera al apagar la anotacion.
+    let mut p = Parser::new(opts());
+    p.set_record_insertions(true);
+    p.feed_str("<select><button><selectedcontent>VIEJO<i>x</i></selectedcontent></button><option>uno</option></select>");
+    pump(&mut p);
+    let held = p.document().len();
+    p.set_record_insertions(false);
+    assert!(p.take_insertions().is_empty());
+    assert_eq!(p.document().len() + 3, held, "VIEJO, <i> y su texto siguen vivos");
+}

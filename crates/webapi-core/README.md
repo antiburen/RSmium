@@ -1,7 +1,7 @@
 # rsm-webapi-core
 
 Nucleo de la API web para scripts: DOM y Shadow DOM, custom elements, eventos y bucle de eventos,
-CSSOM, formularios, fetch, XHR, streams, WebSocket, EventSource, almacenamiento, lienzo 2D, workers,
+CSSOM, formularios, fetch, XHR, streams, WebSocket, EventSource, almacenamiento, superficies del lienzo, workers,
 mensajes y la instalacion del global de una ventana (`global.rs`). Salio de `rsm-webapi`
 (docs/DIVISION-DE-CRATES.md); los integradores siguen usando la fachada `rsm-webapi`.
 
@@ -15,7 +15,7 @@ fachada).
 ## Invariantes de seguridad
 - Los scripts son hostiles: limites en `src/limits.rs`; CSP en `src/csp.rs`; clonado estructurado que
   valida lo recibido en `src/message.rs`.
-- Las areas (WebGL, IndexedDB, medios, WebCrypto) guardan su estado en `ObjData::Area` y solo se lee con su
+- Las areas (WebGL, lienzo 2D, IndexedDB, medios, WebCrypto) guardan su estado en `ObjData::Area` y solo se lee con su
   tipo exacto (`ObjData::area::<T>`), con el mismo error que antes si no lo es. El nucleo las llama por la
   tabla de `src/areas.rs`, que se pone una sola vez al crear la primera ventana y no es accesible desde
   JavaScript; los enganches que reciben `&ObjData` no tocan `cx.s` ni vuelven a JavaScript.

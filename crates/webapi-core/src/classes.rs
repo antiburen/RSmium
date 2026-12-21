@@ -181,7 +181,7 @@ pub(crate) fn register_all(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Classes> {
     crate::websocket::register(cx, rt, &mut reg)?;
     crate::window_api::register(cx, rt, &mut reg)?;
     crate::worker::register(cx, rt, &mut reg)?;
-    crate::canvas::register(cx, rt, &mut reg)?;
+    (crate::areas::areas().canvas_register)(cx, rt, &mut reg)?;
     (crate::areas::areas().webgl_register)(cx, rt, &mut reg)?;
     crate::custom::register(cx, rt, &mut reg)?;
     crate::shadow::register(cx, rt, &mut reg)?;

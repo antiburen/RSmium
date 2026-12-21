@@ -1,4 +1,5 @@
 # Interfaz publica de rsm-webapi-media (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+capabilities: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
 media: fn audio_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
 media: fn cites_node(o: &ObjData, cites: &dyn Fn(&NodeId) -> bool) -> bool
 media: fn element(c: Cls) -> Cls
@@ -6,6 +7,7 @@ media: fn notice(cx: &Cx, rt: &mut Runtime, node: NodeId, what: MediaNotice) -> 
 media: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
 media: fn track_element(c: Cls) -> Cls
 media: fn video(c: Cls) -> Cls
+mod capabilities
 mod media
 mod mse
 mse: fn attach(cx: &Cx, rt: &mut Runtime, url: &str, node: NodeId) -> bool

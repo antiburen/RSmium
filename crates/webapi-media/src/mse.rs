@@ -174,11 +174,12 @@ pub(crate) fn supported(cx: &Cx, mime: &str) -> bool {
         let audio = matches!(c, "mp4a.40.2" | "mp4a.40.5" | "mp4a.40.29" | "mp4a.67");
         (video && essence == "video/mp4") || audio
     };
-    if !codecs.iter().all(|c| ours(c)) {
+    // Sin `codecs` no se sabe que hay dentro: Chrome dice que no.
+    if codecs.is_empty() || !codecs.iter().all(|c| ours(c)) {
         return false;
     }
     // Y que el sistema los decodifique de verdad.
-    let probe = if codecs.is_empty() { essence.to_string() } else { format!("{essence}; codecs=\"{}\"", codecs.join(",")) };
+    let probe = format!("{essence}; codecs=\"{}\"", codecs.join(","));
     !cx.with_host(|h, _| h.can_play_type(&probe)).is_empty()
 }
 

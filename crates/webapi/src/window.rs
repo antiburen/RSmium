@@ -820,6 +820,8 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     media_register: crate::media::register,
     mse_register: crate::mse::register,
     webgl_register: crate::webgl::register,
+    canvas_register: rsm_webapi_canvas::canvas2d::register,
+    canvas_install: rsm_webapi_canvas::canvas2d::install,
     crypto_register: crate::subtle::register,
     wasm_register: crate::wasm::register,
     uadata_register: crate::uadata::register,
