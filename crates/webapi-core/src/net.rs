@@ -595,9 +595,28 @@ fn build_request(cx: &Cx, rt: &mut Runtime, input: Value, init: Value, call_info
         }
         fill_headers(cx, rt, &mut headers, h)?;
         let b = dict_get(cx, rt, init, "body")?;
+        let duplex = dict_str(cx, rt, init, "duplex")?;
+        if let Some(d) = duplex.as_deref().filter(|d| *d != "half") {
+            return Err(cx.type_error(
+                rt,
+                &format!("Failed to construct 'Request': Failed to read the 'duplex' property from 'RequestInit': The provided value '{d}' is not a valid enum value of type RequestDuplex."),
+            ));
+        }
         if !b.is_nullish() {
             if matches!(req.method.as_str(), "GET" | "HEAD") {
                 return Err(cx.type_error(rt, "Failed to construct 'Request': Request with GET/HEAD method cannot have body."));
+            }
+            // Un `ReadableStream` (tambien el `body` de otro `Request` pasado como init) no se
+            // convierte en texto: como Chrome, sin `duplex: 'half'` es un TypeError y, con el, la
+            // peticion existe pero enviarla falla (Chrome solo sube flujos por HTTP/2).
+            let tag = cx.misc(rt, "tagOf");
+            let t = call(cx, rt, tag, Value::UNDEFINED, &[b])?;
+            if to_str(cx, rt, t)? == "[object ReadableStream]" {
+                if duplex.is_none() {
+                    return Err(cx.type_error(rt, "Failed to construct 'Request': The `duplex` member must be specified for a request with a streaming body"));
+                }
+                req.body = Body::Failed;
+                return finish_request(cx, rt, req, headers, signal, call_info);
             }
             let (bytes, ct) = extract_body(cx, rt, b)?;
             if bytes.len() > MAX_BLOB_BYTES {
@@ -611,6 +630,10 @@ fn build_request(cx: &Cx, rt: &mut Runtime, input: Value, init: Value, call_info
             }
         }
     }
+    finish_request(cx, rt, req, headers, signal, call_info)
+}
+
+fn finish_request(cx: &Cx, rt: &mut Runtime, req: RequestData, headers: HeadersData, signal: Value, call_info: Option<&CallInfo>) -> HostResult {
     let class = cx.c().get("Request");
     let v = match call_info {
         Some(c) => cx.new_obj_for(rt, c, class, ObjData::Request(Box::new(req)))?,
@@ -777,6 +800,12 @@ pub(crate) fn fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     };
     let hv = cx.slot_get(rt, req, "headers")?;
     let headers = headers_of(cx, rt, hv).and_then(|hd| with_headers(cx, hd, |x| x.list.clone())).unwrap_or_default();
+    // Cuerpo en flujo: no se sube (ver `build_request`).
+    if matches!(body, Body::Failed) {
+        let e = network_error(cx, rt);
+        rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?;
+        return Ok(p);
+    }
     let Ok(u) = Url::parse(&url) else {
         let e = network_error(cx, rt);
         rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?;
@@ -1633,6 +1662,11 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("referrerPolicy", req_field(7))
         .getter("integrity", req_field(8))
         .getter("destination", |_, rt, _| sv(rt, ""))
+        // Siempre `half`: la unica que hay (Chrome igual).
+        .getter("duplex", |cx, rt, call| {
+            request_of(cx, rt, call.this).ok_or_else(|| cx.type_error(rt, "Illegal invocation"))?;
+            sv(rt, "half")
+        })
         .getter("keepalive", |cx, rt, call| {
             let Some(d) = request_of(cx, rt, call.this) else { return Err(cx.type_error(rt, "Illegal invocation")) };
             boolean(matches!(cx.s.borrow().objs.get(d), Some(ObjData::Request(r)) if r.keepalive))

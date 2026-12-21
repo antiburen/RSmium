@@ -452,3 +452,38 @@ fn consultas_en_utf8_o_en_la_codificacion_del_documento() {
     assert!(urls.iter().any(|u| u == "https://example.test/f?%E2%82%AC"), "{urls:?}");
     assert!(sh.ws.borrow().iter().any(|u| u.contains("s?%E2%82%AC")), "{:?}", sh.ws.borrow());
 }
+
+/// Un `ReadableStream` como cuerpo, tambien el de un `Request` pasado como init
+/// (`fetch(url, new Request(...))`): como Chrome, sin `duplex: 'half'` es un TypeError y con el no
+/// se sube (Chrome solo sube flujos por HTTP/2). Antes se mandaba el texto «[object ReadableStream]».
+#[test]
+fn stream_bodies_like_chrome() {
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        const st = () => new ReadableStream({ start(c) { c.enqueue(new Uint8Array([9])); c.close(); } });
+        const t = (n, f) => { try { log.push(n + ' ' + f()); } catch (e) { log.push(n + ' ' + e.name + ': ' + e.message); } };
+        t('sin-duplex', () => new Request('/x', { method: 'POST', body: st() }) && 'creado');
+        t('full', () => new Request('/x', { method: 'POST', body: st(), duplex: 'full' }) && 'creado');
+        t('half', () => new Request('/x', { method: 'POST', body: st(), duplex: 'half' }).duplex);
+        t('propiedad', () => new Request('/x').duplex);
+        fetch('/init', new Request('/init', { method: 'POST', body: 'abc' })).then(() => log.push('init enviado'), e => log.push('init ' + e.name + ': ' + e.message));
+        fetch('/flujo', { method: 'POST', body: st() }).then(() => log.push('flujo enviado'), e => log.push('flujo ' + e.name));
+        fetch(new Request(new Request('/copia', { method: 'POST', body: 'abc' })));
+        "#,
+    );
+    w.run_tasks(10);
+    let log = js(&mut w, "log.join('|')");
+    assert_eq!(
+        log,
+        "sin-duplex TypeError: Failed to construct 'Request': The `duplex` member must be specified for a request with a streaming body|\
+         full TypeError: Failed to construct 'Request': Failed to read the 'duplex' property from 'RequestInit': The provided value 'full' is not a valid enum value of type RequestDuplex.|\
+         half half|propiedad half|init TypeError: Failed to fetch|flujo TypeError"
+    );
+    let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow().clone();
+    assert_eq!(reqs.len(), 1, "solo sale la copia: {:?}", reqs.iter().map(|r| &r.1.url).collect::<Vec<_>>());
+    assert_eq!(reqs[0].1.url, "https://example.test/copia");
+    assert_eq!(reqs[0].1.body.as_deref(), Some(&b"abc"[..]));
+}

@@ -91,6 +91,9 @@ contrapresión es mínima: cada escritura espera a la anterior, `ready` no esper
 El cuerpo de `Response` y `Request` sigue el estándar: mirar `body` no lo gasta (`bodyUsed` solo cambia al leer o cancelar el
 flujo), `clone()` lo bifurca y `text()`, `json()`... lo leen entero aunque la página ya tomara `body`. YouTube clona así la
 respuesta de `get_watch`; antes fallaba y la página del vídeo salía como «Conéctate a Internet».
+Un `ReadableStream` como cuerpo de una petición (también el `body` de un `Request` pasado como init, `fetch(url, request)`)
+no se sube: sin `duplex: 'half'` es un TypeError y, con él, `fetch` falla con «Failed to fetch». Es lo que hace Chrome por
+HTTP/1.1; por HTTP/2 Chrome sí sube flujos. `Request.duplex` es siempre `half`.
 
 Trusted Types: `trustedTypes` (`TrustedTypePolicyFactory`) con `createPolicy` (sujeta a la directiva CSP `trusted-types`:
 nombres, `'none'`, `'allow-duplicates'`, `*` y una sola política `default`), `TrustedHTML`, `TrustedScript` y
