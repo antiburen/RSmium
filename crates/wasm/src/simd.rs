@@ -1,6 +1,7 @@
 //! SIMD de 128 bits (y relaxed SIMD con la semantica determinista de la version no relajada), por
 //! carriles y en codigo portable. Los v128 ocupan dos ranuras: la baja primero.
 
+use crate::exec::FRAME_WINDOW;
 use crate::exec::{f32_max as fmax32, f32_min as fmin32, f64_max as fmax64, f64_min as fmin64};
 use crate::store::{Trap, TrapKind};
 
@@ -635,6 +636,741 @@ pub(crate) fn mem(sub: u16, data: &mut [u8], ea: u64, r: &mut [u64], v: usize, l
             d.copy_from_slice(&x[l * n..l * n + n]);
         }
         _ => return Err(Trap::new(TrapKind::Unsupported("unknown SIMD memory instruction"))),
+    }
+    Ok(())
+}
+
+// ---------- ranuras directas (`Ins::V`) ----------
+//
+// Los v128 como `u128` y los carriles como arrays: el compilador lo vectoriza. Las operaciones
+// poco frecuentes van por `exec` con los operandos copiados a ranuras seguidas.
+
+type R = [u64; FRAME_WINDOW];
+
+#[inline(always)]
+fn at(x: u16, k: usize) -> usize {
+    (x as usize + k) & (FRAME_WINDOW - 1)
+}
+
+#[inline(always)]
+pub(crate) fn rv(r: &R, x: u16) -> u128 {
+    r[at(x, 0)] as u128 | (r[at(x, 1)] as u128) << 64
+}
+
+#[inline(always)]
+pub(crate) fn wv(r: &mut R, x: u16, v: u128) {
+    r[at(x, 0)] = v as u64;
+    r[at(x, 1)] = (v >> 64) as u64;
+}
+
+/// Carril de un v128: se lee de los bits bajos y se devuelve extendido con ceros.
+trait Lane: Copy {
+    const BITS: u32;
+    fn from(v: u128) -> Self;
+    fn bits(self) -> u128;
+}
+
+macro_rules! int_lane {
+    ($t:ty, $u:ty) => {
+        impl Lane for $t {
+            const BITS: u32 = <$u>::BITS;
+            #[inline(always)]
+            fn from(v: u128) -> Self {
+                v as $u as $t
+            }
+            #[inline(always)]
+            fn bits(self) -> u128 {
+                self as $u as u128
+            }
+        }
+    };
+}
+int_lane!(i8, u8);
+int_lane!(u8, u8);
+int_lane!(i16, u16);
+int_lane!(u16, u16);
+int_lane!(i32, u32);
+int_lane!(u32, u32);
+int_lane!(i64, u64);
+int_lane!(u64, u64);
+
+impl Lane for f32 {
+    const BITS: u32 = 32;
+    #[inline(always)]
+    fn from(v: u128) -> Self {
+        f32::from_bits(v as u32)
+    }
+    #[inline(always)]
+    fn bits(self) -> u128 {
+        self.to_bits() as u128
+    }
+}
+
+impl Lane for f64 {
+    const BITS: u32 = 64;
+    #[inline(always)]
+    fn from(v: u128) -> Self {
+        f64::from_bits(v as u64)
+    }
+    #[inline(always)]
+    fn bits(self) -> u128 {
+        self.to_bits() as u128
+    }
+}
+
+#[inline(always)]
+fn split<T: Lane, const N: usize>(v: u128) -> [T; N] {
+    std::array::from_fn(|k| T::from(v >> (k as u32 * T::BITS)))
+}
+
+#[inline(always)]
+fn join<T: Lane, const N: usize>(a: [T; N]) -> u128 {
+    let mut v = 0u128;
+    for (k, x) in a.into_iter().enumerate() {
+        v |= x.bits() << (k as u32 * T::BITS);
+    }
+    v
+}
+
+#[inline(always)]
+fn z<T: Lane, const N: usize>(a: u128, b: u128, f: impl Fn(T, T) -> T) -> u128 {
+    let (x, y) = (split::<T, N>(a), split::<T, N>(b));
+    join::<T, N>(std::array::from_fn(|k| f(x[k], y[k])))
+}
+
+#[inline(always)]
+fn m1<T: Lane, const N: usize>(a: u128, f: impl Fn(T) -> T) -> u128 {
+    join::<T, N>(split::<T, N>(a).map(f))
+}
+
+#[inline(always)]
+fn cmp<T: Lane, const N: usize>(a: u128, b: u128, f: impl Fn(T, T) -> bool) -> u128 {
+    let (x, y) = (split::<T, N>(a), split::<T, N>(b));
+    let ones = u128::MAX >> (128 - T::BITS);
+    let mut v = 0u128;
+    for k in 0..N {
+        if f(x[k], y[k]) {
+            v |= ones << (k as u32 * T::BITS);
+        }
+    }
+    v
+}
+
+#[inline(always)]
+fn splat<T: Lane, const N: usize>(x: T) -> u128 {
+    join::<T, N>([x; N])
+}
+
+/// Carriles `T` a `U` (de la mitad baja o alta) con extension: `f` hace la conversion.
+#[inline(always)]
+fn widen<T: Lane, U: Lane, const N: usize, const M: usize>(a: u128, high: bool, f: impl Fn(T) -> U) -> u128 {
+    let x = split::<T, N>(a);
+    let off = if high { M } else { 0 };
+    join::<U, M>(std::array::from_fn(|k| f(x[off + k])))
+}
+
+/// Dos v128 de carriles `T` en uno de carriles `U` de la mitad de ancho, con saturacion.
+#[inline(always)]
+fn narrow<T: Lane, U: Lane, const N: usize, const M: usize>(a: u128, b: u128, f: impl Fn(T) -> U) -> u128 {
+    let (x, y) = (split::<T, N>(a), split::<T, N>(b));
+    join::<U, M>(std::array::from_fn(|k| if k < N { f(x[k]) } else { f(y[k - N]) }))
+}
+
+/// Productos de las mitades (baja o alta) con extension: `extmul`.
+#[inline(always)]
+fn extmul<T: Lane, U: Lane, const N: usize, const M: usize>(a: u128, b: u128, high: bool, f: impl Fn(T, T) -> U) -> u128 {
+    let (x, y) = (split::<T, N>(a), split::<T, N>(b));
+    let off = if high { M } else { 0 };
+    join::<U, M>(std::array::from_fn(|k| f(x[off + k], y[off + k])))
+}
+
+/// Suma de pares vecinos con extension: `extadd_pairwise`.
+#[inline(always)]
+fn pairs<T: Lane, U: Lane, const N: usize, const M: usize>(a: u128, f: impl Fn(T, T) -> U) -> u128 {
+    let x = split::<T, N>(a);
+    join::<U, M>(std::array::from_fn(|k| f(x[2 * k], x[2 * k + 1])))
+}
+
+#[inline(always)]
+fn bitmask<T: Lane + PartialOrd + Default, const N: usize>(a: u128) -> u64 {
+    let x = split::<T, N>(a);
+    let mut m = 0u64;
+    for (k, v) in x.into_iter().enumerate() {
+        m |= ((v < T::default()) as u64) << k;
+    }
+    m
+}
+
+#[inline(always)]
+fn all_true<T: Lane + PartialEq + Default, const N: usize>(a: u128) -> u64 {
+    split::<T, N>(a).iter().all(|v| *v != T::default()) as u64
+}
+
+/// Operaciones de dos v128 que dan un v128 (en el despacho principal: `bin_ops!`).
+#[inline(always)]
+pub(crate) fn bin(op: u16, x: u128, y: u128) -> u128 {
+    match op {
+        14 => {
+            let (p, q) = (x.to_le_bytes(), y.to_le_bytes());
+            u128::from_le_bytes(std::array::from_fn(|i| {
+                let k = q[i] as usize;
+                if k < 16 { p[k] } else { 0 }
+            }))
+        }
+        35 => cmp::<u8, 16>(x, y, |p, q| p == q),
+        36 => cmp::<u8, 16>(x, y, |p, q| p != q),
+        37 => cmp::<i8, 16>(x, y, |p, q| p < q),
+        38 => cmp::<u8, 16>(x, y, |p, q| p < q),
+        39 => cmp::<i8, 16>(x, y, |p, q| p > q),
+        40 => cmp::<u8, 16>(x, y, |p, q| p > q),
+        41 => cmp::<i8, 16>(x, y, |p, q| p <= q),
+        42 => cmp::<u8, 16>(x, y, |p, q| p <= q),
+        43 => cmp::<i8, 16>(x, y, |p, q| p >= q),
+        44 => cmp::<u8, 16>(x, y, |p, q| p >= q),
+        45 => cmp::<u16, 8>(x, y, |p, q| p == q),
+        46 => cmp::<u16, 8>(x, y, |p, q| p != q),
+        47 => cmp::<i16, 8>(x, y, |p, q| p < q),
+        48 => cmp::<u16, 8>(x, y, |p, q| p < q),
+        49 => cmp::<i16, 8>(x, y, |p, q| p > q),
+        50 => cmp::<u16, 8>(x, y, |p, q| p > q),
+        51 => cmp::<i16, 8>(x, y, |p, q| p <= q),
+        52 => cmp::<u16, 8>(x, y, |p, q| p <= q),
+        53 => cmp::<i16, 8>(x, y, |p, q| p >= q),
+        54 => cmp::<u16, 8>(x, y, |p, q| p >= q),
+        55 => cmp::<u32, 4>(x, y, |p, q| p == q),
+        56 => cmp::<u32, 4>(x, y, |p, q| p != q),
+        57 => cmp::<i32, 4>(x, y, |p, q| p < q),
+        58 => cmp::<u32, 4>(x, y, |p, q| p < q),
+        59 => cmp::<i32, 4>(x, y, |p, q| p > q),
+        60 => cmp::<u32, 4>(x, y, |p, q| p > q),
+        61 => cmp::<i32, 4>(x, y, |p, q| p <= q),
+        62 => cmp::<u32, 4>(x, y, |p, q| p <= q),
+        63 => cmp::<i32, 4>(x, y, |p, q| p >= q),
+        64 => cmp::<u32, 4>(x, y, |p, q| p >= q),
+        78 => x & y,
+        79 => x & !y,
+        80 => x | y,
+        81 => x ^ y,
+        101 => narrow::<i16, i8, 8, 16>(x, y, |p| p.clamp(-128, 127) as i8),
+        102 => narrow::<i16, u8, 8, 16>(x, y, |p| p.clamp(0, 255) as u8),
+        110 => z::<u8, 16>(x, y, |p, q| p.wrapping_add(q)),
+        111 => z::<i8, 16>(x, y, |p, q| p.saturating_add(q)),
+        112 => z::<u8, 16>(x, y, |p, q| p.saturating_add(q)),
+        113 => z::<u8, 16>(x, y, |p, q| p.wrapping_sub(q)),
+        114 => z::<i8, 16>(x, y, |p, q| p.saturating_sub(q)),
+        115 => z::<u8, 16>(x, y, |p, q| p.saturating_sub(q)),
+        118 => z::<i8, 16>(x, y, |p, q| p.min(q)),
+        119 => z::<u8, 16>(x, y, |p, q| p.min(q)),
+        120 => z::<i8, 16>(x, y, |p, q| p.max(q)),
+        121 => z::<u8, 16>(x, y, |p, q| p.max(q)),
+        123 => z::<u8, 16>(x, y, |p, q| ((p as u16 + q as u16 + 1) >> 1) as u8),
+        130 => z::<i16, 8>(x, y, |p, q| ((p as i32 * q as i32 + 0x4000) >> 15).clamp(-32768, 32767) as i16),
+        133 => narrow::<i32, i16, 4, 8>(x, y, |p| p.clamp(-32768, 32767) as i16),
+        134 => narrow::<i32, u16, 4, 8>(x, y, |p| p.clamp(0, 65535) as u16),
+        142 => z::<u16, 8>(x, y, |p, q| p.wrapping_add(q)),
+        143 => z::<i16, 8>(x, y, |p, q| p.saturating_add(q)),
+        144 => z::<u16, 8>(x, y, |p, q| p.saturating_add(q)),
+        145 => z::<u16, 8>(x, y, |p, q| p.wrapping_sub(q)),
+        146 => z::<i16, 8>(x, y, |p, q| p.saturating_sub(q)),
+        147 => z::<u16, 8>(x, y, |p, q| p.saturating_sub(q)),
+        149 => z::<u16, 8>(x, y, |p, q| p.wrapping_mul(q)),
+        150 => z::<i16, 8>(x, y, |p, q| p.min(q)),
+        151 => z::<u16, 8>(x, y, |p, q| p.min(q)),
+        152 => z::<i16, 8>(x, y, |p, q| p.max(q)),
+        153 => z::<u16, 8>(x, y, |p, q| p.max(q)),
+        155 => z::<u16, 8>(x, y, |p, q| ((p as u32 + q as u32 + 1) >> 1) as u16),
+        156 => extmul::<i8, i16, 16, 8>(x, y, false, |p, q| p as i16 * q as i16),
+        157 => extmul::<i8, i16, 16, 8>(x, y, true, |p, q| p as i16 * q as i16),
+        158 => extmul::<u8, u16, 16, 8>(x, y, false, |p, q| p as u16 * q as u16),
+        159 => extmul::<u8, u16, 16, 8>(x, y, true, |p, q| p as u16 * q as u16),
+        174 => z::<u32, 4>(x, y, |p, q| p.wrapping_add(q)),
+        177 => z::<u32, 4>(x, y, |p, q| p.wrapping_sub(q)),
+        181 => z::<u32, 4>(x, y, |p, q| p.wrapping_mul(q)),
+        182 => z::<i32, 4>(x, y, |p, q| p.min(q)),
+        183 => z::<u32, 4>(x, y, |p, q| p.min(q)),
+        184 => z::<i32, 4>(x, y, |p, q| p.max(q)),
+        185 => z::<u32, 4>(x, y, |p, q| p.max(q)),
+        186 => {
+            let (p, q) = (split::<i16, 8>(x), split::<i16, 8>(y));
+            join::<i32, 4>(std::array::from_fn(|k| (p[2 * k] as i32 * q[2 * k] as i32).wrapping_add(p[2 * k + 1] as i32 * q[2 * k + 1] as i32)))
+        }
+        188 => extmul::<i16, i32, 8, 4>(x, y, false, |p, q| p as i32 * q as i32),
+        189 => extmul::<i16, i32, 8, 4>(x, y, true, |p, q| p as i32 * q as i32),
+        190 => extmul::<u16, u32, 8, 4>(x, y, false, |p, q| p as u32 * q as u32),
+        191 => extmul::<u16, u32, 8, 4>(x, y, true, |p, q| p as u32 * q as u32),
+        206 => z::<u64, 2>(x, y, |p, q| p.wrapping_add(q)),
+        209 => z::<u64, 2>(x, y, |p, q| p.wrapping_sub(q)),
+        213 => z::<u64, 2>(x, y, |p, q| p.wrapping_mul(q)),
+        228 => z::<f32, 4>(x, y, |p, q| p + q),
+        229 => z::<f32, 4>(x, y, |p, q| p - q),
+        230 => z::<f32, 4>(x, y, |p, q| p * q),
+        231 => z::<f32, 4>(x, y, |p, q| p / q),
+        _ => 0,
+    }
+}
+
+/// Operaciones de un v128 que dan un v128.
+#[inline(always)]
+pub(crate) fn un(op: u16, x: u128) -> u128 {
+    match op {
+        77 => !x,
+        96 => m1::<i8, 16>(x, |p| p.wrapping_abs()),
+        97 => m1::<i8, 16>(x, |p| p.wrapping_neg()),
+        98 => m1::<u8, 16>(x, |p| p.count_ones() as u8),
+        124 => pairs::<i8, i16, 16, 8>(x, |p, q| p as i16 + q as i16),
+        125 => pairs::<u8, u16, 16, 8>(x, |p, q| p as u16 + q as u16),
+        126 => pairs::<i16, i32, 8, 4>(x, |p, q| p as i32 + q as i32),
+        127 => pairs::<u16, u32, 8, 4>(x, |p, q| p as u32 + q as u32),
+        128 => m1::<i16, 8>(x, |p| p.wrapping_abs()),
+        129 => m1::<i16, 8>(x, |p| p.wrapping_neg()),
+        135 => widen::<i8, i16, 16, 8>(x, false, |p| p as i16),
+        136 => widen::<i8, i16, 16, 8>(x, true, |p| p as i16),
+        137 => widen::<u8, u16, 16, 8>(x, false, |p| p as u16),
+        138 => widen::<u8, u16, 16, 8>(x, true, |p| p as u16),
+        160 => m1::<i32, 4>(x, |p| p.wrapping_abs()),
+        161 => m1::<i32, 4>(x, |p| p.wrapping_neg()),
+        167 => widen::<i16, i32, 8, 4>(x, false, |p| p as i32),
+        168 => widen::<i16, i32, 8, 4>(x, true, |p| p as i32),
+        169 => widen::<u16, u32, 8, 4>(x, false, |p| p as u32),
+        170 => widen::<u16, u32, 8, 4>(x, true, |p| p as u32),
+        192 => m1::<i64, 2>(x, |p| p.wrapping_abs()),
+        193 => m1::<i64, 2>(x, |p| p.wrapping_neg()),
+        199 => widen::<i32, i64, 4, 2>(x, false, |p| p as i64),
+        200 => widen::<i32, i64, 4, 2>(x, true, |p| p as i64),
+        201 => widen::<u32, u64, 4, 2>(x, false, |p| p as u64),
+        202 => widen::<u32, u64, 4, 2>(x, true, |p| p as u64),
+        248 => join::<i32, 4>(split::<f32, 4>(x).map(|p| p as i32)),
+        249 => join::<u32, 4>(split::<f32, 4>(x).map(|p| p as u32)),
+        250 => join::<f32, 4>(split::<i32, 4>(x).map(|p| p as f32)),
+        251 => join::<f32, 4>(split::<u32, 4>(x).map(|p| p as f32)),
+        _ => 0,
+    }
+}
+
+/// Desplazamientos por carril: un v128 y la cuenta escalar.
+#[inline(always)]
+pub(crate) fn shift(op: u16, x: u128, sh: u32) -> u128 {
+    match op {
+        107 => m1::<u8, 16>(x, |p| p.wrapping_shl(sh & 7)),
+        108 => m1::<i8, 16>(x, |p| p.wrapping_shr(sh & 7)),
+        109 => m1::<u8, 16>(x, |p| p.wrapping_shr(sh & 7)),
+        139 => m1::<u16, 8>(x, |p| p.wrapping_shl(sh & 15)),
+        140 => m1::<i16, 8>(x, |p| p.wrapping_shr(sh & 15)),
+        141 => m1::<u16, 8>(x, |p| p.wrapping_shr(sh & 15)),
+        171 => m1::<u32, 4>(x, |p| p.wrapping_shl(sh & 31)),
+        172 => m1::<i32, 4>(x, |p| p.wrapping_shr(sh & 31)),
+        173 => m1::<u32, 4>(x, |p| p.wrapping_shr(sh & 31)),
+        203 => m1::<u64, 2>(x, |p| p.wrapping_shl(sh & 63)),
+        204 => m1::<i64, 2>(x, |p| p.wrapping_shr(sh & 63)),
+        205 => m1::<u64, 2>(x, |p| p.wrapping_shr(sh & 63)),
+        _ => 0,
+    }
+}
+
+/// `i8x16.shuffle`: bytes de `x` (0..16) o de `y` (16..32) segun `l`.
+#[inline(always)]
+pub(crate) fn shuffle(x: u128, y: u128, l: u128) -> u128 {
+    let l = l.to_le_bytes();
+    let mut t = [0u8; 32];
+    t[..16].copy_from_slice(&x.to_le_bytes());
+    t[16..].copy_from_slice(&y.to_le_bytes());
+    u128::from_le_bytes(std::array::from_fn(|i| t[l[i] as usize & 31]))
+}
+
+// ---------- `shuffle` con forma conocida ----------
+//
+// El traductor reconoce los patrones de carriles frecuentes y los cambia por una operacion propia
+// (`SHUF_UNPACK_LO`...: subopcodes internos por encima de los de 0xfd) con su parametro en `imm`; cada
+// una hace lo mismo que `shuffle` con esos carriles (`shuffle_lanes` da los carriles de cada una).
+
+/// Carriles bajos de `x` y de `y` intercalados; `imm`, el ancho del carril en bytes.
+pub(crate) const SHUF_UNPACK_LO: u16 = 0x200;
+/// Lo mismo con los carriles altos.
+pub(crate) const SHUF_UNPACK_HI: u16 = 0x201;
+/// Los carriles pares (o impares, `imm` & 0x100) de `x` y luego los de `y`; ancho en `imm` & 0xff.
+pub(crate) const SHUF_UNZIP: u16 = 0x202;
+/// Bytes `imm..imm+16` de `x` seguido de `y` (`alignr`).
+pub(crate) const SHUF_ALIGN: u16 = 0x203;
+/// Bytes de `x` girados: el byte `i` es el `(i + imm) % 16`.
+pub(crate) const SHUF_ROTATE: u16 = 0x204;
+/// Un carril de `x` repetido: ancho en `imm` & 0xff, carril en `imm >> 8`.
+pub(crate) const SHUF_BROADCAST: u16 = 0x205;
+
+/// Carriles de `shuffle` equivalentes a una operacion con forma conocida (para reconocerla y para
+/// las pruebas).
+pub(crate) fn shuffle_lanes(op: u16, imm: u32) -> Option<[u8; 16]> {
+    let w = (imm & 0xff) as usize;
+    let ok_w = matches!(w, 1 | 2 | 4 | 8);
+    Some(match op {
+        SHUF_UNPACK_LO | SHUF_UNPACK_HI if ok_w => {
+            let base = if op == SHUF_UNPACK_HI { 8 } else { 0 };
+            std::array::from_fn(|i| {
+                let (lane, byte) = (i / w, i % w);
+                let src = if lane % 2 == 0 { 0 } else { 16 };
+                (src + base + (lane / 2) * w + byte) as u8
+            })
+        }
+        SHUF_UNZIP if ok_w && w < 16 => {
+            let odd = (imm >> 8) & 1 != 0;
+            let per = 8 / w;
+            std::array::from_fn(|i| {
+                let (lane, byte) = (i / w, i % w);
+                let src = if lane < per { 0 } else { 16 };
+                let k = lane % per;
+                (src + (2 * k + odd as usize) * w + byte) as u8
+            })
+        }
+        SHUF_ALIGN if (1..16).contains(&imm) => std::array::from_fn(|i| (i + imm as usize) as u8),
+        SHUF_ROTATE if (1..16).contains(&imm) => std::array::from_fn(|i| ((i + imm as usize) % 16) as u8),
+        SHUF_BROADCAST if ok_w && ((imm >> 8) as usize) < 16 / w => {
+            let l = (imm >> 8) as usize;
+            std::array::from_fn(|i| (l * w + i % w) as u8)
+        }
+        _ => return None,
+    })
+}
+
+/// La operacion con forma conocida que hace estos carriles, si la hay.
+pub(crate) fn shuffle_kind(l: &[u8; 16]) -> Option<(u16, u32)> {
+    let mut cands: Vec<(u16, u32)> = Vec::new();
+    for w in [1u32, 2, 4, 8] {
+        cands.push((SHUF_UNPACK_LO, w));
+        cands.push((SHUF_UNPACK_HI, w));
+        cands.push((SHUF_UNZIP, w));
+        cands.push((SHUF_UNZIP, w | 0x100));
+        for lane in 0..16 / w {
+            cands.push((SHUF_BROADCAST, w | lane << 8));
+        }
+    }
+    for k in 1..16 {
+        cands.push((SHUF_ALIGN, k));
+        cands.push((SHUF_ROTATE, k));
+    }
+    cands.into_iter().find(|&(op, imm)| shuffle_lanes(op, imm).as_ref() == Some(l))
+}
+
+/// Las operaciones `SHUF_*` (en el despacho principal).
+#[inline(always)]
+pub(crate) fn shuffle_op(op: u16, x: u128, y: u128, imm: u32) -> u128 {
+    let w = imm & 0xff;
+    match (op, w) {
+        (SHUF_UNPACK_LO | SHUF_UNPACK_HI, 1) => unpack::<u8, 16>(x, y, op == SHUF_UNPACK_HI),
+        (SHUF_UNPACK_LO | SHUF_UNPACK_HI, 2) => unpack::<u16, 8>(x, y, op == SHUF_UNPACK_HI),
+        (SHUF_UNPACK_LO | SHUF_UNPACK_HI, 4) => unpack::<u32, 4>(x, y, op == SHUF_UNPACK_HI),
+        (SHUF_UNPACK_LO, _) => (x & u64::MAX as u128) | (y << 64),
+        (SHUF_UNPACK_HI, _) => (x >> 64) | (y >> 64 << 64),
+        (SHUF_UNZIP, 1) => unzip::<u8, 16>(x, y, imm & 0x100 != 0),
+        (SHUF_UNZIP, 2) => unzip::<u16, 8>(x, y, imm & 0x100 != 0),
+        (SHUF_UNZIP, 4) => unzip::<u32, 4>(x, y, imm & 0x100 != 0),
+        (SHUF_UNZIP, _) => {
+            if imm & 0x100 != 0 {
+                (x >> 64) | (y >> 64 << 64)
+            } else {
+                (x & u64::MAX as u128) | (y << 64)
+            }
+        }
+        (SHUF_ALIGN, _) => {
+            let k = (imm & 15) * 8;
+            if k == 0 { x } else { (x >> k) | (y << (128 - k)) }
+        }
+        (SHUF_ROTATE, _) => x.rotate_right((imm & 15) * 8),
+        (_, 1) => splat::<u8, 16>(split::<u8, 16>(x)[(imm >> 8) as usize & 15]),
+        (_, 2) => splat::<u16, 8>(split::<u16, 8>(x)[(imm >> 8) as usize & 7]),
+        (_, 4) => splat::<u32, 4>(split::<u32, 4>(x)[(imm >> 8) as usize & 3]),
+        _ => splat::<u64, 2>(split::<u64, 2>(x)[(imm >> 8) as usize & 1]),
+    }
+}
+
+#[inline(always)]
+fn unpack<T: Lane, const N: usize>(x: u128, y: u128, high: bool) -> u128 {
+    let (p, q) = (split::<T, N>(x), split::<T, N>(y));
+    let base = if high { N / 2 } else { 0 };
+    join::<T, N>(std::array::from_fn(|i| if i % 2 == 0 { p[base + i / 2] } else { q[base + i / 2] }))
+}
+
+#[inline(always)]
+fn unzip<T: Lane, const N: usize>(x: u128, y: u128, odd: bool) -> u128 {
+    let (p, q) = (split::<T, N>(x), split::<T, N>(y));
+    let o = odd as usize;
+    join::<T, N>(std::array::from_fn(|i| if i < N / 2 { p[2 * i + o] } else { q[2 * (i - N / 2) + o] }))
+}
+
+macro_rules! shuf_ops {
+    () => {
+        0x200..=0x205
+    };
+}
+
+/// `splat` de un escalar.
+#[inline(always)]
+pub(crate) fn splat_of(op: u16, s: u64) -> u128 {
+    match op {
+        15 => splat::<u8, 16>(s as u8),
+        16 => splat::<u16, 8>(s as u16),
+        17 | 19 => splat::<u32, 4>(s as u32),
+        _ => splat::<u64, 2>(s),
+    }
+}
+
+/// `extract_lane` (resultado escalar).
+#[inline(always)]
+pub(crate) fn extract(op: u16, x: u128, lane: u32) -> u64 {
+    match op {
+        21 => (x >> ((lane & 15) * 8)) as u8 as i8 as i32 as u32 as u64,
+        22 => (x >> ((lane & 15) * 8)) as u8 as u64,
+        24 => (x >> ((lane & 7) * 16)) as u16 as i16 as i32 as u32 as u64,
+        25 => (x >> ((lane & 7) * 16)) as u16 as u64,
+        27 | 31 => (x >> ((lane & 3) * 32)) as u32 as u64,
+        _ => (x >> ((lane & 1) * 64)) as u64,
+    }
+}
+
+/// `replace_lane`.
+#[inline(always)]
+pub(crate) fn replace(op: u16, x: u128, v: u64, lane: u32) -> u128 {
+    let (bits, n) = match op {
+        23 => (8, 15),
+        26 => (16, 7),
+        28 | 32 => (32, 3),
+        _ => (64, 1),
+    };
+    let s = (lane & n) * bits;
+    let m = (u128::MAX >> (128 - bits)) << s;
+    (x & !m) | (((v as u128) << s) & m)
+}
+
+macro_rules! splat_ops {
+    () => {
+        15..=20
+    };
+}
+macro_rules! extract_ops {
+    () => {
+        21 | 22 | 24 | 25 | 27 | 29 | 31 | 33
+    };
+}
+macro_rules! replace_ops {
+    () => {
+        23 | 26 | 28 | 30 | 32 | 34
+    };
+}
+
+macro_rules! bin_ops {
+    () => {
+        14 | 35
+            | 36
+            | 37
+            | 38
+            | 39
+            | 40
+            | 41
+            | 42
+            | 43
+            | 44
+            | 45
+            | 46
+            | 47
+            | 48
+            | 49
+            | 50
+            | 51
+            | 52
+            | 53
+            | 54
+            | 55
+            | 56
+            | 57
+            | 58
+            | 59
+            | 60
+            | 61
+            | 62
+            | 63
+            | 64
+            | 78
+            | 79
+            | 80
+            | 81
+            | 101
+            | 102
+            | 110
+            | 111
+            | 112
+            | 113
+            | 114
+            | 115
+            | 118
+            | 119
+            | 120
+            | 121
+            | 123
+            | 130
+            | 133
+            | 134
+            | 142
+            | 143
+            | 144
+            | 145
+            | 146
+            | 147
+            | 149
+            | 150
+            | 151
+            | 152
+            | 153
+            | 155
+            | 156
+            | 157
+            | 158
+            | 159
+            | 174
+            | 177
+            | 181
+            | 182
+            | 183
+            | 184
+            | 185
+            | 186
+            | 188
+            | 189
+            | 190
+            | 191
+            | 206
+            | 209
+            | 213
+            | 228
+            | 229
+            | 230
+            | 231
+    };
+}
+macro_rules! un_ops {
+    () => {
+        77 | 96
+            | 97
+            | 98
+            | 124
+            | 125
+            | 126
+            | 127
+            | 128
+            | 129
+            | 135
+            | 136
+            | 137
+            | 138
+            | 160
+            | 161
+            | 167
+            | 168
+            | 169
+            | 170
+            | 192
+            | 193
+            | 199
+            | 200
+            | 201
+            | 202
+            | 248
+            | 249
+            | 250
+            | 251
+    };
+}
+macro_rules! shift_ops {
+    () => {
+        107 | 108 | 109 | 139 | 140 | 141 | 171 | 172 | 173 | 203 | 204 | 205
+    };
+}
+pub(crate) use {bin_ops, extract_ops, replace_ops, shift_ops, shuf_ops, splat_ops, un_ops};
+
+/// Operacion SIMD sin memoria con los operandos en sus ranuras (`Ins::V`): los v128 se leen enteros
+/// antes de escribir `d`, que puede ser una de ellas.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fast(op: u16, r: &mut R, d: u16, a: u16, b: u16, c: u16, imm: u32, consts: &[u128]) -> Result<(), Trap> {
+    let x = rv(r, a);
+    let y = rv(r, b);
+    let sa = r[at(a, 0)];
+    let sb = r[at(b, 0)];
+    let sh = sb as u32;
+    let scalar = |r: &mut R, v: u64| r[at(d, 0)] = v;
+    let out: u128 = match op {
+        bin_ops!() => bin(op, x, y),
+        un_ops!() => un(op, x),
+        shift_ops!() => shift(op, x, sh),
+        12 => consts.get(imm as usize).copied().unwrap_or(0),
+        13 => shuffle(x, y, consts.get(imm as usize).copied().unwrap_or(0)),
+        shuf_ops!() => shuffle_op(op, x, y, imm),
+        splat_ops!() => splat_of(op, sa),
+        extract_ops!() => {
+            r[at(d, 0)] = extract(op, x, imm);
+            return Ok(());
+        }
+        replace_ops!() => replace(op, x, sb, imm),
+        65 => cmp::<f32, 4>(x, y, |p, q| p == q),
+        66 => cmp::<f32, 4>(x, y, |p, q| p != q),
+        67 => cmp::<f32, 4>(x, y, |p, q| p < q),
+        68 => cmp::<f32, 4>(x, y, |p, q| p > q),
+        69 => cmp::<f32, 4>(x, y, |p, q| p <= q),
+        70 => cmp::<f32, 4>(x, y, |p, q| p >= q),
+        82 => {
+            let m = rv(r, c);
+            (x & m) | (y & !m)
+        }
+        83 => {
+            scalar(r, (x != 0) as u64);
+            return Ok(());
+        }
+        99 | 131 | 163 | 195 | 100 | 132 | 164 | 196 => {
+            let v = match op {
+                99 => all_true::<u8, 16>(x),
+                131 => all_true::<u16, 8>(x),
+                163 => all_true::<u32, 4>(x),
+                195 => all_true::<u64, 2>(x),
+                100 => bitmask::<i8, 16>(x),
+                132 => bitmask::<i16, 8>(x),
+                164 => bitmask::<i32, 4>(x),
+                _ => bitmask::<i64, 2>(x),
+            };
+            scalar(r, v);
+            return Ok(());
+        }
+        214 => cmp::<i64, 2>(x, y, |p, q| p == q),
+        215 => cmp::<i64, 2>(x, y, |p, q| p != q),
+        216 => cmp::<i64, 2>(x, y, |p, q| p < q),
+        217 => cmp::<i64, 2>(x, y, |p, q| p > q),
+        218 => cmp::<i64, 2>(x, y, |p, q| p <= q),
+        219 => cmp::<i64, 2>(x, y, |p, q| p >= q),
+        232 => z::<f32, 4>(x, y, fmin32),
+        233 => z::<f32, 4>(x, y, fmax32),
+        240 => z::<f64, 2>(x, y, |p, q| p + q),
+        241 => z::<f64, 2>(x, y, |p, q| p - q),
+        242 => z::<f64, 2>(x, y, |p, q| p * q),
+        243 => z::<f64, 2>(x, y, |p, q| p / q),
+        _ => return slow(op, r, d, [a, b, c], imm, consts),
+    };
+    wv(r, d, out);
+    Ok(())
+}
+
+/// Resultado escalar (una ranura) en vez de v128.
+fn scalar_result(op: u16) -> bool {
+    matches!(op, 21 | 22 | 24 | 25 | 27 | 29 | 31 | 33 | 83 | 99 | 100 | 131 | 132 | 163 | 164 | 195 | 196)
+}
+
+/// Las demas: operandos a ranuras seguidas y `exec`.
+#[cold]
+#[inline(never)]
+fn slow(op: u16, r: &mut R, d: u16, src: [u16; 3], imm: u32, consts: &[u128]) -> Result<(), Trap> {
+    let mut t = [0u64; 6];
+    for (k, x) in src.into_iter().enumerate() {
+        t[2 * k] = r[at(x, 0)];
+        t[2 * k + 1] = r[at(x, 1)];
+    }
+    exec(op, &mut t, 0, imm, consts)?;
+    r[at(d, 0)] = t[0];
+    if !scalar_result(op) {
+        r[at(d, 1)] = t[1];
     }
     Ok(())
 }

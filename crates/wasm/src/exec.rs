@@ -5,6 +5,7 @@
 
 use crate::compile::{Code, HKind, NONE, Side};
 use crate::ins::{Cold, Ins};
+use crate::simd;
 use crate::store::{FUEL_CHECK, Frame, FuncInst, Host, MAX_FRAMES, MAX_STACK_SLOTS, Store, Trap, TrapKind, Val, slots};
 use crate::types;
 
@@ -1127,6 +1128,50 @@ impl Store {
                         continue 'outer;
                     }
                     Ins::Simd { op, base: b, imm } => crate::simd::exec(op, r, b as usize, imm, &code.consts)?,
+                    // Las operaciones v128 frecuentes, aqui mismo (llamar a una funcion cuesta mas
+                    // que la operacion); las demas, en `simd::fast`.
+                    Ins::V { op: op @ simd::bin_ops!(), d, a, b, .. } => {
+                        let v = simd::bin(op, simd::rv(r, a), simd::rv(r, b));
+                        simd::wv(r, d, v);
+                    }
+                    Ins::V { op: op @ simd::un_ops!(), d, a, .. } => {
+                        let v = simd::un(op, simd::rv(r, a));
+                        simd::wv(r, d, v);
+                    }
+                    Ins::V { op: op @ simd::shift_ops!(), d, a, b, .. } => {
+                        let v = simd::shift(op, simd::rv(r, a), r[ix(b as u32)] as u32);
+                        simd::wv(r, d, v);
+                    }
+                    Ins::V { op: 12, d, imm, .. } => simd::wv(r, d, code.consts.get(imm as usize).copied().unwrap_or(0)),
+                    Ins::V { op: 13, d, a, b, imm, .. } => {
+                        let v = simd::shuffle(simd::rv(r, a), simd::rv(r, b), code.consts.get(imm as usize).copied().unwrap_or(0));
+                        simd::wv(r, d, v);
+                    }
+                    Ins::V { op: op @ simd::shuf_ops!(), d, a, b, imm, .. } => {
+                        let v = simd::shuffle_op(op, simd::rv(r, a), simd::rv(r, b), imm);
+                        simd::wv(r, d, v);
+                    }
+                    Ins::V { op: op @ simd::splat_ops!(), d, a, .. } => simd::wv(r, d, simd::splat_of(op, r[ix(a as u32)])),
+                    Ins::V { op: op @ simd::extract_ops!(), d, a, imm, .. } => r[ix(d as u32)] = simd::extract(op, simd::rv(r, a), imm),
+                    Ins::V { op: op @ simd::replace_ops!(), d, a, b, imm, .. } => {
+                        let v = simd::replace(op, simd::rv(r, a), r[ix(b as u32)], imm);
+                        simd::wv(r, d, v);
+                    }
+                    Ins::V { op: 82, d, a, b, c, .. } => {
+                        let m = simd::rv(r, c);
+                        let v = (simd::rv(r, a) & m) | (simd::rv(r, b) & !m);
+                        simd::wv(r, d, v);
+                    }
+                    Ins::V { op, d, a, b, c, imm } => simd::fast(op, r, d, a, b, c, imm, &code.consts)?,
+                    Ins::V128Load(m) => {
+                        let v = u128::from_le_bytes(load!(r, heap, m, 16));
+                        r[ix(m.v)] = v as u64;
+                        r[ix(m.v.wrapping_add(1))] = (v >> 64) as u64;
+                    }
+                    Ins::V128Store(m) => {
+                        let v = r[ix(m.v)] as u128 | (r[ix(m.v.wrapping_add(1))] as u128) << 64;
+                        store!(r, heap, m, v.to_le_bytes());
+                    }
                     Ins::I32Eqz(u) => un!(r, u, u32, |a| a == 0),
                     Ins::I32Eq(x) => bin!(r, x, u32, |a, b| a == b),
                     Ins::I32Ne(x) => bin!(r, x, u32, |a, b| a != b),

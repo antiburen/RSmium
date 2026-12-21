@@ -491,6 +491,19 @@ pub(crate) enum Ins {
         base: u32,
         imm: u32,
     },
+    /// Subopcode de 0xfd sin memoria con sus operandos donde esten (`a`, `b`, `c`: un v128 ocupa dos
+    /// ranuras, un escalar una) y el resultado en `d`; `imm`, el carril o la constante (`consts`).
+    V {
+        op: u16,
+        d: u16,
+        a: u16,
+        b: u16,
+        c: u16,
+        imm: u32,
+    },
+    /// `v128.load` y `v128.store` de la memoria 0 de 32 bits.
+    V128Load(M),
+    V128Store(M),
     // ---------- numericas ----------
     I32Eqz(U),
     I32Eq(B),
@@ -767,7 +780,8 @@ impl Ins {
         | Ins::I32Load16UIdx { v, .. }
         | Ins::I32Add3 { d: v, .. }
         | Ins::I32AbsSign { d: v, .. }
-        | Ins::I32CopyAddI { d: v, .. } = self
+        | Ins::I32CopyAddI { d: v, .. }
+        | Ins::V { d: v, .. } = self
         {
             return match u16::try_from(d) {
                 Ok(d) => {
@@ -803,7 +817,7 @@ impl Ins {
             }
             I32ShlAdd { d, .. } | I32ShlAddI { d, .. } => Some(d),
             I32Load(m) | I64Load(m) | F32Load(m) | F64Load(m) | I32Load8S(m) | I32Load8U(m) | I32Load16S(m) | I32Load16U(m) | I64Load8S(m) | I64Load8U(m)
-            | I64Load16S(m) | I64Load16U(m) | I64Load32S(m) | I64Load32U(m) => Some(&mut m.v),
+            | I64Load16S(m) | I64Load16U(m) | I64Load32S(m) | I64Load32U(m) | V128Load(m) => Some(&mut m.v),
             I32Eqz(u) | I64Eqz(u) | I32Clz(u) | I32Ctz(u) | I32Popcnt(u) | I64Clz(u) | I64Ctz(u) | I64Popcnt(u) | F32Abs(u) | F32Neg(u) | F64Abs(u)
             | F64Neg(u) | I32WrapI64(u) | I64ExtendI32S(u) | I64ExtendI32U(u) | F32ConvertI32S(u) | F64ConvertI32S(u) | Reinterpret32(u) | I32Extend8S(u)
             | I32Extend16S(u) => Some(&mut u.d),
