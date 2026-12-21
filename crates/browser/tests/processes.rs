@@ -130,16 +130,23 @@ fn net() -> NetContext {
 }
 
 fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
-    let cfg = HostConfig {
+    processes_with(entry, env, |_| {})
+}
+
+fn processes_with(entry: &str, env: Vec<(OsString, OsString)>, tweak: impl FnOnce(&mut HostConfig)) -> Processes {
+    let mut cfg = HostConfig {
         launch_args: [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
         launch_env: env,
         ping_interval: Duration::from_millis(300),
         hang_timeout: Duration::from_secs(3),
+        // Un renderer que tarda en arrancar con la maquina cargada no deja de contestar.
+        freeze_timeout: Duration::from_secs(120),
         gpu: gpu_on(),
         // Nunca se abre un dispositivo de audio.
         media: rsmium::host::media::MediaConfig { null_audio: true, ..Default::default() },
         ..HostConfig::default()
     };
+    tweak(&mut cfg);
     Processes::new(cfg, fonts(), Arc::new(|| {}))
 }
 
@@ -390,16 +397,48 @@ fn hostile_main() -> ! {
         // si) ni al cambiar de documento.
         // Confirma que se ha congelado y luego abre medios o los pone a sonar (el motor nunca lo
         // hace en una pagina congelada).
-        "audio_tras_congelar" | "mse_tras_congelar" | "play_tras_congelar" => {
+        "audio_tras_congelar" | "mse_tras_congelar" | "play_tras_congelar" | "audio_sin_play" | "mse_sin_play" | "marco_tras_congelar" => {
             while let Ok(b) = chan.recv() {
                 match ToRenderer::decode(&b) {
                     Ok(ToRenderer::Freeze { .. }) => {
                         send(&ToBrowser::Frozen { page, doc, ok: true });
                         let _ = match scenario.as_str() {
-                            "audio_tras_congelar" => send(&ToBrowser::AudioOpen { page, doc, player: 7, sample_rate: 48_000 }),
-                            "mse_tras_congelar" => send(&ToBrowser::MediaOpenMse { page, doc, player: 7 }),
+                            "audio_tras_congelar" | "audio_sin_play" => send(&ToBrowser::AudioOpen { page, doc, player: 7, sample_rate: 48_000 }),
+                            "mse_tras_congelar" | "mse_sin_play" => send(&ToBrowser::MediaOpenMse { page, doc, player: 7 }),
+                            "marco_tras_congelar" => send(&frame_navigate(page, doc)),
                             _ => true,
                         };
+                        if !scenario.ends_with("sin_play") && scenario != "marco_tras_congelar" {
+                            send(&ToBrowser::MediaCommand { page, player: 7, command: rsm_protocol::MediaCommand::Play {} });
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        // No contesta a la orden de congelarse, y abre medios y marcos.
+        "sin_contestar" => {
+            while let Ok(b) = chan.recv() {
+                match ToRenderer::decode(&b) {
+                    Ok(ToRenderer::Freeze { .. }) => {
+                        send(&ToBrowser::AudioOpen { page, doc, player: 7, sample_rate: 48_000 });
+                        send(&ToBrowser::MediaCommand { page, player: 7, command: rsm_protocol::MediaCommand::Play {} });
+                        send(&frame_navigate(page, doc));
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        // La orden de descongelarse llega antes de que conteste a la de congelarse: lo que abra
+        // despues es de una pagina normal.
+        "descongelar_en_vuelo" => {
+            while let Ok(b) = chan.recv() {
+                match ToRenderer::decode(&b) {
+                    Ok(ToRenderer::Thaw { .. }) => {
+                        send(&ToBrowser::Frozen { page, doc, ok: true });
+                        send(&ToBrowser::AudioOpen { page, doc, player: 7, sample_rate: 48_000 });
                         send(&ToBrowser::MediaCommand { page, player: 7, command: rsm_protocol::MediaCommand::Play {} });
                     }
                     Ok(_) => {}
@@ -843,13 +882,65 @@ fn audio_outputs_do_not_outlive_freezing_or_navigation() {
     assert_eq!(p.media.audio_outputs(page), 0);
 }
 
-/// Una pagina congelada (confirmado por su renderer) que abre medios o los pone a sonar es de un
-/// renderer comprometido: sonaria en la cache, sin indicador ni silencio de pestana.
+/// Un marco nuevo (el renderer de la pagina lo pide) en el `frame` 7.
+fn frame_navigate(page: u32, doc: u64) -> ToBrowser {
+    ToBrowser::FrameNavigate {
+        page,
+        doc,
+        frame: 7,
+        url: "about:blank".into(),
+        srcdoc: None,
+        name: String::new(),
+        sandbox: 0,
+        referrer_policy: ReferrerPolicy::Default,
+        replace: true,
+        look: Default::default(),
+    }
+}
+
+/// Un renderer que no contesta a la orden de congelarse no abre medios ni marcos mientras tanto
+/// (sin expulsarlo: uno legitimo pudo enviarlo antes de recibirla), y la pagina no se congela.
+#[test]
+fn a_page_that_never_answers_freeze_opens_nothing() {
+    let (port, _) = server();
+    let net = net();
+    let cfg = |c: &mut HostConfig| c.freeze_timeout = Duration::from_millis(500);
+    let mut p = processes_with("hostile_child_entry", vec![("RSM_HOSTIL".into(), "sin_contestar".into())], cfg);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
+    p.freeze(page);
+    let evs = pump_until(&mut p, Duration::from_secs(30), |e| matches!(e, PageEvent::Frozen { .. }));
+    assert!(evs.iter().any(|e| matches!(e, PageEvent::Frozen { ok: false, page: pg } if *pg == page)), "{evs:?}");
+    assert_eq!(p.media.audio_outputs(page), 0);
+    assert!(!p.has_frames(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Descongelada antes de que llegue la respuesta: la respuesta no la deja congelada, y lo que
+/// abra despues vale.
+#[test]
+fn thawing_with_the_answer_in_flight_leaves_the_page_normal() {
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "descongelar_en_vuelo".into())]);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
+    p.freeze(page);
+    p.thaw(page);
+    let end = Instant::now() + Duration::from_secs(30);
+    while p.media.audio_outputs(page) != 1 && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(50), |_| false);
+    }
+    assert_eq!(p.media.audio_outputs(page), 1);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Una pagina congelada (confirmado por su renderer) que abre medios (aunque no los ponga a
+/// sonar), los pone a sonar o crea marcos es de un renderer comprometido: sonaria en la cache,
+/// sin indicador ni silencio de pestana.
 #[test]
 fn media_on_a_frozen_page_is_a_violation() {
     let (port, _) = server();
     let net = net();
-    for scenario in ["audio_tras_congelar", "mse_tras_congelar", "play_tras_congelar"] {
+    for scenario in ["audio_tras_congelar", "mse_tras_congelar", "play_tras_congelar", "audio_sin_play", "mse_sin_play", "marco_tras_congelar"] {
         let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), scenario.into())]);
         let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
         p.freeze(page);
@@ -859,7 +950,8 @@ fn media_on_a_frozen_page_is_a_violation() {
         while p.violations.is_empty() && Instant::now() < end {
             pump_until(&mut p, Duration::from_millis(50), |_| false);
         }
-        assert_eq!(p.violations, [format!("medios en la pagina congelada {page}")], "{scenario}");
+        let what = if scenario.starts_with("marco") { "marcos" } else { "medios" };
+        assert_eq!(p.violations, [format!("{what} en la pagina congelada {page}")], "{scenario}");
         assert_eq!(p.media.audio_outputs(page), 0, "{scenario}");
     }
 }

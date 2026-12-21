@@ -54,6 +54,9 @@ pub struct HostConfig {
     pub ping_interval: Duration,
     /// Sin respuesta a un ping durante este tiempo: la pagina no responde.
     pub hang_timeout: Duration,
+    /// Sin respuesta a la orden de congelarse durante este tiempo, la pagina no se congela (y el
+    /// navegador la cierra, como cuando el renderer dice que no).
+    pub freeze_timeout: Duration,
     /// Mensajes recibidos y aun no procesados por renderer antes de considerarlo inundacion.
     pub max_pending: usize,
     /// Mensajes que un renderer puede enviar de golpe.
@@ -88,6 +91,7 @@ impl Default for HostConfig {
             soft_memory_limit: 1536 << 20,
             ping_interval: Duration::from_secs(2),
             hang_timeout: Duration::from_secs(8),
+            freeze_timeout: Duration::from_secs(30),
             max_pending: 4096,
             message_burst: 20_000,
             message_rate: 2_000,
@@ -439,9 +443,10 @@ struct PageState {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Frozen {
     No,
-    /// Pedido: lo que el renderer envie antes de recibir la orden aun vale (y se cierra con la
-    /// respuesta).
-    Asked,
+    /// Pedido (en ese momento): lo que abriria medios o marcos no se atiende, por si el renderer
+    /// no llega a contestar; uno legitimo que lo enviase antes de recibir la orden no pierde nada,
+    /// porque la pagina acaba congelada (y sus medios cerrados) o cerrada.
+    Asked(Instant),
     /// Confirmado por el renderer.
     Yes,
 }
@@ -961,7 +966,7 @@ impl Processes {
         // El motor no congela con medios abiertos, pero el renderer no es de fiar.
         self.media.close_page(page);
         if let Some(p) = self.pages.get_mut(&page) {
-            p.frozen = Frozen::Asked;
+            p.frozen = Frozen::Asked(Instant::now());
         }
         self.set_visible(page, false);
         self.send_page(page, ToRenderer::Freeze { page });
@@ -1254,6 +1259,20 @@ impl Processes {
             }
             self.emit_hung(id, hung, out);
         }
+        // Una pagina que no contesta a la orden de congelarse no se queda en la cache.
+        let unanswered: Vec<PageId> = self
+            .pages
+            .iter()
+            .filter(|(_, p)| matches!(p.frozen, Frozen::Asked(t) if now.duration_since(t) > self.cfg.freeze_timeout))
+            .map(|(&id, _)| id)
+            .collect();
+        for page in unanswered {
+            if let Some(p) = self.pages.get_mut(&page) {
+                // Sigue sin poder abrir medios hasta que el navegador la cierre.
+                p.frozen = Frozen::Yes;
+            }
+            out.push(PageEvent::Frozen { page, ok: false });
+        }
         if now.duration_since(self.last_memory_check) >= Duration::from_secs(2) {
             self.last_memory_check = now;
             self.media.housekeeping(now);
@@ -1461,16 +1480,22 @@ impl Processes {
             p.retired = None;
         }
         let Some(p) = self.pages.get(&page) else { return };
-        // Congelada, el motor no abre medios ni los pone a sonar: sonarian sin indicador ni
-        // silencio de pestana.
-        if p.frozen == Frozen::Yes
-            && matches!(
-                m,
-                B::AudioOpen { .. } | B::MediaOpen { .. } | B::MediaOpenMse { .. } | B::MediaCommand { command: rsm_protocol::MediaCommand::Play {}, .. }
-            )
-        {
-            return self.violation(host_id, format!("medios en la pagina congelada {page}"), out);
+        // Congelada, el motor no abre medios ni los pone a sonar (sonarian sin indicador ni
+        // silencio de pestana), ni crea marcos: las paginas con marcos no se congelan, y uno creado
+        // despues seria una pagina sin congelar dentro de la cache.
+        let frozen = p.frozen;
+        let media = matches!(
+            m,
+            B::AudioOpen { .. } | B::MediaOpen { .. } | B::MediaOpenMse { .. } | B::MediaCommand { command: rsm_protocol::MediaCommand::Play {}, .. }
+        );
+        let frames = matches!(m, B::FrameNavigate { .. } | B::NavigateFrame { .. });
+        match frozen {
+            Frozen::Yes if media => return self.violation(host_id, format!("medios en la pagina congelada {page}"), out),
+            Frozen::Yes if frames => return self.violation(host_id, format!("marcos en la pagina congelada {page}"), out),
+            Frozen::Asked(_) if media || frames => return,
+            _ => {}
         }
+        let Some(p) = self.pages.get(&page) else { return };
         // Si la pagina es un marco, la interfaz solo oye hablar de su pestana (`top`), y lo
         // que es de la pestana entera (titulo, icono, busqueda) no sale de el.
         let framed = p.tree.link.is_some();
@@ -1866,7 +1891,7 @@ impl Processes {
                     self.media.close_page(page);
                 }
                 if let Some(p) = self.pages.get_mut(&page)
-                    && p.frozen == Frozen::Asked
+                    && matches!(p.frozen, Frozen::Asked(_))
                 {
                     p.frozen = if ok { Frozen::Yes } else { Frozen::No };
                 }

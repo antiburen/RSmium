@@ -254,6 +254,10 @@ Window:: fn set_title(&self, title: &str)
 Window:: fn show(&self, activate: bool)
 Window:: fn simulate_mouse_move(&self, x: i32, y: i32)
 Window:: fn state(&self) -> SizeState
+alloc: fn live() -> usize
+alloc: fn peak() -> usize
+alloc: fn reset_peak()
+alloc: struct Counting
 crypto: HashAlg::Md5
 crypto: HashAlg::Sha1
 crypto: HashAlg::Sha256
@@ -786,6 +790,7 @@ media::stream: ByteSource: fn read_ready(&self, pos: u64, buf: &mut [u8]) -> Opt
 media::stream: ByteSource: fn seekable(&self) -> bool
 media::stream: trait ByteSource: Send + Sync + 'static
 media::writer: struct MediaWriter
+mod alloc
 mod crypto
 mod crypto::keys
 mod gpu
@@ -952,6 +957,7 @@ tls: enum TlsVersion
 tls: struct CertificateInfo
 tls: struct ConnectionInfo
 tls: struct TlsStream<S>
+unsafe impl GlobalAlloc for Counting
 unsafe impl Send for Hasher
 unsafe impl Send for SharedMemory
 unsafe impl Sync for SharedMemory

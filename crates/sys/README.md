@@ -17,6 +17,8 @@ Ninguna (solo `std`). Es la base: no puede depender de otro crate del workspace.
   CPU, la macro `simd_fn!` (cuerpo en codigo seguro) y cargas y almacenes desde referencias.
 - `media`: decodificacion por Media Foundation y salida de audio por WASAPI.
 - `system`, `time`: datos del sistema y relojes.
+- `alloc`: asignador que cuenta la memoria viva y su maximo, para medir en binarios de pruebas lo que
+  ocupa algo de verdad.
 
 ## Invariantes de seguridad
 - Cada bloque `unsafe` lleva `// SAFETY:` y queda detras de una funcion segura: ningun llamante

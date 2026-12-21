@@ -808,6 +808,32 @@ fn compressed_decodes_are_limited() {
     assert_eq!(js(&mut w, "r"), "EncodingError");
 }
 
+/// Si la memoria de la pagina se llena con una decodificacion a medias, la decodificacion falla
+/// al no caber lo siguiente (el margen se mira en cada paso, no solo al empezar).
+#[test]
+fn compressed_decoding_fails_when_the_cap_fills_midway() {
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        &format!(
+            "{HEX_JS} var c = new OfflineAudioContext(1, 128, 48000), r = null;
+             c.decodeAudioData(hex('{}')).then(b => {{ r = 'ok ' + b.length; }}, e => {{ r = e.name; }}); 0",
+            ogg_opus_hex(2000, 7)
+        ),
+    );
+    for _ in 0..4 {
+        if w.run_tasks(1) == 0 {
+            let t = w.next_wakeup().expect("algo pendiente");
+            sh.now.set(t.max(sh.now.get()));
+        }
+    }
+    assert_eq!(js(&mut w, "r"), "null");
+    // Se llena lo que queda.
+    js(&mut w, "try { for (;;) c.createDelay(0.1); } catch (e) {} 0");
+    run_until(&mut w, &sh, "r !== null");
+    assert_eq!(js(&mut w, "r"), "EncodingError");
+}
+
 /// Lo que va decodificado de audio comprimido cuenta en la memoria propia de la pagina mientras
 /// se decodifica (no solo al acabar), y como mucho `MAX_DECODE_JOBS` decodificaciones van a la vez.
 #[test]

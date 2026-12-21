@@ -256,6 +256,35 @@ struct ClusterState {
     end: Option<u64>,
 }
 
+/// Lo que da [`Demuxer::next_within`].
+#[derive(Debug)]
+pub enum Next {
+    Frame(Frame),
+    /// Se acabo el trabajo del paso sin llegar a un fotograma.
+    Pending,
+    End,
+}
+
+/// Trabajo que cuenta [`Demuxer::next_within`] por cada elemento recorrido.
+const ELEMENT_WORK: usize = 16;
+
+/// Una fuente que cuenta los bytes leidos.
+struct Counted<'a> {
+    inner: &'a dyn Source,
+    read: std::cell::Cell<usize>,
+}
+
+impl Source for Counted<'_> {
+    fn len(&self) -> Option<u64> {
+        self.inner.len()
+    }
+    fn read_at(&self, pos: u64, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read_at(pos, buf)?;
+        self.read.set(self.read.get().saturating_add(n));
+        Ok(n)
+    }
+}
+
 pub struct Demuxer {
     pub tracks: Vec<Track>,
     /// Nanosegundos por unidad de tiempo de los bloques.
@@ -771,6 +800,31 @@ impl Demuxer {
         }
     }
 
+    /// Como [`Demuxer::next`], pero haciendo como mucho unas `budget` unidades de trabajo (16 por
+    /// elemento recorrido mas los bytes leidos): `Pending` si se acaba antes de llegar a un
+    /// fotograma, para que quien llama reparta el trabajo (64 MiB de elementos `Void` vacios son
+    /// 32 millones de elementos). Da tambien el trabajo hecho.
+    pub fn next_within(&mut self, src: &dyn Source, budget: usize) -> (Res<Next>, usize) {
+        let counted = Counted { inner: src, read: std::cell::Cell::new(0) };
+        let mut work = 0usize;
+        loop {
+            if let Some(f) = self.queue.pop_front() {
+                return (Ok(Next::Frame(f)), work);
+            }
+            if self.ended {
+                return (Ok(Next::End), work);
+            }
+            if work >= budget {
+                return (Ok(Next::Pending), work);
+            }
+            let r = self.step(&counted);
+            work = work.saturating_add(ELEMENT_WORK).saturating_add(counted.read.replace(0));
+            if let Err(e) = r {
+                return (Err(e), work);
+            }
+        }
+    }
+
     /// Avanza un elemento; puede dejar fotogramas en la cola.
     fn step(&mut self, src: &dyn Source) -> Res<()> {
         let pos = self.pos;
@@ -1097,6 +1151,38 @@ mod tests {
         );
         assert_eq!(frames[3].duration_ns, Some(20_000_000));
         assert_eq!(frames[3].discard_padding_ns, 256);
+    }
+
+    #[test]
+    fn bounded_reads_split_long_runs_of_elements() {
+        // Un cluster con miles de `Void` vacios (2 bytes cada uno) antes de su bloque.
+        let voids: Vec<u8> = (0..20_000).flat_map(|_| [0xEC, 0x80]).collect();
+        let cluster = el(ID_CLUSTER, &cat(&[uel(ID_TIMESTAMP, 0), voids, simple(2, 0, true, 0, b"aud0")]));
+        let info = el(ID_INFO, &uel(ID_TIMESTAMP_SCALE, 1_000_000));
+        let file = cat(&[ebml_header(), el(ID_SEGMENT, &cat(&[info, tracks(), cluster]))]);
+        let mut d = Demuxer::open(&file).unwrap();
+        let (mut pending, mut total) = (0, 0);
+        loop {
+            let (r, work) = d.next_within(&file, 1000);
+            // Como mucho un elemento de mas sobre el presupuesto.
+            assert!(work < 1000 + 64, "{work}");
+            total += work;
+            match r.unwrap() {
+                Next::Pending => pending += 1,
+                Next::Frame(f) => {
+                    assert_eq!(f.data, b"aud0");
+                    break;
+                }
+                Next::End => panic!("sin bloque"),
+            }
+        }
+        // 20 000 elementos de 16 de trabajo y sus cabeceras leidas.
+        assert!(total >= 20_000 * 16, "{total}");
+        assert!(pending >= 20_000 * 16 / 1000, "{pending}");
+        assert!(matches!(d.next_within(&file, 1000).0, Ok(Next::End)));
+        // Y da lo mismo que `next`.
+        let (_, frames) = all(&file).unwrap();
+        assert_eq!(frames.len(), 1);
     }
 
     #[test]

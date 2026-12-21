@@ -51,9 +51,11 @@
   (PCM de 8, 16, 24 y 32 bits y coma flotante de 32 y 64) y Opus en WebM/Matroska y en Ogg, con
   decodificadores propios (`rsm-codecs`, demultiplexores `rsm-media::webm` y `rsm-media::ogg`),
   remuestreado a la frecuencia del contexto. Opus: la primera pista de audio; sin las muestras de
-  relleno del principio (`CodecDelay` de WebM o, si no hay, el `pre-skip` de `OpusHead`) ni las del
-  final (`DiscardPadding` de WebM, posicion de granulo de la pagina final de Ogg); hasta 8 canales,
-  los de la familia 1 en el orden de Web Audio (L, R, C, LFE, traseros, laterales). Un paquete o un
+  relleno del principio (en WebM, como Chrome, el mayor entre `CodecDelay` redondeado a la unidad de
+  tiempo del archivo, 6,5 ms con la de 1 ms son 7 ms, y el `pre-skip` de `OpusHead`; en Ogg, el
+  `pre-skip`) ni las del final (`DiscardPadding` de WebM, posicion de granulo de la pagina final de
+  Ogg); hasta 8 canales, los de la familia 1 en el orden de Web Audio (L, R, C, LFE, traseros,
+  laterales), y no mas flujos que canales (ningun archivo real los tiene; cada flujo cuesta su estado). Un paquete o un
   trozo de contenedor que no se puede leer acaba la decodificacion con lo que haya (sin nada,
   `EncodingError`). En Ogg, las paginas con CRC mal se saltan y un paquete que pierde un trozo se
   descarta; no se recorta el principio por la posicion de granulo de la primera pagina (flujos que
@@ -85,8 +87,10 @@
   entera, como en Chrome ocupa su hilo de audio. Un retraso de
   hasta 2 s se recupera en las tareas siguientes; uno mayor queda como hueco. Sin conexion, trozos
   de 32 768 tramas con el mismo presupuesto. Se cuenta trabajo y no tiempo: no depende de la
-  maquina. `decodeAudioData` decodifica el audio comprimido por pasos de 2^17 muestras decodificadas
-  mas bytes leidos (unos 10 ms de Opus estereo) y remuestrea por pasos de 2^20 muestras de entrada
+  maquina. `decodeAudioData` decodifica el audio comprimido por pasos de 2^17 unidades: muestras de
+  salida y de cada canal de cada flujo decodificado, bytes leidos, bytes comprobados con el CRC de
+  Ogg (tambien los de paginas falsas) y elementos de WebM recorridos (unos 3 ms de media de Opus
+  estereo, 6 ms de ocho flujos acoplados) y remuestrea por pasos de 2^20 muestras de entrada
   (con el nucleo en tabla), cada uno en su tarea. Lo decodificado crece (doblando, o lo justo si no
   cabe) solo dentro de la memoria propia de la pagina, con el estado de los decodificadores. Pendiente: calcular fuera del
   hilo de la pagina (con el anillo del mezclador).

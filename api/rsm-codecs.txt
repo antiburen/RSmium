@@ -5,6 +5,7 @@ Decoder:: fn set_threads(&mut self, n: usize)
 Frame:: fn new(width: usize, height: usize, ss_x: usize, ss_y: usize) -> Frame
 Frame:: fn rows(&self, plane: usize) -> impl Iterator<Item = &[u8]>
 Head:: fn parse(d: &[u8]) -> Option<Head>
+MultiDecoder:: fn bytes_for(head: &Head) -> usize
 MultiDecoder:: fn channels(&self) -> usize
 MultiDecoder:: fn decode(&mut self, packet: &[u8], pcm: &mut [f32]) -> Result<usize, Error>
 MultiDecoder:: fn head(&self) -> &Head

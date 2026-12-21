@@ -159,6 +159,7 @@ host: GoneReason::LaunchFailed(String)
 host: GoneReason::OutOfMemory
 host: GoneReason::UserKilled
 host: HostConfig.autofill_loopback_http: bool
+host: HostConfig.freeze_timeout: Duration
 host: HostConfig.gpu: gpu::GpuConfig
 host: HostConfig.hang_timeout: Duration
 host: HostConfig.launch_args: Vec<OsString>

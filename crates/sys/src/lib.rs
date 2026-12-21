@@ -1,4 +1,5 @@
 //! Unico crate con unsafe: FFI propia a Win32 tras APIs seguras
+pub mod alloc;
 pub mod crypto;
 pub mod gpu;
 pub mod ipc;

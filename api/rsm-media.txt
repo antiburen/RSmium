@@ -48,6 +48,7 @@ Decoder:: fn flush(&mut self)
 Decoder:: fn new() -> Self
 Decoder:: fn surfaces(&self) -> u8
 Demuxer:: fn next(&mut self, src: &dyn Source) -> Res<Option<Frame>>
+Demuxer:: fn next_within(&mut self, src: &dyn Source, budget: usize) -> (Res<Next>, usize)
 Demuxer:: fn open(src: &dyn Source) -> Res<Demuxer>
 Demuxer:: fn seek(&mut self, src: &dyn Source, time_ns: i64) -> Res<()>
 Demuxer:: fn track(&self, number: u64) -> Option<&Track>
@@ -106,6 +107,7 @@ Parser:: fn reset(&mut self)
 Reader:: fn next(&mut self, data: &[u8]) -> Event
 Reader:: fn open(data: &[u8], accept: impl Fn(&[u8]) -> bool) -> Option<Reader>
 Reader:: fn position(&self) -> usize
+Reader:: fn work(&self) -> usize
 Refusal:: fn message(self) -> &'static str
 Refusal:: fn name(self) -> &'static str
 Resampler:: fn process(&mut self, input: &[f32], rate: f64, out: &mut Vec<f32>, max_out: usize) -> usize
@@ -554,6 +556,9 @@ webm: Frame.duration_ns: Option<u64>
 webm: Frame.keyframe: bool
 webm: Frame.time_ns: i64
 webm: Frame.track: u64
+webm: Next::End
+webm: Next::Frame(Frame)
+webm: Next::Pending
 webm: Source: fn len(&self) -> Option<u64>
 webm: Source: fn read_at(&self, pos: u64, buf: &mut [u8]) -> io::Result<usize>
 webm: Track.bit_depth: u32
@@ -586,6 +591,7 @@ webm: const MAX_HEADER_ELEMENT: u64
 webm: const MAX_TRACKS: usize
 webm: enum Codec
 webm: enum Error
+webm: enum Next
 webm: enum TrackKind
 webm: struct Demuxer
 webm: struct Frame

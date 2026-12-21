@@ -83,8 +83,10 @@ pub fn page_crc(page: &[u8]) -> u32 {
     crc(&[&page[..22], &[0; 4], &page[26..]])
 }
 
-/// La pagina que empieza en `pos`, si es una pagina valida entera.
-fn page_at(data: &[u8], pos: usize) -> Option<Page> {
+/// La pagina que empieza en `pos`, si es una pagina valida entera. Suma a `work` los bytes que
+/// mira (el CRC de una candidata recorre todo su cuerpo, aunque luego no valga).
+fn page_at(data: &[u8], pos: usize, work: &mut usize) -> Option<Page> {
+    *work += HEADER;
     let h = data.get(pos..pos.checked_add(HEADER)?)?;
     if &h[..4] != b"OggS" || h[4] != 0 {
         return None;
@@ -94,6 +96,7 @@ fn page_at(data: &[u8], pos: usize) -> Option<Page> {
     let body_len: usize = data.get(lacing.clone())?.iter().map(|&b| usize::from(b)).sum();
     let body = lacing.end..lacing.end + body_len;
     data.get(body.clone())?;
+    *work += body.end - pos - HEADER;
     let stored = u32::from_le_bytes(h[22..26].try_into().ok()?);
     if crc(&[&h[..22], &[0; 4], &data[pos + 26..body.end]]) != stored {
         return None;
@@ -118,6 +121,8 @@ pub struct Reader {
     serial: u32,
     pos: usize,
     partial: Vec<u8>,
+    /// Bytes mirados hasta ahora (recorridos, buscados y comprobados con el CRC).
+    work: usize,
     /// El paquete a medias perdio su principio (pagina perdida o danada): se descarta.
     broken: bool,
     queue: VecDeque<Packet>,
@@ -132,7 +137,7 @@ impl Reader {
     pub fn open(data: &[u8], accept: impl Fn(&[u8]) -> bool) -> Option<Reader> {
         let mut pos = 0;
         for _ in 0..MAX_STREAMS {
-            let p = page_at(data, pos)?;
+            let p = page_at(data, pos, &mut 0)?;
             if p.flags & FLAG_BOS == 0 {
                 return None;
             }
@@ -142,7 +147,7 @@ impl Reader {
             if let Some(n) = first
                 && accept(&data[p.body.start..p.body.start + n])
             {
-                return Some(Reader { serial: p.serial, pos, partial: Vec::new(), broken: false, queue: VecDeque::new(), ended: false, seq: None });
+                return Some(Reader { serial: p.serial, pos, work: 0, partial: Vec::new(), broken: false, queue: VecDeque::new(), ended: false, seq: None });
             }
             pos = p.body.end;
         }
@@ -154,6 +159,12 @@ impl Reader {
         self.pos
     }
 
+    /// Trabajo hecho hasta ahora, en bytes mirados: lo que se reparte entre pasos (la posicion no
+    /// basta, porque comprobar una pagina falsa no avanza casi nada).
+    pub fn work(&self) -> usize {
+        self.work
+    }
+
     /// Siguiente paquete del flujo; avanza como mucho una pagina por llamada.
     pub fn next(&mut self, data: &[u8]) -> Event {
         if let Some(p) = self.queue.pop_front() {
@@ -162,15 +173,17 @@ impl Reader {
         if self.ended {
             return Event::End;
         }
-        let Some(page) = page_at(data, self.pos) else {
+        let Some(page) = page_at(data, self.pos, &mut self.work) else {
             // No hay pagina valida aqui: la siguiente que empiece por `OggS`, o el final.
             match find_capture(data, self.pos + 1) {
                 Some(next) => {
+                    self.work += next - self.pos;
                     self.pos = next;
                     return Event::Progress;
                 }
                 None => {
                     self.ended = true;
+                    self.work += data.len().saturating_sub(self.pos);
                     self.pos = data.len();
                     return Event::End;
                 }
@@ -334,6 +347,62 @@ mod tests {
         write_page(&mut g, 1, 2, 0, 0, b"bien");
         let p = read_all(&g, |h| h == b"H").unwrap();
         assert_eq!(p.iter().map(|p| p.data.as_slice()).collect::<Vec<_>>(), [b"H".as_slice(), b"bien"]);
+    }
+
+    /// Pagina con un paquete que sigue en la siguiente (sin el segmento de cierre).
+    fn open_page(serial: u32, seq: u32, flags: u8, data: &[u8]) -> Vec<u8> {
+        let mut a = Vec::new();
+        write_page(&mut a, serial, seq, flags, -1, data);
+        let segs = usize::from(a[26]);
+        a.remove(27 + segs - 1);
+        a[26] -= 1;
+        let c = page_crc(&a);
+        a[22..26].copy_from_slice(&c.to_le_bytes());
+        a
+    }
+
+    #[test]
+    fn a_jump_in_page_numbers_drops_the_packet_it_cuts() {
+        let pkt: Vec<u8> = (0..600).map(|i| (i * 3) as u8).collect();
+        let build = |first: u32, second: u32| {
+            let mut f = Vec::new();
+            write_page(&mut f, 1, first.wrapping_sub(1), BOS, 0, b"H");
+            f.extend(open_page(1, first, 0, &pkt[..510]));
+            write_page(&mut f, 1, second, CONTINUED, 7, &pkt[510..]);
+            write_page(&mut f, 1, second.wrapping_add(1), 0, 8, b"fin");
+            read_all(&f, |h| h == b"H").unwrap()
+        };
+        // Seguidas (tambien al dar la vuelta el contador): el paquete se junta.
+        for (a, b) in [(1, 2), (u32::MAX, 0)] {
+            let p = build(a, b);
+            assert_eq!(p.len(), 3, "{a} {b}");
+            assert_eq!(p[1].data, pkt);
+        }
+        // Falta una pagina en medio: el paquete cortado no sale, el siguiente si.
+        let p = build(1, 3);
+        assert_eq!(p.iter().map(|p| p.data.as_slice()).collect::<Vec<_>>(), [b"H".as_slice(), b"fin"]);
+    }
+
+    #[test]
+    fn checking_false_pages_counts_as_work() {
+        // Capturas que dicen tener 255 segmentos de 255 bytes: cada CRC recorre casi 64 KiB aunque
+        // la posicion avance solo hasta la siguiente captura.
+        let mut f = Vec::new();
+        write_page(&mut f, 1, 0, BOS, 0, b"H");
+        let fake = [b"OggS\0".as_slice(), &[0u8; 21], &[255u8; 256]].concat();
+        for _ in 0..300 {
+            f.extend_from_slice(&fake);
+        }
+        let mut r = Reader::open(&f, |h| h == b"H").unwrap();
+        assert!(matches!(r.next(&f), Event::Packet(_)));
+        let (pos, work) = (r.position(), r.work());
+        assert_eq!(r.next(&f), Event::Progress);
+        assert!(r.position() - pos <= fake.len());
+        assert!(r.work() - work >= 255 * 255, "{}", r.work() - work);
+        while !matches!(r.next(&f), Event::End) {}
+        // Todo el archivo, al menos, y las comprobaciones de las ~69 capturas cuyo cuerpo cabe en
+        // el archivo (las demas se descartan sin CRC).
+        assert!(r.work() >= f.len() + 60 * 255 * 255, "{}", r.work());
     }
 
     #[test]

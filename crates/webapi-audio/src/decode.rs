@@ -26,12 +26,10 @@ impl webm::Source for Mem<'_> {
 pub const OPUS_RATE: f32 = 48_000.0;
 /// Tramas que se reservan de una vez al empezar (un segundo de Opus).
 const FIRST_FRAMES: usize = 48_000;
-/// Lo que se cuenta por el estado de los decodificadores (hasta 8 flujos), de sobra.
-const DECODER_BYTES: usize = 256 << 10;
-
-/// Memoria de un decodificador de `channels` canales recien empezado.
-fn start_cost(channels: usize) -> usize {
-    opus::MAX_PACKET_SAMPLES * channels * 4 + DECODER_BYTES
+/// Memoria de un decodificador de `head` recien empezado: el estado de cada flujo y las muestras
+/// de un paquete.
+fn start_cost(head: &Head) -> usize {
+    opus::MAX_PACKET_SAMPLES * head.channels * 4 + MultiDecoder::bytes_for(head)
 }
 
 /// Orden de canales de la familia 1 de Opus (el de Vorbis) al de WAV, que es el de Web Audio
@@ -65,6 +63,10 @@ pub struct Compressed {
     order: Vec<usize>,
     /// Muestras entrelazadas de un paquete.
     pcm: Vec<f32>,
+    /// Memoria del estado del decodificador.
+    dec_bytes: usize,
+    /// Canales que decodifica cada paquete (los de todos los flujos), para contar el trabajo.
+    coded: usize,
     out: Vec<Vec<f32>>,
     /// Muestras que quedan por quitar al principio.
     skip: usize,
@@ -84,6 +86,16 @@ fn plain_head(channels: usize) -> Option<Head> {
         coupled: channels - 1,
         mapping: (0..channels as u8).collect(),
     })
+}
+
+/// Muestras que se quitan al principio de una pista WebM, como Chrome: `CodecDelay` redondeado a
+/// la unidad de tiempo del archivo (6,5 ms con la de 1 ms son 7 ms, 336 muestras) o el `pre-skip`
+/// de `OpusHead`, lo que sea mayor.
+fn webm_skip(delay_ns: u64, scale_ns: u64, pre_skip: usize) -> u64 {
+    let scale = u128::from(scale_ns.max(1));
+    let rounded = (u128::from(delay_ns) + scale / 2) / scale * scale;
+    let delay = (rounded * 48_000 + 500_000_000) / 1_000_000_000;
+    (delay.min(u128::from(u64::MAX)) as u64).max(pre_skip as u64)
 }
 
 /// Muestras a 48 kHz de `ns` nanosegundos, redondeadas.
@@ -106,7 +118,7 @@ impl Compressed {
                 return None;
             }
             let head = if t.codec_private.is_empty() { plain_head(t.channels as usize)? } else { Head::parse(&t.codec_private)? };
-            let pre_skip = if t.codec_delay_ns > 0 { ns_to_samples(t.codec_delay_ns) } else { head.pre_skip as u64 };
+            let pre_skip = webm_skip(t.codec_delay_ns, demux.timestamp_scale, head.pre_skip);
             let track = t.number;
             (Container::WebM { demux, track }, Some(head), pre_skip)
         } else {
@@ -114,17 +126,35 @@ impl Compressed {
         };
         // El decodificador se crea en el primer paso (en Ogg, al leer la cabecera).
         let pending = head.map(|h| (h, pre_skip));
-        Some(Compressed { container, dec: None, pending, order: Vec::new(), pcm: Vec::new(), out: Vec::new(), skip: 0, raw: 0, done: false })
+        Some(Compressed {
+            container,
+            dec: None,
+            pending,
+            order: Vec::new(),
+            pcm: Vec::new(),
+            dec_bytes: 0,
+            coded: 0,
+            out: Vec::new(),
+            skip: 0,
+            raw: 0,
+            done: false,
+        })
     }
 
     /// Crea el decodificador si su memoria cabe en `room` (y la descuenta).
     fn start(&mut self, head: Head, pre_skip: u64, room: &mut usize) -> bool {
         let n = head.channels;
-        let cost = start_cost(n);
+        // Mas flujos que canales no tiene ningun archivo real, y cada flujo cuesta su estado.
+        if head.streams > n {
+            return false;
+        }
+        let cost = start_cost(&head);
         if cost > *room {
             return false;
         }
         *room -= cost;
+        self.dec_bytes = MultiDecoder::bytes_for(&head);
+        self.coded = head.streams + head.coupled;
         self.order = if head.family == 1 && n < ORDER.len() { ORDER[n].to_vec() } else { (0..n).collect() };
         self.pcm = vec![0.0; opus::MAX_PACKET_SAMPLES * n];
         self.out = vec![Vec::new(); n];
@@ -135,7 +165,7 @@ impl Compressed {
 
     /// Memoria que ocupa (la que se cuenta en el tope de la pagina).
     pub fn bytes(&self) -> usize {
-        let started = if self.dec.is_some() { DECODER_BYTES } else { 0 };
+        let started = if self.dec.is_some() { self.dec_bytes } else { 0 };
         (self.pcm.capacity() + self.out.iter().map(Vec::capacity).sum::<usize>()) * 4 + started
     }
 
@@ -154,24 +184,24 @@ impl Compressed {
         while spent < work {
             // Siguiente paquete: datos, muestras de relleno al final y posicion de granulo final.
             let (data, padding, end_granule) = match &mut self.container {
-                Container::WebM { demux, track } => match demux.next(&Mem(bytes)) {
-                    Ok(Some(f)) if f.track == *track => {
-                        let pad = u64::try_from(f.discard_padding_ns).map_or(0, ns_to_samples);
-                        (f.data, pad, None)
+                Container::WebM { demux, track } => {
+                    let (r, w) = demux.next_within(&Mem(bytes), work - spent);
+                    spent += w;
+                    match r {
+                        Ok(webm::Next::Frame(f)) if f.track == *track => {
+                            let pad = u64::try_from(f.discard_padding_ns).map_or(0, ns_to_samples);
+                            (f.data, pad, None)
+                        }
+                        Ok(webm::Next::Frame(_) | webm::Next::Pending) => continue,
+                        // Un error del contenedor acaba con lo que haya, como uno del codec.
+                        Ok(webm::Next::End) | Err(_) => return self.end(),
                     }
-                    Ok(Some(f)) => {
-                        spent += f.data.len().max(1);
-                        continue;
-                    }
-                    // Un error del contenedor acaba con lo que haya, como uno del codec.
-                    Ok(None) | Err(_) => return self.end(),
-                },
+                }
                 Container::Ogg { reader, headers } => {
-                    let before = reader.position();
+                    let before = reader.work();
                     match reader.next(bytes) {
                         ogg::Event::Packet(p) => {
-                            let read = reader.position() - before;
-                            spent += read.max(1);
+                            spent += (reader.work() - before).max(1);
                             if *headers < 2 {
                                 // `OpusHead` y luego `OpusTags`.
                                 *headers += 1;
@@ -189,7 +219,7 @@ impl Compressed {
                             (p.data, 0, p.eos.then_some(p.granule).flatten())
                         }
                         ogg::Event::Progress => {
-                            spent += (reader.position() - before).max(1);
+                            spent += (reader.work() - before).max(1);
                             continue;
                         }
                         ogg::Event::End => return self.end(),
@@ -200,7 +230,8 @@ impl Compressed {
             let ch = self.order.len();
             let Some(dec) = &mut self.dec else { return self.fail() };
             let Ok(n) = dec.decode(&data, &mut self.pcm) else { return self.end() };
-            spent += n * ch + data.len();
+            // Cada flujo decodifica sus canales, se usen o no.
+            spent += n * (ch + self.coded) + data.len();
             self.raw = self.raw.saturating_add(n as u64);
             let mut keep = n;
             if let Some(g) = end_granule {
@@ -411,13 +442,14 @@ mod tests {
         let head = opus_head(2, 0, 0, 1, 1, &[]);
         let want = direct(&head, &packets);
         assert!(want[0].iter().any(|&v| v.abs() > 1e-3), "las tramas al azar suenan");
-        // 312 muestras de CodecDelay (6,5 ms) y 100 de relleno al final.
+        // CodecDelay de 6,5 ms, que con la unidad de 1 ms del archivo son 7 ms (336 muestras, como
+        // Chrome), y 100 de relleno al final.
         let f = webm("A_OPUS", &head, 6_500_000, 2, &packets, 100 * 1_000_000_000 / 48_000 + 1);
         let (d, _) = decode_all(&f, usize::MAX).unwrap();
         assert_eq!(d.sample_rate, 48_000.0);
         assert_eq!(d.channels.len(), 2);
         for c in 0..2 {
-            assert_eq!(d.channels[c], want[c][312..9600 - 100]);
+            assert_eq!(d.channels[c], want[c][336..9600 - 100]);
         }
         // Sin CodecDelay vale el pre-skip de OpusHead.
         let head = opus_head(2, 500, 0, 1, 1, &[]);
@@ -531,12 +563,116 @@ mod tests {
                 }
             };
             // El decodificador tambien cuenta.
-            let start = start_cost(2);
+            let start = start_cost(&Head::parse(&head).unwrap());
             assert_eq!(run(need + start), Some(need));
             assert_eq!(run(need + start - 8), None);
             assert_eq!(run(start - 1), None);
             assert_eq!(run(usize::MAX), Some(need));
         }
+    }
+
+    #[test]
+    fn webm_start_trim_matches_chrome() {
+        // Medido en Chrome: (CodecDelay, unidad de tiempo, pre-skip) y muestras quitadas.
+        for (delay, scale, pre, want) in [
+            (6_500_000, 1_000_000, 312, 336),
+            (6_400_000, 1_000_000, 312, 312),
+            (6_600_000, 1_000_000, 312, 336),
+            (6_500_000, 100_000, 312, 312),
+            (6_550_000, 100_000, 312, 317),
+            (6_500_000, 1_000_000, 0, 336),
+            (0, 1_000_000, 312, 312),
+            (1_000_000, 1_000_000, 312, 312),
+            (20_000_000, 1_000_000, 312, 960),
+        ] {
+            assert_eq!(webm_skip(delay, scale, pre), want, "{delay} {scale} {pre}");
+        }
+        // Una unidad hostil no desborda.
+        assert_eq!(webm_skip(u64::MAX, u64::MAX, 0), webm_skip(u64::MAX, u64::MAX, 0));
+        assert_eq!(webm_skip(5, 0, 0), 0);
+    }
+
+    #[test]
+    fn more_streams_than_channels_are_refused_and_streams_are_counted() {
+        let mut r = Rng(41);
+        let ok = opus_head(2, 0, 1, 2, 0, &[0, 1]);
+        let packets: Vec<Vec<u8>> = (0..3).map(|_| multistream(&mut r, 2, 0)).collect();
+        assert!(decode_all(&ogg_file(&ok, &packets, 3 * 960), usize::MAX).is_some());
+        // Tres flujos para dos canales: ningun archivo real lo hace, y cada flujo cuesta su estado.
+        let many = opus_head(2, 0, 1, 3, 0, &[0, 1]);
+        let packets: Vec<Vec<u8>> = (0..3).map(|_| multistream(&mut r, 3, 0)).collect();
+        assert!(decode_all(&ogg_file(&many, &packets, 3 * 960), usize::MAX).is_none());
+        assert!(decode_all(&webm("A_OPUS", &many, 0, 2, &packets, 0), usize::MAX).is_none());
+        // El estado de 8 flujos cuenta 8 veces el de uno.
+        let one = Head::parse(&opus_head(8, 0, 1, 1, 0, &[0; 8])).unwrap();
+        let eight = Head::parse(&opus_head(8, 0, 1, 8, 0, &[0, 1, 2, 3, 4, 5, 6, 7])).unwrap();
+        assert!(start_cost(&eight) - start_cost(&one) >= 7 * (MultiDecoder::bytes_for(&one) - MultiDecoder::bytes_for(&Head { streams: 0, ..one.clone() })));
+        let mut c = Compressed::open(&webm("A_OPUS", &opus_head(8, 0, 1, 8, 0, &[0, 1, 2, 3, 4, 5, 6, 7]), 0, 8, &[], 0)).unwrap();
+        let _ = c.step(&[], 1, usize::MAX);
+        assert!(c.bytes() >= MultiDecoder::bytes_for(&eight));
+    }
+
+    #[test]
+    fn work_counts_every_decoded_stream() {
+        let mut r = Rng(43);
+        // Dos canales: de un flujo acoplado, o de dos acoplados (cuatro canales decodificados).
+        let one = opus_head(2, 0, 1, 1, 1, &[0, 1]);
+        let two = opus_head(2, 0, 1, 2, 2, &[0, 1]);
+        let p1: Vec<Vec<u8>> = (0..30).map(|_| multistream(&mut r, 1, 1)).collect();
+        let p2: Vec<Vec<u8>> = (0..30).map(|_| multistream(&mut r, 2, 2)).collect();
+        let (_, s1) = decode_all(&ogg_file(&one, &p1, 30 * 960), 10_000).unwrap();
+        let (_, s2) = decode_all(&ogg_file(&two, &p2, 30 * 960), 10_000).unwrap();
+        assert!(s2 > s1 + s1 / 4, "{s1} {s2}");
+    }
+
+    #[test]
+    fn a_second_packet_that_is_not_opus_tags_is_refused() {
+        let mut r = Rng(47);
+        let head = opus_head(1, 0, 0, 1, 0, &[]);
+        let packets: Vec<Vec<u8>> = (0..5).map(|_| frame(&mut r, false)).collect();
+        let mut f = Vec::new();
+        ogg::write_page(&mut f, 5, 0, ogg::BOS, 0, &head);
+        for (i, p) in packets.iter().enumerate() {
+            ogg::write_page(&mut f, 5, i as u32 + 1, 0, (i as i64 + 1) * 960, p);
+        }
+        assert!(decode_all(&f, usize::MAX).is_none());
+    }
+
+    #[test]
+    fn container_work_is_counted_too() {
+        let mut r = Rng(53);
+        let head = opus_head(1, 0, 0, 1, 0, &[]);
+        let packets: Vec<Vec<u8>> = (0..3).map(|_| frame(&mut r, false)).collect();
+        // Ogg: capturas falsas que dicen tener casi 64 KiB, cada una comprobada con su CRC.
+        let good = ogg_file(&head, &packets, 3 * 960);
+        let fake = [b"OggS\0".as_slice(), &[0u8; 21], &[255u8; 256]].concat();
+        let mut f = good[..good.len() / 2].to_vec();
+        let cut = f.len();
+        for _ in 0..600 {
+            f.extend_from_slice(&fake);
+        }
+        f.extend_from_slice(&good[cut..]);
+        let (_, steps) = decode_all(&f, 1 << 17).unwrap();
+        assert!(steps >= 100, "{steps} pasos");
+        // WebM: miles de `Void` vacios en el cluster, antes del primer bloque.
+        let w = webm("A_OPUS", &head, 0, 1, &packets, 0);
+        let at = w.windows(4).position(|x| x == [0x1F, 0x43, 0xB6, 0x75]).unwrap() + 4 + 8 + uel(0xE7, 0).len();
+        let voids: Vec<u8> = (0..100_000).flat_map(|_| [0xEC, 0x80]).collect();
+        let fix = |v: &mut Vec<u8>, pos: usize, add: usize| {
+            let n = u64::from_be_bytes(v[pos + 1..pos + 9].try_into().unwrap()) & ((1 << 56) - 1);
+            v[pos + 1..pos + 9].copy_from_slice(&((n + add as u64) | (1 << 56)).to_be_bytes());
+            v[pos + 1] = 1;
+        };
+        let mut w2 = w.clone();
+        w2.splice(at..at, voids.iter().copied());
+        // Tallas del segmento y del cluster.
+        let seg = w2.windows(4).position(|x| x == [0x18, 0x53, 0x80, 0x67]).unwrap() + 3;
+        fix(&mut w2, seg, voids.len());
+        let cl = w2.windows(4).position(|x| x == [0x1F, 0x43, 0xB6, 0x75]).unwrap() + 3;
+        fix(&mut w2, cl, voids.len());
+        let (d, steps) = decode_all(&w2, 1 << 17).unwrap();
+        assert_eq!(d.channels[0].len(), 3 * 960);
+        assert!(steps >= 100_000 * 16 / (1 << 17), "{steps} pasos");
     }
 
     #[test]
