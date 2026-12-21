@@ -20,6 +20,14 @@ impl Huff {
     /// Construye desde longitudes por simbolo. `complete` exige codigo completo;
     /// si no, se admite incompleto (las entradas libres fallan al decodificar).
     pub fn build(lengths: &[u8], root: u32, complete: bool) -> Result<Huff, Error> {
+        let mut h = Huff { table: Vec::new(), root };
+        h.rebuild(lengths, root, complete)?;
+        Ok(h)
+    }
+
+    /// Como [`Huff::build`] pero reutilizando la tabla (inflate, un juego por bloque): sin
+    /// reservas salvo que la tabla crezca, y sin arreglos auxiliares.
+    pub fn rebuild(&mut self, lengths: &[u8], root: u32, complete: bool) -> Result<(), Error> {
         debug_assert!((7..=11).contains(&root));
         let mut count = [0u32; 16];
         for &l in lengths {
@@ -46,43 +54,47 @@ impl Huff {
             next[l] = code;
         }
         let size = 1usize << root;
-        let mut table = vec![INVALID; size];
         let rmask = (size - 1) as u32;
-        // Codigos invertidos.
-        let mut revs: Vec<u32> = Vec::with_capacity(lengths.len());
-        let mut maxsub = vec![0u8; size];
+        let table = &mut self.table;
+        table.clear();
+        // Primera pasada: en cada entrada raiz, los bits de la subtabla que cuelga de ella (0 si
+        // ninguna). Sin arreglos aparte: brotli construye decenas de tablas pequenas por flujo.
+        table.resize(size, 0);
+        let first = next;
         let mut any_long = false;
         for &l in lengths {
-            if l == 0 {
-                revs.push(0);
-                continue;
-            }
-            let c = next[l as usize];
-            next[l as usize] += 1;
-            let rev = c.reverse_bits() >> (32 - l as u32);
-            revs.push(rev);
             if l as u32 > root {
-                any_long = true;
+                let c = next[l as usize];
+                next[l as usize] += 1;
+                let rev = c.reverse_bits() >> (32 - l as u32);
                 let p = (rev & rmask) as usize;
-                maxsub[p] = maxsub[p].max(l - root as u8);
+                table[p] = table[p].max(u32::from(l) - root);
+                any_long = true;
+            }
+        }
+        let mut off = size;
+        for e in table.iter_mut() {
+            if *e > 0 {
+                let sb = *e;
+                *e = LINK | sb | ((off as u32) << 8);
+                off += 1 << sb;
+            } else {
+                *e = INVALID;
             }
         }
         if any_long {
-            for p in 0..size {
-                let sb = maxsub[p] as u32;
-                if sb > 0 {
-                    let off = table.len() as u32;
-                    table.resize(table.len() + (1usize << sb), INVALID);
-                    table[p] = LINK | sb | (off << 8);
-                }
-            }
+            table.resize(off, INVALID);
         }
+        self.root = root;
+        let mut next = first;
         for (sym, &l) in lengths.iter().enumerate() {
             if l == 0 {
                 continue;
             }
             let l = l as u32;
-            let rev = revs[sym];
+            let c = next[l as usize];
+            next[l as usize] += 1;
+            let rev = c.reverse_bits() >> (32 - l);
             let e = ((sym as u32) << 8) | l;
             if l <= root {
                 let mut i = rev as usize;
@@ -102,7 +114,7 @@ impl Huff {
                 }
             }
         }
-        Ok(Huff { table, root })
+        Ok(())
     }
 
     /// Decodifica un simbolo. Requiere `refill` previo para tener bits.

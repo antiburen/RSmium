@@ -7,7 +7,6 @@ use crate::huff::Huff;
 use crate::window::Window;
 
 pub(crate) const WINDOW: usize = 32768;
-const FLUSH_AT: usize = 1 << 17;
 
 const LBASE: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
 const LEXTRA: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
@@ -28,11 +27,13 @@ pub(crate) struct Inflater {
     last: bool,
     lit: Option<Huff>,
     dist: Option<Huff>,
+    /// Codigo de las longitudes del bloque dinamico (se reutiliza de bloque en bloque).
+    clh: Option<Huff>,
 }
 
 impl Inflater {
     pub fn new() -> Inflater {
-        Inflater { st: St::Header, last: false, lit: None, dist: None }
+        Inflater { st: St::Header, last: false, lit: None, dist: None, clh: None }
     }
 
     /// Avanza hasta fin de flujo o falta de entrada (`Err(Truncated)`, con `br`
@@ -59,10 +60,14 @@ impl Inflater {
                     if win.total() + n as u64 > max {
                         return Err(Error::OutputLimit);
                     }
-                    win.buf.extend_from_slice(&rest[..n]);
+                    // Hasta el fin de la pieza; lo demas en la llamada siguiente.
+                    let n = n.min(usize::try_from(win.budget()).unwrap_or(usize::MAX));
+                    win.extend(&rest[..n], out);
                     br.skip_bytes(n);
-                    if win.pending() >= FLUSH_AT {
-                        win.flush(out);
+                    if n < rem && win.budget() == 0 {
+                        win.paused = true;
+                        self.st = St::Stored(rem - n);
+                        return Err(Error::Truncated);
                     }
                     if n == rem {
                         self.end_block();
@@ -102,8 +107,8 @@ impl Inflater {
                 l[144..256].fill(9);
                 l[256..280].fill(7);
                 l[280..].fill(8);
-                self.lit = Some(Huff::build(&l, 9, false)?);
-                self.dist = Some(Huff::build(&[5u8; 30], 8, false)?);
+                set_table(&mut self.lit, &l, 9)?;
+                set_table(&mut self.dist, &[5u8; 30], 8)?;
                 self.st = St::Codes;
             }
             2 => {
@@ -118,7 +123,8 @@ impl Inflater {
                 for &o in CL_ORDER.iter().take(hclen) {
                     cl[o] = br.take(3)? as u8;
                 }
-                let clh = Huff::build(&cl, 7, false)?;
+                set_table(&mut self.clh, &cl, 7)?;
+                let Some(clh) = self.clh.as_ref() else { return Err(Error::Corrupt("estado")) };
                 let mut lens = [0u8; 286 + 30];
                 let total = hlit + hdist;
                 let mut i = 0;
@@ -149,8 +155,8 @@ impl Inflater {
                 if lens[256] == 0 {
                     return Err(Error::Corrupt("sin fin de bloque"));
                 }
-                self.lit = Some(Huff::build(&lens[..hlit], 10, false)?);
-                self.dist = Some(Huff::build(&lens[hlit..total], 8, false)?);
+                set_table(&mut self.lit, &lens[..hlit], 10)?;
+                set_table(&mut self.dist, &lens[hlit..total], 8)?;
                 self.st = St::Codes;
             }
             _ => return Err(Error::Corrupt("tipo de bloque")),
@@ -163,8 +169,10 @@ impl Inflater {
             return Err(Error::Corrupt("estado"));
         };
         loop {
-            if win.pending() >= FLUSH_AT {
-                win.flush(out);
+            // El simbolo cabe entero en la holgura del anillo (258 bytes como mucho). Con la pieza
+            // llena se para aqui, entre simbolos, como si faltara entrada.
+            if win.room(out) {
+                return Err(Error::Truncated);
             }
             let cp = *br;
             let r = (|| -> Result<bool, Error> {
@@ -174,7 +182,8 @@ impl Inflater {
                     if win.total() >= max {
                         return Err(Error::OutputLimit);
                     }
-                    win.buf.push(sym as u8);
+                    win.data[win.idx] = sym as u8;
+                    win.idx += 1;
                     return Ok(false);
                 }
                 if sym == 256 {
@@ -190,7 +199,7 @@ impl Inflater {
                     return Err(Error::Corrupt("simbolo de distancia"));
                 }
                 let d = DBASE[ds] as usize + br.take_filled(DEXTRA[ds] as u32)? as usize;
-                if d > win.buf.len() {
+                if d > win.hist() {
                     return Err(Error::Corrupt("distancia fuera de ventana"));
                 }
                 if win.total() + len as u64 > max {
@@ -209,6 +218,17 @@ impl Inflater {
                     return Err(e);
                 }
             }
+        }
+    }
+}
+
+/// Construye la tabla del bloque sobre la del anterior (sin reservar si cabe).
+fn set_table(slot: &mut Option<Huff>, lengths: &[u8], root: u32) -> Result<(), Error> {
+    match slot {
+        Some(h) => h.rebuild(lengths, root, false),
+        None => {
+            *slot = Some(Huff::build(lengths, root, false)?);
+            Ok(())
         }
     }
 }

@@ -11,6 +11,25 @@ use crate::{Error, Format};
 /// Entrada retenida maxima entre llamadas (cabeceras, tablas de brotli).
 const MAX_PENDING: usize = 4 << 20;
 
+/// Como acaba una pasada sobre la entrada.
+enum Exit {
+    Done,
+    NeedInput,
+    /// Guardar `data[at..]` para la llamada siguiente (`bitoff` bits ya usados del primero);
+    /// `need`: bytes que pide zstd para reintentar.
+    Save {
+        at: usize,
+        bitoff: u32,
+        need: Option<usize>,
+    },
+}
+
+impl Exit {
+    fn save(at: usize, bitoff: u32) -> Exit {
+        Exit::Save { at, bitoff, need: None }
+    }
+}
+
 /// Resultado de `feed`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -26,6 +45,8 @@ enum Kind {
     Raw,
     Zlib,
     Gzip,
+    /// gzip de HTTP: un miembro, sin CRC ni longitud; el pie y lo que siga se ignoran.
+    HttpGzip,
     Brotli,
     Zstd,
 }
@@ -44,7 +65,9 @@ pub struct Decoder {
     kind: Kind,
     max: u64,
     phase: Phase,
+    /// Entrada guardada: `pending[poff..]`.
     pending: Vec<u8>,
+    poff: usize,
     bitoff: u32,
     win: Window,
     inf: Inflater,
@@ -55,6 +78,10 @@ pub struct Decoder {
     mlen: u32,
     retry_len: usize,
     err: Option<Error>,
+    /// Salida maxima por llamada (ver [`Decoder::set_output_piece`]).
+    piece: u64,
+    /// La ultima llamada se paro con la pieza llena.
+    more: bool,
 }
 
 impl Decoder {
@@ -67,6 +94,7 @@ impl Decoder {
             Format::Brotli => Kind::Brotli,
             Format::Zstd => Kind::Zstd,
             Format::HttpDeflate => Kind::Auto,
+            Format::HttpGzip => Kind::HttpGzip,
         };
         let phase = if kind == Kind::Raw { Phase::Body } else { Phase::Header };
         let mut d = Decoder {
@@ -74,6 +102,7 @@ impl Decoder {
             max: max_output as u64,
             phase,
             pending: Vec::new(),
+            poff: 0,
             bitoff: 0,
             win: Window::new(WINDOW),
             inf: Inflater::new(),
@@ -84,6 +113,8 @@ impl Decoder {
             mlen: 0,
             retry_len: 0,
             err: None,
+            piece: u64::MAX,
+            more: false,
         };
         if kind == Kind::Brotli {
             d.br = Some(Box::new(brotli::State::new()));
@@ -100,6 +131,20 @@ impl Decoder {
         self.win.total()
     }
 
+    /// Limita la salida de cada llamada a `feed` o `finish` a unos `bytes` (se pasa como mucho
+    /// en un simbolo de inflate, una orden de brotli de hasta 16 KiB o un bloque de zstd de
+    /// 128 KiB). Si queda mas, [`Decoder::has_more_output`] lo dice y hay que volver a llamar
+    /// (con entrada vacia o con mas) hasta que no quede: asi ninguna llamada reserva de golpe lo
+    /// que saca una bomba. Sin llamarla no hay limite.
+    pub fn set_output_piece(&mut self, bytes: usize) {
+        self.piece = (bytes as u64).max(1);
+    }
+
+    /// La ultima llamada dejo salida por sacar sin necesitar mas entrada.
+    pub fn has_more_output(&self) -> bool {
+        self.more
+    }
+
     /// `true` si el flujo ya termino.
     pub fn is_done(&self) -> bool {
         self.phase == Phase::Done
@@ -112,11 +157,14 @@ impl Decoder {
         if let Some(e) = self.err {
             return Err(e);
         }
+        self.more = false;
         if self.phase == Phase::Done {
             return Ok(Status::Done);
         }
+        self.win.set_stop(self.win.total().saturating_add(self.piece));
         let r = self.feed_inner(input, out, false);
         self.win.flush(out);
+        self.more = self.win.paused && r.is_ok();
         match r {
             Err(e) => {
                 self.err = Some(e);
@@ -128,7 +176,10 @@ impl Decoder {
 
     /// Declara que no habra mas entrada. Error `Truncated` si el flujo no estaba completo.
     pub fn finish(&mut self, out: &mut Vec<u8>) -> Result<(), Error> {
-        if self.err.is_none() && self.phase != Phase::Done && !self.pending.is_empty() {
+        // Tras una pausa se sigue aunque no quede entrada: una copia larga no la necesita.
+        let resume = std::mem::take(&mut self.more);
+        self.win.set_stop(self.win.total().saturating_add(self.piece));
+        if self.err.is_none() && self.phase != Phase::Done && (resume || self.pending.len() > self.poff) {
             if let Err(e) = self.feed_inner(&[], out, true) {
                 self.err = Some(e);
             }
@@ -137,8 +188,14 @@ impl Decoder {
         if let Some(e) = self.err {
             return Err(e);
         }
-        let zstd_ended = self.zs.as_ref().is_some_and(|z| z.between_frames()) && self.pending.is_empty();
-        if self.phase == Phase::Done || (self.kind == Kind::Gzip && self.phase == Phase::NextMember) || zstd_ended { Ok(()) } else { Err(Error::Truncated) }
+        if self.win.paused {
+            // Queda salida: hay que volver a llamar a `finish`.
+            self.more = true;
+            return Ok(());
+        }
+        let zstd_ended = self.zs.as_ref().is_some_and(|z| z.between_frames()) && self.pending.len() == self.poff;
+        let gzip_ended = self.kind == Kind::Gzip && self.phase == Phase::NextMember;
+        if self.phase == Phase::Done || gzip_ended || zstd_ended { Ok(()) } else { Err(Error::Truncated) }
     }
 
     fn reset_member(&mut self, out: &mut Vec<u8>) {
@@ -152,32 +209,71 @@ impl Decoder {
     fn feed_inner(&mut self, input: &[u8], out: &mut Vec<u8>, force: bool) -> Result<Status, Error> {
         // Con una unidad atomica a medias se espera a tener bastante mas entrada antes de
         // reintentar, para que un goteo de bytes no provoque trabajo cuadratico.
-        if !force && !self.pending.is_empty() && self.pending.len() + input.len() < self.retry_len {
-            if self.pending.len() + input.len() > MAX_PENDING {
+        let pend = self.pending.len() - self.poff;
+        if !force && pend > 0 && pend + input.len() < self.retry_len {
+            if pend + input.len() > MAX_PENDING {
                 return Err(Error::Corrupt("entrada pendiente excesiva"));
             }
             self.pending.extend_from_slice(input);
             return Ok(Status::NeedInput);
         }
-        let owned;
-        let data: &[u8] = if self.pending.is_empty() {
-            input
-        } else {
-            let mut v = std::mem::take(&mut self.pending);
-            v.extend_from_slice(input);
-            owned = v;
-            &owned
+        let mut buf = std::mem::take(&mut self.pending);
+        let poff = std::mem::take(&mut self.poff);
+        let owned = buf.len() > poff;
+        if owned {
+            buf.extend_from_slice(input);
+        }
+        let data: &[u8] = if owned { &buf[poff..] } else { input };
+        let (at, bitoff, need) = match self.step(data, out)? {
+            Exit::Done => return Ok(Status::Done),
+            Exit::NeedInput => return Ok(Status::NeedInput),
+            Exit::Save { at, bitoff, need } => (at, bitoff, need),
         };
+        let rest = data.len() - at;
+        // Parado con la pieza llena, lo que queda es entrada sin mirar, no una unidad que espera:
+        // no tiene tope y se sigue en la llamada siguiente sin esperar mas.
+        let paused = self.win.paused;
+        if !paused && rest > MAX_PENDING {
+            return Err(Error::Corrupt("entrada pendiente excesiva"));
+        }
+        if !owned {
+            self.pending = input[at..].to_vec();
+        } else if rest == 0 {
+            buf.clear();
+            self.pending = buf;
+        } else {
+            // Sin copiar lo que queda en cada pausa: se avanza el inicio y se compacta a veces.
+            let start = poff + at;
+            if start > buf.len() / 2 {
+                buf.drain(..start);
+            } else {
+                self.poff = start;
+            }
+            self.pending = buf;
+        }
+        self.retry_len = if paused {
+            0
+        } else if let Some(n) = need {
+            n.max(rest + 1)
+        } else {
+            rest + rest / 2 + 512
+        };
+        self.bitoff = bitoff;
+        Ok(Status::NeedInput)
+    }
+
+    /// Avanza sobre `data` (entrada pendiente mas la nueva) hasta acabar o tener que guardar.
+    fn step(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result<Exit, Error> {
         let mut pos = 0usize;
         let mut mark = out.len();
         loop {
             let rest = &data[pos..];
             match self.phase {
-                Phase::Done => return Ok(Status::Done),
+                Phase::Done => return Ok(Exit::Done),
                 Phase::Header => {
                     let n = match self.parse_header(rest) {
                         Ok(n) => n,
-                        Err(Error::Truncated) => return self.save(rest, 0),
+                        Err(Error::Truncated) => return Ok(Exit::save(pos, 0)),
                         Err(e) => return Err(e),
                     };
                     pos += n;
@@ -187,12 +283,12 @@ impl Decoder {
                 }
                 Phase::NextMember => {
                     if rest.is_empty() {
-                        return Ok(Status::NeedInput);
+                        return Ok(Exit::NeedInput);
                     }
                     if rest[0] != 0x1f {
                         self.phase = Phase::Done;
                     } else if rest.len() == 1 {
-                        return self.save(rest, 0);
+                        return Ok(Exit::save(pos, 0));
                     } else if rest[1] == 0x8b {
                         self.phase = Phase::Header;
                     } else {
@@ -204,8 +300,8 @@ impl Decoder {
                     let (n, r) = z.run(rest, &mut self.win, out, self.max);
                     self.win.flush(out);
                     match r {
-                        Ok(_) if n == rest.len() => return Ok(Status::NeedInput),
-                        Ok(need) => return self.save_need(&rest[n..], need),
+                        Ok(_) if n == rest.len() => return Ok(Exit::NeedInput),
+                        Ok(need) => return Ok(Exit::Save { at: pos + n, bitoff: 0, need: Some(need) }),
                         Err(e) => return Err(e),
                     }
                 }
@@ -234,12 +330,15 @@ impl Decoder {
                             self.bitoff = 0;
                             self.phase = match self.kind {
                                 Kind::Zlib | Kind::Gzip => Phase::Trailer,
+                                // gzip de HTTP: Chrome (`STATE_GZIP_FOOTER`) salta el pie sin
+                                // mirarlo y luego ignora todo lo demas, tambien un segundo
+                                // miembro; es lo mismo que acabar aqui.
                                 _ => Phase::Done,
                             };
                         }
                         Err(Error::Truncated) => {
                             let (bytes, off) = bits.position();
-                            return self.save(&rest[bytes..], off);
+                            return Ok(Exit::save(pos + bytes, off));
                         }
                         Err(e) => return Err(e),
                     }
@@ -247,7 +346,7 @@ impl Decoder {
                 Phase::Trailer => {
                     if self.kind == Kind::Zlib {
                         if rest.len() < 4 {
-                            return self.save(rest, 0);
+                            return Ok(Exit::save(pos, 0));
                         }
                         let v = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]);
                         if v != self.adler.finish() {
@@ -257,7 +356,7 @@ impl Decoder {
                         self.phase = Phase::Done;
                     } else {
                         if rest.len() < 8 {
-                            return self.save(rest, 0);
+                            return Ok(Exit::save(pos, 0));
                         }
                         let c = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]);
                         let l = u32::from_le_bytes([rest[4], rest[5], rest[6], rest[7]]);
@@ -270,23 +369,6 @@ impl Decoder {
                 }
             }
         }
-    }
-
-    /// Guarda una unidad atomica de zstd a medias: se reintenta cuando haya `need` bytes.
-    fn save_need(&mut self, rest: &[u8], need: usize) -> Result<Status, Error> {
-        self.save(rest, 0)?;
-        self.retry_len = need.max(rest.len() + 1);
-        Ok(Status::NeedInput)
-    }
-
-    fn save(&mut self, rest: &[u8], bitoff: u32) -> Result<Status, Error> {
-        if rest.len() > MAX_PENDING {
-            return Err(Error::Corrupt("entrada pendiente excesiva"));
-        }
-        self.pending = rest.to_vec();
-        self.retry_len = rest.len() + rest.len() / 2 + 512;
-        self.bitoff = bitoff;
-        Ok(Status::NeedInput)
     }
 
     /// Cabecera zlib/gzip/deteccion; devuelve bytes consumidos.
@@ -316,7 +398,9 @@ impl Decoder {
                 }
                 Ok(2)
             }
-            Kind::Gzip => parse_gzip_header(d),
+            Kind::Gzip => parse_gzip_header(d, false),
+            // Chrome (`GZipHeader`) no rechaza las banderas reservadas: las descarta.
+            Kind::HttpGzip => parse_gzip_header(d, true),
             Kind::Raw | Kind::Brotli | Kind::Zstd => Ok(0),
         }
     }
@@ -326,14 +410,14 @@ fn is_zlib_header(cmf: u8, flg: u8) -> bool {
     cmf & 15 == 8 && cmf >> 4 <= 7 && ((cmf as u32) << 8 | flg as u32) % 31 == 0
 }
 
-fn parse_gzip_header(d: &[u8]) -> Result<usize, Error> {
+fn parse_gzip_header(d: &[u8], lax_flags: bool) -> Result<usize, Error> {
     if d.len() < 10 {
         return Err(Error::Truncated);
     }
     if d[0] != 0x1f || d[1] != 0x8b || d[2] != 8 {
         return Err(Error::Corrupt("cabecera gzip"));
     }
-    let flg = d[3];
+    let flg = if lax_flags { d[3] & 0x1f } else { d[3] };
     if flg & 0xe0 != 0 {
         return Err(Error::Corrupt("banderas gzip reservadas"));
     }

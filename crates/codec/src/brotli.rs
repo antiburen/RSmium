@@ -10,7 +10,6 @@ use crate::window::Window;
 
 static DICT: &[u8; 122784] = include_bytes!("brotli_dict.bin");
 const NDBITS: [u8; 25] = [0, 0, 0, 0, 10, 10, 11, 11, 10, 10, 10, 10, 10, 9, 9, 8, 7, 7, 8, 7, 7, 6, 6, 5, 5];
-const FLUSH_AT: usize = 1 << 18;
 
 const BC_BASE: [u32; 26] = [1, 5, 9, 13, 17, 25, 33, 41, 49, 65, 81, 97, 113, 145, 177, 209, 241, 305, 369, 497, 753, 1265, 2289, 4337, 8433, 16625];
 const BC_EXTRA: [u8; 26] = [2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 24];
@@ -47,6 +46,7 @@ struct Meta {
     dist: Vec<Huff>,
     npostfix: u32,
     ndirect: u32,
+    step: Step,
 }
 
 enum Ph {
@@ -97,9 +97,13 @@ impl State {
                     let cp = *br;
                     match read_meta_header(br, &mut self.last) {
                         Ok(Hdr::End) => self.ph = Ph::Done,
-                        Ok(Hdr::Uncompressed(n)) => self.ph = Ph::Uncompressed(n),
+                        Ok(Hdr::Uncompressed(n)) => {
+                            win.expect(n);
+                            self.ph = Ph::Uncompressed(n);
+                        }
                         Ok(Hdr::Metadata(n)) => self.ph = Ph::Metadata(n),
                         Ok(Hdr::Compressed(mut m)) => {
+                            win.expect(m.cur.remaining as usize);
                             m.cur.rb = self.rb;
                             self.meta = Some(*m);
                             self.ph = Ph::Commands;
@@ -110,14 +114,16 @@ impl State {
                 Ph::Uncompressed(rem) | Ph::Metadata(rem) => {
                     let keep_out = matches!(self.ph, Ph::Uncompressed(_));
                     let rest = br.rest_bytes();
-                    let n = rest.len().min(rem);
+                    let mut n = rest.len().min(rem);
                     if keep_out {
                         if win.total() + n as u64 > max {
                             return Err(Error::OutputLimit);
                         }
-                        win.buf.extend_from_slice(&rest[..n]);
-                        if win.pending() >= FLUSH_AT {
-                            win.flush(out);
+                        // Hasta el fin de la pieza; lo demas en la llamada siguiente.
+                        n = n.min(usize::try_from(win.budget()).unwrap_or(usize::MAX));
+                        win.extend(&rest[..n], out);
+                        if n < rem && win.budget() == 0 {
+                            win.paused = true;
                         }
                     }
                     br.skip_bytes(n);
@@ -275,6 +281,7 @@ fn read_compressed_header(br: &mut Bits, mlen: u32) -> Result<Meta, Error> {
         dist,
         npostfix,
         ndirect,
+        step: Step::Start,
     })
 }
 
@@ -441,30 +448,153 @@ fn switch_block(m: &mut Meta, br: &mut Bits, cat: usize) -> Result<(), Error> {
     cur.btp[cat] = cur.bt[cat];
     cur.bt[cat] = nt;
     cur.bc[cat] = cnt;
+    // El cambio puede gastar casi todo el acumulador (dos codigos y 24 bits extra): el simbolo
+    // que sigue no debe quedarse sin bits mientras queda entrada.
+    br.refill();
     Ok(())
 }
 
+/// Entrada que basta para leer una orden o una distancia entera, con sus cambios de bloque.
+const SAFE_BYTES: usize = 32;
+
+/// Orden a medias. Cada paso se puede dejar (por falta de entrada o con la pieza de salida
+/// llena) y seguir despues sin deshacer lo ya escrito: asi una orden de 16 MiB sale a trozos.
+#[derive(Clone, Copy)]
+enum Step {
+    /// Entre ordenes.
+    Start,
+    /// Quedan `left` literales; luego la distancia.
+    Insert { left: u32, copy: u32, cmd: u32 },
+    /// Falta leer la distancia.
+    Dist { copy: u32, cmd: u32 },
+    /// Quedan `left` bytes de la copia.
+    Copy { dist: u32, left: u32 },
+}
+
 fn commands(m: &mut Meta, br: &mut Bits, win: &mut Window, out: &mut Vec<u8>, max: u64, window: u64) -> Result<(), Error> {
-    while m.cur.remaining > 0 {
-        if win.pending() >= FLUSH_AT {
-            win.flush(out);
-        }
-        let cp = m.cur;
-        let cp_br = *br;
-        let cp_len = win.buf.len();
-        if let Err(e) = command(m, br, win, max, window) {
-            if e == Error::Truncated {
-                m.cur = cp;
-                *br = cp_br;
-                win.buf.truncate(cp_len);
+    loop {
+        match m.step {
+            Step::Start => {
+                if m.cur.remaining == 0 {
+                    return Ok(());
+                }
+                if win.room(out) {
+                    return Err(Error::Truncated);
+                }
+                if br.bytes_left() >= SAFE_BYTES {
+                    fast_command(m, br, win, max, window)?;
+                    continue;
+                }
+                // Con entrada de sobra no hace falta punto de control: una orden con sus cambios
+                // de bloque lee menos de 32 bytes.
+                let safe = br.bytes_left() >= SAFE_BYTES;
+                let cp = if safe { None } else { Some((m.cur, *br)) };
+                match read_command(m, br) {
+                    Ok((ins, copy, cmd)) => {
+                        if ins > m.cur.remaining {
+                            return Err(Error::Corrupt("insercion excede el meta-bloque"));
+                        }
+                        if win.total() + ins as u64 > max {
+                            return Err(Error::OutputLimit);
+                        }
+                        m.cur.remaining -= ins;
+                        m.step = Step::Insert { left: ins, copy, cmd };
+                    }
+                    Err(e) => {
+                        if let (Error::Truncated, Some((c, b))) = (e, cp) {
+                            m.cur = c;
+                            *br = b;
+                        }
+                        return Err(e);
+                    }
+                }
             }
-            return Err(e);
+            Step::Insert { left, copy, cmd } => {
+                if left > 0 {
+                    insert(m, br, win, out, left)?;
+                }
+                m.step = if m.cur.remaining == 0 { Step::Start } else { Step::Dist { copy, cmd } };
+            }
+            Step::Dist { copy, cmd } => {
+                if win.room(out) {
+                    return Err(Error::Truncated);
+                }
+                let cp = if br.bytes_left() >= SAFE_BYTES { None } else { Some((m.cur, *br)) };
+                match distance(m, br, win, max, window, copy, cmd) {
+                    Ok(Step::Copy { dist, left }) if (left as usize) < win.free().min(win.line()) => {
+                        // Corta y con sitio: sin pasar por el paso de copia.
+                        win.copy(dist as usize, left as usize);
+                        m.step = Step::Start;
+                    }
+                    Ok(next) => m.step = next,
+                    Err(e) => {
+                        if let (Error::Truncated, Some((c, b))) = (e, cp) {
+                            m.cur = c;
+                            *br = b;
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+            Step::Copy { dist, mut left } => {
+                while left > 0 {
+                    if win.room(out) {
+                        m.step = Step::Copy { dist, left };
+                        return Err(Error::Truncated);
+                    }
+                    let n = left.min(win.line() as u32);
+                    win.copy(dist as usize, n as usize);
+                    left -= n;
+                }
+                m.step = Step::Start;
+            }
         }
+    }
+}
+
+/// Una orden de un tiron, sin puntos de control ni pasos, si su insercion y su copia miden
+/// `win.line()` como mucho (caben en la holgura: `idx` esta antes del final del anillo); si no, deja el
+/// paso que toque. Requiere al menos `SAFE_BYTES` de entrada.
+#[inline(always)]
+fn fast_command(m: &mut Meta, br: &mut Bits, win: &mut Window, max: u64, window: u64) -> Result<(), Error> {
+    let (ins, copy, cmd) = read_command(m, br)?;
+    if ins > m.cur.remaining {
+        return Err(Error::Corrupt("insercion excede el meta-bloque"));
+    }
+    if win.total() + ins as u64 > max {
+        return Err(Error::OutputLimit);
+    }
+    m.cur.remaining -= ins;
+    if ins as usize > win.line() || ins as usize > br.bytes_left() / 16 {
+        m.step = Step::Insert { left: ins, copy, cmd };
+        return Ok(());
+    }
+    if ins > 0 {
+        let (mut p1, mut p2) = (win.back(1) as usize, win.back(2) as usize);
+        for _ in 0..ins {
+            let b = literal(m, br, p1, p2)?;
+            win.data[win.idx] = b;
+            win.idx += 1;
+            p2 = p1;
+            p1 = b as usize;
+        }
+    }
+    if m.cur.remaining == 0 {
+        return Ok(());
+    }
+    if br.bytes_left() < SAFE_BYTES {
+        m.step = Step::Dist { copy, cmd };
+        return Ok(());
+    }
+    match distance(m, br, win, max, window, copy, cmd)? {
+        Step::Copy { dist, left } if (left as usize) <= win.line() => win.copy(dist as usize, left as usize),
+        next => m.step = next,
     }
     Ok(())
 }
 
-fn command(m: &mut Meta, br: &mut Bits, win: &mut Window, max: u64, window: u64) -> Result<(), Error> {
+/// Codigo de orden y extras: (insercion, copia, codigo).
+fn read_command(m: &mut Meta, br: &mut Bits) -> Result<(u32, u32, u32), Error> {
     br.refill();
     if m.cur.bc[1] == 0 {
         switch_block(m, br, 1)?;
@@ -476,37 +606,84 @@ fn command(m: &mut Meta, br: &mut Bits, win: &mut Window, max: u64, window: u64)
     let cc = CELL_COPY[cell] as usize + (cmd & 7);
     let ins = INS_BASE[ic] + br.take(INS_EXTRA[ic] as u32)?;
     let copy = COPY_BASE[cc] + br.take(COPY_EXTRA[cc] as u32)?;
-    if ins > m.cur.remaining {
-        return Err(Error::Corrupt("insercion excede el meta-bloque"));
-    }
-    if win.total() + ins as u64 > max {
-        return Err(Error::OutputLimit);
-    }
-    win.buf.reserve(ins as usize);
-    for _ in 0..ins {
-        br.refill();
-        if m.cur.bc[0] == 0 {
-            switch_block(m, br, 0)?;
-        }
-        m.cur.bc[0] -= 1;
-        let n = win.buf.len();
-        let p1 = if n >= 1 { win.buf[n - 1] as usize } else { 0 };
-        let p2 = if n >= 2 { win.buf[n - 2] as usize } else { 0 };
-        let bt = m.cur.bt[0] as usize;
-        let ctx = match m.modes[bt] {
-            0 => p1 & 63,
-            1 => p1 >> 2,
-            2 => (LUT0[p1] | LUT1[p2]) as usize,
-            _ => ((LUT2[p1] << 3) | LUT2[p2]) as usize,
+    Ok((ins, copy, cmd as u32))
+}
+
+/// Literales de la orden; cada uno es atomico.
+fn insert(m: &mut Meta, br: &mut Bits, win: &mut Window, out: &mut Vec<u8>, mut left: u32) -> Result<(), Error> {
+    let (mut p1, mut p2) = (win.back(1) as usize, win.back(2) as usize);
+    // Sin puntos de control mientras sobren entrada y sitio: un literal con cambio de bloque
+    // lee menos de 16 bytes, asi que no puede faltar entrada a medias.
+    let fast = (left as usize).min(win.free()).min(br.bytes_left() / 16);
+    for i in 0..fast {
+        let b = match literal(m, br, p1, p2) {
+            Ok(b) => b,
+            Err(e) => {
+                // Solo un error de datos: la entrada no puede faltar aqui.
+                if let Step::Insert { copy, cmd, .. } = m.step {
+                    m.step = Step::Insert { left: left - i as u32, copy, cmd };
+                }
+                return Err(e);
+            }
         };
-        let tree = m.lit_map[bt * 64 + ctx] as usize;
-        let b = m.lit[tree].decode(br)?;
-        win.buf.push(b as u8);
+        win.data[win.idx] = b;
+        win.idx += 1;
+        p2 = p1;
+        p1 = b as usize;
     }
-    m.cur.remaining -= ins;
-    if m.cur.remaining == 0 {
-        return Ok(());
+    left -= fast as u32;
+    while left > 0 {
+        let stop = if win.room(out) {
+            Err(Error::Truncated)
+        } else {
+            let cp = (m.cur.bt[0], m.cur.btp[0], m.cur.bc[0]);
+            let cp_br = *br;
+            let r = literal(m, br, p1, p2);
+            if r == Err(Error::Truncated) {
+                (m.cur.bt[0], m.cur.btp[0], m.cur.bc[0]) = cp;
+                *br = cp_br;
+            }
+            r
+        };
+        let b = match stop {
+            Ok(b) => b,
+            Err(e) => {
+                if let Step::Insert { copy, cmd, .. } = m.step {
+                    m.step = Step::Insert { left, copy, cmd };
+                }
+                return Err(e);
+            }
+        };
+        win.data[win.idx] = b;
+        win.idx += 1;
+        p2 = p1;
+        p1 = b as usize;
+        left -= 1;
     }
+    Ok(())
+}
+
+#[inline(always)]
+fn literal(m: &mut Meta, br: &mut Bits, p1: usize, p2: usize) -> Result<u8, Error> {
+    br.refill();
+    if m.cur.bc[0] == 0 {
+        switch_block(m, br, 0)?;
+    }
+    m.cur.bc[0] -= 1;
+    let bt = m.cur.bt[0] as usize;
+    let ctx = match m.modes[bt] {
+        0 => p1 & 63,
+        1 => p1 >> 2,
+        2 => (LUT0[p1] | LUT1[p2]) as usize,
+        _ => ((LUT2[p1] << 3) | LUT2[p2]) as usize,
+    };
+    let tree = m.lit_map[bt * 64 + ctx] as usize;
+    Ok(m.lit[tree].decode(br)? as u8)
+}
+
+/// Distancia de la orden: deja la copia lista (`Step::Copy`) o escribe la palabra del
+/// diccionario.
+fn distance(m: &mut Meta, br: &mut Bits, win: &mut Window, max: u64, window: u64, copy: u32, cmd: u32) -> Result<Step, Error> {
     let dcode = if cmd < 128 {
         0
     } else {
@@ -557,40 +734,39 @@ fn command(m: &mut Meta, br: &mut Bits, win: &mut Window, max: u64, window: u64)
         if win.total() + copy as u64 > max {
             return Err(Error::OutputLimit);
         }
-        win.copy(dist as usize, copy as usize);
         m.cur.remaining -= copy;
         if push {
             m.cur.rb = [rb[1], rb[2], rb[3], dist as u32];
         }
-    } else {
-        if !(4..=24).contains(&copy) {
-            return Err(Error::Corrupt("longitud de diccionario"));
-        }
-        let word_id = (dist - max_dist - 1) as u64;
-        let sh = NDBITS[copy as usize] as u32;
-        let idx = (word_id & ((1u64 << sh) - 1)) as usize;
-        let ti = (word_id >> sh) as usize;
-        if ti >= TRANSFORMS.len() {
-            return Err(Error::Corrupt("transformacion de diccionario"));
-        }
-        let mut off = 0usize;
-        for l in 4..copy as usize {
-            off += l << NDBITS[l];
-        }
-        off += idx * copy as usize;
-        let word = &DICT[off..off + copy as usize];
-        let start = win.buf.len();
-        apply_transform(&mut win.buf, word, ti);
-        let added = (win.buf.len() - start) as u32;
-        if added > m.cur.remaining {
-            return Err(Error::Corrupt("palabra excede el meta-bloque"));
-        }
-        if win.total() > max {
-            return Err(Error::OutputLimit);
-        }
-        m.cur.remaining -= added;
+        return Ok(Step::Copy { dist: dist as u32, left: copy });
     }
-    Ok(())
+    if !(4..=24).contains(&copy) {
+        return Err(Error::Corrupt("longitud de diccionario"));
+    }
+    let word_id = (dist - max_dist - 1) as u64;
+    let sh = NDBITS[copy as usize] as u32;
+    let idx = (word_id & ((1u64 << sh) - 1)) as usize;
+    let ti = (word_id >> sh) as usize;
+    if ti >= TRANSFORMS.len() {
+        return Err(Error::Corrupt("transformacion de diccionario"));
+    }
+    let mut off = 0usize;
+    for l in 4..copy as usize {
+        off += l << NDBITS[l];
+    }
+    off += idx * copy as usize;
+    let word = &DICT[off..off + copy as usize];
+    let added = apply_transform(&mut win.data[win.idx..], word, ti);
+    win.idx += added;
+    let added = added as u32;
+    if added > m.cur.remaining {
+        return Err(Error::Corrupt("palabra excede el meta-bloque"));
+    }
+    if win.total() > max {
+        return Err(Error::OutputLimit);
+    }
+    m.cur.remaining -= added;
+    Ok(Step::Start)
 }
 
 fn upper_at(b: &mut [u8]) -> usize {
@@ -612,29 +788,77 @@ fn upper_at(b: &mut [u8]) -> usize {
     }
 }
 
-fn apply_transform(buf: &mut Vec<u8>, word: &[u8], ti: usize) {
+/// Escribe la palabra transformada al principio de `buf`; devuelve cuantos bytes ocupa.
+fn apply_transform(buf: &mut [u8], word: &[u8], ti: usize) -> usize {
     let (prefix, kind, suffix) = TRANSFORMS[ti];
-    buf.extend_from_slice(prefix);
+    buf[..prefix.len()].copy_from_slice(prefix);
     let w = match kind {
         3..=11 => &word[(kind as usize - 2).min(word.len())..],
         12..=20 => &word[..word.len().saturating_sub(kind as usize - 11)],
         _ => word,
     };
-    let s = buf.len();
-    buf.extend_from_slice(w);
+    let s = prefix.len();
+    buf[s..s + w.len()].copy_from_slice(w);
+    let end = s + w.len();
     match kind {
         1 => {
             if !w.is_empty() {
-                upper_at(&mut buf[s..]);
+                upper_at(&mut buf[s..end]);
             }
         }
         2 => {
             let mut i = 0;
             while i < w.len() {
-                i += upper_at(&mut buf[s + i..]);
+                i += upper_at(&mut buf[s + i..end]);
             }
         }
         _ => {}
     }
-    buf.extend_from_slice(suffix);
+    buf[end..end + suffix.len()].copy_from_slice(suffix);
+    end + suffix.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regresion: un cambio de bloque con codigos de 15 bits y 24 bits extra deja el acumulador
+    /// con 2 bits; sin recargar al final, el literal de 15 bits que sigue daba `Truncated` con
+    /// entrada de sobra.
+    #[test]
+    fn block_switch_leaves_bits_for_the_next_symbol() {
+        // Codigos canonicos con un simbolo de 15 bits que es todo unos.
+        let mut types = vec![0u8; 16];
+        let mut counts = vec![0u8; 26];
+        for i in 0..14 {
+            types[i] = i as u8 + 1;
+            counts[i] = i as u8 + 1;
+        }
+        types[14] = 15;
+        types[15] = 15;
+        counts[24] = 15;
+        counts[25] = 15;
+        let tree = |l: &[u8]| Some(Huff::build(l, 8, true).unwrap());
+        let mut m = Meta {
+            cur: Cur { remaining: 1, bt: [0; 3], btp: [0; 3], bc: [0; 3], rb: [4, 11, 15, 16] },
+            nbl: [14, 1, 1],
+            bt_tree: [tree(&types), None, None],
+            bc_tree: [tree(&counts), None, None],
+            modes: Vec::new(),
+            lit_map: Vec::new(),
+            dist_map: Vec::new(),
+            lit: Vec::new(),
+            cmd: Vec::new(),
+            dist: Vec::new(),
+            npostfix: 0,
+            ndirect: 0,
+            step: Step::Start,
+        };
+        let data = [0xff; 32];
+        let mut br = Bits::new(&data, 0).unwrap();
+        switch_block(&mut m, &mut br, 0).unwrap();
+        assert_eq!((m.cur.bt[0], m.cur.bc[0]), (13, BC_BASE[25] + (1 << 24) - 1));
+        let lit = Huff::build(&types, 8, true).unwrap();
+        assert_eq!(lit.decode(&mut br), Ok(15));
+    }
 }

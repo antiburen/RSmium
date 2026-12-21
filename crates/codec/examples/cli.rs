@@ -22,6 +22,7 @@ fn main() {
         "deflate" => Format::Deflate,
         "zlib" => Format::Zlib,
         "gzip" => Format::Gzip,
+        "httpgzip" => Format::HttpGzip,
         "brotli" => Format::Brotli,
         "zstd" => Format::Zstd,
         _ => Format::HttpDeflate,

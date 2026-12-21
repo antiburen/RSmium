@@ -179,16 +179,16 @@ fn le64(d: &[u8], p: usize) -> u64 {
 /// 1.6.0): un contador puede asomarse a los bits que siguen al final (se leen como ceros), pero
 /// la descripcion no puede consumir ninguno de ellos; y hacen falta al menos dos simbolos con
 /// probabilidad.
-fn read_fse_description(d: &[u8], max_log: u32, max_symbol: usize) -> Result<(Vec<i16>, u32, usize), Error> {
+fn read_fse_description(d: &[u8], max_log: u32, max_symbol: usize) -> Result<(Norm, u32, usize), Error> {
+    // Hasta 16 bits desde el bit `pos`; lo que pase del final se lee como ceros.
     let bits = |pos: usize, n: u32| -> u32 {
-        let mut v = 0u32;
-        for i in 0..n as usize {
-            let p = pos + i;
-            if let Some(&b) = d.get(p >> 3) {
-                v |= u32::from((b >> (p & 7)) & 1) << i;
-            }
+        let b = pos >> 3;
+        let mut w = [0u8; 8];
+        if b < d.len() {
+            let end = (b + 8).min(d.len());
+            w[..end - b].copy_from_slice(&d[b..end]);
         }
-        v
+        ((u64::from_le_bytes(w) >> (pos & 7)) & ((1 << n) - 1)) as u32
     };
     let log = bits(0, 4) + 5;
     if log > max_log {
@@ -199,7 +199,7 @@ fn read_fse_description(d: &[u8], max_log: u32, max_symbol: usize) -> Result<(Ve
     let mut threshold: i32 = 1 << log;
     let mut nbits = log + 1;
     let max_sv1 = max_symbol + 1;
-    let mut norm: Vec<i16> = Vec::with_capacity(max_sv1);
+    let mut norm = Norm { c: [0; NORM_MAX], n: 0 };
     let mut prev0 = false;
     loop {
         if prev0 {
@@ -207,12 +207,13 @@ fn read_fse_description(d: &[u8], max_log: u32, max_symbol: usize) -> Result<(Ve
             loop {
                 let r = bits(pos, 2);
                 pos += 2;
-                norm.resize(norm.len() + r as usize, 0);
-                if r < 3 || norm.len() >= max_sv1 {
+                // Los ceros ya estan: solo se avanza.
+                norm.n += r as usize;
+                if r < 3 || norm.n >= max_sv1 {
                     break;
                 }
             }
-            if norm.len() >= max_sv1 {
+            if norm.n >= max_sv1 {
                 break;
             }
         }
@@ -229,7 +230,8 @@ fn read_fse_description(d: &[u8], max_log: u32, max_symbol: usize) -> Result<(Ve
         };
         count -= 1;
         remaining -= count.abs();
-        norm.push(count as i16);
+        norm.c[norm.n] = count as i16;
+        norm.n += 1;
         prev0 = count == 0;
         if remaining < threshold {
             if remaining <= 1 {
@@ -238,15 +240,15 @@ fn read_fse_description(d: &[u8], max_log: u32, max_symbol: usize) -> Result<(Ve
             nbits = 32 - (remaining as u32).leading_zeros();
             threshold = 1 << (nbits - 1);
         }
-        if norm.len() >= max_sv1 {
+        if norm.n >= max_sv1 {
             break;
         }
     }
-    if remaining != 1 || norm.len() > max_sv1 {
+    if remaining != 1 || norm.n > max_sv1 {
         return Err(Error::Corrupt("probabilidades FSE"));
     }
     // Hacen falta al menos dos simbolos con probabilidad.
-    if norm.last().is_some_and(|&c| c == 1 << log) {
+    if norm.get().last().is_some_and(|&c| c == 1 << log) {
         return Err(Error::Corrupt("probabilidades FSE"));
     }
     let used = pos.div_ceil(8);
@@ -257,16 +259,34 @@ fn read_fse_description(d: &[u8], max_log: u32, max_symbol: usize) -> Result<(Ve
 }
 
 /// Construye la tabla de decodificacion FSE: (simbolo, bits, base del siguiente estado).
-fn build_fse(norm: &[i16], log: u32) -> Result<Vec<(u8, u8, u16)>, Error> {
+/// Probabilidades normalizadas de una descripcion FSE, sin reservar (hasta 256 simbolos y los
+/// ceros de mas que puede anadir la ultima repeticion).
+struct Norm {
+    c: [i16; NORM_MAX],
+    n: usize,
+}
+
+const NORM_MAX: usize = 260;
+
+impl Norm {
+    fn get(&self) -> &[i16] {
+        &self.c[..self.n]
+    }
+}
+
+/// Tabla FSE (4.1.1) de `1 << log` entradas: cada una pasa por `f(simbolo, bits, base)` y se
+/// anade a `out`. Sin otras reservas: simbolos y contadores van en la pila.
+fn build_fse<T>(norm: &[i16], log: u32, out: &mut Vec<T>, f: impl Fn(u8, u8, u16) -> T) {
+    debug_assert!(log <= 9 && norm.len() <= 256);
     let size = 1usize << log;
-    let mut table = vec![(0u8, 0u8, 0u16); size];
-    let mut next = vec![0u32; norm.len()];
+    let mut syms = [0u8; 1 << 9];
+    let mut next = [0u32; 256];
     // Simbolos de probabilidad "menos que 1" al final; si todos lo son, llenan la tabla.
     let mut high = size;
     for (s, &c) in norm.iter().enumerate() {
         if c == -1 {
             high -= 1;
-            table[high].0 = s as u8;
+            syms[high] = s as u8;
             next[s] = 1;
         } else {
             next[s] = c.max(0) as u32;
@@ -277,7 +297,7 @@ fn build_fse(norm: &[i16], log: u32) -> Result<Vec<(u8, u8, u16)>, Error> {
     let mut pos = 0usize;
     for (s, &c) in norm.iter().enumerate() {
         for _ in 0..c.max(0) {
-            table[pos].0 = s as u8;
+            syms[pos] = s as u8;
             pos = (pos + step) & mask;
             while pos >= high {
                 pos = (pos + step) & mask;
@@ -286,26 +306,22 @@ fn build_fse(norm: &[i16], log: u32) -> Result<Vec<(u8, u8, u16)>, Error> {
     }
     // Las probabilidades suman `size` (lo comprueba la lectura): se recorre cada celda una vez.
     debug_assert_eq!(pos, 0);
-    for e in table.iter_mut() {
-        let s = e.0 as usize;
-        let n = next[s];
-        next[s] += 1;
+    out.clear();
+    out.reserve_exact(size);
+    for &s in &syms[..size] {
+        let n = next[s as usize];
+        next[s as usize] += 1;
         let nb = log - (31 - n.leading_zeros());
-        e.1 = nb as u8;
-        e.2 = ((n << nb) - size as u32) as u16;
+        out.push(f(s, nb as u8, ((n << nb) - size as u32) as u16));
     }
-    Ok(table)
 }
 
 fn seq_table(kind: Kind, norm: &[i16], log: u32) -> Result<SeqTable, Error> {
-    let t = build_fse(norm, log)?;
-    let t = t
-        .into_iter()
-        .map(|(s, nb, next)| {
-            let (base, extra) = kind.value(s as usize);
-            SeqEntry { base, extra, nb, next }
-        })
-        .collect::<Vec<_>>();
+    let mut t = Vec::new();
+    build_fse(norm, log, &mut t, |s, nb, next| {
+        let (base, extra) = kind.value(s as usize);
+        SeqEntry { base, extra, nb, next }
+    });
     Ok(SeqTable { log, t })
 }
 
@@ -343,7 +359,8 @@ fn read_huffman(d: &[u8]) -> Result<(HufTable, usize), Error> {
         let src = d.get(1..1 + h).ok_or(Error::Corrupt("arbol de Huffman truncado"))?;
         // Los simbolos son los propios pesos: en una trama, de 0 a 11.
         let (norm, log, k) = read_fse_description(src, 6, 11)?;
-        let t = build_fse(&norm, log)?;
+        let mut t = Vec::with_capacity(64);
+        build_fse(norm.get(), log, &mut t, |s, nb, next| (s, nb, next));
         let stream = src.get(k..).filter(|s| !s.is_empty()).ok_or(Error::Corrupt("pesos de Huffman"))?;
         let mut b = Back::new(stream)?;
         let mut s1 = b.read(log) as usize;
@@ -679,6 +696,10 @@ impl State {
                 win.flush(out);
             }
             let rest = &d[pos..];
+            // Pieza de salida llena: se sigue en la llamada siguiente (ver `Window::set_stop`).
+            if !rest.is_empty() && win.pause_if_done() {
+                return (pos, Ok(0));
+            }
             let r = match self.ph {
                 Ph::Magic => {
                     if rest.is_empty() {
@@ -1236,7 +1257,7 @@ impl State {
                 2 => {
                     let (norm, log, n) = read_fse_description(&d[p..], kind.max_log(), kind.max_symbol())?;
                     p += n;
-                    Cow::Owned(seq_table(kind, &norm, log)?)
+                    Cow::Owned(seq_table(kind, norm.get(), log)?)
                 }
                 _ => self.seq[i].take().ok_or(Error::Corrupt("tabla de secuencias repetida sin previa"))?,
             };

@@ -51,6 +51,9 @@ pub enum Format {
     Zstd,
     /// `Content-Encoding: deflate` real: zlib, o DEFLATE crudo si la cabecera zlib no es valida.
     HttpDeflate,
+    /// `Content-Encoding: gzip` como Chrome: un solo miembro, sin comprobar CRC-32 ni longitud;
+    /// el pie de 8 bytes se salta (puede faltar) y lo que siga se ignora.
+    HttpGzip,
 }
 
 /// Errores de descompresion.

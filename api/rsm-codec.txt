@@ -7,8 +7,10 @@ Crc32:: fn new() -> Crc32
 Crc32:: fn update(&mut self, data: &[u8])
 Decoder:: fn feed(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<Status, Error>
 Decoder:: fn finish(&mut self, out: &mut Vec<u8>) -> Result<(), Error>
+Decoder:: fn has_more_output(&self) -> bool
 Decoder:: fn is_done(&self) -> bool
 Decoder:: fn new(format: Format, max_output: usize) -> Decoder
+Decoder:: fn set_output_piece(&mut self, bytes: usize)
 Decoder:: fn total_out(&self) -> u64
 Error::ChecksumMismatch
 Error::Corrupt(&'static str)
@@ -19,6 +21,7 @@ Format::Brotli
 Format::Deflate
 Format::Gzip
 Format::HttpDeflate
+Format::HttpGzip
 Format::Zlib
 Format::Zstd
 base64: fn decode_forgiving(s: &[u8]) -> Option<Vec<u8>>

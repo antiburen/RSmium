@@ -41,6 +41,12 @@ impl<'a> Bits<'a> {
         }
     }
 
+    /// Bytes de entrada que quedan sin cargar en el acumulador.
+    #[inline(always)]
+    pub fn bytes_left(&self) -> usize {
+        self.data.len() - self.pos
+    }
+
     /// Bits validos en el acumulador.
     #[inline(always)]
     pub fn avail(&self) -> u32 {

@@ -212,8 +212,8 @@ fn pure_random_input() {
     for _ in 0..3000 {
         let n = (rng.next() % 200) as usize;
         let mut v: Vec<u8> = (0..n).map(|_| rng.next() as u8).collect();
-        for fmt in [Format::Deflate, Format::Zlib, Format::Gzip, Format::Brotli, Format::HttpDeflate, Format::Zstd] {
-            if fmt == Format::Gzip && n > 3 {
+        for fmt in [Format::Deflate, Format::Zlib, Format::Gzip, Format::HttpGzip, Format::Brotli, Format::HttpDeflate, Format::Zstd] {
+            if matches!(fmt, Format::Gzip | Format::HttpGzip) && n > 3 {
                 v[0] = 0x1f;
                 v[1] = 0x8b;
                 v[2] = 8;
@@ -556,4 +556,199 @@ fn zstd_case_verdicts() {
         n += 1;
     }
     assert!(n > 50 && bad.is_empty(), "{n} casos: {bad:#?}");
+}
+
+/// Bloque zstd comprimido con una sola secuencia: `lit` literales crudos y copia de
+/// `65539 + ml_extra` bytes a distancia `offset` (tablas RLE: LL `lit.len()`, OF segun la
+/// distancia, ML 52).
+fn zstd_one_sequence(offset: u32, ml_extra: u32, lit: &[u8]) -> Vec<u8> {
+    let ov = u64::from(offset) + 3;
+    let ofsym = 63 - ov.leading_zeros();
+    let v = 1u64 << (ofsym + 16) | (ov - (1 << ofsym)) << 16 | u64::from(ml_extra);
+    let mut p = vec![(lit.len() as u8) << 3];
+    p.extend_from_slice(lit);
+    p.extend_from_slice(&[1, 0x54, lit.len() as u8, ofsym as u8, 52]);
+    p.extend_from_slice(&v.to_le_bytes()[..(ofsym as usize + 16) / 8 + 1]);
+    let mut b = ((p.len() as u32) << 3 | 2 << 1).to_le_bytes()[..3].to_vec();
+    b.extend_from_slice(&p);
+    b
+}
+
+/// Regresion (revision de 398a080): con la mitad de la ventana como umbral para cambiar de
+/// mitad, una copia a distancia de casi toda la ventana justo tras el cambio leia historial que
+/// ya no estaba, y ninguna prueba lo veia. Ventana de 8 MiB, casi dos ventanas de bloques crudos
+/// y dos copias a 8 MiB y 8 MiB - 1, de una vez y a trozos.
+#[test]
+fn zstd_copies_at_full_window_after_the_halves_swap() {
+    const W: usize = 8 << 20;
+    let mut rng = Rng(0x005e_ed0f_8a11);
+    for (t, offset, lit) in [(2 * W - 5, W, &b""[..]), (W + 4095, W - 1, b"xyz"), (W + (300 << 10) + 7, W, b"")] {
+        let data: Vec<u8> = (0..t).map(|_| rng.next() as u8).collect();
+        let mut f = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, 13 << 3];
+        for part in data.chunks(128 << 10) {
+            f.extend_from_slice(&((part.len() as u32) << 3).to_le_bytes()[..3]);
+            f.extend_from_slice(part);
+        }
+        f.extend_from_slice(&zstd_one_sequence(offset as u32, 1000, lit));
+        f.extend_from_slice(&zstd_one_sequence(offset as u32 - 1, 12345, b""));
+        f.extend_from_slice(&[1, 0, 0]);
+        let mut want = data;
+        want.extend_from_slice(lit);
+        for (o, n) in [(offset, 65539 + 1000), (offset - 1, 65539 + 12345)] {
+            for _ in 0..n {
+                want.push(want[want.len() - o]);
+            }
+        }
+        for chunk in [1000, 65536, 300_000, f.len()] {
+            let mut d = Decoder::new(Format::Zstd, 64 << 20);
+            let mut out = Vec::new();
+            for c in f.chunks(chunk) {
+                d.feed(c, &mut out).unwrap();
+            }
+            d.finish(&mut out).unwrap();
+            assert!(out == want, "t {t} distancia {offset} trozos {chunk}: {} bytes, {:x} frente a {:x}", out.len(), fnv64(&out), fnv64(&want));
+        }
+    }
+}
+
+/// Con `set_output_piece`, cada llamada saca como mucho la pieza (mas un simbolo de inflate, una
+/// orden de brotli de 16 KiB o un bloque de zstd) y, volviendo a llamar mientras `has_more_output`, la salida es
+/// la misma que sin limite, con cualquier troceo de la entrada.
+#[test]
+fn output_pieces_are_bounded_and_lossless() {
+    let mut files: Vec<_> = fs::read_dir(dir()).unwrap().map(|e| e.unwrap().path()).collect();
+    files.sort();
+    let mut checked = 0;
+    for p in files {
+        let name = p.file_name().unwrap().to_string_lossy().to_string();
+        let fmt = match name.rsplit('.').next() {
+            Some("gz") => Format::Gzip,
+            Some("z") => Format::Zlib,
+            Some("deflate") => Format::Deflate,
+            Some("br") => Format::Brotli,
+            Some("zst") => Format::Zstd,
+            _ => continue,
+        };
+        let Ok(raw) = fs::read(dir().join(format!("{}.raw", name.split('.').next().unwrap()))) else { continue };
+        let input = fs::read(&p).unwrap();
+        let slack = match fmt {
+            Format::Zstd => 128 << 10,
+            Format::Brotli => 16 << 10,
+            _ => 258,
+        };
+        for (piece, chunk) in [(1, 4096), (100, 7), (5000, 1 << 20), (70_000, 333)] {
+            let mut d = Decoder::new(fmt, raw.len() + 1);
+            d.set_output_piece(piece);
+            let mut out = Vec::new();
+            let call = |d: &mut Decoder, inp: &[u8], out: &mut Vec<u8>, fin: bool| {
+                let before = out.len();
+                if fin {
+                    d.finish(out).unwrap()
+                } else {
+                    d.feed(inp, out).map(|_| ()).unwrap()
+                }
+                assert!(out.len() - before <= piece + slack, "{name}: {} bytes con pieza {piece}", out.len() - before);
+            };
+            for c in input.chunks(chunk) {
+                call(&mut d, c, &mut out, false);
+                while d.has_more_output() {
+                    call(&mut d, &[], &mut out, false);
+                }
+            }
+            call(&mut d, &[], &mut out, true);
+            while d.has_more_output() {
+                call(&mut d, &[], &mut out, true);
+            }
+            assert!(out == raw, "{name} pieza {piece} trozos {chunk}");
+        }
+        // Regresion: todo de una vez y luego solo `finish` mientras quede salida. Una pausa en
+        // medio de una copia larga deja la entrada ya leida, y `finish` no seguia.
+        let mut d = Decoder::new(fmt, raw.len() + 1);
+        d.set_output_piece(1);
+        let mut out = Vec::new();
+        d.feed(&input, &mut out).unwrap();
+        d.finish(&mut out).unwrap();
+        while d.has_more_output() {
+            d.finish(&mut out).unwrap();
+        }
+        assert!(out == raw, "{name}: solo finish");
+        checked += 1;
+    }
+    assert!(checked > 40, "{checked}");
+}
+
+/// Regresion: con la pieza llena, lo que quedaba de la entrada se copiaba entero a la entrada
+/// pendiente (con su tope de 4 MiB) en cada pausa, asi que una llamada con mucha entrada fallaba
+/// con "entrada pendiente excesiva" (y copiaba de mas). Ahora se avanza sin copiar.
+#[test]
+fn output_pieces_with_one_huge_input() {
+    let mut rng = Rng(0xfeed_beef);
+    let mut raw = sample(&mut rng, 5 << 20, 0);
+    raw.extend_from_slice(&sample(&mut rng, 1 << 20, 1));
+    for (fmt, input) in [(Format::Deflate, deflate::compress_level(&raw, 0)), (Format::HttpDeflate, deflate::compress_level(&raw, 1))] {
+        assert!(input.len() > 5 << 20);
+        let mut d = Decoder::new(fmt, raw.len());
+        d.set_output_piece(64 << 10);
+        let mut out = Vec::new();
+        let (mut calls, mut biggest) = (0, 0);
+        let mut r = d.feed(&input, &mut out).map(|_| ());
+        while r.is_ok() && d.has_more_output() {
+            let before = out.len();
+            r = d.feed(&[], &mut out).map(|_| ());
+            biggest = biggest.max(out.len() - before);
+            calls += 1;
+        }
+        r.unwrap();
+        d.finish(&mut out).unwrap();
+        assert!(out == raw && calls > 80 && biggest <= (64 << 10) + 258, "{calls} llamadas, pieza {biggest}");
+    }
+}
+
+/// Brotli de un meta-bloque de `mlen` bytes hecho de una sola orden: un literal `z` y una copia a
+/// distancia 1 del resto. Los codigos de orden y de distancia tienen dos simbolos (un bit cada
+/// uno) para que la orden acabe justo en el byte 15; detras va el fin del flujo.
+fn brotli_one_copy(mlen: u32) -> Vec<u8> {
+    let mut bits: Vec<(u32, u32)> = vec![(0, 1), (0, 1), (2, 2), (mlen - 1, 24), (0, 1), (0, 1), (0, 1), (0, 1), (0, 2), (0, 4), (0, 2), (0, 1), (0, 1)];
+    // Literales: un simbolo. Ordenes y distancias: dos, el que se usa es el menor (bit 0).
+    bits.extend([(1, 2), (0, 2), (u32::from(b'z'), 8)]);
+    bits.extend([(1, 2), (1, 2), (384 + (1 << 3) + 7, 10), (703, 10)]);
+    bits.extend([(1, 2), (1, 2), (8, 6), (63, 6)]);
+    bits.extend([(0, 1), (mlen - 1 - 2118, 24), (0, 1), (1, 1), (1, 1)]);
+    let (mut out, mut n) = (Vec::new(), 0u32);
+    for (v, k) in bits {
+        for i in 0..k {
+            if n % 8 == 0 {
+                out.push(0);
+            }
+            *out.last_mut().unwrap() |= (((v >> i) & 1) as u8) << (n % 8);
+            n += 1;
+        }
+    }
+    out
+}
+
+/// Regresion: una pausa con la pieza llena en medio de una copia larga puede dejar leida toda la
+/// entrada, y `finish` solo seguia si quedaba entrada pendiente: se paraba en `Truncated` con la
+/// copia a medias. Entero sale todo; cortado justo tras la orden, sale la copia y luego el error.
+#[test]
+fn finish_resumes_a_paused_copy_without_input() {
+    let f = brotli_one_copy(1 << 22);
+    assert_eq!(f.len(), 16);
+    for (input, end) in [(&f[..], Ok(())), (&f[..15], Err(Error::Truncated))] {
+        let mut d = Decoder::new(Format::Brotli, 8 << 20);
+        d.set_output_piece(64 << 10);
+        let mut out = Vec::new();
+        d.feed(input, &mut out).unwrap();
+        assert!(d.has_more_output());
+        let mut calls = 0;
+        let r = loop {
+            let r = d.finish(&mut out);
+            calls += 1;
+            if r.is_err() || !d.has_more_output() {
+                break r;
+            }
+        };
+        assert_eq!(r, end);
+        assert!(out.len() == 1 << 22 && out.iter().all(|&b| b == b'z') && calls > 60, "{} bytes en {calls}", out.len());
+    }
 }

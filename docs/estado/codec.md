@@ -37,3 +37,29 @@ La ventana va en dos mitades que se intercambian en vez de moverse (sin copiar 8
 - Las copias con comodín de 16 bytes necesitan holgura al final del búfer: la tenemos, pero cada acceso sigue llevando su comprobación de límites.
 
 Pasar del ~80–85 % sin `unsafe` no parece posible; con `prefetch` (en `rsm-sys`) se ganaría en niveles altos y se perdería en bajos. Queda a decisión.
+
+## gzip y brotli frente a Chrome
+
+`Content-Encoding: gzip` va como en Chrome (`GzipSourceStream`): inflate sin CRC ni longitud, el pie se salta sin mirarlo (y puede faltar), lo que siga se ignora (también un segundo miembro) y las banderas reservadas de la cabecera se descartan. El formato `Gzip` de la API sigue siendo estricto para quien lo use fuera de HTTP.
+
+Salida acotada: `Decoder::set_output_piece` limita lo que saca cada llamada; la red usa 256 KiB y vuelve a llamar mientras quede. Inflate se para entre símbolos, zstd entre bloques (128 KiB) y brotli también en medio de una orden: sus literales y su copia se pueden dejar y seguir, así que una copia de 16 MiB sale a trozos. Antes, 809 bytes de `br` salían en una sola pieza de 640 MiB.
+
+Ventana de inflate y brotli: anillo de la ventana más 16 bytes, con holgura detrás, siempre inicializado: las copias van a trozos de 16 bytes o duplicando el patrón con copias sin solape, sin `unsafe`. Brotli lo dimensiona con la longitud del meta-bloque, como la referencia. Las tablas de Huffman y las FSE de zstd se construyen sin reservas auxiliares y las de inflate reutilizan la del bloque anterior. CRC-32 con 16 tablas (×1,3 frente a 8 tablas).
+
+Medido con decodificación en streaming (trozos de 32 KiB y salida de 64 KiB en el arnés en C de Chromium zlib y brotli 1.2.1; mejor de 4 rondas alternas, con la máquina cargada):
+
+| | Chrome | nuestro | antes de este cambio (ciclos) |
+|---|---|---|---|
+| gzip CSS / HTML / JS / JSON | 1070 / 1105 / 566 / 1307 MB/s | 62 / 56 / 69 / 54 % | ×1,19 / ×1,29 / ×1,25 / ×1,08 |
+| brotli q11 CSS / HTML / JS / JSON | 722 / 668 / 346 / 995 MB/s | 48 / 55 / 56 / 57 % | ×1,08 / ×1,37 / ×1,17 / ×1,38 |
+| brotli q5 CSS / HTML / JS / JSON | 700 / 748 / 402 / 949 MB/s | 47 / 49 / 52 / 62 % | ×1,20 / ×1,21 / ×1,58 / ×1,38 |
+
+Flujos pequeños (15–24 KB de salida): gzip un 1–15 % más rápido que antes, brotli igual o hasta un 14 % más lento (el anillo se reserva a ceros de una vez).
+
+Memoria pico (decodificador y salida, entrada a trozos de 512 bytes como la red): gzip 100–107 KiB (antes 513–587; Chrome 41 KiB, el decodificador solo ocupa unos 53), brotli como Chrome (JS grande 4,7 MiB, antes 8,2; Chrome 4,6).
+
+Desglose de brotli (q11): leer cabeceras, códigos y mapas de contexto es el 10–30 % en archivos pequeños y medianos; el resto son las órdenes, y en archivos con muchos literales (CSS de iconos, JS) manda decodificar literales con su contexto. Lo que queda frente a la referencia: su bucle de literales sin comprobaciones de límites y sus copias con `memcpy` sin comprobar.
+
+Pendiente: CRC-32 con PCLMULQDQ (plegado sin tablas, varias veces más rápido) necesita `core::arch`, que es `unsafe`: iría en el crate de `unsafe`.
+
+Corregido de paso en brotli: un cambio de bloque con códigos largos y 24 bits extra podía dejar el acumulador casi vacío y el símbolo siguiente daba `Truncated` con entrada de sobra (prueba `block_switch_leaves_bits_for_the_next_symbol`). Y con salida por piezas, un flujo cortado devuelve ahora los literales de la orden a medias antes del error, como la referencia.
