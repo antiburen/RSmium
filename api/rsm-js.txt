@@ -100,6 +100,7 @@ Runtime:: fn set_dynamic_import_hook(&mut self, f: impl Fn(&mut Runtime, Dynamic
 Runtime:: fn set_emulates_undefined(&mut self, v: Value)
 Runtime:: fn set_gc_stress(&mut self, on: bool)
 Runtime:: fn set_host_data(&mut self, v: Value, data: u64) -> bool
+Runtime:: fn set_host_extra_bytes(&mut self, v: Value, bytes: u32) -> bool
 Runtime:: fn set_host_slot(&mut self, o: Value, key: Value, v: Value) -> bool
 Runtime:: fn set_import_meta_hook(&mut self, f: impl Fn(&mut Runtime, ModuleId, Value) + 'static)
 Runtime:: fn set_index(&mut self, obj: Value, index: u32, value: Value) -> Result<(), JsError>
