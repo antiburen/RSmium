@@ -33,6 +33,9 @@ use std::time::{Duration, Instant};
 
 /// Reproductores abiertos a la vez por pagina.
 pub const MAX_PLAYERS_PER_PAGE: usize = 48;
+/// Salidas de `AudioContext` abiertas a la vez por pagina. Las demas no suenan: su contexto
+/// sigue con su propio reloj.
+pub const MAX_AUDIO_OUTPUTS_PER_PAGE: usize = 16;
 /// Memoria comprometida maxima de un proceso de medios.
 const MEMORY_LIMIT: usize = 2 << 30;
 /// Un proceso de medios sin reproductores se conserva este tiempo por si llega otro.
@@ -146,6 +149,20 @@ pub(super) struct Player {
     pub opaque: Mutex<Option<bool>>,
 }
 
+/// Salida de un `AudioContext`: el anillo lo escribe directamente el renderer de la pagina (no
+/// hay proceso de medios) y lo lee el mezclador.
+pub(super) struct Output {
+    page: PageId,
+    id: PlayerId,
+    host: u32,
+}
+
+/// Tramas del anillo de una salida a `rate` muestras por segundo: un cuarto de segundo, de sobra
+/// para lo que el contexto calcula por delante (`rsm_webapi_audio::LEAD`).
+fn output_frames(rate: u32) -> usize {
+    (rate as usize / 4).next_power_of_two().clamp(1 << 12, 1 << 18)
+}
+
 /// Ultimo valor de cada orden que llego antes de tiempo.
 #[derive(Default)]
 pub(super) struct Early {
@@ -219,6 +236,8 @@ pub(super) struct Inner {
     cfg: MediaConfig,
     processes: Mutex<HashMap<(u32, MediaProfile), Arc<Process>>>,
     players: Mutex<HashMap<u32, Arc<Player>>>,
+    /// Salidas de Web Audio, con numeros del mismo espacio que los reproductores (`next`).
+    outputs: Mutex<HashMap<u32, Output>>,
     next: AtomicU32,
     listener: HubListener,
     audible: Mutex<HashMap<u32, PageId>>,
@@ -285,7 +304,7 @@ impl Inner {
                 }
             }
             Notice::Audible { player, audible } => {
-                let found = if audible { self.player(player).map(|p| p.page) } else { None };
+                let found = if audible { self.player(player).map(|p| p.page).or_else(|| lock(&self.outputs).get(&player).map(|o| o.page)) } else { None };
                 let mut g = lock(&self.audible);
                 let page = match found {
                     Some(page) => {
@@ -596,6 +615,23 @@ impl Inner {
             m.remove(key);
         }
     }
+
+    fn close_output(&self, key: u32) {
+        if lock(&self.outputs).remove(&key).is_some() {
+            let mixer = lock(&self.mixer).clone();
+            if let Some(m) = mixer {
+                m.remove(key);
+            }
+        }
+    }
+
+    /// Numeros de reproductores y salidas de la pagina.
+    fn keys_of(&self, page: PageId) -> Vec<u32> {
+        let mut keys: Vec<u32> = lock(&self.players).values().filter(|p| p.page == page).map(|p| p.key).collect();
+        keys.extend(lock(&self.outputs).iter().filter(|(_, o)| o.page == page).map(|(k, _)| *k));
+        keys.sort_unstable();
+        keys
+    }
 }
 
 impl MediaHub {
@@ -606,6 +642,7 @@ impl MediaHub {
                 cfg,
                 processes: Mutex::default(),
                 players: Mutex::default(),
+                outputs: Mutex::default(),
                 next: AtomicU32::new(1),
                 listener,
                 audible: Mutex::default(),
@@ -920,6 +957,70 @@ impl MediaHub {
         }
     }
 
+    /// Abre la salida `id` de un `AudioContext` de la pagina, a `sample_rate` muestras por segundo
+    /// (ya validada). El navegador crea el bloque de control (de solo lectura para el renderer) y
+    /// el anillo (lectura y escritura), los comparte solo con el renderer de la pagina y los da al
+    /// mezclador, que lee el anillo sin fiarse de lo que haya en el. Sin memoria, o con la pagina
+    /// en su tope, no se responde: el contexto sigue con su propio reloj, sin sonar.
+    pub fn open_audio(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: &SandboxedProcess, chan: &AsyncChannel, sample_rate: u32) {
+        let inner = &self.inner;
+        // El numero lo elige la pagina: si lo repite, la salida anterior se cierra.
+        self.close_output_id(page, id);
+        let key = inner.next.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut g = lock(&inner.outputs);
+            if g.values().filter(|o| o.page == page).count() >= MAX_AUDIO_OUTPUTS_PER_PAGE {
+                return;
+            }
+            g.insert(key, Output { page, id, host });
+        }
+        let frames = output_frames(sample_rate);
+        let shared = (|| {
+            let control = SharedMemory::create(rsm_media::shared::CONTROL_LEN).ok()?;
+            let ring = SharedMemory::create(rsm_media::shared::ring_len(frames)).ok()?;
+            let c = control.share_with(renderer.as_handle(), SharedAccess::ReadOnly).ok()?;
+            let r = ring.share_with(renderer.as_handle(), SharedAccess::ReadWrite).ok()?;
+            Some((control, ring, c, r))
+        })();
+        let mixer = inner.mixer();
+        let Some((control, ring, c, r)) = shared else { return inner.close_output(key) };
+        let len = ring.len() as u64;
+        if !mixer.add(key, Arc::new(media::Shm(control)), media::Shm(ring)) {
+            return inner.close_output(key);
+        }
+        mixer.set_stream(key, sample_rate);
+        if lock(&inner.muted).contains(&page) {
+            mixer.set_tab_muted(key, true);
+        }
+        let tell = |event: MediaEvent| {
+            let _ = chan.send(ToRenderer::MediaEvent { page, doc, player: id, event }.encode());
+        };
+        tell(MediaEvent::Control { handle: c.0 });
+        tell(MediaEvent::AudioRing { handle: r.0, len });
+    }
+
+    fn find_output(&self, page: PageId, id: PlayerId) -> Option<u32> {
+        lock(&self.inner.outputs).iter().filter(|(_, o)| o.page == page && o.id == id).map(|(k, _)| *k).max()
+    }
+
+    fn close_output_id(&self, page: PageId, id: PlayerId) {
+        while let Some(k) = self.find_output(page, id) {
+            self.inner.close_output(k);
+        }
+    }
+
+    fn close_outputs_where(&self, f: impl Fn(&Output) -> bool) {
+        let keys: Vec<u32> = lock(&self.inner.outputs).iter().filter(|(_, o)| f(o)).map(|(k, _)| *k).collect();
+        for k in keys {
+            self.inner.close_output(k);
+        }
+    }
+
+    /// Salidas de Web Audio abiertas (pruebas y diagnostico).
+    pub fn audio_outputs(&self, page: PageId) -> usize {
+        lock(&self.inner.outputs).values().filter(|o| o.page == page).count()
+    }
+
     /// Datos o cambios del `MediaSource` de un reproductor (ya validados).
     pub fn mse(&self, page: PageId, id: PlayerId, op: rsm_protocol::MseOp) {
         if let Some(p) = self.find(page, id)
@@ -947,7 +1048,17 @@ impl MediaHub {
     }
 
     pub fn command(&self, page: PageId, id: PlayerId, c: MediaCommand) {
-        let Some(p) = self.find(page, id) else { return };
+        let Some(p) = self.find(page, id) else {
+            // Una salida de Web Audio solo suena y se para (`resume()` y `suspend()`).
+            if let Some(k) = self.find_output(page, id) {
+                match c {
+                    MediaCommand::Play {} => self.inner.mixer().play(k, true),
+                    MediaCommand::Pause {} => self.inner.mixer().play(k, false),
+                    _ => {}
+                }
+            }
+            return;
+        };
         let mixer = self.inner.mixer();
         let mut early = lock(&p.early);
         match c {
@@ -995,6 +1106,7 @@ impl MediaHub {
         while let Some(p) = self.find(page, id) {
             self.inner.close(p.key);
         }
+        self.close_output_id(page, id);
     }
 
     fn close_where(&self, f: impl Fn(&Player) -> bool) {
@@ -1007,6 +1119,7 @@ impl MediaHub {
     /// La pagina cambio de documento.
     pub fn close_page(&self, page: PageId) {
         self.close_where(|p| p.page == page);
+        self.close_outputs_where(|o| o.page == page);
     }
 
     /// La pagina se cerro: tampoco se recuerda si estaba en silencio.
@@ -1019,6 +1132,7 @@ impl MediaHub {
     /// El renderer termino: sus procesos de medios tambien.
     pub fn close_host(&self, host: u32) {
         self.close_where(|p| p.host == host);
+        self.close_outputs_where(|o| o.host == host);
         let gone: Vec<Arc<Process>> = {
             let mut g = lock(&self.inner.processes);
             let keys: Vec<_> = g.keys().filter(|k| k.0 == host).copied().collect();
@@ -1037,8 +1151,7 @@ impl MediaHub {
                 g.push(page);
             }
         }
-        let keys: Vec<u32> = lock(&self.inner.players).values().filter(|p| p.page == page).map(|p| p.key).collect();
-        for k in keys {
+        for k in self.inner.keys_of(page) {
             self.inner.mixer().set_tab_muted(k, muted);
         }
     }
@@ -1139,15 +1252,14 @@ impl MediaHub {
     /// Cifras de los reproductores de una pagina (pruebas y diagnostico).
     pub fn meters(&self, page: PageId) -> Vec<Meter> {
         let mixer = self.inner.mixer();
-        let mut keys: Vec<u32> = lock(&self.inner.players).values().filter(|p| p.page == page).map(|p| p.key).collect();
-        keys.sort_unstable();
-        keys.into_iter().filter_map(|k| mixer.meter(k)).collect()
+        self.inner.keys_of(page).into_iter().filter_map(|k| mixer.meter(k)).collect()
     }
 }
 
 impl Drop for MediaHub {
     fn drop(&mut self) {
         self.close_where(|_| true);
+        self.close_outputs_where(|_| true);
         let all: Vec<Arc<Process>> = lock(&self.inner.processes).drain().map(|(_, p)| p).collect();
         for p in all {
             let _ = p.process.kill();

@@ -1782,9 +1782,10 @@ impl Processes {
                 self.media.open_mse(host_id, (page, doc), player, h.process.clone(), h.chan.clone(), !p.net.incognito);
             }
             B::MediaMse { player, op, .. } => self.media.mse(page, player, op),
-            // Pendiente de llevarla al mezclador (docs/estado/webaudio.md): sin anillo, el
-            // contexto sigue con su propio reloj y no suena.
-            B::AudioOpen { .. } => {}
+            B::AudioOpen { doc, player, sample_rate, .. } => {
+                let Some(h) = self.hosts.get(&host_id) else { return };
+                self.media.open_audio(host_id, (page, doc), player, &h.process, &h.chan, sample_rate);
+            }
             B::MediaCommand { player, command, .. } => self.media.command(page, player, command),
             B::MediaClose { player, .. } => self.media.close(page, player),
             // Entrar exige un gesto reciente del usuario en esa pagina; salir, no.

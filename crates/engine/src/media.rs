@@ -183,7 +183,7 @@ impl Medias {
 
     /// Algun elemento tiene un reproductor abierto (o a punto de abrirse).
     pub fn has_players(&self) -> bool {
-        self.map.values().any(|m| m.player.is_some()) || !self.orders.is_empty()
+        self.map.values().any(|m| m.player.is_some()) || !self.orders.is_empty() || !self.audio.is_empty()
     }
 
     /// Tamano natural del video, si ya se conoce.
@@ -757,6 +757,9 @@ impl Doc {
     pub(crate) fn media_close(&mut self, host: &mut dyn Host) {
         let mut g = self.view.shared.media.borrow_mut();
         for p in g.map.drain().filter_map(|(_, m)| m.player) {
+            host.media_close(p);
+        }
+        for p in g.audio.close_all() {
             host.media_close(p);
         }
         if g.full.take().is_some() {

@@ -86,6 +86,8 @@ pub struct Fake {
     pub players: player::Players,
     /// Salidas de Web Audio pedidas: (reproductor, frecuencia).
     pub audio_opens: Vec<(u32, u32)>,
+    /// Reproductores cerrados, en orden (las llamadas de `media_calls` se consumen al servirlas).
+    pub media_closed: Vec<u32>,
 }
 
 impl Fake {
@@ -132,6 +134,7 @@ impl Host for Fake {
         self.media_calls.push(player::Call::Command { player, command });
     }
     fn media_close(&mut self, player: u32) {
+        self.media_closed.push(player);
         self.media_calls.push(player::Call::Close { player });
     }
     fn fetch(&mut self, req: FetchRequest) -> RequestId {

@@ -36,13 +36,15 @@ pub(crate) enum AudioOrder {
 pub(crate) struct Outputs {
     map: HashMap<u32, Output>,
     pub orders: Vec<AudioOrder>,
+    /// El documento se va: no se abren mas.
+    shut: bool,
 }
 
 impl Outputs {
     /// Abre una salida con el numero de reproductor `player` (ya reservado por quien llama).
     pub fn open(&mut self, player: u32, rate: f32, channels: u32) -> bool {
         let rate = rate as u32;
-        if self.map.len() >= MAX_OUTPUTS || !(3000..=768_000).contains(&rate) || channels == 0 {
+        if self.shut || self.map.len() >= MAX_OUTPUTS || !(3000..=768_000).contains(&rate) || channels == 0 {
             return false;
         }
         self.map.insert(player, Output { rate, channels, control: None, ring: None, scratch: Vec::new() });
@@ -53,6 +55,20 @@ impl Outputs {
 
     pub fn owns(&self, player: u32) -> bool {
         self.map.contains_key(&player)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// El documento se destruye: suelta todas las salidas (y su memoria compartida), olvida las
+    /// ordenes sin enviar y no abre mas. Devuelve los numeros a cerrar en el navegador.
+    pub fn close_all(&mut self) -> Vec<u32> {
+        self.shut = true;
+        self.orders.clear();
+        let mut gone: Vec<u32> = self.map.drain().map(|(p, _)| p).collect();
+        gone.sort_unstable();
+        gone
     }
 
     /// Bloque de control que dio el navegador.
@@ -155,5 +171,20 @@ mod tests {
         o.close(3);
         o.close(3);
         assert_eq!(o.orders.iter().filter(|x| **x == AudioOrder::Close(3)).count(), 1);
+    }
+
+    /// Al destruirse el documento se sueltan todas las salidas, lo que no se llego a pedir no se
+    /// pide, y ya no se abre ninguna (un oyente de `unload` no deja una sonando).
+    #[test]
+    fn a_destroyed_document_releases_its_outputs() {
+        let mut o = Outputs::default();
+        assert!(o.open(7, 48_000.0, 2) && o.open(2, 48_000.0, 2));
+        let (ring, _) = mem(ring_len(100));
+        o.set_ring(7, ring);
+        assert_eq!(o.close_all(), [2, 7]);
+        assert!(o.orders.is_empty() && o.is_empty());
+        assert_eq!(o.write(7, &[0.5; 4]), 0);
+        assert!(!o.open(9, 48_000.0, 2));
+        assert!(o.orders.is_empty() && o.close_all().is_empty());
     }
 }

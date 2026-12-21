@@ -32,7 +32,21 @@
   `MediaEvent::AudioRing` (anillo `rsm_media::shared` que escribe el renderer, en estereo: mono se
   duplica y de mas de dos canales quedan los dos primeros). `resume`/`suspend` son
   `MediaCommand::Play`/`Pause`; `close`, `MediaClose`. Hasta que llega el anillo no se acepta nada
-  y el contexto sigue con su reloj.
+  y el contexto sigue con su reloj. Al destruirse el documento (navegacion o reinicio por un
+  `<meta charset>` tardio) el motor suelta todas sus salidas y manda `MediaClose` por cada una; desde
+  ahi no abre mas (tampoco desde `pagehide` o `unload`). Una pagina con una salida abierta no entra
+  en la cache de ida y vuelta.
+- En el navegador (`rsm-host`, `MediaHub::open_audio`) cada salida es una voz del mezclador, como las
+  de `<video>`: el navegador crea el bloque de control (compartido solo con el renderer de la pagina,
+  de solo lectura) y el anillo (solo con ese renderer, de lectura y escritura; un cuarto de segundo,
+  entre 4096 y 262 144 tramas), y suena por el dispositivo o, en pruebas, por el sumidero nulo. Tope
+  de 16 salidas por pagina: las demas no reciben anillo y su contexto sigue con su reloj, sin sonar.
+  `Play`/`Pause`, `MediaClose`, el silencio de la pestana y el indicador de sonido van a esa voz; el
+  cambio de documento, el cierre de la pagina y el fin del renderer la cierran. La voz no se cierra ni
+  espera a juntar datos al quedarse sin ellos: suena lo que haya, y su reloj cuenta solo lo que sono.
+  De la cabecera del anillo (la escribe la pagina) solo vale donde empezar a leer, acotado a lo
+  escrito: la frecuencia es la de la apertura y el tiempo no salta. Fuera de 8000 a 192 000 Hz el
+  dispositivo se abre en el extremo mas cercano y la voz convierte por interpolacion lineal.
 - `decodeAudioData` (promesa y retrollamadas, el `ArrayBuffer` queda separado como en Chrome): WAV
   (PCM de 8, 16, 24 y 32 bits y coma flotante de 32 y 64), remuestreado a la frecuencia del contexto.
 - Limites: 64 contextos vivos por ventana, 65 536 nodos por contexto, 4096 conexiones por entrada o
@@ -69,13 +83,6 @@
   pagina cambie despues en los globales no le afecta.
 
 ## Pendiente
-- Salida real por el mezclador: el navegador ignora `AudioOpen` (no da anillo), asi que hoy no suena
-  nada. Falta, en `rsm-host`: crear el bloque de control (compartido con el renderer de solo lectura)
-  y el anillo (de lectura y escritura), `Mixer::add` con ellos y el numero de reproductor, enviar
-  `Control` y `AudioRing`, llevar `Play`/`Pause`/`MediaClose`/volumen de pestana a esa voz como a las
-  de los reproductores, y que la voz no se cierre por quedarse sin datos (un contexto parado o
-  lento). El anillo lo escribe un proceso no fiable: su cabecera (frecuencia, generacion, base) se
-  valida al leer.
 - `decodeAudioData` de MP3, AAC, Opus y Vorbis: necesita los decodificadores del proceso de medios
   (Media Foundation); hoy rechaza con `EncodingError`.
 - `MediaElementAudioSourceNode` existe pero no lleva el sonido del elemento al grafo: el elemento sigue

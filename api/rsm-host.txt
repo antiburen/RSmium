@@ -46,6 +46,7 @@ Inbox:: fn new(waker: Waker) -> Arc<Inbox<T>>
 Inbox:: fn push(&self, m: T)
 Inbox:: fn wait(&self, timeout: Duration)
 Inbox:: fn wake(&self)
+MediaHub:: fn audio_outputs(&self, page: PageId) -> usize
 MediaHub:: fn close(&self, page: PageId, id: PlayerId)
 MediaHub:: fn close_host(&self, host: u32)
 MediaHub:: fn close_page(&self, page: PageId)
@@ -65,6 +66,7 @@ MediaHub:: fn meters(&self, page: PageId) -> Vec<Meter>
 MediaHub:: fn mse(&self, page: PageId, id: PlayerId, op: rsm_protocol::MseOp)
 MediaHub:: fn new(cfg: MediaConfig, listener: HubListener) -> MediaHub
 MediaHub:: fn open(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, client: Client, request: Request, mime: String, gpu_ok: bool)
+MediaHub:: fn open_audio(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: &SandboxedProcess, chan: &AsyncChannel, sample_rate: u32)
 MediaHub:: fn open_mse(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, gpu_ok: bool)
 MediaHub:: fn probe(&self)
 MediaHub:: fn processes(&self) -> Vec<(u32, u64, u64)>
@@ -84,6 +86,7 @@ Mixer:: fn seek(&self, player: u32, ticks: i64)
 Mixer:: fn seeked(&self, player: u32)
 Mixer:: fn set_hidden(&self, player: u32, hidden: bool)
 Mixer:: fn set_rate(&self, player: u32, rate: f32)
+Mixer:: fn set_stream(&self, player: u32, rate: u32)
 Mixer:: fn set_tab_muted(&self, player: u32, muted: bool)
 Mixer:: fn set_tracks(&self, player: u32, audio: bool, video: bool)
 Mixer:: fn set_volume(&self, player: u32, volume: f32, muted: bool)
@@ -287,6 +290,7 @@ host::media: HubEvent::Formats(Formats)
 host::media: HubEvent::Frame { page: PageId }
 host::media: MediaConfig.launch_args: Option<Vec<OsString>>, pub extensions: bool,
 host::media: MediaConfig.null_audio: bool
+host::media: const MAX_AUDIO_OUTPUTS_PER_PAGE: usize
 host::media: const MAX_PLAYERS_PER_PAGE: usize
 host::media: enum HubEvent
 host::media: fn gpu_stats() -> [u32; 4]

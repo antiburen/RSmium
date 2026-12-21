@@ -71,6 +71,8 @@ struct Voice {
     clock: f64,
     fed: f64,
     sample_rate: u32,
+    /// Salida de un `AudioContext` (ver [`Mixer::set_stream`]): su frecuencia, fija al abrirla.
+    stream: Option<u32>,
     sink: Sink,
     started: bool,
     gain: f32,
@@ -106,6 +108,7 @@ impl Voice {
             clock: 0.0,
             fed: 0.0,
             sample_rate: 48_000,
+            stream: None,
             sink: Sink::Closed,
             started: false,
             gain: 0.0,
@@ -124,6 +127,12 @@ impl Voice {
     fn gain(&self) -> f32 {
         // El volumen de la pagina es lineal, como en los demas navegadores.
         if self.muted || self.tab_muted { 0.0 } else { self.volume }
+    }
+
+    /// Frecuencia del sumidero: la de las muestras, dentro de lo que admite el dispositivo (una
+    /// salida de Web Audio puede ir de 3000 a 768000 Hz; fuera de eso se convierte).
+    fn out_rate(&self) -> u32 {
+        self.sample_rate.clamp(8000, 192_000)
     }
 
     fn queued(&self) -> f64 {
@@ -159,7 +168,7 @@ impl Voice {
         self.sink = if silent {
             Sink::Null { queued: 0.0 }
         } else {
-            match AudioOutput::open(self.sample_rate, 2, DEVICE_BUFFER_MS, None) {
+            match AudioOutput::open(self.out_rate(), 2, DEVICE_BUFFER_MS, None) {
                 Ok(d) => {
                     self.retry = None;
                     Sink::Device(d)
@@ -222,7 +231,13 @@ impl Voice {
     /// Adopta el tramo de audio actual. `true` si es nuevo.
     fn segment(&mut self) -> bool {
         let (seg, changed) = self.ring.segment();
-        if changed {
+        if changed && self.stream.is_some() {
+            // La cabecera la escribe la pagina: de ella solo vale donde empieza a leer (que el
+            // lector ya acota). La frecuencia es la de la apertura y el reloj no salta; tampoco
+            // se reabre el dispositivo, por muchos tramos nuevos que se anuncien.
+            self.resampler.reset();
+            self.input.clear();
+        } else if changed {
             self.stop(false);
             self.resampler.reset();
             self.input.clear();
@@ -249,27 +264,32 @@ impl Voice {
             return;
         }
         self.ready(null_audio, now);
+        // Tramas por segundo de las muestras y del sumidero.
         let hz = f64::from(self.sample_rate);
+        let ohz = f64::from(self.out_rate());
         if let Sink::Null { queued } = &mut self.sink
             && self.started
         {
-            *queued = (*queued - dt * hz).max(0.0);
+            *queued = (*queued - dt * ohz).max(0.0);
         }
-        if self.starved && !finished && (self.ring.available() as f64) < RESUME_SECONDS * hz {
+        // Una salida de Web Audio calcula poco por delante del reloj (que sale de lo que sono): si
+        // esperase a tener mucho, no llegaria nunca. Suena lo que haya.
+        if self.starved && self.stream.is_none() && !finished && (self.ring.available() as f64) < RESUME_SECONDS * hz {
             return;
         }
         self.starved = false;
         let queued = self.queued();
-        let room = (QUEUE_SECONDS * hz - queued).max(0.0) as usize;
+        let room = (QUEUE_SECONDS * ohz - queued).max(0.0) as usize;
         let mut out = Vec::new();
         // Tramas de entrada que caben antes del tope.
         let cap = limit.map(|l| ((l - self.fed) * hz).max(0.0) as usize);
         if room > 0 && cap != Some(0) {
-            let need = (room as f64 * self.rate) as usize + 8;
+            let speed = self.rate * hz / ohz;
+            let need = (room as f64 * speed) as usize + 8;
             let have = self.input.len() / 2;
             self.ring.read(&mut self.input, need.saturating_sub(have));
             let usable = cap.map_or(self.input.len(), |c| self.input.len().min(c * 2));
-            let used = self.resampler.process(&self.input[..usable], self.rate, &mut out, room);
+            let used = self.resampler.process(&self.input[..usable], speed, &mut out, room);
             self.input.drain(..used * 2);
             self.fed += used as f64 / hz;
         }
@@ -317,7 +337,7 @@ impl Voice {
             self.starved = !finished;
         }
         // Nunca hacia atras: un cambio de velocidad o de sumidero no rebobina.
-        self.clock = self.clock.max(self.fed - queued / hz * self.rate);
+        self.clock = self.clock.max(self.fed - queued / ohz * self.rate);
     }
 }
 
@@ -389,6 +409,15 @@ impl Mixer {
 
     pub fn set_tracks(&self, player: u32, audio: bool, video: bool) {
         self.with(player, |v| (v.has_audio, v.has_video) = (audio, video));
+    }
+
+    /// Hace de `player` la salida de un `AudioContext` a `rate` muestras por segundo: solo audio,
+    /// sin umbral para reanudar tras quedarse sin datos y sin fiarse de la frecuencia ni del
+    /// tiempo que la pagina escriba en la cabecera del anillo.
+    pub fn set_stream(&self, player: u32, rate: u32) {
+        self.with(player, |v| {
+            (v.has_audio, v.has_video, v.stream, v.sample_rate) = (true, false, Some(rate), rate);
+        });
     }
 
     pub fn set_hidden(&self, player: u32, hidden: bool) {
@@ -503,7 +532,7 @@ fn run(weak: &std::sync::Weak<Inner>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsm_media::shared::{CONTROL_LEN, RingWriter, ring_len};
+    use rsm_media::shared::{CONTROL_LEN, RingWriter, SharedBytes, ring_len};
     use rsm_sys::ipc::SharedMemory;
 
     /// Un video sin audio sigue al reloj de pared aunque el hilo del reloj se retrase: con pasos
@@ -567,6 +596,52 @@ mod tests {
                 step(&mut v, 20);
             }
             assert!(!v.starved && v.clock > waiting + 0.5, "audio {audio}: con imagen sigue: {waiting} -> {}", v.clock);
+        }
+    }
+
+    /// Una salida de Web Audio suena en cuanto tiene algo, aunque sea poco (el contexto calcula
+    /// solo 50 ms por delante del reloj), y su reloj cuenta lo que sono a la frecuencia con que se
+    /// abrio, tambien fuera de la que admite el dispositivo. Lo que la pagina escriba en la
+    /// cabecera del anillo (otra frecuencia, otro tiempo, tramos nuevos sin parar) no lo cambia.
+    #[test]
+    fn a_web_audio_stream_plays_what_it_has_at_its_own_rate() {
+        for rate in [3000u32, 44_100, 768_000] {
+            let t0 = Instant::now();
+            let (control, ring) = (SharedMemory::create(CONTROL_LEN).unwrap(), SharedMemory::create(ring_len(1 << 18)).unwrap());
+            let page = twin(&ring);
+            let mut w = RingWriter::new(twin(&ring)).unwrap();
+            let mut v = Voice::new(Arc::new(Shm(control)), Shm(ring), t0).unwrap();
+            v.stream = Some(rate);
+            (v.has_audio, v.sample_rate, v.playing) = (true, rate, true);
+            // El mezclador empieza antes de que la pagina escriba nada.
+            let mut at = t0;
+            for _ in 0..3 {
+                at += Duration::from_millis(10);
+                v.tick(true, at);
+            }
+            assert!(v.starved);
+            w.begin(rate, 0);
+            let hz = f64::from(rate);
+            let mut written = 0.0;
+            for i in 0..100 {
+                // Como el contexto: 50 ms por delante del reloj.
+                let want = ((v.clock + 0.05) * hz - written).max(0.0) as usize;
+                written += w.write(&vec![0.25; want * 2]) as f64;
+                if i % 10 == 5 {
+                    // La pagina reescribe la cabecera: otro tramo, otra frecuencia, otro tiempo.
+                    // (Generacion en el byte 16, frecuencia en el 20 y tiempo en el 32.)
+                    page.store_u32(16, page.load_u32(16).wrapping_add(1));
+                    page.store_u32(20, 8000);
+                    page.store_u64(32, 1 << 40);
+                }
+                at += Duration::from_millis(10);
+                v.tick(true, at);
+            }
+            assert_eq!(v.sample_rate, rate);
+            assert!(v.total_energy > 0.0, "{rate} Hz: suena");
+            // 1 s de pared: el reloj sigue lo que sono, como mucho 0,12 s por detras.
+            assert!(v.clock > 0.75 && v.clock <= 1.0 + 1e-9, "{rate} Hz: reloj {}", v.clock);
+            assert!(v.clock <= written / hz + 1e-9, "{rate} Hz: no pasa de lo escrito: {} {}", v.clock, written / hz);
         }
     }
 

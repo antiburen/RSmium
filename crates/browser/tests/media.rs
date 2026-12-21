@@ -202,6 +202,19 @@ fn html(path: &str) -> Option<String> {
              await when('seeked'); say('FIN');",
         ),
         "/audio" => page("<audio></audio>", "const a = new Audio('/clip.mp4'); a.volume = 0.5; addEventListener('mousedown', async () => { await a.play(); say('SUENA'); }); say('LISTO ' + (a instanceof HTMLAudioElement));"),
+        // Clic a la derecha: empieza; a la izquierda, segun la franja: para, sigue, abre veinte
+        // contextos mas o cierra el primero.
+        "/webaudio" => page(
+            "<audio></audio>",
+            "let c; addEventListener('mousedown', async e => {
+               const x = e.clientX;
+               if (!c) { c = new AudioContext(); const o = c.createOscillator(), g = c.createGain(); g.gain.value = 0.5; o.connect(g).connect(c.destination); o.start(); await c.resume(); say('SUENA ' + c.state); }
+               else if (x < 100) { await c.suspend(); say('PARADO ' + c.state); }
+               else if (x < 200) { await c.resume(); say('SIGUE ' + c.state); }
+               else if (x < 300) { const all = []; for (let i = 0; i < 20; i++) all.push(new AudioContext()); say('MUCHOS ' + all.filter(a => a.state === 'running').length); }
+               else if (x < 400) { await c.close(); say('CERRADO ' + c.state); }
+             }); say('LISTO');",
+        ),
         "/webm" => page(
             "<video muted src=/falso.webm width=320 height=180></video>",
             "say('tipos ' + ['video/webm', 'video/webm; codecs=\"vp9, opus\"', 'audio/webm; codecs=opus', 'video/mp4'].map(t => v.canPlayType(t)).join('|'));
@@ -727,6 +740,64 @@ fn detached_audio_plays_with_its_volume() {
     println!("{m:?}");
     // A medio volumen, la cuarta parte de la energia del tono (0,067).
     assert!((0.008..0.022).contains(&m.mean_energy), "{m:?}");
+}
+
+/// Un `AudioContext` suena por el mezclador del navegador (aqui, el sumidero nulo): la pestana
+/// suena y se puede silenciar, `suspend()` para su reloj, cada pagina tiene un tope de salidas, y
+/// `close()` o el cambio de documento las sueltan en el navegador.
+#[test]
+fn web_audio_plays_through_the_browser_mixer() {
+    let mut r = open("/webaudio");
+    r.until("LISTO");
+    r.click(500, 300);
+    assert!(r.until("SUENA").contains(&"SUENA running".to_string()));
+    assert_eq!(r.p.media.audio_outputs(r.page), 1);
+    r.wait_for(|r| r.p.media.meters(r.page).first().is_some_and(|m| m.mean_energy > 0.05) && !r.audible.is_empty());
+    let m = r.p.media.meters(r.page)[0];
+    // Seno de amplitud 0,5: energia media de 0,125 por muestra (menos al principio, antes de sonar).
+    assert!((0.05..0.13).contains(&m.mean_energy) && m.clock > 0.0, "{m:?}");
+    assert_eq!(r.audible.first(), Some(&true));
+    // Pestana en silencio: el reloj sigue y no sale nada mas.
+    r.p.set_tab_muted(r.page, true);
+    let page = r.page;
+    r.mixed_since_now(page);
+    let a = r.p.media.meters(r.page)[0];
+    r.wait_for(|r| r.p.media.meters(r.page)[0].clock > a.clock + 0.2);
+    let b = r.p.media.meters(r.page)[0];
+    assert!(b.clock > a.clock + 0.2 && (b.mean_energy * b.samples as f64 - a.mean_energy * a.samples as f64).abs() < 1.0, "{a:?} {b:?}");
+    r.p.set_tab_muted(r.page, false);
+    // `suspend()`: el reloj se para.
+    r.click(50, 300);
+    r.until("PARADO suspended");
+    r.mixed_since_now(page);
+    r.run_for(Duration::from_millis(200));
+    let a = r.p.media.meters(r.page)[0].clock;
+    r.run_for(Duration::from_millis(300));
+    assert_eq!(r.p.media.meters(r.page)[0].clock, a);
+    r.click(150, 300);
+    r.until("SIGUE running");
+    r.wait_for(|r| r.p.media.meters(r.page)[0].clock > a + 0.1);
+    assert!(r.p.media.meters(r.page)[0].clock > a + 0.1);
+    // Veinte contextos mas: todos en marcha, pero solo hasta el tope tienen salida.
+    r.click(250, 300);
+    assert!(r.until("MUCHOS").contains(&"MUCHOS 20".to_string()));
+    r.wait_for(|r| r.p.media.audio_outputs(r.page) >= rsmium::host::media::MAX_AUDIO_OUTPUTS_PER_PAGE);
+    r.run_for(Duration::from_millis(200));
+    assert_eq!(r.p.media.audio_outputs(r.page), rsmium::host::media::MAX_AUDIO_OUTPUTS_PER_PAGE);
+    r.click(350, 300);
+    r.until("CERRADO closed");
+    r.wait_for(|r| r.p.media.audio_outputs(r.page) < rsmium::host::media::MAX_AUDIO_OUTPUTS_PER_PAGE);
+    assert_eq!(r.p.media.audio_outputs(r.page), rsmium::host::media::MAX_AUDIO_OUTPUTS_PER_PAGE - 1);
+    // Otro documento en la pagina: no queda ninguna.
+    let client = Client::new(Config { incognito: true, ..Config::default() }).unwrap();
+    let url = format!("http://127.0.0.1:{}/webaudio", r.server.port);
+    let (head, body, _) = client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
+    let doc = r.p.load_document(r.page, &head, String::new(), 2).unwrap();
+    r.p.document_data(r.page, doc, &body);
+    r.p.document_end(r.page, doc, None);
+    r.run_for(Duration::from_millis(300));
+    assert_eq!(r.p.media.audio_outputs(r.page), 0);
+    assert!(r.p.media.meters(r.page).is_empty());
 }
 
 /// Medios opacos (de otro origen sin CORS): solo se decodifica lo que empieza como audio o video;

@@ -187,3 +187,22 @@ fn audio_context_output_goes_to_the_mixer_ring() {
     t.tick(30);
     assert!(t.host.media_calls.iter().any(|c| matches!(c, player::Call::Close { player: p } if *p == player)));
 }
+
+/// Al irse el documento, sus salidas de Web Audio se cierran en el navegador, tambien las que se
+/// abran desde `pagehide`, y la pagina no entra en la cache de ida y vuelta con una abierta.
+#[test]
+fn audio_outputs_close_with_their_document() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body style='margin:0'><div style='width:50px;height:50px'></div></body>");
+    t.settle();
+    t.click(10, 10);
+    t.js("var c = new AudioContext(); c.createOscillator().connect(c.destination); addEventListener('pagehide', () => new AudioContext().resume()); c.state");
+    t.tick(30);
+    assert_eq!(t.host.audio_opens.len(), 1, "se pide una salida");
+    let player = t.host.audio_opens[0].0;
+    assert!(!t.page.freeze(&mut t.host), "con una salida abierta no se congela");
+    t.load("<!DOCTYPE html><body>otro</body>");
+    t.tick(30);
+    assert_eq!(t.host.media_closed, [player]);
+    assert_eq!(t.host.audio_opens.len(), 1, "lo que se abre al irse no llega al navegador");
+}
