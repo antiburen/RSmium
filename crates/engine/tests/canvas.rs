@@ -120,8 +120,10 @@ fn crossorigin_despues_de_cargar_no_limpia() {
     t.js("window.x = c.getContext('2d'); x.drawImage(b, 0, 0);");
     assert_eq!(t.js("try { x.getImageData(0, 0, 1, 1); 'leido' } catch (e) { e.name }"), "SecurityError");
     // Pedida con CORS desde el principio (y aceptada): se puede leer.
+    // Se lee (sin SecurityError); el valor admite la perturbacion de huella de +-1.
     t.js("window.y = d.getContext('2d'); y.drawImage(k, 0, 0);");
-    assert_eq!(t.js("try { y.getImageData(0, 0, 1, 1).data[1] } catch (e) { e.name }"), "255");
+    assert_eq!(t.js("try { y.getImageData(0, 0, 1, 1); 'leido' } catch (e) { e.name }"), "leido");
+    assert!(near(px(&mut t, "y", 0, 0), [0, 255, 0, 255], 1));
 }
 
 /// Un SVG se dibuja a su tamano natural aunque no este en la pagina (`new Image()`, como hace
