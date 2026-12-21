@@ -47,8 +47,10 @@ Decoder:: fn feed(&mut self, au: &[u8], time: i64, duration: i64) -> Result<Vec<
 Decoder:: fn flush(&mut self)
 Decoder:: fn new() -> Self
 Decoder:: fn surfaces(&self) -> u8
+Demuxer:: fn next(&mut self, data: &[u8]) -> Event
 Demuxer:: fn next(&mut self, src: &dyn Source) -> Res<Option<Frame>>
 Demuxer:: fn next_within(&mut self, src: &dyn Source, budget: usize) -> (Res<Next>, usize)
+Demuxer:: fn open(data: &[u8]) -> Option<Demuxer>
 Demuxer:: fn open(src: &dyn Source) -> Res<Demuxer>
 Demuxer:: fn seek(&mut self, src: &dyn Source, time_ns: i64) -> Res<()>
 Demuxer:: fn track(&self, number: u64) -> Option<&Track>
@@ -465,15 +467,31 @@ mod scale
 mod shared
 mod webm
 mod yuv
+mp3: Demuxer.channels: u32
+mp3: Demuxer.gapless: Gapless
+mp3: Demuxer.sample_rate: u32
+mp3: Demuxer.samples_per_frame: u32
+mp3: Demuxer.version: u8
+mp3: Event::End
+mp3: Event::Frame { range: std::ops::Range<usize>, after_gap: bool }
+mp3: Event::Progress
+mp3: Gapless.end_trim: u64
+mp3: Gapless.keep: Option<u64>
+mp3: Gapless.skip: u64
 mp3: Info.channels: u32
 mp3: Info.duration: f64
 mp3: Info.layer: u8
 mp3: Info.sample_rate: u32
 mp3: Info.start: usize
+mp3: const DECODER_DELAY: u64
 mp3: const MAX_DECLARED_FRAMES: u32
 mp3: const MAX_FRAMES: usize
+mp3: const MAX_RESYNC_STEP: usize
 mp3: const MAX_SYNC_SEARCH: usize
+mp3: enum Event
 mp3: fn probe(data: &[u8]) -> Option<Info>
+mp3: struct Demuxer
+mp3: struct Gapless
 mp3: struct Info
 ogg: Event::End
 ogg: Event::Packet(Packet)

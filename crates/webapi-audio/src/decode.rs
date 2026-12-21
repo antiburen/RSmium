@@ -1,13 +1,15 @@
-//! `decodeAudioData` de audio comprimido, por pasos: contenedor (WebM/Matroska u Ogg) y codec
-//! (Opus), con decodificadores propios.
+//! `decodeAudioData` de audio comprimido, por pasos: contenedor (WebM/Matroska, Ogg o MP3) y
+//! codec (Opus o MP3), con decodificadores propios.
 //!
 //! Como Chrome: se decodifica la primera pista de audio; se quitan las muestras de relleno del
-//! principio (`CodecDelay` de WebM o `pre-skip` de `OpusHead`) y del final (`DiscardPadding` de
-//! WebM, posicion de granulo de la pagina final de Ogg); un paquete que no se puede decodificar
-//! acaba la decodificacion con lo que haya (sin nada, es un error). Lo decodificado crece solo
+//! principio (`CodecDelay` de WebM, `pre-skip` de `OpusHead`, LAME o `iTunSMPB` en MP3) y del
+//! final (`DiscardPadding` de WebM, posicion de granulo de la pagina final de Ogg, LAME o
+//! `iTunSMPB`); un paquete de Opus que no se puede decodificar acaba la decodificacion con lo que
+//! haya (sin nada, es un error), y una trama de MP3 rota se salta. Lo decodificado crece solo
 //! dentro del margen de memoria que da quien llama, y cada paso hace un trabajo acotado.
+use rsm_codecs::mp3;
 use rsm_codecs::opus::{self, Head, MultiDecoder};
-use rsm_media::{ogg, webm};
+use rsm_media::{mp3 as mp3_file, ogg, webm};
 use rsm_webaudio::AudioData;
 
 /// Los bytes del archivo como fuente del demultiplexor WebM.
@@ -46,16 +48,44 @@ pub enum Step {
     Failed,
 }
 
+/// Memoria de un decodificador de MP3: su estado (deposito de bits, lineas, solapamiento y
+/// sintesis de dos canales) con margen, y las muestras de una trama.
+const MP3_COST: usize = (32 << 10) + mp3::MAX_FRAME_SAMPLES * 2 * 4;
+/// Trabajo de cada muestra de cada canal de MP3 (unas 75 ns, como dos de Opus).
+const MP3_SAMPLE_WORK: usize = 2;
+
 enum Container {
-    WebM { demux: webm::Demuxer, track: u64 },
-    Ogg { reader: ogg::Reader, headers: usize },
+    WebM {
+        demux: webm::Demuxer,
+        track: u64,
+    },
+    Ogg {
+        reader: ogg::Reader,
+        headers: usize,
+    },
+    /// `keep`: muestras que se quedan (tras las quitadas al principio), si se sabe; `end_trim`:
+    /// las que se quitan al final.
+    Mp3 {
+        demux: mp3_file::Demuxer,
+        keep: Option<u64>,
+        end_trim: u64,
+    },
+}
+
+enum Codec {
+    Opus(MultiDecoder),
+    Mp3(Box<mp3::Decoder>),
 }
 
 /// Una decodificacion a medias.
 pub struct Compressed {
     container: Container,
     /// Sin cabecera leida todavia, `None`.
-    dec: Option<MultiDecoder>,
+    dec: Option<Codec>,
+    /// MP3 que se empieza en el primer paso: canales y muestras que quitar al principio.
+    pending_mp3: Option<(usize, u64)>,
+    /// Frecuencia de lo decodificado.
+    rate: f32,
     /// Cabecera (y muestras que quitar al principio) de un decodificador que se crea en el primer
     /// paso, donde se cuenta su memoria.
     pending: Option<(Head, u64)>,
@@ -107,6 +137,8 @@ impl Compressed {
     /// Empieza a decodificar `bytes` si es un contenedor y un codec que se admiten: lee las
     /// cabeceras (acotadas por los demultiplexores).
     pub fn open(bytes: &[u8]) -> Option<Compressed> {
+        let mut pending_mp3 = None;
+        let mut rate = OPUS_RATE;
         let (container, head, pre_skip) = if bytes.starts_with(b"OggS") {
             let reader = ogg::Reader::open(bytes, |p| p.starts_with(b"OpusHead"))?;
             // La cabecera es el primer paquete: se lee en el primer paso.
@@ -122,13 +154,19 @@ impl Compressed {
             let track = t.number;
             (Container::WebM { demux, track }, Some(head), pre_skip)
         } else {
-            return None;
+            let demux = mp3_file::Demuxer::open(bytes)?;
+            let g = demux.gapless;
+            pending_mp3 = Some((demux.channels as usize, g.skip));
+            rate = demux.sample_rate as f32;
+            (Container::Mp3 { demux, keep: g.keep, end_trim: g.end_trim }, None, 0)
         };
         // El decodificador se crea en el primer paso (en Ogg, al leer la cabecera).
         let pending = head.map(|h| (h, pre_skip));
         Some(Compressed {
             container,
             dec: None,
+            pending_mp3,
+            rate,
             pending,
             order: Vec::new(),
             pcm: Vec::new(),
@@ -159,7 +197,23 @@ impl Compressed {
         self.pcm = vec![0.0; opus::MAX_PACKET_SAMPLES * n];
         self.out = vec![Vec::new(); n];
         self.skip = usize::try_from(pre_skip).unwrap_or(usize::MAX);
-        self.dec = Some(MultiDecoder::new(head));
+        self.dec = Some(Codec::Opus(MultiDecoder::new(head)));
+        true
+    }
+
+    /// Crea el decodificador de MP3 si cabe en `room`.
+    fn start_mp3(&mut self, channels: usize, skip: u64, room: &mut usize) -> bool {
+        if MP3_COST > *room {
+            return false;
+        }
+        *room -= MP3_COST;
+        self.dec_bytes = MP3_COST - mp3::MAX_FRAME_SAMPLES * 2 * 4;
+        self.coded = 0;
+        self.order = (0..channels).collect();
+        self.pcm = vec![0.0; mp3::MAX_FRAME_SAMPLES * 2];
+        self.out = vec![Vec::new(); channels];
+        self.skip = usize::try_from(skip).unwrap_or(usize::MAX);
+        self.dec = Some(Codec::Mp3(Box::new(mp3::Decoder::new())));
         true
     }
 
@@ -177,6 +231,11 @@ impl Compressed {
         }
         if let Some((h, skip)) = self.pending.take()
             && !self.start(h, skip, &mut room)
+        {
+            return self.fail();
+        }
+        if let Some((ch, skip)) = self.pending_mp3.take()
+            && !self.start_mp3(ch, skip, &mut room)
         {
             return self.fail();
         }
@@ -226,9 +285,39 @@ impl Compressed {
                         ogg::Event::TooLarge => return self.end(),
                     }
                 }
+                Container::Mp3 { demux, .. } => match demux.next(bytes) {
+                    mp3_file::Event::Frame { range, after_gap } => {
+                        let Some(Codec::Mp3(dec)) = &mut self.dec else { return self.fail() };
+                        if after_gap {
+                            // Lo que la trama pida de las anteriores ya no vale.
+                            dec.forget_reservoir();
+                        }
+                        let frame = &bytes[range];
+                        spent += frame.len();
+                        // Cambiar de canales a mitad no lo hace ningun archivo real: se acaba ahi.
+                        match mp3::Header::parse(frame) {
+                            Some(h) if h.channels() == self.out.len() => {}
+                            _ => return self.end_mp3(),
+                        }
+                        // Una trama que no se puede decodificar se salta.
+                        let Ok(n) = dec.decode(frame, &mut self.pcm) else { continue };
+                        spent += n * self.out.len() * MP3_SAMPLE_WORK;
+                        let from = self.skip.min(n);
+                        self.skip -= from;
+                        if from < n && !self.push(from, n, &mut room) {
+                            return self.fail();
+                        }
+                        continue;
+                    }
+                    mp3_file::Event::Progress => {
+                        spent += mp3_file::MAX_RESYNC_STEP;
+                        continue;
+                    }
+                    mp3_file::Event::End => return self.end_mp3(),
+                },
             };
             let ch = self.order.len();
-            let Some(dec) = &mut self.dec else { return self.fail() };
+            let Some(Codec::Opus(dec)) = &mut self.dec else { return self.fail() };
             let Ok(n) = dec.decode(&data, &mut self.pcm) else { return self.end() };
             // Cada flujo decodifica sus canales, se usen o no.
             spent += n * (ch + self.coded) + data.len();
@@ -278,6 +367,21 @@ impl Compressed {
         true
     }
 
+    /// Fin de un MP3: se quitan las muestras del final que digan LAME o `iTunSMPB`.
+    fn end_mp3(&mut self) -> Step {
+        if let Container::Mp3 { keep, end_trim, .. } = &self.container {
+            let len = self.out.first().map_or(0, Vec::len) as u64;
+            let mut to = len.saturating_sub(*end_trim);
+            if let Some(k) = keep {
+                to = to.min(*k);
+            }
+            for o in &mut self.out {
+                o.truncate(to as usize);
+            }
+        }
+        self.end()
+    }
+
     fn end(&mut self) -> Step {
         self.done = true;
         if self.out.first().is_some_and(|o| !o.is_empty()) { Step::Done } else { Step::Failed }
@@ -295,7 +399,7 @@ impl Compressed {
         for o in &mut self.out {
             o.shrink_to_fit();
         }
-        AudioData { sample_rate: OPUS_RATE, channels: self.out }
+        AudioData { sample_rate: self.rate, channels: self.out }
     }
 }
 
@@ -433,6 +537,126 @@ mod tests {
             }
         }
         panic!("no acaba");
+    }
+
+    /// Trama MPEG-1 de capa III a 44,1 kHz y 128 kb/s (`mono` o estereo) con una linea de
+    /// frecuencia en cada granulo y canal (la `line`-esima, de valor 1, con la tabla 1), o con la
+    /// tabla 4, que no existe (`broken`).
+    fn mp3_frame(mono: bool, line: usize, broken: bool) -> Vec<u8> {
+        let mut bits: Vec<u8> = Vec::new();
+        let put = |bits: &mut Vec<u8>, v: u32, n: u32| bits.extend((0..n).rev().map(|i| ((v >> i) & 1) as u8));
+        put(&mut bits, 0xFFFB_9000 | if mono { 0xC0 } else { 0 }, 32);
+        let ch = if mono { 1 } else { 2 };
+        // Datos de un granulo: pares (0, 0) con codigo «1» hasta el de la linea, que es (1, 0)
+        // («01») o (0, 1) («001»), y su signo.
+        let pairs = line / 2 + 1;
+        let main_bits = (pairs - 1) + if line.is_multiple_of(2) { 3 } else { 4 };
+        put(&mut bits, 0, 9);
+        put(&mut bits, 0, if mono { 5 } else { 3 });
+        put(&mut bits, 0, 4 * ch);
+        for _ in 0..2 * ch {
+            put(&mut bits, main_bits as u32, 12);
+            put(&mut bits, pairs as u32, 9);
+            put(&mut bits, 160, 8);
+            put(&mut bits, 0, 4);
+            put(&mut bits, 0, 1);
+            let t = if broken { 4 } else { 1 };
+            put(&mut bits, t, 5);
+            put(&mut bits, t, 5);
+            put(&mut bits, t, 5);
+            put(&mut bits, 15, 4);
+            put(&mut bits, 7, 3);
+            put(&mut bits, 0, 3);
+        }
+        for _ in 0..2 * ch {
+            for _ in 0..pairs - 1 {
+                put(&mut bits, 1, 1);
+            }
+            if line.is_multiple_of(2) {
+                put(&mut bits, 0b010, 3);
+            } else {
+                put(&mut bits, 0b0010, 4);
+            }
+        }
+        let mut f: Vec<u8> = bits.chunks(8).map(|c| c.iter().enumerate().fold(0u8, |a, (i, &b)| a | b << (7 - i))).collect();
+        f.resize(417, 0);
+        f
+    }
+
+    /// Trama Xing con la etiqueta de LAME: `delay` y `padding` de su codificador.
+    fn lame_frame(mono: bool, delay: u32, padding: u32) -> Vec<u8> {
+        let mut f = mp3_frame(mono, 0, false);
+        let at = 4 + if mono { 17 } else { 32 };
+        f[at..at + 8].copy_from_slice(b"Xing\0\0\0\0");
+        let mut lame = *b"LAME3.100\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+        let v = (delay << 12 | padding).to_be_bytes();
+        lame[21..24].copy_from_slice(&v[1..]);
+        f[at + 8..at + 32].copy_from_slice(&lame);
+        f
+    }
+
+    /// Lo que da `mp3::Decoder` con las tramas una tras otra: canales separados.
+    fn mp3_direct(frames: &[Vec<u8>]) -> Vec<Vec<f32>> {
+        let mut d = mp3::Decoder::new();
+        let mut pcm = vec![0.0; mp3::MAX_FRAME_SAMPLES * 2];
+        let mut out: Vec<Vec<f32>> = Vec::new();
+        for f in frames {
+            let ch = mp3::Header::parse(f).unwrap().channels();
+            out.resize(ch, Vec::new());
+            let n = d.decode(f, &mut pcm).unwrap();
+            for (c, o) in out.iter_mut().enumerate() {
+                o.extend((0..n).map(|i| pcm[i * ch + c]));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn mp3_matches_direct_decoding_and_lame_trims_both_ends() {
+        for mono in [false, true] {
+            let frames: Vec<Vec<u8>> = (0..8).map(|i| mp3_frame(mono, 3 + 7 * i, false)).collect();
+            let file = [lame_frame(mono, 576, 1000), frames.concat()].concat();
+            let (d, _) = decode_all(&file, 1 << 17).unwrap();
+            assert_eq!((d.sample_rate, d.channels.len()), (44_100.0, if mono { 1 } else { 2 }));
+            // Chrome: quita `retraso + 529` al principio y `relleno - 529` al final.
+            let want = mp3_direct(&frames);
+            assert!(want[0].iter().any(|v| v.abs() > 1e-6));
+            for (got, all) in d.channels.iter().zip(&want) {
+                assert_eq!(got.as_slice(), &all[576 + 529..all.len() - (1000 - 529)]);
+            }
+            // Sin etiqueta no se quita nada.
+            let (d, _) = decode_all(&frames.concat(), 1 << 17).unwrap();
+            assert_eq!(d.channels, want);
+        }
+    }
+
+    #[test]
+    fn mp3_broken_frames_are_skipped_and_a_channel_change_ends_it() {
+        let good: Vec<Vec<u8>> = (0..6).map(|i| mp3_frame(false, 5 + i, false)).collect();
+        let mut file = good[..3].concat();
+        file.extend(mp3_frame(false, 9, true));
+        file.extend(good[3..].concat());
+        let (d, _) = decode_all(&file, 1 << 17).unwrap();
+        assert_eq!(d.channels, mp3_direct(&good));
+        // A mitad pasa a mono: se acaba con lo que haya.
+        let mut file = good[..4].concat();
+        file.extend(mp3_frame(true, 9, false));
+        file.extend(good[4..].concat());
+        let (d, _) = decode_all(&file, 1 << 17).unwrap();
+        assert_eq!(d.channels, mp3_direct(&good[..4]));
+    }
+
+    #[test]
+    fn mp3_work_is_counted_per_frame() {
+        let frames: Vec<Vec<u8>> = (0..40).map(|i| mp3_frame(false, i, false)).collect();
+        // Cada trama cuesta sus bytes y dos unidades por muestra y canal: con un paso de una
+        // trama, 40 pasos (y uno mas para ver el final).
+        let per_frame = 417 + 1152 * 2 * MP3_SAMPLE_WORK;
+        let (_, steps) = decode_all(&frames.concat(), per_frame).unwrap();
+        assert_eq!(steps, 41);
+        // Y la memoria del decodificador se cuenta al empezar.
+        let mut c = Compressed::open(&frames.concat()).unwrap();
+        assert_eq!(c.step(&frames.concat(), 1, MP3_COST - 1), Step::Failed);
     }
 
     #[test]
@@ -687,6 +911,7 @@ mod tests {
             ogg_file(&head, &packets, 11_000),
             ogg_file(&surround, &ms, 4000),
             webm("A_OPUS", &surround, 0, 6, &ms, 0),
+            [lame_frame(false, 100, 900), (0..10).map(|i| mp3_frame(i % 4 == 3, i, i % 5 == 4)).collect::<Vec<_>>().concat()].concat(),
         ];
         for base in &bases {
             for _ in 0..1500 {

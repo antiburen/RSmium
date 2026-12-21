@@ -10,6 +10,9 @@ Chromium es referencia de arquitectura y comportamiento, nunca una dependencia.
    - `crates/url/data/public_suffix_list.txt`: Public Suffix List (MPL 2.0).
    - `crates/codecs/src/opus/{silk,celt}_tables.rs`: tablas numericas de RFC 6716 y de su implementacion de
      referencia (BSD, aviso reproducido en la cabecera de cada archivo).
+   - `crates/codecs/src/mp3/tables.rs`: tablas de la capa III de ISO/IEC 11172-3 y 13818-3 (Huffman, anchos de
+     banda, `pretab`, antialias, `slen`, particiones de MPEG-2 y ventana de sintesis) tomadas de minimp3 (CC0 1.0)
+     y convertidas a nuestro formato; procedencia en la cabecera del archivo.
    - `crates/encoding/data/indices.bin` y `crates/encoding/src/tables.rs`: indices y etiquetas del Encoding
      Standard de WHATWG (CC BY 4.0, aviso en `crates/encoding/data/AVISO.txt`).
    Las tablas de VP9 salen del documento de su especificacion (cada una indica su seccion).

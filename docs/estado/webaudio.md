@@ -60,6 +60,23 @@
   `EncodingError`). En Ogg, las paginas con CRC mal se saltan y un paquete que pierde un trozo se
   descarta; no se recorta el principio por la posicion de granulo de la primera pagina (flujos que
   no empiezan en 0) y los flujos encadenados acaban en el primero.
+- `decodeAudioData` de MP3 (capa III: MPEG-1, MPEG-2 y MPEG-2.5, `rsm-codecs::mp3` con
+  `rsm-media::mp3`), a la frecuencia del archivo: la etiqueta ID3v2 del principio y la ID3v1 del
+  final se saltan, hacen falta dos tramas seguidas que cuadren para reconocerlo, y se quitan las
+  muestras que diga la etiqueta de LAME (`retraso + 529` al principio, `relleno - 529` al final) o
+  `iTunSMPB` (su retraso al principio, y se deja su longitud), como Chrome; sin ellas, nada. Una
+  trama que no se puede decodificar se salta; tras basura entre tramas se olvida el deposito de
+  bits (las que lo pidan salen en silencio); si los canales cambian a mitad se acaba con lo que haya.
+  Comprobado contra Chrome (`decodeAudioData`, flujos sinteticos que recorren toda la sintaxis): a
+  menos de 0,01 pasos de 16 bits. Donde la norma o Media Foundation hacen otra cosa, como Chrome: la
+  banda 21 (y la corta 12) usa la posicion de intensidad de la anterior; en MPEG-2 todas las
+  posiciones de intensidad valen (la norma da por no valida la mas alta); el estereo se aplica
+  antes de reordenar los bloques cortos (con tipos de bloque distintos en los dos canales cambia el
+  resultado); las regiones de Huffman que pasan de las bandas acaban en la ultima. Diferencia con
+  Chrome: los bloques mixtos de MPEG-1 y MPEG-2 (a 8 kHz coinciden) se decodifican como dice la
+  norma y como Media Foundation; Chrome da silencio o ruido saturado en su parte corta. Ningun
+  codificador conocido los usa. Unas 150 veces el tiempo real (sin optimizar aun la IMDCT ni la
+  sintesis).
 - Limites: 64 contextos vivos por ventana, 65 536 nodos por contexto, 4096 conexiones por entrada o
   parametro (las demas se ignoran; Chrome no tiene tope), 256 MiB por `decodeAudioData` (WAV de 3000
   a 768 000 Hz), 2^28 muestras por `AudioBuffer`, y 512 MiB de memoria propia por pagina: los nodos
@@ -90,7 +107,8 @@
   maquina. `decodeAudioData` decodifica el audio comprimido por pasos de 2^17 unidades: muestras de
   salida y de cada canal de cada flujo decodificado, bytes leidos, bytes comprobados con el CRC de
   Ogg (tambien los de paginas falsas) y elementos de WebM recorridos (unos 3 ms de media de Opus
-  estereo, 6 ms de ocho flujos acoplados) y remuestrea por pasos de 2^20 muestras de entrada
+  estereo, 6 ms de ocho flujos acoplados; en MP3, dos unidades por muestra y canal, y 64 KiB por
+  cada busqueda de trama tras basura) y remuestrea por pasos de 2^20 muestras de entrada
   (con el nucleo en tabla), cada uno en su tarea. Lo decodificado crece (doblando, o lo justo si no
   cabe) solo dentro de la memoria propia de la pagina, con el estado de los decodificadores. Pendiente: calcular fuera del
   hilo de la pagina (con el anillo del mezclador).
@@ -107,8 +125,9 @@
   pagina cambie despues en los globales no le afecta.
 
 ## Pendiente
-- `decodeAudioData` de MP3, AAC (MP4 y ADTS), Opus en MP4, Vorbis y FLAC: con decodificadores
-  propios, en ese orden; hoy rechaza con `EncodingError`.
+- `decodeAudioData` de AAC (MP4 y ADTS), Opus en MP4, Vorbis y FLAC: con decodificadores
+  propios, en ese orden; hoy rechaza con `EncodingError`. MP3: optimizar la IMDCT y la sintesis
+  (hoy por definicion).
 - `MediaElementAudioSourceNode` existe pero no lleva el sonido del elemento al grafo: el elemento sigue
   sonando por su cuenta y el nodo da silencio.
 - `ScriptProcessorNode` existe (y `createScriptProcessor` valida como Chrome) pero no dispara
