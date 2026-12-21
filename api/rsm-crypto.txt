@@ -1,7 +1,27 @@
 # Interfaz publica de rsm-crypto (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Aead:: fn new(alg: AeadAlg, key: &[u8]) -> Result<Aead, Error>
+Aead:: fn open(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> Result<bool, Error>
+Aead:: fn seal(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> Result<[u8; 16], Error>
+AeadAlg:: const NONCE_LEN: usize = 12
+AeadAlg:: const TAG_LEN: usize = 16
+AeadAlg:: const fn key_len(self) -> usize
+AesGcm:: fn new(key: &[u8]) -> Result<AesGcm, Error>
+AesGcm:: fn open(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> Result<bool, Error>
+AesGcm:: fn seal(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> Result<[u8; 16], Error>
 Alg:: const fn name(self) -> &'static str
 Alg:: fn from_name(name: &str) -> Option<Alg>
 Alg:: fn hash(self) -> Option<Hash>
+Certificate:: fn parse(data: &'a [u8]) -> Result<Certificate<'a>, Malformed>
+Certificate:: fn public_key(&self) -> Option<PublicKey>
+Certificate:: fn signed_by(&self, issuer: &PublicKey) -> bool
+ChaCha20Poly1305:: fn new(key: &[u8; 32]) -> ChaCha20Poly1305
+ChaCha20Poly1305:: fn open(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> bool
+ChaCha20Poly1305:: fn seal(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> Option<[u8; 16]>
+EcCurve:: const fn size(self) -> usize
+EcdhKey:: fn agree(&self, peer: &[u8]) -> Option<Vec<u8>>
+EcdhKey:: fn curve(&self) -> EcCurve
+EcdhKey:: fn generate(curve: EcCurve) -> Result<EcdhKey, Error>
+EcdhKey:: fn public(&self) -> Vec<u8>
 Error:: fn dom_name(&self) -> Option<&'static str>
 Error:: fn message(&self) -> &'static str
 Error::Data(&'static str)
@@ -16,6 +36,16 @@ Hash::Sha1
 Hash::Sha256
 Hash::Sha384
 Hash::Sha512
+HashKind:: const fn block_len(self) -> usize
+HashKind:: const fn output_len(self) -> usize
+HashKind:: fn digest(self, data: &[u8]) -> Vec<u8>
+Hasher:: fn finish(self) -> Vec<u8>
+Hasher:: fn kind(&self) -> HashKind
+Hasher:: fn new(kind: HashKind) -> Hasher
+Hasher:: fn update(&mut self, data: &[u8])
+Hmac:: fn finish(self) -> Vec<u8>
+Hmac:: fn new(kind: HashKind, key: &[u8]) -> Hmac
+Hmac:: fn update(&mut self, data: &[u8])
 Jwk:: fn entries(&self) -> Vec<(&'static str, JwkValue<'_>)>
 Jwk:: fn field_mut(&mut self, name: &str) -> Option<&mut Option<String>>
 Jwk:: fn from_json(data: &[u8]) -> Option<Jwk>
@@ -32,6 +62,11 @@ KeyAlgorithm:: fn alg(&self) -> Alg
 KeyAlgorithm:: fn describe(&self) -> Vec<(&'static str, AlgValue)>
 KeyType:: fn name(self) -> &'static str
 Normalized:: fn new(alg: Alg) -> Normalized
+Poly1305:: fn finish(mut self) -> [u8; 16]
+Poly1305:: fn new(key: &[u8; 32]) -> Poly1305
+Poly1305:: fn update(&mut self, mut data: &[u8])
+PublicKey:: fn bits(&self) -> usize
+PublicKey:: fn from_spki(spki: &[u8]) -> Option<PublicKey>
 Reader:: fn bits(&mut self) -> Option<&'a [u8]>
 Reader:: fn expect(&mut self, tag: u8) -> Option<&'a [u8]>
 Reader:: fn is_empty(&self) -> bool
@@ -39,8 +74,17 @@ Reader:: fn new(data: &'a [u8]) -> Reader<'a>
 Reader:: fn optional(&mut self, tag: u8) -> Option<Option<&'a [u8]>>
 Reader:: fn peek(&self) -> Option<u8>
 Reader:: fn read(&mut self) -> Option<(u8, &'a [u8])>
+Reader:: fn remaining(&self) -> &'a [u8]
 Reader:: fn small(&mut self) -> Option<u32>
 Reader:: fn uint(&mut self) -> Option<&'a [u8]>
+Sha256:: fn digest(data: &[u8]) -> [u8; 32]
+Sha256:: fn finish(mut self) -> [u8; 32]
+Sha256:: fn new() -> Sha256
+Sha256:: fn update(&mut self, mut data: &[u8])
+Sha512:: fn finish_vec(self) -> Vec<u8>
+Sha512:: fn new() -> Sha512
+Sha512:: fn new_384() -> Sha512
+Sha512:: fn update(&mut self, mut data: &[u8])
 Usage:: fn from_name(s: &str) -> Option<Usage>
 Usage:: fn name(self) -> &'static str
 Usages:: const fn empty() -> Usages
@@ -55,6 +99,10 @@ Usages:: fn is_empty(self) -> bool
 Usages:: fn list(self) -> Vec<Usage>
 Usages:: fn names(self) -> Vec<&'static str>
 Usages:: fn within(self, allowed: Usages) -> bool
+X25519Key:: fn agree(&self, peer: &[u8; 32]) -> Option<[u8; 32]>
+X25519Key:: fn from_secret(secret: [u8; 32]) -> X25519Key
+X25519Key:: fn generate() -> Result<X25519Key, Error>
+X25519Key:: fn public(&self) -> [u8; 32]
 alg: Alg::AesCbc
 alg: Alg::AesCtr
 alg: Alg::AesGcm
@@ -130,21 +178,43 @@ fn wipe(buf: &mut [u8])
 hmac: const MAX_HMAC_BITS: u32
 hmac: const MAX_PBKDF2_BYTES: usize
 hmac: const MAX_PBKDF2_WORK: u64
+impl Aead
+impl AeadAlg
+impl AesGcm
 impl Alg
+impl ChaCha20Poly1305
+impl Default for Sha256
+impl Default for Sha512
+impl Drop for AesGcm
+impl Drop for ChaCha20Poly1305
 impl Drop for Jwk
 impl Drop for KeyData
 impl Drop for Normalized
+impl Drop for Sha256
+impl Drop for Sha512
+impl Drop for X25519Key
+impl EcCurve
+impl EcdhKey
 impl Error
 impl Format
 impl Hash
+impl HashKind
+impl Hasher
+impl Hmac
 impl Jwk
 impl Key
 impl KeyAlgorithm
 impl KeyType
 impl Normalized
+impl Poly1305
+impl PublicKey
+impl Sha256
+impl Sha512
 impl Usage
 impl Usages
+impl X25519Key
 impl std::fmt::Debug for Key
+impl<'a> Certificate<'a>
 impl<'a> Reader<'a>
 jwk: Jwk.alg: Option<String>
 jwk: Jwk.crv: Option<String>
@@ -197,6 +267,14 @@ key: struct Usages(u16)
 mod alg
 mod der
 mod jwk
+mod prim
+mod prim::chacha
+mod prim::gcm
+mod prim::hkdf
+mod prim::sha2
+mod prim::sig
+mod x509
+mod x509::policy
 ops: Format::Jwk
 ops: Format::Pkcs8
 ops: Format::Raw
@@ -221,6 +299,57 @@ ops: fn sign(n: &Normalized, key: &Key, data: &[u8]) -> Result<Vec<u8>, Error>
 ops: fn unwrap_key(format: Format, wrapped: &[u8], unwrapping: &Key, n: &Normalized, import: &Normalized, extractable: bool, usages: Usages) -> Result<Key, Error>
 ops: fn verify(n: &Normalized, key: &Key, signature: &[u8], data: &[u8]) -> Result<bool, Error>
 ops: fn wrap_key(format: Format, key: &Key, wrapping: &Key, n: &Normalized) -> Result<Vec<u8>, Error>
+prim: Aead::AesGcm(AesGcm)
+prim: Aead::ChaCha(ChaCha20Poly1305)
+prim: AeadAlg::Aes128Gcm
+prim: AeadAlg::Aes256Gcm
+prim: AeadAlg::ChaCha20Poly1305
+prim: enum Aead
+prim: enum AeadAlg
+prim: fn random(buf: &mut [u8]) -> Result<(), Error>
+prim: struct EcdhKey
+prim: struct X25519Key
+prim: use chacha::ChaCha20Poly1305
+prim: use gcm::AesGcm
+prim: use hkdf::{Hmac, derive_secret, hkdf_expand, hkdf_expand_label, hkdf_extract, hmac}
+prim: use sha2::{HashKind, Hasher, Sha256, Sha512}
+prim: use sig::{EcCurve, PublicKey, SigAlg, verify}
+prim::chacha: const MAX_INPUT: u64
+prim::chacha: fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64]
+prim::chacha: fn chacha20_xor(key: &[u8; 32], counter: u32, nonce: &[u8; 12], data: &mut [u8])
+prim::chacha: struct ChaCha20Poly1305
+prim::chacha: struct Poly1305
+prim::gcm: const MAX_INPUT: u64
+prim::gcm: struct AesGcm
+prim::hkdf: const MAX_LABEL: usize
+prim::hkdf: fn derive_secret(kind: HashKind, secret: &[u8], label: &[u8], transcript_hash: &[u8]) -> Option<Vec<u8>>
+prim::hkdf: fn hkdf_expand(kind: HashKind, prk: &[u8], info: &[u8], len: usize) -> Option<Vec<u8>>
+prim::hkdf: fn hkdf_expand_label(kind: HashKind, secret: &[u8], label: &[u8], context: &[u8], len: usize) -> Option<Vec<u8>>
+prim::hkdf: fn hkdf_extract(kind: HashKind, salt: &[u8], ikm: &[u8]) -> Vec<u8>
+prim::hkdf: fn hmac(kind: HashKind, key: &[u8], data: &[u8]) -> Vec<u8>
+prim::hkdf: struct Hmac
+prim::sha2: HashKind::Sha256
+prim::sha2: HashKind::Sha384
+prim::sha2: HashKind::Sha512
+prim::sha2: Hasher::Sha256(Sha256)
+prim::sha2: Hasher::Sha512(Sha512)
+prim::sha2: enum HashKind
+prim::sha2: enum Hasher
+prim::sha2: struct Sha256
+prim::sha2: struct Sha512
+prim::sig: EcCurve::P256
+prim::sig: EcCurve::P384
+prim::sig: PublicKey::Ec { curve: EcCurve, x: Vec<u8>, y: Vec<u8> }
+prim::sig: PublicKey::Rsa { n: Vec<u8>, e: Vec<u8> }
+prim::sig: SigAlg::Ecdsa(HashKind)
+prim::sig: SigAlg::RsaPkcs1(HashKind)
+prim::sig: SigAlg::RsaPss(HashKind)
+prim::sig: const MAX_RSA_BITS: usize
+prim::sig: const MIN_RSA_BITS: usize
+prim::sig: enum EcCurve
+prim::sig: enum PublicKey
+prim::sig: enum SigAlg
+prim::sig: fn verify(key: &PublicKey, alg: SigAlg, msg: &[u8], sig: &[u8]) -> bool
 rsa: const MAX_GENERATE_BITS: u32
 use alg::{Alg, Member, Normalized, Op, Ty, Value, dictionary}
 use hmac::{MAX_HMAC_BITS, MAX_PBKDF2_BYTES, MAX_PBKDF2_WORK}
@@ -228,3 +357,39 @@ use jwk::Jwk
 use key::{AlgValue, Key, KeyAlgorithm, KeyType, Usage, Usages}
 use ops::{ Format, Generated, KeyData, MAX_KEY_DATA, decrypt, derive_bits, derive_key, digest, encrypt, export_key, generate_key, import_key, sign, unwrap_key, verify, wrap_key }
 use rsa::MAX_GENERATE_BITS
+x509: Certificate.der: &'a [u8]
+x509: Certificate.extensions: Extensions<'a>
+x509: Certificate.issuer: &'a [u8]
+x509: Certificate.not_after: i64
+x509: Certificate.not_before: i64
+x509: Certificate.serial: &'a [u8]
+x509: Certificate.signature: &'a [u8]
+x509: Certificate.signature_alg: Option<SigAlg>
+x509: Certificate.spki: &'a [u8]
+x509: Certificate.subject: &'a [u8]
+x509: Certificate.tbs: &'a [u8]
+x509: Certificate.version: u8
+x509: Extensions.dns_names: Vec<&'a [u8]>
+x509: Extensions.eku: Option<Vec<&'a [u8]>>, pub key_usage: Option<u16>, pub basic_constraints: Option<(bool, Option<u32>)>, pub unknown_critical: bool,
+x509: Extensions.has_san: bool
+x509: Extensions.ip_addrs: Vec<&'a [u8]>
+x509: const KU_DIGITAL_SIGNATURE: u16
+x509: const KU_KEY_CERT_SIGN: u16
+x509: const MAX_CERT: usize
+x509: const OID_ANY_EKU: &[u8]
+x509: const OID_KP_SERVER_AUTH: &[u8]
+x509: struct Certificate<'a>
+x509: struct Extensions<'a>
+x509: struct Malformed(pub &'static str)
+x509::policy: LeafError::Expired
+x509::policy: LeafError::KeyUsage
+x509::policy: LeafError::NameMismatch
+x509::policy: LeafError::NotForServerAuth
+x509::policy: LeafError::NotYetValid
+x509::policy: LeafError::UnknownCriticalExtension
+x509::policy: LeafError::ValidityTooLong
+x509::policy: enum LeafError
+x509::policy: fn check_dates(cert: &Certificate<'_>, now: i64) -> Result<(), LeafError>
+x509::policy: fn check_leaf(cert: &Certificate<'_>, host: &str, now: i64) -> Result<(), LeafError>
+x509::policy: fn matches_host(cert: &Certificate<'_>, host: &str) -> bool
+x509::policy: fn validity_too_long(cert: &Certificate<'_>) -> bool

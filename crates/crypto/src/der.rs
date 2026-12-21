@@ -30,6 +30,11 @@ impl<'a> Reader<'a> {
         self.data.is_empty()
     }
 
+    /// Lo que queda por leer.
+    pub fn remaining(&self) -> &'a [u8] {
+        self.data
+    }
+
     /// Etiqueta del siguiente elemento, sin consumirlo.
     pub fn peek(&self) -> Option<u8> {
         self.data.first().copied()

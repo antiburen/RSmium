@@ -17,8 +17,11 @@ Chromium is a reference for architecture and behavior, never a dependency.
      royalty-free patent license): default probabilities, quantizers and filter kernels, each with its section and
      the notice in the file header.
    The VP9 tables come from its specification document (each one names its section).
-2. **No home-grown cryptography.** TLS, hashes and randomness go through Schannel/CNG (`rsm-sys`).
-   Certificate validation is never disabled or made optional.
+2. **Cryptography only in `rsm-crypto` and `rsm-tls`.** Our own cryptography lives only in those two crates, in safe
+   Rust; it passes the RFC, NIST and Wycheproof vectors and is constant-time wherever it touches secrets (no branches or
+   indices that depend on them; secrets are wiped when dropped). CNG and Schannel (`rsm-sys`) stay only as a temporary
+   backend behind an interface that does not depend on the operating system, until each primitive has its own version.
+   Randomness comes from the operating system through `rsm-sys`. Certificate validation is never disabled or made optional.
 3. **`unsafe` only in `rsm-sys`**, behind a safe API and with a `// SAFETY:` comment.
    SIMD only through `rsm_sys::simd`: a witness token that exists after the CPU has been detected, `simd_fn!` to declare
    the accelerated function (body in safe code), and loads and stores from references. No other route to intrinsics.
