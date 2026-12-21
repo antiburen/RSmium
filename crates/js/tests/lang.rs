@@ -101,6 +101,39 @@ fn texto_de_numeros_en_sus_formas_largas() {
 /// Callbacks llamados desde codigo nativo por el camino preparado (map, filter, reduce, find,
 /// sort, typed arrays, Array.from): funciones que no lo admiten, excepciones, recursion sin
 /// fin, una funcion de compilacion aplazada, y todo tambien con el recolector en estres.
+/// Las funciones sin capturas comparten sus datos internos: cada closure sigue siendo un objeto
+/// propio, y un `home` (metodos con `super`) o una clase no se comparten.
+#[test]
+fn closures_sin_capturas_independientes() {
+    let src = "var out = [];
+        function mk() { return x => x + 1; }
+        const f1 = mk(), f2 = mk();
+        f1.extra = 5;
+        out.push([f1 === f2, f2.extra, f1(1), f2(2), f1.name, f2.length].join());
+        function mkf() { return function (a, b) { return 7; }; }
+        const g1 = mkf(), g2 = mkf();
+        out.push([g1.prototype === g2.prototype, g1(), g2(), g1.length].join());
+        function obj(p) { return { __proto__: p, m() { return super.v; } }; }
+        const os = [];
+        for (let i = 0; i < 70; i++) os.push(obj({ v: i }));
+        out.push(os.map(o => o.m()).join().length + ':' + os[3].m() + ':' + os[69].m());
+        const a = obj({ v: 'a' }), b = obj({ v: 'b' });
+        out.push(a.m() + b.m() + a.m());
+        function cls(base) { return class extends base { m() { return super.m() + '!'; } }; }
+        const C1 = cls(class { m() { return 1; } }), C2 = cls(class { m() { return 2; } });
+        out.push(new C1().m() + new C2().m() + new C1().m());
+        out.push(String(C1 === C2));
+        const vs = [];
+        for (let i = 0; i < 200; i++) { const h = mk(); h.i = i; vs.push(h); }
+        out.push(vs.reduce((s, h) => s + h.i + h(0), 0));
+        out.join('|')";
+    for stress in [false, true] {
+        let mut rt = common::runtime();
+        rt.set_gc_stress(stress);
+        assert_eq!(common::ev_in(&mut rt, src), "false,,2,3,,1|false,7,7,2|199:3:69|aba|1!2!1!|false|20100", "estres: {stress}");
+    }
+}
+
 #[test]
 fn callbacks_desde_codigo_nativo() {
     let relleno =

@@ -44,9 +44,15 @@ impl Runtime {
         }
         let (length, name) = (code.length, code.name);
         self.heap.charge(upvals.len() * 8 + 64);
-        let data = FuncData { code, code_id, upvals, home: Cell::new(Value::UNDEFINED), class: OnceCell::new() };
+        // Sin capturas ni clase, los datos son los mismos para todos sus closures: se
+        // comparten (un `home` posterior los copia, ver `Heap::func_own`).
+        let data = if upvals.is_empty() && fl & flags::CLASS == 0 {
+            self.shared_func_data(code_id, code)
+        } else {
+            Rc::new(FuncData { code, code_id, upvals, home: Cell::new(Value::UNDEFINED), class: OnceCell::new() })
+        };
         let proto = Value::obj(self.proto(proto));
-        let f = self.alloc(Object { proto: proto.into(), kind: Kind::Func(Rc::new(data)), flags: of, ..Object::default() });
+        let f = self.alloc(Object { proto: proto.into(), kind: Kind::Func(data), flags: of, ..Object::default() });
         // El objeto prototype se crea al primer acceso.
         let has_proto = fl & flags::CLASS == 0 && (fl & flags::NO_CTOR == 0 || fl & flags::GEN != 0);
         let (len, name) = (Value::int(length as i32), Value::str(name));
@@ -66,6 +72,17 @@ impl Runtime {
         }
         self.fn_shapes[has_proto as usize] = Some(self.heap.obj(f).shape);
         f
+    }
+
+    /// Datos de una funcion sin capturas, de la cache si ya se crearon para el mismo codigo.
+    #[inline(never)]
+    fn shared_func_data(&mut self, code_id: CodeId, code: Rc<Code>) -> Rc<FuncData> {
+        let fns = self.shared_fns.get_or_insert_with(|| Box::new([const { None }; SHARED_FNS]));
+        let e = &mut fns[code_id.0 as usize % SHARED_FNS];
+        match e {
+            Some(d) if d.code_id == code_id && Rc::ptr_eq(&d.code, &code) => d.clone(),
+            _ => e.insert(Rc::new(FuncData { code, code_id, upvals: Upvals::default(), home: Cell::new(Value::UNDEFINED), class: OnceCell::new() })).clone(),
+        }
     }
 
     fn overflow(&mut self) -> Value {
@@ -1230,7 +1247,7 @@ impl Runtime {
                     Op::SetHome(f, h) => {
                         let home = reg!(h);
                         if let Some(fo) = reg!(f).as_obj()
-                            && let Some(fd) = self.heap.func(fo)
+                            && let Some(fd) = self.heap.func_own(fo)
                         {
                             fd.home.set(home);
                             self.heap.remember(home);
@@ -1252,7 +1269,7 @@ impl Runtime {
                     Op::SetFields(c, f) => {
                         let v = reg!(f);
                         if let Some(co) = reg!(c).as_obj()
-                            && let Some(fd) = self.heap.func(co)
+                            && let Some(fd) = self.heap.func_own(co)
                         {
                             fd.class_data().fields.set(v);
                             self.heap.remember(v);
@@ -1267,7 +1284,7 @@ impl Runtime {
                             tri!(self.set_fn_name(v, key, fl));
                         }
                         if let (Some(co), V::Sym(s)) = (reg!(c).as_obj(), key.v())
-                            && let Some(fd) = self.heap.func(co)
+                            && let Some(fd) = self.heap.func_own(co)
                         {
                             fd.class_data().priv_methods.borrow_mut().push((s, v, fl as u8));
                             self.heap.remember(v);
@@ -2101,7 +2118,7 @@ impl Runtime {
         let proto = self.new_obj_proto(proto_parent, Kind::Plain);
         let ctor = self.make_closure(id, code, ups);
         self.heap.obj_mut(ctor).proto = (ctor_parent).into();
-        if let Some(fd) = self.heap.func(ctor) {
+        if let Some(fd) = self.heap.func_own(ctor) {
             fd.home.set(Value::obj(proto));
             self.heap.remember(Value::obj(proto));
         }

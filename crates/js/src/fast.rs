@@ -1328,7 +1328,7 @@ impl Runtime {
                 Op::SetHome(f, h) => {
                     let home = reg!(h);
                     if let Some(fo) = reg!(f).as_obj()
-                        && let Some(fd) = self.heap.func(fo)
+                        && let Some(fd) = self.heap.func_own(fo)
                     {
                         fd.home.set(home);
                         self.heap.remember(home);

@@ -45,6 +45,8 @@ fn pool_floor(young_budget: usize) -> usize {
 fn pool_cap_for(live: usize, young_budget: usize) -> usize {
     (live / 8).max(pool_floor(young_budget)).min(POOL_MAX_BYTES) / POOL_VEC_BYTES
 }
+/// Entradas de la cache de datos de funciones sin capturas.
+pub(crate) const SHARED_FNS: usize = 64;
 /// Elementos a partir de los cuales una tabla deja de crecer doblando.
 const GENTLE_GROWTH: usize = 64 << 10;
 
@@ -2255,6 +2257,18 @@ impl Heap {
             Kind::Func(d) => Some(d),
             _ => None,
         }
+    }
+    /// [`Self::func`] para cambiarla: si sus datos son compartidos con otras funciones, antes
+    /// se copian (solo se comparten los de funciones sin capturas, sin `home` ni clase).
+    #[inline(never)]
+    pub fn func_own(&mut self, o: ObjId) -> Option<&FuncData> {
+        let Kind::Func(d) = &mut self.objs.items[o.0 as usize].kind else { return None };
+        if Rc::strong_count(d) > 1 {
+            let copy = FuncData { code: d.code.clone(), code_id: d.code_id, upvals: d.upvals.clone(), home: d.home.clone(), class: Default::default() };
+            debug_assert!(d.class.get().is_none());
+            *d = Rc::new(copy);
+        }
+        Some(&**d)
     }
     #[inline]
     pub fn obj_mut(&mut self, o: ObjId) -> &mut Object {

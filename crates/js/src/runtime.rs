@@ -358,6 +358,9 @@ pub struct Runtime {
     pub(crate) typed_ctors: Vec<ObjId>,
     /// Formas iniciales de las funciones sin y con `prototype`.
     pub(crate) fn_shapes: [Option<ShapeId>; 2],
+    /// Datos compartidos de las funciones sin capturas, por codigo (cache directa de
+    /// [`SHARED_FNS`] entradas; se vacia en cada completa para no retener codigo).
+    pub(crate) shared_fns: Option<Box<[Option<Rc<FuncData>>; SHARED_FNS]>>,
     /// Desplazamiento de la hora local respecto a UTC, en minutos.
     pub(crate) tz_offset_min: i32,
     /// Cambios de desplazamiento de la zona local: (instante UTC en ms, minutos al este).
@@ -450,6 +453,7 @@ impl Runtime {
             grow_proto: ProtoRef::NONE,
             typed_ctors: Vec::new(),
             fn_shapes: [None; 2],
+            shared_fns: None,
             tz_offset_min: 0,
             tz_table: Vec::new(),
             tz_labels: Vec::new(),
@@ -877,6 +881,9 @@ impl Runtime {
         // se pide y, en estres, una de cada tres.
         let full = self.heap.want_full || self.heap.bytes > self.heap.threshold || self.heap.stress && self.heap.gc_count.is_multiple_of(3);
         self.heap.want_full = false;
+        if full {
+            self.shared_fns = None;
+        }
         self.heap.begin_gc(!full);
         self.mark_roots(full);
         if !full {
