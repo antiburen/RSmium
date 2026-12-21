@@ -50,6 +50,9 @@ pub struct Runner {
     wait_capture: Option<(PathBuf, usize, bool, Instant)>,
     /// `esperar_titulo`: prefijo que espera en el titulo de la pestana activa y plazo.
     wait_title: Option<(String, Instant)>,
+    /// `esperar_titulo ... avance`: el plazo cuenta desde el ultimo cambio de titulo (el ultimo
+    /// visto y lo que se alarga el plazo con cada cambio).
+    title_progress: Option<(String, Duration)>,
     /// Mayor hueco entre dos pasos (la interfaz bloqueada), desde la ultima orden `gpu`.
     last_step: Option<Instant>,
     max_gap: Duration,
@@ -78,6 +81,7 @@ impl Runner {
             lost_at_kill: 0,
             wait_capture: None,
             wait_title: None,
+            title_progress: None,
             last_step: None,
             max_gap: Duration::ZERO,
             window: 0,
@@ -197,13 +201,22 @@ impl Runner {
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
         }
-        if let Some((prefix, limit)) = &self.wait_title {
+        if let Some((prefix, limit)) = &mut self.wait_title {
             let w = self.window.min(app.windows.len().saturating_sub(1));
-            let done = app.windows.get(w).is_some_and(|x| x.tab().title().starts_with(prefix.as_str()));
+            let title = app.windows.get(w).map(|x| x.tab().title()).unwrap_or_default();
+            let done = title.starts_with(prefix.as_str());
+            // Con `avance`, mientras la pagina siga cambiando el titulo no se rinde.
+            if let Some((last, span)) = &mut self.title_progress
+                && *last != title
+            {
+                *last = title.to_string();
+                *limit = now + *span;
+            }
             if !done && now < *limit {
                 return false;
             }
             self.wait_title = None;
+            self.title_progress = None;
             // Margen para que se pinte el fotograma que acompana al titulo.
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
@@ -279,10 +292,14 @@ impl Runner {
                     return false;
                 }
                 "esperar_titulo" => {
-                    // `esperar_titulo <prefijo> [segundos]`: hasta que el titulo empiece por el prefijo
-                    // (lo pone la pagina cuando termina), sin depender de la carga de la maquina.
+                    // `esperar_titulo <prefijo> [segundos] [avance]`: hasta que el titulo empiece por el
+                    // prefijo (lo pone la pagina cuando termina), sin depender de la carga de la maquina.
+                    // Con `avance`, los segundos cuentan desde el ultimo cambio de titulo: una pagina
+                    // que va dejando en el titulo lo que avanza no se corta por ir lenta, solo si se para.
                     let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(30).clamp(1, 600);
-                    self.wait_title = Some((args.first().copied().unwrap_or("").to_string(), now + Duration::from_secs(secs)));
+                    let span = Duration::from_secs(secs);
+                    self.wait_title = Some((args.first().copied().unwrap_or("").to_string(), now + span));
+                    self.title_progress = (args.get(2) == Some(&"avance")).then(|| (String::new(), span));
                     self.wait_until = Some(now + Duration::from_millis(50));
                     return false;
                 }

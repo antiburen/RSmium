@@ -856,7 +856,8 @@ fn quality(width: u32, height: u32, vertical: bool) -> Vec<u8> {
 }
 
 /// Pagina que anade la calidad baja (0-2 s) y, por delante, la alta (2-4 s) con otro segmento de
-/// inicializacion, y mira cada fotograma que se ve (al empezar, reproduciendo y tras saltar).
+/// inicializacion, y mira cada fotograma que se ve (al empezar, reproduciendo y tras saltar). Sin
+/// plazos propios: deja en el titulo por donde va y la prueba solo se rinde si deja de avanzar.
 const QUALITY_PAGE: &str = "<!doctype html><body style='margin:0'><video muted width=640 height=360></video><script>
 const LA = [40, 90, 140, 190], LB = [60, 110, 160, 210], XS = [4, 12, 20, 28], YS = [2, 7, 11, 16];
 const lv = y => ((y - 16) * 298 + 128) >> 8;
@@ -864,6 +865,7 @@ const v = document.querySelector('video'), c = document.createElement('canvas');
 const g = c.getContext('2d', { willReadFrequently: true });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const when = n => new Promise(r => v.addEventListener(n, r, { once: true }));
+const step = t => { t = 'avance ' + t; if (document.title != t) document.title = t; };
 function kind() {
   g.drawImage(v, 0, 0, 32, 18); const d = g.getImageData(0, 0, 32, 18).data; let a = true, b = true; const px = [];
   for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) {
@@ -876,20 +878,20 @@ function kind() {
 }
 (async () => {
   const bad = [], seen = new Set();
-  const look = () => { if (v.readyState < 2) return; const k = kind(); if (k == 'n') return; seen.add(k[0]); if (k[0] == 'x' && bad.length < 6) bad.push(v.currentTime.toFixed(2) + ':' + k); };
+  const look = () => { if (v.readyState < 2) return; const k = kind(); if (k == 'n') return; seen.add(k[0]); if (k[0] == 'x' && bad.length < 6) bad.push(v.currentTime.toFixed(2) + ':' + k); step('viendo ' + v.currentTime.toFixed(1) + ' ' + k[0]); };
   try {
     const ms = new MediaSource(); v.src = URL.createObjectURL(ms);
-    await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+    await new Promise(r => ms.addEventListener('sourceopen', r, { once: true })); step('abierto');
     const sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.42E01E\"');
     const add = async (u, off) => { sb.timestampOffset = off; sb.appendBuffer(await (await fetch(u)).arrayBuffer()); await new Promise(r => sb.addEventListener('updateend', r, { once: true })); };
-    await add('/baja.mp4', 0); await add('/alta.mp4', 2); ms.endOfStream();
+    await add('/baja.mp4', 0); step('baja'); await add('/alta.mp4', 2); step('alta'); ms.endOfStream();
     let first = 'n';
-    for (const end = performance.now() + 20000; first == 'n' && performance.now() < end; await sleep(20)) if (v.readyState >= 2) first = kind();
-    look();
+    for (; first == 'n'; await sleep(20)) if (v.readyState >= 2) first = kind();
+    step('inicio ' + first); look();
     const iv = setInterval(look, 30); await v.play(); await when('ended'); clearInterval(iv);
     const at = async (t, want) => {
-      v.currentTime = t; await when('seeked'); const end = performance.now() + 20000; let k;
-      do { await sleep(40); k = kind(); if (k[0] == 'x' && bad.length < 6) bad.push('salto ' + t + ':' + k); } while (k != want && performance.now() < end);
+      v.currentTime = t; await when('seeked'); step('saltado ' + t); let k;
+      do { await sleep(40); k = kind(); if (k[0] == 'x' && bad.length < 6) bad.push('salto ' + t + ':' + k); step('salto ' + t + ' ' + k); } while (k != want);
       return k;
     };
     const s3 = await at(3, 'b'), s1 = await at(1, 'a'), s35 = await at(3.5, 'b');
@@ -945,7 +947,7 @@ fn mse_quality_switch_decodes_each_part_with_its_own_parameters() {
     for no_gpu in [false, true] {
         let tag = if no_gpu { "calidad-sin-gpu" } else { "calidad" };
         let wait_gpu = if no_gpu { "" } else { "esperar_gpu\n" };
-        let script = format!("{wait_gpu}navegar http://127.0.0.1:{port}/\nesperar_titulo mse: 120\ntitulo titulos.txt\ngpu gpu.txt\nsalir\n");
+        let script = format!("{wait_gpu}navegar http://127.0.0.1:{port}/\nesperar_titulo mse: 120 avance\ntitulo titulos.txt\ngpu gpu.txt\nsalir\n");
         let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-{tag}", std::process::id()));
         // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
         let _ = std::fs::remove_dir_all(&dir);
