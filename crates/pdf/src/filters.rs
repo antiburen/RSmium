@@ -87,7 +87,8 @@ pub fn decode(input: &[u8], chain: &[(Vec<u8>, Dict)], limits: &Limits, budget: 
         let (per_in, per_out) = match name.as_slice() {
             b"ASCIIHexDecode" | b"AHx" => (HEX_BYTES_PER_STEP, 0),
             b"ASCII85Decode" | b"A85" => (A85_BYTES_PER_STEP, 0),
-            b"RunLengthDecode" | b"RL" => (TEXT_BYTES_PER_STEP, 0),
+            // RunLength da hasta 64 bytes por byte de entrada: cobra su salida como los demas.
+            b"RunLengthDecode" | b"RL" => (TEXT_BYTES_PER_STEP, OUTPUT_BYTES_PER_STEP),
             // Flate y Brotli cobran su salida (y sus tablas) mientras decodifican.
             b"Crypt" | b"FlateDecode" | b"Fl" | b"BrotliDecode" => (INPUT_BYTES_PER_STEP, 0),
             _ => (INPUT_BYTES_PER_STEP, OUTPUT_BYTES_PER_STEP),
@@ -99,11 +100,11 @@ pub fn decode(input: &[u8], chain: &[(Vec<u8>, Dict)], limits: &Limits, budget: 
             b"BrotliDecode" => predict(flate(&data, max, rsm_codec::Format::Brotli, budget)?, parms, max, budget)?,
             b"LZWDecode" | b"LZW" => {
                 let early = parms.int("EarlyChange").unwrap_or(1) != 0;
-                predict(lzw(&data, early, max)?, parms, max, budget)?
+                predict(capped(budget, max, |cap| lzw(&data, early, cap))?, parms, max, budget)?
             }
             b"ASCIIHexDecode" | b"AHx" => ascii_hex(&data),
             b"ASCII85Decode" | b"A85" => ascii85(&data, max)?,
-            b"RunLengthDecode" | b"RL" => run_length(&data, max)?,
+            b"RunLengthDecode" | b"RL" => capped(budget, max, |cap| run_length(&data, cap))?,
             // El cifrado se resuelve antes; `Crypt` con `Identity` no cambia nada.
             b"Crypt" => data.into_owned(),
             _ => return Err(Error::Unsupported("filtro desconocido")),
@@ -131,13 +132,29 @@ const FLATE_PIECE: usize = 16 << 10;
 
 /// Flate (`HttpDeflate`: zlib, o deflate sin envoltura si la cabecera no es de zlib) o Brotli.
 /// Cobra lo que produce y las tablas que construye segun avanza.
+/// Salida maxima que el presupuesto deja cobrar (a [`OUTPUT_BYTES_PER_STEP`]), sin pasar de `max`:
+/// lo que se decodifica antes de cobrarlo no puede ser mas de lo que se podra pagar.
+fn affordable(budget: &Budget, max: usize) -> usize {
+    let a = budget.steps_left().saturating_add(1).saturating_mul(OUTPUT_BYTES_PER_STEP);
+    (max as u64).min(a) as usize
+}
+
+/// `f` con la salida acotada por [`affordable`]; si se queda en ese tope por el presupuesto, el
+/// error es el del presupuesto.
+fn capped(budget: &mut Budget, max: usize, f: impl FnOnce(usize) -> Result<Vec<u8>, Error>) -> Result<Vec<u8>, Error> {
+    let cap = affordable(budget, max);
+    match f(cap) {
+        Err(Error::Limit("tamano de un stream decodificado")) if cap < max => budget.steps(budget.steps_left() + 1).and(Err(Error::Limit("trabajo"))),
+        r => r,
+    }
+}
+
 fn flate(data: &[u8], max: usize, format: rsm_codec::Format, budget: &mut Budget) -> Result<Vec<u8>, Error> {
     use rsm_codec::{Decoder, Error as CE};
     let mut out = Vec::new();
-    // La salida no puede pasar de lo que el presupuesto deja cobrar: un trozo de Brotli de pocos
-    // bytes puede pedir megas (copias de hasta 16 MB) y se cobra al volver de `feed`.
-    let affordable = budget.steps_left().saturating_add(1).saturating_mul(OUTPUT_BYTES_PER_STEP);
-    let cap = (max as u64).min(affordable) as usize;
+    // Un trozo de Brotli de pocos bytes puede pedir megas (copias de hasta 16 MB), que se cobran
+    // al volver de `feed`.
+    let cap = affordable(budget, max);
     let mut d = Decoder::new(format, cap);
     let (mut charged_out, mut charged_work) = (0u64, 0u64);
     let mut charge = |d: &Decoder, out: &Vec<u8>, budget: &mut Budget| -> Result<(), Error> {
@@ -575,6 +592,8 @@ mod tests {
         // Basura que no inflan (16) y RunLength (2).
         assert!(charged(&vec![0xff; n as usize], &[b"FlateDecode"]) >= n / 16);
         assert!(charged(&[1, b'a', b'b'].repeat(n as usize / 3), &[b"RunLengthDecode"]) >= n / 2 - 1);
+        // RunLength tambien por su salida: 2 bytes que dan 128.
+        assert!(charged(&[129, 0].repeat(n as usize / 2), &[b"RunLengthDecode"]) >= n / 2 * 128 / 4);
         // Lo que se infla, por su salida: 4 bytes por paso.
         let z = rsm_codec::deflate::zlib_compress(&vec![0u8; n as usize]);
         assert!(charged(&z, &[b"FlateDecode"]) >= n / 4);
@@ -718,6 +737,97 @@ mod tests {
         }
         assert!(steps[0] >= 100 * (256 * 65 + 16384) / TABLE_WORK_PER_STEP, "{steps:?}");
         assert!(steps[1] - steps[0] >= 100 * (16384 + 16384 * 255 / 64) / TABLE_WORK_PER_STEP, "{steps:?}");
+    }
+
+    /// LZW que llena el diccionario con cadenas de ceros cada vez mas largas y repite la ultima
+    /// (4096 bytes por codigo de 12 bits).
+    fn lzw_bomb(reps: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let (mut acc, mut nb) = (0u64, 0u32);
+        let mut put = |c: u64, w: u32, out: &mut Vec<u8>| {
+            acc = (acc << w) | c;
+            nb += w;
+            while nb >= 8 {
+                out.push((acc >> (nb - 8)) as u8);
+                nb -= 8;
+            }
+        };
+        put(256, 9, &mut out);
+        put(0, 9, &mut out);
+        for next in 258..4096usize {
+            let w = match next + 1 {
+                ..=511 => 9,
+                512..=1023 => 10,
+                1024..=2047 => 11,
+                _ => 12,
+            };
+            put(next as u64, w, &mut out);
+        }
+        for _ in 0..reps {
+            put(4095, 12, &mut out);
+        }
+        put(0, 7, &mut out);
+        out
+    }
+
+    /// Brotli de `k` meta-bloques de un byte con 256 arboles de literales de un simbolo (sin
+    /// tablas que construir) y un mapa de contexto de 64 ceros.
+    fn brotli_single_trees(k: usize) -> Vec<u8> {
+        let mut b = Bw { out: Vec::new(), acc: 0, n: 0 };
+        b.put(0, 1);
+        for _ in 0..k {
+            // No ultimo, MLEN 1, comprimido; un tipo de bloque en cada categoria; NPOSTFIX, NDIRECT y
+            // el modo de contexto a 0.
+            b.put(0, 31);
+            for (v, n) in [(1, 1), (7, 3), (127, 7), (0, 1), (1, 2), (0, 2), (0, 8), (0, 1), (0, 1)] {
+                b.put(v, n);
+            }
+            for _ in 0..256 {
+                b.put(1, 2);
+                b.put(0, 2);
+                b.put(65, 8);
+            }
+            for (v, n) in [(1, 2), (0, 2), (8, 10), (1, 2), (0, 2), (0, 6)] {
+                b.put(v, n);
+            }
+        }
+        b.put(3, 2);
+        b.finish()
+    }
+
+    #[test]
+    fn single_symbol_trees_are_charged() {
+        // Cada codigo de prefijo cuesta su lectura (16 unidades) aunque no construya tabla.
+        let br = brotli_single_trees(100);
+        assert_eq!(rsm_codec::brotli_decompress(&br, 1 << 20).unwrap(), b"A".repeat(100));
+        assert!(charged(&br, &[b"BrotliDecode"]) >= 100 * 256 * 16 / TABLE_WORK_PER_STEP);
+    }
+
+    #[test]
+    fn every_inflating_filter_stops_at_what_the_budget_can_pay() {
+        // RunLength (2 bytes, 128 de salida) y LZW (12 bits, 4096) con un presupuesto que paga su
+        // entrada y poco mas: no decodifican mas de lo que se puede cobrar (sin el tope, millones
+        // de pasos).
+        let l = Limits::default();
+        for (name, data) in [(b"RunLengthDecode".as_slice(), [129u8, 0].repeat(100_000)), (b"LZWDecode", lzw_bomb(10_000))] {
+            let max = data.len() as u64;
+            let mut budget = Budget::new(&l, max);
+            let chain = vec![(name.to_vec(), Dict::default())];
+            assert_eq!(decode(&data, &chain, &l, &mut budget).unwrap_err(), Error::Limit("trabajo del documento"));
+            assert!(budget.steps_total() <= max + 1002, "{name:?} {}", budget.steps_total());
+        }
+    }
+
+    #[test]
+    fn the_cap_is_what_is_left_of_the_budget() {
+        // Con 9000 de 10000 pasos gastados, el tope es lo que pagan los 1000 restantes.
+        let bomb = rsm_codec::deflate::zlib_compress(&vec![0u8; 1 << 20]);
+        let l = Limits::default();
+        let mut budget = Budget::new(&l, 10_000);
+        budget.steps(9000).unwrap();
+        let chain = vec![(b"FlateDecode".to_vec(), Dict::default())];
+        assert_eq!(decode(&bomb, &chain, &l, &mut budget).unwrap_err(), Error::Limit("trabajo del documento"));
+        assert!(budget.steps_total() <= 9000 + 2002, "{}", budget.steps_total());
     }
 
     #[test]

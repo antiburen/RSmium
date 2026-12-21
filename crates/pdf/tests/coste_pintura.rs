@@ -477,4 +477,27 @@ fn decryption_is_charged() {
         let enc = render_with(Some(&e));
         assert!(enc >= plain + big as u64 / per, "{plain} {enc}");
     }
+    // Con su propio filtro `Identity` no se descifra: cuesta la copia, un paso por cada 16 bytes
+    // (no lo del RC4 del documento).
+    let identity = |enc: Option<&Enc>| {
+        let mut w = PdfWriter::new("1.7");
+        w.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        w.obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        w.obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /X 10 0 R >> >> >>");
+        w.stream(4, "", &enc.map_or(b"/X Do".to_vec(), |e| e.data(4, b"/X Do")));
+        w.stream(10, "/Subtype /Form /BBox [0 0 1 1] /Filter /Crypt /DecodeParms << /Name /Identity >>", &vec![b' '; big]);
+        let trailer = match enc {
+            Some(e) => {
+                w.obj(5, &e.dict);
+                format!("/Root 1 0 R /Encrypt 5 0 R /ID [{} {}]", hex(ID0), hex(ID0))
+            }
+            None => "/Root 1 0 R".into(),
+        };
+        let r = render_at(w.finish(&trailer), 1.0);
+        assert!(r.error.is_none(), "{:?}", r.error);
+        r.work.0
+    };
+    let e = Enc::new(Kind::Rc4R3, b"", b"propietario");
+    let (plain, enc) = (identity(None), identity(Some(&e)));
+    assert!(enc >= plain + big as u64 / 16 && enc < plain + big as u64 / 8, "{plain} {enc}");
 }
