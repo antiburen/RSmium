@@ -77,6 +77,7 @@ Parser:: fn object(&mut self, budget: &mut Budget) -> Result<Object, Error>
 Parser:: fn peek(&mut self, budget: &mut Budget) -> Result<Option<&Token<'a>>, Error>
 Parser:: fn pos(&self) -> usize
 Parser:: fn seek(&mut self, pos: usize)
+Parser:: fn set_token_steps(&mut self, n: u64)
 PdfFont:: fn has_face(&self) -> bool
 PdfFont:: fn load(doc: &Document, d: &Dict, fonts: &dyn FontSource) -> Result<PdfFont, Error>
 PdfFont:: fn load_with(doc: &Document, d: &Dict, fonts: &dyn FontSource, programs: &mut Programs) -> Result<PdfFont, Error>
@@ -91,6 +92,7 @@ color: ColorSpace::Lab { white: [f64; 3], range: [f64; 4] }
 color: ColorSpace::Pattern(Option<Box<ColorSpace>>),
 color: ColorSpace::Rgb
 color: ColorSpace::Separation { n: usize, alt: Box<ColorSpace>, func: Function, none: bool }
+color: const COLORSPACE_STEPS: u64
 color: const MAX_COMPONENTS: usize
 color: const MAX_DEPTH: usize
 color: enum ColorSpace
@@ -99,6 +101,7 @@ content: Op::InlineImage(Dict, &'a [u8])
 content: Op::Op(&'a [u8], Vec<Object>)
 content: const MAX_INLINE_KEYS: usize
 content: const MAX_OPERANDS: usize
+content: const TOKEN_STEPS: u64
 content: enum Op<'a>
 content: struct Content<'a>
 crypt: Method::Aes128
@@ -221,9 +224,13 @@ image: Raster.rgba: Vec<u8>
 image: Raster.width: u32
 image: const COLOR_SLOT_BITS: u32
 image: const COLOR_STEPS: u64
+image: const JPEG_BLOCK_STEPS: u64
+image: const JPEG_PIXEL_STEPS: u64
 image: const MAX_COLOR_CACHE: usize
 image: const MAX_OUTPUT_PIXELS: u64
 image: const MAX_SIDE: u32
+image: const PIXEL_STEPS: u64
+image: const WIDE_PIXEL_STEPS: u64
 image: enum Missing
 image: fn decode(doc: &Document, dict: &Dict, data: Decoded, res: Option<&Dict>, fill: [f32; 4]) -> Result<Result<Raster, Missing>, Error>
 image: struct Raster
@@ -334,6 +341,11 @@ render: const AREA_PER_STEP: f64
 render: const BLEND_LAYER_WEIGHT: f64
 render: const DO_STEPS: u64
 render: const FONT_STEPS: u64
+render: const GLYPH_STEPS: u64
+render: const GRADIENT_WEIGHT: f64
+render: const GS_STEPS: u64
+render: const IMAGES_PER_STEP: u64
+render: const IMAGE_WEIGHT: f64
 render: const LAYER_WEIGHT: f64
 render: const LIST_ITEM_BYTES: usize
 render: const MAX_ANNOTS: usize
@@ -347,8 +359,21 @@ render: const MAX_PATH_SEGMENTS: usize
 render: const MAX_SCALE: f64
 render: const MAX_SOFT_MASKS: usize
 render: const MAX_TILES: usize
+render: const OP_STEPS: u64
 render: const PAGE_STEPS: u64
+render: const SHADING_STEPS: u64
+render: const TF_STEPS: u64
+render: const TURNED_IMAGE_WEIGHT: f64
 render: struct Rendered
+render: use cost::{CROSSING_STEPS, FILL_STEPS, SEGMENT_STEPS, SEGMENTS_PER_TILE_STEP, SHAPE_WEIGHT, STROKE_STEPS}
+render: use resources::RESOURCE_ENTRY_STEPS
+render::cost: const CROSSING_STEPS: f64
+render::cost: const FILL_STEPS: u64
+render::cost: const SEGMENTS_PER_TILE_STEP: u64
+render::cost: const SEGMENT_STEPS: u64
+render::cost: const SHAPE_WEIGHT: f64
+render::cost: const STROKE_STEPS: u64
+render::resources: const RESOURCE_ENTRY_STEPS: u64
 shading: Shade::Gradient { gradient: Gradient, clip: Option<(Path, bool)> }
 shading: Shade::Image { raster: Raster, matrix: [f64; 6] }
 shading: Shade::Polys(Vec<(Vec<Point>, Color)>)

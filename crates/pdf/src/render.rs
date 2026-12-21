@@ -14,16 +14,20 @@ use crate::font::{FontSource, PdfFont};
 use crate::image::{self, Raster};
 use crate::object::{Dict, Object, Ref};
 use crate::shading::{self, Shade, Shading, color};
+use rsm_gfx::path::Verb;
 use rsm_gfx::{BlendMode, Builder, Color, DisplayList, Gradient, Image, ImageQuality, Item, LineCap, LineJoin, Paint, Path, Point, Rect, Stroke, Transform};
 use rsm_text::raster::FillRule;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod cost;
 mod layers;
+pub use cost::{CROSSING_STEPS, FILL_STEPS, SEGMENT_STEPS, SEGMENTS_PER_TILE_STEP, SHAPE_WEIGHT, STROKE_STEPS};
 mod resources;
 mod tiles;
 
+pub use resources::RESOURCE_ENTRY_STEPS;
 use resources::{ResKey, inherit, res_key};
 
 /// Escala maxima (pixeles por punto) que se acepta al pintar.
@@ -50,6 +54,28 @@ pub const MAX_ANNOTS: usize = 4096;
 /// Pixeles por paso en el coste estimado de rasterizar lo que se graba (rellenos, trazos,
 /// imagenes, teselas y mascaras): una pagina que tardaria demasiado en pintarse se corta antes.
 pub const AREA_PER_STEP: f64 = 4.0;
+/// Pasos que cuesta ejecutar cada operador, ademas de sus tokens (medido en release: de 0,15 a
+/// 0,8 us los sencillos, como `q`, `cm` o `rg`).
+pub const OP_STEPS: u64 = 40;
+/// Pasos que cuesta `gs` (copia el recurso y aplica cada entrada: unos 2 us).
+pub const GS_STEPS: u64 = 160;
+/// Pasos que cuesta `Tf` con la fuente ya cargada (unos 1,2 us).
+pub const TF_STEPS: u64 = 100;
+/// Veces el area de un relleno que cuesta dibujar una imagen derecha (medido: unos 13 ns por
+/// pixel frente a unos 5 de un relleno) y girada (unos 24 ns).
+pub const IMAGE_WEIGHT: f64 = 4.0;
+pub const TURNED_IMAGE_WEIGHT: f64 = 9.0;
+/// Imagenes ya grabadas que el grabador de `rsm-gfx` compara por paso al grabar otra.
+pub const IMAGES_PER_STEP: u64 = 16;
+/// Pasos fijos de analizar un sombreado y de pintarlo (su tabla de colores y su preparacion al
+/// rasterizar): medido, unos 7 y de 11 a 15 us.
+pub const SHADING_STEPS: u64 = 2000;
+/// Veces el area de un relleno que cuesta ademas un degradado (unos 11 a 15 ns por pixel frente a
+/// unos 5).
+pub const GRADIENT_WEIGHT: f64 = 5.0;
+/// Pasos de cada glifo mostrado, ademas de uno por punto de su contorno: buscarlo, colocarlo y
+/// anadirlo al trazado del texto (medido: unos 1,7 us por glifo).
+pub const GLYPH_STEPS: u64 = 130;
 /// Pasos que cuesta cada `Do` (busca el objeto y su stream aunque no pinte nada).
 pub const DO_STEPS: u64 = 256;
 /// Pasos que cuesta cargar una fuente, mas uno por cada 16 bytes de su programa.
@@ -256,6 +282,8 @@ struct Painter<'a> {
     ops: u64,
     forms: Vec<Ref>,
     images: HashMap<Ref, Option<Arc<Image>>>,
+    /// Imagenes distintas grabadas: `rsm-gfx` busca cada una entre todas las anteriores.
+    drawn: HashSet<*const Image>,
     font_cache: HashMap<Ref, Option<Rc<PdfFont>>>,
     /// Fuentes directas ya cargadas, por sus recursos y su nombre.
     direct_fonts: HashMap<(ResKey, Vec<u8>), Option<Rc<PdfFont>>>,
@@ -382,6 +410,7 @@ impl<'a> Painter<'a> {
             ops: 0,
             forms: Vec::new(),
             images: HashMap::new(),
+            drawn: HashSet::new(),
             font_cache: HashMap::new(),
             direct_fonts: HashMap::new(),
             programs: Default::default(),
@@ -505,9 +534,13 @@ impl<'a> Painter<'a> {
                 return Err(Error::Limit("operadores de la pagina"));
             }
             let r = match op {
-                Op::Op(name, args) => self.op(name, &args, res.as_deref(), &frame).and_then(|()| self.doc.charge_functions()),
+                Op::Op(name, args) => {
+                    self.charge(OP_STEPS).and_then(|()| self.op(name, &args, res.as_deref(), &frame)).and_then(|()| self.doc.charge_functions())
+                }
                 Op::InlineImage(dict, bytes) => {
-                    if self.is_hidden() {
+                    if let Err(e) = self.charge(OP_STEPS) {
+                        Err(e)
+                    } else if self.is_hidden() {
                         Ok(())
                     } else {
                         let decoded = self.doc.inline_data(&dict, bytes);
@@ -781,6 +814,7 @@ impl<'a> Painter<'a> {
             b"Tr" => self.gs.render_mode = n(0) as i64,
             b"Ts" => self.gs.rise = n(0),
             b"Tf" => {
+                self.charge(TF_STEPS)?;
                 self.gs.font_size = a.get(1).map(num).unwrap_or(0.0);
                 if let Some(Object::Name(nm)) = a.first() {
                     let key = frame.res_key.map(|k| (k, nm.clone()));
@@ -983,6 +1017,8 @@ impl Painter<'_> {
     }
 
     fn clip(&mut self, p: Path, rule: FillRule) -> Result<(), Error> {
+        // La mascara del recorte se rasteriza como un relleno.
+        self.charge(self.fill_cost(&p))?;
         self.hold(&p)?;
         if self.push_open(Open::Clip) {
             self.gs.clip = self.gs.clip.intersect(&p.bounds());
@@ -1030,15 +1066,16 @@ impl Painter<'_> {
         if self.path.is_empty() || invert(&ctm).is_none() || self.gs.stroke.cs.paints_nothing() {
             return Ok(());
         }
-        // Coste: el trazado en el dispositivo, su area aproximada (largo por ancho) y los
-        // tramos de su discontinuo.
+        // Coste: el contorno del trazado en el dispositivo, su caja con el grosor, su area
+        // aproximada (largo por ancho) y los tramos de su discontinuo (ver [`cost`]).
         let dev = self.device_path(&ctm);
         let sc = scale_of(&ctm);
         let len = path_length(&dev);
         let width_px = (self.gs.line_width * sc).max(1.0);
         let period: f64 = self.gs.dash.0.iter().sum::<f64>() * sc;
         let dashes = if period > 0.0 { (len / period).min(DASH_SEGMENTS as f64) * 4.0 } else { 0.0 };
-        self.charge(1 + dev.points.len() as u64 + (len * width_px / AREA_PER_STEP).min(1e15) as u64 + dashes as u64)?;
+        let reach = (width_px * self.gs.miter.max(1.0)).min(1e6) as f32;
+        self.charge(self.stroke_cost(&dev, reach, len * width_px, dashes))?;
         let user = self.device_path(&IDENTITY);
         self.hold(&user)?;
         let sc = scale_of(&ctm);
@@ -1067,7 +1104,6 @@ impl Painter<'_> {
             draw(self);
         } else {
             // Lo que puede tocar el trazo: su caja con el grosor y las esquinas en inglete.
-            let reach = (width_px * self.gs.miter.max(1.0)).min(1e6) as f32;
             self.with_blend(alpha, dev.bounds().inflate(reach, reach), draw)?;
         }
         Ok(())
@@ -1078,10 +1114,10 @@ impl Painter<'_> {
         self.doc.budget().steps(n)
     }
 
-    /// Coste estimado de rasterizar un relleno de `p` (en el dispositivo): solo se rasteriza
-    /// dentro del recorte.
+    /// Coste estimado de grabar y rasterizar un relleno de `p` (en el dispositivo): solo se
+    /// rasteriza dentro del recorte (ver [`cost`]).
     fn fill_cost(&self, p: &Path) -> u64 {
-        1 + p.points.len() as u64 + (self.area_px(p.bounds().intersect(&self.gs.clip)) / AREA_PER_STEP) as u64
+        cost::FILL_STEPS + self.path_work(p).steps()
     }
 
     /// Area en pixeles de `r` dentro de la pagina.
@@ -1093,6 +1129,10 @@ impl Painter<'_> {
     fn ext_gstate(&mut self, g: &Object, res: Option<&Dict>) -> Result<(), Error> {
         let g = self.doc.resolve(g)?;
         let Some(d) = g.as_dict() else { return Ok(()) };
+        // Cada entrada se busca en el diccionario (lineal, unos 18 ns por clave comparada): con
+        // muchas, cuadratico.
+        let n = d.0.len() as u64;
+        self.charge(GS_STEPS.saturating_add(n.saturating_mul(n)))?;
         let doc = self.doc;
         for (k, _) in &d.0 {
             let v = doc.get_key(d, &String::from_utf8_lossy(k))?.unwrap_or_default();
@@ -1164,6 +1204,7 @@ impl Painter<'_> {
                         if self.ops > self.doc.limits().max_ops_per_page {
                             return Err(Error::Limit("operadores de la pagina"));
                         }
+                        self.charge(GLYPH_STEPS)?;
                         let trm = concat(&[fs * th, 0.0, 0.0, fs, 0.0, rise], &concat(&self.tm, &self.gs.ctm));
                         if !hidden && finite(&trm) {
                             if font.type3.is_some() {
@@ -1173,6 +1214,7 @@ impl Painter<'_> {
                             } else if (fill || stroke || clip)
                                 && let Some(o) = font.outline(code)
                             {
+                                self.charge(o.points.len() as u64)?;
                                 append_path(&mut run, &o, &concat(&font.glyph_matrix, &trm));
                                 if run.points.len() > rsm_gfx::path::MAX_FLAT_POINTS / 8 {
                                     self.paint_text(std::mem::take(&mut run), fill, stroke, clip, res, frame)?;
@@ -1331,7 +1373,13 @@ impl Painter<'_> {
             return Ok(());
         }
         let dest = rect_path(&[0.0, 0.0, 1.0, 1.0], &self.gs.ctm);
-        self.charge(self.fill_cost(&dest) * 2)?;
+        // Muestrear la imagen cuesta mas por pixel que un relleno, y mas si esta girada; el
+        // grabador busca la imagen entre las ya grabadas.
+        let w = self.path_work(&dest);
+        let upright = (m[1] == 0.0 && m[2] == 0.0) || (m[0] == 0.0 && m[3] == 0.0);
+        let weight = if upright { IMAGE_WEIGHT } else { TURNED_IMAGE_WEIGHT };
+        self.drawn.insert(Arc::as_ptr(img));
+        self.charge(cost::FILL_STEPS + w.steps() + (weight * w.area / AREA_PER_STEP) as u64 + self.drawn.len() as u64 / IMAGES_PER_STEP)?;
         let alpha = self.gs.fill_alpha;
         self.with_blend(alpha, dest.bounds(), |s| {
             s.b.push_transform(to_t(&m));
@@ -1432,6 +1480,7 @@ impl Painter<'_> {
         if let Some(c) = r.and_then(|r| self.shadings.get(&r)) {
             return Ok(c.clone());
         }
+        self.charge(SHADING_STEPS)?;
         let sh = match Shading::parse(self.doc, o, res) {
             Ok(sh) => Some(Rc::new(sh)),
             Err(Error::Limit(m)) => return Err(Error::Limit(m)),
@@ -1454,7 +1503,10 @@ impl Painter<'_> {
             Shade::Polys(p) => (p.iter().map(|q| 2 + q.0.len() as u64).sum(), p.iter().map(|q| q.0.len()).sum()),
             _ => (0, 0),
         };
-        self.charge(self.fill_cost(&area) + polys)?;
+        // Un degradado calcula el color de cada pixel y antes su tabla.
+        let gradient = matches!(sh.shade, Shade::Gradient { .. });
+        let extra = if gradient { (GRADIENT_WEIGHT * self.path_work(&area).area / AREA_PER_STEP) as u64 } else { 0 };
+        self.charge(SHADING_STEPS + self.fill_cost(&area) + polys + extra)?;
         // La memoria de los poligonos que se graban (los elementos, en `check_items`).
         self.doc.budget().decoded(points * std::mem::size_of::<Point>())?;
         let rule = if eo { FillRule::EvenOdd } else { FillRule::NonZero };

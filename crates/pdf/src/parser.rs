@@ -6,7 +6,10 @@
 use crate::lexer::{Lexer, Token, is_white};
 use crate::object::{Dict, Object, Ref, Stream};
 use crate::{Budget, Error, Limits};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
+
+/// Claves de un diccionario hasta las que las repetidas se buscan recorriendolo.
+const LINEAR_KEYS: usize = 32;
 
 pub struct Parser<'a> {
     lx: Lexer<'a>,
@@ -14,6 +17,8 @@ pub struct Parser<'a> {
     max_nesting: usize,
     max_items: usize,
     items: usize,
+    /// Pasos que cuesta cada token, ademas de uno por cada 16 bytes leidos.
+    token_steps: u64,
 }
 
 /// Palabras clave que no pueden estar dentro de un objeto: si aparecen, el objeto se cierra ahi
@@ -24,7 +29,19 @@ fn ends_object(k: &[u8]) -> bool {
 
 impl<'a> Parser<'a> {
     pub fn new(data: &'a [u8], limits: &Limits) -> Parser<'a> {
-        Parser { lx: Lexer::new(data, limits), ahead: VecDeque::new(), max_nesting: limits.max_nesting, max_items: limits.max_parsed_items, items: 0 }
+        Parser {
+            lx: Lexer::new(data, limits),
+            ahead: VecDeque::new(),
+            max_nesting: limits.max_nesting,
+            max_items: limits.max_parsed_items,
+            items: 0,
+            token_steps: 1,
+        }
+    }
+
+    /// Cambia lo que cuesta cada token (los de contenido cuestan mas: crean operandos).
+    pub fn set_token_steps(&mut self, n: u64) {
+        self.token_steps = n;
     }
 
     pub fn data(&self) -> &'a [u8] {
@@ -46,9 +63,10 @@ impl<'a> Parser<'a> {
         while self.ahead.len() < n {
             let before = self.lx.pos();
             let t = self.lx.next_token();
-            // Cada token cuesta un paso mas uno por cada 16 bytes leidos (blancos y comentarios
-            // incluidos): con `max_steps` acota los bytes que el lexico puede recorrer.
-            budget.steps(1 + (self.lx.pos().saturating_sub(before) / 16) as u64)?;
+            // Cada token cuesta `token_steps` (un paso salvo en el contenido) mas uno por cada 16
+            // bytes leidos (blancos y comentarios incluidos): con `max_steps` acota los bytes que
+            // el lexico puede recorrer.
+            budget.steps(self.token_steps + (self.lx.pos().saturating_sub(before) / 16) as u64)?;
             match t? {
                 Some(t) => self.ahead.push_back(t),
                 None => break,
@@ -147,6 +165,9 @@ impl<'a> Parser<'a> {
             return Err(Error::Limit("anidado de objetos"));
         }
         let mut d = Dict::default();
+        // Claves ya vistas (se queda la primera): buscarlas en el diccionario es lineal, y con
+        // muchas claves el analisis seria cuadratico.
+        let mut seen: Option<HashSet<Vec<u8>>> = None;
         loop {
             let Some((at, tok)) = self.next(budget)? else { return Err(Error::Truncated(self.lx.pos())) };
             match tok {
@@ -170,7 +191,14 @@ impl<'a> Parser<'a> {
                             let v = self.value(vat, t, depth, budget)?;
                             // `/Clave null` equivale a no tenerla (7.3.7).
                             if !v.is_null() {
-                                d.insert(&key, v);
+                                if d.0.len() < LINEAR_KEYS {
+                                    d.insert(&key, v);
+                                } else {
+                                    let seen = seen.get_or_insert_with(|| d.0.iter().map(|(k, _)| k.clone()).collect());
+                                    if seen.insert(key.to_vec()) {
+                                        d.0.push((key.to_vec(), v));
+                                    }
+                                }
                             }
                         }
                     }

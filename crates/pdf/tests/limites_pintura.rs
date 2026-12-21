@@ -909,17 +909,18 @@ fn cheap_devicen(n: usize, side: usize) -> Vec<u8> {
 
 #[test]
 fn wide_devicen_pixels_are_charged() {
-    // Con mas de cuatro tintas cada pixel cuesta un paso, aunque todos sean del mismo color.
+    // Con mas de cuatro tintas cada pixel cuesta un paso mas, aunque todos sean del mismo color.
+    let px = rsm_pdf::image::PIXEL_STEPS;
     let r = render(cheap_devicen(5, 512));
     assert!(r.error.is_none(), "{:?}", r.error);
-    assert!(r.work.0 >= 512 * 512, "{:?}", r.work);
+    assert!(r.work.0 >= 512 * 512 * (px + 1), "{:?}", r.work);
     // Con 32 (mas de 128 bits por pixel), uno por cada cuatro.
     let r = render(cheap_devicen(32, 256));
     assert!(r.error.is_none(), "{:?}", r.error);
-    assert!(r.work.0 >= 256 * 256 * 8, "{:?}", r.work);
+    assert!(r.work.0 >= 256 * 256 * (px + 8), "{:?}", r.work);
     // Con cuatro, no.
     let r = render(cheap_devicen(4, 512));
-    assert!(r.work.0 < 512 * 512 / 4, "{:?}", r.work);
+    assert!(r.work.0 < 512 * 512 * px + 512 * 512 / 4, "{:?}", r.work);
 }
 
 #[test]
@@ -1275,12 +1276,21 @@ fn direct_fonts_of_shared_and_inherited_resources_load_once() {
     );
     assert!(r.error.is_none(), "{:?}", r.error);
     assert_eq!(fills(&r), 100);
-    assert!(r.work.0 < 50 * font, "{:?}", r.work);
+    // Lo mismo con la fuente indirecta (que se carga una vez por su referencia): cargarla cien
+    // veces costaria 99 cargas mas.
+    let once = fonts_page(
+        &b"/X Do\n".repeat(100),
+        "/XObject << /X 20 0 R >>",
+        &[(20, "/Resources 30 0 R".into(), TEXT)],
+        &[obj(30, "<< /Font << /F 40 0 R >> >>"), obj(40, TT)],
+    );
+    assert!(r.work.0 < once.work.0 + 10 * font, "{:?} {:?}", r.work, once.work);
     // Un formulario sin recursos hereda los de la pagina, y su fuente directa.
     let r = fonts_page(&b"/X Do\n".repeat(100), &format!("/Font << /F {TT} >> /XObject << /X 20 0 R >>"), &[(20, String::new(), TEXT)], &[]);
     assert!(r.error.is_none(), "{:?}", r.error);
     assert_eq!(fills(&r), 100);
-    assert!(r.work.0 < 50 * font, "{:?}", r.work);
+    let once = fonts_page(&b"/X Do\n".repeat(100), "/Font << /F 40 0 R >> /XObject << /X 20 0 R >>", &[(20, String::new(), TEXT)], &[obj(40, TT)]);
+    assert!(r.work.0 < once.work.0 + 10 * font, "{:?} {:?}", r.work, once.work);
 }
 
 /// Imagen DeviceN de `n` tintas de 8 bits, `w` x `h`, con estos pixeles y una funcion que da

@@ -25,6 +25,18 @@ pub const COLOR_SLOT_BITS: u32 = 16;
 /// Pasos que cuesta cada color calculado de un espacio caro, ademas de su funcion: leer las
 /// componentes, escalarlas y guardar el resultado (medido con DeviceN de 16 tintas).
 pub const COLOR_STEPS: u64 = 64;
+/// Pasos por pixel de la imagen que se entrega: decodificar y convertir sus muestras y, al
+/// rasterizarla, sus mipmaps (medido: unos 8 ns por pixel lo primero y 4 lo segundo).
+pub const PIXEL_STEPS: u64 = 3;
+/// Lo mismo en un JPEG, que ademas se cobra por bloques (unos 8 ns por pixel al decodificar uno
+/// real y 4 los mipmaps).
+pub const JPEG_PIXEL_STEPS: u64 = 2;
+/// Pasos por pixel de mas con muestras de 16 bits o en Lab (unos 20 ns mas).
+pub const WIDE_PIXEL_STEPS: u64 = 2;
+/// Pasos de cada bloque de 8 x 8 de un JPEG: decodificarlo, transformarlo y reservar sus
+/// coeficientes (medido: unos 90 ns), mas uno por cada scan que lo recorre (unos 10 ns; los
+/// progresivos pueden traer miles de scans casi vacios).
+pub const JPEG_BLOCK_STEPS: u64 = 9;
 
 /// Imagen RGBA8 sin premultiplicar.
 #[derive(Clone, Debug, PartialEq)]
@@ -90,7 +102,8 @@ pub fn decode(doc: &Document, dict: &Dict, data: Decoded, res: Option<&Dict>, fi
     }
     let f = reduction(w, h);
     let (ow, oh) = (w.div_ceil(f), h.div_ceil(f));
-    doc.budget().steps((ow as u64 * oh as u64) / 16)?;
+    let per_pixel = if matches!(data.image, Some((ImageCodec::Dct, _))) { JPEG_PIXEL_STEPS } else { PIXEL_STEPS };
+    doc.budget().steps(ow as u64 * oh as u64 * per_pixel)?;
     // El RGBA que se entrega (y la copia que hace quien lo pinta) es memoria de la pagina.
     doc.budget().decoded(ow as usize * oh as usize * 8)?;
     let mut out = if is_mask {
@@ -113,7 +126,7 @@ pub fn decode(doc: &Document, dict: &Dict, data: Decoded, res: Option<&Dict>, fi
             None => ColorSpace::Gray,
         };
         if let Some((ImageCodec::Dct, _)) = &data.image {
-            let mut r = jpeg(&data.data, f)?;
+            let mut r = jpeg(doc, &data.data, f)?;
             if cs.ncomps() == 1 && decode_arr.as_ref().is_some_and(|a| a.first() == Some(&1.0)) {
                 for p in r.rgba.as_chunks_mut::<4>().0 {
                     p[0] = 255 - p[0];
@@ -171,13 +184,14 @@ fn alpha_of(doc: &Document, dict: &Dict, data: Decoded, ow: u32, oh: u32, is_ste
     let decode: Option<Vec<f64>> = d.get("Decode").and_then(Object::as_array).map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect());
     let f = reduction(w, h);
     let (mw, mh) = (w.div_ceil(f), h.div_ceil(f));
+    doc.budget().steps(mw as u64 * mh as u64 * PIXEL_STEPS + ow as u64 * oh as u64 / 2)?;
     let gray: Vec<u8> = if is_stencil {
         let inverted = decode.as_ref().is_some_and(|a| a.first() == Some(&1.0));
         // En `/Mask` de stream, la muestra 1 enmascara (no pinta) salvo Decode invertido.
         stencil(&data.data, w, h, f).into_iter().map(|b| if (b == 0) != inverted { 255 } else { 0 }).collect()
     } else {
         let r = match &data.image {
-            Some((ImageCodec::Dct, _)) => jpeg(&data.data, f)?,
+            Some((ImageCodec::Dct, _)) => jpeg(doc, &data.data, f)?,
             Some(_) => return Ok(None),
             None => {
                 let bpc = d.int("BitsPerComponent").unwrap_or(8);
@@ -220,7 +234,15 @@ fn stencil(data: &[u8], w: u32, h: u32, f: u32) -> Vec<u8> {
 }
 
 /// JPEG por `rsm-image`, reducido si hace falta.
-fn jpeg(data: &[u8], f: u32) -> Result<Raster, Error> {
+fn jpeg(doc: &Document, data: &[u8], f: u32) -> Result<Raster, Error> {
+    let (blocks, scans) = jpeg_work(data);
+    // Recorrer los marcadores; cada bloque se decodifica y transforma una vez y se visita en cada
+    // scan; sus coeficientes (64 de 16 bits) se guardan para toda la imagen.
+    let mut b = doc.budget();
+    b.steps(data.len() as u64 / 16)?;
+    b.steps(blocks.saturating_mul(JPEG_BLOCK_STEPS).saturating_add(blocks.saturating_mul(scans)))?;
+    b.decoded(usize::try_from(blocks.saturating_mul(128)).unwrap_or(usize::MAX))?;
+    drop(b);
     let limits = rsm_image::Limits { max_pixels: MAX_OUTPUT_PIXELS * 64, max_bytes: 1 << 30, max_dimension: MAX_SIDE * 16 };
     let denom = match f {
         1 => 1,
@@ -268,6 +290,9 @@ fn samples(doc: &Document, data: &[u8], w: u32, h: u32, f: u32, bpc: u32, cs: &C
     let lut: Option<Vec<[u8; 3]>> = (n == 1 && bpc <= 8).then(|| (0..=max as u32).map(|v| cs.to_rgb(&[dmap(0, v)]).map(to8)).collect());
     doc.charge_functions()?;
     let fast = matches!(cs, ColorSpace::Rgb | ColorSpace::Cmyk) && bpc == 8 && decode.chunks(2).take(n).all(|p| p == [0.0, 1.0]);
+    if bpc == 16 || matches!(cs, ColorSpace::Lab { .. }) {
+        doc.budget().steps((ow * oh) as u64 * WIDE_PIXEL_STEPS)?;
+    }
     // Cache de colores de espacios caros (DeviceN, Lab) por valor crudo. Con hasta 16
     // componentes (de 8 bits como mucho) la clave cabe en un entero de 128 bits y la cache es
     // de correspondencia directa: cada clave tiene una casilla y una colision solo obliga a
@@ -374,6 +399,46 @@ fn color_key(r: &mut Raster, data: &[u8], w: u32, h: u32, f: u32, bpc: u32, n: u
             }
         }
     }
+}
+
+/// Bloques de 8 x 8 de un JPEG (todos sus componentes) y sus scans, recorriendo los marcadores
+/// sin decodificar. Lo que no se entiende cuenta cero: el decodificador lo rechaza.
+fn jpeg_work(d: &[u8]) -> (u64, u64) {
+    let be16 = |p: usize| d.get(p..p + 2).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize);
+    let (mut blocks, mut scans) = (0u64, 0u64);
+    let mut p = 2usize;
+    while p + 4 <= d.len() {
+        if d[p] != 0xff {
+            p += 1;
+            continue;
+        }
+        let m = d[p + 1];
+        if m == 0xff || m == 0 || m == 0x01 || (0xd0..=0xd8).contains(&m) {
+            p += if m == 0xff { 1 } else { 2 };
+            continue;
+        }
+        if m == 0xd9 {
+            break;
+        }
+        let Some(len) = be16(p + 2) else { break };
+        let seg = d.get(p + 4..(p + 2 + len).min(d.len())).unwrap_or(&[]);
+        if matches!(m, 0xc0..=0xc2) && seg.len() >= 6 {
+            let (h, w, n) = (u16::from_be_bytes([seg[1], seg[2]]) as u64, u16::from_be_bytes([seg[3], seg[4]]) as u64, seg[5] as usize);
+            let comps: Vec<(u64, u64)> =
+                seg[6..].chunks(3).take(n).filter(|c| c.len() == 3).map(|c| (((c[1] >> 4) as u64).max(1), ((c[1] & 15) as u64).max(1))).collect();
+            let (hmax, vmax) = comps.iter().fold((1, 1), |a, c| (a.0.max(c.0), a.1.max(c.1)));
+            blocks = comps.iter().map(|&(hs, vs)| (w * hs).div_ceil(hmax).div_ceil(8) * (h * vs).div_ceil(vmax).div_ceil(8)).sum();
+        }
+        p += 2 + len.max(2);
+        if m == 0xda {
+            scans += 1;
+            // Datos del scan: hasta el siguiente marcador que no sea relleno ni de reinicio.
+            while p + 1 < d.len() && !(d[p] == 0xff && d[p + 1] != 0 && !(0xd0..=0xd7).contains(&d[p + 1])) {
+                p += 1;
+            }
+        }
+    }
+    (blocks, scans)
 }
 
 #[cfg(test)]

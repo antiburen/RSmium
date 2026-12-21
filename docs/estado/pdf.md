@@ -31,7 +31,8 @@ Fases:
   memoria de los objetos analizados; el diccionario de un object stream no depende de objetos comprimidos;
   los fallos de carga se recuerdan salvo los que dependen del contexto (`Error::Context`); los recursos
   heredados se comparten entre páginas. El léxico cobra un paso por token y uno por cada 16 bytes, con
-  1,5·10⁸ pasos por documento: unas cinco pasadas sobre un archivo de 512 MB.
+  1,5·10⁸ pasos por documento: unas cinco pasadas sobre un archivo de 512 MB. Las claves repetidas de un
+  diccionario de más de 32 se buscan en un conjunto (antes, el análisis era cuadrático).
 - F2, hecha y revisada (con los arreglos de la tercera, la cuarta y la quinta revisión): `Document::render(página, escala, fuentes)`
   interpreta el contenido y graba una display list de `rsm-gfx` en píxeles de dispositivo (recorte, `/Rotate`
   y escala).
@@ -58,20 +59,35 @@ Fases:
     recortes y capas abiertos, 1 M segmentos por trazado, 16 384 teselas por relleno, 32 máscaras suaves por
     página de 4 Mpx y 4 096 anotaciones. Cada pintada tiene su presupuesto (volver a pintar no gasta el del
     documento): `Limits::max_page_steps` (2·10⁸ pasos), `max_page_bytes` (512 MB) y `max_ops_per_page`
-    (2·10⁶ operadores, glifos incluidos). Se cobra el análisis, cada evaluación de función (las
-    instrucciones PostScript ejecutadas, las esquinas interpoladas), cada color nuevo de una imagen, la carga
-    de cada fuente (4 096 pasos más uno por cada 16 bytes del programa), cada `Do` (256 pasos) y lo que
-    costará rasterizar lo grabado: un paso por cada 4 píxeles del área de cada relleno, trazo, imagen,
-    tesela, sombreado y máscara (dentro del recorte), más sus segmentos y los tramos de las discontinuas;
-    cada capa de opacidad, grupo o máscara suave, por 1,5 veces el área en que se rasteriza, y una con modo
-    de mezcla, por 12 (medido en release). La capa de un relleno, trazo o imagen se recorta a la caja de lo
-    que pinta (también dentro de las teselas). Cada tesela de un
-    patrón se cobra antes de grabarla, por el área que ocupan sus elementos donde cae en la página (las
-    imágenes, el doble); los píxeles de imágenes de más de cuatro componentes, a un paso (y uno por cada
-    cuatro componentes con más de 128 bits por píxel), y cada color recalculado de un espacio caro, a 64
-    más su función. Calibrado en release
-    con las sondas de la revisión: lo peor cuesta 1 a 2 s por página entre analizar y rasterizar (20 000
-    rellenos de página entera se cortan en ~1 650; un millón de `Do`, hacia los 780 000). La memoria que
+    (2·10⁶ operadores, glifos incluidos). Un paso son unos 10 ns medidos en release, para que lo peor
+    cueste 1 a 2 s por página con el tope entre analizar y rasterizar. Se cobran:
+    - el contenido: 12 pasos por token (más uno por cada 16 bytes), 40 por operador, 130 por glifo
+      más uno por punto de su contorno, `gs` 160 (más n² con n entradas: se buscan una a una),
+      `Tf` 100, la búsqueda de un recurso dos por cada entrada de su categoría, cada espacio de
+      color con parámetros 300 (DeviceN y Separation, 600; la tabla de un Indexed, uno por cada dos
+      bytes), cada sombreado 2 000 al analizarlo y otros tantos al pintarlo, cada `Do` 256, cada
+      evaluación de función, cada color nuevo de una imagen (64 más su función) y la carga de cada
+      fuente (4 096 pasos más uno por cada 16 bytes del programa);
+    - las imágenes: 3 pasos por píxel decodificado (5 con 16 bits o Lab; también la máscara suave),
+      y en JPEG 2 por píxel, 9 por bloque de 8×8, uno por bloque en cada scan (un progresivo puede traer miles casi
+      vacíos) y 128 bytes de coeficientes por bloque a la memoria;
+    - lo que costará rasterizar lo grabado (`render/cost.rs`), dentro del recorte y la página: cada
+      relleno o recorte 200 pasos, cada trazo 400; cada segmento tras aplanar (con la tolerancia de
+      `rsm-gfx`) 2, y uno por cada 8 segmentos y baldosa de 256×32 que toca su caja; 1,5 por cada fila
+      o columna que cruzan sus lados; y un paso por cada 4 píxeles de su caja (2,25 veces si no es un
+      rectángulo derecho; la de un trazo, con su grosor), más los tramos de las discontinuas;
+    - dibujar una imagen, 4 veces más por píxel que un relleno (9 girada), más uno por cada 16
+      imágenes distintas ya grabadas (el grabador de `rsm-gfx` las busca una a una); un degradado, 5
+      veces más; cada capa de opacidad, grupo o máscara suave, 1,5 veces el área en que se
+      rasteriza, y una con modo de mezcla, 12. La capa de un relleno, trazo o imagen se recorta a la
+      caja de lo que pinta (también dentro de las teselas). Cada tesela de un patrón se cobra antes de
+      grabarla, por el área que ocupan sus elementos donde cae en la página; los píxeles de imágenes
+      de más de cuatro componentes, a un paso (y uno por cada cuatro componentes con más de 128 bits
+      por píxel).
+
+    Medido con un banco de casos hostiles (operadores sueltos, recursos, glifos, trazos y rellenos de
+    todas las formas, recortes, sombreados, imágenes de todos los tipos, JPEG progresivos, redibujos):
+    todos quedan entre 1 y 12 ns por paso con el equipo cargado (alguna medida suelta, hasta 18), de 0,2 a 2 s por página al tope. La memoria que
     reserva la pintura (datos, muestras de funciones, RGBA de imágenes y su copia, los polígonos de las
     mallas, 312 bytes por elemento de la lista, medidos, y 8 por punto reservado de sus trazados) va a
     `max_page_bytes`. Los recursos se buscan sin copiar su categoría, copiar un objeto directo grande se

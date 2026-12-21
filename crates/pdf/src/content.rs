@@ -12,6 +12,9 @@ use crate::parser::Parser;
 
 /// Operandos de un operador; el que mas usa PDF (`d`, `TJ` llevan arrays) son pocos.
 pub const MAX_OPERANDS: usize = 64;
+/// Pasos que cuesta cada token del contenido (medido en release: unos 100 ns un numero y 160 un
+/// nombre, que se convierten en operandos).
+pub const TOKEN_STEPS: u64 = 12;
 /// Claves del diccionario de una imagen en linea.
 pub const MAX_INLINE_KEYS: usize = 64;
 
@@ -72,7 +75,9 @@ fn long_value(o: Object) -> Object {
 
 impl<'a> Content<'a> {
     pub fn new(data: &'a [u8], doc: &Document) -> Content<'a> {
-        Content { parser: Parser::new(data, doc.limits()), data }
+        let mut parser = Parser::new(data, doc.limits());
+        parser.set_token_steps(TOKEN_STEPS);
+        Content { parser, data }
     }
 
     /// Siguiente operador, o `None` al final.

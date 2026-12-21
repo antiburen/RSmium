@@ -36,6 +36,11 @@ pub enum ColorSpace {
     Pattern(Option<Box<ColorSpace>>),
 }
 
+/// Pasos que cuesta leer un espacio de color con parametros (un array): resolverlos y copiarlos
+/// (medido: unos 3 us un `ICCBased`). La tabla de un `Indexed` cuesta ademas un paso por cada dos
+/// bytes (unos 7 us una de 768).
+pub const COLORSPACE_STEPS: u64 = 300;
+
 impl ColorSpace {
     /// Lee un espacio de color: nombre o array, resuelto contra `/ColorSpace` de los recursos.
     pub fn parse(doc: &Document, o: &Object, res: Option<&Dict>) -> Result<ColorSpace, Error> {
@@ -75,6 +80,7 @@ impl ColorSpace {
                 }
             },
             Object::Array(a) => {
+                doc.budget().steps(COLORSPACE_STEPS)?;
                 let fam = a.first().map(|f| doc.resolve(f)).transpose()?.and_then(|f| f.as_name().map(<[u8]>::to_vec)).unwrap_or_default();
                 let arg = |i: usize| -> Result<Object, Error> { a.get(i).map(|x| doc.resolve(x)).transpose().map(Option::unwrap_or_default) };
                 match fam.as_slice() {
@@ -116,6 +122,7 @@ impl ColorSpace {
                             Object::Stream(s) => doc.stream_bytes(&s)?,
                             _ => Vec::new(),
                         };
+                        doc.budget().steps(lookup.len() as u64 / 2)?;
                         Ok(ColorSpace::Indexed { base: Box::new(base), hival, lookup })
                     }
                     b"Separation" | b"DeviceN" => {
@@ -134,6 +141,8 @@ impl ColorSpace {
                         if matches!(alt, ColorSpace::Pattern(_) | ColorSpace::Indexed { .. } | ColorSpace::Separation { .. }) {
                             return Err(Error::Syntax("alternativo de Separation", 0));
                         }
+                        // Ademas analizar su funcion (unos 3 us una exponencial directa).
+                        doc.budget().steps(COLORSPACE_STEPS)?;
                         let func = Function::parse(doc, a.get(3).unwrap_or(&Object::Null))?;
                         Ok(ColorSpace::Separation { n, alt: Box::new(alt), func, none })
                     }

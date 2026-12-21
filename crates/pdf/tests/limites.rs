@@ -139,6 +139,25 @@ fn repair_is_linear_with_many_trailers() {
 }
 
 #[test]
+fn dictionaries_with_many_keys_parse_in_linear_time() {
+    // Cada clave se buscaba entre todas las anteriores: con un millon, medio billon de
+    // comparaciones. Las repetidas siguen quedandose con el primer valor.
+    let n = 1_000_000;
+    let mut src = String::from("<< ");
+    for i in 0..n {
+        src.push_str(&format!("/K{i} {i} "));
+    }
+    src.push_str("/K0 7 /K999999 7 >>");
+    let l = Limits { max_parsed_items: 4 * n, ..Limits::default() };
+    let mut b = Budget::new(&l, u64::MAX);
+    let d = Parser::new(src.as_bytes(), &l).object(&mut b).unwrap();
+    let d = d.as_dict().unwrap();
+    assert_eq!(d.0.len(), n);
+    assert_eq!(d.0[0].1, Object::Int(0));
+    assert_eq!(d.0[n - 1].1, Object::Int(n as i64 - 1));
+}
+
+#[test]
 fn repair_caps_objects() {
     let l = Limits { max_objects: 2, ..Limits::default() };
     let data = b"%PDF-1.4\n1 0 obj 1 endobj 2 0 obj 2 endobj 3 0 obj 3 endobj";

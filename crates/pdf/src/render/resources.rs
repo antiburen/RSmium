@@ -35,6 +35,10 @@ pub(super) fn inherit(own: Option<Object>, frame: &Frame) -> Option<Rc<Dict>> {
     }
 }
 
+/// Pasos por entrada de una categoria de recursos al buscar un nombre: cada clave esta en su
+/// propio bloque de memoria (medido: unos 18 ns por entrada con 80 000).
+pub const RESOURCE_ENTRY_STEPS: u64 = 2;
+
 impl Painter<'_> {
     /// Recurso `name` de la categoria `cat`. Solo se copia la entrada (cobrada si es grande),
     /// nunca la categoria entera.
@@ -51,6 +55,8 @@ impl Painter<'_> {
             Some(o) => o,
         };
         let Some(d) = d.as_dict() else { return Ok(None) };
+        // La busqueda recorre la categoria entera.
+        self.charge(1 + d.0.len() as u64 * RESOURCE_ENTRY_STEPS)?;
         d.get(&key).map(|o| self.doc.copy(o)).transpose()
     }
 
