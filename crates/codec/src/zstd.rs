@@ -11,6 +11,7 @@
 
 use crate::Error;
 use crate::window::Window;
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 /// Ventana maxima: la de Chrome en la web.
@@ -86,15 +87,8 @@ struct SeqEntry {
 #[derive(Clone)]
 struct SeqTable {
     log: u32,
-    /// Siempre 512 entradas (las de mas repiten la primera): el indice se enmascara sin
-    /// comprobar limites.
-    t: Box<[SeqEntry; 512]>,
-}
-
-fn fixed(v: &[SeqEntry]) -> Box<[SeqEntry; 512]> {
-    let mut t = Box::new([v.first().copied().unwrap_or_default(); 512]);
-    t[..v.len()].copy_from_slice(v);
-    t
+    /// `1 << log` entradas: el coste de cada tabla es su tamano, como en la referencia.
+    t: Vec<SeqEntry>,
 }
 
 // --- Lectura hacia atras (flujos de bits de Huffman y FSE) ---
@@ -180,78 +174,86 @@ fn le64(d: &[u8], p: usize) -> u64 {
 
 /// Lee una descripcion de tabla FSE (4.1.1). Devuelve las probabilidades normalizadas, el
 /// logaritmo de precision y los bytes consumidos.
+///
+/// Sigue a `FSE_readNCount` de la referencia en su version estricta (posterior a libzstd
+/// 1.6.0): un contador puede asomarse a los bits que siguen al final (se leen como ceros), pero
+/// la descripcion no puede consumir ninguno de ellos; y hacen falta al menos dos simbolos con
+/// probabilidad.
 fn read_fse_description(d: &[u8], max_log: u32, max_symbol: usize) -> Result<(Vec<i16>, u32, usize), Error> {
-    let mut pos = 0usize; // en bits
-    let bit = |pos: usize, n: u32| -> Result<u32, Error> {
+    let bits = |pos: usize, n: u32| -> u32 {
         let mut v = 0u32;
         for i in 0..n as usize {
             let p = pos + i;
-            let b = *d.get(p >> 3).ok_or(Error::Corrupt("descripcion FSE truncada"))?;
-            v |= u32::from((b >> (p & 7)) & 1) << i;
+            if let Some(&b) = d.get(p >> 3) {
+                v |= u32::from((b >> (p & 7)) & 1) << i;
+            }
         }
-        Ok(v)
+        v
     };
-    let log = bit(pos, 4)? + 5;
-    pos += 4;
+    let log = bits(0, 4) + 5;
     if log > max_log {
         return Err(Error::Corrupt("precision FSE"));
     }
+    let mut pos = 4usize;
     let mut remaining: i32 = (1 << log) + 1;
     let mut threshold: i32 = 1 << log;
     let mut nbits = log + 1;
-    let mut norm = Vec::with_capacity(max_symbol + 1);
+    let max_sv1 = max_symbol + 1;
+    let mut norm: Vec<i16> = Vec::with_capacity(max_sv1);
     let mut prev0 = false;
-    while remaining > 1 {
+    loop {
         if prev0 {
+            // Ceros repetidos: cada `11` son tres mas; el primer par distinto, los ultimos.
             loop {
-                let r = bit(pos, 2)?;
+                let r = bits(pos, 2);
                 pos += 2;
-                norm.extend(std::iter::repeat_n(0, r as usize));
-                if norm.len() > max_symbol {
-                    return Err(Error::Corrupt("demasiados simbolos FSE"));
-                }
-                if r < 3 {
+                norm.resize(norm.len() + r as usize, 0);
+                if r < 3 || norm.len() >= max_sv1 {
                     break;
                 }
             }
-            if norm.len() > max_symbol {
-                return Err(Error::Corrupt("demasiados simbolos FSE"));
+            if norm.len() >= max_sv1 {
+                break;
             }
         }
         let max = (2 * threshold - 1) - remaining;
-        let bits = bit(pos, nbits)? as i32;
-        let low = bits & (threshold - 1);
+        let v = bits(pos, nbits) as i32;
+        let low = v & (threshold - 1);
         let mut count = if low < max {
             pos += nbits as usize - 1;
             low
         } else {
             pos += nbits as usize;
-            let mut c = bits & (2 * threshold - 1);
-            if c >= threshold {
-                c -= max;
-            }
-            c
+            let c = v & (2 * threshold - 1);
+            if c >= threshold { c - max } else { c }
         };
         count -= 1;
         remaining -= count.abs();
         norm.push(count as i16);
         prev0 = count == 0;
-        if norm.len() > max_symbol + 1 {
-            return Err(Error::Corrupt("demasiados simbolos FSE"));
+        if remaining < threshold {
+            if remaining <= 1 {
+                break;
+            }
+            nbits = 32 - (remaining as u32).leading_zeros();
+            threshold = 1 << (nbits - 1);
         }
-        while remaining < threshold && nbits > 1 {
-            nbits -= 1;
-            threshold >>= 1;
+        if norm.len() >= max_sv1 {
+            break;
         }
     }
-    if remaining != 1 {
+    if remaining != 1 || norm.len() > max_sv1 {
         return Err(Error::Corrupt("probabilidades FSE"));
     }
-    // Hacen falta al menos dos simbolos con probabilidad (como la referencia).
+    // Hacen falta al menos dos simbolos con probabilidad.
     if norm.last().is_some_and(|&c| c == 1 << log) {
         return Err(Error::Corrupt("probabilidades FSE"));
     }
-    Ok((norm, log, pos.div_ceil(8)))
+    let used = pos.div_ceil(8);
+    if used > d.len() {
+        return Err(Error::Corrupt("descripcion FSE truncada"));
+    }
+    Ok((norm, log, used))
 }
 
 /// Construye la tabla de decodificacion FSE: (simbolo, bits, base del siguiente estado).
@@ -259,14 +261,12 @@ fn build_fse(norm: &[i16], log: u32) -> Result<Vec<(u8, u8, u16)>, Error> {
     let size = 1usize << log;
     let mut table = vec![(0u8, 0u8, 0u16); size];
     let mut next = vec![0u32; norm.len()];
-    let mut high = size - 1;
+    // Simbolos de probabilidad "menos que 1" al final; si todos lo son, llenan la tabla.
+    let mut high = size;
     for (s, &c) in norm.iter().enumerate() {
         if c == -1 {
-            table[high].0 = s as u8;
-            if high == 0 {
-                return Err(Error::Corrupt("tabla FSE"));
-            }
             high -= 1;
+            table[high].0 = s as u8;
             next[s] = 1;
         } else {
             next[s] = c.max(0) as u32;
@@ -279,14 +279,13 @@ fn build_fse(norm: &[i16], log: u32) -> Result<Vec<(u8, u8, u16)>, Error> {
         for _ in 0..c.max(0) {
             table[pos].0 = s as u8;
             pos = (pos + step) & mask;
-            while pos > high {
+            while pos >= high {
                 pos = (pos + step) & mask;
             }
         }
     }
-    if pos != 0 {
-        return Err(Error::Corrupt("tabla FSE"));
-    }
+    // Las probabilidades suman `size` (lo comprueba la lectura): se recorre cada celda una vez.
+    debug_assert_eq!(pos, 0);
     for e in table.iter_mut() {
         let s = e.0 as usize;
         let n = next[s];
@@ -307,7 +306,7 @@ fn seq_table(kind: Kind, norm: &[i16], log: u32) -> Result<SeqTable, Error> {
             SeqEntry { base, extra, nb, next }
         })
         .collect::<Vec<_>>();
-    Ok(SeqTable { log, t: fixed(&t) })
+    Ok(SeqTable { log, t })
 }
 
 fn rle_table(kind: Kind, sym: usize) -> Result<SeqTable, Error> {
@@ -315,13 +314,13 @@ fn rle_table(kind: Kind, sym: usize) -> Result<SeqTable, Error> {
         return Err(Error::Corrupt("simbolo RLE de secuencias"));
     }
     let (base, extra) = kind.value(sym);
-    Ok(SeqTable { log: 0, t: fixed(&[SeqEntry { base, extra, nb: 0, next: 0 }]) })
+    Ok(SeqTable { log: 0, t: vec![SeqEntry { base, extra, nb: 0, next: 0 }] })
 }
 
 fn predefined(kind: Kind) -> &'static SeqTable {
     static T: OnceLock<[SeqTable; 3]> = OnceLock::new();
     let t = T.get_or_init(|| {
-        let mk = |k, n: &[i16], l| seq_table(k, n, l).unwrap_or(SeqTable { log: 0, t: fixed(&[]) });
+        let mk = |k, n: &[i16], l| seq_table(k, n, l).unwrap_or(SeqTable { log: 0, t: vec![SeqEntry::default()] });
         [mk(Kind::Ll, &LL_DEFAULT, 6), mk(Kind::Of, &OF_DEFAULT, 5), mk(Kind::Ml, &ML_DEFAULT, 6)]
     });
     &t[kind as usize]
@@ -342,13 +341,18 @@ fn read_huffman(d: &[u8]) -> Result<(HufTable, usize), Error> {
     let mut w = [0u8; 256];
     let (n, used) = if h < 128 {
         let src = d.get(1..1 + h).ok_or(Error::Corrupt("arbol de Huffman truncado"))?;
-        // Los pesos van de 0 a 11: la tabla no puede tener mas simbolos (como la referencia).
+        // Los simbolos son los propios pesos: en una trama, de 0 a 11.
         let (norm, log, k) = read_fse_description(src, 6, 11)?;
         let t = build_fse(&norm, log)?;
         let stream = src.get(k..).filter(|s| !s.is_empty()).ok_or(Error::Corrupt("pesos de Huffman"))?;
         let mut b = Back::new(stream)?;
         let mut s1 = b.read(log) as usize;
         let mut s2 = b.read(log) as usize;
+        // Como la referencia: los estados iniciales no pueden pasar del principio del flujo.
+        b.reload();
+        if b.overflowed() {
+            return Err(Error::Corrupt("pesos de Huffman"));
+        }
         let mut n = 0usize;
         // Dos estados alternos, como `FSE_decompress`: se para al pasarse del principio.
         // Como la referencia: antes de cada simbolo debe caber otro mas (255 pesos como mucho).
@@ -638,7 +642,8 @@ pub(crate) struct State {
     hash: Xxh64,
     rep: [u32; 3],
     huf: Option<HufTable>,
-    seq: [Option<SeqTable>; 3],
+    /// Tablas de secuencias vigentes; las predefinidas se usan por referencia, sin copiarlas.
+    seq: [Option<Cow<'static, SeqTable>>; 3],
     lits: Vec<u8>,
 }
 
@@ -723,6 +728,7 @@ impl State {
                     self.last_block = h & 1 == 1;
                     let size = h >> 3;
                     match (h >> 1) & 3 {
+                        0 if size == 0 => self.end_block().map(|()| 3),
                         0 => {
                             if size as usize > self.block_max {
                                 Err(Error::Corrupt("bloque crudo demasiado grande"))
@@ -732,11 +738,19 @@ impl State {
                             }
                         }
                         1 => {
-                            if rest.len() < 4 {
+                            // El limite vale para lo que ocupa (1 byte) y para lo que regenera:
+                            // es un error en cuanto se sabe, sin esperar al byte.
+                            if self.block_max == 0 || size as usize > self.block_max {
+                                Err(Error::Corrupt("bloque RLE demasiado grande"))
+                            } else if rest.len() < 4 {
                                 return (pos, Ok(4));
+                            } else {
+                                self.rle_block(rest[3], size as usize, win, max).map(|()| 4)
                             }
-                            self.rle_block(rest[3], size as usize, win, max).map(|()| 4)
                         }
+                        // Un bloque comprimido lleva al menos las cabeceras de literales y de
+                        // secuencias (3.1.1.3); la referencia de una pasada tambien lo rechaza.
+                        2 if size == 0 => Err(Error::Corrupt("bloque comprimido vacio")),
                         2 => {
                             if size as usize > self.block_max {
                                 Err(Error::Corrupt("bloque comprimido demasiado grande"))
@@ -828,6 +842,11 @@ impl State {
             (2, _) => Some(u64::from(u32::from_le_bytes([d[p], d[p + 1], d[p + 2], d[p + 3]]))),
             _ => Some(le64(d, p)),
         };
+        // Los dos valores mas altos no son tamanos: la referencia los usa como "desconocido" y
+        // "error", y desde 1.6.0 los rechaza en la cabecera.
+        if fcs.is_some_and(|f| f >= u64::MAX - 1) {
+            return Err(Error::Corrupt("tamano de contenido reservado"));
+        }
         if single {
             window = fcs.unwrap_or(0);
         }
@@ -850,6 +869,9 @@ impl State {
     }
 
     /// Fin de bloque; en el ultimo, el contenido debe medir lo declarado.
+    /// Fin de bloque. El tamano declarado se comprueba al acabar la trama, no antes, como la
+    /// referencia (que con un ultimo bloque vacio solo lo comprueba si decodifica la trama de
+    /// una vez; aqui siempre).
     fn end_block(&mut self) -> Result<(), Error> {
         if !self.last_block {
             self.ph = Ph::BlockHeader;
@@ -863,9 +885,6 @@ impl State {
     }
 
     fn rle_block(&mut self, b: u8, n: usize, win: &mut Window, max: u64) -> Result<(), Error> {
-        if n > self.block_max {
-            return Err(Error::Corrupt("bloque RLE demasiado grande"));
-        }
         self.emit(win, max, |buf| buf.resize(buf.len() + n, b))?;
         self.end_block()
     }
@@ -886,9 +905,6 @@ impl State {
         }
         let new = &win.buf[start..];
         self.frame_out += new.len() as u64;
-        if self.fcs.is_some_and(|f| self.frame_out > f) {
-            return Err(Error::Corrupt("mas contenido que el declarado"));
-        }
         if self.checksum {
             self.hash.update(new);
         }
@@ -923,29 +939,35 @@ struct SeqCtx {
     limit: usize,
     /// Literales del bloque (sin la holgura).
     lits: usize,
-    /// Primera posicion de `buf` que pertenece a la trama: una copia no puede leer antes.
+    /// Largo de la mitad anterior de la ventana (`prev`), que va delante de `buf`.
+    prev: usize,
+    /// Primera posicion de `prev` + `buf` que pertenece a la trama: una copia no puede leer antes.
     low: usize,
     /// Ventana declarada.
     window: usize,
 }
 
 /// Decodifica, valida y ejecuta las secuencias de un bloque (3.1.1.3.2 y 3.2.1) sobre `buf`,
-/// que lleva `SLACK` bytes de holgura tras `limit`, igual que `lits` tras sus literales.
+/// que lleva `SLACK` bytes de holgura tras `limit`, igual que `lits` tras sus literales. Las
+/// copias pueden leer tambien de `prev`, la mitad anterior de la ventana.
 /// Devuelve el lector, las distancias repetidas, el final de la salida y los literales usados.
 /// Va aparte (`inline(never)`) para que el bucle tenga los registros para el solo.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn run_sequences<'a>(
     mut b: Back<'a>,
-    t: [&[SeqEntry; 512]; 3],
+    t: [&[SeqEntry]; 3],
     logs: [u32; 3],
     mut rep: [u32; 3],
-    buf: &mut [u8],
+    prev: &[u8],
+    buf: &mut Vec<u8>,
     lits: &[u8],
     c: &SeqCtx,
     nseq: usize,
 ) -> Result<(Back<'a>, [u32; 3], usize, usize), Error> {
     let [ll, of, ml] = t;
+    // Los estados siempre caben en su tabla (`1 << log` entradas); la mascara lo asegura.
+    let (mll, mof, mml) = (ll.len() - 1, of.len() - 1, ml.len() - 1);
     let mut sl = b.read(logs[0]) as usize;
     let mut so = b.read(logs[1]) as usize;
     let mut sm = b.read(logs[2]) as usize;
@@ -953,9 +975,9 @@ fn run_sequences<'a>(
     let mut lp = 0usize;
     for i in 0..nseq {
         b.reload();
-        let eo = of[so & 511];
-        let em = ml[sm & 511];
-        let el = ll[sl & 511];
+        let eo = of[so & mof];
+        let em = ml[sm & mml];
+        let el = ll[sl & mll];
         let ov = eo.base + b.read(u32::from(eo.extra));
         let mlen = em.base + b.read(u32::from(em.extra));
         // Con 7 bits ya usados como mucho caben 31 bits de extras y 26 de estados.
@@ -997,6 +1019,9 @@ fn run_sequences<'a>(
         if lend > c.lits || end > c.limit {
             return Err(Error::Corrupt("secuencia mayor que el bloque"));
         }
+        if end + SLACK > buf.len() {
+            grow(buf, c, end);
+        }
         // Literales, de 16 en 16 (la holgura de `lits` y `buf` cubre lo de mas).
         let mut k = 0;
         loop {
@@ -1010,10 +1035,14 @@ fn run_sequences<'a>(
         op += l;
         lp = lend;
         // La copia debe quedar dentro de la trama y de la ventana.
-        if o == 0 || o > op - c.low || o > c.window {
+        if o == 0 || o > op + c.prev - c.low || o > c.window {
             return Err(Error::Corrupt("distancia zstd fuera de la ventana"));
         }
-        copy_match(buf, op, o, m);
+        if o <= op {
+            copy_match(buf, op, o, m);
+        } else {
+            copy_from_prev(prev, buf, op, o, m);
+        }
         op = end;
     }
     Ok((b, rep, op, lp))
@@ -1055,6 +1084,31 @@ fn copy_match(buf: &mut [u8], op: usize, off: usize, len: usize) {
             buf.copy_within(src..src + n, op + done);
             done += n;
         }
+    }
+}
+
+/// Agranda la salida del bloque para que quepa hasta `end` (mas la holgura), al menos al doble
+/// de lo que ya lleva el bloque y nunca mas alla de su maximo.
+#[cold]
+#[inline(never)]
+fn grow(buf: &mut Vec<u8>, c: &SeqCtx, end: usize) {
+    let used = buf.len() - c.start;
+    let want = (c.start + 2 * used).max(end).min(c.limit);
+    buf.resize(want + SLACK, 0);
+}
+
+/// Copia que empieza en la mitad anterior de la ventana (`prev`, antes de `buf`): pocas, solo
+/// cerca de cada cambio de mitad.
+#[inline(never)]
+#[cold]
+fn copy_from_prev(prev: &[u8], buf: &mut [u8], op: usize, off: usize, len: usize) {
+    let back = off - op;
+    let p = prev.len() - back;
+    let n = len.min(back);
+    buf[op..op + n].copy_from_slice(&prev[p..p + n]);
+    if len > n {
+        // El resto sale del principio de `buf`, a la misma distancia.
+        copy_match(buf, op + n, off, len - n);
     }
 }
 
@@ -1173,16 +1227,16 @@ impl State {
         for (i, kind) in [(0usize, Kind::Ll), (1, Kind::Of), (2, Kind::Ml)] {
             let mode = (modes >> (6 - 2 * i)) & 3;
             let t = match mode {
-                0 => predefined(kind).clone(),
+                0 => Cow::Borrowed(predefined(kind)),
                 1 => {
                     let s = byte(p)?;
                     p += 1;
-                    rle_table(kind, s)?
+                    Cow::Owned(rle_table(kind, s)?)
                 }
                 2 => {
                     let (norm, log, n) = read_fse_description(&d[p..], kind.max_log(), kind.max_symbol())?;
                     p += n;
-                    seq_table(kind, &norm, log)?
+                    Cow::Owned(seq_table(kind, &norm, log)?)
                 }
                 _ => self.seq[i].take().ok_or(Error::Corrupt("tabla de secuencias repetida sin previa"))?,
             };
@@ -1197,14 +1251,16 @@ impl State {
             start,
             limit: start + self.block_max,
             lits: n_lits,
-            low: start.saturating_sub(usize::try_from(self.frame_out).unwrap_or(usize::MAX)),
+            prev: win.prev.len(),
+            low: (win.prev.len() + start).saturating_sub(usize::try_from(self.frame_out).unwrap_or(usize::MAX)),
             window: usize::try_from(self.window).unwrap_or(usize::MAX),
         };
         // Holgura tras los literales y la salida para copiar a golpes de 16 bytes aunque se pase
-        // un poco (lo de mas se recorta al final).
+        // un poco (lo de mas se recorta al final). La salida crece segun hace falta: rellenar de
+        // golpe los 128 KiB maximos costaba lo mismo en un bloque de 9 bytes.
         self.lits.resize(n_lits + SLACK, 0);
-        win.buf.resize(ctx.limit + SLACK, 0);
-        let r = run_sequences(b, [&ll.t, &of.t, &ml.t], [ll.log, of.log, ml.log], self.rep, &mut win.buf, &self.lits, &ctx, nseq);
+        win.buf.resize(start + (n_lits + 4096).min(self.block_max) + SLACK, 0);
+        let r = run_sequences(b, [&ll.t, &of.t, &ml.t], [ll.log, of.log, ml.log], self.rep, &win.prev, &mut win.buf, &self.lits, &ctx, nseq);
         self.lits.truncate(n_lits);
         let (mut b, rep, op, lp) = match r {
             Ok(v) => v,
@@ -1220,6 +1276,9 @@ impl State {
             return Err(Error::Corrupt("flujo de secuencias"));
         }
         let (buf, lits) = (&mut win.buf, &self.lits);
+        if buf.len() < op + rest {
+            buf.resize(op + rest, 0);
+        }
         buf[op..op + rest].copy_from_slice(&lits[lp..n_lits]);
         buf.truncate(op + rest);
         self.rep = rep;

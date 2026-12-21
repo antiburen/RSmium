@@ -65,30 +65,40 @@ impl BodyDecoder {
             return Ok(());
         }
         for slice in input.chunks(FEED_SLICE) {
-            let out = self.run_stages(slice, false)?;
-            if !out.is_empty() {
-                self.check(out.len())?;
-                emit(out)?;
-            }
+            self.run_stage(0, slice, false, emit)?;
         }
         Ok(())
     }
 
-    fn run_stages(&mut self, input: &[u8], finish: bool) -> Result<Vec<u8>, NetError> {
-        let mut data = input.to_vec();
-        for (st, &f) in self.stages.iter_mut().zip(&self.formats) {
-            let mut out = Vec::new();
-            st.feed(&data, &mut out).map_err(map_err)?;
-            if finish {
-                match st.finish(&mut out) {
-                    // Como Chrome (medido): un zstd cortado entrega sus bloques completos sin error.
-                    Err(rsm_codec::Error::Truncated) if f == Format::Zstd => {}
-                    r => r.map_err(map_err)?,
-                }
+    /// Pasa `input` por la etapa `i` y su salida, en trozos de `FEED_SLICE`, por las siguientes:
+    /// asi ninguna etapa recibe de golpe lo que una bomba saca de la anterior (con
+    /// `zstd, zstd`, 32 bytes llegaban a reservar 1 GiB). La salida de la ultima se emite.
+    fn run_stage(&mut self, i: usize, input: &[u8], finish: bool, emit: &mut dyn FnMut(Vec<u8>) -> Result<(), NetError>) -> Result<(), NetError> {
+        let mut out = Vec::new();
+        let f = self.formats[i];
+        let st = &mut self.stages[i];
+        st.feed(input, &mut out).map_err(map_err)?;
+        if finish {
+            match st.finish(&mut out) {
+                // Como Chrome (medido): un zstd cortado entrega sus bloques completos sin error.
+                Err(rsm_codec::Error::Truncated) if f == Format::Zstd => {}
+                r => r.map_err(map_err)?,
             }
-            data = out;
         }
-        Ok(data)
+        if i + 1 == self.stages.len() {
+            if !out.is_empty() {
+                self.check(out.len())?;
+                emit(out)?;
+            }
+            return Ok(());
+        }
+        for c in out.chunks(FEED_SLICE) {
+            self.run_stage(i + 1, c, false, emit)?;
+        }
+        if finish {
+            self.run_stage(i + 1, &[], true, emit)?;
+        }
+        Ok(())
     }
 
     /// Fin del cuerpo: error si el flujo comprimido quedo incompleto.
@@ -96,12 +106,7 @@ impl BodyDecoder {
         if self.stages.is_empty() {
             return Ok(());
         }
-        let out = self.run_stages(&[], true)?;
-        if !out.is_empty() {
-            self.check(out.len())?;
-            emit(out)?;
-        }
-        Ok(())
+        self.run_stage(0, &[], true, emit)
     }
 }
 
@@ -109,7 +114,7 @@ fn map_err(e: rsm_codec::Error) -> NetError {
     match e {
         rsm_codec::Error::OutputLimit => NetError::TooLarge("cuerpo descomprimido"),
         // Chrome: `ERR_ZSTD_WINDOW_SIZE_TOO_BIG`; el mensaje lo distingue.
-        e if rsm_codec::is_zstd_window_error(e) => NetError::Decode("ZSTD_WINDOW_SIZE_TOO_BIG: ventana zstd mayor de 8 MiB".into()),
+        e if rsm_codec::is_zstd_window_error(e) => NetError::zstd_window_too_big(),
         e => NetError::Decode(e.to_string()),
     }
 }
@@ -169,6 +174,45 @@ mod tests {
         assert!(id.is_identity());
     }
 
+    /// Regresion: la salida de una etapa pasaba entera a la siguiente, asi que con dos
+    /// codificaciones una bomba dentro de otra reservaba de golpe todo el tope (1 GiB con
+    /// `zstd, zstd` y 32 bytes). Ahora cada etapa recibe trozos de `FEED_SLICE` y la salida sale
+    /// en piezas acotadas.
+    #[test]
+    fn nested_bombs_come_out_in_bounded_pieces() {
+        // zstd con `n` bloques RLE de 128 KiB (4 bytes cada uno) y encima gzip.
+        let bomb = |n: u32| {
+            let mut inner = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x58];
+            for i in 0..n {
+                let hd = (128u32 << 10) << 3 | 1 << 1 | u32::from(i == n - 1);
+                inner.extend_from_slice(&hd.to_le_bytes()[..3]);
+                inner.push(b'z');
+            }
+            rsm_codec::deflate::gzip_compress(&inner)
+        };
+        let run_pieces = |body: &[u8], limit: u64| {
+            let mut d = BodyDecoder::new(&h("zstd, gzip"), limit).unwrap();
+            let (mut biggest, mut total) = (0usize, 0u64);
+            let mut emit = |v: Vec<u8>| {
+                biggest = biggest.max(v.len());
+                total += v.len() as u64;
+                Ok(())
+            };
+            let r = d.feed(body, &mut emit).and_then(|_| d.finish(&mut emit));
+            (r, biggest, total)
+        };
+        // 32 MiB en 1 KiB de zstd, que gzip deja en unos pocos bytes: sale en piezas de como mucho
+        // 16 MiB (512 bytes de zstd son como mucho 128 bloques de 128 KiB).
+        let (r, biggest, total) = run_pieces(&bomb(256), 1 << 30);
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(total, 32 << 20);
+        assert!(biggest <= 16 << 20, "pieza de {biggest} bytes");
+        // 2 GiB declarados: se corta en el tope.
+        let (r, _, total) = run_pieces(&bomb(16384), 64 << 20);
+        assert!(matches!(r, Err(NetError::TooLarge(_))), "{r:?}");
+        assert!(total <= 64 << 20);
+    }
+
     /// Trama zstd a mano con bloques crudos (sin compresor en el arbol): `window` es el byte
     /// descriptor de ventana y `sum` anade la suma XXH64 correcta.
     fn zstd_raw(data: &[u8], window: u8) -> Vec<u8> {
@@ -210,7 +254,7 @@ mod tests {
         // Ventana: 8 MiB vale, 8 MiB + 1/8 no.
         assert!(run(&mut BodyDecoder::new(&h("zstd"), 1 << 20).unwrap(), &zstd_raw(b"x", 13 << 3)).is_ok());
         match run(&mut BodyDecoder::new(&h("zstd"), 1 << 20).unwrap(), &zstd_raw(b"x", 13 << 3 | 1)) {
-            Err(NetError::Decode(m)) => assert!(m.starts_with("ZSTD_WINDOW_SIZE_TOO_BIG"), "{m}"),
+            Err(e @ NetError::Decode(_)) => assert!(e.is_zstd_window_too_big(), "{e}"),
             r => panic!("{r:?}"),
         }
         // Tope de salida.

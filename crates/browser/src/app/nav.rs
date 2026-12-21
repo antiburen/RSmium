@@ -329,7 +329,10 @@ pub fn error_kind(e: &NetError, url: &Url, hsts: bool) -> ErrorKind {
         NetError::Blocked(r) => net("ERR_BLOCKED_BY_CLIENT", s::err_blocked(&format!("{r:?}"))),
         NetError::UnsupportedScheme(sch) => ErrorKind::Unsupported(sch.clone()),
         NetError::InvalidUrl => net("ERR_INVALID_URL", s::ERR_INVALID_URL.into()),
-        NetError::Protocol(_) | NetError::Decode(_) => net("ERR_INVALID_RESPONSE", s::err_invalid(&host)),
+        NetError::Protocol(_) => net("ERR_INVALID_RESPONSE", s::err_invalid(&host)),
+        // Como Chrome: la ventana zstd demasiado grande tiene su propio codigo.
+        e @ NetError::Decode(_) if e.is_zstd_window_too_big() => net("ERR_ZSTD_WINDOW_SIZE_TOO_BIG", s::err_invalid(&host)),
+        NetError::Decode(_) => net("ERR_CONTENT_DECODING_FAILED", s::err_invalid(&host)),
         NetError::TooLarge(_) => net("ERR_RESPONSE_TOO_LARGE", s::err_invalid(&host)),
         NetError::Io(k) => net("ERR_FILE_NOT_FOUND", format!("{} ({k:?})", s::ERR_FILE)),
         other => net("ERR_FAILED", other.to_string()),
@@ -339,6 +342,22 @@ pub fn error_kind(e: &NetError, url: &Url, hsts: bool) -> ErrorKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regresion: un cuerpo mal comprimido daba ERR_INVALID_RESPONSE; Chrome da
+    /// ERR_CONTENT_DECODING_FAILED, y ERR_ZSTD_WINDOW_SIZE_TOO_BIG si la ventana zstd pasa de 8 MiB.
+    #[test]
+    fn decoding_errors_like_chrome() {
+        let url = Url::parse("https://example.com/").unwrap();
+        let code = |e: NetError| match error_kind(&e, &url, false) {
+            ErrorKind::Net { code, .. } => code,
+            k => panic!("{k:?}"),
+        };
+        // Los que produce el decodificador de cuerpos de la red (sus pruebas comprueban que una
+        // trama con ventana grande da `zstd_window_too_big`).
+        assert_eq!(code(NetError::Decode("error de gzip".into())), "ERR_CONTENT_DECODING_FAILED");
+        assert_eq!(code(NetError::zstd_window_too_big()), "ERR_ZSTD_WINDOW_SIZE_TOO_BIG");
+        assert_eq!(code(NetError::Protocol("x".into())), "ERR_INVALID_RESPONSE");
+    }
 
     /// Regresion: dos descargas con el mismo nombre que empiezan antes de que ninguna escriba
     /// tenian el mismo archivo (el nombre solo se comprobaba, sin reservarlo). Ahora cada una

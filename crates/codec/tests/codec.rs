@@ -319,6 +319,154 @@ fn zstd_rle_bomb_is_bounded() {
     assert!(zstd_decompress(&f, 1 << 20).is_err());
 }
 
+#[test]
+fn zstd_copies_never_reach_the_previous_frame() {
+    // Dos tramas: la segunda se hizo con la primera como diccionario de contenido (sin su
+    // identificador), asi que sus copias apuntan a bytes de la trama anterior. Sale la primera
+    // y despues un error, de una vez y a trozos (las mitades de la ventana cambian de papel).
+    let f = fs::read(dir().join("zstd_crossframe.bin")).unwrap();
+    let first = &fs::read(dir().join("text1.raw")).unwrap()[..4000];
+    let (out, r) = decompress_partial(Format::Zstd, &f, 1 << 20);
+    assert!(matches!(r, Err(Error::Corrupt(_))), "{r:?}");
+    assert!(out.starts_with(first));
+    for n in [1, 7, 300] {
+        let mut d = Decoder::new(Format::Zstd, 1 << 20);
+        let mut o = Vec::new();
+        let r = f.chunks(n).try_for_each(|c| d.feed(c, &mut o).map(|_| ()));
+        assert!(matches!(r, Err(Error::Corrupt(_))), "{n}: {r:?}");
+    }
+}
+
+/// Trama zstd (ventana de 1 MiB) con un solo bloque comprimido.
+fn zstd_block_frame(block: &[u8]) -> Vec<u8> {
+    let mut f = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x50];
+    f.extend_from_slice(&((block.len() as u32) << 3 | 2 << 1 | 1).to_le_bytes()[..3]);
+    f.extend_from_slice(block);
+    f
+}
+
+/// Bloque de `regen` literales Huffman en un flujo (`ty` 2 con arbol en `body`, 3 con el de
+/// antes) y sin secuencias.
+fn zstd_huffman_block(ty: u32, body: &[u8], regen: u32) -> Vec<u8> {
+    let h = ty | regen << 4 | (body.len() as u32) << 14;
+    let mut block = h.to_le_bytes()[..3].to_vec();
+    block.extend_from_slice(body);
+    block.push(0);
+    block
+}
+
+/// Trama con literales Huffman cuyos pesos van tal cual (cabecera directa, 4 bits por peso).
+fn zstd_huffman_frame(weights: &[u8], stream: &[u8], regen: u32) -> Vec<u8> {
+    let mut huf = vec![127 + weights.len() as u8];
+    for p in weights.chunks(2) {
+        huf.push(p[0] << 4 | p.get(1).copied().unwrap_or(0));
+    }
+    huf.extend_from_slice(stream);
+    zstd_block_frame(&zstd_huffman_block(2, &huf, regen))
+}
+
+#[test]
+fn zstd_huffman_trees_like_the_spec() {
+    let dec = |f: &[u8]| zstd_decompress(f, 1 << 20);
+    // La trama de prueba es buena con un arbol valido (pesos 1, 1 y el implicito 2) y algun
+    // flujo de un byte: los errores de abajo son del arbol.
+    assert!((1..=255u8).any(|b| dec(&zstd_huffman_frame(&[1, 1], &[b], 2)).is_ok()));
+    assert!((1..=255u8).any(|b| dec(&zstd_huffman_frame(&[1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], &[b], 1)).is_ok()));
+    // Arbol de 12 bits (pesos 1, 1, 2..11 y el implicito 12): la especificacion limita los
+    // codigos a 11 bits en una trama (libzstd lo acepta hasta 1.6.0).
+    let w: Vec<u8> = [1, 1].into_iter().chain(2..=11).collect();
+    for l in 1..=255u8 {
+        assert!(matches!(dec(&zstd_huffman_frame(&w, &[l], 1)), Err(Error::Corrupt(_))), "{l}");
+    }
+    // Pesos de 12 a 15 no existen en una trama: error, nunca un indice fuera de rango.
+    for x in 12..=15 {
+        assert!(matches!(dec(&zstd_huffman_frame(&[x, 1, 1], &[1], 1)), Err(Error::Corrupt(_))), "{x}");
+        assert!(matches!(dec(&zstd_huffman_frame(&[1, 1, x], &[1], 1)), Err(Error::Corrupt(_))), "{x}");
+    }
+    // Pesos comprimidos con FSE cuya tabla nombra el simbolo 12 (probabilidades: 31 para el
+    // peso 1 y 1 para el 12, precision 5): error aunque el flujo no lo use. Este flujo de pesos
+    // da un arbol valido y el de literales, un literal.
+    let body = [6, 0x10, 0xf0, 0xfb, 0x19, 0x00, 0x04, 0x03];
+    assert!(matches!(dec(&zstd_block_frame(&zstd_huffman_block(2, &body, 1))), Err(Error::Corrupt(_))));
+    // Literales con el arbol anterior sin arbol anterior: en la primera trama o en una trama
+    // detras de otra que si tenia (cada trama empieza de cero).
+    let prev = fs::read(dir().join("text1.l19.zst")).unwrap();
+    for s in 1..=255u8 {
+        for regen in [1, 2, 8] {
+            let f = zstd_block_frame(&zstd_huffman_block(3, &[s], regen));
+            assert!(matches!(dec(&f), Err(Error::Corrupt(_))), "{s}");
+            let mut two = prev.clone();
+            two.extend_from_slice(&f);
+            assert!(matches!(dec(&two), Err(Error::Corrupt(_))), "{s}");
+        }
+    }
+}
+
+#[test]
+fn zstd_sequence_tables_like_the_spec() {
+    let dec = |f: &[u8]| zstd_decompress(f, 1 << 20);
+    // Cuatro literales crudos y una secuencia con la tabla de longitudes de literales dada.
+    let block = |modes: u8, rest: &[u8]| {
+        let mut b = vec![4 << 3, b'a', b'b', b'c', b'd', 1, modes];
+        b.extend_from_slice(rest);
+        zstd_block_frame(&b)
+    };
+    // Una tabla FSE con un solo simbolo (los 32 puntos de precision 5 para el 1) no vale:
+    // hacen falta dos o mas (libzstd la acepta hasta 1.6.0). Con ella este flujo daria 7 bytes.
+    assert!(matches!(dec(&block(2 << 6, &[0x10, 0xf8, 0x01, 0x00, 0x00, 0x01])), Err(Error::Corrupt(_))));
+    // Tablas repetidas sin tabla anterior: en la primera trama o detras de otra que si tenia.
+    let prev = fs::read(dir().join("text1.l19.zst")).unwrap();
+    for modes in [3 << 6, 3 << 4, 3 << 2] {
+        for s in 0..=0xffffu16 {
+            let [a, b] = s.to_le_bytes();
+            let f = block(modes, &[a, b]);
+            assert!(matches!(dec(&f), Err(Error::Corrupt(_))), "{modes} {s}");
+            if s % 1024 == 0 {
+                let mut two = prev.clone();
+                two.extend_from_slice(&f);
+                assert!(matches!(dec(&two), Err(Error::Corrupt(_))), "{modes} {s}");
+            }
+        }
+    }
+}
+
+#[test]
+fn zstd_block_and_header_limits() {
+    let dec = |f: &[u8]| zstd_decompress(f, 1 << 20);
+    let corrupt = |r: &Result<Vec<u8>, Error>| matches!(r, Err(Error::Corrupt(_)));
+    // Copias mas atras de la ventana declarada (1 KiB), aunque esos bytes ya esten producidos;
+    // con el descriptor original (4 KiB) la misma trama es buena.
+    let mut f = fs::read(dir().join("zstd_window_lie.bin")).unwrap();
+    assert!(corrupt(&dec(&f)));
+    f[5] = 2 << 3;
+    assert_eq!(dec(&f).unwrap(), &fs::read(dir().join("text1.raw")).unwrap()[..12288]);
+    // Tamano de contenido 2^64-1 o 2^64-2: valores reservados, error ya en la cabecera (sin
+    // esperar al final de la trama, que aqui no llega).
+    for fcs in [u64::MAX, u64::MAX - 1] {
+        let mut extra = vec![0x50];
+        extra.extend_from_slice(&fcs.to_le_bytes());
+        let f = zstd_frame(0xC0, &extra, b"ABC");
+        assert!(corrupt(&dec(&f)));
+        assert!(matches!(Decoder::new(Format::Zstd, 1 << 20).feed(&f[..14], &mut Vec::new()), Err(Error::Corrupt(_))));
+    }
+    // Bloque comprimido vacio: le faltan las cabeceras de literales y secuencias.
+    for fhd in [&[0x00, 0x50][..], &[0x20, 0]] {
+        let mut f = vec![0x28, 0xb5, 0x2f, 0xfd];
+        f.extend_from_slice(fhd);
+        f.extend_from_slice(&[2 << 1 | 1, 0, 0]);
+        assert!(corrupt(&dec(&f)), "{fhd:?}");
+    }
+    // RLE demasiado grande: error con la cabecera, sin esperar a su byte. Con tamano de
+    // contenido 0 (ventana 0) no cabe ni un RLE vacio, que ocupa 1 byte.
+    let mut f = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00];
+    f.extend_from_slice(&(1025u32 << 3 | 1 << 1 | 1).to_le_bytes()[..3]);
+    assert!(matches!(Decoder::new(Format::Zstd, 1 << 20).feed(&f, &mut Vec::new()), Err(Error::Corrupt(_))));
+    let f = [0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x00, 1 << 1 | 1, 0, 0, b'a'];
+    assert!(corrupt(&dec(&f)));
+    let f = [0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x01, 1 << 3 | 1 << 1 | 1, 0, 0, b'a'];
+    assert_eq!(dec(&f).unwrap(), b"a");
+}
+
 /// Tramas zstd externas en `RSM_ZSTD_VECTORES` (p. ej. `tests/golden-decompression` y
 /// `tests/golden-decompression-errors` del repositorio de zstd, o un corpus hecho con libzstd):
 /// con `.raw` al lado deben dar ese contenido; en una carpeta cuyo nombre lleve `errors`, fallar;
@@ -360,4 +508,52 @@ fn external_zstd_vectors() {
     }
     eprintln!("vectores zstd: {ok} bien, {} mal", bad.len());
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+fn fnv64(d: &[u8]) -> u64 {
+    d.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// Casos zstd pequenos y casi todos danados (`zstd_casos.bin`), elegidos porque cada uno
+/// delata alguna comprobacion del decodificador si se quita o se afloja. Cada registro lleva
+/// el resultado esperado (0 bien, 1 cortado, 2 error), los bytes que salen y su FNV-1a, y un
+/// indicador: 0 si libzstd 1.5.7 da lo mismo; 1 si 1.5.7 lo acepta pero las versiones
+/// posteriores a 1.6.0 y la especificacion lo rechazan. `gen_fixtures.py --casos` los comprueba
+/// con libzstd. De una vez y a trozos de 7 bytes debe salir lo mismo.
+#[test]
+fn zstd_case_verdicts() {
+    let d = fs::read(dir().join("zstd_casos.bin")).unwrap();
+    let limit = 1 << 22;
+    let (mut i, mut n, mut bad) = (0usize, 0, Vec::new());
+    while i < d.len() {
+        let len = u32::from_le_bytes(d[i..i + 4].try_into().unwrap()) as usize;
+        let (code, out_len) = (d[i + 4], u32::from_le_bytes(d[i + 5..i + 9].try_into().unwrap()) as usize);
+        let hash = u64::from_le_bytes(d[i + 9..i + 17].try_into().unwrap());
+        let data = &d[i + 18..i + 18 + len];
+        i += 18 + len;
+        let (out, r) = decompress_partial(Format::Zstd, data, limit);
+        let got = match r {
+            Ok(()) => 0,
+            Err(Error::Truncated) => 1,
+            Err(_) => 2,
+        };
+        let mut dec = Decoder::new(Format::Zstd, limit);
+        let mut o2 = Vec::new();
+        let mut r2 = Ok(());
+        for c in data.chunks(7) {
+            r2 = dec.feed(c, &mut o2).map(|_| ());
+            if r2.is_err() {
+                break;
+            }
+        }
+        if r2.is_ok() {
+            r2 = dec.finish(&mut o2);
+        }
+        let same = r == r2 && (r.is_err() || out == o2);
+        if got != code || !same || (code == 0 && (out.len() != out_len || fnv64(&out) != hash)) {
+            bad.push(format!("caso {n}: esperado {code}, sale {r:?} (a trozos {r2:?})"));
+        }
+        n += 1;
+    }
+    assert!(n > 50 && bad.is_empty(), "{n} casos: {bad:#?}");
 }

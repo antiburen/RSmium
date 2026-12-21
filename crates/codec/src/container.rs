@@ -90,6 +90,7 @@ impl Decoder {
         }
         if kind == Kind::Zstd {
             d.zs = Some(Box::new(zstd::State::new()));
+            d.win.set_two_halves();
         }
         d
     }
