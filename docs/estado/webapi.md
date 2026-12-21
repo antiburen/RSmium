@@ -112,8 +112,13 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `setResourceTimingBufferSize`, `clearResourceTimings` y `resourcetimingbufferfull`. Aún sin entradas para los módulos
   ni los marcos, sin distinguir `css` de `img` en las imágenes de las hojas ni `@import` de `link`, y sin `serverTiming`. `PerformanceObserver`
   no conoce `paint`, y los tiempos de la navegación son los del cambio de `readyState`; los de red de su petición
-  (`fetchStart`, `requestStart`...) y los tamaños valen 0. `document.fonts.check` responde según haya terminado la carga y
-  `load` no devuelve fuentes; no existe `FontFace`.
+  (`fetchStart`, `requestStart`...) y los tamaños valen 0. `document.fonts` enumera como conjunto las caras `@font-face`
+  del documento (`size`, `forEach`, iteración, `has`), con su estado; las que solo tienen `local()` se quedan en `unloaded`
+  (huella digital). `new FontFace(familia, 'url(...)', descriptores)` crea caras: `load()` las descarga y
+  `document.fonts.add`/`delete`/`clear` las ponen o quitan de uso (las de las hojas no se pueden quitar). Los
+  orígenes binarios (`ArrayBuffer`) no se cargan (la cara queda en `error`), `loaded` de una cara de script se
+  resuelve mirando su estado cada 50 ms, no hay eventos `loading`/`loadingdone` por cara y como mucho hay 128 caras
+  de script. `check` responde según haya terminado la carga y `document.fonts.load` no devuelve fuentes.
 - Web Animations: `Element.animate()`, `Animation` (reproducir, pausar, cancelar, terminar, invertir, velocidad, tiempos,
   `finished`, eventos y retirada de las tapadas), `KeyframeEffect`, `document.timeline` y `getAnimations()`. Falta la
   composición `add`/`accumulate`, `iterationStart` al pintar, otras líneas de tiempo y que `getAnimations()` incluya las de

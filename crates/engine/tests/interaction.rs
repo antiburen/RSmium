@@ -392,3 +392,27 @@ fn rtl_document_does_not_scroll_towards_its_start() {
     t.js("document.documentElement.dir = 'ltr'");
     assert_eq!(t.js("var e = document.documentElement; e.scrollWidth > e.clientWidth"), "true");
 }
+
+/// La direccion que cuenta para el documento es la del `<body>`, como en Chrome: `<html dir=rtl>`
+/// con `<body dir=ltr>` se desplaza, y `<body dir=rtl>` en un `<html>` sin direccion no.
+#[test]
+fn document_direction_comes_from_the_body() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><html dir=rtl><body dir=ltr style='margin:0'><div style='width:3000px;height:10px'></div>");
+    assert_eq!(t.js("scrollTo(100, 0); [document.documentElement.scrollWidth, scrollX].join()"), "3000,100");
+    t.js("document.documentElement.dir = ''; document.body.dir = 'rtl'; document.body.innerHTML = \"<p style='margin:0 -50px 0 0'>y</p>\"");
+    assert_eq!(t.js("scrollTo(100, 0); var e = document.documentElement; [e.scrollWidth == e.clientWidth, scrollX].join()"), "true,0");
+}
+
+/// Una caja vacia al final cuyos margenes se atraviesan no suma su margen inferior otra vez al
+/// area desplazable (el `<body>` con `overflow-x: hidden` sacaba una barra que Chrome no saca).
+/// Valores de Chrome.
+#[test]
+fn collapsed_through_box_adds_its_margin_once_to_the_scroll_area() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body style='margin:0'><div id=s style='overflow:auto;height:50px;width:100px'><div style='height:100px'></div><p style='margin:13px 0'></p></div>\
+         <div id=t style='overflow:auto;height:50px;width:100px'><div style='height:100px'></div><p style='margin:13px 0;overflow:hidden'></p></div>",
+    );
+    assert_eq!(t.js("[s.scrollHeight, t.scrollHeight].join()"), "113,126");
+}

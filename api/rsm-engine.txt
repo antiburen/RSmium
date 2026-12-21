@@ -461,6 +461,7 @@ limits: const MAX_PRELOADS: usize
 limits: const MAX_PRELOAD_BYTES: usize
 limits: const MAX_RESTART_BYTES: usize
 limits: const MAX_SCRIPT: usize
+limits: const MAX_SCRIPT_FONT_FACES: usize
 limits: const MAX_SHEET: usize
 limits: const MAX_SHEETS: usize
 limits: const MAX_SRCDOC: usize

@@ -209,3 +209,32 @@ fn mapped_fonts_are_not_evicted_by_the_budget() {
         assert_eq!(source.loads.load(std::sync::atomic::Ordering::SeqCst), want, "mapped={mapped}");
     }
 }
+
+/// Las genericas dependen del idioma como en Chrome para Windows (medido con anchos de texto):
+/// `sans-serif` en arabe es Segoe UI, `monospace` en ruso o griego es Courier New, en japones MS
+/// Gothic... Sin idioma, o en uno sin fuentes propias, siguen siendo las de siempre.
+#[test]
+fn generic_families_follow_the_language() {
+    let db = need!(db());
+    let q = FontQuery::default();
+    let fam = |g: &str, lang: Option<&str>| db.match_families_for(&[FamilyName::parse(g)], &q, lang).map(|id| db.face(id).unwrap().family.clone());
+    if db.match_family("Segoe UI", &q).is_none() || db.match_family("Courier New", &q).is_none() {
+        eprintln!("omitida: faltan Segoe UI o Courier New");
+        return;
+    }
+    assert_eq!(fam("sans-serif", Some("ar")).as_deref(), Some("Segoe UI"));
+    assert_eq!(fam("sans-serif", Some("fa-IR")).as_deref(), Some("Segoe UI"));
+    assert_eq!(fam("serif", Some("ar")).as_deref(), Some("Times New Roman"));
+    assert_eq!(fam("monospace", Some("ar")).as_deref(), Some("Courier New"));
+    assert_eq!(fam("monospace", Some("ru")).as_deref(), Some("Courier New"));
+    assert_eq!(fam("monospace", Some("el")).as_deref(), Some("Courier New"));
+    assert_eq!(fam("sans-serif", Some("en")).as_deref(), Some("Arial"));
+    assert_eq!(fam("sans-serif", None).as_deref(), Some("Arial"));
+    assert_eq!(fam("monospace", Some("de")).as_deref(), Some("Consolas"));
+    if db.match_family("Malgun Gothic", &q).is_some() {
+        assert_eq!(fam("serif", Some("ko-KR")).as_deref(), Some("Malgun Gothic"));
+    }
+    if db.match_family("MS Gothic", &q).is_some() {
+        assert_eq!(fam("monospace", Some("ja")).as_deref(), Some("MS Gothic"));
+    }
+}

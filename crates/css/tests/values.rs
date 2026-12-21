@@ -937,3 +937,16 @@ fn resolved_values_replace_currentcolor() {
     assert_eq!(s.resolved_value("outline-color"), "rgb(255, 0, 0)");
     assert_eq!(s.resolved_value("width"), "auto");
 }
+
+/// `scrollbar-gutter` se analiza y se escribe como en Chrome (`getComputedStyle`).
+#[test]
+fn scrollbar_gutter() {
+    check(&[
+        ("", "scrollbar-gutter", "auto"),
+        ("scrollbar-gutter: stable", "scrollbar-gutter", "stable"),
+        ("scrollbar-gutter: stable both-edges", "scrollbar-gutter", "stable both-edges"),
+        ("scrollbar-gutter: both-edges stable", "scrollbar-gutter", "stable both-edges"),
+        ("scrollbar-gutter: stable; scrollbar-gutter: both-edges", "scrollbar-gutter", "stable"),
+        ("scrollbar-gutter: stable stable", "scrollbar-gutter", "auto"),
+    ]);
+}

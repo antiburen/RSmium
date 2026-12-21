@@ -1566,6 +1566,8 @@ impl Parser<'_> {
         self.await_pos = await_mark;
         self.expect(T::RParen)?;
         let f = self.function_rest(scope, params, name, kind, (start, lparen), brace)?;
+        // Lo mismo con el cuerpo de una funcion: `(f = async function () { await x }) => 0`.
+        self.await_pos = await_mark;
         self.fc = old;
         self.no_in = old_in;
         // La posicion del token actual ya se leyo con el contexto interior; no influye en el lexico.
@@ -1734,7 +1736,11 @@ impl Parser<'_> {
         fc.no_await = false;
         let old = std::mem::replace(&mut self.fc, fc);
         // Las flechas no reinician `in`: la expresion del cuerpo hereda la restriccion.
+        // Un `await` o `yield` del cuerpo no esta en los parametros de una flecha que la contenga:
+        // `(r = async e => await e) => 0` vale.
+        let outer = self.await_pos;
         let f = self.function_rest(scope, params, None, FuncKind::Arrow, (start, start), None)?;
+        self.await_pos = outer;
         self.fc = old;
         Ok(self.node(Node::Func(f), start))
     }

@@ -318,6 +318,8 @@ pub(crate) struct View {
     /// Ya hubo una pasada completa: los avisos del DOM sirven de algo.
     laid_out: bool,
     check_fonts: bool,
+    /// Caras creadas con `new FontFace(...)`; `true` si estan en `document.fonts`.
+    script_faces: Vec<(Rc<rsm_css::FontFaceRule>, bool)>,
     /// La pasada en curso la pidio un script: ver [`View::flush_for_script`].
     script_flush: bool,
     /// Cuenta los cambios de estilo, para las caches de pintura.
@@ -397,6 +399,7 @@ impl View {
             layout_passes: 0,
             laid_out: false,
             check_fonts: true,
+            script_faces: Vec::new(),
             script_flush: false,
             style_gen: 0,
             images_due: None,
@@ -477,6 +480,67 @@ impl View {
         }
         if !visible {
             self.canvas.forget();
+        }
+    }
+
+    /// Pasa a las fuentes web las caras de las hojas y las de los scripts. `true` si cambio alguna
+    /// que ya se usaba.
+    fn sync_font_rules(&mut self) -> bool {
+        let sheets = self.styles.font_faces().into_iter().map(|r| (r, true));
+        self.fonts.set_rules(sheets.chain(self.script_faces.iter().cloned()).collect())
+    }
+
+    /// Caras de `@font-face` de las hojas y, detras, las de los scripts que estan en
+    /// `document.fonts`, como las ordena Chrome.
+    pub fn font_faces(&self) -> Vec<Rc<rsm_css::FontFaceRule>> {
+        let added = self.script_faces.iter().filter(|f| f.1).map(|f| f.0.clone());
+        self.styles.font_faces().into_iter().chain(added).collect()
+    }
+
+    /// `new FontFace(familia, origen, descriptores)`: la cara de `@font-face` con ese texto. Su
+    /// clave, o `None` si no es valida o ya hay demasiadas.
+    pub fn create_font_face(&mut self, doc: &Document, css: &str) -> Option<usize> {
+        if self.script_faces.len() >= MAX_SCRIPT_FONT_FACES {
+            return None;
+        }
+        let base = self.shared.base.borrow().as_str().to_string();
+        let sheet = rsm_css::StyleSheet::parse(css, Self::parse_options(doc, &base));
+        let [rsm_css::CssRule::FontFace(rule)] = &sheet.rules[..] else { return None };
+        if rule.sources.is_empty() {
+            return None;
+        }
+        self.script_faces.push((rule.clone(), false));
+        Some(Rc::as_ptr(rule) as usize)
+    }
+
+    fn face_rule(&self, key: usize) -> Option<Rc<rsm_css::FontFaceRule>> {
+        let script = self.script_faces.iter().map(|f| &f.0).find(|r| Rc::as_ptr(r) as usize == key).cloned();
+        script.or_else(|| self.styles.font_faces().into_iter().find(|r| Rc::as_ptr(r) as usize == key))
+    }
+
+    /// Estado de una cara (`FontFace.status`).
+    pub fn font_face_status(&self, key: usize) -> &'static str {
+        self.face_rule(key).map_or("error", |r| self.fonts.status(&r))
+    }
+
+    /// Mete o saca de `document.fonts` una cara creada por un script. `false` si no es de un
+    /// script o ya estaba asi.
+    pub fn add_font_face(&mut self, key: usize, added: bool) -> bool {
+        let Some(f) = self.script_faces.iter_mut().find(|f| Rc::as_ptr(&f.0) as usize == key && f.1 != added) else { return false };
+        f.1 = added;
+        self.check_fonts = true;
+        true
+    }
+
+    /// `FontFace.load()`: descarga la cara aunque ningun texto la use.
+    pub fn load_font_face(&mut self, doc: &Document, key: usize, now: Instant) {
+        let Some(rule) = self.face_rule(key) else { return };
+        if self.sync_font_rules() {
+            self.rebuild_fonts(doc);
+        }
+        match self.fonts.force(&rule, now) {
+            Some(r) => self.want_fonts.push(r),
+            None => self.check_fonts = true,
         }
     }
 
@@ -793,7 +857,7 @@ impl View {
         if self.script_flush || !std::mem::take(&mut self.check_fonts) {
             return;
         }
-        if self.fonts.set_rules(self.styles.font_faces()) {
+        if self.sync_font_rules() {
             // Se retiro una fuente en uso.
             self.rebuild_fonts(doc);
             return self.flush(doc, now);

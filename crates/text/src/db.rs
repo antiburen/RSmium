@@ -164,6 +164,30 @@ impl FamilyName {
             _ => FamilyName::Named(s.trim().trim_matches(|c| c == '"' || c == '\'').to_string()),
         }
     }
+    /// Familias reales de la generica para un idioma: Chrome para Windows tiene fuentes por
+    /// escritura (arabe, japones, chino, coreano, cirilico, griego) que cambian algunas genericas.
+    /// Medido contra Chrome; lo que no cambia es [`FamilyName::windows_families`].
+    pub fn windows_families_for(&self, lang: Option<&str>) -> &'static [&'static str] {
+        let lang = lang.unwrap_or("").to_ascii_lowercase();
+        let primary = lang.split(['-', '_']).next().unwrap_or("");
+        let hant = primary == "zh" && ["-tw", "-hk", "-mo", "-hant"].iter().any(|s| lang.contains(s));
+        let mono = matches!(self, FamilyName::Monospace | FamilyName::UiMonospace);
+        let sans = matches!(self, FamilyName::SansSerif);
+        let serif = matches!(self, FamilyName::Serif | FamilyName::UiSerif);
+        match primary {
+            "ar" | "fa" if sans => &["Segoe UI"],
+            "ar" | "fa" if mono => &["Courier New"],
+            "ja" if sans || serif => &["Meiryo", "Yu Gothic"],
+            "ja" if mono => &["MS Gothic"],
+            "zh" if hant && (sans || serif || mono) => &["Microsoft JhengHei", "PMingLiU"],
+            "zh" if sans => &["Microsoft YaHei"],
+            "zh" if mono => &["NSimSun"],
+            "ko" if sans || serif || mono => &["Malgun Gothic", "Gulim"],
+            "ru" | "uk" | "be" | "bg" | "mk" | "sr" | "kk" | "ky" | "tg" | "mn" | "el" if mono => &["Courier New"],
+            _ => self.windows_families(),
+        }
+    }
+
     /// Familias reales equivalentes en Chrome para Windows.
     pub fn windows_families(&self) -> &'static [&'static str] {
         match self {
@@ -443,6 +467,11 @@ impl FontDb {
 
     /// Primera cara disponible para una lista de familias CSS.
     pub fn match_families(&self, families: &[FamilyName], q: &FontQuery) -> Option<u32> {
+        self.match_families_for(families, q, None)
+    }
+
+    /// Como [`FontDb::match_families`], con las genericas del idioma `lang`.
+    pub fn match_families_for(&self, families: &[FamilyName], q: &FontQuery, lang: Option<&str>) -> Option<u32> {
         for f in families {
             match f {
                 FamilyName::Named(n) => {
@@ -451,7 +480,7 @@ impl FontDb {
                     }
                 }
                 g => {
-                    for n in g.windows_families() {
+                    for n in g.windows_families_for(lang) {
                         if let Some(id) = self.match_family(n, q) {
                             return Some(id);
                         }

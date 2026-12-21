@@ -901,7 +901,14 @@ impl NumberFormat {
         };
         if name_style {
             let code = self.currency.as_str();
-            let name = self.node.sub("c.pl").get_str(&format!("{code}-{cat}")).or(self.node.sub("c.name").get_str(code)).unwrap_or(code);
+            let name = self
+                .node
+                .sub("c.pl")
+                .get_str(&format!("{code}-{cat}"))
+                // Sin la forma de la categoria vale la de `other`; la de `one` es el nombre.
+                .or_else(|| self.node.sub("c.pl").get_str(&format!("{code}-other")).filter(|_| cat != "one"))
+                .or(self.node.sub("c.name").get_str(code))
+                .unwrap_or(code);
             let cup = self.node.sub("n.cup");
             let pat = cup.get_str(cat).or(cup.get_str("other")).unwrap_or("{0} {1}");
             let mut out = Vec::new();

@@ -12,16 +12,18 @@ pub(crate) struct Operands {
     pub w: u32,
     pub f: u64,
     pub t: u64,
-    pub e: u32,
+    /// Exponente de la notacion compacta o cientifica; negativo en `5E-1`.
+    pub e: i32,
 }
 
 impl Operands {
     pub fn new(int: &str, frac: &str, exp: i32) -> Operands {
         let num = |s: &str| s.bytes().fold(0u64, |a, c| a.wrapping_mul(10).wrapping_add((c - b'0') as u64));
-        // Con muchas cifras solo importan las ultimas (modulos de hasta un millon).
-        let tail = |s: &'_ str| -> u64 { num(&s[s.len().saturating_sub(15)..]) };
+        // Como ICU, que guarda el entero en 64 bits: solo cuentan las ultimas 18 cifras (1e18 es `one`
+        // en frances, igual que en Chrome).
+        let tail = |s: &'_ str| -> u64 { num(&s[s.len().saturating_sub(18)..]) };
         let trimmed = frac.trim_end_matches('0');
-        Operands { i: tail(int), v: frac.len() as u32, w: trimmed.len() as u32, f: tail(frac), t: tail(trimmed), e: exp.max(0) as u32 }
+        Operands { i: tail(int), v: frac.len() as u32, w: trimmed.len() as u32, f: tail(frac), t: tail(trimmed), e: exp }
     }
 }
 
@@ -53,7 +55,11 @@ fn relation(s: &str, o: &Operands) -> bool {
         "w" => o.w as u64,
         "f" => o.f,
         "t" => o.t,
-        "e" | "c" => o.e as u64,
+        // Un exponente negativo no esta en ninguna lista de CLDR.
+        "e" | "c" => match u64::try_from(o.e) {
+            Ok(e) => e,
+            Err(_) => return neg,
+        },
         _ => return false,
     };
     let value = match modulo {
@@ -73,10 +79,13 @@ fn matches(rule: &str, o: &Operands) -> bool {
 
 /// Categoria de plural de unos operandos en un idioma con datos.
 pub(crate) fn category(tag: &str, ordinal: bool, o: &Operands) -> &'static str {
-    for r in rules(tag, ordinal).split(';') {
-        if let Some((cat, rule)) = r.split_once(':')
-            && matches(rule, o)
-        {
+    // Como ICU, las categorias se prueban por orden alfabetico, no en el de CLDR: en frances
+    // `many` (exponentes fuera de 0..5) va antes que `one`, y `5E-1` o `1E21` son `many`.
+    let rules = rules(tag, ordinal);
+    let mut cats: Vec<(&str, &str)> = rules.split(';').filter_map(|r| r.split_once(':')).collect();
+    cats.sort_by_key(|c| c.0);
+    for (cat, rule) in cats {
+        if matches(rule, o) {
             return ORDER.iter().find(|c| **c == cat).copied().unwrap_or("other");
         }
     }

@@ -489,7 +489,7 @@ impl Engine<'_> {
         let st = self.st(b);
         let o = self.overflow(b);
         let bar = self.bar_of(&st);
-        let mut gutter = (if o.1 == Overflow::Scroll { bar } else { 0.0 }, if o.0 == Overflow::Scroll { bar } else { 0.0 });
+        let mut gutter = Self::initial_gutter(&st, o, bar);
         loop {
             let f = self.grid_in(b, &st, cs, gutter);
             let next = self.scrollbars(&f, o, bar, gutter);

@@ -259,7 +259,11 @@ impl Engine<'_> {
             if o == Overflow::Visible { Overflow::Auto } else { o }
         };
         let o = (auto(o.0), auto(o.1));
+        // `scrollbar-gutter` del elemento raiz vale para el viewport.
         let mut gutter = (if o.1 == Overflow::Scroll { self.bar } else { 0.0 }, if o.0 == Overflow::Scroll { self.bar } else { 0.0 });
+        if root != NONE {
+            gutter = Self::initial_gutter(&self.t.b(root).style.clone(), o, self.bar);
+        }
         loop {
             let mut f = Frag::new(root, self.vw, self.vh);
             f.flags = frag_flag::VIEWPORT;

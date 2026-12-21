@@ -20,6 +20,22 @@ pub struct Rect {
     pub height: f64,
 }
 
+/// Cara de `@font-face` del documento, para `document.fonts`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FontFaceEntry {
+    /// Identifica la regla mientras exista (la misma cara da el mismo `FontFace`).
+    pub key: usize,
+    pub family: String,
+    pub style: String,
+    pub weight: String,
+    pub stretch: String,
+    pub unicode_range: String,
+    pub display: String,
+    pub feature_settings: String,
+    /// `unloaded`, `loading`, `loaded` o `error`.
+    pub status: &'static str,
+}
+
 /// Medidas de desplazamiento y cliente de un elemento (o del documento).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ScrollMetrics {
@@ -504,6 +520,33 @@ pub trait Host {
     fn range_rects(&mut self, doc: &Document, start: (NodeId, u32), end: (NodeId, u32)) -> Vec<Rect> {
         let _ = (doc, start, end);
         Vec::new()
+    }
+    /// Caras de `document.fonts`, en orden: las de `@font-face` de las hojas y, detras, las que
+    /// los scripts anadieron.
+    fn font_faces(&mut self, doc: &Document) -> Vec<FontFaceEntry> {
+        let _ = doc;
+        Vec::new()
+    }
+    /// `new FontFace(...)`, con el texto de la regla `@font-face` equivalente. Devuelve su clave,
+    /// o `None` si la regla no vale (la cara queda en `error`).
+    fn font_face_create(&mut self, doc: &Document, css: &str) -> Option<usize> {
+        let _ = (doc, css);
+        None
+    }
+    /// Estado de la cara `key`: `unloaded`, `loading`, `loaded` o `error`.
+    fn font_face_status(&mut self, key: usize) -> &'static str {
+        let _ = key;
+        "error"
+    }
+    /// Mete (`added`) o saca de `document.fonts` una cara creada por un script. `false` si no
+    /// cambio nada.
+    fn font_face_add(&mut self, key: usize, added: bool) -> bool {
+        let _ = (key, added);
+        false
+    }
+    /// `FontFace.load()`: empieza a descargar la cara.
+    fn font_face_load(&mut self, doc: &Document, key: usize) {
+        let _ = (doc, key);
     }
     /// Medidas de desplazamiento. `None` es el elemento de desplazamiento del documento.
     fn scroll_metrics(&mut self, doc: &Document, node: Option<NodeId>) -> ScrollMetrics {

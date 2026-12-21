@@ -233,7 +233,7 @@ impl TextShaper {
 
     /// Cara principal para un estilo (primera familia disponible o la de defecto).
     pub fn primary_face(&self, style: &TextStyle) -> Option<u32> {
-        self.db.match_families(&style.families, &style.query).or_else(|| self.db.default_face(&style.query))
+        self.db.match_families_for(&style.families, &style.query, style.lang.as_deref()).or_else(|| self.db.default_face(&style.query))
     }
 
     /// Metricas de la fuente principal.
@@ -250,7 +250,7 @@ impl TextShaper {
         for f in &style.families {
             let names: Vec<String> = match f {
                 FamilyName::Named(n) => vec![n.clone()],
-                g => g.windows_families().iter().map(|s| s.to_string()).collect(),
+                g => g.windows_families_for(style.lang.as_deref()).iter().map(|s| s.to_string()).collect(),
             };
             for n in names {
                 if let Some(id) = self.db.match_family(&n, &style.query)

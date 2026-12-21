@@ -23,3 +23,4 @@ No soportado o pendiente:
 - Consumo alto en páginas de mucho texto: unos 57 MiB para 10 000 párrafos.
 - Una caja ajustada al contenido con `overflow: auto` no se ensancha al aparecer la barra de desplazamiento.
 - Documento de derecha a izquierda más ancho que la ventana: lo que sobresale por la izquierda no se alcanza desplazando (el documento solo admite `scrollLeft` positivo).
+- `scrollbar-gutter: stable both-edges` reserva el canal de un solo lado, como `stable`.

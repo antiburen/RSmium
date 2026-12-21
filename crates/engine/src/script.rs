@@ -449,6 +449,21 @@ impl w::Host for Bridge {
             out
         })
     }
+    fn font_faces(&mut self, doc: &Document) -> Vec<w::FontFaceEntry> {
+        self.fresh(doc, Vec::new(), |v| v.font_faces().iter().map(|r| crate::fonts::entry(r, v.fonts.status(r))).collect())
+    }
+    fn font_face_create(&mut self, doc: &Document, css: &str) -> Option<usize> {
+        self.view(None, |v, _| v.create_font_face(doc, css))
+    }
+    fn font_face_status(&mut self, key: usize) -> &'static str {
+        self.view("error", |v, _| v.font_face_status(key))
+    }
+    fn font_face_add(&mut self, key: usize, added: bool) -> bool {
+        self.view(false, |v, _| v.add_font_face(key, added))
+    }
+    fn font_face_load(&mut self, doc: &Document, key: usize) {
+        self.view((), |v, now| v.load_font_face(doc, key, now))
+    }
     fn scroll_metrics(&mut self, doc: &Document, node: Option<NodeId>) -> w::ScrollMetrics {
         self.fresh(doc, w::ScrollMetrics::default(), |v| {
             let root = doc.document_element();

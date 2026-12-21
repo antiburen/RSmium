@@ -218,6 +218,47 @@ fn web_font_faces_keep_their_own_key_when_the_page_fonts_change() {
     assert_ne!(after[1].1, before[0].1);
 }
 
+/// `new FontFace(...)`: `load()` la descarga sin usarla, `document.fonts.add` la pone en uso y
+/// `delete` la quita (Duolingo crea asi su fuente y, sin `FontFace`, la pagina se quedaba en
+/// blanco). Usa una fuente del sistema servida como fuente web.
+#[test]
+fn script_font_faces_load_and_apply_when_added() {
+    let dir = std::path::PathBuf::from(std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into())).join("Fonts");
+    let Ok(arial) = std::fs::read(dir.join("arial.ttf")) else { return };
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/a.ttf", "font/ttf", arial);
+    t.load("<!DOCTYPE html><p style='font-family:Web,\"Times New Roman\";font-size:20px'>Home</p>");
+    let fonts = |t: &mut Test| painted_fonts(&t.paint()).into_iter().map(|f| f.0).collect::<Vec<_>>();
+    assert_eq!(fonts(&mut t), ["Times New Roman"]);
+    assert_eq!(
+        t.js("window.f = new FontFace('Web', 'url(a.ttf)', { weight: '400', display: 'swap' }); [typeof FontFace, FontFace.length, f.family, f.weight, f.display, f.style, f.status, document.fonts.size, String(f)].join()"),
+        "function,2,Web,400,swap,normal,unloaded,0,[object FontFace]"
+    );
+    assert!(t.urls().is_empty());
+    // Descargada pero fuera de `document.fonts`: no se usa.
+    t.js("f.load().then(x => window.r = [x === f, f.status].join())");
+    for _ in 0..5 {
+        t.settle().tick(100);
+    }
+    assert_eq!(t.urls(), ["https://example.test/dir/a.ttf"]);
+    assert_eq!(t.js("window.r"), "true,loaded");
+    assert_eq!(fonts(&mut t), ["Times New Roman"]);
+    assert_eq!(
+        t.js("[document.fonts.add(f) === document.fonts, document.fonts.size, document.fonts.has(f), [...document.fonts][0] === f].join()"),
+        "true,1,true,true"
+    );
+    t.settle();
+    assert_eq!(fonts(&mut t), ["Arial"]);
+    assert_eq!(t.js("[document.fonts.delete(f), document.fonts.delete(f), document.fonts.size].join()"), "true,false,0");
+    t.settle();
+    assert_eq!(fonts(&mut t), ["Times New Roman"]);
+    // Un origen que no es una lista de `url()`/`local()` deja la cara en `error`.
+    t.js("window.g = new FontFace('Mala', 'nada('); g.loaded.catch(e => window.e = e.name)");
+    t.settle().tick(10);
+    assert_eq!(t.js("[g.status, window.e].join()"), "error,SyntaxError");
+    assert_eq!(t.urls().len(), 1);
+}
+
 /// Cambiar las hojas con fuentes a medio descargar no repite las descargas ni deja la carga colgada.
 #[test]
 fn web_fonts_survive_style_sheet_changes() {

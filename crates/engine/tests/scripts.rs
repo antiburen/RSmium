@@ -1093,3 +1093,59 @@ fn preload_uses_document_encoding() {
     assert!(asked.iter().any(|u| u == "https://example.test/i.png?%93%FA"), "{asked:?}");
     assert!(!asked.iter().any(|u| u.contains("%EF%BF%BD") || u.contains("%E6%97%A5") || u.contains("65533")), "{asked:?}");
 }
+
+/// `document.fonts` es un conjunto (setlike) con las caras `@font-face` del documento, como en
+/// Chrome: `size`, `forEach`, iteracion y `has`, con el mismo `FontFace` para la misma regla.
+/// Una cara solo con `local()` no dice si cargo (huella digital).
+#[test]
+fn document_fonts_lists_the_document_font_faces() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>\
+         @font-face{font-family:\"Marr Sans\";src:url(nofont.woff2) format(\"woff2\");font-weight:400;font-display:swap}\
+         @font-face{font-family:Other Face;src:local(Arial);font-weight:100 900;font-style:italic;unicode-range:U+0000-00FF,U+0131;font-stretch:75% 125%;font-feature-settings:\"liga\" 0}\
+         </style><p>x</p><p style='font-family:\"Other Face\"'>y</p>",
+    );
+    let f = |t: &mut Test, e: &str| t.js(&format!("(F => {{ {e} }})(document.fonts)"));
+    assert_eq!(f(&mut t, "return F.size"), "2");
+    assert_eq!(
+        f(
+            &mut t,
+            "const a = []; F.forEach((x, y, s) => a.push([x === y, s === F, x.family, x.style, x.weight, x.stretch, x.unicodeRange, x.display, x.featureSettings, String(x)].join('|'))); return a.join(' / ')"
+        ),
+        "true|true|Marr Sans|normal|400|normal|U+0-10FFFF|swap|normal|[object FontFace] / \
+         true|true|Other Face|italic|100 900|75% 125%|U+0-FF, U+131|auto|\"liga\" 0|[object FontFace]"
+    );
+    assert_eq!(
+        f(
+            &mut t,
+            "const a = [...F]; return [a.length, F.has(a[1]), a[0] === [...F.values()][0], F[Symbol.iterator] === F.values, F.delete(a[0]), F.size, String(F.entries())].join()"
+        ),
+        "2,true,true,true,false,2,[object FontFaceSet Iterator]"
+    );
+    assert_eq!(f(&mut t, "try { F.has({}); return 'no' } catch (e) { return e.name }"), "TypeError");
+    assert_eq!(f(&mut t, "return [...F][1].status"), "unloaded", "solo local()");
+    // Una regla nueva aparece; la que se quita, desaparece.
+    t.js("document.head.insertAdjacentHTML('beforeend', '<style id=n>@font-face{font-family:Nueva;src:url(n.woff2)}</style>')");
+    assert_eq!(f(&mut t, "return [...F].map(x => x.family).join()"), "Marr Sans,Other Face,Nueva");
+    t.js("document.getElementById('n').remove()");
+    assert_eq!(f(&mut t, "return F.size"), "2");
+}
+
+/// Cada nodo de texto que se anade a un `<style>` (o se quita) cambia su hoja, como en Chrome:
+/// Aphrodite (Khan Academy) mete asi sus reglas y sin esto solo valian las primeras. Un `<script>`
+/// vacio se ejecuta al recibir su texto, una sola vez.
+#[test]
+fn text_children_update_style_and_script_contents() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><p id=p class=c>x</p>");
+    assert_eq!(
+        t.js("var s = document.createElement('style'); document.head.append(s); s.append(document.createTextNode('.a{color:red}')); var n = [s.sheet.cssRules.length]; s.append(document.createTextNode('.c{color:rgb(0, 0, 255)}')); n.push(s.sheet.cssRules.length, getComputedStyle(p).color); n.join()"),
+        "1,2,rgb(0, 0, 255)"
+    );
+    assert_eq!(t.js("s.lastChild.remove(); [s.sheet.cssRules.length, getComputedStyle(p).color].join()"), "1,rgb(0, 0, 0)");
+    assert_eq!(
+        t.js("window.runs = 0; var k = document.createElement('script'); document.body.append(k); k.append(document.createTextNode('runs++')); k.append(document.createTextNode(';runs++')); runs"),
+        "1"
+    );
+}

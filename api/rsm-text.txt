@@ -12,6 +12,7 @@ DirSource:: fn path(&self, file: u32) -> Option<&Path>
 DirSource:: fn system() -> DirSource
 FamilyName:: fn parse(s: &str) -> FamilyName
 FamilyName:: fn windows_families(&self) -> &'static [&'static str]
+FamilyName:: fn windows_families_for(&self, lang: Option<&str>) -> &'static [&'static str]
 Font:: fn advance(&self, gid: u16) -> f32
 Font:: fn axes(&self) -> &[Axis]
 Font:: fn axis_value(&self, tag: Tag) -> Option<f32>
@@ -57,6 +58,7 @@ FontDb:: fn index(source: Arc<dyn FontSource>, budget_bytes: usize) -> FontDb
 FontDb:: fn instance(&self, face: u32, q: &FontQuery) -> Option<(Font, Synthesis)>
 FontDb:: fn load(&self, face: u32) -> Option<Font>
 FontDb:: fn match_families(&self, families: &[FamilyName], q: &FontQuery) -> Option<u32>
+FontDb:: fn match_families_for(&self, families: &[FamilyName], q: &FontQuery, lang: Option<&str>) -> Option<u32>
 FontDb:: fn match_family(&self, family: &str, q: &FontQuery) -> Option<u32>
 FontDb:: fn new(faces: Vec<FaceInfo>, source: Arc<dyn FontSource>, budget_bytes: usize) -> FontDb
 FontDb:: fn set_face_key(&mut self, face: u32, key: u64)

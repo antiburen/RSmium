@@ -187,6 +187,13 @@ fn large_flat_inputs_are_not_quadratic() {
         format!("<div style=\"display:flex;flex-wrap:wrap\">{}</div>", "<div>x</div>".repeat(5000)),
         format!("<div style=\"display:grid;grid-template-columns:repeat(5,1fr)\">{}</div>", "<div>x</div>".repeat(5000)),
         nested("<b>", "</b>", 190, &"x ".repeat(3000)),
+        // Cajas cada vez mas altas junto a flotados cada vez mas anchos: cada una alargaba la
+        // franja de la linea y la repetia.
+        format!(
+            "<div style=\"width:4000px\">{}{}</div>",
+            (0..3000).map(|i| format!("<div style=\"float:left;clear:left;width:{}px;height:1px\"></div>", i + 1)).collect::<String>(),
+            (0..3000).map(|i| format!("<span style=\"display:inline-block;width:0;height:{}px\"></span>", i + 1)).collect::<String>()
+        ),
     ];
     for c in cases {
         let (_, t) = exercise(&c);
