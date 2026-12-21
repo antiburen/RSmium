@@ -43,6 +43,7 @@ Graph:: fn current_time(&self) -> f64
 Graph:: fn disconnect(&mut self, src: NodeId, output: Option<u32>, dst: Option<NodeId>, input: Option<u32>) -> bool
 Graph:: fn disconnect_param(&mut self, src: NodeId, output: Option<u32>, dst: NodeId, param: u32) -> bool
 Graph:: fn frequency_response(&self, id: NodeId, freqs: &[f32], mag: &mut [f32], phase: &mut [f32])
+Graph:: fn headroom(&self) -> usize
 Graph:: fn is_full(&self) -> bool
 Graph:: fn native_bytes(&mut self) -> usize
 Graph:: fn new(sample_rate: f32, destination_channels: u32) -> Graph

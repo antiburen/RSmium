@@ -388,6 +388,25 @@ fn hostile_main() -> ! {
         }
         // Salidas de Web Audio que el renderer nunca cierra: ni al congelarse la pagina (dice que
         // si) ni al cambiar de documento.
+        // Confirma que se ha congelado y luego abre medios o los pone a sonar (el motor nunca lo
+        // hace en una pagina congelada).
+        "audio_tras_congelar" | "mse_tras_congelar" | "play_tras_congelar" => {
+            while let Ok(b) = chan.recv() {
+                match ToRenderer::decode(&b) {
+                    Ok(ToRenderer::Freeze { .. }) => {
+                        send(&ToBrowser::Frozen { page, doc, ok: true });
+                        let _ = match scenario.as_str() {
+                            "audio_tras_congelar" => send(&ToBrowser::AudioOpen { page, doc, player: 7, sample_rate: 48_000 }),
+                            "mse_tras_congelar" => send(&ToBrowser::MediaOpenMse { page, doc, player: 7 }),
+                            _ => true,
+                        };
+                        send(&ToBrowser::MediaCommand { page, player: 7, command: rsm_protocol::MediaCommand::Play {} });
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        }
         "audio_sin_cerrar" => {
             let open = |doc: u64| {
                 send(&ToBrowser::AudioOpen { page, doc, player: 7, sample_rate: 48_000 });
@@ -822,6 +841,27 @@ fn audio_outputs_do_not_outlive_freezing_or_navigation() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
     p.close_page(page);
     assert_eq!(p.media.audio_outputs(page), 0);
+}
+
+/// Una pagina congelada (confirmado por su renderer) que abre medios o los pone a sonar es de un
+/// renderer comprometido: sonaria en la cache, sin indicador ni silencio de pestana.
+#[test]
+fn media_on_a_frozen_page_is_a_violation() {
+    let (port, _) = server();
+    let net = net();
+    for scenario in ["audio_tras_congelar", "mse_tras_congelar", "play_tras_congelar"] {
+        let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), scenario.into())]);
+        let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
+        p.freeze(page);
+        let evs = pump_until(&mut p, Duration::from_secs(30), |e| matches!(e, PageEvent::Frozen { .. }));
+        assert!(evs.iter().any(|e| matches!(e, PageEvent::Frozen { ok: true, .. })), "{scenario}");
+        let end = Instant::now() + Duration::from_secs(30);
+        while p.violations.is_empty() && Instant::now() < end {
+            pump_until(&mut p, Duration::from_millis(50), |_| false);
+        }
+        assert_eq!(p.violations, [format!("medios en la pagina congelada {page}")], "{scenario}");
+        assert_eq!(p.media.audio_outputs(page), 0, "{scenario}");
+    }
 }
 
 /// Dos paginas con salidas del mismo numero: cerrar la de una no toca la de la otra.

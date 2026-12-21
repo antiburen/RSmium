@@ -315,7 +315,9 @@ dependencies = [
 name = "rsm-webapi-audio"
 version = "0.1.0"
 dependencies = [
+ "rsm-codecs",
  "rsm-js",
+ "rsm-media",
  "rsm-webapi-core",
  "rsm-webapi-host",
  "rsm-webaudio",

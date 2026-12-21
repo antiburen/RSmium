@@ -16,4 +16,5 @@ pub mod host;
 pub mod idb;
 pub mod inbox;
 mod keepalive;
+mod playback;
 pub mod timing;

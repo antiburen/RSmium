@@ -10,9 +10,9 @@
 //! sitios no comparten decodificador. Si muere, sus reproductores reciben un error y el
 //! siguiente que se abra lanza otro.
 
-use super::gpu::GpuHost;
 use super::mediastream;
 use super::mixer::{Listener, Meter, Mixer, Notice};
+use crate::host::gpu::GpuHost;
 use crate::media;
 use rsm_media::mime::Formats;
 use rsm_media::scale::{Cover, Placement, compose};
@@ -559,7 +559,7 @@ impl Inner {
         p.gpu_only.store(hevc, Ordering::Release);
         p.set_gpu(true);
         let weak = Arc::downgrade(p);
-        let sink: super::gpu::VideoSink = Arc::new(move |m: FromGpu| {
+        let sink: crate::host::gpu::VideoSink = Arc::new(move |m: FromGpu| {
             let Some(p) = weak.upgrade() else { return };
             let player = p.key;
             let to = match m {

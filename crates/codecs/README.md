@@ -1,7 +1,8 @@
 # rsm-codecs
 
 Decodificadores propios de WebM: Opus (con multiflujo) y VP9 perfil 0 de 8 bits; VP8 y Vorbis pendientes.
-Los usara solo el proceso de medios; el renderer no los enlaza. Estudio y plan en `docs/WEBM.md`.
+Los usa el proceso de medios y, para `decodeAudioData` (Opus), el renderer por `rsm-webapi-audio`: alli
+corren dentro de la caja de arena del renderer, como el WAV. Estudio y plan en `docs/WEBM.md`.
 
 ## Dependencias permitidas
 `rsm-sys`, solo por la capa SIMD segura (`rsm_sys::simd`). En pruebas y ejemplos, ademas `rsm-media` (demultiplexor

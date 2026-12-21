@@ -27,5 +27,5 @@ indirectamente, al renderer o al motor de paginas (`prohibido rsm-host` en `prue
 `idb`, `media`, `gpu`, `webgl`...).
 
 ## Archivos clave
-`src/host/mod.rs`, `src/host/frames.rs`, `src/host/broker.rs`, `src/host/media.rs`, `src/host/gpu.rs`,
+`src/host/mod.rs`, `src/host/frames.rs`, `src/host/broker.rs`, `src/playback/media.rs`, `src/host/gpu.rs`,
 `src/host/sockets.rs`, `src/idb.rs`, `src/inbox.rs`.

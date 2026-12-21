@@ -48,7 +48,16 @@
   escrito: la frecuencia es la de la apertura y el tiempo no salta. Fuera de 8000 a 192 000 Hz el
   dispositivo se abre en el extremo mas cercano y la voz convierte por interpolacion lineal.
 - `decodeAudioData` (promesa y retrollamadas, el `ArrayBuffer` queda separado como en Chrome): WAV
-  (PCM de 8, 16, 24 y 32 bits y coma flotante de 32 y 64), remuestreado a la frecuencia del contexto.
+  (PCM de 8, 16, 24 y 32 bits y coma flotante de 32 y 64) y Opus en WebM/Matroska y en Ogg, con
+  decodificadores propios (`rsm-codecs`, demultiplexores `rsm-media::webm` y `rsm-media::ogg`),
+  remuestreado a la frecuencia del contexto. Opus: la primera pista de audio; sin las muestras de
+  relleno del principio (`CodecDelay` de WebM o, si no hay, el `pre-skip` de `OpusHead`) ni las del
+  final (`DiscardPadding` de WebM, posicion de granulo de la pagina final de Ogg); hasta 8 canales,
+  los de la familia 1 en el orden de Web Audio (L, R, C, LFE, traseros, laterales). Un paquete o un
+  trozo de contenedor que no se puede leer acaba la decodificacion con lo que haya (sin nada,
+  `EncodingError`). En Ogg, las paginas con CRC mal se saltan y un paquete que pierde un trozo se
+  descarta; no se recorta el principio por la posicion de granulo de la primera pagina (flujos que
+  no empiezan en 0) y los flujos encadenados acaban en el primero.
 - Limites: 64 contextos vivos por ventana, 65 536 nodos por contexto, 4096 conexiones por entrada o
   parametro (las demas se ignoran; Chrome no tiene tope), 256 MiB por `decodeAudioData` (WAV de 3000
   a 768 000 Hz), 2^28 muestras por `AudioBuffer`, y 512 MiB de memoria propia por pagina: los nodos
@@ -76,8 +85,10 @@
   entera, como en Chrome ocupa su hilo de audio. Un retraso de
   hasta 2 s se recupera en las tareas siguientes; uno mayor queda como hueco. Sin conexion, trozos
   de 32 768 tramas con el mismo presupuesto. Se cuenta trabajo y no tiempo: no depende de la
-  maquina. `decodeAudioData` remuestrea por pasos de 2^20 muestras de entrada (con el nucleo en
-  tabla), cada uno en su tarea. Pendiente: calcular fuera del
+  maquina. `decodeAudioData` decodifica el audio comprimido por pasos de 2^17 muestras decodificadas
+  mas bytes leidos (unos 10 ms de Opus estereo) y remuestrea por pasos de 2^20 muestras de entrada
+  (con el nucleo en tabla), cada uno en su tarea. Lo decodificado crece (doblando, o lo justo si no
+  cabe) solo dentro de la memoria propia de la pagina, con el estado de los decodificadores. Pendiente: calcular fuera del
   hilo de la pagina (con el anillo del mezclador).
 - `ConvolverNode`: particiones crecientes (de un cuanto a 2^15 tramas), sin latencia; espectros en
   `f32`. El trabajo de cada bloque (FFT y productos) se reparte entre los cuantos de ese bloque: sin
@@ -92,8 +103,8 @@
   pagina cambie despues en los globales no le afecta.
 
 ## Pendiente
-- `decodeAudioData` de MP3, AAC, Opus y Vorbis: necesita los decodificadores del proceso de medios
-  (Media Foundation); hoy rechaza con `EncodingError`.
+- `decodeAudioData` de MP3, AAC (MP4 y ADTS), Opus en MP4, Vorbis y FLAC: con decodificadores
+  propios, en ese orden; hoy rechaza con `EncodingError`.
 - `MediaElementAudioSourceNode` existe pero no lleva el sonido del elemento al grafo: el elemento sigue
   sonando por su cuenta y el nodo da silencio.
 - `ScriptProcessorNode` existe (y `createScriptProcessor` valida como Chrome) pero no dispara

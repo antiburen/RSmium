@@ -11,6 +11,7 @@ use rsm_webapi_host::host;
 
 #[doc(hidden)]
 pub mod audio;
+mod decode;
 
 #[doc(hidden)] // interno de rsm-webapi
 pub use audio::install;

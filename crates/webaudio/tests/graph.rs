@@ -566,6 +566,40 @@ fn work_counts_mixing_and_costly_nodes() {
     g.schedule(n, 0, Automation::LinearRamp { value: 100.0, end_time: 1.0 }).unwrap();
     quantum(&mut g);
     assert!(quantum(&mut g) >= 64 * 128, "biquad");
+    // Fuentes mono en una entrada de 32 canales fijos: cada conexion mezcla 32 canales.
+    let mut g = Graph::new(48_000.0, 1);
+    let k = g.create(NodeKind::Gain).unwrap();
+    g.set_channel_config(k, ChannelConfig { count: 32, mode: CountMode::Explicit, interpretation: Interpretation::Discrete });
+    g.connect(k, 0, Graph::DESTINATION, 0);
+    for _ in 0..100 {
+        let s = g.create(NodeKind::ConstantSource).unwrap();
+        g.start(s, 0.0, 0.0, None);
+        g.connect(s, 0, k, 0);
+    }
+    quantum(&mut g);
+    assert!(quantum(&mut g) >= 100 * 32 * 128, "entrada de 32 canales");
+    // Salidas de 32 canales en AudioParams: cada conexion las reduce a mono enteras. Con las
+    // mismas fuentes en tres parametros en vez de uno, 200 reducciones mas.
+    let params = |k: usize| {
+        let mut g = Graph::new(48_000.0, 1);
+        let gains: Vec<NodeId> = (0..k).map(|_| g.create(NodeKind::Gain).unwrap()).collect();
+        for &n in &gains {
+            g.connect(n, 0, Graph::DESTINATION, 0);
+        }
+        for _ in 0..100 {
+            let s = g.create(NodeKind::ConstantSource).unwrap();
+            g.start(s, 0.0, 0.0, None);
+            let m = g.create(NodeKind::ChannelMerger { inputs: 32 }).unwrap();
+            g.connect(s, 0, m, 0);
+            for &n in &gains {
+                assert!(g.connect_param(m, 0, n, 0));
+            }
+        }
+        quantum(&mut g);
+        quantum(&mut g)
+    };
+    let (one, three) = (params(1), params(3));
+    assert!(three >= one + 200 * 32 * 128, "parametros: {one} con uno, {three} con tres");
 }
 
 /// Sin margen no se anaden eventos de automatizacion, formas de onda propias ni tablas de las

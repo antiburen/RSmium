@@ -1078,6 +1078,20 @@
           const r = N.decode(bytes, C.rate);
           if (r === -1) { later(start, 10); return; }
           if (r === null) { fail(); return; }
+          // Audio comprimido: se decodifica por pasos y luego se remuestrea como un WAV.
+          if (r.length === 1) {
+            const more = () => {
+              const m = N.decodemore(r[0], bytes, C.rate);
+              if (m === null) { fail(); return; }
+              if (m === false) { later(more); return; }
+              ready(m);
+            };
+            more();
+            return;
+          }
+          ready(r);
+        };
+        const ready = (r) => {
           const id = r[0], chans = [];
           try {
             for (let i = 0; i < r[3]; i++) chans[i] = new F32(r[2]);

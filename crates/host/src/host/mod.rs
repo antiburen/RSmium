@@ -14,9 +14,7 @@ mod frames;
 pub mod gpu;
 mod idb;
 use crate::keepalive;
-pub mod media;
-mod mediastream;
-pub mod mixer;
+pub use crate::playback::{media, mixer};
 mod ports;
 pub mod scripts;
 mod sockets;
@@ -433,6 +431,19 @@ struct PageState {
     tree: frames::Node,
     /// El documento anterior, para sus ultimas escrituras.
     retired: Option<storage_access::Retired>,
+    /// En la cache de ida y vuelta: medios que abra o ponga a sonar una pagina congelada son de un
+    /// renderer comprometido.
+    frozen: Frozen,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Frozen {
+    No,
+    /// Pedido: lo que el renderer envie antes de recibir la orden aun vale (y se cierra con la
+    /// respuesta).
+    Asked,
+    /// Confirmado por el renderer.
+    Yes,
 }
 
 /// Opciones de una pagina nueva.
@@ -695,6 +706,7 @@ impl Processes {
                 console: VecDeque::new(),
                 tree: frames::Node::default(),
                 retired: None,
+                frozen: Frozen::No,
             },
         );
         if let Some(h) = self.hosts.get_mut(&host) {
@@ -910,6 +922,7 @@ impl Processes {
         let old_csp = self.pages.get(&page).map(|p| p.tree.csp.clone()).unwrap_or_default();
         self.set_csp(page, crate::csp::document_headers(head.headers.get_all("content-security-policy")));
         let p = self.pages.get_mut(&page)?;
+        p.frozen = Frozen::No;
         for c in p.fetches.values() {
             c.cancel();
         }
@@ -947,12 +960,18 @@ impl Processes {
         // Una pagina en la cache no suena: sin indicador ni silencio de pestana que la alcance.
         // El motor no congela con medios abiertos, pero el renderer no es de fiar.
         self.media.close_page(page);
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.frozen = Frozen::Asked;
+        }
         self.set_visible(page, false);
         self.send_page(page, ToRenderer::Freeze { page });
     }
 
     /// Saca una pagina de la cache de ida y vuelta; el llamante la hace visible antes.
     pub fn thaw(&mut self, page: PageId) {
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.frozen = Frozen::No;
+        }
         self.send_page(page, ToRenderer::Thaw { page });
     }
 
@@ -1442,6 +1461,16 @@ impl Processes {
             p.retired = None;
         }
         let Some(p) = self.pages.get(&page) else { return };
+        // Congelada, el motor no abre medios ni los pone a sonar: sonarian sin indicador ni
+        // silencio de pestana.
+        if p.frozen == Frozen::Yes
+            && matches!(
+                m,
+                B::AudioOpen { .. } | B::MediaOpen { .. } | B::MediaOpenMse { .. } | B::MediaCommand { command: rsm_protocol::MediaCommand::Play {}, .. }
+            )
+        {
+            return self.violation(host_id, format!("medios en la pagina congelada {page}"), out);
+        }
         // Si la pagina es un marco, la interfaz solo oye hablar de su pestana (`top`), y lo
         // que es de la pestana entera (titulo, icono, busqueda) no sale de el.
         let framed = p.tree.link.is_some();
@@ -1835,6 +1864,11 @@ impl Processes {
                 // Lo que abriera entre la orden y la respuesta, tampoco.
                 if ok {
                     self.media.close_page(page);
+                }
+                if let Some(p) = self.pages.get_mut(&page)
+                    && p.frozen == Frozen::Asked
+                {
+                    p.frozen = if ok { Frozen::Yes } else { Frozen::No };
                 }
                 out.push(PageEvent::Frozen { page, ok });
             }

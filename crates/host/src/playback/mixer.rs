@@ -600,6 +600,24 @@ mod tests {
         }
     }
 
+    /// Sin voces el hilo del reloj se apaga, y una voz nueva arranca otro.
+    #[test]
+    fn the_clock_thread_stops_when_empty_and_starts_again() {
+        let m = Mixer::new(true, Arc::new(|_| {}));
+        let shm = |len| Shm(SharedMemory::create(len).unwrap());
+        assert!(m.add(1, Arc::new(shm(CONTROL_LEN)), shm(ring_len(4096))));
+        assert_eq!(m.clock_threads(), 1);
+        m.remove(1);
+        // Se espera a que se apague (sin plazo fijo: cuando pueda el planificador).
+        let start = Instant::now();
+        while m.clock_threads() != 0 {
+            assert!(start.elapsed() < Duration::from_secs(60), "el hilo sigue vivo");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(m.add(2, Arc::new(shm(CONTROL_LEN)), shm(ring_len(4096))));
+        assert_eq!(m.clock_threads(), 1);
+    }
+
     /// Otra vista de la misma memoria compartida (lo que escribe el proceso de medios).
     fn twin(m: &SharedMemory) -> Shm {
         let h = m.share_with(rsm_sys::process::current_process(), rsm_sys::ipc::SharedAccess::ReadWrite).unwrap();

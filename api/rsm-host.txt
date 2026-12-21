@@ -232,6 +232,7 @@ host: struct ProcessInfo
 host: struct Processes
 host: struct SiteKey
 host: use crate::embed
+host: use crate::playback::{media, mixer}
 host::broker: DocContext.address_space: rsm_net::AddressSpace
 host::broker: DocContext.origin: Origin
 host::broker: DocContext.top_site: Site
@@ -287,30 +288,6 @@ host::gpu: struct GpuPending
 host::gpu: struct GpuWindow
 host::gpu: type GlSink = Arc<dyn Fn(u32, Vec<u8>) + Send + Sync>
 host::gpu: type VideoSink = Arc<dyn Fn(FromGpu) + Send + Sync>
-host::media: HubEvent::Audible { page: PageId, audible: bool }
-host::media: HubEvent::Formats(Formats)
-host::media: HubEvent::Frame { page: PageId }
-host::media: MediaConfig.launch_args: Option<Vec<OsString>>, pub extensions: bool,
-host::media: MediaConfig.null_audio: bool
-host::media: const MAX_AUDIO_OUTPUTS_PER_PAGE: usize
-host::media: const MAX_PLAYERS_PER_PAGE: usize
-host::media: enum HubEvent
-host::media: fn gpu_stats() -> [u32; 4]
-host::media: struct MediaConfig
-host::media: struct MediaHub
-host::media: type HubListener = Arc<dyn Fn(HubEvent) + Send + Sync>
-host::mixer: Meter.clock: f64
-host::mixer: Meter.device_energy: f64
-host::mixer: Meter.device_open: bool
-host::mixer: Meter.mean_energy: f64
-host::mixer: Meter.samples: u64
-host::mixer: Meter.stats: [u32; rsm_media::shared::STATS]
-host::mixer: Notice::Audible { player: u32, audible: bool }
-host::mixer: Notice::Data { player: u32, enough: bool }
-host::mixer: enum Notice
-host::mixer: struct Meter
-host::mixer: struct Mixer
-host::mixer: type Listener = Arc<dyn Fn(Notice) + Send + Sync>
 host::scripts: ScriptPolicy.enabled: bool
 host::scripts: ScriptPolicy.languages: Vec<String>
 host::scripts: ScriptPolicy.reduced_motion: bool
@@ -364,12 +341,34 @@ mod host
 mod host::broker
 mod host::fonts
 mod host::gpu
-mod host::media
-mod host::mixer
 mod host::scripts
 mod host::storage_access
 mod idb
 mod inbox
 mod timing
+playback::media: HubEvent::Audible { page: PageId, audible: bool }
+playback::media: HubEvent::Formats(Formats)
+playback::media: HubEvent::Frame { page: PageId }
+playback::media: MediaConfig.launch_args: Option<Vec<OsString>>, pub extensions: bool,
+playback::media: MediaConfig.null_audio: bool
+playback::media: const MAX_AUDIO_OUTPUTS_PER_PAGE: usize
+playback::media: const MAX_PLAYERS_PER_PAGE: usize
+playback::media: enum HubEvent
+playback::media: fn gpu_stats() -> [u32; 4]
+playback::media: struct MediaConfig
+playback::media: struct MediaHub
+playback::media: type HubListener = Arc<dyn Fn(HubEvent) + Send + Sync>
+playback::mixer: Meter.clock: f64
+playback::mixer: Meter.device_energy: f64
+playback::mixer: Meter.device_open: bool
+playback::mixer: Meter.mean_energy: f64
+playback::mixer: Meter.samples: u64
+playback::mixer: Meter.stats: [u32; rsm_media::shared::STATS]
+playback::mixer: Notice::Audible { player: u32, audible: bool }
+playback::mixer: Notice::Data { player: u32, enough: bool }
+playback::mixer: enum Notice
+playback::mixer: struct Meter
+playback::mixer: struct Mixer
+playback::mixer: type Listener = Arc<dyn Fn(Notice) + Send + Sync>
 timing: fn body_timing(b: &rsm_net::BodyTiming, withheld: bool) -> p::BodyTiming
 timing: fn resource_timing(t: &rsm_net::Timing, withheld: bool) -> p::ResourceTiming

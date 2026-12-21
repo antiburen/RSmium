@@ -9,6 +9,8 @@ license.workspace = true
 [dependencies]
 rsm-js.workspace = true
 rsm-webaudio.workspace = true
+rsm-media.workspace = true
+rsm-codecs.workspace = true
 rsm-webapi-host.workspace = true
 rsm-webapi-core.workspace = true
 

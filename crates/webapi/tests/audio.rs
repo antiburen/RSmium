@@ -683,3 +683,190 @@ fn nodes_beyond_memory_throw() {
     assert!(made.parse::<usize>().unwrap() < 30_000, "{r}");
     assert_eq!(err, "NotSupportedError: Not enough memory for the audio data.");
 }
+
+/// Ogg Opus mono hecho aqui: `OpusHead` (pre-skip de 312), `OpusTags` y `packets` tramas CELT de
+/// 20 ms con contenido al azar (el decodificador acepta cualquier byte), con la ultima pagina
+/// marcando el final. Se pasa a la pagina en hexadecimal.
+fn ogg_opus_hex(packets: usize, seed: u32) -> String {
+    fn crc(d: &[u8]) -> u32 {
+        let mut c = 0u32;
+        for &b in d {
+            c ^= u32::from(b) << 24;
+            for _ in 0..8 {
+                c = if c & 0x8000_0000 != 0 { (c << 1) ^ 0x04C1_1DB7 } else { c << 1 };
+            }
+        }
+        c
+    }
+    fn page(out: &mut Vec<u8>, seq: u32, flags: u8, granule: i64, p: &[u8]) {
+        let start = out.len();
+        out.extend_from_slice(b"OggS\0");
+        out.push(flags);
+        out.extend_from_slice(&granule.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&seq.to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        out.push(1);
+        out.push(p.len() as u8);
+        out.extend_from_slice(p);
+        let c = crc(&out[start..]);
+        out[start + 22..start + 26].copy_from_slice(&c.to_le_bytes());
+    }
+    let mut f = Vec::new();
+    let mut head = b"OpusHead\x01\x01".to_vec();
+    head.extend_from_slice(&312u16.to_le_bytes());
+    head.extend_from_slice(&48_000u32.to_le_bytes());
+    head.extend_from_slice(&[0, 0, 0]);
+    page(&mut f, 0, 2, 0, &head);
+    page(&mut f, 1, 0, 0, b"OpusTags\0\0\0\0\0\0\0\0");
+    let mut s = seed;
+    for i in 0..packets {
+        let mut p = vec![0xF8u8];
+        for _ in 0..80 {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            p.push(s as u8);
+        }
+        let last = i + 1 == packets;
+        page(&mut f, i as u32 + 2, if last { 4 } else { 0 }, (i as i64 + 1) * 960, &p);
+    }
+    f.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+const HEX_JS: &str =
+    "function hex(h) { const b = new Uint8Array(h.length / 2); for (let i = 0; i < b.length; i++) b[i] = parseInt(h.substr(2 * i, 2), 16); return b.buffer; }";
+
+/// `decodeAudioData` de Opus en Ogg: por pasos de trabajo acotado (varias tareas), sin el pre-skip,
+/// remuestreado a la frecuencia del contexto; un archivo roto da EncodingError.
+#[test]
+fn compressed_audio_decodes_by_steps() {
+    let (mut w, sh) = window();
+    let packets = 500;
+    js(
+        &mut w,
+        &format!(
+            "{HEX_JS} var out = {{}};
+             new OfflineAudioContext(1, 128, 44100).decodeAudioData(hex('{}'))
+               .then(b => {{ const d = b.getChannelData(0); let peak = 0; for (const v of d) peak = Math.max(peak, Math.abs(v));
+                             out.ok = b.numberOfChannels + ' ' + b.sampleRate + ' ' + b.length + ' ' + (peak > 0.001); }}, e => {{ out.ok = e.name; }});
+             new OfflineAudioContext(1, 128, 44100).decodeAudioData(hex('{}'))
+               .then(b => {{ out.bad = 'decodificado'; }}, e => {{ out.bad = e.name; }}); 0",
+            ogg_opus_hex(packets, 1),
+            &ogg_opus_hex(3, 2)[..120],
+        ),
+    );
+    let mut tasks = 0;
+    while js(&mut w, "out.ok === undefined || out.bad === undefined") == "true" {
+        if w.run_tasks(1) == 0 {
+            let t = w.next_wakeup().expect("algo pendiente");
+            sh.now.set(t.max(sh.now.get()));
+        }
+        tasks += 1;
+        assert!(tasks < 10_000);
+    }
+    let frames = (packets * 960 - 312) as f64 * 44_100.0 / 48_000.0;
+    let got = js(&mut w, "out.ok");
+    let parts: Vec<&str> = got.split(' ').collect();
+    assert_eq!((parts[0], parts[1], parts[3]), ("1", "44100", "true"), "{got}");
+    let len: f64 = parts[2].parse().unwrap();
+    assert!((len - frames).abs() <= 1.0, "{len} tramas, no {frames}");
+    assert_eq!(js(&mut w, "out.bad"), "EncodingError");
+    // 480 000 muestras en pasos de `DECODE_PACKET_WORK`, y luego el remuestreo.
+    let steps = packets * 960 / rsm_webapi_audio::audio::DECODE_PACKET_WORK;
+    assert!(steps >= 3 && tasks > steps, "{tasks} tareas para {steps} pasos");
+}
+
+/// Las decodificaciones de audio comprimido cuentan en `MAX_DECODE_JOBS` y en la memoria: muchas a
+/// la vez acaban todas, y una cuyo resultado no cabe da EncodingError.
+#[test]
+fn compressed_decodes_are_limited() {
+    let (mut w, sh) = window();
+    let n = rsm_webapi_audio::audio::MAX_DECODE_JOBS + 3;
+    js(
+        &mut w,
+        &format!(
+            "{HEX_JS} var c = new OfflineAudioContext(1, 128, 48000), done = [], file = '{}';
+             for (let i = 0; i < {n}; i++) c.decodeAudioData(hex(file)).then(b => done.push(b.length), e => done.push(e.name));
+             0",
+            ogg_opus_hex(100, 3)
+        ),
+    );
+    run_until(&mut w, &sh, &format!("done.length === {n}"));
+    assert_eq!(js(&mut w, "done.join()"), vec![(100 * 960 - 312).to_string(); n].join(","));
+    // Sin memoria para lo decodificado: error, sin quedarse colgada.
+    js(
+        &mut w,
+        &format!(
+            "var c2 = new OfflineAudioContext(1, 128, 48000), r = null;
+             try {{ for (let i = 0; i < 100000; i++) c2.createDelay(1); }} catch (e) {{}}
+             c2.decodeAudioData(hex('{}')).then(b => {{ r = 'ok'; }}, e => {{ r = e.name; }}); 0",
+            ogg_opus_hex(2000, 4)
+        ),
+    );
+    run_until(&mut w, &sh, "r !== null");
+    assert_eq!(js(&mut w, "r"), "EncodingError");
+}
+
+/// Lo que va decodificado de audio comprimido cuenta en la memoria propia de la pagina mientras
+/// se decodifica (no solo al acabar), y como mucho `MAX_DECODE_JOBS` decodificaciones van a la vez.
+#[test]
+fn compressed_decoding_counts_while_it_runs() {
+    // Lineas de retardo de 0,1 s que caben con la pagina vacia, y con una decodificacion a medias.
+    let delays = |decoding: bool| {
+        let (mut w, sh) = window();
+        js(
+            &mut w,
+            &format!(
+                "{HEX_JS} var c = new OfflineAudioContext(1, 128, 48000), r = null;
+                 if ({decoding}) c.decodeAudioData(hex('{}')).then(() => {{ r = 'ok'; }}, e => {{ r = e.name; }}); 0",
+                ogg_opus_hex(2000, 5)
+            ),
+        );
+        if decoding {
+            // Unos pasos: lleva decodificadas cientos de miles de muestras, sin acabar.
+            for _ in 0..4 {
+                if w.run_tasks(1) == 0 {
+                    let t = w.next_wakeup().expect("algo pendiente");
+                    sh.now.set(t.max(sh.now.get()));
+                }
+            }
+            assert_eq!(js(&mut w, "r"), "null");
+        }
+        js(&mut w, "let k = 0; try { for (;;) { c.createDelay(0.1); k++; } } catch (e) {} k").parse::<usize>().unwrap()
+    };
+    let (free, busy) = (delays(false), delays(true));
+    // Lo decodificado (mas de 512 KiB tras un paso) no deja crear unas cuantas.
+    assert!(busy + 5 < free, "{busy} con la decodificacion, {free} sin ella");
+
+    // Una mas que `MAX_DECODE_JOBS`: la ultima espera a que acabe otra.
+    let (mut w, sh) = window();
+    let n = rsm_webapi_audio::audio::MAX_DECODE_JOBS + 1;
+    js(
+        &mut w,
+        &format!(
+            "{HEX_JS} var c = new OfflineAudioContext(1, 128, 48000), done = [], file = '{}';
+             for (let i = 0; i < {n}; i++) c.decodeAudioData(hex(file)).then(() => done.push(i));
+             0",
+            ogg_opus_hex(600, 6)
+        ),
+    );
+    let mut at = Vec::new();
+    for task in 0..100_000 {
+        if w.run_tasks(1) == 0 {
+            let t = w.next_wakeup().expect("algo pendiente");
+            sh.now.set(t.max(sh.now.get()));
+            continue;
+        }
+        let k: usize = js(&mut w, "done.length").parse().unwrap();
+        while at.len() < k {
+            at.push(task);
+        }
+        if k == n {
+            break;
+        }
+    }
+    // 576 000 muestras: cuatro pasos de decodificacion cada una, mas los del remuestreo.
+    let steps = 600 * 960 / rsm_webapi_audio::audio::DECODE_PACKET_WORK;
+    assert!(at[n - 1] - at[n - 2] >= steps, "{at:?} ({steps} pasos)");
+}

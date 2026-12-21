@@ -7,8 +7,8 @@
 //! Un reproductor de Media Source Extensions no descarga nada: [`run_mse`] le pasa lo que la
 //! pagina anade a sus `SourceBuffer`, ya demultiplexado por el renderer.
 
-use super::broker;
 use super::media::{Inner, Player, Process, Want, lock};
+use crate::host::broker;
 use crate::media::Shm;
 use rsm_media::mime::Container;
 use rsm_media::shared::{CONTROL_LEN, ring_len};

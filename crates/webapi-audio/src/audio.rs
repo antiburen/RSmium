@@ -91,6 +91,9 @@ pub const MAX_CLOSED: usize = 8;
 pub const MAX_DECODE_JOBS: usize = 4;
 /// Trabajo (muestras de entrada miradas) de un paso de remuestreo de `decodeAudioData`.
 pub const DECODE_STEP_WORK: usize = 1 << 20;
+/// Trabajo de un paso de decodificacion de audio comprimido: muestras decodificadas (de todos los
+/// canales) mas bytes leidos del contenedor. Unos 10 ms con Opus estereo (1,4 s de audio).
+pub const DECODE_PACKET_WORK: usize = 1 << 17;
 /// Elementos de las listas que llegan de `audio.js` (canales, coeficientes, frecuencias).
 const MAX_LIST: usize = 1 << 16;
 
@@ -158,8 +161,10 @@ struct State {
     closed: std::collections::VecDeque<(u32, Ctx)>,
     /// Tamano de `bufs` a partir del cual se limpia.
     bufs_mark: usize,
-    /// Decodificaciones en curso.
+    /// Decodificaciones en curso: remuestreo de lo ya decodificado.
     jobs: HashMap<u32, Job>,
+    /// Y audio comprimido que se esta decodificando (despues pasa a `jobs`).
+    decoding: HashMap<u32, crate::decode::Compressed>,
     next_job: u32,
 }
 
@@ -182,7 +187,7 @@ impl State {
         }
         // Cada grafo lleva su cuenta al dia: esto cuesta lo que hayan cambiado.
         let graphs: usize = self.ctxs.values_mut().chain(self.closed.iter_mut().map(|(_, c)| c)).map(|c| c.graph.native_bytes()).sum();
-        graphs + self.jobs.values().map(|j| j.data.bytes()).sum::<usize>()
+        graphs + self.jobs.values().map(|j| j.data.bytes()).sum::<usize>() + self.decoding.values().map(|d| d.bytes()).sum::<usize>()
     }
 
     /// Error si `more` bytes no caben en `MAX_NATIVE_BYTES`.
@@ -289,9 +294,26 @@ fn decodable(len: usize) -> bool {
     len <= MAX_DECODE_BYTES
 }
 
-/// Lo que decodifica `decodeAudioData` (WAV), si el archivo no pasa de `MAX_DECODE_BYTES`.
+/// Lo que decodifica `decodeAudioData` de una vez (WAV), si el archivo no pasa de
+/// `MAX_DECODE_BYTES`.
 fn decode_input(bytes: &[u8]) -> Option<rsm_webaudio::AudioData> {
     Some(bytes).filter(|b| decodable(b.len())).and_then(rsm_webaudio::wav::decode)
+}
+
+/// Prepara el remuestreo de lo decodificado como la decodificacion `id`: [numero, frecuencia,
+/// tramas, canales], o None si el resultado no cabe.
+fn prepare(st: &RefCell<State>, id: u32, d: rsm_webaudio::AudioData, rate: f32) -> Option<[f64; 4]> {
+    let resampler = (rate.is_finite() && rate > 0.0 && rate != d.sample_rate).then(|| rsm_webaudio::Resampler::new(d.sample_rate, rate, d.frames())).flatten();
+    let frames = resampler.map_or(d.frames(), |r| r.out_len());
+    let nch = d.channels.len();
+    // La salida no pasa de lo que admite una `AudioBuffer`; la copia decodificada cuenta.
+    let native = st.borrow_mut().native();
+    if !decode_fits(frames, nch, d.bytes(), native) {
+        return None;
+    }
+    let out_rate = if resampler.is_some() { rate } else { d.sample_rate };
+    st.borrow_mut().jobs.insert(id, Job { data: d, resampler, frames, pos: 0 });
+    Some([f64::from(id), f64::from(out_rate), frames as f64, nch as f64])
 }
 
 /// Si cabe una decodificacion de `frames` tramas y `nch` canales cuya copia decodificada ocupa
@@ -377,6 +399,29 @@ fn kind_of(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> Res<Option<NodeKind>> {
 
 /// Como `with`, para lo que puede reservar memoria (crear nodos, tablas, eventos, calcular): el
 /// grafo puede crecer lo que quede hasta `MAX_NATIVE_BYTES`, y nada fuera de aqui.
+impl Ctx {
+    fn new(rate: f32, channels: u32, live: bool) -> Ctx {
+        let mut graph = Graph::new(rate, channels);
+        // Solo crece dentro de `with_room`.
+        graph.set_headroom(0);
+        Ctx {
+            graph,
+            channels,
+            live,
+            out: None,
+            running: false,
+            base_ms: 0.0,
+            base_frames: 0,
+            scratch: Vec::new(),
+            ended: Vec::new(),
+            device_start: None,
+            dropped: 0,
+            device_played: None,
+        }
+    }
+}
+
+/// `f` con el contexto `id` y, solo mientras dura, margen para crecer hasta `MAX_NATIVE_BYTES`.
 fn with_room<R>(st: &RefCell<State>, id: Value, f: impl FnOnce(&mut Ctx) -> R) -> Option<R> {
     let id = u(id);
     let mut s = st.borrow_mut();
@@ -465,26 +510,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                 let live = rt.to_boolean(c.arg(2));
                 s.next = s.next.wrapping_add(1).max(1);
                 let id = s.next;
-                let mut graph = Graph::new(rate, channels);
-                // Solo crece dentro de `with_room`.
-                graph.set_headroom(0);
-                s.ctxs.insert(
-                    id,
-                    Ctx {
-                        graph,
-                        channels,
-                        live,
-                        out: None,
-                        running: false,
-                        base_ms: 0.0,
-                        base_frames: 0,
-                        scratch: Vec::new(),
-                        ended: Vec::new(),
-                        device_start: None,
-                        dropped: 0,
-                        device_played: None,
-                    },
-                );
+                s.ctxs.insert(id, Ctx::new(rate, channels, live));
                 Ok(Value::number(f64::from(id)))
             }),
         ),
@@ -955,32 +981,75 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             2,
             Box::new(|_, rt, c, st| {
                 // Decodifica (WAV) y prepara el remuestreo, que se hace por pasos con `decodestep`.
-                // Devuelve [numero, frecuencia, tramas, canales], -1 si hay que esperar turno o
-                // null si no se puede decodificar.
-                if st.borrow().jobs.len() >= MAX_DECODE_JOBS {
-                    return Ok(Value::number(-1.0));
+                // Devuelve [numero, frecuencia, tramas, canales], [numero] si es audio comprimido
+                // (se decodifica por pasos con `decodemore`), -1 si hay que esperar turno o null si
+                // no se puede decodificar.
+                {
+                    let s = st.borrow();
+                    if s.jobs.len() + s.decoding.len() >= MAX_DECODE_JOBS {
+                        return Ok(Value::number(-1.0));
+                    }
                 }
-                let Some(d) = rt.buffer_bytes(c.arg(0)).and_then(decode_input) else {
+                let Some(bytes) = rt.buffer_bytes(c.arg(0)).filter(|b| decodable(b.len())) else {
                     return Ok(Value::NULL);
                 };
-                let rate = num(c.arg(1)) as f32;
-                let resampler =
-                    (rate.is_finite() && rate > 0.0 && rate != d.sample_rate).then(|| rsm_webaudio::Resampler::new(d.sample_rate, rate, d.frames())).flatten();
-                let frames = resampler.map_or(d.frames(), |r| r.out_len());
-                let nch = d.channels.len();
-                // La salida no pasa de lo que admite una `AudioBuffer`; la copia decodificada cuenta.
-                let native = st.borrow_mut().native();
-                if !decode_fits(frames, nch, d.bytes(), native) {
-                    return Ok(Value::NULL);
-                }
-                let out_rate = if resampler.is_some() { rate } else { d.sample_rate };
-                let mut s = st.borrow_mut();
-                s.next_job = s.next_job.wrapping_add(1).max(1);
-                let id = s.next_job;
-                s.jobs.insert(id, Job { data: d, resampler, frames, pos: 0 });
-                drop(s);
-                let v = [f64::from(id), f64::from(out_rate), frames as f64, nch as f64].map(Value::number);
+                let wav = decode_input(bytes);
+                let compressed = if wav.is_none() { crate::decode::Compressed::open(bytes) } else { None };
+                let id = {
+                    let mut s = st.borrow_mut();
+                    // Un numero que no use otra decodificacion (el contador da la vuelta).
+                    loop {
+                        s.next_job = s.next_job.wrapping_add(1).max(1);
+                        if !s.jobs.contains_key(&s.next_job) && !s.decoding.contains_key(&s.next_job) {
+                            break s.next_job;
+                        }
+                    }
+                };
+                let v: Vec<Value> = match (wav, compressed) {
+                    (Some(d), _) => match prepare(st, id, d, num(c.arg(1)) as f32) {
+                        Some(v) => v.map(Value::number).to_vec(),
+                        None => return Ok(Value::NULL),
+                    },
+                    (None, Some(cmp)) => {
+                        // Aun no ocupa nada: la memoria se cuenta en cada paso.
+                        st.borrow_mut().decoding.insert(id, cmp);
+                        vec![Value::number(f64::from(id))]
+                    }
+                    (None, None) => return Ok(Value::NULL),
+                };
                 Ok(rt.array(&v)?)
+            }),
+        ),
+        (
+            "decodemore",
+            3,
+            Box::new(|_, rt, c, st| {
+                // Un paso de la decodificacion de audio comprimido `id` (con sus mismos bytes):
+                // false si queda, null si no se puede, o al acabar lo que daria `decode`.
+                let id = u(c.arg(0));
+                let room = MAX_NATIVE_BYTES.saturating_sub(st.borrow_mut().native());
+                let step = {
+                    let mut s = st.borrow_mut();
+                    let Some(job) = s.decoding.get_mut(&id) else { return Ok(Value::NULL) };
+                    match rt.buffer_bytes(c.arg(1)) {
+                        Some(bytes) => job.step(bytes, DECODE_PACKET_WORK, room),
+                        None => crate::decode::Step::Failed,
+                    }
+                };
+                match step {
+                    crate::decode::Step::More => Ok(Value::boolean(false)),
+                    crate::decode::Step::Failed => {
+                        st.borrow_mut().decoding.remove(&id);
+                        Ok(Value::NULL)
+                    }
+                    crate::decode::Step::Done => {
+                        let Some(job) = st.borrow_mut().decoding.remove(&id) else { return Ok(Value::NULL) };
+                        match prepare(st, id, job.finish(), num(c.arg(2)) as f32) {
+                            Some(v) => Ok(rt.array(&v.map(Value::number))?),
+                            None => Ok(Value::NULL),
+                        }
+                    }
+                }
             }),
         ),
         (
@@ -1026,7 +1095,9 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             "decodedrop",
             1,
             Box::new(|_, _, c, st| {
-                st.borrow_mut().jobs.remove(&u(c.arg(0)));
+                let mut s = st.borrow_mut();
+                s.jobs.remove(&u(c.arg(0)));
+                s.decoding.remove(&u(c.arg(0)));
                 Ok(Value::UNDEFINED)
             }),
         ),
@@ -1100,6 +1171,20 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un contexto solo tiene margen para crecer dentro de `with_room`: nuevo, no; dentro, lo que
+    /// queda hasta `MAX_NATIVE_BYTES`; al salir, otra vez nada.
+    #[test]
+    fn graphs_have_headroom_only_inside_with_room() {
+        let st = RefCell::new(State::default());
+        let c = Ctx::new(48_000.0, 2, false);
+        assert_eq!(c.graph.headroom(), 0);
+        st.borrow_mut().ctxs.insert(1, c);
+        let used = st.borrow_mut().native();
+        let inside = with_room(&st, Value::number(1.0), |c| c.graph.headroom());
+        assert_eq!(inside, Some(MAX_NATIVE_BYTES - used));
+        assert_eq!(st.borrow().ctxs[&1].graph.headroom(), 0);
+    }
 
     /// La tabla de copias olvida las entradas de copias ya sueltas cuando dobla, y conserva las
     /// que aun usa algun nodo.

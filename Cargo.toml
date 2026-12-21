@@ -18,6 +18,7 @@ rsm-renderer = { path = "crates/renderer" }
 rsm-profile = { path = "crates/profile" }
 rsm-host = { path = "crates/host" }
 rsm-codec = { path = "crates/codec" }
+rsm-codecs = { path = "crates/codecs" }
 rsm-url = { path = "crates/url" }
 rsm-encoding = { path = "crates/encoding" }
 rsm-net = { path = "crates/net" }

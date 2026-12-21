@@ -318,6 +318,11 @@ impl Graph {
         self.headroom = bytes;
     }
 
+    /// Bytes que aun puede crecer.
+    pub fn headroom(&self) -> usize {
+        self.headroom
+    }
+
     /// Gasta `bytes` del margen si caben.
     fn take(&mut self, bytes: usize) -> bool {
         let ok = bytes <= self.headroom;

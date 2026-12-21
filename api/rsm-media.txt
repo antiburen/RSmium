@@ -103,6 +103,9 @@ Parser:: fn next(&mut self, init: Option<&Init>) -> Res<Option<Item>>
 Parser:: fn pending(&self) -> usize
 Parser:: fn push(&mut self, data: &[u8])
 Parser:: fn reset(&mut self)
+Reader:: fn next(&mut self, data: &[u8]) -> Event
+Reader:: fn open(data: &[u8], accept: impl Fn(&[u8]) -> bool) -> Option<Reader>
+Reader:: fn position(&self) -> usize
 Refusal:: fn message(self) -> &'static str
 Refusal:: fn name(self) -> &'static str
 Resampler:: fn process(&mut self, input: &[f32], rate: f64, out: &mut Vec<f32>, max_out: usize) -> usize
@@ -408,6 +411,7 @@ impl Init
 impl LocalBytes
 impl Matrix
 impl Parser
+impl Reader
 impl Refusal
 impl Resampler
 impl Scaler
@@ -453,6 +457,7 @@ mod hevc::ps
 mod mime
 mod mime::codec
 mod mp3
+mod ogg
 mod ranges
 mod scale
 mod shared
@@ -468,6 +473,23 @@ mp3: const MAX_FRAMES: usize
 mp3: const MAX_SYNC_SEARCH: usize
 mp3: fn probe(data: &[u8]) -> Option<Info>
 mp3: struct Info
+ogg: Event::End
+ogg: Event::Packet(Packet)
+ogg: Event::Progress
+ogg: Event::TooLarge
+ogg: Packet.data: Vec<u8>
+ogg: Packet.eos: bool
+ogg: Packet.granule: Option<i64>
+ogg: const BOS: u8
+ogg: const CONTINUED: u8
+ogg: const EOS: u8
+ogg: const MAX_PACKET: usize
+ogg: const MAX_STREAMS: usize
+ogg: enum Event
+ogg: fn page_crc(page: &[u8]) -> u32
+ogg: fn write_page(out: &mut Vec<u8>, serial: u32, seq: u32, flags: u8, granule: i64, packet: &[u8])
+ogg: struct Packet
+ogg: struct Reader
 ranges: struct TimeRanges(Vec<(f64, f64)>)
 scale: Placement.clip: (i32, i32, i32, i32)
 scale: Placement.dest: (i32, i32, i32, i32)
