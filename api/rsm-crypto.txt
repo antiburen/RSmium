@@ -20,6 +20,7 @@ ChaCha20Poly1305:: fn seal(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8])
 EcCurve:: const fn size(self) -> usize
 EcdhKey:: fn agree(&self, peer: &[u8]) -> Option<Vec<u8>>
 EcdhKey:: fn curve(&self) -> EcCurve
+EcdhKey:: fn from_private(curve: EcCurve, d: &[u8]) -> Option<EcdhKey>
 EcdhKey:: fn generate(curve: EcCurve) -> Result<EcdhKey, Error>
 EcdhKey:: fn public(&self) -> Vec<u8>
 Error:: fn dom_name(&self) -> Option<&'static str>
@@ -174,6 +175,7 @@ der: fn wrap(tag: u8, body: &[u8]) -> Vec<u8>
 der: struct Reader<'a>
 enum Error
 enum Hash
+fn ct_eq(a: &[u8], b: &[u8]) -> bool
 fn wipe(buf: &mut [u8])
 hmac: const MAX_HMAC_BITS: u32
 hmac: const MAX_PBKDF2_BYTES: usize

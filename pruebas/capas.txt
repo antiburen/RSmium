@@ -23,7 +23,6 @@ crate rsm-xtask      0
 crate rsm-css-syntax 0
 
 # Capa 1: red, analizadores y decodificadores.
-crate rsm-net        1  rsm-sys rsm-codec rsm-url dev:rsm-net
 crate rsm-html       1  rsm-dom rsm-encoding dev:rsm-html
 crate rsm-selectors  1  rsm-css-syntax rsm-dom
 crate rsm-css-values 1  rsm-css-syntax
@@ -38,13 +37,15 @@ crate rsm-mediaproc  1  rsm-sys rsm-media rsm-protocol
 crate rsm-profile    1  rsm-sys rsm-url rsm-protocol
 crate rsm-js-syntax  1  rsm-js-base
 
-# Capa 2: cascada, pintura y compilador de JS.
+# Capa 2: cascada, pintura, compilador de JS y TLS.
+crate rsm-tls        2  rsm-crypto dev:rsm-sys
 crate rsm-gpuproc    2  rsm-sys rsm-media rsm-protocol rsm-webgl rsm-webgl-gpu
 crate rsm-css        2  rsm-css-syntax rsm-selectors rsm-css-values rsm-dom
 crate rsm-gfx        2  rsm-text
 crate rsm-js-compiler 2 rsm-js-base rsm-js-syntax
 
 # Capa 3: layout, maquina virtual de JS y contratos de la API web con el integrador.
+crate rsm-net        3  rsm-sys rsm-codec rsm-url dev:rsm-net
 crate rsm-layout     3  rsm-dom rsm-css rsm-text
 crate rsm-js         3  rsm-js-base rsm-js-syntax rsm-js-compiler dev:rsm-sys
 crate rsm-webapi-host 3 rsm-url rsm-dom rsm-css rsm-webgl

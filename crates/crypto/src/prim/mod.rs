@@ -149,6 +149,15 @@ impl EcdhKey {
         Ok(EcdhKey { curve, key: sys::ec_generate(curve.sys()).map_err(op_err)? })
     }
 
+    /// Clave a partir de un escalar dado, big-endian del tamano de la curva (pruebas con vectores,
+    /// como los de RFC 8448). `None` si no es un escalar valido.
+    pub fn from_private(curve: EcCurve, d: &[u8]) -> Option<EcdhKey> {
+        if d.len() != curve.size() {
+            return None;
+        }
+        Some(EcdhKey { curve, key: sys::ec_public_from_private(curve.sys(), d).ok()? })
+    }
+
     pub fn curve(&self) -> EcCurve {
         self.curve
     }

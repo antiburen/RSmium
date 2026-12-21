@@ -16,6 +16,8 @@ Chromium is a reference for architecture and behavior, never a dependency.
      Decoding Process Specification, Copyright 2018 The Alliance for Open Media; licenses at aomedia.org/license,
      royalty-free patent license): default probabilities, quantizers and filter kernels, each with its section and
      the notice in the file header.
+   - `crates/tls/src/rfc8448.rs` (test data only): handshake traces from RFC 8448 (Copyright (c) 2019 IETF Trust and the
+     document authors, under the IETF Trust Legal Provisions; notice in the file header).
    The VP9 tables come from its specification document (each one names its section).
 2. **Cryptography only in `rsm-crypto` and `rsm-tls`.** Our own cryptography lives only in those two crates, in safe
    Rust; it passes the RFC, NIST and Wycheproof vectors and is constant-time wherever it touches secrets (no branches or

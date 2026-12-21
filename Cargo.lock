@@ -311,6 +311,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsm-tls"
+version = "0.1.0"
+dependencies = [
+ "rsm-crypto",
+ "rsm-sys",
+]
+
+[[package]]
 name = "rsm-url"
 version = "0.1.0"
 

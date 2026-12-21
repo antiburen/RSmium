@@ -138,7 +138,7 @@ impl Drop for Secret {
 }
 
 /// Compara en tiempo constante (respecto al contenido) dos cadenas de la misma longitud.
-pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
