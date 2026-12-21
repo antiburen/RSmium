@@ -11,7 +11,7 @@ medios consigue crear de verdad al arrancar. En un Windows 11 con las extensione
 | MP4 | H.264, AAC, MP3 |
 | WebM | VP8, VP9, Opus: solo si el usuario activa «Permitir vídeo WebM/VP9 con un aislamiento menor» (apagado por defecto) |
 | Sueltos | MP3, AAC (ADTS), WAV, FLAC |
-| Solo con GPU | HEVC (`hvc1`/`hev1`, Main; Main 10 sin probar con un vídeo real) en MP4: decodificado por DXVA en el proceso de GPU con un analizador propio (`rsm-media::hevc`); nunca por software. `canPlayType` lo anuncia solo si el proceso de GPU lo decodifica, y no en incógnito ni en Media Source Extensions |
+| Solo con GPU | HEVC (`hvc1`/`hev1`, Main; Main 10 sin probar con un vídeo real) en MP4: decodificado por DXVA en el proceso de GPU con un analizador propio (`rsm-media::hevc`); nunca por software. `canPlayType` y `MediaSource.isTypeSupported` lo anuncian solo si el proceso de GPU lo decodifica, y no en incógnito |
 | No | AV1, Vorbis, Ogg, HLS, DASH |
 
 Aislamiento del proceso que decodifica, comprobado con un hijo real tras decodificar un vídeo: sin red (tampoco loopback), sin
@@ -73,17 +73,20 @@ demultiplexa lo que se añade con un analizador propio de MP4 fragmentado (`rsm-
 entero), decide qué muestras quedan (marcas de tiempo, `timestampOffset`, ventana de añadido, sustitución de lo que había en el
 tramo, `remove`, expulsión por cuota de 150 MB con vídeo y 12 MB solo audio, `QuotaExceededError`) y calcula `buffered`; al
 proceso de medios solo le pasa las muestras, que este guarda y entrega a los mismos decodificadores de Windows creados a partir
-de `avcC` y AudioSpecificConfig. `MediaSource.isTypeSupported` responde según eso: `true` para MP4 con H.264 y AAC si el sistema
-los decodifica, `false` para WebM, VP9, HEVC, AV1, Opus o E-AC-3 (así YouTube elige H.264 y AAC), y `false` sin `codecs`
-(`video/mp4` a secas, como Chrome). `navigator.mediaCapabilities` (`decodingInfo`, `encodingInfo`) responde lo mismo que
+de `avcC` y AudioSpecificConfig; HEVC (`hvcC`) va siempre al proceso de GPU, con sus VPS/SPS/PPS. `MediaSource.isTypeSupported`
+responde según eso: `true` para MP4 con H.264 y AAC si el sistema los decodifica, y con HEVC (`hvc1`/`hev1`) solo si lo
+decodifica el proceso de GPU (lo mismo que `canPlayType`); `false` para WebM, VP9, AV1, Opus o E-AC-3 (así YouTube elige H.264 y AAC), y `false` sin `codecs`
+(`video/mp4` a secas, como Chrome). `navigator.mediaCapabilities` (`decodingInfo`, `encodingInfo`; también en los workers,
+con los formatos que tenía la página al crear el primero) responde lo mismo que
 `canPlayType` («probably») para `file` y que `isTypeSupported` para `media-source`, con la validación y los mensajes de
-Chrome; `powerEfficient` solo para H.264 y HEVC hasta 4K; `webrtc` no se admite (no hay WebRTC). HEVC: `canPlayType` dice
-«probably» (archivos, por el proceso de GPU) y MSE `false` (el analizador de MP4 fragmentado solo conoce `avcC`). Probado con dos pruebas
+Chrome; `powerEfficient` solo para H.264 y HEVC hasta 4K; `webrtc` no se admite (no hay WebRTC). HEVC por MSE: el analizador y
+la entrega al proceso de GPU tienen pruebas propias; la prueba extremo a extremo (fragmento generado con el codificador HEVC de
+hardware) se omite en equipos sin ese codificador. Probado con dos pruebas
 extremo a extremo (vídeo y audio juntos y en dos `SourceBuffer`, a trozos que parten las cajas, salto, `remove`, volver a
 añadir, `endOfStream`, la imagen en pantalla y el audio en el sumidero) y en www.youtube.com: tras rechazar las cookies, «Big
 Buck Bunny 60fps 4K» se reproduce con imagen y sonido (al sumidero nulo) y avanza al ritmo del reloj; en la consola solo hay
 avisos propios de YouTube (`Polymer::Attributes: couldn't decode Array as JSON`). Limitaciones:
-- Solo MP4 fragmentado con H.264 (`avc1`/`avc3`) y AAC. Nada de WebM en MSE, ni contenido cifrado (EME), ni `ManagedMediaSource`
+- Solo MP4 fragmentado con H.264 (`avc1`/`avc3`), HEVC (`hvc1`/`hev1`, solo con el proceso de GPU) y AAC. Nada de WebM en MSE, ni contenido cifrado (EME), ni `ManagedMediaSource`
   ni `MediaSource` en workers (`canConstructInDedicatedWorker` es `false`).
 - Si el audio añadido va por delante del vídeo, el reloj se para al acabarse la imagen (`waiting`), como en Chrome, y
   sigue cuando llega el resto.
@@ -140,5 +143,9 @@ No soportado o pendiente:
 - Un archivo puede atascar para siempre el analizador de Windows: a los 10 s sin avanzar (sin contar la red) el elemento recibe
   `error`, y ese hilo queda ocupado hasta que el proceso de medios termina.
 - Hasta que termina la comprobación de formatos (unas décimas al arrancar), `canPlayType` supone H.264, AAC, MP3 y WAV.
+- El proceso de medios de cada renderer nace con su primer vídeo o audio, a la vez que la descarga de los primeros bytes (o al
+  adjuntar un `MediaSource`): crearlo cuesta de 20 ms a 2 s con el equipo cargado y así no se suma. Medido en las pruebas: de
+  los primeros bytes a los metadatos, 50-120 ms. Se adivina el perfil (el de WebM solo si la página dice `webm`); si no se usa, se
+  cierra a los 10 s como cualquiera sin reproductores.
 - La latencia de salida (unos 120 ms en cola) no se descuenta más allá de lo que informa WASAPI, y la sincronía no se ha medido
   con un dispositivo real: las pruebas usan un sumidero nulo.

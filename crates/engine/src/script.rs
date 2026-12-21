@@ -280,6 +280,8 @@ struct Threads {
     waker: host::Waker,
     kit: Option<std::sync::Arc<crate::canvas2d::CanvasKit>>,
     gl: Option<std::sync::Arc<dyn host::ThreadWebGl>>,
+    /// Lo que decodifica el sistema, como lo tenia la pagina al crear el primer worker.
+    formats: rsm_media::mime::Formats,
 }
 
 impl w::ThreadServices for Threads {
@@ -312,6 +314,9 @@ impl w::ThreadServices for Threads {
     }
     fn webgl2_enabled(&self) -> bool {
         self.gl.as_ref().is_some_and(|g| g.webgl2_enabled())
+    }
+    fn can_play_type(&self, mime: &str) -> &'static str {
+        self.formats.can_play_type(mime)
     }
 }
 
@@ -917,7 +922,8 @@ impl w::Host for Bridge {
             let crypto = self.services(None, |s| s.thread_crypto())?;
             let kit = self.kit();
             let gl = self.services(None, |s| s.thread_webgl());
-            self.threads = Some(std::sync::Arc::new(Threads { crypto, waker: self.waker.clone(), kit, gl }));
+            let formats = self.view(Default::default(), |v, _| v.shared.media.borrow().formats());
+            self.threads = Some(std::sync::Arc::new(Threads { crypto, waker: self.waker.clone(), kit, gl, formats }));
         }
         self.threads.clone()
     }

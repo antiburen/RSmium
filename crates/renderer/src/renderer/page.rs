@@ -591,7 +591,7 @@ impl e::Host for Bridge<'_> {
                     .into_iter()
                     .take(p::MAX_MSE_TRACKS)
                     .filter(|t| t.config.len() <= p::MAX_MSE_CONFIG)
-                    .map(|t| p::MseTrack { id: t.id, video: t.video, a: t.a.min(1 << 20), b: t.b.min(1 << 20), config: p::Bytes(t.config) })
+                    .map(|t| p::MseTrack { id: t.id, video: t.video, hevc: t.hevc, a: t.a.min(1 << 20), b: t.b.min(1 << 20), config: p::Bytes(t.config) })
                     .collect();
                 self.0.media_mse(player, p::MseOp::Tracks { tracks });
             }

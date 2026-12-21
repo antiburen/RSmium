@@ -373,6 +373,20 @@ impl Inner {
         Ok(p)
     }
 
+    /// Lanza ya, en segundo plano, el proceso de medios que `host` pedira en cuanto sepa que
+    /// reproduce: crear el proceso aislado (de decenas de milisegundos a segundos con el equipo
+    /// cargado) se solapa con la descarga de los primeros bytes o con la espera de las pistas
+    /// de un `MediaSource`. Si al final no se usa, se cierra como cualquiera sin reproductores.
+    pub(crate) fn prewarm(self: &Arc<Self>, host: u32, profile: MediaProfile) {
+        if lock(&self.processes).get(&(host, profile)).is_some_and(|p| !p.dead.load(Ordering::Acquire)) {
+            return;
+        }
+        let inner = self.clone();
+        let _ = std::thread::Builder::new().name("rsm-medios-previo".into()).stack_size(256 << 10).spawn(move || {
+            let _ = inner.process((host, profile));
+        });
+    }
+
     fn process_gone(self: &Arc<Self>, key: (u32, MediaProfile)) {
         let Some(p) = lock(&self.processes).remove(&key) else { return };
         p.dead.store(true, Ordering::Release);
@@ -908,6 +922,7 @@ impl MediaHub {
         // Los datos los da la propia pagina: no hay respuesta de otro origen.
         p.tell(MediaEvent::Origin { opaque: false });
         let i2 = inner.clone();
+        inner.prewarm(host, MediaProfile::Strict);
         let spawned = std::thread::Builder::new().name("rsm-medios-mse".into()).stack_size(512 << 10).spawn(move || {
             if let Err((code, why)) = mediastream::run_mse(&i2, &p, &rx)
                 && !p.closed()

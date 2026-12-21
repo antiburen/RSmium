@@ -337,4 +337,20 @@ mod tests {
         assert!(c.admits(&x, 0));
         const { assert!(MAX_PER_TOP_SITE < MAX_TOTAL && MAX_PER_ORIGIN <= MAX_PER_TOP_SITE) };
     }
+
+    #[test]
+    fn closed_sockets_give_back_every_quota() {
+        // Un sitio que abre y cierra muchas mas conexiones que sus cuotas (desde marcos de
+        // origenes distintos) sigue pudiendo abrir: cerrar descuenta del perfil, del origen y del
+        // sitio de nivel superior.
+        let mut c = Counts::default();
+        for i in 0..MAX_TOTAL * 3 {
+            let s = slot(i % 2 == 0, &format!("wss://{}.marco.test", i % 7), "https://a.test");
+            assert!(c.admits(&s, 0), "la conexion {i}");
+            c.add(&s);
+            c.remove(&s);
+        }
+        assert_eq!(c.total, [0, 0]);
+        assert!(c.per_origin.is_empty() && c.per_top.is_empty(), "sin entradas vacias");
+    }
 }

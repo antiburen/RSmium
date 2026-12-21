@@ -169,7 +169,8 @@ pub(crate) fn supported(cx: &Cx, mime: &str) -> bool {
         .filter(|c| !c.is_empty())
         .collect();
     let ours = |c: &str| {
-        let video = c.starts_with("avc1.") || c.starts_with("avc3.") || c == "avc1" || c == "avc3";
+        // HEVC solo si lo decodifica el proceso de GPU: lo dice `canPlayType` mas abajo.
+        let video = ["avc1", "avc3", "hev1", "hvc1"].iter().any(|v| c == *v || c.strip_prefix(v).is_some_and(|r| r.starts_with('.')));
         // `mp4a` y `mp4a.40` sueltos no dicen que perfil de AAC es: no son un codec valido.
         let audio = matches!(c, "mp4a.40.2" | "mp4a.40.5" | "mp4a.40.29" | "mp4a.67");
         (video && essence == "video/mp4") || audio
@@ -379,8 +380,9 @@ fn take_init(cx: &Cx, d: u64, b: u64, init: Init) -> Result<bool, &'static str> 
 
 fn info_of(id: u32, c: &Codec) -> MseTrackInfo {
     match c {
-        Codec::Avc { config, width, height } => MseTrackInfo { id, video: true, a: *width, b: *height, config: config.clone() },
-        Codec::Aac { config, channels, rate } => MseTrackInfo { id, video: false, a: *rate, b: *channels, config: config.clone() },
+        Codec::Avc { config, width, height } => MseTrackInfo { id, video: true, hevc: false, a: *width, b: *height, config: config.clone() },
+        Codec::Hevc { config, width, height } => MseTrackInfo { id, video: true, hevc: true, a: *width, b: *height, config: config.clone() },
+        Codec::Aac { config, channels, rate } => MseTrackInfo { id, video: false, hevc: false, a: *rate, b: *channels, config: config.clone() },
     }
 }
 

@@ -383,6 +383,7 @@ host: MseSample.size: u32
 host: MseTrackInfo.a: u32
 host: MseTrackInfo.b: u32
 host: MseTrackInfo.config: Vec<u8>
+host: MseTrackInfo.hevc: bool
 host: MseTrackInfo.id: u32
 host: MseTrackInfo.video: bool
 host: NamedBase::Child(u32)
@@ -448,6 +449,7 @@ host: StorageKind::Session
 host: SvgGeometry.bbox: Option<Rect>
 host: SvgGeometry.length: f64
 host: SvgGeometry.point: Option<(f64, f64)>
+host: ThreadServices: fn can_play_type(&self, mime: &str) -> &'static str
 host: ThreadServices: fn canvas_backend(&self) -> Option<Box<dyn crate::CanvasBackend>>
 host: ThreadServices: fn decode_image(&self, bytes: &[u8]) -> Option<crate::Bitmap>
 host: ThreadServices: fn digest(&self, algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>>

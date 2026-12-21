@@ -205,6 +205,7 @@ element: struct Markup
 element: struct Source
 fmp4: Codec::Aac { config: Vec<u8>, channels: u32, rate: u32 }
 fmp4: Codec::Avc { config: Vec<u8>, width: u32, height: u32 }
+fmp4: Codec::Hevc { config: Vec<u8>, width: u32, height: u32 }
 fmp4: Error::Malformed(&'static str)
 fmp4: Error::Unsupported(&'static str)
 fmp4: Frame.dts: i64
@@ -232,6 +233,7 @@ fmp4: enum Error
 fmp4: enum Item
 fmp4: fn avc_parameter_sets(avcc: &[u8]) -> Option<(usize, Vec<Vec<u8>>)>
 fmp4: fn avc_to_annexb(sample: &[u8], length: usize, prefix: &[Vec<u8>], out: &mut Vec<u8>) -> Option<()>
+fmp4: fn hevc_parameter_sets(hvcc: &[u8]) -> Option<(usize, Vec<Vec<u8>>)>
 fmp4: struct Frame
 fmp4: struct Init
 fmp4: struct Parser

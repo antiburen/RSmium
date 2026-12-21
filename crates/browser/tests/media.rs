@@ -78,6 +78,30 @@ fn fragmented_video() -> &'static [u8] {
     V.get_or_init(|| make_with("fragv.mp4", false, true))
 }
 
+/// MP4 fragmentado HEVC con el codificador de hardware (gris como `clip`), o vacio si no hay.
+fn fragmented_hevc() -> &'static [u8] {
+    static V: OnceLock<Vec<u8>> = OnceLock::new();
+    V.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("rsmium-medios-hevc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fragh.mp4");
+        let made = (|| -> std::io::Result<()> {
+            let mut w = MediaWriter::create_fragmented_with_hardware(&path)?;
+            let v = w.add_hevc(W, H, FPS, 300_000)?;
+            let dur = TICKS_PER_SECOND / i64::from(FPS);
+            for f in 0..FPS * SECONDS {
+                let mut frame = vec![luma(f / FPS); (W * H) as usize];
+                frame.resize((W * H * 3 / 2) as usize, 128);
+                w.write(v, &frame, i64::from(f) * dur, dur)?;
+            }
+            w.finish()
+        })();
+        let d = made.ok().and_then(|_| std::fs::read(&path).ok()).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        d
+    })
+}
+
 fn fragmented_audio() -> &'static [u8] {
     static V: OnceLock<Vec<u8>> = OnceLock::new();
     V.get_or_init(|| make_audio("fraga.mp4"))
@@ -193,6 +217,12 @@ fn html(path: &str) -> Option<String> {
             "<video src=/clip.mp4 preload=metadata muted width=320 height=180></video>",
             "await when('loadeddata'); say('DATOS ' + v.readyState + ' ' + v.paused);",
         ),
+        "/mse-vacio" => page(
+            "<video id=v muted width=320 height=180></video>",
+            "const ms = new MediaSource(); v.src = URL.createObjectURL(ms); await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+             ms.addSourceBuffer('video/mp4; codecs=\"avc1.42E01E\"'); say('ABIERTO');",
+        ),
+        "/retenido" => page("<video id=v src=/retenido.mp4 muted width=320 height=180></video>", "await when('loadedmetadata'); say('META ' + v.duration);"),
         "/politica" => page(
             "<video id=v src=/clip.mp4 width=320 height=180></video>",
             "await when('canplaythrough'); try { await v.play(); say('sono'); } catch (e) { say(e.name); } v.muted = true; await v.play(); say('en silencio si');
@@ -248,6 +278,23 @@ fn html(path: &str) -> Option<String> {
              v.pause(); v.currentTime = 2.5; await when('seeked'); say('salto ' + v.currentTime.toFixed(1));
              v.play(); await when('ended'); say('FIN ' + v.ended + ' ' + v.currentTime.toFixed(1));",
         ),
+        // HEVC por MSE: `isTypeSupported` dice lo mismo que lo que de verdad se reproduce.
+        "/msehevc" => page(
+            "<video muted width=320 height=180></video>",
+            "say('LISTO'); await new Promise(r => addEventListener('mousedown', r, { once: true }));
+             const data = await (await fetch('/fragh.mp4')).arrayBuffer();
+             const types = ['hvc1', 'hev1'].map(c => 'video/mp4; codecs=\"' + c + '.1.6.L93.B0\"');
+             say('TIPOS ' + data.byteLength + ' ' + types.map(t => MediaSource.isTypeSupported(t)).join());
+             if (!data.byteLength || !MediaSource.isTypeSupported(types[0])) return;
+             const ms = new MediaSource(); v.src = URL.createObjectURL(ms);
+             await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+             const sb = ms.addSourceBuffer(types[0]);
+             sb.appendBuffer(data); await new Promise(r => sb.addEventListener('updateend', r, { once: true }));
+             ms.endOfStream();
+             if (v.readyState < 2) await when('loadeddata');
+             say('HEVC ' + v.videoWidth + 'x' + v.videoHeight + ' ' + v.duration.toFixed(1) + ' ' + v.buffered.end(0).toFixed(1));
+             v.currentTime = 1.5; await when('seeked'); say('SALTO ' + v.currentTime.toFixed(1));",
+        ),
         "/mse2" => page(
             "<video muted width=320 height=180></video>",
             "const ms = new MediaSource(); v.src = URL.createObjectURL(ms);
@@ -292,6 +339,9 @@ struct Server {
     log: Arc<Mutex<Vec<String>>>,
 }
 
+/// Compuerta de `/retenido.mp4`: el servidor no contesta hasta que vale `true`.
+static RETENIDO: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+
 fn server() -> Server {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
@@ -323,6 +373,8 @@ fn server() -> Server {
                     ("video/mp4", clip().to_vec(), true)
                 } else if path == "/fragv.mp4" {
                     ("video/mp4", fragmented_video().to_vec(), true)
+                } else if path == "/fragh.mp4" {
+                    ("video/mp4", fragmented_hevc().to_vec(), true)
                 } else if path == "/fraga.mp4" {
                     ("audio/mp4", fragmented_audio().to_vec(), true)
                 } else if path == "/frag.mp4" {
@@ -386,6 +438,14 @@ fn server() -> Server {
                     };
                     let _ = s.write_all(&head);
                     return;
+                } else if path == "/retenido.mp4" {
+                    // No responde hasta que la prueba lo suelta (ver `RETENIDO`).
+                    let (m, cv) = &RETENIDO;
+                    let mut open = m.lock().unwrap();
+                    while !*open {
+                        open = cv.wait(open).unwrap();
+                    }
+                    ("video/mp4", clip().to_vec(), true)
                 } else if path == "/sinrango.mp4" {
                     ("video/mp4", clip().to_vec(), false)
                 } else if let Some(n) = path.strip_prefix("/malo-corte-").and_then(|n| n.parse::<usize>().ok()) {
@@ -425,6 +485,11 @@ fn open(path: &str) -> Run {
 }
 
 fn open_with(path: &str, extensions: bool) -> Run {
+    open_site(path, extensions, true)
+}
+
+/// `incognito`: el de la pagina (sus formatos y su proceso de GPU); la red va siempre en memoria.
+fn open_site(path: &str, extensions: bool, incognito: bool) -> Run {
     static FONTS: OnceLock<Arc<FontShare>> = OnceLock::new();
     let server = server();
     let args = |entry: &str| [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect::<Vec<_>>();
@@ -445,7 +510,7 @@ fn open_with(path: &str, extensions: bool) -> Run {
     let url = format!("http://127.0.0.1:{}{path}", server.port);
     let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
     let page =
-        p.create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net, width: 640, height: 400, scale: 1.0, zoom: 1.0, visible: true }).unwrap();
+        p.create_page(PageOptions { key: SiteKey::for_url(&head.url, incognito), net, width: 640, height: 400, scale: 1.0, zoom: 1.0, visible: true }).unwrap();
     let doc = p.load_document(page, &head, String::new(), 1).unwrap();
     p.document_data(page, doc, &body);
     p.document_end(page, doc, None);
@@ -589,6 +654,70 @@ fn stalls_must_be_complete() {
     // Reanudar sin haber avisado de la parada no se perdona.
     let bad = "play,playing,canplay,playing,canplaythrough,pause";
     assert_eq!(without_stalls(bad), bad);
+}
+
+#[test]
+fn media_process_starts_while_the_first_bytes_download() {
+    // El proceso de medios arranca a la vez que la descarga, no despues de los primeros bytes:
+    // aqui el servidor no contesta hasta que el proceso existe.
+    let mut r = open("/retenido");
+    let end = Instant::now() + Duration::from_secs(60);
+    while r.p.media.processes().is_empty() {
+        assert!(Instant::now() < end, "sin proceso de medios mientras se espera la respuesta: {:?}", r.said());
+        r.pump(Duration::from_millis(20));
+    }
+    let (m, cv) = &RETENIDO;
+    *m.lock().unwrap() = true;
+    cv.notify_all();
+    let said = r.until("META");
+    assert!(said.iter().any(|l| l.starts_with("META 3")), "{said:?}");
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+#[test]
+fn media_source_starts_its_process_before_the_first_segment() {
+    // Con Media Source Extensions el proceso arranca al adjuntar, mientras la pagina descarga
+    // los segmentos: aqui no llega ninguno.
+    let mut r = open("/mse-vacio");
+    let said = r.until("ABIERTO");
+    let end = Instant::now() + Duration::from_secs(60);
+    while r.p.media.processes().is_empty() {
+        assert!(Instant::now() < end, "sin proceso de medios para el MediaSource: {said:?} {:?}", r.said());
+        r.pump(Duration::from_millis(20));
+    }
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+#[test]
+fn hevc_through_media_source_when_the_gpu_decodes_it() {
+    // Un fragmento HEVC propio (codificador de hardware) por Media Source Extensions: si el
+    // navegador dice que lo admite, se decodifica en el proceso de GPU y se ve; si no, lo niega
+    // igual que `canPlayType`. Se omite (y lo dice) sin codificador HEVC de hardware.
+    // Fuera de incognito: en incognito el proceso de GPU solo presenta y HEVC no se anuncia.
+    let mut r = open_site("/msehevc", false, false);
+    r.until("LISTO");
+    // Como la aplicacion: cuando el proceso de GPU ya dice que decodifica, los renderers lo saben.
+    let end = Instant::now() + Duration::from_secs(60);
+    while !r.p.gpu.running() && Instant::now() < end {
+        r.pump(Duration::from_millis(20));
+    }
+    r.p.media.refresh_formats();
+    r.click(500, 300);
+    let said = r.until("TIPOS");
+    let line = said.iter().find_map(|l| l.strip_prefix("TIPOS ")).unwrap().to_string();
+    let decodes = r.p.media.formats_for(false).is_some_and(|f| f.can_play_type("video/mp4; codecs=\"hvc1.1.6.L93.B0\"") == "probably");
+    let (bytes, kinds) = line.split_once(' ').unwrap();
+    assert_eq!(kinds, if decodes { "true,true" } else { "false,false" }, "{said:?}");
+    if bytes == "0" || !decodes {
+        eprintln!("omitida: sin codificador HEVC de hardware ({bytes} bytes) o sin decodificador HEVC en la GPU ({kinds})");
+        return;
+    }
+    let said = r.until("SALTO");
+    assert!(said.iter().any(|l| l == "HEVC 320x180 3.0 3.0"), "{said:?}");
+    assert!(said.iter().any(|l| l == "SALTO 1.5"), "{said:?}");
+    r.wait_for(|r| near(r.light(160, 90), shown(luma(1))));
+    assert!(near(r.light(160, 90), shown(luma(1))), "luz {} esperada {} ({said:?})", r.light(160, 90), shown(luma(1)));
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
 }
 
 #[test]

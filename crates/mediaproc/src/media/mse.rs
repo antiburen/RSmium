@@ -40,7 +40,7 @@ struct Stored {
 struct Config {
     serial: u32,
     cfg: MseTrack,
-    /// Longitud de las NAL y SPS/PPS (H.264).
+    /// Longitud de las NAL y conjuntos de parametros: SPS/PPS (H.264) o VPS/SPS/PPS (HEVC).
     avc: Option<(usize, Vec<Vec<u8>>)>,
 }
 
@@ -77,9 +77,9 @@ impl Track {
         self.config(self.given)
     }
 
-    /// Longitud de las NAL de una muestra H.264.
+    /// Longitud de las NAL de una muestra H.264 (`None` con HEVC, cuyas NAL son otras).
     fn nal_length(&self, f: &Stored) -> Option<usize> {
-        self.config(f.config)?.avc.as_ref().map(|a| a.0)
+        self.config(f.config).filter(|c| !c.cfg.hevc)?.avc.as_ref().map(|a| a.0)
     }
 }
 
@@ -129,11 +129,11 @@ impl Store {
         match op {
             MseOp::Tracks { tracks } => {
                 for t in tracks {
-                    let avc = if t.video {
-                        let a = fmp4::avc_parameter_sets(&t.config.0).ok_or("avcC invalido")?;
-                        Some(a)
-                    } else {
-                        None
+                    let avc = match (t.video, t.hevc) {
+                        (true, false) => Some(fmp4::avc_parameter_sets(&t.config.0).ok_or("avcC invalido")?),
+                        (true, true) => Some(fmp4::hevc_parameter_sets(&t.config.0).ok_or("hvcC invalido")?),
+                        (false, false) => None,
+                        (false, true) => return Err("audio HEVC"),
                     };
                     match st.tracks.iter_mut().find(|x| x.id == t.id) {
                         Some(x) if x.video != t.video => return Err("una pista cambio de clase"),
@@ -270,21 +270,25 @@ impl Store {
         lock(&self.st).tracks.iter().map(|t| (t.id, if t.video { StreamKind::Video } else { StreamKind::Audio })).collect()
     }
 
+    /// Decodificador por software: solo H.264 (HEVC solo en el proceso de GPU).
     pub fn video_decoder(&self, id: u32) -> io::Result<VideoDecoder> {
-        let (w, h, header) = self.h264_config(id).ok_or_else(|| invalid("pista de video sin configuracion"))?;
-        VideoDecoder::h264(w, h, &header)
+        match self.video_config(id).ok_or_else(|| invalid("pista de video sin configuracion"))? {
+            (false, w, h, header) => VideoDecoder::h264(w, h, &header),
+            (true, ..) => Err(io::Error::new(io::ErrorKind::Unsupported, "HEVC solo se decodifica por hardware")),
+        }
     }
 
-    /// Tamano y SPS/PPS con codigos de inicio de una pista H.264: los de las muestras que se
-    /// entregan ahora (tras cada [`Demuxed::FormatChanged`], los de las siguientes).
-    pub fn h264_config(&self, id: u32) -> Option<(u32, u32, Vec<u8>)> {
+    /// Si es HEVC, tamano y conjuntos de parametros con codigos de inicio de una pista de video:
+    /// los de las muestras que se entregan ahora (tras cada [`Demuxed::FormatChanged`], los de
+    /// las siguientes).
+    pub fn video_config(&self, id: u32) -> Option<(bool, u32, u32, Vec<u8>)> {
         let g = lock(&self.st);
         let c = g.tracks.iter().find(|t| t.id == id && t.video)?.given()?;
         let mut header = Vec::new();
         if let Some((_, sets)) = &c.avc {
             fmp4::avc_to_annexb(&[], 4, sets, &mut header)?;
         }
-        Some((c.cfg.a, c.cfg.b, header))
+        Some((c.cfg.hevc, c.cfg.a, c.cfg.b, header))
     }
 
     pub fn audio_decoder(&self, id: u32) -> io::Result<AudioDecoder> {
@@ -460,7 +464,7 @@ mod tests {
 
     /// Lo que entrega `Store::read` tras resolver un salto a `at` desde la primera muestra.
     fn deliver(frames: &[(i64, i64, u8, u8)], at: Option<i64>) -> Vec<i64> {
-        let cfg = MseTrack { id: 1, video: true, a: 16, b: 16, config: rsm_protocol::Bytes(Vec::new()) };
+        let cfg = MseTrack { id: 1, video: true, hevc: false, a: 16, b: 16, config: rsm_protocol::Bytes(Vec::new()) };
         let frames = frames.iter().map(|&(pts, dts, r, k)| Stored { pts, dts, duration: 1, key: k == 5, config: 0, data: slice(r, k) }).collect();
         let configs = vec![Config { serial: 0, cfg, avc: Some((4, Vec::new())) }];
         let mut t = Track {
@@ -506,7 +510,7 @@ mod tests {
     /// avcC con un SPS y un PPS que llevan `tag` (para reconocerlos en lo que se entrega).
     fn quality(tag: u8, width: u32) -> MseTrack {
         let avcc = vec![1, 0x42, 0, 0x1e, 0xff, 0xe1, 0, 2, 0x67, tag, 1, 0, 2, 0x68, tag];
-        MseTrack { id: 1, video: true, a: width, b: width / 2, config: rsm_protocol::Bytes(avcc) }
+        MseTrack { id: 1, video: true, hevc: false, a: width, b: width / 2, config: rsm_protocol::Bytes(avcc) }
     }
 
     /// Anade muestras de un corte (IDR en `key`) en orden.
@@ -551,9 +555,9 @@ mod tests {
         append(&store, 0..4, 0);
         store.apply(MseOp::Tracks { tracks: vec![quality(2, 640)] }).unwrap();
         append(&store, 4..8, 4);
-        assert_eq!(store.h264_config(1).unwrap().0, 320, "el decodificador abierto sigue con la primera");
+        assert_eq!(store.video_config(1).unwrap().1, 320, "el decodificador abierto sigue con la primera");
         assert_eq!(delivered(&store), ["0k1", "1", "2", "3", "cambio 640", "4k2", "5", "6", "7"]);
-        assert_eq!(store.h264_config(1).unwrap().0, 640);
+        assert_eq!(store.video_config(1).unwrap().1, 640);
         store.seek(1);
         assert_eq!(delivered(&store), ["cambio 320", "0k1", "1", "2", "3", "cambio 640", "4k2", "5", "6", "7"], "salto atras, a la otra calidad");
         store.seek(5);
@@ -565,6 +569,53 @@ mod tests {
         store.apply(MseOp::Tracks { tracks: vec![quality(2, 640)] }).unwrap();
         append(&store, 8..10, 8);
         assert_eq!(delivered(&store), ["8k2", "9"]);
+    }
+
+    /// `hvcC` con VPS, SPS y PPS que llevan `tag`, NAL de 4 bytes.
+    fn hevc(tag: u8) -> MseTrack {
+        let mut c = vec![1, 1, 0x60, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 93, 0xF0, 0, 0xFC, 0xFD, 0xF8, 0xF8, 0, 0, 0x0F, 3];
+        for kind in [32u8, 33, 34] {
+            c.extend_from_slice(&[0x80 | kind, 0, 1, 0, 3, kind << 1, 1, tag]);
+        }
+        MseTrack { id: 1, video: true, hevc: true, a: 640, b: 360, config: rsm_protocol::Bytes(c) }
+    }
+
+    /// HEVC: sus VPS/SPS/PPS con codigos de inicio van al proceso de GPU y delante de cada
+    /// fotograma clave; nunca por software; y un salto no se salta muestras (lo de H.264 no vale).
+    #[test]
+    fn hevc_goes_to_the_gpu_with_its_parameter_sets() {
+        let store = Store::default();
+        store.apply(MseOp::Tracks { tracks: vec![hevc(7)] }).unwrap();
+        let (is_hevc, w, h, header) = store.video_config(1).unwrap();
+        assert_eq!((is_hevc, w, h), (true, 640, 360));
+        assert_eq!(header, [0, 0, 0, 1, 64, 1, 7, 0, 0, 0, 1, 66, 1, 7, 0, 0, 0, 1, 68, 1, 7]);
+        assert_eq!(store.video_decoder(1).err().map(|e| e.kind()), Some(io::ErrorKind::Unsupported));
+        // IDR_W_RADL (19) y dos TRAIL_N cuyos bytes, leidos como H.264, serian cortes que no
+        // son de referencia.
+        let trail = [0, 0, 0, 4, 0x01, 0x88, 0x84, 0x21];
+        assert!(disposable_h264(&trail, 4));
+        let data = [&[0, 0, 0, 4, 19 << 1, 1, 0xAF, 0x01][..], &trail, &trail].concat();
+        let frames = (0..3).map(|p| MseFrame { pts: p, dts: p, duration: 1, size: 8, key: p == 0 }).collect();
+        store.apply(MseOp::Data { track: 1, data: rsm_protocol::Bytes(data) }).unwrap();
+        store.apply(MseOp::Frames { track: 1, frames }).unwrap();
+        store.seek(2);
+        let mut g = lock(&store.st);
+        let t = g.tracks.iter_mut().find(|t| t.id == 1).unwrap();
+        let mut got = Vec::new();
+        while let Some(Demuxed::Packet(p)) = next(t, false).unwrap() {
+            got.push(p.to_vec().unwrap());
+        }
+        drop(g);
+        assert_eq!(got.len(), 3, "sin saltarse muestras");
+        assert_eq!(got[0], [&header[..], &[0, 0, 0, 1, 19 << 1, 1, 0xAF, 0x01]].concat());
+        assert_eq!(got[1], [0, 0, 0, 1, 0x01, 0x88, 0x84, 0x21]);
+        // Un hvcC roto, o HEVC en una pista de audio, deja el reproductor en error.
+        let mut bad = hevc(1);
+        bad.config.0.truncate(30);
+        assert!(Store::default().apply(MseOp::Tracks { tracks: vec![bad] }).is_err());
+        let mut audio = hevc(1);
+        audio.video = false;
+        assert!(Store::default().apply(MseOp::Tracks { tracks: vec![audio] }).is_err());
     }
 
     /// Las configuraciones guardadas estan acotadas: las que nadie usa se olvidan y una pagina

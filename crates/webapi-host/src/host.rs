@@ -137,11 +137,13 @@ pub enum StorageError {
     Denied,
 }
 
-/// Pista de un `MediaSource`: `a` y `b` son ancho y alto (video) o frecuencia y canales.
+/// Pista de un `MediaSource`: `a` y `b` son ancho y alto (video) o frecuencia y canales;
+/// `config`, el `avcC` (H.264), el `hvcC` (HEVC, con `hevc`) o el AudioSpecificConfig (AAC).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MseTrackInfo {
     pub id: u32,
     pub video: bool,
+    pub hevc: bool,
     pub a: u32,
     pub b: u32,
     pub config: Vec<u8>,
@@ -897,5 +899,10 @@ pub trait ThreadServices: Send + Sync {
     }
     fn webgl2_enabled(&self) -> bool {
         false
+    }
+    /// `canPlayType` para los workers (`navigator.mediaCapabilities`, como [`Host::can_play_type`]).
+    fn can_play_type(&self, mime: &str) -> &'static str {
+        let _ = mime;
+        ""
     }
 }

@@ -462,6 +462,7 @@ types: MseOp::Tracks = 1 { tracks: Vec<MseTrack> }
 types: MseTrack.a: u32
 types: MseTrack.b: u32
 types: MseTrack.config: Bytes
+types: MseTrack.hevc: bool
 types: MseTrack.id: u32
 types: MseTrack.video: bool
 types: NetErrorCode::Aborted = 1

@@ -511,8 +511,8 @@ pub const MAX_MSE_FRAME: u32 = 16 << 20;
 
 wire_struct! {
     /// Pista de Media Source Extensions: `a` y `b` son ancho y alto (video) o frecuencia y
-    /// canales (audio); `config` el `avcC` o el AudioSpecificConfig.
-    pub struct MseTrack { pub id: u32, pub video: bool, pub a: u32, pub b: u32, pub config: Bytes }
+    /// canales (audio); `config` el `avcC`, el `hvcC` (con `hevc`) o el AudioSpecificConfig.
+    pub struct MseTrack { pub id: u32, pub video: bool, pub hevc: bool, pub a: u32, pub b: u32, pub config: Bytes }
 }
 
 wire_struct! {

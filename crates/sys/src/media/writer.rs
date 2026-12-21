@@ -45,6 +45,11 @@ impl MediaWriter {
         Self::open(path, true, false)
     }
 
+    /// MP4 fragmentado con codificadores de hardware (HEVC para Media Source Extensions).
+    pub fn create_fragmented_with_hardware(path: &Path) -> io::Result<MediaWriter> {
+        Self::open(path, true, true)
+    }
+
     fn open(path: &Path, fragmented: bool, hardware: bool) -> io::Result<MediaWriter> {
         com::mf_startup()?;
         let api = com::Mfreadwrite::get()?;

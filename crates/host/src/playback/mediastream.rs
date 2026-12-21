@@ -213,6 +213,12 @@ fn send(p: &Player, proc: &Process, m: &ToMedia) -> bool {
 
 /// Abre el medio y atiende su descarga hasta que se cierre. Se ejecuta en su propio hilo.
 pub(crate) fn run(inner: &Arc<Inner>, p: &Arc<Player>, client: &Client, request: &Request, mime: &str) -> Result<(), Failure> {
+    // Lo mas probable es MP4, MP3, AAC o WAV: su proceso arranca mientras llegan los primeros
+    // bytes. Solo WebM necesita el otro perfil, y se adivina por lo que dice la pagina.
+    let hint = |s: &str| s.to_ascii_lowercase().contains("webm");
+    if !hint(mime) && !hint(request.url.path()) {
+        inner.prewarm(p.host, MediaProfile::Strict);
+    }
     let mut d = Download { client, request, fetch: None, pos: 0, rest: Vec::new(), skip: 0, ranges: true, validator: None, final_url: None };
     let head = d.start(p, 0)?;
     // Primeros bytes, para saber que es.

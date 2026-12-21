@@ -532,7 +532,8 @@ pub(crate) fn rounded_dpr(v: f64) -> f64 {
 
 /// Lo que `Navigator` y `WorkerNavigator` tienen en comun: los mismos valores genericos.
 pub(crate) fn navigator_common(c: Cls) -> Cls {
-    c.getter("userAgent", |_, rt, _| sv(rt, user_agent()))
+    c.getter("mediaCapabilities", win_obj("MediaCapabilities", "mediaCapabilities"))
+        .getter("userAgent", |_, rt, _| sv(rt, user_agent()))
         .getter("appVersion", |_, rt, _| {
             let ua = user_agent();
             sv(rt, ua.strip_prefix("Mozilla/").unwrap_or(ua))
@@ -559,7 +560,6 @@ pub(crate) fn navigator_common(c: Cls) -> Cls {
         .getter("hardwareConcurrency", |_, _, _| num(HARDWARE_CONCURRENCY as f64))
         .getter("deviceMemory", |_, _, _| num(approximated_device_memory(PHYSICAL_MEMORY_MB.load(std::sync::atomic::Ordering::Relaxed))))
         .getter("userAgentData", win_obj("NavigatorUAData", "userAgentData"))
-        .getter("mediaCapabilities", win_obj("MediaCapabilities", "mediaCapabilities"))
 }
 
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {

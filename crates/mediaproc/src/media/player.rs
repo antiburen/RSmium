@@ -133,7 +133,7 @@ impl Source {
                 (rsm_sys::media::Codec::Hevc, w, h, seq) => Some((VIDEO_CODEC_HEVC, w, h, seq)),
                 _ => None,
             },
-            Source::Mse(s) => s.h264_config(i).map(|(w, h, c)| (VIDEO_CODEC_H264, w, h, c)),
+            Source::Mse(s) => s.video_config(i).map(|(hevc, w, h, c)| (if hevc { VIDEO_CODEC_HEVC } else { VIDEO_CODEC_H264 }, w, h, c)),
         }
     }
     fn audio_decoder(&self, i: u32) -> io::Result<AudioDecoder> {

@@ -177,6 +177,53 @@ fn media_capabilities_agree_with_can_play_type_and_mse() {
 }
 
 #[test]
+fn hevc_in_media_source_only_when_it_plays() {
+    // HEVC solo lo decodifica el proceso de GPU: el navegador lo anuncia en los formatos si lo
+    // hay. Sin el, `isTypeSupported` dice que no, como `canPlayType`; con el, las dos que si.
+    for gpu in [false, true] {
+        let mut t = Test::scripted();
+        let mut names: Vec<String> = ["mp4", "h264", "aac"].iter().map(|s| s.to_string()).collect();
+        if gpu {
+            names.push("hevc".into());
+        }
+        t.page.set_media_formats(rsm_media::mime::Formats::new(names));
+        t.load(
+            r#"<!DOCTYPE html><body><script>
+            const ts = ['video/mp4; codecs="hvc1.1.6.L93.B0"', 'video/mp4; codecs="hev1.1.6.L93.B0, mp4a.40.2"', 'video/mp4; codecs="hvc1"', 'video/mp4; codecs="hvc1x"'];
+            document.title = ts.map(t => MediaSource.isTypeSupported(t) + '/' + (document.createElement('video').canPlayType(t) || 'no')).join(' ')
+              + ' audio ' + MediaSource.isTypeSupported('audio/mp4; codecs="hvc1.1.6.L93.B0"');
+            </script>"#,
+        );
+        let want = if gpu { "true/probably true/probably true/probably false/no audio false" } else { "false/no false/no false/no false/no audio false" };
+        assert_eq!(t.host.titles.last().map(String::as_str), Some(want), "con GPU: {gpu}");
+    }
+}
+
+#[test]
+fn media_capabilities_in_workers() {
+    // Como en Chrome, tambien en `WorkerNavigator`, con las mismas respuestas que la pagina.
+    let mut t = Test::scripted();
+    t.load(
+        r#"<!DOCTYPE html><body><script>
+        const src = `const V = ct => ({ contentType: ct, width: 640, height: 360, bitrate: 1000000, framerate: 30 });
+          Promise.all([navigator.mediaCapabilities.decodingInfo({ type: 'file', video: V('video/mp4; codecs="avc1.42E01E"') }),
+                       navigator.mediaCapabilities.decodingInfo({ type: 'media-source', video: V('video/mp4; codecs="avc1.42E01E"') }),
+                       navigator.mediaCapabilities.decodingInfo({ type: 'file', video: V('video/webm; codecs="vp8"') })])
+            .then(r => postMessage([typeof MediaCapabilities, navigator.mediaCapabilities === navigator.mediaCapabilities].concat(r.map(x => x.supported)).join()));`;
+        const w = new Worker(URL.createObjectURL(new Blob([src])));
+        w.onmessage = e => { document.title = 'worker ' + e.data; };
+        </script>"#,
+    );
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !t.host.titles.last().is_some_and(|s| s.starts_with("worker")) {
+        assert!(std::time::Instant::now() < end, "{:?} {:?}", t.host.titles, t.host.console);
+        t.tick(0);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(t.host.titles.last().unwrap(), "worker function,true,true,true,false");
+}
+
+#[test]
 fn cross_origin_video_without_a_frame_still_taints() {
     let mut t = Test::scripted();
     t.services.borrow_mut().webgl = true;
