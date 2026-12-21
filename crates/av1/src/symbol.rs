@@ -7,8 +7,12 @@ const EC_MIN_PROB: u32 = 4;
 
 pub(crate) struct SymbolDecoder<'a> {
     data: &'a [u8],
-    /// Siguiente bit por leer.
+    /// Siguiente byte por pasar a `cache`.
     pos: usize,
+    /// Bits ya leidos de `data` y aun sin usar, arriba del todo; pasado el final entran ceros.
+    cache: u64,
+    /// Cuantos bits validos hay en `cache`.
+    cached: u32,
     value: u32,
     range: u32,
     /// Bits que quedan por leer; negativo cuando ya se rellena con ceros.
@@ -24,7 +28,7 @@ impl<'a> SymbolDecoder<'a> {
         }
         let sz = data.len() as i64;
         let num_bits = (sz * 8).min(15) as u32;
-        let mut d = SymbolDecoder { data, pos: 0, value: 0, range: 1 << 15, max_bits: 8 * sz - 15, disable_update };
+        let mut d = SymbolDecoder { data, pos: 0, cache: 0, cached: 0, value: 0, range: 1 << 15, max_bits: 8 * sz - 15, disable_update };
         let buf = d.bits(num_bits);
         let padded = buf << (15 - num_bits);
         d.value = ((1 << 15) - 1) ^ padded;
@@ -33,19 +37,26 @@ impl<'a> SymbolDecoder<'a> {
 
     /// Decodificador sin datos, hasta que empiece la primera tesela.
     pub(crate) fn empty() -> SymbolDecoder<'a> {
-        SymbolDecoder { data: &[], pos: 0, value: 0, range: 1 << 15, max_bits: 0, disable_update: true }
+        SymbolDecoder { data: &[], pos: 0, cache: 0, cached: 0, value: 0, range: 1 << 15, max_bits: 0, disable_update: true }
     }
 
+    /// Los `n` bits siguientes (`n` <= 16), el primero el mas alto.
+    #[inline]
     fn bits(&mut self, n: u32) -> u32 {
-        let mut x = 0u32;
-        for _ in 0..n {
-            let b = match self.data.get(self.pos >> 3) {
-                Some(byte) => (byte >> (7 - (self.pos & 7))) & 1,
-                None => 0,
-            };
-            self.pos += 1;
-            x = (x << 1) | u32::from(b);
+        if n == 0 {
+            return 0;
         }
+        if self.cached < n {
+            while self.cached <= 56 {
+                let byte = self.data.get(self.pos).copied().unwrap_or(0);
+                self.pos += 1;
+                self.cache |= u64::from(byte) << (56 - self.cached);
+                self.cached += 8;
+            }
+        }
+        let x = (self.cache >> (64 - n)) as u32;
+        self.cache <<= n;
+        self.cached -= n;
         x
     }
 

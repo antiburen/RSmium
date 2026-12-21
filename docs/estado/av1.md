@@ -18,7 +18,22 @@ monocromas, anchos y altos impares, giros y espejos): entre 36 y 42 dB de PSNR c
 No soportado o pendiente:
 - Superresolucion y capas espaciales (ninguna de las 596 AVIF reales medidas las usa).
 - Grano de pelicula: se ignora.
-- Velocidad: escalar y en un hilo. Medido con `imgtool benchdir` (compilacion release, maquina compartida):
-  las 596 reales a 104 ns por pixel de media (9,6 MP/s), 90 de 4:2:0 de 8 bits a 94 ns/px y 5 de 4:4:4 de
-  alta calidad a 340 ns/px (CDEF y la restauracion ya leen de bloques con margen); dav1d en Chrome es del
-  orden de 10 veces mas rapido. Pendiente: transformada en i32, desbloqueo, varios hilos por tesela.
+- Velocidad: escalar y en un hilo, sin `unsafe` ni SIMD explicito. Medido en ciclos de CPU, la mejor de 3
+  pasadas por imagen, con la version anterior y la nueva alternadas imagen a imagen en el mismo proceso (99
+  de las AVIF reales, 80 MP; maquina compartida): 0,59 veces los ciclos de antes (de unos 360 a unos 215
+  ciclos por pixel en el peor turno, de 265 a 156 en el mejor). Por fases, en la ultima medida: teselas
+  (prediccion, coeficientes y transformada) 37 ns/px, desbloqueo 24, CDEF 20; la conversion a RGBA de
+  rsm-image va aparte. Lo que se hizo:
+  - CDEF por filas enteras de tamano fijo, con las sumas de la direccion en i32 (caben con muestras de 8
+    bits) y la entrada copiada por filas (de 43 a 21 ns/px).
+  - DCT especializada por tamano (angulos e indices fijos al compilar) y la inversion de bits con
+    intercambios, sin copia (de 19 a 12,5 ns/px).
+  - Desbloqueo: cada linea se lee una vez, las mascaras de las cuatro lineas de un borde van juntas y los
+    filtros anchos salen de sumas acumuladas sobre las cuatro a la vez.
+  - Simbolos: los bits se leen de una reserva de 64 en vez de uno a uno.
+  - Prediccion intra en un bufer reutilizado (antes se vaciaban 16 KB por bloque) y escrita por filas, y la
+    suma del residuo tambien por filas.
+  dav1d 1.5.1 (con su ensamblador, un hilo), medido igual sobre los mismos 99 flujos, va a unos 23 ciclos por
+  pixel: seguimos unas 6 o 7 veces por detras. Pendiente: transformada que salte las zonas sin
+  coeficientes, varios hilos por tesela y por franja de filtro, y despues SIMD (con deteccion en tiempo de
+  ejecucion, que necesita `unsafe` fuera de este crate).

@@ -137,6 +137,9 @@ pub(crate) struct Decoder<'a> {
     pub(crate) coefs: Vec<i32>,
     /// Prediccion intrabc de un plano del bloque en curso.
     pub(crate) pred: Vec<u16>,
+    /// Prediccion intra del bloque de transformada en curso (64x64): cada modo escribe todo su
+    /// `w` x `h` antes de leerlo, asi que no se vacia entre bloques.
+    pub(crate) intra: Vec<i32>,
 }
 
 /// Lado del mapa de `BlockDecoded`: 32 bloques de 4x4 y el borde.
@@ -226,6 +229,7 @@ impl<'a> Decoder<'a> {
             quant: vec![0; 1024],
             coefs: vec![0; 64 * 64],
             pred: Vec::new(),
+            intra: vec![0; 64 * 64],
         };
         for plane in 0..num_planes {
             if h.frame_restoration_type[plane] != RESTORE_NONE {

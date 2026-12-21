@@ -185,11 +185,12 @@ impl Decoder<'_> {
         e.set_a(-1, corner);
         e.set_l(-1, corner);
 
-        let mut pred = [0i32; 64 * 64];
+        let mut buf = std::mem::take(&mut self.intra);
+        let pred = &mut buf[..];
         if plane == 0 && self.b.use_filter_intra {
-            self.recursive_pred(&e, w, h, &mut pred);
+            self.recursive_pred(&e, w, h, pred);
         } else if (V_PRED..=D67_PRED).contains(&mode) {
-            self.directional_pred(&mut e, plane, x, y, have_left, have_above, mode, w, h, max_x, max_y, &mut pred);
+            self.directional_pred(&mut e, plane, x, y, have_left, have_above, mode, w, h, max_x, max_y, pred);
         } else if is_smooth_mode(mode) {
             let wx = sm_weights(log2w);
             let wy = sm_weights(log2h);
@@ -265,11 +266,13 @@ impl Decoder<'_> {
             }
         }
         let p = &mut self.cur[plane];
-        for i in 0..h {
-            for j in 0..w {
-                p.set(x + j, y + i, pred[i * 64 + j]);
+        for (i, row) in pred.chunks(64).take(h).enumerate() {
+            let at = (y + i) * p.stride + x;
+            for (d, &v) in p.data[at..at + w].iter_mut().zip(row) {
+                *d = v as u16;
             }
         }
+        self.intra = buf;
     }
 
     fn recursive_pred(&self, e: &Edges, w: usize, h: usize, pred: &mut [i32]) {

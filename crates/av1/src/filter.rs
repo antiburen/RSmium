@@ -81,8 +81,109 @@ impl Decoder<'_> {
         if lvl == 0 {
             return;
         }
-        for i in 0..MI_SIZE {
-            self.sample_filter(xp + dy * i, yp + dx * i, plane, limit, blimit, thresh, dx, dy, filter_size);
+        self.filter_lines(xp, yp, plane, limit, blimit, thresh, dx, dy, filter_size);
+    }
+
+    /// Las cuatro lineas de un borde a la vez, con las mismas decisiones que `sample_filter` en
+    /// cada una: las mascaras se calculan sobre vectores de cuatro. Si alguna muestra cae fuera del
+    /// plano, linea a linea.
+    #[allow(clippy::too_many_arguments)]
+    fn filter_lines(&mut self, x: usize, y: usize, plane: usize, limit: i32, blimit: i32, thresh: i32, dx: usize, dy: usize, filter_size: usize) {
+        let bd = self.bit_depth;
+        let p = &mut self.cur[plane];
+        // `step` recorre una linea, `lane` pasa a la siguiente.
+        let step = dy * p.stride + dx;
+        let lane = dx * p.stride + dy;
+        let base = y * p.stride + x;
+        let reach = if filter_size >= 16 { 7 } else { 4 };
+        if base < reach * step || base + (MI_SIZE - 1) * lane + (reach - 1) * step >= p.data.len() {
+            for i in 0..MI_SIZE {
+                self.sample_filter(x + dy * i, y + dx * i, plane, limit, blimit, thresh, dx, dy, filter_size);
+            }
+            return;
+        }
+        // s[7 + k][l]: muestra k (de -7, lado p, a 6, lado q) de la linea l.
+        let mut s = [[0i32; MI_SIZE]; 14];
+        for (k, v) in s.iter_mut().enumerate().take(7 + reach).skip(7 - reach) {
+            let at = base + k * step - 7 * step;
+            for (l, v) in v.iter_mut().enumerate() {
+                *v = i32::from(p.data[at + l * lane]);
+            }
+        }
+        let sh = bd - 8;
+        let (thr, lim, blim, one) = (thresh << sh, limit << sh, blimit << sh, 1 << sh);
+        let filter_len = if filter_size == 4 {
+            4
+        } else if plane != 0 {
+            6
+        } else if filter_size == 8 {
+            8
+        } else {
+            16
+        };
+        let g = |k: isize| s[(7 + k) as usize];
+        let (p3, p2, p1, p0, q0, q1, q2, q3) = (g(-4), g(-3), g(-2), g(-1), g(0), g(1), g(2), g(3));
+        let (p6, p5, p4, q4, q5, q6) = (g(-7), g(-6), g(-5), g(4), g(5), g(6));
+        let (mut skip, mut hev, mut flat, mut flat2) = ([false; MI_SIZE], [false; MI_SIZE], [false; MI_SIZE], [false; MI_SIZE]);
+        for l in 0..MI_SIZE {
+            let d = |a: [i32; MI_SIZE], b: [i32; MI_SIZE]| (a[l] - b[l]).abs();
+            hev[l] = (d(p1, p0) > thr) | (d(q1, q0) > thr);
+            let mut m = (d(p1, p0) > lim) | (d(q1, q0) > lim) | (d(p0, q0) * 2 + d(p1, q1) / 2 > blim);
+            if filter_len >= 6 {
+                m |= (d(p2, p1) > lim) | (d(q2, q1) > lim);
+            }
+            if filter_len >= 8 {
+                m |= (d(p3, p2) > lim) | (d(q3, q2) > lim);
+            }
+            skip[l] = m;
+            if filter_size >= 8 {
+                let mut m = (d(p1, p0) > one) | (d(q1, q0) > one) | (d(p2, p0) > one) | (d(q2, q0) > one);
+                if filter_len >= 8 {
+                    m |= (d(p3, p0) > one) | (d(q3, q0) > one);
+                }
+                flat[l] = !m;
+            }
+            if filter_size >= 16 {
+                flat2[l] = !((d(p6, p0) > one) | (d(q6, q0) > one) | (d(p5, p0) > one) | (d(q5, q0) > one) | (d(p4, p0) > one) | (d(q4, q0) > one));
+            }
+        }
+        let half = 1i32 << (bd - 1);
+        let c = |v: i32| v.clamp(-half, half - 1);
+        let off = 0x80 << sh;
+        // Los filtros anchos se calculan para las cuatro lineas a la vez si alguna los usa.
+        let wide = |l: usize| !skip[l] && filter_size > 4 && flat[l];
+        let use16 = |l: usize| filter_size >= 16 && flat2[l];
+        let f16 = (0..MI_SIZE).any(|l| wide(l) && use16(l)).then(|| wide_lanes::<6, 1, 4>(&s));
+        let f8 = (0..MI_SIZE).any(|l| wide(l) && !use16(l)).then(|| if plane == 0 { wide_lanes::<3, 0, 3>(&s) } else { wide_lanes::<2, 1, 3>(&s) });
+        for l in 0..MI_SIZE {
+            if skip[l] {
+                continue;
+            }
+            let at = base + l * lane;
+            if filter_size == 4 || !flat[l] {
+                // Filtro estrecho.
+                let (ps1, ps0, qs0, qs1) = (p1[l] - off, p0[l] - off, q0[l] - off, q1[l] - off);
+                let filter = c(if hev[l] { c(ps1 - qs1) } else { 0 } + 3 * (qs0 - ps0));
+                let f1 = c(filter + 4) >> 3;
+                let f2 = c(filter + 3) >> 3;
+                p.data[at] = (c(qs0 - f1) + off) as u16;
+                p.data[at - step] = (c(ps0 + f2) + off) as u16;
+                if !hev[l] {
+                    let f = round2(f1, 1);
+                    p.data[at + step] = (c(qs1 - f) + off) as u16;
+                    p.data[at - 2 * step] = (c(ps1 + f) + off) as u16;
+                }
+            } else {
+                let (f, n) = match (use16(l), &f16, &f8) {
+                    (true, Some(f), _) => (f, 6),
+                    (false, _, Some(f)) => (f, if plane == 0 { 3 } else { 2 }),
+                    _ => continue,
+                };
+                let first = at - n * step;
+                for (i, v) in f[..2 * n].iter().enumerate() {
+                    p.data[first + i * step] = v[l] as u16;
+                }
+            }
         }
     }
 
@@ -124,22 +225,28 @@ impl Decoder<'_> {
     fn sample_filter(&mut self, x: usize, y: usize, plane: usize, limit: i32, blimit: i32, thresh: i32, dx: usize, dy: usize, filter_size: usize) {
         let bd = self.bit_depth;
         let p = &mut self.cur[plane];
-        let stride = p.stride as isize;
-        let step = dy as isize * stride + dx as isize;
-        let base = (y * p.stride + x) as isize;
-        let n = p.data.len() as isize;
-        let at = |p: &Plane, k: isize| -> i32 {
-            let i = base + k * step;
-            if i < 0 || i >= n { 0 } else { i32::from(p.data[i as usize]) }
-        };
-        let q0 = at(p, 0);
-        let q1 = at(p, 1);
-        let q2 = at(p, 2);
-        let q3 = at(p, 3);
-        let p0 = at(p, -1);
-        let p1 = at(p, -2);
-        let p2 = at(p, -3);
-        let p3 = at(p, -4);
+        let step = dy * p.stride + dx;
+        let base = y * p.stride + x;
+        let n = p.data.len();
+        // Las muestras de la linea, `s[7 + k]` con k desde -7 (lado p) hasta 6 (lado q), se leen
+        // una vez; las que caen fuera del plano valen cero.
+        let reach = if filter_size >= 16 { 7 } else { 4 };
+        let mut s = [0i32; 14];
+        if base >= reach * step && base + (reach - 1) * step < n {
+            let first = base - reach * step;
+            for (k, v) in s[7 - reach..7 + reach].iter_mut().enumerate() {
+                *v = i32::from(p.data[first + k * step]);
+            }
+        } else {
+            for (k, v) in s.iter_mut().enumerate().take(7 + reach).skip(7 - reach) {
+                if let Some(i) = (base + k * step).checked_sub(7 * step).filter(|&i| i < n) {
+                    *v = i32::from(p.data[i]);
+                }
+            }
+        }
+        let at = |k: isize| s[(7 + k) as usize];
+        let (q0, q1, q2, q3) = (at(0), at(1), at(2), at(3));
+        let (p0, p1, p2, p3) = (at(-1), at(-2), at(-3), at(-4));
         let sh = bd - 8;
         let thresh_bd = thresh << sh;
         let hev = (p1 - p0).abs() > thresh_bd || (q1 - q0).abs() > thresh_bd;
@@ -175,8 +282,8 @@ impl Decoder<'_> {
         }
         let mut flat2 = false;
         if filter_size >= 16 {
-            let (q4, q5, q6) = (at(p, 4), at(p, 5), at(p, 6));
-            let (p4, p5, p6) = (at(p, -5), at(p, -6), at(p, -7));
+            let (q4, q5, q6) = (at(4), at(5), at(6));
+            let (p4, p5, p6) = (at(-5), at(-6), at(-7));
             let m = (p6 - p0).abs() > one
                 || (q6 - q0).abs() > one
                 || (p5 - p0).abs() > one
@@ -186,9 +293,8 @@ impl Decoder<'_> {
             flat2 = !m;
         }
         let set = |p: &mut Plane, k: isize, v: i32| {
-            let i = base + k * step;
-            if i >= 0 && i < n {
-                p.data[i as usize] = v as u16;
+            if let Some(i) = base.checked_add_signed(k * step as isize).filter(|&i| i < n) {
+                p.data[i] = v as u16;
             }
         };
         if filter_size == 4 || !flat {
@@ -221,16 +327,7 @@ impl Decoder<'_> {
                 2
             };
             let n2: isize = if log2 == 3 && plane == 0 { 0 } else { 1 };
-            let mut f = [0i32; 12];
-            for i in -n_taps..n_taps {
-                let mut t = 0;
-                for j in -n_taps..=n_taps {
-                    let pp = (i + j).clamp(-(n_taps + 1), n_taps);
-                    let tap = if j.abs() <= n2 { 2 } else { 1 };
-                    t += at(p, pp) * tap;
-                }
-                f[(i + n_taps) as usize] = round2(t, log2);
-            }
+            let f = wide_filter(&s, n_taps, n2, log2);
             for i in -n_taps..n_taps {
                 set(p, i, f[(i + n_taps) as usize]);
             }
@@ -644,6 +741,47 @@ struct LrScratch {
     b: Vec<i64>,
     flt0: Vec<i64>,
     flt1: Vec<i64>,
+}
+
+/// Filtro ancho del desbloqueo (7.14.6.4) sobre la linea `s` (`s[7 + k]`, k de -7 a 6):
+/// `F[i] = Round2(suma de tap_j * s[Clip3(-(n + 1), n, i + j)], log2)` para i de -n a n - 1, con
+/// `tap_j` 2 si |j| <= n2 y 1 si no. Cada suma sale de dos ventanas sobre sumas acumuladas.
+fn wide_filter(s: &[i32; 14], n: isize, n2: isize, log2: u32) -> [i32; 12] {
+    // pre[k] = suma de las k primeras muestras de la linea extendida, que va de -2n a 2n - 1.
+    let mut pre = [0i32; 25];
+    for k in 0..4 * n {
+        let m = (k - 2 * n).clamp(-(n + 1), n);
+        pre[k as usize + 1] = pre[k as usize] + s[(7 + m) as usize];
+    }
+    let sum = |a: isize, b: isize| pre[(b + 2 * n + 1) as usize] - pre[(a + 2 * n) as usize];
+    let mut f = [0i32; 12];
+    for i in -n..n {
+        f[(i + n) as usize] = round2(sum(i - n, i + n) + sum(i - n2, i + n2), log2);
+    }
+    f
+}
+
+/// `wide_filter` con `n` y `n2` fijos sobre las cuatro lineas de `s` (`s[7 + k][linea]`) a la vez.
+fn wide_lanes<const N: usize, const N2: usize, const LOG2: u32>(s: &[[i32; MI_SIZE]; 14]) -> [[i32; MI_SIZE]; 12] {
+    // pre[k] = suma de las k primeras muestras de la linea extendida, que va de -2n a 2n - 1.
+    let mut pre = [[0i32; MI_SIZE]; 25];
+    for k in 0..4 * N {
+        let m = (k as isize - 2 * N as isize).clamp(-(N as isize + 1), N as isize);
+        let v = s[(7 + m) as usize];
+        for l in 0..MI_SIZE {
+            pre[k + 1][l] = pre[k][l] + v[l];
+        }
+    }
+    let mut f = [[0i32; MI_SIZE]; 12];
+    for i in 0..2 * N {
+        // Salida i - n: ventanas [i - 2n, i] y [i - n - n2, i - n + n2], desplazadas en 2n.
+        let (a0, a1) = (pre[i + 2 * N + 1], pre[i]);
+        let (b0, b1) = (pre[i + N + N2 + 1], pre[i + N - N2]);
+        for l in 0..MI_SIZE {
+            f[i][l] = round2(a0[l] - a1[l] + b0[l] - b1[l], LOG2);
+        }
+    }
+    f
 }
 
 /// Lado del bloque de CDEF con su margen (8 muestras y 2 a cada lado).

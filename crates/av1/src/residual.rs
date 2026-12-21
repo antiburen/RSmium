@@ -683,12 +683,15 @@ impl Decoder<'_> {
         transform::inverse_2d(&mut coefs[..w * h], tx, tx_type, self.b.lossless, bd, rows);
         let max = (1i32 << bd) - 1;
         let p = &mut self.cur[plane];
-        for i in 0..h {
+        for (i, res) in coefs[..w * h].chunks_exact(w).enumerate() {
             let yy = if flip_ud { h - i - 1 } else { i };
-            for j in 0..w {
-                let xx = if flip_lr { w - j - 1 } else { j };
-                let v = p.get(x + xx, y + yy) + coefs[i * w + j];
-                p.set(x + xx, y + yy, v.clamp(0, max));
+            let at = (y + yy) * p.stride + x;
+            let row = &mut p.data[at..at + w];
+            let add = |(d, &r): (&mut u16, &i32)| *d = (i32::from(*d) + r).clamp(0, max) as u16;
+            if flip_lr {
+                row.iter_mut().rev().zip(res).for_each(add);
+            } else {
+                row.iter_mut().zip(res).for_each(add);
             }
         }
         self.coefs = coefs;
