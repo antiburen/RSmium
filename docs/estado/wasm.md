@@ -118,6 +118,24 @@
     de los `shuffle` ejecutados) y las hace con desplazamientos y carriles en vez de byte a byte: WebP
     pasa de 5,2 s a 4,6 s de CPU (-10 %), mismo resultado; MozJPEG igual. Las constantes v128 dentro de
     bucles no se sacaron fuera: son el 2 % de las instrucciones de WebP y de las mas baratas.
+  - Distancia a Chrome con SIMD en el despacho principal y los patrones de `shuffle` (2026-12-21, segunda
+    medida; maquina al 60-100 % por otras compilaciones, cada carga en los dos navegadores una detras de otra:
+    valen las proporciones):
+
+    | Carga | RSmium | Chrome | Veces | Antes |
+    |---|---|---|---|---|
+    | Squoosh MozJPEG, captura de 1,6 MB | 3,8 s | 0,41 s | ~9 | ~6 |
+    | Squoosh WebP (SIMD), la misma, dos calidades | 8,8 y 7,4 s | 0,47 y 0,26 s | 19-28 | 45-100 (10 con la maquina al 100 %) |
+    | Squoosh AVIF, la misma | 54,7 s (la primera); la segunda la corta el tope de 60 s por tarea de worker | 4,4 y 7,7 s | ~7-12 | no acababa en 120 s |
+    | Squoosh OxiPNG niveles 2 y 3 | 18,7 y 59,5 s | 5,5 y 3,9 s | 3,4-15 | ~14 |
+    | Rapier 3D, 1000 cajas, 200 pasos | 12,9 s | 0,89-1,04 s | ~13 | ~12 |
+    | Draco, 10 decodificaciones | 642 ms | 87 ms | ~7,4 | ~12,5 |
+    | Draco: compilar el modulo de 286 KB | 25 ms | 2,4 ms | ~10 | ~12 |
+
+    Lo que queda: el codigo escalar sigue a 7-13 veces (Rapier, MozJPEG, Draco), el limite del interprete sin generar
+    codigo; WebP baja pero sigue lejos (sobre todo escalar y `shuffle` sin `pshufb`); AVIF y OxiPNG comparan un hilo
+    contra los varios de Chrome, que en squoosh.app usa la version con hilos (`SharedArrayBuffer`, fase 2 del
+    aislamiento). Un AVIF de mas de 60 s lo mata `WORKER_TASK_TIME` (Chrome no pone tope a un worker).
   - Squoosh elige la version: WebP con SIMD si `WebAssembly.validate` acepta SIMD (aqui si); AVIF y OxiPNG
     no tienen version SIMD, sino una con hilos que Chrome usa en squoosh.app (aislamiento de origen cruzado,
     `SharedArrayBuffer`) y RSmium todavia no (`crossOriginIsolated` es `false`, no hay `SharedArrayBuffer`).
