@@ -194,6 +194,36 @@ fn callbacks_nativos_no_dejan_restos_en_la_pila() {
     );
 }
 
+/// `new` toma el `prototype` de cada constructor aunque se alternen constructores de formas
+/// distintas, de la misma forma con otro prototipo, de diccionario o con `prototype` accesor.
+#[test]
+fn new_usa_el_prototype_de_cada_constructor() {
+    let src = "function F() {} F.prototype = { k: 'f' };
+        function G() {} G.otra = 1; G.prototype = { k: 'g' };
+        function H() {} H.prototype = { k: 'h' };
+        function D() {} for (let i = 0; i < 50; i++) D['p' + i] = i; for (let i = 0; i < 50; i++) delete D['p' + i];
+        D.prototype = { k: 'd1' };
+        // Sin `length` ni `name`: su `prototype` va en otra ranura.
+        function K() {} delete K.name; delete K.length; K.prototype = { k: 'k' };
+        const B = function () {}.bind(); class C { get k() { return 'c'; } }
+        let out = '';
+        for (let i = 0; i < 3; i++) {
+            out += new F().k + new K().k + new G().k + new H().k + new D().k + new C().k + (new B() instanceof B ? '' : 'x');
+            // El diccionario cambia sin cambiar de forma: su `prototype` se mueve de ranura.
+            if (i == 1) { delete D.length; delete D.name; }
+            D.prototype = { k: 'd' + (i + 2) };
+            H.prototype = i == 1 ? 5 : { k: 'h' + i };
+            out += Object.getPrototypeOf(new H()) === Object.prototype ? 'O' : '';
+            out += '|';
+        }
+        out";
+    for stress in [false, true] {
+        let mut rt = common::runtime();
+        rt.set_gc_stress(stress);
+        assert_eq!(common::ev_in(&mut rt, src), "fkghd1c|fkgh0d2cO|fkgundefinedd3c|", "estres: {stress}");
+    }
+}
+
 #[test]
 fn callbacks_desde_codigo_nativo() {
     let relleno =

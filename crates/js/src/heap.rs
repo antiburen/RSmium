@@ -2864,6 +2864,7 @@ pub(crate) fn weak_key(v: Value) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::{P, atom};
     use crate::{Limits, Runtime};
 
     fn full(rt: &mut Runtime) {
@@ -2927,6 +2928,42 @@ mod tests {
     fn common_eval(rt: &mut Runtime, src: &str) -> String {
         let v = rt.eval(src, "t.js").unwrap();
         rt.value_to_string(v).unwrap()
+    }
+
+    /// `new` con constructores cuya forma pone `prototype` en otra ranura (la cache de
+    /// `proto_from_ctor` mira la forma), y con un `prototype` accesor (se lee por el camino general).
+    #[test]
+    fn prototype_de_constructores_de_otra_forma() {
+        let mut rt = Runtime::new(Limits::default());
+        rt.eval(
+            "var f = function () {}, g = function () {}, h = function () {}, p1 = {}, p2 = {}, acc = { get prototype() { return p2 } }; f.prototype = p1",
+            "t.js",
+        )
+        .unwrap();
+        let get = |rt: &mut Runtime, name: &str| {
+            let gl = rt.global_object().as_obj().unwrap();
+            let k = rt.key(name);
+            rt.get_o(gl, k).unwrap()
+        };
+        let (f, g, h, p1, p2, acc) = (get(&mut rt, "f"), get(&mut rt, "g"), get(&mut rt, "h"), get(&mut rt, "p1"), get(&mut rt, "p2"), get(&mut rt, "acc"));
+        assert_eq!(rt.proto_from_ctor(f, P::Object).unwrap(), p1);
+        // `g` con una forma de una sola propiedad: `prototype` en la ranura 0.
+        let plain = rt.new_object();
+        rt.heap.add_prop(plain, atom::PROTOTYPE, A_W, p2);
+        let shape = rt.heap.obj(plain).shape;
+        let go = rt.heap.obj_mut(g.as_obj().unwrap());
+        (go.shape, go.slots) = (shape, vec![p2]);
+        assert_eq!(rt.proto_from_ctor(g, P::Object).unwrap(), p2);
+        assert_eq!(rt.proto_from_ctor(f, P::Object).unwrap(), p1);
+        // `h` con la forma de `acc`: el getter da `p2`.
+        let (ashape, aslots) = {
+            let a = rt.heap.obj(acc.as_obj().unwrap());
+            (a.shape, a.slots.clone())
+        };
+        let ho = rt.heap.obj_mut(h.as_obj().unwrap());
+        (ho.shape, ho.slots) = (ashape, aslots);
+        assert_eq!(rt.proto_from_ctor(h, P::Object).unwrap(), p2);
+        assert_eq!(rt.proto_from_ctor(h, P::Object).unwrap(), p2);
     }
 
     /// Las menores respetan el tope de la reserva, que sale del presupuesto de lo nuevo; una

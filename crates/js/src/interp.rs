@@ -170,8 +170,7 @@ impl Runtime {
             // Lo habitual: una funcion con `prototype` propio de datos que es un objeto.
             let ob = self.heap.obj(nt);
             if matches!(ob.kind, Kind::Func(_))
-                && let Some((slot, attrs)) = self.heap.lookup(ob.shape, atom::PROTOTYPE)
-                && attrs & A_ACC == 0
+                && let Some(slot) = if ob.shape == self.ctor_proto.0 { Some(self.ctor_proto.1) } else { self.ctor_proto_slot(ob.shape) }
             {
                 let p = self.heap.obj(nt).slots[slot as usize];
                 if p.is_object() {
@@ -190,6 +189,17 @@ impl Runtime {
             return Ok(Value::obj(self.intrinsic_in(realm, default)));
         }
         Ok(Value::obj(self.proto(default)))
+    }
+
+    /// Ranura del `prototype` de una forma de constructor, guardada para el siguiente `new`.
+    /// Vale tambien para una de diccionario: es de un solo objeto y el `prototype` de una
+    /// funcion no es configurable, asi que no cambia de ranura. Si fuera un accesor, la ranura
+    /// no tiene un objeto y se lee por el camino general.
+    #[inline(never)]
+    pub(crate) fn ctor_proto_slot(&mut self, shape: ShapeId) -> Option<u32> {
+        let (slot, _) = self.heap.lookup(shape, atom::PROTOTYPE)?;
+        self.ctor_proto = (shape, slot);
+        Some(slot)
     }
 
     pub(crate) fn callback(&self, f: Value) -> Callback {
