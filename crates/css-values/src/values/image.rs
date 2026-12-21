@@ -154,8 +154,11 @@ fn image_set(mut p: Parser, cx: &Ctx) -> Option<Image> {
                 supported = matches!(
                     &*t.string()?.to_ascii_lowercase(),
                     "image/png"
+                        | "image/x-png"
                         | "image/apng"
                         | "image/jpeg"
+                        | "image/jpg"
+                        | "image/pjpeg"
                         | "image/gif"
                         | "image/webp"
                         | "image/avif"

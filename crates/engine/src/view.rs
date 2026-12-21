@@ -1154,7 +1154,19 @@ pub(crate) fn pick_source(doc: &Document, n: NodeId, styles: &mut StyleEngine) -
                 let t = trim(t.split(';').next().unwrap_or("")).to_ascii_lowercase();
                 matches!(
                     &*t,
-                    "" | "image/png" | "image/apng" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif" | "image/bmp" | "image/x-icon" | "image/svg+xml"
+                    "" | "image/png"
+                        | "image/x-png"
+                        | "image/apng"
+                        | "image/jpeg"
+                        | "image/jpg"
+                        | "image/pjpeg"
+                        | "image/gif"
+                        | "image/webp"
+                        | "image/avif"
+                        | "image/bmp"
+                        | "image/x-icon"
+                        | "image/vnd.microsoft.icon"
+                        | "image/svg+xml"
                 )
             });
             if media
@@ -1350,6 +1362,11 @@ mod tests {
         // Los parametros del tipo no lo hacen desconocido, como en Chrome.
         let h = "<picture><source type='image/jxl; q=1' srcset=x.jxl><source type='image/avif; foo=1' srcset=y.avif><img src=z></picture>";
         assert_eq!(pick(h, 1.0, 800.0).unwrap().0, "y.avif");
+        // Los alias que Chrome tambien admite.
+        for t in ["image/jpg", "image/pjpeg", "image/x-png"] {
+            let h = format!("<picture><source type=image/jxl srcset=x.jxl><source type={t} srcset=y><img src=z></picture>");
+            assert_eq!(pick(&h, 1.0, 800.0).unwrap().0, "y", "{t}");
+        }
     }
 
     #[test]

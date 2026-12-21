@@ -927,32 +927,46 @@ fn intrabc_copies_decoded_samples() {
 }
 
 /// Flujos sinteticos de una tesela que se decodifican enteros (el relleno fijo no agota los
-/// datos), con CDEF y restauracion: 8 bits, 4:2:0 o monocromo, superbloques de 64 o 128 y
-/// tamanos que cruzan varias filas de superbloques y franjas de restauracion.
+/// datos), con CDEF y restauracion: 8 bits en 4:2:0 o monocromo y 10 y 12 bits en 4:2:0, 4:2:2
+/// y 4:4:4, superbloques de 64 o 128 y tamanos que cruzan varias filas de superbloques y franjas
+/// de restauracion.
 fn filtered_streams() -> Vec<Vec<u8>> {
     let mut r = Rng(0x5eed_cdef);
     let mut out = Vec::new();
     for i in 0..36u32 {
-        let mut s = Synth::random(&mut r);
         // 12 de 8 bits 4:2:0 o monocromos; luego 24 de 10 y 12 bits en 4:2:0, 4:2:2 y 4:4:4.
-        (s.bits, s.sub, s.mono, s.sb128) = if i < 12 {
+        let (bits, sub, mono, sb128) = if i < 12 {
             (8, (true, true), i % 3 == 2, i % 2 == 1)
         } else {
             (if i % 2 == 0 { 10 } else { 12 }, [(true, true), (true, false), (false, false)][i as usize % 3], false, i % 4 >= 2)
         };
-        (s.cdef, s.restoration, s.segmentation, s.intrabc, s.tiles_log2) = (true, true, false, false, (0, 0));
-        s.base_q = 1 + r.below(255) as u32;
-        s.width = 70 + r.below(200) as u32;
-        s.height = 130 + r.below(160) as u32;
-        let (w, tiles, _) = s.frame_header(&mut r);
-        assert_eq!(tiles, 1);
-        let mut payload = w.bytes;
-        let fill = [0u8, 0xff, 0x55, 0x80][i as usize % 4];
-        for k in 0..2000 {
-            payload.push(if k < 40 { r.next() as u8 } else { fill });
+        // Los datos de las teselas son casi aleatorios: en 4:2:2 suelen pedir particiones sin
+        // tamano de croma, que el formato prohibe. Se prueba con los siguientes hasta dar con uno
+        // valido (como mucho 64); las sumas se comparan igual con la version de referencia.
+        let tries = if sub == (true, false) { 64 } else { 1 };
+        let mut data = Vec::new();
+        for _ in 0..tries {
+            let mut s = Synth::random(&mut r);
+            (s.bits, s.sub, s.mono, s.sb128) = (bits, sub, mono, sb128);
+            (s.cdef, s.restoration, s.segmentation, s.intrabc, s.tiles_log2) = (true, true, false, false, (0, 0));
+            s.base_q = 1 + r.below(255) as u32;
+            s.width = 70 + r.below(200) as u32;
+            s.height = 130 + r.below(160) as u32;
+            let (w, tiles, _) = s.frame_header(&mut r);
+            assert_eq!(tiles, 1);
+            let mut payload = w.bytes;
+            let fill = [0u8, 0xff, 0x55, 0x80][i as usize % 4];
+            // Con mas bits por muestra hacen falta mas datos para no quedarse corto.
+            let len = if i < 12 { 2000 } else { 20000 };
+            for k in 0..len {
+                payload.push(if k < 40 { r.next() as u8 } else { fill });
+            }
+            data = obu(1, &s.sequence_header());
+            data.extend(obu(6, &payload));
+            if tries == 1 || decode_still(&[], &data, &Limits::default()).is_ok() {
+                break;
+            }
         }
-        let mut data = obu(1, &s.sequence_header());
-        data.extend(obu(6, &payload));
         out.push(data);
     }
     out
@@ -963,8 +977,7 @@ fn filtered_streams() -> Vec<Vec<u8>> {
 /// restauracion en su sitio deben dar lo mismo (CDEF lee las filas sin filtrar de la fila de
 /// superbloques anterior y la restauracion lee fuera de su franja las filas desbloqueadas).
 /// 63feb91 solo aceptaba 8 bits 4:2:0; las sumas de 10 y 12 bits, 4:2:2 y 4:4:4 son las de esa
-/// version quitando esas dos comprobaciones. Los errores son flujos 4:2:2 que el sintetizador hace
-/// invalidos o cortos; su texto es el de ahora.
+/// version quitando esas dos comprobaciones.
 #[test]
 fn in_place_filters_match_full_copies() {
     let mut got = Vec::new();
@@ -993,30 +1006,30 @@ fn in_place_filters_match_full_copies() {
         "209x224 3ec0b979b931607345b30ceb17dbda35",
         "113x151 7d4dc6a71910e5f5edd02df93928c646",
         "139x277 d90057a6b77858223822f25cfde75415",
-        "error AV1 truncado",
-        "error AV1 corrupto: bloque sin tamano de croma",
-        "146x185 d3cd3b1e47a9054d10a770d2d0197c4b",
-        "75x252 95ba8838f98a6a7c70c702aabf2ca445",
-        "error AV1 corrupto: bloque sin tamano de croma",
-        "162x225 4931f0820681a521d37300313c9f3ed4",
-        "113x279 b4baaa79f5c3d71198cebc5f961f99e3",
-        "84x217 bfbd0f6b16611d555c8ecd1a4a84fa00",
-        "159x276 7dc49a03a4a65205e69d80123f998dfc",
-        "error AV1 truncado",
-        "error AV1 corrupto: bloque sin tamano de croma",
-        "186x219 90ab36e097280698207304b85f299eac",
-        "87x141 afb31bceac67f25430d3a1854cd528e6",
-        "error AV1 corrupto: bloque sin tamano de croma",
-        "257x225 08d832ea7bc664dd28d9c2ef16d35290",
-        "249x202 2eb1374241e5994888aac9ddc0d7d1e6",
-        "error AV1 corrupto: bloque sin tamano de croma",
-        "error AV1 truncado",
-        "96x234 aa5d52b52e3f1022275f2380b9b3e0cd",
-        "235x156 357015762450d1e37eb8f4d5c3e752c2",
-        "167x202 08d02f3df4dfda04894f227fc276310e",
-        "110x219 18de9c21cfff861a48e49c05d477e58b",
-        "121x141 d85986f9e9957e0b9944b43314ce8ba4",
-        "162x166 35215a8ec33c7f7295775690c861e7a4",
+        "216x239 22941fd2a98753750eaffd141d0e8327",
+        "100x226 07c4a666d5c33e287869783f84389b6d",
+        "201x222 092b6af2fc03d793a5781a1bc10e6751",
+        "235x260 5d3785446b990e240124f4d913cfd058",
+        "119x136 7c5691dbc5dee75b15a52f0f554b1d4b",
+        "247x246 7ad74c49250e6dd2b8c5ee2ee8994c41",
+        "194x258 2809f2aa2119e9c6fc665e6e9bdbcb63",
+        "238x289 7764bb2455a3a52602b315affec6f000",
+        "171x215 3cd0949d5e3989674c79836d402fb4b4",
+        "79x208 217fce793da432b028230cced7d3a960",
+        "218x263 3d719c18ca64b94b5a17bc5aa70786bf",
+        "229x150 6f74d9fc523ded52ffd9bfce8540fab8",
+        "264x260 e91e2d86ae93113cfe4d4304a5ca3121",
+        "119x249 d625d9ea48803ed648f47c91705563f6",
+        "193x197 03d4b9737ddc2f1b4d9509cfddd87c62",
+        "267x202 34d75923dc6f620d1e5cc8b93f015f2b",
+        "165x170 6bdce2bb3011e43fa3bc641466d42520",
+        "127x181 092f7a4cbd4ebb1cb662c1c254519635",
+        "120x157 a1b7249a389e3402a66287084e00bbaf",
+        "239x250 4e86aa6e5d16fbaabc13909011ac18f4",
+        "196x141 52ce709c3ce9531b6de1025ff799a158",
+        "139x274 9ba0c0972ddcce164f1652b9b9282355",
+        "121x230 ae5419627cdecc5a426ec0d2fddd2c00",
+        "163x162 3a726ccdf5fd78d581be64ec37ef6a17",
     ];
     assert_eq!(got, want);
 }
