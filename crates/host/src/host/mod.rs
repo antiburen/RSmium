@@ -1365,15 +1365,7 @@ impl Processes {
                 if let Some((s, sent)) = h.ping
                     && s == seq
                 {
-                    // Con la prioridad devuelta (el plazo cuenta desde la subida), un proceso que
-                    // solo esperaba CPU responde enseguida; uno ocupado tarda lo que le quede de
-                    // tarea. Sin subida, responder dentro del plazo es responder a tiempo.
-                    let waited = now.duration_since(sent);
-                    if h.boosted {
-                        h.boost_ok = waited <= self.cfg.hang_timeout / 4;
-                    } else if waited <= self.cfg.hang_timeout {
-                        h.boost_ok = true;
-                    }
+                    h.boost_ok = boost_ok_after_pong(h.boosted, h.boost_ok, now.duration_since(sent), self.cfg.hang_timeout);
                     h.ping = None;
                     h.boosted = false;
                     if h.hung {
@@ -1948,9 +1940,34 @@ impl Drop for Processes {
     }
 }
 
+/// Si a un proceso en segundo plano se le puede volver a subir la prioridad tras responder a un
+/// ping que espero `waited`. Con la prioridad devuelta (el plazo cuenta desde la subida), un proceso
+/// que solo esperaba CPU responde enseguida; uno ocupado tarda lo que le quede de tarea. Sin subida,
+/// responder dentro del plazo es responder a tiempo; mas tarde no cambia nada.
+fn boost_ok_after_pong(boosted: bool, was_ok: bool, waited: Duration, hang_timeout: Duration) -> bool {
+    if boosted { waited <= hang_timeout / 4 } else { was_ok || waited <= hang_timeout }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pong_after_a_boost_decides_the_next_boost() {
+        let t = Duration::from_secs(8);
+        let ms = Duration::from_millis;
+        // Con la prioridad subida: rapido es que esperaba CPU; entre T/4 y T, que estaba ocupado.
+        assert!(boost_ok_after_pong(true, false, ms(100), t));
+        assert!(boost_ok_after_pong(true, true, t / 4, t));
+        assert!(!boost_ok_after_pong(true, true, t / 4 + ms(1), t));
+        assert!(!boost_ok_after_pong(true, true, t / 2, t));
+        assert!(!boost_ok_after_pong(true, true, t - ms(500), t));
+        // Sin subida: a tiempo lo devuelve; tarde, lo deja como estaba.
+        assert!(boost_ok_after_pong(false, false, t / 2, t));
+        assert!(boost_ok_after_pong(false, false, t, t));
+        assert!(!boost_ok_after_pong(false, false, t + ms(1), t));
+        assert!(boost_ok_after_pong(false, true, t * 2, t));
+    }
 
     /// Mensajes aceptados enviando a ritmo fijo durante `secs` segundos, o `None` si nunca se corta.
     fn cut_after(per_second: u32, secs: u32) -> Option<u32> {
