@@ -96,6 +96,36 @@ avisos propios de YouTube (`Polymer::Attributes: couldn't decode Array as JSON`)
   `SourceBuffer` después de que todos tengan pistas no se admite (`QuotaExceededError`).
 - Una URL `blob:` de un `Blob` (no de un `MediaSource`) como fuente de un medio no se reproduce.
 
+Reproducción sin gesto, saltos y estadísticas, comparados con Chrome sin ventana en las mismas páginas de loopback:
+- Sin gesto del usuario solo empieza lo silenciado: `muted` o volumen 0. Un vídeo sin pista de audio pero sin `muted`
+  tampoco (`play()` da `NotAllowedError` y `autoplay` no arranca), y subir el volumen de lo que empezó solo lo pausa. Chrome
+  con un perfil nuevo tampoco arranca solo un vídeo de YouTube con sonido; no hay índice de interacción con los medios (MEI)
+  ni lista precargada.
+- Al asignar `currentTime`, `readyState` baja a 1 en la misma asignación y sale `seeking` (y `waiting` si reproducía). Lo que
+  cuente el reproductor mientras salta no cambia `readyState`. Al acabar, en este orden: `seeked` con `readyState` 4, y
+  después `loadeddata` (si no había datos aún), `canplay`, `playing` (si reproducía) y `canplaythrough`. Se comprobó con MSE y con
+  archivos, dentro y fuera de lo añadido, reproduciendo y en pausa, al volver a reproducir tras el final y al dar la vuelta con
+  `loop`. El primer salto de un vídeo con `preload=metadata` (la miniatura de WhatsApp) tiene imagen en `seeked`. La única
+  diferencia es que, con `preload=metadata` y un servidor local rápido, Chrome ya tiene datos antes de saltar (`loadeddata`
+  antes de `seeking`) y RSmium no.
+- `getVideoPlaybackQuality()` devuelve un `VideoPlaybackQuality` nuevo en cada llamada; también existen `webkitDecodedFrameCount`
+  y `webkitDroppedFrameCount`. `totalVideoFrames` cuenta los fotogramas que da el decodificador, incluidos los anteriores al
+  punto de un salto. `droppedVideoFrames` cuenta los que tocaba mostrar y se saltaron por llegar tarde; si no se ve, no se
+  cuenta. Los contadores empiezan de cero con cada carga. `corruptedVideoFrames` es siempre 0: un fotograma con datos dañados
+  para la reproducción con `MEDIA_ERR_DECODE` en vez de mostrarse. Chrome actualiza sus contadores a ratos; los de RSmium van al
+  día. No existen `webkitAudioDecodedByteCount` ni `webkitVideoDecodedByteCount`.
+
+YouTube sin sesión (perfil nuevo, sin Google Search):
+- Con H.264 y AAC, YouTube ofrece como mucho 1080p; Chrome llega a 2160p con VP9 o AV1.
+- CPU y memoria de todo el árbol de procesos con 1080p a 60 fps: RSmium, 80-90 % de un núcleo y 510-600 MB privados;
+  Chrome sin ventana y silenciado, 75-78 % y unos 850 MB. No son situaciones iguales.
+- Los saltos en vídeos que YouTube sirve por GET funcionan. Los vídeos servidos por SABR (POST a `videoplayback`) se quedan
+  cargando: `readyState` 1 y `seeking`, y YouTube no pide los datos del destino. Con el orden de eventos de antes, el atasco
+  sigue. A veces sale «Se ha producido un error» y la página se recarga. Chrome, con los mismos ganchos, hace la petición POST
+  justo después de `waiting`.
+- Cambiar la calidad a 1080p (`setPlaybackQualityRange`) deja el vídeo en pausa a los pocos segundos.
+- `HTMLMediaElement.fastSeek()` existe y Chrome no la tiene; YouTube no la usa al saltar.
+
 Qué cubre WPT y qué cubren las pruebas de proceso real:
 - WPT (`media-source` y `html/semantics/embedded-content/media-elements`) corre en el arnés del motor
   (`crates/engine/tests/wpt.rs`), sin procesos. Su anfitrión de pruebas trae un reproductor

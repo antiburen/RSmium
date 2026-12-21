@@ -185,9 +185,57 @@ fn html(path: &str) -> Option<String> {
              log.length = 0; const p = v.play(); say('promesa ' + (p instanceof Promise)); await p; say('tras play ' + log.join());
              const t0 = v.currentTime; while (v.currentTime < t0 + 0.4) await new Promise(r => setTimeout(r, 20)); say('avanza ' + (v.currentTime < 2.5) + ' ' + v.currentTime);
              v.pause(); await when('pause'); const t = v.currentTime; await new Promise(r => setTimeout(r, 300)); say('parado ' + (v.currentTime === t));
-             log.length = 0; const rs = v.readyState; v.currentTime = 2.5; say('salto ' + v.seeking + ' ' + v.currentTime); await when('seeked'); say('tras salto ' + log.join() + ' ' + v.currentTime.toFixed(1) + ' ' + rs);
+             log.length = 0; v.currentTime = 2.5; say('salto ' + v.seeking + ' ' + v.currentTime + ' ' + v.readyState); await when('seeked'); const rs = v.readyState; if (!log.includes('canplaythrough')) await when('canplaythrough'); say('tras salto ' + log.join() + ' ' + v.currentTime.toFixed(1) + ' ' + rs);
              v.playbackRate = 2; log.length = 0; v.play(); await when('ended'); say('fin ' + v.ended + ' ' + v.paused + ' ' + v.currentTime.toFixed(1) + ' ' + log.join());
              say('FIN');",
+        ),
+        // Como la miniatura del centro de ayuda de WhatsApp: un video fuera del documento, con
+        // `preload=metadata`, que salta y dibuja en un lienzo al llegar `seeked`.
+        "/miniatura" => page(
+            "<video width=2 height=2></video>",
+            "const w = document.createElement('video'); w.preload = 'metadata'; w.muted = true; const ev = [];
+             for (const n of ['loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough', 'seeking', 'seeked', 'waiting']) w.addEventListener(n, () => ev.push(n + ':' + w.readyState));
+             w.src = '/clip.mp4';
+             await new Promise(r => w.addEventListener('loadedmetadata', r, { once: true }));
+             w.currentTime = 1.5; await new Promise(r => w.addEventListener('seeked', r, { once: true }));
+             const c = document.createElement('canvas'); c.width = 320; c.height = 180; const x = c.getContext('2d'); x.drawImage(w, 0, 0);
+             const light = x.getImageData(160, 90, 1, 1).data[1];
+             if (!ev.some(e => e.startsWith('canplaythrough'))) await new Promise(r => w.addEventListener('canplaythrough', r, { once: true }));
+             say('MINIATURA ' + ev.join() + ' ' + light);",
+        ),
+        // Saltos con MSE, dentro y fuera de lo anadido, reproduciendo y en pausa. Se apunta cada
+        // evento con `readyState`, desde la asignacion hasta `canplaythrough` despues de `seeked`.
+        "/saltos" => page(
+            "<video muted width=320 height=180></video>",
+            "const once = (t, n) => new Promise(r => t.addEventListener(n, r, { once: true }));
+             const sleep = ms => new Promise(r => setTimeout(r, ms));
+             const vd = await (await fetch('/fragv.mp4')).arrayBuffer(), ad = await (await fetch('/fraga.mp4')).arrayBuffer();
+             const caso = async (name, playing, inside) => {
+               const v = document.createElement('video'); v.muted = true; document.body.append(v);
+               const ms = new MediaSource(); v.src = URL.createObjectURL(ms); await once(ms, 'sourceopen');
+               const sv = ms.addSourceBuffer('video/mp4; codecs=\"avc1.42E01E\"'), sa = ms.addSourceBuffer('audio/mp4; codecs=\"mp4a.40.2\"');
+               const add = async () => { sv.appendBuffer(vd); await once(sv, 'updateend'); sa.appendBuffer(ad); await once(sa, 'updateend'); };
+               await add();
+               if (!inside) { sv.remove(1.5, 100); await once(sv, 'updateend'); sa.remove(1.5, 100); await once(sa, 'updateend'); }
+               if (v.readyState < 4) await once(v, 'canplaythrough');
+               if (playing) { await v.play(); await sleep(200); }
+               const ev = [];
+               for (const n of ['canplay', 'canplaythrough', 'playing', 'waiting', 'seeking', 'seeked', 'pause', 'ended']) v.addEventListener(n, () => ev.push(n + ':' + v.readyState));
+               const done = new Promise(r => v.addEventListener('seeked', () => v.addEventListener('canplaythrough', r, { once: true }), { once: true }));
+               v.currentTime = 2.2; ev.push('set:' + v.readyState);
+               if (!inside) { await sleep(500); ev.push('antes:' + v.readyState); await add(); }
+               await done; say('SALTO ' + name + ' ' + ev.join() + ' ' + v.currentTime.toFixed(1)); v.remove();
+             };
+             await caso('play-dentro', true, true); await caso('pausa-dentro', false, true);
+             await caso('play-fuera', true, false); await caso('pausa-fuera', false, false);
+             say('FIN');",
+        ),
+        "/calidad" => page(
+            "<video id=v src=/clip.mp4 muted width=320 height=180></video>",
+            "const q = () => { const x = v.getVideoPlaybackQuality(); return [x.totalVideoFrames, x.droppedVideoFrames, x.corruptedVideoFrames, v.webkitDecodedFrameCount, v.webkitDroppedFrameCount].join('/'); };
+             say('forma ' + Object.getOwnPropertyNames(VideoPlaybackQuality.prototype).sort().join() + ' ' + (v.getVideoPlaybackQuality() !== v.getVideoPlaybackQuality()) + ' ' + (() => { try { new VideoPlaybackQuality(); return 'si'; } catch (e) { return e.name; } })() + ' ' + Object.keys(v.getVideoPlaybackQuality()).length);
+             const t0 = performance.now(); const c = v.getVideoPlaybackQuality().creationTime; say('creada ' + (c >= t0 && c <= performance.now()));
+             await when('canplaythrough'); await v.play(); await when('ended'); say('CALIDAD ' + q());",
         ),
         "/politica" => page(
             "<video id=v src=/clip.mp4 width=320 height=180></video>",
@@ -596,6 +644,82 @@ fn stalls_must_be_complete() {
     assert_eq!(without_stalls(bad), bad);
 }
 
+/// Primer salto sin datos (la miniatura de WhatsApp): en `seeked` hay imagen y `readyState` de al
+/// menos 2, y despues llegan `loadeddata`, `canplay` y `canplaythrough`, como en Chrome.
+#[test]
+fn seek_of_a_detached_video_has_data_at_seeked() {
+    let mut r = open("/miniatura");
+    let said = r.until("MINIATURA");
+    let line = said.iter().find_map(|l| l.strip_prefix("MINIATURA ")).unwrap_or_else(|| panic!("{said:?}"));
+    let (events, light) = line.rsplit_once(' ').unwrap();
+    let events: Vec<&str> = events.split(',').collect();
+    assert_eq!(events[..2], ["loadedmetadata:1", "seeking:1"], "{line}");
+    let at: u8 = events[2].strip_prefix("seeked:").and_then(|s| s.parse().ok()).unwrap_or_else(|| panic!("{line}"));
+    assert!(at >= 2, "{line}");
+    let names: Vec<&str> = events[3..].iter().map(|e| e.split(':').next().unwrap()).collect();
+    assert_eq!(names, ["loadeddata", "canplay", "canplaythrough"], "{line}");
+    assert!(near(light.parse().unwrap(), shown(luma(1))), "{line}: fotograma del segundo 1.5");
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// Saltos con MSE en el orden de Chrome (medido con los mismos casos): `readyState` 1 desde la
+/// asignacion hasta `seeked`, `waiting` si reproducia, y `canplay`, `playing` y `canplaythrough`
+/// despues de `seeked`. Fuera de lo anadido espera a que lleguen los datos.
+#[test]
+fn media_source_seeks_like_chrome() {
+    let mut r = open("/saltos");
+    let said = r.until("FIN");
+    let got: Vec<&str> = said.iter().filter_map(|l| l.strip_prefix("SALTO ")).collect();
+    // `seeked` lleva el `readyState` que haya (2 a 4); se comprueba aparte.
+    let mut cases = Vec::new();
+    for l in &got {
+        let mut seeked = None;
+        let norm: Vec<String> = l
+            .split(' ')
+            .nth(1)
+            .unwrap()
+            .split(',')
+            .map(|e| match e.strip_prefix("seeked:") {
+                Some(s) => {
+                    seeked = s.parse::<u8>().ok();
+                    "seeked".to_string()
+                }
+                None if e.starts_with("canplay") || e.starts_with("playing") => e.split(':').next().unwrap().to_string(),
+                None => e.to_string(),
+            })
+            .collect();
+        assert!(seeked.is_some_and(|s| s >= 2), "{l}");
+        assert!(l.ends_with(" 2.2"), "{l}");
+        cases.push(format!("{} {}", l.split(' ').next().unwrap(), norm.join(",")));
+    }
+    assert_eq!(
+        cases,
+        [
+            "play-dentro set:1,seeking:1,waiting:1,seeked,canplay,playing,canplaythrough",
+            "pausa-dentro set:1,seeking:1,seeked,canplay,canplaythrough",
+            "play-fuera set:1,seeking:1,waiting:1,antes:1,seeked,canplay,playing,canplaythrough",
+            "pausa-fuera set:1,seeking:1,antes:1,seeked,canplay,canplaythrough",
+        ],
+        "{said:?}"
+    );
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// `getVideoPlaybackQuality()` como en Chrome: un objeto nuevo en cada llamada con lo que conto el
+/// reproductor. Reproducido entero, se decodificaron al menos sus 90 fotogramas.
+#[test]
+fn video_playback_quality_counts_frames() {
+    let mut r = open("/calidad");
+    let said = r.until("CALIDAD");
+    assert_eq!(said[0], "forma constructor,corruptedVideoFrames,creationTime,droppedVideoFrames,totalVideoFrames true TypeError 0");
+    assert_eq!(said[1], "creada true");
+    let n: Vec<u32> = said[2].strip_prefix("CALIDAD ").unwrap().split('/').map(|x| x.parse().unwrap()).collect();
+    let frames = FPS * SECONDS;
+    assert!(n[0] >= frames && n[0] < 2 * frames, "{said:?}");
+    assert!(n[1] < n[0] && n[2] == 0, "{said:?}");
+    assert_eq!((n[3], n[4]), (n[0], n[1]), "{said:?}");
+}
+
 #[test]
 fn events_seek_and_pixels() {
     let mut r = open("/eventos");
@@ -607,18 +731,13 @@ fn events_seek_and_pixels() {
     assert_eq!(said[3], "tras play play,playing");
     assert!(said[4].starts_with("avanza true"), "{}", said[4]);
     assert_eq!(said[5], "parado true");
-    assert_eq!(said[6], "salto true 2.5");
-    // Si al parar se habia quedado sin datos (readyState 2, con el equipo cargado), al llenarse en
-    // el punto nuevo vuelve a HAVE_ENOUGH_DATA antes de `seeked`, y la especificacion manda avisar
-    // de esa subida (`canplay`, `canplaythrough`). Con datos (4), no cambia nada.
+    // Como Chrome: al asignar `currentTime` baja a HAVE_METADATA, y `canplay` y `canplaythrough`
+    // salen despues de `seeked`.
+    assert_eq!(said[6], "salto true 2.5 1");
     let jump = said[7].strip_prefix("tras salto ").unwrap_or_else(|| panic!("{}", said[7]));
-    let before: u8 = jump.rsplit(' ').next().and_then(|r| r.parse().ok()).unwrap_or_else(|| panic!("{jump}"));
-    let rise = match before {
-        0..=2 => "canplay,canplaythrough,",
-        3 => "canplaythrough,",
-        _ => "",
-    };
-    assert_eq!(jump, format!("seeking,{rise}seeked 2.5 {before}"));
+    let (events, at) = jump.rsplit_once(' ').unwrap();
+    assert_eq!(events, "seeking,seeked,canplay,canplaythrough 2.5", "{jump}");
+    assert!(at.parse::<u8>().is_ok_and(|s| s >= 2), "readyState en seeked: {jump}");
     // El fotograma del tercer segundo, en pantalla.
     r.wait_for(|r| near(r.light(160, 90), shown(luma(2))));
     assert!(near(r.light(160, 90), shown(luma(2))), "luz {} esperada {}", r.light(160, 90), shown(luma(2)));

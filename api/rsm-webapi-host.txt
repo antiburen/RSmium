@@ -368,7 +368,9 @@ host: MediaRanges::Played
 host: MediaRanges::Seekable
 host: MediaState.current_src: String
 host: MediaState.current_time: f64
+host: MediaState.decoded_frames: u32
 host: MediaState.default_rate: f64
+host: MediaState.dropped_frames: u32
 host: MediaState.duration: f64
 host: MediaState.ended: bool
 host: MediaState.error: Option<(u8, String)>

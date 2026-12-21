@@ -402,6 +402,7 @@ impl Medias {
     pub fn state(&self, n: NodeId) -> Option<w::MediaState> {
         let m = self.map.get(&n)?;
         let e = &m.el;
+        let (decoded_frames, dropped_frames) = m.control.as_ref().map_or((0, 0), Control::video_frames);
         Some(w::MediaState {
             paused: e.paused,
             ended: e.ended,
@@ -418,6 +419,8 @@ impl Medias {
             error: e.error.clone(),
             width: e.width,
             height: e.height,
+            decoded_frames,
+            dropped_frames,
         })
     }
 

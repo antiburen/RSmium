@@ -474,8 +474,8 @@ impl Player {
             Cmd::Seek(ticks, seq) => {
                 self.restart_at(ticks)?;
                 self.seeking = Some(seq);
-                // Para la pagina el salto ya es un `seeking`: solo se vuelve a avisar al llenarse.
-                self.state = 2;
+                // La pagina baja a solo metadatos al saltar: se le vuelve a contar lo que haya.
+                self.state = 1;
             }
         }
         Ok(())
@@ -554,16 +554,20 @@ impl Player {
         let (w, h) = front.size();
         if front.gpu_id().is_some() {
             // En la GPU: nada que copiar; se dice cual toca y el navegador lo compone.
-            let mut due = None;
-            if self.preview {
-                due = v.ready.pop_front();
-            }
-            while v.ready.front().is_some_and(|f| f.time <= clock) {
-                if let (Some(skipped), VDec::Gpu(r)) = (due.as_ref().and_then(Ready::gpu_id), &v.dec) {
-                    r.release(skipped);
-                }
-                due = v.ready.pop_front();
-            }
+            let first = if self.preview { v.ready.pop_front() } else { None };
+            let dec = &v.dec;
+            let (due, late) = take_due(
+                &mut v.ready,
+                first,
+                clock,
+                |f| f.time,
+                |skipped| {
+                    if let (Some(id), VDec::Gpu(r)) = (skipped.gpu_id(), dec) {
+                        r.release(id);
+                    }
+                },
+            );
+            self.o.control.frames_dropped(late);
             let Some(f) = due else { return };
             v.end = f.time + f.duration;
             self.preview = false;
@@ -581,13 +585,9 @@ impl Player {
             }
             return;
         }
-        let mut due = None;
-        if self.preview {
-            due = v.ready.pop_front();
-        }
-        while v.ready.front().is_some_and(|f| f.time <= clock) {
-            due = v.ready.pop_front();
-        }
+        let first = if self.preview { v.ready.pop_front() } else { None };
+        let (due, late) = take_due(&mut v.ready, first, clock, |f| f.time, drop);
+        self.o.control.frames_dropped(late);
         let Some(f) = due else { return };
         v.end = f.time + f.duration;
         self.preview = false;
@@ -704,6 +704,7 @@ impl Player {
             match pulled {
                 Some(f) => {
                     self.o.control.count(3);
+                    self.o.control.frame_decoded();
                     // Anterior al punto de salto: solo servia de referencia.
                     if f.time + f.duration.max(1) > self.from {
                         v.ready.push_back(f);
@@ -872,19 +873,22 @@ impl Player {
         if !(video_first && audio_first) {
             return;
         }
-        if let Some(seq) = self.seeking.take() {
-            self.send(FromMedia::Seeked { player: self.o.player, seq, ticks: self.from });
-        }
         let video_done = self.video.as_ref().is_none_or(|v| v.drained && v.ready.is_empty());
         let audio_done = self.audio.as_ref().is_none_or(|a| a.drained && a.pcm.is_empty());
         // Sin verse, el video no llega a drenarse: manda el fin de los flujos.
         let hidden_done = !self.visible && self.open_streams == 0;
         let filled = self.video.as_ref().is_none_or(|v| v.drained || !self.visible || v.ready.len() >= VIDEO_AHEAD - 1)
             && self.audio.as_ref().is_none_or(|a| a.drained || a.ring.free() < a.ring.queued());
-        let state = if filled { 4 } else { 2 };
+        // Un salto acaba con el destino listo y lo siguiente decodificandose: Chrome da entonces
+        // `HAVE_ENOUGH_DATA` ya en `seeked`, este todo lo que sigue decodificado o no.
+        let state = if filled || self.seeking.is_some() { 4 } else { 2 };
         if state > self.state {
             self.state = state;
             self.send(FromMedia::Ready { player: self.o.player, state });
+        }
+        // Despues del estado: `seeked` llega con los datos ya contados.
+        if let Some(seq) = self.seeking.take() {
+            self.send(FromMedia::Seeked { player: self.o.player, seq, ticks: self.from });
         }
         if audio_done && self.audio.is_some() {
             let flags = self.o.control.media_flags();
@@ -1047,4 +1051,44 @@ fn publish(w: &mut FrameWriter<Shm>, control: &Control<Arc<Shm>>, f: &VideoFrame
             }
         });
     });
+}
+
+/// Saca de `ready` lo que ya toca segun `clock`, empezando por `due` (la imagen previa a
+/// reproducir, si la hay), y devuelve el que se muestra y cuantos se saltaron por llegar tarde:
+/// de los que ya tocaban solo se ve el ultimo, y Chrome cuenta los demas como perdidos. La imagen
+/// previa no cuenta. `skip` recibe cada uno que no se muestra.
+fn take_due<T>(ready: &mut VecDeque<T>, mut due: Option<T>, clock: i64, time: impl Fn(&T) -> i64, mut skip: impl FnMut(T)) -> (Option<T>, u32) {
+    let mut popped = 0u32;
+    while ready.front().is_some_and(|f| time(f) <= clock) {
+        if let Some(old) = due.take() {
+            skip(old);
+        }
+        due = ready.pop_front();
+        popped += 1;
+    }
+    (due, popped.saturating_sub(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_frames_are_dropped_and_counted() {
+        let take = |q: &[i64], first: Option<i64>, clock: i64| {
+            let mut q: VecDeque<i64> = q.iter().copied().collect();
+            let mut skipped = Vec::new();
+            let (due, late) = take_due(&mut q, first, clock, |t| *t, |t| skipped.push(t));
+            (due, late, skipped, q.into_iter().collect::<Vec<_>>())
+        };
+        // A tiempo: uno y sin perdidas; nada aun: ninguno.
+        assert_eq!(take(&[10, 20, 30], None, 15), (Some(10), 0, vec![], vec![20, 30]));
+        assert_eq!(take(&[10, 20], None, 5), (None, 0, vec![], vec![10, 20]));
+        // Con retraso se muestra el ultimo que ya tocaba y los anteriores se pierden.
+        assert_eq!(take(&[10, 20, 30, 40], None, 35), (Some(30), 2, vec![10, 20], vec![40]));
+        // La imagen previa se suelta sin contar como perdida.
+        assert_eq!(take(&[10, 20], Some(0), 15), (Some(10), 0, vec![0], vec![20]));
+        assert_eq!(take(&[10, 20], Some(0), 25), (Some(20), 1, vec![0, 10], vec![]));
+        assert_eq!(take(&[10], Some(0), 5), (Some(0), 0, vec![], vec![10]));
+    }
 }

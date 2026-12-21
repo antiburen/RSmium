@@ -194,6 +194,8 @@ pub struct Element {
     suspended: bool,
     running: bool,
     first_frame: bool,
+    /// Lo ultimo que conto el reproductor durante un salto: la pagina lo ve con `seeked`.
+    seek_ready: u8,
     position: f64,
     /// Posicion pedida antes de conocer la duracion.
     start: Option<f64>,
@@ -238,6 +240,7 @@ impl Default for Element {
             suspended: false,
             running: false,
             first_frame: false,
+            seek_ready: 0,
             position: 0.0,
             start: None,
             seq: 0,
@@ -573,13 +576,21 @@ impl Element {
             self.start = Some(to.max(0.0));
             return;
         }
+        let potentially_playing = !self.paused && !self.ended && self.ready >= 3;
         self.leave(clock);
         let to = self.clamp(to.max(0.0));
         let to = self.seekable().nearest(to).unwrap_or(self.position);
         (self.seeking, self.ended) = (true, false);
         (self.position, self.segment) = (to, to);
         self.seq = self.seq.wrapping_add(1).max(1);
+        // Como Chrome: mientras salta solo hay metadatos (`readyState` 1 ya al volver de la
+        // asignacion) y, si estaba reproduciendo, `waiting` tras `seeking`.
+        self.ready = self.ready.min(1);
+        self.seek_ready = 0;
         self.fire("seeking");
+        if potentially_playing {
+            self.fire("waiting");
+        }
         self.command(Command::Seek { ticks: to_ticks(to), seq: self.seq });
         self.sync();
     }
@@ -717,6 +728,11 @@ impl Element {
                     self.segment = self.position;
                     self.fire("timeupdate");
                     self.fire("seeked");
+                    // Lo que llego mientras saltaba se cuenta ahora, despues de `seeked`, como en
+                    // Chrome (`loadeddata`, `canplay`, `playing`, `canplaythrough`). Con el destino
+                    // ya decodificado hay al menos el fotograma actual.
+                    let state = self.seek_ready.max(2);
+                    self.raise(state, m, activated, clock);
                 }
             }
             Update::Ended => self.finish(m, clock),
@@ -728,6 +744,19 @@ impl Element {
     fn ready_state(&mut self, state: u8, m: &Markup, activated: bool, clock: Option<i64>) {
         // Sin metadatos no hay datos: un reproductor que diga otra cosa se ignora.
         if self.ready == 0 || state == self.ready {
+            return;
+        }
+        // Durante un salto solo se apunta: `readyState` sigue en 1 y los eventos salen con `seeked`.
+        if self.seeking {
+            self.seek_ready = state;
+            return;
+        }
+        self.raise(state, m, activated, clock);
+    }
+
+    /// Cambia `readyState` y lanza lo que toque.
+    fn raise(&mut self, state: u8, m: &Markup, activated: bool, clock: Option<i64>) {
+        if state == self.ready {
             return;
         }
         let old = std::mem::replace(&mut self.ready, state);
@@ -962,6 +991,59 @@ mod tests {
         assert!(log(&mut e).is_empty());
     }
 
+    /// El orden de Chrome (medido con MSE y con archivos): al asignar `currentTime` baja a
+    /// `HAVE_METADATA`; `seeking`, y `waiting` si reproducia; lo que llega mientras salta no avisa
+    /// hasta `seeked`, y despues salen `canplay`, `playing` y `canplaythrough`.
+    #[test]
+    fn seek_events_and_ready_state_like_chrome() {
+        let m = src("a");
+        let mut e = loaded(&m);
+        e.play(&m, None, true, Some(0));
+        log(&mut e);
+        e.seek(5.0, Some(TICKS));
+        assert_eq!((e.ready, log(&mut e)), (1, vec!["seeking".to_string(), "waiting".to_string()]));
+        e.update(Update::Ready(4), &m, true, None);
+        assert_eq!((e.ready, log(&mut e)), (1, vec![]), "mientras salta solo se apunta");
+        e.update(Update::Seeked { seq: 1, ticks: 5 * TICKS }, &m, true, None);
+        assert_eq!(log(&mut e), ["timeupdate", "seeked", "canplay", "playing", "canplaythrough"]);
+        assert!(!e.seeking && e.ready == 4);
+        // En pausa no hay `waiting` ni `playing`.
+        e.pause(&m, None);
+        log(&mut e);
+        e.seek(2.0, None);
+        assert_eq!((e.ready, log(&mut e)), (1, vec!["seeking".to_string()]));
+        e.update(Update::Ready(4), &m, true, None);
+        e.update(Update::Seeked { seq: 2, ticks: 2 * TICKS }, &m, true, None);
+        assert_eq!(log(&mut e), ["timeupdate", "seeked", "canplay", "canplaythrough"]);
+        // Primer salto sin datos (`preload=metadata`, como la miniatura de WhatsApp): en `seeked`
+        // ya hay imagen, y `loadeddata` sale despues.
+        let mut e = Element::default();
+        e.load(&m, None);
+        e.update(meta(), &m, false, None);
+        log(&mut e);
+        e.seek(1.5, None);
+        assert_eq!((e.ready, log(&mut e)), (1, vec!["seeking".to_string()]));
+        e.update(Update::Ready(4), &m, false, None);
+        e.update(Update::Seeked { seq: 1, ticks: 3 * TICKS / 2 }, &m, false, None);
+        assert_eq!(log(&mut e), ["timeupdate", "seeked", "loadeddata", "canplay", "canplaythrough"]);
+        // Si el reproductor no conto nada, en `seeked` hay al menos el fotograma del destino.
+        let mut e = Element::default();
+        e.load(&m, None);
+        e.update(meta(), &m, false, None);
+        e.seek(1.0, None);
+        log(&mut e);
+        e.update(Update::Seeked { seq: 1, ticks: TICKS }, &m, false, None);
+        assert_eq!((e.ready, log(&mut e)), (2, vec!["timeupdate".to_string(), "seeked".to_string(), "loadeddata".to_string()]));
+        // Lo contado para un salto que otro sustituyo no vale para el nuevo.
+        let mut e = loaded(&m);
+        e.seek(1.0, None);
+        e.update(Update::Ready(4), &m, true, None);
+        e.seek(2.0, None);
+        log(&mut e);
+        e.update(Update::Seeked { seq: 2, ticks: 2 * TICKS }, &m, true, None);
+        assert_eq!((e.ready, log(&mut e)), (2, vec!["timeupdate".to_string(), "seeked".to_string()]));
+    }
+
     #[test]
     fn seeking_and_played() {
         let m = src("a");
@@ -1001,15 +1083,17 @@ mod tests {
         assert!(e.ended && e.paused);
         assert_eq!(e.current_time(Some(0)), 10.0);
         assert_eq!(e.played(None).iter().collect::<Vec<_>>(), [(0.0, 10.0)]);
+        // Como Chrome: el salto a 0 deja solo metadatos, asi que `waiting` hasta `seeked`.
         e.play(&m, None, true, None);
-        assert_eq!(log(&mut e), ["seeking", "play", "playing"]);
+        assert_eq!(log(&mut e), ["seeking", "play", "waiting"]);
         assert!(!e.ended);
         m.looping = true;
         let mut e = loaded(&m);
         e.play(&m, None, true, Some(0));
         e.take();
         e.update(Update::Ended, &m, true, Some(10 * TICKS));
-        assert_eq!(log(&mut e), ["seeking"]);
+        // Chrome con `loop`: `seeking` y `waiting` con `readyState` 1.
+        assert_eq!((e.ready, log(&mut e)), (1, vec!["seeking".to_string(), "waiting".to_string()]));
         assert!(!e.paused && !e.ended); // La vuelta que hace el reproductor por su cuenta (con la pagina ocupada).
         let mut e = loaded(&m);
         e.play(&m, None, true, Some(0));

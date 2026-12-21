@@ -156,6 +156,8 @@ const C_LEVEL: usize = 48;
 const C_STATS: usize = 56;
 /// Detras de los contadores (`C_STATS + STATS * 4` = 88).
 const C_VIDEO_LIMIT: usize = 96;
+const C_FRAMES_DECODED: usize = 104;
+const C_FRAMES_DROPPED: usize = 108;
 
 /// Contadores del bucle del reproductor (diagnostico de CPU): vueltas, vueltas sin esperar,
 /// lecturas de muestras, fotogramas de video decodificados, y microsegundos (de reloj) dentro de
@@ -269,6 +271,22 @@ impl<M: SharedBytes> Control<M> {
 
     pub fn set_video_limit(&self, limit: Option<i64>) {
         self.0.store_u64(C_VIDEO_LIMIT, limit.map_or(0, |l| l.max(1) as u64));
+    }
+
+    /// Fotogramas de video decodificados y, de ellos, los que tocaba mostrar y se saltaron por
+    /// llegar tarde (`getVideoPlaybackQuality`). Los escribe solo el proceso de medios.
+    pub fn video_frames(&self) -> (u32, u32) {
+        (self.0.load_u32(C_FRAMES_DECODED), self.0.load_u32(C_FRAMES_DROPPED))
+    }
+
+    pub fn frame_decoded(&self) {
+        self.0.store_u32(C_FRAMES_DECODED, self.0.load_u32(C_FRAMES_DECODED).wrapping_add(1));
+    }
+
+    pub fn frames_dropped(&self, n: u32) {
+        if n > 0 {
+            self.0.store_u32(C_FRAMES_DROPPED, self.0.load_u32(C_FRAMES_DROPPED).wrapping_add(n));
+        }
     }
 }
 

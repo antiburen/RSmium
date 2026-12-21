@@ -24,7 +24,9 @@ Control:: fn bump_frame_seq(&self)
 Control:: fn clock(&self) -> i64
 Control:: fn clock_serial(&self) -> u32
 Control:: fn count(&self, which: usize)
+Control:: fn frame_decoded(&self)
 Control:: fn frame_seq(&self) -> u32
+Control:: fn frames_dropped(&self, n: u32)
 Control:: fn level(&self) -> f32
 Control:: fn media_flags(&self) -> u32
 Control:: fn running(&self) -> bool
@@ -35,6 +37,7 @@ Control:: fn set_media_flags(&self, flags: u32)
 Control:: fn set_video_limit(&self, limit: Option<i64>)
 Control:: fn stats(&self) -> [u32; STATS]
 Control:: fn valid(&self) -> bool
+Control:: fn video_frames(&self) -> (u32, u32)
 Control:: fn video_limit(&self) -> Option<i64>
 Converter:: fn half_row(&self, y0: &[u8], y1: &[u8], uv: &[u8], out: &mut [u8])
 Converter:: fn new(matrix: Matrix, full_range: bool) -> Converter
