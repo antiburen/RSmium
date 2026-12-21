@@ -102,6 +102,7 @@ pub(crate) fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> 
             frame_name: name,
             budget: cx.wk.budget.borrow().clone(),
             canvas_noise: !cx.cv.no_noise.get(),
+            pdf_viewer: p.pdf_viewer,
             ..Default::default()
         };
         (o, p.origin())

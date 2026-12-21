@@ -14,8 +14,13 @@
 //! [`crate::Page::frame_loaded`], haya ido bien o mal la carga (un documento no puede saber
 //! si el de otro origen fallo), y el `load` de la ventana espera a sus marcos.
 //!
-//! No soportado: `<object>` y `<embed>` con documentos, `allowfullscreen` (no hay pantalla
-//! completa) y redimensionar los marcos de un `<frameset>` arrastrando sus bordes.
+//! `<embed src>` y `<object data>` son marcos solo si son un PDF (su `type` lo dice o, sin
+//! `type`, la ruta acaba en `.pdf`): los muestra el visor de PDF del navegador, en su propio
+//! proceso. Si el navegador no abre los PDF, el marco queda vacio.
+//!
+//! No soportado: `<object>` y `<embed>` con otros documentos (se muestra el contenido
+//! alternativo de `<object>`), `allowfullscreen` (no hay pantalla completa) y redimensionar los
+//! marcos de un `<frameset>` arrastrando sus bordes.
 
 use crate::host::*;
 use crate::limits::*;
@@ -26,7 +31,30 @@ use std::collections::HashMap;
 
 /// El elemento aloja otro documento.
 pub(crate) fn is_frame(e: &Element) -> bool {
-    e.is_html("iframe") || e.is_html("frame")
+    e.is_html("iframe") || e.is_html("frame") || is_pdf_embed(e)
+}
+
+/// Atributo con la URL del contenido de un marco.
+fn source_attr(e: &Element) -> &'static str {
+    if e.is_html("object") { "data" } else { "src" }
+}
+
+/// `<embed>` u `<object>` que muestra un PDF.
+pub(crate) fn is_pdf_embed(e: &Element) -> bool {
+    if !e.is_html("embed") && !e.is_html("object") {
+        return false;
+    }
+    let Some(src) = e.attr(source_attr(e)).map(trim).filter(|s| !s.is_empty()) else { return false };
+    match e.attr("type").map(trim).filter(|t| !t.is_empty()) {
+        Some(t) => {
+            let m = t.split(';').next().unwrap_or("").trim();
+            m.eq_ignore_ascii_case("application/pdf") || m.eq_ignore_ascii_case("text/pdf")
+        }
+        None => {
+            let path = src.split(['?', '#']).next().unwrap_or("");
+            path.len() >= 4 && path.get(path.len() - 4..).is_some_and(|x| x.eq_ignore_ascii_case(".pdf"))
+        }
+    }
 }
 
 /// Clave del marco de un elemento ante el anfitrion.
@@ -64,13 +92,20 @@ impl Doc {
     /// Un `<iframe>` entro en el documento o cambio lo que debe mostrar.
     pub(crate) fn frame_changed(&mut self, host: &mut dyn Host, n: NodeId, scripted: bool) {
         let doc = self.dom.doc();
-        let Some(e) = doc.element(n).filter(|e| is_frame(e)) else { return };
+        let Some(e) = doc.element(n).filter(|e| is_frame(e)) else {
+            // Un `<embed>` u `<object>` que deja de ser un PDF deja de ser un marco.
+            self.frames.lazy.retain(|x| *x != n);
+            if self.frames.live.remove(&n).is_some() {
+                host.frame_detach(key(n));
+            }
+            return;
+        };
         if !doc.is_connected(n) {
             return;
         }
         let iframe = e.is_html("iframe");
         let srcdoc = e.attr("srcdoc").filter(|s| iframe && s.len() <= MAX_SRCDOC).map(str::to_string);
-        let src = e.attr("src").map(trim).filter(|s| !s.is_empty());
+        let src = e.attr(source_attr(e)).map(trim).filter(|s| !s.is_empty());
         let url = match (&srcdoc, src) {
             (Some(_), _) => "about:srcdoc".to_string(),
             (None, Some(s)) => match self.base.join(s) {
@@ -99,8 +134,8 @@ impl Doc {
             url: wanted.0.clone(),
             srcdoc: wanted.1.clone(),
             name: e.attr("name").unwrap_or("").chars().take(256).collect(),
-            // `sandbox` solo es de `<iframe>`: un `<frame>` no lo tiene ni lo hereda.
-            sandbox: e.attr("sandbox").filter(|_| e.is_html("iframe")).map(|s| s.chars().take(1024).collect()),
+            // `sandbox` solo es de `<iframe>`: un `<frame>` (o un PDF) no lo tiene ni lo hereda.
+            sandbox: e.attr("sandbox").filter(|_| iframe).map(|s| s.chars().take(1024).collect()),
             referrer_policy: e.attr("referrerpolicy").and_then(ReferrerPolicy::parse).or(self.policy),
             replace: !scripted || !self.frames.live.contains_key(&n),
             no_scrollbars: e.attr("scrolling").is_some_and(|s| trim(s).eq_ignore_ascii_case("no")),

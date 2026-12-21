@@ -18,6 +18,7 @@ rsm-media.workspace = true
 rsm-webapi.workspace = true
 rsm-webgl.workspace = true
 rsm-strings.workspace = true
+rsm-pdf.workspace = true
 
 [features]
 # Ganchos de prueba (los activa `rsmium/pruebas` para sus pruebas de integracion); nunca en el binario.

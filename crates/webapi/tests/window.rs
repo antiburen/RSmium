@@ -84,6 +84,37 @@ fn activacion_transitoria_caduca() {
     assert_eq!(sh.navigations.borrow().iter().map(|n| n.user_gesture).collect::<Vec<_>>(), [false]);
 }
 
+/// Con el visor de PDF, `navigator` anuncia la lista fija de HTML: cinco `Plugin` y dos
+/// `MimeType`, siempre los mismos objetos; sin el, listas vacias.
+#[test]
+fn pdf_viewer_plugins() {
+    let opts = WindowOptions { url: "https://example.test/".into(), pdf_viewer: true, ..Default::default() };
+    let (mut w, _) = window_with("<!DOCTYPE html><body>", opts);
+    check(
+        &mut w,
+        r#"
+        eq(navigator.pdfViewerEnabled, true);
+        const p = navigator.plugins, m = navigator.mimeTypes;
+        eq(p.length, 5); eq(m.length, 2);
+        eq(Array.from(p, x => x.name).join('|'), 'PDF Viewer|Chrome PDF Viewer|Chromium PDF Viewer|Microsoft Edge PDF Viewer|WebKit built-in PDF');
+        eq(p[0], p.item(0)); eq(p[4], p.namedItem('WebKit built-in PDF')); eq(p['Chrome PDF Viewer'], p[1]); eq(p[5], undefined); eq(p.item(5), null);
+        eq(p.namedItem('Flash'), null); eq(p === navigator.plugins, true);
+        eq(p[0] instanceof Plugin, true); eq(m[0] instanceof MimeType, true); eq(p instanceof PluginArray, true);
+        eq(p[2].description, 'Portable Document Format'); eq(p[2].filename, 'internal-pdf-viewer'); eq(p[2].length, 2);
+        eq(p[3][0], m[0]); eq(p[3].namedItem('text/pdf'), m[1]); eq(p[3]['application/pdf'], m[0]);
+        eq(m[0].type, 'application/pdf'); eq(m[1].type, 'text/pdf'); eq(m[1].suffixes, 'pdf'); eq(m[1].description, 'Portable Document Format');
+        eq(m[0].enabledPlugin, p[0]); eq(m.namedItem('text/pdf'), m[1]); eq(m['application/pdf'], m[0]);
+        eq(Object.keys(p).join(), '0,1,2,3,4');
+        throws(() => Object.getOwnPropertyDescriptor(Plugin.prototype, 'name').get.call({}), 'TypeError');
+        "#,
+    );
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        "eq(navigator.pdfViewerEnabled, false); eq(navigator.plugins.length, 0); eq(navigator.mimeTypes[0], undefined); eq(navigator.plugins.namedItem('PDF Viewer'), null);",
+    );
+}
+
 #[test]
 fn antihuellas() {
     let (mut w, _) = window();

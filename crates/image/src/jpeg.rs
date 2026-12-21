@@ -2,7 +2,7 @@
 //! reinicio, escala de grises, YCbCr, RGB, CMYK/YCCK (Adobe), orientacion EXIF y
 //! decodificacion reducida a 1/2, 1/4 y 1/8.
 
-use crate::common::{Image, Limits, be16, orient, premul};
+use crate::common::{Image, Limits, be16, orient_dest, premul};
 use crate::{Error, Format, Info};
 
 const ZZ: [u8; 64] = [
@@ -238,18 +238,31 @@ fn parse_exif(seg: &[u8]) -> Option<u8> {
     None
 }
 
+/// Dimensiones y orientacion: la del EXIF que haya antes del primer scan, como al decodificar.
+/// Tras el SOF, lo que no se pueda leer deja la orientacion que hubiera.
 fn sof_info(d: &[u8]) -> Result<(u32, u32, Meta), Error> {
-    let mut p = 2;
     let mut meta = Meta { orientation: 1, ..Default::default() };
+    let mut dims = None;
+    let r = walk_to_sos(d, &mut meta, &mut dims);
+    match (r, dims) {
+        (Err(e @ Error::Unsupported(_)), _) | (Err(e), None) => Err(e),
+        (_, Some((w, h))) => Ok((w, h, meta)),
+        (Ok(()), None) => Err(Error::Corrupt("sin SOF")),
+    }
+}
+
+/// Recorre los segmentos como `Dec::run`: lo que no es un marcador se salta (resincroniza).
+fn walk_to_sos(d: &[u8], meta: &mut Meta, dims: &mut Option<(u32, u32)>) -> Result<(), Error> {
+    let mut p = 2;
     loop {
+        while p < d.len() && d[p] != 0xff {
+            p += 1;
+        }
         while d.get(p) == Some(&0xff) && d.get(p + 1) == Some(&0xff) {
             p += 1;
         }
-        if d.get(p) != Some(&0xff) {
-            return Err(Error::Corrupt("marcador JPEG"));
-        }
         let m = *d.get(p + 1).ok_or(Error::Truncated)?;
-        if m == 0xd8 || m == 0x01 || (0xd0..=0xd7).contains(&m) {
+        if m == 0 || m == 0xd8 || m == 0x01 || (0xd0..=0xd7).contains(&m) {
             p += 2;
             continue;
         }
@@ -268,14 +281,14 @@ fn sof_info(d: &[u8]) -> Result<(u32, u32, Meta), Error> {
                 if seg.len() < 6 {
                     return Err(Error::Truncated);
                 }
-                let h = be16(seg, 1).unwrap_or(0);
-                let w = be16(seg, 3).unwrap_or(0);
-                return Ok((w, h, meta));
+                if dims.is_none() {
+                    *dims = Some((be16(seg, 3).unwrap_or(0), be16(seg, 1).unwrap_or(0)));
+                }
             }
             0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
                 return Err(Error::Unsupported("JPEG aritmetico, jerarquico o sin perdida"));
             }
-            0xda | 0xd9 => return Err(Error::Corrupt("sin SOF")),
+            0xda | 0xd9 => return Ok(()),
             _ => {}
         }
         p += 2 + len;
@@ -303,6 +316,11 @@ struct Dec<'a> {
     complete: bool,
     scans: u32,
     eoi: bool,
+    denom: usize,
+    /// Salida por bandas; en un baseline de un solo scan se va llenando mientras se decodifica.
+    out: Option<Out>,
+    /// El unico scan ya se emitio: lo que venga detras se ignora.
+    streamed: bool,
 }
 
 /// Scans que se aceptan en una imagen, como Chrome; el siguiente hace fallar la decodificacion.
@@ -321,9 +339,12 @@ pub(crate) fn decode(d: &[u8], limits: &Limits, denom: u8) -> Result<Image, Erro
         complete: true,
         scans: 0,
         eoi: false,
+        denom: denom as usize,
+        out: None,
+        streamed: false,
     };
     dec.run()?;
-    dec.finish(denom as usize)
+    dec.finish()
 }
 
 impl Dec<'_> {
@@ -363,7 +384,10 @@ impl Dec<'_> {
             let seg_end = p + 2 + len;
             let seg = &d[(p + 4).min(d.len())..seg_end.min(d.len())];
             let short = seg_end > d.len();
+            // Orientacion y color quedan fijados por lo visto antes del primer scan (como en
+            // `info`), lo decodifique el camino que lo decodifique.
             let r = match m {
+                0xe0 | 0xe1 | 0xee if self.scans > 0 => Ok(()),
                 0xdb => self.dqt(seg),
                 0xc4 => self.dht(seg),
                 0xdd => {
@@ -390,6 +414,7 @@ impl Dec<'_> {
                 }
                 0xc0..=0xc2 => self.sof(m, seg),
                 0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => Err(Error::Unsupported("JPEG aritmetico, jerarquico o sin perdida")),
+                0xda if self.streamed => break,
                 0xda => {
                     // Cada scan recorre la imagen entera: sin tope, un archivo pequeno con miles de scans cuesta
                     // un tiempo sin limite. Chrome (ProgressMonitor de su decodificador JPEG) falla la imagen
@@ -510,19 +535,11 @@ impl Dec<'_> {
         }
         let mcux = (w as usize).div_ceil(8 * hmax);
         let mcuy = (h as usize).div_ceil(8 * vmax);
-        let mut samples = 0u64;
         for c in &mut comps {
             c.bw = mcux * c.h;
             c.bh = mcuy * c.v;
-            samples += (c.bw * c.bh * 64) as u64;
         }
-        // Coeficientes (2 bytes) + plano (1 byte) por muestra.
-        if samples * 3 > self.limits.max_bytes.saturating_mul(2) {
-            return Err(Error::TooLarge);
-        }
-        for c in &mut comps {
-            c.coef = vec![0i16; c.bw * c.bh * 64];
-        }
+        // Los coeficientes se reservan en el primer scan, cuando se sabe si hay que guardarlos.
         self.frame = Some(Frame { w, h, progressive: m == 0xc2, comps, hmax, vmax, mcux, mcuy });
         Ok(())
     }
@@ -558,8 +575,47 @@ impl Dec<'_> {
         } else if ss > se || se > 63 || al > 13 || (ss == 0 && se != 0) || (ss > 0 && n != 1) {
             return Err(Error::Corrupt("parametros de scan progresivo"));
         }
+        if f.comps[0].coef.is_empty() {
+            // Un baseline cuyo primer scan lleva todos los componentes esta completo con el: se
+            // decodifica por filas de MCU guardando solo los coeficientes de una (como libjpeg).
+            // Si no, hacen falta los de toda la imagen (2 bytes por muestra) hasta el ultimo scan.
+            // Lo que se reserva (muestras de los coeficientes guardados y los anillos de muestras,
+            // que la salida usa por los dos caminos) cuenta contra `max_bytes`.
+            let stream = !prog && idx.len() == f.comps.len();
+            let kept = |c: &Comp| if stream { c.v } else { c.bh } * c.bw * 64;
+            let samples: u64 = f.comps.iter().map(|c| kept(c) as u64).sum();
+            let rings: u64 = f.comps.iter().map(|c| ring_bytes(f, c, 8 / self.denom) as u64).sum();
+            if samples.saturating_add(rings) > self.limits.max_bytes {
+                return Err(Error::TooLarge);
+            }
+            for i in 0..f.comps.len() {
+                let n = kept(&f.comps[i]);
+                f.comps[i].coef = vec![0i16; n];
+            }
+            if stream {
+                self.out = Some(Out::new(f, &self.meta, self.denom, true));
+            }
+        }
         let mut br = Bits::new(self.d, data_start);
-        let ok = decode_scan(&mut br, f, &idx, &self.dc, &self.ac, self.ri, ss, se, ah, al, prog);
+        let ok = match self.out.as_mut() {
+            Some(out) => {
+                let single = idx.len() == 1;
+                let v = f.comps[idx[0]].v;
+                let mut row_done = |f: &mut Frame, uy: usize| {
+                    if !single {
+                        out.advance(f, uy + 1);
+                    } else if (uy + 1) % v == 0 {
+                        out.advance(f, (uy + 1) / v);
+                    }
+                };
+                let ok = decode_scan(&mut br, f, &idx, &self.dc, &self.ac, self.ri, ss, se, ah, al, prog, &mut row_done);
+                // Lo que falte (si se corto) sale con los coeficientes que hubiera.
+                out.advance(f, f.mcuy);
+                self.streamed = true;
+                ok
+            }
+            None => decode_scan(&mut br, f, &idx, &self.dc, &self.ac, self.ri, ss, se, ah, al, prog, &mut |_, _| {}),
+        };
         self.scans += 1;
         if !ok {
             self.complete = false;
@@ -567,69 +623,185 @@ impl Dec<'_> {
         Ok(br.pos.min(self.d.len()))
     }
 
-    fn finish(mut self, denom: usize) -> Result<Image, Error> {
-        let f = self.frame.take().ok_or(Error::Truncated)?;
+    fn finish(mut self) -> Result<Image, Error> {
+        let mut f = self.frame.take().ok_or(Error::Truncated)?;
+        let mut out = match self.out.take() {
+            Some(out) => out,
+            None => {
+                let mut out = Out::new(&f, &self.meta, self.denom, false);
+                let rows = f.mcuy;
+                out.advance(&mut f, rows);
+                out
+            }
+        };
+        let (w, h) = if (5..=8).contains(&out.orientation) { (out.oh, out.ow) } else { (out.ow, out.oh) };
+        Ok(Image { width: w as u32, height: h as u32, rgba: std::mem::take(&mut out.rgba), complete: self.complete, gamma: None })
+    }
+}
+
+/// Lado de la IDCT de un componente: como libjpeg, los submuestreados usan una IDCT mayor para no
+/// tener que ampliar.
+fn idct_side(f: &Frame, c: &Comp, n: usize) -> usize {
+    let mut ss = n;
+    while ss < 8 && (f.hmax * n) % (c.h * ss * 2) == 0 && (f.vmax * n) % (c.v * ss * 2) == 0 {
+        ss *= 2;
+    }
+    ss
+}
+
+/// Bytes del anillo de muestras de un componente (tres filas de MCU).
+fn ring_bytes(f: &Frame, c: &Comp, n: usize) -> usize {
+    let ss = idct_side(f, c, n);
+    c.bw * ss * 3 * c.v * ss
+}
+
+/// Las muestras de un componente de tres filas de MCU (la anterior, la que se emite y la
+/// siguiente, que hace falta para el submuestreo suave), en anillo.
+struct Ring {
+    buf: Vec<u8>,
+    stride: usize,
+    rows: usize,
+    /// Lado de la IDCT del componente.
+    ss: usize,
+    cw: usize,
+    ch: usize,
+    ratio: Ratio,
+}
+
+/// Salida por bandas: IDCT de cada fila de MCU, ampliacion y color hasta el RGBA, ya orientado.
+/// Ni planos de la imagen entera ni copia para orientarla.
+struct Out {
+    n: usize,
+    ow: usize,
+    oh: usize,
+    mode: Mode,
+    orientation: u8,
+    /// Los coeficientes son los de una sola fila de MCU y se ponen a cero tras usarlos.
+    stream: bool,
+    rings: Vec<Ring>,
+    rows: Vec<Vec<u8>>,
+    scratch: Vec<i32>,
+    line: Vec<u8>,
+    rgba: Vec<u8>,
+    idct_done: usize,
+    out_done: usize,
+}
+
+impl Out {
+    fn new(f: &Frame, meta: &Meta, denom: usize, stream: bool) -> Out {
         let n = 8 / denom;
         let (w, h) = (f.w as usize, f.h as usize);
         let (ow, oh) = (w.div_ceil(denom), h.div_ceil(denom));
-        let mut planes: Vec<(Vec<u8>, usize)> = Vec::new();
-        let mut sizes: Vec<usize> = Vec::new();
+        let mut rings = Vec::new();
         for c in &f.comps {
-            // Como libjpeg: los componentes submuestreados usan una IDCT mayor para no tener que ampliar.
-            let mut ss = n;
-            while ss < 8 && (f.hmax * n) % (c.h * ss * 2) == 0 && (f.vmax * n) % (c.v * ss * 2) == 0 {
-                ss *= 2;
-            }
-            sizes.push(ss);
+            let ss = idct_side(f, c, n);
             let stride = c.bw * ss;
-            let mut pl = vec![0u8; stride * c.bh * ss];
-            let mut out = [0u8; 64];
-            for by in 0..c.bh {
-                for bx in 0..c.bw {
-                    let b = &c.coef[(by * c.bw + bx) * 64..][..64];
-                    idct(b, &c.q, ss, &mut out);
-                    for y in 0..ss {
-                        let o = (by * ss + y) * stride + bx * ss;
-                        pl[o..o + ss].copy_from_slice(&out[y * ss..y * ss + ss]);
-                    }
-                }
-            }
-            planes.push((pl, stride));
+            let rows = 3 * c.v * ss;
+            let (nh, dh, nv, dv) = (f.hmax * n, c.h * ss, f.vmax * n, c.v * ss);
+            rings.push(Ring {
+                buf: vec![0u8; ring_bytes(f, c, n)],
+                stride,
+                rows,
+                ss,
+                cw: (ow * c.h * ss).div_ceil(f.hmax * n),
+                ch: (oh * c.v * ss).div_ceil(f.vmax * n),
+                ratio: Ratio { hx: nh / dh, vy: nv / dv, odd: nh % dh != 0 || nv % dv != 0, fancy: n > 1, hv: (dh, dv, nh, nv) },
+            });
         }
         let ncomp = f.comps.len();
-        let mut rgba = vec![0u8; ow * oh * 4];
         let ids: Vec<u8> = f.comps.iter().map(|c| c.id).collect();
         let mode = match ncomp {
             1 => Mode::Gray,
             3 => {
-                if self.meta.adobe == Some(0) || (!self.meta.jfif && self.meta.adobe.is_none() && ids == *b"RGB") {
+                if meta.adobe == Some(0) || (!meta.jfif && meta.adobe.is_none() && ids == *b"RGB") {
                     Mode::Rgb
                 } else {
                     Mode::Ycc
                 }
             }
-            _ => match self.meta.adobe {
+            _ => match meta.adobe {
                 Some(2) => Mode::Ycck,
                 Some(_) => Mode::CmykInv,
                 None => Mode::Cmyk,
             },
         };
-        let mut rows: Vec<Vec<u8>> = vec![vec![0u8; ow]; ncomp];
-        let mut scratch: Vec<i32> = Vec::new();
-        for y in 0..oh {
-            for (ci, c) in f.comps.iter().enumerate() {
-                let (pl, stride) = &planes[ci];
-                let ss = sizes[ci];
-                let cw = (ow * c.h * ss).div_ceil(f.hmax * n);
-                let ch = (oh * c.v * ss).div_ceil(f.vmax * n);
-                let (nh, dh, nv, dv) = (f.hmax * n, c.h * ss, f.vmax * n, c.v * ss);
-                let ratio = Ratio { hx: nh / dh, vy: nv / dv, odd: nh % dh != 0 || nv % dv != 0, fancy: n > 1, hv: (dh, dv, nh, nv) };
-                upsample_row(pl, *stride, cw, ch, &ratio, y, &mut rows[ci], &mut scratch);
-            }
-            convert_row(mode, &rows, &mut rgba[y * ow * 4..(y + 1) * ow * 4]);
+        Out {
+            n,
+            ow,
+            oh,
+            mode,
+            orientation: meta.orientation,
+            stream,
+            rings,
+            rows: vec![vec![0u8; ow]; ncomp],
+            scratch: Vec::new(),
+            line: Vec::new(),
+            rgba: vec![0u8; ow * oh * 4],
+            idct_done: 0,
+            out_done: 0,
         }
-        let (rgba, w2, h2) = orient(rgba, ow as u32, oh as u32, self.meta.orientation);
-        Ok(Image { width: w2, height: h2, rgba, complete: self.complete, gamma: None })
+    }
+
+    /// Hace la IDCT hasta tener `upto` filas de MCU y emite las que ya tienen la siguiente (o
+    /// todas, al llegar a la ultima).
+    fn advance(&mut self, f: &mut Frame, upto: usize) {
+        while self.idct_done < upto.min(f.mcuy) {
+            self.idct_row(f, self.idct_done);
+            self.idct_done += 1;
+            while self.out_done + 1 < self.idct_done {
+                self.emit(f, self.out_done);
+                self.out_done += 1;
+            }
+        }
+        if self.idct_done == f.mcuy {
+            while self.out_done < f.mcuy {
+                self.emit(f, self.out_done);
+                self.out_done += 1;
+            }
+        }
+    }
+
+    fn idct_row(&mut self, f: &mut Frame, m: usize) {
+        let mut out = [0u8; 64];
+        for (c, r) in f.comps.iter_mut().zip(&mut self.rings) {
+            let stored = c.coef.len() / (c.bw * 64);
+            let ss = r.ss;
+            for by in m * c.v..(m + 1) * c.v {
+                for bx in 0..c.bw {
+                    let b = &c.coef[((by % stored) * c.bw + bx) * 64..][..64];
+                    idct(b, &c.q, ss, &mut out);
+                    for y in 0..ss {
+                        let o = ((by * ss + y) % r.rows) * r.stride + bx * ss;
+                        r.buf[o..o + ss].copy_from_slice(&out[y * ss..y * ss + ss]);
+                    }
+                }
+            }
+            if self.stream {
+                c.coef.fill(0);
+            }
+        }
+    }
+
+    fn emit(&mut self, f: &Frame, m: usize) {
+        let per = f.vmax * self.n;
+        let ow = self.ow;
+        for y in m * per..((m + 1) * per).min(self.oh) {
+            for (ci, r) in self.rings.iter().enumerate() {
+                upsample_row(r, y, &mut self.rows[ci], &mut self.scratch);
+            }
+            if !(2..=8).contains(&self.orientation) {
+                convert_row(self.mode, &self.rows, &mut self.rgba[y * ow * 4..(y + 1) * ow * 4]);
+                continue;
+            }
+            self.line.resize(ow * 4, 0);
+            convert_row(self.mode, &self.rows, &mut self.line);
+            let nw = if self.orientation >= 5 { self.oh } else { ow };
+            for x in 0..ow {
+                let (dx, dy) = orient_dest(self.orientation, x, y, ow, self.oh);
+                let d = (dy * nw + dx) * 4;
+                self.rgba[d..d + 4].copy_from_slice(&self.line[x * 4..x * 4 + 4]);
+            }
+        }
     }
 }
 
@@ -651,11 +823,13 @@ struct Ratio {
     hv: (usize, usize, usize, usize),
 }
 
-#[allow(clippy::too_many_arguments)]
-fn upsample_row(pl: &[u8], stride: usize, cw: usize, ch: usize, r: &Ratio, y: usize, out: &mut [u8], scratch: &mut Vec<i32>) {
-    let ch = ch.max(1);
-    let cw = cw.max(1).min(stride);
-    let row = |i: usize| &pl[i.min(ch - 1) * stride..][..cw];
+/// Fila `y` de la salida de un componente, ampliada desde sus muestras (filas absolutas, en el
+/// anillo).
+fn upsample_row(ring: &Ring, y: usize, out: &mut [u8], scratch: &mut Vec<i32>) {
+    let (stride, r) = (ring.stride, &ring.ratio);
+    let ch = ring.ch.max(1);
+    let cw = ring.cw.max(1).min(stride);
+    let row = |i: usize| &ring.buf[(i.min(ch - 1) % ring.rows) * stride..][..cw];
     if r.odd {
         let (h, v, hm, vm) = r.hv;
         let src = row(y * v / vm);
@@ -884,6 +1058,7 @@ fn decode_scan(
     ah: u32,
     al: u32,
     prog: bool,
+    row_done: &mut dyn FnMut(&mut Frame, usize),
 ) -> bool {
     for &ci in idx {
         f.comps[ci].pred = 0;
@@ -914,6 +1089,7 @@ fn decode_scan(
         let (ux, uy) = (unit % sw, unit / sw);
         for &ci in idx {
             let c = &mut f.comps[ci];
+            let stored = c.coef.len() / (c.bw * 64);
             let (bwn, bhn) = if single { (1, 1) } else { (c.h, c.v) };
             for by in 0..bhn {
                 for bx in 0..bwn {
@@ -921,7 +1097,7 @@ fn decode_scan(
                     if x >= c.bw || y >= c.bh {
                         continue;
                     }
-                    let off = (y * c.bw + x) * 64;
+                    let off = ((y % stored) * c.bw + x) * 64;
                     let blk = &mut c.coef[off..off + 64];
                     let dc = dct[c.dc].as_ref();
                     let ac = act[c.ac].as_ref();
@@ -939,6 +1115,9 @@ fn decode_scan(
                     }
                 }
             }
+        }
+        if ux + 1 == sw {
+            row_done(f, uy);
         }
     }
     true

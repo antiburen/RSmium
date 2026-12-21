@@ -112,6 +112,9 @@ pub struct Options {
     /// `--client-hints=rsmium|rsmium-chromium` (oculta, para medir): `Sec-CH-UA*` y
     /// `navigator.userAgentData` con esas marcas.
     pub client_hints: Option<crate::identity::ClientHints>,
+    /// `--registro-red=<archivo>`: registro de red de diagnostico, solo con `--prueba=`
+    /// (ver [`crate::testmode::net_log`]).
+    pub net_log: Option<PathBuf>,
 }
 
 /// Argumentos con los que se relanza el binario para cada clase de proceso aislado.
@@ -152,6 +155,8 @@ pub fn parse_args(args: &[String]) -> Options {
                 "no" => Some(false),
                 _ => None,
             };
+        } else if let Some(v) = a.strip_prefix("--registro-red=") {
+            o.net_log = Some(PathBuf::from(v));
         } else if a == "--consola" {
             o.log_console = true;
         } else if a == "--perfil-js" {
@@ -355,6 +360,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         autofill_loopback_http: opts.test_script.is_some(),
         gpu: gpu_config(&opts, &profile),
         launch_failures: opts.renderer_launch_failures,
+        net_log: crate::testmode::net_log(&opts),
         launch_env: {
             let mut env = opts.renderer_env.clone();
             if opts.no_webgl2 {
@@ -1256,11 +1262,17 @@ impl App {
         }
     }
 
-    fn should_download(head: &rsm_net::ResponseHead) -> bool {
+    /// Si la respuesta se descarga en vez de mostrarse. Los PDF se muestran en el visor salvo
+    /// que el usuario prefiera descargarlos (`pdf_viewer`).
+    fn should_download(head: &rsm_net::ResponseHead, pdf_viewer: bool) -> bool {
         if head.headers.get("content-disposition").is_some_and(crate::downloads::is_attachment) {
             return true;
         }
-        let m = crate::host::broker::mime_essence(head.headers.get("content-type").unwrap_or(""));
+        let ct = head.headers.get("content-type").unwrap_or("");
+        if crate::host::broker::is_pdf_mime(ct) {
+            return !pdf_viewer;
+        }
+        let m = crate::host::broker::mime_essence(ct);
         let render = m.is_empty()
             || m.starts_with("text/")
             || m.starts_with("image/")
@@ -1290,7 +1302,7 @@ impl App {
             self.windows[w].redraw();
             return;
         }
-        if Self::should_download(&head) {
+        if Self::should_download(&head, self.s.procs.scripts.pdf_viewer) {
             return self.automatic_download(w, t, head, decide);
         }
         // El documento que se deja, a la cache de ida y vuelta si puede (no al recargar ni al
@@ -1301,8 +1313,12 @@ impl App {
         if park {
             self.park_current(w, t);
         }
-        // Renderer del sitio de la URL final.
-        let key = SiteKey::for_url(&head.url, incog);
+        // Renderer del sitio de la URL final; un PDF, en el del visor.
+        let key = if crate::host::broker::is_pdf_mime(head.headers.get("content-type").unwrap_or("")) {
+            SiteKey::for_pdf(&head.url, &rsm_url::Site::from_url(&head.url), incog)
+        } else {
+            SiteKey::for_url(&head.url, incog)
+        };
         let host = head.url.host_str().unwrap_or("").to_string();
         let zoom = self.s.profile.settings.zoom_for(&host);
         let win = &mut self.windows[w];
@@ -1394,6 +1410,53 @@ impl App {
         self.prune_bfcache();
     }
 
+    /// Donde guardar una descarga llamada `name`: la carpeta de descargas (con el nombre ya
+    /// reservado) o lo que elija el usuario si quiere que se le pregunte (`None` si cancela).
+    fn download_path(&self, w: usize, name: &str) -> Option<PathBuf> {
+        let dir = self.s.profile.download_dir(self.s.custom_profile);
+        if self.s.profile.settings.ask_download_location && !self.s.test {
+            match rsm_sys::window::dialog::save_file_in(Some(&self.windows[w].win), s::SAVE_AS, &[], name, Some(&dir)) {
+                Ok(Some(p)) => Some(p),
+                _ => None,
+            }
+        } else {
+            let _ = std::fs::create_dir_all(&dir);
+            nav::reserve_download_path(&dir, name).ok()
+        }
+    }
+
+    /// Descarga `url` sin navegar (boton «Descargar» del visor de PDF). La peticion sale del
+    /// navegador, con las cookies del perfil de la ventana, como al reanudar una descarga.
+    fn download_url(&mut self, w: usize, url: Url) {
+        let incog = self.windows[w].incognito;
+        let (active, max) = self.download_slots(incog);
+        if active >= max {
+            return;
+        }
+        let name = crate::downloads::suggested_name(None, &url, "application/pdf");
+        let Some(path) = self.download_path(w, &name) else { return };
+        let id = self.s.id();
+        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
+        let rec = DownloadRecord {
+            id,
+            url: url.as_str().chars().take(2048).collect(),
+            path: path.display().to_string(),
+            name: file,
+            received: 0,
+            total: 0,
+            state: profile::DL_IN_PROGRESS,
+            started: profile::now(),
+        };
+        let fetch = self.s.ctx(incog).client.fetch(Request::get(url));
+        let cancel = fetch.canceller();
+        self.s.downloads.push(Download { id, incognito: incog, rec, cancel: Some(cancel), validator: None, partial: None });
+        nav::spawn_resume(fetch, self.s.inbox.clone(), id, path, 0);
+        if let Some(win) = self.windows.get_mut(w) {
+            win.overlay = Some(Overlay::Downloads);
+            win.redraw();
+        }
+    }
+
     /// La navegacion en curso de la pestana acaba en descarga: deja de serlo y suelta su
     /// cancelador.
     fn detach_nav(&mut self, w: usize, t: usize) -> Option<Canceller> {
@@ -1483,16 +1546,7 @@ impl App {
         }
         let mime = crate::host::broker::mime_essence(head.headers.get("content-type").unwrap_or(""));
         let name = crate::downloads::suggested_name(head.headers.get("content-disposition"), &head.url, &mime);
-        let dir = self.s.profile.download_dir(self.s.custom_profile);
-        let path = if self.s.profile.settings.ask_download_location && !self.s.test {
-            match rsm_sys::window::dialog::save_file_in(Some(&self.windows[w].win), s::SAVE_AS, &[], &name, Some(&dir)) {
-                Ok(Some(p)) => Some(p),
-                _ => None,
-            }
-        } else {
-            let _ = std::fs::create_dir_all(&dir);
-            nav::reserve_download_path(&dir, &name).ok()
-        };
+        let path = self.download_path(w, &name);
         let Some(path) = path else {
             let _ = decide.send(Decision::Cancel);
             return;
@@ -1576,6 +1630,7 @@ impl App {
             | PageEvent::Unresponsive { page, .. }
             | PageEvent::HistoryGo { page, .. }
             | PageEvent::Reload { page }
+            | PageEvent::Download { page, .. }
             | PageEvent::Audible { page, .. }
             | PageEvent::Fullscreen { page, .. }
             | PageEvent::VideoFrame { page }
@@ -1821,6 +1876,7 @@ impl App {
             }
             PageEvent::HistoryGo { delta, .. } => self.go_history(w, t, delta),
             PageEvent::Reload { .. } => self.reload(w, t, false),
+            PageEvent::Download { url, .. } => self.download_url(w, url),
             PageEvent::Frozen { .. } => {}
             PageEvent::BeforeUnload { ask, frame, .. } => self.on_before_unload(el, w, t, ask, frame),
             PageEvent::Unresponsive { hung, .. } => {
@@ -2273,6 +2329,7 @@ impl App {
             SettingChange::Engine(v) => st.search_engine = v,
             SettingChange::Startup(v) => st.startup = v,
             SettingChange::AskDownload(v) => st.ask_download_location = v,
+            SettingChange::OpenPdf(v) => self.s.procs.set_pdf_viewer(&mut st.permissions, v),
             SettingChange::Javascript(v) => self.s.procs.scripts.set_enabled(&mut st.permissions, v),
             SettingChange::Webm(v) => {
                 crate::host::scripts::set_webm_allowed(&mut st.permissions, v);

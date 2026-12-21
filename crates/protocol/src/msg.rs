@@ -67,7 +67,8 @@ wire_enum! {
         Shutdown = 28 {},
         /// Preferencias del usuario que ven las paginas. `time_zone`: cambios de desplazamiento
         /// de su zona horaria, (instante UTC en ms desde 1970, minutos al este de UTC).
-        Environment = 29 { reduced_motion: bool, time_zone: Vec<(i64, i32)>, languages: Vec<String> },
+        /// `pdf_viewer`: el usuario abre los PDF en el navegador (`navigator.pdfViewerEnabled`).
+        Environment = 29 { reduced_motion: bool, time_zone: Vec<(i64, i32)>, languages: Vec<String>, pdf_viewer: bool },
         /// Precede al `LoadDocument` de `doc`: si puede ejecutar scripts y, en ese caso, lo
         /// que necesitan con respuesta inmediata. `cookies` son las visibles para scripts;
         /// `local`, el `localStorage` de su origen; `visited`, los enlaces que este sitio ya
@@ -207,6 +208,9 @@ wire_enum! {
         TextInputState = 23 { page: PageId, editable: bool, caret: Rect },
         /// `history.go(delta)`.
         HistoryGo = 24 { page: PageId, doc: DocumentId, delta: i32 },
+        /// El usuario pulso «Descargar» en el visor de PDF: el navegador descarga la URL del
+        /// documento `doc`, que ya conoce. Solo cuenta tras una entrada real del usuario.
+        SaveDocument = 34 { page: PageId, doc: DocumentId },
         /// `location.reload()`.
         Reload = 25 { page: PageId, doc: DocumentId },
         /// Pide un `FrameTick` tras el proximo refresco del monitor.

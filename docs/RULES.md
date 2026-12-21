@@ -12,6 +12,8 @@ Chromium is a reference for architecture and behavior, never a dependency.
      implementation (BSD, notice reproduced in the header of each file).
    - `crates/encoding/data/indices.bin` and `crates/encoding/src/tables.rs`: indexes and labels from the WHATWG
      Encoding Standard (CC BY 4.0, notice in `crates/encoding/data/AVISO.txt`).
+   - `crates/pdf/src/names.rs`: PDF font encodings (ISO 32000-2 annex D), CFF standard strings (Adobe TN 5176)
+     and the Adobe Glyph List (Adobe's BSD license); provenance in `crates/pdf/tools/gen_nombres.py`.
    - `crates/av1/src/tables*.rs` (AVIF phase 2): numeric tables from the AV1 specification (AV1 Bitstream &
      Decoding Process Specification, Copyright 2018 The Alliance for Open Media; licenses at aomedia.org/license,
      royalty-free patent license): default probabilities, quantizers and filter kernels, each with its section and

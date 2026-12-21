@@ -2,7 +2,8 @@
 //! intermediario de red, marcos, puertos, sockets e IndexedDB del navegador. Ver [`host`].
 //!
 //! Nunca enlaza el renderer ni el motor de paginas (`prohibido rsm-host` en `pruebas/capas.txt`).
-//! `rsmium` lo reexporta como `rsmium::host`, `rsmium::idb` y `rsmium::inbox`.
+//! `rsmium` lo reexporta como `rsmium::host`, `rsmium::idb` y `rsmium::inbox`. [`netlog`]: registro de red
+//! de diagnostico del modo de prueba.
 
 // Modulos de otros crates con sus rutas de siempre (`crate::media`...).
 use rsm_gpuproc::gpu;
@@ -20,6 +21,7 @@ pub mod host;
 pub mod idb;
 pub mod inbox;
 mod keepalive;
+pub mod netlog;
 mod network;
 mod playback;
 pub mod timing;

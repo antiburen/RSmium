@@ -31,5 +31,7 @@ layout: the embedder provides them through the `Host` trait.
 with `RSM_WPT_DIR` (per-folder minimums in `pruebas/minimos.txt`). Smoke: `-p rsm-webapi --test dom`.
 
 ## Key files
-`src/window.rs` (`Window` and the `AREAS` table), `src/worker_thread.rs`. For the core and the areas, see their crate sheets.
+`src/window.rs` (`Window` and the `AREAS` table), `src/worker_thread.rs`, `src/plugins.rs`
+(`navigator.plugins` and `mimeTypes`: Chrome's 5 PDF entries if the viewer is enabled; registered through
+`areas`). For the core and the areas, see their crate sheets.
 Proposed split of this crate: `docs/CRATE-SPLIT.md`.

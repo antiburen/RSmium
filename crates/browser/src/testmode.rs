@@ -29,6 +29,20 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// Registro de red de diagnostico: solo existe en modo de prueba y con `--registro-red=`.
+/// Sin las dos cosas no se crea ningun archivo ni se guarda nada en memoria.
+pub fn net_log(opts: &crate::app::Options) -> Option<std::sync::Arc<rsm_host::netlog::NetLog>> {
+    let path = opts.net_log.as_ref()?;
+    opts.test_script.as_ref()?;
+    match rsm_host::netlog::NetLog::create(path) {
+        Ok(l) => Some(l),
+        Err(e) => {
+            eprintln!("registro de red {}: {e}", path.display());
+            None
+        }
+    }
+}
+
 pub struct Runner {
     lines: Vec<String>,
     pc: usize,
@@ -655,6 +669,27 @@ fn parse_key(s: &str) -> (u16, Modifiers) {
 mod tests {
     use super::parse_key;
     use rsm_sys::window::vk;
+
+    /// Sin `--registro-red=` o fuera del modo de prueba no hay registro ni archivo.
+    #[test]
+    fn net_log_only_with_option_in_test_mode() {
+        let dir = std::env::temp_dir().join(format!("rsm-registro-red-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("red.jsonl");
+        let arg = format!("--registro-red={}", file.display());
+        let script = format!("--prueba={}", dir.join("guion.txt").display());
+        let args = |a: &[&str]| crate::app::parse_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+
+        assert!(super::net_log(&args(&[&script])).is_none());
+        assert!(super::net_log(&args(&[&arg])).is_none(), "fuera del modo de prueba");
+        assert!(!file.exists(), "sin la opcion en modo de prueba no se crea nada");
+        assert!(crate::host::HostConfig::default().net_log.is_none());
+
+        assert!(super::net_log(&args(&[&script, &arg])).is_some());
+        assert!(file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn keys() {

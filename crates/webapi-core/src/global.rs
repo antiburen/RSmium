@@ -49,6 +49,8 @@ pub struct WindowOptions {
     pub budget: crate::PageBudget,
     /// Perturbar los pixeles que leen los scripts de los lienzos (contra la huella digital).
     pub canvas_noise: bool,
+    /// El navegador abre los PDF (`navigator.pdfViewerEnabled`, `navigator.plugins`).
+    pub pdf_viewer: bool,
 }
 impl Default for WindowOptions {
     fn default() -> Self {
@@ -70,6 +72,7 @@ impl Default for WindowOptions {
             base_url: None,
             budget: crate::PageBudget::default(),
             canvas_noise: true,
+            pdf_viewer: false,
         }
     }
 }
@@ -279,6 +282,7 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
     page.content_type = o.content_type.clone();
     page.charset = o.charset.clone();
     page.languages = o.languages.clone();
+    page.pdf_viewer = o.pdf_viewer;
     page.time_origin = o.time_origin;
     page.cookies_allowed = o.cookies_allowed;
     page.frame.depth = o.frame_depth;

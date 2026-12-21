@@ -152,6 +152,14 @@ const OPEN_LINK_TAB: &Text
 const OPEN_LINK_WINDOW: &Text
 const PASSWORDS: &Text
 const PASTE: &Text
+const PDF_DOWNLOAD: &Text
+const PDF_FAILED: &Text
+const PDF_FIT: &Text
+const PDF_GO_TO_PAGE: &Text
+const PDF_INCOMPLETE: &Text
+const PDF_LOADING: &Text
+const PDF_PASSWORD: &Text
+const PDF_TOO_BIG: &Text
 const PIN: &Text
 const PROTOCOL: &Text
 const PROV_BANNER: &Text
@@ -227,6 +235,7 @@ const SET_HOME_BUTTON: &Text
 const SET_JAVASCRIPT: &Text
 const SET_LANGUAGE: &Text
 const SET_LANGUAGE_TEXT: &Text
+const SET_OPEN_PDF: &Text
 const SET_PRIVACY: &Text
 const SET_PRIVACY_TEXT: &Text
 const SET_SEARCH: &Text

@@ -2,7 +2,7 @@
 # Formato: `suite clave valor`. `cargo x suites` las mide y avisa cuando conviene subirlas;
 # bajarlas es debilitar las pruebas (RULES, regla 8) y `cargo x vigilar-pruebas` lo senala.
 # Versiones de las suites: pruebas/suites.txt. Carpetas: RSM_TEST262_DIR, RSM_WPT_DIR,
-# RSM_HTML5LIB_DIR, WEBGL_CTS_DIR, RSM_WASM_SPEC_DIR (ver crates/xtask/README.md).
+# RSM_HTML5LIB_DIR, WEBGL_CTS_DIR, RSM_WASM_SPEC_DIR, RSM_PDFJS_DIR (ver crates/xtask/README.md).
 
 # test262 (`cargo run -p rsm-js --example test262`): `language`, `built-ins` y `annexB` aplicables; `intl402` aparte.
 test262 aplicables 40261
@@ -78,3 +78,14 @@ webgl-khronos comprobaciones 72885
 webgl-khronos archivos 635
 webgl2-khronos comprobaciones 269166
 webgl2-khronos archivos 896
+
+# Corpus de pdf.js (crates/pdf/tests/corpus.rs, RSM_PDFJS_DIR): archivos que pasan cada etapa sin panico y dentro de su presupuesto.
+pdfjs lexico 1132
+pdfjs abiertos 1120
+pdfjs paginas 1115
+pdfjs contenidos 1114
+pdfjs contrasena_correcta 5
+# Pintura (F2): documentos cuyas 3 primeras paginas se pintan sin error a media escala, y los que
+# dejan tinta (sin fuentes compuestas ni JPX/JBIG2/CCITT hasta F4 y v2, muchos quedan en blanco).
+pdfjs pintados 1114
+pdfjs con_tinta 874

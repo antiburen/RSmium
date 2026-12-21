@@ -142,6 +142,22 @@ pub const PROV_STATUS: &Text = &Text::new("Estado:", "Status:");
 pub const PROV_INCOMPLETE: &Text = &Text::new("respuesta incompleta", "incomplete response");
 pub const PROV_TRUNCATED: &Text = &Text::new("[Texto recortado: solo se muestra el primer MiB]", "[Text truncated: only the first MiB is shown]");
 
+// Visor de PDF
+pub const PDF_DOWNLOAD: &Text = &Text::new("Descargar", "Download");
+pub const PDF_FIT: &Text = &Text::new("Ajustar", "Fit");
+pub const PDF_LOADING: &Text = &Text::new("Cargando el PDF…", "Loading the PDF…");
+pub const PDF_FAILED: &Text = &Text::new("No se pudo abrir el PDF", "Couldn't open the PDF");
+pub const PDF_PASSWORD: &Text = &Text::new(
+    "Este PDF está protegido con contraseña; el visor aún no pide contraseñas. Descárgalo para abrirlo con otro programa.",
+    "This PDF is password protected; the viewer can't ask for passwords yet. Download it to open it with another program.",
+);
+pub const PDF_TOO_BIG: &Text = &Text::new(
+    "El PDF es demasiado grande para el visor. Descárgalo para abrirlo con otro programa.",
+    "The PDF is too large for the viewer. Download it to open it with another program.",
+);
+pub const PDF_INCOMPLETE: &Text = &Text::new("La descarga del PDF no terminó", "The PDF download didn't finish");
+pub const PDF_GO_TO_PAGE: &Text = &Text::new("Ir a la página", "Go to page");
+
 // Orquestacion
 pub const NAV_BLOCKED_SCHEME: &Text = &Text::new("Navegación bloqueada: esquema no permitido", "Navigation blocked: scheme not allowed");
 pub const FETCH_REJECTED: &Text = &Text::new("Petición rechazada por el navegador", "Request rejected by the browser");
@@ -345,6 +361,7 @@ pub const STARTUP_CONTINUE: &Text =
 pub const SET_DOWNLOAD_DIR: &Text = &Text::new("Ubicación", "Location");
 pub const SET_ASK_DOWNLOAD: &Text =
     &Text::new("Preguntar dónde se guardará cada archivo antes de descargarlo", "Ask where to save each file before downloading");
+pub const SET_OPEN_PDF: &Text = &Text::new("Abrir los PDF en RSmium (si no, se descargan)", "Open PDFs in RSmium (otherwise they are downloaded)");
 pub const SET_WEBM: &Text = &Text::new("Permitir vídeo WebM/VP9 con un aislamiento menor", "Allow WebM/VP9 video with weaker isolation");
 pub const SET_WEBM_TEXT: &Text = &Text::new(
     "Windows solo carga estos códecs en un proceso que puede leer el registro de tu usuario. Sigue sin red ni acceso a tus archivos. Desactivado, los vídeos WebM no se reproducen.",
@@ -501,6 +518,14 @@ pub const ALL: &[(&str, &Text)] = &[
     ("PROV_STATUS", PROV_STATUS),
     ("PROV_INCOMPLETE", PROV_INCOMPLETE),
     ("PROV_TRUNCATED", PROV_TRUNCATED),
+    ("PDF_DOWNLOAD", PDF_DOWNLOAD),
+    ("PDF_FIT", PDF_FIT),
+    ("PDF_LOADING", PDF_LOADING),
+    ("PDF_FAILED", PDF_FAILED),
+    ("PDF_PASSWORD", PDF_PASSWORD),
+    ("PDF_TOO_BIG", PDF_TOO_BIG),
+    ("PDF_INCOMPLETE", PDF_INCOMPLETE),
+    ("PDF_GO_TO_PAGE", PDF_GO_TO_PAGE),
     ("NAV_BLOCKED_SCHEME", NAV_BLOCKED_SCHEME),
     ("FETCH_REJECTED", FETCH_REJECTED),
     ("FRAME_BLOCKED", FRAME_BLOCKED),
@@ -638,6 +663,7 @@ pub const ALL: &[(&str, &Text)] = &[
     ("STARTUP_CONTINUE", STARTUP_CONTINUE),
     ("SET_DOWNLOAD_DIR", SET_DOWNLOAD_DIR),
     ("SET_ASK_DOWNLOAD", SET_ASK_DOWNLOAD),
+    ("SET_OPEN_PDF", SET_OPEN_PDF),
     ("SET_WEBM", SET_WEBM),
     ("SET_WEBM_TEXT", SET_WEBM_TEXT),
     ("SET_PRIVACY", SET_PRIVACY),

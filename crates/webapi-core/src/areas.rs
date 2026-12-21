@@ -31,6 +31,8 @@ pub struct Areas {
     pub mse_register: Register,
     pub webgl_register: Register,
     pub crypto_register: Register,
+    /// `PluginArray`, `MimeTypeArray`, `Plugin` y `MimeType` (los del visor de PDF).
+    pub plugins_register: Register,
     /// `WebAssembly` (area de WebAssembly).
     pub wasm_register: Register,
     /// `NavigatorUAData`, si el proceso anuncia Client Hints.
@@ -102,6 +104,7 @@ static SIN_AREAS: Areas = Areas {
     mse_register: |_, _, _| Ok(()),
     webgl_register: |_, _, _| Ok(()),
     crypto_register: |_, _, _| Ok(()),
+    plugins_register: |_, _, _| Ok(()),
     wasm_register: |_, _, _| Ok(()),
     uadata_register: |_, _, _| Ok(()),
     permissions_register: |_, _, _| Ok(()),

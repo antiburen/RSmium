@@ -72,6 +72,9 @@ pub struct HostConfig {
     /// Pruebas (caracteristica `pruebas`): cuantos lanzamientos de renderer fallan a proposito,
     /// con un error que el aislamiento no reconoce como pasajero.
     pub launch_failures: u32,
+    /// Registro de red de diagnostico (`--registro-red=`, solo en modo de prueba). Sin el, no
+    /// se registra nada.
+    pub net_log: Option<Arc<crate::netlog::NetLog>>,
 }
 
 /// Intentos de lanzar un renderer (esperas de 100, 200 y 400 ms entre ellos).
@@ -95,6 +98,7 @@ impl Default for HostConfig {
             autofill_loopback_http: false,
             gpu: gpu::GpuConfig::default(),
             launch_failures: 0,
+            net_log: None,
         }
     }
 }
@@ -127,6 +131,10 @@ pub struct NetContext {
     pub incognito: bool,
 }
 
+/// Prefijo del sitio de las claves del visor de PDF. Ningun sitio serializado lleva espacios
+/// (`https://a.com`, `opaco:3`), asi que no se confunde con el de una pagina.
+const PDF_SITE: &str = "pdf ";
+
 /// Clave de asignacion de procesos: sitio y perfil.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SiteKey {
@@ -149,6 +157,31 @@ impl SiteKey {
             site.serialize()
         };
         SiteKey { site: s, incognito, within: None }
+    }
+
+    /// Proceso del visor de PDF: uno por sitio del PDF, sitio de nivel superior y perfil, aparte
+    /// de los de paginas. Un PDF de un sitio no comparte proceso con el de otro, aunque los
+    /// incruste la misma pagina: un PDF hostil no debe convivir con el extracto del banco.
+    pub fn for_pdf(pdf: &Url, top: &Site, incognito: bool) -> SiteKey {
+        let k = SiteKey::for_url(pdf, incognito);
+        SiteKey { site: format!("{PDF_SITE}{}", k.site), incognito, within: Some(top.serialize()) }
+    }
+
+    /// Si es la clave de un proceso del visor de PDF.
+    pub fn is_pdf(&self) -> bool {
+        self.site.starts_with(PDF_SITE)
+    }
+
+    /// Un documento de `url` y tipo `content_type` puede cargarse con esta clave. Un PDF va
+    /// solo en un proceso del visor, con origen opaco y sin scripts ni cookies, y del visor de
+    /// su propio sitio; y ese proceso no recibe otra cosa.
+    pub fn fits(&self, url: &Url, content_type: &str) -> bool {
+        if !broker::is_pdf_mime(content_type) {
+            return !self.is_pdf();
+        }
+        let Some(own) = self.site.strip_prefix(PDF_SITE) else { return false };
+        let site = Site::from_url(url);
+        if site.is_opaque() { own.starts_with("opaco:") } else { own == site.serialize() }
     }
 
     /// Clave del documento de un marco dentro de una pestana de `top`.
@@ -286,6 +319,12 @@ pub enum PageEvent {
     /// `location.reload()` de la pagina.
     Reload {
         page: PageId,
+    },
+    /// El usuario pulso «Descargar» en el visor de PDF de `page` (o de uno de sus marcos):
+    /// descargar `url`, la del documento.
+    Download {
+        page: PageId,
+        url: Url,
     },
     Gone {
         page: PageId,
@@ -934,6 +973,18 @@ impl Processes {
         self.pages.get(&page).map(|p| p.console.iter().cloned().collect()).unwrap_or_default()
     }
 
+    /// «Abrir los PDF en RSmium»: lo guarda en `permissions` y lo dice a los renderers, que
+    /// lo reflejan en `navigator.pdfViewerEnabled` y `navigator.plugins`.
+    pub fn set_pdf_viewer(&mut self, permissions: &mut Vec<(String, u32)>, on: bool) {
+        scripts::set_pdf_viewer(permissions, on);
+        self.scripts.pdf_viewer = on;
+        let env = self.scripts.environment();
+        let ids: Vec<u32> = self.hosts.keys().copied().collect();
+        for h in ids {
+            self.send(h, env.clone());
+        }
+    }
+
     pub fn set_color_scheme(&mut self, dark: bool) {
         let s = if dark { rsm_protocol::ColorScheme::Dark } else { rsm_protocol::ColorScheme::Light };
         if s == self.scheme {
@@ -948,6 +999,10 @@ impl Processes {
 
     /// Empieza un documento: fija lo que el navegador sabe de el y cancela lo anterior.
     pub fn load_document(&mut self, page: PageId, head: &rsm_net::ResponseHead, referrer: String, history_length: u32) -> Option<DocumentId> {
+        let pdf = broker::is_pdf_mime(head.headers.get("content-type").unwrap_or(""));
+        if !self.page_key(page)?.fits(&head.url, head.headers.get("content-type").unwrap_or("")) {
+            return None;
+        }
         let doc = self.next_doc;
         self.next_doc += 1;
         // Los marcos del documento anterior se van con el.
@@ -968,13 +1023,21 @@ impl Processes {
         p.dialog_open = false;
         p.pending_edit = None;
         let url = head.url.clone();
-        let origin = url.origin();
-        p.ctx = Some(DocContext { top_site: Site::from_url(&url), origin: origin.clone(), address_space: head.address_space, url });
+        let origin = if pdf { Origin::new_opaque() } else { url.origin() };
+        let secure = url.origin().is_potentially_trustworthy();
+        p.ctx = Some(DocContext { top_site: Site::from_url(&url), origin, address_space: head.address_space, url });
         let response = broker::to_document_head(head);
-        let secure = origin.is_potentially_trustworthy();
         // Antes del documento, lo que sus scripts pueden usar con respuesta inmediata.
         let p = self.pages.get(&page)?;
-        let context = self.scripts.context(page, doc, p.ctx.as_ref()?, &p.net, referrer, history_length);
+        let mut context = self.scripts.context(page, doc, p.ctx.as_ref()?, &p.net, referrer, history_length);
+        if let ToRenderer::ScriptContext { enabled, cookies_allowed, cookies, local, visited, .. } = &mut context
+            && pdf
+        {
+            (*enabled, *cookies_allowed) = (false, false);
+            cookies.clear();
+            local.clear();
+            visited.clear();
+        }
         let _ = self.send_page(page, context);
         self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure }).then_some(doc)
     }
@@ -1512,6 +1575,7 @@ impl Processes {
             | B::MediaOpen { page, doc, .. }
             | B::MediaOpenMse { page, doc, .. }
             | B::HistoryGo { page, doc, .. }
+            | B::SaveDocument { page, doc }
             | B::Reload { page, doc, .. }
             | B::SameDocumentNavigation { page, doc, .. }
             | B::Frozen { page, doc, .. }
@@ -1832,7 +1896,15 @@ impl Processes {
                     return;
                 }
                 let reply_err = |code: NetErrorCode| ToRenderer::NetEnd { page, request, error: Some(code), body: None };
+                let mut log = self.cfg.net_log.as_ref().map(|l| {
+                    let who = format!("{} {page:?} {}", if framed { "marco" } else { "pagina" }, ctx.url.as_str().chars().take(300).collect::<String>());
+                    l.begin(&method, &url, who, format!("{destination:?} {mode:?} {credentials:?} {redirect:?}"))
+                });
                 if p.fetches.len() >= broker::MAX_FETCHES_PER_PAGE {
+                    if let Some(mut e) = log {
+                        e.blocked("demasiadas peticiones");
+                        e.finish();
+                    }
                     let _ = self.send(host_id, reply_err(NetErrorCode::TooManyRequests));
                     return;
                 }
@@ -1851,11 +1923,18 @@ impl Processes {
                 ) {
                     Ok(r) => r,
                     Err(broker::Reject::Policy(why)) => {
+                        if let Some(mut e) = log {
+                            e.blocked(format!("politica: {why}"));
+                            e.finish();
+                        }
                         push_console(p, format!("{}: {why}", crate::strings::FETCH_REJECTED));
                         let _ = self.send(host_id, reply_err(NetErrorCode::Rejected));
                         return;
                     }
                 };
+                if let Some(e) = log.as_mut() {
+                    e.request(&req.headers, req.body.len());
+                }
                 // Con acceso concedido, sus peticiones a su propio sitio llevan sus cookies.
                 if storage_access::has_access(p) {
                     req.storage_access = Some(Site::from_origin(&ctx.origin));
@@ -1871,7 +1950,7 @@ impl Processes {
                 let chan = h.chan.clone();
                 let inbox = self.inbox.clone();
                 let spawned = std::thread::Builder::new().name("rsm-fetch".into()).stack_size(256 << 10).spawn(move || {
-                    broker::pump(fetch, chan, page, request, csp, slot);
+                    broker::pump(fetch, chan, page, request, csp, slot, log);
                     inbox.push(HostMsg::FetchDone { host: host_id, page, request });
                 });
                 if spawned.is_err() {
@@ -1973,6 +2052,15 @@ impl Processes {
                 }
             }
             B::Reload { .. } => out.push(PageEvent::Reload { page }),
+            B::SaveDocument { .. } => {
+                // Solo el visor lo pide, y solo tras una pulsacion real del usuario.
+                let gesture = p.last_input.is_some_and(|t| t.elapsed() < USER_ACTIVATION);
+                let pdf = self.hosts.get(&host_id).is_some_and(|h| h.key.is_pdf());
+                if let Some(url) = p.ctx.as_ref().map(|c| c.url.clone()).filter(|u| gesture && pdf && matches!(u.scheme(), "http" | "https" | "file" | "data"))
+                {
+                    out.push(PageEvent::Download { page: top, url });
+                }
+            }
             B::Frozen { ok, .. } => out.push(PageEvent::Frozen { page, ok }),
             B::BeforeUnloadListeners { doc, any, .. } => p.before_unload = any.then_some(doc),
             B::BeforeUnloadReply { .. } => {}
@@ -2006,6 +2094,37 @@ impl Drop for Processes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pdf_keys_only_take_pdfs_of_their_site() {
+        let u = |s: &str| Url::parse(s).unwrap();
+        let (bank, evil) = (u("https://banco.example/extracto.pdf"), u("https://malo.example/a.pdf"));
+        let top = Site::from_url(&evil);
+        let viewer = SiteKey::for_pdf(&bank, &top, false);
+        let normal = SiteKey::for_url(&bank, false);
+        assert!(viewer.is_pdf() && !normal.is_pdf());
+        assert!(viewer.fits(&bank, "application/pdf"));
+        assert!(viewer.fits(&bank, "Application/PDF; charset=x"));
+        // Otro tipo, u otro sitio, no.
+        assert!(!viewer.fits(&bank, "text/html"));
+        assert!(!viewer.fits(&bank, ""));
+        assert!(!viewer.fits(&evil, "application/pdf"));
+        assert!(!normal.fits(&bank, "application/pdf"));
+        assert!(normal.fits(&bank, "text/html"));
+        // Un PDF opaco (`data:`) va en un visor opaco propio.
+        let data = u("data:application/pdf,x");
+        let opaque = SiteKey::for_pdf(&data, &top, false);
+        assert!(opaque.is_pdf() && opaque.fits(&data, "application/pdf") && !opaque.fits(&bank, "application/pdf"));
+        assert!(!viewer.fits(&data, "application/pdf"));
+        assert_ne!(opaque, SiteKey::for_pdf(&data, &top, false));
+        // La clave separa sitio del PDF, sitio de la pestana y perfil.
+        assert_ne!(viewer, SiteKey::for_pdf(&evil, &top, false));
+        assert_ne!(viewer, SiteKey::for_pdf(&bank, &Site::from_url(&bank), false));
+        assert_ne!(viewer, SiteKey::for_pdf(&bank, &top, true));
+        assert_eq!(viewer, SiteKey::for_pdf(&u("https://www.banco.example/otro.pdf"), &top, false));
+        // Ningun sitio de pagina pasa por una clave del visor.
+        assert!(!SiteKey::for_url(&u("http://pdf/"), false).is_pdf());
+    }
 
     /// Mensajes aceptados enviando a ritmo fijo durante `secs` segundos, o `None` si nunca se corta.
     fn cut_after(per_second: u32, secs: u32) -> Option<u32> {

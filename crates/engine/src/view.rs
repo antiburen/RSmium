@@ -176,8 +176,9 @@ impl ReplacedContent for Shared {
             "audio" => Some(NaturalSize::control(300.0, 54.0, None)),
             "video" if self.media.borrow().size(n).is_some() => self.media.borrow().size(n).map(|(w, h)| NaturalSize::fixed(w as f32, h as f32)),
             "video" => Some(self.node_image(n).and_then(|i| i.2).unwrap_or(NaturalSize::fixed(300.0, 150.0))),
-            // Sin complementos ni documentos anidados: una imagen o su contenido alternativo
-            // (tambien mientras llega o si falla).
+            // Un PDF es un marco del visor. Lo demas, sin complementos ni documentos anidados: una
+            // imagen o su contenido alternativo (tambien mientras llega o si falla).
+            "object" | "embed" if crate::frames::is_pdf_embed(e) => Some(NaturalSize::control(dim("width", 300.0), dim("height", 150.0), None)),
             "object" => match self.node_image(n) {
                 Some((_, Status::Ready, Some(size))) => Some(size),
                 _ => None,

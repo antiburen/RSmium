@@ -443,6 +443,7 @@ impl Test {
             time_origin_ms: 1_700_000_000_000.0,
             budget: Default::default(),
             canvas_noise: true,
+            pdf_viewer: true,
             time_zone: vec![
                 TimeChange { from_ms: 0, offset_min: 60 },
                 TimeChange { from_ms: 1_711_846_800_000, offset_min: 120 },

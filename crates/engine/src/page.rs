@@ -5,7 +5,7 @@
 //! este modulo solo lo lee; lo que los scripts provocan se atiende en `scripted.rs`.
 //!
 //! No soportado: `Content-Security-Policy` fuera de los scripts (no restringe imagenes ni
-//! estilos), `<frame>`, `<embed>` y `<object>` salvo con imagenes (`pictures.rs`; los `<iframe>` estan en `frames.rs`), `<meta name=viewport>` (el viewport es siempre el de la ventana), hojas
+//! estilos), `<embed>` y `<object>` salvo con imagenes (`pictures.rs`) o con un PDF (los marcos, `<iframe>`, `<frame>` y los PDF incrustados, estan en `frames.rs`), `<meta name=viewport>` (el viewport es siempre el de la ventana), hojas
 //! alternativas y el icono implicito `/favicon.ico`, que la pagina no pide.
 
 use crate::compose::{Frame, ScrollOrder};
@@ -1374,7 +1374,13 @@ impl Doc {
                 }
                 self.link(host, n)
             }
-            "img" | "object" => self.picture(host, n, false),
+            "img" => self.picture(host, n, false),
+            // Un `<object>` puede ser una imagen (`pictures.rs`) o un PDF (un marco del visor); cada
+            // uno mira si le toca.
+            "object" => {
+                self.picture(host, n, false);
+                self.frame_changed(host, n, scripted);
+            }
             "audio" | "video" | "source" => {
                 let video = e.is_html("video");
                 self.view.shared.media.borrow_mut().added(doc, n, &self.base);
@@ -1382,7 +1388,7 @@ impl Doc {
                     self.picture(host, n, false);
                 }
             }
-            "iframe" | "frame" => self.frame_changed(host, n, scripted),
+            "iframe" | "frame" | "embed" => self.frame_changed(host, n, scripted),
             "input" | "select" | "textarea" | "button" => {
                 // Un script pudo darle valor o marca antes de insertarlo: se conservan.
                 self.view.shared.forms.borrow_mut().refresh(doc, n);

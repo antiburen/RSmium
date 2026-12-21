@@ -189,14 +189,34 @@ fn blit(dst: &mut [u8], dw: u32, dh: u32, src: &rsm_gfx::Image, at: (i32, i32), 
     }
 }
 
-fn pump(mut fetch: Fetch, inbox: Arc<crate::inbox::Inbox<HostMsg>>, frame: FrameId, nav: u64) {
+fn pump(mut fetch: Fetch, inbox: Arc<crate::inbox::Inbox<HostMsg>>, frame: FrameId, nav: u64, mut log: Option<crate::netlog::Entry>) {
+    pump_events(&mut fetch, &inbox, frame, nav, &mut log);
+    if let Some(e) = log {
+        e.finish();
+    }
+}
+
+fn pump_events(fetch: &mut Fetch, inbox: &crate::inbox::Inbox<HostMsg>, frame: FrameId, nav: u64, log: &mut Option<crate::netlog::Entry>) {
     let mut sent = 0usize;
     loop {
-        let ev = match fetch.recv() {
+        let next = fetch.recv();
+        if let Some(e) = log.as_mut() {
+            match &next {
+                Some(Event::Head(h)) => e.response(h),
+                Some(Event::Data(d)) => e.data(d.len()),
+                Some(Event::Error(rsm_net::NetError::Blocked(r))) => e.blocked(format!("{r:?}")),
+                Some(Event::Error(err)) => e.error(err),
+                _ => {}
+            }
+        }
+        let ev = match next {
             Some(Event::Head(h)) => FrameEv::Head(h),
             Some(Event::Data(d)) => {
                 sent += d.len();
                 if sent > MAX_FRAME_DOCUMENT {
+                    if let Some(e) = log.as_mut() {
+                        e.error("documento demasiado grande");
+                    }
                     inbox.push(HostMsg::Frame { frame, nav, ev: FrameEv::Done });
                     return;
                 }
@@ -520,6 +540,11 @@ impl Processes {
         if self.cfg.log_console {
             eprintln!("marco bloqueado: {why}");
         }
+        if let Some(l) = &self.cfg.net_log {
+            let mut e = l.begin("", url, format!("marco {id:?} (pagina {top:?})"), "Iframe".into());
+            e.blocked(format!("marco: {why}"));
+            e.finish();
+        }
         self.notify_loaded(id);
     }
 
@@ -614,6 +639,12 @@ impl Processes {
                 if let Some(ct) = &ct {
                     r.headers.set("content-type", ct);
                 }
+                let log = self.cfg.net_log.as_ref().map(|l| {
+                    let who = format!("marco {id:?} pedido por {initiator:?} {}", ictx.url.as_str().chars().take(300).collect::<String>());
+                    let mut e = l.begin(r.method.as_str(), r.url.as_str(), who, "Iframe".into());
+                    e.request(&r.headers, r.body.len());
+                    e
+                });
                 let fetch = net.client.fetch(r);
                 let nav = self.next_doc;
                 self.next_doc += 1;
@@ -621,7 +652,7 @@ impl Processes {
                     f.nav = Some((nav, fetch.canceller()));
                 }
                 let inbox = self.inbox.clone();
-                let spawned = std::thread::Builder::new().name("rsm-marco".into()).stack_size(256 << 10).spawn(move || pump(fetch, inbox, id, nav));
+                let spawned = std::thread::Builder::new().name("rsm-marco".into()).stack_size(256 << 10).spawn(move || pump(fetch, inbox, id, nav, log));
                 if spawned.is_err() {
                     self.block_frame(id, url.as_str(), "sin hilos");
                 }
@@ -642,13 +673,21 @@ impl Processes {
         let f = self.frames.get(&id)?;
         let (parent, top, depth, flags, name, old, look) = (f.parent, f.top, f.depth, f.sandbox, f.name.clone(), f.page, f.look);
         let isolated = flags & sandbox::ON != 0 && flags & sandbox::SAME_ORIGIN == 0;
-        if isolated {
+        // Un PDF va en el proceso del visor de la pestana, con origen opaco y sin scripts.
+        let pdf = broker::is_pdf_mime(&response.content_type);
+        if isolated || pdf {
             ctx.origin = Origin::new_opaque();
         }
         let pp = self.pages.get(&parent)?;
         let parent_url = pp.ctx.as_ref()?.url.clone();
         let (net, scale, zoom) = (pp.net.clone(), pp.scale, pp.zoom);
-        let key = if inherits_process { self.page_key(parent)?.clone() } else { SiteKey::for_frame(&ctx.url, &ctx.top_site, net.incognito) };
+        let key = if pdf {
+            SiteKey::for_pdf(&ctx.url, &ctx.top_site, net.incognito)
+        } else if inherits_process {
+            self.page_key(parent)?.clone()
+        } else {
+            SiteKey::for_frame(&ctx.url, &ctx.top_site, net.incognito)
+        };
         if !self.by_key.contains_key(&key) {
             let hosts: std::collections::HashSet<u32> =
                 self.frames.values().filter(|f| f.top == top).filter_map(|f| Some(self.pages.get(&f.page?)?.host)).collect();
@@ -685,7 +724,7 @@ impl Processes {
         // Lo que decide el usuario sobre scripts sigue al documento de la red; los que no
         // vienen de ella siguen al que los contiene.
         let policy_url = if matches!(ctx.url.scheme(), "http" | "https") { ctx.url.clone() } else { parent_url.clone() };
-        let enabled = scripts_allowed && self.scripts.allows(&policy_url);
+        let enabled = scripts_allowed && !pdf && self.scripts.allows(&policy_url);
         self.media.close_page(page);
         self.ports.forget(page);
         self.page_clients_gone(page);
@@ -754,7 +793,23 @@ impl Processes {
                     return self.block_frame(id, url.as_str(), "frame-src");
                 }
                 let mime = broker::mime_essence(head.headers.get("content-type").unwrap_or(""));
+                let pdf = broker::is_pdf_mime(&mime);
+                if pdf && !self.scripts.pdf_viewer {
+                    return self.block_frame(id, url.as_str(), "visor de PDF desactivado");
+                }
+                // El visor es un complemento, como en Chrome: rige `object-src` de quien lo
+                // incrusta y no se carga en un documento con `sandbox` (ni en un marco con el).
+                if pdf {
+                    let own = self.pages.get(&parent).and_then(|p| p.ctx.as_ref()).map(|c| c.network_url().unwrap_or_else(|| c.url.clone()));
+                    if !own.is_some_and(|own| embed::object_src_allowed(&parent_csp, &own, &url)) {
+                        return self.block_frame(id, url.as_str(), "object-src");
+                    }
+                    if self.frames.get(&id).is_none_or(|f| f.sandbox & sandbox::ON != 0) {
+                        return self.block_frame(id, url.as_str(), "complemento en un documento con sandbox");
+                    }
+                }
                 let shown = mime.is_empty()
+                    || pdf
                     || mime == "text/html"
                     || mime == "application/xhtml+xml"
                     || mime.starts_with("text/")
@@ -769,7 +824,7 @@ impl Processes {
                 let mut csp: Vec<String> = head.headers.get_all("content-security-policy").map(str::to_string).take(16).collect();
                 let mut doc_head = broker::to_document_head(&head);
                 // Los documentos `data:` van en el proceso de quien los escribio, con su politica.
-                let inherits = url.scheme() == "data";
+                let inherits = url.scheme() == "data" && !pdf;
                 if inherits {
                     doc_head.headers.extend(crate::csp::inherited_headers(&parent_csp));
                     doc_head.headers.truncate(limits::MAX_HEADERS);

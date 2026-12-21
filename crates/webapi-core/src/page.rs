@@ -34,6 +34,8 @@ pub struct PageState {
     /// Activacion persistente: hubo algun gesto (`navigator.userActivation.hasBeenActive`).
     pub has_been_active: bool,
     pub languages: Vec<String>,
+    /// El navegador abre los PDF: `navigator.pdfViewerEnabled` y la lista fija de plugins.
+    pub pdf_viewer: bool,
     pub time_origin: f64,
     pub cookies_allowed: bool,
     pub window_name: String,
@@ -77,6 +79,7 @@ impl PageState {
             last_activation: None,
             has_been_active: false,
             languages: vec!["en-US".into(), "en".into()],
+            pdf_viewer: false,
             time_origin: 0.0,
             cookies_allowed: true,
             window_name: String::new(),

@@ -225,6 +225,11 @@ pub fn mime_essence(content_type: &str) -> String {
     content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase()
 }
 
+/// Tipos que abre el visor de PDF (`application/pdf` y `text/pdf`, como Chrome).
+pub fn is_pdf_mime(content_type: &str) -> bool {
+    matches!(mime_essence(content_type).as_str(), "application/pdf" | "text/pdf")
+}
+
 /// Respuestas opacas que nunca se entregan a un renderer (como CORB): documentos de datos que
 /// no pueden ser subrecursos legitimos sin CORS.
 fn opaque_body_blocked(content_type: &str) -> bool {
@@ -382,7 +387,8 @@ fn decided_head(mut head: p::ResponseHead, raw_type: &str, allow: bool) -> p::Re
 /// cabecera y el fin sin error.
 ///
 /// `csp`: donde la comprobacion de las redirecciones deja el origen que nego, para avisar al
-/// renderer (`NetBlocked`) antes del `NetEnd`.
+/// renderer (`NetBlocked`) antes del `NetEnd`. Con `log`, deja la peticion en el registro de
+/// red de prueba al terminar.
 pub fn pump(
     fetch: Fetch,
     chan: Arc<AsyncChannel>,
@@ -390,6 +396,7 @@ pub fn pump(
     request: p::RequestId,
     csp: Option<Arc<std::sync::Mutex<Option<String>>>>,
     worker: Option<crate::csp::WorkerSlot>,
+    mut log: Option<crate::netlog::Entry>,
 ) {
     let cancel = fetch.canceller();
     let end = |deadline: &mut Option<Instant>| {
@@ -411,6 +418,15 @@ pub fn pump(
         ok && (!allow || held.iter().all(|d| data(d, deadline)))
     };
     for ev in fetch {
+        if let Some(e) = log.as_mut() {
+            match &ev {
+                Event::Head(h) => e.response(h),
+                Event::Data(d) => e.data(d.len()),
+                Event::Error(NetError::Blocked(r)) => e.blocked(format!("{r:?}")),
+                Event::Error(err) => e.error(err),
+                _ => {}
+            }
+        }
         let ok = match ev {
             Event::Head(h) => {
                 worker.iter().for_each(|w| crate::csp::note_worker(w, &h.url, h.status, &h.headers));
@@ -428,12 +444,24 @@ pub fn pump(
                     }
                     d => {
                         let allow = d == rsm_net::orb::Start::Allow;
+                        if !allow && let Some(e) = log.as_mut() {
+                            e.blocked(if head.kind == p::ResponseKind::OpaqueRedirect {
+                                "redireccion opaca (redirect: manual)"
+                            } else {
+                                "ORB: respuesta opaca no entregada"
+                            });
+                        }
                         gate = if allow { Gate::Open } else { Gate::Withhold };
                         let head = decided_head(head, &raw_type, allow);
                         let timing = crate::timing::resource_timing(&h.timing, !allow);
                         let ok = send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing }, &mut deadline);
                         if !allow {
-                            return if ok { end(&mut deadline) } else { cancel.cancel() };
+                            if ok {
+                                end(&mut deadline)
+                            } else {
+                                cancel.cancel()
+                            }
+                            break;
                         }
                         ok
                     }
@@ -446,7 +474,17 @@ pub fn pump(
                     let verdict = orb.feed(&d);
                     held.push(d);
                     match verdict {
-                        Some(false) => return if release(&mut gate, false, &mut deadline) { end(&mut deadline) } else { cancel.cancel() },
+                        Some(false) => {
+                            if let Some(e) = log.as_mut() {
+                                e.blocked("ORB: respuesta opaca no entregada");
+                            }
+                            if release(&mut gate, false, &mut deadline) {
+                                end(&mut deadline)
+                            } else {
+                                cancel.cancel()
+                            }
+                            break;
+                        }
                         Some(true) => release(&mut gate, true, &mut deadline),
                         None => true,
                     }
@@ -456,6 +494,9 @@ pub fn pump(
             Event::Done { timing, .. } => {
                 if let Gate::Sniff { orb, .. } = &mut gate {
                     let allow = orb.finish();
+                    if !allow && let Some(e) = log.as_mut() {
+                        e.blocked("ORB: respuesta opaca no entregada");
+                    }
                     if !release(&mut gate, allow, &mut deadline) {
                         break;
                     }
@@ -475,8 +516,14 @@ pub fn pump(
             }
         };
         if !ok {
+            if let Some(e) = log.as_mut() {
+                e.error("el renderer no recibe");
+            }
             break;
         }
+    }
+    if let Some(e) = log {
+        e.finish();
     }
 }
 

@@ -34,6 +34,8 @@ pub struct ScriptPolicy {
     pub languages: Vec<String>,
     /// Preferencia del sistema; las paginas la ven y el desplazamiento la respeta.
     pub reduced_motion: bool,
+    /// «Abrir los PDF en RSmium»: si no, se descargan y las paginas no ven el visor.
+    pub pdf_viewer: bool,
     time_zone: Vec<(i64, i32)>,
     visited: HashMap<(String, String), VecDeque<String>>,
 }
@@ -47,6 +49,7 @@ impl Default for ScriptPolicy {
             sites: HashMap::new(),
             languages: Vec::new(),
             reduced_motion: rsm_sys::window::prefers_reduced_motion(),
+            pdf_viewer: true,
             time_zone: zone_table(now - span, now + span, &|t| rsm_sys::time::offsets_at(t).map(|o| o.total_minutes).unwrap_or(0)),
             visited: HashMap::new(),
         }
@@ -90,6 +93,7 @@ impl ScriptPolicy {
         self.enabled = true;
         self.sites.clear();
         self.languages = languages.to_vec();
+        self.pdf_viewer = pdf_viewer_enabled(permissions);
         for (key, v) in permissions {
             let Some(host) = key.strip_prefix(PREFIX).filter(|_| v >> 1 == KIND) else { continue };
             if host == "*" {
@@ -122,7 +126,7 @@ impl ScriptPolicy {
 
     /// Es una preferencia de JavaScript: sobrevive a "restablecer permisos".
     pub fn is_preference(key: &str) -> bool {
-        key.starts_with(PREFIX) || key == WEBM_KEY || key == GPU_OFF_KEY || key == rsm_profile::locale::UI_LANGUAGE_KEY
+        key.starts_with(PREFIX) || key == WEBM_KEY || key == GPU_OFF_KEY || key == rsm_profile::locale::UI_LANGUAGE_KEY || key == PDF_DOWNLOAD_KEY
     }
 
     /// "Restablecer permisos": quita los de los sitios y se queda con las preferencias.
@@ -143,6 +147,7 @@ impl ScriptPolicy {
             reduced_motion: self.reduced_motion,
             time_zone: self.time_zone.clone(),
             languages: self.languages.iter().take(32).cloned().collect(),
+            pdf_viewer: self.pdf_viewer,
         }
     }
 
@@ -238,6 +243,21 @@ pub fn set_gpu_enabled(permissions: &mut Vec<(String, u32)>, on: bool) {
     }
 }
 
+/// Clave del ajuste «Abrir los PDF en RSmium». Activado por defecto: la clave solo aparece (con
+/// valor 1) cuando el usuario prefiere descargarlos.
+pub const PDF_DOWNLOAD_KEY: &str = "pdf:descargar";
+
+pub fn pdf_viewer_enabled(permissions: &[(String, u32)]) -> bool {
+    !permissions.iter().any(|(k, v)| k == PDF_DOWNLOAD_KEY && *v == 1)
+}
+
+pub fn set_pdf_viewer(permissions: &mut Vec<(String, u32)>, on: bool) {
+    permissions.retain(|(k, _)| k != PDF_DOWNLOAD_KEY);
+    if !on {
+        permissions.push((PDF_DOWNLOAD_KEY.into(), 1));
+    }
+}
+
 pub fn set_webm_allowed(permissions: &mut Vec<(String, u32)>, on: bool) {
     permissions.retain(|(k, _)| k != WEBM_KEY);
     if on {
@@ -268,6 +288,22 @@ mod tests {
         let p = ScriptPolicy::default();
         assert!(!p.time_zone.is_empty() && p.time_zone.len() <= 4 * ZONE_YEARS as usize + 2);
         assert!(p.environment().validate().is_ok());
+    }
+
+    #[test]
+    fn pdf_viewer_setting_is_on_by_default_and_saved() {
+        let mut p = ScriptPolicy::default();
+        let mut saved = Vec::new();
+        p.load(&saved, &[]);
+        assert!(p.pdf_viewer && pdf_viewer_enabled(&saved));
+        set_pdf_viewer(&mut saved, false);
+        p.load(&saved, &[]);
+        assert!(!p.pdf_viewer);
+        assert!(matches!(p.environment(), ToRenderer::Environment { pdf_viewer: false, .. }));
+        // Es una preferencia: sobrevive a «restablecer permisos».
+        assert!(ScriptPolicy::is_preference(PDF_DOWNLOAD_KEY));
+        set_pdf_viewer(&mut saved, true);
+        assert!(saved.is_empty());
     }
 
     #[test]

@@ -52,6 +52,8 @@ pub struct Decoder {
     mlen: u32,
     retry_len: usize,
     err: Option<Error>,
+    /// Trabajo de tablas del hilo al crearlo.
+    work0: u64,
 }
 
 impl Decoder {
@@ -79,6 +81,7 @@ impl Decoder {
             mlen: 0,
             retry_len: 0,
             err: None,
+            work0: crate::huff::table_work(),
         };
         if kind == Kind::Brotli {
             d.br = Some(Box::new(brotli::State::new()));
@@ -89,6 +92,14 @@ impl Decoder {
     /// Bytes de salida producidos hasta ahora.
     pub fn total_out(&self) -> u64 {
         self.win.total()
+    }
+
+    /// Trabajo de construir tablas de Huffman desde que se creo (longitudes leidas mas entradas
+    /// escritas; del orden de 2 ns cada una). Un flujo de bloques dinamicos vacios no produce
+    /// salida pero cuesta esto: quien limite el trabajo debe cobrarlo. Cuenta lo hecho en este
+    /// hilo, asi que solo vale si el decodificador no cambia de hilo entre `new` y la consulta.
+    pub fn table_work(&self) -> u64 {
+        crate::huff::table_work().wrapping_sub(self.work0)
     }
 
     /// `true` si el flujo ya termino.
