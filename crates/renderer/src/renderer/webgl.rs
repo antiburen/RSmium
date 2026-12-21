@@ -2,22 +2,22 @@
 //!
 //! Cada llamada de WebGL que necesita respuesta (entregar ordenes, leer pixeles, el fotograma)
 //! envia `ToBrowser::Gl` y espera el `ToRenderer::Gl` de su contexto, que el hilo lector entrega
-//! aqui sin pasar por el hilo principal (como las fuentes). La espera tiene plazo: si no hay
-//! respuesta, el contexto se da por perdido y la pagina recibe `webglcontextlost`.
+//! aqui sin pasar por el hilo principal (como las fuentes). El navegador contesta siempre (si el
+//! proceso de GPU no esta, muere o la pagina ya no existe, con contexto perdido, y la pagina
+//! recibe `webglcontextlost`), asi que la espera no tiene plazo de reloj: con el equipo cargado
+//! arrancar el proceso de GPU puede llevar mas que cualquier plazo, y un contexto sano se
+//! perderia. Solo acaba sin respuesta si se corta el canal con el navegador.
 
 use rsm_protocol::{Bytes, DocumentId, PageId, ToBrowser};
 use rsm_sys::ipc::Channel;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 /// Variable de entorno del renderer que desactiva WebGL 2 (la pone el navegador con `--sin-webgl2`).
 pub const ENV_NO_WEBGL2: &str = "RSM_SIN_WEBGL2";
 use std::time::{Duration, Instant};
 
-/// Espera maxima por una respuesta (el navegador contesta siempre, aunque sea con contexto
-/// perdido; esto solo cubre un navegador que no contesta).
-const REPLY_TIMEOUT: Duration = Duration::from_secs(20);
 /// Cuanto vale la respuesta a "hay WebGL".
 const PROBE_TTL: Duration = Duration::from_secs(5);
 
@@ -29,6 +29,8 @@ pub struct GlLink {
     busy: Mutex<()>,
     next: AtomicU32,
     probe: Mutex<Option<(Instant, bool)>>,
+    /// Se corto el canal con el navegador: ya no llegara ninguna respuesta.
+    closed: AtomicBool,
 }
 
 static LINK: OnceLock<Arc<GlLink>> = OnceLock::new();
@@ -46,6 +48,7 @@ pub fn install(chan: Arc<Channel>) {
         busy: Mutex::new(()),
         next: AtomicU32::new(0),
         probe: Mutex::new(None),
+        closed: AtomicBool::new(false),
     }));
 }
 
@@ -53,6 +56,15 @@ pub fn install(chan: Arc<Channel>) {
 pub fn deliver(ctx: u32, data: Vec<u8>) {
     if let Some(l) = LINK.get() {
         lock(&l.slots).insert(ctx, data);
+        l.cv.notify_all();
+    }
+}
+
+/// Lo llama el hilo lector al cortarse el canal: las esperas acaban sin respuesta.
+pub fn disconnected() {
+    if let Some(l) = LINK.get() {
+        let _g = lock(&l.slots);
+        l.closed.store(true, Ordering::Release);
         l.cv.notify_all();
     }
 }
@@ -72,22 +84,20 @@ pub fn link() -> Option<Arc<GlLink>> {
 }
 
 impl GlLink {
-    /// Envia y espera la respuesta del contexto `ctx`.
+    /// Envia y espera la respuesta del contexto `ctx` (`None` si se corto el canal).
     fn ask(&self, page: PageId, doc: DocumentId, ctx: u32, data: Vec<u8>) -> Option<Vec<u8>> {
         let _g = lock(&self.busy);
         lock(&self.slots).remove(&ctx);
         self.chan.send(&ToBrowser::Gl { page, doc, ctx, data: Bytes(data) }.encode()).ok()?;
-        let deadline = Instant::now() + REPLY_TIMEOUT;
         let mut g = lock(&self.slots);
         loop {
             if let Some(v) = g.remove(&ctx) {
                 return Some(v);
             }
-            let now = Instant::now();
-            if now >= deadline {
+            if self.closed.load(Ordering::Acquire) {
                 return None;
             }
-            g = self.cv.wait_timeout(g, deadline - now).map(|r| r.0).unwrap_or_else(|p| p.into_inner().0);
+            g = self.cv.wait(g).unwrap_or_else(|p| p.into_inner());
         }
     }
 
@@ -117,13 +127,14 @@ impl GlLink {
 
     /// Prueba de aislamiento (ver `ENV_PROBE`): pide fotogramas de muchos reproductores por
     /// los dos caminos y cuenta los que dieron pixeles y los que no contestaron a tiempo.
-    /// Con `until_found` (el control, en una pagina con su propio video) repite unos segundos hasta
-    /// leer algo: el video puede tardar en pasar a la GPU.
+    /// Con `until_found` (el control, en una pagina con su propio video) repite hasta leer algo: el
+    /// video puede tardar en pasar a la GPU, con el equipo cargado mas de 10 s. (Tope de unos 5 min
+    /// solo contra cuelgues: la prueba ya pone el suyo al esperar el titulo.)
     #[cfg(feature = "pruebas")]
     pub fn probe_foreign_videos(&self, page: PageId, doc: DocumentId, until_found: bool) {
         let players: Vec<u32> = (0..=64).chain([u32::MAX, 0x7fff_ffff, 12_345, 987_654_321, 1 << 20]).collect();
         let (mut got, mut silent) = (0, 0);
-        for round in 0..20 {
+        for round in 0..600 {
             if round > 0 {
                 if !until_found || got > 0 {
                     break;

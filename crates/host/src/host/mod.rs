@@ -407,6 +407,8 @@ pub(crate) struct PageState {
     pub(crate) visible: bool,
     surface: Option<Surface>,
     pub(crate) content: Option<Arc<rsm_gfx::Image>>,
+    /// La pagina ya pinto en la superficie actual (`content` no es solo lo que habia antes).
+    drawn: bool,
     /// Donde `content` tapa los videos; se olvida lo que la pagina repinta.
     cover: Mutex<rsm_media::scale::Cover>,
     /// Videos que se componen por debajo de `content`, y los de la superficie que viene.
@@ -683,6 +685,7 @@ impl Processes {
                 visible: o.visible,
                 surface: None,
                 content: None,
+                drawn: false,
                 cover: Mutex::default(),
                 videos: Vec::new(),
                 next_videos: None,
@@ -823,10 +826,17 @@ impl Processes {
             }
         }
         p.content = rsm_gfx::Image::new(p.width, p.height, data);
+        p.drawn = false;
         p.cover.get_mut().unwrap_or_else(|e| e.into_inner()).reset();
         p.surface = Some(Surface { id, shm, layout });
         let m = ToRenderer::Surface { page, surface: id, handle: handle.0, width: p.width, height: p.height };
         let _ = h.chan.send(m.encode());
+    }
+
+    /// La pagina ya entrego un fotograma en su superficie actual. Tras crearla o cambiar de tamano,
+    /// `content` es solo lo que habia antes (o nada) hasta que el renderer pinta.
+    pub fn drawn(&self, page: PageId) -> bool {
+        self.pages.get(&page).is_some_and(|p| p.drawn)
     }
 
     /// Contenido actual de una pagina visible (BGRA premultiplicado).
@@ -1415,6 +1425,9 @@ impl Processes {
             let known = self.hosts.get(&host_id).is_some_and(|h| h.closed_pages.contains(&page));
             if !known {
                 self.violation(host_id, format!("pagina {page} ajena"), out);
+            } else if let B::Gl { ctx, .. } = &m {
+                // WebGL espera la respuesta: de una pagina cerrada, que no hay.
+                self.gl_unanswerable(host_id, *ctx);
             }
             return;
         };
@@ -1430,6 +1443,9 @@ impl Processes {
                 // recien retirado y lo que su script pidio con `keepalive`.
                 if matches!(m, B::Fetch { keepalive: true, .. }) {
                     return self.retired_keepalive(host_id, page, d, m);
+                }
+                if let B::Gl { ctx, .. } = &m {
+                    return self.gl_unanswerable(host_id, *ctx);
                 }
                 if let Some(p) = self.pages.get_mut(&page) {
                     storage_access::retired_write(p, host_id, d, &m);
@@ -1515,6 +1531,7 @@ impl Processes {
                             }
                         }
                     }
+                    p.drawn = true;
                 }
                 let _ = self.send(host_id, ToRenderer::SurfaceAck { page, surface, buffer });
                 self.frame_painted(page, rects, out);

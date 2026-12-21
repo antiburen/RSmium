@@ -275,8 +275,13 @@ fn html(path: &str) -> Option<String> {
         "/controles" => page("<video controls muted src=/clip.mp4 width=320 height=180></video>", "await when('canplaythrough'); for (const n of ['play', 'pause', 'seeked']) v.addEventListener(n, () => say(n + ' ' + v.currentTime.toFixed(1))); say('LISTO');"),
         "/marco" => Some("<!DOCTYPE html><body style='margin:0'><iframe id=f src=/politica style='border:0;width:320px;height:200px;display:block'></iframe><script>
             const v = { play() {} }; addEventListener('keydown', () => { f.style.display = 'none'; });</script>".to_string()),
-        _ if path.starts_with("/roto") => page(
-            &format!("<video muted src='{}' width=320 height=180></video>", path.replace("/roto", "/malo")),
+        // `/bucle-...`: el mismo archivo en bucle (nunca acaba: lo que le pase, le pasa reproduciendo).
+        _ if path.starts_with("/roto") || path.starts_with("/bucle") => page(
+            &format!(
+                "<video muted{} src='{}' width=320 height=180></video>",
+                if path.starts_with("/bucle") { " loop" } else { "" },
+                path.replace("/roto", "/malo").replace("/bucle", "/malo")
+            ),
             "v.addEventListener('error', () => { say('MOTIVO ' + v.error.message); say('FIN error ' + v.error.code); }); v.addEventListener('ended', () => say('FIN entero')); v.addEventListener('playing', () => say('REPRODUCIENDO')); v.play().catch(() => {}); ",
         ),
         _ => None,
@@ -923,7 +928,9 @@ fn corrupt_files_end_in_an_element_error() {
 
 #[test]
 fn killing_the_decoder_only_breaks_the_element() {
-    let mut r = open("/roto-corte-100");
+    // En bucle: un video de 3 s que se acaba antes de matar el decodificador (con el equipo
+    // cargado, el reloj corre mientras la prueba espera turno) terminaria bien y no probaria nada.
+    let mut r = open("/bucle-corte-100");
     // Lo que se prueba exige que el elemento ya este reproduciendo: con el equipo cargado el reloj
     // del navegador puede avanzar antes de que el renderer reciba los metadatos, y un error con el
     // elemento aun sin datos es, segun el estandar, «fuente no admitida» (4), no de decodificacion.

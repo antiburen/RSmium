@@ -1017,8 +1017,11 @@ fn hostile_flood_is_killed() {
     // maquina cargada envia mas despacio de lo que se repone y la inundacion no se cortaria (la
     // reposicion la prueba `quota_allows_bursts_but_not_sustained_floods`). Ni el aviso de cuelgue:
     // el navegador ocupado con la inundacion no debe confundirla con un renderer que no responde.
+    // Cupo de 2000 y no de 20000: la inundacion (200000) lo agota igual, y el navegador no tiene
+    // que procesar 20000 mensajes antes de cortarla, que con el equipo cargado pasaba de 2 min.
     let v = expect_killed_with("inundacion", vec![], |c| {
         c.message_rate = 0;
+        c.message_burst = 2_000;
         c.hang_timeout = Duration::from_secs(600);
     });
     assert!(v[0].contains("mensajes"), "{v:?}");

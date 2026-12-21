@@ -80,8 +80,9 @@ impl Outcome {
 
 fn run_app(tag: &str, script: &str, gpu_test: Option<&str>, block: Option<u32>, incognito_too: bool) -> Outcome {
     let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-{tag}", std::process::id()));
+    // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
+    let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::remove_file(dir.join("gpu.txt"));
     let mut full = String::from(script);
     if incognito_too {
         full = full.replace("#incognito", "tecla ctrl+shift+n");
@@ -394,7 +395,7 @@ gpu gpu.txt
 esperar 4500
 gpu gpu.txt
 gpu_matar
-esperar_video_gpu 0 120
+esperar_video_perdido 120
 gpu gpu.txt
 esperar 300
 capturar b.png
@@ -405,6 +406,8 @@ capturar c.png
 salir
 ";
     let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-video", std::process::id()));
+    // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
+    let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
     std::fs::write(dir.join("guion.txt"), script).unwrap();
     let opts = Options {
@@ -428,12 +431,14 @@ salir
     let (c0, c1) = (counters(&r[0]), counters(&r[1]));
     assert!(r[0].contains("videos_gpu 1"), "el video debe decodificarse en el proceso de GPU: {}", r[0]);
     assert!(c1[1] > c0[1] && c1[2] > c0[2], "debe seguir decodificando y mostrando en la GPU: {c0:?} -> {c1:?}");
-    // Tras la caida, por software en el acto (videos_gpu 0) y la ventana pintada; luego vuelve a
+    // Tras la caida, deja la GPU y la ventana sigue pintada; luego vuelve a
     // la GPU, y sigue mostrando fotogramas alli.
     // Pasado el final del video (4 s, en bucle) sigue en la GPU: volver al principio no es un
     // cambio de formato.
     assert!(r[2].contains("videos_gpu 1") && counters(&r[2])[2] > c1[2], "tras dar la vuelta, sigue en la GPU: {}", r[2]);
-    assert!(r[3].contains("videos_gpu 0"), "tras la caida, por software: {}", r[3]);
+    // Deja la GPU al caer esta (`perdidas` sube). Con el equipo cargado puede volver a ella antes
+    // de que la interfaz llegue a mirar, asi que `videos_gpu 0` no siempre se llega a ver.
+    assert!(counters(&r[3])[3] > counters(&r[2])[3], "tras la caida, deja la GPU: {} -> {}", r[2], r[3]);
     assert!(r[4].contains("videos_gpu 1"), "relanzado, el video vuelve a la GPU: {}", r[4]);
     assert!(counters(&r[4])[2] > counters(&r[3])[2], "de vuelta en la GPU, muestra fotogramas: {} -> {}", r[3], r[4]);
     for n in ["a.png", "b.png", "c.png"] {
@@ -472,16 +477,20 @@ fn hevc_plays_only_on_gpu() {
         println!("OMITIDA: sin codificador o decodificador HEVC de hardware");
         return;
     };
-    let script = "setInterval(() => console.log('hevc ' + document.querySelector('video').canPlayType('video/mp4; codecs=\"hvc1.1.6.L93.B0\"')), 300);";
+    // En la consola y en el titulo, para poder esperarlo.
+    let script = "setInterval(() => { const t = 'hevc ' + document.querySelector('video').canPlayType('video/mp4; codecs=\"hvc1.1.6.L93.B0\"'); console.log(t); document.title = t; }, 300);";
     let port = video_server_with(data, script);
     let run = |no_gpu: bool, tag: &str| {
-        // Sin GPU no hay video en ella que esperar: solo a que la pagina diga lo suyo.
+        // Sin GPU no hay video en ella que esperar: solo a que la pagina diga lo suyo (antes, 3 s
+        // fijos: con el equipo cargado la pagina aun no habia dicho nada).
         let script = if no_gpu {
-            "esperar 3000\ngpu gpu.txt\nconsola consola.txt\nsalir\n"
+            "esperar_titulo hevc 120\ngpu gpu.txt\nconsola consola.txt\nsalir\n"
         } else {
             "esperar_gpu\nesperar_video_gpu 1\nesperar 2500\ngpu gpu.txt\nconsola consola.txt\ncapturar a.png\nsalir\n"
         };
         let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-{tag}", std::process::id()));
+        // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
+        let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::create_dir_all(&dir);
         std::fs::write(dir.join("guion.txt"), script).unwrap();
         let opts = Options {
@@ -629,6 +638,8 @@ fn video_box_never_shows_other_content() {
     }
     script.push_str("gpu gpu.txt\nsalir\n");
     let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-fuga", std::process::id()));
+    // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
+    let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
     std::fs::write(dir.join("guion.txt"), &script).unwrap();
     let opts = Options {
@@ -718,12 +729,16 @@ fn translucent_page_over_gpu_video_blends_with_the_current_frame() {
         return;
     }
     let port = leak_server(clip());
-    let mut script = String::from("esperar_gpu\nesperar_video_gpu 1\n");
+    // Que el video pase a la GPU no es que ya se vea: se espera a que la ventana presente su primer
+    // fotograma compuesto (con el equipo cargado puede tardar mas que la pausa entre capturas).
+    let mut script = String::from("esperar_gpu\nesperar_video_gpu 1\nesperar_video_compuesto\n");
     for i in 0..12 {
         script.push_str(&format!("esperar 300\ncapturar c{i}.png\n"));
     }
     script.push_str("gpu gpu.txt\nsalir\n");
     let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-capa", std::process::id()));
+    // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
+    let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
     std::fs::write(dir.join("guion.txt"), &script).unwrap();
     let opts = Options {
@@ -890,8 +905,9 @@ fn mse_quality_switch_decodes_each_part_with_its_own_parameters() {
         let wait_gpu = if no_gpu { "" } else { "esperar_gpu\n" };
         let script = format!("{wait_gpu}navegar http://127.0.0.1:{port}/\nesperar_titulo mse: 120\ntitulo titulos.txt\ngpu gpu.txt\nsalir\n");
         let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-{tag}", std::process::id()));
+        // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
+        let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::remove_file(dir.join("titulos.txt"));
         std::fs::write(dir.join("guion.txt"), script).unwrap();
         let opts = Options {
             profile_dir: Some(dir.join("perfil")),
@@ -1006,8 +1022,9 @@ fn mse_clock_waits_for_video_when_audio_runs_ahead() {
         }
     });
     let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-mse-espera", std::process::id()));
+    // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
+    let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::remove_file(dir.join("titulos.txt"));
     std::fs::write(dir.join("guion.txt"), format!("navegar http://127.0.0.1:{port}/\nesperar_titulo mse: 120\ntitulo titulos.txt\nsalir\n")).unwrap();
     let opts = Options {
         profile_dir: Some(dir.join("perfil")),
@@ -1094,8 +1111,9 @@ fn gpu_to_software_without_a_keyframe_ahead_keeps_playing() {
         "esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_video_gpu 1\njs document.querySelector('video').loop = false, document.querySelector('video').style.transform = 'rotate(1deg)'\nesperar_video_gpu 0 60\ngpu gpu.txt\nesperar_titulo gpu: 60\ntitulo titulos.txt\nsalir\n"
     );
     let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-clave", std::process::id()));
+    // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
+    let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::remove_file(dir.join("titulos.txt"));
     std::fs::write(dir.join("guion.txt"), script).unwrap();
     let opts = Options {
         profile_dir: Some(dir.join("perfil")),
@@ -1136,8 +1154,9 @@ fn video_returns_to_the_gpu_after_falling_to_software() {
         "esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_video_gpu 1\njs {v} = 'rotate(1deg)'\nesperar_video_gpu 0 60\ngpu gpu.txt\njs {v} = ''\nesperar_video_gpu 1 60\ngpu gpu.txt\nsalir\n"
     );
     let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-vuelta", std::process::id()));
+    // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
+    let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::remove_file(dir.join("gpu.txt"));
     std::fs::write(dir.join("guion.txt"), script).unwrap();
     let opts = Options {
         profile_dir: Some(dir.join("perfil")),

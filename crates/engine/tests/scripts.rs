@@ -811,17 +811,20 @@ fn style_sheets_exist_as_soon_as_they_are_inserted() {
 
 #[test]
 fn accordion_rows_collapse_with_a_transition() {
+    // La transicion empieza con el reloj real (el del documento) y `tick` suma el tiempo real
+    // pasado: con 0,1 s, una prueba sin turno un rato con el equipo cargado la encontraba ya
+    // acabada. Con 10 s queda a medias igual, y los `tick` largos solo adelantan el reloj.
     let mut t = Test::scripted();
-    t.load("<!DOCTYPE html><style>body{margin:0} .t{display:grid;grid-template-rows:1fr;transition:grid-template-rows .1s;align-items:baseline;width:100cqw} .c .t{grid-template-rows:0fr} .t>div{overflow:hidden}</style><div id=a><div class=t id=p><div id=q><div style='height:200px'></div></div></div></div><div id=z>z</div>");
+    t.load("<!DOCTYPE html><style>body{margin:0} .t{display:grid;grid-template-rows:1fr;transition:grid-template-rows 10s;align-items:baseline;width:100cqw} .c .t{grid-template-rows:0fr} .t>div{overflow:hidden}</style><div id=a><div class=t id=p><div id=q><div style='height:200px'></div></div></div></div><div id=z>z</div>");
     assert_eq!(t.rect("p")[3], 200.0);
     t.js("a.className = 'c'");
     t.tick(20).tick(50);
     let h = t.rect("p")[3];
     assert!(h > 0.0 && h < 200.0, "{h}");
-    t.tick(400).tick(400);
+    t.tick(20_000).tick(400);
     assert_eq!(t.js("getComputedStyle(p).gridTemplateRows + '|' + p.offsetHeight + '|' + z.offsetTop"), "0px|0|0");
     t.js("a.className = ''");
-    t.tick(20).tick(400);
+    t.tick(20).tick(20_000);
     assert_eq!(t.js("getComputedStyle(p).gridTemplateRows + '|' + p.offsetHeight + '|' + z.offsetTop"), "200px|200|200");
 }
 

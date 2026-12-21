@@ -119,6 +119,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
                 Err(_) => break,
             }
         }
+        webgl::disconnected();
         let _ = tx.send(Wake::Message(ToRenderer::Shutdown {}));
     });
     if reader.is_err() {

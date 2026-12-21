@@ -2,19 +2,18 @@
 //! perfil (el de incognito tiene el suyo). El navegador reparte los numeros de contexto del
 //! proceso de GPU (la pagina nunca los ve), limita los contextos por pagina, pasa los mensajes
 //! sin mirarlos por dentro (el proceso de GPU los valida) y devuelve cada respuesta al
-//! documento que pregunto. Si el proceso de GPU no esta o muere, la respuesta es de contexto
-//! perdido: el renderer nunca espera para siempre. Si el proceso de GPU dice que las ordenes no
-//! eran validas, el renderer miente y se le expulsa.
+//! documento que pregunto. Cada mensaje tiene respuesta, y el renderer la espera sin plazo de
+//! reloj: si el proceso de GPU arranca, se espera a que acabe de arrancar (lo vigila
+//! [`crate::host::gpu`], por su avance y no por el reloj, y si no lo consigue lo da por caido);
+//! si no esta, muere, o la pagina ya no existe, la respuesta es de contexto perdido. Si el
+//! proceso de GPU dice que las ordenes no eran validas, el renderer miente y se le expulsa.
 
 use crate::host::{HostMsg, PageEvent, Processes};
 use rsm_protocol::{PageId, ToRenderer};
 use rsm_webgl::gl::remote::{Reply, Request, VIDEO_PIXELS_CTX};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-/// Espera maxima de un mensaje a que arranque el proceso de GPU.
-const START_WAIT: Duration = Duration::from_secs(15);
 /// Mensajes en espera de que arranque el proceso de GPU.
 const MAX_WAITING: usize = 256;
 
@@ -39,8 +38,9 @@ pub(crate) struct GlRoutes {
     by_gid: HashMap<u32, Client>,
     next: u32,
     /// Mensajes que esperan a que arranque su proceso de GPU: (renderer, pagina, contexto,
-    /// datos, desde).
-    waiting: Vec<(u32, PageId, u32, Vec<u8>, Instant)>,
+    /// datos). Esperan lo que dure el arranque, sin plazo propio: un plazo de reloj perderia
+    /// contextos sanos con el equipo cargado, y el arranque ya tiene quien lo vigile.
+    waiting: Vec<(u32, PageId, u32, Vec<u8>)>,
     /// Contextos que se perdieron (el proceso de GPU murio o los dio por perdidos). El renderer
     /// puede no saberlo aun (no tenia nada en vuelo): hasta que pida uno nuevo (`Reset`), sus
     /// ordenes se contestan con contexto perdido. Si llegaran al proceso de GPU como las de un
@@ -55,10 +55,21 @@ impl GlRoutes {
     }
 }
 
+/// Respuesta de "no hay": al sondeo (`ctx` 0) que no hay WebGL, a lo demas contexto perdido.
+pub(crate) fn unavailable(ctx: u32) -> Vec<u8> {
+    if ctx == 0 { vec![0] } else { Reply::Lost.encode() }
+}
+
 impl Processes {
+    /// Contesta que no hay a un mensaje de WebGL que no llegara a ningun sitio (la pagina o su
+    /// documento ya no estan): el renderer espera la respuesta.
+    pub(crate) fn gl_unanswerable(&self, host: u32, ctx: u32) {
+        self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(unavailable(ctx)) });
+    }
+
     pub(crate) fn on_gl(&mut self, host: u32, page: PageId, ctx: u32, data: Vec<u8>, out: &mut Vec<PageEvent>) {
         if !self.pages.contains_key(&page) {
-            return;
+            return self.gl_unanswerable(host, ctx);
         }
         // Las variantes resueltas (`*At`) solo las crea el navegador: si llegan del renderer, miente.
         if matches!(data.first(), Some(7 | 8)) {
@@ -68,7 +79,7 @@ impl Processes {
         if (ctx == VIDEO_PIXELS_CTX) != (data.first() == Some(&6)) {
             return self.violation(host, "WebGL: lectura de video fuera de su contexto".into(), out);
         }
-        let Some(p) = self.pages.get(&page) else { return };
+        let Some(p) = self.pages.get(&page) else { return self.gl_unanswerable(host, ctx) };
         let incognito = p.net.incognito;
         let gpu = if incognito { self.gpu_incognito.clone() } else { self.gpu.clone() };
         if ctx == 0 {
@@ -95,7 +106,7 @@ impl Processes {
                 return;
             }
             // Se guarda sin resolver: el video se resuelve al reintentar (con el proceso nuevo).
-            self.gl.waiting.push((host, page, ctx, data, Instant::now()));
+            self.gl.waiting.push((host, page, ctx, data));
             return;
         }
         // Video como textura o como pixeles: se resuelve aqui, solo con los videos de la pagina.
@@ -173,6 +184,8 @@ impl Processes {
         // Por el contexto de las lecturas de video solo van lecturas: cada respuesta es la de una.
         c.video_pending = false;
         let (host, page, ctx) = (c.host, c.page, c.ctx);
+        // Si la pagina ya no esta, la respuesta va igual al renderer que pregunto: puede estar
+        // esperandola (no contestar le dejaria esperando).
         let alive = self.pages.get(&page).is_some_and(|p| p.host == host);
         match Reply::decode(&data) {
             Ok(Reply::Rejected) => {
@@ -191,15 +204,11 @@ impl Processes {
             // El proceso de GPU contesto basura: el contexto se da por perdido.
             Err(_) => {
                 self.close_gl(gid);
-                if alive {
-                    self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) });
-                }
+                self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) });
                 return;
             }
         }
-        if alive {
-            self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(data) });
-        }
+        self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(data) });
     }
 
     fn close_gl(&mut self, gid: u32) {
@@ -210,30 +219,39 @@ impl Processes {
         }
     }
 
-    /// Reintenta lo que esperaba al proceso de GPU (en cada `poll`).
+    /// Reintenta lo que esperaba al proceso de GPU (en cada `poll`). Mientras arranca, se sigue
+    /// esperando; si el arranque falla del todo (queda no disponible), contexto perdido.
     pub(crate) fn retry_gl(&mut self, out: &mut Vec<PageEvent>) {
         if self.gl.waiting.is_empty() {
             return;
         }
         let list = std::mem::take(&mut self.gl.waiting);
-        for (host, page, ctx, data, since) in list {
-            let Some(p) = self.pages.get(&page).filter(|p| p.host == host) else { continue };
+        for (host, page, ctx, data) in list {
+            let Some(p) = self.pages.get(&page).filter(|p| p.host == host) else {
+                self.gl_unanswerable(host, ctx);
+                continue;
+            };
             let gpu = if p.net.incognito { self.gpu_incognito.clone() } else { self.gpu.clone() };
             if gpu.running() {
                 self.on_gl(host, page, ctx, data, out);
-            } else if !gpu.webgl_available() || since.elapsed() > START_WAIT {
+            } else if !gpu.webgl_available() {
                 self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) });
             } else {
-                self.gl.waiting.push((host, page, ctx, data, since));
+                // Arrancando o relanzandose; si no hubiera lanzamiento en curso, se lanza.
+                gpu.ensure_started();
+                self.gl.waiting.push((host, page, ctx, data));
             }
         }
     }
 
-    /// Cierra los contextos de paginas que ya no existen o cambiaron de renderer.
+    /// Cierra los contextos de paginas que ya no existen o cambiaron de renderer. Su renderer
+    /// recibe contexto perdido: podia estar esperando una respuesta que ya no llegara.
     pub(crate) fn sweep_gl(&mut self) {
-        let dead: Vec<u32> = self.gl.by_gid.iter().filter(|(_, c)| !self.pages.get(&c.page).is_some_and(|p| p.host == c.host)).map(|(g, _)| *g).collect();
-        for g in dead {
+        let dead: Vec<(u32, u32, u32)> =
+            self.gl.by_gid.iter().filter(|(_, c)| !self.pages.get(&c.page).is_some_and(|p| p.host == c.host)).map(|(g, c)| (*g, c.host, c.ctx)).collect();
+        for (g, host, ctx) in dead {
             self.close_gl(g);
+            self.gl_unanswerable(host, ctx);
         }
         let pages = &self.pages;
         self.gl.lost.retain(|(host, page, _)| pages.get(page).is_some_and(|p| p.host == *host));

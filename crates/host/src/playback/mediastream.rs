@@ -332,6 +332,12 @@ fn open(inner: &Arc<Inner>, p: &Arc<Player>, kind: Option<Container>, total: Opt
         mixer.remove(p.key);
         return if closed { Ok(None) } else { Err((3, "el decodificador se cerro".into())) };
     }
+    // La GPU paso a estar disponible mientras se abria: su aviso (`set_gpu_compositing`) no
+    // llego a este reproductor, que aun no tenia proceso o al que el proceso aun no conocia. Sin el,
+    // un HEVC (solo por hardware) esperaria en vano y un H.264 seguiria por software.
+    if !gpu && p.gpu_ok && inner.gpu_h264() {
+        let _ = proc.chan.send(ToMedia::GpuReady { player: p.key }.encode());
+    }
     // Lo que se ordeno antes de estar listo, y a partir de aqui las ordenes van directas.
     let mut e = lock(&p.early);
     e.open = true;

@@ -705,6 +705,12 @@ impl GpuWindow {
         lock(&self.proc.presented).get(&self.id) == Some(&seq)
     }
 
+    /// El proceso de GPU ya presento todo lo que se le pidio: no hay presentacion sin confirmar
+    /// ni cambios sin subir (pruebas: lo que se ve es lo ultimo que se pinto).
+    pub fn up_to_date(&self) -> bool {
+        !self.behind && self.waiting.is_none_or(|(seq, _)| self.confirmed(seq))
+    }
+
     /// Hay cambios sin presentar y ya se pueden subir: conviene repintar.
     pub fn wants_redraw(&self) -> bool {
         self.behind && self.waiting.is_none_or(|(seq, at)| self.confirmed(seq) || at.elapsed() >= STALL_LIMIT)

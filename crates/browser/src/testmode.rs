@@ -5,7 +5,9 @@
 //! Una orden por linea (`#` comenta). Coordenadas en DIP de la ventana:
 //! `esperar <ms>`, `esperar_carga`, `esperar_gpu [s]` (a que cada ventana presente por GPU o esta
 //! no este disponible; 40 s como mucho por defecto), `esperar_video_gpu <n> [s]` (a que haya `n`
-//! videos decodificandose en el proceso de GPU), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
+//! videos decodificandose en el proceso de GPU), `esperar_video_compuesto [s]` (a que la ventana
+//! presente por GPU un fotograma de video compuesto debajo de la pagina), `esperar_video_perdido [s]`
+//! (a que algun video deje la GPU por la ultima `gpu_matar`), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
 //! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
 //! `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
 //! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
@@ -33,6 +35,16 @@ pub struct Runner {
     wait_gpu_off: Option<Instant>,
     /// Espera a que haya este numero de videos decodificandose en el proceso de GPU.
     wait_video_gpu: Option<(usize, Instant)>,
+    /// `esperar_video_compuesto`: plazo (solo un tope contra cuelgues).
+    wait_video_shown: Option<Instant>,
+    /// `esperar_video_perdido`: plazo (solo un tope contra cuelgues).
+    wait_video_lost: Option<Instant>,
+    /// Videos perdidos por el proceso de GPU (`gpu_stats`) al ejecutar la ultima `gpu_matar`.
+    lost_at_kill: u32,
+    /// `capturar` a la espera de que la pagina haya pintado en su superficie actual y la ventana
+    /// lo presente: archivo, ventana, si ya se repinto con lo de la pagina y plazo (solo un tope
+    /// contra cuelgues).
+    wait_capture: Option<(PathBuf, usize, bool, Instant)>,
     /// `esperar_titulo`: prefijo que espera en el titulo de la pestana activa y plazo.
     wait_title: Option<(String, Instant)>,
     /// Mayor hueco entre dos pasos (la interfaz bloqueada), desde la ultima orden `gpu`.
@@ -57,6 +69,10 @@ impl Runner {
             wait_gpu: None,
             wait_gpu_off: None,
             wait_video_gpu: None,
+            wait_video_shown: None,
+            wait_video_lost: None,
+            lost_at_kill: 0,
+            wait_capture: None,
             wait_title: None,
             last_step: None,
             max_gap: Duration::ZERO,
@@ -117,6 +133,43 @@ impl Runner {
             }
             self.wait_video_gpu = None;
         }
+        if let Some((path, w, redrawn, limit)) = &mut self.wait_capture {
+            let (w, open) = (*w, *w < app.windows.len());
+            if open && now < *limit {
+                if !page_drawn(app, w) {
+                    return false;
+                }
+                if !*redrawn {
+                    // La ventana se pinto antes de que llegara lo de la pagina: otra vez.
+                    *redrawn = true;
+                    app.windows[w].redraw();
+                    app.window_event(el, w, WindowEvent::RedrawRequested);
+                }
+                if !presented(app, w) {
+                    return false;
+                }
+            }
+            if open && let Err(e) = capture(app, w, path) {
+                log(&self.base, &format!("captura {}: {e}", path.display()));
+            }
+            self.wait_capture = None;
+        }
+        if let Some(limit) = self.wait_video_lost {
+            if crate::host::media::gpu_stats()[3] <= self.lost_at_kill && now < limit {
+                return false;
+            }
+            self.wait_video_lost = None;
+        }
+        if let Some(limit) = self.wait_video_shown {
+            // Que haya un video en la GPU no quiere decir que ya se vea: falta su primer fotograma
+            // decodificado y que la ventana lo presente compuesto (con el equipo cargado, segundos).
+            let w = self.window.min(app.windows.len().saturating_sub(1));
+            let shown = app.windows.get(w).is_some_and(|x| !x.gpu_video_boxes.is_empty() && x.gpu.is_some()) && presented(app, w);
+            if !shown && now < limit {
+                return false;
+            }
+            self.wait_video_shown = None;
+        }
         if let Some(limit) = self.wait_gpu_off {
             let off = matches!(app.s.procs.gpu.status(), crate::host::gpu::GpuStatus::Unavailable(_) | crate::host::gpu::GpuStatus::Off);
             if !off && now < limit {
@@ -168,6 +221,23 @@ impl Runner {
                     let n = args.first().and_then(|a| a.parse::<usize>().ok()).unwrap_or(0);
                     let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
                     self.wait_video_gpu = Some((n, now + Duration::from_secs(secs)));
+                    return false;
+                }
+                "esperar_video_perdido" => {
+                    // `esperar_video_perdido [s]`: hasta que, desde la ultima `gpu_matar`, algun video
+                    // haya dejado la GPU por la caida. Con el equipo cargado puede volver a ella antes de
+                    // que la interfaz mire `videos_gpu` (el tope, 180 s por defecto, solo protege de una
+                    // prueba colgada).
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_video_lost = Some(now + Duration::from_secs(secs));
+                    return false;
+                }
+                "esperar_video_compuesto" => {
+                    // `esperar_video_compuesto [s]`: hasta que la ventana presente por GPU algun video
+                    // compuesto debajo de la pagina (el tope, 180 s por defecto, solo protege de una
+                    // prueba colgada).
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_video_shown = Some(now + Duration::from_secs(secs));
                     return false;
                 }
                 "esperar_gpu" => {
@@ -275,6 +345,15 @@ impl Runner {
                     // Pinta lo pendiente antes de capturar.
                     app.windows[w].redraw();
                     app.window_event(el, w, WindowEvent::RedrawRequested);
+                    // La pagina puede no haber pintado aun en su superficie actual (recien creada o
+                    // con otro tamano, con el renderer ocupado) y, por GPU, lo pintado se ve cuando
+                    // su proceso lo presenta: con el equipo cargado, mas que la espera de la
+                    // interfaz. Se captura entonces.
+                    let drawn = page_drawn(app, w);
+                    if !drawn || !presented(app, w) {
+                        self.wait_capture = Some((path, w, drawn, now + Duration::from_secs(60)));
+                        return false;
+                    }
                     if let Err(e) = capture(app, w, &path) {
                         log(&self.base, &format!("captura {}: {e}", path.display()));
                     }
@@ -337,7 +416,10 @@ impl Runner {
                     }
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(out.as_bytes()));
                 }
-                "gpu_matar" => app.s.procs.gpu.crash_for_test(),
+                "gpu_matar" => {
+                    self.lost_at_kill = crate::host::media::gpu_stats()[3];
+                    app.s.procs.gpu.crash_for_test();
+                }
                 "titulo" => {
                     // Titulo de la pestana activa (las paginas de prueba dejan ahi su resultado).
                     let path = self.path(rest);
@@ -453,6 +535,22 @@ fn passwords(app: &mut App, el: &EventLoop, w: usize, sub: &str, arg: &str, path
     }
     app.windows[w].redraw();
     Ok(())
+}
+
+/// La pestana activa de la ventana `w`, si muestra una pagina web, ya pinto en su superficie
+/// actual (sin pagina, o con otra vista, no hay que esperar a nada).
+fn page_drawn(app: &App, w: usize) -> bool {
+    let x = &app.windows[w];
+    match x.tab().page {
+        Some(p) if matches!(x.tab().view, crate::app::tab::View::Web) => app.s.procs.drawn(p),
+        _ => true,
+    }
+}
+
+/// Lo ultimo que se pinto en la ventana ya se ve: por GDI en el acto; por GPU, cuando su proceso
+/// confirma la presentacion.
+fn presented(app: &App, w: usize) -> bool {
+    app.windows[w].gpu.as_ref().is_none_or(|g| g.up_to_date())
 }
 
 /// Cada ventana ya presenta por su proceso de GPU, o este no esta (apagado o no disponible).

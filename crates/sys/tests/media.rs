@@ -16,12 +16,14 @@ const FPS: u32 = 30;
 const FRAMES: u32 = 45;
 const RATE: u32 = 48_000;
 
+/// Archivo en una carpeta solo suya: quien lo pidio la borra al acabar. (Con una carpeta comun,
+/// una prueba la borraba al quedar vacia un instante, entre que otra la creaba y escribia.)
 fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rsm-sys-medios-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    // Las pruebas corren en paralelo: cada llamada da un archivo distinto.
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    dir.join(format!("{}-{name}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("rsm-sys-medios-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join(name)
 }
 
 fn nv12(frame: u32) -> Vec<u8> {
@@ -64,7 +66,6 @@ fn make_mp4() -> Vec<u8> {
     w.finish().unwrap();
     let data = std::fs::read(&path).unwrap();
     let _ = std::fs::remove_file(&path);
-    // Solo se borra si otra prueba no la esta usando.
     let _ = std::fs::remove_dir(path.parent().unwrap());
     data
 }
@@ -80,7 +81,6 @@ fn make_mp3() -> Vec<u8> {
     w.finish().unwrap();
     let data = std::fs::read(&path).unwrap();
     let _ = std::fs::remove_file(&path);
-    // Solo se borra si otra prueba no la esta usando.
     let _ = std::fs::remove_dir(path.parent().unwrap());
     data
 }

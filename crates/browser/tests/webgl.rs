@@ -593,8 +593,11 @@ fn video_reads_survive_a_gpu_relaunch() {
         return;
     }
     let port = video_page_server(quadrants_clip("video-relanzar"));
+    // Se mata la GPU con el video en ella. Con el equipo cargado el video puede pasar un rato a
+    // software (la ventana sin componerlo mas de 1 s) y volver en el siguiente fotograma clave:
+    // se espera a que este en la GPU, que es lo que esta prueba necesita.
     let s = format!(
-        "esperar_gpu\nnavegar http://127.0.0.1:{port}/#bucle\nesperar_carga\nesperar_titulo video: 60\ngpu gpu.txt\ngpu_matar\nesperar_titulo bucle-fin 60\ntitulo titulos.txt\nsalir\n"
+        "esperar_gpu\nnavegar http://127.0.0.1:{port}/#bucle\nesperar_carga\nesperar_titulo video: 60\nesperar_video_gpu 1\ngpu gpu.txt\ngpu_matar\nesperar_titulo bucle-fin 60\ntitulo titulos.txt\nsalir\n"
     );
     let o = run("video-relanzar", &s, None, false);
     assert_eq!(o.code, 0);
@@ -817,8 +820,10 @@ fn cross_origin_gpu_video_draws_and_taints() {
         return;
     }
     let (a, b) = origin_servers(quadrants_clip("pinta"));
+    // Con el equipo cargado la ventana puede volver un rato a GDI, y el video a software hasta su
+    // siguiente fotograma clave: se espera a que este en la GPU antes de mirarlo.
     let s = format!(
-        "esperar_gpu\nnavegar http://127.0.0.1:{a}/pinta#{b}\nesperar_carga\nesperar_titulo pinta: 60\ntitulo titulos.txt\ngpu gpu.txt\ncapturar pinta.png\nsalir\n"
+        "esperar_gpu\nnavegar http://127.0.0.1:{a}/pinta#{b}\nesperar_carga\nesperar_titulo pinta: 60\ntitulo titulos.txt\nesperar_video_gpu 1\ngpu gpu.txt\ncapturar pinta.png\nsalir\n"
     );
     let o = run("pinta", &s, None, false);
     assert_eq!(o.code, 0);
