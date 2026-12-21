@@ -64,7 +64,11 @@ fn tope_por_ventana_y_turnos_entre_ventanas() {
         })().catch(e => log.push('fallo ' + e));
     "#;
     let (mut a, _) = window_with("<!DOCTYPE html><body>", opts());
-    js(&mut a, &PEDIR.replace('N', "24"));
+    // Una cola que la primera ventana no puede vaciar mientras la segunda hace una sola: con 24
+    // (6 turnos de 4) bastaba que el equipo cargado retrasara un poco el hilo de `b` para que `a`
+    // acabara antes; con 400 harian falta 100 turnos seguidos sin atender a `b`, que es justo el
+    // fallo que se busca. Al soltar `a` lo que no empezo se descarta.
+    js(&mut a, &PEDIR.replace('N', "400"));
     // Solo `a`: lo que se ejecuta a la vez no pasa del tope por ventana, que es menor que el del grupo.
     let cap = rsm_webapi_crypto::jobs::max_process_threads();
     let mut peak = 0;
@@ -89,6 +93,6 @@ fn tope_por_ventana_y_turnos_entre_ventanas() {
         assert!(Instant::now() < end, "la segunda ventana no avanza");
         std::thread::sleep(Duration::from_millis(1));
     }
-    let hechas_a: u32 = js(&mut a, "String(hechas)").parse().unwrap_or(99);
-    assert!(hechas_a < 24, "la segunda ventana espero a que la primera acabara ({hechas_a} de 24)");
+    let hechas_a: u32 = js(&mut a, "String(hechas)").parse().unwrap_or(999);
+    assert!(hechas_a < 400, "la segunda ventana espero a que la primera acabara ({hechas_a} de 400)");
 }
