@@ -188,6 +188,28 @@ fn pump(p: &mut Processes, seen: &mut Seen, timeout: Duration, mut done: impl Fn
     }
 }
 
+/// Como [`pump`], pero sin plazo fijo: espera mientras la pestana `page` avance (eventos nuevos,
+/// procesos, marcos y sus URL, lineas de consola) y solo se rinde tras `idle` sin ningun avance.
+/// Asi una maquina cargada, que va lenta pero avanza, no la hace fallar (regla 9). El tope de 10
+/// minutos solo existe para que una pagina que no para de cambiar no deje la prueba colgada.
+fn pump_progress(p: &mut Processes, seen: &mut Seen, page: u32, idle: Duration, mut done: impl FnMut(&Processes, &Seen) -> bool) -> bool {
+    let cap = Instant::now() + Duration::from_secs(600);
+    let mark = |p: &Processes, s: &Seen| (s.events.len(), p.process_count(), p.frame_pages(page), p.console(page).len());
+    let mut last = mark(p, seen);
+    let mut since = Instant::now();
+    loop {
+        if pump(p, seen, Duration::from_millis(250), &mut done) {
+            return true;
+        }
+        let now = mark(p, seen);
+        if now != last {
+            (last, since) = (now, Instant::now());
+        } else if since.elapsed() >= idle || Instant::now() >= cap {
+            return false;
+        }
+    }
+}
+
 fn wait_title(p: &mut Processes, seen: &mut Seen, what: &str) {
     let ok = pump(p, seen, Duration::from_secs(40), |_, s| s.title().contains(what));
     assert!(ok, "se esperaba un titulo con {what:?}; titulos: {:?}; consola: {:#?}", seen.titles, p.console(1));
@@ -466,7 +488,7 @@ fn frameset_frames_follow_the_iframe_policies() {
     let mut p = processes("engine_child_entry", vec![]);
     let mut seen = Seen::default();
     let page = load(&mut p, &net, &a.url("/"));
-    pump(&mut p, &mut seen, Duration::from_secs(40), |_, s| s.title().starts_with("cargas=5") && s.title().matches(" | ").count() == 2);
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| s.title().starts_with("cargas=5") && s.title().matches(" | ").count() == 2);
     let t = seen.title().to_string();
     // Cinco marcos para la ventana, como cinco `<iframe>`.
     assert!(t.starts_with("cargas=5 n=5 | "), "{t}");
@@ -527,7 +549,8 @@ fn frame_margins_reach_documents_of_any_site() {
     let mut p = processes("engine_child_entry", vec![]);
     let mut seen = Seen::default();
     let page = load(&mut p, &net, &a.url("/"));
-    pump(&mut p, &mut seen, Duration::from_secs(40), |_, s| s.title().matches(" | ").count() == 2);
+    let told = pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| s.title().matches(" | ").count() == 2);
+    assert!(told, "los tres marcos no contestaron: {:?}; consola: {:#?}", seen.titles, p.console(page));
     let host = |s: &Site| s.base.trim_start_matches("http://").to_string();
     let want = [format!("{}/m 0px,0px", host(&a)), format!("{}/m 0px,5px", host(&b)), format!("{}/n 8px,8px", host(&b))];
     let mut want = want.to_vec();
