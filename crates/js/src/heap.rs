@@ -215,6 +215,7 @@ pub(crate) const EXOTIC_SHAPE: ShapeId = ShapeId(1);
 pub(crate) const TYPED_SHAPE: ShapeId = ShapeId(2);
 const FIXED_SHAPES: u32 = 3;
 // Formas ficticias de las entradas de cache que no describen un objeto.
+pub(crate) const NUMBER_SHAPE: ShapeId = ShapeId(u32::MAX - 4);
 pub(crate) const STRING_SHAPE: ShapeId = ShapeId(u32::MAX - 3);
 pub(crate) const LEX_SHAPE: ShapeId = ShapeId(u32::MAX - 2);
 pub(crate) const GLOBAL_SHAPE: ShapeId = ShapeId(u32::MAX - 1);
@@ -559,10 +560,61 @@ impl SrcText {
     }
 }
 
+/// Valores capturados por una funcion. Casi todas capturan uno o dos: van dentro, sin otra
+/// reserva de memoria por cierre.
+#[derive(Clone)]
+pub(crate) enum Upvals {
+    Inline(u8, [Value; 2]),
+    Heap(Box<[Value]>),
+}
+impl Default for Upvals {
+    fn default() -> Self {
+        Upvals::Inline(0, [Value::UNDEFINED; 2])
+    }
+}
+impl std::ops::Deref for Upvals {
+    type Target = [Value];
+    #[inline(always)]
+    fn deref(&self) -> &[Value] {
+        match self {
+            Upvals::Inline(n, a) => &a[..*n as usize],
+            Upvals::Heap(b) => b,
+        }
+    }
+}
+impl FromIterator<Value> for Upvals {
+    fn from_iter<I: IntoIterator<Item = Value>>(it: I) -> Self {
+        let mut it = it.into_iter();
+        let mut a = [Value::UNDEFINED; 2];
+        let mut n = 0;
+        while let Some(v) = it.next() {
+            if n == 2 {
+                let mut all = a.to_vec();
+                all.push(v);
+                all.extend(it);
+                return Upvals::Heap(all.into());
+            }
+            a[n] = v;
+            n += 1;
+        }
+        Upvals::Inline(n as u8, a)
+    }
+}
+impl From<Box<[Value]>> for Upvals {
+    fn from(b: Box<[Value]>) -> Self {
+        if b.len() <= 2 { b.iter().copied().collect() } else { Upvals::Heap(b) }
+    }
+}
+impl From<Vec<Value>> for Upvals {
+    fn from(v: Vec<Value>) -> Self {
+        v.into_boxed_slice().into()
+    }
+}
+
 pub(crate) struct FuncData {
     pub code: Rc<Code>,
     pub code_id: CodeId,
-    pub upvals: Box<[Value]>,
+    pub upvals: Upvals,
     pub home: Cell<Value>,
     pub class: OnceCell<Box<ClassData>>,
 }
@@ -2635,7 +2687,7 @@ impl Heap {
         // Los identificadores de formas y objetos liberados se reutilizan: se retiran las
         // entradas que nombran alguno. Las demas siguen valiendo: nada vivo ha cambiado.
         let (shapes, objs) = (&self.shapes, &self.objs);
-        let shape_ok = |s: ShapeId| s == STRING_SHAPE || s == GLOBAL_SHAPE || shapes.is_live(s.0);
+        let shape_ok = |s: ShapeId| s == STRING_SHAPE || s == NUMBER_SHAPE || s == GLOBAL_SHAPE || shapes.is_live(s.0);
         let proto_ok = |p: ProtoRef| p.as_obj().is_none_or(|o| objs.is_live(o.0));
         for c in self.codes.items.iter().flatten() {
             for p in c.ics.get().into_iter().flatten() {

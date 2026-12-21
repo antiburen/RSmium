@@ -467,10 +467,10 @@ impl Runtime {
         let (has_init, ups) = (md.has_init, md.cells.clone());
         let Some(d) = md.run.and_then(|r| self.heap.func(r)).cloned() else { return Ok(()) };
         if has_init && let Some((id, code)) = d.code.children.last().and_then(|&c| Some((c, self.code(c)?))) {
-            let f = self.make_closure(id, code, ups.clone().into());
+            let f = self.make_closure(id, code, ups.clone());
             self.call(Value::obj(f), Value::UNDEFINED, &[])?;
         }
-        let run = self.make_closure(d.code_id, d.code.clone(), ups.into());
+        let run = self.make_closure(d.code_id, d.code.clone(), ups);
         self.modules.list[m as usize].run = Some(run);
         Ok(())
     }

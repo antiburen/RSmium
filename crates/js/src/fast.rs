@@ -29,6 +29,34 @@ pub(crate) enum Exit {
     Throw(Value),
 }
 
+/// Valor numerico de un primitivo que no es cadena, simbolo ni BigInt (ToNumber sin efectos).
+#[inline(always)]
+fn plain_num(v: Value) -> Option<f64> {
+    if let Some(n) = v.as_number() {
+        Some(n)
+    } else if let Some(b) = v.as_bool() {
+        Some(b as u8 as f64)
+    } else if v.is_null() {
+        Some(0.0)
+    } else if v.is_undefined() {
+        Some(f64::NAN)
+    } else {
+        None
+    }
+}
+
+/// Forma reservada de las entradas de cache de los metodos de un primitivo (cadena o numero).
+#[inline(always)]
+fn prim_shape(v: Value) -> Option<ShapeId> {
+    if v.is_string() {
+        Some(STRING_SHAPE)
+    } else if v.is_number() {
+        Some(NUMBER_SHAPE)
+    } else {
+        None
+    }
+}
+
 /// Las funciones de biblioteca no garantizan la forma de sus NaN.
 fn canon(n: f64) -> f64 {
     if n.is_nan() { f64::NAN } else { n }
@@ -201,11 +229,11 @@ impl Runtime {
         {
             return Ok(r);
         }
-        if let (Some(_), PropKey::Str(_)) = (v.as_str(), code.keys[k])
+        if let (Some(shape), PropKey::Str(_)) = (prim_shape(v), code.keys[k])
             && code.keys[k] != atom::LENGTH
         {
-            // Metodos de cadenas: entrada con una forma reservada.
-            let p = self.proto(P::String);
+            // Metodos de cadenas y numeros: entrada con una forma reservada.
+            let p = self.proto(if shape == STRING_SHAPE { P::String } else { P::Number });
             if let Found::Value(r) = self.find(p, k, code) {
                 if let Some(ics) = code.ics.get()
                     && let Some((slot, _)) = self.heap.lookup(self.heap.obj(p).shape, code.keys[k])
@@ -213,7 +241,7 @@ impl Runtime {
                     self.heap.obj_mut(p).flags |= oflags::WATCHED;
                     let key = code.keys[k];
                     ics[k].put(Ic {
-                        shape: STRING_SHAPE,
+                        shape,
                         slot,
                         proto: ProtoRef::NONE,
                         holder: p,
@@ -682,11 +710,11 @@ impl Runtime {
                     let mut r = Value::EMPTY;
                     if let Some(ob) = v.as_obj() {
                         r = cached!(ob, $k);
-                    } else if v.is_string()
+                    } else if let Some(prim) = prim_shape(v)
                         && let Some(ics) = code.ics.get()
                     {
                         let ic = ics[$k as usize].0.get();
-                        if ic.shape == STRING_SHAPE && self.heap.ic_valid(&ic) {
+                        if ic.shape == prim && self.heap.ic_valid(&ic) {
                             r = self.heap.obj(ic.holder).slots[ic.slot as usize];
                         }
                     }
@@ -812,11 +840,29 @@ impl Runtime {
                     reg!(d) = match (x.as_number(), y.as_number()) {
                         (Some(p), Some(q)) => Value::num(p + q),
                         _ => {
+                            let str_num = match (x.as_str(), y.as_str(), x.as_number(), y.as_number()) {
+                                (Some(s), _, _, Some(n)) => Some((s, n, true)),
+                                (_, Some(s), Some(n), _) => Some((s, n, false)),
+                                _ => None,
+                            };
                             if let (Some(p), Some(q)) = (x.as_str(), y.as_str()) {
                                 match self.heap.concat(p, q) {
                                     Some(s) if self.heap.bytes <= self.heap.limit => Value::str(s),
                                     _ => slow!(),
                                 }
+                            } else if let Some((s, n, left)) = str_num {
+                                // Cadena y numero (`'n' + i`): el numero pasa a texto sin ToPrimitive.
+                                let t = self.num_to_str(n);
+                                reload!();
+                                let Some(t) = t.as_str() else { slow!() };
+                                let (p, q) = if left { (s, t) } else { (t, s) };
+                                match self.heap.concat(p, q) {
+                                    Some(r) if self.heap.bytes <= self.heap.limit => Value::str(r),
+                                    _ => slow!(),
+                                }
+                            } else if let (Some(p), Some(q)) = (plain_num(x), plain_num(y)) {
+                                // Numeros con booleanos, null o undefined (`s += a > b`).
+                                Value::num(p + q)
                             } else {
                                 call_rt!(self.add_slow(x, y))
                             }
@@ -1121,7 +1167,7 @@ impl Runtime {
                     safepoint!();
                     let id = code.children[i as usize];
                     let Some(child) = self.heap.codes.items.get(id.0 as usize).cloned().flatten() else { slow!() };
-                    let captured: Box<[Value]> = child.upvals.iter().map(|u| if u.from_reg { reg!(u.idx) } else { data.upvals[u.idx as usize] }).collect();
+                    let captured: Upvals = child.upvals.iter().map(|u| if u.from_reg { reg!(u.idx) } else { data.upvals[u.idx as usize] }).collect();
                     let f = self.make_closure(id, child, captured);
                     reload!();
                     reg!(d) = Value::obj(f);
