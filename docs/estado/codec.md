@@ -46,20 +46,22 @@ Salida acotada: `Decoder::set_output_piece` limita lo que saca cada llamada; la 
 
 Ventana de inflate y brotli: anillo de la ventana más 16 bytes, con holgura detrás, siempre inicializado: las copias van a trozos de 16 bytes o duplicando el patrón con copias sin solape, sin `unsafe`. Brotli lo dimensiona con la longitud del meta-bloque, como la referencia. Las tablas de Huffman y las FSE de zstd se construyen sin reservas auxiliares y las de inflate reutilizan la del bloque anterior. CRC-32 con 16 tablas (×1,3 frente a 8 tablas).
 
-Medido con decodificación en streaming (trozos de 32 KiB y salida de 64 KiB en el arnés en C de Chromium zlib y brotli 1.2.1; mejor de 4 rondas alternas, con la máquina cargada):
+Medido en ciclos de CPU del proceso (la máquina está cargada y el reloj de pared varía mucho), con decodificación en streaming: trozos de 32 KiB y salida de 64 KiB en el arnés en C con el zlib de Chromium (`inflate_fast` por trozos, SSE2) y brotli 1.2.1; mejor de 4 rondas alternas. Porcentaje = velocidad nuestra frente a la de Chrome:
 
-| | Chrome | nuestro | antes de este cambio (ciclos) |
-|---|---|---|---|
-| gzip CSS / HTML / JS / JSON | 1070 / 1105 / 566 / 1307 MB/s | 62 / 56 / 69 / 54 % | ×1,19 / ×1,29 / ×1,25 / ×1,08 |
-| brotli q11 CSS / HTML / JS / JSON | 722 / 668 / 346 / 995 MB/s | 48 / 55 / 56 / 57 % | ×1,08 / ×1,37 / ×1,17 / ×1,38 |
-| brotli q5 CSS / HTML / JS / JSON | 700 / 748 / 402 / 949 MB/s | 47 / 49 / 52 / 62 % | ×1,20 / ×1,21 / ×1,58 / ×1,38 |
+| | CSS | HTML | JS | JSON |
+|---|---|---|---|---|
+| gzip | 75 % | 67 % | 82 % | 74 % |
+| brotli q11 | 61 % | 68 % | 61 % | 64 % |
+| brotli q5 | 62 % | 62 % | 66 % | 62 % |
 
-Flujos pequeños (15–24 KB de salida): gzip un 1–15 % más rápido que antes, brotli igual o hasta un 14 % más lento (el anillo se reserva a ceros de una vez).
+Flujos pequeños (0,6–24 KB): gzip 46–80 %, brotli 58–98 %; ahí pesa el coste fijo (tablas, anillo).
+
+Qué lo ha subido: bucle rápido de inflate como `inflate_fast` (sin puntos de control, varios literales por recarga, bits extra sin comprobar una vez garantizados: gzip un 10 %); copias de 16 bytes sin llamar a `memmove` (brotli un 3,5 %); todas las tablas de un meta-bloque de brotli en un solo búfer reutilizado (flujos pequeños un 2 %). Probado sin ganancia y deshecho: tabla de órdenes desglosada, tabla de distancias precalculada (la carga dependiente cuesta más que la aritmética), mapa y árboles fijados por racha de literales, una sola rama en la decodificación de Huffman, recargar solo con menos de 15 bits en brotli, y un anillo de 64 KiB para inflate (1,5 % a cambio de 32 KiB).
+
+Perfil de lo que queda (brotli q11, funciones sin inlinar): distancia 21 %, código de orden 15 %, literales 13 %, copias 11 %, bucle de órdenes 11 %, `memcpy` de volcar la salida 10 %, tablas 5 %. En inflate: decodificación de Huffman 27 %, bucle 34 %, copias 12 %, copias desde la vuelta anterior 7 %. El tiempo está repartido: son la latencia de las decodificaciones encadenadas y las comprobaciones de límites de Rust seguro.
 
 Memoria pico (decodificador y salida, entrada a trozos de 512 bytes como la red): gzip 100–107 KiB (antes 513–587; Chrome 41 KiB, el decodificador solo ocupa unos 53), brotli como Chrome (JS grande 4,7 MiB, antes 8,2; Chrome 4,6).
 
-Desglose de brotli (q11): leer cabeceras, códigos y mapas de contexto es el 10–30 % en archivos pequeños y medianos; el resto son las órdenes, y en archivos con muchos literales (CSS de iconos, JS) manda decodificar literales con su contexto. Lo que queda frente a la referencia: su bucle de literales sin comprobaciones de límites y sus copias con `memcpy` sin comprobar.
-
-Pendiente: CRC-32 con PCLMULQDQ (plegado sin tablas, varias veces más rápido) necesita `core::arch`, que es `unsafe`: iría en el crate de `unsafe`.
+Pendiente, cuando `rsm-arch` esté en main (instrucciones de CPU con `unsafe` aislado): copias con SIMD de 32 bytes, `prefetch` del origen de las copias lejanas y CRC-32 con PCLMULQDQ (plegado sin tablas, varias veces más rápido). Con Rust seguro solo, cada pieza está ya exprimida: los últimos cambios locales no se distinguen del ruido (±2 %).
 
 Corregido de paso en brotli: un cambio de bloque con códigos largos y 24 bits extra podía dejar el acumulador casi vacío y el símbolo siguiente daba `Truncated` con entrada de sobra (prueba `block_switch_leaves_bits_for_the_next_symbol`). Y con salida por piezas, un flujo cortado devuelve ahora los literales de la orden a medias antes del error, como la referencia.
