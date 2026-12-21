@@ -48,12 +48,16 @@ Riesgo aceptado, igual que Chrome (ORB v0.1): un HTML que empieza por texto, JSO
 pasan. Pendiente: sustituir el olfateo final por el analisis de JavaScript que pide ORB, en un proceso aislado aparte
 (no en el navegador) y con limite de tamano.
 
+Cabeceras de petición en el orden de Chrome (pseudo-campos de HTTP/2 incluidos: `:method`, `:authority`, `:scheme`,
+`:path`). Client Hints de agente de usuario: las de baja entropía (`Sec-CH-UA`, `-Mobile`, `-Platform`) en toda petición a
+un origen confiable; las de alta entropía solo si el origen las pidió con `Accept-CH` y en primera parte.
+
 No soportado o pendiente:
 - HTTP/3 y autenticación HTTP. Las respuestas 206 no se guardan en caché.
-- Prioridades: se envía la cabecera `priority` (RFC 9218) como Chrome (documento, hojas y fuentes antes que scripts, y
-  estos antes que imágenes), pero el cliente no reordena sus propias peticiones ni las conexiones HTTP/1.1.
+- Prioridades: se envía la cabecera `priority` (RFC 9218) como Chrome, solo en HTTP/2 (documento, hojas y fuentes
+  antes que scripts, y estos antes que imágenes), pero el cliente no reordena sus propias peticiones.
 - Cuerpos de subida en streaming y progreso de subida.
-- Lista de precarga HSTS y Client Hints.
+- Lista de precarga HSTS.
 - Cookies particionadas (CHIPS): la clave es solo el sitio de nivel superior, sin el bit de antecesor de otro sitio que
   añadió Chrome. Tope de 180 cookies y 10 KiB por sitio en cada partición.
 - Proxy del sistema: solo proxy HTTP explícito, y con proxy no se aplica la protección de red local.

@@ -458,53 +458,10 @@ impl Fetcher {
     /// Cabeceras completas de una peticion a `url`.
     fn build_headers(&self, url: &Url) -> Headers {
         let cfg = &self.inner.config;
+        // En el orden en que las manda Chrome (la prioridad, al final y solo en HTTP/2: ver
+        // `send_h2`).
         let mut h = Headers::new();
         h.append("host", &url.host_port());
-        let ua = self.author_headers.get("user-agent").map(str::to_string).unwrap_or_else(|| cfg.user_agent.clone());
-        h.append("user-agent", &ua);
-        if let Some(ch) = cfg.client_hints.as_ref().filter(|_| policy::is_trustworthy(url)) {
-            // Las de alta entropia, solo a un origen que las pidio y en primera parte.
-            let first_party = self.top_site(url) == url.origin().site();
-            let mask = if first_party { self.inner.accept_ch.get(url) } else { 0 };
-            crate::client_hints::append(&mut h, ch, mask);
-        }
-        if !self.author_headers.contains("accept") {
-            h.append("accept", policy::default_accept(self.req.destination));
-        }
-        if !self.author_headers.contains("accept-language") && !cfg.accept_language.is_empty() {
-            h.append("accept-language", &cfg.accept_language);
-        }
-        // Un rango se cuenta sobre el cuerpo tal cual: sin compresion (Fetch, 4.5).
-        let encoding = if self.author_headers.contains("range") { "identity" } else { "gzip, deflate, br" };
-        h.append("accept-encoding", encoding);
-        if let Some(r) = policy::compute_referrer(self.req.referrer.as_ref(), url, self.referrer_policy) {
-            h.append("referer", &r);
-        }
-        if let Some(o) = self.origin_header(url) {
-            h.append("origin", &o);
-        }
-        if self.include_credentials(url) {
-            let top = self.top_site(url);
-            let cctx =
-                CookieContext { url, top_level_site: &top, same_site: self.same_site_ctx(url), http_api: true, storage_access: self.storage_access(url) };
-            if let Some(c) = self.inner.cookies.cookie_header(&cctx) {
-                h.append("cookie", &c);
-            }
-        }
-        if policy::is_trustworthy(url) {
-            h.append("sec-fetch-site", self.fetch_site);
-            h.append("sec-fetch-mode", policy::mode_str(self.req.mode));
-            if self.req.destination.is_navigation() && self.req.user_activated {
-                h.append("sec-fetch-user", "?1");
-            }
-            h.append("sec-fetch-dest", self.req.destination.as_str());
-            if !self.author_headers.contains("priority") {
-                h.append("priority", self.req.destination.priority());
-            }
-        }
-        if self.req.destination.is_navigation() {
-            h.append("upgrade-insecure-requests", "1");
-        }
         // Fetch, HTTP-network-or-cache fetch: el modo de cache se cuenta al servidor.
         match self.req.cache {
             CacheMode::NoStore | CacheMode::Reload => {
@@ -519,6 +476,48 @@ impl Fetcher {
                 h.append("cache-control", "max-age=0");
             }
             _ => {}
+        }
+        if let Some(ch) = cfg.client_hints.as_ref().filter(|_| policy::is_trustworthy(url)) {
+            // Las de alta entropia, solo a un origen que las pidio y en primera parte.
+            let first_party = self.top_site(url) == url.origin().site();
+            let mask = if first_party { self.inner.accept_ch.get(url) } else { 0 };
+            crate::client_hints::append(&mut h, ch, mask);
+        }
+        if let Some(o) = self.origin_header(url) {
+            h.append("origin", &o);
+        }
+        if self.req.destination.is_navigation() {
+            h.append("upgrade-insecure-requests", "1");
+        }
+        let ua = self.author_headers.get("user-agent").map(str::to_string).unwrap_or_else(|| cfg.user_agent.clone());
+        h.append("user-agent", &ua);
+        if !self.author_headers.contains("accept") {
+            h.append("accept", policy::default_accept(self.req.destination));
+        }
+        if policy::is_trustworthy(url) {
+            h.append("sec-fetch-site", self.fetch_site);
+            h.append("sec-fetch-mode", policy::mode_str(self.req.mode));
+            if self.req.destination.is_navigation() && self.req.user_activated {
+                h.append("sec-fetch-user", "?1");
+            }
+            h.append("sec-fetch-dest", self.req.destination.as_str());
+        }
+        if let Some(r) = policy::compute_referrer(self.req.referrer.as_ref(), url, self.referrer_policy) {
+            h.append("referer", &r);
+        }
+        // Un rango se cuenta sobre el cuerpo tal cual: sin compresion (Fetch, 4.5).
+        let encoding = if self.author_headers.contains("range") { "identity" } else { "gzip, deflate, br" };
+        h.append("accept-encoding", encoding);
+        if !self.author_headers.contains("accept-language") && !cfg.accept_language.is_empty() {
+            h.append("accept-language", &cfg.accept_language);
+        }
+        if self.include_credentials(url) {
+            let top = self.top_site(url);
+            let cctx =
+                CookieContext { url, top_level_site: &top, same_site: self.same_site_ctx(url), http_api: true, storage_access: self.storage_access(url) };
+            if let Some(c) = self.inner.cookies.cookie_header(&cctx) {
+                h.append("cookie", &c);
+            }
         }
         for (n, v) in self.author_headers.iter() {
             if n != "user-agent" {
@@ -822,21 +821,8 @@ impl Fetcher {
     }
 
     fn send_h2(&self, conn: &Arc<H2Conn>, url: &Url, method: &Method, headers: &Headers, body: &Body) -> Result<Resp, (NetError, bool)> {
-        let mut fields: Vec<(Vec<u8>, Vec<u8>)> = vec![
-            (b":method".to_vec(), method.as_str().as_bytes().to_vec()),
-            (b":scheme".to_vec(), url.scheme().as_bytes().to_vec()),
-            (b":authority".to_vec(), url.host_port().into_bytes()),
-            (b":path".to_vec(), url.path_and_query().as_bytes().to_vec()),
-        ];
-        for (n, v) in headers.iter() {
-            if matches!(n, "host" | "connection" | "keep-alive" | "proxy-connection" | "transfer-encoding" | "upgrade" | "te") {
-                continue;
-            }
-            fields.push((n.as_bytes().to_vec(), crate::headers::isomorphic_encode(v)));
-        }
-        if !body.is_empty() || matches!(method, Method::Post | Method::Put | Method::Patch) {
-            fields.push((b"content-length".to_vec(), body.len().to_string().into_bytes()));
-        }
+        let sized = !body.is_empty() || matches!(method, Method::Post | Method::Put | Method::Patch);
+        let fields = h2_fields(method, url, headers, sized.then_some(body.len()), self.req.destination.priority());
         let data: Arc<[u8]> = Arc::from(body.bytes());
         self.rec.request_start();
         let mut stream = conn.open(fields, data).map_err(|e| (e, true))?;
@@ -1102,9 +1088,59 @@ pub(crate) fn proxy_connect(tcp: &mut std::net::TcpStream, authority: &str) -> R
     Ok(())
 }
 
+/// Campos de una peticion HTTP/2, como los manda Chrome: los pseudo-campos en su orden, las
+/// cabeceras sin las propias de HTTP/1.1, `content-length` si hay cuerpo y `priority` (RFC 9218)
+/// al final, si la pagina no puso la suya (Chrome solo la anade en HTTP/2 y HTTP/3).
+fn h2_fields(method: &Method, url: &Url, headers: &Headers, content_length: Option<usize>, priority: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut fields: Vec<(Vec<u8>, Vec<u8>)> = vec![
+        (b":method".to_vec(), method.as_str().as_bytes().to_vec()),
+        (b":authority".to_vec(), url.host_port().into_bytes()),
+        (b":scheme".to_vec(), url.scheme().as_bytes().to_vec()),
+        (b":path".to_vec(), url.path_and_query().as_bytes().to_vec()),
+    ];
+    for (n, v) in headers.iter() {
+        if matches!(n, "host" | "connection" | "keep-alive" | "proxy-connection" | "transfer-encoding" | "upgrade" | "te") {
+            continue;
+        }
+        fields.push((n.as_bytes().to_vec(), crate::headers::isomorphic_encode(v)));
+    }
+    if let Some(n) = content_length {
+        fields.push((b"content-length".to_vec(), n.to_string().into_bytes()));
+    }
+    if !headers.contains("priority") {
+        fields.push((b"priority".to_vec(), priority.as_bytes().to_vec()));
+    }
+    fields
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_https_first_exempt;
+    use super::{Headers, Method, Url, h2_fields, is_https_first_exempt};
+
+    fn names(f: &[(Vec<u8>, Vec<u8>)]) -> Vec<String> {
+        f.iter().map(|(n, _)| String::from_utf8_lossy(n).into_owned()).collect()
+    }
+
+    /// Pseudo-campos en el orden de Chrome (`:method`, `:authority`, `:scheme`, `:path`), sin las
+    /// cabeceras de HTTP/1.1 y con `priority` al final.
+    #[test]
+    fn h2_fields_like_chrome() {
+        let url = Url::parse("https://a.example/x?y=1").unwrap();
+        let mut h = Headers::new();
+        for (n, v) in [("host", "a.example"), ("user-agent", "ua"), ("connection", "keep-alive"), ("accept", "*/*")] {
+            h.append(n, v);
+        }
+        let f = h2_fields(&Method::Get, &url, &h, None, "u=0, i");
+        assert_eq!(names(&f), [":method", ":authority", ":scheme", ":path", "user-agent", "accept", "priority"]);
+        assert_eq!(f[1].1, b"a.example");
+        assert_eq!(f[3].1, b"/x?y=1");
+        assert_eq!(f.last().unwrap().1, b"u=0, i");
+        // Con cuerpo, su longitud; la prioridad que puso la pagina se respeta y no se repite.
+        h.append("priority", "u=3");
+        let f = h2_fields(&Method::Post, &url, &h, Some(5), "u=1");
+        assert_eq!(names(&f), [":method", ":authority", ":scheme", ":path", "user-agent", "accept", "priority", "content-length"]);
+        assert_eq!(f[6].1, b"u=3");
+    }
 
     #[test]
     fn https_first_exemptions() {

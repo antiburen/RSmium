@@ -57,6 +57,7 @@ MenuItem:: fn disabled(mut self, off: bool) -> MenuItem
 MenuItem:: fn icon(mut self, i: Icon) -> MenuItem
 MenuItem:: fn new(label: &str, accel: &str, cmd: Cmd) -> MenuItem
 MenuItem:: fn sep() -> MenuItem
+Options:: fn effective_client_hints(&self) -> Option<crate::identity::ClientHints>
 PageUi:: fn field(&mut self) -> &mut TextEdit
 Painter:: fn baseline(&self, r: Rect, size: f32) -> f32
 Painter:: fn circle(&mut self, cx: f32, cy: f32, radius: f32, c: Color)
@@ -132,6 +133,7 @@ app: Options.gpu_block_vendor: Option<u32>
 app: Options.gpu_test: Option<String>
 app: Options.incognito: bool
 app: Options.log_console: bool
+app: Options.no_client_hints: bool
 app: Options.no_gpu: bool
 app: Options.no_webgl2: bool
 app: Options.profile_dir: Option<PathBuf>
@@ -624,6 +626,7 @@ identity: UaVariant::Hybrid
 identity: UaVariant::Minimal
 identity: UaVariant::Own
 identity: enum UaVariant
+identity: fn default_client_hints(ua: Option<UaVariant>) -> Option<ClientHints>
 identity: fn net_client_hints(h: ClientHints) -> rsm_net::ClientHints
 identity: fn renderer_env(ua: Option<UaVariant>, window_chrome: Option<bool>, hints: Option<ClientHints>) -> Vec<(OsString, OsString)>
 identity: use rsm_renderer::identity::{ClientHints, ENV_CLIENT_HINTS, ENV_USER_AGENT, ENV_WINDOW_CHROME, apply_in_renderer, platform_version}
@@ -635,6 +638,7 @@ impl DownloadPrompt
 impl Fonts
 impl Internal
 impl MenuItem
+impl Options
 impl PageUi
 impl Runner
 impl Shared

@@ -107,8 +107,18 @@ pub struct Options {
     /// `--window-chrome=si|no` (oculta, para medir): `window.chrome` vacio o ausente.
     pub window_chrome: Option<bool>,
     /// `--client-hints=rsmium|rsmium-chromium` (oculta, para medir): `Sec-CH-UA*` y
-    /// `navigator.userAgentData` con esas marcas.
+    /// `navigator.userAgentData` con esas marcas. Sin ella, las que van con el agente de usuario
+    /// ([`crate::identity::default_client_hints`]).
     pub client_hints: Option<crate::identity::ClientHints>,
+    /// `--client-hints=no` (oculta, para medir): sin Client Hints.
+    pub no_client_hints: bool,
+}
+
+impl Options {
+    /// Client Hints que se anuncian: las pedidas, ninguna con `--client-hints=no` o las del agente.
+    pub fn effective_client_hints(&self) -> Option<crate::identity::ClientHints> {
+        if self.no_client_hints { None } else { self.client_hints.or_else(|| crate::identity::default_client_hints(self.user_agent)) }
+    }
 }
 
 /// Argumentos con los que se relanza el binario para cada clase de proceso aislado.
@@ -141,6 +151,7 @@ pub fn parse_args(args: &[String]) -> Options {
             o.user_agent = crate::identity::UaVariant::parse(v);
         } else if let Some(v) = a.strip_prefix("--client-hints=") {
             o.client_hints = crate::identity::ClientHints::parse(v);
+            o.no_client_hints = v == "no";
         } else if let Some(v) = a.strip_prefix("--window-chrome=") {
             o.window_chrome = match v {
                 "si" => Some(true),
@@ -304,7 +315,8 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         None => Profile::memory(),
     };
     let user_agent = opts.user_agent.map(crate::identity::UaVariant::user_agent);
-    let client_hints = opts.client_hints.map(crate::identity::net_client_hints);
+    let hints = opts.effective_client_hints();
+    let client_hints = hints.map(crate::identity::net_client_hints);
     let normal = net_context(&profile, false, user_agent.as_deref(), client_hints.as_ref());
     crate::host::storage_access::load(&profile.settings.permissions, normal.client.cookies());
     let cfg = HostConfig {
@@ -325,7 +337,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
             if opts.no_webgl2 {
                 env.push((crate::renderer::webgl::ENV_NO_WEBGL2.into(), "1".into()));
             }
-            env.extend(crate::identity::renderer_env(opts.user_agent, opts.window_chrome, opts.client_hints));
+            env.extend(crate::identity::renderer_env(opts.user_agent, opts.window_chrome, hints));
             env
         },
         ..HostConfig::default()

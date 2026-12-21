@@ -142,6 +142,43 @@ fn get_keepalive_and_headers() {
     assert_eq!(r.header("sec-fetch-site").as_deref(), Some("none"));
 }
 
+/// Las cabeceras de una navegacion en el orden de Chrome, con las Client Hints de baja entropia
+/// (el origen es confiable) y sin `priority`, que Chrome solo manda en HTTP/2 y HTTP/3.
+#[test]
+fn navigation_headers_in_chrome_order() {
+    let srv = serve(|s, _, _| respond(s, "200 OK", &[("Set-Cookie", "a=1")], b"x"));
+    let ch = ClientHints { brands: "\"B\";v=\"1\"".into(), full_version_list: String::new(), full_version: String::new(), platform_version: String::new() };
+    let c = Client::new(Config { response_timeout: Duration::from_secs(5), client_hints: Some(ch), ..Config::default() }).unwrap();
+    c.allow_http("127.0.0.1");
+    c.fetch(Request::navigate(srv.url("/"))).collect().unwrap();
+    let mut r = Request::navigate(srv.url("/b"));
+    r.user_activated = true;
+    r.referrer = Some(srv.url("/"));
+    c.fetch(r).collect().unwrap();
+    let req = srv.reqs.lock().unwrap()[1].clone();
+    let names: Vec<String> = req.head.lines().skip(1).filter_map(|l| l.split_once(':')).map(|(n, _)| n.to_string()).collect();
+    let chrome = [
+        "host",
+        "sec-ch-ua",
+        "sec-ch-ua-mobile",
+        "sec-ch-ua-platform",
+        "upgrade-insecure-requests",
+        "user-agent",
+        "accept",
+        "sec-fetch-site",
+        "sec-fetch-mode",
+        "sec-fetch-user",
+        "sec-fetch-dest",
+        "referer",
+        "accept-encoding",
+        "accept-language",
+        "cookie",
+    ];
+    assert_eq!(names, chrome);
+    assert_eq!(req.header("sec-ch-ua").as_deref(), Some("\"B\";v=\"1\""));
+    assert_eq!(req.header("sec-ch-ua-platform").as_deref(), Some("\"Windows\""));
+}
+
 /// Cliente que sale por un proxy local: asi un host cualquiera llega al servidor de pruebas
 /// sin ser de loopback.
 fn proxied(srv: &Server, https_upgrade_timeout: Duration) -> Client {
