@@ -469,8 +469,9 @@ fn jpeg_baseline_keeps_only_one_row_of_coefficients() {
     assert_eq!(base.rgba.len(), w as usize * h as usize * 4);
     let prog = dc_jpeg(w, h, 3, 0x44, false, true);
     assert_eq!(decode(&prog, &rgba).unwrap_err(), Error::TooLarge);
-    // Con sitio para sus coeficientes (2 bytes por muestra, hasta el doble del limite), si.
-    let coefs = Limits { max_bytes: 64 * 1056 * 3, ..rgba };
+    // Con sitio para sus coeficientes (2 bytes por muestra, hasta el doble del limite) y sus
+    // anillos, si.
+    let coefs = Limits { max_bytes: 64 * 1056 * 3 + 3 * 8 * 8 * 3 * 4 * 8, ..rgba };
     let p = decode(&prog, &coefs).unwrap();
     assert_eq!(p.rgba, decode(&dc_jpeg(w, h, 3, 0x44, false, false), &coefs).unwrap().rgba);
     // Lo que reserva el baseline: justo lo que cabe.
@@ -479,6 +480,41 @@ fn jpeg_baseline_keeps_only_one_row_of_coefficients() {
     let small = dc_jpeg(33, 17, 3, 0x44, false, false);
     assert!(decode(&small, &Limits { max_bytes: row - 1, ..tight }).is_err());
     assert!(decode(&small, &tight).unwrap().complete);
+}
+
+#[test]
+fn jpeg_full_path_charges_its_rings_too() {
+    // Progresivo 4096 x 1 de cuatro componentes 4x4: 512 x 4 bloques por componente (512 KB de
+    // muestras) y unos anillos de 512 x 8 x 96 bytes por componente que la salida reserva igual.
+    let prog = dc_jpeg(4096, 1, 4, 0x44, false, true);
+    let samples = 4 * 512 * 4 * 64;
+    let rings = 4 * 512 * 8 * 3 * 4 * 8;
+    let l = Limits { max_pixels: 1 << 20, max_bytes: samples, max_dimension: 10000 };
+    assert_eq!(decode(&prog, &l).unwrap_err(), Error::TooLarge);
+    assert!(decode(&prog, &Limits { max_bytes: samples + rings, ..l }).unwrap().complete);
+}
+
+#[test]
+fn jpeg_info_resyncs_and_needs_only_the_header() {
+    // Un byte suelto antes del EXIF: `read_info` resincroniza como al decodificar y ve la
+    // orientacion.
+    let one = dc_jpeg(58, 37, 3, 0x11, false, false);
+    let stray = insert_before(&one, 0xda, 0, &[[0xf3].as_slice(), &exif(6)].concat());
+    let i = decode(&stray, &lim()).unwrap();
+    assert_eq!((i.width, i.height), (37, 58));
+    let info = read_info(&stray).unwrap();
+    assert_eq!((info.width, info.height, info.orientation), (37, 58, 6));
+    // Con solo la cabecera (lo que llega primero por la red), ya da el tamano: antes del SOS, y
+    // aunque tras el SOF haya un segmento roto.
+    let sos = one.windows(2).position(|w| w == [0xff, 0xda]).unwrap();
+    let sof = one.windows(2).position(|w| w == [0xff, 0xc0]).unwrap();
+    for cut in [sof + 19, sos - 1, sos + 3] {
+        let i = read_info(&one[..cut]).unwrap();
+        assert_eq!((i.width, i.height), (58, 37), "{cut}");
+    }
+    let broken = insert_before(&one, 0xda, 0, &[0xff, 0xe1, 0, 1]);
+    assert_eq!((read_info(&broken).unwrap().width, read_info(&broken).unwrap().height), (58, 37));
+    assert!(read_info(&one[..sof + 5]).is_err());
 }
 
 #[test]

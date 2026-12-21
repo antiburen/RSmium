@@ -251,17 +251,18 @@ fn sof_info(d: &[u8]) -> Result<(u32, u32, Meta), Error> {
     }
 }
 
+/// Recorre los segmentos como `Dec::run`: lo que no es un marcador se salta (resincroniza).
 fn walk_to_sos(d: &[u8], meta: &mut Meta, dims: &mut Option<(u32, u32)>) -> Result<(), Error> {
     let mut p = 2;
     loop {
+        while p < d.len() && d[p] != 0xff {
+            p += 1;
+        }
         while d.get(p) == Some(&0xff) && d.get(p + 1) == Some(&0xff) {
             p += 1;
         }
-        if d.get(p) != Some(&0xff) {
-            return Err(Error::Corrupt("marcador JPEG"));
-        }
         let m = *d.get(p + 1).ok_or(Error::Truncated)?;
-        if m == 0xd8 || m == 0x01 || (0xd0..=0xd7).contains(&m) {
+        if m == 0 || m == 0xd8 || m == 0x01 || (0xd0..=0xd7).contains(&m) {
             p += 2;
             continue;
         }
@@ -569,12 +570,12 @@ impl Dec<'_> {
             // Un baseline cuyo primer scan lleva todos los componentes esta completo con el: se
             // decodifica por filas de MCU guardando solo los coeficientes de una (como libjpeg).
             // Si no, hacen falta los de toda la imagen (2 bytes por muestra) hasta el ultimo scan.
-            // Lo que se reserva (muestras de los coeficientes guardados y, por filas, los anillos de
-            // muestras) cuenta contra `max_bytes`.
+            // Lo que se reserva (muestras de los coeficientes guardados y los anillos de muestras,
+            // que la salida usa por los dos caminos) cuenta contra `max_bytes`.
             let stream = !prog && idx.len() == f.comps.len();
             let kept = |c: &Comp| if stream { c.v } else { c.bh } * c.bw * 64;
             let samples: u64 = f.comps.iter().map(|c| kept(c) as u64).sum();
-            let rings: u64 = if stream { f.comps.iter().map(|c| ring_bytes(f, c, 8 / self.denom) as u64).sum() } else { 0 };
+            let rings: u64 = f.comps.iter().map(|c| ring_bytes(f, c, 8 / self.denom) as u64).sum();
             if samples.saturating_add(rings) > self.limits.max_bytes {
                 return Err(Error::TooLarge);
             }
