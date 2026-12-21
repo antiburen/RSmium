@@ -441,3 +441,44 @@ fn propiedades_binarias_de_unicode() {
         ("/\\P{Unified_Ideograph}/u.test('\u{4e00}')", "false"),
     ]);
 }
+
+/// `JSON.parse` de objetos con las mismas claves (que reutilizan las transiciones de forma), con
+/// claves repetidas, en otro orden, numericas, `__proto__` y mas claves que las de una forma
+/// compartida (diccionario).
+#[test]
+fn json_parse_de_objetos_repetidos() {
+    let many: String = (0..120).map(|i| format!("\"k{i}\":{i}")).collect::<Vec<_>>().join(",");
+    let big = format!("[{{{many}}},{{{many}}}]");
+    check(&[
+        (
+            r#"var a = JSON.parse('[{"x":1,"y":2},{"x":3,"y":4},{"y":5,"x":6},{"x":7,"x":8,"y":9},{"0":1,"x":2},{"__proto__":1,"x":2}]');
+               a.map(o => Object.keys(o).join('') + Object.values(o).join('')).join('|') + '|' + (Object.getPrototypeOf(a[5]) === Object.prototype) + a[5].__proto__"#,
+            "xy12|xy34|yx56|xy89|0x12|__proto__x12|true1",
+        ),
+        (
+            &format!("var b = JSON.parse('{big}'); [Object.keys(b[0]).length, Object.keys(b[1]).length, b[1].k0, b[1].k119, Object.keys(b[1])[119]].join()"),
+            "120,120,0,119,k119",
+        ),
+        (
+            r#"var c = JSON.parse('[{"x":1,"y":2},{"x":1,"y":2}]'); Object.defineProperty(c[0], 'z', { value: 3, enumerable: false });
+               var d = JSON.parse('[{"x":1,"y":2,"z":4}]')[0]; [Object.keys(d).join(''), d.z, Object.getOwnPropertyDescriptor(d, 'z').writable, Object.getOwnPropertyDescriptor(d, 'z').enumerable].join()"#,
+            "xyz,4,true,true",
+        ),
+    ]);
+}
+
+/// La primera clave de cada objeto se prueba antes con la del ultimo objeto abierto a la misma
+/// profundidad: acierte o no, con escapes, y con el recolector en estres (la pista caduca).
+#[test]
+fn json_parse_primera_clave_por_profundidad() {
+    let src = r#"var t = '[' + Array.from({ length: 300 }, (_, i) => i % 3 == 0 ? '{"a":{"b":' + i + '},"c":[{"d":1}]}' : i % 3 == 1 ? '{"a":{"e":' + i + '},"c":[{"f":2}]}' : '{"\u0061b":{"b":' + i + '},"g":{}}').join() + ']';
+        var r = JSON.parse(t), out = [];
+        for (const o of r) out.push(Object.keys(o).join('') + ':' + Object.keys(Object.values(o)[0]).join('') + ':' + JSON.stringify(Object.values(o)[1]));
+        out.slice(0, 3).join('|') + '|' + out.slice(297).join('|') + '|' + r.length + ',' + (r[2].ab.b + r[299].ab.b)"#;
+    let want = r#"ac:b:[{"d":1}]|ac:e:[{"f":2}]|abg:b:{}|ac:b:[{"d":1}]|ac:e:[{"f":2}]|abg:b:{}|300,301"#;
+    for stress in [false, true] {
+        let mut rt = common::runtime();
+        rt.set_gc_stress(stress);
+        assert_eq!(common::ev_in(&mut rt, src), want, "estres: {stress}");
+    }
+}

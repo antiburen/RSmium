@@ -2063,6 +2063,29 @@ impl Heap {
     pub fn own_shape_keys(&self, o: ObjId) -> Vec<(PropKey, u8)> {
         self.shape_keys(self.objs.items[o.0 as usize].shape)
     }
+    /// Anade `key` si la forma del objeto ya tiene esa transicion (una transicion solo existe
+    /// para claves que la forma no tiene, asi que no hace falta buscarla antes). `false` si no
+    /// la tiene: entonces no cambia nada.
+    #[inline]
+    pub fn add_by_transition(&mut self, o: ObjId, key: PropKey, attrs: u8, v: Value) -> bool {
+        let shape = self.objs.items[o.0 as usize].shape;
+        let sh = &self.shapes.items[shape.0 as usize];
+        // Las de diccionario no tienen transiciones (`add_prop` solo las crea en las compartidas).
+        let found = match &sh.trans_map {
+            Some(m) => m.get(&(key, attrs)).copied(),
+            None => sh.trans.iter().find(|t| t.0 == key && t.1 == attrs).map(|t| t.2),
+        };
+        let Some(next) = found else { return false };
+        self.objs.set_dirty(o.0);
+        self.touch(o, key);
+        let ob = &mut self.objs.items[o.0 as usize];
+        ob.shape = next;
+        let grown = push_slot(&mut self.pool, &mut ob.slots, v);
+        if grown != 0 {
+            self.charge(grown);
+        }
+        true
+    }
     /// Anade una propiedad que no existe.
     pub fn add_prop(&mut self, o: ObjId, key: PropKey, attrs: u8, v: Value) {
         // Tambien sin valor del heap: la clave puede ser nueva y el diccionario cambia.
