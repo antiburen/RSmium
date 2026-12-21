@@ -1284,39 +1284,23 @@ macro_rules! shift_ops {
 }
 pub(crate) use {bin_ops, extract_ops, replace_ops, shift_ops, shuf_ops, splat_ops, un_ops};
 
-/// Operacion SIMD sin memoria con los operandos en sus ranuras (`Ins::V`): los v128 se leen enteros
-/// antes de escribir `d`, que puede ser una de ellas.
+/// Operacion SIMD sin memoria con los operandos en sus ranuras (`Ins::V`) que el despacho principal
+/// no hace por si mismo (las de `bin_ops!`, `un_ops!`, `shift_ops!`, `splat_ops!`, `extract_ops!`,
+/// `replace_ops!`, `shuf_ops!`, constantes, `shuffle` y `bitselect` no llegan aqui): las frecuentes
+/// de las demas, y el resto en `slow`. Los v128 se leen enteros antes de escribir `d`, que puede ser
+/// una de ellas.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fast(op: u16, r: &mut R, d: u16, a: u16, b: u16, c: u16, imm: u32, consts: &[u128]) -> Result<(), Trap> {
     let x = rv(r, a);
     let y = rv(r, b);
-    let sa = r[at(a, 0)];
-    let sb = r[at(b, 0)];
-    let sh = sb as u32;
     let scalar = |r: &mut R, v: u64| r[at(d, 0)] = v;
     let out: u128 = match op {
-        bin_ops!() => bin(op, x, y),
-        un_ops!() => un(op, x),
-        shift_ops!() => shift(op, x, sh),
-        12 => consts.get(imm as usize).copied().unwrap_or(0),
-        13 => shuffle(x, y, consts.get(imm as usize).copied().unwrap_or(0)),
-        shuf_ops!() => shuffle_op(op, x, y, imm),
-        splat_ops!() => splat_of(op, sa),
-        extract_ops!() => {
-            r[at(d, 0)] = extract(op, x, imm);
-            return Ok(());
-        }
-        replace_ops!() => replace(op, x, sb, imm),
         65 => cmp::<f32, 4>(x, y, |p, q| p == q),
         66 => cmp::<f32, 4>(x, y, |p, q| p != q),
         67 => cmp::<f32, 4>(x, y, |p, q| p < q),
         68 => cmp::<f32, 4>(x, y, |p, q| p > q),
         69 => cmp::<f32, 4>(x, y, |p, q| p <= q),
         70 => cmp::<f32, 4>(x, y, |p, q| p >= q),
-        82 => {
-            let m = rv(r, c);
-            (x & m) | (y & !m)
-        }
         83 => {
             scalar(r, (x != 0) as u64);
             return Ok(());

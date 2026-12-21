@@ -32,9 +32,12 @@
 - Limites de ejecucion: 50 000 marcos, 64 MiB de pila de valores, 256 activaciones anidadas
   anfitrion-WebAssembly; marcos de hasta 65 535 ranuras (una funcion mayor no compila).
 - SIMD contra la traduccion de antes (`src/simd_fuzz.rs`, prueba dentro del crate): 600 modulos al azar con
-  semilla fija (todas las operaciones v128 no relajadas, cargas y almacenes de carril, memoria de 64 bits y
-  segunda memoria, direcciones fuera de rango) comparan resultado, trampa y memoria con la traduccion que
-  copia los operandos y lo pasa todo por `simd::exec`.
+  semilla fija (todas las operaciones v128 y las de relaxed SIMD, constantes de borde de f32 y f64, v128
+  como resultado de `block`, `if` y `loop`, como argumento de llamada y en `select`, cargas y almacenes de
+  carril, memoria de 64 bits y segunda memoria, direcciones fuera de rango) comparan resultado, trampa y
+  memoria con la traduccion que copia los operandos y lo pasa todo por `simd::exec`. Lo que comparten las
+  dos traducciones (las funciones de carriles) lo fijan resultados conocidos (`simd_known_results`:
+  redondeo de `q15mulr`, `any_true`, `swizzle` con el indice 15) y la suite de la especificacion.
 - Fusiones del traductor contra la misma funcion sin fusiones: `tests/exec.rs` genera 500 modulos al azar
   con semilla fija (bloques con salidas tempranas, bucles con contador, cargas con direcciones compuestas,
   valor absoluto, copia y suma, indices leidos de tablas) y compara resultado, trampa y memoria con la
