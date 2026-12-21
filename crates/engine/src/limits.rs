@@ -65,3 +65,5 @@ pub const MAX_FRAMES: usize = 256;
 pub const MAX_MESSAGE: usize = 4 << 20;
 /// Bytes del atributo `srcdoc` de un marco.
 pub const MAX_SRCDOC: usize = 4 << 20;
+/// Nodos que recorre `Range.getClientRects()`.
+pub const MAX_RANGE_RECT_NODES: usize = 100_000;

@@ -426,25 +426,47 @@ impl w::Host for Bridge {
     fn range_rects(&mut self, doc: &Document, start: (NodeId, u32), end: (NodeId, u32)) -> Vec<w::Rect> {
         self.fresh(doc, Vec::new(), |v| {
             let text = |n: NodeId| doc.get(n).and_then(|x| x.as_text()).map(|t| t.to_string());
-            if start.0 == end.0 {
-                return match text(start.0) {
-                    Some(t) => v.layout.range_rects(start.0, utf16_to_byte(&t, start.1)..utf16_to_byte(&t, end.1)).into_iter().map(rect).collect(),
-                    None => v.layout.client_rects(start.0).into_iter().map(rect).collect(),
-                };
+            if start.0 == end.0
+                && let Some(t) = text(start.0)
+            {
+                return v.layout.range_rects(start.0, utf16_to_byte(&t, start.1)..utf16_to_byte(&t, end.1)).into_iter().map(rect).collect();
             }
-            // Entre nodos distintos: el trozo de cada extremo y las cajas del ancestro comun.
+            // Como en el estandar (CSSOM View): el trozo elegido de cada texto y las cajas de los
+            // elementos elegidos enteros. Un `<h1>` de dos lineas da sus dos lineas de texto, no
+            // su caja.
             let mut out = Vec::new();
             if let Some(t) = text(start.0) {
                 out.extend(v.layout.range_rects(start.0, utf16_to_byte(&t, start.1)..t.len()).into_iter().map(rect));
             }
+            let (first, stop) = range_walk(doc, start, end);
+            let mut cur = first;
+            let mut budget = crate::limits::MAX_RANGE_RECT_NODES;
+            let mut whole = std::collections::HashSet::new();
+            while let Some(n) = cur.filter(|n| Some(*n) != stop) {
+                budget -= 1;
+                if budget == 0 {
+                    break;
+                }
+                let Some(node) = doc.get(n) else { break };
+                if let Some(t) = node.as_text() {
+                    out.extend(v.layout.range_rects(n, 0..t.len()).into_iter().map(rect));
+                    cur = after(doc, n);
+                } else if node.as_element().is_some() {
+                    // Como Chrome: la caja de cada elemento elegido entero cuyo padre no lo esta, y
+                    // ademas el texto de dentro.
+                    if !stop.is_some_and(|s| doc.ancestors(s).any(|a| a == n)) {
+                        if !node.parent().is_some_and(|p| whole.contains(&p)) {
+                            out.extend(v.layout.client_rects(n).into_iter().map(rect));
+                        }
+                        whole.insert(n);
+                    }
+                    cur = node.first_child().or_else(|| after(doc, n));
+                } else {
+                    cur = after(doc, n);
+                }
+            }
             if let Some(t) = text(end.0) {
                 out.extend(v.layout.range_rects(end.0, 0..utf16_to_byte(&t, end.1)).into_iter().map(rect));
-            }
-            if out.is_empty() {
-                let up: Vec<NodeId> = std::iter::once(start.0).chain(doc.ancestors(start.0)).collect();
-                if let Some(c) = std::iter::once(end.0).chain(doc.ancestors(end.0)).find(|n| up.contains(n)) {
-                    out.extend(v.layout.client_rects(c).into_iter().map(rect));
-                }
             }
             out
         })
@@ -1204,6 +1226,32 @@ pub(crate) fn response_head(h: &host::ResponseHead) -> w::ResponseHead {
         }
         .into(),
         redirected: h.redirected,
+    }
+}
+
+/// Nodos que un rango recorre para sus rectangulos: el primero tras su principio y el primero
+/// que ya no esta dentro (`None`: hasta el final del documento).
+fn range_walk(doc: &Document, start: (NodeId, u32), end: (NodeId, u32)) -> (Option<NodeId>, Option<NodeId>) {
+    let point = |(n, o): (NodeId, u32)| {
+        if doc.get(n).is_some_and(|x| x.as_text().is_some()) {
+            return None;
+        }
+        doc.children(n).nth(o as usize).or_else(|| after(doc, n))
+    };
+    let first = if doc.get(start.0).is_some_and(|x| x.as_text().is_some()) { after(doc, start.0) } else { point(start) };
+    let stop = if doc.get(end.0).is_some_and(|x| x.as_text().is_some()) { Some(end.0) } else { point(end) };
+    (first, stop)
+}
+
+/// Siguiente nodo en orden de documento que no esta dentro de `n`.
+fn after(doc: &Document, n: NodeId) -> Option<NodeId> {
+    let mut x = n;
+    loop {
+        let node = doc.get(x)?;
+        if let Some(s) = node.next_sibling() {
+            return Some(s);
+        }
+        x = node.parent()?;
     }
 }
 

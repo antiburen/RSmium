@@ -416,3 +416,18 @@ fn collapsed_through_box_adds_its_margin_once_to_the_scroll_area() {
     );
     assert_eq!(t.js("[s.scrollHeight, t.scrollHeight].join()"), "113,126");
 }
+
+/// `Range.getClientRects()` da las lineas de texto elegidas y las cajas de los elementos elegidos
+/// enteros, no la caja del contenedor (Mozilla medía asi su titular). Valores de Chrome.
+#[test]
+fn range_rects_list_the_selected_text_lines() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body style='margin:0'><div id=d style='width:60px;font:20px/25px Arial'>aa bb <b id=b style='display:inline-block;width:10px;height:10px'></b> cc</div>",
+    );
+    t.js("window.f = r => [...r.getClientRects()].map(x => [x.x, x.y, x.width, x.height].map(Math.round).join(' ')).join(';')");
+    assert_eq!(t.js("var r = document.createRange(); r.selectNodeContents(d); f(r)"), "0 1 50 22;0 34 10 10;10 26 26 22");
+    assert_eq!(t.js("var r = document.createRange(); r.selectNode(d); f(r)"), "0 0 60 50;0 1 50 22;10 26 26 22");
+    assert_eq!(t.js("var r = document.createRange(); r.setStart(d, 1); r.setEnd(d, 1); f(r)"), "");
+    assert_eq!(t.js("var r = document.createRange(); r.setStart(d.firstChild, 1); r.setEnd(d, 2); f(r)"), "11 1 39 22;0 34 10 10");
+}
