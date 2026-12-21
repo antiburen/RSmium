@@ -1152,6 +1152,11 @@ fn chained_adds_abs_and_address_constants() {
             (func (export "abs30") (param $x i32) (result i32) (local $s i32)
               (local.set $s (i32.shr_s (local.get $x) (i32.const 30)))
               (i32.xor (i32.add (local.get $x) (local.get $s)) (local.get $s)))
+            ;; El signo sale de la misma local: `(s + s) ^ s`, no el valor absoluto.
+            (func (export "abs5") (param $x i32) (result i32) (local $s i32)
+              (local.set $s (local.get $x))
+              (local.set $s (i32.shr_s (local.get $s) (i32.const 31)))
+              (i32.xor (i32.add (local.get $s) (local.get $s)) (local.get $s)))
             ;; El signo leido (sin copiar aun) antes de que la misma local reciba el valor absoluto.
             (func (export "abs4") (param $x i32) (result i32) (local $s i32)
               (local.set $s (i32.shr_s (local.get $x) (i32.const 31)))
@@ -1180,6 +1185,28 @@ fn chained_adds_abs_and_address_constants() {
               (local.tee $x (local.get $p))
               (local.set $x (i32.add (local.get $x) (i32.const 1)))
               (i32.add (i32.mul (local.get $x) (i32.const 100))))
+            ;; La suma de la direccion tambien se guarda en una local: no se puede perder al fundir.
+            (func (export "keep1") (param $b i32) (param $k i32) (result i32) (local $t i32)
+              (i32.add
+                (i32.load8_u (i32.add (local.get $k) (local.tee $t (i32.add (local.get $b) (i32.const 16)))))
+                (i32.mul (local.get $t) (i32.const 1000))))
+            (func (export "keep2") (param $b i32) (param $k i32) (result i32) (local $t i32)
+              (i32.add
+                (i32.load8_u (i32.add (local.tee $t (i32.add (local.get $b) (local.get $k))) (i32.const 16)))
+                (i32.mul (local.get $t) (i32.const 1000))))
+            ;; Carga a una local y `br_if` sobre otra.
+            (func (export "lbr2") (param $p i32) (param $q i32) (result i32) (local $x i32)
+              (block $z
+                (local.set $x (i32.load (local.get $p)))
+                (br_if $z (local.get $q))
+                (return (i32.const -1)))
+              (local.get $x))
+            (func (export "lbrz2") (param $p i32) (param $q i32) (result i32) (local $x i32)
+              (block $z
+                (local.set $x (i32.load (local.get $p)))
+                (br_if $z (i32.eqz (local.get $q)))
+                (return (i32.const -1)))
+              (local.get $x))
             ;; k + (b + C)
             (func (export "ld16") (param $b i32) (param $k i32) (result i32)
               (i32.load16_s (i32.add (local.get $k) (i32.add (local.get $b) (i32.const -4)))))
@@ -1240,8 +1267,19 @@ fn chained_adds_abs_and_address_constants() {
     assert_eq!(call1(&mut s, &mut h, "cpa2", 7), one(12007));
     assert_eq!(call1(&mut s, &mut h, "cpa3", 3), one(30403));
     assert_eq!(call1(&mut s, &mut h, "cpa4", 3), one(403));
+    // 1 + 16 + 2 = 19: byte 04; la local guarda 17.
+    assert_eq!(call2(&mut s, &mut h, "keep1", 1, 2), one(17004));
+    assert_eq!(call2(&mut s, &mut h, "keep2", 1, 2), one(3004));
+    assert_eq!(call2(&mut s, &mut h, "lbr2", 16, 1), one(0x0403_0201));
+    assert_eq!(call2(&mut s, &mut h, "lbr2", 16, 0), one(-1));
+    assert_eq!(call2(&mut s, &mut h, "lbr2", 0, 1), one(0));
+    assert_eq!(call2(&mut s, &mut h, "lbrz2", 16, 0), one(0x0403_0201));
+    assert_eq!(call2(&mut s, &mut h, "lbrz2", 0, 0), one(0));
+    assert_eq!(call2(&mut s, &mut h, "lbrz2", 0, 1), one(-1));
     // -5 >> 30 = -1: (-5 - 1) ^ -1 = 5; 0x4000_0001 >> 30 = 1: 0x4000_0002 ^ 1 = 0x4000_0003.
     assert_eq!(call1(&mut s, &mut h, "abs30", -5), one(5));
+    assert_eq!(call1(&mut s, &mut h, "abs5", -5), one(1));
+    assert_eq!(call1(&mut s, &mut h, "abs5", 5), one(0));
     assert_eq!(call1(&mut s, &mut h, "abs30", 0x4000_0001), one(0x4000_0003));
     // 16 + 4 - 4 = 16: bytes 01 02.
     assert_eq!(call2(&mut s, &mut h, "ld16", 20, 0), one(0x0201));
@@ -1349,4 +1387,433 @@ fn float_to_int_truncation_limits() {
         let got = s.call(func(&s, i, &format!("s{k}")), std::slice::from_ref(&arg), &mut h);
         assert_eq!(got, Ok(vec![sat]), "s{k} {arg:?}");
     }
+}
+
+/// Generador de funciones al azar para comparar la traduccion con fusiones contra la misma funcion
+/// con un `block end` vacio entre cada dos instrucciones: cada fin de bloque es una etiqueta, asi que
+/// ninguna fusion del traductor que mire instrucciones anteriores puede aplicarse.
+struct Gen {
+    seed: u64,
+    out: Vec<String>,
+    /// Etiquetas abiertas (sin contar la funcion): `true` si es un bloque al que una sentencia puede
+    /// saltar (a un bucle no: daria vueltas sin contar).
+    labels: Vec<bool>,
+    /// Bucles anidados: cada uno usa su propio contador.
+    loops: u32,
+}
+
+/// Locales de trabajo: 3 parametros y 4 locales libres; `$c0`..`$c2` son contadores de bucle.
+const FUZZ_LOCALS: [&str; 7] = ["$p0", "$p1", "$p2", "$l0", "$l1", "$l2", "$l3"];
+
+impl Gen {
+    fn next(&mut self) -> u64 {
+        // xorshift64*: determinista y sin dependencias.
+        self.seed ^= self.seed >> 12;
+        self.seed ^= self.seed << 25;
+        self.seed ^= self.seed >> 27;
+        self.seed.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 16
+    }
+
+    fn pick(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    fn emit(&mut self, s: impl Into<String>) {
+        self.out.push(s.into());
+    }
+
+    fn local(&mut self) -> &'static str {
+        FUZZ_LOCALS[self.pick(FUZZ_LOCALS.len() as u64) as usize]
+    }
+
+    fn konst(&mut self) -> i32 {
+        const K: [i32; 14] = [0, 1, 2, 3, 4, 16, 30, 31, 32, -1, -2, 255, i32::MAX, i32::MIN];
+        if self.pick(2) == 0 { K[self.pick(K.len() as u64) as usize] } else { self.pick(80) as i32 }
+    }
+
+    /// Una direccion: casi siempre pequena (locales, sumas, desplazamientos), a veces cualquier cosa.
+    fn addr(&mut self, depth: u32) {
+        if depth > 6 {
+            let l = self.local();
+            self.emit(format!("local.get {l}"));
+            return;
+        }
+        match self.pick(10) {
+            0 => {
+                let l = self.local();
+                self.emit(format!("local.get {l}"));
+            }
+            1 => {
+                self.addr(depth + 1);
+                let k = self.pick(64);
+                self.emit(format!("i32.const {k}"));
+                self.emit("i32.add");
+            }
+            2 => {
+                self.addr(depth + 1);
+                let l = self.local();
+                self.emit(format!("local.get {l}"));
+                self.emit("i32.add");
+            }
+            3 => {
+                let l = self.local();
+                self.emit(format!("local.get {l}"));
+                let k = self.pick(4);
+                self.emit(format!("i32.const {k}"));
+                self.emit("i32.shl");
+                self.addr(depth + 1);
+                self.emit("i32.add");
+            }
+            4 => {
+                let k = self.pick(64);
+                self.emit(format!("i32.const {k}"));
+                self.addr(depth + 1);
+                self.emit("i32.add");
+            }
+            5 => {
+                // Suma guardada tambien en una local (que se lee al final) y otra suma encima.
+                self.addr(depth + 1);
+                let (l, t) = (self.local(), self.local());
+                self.emit(format!("local.get {l}"));
+                self.emit("i32.add");
+                self.emit(format!("local.tee {t}"));
+                let k = self.pick(64);
+                self.emit(format!("i32.const {k}"));
+                self.emit("i32.add");
+            }
+            6 => {
+                let l = self.local();
+                self.emit(format!("local.get {l}"));
+                self.addr(depth + 1);
+                let (k, t) = (self.pick(64), self.local());
+                self.emit(format!("i32.const {k}"));
+                self.emit("i32.add");
+                self.emit(format!("local.tee {t}"));
+                self.emit("i32.add");
+            }
+            7 => {
+                // La direccion sale de un bloque del que se puede salir antes con otro valor: la
+                // suma que sigue no puede fundirse con lo de dentro.
+                self.emit("block (result i32)");
+                self.labels.push(false);
+                let k = self.pick(64);
+                self.emit(format!("i32.const {k}"));
+                let c = self.local();
+                self.emit(format!("local.get {c}"));
+                self.emit("br_if 0");
+                self.emit("drop");
+                self.addr(depth + 1);
+                self.labels.pop();
+                self.emit("end");
+                if self.pick(2) == 0 {
+                    let k = self.pick(64);
+                    self.emit(format!("i32.const {k}"));
+                } else {
+                    let l = self.local();
+                    self.emit(format!("local.get {l}"));
+                }
+                self.emit("i32.add");
+            }
+            8 => {
+                // `b + (tabla[k << s1 + C] << s2)`: un indice leido de una tabla de i32, a veces al
+                // final de un bloque del que se puede salir antes con otro valor.
+                let (b, k, sh1, c, sh2) = (self.local(), self.local(), self.pick(3), self.pick(32), self.pick(3));
+                self.emit(format!("local.get {b}"));
+                let wrap = self.pick(2) == 0;
+                if wrap {
+                    self.emit("block (result i32)");
+                    let (v, c) = (self.pick(8), self.local());
+                    self.emit(format!("i32.const {v}"));
+                    self.emit(format!("local.get {c}"));
+                    self.emit("br_if 0");
+                    self.emit("drop");
+                }
+                self.emit(format!("local.get {k}"));
+                self.emit(format!("i32.const {sh1}"));
+                self.emit("i32.shl");
+                self.emit(format!("i32.const {c}"));
+                self.emit("i32.add");
+                self.emit("i32.load");
+                if wrap {
+                    self.emit("end");
+                }
+                self.emit(format!("i32.const {sh2}"));
+                self.emit("i32.shl");
+                self.emit("i32.add");
+            }
+            _ => self.expr(depth + 1),
+        }
+    }
+
+    /// `block; br_if 0 (c); <cuerpo>; end`: lo emitido en el cuerpo puede no ejecutarse.
+    fn skippable(&mut self, body: impl FnOnce(&mut Self)) {
+        let c = self.local();
+        self.emit("block");
+        self.emit(format!("local.get {c}"));
+        self.emit("br_if 0");
+        body(self);
+        self.emit("end");
+    }
+
+    fn load(&mut self, depth: u32) {
+        self.addr(depth + 1);
+        let off = if self.pick(3) == 0 { self.pick(40) } else { 0 };
+        let op = ["i32.load", "i32.load8_s", "i32.load8_u", "i32.load16_s", "i32.load16_u", "f32.load"][self.pick(6) as usize];
+        self.emit(format!("{op} offset={off}"));
+        if op == "f32.load" {
+            self.emit("i32.reinterpret_f32");
+        }
+    }
+
+    /// Una expresion que deja un i32 en la pila.
+    fn expr(&mut self, depth: u32) {
+        let leaf = depth > 4;
+        match if leaf { self.pick(3) } else { self.pick(12) } {
+            0 => {
+                let l = self.local();
+                self.emit(format!("local.get {l}"));
+            }
+            1 => {
+                let k = self.konst();
+                self.emit(format!("i32.const {k}"));
+            }
+            2 if !leaf => self.load(depth),
+            2 => {
+                let l = self.local();
+                self.emit(format!("local.get {l}"));
+            }
+            3..=5 => {
+                self.expr(depth + 1);
+                self.expr(depth + 1);
+                const B: [&str; 20] = [
+                    "add", "add", "add", "sub", "mul", "and", "or", "xor", "xor", "shl", "shr_s", "shr_s", "shr_u", "eq", "ne", "lt_s", "lt_u", "gt_s", "le_u",
+                    "ge_s",
+                ];
+                let op = B[self.pick(B.len() as u64) as usize];
+                self.emit(format!("i32.{op}"));
+            }
+            6 => {
+                self.expr(depth + 1);
+                let l = self.local();
+                self.emit(format!("local.tee {l}"));
+            }
+            7 => {
+                // Valor absoluto con el signo en una local: `s = x >> k; (x + s) ^ s`.
+                let (x, s) = (self.local(), self.local());
+                let k = [31, 31, 30, 1][self.pick(4) as usize];
+                let sign = |g: &mut Self| {
+                    g.emit(format!("local.get {x}"));
+                    g.emit(format!("i32.const {k}"));
+                    g.emit("i32.shr_s");
+                    g.emit(format!("local.set {s}"));
+                };
+                if self.pick(2) == 0 {
+                    self.skippable(sign)
+                } else {
+                    sign(self)
+                }
+                let (a, b) = if self.pick(2) == 0 { (x, s) } else { (s, x) };
+                self.emit(format!("local.get {a}"));
+                self.emit(format!("local.get {b}"));
+                self.emit("i32.add");
+                self.emit(format!("local.get {s}"));
+                self.emit("i32.xor");
+            }
+            8 => {
+                // `block (result i32)` con una salida temprana que lleva otro valor.
+                self.emit("block (result i32)");
+                self.labels.push(false);
+                self.expr(depth + 1);
+                self.expr(depth + 1);
+                self.emit("br_if 0");
+                self.emit("drop");
+                self.expr(depth + 1);
+                self.labels.pop();
+                self.emit("end");
+            }
+            9 => {
+                self.expr(depth + 1);
+                self.emit("if (result i32)");
+                self.labels.push(false);
+                self.expr(depth + 1);
+                self.emit("else");
+                self.expr(depth + 1);
+                self.labels.pop();
+                self.emit("end");
+            }
+            10 => {
+                self.expr(depth + 1);
+                self.expr(depth + 1);
+                self.expr(depth + 1);
+                self.emit("select");
+            }
+            _ => {
+                // `x = p; x + C` (copia y suma).
+                let (x, p) = (self.local(), self.local());
+                if self.pick(2) == 0 {
+                    self.skippable(|g| {
+                        g.emit(format!("local.get {p}"));
+                        g.emit(format!("local.set {x}"));
+                    });
+                    self.emit(format!("local.get {x}"));
+                } else {
+                    self.emit(format!("local.get {p}"));
+                    self.emit(format!("local.tee {x}"));
+                }
+                let k = self.konst();
+                self.emit(format!("i32.const {k}"));
+                self.emit("i32.add");
+            }
+        }
+    }
+
+    /// Una sentencia: no deja nada en la pila.
+    fn stmt(&mut self, depth: u32) {
+        match self.pick(if depth > 2 { 4 } else { 8 }) {
+            0 | 1 => {
+                self.expr(0);
+                if self.pick(3) != 0 {
+                    // Casi siempre pequeno, para que las direcciones caigan dentro de la memoria.
+                    self.emit("i32.const 1023");
+                    self.emit("i32.and");
+                }
+                let l = self.local();
+                self.emit(format!("local.set {l}"));
+            }
+            2 => {
+                self.addr(0);
+                self.expr(0);
+                let op = ["i32.store", "i32.store8", "i32.store16"][self.pick(3) as usize];
+                let off = if self.pick(3) == 0 { self.pick(40) } else { 0 };
+                self.emit(format!("{op} offset={off}"));
+            }
+            3 if self.labels.contains(&true) => {
+                // Carga a una local y salto sobre otra (o la misma).
+                self.load(0);
+                let l = self.local();
+                self.emit(format!("local.set {l}"));
+                let c = self.local();
+                self.emit(format!("local.get {c}"));
+                if self.pick(2) == 0 {
+                    self.emit("i32.eqz");
+                }
+                let t = self.target();
+                self.emit(format!("br_if {t}"));
+            }
+            3 => {
+                self.expr(0);
+                self.emit("drop");
+            }
+            4 | 5 => {
+                self.emit("block");
+                self.labels.push(true);
+                for _ in 0..1 + self.pick(4) {
+                    self.stmt(depth + 1);
+                }
+                self.labels.pop();
+                self.emit("end");
+            }
+            6 if self.loops < 3 => {
+                // Bucle de 1 a 4 vueltas con su propio contador.
+                let c = format!("$c{}", self.loops);
+                let n = 1 + self.pick(4);
+                self.emit("i32.const 0");
+                self.emit(format!("local.set {c}"));
+                self.emit("loop");
+                self.loops += 1;
+                self.labels.push(false);
+                for _ in 0..1 + self.pick(3) {
+                    self.stmt(depth + 1);
+                }
+                self.labels.pop();
+                self.loops -= 1;
+                self.emit(format!("local.get {c}"));
+                self.emit("i32.const 1");
+                self.emit("i32.add");
+                self.emit(format!("local.tee {c}"));
+                self.emit(format!("i32.const {n}"));
+                let cmp = ["i32.lt_u", "i32.lt_s", "i32.ne"][self.pick(3) as usize];
+                self.emit(cmp);
+                self.emit("br_if 0");
+                self.emit("end");
+            }
+            _ => {
+                self.expr(0);
+                if self.labels.contains(&true) {
+                    let t = self.target();
+                    self.emit(format!("br_if {t}"));
+                } else {
+                    self.emit("drop");
+                }
+            }
+        }
+    }
+
+    /// Profundidad de un bloque abierto al que se puede saltar.
+    fn target(&mut self) -> usize {
+        let ok: Vec<usize> = self.labels.iter().rev().enumerate().filter(|(_, b)| **b).map(|(i, _)| i).collect();
+        ok[self.pick(ok.len() as u64) as usize]
+    }
+
+    /// Un modulo con una funcion `f` y otra `m` que resume la memoria. Devuelve el texto con y sin
+    /// barreras entre instrucciones.
+    fn module(&mut self) -> (String, String) {
+        self.out.clear();
+        for _ in 0..2 + self.pick(6) {
+            self.stmt(0);
+        }
+        // Resultado: todas las locales mezcladas.
+        self.emit("local.get $p0");
+        for l in &FUZZ_LOCALS[1..] {
+            self.emit(format!("local.get {l}"));
+            self.emit("i32.const 31");
+            self.emit("i32.mul");
+            self.emit("i32.xor");
+        }
+        let head = r#"(module (memory 1)
+            (data (i32.const 0) "\01\02\03\04\fe\ff\ff\7f\00\00\00\80\10\00\00\00\ff\00\80\00\05\00\00\00")
+            (data (i32.const 64) "\9c\ff\ff\ff\08\00\00\00\aa\55\00\00\00\00\00\00\20\00\00\00")
+            (func (export "m") (result i32) (local $i i32) (local $h i32)
+              (loop $l
+                (local.set $h (i32.add (i32.mul (local.get $h) (i32.const 31)) (i32.load (local.get $i))))
+                (local.set $i (i32.add (local.get $i) (i32.const 4)))
+                (br_if $l (i32.lt_u (local.get $i) (i32.const 1280))))
+              (local.get $h))
+            (func (export "f") (param $p0 i32) (param $p1 i32) (param $p2 i32) (result i32)
+              (local $l0 i32) (local $l1 i32) (local $l2 i32) (local $l3 i32) (local $c0 i32) (local $c1 i32) (local $c2 i32)
+"#;
+        let fused = format!("{head}{}))", self.out.join("\n"));
+        let plain = format!("{head}{}))", self.out.iter().map(|s| format!("{s}\nblock\nend")).collect::<Vec<_>>().join("\n"));
+        (fused, plain)
+    }
+}
+
+/// Unos 500 modulos al azar (semilla fija): con fusiones y con barreras entre instrucciones dan el
+/// mismo resultado, la misma trampa y la misma memoria.
+#[test]
+fn random_functions_agree_with_and_without_fusions() {
+    let mut g = Gen { seed: 0x5eed_0ff5e, out: Vec::new(), labels: Vec::new(), loops: 0 };
+    let args: [[i32; 3]; 5] = [[0, 4, 8], [3, 64, 1], [-5, 17, 2], [100, 0, -1], [0x4000_0001, 6, -0x4000_0003]];
+    let mut ran = 0;
+    for n in 0..500 {
+        let (fused, plain) = g.module();
+        let run = |text: &str| {
+            let mut s = Store::new();
+            let mut h = TestHost { limit: Some(50), ..TestHost::default() };
+            let Ok(cm) = rsm_wasm::compile(&wasm(text)) else { panic!("no compila:\n{text}") };
+            let i = s.instantiate(&cm, &[], &mut h).expect("instancia");
+            let mut r = Vec::new();
+            for a in args {
+                let v = s.call(func(&s, i, "f"), &a.map(Val::I32), &mut h);
+                let m = s.call(func(&s, i, "m"), &[], &mut h);
+                r.push((v, m));
+            }
+            r
+        };
+        let (a, b) = (run(&fused), run(&plain));
+        assert_eq!(a, b, "modulo {n}:\n{fused}");
+        ran += a.iter().filter(|(v, _)| v.is_ok()).count();
+    }
+    // Que no sea todo trampas.
+    assert!(ran > 800, "solo {ran} llamadas sin trampa");
 }
