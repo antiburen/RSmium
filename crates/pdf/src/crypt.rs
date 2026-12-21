@@ -137,6 +137,16 @@ impl Handler {
 
     /// Descifra un stream; `filter` es el filtro de cifrado propio del stream (`/Crypt` con
     /// `/Name`), si lo tiene. Solo se admite `Identity` como filtro propio distinto del general.
+    /// Bytes cifrados por paso que cuesta [`Handler::decrypt_stream`] (medido: RC4 de 1,7 a 4 ns por
+    /// byte; AES por debajo de 1; `Identity` es una copia).
+    pub fn stream_bytes_per_step(&self, filter: Option<&[u8]>) -> u64 {
+        match (filter, self.streams) {
+            (Some(b"Identity"), _) | (_, Method::Identity) => 16,
+            (_, Method::Rc4) => 4,
+            (_, Method::Aes128 | Method::Aes256) => 8,
+        }
+    }
+
     pub fn decrypt_stream(&self, id: Ref, data: &[u8], filter: Option<&[u8]>) -> Result<Vec<u8>, Error> {
         match filter {
             Some(b"Identity") => Ok(data.to_vec()),

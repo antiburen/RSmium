@@ -5,6 +5,7 @@ Budget:: fn for_document(limits: &Limits) -> Budget
 Budget:: fn for_page(limits: &Limits) -> Budget
 Budget:: fn new(limits: &Limits, max_steps: u64) -> Budget
 Budget:: fn steps(&mut self, n: u64) -> Result<(), Error>
+Budget:: fn steps_left(&self) -> u64
 Budget:: fn steps_total(&self) -> u64
 CffInfo:: fn glyph(&self, name: &[u8]) -> Option<u16>
 ColorSpace:: fn default_decode(&self, bpc: u32) -> Vec<f64>
@@ -51,6 +52,7 @@ Handler:: fn decrypt_stream(&self, id: Ref, data: &[u8], filter: Option<&[u8]>) 
 Handler:: fn decrypt_string(&self, id: Ref, data: &[u8]) -> Result<Vec<u8>, Error>
 Handler:: fn encrypt_metadata(&self) -> bool
 Handler:: fn new(enc: &Dict, id0: &[u8], password: &[u8]) -> Result<Handler, Error>
+Handler:: fn stream_bytes_per_step(&self, filter: Option<&[u8]>) -> u64
 Lexer:: fn data(&self) -> &'a [u8]
 Lexer:: fn new(data: &'a [u8], limits: &Limits) -> Lexer<'a>
 Lexer:: fn next_token(&mut self) -> Result<Option<(usize, Token<'a>)>, Error>
@@ -114,7 +116,6 @@ document: Page.id: Option<Ref>
 document: Page.media_box: [f64; 4]
 document: Page.resources: Option<Rc<Object>>,
 document: Page.rotate: i32
-document: const DECRYPT_BYTES_PER_STEP: u64
 document: const MAX_COPIED_KEYS: usize
 document: const MAX_STREAM_CACHE: usize
 document: struct Document

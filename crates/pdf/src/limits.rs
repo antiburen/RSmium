@@ -135,6 +135,11 @@ impl Budget {
     pub fn steps_total(&self) -> u64 {
         self.steps
     }
+
+    /// Pasos que quedan antes de cortar.
+    pub fn steps_left(&self) -> u64 {
+        self.max_steps.saturating_sub(self.steps)
+    }
 }
 
 #[cfg(test)]

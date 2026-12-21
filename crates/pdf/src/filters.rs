@@ -134,7 +134,11 @@ const FLATE_PIECE: usize = 16 << 10;
 fn flate(data: &[u8], max: usize, format: rsm_codec::Format, budget: &mut Budget) -> Result<Vec<u8>, Error> {
     use rsm_codec::{Decoder, Error as CE};
     let mut out = Vec::new();
-    let mut d = Decoder::new(format, max);
+    // La salida no puede pasar de lo que el presupuesto deja cobrar: un trozo de Brotli de pocos
+    // bytes puede pedir megas (copias de hasta 16 MB) y se cobra al volver de `feed`.
+    let affordable = budget.steps_left().saturating_add(1).saturating_mul(OUTPUT_BYTES_PER_STEP);
+    let cap = (max as u64).min(affordable) as usize;
+    let mut d = Decoder::new(format, cap);
     let (mut charged_out, mut charged_work) = (0u64, 0u64);
     let mut charge = |d: &Decoder, out: &Vec<u8>, budget: &mut Budget| -> Result<(), Error> {
         let (o, w) = (out.len() as u64, d.table_work());
@@ -163,6 +167,8 @@ fn flate(data: &[u8], max: usize, format: rsm_codec::Format, budget: &mut Budget
     }
     match r {
         Ok(()) => Ok(out),
+        // Por el presupuesto: el error es el suyo.
+        Err(CE::OutputLimit) if cap < max => budget.steps(budget.steps_left() + 1).and(Err(Error::Limit("trabajo"))),
         Err(CE::OutputLimit) => Err(Error::Limit("tamano de un stream decodificado")),
         // Suma de comprobacion mala, datos danados o cortados: lo decodificado hasta ahi vale.
         Err(_) => Ok(out),
@@ -666,12 +672,99 @@ mod tests {
         b.finish()
     }
 
+    /// Brotli de `k` meta-bloques de un byte con 256 tipos de bloque de literales y 256 arboles:
+    /// mapa de contexto de 16384 entradas (leidas con 0 bits) y, si `imtf`, move-to-front inverso
+    /// de indices 255. Todos los arboles son de un simbolo: ninguna tabla que construir.
+    fn brotli_context_maps(k: usize, imtf: bool) -> Vec<u8> {
+        let mut b = Bw { out: Vec::new(), acc: 0, n: 0 };
+        b.put(0, 1);
+        for _ in 0..k {
+            // No ultimo, MLEN 1, comprimido; NBLTYPESL 256 con arboles de tipos y cuentas de un
+            // simbolo; un tipo de insercion y de distancia; NPOSTFIX y NDIRECT 0; 256 modos.
+            b.put(0, 20);
+            for (v, n) in [(1, 1), (7, 3), (127, 7), (1, 2), (0, 2), (0, 9), (1, 2), (0, 2), (0, 5), (0, 2), (0, 1), (0, 1), (0, 6)] {
+                b.put(v, n);
+            }
+            b.put(0, 512);
+            // NTREESL 256: mapa sin RLE con un arbol de un simbolo (255) e IMTF; NTREESD 1.
+            for (v, n) in [(1, 1), (7, 3), (127, 7), (0, 1), (1, 2), (0, 2), (255, 8), (imtf as u64, 1), (0, 1)] {
+                b.put(v, n);
+            }
+            for _ in 0..256 {
+                b.put(1, 2);
+                b.put(0, 2);
+                b.put(65, 8);
+            }
+            // Insercion 1 y copia 2 con la ultima distancia; distancias.
+            for (v, n) in [(1, 2), (0, 2), (8, 10), (1, 2), (0, 2), (0, 6)] {
+                b.put(v, n);
+            }
+        }
+        b.put(3, 2);
+        b.finish()
+    }
+
+    #[test]
+    fn brotli_context_maps_are_charged() {
+        // Unos 460 bytes por meta-bloque que dan un byte pero leen 256 modos y 16384 entradas de
+        // mapa (antes ~9000 ns por paso). Cobrado: 65 por tipo de bloque, uno por entrada y, con
+        // IMTF, otra por entrada y 1/64 de lo que mueve (255).
+        let mut steps = [0u64; 2];
+        for imtf in [false, true] {
+            let br = brotli_context_maps(100, imtf);
+            assert_eq!(rsm_codec::brotli_decompress(&br, 1 << 20).unwrap(), b"A".repeat(100));
+            assert!(br.len() < 100 * 470);
+            steps[imtf as usize] = charged(&br, &[b"BrotliDecode"]);
+        }
+        assert!(steps[0] >= 100 * (256 * 65 + 16384) / TABLE_WORK_PER_STEP, "{steps:?}");
+        assert!(steps[1] - steps[0] >= 100 * (16384 + 16384 * 255 / 64) / TABLE_WORK_PER_STEP, "{steps:?}");
+    }
+
+    #[test]
+    fn output_stops_at_what_the_budget_can_pay() {
+        // Un trozo de entrada de 1 KB infla 1 MB; con 1000 pasos libres no se llega a inflar mas
+        // de lo que se puede cobrar (antes se cobraban los 262.144 pasos del trozo entero).
+        let bomb = rsm_codec::deflate::zlib_compress(&vec![0u8; 1 << 20]);
+        assert!(bomb.len() < FLATE_PIECE);
+        let l = Limits::default();
+        let mut budget = Budget::new(&l, 1000);
+        let chain = vec![(b"FlateDecode".to_vec(), Dict::default())];
+        assert_eq!(decode(&bomb, &chain, &l, &mut budget).unwrap_err(), Error::Limit("trabajo del documento"));
+        // Como mucho el doble: lo que se podia pagar y lo que se cobra al cortar.
+        assert!(budget.steps_total() <= 2002, "{}", budget.steps_total());
+        // Con presupuesto, el limite del stream sigue siendo el suyo.
+        let small = Limits { max_stream_bytes: 1000, ..Limits::default() };
+        let mut budget = Budget::new(&small, 1 << 30);
+        assert_eq!(decode(&bomb, &chain, &small, &mut budget).unwrap_err(), Error::Limit("tamano de un stream decodificado"));
+    }
+
     #[test]
     fn huffman_tables_are_charged_even_without_output() {
         // Cada bloque dinamico vacio construye unas 1700 entradas de tablas: 2 por paso.
         let z = empty_dynamic_blocks(1000);
         assert_eq!(run(&z, "<< /Filter /FlateDecode >>").unwrap(), b"");
         assert!(charged(&z, &[b"FlateDecode"]) >= 1000 * 1600 / 2);
+        // Bloques guardados vacios (5 bytes, sin tablas ni salida): su cabecera, 16 unidades.
+        let mut z = vec![0x78, 0x01];
+        for _ in 0..100_000 {
+            z.extend([0, 0, 0, 0xff, 0xff]);
+        }
+        z.extend([1, 0, 0, 0xff, 0xff, 0, 0, 0, 1]);
+        assert_eq!(run(&z, "<< /Filter /FlateDecode >>").unwrap(), b"");
+        assert!(charged(&z, &[b"FlateDecode"]) >= 100_000 * 16 / TABLE_WORK_PER_STEP);
+        // Meta-bloques de metadatos vacios de Brotli (un byte cada uno): lo mismo.
+        let mut b = Bw { out: Vec::new(), acc: 0, n: 0 };
+        b.put(0, 1);
+        for _ in 0..100_000 {
+            // No ultimo, MNIBBLES 0 (metadatos), reservado, MSKIPBYTES 0 y relleno.
+            b.put(0b0110, 4);
+            b.put(0, 2);
+            b.put(0, 8 - (b.n % 8));
+        }
+        b.put(3, 2);
+        let br = b.finish();
+        assert_eq!(rsm_codec::brotli_decompress(&br, 1 << 20).unwrap(), b"");
+        assert!(charged(&br, &[b"BrotliDecode"]) >= 100_000 * 16 / TABLE_WORK_PER_STEP);
         // Brotli: 256 arboles de 256 simbolos (512 entradas cada uno) en 650 bytes.
         let br = brotli_many_trees();
         assert!(br.len() < 700);

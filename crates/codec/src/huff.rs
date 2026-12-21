@@ -10,12 +10,17 @@ thread_local! {
     static TABLE_WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// Trabajo fijo de leer la cabecera de un bloque o meta-bloque, o un codigo de prefijo aunque
+/// no haya tabla que construir.
+pub(crate) const HEADER_WORK: usize = 16;
+
 /// Trabajo acumulado de construir tablas en este hilo (ver [`crate::Decoder::table_work`]).
 pub(crate) fn table_work() -> u64 {
     TABLE_WORK.with(std::cell::Cell::get)
 }
 
-fn add_work(n: usize) {
+/// Anota trabajo de cabeceras y tablas que no pasa por [`Huff::build`].
+pub(crate) fn add_work(n: usize) {
     TABLE_WORK.with(|w| w.set(w.get().wrapping_add(n as u64)));
 }
 const INVALID: u32 = 0xff;

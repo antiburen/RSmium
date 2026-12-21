@@ -422,9 +422,35 @@ fn the_stream_cache_is_emptied_between_pages() {
 }
 
 #[test]
+fn a_page_does_not_start_with_streams_cached_outside_it() {
+    // Una tabla de Indexed leida fuera de una pagina (con la API publica) no le sale gratis a la
+    // pagina siguiente: la pintura empieza con la cache de streams vacia.
+    let big = 4 << 20;
+    let table: Vec<u8> = (0..768).map(|i| i as u8).collect();
+    let res = "/ColorSpace << /C [/Indexed /DeviceRGB 255 10 0 R] >>";
+    let pdf = doc_with(b"/C cs 3 sc 0 0 1 1 re f", res, &[], &[(10, "/Filter /ASCIIHexDecode".into(), hex_blanks(big, &table))]);
+    let doc = Document::open(pdf, Limits::default()).unwrap();
+    let page = doc.pages().unwrap().remove(0);
+    let alone = doc.render(&page, 1.0, &NoFonts);
+    assert!(alone.error.is_none(), "{:?}", alone.error);
+    let cs = rsm_pdf::Object::Array(vec![
+        rsm_pdf::Object::Name(b"Indexed".to_vec()),
+        rsm_pdf::Object::Name(b"DeviceRGB".to_vec()),
+        rsm_pdf::Object::Int(255),
+        rsm_pdf::Object::Ref(rsm_pdf::Ref { num: 10, generation: 0 }),
+    ]);
+    rsm_pdf::color::ColorSpace::parse(&doc, &cs, None).unwrap();
+    let after = doc.render(&page, 1.0, &NoFonts);
+    assert!(after.error.is_none(), "{:?}", after.error);
+    // Lo mismo salvo los objetos ya leidos (que guarda el documento): el stream se cobra entero.
+    assert!(after.work.0 >= big as u64 / 3 && after.work.0 + 1000 >= alone.work.0, "{:?} {:?}", alone.work, after.work);
+}
+
+#[test]
 fn decryption_is_charged() {
     use common::enc::{Enc, ID0, Kind, hex};
-    // Un formulario de 4 MB sin filtro: cifrado cuesta ademas un paso por cada 8 bytes.
+    // Un formulario de 4 MB sin filtro: cifrado cuesta ademas un paso por cada 4 bytes con RC4 y
+    // por cada 8 con AES.
     let big = 4 << 20;
     let render_with = |enc: Option<&Enc>| {
         let data = |num: u32, d: &[u8]| enc.map_or(d.to_vec(), |e| e.data(num, d));
@@ -446,9 +472,9 @@ fn decryption_is_charged() {
         r.work.0
     };
     let plain = render_with(None);
-    for kind in [Kind::Rc4R3, Kind::Aes128R4] {
+    for (kind, per) in [(Kind::Rc4R3, 4), (Kind::Aes128R4, 8)] {
         let e = Enc::new(kind, b"", b"propietario");
         let enc = render_with(Some(&e));
-        assert!(enc >= plain + big as u64 / 8, "{plain} {enc}");
+        assert!(enc >= plain + big as u64 / per, "{plain} {enc}");
     }
 }

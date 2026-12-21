@@ -55,9 +55,6 @@ pub struct Document {
     stream_bytes_cached: Cell<usize>,
 }
 
-/// Bytes cifrados por paso al descifrar un stream (medido: RC4 unos 1,7 ns por byte, AES menos).
-pub const DECRYPT_BYTES_PER_STEP: u64 = 8;
-
 /// Bytes decodificados de streams que se guardan mientras se pinta una pagina.
 pub const MAX_STREAM_CACHE: usize = 32 << 20;
 
@@ -685,7 +682,7 @@ impl Document {
         let data = match (&self.crypt, s.id) {
             (Some(c), Some(id)) if !self.skip_decrypt(&d) => {
                 let own = chain.iter().find(|(n, _)| n == b"Crypt").map(|(_, p)| p.name("Name").unwrap_or(b"Identity").to_vec());
-                self.budget.borrow_mut().steps(1 + raw.len() as u64 / DECRYPT_BYTES_PER_STEP)?;
+                self.budget.borrow_mut().steps(1 + raw.len() as u64 / c.stream_bytes_per_step(own.as_deref()))?;
                 decrypted = c.decrypt_stream(id, raw, own.as_deref())?;
                 &decrypted[..]
             }
