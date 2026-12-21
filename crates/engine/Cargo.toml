@@ -29,6 +29,8 @@ rsm-webgl-gpu.workspace = true
 # Cache Storage del navegador en el proceso para web-platform-tests (tests/wpt.rs).
 rsm-cache.workspace = true
 rsm-idb.workspace = true
+# El presupuesto de los scripts de las pruebas cuenta el tiempo de CPU del hilo.
+rsm-sys.workspace = true
 
 [lints]
 workspace = true

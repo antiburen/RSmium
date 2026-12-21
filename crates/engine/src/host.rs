@@ -699,6 +699,8 @@ pub struct ScriptOptions {
     pub heap_bytes: usize,
     /// Tiempo maximo de una tarea; al superarlo el script se corta.
     pub task_time: std::time::Duration,
+    /// Reloj con el que se mide `task_time` (ver `rsm_webapi::WindowOptions::budget_clock`).
+    pub budget_clock: Option<rsm_js::BudgetClock>,
     /// Milisegundos desde 1970 (UTC) al empezar la navegacion.
     pub time_origin_ms: f64,
     /// Cambios de hora de la zona del usuario, por orden. Vacia: UTC.

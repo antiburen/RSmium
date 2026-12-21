@@ -397,6 +397,7 @@ frames: fn receive(cx: &Cx, rt: &mut Runtime, source: WindowRef, origin: &str, i
 frames: struct FrameState
 global: WindowOptions.base_url: Option<String>
 global: WindowOptions.budget: crate::PageBudget
+global: WindowOptions.budget_clock: Option<rsm_js::BudgetClock>
 global: WindowOptions.canvas_noise: bool
 global: WindowOptions.charset: String
 global: WindowOptions.content_type: String

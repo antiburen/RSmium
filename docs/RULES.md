@@ -50,6 +50,12 @@ Chromium is a reference for architecture and behavior, never a dependency.
    files it touches and why; anything outside that list is discarded on merge. A lost file is
    recovered from the repository, not rewritten from memory. `cargo x vigilar-alcance` flags it on the diff.
 
+11. **Each piece is exhausted before adding technology.** Every component must be state of the art and perform
+   spectacularly with the techniques it already has. Only when measurements show it has nothing more to give is new
+   technology added on top (a JIT for JavaScript or WebAssembly, a compiler, hardware acceleration, an extra security
+   mechanism...). This applies equally to performance, security, memory and anything else: a proposal to add such a
+   layer comes with the numbers showing the current piece is exhausted.
+
 ## Working
 - Architecture and dependencies between crates: `docs/ARCHITECTURE.md`.
 - Workflow at scale (crate sheets, `cargo x comprobar`, `cargo x probar afectado`, status per area):

@@ -223,6 +223,7 @@ impl Script {
             languages: o.languages.clone(),
             limits: rsm_js::Limits { heap_bytes: o.heap_bytes, ..rsm_js::Limits::default() },
             task_time_limit: o.task_time,
+            budget_clock: o.budget_clock,
             csp,
             cookies_allowed: o.cookies_allowed,
             time_origin: o.time_origin_ms,

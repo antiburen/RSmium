@@ -11,6 +11,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+/// Reloj del presupuesto de tiempo de un script (ver [`Runtime::set_budget_clock`]): lo lee el
+/// anfitrion (p. ej. el tiempo de CPU del hilo); `None` si no puede, y entonces manda el de pared.
+pub type BudgetClock = fn() -> Option<Duration>;
+
 /// Resultado de una funcion del anfitrion: `Err` lleva el valor JS lanzado.
 pub type HostResult = Result<Value, Value>;
 
@@ -396,6 +400,7 @@ impl Runtime {
             self.ticks = TICKS;
             self.stop = None;
             self.deadline = self.budget.map(|d| Instant::now() + d);
+            self.budget_start = self.budget_clock.filter(|_| self.budget.is_some()).and_then(|clock| clock());
             self.drain_roots();
             // Si el script anterior agoto la memoria, se recolecta y se concede un
             // margen para que el anfitrion (o la pagina) pueda soltar datos.
@@ -1582,6 +1587,13 @@ impl Runtime {
     /// o vaciado de microtareas). `None` lo desactiva.
     pub fn set_time_budget(&mut self, budget: Option<Duration>) {
         self.budget = budget;
+    }
+    /// Mide el presupuesto de tiempo con `clock` (p. ej. el tiempo de CPU del hilo, que el
+    /// anfitrion sabe leer) en vez del reloj de pared: lo que el hilo pasa esperando (sin turno
+    /// en un equipo cargado, o a una respuesta sincrona del anfitrion) no cuenta. Siempre se
+    /// llama desde el hilo del runtime. Si `clock` no da lectura, se usa el reloj de pared.
+    pub fn set_budget_clock(&mut self, clock: BudgetClock) {
+        self.budget_clock = Some(clock);
     }
     /// Fija la zona horaria local de `Date` como desplazamiento en minutos al
     /// este de UTC (sin horario de verano). Por defecto, UTC.

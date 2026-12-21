@@ -1038,6 +1038,8 @@ impl PageEngine for Engine {
                         budget: budget(tab),
                         heap_bytes: JS_HEAP,
                         task_time: JS_TASK_TIME,
+                        // Regla 9: el presupuesto de una tarea cuenta CPU del hilo, no reloj de pared.
+                        budget_clock: Some(|| rsm_sys::process::current_thread_cpu_time().ok()),
                         time_origin_ms: c.time_origin_ms as f64,
                         time_zone: self.environment.time_zone.iter().map(|c| e::TimeChange { from_ms: c.0, offset_min: c.1 }).collect(),
                     })
