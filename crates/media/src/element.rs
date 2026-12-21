@@ -485,9 +485,11 @@ impl Element {
 
     // --- Reproduccion ---
 
-    /// Sin gesto del usuario solo se puede reproducir en silencio.
+    /// Sin gesto del usuario solo se puede reproducir silenciado, como en Chrome: `muted` o
+    /// volumen 0. Un video sin pista de audio no cuenta como silenciado (Chrome tampoco lo deja
+    /// empezar solo si no esta `muted`).
     fn allowed(&self, activated: bool) -> bool {
-        activated || self.silent()
+        activated || self.muted || self.volume == 0.0
     }
 
     /// `play()`. `promise` identifica la promesa, si la pidio un script.
@@ -618,7 +620,7 @@ impl Element {
         self.fire("volumechange");
         self.command(Command::Volume(self.volume, self.muted));
         // Lo que empezo en silencio sin gesto no puede ponerse a sonar solo.
-        if self.by_itself && !activated && !self.silent() {
+        if self.by_itself && !self.allowed(activated) {
             self.halt(clock);
         }
     }
@@ -885,6 +887,20 @@ mod tests {
         assert!(e.paused);
         e.play(&m, Some(2), true, Some(0));
         assert_eq!(log(&mut e), ["play", "playing", "si[2]"]);
+        // Sin pista de audio pero sin silenciar, tampoco (como Chrome).
+        let mut e = Element::default();
+        e.load(&m, None);
+        e.update(Update::Metadata { duration: 10 * TICKS, width: 640, height: 360, has_audio: false, has_video: true, seekable: true }, &m, false, None);
+        e.update(Update::Ready(4), &m, false, None);
+        e.take();
+        e.play(&m, Some(5), false, Some(0));
+        assert_eq!(log(&mut e), ["no[5]:NotAllowedError"]);
+        // Con volumen 0 si, y al subirlo sin gesto se para.
+        e.set_volume(0.0, false, false, None);
+        e.play(&m, Some(6), false, Some(0));
+        assert_eq!(log(&mut e), ["volumechange", "play", "playing", "si[6]"]);
+        e.set_volume(1.0, false, false, Some(TICKS));
+        assert_eq!(log(&mut e), ["volumechange", "timeupdate", "pause"]);
         // En silencio, sin gesto; y al quitar el silencio sin gesto, se para.
         let mut e = loaded(&m);
         e.set_volume(1.0, true, false, None);
@@ -914,6 +930,12 @@ mod tests {
         m.autoplay = true;
         let e = loaded(&m);
         assert!(e.paused, "con sonido y sin gesto no empieza");
+        // Sin pista de audio pero sin `muted`, tampoco: Chrome no lo cuenta como silenciado.
+        let mut e = Element::default();
+        e.load(&m, None);
+        e.update(Update::Metadata { duration: 10 * TICKS, width: 640, height: 360, has_audio: false, has_video: true, seekable: true }, &m, false, None);
+        e.update(Update::Ready(4), &m, false, None);
+        assert!(e.paused, "sin audio y sin muted no empieza");
         let mut e = Element::default();
         e.load(&m, None);
         e.update(meta(), &m, true, None);
