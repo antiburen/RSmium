@@ -24,6 +24,21 @@ pub(crate) struct Analyser {
 }
 
 impl Analyser {
+    /// Bytes con un fftSize `n`: el anillo (siempre de `MAX_FFT_SIZE`, como Chrome: al subir
+    /// fftSize ya estan las muestras anteriores), las tablas de la FFT y el espectro.
+    pub(crate) fn bytes_for(n: usize) -> usize {
+        std::mem::size_of::<Analyser>() + MAX_FFT_SIZE * 4 + Fft::bytes_for(n) + n / 2 * (8 + 4)
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        Analyser::bytes_for(self.fft_size)
+    }
+
+    /// fftSize efectivo para un valor pedido.
+    pub(crate) fn size_for(fft_size: u32) -> usize {
+        (fft_size as usize).clamp(32, MAX_FFT_SIZE).next_power_of_two()
+    }
+
     pub(crate) fn new() -> Analyser {
         Analyser {
             fft_size: 2048,
@@ -40,7 +55,7 @@ impl Analyser {
     }
 
     pub(crate) fn configure(&mut self, fft_size: u32, min_db: f64, max_db: f64, smoothing: f64) {
-        let n = (fft_size as usize).clamp(32, MAX_FFT_SIZE).next_power_of_two();
+        let n = Analyser::size_for(fft_size);
         if n != self.fft_size {
             self.fft_size = n;
             self.fft = Fft::new(n);

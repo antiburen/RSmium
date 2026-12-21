@@ -1,12 +1,60 @@
 //! Buses de audio de un cuanto y reglas de mezcla de canales (subida y bajada) de la especificacion.
 
 use crate::QUANTUM;
+use std::cell::Cell;
 
-/// Bloque de `n` canales de `QUANTUM` muestras, contiguos.
+thread_local! {
+    /// Bytes que el cuanto en curso puede anadir a buses y lineas de retardo (lo fija
+    /// `Graph::render_quantum` con su margen; fuera de un calculo no hay tope).
+    static GROWTH: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+/// Pide `bytes` mas al margen del cuanto; sin margen no se crece (y eso suena a silencio).
+pub(crate) fn grow(bytes: usize) -> bool {
+    GROWTH.with(|g| {
+        let left = g.get();
+        let ok = left >= bytes;
+        if ok {
+            g.set(left - bytes);
+        }
+        ok
+    })
+}
+
+/// Margen que no gastan las lineas de retardo al crecer: queda para los buses (si no, unas
+/// lineas largas se lo comerian todo y el destino se quedaria sin canales).
+pub(crate) const BUS_RESERVE: usize = 8 << 20;
+
+/// Como `grow`, para bloques grandes: solo si despues quedan `BUS_RESERVE` bytes.
+pub(crate) fn grow_big(bytes: usize) -> bool {
+    GROWTH.with(|g| {
+        let left = g.get();
+        let ok = left >= bytes.saturating_add(BUS_RESERVE);
+        if ok {
+            g.set(left - bytes);
+        }
+        ok
+    })
+}
+
+/// Ejecuta `f` con `budget` bytes de margen; devuelve lo que sobra.
+pub(crate) fn with_growth<R>(budget: usize, f: impl FnOnce() -> R) -> (R, usize) {
+    let old = GROWTH.with(|g| g.replace(budget));
+    let r = f();
+    let left = GROWTH.with(|g| g.replace(old));
+    (r, left)
+}
+
+static ZERO: [f32; QUANTUM] = [0.0; QUANTUM];
+
+/// Bloque de `n` canales de `QUANTUM` muestras, contiguos. Si al crecer no hay margen, los
+/// canales que no caben leen silencio y lo que se escribe en ellos se pierde.
 #[derive(Clone, Debug)]
 pub(crate) struct Bus {
     n: usize,
     data: Vec<f32>,
+    /// Destino de lo que se escribe en canales sin memoria (dos, por `pair_mut`).
+    spare: Vec<f32>,
 }
 
 impl Default for Bus {
@@ -18,18 +66,38 @@ impl Default for Bus {
 impl Bus {
     /// Un canal de silencio.
     pub(crate) fn new() -> Bus {
-        Bus { n: 1, data: vec![0.0; QUANTUM] }
+        Bus { n: 1, data: vec![0.0; QUANTUM], spare: Vec::new() }
     }
 
     pub(crate) fn channels(&self) -> usize {
         self.n
     }
 
+    /// Bytes propios (capacidad reservada).
+    pub(crate) fn bytes(&self) -> usize {
+        std::mem::size_of::<Bus>() + (self.data.capacity() + self.spare.capacity()) * 4
+    }
+
+    /// Canales con memoria.
+    fn have(&self) -> usize {
+        self.data.len() / QUANTUM
+    }
+
+    /// Asegura capacidad para `want` muestras si hay margen; devuelve las que caben.
+    fn room(&mut self, want: usize) -> usize {
+        let cap = self.data.capacity();
+        if want > cap && grow((want - cap) * 4) {
+            self.data.reserve_exact(want - self.data.len());
+        }
+        want.min(self.data.capacity() / QUANTUM * QUANTUM)
+    }
+
     /// Cambia el numero de canales sin limpiar los que ya existian.
     pub(crate) fn set_channels(&mut self, n: usize) {
         let n = n.max(1);
         self.n = n;
-        self.data.resize(n * QUANTUM, 0.0);
+        let len = self.room(n * QUANTUM);
+        self.data.resize(len, 0.0);
     }
 
     /// `n` canales de silencio.
@@ -40,27 +108,51 @@ impl Bus {
 
     pub(crate) fn ch(&self, c: usize) -> &[f32] {
         let c = c.min(self.n - 1);
+        if c >= self.have() {
+            return &ZERO;
+        }
         &self.data[c * QUANTUM..(c + 1) * QUANTUM]
+    }
+
+    fn spare(&mut self) -> &mut [f32] {
+        if self.spare.len() < 2 * QUANTUM {
+            self.spare = vec![0.0; 2 * QUANTUM];
+        }
+        &mut self.spare
     }
 
     pub(crate) fn ch_mut(&mut self, c: usize) -> &mut [f32] {
         let c = c.min(self.n - 1);
+        if c >= self.have() {
+            return &mut self.spare()[..QUANTUM];
+        }
         &mut self.data[c * QUANTUM..(c + 1) * QUANTUM]
     }
 
     /// Dos canales distintos a la vez (`a != b`).
     pub(crate) fn pair_mut(&mut self, a: usize, b: usize) -> (&mut [f32], &mut [f32]) {
         let (lo, hi, swap) = if a < b { (a, b, false) } else { (b, a, true) };
-        let (x, y) = self.data.split_at_mut(hi * QUANTUM);
-        let x = &mut x[lo * QUANTUM..(lo + 1) * QUANTUM];
-        let y = &mut y[..QUANTUM];
+        let have = self.have();
+        let (x, y) = if hi < have {
+            let (x, y) = self.data.split_at_mut(hi * QUANTUM);
+            (&mut x[lo * QUANTUM..(lo + 1) * QUANTUM], &mut y[..QUANTUM])
+        } else if lo < have {
+            if self.spare.len() < 2 * QUANTUM {
+                self.spare = vec![0.0; 2 * QUANTUM];
+            }
+            (&mut self.data[lo * QUANTUM..(lo + 1) * QUANTUM], &mut self.spare[..QUANTUM])
+        } else {
+            let (x, y) = self.spare().split_at_mut(QUANTUM);
+            (x, y)
+        };
         if swap { (y, x) } else { (x, y) }
     }
 
     pub(crate) fn copy_from(&mut self, other: &Bus) {
         self.n = other.n;
+        let len = self.room(other.data.len());
         self.data.clear();
-        self.data.extend_from_slice(&other.data);
+        self.data.extend_from_slice(&other.data[..len]);
     }
 }
 

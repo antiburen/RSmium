@@ -1,5 +1,10 @@
 //! AudioParam: linea de tiempo de automatizacion, valor intrinseco y valor calculado por cuanto.
 
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::ops::Bound::{Excluded, Included, Unbounded};
+use std::sync::Arc;
+
 use crate::{Automation, AutomationError, NodeId, QUANTUM};
 
 /// Eventos como maximo en la linea de tiempo de un parametro; los que pasan de ahi se ignoran.
@@ -18,7 +23,7 @@ enum Kind {
     Linear(f32),
     Exp(f32),
     Target { target: f32, tc: f64 },
-    Curve { values: Vec<f32>, duration: f64 },
+    Curve { values: Arc<[f32]>, duration: f64 },
 }
 
 impl Kind {
@@ -28,6 +33,34 @@ impl Kind {
     fn is_ramp(&self) -> bool {
         matches!(self, Kind::Linear(_) | Kind::Exp(_))
     }
+}
+
+/// Clave de un evento: tiempo y orden de llegada (los del mismo tiempo, en el orden en que se programaron).
+#[derive(Clone, Copy, Debug)]
+struct Key(f64, u64);
+
+impl PartialEq for Key {
+    fn eq(&self, o: &Key) -> bool {
+        self.cmp(o) == Ordering::Equal
+    }
+}
+impl Eq for Key {}
+impl PartialOrd for Key {
+    fn partial_cmp(&self, o: &Key) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Key {
+    fn cmp(&self, o: &Key) -> Ordering {
+        self.0.total_cmp(&o.0).then(self.1.cmp(&o.1))
+    }
+}
+
+/// Bytes que se cuentan por evento en `events` (clave, evento y lo que anade el arbol).
+pub(crate) const EVENT_BYTES: usize = std::mem::size_of::<Key>() + std::mem::size_of::<Event>() + 32;
+
+fn curve_bytes(e: &Event) -> usize {
+    if let Kind::Curve { values, .. } = &e.kind { values.len() * 4 } else { 0 }
 }
 
 #[derive(Clone, Debug)]
@@ -51,8 +84,18 @@ pub(crate) struct Param {
     pub fixed_rate: bool,
     /// [[current value]]: lo que devuelve `value`.
     current: f32,
-    events: Vec<Event>,
-    /// Valor justo antes de cada evento (para setTarget), calculado hasta `valid`.
+    /// Linea de tiempo ordenada. Programar, sustituir y cancelar cuestan `log n` en cualquier orden
+    /// (con un `Vec`, 65536 eventos programados de atras adelante movian ~100 GB de memoria).
+    events: BTreeMap<Key, Event>,
+    /// Orden de llegada del siguiente evento.
+    seq: u64,
+    /// Bytes de los valores de las curvas de `events`.
+    curve_bytes: usize,
+    /// Copia en `Vec` de `events` para calcular (acceso por indice); se rehace al calcular si cambio.
+    timeline: Vec<Event>,
+    /// Tiempo del primer cambio desde que se rehizo `timeline` (`None`: al dia).
+    dirty: Option<f64>,
+    /// Valor justo antes de cada evento de `timeline` (para setTarget), calculado hasta `valid`.
     before: Vec<f32>,
     valid: usize,
     pub inputs: Vec<Conn>,
@@ -90,7 +133,11 @@ impl Param {
             a_rate,
             fixed_rate: false,
             current: default,
-            events: Vec::new(),
+            events: BTreeMap::new(),
+            seq: 0,
+            curve_bytes: 0,
+            timeline: Vec::new(),
+            dirty: None,
             before: Vec::new(),
             valid: 0,
             inputs: Vec::new(),
@@ -123,26 +170,64 @@ impl Param {
         self.before.truncate(self.valid);
     }
 
+    /// Bytes fuera del `Param`: la linea de tiempo (y su copia), lo calculado y las conexiones.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.events.len() * EVENT_BYTES
+            + self.timeline.capacity() * std::mem::size_of::<Event>()
+            + self.before.capacity() * 4
+            + self.inputs.capacity() * std::mem::size_of::<Conn>()
+            + self.curve_bytes
+    }
+
+    /// Anota que la linea de tiempo cambio desde `t`.
+    fn touch(&mut self, t: f64) {
+        self.dirty = Some(self.dirty.map_or(t, |d| d.min(t)));
+    }
+
+    /// Los eventos del tiempo `t`, en orden de llegada.
+    fn at_time(&self, t: f64) -> impl DoubleEndedIterator<Item = (&Key, &Event)> {
+        self.events.range(Key(t, 0)..=Key(t, u64::MAX))
+    }
+
+    /// Anade al final de los del mismo tiempo, sin sustituir.
+    fn push(&mut self, ev: Event) {
+        self.touch(ev.time);
+        self.curve_bytes += curve_bytes(&ev);
+        self.events.insert(Key(ev.time, self.seq), ev);
+        self.seq += 1;
+    }
+
     fn insert(&mut self, ev: Event) {
         if self.events.len() >= MAX_EVENTS {
             return;
         }
-        // Mismo tiempo y mismo tipo: se sustituye.
-        // Solo los del mismo tiempo (busqueda binaria: insertar `n` eventos no cuesta `n^2`).
-        let lo = self.events.partition_point(|e| e.time < ev.time);
-        if let Some(i) = (lo..self.events.len()).take_while(|&i| self.events[i].time == ev.time).find(|&i| self.events[i].kind.same_type(&ev.kind)) {
-            self.events[i] = ev;
-            self.invalidate(i);
+        // Mismo tiempo y mismo tipo: se sustituye en su sitio.
+        let same = self.at_time(ev.time).find(|(_, e)| e.kind.same_type(&ev.kind)).map(|(k, _)| *k);
+        if let Some(k) = same {
+            self.touch(ev.time);
+            self.curve_bytes += curve_bytes(&ev);
+            if let Some(old) = self.events.insert(k, ev) {
+                self.curve_bytes -= curve_bytes(&old);
+            }
             return;
         }
-        let i = self.events.partition_point(|e| e.time <= ev.time);
-        self.events.insert(i, ev);
-        self.invalidate(i);
+        self.push(ev);
+    }
+
+    /// Rehace `timeline` si la linea de tiempo cambio, conservando lo calculado antes del cambio.
+    fn sync(&mut self) {
+        if let Some(t) = self.dirty.take() {
+            self.timeline.clear();
+            self.timeline.extend(self.events.values().cloned());
+            let i = self.timeline.partition_point(|e| e.time < t);
+            self.invalidate(i);
+        }
     }
 
     /// Programa un evento. `now` es el tiempo actual del contexto (los tiempos pasados se llevan a el).
     pub(crate) fn schedule(&mut self, ev: Automation, now: f64) -> Result<(), AutomationError> {
-        let fin = |t: f64| if t.is_finite() { t.max(now) } else { now };
+        // `+ 0.0` quita el -0 (la clave ordena -0 antes que 0).
+        let fin = |t: f64| if t.is_finite() { t.max(now) + 0.0 } else { now + 0.0 };
         let (kind, time) = match ev {
             Automation::SetValue { value, time } => (Kind::Set(value), fin(time)),
             Automation::LinearRamp { value, end_time } => (Kind::Linear(value), fin(end_time)),
@@ -157,7 +242,7 @@ impl Param {
                 } else {
                     return Ok(());
                 };
-                (Kind::Curve { values, duration: d }, fin(start))
+                (Kind::Curve { values: values.into(), duration: d }, fin(start))
             }
         };
         let finite = match &kind {
@@ -171,19 +256,14 @@ impl Param {
         // Reglas de solapamiento con setValueCurveAtTime. Dentro de una curva no hay mas eventos
         // (eso es lo que se impide), asi que la unica que puede contener `time` empieza en el
         // ultimo tiempo con eventos que no pasa de `time`: basta mirar los de ese tiempo.
-        let at = self.events.partition_point(|e| e.time <= time);
-        if let Some(last) = at.checked_sub(1).map(|i| self.events[i].time) {
-            let covered = self.events[..at]
-                .iter()
-                .rev()
-                .take_while(|e| e.time == last)
-                .any(|e| matches!(&e.kind, Kind::Curve { duration, .. } if time >= e.time && time < e.time + duration));
+        if let Some(last) = self.events.range(..=Key(time, u64::MAX)).next_back().map(|(k, _)| k.0) {
+            let covered = self.at_time(last).any(|(_, e)| matches!(&e.kind, Kind::Curve { duration, .. } if time >= e.time && time < e.time + duration));
             if covered {
                 return Err(AutomationError::Overlap);
             }
         }
         if let Kind::Curve { duration, .. } = &kind
-            && self.events.get(at).is_some_and(|e| e.time < time + duration)
+            && self.events.range((Excluded(Key(time, u64::MAX)), Unbounded)).next().is_some_and(|(_, e)| e.time < time + duration)
         {
             return Err(AutomationError::Overlap);
         }
@@ -202,10 +282,10 @@ impl Param {
     /// cancelScheduledValues: quita los eventos con tiempo >= `t`.
     pub(crate) fn cancel(&mut self, t: f64) {
         let t = if t.is_finite() { t } else { return };
-        let keep = self.events.iter().take_while(|e| e.time < t).count();
-        // `events` esta ordenado: basta con truncar.
-        self.events.truncate(keep);
-        self.invalidate(keep);
+        let t = t + 0.0;
+        let tail = self.events.split_off(&Key(t, 0));
+        self.curve_bytes -= tail.values().map(curve_bytes).sum::<usize>();
+        self.touch(t);
     }
 
     /// cancelAndHoldAtTime.
@@ -213,30 +293,31 @@ impl Param {
         if !t.is_finite() {
             return;
         }
+        let t = t + 0.0;
         let v = self.value_at(t);
-        let last = self.events.partition_point(|e| e.time <= t);
-        let next_ramp = self.events.get(last).map(|e| e.kind.clone()).filter(Kind::is_ramp);
-        let prev_hold = last > 0
-            && match &self.events[last - 1].kind {
-                Kind::Target { .. } => true,
-                Kind::Curve { duration, .. } => t < self.events[last - 1].time + duration,
-                _ => false,
-            };
-        self.events.truncate(last);
-        self.invalidate(last);
+        let split = Key(t, u64::MAX);
+        let next_ramp = self.events.range((Excluded(split), Unbounded)).next().map(|(_, e)| e.kind.clone()).filter(Kind::is_ramp);
+        let prev_hold = self.events.range((Unbounded, Included(split))).next_back().is_some_and(|(_, e)| match &e.kind {
+            Kind::Target { .. } => true,
+            Kind::Curve { duration, .. } => t < e.time + duration,
+            _ => false,
+        });
+        let tail = self.events.split_off(&split);
+        self.curve_bytes -= tail.values().map(curve_bytes).sum::<usize>();
+        self.touch(t);
         let (call_time, call_value) = (t, v);
         match next_ramp {
-            Some(Kind::Linear(_)) => self.events.push(Event { kind: Kind::Linear(v), time: t, call_time, call_value }),
-            Some(Kind::Exp(_)) => self.events.push(Event { kind: Kind::Exp(v), time: t, call_time, call_value }),
-            _ if prev_hold => self.events.push(Event { kind: Kind::Set(v), time: t, call_time, call_value }),
+            Some(Kind::Linear(_)) => self.push(Event { kind: Kind::Linear(v), time: t, call_time, call_value }),
+            Some(Kind::Exp(_)) => self.push(Event { kind: Kind::Exp(v), time: t, call_time, call_value }),
+            _ if prev_hold => self.push(Event { kind: Kind::Set(v), time: t, call_time, call_value }),
             _ => {}
         }
     }
 
     fn ensure_before(&mut self, upto: usize) {
-        while self.valid <= upto && self.valid < self.events.len() {
+        while self.valid <= upto && self.valid < self.timeline.len() {
             let i = self.valid;
-            let v = if i == 0 { self.current } else { self.eval_with(i - 1, self.events[i].time, false) };
+            let v = if i == 0 { self.current } else { self.eval_with(i - 1, self.timeline[i].time, false) };
             self.before.push(v);
             self.valid += 1;
         }
@@ -244,7 +325,7 @@ impl Param {
 
     /// Valor "sostenido" al tiempo del evento `i` (inicio de una rampa que le siga).
     fn held(&self, i: usize) -> (f64, f32) {
-        let e = &self.events[i];
+        let e = &self.timeline[i];
         match &e.kind {
             Kind::Set(v) | Kind::Linear(v) | Kind::Exp(v) => (e.time, *v),
             Kind::Target { .. } => (e.time, self.before.get(i).copied().unwrap_or(self.current)),
@@ -255,13 +336,13 @@ impl Param {
     /// Valor con `i` como ultimo evento iniciado. `ramps` mira si el siguiente evento es una rampa.
     fn eval_with(&self, i: usize, t: f64, ramps: bool) -> f32 {
         if ramps
-            && let Some(next) = self.events.get(i + 1)
+            && let Some(next) = self.timeline.get(i + 1)
             && next.kind.is_ramp()
         {
             let (t0, v0) = self.held(i);
             return ramp(&next.kind, t0, v0, next.time, t);
         }
-        let e = &self.events[i];
+        let e = &self.timeline[i];
         match &e.kind {
             Kind::Set(v) | Kind::Linear(v) | Kind::Exp(v) => *v,
             Kind::Target { target, tc } => {
@@ -279,7 +360,7 @@ impl Param {
     /// Valor intrinseco en `t`, con `idx` = numero de eventos con tiempo <= t.
     fn intrinsic(&mut self, idx: usize, t: f64) -> f32 {
         if idx == 0 {
-            if let Some(next) = self.events.first()
+            if let Some(next) = self.timeline.first()
                 && next.kind.is_ramp()
             {
                 return ramp(&next.kind, next.call_time, next.call_value, next.time, t);
@@ -291,15 +372,17 @@ impl Param {
     }
 
     fn value_at(&mut self, t: f64) -> f32 {
-        let idx = self.events.partition_point(|e| e.time <= t);
+        self.sync();
+        let idx = self.timeline.partition_point(|e| e.time <= t);
         self.intrinsic(idx, t)
     }
 
     /// Calcula el bloque intrinseco del cuanto que empieza en `frame`. Las entradas de audio
     /// (`input`, ya en mono) se suman despues con `finish`.
     pub(crate) fn compute(&mut self, frame: u64, rate: f64) {
+        self.sync();
         let t0 = frame as f64 / rate;
-        if self.events.is_empty() {
+        if self.timeline.is_empty() {
             self.block = [self.current; QUANTUM];
             self.constant = true;
         } else if !self.a_rate {
@@ -308,11 +391,11 @@ impl Param {
             self.constant = true;
             self.current = v;
         } else {
-            let mut idx = self.events.partition_point(|e| e.time <= t0);
+            let mut idx = self.timeline.partition_point(|e| e.time <= t0);
             let mut first = 0.0;
             for n in 0..QUANTUM {
                 let t = (frame + n as u64) as f64 / rate;
-                while idx < self.events.len() && self.events[idx].time <= t {
+                while idx < self.timeline.len() && self.timeline[idx].time <= t {
                     idx += 1;
                 }
                 let v = self.intrinsic(idx, t);
@@ -325,7 +408,7 @@ impl Param {
             self.current = first;
             self.prune(frame as f64 / rate + QUANTUM as f64 / rate);
         }
-        if !self.a_rate && !self.events.is_empty() {
+        if !self.a_rate && !self.timeline.is_empty() {
             self.prune((frame + QUANTUM as u64) as f64 / rate);
         }
     }
@@ -359,14 +442,20 @@ impl Param {
     /// Quita los eventos que ya no influyen a partir de `t` (conserva el ultimo iniciado).
     fn prune(&mut self, t: f64) {
         let mut drop = 0;
-        while drop + 1 < self.events.len() && self.events[drop + 1].time <= t {
+        while drop + 1 < self.timeline.len() && self.timeline[drop + 1].time <= t {
             drop += 1;
         }
         if drop == 0 {
             return;
         }
         self.ensure_before(drop);
-        self.events.drain(..drop);
+        self.timeline.drain(..drop);
+        // `events` tiene el mismo orden que `timeline` (al dia tras `sync`).
+        for _ in 0..drop {
+            if let Some((_, e)) = self.events.pop_first() {
+                self.curve_bytes -= curve_bytes(&e);
+            }
+        }
         let n = drop.min(self.before.len());
         self.before.drain(..n);
         self.valid = self.valid.saturating_sub(drop).min(self.before.len());
@@ -456,5 +545,76 @@ mod tests {
         let want = 2.0 * (-(t - 0.01) / 0.1f64).exp();
         assert!((v[4000] as f64 - want).abs() < 1e-6);
         assert!(p.events.len() <= 2);
+    }
+
+    /// Programar en cualquier orden no recoloca la linea de tiempo: 65536 eventos de atras adelante
+    /// movian ~100 GB con `Vec::insert` (3,6 s). Ahora programar no toca `timeline` y el primer
+    /// calculo la rehace una sola vez.
+    #[test]
+    fn scheduling_in_reverse_does_not_move_the_timeline() {
+        let mut p = Param::new(0.0, -1.0, 1.0, true);
+        for i in (0..MAX_EVENTS).rev() {
+            p.schedule(Automation::SetValue { value: (i % 7) as f32 / 8.0, time: i as f64 / SR }, 0.0).unwrap();
+        }
+        assert_eq!((p.events.len(), p.timeline.len()), (MAX_EVENTS, 0));
+        p.compute(0, SR);
+        assert!(p.timeline.windows(2).all(|w| w[0].time < w[1].time));
+        let v: Vec<f32> = (0..QUANTUM).map(|i| p.at(i)).collect();
+        assert_eq!(v, (0..QUANTUM).map(|i| (i % 7) as f32 / 8.0).collect::<Vec<_>>());
+    }
+
+    /// El orden en que se programan eventos de tiempos distintos no cambia el resultado (rampas,
+    /// setTarget, curvas). Al mismo tiempo y mismo tipo se sustituye: gana el ultimo, en el sitio del primero.
+    #[test]
+    fn order_of_scheduling_does_not_matter() {
+        let evs = || -> Vec<Automation> {
+            let t = |x: f64| x * 0.002;
+            let mut v = Vec::new();
+            for i in 0..40 {
+                let x = i as f64;
+                v.push(match i % 5 {
+                    0 => Automation::SetValue { value: (i as f32) / 50.0, time: t(x) },
+                    1 => Automation::LinearRamp { value: -0.5, end_time: t(x) },
+                    2 => Automation::ExponentialRamp { value: 0.25, end_time: t(x) },
+                    3 => Automation::SetTarget { target: 0.75, start: t(x), time_constant: 0.001 },
+                    _ => Automation::SetValue { value: 0.1, time: t(x - 0.5) },
+                });
+            }
+            v.push(Automation::SetCurve { values: vec![0.0, 0.5, -0.5], start: t(41.0), duration: t(3.0) });
+            v
+        };
+        let run = |order: &[usize]| {
+            let mut p = Param::new(0.0, -1.0, 1.0, true);
+            let mut all: Vec<Option<Automation>> = evs().into_iter().map(Some).collect();
+            for &i in order {
+                p.schedule(all[i].take().unwrap(), 0.0).unwrap();
+            }
+            render(&mut p, 128 * 30)
+        };
+        let n = evs().len();
+        let fwd: Vec<usize> = (0..n).collect();
+        let rev: Vec<usize> = (0..n).rev().collect();
+        let mixed: Vec<usize> = (0..n).map(|i| (i * 17) % n).collect();
+        let a = run(&fwd);
+        assert_eq!(a, run(&rev));
+        assert_eq!(a, run(&mixed));
+        // Sustituir al mismo tiempo gana el ultimo, en el sitio del primero.
+        let mut p = Param::new(0.0, -1.0, 1.0, true);
+        p.schedule(Automation::SetValue { value: 0.5, time: 0.0 }, 0.0).unwrap();
+        p.schedule(Automation::LinearRamp { value: 1.0, end_time: 0.0 }, 0.0).unwrap();
+        p.schedule(Automation::SetValue { value: 0.25, time: 0.0 }, 0.0).unwrap();
+        p.sync();
+        assert_eq!(p.timeline.len(), 2);
+        assert!(matches!(p.timeline[0].kind, Kind::Set(v) if v == 0.25));
+        // Tambien cuando no son los primeros de la linea.
+        let mut p = Param::new(0.0, -1.0, 1.0, true);
+        for (v, t) in [(0.1, 1.0), (0.2, 2.0)] {
+            p.schedule(Automation::SetValue { value: v, time: t }, 0.0).unwrap();
+        }
+        p.schedule(Automation::LinearRamp { value: 1.0, end_time: 2.0 }, 0.0).unwrap();
+        p.schedule(Automation::SetValue { value: 0.3, time: 2.0 }, 0.0).unwrap();
+        p.sync();
+        assert_eq!(p.timeline.len(), 3);
+        assert!(matches!(p.timeline[1].kind, Kind::Set(v) if v == 0.3));
     }
 }

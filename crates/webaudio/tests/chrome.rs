@@ -663,7 +663,7 @@ fn oscillators() {
     // PeriodicWave propia normalizada.
     let mut g = Graph::new(SR, 1);
     let o = g.create(NodeKind::Oscillator).unwrap();
-    g.set_periodic_wave(o, &[0.0, 0.5, 0.0, 0.25], &[0.0, 0.0, 1.0, 0.0], true);
+    g.set_periodic_wave(o, 0, &[0.0, 0.5, 0.0, 0.25], &[0.0, 0.0, 1.0, 0.0], true);
     g.set_param_value(o, 0, 1000.0);
     g.connect(o, 0, Graph::DESTINATION, 0);
     g.start(o, 0.0, 0.0, None);

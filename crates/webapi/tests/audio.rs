@@ -405,3 +405,255 @@ fn the_device_clock_drives_a_running_context() {
     let t: f64 = js(&mut w, "c.currentTime").parse().unwrap();
     assert!((0.5..=0.6).contains(&t), "{t}");
 }
+
+/// Un `OfflineAudioContext` terminado conserva lo del final del calculo, como Chrome 159 (que da
+/// `reduction` -6.42, pico del analizador -30.04 dB en el bin 6 y 254 en bytes): antes se soltaba el
+/// grafo y salian 0 y -Infinity. Solo se guardan los `MAX_CLOSED` ultimos, fuera de `MAX_CONTEXTS`.
+/// De paso: las opciones de `AudioParam` en los constructores (`frequency: 1000`) lanzaban TypeError.
+#[test]
+fn closed_offline_context_keeps_its_last_values() {
+    let (mut w, sh) = window();
+    let script = "var out = null; (async () => {
+           const r = [];
+           const make = (len) => {
+             const c = new OfflineAudioContext(1, len, 44100);
+             const o = new OscillatorNode(c, { frequency: 1000 });
+             const k = new DynamicsCompressorNode(c);
+             const a = new AnalyserNode(c, { fftSize: 256 });
+             o.connect(k).connect(a).connect(c.destination); o.start();
+             return { c, k, a };
+           };
+           const first = make(44100);
+           await first.c.startRendering();
+           const f = new Float32Array(128); first.a.getFloatFrequencyData(f);
+           const b = new Uint8Array(128); first.a.getByteFrequencyData(b);
+           const t = new Float32Array(256); first.a.getFloatTimeDomainData(t);
+           r.push(first.k.reduction, f[6], b[6], b[127], t.some(x => x !== 0) ? 1 : 0, first.c.state);
+           r.push(new GainNode(first.c, { gain: 0.25 }).gain.value);
+           // Mas terminados que MAX_CLOSED y que MAX_CONTEXTS: no agotan los contextos y el primero se suelta.
+           const n = N_CTX;
+           let last = null;
+           for (let i = 0; i < n; i++) { last = make(2048); await last.c.startRendering(); }
+           r.push(last.k.reduction < -3 ? 1 : 0, first.k.reduction);
+           first.a.getFloatFrequencyData(f);
+           r.push(f[6]);
+           out = r.join(' ');
+         })().catch(e => { out = 'excepcion ' + e; }); 0";
+    js(&mut w, &script.replace("N_CTX", &(rsm_webapi_audio::audio::MAX_CONTEXTS + 2).to_string()));
+    run_until(&mut w, &sh, "out !== null");
+    let out = js(&mut w, "out");
+    let v: Vec<&str> = out.split(' ').collect();
+    assert_eq!(v.len(), 10, "{out}");
+    let num = |i: usize| v[i].parse::<f64>().unwrap_or_else(|_| panic!("{out}"));
+    assert!((-7.0..-5.0).contains(&num(0)), "reduction {out}");
+    assert!((num(1) + 30.04).abs() < 0.5, "pico del analizador {out}");
+    assert!(num(2) >= 250.0 && num(3) == 0.0 && num(4) == 1.0, "{out}");
+    assert_eq!(v[5], "closed");
+    assert_eq!(num(6), 0.25, "opcion del constructor {out}");
+    assert_eq!(num(7), 1.0, "{out}");
+    // El mas antiguo ya no se guarda: `reduction` vuelve a 0 y el analizador deja el array como estaba.
+    assert_eq!((num(8), num(9)), (0.0, num(1)), "{out}");
+}
+
+/// `complete` se crea en Rust: si la pagina cambia el [[Prototype]] de la clase
+/// `OfflineAudioCompletionEvent`, `super()` ya no le da a marcar como de confianza un evento suyo
+/// (antes, un `click` forjado llegaba con `isTrusted`).
+#[test]
+fn completion_event_cannot_be_forged() {
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        "var log = [], mine = null;
+         Object.setPrototypeOf(OfflineAudioCompletionEvent, function () { mine = new MouseEvent('click', { bubbles: true }); return mine; });
+         var c = new OfflineAudioContext(1, 128, 8000);
+         c.addEventListener('click', e => log.push('click ' + e.isTrusted));
+         c.oncomplete = e => log.push(e.type + ' ' + e.isTrusted + ' ' + (e instanceof OfflineAudioCompletionEvent) + ' ' + (e.renderedBuffer instanceof AudioBuffer));
+         c.onstatechange = e => log.push(e.type + ' ' + e.isTrusted);
+         c.startRendering(); 0",
+    );
+    run_until(&mut w, &sh, "log.length >= 3");
+    assert_eq!(js(&mut w, "log.join(' ; ') + ' | ' + (mine === null)"), "statechange true ; complete true true true ; statechange true | true");
+}
+
+/// El tope de 512 MiB cuenta tambien lo que ocupan los nodos (antes no): analizadores (~720 KB con
+/// fftSize 32768), formas de onda (una tabla por PeriodicWave, compartida por sus osciladores) y lo
+/// que crecen las lineas de retardo al sonar con mas canales (se crece solo si cabe; si no, silencio).
+#[test]
+fn node_memory_is_capped() {
+    let (mut w, sh) = window();
+    let max = rsm_webapi_audio::audio::MAX_NATIVE_BYTES;
+    // Analizadores: tantos como caben, y no mas.
+    let r = js(
+        &mut w,
+        "var made = 0, err = ''; try { const c = new OfflineAudioContext(1, 128, 48000);
+           for (let i = 0; i < 5000; i++) { new AnalyserNode(c, { fftSize: 32768 }); made++; } } catch (e) { err = e.name; } made + ' ' + err",
+    );
+    let (made, err) = r.split_once(' ').unwrap();
+    let made: usize = made.parse().unwrap();
+    assert_eq!(err, "NotSupportedError", "{r}");
+    let per = max / made;
+    assert!((600_000..800_000).contains(&per), "{r}: {per} bytes por analizador");
+    // Subir fftSize tambien reserva.
+    assert_eq!(
+        js(
+            &mut w,
+            "let e = ''; const c2 = new OfflineAudioContext(1, 128, 48000); try { for (let i = 0; i < 5000; i++) { const a = new AnalyserNode(c2); a.fftSize = 32768; } } catch (x) { e = x.name; } e"
+        ),
+        "NotSupportedError"
+    );
+    drop((w, sh));
+    let (mut w, _sh) = window();
+    // Una tabla de 4096 armonicos a 768 kHz ocupa megas: compartida, valen miles de osciladores;
+    // una por oscilador, se acaba la memoria mucho antes.
+    let r = js(
+        &mut w,
+        "var re = new Float32Array(4096), im = new Float32Array(4096); for (let i = 1; i < 4096; i++) im[i] = 1 / i;
+         const c = new OfflineAudioContext(1, 128, 768000), pw = c.createPeriodicWave(re, im);
+         let shared = 0, own = 0, err = '';
+         for (let i = 0; i < 2000; i++) { const o = c.createOscillator(); o.setPeriodicWave(pw); shared++; }
+         try { for (let i = 0; i < 2000; i++) { const o = c.createOscillator(); o.setPeriodicWave(c.createPeriodicWave(re, im)); own++; } } catch (e) { err = e.name; }
+         shared + ' ' + own + ' ' + err",
+    );
+    let v: Vec<&str> = r.split(' ').collect();
+    assert_eq!((v[0], v[2]), ("2000", "NotSupportedError"), "{r}");
+    assert!(v[1].parse::<usize>().unwrap() < 400, "{r}");
+}
+
+/// Lineas de retardo que crecen de 2 a 32 canales al sonar: lo que crecen sale del mismo tope.
+#[test]
+fn delay_growth_is_capped() {
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        "var c = new OfflineAudioContext(32, 1280, 48000), made = 0, err = '', done = false;
+         var b = c.createBuffer(32, 128, 48000); for (let k = 0; k < 32; k++) b.getChannelData(k).fill(0.5);
+         var s = c.createBufferSource(); s.buffer = b; s.channelCount = 32;
+         try { for (let i = 0; i < 8; i++) { const d = c.createDelay(43); d.delayTime.value = 0; s.connect(d); d.connect(c.destination); made++; } } catch (e) { err = e.name; }
+         s.start(); c.startRendering().then(r => { done = [0, 1, 31].map(k => r.getChannelData(k)[0]).join(' '); }); 0",
+    );
+    run_until(&mut w, &sh, "done !== false");
+    assert_eq!(js(&mut w, "made + ' ' + err"), "8 ");
+    // El canal 0 de cada linea esta contado desde el principio y suena (8 * 0.5); el 31 solo en las
+    // que pudieron crecer: sin margen para las 8 (32 canales de 43 s son 264 MB cada una).
+    let done = js(&mut w, "done");
+    // Y las lineas no se comen el margen de los buses: el destino conserva sus canales (antes de
+    // guardar margen para ellos, los canales 1 a 31 salian en silencio).
+    let v: Vec<f64> = done.split(' ').map(|x| x.parse().unwrap()).collect();
+    assert!(v[0] == 4.0 && v[1] == 4.0 && v[2] > 0.0 && v[2] < 4.0, "{done}");
+    // Lo crecido cuenta: ya no cabe otra linea igual.
+    assert_eq!(js(&mut w, "let e = 'ok'; try { new OfflineAudioContext(1, 128, 48000).createDelay(43); } catch (x) { e = x.name; } e"), "NotSupportedError");
+}
+
+/// Una tarea de calculo hace como mucho `RENDER_WORK` de trabajo (contado, no medido con el reloj):
+/// con 1000 nodos, unos pocos cuantos por tarea, sin conexion y en tiempo real.
+#[test]
+fn render_work_per_task_is_bounded() {
+    const N: u64 = 1000;
+    // Cada GainNode conectado cuesta al menos un canal de entrada, uno de salida y su parametro.
+    let per_task = (rsm_webapi_audio::audio::RENDER_WORK / (N * 3 * 128) + 1) * 128;
+    let graph = format!("for (let i = 0; i < {N}; i++) {{ const g = c.createGain(); s.connect(g); g.connect(c.destination); }} s.start();");
+    // Sin conexion.
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        &format!(
+            "var c = new OfflineAudioContext(1, 128 * 64, 48000), s = c.createConstantSource(), done = false; {graph} c.startRendering().then(() => {{ done = true; }}); 0"
+        ),
+    );
+    let (mut tasks, mut seen) = (0, 0.0f64);
+    while js(&mut w, "done") != "true" {
+        if w.run_tasks(1) == 0 {
+            let t = w.next_wakeup().expect("se quedo sin tareas");
+            sh.now.set(t.max(sh.now.get()));
+            continue;
+        }
+        tasks += 1;
+        let t: f64 = js(&mut w, "c.currentTime").parse().unwrap();
+        assert!(((t - seen) * 48000.0).round() as u64 <= per_task, "{} tramas en una tarea (tope {per_task})", (t - seen) * 48000.0);
+        seen = t;
+        assert!(tasks < 10_000);
+    }
+    assert!(tasks as u64 >= 128 * 64 / per_task, "{tasks} tareas");
+    // En tiempo real: un segundo de retraso se recupera por partes.
+    let (mut w, sh) = window();
+    sh.audio_sink.set(true);
+    click(&mut w);
+    js(&mut w, &format!("var c = new AudioContext(), s = c.createConstantSource(); {graph} 0"));
+    w.run_tasks(100);
+    sh.now.set(sh.now.get() + 1000.0);
+    let mut rendered = 0;
+    for _ in 0..1000 {
+        let before = sh.audio_samples.get() / 2;
+        if w.run_tasks(1) == 0 {
+            let t = w.next_wakeup().expect("se quedo sin tareas");
+            sh.now.set(t.max(sh.now.get()));
+            continue;
+        }
+        let frames = (sh.audio_samples.get() / 2 - before) as u64;
+        assert!(frames <= per_task, "{frames} tramas en una tarea (tope {per_task})");
+        rendered += frames;
+    }
+    // Y se recupera (con tareas de sobra: cada una mas que un cuanto).
+    assert!(rendered >= 48_000, "{rendered}");
+}
+
+const WAV_JS: &str = "function wav(rate, frames, nch, bits) {
+   const bps = bits / 8, data = frames * nch * bps, b = new ArrayBuffer(44 + data), v = new DataView(b);
+   const s = (o, t) => { for (let i = 0; i < 4; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+   s(0, 'RIFF'); v.setUint32(4, 36 + data, true); s(8, 'WAVE'); s(12, 'fmt '); v.setUint32(16, 16, true);
+   v.setUint16(20, 1, true); v.setUint16(22, nch, true); v.setUint32(24, rate, true);
+   v.setUint32(28, rate * nch * bps, true); v.setUint16(32, nch * bps, true); v.setUint16(34, bits, true);
+   s(36, 'data'); v.setUint32(40, data, true);
+   return b;
+ }";
+
+/// La copia decodificada cuenta en `MAX_NATIVE_BYTES`, y como mucho `MAX_DECODE_JOBS`
+/// decodificaciones van a la vez: las demas esperan a que acabe alguna.
+#[test]
+fn decodes_are_limited() {
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        &format!(
+            "{WAV_JS}
+             var c = new OfflineAudioContext(1, 128, 48000), out = {{}};
+             try {{ for (let i = 0; i < 100000; i++) c.createDelay(1); }} catch (e) {{}}
+             c.decodeAudioData(wav(48000, 200000, 1, 16)).then(b => {{ out.big = 'ok'; }}, e => {{ out.big = e.name; }});
+             c.decodeAudioData(wav(48000, 10, 1, 16)).then(b => {{ out.small = b.length; }}, e => {{ out.small = e.name; }}); 0"
+        ),
+    );
+    run_until(&mut w, &sh, "out.big !== undefined && out.small !== undefined");
+    assert_eq!(js(&mut w, "out.big + ' ' + out.small"), "EncodingError 10");
+    let (mut w, sh) = window();
+    let n = rsm_webapi_audio::audio::MAX_DECODE_JOBS + 2;
+    js(
+        &mut w,
+        &format!(
+            "{WAV_JS}
+             var c = new OfflineAudioContext(1, 128, 48000), done = [];
+             for (let i = 0; i < {n}; i++) c.decodeAudioData(wav(3000, 20000, 1, 16)).then(() => done.push(i));
+             0"
+        ),
+    );
+    // Tarea en que acaba cada una.
+    let mut at = Vec::new();
+    for task in 0..100_000 {
+        if w.run_tasks(1) == 0 {
+            let t = w.next_wakeup().expect("algo pendiente");
+            sh.now.set(t.max(sh.now.get()));
+            continue;
+        }
+        let k: usize = js(&mut w, "done.length").parse().unwrap();
+        while at.len() < k {
+            at.push(task);
+        }
+        if k == n {
+            break;
+        }
+    }
+    assert_eq!(at.len(), n);
+    // 320 000 tramas de 33 muestras de entrada: varios pasos cada una.
+    let steps = 320_000 * 33 / rsm_webapi_audio::audio::DECODE_STEP_WORK;
+    let max = rsm_webapi_audio::audio::MAX_DECODE_JOBS;
+    assert!(at[max] - at[max - 1] >= steps, "{at:?} ({steps} pasos)");
+}

@@ -154,6 +154,10 @@ impl Biquad {
         Biquad { kind: FilterType::Lowpass, state: Vec::new() }
     }
 
+    pub(crate) fn bytes(&self) -> usize {
+        std::mem::size_of::<Biquad>() + self.state.capacity() * 32
+    }
+
     fn coefs_at(&self, params: &[Param], i: usize, rate: f64) -> Coefs {
         let freq = params[0].at(i) as f64 * (params[1].at(i) as f64 / 1200.0).exp2();
         coefs(self.kind, freq, params[2].at(i) as f64, params[3].at(i) as f64, rate)
@@ -210,6 +214,12 @@ pub(crate) struct Iir {
 }
 
 impl Iir {
+    pub(crate) fn bytes(&self) -> usize {
+        std::mem::size_of::<Iir>()
+            + (self.a.capacity() + self.b.capacity()) * 8
+            + self.hist.capacity() * std::mem::size_of::<([f64; MAX_IIR_COEFS], [f64; MAX_IIR_COEFS])>()
+    }
+
     pub(crate) fn new(feedforward: &[f64], feedback: &[f64]) -> Iir {
         let ff: Vec<f64> = feedforward.iter().take(MAX_IIR_COEFS).copied().collect();
         let fb: Vec<f64> = feedback.iter().take(MAX_IIR_COEFS).copied().collect();

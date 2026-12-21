@@ -55,6 +55,37 @@ pub(crate) struct Node {
 }
 
 impl Node {
+    /// Bytes propios del nodo (sin lo compartido por `Arc`: muestras de buffers y formas de onda).
+    pub(crate) fn own_bytes(&self) -> usize {
+        use std::mem::size_of;
+        let conns: usize = self.inputs.iter().map(|v| size_of::<Vec<Conn>>() + v.capacity() * size_of::<Conn>()).sum();
+        let buses: usize = self.outputs.iter().chain(&self.in_bus).map(Bus::bytes).sum();
+        let params: usize = self.params.iter().map(|p| size_of::<Param>() + p.heap_bytes()).sum();
+        let state = match &self.state {
+            State::Analyser(a) => a.bytes(),
+            State::Delay(d) => d.bytes(),
+            State::Shaper(s) => s.bytes(),
+            State::Convolver(c) => c.bytes(),
+            State::Compressor(c) => c.bytes(),
+            State::Biquad(b) => b.bytes(),
+            State::Iir(f) => f.bytes(),
+            State::Panner(_) => size_of::<PannerSettings>(),
+            State::Buffer(_) => size_of::<BufferSource>(),
+            State::Oscillator(_) => size_of::<Oscillator>(),
+            _ => 0,
+        };
+        size_of::<Node>() + conns + buses + params + state
+    }
+
+    /// Lo compartido que usa el nodo: (direccion, bytes).
+    pub(crate) fn shared(&self) -> Option<(usize, usize)> {
+        match &self.state {
+            State::Buffer(b) => b.buffer.as_ref().map(|d| (std::sync::Arc::as_ptr(d) as usize, d.bytes())),
+            State::Oscillator(o) => Some((std::sync::Arc::as_ptr(&o.wave) as usize, o.wave.bytes())),
+            _ => None,
+        }
+    }
+
     pub(crate) fn new(state: State, inputs: u32, outputs: u32, params: Vec<Param>, config: ChannelConfig) -> Node {
         Node {
             state,
@@ -223,6 +254,8 @@ pub(crate) struct Quantum<'a> {
     pub rate: f64,
     pub listener: &'a mut ListenerBlock,
     pub out: &'a mut Vec<Vec<f32>>,
+    /// Trabajo hecho (ver `Graph::work`).
+    pub work: u64,
 }
 
 /// Procesa el nodo `id`. Devuelve si una fuente ha terminado en este cuanto.
@@ -231,6 +264,7 @@ pub(crate) fn process_node(nodes: &mut [Node], id: usize, muted: bool, q: &mut Q
         for o in nodes[id].outputs.iter_mut() {
             o.silence(1);
         }
+        q.work += QUANTUM as u64;
         return false;
     }
     // Entradas: se saca el bus del nodo para leer las salidas de los demas sin conflicto de prestamos.
@@ -319,13 +353,20 @@ pub(crate) fn process_node(nodes: &mut [Node], id: usize, muted: bool, q: &mut Q
         }
         State::Compressor(c) => c.process(rate, params, &ins[0], &mut outs[0]),
         State::Panner(s) => panner(s, params, q.listener, &ins[0], &mut outs[0]),
-        State::Convolver(c) => c.process(&ins[0], &mut outs[0]),
+        State::Convolver(c) => {
+            let before = c.work;
+            c.process(&ins[0], &mut outs[0]);
+            q.work += (c.work - before) as u64;
+        }
         State::Silent { channels } => {
             for o in outs.iter_mut() {
                 o.silence(*channels as usize);
             }
         }
     }
+    // Una muestra por canal de entrada y de salida, y un cuanto por parametro.
+    let chans: usize = node.in_bus.iter().chain(node.outputs.iter()).map(Bus::channels).sum();
+    q.work += ((chans + node.params.len()) * QUANTUM) as u64;
     ended
 }
 

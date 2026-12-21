@@ -6,7 +6,7 @@
   'use strict';
   // Primordiales capturados al crear la ventana (`audio_boot.js`), antes que cualquier script de
   // la pagina: lo que esta cambie despues en los globales no llega aqui.
-  const { g, O, dp, gopd, apply, ownKeys, TE, RE, DOMEx, PromiseC, StringC, NumberC, MathFloor, MathCeil, MathFround, MathMin, MathMax, isFiniteF, MapC, mGet, mSet, mDel, WM, wmGet, wmSet, WS, wsHas, wsAdd, F32, U8, ABC, f32Set, f32Sub, f32Slice, abLenG, abDetachedG, isView, taLenG, tagSym, iterSym, ET, EventC, addEL, prevDef, clone, perfNow, perf, MediaEl, WorkletC, mForEach, idxOf, promReject, promResolve, hasOwnF } = P;
+  const { g, O, dp, gopd, apply, ownKeys, TE, RE, DOMEx, PromiseC, StringC, NumberC, MathFloor, MathCeil, MathFround, MathMin, MathMax, isFiniteF, MapC, mGet, mSet, mDel, WM, wmGet, wmSet, WS, wsHas, wsAdd, F32, U8, ABC, f32Set, f32Sub, f32Slice, abLenG, abDetachedG, isView, taLenG, tagSym, iterSym, ET, EventC, addEL, prevDef, clone, perfNow, perf, MediaEl, WorkletC, mForEach, idxOf, promReject, promResolve, hasOwnF, setProto } = P;
   const later = (f, ms) => N.later(f, ms || 0);
   const indexIn = (list, v) => apply(idxOf, list, [v]);
   const rejected = e => apply(promReject, PromiseC, [e]), resolved = () => apply(promResolve, PromiseC, []);
@@ -339,7 +339,7 @@
   }
   const STD = [2, 0, 0, null];
   // Valor inicial de un parametro desde las opciones del constructor.
-  function initParam(p, v, w) { if (v !== undefined) N.pset(p.ctx.id, p.node, p.idx, float(v, w)); }
+  function initParam(o, v, w) { const p = data(o); if (v !== undefined) N.pset(p.ctx.id, p.node, p.idx, float(v, w)); }
 
   // ---- nodos que suenan cuando se les dice ----
   class AudioScheduledSourceNode extends AudioNode {
@@ -429,7 +429,8 @@
       setWave(n, p);
     }
   }
-  function setWave(n, p) { n.type = 4; N.wave(n.ctx.id, n.id, p.real, p.imag, p.normalize); }
+  // Los osciladores de un mismo PeriodicWave comparten tabla (por su clave).
+  function setWave(n, p) { n.type = 4; N.wave(n.ctx.id, n.id, p.real, p.imag, p.normalize, bufKey(p)); }
 
   class AudioBufferSourceNode extends AudioScheduledSourceNode {
     constructor(context, options = undefined) {
@@ -1331,7 +1332,11 @@
     C.done(buf);
     // Como Chrome: la promesa, `complete` y despues `statechange`.
     later(() => {
-      N.fire(C.pub, new OfflineAudioCompletionEvent('complete', { renderedBuffer: buf }));
+      // Creado en Rust, no con el constructor: la pagina no puede cambiar lo que devuelve `super()`.
+      const ev = N.trusted('complete');
+      setProto(ev, OfflineAudioCompletionEvent.prototype);
+      bind(ev, { kind: 'ocevent', buffer: buf });
+      N.dispatch(C.pub, ev);
       fire(C.pub, 'statechange');
     });
   }

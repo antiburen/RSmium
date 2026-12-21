@@ -229,6 +229,22 @@ pub struct Graph {
     out: Vec<Vec<f32>>,
     waves: [Option<Arc<WaveTable>>; 4],
     listener: Box<effects::ListenerBlock>,
+    /// Formas de onda propias por clave de su PeriodicWave (una tabla para todos sus osciladores).
+    wave_cache: std::collections::HashMap<u32, std::sync::Weak<WaveTable>>,
+    /// Cuenta de memoria al dia: bytes propios de cada nodo y su total.
+    own: Vec<usize>,
+    own_total: usize,
+    /// Lo compartido (direccion) que usa cada nodo (0: nada) y, por direccion, (usos, bytes).
+    shared_of: Vec<usize>,
+    shared: std::collections::HashMap<usize, (usize, usize)>,
+    shared_total: usize,
+    /// Nodos que cambiaron desde la ultima cuenta (o todos).
+    stale: Vec<NodeId>,
+    all_stale: bool,
+    /// Bytes que aun puede crecer el grafo (`set_headroom`); sin tope si no se fija.
+    headroom: usize,
+    /// Trabajo hecho desde el principio (`work`).
+    work: u64,
 }
 
 const BIG: f32 = f32::MAX;
@@ -272,7 +288,91 @@ impl Graph {
             out: vec![vec![0.0; QUANTUM]; dch as usize],
             waves: [None, None, None, None],
             listener: Box::new(effects::ListenerBlock::new()),
+            wave_cache: std::collections::HashMap::new(),
+            own: vec![0, 0],
+            own_total: 0,
+            shared_of: vec![0, 0],
+            shared: std::collections::HashMap::new(),
+            shared_total: 0,
+            stale: Vec::new(),
+            all_stale: true,
+            headroom: usize::MAX,
+            work: 0,
         }
+    }
+
+    /// Trabajo hecho al calcular, desde que se creo: una unidad por muestra de cada canal que entra
+    /// o sale de un nodo y por muestra de cada parametro; los convolvers, sus operaciones por bin
+    /// (FFT y productos). Sirve para acotar el calculo por tarea sin mirar el reloj.
+    pub fn work(&self) -> u64 {
+        self.work
+    }
+
+    /// Fija cuanto puede crecer el grafo desde ahora: nodos, tablas, analizadores, eventos de
+    /// automatizacion y, al calcular, buses y lineas de retardo. Lo que no cabe no se crea
+    /// (`create` da None, los `set_*` dan false, los eventos se ignoran, los canales suenan a silencio).
+    pub fn set_headroom(&mut self, bytes: usize) {
+        self.headroom = bytes;
+    }
+
+    /// Gasta `bytes` del margen si caben.
+    fn take(&mut self, bytes: usize) -> bool {
+        let ok = bytes <= self.headroom;
+        if ok {
+            self.headroom -= bytes;
+        }
+        ok
+    }
+
+    /// El grafo ya tiene `MAX_NODES` nodos.
+    pub fn is_full(&self) -> bool {
+        self.nodes.len() >= MAX_NODES
+    }
+
+    fn mark(&mut self, id: NodeId) {
+        if self.all_stale {
+            return;
+        }
+        if self.stale.len() >= self.nodes.len() {
+            self.all_stale = true;
+            self.stale.clear();
+        } else {
+            self.stale.push(id);
+        }
+    }
+
+    fn is_builtin(&self, ptr: usize) -> bool {
+        self.waves.iter().flatten().any(|w| Arc::as_ptr(w) as usize == ptr)
+    }
+
+    /// Vuelve a contar el nodo `i`.
+    fn recount(&mut self, i: usize) {
+        let Some(n) = self.nodes.get(i) else { return };
+        let own = n.own_bytes();
+        let sh = n.shared().filter(|(p, _)| !self.is_builtin(*p));
+        self.own_total = self.own_total - self.own[i] + own;
+        self.own[i] = own;
+        let (old, new) = (self.shared_of[i], sh.map_or(0, |x| x.0));
+        if old == new {
+            return;
+        }
+        if old != 0
+            && let Some(e) = self.shared.get_mut(&old)
+        {
+            e.0 -= 1;
+            if e.0 == 0 {
+                self.shared_total -= e.1;
+                self.shared.remove(&old);
+            }
+        }
+        if let Some((p, b)) = sh {
+            let e = self.shared.entry(p).or_insert((0, b));
+            e.0 += 1;
+            if e.0 == 1 {
+                self.shared_total += e.1;
+            }
+        }
+        self.shared_of[i] = new;
     }
 
     pub fn sample_rate(&self) -> f32 {
@@ -288,7 +388,8 @@ impl Graph {
         self.frame as f64 / self.rate as f64
     }
 
-    fn builtin_wave(&mut self, t: OscType) -> Arc<WaveTable> {
+    /// Forma integrada (se crea la primera vez, si cabe).
+    fn builtin_wave(&mut self, t: OscType) -> Option<Arc<WaveTable>> {
         let i = match t {
             OscType::Square => 1,
             OscType::Sawtooth => 2,
@@ -296,8 +397,15 @@ impl Graph {
             _ => 0,
         };
         let t = if t == OscType::Custom { OscType::Sine } else { t };
-        let rate = self.rate;
-        self.waves[i].get_or_insert_with(|| Arc::new(wave::builtin(t, rate))).clone()
+        if let Some(w) = &self.waves[i] {
+            return Some(w.clone());
+        }
+        let w = Arc::new(wave::builtin(t, self.rate));
+        if !self.take(w.bytes()) {
+            return None;
+        }
+        self.waves[i] = Some(w.clone());
+        Some(w)
     }
 
     pub fn create(&mut self, kind: NodeKind) -> Option<NodeId> {
@@ -310,7 +418,7 @@ impl Graph {
             NodeKind::Gain => Node::new(State::Gain, 1, 1, vec![p(1.0, -BIG, BIG)], DEFAULT_CFG),
             NodeKind::ConstantSource => Node::new(State::Constant(source::Constant::default()), 0, 1, vec![p(1.0, -BIG, BIG)], DEFAULT_CFG),
             NodeKind::Oscillator => {
-                let w = self.builtin_wave(OscType::Sine);
+                let w = self.builtin_wave(OscType::Sine)?;
                 Node::new(
                     State::Oscillator(Box::new(source::Oscillator::new(w))),
                     0,
@@ -386,8 +494,14 @@ impl Graph {
                 DEFAULT_CFG,
             ),
         };
+        if !self.take(node.own_bytes()) {
+            return None;
+        }
         let id = self.nodes.len() as NodeId;
         self.nodes.push(node);
+        self.own.push(0);
+        self.shared_of.push(0);
+        self.recount(id as usize);
         self.dirty = true;
         Some(id)
     }
@@ -396,7 +510,11 @@ impl Graph {
         self.nodes.get(id as usize)
     }
 
+    /// Para cambiar un nodo: queda pendiente de volver a contarlo.
     fn node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        if (id as usize) < self.nodes.len() {
+            self.mark(id);
+        }
         self.nodes.get_mut(id as usize)
     }
 
@@ -417,6 +535,7 @@ impl Graph {
             return false;
         }
         let c = Conn { src, output };
+        self.mark(dst);
         let list = &mut self.nodes[dst as usize].inputs[input as usize];
         if !list.contains(&c) && list.len() < MAX_FAN_IN {
             list.push(c);
@@ -518,8 +637,13 @@ impl Graph {
         }
     }
 
+    /// Sin margen para dos eventos (y la curva) se ignora, como lo que pasa de `MAX_EVENTS`.
     pub fn schedule(&mut self, id: NodeId, param: u32, ev: Automation) -> Result<(), AutomationError> {
         let now = self.current_time();
+        let curve = if let Automation::SetCurve { values, .. } = &ev { values.len() * 4 } else { 0 };
+        if !self.take(2 * param::EVENT_BYTES + curve) {
+            return Ok(());
+        }
         match self.param_mut(id, param) {
             Some(p) => p.schedule(ev, now),
             None => Ok(()),
@@ -583,23 +707,47 @@ impl Graph {
         std::mem::take(&mut self.ended)
     }
 
-    /// Tipo integrado del oscilador (`Custom` se fija con `set_periodic_wave`).
-    pub fn set_oscillator_type(&mut self, id: NodeId, t: OscType) {
+    /// Tipo integrado del oscilador (`Custom` se fija con `set_periodic_wave`). False si su tabla
+    /// no cabe en el margen.
+    pub fn set_oscillator_type(&mut self, id: NodeId, t: OscType) -> bool {
         if t == OscType::Custom || !matches!(self.node(id).map(|n| &n.state), Some(State::Oscillator(_))) {
-            return;
+            return true;
         }
-        let w = self.builtin_wave(t);
+        let Some(w) = self.builtin_wave(t) else { return false };
+        self.set_wave(id, w);
+        true
+    }
+
+    fn set_wave(&mut self, id: NodeId, w: Arc<WaveTable>) {
         if let Some(State::Oscillator(o)) = self.node_mut(id).map(|n| &mut n.state) {
             o.wave = w;
         }
+        // Al momento: la tabla de antes puede soltarse y su direccion volver a usarse.
+        self.recount(id as usize);
     }
 
     /// Forma de onda propia (PeriodicWave). Se usan como mucho `MAX_COEFFICIENTS` coeficientes.
-    pub fn set_periodic_wave(&mut self, id: NodeId, real: &[f32], imag: &[f32], normalize: bool) {
-        let rate = self.rate;
-        if let Some(State::Oscillator(o)) = self.node_mut(id).map(|n| &mut n.state) {
-            o.wave = Arc::new(WaveTable::new(real, imag, normalize, rate));
+    /// Los osciladores con la misma `key` (no 0) comparten la tabla. False si no cabe en el margen.
+    pub fn set_periodic_wave(&mut self, id: NodeId, key: u32, real: &[f32], imag: &[f32], normalize: bool) -> bool {
+        if !matches!(self.node(id).map(|n| &n.state), Some(State::Oscillator(_))) {
+            return true;
         }
+        if let Some(w) = self.wave_cache.get(&key).and_then(std::sync::Weak::upgrade).filter(|_| key != 0) {
+            self.set_wave(id, w);
+            return true;
+        }
+        if !self.take(WaveTable::bytes_for(real, imag, self.rate)) {
+            return false;
+        }
+        let w = Arc::new(WaveTable::new(real, imag, normalize, self.rate));
+        if key != 0 {
+            if self.wave_cache.len() >= 64 {
+                self.wave_cache.retain(|_, w| w.strong_count() > 0);
+            }
+            self.wave_cache.insert(key, Arc::downgrade(&w));
+        }
+        self.set_wave(id, w);
+        true
     }
 
     /// Buffer de un AudioBufferSourceNode (se remuestrea al vuelo si su frecuencia es otra).
@@ -607,6 +755,7 @@ impl Graph {
         if let Some(State::Buffer(b)) = self.node_mut(id).map(|n| &mut n.state) {
             b.buffer = data;
         }
+        self.recount(id as usize);
     }
 
     pub fn set_loop(&mut self, id: NodeId, looping: bool, start: f64, end: f64) {
@@ -633,10 +782,15 @@ impl Graph {
         }
     }
 
-    pub fn set_curve(&mut self, id: NodeId, curve: Option<Vec<f32>>) {
+    /// False si la curva no cabe en el margen (y se queda la de antes).
+    pub fn set_curve(&mut self, id: NodeId, curve: Option<Vec<f32>>) -> bool {
+        if !self.take(curve.as_ref().map_or(0, |c| c.capacity() * 4)) {
+            return false;
+        }
         if let Some(State::Shaper(s)) = self.node_mut(id).map(|n| &mut n.state) {
             s.curve = curve.filter(|c| !c.is_empty());
         }
+        true
     }
 
     pub fn set_oversample(&mut self, id: NodeId, o: Oversample) {
@@ -645,10 +799,17 @@ impl Graph {
         }
     }
 
-    pub fn set_analyser(&mut self, id: NodeId, fft_size: u32, min_db: f64, max_db: f64, smoothing: f64) {
+    /// False si el nuevo fftSize no cabe en el margen (y no cambia nada).
+    pub fn set_analyser(&mut self, id: NodeId, fft_size: u32, min_db: f64, max_db: f64, smoothing: f64) -> bool {
+        let Some(State::Analyser(a)) = self.node(id).map(|n| &n.state) else { return true };
+        let more = analyser::Analyser::bytes_for(analyser::Analyser::size_for(fft_size)).saturating_sub(a.bytes());
+        if !self.take(more) {
+            return false;
+        }
         if let Some(State::Analyser(a)) = self.node_mut(id).map(|n| &mut n.state) {
             a.configure(fft_size, min_db, max_db, smoothing);
         }
+        true
     }
 
     pub fn analyser_float_frequency(&mut self, id: NodeId, out: &mut [f32]) {
@@ -698,21 +859,29 @@ impl Graph {
         }
     }
 
-    /// Memoria propia del grafo (bytes): las muestras de las fuentes (cada `AudioData` una vez),
-    /// los convolvers, las lineas de retardo y las curvas. Lo que se cuenta contra el tope de
-    /// memoria de la pagina.
-    pub fn native_bytes(&self) -> usize {
-        let mut seen = std::collections::HashSet::new();
-        self.nodes
-            .iter()
-            .map(|n| match &n.state {
-                State::Buffer(b) => b.buffer.as_ref().filter(|d| seen.insert(Arc::as_ptr(d) as usize)).map_or(0, |d| d.bytes()),
-                State::Convolver(c) => c.bytes(),
-                State::Delay(d) => d.bytes(),
-                State::Shaper(s) => s.curve.as_ref().map_or(0, |c| c.len() * 4),
-                _ => 0,
-            })
-            .sum()
+    /// Memoria propia del grafo (bytes): nodos (con sus buses, parametros y eventos, lineas de
+    /// retardo, convolvers, analizadores, curvas), muestras de las fuentes y formas de onda (cada
+    /// una una vez). Lo que se cuenta contra el tope de memoria de la pagina. Cuesta lo que hayan
+    /// cambiado los nodos desde la anterior (todos, tras calcular).
+    pub fn native_bytes(&mut self) -> usize {
+        if self.all_stale {
+            self.stale.clear();
+            self.all_stale = false;
+            for i in 0..self.nodes.len() {
+                self.recount(i);
+            }
+        } else {
+            for id in std::mem::take(&mut self.stale) {
+                self.recount(id as usize);
+            }
+        }
+        let builtin: usize = self.waves.iter().flatten().map(|w| w.bytes()).sum();
+        let fixed = std::mem::size_of::<Graph>()
+            + self.out.iter().map(|o| o.capacity() * 4).sum::<usize>()
+            + (self.order.capacity() + self.ended.capacity()) * 4
+            + self.muted.capacity()
+            + (self.own.capacity() + self.shared_of.capacity()) * 8;
+        self.own_total + self.shared_total + builtin + fixed
     }
 
     /// Atributo `reduction` (dB) del ultimo cuanto.
@@ -731,13 +900,20 @@ impl Graph {
             self.muted = o.muted;
             self.dirty = false;
         }
-        let mut q = Quantum { frame: self.frame, rate: self.rate as f64, listener: &mut self.listener, out: &mut self.out };
-        for &id in &self.order {
-            let muted = self.muted.get(id as usize).copied().unwrap_or(false);
-            if graph::process_node(&mut self.nodes, id as usize, muted, &mut q) {
-                self.ended.push(id);
+        let mut q = Quantum { frame: self.frame, rate: self.rate as f64, listener: &mut self.listener, out: &mut self.out, work: 0 };
+        let (order, nodes, ended, muted) = (&self.order, &mut self.nodes, &mut self.ended, &self.muted);
+        // Lo que crezcan los buses y las lineas de retardo sale del margen.
+        let ((), left) = mix::with_growth(self.headroom, || {
+            for &id in order {
+                let m = muted.get(id as usize).copied().unwrap_or(false);
+                if graph::process_node(nodes, id as usize, m, &mut q) {
+                    ended.push(id);
+                }
             }
-        }
+        });
+        self.headroom = left;
+        self.work += q.work;
+        self.all_stale = true;
         self.frame += QUANTUM as u64;
         &self.out
     }

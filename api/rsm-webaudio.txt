@@ -43,7 +43,8 @@ Graph:: fn current_time(&self) -> f64
 Graph:: fn disconnect(&mut self, src: NodeId, output: Option<u32>, dst: Option<NodeId>, input: Option<u32>) -> bool
 Graph:: fn disconnect_param(&mut self, src: NodeId, output: Option<u32>, dst: NodeId, param: u32) -> bool
 Graph:: fn frequency_response(&self, id: NodeId, freqs: &[f32], mag: &mut [f32], phase: &mut [f32])
-Graph:: fn native_bytes(&self) -> usize
+Graph:: fn is_full(&self) -> bool
+Graph:: fn native_bytes(&mut self) -> usize
 Graph:: fn new(sample_rate: f32, destination_channels: u32) -> Graph
 Graph:: fn number_of_inputs(&self, id: NodeId) -> u32
 Graph:: fn number_of_outputs(&self, id: NodeId) -> u32
@@ -51,22 +52,24 @@ Graph:: fn param_value(&self, id: NodeId, param: u32) -> f32
 Graph:: fn render_quantum(&mut self) -> &[Vec<f32>]
 Graph:: fn sample_rate(&self) -> f32
 Graph:: fn schedule(&mut self, id: NodeId, param: u32, ev: Automation) -> Result<(), AutomationError>
-Graph:: fn set_analyser(&mut self, id: NodeId, fft_size: u32, min_db: f64, max_db: f64, smoothing: f64)
+Graph:: fn set_analyser(&mut self, id: NodeId, fft_size: u32, min_db: f64, max_db: f64, smoothing: f64) -> bool
 Graph:: fn set_automation_rate(&mut self, id: NodeId, param: u32, a_rate: bool)
 Graph:: fn set_buffer(&mut self, id: NodeId, data: Option<Arc<AudioData>>)
 Graph:: fn set_channel_config(&mut self, id: NodeId, c: ChannelConfig)
 Graph:: fn set_convolver(&mut self, id: NodeId, data: Option<Arc<AudioData>>, normalize: bool)
-Graph:: fn set_curve(&mut self, id: NodeId, curve: Option<Vec<f32>>)
+Graph:: fn set_curve(&mut self, id: NodeId, curve: Option<Vec<f32>>) -> bool
 Graph:: fn set_filter_type(&mut self, id: NodeId, t: FilterType)
+Graph:: fn set_headroom(&mut self, bytes: usize)
 Graph:: fn set_loop(&mut self, id: NodeId, looping: bool, start: f64, end: f64)
-Graph:: fn set_oscillator_type(&mut self, id: NodeId, t: OscType)
+Graph:: fn set_oscillator_type(&mut self, id: NodeId, t: OscType) -> bool
 Graph:: fn set_oversample(&mut self, id: NodeId, o: Oversample)
 Graph:: fn set_panner(&mut self, id: NodeId, s: PannerSettings)
 Graph:: fn set_param_value(&mut self, id: NodeId, param: u32, v: f32)
-Graph:: fn set_periodic_wave(&mut self, id: NodeId, real: &[f32], imag: &[f32], normalize: bool)
+Graph:: fn set_periodic_wave(&mut self, id: NodeId, key: u32, real: &[f32], imag: &[f32], normalize: bool) -> bool
 Graph:: fn start(&mut self, id: NodeId, when: f64, offset: f64, duration: Option<f64>)
 Graph:: fn stop(&mut self, id: NodeId, when: f64)
 Graph:: fn take_ended(&mut self) -> Vec<NodeId>
+Graph:: fn work(&self) -> u64
 Interpretation::Discrete
 Interpretation::Speakers
 NodeKind::Analyser

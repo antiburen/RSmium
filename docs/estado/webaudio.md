@@ -37,17 +37,34 @@
   (PCM de 8, 16, 24 y 32 bits y coma flotante de 32 y 64), remuestreado a la frecuencia del contexto.
 - Limites: 64 contextos vivos por ventana, 65 536 nodos por contexto, 4096 conexiones por entrada o
   parametro (las demas se ignoran; Chrome no tiene tope), 256 MiB por `decodeAudioData` (WAV de 3000
-  a 768 000 Hz), 2^28 muestras por `AudioBuffer`, y 512 MiB de memoria propia por pagina (muestras
-  que usan los nodos, una copia por `AudioBuffer` aunque la usen muchos; respuestas de los
-  convolvers; lineas de retardo, contadas con dos canales; decodificaciones en curso): lo que no
-  cabe da `NotSupportedError` (en `decodeAudioData`, `EncodingError`).
-- El calculo va en el hilo de la pagina, acotado por tarea: en tiempo real, 0,1 s de audio y 15 ms
-  de CPU como mucho (un retraso de hasta 2 s se recupera en las tareas siguientes; uno mayor queda
-  como hueco); sin conexion, trozos de 32 768 tramas con el mismo presupuesto. `decodeAudioData`
-  remuestrea por pasos de trabajo acotado, cada uno en su tarea. Pendiente: calcular fuera del
+  a 768 000 Hz), 2^28 muestras por `AudioBuffer`, y 512 MiB de memoria propia por pagina: los nodos
+  (sus buses, parametros con sus eventos, analizadores, curvas, convolvers), las muestras que usan
+  (una copia por `AudioBuffer` aunque la usen muchos), las formas de onda (una por `PeriodicWave`,
+  compartida por sus osciladores; las integradas, una por contexto), las lineas de retardo y los
+  pre-retardos del compresor (contados con dos canales al crearlos) y las decodificaciones en curso.
+  Crear o configurar lo que no cabe da `NotSupportedError` (en `decodeAudioData`, `EncodingError`);
+  los eventos de automatizacion que no caben se ignoran. Al calcular, lo que crecen buses y lineas
+  de retardo (hasta 32 canales) sale del mismo tope: sin margen no crecen y esos canales suenan a
+  silencio. Las lineas de retardo y los compresores dejan siempre 8 MiB del margen para los buses. Chrome no tiene este tope (solo el de la memoria del proceso).
+- Cada grafo lleva su cuenta de memoria al dia (vuelve a contar solo los nodos que cambian), asi
+  que comprobar el tope no cuesta lo que mide el grafo.
+- El calculo va en el hilo de la pagina, acotado por tarea: en tiempo real, 0,1 s de audio y 2^22
+  unidades de trabajo como mucho (una por muestra de cada canal que entra o sale de un nodo y de cada
+  parametro; en los convolvers, sus operaciones; unos 10 ms con un grafo corriente). Un retraso de
+  hasta 2 s se recupera en las tareas siguientes; uno mayor queda como hueco. Sin conexion, trozos
+  de 32 768 tramas con el mismo presupuesto. Se cuenta trabajo y no tiempo: no depende de la
+  maquina. `decodeAudioData` remuestrea por pasos de 2^20 muestras de entrada (con el nucleo en
+  tabla), cada uno en su tarea. Pendiente: calcular fuera del
   hilo de la pagina (con el anillo del mezclador).
 - `ConvolverNode`: particiones crecientes (de un cuanto a 2^15 tramas), sin latencia; espectros en
-  `f32`.
+  `f32`. El trabajo de cada bloque (FFT y productos) se reparte entre los cuantos de ese bloque: sin
+  picos cada 2^15 tramas.
+- Un `OfflineAudioContext` terminado conserva su grafo como Chrome (`reduction` del compresor y los
+  analizadores dan lo del final del calculo), pero solo los 8 ultimos de la pagina, fuera del tope
+  de 64 contextos y dentro de los 512 MiB. Con uno mas antiguo, `reduction` da 0 y los analizadores
+  no tocan el array (en Chrome dura lo que duren los nodos).
+- Automatizacion de `AudioParam`: hasta 65 536 eventos por parametro (los demas se ignoran; Chrome no
+  tiene tope); programarlos en cualquier orden cuesta `log n` cada uno.
 - Los primordiales de `audio.js` se capturan al crear la ventana (`audio_boot.js`): lo que la
   pagina cambie despues en los globales no le afecta.
 

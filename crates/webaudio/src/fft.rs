@@ -14,6 +14,12 @@ pub(crate) struct Fft {
 }
 
 impl Fft {
+    /// Bytes de las tablas para un tamano `n`.
+    pub(crate) fn bytes_for(n: usize) -> usize {
+        let n = n.clamp(2, MAX_FFT).next_power_of_two();
+        std::mem::size_of::<Fft>() + n / 2 * 16 + n * 4
+    }
+
     /// `n` se ajusta a una potencia de dos entre 2 y `MAX_FFT`.
     pub(crate) fn new(n: usize) -> Fft {
         let n = n.clamp(2, MAX_FFT).next_power_of_two();

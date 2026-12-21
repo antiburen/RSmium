@@ -103,7 +103,7 @@ fn unknown_ids_and_params_are_noops() {
     g.start(k, 0.0, 0.0, None);
     g.stop(bad, 0.0);
     g.set_oscillator_type(k, OscType::Square);
-    g.set_periodic_wave(k, &[0.0, 1.0], &[0.0, 1.0], true);
+    g.set_periodic_wave(k, 0, &[0.0, 1.0], &[0.0, 1.0], true);
     g.set_buffer(k, None);
     g.set_loop(k, true, 0.0, 1.0);
     g.set_filter_type(k, FilterType::Notch);
@@ -323,8 +323,8 @@ fn hostile_values_stay_finite() {
     g.set_param_value(o, 0, 1e30);
     g.set_param_value(o, 1, f32::MAX);
     let big: Vec<f32> = (0..100_000).map(|i| (i % 7) as f32).collect();
-    g.set_periodic_wave(o, &big, &[f32::NAN, f32::INFINITY], true);
-    g.set_periodic_wave(o, &[], &[], false);
+    g.set_periodic_wave(o, 0, &big, &[f32::NAN, f32::INFINITY], true);
+    g.set_periodic_wave(o, 0, &[], &[], false);
     g.start(o, 0.0, 0.0, None);
     // IIR inestable.
     let f = g.create(NodeKind::IirFilter { feedforward: vec![1.0; 40], feedback: vec![1.0, -3.0, 0.1] }).unwrap();
@@ -437,4 +437,31 @@ fn fan_in_is_bounded() {
     g2.connect(amp, 0, Graph::DESTINATION, 0);
     let b = render(&mut g2, 1)[0][0];
     assert_eq!(b, MAX_FAN_IN as f32);
+}
+
+/// Al calcular, los buses crecen solo dentro del margen (`set_headroom`): sin margen, los canales
+/// que no caben suenan a silencio y la memoria no crece.
+#[test]
+fn buses_grow_only_within_headroom() {
+    let run = |headroom: usize| {
+        let mut g = Graph::new(48_000.0, 32);
+        let s = g.create(NodeKind::BufferSource).unwrap();
+        let k = g.create(NodeKind::Gain).unwrap();
+        g.set_buffer(s, Some(Arc::new(AudioData { sample_rate: 48_000.0, channels: vec![vec![0.5; 128]; 32] })));
+        g.connect(s, 0, k, 0);
+        g.connect(k, 0, Graph::DESTINATION, 0);
+        g.start(s, 0.0, 0.0, None);
+        let before = g.native_bytes();
+        g.set_headroom(headroom);
+        let out = g.render_quantum();
+        let (c0, c31) = (out[0][0], out.get(31).map_or(0.0, |c| c[0]));
+        (c0, c31, g.native_bytes() - before)
+    };
+    let (c0, c31, grew) = run(usize::MAX);
+    assert_eq!((c0, c31), (0.5, 0.5));
+    assert!(grew > 3 * 31 * 128 * 4, "{grew}");
+    // Sin margen solo aparecen los destinos de lo que se pierde (1 KiB por bus que no crece).
+    let (c0, c31, grew) = run(0);
+    assert_eq!((c0, c31), (0.5, 0.0));
+    assert!(grew <= 3 * 1024, "{grew}");
 }

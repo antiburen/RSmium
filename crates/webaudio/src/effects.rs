@@ -28,7 +28,7 @@ impl Delay {
 
     /// Bytes que se cuentan: lo reservado, y al menos dos canales (lo que reservara en cuanto suene).
     pub(crate) fn bytes(&self) -> usize {
-        self.rings.len().max(2).min(MAX_DELAY_SAMPLES / self.len) * self.len * 4
+        std::mem::size_of::<Delay>() + self.rings.len().max(2).min(MAX_DELAY_SAMPLES / self.len) * self.len * 4
     }
 
     /// `connected`: la entrada tiene conexiones (si no, se mantiene el numero de canales para la cola).
@@ -38,9 +38,11 @@ impl Delay {
         }
         let n = self.channels;
         let alloc = n.min(MAX_DELAY_SAMPLES / self.len).min(MAX_CHANNELS as usize);
-        while self.rings.len() < alloc {
+        // Los dos primeros se cuentan al crearlo; los demas, solo si hay margen (si no, silencio).
+        while self.rings.len() < alloc && (self.rings.len() < 2 || crate::mix::grow_big(self.len * 4)) {
             self.rings.push(vec![0.0; self.len]);
         }
+        let alloc = alloc.min(self.rings.len());
         out.silence(n);
         let len = self.len as u64;
         let maxf = self.max_frames as f64;
@@ -301,6 +303,10 @@ fn shape(curve: &[f32], x: f32) -> f32 {
 impl Shaper {
     pub(crate) fn new() -> Shaper {
         Shaper { curve: None, oversample: Oversample::None, h: halfband(), chans: Vec::new() }
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        std::mem::size_of::<Shaper>() + self.curve.as_ref().map_or(0, |c| c.capacity() * 4) + self.chans.capacity() * std::mem::size_of::<OsChannel>()
     }
 
     pub(crate) fn process(&mut self, input: &Bus, out: &mut Bus) {

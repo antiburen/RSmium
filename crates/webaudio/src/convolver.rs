@@ -4,6 +4,8 @@
 //! `MAX_BLOCK`). La primera empieza en 0 y se calcula en cada cuanto; las demas empiezan en `2B`,
 //! asi que lo que calculan al completar un bloque de entrada se oye a partir de `B` tramas despues
 //! y nunca llega tarde. El coste por trama crece con el logaritmo de la longitud, no con ella.
+//! Ese margen de `B` tramas se usa para repartir el trabajo de cada bloque (productos por
+//! particion y FFT inversas) entre sus `B / 128` cuantos: sin picos de un cuanto que lo haga todo.
 //! Los espectros se guardan en `f32`; las cuentas, en `f64`.
 
 use crate::fft::{Fft, MAX_FFT};
@@ -59,6 +61,23 @@ struct Stage {
     head: usize,
     /// Salida por canal, anillo de `2 * block` indexado por la trama.
     out: [Vec<f32>; 2],
+    /// Espectro que se va sumando por salida: `[salida][re, im][bin]`, `2 * 2 * bins`.
+    acc: Vec<f64>,
+    /// Bloque a medias (se reparte entre los cuantos del bloque).
+    job: Option<Job>,
+}
+
+/// Trabajo pendiente de un bloque: unidades por salida (`parts` productos y una inversa).
+#[derive(Debug, Clone, Copy)]
+struct Job {
+    end: usize,
+    nir: usize,
+    in_ch: usize,
+    out_ch: usize,
+    /// Siguiente unidad, peso hecho y cuantos pasados.
+    unit: usize,
+    done: usize,
+    quanta: usize,
 }
 
 impl Stage {
@@ -79,11 +98,14 @@ pub(crate) struct Convolver {
     frames: usize,
     re: Vec<f64>,
     im: Vec<f64>,
+    /// Trabajo hecho, en operaciones por bin: el producto de una particion cuesta sus bins; una
+    /// FFT, sus bins por `log2 n`.
+    pub(crate) work: usize,
 }
 
 impl Convolver {
     pub(crate) fn new() -> Convolver {
-        Convolver { stages: Vec::new(), nir: 0, hist: Vec::new(), hist_len: 0, frames: 0, re: Vec::new(), im: Vec::new() }
+        Convolver { stages: Vec::new(), nir: 0, hist: Vec::new(), hist_len: 0, frames: 0, re: Vec::new(), im: Vec::new(), work: 0 }
     }
 
     /// Bytes que ocupa (espectros, lineas de retardo y anillos).
@@ -92,7 +114,9 @@ impl Convolver {
         let stages: usize = self
             .stages
             .iter()
-            .map(|s| (s.spectra.iter().map(Vec::len).sum::<usize>() + s.fdl.iter().map(Vec::len).sum::<usize>()) * cplx + 2 * s.out[0].len() * 4)
+            .map(|s| {
+                (s.spectra.iter().map(Vec::len).sum::<usize>() + s.fdl.iter().map(Vec::len).sum::<usize>()) * cplx + 2 * s.out[0].len() * 4 + s.acc.len() * 8
+            })
             .sum();
         stages + self.hist.len() * self.hist_len * 4 + (self.re.len() + self.im.len()) * 8
     }
@@ -103,10 +127,10 @@ impl Convolver {
         let (mut total, mut max_block) = (0usize, QUANTUM);
         for (block, _, parts) in layout(frames) {
             // Espectros de la respuesta, de dos entradas como mucho y anillos de salida.
-            total += (channels + 2) * parts * (block + 1) * 8 + 2 * 2 * block * 4;
+            total += (channels + 2) * parts * (block + 1) * 8 + 2 * 2 * block * 4 + 4 * (block + 1) * 8;
             max_block = max_block.max(block);
         }
-        total + 2 * 2 * max_block * 4 + 2 * 2 * max_block * 8
+        total + 2 * 3 * max_block * 4 + 2 * 2 * max_block * 8
     }
 
     /// Fija la respuesta (ya a la frecuencia del contexto). Canales admitidos: 1, 2 o 4.
@@ -144,10 +168,22 @@ impl Convolver {
                     s
                 })
                 .collect();
-            self.stages.push(Stage { block, offset, parts, fft, spectra, fdl: Vec::new(), head: 0, out: [vec![0.0; n], vec![0.0; n]] });
+            self.stages.push(Stage {
+                block,
+                offset,
+                parts,
+                fft,
+                spectra,
+                fdl: Vec::new(),
+                head: 0,
+                out: [vec![0.0; n], vec![0.0; n]],
+                acc: vec![0.0; 4 * (block + 1)],
+                job: None,
+            });
         }
         self.nir = nch;
-        self.hist_len = 2 * max_block;
+        // 3B: la FFT de un bloque puede hacerse hasta B tramas despues de que acabe.
+        self.hist_len = 3 * max_block;
         self.re = vec![0.0; 2 * max_block];
         self.im = vec![0.0; 2 * max_block];
     }
@@ -174,18 +210,13 @@ impl Convolver {
         }
         let now = self.frames;
         self.frames += QUANTUM;
-        // Rutas (entrada, canal de la respuesta) que suman en cada salida.
-        let routes: &[&[(usize, usize)]] = match (nir, in_ch) {
-            (1, 1) => &[&[(0, 0)]],
-            (1, _) => &[&[(0, 0)], &[(1, 0)]],
-            (2, 1) => &[&[(0, 0)], &[(0, 1)]],
-            (2, _) => &[&[(0, 0)], &[(1, 1)]],
-            _ => &[&[(0, 0), (1, 2)], &[(0, 1), (1, 3)]],
-        };
         let end = self.frames;
+        let job = Job { end, nir, in_ch, out_ch, unit: 0, done: 0, quanta: 0 };
         // La primera etapa da lo de este cuanto; las demas, lo que sonara a partir del siguiente
         // bloque suyo, y escriben donde aun se esta leyendo: despues de leer.
-        compute(&mut self.stages[0], &self.hist, self.hist_len, end, in_ch, &routes[..out_ch], &mut self.re, &mut self.im);
+        let st = &mut self.stages[0];
+        start(st, job);
+        self.work += run(st, &self.hist, self.hist_len, usize::MAX, &mut self.re, &mut self.im);
         out.silence(out_ch);
         for o in 0..out_ch {
             let dst = out.ch_mut(o);
@@ -199,8 +230,13 @@ impl Convolver {
         }
         for st in self.stages.iter_mut().skip(1) {
             if end.is_multiple_of(st.block) {
-                compute(st, &self.hist, self.hist_len, end, in_ch, &routes[..out_ch], &mut self.re, &mut self.im);
+                // El anterior acabo en su ultimo cuanto; por si acaso, se termina antes.
+                self.work += run(st, &self.hist, self.hist_len, usize::MAX, &mut self.re, &mut self.im);
+                start(st, job);
             }
+            // La parte de este cuanto: lo que toca para acabar en `B / 128` cuantos.
+            let q = st.block / QUANTUM;
+            self.work += run(st, &self.hist, self.hist_len, q, &mut self.re, &mut self.im);
         }
     }
 }
@@ -221,57 +257,110 @@ fn layout(len: usize) -> Vec<(usize, usize, usize)> {
     v
 }
 
-/// Un bloque de la etapa `st`: la entrada que acaba en `end` (multiplo de su bloque) por sus
-/// particiones; el resultado se oye en `[end - B + inicio, end + inicio)`.
-#[allow(clippy::too_many_arguments)]
-fn compute(st: &mut Stage, hist: &[Vec<f32>], hist_len: usize, end: usize, in_ch: usize, routes: &[&[(usize, usize)]], re: &mut [f64], im: &mut [f64]) {
-    let (b, bins, n) = (st.block, st.bins(), 2 * st.block);
-    let (re, im) = (&mut re[..n], &mut im[..n]);
-    while st.fdl.len() < in_ch {
-        st.fdl.push(vec![[0.0; 2]; st.parts * bins]);
+/// Rutas (entrada, canal de la respuesta) que suman en cada salida.
+fn routes(nir: usize, in_ch: usize) -> &'static [&'static [(usize, usize)]] {
+    match (nir, in_ch) {
+        (1, 1) => &[&[(0, 0)]],
+        (1, _) => &[&[(0, 0)], &[(1, 0)]],
+        (2, 1) => &[&[(0, 0)], &[(0, 1)]],
+        (2, _) => &[&[(0, 0)], &[(1, 1)]],
+        _ => &[&[(0, 0), (1, 2)], &[(0, 1), (1, 3)]],
+    }
+}
+
+/// Empieza un bloque de la etapa `st`: la entrada que acaba en `job.end` (multiplo de su bloque)
+/// por sus particiones. El resultado se oye en `[end - B + inicio, end + inicio)`.
+fn start(st: &mut Stage, job: Job) {
+    while st.fdl.len() < job.in_ch {
+        st.fdl.push(vec![[0.0; 2]; st.parts * st.bins()]);
     }
     st.head = (st.head + 1) % st.parts;
-    let head = st.head;
-    for (c, h) in hist.iter().enumerate().take(in_ch) {
-        // Las ultimas 2B tramas de la entrada (ceros antes del principio).
-        for k in 0..n {
-            let t = end + k;
-            re[k] = if t < n { 0.0 } else { f64::from(h[(t - n) % hist_len]) };
-        }
-        im.fill(0.0);
-        st.fft.forward(re, im);
-        for (bin, x) in st.fdl[c][head * bins..(head + 1) * bins].iter_mut().enumerate() {
-            *x = [re[bin] as f32, im[bin] as f32];
-        }
+    st.acc.fill(0.0);
+    st.job = Some(job);
+}
+
+/// La entrada `c` del bloque a frecuencia, en la linea de retardo.
+fn forward(st: &mut Stage, h: &[f32], hist_len: usize, job: Job, c: usize, re: &mut [f64], im: &mut [f64]) {
+    let (bins, n) = (st.bins(), 2 * st.block);
+    let (re, im) = (&mut re[..n], &mut im[..n]);
+    // Las 2B tramas que acaban en `end` (ceros antes del principio).
+    for k in 0..n {
+        let t = job.end + k;
+        re[k] = if t < n { 0.0 } else { f64::from(h[(t - n) % hist_len]) };
     }
-    let first = end - b + st.offset;
-    for (o, paths) in routes.iter().enumerate() {
-        re.fill(0.0);
-        im.fill(0.0);
-        for &(ic, rc) in paths.iter() {
-            let (fdl, spec) = (&st.fdl[ic], &st.spectra[rc]);
-            for p in 0..st.parts {
-                let slot = (head + st.parts - p) % st.parts;
-                let x = &fdl[slot * bins..(slot + 1) * bins];
-                let h = &spec[p * bins..(p + 1) * bins];
-                for bin in 0..bins {
-                    let ([xr, xi], [hr, hi]) = (x[bin], h[bin]);
-                    let (xr, xi, hr, hi) = (f64::from(xr), f64::from(xi), f64::from(hr), f64::from(hi));
-                    re[bin] += xr * hr - xi * hi;
-                    im[bin] += xr * hi + xi * hr;
-                }
+    im.fill(0.0);
+    st.fft.forward(re, im);
+    let head = st.head;
+    for (bin, x) in st.fdl[c][head * bins..(head + 1) * bins].iter_mut().enumerate() {
+        *x = [re[bin] as f32, im[bin] as f32];
+    }
+}
+
+/// Peso de una FFT frente al producto de una particion (`n log n` frente a `n`).
+fn inverse_weight(st: &Stage) -> usize {
+    (2 * st.block).trailing_zeros() as usize
+}
+
+/// Avanza el bloque pendiente: lo que toca en uno de `quanta` cuantos (todo con `usize::MAX`).
+/// Unidades: la FFT de cada entrada, y por salida el producto de cada particion y su inversa.
+/// Devuelve el peso hecho.
+fn run(st: &mut Stage, hist: &[Vec<f32>], hist_len: usize, quanta: usize, re: &mut [f64], im: &mut [f64]) -> usize {
+    let Some(mut job) = st.job else { return 0 };
+    let (bins, fft_w, per_out) = (st.bins(), inverse_weight(st), st.parts + 1);
+    let units = job.in_ch + job.out_ch * per_out;
+    let w = |u: usize| bins * if u < job.in_ch || (u - job.in_ch) % per_out == per_out - 1 { fft_w } else { 1 };
+    let total = bins * ((job.in_ch + job.out_ch) * fft_w + job.out_ch * st.parts);
+    job.quanta += 1;
+    let target = if quanta == usize::MAX || job.quanta >= quanta { total } else { total * job.quanta / quanta };
+    let before = job.done;
+    while job.unit < units && job.done < target {
+        if job.unit < job.in_ch {
+            let c = job.unit;
+            forward(st, &hist[c], hist_len, job, c, re, im);
+        } else {
+            step(st, job, job.unit - job.in_ch, re, im);
+        }
+        job.done += w(job.unit);
+        job.unit += 1;
+    }
+    st.job = if job.unit < units { Some(job) } else { None };
+    job.done - before
+}
+
+/// Una unidad: el producto de una particion para una salida, o su FFT inversa al anillo.
+fn step(st: &mut Stage, job: Job, unit: usize, re: &mut [f64], im: &mut [f64]) {
+    let (b, bins, n) = (st.block, st.bins(), 2 * st.block);
+    let (o, p) = (unit / (st.parts + 1), unit % (st.parts + 1));
+    let (acc_re, rest) = st.acc[o * 2 * bins..].split_at_mut(bins);
+    let acc_im = &mut rest[..bins];
+    if p < st.parts {
+        let head = st.head;
+        for &(ic, rc) in routes(job.nir, job.in_ch)[o] {
+            let slot = (head + st.parts - p) % st.parts;
+            let x = &st.fdl[ic][slot * bins..(slot + 1) * bins];
+            let h = &st.spectra[rc][p * bins..(p + 1) * bins];
+            for bin in 0..bins {
+                let ([xr, xi], [hr, hi]) = (x[bin], h[bin]);
+                let (xr, xi, hr, hi) = (f64::from(xr), f64::from(xi), f64::from(hr), f64::from(hi));
+                acc_re[bin] += xr * hr - xi * hi;
+                acc_im[bin] += xr * hi + xi * hr;
             }
         }
-        // Simetria conjugada de una senal real.
-        for bin in 1..b {
-            re[n - bin] = re[bin];
-            im[n - bin] = -im[bin];
-        }
-        st.fft.inverse(re, im);
-        let ring = &mut st.out[o];
-        for k in 0..b {
-            ring[(first + k) % n] = (re[b + k] / n as f64) as f32;
-        }
+        return;
+    }
+    let (re, im) = (&mut re[..n], &mut im[..n]);
+    re[..bins].copy_from_slice(acc_re);
+    im[..bins].copy_from_slice(acc_im);
+    // Simetria conjugada de una senal real.
+    for bin in 1..b {
+        re[n - bin] = re[bin];
+        im[n - bin] = -im[bin];
+    }
+    st.fft.inverse(re, im);
+    let first = job.end - b + st.offset;
+    let ring = &mut st.out[o];
+    for k in 0..b {
+        ring[(first + k) % n] = (re[b + k] / n as f64) as f32;
     }
 }
 
@@ -361,5 +450,32 @@ mod tests {
         let max = size(MAX_CONVOLVER_FRAMES);
         assert!(max.1 >= MAX_CONVOLVER_FRAMES);
         assert_eq!(size(MAX_CONVOLVER_FRAMES + 70_000), max);
+    }
+
+    /// El trabajo de cada bloque se reparte entre sus cuantos: ningun cuanto hace mas que una FFT
+    /// por etapa y su parte (antes, cada 2^15 tramas un cuanto hacia el bloque entero de todas).
+    #[test]
+    fn block_work_is_spread_over_its_quanta() {
+        let h = noise(MAX_CONVOLVER_FRAMES, 7);
+        let mut c = Convolver::new();
+        c.set(Some(&AudioData { sample_rate: 48000.0, channels: vec![h] }), false);
+        let fft = |st: &Stage| st.bins() * inverse_weight(st);
+        let total = |st: &Stage| 2 * fft(st) + st.bins() * st.parts;
+        let bound: usize = c.stages.iter().map(|st| if st.block == QUANTUM { total(st) } else { fft(st) + total(st).div_ceil(st.block / QUANTUM) }).sum();
+        let whole: usize = c.stages.iter().map(total).sum();
+        assert!(2 * bound < whole, "{bound} {whole}");
+        let x = noise(QUANTUM, 3);
+        let (mut input, mut out) = (Bus::new(), Bus::new());
+        input.ch_mut(0).copy_from_slice(&x);
+        let (mut max, mut sum) = (0, 0);
+        for _ in 0..(2 * MAX_BLOCK / QUANTUM + 4) {
+            let before = c.work;
+            c.process(&input, &mut out);
+            max = max.max(c.work - before);
+            sum += c.work - before;
+        }
+        assert!(max <= bound, "{max} > {bound}");
+        // Y se hace todo: dos bloques enteros de la etapa mayor.
+        assert!(sum >= 2 * total(c.stages.last().unwrap()), "{sum}");
     }
 }

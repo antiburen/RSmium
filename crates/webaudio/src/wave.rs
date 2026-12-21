@@ -30,7 +30,8 @@ fn table_size(rate: f32) -> usize {
 
 impl WaveTable {
     /// Construye las tablas a partir de los coeficientes de Fourier (`real[0]`, la continua, se ignora).
-    pub(crate) fn new(real: &[f32], imag: &[f32], normalize: bool, rate: f32) -> WaveTable {
+    /// Tamano de tabla, armonicos como maximo y armonicos de cada tabla.
+    fn plan(real: &[f32], imag: &[f32], rate: f32) -> (usize, usize, Vec<usize>) {
         let size = table_size(rate);
         let n = real.len().max(imag.len()).min(MAX_COEFFICIENTS);
         let coef = |k: usize, v: &[f32]| v.get(k).copied().filter(|x| x.is_finite()).unwrap_or(0.0) as f64;
@@ -42,6 +43,37 @@ impl WaveTable {
             }
         }
         let max_partials = top.min(size / 2 - 1).max(1);
+        let mut counts = Vec::new();
+        let mut i = 0;
+        loop {
+            let p = (max_partials as f64 * 2f64.powf(-(i as f64) / 3.0)).floor() as usize;
+            let p = p.max(1);
+            if counts.last() != Some(&p) {
+                counts.push(p);
+            }
+            if p == 1 {
+                break;
+            }
+            i += 1;
+        }
+        (size, max_partials, counts)
+    }
+
+    /// Bytes que ocuparian las tablas de estos coeficientes.
+    pub(crate) fn bytes_for(real: &[f32], imag: &[f32], rate: f32) -> usize {
+        let (size, _, counts) = WaveTable::plan(real, imag, rate);
+        std::mem::size_of::<WaveTable>() + counts.len() * (std::mem::size_of::<(usize, Vec<f32>)>() + (size + 1) * 4)
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        std::mem::size_of::<WaveTable>() + self.tables.iter().map(|(_, t)| std::mem::size_of::<(usize, Vec<f32>)>() + t.capacity() * 4).sum::<usize>()
+    }
+
+    /// Construye las tablas a partir de los coeficientes de Fourier (`real[0]`, la continua, se ignora).
+    pub(crate) fn new(real: &[f32], imag: &[f32], normalize: bool, rate: f32) -> WaveTable {
+        let (size, max_partials, counts) = WaveTable::plan(real, imag, rate);
+        let n = real.len().max(imag.len()).min(MAX_COEFFICIENTS);
+        let coef = |k: usize, v: &[f32]| v.get(k).copied().filter(|x| x.is_finite()).unwrap_or(0.0) as f64;
         let fft = Fft::new(size);
         let build = |partials: usize| -> Vec<f64> {
             let mut re = vec![0.0; size];
@@ -58,24 +90,13 @@ impl WaveTable {
         let full = build(max_partials);
         let peak = full.iter().fold(0.0f64, |m, x| m.max(x.abs()));
         let scale = if normalize && peak > 0.0 { 1.0 / peak } else { 1.0 };
-        let mut counts = Vec::new();
-        let mut i = 0;
-        loop {
-            let p = (max_partials as f64 * 2f64.powf(-(i as f64) / 3.0)).floor() as usize;
-            let p = p.max(1);
-            if counts.last() != Some(&p) {
-                counts.push(p);
-            }
-            if p == 1 {
-                break;
-            }
-            i += 1;
-        }
         let tables = counts
             .into_iter()
             .map(|p| {
                 let data = if p == max_partials { full.clone() } else { build(p) };
-                let mut t: Vec<f32> = data.iter().map(|x| (x * scale) as f32).collect();
+                // Capacidad exacta: con `collect` y `push` se duplicaba.
+                let mut t: Vec<f32> = Vec::with_capacity(data.len() + 1);
+                t.extend(data.iter().map(|x| (x * scale) as f32));
                 t.push(t[0]);
                 (p, t)
             })

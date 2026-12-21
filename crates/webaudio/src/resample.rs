@@ -9,18 +9,36 @@ pub const MAX_RESAMPLED_SAMPLES: usize = 1 << 27;
 /// Semiancho del nucleo, en muestras de la senal mas lenta.
 const HALF_WIDTH: f64 = 16.0;
 
-fn kernel(x: f64, cutoff: f64, half: f64) -> f64 {
-    if x.abs() >= half {
+/// Puntos de la tabla del nucleo en `[0, 1]` (interpolacion lineal: error relativo ~3e-7).
+const TABLE: usize = 1 << 15;
+
+/// Nucleo normalizado: `sinc(pi * HALF_WIDTH * u) * blackman(u)`, `u` en `[0, 1]`. Con
+/// `u = x / half` y `cutoff * half = HALF_WIDTH`, el nucleo de cualquier relacion es `cutoff * f(u)`:
+/// una sola tabla en lugar de un seno y dos cosenos por muestra.
+fn table() -> &'static [f64] {
+    static T: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        (0..=TABLE + 1)
+            .map(|i| {
+                let u = (i as f64 / TABLE as f64).min(1.0);
+                let a = PI * HALF_WIDTH * u;
+                let s = if u == 0.0 { 1.0 } else { a.sin() / a };
+                let w = 0.42 + 0.5 * (PI * u).cos() + 0.08 * (2.0 * PI * u).cos();
+                if u >= 1.0 { 0.0 } else { s * w }
+            })
+            .collect()
+    })
+}
+
+fn kernel(t: &[f64], x: f64, cutoff: f64, half: f64) -> f64 {
+    let u = x.abs() / half;
+    if u >= 1.0 {
         return 0.0;
     }
-    let s = if x == 0.0 {
-        1.0
-    } else {
-        let a = PI * cutoff * x;
-        a.sin() / a
-    };
-    let w = 0.42 + 0.5 * (PI * x / half).cos() + 0.08 * (2.0 * PI * x / half).cos();
-    cutoff * s * w
+    let p = u * TABLE as f64;
+    let i = p as usize;
+    let f = p - i as f64;
+    cutoff * (t[i] + (t[i + 1] - t[i]) * f)
 }
 
 /// Remuestreo de una senal de `len` tramas de `from` a `to` Hz, por tramos de salida: quien llama
@@ -61,13 +79,14 @@ impl Resampler {
     /// Calcula las tramas de salida `first..first + out.len()` del canal `ch`.
     pub fn fill(&self, ch: &[f32], first: usize, out: &mut [f32]) {
         let ch = &ch[..self.len.min(ch.len())];
+        let tab = table();
         for (j, o) in (first..).zip(out.iter_mut()) {
             let t = j as f64 / self.ratio;
             let lo = (t - self.half).ceil().max(0.0) as usize;
             let hi = ((t + self.half).floor() as usize).min(ch.len().saturating_sub(1));
             let mut acc = 0.0;
             for (k, x) in ch.iter().enumerate().take(hi + 1).skip(lo) {
-                acc += *x as f64 * kernel(t - k as f64, self.cutoff, self.half);
+                acc += *x as f64 * kernel(tab, t - k as f64, self.cutoff, self.half);
             }
             *o = if acc.is_finite() { acc as f32 } else { 0.0 };
         }

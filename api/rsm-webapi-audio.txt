@@ -3,6 +3,7 @@ audio: const DECODE_STEP_WORK: usize
 audio: const LEAD: f64
 audio: const MAX_BUFFER_SAMPLES: usize
 audio: const MAX_CATCH_UP: f64
+audio: const MAX_CLOSED: usize
 audio: const MAX_CONTEXTS: usize
 audio: const MAX_DECODE_BYTES: usize
 audio: const MAX_DECODE_JOBS: usize
@@ -10,7 +11,7 @@ audio: const MAX_NATIVE_BYTES: usize
 audio: const MAX_PUMP: f64
 audio: const MAX_RENDER_CHUNK: usize
 audio: const NAMES: &[&str]
-audio: const RENDER_BUDGET: std::time::Duration
+audio: const RENDER_WORK: u64
 audio: fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
 audio: use rsm_webaudio::delay_bytes
 mod audio

@@ -89,6 +89,11 @@ impl Compressor {
         Compressor { detector_average: 0.0, compressor_gain: 1.0, delay: Vec::new(), delay_len, pos: 0, curve: None, reduction: 0.0 }
     }
 
+    /// Bytes propios: el pre-retardo, contado al menos con dos canales.
+    pub(crate) fn bytes(&self) -> usize {
+        std::mem::size_of::<Compressor>() + self.delay.len().max(2) * self.delay_len * 4
+    }
+
     pub(crate) fn process(&mut self, rate: f64, params: &[Param], input: &Bus, out: &mut Bus) {
         let v = |k: usize| params[k].at(0) as f64;
         let (threshold, knee, ratio) = (v(0), v(1), v(2).max(1.0));
@@ -104,10 +109,12 @@ impl Compressor {
             let full = curve.apply(1.0);
             if full > 0.0 && full.is_finite() { (1.0 / full).powf(0.6) } else { 1.0 }
         };
-        let n = input.channels().min(MAX_CHANNELS as usize);
-        while self.delay.len() < n {
+        let mut n = input.channels().min(MAX_CHANNELS as usize);
+        // Los dos primeros se cuentan al crearlo; los demas, solo si hay margen.
+        while self.delay.len() < n && (self.delay.len() < 2 || crate::mix::grow_big(self.delay_len * 4)) {
             self.delay.push(vec![0.0; self.delay_len]);
         }
+        n = n.min(self.delay.len());
         out.silence(n);
         let attack_rate = 1.0 - (-1.0 / attack).exp();
         for i in 0..QUANTUM {
