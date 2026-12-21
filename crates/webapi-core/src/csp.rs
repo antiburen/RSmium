@@ -97,8 +97,16 @@ pub(crate) fn report(cx: &Cx, directive: &'static str, blocked: String, policy: 
 
 fn report_sample(cx: &Cx, directive: &'static str, blocked: String, sample: &str, policy: &Policy) {
     let report_only = policy.disposition() == Disposition::Report;
-    // La muestra se queda en sus primeros 40 caracteres, como en Chrome.
-    let sample = sample.chars().take(40).collect();
+    // La muestra se queda en sus primeras 40 unidades UTF-16, como en Chrome, sin partir un par
+    // sustituto.
+    let mut units = 0;
+    let sample = sample
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= 40
+        })
+        .collect();
     report_with(cx, directive.to_string(), blocked, policy.text().to_string(), sample, report_only);
 }
 

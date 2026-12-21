@@ -130,17 +130,25 @@ fn csp_trusted_types_directive() {
             &mut w,
             r#"
             const r = [];
-            for (const n of ['uno', 'uno', 'dos', 'tres', 'x'.repeat(39) + 'yz']) {
+            for (const n of ['uno', 'uno', 'dos', 'tres', 'x'.repeat(39) + 'yz', 'x'.repeat(37) + '\u{1F600}\u{1F600}']) {
                 try { trustedTypes.createPolicy(n, {}); r.push(n); } catch (e) { r.push('no:' + (e instanceof TypeError)); }
             }
             r.join('|')
             "#
         ),
-        "uno|uno|dos|no:true|no:true"
+        "uno|uno|dos|no:true|no:true|no:true"
     );
     w.run_tasks(5);
-    // Como Chrome: la muestra del aviso es el nombre de la politica negada, hasta 40 caracteres.
-    assert_eq!(js(&mut w, "log.join('|')"), format!("csp:trusted-types:trusted-types-policy:tres|csp:trusted-types:trusted-types-policy:{}y", "x".repeat(39)));
+    // Como Chrome: la muestra del aviso es el nombre de la politica negada, hasta 40 unidades
+    // UTF-16 sin partir un par sustituto (37 + 2 caben; el segundo emoji ya no).
+    assert_eq!(
+        js(&mut w, "log.join('|')"),
+        format!(
+            "csp:trusted-types:trusted-types-policy:tres|csp:trusted-types:trusted-types-policy:{x39}y|csp:trusted-types:trusted-types-policy:{x37}\u{1F600}",
+            x39 = "x".repeat(39),
+            x37 = "x".repeat(37)
+        )
+    );
     assert!(errors(&sh).iter().any(|e| e.contains("trusted-types")), "{:?}", errors(&sh));
 
     let (mut w, _) = page(Some("trusted-types uno"));

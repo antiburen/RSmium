@@ -390,6 +390,10 @@ pub(crate) struct RendererHost {
     boosted: bool,
     /// Veces que se le devolvio la prioridad normal por no responder en segundo plano.
     restores: u32,
+    /// Se le puede devolver la prioridad normal si no responde en segundo plano. Deja de poderse si,
+    /// ya con ella, tardo en responder o no respondio (estaba ocupado en una tarea larga, no esperando CPU: no
+    /// la necesita mas que una pestana visible), y vuelve a poderse al responder a tiempo.
+    boost_ok: bool,
     font_requests: u32,
     fetches: usize,
 }
@@ -660,6 +664,7 @@ impl Processes {
                 background: None,
                 boosted: false,
                 restores: 0,
+                boost_ok: true,
                 font_requests: 0,
                 fetches: 0,
             },
@@ -712,6 +717,12 @@ impl Processes {
         let m = ToRenderer::CreatePage { page, width: p.width, height: p.height, scale: p.scale, zoom: p.zoom, visible: p.visible };
         // La prioridad que le toca, antes de que el proceso empiece a trabajar en la pagina.
         self.update_priority(host);
+        // Que el proceso ya la tenga al recibir la pagina no se ve desde fuera de forma fiable (la
+        // de despues se pone en microsegundos): se comprueba aqui, en las compilaciones de prueba.
+        debug_assert!(
+            self.hosts.get(&host).is_none_or(|h| h.boosted || h.background == Some(!self.pages.values().any(|p| p.host == host && p.visible))),
+            "prioridad sin poner al mandar CreatePage"
+        );
         self.send(host, m);
         if o.visible {
             self.make_surface(page);
@@ -1239,7 +1250,7 @@ impl Processes {
             } else {
                 now.duration_since(h.last_ping) > self.cfg.hang_timeout * 2
             };
-            if late && !h.hung && !h.boosted && h.background == Some(true) {
+            if late && !h.hung && !h.boosted && h.boost_ok && h.background == Some(true) {
                 // En segundo plano (prioridad ociosa) un proceso sano puede no recibir CPU mientras
                 // el equipo esta ocupado: no es un bloqueo. Vuelve a prioridad normal y el plazo
                 // empieza de nuevo, una sola vez por espera; al responder recupera la de segundo
@@ -1283,7 +1294,11 @@ impl Processes {
             }
             self.emit_hung(id, hung, out);
             // Ya se sabe que esta colgado: la prioridad subida no sirvio y vuelve a la que le toca.
+            // Estaba ocupado, no sin CPU: no se le vuelve a subir hasta que responda a tiempo.
             if let Some(h) = self.hosts.get_mut(&id) {
+                if h.boosted {
+                    h.boost_ok = false;
+                }
                 h.boosted = false;
             }
             self.update_priority(id);
@@ -1338,7 +1353,18 @@ impl Processes {
         match msg {
             ToBrowser::Hello { .. } => self.violation(host_id, "Hello repetido".into(), out),
             ToBrowser::Pong { seq } => {
-                if h.ping.is_some_and(|(s, _)| s == seq) {
+                if let Some((s, sent)) = h.ping
+                    && s == seq
+                {
+                    // Con la prioridad devuelta (el plazo cuenta desde la subida), un proceso que
+                    // solo esperaba CPU responde enseguida; uno ocupado tarda lo que le quede de
+                    // tarea. Sin subida, responder dentro del plazo es responder a tiempo.
+                    let waited = now.duration_since(sent);
+                    if h.boosted {
+                        h.boost_ok = waited <= self.cfg.hang_timeout / 4;
+                    } else if waited <= self.cfg.hang_timeout {
+                        h.boost_ok = true;
+                    }
                     h.ping = None;
                     h.boosted = false;
                     if h.hung {

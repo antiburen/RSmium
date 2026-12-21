@@ -1104,11 +1104,32 @@ fn hostile_main() -> ! {
         }
     }
     let mut hidden_tab = false;
+    let mut busy_pings = None::<u32>;
     while let Ok(b) = chan.recv() {
         match ToRenderer::decode(&b) {
             // "pestana_colgada": la pestana deja de responder al ocultarla.
             Ok(ToRenderer::Visibility { visible: false, .. }) if scenario == "pestana_colgada" && !framed => hidden_tab = true,
             Ok(ToRenderer::Ping { .. }) if hidden_tab => {}
+            // "pestana_colgada_visible": la pestana, visible, deja de responder desde el segundo latido.
+            Ok(ToRenderer::Ping { seq }) if scenario == "pestana_colgada_visible" && !framed => {
+                if !hidden_tab {
+                    send(&ToBrowser::Pong { seq });
+                }
+                hidden_tab = true;
+            }
+            // "pestana_ocupada": oculta, encadena tareas largas (8 s: mas que el plazo del vigilante
+            // y que lo que tarda en responder un proceso que solo esperaba CPU) en los latidos 1 a 3
+            // y despues en uno de cada tres; en los demas responde enseguida.
+            Ok(ToRenderer::Visibility { visible: false, .. }) if scenario == "pestana_ocupada" && !framed => busy_pings = Some(0),
+            Ok(ToRenderer::Ping { seq }) if busy_pings.is_some() => {
+                let k = busy_pings.unwrap_or_default() + 1;
+                busy_pings = Some(k);
+                if k <= 3 || k.is_multiple_of(3) {
+                    std::thread::sleep(Duration::from_secs(8));
+                }
+                send(&ToBrowser::Pong { seq });
+                say(format!("latido {k}"));
+            }
             Ok(ToRenderer::Ping { seq }) => {
                 send(&ToBrowser::Pong { seq });
                 // "parpadeo": con cada latido el marco oculto se ve un instante y se vuelve a
@@ -1305,6 +1326,39 @@ fn starved_background_frame_can_start() {
     assert!(n >= 1 && bg == Some(true), "{n} {bg:?}");
 }
 
+/// Una pestana oculta ocupada en tareas largas no es un proceso sin CPU: si, ya con la prioridad
+/// devuelta, tarda en responder, no se le vuelve a subir (se da por colgada mientras dure la tarea,
+/// como una visible) hasta que responda a tiempo otra vez.
+#[test]
+fn busy_hidden_tab_is_not_boosted_again() {
+    let (mut p, page, _a, _b) = hostile("pestana_ocupada");
+    let mut seen = Seen::default();
+    p.set_visible(page, false);
+    let t0 = Instant::now();
+    let (mut samples, mut normal) = (0u32, 0u32);
+    let said = |p: &Processes, k: u32| p.console(page).iter().any(|l| l.ends_with(&format!("latido {k}")));
+    let end = Instant::now() + Duration::from_secs(60);
+    let mut after_first = None;
+    while Instant::now() < end && !pump(&mut p, &mut seen, Duration::from_millis(100), |p, _| said(p, 3)) {
+        samples += 1;
+        normal += u32::from(p.page_in_background(page) == Some(false));
+        if after_first.is_none() && said(&p, 1) {
+            after_first = Some(p.priority_restores(page));
+        }
+    }
+    eprintln!("MEDIDA {:?} prioridad normal {} %", t0.elapsed(), normal * 100 / samples.max(1));
+    assert!(said(&p, 3), "{:#?}", p.console(page));
+    // La primera tarea larga se lleva una subida (aun no se sabe que esta ocupada; con el equipo
+    // ocupado puede haber otra antes, por falta de CPU de verdad). Las dos siguientes, ninguna.
+    let base = after_first.expect("latido 1 antes que el 3");
+    assert!(base >= 1);
+    assert_eq!(p.priority_restores(page), base);
+    // Tras responder a tiempo, una tarea larga vuelve a subirla (con el equipo ocupado, un latido
+    // rapido en segundo plano puede llegar tarde: se espera a uno que no).
+    let again = |p: &Processes, _: &Seen| p.priority_restores(page) > base;
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(120), again), "{:#?}", p.console(page));
+}
+
 /// Una pestana oculta que no responde ni con la prioridad devuelta se da por colgada (se avisa) y
 /// vuelve a segundo plano: no se queda con prioridad normal para siempre.
 #[test]
@@ -1313,11 +1367,35 @@ fn hung_background_tab_goes_back_to_background() {
     let mut seen = Seen::default();
     p.set_visible(page, false);
     let hung = |s: &Seen| s.events.iter().any(|e| matches!(e, PageEvent::Unresponsive { hung: true, .. }));
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), |_, s| hung(s)), "{:?}", seen.events);
+    // Cuando se vio la ultima subida: el plazo empieza de nuevo en ella.
+    let boosted_at = std::cell::Cell::new((0, Instant::now()));
+    let done = |p: &Processes, s: &Seen| {
+        let n = p.priority_restores(page);
+        if n != boosted_at.get().0 {
+            boosted_at.set((n, Instant::now()));
+        }
+        hung(s)
+    };
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), done), "{:?}", seen.events);
+    let since_boost = boosted_at.get().1.elapsed();
     // Con el equipo ocupado puede haber mas subidas: las de antes de que la pestana dejara de
     // responder, si tardo en tener CPU para responder a tiempo.
     assert!(p.priority_restores(page) >= 1);
     assert_eq!(p.page_in_background(page), Some(true));
+    // El plazo (3 s en estas pruebas) cuenta desde la subida, no desde el latido: se mira con
+    // holgura por si la subida se vio tarde.
+    assert!(since_boost >= Duration::from_millis(1500), "{since_boost:?}");
+}
+
+/// Una pestana visible que no responde ya tiene prioridad normal: se da por colgada sin subida.
+#[test]
+fn hung_visible_tab_is_not_boosted() {
+    let (mut p, page, _a, _b) = hostile("pestana_colgada_visible");
+    let mut seen = Seen::default();
+    let hung = |s: &Seen| s.events.iter().any(|e| matches!(e, PageEvent::Unresponsive { hung: true, .. }));
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), |_, s| hung(s)), "{:?}", seen.events);
+    assert_eq!(p.priority_restores(page), 0);
+    assert_eq!(p.page_in_background(page), Some(false));
 }
 
 /// Subir la prioridad da un solo plazo mas por espera: un marco colgado de verdad se cierra aunque
