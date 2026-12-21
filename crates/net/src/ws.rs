@@ -318,16 +318,11 @@ fn run(inner: Arc<Inner>, req: WsRequest, cmds: Receiver<Cmd>, tx: Sender<WsEven
     if tx.send(WsEvent::Open { protocol, extensions: neg.header.clone() }).is_err() {
         return;
     }
-    let mut s = Session {
-        stream,
-        reader: FrameReader::new(fr::MAX_FRAME),
-        asm: Assembler::new(req.max_message.min(fr::MAX_MESSAGE), neg.deflate),
-        deflate: neg.deflate,
-        tx,
-        sh,
-        sent_close: None,
-        timeout_set: None,
-    };
+    let mut asm = Assembler::new(req.max_message.min(fr::MAX_MESSAGE), neg.deflate);
+    if neg.server_takeover {
+        asm.set_context_takeover();
+    }
+    let mut s = Session { stream, reader: FrameReader::new(fr::MAX_FRAME), asm, deflate: neg.deflate, tx, sh, sent_close: None, timeout_set: None };
     s.reader.push(&leftover);
     let end = s.drive(&cmds);
     s.stream.shutdown();

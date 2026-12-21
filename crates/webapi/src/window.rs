@@ -194,6 +194,17 @@ impl Window {
         crate::scripts::mark_parser_inserted(&self.cx, node);
         self.run(move |cx, rt| crate::scripts::prepare(cx, rt, node, true).unwrap_or(crate::ScriptOutcome::Continue)).unwrap_or(crate::ScriptOutcome::Continue)
     }
+    /// Hay algun `MutationObserver` registrado: solo entonces anota el parser sus inserciones.
+    pub fn has_mutation_observers(&self) -> bool {
+        rsm_webapi_core::mutation::any_observer(&self.cx)
+    }
+    /// Nodos que inserto el parser (padre, nodo, hermano anterior, siguiente), en orden: sus
+    /// registros `childList` se entregan al acabar, en el punto de control de microtareas.
+    pub fn parser_inserted(&mut self, list: Vec<(NodeId, NodeId, Option<NodeId>, Option<NodeId>)>) {
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_core::mutation::parser_inserted(cx, rt, &list);
+        });
+    }
     /// El script bloqueante ya tiene su codigo (o fallo).
     pub fn blocking_script_ready(&self) -> bool {
         crate::scripts::blocking_ready(&self.cx)

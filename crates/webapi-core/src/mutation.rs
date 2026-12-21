@@ -223,6 +223,21 @@ pub(crate) fn queue_child_list(
     }
     queue(cx, rt, target, Kind::ChildList { added, removed, prev, next })
 }
+/// Hay algun observador registrado (si no, el parser no necesita anotar sus inserciones).
+#[doc(hidden)] // interno de rsm-webapi
+pub fn any_observer(cx: &Cx) -> bool {
+    !cx.page.borrow().mo.regs.is_empty()
+}
+
+/// Nodos que inserto el parser: un registro `childList` por nodo, con los hermanos que tenia al
+/// insertarse. Se entregan en el siguiente punto de control de microtareas.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn parser_inserted(cx: &Cx, rt: &mut Runtime, list: &[(NodeId, NodeId, Option<NodeId>, Option<NodeId>)]) -> Res<()> {
+    for &(parent, node, prev, next) in list {
+        queue_child_list(cx, rt, parent, &[node], &[], prev, next)?;
+    }
+    Ok(())
+}
 pub(crate) fn queue_attribute(cx: &Cx, rt: &mut Runtime, target: NodeId, name: &str, ns: Option<Atom>, old: Option<&str>) -> Res<()> {
     queue(cx, rt, target, Kind::Attributes { name, ns, old })
 }

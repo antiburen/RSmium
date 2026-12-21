@@ -21,6 +21,12 @@ componentes con módulos. GitHub muestra la lista de archivos y el README, y Duc
 `Intl`). Stack Overflow no pasa de la verificación de Cloudflare, que usa los globales
 de un marco en blanco (`contentWindow.eval`).
 
+Lo que inserta el parser llega a los `MutationObserver` como en Chrome: un registro `childList` por nodo nuevo
+(elementos, texto y comentarios, no el texto que se añade a un nodo ya insertado ni lo que va dentro de `<template>`),
+entregado antes de cada script y al acabar cada trozo de la red, antes del `load` de los scripts asíncronos. El parser
+solo lo anota si hay observadores (sin ellos no cuesta nada). Los movimientos del algoritmo de adopción no generan
+registros de retirada.
+
 El documento es siempre del motor; la ventana de scripts lo recibe prestado, junto con la vista, mientras corre su
 código, y las consultas de geometría y estilo que hace un script ven sus propios cambios.
 

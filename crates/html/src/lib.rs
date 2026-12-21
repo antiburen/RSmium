@@ -22,7 +22,7 @@ pub use parser::{ParseEvent, Parser, ParserOptions};
 pub use rsm_encoding as encoding;
 pub use rsm_encoding::Encoding;
 pub use serialize::{serialize, serialize_outer, serialize_with};
-pub use tree_builder::{MAX_ACTIVE_FORMATTING, MAX_DEPTH, Notification};
+pub use tree_builder::{Insertion, MAX_ACTIVE_FORMATTING, MAX_DEPTH, Notification};
 
 use input::Input;
 use tokenizer::{Run, Tokenizer};

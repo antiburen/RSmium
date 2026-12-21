@@ -4,7 +4,7 @@
 //! el limite antes de reservar nada, los mensajes fragmentados se acotan en conjunto y lo
 //! descomprimido tiene un tope contra bombas de descompresion.
 
-use rsm_codec::{Error as CodecError, Format};
+use rsm_codec::{Decoder, Error as CodecError, Format, Status};
 
 pub const OP_CONT: u8 = 0x0;
 pub const OP_TEXT: u8 = 0x1;
@@ -174,11 +174,21 @@ pub struct Assembler {
     data: Vec<u8>,
     max: usize,
     deflate: bool,
+    /// Con contexto compartido del servidor: los mensajes comprimidos son un solo flujo DEFLATE.
+    stream: Option<Box<Decoder>>,
 }
 
 impl Assembler {
     pub fn new(max_message: usize, deflate: bool) -> Assembler {
-        Assembler { kind: None, data: Vec::new(), max: max_message, deflate }
+        Assembler { kind: None, data: Vec::new(), max: max_message, deflate, stream: None }
+    }
+
+    /// El servidor comprime con contexto compartido entre mensajes (no acepto
+    /// `server_no_context_takeover`).
+    pub fn set_context_takeover(&mut self) {
+        if self.deflate {
+            self.stream = Some(Box::new(Decoder::new(Format::Deflate, 0)));
+        }
     }
 
     /// Trama de datos (no de control). Devuelve el mensaje si esta era la ultima.
@@ -215,7 +225,10 @@ impl Assembler {
             if !self.deflate {
                 return Err(Violation::Protocol("RSV1 sin extension"));
             }
-            data = inflate_message(&data, self.max)?;
+            data = match &mut self.stream {
+                Some(d) => inflate_in_stream(d, &data, self.max)?,
+                None => inflate_message(&data, self.max)?,
+            };
         }
         if data.len() > self.max {
             return Err(Violation::TooBig);
@@ -246,6 +259,28 @@ pub fn inflate_message(payload: &[u8], max: usize) -> Result<Vec<u8>, Violation>
     match r {
         // Sin bloque final: el flujo acaba tras el vaciado, lo normal.
         Ok(()) | Err(CodecError::Truncated) => Ok(out),
+        Err(CodecError::OutputLimit) => Err(Violation::TooBig),
+        Err(_) => Err(Violation::Protocol("datos comprimidos no validos")),
+    }
+}
+
+/// Descomprime un mensaje de un flujo con contexto compartido: lo anterior sirve de diccionario.
+/// Cada mensaje acaba en un vaciado (sin sus cuatro octetos finales) y se acota por separado.
+/// Si el servidor cerro el flujo (BFINAL), el siguiente mensaje empieza uno nuevo.
+fn inflate_in_stream(d: &mut Box<Decoder>, payload: &[u8], max: usize) -> Result<Vec<u8>, Violation> {
+    d.allow_more(max);
+    // De una vez: el vaciado deja el flujo alineado y sin entrada pendiente para el siguiente.
+    let mut input = Vec::with_capacity(payload.len() + 4);
+    input.extend_from_slice(payload);
+    input.extend_from_slice(&[0, 0, 0xFF, 0xFF]);
+    let mut out = Vec::new();
+    let r = d.feed(&input, &mut out);
+    match r {
+        Ok(Status::NeedInput) => Ok(out),
+        Ok(Status::Done) => {
+            **d = Decoder::new(Format::Deflate, 0);
+            Ok(out)
+        }
         Err(CodecError::OutputLimit) => Err(Violation::TooBig),
         Err(_) => Err(Violation::Protocol("datos comprimidos no validos")),
     }
@@ -308,13 +343,16 @@ pub fn close_payload(code: Option<u16>, reason: &str) -> Vec<u8> {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Negotiated {
     pub deflate: bool,
+    /// El servidor comprime con contexto compartido entre mensajes.
+    pub server_takeover: bool,
     /// Valor de `Sec-WebSocket-Extensions` aceptado, tal como se muestra a la pagina.
     pub header: String,
 }
 
-/// Oferta de extensiones del cliente. Sin contexto compartido en ningun sentido, y el cliente
-/// nunca comprime lo que envia (RSV1 a cero es siempre valido).
-pub const DEFLATE_OFFER: &str = "permessage-deflate; client_no_context_takeover; server_no_context_takeover";
+/// Oferta de extensiones del cliente, la misma que Chrome. El servidor elige si comprime con
+/// contexto compartido; el cliente nunca comprime lo que envia (RSV1 a cero es siempre valido),
+/// asi que `client_max_window_bits` y `client_no_context_takeover` no le afectan.
+pub const DEFLATE_OFFER: &str = "permessage-deflate; client_max_window_bits";
 
 /// Valida la respuesta del servidor a la oferta. Cualquier cosa que no se ofrecio es un fallo.
 pub fn negotiate(header: Option<&str>, offered: bool) -> Result<Negotiated, &'static str> {
@@ -347,8 +385,10 @@ pub fn negotiate(header: Option<&str>, offered: bool) -> Result<Negotiated, &'st
         match name.as_str() {
             "server_no_context_takeover" if val.is_none() => server_nct = true,
             "client_no_context_takeover" if val.is_none() => {}
-            "server_max_window_bits" => {
-                let n: u8 = val.and_then(|v| v.parse().ok()).ok_or("parametro no valido")?;
+            // Se ofrecio sin valor; en la respuesta lleva uno (RFC 7692, 7.1.2.2).
+            "server_max_window_bits" | "client_max_window_bits" => {
+                let v = val.filter(|v| !v.is_empty() && v.len() <= 2 && v.bytes().all(|b| b.is_ascii_digit()));
+                let n: u8 = v.and_then(|v| v.parse().ok()).ok_or("parametro no valido")?;
                 if !(8..=15).contains(&n) {
                     return Err("parametro no valido");
                 }
@@ -357,10 +397,7 @@ pub fn negotiate(header: Option<&str>, offered: bool) -> Result<Negotiated, &'st
         }
         seen.push(name);
     }
-    if !server_nct {
-        return Err("el servidor no acepto sin contexto compartido");
-    }
-    Ok(Negotiated { deflate: true, header: one.trim().to_string() })
+    Ok(Negotiated { deflate: true, server_takeover: !server_nct, header: one.trim().to_string() })
 }
 
 #[cfg(test)]
@@ -542,16 +579,63 @@ mod tests {
         assert!(close_payload(None, "x").is_empty());
     }
 
+    /// Mensajes de un flujo con contexto compartido (zlib, nivel 9, vaciado sincrono y sin los
+    /// cuatro octetos finales): el segundo y el tercero solo se entienden con lo anterior.
+    const TAKEOVER: [&str; 3] = ["cac8cf4954c82dcd4bc9d751c8406787a72605e72767a7960000", "ca204a1500", "42e50100"];
+
+    fn hex(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn context_takeover_shares_the_window_between_messages() {
+        let mut a = Assembler::new(1 << 20, true);
+        a.set_context_takeover();
+        let mut got = Vec::new();
+        for m in TAKEOVER {
+            match a.push(Frame { fin: true, rsv1: true, opcode: OP_TEXT, payload: hex(m) }).unwrap() {
+                Some(Message::Text(t)) => got.push(t),
+                o => panic!("{o:?}"),
+            }
+        }
+        let first = "hola mundo, hola mundo, hola WebSocket";
+        assert_eq!(got, [first, first, "hola WebSocket"]);
+        // Sin el contexto, el segundo no se puede descomprimir.
+        let mut b = Assembler::new(1 << 20, true);
+        assert!(b.push(Frame { fin: true, rsv1: true, opcode: OP_TEXT, payload: hex(TAKEOVER[1]) }).is_err());
+        // Cada mensaje se acota por separado, no el flujo entero.
+        let mut c = Assembler::new(first.len(), true);
+        c.set_context_takeover();
+        for m in &TAKEOVER[..2] {
+            assert!(c.push(Frame { fin: true, rsv1: true, opcode: OP_TEXT, payload: hex(m) }).unwrap().is_some());
+        }
+        let mut d = Assembler::new(first.len() - 1, true);
+        d.set_context_takeover();
+        assert_eq!(d.push(Frame { fin: true, rsv1: true, opcode: OP_TEXT, payload: hex(TAKEOVER[0]) }), Err(Violation::TooBig));
+    }
+
     #[test]
     fn extension_negotiation() {
         assert_eq!(negotiate(None, true), Ok(Negotiated::default()));
         assert!(negotiate(Some("permessage-deflate"), false).is_err());
-        assert!(negotiate(Some("permessage-deflate"), true).is_err(), "sin server_no_context_takeover");
+        // Lo que puede responder un servidor a la oferta de Chrome.
+        let n = negotiate(Some("permessage-deflate"), true).unwrap();
+        assert!(n.deflate && n.server_takeover);
         let n = negotiate(Some("permessage-deflate; server_no_context_takeover; client_no_context_takeover"), true).unwrap();
-        assert!(n.deflate);
+        assert!(n.deflate && !n.server_takeover);
         assert!(negotiate(Some("permessage-deflate; server_no_context_takeover; server_max_window_bits=10"), true).is_ok());
-        assert!(negotiate(Some("permessage-deflate; server_no_context_takeover; server_max_window_bits=99"), true).is_err());
-        assert!(negotiate(Some("permessage-deflate; server_no_context_takeover; client_max_window_bits=15"), true).is_err());
+        assert!(negotiate(Some("permessage-deflate; client_max_window_bits=15"), true).is_ok());
+        assert!(negotiate(Some("permessage-deflate; client_max_window_bits=\"9\""), true).is_ok());
+        for bad in [
+            "server_max_window_bits=99",
+            "server_max_window_bits",
+            "client_max_window_bits",
+            "client_max_window_bits=7",
+            "client_max_window_bits=+9",
+            "client_max_window_bits=009",
+        ] {
+            assert!(negotiate(Some(&format!("permessage-deflate; {bad}")), true).is_err(), "{bad}");
+        }
         assert!(negotiate(Some("permessage-deflate; server_no_context_takeover; rareza"), true).is_err());
         assert!(negotiate(Some("x-otra"), true).is_err());
         assert!(negotiate(Some("permessage-deflate; server_no_context_takeover, permessage-deflate"), true).is_err());

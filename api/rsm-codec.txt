@@ -5,6 +5,7 @@ Adler32:: fn update(&mut self, data: &[u8])
 Crc32:: fn finish(&self) -> u32
 Crc32:: fn new() -> Crc32
 Crc32:: fn update(&mut self, data: &[u8])
+Decoder:: fn allow_more(&mut self, n: usize)
 Decoder:: fn feed(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<Status, Error>
 Decoder:: fn finish(&mut self, out: &mut Vec<u8>) -> Result<(), Error>
 Decoder:: fn is_done(&self) -> bool

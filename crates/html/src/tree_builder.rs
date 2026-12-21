@@ -58,6 +58,18 @@ pub enum Notification {
     ElementClosed(NodeId),
 }
 
+/// Nodo nuevo que el parser inserto en el documento, con sus hermanos de ese momento (para los
+/// registros `childList` de `MutationObserver`). Solo se anotan con
+/// [`crate::Parser::set_record_insertions`]; el texto que se anade a un nodo de texto ya
+/// insertado no cuenta (como en Chrome, no genera registros).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Insertion {
+    pub parent: NodeId,
+    pub node: NodeId,
+    pub prev: Option<NodeId>,
+    pub next: Option<NodeId>,
+}
+
 #[derive(Clone, Debug)]
 struct Entry {
     id: NodeId,
@@ -178,6 +190,9 @@ pub(crate) struct TreeBuilder {
     pub(crate) charset_request: Option<String>,
     pub(crate) notify: bool,
     pub(crate) notes: Vec<Notification>,
+    /// Anotar las inserciones en `inserted`.
+    pub(crate) record: bool,
+    pub(crate) inserted: Vec<Insertion>,
     /// `select` con `selectedcontent`: (selectedcontent, opcion seleccionada).
     selects: HashMap<NodeId, (NodeId, Option<NodeId>)>,
     /// Opciones cerradas pendientes de reflejar en `selectedcontent`: (option, select).
@@ -215,6 +230,8 @@ impl TreeBuilder {
             charset_request: None,
             notify: false,
             notes: Vec::new(),
+            record: false,
+            inserted: Vec::new(),
             selects: HashMap::new(),
             closed_options: Vec::new(),
             shadow_templates: Vec::new(),
@@ -554,6 +571,17 @@ impl TreeBuilder {
         templates > self.shadow_templates.len() || self.context.as_ref().is_some_and(|c| c.is(N::Template))
     }
 
+    /// Anota la insercion de `node`, recien hecha, si se piden (nunca en fragmentos ni dentro
+    /// de `<template>`).
+    fn note_insert(&mut self, doc: &Document, node: NodeId) {
+        if !self.record || self.fragment_root.is_some() || self.inside_template() {
+            return;
+        }
+        let Some(n) = doc.get(node) else { return };
+        let Some(parent) = n.parent() else { return };
+        self.inserted.push(Insertion { parent, node, prev: n.prev_sibling(), next: n.next_sibling() });
+    }
+
     fn create_element(&mut self, doc: &mut Document, tag: &Tag, ns: Namespace) -> (NodeId, Entry) {
         let mut el = Element::new(ns, tag.name.as_str());
         el.attributes.reserve(tag.attrs.len());
@@ -635,6 +663,9 @@ impl TreeBuilder {
             doc.set_parser_form_owner(id, Some(form));
         }
         let inserted = self.insert_node_at(doc, id, loc);
+        if inserted {
+            self.note_insert(doc, id);
+        }
         if inserted && self.notify && !self.inside_template() && self.fragment_root.is_none() {
             self.notes.push(Notification::ElementInserted(id));
         }
@@ -698,13 +729,17 @@ impl TreeBuilder {
         let t = doc.create_text(p.text);
         if doc.insert_before(p.parent, t, p.reference).is_err() {
             doc.free_subtree(t);
+        } else {
+            self.note_insert(doc, t);
         }
     }
 
     fn insert_data_node(&mut self, doc: &mut Document, data: NodeData, at: Option<(NodeId, Option<NodeId>)>) {
         let loc = at.unwrap_or_else(|| self.place(doc, None));
         let n = doc.create(data);
-        if !self.insert_node_at(doc, n, loc) {
+        if self.insert_node_at(doc, n, loc) {
+            self.note_insert(doc, n);
+        } else {
             doc.free_subtree(n);
         }
     }
@@ -904,7 +939,9 @@ impl TreeBuilder {
                     doc.detach(c);
                 }
             }
-            let _ = doc.append(fb, new_id);
+            if doc.append(fb, new_id).is_ok() {
+                self.note_insert(doc, new_id);
+            }
             if self.notify && !self.inside_template() && self.fragment_root.is_none() {
                 self.notes.push(Notification::ElementInserted(new_id));
             }
@@ -1104,8 +1141,11 @@ impl TreeBuilder {
     fn create_root(&mut self, doc: &mut Document, tag: &Tag) {
         let (id, entry) = self.create_element(doc, tag, Namespace::Html);
         let loc = (self.document_target(doc), None);
-        if self.insert_node_at(doc, id, loc) && self.notify {
-            self.notes.push(Notification::ElementInserted(id));
+        if self.insert_node_at(doc, id, loc) {
+            self.note_insert(doc, id);
+            if self.notify {
+                self.notes.push(Notification::ElementInserted(id));
+            }
         }
         self.push(entry);
         self.mode = Mode::BeforeHead;

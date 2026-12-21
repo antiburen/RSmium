@@ -1071,3 +1071,60 @@ fn preload_uses_document_encoding() {
     assert!(asked.iter().any(|u| u == "https://example.test/i.png?%93%FA"), "{asked:?}");
     assert!(!asked.iter().any(|u| u.contains("%EF%BF%BD") || u.contains("%E6%97%A5") || u.contains("65533")), "{asked:?}");
 }
+
+#[test]
+fn parser_insertions_reach_mutation_observers() {
+    // Como el cargador de Facebook (WhatsApp Web): observa <html> con subtree y engancha `load`
+    // a cada <script data-h> que inserta el parser; los registros salen antes de esos `load`.
+    let mut t = Test::scripted();
+    for n in ["a", "b", "c"] {
+        t.resource(&format!("https://example.test/dir/{n}.js"), "text/javascript", format!("console.log('ejecutado {n}')"));
+    }
+    t.load(
+        "<!DOCTYPE html><html><head><script>
+           new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) {
+             if (n.nodeName === 'SCRIPT' && n.dataset.h) { console.log('observado ' + n.dataset.h + ' en ' + m.target.nodeName); n.addEventListener('load', () => console.log('load ' + n.dataset.h)); }
+             else if (n.nodeType === 3 && n.data.trim()) console.log('texto ' + n.data.trim() + ' tras ' + (m.previousSibling && m.previousSibling.nodeName));
+             else if (n.nodeType === 8) console.log('comentario ' + n.data);
+             else if (n.nodeName === 'TEMPLATE') console.log('template ' + n.content.childNodes.length);
+           } }).observe(document.documentElement, { childList: true, subtree: true });
+         </script>
+         <script src=a.js data-h=A async></script><script src=b.js data-h=B></script></head>
+         <body><p>hola</p><!--c--><template><i>dentro</i></template><script src=c.js data-h=C async></script></body></html>",
+    );
+    let logs = t.logs();
+    for (a, b) in
+        [("observado A en HEAD", "load A"), ("observado B en HEAD", "load B"), ("observado C en BODY", "load C"), ("observado B en HEAD", "ejecutado b")]
+    {
+        let (i, j) = (logs.iter().position(|l| *l == a), logs.iter().position(|l| *l == b));
+        assert!(i.is_some() && j.is_some() && i < j, "{a} antes de {b}: {logs:?}");
+    }
+    assert!(logs.contains(&"texto hola tras null") && logs.contains(&"comentario c") && logs.contains(&"template 1"), "{logs:?}");
+    // El contenido de <template> no esta en el documento: no hay registro suyo (al entregar, la
+    // plantilla ya tiene su hijo, como en Chrome).
+    assert!(!logs.iter().any(|l| l.contains("dentro")), "{logs:?}");
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+}
+
+#[test]
+fn parser_records_arrive_per_chunk_and_only_once_observed() {
+    let mut t = Test::scripted();
+    let h = head("https://example.test/dir/page.html", "text/html; charset=utf-8");
+    t.host.doc_url = "https://example.test/dir/page.html".into();
+    t.page.load_document(&mut t.host, &h, t.script.clone());
+    // Lo insertado antes de observar no cuenta; lo de despues llega al acabar cada trozo, sin
+    // esperar al siguiente.
+    t.page.document_data(
+        &mut t.host,
+        b"<!DOCTYPE html><body><p id=antes></p><script>window.vistos = []; new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) if (n.id) vistos.push(n.id + ':' + (m.previousSibling ? m.previousSibling.nodeName : '-') + ':' + (m.nextSibling ? m.nextSibling.nodeName : '-')); }).observe(document.body, { childList: true });</script><p id=uno></p><script>vistos.push('script')</script>",
+    );
+    // Antes de cada script del parser hay un punto de control: ya ve el registro de `uno`.
+    assert_eq!(t.js("vistos.join()"), "uno:SCRIPT:-,script");
+    t.page.document_data(&mut t.host, b"<div id=dos><p id=nieto></p></div>");
+    // Sin `subtree` el nieto no se ve.
+    assert_eq!(t.js("vistos.join()"), "uno:SCRIPT:-,script,dos:SCRIPT:-");
+    t.page.document_end(&mut t.host, false);
+    t.settle();
+    assert_eq!(t.js("vistos.join()"), "uno:SCRIPT:-,script,dos:SCRIPT:-");
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+}

@@ -358,3 +358,57 @@ fn foreign_attributes_have_namespace() {
     assert_eq!(ns("s", "xmlns").as_deref(), Some(rsm_dom::XMLNS_NAMESPACE));
     assert_eq!(ns("s", "href").as_deref(), Some(rsm_dom::XLINK_NAMESPACE));
 }
+
+#[test]
+fn insertions_are_recorded_only_when_asked() {
+    // Apagado (lo normal) no se anota nada.
+    let mut p = Parser::new(opts());
+    p.feed_str("<p>a</p>");
+    pump(&mut p);
+    assert!(p.take_insertions().is_empty());
+
+    let mut p = Parser::new(opts());
+    p.set_record_insertions(true);
+    p.feed_str("<!DOCTYPE html><p>uno</p><!--c--><template><i>t</i></template>");
+    pump(&mut p);
+    // Lo anotado coincide con el arbol: padre y hermanos de cada nodo al insertarse.
+    let got = p.take_insertions();
+    let doc = p.document();
+    let names: Vec<String> = got
+        .iter()
+        .map(|i| match &doc.get(i.node).unwrap().data {
+            NodeData::Element(e) => e.name.to_string(),
+            NodeData::Text(t) => format!("#{t}"),
+            NodeData::Comment(c) => format!("!{c}"),
+            _ => "?".into(),
+        })
+        .collect();
+    // El contenido de <template> no esta en el documento.
+    assert_eq!(names, ["html", "head", "body", "p", "#uno", "!c", "template"]);
+    for i in &got {
+        let n = doc.get(i.node).unwrap();
+        assert_eq!(n.parent(), Some(i.parent));
+        assert_eq!(i.next, None, "se insertan al final");
+    }
+    let c = got.iter().find(|i| matches!(doc.get(i.node).unwrap().data, NodeData::Comment(_))).unwrap();
+    assert_eq!(c.prev, got.iter().find(|i| doc.element(i.node).is_some_and(|e| e.is_html("p"))).map(|i| i.node));
+    // El texto que se anade despues al mismo nodo no genera otra insercion.
+    p.feed_str("<b>x");
+    pump(&mut p);
+    let a = p.take_insertions();
+    p.feed_str("y");
+    pump(&mut p);
+    let b = p.take_insertions();
+    assert_eq!(a.len(), 2, "b y su texto");
+    assert!(b.is_empty(), "{b:?}");
+    p.finish();
+    run_to_end(&mut p);
+    assert_eq!(html_of(p.document()).matches("xy").count(), 1);
+    // Al apagar se descarta lo anotado.
+    let mut p = Parser::new(opts());
+    p.set_record_insertions(true);
+    p.feed_str("<p>a</p>");
+    pump(&mut p);
+    p.set_record_insertions(false);
+    assert!(p.take_insertions().is_empty());
+}

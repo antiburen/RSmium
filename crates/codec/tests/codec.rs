@@ -222,3 +222,29 @@ fn pure_random_input() {
         }
     }
 }
+
+#[test]
+fn allow_more_bounds_each_part_of_a_long_stream() {
+    // Un flujo DEFLATE que se acota por partes (mensajes de WebSocket con contexto compartido):
+    // cada parte puede producir lo permitido desde lo ya producido, no mas.
+    let comp = deflate::compress(&vec![b'a'; 100_000]);
+    let mut d = Decoder::new(Format::Deflate, 0);
+    d.allow_more(10);
+    let mut out = Vec::new();
+    assert_eq!(d.feed(&comp, &mut out), Err(Error::OutputLimit));
+    assert!(out.len() <= 10, "{}", out.len());
+    // Por partes, con datos poco comprimibles: cada una con su permiso.
+    let raw: Vec<u8> = (0..100_000u32).map(|i| (i.wrapping_mul(7919) % 251) as u8 ^ (i >> 9) as u8).collect();
+    let comp = deflate::compress(&raw);
+    let mut d = Decoder::new(Format::Deflate, 0);
+    d.allow_more(60_000);
+    let half = comp.len() / 2;
+    let mut out = Vec::new();
+    d.feed(&comp[..half], &mut out).unwrap();
+    let first = out.len();
+    assert!(first > 0 && first <= 60_000, "{first}");
+    d.allow_more(raw.len() - first);
+    d.feed(&comp[half..], &mut out).unwrap();
+    d.finish(&mut out).unwrap();
+    assert!(out == raw);
+}

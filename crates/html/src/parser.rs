@@ -5,7 +5,7 @@ use rsm_dom::{Document, NodeId};
 use crate::encoding::{Decoder, Detection, Encoding, detect, prescan, sniff_bom};
 use crate::input::Input;
 use crate::tokenizer::{Run, Tokenizer};
-use crate::tree_builder::{Notification, TreeBuilder};
+use crate::tree_builder::{Insertion, Notification, TreeBuilder};
 
 /// Bytes que se esperan antes de decidir la codificacion sin informacion externa.
 const SNIFF_BYTES: usize = 1024;
@@ -139,6 +139,21 @@ impl Parser {
     /// Avisos acumulados desde la ultima llamada.
     pub fn take_notifications(&mut self) -> Vec<Notification> {
         std::mem::take(&mut self.tb.notes)
+    }
+
+    /// Anotar los nodos nuevos que inserta el parser (para `MutationObserver`). Sin observadores
+    /// no hace falta: apagado no cuesta nada.
+    pub fn set_record_insertions(&mut self, on: bool) {
+        self.tb.record = on;
+        if !on {
+            self.tb.inserted = Vec::new();
+        }
+    }
+
+    /// Inserciones anotadas desde la ultima llamada, en orden (el texto pendiente ya esta
+    /// insertado siempre que `run` devuelve).
+    pub fn take_insertions(&mut self) -> Vec<Insertion> {
+        std::mem::take(&mut self.tb.inserted)
     }
 
     pub fn feed_str(&mut self, s: &str) {

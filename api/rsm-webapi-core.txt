@@ -576,6 +576,8 @@ mutation: Registration.observer: u64
 mutation: Registration.options: Options
 mutation: Registration.source: Option<NodeId>
 mutation: const MAX_PENDING_RECORDS: usize
+mutation: fn any_observer(cx: &Cx) -> bool
+mutation: fn parser_inserted(cx: &Cx, rt: &mut Runtime, list: &[(NodeId, NodeId, Option<NodeId>, Option<NodeId>)]) -> Res<()>
 mutation: struct MoState
 mutation: struct ObserverData
 mutation: struct Options
