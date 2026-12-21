@@ -236,7 +236,8 @@ pub(crate) struct Inner {
     gpu_compositing: AtomicBool,
     /// Videos HEVC (solo por la GPU) que esperan a que arranque el proceso de GPU para abrirse.
     /// Esperan lo que dure el arranque, que tiene su propio vigilante por progreso: si acaba sin
-    /// proceso, se les contesta que no.
+    /// proceso, se les contesta que no. Una por reproductor vivo (la ultima que pidio): un proceso
+    /// de medios que repita `GpuOpen` no la hace crecer.
     gpu_waiting: Mutex<Vec<GpuWaiting>>,
 }
 
@@ -549,7 +550,10 @@ impl Inner {
             && !g.running()
         {
             g.ensure_started();
-            lock(&self.gpu_waiting).push((Arc::downgrade(p), codec, width, height, config));
+            let me = Arc::downgrade(p);
+            let mut w = lock(&self.gpu_waiting);
+            w.retain(|(q, ..)| q.strong_count() > 0 && !q.ptr_eq(&me));
+            w.push((me, codec, width, height, config));
             return;
         }
         let Some(gpu) = self.gpu().filter(|g| p.gpu_ok && if hevc { g.dxva_hevc() } else { self.gpu_compositing.load(Ordering::Acquire) && g.dxva_h264() })

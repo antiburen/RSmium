@@ -65,7 +65,8 @@ wire_enum! {
     pub enum ToGpu {
         /// Latido: debe contestar con `Pong` con el mismo numero.
         Ping = 1 { seq: u32 },
-        /// Superficie de composicion para una ventana; responde `SurfaceReady`.
+        /// Superficie de composicion para una ventana; responde siempre: `SurfaceReady` o, si no se
+        /// pudo crear, `SurfaceFailed`.
         CreateSurface = 2 { surface: u32, width: u32, height: u32 },
         /// Memoria compartida (valida en el proceso de GPU, de solo lectura) con los pixeles BGRA
         /// premultiplicados de la ventana, `width * 4` bytes por fila.
@@ -97,6 +98,7 @@ wire_enum! {
     // rango 6..=9: video por DXVA
     // rango 10..=10: nucleo (perdida del dispositivo)
     // rango 11..=99: WebGL
+    // rango 100..=199: nucleo (superficies que no se pudieron crear)
     /// Del proceso de GPU al navegador. Todo se valida como hostil.
     pub enum FromGpu {
         Hello = 1 { version: u16 },
@@ -114,6 +116,9 @@ wire_enum! {
         /// Se perdio el dispositivo (reinicio del controlador): el proceso termina.
         DeviceLost = 10 { reason: String },
         GlReply = 11 { context: u32, data: Bytes },
+        /// No se pudo crear la superficie pedida (sin memoria, demasiadas): la ventana sigue por
+        /// software. Callar no vale: el navegador cuenta las que se quedan sin respuesta.
+        SurfaceFailed = 100 { surface: u32 },
     }
 }
 
@@ -264,6 +269,7 @@ mod tests {
                 error: String::new(),
             },
             FromGpu::SurfaceReady { surface: 1, handle: 0x40 },
+            FromGpu::SurfaceFailed { surface: 2 },
             FromGpu::VideoFrame { stream: 1, generation: 0, frame: 1, time: 0, duration: 1, width: 1920, height: 1080, matrix: 1, full_range: false },
         ];
         for m in from {

@@ -35,6 +35,7 @@ GpuHost:: fn pid(&self) -> Option<u32>
 GpuHost:: fn running(&self) -> bool
 GpuHost:: fn set_enabled(&self, on: bool)
 GpuHost:: fn status(&self) -> GpuStatus
+GpuHost:: fn surfaces_in_flight(&self) -> usize
 GpuHost:: fn take_max_wait(&self) -> Duration
 GpuHost:: fn video(&self, m: ToGpu) -> bool
 GpuHost:: fn webgl_available(&self) -> bool

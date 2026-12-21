@@ -528,8 +528,18 @@ impl Player {
             v.parked_bytes -= v.parked.drain(..k).map(|p| p.size()).sum::<usize>();
             return Ok(true);
         }
+        let read_all = v.finished && v.parked.is_empty();
         let clock = self.o.control.clock();
-        self.restart_at(clock)?;
+        if let Err(e) = self.restart_at(clock) {
+            // Con todo leido, el reloj puede estar ya en el final o mas alla, adonde el sistema no
+            // deja saltar: no queda nada que mostrar (lo que retenia la GPU se pierde) y el video
+            // termina aqui, en vez de acabar en error.
+            if !read_all {
+                return Err(e);
+            }
+            let v = self.video.as_mut().expect("hay video");
+            (v.draining, v.drained) = (true, true);
+        }
         Ok(true)
     }
 

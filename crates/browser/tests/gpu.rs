@@ -239,6 +239,37 @@ fn failing_gpu_process_never_leaves_the_window_unpainted() {
     }
 }
 
+/// Un proceso de GPU honrado que no puede crear superficies (sin memoria de video) contesta
+/// `SurfaceFailed`: la ventana sigue por GDI y el proceso sigue vivo, aunque se le pidan y se
+/// abandonen muchas mas superficies de las que se toleran sin respuesta (64). Antes se callaba,
+/// cada reintento de la ventana dejaba una superficie abandonada para siempre y al llegar a 65 se
+/// le mataba por «no entrega superficies» (tres veces, y la GPU quedaba desactivada).
+#[test]
+fn gpu_process_that_cannot_create_surfaces_is_not_killed() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    // Dos tandas de 40: juntas pasan del tope, pero cada una se contesta antes de la siguiente.
+    let script = "superficies_abandonadas 40
+superficies_abandonadas 40
+capturar a.png
+gpu gpu.txt
+salir
+";
+    let o = run_app("sin-superficies", script, Some("sin-superficies"), None, false);
+    assert_not_hung(&o);
+    let r = o.reports();
+    println!("{r:?}");
+    let r = r.first().cloned().unwrap_or_default();
+    assert!(r.contains("estado Running") && r.contains("caidas []"), "sigue en marcha, sin caidas: {r}");
+    assert!(r.contains("ventana 0 normal gdi"), "{r}");
+    assert!(o.painted("a.png"));
+}
+
 /// Un proceso de GPU que intenta escribir en los pixeles de la ventana no puede: la memoria se
 /// le entrega de solo lectura (si pudiera, terminaria con 77 y contaria como caida).
 #[test]
@@ -1182,6 +1213,34 @@ fn gpu_to_software_without_a_keyframe_ahead_keeps_playing() {
     assert_eq!(o.code, 0);
     assert!(o.reports().first().is_some_and(|r| r.contains("videos_gpu 0")), "girado, por software: {:?}", o.reports());
     assert!(title.starts_with("gpu: bien true hasta el final true saltos 0 girado true"), "la imagen sigue tras pasar a software: {title}");
+}
+
+/// Un proceso de GPU que contesta al latido pero no al vaciado del final de un video dejaria al
+/// reproductor esperando para siempre (sin plazo de reloj): el navegador lleva la cuenta de las
+/// respuestas de video que debe (tambien las de los vaciados) y, al llegar un latido que las deja
+/// atras, lo expulsa. El video sigue y llega al final (sin volver atras: ya se habia leido todo, y
+/// saltar al final de nuevo daba un error del video).
+#[test]
+fn gpu_that_leaves_a_drain_unanswered_is_expelled_and_the_video_ends() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = video_server(clip());
+    let script = format!(
+        "esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_video_gpu 1\njs {{ const x = document.querySelector('video'); x.loop = false; x.addEventListener('ended', () => document.title = 'fin: terminado'); x.addEventListener('error', () => document.title = 'fin: error ' + x.error.code + ' ' + x.error.message); setInterval(() => {{ if (!document.title.startsWith('fin:')) document.title = 'avance ' + x.currentTime.toFixed(1) + ' ' + x.readyState + ' ' + x.paused; }}, 200); }}\nesperar_titulo fin: 60 avance\ntitulo titulos.txt\ngpu gpu.txt\nsalir\n"
+    );
+    let o = run_app("vaciado-mudo", &script, Some("vaciado-mudo"), None, false);
+    assert_not_hung(&o);
+    let title = std::fs::read_to_string(o.dir.join("titulos.txt")).unwrap_or_default();
+    let r = o.reports();
+    println!("{title} {r:?}");
+    assert!(title.starts_with("fin: terminado"), "el video llega al final: {title}");
+    let r = r.first().cloned().unwrap_or_default();
+    assert!(r.contains("deja sin respuesta a WebGL o al video"), "expulsado por el vaciado sin respuesta: {r}");
 }
 
 /// Un video que deja de componerse en la GPU (aqui, girado; con el equipo cargado basta un rato

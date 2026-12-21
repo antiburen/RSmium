@@ -93,6 +93,7 @@ píxeles. Formato binario de `rsm-protocol`, con decodificación que valida todo
 | Respuesta del proceso de GPU | Validación en el navegador |
 |---|---|
 | `SurfaceReady { id, handle }` | id que pidió; el handle se duplica desde el hijo y solo se acepta si `CreateSurfaceFromHandle` lo admite |
+| `SurfaceFailed { id }` | id que pidió; no se pudo crear (sin memoria, demasiadas): la ventana sigue por GDI. Toda `CreateSurface` tiene respuesta: las que la ventana deja de esperar se recuerdan hasta que llega, y con más de 64 sin respuesta el proceso se expulsa |
 | `VideoFrame { player, pts, texture }` | reproductor existente; pts finito; textura abierta con `open_shared`, que exige BGRA o NV12, un nivel y tamaño admitido |
 | `DeviceLost { reason }` / `Stats` | solo informativos |
 

@@ -300,7 +300,9 @@ const pause = () => new Promise(r => setTimeout(r, 20));
         );
         server_on(l, page);
     }
-    let script = format!("navegar http://127.0.0.1:{}/\nesperar_carga\nesperar_titulo hecho 600\ntitulo titulos.txt\norden bloquear\nsalir\n", ports[0]);
+    // Con el equipo cargado, los 65 sitios pueden llevar mas de diez minutos: el tope solo cuenta
+    // mientras la pestana no pasa de un sitio al siguiente (cada uno cambia el titulo).
+    let script = format!("navegar http://127.0.0.1:{}/\nesperar_carga\nesperar_titulo hecho 120 avance\ntitulo titulos.txt\norden bloquear\nsalir\n", ports[0]);
     let (dir, titles) = run("sitios", &script, |_| {});
     assert_eq!(titles, ["hecho"]);
     assert_eq!(downloaded(&dir).len(), 64, "el sitio 65 pregunta");

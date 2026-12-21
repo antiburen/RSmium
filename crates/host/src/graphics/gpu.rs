@@ -15,7 +15,7 @@
 
 use crate::gpu as child;
 use crate::inbox::Waker;
-use rsm_protocol::gpu::{FromGpu, GPU_PROTOCOL_VERSION, ToGpu, VideoLayer};
+use rsm_protocol::gpu::{FromGpu, GPU_PROTOCOL_VERSION, MAX_SURFACE_SIDE, ToGpu, VideoLayer};
 use rsm_protocol::{Bytes, Rect};
 use rsm_sys::gpu::SurfaceView;
 use rsm_sys::ipc::{AsyncChannel, SharedAccess, SharedMemory};
@@ -280,17 +280,26 @@ impl GlTable {
 /// Video de un reproductor que el proceso de GPU decodifica (ver [`GpuHost::set_video_sink`]).
 pub type VideoSink = Arc<dyn Fn(FromGpu) + Send + Sync>;
 
+/// Superficies de ventana en camino. Todo bajo un mismo cerrojo: el hilo lector nunca ve una
+/// superficie a medio pasar de pedida a abandonada.
+#[derive(Default)]
+struct Surfaces {
+    /// Pedidas y aun sin respuesta.
+    asked: HashSet<u32>,
+    /// Pedidas que la ventana dejo de esperar: su respuesta aun llegara (el proceso contesta
+    /// siempre, `SurfaceReady` o `SurfaceFailed`, y en orden) y se descarta. Acotado por
+    /// [`MAX_ABANDONED`]: solo se acumulan si el proceso deja de contestar.
+    abandoned: HashSet<u32>,
+    /// Con respuesta y aun sin recoger: el handle, o `None` si el proceso no pudo crearla.
+    answered: HashMap<u32, Option<u64>>,
+}
+
 pub(crate) struct Proc {
     process: SandboxedProcess,
     chan: AsyncChannel,
     dead: AtomicBool,
     last_pong: Mutex<Instant>,
-    /// Superficies pedidas y aun sin respuesta, y las que ya tienen handle.
-    asked: Mutex<HashSet<u32>>,
-    /// Pedidas que la ventana dejo de esperar: su respuesta aun llegara (el proceso contesta en
-    /// orden) y se descarta. Acotado por [`MAX_ABANDONED`].
-    abandoned: Mutex<HashSet<u32>>,
-    ready: Mutex<HashMap<u32, u64>>,
+    surfaces: Mutex<Surfaces>,
     presented: Mutex<HashMap<u32, u32>>,
     cv: Condvar,
     /// Flujos de video abiertos y a quien van sus mensajes.
@@ -429,6 +438,15 @@ impl GpuHost {
     /// arrancando; si no llega a arrancar, los contextos se pierden).
     pub fn webgl_available(&self) -> bool {
         self.enabled() && !matches!(self.status(), GpuStatus::Off | GpuStatus::Unavailable(_))
+    }
+
+    /// Superficies de ventana pedidas cuya respuesta aun no llego, esperadas o abandonadas
+    /// (pruebas).
+    pub fn surfaces_in_flight(&self) -> usize {
+        self.process().map_or(0, |p| {
+            let s = lock(&p.surfaces);
+            s.asked.len() + s.abandoned.len()
+        })
     }
 
     /// El proceso esta en marcha (no arrancando ni muerto).
@@ -638,9 +656,7 @@ impl Inner {
             chan,
             dead: AtomicBool::new(false),
             last_pong: Mutex::new(Instant::now()),
-            asked: Mutex::new(HashSet::new()),
-            abandoned: Mutex::new(HashSet::new()),
-            ready: Mutex::new(HashMap::new()),
+            surfaces: Mutex::new(Surfaces::default()),
             presented: Mutex::new(HashMap::new()),
             cv: Condvar::new(),
             videos: Mutex::new(HashMap::new()),
@@ -679,21 +695,11 @@ impl Inner {
                 *lock(&p.last_pong) = Instant::now();
                 let in_order = lock(&p.gl).pong(seq);
                 if !in_order {
-                    self.gone(p, "deja sin respuesta a WebGL");
+                    self.gone(p, "deja sin respuesta a WebGL o al video");
                 }
             }
-            FromGpu::SurfaceReady { surface, handle } => {
-                if !lock(&p.asked).remove(&surface) {
-                    // Una que se dejo de esperar (el proceso iba lento): ya se pidio destruirla.
-                    if lock(&p.abandoned).remove(&surface) {
-                        return;
-                    }
-                    return self.gone(p, "superficie que no se pidio");
-                }
-                lock(&p.ready).insert(surface, handle);
-                p.cv.notify_all();
-                (self.waker)();
-            }
+            FromGpu::SurfaceReady { surface, handle } => self.surface_answer(p, surface, Some(handle)),
+            FromGpu::SurfaceFailed { surface } => self.surface_answer(p, surface, None),
             FromGpu::Presented { surface, seq } => {
                 lock(&p.presented).insert(surface, seq);
                 *lock(&p.last_pong) = Instant::now();
@@ -726,6 +732,26 @@ impl Inner {
                 }
             }
             FromGpu::Hello { .. } | FromGpu::Info { .. } => self.gone(p, "saludo repetido"),
+        }
+    }
+
+    /// Respuesta a una `CreateSurface`: el handle, o `None` si el proceso no pudo crearla.
+    fn surface_answer(self: &Arc<Self>, p: &Arc<Proc>, surface: u32, handle: Option<u64>) {
+        let (asked, abandoned) = {
+            let mut s = lock(&p.surfaces);
+            let asked = s.asked.remove(&surface);
+            if asked {
+                s.answered.insert(surface, handle);
+            }
+            // Una que se dejo de esperar (el proceso iba lento): si se creo, ya se pidio
+            // destruirla.
+            (asked, !asked && s.abandoned.remove(&surface))
+        };
+        if asked {
+            p.cv.notify_all();
+            (self.waker)();
+        } else if !abandoned {
+            self.gone(p, "superficie que no se pidio");
         }
     }
 
@@ -822,14 +848,20 @@ pub enum PendingState {
 }
 
 impl GpuPending {
-    /// Pide una superficie para `win`. `None` si no hay proceso de GPU.
+    /// Pide una superficie para `win`. `None` si no hay proceso de GPU o la ventana es mas
+    /// grande de lo que admite (sigue por GDI).
     pub fn request(host: &GpuHost, win: &Window) -> Option<GpuPending> {
         let p = host.process()?;
+        let (w, h) = win.inner_size();
+        let (w, h) = (w.max(1), h.max(1));
+        // El proceso de GPU descartaria la orden sin poder contestar: ni se pide.
+        if w > MAX_SURFACE_SIDE || h > MAX_SURFACE_SIDE {
+            return None;
+        }
         let epoch = host.epoch();
         let id = host.inner.next_surface.fetch_add(1, Ordering::AcqRel);
-        let (w, h) = win.inner_size();
-        lock(&p.asked).insert(id);
-        if !p.send(&ToGpu::CreateSurface { surface: id, width: w.max(1), height: h.max(1) }) {
+        lock(&p.surfaces).asked.insert(id);
+        if !p.send(&ToGpu::CreateSurface { surface: id, width: w, height: h }) {
             return None;
         }
         Some(GpuPending { host: host.inner.clone(), proc: p, epoch, id, since: Instant::now() })
@@ -840,10 +872,14 @@ impl GpuPending {
         if !self.proc.alive() || self.host.epoch.load(Ordering::Acquire) != self.epoch {
             return PendingState::Failed;
         }
-        let Some(handle) = lock(&self.proc.ready).remove(&self.id) else {
+        let answer = lock(&self.proc.surfaces).answered.remove(&self.id);
+        let Some(answer) = answer else {
             // El latido decide si esta colgado; esta ventana deja de esperar en cualquier caso.
             return if self.since.elapsed() > REPLY_TIMEOUT { PendingState::Failed } else { PendingState::Waiting(self) };
         };
+        // El proceso no pudo crearla (sin memoria, demasiadas): la ventana sigue por GDI y
+        // volvera a pedirla mas tarde. No es una caida.
+        let Some(handle) = answer else { return PendingState::Failed };
         // El handle lo nombra un proceso hostil: se duplica desde el y solo vale si el sistema
         // lo acepta como superficie de composicion.
         let view = rsm_sys::gpu::receive_shared_handle(self.proc.process.as_handle(), handle).and_then(|h| SurfaceView::new(win, h.as_handle()));
@@ -877,20 +913,22 @@ impl Drop for GpuPending {
         // ventana, el id sigue vivo en ella y esta orden llegaria antes: no se manda).
         // Si aun no habia llegado, su respuesta llegara antes que esta orden y se descarta; si
         // llego sin que se recogiera, tambien se suelta.
-        let unanswered = lock(&self.proc.asked).remove(&self.id);
-        if unanswered {
-            let too_many = {
-                let mut a = lock(&self.proc.abandoned);
-                a.insert(self.id);
-                a.len() > MAX_ABANDONED
-            };
-            if too_many {
-                // Tantas sin respuesta: no es un proceso lento, es uno que no crea superficies.
-                self.host.gone(&self.proc, "no entrega superficies");
-                return;
+        // Pasa de pedida a abandonada bajo el mismo cerrojo que mira el hilo lector.
+        let (unanswered, created, too_many) = {
+            let mut s = lock(&self.proc.surfaces);
+            let unanswered = s.asked.remove(&self.id);
+            if unanswered {
+                s.abandoned.insert(self.id);
             }
+            let created = s.answered.remove(&self.id).is_some_and(|h| h.is_some());
+            (unanswered, created, s.abandoned.len() > MAX_ABANDONED)
+        };
+        if too_many {
+            // Tantas sin respuesta: no es un proceso lento, es uno que no contesta.
+            self.host.gone(&self.proc, "no entrega superficies");
+            return;
         }
-        if unanswered || lock(&self.proc.ready).remove(&self.id).is_some() {
+        if unanswered || created {
             self.proc.send(&ToGpu::DestroySurface { surface: self.id });
         }
     }

@@ -91,6 +91,7 @@ gpu: FromGpu::Hello = 1 { version: u16 }
 gpu: FromGpu::Info = 2 { description: String, vendor: u32, device: u32, driver: u64, software: bool, dxva_h264: bool, dxva_hevc: bool, error: String }
 gpu: FromGpu::Pong = 3 { seq: u32 }
 gpu: FromGpu::Presented = 5 { surface: u32, seq: u32 }
+gpu: FromGpu::SurfaceFailed = 100 { surface: u32 }
 gpu: FromGpu::SurfaceReady = 4 { surface: u32, handle: u64 }
 gpu: FromGpu::VideoDrained = 9 { stream: u32, generation: u32 }
 gpu: FromGpu::VideoError = 8 { stream: u32, message: String }

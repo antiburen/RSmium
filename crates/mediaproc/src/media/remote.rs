@@ -22,7 +22,7 @@ const MAX_IN_FLIGHT: usize = 24;
 // perdia videos sanos): el navegador garantiza que llega, o que llega [`Shared::lost`]. Contesta que
 // no si no hay proceso de GPU, avisa si el proceso muere o se cuelga (latido) y lo mata si deja
 // sin respuesta una apertura o un vaciado mientras contesta a lo demas; y si el reproductor se
-// cierra, tambien acaba la espera (`Handle`, en `super`).
+// cierra, tambien acaba la espera ([`Shared::close`], desde `Handle`, en `super`).
 /// Con el cupo lleno y sin fotogramas durante este tiempo, el proceso de GPU no decodifica este
 /// video: se sigue por software. Solo si hay software al que pasar: con HEVC (solo por hardware)
 /// rendirse es romper el video, y un proceso de GPU lento por un equipo cargado no es uno que no
@@ -46,6 +46,8 @@ struct State {
     frames: VecDeque<GpuFrame>,
     drained: Option<u32>,
     lost: bool,
+    /// Se cerro el reproductor ([`Shared::close`]): para siempre, aunque se vuelva a abrir.
+    closed: bool,
     /// El navegador avisa de que ya se puede usar el proceso de GPU.
     ready: bool,
 }
@@ -90,6 +92,12 @@ impl Shared {
         std::mem::take(&mut lock(&self.st).ready)
     }
 
+    /// Se cerro el reproductor: las esperas en curso y las siguientes acaban.
+    pub fn close(&self) {
+        lock(&self.st).closed = true;
+        self.cv.notify_all();
+    }
+
     /// El navegador retira la GPU (o la perdio). Un aviso de [`Self::ready`] anterior queda sin
     /// efecto: lo que vale es el ultimo que dio el navegador (si no, uno repetido que llego con el
     /// video ya en la GPU lo devolveria alli en cuanto pasara a software).
@@ -131,11 +139,20 @@ pub struct Remote {
 impl Remote {
     /// Abre el decodificador en el proceso de GPU y espera su respuesta.
     pub fn open(player: u32, chan: Arc<Channel>, shared: Arc<Shared>, codec: u8, width: u32, height: u32, config: Vec<u8>) -> io::Result<Remote> {
-        *lock(&shared.st) = State::default();
+        {
+            // Lo de una apertura anterior no cuenta; el cierre del reproductor, si: si llego antes
+            // de empezar, no se espera a nada.
+            let mut g = lock(&shared.st);
+            let closed = g.closed;
+            *g = State { closed, ..State::default() };
+            if closed {
+                return Err(lost_error());
+            }
+        }
         chan.send(&FromMedia::GpuOpen { player, codec, width, height, config: Bytes(config) }.encode()).map_err(|_| lost_error())?;
         let mut g = lock(&shared.st);
         loop {
-            if g.lost {
+            if g.lost || g.closed {
                 return Err(lost_error());
             }
             match g.opened {
@@ -163,7 +180,7 @@ impl Remote {
     pub fn push(&mut self, p: &Packet) -> io::Result<bool> {
         {
             let mut g = lock(&self.shared.st);
-            if g.lost {
+            if g.lost || g.closed {
                 return Err(lost_error());
             }
             if self.in_flight >= MAX_IN_FLIGHT && g.frames.is_empty() {
@@ -206,7 +223,7 @@ impl Remote {
     pub fn pull(&mut self) -> io::Result<Option<GpuFrame>> {
         let mut g = lock(&self.shared.st);
         loop {
-            if g.lost {
+            if g.lost || g.closed {
                 return Err(lost_error());
             }
             while let Some(f) = g.frames.pop_front() {

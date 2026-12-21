@@ -31,7 +31,9 @@ pub const ENV: &str = "RSM_GPU";
 /// ventanas; si pudiera, terminaria con 77), `ajeno` (contesta con superficies que no se pidieron)
 /// `handle` (entrega un handle que no es una superficie), `caida-gl` (termina al recibir ordenes
 /// de WebGL, como si el controlador fallara en mitad de un dibujo), `gl-lento` (tarda 5 s en
-/// contestar cada `readPixels`: la respuesta esta en camino mucho tiempo), `lento` (trabaja 20 s antes de
+/// contestar cada `readPixels`: la respuesta esta en camino mucho tiempo), `sin-superficies`
+/// (no puede crear ninguna superficie: contesta `SurfaceFailed`), `vaciado-mudo` (no contesta a los
+/// vaciados de video pero si al latido: deja a un reproductor esperando para siempre), `lento` (trabaja 20 s antes de
 /// saludar) y `dormido` (duerme 60 s antes de saludar).
 pub const ENV_TEST: &str = "RSM_GPU_PRUEBA";
 /// Superficies (ventanas) por proceso.
@@ -154,6 +156,8 @@ fn child_main(test: Option<String>) -> ! {
         Some("handle") => Mode::BadHandle,
         Some("caida-gl") => Mode::GlCrash,
         Some("gl-lento") => Mode::GlSlow,
+        Some("sin-superficies") => Mode::NoSurfaces,
+        Some("vaciado-mudo") => Mode::DrainMute,
         _ => Mode::Normal,
     };
     let mut gpu = Gpu { device, compositor, surfaces: HashMap::new(), videos: Videos::default(), gl: HashMap::new(), mode, pixel_target: None };
@@ -161,7 +165,11 @@ fn child_main(test: Option<String>) -> ! {
         let Ok(bytes) = chan.recv() else { std::process::exit(0) };
         // El navegador no deberia mandar nada invalido; si lo hace, se ignora.
         let Ok(m) = ToGpu::decode(&bytes) else { continue };
-        let replies = gpu.handle(m);
+        let mut replies = gpu.handle(m);
+        // Prueba `vaciado-mudo`: contesta a todo menos a los vaciados de video.
+        if gpu.mode == Mode::DrainMute {
+            replies.retain(|r| !matches!(r, FromGpu::VideoDrained { .. }));
+        }
         for r in replies {
             if !send(r) {
                 std::process::exit(0);
@@ -198,6 +206,10 @@ enum Mode {
     BadHandle,
     GlCrash,
     GlSlow,
+    /// Ninguna superficie se puede crear (como sin memoria de video): contesta `SurfaceFailed`.
+    NoSurfaces,
+    /// No contesta a los vaciados de video (`VideoDrained`); al latido, si.
+    DrainMute,
 }
 
 struct Gpu {
@@ -219,8 +231,10 @@ impl Gpu {
         match m {
             ToGpu::Ping { seq } => vec![FromGpu::Pong { seq }],
             ToGpu::CreateSurface { surface, width, height } => {
-                if self.surfaces.len() >= MAX_SURFACES && !self.surfaces.contains_key(&surface) {
-                    return vec![];
+                // Sin superficie se contesta igual: el navegador cuenta las que se quedan sin
+                // respuesta y, con muchas, da el proceso por roto.
+                if self.mode == Mode::NoSurfaces || (self.surfaces.len() >= MAX_SURFACES && !self.surfaces.contains_key(&surface)) {
+                    return vec![FromGpu::SurfaceFailed { surface }];
                 }
                 let made = SurfaceProducer::new(&self.device, width, height).and_then(|p| Ok((p, self.device.create_texture(width, height)?)));
                 match made {
@@ -238,7 +252,7 @@ impl Gpu {
                         self.surfaces.insert(surface, Surface { producer, width, height, content, pixels: None, stale: true });
                         vec![FromGpu::SurfaceReady { surface, handle }]
                     }
-                    Err(_) => vec![],
+                    Err(_) => vec![FromGpu::SurfaceFailed { surface }],
                 }
             }
             ToGpu::Pixels { surface, handle, len, width, height } => {

@@ -50,6 +50,9 @@ pub struct Runner {
     wait_capture: Option<(PathBuf, usize, bool, Instant)>,
     /// `esperar_titulo`: prefijo que espera en el titulo de la pestana activa y plazo.
     wait_title: Option<(String, Instant)>,
+    /// `superficies_abandonadas`: las que faltan por pedir (0: ya pedidas, se espera a que se
+    /// contesten todas) y plazo (solo un tope contra cuelgues).
+    wait_abandoned: Option<(usize, Instant)>,
     /// `esperar_titulo ... avance`: el plazo cuenta desde el ultimo cambio de titulo (el ultimo
     /// visto y lo que se alarga el plazo con cada cambio).
     title_progress: Option<(String, Duration)>,
@@ -81,6 +84,7 @@ impl Runner {
             lost_at_kill: 0,
             wait_capture: None,
             wait_title: None,
+            wait_abandoned: None,
             title_progress: None,
             last_step: None,
             max_gap: Duration::ZERO,
@@ -201,6 +205,26 @@ impl Runner {
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
         }
+        if let Some((n, limit)) = self.wait_abandoned {
+            let w = self.window.min(app.windows.len().saturating_sub(1));
+            let Some(win) = app.windows.get(w) else { return true };
+            let host = win.gpu_host(&app.s);
+            if n > 0 {
+                if !host.running() && now < limit {
+                    return false;
+                }
+                // Como una ventana que deja de esperar justo despues de pedirla, `n` veces seguidas.
+                for _ in 0..n {
+                    drop(crate::host::gpu::GpuPending::request(host, &win.win));
+                }
+                self.wait_abandoned = Some((0, now + Duration::from_secs(60)));
+                return false;
+            }
+            if host.surfaces_in_flight() > 0 && now < limit {
+                return false;
+            }
+            self.wait_abandoned = None;
+        }
         if let Some((prefix, limit)) = &mut self.wait_title {
             let w = self.window.min(app.windows.len().saturating_sub(1));
             let title = app.windows.get(w).map(|x| x.tab().title()).unwrap_or_default();
@@ -289,6 +313,14 @@ impl Runner {
                 "esperar_carga" => {
                     self.wait_load = Some(now + Duration::from_secs(25));
                     self.wait_until = Some(now + Duration::from_millis(150));
+                    return false;
+                }
+                "superficies_abandonadas" => {
+                    // `superficies_abandonadas <n>`: con el proceso de GPU en marcha, pide `n`
+                    // superficies para la ventana y deja de esperarlas en el acto; luego espera a que
+                    // el proceso conteste a todas (tope: 180 s para arrancar, 60 s para contestar).
+                    let n = args.first().and_then(|a| a.parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
+                    self.wait_abandoned = Some((n, now + Duration::from_secs(180)));
                     return false;
                 }
                 "esperar_titulo" => {

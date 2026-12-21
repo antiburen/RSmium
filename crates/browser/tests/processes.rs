@@ -457,6 +457,30 @@ fn hostile_main() -> ! {
             send(&log(format!("respuestas {} {} {}", n(1), n(2), n(3))));
             send(&log("terminado".into()));
         }
+        // Ordenes de WebGL vacias para un contexto: el cierre es cosa del navegador, no una
+        // peticion. Se contesta contexto perdido y el proceso de GPU no se queda debiendo nada.
+        "gl_vacio" => {
+            use rsm_webgl::gl::remote::{Reply, Request};
+            let ask = |ctx: u32, data: Vec<u8>| -> &'static str {
+                send(&ToBrowser::Gl { page, doc, ctx, data: rsm_protocol::Bytes(data) });
+                loop {
+                    let Ok(b) = chan.recv() else { return "ninguna" };
+                    if let Ok(ToRenderer::Gl { ctx: c, data }) = ToRenderer::decode(&b)
+                        && c == ctx
+                    {
+                        return match Reply::decode(&data.0) {
+                            Ok(Reply::Ok) => "bien",
+                            Ok(Reply::Lost) => "perdido",
+                            _ => "otra",
+                        };
+                    }
+                }
+            };
+            let cmd = || Request::Commands(Vec::new()).encode();
+            let (a, b, c) = (ask(1, cmd()), ask(1, Vec::new()), ask(2, cmd()));
+            send(&report(format!("respuestas {a} {b} {c}")));
+            send(&report("terminado".into()));
+        }
         // Ultimas escrituras de un documento retirado. Con `?pagina=P&doc=D` en la URL hace de
         // otro renderer que intenta usar la ventana del documento retirado de la pagina P.
         "retirado" => {
@@ -844,6 +868,33 @@ fn every_gl_message_gets_an_answer() {
     assert!(joined.contains(&format!("respuestas {first} perdido perdido")), "{joined}");
     assert!(p.violations.is_empty(), "{:?}", p.violations);
     p.close_page(second);
+}
+
+/// Un renderer que manda ordenes de WebGL vacias (que para el proceso de GPU son el cierre del
+/// contexto, sin respuesta) recibe contexto perdido, y el proceso de GPU no se queda debiendo una
+/// respuesta que nunca dara: no se le expulsa y el contexto siguiente funciona.
+#[test]
+fn empty_gl_orders_do_not_kill_the_gpu() {
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "gl_vacio".into())]);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
+    let end = Instant::now() + Duration::from_secs(240);
+    while Instant::now() < end && !p.console(page).iter().any(|l| l.contains("terminado")) {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    let joined = p.console(page).join("\n");
+    println!("{joined} {:?}", p.gpu_incognito.crash_log());
+    if !p.gpu_incognito.webgl_available() {
+        println!("OMITIDA: sin GPU");
+        return;
+    }
+    // Si el proceso debiera la respuesta de la orden vacia, la del contexto 2 (que llega detras)
+    // lo delataria: se le expulsaria y el contexto 2 saldria perdido.
+    assert!(joined.contains("respuestas bien perdido bien"), "{joined}");
+    assert!(p.gpu_incognito.crash_log().is_empty(), "{:?}", p.gpu_incognito.crash_log());
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+    p.close_page(page);
 }
 
 /// Las ultimas escrituras de un documento retirado (las de sus oyentes de `pagehide` y `unload`)

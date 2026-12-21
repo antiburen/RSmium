@@ -147,7 +147,7 @@ impl Drop for Handle {
     fn drop(&mut self) {
         // Si su hilo esperaba al proceso de GPU (abrir, vaciar), deja de esperar.
         if let Some(g) = &self.gpu {
-            g.lost();
+            g.close();
         }
         self.cache.close();
         if let Some(m) = &self.mse {
@@ -313,5 +313,37 @@ fn run(chan: &Arc<Channel>) {
             }
             ToMedia::Shutdown {} => return,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Cerrar un reproductor cuyo hilo espera al proceso de GPU (abrir o vaciar, sin plazo de
+    /// reloj) termina esa espera: sin el aviso, el hilo se quedaria colgado para siempre.
+    #[test]
+    fn closing_a_player_ends_its_wait_for_the_gpu() {
+        let (mine, browser) = Channel::pair().unwrap();
+        let mine = Arc::new(mine);
+        let control = Arc::new(Control(Arc::new(Shm(SharedMemory::create(CONTROL_LEN).unwrap()))));
+        let shared = Arc::new(remote::Shared::default());
+        let handle = Handle { cache: Arc::new(Cache::new(1, None, false, mine.clone(), control)), tx: mpsc::channel().0, mse: None, gpu: Some(shared.clone()) };
+        let open = {
+            let (chan, shared) = (mine.clone(), shared.clone());
+            move || remote::Remote::open(1, chan.clone(), shared.clone(), rsm_protocol::gpu::VIDEO_CODEC_H264, 64, 64, Vec::new()).is_err()
+        };
+        let (done, waited) = mpsc::channel();
+        let first = open.clone();
+        std::thread::spawn(move || {
+            let _ = done.send(first());
+        });
+        // La apertura ya salio: la espera esta en curso. Se cierra el reproductor sin contestar.
+        assert!(matches!(FromMedia::decode(&browser.recv().unwrap()), Ok(FromMedia::GpuOpen { .. })));
+        drop(handle);
+        // El tope solo corta un cuelgue: con el aviso, acaba en el acto.
+        assert_eq!(waited.recv_timeout(Duration::from_secs(60)), Ok(true), "la espera acaba con error");
+        // Y una apertura que empieza despues del cierre (el hilo iba con retraso) no espera.
+        assert!(open());
     }
 }
