@@ -20,6 +20,7 @@ ClearFilter:: fn with_site(mut self, host: &str) -> ClearFilter
 Client:: fn allow_http(&self, host: &str)
 Client:: fn allow_local_network(&self, initiator: &rsm_url::Origin)
 Client:: fn cache(&self) -> &HttpCache
+Client:: fn clear_client_hints(&self, filter: &crate::ClearFilter) -> usize
 Client:: fn close_idle_connections(&self)
 Client:: fn config(&self) -> &Config
 Client:: fn cookies(&self) -> &CookieJar

@@ -268,6 +268,13 @@ fn renderer_launch_env(opts: &Options) -> Vec<(std::ffi::OsString, std::ffi::OsS
     env
 }
 
+/// Borra las cookies del filtro y, con ellas, las preferencias de Client Hints (`Accept-CH`):
+/// si no, un sitio guardaria unos bits de identidad que sobrevivirian al borrado.
+fn clear_cookies(client: &rsm_net::Client, filter: &rsm_net::ClearFilter) {
+    client.cookies().clear_matching(filter);
+    client.clear_client_hints(filter);
+}
+
 fn net_context(profile: &Profile, incognito: bool, user_agent: Option<&str>, client_hints: Option<&rsm_net::ClientHints>) -> NetContext {
     let languages = rsm_sys::system::preferred_languages().unwrap_or_default();
     let cfg = Config {
@@ -2153,7 +2160,7 @@ impl App {
                     let origin = u.origin().serialize();
                     let ctx = self.s.ctx(incog);
                     let site = rsm_net::ClearFilter::site(&host);
-                    ctx.client.cookies().clear_matching(&site);
+                    clear_cookies(&ctx.client, &site);
                     ctx.client.cache().clear_matching(&site);
                     ctx.storage.clear_host(&host);
                     self.s.procs.idb.clear(incog, |p, o, _| crate::idb::host_of(p) == host || crate::idb::host_of(o) == host);
@@ -2374,7 +2381,7 @@ impl App {
         let filter = rsm_net::ClearFilter::since(since);
         if flags & 2 != 0 {
             // Cookies y HSTS por la fecha en que se crearon o se vieron.
-            ctx.client.cookies().clear_matching(&filter);
+            clear_cookies(&ctx.client, &filter);
             ctx.client.cookies().clear_blocked_log();
             ctx.client.hsts().clear_matching(&filter);
             // `localStorage` no guarda fechas: se borra entero. IndexedDB, por el ultimo cambio de
@@ -2432,5 +2439,50 @@ mod tests {
         assert_eq!(hints(&[]), Some("rsmium-chromium".into()));
         assert_eq!(hints(&["--client-hints=rsmium"]), Some("rsmium".into()));
         assert_eq!(hints(&["--client-hints=no"]), None);
+    }
+
+    /// Borrar las cookies (de un sitio o desde una fecha) olvida tambien lo pedido con `Accept-CH`.
+    #[test]
+    fn clearing_cookies_forgets_client_hints() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { break };
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                log.lock().unwrap().push(String::from_utf8_lossy(&buf).to_ascii_lowercase());
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nAccept-CH: Sec-CH-UA-Arch\r\nSet-Cookie: id=1\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx");
+            }
+        });
+        let ch = rsm_net::ClientHints {
+            brands: "\"B\";v=\"1\"".into(),
+            full_version_list: String::new(),
+            full_version: String::new(),
+            platform_version: String::new(),
+        };
+        let c = rsm_net::Client::new(rsm_net::Config { client_hints: Some(ch), ..rsm_net::Config::default() }).unwrap();
+        c.allow_http("127.0.0.1");
+        let url = rsm_url::Url::parse(&format!("http://127.0.0.1:{port}/id")).unwrap();
+        let go = || c.fetch(rsm_net::Request::navigate(url.clone())).collect().unwrap();
+        let last = || seen.lock().unwrap().last().cloned().unwrap();
+        for filter in [rsm_net::ClearFilter::site("127.0.0.1"), rsm_net::ClearFilter::since(0)] {
+            go();
+            go();
+            assert!(last().contains("sec-ch-ua-arch") && last().contains("cookie: id=1"), "{}", last());
+            clear_cookies(&c, &filter);
+            go();
+            assert!(!last().contains("sec-ch-ua-arch") && !last().contains("cookie:"), "{}", last());
+            clear_cookies(&c, &rsm_net::ClearFilter::all());
+        }
     }
 }

@@ -363,6 +363,12 @@ impl Client {
         &self.inner.hsts
     }
 
+    /// Olvida las preferencias de Client Hints (`Accept-CH`) de los origenes del filtro. Van con
+    /// las cookies y los datos de sitios.
+    pub fn clear_client_hints(&self, filter: &crate::ClearFilter) -> usize {
+        self.inner.accept_ch.clear_matching(filter)
+    }
+
     pub fn cache(&self) -> &HttpCache {
         &self.inner.cache
     }

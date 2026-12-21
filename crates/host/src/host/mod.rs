@@ -437,6 +437,8 @@ pub(crate) struct PageState {
     pub(crate) tree: frames::Node,
     /// El documento anterior, para sus ultimas escrituras.
     pub(crate) retired: Option<storage_access::Retired>,
+    /// Prioridad (`true`: segundo plano) que tenia su proceso al mandarle la pagina.
+    background_at_create: Option<bool>,
 }
 
 /// Opciones de una pagina nueva.
@@ -708,6 +710,7 @@ impl Processes {
                 console: VecDeque::new(),
                 tree: frames::Node::default(),
                 retired: None,
+                background_at_create: None,
             },
         );
         if let Some(h) = self.hosts.get_mut(&host) {
@@ -718,11 +721,11 @@ impl Processes {
         // La prioridad que le toca, antes de que el proceso empiece a trabajar en la pagina.
         self.update_priority(host);
         // Que el proceso ya la tenga al recibir la pagina no se ve desde fuera de forma fiable (la
-        // de despues se pone en microsegundos): se comprueba aqui, en las compilaciones de prueba.
-        debug_assert!(
-            self.hosts.get(&host).is_none_or(|h| h.boosted || h.background == Some(!self.pages.values().any(|p| p.host == host && p.visible))),
-            "prioridad sin poner al mandar CreatePage"
-        );
+        // de despues se pone en microsegundos): se apunta la que tenia al mandarla.
+        let bg = self.hosts.get(&host).and_then(|h| h.background);
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.background_at_create = bg;
+        }
         self.send(host, m);
         if o.visible {
             self.make_surface(page);
@@ -1131,6 +1134,12 @@ impl Processes {
     /// Si el proceso de `page` esta en segundo plano, segun el navegador (pruebas).
     pub fn page_in_background(&self, page: PageId) -> Option<bool> {
         self.pages.get(&page).and_then(|p| self.hosts.get(&p.host)).and_then(|h| h.background)
+    }
+
+    /// Prioridad (`true`: segundo plano) que tenia el proceso de `page` cuando se le mando la
+    /// pagina (pruebas).
+    pub fn background_at_create(&self, page: PageId) -> Option<bool> {
+        self.pages.get(&page).and_then(|p| p.background_at_create)
     }
 
     /// Si el proceso de `page` tiene la prioridad devuelta y aun no ha respondido (pruebas).

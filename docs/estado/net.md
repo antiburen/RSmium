@@ -51,7 +51,8 @@ pasan. Pendiente: sustituir el olfateo final por el analisis de JavaScript que p
 Cabeceras de petición en el orden de Chrome (pseudo-campos de HTTP/2 incluidos: `:method`, `:authority`, `:scheme`,
 `:path`). Client Hints de agente de usuario: las de baja entropía (`Sec-CH-UA`, `-Mobile`, `-Platform`) en toda petición a
 un origen confiable; las de alta entropía, las que pidió con `Accept-CH` el origen de nivel superior (en la respuesta a una
-navegación de nivel superior), y solo a ese mismo origen: sin delegación por Permissions-Policy, ningún otro las recibe.
+navegación de nivel superior), y solo a ese mismo origen: sin delegación por Permissions-Policy, ningún otro las recibe. Lo
+pedido se borra con las cookies (por sitio o por fecha) y, con más de 1024 orígenes, se olvida el menos usado.
 
 Huella de red frente a Google /search (experimento del 2026-12-21; nada de esto está en el código): Chrome sin cabeza
 desde el mismo equipo obtiene resultados; RSmium va a `/sorry`, también con la cabecera, el orden y las Client Hints de
