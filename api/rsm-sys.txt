@@ -126,6 +126,7 @@ Hasher:: fn update(&mut self, data: &[u8])
 HwDecoder:: fn copy_to(&self, dev: &Device, slot: u32, dst: &VideoTexture) -> io::Result<()>
 HwDecoder:: fn decode(&self, slot: u32, buffers: &[(u32, &[u8])]) -> io::Result<()>
 HwDecoder:: fn new(dev: &Device, codec: HwCodec, width: u32, height: u32, surfaces: u32) -> io::Result<HwDecoder>
+HwDecoder:: fn read_surface(&self, dev: &Device, slot: u32) -> io::Result<(Vec<u8>, u32, u32)>
 HwDecoder:: fn ten_bit(&self) -> bool
 LowMemoryMonitor:: fn is_low(&self) -> io::Result<bool>
 LowMemoryMonitor:: fn new() -> io::Result<LowMemoryMonitor>
@@ -586,6 +587,8 @@ gpu::present: struct SurfaceProducer
 gpu::present: struct SurfaceView
 gpu::vdec: HwCodec::HevcMain
 gpu::vdec: HwCodec::HevcMain10
+gpu::vdec: HwCodec::Vp9Profile0
+gpu::vdec: HwCodec::Vp9Profile2
 gpu::vdec: enum HwCodec
 gpu::vdec: struct HwDecoder
 gpu::vdec::buffer: const BITSTREAM: u32

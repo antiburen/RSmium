@@ -1,4 +1,10 @@
 # Interfaz publica de rsm-media (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+BitReader:: fn bit(&mut self) -> u32
+BitReader:: fn bytes(&self) -> usize
+BitReader:: fn f(&mut self, n: u32) -> u32
+BitReader:: fn new(data: &'a [u8]) -> Self
+BitReader:: fn overrun(&self) -> bool
+BitReader:: fn s(&mut self, n: u32) -> i32
 Bits:: fn bit(&mut self) -> Option<u32>
 Bits:: fn flag(&mut self) -> Option<bool>
 Bits:: fn left(&self) -> usize
@@ -47,6 +53,7 @@ Cover:: fn forget(&mut self, y0: usize, y1: usize)
 Cover:: fn reset(&mut self)
 Decoder:: fn drain(&mut self) -> Vec<Event>
 Decoder:: fn feed(&mut self, au: &[u8], time: i64, duration: i64) -> Result<Vec<Event>, Error>
+Decoder:: fn feed(&mut self, packet: &[u8], time: i64, duration: i64) -> Result<Vec<Event>, Error>
 Decoder:: fn flush(&mut self)
 Decoder:: fn new() -> Self
 Decoder:: fn surfaces(&self) -> u8
@@ -99,13 +106,17 @@ FrameReader:: fn row(&mut self, slot: usize, r: usize) -> Option<(&[u8], &[u8])>
 FrameWriter:: fn layout(&self) -> FrameLayout
 FrameWriter:: fn new(mem: M, layout: FrameLayout) -> Option<FrameWriter<M>>
 FrameWriter:: fn publish<C: SharedBytes>(&mut self, control: &Control<C>, time: i64, matrix: u32, full_range: bool, mut rows: impl FnMut(bool, usize, &mut dyn FnMut(&[u8])))
+Header:: fn intra(&self) -> bool
 Init:: fn track(&self, id: u32) -> Option<&Track>
 LocalBytes:: fn new(len: usize) -> LocalBytes
 Matrix:: fn from_code(c: u32) -> Matrix
+Parser:: fn has_init(&self) -> bool
+Parser:: fn next(&mut self) -> Res<Option<Item>>
 Parser:: fn next(&mut self, init: Option<&Init>) -> Res<Option<Item>>
 Parser:: fn pending(&self) -> usize
 Parser:: fn push(&mut self, data: &[u8])
 Parser:: fn reset(&mut self)
+Persist:: fn reset(&mut self)
 Refusal:: fn message(self) -> &'static str
 Refusal:: fn name(self) -> &'static str
 Resampler:: fn process(&mut self, input: &[f32], rate: f64, out: &mut Vec<f32>, max_out: usize) -> usize
@@ -400,17 +411,22 @@ impl Cover
 impl Decoder
 impl Default for Decoder
 impl Default for Element
+impl Default for Parser
+impl Default for Persist
 impl Default for ScalingLists
 impl Demuxer
 impl Element
 impl Error
 impl Formats
 impl FrameLayout
+impl From<HeaderError> for Error
 impl From<io::Error> for Error
+impl Header
 impl Init
 impl LocalBytes
 impl Matrix
 impl Parser
+impl Persist
 impl Refusal
 impl Resampler
 impl Scaler
@@ -420,6 +436,7 @@ impl Sps
 impl StRps
 impl TimeRanges
 impl Track
+impl<'a> BitReader<'a>
 impl<'a> Bits<'a>
 impl<M: SharedBytes> Control<M>
 impl<M: SharedBytes> FrameReader<M>
@@ -459,7 +476,11 @@ mod mp3
 mod ranges
 mod scale
 mod shared
+mod vp9
+mod vp9::dxva
+mod vp9::header
 mod webm
+mod webm::stream
 mod yuv
 mp3: Info.channels: u32
 mp3: Info.duration: f64
@@ -516,6 +537,81 @@ shared: struct RingReader<M>
 shared: struct RingWriter<M>
 shared: struct Segment
 shared: trait SharedBytes
+vp9: Error::Invalid(&'static str)
+vp9: Error::Unsupported(&'static str)
+vp9: const MAX_FRAME_BYTES: usize
+vp9: const MAX_SIDE: u32
+vp9: const SURFACES: u8
+vp9: enum Error
+vp9: struct Decoder
+vp9: use crate::hevc::{Event, Job}
+vp9::dxva: Surfaces.current: u8
+vp9::dxva: Surfaces.feedback: u32
+vp9::dxva: Surfaces.ref_map: [u8; 8]
+vp9::dxva: Surfaces.ref_size: [(u32, u32); 8]
+vp9::dxva: Surfaces.use_prev_mvs: bool
+vp9::dxva: const NO_PIC: u8
+vp9::dxva: const PIC_PARAMS_LEN: usize
+vp9::dxva: const SLICE_LEN: usize
+vp9::dxva: fn pic_params(h: &Header, p: &Persist, s: &Surfaces) -> Vec<u8>
+vp9::dxva: fn slice(len: u32) -> Vec<u8>
+vp9::dxva: struct Surfaces
+vp9::header: Header.allow_hp: bool
+vp9::header: Header.base_q_idx: u8
+vp9::header: Header.color_range: u8
+vp9::header: Header.color_space: u8
+vp9::header: Header.compressed_size: usize
+vp9::header: Header.delta_q_uv_ac: i8
+vp9::header: Header.delta_q_uv_dc: i8
+vp9::header: Header.delta_q_y_dc: i8
+vp9::header: Header.error_resilient: bool
+vp9::header: Header.frame_context_idx: u8
+vp9::header: Header.frame_parallel: bool
+vp9::header: Header.frame_to_show: u8
+vp9::header: Header.frame_type: u8
+vp9::header: Header.height: u32
+vp9::header: Header.interp_filter: u8
+vp9::header: Header.intra_only: bool
+vp9::header: Header.lf_delta_enabled: bool
+vp9::header: Header.lf_delta_update: bool
+vp9::header: Header.lf_level: u8
+vp9::header: Header.lf_sharpness: u8
+vp9::header: Header.profile: u8
+vp9::header: Header.ref_frame_idx: [u8; 3]
+vp9::header: Header.ref_frame_sign_bias: [bool; 4]
+vp9::header: Header.refresh_frame_context: bool
+vp9::header: Header.refresh_frame_flags: u8
+vp9::header: Header.reset_frame_context: u8
+vp9::header: Header.seg_enabled: bool
+vp9::header: Header.seg_pred_probs: [u8; 3]
+vp9::header: Header.seg_temporal_update: bool
+vp9::header: Header.seg_tree_probs: [u8; 7]
+vp9::header: Header.seg_update_map: bool
+vp9::header: Header.show_existing_frame: bool
+vp9::header: Header.show_frame: bool
+vp9::header: Header.tile_cols_log2: u8
+vp9::header: Header.tile_rows_log2: u8
+vp9::header: Header.uncompressed_size: usize
+vp9::header: Header.width: u32
+vp9::header: HeaderError::Invalid(&'static str)
+vp9::header: HeaderError::NoReference
+vp9::header: HeaderError::Unsupported(&'static str)
+vp9::header: Persist.bit_depth: u8
+vp9::header: Persist.feature_data: [[i16; 4]; 8]
+vp9::header: Persist.feature_enabled: [[bool; 4]; 8]
+vp9::header: Persist.mode_deltas: [i8; 2]
+vp9::header: Persist.ref_deltas: [i8; 4]
+vp9::header: Persist.ref_size: [(u32, u32); 8]
+vp9::header: Persist.seg_abs_delta: bool
+vp9::header: Persist.subsampling: (u8, u8)
+vp9::header: const KEY_FRAME: u8
+vp9::header: const SWITCHABLE: u8
+vp9::header: enum HeaderError
+vp9::header: fn parse(data: &[u8], p: &mut Persist) -> Result<Header, HeaderError>
+vp9::header: fn superframe(data: &[u8]) -> Vec<std::ops::Range<usize>>
+vp9::header: struct BitReader<'a>
+vp9::header: struct Header
+vp9::header: struct Persist
 webm: Codec::Av1
 webm: Codec::Opus
 webm: Codec::Other
@@ -572,6 +668,15 @@ webm: struct Demuxer
 webm: struct Frame
 webm: struct Track
 webm: trait Source
+webm::stream: Init.duration_ns: Option<u64>
+webm::stream: Init.timestamp_scale: u64
+webm::stream: Init.tracks: Vec<Track>
+webm::stream: Item::Cluster { time_ns: i64 }
+webm::stream: Item::Frame(Frame)
+webm::stream: Item::Init(Init)
+webm::stream: enum Item
+webm::stream: struct Init
+webm::stream: struct Parser
 yuv: Matrix::Bt2020 = 2
 yuv: Matrix::Bt601 = 0
 yuv: Matrix::Bt709 = 1

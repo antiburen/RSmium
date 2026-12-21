@@ -20,6 +20,9 @@ const IID_ID3D11VIDEODEVICE: GUID = guid(0x10ec4d5b, 0x975a, 0x4689, [0xb9, 0xe4
 const IID_ID3D11VIDEOCONTEXT: GUID = guid(0x61f21c45, 0x3c0e, 0x4a74, [0x9c, 0xea, 0x67, 0x10, 0x0d, 0x9a, 0xd5, 0xe4]);
 const HEVC_MAIN: GUID = guid(0x5b11d51b, 0x2f4c, 0x4452, [0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0]);
 const HEVC_MAIN10: GUID = guid(0x107af0e0, 0xef1a, 0x4d19, [0xab, 0xa8, 0x67, 0xa1, 0x63, 0x07, 0x3d, 0x13]);
+/// `D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0` y `D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2`.
+const VP9_PROFILE0: GUID = guid(0x463707f8, 0xa1d0, 0x4585, [0x87, 0x6d, 0x83, 0xaa, 0x6d, 0x60, 0xb8, 0x9e]);
+const VP9_PROFILE2: GUID = guid(0xa4c749ef, 0x6ecf, 0x48aa, [0x84, 0x48, 0x50, 0xa7, 0xa1, 0x16, 0x5f, 0xf7]);
 const D3D11_BIND_DECODER: u32 = 0x200;
 const E_PENDING: HRESULT = 0x8000_000Au32 as i32;
 /// Superficies como mucho.
@@ -40,6 +43,10 @@ pub mod buffer {
 pub enum HwCodec {
     HevcMain,
     HevcMain10,
+    /// VP9 perfil 0 (8 bits, 4:2:0).
+    Vp9Profile0,
+    /// VP9 perfil 2 (10 bits, 4:2:0).
+    Vp9Profile2,
 }
 
 impl HwCodec {
@@ -47,6 +54,8 @@ impl HwCodec {
         match self {
             HwCodec::HevcMain => (HEVC_MAIN, DXGI_FORMAT_NV12),
             HwCodec::HevcMain10 => (HEVC_MAIN10, DXGI_FORMAT_P010),
+            HwCodec::Vp9Profile0 => (VP9_PROFILE0, DXGI_FORMAT_NV12),
+            HwCodec::Vp9Profile2 => (VP9_PROFILE2, DXGI_FORMAT_P010),
         }
     }
 }
@@ -159,7 +168,10 @@ impl HwDecoder {
                 break;
             }
         }
-        let config = chosen.ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "el controlador no acepta cortes cortos"))?;
+        // Sin configuraciones: el tamano esta fuera de lo que hace el hardware (el de VP9 de NVIDIA
+        // de una RTX 2060 no tiene para 66 px y si para 130). Es `Unsupported`, como un codec sin hardware: se decodifica por CPU.
+        let why = if count == 0 { "el controlador no decodifica este tamano" } else { "el controlador no acepta cortes cortos" };
+        let config = chosen.ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, why))?;
         let mut d = std::ptr::null_mut();
         // SAFETY: CreateVideoDecoder (3); `d` recibe una referencia.
         let decoder = unsafe {
@@ -243,6 +255,15 @@ impl HwDecoder {
         // SAFETY: DecoderEndFrame (10) cierra el DecoderBeginFrame de arriba siempre.
         let end = hr_check(unsafe { com_call!(c, 10, fn(*mut c_void) -> HRESULT, dec) });
         result.and(end)
+    }
+
+    /// Lee la superficie `slot` (NV12): plano Y y plano UV seguidos, con el ancho y el alto de la
+    /// superficie (alineados a 16). Espera a la GPU; para pruebas y diagnostico.
+    pub fn read_surface(&self, dev: &Device, slot: u32) -> io::Result<(Vec<u8>, u32, u32)> {
+        if slot as usize >= self.views.len() {
+            return Err(invalid("superficie inexistente"));
+        }
+        dev.read_back_nv12(&self.surfaces, slot)
     }
 
     /// Copia la superficie `slot` a una textura propia (en la GPU).

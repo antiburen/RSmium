@@ -115,6 +115,28 @@ Reproducción sin gesto, saltos y estadísticas, comparados con Chrome sin venta
   para la reproducción con `MEDIA_ERR_DECODE` en vez de mostrarse. Chrome actualiza sus contadores a ratos; los de RSmium van al
   día. No existen `webkitAudioDecodedByteCount` ni `webkitVideoDecodedByteCount`.
 
+VP9 por DXVA (fase 1, sin conectar aún al reproductor ni a `canPlayType`):
+- `rsm-media::vp9` lee la cabecera sin comprimir (perfiles 0 y 2; 8 y 10 bits; 4:2:0), parte las supertramas (anexo B),
+  lleva las ocho ranuras de referencia y sus tamaños, y llena `DXVA_PicParams_VP9` (208 bytes) y un corte corto por
+  fotograma. El fotograma va entero al búfer de datos: la cabecera comprimida y los contextos de probabilidad los
+  analiza y guarda el propio hardware, así que el lado de la CPU no decodifica entropía.
+- Con el controlador real (RTX 2060), contra los 296 vectores oficiales de libvpx con su MD5 por fotograma
+  (`crates/browser/tests/vp9.rs`, con `RSM_VP9_VECTORES`): 227 exactos al bit, inter incluidos. Los que fallan:
+  64 de `vp90-2-02-size-*` (8 a 66 px), para los que el controlador no ofrece configuración y `rsm-sys` responde
+  `Unsupported` (lo que deberá ir a la CPU); `vp90-2-13-largescaling` (19200 px, más que el límite de 16384); y cuatro
+  `vp90-2-21-resize_inter_*` que bajan a la mitad (160x90) con el decodificador ya creado: el controlador rechaza esos
+  fotogramas (`E_INVALIDARG`). El cambio de tamaño en fotogramas inter con referencias escaladas funciona por encima
+  de ese mínimo.
+- Empieza en un fotograma clave o en uno solo intra; lo que depende de referencias que faltan se salta, y tras un error
+  espera al siguiente fotograma clave.
+
+WebM por trozos para Media Source Extensions (`rsm-media::webm::stream`, sin conectar aún a `SourceBuffer`): segmento de
+inicialización (EBML, `Segment`, `Info`, `Tracks`) y clusteres de tamaño conocido o desconocido, en trozos de cualquier
+tamaño; los fotogramas salen según se completa cada bloque. Solo guarda un elemento que lee (cabeceras hasta 4 MiB,
+bloques hasta 16 MiB, y un tamaño mayor falla al llegar su cabecera); `Cues`, `SeekHead`, `Void`, capítulos y etiquetas se
+saltan sin guardarlos. Como en Chrome, un elemento desconocido a nivel de segmento es un error, y también un codec que no
+es VP8, VP9, AV1, Opus o Vorbis, o una pista cifrada.
+
 YouTube sin sesión (perfil nuevo, sin Google Search):
 - Con H.264 y AAC, YouTube ofrece como mucho 1080p; Chrome llega a 2160p con VP9 o AV1.
 - CPU y memoria de todo el árbol de procesos con 1080p a 60 fps: RSmium, 80-90 % de un núcleo y 510-600 MB privados;

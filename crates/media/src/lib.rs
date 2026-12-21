@@ -9,7 +9,9 @@
 //! - [`mime`]: contenedores, codecs, deteccion por contenido y `canPlayType`.
 //! - [`fmp4`]: MP4 fragmentado para Media Source Extensions.
 //! - [`hevc`]: analisis de HEVC y estado del decodificador para decodificar por hardware (DXVA).
-//! - [`webm`]: demultiplexor WebM propio, para los decodificadores propios.
+//! - [`vp9`]: analisis de VP9 y estado del decodificador para decodificar por hardware (DXVA).
+//! - [`webm`]: demultiplexor WebM propio, para los decodificadores propios, y WebM por trozos
+//!   para Media Source Extensions ([`webm::stream`]).
 //! - [`mp3`]: formato y duracion de un MP3 (para quien no tiene el demultiplexor del sistema).
 //! - [`yuv`]: conversion de 4:2:0 a BGRA.
 //! - [`scale`]: coloca un fotograma en su rectangulo de destino, fila a fila.
@@ -25,6 +27,7 @@ pub mod mp3;
 pub mod ranges;
 pub mod scale;
 pub mod shared;
+pub mod vp9;
 pub mod webm;
 pub mod yuv;
 
