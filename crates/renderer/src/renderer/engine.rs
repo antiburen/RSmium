@@ -55,6 +55,8 @@ pub struct ScriptContext {
     pub referrer: String,
     pub history_length: u32,
     pub time_origin_ms: i64,
+    /// `crossOriginIsolated`, como lo decidio el navegador.
+    pub cross_origin_isolated: bool,
 }
 
 /// Crea el motor de una pagina.
@@ -209,6 +211,8 @@ pub struct FrameNavigation {
     pub referrer_policy: ReferrerPolicy,
     pub replace: bool,
     pub no_scrollbars: bool,
+    /// Atributo `allow` del marco.
+    pub allow: String,
 }
 
 /// Lo que el navegador decidio de una pagina que es un marco.

@@ -400,8 +400,9 @@ impl EngineHost for PageCtx {
         self.out.push(ToBrowser::Reload { page: self.id, doc: self.doc });
     }
     fn frame_navigate(&mut self, frame: u32, req: engine::FrameNavigation) {
-        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, no_scrollbars } = req;
-        self.out.push(ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, no_scrollbars });
+        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, no_scrollbars, allow } = req;
+        let m = ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, no_scrollbars, allow };
+        self.out.push(m);
     }
     fn frame_detach(&mut self, frame: u32) {
         self.out.push(ToBrowser::FrameDetach { page: self.id, doc: self.doc, frame });
@@ -718,8 +719,22 @@ impl Process {
             T::Idb { doc, ctx, data, .. } if doc == h.doc => e.idb_message(h, ctx, &data.0),
             T::FrameRendered { rendered, .. } => e.set_rendered(h, rendered),
             T::AutofillFill { doc, field, values, .. } if doc == h.doc => e.autofill(h, field, &values),
-            T::ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, .. } => {
-                e.script_context(h, ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms });
+            T::ScriptContext {
+                doc,
+                enabled,
+                cookies_allowed,
+                cookies,
+                local,
+                visited,
+                referrer,
+                history_length,
+                time_origin_ms,
+                cross_origin_isolated,
+                ..
+            } => {
+                let c =
+                    ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, cross_origin_isolated };
+                e.script_context(h, c);
             }
             _ => {}
         }
@@ -824,6 +839,7 @@ mod tests {
                 referrer: String::new(),
                 history_length: 1,
                 time_origin_ms: 0,
+                cross_origin_isolated: false,
             },
         );
         if framed {

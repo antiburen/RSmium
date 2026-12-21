@@ -28,6 +28,8 @@ pub struct Options {
     pub include: bool,
     pub referrer_policy: String,
     pub parser_inserted: bool,
+    /// Grafo del script principal de un worker: la raiz se pide como `worker`.
+    pub worker: bool,
 }
 
 /// Por que no se puede ejecutar un modulo.
@@ -363,7 +365,13 @@ fn fetch_entry(cx: &Cx, url: &Url, json: bool, options: Rc<Options>, integrity: 
         integrity,
         keepalive: false,
         // Un JSON se pide como dato (`connect-src` tambien en el navegador).
-        destination: if json { Destination::Empty } else { Destination::Module },
+        destination: if json {
+            Destination::Empty
+        } else if options.worker && depth == 0 {
+            Destination::Worker
+        } else {
+            Destination::Module
+        },
         // Los modulos JSON los rige `connect-src`, tambien en cada redireccion.
         csp_src: if json { crate::csp::connect_lists(cx) } else { crate::csp::script_lists(cx, &options.nonce) },
     };
@@ -521,7 +529,7 @@ pub(crate) fn start_external(cx: &Cx, rt: &mut Runtime, g: u32, url: &Url, optio
 #[doc(hidden)] // interno de rsm-webapi
 pub fn start_worker(cx: &Cx, rt: &mut Runtime, url: &Url, include: bool) {
     let g = new_graph(cx);
-    let e = fetch_entry(cx, url, false, Rc::new(Options { include, ..Options::default() }), None, 0);
+    let e = fetch_entry(cx, url, false, Rc::new(Options { include, worker: true, ..Options::default() }), None, 0);
     start(cx, rt, g, e, Waiting::Worker);
 }
 /// Script principal de un worker de modulo con el fuente ya obtenido (`blob:` y `data:`).
@@ -571,6 +579,7 @@ pub fn preload(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<()> {
         include: attr("crossorigin").is_some_and(|c| c.eq_ignore_ascii_case("use-credentials")),
         referrer_policy: attr("referrerpolicy").unwrap_or_default(),
         parser_inserted: false,
+        worker: false,
     };
     let e = fetch_entry(cx, &url, json, Rc::new(options), attr("integrity"), 0);
     let w = cx.wrap(rt, n)?;
@@ -647,6 +656,7 @@ pub(crate) fn note_classic(cx: &Cx, name: &str, n: NodeId) {
             include: attr("crossorigin").is_some_and(|c| c.eq_ignore_ascii_case("use-credentials")),
             referrer_policy: attr("referrerpolicy").unwrap_or_default(),
             parser_inserted: false,
+            worker: false,
         }
     };
     if options.nonce.is_empty() && !options.include && options.referrer_policy.is_empty() {
@@ -664,7 +674,7 @@ fn dynamic_import(cx: &Cx, rt: &mut Runtime, d: DynamicImport) {
         let p = cx.page.borrow();
         let st = &p.scripts.modules;
         match d.module.and_then(|m| st.info.get(&m)).cloned() {
-            Some((base, o)) => (Some(base), Rc::new(Options { parser_inserted: false, ..(*o).clone() })),
+            Some((base, o)) => (Some(base), Rc::new(Options { parser_inserted: false, worker: false, ..(*o).clone() })),
             None => {
                 // Los scripts en linea llevan por nombre la URL del documento: su base es la de este.
                 let own = Some(d.referrer.as_str()).filter(|r| *r != p.url.as_str());

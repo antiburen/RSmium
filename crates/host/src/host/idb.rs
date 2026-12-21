@@ -55,7 +55,7 @@ mod tests {
         let net = NetContext { client, storage: Arc::new(crate::storage::LocalStorage::new()), incognito: true };
         let url = Url::parse("https://widget.example/marco").unwrap();
         let top = Site::from_url(&Url::parse("https://blog.example/").unwrap());
-        let c = DocContext { origin: url.origin(), top_site: top.clone(), url, address_space: rsm_net::AddressSpace::Public };
+        let c = DocContext { origin: url.origin(), top_site: top.clone(), url, address_space: rsm_net::AddressSpace::Public, isolation: Default::default() };
         // Marco de otro sitio: particionado por el sitio de nivel superior.
         assert_eq!(origin_key(&c, &net), ("https://blog.example".to_string(), "https://widget.example".to_string()));
         // Con excepcion de cookies de terceros para la pagina, usa la suya, como `localStorage`.

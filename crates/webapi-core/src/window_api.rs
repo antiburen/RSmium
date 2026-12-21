@@ -10,7 +10,7 @@ use crate::cx::{Cx, Res, UNDEF};
 use crate::events::{self, Tgt};
 use crate::exc::dom_err;
 use crate::host::{ConsoleLevel, NavigationRequest};
-use crate::limits::TIMER_RESOLUTION_MS;
+use crate::limits::{ISOLATED_TIMER_RESOLUTION_MS, TIMER_RESOLUTION_MS};
 use crate::obj::ObjData;
 use rsm_js::{CallInfo, HostResult, Runtime, Value, ValueType};
 use rsm_url::Url;
@@ -109,12 +109,38 @@ fn window_chrome() -> bool {
     }
 }
 
-/// Reduce la resolucion de un instante (ms).
+/// Reduce la resolucion de un instante (ms) a [`TIMER_RESOLUTION_MS`], con salto aleatorio
+/// ([`clamp_time`]).
 pub fn coarse(ms: f64) -> f64 {
-    (ms / TIMER_RESOLUTION_MS).floor() * TIMER_RESOLUTION_MS
+    clamp_time(ms, TIMER_RESOLUTION_MS)
 }
+
+/// El instante actual con la resolucion del documento: la de un contexto aislado si lo es.
 pub fn coarse_now(cx: &Cx) -> f64 {
-    coarse(cx.now())
+    let res = if cx.page.borrow().cross_origin_isolated { ISOLATED_TIMER_RESOLUTION_MS } else { TIMER_RESOLUTION_MS };
+    clamp_time(cx.now(), res)
+}
+
+/// Resolucion `res` con salto aleatorio, como Chrome: dentro de cada intervalo de `res` el valor
+/// pasa al siguiente multiplo en un punto secreto, distinto en cada intervalo y fijo en todo el
+/// proceso. Sin el, un script que espera al cambio de valor sabe que esta justo en el borde y mide
+/// con mas precision que `res`; con el, no sabe donde esta el borde. El valor sigue siendo
+/// monotono: dentro de un intervalo solo sube y nunca pasa del inicio del siguiente.
+pub fn clamp_time(ms: f64, res: f64) -> f64 {
+    if !ms.is_finite() {
+        return ms;
+    }
+    let k = (ms / res).floor();
+    let at = ms / res - k;
+    if at >= threshold(k, res) { (k + 1.0) * res } else { k * res }
+}
+
+/// Punto de salto (fraccion en [0, 1)) del intervalo `k`.
+fn threshold(k: f64, res: f64) -> f64 {
+    use std::hash::BuildHasher;
+    static KEY: std::sync::OnceLock<std::collections::hash_map::RandomState> = std::sync::OnceLock::new();
+    let h = KEY.get_or_init(std::collections::hash_map::RandomState::new).hash_one((k.to_bits(), res.to_bits()));
+    (h >> 11) as f64 / (1u64 << 53) as f64
 }
 /// Numero como lo escribe JS (`ToString`) para los casos habituales.
 pub(crate) fn fmt_num(v: f64) -> String {
@@ -945,7 +971,7 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .getter("crypto", win_obj("Crypto", "crypto"))
         .getter("console", win_obj("Console", "console"))
         .getter("isSecureContext", |cx, _, _| boolean(crate::page::secure_context(cx)))
-        .getter("crossOriginIsolated", |_, _, _| boolean(false))
+        .getter("crossOriginIsolated", |cx, _, _| boolean(cx.page.borrow().cross_origin_isolated))
         .getter("origin", |cx, rt, _| {
             let o = cx.page.borrow().origin().serialize();
             sv(rt, &o)
@@ -1006,4 +1032,36 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     }
     let _ = ValueType::Undefined;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Los instantes son multiplos de la resolucion, monotonos, nunca mas de una resolucion por
+    /// delante, y el punto de salto cambia de un intervalo a otro.
+    #[test]
+    fn clamped_time_is_jittered_and_monotonic() {
+        for res in [TIMER_RESOLUTION_MS, ISOLATED_TIMER_RESOLUTION_MS] {
+            let mut last = 0.0;
+            let mut jumps = Vec::new();
+            let step = res / 64.0;
+            for i in 0..64 * 200 {
+                let t = i as f64 * step;
+                let c = clamp_time(t, res);
+                assert!(c >= last, "monotono");
+                assert!(c >= t - res && c <= t + res + 1e-9);
+                let k = (c / res).round();
+                assert!((c - k * res).abs() < 1e-9, "multiplo de la resolucion");
+                if c > last && i > 0 {
+                    jumps.push(((t / res) - (t / res).floor() * 1.0).min(1.0));
+                }
+                last = c;
+            }
+            // Saltos repartidos dentro del intervalo, no siempre en el mismo punto.
+            let (lo, hi) = jumps.iter().fold((1.0f64, 0.0f64), |(a, b), &x| (a.min(x), b.max(x)));
+            assert!(jumps.len() > 150 && hi - lo > 0.5, "{} saltos entre {lo} y {hi}", jumps.len());
+        }
+        assert!(clamp_time(f64::NAN, 0.1).is_nan());
+    }
 }

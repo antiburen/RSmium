@@ -204,6 +204,8 @@ pub struct FrameRequest {
     pub replace: bool,
     /// `scrolling="no"`: el documento del marco no muestra barras.
     pub no_scrollbars: bool,
+    /// Atributo `allow` de un `<iframe>` (Permissions Policy), recortado a 4096 bytes.
+    pub allow: String,
 }
 
 /// Lo que el anfitrion decidio de la pagina cuando es un marco dentro de otra.
@@ -678,6 +680,8 @@ pub struct ScriptOptions {
     pub task_time: std::time::Duration,
     /// Milisegundos desde 1970 (UTC) al empezar la navegacion.
     pub time_origin_ms: f64,
+    /// `crossOriginIsolated` (lo decide el anfitrion): tambien da a los relojes su resolucion.
+    pub cross_origin_isolated: bool,
     /// Cambios de hora de la zona del usuario, por orden. Vacia: UTC.
     pub time_zone: Vec<TimeChange>,
     /// Presupuesto de workers y lienzos, comun a los documentos de una pagina y sus marcos.

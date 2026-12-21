@@ -317,6 +317,9 @@ pub enum Destination {
     Style,
     Image,
     Document,
+    /// Script principal de un worker (clasico o de modulo): el navegador le exige la COEP de
+    /// quien lo crea.
+    Worker,
 }
 
 /// Peticion de red que el script quiere hacer. El integrador (y el proceso

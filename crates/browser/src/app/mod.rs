@@ -1263,7 +1263,7 @@ impl App {
             self.park_current(w, t);
         }
         // Renderer del sitio de la URL final.
-        let key = SiteKey::for_url(&head.url, incog);
+        let key = SiteKey::for_document(&head.url, &head.headers, incog);
         let host = head.url.host_str().unwrap_or("").to_string();
         let zoom = self.s.profile.settings.zoom_for(&host);
         let win = &mut self.windows[w];

@@ -92,10 +92,8 @@ impl Site {
                         Some((extra, body)) => ("200 OK", extra, body),
                         None => ("404 Not Found", String::new(), "no encontrado".to_string()),
                     };
-                    let head = format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
-                        body.len()
-                    );
+                    let ty = if extra.contains("Content-Type:") { "" } else { "Content-Type: text/html; charset=utf-8\r\n" };
+                    let head = format!("HTTP/1.1 {status}\r\n{ty}Content-Length: {}\r\n{extra}Connection: close\r\n\r\n", body.len());
                     let _ = s.write_all(head.as_bytes());
                     let _ = s.write_all(body.as_bytes());
                 });
@@ -146,7 +144,15 @@ fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
 fn load(p: &mut Processes, net: &NetContext, url: &str) -> u32 {
     let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(url).unwrap())).collect().unwrap();
     let page = p
-        .create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net: net.clone(), width: 640, height: 400, scale: 1.0, zoom: 1.0, visible: true })
+        .create_page(PageOptions {
+            key: SiteKey::for_document(&head.url, &head.headers, true),
+            net: net.clone(),
+            width: 640,
+            height: 400,
+            scale: 1.0,
+            zoom: 1.0,
+            visible: true,
+        })
         .unwrap();
     let doc = p.load_document(page, &head, String::new(), 1).unwrap();
     assert!(p.document_data(page, doc, &body));
@@ -818,6 +824,78 @@ fn workers_in_frames_count_for_their_page() {
     assert_eq!(seen.title(), "total 10+6");
 }
 
+/// COOP + COEP: la pestana es `crossOriginIsolated` (con relojes de 5 us), va en un proceso aparte
+/// por origen, y el navegador exige COEP a sus marcos y workers, CORP a lo `no-cors` de otro origen
+/// y Permissions Policy para dar la capacidad a un marco de otro origen.
+#[test]
+fn cross_origin_isolation_follows_coop_and_coep() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    const COEP: &str = "Cross-Origin-Embedder-Policy: require-corp\r\n";
+    const JS: &str = "Content-Type: text/javascript\r\n";
+    let child = "<!DOCTYPE html><script>parent.postMessage(location.host + location.pathname + '=' + crossOriginIsolated, '*')</script>";
+    a.page_with("/mismo", COEP, child);
+    a.page("/sin-coep", child);
+    b.page_with("/otro", &format!("{COEP}Cross-Origin-Resource-Policy: cross-origin\r\n"), child);
+    b.page_with("/otro-sin-corp", COEP, child);
+    b.page_with("/s.js", JS, "1");
+    b.page_with("/s-corp.js", &format!("{JS}Cross-Origin-Resource-Policy: cross-origin\r\n"), "1");
+    a.page_with("/w.js", JS, "postMessage(self.crossOriginIsolated)");
+    a.page_with("/w-coep.js", &format!("{JS}{COEP}"), "postMessage(self.crossOriginIsolated)");
+    let body = format!(
+        "<!DOCTYPE html><title>espera</title><body><script>
+        const r = {{ coi: crossOriginIsolated }};
+        const marcos = [];
+        addEventListener('message', e => marcos.push(e.data));
+        const script = src => new Promise(ok => {{ const s = document.createElement('script'); s.src = src; s.onload = () => ok('carga'); s.onerror = () => ok('error'); document.head.append(s); }});
+        const worker = src => new Promise(ok => {{ const w = new Worker(src); w.onmessage = e => ok('coi=' + e.data); w.onerror = () => ok('error'); }});
+        const marco = (src, allow) => {{ const f = document.createElement('iframe'); f.src = src; if (allow) f.allow = allow; document.body.append(f); }};
+        // Algun instante que no es multiplo de 0,1 ms.
+        const fino = () => {{ for (let i = 0; i < 200000; i++) {{ const t = performance.now() * 10; if (Math.abs(t - Math.round(t)) > 1e-6) return true; }} return false; }};
+        (async () => {{
+          r.fino = fino();
+          r.s = await script('{b}/s.js');
+          r.sCorp = await script('{b}/s-corp.js');
+          r.w = await worker('/w.js');
+          r.wCoep = await worker('/w-coep.js');
+          marco('/mismo'); marco('/sin-coep'); marco('{b}/otro'); marco('{b}/otro?permitido', 'cross-origin-isolated'); marco('{b}/otro-sin-corp');
+          setTimeout(() => {{ r.marcos = marcos.sort().join(' '); document.title = 'fin ' + JSON.stringify(r); }}, 3000);
+        }})();
+        </script>",
+        b = b.base
+    );
+    a.page_with("/", "Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\n", &body);
+    a.page("/normal", &body);
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net, &a.url("/"));
+    wait_title(&mut p, &mut seen, "fin ");
+    let (ha, hb) = (a.base.trim_start_matches("http://"), b.base.trim_start_matches("http://"));
+    let want = format!(
+        "fin {{\"coi\":true,\"fino\":true,\"s\":\"error\",\"sCorp\":\"carga\",\"w\":\"error\",\"wCoep\":\"coi=true\",\"marcos\":\"{ha}/mismo=true {hb}/otro=false {hb}/otro=true\"}}"
+    );
+    assert_eq!(seen.title(), want);
+    let key = p.page_key(page).unwrap().clone();
+    assert!(key.isolated && key.site == a.base, "{key:?}");
+    // Los marcos de otro origen, en su proceso aislado por origen dentro de esta pestana.
+    for (f, _, url) in p.frame_pages(page) {
+        let k = p.page_key(f).unwrap();
+        assert!(k.isolated, "{url} {k:?}");
+    }
+
+    // La misma pagina sin COOP ni COEP: nada de lo anterior.
+    let mut seen = Seen::default();
+    let plain = load(&mut p, &net, &a.url("/normal"));
+    wait_title(&mut p, &mut seen, "fin ");
+    let want = format!(
+        "fin {{\"coi\":false,\"fino\":false,\"s\":\"carga\",\"sCorp\":\"carga\",\"w\":\"coi=false\",\"wCoep\":\"coi=false\",\"marcos\":\"{ha}/mismo=false {ha}/sin-coep=false {hb}/otro-sin-corp=false {hb}/otro=false {hb}/otro=false\"}}"
+    );
+    assert_eq!(seen.title(), want);
+    assert!(!p.page_key(plain).unwrap().isolated);
+    assert_ne!(p.page_pid(page), p.page_pid(plain), "aislada y sin aislar nunca comparten proceso");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
 // ------------------------------------------------------------------------------------------
 // Renderers hostiles
 // ------------------------------------------------------------------------------------------
@@ -896,6 +974,7 @@ fn hostile_main() -> ! {
             referrer_policy: ReferrerPolicy::Default,
             replace: true,
             no_scrollbars: false,
+            allow: String::new(),
         });
         send(&ToBrowser::FramePlacements {
             page,
@@ -959,6 +1038,7 @@ fn hostile_main() -> ! {
                     referrer_policy: ReferrerPolicy::Default,
                     replace: true,
                     no_scrollbars: false,
+                    allow: String::new(),
                 });
             }
             // Cookies sin permiso: leer, escribir (sin particion y particionada), pedir acceso

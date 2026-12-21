@@ -604,6 +604,58 @@ fn nosniff_and_corp() {
     assert!(matches!(c.fetch(i).collect(), Err(NetError::Blocked(BlockReason::Corp))));
 }
 
+/// COEP del documento que pide: `require-corp` exige CORP a lo `no-cors` de otro origen;
+/// `credentialless` lo deja pasar sin cookies; el guion de un worker tiene que traer COEP.
+#[test]
+fn embedder_policy_corp_credentials_and_workers() {
+    use rsm_net::isolation::Coep;
+    let srv = serve(|s, req, _| {
+        let line = req.line().to_string();
+        let cookie = req.header("cookie").unwrap_or_default();
+        if line.contains("/set") {
+            respond(s, "200 OK", &[("Set-Cookie", "sid=abc; Path=/")], b"")
+        } else if line.contains("/corp") {
+            respond(s, "200 OK", &[("Cross-Origin-Resource-Policy", "cross-origin")], cookie.as_bytes())
+        } else if line.contains("/w-coep") {
+            respond(s, "200 OK", &[("Content-Type", "text/javascript"), ("Cross-Origin-Embedder-Policy", "credentialless")], b"1")
+        } else if line.contains("/w") {
+            respond(s, "200 OK", &[("Content-Type", "text/javascript")], b"1")
+        } else {
+            respond(s, "200 OK", &[], cookie.as_bytes())
+        }
+    });
+    let c = http_client();
+    c.fetch(Request::navigate(srv.url("/set"))).collect().unwrap();
+    let own = srv.url("/");
+    // Otro origen del mismo sitio: las cookies irian.
+    let other = Url::parse(&format!("http://127.0.0.1:{}/", own.port().unwrap().wrapping_add(1).max(1))).unwrap();
+    let img = |doc: &Url, path: &str, coep: Coep| {
+        let mut r = Request::subresource(srv.url(path), doc, Destination::Image, Site::from_url(doc));
+        r.credentials = CredentialsMode::Include;
+        r.allow_local_network = true;
+        r.embedder_policy = coep;
+        c.fetch(r).collect().map(|(_, b, _)| b)
+    };
+    assert_eq!(img(&other, "/img", Coep::UnsafeNone).unwrap(), b"sid=abc");
+    assert!(matches!(img(&other, "/img", Coep::RequireCorp), Err(NetError::Blocked(BlockReason::Corp))));
+    assert_eq!(img(&other, "/corp", Coep::RequireCorp).unwrap(), b"sid=abc");
+    assert_eq!(img(&other, "/img", Coep::Credentialless).unwrap(), b"", "sin cookies");
+    assert_eq!(img(&other, "/corp", Coep::Credentialless).unwrap(), b"");
+    // Del mismo origen no cambia nada.
+    assert_eq!(img(&own, "/img", Coep::RequireCorp).unwrap(), b"sid=abc");
+    assert_eq!(img(&own, "/img", Coep::Credentialless).unwrap(), b"sid=abc");
+    let worker = |path: &str, coep: Coep| {
+        let mut r = Request::subresource(srv.url(path), &own, Destination::Worker, Site::from_url(&own));
+        r.mode = Mode::SameOrigin;
+        r.allow_local_network = true;
+        r.embedder_policy = coep;
+        c.fetch(r).collect().map(|_| ())
+    };
+    assert!(worker("/w", Coep::UnsafeNone).is_ok());
+    assert!(matches!(worker("/w", Coep::RequireCorp), Err(NetError::Blocked(BlockReason::Coep))));
+    assert!(worker("/w-coep", Coep::RequireCorp).is_ok());
+}
+
 #[test]
 fn mixed_content_blocked() {
     let c = client();

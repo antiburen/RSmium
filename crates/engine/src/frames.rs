@@ -24,6 +24,18 @@ use crate::util::trim;
 use rsm_dom::{Element, NodeId};
 use std::collections::HashMap;
 
+/// Bytes del atributo `allow` que se pasan al anfitrion (el tope del protocolo con el navegador).
+const ALLOW_BYTES: usize = 4096;
+
+/// Los primeros caracteres de `s` que caben en `max` bytes.
+fn clip(s: &str, max: usize) -> String {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
 /// El elemento aloja otro documento.
 pub(crate) fn is_frame(e: &Element) -> bool {
     e.is_html("iframe") || e.is_html("frame")
@@ -104,6 +116,7 @@ impl Doc {
             referrer_policy: e.attr("referrerpolicy").and_then(ReferrerPolicy::parse).or(self.policy),
             replace: !scripted || !self.frames.live.contains_key(&n),
             no_scrollbars: e.attr("scrolling").is_some_and(|s| trim(s).eq_ignore_ascii_case("no")),
+            allow: e.attr("allow").filter(|_| e.is_html("iframe")).map(|s| clip(s, ALLOW_BYTES)).unwrap_or_default(),
         };
         let rendered = self.frames.live.get(&n).is_none_or(|l| l.rendered);
         self.frames.live.insert(n, Live { wanted, loading: true, rendered });

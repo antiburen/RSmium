@@ -35,6 +35,7 @@
 //! marcos (se deniegan) y descargas iniciadas en un marco.
 
 use super::broker::{self, DocContext};
+use super::isolation::Isolation;
 use super::{GoneReason, HostMsg, PageEvent, PageNavigation, PageOptions, Processes, SiteKey, USER_ACTIVATION, embed, image_bytes_mut, push_console};
 use rsm_net::{Canceller, Event, Fetch, Request};
 use rsm_protocol::{
@@ -79,6 +80,8 @@ pub(super) struct Frame {
     pending_load: bool,
     /// Su elemento lleva `scrolling="no"`.
     no_scrollbars: bool,
+    /// Lo que su `allow` concede a `cross-origin-isolated` (`'src'`: su URL; con `srcdoc`, quien lo contiene).
+    allow: Option<rsm_net::isolation::Allowlist>,
 }
 
 /// Lo que una pagina sabe del arbol: su lugar y sus marcos.
@@ -421,15 +424,15 @@ impl Processes {
         key: u32,
         url: &str,
         srcdoc: Option<String>,
-        name: (String, bool),
+        name: (String, bool, String),
         flags: u32,
         policy: ReferrerPolicy,
     ) {
-        let (name, no_scrollbars) = name;
+        let (name, no_scrollbars, allow) = name;
         let Some(p) = self.pages.get(&page) else { return };
-        if p.ctx.is_none() {
-            return;
-        }
+        let Some(pctx) = p.ctx.as_ref() else { return };
+        let src = if srcdoc.is_some() { Some(pctx.origin.clone()) } else { Url::parse(url).ok().map(|u| u.origin()) };
+        let allow = rsm_net::isolation::container_allowlist(&allow, rsm_net::isolation::FEATURE, &pctx.origin, src.as_ref());
         let doc = p.doc;
         let (top, depth, parent_flags) = match self.frame_of(page) {
             Some((_, f)) => (f.top, f.depth, f.sandbox),
@@ -464,6 +467,7 @@ impl Processes {
                         received: 0,
                         pending_load: false,
                         no_scrollbars,
+                        allow: None,
                     },
                 );
                 if let Some(p) = self.pages.get_mut(&page) {
@@ -478,6 +482,7 @@ impl Processes {
             f.sandbox = sandbox::inherit(parent_flags, flags);
             f.referrer_policy = policy;
             f.pending_load = true;
+            f.allow = allow;
         }
         let source = match (srcdoc, Url::parse(url)) {
             (Some(s), _) => Source::Srcdoc(s),
@@ -540,12 +545,10 @@ impl Processes {
                     kind: rsm_protocol::ResponseKind::Basic,
                     redirected: false,
                 };
-                let ctx = DocContext {
-                    url: Url::parse("about:srcdoc").expect("valida"),
-                    origin: pctx.origin.clone(),
-                    top_site: pctx.top_site.clone(),
-                    address_space: pctx.address_space,
-                };
+                let url = Url::parse("about:srcdoc").expect("valida");
+                let allow = self.frames.get(&id).and_then(|f| f.allow.as_ref());
+                let isolation = Isolation::frame(&pctx.isolation, &pctx.origin, allow, &pctx.origin, &url, &rsm_net::Headers::new());
+                let ctx = DocContext { url, origin: pctx.origin.clone(), top_site: pctx.top_site.clone(), address_space: pctx.address_space, isolation };
                 let Some((page, doc)) = self.commit_frame(id, ctx, head, csp, true) else { return self.notify_loaded(id) };
                 self.document_data(page, doc, text.as_bytes());
                 self.document_end(page, doc, None);
@@ -627,7 +630,10 @@ impl Processes {
         let pp = self.pages.get(&parent)?;
         let parent_url = pp.ctx.as_ref()?.url.clone();
         let (net, scale, zoom) = (pp.net.clone(), pp.scale, pp.zoom);
-        let key = if inherits_process { self.page_key(parent)?.clone() } else { SiteKey::for_frame(&ctx.url, &ctx.top_site, net.incognito) };
+        let mut key = if inherits_process { self.page_key(parent)?.clone() } else { SiteKey::for_frame(&ctx.url, &ctx.top_site, net.incognito) };
+        if ctx.isolation.cluster && !inherits_process {
+            key = key.isolate(&ctx.url.origin(), self.pages.get(&top).and_then(|t| t.ctx.as_ref()).map(|c| &c.origin));
+        }
         if !self.by_key.contains_key(&key) {
             let hosts: std::collections::HashSet<u32> =
                 self.frames.values().filter(|f| f.top == top).filter_map(|f| Some(self.pages.get(&f.page?)?.host)).collect();
@@ -746,8 +752,13 @@ impl Processes {
                 if !shown || attachment {
                     return self.block_frame(id, url.as_str(), "no se puede mostrar en un marco");
                 }
-                let Some(top_site) = self.pages.get(&parent).and_then(|p| p.ctx.as_ref()).map(|c| c.top_site.clone()) else { return };
-                let ctx = DocContext { origin: url.origin(), top_site, address_space: head.address_space, url: url.clone() };
+                let Some(pctx) = self.pages.get(&parent).and_then(|p| p.ctx.as_ref()) else { return };
+                if let Err(e) = rsm_net::isolation::frame_response_allowed(pctx.isolation.coep, &pctx.origin, &url, &head.headers) {
+                    return self.block_frame(id, url.as_str(), if e == rsm_net::BlockReason::Coep { "COEP" } else { "CORP" });
+                }
+                let allow = self.frames.get(&id).and_then(|f| f.allow.as_ref());
+                let isolation = Isolation::frame(&pctx.isolation, &pctx.origin, allow, &url.origin(), &url, &head.headers);
+                let ctx = DocContext { origin: url.origin(), top_site: pctx.top_site.clone(), address_space: head.address_space, url: url.clone(), isolation };
                 let mut csp: Vec<String> = head.headers.get_all("content-security-policy").map(str::to_string).take(16).collect();
                 let mut doc_head = broker::to_document_head(&head);
                 // Los documentos `data:` van en el proceso de quien los escribio, con su politica.

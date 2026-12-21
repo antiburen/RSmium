@@ -51,6 +51,7 @@ pub(crate) fn thread_main(init: Init) {
         csp: Vec::new(),
         cookies_allowed: false,
         time_origin: init.time_origin,
+        cross_origin_isolated: init.cross_origin_isolated,
         origin: init.origin,
         canvas_noise: init.canvas_noise,
         ..crate::WindowOptions::default()
@@ -84,7 +85,7 @@ pub(crate) fn thread_main(init: Init) {
     } else {
         let src = match init.source {
             Some(b) => Ok(crate::scripts::decode(&b, None, None)),
-            None => fetch_sync(&child, &init.url, Destination::Script, ("same-origin", &credentials), true, worker_lists),
+            None => fetch_sync(&child, &init.url, Destination::Worker, ("same-origin", &credentials), true, worker_lists),
         };
         match src {
             Ok(s) => {

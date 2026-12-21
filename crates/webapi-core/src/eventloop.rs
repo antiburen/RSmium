@@ -691,7 +691,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("timeRemaining", 0, |cx, rt, call| {
             let dl = cx.slot_get(rt, call.this, "deadline")?.as_number().unwrap_or(0.0);
             let now = cx.now();
-            num(crate::window_api::coarse((dl - now).max(0.0)))
+            // Una duracion: hacia abajo, sin el salto de los instantes.
+            let res = crate::limits::TIMER_RESOLUTION_MS;
+            num(((dl - now).max(0.0) / res).floor() * res)
         })
         .getter("didTimeout", |cx, rt, call| {
             let v = cx.slot_get(rt, call.this, "timeout")?;

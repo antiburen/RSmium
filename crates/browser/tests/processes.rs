@@ -832,7 +832,7 @@ fn retired_document_writes_with_its_own_origin() {
     assert!(ka.iter().all(|l| l.to_ascii_lowercase().contains(&referer)), "{ka:?}");
     assert!(asked("/sin-marca").is_empty() && asked("/grande").is_empty());
     // Otro renderer (otra clave de proceso) intenta escribir en nombre del documento retirado.
-    let key = SiteKey { site: "http://intruso.test".into(), incognito: true, within: None };
+    let key = SiteKey { site: "http://intruso.test".into(), incognito: true, within: None, isolated: false };
     let intruder = p.create_page(PageOptions { key, net: net.clone(), width: 64, height: 64, scale: 1.0, zoom: 1.0, visible: false }).unwrap();
     let url = format!("http://127.0.0.1:{port1}/?pagina={page}&doc={old}");
     let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();

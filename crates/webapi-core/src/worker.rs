@@ -962,6 +962,8 @@ pub struct Init {
     pub credentials: String,
     pub languages: Vec<String>,
     pub time_origin: f64,
+    /// El de quien lo crea (un worker dedicado esta en su mismo grupo).
+    pub cross_origin_isolated: bool,
     pub time_zone: Vec<(i64, i32)>,
     /// Origen de la pagina, si no es el de su URL (marcos aislados).
     pub origin: Option<String>,
@@ -1073,6 +1075,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         credentials,
         languages: page.languages.clone(),
         time_origin: page.time_origin,
+        cross_origin_isolated: page.cross_origin_isolated,
         time_zone: cx.wk.time_zone.borrow().clone(),
         origin: page.frame.origin.as_ref().map(|o| o.serialize()),
         csp: page.scripts.policies.clone(),
@@ -1953,7 +1956,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("crypto", crate::window_api::win_obj("Crypto", "crypto"))
         .getter("console", crate::window_api::win_obj("Console", "console"))
         .getter("isSecureContext", |cx, _, _| boolean(crate::page::secure_context(cx)))
-        .getter("crossOriginIsolated", |_, _, _| boolean(false))
+        .getter("crossOriginIsolated", |cx, _, _| boolean(cx.page.borrow().cross_origin_isolated))
         .getter("origin", |cx, rt, _| {
             let o = cx.page.borrow().origin().serialize();
             sv(rt, &o)

@@ -4,7 +4,7 @@
 use crate::error::BlockReason;
 use crate::headers::Headers;
 use crate::request::{CredentialsMode, Destination, Method, Mode, ReferrerPolicy};
-use rsm_url::{Origin, Site, Url};
+use rsm_url::{Origin, Url};
 
 /// Version mayor de Chrome que se anuncia (la misma que ve `navigator`: [`rsm_url::ua`]).
 pub use rsm_url::ua::CHROME_MAJOR;
@@ -190,28 +190,21 @@ pub fn check_mime(destination: Destination, headers: &Headers) -> Result<(), Blo
     }
 }
 
-/// Cross-Origin-Resource-Policy para respuestas `no-cors` (Fetch 3.5).
-pub fn check_corp(initiator: Option<&Origin>, mode: Mode, response_url: &Url, headers: &Headers) -> Result<(), BlockReason> {
+/// Cross-Origin-Resource-Policy para respuestas `no-cors` (Fetch 3.5), con la politica COEP del
+/// documento que pide (`require-corp` exige CORP; `credentialless`, solo si llevo credenciales).
+pub fn check_corp(
+    initiator: Option<&Origin>,
+    mode: Mode,
+    response_url: &Url,
+    headers: &Headers,
+    coep: crate::isolation::Coep,
+    include_credentials: bool,
+) -> Result<(), BlockReason> {
     if mode != Mode::NoCors {
         return Ok(());
     }
     let Some(init) = initiator else { return Ok(()) };
-    let target = response_url.origin();
-    if init.same_origin(&target) {
-        return Ok(());
-    }
-    match headers.get("cross-origin-resource-policy").map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("same-origin") => Err(BlockReason::Corp),
-        Some("same-site") => {
-            // Un iniciador seguro no acepta una respuesta insegura aunque sea del mismo sitio.
-            if !Site::from_origin(init).eq(&Site::from_origin(&target)) || (init.is_potentially_trustworthy() && !is_trustworthy(response_url)) {
-                Err(BlockReason::Corp)
-            } else {
-                Ok(())
-            }
-        }
-        _ => Ok(()),
-    }
+    crate::isolation::corp_allows(init, response_url, headers, coep, include_credentials, false)
 }
 
 /// Comprobacion CORS de una respuesta (Fetch 4.9).
@@ -319,6 +312,7 @@ pub fn check_preflight(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::isolation::Coep;
 
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()
@@ -409,12 +403,12 @@ mod tests {
         assert!(check_mime(Destination::Script, &h(&[("content-type", "image/png")])).is_err());
         let a = u("https://a.com/").origin();
         let corp = h(&[("cross-origin-resource-policy", "same-origin")]);
-        assert!(check_corp(Some(&a), Mode::NoCors, &u("https://b.com/x"), &corp).is_err());
-        assert!(check_corp(Some(&a), Mode::NoCors, &u("https://a.com/x"), &corp).is_ok());
+        assert!(check_corp(Some(&a), Mode::NoCors, &u("https://b.com/x"), &corp, Coep::UnsafeNone, true).is_err());
+        assert!(check_corp(Some(&a), Mode::NoCors, &u("https://a.com/x"), &corp, Coep::UnsafeNone, true).is_ok());
         let ss = h(&[("cross-origin-resource-policy", "same-site")]);
-        assert!(check_corp(Some(&a), Mode::NoCors, &u("https://cdn.a.com/x"), &ss).is_ok());
-        assert!(check_corp(Some(&a), Mode::NoCors, &u("http://cdn.a.com/x"), &ss).is_err());
-        assert!(check_corp(Some(&a), Mode::Cors, &u("https://b.com/x"), &corp).is_ok());
+        assert!(check_corp(Some(&a), Mode::NoCors, &u("https://cdn.a.com/x"), &ss, Coep::UnsafeNone, true).is_ok());
+        assert!(check_corp(Some(&a), Mode::NoCors, &u("http://cdn.a.com/x"), &ss, Coep::UnsafeNone, true).is_err());
+        assert!(check_corp(Some(&a), Mode::Cors, &u("https://b.com/x"), &corp, Coep::UnsafeNone, true).is_ok());
     }
 
     #[test]

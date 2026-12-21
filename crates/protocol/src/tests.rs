@@ -95,6 +95,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             referrer: "https://example.org/".into(),
             history_length: 3,
             time_origin_ms: 1_700_000_000_000,
+            cross_origin_isolated: true,
         },
         ToRenderer::FrameContext {
             page: 4,
@@ -209,6 +210,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             referrer_policy: ReferrerPolicy::NoReferrer,
             replace: false,
             no_scrollbars: true,
+            allow: "cross-origin-isolated".into(),
         },
         ToBrowser::FrameDetach { page: 1, doc: 2, frame: 3 },
         ToBrowser::FramePlacements {
@@ -430,8 +432,10 @@ fn frame_messages_are_bounded() {
         referrer_policy: ReferrerPolicy::Default,
         replace: false,
         no_scrollbars: false,
+        allow: if sandbox == 7 { "a".repeat(limits::MAX_FRAME_ALLOW + 1) } else { String::new() },
     };
     assert!(nav("ok", 0).validate().is_ok());
+    assert!(nav("ok", 7).validate().is_err());
     assert!(nav(&"n".repeat(limits::MAX_FRAME_NAME + 1), 0).validate().is_err());
     assert!(nav("ok", sandbox::ALL + 1).validate().is_err());
     // Un marco por nombre o posicion: base conocida, y nombre o posicion, no los dos.

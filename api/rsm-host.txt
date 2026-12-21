@@ -144,8 +144,10 @@ ScriptPolicy:: fn load(&mut self, permissions: &[(String, u32)], languages: &[St
 ScriptPolicy:: fn set_enabled(&mut self, permissions: &mut Vec<(String, u32)>, enabled: bool)
 ScriptPolicy:: fn set_site(&mut self, permissions: &mut Vec<(String, u32)>, host: &str, allow: bool)
 ScriptPolicy:: fn visited(&mut self, from: &DocContext, url: &Url)
+SiteKey:: fn for_document(url: &Url, headers: &rsm_net::Headers, incognito: bool) -> SiteKey
 SiteKey:: fn for_frame(url: &Url, top: &Site, incognito: bool) -> SiteKey
 SiteKey:: fn for_url(url: &Url, incognito: bool) -> SiteKey
+SiteKey:: fn isolate(self, origin: &Origin, top: Option<&Origin>) -> SiteKey
 embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
 embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 host: GoneReason::Crashed(Option<u32>)
@@ -215,6 +217,7 @@ host: ProcessInfo.private_bytes: u64
 host: ProcessInfo.site: String
 host: ProcessInfo.working_set: u64
 host: SiteKey.incognito: bool
+host: SiteKey.isolated: bool
 host: SiteKey.site: String
 host: SiteKey.within: Option<String>
 host: enum GoneReason
@@ -228,6 +231,7 @@ host: struct Processes
 host: struct SiteKey
 host: use crate::embed
 host::broker: DocContext.address_space: rsm_net::AddressSpace
+host::broker: DocContext.isolation: super::isolation::Isolation
 host::broker: DocContext.origin: Origin
 host::broker: DocContext.top_site: Site
 host::broker: DocContext.url: Url
@@ -282,6 +286,7 @@ host::gpu: struct GpuPending
 host::gpu: struct GpuWindow
 host::gpu: type GlSink = Arc<dyn Fn(u32, Vec<u8>) + Send + Sync>
 host::gpu: type VideoSink = Arc<dyn Fn(FromGpu) + Send + Sync>
+host::isolation: use rsm_net::isolation::{FEATURE, Isolation}
 host::media: HubEvent::Audible { page: PageId, audible: bool }
 host::media: HubEvent::Formats(Formats)
 host::media: HubEvent::Frame { page: PageId }
@@ -358,6 +363,7 @@ mod host
 mod host::broker
 mod host::fonts
 mod host::gpu
+mod host::isolation
 mod host::media
 mod host::mixer
 mod host::scripts

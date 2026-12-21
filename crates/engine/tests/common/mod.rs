@@ -416,6 +416,7 @@ impl Test {
             heap_bytes: 64 << 20,
             task_time: Duration::from_secs(2),
             time_origin_ms: 1_700_000_000_000.0,
+            cross_origin_isolated: false,
             budget: Default::default(),
             canvas_noise: true,
             time_zone: vec![

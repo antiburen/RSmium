@@ -41,6 +41,9 @@ pub enum BlockReason {
     Cors(String),
     /// Cross-Origin-Resource-Policy.
     Corp,
+    /// Cross-Origin-Embedder-Policy: el documento de un marco o el guion de un worker no trae la
+    /// politica que exige quien lo contiene o lo crea.
+    Coep,
     /// `X-Content-Type-Options: nosniff` con un tipo MIME incompatible con el destino.
     Nosniff,
     /// `file:` solo se sirve en navegaciones iniciadas por el usuario.

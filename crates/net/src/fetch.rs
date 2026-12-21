@@ -401,8 +401,24 @@ impl Fetcher {
         self.top_site(url).serialize()
     }
 
-    /// Envia credenciales (cookies) segun el modo (Fetch 4.5, paso 8).
+    /// Envia credenciales (cookies) segun el modo (Fetch 4.5, paso 8) y si COEP las permite.
     fn include_credentials(&self, url: &Url) -> bool {
+        self.mode_includes_credentials(url) && self.coep_allows_credentials(url)
+    }
+
+    /// "Cross-Origin-Embedder-Policy allows credentials": con `credentialless`, una peticion
+    /// `no-cors` a otro origen (o que ya paso por otro) va sin credenciales.
+    fn coep_allows_credentials(&self, url: &Url) -> bool {
+        if self.req.mode != Mode::NoCors || self.req.embedder_policy != crate::isolation::Coep::Credentialless {
+            return true;
+        }
+        match &self.req.initiator {
+            None => true,
+            Some(o) => !self.tainted && o.same_origin(&url.origin()),
+        }
+    }
+
+    fn mode_includes_credentials(&self, url: &Url) -> bool {
         match self.req.credentials {
             CredentialsMode::Include => true,
             CredentialsMode::Omit => false,
@@ -1009,7 +1025,12 @@ impl Fetcher {
             };
             policy::cors_check(&origin, self.req.credentials, &resp.headers).map_err(NetError::Blocked)?;
         }
-        policy::check_corp(self.req.initiator.as_ref(), self.req.mode, &url, &resp.headers).map_err(NetError::Blocked)?;
+        let credentials = self.include_credentials(&url);
+        policy::check_corp(self.req.initiator.as_ref(), self.req.mode, &url, &resp.headers, self.req.embedder_policy, credentials)
+            .map_err(NetError::Blocked)?;
+        if self.req.destination == crate::request::Destination::Worker {
+            crate::isolation::worker_allowed(self.req.embedder_policy, &url, &resp.headers).map_err(NetError::Blocked)?;
+        }
         policy::check_mime(self.req.destination, &resp.headers).map_err(NetError::Blocked)?;
         let head = self.head(&resp, tainting);
         let total = head.content_length;

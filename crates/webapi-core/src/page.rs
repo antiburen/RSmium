@@ -26,6 +26,8 @@ pub struct PageState {
     pub user_activation: bool,
     pub languages: Vec<String>,
     pub time_origin: f64,
+    /// `crossOriginIsolated` (lo decide el navegador).
+    pub cross_origin_isolated: bool,
     pub cookies_allowed: bool,
     pub window_name: String,
     pub console_group: u32,
@@ -67,6 +69,7 @@ impl PageState {
             user_activation: false,
             languages: vec!["en-US".into(), "en".into()],
             time_origin: 0.0,
+            cross_origin_isolated: false,
             cookies_allowed: true,
             window_name: String::new(),
             console_group: 0,

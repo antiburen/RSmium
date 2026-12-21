@@ -402,6 +402,7 @@ global: WindowOptions.canvas_noise: bool
 global: WindowOptions.charset: String
 global: WindowOptions.content_type: String
 global: WindowOptions.cookies_allowed: bool
+global: WindowOptions.cross_origin_isolated: bool
 global: WindowOptions.csp: Vec<String>
 global: WindowOptions.frame_depth: u8
 global: WindowOptions.frame_name: String
@@ -466,6 +467,7 @@ input: enum TrustedEvent
 input: fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>, ev: &TrustedEvent) -> Res<bool>
 input: struct Modifiers
 input: struct MouseData
+limits: const ISOLATED_TIMER_RESOLUTION_MS: f64
 limits: const MAX_BLOB_BYTES: usize
 limits: const MAX_CACHED_SELECTORS: usize
 limits: const MAX_CACHED_SELECTOR_BYTES: usize
@@ -552,6 +554,7 @@ modules: Options.include: bool
 modules: Options.nonce: String
 modules: Options.parser_inserted: bool
 modules: Options.referrer_policy: String
+modules: Options.worker: bool
 modules: enum Fail
 modules: fn fetch_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool
 modules: fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<bool>
@@ -756,6 +759,7 @@ page: PageState.console_group: u32
 page: PageState.console_timers: std::collections::HashMap<String, f64>
 page: PageState.content_type: String
 page: PageState.cookies_allowed: bool
+page: PageState.cross_origin_isolated: bool
 page: PageState.ev: crate::eventloop::LoopState
 page: PageState.focus_visible: bool
 page: PageState.focused: Option<NodeId>
@@ -877,6 +881,7 @@ window_api: const HARDWARE_CONCURRENCY: u32
 window_api: const USER_AGENT: &str
 window_api: const WINDOW_CHROME_DEFAULT: bool
 window_api: fn approximated_device_memory(physical_mb: u64) -> f64
+window_api: fn clamp_time(ms: f64, res: f64) -> f64
 window_api: fn coarse(ms: f64) -> f64
 window_api: fn coarse_now(cx: &Cx) -> f64
 window_api: fn evaluate_media(cx: &Cx, rt: &mut Runtime) -> Res<()>
@@ -912,6 +917,7 @@ worker: ExitGuard.up: Sender<(u32, Up)>
 worker: HostItem::Blob { bytes: Vec<u8>, ty: String, file: Option<(String, f64)> }
 worker: HostItem::Port { id: u64, peer: u64, pending: Vec<Vec<Item>> }, ImageData { width: u32, height: u32, rgba: Vec<u8> }, Bitmap { image: Option<crate::canvas_api::Bitmap>, clean: bool }, Offscreen { backend: Option<Box<dyn crate::canvas_api::CanvasBackend>>, width: u32, height: u32, clean: bool, placeholder: Option<Arc<crate::canvas::Placeholder>> }, CryptoKey(Arc<rsm_crypto::Key>),
 worker: Init.credentials: String
+worker: Init.cross_origin_isolated: bool
 worker: Init.csp: Vec<crate::csp::Policy>
 worker: Init.id: u32
 worker: Init.languages: Vec<String>

@@ -206,6 +206,7 @@ impl ScriptPolicy {
             referrer,
             history_length: history_length.max(1),
             time_origin_ms: unix_ms(),
+            cross_origin_isolated: ctx.isolation.capability(),
         }
     }
 }
@@ -292,7 +293,8 @@ mod tests {
         let mut p = ScriptPolicy::default();
         let ctx = |s: &str| {
             let url = Url::parse(s).unwrap();
-            DocContext { top_site: rsm_url::Site::from_url(&url), origin: url.origin(), address_space: rsm_net::AddressSpace::Public, url }
+            let (top_site, origin, isolation) = (rsm_url::Site::from_url(&url), url.origin(), Default::default());
+            DocContext { top_site, origin, address_space: rsm_net::AddressSpace::Public, url, isolation }
         };
         let (a, b) = (ctx("https://a.example/"), ctx("https://b.example/"));
         p.visited(&a, &Url::parse("https://destino.example/x").unwrap());

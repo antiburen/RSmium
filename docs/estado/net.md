@@ -48,6 +48,18 @@ Riesgo aceptado, igual que Chrome (ORB v0.1): un HTML que empieza por texto, JSO
 pasan. Pendiente: sustituir el olfateo final por el analisis de JavaScript que pide ORB, en un proceso aislado aparte
 (no en el navegador) y con limite de tamano.
 
+COOP, COEP y `crossOriginIsolated` (`rsm_net::isolation`; reparto en `docs/ARQUITECTURA.md`): cabeceras como elementos de
+structured fields (distinguen mayusculas; repetidas, con basura o fuera de un contexto seguro valen `unsafe-none`). Con la COEP
+del documento, `require-corp` exige CORP a lo `no-cors` de otro origen (`BlockReason::Corp`), `credentialless` quita las
+cookies a esas peticiones (ni las envia ni guarda las que lleguen) y el guion de un worker dedicado tiene que traer COEP
+(`BlockReason::Coep`). Permissions Policy solo para `cross-origin-isolated` (cabecera y atributo `allow`). Comparado con
+Chrome con paginas propias en 127.0.0.1 (COOP+COEP, COOP+`credentialless`, con `Permissions-Policy` que lo quita, solo COOP,
+solo COEP, sin nada): mismo `crossOriginIsolated`, misma resolucion de `performance.now()` (5 us y 100 us), mismos scripts
+bloqueados o cargados, mismas cookies, mismos workers y mismos marcos cargados y aislados. Diferencias: `SharedArrayBuffer`
+aun no existe, y los scripts clasicos `no-cors` ya salian sin cookies de otro origen del mismo sitio (Chrome las envia).
+Pendiente: informes (`report-to`, `-Report-Only`, Reporting API), marcos `credentialless` y CORP en cada redireccion (solo
+la respuesta final).
+
 No soportado o pendiente:
 - HTTP/3 y autenticación HTTP. Las respuestas 206 no se guardan en caché.
 - Prioridades: se envía la cabecera `priority` (RFC 9218) como Chrome (documento, hojas y fuentes antes que scripts, y

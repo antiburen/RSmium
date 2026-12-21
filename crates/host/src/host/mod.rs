@@ -13,6 +13,7 @@ pub mod fonts;
 mod frames;
 pub mod gpu;
 mod idb;
+pub mod isolation;
 use crate::keepalive;
 pub mod media;
 mod mediastream;
@@ -140,6 +141,8 @@ pub struct SiteKey {
     /// no comparte proceso con sus propias pestanas ni con el mismo incrustado en otra parte:
     /// su almacenamiento esta particionado y su memoria tambien debe estarlo.
     pub within: Option<String>,
+    /// Documento de un grupo aislado ([`isolation`]): por origen y aparte de los que no lo son.
+    pub isolated: bool,
 }
 
 impl SiteKey {
@@ -152,7 +155,7 @@ impl SiteKey {
         } else {
             site.serialize()
         };
-        SiteKey { site: s, incognito, within: None }
+        SiteKey { site: s, incognito, within: None, isolated: false }
     }
 
     /// Clave del documento de un marco dentro de una pestana de `top`.
@@ -922,7 +925,8 @@ impl Processes {
         p.pending_edit = None;
         let url = head.url.clone();
         let origin = url.origin();
-        p.ctx = Some(DocContext { top_site: Site::from_url(&url), origin: origin.clone(), address_space: head.address_space, url });
+        let (top_site, isolation) = (Site::from_url(&url), isolation::Isolation::top(&head.url, &head.headers));
+        p.ctx = Some(DocContext { top_site, origin: origin.clone(), address_space: head.address_space, url, isolation });
         let response = broker::to_document_head(head);
         let secure = origin.is_potentially_trustworthy();
         // Antes del documento, lo que sus scripts pueden usar con respuesta inmediata.
@@ -1458,8 +1462,8 @@ impl Processes {
             }
         }
         match m {
-            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, no_scrollbars, .. } => {
-                return self.on_frame_navigate(page, frame, &url, srcdoc, (name, no_scrollbars), sandbox, referrer_policy);
+            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, no_scrollbars, allow, .. } => {
+                return self.on_frame_navigate(page, frame, &url, srcdoc, (name, no_scrollbars, allow), sandbox, referrer_policy);
             }
             B::FrameDetach { frame, .. } => return self.on_frame_detach(page, frame, out),
             B::FramePlacements { frames, .. } => return self.on_placements(page, frames, out),

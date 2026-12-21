@@ -637,6 +637,7 @@ impl e::Host for Bridge<'_> {
                 referrer_policy: policy,
                 replace: r.replace,
                 no_scrollbars: r.no_scrollbars,
+                allow: r.allow,
             },
         );
     }
@@ -1007,6 +1008,7 @@ impl PageEngine for Engine {
                         heap_bytes: JS_HEAP,
                         task_time: JS_TASK_TIME,
                         time_origin_ms: c.time_origin_ms as f64,
+                        cross_origin_isolated: c.cross_origin_isolated,
                         time_zone: self.environment.time_zone.iter().map(|c| e::TimeChange { from_ms: c.0, offset_min: c.1 }).collect(),
                     })
                 }

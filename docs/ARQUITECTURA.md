@@ -32,6 +32,23 @@ nadie entregó a una página no existe para ella.
 Cada marco pinta en su superficie. El renderer que lo contiene dice dónde va, cómo se recorta y qué lo tapa; el navegador compone
 y reparte el ratón con esos mismos datos, de modo que recibe el clic lo que el usuario ve.
 
+## Aislamiento de origen cruzado
+COOP `same-origin` y COEP (`require-corp` o `credentialless`) en un documento de nivel superior de un contexto seguro abren un
+grupo aislado (`rsm_net::isolation`). Lo decide el navegador con las cabeceras que el mismo recibio; el renderer solo recibe
+`crossOriginIsolated` en `ScriptContext` y con el elige la resolucion de sus relojes (5 us; 100 us fuera), siempre con salto
+aleatorio por intervalo como Chrome. Un documento aislado va en un proceso por origen marcado como aislado (`SiteKey::isolated`,
+`host/isolation.rs`), que nunca comparte con uno sin aislar; un marco de otro origen, en el suyo con el origen de arriba.
+
+- Peticiones: salen con la COEP del documento (`Request::embedder_policy`). `require-corp` bloquea lo `no-cors` de otro
+  origen sin `Cross-Origin-Resource-Policy`; `credentialless` lo deja pasar sin cookies. Lo hace `rsm-net` antes de dar un byte.
+- Marcos: dentro de un documento con COEP, el de un marco tiene que traerla (y CORP si es de otro origen); si no, queda vacio.
+  La capacidad llega a un marco segun Permissions Policy `cross-origin-isolated` (por defecto solo al mismo origen; atributo
+  `allow` y cabecera `Permissions-Policy`).
+- Workers dedicados: su guion se pide con destino `worker` y, si quien lo crea tiene COEP, tiene que traerla; heredan
+  `crossOriginIsolated` de quien los crea.
+- Ventanas: `window.open` no da acceso a la ventana nueva ni esta a `opener` (siempre como `noopener`), asi que no hay grupos
+  de contextos que COOP tenga que separar.
+
 ## IndexedDB
 Los datos viven en el navegador (`rsm-idb`), con un motor por perfil: el normal escribe un registro por particion y origen,
 cifrado con DPAPI como el resto del perfil; el de incognito solo esta en memoria. El renderer tiene la API (`rsm-webapi-idb/idb.js`,

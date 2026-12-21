@@ -20,6 +20,8 @@ pub struct DocContext {
     pub origin: Origin,
     pub top_site: Site,
     pub address_space: rsm_net::AddressSpace,
+    /// Aislamiento de origen cruzado: politica COEP de sus peticiones y `crossOriginIsolated`.
+    pub isolation: super::isolation::Isolation,
 }
 
 impl DocContext {
@@ -116,6 +118,7 @@ pub fn build_request(
     req.method = method;
     req.initiator = Some(doc.origin.clone());
     req.initiator_address_space = doc.address_space;
+    req.embedder_policy = doc.isolation.coep;
     req.mode = match mode {
         p::RequestMode::SameOrigin => Mode::SameOrigin,
         p::RequestMode::NoCors => Mode::NoCors,
@@ -479,7 +482,7 @@ mod tests {
 
     fn doc() -> DocContext {
         let url = Url::parse("https://a.example/pagina").unwrap();
-        DocContext { origin: url.origin(), top_site: Site::from_url(&url), url, address_space: rsm_net::AddressSpace::Public }
+        DocContext { origin: url.origin(), top_site: Site::from_url(&url), url, address_space: rsm_net::AddressSpace::Public, isolation: Default::default() }
     }
 
     #[test]

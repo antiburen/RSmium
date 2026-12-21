@@ -240,6 +240,7 @@ host: Destination::Image
 host: Destination::Module
 host: Destination::Script
 host: Destination::Style
+host: Destination::Worker
 host: DigestAlgorithm::Sha1
 host: DigestAlgorithm::Sha256
 host: DigestAlgorithm::Sha384

@@ -1,4 +1,5 @@
 # Interfaz publica de rsm-net (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Allowlist:: fn matches(&self, origin: &Origin) -> bool
 Body:: fn is_empty(&self) -> bool
 Body:: fn len(&self) -> usize
 BodyTiming:: fn response_end_tenths(&self) -> u32
@@ -29,6 +30,7 @@ Client:: fn hsts(&self) -> &HstsStore
 Client:: fn new(config: Config) -> Result<Client, NetError>
 Client:: fn revoke_http(&self, host: &str)
 Client:: fn websocket(&self, req: WsRequest) -> WebSocket
+Coep:: fn isolates(self) -> bool
 ContentRange:: fn parse(v: &str) -> Option<ContentRange>
 CookieJar:: fn all(&self) -> Vec<Cookie>
 CookieJar:: fn allow_third_party(&self, top_level_site: &Site, allow: bool)
@@ -87,6 +89,9 @@ HttpCache:: fn new(mem_budget: usize, disk_budget: u64, dir: Option<PathBuf>) ->
 HttpCache:: fn remove(&self, key: &str)
 HttpCache:: fn store(&self, key: &str, resp: CachedResponse)
 HttpCache:: fn usage(&self) -> (usize, u64)
+Isolation:: fn capability(&self) -> bool
+Isolation:: fn frame(parent: &Isolation, parent_origin: &Origin, container: Option<&Allowlist>, origin: &Origin, url: &Url, headers: &Headers) -> Isolation
+Isolation:: fn top(url: &Url, headers: &Headers) -> Isolation
 Method:: fn as_str(&self) -> &str
 Method:: fn is_safe(&self) -> bool
 Method:: fn parse(s: &str) -> Option<Method>
@@ -216,6 +221,7 @@ cookies: struct Cookie
 cookies: struct CookieContext<'a>
 cookies: struct CookieJar
 error: BlockReason::BadPort
+error: BlockReason::Coep
 error: BlockReason::Corp
 error: BlockReason::Cors(String)
 error: BlockReason::Csp
@@ -256,6 +262,7 @@ headers: struct Headers
 hsts: const MAX_ENTRIES: usize
 hsts: fn parse_header(v: &str) -> Option<(i64, bool)>
 hsts: struct HstsStore
+impl Allowlist
 impl Body
 impl BodyTiming
 impl CacheControl
@@ -263,6 +270,7 @@ impl CachedResponse
 impl Canceller
 impl ClearFilter
 impl Client
+impl Coep
 impl ContentRange
 impl CookieJar
 impl Default for ClearFilter
@@ -276,6 +284,7 @@ impl From<Vec<u8>> for Body
 impl Headers
 impl HstsStore
 impl HttpCache
+impl Isolation
 impl Iterator for Fetch
 impl Method
 impl NetError
@@ -290,10 +299,37 @@ impl WsRequest
 impl fmt::Display for NetError
 impl std::error::Error for NetError
 impl std::fmt::Debug for RedirectCheck
+isolation: Allowlist.all: bool
+isolation: Allowlist.origins: Vec<Origin>
+isolation: Coep::Credentialless
+isolation: Coep::RequireCorp
+isolation: Coep::UnsafeNone
+isolation: Coop::NoopenerAllowPopups
+isolation: Coop::SameOrigin
+isolation: Coop::SameOriginAllowPopups
+isolation: Coop::UnsafeNone
+isolation: Isolation.cluster: bool
+isolation: Isolation.coep: Coep
+isolation: Isolation.declared: Option<Allowlist>
+isolation: Isolation.feature: bool
+isolation: const FEATURE: &str
+isolation: enum Coep
+isolation: enum Coop
+isolation: fn coep(headers: &Headers, secure: bool) -> Coep
+isolation: fn container_allowlist(allow: &str, feature: &str, parent: &Origin, src: Option<&Origin>) -> Option<Allowlist>
+isolation: fn coop(headers: &Headers, secure: bool) -> Coop
+isolation: fn declared_allowlist(headers: &Headers, feature: &str, own: &Origin) -> Option<Allowlist>
+isolation: fn feature_enabled(inherited: bool, declared: Option<&Allowlist>, origin: &Origin) -> bool
+isolation: fn frame_response_allowed(parent: Coep, parent_origin: &Origin, url: &Url, headers: &Headers) -> Result<(), BlockReason>
+isolation: fn inherited_in_frame(parent_enabled: bool, parent_declared: Option<&Allowlist>, container: Option<&Allowlist>, parent: &Origin, origin: &Origin) -> bool
+isolation: fn isolated(coop: Coop, coep: Coep) -> bool
+isolation: struct Allowlist
+isolation: struct Isolation
 mod cache
 mod cookies
 mod headers
 mod hsts
+mod isolation
 mod orb
 mod time
 mod timing
@@ -361,6 +397,7 @@ request: Request.body: Body
 request: Request.cache: CacheMode
 request: Request.credentials: CredentialsMode
 request: Request.destination: Destination
+request: Request.embedder_policy: crate::isolation::Coep
 request: Request.headers: Headers
 request: Request.initiator: Option<Origin>
 request: Request.initiator_address_space: AddressSpace

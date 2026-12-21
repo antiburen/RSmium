@@ -184,6 +184,7 @@ impl Script {
             csp,
             cookies_allowed: o.cookies_allowed,
             time_origin: o.time_origin_ms,
+            cross_origin_isolated: o.cross_origin_isolated,
             frame_depth: frame.map_or(0, |f| f.depth.max(1)),
             frame_name: frame.map(|f| f.name.clone()).unwrap_or_default(),
             origin: frame.map(|f| f.origin.clone()),
@@ -1132,6 +1133,7 @@ pub(crate) fn fetch_request(r: &w::FetchRequest) -> host::FetchRequest {
             w::Destination::Script | w::Destination::Module => host::Destination::Script,
             w::Destination::Style => host::Destination::Style,
             w::Destination::Image => host::Destination::Image,
+            w::Destination::Worker => host::Destination::Worker,
             w::Destination::Empty | w::Destination::Document => host::Destination::Empty,
         },
         mode: match r.mode.as_str() {
