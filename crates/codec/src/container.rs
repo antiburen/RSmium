@@ -5,6 +5,7 @@ use crate::brotli;
 use crate::checksum::{Adler32, Crc32};
 use crate::inflate::{Inflater, WINDOW};
 use crate::window::Window;
+use crate::zstd;
 use crate::{Error, Format};
 
 /// Entrada retenida maxima entre llamadas (cabeceras, tablas de brotli).
@@ -26,6 +27,7 @@ enum Kind {
     Zlib,
     Gzip,
     Brotli,
+    Zstd,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,6 +49,7 @@ pub struct Decoder {
     win: Window,
     inf: Inflater,
     br: Option<Box<brotli::State>>,
+    zs: Option<Box<zstd::State>>,
     crc: Crc32,
     adler: Adler32,
     mlen: u32,
@@ -62,6 +65,7 @@ impl Decoder {
             Format::Zlib => Kind::Zlib,
             Format::Gzip => Kind::Gzip,
             Format::Brotli => Kind::Brotli,
+            Format::Zstd => Kind::Zstd,
             Format::HttpDeflate => Kind::Auto,
         };
         let phase = if kind == Kind::Raw { Phase::Body } else { Phase::Header };
@@ -74,6 +78,7 @@ impl Decoder {
             win: Window::new(WINDOW),
             inf: Inflater::new(),
             br: None,
+            zs: None,
             crc: Crc32::new(),
             adler: Adler32::new(),
             mlen: 0,
@@ -82,6 +87,9 @@ impl Decoder {
         };
         if kind == Kind::Brotli {
             d.br = Some(Box::new(brotli::State::new()));
+        }
+        if kind == Kind::Zstd {
+            d.zs = Some(Box::new(zstd::State::new()));
         }
         d
     }
@@ -128,7 +136,8 @@ impl Decoder {
         if let Some(e) = self.err {
             return Err(e);
         }
-        if self.phase == Phase::Done || (self.kind == Kind::Gzip && self.phase == Phase::NextMember) { Ok(()) } else { Err(Error::Truncated) }
+        let zstd_ended = self.zs.as_ref().is_some_and(|z| z.between_frames()) && self.pending.is_empty();
+        if self.phase == Phase::Done || (self.kind == Kind::Gzip && self.phase == Phase::NextMember) || zstd_ended { Ok(()) } else { Err(Error::Truncated) }
     }
 
     fn reset_member(&mut self, out: &mut Vec<u8>) {
@@ -187,6 +196,16 @@ impl Decoder {
                         self.phase = Phase::Header;
                     } else {
                         self.phase = Phase::Done;
+                    }
+                }
+                Phase::Body if self.zs.is_some() => {
+                    let Some(z) = self.zs.as_mut() else { return Err(Error::Corrupt("estado")) };
+                    let (n, r) = z.run(rest, &mut self.win, out, self.max);
+                    self.win.flush(out);
+                    match r {
+                        Ok(_) if n == rest.len() => return Ok(Status::NeedInput),
+                        Ok(need) => return self.save_need(&rest[n..], need),
+                        Err(e) => return Err(e),
                     }
                 }
                 Phase::Body => {
@@ -252,6 +271,13 @@ impl Decoder {
         }
     }
 
+    /// Guarda una unidad atomica de zstd a medias: se reintenta cuando haya `need` bytes.
+    fn save_need(&mut self, rest: &[u8], need: usize) -> Result<Status, Error> {
+        self.save(rest, 0)?;
+        self.retry_len = need.max(rest.len() + 1);
+        Ok(Status::NeedInput)
+    }
+
     fn save(&mut self, rest: &[u8], bitoff: u32) -> Result<Status, Error> {
         if rest.len() > MAX_PENDING {
             return Err(Error::Corrupt("entrada pendiente excesiva"));
@@ -290,7 +316,7 @@ impl Decoder {
                 Ok(2)
             }
             Kind::Gzip => parse_gzip_header(d),
-            Kind::Raw | Kind::Brotli => Ok(0),
+            Kind::Raw | Kind::Brotli | Kind::Zstd => Ok(0),
         }
     }
 }

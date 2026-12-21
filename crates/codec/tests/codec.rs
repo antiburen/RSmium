@@ -28,6 +28,7 @@ fn fixtures() -> Vec<(String, Format, Vec<u8>, Vec<u8>)> {
             "z" => Format::Zlib,
             "gz" => Format::Gzip,
             "deflate" => Format::Deflate,
+            "zst" => Format::Zstd,
             _ => continue,
         };
         let raw = fs::read(dir().join(format!("{stem}.raw"))).unwrap();
@@ -211,14 +212,152 @@ fn pure_random_input() {
     for _ in 0..3000 {
         let n = (rng.next() % 200) as usize;
         let mut v: Vec<u8> = (0..n).map(|_| rng.next() as u8).collect();
-        for fmt in [Format::Deflate, Format::Zlib, Format::Gzip, Format::Brotli, Format::HttpDeflate] {
+        for fmt in [Format::Deflate, Format::Zlib, Format::Gzip, Format::Brotli, Format::HttpDeflate, Format::Zstd] {
             if fmt == Format::Gzip && n > 3 {
                 v[0] = 0x1f;
                 v[1] = 0x8b;
                 v[2] = 8;
             }
+            if fmt == Format::Zstd && n > 6 {
+                // Numero magico y cabecera validos: el azar llega a los bloques.
+                v[..6].copy_from_slice(&[0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x50]);
+            }
             let (out, _) = decompress_partial(fmt, &v, 1 << 20);
             assert!(out.len() <= 1 << 20);
         }
     }
+}
+
+/// Trama zstd a mano: `fhd` (descriptor), cabecera extra y bloques crudos de `data`.
+fn zstd_frame(fhd: u8, extra: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut f = vec![0x28, 0xb5, 0x2f, 0xfd, fhd];
+    f.extend_from_slice(extra);
+    let h = (data.len() as u32) << 3 | 1;
+    f.extend_from_slice(&h.to_le_bytes()[..3]);
+    f.extend_from_slice(data);
+    f
+}
+
+#[test]
+fn zstd_frames_like_chrome() {
+    let ok = |d: &[u8]| zstd_decompress(d, 1 << 20);
+    // Ventana por descriptor: 8 MiB vale; 8 MiB + 1/8, 16 MiB o 2 GiB no (Chrome:
+    // ERR_ZSTD_WINDOW_SIZE_TOO_BIG).
+    assert_eq!(ok(&zstd_frame(0, &[13 << 3], b"hola")).unwrap(), b"hola");
+    for w in [13 << 3 | 1, 14 << 3, 21 << 3] {
+        let e = ok(&zstd_frame(0, &[w], b"hola")).unwrap_err();
+        assert!(is_zstd_window_error(e), "{w}: {e}");
+    }
+    // Un solo segmento: la ventana es el tamano del contenido (4 bytes de FCS).
+    let e = ok(&zstd_frame(0xA0, &((8u32 << 20) + 1).to_le_bytes(), b"")).unwrap_err();
+    assert!(is_zstd_window_error(e));
+    assert_eq!(ok(&zstd_frame(0x20, &[4], b"hola")).unwrap(), b"hola");
+    // El contenido debe medir lo declarado.
+    assert!(ok(&zstd_frame(0x20, &[5], b"hola")).is_err());
+    assert!(ok(&zstd_frame(0x20, &[3], b"hola")).is_err());
+    // Diccionario y bit reservado: error. Diccionario 0: vale.
+    assert!(ok(&zstd_frame(0x01, &[0x50, 7], b"hola")).is_err());
+    assert_eq!(ok(&zstd_frame(0x01, &[0x50, 0], b"hola")).unwrap(), b"hola");
+    assert!(ok(&zstd_frame(0x08, &[0x50], b"hola")).is_err());
+    // Vacio, solo saltable, saltable delante y detras: bien.
+    let skip = [0x5f, 0x2a, 0x4d, 0x18, 3, 0, 0, 0, 1, 2, 3];
+    assert_eq!(ok(b"").unwrap(), b"");
+    assert_eq!(ok(&skip).unwrap(), b"");
+    let mut v = skip.to_vec();
+    v.extend(zstd_frame(0, &[0x50], b"ab"));
+    v.extend_from_slice(&skip);
+    v.extend(zstd_frame(0, &[0x50], b"cd"));
+    assert_eq!(ok(&v).unwrap(), b"abcd");
+    // Basura o un trozo que no empieza como numero magico detras: error.
+    for tail in [&b"\0"[..], b"basura", b"\x28\xb5\x00"] {
+        let mut v = zstd_frame(0, &[0x50], b"ab");
+        v.extend_from_slice(tail);
+        assert!(matches!(ok(&v), Err(Error::Corrupt(_))), "{tail:?}");
+    }
+    // Un principio de numero magico al final es un flujo cortado, no basura.
+    let mut v = zstd_frame(0, &[0x50], b"ab");
+    v.extend_from_slice(b"\x28\xb5");
+    assert_eq!(ok(&v), Err(Error::Truncated));
+    // Suma incorrecta.
+    let mut c = fs::read(dir().join("text1.l3.zst")).unwrap();
+    assert_eq!(decompress(Format::Zstd, &c, 1 << 20).unwrap(), fs::read(dir().join("text1.raw")).unwrap());
+    let n = c.len();
+    c[n - 1] ^= 1;
+    assert_eq!(decompress(Format::Zstd, &c, 1 << 20), Err(Error::ChecksumMismatch));
+}
+
+#[test]
+fn zstd_rle_bomb_is_bounded() {
+    // Bloques RLE de 128 KiB por 4 bytes de entrada: 4096 bloques serian 512 MiB.
+    let mut f = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x58];
+    for i in 0..4096u32 {
+        let h = (128u32 << 10) << 3 | 1 << 1 | u32::from(i == 4095);
+        f.extend_from_slice(&h.to_le_bytes()[..3]);
+        f.push(b'z');
+    }
+    let limit = 3 << 20;
+    let (out, r) = decompress_partial(Format::Zstd, &f, limit);
+    assert_eq!(r, Err(Error::OutputLimit));
+    assert_eq!(out.len(), limit);
+    // A trozos tampoco pasa del tope.
+    let mut d = Decoder::new(Format::Zstd, limit);
+    let mut o = Vec::new();
+    let mut err = None;
+    for c in f.chunks(7) {
+        if let Err(e) = d.feed(c, &mut o) {
+            err = Some(e);
+            break;
+        }
+    }
+    assert_eq!(err, Some(Error::OutputLimit));
+    assert_eq!(o.len(), limit);
+    // Un bloque mayor que el maximo de la trama (ventana de 1 KiB) es un error.
+    let mut f = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00];
+    let h = 2000u32 << 3 | 1 << 1 | 1;
+    f.extend_from_slice(&h.to_le_bytes()[..3]);
+    f.push(b'z');
+    assert!(zstd_decompress(&f, 1 << 20).is_err());
+}
+
+/// Tramas zstd externas en `RSM_ZSTD_VECTORES` (p. ej. `tests/golden-decompression` y
+/// `tests/golden-decompression-errors` del repositorio de zstd, o un corpus hecho con libzstd):
+/// con `.raw` al lado deben dar ese contenido; en una carpeta cuyo nombre lleve `errors`, fallar;
+/// el resto, decodificarse sin error.
+#[test]
+fn external_zstd_vectors() {
+    let Some(root) = std::env::var_os("RSM_ZSTD_VECTORES") else {
+        return;
+    };
+    let mut dirs = vec![PathBuf::from(root)];
+    let (mut ok, mut bad) = (0, Vec::new());
+    while let Some(d) = dirs.pop() {
+        for e in fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+                continue;
+            }
+            if p.extension().is_none_or(|x| x != "zst") {
+                continue;
+            }
+            let data = fs::read(&p).unwrap();
+            let r = zstd_decompress(&data, 1 << 30);
+            let raw = p.with_extension("raw");
+            let errors = d.file_name().is_some_and(|n| n.to_string_lossy().contains("errors"));
+            let good = if errors {
+                r.is_err()
+            } else if raw.exists() {
+                r.as_deref().ok() == Some(&fs::read(&raw).unwrap()[..])
+            } else {
+                r.is_ok()
+            };
+            if good {
+                ok += 1;
+            } else {
+                bad.push(format!("{}: {:?}", p.display(), r.map(|v| v.len())));
+            }
+        }
+    }
+    eprintln!("vectores zstd: {ok} bien, {} mal", bad.len());
+    assert!(bad.is_empty(), "{bad:#?}");
 }

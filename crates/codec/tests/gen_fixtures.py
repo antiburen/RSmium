@@ -1,7 +1,8 @@
 """Genera las muestras pequenas de tests/data (datos sinteticos con semilla fija).
-Uso: python gen_fixtures.py <directorio_salida>   (requiere el paquete brotli)"""
+Uso: python gen_fixtures.py <directorio_salida>   (requiere los paquetes brotli y zstandard)"""
 import gzip, os, random, sys, zlib
 import brotli
+import zstandard
 
 out = sys.argv[1]
 r = random.Random(12345)
@@ -44,3 +45,13 @@ for name, d in samples.items():
 # gzip de varios miembros
 open(os.path.join(out, "multi.gz"), "wb").write(gzip.compress(samples["json"], 6, mtime=0) + gzip.compress(samples["one"], 6, mtime=0) + gzip.compress(b"", 1, mtime=0))
 open(os.path.join(out, "multi.raw"), "wb").write(samples["json"] + samples["one"])
+# zstd (libzstd del paquete zstandard): niveles rapido, medio y maximo, con y sin suma y tamano.
+for name in ("text1", "text2", "json", "bin", "one", "empty", "runs"):
+    d = samples[name]
+    for lvl, ck in ((1, False), (3, True), (19, True), (-3, False)):
+        p = zstandard.ZstdCompressionParameters.from_level(lvl, source_size=len(d), write_checksum=ck, write_content_size=lvl != -3)
+        c = zstandard.ZstdCompressor(compression_params=p).compress(d)
+        open(os.path.join(out, "%s.l%d.zst" % (name, lvl)), "wb").write(c)
+# varias tramas y una saltable en medio
+open(os.path.join(out, "multi.zst"), "wb").write(zstandard.ZstdCompressor(level=3).compress(samples["json"]) +
+    (0x184D2A5A).to_bytes(4, "little") + (5).to_bytes(4, "little") + b"12345" + zstandard.ZstdCompressor(level=1).compress(samples["one"]))

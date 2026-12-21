@@ -112,7 +112,7 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | Crate | Depende de | Funcion |
 |---|---|---|
 | sys | - | Win32: ventanas, TLS (Schannel), CNG, IPC, sandbox, Media Foundation, WASAPI; Direct3D 11 y DirectComposition (`docs/GPU.md`); SIMD seguro (`simd`) |
-| codec | - | inflate, gzip, zlib, brotli, checksums, base64 |
+| codec | - | inflate, gzip, zlib, brotli, zstd, checksums, base64 |
 | url | - | URL Standard, origenes, sitio registrable |
 | encoding | - | Encoding Standard: codificaciones, BOM, prescan y deteccion |
 | net | sys, codec, url | HTTP/1.1 y HTTP/2, cookies, cache, HSTS |

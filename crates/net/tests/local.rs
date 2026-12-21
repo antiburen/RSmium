@@ -136,7 +136,7 @@ fn get_keepalive_and_headers() {
     assert_eq!(r.line(), "GET /a?b=1 HTTP/1.1");
     let ua = r.header("user-agent").unwrap();
     assert!(ua.starts_with("Mozilla/5.0 (Windows NT 10.0; Win64; x64)") && ua.contains("Chrome/"));
-    assert_eq!(r.header("accept-encoding").as_deref(), Some("gzip, deflate, br"));
+    assert_eq!(r.header("accept-encoding").as_deref(), Some("gzip, deflate, br, zstd"));
     assert_eq!(r.header("upgrade-insecure-requests").as_deref(), Some("1"));
     // Sin metadatos Sec-Fetch para destinos no confiables... 127.0.0.1 si es confiable.
     assert_eq!(r.header("sec-fetch-site").as_deref(), Some("none"));
@@ -281,6 +281,28 @@ fn chunked_trailers_and_gzip() {
     assert_eq!(body, b"comprimido ".repeat(1000));
     // La conexion siguio viva tras chunked.
     assert_eq!(srv.conns.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn zstd_bodies() {
+    // Trama de libzstd (nivel 19, con suma) y bomba de bloques RLE de 128 KiB (4 bytes cada uno).
+    let zst = include_bytes!("../../codec/tests/data/text1.l19.zst");
+    let mut bomb = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x58];
+    for i in 0..4096u32 {
+        let h = (128u32 << 10) << 3 | 1 << 1 | u32::from(i == 4095);
+        bomb.extend_from_slice(&h.to_le_bytes()[..3]);
+        bomb.push(0);
+    }
+    let srv = serve(move |s, req, _| {
+        let body = if req.line().contains("/bomb") { &bomb[..] } else { &zst[..] };
+        respond(s, "200 OK", &[("Content-Encoding", "zstd")], body)
+    });
+    let c = Client::new(Config { max_body_bytes: 4 << 20, ..Config::default() }).unwrap();
+    c.allow_http("127.0.0.1");
+    let (_, body, _) = c.fetch(Request::get(srv.url("/t"))).collect().unwrap();
+    assert_eq!(body, include_bytes!("../../codec/tests/data/text1.raw"));
+    let e = c.fetch(Request::get(srv.url("/bomb"))).collect().unwrap_err();
+    assert!(matches!(e, NetError::TooLarge(_)), "{e:?}");
 }
 
 #[test]

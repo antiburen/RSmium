@@ -53,10 +53,14 @@ impl Window {
             let b = self.buf[start];
             self.buf.resize(self.buf.len() + len, b);
         } else {
+            // Solapada: la salida repite el patron de `dist` bytes; cada copia puede leer
+            // todo lo ya escrito desde `start`, asi que el trozo se dobla en cada vuelta.
             self.buf.reserve(len);
-            for i in 0..len {
-                let b = self.buf[start + i];
-                self.buf.push(b);
+            let mut left = len;
+            while left > 0 {
+                let n = left.min(self.buf.len() - start);
+                self.buf.extend_from_within(start..start + n);
+                left -= n;
             }
         }
     }

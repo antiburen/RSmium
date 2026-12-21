@@ -1,4 +1,4 @@
-//! Descompresion en streaming de `Content-Encoding` (gzip, deflate, br) con tope de salida.
+//! Descompresion en streaming de `Content-Encoding` (gzip, deflate, br, zstd) con tope de salida.
 
 use crate::error::NetError;
 use crate::headers::Headers;
@@ -12,6 +12,8 @@ const FEED_SLICE: usize = 512;
 /// Cadena de descompresores; vacia si el cuerpo va sin codificar.
 pub(crate) struct BodyDecoder {
     stages: Vec<Decoder>,
+    /// Formato de cada etapa (mismo orden que `stages`).
+    formats: Vec<Format>,
     limit: u64,
     produced: u64,
 }
@@ -25,9 +27,10 @@ impl BodyDecoder {
                 "gzip" | "x-gzip" => Format::Gzip,
                 "deflate" => Format::HttpDeflate,
                 "br" => Format::Brotli,
+                "zstd" => Format::Zstd,
                 "identity" => continue,
                 // Codificacion desconocida: el cuerpo se entrega tal cual, como hace Chromium.
-                _ => return Ok(BodyDecoder { stages: Vec::new(), limit, produced: 0 }),
+                _ => return Ok(BodyDecoder { stages: Vec::new(), formats: Vec::new(), limit, produced: 0 }),
             };
             formats.push(f);
         }
@@ -37,7 +40,7 @@ impl BodyDecoder {
         // Se aplicaron en orden; se deshacen al reves.
         formats.reverse();
         let cap = limit.min(usize::MAX as u64) as usize;
-        Ok(BodyDecoder { stages: formats.into_iter().map(|f| Decoder::new(f, cap)).collect(), limit, produced: 0 })
+        Ok(BodyDecoder { stages: formats.iter().map(|&f| Decoder::new(f, cap)).collect(), formats, limit, produced: 0 })
     }
 
     pub(crate) fn is_identity(&self) -> bool {
@@ -73,11 +76,15 @@ impl BodyDecoder {
 
     fn run_stages(&mut self, input: &[u8], finish: bool) -> Result<Vec<u8>, NetError> {
         let mut data = input.to_vec();
-        for st in self.stages.iter_mut() {
+        for (st, &f) in self.stages.iter_mut().zip(&self.formats) {
             let mut out = Vec::new();
             st.feed(&data, &mut out).map_err(map_err)?;
             if finish {
-                st.finish(&mut out).map_err(map_err)?;
+                match st.finish(&mut out) {
+                    // Como Chrome (medido): un zstd cortado entrega sus bloques completos sin error.
+                    Err(rsm_codec::Error::Truncated) if f == Format::Zstd => {}
+                    r => r.map_err(map_err)?,
+                }
             }
             data = out;
         }
@@ -101,6 +108,8 @@ impl BodyDecoder {
 fn map_err(e: rsm_codec::Error) -> NetError {
     match e {
         rsm_codec::Error::OutputLimit => NetError::TooLarge("cuerpo descomprimido"),
+        // Chrome: `ERR_ZSTD_WINDOW_SIZE_TOO_BIG`; el mensaje lo distingue.
+        e if rsm_codec::is_zstd_window_error(e) => NetError::Decode("ZSTD_WINDOW_SIZE_TOO_BIG: ventana zstd mayor de 8 MiB".into()),
         e => NetError::Decode(e.to_string()),
     }
 }
@@ -158,6 +167,55 @@ mod tests {
         assert!(BodyDecoder::new(&h("gzip, gzip, gzip"), 10).is_err());
         let id = BodyDecoder::new(&h("identity"), 10).unwrap();
         assert!(id.is_identity());
+    }
+
+    /// Trama zstd a mano con bloques crudos (sin compresor en el arbol): `window` es el byte
+    /// descriptor de ventana y `sum` anade la suma XXH64 correcta.
+    fn zstd_raw(data: &[u8], window: u8) -> Vec<u8> {
+        let mut f = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, window];
+        let mut chunks: Vec<&[u8]> = data.chunks(1000).collect();
+        if chunks.is_empty() {
+            chunks.push(&[]);
+        }
+        let n = chunks.len();
+        for (i, c) in chunks.into_iter().enumerate() {
+            let h = (c.len() as u32) << 3 | u32::from(i + 1 == n);
+            f.extend_from_slice(&h.to_le_bytes()[..3]);
+            f.extend_from_slice(c);
+        }
+        f
+    }
+
+    #[test]
+    fn zstd_like_chrome() {
+        let text = b"zstd por la red ".repeat(200);
+        let z = zstd_raw(&text, 0x50);
+        assert_eq!(run(&mut BodyDecoder::new(&h("zstd"), 1 << 20).unwrap(), &z).unwrap(), text);
+        // Varias tramas, una saltable y cuerpo vacio: bien.
+        let mut two = z.clone();
+        two.extend_from_slice(&[0x50, 0x2a, 0x4d, 0x18, 2, 0, 0, 0, 7, 7]);
+        two.extend_from_slice(&zstd_raw(b"fin", 0x50));
+        let mut want = text.clone();
+        want.extend_from_slice(b"fin");
+        assert_eq!(run(&mut BodyDecoder::new(&h("zstd"), 1 << 20).unwrap(), &two).unwrap(), want);
+        assert_eq!(run(&mut BodyDecoder::new(&h("zstd"), 1 << 20).unwrap(), b"").unwrap(), b"");
+        // Cortado: lo decodificado y sin error. Los bloques crudos salen a trozos, como en libzstd
+        // (6 de cabecera, dos bloques de 3 + 1000 y 3 + 485 del tercero).
+        let cut = run(&mut BodyDecoder::new(&h("zstd"), 1 << 20).unwrap(), &z[..2500]).unwrap();
+        assert_eq!(cut, text[..2485]);
+        // Basura detras: error.
+        let mut bad = z.clone();
+        bad.push(0);
+        assert!(matches!(run(&mut BodyDecoder::new(&h("zstd"), 1 << 20).unwrap(), &bad), Err(NetError::Decode(_))));
+        // Ventana: 8 MiB vale, 8 MiB + 1/8 no.
+        assert!(run(&mut BodyDecoder::new(&h("zstd"), 1 << 20).unwrap(), &zstd_raw(b"x", 13 << 3)).is_ok());
+        match run(&mut BodyDecoder::new(&h("zstd"), 1 << 20).unwrap(), &zstd_raw(b"x", 13 << 3 | 1)) {
+            Err(NetError::Decode(m)) => assert!(m.starts_with("ZSTD_WINDOW_SIZE_TOO_BIG"), "{m}"),
+            r => panic!("{r:?}"),
+        }
+        // Tope de salida.
+        let big = zstd_raw(&vec![b'a'; 100_000], 0x50);
+        assert!(matches!(run(&mut BodyDecoder::new(&h("zstd"), 50_000).unwrap(), &big), Err(NetError::TooLarge(_))));
     }
 
     #[test]
