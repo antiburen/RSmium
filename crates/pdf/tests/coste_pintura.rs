@@ -381,3 +381,74 @@ fn resource_categories_are_charged_by_the_resources_they_skip() {
     let n = steps(&"/G gs\n".repeat(10), &format!("{junk} /ExtGState << /G << /LW 1 >> >>"), &[], &[], 1.0);
     assert!(n >= 10 * 100_000 * render::RESOURCE_ENTRY_STEPS, "{n}");
 }
+
+/// Formulario de `n` blancos comprimidos que no pinta nada.
+fn blank_form(n: usize) -> (String, Vec<u8>) {
+    ("/Subtype /Form /BBox [0 0 1 1] /Filter /FlateDecode".into(), z(&vec![b' '; n]))
+}
+
+#[test]
+fn the_stream_cache_has_a_cap() {
+    // Dos formularios de 20 MB: solo cabe uno en la cache (32 MB), el otro se infla en cada uso.
+    let big = 20 << 20;
+    let (a, b) = (blank_form(big), blank_form(big));
+    let streams = [(10, a.0, a.1), (11, b.0, b.1)];
+    let uses = |n: usize| steps(&"/A Do /B Do\n".repeat(n), "/XObject << /A 10 0 R /B 11 0 R >>", &[], &streams, 1.0);
+    let (one, four) = (uses(1), uses(4));
+    assert!(four >= one + 3 * big as u64 / 4, "{one} {four}");
+}
+
+#[test]
+fn the_stream_cache_is_emptied_between_pages() {
+    // Dos paginas con el mismo formulario: la segunda lo infla otra vez (y la memoria de la
+    // cache no pasa de una pagina a otra).
+    let big = 4 << 20;
+    let f = blank_form(big);
+    let mut w = PdfWriter::new("1.7");
+    w.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    w.obj(2, "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>");
+    for p in [3, 5] {
+        w.obj(p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /X 10 0 R >> >> >>");
+    }
+    w.stream(4, "", b"/X Do");
+    w.stream(10, &f.0, &f.1);
+    let doc = Document::open(w.finish("/Root 1 0 R"), Limits::default()).unwrap();
+    let pages = doc.pages().unwrap();
+    for p in &pages {
+        let r = doc.render(p, 1.0, &NoFonts);
+        assert!(r.error.is_none(), "{:?}", r.error);
+        assert!(r.work.0 >= big as u64 / 4, "{:?}", r.work);
+    }
+}
+
+#[test]
+fn decryption_is_charged() {
+    use common::enc::{Enc, ID0, Kind, hex};
+    // Un formulario de 4 MB sin filtro: cifrado cuesta ademas un paso por cada 8 bytes.
+    let big = 4 << 20;
+    let render_with = |enc: Option<&Enc>| {
+        let data = |num: u32, d: &[u8]| enc.map_or(d.to_vec(), |e| e.data(num, d));
+        let mut w = PdfWriter::new("1.7");
+        w.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        w.obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        w.obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /X 10 0 R >> >> >>");
+        w.stream(4, "", &data(4, b"/X Do"));
+        w.stream(10, "/Subtype /Form /BBox [0 0 1 1]", &data(10, &vec![b' '; big]));
+        let trailer = match enc {
+            Some(e) => {
+                w.obj(5, &e.dict);
+                format!("/Root 1 0 R /Encrypt 5 0 R /ID [{} {}]", hex(ID0), hex(ID0))
+            }
+            None => "/Root 1 0 R".into(),
+        };
+        let r = render_at(w.finish(&trailer), 1.0);
+        assert!(r.error.is_none(), "{:?}", r.error);
+        r.work.0
+    };
+    let plain = render_with(None);
+    for kind in [Kind::Rc4R3, Kind::Aes128R4] {
+        let e = Enc::new(kind, b"", b"propietario");
+        let enc = render_with(Some(&e));
+        assert!(enc >= plain + big as u64 / 8, "{plain} {enc}");
+    }
+}

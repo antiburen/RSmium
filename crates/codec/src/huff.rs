@@ -4,6 +4,20 @@ use crate::Error;
 use crate::bits::Bits;
 
 const LINK: u32 = 0x80;
+
+thread_local! {
+    /// Trabajo de construir tablas en este hilo: longitudes leidas mas entradas de tabla escritas.
+    static TABLE_WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Trabajo acumulado de construir tablas en este hilo (ver [`crate::Decoder::table_work`]).
+pub(crate) fn table_work() -> u64 {
+    TABLE_WORK.with(std::cell::Cell::get)
+}
+
+fn add_work(n: usize) {
+    TABLE_WORK.with(|w| w.set(w.get().wrapping_add(n as u64)));
+}
 const INVALID: u32 = 0xff;
 
 pub(crate) struct Huff {
@@ -21,6 +35,7 @@ impl Huff {
     /// si no, se admite incompleto (las entradas libres fallan al decodificar).
     pub fn build(lengths: &[u8], root: u32, complete: bool) -> Result<Huff, Error> {
         debug_assert!((7..=11).contains(&root));
+        add_work(lengths.len());
         let mut count = [0u32; 16];
         for &l in lengths {
             if l > 15 {
@@ -102,6 +117,7 @@ impl Huff {
                 }
             }
         }
+        add_work(table.len());
         Ok(Huff { table, root })
     }
 

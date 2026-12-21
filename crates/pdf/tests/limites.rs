@@ -71,8 +71,9 @@ fn png_predictor_walks_the_data_not_the_declared_row() {
     let l = Limits::default();
     let mut b = Budget::new(&l, 1_000);
     assert_eq!(decode(&z, &chain(dict, &l), &l, &mut b).unwrap().data, [7]);
-    // Lo reservado y recorrido se cobra en pasos: sin el arreglo serian millones.
-    assert!(b.steps_total() < 100, "{}", b.steps_total());
+    // Lo reservado y recorrido se cobra en pasos: sin el arreglo serian millones. Lo que hay es
+    // construir las tablas del bloque de codigos fijos (unas 1100 entradas, 2 por paso).
+    assert!(b.steps_total() < 600, "{}", b.steps_total());
 }
 
 #[test]

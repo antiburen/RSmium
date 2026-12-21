@@ -372,6 +372,8 @@ mod tests {
         assert_eq!(redact_query("//usuario:CLAVE@a.example/x"), "//a.example/x");
         assert_eq!(redact_query("<//usuario:CLAVE@a.example/x>;"), "<//a.example/x>;");
         assert_eq!(redact_query("https://a.example/x?r=//u:CLAVE@b"), "https://a.example/x?r=<redactado>");
+        // Solo la autoridad: un `//` dentro de la consulta no es una URL (el nombre se queda).
+        assert_eq!(redact_query("/p?//u:x@b=1"), "/p?//u:x@b=<redactado>");
         assert_eq!(redact_query("sin consulta"), "sin consulta");
         assert_eq!(
             redact_query("marco 3 pedido por https://a.example/?id=7 https://b.example/?t=9"),

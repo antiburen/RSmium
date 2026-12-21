@@ -24,7 +24,8 @@ pub enum ColorSpace {
     Indexed {
         base: Box<ColorSpace>,
         hival: usize,
-        lookup: Vec<u8>,
+        /// Compartida con la cache de streams de la pagina: un `cs` no la copia.
+        lookup: std::rc::Rc<Vec<u8>>,
     },
     /// Separation (n = 1) y DeviceN. `none` es la separacion `/None`, que no pinta.
     Separation {
@@ -118,9 +119,9 @@ impl ColorSpace {
                         }
                         let hival = arg(2)?.as_int().unwrap_or(0).clamp(0, 255) as usize;
                         let lookup = match arg(3)? {
-                            Object::Str(s) => s,
-                            Object::Stream(s) => doc.shared_stream_bytes(&s)?.to_vec(),
-                            _ => Vec::new(),
+                            Object::Str(s) => std::rc::Rc::new(s),
+                            Object::Stream(s) => doc.shared_stream_bytes(&s)?,
+                            _ => std::rc::Rc::new(Vec::new()),
                         };
                         doc.budget().steps(lookup.len() as u64 / 2)?;
                         Ok(ColorSpace::Indexed { base: Box::new(base), hival, lookup })
@@ -291,12 +292,12 @@ mod tests {
 
     #[test]
     fn indexed_lookup_is_bounded() {
-        let cs = ColorSpace::Indexed { base: Box::new(ColorSpace::Rgb), hival: 1, lookup: vec![255, 0, 0, 0, 0, 255] };
+        let cs = ColorSpace::Indexed { base: Box::new(ColorSpace::Rgb), hival: 1, lookup: vec![255, 0, 0, 0, 0, 255].into() };
         assert_eq!(cs.to_rgb(&[0.0]), [1.0, 0.0, 0.0]);
         assert_eq!(cs.to_rgb(&[1.0]), [0.0, 0.0, 1.0]);
         // Indice por encima de hival: se recorta; tabla corta: ceros.
         assert_eq!(cs.to_rgb(&[9.0]), [0.0, 0.0, 1.0]);
-        let short = ColorSpace::Indexed { base: Box::new(ColorSpace::Rgb), hival: 255, lookup: vec![1] };
+        let short = ColorSpace::Indexed { base: Box::new(ColorSpace::Rgb), hival: 255, lookup: vec![1].into() };
         assert_eq!(short.to_rgb(&[200.0]), [0.0; 3]);
     }
 }

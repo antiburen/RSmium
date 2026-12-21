@@ -87,11 +87,9 @@ Ref:: fn new(num: u32, generation: u16) -> Ref
 Shading:: fn parse(doc: &Document, o: &Object, res: Option<&Dict>) -> Result<Shading, Error>
 color: ColorSpace::Cmyk
 color: ColorSpace::Gray
-color: ColorSpace::Indexed { base: Box<ColorSpace>, hival: usize, lookup: Vec<u8> }
+color: ColorSpace::Indexed { base: Box<ColorSpace>, hival: usize, lookup: std::rc::Rc<Vec<u8>> }, Separation { n: usize, alt: Box<ColorSpace>, func: Function, none: bool }, Pattern(Option<Box<ColorSpace>>),
 color: ColorSpace::Lab { white: [f64; 3], range: [f64; 4] }
-color: ColorSpace::Pattern(Option<Box<ColorSpace>>),
 color: ColorSpace::Rgb
-color: ColorSpace::Separation { n: usize, alt: Box<ColorSpace>, func: Function, none: bool }
 color: const COLORSPACE_STEPS: u64
 color: const MAX_COMPONENTS: usize
 color: const MAX_DEPTH: usize
@@ -116,6 +114,7 @@ document: Page.id: Option<Ref>
 document: Page.media_box: [f64; 4]
 document: Page.resources: Option<Rc<Object>>,
 document: Page.rotate: i32
+document: const DECRYPT_BYTES_PER_STEP: u64
 document: const MAX_COPIED_KEYS: usize
 document: const MAX_STREAM_CACHE: usize
 document: struct Document
@@ -133,9 +132,11 @@ filters: ImageCodec::Ccitt
 filters: ImageCodec::Dct
 filters: ImageCodec::Jbig2
 filters: ImageCodec::Jpx
+filters: const A85_BYTES_PER_STEP: u64
 filters: const HEX_BYTES_PER_STEP: u64
 filters: const INPUT_BYTES_PER_STEP: u64
 filters: const OUTPUT_BYTES_PER_STEP: u64
+filters: const TABLE_WORK_PER_STEP: u64
 filters: const TEXT_BYTES_PER_STEP: u64
 filters: enum ImageCodec
 filters: fn decode(input: &[u8], chain: &[(Vec<u8>, Dict)], limits: &Limits, budget: &mut Budget) -> Result<Decoded, Error>

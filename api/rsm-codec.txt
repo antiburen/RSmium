@@ -9,6 +9,7 @@ Decoder:: fn feed(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<Status, 
 Decoder:: fn finish(&mut self, out: &mut Vec<u8>) -> Result<(), Error>
 Decoder:: fn is_done(&self) -> bool
 Decoder:: fn new(format: Format, max_output: usize) -> Decoder
+Decoder:: fn table_work(&self) -> u64
 Decoder:: fn total_out(&self) -> u64
 Error::ChecksumMismatch
 Error::Corrupt(&'static str)
