@@ -860,6 +860,7 @@ sandbox: SandboxStatus.quiet_errors: bool
 sandbox: SandboxStatus.restricted_token: bool
 sandbox: SandboxStatus.strict_handle_checks: bool
 sandbox: SandboxStatus.win32k_disabled: bool
+sandbox: const LPAC_APP_EXPERIENCE: &str
 sandbox: const QUIET_ERROR_MODE: u32
 sandbox: enum MediaProfile
 sandbox: fn can_read_registry(user_hive: bool) -> bool

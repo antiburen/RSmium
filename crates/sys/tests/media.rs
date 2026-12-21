@@ -318,11 +318,14 @@ fn child_body(chan: &Channel) {
         let _ = chan.send(format!("codec|{c:?}|{}", c.available()).as_bytes());
         let _ = chan.send(format!("detalle|{c:?}|{:?}", c.probe().map_err(|e| e.to_string())).as_bytes());
     }
-    let shm = SharedMemory::open_received(SharedHandle(h.parse().unwrap_or(0)), len, SharedAccess::ReadOnly);
-    let r = match shm {
-        Ok(m) => decode(Arc::new(Shared(m, len)), Container::Mp4).map_err(|e| e.to_string()),
+    let shm = SharedMemory::open_received(SharedHandle(h.parse().unwrap_or(0)), len, SharedAccess::ReadOnly).map(|m| Arc::new(Shared(m, len)));
+    let r = match &shm {
+        Ok(m) => decode(m.clone(), Container::Mp4).map_err(|e| e.to_string()),
         Err(e) => Err(format!("memoria compartida: {e}")),
     };
+    if let Ok(m) = &shm {
+        let _ = chan.send(format!("saltos_cpu|{}", seek_cpu(m.clone()).map(|d| d.as_millis().to_string()).unwrap_or_else(|e| e.to_string())).as_bytes());
+    }
     match r {
         Ok(d) => {
             let _ = chan.send(
@@ -358,6 +361,26 @@ fn child_body(chan: &Channel) {
     let _ = chan.send(format!("registro_usuario|{}", if sandbox::can_read_registry(true) { "PERMITIDO" } else { "bloqueado" }).as_bytes());
     let _ = chan.send(format!("registro_maquina|{}", if sandbox::can_read_registry(false) { "permitido" } else { "bloqueado" }).as_bytes());
 }
+
+/// CPU de todo el proceso en [`SEEKS`] saltos del demultiplexador con los datos ya en memoria.
+/// Se mide CPU y no reloj: con el equipo cargado el reloj se estira, la CPU gastada no.
+fn seek_cpu(source: Arc<dyn ByteSource>) -> std::io::Result<Duration> {
+    let demux = Demuxer::open(source, Container::Mp4, Duration::from_secs(20))?;
+    for s in demux.streams() {
+        demux.select(s.index, true)?;
+    }
+    demux.read()?;
+    let start = rsm_sys::process::current_cpu_time()?;
+    for i in 0..SEEKS {
+        demux.seek(if i % 2 == 0 { TICKS_PER_SECOND } else { TICKS_PER_SECOND / 4 })?;
+        demux.read()?;
+    }
+    Ok(rsm_sys::process::current_cpu_time()?.saturating_sub(start))
+}
+
+/// Saltos que mide [`seek_cpu`]. Sin `lpacAppExperience` cada uno gasta 270-345 ms; con ella,
+/// menos de 1 ms.
+const SEEKS: u32 = 8;
 
 #[test]
 fn media_child_entry() {
@@ -432,7 +455,7 @@ fn parse(dec: &str) -> Decoded {
     }
 }
 
-/// El proceso de medios: sandbox del renderer mas la capacidad `registryRead`.
+/// El proceso de medios: sandbox del renderer mas las capacidades `registryRead` y `lpacAppExperience`.
 #[test]
 fn decodes_inside_the_media_sandbox() {
     if sandbox::is_sandboxed_child() {
@@ -452,6 +475,11 @@ fn decodes_inside_the_media_sandbox() {
     assert_eq!(field(&lines, "registro_usuario|"), Some("bloqueado"));
     assert_eq!(field(&lines, "codec|H264|"), Some("true"));
     assert_eq!(field(&lines, "codec|Aac|"), Some("true"));
+    // Saltar no debe costar CPU de mas dentro del sandbox: el tope deja 100 ms por salto,
+    // mas de cien veces lo medido, y sin `lpacAppExperience` se pasa de 2 s.
+    let seeks = field(&lines, "saltos_cpu|").unwrap_or("sin dato");
+    println!("CPU en {SEEKS} saltos: {seeks} ms");
+    assert!(seeks.parse::<u32>().is_ok_and(|ms| ms < 100 * SEEKS), "saltos: {seeks}");
     assert_eq!(exit, Some(0));
 }
 

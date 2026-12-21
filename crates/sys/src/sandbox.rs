@@ -65,6 +65,9 @@ pub fn try_load_system_dll(name: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Capacidad LPAC que necesitan los saltos de Media Foundation (ver [`media_config`]).
+pub const LPAC_APP_EXPERIENCE: &str = "lpacAppExperience";
+
 /// Perfil de aislamiento de un proceso de medios.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MediaProfile {
@@ -86,10 +89,23 @@ pub enum MediaProfile {
 /// - `registryRead` (ambos perfiles): `MFStartup` falla (E_NOTIMPL) si no puede leer la
 ///   configuracion de Media Foundation en el registro de la maquina. Da lectura, nunca
 ///   escritura, de las claves del sistema que admiten esa capacidad.
+/// - [`LPAC_APP_EXPERIENCE`] (solo el perfil estricto, que es el LPAC): sin ella cada salto
+///   de Media Foundation (`IMFSourceReader::SetCurrentPosition`) gasta 270-345 ms de CPU, casi
+///   todo en el nucleo, aunque los datos ya esten en memoria; con ella, menos de 1 ms (fuera
+///   del sandbox tambien es menos de 1 ms). Es una capacidad del sistema que Chromium da a su
+///   proceso de Media Foundation (`kMediaFoundationCdm` en `sandbox/policy/win/sandbox_win.cc`).
+///   Microsoft no documenta que abre: su SID aparece en las ACL de estados WNF del ciclo de
+///   vida de las aplicaciones (arranque, ahorro de energia) y de algunas clases COM/WinRT.
+///   No da red, archivos, registro del usuario ni procesos hijos (lo comprueba
+///   `decodes_inside_the_media_sandbox`). Detalle y medidas en `docs/estado/medios.md`.
 /// - [`MediaProfile::Extensions`]: lo descrito en su documentacion, solo para los medios
 ///   que lo necesitan.
 pub fn media_config(profile: MediaProfile) -> SandboxConfig {
-    let relax = Relax { capabilities: vec!["registryRead".into()], unrestricted_token: profile == MediaProfile::Extensions, ..Relax::default() };
+    let mut capabilities = vec!["registryRead".to_string()];
+    if profile == MediaProfile::Strict {
+        capabilities.push(LPAC_APP_EXPERIENCE.into());
+    }
+    let relax = Relax { capabilities, unrestricted_token: profile == MediaProfile::Extensions, ..Relax::default() };
     SandboxConfig { app_container: "RSmium.Medios".into(), less_privileged: profile == MediaProfile::Strict, relax, ..SandboxConfig::default() }
 }
 
@@ -116,11 +132,13 @@ pub fn verify_current_media(profile: MediaProfile) -> io::Result<SandboxStatus> 
 /// grafico por ellas: sin win32k no se crea ningun dispositivo, ni WARP; sin `registryRead` no
 /// se encuentra el controlador. Todo lo demas se conserva: LPAC, token restringido, integridad
 /// baja, solo binarios de Microsoft, sin codigo dinamico, sin procesos hijos y el job sin
-/// portapapeles ni handles de ventanas ajenas (medido en `docs/GPU.md`).
+/// portapapeles ni handles de ventanas ajenas (medido en `docs/GPU.md`). No lleva
+/// [`LPAC_APP_EXPERIENCE`]: la GPU no usa el lector de Media Foundation.
 pub fn gpu_config() -> SandboxConfig {
     let mut c = media_config(MediaProfile::Strict);
     c.app_container = "RSmium.Gpu".into();
     c.relax.win32k = true;
+    c.relax.capabilities.retain(|k| k != LPAC_APP_EXPERIENCE);
     c
 }
 
@@ -1030,6 +1048,16 @@ mod tests {
         let b = env_block(&[("B".into(), "2".into()), ("a".into(), "1".into())]).unwrap();
         assert_eq!(String::from_utf16(&b).unwrap(), "a=1\0B=2\0\0");
         assert!(env_block(&[("A=B".into(), "x".into())]).is_err());
+    }
+
+    #[test]
+    fn only_the_strict_media_profile_gets_app_experience() {
+        let has = |c: &SandboxConfig| c.relax.capabilities.iter().any(|k| k == LPAC_APP_EXPERIENCE);
+        assert!(has(&media_config(MediaProfile::Strict)));
+        assert!(!has(&media_config(MediaProfile::Extensions)));
+        assert!(!has(&gpu_config()));
+        assert!(!has(&SandboxConfig::default()));
+        assert_eq!(gpu_config().relax.capabilities, ["registryRead"]);
     }
 
     #[test]

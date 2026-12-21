@@ -48,8 +48,9 @@ navegador: reloj maestro (bloque de control que leen los otros dos)
 ```
 - Los codecs son los de Windows. No estan en el renderer porque `MFStartup` falla sin leer el
   registro de la maquina, y el sandbox del renderer no se relaja por nada.
-- Perfil **estricto** (MP4, MP3, AAC, WAV, FLAC): el sandbox del renderer mas la capacidad
-  `registryRead`. Perfil de **extensiones** (WebM): ademas sin LPAC ni listas restrictivas en el
+- Perfil **estricto** (MP4, MP3, AAC, WAV, FLAC): el sandbox del renderer mas las capacidades
+  `registryRead` y `lpacAppExperience` (sin esta, cada salto de Media Foundation gasta ~300 ms de CPU;
+  ver `docs/estado/medios.md`). Perfil de **extensiones** (WebM): ademas sin LPAC ni listas restrictivas en el
   token, porque Windows solo encuentra VP8/VP9, que vienen en un paquete, con la identidad del
   usuario. Cada perfil es un proceso distinto; el de extensiones solo se lanza para WebM y solo si el
   usuario lo permite en la configuración (apagado por defecto), y eso lo comprueba el navegador al lanzar.

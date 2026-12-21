@@ -18,6 +18,19 @@ Aislamiento del proceso que decodifica, comprobado con un hijo real tras decodif
 leer ni listar archivos del usuario, sin crear procesos, sin win32k, sin código dinámico y solo con binarios de Microsoft.
 Relajaciones respecto al renderer, todas en `sandbox::media_config`:
 - Ambos perfiles: capacidad `registryRead` (lectura del registro de la máquina). Sin ella `MFStartup` devuelve `E_NOTIMPL`.
+- Solo el estricto (el LPAC): capacidad `lpacAppExperience`. Sin ella cada salto del lector de Media Foundation
+  (`SetCurrentPosition`) gastaba 270-345 ms de CPU, unos 200 ms en el núcleo, con los datos ya en memoria. El póster de
+  WhatsApp, que salta antes de reproducir, tardaba por eso; sin LPAC, o con LPAC y esta capacidad, el salto baja a menos
+  de 1 ms. Con el clip de prueba del navegador, el primer salto pasa de 550-650 ms a 28 ms, y el segundo de 290-360 ms a
+  14 ms (Chrome: 60-87 ms con el medio ya abierto). Ninguna otra capacidad LPAC probada sola lo arregla (`lpacMedia`,
+  `lpacCom`, `lpacPnPNotifications`, `lpacServicesManagement`, `lpacInstrumentation`). Tampoco quitar mitigaciones de creación
+  ni la prioridad. Es una capacidad del sistema que Chromium también da a su proceso de Media Foundation (`kMediaFoundationCdm`
+  en `sandbox/policy/win/sandbox_win.cc`, junto a otras diez). Microsoft no documenta qué abre. Lo que se sabe en público:
+  su SID figura en las ACL de estados WNF del ciclo de vida de las aplicaciones (arranque de aplicaciones, ahorro de energía)
+  y en los permisos de algunas clases COM/WinRT. No se ha identificado qué objeto toca el salto; por el gasto en el núcleo
+  parece un acceso denegado que se reintenta. La prueba `decodes_inside_the_media_sandbox` comprueba que con ella siguen
+  bloqueados la red, los archivos, el registro del usuario y los procesos hijos, y que 8 saltos gastan menos de 800 ms de
+  CPU (sin la capacidad pasan de 2 s). El proceso de GPU no la lleva (prueba `only_the_strict_media_profile_gets_app_experience`).
 - Solo el de extensiones (WebM): AppContainer sin privilegios reducidos y token sin listas restrictivas. **Ese proceso puede
   leer el registro del usuario**, aunque no tiene por dónde sacarlo salvo el canal con el navegador. Por eso está apagado
   por defecto, tras un ajuste de Configuración > Privacidad y seguridad. Apagado, `canPlayType` responde vacío para WebM, los
