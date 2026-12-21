@@ -476,10 +476,12 @@ fn hevc_plays_only_on_gpu() {
     let port = video_server_with(data, script);
     let run = |no_gpu: bool, tag: &str| {
         // Sin GPU no hay video en ella que esperar: solo a que la pagina diga lo suyo.
+        // Con GPU: a que muestre fotogramas de verdad (no un plazo fijo, que con el equipo cargado
+        // no alcanzaba) y a que el video siga en la GPU al tomar el informe.
         let script = if no_gpu {
             "esperar 3000\ngpu gpu.txt\nconsola consola.txt\nsalir\n"
         } else {
-            "esperar_gpu\nesperar_video_gpu 1\nesperar 2500\ngpu gpu.txt\nconsola consola.txt\ncapturar a.png\nsalir\n"
+            "esperar_gpu\nesperar_video_gpu 1\nesperar_fotogramas_gpu 60\nesperar_video_gpu 1\ngpu gpu.txt\nconsola consola.txt\ncapturar a.png\nsalir\n"
         };
         let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-{tag}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);

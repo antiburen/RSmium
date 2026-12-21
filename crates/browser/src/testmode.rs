@@ -21,6 +21,10 @@
 //! titulo de su pestana. `orden salir_navegador` sale como el menu (preguntando a las pestanas).
 //! `esperar_cache <n> [s]` espera a que la pestana activa tenga `n` paginas
 //! congeladas en la cache de ida y vuelta (con la confirmacion de su renderer).
+//! `esperar_descargas <n> [s]` espera a que haya habido `n` descargas y ninguna siga en curso
+//! (escritas y con su nombre final, o ya fallidas o canceladas). `esperar_fotogramas_gpu <n> [s]`
+//! espera a que se hayan mostrado `n` fotogramas mas de videos decodificados en el proceso de GPU
+//! (contados desde la orden).
 
 use crate::app::App;
 use crate::app::cmd::{Cmd, PageAction, SettingChange};
@@ -71,6 +75,10 @@ pub struct Runner {
     leave: (bool, u32),
     wait_leave: Option<(u32, Instant)>,
     wait_cache: Option<(usize, Instant)>,
+    /// `esperar_descargas`: cuantas descargas tiene que haber habido, todas ya decididas.
+    wait_downloads: Option<(usize, Instant)>,
+    /// `esperar_fotogramas_gpu`: total de fotogramas de GPU mostrados que hay que alcanzar.
+    wait_gpu_frames: Option<(u32, Instant)>,
     /// Archivo donde cada dialogo de salida anota el titulo de su pestana (`anotar_salidas`).
     leave_log: Option<PathBuf>,
 }
@@ -98,6 +106,8 @@ impl Runner {
             leave: (true, 0),
             wait_leave: None,
             wait_cache: None,
+            wait_downloads: None,
+            wait_gpu_frames: None,
             leave_log: None,
         })
     }
@@ -194,6 +204,20 @@ impl Runner {
             }
             self.wait_cache = None;
         }
+        if let Some((n, limit)) = self.wait_downloads {
+            let d = &app.s.downloads;
+            let settled = d.len() >= n && d.iter().all(|x| x.rec.state != crate::profile::DL_IN_PROGRESS);
+            if !settled && now < limit {
+                return false;
+            }
+            self.wait_downloads = None;
+        }
+        if let Some((n, limit)) = self.wait_gpu_frames {
+            if crate::host::media::gpu_stats()[2] < n && now < limit {
+                return false;
+            }
+            self.wait_gpu_frames = None;
+        }
         if let Some((prefix, limit)) = &mut self.wait_title {
             let w = self.window.min(app.windows.len().saturating_sub(1));
             let title = app.windows.get(w).map(|x| x.tab().title()).unwrap_or_default();
@@ -237,6 +261,23 @@ impl Runner {
                     let n = args.first().and_then(|a| a.parse::<usize>().ok()).unwrap_or(0);
                     let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
                     self.wait_video_gpu = Some((n, now + Duration::from_secs(secs)));
+                    return false;
+                }
+                "esperar_descargas" => {
+                    // `esperar_descargas <n> [s]`: el tope (300 s por defecto) solo protege de una
+                    // prueba colgada; con el equipo cargado, escribir y renombrar puede tardar.
+                    let n = args.first().and_then(|a| a.parse::<usize>().ok()).unwrap_or(0);
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(300).clamp(1, 600);
+                    self.wait_downloads = Some((n, now + Duration::from_secs(secs)));
+                    return false;
+                }
+                "esperar_fotogramas_gpu" => {
+                    // `esperar_fotogramas_gpu <n> [s]`: `n` fotogramas de GPU mas que al dar la orden
+                    // (el contador es del proceso entero y no vuelve a cero).
+                    let n = args.first().and_then(|a| a.parse::<u32>().ok()).unwrap_or(0);
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    let base = crate::host::media::gpu_stats()[2];
+                    self.wait_gpu_frames = Some((base.saturating_add(n), now + Duration::from_secs(secs)));
                     return false;
                 }
                 "esperar_gpu" => {
