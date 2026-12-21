@@ -169,6 +169,53 @@ fn mutation_observer() {
 }
 
 #[test]
+fn registros_sujetan_sus_nodos_hasta_leerlos() {
+    // Los envoltorios de un registro se crean al leerlo: hasta entonces sus nodos, ya
+    // fuera del arbol y sin envoltorio, no se pueden liberar ni reutilizar.
+    let (mut w, _) = window();
+    js(
+        &mut w,
+        r#"(() => {
+            const h = document.createElement('section'); document.body.appendChild(h);
+            const mo = new MutationObserver(() => {}); mo.observe(h, { childList: true });
+            h.innerHTML = '<p>uno</p><i>dos</i>'; h.innerHTML = '<b>tres</b>';
+            window.rs = mo.takeRecords(); mo.disconnect(); h.remove();
+        })()"#,
+    );
+    w.collect_garbage();
+    let held = w.node_count();
+    js(&mut w, "for (let i = 0; i < 50; i++) document.body.appendChild(document.createElement('hr')).remove()");
+    w.collect_garbage();
+    check(
+        &mut w,
+        r#"
+        eq(rs.length, 2); eq(rs[0].type, 'childList'); eq(rs[0].target.nodeName, 'SECTION');
+        eq(rs[0].addedNodes[0].textContent + rs[0].addedNodes[1].nodeName, 'unoI');
+        eq(rs[1].removedNodes[1].textContent, 'dos'); eq(rs[1].addedNodes[0].textContent, 'tres');
+        eq(rs[1].addedNodes, rs[1].addedNodes); eq(rs[0].previousSibling, null); eq(rs[0].attributeName, null);
+        "#,
+    );
+    js(&mut w, "rs = null");
+    w.collect_garbage();
+    assert!(w.node_count() + 6 <= held, "los nodos siguen sujetos: {held} -> {}", w.node_count());
+    // Registros que nadie lee: al morir sueltan sus nodos, que nunca tuvieron envoltorio.
+    js(
+        &mut w,
+        r#"(() => {
+            const h = document.createElement('section'); document.body.appendChild(h);
+            const mo = new MutationObserver(() => {}); mo.observe(h, { childList: true });
+            h.innerHTML = '<p>uno</p><i>dos</i><b>tres</b>';
+            window.rs = mo.takeRecords(); mo.disconnect(); h.remove();
+        })()"#,
+    );
+    w.collect_garbage();
+    let held = w.node_count();
+    js(&mut w, "rs = null");
+    w.collect_garbage();
+    assert!(w.node_count() + 7 <= held, "los nodos de registros sin leer siguen sujetos: {held} -> {}", w.node_count());
+}
+
+#[test]
 fn formularios() {
     let (mut w, sh) = window();
     check(
@@ -228,6 +275,9 @@ fn elementos_html() {
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); assert(svg instanceof SVGSVGElement); eq(svg.tagName, 'svg');
         svg.setAttribute('class', 'k'); eq(svg.className.baseVal, 'k');
         const div = document.createElement('div'); div.innerHTML = 'a<br>b<p>c</p>'; eq(div.innerText, 'a\nb\nc');
+        // Iconos SVG (WhatsApp): su <title> no se pinta y no cuenta; el <text> si, en su linea.
+        document.body.append(div); div.innerHTML = '<span>a<svg><title>t1</title><desc>d1</desc><metadata>m1</metadata><style>s1{}</style><text>tx</text><g><title>t2</title></g></svg>b</span>';
+        eq(div.innerText, 'a\ntx\nb');
         div.tabIndex = 3; eq(div.tabIndex, 3); eq(document.createElement('button').tabIndex, 0); eq(document.createElement('span').tabIndex, -1);
         const sel = document.createElement('select'); sel.innerHTML = '<option>a</option><option>b</option>'; eq(sel.selectedOptions.length, 1); sel.multiple = true; eq(sel.selectedOptions.length, 0);
         const det = document.createElement('details'); det.open = true; eq(det.getAttribute('open'), '');

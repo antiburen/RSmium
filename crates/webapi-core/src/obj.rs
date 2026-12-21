@@ -27,7 +27,7 @@ pub enum ObjData {
     Selection,
     Walker(Box<crate::traversal::WalkerData>),
     MutationObserver(Box<crate::mutation::ObserverData>),
-    MutationRecord,
+    MutationRecord(Box<crate::mutation::RecData>),
     /// Objeto sin estado propio mas alla de su clase y sus ranuras.
     Plain,
     Style(Box<crate::cssom::StyleData>),

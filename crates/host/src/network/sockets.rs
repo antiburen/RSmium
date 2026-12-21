@@ -16,6 +16,13 @@ use std::time::{Duration, Instant};
 pub const MAX_PER_PAGE: usize = 128;
 /// Conexiones simultaneas al mismo origen en todo el navegador.
 pub const MAX_PER_ORIGIN: usize = 64;
+/// Conexiones simultaneas en todo el navegador (las de Chrome).
+pub const MAX_TOTAL: usize = 255;
+
+/// Cabe una conexion mas con estas cuentas (total, de la pagina, del origen).
+fn admits(total: usize, on_page: usize, on_origin: usize) -> bool {
+    total < MAX_TOTAL && on_page < MAX_PER_PAGE && on_origin < MAX_PER_ORIGIN
+}
 /// Mensajes que puede enviar de golpe una conexion, y los que sostiene por segundo.
 const SEND_BURST: f64 = 50_000.0;
 const SEND_RATE: f64 = 20_000.0;
@@ -106,7 +113,7 @@ impl Sockets {
         };
         let origin = parsed.origin().serialize();
         let on_page = st.socks.keys().filter(|k| k.0 == page).count();
-        if on_page >= MAX_PER_PAGE || st.per_origin.get(&origin).copied().unwrap_or(0) >= MAX_PER_ORIGIN {
+        if !admits(st.socks.len(), on_page, st.per_origin.get(&origin).copied().unwrap_or(0)) {
             drop(st);
             refuse(&chan, page, doc, socket);
             return Verdict::Ok;
@@ -233,5 +240,21 @@ fn pump(mut ws: WebSocket, chan: &AsyncChannel, page: PageId, doc: DocumentId, s
             ctl.abort();
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limits_per_page_origin_and_browser() {
+        assert!(admits(0, 0, 0));
+        assert!(admits(MAX_TOTAL - 1, MAX_PER_PAGE - 1, MAX_PER_ORIGIN - 1));
+        assert!(!admits(MAX_TOTAL, 0, 0), "tope de todo el navegador");
+        assert!(!admits(0, MAX_PER_PAGE, 0));
+        assert!(!admits(0, 0, MAX_PER_ORIGIN));
+        // Muchas paginas y origenes no pasan del tope global.
+        const { assert!(MAX_TOTAL > MAX_PER_PAGE && MAX_TOTAL > MAX_PER_ORIGIN) };
     }
 }

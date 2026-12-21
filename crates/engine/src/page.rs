@@ -1231,6 +1231,8 @@ impl Doc {
             }
             match ev {
                 ParseEvent::NeedInput | ParseEvent::InsertionPoint => break,
+                // Lote lleno: se entrega (y se vacia la cola) antes de seguir.
+                ParseEvent::Insertions => self.parser_mutations(),
                 ParseEvent::Script(node) => {
                     // Tras ejecutar un script ya no se rehace el documento por un `<meta>` tardio:
                     // repetiria sus efectos.
@@ -1266,8 +1268,9 @@ impl Doc {
                     self.raw = None;
                     self.scanner = None;
                     self.drop_preloads(host);
-                    self.parser_mutations();
-                    self.js(|w| w.finish_parsing());
+                    // Lo ultimo llega tras `readystatechange` (interactive), como en Chrome.
+                    let last = self.dom.take_insertions();
+                    self.js(move |w| w.finish_parsing_with(last));
                     self.drain(host);
                     break;
                 }
@@ -1290,7 +1293,6 @@ impl Doc {
         if list.is_empty() {
             return;
         }
-        let list = list.into_iter().map(|i| (i.parent, i.node, i.prev, i.next)).collect();
         self.js(move |w| w.parser_inserted(list));
     }
 

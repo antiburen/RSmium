@@ -376,7 +376,7 @@ fn insertions_are_recorded_only_when_asked() {
     let doc = p.document();
     let names: Vec<String> = got
         .iter()
-        .map(|i| match &doc.get(i.node).unwrap().data {
+        .map(|i| match &doc.get(i.node.unwrap()).unwrap().data {
             NodeData::Element(e) => e.name.to_string(),
             NodeData::Text(t) => format!("#{t}"),
             NodeData::Comment(c) => format!("!{c}"),
@@ -386,12 +386,12 @@ fn insertions_are_recorded_only_when_asked() {
     // El contenido de <template> no esta en el documento.
     assert_eq!(names, ["html", "head", "body", "p", "#uno", "!c", "template"]);
     for i in &got {
-        let n = doc.get(i.node).unwrap();
+        let n = doc.get(i.node.unwrap()).unwrap();
         assert_eq!(n.parent(), Some(i.parent));
         assert_eq!(i.next, None, "se insertan al final");
     }
-    let c = got.iter().find(|i| matches!(doc.get(i.node).unwrap().data, NodeData::Comment(_))).unwrap();
-    assert_eq!(c.prev, got.iter().find(|i| doc.element(i.node).is_some_and(|e| e.is_html("p"))).map(|i| i.node));
+    let c = got.iter().find(|i| matches!(doc.get(i.node.unwrap()).unwrap().data, NodeData::Comment(_))).unwrap();
+    assert_eq!(c.prev, got.iter().find(|i| doc.element(i.node.unwrap()).is_some_and(|e| e.is_html("p"))).and_then(|i| i.node));
     // El texto que se anade despues al mismo nodo no genera otra insercion.
     p.feed_str("<b>x");
     pump(&mut p);
@@ -411,4 +411,64 @@ fn insertions_are_recorded_only_when_asked() {
     pump(&mut p);
     p.set_record_insertions(false);
     assert!(p.take_insertions().is_empty());
+}
+
+#[test]
+fn recorded_insertions_come_in_bounded_batches() {
+    // Un trozo enorme no deja crecer la lista: `run` se detiene cada INSERTION_BATCH cambios.
+    let mut p = Parser::new(opts());
+    p.set_record_insertions(true);
+    p.feed_str(&"<br>".repeat(3 * rsm_html::INSERTION_BATCH));
+    let (mut batches, mut total) = (0, 0);
+    loop {
+        match p.run() {
+            ParseEvent::Insertions => {
+                let n = p.take_insertions().len();
+                assert!(n <= rsm_html::INSERTION_BATCH + 1, "{n}");
+                batches += 1;
+                total += n;
+            }
+            ParseEvent::NeedInput => break,
+            e => panic!("evento inesperado {e:?}"),
+        }
+    }
+    total += p.take_insertions().len();
+    assert!(batches >= 2, "{batches}");
+    assert_eq!(total, 3 + 3 * rsm_html::INSERTION_BATCH, "html, head, body y cada br");
+    // Apagado nunca se detiene.
+    let mut p = Parser::new(opts());
+    p.feed_str(&"<br>".repeat(3 * rsm_html::INSERTION_BATCH));
+    pump(&mut p);
+}
+
+#[test]
+fn selectedcontent_update_records_removal_and_clones() {
+    // Como Chrome: un registro con los hijos quitados (separados, no liberados) y uno por copia.
+    let mut p = Parser::new(opts());
+    p.set_record_insertions(true);
+    p.feed_str("<select><button><selectedcontent>VIEJO</selectedcontent></button><option>uno<b>dos</b></option></select>");
+    pump(&mut p);
+    let got = p.take_insertions();
+    let doc = p.document();
+    // Al entrar la opcion se vacia (un registro con lo quitado); al cerrarse, uno con las copias.
+    let sc = doc.descendants(doc.root()).find(|&n| doc.element(n).is_some_and(|e| e.is_html("selectedcontent"))).unwrap();
+    let whole: Vec<&rsm_html::Insertion> = got.iter().filter(|i| i.node.is_none()).collect();
+    assert_eq!(whole.len(), 2, "{whole:?}");
+    assert!(whole.iter().all(|i| i.parent == sc));
+    let (old, added) = (&whole[0].removed, &whole[1].added);
+    assert!(whole[0].added.is_empty() && whole[1].removed.is_empty());
+    assert!(matches!(&doc.get(old[0]).unwrap().data, NodeData::Text(t) if &**t == "VIEJO"), "el nodo quitado sigue vivo");
+    assert_eq!(doc.get(old[0]).unwrap().parent(), None);
+    assert_eq!(added, &doc.children(sc).collect::<Vec<_>>(), "las copias, en orden");
+    let at = |n: NodeId| got.iter().position(|i| i.node == Some(n)).unwrap();
+    let option = doc.descendants(doc.root()).find(|&n| doc.element(n).is_some_and(|e| e.is_html("option"))).unwrap();
+    let b = doc.children(option).last().unwrap();
+    let pos = |w: &rsm_html::Insertion| got.iter().position(|i| i == w).unwrap();
+    assert_eq!(pos(whole[0]), at(option) + 1, "se vacia justo al insertar la opcion");
+    assert!(pos(whole[1]) > at(b), "se rellena tras sus hijos");
+    // Sin anotar, los hijos viejos se liberan como antes.
+    let mut p = Parser::new(opts());
+    p.feed_str("<select><button><selectedcontent>VIEJO</selectedcontent></button><option>uno</option></select>");
+    pump(&mut p);
+    assert!(!html_of(p.document()).contains("VIEJO"));
 }

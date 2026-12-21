@@ -376,7 +376,7 @@ pub fn negotiate(header: Option<&str>, offered: bool) -> Result<Negotiated, &'st
     let mut seen: Vec<String> = Vec::new();
     for p in it {
         let (name, val) = match p.split_once('=') {
-            Some((n, v)) => (n.trim().to_ascii_lowercase(), Some(v.trim().trim_matches('"'))),
+            Some((n, v)) => (n.trim().to_ascii_lowercase(), Some(unquote(v.trim())?)),
             None => (p.to_ascii_lowercase(), None),
         };
         if seen.contains(&name) {
@@ -398,6 +398,15 @@ pub fn negotiate(header: Option<&str>, offered: bool) -> Result<Negotiated, &'st
         seen.push(name);
     }
     Ok(Negotiated { deflate: true, server_takeover: !server_nct, header: one.trim().to_string() })
+}
+
+/// Valor de un parametro: un token o una cadena entre comillas cerradas (como Chrome).
+fn unquote(v: &str) -> Result<&str, &'static str> {
+    let inner = match v.strip_prefix('"') {
+        Some(r) => r.strip_suffix('"').ok_or("comillas sin cerrar")?,
+        None => v,
+    };
+    if inner.contains('"') { Err("comillas sin cerrar") } else { Ok(inner) }
 }
 
 #[cfg(test)]
@@ -614,6 +623,42 @@ mod tests {
         assert_eq!(d.push(Frame { fin: true, rsv1: true, opcode: OP_TEXT, payload: hex(TAKEOVER[0]) }), Err(Violation::TooBig));
     }
 
+    /// Bloque deflate almacenado (sin comprimir).
+    fn block(last: bool, data: &[u8]) -> Vec<u8> {
+        let n = data.len() as u16;
+        let mut v = vec![last as u8];
+        v.extend_from_slice(&n.to_le_bytes());
+        v.extend_from_slice(&(!n).to_le_bytes());
+        v.extend_from_slice(data);
+        v
+    }
+
+    #[test]
+    fn stream_inflate_stops_at_the_limit() {
+        // El descompresor se detiene en el limite del mensaje: no produce todo para luego
+        // rechazarlo (con una bomba serian gigas).
+        let mut payload = Vec::new();
+        for _ in 0..8 {
+            payload.extend(block(false, &[0u8; 60_000]));
+        }
+        let mut d = Box::new(Decoder::new(Format::Deflate, 0));
+        assert_eq!(inflate_in_stream(&mut d, &payload, 1000), Err(Violation::TooBig));
+        assert!(d.total_out() <= 1000 + 64 * 1024, "produjo {}", d.total_out());
+    }
+
+    #[test]
+    fn stream_restarts_after_a_final_block() {
+        // Si el servidor cierra el flujo (BFINAL), el mensaje siguiente empieza uno nuevo.
+        let mut a = Assembler::new(1 << 20, true);
+        a.set_context_takeover();
+        for (m, want) in [(block(true, b"abc"), "abc"), (block(false, b"def"), "def")] {
+            match a.push(Frame { fin: true, rsv1: true, opcode: OP_TEXT, payload: m }).unwrap() {
+                Some(Message::Text(t)) => assert_eq!(t, want),
+                o => panic!("{o:?}"),
+            }
+        }
+    }
+
     #[test]
     fn extension_negotiation() {
         assert_eq!(negotiate(None, true), Ok(Negotiated::default()));
@@ -633,6 +678,12 @@ mod tests {
             "client_max_window_bits=7",
             "client_max_window_bits=+9",
             "client_max_window_bits=009",
+            "client_max_window_bits=\"9",
+            "client_max_window_bits=9\"",
+            "client_max_window_bits=\"",
+            "client_max_window_bits=\"\"9\"\"",
+            "server_no_context_takeover; server_no_context_takeover",
+            "client_max_window_bits=10; client_max_window_bits=11",
         ] {
             assert!(negotiate(Some(&format!("permessage-deflate; {bad}")), true).is_err(), "{bad}");
         }

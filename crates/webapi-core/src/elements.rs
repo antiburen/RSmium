@@ -829,6 +829,7 @@ pub(crate) fn inner_text(d: &Document, n: NodeId) -> String {
             Some(NodeData::Element(e)) => {
                 let name = e.name.as_str();
                 if e.namespace == Namespace::Html && matches!(&*name, "script" | "style" | "template" | "noscript" | "head" | "title")
+                    || e.namespace == Namespace::Svg && matches!(&*name, "title" | "desc" | "metadata" | "style" | "script")
                     || e.attr("hidden").is_some()
                 {
                     continue;
@@ -840,7 +841,12 @@ pub(crate) fn inner_text(d: &Document, n: NodeId) -> String {
                     out.push('\n');
                     continue;
                 }
-                let block = e.namespace == Namespace::Html && BLOCKISH.contains(&&*name);
+                let block = match e.namespace {
+                    Namespace::Html => BLOCKISH.contains(&&*name),
+                    // Chrome separa el texto de SVG en su propia linea.
+                    Namespace::Svg => &*name == "text",
+                    Namespace::MathMl => false,
+                };
                 if block {
                     while out.ends_with(' ') {
                         out.pop();

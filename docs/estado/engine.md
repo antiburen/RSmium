@@ -23,8 +23,13 @@ de un marco en blanco (`contentWindow.eval`).
 
 Lo que inserta el parser llega a los `MutationObserver` como en Chrome: un registro `childList` por nodo nuevo
 (elementos, texto y comentarios, no el texto que se añade a un nodo ya insertado ni lo que va dentro de `<template>`),
-entregado antes de cada script y al acabar cada trozo de la red, antes del `load` de los scripts asíncronos. El parser
-solo lo anota si hay observadores (sin ellos no cuesta nada). Los movimientos del algoritmo de adopción no generan
+entregado antes de cada script, cada 4096 cambios (un trozo enorme no hace crecer la lista ni la cola sin límite), al
+acabar cada trozo de la red y antes de `DOMContentLoaded`. Lo que escribe `document.write` genera sus registros en el
+acto, como cualquier cambio del script (`takeRecords` y el script escrito ya los ven), también si el observador se creó
+en ese mismo script. Al rehacer `<selectedcontent>` se registra como Chrome: se vacía al entrar la opción seleccionada y
+se rellena con las copias al cerrarse; lo quitado sigue vivo mientras lo sujete un registro. El parser solo anota si hay
+observadores (sin ellos no cuesta nada). Los `MutationRecord` crean los envoltorios de sus nodos al leerlos: hasta
+entonces solo sujetan los nodos (no se liberan ni se reutilizan). Los movimientos del algoritmo de adopción no generan
 registros de retirada.
 
 El documento es siempre del motor; la ventana de scripts lo recibe prestado, junto con la vista, mientras corre su

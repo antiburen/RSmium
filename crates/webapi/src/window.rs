@@ -198,11 +198,15 @@ impl Window {
     pub fn has_mutation_observers(&self) -> bool {
         rsm_webapi_core::mutation::any_observer(&self.cx)
     }
-    /// Nodos que inserto el parser (padre, nodo, hermano anterior, siguiente), en orden: sus
-    /// registros `childList` se entregan al acabar, en el punto de control de microtareas.
-    pub fn parser_inserted(&mut self, list: Vec<(NodeId, NodeId, Option<NodeId>, Option<NodeId>)>) {
+    /// Cambios que hizo el parser, en orden: sus registros `childList` se entregan al acabar, en
+    /// el punto de control de microtareas. Los nodos quitados quedan a cargo de la ventana.
+    pub fn parser_inserted(&mut self, list: Vec<rsm_html::Insertion>) {
         self.run(move |cx, rt| {
-            let _ = rsm_webapi_core::mutation::parser_inserted(cx, rt, &list);
+            if let Err(e) = rsm_webapi_core::mutation::parser_inserted(cx, rt, list)
+                && !cx.is_term(e)
+            {
+                let _ = crate::events::report_exception(cx, rt, e);
+            }
         });
     }
     /// El script bloqueante ya tiene su codigo (o fallo).
@@ -223,6 +227,11 @@ impl Window {
     /// `interactive`, se ejecutan los scripts diferidos y `DOMContentLoaded`
     /// (cuando esten todos cargados).
     pub fn finish_parsing(&mut self) {
+        self.finish_parsing_with(Vec::new());
+    }
+    /// Como [`Window::finish_parsing`], con lo ultimo que inserto el parser: sus registros se
+    /// encolan en la tarea de `readystatechange` y llegan tras ella, como en Chrome.
+    pub fn finish_parsing_with(&mut self, last: Vec<rsm_html::Insertion>) {
         {
             let mut slot = self.cx.doc.borrow_mut();
             if let DocSlot::Parsing(_) = &*slot {
@@ -237,17 +246,22 @@ impl Window {
             }
         }
         self.cx.page.borrow_mut().scripts.parsing = false;
-        self.set_ready_state("interactive");
+        self.set_ready_state("interactive", last);
         self.run(|cx, rt| {
             let _ = crate::scripts::try_finish_defer(cx, rt);
         });
     }
-    fn set_ready_state(&mut self, s: &'static str) {
+    fn set_ready_state(&mut self, s: &'static str, records: Vec<rsm_html::Insertion>) {
         self.cx.page.borrow_mut().ready_state = s;
         if s == "interactive" {
             crate::extras::on_interactive(&self.cx);
         }
         self.run(|cx, rt| {
+            if let Err(e) = rsm_webapi_core::mutation::parser_inserted(cx, rt, records)
+                && !cx.is_term(e)
+            {
+                let _ = crate::events::report_exception(cx, rt, e);
+            }
             let root = cx.doc().root();
             let _ = crate::events::fire(cx, rt, crate::events::Tgt::Node(root), "readystatechange", false, false, true);
         });
@@ -262,7 +276,7 @@ impl Window {
         if self.cx.page.borrow().ready_state == "complete" {
             return;
         }
-        self.set_ready_state("complete");
+        self.set_ready_state("complete", Vec::new());
         self.run(|cx, rt| {
             let g = rt.global_object();
             let doc = cx.doc().root();

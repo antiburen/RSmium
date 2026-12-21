@@ -74,7 +74,7 @@ worker --Up::Ws*--> pagina (reparte por identificador) --> igual que arriba
 - Las conexiones las abre solo el navegador. El renderer elige un numero de conexion por documento y pide abrir, enviar,
   cerrar y cortar; el navegador comprueba que la pagina y el documento son suyos, vuelve a validar la URL (esquema,
   contenido mixto, puertos vetados, red local sobre la IP resuelta, cookies con su politica de terceros) y aplica los
-  limites (conexiones por pagina y por origen, ritmo de envio, colas acotadas en bytes y mensajes de hasta 4 MiB por la
+  limites (conexiones por pagina, por origen y en total, ritmo de envio, colas acotadas en bytes y mensajes de hasta 4 MiB por la
   IPC). Cada mensaje de vuelta lleva el documento: lo de uno anterior se descarta. Al navegar, cerrar la pestana o morir
   el renderer se cortan sus conexiones.
 - `rsm_net::ws` es el cliente (RFC 6455 sobre HTTP/1.1); `wsframe` son las tramas y los mensajes, puros y probados con

@@ -52,7 +52,14 @@ pub enum ParseEvent {
     EncodingChange(Encoding),
     /// Fin del documento.
     Done,
+    /// Hay [`INSERTION_BATCH`] cambios anotados: el integrador los recoge con
+    /// [`Parser::take_insertions`] y vuelve a llamar a `run`. Solo con
+    /// [`Parser::set_record_insertions`]; asi la lista no crece sin limite.
+    Insertions,
 }
+
+/// Cambios anotados que detienen `run` con [`ParseEvent::Insertions`].
+pub const INSERTION_BATCH: usize = 4096;
 
 enum Bytes {
     /// Se alimenta con texto: la codificacion no aplica.
@@ -146,7 +153,11 @@ impl Parser {
     pub fn set_record_insertions(&mut self, on: bool) {
         self.tb.record = on;
         if !on {
-            self.tb.inserted = Vec::new();
+            for i in std::mem::take(&mut self.tb.inserted) {
+                for n in i.removed {
+                    self.doc.free_subtree(n);
+                }
+            }
         }
     }
 
@@ -301,6 +312,10 @@ impl Parser {
                     self.tb.flush_text(&mut self.doc);
                     self.input.push_marker();
                     return ParseEvent::Script(script);
+                }
+                if self.tb.inserted.len() >= INSERTION_BATCH {
+                    self.tb.flush_text(&mut self.doc);
+                    return ParseEvent::Insertions;
                 }
             }
             if self.tok.eof_emitted() {

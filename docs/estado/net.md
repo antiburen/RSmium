@@ -24,7 +24,7 @@ por trama, UTF-8 estricto en los textos y `permessage-deflate` con la oferta de 
 client_max_window_bits`): el servidor puede comprimir con contexto compartido entre mensajes (un solo flujo DEFLATE por
 conexión, cada mensaje acotado por separado) o sin él, y elegir `server_max_window_bits` y `client_max_window_bits`; el
 cliente nunca comprime lo que envía. Si el servidor cierra el flujo con un bloque final, el siguiente mensaje empieza otro
-sin la ventana anterior (no se ha visto en la práctica). Mismas políticas que `fetch`: contenido mixto, puertos vetados,
+sin la ventana anterior (no se ha visto en la práctica). Los parámetros entre comillas deben cerrarlas, y uno repetido es un fallo, como en Chrome. Mismas políticas que `fetch`: contenido mixto, puertos vetados,
 HSTS, protección de red local sobre la IP resuelta, cookies con sus reglas de terceros (también se guardan las de
 `Set-Cookie` del 101) y `ws:` solo hacia loopback o hosts que el usuario autorizó. Límites: 16 MiB por mensaje (ya
 descomprimido: tope contra bombas) y por trama (la longitud declarada se compara antes de reservar nada), 16 MiB en cola de

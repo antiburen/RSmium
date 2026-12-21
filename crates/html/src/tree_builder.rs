@@ -58,14 +58,20 @@ pub enum Notification {
     ElementClosed(NodeId),
 }
 
-/// Nodo nuevo que el parser inserto en el documento, con sus hermanos de ese momento (para los
-/// registros `childList` de `MutationObserver`). Solo se anotan con
+/// Cambio que el parser hizo en los hijos de `parent`, con los hermanos de ese momento (para
+/// los registros `childList` de `MutationObserver`). Solo se anotan con
 /// [`crate::Parser::set_record_insertions`]; el texto que se anade a un nodo de texto ya
 /// insertado no cuenta (como en Chrome, no genera registros).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+///
+/// Casi siempre es un nodo nuevo (`node`). Al rehacer un `<selectedcontent>` es un cambio de
+/// todos sus hijos (`node` vacio): los quitados (`removed`) quedan separados, sin liberar, y los
+/// libera quien recoge la lista.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Insertion {
     pub parent: NodeId,
-    pub node: NodeId,
+    pub node: Option<NodeId>,
+    pub added: Vec<NodeId>,
+    pub removed: Vec<NodeId>,
     pub prev: Option<NodeId>,
     pub next: Option<NodeId>,
 }
@@ -322,23 +328,51 @@ impl TreeBuilder {
     /// con `selectedcontent`, se copia su contenido alli.
     fn update_selected_content(&mut self, doc: &mut Document) {
         for (option, select) in std::mem::take(&mut self.closed_options) {
-            let Some((content, selected)) = self.selects.get_mut(&select) else { continue };
-            let explicit = doc.attr(option, "selected").is_some();
-            if !explicit && selected.is_some() {
+            let Some(&(content, selected)) = self.selects.get(&select) else { continue };
+            if selected != Some(option) {
                 continue;
             }
-            *selected = Some(option);
-            let content = *content;
-            while let Some(c) = doc.get(content).and_then(|n| n.first_child()) {
+            let kids: Vec<NodeId> = doc.children(option).collect();
+            let copies = kids.into_iter().map(|k| clone_subtree(doc, k)).collect();
+            self.replace_selected_content(doc, content, copies);
+        }
+    }
+
+    /// Una `option` entra en un `select` con `selectedcontent`: si pasa a ser la seleccionada,
+    /// el contenido se vacia ya (como Chrome) y se rellena al cerrarse la opcion.
+    fn option_inserted(&mut self, doc: &mut Document, option: NodeId, explicit: bool) {
+        let Some(sel) = self.stack.iter().rev().find(|x| x.is(N::Select)).map(|x| x.id) else { return };
+        let Some((content, selected)) = self.selects.get_mut(&sel) else { return };
+        if !explicit && selected.is_some() {
+            return;
+        }
+        *selected = Some(option);
+        let content = *content;
+        self.replace_selected_content(doc, content, Vec::new());
+    }
+
+    /// "Reemplazar todo" en `content`: un unico cambio con lo quitado y lo anadido.
+    fn replace_selected_content(&mut self, doc: &mut Document, content: NodeId, copies: Vec<NodeId>) {
+        let record = self.record && self.fragment_root.is_none() && !self.inside_template() && doc.is_connected(content);
+        let mut removed = Vec::new();
+        while let Some(c) = doc.get(content).and_then(|n| n.first_child()) {
+            if record {
+                doc.detach(c);
+                removed.push(c);
+            } else {
                 doc.free_subtree(c);
             }
-            let kids: Vec<NodeId> = doc.children(option).collect();
-            for k in kids {
-                let copy = clone_subtree(doc, k);
-                if doc.append(content, copy).is_err() {
-                    doc.free_subtree(copy);
-                }
+        }
+        let mut added = Vec::new();
+        for copy in copies {
+            if doc.append(content, copy).is_err() {
+                doc.free_subtree(copy);
+            } else if record {
+                added.push(copy);
             }
+        }
+        if !removed.is_empty() || !added.is_empty() {
+            self.inserted.push(Insertion { parent: content, node: None, added, removed, prev: None, next: None });
         }
     }
 
@@ -579,7 +613,7 @@ impl TreeBuilder {
         }
         let Some(n) = doc.get(node) else { return };
         let Some(parent) = n.parent() else { return };
-        self.inserted.push(Insertion { parent, node, prev: n.prev_sibling(), next: n.next_sibling() });
+        self.inserted.push(Insertion { parent, node: Some(node), added: Vec::new(), removed: Vec::new(), prev: n.prev_sibling(), next: n.next_sibling() });
     }
 
     fn create_element(&mut self, doc: &mut Document, tag: &Tag, ns: Namespace) -> (NodeId, Entry) {
@@ -668,6 +702,9 @@ impl TreeBuilder {
         }
         if inserted && self.notify && !self.inside_template() && self.fragment_root.is_none() {
             self.notes.push(Notification::ElementInserted(id));
+        }
+        if inserted && ns == Namespace::Html && tag.name == "option" && !self.selects.is_empty() {
+            self.option_inserted(doc, id, tag.attr("selected").is_some());
         }
         if ns == Namespace::Html
             && tag.name == "selectedcontent"

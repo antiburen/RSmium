@@ -17,7 +17,7 @@ mod tree_builder;
 
 use rsm_dom::{Document, NodeId};
 
-pub use parser::{ParseEvent, Parser, ParserOptions};
+pub use parser::{INSERTION_BATCH, ParseEvent, Parser, ParserOptions};
 /// Codificaciones (Encoding Standard): el crate `rsm-encoding`, aqui por compatibilidad.
 pub use rsm_encoding as encoding;
 pub use rsm_encoding::Encoding;
@@ -34,6 +34,7 @@ fn drive(mut p: Parser) -> Document {
             ParseEvent::Script(_) => p.script_finished(),
             ParseEvent::EncodingChange(_) => {}
             ParseEvent::Done | ParseEvent::NeedInput | ParseEvent::InsertionPoint => break,
+            ParseEvent::Insertions => {}
         }
     }
     p.into_document()

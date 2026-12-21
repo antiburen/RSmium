@@ -1107,6 +1107,123 @@ fn parser_insertions_reach_mutation_observers() {
 }
 
 #[test]
+fn document_write_records_like_chrome() {
+    // Lo escrito genera sus registros en el acto (takeRecords los ve, y el script escrito
+    // tambien), aunque el observador se cree en el mismo script. Resultado medido en Chrome.
+    let mut t = Test::scripted();
+    let h = head("https://example.test/dir/page.html", "text/html; charset=utf-8");
+    t.host.doc_url = "https://example.test/dir/page.html".into();
+    t.page.load_document(&mut t.host, &h, t.script.clone());
+    t.page.document_data(
+        &mut t.host,
+        br#"<!DOCTYPE html><body><p id=a></p><script>
+window.log = [];
+const fmt = rs => rs.map(r => (r.addedNodes.length ? 'add ' + [...r.addedNodes].map(n => n.nodeName.toLowerCase()).join('+') : '') + (r.removedNodes.length ? 'rem ' + [...r.removedNodes].map(n => n.nodeName.toLowerCase()).join('+') : '')).join(', ');
+const mo = new MutationObserver(rs => log.push('cb: ' + fmt(rs)));
+mo.observe(document.body, { childList: true, subtree: true });
+document.write('<w></w>');
+document.querySelector('w').remove();
+log.push('take1: ' + fmt(mo.takeRecords()));
+document.write('<x></x><script>log.push("escrito: " + fmt(mo.takeRecords()))<\/script>');
+document.body.appendChild(document.createElement('y'));
+log.push('take2: ' + fmt(mo.takeRecords()));
+</script><p id=b></p><script>log.push('fin')</script>
+"#,
+    );
+    t.page.document_end(&mut t.host, false);
+    t.settle();
+    assert_eq!(
+        t.js("log.join(' | ')"),
+        "take1: add w, rem w | escrito: add x, add script, add #text | take2: add y | cb: add p, add script, add #text | fin | cb: add #text"
+    );
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+}
+
+#[test]
+fn selectedcontent_records_like_chrome() {
+    // Ningun registro con nodos liberados (null): se vacia al entrar la opcion y se rellena al
+    // cerrarse. Resultado medido en Chrome.
+    let mut t = Test::scripted();
+    let h = head("https://example.test/dir/page.html", "text/html; charset=utf-8");
+    t.host.doc_url = "https://example.test/dir/page.html".into();
+    t.page.load_document(&mut t.host, &h, t.script.clone());
+    t.page.document_data(
+        &mut t.host,
+        br#"<!DOCTYPE html><body><script>
+window.log = [];
+const nm = n => n === null ? 'NULL' : n.nodeName.toLowerCase() + (n.nodeType === 3 ? '(' + n.data + ')' : '');
+new MutationObserver(rs => { for (const r of rs) log.push(nm(r.target) + ':' + (r.addedNodes.length ? '+' + [...r.addedNodes].map(nm).join('+') : '') + (r.removedNodes.length ? '-' + [...r.removedNodes].map(nm).join('+') : '')); }).observe(document.body, { childList: true, subtree: true });
+</script><select><button><selectedcontent>VIEJO</selectedcontent></button><option>uno<b>dos</b></option></select></body>
+"#,
+    );
+    t.page.document_end(&mut t.host, false);
+    t.settle();
+    assert_eq!(
+        t.js("log.join(' | ')"),
+        "body:+select | select:+button | button:+selectedcontent | selectedcontent:+#text(VIEJO) | select:+option | selectedcontent:-#text(VIEJO) | option:+#text(uno) | option:+b | b:+#text(dos) | selectedcontent:+#text(uno)+b | body:+#text(\n)"
+    );
+}
+
+#[test]
+fn nodes_removed_by_the_parser_are_freed_after_their_records() {
+    // Lo que quita el parser al rehacer `selectedcontent` se libera cuando mueren sus registros,
+    // o en seguida si ningun observador mira ahi: el documento acaba con los mismos nodos.
+    // 0: sin observador; 1: registros leidos; 2: un observador que no mira ahi (sin registros).
+    let count = |mode: u8| {
+        let mut t = Test::scripted();
+        let h = head("https://example.test/dir/page.html", "text/html; charset=utf-8");
+        t.host.doc_url = "https://example.test/dir/page.html".into();
+        t.page.load_document(&mut t.host, &h, t.script.clone());
+        let mut src = format!(
+            "<!DOCTYPE html><body><script>if ({mode} == 1) new MutationObserver(rs => {{ for (const r of rs) r.removedNodes.length; }}).observe(document.body, {{ childList: true, subtree: true }}); if ({mode} == 2) new MutationObserver(() => {{}}).observe(document.head, {{ childList: true }});</script>"
+        );
+        for _ in 0..20 {
+            src.push_str("<select><button><selectedcontent>VIEJO<b>x</b></selectedcontent></button><option>uno</option></select>");
+        }
+        t.page.document_data(&mut t.host, src.as_bytes());
+        t.page.document_end(&mut t.host, false);
+        t.settle();
+        t.page.collect_garbage();
+        t.page.document().unwrap().len()
+    };
+    let base = count(0);
+    assert_eq!(count(1), base);
+    assert_eq!(count(2), base);
+}
+
+#[test]
+fn huge_chunks_deliver_every_parser_record() {
+    // Un trozo con muchos nodos se entrega por lotes: no se pierde ningun registro.
+    let mut t = Test::scripted();
+    let h = head("https://example.test/dir/page.html", "text/html; charset=utf-8");
+    t.host.doc_url = "https://example.test/dir/page.html".into();
+    t.page.load_document(&mut t.host, &h, t.script.clone());
+    t.page.document_data(&mut t.host, b"<!DOCTYPE html><body><script>window.n = 0; window.lotes = 0; new MutationObserver(ms => { lotes++; for (const m of ms) n += m.addedNodes.length; }).observe(document.body, { childList: true });</script>");
+    let n = 100_000;
+    t.page.document_data(&mut t.host, "<br>".repeat(n).as_bytes());
+    assert_eq!(t.js("n"), n.to_string());
+    assert!(t.js("lotes").parse::<usize>().unwrap() > 1);
+    t.page.document_end(&mut t.host, false);
+    t.settle();
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+}
+
+#[test]
+fn records_are_delivered_before_finish_parsing() {
+    // Lo que inserta el parser al acabar (aqui el `<` suelto, texto solo al llegar el fin) se
+    // encola en la tarea de `readystatechange` (interactive): llega tras ese evento y antes de
+    // DOMContentLoaded. Resultado medido en Chrome.
+    let mut t = Test::scripted();
+    let h = head("https://example.test/dir/page.html", "text/html; charset=utf-8");
+    t.host.doc_url = "https://example.test/dir/page.html".into();
+    t.page.load_document(&mut t.host, &h, t.script.clone());
+    t.page.document_data(&mut t.host, b"<!DOCTYPE html><body><script>window.log = []; new MutationObserver(ms => { for (const m of ms) for (const a of m.addedNodes) if (m.target.id) log.push(m.target.id + ':' + a.nodeName + ':' + document.readyState); }).observe(document.body, { childList: true, subtree: true }); document.addEventListener('readystatechange', () => log.push('rs:' + document.readyState)); document.addEventListener('DOMContentLoaded', () => log.push('dcl'));</script><p id=ultimo><");
+    t.page.document_end(&mut t.host, false);
+    t.settle();
+    assert_eq!(t.js("log.join(' | ')"), "rs:interactive | ultimo:#text:interactive | dcl | rs:complete");
+}
+
+#[test]
 fn parser_records_arrive_per_chunk_and_only_once_observed() {
     let mut t = Test::scripted();
     let h = head("https://example.test/dir/page.html", "text/html; charset=utf-8");

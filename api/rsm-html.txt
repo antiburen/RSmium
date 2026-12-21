@@ -33,6 +33,7 @@ mod tokenizer
 parser: ParseEvent::Done
 parser: ParseEvent::EncodingChange(Encoding)
 parser: ParseEvent::InsertionPoint
+parser: ParseEvent::Insertions
 parser: ParseEvent::NeedInput
 parser: ParseEvent::Script(NodeId)
 parser: ParserOptions.detection: Option<Detection>
@@ -40,6 +41,7 @@ parser: ParserOptions.fallback_encoding: Encoding
 parser: ParserOptions.iframe_srcdoc: bool
 parser: ParserOptions.notifications: bool
 parser: ParserOptions.scripting: bool
+parser: const INSERTION_BATCH: usize
 parser: enum ParseEvent
 parser: struct Parser
 parser: struct ParserOptions
@@ -154,17 +156,19 @@ tokenizer: struct Attr
 tokenizer: struct Doctype
 tokenizer: struct Tag
 tokenizer: struct Tokenizer
+tree_builder: Insertion.added: Vec<NodeId>
 tree_builder: Insertion.next: Option<NodeId>
-tree_builder: Insertion.node: NodeId
+tree_builder: Insertion.node: Option<NodeId>
 tree_builder: Insertion.parent: NodeId
 tree_builder: Insertion.prev: Option<NodeId>
+tree_builder: Insertion.removed: Vec<NodeId>
 tree_builder: Notification::ElementClosed(NodeId)
 tree_builder: Notification::ElementInserted(NodeId)
 tree_builder: const MAX_ACTIVE_FORMATTING: usize
 tree_builder: const MAX_DEPTH: usize
 tree_builder: enum Notification
 tree_builder: struct Insertion
-use parser::{ParseEvent, Parser, ParserOptions}
+use parser::{INSERTION_BATCH, ParseEvent, Parser, ParserOptions}
 use rsm_encoding as encoding
 use rsm_encoding::Encoding
 use serialize::{serialize, serialize_outer, serialize_with}

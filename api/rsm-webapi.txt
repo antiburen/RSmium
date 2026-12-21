@@ -21,6 +21,7 @@ Window:: fn fetch_data(&mut self, id: crate::RequestId, data: &[u8])
 Window:: fn fetch_finished(&mut self, id: crate::RequestId, ok: bool)
 Window:: fn fetch_response(&mut self, id: crate::RequestId, head: &crate::ResponseHead)
 Window:: fn finish_parsing(&mut self)
+Window:: fn finish_parsing_with(&mut self, last: Vec<rsm_html::Insertion>)
 Window:: fn fire_load(&mut self)
 Window:: fn focused(&self) -> Option<NodeId>
 Window:: fn fragment_navigated(&mut self, url: &str)
@@ -45,7 +46,7 @@ Window:: fn next_wakeup(&self) -> Option<f64>
 Window:: fn node_count(&self) -> usize
 Window:: fn page_transition(&mut self, show: bool, persisted: bool)
 Window:: fn parser(&self) -> Option<RefMut<'_, Parser>>
-Window:: fn parser_inserted(&mut self, list: Vec<(NodeId, NodeId, Option<NodeId>, Option<NodeId>)>)
+Window:: fn parser_inserted(&mut self, list: Vec<rsm_html::Insertion>)
 Window:: fn parser_script(&mut self, node: NodeId) -> crate::ScriptOutcome
 Window:: fn pending_scripts(&self) -> usize
 Window:: fn port_message(&mut self, port: u64, data: &[u8], ports: &[(u64, u64)])

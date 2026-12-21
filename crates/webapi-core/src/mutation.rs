@@ -110,51 +110,54 @@ fn queue(cx: &Cx, rt: &mut Runtime, target: NodeId, kind: Kind<'_>) -> Res<()> {
     Ok(())
 }
 
+/// Datos de un `MutationRecord`. Los envoltorios de los nodos se crean al leerlos;
+/// hasta que muere el registro, sus nodos quedan sujetos (`State::pins`).
+#[doc(hidden)] // interno de rsm-webapi
+pub struct RecData {
+    ty: &'static str,
+    target: NodeId,
+    added: Vec<NodeId>,
+    removed: Vec<NodeId>,
+    prev: Option<NodeId>,
+    next: Option<NodeId>,
+    attr: Option<(String, Option<String>)>,
+    old: Option<String>,
+}
+
+impl RecData {
+    /// Nodos que el registro mantiene vivos.
+    pub(crate) fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let ends = [Some(self.target), self.prev, self.next];
+        ends.into_iter().flatten().chain(self.added.iter().copied()).chain(self.removed.iter().copied())
+    }
+}
+
 fn make_record(cx: &Cx, rt: &mut Runtime, target: NodeId, kind: &Kind<'_>, want_old: bool) -> Res<Value> {
-    let c = cx.c().get("MutationRecord");
-    let rec = cx.new_obj(rt, c, ObjData::MutationRecord)?;
-    let t = cx.wrap(rt, target)?;
-    cx.slot_set(rt, rec, "target", t)?;
-    let (ty, added, removed, prev, next) = match kind {
-        Kind::ChildList { added, removed, prev, next } => ("childList", added.to_vec(), removed.to_vec(), *prev, *next),
+    let mut r = RecData { ty: "childList", target, added: Vec::new(), removed: Vec::new(), prev: None, next: None, attr: None, old: None };
+    match kind {
+        Kind::ChildList { added, removed, prev, next } => {
+            (r.added, r.removed, r.prev, r.next) = (added.to_vec(), removed.to_vec(), *prev, *next);
+        }
         Kind::Attributes { name, ns, old } => {
-            let n = rt.string(name)?;
-            cx.slot_set(rt, rec, "attributeName", n)?;
-            if let Some(ns) = ns {
-                let n = rt.string(&ns.as_str())?;
-                cx.slot_set(rt, rec, "attributeNamespace", n)?;
-            }
-            if want_old && let Some(o) = old {
-                let v = rt.string(o)?;
-                cx.slot_set(rt, rec, "oldValue", v)?;
-            }
-            ("attributes", Vec::new(), Vec::new(), None, None)
+            r.ty = "attributes";
+            r.attr = Some((name.to_string(), ns.as_ref().map(|n| n.as_str().to_string())));
+            r.old = old.filter(|_| want_old).map(str::to_string);
         }
         Kind::CharacterData { old } => {
-            if want_old {
-                let v = rt.string(old)?;
-                cx.slot_set(rt, rec, "oldValue", v)?;
-            }
-            ("characterData", Vec::new(), Vec::new(), None, None)
+            r.ty = "characterData";
+            r.old = want_old.then(|| old.to_string());
         }
-    };
-    let tv = rt.string(ty)?;
-    cx.slot_set(rt, rec, "type", tv)?;
-    let a = crate::collections::static_list(cx, rt, &added)?;
-    cx.slot_set(rt, rec, "addedNodes", a)?;
-    let r = crate::collections::static_list(cx, rt, &removed)?;
-    cx.slot_set(rt, rec, "removedNodes", r)?;
-    // Los nodos quitados deben seguir vivos mientras viva el registro.
-    for &n in &removed {
-        let w = cx.wrap(rt, n)?;
-        let keep = cx.slot_obj(rt, rec, "keep")?;
-        crate::bind::define(cx, rt, keep, &format!("{}", n.index()), w)?;
     }
-    let p = cx.wrap_opt(rt, prev)?;
-    cx.slot_set(rt, rec, "previousSibling", p)?;
-    let n = cx.wrap_opt(rt, next)?;
-    cx.slot_set(rt, rec, "nextSibling", n)?;
-    Ok(rec)
+    {
+        let mut s = cx.s.borrow_mut();
+        for n in r.nodes() {
+            *s.pins.entry(n).or_insert(0) += 1;
+        }
+    }
+    // Sin almacen privado: solo lo necesitan las listas, y se crea al leerlas.
+    let c = cx.c().get("MutationRecord");
+    let data = cx.s.borrow_mut().objs.insert(ObjData::MutationRecord(Box::new(r)));
+    Ok(rt.new_host_object(c, data))
 }
 
 fn observer_value(cx: &Cx, rt: &mut Runtime, obs: u64) -> Res<Option<Value>> {
@@ -184,18 +187,16 @@ fn observer_value(cx: &Cx, rt: &mut Runtime, obs: u64) -> Res<Option<Value>> {
 
 fn enqueue_record(cx: &Cx, rt: &mut Runtime, obs: u64, rec: Value) -> Res<()> {
     let Some(ov) = observer_value(cx, rt, obs)? else { return Ok(()) };
-    {
-        let mut s = cx.s.borrow_mut();
-        if let Some(ObjData::MutationObserver(o)) = s.objs.get_mut(obs) {
-            if o.pending >= MAX_PENDING_RECORDS {
-                return Ok(());
-            }
+    // `pending` es la longitud de la cola "q" (interna: el script no la ve hasta que se le entrega).
+    let len = match cx.s.borrow_mut().objs.get_mut(obs) {
+        Some(ObjData::MutationObserver(o)) if o.pending < MAX_PENDING_RECORDS => {
             o.pending += 1;
+            o.pending - 1
         }
-    }
+        _ => return Ok(()),
+    };
     let q = cx.slot_get(rt, ov, "q")?;
-    let len = crate::bind::get(cx, rt, q, "length")?.as_number().unwrap_or(0.0) as u32;
-    rt.define_property(q, &len.to_string(), rec, true).map_err(|e| cx.jerr(e))?;
+    rt.set_index(q, len as u32, rec).map_err(|e| cx.jerr(e))?;
     let need_root = !cx.page.borrow().mo.pending.iter().any(|x| x.0 == obs);
     if need_root {
         let r = rt.root(ov);
@@ -232,9 +233,14 @@ pub fn any_observer(cx: &Cx) -> bool {
 /// Nodos que inserto el parser: un registro `childList` por nodo, con los hermanos que tenia al
 /// insertarse. Se entregan en el siguiente punto de control de microtareas.
 #[doc(hidden)] // interno de rsm-webapi
-pub fn parser_inserted(cx: &Cx, rt: &mut Runtime, list: &[(NodeId, NodeId, Option<NodeId>, Option<NodeId>)]) -> Res<()> {
-    for &(parent, node, prev, next) in list {
-        queue_child_list(cx, rt, parent, &[node], &[], prev, next)?;
+pub fn parser_inserted(cx: &Cx, rt: &mut Runtime, list: Vec<rsm_html::Insertion>) -> Res<()> {
+    // Los nodos que quito el parser se liberan cuando ya nada los sujete (ni un registro).
+    cx.s.borrow_mut().pending_free.extend(list.iter().flat_map(|i| i.removed.iter().copied()));
+    for i in list {
+        match i.node {
+            Some(n) => queue_child_list(cx, rt, i.parent, &[n], &[], i.prev, i.next)?,
+            None => queue_child_list(cx, rt, i.parent, &i.added, &i.removed, i.prev, i.next)?,
+        }
     }
     Ok(())
 }
@@ -427,11 +433,33 @@ fn take_records(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     Ok(q)
 }
 
-fn rec_slot(name: &'static str, default_null: bool) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
-    move |cx, rt, call| {
-        let v = cx.slot_get(rt, call.this, name)?;
-        Ok(if v.is_undefined() && default_null { Value::NULL } else { v })
-    }
+/// Lee un campo del registro: `f` da un valor ya hecho o la lista de nodos.
+fn rec_get(cx: &Cx, rt: &mut Runtime, this: Value, f: impl Fn(&RecData) -> Field) -> HostResult {
+    let d = cx.obj_data(rt, this).unwrap_or(0);
+    let field = match cx.s.borrow().objs.get(d) {
+        Some(ObjData::MutationRecord(r)) => f(r),
+        _ => return Err(cx.type_error(rt, "Illegal invocation")),
+    };
+    Ok(match field {
+        Field::Str(Some(v)) => rt.string(&v)?,
+        Field::Str(None) => Value::NULL,
+        Field::Node(n) => cx.wrap_opt(rt, n)?,
+        Field::List(key, nodes) => {
+            let v = cx.slot_get(rt, this, key)?;
+            if v.is_object() {
+                return Ok(v);
+            }
+            let l = crate::collections::static_list(cx, rt, &nodes)?;
+            cx.slot_set(rt, this, key, l)?;
+            l
+        }
+    })
+}
+
+enum Field {
+    Str(Option<String>),
+    Node(Option<NodeId>),
+    List(&'static str, Vec<NodeId>),
 }
 
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
@@ -455,15 +483,15 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("takeRecords", 0, take_records)
         .obj(rt, reg);
     Cls::new(cx, "MutationRecord")
-        .getter("type", rec_slot("type", false))
-        .getter("target", rec_slot("target", true))
-        .getter("addedNodes", rec_slot("addedNodes", true))
-        .getter("removedNodes", rec_slot("removedNodes", true))
-        .getter("previousSibling", rec_slot("previousSibling", true))
-        .getter("nextSibling", rec_slot("nextSibling", true))
-        .getter("attributeName", rec_slot("attributeName", true))
-        .getter("attributeNamespace", rec_slot("attributeNamespace", true))
-        .getter("oldValue", rec_slot("oldValue", true))
+        .getter("type", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::Str(Some(r.ty.into()))))
+        .getter("target", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::Node(Some(r.target))))
+        .getter("addedNodes", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::List("addedNodes", r.added.clone())))
+        .getter("removedNodes", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::List("removedNodes", r.removed.clone())))
+        .getter("previousSibling", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::Node(r.prev)))
+        .getter("nextSibling", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::Node(r.next)))
+        .getter("attributeName", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::Str(r.attr.as_ref().map(|a| a.0.clone()))))
+        .getter("attributeNamespace", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::Str(r.attr.as_ref().and_then(|a| a.1.clone()))))
+        .getter("oldValue", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::Str(r.old.clone())))
         .obj(rt, reg);
     Ok(())
 }
