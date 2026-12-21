@@ -13,6 +13,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsm-arch"
+version = "0.1.0"
+
+[[package]]
 name = "rsm-av1"
 version = "0.1.0"
 
@@ -51,6 +55,7 @@ version = "0.1.0"
 name = "rsm-codecs"
 version = "0.1.0"
 dependencies = [
+ "rsm-arch",
  "rsm-media",
  "rsm-sys",
 ]

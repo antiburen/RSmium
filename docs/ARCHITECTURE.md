@@ -111,7 +111,8 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 ## Crates (each one only depends on the earlier ones listed)
 | Crate | Depends on | Role |
 |---|---|---|
-| sys | - | Win32: windows, TLS (Schannel), CNG, IPC, sandbox, Media Foundation, WASAPI; Direct3D 11 and DirectComposition (`docs/GPU.md`); safe SIMD (`simd`) |
+| sys | - | operating system calls (one of the `unsafe` crates): Win32 windows, TLS (Schannel), CNG, IPC, sandbox, Media Foundation, WASAPI; Direct3D 11 and DirectComposition (`docs/GPU.md`) |
+| arch | - | CPU instructions (one of the `unsafe` crates, no operating system): prefetch hints (`prefetch_read`) and safe SIMD (`simd`) |
 | codec | - | inflate, gzip, zlib, brotli, checksums, base64 |
 | url | - | URL Standard, origins, registrable domain |
 | encoding | - | Encoding Standard: encodings, BOM, prescan and detection |
@@ -137,7 +138,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | gfx | text | display list and rasterizer |
 | media | - | `HTMLMediaElement` state, formats, fragmented MP4, YUV to BGRA, compositing, shared memory |
 | layout | dom, css, text | box and fragment tree |
-| codecs | (sys in tests) | our own WebM decoders (Opus and VP9; VP8 and Vorbis in progress), only for the media process |
+| codecs | arch (sys in tests) | our own WebM decoders (Opus and VP9; VP8 and Vorbis in progress), only for the media process |
 | webapi-host | dom, css, webgl | web API contracts with the embedder: `Host` trait, 2D canvas (`CanvasBackend`, paths), WebGL (`WebGlBackend`) |
 | webapi-core | url, dom, html, css, js, idb, crypto, webapi-host | web API core: DOM, events, CSSOM, forms, network, 2D canvas, workers, global setup; calls the areas through hooks (`areas.rs`) |
 | webapi-webgl | dom, js, webgl, webapi-host, webapi-core | WebGL 1 and 2 for scripts |
@@ -162,6 +163,24 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | strings | - | user interface strings (no broker types); used by renderer, broker and application |
 | rsmium | all | application, user interface and process orchestration |
 | xtask | - | project tools (`cargo x`): checks, test levels and suite minimums |
+
+## Where `unsafe` lives
+`unsafe` is confined to a few small crates, one per reason (RULES, rule 3), so that each one can be audited on its
+own and the rest of the code is safe Rust by construction:
+
+| Crate | Reason | Notes |
+|---|---|---|
+| sys | operating system calls (FFI) | the only crate that knows the OS; a Linux port replaces its insides, not its API |
+| arch | CPU instructions: prefetch, SIMD, later PCLMUL CRC and similar | no OS and no FFI, so it builds unchanged on Linux; layer 0, any crate may use it |
+| jit-mem (future) | executable memory for a JIT | never writable and executable at the same time (W^X); created only when a JIT is approved (rule 11) |
+
+The list is `CRATES_UNSAFE` in `crates/xtask/src/comprobar.rs`. `cargo x comprobar` checks that `unsafe` and
+`allow(unsafe_code)` appear only under those folders, that the workspace lints say `unsafe_code = "forbid"`, and that
+every other crate inherits them (`[lints] workspace = true`). The allowed crates declare their own lints instead:
+`rsm-arch` adds `unsafe_op_in_unsafe_fn` and clippy's `undocumented_unsafe_blocks` and `missing_safety_doc` as errors.
+Each one exposes a small safe API, documents every block with `// SAFETY:`, has its own tests and gets a security
+review on every change. Unsafe code is never moved into a general-purpose crate "because it is convenient": a new
+reason is a new entry in the list, approved by the coordinator.
 
 ## Pipeline
 bytes -> html -> DOM -> css -> layout -> display list (gfx) -> pixels -> shared memory -> window

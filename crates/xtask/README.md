@@ -9,7 +9,8 @@ None. `#![forbid(unsafe_code)]`.
 ## Commands
 - `cargo x comprobar [--sin-formato] [--sin-clippy]` (check; the flags skip formatting and clippy):
   - formatting (the `pruebas/formato-pendiente.txt` list, files still pending formatting, only shrinks) and clippy with `-D warnings`;
-  - `unsafe` only in `crates/sys`; dependencies only by path (manifests and `Cargo.lock`);
+  - `unsafe` only in the crates listed in `CRATES_UNSAFE` (`src/comprobar.rs`: `crates/sys`, `crates/arch`; the workspace lints
+    must say `unsafe_code = "forbid"` and every other crate must inherit them); dependencies only by path (manifests and `Cargo.lock`);
   - layers and allowed dependencies, forbidden edges including indirect ones (`prohibido`), and line budgets
     per crate and per module (`pruebas/capas.txt`),
     with the largest crates and their growth since the previous measurement;

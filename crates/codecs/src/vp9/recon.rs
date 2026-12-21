@@ -3,7 +3,7 @@
 use super::frame::Plane;
 use super::tables as t;
 use crate::dsp::kernels::{PAIR_TAPS, add_const, add_residual8, conv_h_block, conv_h_block16, conv_v_block, conv_v_block16};
-use rsm_sys::simd::{Avx2, Ssse3};
+use rsm_arch::simd::{Avx2, Ssse3};
 
 pub const DC_PRED: u8 = 0;
 pub const V_PRED: u8 = 1;

@@ -36,7 +36,7 @@ const PAIRS_I8: [[i8; 16]; 4] = {
     }
     m
 };
-use rsm_sys::simd::{self, chunk, chunk_mut};
+use rsm_arch::simd::{self, chunk, chunk_mut};
 use std::arch::x86_64::*;
 
 /// Filtro horizontal.
@@ -124,7 +124,7 @@ const fn rows_needed(m: u8, h: usize) -> usize {
     if m & V != 0 { h + 7 } else { h }
 }
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// Bloques de 4 u 8 de ancho y `h` par hasta 16.
     pub fn mc_w8<const M: u8>(Avx2; src: &[u8], ss: usize, dst: &mut [u8], ds: usize, w: usize, h: usize, tx: &[[i8; 16]; 4], ty: &[[i8; 16]; 4]) -> bool {
         if !(w == 4 || w == 8) || h == 0 || !h.is_multiple_of(2) || h > 16 {
@@ -179,7 +179,7 @@ rsm_sys::simd_fn! {
     }
 }
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// Bloques de 16 de ancho y `h` par hasta 32.
     pub fn mc_w16<const M: u8>(Avx2; src: &[u8], ss: usize, dst: &mut [u8], ds: usize, h: usize, tx: &[[i8; 16]; 4], ty: &[[i8; 16]; 4]) -> bool {
         if h == 0 || !h.is_multiple_of(2) || h > 32 || (h - 1) * ds + 16 > dst.len() {
@@ -268,7 +268,7 @@ rsm_sys::simd_fn! {
     }
 }
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// Bloques de ancho multiplo de 32 (hasta 64) y `h` hasta 64, por tiras de 32 columnas.
     pub fn mc_w32<const M: u8>(Avx2; src: &[u8], ss: usize, dst: &mut [u8], ds: usize, w: usize, h: usize, tx: &[[i8; 16]; 4], ty: &[[i8; 16]; 4]) -> bool {
         if w == 0 || !w.is_multiple_of(32) || w > 64 || h == 0 || h > 64 {
@@ -345,7 +345,7 @@ macro_rules! load4 {
     }};
 }
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// Prediccion compuesta: `dst = (dst + src + 1) >> 1` en un bloque de `w` (4 a 64) por `h`;
     /// `src` va seguido, con paso `w`. Comprueba los tamanos antes de escribir nada.
     pub fn avg(Avx2; dst: &mut [u8], ds: usize, src: &[u8], w: usize, h: usize) -> bool {
@@ -377,7 +377,7 @@ mod tests {
     use super::*;
     use crate::dsp::kernels::PAIR_TAPS;
     use crate::vp9::tables::SUBPEL_FILTERS;
-    use rsm_sys::simd::Avx2;
+    use rsm_arch::simd::Avx2;
 
     fn filt(k: &[i32; 8], get: impl Fn(usize) -> u8) -> u8 {
         let s: i32 = (0..8).map(|i| k[i] * i32::from(get(i))).sum();

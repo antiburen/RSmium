@@ -1,6 +1,6 @@
 [package]
 name = "rsm-sys"
-description = "Unico crate con unsafe: FFI propia a Win32 tras APIs seguras"
+description = "Llamadas al sistema operativo: FFI propia a Win32 tras APIs seguras (uno de los crates con unsafe)"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

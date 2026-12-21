@@ -101,10 +101,10 @@ macro_rules! __simd_feature {
 ///
 /// ```
 /// #![forbid(unsafe_code)]
-/// use rsm_sys::simd::{self, Avx2};
+/// use rsm_arch::simd::{self, Avx2};
 /// use std::arch::x86_64::*;
 ///
-/// rsm_sys::simd_fn! {
+/// rsm_arch::simd_fn! {
 ///     /// Suma dos bloques de 16 valores.
 ///     pub fn sumar(Avx2; a: &[i16; 16], b: &[i16; 16], out: &mut [i16; 16]) {
 ///         let v = _mm256_add_epi16(simd::load256(a), simd::load256(b));
@@ -127,10 +127,10 @@ macro_rules! __simd_feature {
 ///
 /// ```compile_fail
 /// #![forbid(unsafe_code)]
-/// use rsm_sys::simd::Ssse3;
+/// use rsm_arch::simd::Ssse3;
 /// use std::arch::x86_64::*;
 ///
-/// rsm_sys::simd_fn! {
+/// rsm_arch::simd_fn! {
 ///     fn leer(Ssse3; a: &[u8; 16]) -> __m128i {
 ///         unsafe { _mm_loadu_si128(a.as_ptr().cast()) }
 ///     }
@@ -141,7 +141,7 @@ macro_rules! __simd_feature {
 /// Y un justificante no se fabrica sin comprobar la CPU:
 ///
 /// ```compile_fail
-/// let t = rsm_sys::simd::Avx2(());
+/// let t = rsm_arch::simd::Avx2(());
 /// ```
 #[macro_export]
 macro_rules! simd_fn {
@@ -173,7 +173,7 @@ macro_rules! __simd_fn_body {
             // SAFETY: la unica condicion para llamar a `inner`, que es una funcion segura con
             // `#[target_feature]`, es que la CPU tenga la caracteristica. El justificante del
             // primer argumento solo lo construye `detect()` tras comprobarla (su campo es
-            // privado de `rsm_sys::simd`). Los argumentos son variables ya evaluadas: dentro de
+            // privado de `rsm_arch::simd`). Los argumentos son variables ya evaluadas: dentro de
             // este bloque no hay codigo del usuario.
             // Sin `#[allow(unsafe_code)]`: el lint no se aplica a lo que expande una macro de otro
             // crate, y un `allow` chocaria con `#![forbid(unsafe_code)]` en quien la usa.

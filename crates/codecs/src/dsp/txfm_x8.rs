@@ -3,7 +3,7 @@
 //! carriles de 32 bits: con entradas conformes (8.7.2 limita los valores a 16 bits) ningun
 //! producto ni suma se sale de 32 bits y el resultado es identico.
 
-use rsm_sys::simd;
+use rsm_arch::simd;
 use std::arch::x86_64::*;
 
 /// `Round2(x, 14)` en carriles de 32 bits.
@@ -13,7 +13,7 @@ macro_rules! r14 {
     };
 }
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// DCT inversa de 8 puntos en 8 columnas.
     pub fn idct8_x8(Avx2; m: &mut [[i32; 8]; 8]) {
         let x: [__m256i; 8] = std::array::from_fn(|k| simd::load256(&m[k]));
@@ -54,7 +54,7 @@ rsm_sys::simd_fn! {
     }
 }
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// DCT inversa de 16 puntos en 8 columnas.
     pub fn idct16_x8(Avx2; m: &mut [[i32; 8]; 16]) {
         let x: [__m256i; 16] = std::array::from_fn(|k| simd::load256(&m[k]));
@@ -151,7 +151,7 @@ rsm_sys::simd_fn! {
     }
 }
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// DCT inversa de 32 puntos en 8 columnas.
     pub fn idct32_x8(Avx2; m: &mut [[i32; 8]; 32]) {
         let x: [__m256i; 32] = std::array::from_fn(|k| simd::load256(&m[k]));
@@ -384,7 +384,7 @@ rsm_sys::simd_fn! {
     }
 }
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// ADST inversa de 8 puntos en 8 columnas.
     pub fn iadst8_x8(Avx2; m: &mut [[i32; 8]; 8]) {
         let x: [__m256i; 8] = std::array::from_fn(|k| simd::load256(&m[k]));
@@ -435,7 +435,7 @@ rsm_sys::simd_fn! {
     }
 }
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// ADST inversa de 16 puntos en 8 columnas.
     pub fn iadst16_x8(Avx2; m: &mut [[i32; 8]; 16]) {
         let x: [__m256i; 16] = std::array::from_fn(|k| simd::load256(&m[k]));

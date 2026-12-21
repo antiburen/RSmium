@@ -6,7 +6,7 @@ use super::tables as t;
 use super::{Header, Persist, SEG_LVL_ALT_L};
 use crate::dsp::kernels::{loop_filter_cols, loop_filter_lanes, loop_filter_rows};
 use crate::dsp::lf16::{Half, lf_cols_strip, lf_cols16, lf_rows16};
-use rsm_sys::simd::{Avx2, Ssse3};
+use rsm_arch::simd::{Avx2, Ssse3};
 
 const MAX_LOOP_FILTER: i32 = 63;
 const BLOCK_16X16: u8 = 6;

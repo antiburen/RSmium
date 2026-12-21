@@ -1,0 +1,18 @@
+[package]
+name = "rsm-arch"
+description = "Instrucciones de la CPU tras APIs seguras (precarga y SIMD); uno de los crates con unsafe, sin el sistema operativo"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+# unsafe_code se permite aqui (lista de `cargo x comprobar`); el resto de lints del workspace se repite.
+[lints.rust]
+unused_must_use = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "deny"

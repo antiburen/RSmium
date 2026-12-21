@@ -1,4 +1,4 @@
-//! Nucleos SIMD de VP9 sobre `rsm_sys::simd` (sin `unsafe`). Cada uno da exactamente el mismo
+//! Nucleos SIMD de VP9 sobre `rsm_arch::simd` (sin `unsafe`). Cada uno da exactamente el mismo
 //! resultado que su version escalar de `vp9/recon.rs` y `vp9/lf.rs`.
 //!
 //! Filtro de 8 tomas con `pmaddubsw`: las tomas de las fases distintas de cero caben en `i8`
@@ -11,7 +11,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use crate::vp9::tables::SUBPEL_FILTERS;
-use rsm_sys::simd::{self, chunk, chunk_mut};
+use rsm_arch::simd::{self, chunk, chunk_mut};
 use std::arch::x86_64::*;
 
 /// Mascaras de `pshufb` que forman los pares `(s[c + k], s[c + k + 1])` para `c` de 0 a 7.
@@ -95,7 +95,7 @@ macro_rules! store_tail {
     }};
 }
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// Filtro horizontal de un bloque: `dst[r][c] = filtro(src[r][c..c + 8])` para `c < w` y
     /// `r < h`. Devuelve cuantas filas ha hecho enteras (el resto queda para el escalar).
     pub fn conv_h_block(Ssse3; src: &[u8], sstride: usize, dst: &mut [u8], dstride: usize, w: usize, h: usize, taps: &[[i8; 16]; 4]) -> usize {
@@ -121,7 +121,7 @@ rsm_sys::simd_fn! {
     }
 }
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// Filtro vertical de un bloque: `dst[r][c] = filtro(src[r][c], src[r + 1][c], ...)`. Por
     /// columnas de 8, con las 8 filas de la ventana ya cargadas. Devuelve `true` si lo ha hecho
     /// todo; si no, no ha escrito nada que el escalar no vaya a repetir igual.
@@ -164,7 +164,7 @@ macro_rules! finish256 {
     }};
 }
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// Como [`conv_h_block`] con AVX2, de 16 en 16 muestras; `w` multiplo de 16.
     pub fn conv_h_block16(Avx2; src: &[u8], sstride: usize, dst: &mut [u8], dstride: usize, w: usize, h: usize, taps: &[[i8; 16]; 4]) -> usize {
         let t = |i: usize| _mm256_broadcastsi128_si256(simd::load128(&taps[i]));
@@ -189,7 +189,7 @@ rsm_sys::simd_fn! {
     }
 }
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// Como [`conv_v_block`] con AVX2, de 16 en 16 columnas; `w` multiplo de 16.
     pub fn conv_v_block16(Avx2; src: &[u8], sstride: usize, dst: &mut [u8], dstride: usize, w: usize, h: usize, taps: &[[i8; 16]; 4]) -> bool {
         let t = |i: usize| _mm256_broadcastsi128_si256(simd::load128(&taps[i]));
@@ -319,7 +319,7 @@ macro_rules! transpose8 {
     }};
 }
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// Filtro de bucle de 8 carriles (8.8.5), igual que `lf::filter_lanes`: `v[k]` son las 8
     /// muestras de la posicion `k` (la 8 es q0). `size` 0, 1 o 2; umbrales del tramo.
     pub fn loop_filter_lanes(Ssse3; v: &mut [[i16; 8]; 16], size: usize, limit: i16, blimit: i16, thresh: i16) {
@@ -335,7 +335,7 @@ rsm_sys::simd_fn! {
     }
 }
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// Borde horizontal de 8 muestras: q0 empieza en `data[q0]` y las filas van de `stride` en
     /// `stride`. Devuelve `false` (sin tocar nada) si las filas necesarias no caben.
     pub fn loop_filter_rows(Ssse3; data: &mut [u8], q0: usize, stride: usize, size: usize, limit: i16, blimit: i16, thresh: i16) -> bool {
@@ -360,7 +360,7 @@ rsm_sys::simd_fn! {
     }
 }
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// Borde vertical de 8 filas: q0 de la primera fila en `data[q0]`. Lee y escribe las 16
     /// muestras de cada fila alrededor del borde; `false` si no caben.
     pub fn loop_filter_cols(Ssse3; data: &mut [u8], q0: usize, stride: usize, size: usize, limit: i16, blimit: i16, thresh: i16) -> bool {
@@ -400,7 +400,7 @@ rsm_sys::simd_fn! {
     }
 }
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// Suma `v` a un bloque de `n` x `n` (4 a 32) y satura a 0..=255: la transformada de un solo
     /// coeficiente DC. Comprueba el tamano antes de escribir nada.
     pub fn add_const(Avx2; dst: &mut [u8], stride: usize, n: usize, v: i32) -> bool {
@@ -434,7 +434,7 @@ rsm_sys::simd_fn! {
     }
 }
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// Suma a 8 columnas de `rows.len()` filas el residuo `Round2(rows[k], shift)` (`shift` de 1
     /// a 31) y satura a 0..=255. Comprueba el tamano antes de escribir nada.
     pub fn add_residual8(Avx2; dst: &mut [u8], stride: usize, rows: &[[i32; 8]], shift: u32) -> bool {
@@ -458,7 +458,7 @@ rsm_sys::simd_fn! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsm_sys::simd::Ssse3;
+    use rsm_arch::simd::Ssse3;
 
     /// Los margenes de la cabecera, comprobados sobre la tabla entera.
     #[test]
@@ -499,7 +499,7 @@ mod tests {
                 let s: i32 = (0..8).map(|i| k[i] * i32::from(get(i))).sum();
                 ((s + 64) >> 7).clamp(0, 255) as u8
             };
-            if let Some(a) = rsm_sys::simd::Avx2::detect() {
+            if let Some(a) = rsm_arch::simd::Avx2::detect() {
                 let mut d1 = [0u8; 32 * 4];
                 let mut d2 = [0u8; 32 * 4];
                 assert_eq!(conv_h_block16(a, &src[n..], 64, &mut d1, 32, 32, 4, &taps), 4);
@@ -529,7 +529,7 @@ mod tests {
 
     #[test]
     fn add_kernels_same_as_scalar() {
-        let Some(a) = rsm_sys::simd::Avx2::detect() else { return };
+        let Some(a) = rsm_arch::simd::Avx2::detect() else { return };
         let base: Vec<u8> = (0..40 * 33).map(|i| (i * 29 + i / 40 * 3) as u8).collect();
         for n in [4usize, 8, 16, 32] {
             for v in [-300, -256, -255, -17, -1, 0, 1, 5, 200, 255, 256, 1000, i32::MIN, i32::MAX] {

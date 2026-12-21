@@ -11,8 +11,20 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Instant;
 
-/// Unico crate con `unsafe` (RULES, regla 3).
-const CRATE_UNSAFE: &str = "crates/sys/";
+/// Crates que pueden usar `unsafe` (RULES, regla 3), uno por motivo y cada uno con una API segura pequena,
+/// `// SAFETY:` en cada bloque, sus pruebas y revision de seguridad en cada cambio. Todos los demas heredan
+/// `unsafe_code = "forbid"` de los lints del workspace. Anadir uno es cambiar esta lista, la regla 3 y la ficha
+/// del crate, y lo decide el coordinador; previsto: `("crates/jit-mem/", "memoria ejecutable del JIT")`.
+pub const CRATES_UNSAFE: &[(&str, &str)] = &[("crates/sys/", "llamadas al sistema operativo"), ("crates/arch/", "instrucciones de la CPU (precarga, SIMD)")];
+
+/// Si `rel` (ruta relativa a la raiz, con `/`) es de un crate de [`CRATES_UNSAFE`].
+pub fn admite_unsafe(rel: &str) -> bool {
+    CRATES_UNSAFE.iter().any(|(dir, _)| rel.starts_with(dir))
+}
+
+fn lista_unsafe() -> String {
+    CRATES_UNSAFE.iter().map(|(d, _)| d.trim_end_matches('/')).collect::<Vec<_>>().join(", ")
+}
 
 /// Lineas a partir de las que un archivo merece partirse (aviso).
 pub const LINEAS_MAXIMAS: usize = 2000;
@@ -173,14 +185,24 @@ pub fn comprobar_archivo(rel: &str, bytes: &[u8], vetadas: &[String]) -> Vec<Pro
     }
     if ext == "rs" {
         let codigo = rust::solo_codigo(&texto);
-        if !rel.starts_with(CRATE_UNSAFE) {
+        if !admite_unsafe(rel) {
             for p in rust::palabras(&codigo, "unsafe") {
-                out.push(error(rel, rust::linea_de(&codigo, p), "unsafe", "`unsafe` fuera de crates/sys (RULES, regla 3)".into()));
+                out.push(error(
+                    rel,
+                    rust::linea_de(&codigo, p),
+                    "unsafe",
+                    format!("`unsafe` fuera de los crates permitidos ({}; RULES, regla 3)", lista_unsafe()),
+                ));
             }
             for p in rust::palabras(&codigo, "unsafe_code") {
                 let linea = codigo[..p].rsplit('\n').next().unwrap_or("").to_string() + codigo[p..].split('\n').next().unwrap_or("");
                 if linea.contains("allow(") || linea.contains("expect(") || linea.contains("warn(") {
-                    out.push(error(rel, rust::linea_de(&codigo, p), "unsafe", "se permite `unsafe_code` fuera de crates/sys".into()));
+                    out.push(error(
+                        rel,
+                        rust::linea_de(&codigo, p),
+                        "unsafe",
+                        format!("se permite `unsafe_code` fuera de los crates permitidos ({})", lista_unsafe()),
+                    ));
                 }
             }
         }
@@ -214,8 +236,13 @@ pub fn comprobar_manifiesto(rel: &str, texto: &str) -> Vec<Problema> {
     }
     let es_paquete = e.iter().any(|x| x.tabla == ["package"]);
     let lints_ws = e.iter().any(|x| x.tabla == ["lints"] && x.clave == ["workspace"] && x.valor == Valor::Bool(true));
-    if es_paquete && !lints_ws && !rel.starts_with(CRATE_UNSAFE) {
+    if es_paquete && !lints_ws && !admite_unsafe(rel) {
         out.push(error(rel, 1, "lints", "falta `[lints] workspace = true` (los lints del workspace prohiben `unsafe`)".into()));
+    }
+    let es_workspace = e.iter().any(|x| x.tabla == ["workspace"]);
+    let prohibe = e.iter().any(|x| x.tabla == ["workspace", "lints", "rust"] && x.clave == ["unsafe_code"] && x.valor == Valor::Cadena("forbid".into()));
+    if rel == "Cargo.toml" && es_workspace && !prohibe {
+        out.push(error(rel, 1, "lints", "los lints del workspace han de tener `unsafe_code = \"forbid\"` (RULES, regla 3)".into()));
     }
     out
 }
@@ -495,6 +522,46 @@ mod pruebas {
     }
 
     #[test]
+    fn unsafe_solo_en_la_lista() {
+        let u = b"unsafe { f() }\n#![allow(unsafe_code)]\n";
+        for rel in ["crates/sys/src/a.rs", "crates/arch/src/a.rs", "crates/arch/tests/b.rs"] {
+            assert!(comprobar_archivo(rel, u, &v()).is_empty(), "{rel}");
+        }
+        // Ni prefijos parecidos, ni el crate del JIT antes de que se anada a la lista, ni fuera de crates/.
+        for rel in ["crates/system/src/a.rs", "crates/arch2/src/a.rs", "crates/jit-mem/src/a.rs", "crates/codecs/src/arch/a.rs", "tools/a.rs", "sys/a.rs"] {
+            let p = comprobar_archivo(rel, u, &v());
+            assert_eq!(p.iter().map(|p| (p.regla, p.linea)).collect::<Vec<_>>(), [("unsafe", 1), ("unsafe", 2)], "{rel}");
+            assert!(p[0].mensaje.contains("crates/sys, crates/arch"), "{}", p[0].mensaje);
+        }
+        for (dir, motivo) in CRATES_UNSAFE {
+            assert!(dir.starts_with("crates/") && dir.ends_with('/') && !motivo.is_empty(), "{dir}");
+        }
+    }
+
+    #[test]
+    fn repositorio_sin_unsafe_fuera_de_la_lista() {
+        // Cada crate de la lista existe, no hereda los lints del workspace (que prohiben `unsafe`) y es el unico
+        // sitio del repositorio con `unsafe`; el workspace lo prohibe con `forbid`.
+        let raiz = proceso::raiz();
+        for (dir, _) in CRATES_UNSAFE {
+            let m = std::fs::read_to_string(raiz.join(dir).join("Cargo.toml")).expect(dir);
+            assert!(!toml::leer(&m).iter().any(|x| x.tabla == ["lints"] && x.clave == ["workspace"]), "{dir}");
+        }
+        let ws = std::fs::read_to_string(raiz.join("Cargo.toml")).unwrap();
+        assert!(comprobar_manifiesto("Cargo.toml", &ws).is_empty());
+        let lista = archivos::recorrer(&raiz);
+        let vet = palabras_vetadas();
+        let fuera: Vec<Problema> = archivos::en_paralelo(&lista, |e| comprobar_archivo(&e.rel, &std::fs::read(&e.ruta).unwrap_or_default(), &vet))
+            .into_iter()
+            .flatten()
+            .filter(|p| p.regla == "unsafe")
+            .collect();
+        assert!(fuera.is_empty(), "{fuera:#?}");
+        let con_unsafe = lista.iter().filter(|e| e.rel.ends_with(".rs") && admite_unsafe(&e.rel)).count();
+        assert!(con_unsafe > 0);
+    }
+
+    #[test]
     fn tamano_y_generados() {
         let grande = "x\n".repeat(LINEAS_MAXIMAS + 1);
         let p = comprobar_archivo("crates/x/src/a.rs", grande.as_bytes(), &v());
@@ -532,6 +599,13 @@ mod pruebas {
         assert_eq!(reglas, [("dependencias", 4), ("dependencias", 5), ("dependencias", 7), ("dependencias", 9), ("lints", 1)]);
         // El crate de unsafe tiene sus propios lints.
         assert!(comprobar_manifiesto("crates/sys/Cargo.toml", "[package]\nname = \"rsm-sys\"\n").is_empty());
+        assert!(comprobar_manifiesto("crates/arch/Cargo.toml", "[package]\nname = \"rsm-arch\"\n").is_empty());
+        assert_eq!(comprobar_manifiesto("crates/jit-mem/Cargo.toml", "[package]\nname = \"rsm-jit-mem\"\n")[0].regla, "lints");
+        // El workspace prohibe `unsafe` con `forbid` (un `deny` se podria levantar con `allow`).
+        let ws = |v: &str| format!("[workspace]\nmembers = [\"crates/*\"]\n[workspace.lints.rust]\nunsafe_code = \"{v}\"\n");
+        assert!(comprobar_manifiesto("Cargo.toml", &ws("forbid")).is_empty());
+        assert_eq!(comprobar_manifiesto("Cargo.toml", &ws("deny"))[0].regla, "lints");
+        assert_eq!(comprobar_manifiesto("Cargo.toml", "[workspace]\nmembers = []\n")[0].regla, "lints");
         let lock = "[[package]]\nname = \"a\"\n[[package]]\nname = \"serde\"\nsource = \"registry+https://example.test\"\nchecksum = \"00\"\n";
         assert_eq!(comprobar_lock(lock).len(), 2);
     }

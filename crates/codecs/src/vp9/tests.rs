@@ -284,7 +284,7 @@ fn bench_inter_kernel() {
 fn simd_transforms_match_scalar() {
     use super::txfm;
     use crate::dsp::txfm_x8;
-    let Some(a) = rsm_sys::simd::Avx2::detect() else { return };
+    let Some(a) = rsm_arch::simd::Avx2::detect() else { return };
     let mut rng = Rng(0xDEAD_BEEF);
     let mut val = || ((rng.next() % 4096) as i32 - 2048) * if rng.next().is_multiple_of(8) { 8 } else { 1 };
     macro_rules! check {

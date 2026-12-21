@@ -19,8 +19,17 @@ Chromium is a reference for architecture and behavior, never a dependency.
    The VP9 tables come from its specification document (each one names its section).
 2. **No home-grown cryptography.** TLS, hashes and randomness go through Schannel/CNG (`rsm-sys`).
    Certificate validation is never disabled or made optional.
-3. **`unsafe` only in `rsm-sys`**, behind a safe API and with a `// SAFETY:` comment.
-   SIMD only through `rsm_sys::simd`: a witness token that exists after the CPU has been detected, `simd_fn!` to declare
+3. **`unsafe` only in a few isolated crates, one per reason**, listed in `CRATES_UNSAFE` (`crates/xtask/src/comprobar.rs`):
+   - `rsm-sys`: operating system calls (FFI), and nothing else.
+   - `rsm-arch`: CPU instructions (prefetch, SIMD, and later things such as PCLMUL CRC). It never touches the operating
+     system, so it works the same on Windows and Linux.
+   - `rsm-jit-mem` (future, not created yet): executable memory for the JIT, never writable and executable at the same time.
+
+   Every other crate inherits `unsafe_code = "forbid"` from the workspace lints, and `cargo x comprobar` rejects
+   `unsafe` (and any `allow(unsafe_code)`) outside the list. Each allowed crate keeps a small safe API (no caller can cause
+   undefined behavior with valid Rust arguments), a `// SAFETY:` comment on every block, its own tests, and a security
+   review on every change. Adding a crate to the list, or a new reason to an existing one, is a coordinator decision.
+   SIMD only through `rsm_arch::simd`: a witness token that exists after the CPU has been detected, `simd_fn!` to declare
    the accelerated function (body in safe code), and loads and stores from references. No other route to intrinsics.
 4. **All web input is hostile.** No panics, no unbounded recursion, no memory allocations
    dictated by a size declared in the input. Explicit limits in constants.

@@ -11,6 +11,7 @@ license = "GPL-3.0-only"
 # Regla del proyecto: aqui solo puede haber dependencias `path` internas.
 [workspace.dependencies]
 rsm-sys = { path = "crates/sys" }
+rsm-arch = { path = "crates/arch" }
 rsm-strings = { path = "crates/strings" }
 rsm-mediaproc = { path = "crates/mediaproc" }
 rsm-gpuproc = { path = "crates/gpuproc" }
@@ -62,7 +63,8 @@ rsm-cache-wire = { path = "crates/cache-wire" }
 rsm-cache = { path = "crates/cache" }
 
 [workspace.lints.rust]
-unsafe_code = "deny"
+# Solo los crates de la lista de `cargo x comprobar` (RULES, regla 3) tienen sus propios lints sin esto.
+unsafe_code = "forbid"
 unused_must_use = "deny"
 
 [profile.dev]

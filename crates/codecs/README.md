@@ -4,7 +4,7 @@ In-house WebM decoders: Opus (with multistream) and VP9 profile 0, 8-bit; VP8 an
 Only the media process will use them; the renderer does not link them. Study and plan in `docs/WEBM.md`.
 
 ## Allowed dependencies
-`rsm-sys`, only for the safe SIMD layer (`rsm_sys::simd`). In tests and examples, also `rsm-media` (WebM
+`rsm-arch`, only for the safe SIMD layer (`rsm_arch::simd`). In tests and examples, also `rsm-media` (WebM
 demuxer) and, from `rsm-sys`, MD5 via CNG and the process CPU time.
 
 ## Public interface
