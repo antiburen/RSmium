@@ -77,6 +77,73 @@ pub fn lista() -> String {
     CRATES_UNSAFE.iter().map(|c| c.dir).collect::<Vec<_>>().join(", ")
 }
 
+/// Un crate que puede tener script de compilacion (`build.rs`).
+#[derive(Debug)]
+pub struct ScriptPermitido {
+    /// Carpeta del paquete, relativa a la raiz y sin barra final.
+    pub dir: &'static str,
+    pub motivo: &'static str,
+    /// Las cadenas del script con directivas de Cargo (`cargo:...`) admitidas, tal cual estan escritas en el codigo
+    /// (con sus escapes). Cualquier otra cadena con `cargo:` o `rustc-` es error.
+    pub directivas: &'static [&'static str],
+}
+
+/// Crates con script de compilacion. Un script corre en la maquina de quien compila y sus directivas cambian el
+/// enlazado y la compilacion sin pasar por los lints (`rustc-link-arg`, `rustc-flags`, `rustc-cfg`, `rustc-env`):
+/// cada uno se justifica aqui, con exactamente las directivas que emite, y lo decide el coordinador.
+pub const SCRIPTS_DE_COMPILACION: &[ScriptPermitido] = &[ScriptPermitido {
+    dir: "crates/browser",
+    motivo: "incrustar el manifiesto de Windows en el ejecutable",
+    directivas: &[
+        "cargo:rerun-if-changed=rsmium.manifest",
+        "cargo:rustc-link-arg-bins=/MANIFEST:EMBED",
+        "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}\\\\rsmium.manifest",
+    ],
+}];
+
+/// Contenido (tal cual esta escrito) y posicion de cada literal de cadena de `texto`; `codigo` es el de
+/// [`rust::solo_codigo`], donde el interior de las cadenas ya son espacios.
+fn cadenas<'a>(texto: &'a str, codigo: &str) -> Vec<(usize, &'a str)> {
+    let b = codigo.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'"' {
+            let Some(fin) = b[i + 1..].iter().position(|&c| c == b'"').map(|f| i + 1 + f) else { break };
+            out.push((i, texto.get(i + 1..fin).unwrap_or("")));
+            i = fin + 1;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Reglas del script de compilacion: solo en los crates de [`SCRIPTS_DE_COMPILACION`] y solo con sus directivas.
+pub fn comprobar_script(rel: &str, texto: &str, codigo: &str, paquetes: &BTreeSet<String>) -> Vec<Problema> {
+    let mut out = Vec::new();
+    let Some(dir) = paquete_de(rel, paquetes) else { return out };
+    if rel != format!("{dir}/build.rs") {
+        return out;
+    }
+    let Some(s) = SCRIPTS_DE_COMPILACION.iter().find(|s| s.dir == dir) else {
+        out.push(error(rel, 1, "build", format!("script de compilacion en {dir}, que no esta en SCRIPTS_DE_COMPILACION")));
+        return out;
+    };
+    for (p, c) in cadenas(texto, codigo) {
+        if (c.contains("cargo:") || c.contains("rustc-")) && !s.directivas.contains(&c) {
+            out.push(error(rel, rust::linea_de(codigo, p), "build", format!("directiva no admitida en {} (`{c}`): {}", s.dir, s.motivo)));
+        }
+    }
+    // Las directivas armadas a trozos no se podrian comparar.
+    for m in ["concat", "include_str", "include_bytes", "include"] {
+        for p in rust::palabras(codigo, m) {
+            out.push(error(rel, rust::linea_de(codigo, p), "build", format!("`{m}!` en un script de compilacion")));
+        }
+    }
+    out
+}
+
 /// Carpetas de los paquetes (`Cargo.toml` con `[package]`) entre los archivos del repositorio.
 pub fn paquetes(lista: &[Entrada]) -> BTreeSet<String> {
     lista
@@ -270,6 +337,15 @@ pub fn comprobar_manifiesto(rel: &str, e: &[toml::Entrada]) -> Vec<Problema> {
         let objetivo = k.first().is_some_and(|t| matches!(t.as_str(), "lib" | "bin" | "test" | "example" | "bench"));
         if de_la_lista && ((objetivo && k.last().is_some_and(|x| x == "path")) || k == ["package", "build"]) {
             out.push(error(rel, linea, "unsafe", format!("{dir} no puede fijar rutas de codigo ni `build`: lo de fuera de su carpeta no se revisa")));
+        }
+    }
+    // El script de compilacion solo puede ser el `build.rs` por defecto (lo revisa `comprobar_script`); `build = false`
+    // lo apaga y se admite.
+    for x in e {
+        let build = (x.tabla == ["package"] && x.clave == ["build"]) || (x.tabla.is_empty() && x.clave == ["package", "build"]);
+        let en_linea = x.tabla.is_empty() && x.clave == ["package"] && matches!(&x.valor, Valor::Tabla(t) if t.iter().any(|(k, _)| k == &["build"]));
+        if (build && x.valor != Valor::Bool(false)) || en_linea {
+            out.push(error(rel, x.linea, "build", "`build =` en el manifiesto: el script solo puede ser el `build.rs` por defecto".into()));
         }
     }
     let lints_ws = e.iter().any(|x| x.tabla == ["lints"] && x.clave == ["workspace"] && x.valor == Valor::Bool(true));
@@ -471,7 +547,53 @@ mod pruebas {
         assert!(rs("crates/sys/src/a.rs", "#[link(name = \"k\")]\nunsafe extern \"system\" { fn f(); }", &p).is_empty());
         // Un crate de la lista no fija rutas de codigo ni script de compilacion.
         let e = toml::leer("[package]\nname = \"rsm-arch\"\nbuild = \"b.rs\"\n[lib]\npath = \"../codecs/target-x/lib.rs\"\n");
-        assert_eq!(comprobar_manifiesto("crates/arch/Cargo.toml", &e).len(), 2);
+        assert_eq!(comprobar_manifiesto("crates/arch/Cargo.toml", &e).iter().filter(|p| p.regla == "unsafe").count(), 2);
+    }
+
+    fn script(rel: &str, src: &str, p: &BTreeSet<String>) -> Vec<(&'static str, usize)> {
+        let c = rust::solo_codigo(src);
+        comprobar_script(rel, src, &c, p).iter().map(|p| (p.regla, p.linea)).collect()
+    }
+
+    #[test]
+    fn scripts_de_compilacion() {
+        let p = paq(&["crates/browser", "crates/x", "crates/sys"]);
+        // El de browser tal cual esta hoy.
+        let hoy = std::fs::read_to_string(crate::proceso::raiz().join("crates/browser/build.rs")).unwrap();
+        assert!(script("crates/browser/build.rs", &hoy, &p).is_empty(), "{:?}", script("crates/browser/build.rs", &hoy, &p));
+        // Cualquier otro crate con script, aunque no emita nada.
+        assert_eq!(script("crates/x/build.rs", "fn main() {}", &p), [("build", 1)]);
+        assert_eq!(script("crates/sys/build.rs", "fn main() {}", &p), [("build", 1)]);
+        // Un `build.rs` que no esta en la raiz del paquete es un modulo cualquiera.
+        assert!(script("crates/x/src/build.rs", "fn main() {}", &p).is_empty());
+        // En browser, solo sus directivas exactas.
+        for d in [
+            "cargo:rustc-link-arg=/ENTRY:x",
+            "cargo:rustc-link-arg-bins=/MANIFEST:EMBED /FORCE",
+            "cargo:rustc-flags=-l foo",
+            "cargo:rustc-cfg=feature=\\\"x\\\"",
+            "cargo::rustc-env=RUSTC_BOOTSTRAP=1",
+            "cargo:rustc-link-lib=evil",
+            "rustc-cfg=x",
+        ] {
+            let src = format!("fn main() {{\n    println!(\"cargo:rerun-if-changed=rsmium.manifest\");\n    println!(\"{d}\");\n}}\n");
+            assert_eq!(script("crates/browser/build.rs", &src, &p), [("build", 3)], "{d}");
+        }
+        let raw = "fn main() { println!(r#\"cargo:rustc-cfg=x\"#); }";
+        assert_eq!(script("crates/browser/build.rs", raw, &p), [("build", 1)]);
+        // Directivas armadas a trozos.
+        let trozos = "fn main() { println!(concat!(\"car\", \"go:rus\", \"tc-cfg=x\")); }";
+        assert_eq!(script("crates/browser/build.rs", trozos, &p), [("build", 1)]);
+        // `build =` en el manifiesto, salvo `false`.
+        let m = |s: &str| comprobar_manifiesto("crates/x/Cargo.toml", &toml::leer(&format!("[package]\nname = \"x\"\n{s}\n[lints]\nworkspace = true\n")));
+        assert_eq!(m("build = \"otro.rs\"").iter().map(|p| (p.regla, p.linea)).collect::<Vec<_>>(), [("build", 3)]);
+        assert_eq!(m("build = true").len(), 1);
+        assert!(m("build = false").is_empty());
+        let e = toml::leer("package = { name = \"x\", build = \"b.rs\" }\n[lints]\nworkspace = true\n");
+        assert_eq!(comprobar_manifiesto("crates/x/Cargo.toml", &e).iter().filter(|p| p.regla == "build").count(), 1);
+        for s in SCRIPTS_DE_COMPILACION {
+            assert!(s.dir.starts_with("crates/") && !s.motivo.is_empty() && !s.directivas.is_empty());
+        }
     }
 
     #[test]

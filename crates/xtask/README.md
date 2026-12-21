@@ -10,7 +10,8 @@ None. `#![forbid(unsafe_code)]`.
 - `cargo x comprobar [--sin-formato] [--sin-clippy]` (check; the flags skip formatting and clippy):
   - formatting (the `pruebas/formato-pendiente.txt` list, files still pending formatting, only shrinks) and clippy with `-D warnings`;
   - `unsafe` only in the crates listed in `CRATES_UNSAFE` (`src/confinamiento.rs`: `crates/sys`, `crates/arch`; the workspace lints
-    must say `unsafe_code = "forbid"` and every other crate must inherit them; per-crate banned constructs; no proc-macros;
+    must say `unsafe_code = "forbid"` and every other crate must inherit them; per-crate banned constructs; no proc-macros; `build.rs` only in the crates of `SCRIPTS_DE_COMPILACION` and only with
+    their listed Cargo directives;
     `.cargo/config.toml` only with aliases; every package Cargo can build is a reviewed member, also according to
     `Cargo.lock`); dependencies only by path (manifests and `Cargo.lock`);
   - layers and allowed dependencies, forbidden edges including indirect ones (`prohibido`), and line budgets

@@ -186,6 +186,9 @@ The list is `CRATES_UNSAFE` in `crates/xtask/src/confinamiento.rs`. `cargo x com
   (Cargo would build it even inside `target-*` or an ignored folder), no `[package]` outside the members, no member in
   a folder that is not reviewed, no local package in `Cargo.lock` missing from the graph, and no procedural macros
   (`proc-macro = true`): their expansions carry `unsafe` that the lint does not see.
+- build scripts: only the crates in `SCRIPTS_DE_COMPILACION` (same file; today `crates/browser`, to embed the Windows
+  manifest) may have a `build.rs`, and only with the Cargo directives listed for them (`rustc-link-arg`, `rustc-flags`,
+  `rustc-cfg` and `rustc-env` change linking and compilation without going through the lints); no `build =` key.
 
 The allowed crates declare their own lints instead:
 `rsm-arch` adds `unsafe_op_in_unsafe_fn` and clippy's `undocumented_unsafe_blocks` and `missing_safety_doc` as errors.

@@ -172,6 +172,7 @@ pub fn comprobar_archivo(rel: &str, bytes: &[u8], vetadas: &[String], paquetes: 
     if ext == "rs" {
         let codigo = rust::solo_codigo(&texto);
         out.extend(confinamiento::comprobar_rs(rel, &texto, &codigo, paquetes));
+        out.extend(confinamiento::comprobar_script(rel, &texto, &codigo, paquetes));
         if codigo.contains("wire_enum!") || codigo.contains("wire_unit_enum!") {
             for (l, m) in protocolo::comprobar(&texto) {
                 out.push(error(rel, l, "protocolo", m));
