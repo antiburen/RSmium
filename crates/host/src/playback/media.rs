@@ -136,6 +136,9 @@ pub(crate) struct Player {
     gpu_active: AtomicBool,
     /// Y no tiene otra via (HEVC): no se pasa a software al dejar de componerse por GPU.
     gpu_only: AtomicBool,
+    /// Se rechazo abrir su HEVC por no haber proceso de GPU que lo decodifique: al haberlo, se
+    /// le avisa ([`Inner::wake_hevc`]) para que lo reintente.
+    hevc_waiting: AtomicBool,
     /// Desde cuando esta en la GPU sin componerse alli.
     gpu_unwanted: Mutex<Option<Instant>>,
     /// Ultimo cambio pedido entre GPU y software (para no alternar sin parar).
@@ -533,10 +536,15 @@ impl Inner {
         };
         // HEVC no tiene otra via: se decodifica aunque ahora mismo no se componga por GPU.
         let hevc = codec == rsm_protocol::gpu::VIDEO_CODEC_HEVC;
+        // Antes de mirar si hay GPU: si aparece justo despues, `wake_hevc` ya lo ve esperando.
+        if hevc && p.gpu_ok {
+            p.hevc_waiting.store(true, Ordering::Release);
+        }
         let Some(gpu) = self.gpu().filter(|g| p.gpu_ok && if hevc { g.dxva_hevc() } else { self.gpu_compositing.load(Ordering::Acquire) && g.dxva_h264() })
         else {
             return tell(p, ToMedia::GpuOpened { player: p.key, ok: false });
         };
+        p.hevc_waiting.store(false, Ordering::Release);
         p.gpu_only.store(hevc, Ordering::Release);
         p.set_gpu(true);
         let weak = Arc::downgrade(p);
@@ -568,6 +576,23 @@ impl Inner {
             // Se cerro mientras se abria: `close` pudo pasar antes de que existiera el flujo.
             p.set_gpu(false);
             gpu.video(ToGpu::VideoClose { stream: p.key });
+        }
+    }
+
+    /// Avisa a los HEVC rechazados por falta de GPU de que ya la hay. El reproductor reintenta al
+    /// recibirlo (y si llega antes del rechazo, lo guarda hasta entonces); un aviso de mas no
+    /// abre nada, porque abrir lo decide [`Self::gpu_open`].
+    fn wake_hevc(&self) {
+        if !self.gpu().is_some_and(|g| g.dxva_hevc()) {
+            return;
+        }
+        let waiting: Vec<Arc<Player>> = lock(&self.players).values().filter(|p| p.hevc_waiting.load(Ordering::Acquire)).cloned().collect();
+        for p in waiting {
+            if p.hevc_waiting.swap(false, Ordering::AcqRel)
+                && let Some(proc) = &*lock(&p.process)
+            {
+                let _ = proc.chan.send(ToMedia::GpuReady { player: p.key }.encode());
+            }
         }
     }
 
@@ -660,6 +685,8 @@ impl MediaHub {
     /// debajo de la ventana (`composited`), puede ir en la GPU; si lo dibuja el renderer (dentro
     /// de una transformacion o una capa) necesita los fotogramas en memoria, por software.
     pub fn reconcile(&self, composited: impl Fn(PageId, PlayerId) -> bool) {
+        // HEVC no depende de componerse por GPU, solo de que el proceso de GPU lo decodifique.
+        self.inner.wake_hevc();
         if !self.inner.gpu_compositing.load(Ordering::Acquire) {
             return;
         }
@@ -838,6 +865,7 @@ impl MediaHub {
             gpu_frame: Mutex::new(None),
             gpu_active: AtomicBool::new(false),
             gpu_only: AtomicBool::new(false),
+            hevc_waiting: AtomicBool::new(false),
             gpu_unwanted: Mutex::new(None),
             gpu_switched: Mutex::new(Some(Instant::now())),
             opaque: Mutex::new(None),
@@ -893,6 +921,7 @@ impl MediaHub {
             gpu_frame: Mutex::new(None),
             gpu_active: AtomicBool::new(false),
             gpu_only: AtomicBool::new(false),
+            hevc_waiting: AtomicBool::new(false),
             gpu_unwanted: Mutex::new(None),
             gpu_switched: Mutex::new(Some(Instant::now())),
             opaque: Mutex::new(None),

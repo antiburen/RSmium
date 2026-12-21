@@ -937,9 +937,30 @@ fn align(a: &mut Audio, start: usize, time: i64, rate: u32, from: i64) {
 /// visto mas de 10 s.
 const HEVC_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
 
+fn hevc_unsupported() -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, "HEVC solo se decodifica por hardware")
+}
+
+/// Abre un decodificador HEVC con `open` hasta `deadline`. Un rechazo (`Unsupported`: el
+/// navegador aun no tiene proceso de GPU con HEVC) espera con `wait` su aviso y lo reintenta;
+/// cualquier otro error termina. No depende del orden de los avisos: si el aviso llego antes de
+/// este intento (y se perdio), el intento ya sale bien.
+fn open_hevc<R>(deadline: Instant, mut open: impl FnMut() -> io::Result<R>, mut wait: impl FnMut(Duration) -> bool) -> io::Result<R> {
+    loop {
+        match open() {
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
+            other => return other,
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || !wait(left) {
+            return Err(hevc_unsupported());
+        }
+    }
+}
+
 /// Decodificador del flujo `index`. H.264: en el proceso de GPU si el navegador lo permite
 /// (`ready`) y si no por software. HEVC: solo en el proceso de GPU (nunca por software); si aun
-/// no esta listo, se espera un poco a que lo este.
+/// no esta listo, se espera un poco a que lo este ([`open_hevc`]).
 fn open_video(
     demux: &Source,
     index: u32,
@@ -951,19 +972,20 @@ fn open_video(
 ) -> io::Result<VDec> {
     match (gpu, demux.gpu_config(index)) {
         (shared, Some((VIDEO_CODEC_HEVC, w, h, config))) => {
-            let unsupported = || io::Error::new(io::ErrorKind::Unsupported, "HEVC solo se decodifica por hardware");
-            let shared = shared.ok_or_else(unsupported)?;
-            if !ready {
+            let shared = shared.ok_or_else(hevc_unsupported)?;
+            // Se intenta aunque el navegador no haya avisado (`ready` es de H.264: dice si alguna
+            // ventana compone por GPU, y HEVC no lo necesita). Quien decide es el navegador; si
+            // aun no hay proceso de GPU con HEVC, lo rechaza y avisa cuando lo haya.
+            let wait = |left| {
                 // Esperar al proceso de GPU no es un decodificador atascado: como la red, no cuenta
                 // para el vigilante.
                 control.set_blocked(true);
-                let ok = shared.wait_ready(HEVC_READY_TIMEOUT);
+                let ok = shared.wait_ready(left);
                 control.set_blocked(false);
-                if !ok {
-                    return Err(unsupported());
-                }
-            }
-            Remote::open(player, chan.clone(), shared.clone(), VIDEO_CODEC_HEVC, w, h, config).map(VDec::Gpu)
+                ok
+            };
+            open_hevc(Instant::now() + HEVC_READY_TIMEOUT, || Remote::open(player, chan.clone(), shared.clone(), VIDEO_CODEC_HEVC, w, h, config.clone()), wait)
+                .map(VDec::Gpu)
         }
         (Some(shared), Some((codec, w, h, config))) if ready => match Remote::open(player, chan.clone(), shared.clone(), codec, w, h, config) {
             Ok(r) => Ok(VDec::Gpu(r)),
@@ -1075,5 +1097,71 @@ mod tests {
         let mut q: VecDeque<(i64, (u32, u32))> = [(50, high), (60, high)].into();
         assert_eq!(take_due(&mut q, 0, true, key, high), Some((50, high)));
         assert_eq!(take_due(&mut q, 0, true, key, low), None);
+    }
+
+    fn refused() -> io::Error {
+        io::Error::new(io::ErrorKind::Unsupported, "sin proceso de GPU con HEVC")
+    }
+
+    /// El video se abre antes de que haya proceso de GPU con HEVC (o antes de que una ventana
+    /// componga por GPU): el navegador rechaza el intento y avisa despues; con el aviso se reintenta.
+    #[test]
+    fn hevc_opened_before_the_gpu_retries_on_the_notice() {
+        let shared = remote::Shared::default();
+        let mut tries = 0;
+        let r = open_hevc(
+            Instant::now() + Duration::from_secs(600),
+            || {
+                tries += 1;
+                if tries == 1 {
+                    // El navegador lo rechaza y, al tener GPU, avisa (tras el rechazo).
+                    shared.ready();
+                    return Err(refused());
+                }
+                Ok(tries)
+            },
+            |left| shared.wait_ready(left),
+        );
+        assert_eq!(r.ok(), Some(2), "abre al segundo intento, tras el aviso");
+    }
+
+    /// El aviso llego antes de que el proceso de medios supiera del video (y se perdio, o se
+    /// borro al empezar el intento): no hace falta, el intento sale bien sin esperar nada.
+    #[test]
+    fn hevc_notice_lost_before_open_does_not_block() {
+        let shared = remote::Shared::default();
+        shared.ready();
+        assert!(shared.take_ready(), "el aviso temprano se consume (como al abrir)");
+        let mut waits = 0;
+        let r = open_hevc(
+            Instant::now() + Duration::from_secs(600),
+            || Ok(()),
+            |left| {
+                waits += 1;
+                shared.wait_ready(left)
+            },
+        );
+        assert!(r.is_ok());
+        assert_eq!(waits, 0, "con GPU disponible no se espera ningun aviso");
+    }
+
+    /// Sin aviso dentro del plazo, el video falla como no admitido; y otros errores (proceso de
+    /// GPU perdido) no se reintentan.
+    #[test]
+    fn hevc_without_notice_fails_and_other_errors_end() {
+        let shared = remote::Shared::default();
+        let r: io::Result<()> = open_hevc(Instant::now() + Duration::from_millis(1), || Err(refused()), |left| shared.wait_ready(left));
+        assert_eq!(r.err().map(|e| e.kind()), Some(io::ErrorKind::Unsupported));
+        let mut tries = 0;
+        let r: io::Result<()> = open_hevc(
+            Instant::now() + Duration::from_secs(600),
+            || {
+                tries += 1;
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "proceso de GPU perdido"))
+            },
+            |_| panic!("un error que no es rechazo no espera"),
+        );
+        assert_eq!(r.err().map(|e| e.kind()), Some(io::ErrorKind::BrokenPipe));
+        assert_eq!(tries, 1);
     }
 }
