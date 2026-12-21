@@ -314,7 +314,6 @@ isolation: Isolation.coep: Coep
 isolation: Isolation.declared: Option<Allowlist>
 isolation: Isolation.feature: bool
 isolation: const FEATURE: &str
-isolation: const MAX_PERMISSIONS_POLICY: usize
 isolation: enum Coep
 isolation: enum Coop
 isolation: fn coep(headers: &Headers, secure: bool) -> Coep

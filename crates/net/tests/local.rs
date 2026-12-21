@@ -698,6 +698,57 @@ fn cache_is_split_by_credentials() {
     assert_eq!(img(Coep::Credentialless), ("hola ".to_string(), true));
     assert_eq!(img(Coep::UnsafeNone), ("hola sid=abc".to_string(), true));
     assert_eq!(hits.load(Ordering::SeqCst), 2);
+    // Un POST a la URL invalida las dos entradas, tambien la de sin credenciales.
+    let mut post = Request::subresource(srv.url("/img"), &other, Destination::Empty, Site::from_url(&other));
+    post.method = Method::Post;
+    post.body = Body::from(b"x".to_vec());
+    post.allow_local_network = true;
+    c.fetch(post).collect().unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    assert_eq!(img(Coep::Credentialless), ("hola ".to_string(), false), "sin credenciales, invalidada");
+    assert_eq!(img(Coep::UnsafeNone), ("hola sid=abc".to_string(), false), "con credenciales, invalidada");
+    assert_eq!(hits.load(Ordering::SeqCst), 5);
+}
+
+/// `credentialless`: una cadena de redirecciones mismo origen -> otro -> mismo origen queda
+/// marcada (`tainted`), asi que el ultimo salto, aunque sea del mismo origen, va sin cookies.
+#[test]
+fn credentialless_redirect_chain_through_other_origin_is_tainted() {
+    use rsm_net::isolation::Coep;
+    let b = serve(|s, req, _| {
+        let back = req.line().split_once("?a=").map(|x| x.1.split(' ').next().unwrap_or("").to_string()).unwrap_or_default();
+        respond(s, "302 Found", &[("Location", &format!("http://127.0.0.1:{back}/final"))], b"")
+    });
+    let b_url = b.url("/r2");
+    let a = serve(move |s, req, _| {
+        let line = req.line().to_string();
+        let cookie = req.header("cookie").unwrap_or_default();
+        if line.contains("/set") {
+            respond(s, "200 OK", &[("Set-Cookie", "sid=abc; Path=/")], b"")
+        } else if line.contains("/r1") {
+            let port = line.split_once("?p=").map(|x| x.1.split(' ').next().unwrap_or("").to_string()).unwrap_or_default();
+            respond(s, "302 Found", &[("Location", &format!("{b_url}?a={port}"))], b"")
+        } else if line.contains("/final") {
+            respond(s, "200 OK", &[("Content-Type", "image/png")], format!("fin {cookie}").as_bytes())
+        } else {
+            respond(s, "404 Not Found", &[], b"")
+        }
+    });
+    let c = http_client();
+    c.fetch(Request::navigate(a.url("/set"))).collect().unwrap();
+    let own = a.url("/");
+    let port = own.port().unwrap();
+    let get = |path: &str, coep: Coep| {
+        let mut r = Request::subresource(a.url(path), &own, Destination::Image, Site::from_url(&own));
+        r.credentials = CredentialsMode::Include;
+        r.allow_local_network = true;
+        r.embedder_policy = coep;
+        String::from_utf8(c.fetch(r).collect().unwrap().1).unwrap()
+    };
+    let chain = format!("/r1?p={port}");
+    assert_eq!(get("/final", Coep::Credentialless), "fin sid=abc", "mismo origen sin saltos: con cookies");
+    assert_eq!(get(&chain, Coep::UnsafeNone), "fin sid=abc");
+    assert_eq!(get(&chain, Coep::Credentialless), "fin ", "tras pasar por otro origen: sin cookies");
 }
 
 #[test]

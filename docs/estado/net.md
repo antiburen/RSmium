@@ -55,7 +55,7 @@ cookies a esas peticiones (ni las envia ni guarda las que lleguen) y el guion de
 (`BlockReason::Coep`). CORP se comprueba en cada salto de una redireccion. La cache HTTP separa lo pedido sin credenciales
 (como `SplitCacheByIncludeCredentials` de Chrome): una respuesta personalizada con cookies no llega a un documento
 `credentialless`. Permissions Policy solo para `cross-origin-isolated` (cabecera y atributo `allow`), y solo se analiza
-dentro de un grupo aislado: una pasada lineal, con tope de 16 KiB (mas larga se ignora como una mal formada); el renderer
+dentro de un grupo aislado: una pasada lineal y sin tope propio, como Chrome (lo acota el de las cabeceras, 256 KiB); el renderer
 pasa del atributo `allow` solo directivas enteras hasta 4 KiB. Comparado con
 Chrome con paginas propias en 127.0.0.1 (COOP+COEP, COOP+`credentialless`, con `Permissions-Policy` que lo quita, solo COOP,
 solo COEP, sin nada): mismo `crossOriginIsolated`, misma resolucion de `performance.now()` (5 us y 100 us), mismos scripts
@@ -66,7 +66,9 @@ Credenciales de cada subrecurso, comparadas con Chrome con un servidor del mismo
 de cada peticion (22 casos): sin `crossorigin`, los scripts clasicos (del parser, adelantados por el analisis especulativo,
 creados desde JS), `importScripts`, imagenes, hojas de estilo con su `@import` y sus `url()`, marcos, audio, `sendBeacon` y
 `<link rel=preload>` llevan cookies; las fuentes, los modulos, `fetch` y XHR por defecto y todo con `crossorigin=anonymous`,
-no. Igual que Chrome en los 22 (las cookies de terceros siguen su propia politica).
+no. Igual que Chrome en los 22 (las cookies de terceros siguen su propia politica). Desviacion de la norma, a proposito:
+`importScripts` pide con credenciales `include`; la norma deja el valor por defecto de una peticion (`same-origin`), pero
+Chrome envia las cookies (medido en esa misma comparacion) y se sigue a Chrome.
 Pendiente: informes (`report-to`, `-Report-Only`, Reporting API) y marcos `credentialless`.
 
 No soportado o pendiente:

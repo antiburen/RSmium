@@ -247,10 +247,6 @@ impl<'a> Sf<'a> {
     }
 }
 
-/// Tope de la cabecera `Permissions-Policy` (todas sus lineas juntas): mas larga, se ignora como
-/// una mal formada. La politica de verdad cabe de sobra (unas decenas de rasgos).
-pub const MAX_PERMISSIONS_POLICY: usize = 16 * 1024;
-
 enum Bare<'a> {
     Token(&'a str),
     Str(String),
@@ -274,10 +270,10 @@ impl Allowlist {
 /// Lista que la cabecera `Permissions-Policy` de un documento de origen `own` declara para
 /// `feature`; `None` si no la declara (o la cabecera no se puede analizar: se ignora entera).
 pub fn declared_allowlist(headers: &Headers, feature: &str, own: &Origin) -> Option<Allowlist> {
+    // Sin tope propio, como Chrome: el analisis es lineal y las cabeceras ya vienen acotadas
+    // (`h1::MAX_HEADER_BYTES`). Un tope que la ignorase devolveria la lista por defecto (`self`) y
+    // perderia un `cross-origin-isolated=()` del sitio.
     let v = headers.get_combined("permissions-policy")?;
-    if v.len() > MAX_PERMISSIONS_POLICY {
-        return None;
-    }
     let items = Sf::new(&v).dictionary_member(feature)??;
     let mut out = Allowlist::default();
     for it in items {
@@ -551,19 +547,23 @@ mod tests {
         WORK.with(|w| w.get())
     }
 
-    /// Una cabecera enorme con miles de claves cuesta lo que mide, no su cuadrado; por encima del
-    /// tope ni se mira, y fuera de un grupo aislado tampoco.
+    /// Una cabecera enorme con miles de claves cuesta lo que mide, no su cuadrado, y sigue valiendo
+    /// (sin tope que la convierta en "no declarada"); fuera de un grupo aislado ni se mira.
     #[test]
     fn permissions_policy_work_is_linear_and_bounded() {
         let me = o("https://a.com");
         let dict = |n: usize| (0..n).map(|i| format!("k{i}=()")).collect::<Vec<_>>().join(", ") + ", cross-origin-isolated=()";
         let steps = |v: &str| work(|| assert_eq!(declared_allowlist(&h(&[("permissions-policy", v)]), FEATURE, &me), Some(Allowlist::default())));
         let (small, big) = (dict(100), dict(1500));
-        assert!(big.len() < MAX_PERMISSIONS_POLICY);
         let (s, b) = (steps(&small), steps(&big));
         assert!(b <= 4 * big.len() && b * small.len() <= 2 * s * big.len(), "{s} pasos para {} bytes, {b} para {}", small.len(), big.len());
+        // 17 KiB con `=()` al final: el rasgo queda quitado. Y 40 000 claves (unos 300 KiB, mas de lo
+        // que deja pasar la red), lineal.
+        let k17 = dict(2000);
+        assert!(k17.len() > 17 * 1024, "{}", k17.len());
+        assert!(steps(&k17) <= 4 * k17.len());
         let huge = dict(40_000);
-        assert_eq!(work(|| assert_eq!(declared_allowlist(&h(&[("permissions-policy", &huge)]), FEATURE, &me), None)), 0);
+        assert!(steps(&huge) <= 4 * huge.len());
         let (url, plain) = page("https://a.com/", &[("permissions-policy", &big)]);
         assert!(work(|| assert!(!Isolation::top(&url, &plain).cluster)) < 100);
         let parent = Isolation::default();
