@@ -50,6 +50,28 @@ impl Huff {
         Ok(e >> 8)
     }
 
+    /// Como [`Huff::decode`] con al menos 15 bits ya en el acumulador (bucles rapidos): ni falta
+    /// de bits que mirar ni longitud que comprobar aparte (una entrada invalida tiene `LINK`).
+    #[inline(always)]
+    pub fn decode_filled(&self, b: &mut Bits) -> Result<u32, Error> {
+        debug_assert!(b.avail() >= 15);
+        let v = b.peek();
+        let mut e = self.table[(v as usize) & ((1usize << self.root) - 1)];
+        if e & LINK != 0 {
+            if e & 0xff == INVALID {
+                return Err(Error::Corrupt("codigo huffman invalido"));
+            }
+            let sb = e & 0x7f;
+            let idx = (e >> 8) as usize + (((v >> self.root) as usize) & ((1usize << sb) - 1));
+            e = self.table[idx];
+            if e & LINK != 0 {
+                return Err(Error::Corrupt("codigo huffman invalido"));
+            }
+        }
+        b.consume_unchecked(e & 0xff);
+        Ok(e >> 8)
+    }
+
     #[cold]
     fn bad(&self, b: &Bits) -> Error {
         if b.avail() < 15 { Error::Truncated } else { Error::Corrupt("codigo huffman invalido") }

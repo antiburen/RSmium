@@ -1030,7 +1030,9 @@ impl Fetcher {
             let chunk = resp.body.next(&body_ctx)?;
             let Some(chunk) = chunk else { break };
             received += chunk.len() as u64;
-            if decoder.is_identity() && received > max_body {
+            // Tambien con codificacion: lo que sigue al fin de un gzip se descarta sin
+            // descomprimir y, sin este tope, se leeria sin limite.
+            if received > max_body {
                 return Err(NetError::TooLarge("cuerpo"));
             }
             if let Some(t) = &mut tee {

@@ -752,3 +752,147 @@ fn finish_resumes_a_paused_copy_without_input() {
         assert!(out.len() == 1 << 22 && out.iter().all(|&b| b == b'z') && calls > 60, "{} bytes en {calls}", out.len());
     }
 }
+
+/// Escritor de bits de brotli (LSB primero) para flujos de prueba hechos a mano.
+struct BrBits {
+    out: Vec<u8>,
+    n: u64,
+}
+
+impl BrBits {
+    fn put(&mut self, v: u32, k: u32) {
+        for i in 0..k {
+            if self.n % 8 == 0 {
+                self.out.push(0);
+            }
+            *self.out.last_mut().unwrap() |= (((v >> i) & 1) as u8) << (self.n % 8);
+            self.n += 1;
+        }
+    }
+
+    /// Cabecera de meta-bloque no ultimo, con 4 o 5 nibbles de MLEN (hasta 1 MiB).
+    fn meta(&mut self, mlen: u32, uncompressed: bool) {
+        assert!(mlen <= 1 << 20);
+        self.put(0, 1);
+        if mlen <= 65536 {
+            self.put(0, 2);
+            self.put(mlen - 1, 16);
+        } else {
+            self.put(1, 2);
+            self.put(mlen - 1, 20);
+        }
+        self.put(u32::from(uncompressed), 1);
+    }
+
+    fn raw(&mut self, bytes: &[u8]) {
+        self.n = self.n.div_ceil(8) * 8;
+        self.out.extend_from_slice(bytes);
+        self.n += 8 * bytes.len() as u64;
+    }
+}
+
+/// Brotli con bloques sin comprimir grandes e inserciones de 300 000 y 30 000 literales en una
+/// sola orden (cuatro literales de 2 bits), y lo que debe salir. La de 30 000 lleva detras
+/// entrada de sobra, asi que va por el camino rapido de una orden entera.
+fn brotli_raw_and_long_insert() -> (Vec<u8>, Vec<u8>) {
+    let mut rng = 0x1234_5678_9abc_def0u64;
+    let mut next = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng
+    };
+    let mut w = BrBits { out: Vec::new(), n: 0 };
+    let mut raw = Vec::new();
+    w.put(0, 1); // WBITS 16
+    let a: Vec<u8> = (0..200_000).map(|_| next() as u8).collect();
+    w.meta(a.len() as u32, true);
+    w.raw(&a);
+    raw.extend_from_slice(&a);
+    for (ins, after) in [(300_000u32, 70_000usize), (30_000, 700_000)] {
+        insert_block(&mut w, &mut raw, &mut next, ins);
+        let b: Vec<u8> = (0..after).map(|_| next() as u8).collect();
+        w.meta(b.len() as u32, true);
+        w.raw(&b);
+        raw.extend_from_slice(&b);
+    }
+    w.put(1, 1);
+    w.put(1, 1);
+    (w.out, raw)
+}
+
+/// Meta-bloque comprimido de una sola orden que inserta `ins` literales de `acgt` (de 22594 a
+/// 1 MiB): la orden 504 es la insercion de codigo 23 (22594 + 24 bits) y la copia de codigo 0.
+fn insert_block(w: &mut BrBits, raw: &mut Vec<u8>, next: &mut impl FnMut() -> u64, ins: u32) {
+    w.meta(ins, false);
+    for _ in 0..3 {
+        w.put(0, 1); // un tipo de bloque por categoria
+    }
+    w.put(0, 2); // NPOSTFIX
+    w.put(0, 4); // NDIRECT
+    w.put(0, 2); // modo de contexto
+    w.put(0, 1); // un arbol de literales
+    w.put(0, 1); // un arbol de distancias
+    // Literales: codigo simple de cuatro simbolos de 2 bits (en orden, codigos 0..3).
+    let lits = *b"acgt";
+    w.put(1, 2);
+    w.put(3, 2);
+    for &l in &lits {
+        w.put(u32::from(l), 8);
+    }
+    w.put(0, 1);
+    w.put(1, 2);
+    w.put(0, 2);
+    w.put(504, 10);
+    w.put(1, 2);
+    w.put(0, 2);
+    w.put(0, 6);
+    w.put(ins - 22594, 24);
+    for _ in 0..ins {
+        let r = (next() >> 30) as usize & 3;
+        w.put(((r & 1) << 1 | r >> 1) as u32, 2);
+        raw.push(lits[r]);
+    }
+}
+
+/// Brotli por piezas de 1, 7, 16K y 256K frente a una sola pasada, con bloques sin comprimir
+/// mayores que la pieza (deben pausar) e inserciones largas (sus literales no pueden saltarse el
+/// limite de la pieza): misma salida y ninguna llamada pasa de la pieza mas 16 KiB.
+#[test]
+fn brotli_pieces_match_one_pass() {
+    let (f, raw) = brotli_raw_and_long_insert();
+    let mut d = Decoder::new(Format::Brotli, 1 << 24);
+    let mut whole = Vec::new();
+    d.feed(&f, &mut whole).unwrap();
+    d.finish(&mut whole).unwrap();
+    assert!(whole == raw, "una pasada: {} de {}", whole.len(), raw.len());
+    for piece in [1usize, 7, 16 << 10, 256 << 10] {
+        for chunk in [1 << 20, 4096, 13] {
+            let mut d = Decoder::new(Format::Brotli, 1 << 24);
+            d.set_output_piece(piece);
+            let mut out = Vec::new();
+            let mut biggest = 0;
+            let mut step = |d: &mut Decoder, inp: &[u8], out: &mut Vec<u8>, fin: bool| {
+                let before = out.len();
+                if fin {
+                    d.finish(out).unwrap();
+                } else {
+                    d.feed(inp, out).unwrap();
+                }
+                biggest = biggest.max(out.len() - before);
+            };
+            for c in f.chunks(chunk) {
+                step(&mut d, c, &mut out, false);
+                while d.has_more_output() {
+                    step(&mut d, &[], &mut out, false);
+                }
+            }
+            step(&mut d, &[], &mut out, true);
+            while d.has_more_output() {
+                step(&mut d, &[], &mut out, true);
+            }
+            assert!(out == whole, "pieza {piece} trozos {chunk}: {} de {}", out.len(), whole.len());
+            assert!(biggest <= piece + (16 << 10), "pieza {piece} trozos {chunk}: {biggest}");
+        }
+    }
+}

@@ -336,6 +336,21 @@ fn hostile_many_small_headers() {
     assert!(matches!(e, NetError::TooLarge(_)), "{e:?}");
 }
 
+/// Regresion: tras el fin de un gzip, lo que sigue se ignora (como Chrome) pero se leia sin
+/// tope: `max_body_bytes` solo contaba sin codificacion.
+#[test]
+fn hostile_trailing_data_after_gzip_is_bounded() {
+    let mut body = rsm_codec::deflate::gzip_compress(b"hola");
+    body.resize(body.len() + (8 << 20), b'x');
+    let body = Arc::new(body);
+    let b2 = body.clone();
+    let srv = serve(move |s, _, _| respond(s, "200 OK", &[("Content-Encoding", "gzip")], &b2));
+    let c = Client::new(Config { max_body_bytes: 4 << 20, ..Config::default() }).unwrap();
+    c.allow_http("127.0.0.1");
+    let e = c.fetch(Request::get(srv.url("/"))).collect().unwrap_err();
+    assert!(matches!(e, NetError::TooLarge(_)), "{e:?}");
+}
+
 #[test]
 fn hostile_compression_bomb() {
     let zeros = vec![0u8; 64 << 20];

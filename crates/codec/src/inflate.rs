@@ -174,6 +174,12 @@ impl Inflater {
             if win.room(out) {
                 return Err(Error::Truncated);
             }
+            if br.bytes_left() >= FAST_IN {
+                if fast(lit, dist, br, win, max)? {
+                    return Ok(());
+                }
+                continue;
+            }
             let cp = *br;
             let r = (|| -> Result<bool, Error> {
                 br.refill();
@@ -220,6 +226,63 @@ impl Inflater {
             }
         }
     }
+}
+
+/// Entrada que garantiza un simbolo entero tras `refill`: 56 bits o mas en el acumulador (un
+/// literal o longitud de 15 bits, 5 extra, distancia de 15 y 13 extra suman 48).
+const FAST_IN: usize = 8;
+
+/// Bucle rapido, como `inflate_fast` de zlib: mientras sobren entrada (`FAST_IN`) y sitio en el
+/// anillo, sin puntos de control (no puede faltar entrada a medias) y con varios literales por
+/// recarga. Devuelve `true` al fin de bloque; `false` si hay que volver al bucle con comprobaciones.
+#[inline(always)]
+fn fast(lit: &Huff, dist: &Huff, br: &mut Bits, win: &mut Window, max: u64) -> Result<bool, Error> {
+    let lim = win.idx + win.free();
+    // Literales hasta aqui sin mirar el limite de salida.
+    let lit_stop = lim.min(win.idx.saturating_add(usize::try_from(max.saturating_sub(win.total())).unwrap_or(usize::MAX)));
+    while win.idx < lim && br.bytes_left() >= FAST_IN {
+        br.refill();
+        let mut sym = lit.decode_filled(br)?;
+        // Literales seguidos mientras quede un codigo entero en el acumulador.
+        while sym < 256 {
+            if win.idx >= lit_stop {
+                return Err(Error::OutputLimit);
+            }
+            win.data[win.idx] = sym as u8;
+            win.idx += 1;
+            if br.avail() < 15 || win.idx >= lim {
+                break;
+            }
+            sym = lit.decode_filled(br)?;
+        }
+        if sym < 256 {
+            continue;
+        }
+        if sym == 256 {
+            return Ok(true);
+        }
+        if br.avail() < 33 {
+            br.refill();
+        }
+        let li = (sym - 257) as usize;
+        if li >= 29 {
+            return Err(Error::Corrupt("simbolo de longitud"));
+        }
+        let len = LBASE[li] as usize + br.take_unchecked(LEXTRA[li] as u32) as usize;
+        let ds = dist.decode_filled(br)? as usize;
+        if ds >= 30 {
+            return Err(Error::Corrupt("simbolo de distancia"));
+        }
+        let d = DBASE[ds] as usize + br.take_unchecked(DEXTRA[ds] as u32) as usize;
+        if d > win.hist() {
+            return Err(Error::Corrupt("distancia fuera de ventana"));
+        }
+        if win.total() + len as u64 > max {
+            return Err(Error::OutputLimit);
+        }
+        win.copy(d, len);
+    }
+    Ok(false)
 }
 
 /// Construye la tabla del bloque sobre la del anterior (sin reservar si cabe).

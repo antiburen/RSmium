@@ -17,6 +17,9 @@ const LINE: usize = 8192;
 const BASE_SLOP: usize = 1024;
 /// Tamano inicial del anillo.
 const FIRST: usize = 16 << 10;
+/// Desde aqui una copia con distancia de un trozo o mas va por `copy_from_slice` (`memcpy`);
+/// antes, a trozos de 16 bytes, sin llamada (las de inflate, de 258 como mucho, todas).
+const LONG: usize = 512;
 /// Hasta aqui el anillo se reserva entero desde el principio.
 const SMALL_WINDOW: usize = (64 << 10) + CHUNK;
 /// Holgura tras un anillo de `size` bytes: la fija mas dos lineas (insercion y copia de brotli)
@@ -293,7 +296,7 @@ impl Window {
     #[inline(always)]
     fn copy_line(&mut self, s: usize, d: usize, len: usize) {
         let dist = d - s;
-        if len > 4 * CHUNK {
+        if len > 4 * CHUNK && (dist < CHUNK || len > LONG) {
             // Larga: copias sin solaparse que doblan el patron. Lo copiado mide siempre un
             // multiplo de `dist`, asi que copiar desde `s` sigue el periodo.
             let mut k = 0;

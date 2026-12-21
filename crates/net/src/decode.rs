@@ -54,6 +54,7 @@ impl BodyDecoder {
         Ok(BodyDecoder { stages, formats, limit, produced: 0 })
     }
 
+    #[cfg(test)]
     pub(crate) fn is_identity(&self) -> bool {
         self.stages.is_empty()
     }
