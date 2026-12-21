@@ -393,6 +393,11 @@ pub struct Builder {
     /// Indice de cada imagen registrada, por la direccion de su `Arc` (la lista guarda una copia, asi que la
     /// direccion no se reutiliza mientras dure el constructor).
     image_ids: HashMap<usize, u32>,
+    /// Indice de cada fuente registrada, por su clave (una por instancia de variacion).
+    font_ids: HashMap<u64, u32>,
+    /// Fuentes ya registradas examinadas al buscar (para medir el trabajo en las pruebas).
+    #[cfg(test)]
+    font_probes: usize,
     /// Imagenes ya registradas examinadas al buscar (para medir el trabajo en las pruebas).
     #[cfg(test)]
     image_probes: usize,
@@ -406,13 +411,19 @@ impl Builder {
         self.list.background = c;
         self
     }
-    /// Registra una fuente (sin repetir por clave).
+    /// Registra una fuente (sin repetir por clave). Coste constante: muchos pesos variables
+    /// distintos en una pagina no pueden volverse cuadraticos.
     pub fn font(&mut self, f: &Font) -> FontId {
-        if let Some(i) = self.list.fonts.iter().position(|x| x.key() == f.key()) {
-            return FontId(i as u32);
+        #[cfg(test)]
+        {
+            self.font_probes += 1;
         }
-        self.list.fonts.push(f.clone());
-        FontId(self.list.fonts.len() as u32 - 1)
+        let next = self.list.fonts.len() as u32;
+        let id = *self.font_ids.entry(f.key()).or_insert(next);
+        if id == next {
+            self.list.fonts.push(f.clone());
+        }
+        FontId(id)
     }
     /// Registra una imagen (sin repetir el mismo `Arc`). Coste constante: una pagina con cientos de miles de
     /// imagenes no puede volverse cuadratica.
@@ -576,5 +587,44 @@ mod tests {
         assert_eq!(b.list.images.len(), 2000);
         // Una busqueda lineal examinaria unos 4 millones de imagenes; aqui, una por llamada.
         assert!(b.image_probes <= 2 * 4000, "{} imagenes examinadas", b.image_probes);
+    }
+
+    /// Fuente minima (solo `head` y `maxp`).
+    fn tiny_font() -> Font {
+        let mut head = vec![0u8; 54];
+        head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+        let mut maxp = vec![0u8; 6];
+        maxp[4..6].copy_from_slice(&1u16.to_be_bytes());
+        let mut f = vec![0, 1, 0, 0, 0, 2, 0, 32, 0, 1, 0, 0];
+        let mut off = 12 + 2 * 16;
+        for (tag, t) in [(b"head", &head), (b"maxp", &maxp)] {
+            f.extend_from_slice(tag);
+            f.extend_from_slice(&[0; 4]);
+            f.extend_from_slice(&(off as u32).to_be_bytes());
+            f.extend_from_slice(&(t.len() as u32).to_be_bytes());
+            off += t.len().next_multiple_of(4);
+        }
+        for t in [&head, &maxp] {
+            f.extend_from_slice(t);
+            f.resize(f.len().next_multiple_of(4), 0);
+        }
+        Font::from_bytes(f, 0).unwrap()
+    }
+
+    #[test]
+    fn font_registration_work_is_linear() {
+        // Una instancia por peso variable distinto: claves distintas.
+        let base = tiny_font();
+        let fonts: Vec<_> = (0..2000u64).map(|i| base.clone().with_key(1000 + i)).collect();
+        let mut b = Builder::new();
+        for (i, f) in fonts.iter().enumerate() {
+            assert_eq!(b.font(f), FontId(i as u32));
+        }
+        for (i, f) in fonts.iter().enumerate().rev() {
+            assert_eq!(b.font(f), FontId(i as u32));
+        }
+        assert_eq!(b.list.fonts.len(), 2000);
+        // Una busqueda lineal examinaria unos 4 millones de fuentes; aqui, una por llamada.
+        assert!(b.font_probes <= 2 * 4000, "{} fuentes examinadas", b.font_probes);
     }
 }
