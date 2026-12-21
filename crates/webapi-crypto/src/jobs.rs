@@ -95,6 +95,8 @@ struct Queue {
 
 struct Shared {
     q: Mutex<Queue>,
+    /// Numero de la ventana en el proceso, en orden de creacion (para [`held`]).
+    seq: u64,
     /// Despierta el bucle de la ventana (`ThreadServices::wake` del integrador).
     wake: Box<dyn Fn() + Send + Sync>,
 }
@@ -127,6 +129,55 @@ pub fn live_threads() -> usize {
 #[doc(hidden)]
 pub fn executing() -> usize {
     EXECUTING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Siguiente numero de ventana.
+static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Retencion para las pruebas: con `Some`, cada hilo que recoge una operacion apunta el numero de su
+/// ventana y espera antes de ejecutarla, hasta [`release`]. Asi las pruebas ven que se eligio y en que
+/// orden sin depender de lo que tarde cada operacion.
+static HOLD: Mutex<Option<Vec<u64>>> = Mutex::new(None);
+static HOLD_CV: std::sync::Condvar = std::sync::Condvar::new();
+static HOLDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn hold_lock() -> std::sync::MutexGuard<'static, Option<Vec<u64>>> {
+    HOLD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Pruebas: desde ahora los hilos retienen cada operacion que recogen (sin ejecutarla) hasta [`release`].
+#[doc(hidden)]
+pub fn hold() {
+    *hold_lock() = Some(Vec::new());
+    HOLDING.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Pruebas: numero de ventana (en orden de creacion) de cada operacion recogida y retenida, en el
+/// orden en que se recogieron.
+#[doc(hidden)]
+pub fn held() -> Vec<u64> {
+    hold_lock().clone().unwrap_or_default()
+}
+
+/// Pruebas: deja seguir a los hilos retenidos y a los siguientes.
+#[doc(hidden)]
+pub fn release() {
+    HOLDING.store(false, std::sync::atomic::Ordering::SeqCst);
+    *hold_lock() = None;
+    HOLD_CV.notify_all();
+}
+
+/// Espera en la retencion de las pruebas si esta puesta (fuera de ellas, una lectura atomica).
+fn gate(seq: u64) {
+    if !HOLDING.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let mut h = hold_lock();
+    let Some(list) = h.as_mut() else { return };
+    list.push(seq);
+    while h.is_some() {
+        h = HOLD_CV.wait(h).unwrap_or_else(|e| e.into_inner());
+    }
 }
 
 /// Estado de una ventana (en `Cx::crypto`).
@@ -197,6 +248,7 @@ fn next_job() -> Option<(Arc<Shared>, u64, Work)> {
 /// Hilo del grupo: atiende operaciones hasta que no quede ninguna.
 fn run() {
     while let Some((w, id, work)) = next_job() {
+        gate(w.seq);
         // Con `panic = "abort"` (perfil de release) un panico termina el proceso: esto solo sirve en
         // las pruebas y en depuracion, donde evita que la promesa se quede sin resolver.
         EXECUTING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -241,7 +293,11 @@ pub(crate) fn submit(cx: &Cx, rt: &mut Runtime, p: Value, job: Job, settle: fn(&
     };
     let mut slot = cx.crypto.borrow_mut();
     if slot.as_ref().is_none_or(|b| !b.is::<Jobs>()) {
-        let shared = Arc::new(Shared { q: Mutex::new(Queue { jobs: VecDeque::new(), done: Vec::new(), scheduled: false, running: 0, closed: false }), wake });
+        let shared = Arc::new(Shared {
+            q: Mutex::new(Queue { jobs: VecDeque::new(), done: Vec::new(), scheduled: false, running: 0, closed: false }),
+            seq: SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            wake,
+        });
         *slot = Some(Box::new(Jobs { shared, order: VecDeque::new(), pending_bytes: 0, results: HashMap::new(), next: 0, queued: 0 }));
     }
     let Some(jobs) = slot.as_mut().and_then(|b| b.downcast_mut::<Jobs>()) else { return Ok(()) };

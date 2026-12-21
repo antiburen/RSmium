@@ -48,47 +48,89 @@ fn al_soltar_la_ventana_los_hilos_terminan() {
     }
 }
 
+/// Suelta la retencion de los hilos de WebCrypto aunque la prueba falle a medias.
+struct Release;
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        rsm_webapi_crypto::jobs::release();
+    }
+}
+
 /// Una ventana no pasa de su tope de operaciones a la vez (menor que el del grupo) y otra ventana
-/// avanza mientras la primera tiene cola. Se mide con las operaciones que se estan ejecutando, no con
-/// los contadores que deciden.
+/// recibe turno mientras la primera tiene cola. Los hilos retienen cada operacion que recogen
+/// (`jobs::hold`), asi que la cola de la primera no se vacia mientras se mira: lo que se comprueba es
+/// que operaciones se eligieron, no cuanto tardan.
 #[test]
 fn tope_por_ventana_y_turnos_entre_ventanas() {
+    use rsm_webapi_crypto::jobs;
     let _solo = solo();
     let opts = || rsm_webapi::WindowOptions { url: "https://example.test/a.html".into(), ..Default::default() };
+    // PBKDF2 de mas de 10 000 iteraciones: va al grupo de hilos.
     const PEDIR: &str = r#"
         var log = [], hechas = 0;
         (async () => {
           const k = await crypto.subtle.importKey('raw', new Uint8Array(8), 'PBKDF2', false, ['deriveBits']);
-          const alg = { name: 'PBKDF2', hash: 'SHA-256', salt: new Uint8Array(8), iterations: 1 << 20 };
+          const alg = { name: 'PBKDF2', hash: 'SHA-256', salt: new Uint8Array(8), iterations: 1 << 14 };
           for (let i = 0; i < N; i++) crypto.subtle.deriveBits(alg, k, 256).then(() => { if (++hechas === N) log.push('hecho'); });
         })().catch(e => log.push('fallo ' + e));
     "#;
+    let cap = jobs::max_process_threads();
+    let per_window = 4.min(cap - 1).max(1);
+    // Ventanas con operaciones recogidas y cuantas de cada una, en orden de creacion.
+    let by_window = || {
+        let mut v: Vec<(u64, usize)> = Vec::new();
+        let mut h = jobs::held();
+        h.sort_unstable();
+        for s in h {
+            match v.last_mut() {
+                Some((w, n)) if *w == s => *n += 1,
+                _ => v.push((s, 1)),
+            }
+        }
+        v
+    };
+    jobs::hold();
+    let _release = Release;
+    let end = Instant::now() + Duration::from_secs(120);
     let (mut a, _) = window_with("<!DOCTYPE html><body>", opts());
     js(&mut a, &PEDIR.replace('N', "24"));
-    // Solo `a`: lo que se ejecuta a la vez no pasa del tope por ventana, que es menor que el del grupo.
-    let cap = rsm_webapi_crypto::jobs::max_process_threads();
-    let mut peak = 0;
-    let end = Instant::now() + Duration::from_secs(120);
-    while peak < 1 || Instant::now() < end && js(&mut a, "String(hechas)").parse::<u32>().unwrap_or(0) < 4 {
-        peak = peak.max(rsm_webapi_crypto::jobs::executing());
+    // Solo `a`, con 24 en cola y hilos libres en el grupo: recoge hasta su tope por ventana y ninguna mas.
+    while jobs::held().len() < per_window {
         a.run_tasks(100);
-        assert!(Instant::now() < end, "la primera ventana no avanza");
+        assert!(Instant::now() < end, "la primera ventana no avanza: {:?}", by_window());
         std::thread::sleep(Duration::from_millis(1));
     }
-    let per_window = 4.min(cap - 1).max(1);
-    assert!(peak <= per_window, "una ventana ejecuto {peak} a la vez (tope {per_window}, grupo {cap})");
-    // `b` pide una mientras `a` tiene cola: termina antes que `a`.
+    let first = by_window();
+    assert!(first.len() == 1 && first[0].1 == per_window, "una ventana recogio {first:?} a la vez (tope {per_window}, grupo {cap})");
+    let wa = first[0].0;
+    // `b` pide una mientras `a` tiene en cola las 24 menos las que recogio, ninguna acabada: recibe turno
+    // antes de que la cola de `a` avance.
+    assert_eq!(js(&mut a, "String(hechas)"), "0");
     let (mut b, _) = window_with("<!DOCTYPE html><body>", opts());
     js(&mut b, &PEDIR.replace('N', "1"));
     loop {
-        a.run_tasks(100);
-        b.run_tasks(100);
-        if js(&mut b, "log.join()") == "hecho" {
+        let now = by_window();
+        assert!(now.first() == Some(&(wa, per_window)), "la primera ventana paso de su tope: {now:?} (tope {per_window}, grupo {cap})");
+        if now.len() == 2 {
+            assert_eq!(now[1].1, 1, "la segunda ventana pidio una sola: {now:?}");
             break;
         }
-        assert!(Instant::now() < end, "la segunda ventana no avanza");
+        a.run_tasks(100);
+        b.run_tasks(100);
+        assert!(Instant::now() < end, "la segunda ventana no recibe turno mientras la primera tiene cola: {now:?}");
         std::thread::sleep(Duration::from_millis(1));
     }
-    let hechas_a: u32 = js(&mut a, "String(hechas)").parse().unwrap_or(99);
-    assert!(hechas_a < 24, "la segunda ventana espero a que la primera acabara ({hechas_a} de 24)");
+    assert_eq!(js(&mut a, "String(hechas)"), "0", "la cola de la primera ventana avanzo con los hilos retenidos");
+    // Sueltos, las dos acaban todo.
+    jobs::release();
+    let mut peak = 0;
+    while js(&mut a, "log.join()") != "hecho" || js(&mut b, "log.join()") != "hecho" {
+        peak = peak.max(jobs::executing());
+        a.run_tasks(100);
+        b.run_tasks(100);
+        assert!(Instant::now() < end, "no acaban: a {} b {}", js(&mut a, "log.join() + hechas"), js(&mut b, "log.join()"));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(peak <= per_window + 1, "se ejecutaron {peak} a la vez entre las dos ventanas (tope {per_window} por ventana)");
 }
