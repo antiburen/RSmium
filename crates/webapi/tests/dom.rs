@@ -243,6 +243,37 @@ fn registros_cuentan_sus_valores_antiguos_en_el_monton() {
 }
 
 #[test]
+fn cada_registro_cuenta_en_el_monton() {
+    // Lo de la revision: 200 000 registros de `setAttributeNS` con valores de 64 B. Cada uno
+    // sujeta fuera del monton sus datos y sus textos cortos (de 315 a 530 B medidos); el monton
+    // tiene que crecer mas o menos eso, no solo lo del objeto de JS.
+    const N: usize = 200_000;
+    let (mut w, _) = window();
+    w.collect_garbage();
+    let before = w.js_heap_bytes();
+    js(
+        &mut w,
+        r#"(() => {
+            const d = document.createElement('div'); document.body.appendChild(d);
+            const mo = new MutationObserver(() => {}); mo.observe(d, { attributes: true, attributeOldValue: true });
+            const v = 'v'.repeat(62);
+            for (let i = 0; i < 200000; i++) d.setAttributeNS('urn:x', 'a', v + (i % 100).toString().padStart(2, '0'));
+            window.rs = mo.takeRecords(); mo.disconnect();
+        })()"#,
+    );
+    w.collect_garbage();
+    let held = w.js_heap_bytes();
+    check(&mut w, "eq(rs.length, 200000); eq(rs[199999].oldValue.length, 64); eq(rs[5].attributeNamespace, 'urn:x');");
+    js(&mut w, "rs = null");
+    w.collect_garbage();
+    let grown = held.saturating_sub(before) / N;
+    let freed = held.saturating_sub(w.js_heap_bytes()) / N;
+    // Coste fijo (256), valor antiguo (64), nombre (1) y espacio de nombres (5), mas el objeto.
+    assert!(freed >= 256 + 64 + 6, "cada registro libero {freed} bytes del monton");
+    assert!(grown >= freed && grown < 2048, "cada registro hizo crecer el monton {grown} bytes");
+}
+
+#[test]
 fn formularios() {
     let (mut w, sh) = window();
     check(

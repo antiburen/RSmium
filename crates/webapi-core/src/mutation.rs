@@ -137,6 +137,20 @@ enum Text {
 /// tamano del propio registro).
 const TEXT_HERE: usize = 64;
 
+/// Lo que un registro ocupa fuera del monton de JS ademas de sus textos cortos y sus listas de
+/// nodos: la entrada del almacen, `RecData` y su caja, las cuentas de `pins` de sus nodos.
+/// Medido: entre 315 y 530 bytes por registro, con textos y nodos incluidos.
+const RECORD_BYTES: usize = 256;
+
+impl Text {
+    fn bytes(&self) -> usize {
+        match self {
+            Text::Here(t) => t.capacity(),
+            Text::Slot => 0,
+        }
+    }
+}
+
 impl RecData {
     /// Nodos que el registro mantiene vivos.
     pub(crate) fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
@@ -169,10 +183,17 @@ fn make_record(cx: &Cx, rt: &mut Runtime, target: NodeId, kind: &Kind<'_>, want_
             *s.pins.entry(n).or_insert(0) += 1;
         }
     }
+    // Lo que el registro sujeta fuera del monton cuenta en el: una pagina que guarda millones de
+    // registros llega al limite de su monton en vez de crecer sin tope.
+    let texts = r.attr.as_ref().map_or(0, |(n, ns)| n.bytes() + ns.as_ref().map_or(0, Text::bytes)) + r.old.as_ref().map_or(0, Text::bytes);
+    let extra = RECORD_BYTES + texts + (r.added.capacity() + r.removed.capacity()) * size_of::<NodeId>();
     // Sin almacen privado: solo lo necesitan las listas, y se crea al leerlas.
     let c = cx.c().get("MutationRecord");
     let data = cx.s.borrow_mut().objs.insert(ObjData::MutationRecord(Box::new(r)));
     let v = rt.new_host_object(c, data);
+    // Los datos nativos viven lo que el objeto: se sueltan en su finalizador, asi que no hace
+    // falta devolver la cuenta antes.
+    rt.set_host_extra_bytes(v, u32::try_from(extra).unwrap_or(u32::MAX));
     for (key, t) in big {
         let js = rt.string(&t).map_err(|e| cx.jerr(e))?;
         cx.slot_set(rt, v, key, js)?;
