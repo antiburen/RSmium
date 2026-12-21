@@ -73,6 +73,8 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     }
     // `navigator.deviceMemory`: la memoria real, que las paginas solo ven redondeada.
     rsm_webapi::set_physical_memory_mb(rsm_sys::system::memory_status().map_or(0, |m| m.total_physical >> 20));
+    // Sal del ruido de `navigator.connection`, una por proceso (como Chrome).
+    rsm_webapi::netinfo::set_salt(rsm_sys::crypto::random_u64().map_or(0, |r| r as u8));
     if chan.send(&ToBrowser::Hello { version: PROTOCOL_VERSION }.encode()).is_err() {
         return 4;
     }

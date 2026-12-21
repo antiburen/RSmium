@@ -119,10 +119,12 @@ YouTube sin sesión (perfil nuevo, sin Google Search):
 - Con H.264 y AAC, YouTube ofrece como mucho 1080p; Chrome llega a 2160p con VP9 o AV1.
 - CPU y memoria de todo el árbol de procesos con 1080p a 60 fps: RSmium, 80-90 % de un núcleo y 510-600 MB privados;
   Chrome sin ventana y silenciado, 75-78 % y unos 850 MB. No son situaciones iguales.
-- Los saltos en vídeos que YouTube sirve por GET funcionan. Los vídeos servidos por SABR (POST a `videoplayback`) se quedan
-  cargando: `readyState` 1 y `seeking`, y YouTube no pide los datos del destino. Con el orden de eventos de antes, el atasco
-  sigue. A veces sale «Se ha producido un error» y la página se recarga. Chrome, con los mismos ganchos, hace la petición POST
-  justo después de `waiting`.
+- Los saltos en vídeos que YouTube sirve por GET funcionan. Con SABR (POST a `videoplayback`), YouTube pide el destino
+  después de `waiting`, como en Chrome. Su petición lleva ya la estimación de ancho de banda (campo 1.23 de
+  `ClientAbrState`), que faltaba sin `navigator.connection`. En dQw4w9WgXcQ el salto llega a `seeked`. En aqz-KE-bpKQ el
+  servidor responde siempre «atestación requerida» (parte UMP 58, `STREAM_PROTECTION_STATUS` 3) sin medios, aunque la
+  petición lleva un token de atestación. Chrome recibe 2 (pendiente) y luego 1 (bien). Unas peticiones a `videoplayback`
+  sin `rn` reciben 403. Que se acepte la atestación es cosa de la integridad de Google: no se intenta engañar.
 - Cambiar la calidad a 1080p (`setPlaybackQualityRange`) deja el vídeo en pausa a los pocos segundos.
 - `HTMLMediaElement.fastSeek()` existe y Chrome no la tiene; YouTube no la usa al saltar.
 

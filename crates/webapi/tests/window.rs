@@ -92,7 +92,7 @@ fn antihuellas() {
         r#"
         eq(navigator.userAgent.indexOf('Windows NT 10.0') > 0, true); eq(navigator.hardwareConcurrency, 4); eq(navigator.platform, 'Win32');
         eq(navigator.plugins.length, 0); eq(navigator.mimeTypes.length, 0); eq(navigator.webdriver, false); eq(navigator.language, 'en-US');
-        eq('deviceMemory' in navigator, false); eq('getBattery' in navigator, false); eq('connection' in navigator, false);
+        eq('deviceMemory' in navigator, false); eq('getBattery' in navigator, false); eq('connection' in navigator, true);
         eq('mediaDevices' in navigator, false); eq('geolocation' in navigator, false); eq('clipboard' in navigator, false); eq('serviceWorker' in navigator, false);
         eq('userAgentData' in navigator, false); eq('sendBeacon' in navigator, true);
         eq(screen.width % 100, 0); eq(screen.colorDepth, 24); eq(devicePixelRatio, 1);
@@ -105,6 +105,29 @@ fn antihuellas() {
     // Sin que el proceso diga otra cosa: el agente generico y `window.chrome` segun su valor por defecto.
     assert_eq!(js(&mut w, "navigator.userAgent"), USER_AGENT);
     assert_eq!(js(&mut w, "'chrome' in window"), WINDOW_CHROME_DEFAULT.to_string());
+}
+
+/// `navigator.connection` como Chrome de escritorio: el mismo objeto, un `EventTarget` con
+/// `effectiveType`, `rtt` (multiplo de 50 ms, hasta 3000), `downlink` (multiplo de 50 kbit/s, en
+/// Mbit/s, hasta 10) y `saveData`, sin `type` ni `downlinkMax`. YouTube arranca su estimador de ancho de banda
+/// con `downlink`: sin el no manda su estimacion al servidor de video y este no da video tras un
+/// salto.
+#[test]
+fn network_information_like_chrome() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const c = navigator.connection;
+        eq(c === navigator.connection, true); eq(c instanceof NetworkInformation, true); eq(c instanceof EventTarget, true);
+        eq(['slow-2g', '2g', '3g', '4g'].includes(c.effectiveType), true);
+        eq(typeof c.rtt, 'number'); eq(c.rtt % 50, 0); eq(c.rtt >= 0 && c.rtt <= 3000, true);
+        eq(typeof c.downlink, 'number'); eq(c.downlink > 0 && c.downlink <= 10, true); eq(Math.abs(c.downlink * 20 - Math.round(c.downlink * 20)) < 1e-9, true);
+        eq(c.saveData, false); eq('type' in c, false); eq('downlinkMax' in c, false); eq(c.onchange, null);
+        eq(Object.getOwnPropertyNames(NetworkInformation.prototype).sort().join(), 'constructor,downlink,effectiveType,onchange,rtt,saveData');
+        let t = ''; try { new NetworkInformation(); } catch (e) { t = e.name; } eq(t, 'TypeError');
+        "#,
+    );
 }
 
 /// apple.com/iphone se quedaba en blanco: sus scripts escuchan `screen.orientation`.

@@ -1040,7 +1040,12 @@ impl PageEngine for Engine {
     }
     fn resource_timing(&mut self, _host: &mut dyn EngineHost, id: p::RequestId, timing: Option<&p::ResourceTiming>, body: Option<&p::BodyTiming>) {
         // Decimas de milisegundo a milisegundos; la linea de tiempo los acota a su reloj.
+        // Las peticiones se numeran por pagina: el estimador de red del proceso las distingue
+        // tambien por la pagina (una coincidencia solo pierde una observacion).
+        let key = (self as *const Self as usize as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(id);
         if let Some(t) = timing {
+            let mark = |i: usize| t.marks.get(i).map_or(0.0, |m| f64::from(*m) / 10.0);
+            rsm_webapi::netinfo::observe_head(key, mark(8), mark(10), t.from_cache);
             let marks = t.marks.iter().map(|m| f64::from(*m) / 10.0).collect();
             let t = rsm_webapi::ResourceTiming {
                 marks,
@@ -1051,6 +1056,7 @@ impl PageEngine for Engine {
             self.page.resource_timing(id, t);
         }
         if let Some(b) = body {
+            rsm_webapi::netinfo::observe_body(key, f64::from(b.response_end) / 10.0, b.transfer_size);
             let b = rsm_webapi::BodyTiming {
                 response_end: f64::from(b.response_end) / 10.0,
                 transfer_size: b.transfer_size,

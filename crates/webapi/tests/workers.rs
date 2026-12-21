@@ -64,7 +64,7 @@ fn eco_y_ambito_del_worker() {
         const src = `
           const r = [];
           r.push(typeof document, typeof window, self === globalThis, self instanceof WorkerGlobalScope, self instanceof DedicatedWorkerGlobalScope);
-          r.push(navigator.userAgent === ${JSON.stringify(navigator.userAgent)}, navigator.hardwareConcurrency, navigator.language, String(navigator instanceof WorkerNavigator));
+          r.push(navigator.userAgent === ${JSON.stringify(navigator.userAgent)}, navigator.hardwareConcurrency, navigator.language, String(navigator instanceof WorkerNavigator), navigator.connection instanceof NetworkInformation);
           r.push(location.protocol, typeof location.href, name, typeof Worker, typeof SharedWorker, typeof importScripts, typeof localStorage);
           r.push(new TextEncoder().encode('hé').length, new URL('a', 'https://x.test/b/').href, typeof crypto.getRandomValues(new Uint8Array(4))[0]);
           r.push(typeof performance.now(), typeof fetch, typeof XMLHttpRequest, typeof Blob, structuredClone(new Map([[1, 2]])).get(1), btoa('hi'));
@@ -78,7 +78,7 @@ fn eco_y_ambito_del_worker() {
     let r = wait_log(&mut w, &sh, &net, &mut served, 2);
     assert_eq!(
         r,
-        "42|undefined,undefined,true,true,true,true,4,en-US,true,blob:,string,calc,undefined,undefined,function,undefined,3,https://x.test/b/a,number,number,function,function,function,2,aGk="
+        "42|undefined,undefined,true,true,true,true,4,en-US,true,true,blob:,string,calc,undefined,undefined,function,undefined,3,https://x.test/b/a,number,number,function,function,function,2,aGk="
     );
     assert_eq!(check_names(&mut w), "Worker:function|WorkerGlobalScope:undefined|WorkerNavigator:undefined|SharedWorker:undefined");
 }

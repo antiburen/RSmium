@@ -14,6 +14,9 @@ Builder:: fn quad_to(&mut self, m: &Matrix, cx: f64, cy: f64, x: f64, y: f64)
 Builder:: fn rect(&mut self, m: &Matrix, x: f64, y: f64, w: f64, h: f64)
 Builder:: fn round_rect(&mut self, m: &Matrix, x: f64, y: f64, w: f64, h: f64, radii: [(f64, f64); 4])
 CompositeOp:: const NAMES: [(&'static str, CompositeOp); 26] = [("", CompositeOp::SourceOver), ("", CompositeOp::SourceIn), ("", CompositeOp::SourceOut), ("", CompositeOp::SourceAtop), ("", CompositeOp::DestinationOver), ("", CompositeOp::DestinationIn), ("", CompositeOp::DestinationOut), ("", CompositeOp::DestinationAtop), ("", CompositeOp::Lighter), ("", CompositeOp::Copy), ("", CompositeOp::Xor), ("", CompositeOp::Multiply), ("", CompositeOp::Screen), ("", CompositeOp::Overlay), ("", CompositeOp::Darken), ("", CompositeOp::Lighten), ("", CompositeOp::ColorDodge), ("", CompositeOp::ColorBurn), ("", CompositeOp::HardLight), ("", CompositeOp::SoftLight), ("", CompositeOp::Difference), ("", CompositeOp::Exclusion), ("", CompositeOp::Hue), ("", CompositeOp::Saturation), ("", CompositeOp::Color), ("", CompositeOp::Luminosity)]
+Estimator:: fn body(&mut self, id: u64, response_end: f64, transfer_size: u64)
+Estimator:: fn head(&mut self, id: u64, request_start: f64, response_start: f64, from_cache: bool)
+Estimator:: fn quality(&self, multiplier: f64) -> Quality
 Policy:: fn allows(&self, names: &[&str], url: &Url, doc: &Url) -> bool
 Policy:: fn allows_connect(&self, url: &Url, doc: &Url) -> bool
 Policy:: fn allows_eval(&self) -> bool
@@ -535,6 +538,7 @@ impl Builder
 impl CompositeOp
 impl Default for MediaState
 impl Default for Viewport
+impl Estimator
 impl Policy
 impl RemoteGl
 impl WebGlBackend for RemoteGl
@@ -543,3 +547,25 @@ mod canvas_path
 mod csp
 mod gl_backend
 mod host
+mod netinfo
+netinfo: Quality.downlink: f64
+netinfo: Quality.effective_type: &'static str
+netinfo: Quality.rtt: f64
+netinfo: const DEFAULT_KBPS: f64
+netinfo: const DEFAULT_RTT_MS: f64
+netinfo: const KBPS_STEP: f64
+netinfo: const MAX_KBPS: f64
+netinfo: const MAX_PENDING: usize
+netinfo: const MAX_RTT_MS: f64
+netinfo: const MAX_SAMPLES: usize
+netinfo: const MIN_THROUGHPUT_BYTES: u64
+netinfo: const RTT_STEP_MS: f64
+netinfo: fn effective_type(rtt_ms: f64) -> &'static str
+netinfo: fn noise(host: &str, salt: u8) -> f64
+netinfo: fn observe_body(id: u64, response_end: f64, transfer_size: u64)
+netinfo: fn observe_head(id: u64, request_start: f64, response_start: f64, from_cache: bool)
+netinfo: fn quality(host: &str) -> Quality
+netinfo: fn rounded(rtt_ms: f64, kbps: f64, multiplier: f64) -> (f64, f64)
+netinfo: fn set_salt(salt: u8)
+netinfo: struct Estimator
+netinfo: struct Quality

@@ -12,8 +12,19 @@ del 61,4 % al 62,1 %. Lo que falta en `shadow-dom` es sobre todo foco, `relatedT
 
 Contra la huella digital: `navigator` y `screen` dan valores genéricos y redondeados, `performance.now` tiene
 0,1 ms de resolución, `visualViewport` repite `innerWidth`/`innerHeight` con escala 1, `document.fonts` no enumera
-fuentes y no existen `deviceMemory`, `connection` ni `getBattery`. `userAgentData` solo existe si el integrador da la
+fuentes y no existen `deviceMemory` ni `getBattery`. `userAgentData` solo existe si el integrador da la
 identidad (`set_ua_data`): el navegador lo hace por defecto, con las mismas marcas que sus cabeceras `Sec-CH-UA`.
+
+`navigator.connection` (`NetworkInformation`, también en workers) da lo mismo que Chrome de escritorio: `effectiveType`,
+`rtt`, `downlink`, `saveData` (siempre `false`) y `onchange`, sin `type` ni `downlinkMax`. Los valores salen de lo que
+mide la red del proceso, solo de respuestas cuyos tiempos ya ve la página (las que pasan `Timing-Allow-Origin`): la mediana
+de los 20 últimos RTT de HTTP y de los 20 últimos caudales de cuerpos de 32 KiB o más. Se dan como en Chromium
+(`NetworkStateNotifier::RoundRtt` y `RoundMbps`): por un ruido de 0,90 a 1,10 en pasos de 0,01, fijo por host y por una
+sal del proceso (de 1 a 20); después, el RTT al múltiplo de 50 ms más cercano, como mucho 3000, y el caudal al de
+50 kbit/s, como mucho 10 Mbit/s. `effectiveType` sale solo del RTT con los umbrales de Chrome (272, 1420 y 2010 ms). Sin
+observaciones, los valores por defecto de Chrome para una conexión desconocida (115 ms y 1961 kbit/s: 100 ms y 1,95). El
+hash del host no es el de Chrome (FNV-1a), así que el ruido de un mismo host no coincide con el suyo. Falta el evento
+`change`. YouTube arranca su estimador de ancho de banda con `downlink`: sin él no manda su estimación al servidor de vídeo.
 
 Custom elements: definición, mejora (también de los elementos del parser), reacciones con su pila de colas y la cola de
 respaldo, elementos personalizados integrados (`is`), `:defined`, `disabledFeatures` y `ElementInternals` con
