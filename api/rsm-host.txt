@@ -81,16 +81,17 @@ MediaHub:: fn housekeeping(&self, now: Instant)
 MediaHub:: fn kill_processes(&self)
 MediaHub:: fn meters(&self, page: PageId) -> Vec<Meter>
 MediaHub:: fn mse(&self, page: PageId, id: PlayerId, op: rsm_protocol::MseOp)
+MediaHub:: fn mse_threads() -> usize
 MediaHub:: fn new(cfg: MediaConfig, listener: HubListener) -> MediaHub
-MediaHub:: fn open(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, client: Client, request: Request, mime: String, gpu_ok: bool)
-MediaHub:: fn open_mse(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, gpu_ok: bool)
+MediaHub:: fn open(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, client: Client, request: Request, mime: String, incognito: bool)
+MediaHub:: fn open_mse(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, incognito: bool)
 MediaHub:: fn probe(&self)
 MediaHub:: fn processes(&self) -> Vec<(u32, u64, u64)>
 MediaHub:: fn reconcile(&self, composited: impl Fn(PageId, PlayerId) -> bool)
 MediaHub:: fn refresh_formats(&self)
 MediaHub:: fn set_extensions(&self, on: bool)
-MediaHub:: fn set_gpu(&self, gpu: GpuHost)
-MediaHub:: fn set_gpu_compositing(&self, on: bool)
+MediaHub:: fn set_gpu(&self, incognito: bool, gpu: GpuHost)
+MediaHub:: fn set_gpu_compositing(&self, incognito: bool, on: bool)
 MediaHub:: fn set_page_muted(&self, page: PageId, muted: bool)
 MediaHub:: fn set_page_visible(&self, page: PageId, visible: bool)
 Mixer:: fn add(&self, player: u32, control: Arc<Shm>, ring: Shm) -> bool

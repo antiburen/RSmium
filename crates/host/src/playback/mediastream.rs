@@ -253,11 +253,13 @@ pub(crate) fn run_mse(inner: &Arc<Inner>, p: &Arc<Player>, rx: &std::sync::mpsc:
     let mut early = Vec::new();
     // Hasta las pistas no hay reproductor: lo que llegue antes se guarda (acotado por la cuota
     // de la pagina, que ya lo comprobo).
+    // Sin plazo: al cerrar el reproductor se suelta el emisor (`Player::stop`) y `recv` vuelve
+    // en el acto; un hilo nunca espera a un reproductor cerrado.
     let first = loop {
         if p.closed() {
             return Ok(());
         }
-        match rx.recv_timeout(Duration::from_millis(200)) {
+        match rx.recv() {
             Ok(op @ MseOp::Tracks { .. }) => break op,
             Ok(op) => {
                 if early.len() >= 1 << 16 {
@@ -265,7 +267,6 @@ pub(crate) fn run_mse(inner: &Arc<Inner>, p: &Arc<Player>, rx: &std::sync::mpsc:
                 }
                 early.push(op);
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(_) => return Ok(()),
         }
     };
@@ -279,13 +280,12 @@ pub(crate) fn run_mse(inner: &Arc<Inner>, p: &Arc<Player>, rx: &std::sync::mpsc:
         if p.closed() {
             return Ok(());
         }
-        match rx.recv_timeout(Duration::from_millis(200)) {
+        match rx.recv() {
             Ok(op) => {
                 if !send(p, &proc, &ToMedia::Mse { player: p.key, op }) {
                     return Ok(());
                 }
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(_) => return Ok(()),
         }
     }
@@ -304,8 +304,8 @@ fn open(inner: &Arc<Inner>, p: &Arc<Player>, kind: Option<Container>, total: Opt
     let media = proc.process.as_handle();
     let hc = control.share_with(media, SharedAccess::ReadWrite).map_err(err)?;
     let ha = audio.share_with(media, SharedAccess::ReadWrite).map_err(err)?;
-    // Video H.264 en el proceso de GPU si lo hay (y no es incognito).
-    let gpu = p.gpu_ok && inner.gpu_h264();
+    // Video H.264 en el proceso de GPU del perfil si lo hay.
+    let gpu = inner.gpu_h264(p.incognito);
     let message = match kind {
         Some(kind) => ToMedia::Open {
             player: p.key,

@@ -525,9 +525,11 @@ impl Processes {
         let media = media::MediaHub::new(cfg.media.clone(), Arc::new(move |e| events.push(HostMsg::Media(e))));
         media.probe();
         let gpu = gpu::GpuHost::new(cfg.gpu.clone(), waker.clone(), true);
-        media.set_gpu(gpu.clone());
+        media.set_gpu(false, gpu.clone());
         // Incognito tiene su propio proceso de GPU: nunca ve pixeles del perfil normal ni al reves.
+        // Sus videos se decodifican en el, como los del normal en el suyo.
         let gpu_incognito = gpu::GpuHost::new(cfg.gpu.clone(), waker.clone(), false);
+        media.set_gpu(true, gpu_incognito.clone());
         Processes {
             cfg,
             hosts: HashMap::new(),
@@ -1775,7 +1777,7 @@ impl Processes {
                 match req {
                     Ok(r) => {
                         let Some(h) = self.hosts.get(&host_id) else { return };
-                        self.media.open(host_id, (page, doc), player, h.process.clone(), h.chan.clone(), p.net.client.clone(), r, mime, !p.net.incognito);
+                        self.media.open(host_id, (page, doc), player, h.process.clone(), h.chan.clone(), p.net.client.clone(), r, mime, h.key.incognito);
                     }
                     Err(broker::Reject::Policy(why)) => {
                         push_console(p, format!("{}: {why}", crate::strings::FETCH_REJECTED));
@@ -1786,7 +1788,7 @@ impl Processes {
             }
             B::MediaOpenMse { doc, player, .. } => {
                 let Some(h) = self.hosts.get(&host_id) else { return };
-                self.media.open_mse(host_id, (page, doc), player, h.process.clone(), h.chan.clone(), !p.net.incognito);
+                self.media.open_mse(host_id, (page, doc), player, h.process.clone(), h.chan.clone(), h.key.incognito);
             }
             B::MediaMse { player, op, .. } => self.media.mse(page, player, op),
             B::MediaCommand { player, command, .. } => self.media.command(page, player, command),

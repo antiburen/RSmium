@@ -10,7 +10,7 @@ use rsm_sys::media::{MediaWriter, TICKS_PER_SECOND};
 use rsm_sys::sandbox;
 use rsm_url::Url;
 use rsmium::host::fonts::FontShare;
-use rsmium::host::media::MediaConfig;
+use rsmium::host::media::{MediaConfig, MediaHub};
 use rsmium::host::{HostConfig, NetContext, PageEvent, PageOptions, Processes, SiteKey};
 use rsmium::storage::LocalStorage;
 use std::io::{Read, Write};
@@ -277,6 +277,12 @@ fn html(path: &str) -> Option<String> {
              say('avanza ' + (v.currentTime > t0));
              v.pause(); v.currentTime = 2.5; await when('seeked'); say('salto ' + v.currentTime.toFixed(1));
              v.play(); await when('ended'); say('FIN ' + v.ended + ' ' + v.currentTime.toFixed(1));",
+        ),
+        "/msemuchos" => page(
+            "<video muted></video>",
+            "for (let i = 0; i < 100; i++) { const ms = new MediaSource(); v.src = URL.createObjectURL(ms);
+               await new Promise(r => ms.addEventListener('sourceopen', r, { once: true })); await new Promise(r => setTimeout(r, 20)); }
+             say('FIN');",
         ),
         // HEVC por MSE: `isTypeSupported` dice lo mismo que lo que de verdad se reproduce.
         "/msehevc" => page(
@@ -690,22 +696,40 @@ fn media_source_starts_its_process_before_the_first_segment() {
 
 #[test]
 fn hevc_through_media_source_when_the_gpu_decodes_it() {
+    hevc_through_media_source(false);
+}
+
+/// Incognito decodifica en su propio proceso de GPU y anuncia lo mismo que el perfil normal:
+/// desde fuera no se distingue.
+#[test]
+fn hevc_through_media_source_in_incognito_too() {
+    hevc_through_media_source(true);
+}
+
+fn hevc_through_media_source(incognito: bool) {
     // Un fragmento HEVC propio (codificador de hardware) por Media Source Extensions: si el
     // navegador dice que lo admite, se decodifica en el proceso de GPU y se ve; si no, lo niega
     // igual que `canPlayType`. Se omite (y lo dice) sin codificador HEVC de hardware.
-    // Fuera de incognito: en incognito el proceso de GPU solo presenta y HEVC no se anuncia.
-    let mut r = open_site("/msehevc", false, false);
+    let mut r = open_site("/msehevc", false, incognito);
     r.until("LISTO");
     // Como la aplicacion: cuando el proceso de GPU ya dice que decodifica, los renderers lo saben.
     let end = Instant::now() + Duration::from_secs(60);
     while !r.p.gpu.running() && Instant::now() < end {
         r.pump(Duration::from_millis(20));
     }
+    // Lo mismo en los dos perfiles, este o no listo ya el proceso de GPU de incognito.
+    let names = |r: &Run, incognito| r.p.media.formats_for(incognito).map(|f| f.names().to_vec());
+    assert_eq!(names(&r, true), names(&r, false));
+    if incognito {
+        while !r.p.gpu_incognito.running() && Instant::now() < end {
+            r.pump(Duration::from_millis(20));
+        }
+    }
     r.p.media.refresh_formats();
     r.click(500, 300);
     let said = r.until("TIPOS");
     let line = said.iter().find_map(|l| l.strip_prefix("TIPOS ")).unwrap().to_string();
-    let decodes = r.p.media.formats_for(false).is_some_and(|f| f.can_play_type("video/mp4; codecs=\"hvc1.1.6.L93.B0\"") == "probably");
+    let decodes = r.p.media.formats_for(incognito).is_some_and(|f| f.can_play_type("video/mp4; codecs=\"hvc1.1.6.L93.B0\"") == "probably");
     let (bytes, kinds) = line.split_once(' ').unwrap();
     assert_eq!(kinds, if decodes { "true,true" } else { "false,false" }, "{said:?}");
     if bytes == "0" || !decodes {
@@ -1093,4 +1117,20 @@ fn webm_profile_only_launches_when_the_user_allows_it() {
     r.p.media.set_extensions(false);
     assert_eq!(r.p.media.extension_processes(), 0);
     assert!(r.p.media.formats().is_some_and(|f| !f.has("webm")));
+}
+
+/// Una pagina que abre 100 `MediaSource` seguidos en el mismo video no acumula hilos: el de
+/// cada reproductor termina al cerrarlo, sin esperar a su siguiente vuelta. Los vivos quedan
+/// acotados por los reproductores vivos (`MAX_PLAYERS_PER_PAGE` por pagina).
+#[test]
+fn closed_media_sources_leave_no_threads() {
+    let mut r = open("/msemuchos");
+    r.until("FIN");
+    // Queda abierto el ultimo; los 99 anteriores ya se cerraron. Sus hilos no esperan ninguna
+    // vuelta: sin el cierre que los despierta, los que ya esperaban (la pausa de 20 ms deja que
+    // lleguen) se quedarian para siempre.
+    r.wait_for(|_| MediaHub::mse_threads() <= 4);
+    let most = MediaHub::mse_threads();
+    // Otras pruebas del binario pueden tener alguno abierto a la vez: de ahi el margen.
+    assert!(most <= 4, "{most} hilos de MSE vivos");
 }

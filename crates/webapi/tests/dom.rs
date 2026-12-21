@@ -273,6 +273,52 @@ fn cada_registro_cuenta_en_el_monton() {
     assert!(grown >= freed && grown < 2048, "cada registro hizo crecer el monton {grown} bytes");
 }
 
+/// Bytes del monton que suelta cada uno de los `n` registros que `make` deja en `rs`.
+fn freed_per_record(make: &str, n: usize) -> usize {
+    let (mut w, _) = window();
+    js(&mut w, make);
+    check(&mut w, &format!("eq(rs.length, {n})"));
+    w.collect_garbage();
+    let held = w.js_heap_bytes();
+    js(&mut w, "rs = null");
+    w.collect_garbage();
+    held.saturating_sub(w.js_heap_bytes()) / n
+}
+
+#[test]
+fn los_textos_cortos_de_un_registro_cuentan() {
+    // Mismo registro salvo el nombre y el espacio de nombres: 1 + 5 B contra 60 + 60 B, cortos
+    // los dos, asi que viven fuera del monton y solo los cuenta el coste nativo del registro.
+    let make = |name: &str, ns: &str| {
+        format!(
+            "(() => {{ const d = document.createElement('div'); const mo = new MutationObserver(() => {{}});
+               mo.observe(d, {{ attributes: true }});
+               for (let i = 0; i < 20000; i++) d.setAttributeNS('{ns}', '{name}', 'x');
+               window.rs = mo.takeRecords(); mo.disconnect(); }})()"
+        )
+    };
+    let short = freed_per_record(&make("a", "urn:x"), 20_000);
+    let long = freed_per_record(&make(&"a".repeat(60), &format!("urn:{}", "x".repeat(56))), 20_000);
+    assert!(long >= short + 110, "textos de 120 B: {long} bytes por registro; de 6 B: {short}");
+}
+
+#[test]
+fn los_nodos_de_un_registro_cuentan() {
+    // Mismo registro salvo los nodos anadidos: 50 contra 1. Los nodos siguen en el documento,
+    // asi que lo que se suelta de mas es la lista del registro (8 B por nodo).
+    let make = |k: usize| {
+        format!(
+            "(() => {{ const d = document.createElement('div'); const mo = new MutationObserver(() => {{}});
+               mo.observe(d, {{ childList: true }}); const h = '<i></i>'.repeat({k});
+               for (let i = 0; i < 4000; i++) d.insertAdjacentHTML('beforeend', h);
+               window.rs = mo.takeRecords(); mo.disconnect(); window.d = d; }})()"
+        )
+    };
+    let one = freed_per_record(&make(1), 4000);
+    let fifty = freed_per_record(&make(50), 4000);
+    assert!(fifty >= one + 49 * 8 * 9 / 10, "50 nodos: {fifty} bytes por registro; 1 nodo: {one}");
+}
+
 #[test]
 fn formularios() {
     let (mut w, sh) = window();

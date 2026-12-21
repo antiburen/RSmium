@@ -27,12 +27,15 @@ use rsm_sys::sandbox::{self, MediaProfile, SandboxedProcess};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::windows::io::AsHandle;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Reproductores abiertos a la vez por pagina.
 pub const MAX_PLAYERS_PER_PAGE: usize = 48;
+
+/// Hilos `rsm-medios-mse` vivos (ver [`MediaHub::mse_threads`]).
+static MSE_THREADS: AtomicUsize = AtomicUsize::new(0);
 /// Memoria comprometida maxima de un proceso de medios.
 const MEMORY_LIMIT: usize = 2 << 30;
 /// Un proceso de medios sin reproductores se conserva este tiempo por si llega otro.
@@ -127,9 +130,9 @@ pub(crate) struct Player {
     frames: Mutex<Option<Arc<Mutex<FrameReader<media::Shm>>>>>,
     /// Hacia el hilo que alimenta un reproductor de Media Source Extensions.
     mse: Mutex<Option<std::sync::mpsc::Sender<rsm_protocol::MseOp>>>,
-    /// Puede decodificar en el proceso de GPU (no en incognito: ese perfil tiene el suyo y no
-    /// mezcla pixeles con el normal).
-    pub gpu_ok: bool,
+    /// De incognito: decodifica en el proceso de GPU de ese perfil, que no mezcla pixeles con
+    /// el normal.
+    pub incognito: bool,
     /// Fotograma de la GPU que toca mostrar.
     gpu_frame: Mutex<Option<u32>>,
     /// Su video se decodifica en el proceso de GPU.
@@ -196,6 +199,8 @@ impl Player {
         self.closed.store(true, Ordering::Release);
         drop(g);
         self.cv.notify_all();
+        // Sin el emisor, el hilo de Media Source Extensions sale de su espera en el acto.
+        lock(&self.mse).take();
     }
 
     pub fn close(&self) {
@@ -229,11 +234,11 @@ pub(crate) struct Inner {
     mixer: Mutex<Option<Arc<Mixer>>>,
     pub muted: Mutex<Vec<PageId>>,
     pub hidden: Mutex<Vec<PageId>>,
-    /// Proceso de GPU del perfil normal, para decodificar video H.264 con DXVA.
-    gpu: Mutex<Option<GpuHost>>,
-    /// Alguna ventana del perfil normal se presenta por el proceso de GPU: solo entonces se
-    /// decodifica alli (si no, nadie podria componer esos fotogramas).
-    gpu_compositing: AtomicBool,
+    /// Proceso de GPU de cada perfil (normal, incognito), para decodificar video con DXVA.
+    gpu: Mutex<[Option<GpuHost>; 2]>,
+    /// Alguna ventana del perfil (normal, incognito) se presenta por su proceso de GPU: solo
+    /// entonces se decodifica H.264 alli (si no, nadie podria componer esos fotogramas).
+    gpu_compositing: [AtomicBool; 2],
 }
 
 /// Todos los reproductores del navegador.
@@ -530,12 +535,16 @@ impl Inner {
         }
     }
 
-    fn gpu(&self) -> Option<GpuHost> {
-        lock(&self.gpu).clone()
+    fn gpu(&self, incognito: bool) -> Option<GpuHost> {
+        lock(&self.gpu)[usize::from(incognito)].clone()
     }
 
-    pub(crate) fn gpu_h264(&self) -> bool {
-        self.gpu_compositing.load(Ordering::Acquire) && self.gpu().is_some_and(|g| g.dxva_h264() || g.dxva_hevc())
+    fn compositing(&self, incognito: bool) -> bool {
+        self.gpu_compositing[usize::from(incognito)].load(Ordering::Acquire)
+    }
+
+    pub(crate) fn gpu_h264(&self, incognito: bool) -> bool {
+        self.compositing(incognito) && self.gpu(incognito).is_some_and(|g| g.dxva_h264() || g.dxva_hevc())
     }
 
     /// Abre el decodificador en el proceso de GPU; sus respuestas van al proceso de medios.
@@ -547,8 +556,7 @@ impl Inner {
         };
         // HEVC no tiene otra via: se decodifica aunque ahora mismo no se componga por GPU.
         let hevc = codec == rsm_protocol::gpu::VIDEO_CODEC_HEVC;
-        let Some(gpu) = self.gpu().filter(|g| p.gpu_ok && if hevc { g.dxva_hevc() } else { self.gpu_compositing.load(Ordering::Acquire) && g.dxva_h264() })
-        else {
+        let Some(gpu) = self.gpu(p.incognito).filter(|g| if hevc { g.dxva_hevc() } else { self.compositing(p.incognito) && g.dxva_h264() }) else {
             return tell(p, ToMedia::GpuOpened { player: p.key, ok: false });
         };
         p.gpu_only.store(hevc, Ordering::Release);
@@ -586,7 +594,7 @@ impl Inner {
     }
 
     fn to_gpu(&self, p: &Arc<Player>, m: ToGpu) {
-        let sent = p.gpu_ok && self.gpu().is_some_and(|g| g.video(m));
+        let sent = self.gpu(p.incognito).is_some_and(|g| g.video(m));
         if !sent {
             p.set_gpu(false);
             if let Some(proc) = &*lock(&p.process) {
@@ -601,7 +609,7 @@ impl Inner {
         p.close();
         // Tambien si aun no habia mostrado nada: el flujo de la GPU existe desde `gpu_open`.
         if p.set_gpu(false)
-            && let Some(g) = self.gpu()
+            && let Some(g) = self.gpu(p.incognito)
         {
             g.video(ToGpu::VideoClose { stream: key });
         }
@@ -628,28 +636,29 @@ impl MediaHub {
                 mixer: Mutex::new(None),
                 muted: Mutex::default(),
                 hidden: Mutex::default(),
-                gpu: Mutex::new(None),
-                gpu_compositing: AtomicBool::new(false),
+                gpu: Mutex::new([None, None]),
+                gpu_compositing: [AtomicBool::new(false), AtomicBool::new(false)],
             }),
         }
     }
 
-    /// Proceso de GPU con el que decodificar video (perfil normal).
-    pub fn set_gpu(&self, gpu: GpuHost) {
-        *lock(&self.inner.gpu) = Some(gpu);
+    /// Proceso de GPU con el que decodifica video cada perfil: incognito tiene el suyo, asi
+    /// que sus videos se decodifican igual que los del normal sin mezclar pixeles con el.
+    pub fn set_gpu(&self, incognito: bool, gpu: GpuHost) {
+        lock(&self.inner.gpu)[usize::from(incognito)] = Some(gpu);
     }
 
-    /// Si alguna ventana se presenta por el proceso de GPU. Al dejar de haberla, los videos que
-    /// se decodificaban alli siguen por software.
-    pub fn set_gpu_compositing(&self, on: bool) {
-        if self.inner.gpu_compositing.swap(on, Ordering::AcqRel) == on {
+    /// Si alguna ventana del perfil se presenta por su proceso de GPU. Al dejar de haberla, los
+    /// videos de ese perfil que se decodificaban alli siguen por software.
+    pub fn set_gpu_compositing(&self, incognito: bool, on: bool) {
+        if self.inner.gpu_compositing[usize::from(incognito)].swap(on, Ordering::AcqRel) == on {
             return;
         }
-        let players: Vec<Arc<Player>> = lock(&self.inner.players).values().cloned().collect();
+        let players: Vec<Arc<Player>> = lock(&self.inner.players).values().filter(|p| p.incognito == incognito).cloned().collect();
         if on {
             // Los que se abrieron por software pasan a la GPU en su siguiente fotograma clave.
-            if self.inner.gpu_h264() {
-                for p in players.iter().filter(|p| p.gpu_ok && !p.gpu_active.load(Ordering::Acquire)) {
+            if self.inner.gpu_h264(incognito) {
+                for p in players.iter().filter(|p| !p.gpu_active.load(Ordering::Acquire)) {
                     if let Some(proc) = &*lock(&p.process) {
                         let _ = proc.chan.send(ToMedia::GpuReady { player: p.key }.encode());
                     }
@@ -660,7 +669,7 @@ impl MediaHub {
         // Los que solo se decodifican en la GPU (HEVC) siguen alli.
         for p in players.into_iter().filter(|p| !p.gpu_only.load(Ordering::Acquire)) {
             if p.set_gpu(false) {
-                if let Some(g) = self.inner.gpu() {
+                if let Some(g) = self.inner.gpu(incognito) {
                     g.video(ToGpu::VideoClose { stream: p.key });
                 }
                 if let Some(proc) = &*lock(&p.process) {
@@ -674,10 +683,8 @@ impl MediaHub {
     /// debajo de la ventana (`composited`), puede ir en la GPU; si lo dibuja el renderer (dentro
     /// de una transformacion o una capa) necesita los fotogramas en memoria, por software.
     pub fn reconcile(&self, composited: impl Fn(PageId, PlayerId) -> bool) {
-        if !self.inner.gpu_compositing.load(Ordering::Acquire) {
-            return;
-        }
-        let players: Vec<Arc<Player>> = lock(&self.inner.players).values().filter(|p| p.gpu_ok && !p.gpu_only.load(Ordering::Acquire)).cloned().collect();
+        let players: Vec<Arc<Player>> =
+            lock(&self.inner.players).values().filter(|p| self.inner.compositing(p.incognito) && !p.gpu_only.load(Ordering::Acquire)).cloned().collect();
         for p in players {
             let want = composited(p.page, p.id);
             let active = p.gpu_active.load(Ordering::Acquire);
@@ -702,12 +709,12 @@ impl MediaHub {
             drop(last);
             let Some(proc) = lock(&p.process).clone() else { continue };
             if want {
-                if self.inner.gpu_h264() {
+                if self.inner.gpu_h264(p.incognito) {
                     let _ = proc.chan.send(ToMedia::GpuReady { player: p.key }.encode());
                 }
             } else {
                 p.set_gpu(false);
-                if let Some(g) = self.inner.gpu() {
+                if let Some(g) = self.inner.gpu(p.incognito) {
                     g.video(ToGpu::VideoClose { stream: p.key });
                 }
                 let _ = proc.chan.send(ToMedia::GpuLost { player: p.key }.encode());
@@ -771,10 +778,15 @@ impl MediaHub {
     }
 
     /// Formatos para un renderer de ese perfil: HEVC, que solo se decodifica por hardware, si
-    /// el proceso de GPU lo decodifica y no es incognito (cuyo proceso de GPU solo presenta).
+    /// el proceso de GPU lo decodifica. Los mismos en los dos perfiles (incognito no se nota
+    /// desde fuera): se decide por el proceso de GPU normal, que ve el mismo adaptador, y el de
+    /// incognito se arranca ya para que este listo cuando su pagina abra el video.
     pub fn formats_for(&self, incognito: bool) -> Option<Formats> {
         let f = self.inner.current_formats()?;
-        if incognito || !self.inner.gpu().is_some_and(|g| g.dxva_hevc()) {
+        if incognito && let Some(g) = self.inner.gpu(true) {
+            g.ensure_started();
+        }
+        if !self.inner.gpu(false).is_some_and(|g| g.dxva_hevc()) {
             return Some(f);
         }
         let mut names = f.names().to_vec();
@@ -823,7 +835,7 @@ impl MediaHub {
         client: Client,
         request: Request,
         mime: String,
-        gpu_ok: bool,
+        incognito: bool,
     ) {
         let inner = &self.inner;
         let key = inner.next.fetch_add(1, Ordering::Relaxed);
@@ -848,7 +860,7 @@ impl MediaHub {
             early: Mutex::default(),
             frames: Mutex::new(None),
             mse: Mutex::new(None),
-            gpu_ok,
+            incognito,
             gpu_frame: Mutex::new(None),
             gpu_active: AtomicBool::new(false),
             gpu_only: AtomicBool::new(false),
@@ -878,7 +890,15 @@ impl MediaHub {
     }
 
     /// Abre un reproductor alimentado por un `MediaSource` de la pagina.
-    pub fn open_mse(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, gpu_ok: bool) {
+    pub fn open_mse(
+        &self,
+        host: u32,
+        (page, doc): (PageId, DocumentId),
+        id: PlayerId,
+        renderer: Arc<SandboxedProcess>,
+        chan: Arc<AsyncChannel>,
+        incognito: bool,
+    ) {
         let inner = &self.inner;
         let key = inner.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -903,7 +923,7 @@ impl MediaHub {
             early: Mutex::default(),
             frames: Mutex::new(None),
             mse: Mutex::new(Some(tx)),
-            gpu_ok,
+            incognito,
             gpu_frame: Mutex::new(None),
             gpu_active: AtomicBool::new(false),
             gpu_only: AtomicBool::new(false),
@@ -924,6 +944,14 @@ impl MediaHub {
         let i2 = inner.clone();
         inner.prewarm(host, MediaProfile::Strict);
         let spawned = std::thread::Builder::new().name("rsm-medios-mse".into()).stack_size(512 << 10).spawn(move || {
+            MSE_THREADS.fetch_add(1, Ordering::AcqRel);
+            struct Gone;
+            impl Drop for Gone {
+                fn drop(&mut self) {
+                    MSE_THREADS.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+            let _gone = Gone;
             if let Err((code, why)) = mediastream::run_mse(&i2, &p, &rx)
                 && !p.closed()
             {
@@ -949,7 +977,7 @@ impl MediaHub {
     /// los videos de esa pagina: el renderer no puede nombrar otros.
     pub fn gpu_frame(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)> {
         let p = self.find(page, id)?;
-        if !p.gpu_ok || !p.gpu_active.load(Ordering::Acquire) {
+        if !p.gpu_active.load(Ordering::Acquire) {
             return None;
         }
         let f = (*lock(&p.gpu_frame))?;
@@ -1136,6 +1164,12 @@ impl MediaHub {
     /// Procesos de medios vivos del perfil de extensiones.
     pub fn extension_processes(&self) -> usize {
         lock(&self.inner.processes).keys().filter(|k| k.1 == MediaProfile::Extensions).count()
+    }
+
+    /// Hilos que alimentan reproductores de Media Source Extensions, de todos los navegadores
+    /// del proceso (pruebas y pagina de estado).
+    pub fn mse_threads() -> usize {
+        MSE_THREADS.load(Ordering::Acquire)
     }
 
     /// Procesos de medios vivos: identificador, memoria privada y residente.

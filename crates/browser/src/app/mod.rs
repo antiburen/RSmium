@@ -539,9 +539,12 @@ impl App {
                 w.win.request_redraw();
             }
         }
-        // El video solo se decodifica en la GPU mientras una ventana normal la usa para presentar.
-        let composing = self.windows.iter().any(|w| !w.incognito && w.gpu.is_some());
-        self.s.procs.media.set_gpu_compositing(composing);
+        // El video de cada perfil solo se decodifica en su proceso de GPU mientras una ventana del
+        // perfil lo usa para presentar.
+        for incognito in [false, true] {
+            let composing = self.windows.iter().any(|w| w.incognito == incognito && w.gpu.is_some());
+            self.s.procs.media.set_gpu_compositing(incognito, composing);
+        }
         // Si cambia lo que decodifica el proceso de GPU, los renderers lo saben (canPlayType).
         let hevc = self.s.procs.gpu.dxva_hevc();
         if self.s.gpu_hevc != hevc {
