@@ -644,8 +644,8 @@ fn stalls_must_be_complete() {
     assert_eq!(without_stalls(bad), bad);
 }
 
-/// Primer salto sin datos (la miniatura de WhatsApp): en `seeked` hay imagen y `readyState` de al
-/// menos 2, y despues llegan `loadeddata`, `canplay` y `canplaythrough`, como en Chrome.
+/// Primer salto sin datos (la miniatura de WhatsApp): en `seeked` hay imagen y `readyState` 4 (como
+/// en Chrome), y despues llegan `loadeddata`, `canplay` y `canplaythrough`, como en Chrome.
 #[test]
 fn seek_of_a_detached_video_has_data_at_seeked() {
     let mut r = open("/miniatura");
@@ -655,7 +655,7 @@ fn seek_of_a_detached_video_has_data_at_seeked() {
     let events: Vec<&str> = events.split(',').collect();
     assert_eq!(events[..2], ["loadedmetadata:1", "seeking:1"], "{line}");
     let at: u8 = events[2].strip_prefix("seeked:").and_then(|s| s.parse().ok()).unwrap_or_else(|| panic!("{line}"));
-    assert!(at >= 2, "{line}");
+    assert_eq!(at, 4, "{line}");
     let names: Vec<&str> = events[3..].iter().map(|e| e.split(':').next().unwrap()).collect();
     assert_eq!(names, ["loadeddata", "canplay", "canplaythrough"], "{line}");
     assert!(near(light.parse().unwrap(), shown(luma(1))), "{line}: fotograma del segundo 1.5");
@@ -670,7 +670,7 @@ fn media_source_seeks_like_chrome() {
     let mut r = open("/saltos");
     let said = r.until("FIN");
     let got: Vec<&str> = said.iter().filter_map(|l| l.strip_prefix("SALTO ")).collect();
-    // `seeked` lleva el `readyState` que haya (2 a 4); se comprueba aparte.
+    // `seeked` lleva `readyState` 4, como en Chrome; se comprueba aparte.
     let mut cases = Vec::new();
     for l in &got {
         let mut seeked = None;
@@ -688,7 +688,7 @@ fn media_source_seeks_like_chrome() {
                 None => e.to_string(),
             })
             .collect();
-        assert!(seeked.is_some_and(|s| s >= 2), "{l}");
+        assert_eq!(seeked, Some(4), "{l}");
         assert!(l.ends_with(" 2.2"), "{l}");
         cases.push(format!("{} {}", l.split(' ').next().unwrap(), norm.join(",")));
     }

@@ -10,7 +10,7 @@ use super::cache::Cache;
 use super::mse::Store;
 use super::remote::{self, GpuFrame, Remote};
 use rsm_media::audio::to_stereo;
-use rsm_media::shared::{Control, FrameLayout, FrameWriter, MEDIA_AUDIO_DONE, MEDIA_FINISHED, MEDIA_STARVING, RingWriter};
+use rsm_media::shared::{Control, FrameLayout, FrameWriter, MEDIA_AUDIO_DONE, MEDIA_FINISHED, MEDIA_STARVING, RingWriter, SharedBytes};
 use rsm_protocol::gpu::{VIDEO_CODEC_H264, VIDEO_CODEC_HEVC};
 use rsm_protocol::media::FromMedia;
 use rsm_protocol::{MAX_MEDIA_TICKS, MAX_VIDEO_SIDE};
@@ -556,7 +556,8 @@ impl Player {
             // En la GPU: nada que copiar; se dice cual toca y el navegador lo compone.
             let first = if self.preview { v.ready.pop_front() } else { None };
             let dec = &v.dec;
-            let (due, late) = take_due(
+            let due = take_due(
+                &self.o.control,
                 &mut v.ready,
                 first,
                 clock,
@@ -567,7 +568,6 @@ impl Player {
                     }
                 },
             );
-            self.o.control.frames_dropped(late);
             let Some(f) = due else { return };
             v.end = f.time + f.duration;
             self.preview = false;
@@ -586,8 +586,7 @@ impl Player {
             return;
         }
         let first = if self.preview { v.ready.pop_front() } else { None };
-        let (due, late) = take_due(&mut v.ready, first, clock, |f| f.time, drop);
-        self.o.control.frames_dropped(late);
+        let due = take_due(&self.o.control, &mut v.ready, first, clock, |f| f.time, drop);
         let Some(f) = due else { return };
         v.end = f.time + f.duration;
         self.preview = false;
@@ -881,14 +880,8 @@ impl Player {
             && self.audio.as_ref().is_none_or(|a| a.drained || a.ring.free() < a.ring.queued());
         // Un salto acaba con el destino listo y lo siguiente decodificandose: Chrome da entonces
         // `HAVE_ENOUGH_DATA` ya en `seeked`, este todo lo que sigue decodificado o no.
-        let state = if filled || self.seeking.is_some() { 4 } else { 2 };
-        if state > self.state {
-            self.state = state;
-            self.send(FromMedia::Ready { player: self.o.player, state });
-        }
-        // Despues del estado: `seeked` llega con los datos ya contados.
-        if let Some(seq) = self.seeking.take() {
-            self.send(FromMedia::Seeked { player: self.o.player, seq, ticks: self.from });
+        for m in readiness(self.o.player, &mut self.state, filled, &mut self.seeking, self.from) {
+            self.send(m);
         }
         if audio_done && self.audio.is_some() {
             let flags = self.o.control.media_flags();
@@ -1053,11 +1046,34 @@ fn publish(w: &mut FrameWriter<Shm>, control: &Control<Arc<Shm>>, f: &VideoFrame
     });
 }
 
+/// Lo que se cuenta al navegador cuando hay datos para seguir, en orden: el estado si sube y,
+/// despues, el fin del salto en curso (`seeked` llega con los datos ya contados). Un salto acaba
+/// con `HAVE_ENOUGH_DATA` aunque no este todo decodificado, como en Chrome.
+fn readiness(player: u32, state: &mut u8, filled: bool, seeking: &mut Option<u32>, from: i64) -> Vec<FromMedia> {
+    let mut out = Vec::new();
+    let now = if filled || seeking.is_some() { 4 } else { 2 };
+    if now > *state {
+        *state = now;
+        out.push(FromMedia::Ready { player, state: now });
+    }
+    if let Some(seq) = seeking.take() {
+        out.push(FromMedia::Seeked { player, seq, ticks: from });
+    }
+    out
+}
+
 /// Saca de `ready` lo que ya toca segun `clock`, empezando por `due` (la imagen previa a
-/// reproducir, si la hay), y devuelve el que se muestra y cuantos se saltaron por llegar tarde:
-/// de los que ya tocaban solo se ve el ultimo, y Chrome cuenta los demas como perdidos. La imagen
-/// previa no cuenta. `skip` recibe cada uno que no se muestra.
-fn take_due<T>(ready: &mut VecDeque<T>, mut due: Option<T>, clock: i64, time: impl Fn(&T) -> i64, mut skip: impl FnMut(T)) -> (Option<T>, u32) {
+/// reproducir, si la hay), y devuelve el que se muestra; los que se saltaron por llegar tarde se
+/// suman a los perdidos de `control`: de los que ya tocaban solo se ve el ultimo, y Chrome cuenta
+/// los demas como perdidos. La imagen previa no cuenta. `skip` recibe cada uno que no se muestra.
+fn take_due<T, M: SharedBytes>(
+    control: &Control<M>,
+    ready: &mut VecDeque<T>,
+    mut due: Option<T>,
+    clock: i64,
+    time: impl Fn(&T) -> i64,
+    mut skip: impl FnMut(T),
+) -> Option<T> {
     let mut popped = 0u32;
     while ready.front().is_some_and(|f| time(f) <= clock) {
         if let Some(old) = due.take() {
@@ -1066,7 +1082,8 @@ fn take_due<T>(ready: &mut VecDeque<T>, mut due: Option<T>, clock: i64, time: im
         due = ready.pop_front();
         popped += 1;
     }
-    (due, popped.saturating_sub(1))
+    control.frames_dropped(popped.saturating_sub(1));
+    due
 }
 
 #[cfg(test)]
@@ -1076,10 +1093,12 @@ mod tests {
     #[test]
     fn late_frames_are_dropped_and_counted() {
         let take = |q: &[i64], first: Option<i64>, clock: i64| {
+            let control = Control(rsm_media::shared::LocalBytes::new(rsm_media::shared::CONTROL_LEN));
+            control.frames_dropped(5);
             let mut q: VecDeque<i64> = q.iter().copied().collect();
             let mut skipped = Vec::new();
-            let (due, late) = take_due(&mut q, first, clock, |t| *t, |t| skipped.push(t));
-            (due, late, skipped, q.into_iter().collect::<Vec<_>>())
+            let due = take_due(&control, &mut q, first, clock, |t| *t, |t| skipped.push(t));
+            (due, control.video_frames().1 - 5, skipped, q.into_iter().collect::<Vec<_>>())
         };
         // A tiempo: uno y sin perdidas; nada aun: ninguno.
         assert_eq!(take(&[10, 20, 30], None, 15), (Some(10), 0, vec![], vec![20, 30]));
@@ -1090,5 +1109,22 @@ mod tests {
         assert_eq!(take(&[10, 20], Some(0), 15), (Some(10), 0, vec![0], vec![20]));
         assert_eq!(take(&[10, 20], Some(0), 25), (Some(20), 1, vec![0, 10], vec![]));
         assert_eq!(take(&[10], Some(0), 5), (Some(0), 0, vec![], vec![10]));
+    }
+
+    /// El estado sube antes de `seeked`, y un salto acaba siempre con 4 (Chrome da `seeked` con
+    /// `readyState` 4); sin salto y sin llenar, 2; lo que no sube no se repite.
+    #[test]
+    fn readiness_reports_the_state_before_seeked() {
+        let (mut state, mut seeking) = (1, Some(7));
+        let got = readiness(3, &mut state, false, &mut seeking, 90);
+        assert_eq!(got, [FromMedia::Ready { player: 3, state: 4 }, FromMedia::Seeked { player: 3, seq: 7, ticks: 90 }]);
+        assert_eq!((state, seeking), (4, None));
+        assert_eq!(readiness(3, &mut state, true, &mut seeking, 90), []);
+        let mut state = 1;
+        assert_eq!(readiness(3, &mut state, false, &mut None, 0), [FromMedia::Ready { player: 3, state: 2 }]);
+        assert_eq!(readiness(3, &mut state, false, &mut None, 0), []);
+        assert_eq!(readiness(3, &mut state, true, &mut None, 0), [FromMedia::Ready { player: 3, state: 4 }]);
+        // Ya en 4 (un salto que no bajo el estado del proceso): solo `seeked`.
+        assert_eq!(readiness(3, &mut state, false, &mut Some(8), 5), [FromMedia::Seeked { player: 3, seq: 8, ticks: 5 }]);
     }
 }

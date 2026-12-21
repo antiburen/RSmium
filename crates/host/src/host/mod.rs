@@ -1362,14 +1362,10 @@ impl Processes {
         match msg {
             ToBrowser::Hello { .. } => self.violation(host_id, "Hello repetido".into(), out),
             ToBrowser::Pong { seq } => {
-                if let Some((s, sent)) = h.ping
-                    && s == seq
-                {
-                    h.boost_ok = boost_ok_after_pong(h.boosted, h.boost_ok, now.duration_since(sent), self.cfg.hang_timeout);
-                    h.ping = None;
-                    h.boosted = false;
-                    if h.hung {
-                        h.hung = false;
+                let mut w = Watch { ping: h.ping, boosted: h.boosted, boost_ok: h.boost_ok, hung: h.hung };
+                if let Some(was_hung) = w.pong(seq, now, self.cfg.hang_timeout) {
+                    (h.ping, h.boosted, h.boost_ok, h.hung) = (w.ping, w.boosted, w.boost_ok, w.hung);
+                    if was_hung {
                         self.emit_hung(host_id, false, out);
                     }
                     self.update_priority(host_id);
@@ -1948,6 +1944,31 @@ fn boost_ok_after_pong(boosted: bool, was_ok: bool, waited: Duration, hang_timeo
     if boosted { waited <= hang_timeout / 4 } else { was_ok || waited <= hang_timeout }
 }
 
+/// Lo que la vigilancia de un proceso cambia al llegar un Pong.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Watch {
+    ping: Option<(u32, Instant)>,
+    boosted: bool,
+    boost_ok: bool,
+    hung: bool,
+}
+
+impl Watch {
+    /// Pong `seq` llegado en `now`: si responde al ping pendiente, decide si se le podra volver a
+    /// subir la prioridad, olvida el ping y la subida y lo da por despierto. Devuelve si estaba
+    /// colgado, o `None` si no era la respuesta esperada (y no cambia nada).
+    fn pong(&mut self, seq: u32, now: Instant, hang_timeout: Duration) -> Option<bool> {
+        let (s, sent) = self.ping?;
+        if s != seq {
+            return None;
+        }
+        self.boost_ok = boost_ok_after_pong(self.boosted, self.boost_ok, now.saturating_duration_since(sent), hang_timeout);
+        self.ping = None;
+        self.boosted = false;
+        Some(std::mem::take(&mut self.hung))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1967,6 +1988,30 @@ mod tests {
         assert!(boost_ok_after_pong(false, false, t, t));
         assert!(!boost_ok_after_pong(false, false, t + ms(1), t));
         assert!(boost_ok_after_pong(false, true, t * 2, t));
+    }
+
+    /// La llamada del Pong: con la prioridad subida, tardar mas de T/4 impide la siguiente subida;
+    /// el ping, la subida y el cuelgue se olvidan; un Pong que no es el esperado no cambia nada.
+    #[test]
+    fn pong_updates_the_watch() {
+        let t = Duration::from_secs(8);
+        let sent = Instant::now();
+        let w = Watch { ping: Some((5, sent)), boosted: true, boost_ok: true, hung: true };
+        let mut late = w;
+        assert_eq!(late.pong(5, sent + t / 2, t), Some(true));
+        assert_eq!(late, Watch { ping: None, boosted: false, boost_ok: false, hung: false });
+        let mut quick = w;
+        assert_eq!(quick.pong(5, sent + t / 8, t), Some(true));
+        assert!(quick.boost_ok);
+        let mut calm = Watch { boosted: false, boost_ok: false, hung: false, ..w };
+        assert_eq!(calm.pong(5, sent + t / 2, t), Some(false));
+        assert_eq!(calm, Watch { ping: None, boosted: false, boost_ok: true, hung: false });
+        let mut other = w;
+        assert_eq!(other.pong(4, sent, t), None);
+        assert_eq!(other, w);
+        let mut none = Watch { ping: None, ..w };
+        assert_eq!(none.pong(5, sent, t), None);
+        assert_eq!(none, Watch { ping: None, ..w });
     }
 
     /// Mensajes aceptados enviando a ritmo fijo durante `secs` segundos, o `None` si nunca se corta.
