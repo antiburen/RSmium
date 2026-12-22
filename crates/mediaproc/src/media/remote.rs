@@ -36,6 +36,18 @@ const MAX_HIDDEN_RUN: usize = 24;
 /// rendirse es romper el video, y un proceso de GPU lento por un equipo cargado no es uno que no
 /// decodifica (si de verdad se cuelga, el navegador lo ve por su latido y llega [`Shared::lost`]).
 const STALL_TIMEOUT: Duration = Duration::from_secs(3);
+/// Espera breve a que el proceso de GPU conteste algo cuando no hay otra cosa que hacer (sin ella
+/// el reproductor giraria en vacio).
+const PATIENCE: Duration = Duration::from_millis(20);
+
+/// Lo que da [`Remote::pull`] y cualquier decodificador de video.
+pub enum Pulled<T> {
+    Frame(T),
+    /// Hace falta mas entrada.
+    Input,
+    /// El proceso de GPU aun no contesto (abrir o vaciar): no se espera aqui, que el sonido sigue.
+    Waiting,
+}
 
 /// Fotograma decodificado en el proceso de GPU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +197,14 @@ pub struct Remote {
     draining: bool,
     /// Ultima vez que volvio un fotograma, o que se mando una muestra sin ninguno pendiente.
     progress: Instant,
+    /// Como `progress`, de una espera que un descarte ([`Self::skip`]) dejo a medias: sigue
+    /// contando desde entonces.
+    stalled_since: Option<Instant>,
+    /// Aun sin respuesta a la apertura ([`Self::begin`]).
+    opening: bool,
+    /// Se puede esperar un momento ([`PATIENCE`]) a que conteste: el reproductor no tiene otra
+    /// cosa que hacer.
+    pub patient: bool,
     /// Ya se aviso del cierre ([`Self::close`]).
     closed: bool,
     /// Hay decodificador por software al que pasar si este se atasca ([`STALL_TIMEOUT`]).
@@ -196,6 +216,19 @@ pub struct Remote {
 impl Remote {
     /// Abre el decodificador en el proceso de GPU y espera su respuesta.
     pub fn open(player: u32, chan: Arc<Channel>, shared: Arc<Shared>, codec: u8, width: u32, height: u32, config: Vec<u8>) -> io::Result<Remote> {
+        let mut r = Remote::begin(player, chan, shared, codec, width, height, config)?;
+        let shared = r.shared.clone();
+        let mut g = lock(&shared.st);
+        while g.opened.is_none() && !g.lost && !g.closed {
+            g = shared.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+        drop(g);
+        r.poll_open()?;
+        Ok(r)
+    }
+
+    /// Pide el decodificador sin esperar la respuesta, que se mira con [`Self::poll_open`].
+    pub fn begin(player: u32, chan: Arc<Channel>, shared: Arc<Shared>, codec: u8, width: u32, height: u32, config: Vec<u8>) -> io::Result<Remote> {
         {
             // Lo de una apertura anterior no cuenta; el cierre del reproductor, si: si llego antes
             // de empezar, no se espera a nada.
@@ -207,19 +240,6 @@ impl Remote {
             }
         }
         chan.send(&FromMedia::GpuOpen { player, codec, width, height, config: Bytes(config) }.encode()).map_err(|_| lost_error())?;
-        let mut g = lock(&shared.st);
-        loop {
-            if g.lost || g.closed {
-                return Err(lost_error());
-            }
-            match g.opened {
-                Some(true) => break,
-                Some(false) => return Err(io::Error::new(io::ErrorKind::Unsupported, "el proceso de GPU no abre este video")),
-                None => {}
-            }
-            g = shared.cv.wait(g).unwrap_or_else(|e| e.into_inner());
-        }
-        drop(g);
         let fallback = has_software(codec, width, height);
         Ok(Remote {
             player,
@@ -232,11 +252,45 @@ impl Remote {
             hidden: 0,
             draining: false,
             progress: Instant::now(),
+            stalled_since: None,
+            opening: true,
+            patient: true,
             closed: false,
             fallback,
             width,
             height,
         })
+    }
+
+    /// Si el proceso de GPU ya lo abrio. Error: no lo abre o se perdio.
+    pub fn poll_open(&mut self) -> io::Result<bool> {
+        if !self.opening {
+            return Ok(true);
+        }
+        let g = lock(&self.shared.st);
+        if g.lost || g.closed {
+            return Err(lost_error());
+        }
+        match g.opened {
+            Some(true) => self.opening = false,
+            Some(false) => return Err(io::Error::new(io::ErrorKind::Unsupported, "el proceso de GPU no abre este video")),
+            None => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// Como [`Self::poll_open`], dandole antes un momento si no hay otra cosa que hacer.
+    fn wait_open(&mut self) -> io::Result<bool> {
+        if self.poll_open()? {
+            return Ok(true);
+        }
+        if self.patient {
+            let g = lock(&self.shared.st);
+            if g.opened.is_none() {
+                drop(self.shared.cv.wait_timeout(g, PATIENCE).unwrap_or_else(|e| e.into_inner()));
+            }
+        }
+        self.poll_open()
     }
 
     /// El navegador retiro el proceso de GPU o lo perdio: el error que darian `push` y `pull`.
@@ -256,6 +310,9 @@ impl Remote {
     /// Entrega una muestra. `false`: hay que recoger fotogramas antes de repetirla. `queued`:
     /// fotogramas de este decodificador que el reproductor tiene sin mostrar.
     pub fn push(&mut self, p: &Packet, queued: usize) -> io::Result<bool> {
+        if !self.wait_open()? {
+            return Ok(false);
+        }
         {
             let mut g = lock(&self.shared.st);
             if g.lost || g.closed {
@@ -263,8 +320,10 @@ impl Remote {
             }
             let full = full(self.vp9, self.in_flight, queued);
             if full && g.frames.is_empty() {
-                // Espera breve a que vuelva algo: sin ella el reproductor giraria en vacio.
-                g = self.shared.cv.wait_timeout(g, Duration::from_millis(20)).unwrap_or_else(|e| e.into_inner()).0;
+                // Espera breve a que vuelva algo, si no hay otra cosa que hacer.
+                if self.patient {
+                    g = self.shared.cv.wait_timeout(g, PATIENCE).unwrap_or_else(|e| e.into_inner()).0;
+                }
                 if g.frames.is_empty() {
                     if self.stalled() {
                         return Err(io::Error::new(io::ErrorKind::TimedOut, "el proceso de GPU no entrega fotogramas"));
@@ -308,33 +367,42 @@ impl Remote {
         if returns_frame {
             if self.in_flight == 0 {
                 // El atasco se cuenta desde que se espera algo: tras una pausa o sin datos, lo
-                // anterior es viejo y se daria por atascado al llenar el cupo.
-                self.progress = Instant::now();
+                // anterior es viejo y se daria por atascado al llenar el cupo. Salvo que la espera
+                // venga de antes de un descarte.
+                self.progress = self.stalled_since.take().unwrap_or_else(Instant::now);
             }
             self.in_flight += 1;
         }
         Ok(true)
     }
 
-    /// Siguiente fotograma ya decodificado, o `None` si hace falta mas entrada.
-    pub fn pull(&mut self) -> io::Result<Option<GpuFrame>> {
+    /// Siguiente fotograma ya decodificado, si lo hay.
+    pub fn pull(&mut self) -> io::Result<Pulled<GpuFrame>> {
+        if !self.wait_open()? {
+            return Ok(Pulled::Waiting);
+        }
         let mut g = lock(&self.shared.st);
+        let mut patient = self.patient;
         loop {
             if g.lost || g.closed {
                 return Err(lost_error());
             }
             while let Some(f) = g.frames.pop_front() {
+                // Tambien uno de antes de un descarte dice que el proceso de GPU sigue.
+                (self.progress, self.stalled_since) = (Instant::now(), None);
                 if f.generation == self.generation {
                     self.in_flight = self.in_flight.saturating_sub(1);
-                    self.progress = Instant::now();
-                    return Ok(Some(f));
+                    return Ok(Pulled::Frame(f));
                 }
             }
-            // Vaciando: lo retenido sale antes del aviso de fin; hasta entonces se espera.
+            // Vaciando: lo retenido sale antes del aviso de fin.
             if !self.draining || g.drained == Some(self.generation) {
-                return Ok(None);
+                return Ok(Pulled::Input);
             }
-            g = self.shared.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+            if !std::mem::take(&mut patient) {
+                return Ok(Pulled::Waiting);
+            }
+            g = self.shared.cv.wait_timeout(g, PATIENCE).unwrap_or_else(|e| e.into_inner()).0;
         }
     }
 
@@ -343,10 +411,23 @@ impl Remote {
         let _ = self.send(FromMedia::GpuDrain { player: self.player, generation: self.generation });
     }
 
+    /// Como [`Self::flush`], pero por ir por detras del reloj y no por un salto: lo que se estaba
+    /// esperando sigue contando para darlo por atascado, o un proceso de GPU parado pareceria
+    /// avanzar con cada descarte.
+    pub fn skip(&mut self) {
+        let since = (self.in_flight > 0).then_some(self.progress).or(self.stalled_since);
+        self.flush();
+        self.stalled_since = since;
+    }
+
     /// Descarta lo pendiente (tras un salto).
     pub fn flush(&mut self) {
+        // Aun abriendose no se le ha mandado nada que descartar.
+        if self.opening {
+            return;
+        }
         self.generation = self.generation.wrapping_add(1);
-        (self.in_flight, self.draining, self.progress) = (0, false, Instant::now());
+        (self.in_flight, self.draining, self.progress, self.stalled_since) = (0, false, Instant::now(), None);
         (self.need_key, self.hidden) = (true, 0);
         lock(&self.shared.st).frames.clear();
         let _ = self.send(FromMedia::GpuFlush { player: self.player, generation: self.generation });
@@ -362,6 +443,12 @@ impl Remote {
 }
 
 impl Remote {
+    /// Deja de usarlo sin avisar: el proceso de GPU ya se perdio y el aviso de cierre podria
+    /// cerrar el decodificador que se pide despues.
+    pub fn abandon(&mut self) {
+        self.closed = true;
+    }
+
     /// Cierra el flujo del proceso de GPU ya, antes de abrir otro para el mismo reproductor (el
     /// cierre al soltarlo llegaria despues y cerraria el nuevo).
     pub fn close(&mut self) {
@@ -417,6 +504,9 @@ mod tests {
             hidden: 0,
             draining: false,
             progress: Instant::now(),
+            stalled_since: None,
+            opening: false,
+            patient: true,
             closed: true,
             fallback: false,
             width: 64,
@@ -486,6 +576,27 @@ mod tests {
         r.progress = old;
         assert!(r.push(&packet(0x86), 0).unwrap());
         assert_eq!(r.progress, old);
+    }
+
+    /// Descartar lo atrasado no es avanzar: la espera sigue contando (un salto si la reinicia), y
+    /// cualquier fotograma, tambien de antes del descarte, la acaba.
+    #[test]
+    fn skipping_late_video_keeps_the_stall_clock() {
+        let (mut r, _peer) = vp9_remote();
+        let old = Instant::now().checked_sub(STALL_TIMEOUT * 2).expect("equipo recien arrancado");
+        assert!(r.push(&packet(0x82), 0).unwrap());
+        r.progress = old;
+        r.skip();
+        r.skip();
+        assert!(r.push(&packet(0x82), 0).unwrap());
+        assert_eq!(r.progress, old, "la misma espera");
+        r.shared.frame(GpuFrame { generation: 0, frame: 1, time: 0, duration: 1, width: 64, height: 64 });
+        assert!(matches!(r.pull(), Ok(Pulled::Input)), "el de antes del descarte no se usa");
+        assert!(r.progress > old, "pero el proceso de GPU sigue");
+        r.progress = old;
+        r.flush();
+        assert!(r.push(&packet(0x82), 0).unwrap());
+        assert!(r.progress > old, "tras un salto empieza de nuevo");
     }
 
     /// Un proceso de GPU que tarda (equipo cargado) solo hace pasar a software lo que tiene

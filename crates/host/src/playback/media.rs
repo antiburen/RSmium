@@ -198,6 +198,12 @@ fn redo_target(at: i64, duration: i64, playing: bool, unbroken: bool) -> Option<
     Some(at.min(last))
 }
 
+/// Si al perder la GPU no se salta: lo saco el navegador con ella sana, la pagina no se ve, o
+/// esta sonando (saltar cortaria el sonido; la imagen la recupera el reproductor).
+fn keeps_sound(chosen: bool, hidden: bool, sounding: bool) -> bool {
+    chosen || hidden || sounding
+}
+
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -941,9 +947,10 @@ impl Inner {
 
     fn to_gpu(&self, p: &Arc<Player>, m: ToGpu) {
         let sent = self.gpu(p.incognito).is_some_and(|g| g.video(m));
-        if !sent {
-            let was = p.set_gpu(false);
-            self.left_gpu(p, was, false);
+        // Solo la primera vez: lo que el reproductor mando antes de enterarse no repite el aviso,
+        // que llegaria despues de haber vuelto a pedir el decodificador y lo daria por perdido.
+        if !sent && p.set_gpu(false) {
+            self.left_gpu(p, true, false);
         }
     }
 
@@ -953,14 +960,15 @@ impl Inner {
     /// que la pagina no ve. El reloj espera a que la imagen este, tambien en pausa, y hasta
     /// entonces el video cuenta como en mitad de un salto. `chosen`: lo saca el navegador con la
     /// GPU sana (no se ve o va en una capa): sonando no se toca, sigue en el siguiente fotograma
-    /// clave sin cortar el sonido, como en una pestana de fondo.
+    /// clave sin cortar el sonido, como en una pestana de fondo. Sonando con sonido tampoco se toca
+    /// si se perdio: el reproductor vuelve atras solo la imagen y el sonido sigue.
     fn left_gpu(&self, p: &Player, was: bool, chosen: bool) {
         p.to_media(&ToMedia::GpuLost { player: p.key });
         if !was || p.gpu_only.load(Ordering::Acquire) {
             return;
         }
         let Some(mixer) = lock(&self.mixer).clone() else { return };
-        let unbroken = chosen || lock(&self.hidden).contains(&p.page);
+        let hidden = lock(&self.hidden).contains(&p.page);
         // Con el candado de las ordenes: un salto de la pagina no se cruza con este.
         let early = lock(&p.early);
         // Con un salto suyo en curso, ese ya trae la imagen; sin saltos posibles, no hay este.
@@ -969,7 +977,9 @@ impl Inner {
             return;
         }
         let Some(at) = mixer.clock(p.key) else { return };
-        let Some(ticks) = redo_target(at, *lock(&p.duration), mixer.playing(p.key), unbroken) else { return };
+        let playing = mixer.playing(p.key);
+        let unbroken = keeps_sound(chosen, hidden, playing && mixer.has_audio(p.key));
+        let Some(ticks) = redo_target(at, *lock(&p.duration), playing, unbroken) else { return };
         p.seek.store(LOOP_SEQ, Ordering::Release);
         mixer.seek(p.key, at);
         p.to_media(&ToMedia::Seek { player: p.key, ticks, seq: LOOP_SEQ });
@@ -1806,6 +1816,16 @@ mod tests {
         assert_eq!(redo_target(2 * s, 10 * s, true, true), None, "sonando sin deber cortarse");
         assert_eq!(redo_target(10 * s, 10 * s, false, false), Some(10 * s - END_SLACK), "parado en el final: el ultimo");
         assert_eq!(redo_target(10 * s, 10 * s, true, false), None, "acabando: que termine solo");
+    }
+
+    /// Perder la GPU sonando con sonido no salta (cortaria el audio); parado, o sin sonido, si.
+    #[test]
+    fn losing_the_gpu_while_sounding_does_not_seek() {
+        let s = rsm_media::TICKS;
+        let lost = |playing: bool, audio: bool| redo_target(2 * s, 10 * s, playing, keeps_sound(false, false, playing && audio));
+        assert_eq!(lost(true, true), None);
+        assert_eq!(lost(true, false), Some(2 * s), "sin sonido, la imagen se rehace con un salto");
+        assert_eq!(lost(false, true), Some(2 * s), "parado: hay que pintar la imagen");
     }
 
     /// Solo un video que se sabe no opaco va a una textura WebGL: ni uno opaco ni uno del que aun

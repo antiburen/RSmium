@@ -9,7 +9,7 @@ use super::Shm;
 use super::cache::Cache;
 use super::mse::Store;
 use super::opus::ADec;
-use super::remote::{self, GpuFrame, Remote};
+use super::remote::{self, GpuFrame, Pulled, Remote};
 use super::soft::{self, SoftFrame, SoftVp9};
 use rsm_media::audio::to_stereo;
 use rsm_media::shared::{Control, FrameLayout, FrameWriter, MEDIA_AUDIO_DONE, MEDIA_FINISHED, MEDIA_STARVING, RingWriter, SharedBytes};
@@ -33,10 +33,15 @@ const DECODER_WAIT: Duration = Duration::from_millis(2);
 const MAX_PARKED: usize = 48 << 20;
 /// Retraso a partir del cual se salta al siguiente fotograma clave.
 const LATE: i64 = TICKS_PER_SECOND / 2;
+/// Fotogramas muy atrasados seguidos que no se muestran como mucho (ver [`too_late`]).
+const MAX_LATE_RUN: u8 = 30;
 /// Margen con el que el reloj ya esta en el final del video (ver `fall_back`).
 const END_SLACK: i64 = TICKS_PER_SECOND / 20;
 /// Hueco de audio que se rellena con silencio como maximo.
 const MAX_SILENCE: i64 = 10 * TICKS_PER_SECOND;
+/// Veces que un video sin decodificador aqui (HEVC, VP9 grande) se vuelve a pedir a la GPU tras
+/// perderla.
+const MAX_RECOVERIES: u8 = 2;
 /// La cabecera puede tardar lo que tarde la red; de un analizador atascado se ocupa [`Pulse`].
 const HEADER_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -200,12 +205,32 @@ impl VDec {
             VDec::Soft(d) => d.push(p),
         }
     }
-    fn pull(&mut self) -> io::Result<Option<Ready>> {
-        Ok(match self {
+    fn pull(&mut self) -> io::Result<Pulled<Ready>> {
+        let ready = match self {
             VDec::Local(d) => d.pull()?.map(|f| Ready { time: f.time, duration: f.duration, frame: Decoded::Local(f) }),
-            VDec::Gpu(r) => r.pull()?.map(|f| Ready { time: f.time, duration: f.duration, frame: Decoded::Gpu(f) }),
+            VDec::Gpu(r) => {
+                return Ok(match r.pull()? {
+                    Pulled::Frame(f) => Pulled::Frame(Ready { time: f.time, duration: f.duration, frame: Decoded::Gpu(f) }),
+                    Pulled::Input => Pulled::Input,
+                    Pulled::Waiting => Pulled::Waiting,
+                });
+            }
             VDec::Soft(d) => d.pull().map(|f| Ready { time: f.time, duration: f.duration, frame: Decoded::Soft(f) }),
-        })
+        };
+        Ok(ready.map_or(Pulled::Input, Pulled::Frame))
+    }
+    /// Si puede esperar un momento a su proceso (solo el de GPU), o hay otra cosa que hacer.
+    fn set_patient(&mut self, patient: bool) {
+        if let VDec::Gpu(r) = self {
+            r.patient = patient;
+        }
+    }
+    /// Descarta lo pendiente por ir por detras del reloj (ver [`Remote::skip`]).
+    fn skip(&mut self) {
+        match self {
+            VDec::Gpu(r) => r.skip(),
+            _ => self.flush(),
+        }
     }
     fn drain(&mut self) {
         match self {
@@ -285,6 +310,10 @@ struct Video {
     switch: Option<usize>,
     /// Media Source Extensions: la ultima vez que se pidio, no habia mas video que leer.
     no_data: bool,
+    /// Vuelta a la GPU pedida y aun sin respuesta (ver `back_to_gpu`).
+    next_gpu: Option<Remote>,
+    /// Muy atrasados seguidos sin mostrar.
+    late_run: u8,
 }
 
 struct Audio {
@@ -299,6 +328,10 @@ struct Audio {
     finished: bool,
     draining: bool,
     drained: bool,
+    /// Fin de lo leido del contenedor.
+    read_to: i64,
+    /// Al volver atras solo el video en un archivo, lo que se relee de antes de aqui ya se tiene.
+    resume: i64,
 }
 
 struct Player {
@@ -319,6 +352,8 @@ struct Player {
     last_ranges: Option<(Instant, Vec<(u64, u64)>)>,
     /// En la ultima vuelta un decodificador rechazo entrada sin tener salida.
     decoder_full: bool,
+    /// Ver [`MAX_RECOVERIES`].
+    recoveries: u8,
 }
 
 struct Shared {
@@ -367,6 +402,8 @@ impl Player {
                                 end: 0,
                                 switch: None,
                                 no_data: false,
+                                next_gpu: None,
+                                late_run: 0,
                             })
                         }
                         Err(e) => failed = Some(e),
@@ -393,6 +430,8 @@ impl Player {
                     finished: false,
                     draining: false,
                     drained: false,
+                    read_to: i64::MIN,
+                    resume: i64::MIN,
                 })
             }
             None => None,
@@ -428,6 +467,7 @@ impl Player {
             ended: false,
             last_ranges: None,
             decoder_full: false,
+            recoveries: 0,
         })
     }
 
@@ -531,6 +571,7 @@ impl Player {
             a.parked.clear();
             a.pcm.clear();
             (a.parked_bytes, a.finished, a.draining, a.drained, a.started) = (0, false, false, false, false);
+            (a.read_to, a.resume) = (i64::MIN, i64::MIN);
             self.open_streams += 1;
         }
         (self.from, self.preview, self.ended) = (ticks, true, false);
@@ -540,7 +581,7 @@ impl Player {
     /// El proceso de GPU fallo o dejo de componer este video: se sigue por software desde el
     /// siguiente fotograma clave aparcado o, si no lo hay (un video con un solo fotograma clave),
     /// desde el anterior al instante actual, como un salto que la pagina no ve. Los fotogramas que
-    /// estaban en la GPU se pierden.
+    /// estaban en la GPU se pierden. El sonido que ya suena no se toca (ver [`Self::restart_video`]).
     fn fall_back(&mut self, why: io::Error) -> Result<bool, Failure> {
         let v = self.video.as_mut().expect("hay video");
         if let Some(n) = v.switch.take() {
@@ -551,7 +592,19 @@ impl Player {
         // Sin decodificador aqui (VP9 de mas de 1080p), el error que cuenta es el de la GPU.
         v.dec = match self.demux.local_video(v.stream) {
             Ok(d) => d,
-            Err(e) if e.kind() == io::ErrorKind::Unsupported => return Err(decode_error(why)),
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                // Si lo que se perdio fue el proceso de GPU, se relanza: se le vuelve a pedir.
+                let lost = why.kind() == io::ErrorKind::BrokenPipe && self.recoveries < MAX_RECOVERIES;
+                if let VDec::Gpu(r) = &mut v.dec
+                    && lost
+                {
+                    // Sin avisar: cerrar ahora cerraria el que se pide a continuacion.
+                    r.abandon();
+                }
+                let Some(r) = lost.then(|| begin_gpu(&self.demux, v.stream, &self.o)).flatten() else { return Err(decode_error(why)) };
+                self.recoveries += 1;
+                VDec::Gpu(r)
+            }
             Err(e) => return Err(decode_error(e)),
         };
         v.ready.clear();
@@ -564,7 +617,10 @@ impl Player {
         // final es la del ultimo fotograma, algo antes que el reloj).
         let clock = if self.preview { self.from } else { self.o.control.clock() };
         let at_end = read_all && self.demux.duration().is_some_and(|d| clock >= d - END_SLACK);
-        if let Err(e) = self.restart_at(clock) {
+        // Sonando, solo se vuelve atras la imagen.
+        let sounding = self.o.control.running() && !self.preview && self.seeking.is_none() && self.audio.as_ref().is_some_and(|a| a.started);
+        let restarted = if sounding { self.restart_video(clock) } else { self.restart_at(clock) };
+        if let Err(e) = restarted {
             // Con todo leido y el reloj ya en el final o mas alla, adonde el sistema no deja saltar:
             // no queda nada que mostrar (lo que retenia la GPU se pierde) y el video termina aqui,
             // en vez de acabar en error. Cualquier otro error del salto es un error.
@@ -575,6 +631,31 @@ impl Player {
             (v.draining, v.drained) = (true, true);
         }
         Ok(true)
+    }
+
+    /// Como [`Self::restart_at`], solo para la imagen: vuelve al fotograma clave anterior a `clock`
+    /// y decodifica sin mostrar hasta alli, con el sonido siguiendo sin tocar (el navegador lo esta
+    /// oyendo y el reloj no se para).
+    fn restart_video(&mut self, clock: i64) -> Result<(), Failure> {
+        let v = self.video.as_mut().expect("hay video");
+        match &self.demux {
+            Source::Mse(store) => store.seek_track(v.stream, clock),
+            Source::File(d) => {
+                d.seek(clock).map_err(decode_error)?;
+                // Se releera tambien el sonido: lo ya leido no se repite.
+                if let Some(a) = &mut self.audio {
+                    a.resume = a.read_to;
+                }
+            }
+        }
+        v.parked.clear();
+        v.ready.clear();
+        (v.parked_bytes, v.finished, v.draining, v.drained, v.end, v.no_data) = (0, false, false, false, clock, false);
+        self.open_streams = 1 + usize::from(self.audio.as_ref().is_some_and(|a| !a.finished));
+        let flags = self.o.control.media_flags();
+        self.o.control.set_media_flags(flags & !MEDIA_FINISHED);
+        (self.from, self.ended) = (clock, false);
+        Ok(())
     }
 
     /// Publica el fotograma que toca y descarta los que ya pasaron.
@@ -614,6 +695,13 @@ impl Player {
             );
             let Some(f) = due else { return };
             v.end = f.time + f.duration;
+            if too_late(v, self.preview, &f, clock) {
+                self.o.control.frames_dropped(1);
+                if let (Some(id), VDec::Gpu(r)) = (f.gpu_id(), &v.dec) {
+                    r.release(id);
+                }
+                return;
+            }
             self.preview = false;
             if let (Some(id), VDec::Gpu(r)) = (f.gpu_id(), &v.dec) {
                 r.show(id);
@@ -631,6 +719,10 @@ impl Player {
         }
         let Some(f) = take_due(&self.o.control, &mut v.ready, self.preview, clock, |f| (f.time, f.size()), (w, h), drop) else { return };
         v.end = f.time + f.duration;
+        if too_late(v, self.preview, &f, clock) {
+            self.o.control.frames_dropped(1);
+            return;
+        }
         self.preview = false;
         match (&mut v.writer, &f.frame) {
             (Some(w), Decoded::Local(frame)) => publish(w, &self.o.control, frame),
@@ -726,6 +818,10 @@ impl Player {
                 }
             }
         }
+        // El sonido necesita leer mas y puede sin aparcar demasiado video por delante.
+        let audio_hungry = want_audio && self.audio.as_ref().is_some_and(|a| a.parked.is_empty() && !a.finished) && self.room_ahead();
+        // La GPU aun no admite o no contesta: solo se sigue con el sonido.
+        let mut video_waits = false;
         if want_video && (self.visible || self.preview) {
             let clock = self.o.control.clock();
             let v = self.video.as_mut().expect("hay video");
@@ -738,17 +834,10 @@ impl Player {
                 if let Some(n) = &mut v.switch {
                     *n = n.saturating_sub(k);
                 }
-                v.dec.flush();
+                v.dec.skip();
             }
-            // Paso a la GPU en un fotograma clave, si el navegador aviso de que ya se puede.
-            if !v.dec.is_gpu()
-                && v.switch.is_none()
-                && v.parked.front().is_some_and(|p| p.keyframe)
-                && let Some(g) = self.o.gpu.as_ref().filter(|g| g.take_ready())
-                && let Ok(VDec::Gpu(r)) = open_video(&self.demux, v.stream, self.o.player, &self.o.chan, Some(g), true, &self.o.control)
-            {
-                v.dec = VDec::Gpu(r);
-            }
+            let held = !v.dec.is_gpu() && v.switch.is_none() && back_to_gpu(v, &self.demux, &self.o);
+            v.dec.set_patient(!audio_hungry);
             let t = Instant::now();
             let pulled = v.dec.pull();
             self.o.control.add(6, t.elapsed().as_micros() as u32);
@@ -757,7 +846,7 @@ impl Player {
                 r => r.map_err(decode_error)?,
             };
             match pulled {
-                Some(f) => {
+                Pulled::Frame(f) => {
                     self.o.control.count(3);
                     self.o.control.frame_decoded();
                     // Anterior al punto de salto: solo servia de referencia.
@@ -766,7 +855,8 @@ impl Player {
                     }
                     return Ok(true);
                 }
-                None => {
+                Pulled::Waiting => video_waits = true,
+                Pulled::Input => {
                     if v.switch == Some(0) {
                         // Ya entro todo lo de la configuracion anterior: primero sale lo que el
                         // decodificador retiene y luego se cambia. Los fotogramas de la GPU viven en
@@ -779,6 +869,8 @@ impl Player {
                             reopen(v, &self.demux, &self.o)?;
                             return Ok(true);
                         }
+                    } else if held {
+                        video_waits = true;
                     } else if let Some(p) = v.parked.front() {
                         let t = Instant::now();
                         let pushed = v.dec.push(p, v.ready.len());
@@ -794,8 +886,7 @@ impl Player {
                             }
                             return Ok(true);
                         }
-                        self.decoder_full = true;
-                        return Ok(false);
+                        video_waits = true;
                     } else if v.finished {
                         if !std::mem::replace(&mut v.draining, true) {
                             v.dec.drain();
@@ -807,10 +898,21 @@ impl Player {
                 }
             }
         }
+        if video_waits {
+            self.decoder_full = true;
+            // El sonido no espera a la imagen: se sigue leyendo lo suyo.
+            return if audio_hungry && self.open_streams > 0 { self.read_packet(true, false) } else { Ok(false) };
+        }
         if (want_audio || want_video) && self.open_streams > 0 && !self.decoder_full {
             return self.read_packet(want_audio, want_video);
         }
         Ok(false)
+    }
+
+    /// Si se puede leer un archivo para el sonido sin video que lo reciba: hasta la mitad de lo
+    /// que se admite aparcado (con Media Source Extensions el video no se lee).
+    fn room_ahead(&self) -> bool {
+        matches!(self.demux, Source::Mse(_)) || self.video.as_ref().is_none_or(|v| v.parked_bytes < MAX_PARKED / 2)
     }
 
     /// Lee una muestra comprimida y la aparca en su flujo. Puede esperar a la red (o, con Media
@@ -852,7 +954,14 @@ impl Player {
                         v.no_data = false;
                         (&mut v.parked, &mut v.parked_bytes)
                     }
-                    (_, Some(a)) if a.stream == p.stream => (&mut a.parked, &mut a.parked_bytes),
+                    (_, Some(a)) if a.stream == p.stream => {
+                        // Releido tras volver atras solo la imagen: ya se oyo o esta en cola.
+                        if p.time.saturating_add(p.duration() / 2) < a.resume {
+                            return Ok(true);
+                        }
+                        a.read_to = a.read_to.max(p.time.saturating_add(p.duration()));
+                        (&mut a.parked, &mut a.parked_bytes)
+                    }
                     _ => return Ok(true),
                 };
                 *bytes += p.size();
@@ -862,12 +971,14 @@ impl Player {
                 }
             }
             Demuxed::StreamEnd(i) => {
-                self.open_streams = self.open_streams.saturating_sub(1);
-                if let Some(v) = self.video.as_mut().filter(|v| v.stream == i) {
+                // Uno que ya habia acabado puede repetirlo al volver atras solo la imagen.
+                if let Some(v) = self.video.as_mut().filter(|v| v.stream == i && !v.finished) {
                     v.finished = true;
+                    self.open_streams = self.open_streams.saturating_sub(1);
                 }
-                if let Some(a) = self.audio.as_mut().filter(|a| a.stream == i) {
+                if let Some(a) = self.audio.as_mut().filter(|a| a.stream == i && !a.finished) {
                     a.finished = true;
+                    self.open_streams = self.open_streams.saturating_sub(1);
                 }
             }
             Demuxed::FormatChanged(i) => {
@@ -876,7 +987,10 @@ impl Player {
                     match &self.demux {
                         Source::Mse(_) => v.switch = Some(v.parked.len()),
                         // El demultiplexador del sistema avisa cuando ya toca: por software.
-                        Source::File(_) => v.dec = VDec::Local(self.demux.video_decoder(i).map_err(decode_error)?),
+                        Source::File(_) => {
+                            forget_next_gpu(v, &self.o);
+                            v.dec = VDec::Local(self.demux.video_decoder(i).map_err(decode_error)?);
+                        }
                     }
                 }
                 if let Some(a) = self.audio.as_mut().filter(|a| a.stream == i) {
@@ -1091,17 +1205,68 @@ fn wait_gpu(shared: &remote::Shared, control: &Control<Arc<Shm>>, left: Duration
 /// el anterior estaba alli (se cierra antes su flujo, que es el mismo) y si no por software.
 fn reopen(v: &mut Video, demux: &Source, o: &Shared) -> Result<(), Failure> {
     (v.switch, v.draining) = (None, false);
+    forget_next_gpu(v, o);
     if let VDec::Gpu(r) = &mut v.dec {
         r.close();
         // Sus fotogramas se iban con su flujo.
         v.ready.clear();
-        if let Ok(d) = open_video(demux, v.stream, o.player, &o.chan, o.gpu.as_ref(), true, &o.control) {
-            v.dec = d;
+        // Sin esperar la respuesta, que el sonido sigue: si no lo abre, `advance` pasa a software.
+        if let Some(r) = begin_gpu(demux, v.stream, o) {
+            v.dec = VDec::Gpu(r);
             return Ok(());
         }
     }
     v.dec = demux.local_video(v.stream).map_err(decode_error)?;
     Ok(())
+}
+
+/// Pide el decodificador en la GPU para la configuracion actual de `stream`, sin esperar.
+fn begin_gpu(demux: &Source, stream: u32, o: &Shared) -> Option<Remote> {
+    let (codec, w, h, config) = demux.gpu_config(stream)?;
+    Remote::begin(o.player, o.chan.clone(), o.gpu.as_ref()?.clone(), codec, w, h, config).ok()
+}
+
+/// Vuelta a la GPU en un fotograma clave cuando el navegador avisa de que se puede (tambien tras
+/// relanzar su proceso). Se pide sin esperar, que el sonido sigue: `true` mientras no contesta, y
+/// ese fotograma clave espera (lo ya decodificado por software se sigue mostrando).
+fn back_to_gpu(v: &mut Video, demux: &Source, o: &Shared) -> bool {
+    let Some(shared) = &o.gpu else { return false };
+    if !v.parked.front().is_some_and(|p| p.keyframe) {
+        return false;
+    }
+    if v.next_gpu.is_none() && shared.take_ready() {
+        v.next_gpu = begin_gpu(demux, v.stream, o);
+    }
+    let Some(r) = &mut v.next_gpu else { return false };
+    match r.poll_open() {
+        Ok(false) => return true,
+        Ok(true) => {
+            if let Some(r) = v.next_gpu.take() {
+                v.dec = VDec::Gpu(r);
+            }
+        }
+        // Se perdio antes de contestar: se sigue por software.
+        Err(_) => v.next_gpu = None,
+    }
+    false
+}
+
+/// Lo pedido para volver a la GPU ya no sirve (otra configuracion): se pedira con la nueva.
+fn forget_next_gpu(v: &mut Video, o: &Shared) {
+    if v.next_gpu.take().is_some()
+        && let Some(shared) = &o.gpu
+    {
+        shared.ready();
+    }
+}
+
+/// Alcanzando al reloj tras un paron (la GPU ocupada), como en Chrome lo muy atrasado no se
+/// muestra y cuenta como perdido. Uno de cada [`MAX_LATE_RUN`] si se muestra, o un decodificador
+/// mas lento que el video dejaria la imagen quieta; y el final, siempre.
+fn too_late(v: &mut Video, preview: bool, f: &Ready, clock: i64) -> bool {
+    let late = !preview && f.time.saturating_add(f.duration) < clock - LATE && !(v.finished && v.parked.is_empty()) && v.late_run < MAX_LATE_RUN;
+    v.late_run = if late { v.late_run + 1 } else { 0 };
+    late
 }
 
 /// Saca de `ready` lo que ya toca segun `clock` y devuelve el que se muestra (con `preview`, al
@@ -1354,9 +1519,70 @@ mod tests {
         data
     }
 
+    /// Como [`clip`] pero de `seconds` segundos y con sonido (en silencio). Los dos duran lo
+    /// mismo: el escritor del sistema se atasca decenas de segundos si no.
+    fn av_clip(name: &str, seconds: u32) -> Vec<u8> {
+        write_clip(name, seconds, false).expect("H.264 y AAC")
+    }
+
+    /// Con `hevc`, el video en HEVC a 640x360, o `None` si no hay codificador.
+    fn write_clip(name: &str, seconds: u32, hevc: bool) -> Option<Vec<u8>> {
+        let dir = std::env::temp_dir().join(format!("rsm-mediaproc-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("clip.mp4");
+        use rsm_sys::media::MediaWriter;
+        let (w, h) = if hevc { (640, 360) } else { (320, 180) };
+        let opened = if hevc { MediaWriter::create_with_hardware(&path) } else { MediaWriter::create(&path) };
+        let mut out = opened.ok()?;
+        let v = if hevc { out.add_hevc(w as u32, h as u32, 30, 800_000) } else { out.add_h264(w as u32, h as u32, 30, 500_000) }.ok()?;
+        let a = out.add_aac(48_000, 2).ok()?;
+        let chunk = vec![0u8; 1600 * 4];
+        for f in 0..seconds * 30 {
+            let mut picture = vec![128u8; w * h * 3 / 2];
+            picture[..w * h].fill(60 + (f % 30) as u8 * 5);
+            out.write(v, &picture, i64::from(f) * FRAME, FRAME).ok()?;
+            out.write(a, &chunk, i64::from(f) * FRAME, FRAME).ok()?;
+        }
+        let data = out.finish().ok().and_then(|()| std::fs::read(&path).ok());
+        let _ = std::fs::remove_dir_all(&dir);
+        data
+    }
+
+    /// Lo que la prueba decide que hace el proceso de GPU de mentira y lo que ha visto.
+    #[derive(Default)]
+    struct FakeGpu {
+        /// Ocupado: los fotogramas (o la respuesta de abrir o de vaciar) se guardan aqui hasta
+        /// que la prueba los suelta.
+        hold_frames: bool,
+        hold_open: bool,
+        hold_drain: bool,
+        frames: Vec<remote::GpuFrame>,
+        drain: Option<u32>,
+        opens: u32,
+        packets: u32,
+        times: std::collections::HashMap<u32, i64>,
+        /// Instante del ultimo fotograma que el reproductor mando mostrar.
+        shown: i64,
+    }
+
+    /// El navegador escuchando: recoge el anillo y lleva el reloj con lo que ha sonado.
+    struct Ears {
+        ring: rsm_media::shared::RingReader<Shm>,
+        /// Tramas recogidas en total y tramos de audio vistos.
+        heard: u64,
+        segments: u32,
+        start: i64,
+        rate: u32,
+    }
+
     /// Un reproductor entero con el navegador y el proceso de GPU de mentira: la GPU devuelve en
-    /// el acto cada muestra anterior al primer salto.
+    /// el acto cada muestra, salvo que la prueba la tenga ocupada.
     struct Fake {
+        gpu: Arc<std::sync::Mutex<FakeGpu>>,
+        ears: Ears,
+        /// Imagen por software: su memoria y el instante del ultimo fotograma leido.
+        video: Option<rsm_media::shared::FrameReader<Shm>>,
+        soft_shown: i64,
         control: Arc<Control<Arc<Shm>>>,
         cache: Arc<Cache>,
         shared: Arc<remote::Shared>,
@@ -1369,12 +1595,19 @@ mod tests {
     impl Fake {
         /// Parado en `clock`.
         fn open(name: &str, clock: i64) -> Fake {
-            let data = clip(name);
+            Fake::start(clip(name), clock, false)
+        }
+
+        fn start(data: Vec<u8>, clock: i64, running: bool) -> Fake {
+            Fake::start_with(data, None, clock, running)
+        }
+
+        fn start_with(data: Vec<u8>, mse: Option<Arc<Store>>, clock: i64, running: bool) -> Fake {
             let (mine, browser) = Channel::pair().unwrap();
             let mine = Arc::new(mine);
             let shm = |len| Shm(rsm_sys::ipc::SharedMemory::create(len).unwrap());
             let control = Arc::new(Control(Arc::new(shm(rsm_media::shared::CONTROL_LEN))));
-            control.set_clock(clock, false);
+            control.set_clock(clock, running);
             let cache = Arc::new(Cache::new(1, Some(data.len() as u64), true, mine.clone(), control.clone()));
             cache.push(0, 0, &data);
             cache.end(0, data.len() as u64, false);
@@ -1383,17 +1616,39 @@ mod tests {
             let (tx, rx) = mpsc::channel();
             let (tell, told) = mpsc::channel();
             let gpu = shared.clone();
+            let fake = Arc::new(std::sync::Mutex::new(FakeGpu::default()));
+            let state = fake.clone();
             std::thread::spawn(move || {
                 let mut frame = 0;
                 while let Ok(b) = browser.recv() {
+                    let mut s = state.lock().unwrap();
                     match FromMedia::decode(&b) {
-                        Ok(FromMedia::GpuOpen { .. }) => gpu.opened(true),
-                        Ok(FromMedia::GpuPacket { generation, time, duration, .. }) if generation == 0 => {
-                            frame += 1;
-                            gpu.frame(remote::GpuFrame { generation, frame, time, duration, width: 320, height: 180 });
+                        Ok(FromMedia::GpuOpen { .. }) => {
+                            s.opens += 1;
+                            if !s.hold_open {
+                                gpu.opened(true);
+                            }
                         }
-                        Ok(FromMedia::GpuDrain { generation, .. }) => gpu.drained(generation),
-                        Ok(FromMedia::GpuPacket { .. } | FromMedia::GpuShow { .. } | FromMedia::GpuRelease { .. }) => {}
+                        Ok(FromMedia::GpuPacket { generation, time, duration, .. }) => {
+                            frame += 1;
+                            s.packets += 1;
+                            s.times.insert(frame, time);
+                            let f = remote::GpuFrame { generation, frame, time, duration, width: 320, height: 180 };
+                            if s.hold_frames {
+                                s.frames.push(f);
+                            } else {
+                                gpu.frame(f);
+                            }
+                        }
+                        Ok(FromMedia::GpuDrain { generation, .. }) => {
+                            if s.hold_drain {
+                                s.drain = Some(generation);
+                            } else {
+                                gpu.drained(generation);
+                            }
+                        }
+                        Ok(FromMedia::GpuShow { frame, .. }) => s.shown = s.times.get(&frame).copied().unwrap_or(s.shown),
+                        Ok(FromMedia::GpuRelease { .. }) => {}
                         Ok(m) => {
                             if tell.send(m).is_err() {
                                 return;
@@ -1403,20 +1658,84 @@ mod tests {
                     }
                 }
             });
+            let ring_len = rsm_media::shared::ring_len(1 << 12);
+            let (ring_mine, ring_theirs) = pair(ring_len);
+            let ears = Ears { ring: rsm_media::shared::RingReader::new(ring_mine).unwrap(), heard: 0, segments: 0, start: 0, rate: 0 };
             let o = Opened {
                 player: 1,
                 container: Container::Mp4,
-                mse: None,
+                mse,
                 cache: cache.clone(),
                 control: control.clone(),
-                audio: shm(rsm_media::shared::ring_len(1 << 12)),
+                audio: ring_theirs,
                 chan: mine,
                 rx,
                 pulse: Arc::default(),
                 gpu: Some(shared.clone()),
             };
             let player = Some(std::thread::spawn(move || run(o)));
-            Fake { control, cache, shared, tx, told, player }
+            Fake { gpu: fake, ears, video: None, soft_shown: -1, control, cache, shared, tx, told, player }
+        }
+
+        /// Recoge audio y avanza el reloj hasta haber oido `ticks` en total. El tope de espera
+        /// solo corta un audio parado.
+        fn listen(&mut self, ticks: i64) {
+            let until = Instant::now() + Duration::from_secs(60);
+            let mut out = Vec::new();
+            loop {
+                let e = &mut self.ears;
+                let (s, new) = e.ring.segment();
+                if new {
+                    e.segments += 1;
+                    (e.start, e.rate) = (s.start, s.rate);
+                }
+                if e.rate != 0 {
+                    if (e.heard as i64) * TICKS_PER_SECOND / i64::from(e.rate) >= ticks {
+                        return;
+                    }
+                    out.clear();
+                    // Poco a poco: el reloj avanza como sonando, no de golpe.
+                    let n = e.ring.read(&mut out, 480);
+                    if n > 0 {
+                        e.heard += n as u64;
+                        self.control.set_clock(e.start + e.ring.position() as i64 * TICKS_PER_SECOND / i64::from(e.rate), true);
+                    }
+                }
+                assert!(Instant::now() < until, "sin audio: {} tramas oidas, {} tramos", self.ears.heard, self.ears.segments);
+                self.pictures();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        /// Atiende la imagen por software, si la hay.
+        fn pictures(&mut self) {
+            let layout = FrameLayout::new(320, 180).unwrap();
+            while let Ok(m) = self.told.try_recv() {
+                match m {
+                    FromMedia::VideoConfig { width, height, .. } => {
+                        let (mine, theirs) = pair(layout.total_len());
+                        self.video = rsm_media::shared::FrameReader::new(mine, layout);
+                        self.tx.send(Cmd::Frames(theirs, width, height)).unwrap();
+                    }
+                    FromMedia::Frame { .. } => {
+                        if let Some((_, info)) = self.video.as_mut().and_then(|r| r.begin()) {
+                            self.soft_shown = info.time;
+                        }
+                    }
+                    FromMedia::Error { message, .. } => panic!("{message}"),
+                    _ => {}
+                }
+            }
+        }
+
+        /// Sigue oyendo hasta que la imagen (por la GPU o por software) alcanza `at`.
+        fn catch_up(&mut self, at: i64) {
+            let mut heard = self.ears.heard as i64 * TICKS_PER_SECOND / i64::from(self.ears.rate);
+            while self.gpu.lock().unwrap().shown.max(self.soft_shown) < at {
+                heard += TICKS_PER_SECOND / 20;
+                assert!(heard < 20 * TICKS_PER_SECOND, "la imagen no alcanza {at}: {} y {}", self.gpu.lock().unwrap().shown, self.soft_shown);
+                self.listen(heard);
+            }
         }
 
         /// Espera a que se hayan recogido `n` fotogramas (el tope solo corta un cuelgue).
@@ -1449,6 +1768,176 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Memoria compartida vista desde los dos lados.
+    fn pair(len: usize) -> (Shm, Shm) {
+        let mine = rsm_sys::ipc::SharedMemory::create(len).unwrap();
+        let theirs = mine.share_with(rsm_sys::process::current_process(), SharedAccess::ReadWrite).unwrap();
+        let theirs = rsm_sys::ipc::SharedMemory::open_received(SharedHandle(theirs.0), len, SharedAccess::ReadWrite).unwrap();
+        (Shm(mine), Shm(theirs))
+    }
+
+    /// Un video de `seconds` s con sonido sonando desde el principio por la GPU.
+    fn playing(name: &str, seconds: u32) -> Fake {
+        let mut f = Fake::start(av_clip(name, seconds), 0, true);
+        f.listen(TICKS_PER_SECOND);
+        assert!(f.gpu.lock().unwrap().packets > 0, "por la GPU");
+        f
+    }
+
+    /// La GPU ocupada deja de devolver fotogramas: el sonido sigue sin cortarse (antes se paraba
+    /// al vaciarse el anillo, porque no se leia nada mas mientras la GPU no admitiera video), y la
+    /// imagen lo alcanza despues descartando lo atrasado.
+    #[test]
+    fn audio_goes_on_while_the_gpu_is_busy() {
+        let mut f = playing("ocupada", 6);
+        f.gpu.lock().unwrap().hold_frames = true;
+        f.listen(TICKS_PER_SECOND * 7 / 2);
+        assert_eq!(f.ears.segments, 1, "sin cortes: un solo tramo");
+        let held = {
+            let mut s = f.gpu.lock().unwrap();
+            s.hold_frames = false;
+            std::mem::take(&mut s.frames)
+        };
+        for frame in held {
+            f.shared.frame(frame);
+        }
+        f.catch_up(TICKS_PER_SECOND * 7 / 2);
+        assert_eq!(f.ears.segments, 1);
+    }
+
+    /// El proceso de GPU muere sonando: el video sigue por software sin que el audio vuelva a
+    /// empezar (antes se saltaba todo y sonaba un corte).
+    #[test]
+    fn audio_goes_on_when_the_gpu_is_lost() {
+        let mut f = playing("perdida", 6);
+        f.shared.lost();
+        f.listen(TICKS_PER_SECOND * 3);
+        f.catch_up(TICKS_PER_SECOND * 3);
+        assert_eq!(f.ears.segments, 1, "sin cortes: un solo tramo");
+    }
+
+    /// El proceso de GPU relanzado tarda en abrir el decodificador: mientras, el video sigue por
+    /// software y el sonido no se para (antes se esperaba la respuesta dentro del reproductor).
+    #[test]
+    fn audio_goes_on_while_the_relaunched_gpu_opens() {
+        // Con un fotograma clave cada 3 s.
+        let mut f = playing("relanzada", 6);
+        f.shared.lost();
+        f.listen(TICKS_PER_SECOND * 3 / 2);
+        f.gpu.lock().unwrap().hold_open = true;
+        f.shared.ready();
+        // En el fotograma clave de los 3 s se pide abrir y ahi espera la imagen, con el sonido
+        // siguiendo.
+        f.listen(TICKS_PER_SECOND * 4);
+        let before = {
+            let mut s = f.gpu.lock().unwrap();
+            assert_eq!(s.opens, 2, "se volvio a pedir la GPU");
+            s.hold_open = false;
+            s.packets
+        };
+        f.shared.opened(true);
+        f.listen(TICKS_PER_SECOND * 9 / 2);
+        f.catch_up(TICKS_PER_SECOND * 9 / 2);
+        assert!(f.gpu.lock().unwrap().packets > before, "de vuelta en la GPU");
+        assert_eq!(f.ears.segments, 1, "sin cortes: un solo tramo");
+    }
+
+    /// Media Source con `video` s de HEVC (solo lo decodifica la GPU, que aqui es de mentira) y
+    /// `sound` s de Opus en silencio, ya terminado.
+    fn mse_store(video: i64, sound: i64) -> Arc<Store> {
+        use rsm_protocol::{MseFrame, MseOp, MseTrack};
+        let mut hvcc = vec![1, 1, 0x60, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 93, 0xF0, 0, 0xFC, 0xFD, 0xF8, 0xF8, 0, 0, 0x0F, 3];
+        for kind in [32u8, 33, 34] {
+            hvcc.extend_from_slice(&[0x80 | kind, 0, 1, 0, 3, kind << 1, 1, 7]);
+        }
+        let picture_track = MseTrack { id: 1, video: true, codec: rsm_protocol::MSE_CODEC_HEVC, a: 640, b: 360, config: rsm_protocol::Bytes(hvcc) };
+        let mut head = b"OpusHead".to_vec();
+        head.extend_from_slice(&[1, 2, 0, 0, 0x80, 0xBB, 0, 0, 0, 0, 0]);
+        let audio = MseTrack { id: 2, video: false, codec: rsm_protocol::MSE_CODEC_OPUS, a: 48_000, b: 2, config: rsm_protocol::Bytes(head) };
+        let store = Arc::new(Store::default());
+        store.apply(MseOp::Tracks { tracks: vec![picture_track, audio] }).unwrap();
+        let add = |track, sample: &dyn Fn(i64) -> (Vec<u8>, bool), count: i64, duration: i64| {
+            let mut data = Vec::new();
+            let frames = (0..count)
+                .map(|i| {
+                    let (bytes, key) = sample(i);
+                    data.extend_from_slice(&bytes);
+                    MseFrame { pts: i * duration, dts: i * duration, duration, size: bytes.len() as u32, key, discard: 0 }
+                })
+                .collect();
+            store.apply(MseOp::Data { track, data: rsm_protocol::Bytes(data) }).unwrap();
+            store.apply(MseOp::Frames { track, frames }).unwrap();
+        };
+        let picture = |i: i64| {
+            let key = i % 60 == 0;
+            (vec![0, 0, 0, 4, if key { 19 << 1 } else { 1 << 1 }, 1, 0xAF, 0x01], key)
+        };
+        add(1, &picture, video * 30, FRAME);
+        add(2, &|_| (vec![0xFC], true), sound * 50, TICKS_PER_SECOND / 50);
+        store.apply(MseOp::End { ended: true }).unwrap();
+        store
+    }
+
+    /// Lo mismo con Media Source Extensions, donde cada pista se lee por su lado.
+    #[test]
+    fn audio_goes_on_while_the_gpu_is_busy_with_media_source() {
+        let mut f = Fake::start_with(Vec::new(), Some(mse_store(6, 6)), 0, true);
+        f.listen(TICKS_PER_SECOND);
+        f.gpu.lock().unwrap().hold_frames = true;
+        f.listen(TICKS_PER_SECOND * 7 / 2);
+        assert_eq!(f.ears.segments, 1, "sin cortes: un solo tramo");
+        let held = {
+            let mut s = f.gpu.lock().unwrap();
+            s.hold_frames = false;
+            std::mem::take(&mut s.frames)
+        };
+        let dropped = f.control.video_frames().1;
+        for frame in held {
+            f.shared.frame(frame);
+        }
+        f.catch_up(TICKS_PER_SECOND * 7 / 2);
+        // Lo que volvio tarde no se muestra: cuenta como perdido.
+        assert!(f.control.video_frames().1 >= dropped + 10, "{} -> {}", dropped, f.control.video_frames().1);
+    }
+
+    /// Un HEVC no tiene otra via que la GPU: si su proceso muere se le vuelve a pedir (mientras se
+    /// relanza, el navegador tarda en contestar), con el sonido siguiendo sin cortes. Antes el
+    /// video terminaba en error.
+    #[test]
+    fn a_hevc_video_asks_the_relaunched_gpu_again_and_its_audio_goes_on() {
+        let Some(data) = write_clip("hevc-perdida", 6, true) else {
+            println!("OMITIDA: sin codificador HEVC");
+            return;
+        };
+        let mut f = Fake::start(data, 0, true);
+        f.listen(TICKS_PER_SECOND);
+        let before = {
+            let mut s = f.gpu.lock().unwrap();
+            s.hold_open = true;
+            (s.opens, s.packets)
+        };
+        f.shared.lost();
+        f.listen(TICKS_PER_SECOND * 3);
+        assert_eq!(f.gpu.lock().unwrap().opens, before.0 + 1, "se vuelve a pedir");
+        f.gpu.lock().unwrap().hold_open = false;
+        f.shared.opened(true);
+        f.listen(TICKS_PER_SECOND * 4);
+        f.catch_up(TICKS_PER_SECOND * 4);
+        assert!(f.gpu.lock().unwrap().packets > before.1, "decodificado otra vez en la GPU");
+        assert_eq!(f.ears.segments, 1, "sin cortes: un solo tramo");
+    }
+
+    /// La GPU tarda en contestar al vaciado del final de la imagen: el sonido que queda sigue.
+    #[test]
+    fn audio_goes_on_while_the_gpu_drains() {
+        let mut f = Fake::start_with(Vec::new(), Some(mse_store(2, 5)), 0, true);
+        f.gpu.lock().unwrap().hold_drain = true;
+        f.listen(TICKS_PER_SECOND * 9 / 2);
+        let drain = f.gpu.lock().unwrap().drain.take().expect("se pidio vaciar");
+        f.shared.drained(drain);
+        assert_eq!(f.ears.segments, 1);
     }
 
     impl Drop for Fake {
