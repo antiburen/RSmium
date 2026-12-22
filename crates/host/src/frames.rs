@@ -644,7 +644,7 @@ impl Processes {
                 let headers = rsm_net::Headers::new();
                 // Ve de quien lo escribio lo que veria otra direccion: su origen, salvo otra politica.
                 let referrer = self.referrer_source(parent).and_then(|u| rsm_net::compute_referrer(Some(&u), &ctx.url, broker::referrer_policy(policy)));
-                let Some((page, doc)) = self.commit_frame(id, ctx, &headers, (head, referrer), crate::timing::no_timing(), csp, true) else {
+                let Some((page, doc)) = self.commit_frame(id, ctx, &headers, (head, referrer), (crate::timing::no_timing(), 0), csp, true) else {
                     return self.notify_loaded(id);
                 };
                 self.document_data(page, doc, text.as_bytes());
@@ -725,7 +725,7 @@ impl Processes {
         mut ctx: DocContext,
         headers: &rsm_net::Headers,
         (response, referrer): (rsm_protocol::ResponseHead, Option<String>),
-        navigation: rsm_protocol::ResourceTiming,
+        (navigation, redirects): (rsm_protocol::ResourceTiming, u32),
         csp: Vec<String>,
         inherits_process: bool,
     ) -> Option<(PageId, DocumentId)> {
@@ -828,7 +828,8 @@ impl Processes {
             seen = Some(p.net.client.cookies().cookie_header(&cc).unwrap_or_default()).filter(|c| c.len() <= limits::MAX_COOKIE_STRING);
         }
         let opaque = p.ctx.as_ref().is_some_and(|c| c.origin.is_opaque());
-        if let ToRenderer::ScriptContext { enabled: e, cookies_allowed, cookies, time_origin_ms, navigation: timing, .. } = &mut context {
+        if let ToRenderer::ScriptContext { enabled: e, cookies_allowed, cookies, time_origin_ms, navigation: timing, redirects: hops, .. } = &mut context {
+            *hops = redirects;
             *time_origin_ms -= navigation.marks.last().map_or(0, |m| i64::from(*m / 10));
             *timing = navigation;
             *cookies_allowed = enabled && !opaque;
@@ -962,7 +963,7 @@ impl Processes {
                     doc_head.headers.truncate(limits::MAX_HEADERS);
                     csp = parent_csp;
                 }
-                let timing = crate::timing::navigation_timing(&head);
+                let timing = (crate::timing::navigation_timing(&head), crate::timing::redirect_count(&head));
                 if self.commit_frame(id, ctx, &head.headers, (doc_head, head.referrer.clone()), timing, csp, inherits).is_none() {
                     self.block_frame(id, url.as_str(), "sin proceso");
                 }

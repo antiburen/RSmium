@@ -60,6 +60,10 @@ pub struct ScriptContext {
     pub time_origin_ms: i64,
     /// Tiempos de la peticion del documento.
     pub navigation: rsm_protocol::ResourceTiming,
+    /// 0 una navegacion, 1 una recarga, 2 por el historial.
+    pub navigation_kind: u32,
+    /// Redirecciones de su peticion.
+    pub redirects: u32,
     /// Lo que el usuario ya decidio sobre las notificaciones de su origen.
     pub notifications: Option<bool>,
     /// Y sobre leer el portapapeles.

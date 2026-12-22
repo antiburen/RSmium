@@ -525,6 +525,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     let (gid, sid) = reflect_str("id");
     let (gcl, scl) = reflect_str("class");
     let (gslot, sslot) = reflect_str("slot");
+    // Con el que una pagina pide la entrada `element` de un elemento (Element Timing).
+    let (gtiming, stiming) = reflect_str("elementtiming");
     let c = Cls::new(cx, "Element")
         .parent(reg.get("Node"))
         .getter("namespaceURI", element_names(0))
@@ -534,6 +536,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .accessor("id", gid, sid)
         .accessor("className", gcl, scl)
         .accessor("slot", gslot, sslot)
+        .accessor("elementTiming", gtiming, stiming)
         .accessor("classList", class_list, |cx, rt, call| {
             let n = this_element(cx, rt, call)?;
             let v = arg_str(cx, rt, call, 0)?;

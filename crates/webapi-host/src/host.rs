@@ -443,6 +443,34 @@ pub struct BodyTiming {
 pub struct NavigationTiming {
     pub response: ResourceTiming,
     pub body: BodyTiming,
+    /// Como se llego: 0 una navegacion, 1 una recarga, 2 por el historial.
+    pub kind: u8,
+    /// Redirecciones de la peticion (0 si alguna fue a otro origen).
+    pub redirects: u32,
+}
+
+/// Algo con contenido (un bloque de texto o una imagen) que se pinta por primera vez, para las
+/// entradas de rendimiento. Las medidas van en px CSS del viewport.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaintedContent {
+    /// El elemento.
+    pub node: NodeId,
+    /// Su parte visible: `x`, `y`, ancho y alto.
+    pub rect: [f64; 4],
+    /// El area que cuenta para Largest Contentful Paint.
+    pub size: f64,
+    /// Valor de su atributo `elementtiming`.
+    pub identifier: Option<String>,
+    /// Si es una imagen: su URL y su tamano natural.
+    pub image: Option<(String, f64, f64)>,
+}
+
+/// Una caja que ya estaba y se movio al volver a maquetar (Layout Instability).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShiftedBox {
+    pub node: Option<NodeId>,
+    pub previous: [f64; 4],
+    pub current: [f64; 4],
 }
 
 /// Otra ventana del arbol de marcos de la pestana, vista desde este documento. El navegador

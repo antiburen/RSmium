@@ -114,6 +114,10 @@ pub(crate) struct Doc {
     pub(crate) frame_at: Option<Instant>,
     /// Desplazamiento del documento ya comunicado con `scroll`.
     pub(crate) scroll_seen: (f32, f32),
+    /// Lo que la pintura le cuenta a `performance`.
+    pub(crate) watch: crate::perfwatch::Watch,
+    /// Hubo entrada del usuario desde el ultimo paso de "actualizar el renderizado".
+    pub(crate) input_waiting: bool,
     /// Estilos ya ofrecidos a los observadores de tamano e interseccion.
     pub(crate) observed: (u64, (f32, f32)),
     /// Algun script observo un tamano o una interseccion: un cambio de geometria pide fotograma.
@@ -751,6 +755,10 @@ impl Page {
     pub fn input(&mut self, host: &mut dyn Host, event: &InputEvent) {
         if let Some(d) = &mut self.doc {
             d.handle_input(host, event);
+            if d.dom.scripted() {
+                d.input_waiting = true;
+                host.request_frame();
+            }
         }
         self.sync(host);
     }
@@ -941,6 +949,7 @@ impl Page {
             None => host.invalidate(None),
             Some(zones) => zones.into_iter().for_each(|z| host.invalidate(Some(z))),
         }
+        d.observe_paint(host);
         self.laid = Some((Instant::now(), began.elapsed()));
         if !d.view.shared.gl_refused.borrow().is_empty() {
             (self.env.waker)();
@@ -964,6 +973,7 @@ impl Page {
         }
         d.prepare(host, now);
         let (list, scroll) = d.view.present(d.dom.doc(), now);
+        d.observe_paint(host);
         if !d.view.shared.gl_refused.borrow().is_empty() {
             (self.env.waker)();
         }
@@ -988,6 +998,7 @@ impl Page {
         }
         d.prepare(host, now);
         let (frame, order) = d.view.hand_over(d.dom.doc(), now);
+        d.observe_paint(host);
         if !d.view.shared.gl_refused.borrow().is_empty() {
             (self.env.waker)();
         }

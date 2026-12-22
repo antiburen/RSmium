@@ -51,6 +51,8 @@ pub mod limits {
     pub const MAX_HEADERS: usize = 128;
     /// Marcas de [`crate::ResourceTiming`].
     pub const TIMING_MARKS: usize = 11;
+    /// Redirecciones que puede haber seguido la peticion de un documento.
+    pub const MAX_REDIRECTS: u32 = 20;
     /// Tiempo maximo de una peticion en Resource Timing (decimas de ms): una hora.
     pub const MAX_TIMING: u32 = 36_000_000;
     pub const MAX_HEADER_NAME: usize = 256;

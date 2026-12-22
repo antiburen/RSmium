@@ -2201,3 +2201,37 @@ fn frames_see_their_referrer_and_the_frames_of_other_windows() {
     assert_eq!(seen.title(), expected, "{:#?}", p.console(page));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
+
+/// El navegador dice al documento como se llego a el: recarga o historial, cuantas
+/// redirecciones siguio su peticion y por que protocolo.
+#[test]
+fn navigation_timing_tells_redirects_and_reloads() {
+    let a = Site::start("127.0.0.1");
+    a.page_with("/salta", "Location: /llega\r\n", "");
+    a.page(
+        "/llega",
+        "<!DOCTYPE html><script>const n = performance.getEntriesByType('navigation')[0];
+         document.title = [n.type, n.redirectCount, n.nextHopProtocol].join()</script>",
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", Vec::new());
+    for (kind, path, want) in [(0, "/salta", "navigate,1,http/1.1"), (1, "/llega", "reload,0,http/1.1"), (2, "/llega", "back_forward,0,http/1.1")] {
+        let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&a.url(path)).unwrap())).collect().unwrap();
+        let options = PageOptions {
+            key: SiteKey::for_document(&head.url, &head.headers, true),
+            net: net.clone(),
+            width: 640,
+            height: 400,
+            scale: 1.0,
+            zoom: 1.0,
+            visible: true,
+        };
+        let page = p.create_page(options).unwrap();
+        p.set_navigation_kind(page, kind);
+        let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+        assert!(p.document_data(page, doc, &body));
+        p.document_end(page, doc, None);
+        let mut seen = Seen::default();
+        assert!(pump(&mut p, &mut seen, Duration::from_secs(120), |_, s| s.title() == want), "{:?}", seen.titles);
+    }
+}

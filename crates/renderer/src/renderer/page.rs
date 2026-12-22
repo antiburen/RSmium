@@ -1200,7 +1200,12 @@ impl PageEngine for Engine {
                         // Regla 9: el presupuesto de una tarea cuenta CPU del hilo, no reloj de pared.
                         budget_clock: Some(|| rsm_sys::process::current_thread_cpu_time().ok()),
                         time_origin_ms: c.time_origin_ms as f64,
-                        navigation: rsm_webapi::NavigationTiming { response: web_timing(&c.navigation), body: Default::default() },
+                        navigation: rsm_webapi::NavigationTiming {
+                            response: web_timing(&c.navigation),
+                            body: Default::default(),
+                            kind: c.navigation_kind.min(2) as u8,
+                            redirects: c.redirects,
+                        },
                         cross_origin_isolated: c.cross_origin_isolated,
                         time_zone: self.environment.time_zone.iter().map(|c| e::TimeChange { from_ms: c.0, offset_min: c.1 }).collect(),
                     })
