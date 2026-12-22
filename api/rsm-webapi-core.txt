@@ -16,6 +16,7 @@ Cls:: fn method(mut self, name: &str, arity: u32, f: impl Hf) -> Self
 Cls:: fn named_deleter(mut self, f: impl Fn(&Cx, &mut Runtime, u64, &str) -> Result<bool, Value> + 'static) -> Self
 Cls:: fn named_enum(mut self, f: impl Fn(&Cx, &mut Runtime, u64) -> Vec<String> + 'static) -> Self
 Cls:: fn named_getter(mut self, f: impl Fn(&Cx, &mut Runtime, u64, &str) -> Result<Option<Value>, Value> + 'static) -> Self
+Cls:: fn named_properties_first(mut self) -> Self
 Cls:: fn named_setter(mut self, f: impl Fn(&Cx, &mut Runtime, u64, &str, Value) -> Result<bool, Value> + 'static) -> Self
 Cls:: fn new(cx: &Rc<Cx>, name: &str) -> Cls
 Cls:: fn node(self, rt: &mut Runtime, reg: &mut Reg) -> ClassId
@@ -410,6 +411,10 @@ events: fn with_event<R>(cx: &Cx, d: u64, f: impl FnOnce(&mut EventData) -> R) -
 events: struct EventData
 exc: fn dom_err(cx: &Cx, rt: &mut Runtime, name: &str, msg: &str) -> Value
 extras: Extras.selectors: RefCell<HashMap<Box<str>, Option<rsm_css::SelectorList>>>, named: RefCell<Named>, pub interactive: Cell<f64>, pub complete: Cell<f64>, pub observer_task: Cell<bool>,
+extras: Extras.selectors: RefCell<HashMap<Box<str>, Option<rsm_css::SelectorList>>>, named: RefCell<Named>, pub interactive: Cell<f64>, pub complete: Cell<f64>, pub observer_task: Cell<bool>,
+extras: const MAX_BEACON_BYTES: usize
+extras: Extras.selectors: RefCell<HashMap<Box<str>, Option<Rc<rsm_css::SelectorList>>>>, named: RefCell<Named>, pub interactive: Cell<f64>, pub complete: Cell<f64>, pub observer_task: Cell<bool>,
+extras: const MAX_BEACON_BYTES: usize
 extras: fn on_interactive(cx: &Cx)
 extras: fn on_load(cx: &Cx, rt: &mut Runtime) -> Res<()>
 extras: fn on_resize(cx: &Cx, rt: &mut Runtime) -> Res<()>
@@ -978,6 +983,7 @@ worker: Down::Message(Vec<Item>, usize)
 worker: Down::Port(u64, Vec<Item>, usize)
 worker: Down::Terminate
 worker: Down::Timing(u64, crate::host::ResourceTiming)
+worker: Down::Wake
 worker: Down::Ws(u64, crate::host::WsNotice)
 worker: ExitGuard.budget: Arc<Budget>
 worker: ExitGuard.heap: usize
@@ -996,6 +1002,8 @@ worker: Init.module: bool
 worker: Init.name: String
 worker: Init.origin: Option<String>
 worker: Init.source: Option<Vec<u8>>, pub heap: usize, pub up: Sender<(u32, Up)>, pub down: wait::Receiver<Down>, pub shared: Arc<Shared>, pub budget: Arc<Budget>, pub on_screen: Arc<AtomicBool>, pub pending: Arc<AtomicUsize>, pub services: Arc<dyn ThreadServices>, pub canvas_budget: Arc<AtomicUsize>, pub canvas_noise: bool, pub budget_clock: Option<rsm_js::BudgetClock>,
+worker: Init.source: Option<Vec<u8>>, pub heap: usize, pub up: Sender<(u32, Up)>, pub down: Receiver<Down>, pub shared: Arc<Shared>, pub budget: Arc<Budget>, pub pending: Arc<AtomicUsize>, pub services: Arc<dyn ThreadServices>, pub canvas_budget: Arc<AtomicUsize>, pub canvas_noise: bool, pub budget_clock: Option<rsm_js::BudgetClock>,
+worker: Init.source: Option<Vec<u8>>, pub heap: usize, pub up: Sender<(u32, Up)>, pub down: Receiver<Down>, pub wake: Sender<Down>, pub shared: Arc<Shared>, pub budget: Arc<Budget>, pub pending: Arc<AtomicUsize>, pub services: Arc<dyn ThreadServices>, pub canvas_budget: Arc<AtomicUsize>, pub canvas_noise: bool, pub budget_clock: Option<rsm_js::BudgetClock>,
 worker: Init.time_origin: f64
 worker: Init.time_zone: Vec<(i64, i32)>
 worker: Init.url: String

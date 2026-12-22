@@ -450,3 +450,37 @@ fn un_worker_data_no_esta_aislado() {
     );
     assert_eq!(wait_log(&mut w, &sh, 4), "false,undefined|messageerror|messageerror|[object WebAssembly.Module]");
 }
+
+#[test]
+fn wait_async_entre_la_ventana_y_un_worker() {
+    let (mut w, sh) = isolated();
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        const src = `
+          onmessage = e => {
+            const a = new Int32Array(e.data);
+            const r = Atomics.waitAsync(a, 0, 0, 20000);
+            postMessage('async ' + r.async);
+            r.value.then(v => { postMessage('worker ' + v); Atomics.store(a, 1, 1); Atomics.notify(a, 1); });
+          };
+        `;
+        window.sab = new SharedArrayBuffer(16);
+        window.a = new Int32Array(sab);
+        const mine = Atomics.waitAsync(a, 1, 0, 20000);
+        mine.value.then(v => log.push('ventana ' + v));
+        const wk = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+        wk.onmessage = e => { log.push(e.data); if (log.length === 1) Atomics.notify(a, 0); };
+        wk.postMessage(sab);
+        "#,
+    );
+    let r = wait_log(&mut w, &sh, 3);
+    let mut got: Vec<&str> = r.split('|').collect();
+    got.sort_unstable();
+    assert_eq!(got, ["async true", "ventana ok", "worker ok"]);
+    // Con plazo: la ventana lo pide como proxima vez que despertar.
+    js(&mut w, "log.length = 0; Atomics.waitAsync(a, 2, 0, 5).value.then(v => log.push(v))");
+    assert!(w.next_wakeup().is_some());
+    assert_eq!(wait_log(&mut w, &sh, 1), "timed-out");
+}

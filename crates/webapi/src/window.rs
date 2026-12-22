@@ -517,16 +517,20 @@ impl Window {
     /// Proximo instante (reloj de [`Host::now`]) en el que hay trabajo: 0 si hay
     /// tareas ya listas, `None` si no hay nada pendiente.
     pub fn next_wakeup(&self) -> Option<f64> {
+        let waits = self.rt.async_wait_timeout();
         if crate::worker::has_pending(&self.cx)
             || crate::canvas::has_fresh_frames(&self.cx)
             || crate::scripts::has_compiled(&self.cx)
             || crate::subtle::ready(&self.cx)
+            || waits.is_some_and(|d| d.is_zero())
         {
             return Some(0.0);
         }
+        // El plazo de un `Atomics.waitAsync`.
+        let waits = waits.map(|d| self.cx.now() + d.as_secs_f64() * 1000.0);
         // Tambien lo de los documentos en blanco de sus marcos.
         let kids = crate::blank::descendants(&self.cx).into_iter().filter_map(|c| crate::eventloop::next_wakeup(&c.cx));
-        crate::eventloop::next_wakeup(&self.cx).into_iter().chain(kids).reduce(f64::min)
+        crate::eventloop::next_wakeup(&self.cx).into_iter().chain(kids).chain(waits).reduce(f64::min)
     }
     /// Encola una tarea (lo que llega al hilo de un worker).
     pub(crate) fn queue_task(&mut self, f: Box<dyn FnOnce(&Cx, &mut Runtime) -> crate::cx::Res<()>>) {
@@ -540,6 +544,13 @@ impl Window {
             crate::worker::pump(&self.cx) | crate::canvas::has_fresh_frames(&self.cx) | crate::scripts::pump_compiled(&self.cx) | crate::subtle::pump(&self.cx);
         crate::canvas::poll_placeholders(&self.cx);
         let mut n = 0;
+        // Las esperas de `Atomics.waitAsync` contestadas o vencidas son una tarea.
+        if max > 0 && self.rt.async_wait_timeout().is_some_and(|d| d.is_zero()) {
+            self.run(|_, rt| {
+                rt.settle_async_waits();
+            });
+            n += 1;
+        }
         while n < max {
             let now = self.cx.now();
             // Esta ventana y los documentos en blanco de sus marcos comparten bucle: la tarea

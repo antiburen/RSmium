@@ -2368,6 +2368,7 @@ pub(crate) fn form_extras(name: &str, c: Cls) -> Cls {
                 num(i as f64)
             }),
         "HTMLFormElement" => c
+            .named_properties_first()
             .getter("elements", |cx, rt, call| {
                 let n = this_control(cx, rt, call, &["form"])?;
                 crate::collections::cached_collection(cx, rt, n, "elements", crate::collections::CollKind::FormElements)

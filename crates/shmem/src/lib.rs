@@ -16,7 +16,8 @@
 //! `wait`/`notify` (`Atomics.wait`, `memory.atomic.wait32/64`) llevan una lista de esperas por
 //! direccion: la comprobacion del valor y el alta en la lista van bajo el mismo cerrojo que `notify`,
 //! como pide la norma; quien espera se puede interrumpir (un worker que se termina o una pagina que se
-//! cierra).
+//! cierra). `Atomics.waitAsync` apunta en la misma lista una espera que no bloquea: `notify` la
+//! marca y llama a su aviso, y el bucle de eventos de quien espera la recoge.
 //!
 //! La propia memoria, su tabla y sus trozos se cobran a un presupuesto (`Budget`: el de memorias de
 //! WebAssembly del proceso) antes de reservarlos, y se devuelven cuando se suelta la ultima
@@ -83,6 +84,38 @@ struct Waiter {
     addr: usize,
     woken: AtomicBool,
     cv: Condvar,
+    /// Solo en las esperas asincronas: avisa a quien espera de que mire.
+    wake: Option<Waker>,
+}
+
+/// Aviso a un hilo (su bucle de eventos) de que una de sus esperas asincronas se ha despertado.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// Una espera de `Atomics.waitAsync`; al soltarla deja la lista.
+pub struct AsyncWaiter {
+    waiter: Arc<Waiter>,
+    memory: Arc<SharedMemory>,
+}
+
+impl AsyncWaiter {
+    /// La desperto un `notify`.
+    pub fn woken(&self) -> bool {
+        self.waiter.woken.load(Ordering::SeqCst)
+    }
+    /// La retira de la lista y devuelve si la habia despertado un `notify` (se mira con el cerrojo
+    /// puesto: tras esto ningun `notify` la cuenta).
+    pub fn finish(self) -> bool {
+        self.memory.waiters().retain(|w| !Arc::ptr_eq(w, &self.waiter));
+        self.woken()
+    }
+}
+
+impl Drop for AsyncWaiter {
+    fn drop(&mut self) {
+        if !self.woken() {
+            self.memory.waiters().retain(|w| !Arc::ptr_eq(w, &self.waiter));
+        }
+    }
 }
 
 /// Entrada de la tabla: un trozo, reservado al crecer hasta el.
@@ -106,6 +139,8 @@ pub struct SharedMemory {
     /// Bytes visibles. Se publica con `Release` despues de reservar los trozos.
     len: AtomicUsize,
     max: usize,
+    /// La de un `SharedArrayBuffer` que puede crecer (`maxByteLength`): quien la recibe lo ve igual.
+    growable: bool,
     /// Cerrojo de crecimiento; guarda lo cobrado: la memoria, su tabla y sus trozos.
     grow: Mutex<Charged>,
     budget: Option<Arc<dyn Budget>>,
@@ -180,7 +215,7 @@ impl SharedMemory {
         }
         let chunks: Box<[Group]> = (0..groups).map(|_| OnceLock::new()).collect();
         let charged = Charged { data: 0, table: top };
-        let m = SharedMemory { chunks, len: AtomicUsize::new(0), max, grow: Mutex::new(charged), budget, waiters: Mutex::new(Vec::new()) };
+        let m = SharedMemory { chunks, len: AtomicUsize::new(0), max, growable: false, grow: Mutex::new(charged), budget, waiters: Mutex::new(Vec::new()) };
         m.grow_to(len)?;
         Ok(m)
     }
@@ -197,6 +232,15 @@ impl SharedMemory {
     /// Maximo al que puede crecer.
     pub fn max_len(&self) -> usize {
         self.max
+    }
+
+    /// La marca como la de un `SharedArrayBuffer` que puede crecer (antes de compartirla).
+    pub fn set_growable(&mut self) {
+        self.growable = true;
+    }
+
+    pub fn is_growable(&self) -> bool {
+        self.growable
     }
 
     /// Crece hasta `new_len` bytes (los nuevos a cero) y devuelve el tamano anterior. No encoge: con
@@ -457,7 +501,7 @@ impl SharedMemory {
         if self.atomic_load(addr, n)? != expected & mask(n) {
             return Some(WaitResult::NotEqual);
         }
-        let me = Arc::new(Waiter { addr, woken: AtomicBool::new(false), cv: Condvar::new() });
+        let me = Arc::new(Waiter { addr, woken: AtomicBool::new(false), cv: Condvar::new(), wake: None });
         list.push(me.clone());
         loop {
             if me.woken.load(Ordering::SeqCst) {
@@ -483,22 +527,41 @@ impl SharedMemory {
         }
     }
 
+    /// Apunta una espera que no bloquea en `addr` si vale `expected` (como `wait`): `Some(None)` si
+    /// vale otra cosa, `None` fuera de rango. `notify` llama a `wake`.
+    pub fn wait_async(self: &Arc<Self>, addr: usize, n: usize, expected: u64, wake: Option<Waker>) -> Option<Option<AsyncWaiter>> {
+        let mut list = self.waiters();
+        if self.atomic_load(addr, n)? != expected & mask(n) {
+            return Some(None);
+        }
+        let me = Arc::new(Waiter { addr, woken: AtomicBool::new(false), cv: Condvar::new(), wake });
+        list.push(me.clone());
+        Some(Some(AsyncWaiter { waiter: me, memory: self.clone() }))
+    }
+
     /// Despierta hasta `count` esperas en `addr`, en el orden en que llegaron. Devuelve cuantas.
     /// `None` fuera de rango.
     pub fn notify(&self, addr: usize, count: u64) -> Option<u64> {
         self.check(addr, 1)?;
         let mut list = self.waiters();
         let mut woken = 0;
+        let mut wakes = Vec::new();
         list.retain(|w| {
             if woken < count && w.addr == addr {
                 woken += 1;
                 w.woken.store(true, Ordering::SeqCst);
                 w.cv.notify_one();
+                wakes.extend(w.wake.clone());
                 false
             } else {
                 true
             }
         });
+        // Los avisos, ya sin el cerrojo.
+        drop(list);
+        for wake in wakes {
+            wake();
+        }
         Some(woken)
     }
 

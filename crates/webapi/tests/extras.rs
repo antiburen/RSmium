@@ -17,7 +17,8 @@ fn elementos_con_nombre_en_la_ventana() {
         eq(caja, document.getElementById('caja'));
         eq(window.foto.localName, 'img');
         eq(typeof alert, 'function', 'los globales reales ganan');
-        eq(window.addEventListener.localName, 'div', 'antes que EventTarget.prototype, como el estandar');
+        eq(typeof window.addEventListener, 'function', 'lo heredado tapa al id (WebIDL; comprobado en Chrome 159)');
+        eq(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Window.prototype), 'addEventListener'), undefined);
         assert('caja' in window);
         assert(!Object.keys(window).includes('caja'));
         const d = document.createElement('div'); d.id = 'nueva'; document.body.appendChild(d);

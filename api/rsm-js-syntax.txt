@@ -18,6 +18,7 @@ Regex:: fn exec(&self, s: View<'_>, start: usize, sticky: bool, sc: &mut Scratch
 Scope:: fn add(&mut self, name: Name, kind: DeclKind) -> usize
 Scope:: fn find(&self, n: Name) -> Option<usize>
 Scope:: fn new(kind: ScopeKind, strict: bool) -> Scope
+VarKind:: fn disposes(self) -> bool
 ast: Ast.exports: Vec<(Name, Option<Name>)>
 ast: Ast.funcs: Vec<Func>
 ast: Ast.module: ModuleAst
@@ -203,8 +204,10 @@ ast: UnOp::Not
 ast: UnOp::Plus
 ast: UnOp::TypeOf
 ast: UnOp::Void
+ast: VarKind::AwaitUsing
 ast: VarKind::Const
 ast: VarKind::Let
+ast: VarKind::Using
 ast: VarKind::Var
 ast: const NIL: N
 ast: const NO_FUNC: FuncId
@@ -237,6 +240,7 @@ impl Names
 impl Parser<'_>
 impl Regex
 impl Scope
+impl VarKind
 impl<'a> Lexer<'a>
 lexer: BinOp::Add
 lexer: BinOp::And

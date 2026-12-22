@@ -4,7 +4,7 @@
 //! el global `SharedArrayBuffer` solo se publica en contextos aislados de origen cruzado, como Chrome
 //! (`Runtime::expose_shared_array_buffer`). Los bytes no estan en `BufData::data` (vacio): los caminos
 //! rapidos de los typed arrays fallan y pasan al lento, que lee y escribe por la memoria compartida.
-//! No crecen (`growable` es falso), como los ArrayBuffer de este motor.
+//! Con `maxByteLength` puede crecer (nunca encoger); los trozos se reservan al llegar a ellos.
 
 use crate::builtins::*;
 use rsm_shmem::SharedMemory;
@@ -17,8 +17,9 @@ impl Runtime {
     /// SharedArrayBuffer sobre una memoria compartida (la misma, no una copia).
     pub(crate) fn new_shared_obj(&mut self, m: Arc<SharedMemory>, wasm: bool, proto: Value) -> ObjId {
         let mut d = BufData::plain(Vec::new(), wasm);
-        // Su longitud queda fija: la de la memoria ahora.
+        // Sin crecer, su longitud queda fija: la de la memoria ahora.
         d.lent_len = m.len();
+        d.max = m.is_growable().then(|| m.max_len());
         d.shared = Some(m);
         self.new_obj_proto(proto, Kind::Buffer(Box::new(d)))
     }
@@ -29,13 +30,20 @@ impl Runtime {
         let room = (self.heap.limit / 4 * 3).saturating_sub(self.heap.bytes);
         self.heap.charge(len.min(room));
     }
-    /// SharedArrayBuffer nuevo de `len` bytes a cero, cobrado al presupuesto compartido.
-    pub(crate) fn new_shared_buffer(&mut self, len: usize, proto: Value) -> Res<ObjId> {
-        if len > MAX_SHARED {
+    /// SharedArrayBuffer nuevo de `len` bytes a cero, cobrado al presupuesto compartido; con `max`,
+    /// puede crecer hasta el.
+    pub(crate) fn new_shared_buffer(&mut self, len: usize, max: Option<usize>, proto: Value) -> Res<ObjId> {
+        if max.unwrap_or(len) > MAX_SHARED {
             return Err(self.range_err("Array buffer allocation failed"));
         }
         let budget = self.shared_budget.clone();
-        let new = || SharedMemory::with_budget(len, len, budget.clone());
+        let new = || {
+            let mut m = SharedMemory::with_budget(len, max.unwrap_or(len), budget.clone())?;
+            if max.is_some() {
+                m.set_growable();
+            }
+            Ok::<_, rsm_shmem::Error>(m)
+        };
         let m = match new() {
             Ok(m) => m,
             Err(_) => {
@@ -77,24 +85,40 @@ fn shared_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
         return Err(rt.type_err("Constructor SharedArrayBuffer requires 'new'"));
     }
     let len = rt.to_index(rt.arg(&a, 0))?;
+    let max = super::buffer::max_option(rt, rt.arg(&a, 1))?;
+    if max.is_some_and(|m| len > m) {
+        return Err(rt.range_err("SharedArrayBuffer: byteLength exceeds maxByteLength"));
+    }
     let proto = rt.proto_from_ctor(a.new_target, P::SharedArrayBuffer)?;
-    Ok(Value::obj(rt.new_shared_buffer(len, proto)?))
+    Ok(Value::obj(rt.new_shared_buffer(len, max, proto)?))
 }
 
-/// byteLength (0) y maxByteLength (1): la longitud (no crecen).
-fn shared_length(rt: &mut Runtime, a: Args) -> Res<Value> {
-    let (_, _, len) = this_shared(rt, a.this)?;
-    Ok(Value::number(len as f64))
-}
-
-fn shared_growable(rt: &mut Runtime, a: Args) -> Res<Value> {
-    this_shared(rt, a.this)?;
-    Ok(Value::FALSE)
+/// byteLength (0), maxByteLength (1) y growable (2).
+fn shared_getter(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let (which, _) = rt.fn_data(&a);
+    let (_, m, len) = this_shared(rt, a.this)?;
+    Ok(match which {
+        0 => Value::number(len as f64),
+        1 => Value::number(if m.is_growable() { m.max_len() } else { len } as f64),
+        _ => Value::boolean(m.is_growable()),
+    })
 }
 
 fn shared_grow(rt: &mut Runtime, a: Args) -> Res<Value> {
-    this_shared(rt, a.this)?;
-    Err(rt.type_err("SharedArrayBuffer.prototype.grow: this SharedArrayBuffer is not growable"))
+    let (_, m, _) = this_shared(rt, a.this)?;
+    if !m.is_growable() {
+        return Err(rt.type_err("SharedArrayBuffer.prototype.grow: this SharedArrayBuffer is not growable"));
+    }
+    let len = rt.to_index(rt.arg(&a, 0))?;
+    let current = m.len();
+    if len < current || len > m.max_len() {
+        return Err(rt.range_err("SharedArrayBuffer.prototype.grow: invalid length"));
+    }
+    if m.grow_to(len).is_err() {
+        return Err(rt.range_err("Array buffer allocation failed"));
+    }
+    rt.press_gc(len - current);
+    Ok(Value::UNDEFINED)
 }
 
 fn shared_slice(rt: &mut Runtime, a: Args) -> Res<Value> {
@@ -134,9 +158,9 @@ pub(super) fn init(rt: &mut Runtime) {
     rt.def(sp, atom::CONSTRUCTOR, Value::obj(c), A_WC);
     rt.protos[P::SharedArrayBufferCtor as usize] = c;
     rt.species_getter(c);
-    rt.getter_magic(sp, "byteLength", shared_length, 0);
-    rt.getter_magic(sp, "maxByteLength", shared_length, 1);
-    rt.getter(sp, "growable", shared_growable);
+    for (i, n) in ["byteLength", "maxByteLength", "growable"].into_iter().enumerate() {
+        rt.getter_magic(sp, n, shared_getter, i as i32);
+    }
     rt.method(sp, "grow", 1, shared_grow);
     rt.method(sp, "slice", 2, shared_slice);
     rt.tag(sp, "SharedArrayBuffer");

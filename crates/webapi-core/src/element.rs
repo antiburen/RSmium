@@ -294,8 +294,7 @@ pub(crate) fn reflect_str(attr: &'static str) -> (impl Fn(&Cx, &mut Runtime, &Ca
 fn matches_m(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_element(cx, rt, call)?;
     need(cx, rt, call, 1, "matches")?;
-    let sel = arg_str(cx, rt, call, 0)?;
-    let list = crate::node::parse_selectors(cx, rt, &sel)?;
+    let list = crate::node::selector_arg(cx, rt, call, 0)?;
     let r = {
         let d = cx.doc();
         let st = crate::state::StateView::new(cx);
@@ -306,8 +305,7 @@ fn matches_m(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 fn closest(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_element(cx, rt, call)?;
     need(cx, rt, call, 1, "closest")?;
-    let sel = arg_str(cx, rt, call, 0)?;
-    let list = crate::node::parse_selectors(cx, rt, &sel)?;
+    let list = crate::node::selector_arg(cx, rt, call, 0)?;
     let r = {
         let d = cx.doc();
         let st = crate::state::StateView::new(cx);

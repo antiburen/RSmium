@@ -280,3 +280,41 @@ fn varios_mensajes_en_vuelo_en_un_puerto_tampoco_dejan_sin_turno_a_los_temporiza
     assert_eq!(js(&mut w, "log.join()"), "t10");
     assert!(js(&mut w, "String(pasos)").parse::<u32>().unwrap() >= 10, "y los mensajes siguen");
 }
+
+#[test]
+fn clonado_de_buffers_redimensionables_y_rawjson() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const ab = new ArrayBuffer(4, { maxByteLength: 16 });
+        new Uint8Array(ab)[0] = 7;
+        const o = { ab, track: new Uint8Array(ab), fixed: new Uint16Array(ab, 0, 2), dv: new DataView(ab, 1), f: new Float16Array([1.5]) };
+        const c = structuredClone(o);
+        eq(c.ab.resizable, true); eq(c.ab.maxByteLength, 16); eq(c.ab.byteLength, 4);
+        assert(c.track.buffer === c.ab && c.dv.buffer === c.ab);
+        eq(c.f.constructor, Float16Array); eq(c.f[0], 1.5);
+        // Las vistas que seguian al buffer lo siguen en la copia; las fijas no.
+        c.ab.resize(8);
+        eq([c.track.length, c.track[0], c.fixed.length, c.dv.byteLength].join(), '8,7,2,7');
+        // Transferido: sigue siendo redimensionable y el original queda separado.
+        const t = structuredClone(ab, { transfer: [ab] });
+        eq([ab.detached, t.resizable, t.maxByteLength, t.byteLength].join(), 'true,true,16,4');
+        // Una vista fuera de su buffer no se puede clonar.
+        const r = new ArrayBuffer(4, { maxByteLength: 4 }), out = new Uint8Array(r, 0, 4);
+        r.resize(2);
+        throws(() => structuredClone(out), 'DataCloneError');
+        throws(() => structuredClone(new DataView(ab)), 'TypeError');
+        throws(() => structuredClone(JSON.rawJSON('1')), 'DataCloneError');
+        throws(() => structuredClone({ x: [JSON.rawJSON('1')] }), 'DataCloneError');
+        throws(() => history.pushState(JSON.rawJSON('1'), ''), 'DataCloneError');
+        throws(() => history.pushState(out, ''), 'DataCloneError');
+        // La otra via de serializacion (historial).
+        const h = new ArrayBuffer(2, { maxByteLength: 6 });
+        history.pushState({ h, v: new Int8Array(h) }, '');
+        const s = history.state;
+        eq([s.h.resizable, s.h.maxByteLength, s.v.length].join(), 'true,6,2');
+        s.h.resize(6); eq(s.v.length, 6);
+        "#,
+    );
+}

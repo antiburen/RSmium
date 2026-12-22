@@ -674,6 +674,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         )
         .obj(rt, reg);
     Cls::new(cx, "DOMStringMap")
+        .named_properties_first()
         .named_getter(|cx, rt, d, name| {
             let Some(n) = dataset_el(cx, d) else { return Ok(None) };
             let Some(attr) = data_attr_name(name) else { return Ok(None) };

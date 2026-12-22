@@ -68,6 +68,12 @@ pub(crate) fn thread_main(init: Init) {
         }
     };
     w.runtime().set_timezone(&init.time_zone);
+    // `Atomics.waitAsync`: el `notify` de otro hilo despierta la espera del canal. El envio
+    // tambien mantiene abierto el canal, que la ventana cierra con `Terminate`.
+    let wake = init.wake;
+    w.runtime().set_async_waker(std::sync::Arc::new(move || {
+        let _ = wake.send(Down::Wake);
+    }));
     if let Ok(mut g) = child.shared.interrupt.lock() {
         *g = Some(w.runtime().interrupt_handle());
     }
@@ -142,6 +148,8 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>, net_module: bool) {
             }
             match m {
                 Down::Terminate => return,
+                // Solo despierta: `run_tasks` resuelve la espera.
+                Down::Wake => {}
                 Down::Message(items, size) => {
                     if !child.started.get() {
                         held.push_back(Down::Message(items, size));
