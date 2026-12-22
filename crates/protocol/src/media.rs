@@ -199,6 +199,9 @@ mod tests {
             ToMedia::Open { player: 3, container: 1, length: -1, seekable: true, control: 7, audio: 8, audio_len: 4096, gpu: true },
             ToMedia::GpuFrame { player: 3, generation: 1, frame: 2, time: 0, duration: 1, width: 1920, height: 1080 },
             ToMedia::GpuLost { player: 3 },
+            ToMedia::GpuOpened { player: 3, ok: true },
+            ToMedia::GpuDrained { player: 3, generation: 1 },
+            ToMedia::GpuReady { player: 3 },
             ToMedia::Data { player: 3, stream: 1, offset: 1 << 40, data: Bytes(vec![1, 2, 3]) },
             ToMedia::DataEnd { player: 3, stream: 1, offset: 9, error: true },
             ToMedia::Frames { player: 3, handle: 5, len: 1 << 20, width: 640, height: 360 },
@@ -225,6 +228,10 @@ mod tests {
             FromMedia::GpuOpen { player: 1, codec: 1, width: 1920, height: 1080, config: Bytes(vec![0, 0, 0, 1]) },
             FromMedia::GpuPacket { player: 1, generation: 0, time: 0, duration: 1, key: true, data: Bytes(vec![1; 300_000]) },
             FromMedia::GpuShow { player: 1, frame: 3 },
+            FromMedia::GpuFlush { player: 1, generation: 1 },
+            FromMedia::GpuDrain { player: 1, generation: 1 },
+            FromMedia::GpuRelease { player: 1, frame: 3 },
+            FromMedia::GpuClose { player: 1 },
         ];
         for m in from {
             assert_eq!(FromMedia::decode(&m.encode()).unwrap(), m);

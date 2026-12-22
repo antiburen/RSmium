@@ -297,7 +297,10 @@ mod tests {
             },
             ToGpu::VideoOpen { stream: 4, owner: 1, codec: VIDEO_CODEC_H264, width: 1920, height: 1080, config: Bytes(vec![0, 0, 0, 1, 0x67]) },
             ToGpu::VideoPacket { stream: 4, generation: 0, time: 0, duration: 333_333, key: true, data: Bytes(vec![1]) },
+            ToGpu::VideoFlush { stream: 4, generation: 1 },
+            ToGpu::VideoDrain { stream: 4, generation: 1 },
             ToGpu::VideoRelease { stream: 4, frame: 7 },
+            ToGpu::VideoClose { stream: 4 },
             ToGpu::GlCommands { context: 1, data: Bytes(vec![]) },
         ];
         for m in to {
@@ -382,6 +385,8 @@ mod tests {
             },
             FromGpu::SurfaceReady { surface: 1, handle: 0x40 },
             FromGpu::SurfaceFailed { surface: 2 },
+            FromGpu::DeviceLost { reason: "reinicio del controlador".into() },
+            FromGpu::GlReply { context: 1, data: Bytes(vec![1, 2, 3]) },
             FromGpu::VideoFrame { stream: 1, generation: 0, frame: 1, time: 0, duration: 1, width: 1920, height: 1080, matrix: 1, full_range: false },
         ];
         for m in from {

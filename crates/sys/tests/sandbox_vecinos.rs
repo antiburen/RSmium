@@ -66,6 +66,13 @@ fn child_main() -> ! {
             let _ = chan.send(format!("{r:?}").as_bytes());
             continue;
         }
+        if verb == Some("dueno") {
+            // Que le da a `OWNER RIGHTS` lo que crea sin descriptor.
+            let tag = it.next().unwrap_or("");
+            let r = sandbox::NamedProbe::create(tag).and_then(|p| p.owner_rights());
+            let _ = chan.send(format!("{r:?}").as_bytes());
+            continue;
+        }
         if verb == Some("crea") {
             let tag = it.next().unwrap_or("");
             let r = sandbox::NamedProbe::create(tag);
@@ -112,10 +119,14 @@ struct Child {
     main_tid: u32,
 }
 
-fn launch(mut cfg: SandboxConfig) -> Child {
+fn launch(cfg: SandboxConfig) -> Child {
+    launch_probed(cfg, &mut |_, _| {})
+}
+
+fn launch_probed(mut cfg: SandboxConfig, before_lock: &mut dyn FnMut(u32, u32)) -> Child {
     cfg.args = ["vecino_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect();
     cfg.limits = Limits { read_timeout: Some(Duration::from_secs(30)), ..Limits::default() };
-    let (proc, chan) = sandbox::launch(&cfg).expect("el sandbox debe poder aplicarse");
+    let (proc, chan) = sandbox::launch_probed(&cfg, before_lock).expect("el sandbox debe poder aplicarse");
     let hello = String::from_utf8(chan.recv().expect("saludo del hijo")).unwrap();
     let mut it = hello.split(' ').skip(1).map(|n| n.parse::<u32>().unwrap());
     let (pid, tid) = (it.next().unwrap(), it.next().unwrap());
@@ -302,8 +313,13 @@ fn lo_que_crea_un_hijo_no_nombra_al_usuario() {
         let c = launch(cfg());
         c.chan.send(format!("usuario {}-u{i}", std::process::id()).as_bytes()).unwrap();
         let r = String::from_utf8(c.chan.recv().unwrap()).unwrap();
-        let _ = c.chan.send(b"fin");
         assert_eq!(r, "Ok(false)", "{label}: lo que crea el hijo nombra al usuario");
+        // Y hereda la entrada de `OWNER RIGHTS` sin derechos: su dueno (el usuario) no recibe los
+        // implicitos.
+        c.chan.send(format!("dueno {}-d{i}", std::process::id()).as_bytes()).unwrap();
+        let r = String::from_utf8(c.chan.recv().unwrap()).unwrap();
+        let _ = c.chan.send(b"fin");
+        assert_eq!(r, "Ok(Some(0))", "{label}: lo que crea el hijo deja al dueno sus derechos");
     }
 }
 
@@ -331,4 +347,44 @@ fn un_proceso_de_integridad_baja_no_abre_los_hijos() {
         assert!(sandbox::open_probe(victim.pid, false).iter().any(|(n, ok)| *n == "todo" && *ok), "{label}");
         let _ = victim.chan.send(b"fin");
     }
+}
+
+/// Ni los permisos: un proceso del usuario de integridad baja no consigue leer la DACL, cambiarla
+/// ni cambiar el dueno de un hijo, ni recien nacido (antes de `lock_child`, en un punto fijo, sin
+/// carreras) ni despues. El dueno de los objetos es el usuario y Windows le da `READ_CONTROL` y
+/// `WRITE_DAC` aunque la DACL no lo nombre; lo que conseguia en ese hueco le seguia valiendo.
+#[test]
+fn integridad_baja_no_toca_los_permisos_de_un_hijo() {
+    const PERMISSIONS: [&str; 3] = ["leer_permisos", "cambiar_permisos", "cambiar_dueno"];
+    let refused = |when: String, id: u32, thread: bool| {
+        let r = sandbox::open_probe_low_integrity(id, thread).expect("suplantacion de integridad baja");
+        let asked: Vec<_> = r.into_iter().filter(|(n, _)| PERMISSIONS.contains(n)).collect();
+        assert_eq!(asked.len(), PERMISSIONS.len());
+        asked.into_iter().filter(|(_, ok)| *ok).map(|(n, _)| format!("{when}: {n}")).collect::<Vec<_>>()
+    };
+    let profiles: [Profile; 5] = [
+        ("renderer", SandboxConfig::default),
+        ("medios estricto", || sandbox::media_config(MediaProfile::Strict)),
+        ("medios con extensiones", || sandbox::media_config(MediaProfile::Extensions)),
+        ("gpu", sandbox::gpu_config),
+        ("gpu de incognito", sandbox::gpu_incognito_config),
+    ];
+    let mut opened = Vec::new();
+    for (label, cfg) in profiles {
+        let mut born = None;
+        let victim = launch_probed(cfg(), &mut |pid, tid| {
+            born = Some(pid);
+            opened.extend(refused(format!("{label}, proceso al nacer"), pid, false));
+            opened.extend(refused(format!("{label}, hilo inicial al nacer"), tid, true));
+        });
+        assert_eq!(born, Some(victim.pid), "{label}: no se miro al hijo antes de cerrarlo");
+        opened.extend(refused(format!("{label}, proceso"), victim.pid, false));
+        opened.extend(refused(format!("{label}, hilo inicial"), victim.main_tid, true));
+        // Los hilos que crea el hijo salen con la DACL por defecto de su token.
+        opened.extend(refused(format!("{label}, hilo creado por el hijo"), victim.tid, true));
+        // Y la prueba no es vacia: sin bajar la integridad si se abren.
+        assert!(sandbox::open_probe(victim.pid, false).iter().any(|(n, ok)| *n == "todo" && *ok), "{label}");
+        let _ = victim.chan.send(b"fin");
+    }
+    assert!(opened.is_empty(), "un proceso de integridad baja consigue: {opened:#?}");
 }

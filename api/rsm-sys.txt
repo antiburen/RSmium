@@ -148,6 +148,7 @@ MediaWriter:: fn write(&mut self, stream: u32, data: &[u8], time: i64, duration:
 NamedProbe:: fn create(tag: &str) -> io::Result<NamedProbe>
 NamedProbe:: fn names_user(&self) -> io::Result<bool>
 NamedProbe:: fn open(tag: &str) -> (bool, bool)
+NamedProbe:: fn owner_rights(&self) -> io::Result<Option<u32>>
 Packet:: fn duration(&self) -> i64
 Packet:: fn new(stream: u32, data: &[u8], time: i64, duration: i64, keyframe: bool) -> io::Result<Packet>
 Packet:: fn size(&self) -> usize
@@ -898,6 +899,7 @@ sandbox: fn gpu_config() -> SandboxConfig
 sandbox: fn gpu_incognito_config() -> SandboxConfig
 sandbox: fn is_sandboxed_child() -> bool
 sandbox: fn launch(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)>
+sandbox: fn launch_probed(cfg: &SandboxConfig, before_lock: &mut dyn FnMut(u32, u32)) -> io::Result<(SandboxedProcess, Channel)>
 sandbox: fn media_config(profile: MediaProfile) -> SandboxConfig
 sandbox: fn open_probe(id: u32, thread: bool) -> Vec<(&'static str, bool)>
 sandbox: fn open_probe_low_integrity(id: u32, thread: bool) -> io::Result<Vec<(&'static str, bool)>>
