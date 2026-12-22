@@ -801,6 +801,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     (crate::areas::areas().crypto_register)(cx, rt, reg)?;
     (crate::areas::areas().wasm_register)(cx, rt, reg)?;
     (crate::areas::areas().uadata_register)(cx, rt, reg)?;
+    (crate::areas::areas().compat_register)(cx, rt, reg)?;
     Cls::new(cx, "Crypto")
         .method("getRandomValues", 1, get_random_values)
         .method("randomUUID", 0, random_uuid)
@@ -998,8 +999,8 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     let w = events::handler_props(w, events::GLOBAL_HANDLERS);
     let w = events::handler_props(w, events::WINDOW_HANDLERS);
     w.plain(rt, reg);
-    // `window.chrome` como en Chrome fuera de las extensiones, pero vacio: ni `runtime`, ni
-    // `loadTimes`, ni `csi`, ni `app`. Algunas paginas lo miran para creerse el agente de usuario.
+    // `window.chrome` como en Chrome fuera de las extensiones (sin `runtime`); `loadTimes`, `csi` y
+    // `app` los pone `compat_install`. Algunas paginas lo miran para creerse el agente de usuario.
     if window_chrome() {
         let g = rt.global_object();
         let o = rt.object();

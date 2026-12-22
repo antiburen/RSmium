@@ -301,6 +301,7 @@ host: Host: fn random_bytes(&mut self, out: &mut [u8])
 host: Host: fn range_rects(&mut self, doc: &Document, start: (NodeId, u32), end: (NodeId, u32)) -> Vec<Rect>
 host: Host: fn reload(&mut self)
 host: Host: fn request_animation_frame(&mut self)
+host: Host: fn request_permission(&mut self, what: Permission, id: u32) -> Option<bool>
 host: Host: fn request_storage_access(&mut self, id: u32) -> Option<bool>
 host: Host: fn resource_element_changed(&mut self, doc: &Document, node: NodeId)
 host: Host: fn screen_info(&mut self) -> Option<ScreenInfo>
@@ -398,6 +399,7 @@ host: OffsetBox.left: f64
 host: OffsetBox.parent: Option<NodeId>
 host: OffsetBox.top: f64
 host: OffsetBox.width: f64
+host: Permission::Notifications
 host: Rect.height: f64
 host: Rect.width: f64
 host: Rect.x: f64
@@ -487,6 +489,7 @@ host: enum MediaNotice
 host: enum MediaRanges
 host: enum MseRequest
 host: enum NamedBase
+host: enum Permission
 host: enum ScrollBehavior
 host: enum StorageError
 host: enum StorageKind

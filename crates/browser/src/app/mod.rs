@@ -500,8 +500,15 @@ impl App {
     /// Pantalla, area de trabajo y ventana reales para la pestana activa de la ventana `w` y sus
     /// marcos (`screen`, `outerWidth`, `screenX`...). El anfitrion solo los envia si cambian.
     fn push_screen(&mut self, w: usize) {
+        if let Some(page) = self.windows[w].tab().page {
+            self.push_screen_to(w, page);
+        }
+    }
+
+    /// Lo mismo para una pagina concreta de la ventana `w` (una recien creada, antes de que
+    /// corra ningun script: si no, `screenX` y compania valdrian 0 hasta el primer repintado).
+    fn push_screen_to(&mut self, w: usize, page: rsm_protocol::PageId) {
         let win = &self.windows[w];
-        let Some(page) = win.tab().page else { return };
         let r = |r: rsm_sys::window::Rect| rsm_protocol::Rect::new(r.x, r.y, r.width, r.height);
         let (screen, avail, window) = (r(win.win.monitor_rect()), r(win.win.monitor_work_area()), r(win.win.frame_rect()));
         self.s.procs.set_tab_screen(page, screen, avail, window);
@@ -1312,6 +1319,7 @@ impl App {
             }
         };
         self.s.procs.set_zoom(page, zoom);
+        self.push_screen_to(w, page);
         // `document.referrer` con la politica aplicada, y la longitud del historial de sesion.
         let (referrer, history_length) = {
             let tb = &self.windows[w].tabs[t];

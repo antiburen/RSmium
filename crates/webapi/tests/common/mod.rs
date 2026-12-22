@@ -52,6 +52,10 @@ pub struct Shared {
     /// Pantalla y ventana del navegador que da el `Host`, y su viewport.
     pub screen: Cell<Option<ScreenInfo>>,
     pub viewport: Cell<Option<Viewport>>,
+    /// Permisos pedidos al navegador (`request_permission`): que y con que numero.
+    pub permissions: RefCell<Vec<(Permission, u32)>>,
+    /// Respuesta inmediata a `request_permission`; `None`, la respuesta llega despues.
+    pub permission_answer: Cell<Option<bool>>,
 }
 
 pub struct TestHost(pub Rc<Shared>);
@@ -228,6 +232,10 @@ impl Host for TestHost {
     }
     fn cookie_get(&mut self) -> String {
         self.0.cookies.borrow().iter().map(|c| c.split(';').next().unwrap_or("").trim().to_string()).collect::<Vec<_>>().join("; ")
+    }
+    fn request_permission(&mut self, what: Permission, id: u32) -> Option<bool> {
+        self.0.permissions.borrow_mut().push((what, id));
+        self.0.permission_answer.get()
     }
     fn cookie_set(&mut self, cookie: &str) {
         let name = cookie.split('=').next().unwrap_or("").trim().to_string();

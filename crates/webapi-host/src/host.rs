@@ -444,6 +444,14 @@ pub struct ImageState {
     pub complete: bool,
 }
 
+/// Permiso que una pagina pide al usuario (ver [`Host::request_permission`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Permission {
+    /// `Notification.requestPermission()`.
+    Notifications,
+}
+
 /// Animacion de `Element.animate()`, tal como la describe el script en este instante.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScriptAnimation {
@@ -734,6 +742,13 @@ pub trait Host {
     fn request_storage_access(&mut self, id: u32) -> Option<bool> {
         let _ = id;
         Some(self.has_storage_access())
+    }
+    /// Un permiso que pide la pagina (`Notification.requestPermission()`...). `Some` si la respuesta
+    /// ya se sabe; si no, llega despues con `Window::permission_reply(id, ..)`. Sin navegador que
+    /// pregunte, denegado.
+    fn request_permission(&mut self, what: Permission, id: u32) -> Option<bool> {
+        let _ = (what, id);
+        Some(false)
     }
     fn cookie_set(&mut self, cookie: &str) {
         let _ = cookie;

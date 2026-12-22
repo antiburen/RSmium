@@ -39,6 +39,10 @@ pub struct Areas {
     pub wasm_register: Register,
     /// `NavigatorUAData`, si el proceso anuncia Client Hints.
     pub uadata_register: Register,
+    /// Lo que Chrome tiene y el nucleo no: `Notification`, `performance.memory` y lo que falta en
+    /// `window.chrome` (las clases, y despues su instalacion en el realm; `true` en un worker).
+    pub compat_register: Register,
+    pub compat_install: fn(&Rc<Cx>, &mut Runtime, bool) -> Res<()>,
     /// `getContext('webgl' | 'webgl2')` de un `<canvas>` (con su nodo) o de un `OffscreenCanvas`.
     pub webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult,
     /// Imagen actual de un lienzo con contexto WebGL, si lo tiene.
@@ -102,6 +106,8 @@ static SIN_AREAS: Areas = Areas {
     crypto_register: |_, _, _| Ok(()),
     wasm_register: |_, _, _| Ok(()),
     uadata_register: |_, _, _| Ok(()),
+    compat_register: |_, _, _| Ok(()),
+    compat_install: |_, _, _| Ok(()),
     webgl_context: |_, _, _, _, _, _, _, _| Ok(Value::NULL),
     webgl_snapshot: |_, _, _| Ok(None),
     webgl_is_global: |_| false,

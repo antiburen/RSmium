@@ -1,7 +1,8 @@
 //! Identidad de extremo a extremo con procesos reales: con cada `--ua` la cabecera `User-Agent`
 //! de la navegacion, de `fetch` y de la carga de un worker, y `navigator.userAgent` y
 //! `appVersion` de la pagina y del worker dicen lo mismo, y tambien sin opciones; la pagina ve un
-//! `window.chrome` vacio por defecto (y el worker no), y `--window-chrome=no` lo quita.
+//! `window.chrome` de Chrome por defecto (`app`, `loadTimes` y `csi`, sin `runtime`; el worker
+//! no lo tiene), y `--window-chrome=no` lo quita.
 //!
 //! El mismo binario de prueba hace de renderer (`engine_child_entry`).
 
@@ -185,6 +186,7 @@ fn check(ua: Option<UaVariant>, window_chrome: Option<bool>, hints: Option<Clien
     }
     let av = page_ua.strip_prefix("Mozilla/").unwrap_or(page_ua);
     let uad = expected_uad(hints).replace('\\', "\\\\").replace('"', "\\\"");
+    let chrome = chrome.replace('\\', "\\\\").replace('"', "\\\"");
     let want = format!(
         "hecho {{\"yo\":{{\"ua\":\"{page_ua}\",\"av\":\"{av}\",\"chrome\":\"{chrome}\",\"uad\":\"{uad}\"}},\"worker\":{{\"ua\":\"{page_ua}\",\"av\":\"{av}\",\"chrome\":\"undefined\",\"uad\":\"{uad}\"}}}}"
     );
@@ -200,20 +202,24 @@ fn every_surface_says_the_same_user_agent() {
     }
 }
 
-/// `--window-chrome=si`: un objeto vacio en la ventana, nada en el worker.
+/// `JSON.stringify(window.chrome)` en Chrome fuera de las extensiones: las funciones no salen,
+/// `app` si.
+const CHROME_JSON: &str = r#"{"app":{"isInstalled":false,"InstallState":{"DISABLED":"disabled","INSTALLED":"installed","NOT_INSTALLED":"not_installed"},"RunningState":{"CANNOT_RUN":"cannot_run","READY_TO_RUN":"ready_to_run","RUNNING":"running"}}}"#;
+
+/// `--window-chrome=si`: el `window.chrome` de Chrome en la ventana, nada en el worker.
 #[test]
-fn window_chrome_is_an_empty_object() {
+fn window_chrome_is_chromes() {
     let ua = UaVariant::Chrome.user_agent();
-    check(Some(UaVariant::Chrome), Some(true), None, &ua, "{}");
+    check(Some(UaVariant::Chrome), Some(true), None, &ua, CHROME_JSON);
 }
 
 /// Sin opciones, la red y la pagina dicen el mismo agente de Chrome, con la misma version (antes
-/// la red decia 143 y `navigator` 140), y la ventana tiene `window.chrome` vacio.
+/// la red decia 143 y `navigator` 140), y la ventana tiene el `window.chrome` de Chrome.
 #[test]
 fn defaults_are_coherent() {
     assert_eq!(rsm_net::default_user_agent(), rsm_webapi::USER_AGENT);
     assert!(rsm_webapi::USER_AGENT.contains(&format!(" Chrome/{}.0.0.0 ", rsm_net::CHROME_MAJOR)));
-    check(None, None, None, rsm_webapi::USER_AGENT, "{}");
+    check(None, None, None, rsm_webapi::USER_AGENT, CHROME_JSON);
 }
 
 /// `--client-hints`: las cabeceras de baja entropia en cada peticion y `navigator.userAgentData`
@@ -222,6 +228,6 @@ fn defaults_are_coherent() {
 fn client_hints_match_everywhere() {
     let ua = UaVariant::Hybrid.user_agent();
     for h in [ClientHints::Own, ClientHints::WithChromium] {
-        check(Some(UaVariant::Hybrid), None, Some(h), &ua, "{}");
+        check(Some(UaVariant::Hybrid), None, Some(h), &ua, CHROME_JSON);
     }
 }

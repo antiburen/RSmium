@@ -714,6 +714,12 @@ impl Window {
         self.run(move |cx, _| crate::document::storage_access_reply(cx, id, granted));
     }
 
+    /// El navegador respondio a un permiso que pidio la pagina (la peticion `id` que paso por
+    /// [`crate::Host::request_permission`]).
+    pub fn permission_reply(&mut self, id: u32, granted: bool) {
+        self.run(move |cx, _| crate::compat::permission_reply(cx, id, granted));
+    }
+
     pub fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice) {
         self.run(move |cx, rt| {
             let _ = crate::media::notice(cx, rt, node, notice);
@@ -825,6 +831,8 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     crypto_register: crate::subtle::register,
     wasm_register: crate::wasm::register,
     uadata_register: crate::uadata::register,
+    compat_register: crate::compat::register,
+    compat_install: crate::compat::install,
     webgl_context: crate::webgl::get_context,
     webgl_snapshot: crate::webgl::canvas_snapshot,
     webgl_is_global: crate::webgl::is_global,

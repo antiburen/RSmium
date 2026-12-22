@@ -14,6 +14,25 @@ Contra la huella digital: `navigator` y `screen` dan valores genéricos y redond
 0,1 ms de resolución, `visualViewport` repite `innerWidth`/`innerHeight` con escala 1, `document.fonts` no enumera
 fuentes y no existen `deviceMemory`, `connection`, `getBattery` ni `userAgentData`.
 
+Lo que Chrome expone y una página puede leer, con sus valores y lo que revela de quien navega (el modo antihuella
+opcional, que vendrá más adelante, podrá recortarlo; por defecto se comporta como Chrome):
+
+- `performance.memory` (`MemoryInfo`, sin global, como Chrome): el heap de JS de la página redondeado a los 100 cubos
+  de Blink (de 10 MB a 4 GB), con el límite fijo de V8 en 64 bits (3 760 000 000 tras redondear) y la lectura guardada
+  20 minutos por hilo. Revela poco: un tamaño grueso del heap de la propia página, nada del equipo ni de otras pestañas.
+- `Notification`: `permission` es `"default"` (`"denied"` sin contexto seguro o en un marco, sin preguntar);
+  `requestPermission()` pregunta en la propia pestaña, con la interfaz del navegador y nunca con un diálogo del
+  sistema, una sola vez aunque se llame muchas, y la respuesta se recuerda para el origen (no en incógnito). Revela la
+  decisión del usuario para ese origen, como en Chrome. `new Notification()` valida como Chrome y lanza `error`: aún no
+  se muestran notificaciones. Pendiente: que `permission` refleje al cargar la decisión ya guardada (hoy da
+  `"default"` y `requestPermission()` la devuelve sin preguntar).
+- `chrome.loadTimes()`, `chrome.csi()` y `chrome.app` (solo con `window.chrome`): formas y valores fijos de Chrome
+  (`navigationType` `"Other"`, `tran` 15, `connectionInfo` `"http/1.1"`, `app` no instalada); los instantes salen
+  de la misma línea de tiempo que `performance.timing`, así que no revelan nada nuevo.
+- `screenX`/`screenY`, `outerWidth`/`outerHeight`: la posición y el tamaño reales de la ventana del navegador en px
+  CSS, ya en el primer script de una pestaña nueva (antes valían los del viewport hasta el primer pintado). Revelan
+  dónde está la ventana y, con `screen`, algo de la disposición de los monitores, igual que en Chrome.
+
 Custom elements: definición, mejora (también de los elementos del parser), reacciones con su pila de colas y la cola de
 respaldo, elementos personalizados integrados (`is`), `:defined`, `disabledFeatures` y `ElementInternals` con
 `shadowRoot` y `states`. Shadow DOM: `attachShadow`, slots con asignación por nombre y manual, `slotchange`,

@@ -92,6 +92,8 @@ Surface:: fn resize(&mut self, cx: &Cx, w: u32, h: u32)
 Surface:: fn snapshot(&self) -> Option<Bitmap>
 areas: Areas.canvas_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
 areas: Areas.canvas_register: Register
+areas: Areas.compat_install: fn(&Rc<Cx>, &mut Runtime, bool) -> Res<()>
+areas: Areas.compat_register: Register
 areas: Areas.crypto_register: Register
 areas: Areas.media_register: Register
 areas: Areas.mse_register: Register

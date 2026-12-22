@@ -74,6 +74,7 @@ pub fn create(init: EngineInit) -> Box<dyn PageEngine> {
         cookies_at: now,
         access_requests: Vec::new(),
         access_after_cookies: Vec::new(),
+        permission_requests: Vec::new(),
         quota: (now, OUT_BURST),
     })
 }
@@ -97,6 +98,9 @@ struct Engine {
     access_requests: Vec<(p::RequestId, u32)>,
     /// Concedidos que se resuelven cuando llegue la copia de cookies con el acceso.
     access_after_cookies: Vec<u32>,
+    /// Permisos (`Notification.requestPermission()`) pedidos al navegador: (peticion, numero de la
+    /// pagina).
+    permission_requests: Vec<(p::RequestId, u32)>,
     /// Cupo de mensajes de los scripts: ultima reposicion y cuantos quedan.
     quota: (Instant, f64),
 }
@@ -118,6 +122,8 @@ enum Out {
     Storage(p::StorageOp),
     /// `document.requestStorageAccess()` con este numero de la pagina.
     StorageAccess(u32),
+    /// Un permiso que pide la pagina, con su numero.
+    Permission(e::Permission, u32),
 }
 
 /// Servicios sincronos de los scripts de una pagina.
@@ -287,6 +293,10 @@ impl e::ScriptServices for Services {
             return Some(self.storage_access());
         }
         self.push(Out::StorageAccess(id));
+        None
+    }
+    fn request_permission(&mut self, what: e::Permission, id: u32) -> Option<bool> {
+        self.push(Out::Permission(what, id));
         None
     }
     fn storage(&mut self, session: bool, op: e::StorageOp<'_>) -> Result<e::StorageReply, e::StorageError> {
@@ -830,6 +840,14 @@ impl Engine {
                     let request = host.request_permission(p::PermissionKind::StorageAccess);
                     self.access_requests.push((request, id));
                 }
+                Out::Permission(what, id) => {
+                    let kind = match what {
+                        e::Permission::Notifications => p::PermissionKind::Notifications,
+                        _ => continue,
+                    };
+                    let request = host.request_permission(kind);
+                    self.permission_requests.push((request, id));
+                }
             }
         }
         self.quota = (now, left);
@@ -938,7 +956,7 @@ impl PageEngine for Engine {
                 Out::Storage(op) => {
                     host.storage(op);
                 }
-                Out::StorageAccess(_) => continue,
+                Out::StorageAccess(_) | Out::Permission(..) => continue,
             }
             sent += 1;
         }
@@ -950,6 +968,7 @@ impl PageEngine for Engine {
         self.cookie_request = None;
         self.access_requests.clear();
         self.access_after_cookies.clear();
+        self.permission_requests.clear();
         let ctx = self.context.take().filter(|c| c.doc == doc);
         let mut origin = rsm_url::Url::parse(&response.url).map(|u| u.origin()).ok();
         let mut cookies_blocked = false;
@@ -1094,6 +1113,11 @@ impl PageEngine for Engine {
         self.after(host);
     }
     fn permission_reply(&mut self, host: &mut dyn EngineHost, id: p::RequestId, granted: bool) {
+        if let Some(i) = self.permission_requests.iter().position(|r| r.0 == id) {
+            let (_, pid) = self.permission_requests.remove(i);
+            self.page.permission_reply(&mut Bridge(host), pid, granted);
+            return self.after(host);
+        }
         let Some(i) = self.access_requests.iter().position(|r| r.0 == id) else { return };
         let (_, sid) = self.access_requests.remove(i);
         if !granted {

@@ -809,6 +809,9 @@ impl w::Host for Bridge {
     fn request_storage_access(&mut self, id: u32) -> Option<bool> {
         self.services(Some(false), |s| s.request_storage_access(id))
     }
+    fn request_permission(&mut self, what: rsm_webapi::Permission, id: u32) -> Option<bool> {
+        self.services(Some(false), |s| s.request_permission(what, id))
+    }
 
     fn title_changed(&mut self, title: &str) {
         self.q.borrow_mut().title = Some(title.to_string());
