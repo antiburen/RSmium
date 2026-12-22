@@ -128,6 +128,7 @@ pub struct NavigationRequest {
     pub replace: bool,
     /// Envio de un formulario (`form-action`).
     pub form: bool,
+    pub referrer_policy: ReferrerPolicy,
 }
 
 /// Servicios del proceso renderer para el motor. Todo es asincrono: las respuestas llegan
@@ -351,6 +352,9 @@ pub trait PageEngine {
     fn frame_context(&mut self, host: &mut dyn EngineHost, ctx: FrameContext) {}
     /// El marco `frame` del documento termino de cargar.
     fn frame_loaded(&mut self, host: &mut dyn EngineHost, frame: u32) {}
+    /// Los marcos de las ventanas ajenas que el documento puede tocar; llega tras su
+    /// `load_document` y cada vez que cambian.
+    fn frame_tree(&mut self, host: &mut dyn EngineHost, tree: rsm_engine::host::FrameTree) {}
     /// `postMessage` de otra ventana; el origen lo puso el navegador.
     fn frame_message(&mut self, host: &mut dyn EngineHost, source: rsm_protocol::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)]) {}
     /// Mensaje de otra ventana para un puerto de esta.

@@ -84,6 +84,7 @@ Window:: fn selection(&mut self) -> Option<((NodeId, u32), (NodeId, u32))>
 Window:: fn serialize_for_tests(&mut self, expr: &str) -> Result<HeldMessage, String>
 Window:: fn set_control_value(&mut self, node: NodeId, value: &str)
 Window:: fn set_focus(&mut self, node: Option<NodeId>)
+Window:: fn set_frame_tree(&mut self, tree: crate::FrameTree)
 Window:: fn set_hidden(&mut self, hidden: bool)
 Window:: fn set_selection(&mut self, anchor: (NodeId, u32), focus: (NodeId, u32))
 Window:: fn set_timezone(&mut self, changes: &[(i64, i32)])

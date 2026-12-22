@@ -281,6 +281,29 @@ fn media_rules_follow_the_device() {
     assert_eq!(value(&doc, &e, "p", "right"), "auto");
 }
 
+/// Con la barra de la raiz siempre presente, `vw` y `vh` no la cuentan; las consultas de medios si.
+#[test]
+fn viewport_units_leave_out_the_root_scrollbar() {
+    let doc = dom(PAGE);
+    let mut e = StyleEngine::new(Device { width: 800.0, height: 600.0, scrollbar_width: 15.0, ..Device::default() });
+    e.add_sheet(sheet("p { width: 100vw; height: 100vh; top: 1px } @media (min-width: 800px) { p { top: 2px } }"), Origin::Author);
+    let mut sizes = |root: &str| {
+        let extra = e.add_sheet(sheet(&format!("html {{ {root} }}")), Origin::Author);
+        e.restyle(&doc, &NoState);
+        let v = |property: &str| value(&doc, &e, "p", property);
+        let all = [v("width"), v("height"), v("top")].join(" ");
+        e.remove_sheet(extra);
+        all
+    };
+    assert_eq!(sizes(""), "800px 600px 2px");
+    assert_eq!(sizes("overflow-y: scroll"), "785px 600px 2px");
+    assert_eq!(sizes("overflow-x: scroll"), "800px 585px 2px");
+    assert_eq!(sizes("overflow: auto"), "800px 600px 2px");
+    assert_eq!(sizes("scrollbar-gutter: stable"), "785px 600px 2px");
+    assert_eq!(sizes("scrollbar-gutter: stable both-edges"), "770px 600px 2px");
+    assert_eq!(sizes(""), "800px 600px 2px");
+}
+
 #[test]
 fn resize_without_dependencies_restyles_nothing() {
     let doc = dom(PAGE);

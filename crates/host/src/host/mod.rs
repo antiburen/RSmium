@@ -221,6 +221,7 @@ pub struct PageNavigation {
     pub url: Url,
     pub initiator: Origin,
     pub referrer: Url,
+    pub referrer_policy: Option<rsm_net::ReferrerPolicy>,
     pub method: String,
     pub body: Option<Vec<u8>>,
     pub content_type: Option<String>,
@@ -1898,8 +1899,18 @@ impl Processes {
             B::FrameRendered { frame, rendered, .. } => return self.on_frame_rendered(page, frame, rendered),
             B::Fullscreen { doc, request, on, .. } => return self.on_fullscreen(page, doc, request, on, out),
             B::FrameFullscreen { frame, on, .. } => return self.on_frame_fullscreen(page, frame, on),
-            B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, form, .. } => {
-                return self.on_navigate_frame(page, window, &name, &url, method, body.map(|b| b.0), content_type, (user_gesture, replace, form), out);
+            B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, form, referrer_policy, .. } => {
+                return self.on_navigate_frame(
+                    page,
+                    window,
+                    &name,
+                    &url,
+                    method,
+                    body.map(|b| b.0),
+                    content_type,
+                    (user_gesture, replace, form, referrer_policy),
+                    out,
+                );
             }
             B::AutofillFocus { doc, field, .. } => return self.on_autofill_focus(page, doc, field, out),
             B::BeforeUnloadReply { doc, request, wants, .. } => return self.before_unload_reply(page, doc, request, wants, out),
@@ -1970,7 +1981,7 @@ impl Processes {
                     out.push(PageEvent::HoverLink { page: top, url });
                 }
             }
-            B::Navigate { url, method, body, content_type, disposition, user_gesture, replace, form, .. } => {
+            B::Navigate { url, method, body, content_type, disposition, user_gesture, replace, form, referrer_policy, .. } => {
                 let Some(ctx) = &p.ctx else { return };
                 let Ok(url) = Url::parse(&url) else { return };
                 if !matches!(url.scheme(), "http" | "https") {
@@ -2012,6 +2023,7 @@ impl Processes {
                     url,
                     initiator: ctx.origin.clone(),
                     referrer: ctx.url.clone(),
+                    referrer_policy: broker::referrer_policy(referrer_policy),
                     body: if method == "POST" { body.map(|b| b.0) } else { None },
                     method,
                     content_type,

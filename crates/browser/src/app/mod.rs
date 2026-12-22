@@ -1112,7 +1112,6 @@ impl App {
         // Sin peticion de la pagina: la pide la interfaz (el usuario).
         let ui = req.is_none();
         let mut r = req.unwrap_or_else(|| Request::navigate(url.clone()));
-        let referrer = r.referrer.clone().map(|u| (u, r.referrer_policy));
         let initiator = r.initiator.as_ref().map(|o| o.serialize());
         let idempotent = matches!(r.method, rsm_net::Method::Get | rsm_net::Method::Head) && r.body.is_empty();
         // Cada pulsacion del usuario vale para una navegacion con gesto, como en Chrome (el
@@ -1149,7 +1148,6 @@ impl App {
             doc: None,
             replace: false,
             started: Instant::now(),
-            referrer,
             gesture,
             click,
             initiator,
@@ -1418,7 +1416,7 @@ impl App {
         let (referrer, history_length) = {
             let tb = &self.windows[w].tabs[t];
             let nav = tb.nav.as_ref();
-            let referrer = nav.and_then(|n| n.referrer.as_ref()).and_then(|(u, p)| rsm_net::compute_referrer(Some(u), &head.url, *p)).unwrap_or_default();
+            let referrer = head.referrer.clone().unwrap_or_default();
             let (tr, replace) = nav.map_or((Transition::Link, false), |n| (n.transition, n.replace));
             (referrer, tb.length_after(tr, replace))
         };
@@ -1634,7 +1632,7 @@ impl App {
                 // `form-action` del documento en cada redireccion del envio (ver `PageNavigation`).
                 r.redirect_check = nav.form_check.clone();
                 r.initiator = Some(nav.initiator.clone());
-                r.referrer = Some(nav.referrer.clone());
+                (r.referrer, r.referrer_policy) = (Some(nav.referrer.clone()), nav.referrer_policy);
                 r.user_activated = nav.user_gesture;
                 // Una pulsacion vale para una sola navegacion con gesto, como en Chrome (el proceso
                 // navegador da por buena cualquiera en los segundos siguientes): las demas de la

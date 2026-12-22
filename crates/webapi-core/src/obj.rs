@@ -35,6 +35,7 @@ pub enum ObjData {
     Observer(Box<crate::observers::ObsData>),
     Blob(Box<crate::data::BlobData>),
     Url(Box<crate::data::UrlData>),
+    Origin(Box<rsm_url::Origin>),
     Params(Box<crate::data::ParamsData>),
     FormData(Box<crate::data::FormDataData>),
     Headers(Box<crate::net::HeadersData>),
@@ -45,8 +46,6 @@ pub enum ObjData {
     Reader(Box<crate::data::ReaderData>),
     TextCodec(Box<crate::data::CodecData>),
     Storage(crate::host::StorageKind),
-    /// Ventana de otro marco.
-    Remote(crate::host::WindowRef),
     Mql(Box<crate::window_api::MqlData>),
     Validity(NodeId),
     Rects(Vec<crate::host::Rect>),

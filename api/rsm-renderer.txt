@@ -150,7 +150,7 @@ renderer::engine: FrameNavigation.replace: bool
 renderer::engine: FrameNavigation.sandbox: u32
 renderer::engine: FrameNavigation.srcdoc: Option<String>
 renderer::engine: FrameNavigation.url: String
-renderer::engine: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form: bool,
+renderer::engine: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form: bool, pub referrer_policy: ReferrerPolicy,
 renderer::engine: NavigationRequest.method: String
 renderer::engine: NavigationRequest.url: String
 renderer::engine: PageEngine: fn autofill(&mut self, host: &mut dyn EngineHost, field: u32, values: &[(rsm_protocol::autofill::FieldRole, String)])
@@ -173,6 +173,7 @@ renderer::engine: PageEngine: fn frame_context(&mut self, host: &mut dyn EngineH
 renderer::engine: PageEngine: fn frame_fullscreen(&mut self, host: &mut dyn EngineHost, frame: u32, on: bool)
 renderer::engine: PageEngine: fn frame_loaded(&mut self, host: &mut dyn EngineHost, frame: u32)
 renderer::engine: PageEngine: fn frame_message(&mut self, host: &mut dyn EngineHost, source: rsm_protocol::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)])
+renderer::engine: PageEngine: fn frame_tree(&mut self, host: &mut dyn EngineHost, tree: rsm_engine::host::FrameTree)
 renderer::engine: PageEngine: fn freeze(&mut self, host: &mut dyn EngineHost) -> bool
 renderer::engine: PageEngine: fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool)
 renderer::engine: PageEngine: fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8])

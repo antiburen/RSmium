@@ -42,6 +42,10 @@ impl Dom {
         self.script.as_deref()
     }
 
+    /// La ventana de scripts, sin prestarle el documento: para decirle algo que no ejecuta nada.
+    pub fn script_mut(&mut self) -> Option<&mut Script> {
+        self.script.as_deref_mut()
+    }
     pub fn scripted(&self) -> bool {
         self.script.is_some()
     }

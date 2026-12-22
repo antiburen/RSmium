@@ -90,6 +90,8 @@ pub(crate) mod flag {
     pub const LEGEND: u32 = 1 << 22;
     /// Texto solo de espacios en blanco, aunque `white-space` los conserve.
     pub const BLANK: u32 = 1 << 23;
+    /// Boton: su `width: auto` es el de su contenido tambien como caja de bloque.
+    pub const FIT: u32 = 1 << 24;
 }
 use flag::*;
 

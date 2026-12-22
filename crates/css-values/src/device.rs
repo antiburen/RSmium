@@ -42,6 +42,9 @@ pub struct Device {
     pub default_font_size: f32,
     pub default_monospace_size: f32,
     pub font_metrics: Option<Rc<dyn FontMetricsProvider>>,
+    /// Ancho en px CSS de una barra de desplazamiento clasica (0 si flotan): las unidades de
+    /// viewport lo descuentan cuando la raiz la tiene siempre.
+    pub scrollbar_width: f32,
 }
 
 impl Default for Device {
@@ -64,6 +67,7 @@ impl Default for Device {
             default_font_size: 16.0,
             default_monospace_size: 13.0,
             font_metrics: None,
+            scrollbar_width: 0.0,
         }
     }
 }
