@@ -367,6 +367,21 @@ With the GPU, ~28-29 video frames per second were decoded, all of them in the GP
 each compressed sample to the channel. Headless Chrome does not present on screen, so the comparison favors it
 somewhat.
 
+### 4.5 Many GPU processes starting at once
+
+Each GPU process creates a D3D11 device. Measured on an RTX 2060, mostly with the machine busy with other builds and
+tests:
+
+- One start: the device takes 0.3 to 1.8 s.
+- 80 at once: usually 4 to 9 s. In some runs `D3D11CreateDevice` stalled for 25 to 70 s and all the waiting calls
+  returned together. **What holds that global block is unknown**: the waiting thread is in a kernel wait inside the
+  call, and nothing of ours (channel, handshake, sandbox) is involved.
+- Ending 80 processes that have a device: 1.5 s at 85 % load, 22 s with 32 more spinning threads (0.24 s for processes
+  without one).
+
+The end-to-end media tests open one browser per test, so they start the GPU process only in the tests that check which
+route a video takes.
+
 ## 5. WebGL
 
 ### 5.1 Architecture

@@ -72,9 +72,9 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           git fetch -q --depth 1 origin "$BASE"
-          if ! git diff "$BASE" HEAD | cargo x vigilar-pruebas; then
+          if ! git diff "$BASE" HEAD | cargo x vigilar-pruebas -; then
             echo "::warning::vigilar-pruebas encontró cambios que pueden debilitar las pruebas; ver el registro de este paso"
           fi
-          if ! git diff "$BASE" HEAD | cargo x vigilar-alcance; then
+          if ! git diff "$BASE" HEAD | cargo x vigilar-alcance -; then
             echo "::warning::vigilar-alcance encontró cambios fuera de alcance; ver el registro de este paso"
           fi

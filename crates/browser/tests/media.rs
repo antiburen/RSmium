@@ -41,6 +41,13 @@ fn gpu_on() -> rsmium::host::gpu::GpuConfig {
     }
 }
 
+/// Sin proceso de GPU. Cada uno crea un dispositivo D3D y, con decenas a la vez y el equipo
+/// cargado, tardan minutos y las pruebas caducan: solo arranca en las que miran por donde se
+/// decodifica un video ([`open_gpu`] y las de HEVC).
+fn gpu_off() -> rsmium::host::gpu::GpuConfig {
+    rsmium::host::gpu::GpuConfig { enabled: false, ..gpu_on() }
+}
+
 #[test]
 fn engine_child_entry() {
     if sandbox::is_sandboxed_child() {
@@ -881,18 +888,36 @@ fn open(path: &str) -> Run {
 }
 
 fn open_with(path: &str, extensions: bool) -> Run {
-    open_site(path, extensions, true)
+    open_site(path, extensions, true, gpu_off(), |_| {})
+}
+
+/// Con proceso de GPU, ya decidido antes de cargar la pagina: si no, «por software» podria ser
+/// solo que aun no habia arrancado. `composed`: la pagina se compone por el, como en la aplicacion.
+fn open_gpu(path: &str, composed: bool) -> Run {
+    open_site(path, false, true, gpu_on(), |p| {
+        // El de incognito arranca al pedir sus formatos.
+        let _ = p.media.renderer_formats(true);
+        let end = Instant::now() + Duration::from_secs(120);
+        while !p.gpu_incognito.decided() {
+            assert!(Instant::now() < end, "GPU sin decidir: {:?}", p.gpu_incognito.status());
+            p.wait(Duration::from_millis(20));
+            p.poll(&mut Vec::new());
+        }
+        if composed {
+            p.media.set_gpu_compositing(true, true);
+        }
+    })
 }
 
 /// `incognito`: el perfil de la pagina (sus formatos, su proceso de GPU y su red).
-fn open_site(path: &str, extensions: bool, incognito: bool) -> Run {
+fn open_site(path: &str, extensions: bool, incognito: bool, gpu: rsmium::host::gpu::GpuConfig, ready: impl FnOnce(&mut Processes)) -> Run {
     static FONTS: OnceLock<Arc<FontShare>> = OnceLock::new();
     let server = server();
     let args = |entry: &str| [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect::<Vec<_>>();
     let cfg = HostConfig {
         launch_args: args("engine_child_entry"),
         media: MediaConfig { null_audio: true, launch_args: Some(args("media_child_entry")), extensions, ..MediaConfig::default() },
-        gpu: gpu_on(),
+        gpu,
         ..HostConfig::default()
     };
     let mut p = Processes::new(cfg, FONTS.get_or_init(|| Arc::new(FontShare::system())).clone(), Arc::new(|| {}));
@@ -901,6 +926,7 @@ fn open_site(path: &str, extensions: bool, incognito: bool) -> Run {
     while p.media.formats().is_none() && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(20));
     }
+    ready(&mut p);
     // La red en memoria tambien en el perfil normal: estas pruebas no dejan nada en disco.
     let client = Client::new(Config { incognito: true, ..Config::default() }).unwrap();
     let net = NetContext { client, storage: Arc::new(LocalStorage::new()), incognito };
@@ -1233,7 +1259,7 @@ fn hevc_through_media_source(incognito: bool) {
     // Un fragmento HEVC propio (codificador de hardware) por Media Source Extensions: si el
     // navegador dice que lo admite, se decodifica en el proceso de GPU y se ve; si no, lo niega
     // igual que `canPlayType`. Se omite (y lo dice) sin codificador HEVC de hardware.
-    let mut r = open_site("/msehevc", false, incognito);
+    let mut r = open_site("/msehevc", false, incognito, gpu_on(), |_| {});
     r.until("LISTO");
     // Como la aplicacion: cuando el proceso de GPU ya dice que decodifica, los renderers lo saben.
     let end = Instant::now() + Duration::from_secs(60);
@@ -1265,6 +1291,7 @@ fn hevc_through_media_source(incognito: bool) {
     let said = r.until("SALTO");
     assert!(said.iter().any(|l| l == "HEVC 320x180 3.0 3.0"), "{said:?}");
     assert!(said.iter().any(|l| l == "SALTO 1.5"), "{said:?}");
+    assert_eq!(r.p.media.gpu_players(), 1, "HEVC solo se decodifica en la GPU");
     r.wait_for(|r| near(r.light(160, 90), shown(luma(1))));
     assert!(near(r.light(160, 90), shown(luma(1))), "luz {} esperada {} ({said:?})", r.light(160, 90), shown(luma(1)));
     assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
@@ -1274,17 +1301,18 @@ fn hevc_through_media_source(incognito: bool) {
 fn paused_video_without_poster_shows_its_first_frame() {
     // Sin `poster` ni reproducir, el video muestra su primer fotograma en cuanto lo tiene (como
     // Chrome), aunque llegue por la memoria compartida despues del ultimo repintado.
-    let mut r = open("/quieto");
+    let mut r = open_gpu("/quieto", false);
     let said = r.until("DATOS");
     assert!(said.iter().any(|l| l.starts_with("DATOS ") && l.ends_with(" true")), "{said:?}");
     r.wait_for(|r| near(r.light(160, 90), shown(luma(0))));
     assert!(near(r.light(160, 90), shown(luma(0))), "luz {} esperada {} ({said:?})", r.light(160, 90), shown(luma(0)));
+    assert_eq!(r.p.media.gpu_players(), 0, "sin componer por la GPU, el H.264 va por software");
     assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
 }
 
 #[test]
 fn events_seek_and_pixels() {
-    let mut r = open("/eventos");
+    let mut r = open_gpu("/eventos", false);
     let said = r.until("tras salto");
     println!("{said:#?}");
     assert_eq!(said[0], "loadstart,durationchange,loadedmetadata,loadeddata,canplay,canplaythrough");
@@ -1303,12 +1331,41 @@ fn events_seek_and_pixels() {
     // El fotograma del tercer segundo, en pantalla.
     r.wait_for(|r| near(r.light(160, 90), shown(luma(2))));
     assert!(near(r.light(160, 90), shown(luma(2))), "luz {} esperada {}", r.light(160, 90), shown(luma(2)));
+    assert_eq!(r.p.media.gpu_players(), 0, "sin componer por la GPU, el H.264 va por software");
     let said = r.until("FIN");
     let end = said.iter().find_map(|l| l.strip_prefix("fin true true 3.0 ")).unwrap_or_else(|| panic!("{said:?}"));
     assert_eq!(without_stalls(end), "ratechange,play,playing,pause,ended", "{end}");
     // Se pidio por rangos, sin cookies de mas ni tocar el archivo entero al saltar.
     let reqs = r.server.log.lock().unwrap().clone();
     assert!(reqs.iter().any(|q| q.starts_with("GET /clip.mp4") && q.to_ascii_lowercase().contains("range: bytes=0-")));
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// Con la pagina compuesta por la GPU, como en la aplicacion, el H.264 se decodifica en su proceso
+/// de GPU, tambien despues de un salto. Se omite (y lo dice) sin decodificador por hardware.
+#[test]
+fn h264_decodes_on_the_gpu_when_the_page_is_composed_there() {
+    h264_on_the_gpu("/eventos", "tras salto", "tras salto seeking,seeked,canplay,canplaythrough 2.5 ");
+}
+
+#[test]
+fn h264_through_media_source_decodes_on_the_gpu_when_the_page_is_composed_there() {
+    h264_on_the_gpu("/mse", "salto", "salto 2.5");
+}
+
+fn h264_on_the_gpu(path: &str, seek: &str, expected: &str) {
+    let mut r = open_gpu(path, true);
+    if !r.p.gpu_incognito.dxva_h264() {
+        eprintln!("omitida: sin decodificador H.264 por hardware: {:?}", r.p.gpu_incognito.status());
+        return;
+    }
+    let on_gpu = |r: &Run| r.p.videos(r.page).first().is_some_and(|v| r.p.media.gpu_layer(r.page, v.player).is_some());
+    let said = r.until(seek);
+    assert!(said.iter().any(|l| l.starts_with(expected)), "{said:?}");
+    r.wait_for(on_gpu);
+    assert!(on_gpu(&r), "el fotograma no esta en la GPU: {said:?}");
+    assert_eq!(r.p.media.gpu_players(), 1);
+    r.until("FIN");
     assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
 }
 
