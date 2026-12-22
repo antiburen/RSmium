@@ -724,8 +724,17 @@ fn errores_con_textos_enormes_acotados() {
         ),
         (
             "var f = () => 0; Object.defineProperty(f, 'name', { value: 'n'.repeat(5000) }); try { new f() } catch (e) { e.message }".into(),
+            "f is not a constructor".into(),
+        ),
+        (
+            "var f = () => 0; Object.defineProperty(f, 'name', { value: 'n'.repeat(5000) }); try { class A extends f {} } catch (e) { e.message }".into(),
+            format!("Class extends value function {} is not a constructor or null", cut('n')),
+        ),
+        (
+            "var f = () => 0; Object.defineProperty(f, 'name', { value: 'n'.repeat(5000) }); try { Reflect.construct(f, []) } catch (e) { e.message }".into(),
             format!("function {} is not a constructor", cut('n')),
         ),
+        ("var o = {}; try { eval('new o.' + 'a'.repeat(1 << 20) + '()') } catch (e) { e.message }".into(), "undefined is not a constructor".into()),
         ("try { new RegExp('('.repeat(5000)) } catch (e) { e.message.length < 300 && e.message.includes('...<omitted>...') }".into(), "true".into()),
         (
             "try { new Intl.Locale('!'.repeat(100000)) } catch (e) { e.message.length }".into(),
