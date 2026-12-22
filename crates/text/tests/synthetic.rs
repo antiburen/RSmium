@@ -10,6 +10,13 @@ use rsm_text::shape::{ShapeParams, shape};
 use rsm_text::unicode::Script;
 use std::path::PathBuf;
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 fn num(v: i32) -> Vec<u8> {
     match v {
         -107..=107 => vec![(v + 139) as u8],
@@ -375,7 +382,7 @@ fn fuzz_real_fonts() {
     let mut r = Rasterizer::new(1, 1);
     for (name, iters) in [("arial.ttf", 2000), ("segoeui.ttf", 1500), ("bahnschrift.ttf", 1500), ("seguiemj.ttf", 300)] {
         let Some(p) = font_path(name) else {
-            eprintln!("omitida: {name}");
+            omitida(format_args!("falta la fuente {name}"));
             continue;
         };
         let data = std::fs::read(p).unwrap();

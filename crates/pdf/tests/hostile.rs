@@ -11,6 +11,13 @@ use common::{PdfWriter, Rng, mutate, simple_pdf};
 use rsm_pdf::lexer::Lexer;
 use rsm_pdf::{Budget, Limits, NoFonts};
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 fn iters() -> u32 {
     std::env::var("RSM_FUZZ_ITERS").ok().and_then(|v| v.parse().ok()).unwrap_or(300)
 }
@@ -84,7 +91,7 @@ fn lexer_survives_mutated_documents() {
 fn corpus_sample_survives_mutation() {
     let files = common::corpus_files();
     if files.is_empty() {
-        eprintln!("sin RSM_PDFJS_DIR: se omite la muestra del corpus");
+        omitida("sin RSM_PDFJS_DIR (muestra del corpus)");
         return;
     }
     let mut rng = Rng(0x1234_5678_9abc_def1);

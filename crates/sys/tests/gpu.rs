@@ -15,6 +15,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 fn pattern(w: u32, h: u32, seed: u32) -> Vec<u8> {
     let mut v = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
@@ -42,11 +49,11 @@ fn hardware(test: &str) -> Option<Device> {
     match Device::create(Driver::Hardware, false) {
         Ok(d) if !d.adapter().is_ok_and(|a| a.software) => Some(d),
         Ok(_) => {
-            println!("OMITIDA {test}: el unico adaptador es de software");
+            omitida("el unico adaptador es de software");
             None
         }
         Err(e) => {
-            println!("OMITIDA {test}: sin GPU de hardware ({e})");
+            omitida(format_args!("sin GPU de hardware ({e})"));
             None
         }
     }
@@ -878,7 +885,7 @@ fn gpu_sandbox_matrix() {
     }
     let host = Device::create(Driver::Hardware, false).ok().filter(|d| !d.adapter().is_ok_and(|a| a.software));
     if host.is_none() {
-        println!("sin GPU de hardware: solo se comprueba el aislamiento y WARP");
+        omitida("sin GPU de hardware: solo se comprueba el aislamiento y WARP");
     }
     let data = make_mp4();
     let el = rsm_sys::window::EventLoop::new().unwrap();

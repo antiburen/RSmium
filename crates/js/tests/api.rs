@@ -602,7 +602,7 @@ fn funciones_aplazadas_ligeras() {
     assert_eq!(b.0 - a.0, n);
     // Sin el texto fuente ni su tabla de lineas.
     let each = (b.1 - a.1 - src.len() - 4 * n) / n;
-    assert!(each < 270, "{each}");
+    assert!(each < 160, "{each}");
     ev_in(&mut rt, "globalThis.r = [f7(1), f499(2)]");
     rt.collect_garbage();
     assert_eq!(ev_in(&mut rt, "const s = r.map(([g, t]) => g() + t[0] + t.raw[0]).join(); s + (f7(0)[1] === r[0][1])"), "8p7p7,501p499p499true");
@@ -638,4 +638,31 @@ fn allow_shared_range_reads_only_what_it_is_asked() {
     assert_eq!(range(&rt, shared, 100, 32).map(|b| (b.len(), b[0])), Some((32, 9)));
     assert_eq!(rsm_shmem::copied_bytes() - before, 32);
     assert_eq!(range(&rt, shared, 1 << 30, 4), Some(vec![]));
+}
+
+/// Aplazar no se nota: `name`, `length`, `toString` y la pila son los mismos que al compilar al
+/// cargar, tambien en funciones cortas.
+#[test]
+fn aplazar_no_se_nota() {
+    let body = "function lanza(a, b = 2) { const o = null; return o.campo_que_no_existe + a + b }\n\
+        var flecha = (x, ...r) => { return lanza(x) + r.length /* relleno para pasar del minimo */ };\n\
+        var obj = { metodo(a) { return flecha(a, 1) + 'una cadena larga para que el metodo se aplace' },\n\
+          get g() { return obj.metodo(this) + 'otra cadena larga para aplazar tambien el accesor' } };\n\
+        async function asinc(x) { await x; return obj.g + 'cadena larga de relleno de la asincrona' }\n\
+        function* gen(x) { yield x; return obj.g + 'cadena larga de relleno para el generador' }\n";
+    let probe = "JSON.stringify([lanza, flecha, obj.metodo, asinc, gen].map(f => [f.name, f.length, String(f)]))\
+        + (() => { try { obj.g } catch (e) { return e.stack } })()";
+    let run = |src: &str| {
+        let mut rt = Runtime::new(Limits::default());
+        let before = rt.heap_stats().code.1;
+        ev_in(&mut rt, src);
+        rt.collect_garbage();
+        let bytes = rt.heap_stats().code.1 - before - src.len();
+        (ev_in(&mut rt, probe), bytes)
+    };
+    // Solo los fuentes grandes aplazan.
+    let (eager, lazy) = (run(body), run(&format!("{body}//{}", "x".repeat(5000))));
+    assert!(eager.0.contains("at lanza"), "{}", eager.0);
+    assert_eq!(eager.0, lazy.0);
+    assert!(lazy.1 < eager.1, "{} {}", lazy.1, eager.1);
 }

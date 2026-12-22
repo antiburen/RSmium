@@ -256,8 +256,10 @@ mod tests {
     fn own_memory() {
         let m = current_memory_usage().unwrap();
         assert!(m.working_set > 0 && m.private_bytes > 0);
+        // Se gasta CPU hasta que el contador lo diga (avanza a saltos, y en un equipo cargado 30 ms
+        // de reloj pueden no dar ni uno); el plazo solo protege de un contador parado.
         let spin = std::time::Instant::now();
-        while spin.elapsed() < std::time::Duration::from_millis(30) {}
+        while current_cpu_time().unwrap().is_zero() && spin.elapsed() < std::time::Duration::from_secs(60) {}
         assert!(current_cpu_time().unwrap() > std::time::Duration::ZERO);
         let p = Process::open(current_pid(), ProcessAccess::QueryLimited).unwrap();
         assert!(p.memory_usage().unwrap().working_set > 0);

@@ -14,7 +14,7 @@ pub mod fonts;
 mod formats;
 pub mod page;
 mod passkeys;
-pub mod pdf_view;
+use crate::pdf_view;
 pub use crate::provisional;
 pub mod webgl;
 
@@ -321,11 +321,11 @@ pub enum Wake {
 }
 
 /// Estado del motor visible para el [`EngineHost`]: mensajes salientes y dano.
-struct PageCtx {
+pub(crate) struct PageCtx {
     id: PageId,
     doc: DocumentId,
     fonts: Arc<FontDb>,
-    out: Vec<ToBrowser>,
+    pub(crate) out: Vec<ToBrowser>,
     /// Hay algo nuevo que grabar.
     dirty: bool,
     raf: bool,
@@ -337,6 +337,11 @@ struct PageCtx {
 }
 
 impl PageCtx {
+    #[cfg(test)]
+    pub(crate) fn for_test(id: PageId, doc: DocumentId, fonts: Arc<FontDb>) -> PageCtx {
+        PageCtx { id, doc, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0, frame_acks: Vec::new(), pixels: Vec::new() }
+    }
+
     fn id(&mut self) -> u32 {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.next_id
@@ -1147,8 +1152,9 @@ mod tests {
     fn edit_commands_keep_their_place_among_input() {
         use rsm_protocol::{Bytes, ClipboardData, EditCommand, InputEvent, Modifiers};
         let msg = |m| Wake::Message(m);
-        let key =
-            |key| msg(ToRenderer::Input { page: 1, doc: 1, event: InputEvent::Key { key, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() } });
+        let key = |key| {
+            msg(ToRenderer::Input { page: 1, doc: 1, event: InputEvent::Key { key, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() } })
+        };
         let edit = |command_id| msg(ToRenderer::Edit { page: 1, command: EditCommand::Copy, command_id, data: ClipboardData::default() });
         let net = || msg(ToRenderer::NetData { page: 1, request: 1, data: Bytes(Vec::new()) });
         let pixels = || msg(ToRenderer::ClipboardPixels { page: 1, data: Bytes(Vec::new()) });
@@ -1277,7 +1283,7 @@ mod tests {
             waker: Arc::new(|| {}),
             environment: Arc::default(),
         });
-        (e, PageCtx { id: PAGE, doc: 0, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0, frame_acks: Vec::new(), pixels: Vec::new() })
+        (e, PageCtx::for_test(PAGE, 0, fonts))
     }
 
     /// Carga `html` como documento `doc` de `url`, con lo que el navegador concede antes.

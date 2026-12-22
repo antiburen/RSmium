@@ -4,7 +4,7 @@
 //! desde otra forma con ella un grupo, y solo dentro de su grupo se ven. Un documento con otra
 //! `Cross-Origin-Opener-Policy` deja el grupo: ni abre ni lo alcanzan.
 
-use crate::host::{PageEvent, PageNavigation, Processes, USER_ACTIVATION, broker, push_console};
+use crate::host::{PageEvent, PageNavigation, Processes, broker, push_console};
 use rsm_net::headers::Headers;
 use rsm_net::isolation::{Coop, coop};
 use rsm_protocol::{Disposition, DocumentId, FrameId, PageId, PopupFeatures, ReferrerPolicy, ToRenderer, WindowOp, WindowRef, WindowState, sandbox};
@@ -389,7 +389,7 @@ impl Processes {
             return None;
         }
         let unblocked = self.cfg.popups_without_gesture;
-        let gesture = unblocked || user_gesture && p.last_input.is_some_and(|t| t.elapsed() < USER_ACTIVATION);
+        let gesture = unblocked || user_gesture && p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation);
         let check = crate::csp::form_action(false, &p.tree.csp, &url, ctx).ok()?;
         let disposition = if features.is_some() { Disposition::NewPopup } else { Disposition::NewForegroundTab };
         let nav = (!blank).then(|| PageNavigation {
