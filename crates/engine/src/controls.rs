@@ -568,7 +568,45 @@ pub(crate) fn popup_layout(v: &View, doc: &Document, popup: &Popup) -> Option<(L
 }
 
 /// Lista desplegada y aviso de validacion, encima de todo.
+/// El cursor de un editable: encima de todo, recortado por los contenedores que lo recortan.
+fn paint_edit_caret(p: &mut Painter) {
+    let (v, doc) = (p.v, p.doc);
+    let Some(s) = v.selection.filter(|s| s.is_empty() && v.ui.edit_host.is_some() && v.ui.caret_on && v.ui.window_focus) else { return };
+    if !s.focus.valid(doc) {
+        return;
+    }
+    let Some(c) = rsm_editing::caret::caret_rect(doc, &v.layout, s.focus) else { return };
+    let element = if doc.element(s.focus.node).is_some() { Some(s.focus.node) } else { doc.get(s.focus.node).and_then(|n| n.parent()) };
+    let Some(element) = element else { return };
+    let Some(st) = v.styles.style(element) else { return };
+    let mut fixed = false;
+    for a in std::iter::successors(Some(element), |a| doc.flat_parent(*a)).take(256) {
+        let Some(s) = v.styles.style(a) else { continue };
+        fixed |= s.layout.position == rsm_css::values::Position::Fixed;
+        let clips = s.layout.overflow_x != rsm_css::values::Overflow::Visible && doc.document_element() != Some(a);
+        if clips
+            && doc.element(a).is_some_and(|e| !e.is_html("body"))
+            && v.layout.bounding_client_rect(a).is_some_and(|b| c.y + c.h <= b.y || c.y >= b.bottom() || c.x < b.x || c.x > b.right())
+        {
+            return;
+        }
+    }
+    let ink = match &st.inherited.caret_color {
+        AutoColor::Color(k) => util::color(st.resolve_color(k)),
+        AutoColor::Auto => util::color(st.resolve_color(&rsm_css::Color::Current)),
+    };
+    if fixed {
+        p.rec.push_space(Space::Fixed);
+    }
+    let c = p.scaled(c);
+    p.rec.rect(Rect::new(c.x.round(), c.y.round(), p.line(1.0), c.h.round()), ink);
+    if fixed {
+        p.rec.pop();
+    }
+}
+
 pub(crate) fn paint_overlays(p: &mut Painter) {
+    paint_edit_caret(p);
     let (v, doc) = (p.v, p.doc);
     if let Some(popup) = &v.popup
         && let Some((r, row, list)) = popup_layout(v, doc, popup)

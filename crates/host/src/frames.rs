@@ -134,7 +134,7 @@ pub(crate) struct Node {
     screen: Option<(Rect, Rect, Rect)>,
     // --- En cualquier pagina ---
     /// Esta sonando.
-    audible: bool,
+    pub(crate) audible: bool,
 }
 
 pub(crate) enum FrameEv {
@@ -298,7 +298,7 @@ impl Processes {
     }
 
     /// Origen de los documentos que contienen a `page`, del padre al de nivel superior.
-    fn ancestor_origins(&self, mut page: PageId) -> Vec<Origin> {
+    pub(crate) fn ancestor_origins(&self, mut page: PageId) -> Vec<Origin> {
         let mut out = Vec::new();
         for _ in 0..=limits::MAX_FRAME_DEPTH {
             if let Some(c) = self.pages.get(&page).and_then(|p| p.ctx.as_ref()) {
@@ -439,9 +439,9 @@ impl Processes {
             if let Some((_, c)) = f.nav.take() {
                 c.cancel();
             }
-            f.pending_load = true;
         }
         self.forget_page(top, page);
+        // Solo si se esperaba su carga: un marco ya cargado no vuelve a disparar `load`.
         self.notify_loaded(id);
         if let Some(t) = self.pages.get_mut(&top) {
             // El motivo en la consola: sin el no hay forma de saber por que fallo un marco ajeno.
@@ -644,7 +644,7 @@ impl Processes {
                 let headers = rsm_net::Headers::new();
                 // Ve de quien lo escribio lo que veria otra direccion: su origen, salvo otra politica.
                 let referrer = self.referrer_source(parent).and_then(|u| rsm_net::compute_referrer(Some(&u), &ctx.url, broker::referrer_policy(policy)));
-                let Some((page, doc)) = self.commit_frame(id, ctx, &headers, (head, referrer), crate::timing::no_timing(), csp, true) else {
+                let Some((page, doc)) = self.commit_frame(id, ctx, &headers, (head, referrer), (crate::timing::no_timing(), 0), csp, true) else {
                     return self.notify_loaded(id);
                 };
                 self.document_data(page, doc, text.as_bytes());
@@ -725,7 +725,7 @@ impl Processes {
         mut ctx: DocContext,
         headers: &rsm_net::Headers,
         (response, referrer): (rsm_protocol::ResponseHead, Option<String>),
-        navigation: rsm_protocol::ResourceTiming,
+        (navigation, redirects): (rsm_protocol::ResourceTiming, u32),
         csp: Vec<String>,
         inherits_process: bool,
     ) -> Option<(PageId, DocumentId)> {
@@ -813,7 +813,7 @@ impl Processes {
         let old_csp = p.tree.csp.clone();
         p.retired = storage_access::retire(p, cross_before, old_csp);
         p.doc = doc;
-        p.pending_edit = None;
+        p.pending_edits.clear();
         p.tree.csp = csp;
         p.ctx = Some(ctx);
         let p = self.pages.get(&page)?;
@@ -828,7 +828,8 @@ impl Processes {
             seen = Some(p.net.client.cookies().cookie_header(&cc).unwrap_or_default()).filter(|c| c.len() <= limits::MAX_COOKIE_STRING);
         }
         let opaque = p.ctx.as_ref().is_some_and(|c| c.origin.is_opaque());
-        if let ToRenderer::ScriptContext { enabled: e, cookies_allowed, cookies, time_origin_ms, navigation: timing, .. } = &mut context {
+        if let ToRenderer::ScriptContext { enabled: e, cookies_allowed, cookies, time_origin_ms, navigation: timing, redirects: hops, .. } = &mut context {
+            *hops = redirects;
             *time_origin_ms -= navigation.marks.last().map_or(0, |m| i64::from(*m / 10));
             *timing = navigation;
             *cookies_allowed = enabled && !opaque;
@@ -860,9 +861,13 @@ impl Processes {
             if unchanged {
                 continue;
             }
-            p.tree.sent_tree = Some((doc, view.clone()));
-            let TreeView { self_index, top, parent, children, same_top, same_parent, same_children } = view;
-            self.send_page(page, ToRenderer::FrameTree { page, doc, self_index, top, parent, children, same_top, same_parent, same_children });
+            let TreeView { self_index, top, parent, children, same_top, same_parent, same_children } = view.clone();
+            // Lo que no sale no se da por dicho: se repite en el siguiente cambio.
+            if self.send_page(page, ToRenderer::FrameTree { page, doc, self_index, top, parent, children, same_top, same_parent, same_children })
+                && let Some(p) = self.pages.get_mut(&page)
+            {
+                p.tree.sent_tree = Some((doc, view));
+            }
         }
     }
 
@@ -958,7 +963,7 @@ impl Processes {
                     doc_head.headers.truncate(limits::MAX_HEADERS);
                     csp = parent_csp;
                 }
-                let timing = crate::timing::navigation_timing(&head);
+                let timing = (crate::timing::navigation_timing(&head), crate::timing::redirect_count(&head));
                 if self.commit_frame(id, ctx, &head.headers, (doc_head, head.referrer.clone()), timing, csp, inherits).is_none() {
                     self.block_frame(id, url.as_str(), "sin proceso");
                 }
@@ -1110,7 +1115,8 @@ impl Processes {
         let source = other.unwrap_or(source);
         let (doc, origin) = (dest.doc, from.origin.serialize());
         let Some(ports) = self.ports.translate(page, to, ports) else { return };
-        self.send_page(to, ToRenderer::FrameMessage { page: to, doc, source, origin, data, ports });
+        let Some(sender_host) = self.pages.get(&page).map(|p| p.host) else { return };
+        self.send_page_from(sender_host, to, ToRenderer::FrameMessage { page: to, doc, source, origin, data, ports });
     }
 
     /// Mensaje para un puerto que esta en otra ventana. Solo llega si el navegador dio ese
@@ -1119,7 +1125,8 @@ impl Processes {
         let Some((to, port)) = self.ports.target(page, port) else { return };
         let Some(doc) = self.pages.get(&to).map(|p| p.doc) else { return };
         let Some(ports) = self.ports.translate(page, to, ports) else { return };
-        self.send_page(to, ToRenderer::PortMessage { page: to, doc, port, data, ports });
+        let Some(sender_host) = self.pages.get(&page).map(|p| p.host) else { return };
+        self.send_page_from(sender_host, to, ToRenderer::PortMessage { page: to, doc, port, data, ports });
     }
 
     // ---- sonido ----
@@ -1130,6 +1137,8 @@ impl Processes {
         let was = self.tab_audible(top);
         if let Some(p) = self.pages.get_mut(&page) {
             p.tree.audible = audible;
+            let host = p.host;
+            self.update_priority(host);
         }
         let is = self.tab_audible(top);
         if was != is {
@@ -1188,7 +1197,7 @@ impl Processes {
     }
 
     /// `page` es `ancestor` o esta dentro de alguno de sus marcos.
-    fn page_within(&self, mut page: PageId, ancestor: PageId) -> bool {
+    pub(crate) fn page_within(&self, mut page: PageId, ancestor: PageId) -> bool {
         for _ in 0..=limits::MAX_FRAME_DEPTH {
             if page == ancestor {
                 return true;
@@ -1621,15 +1630,15 @@ impl Processes {
         let now = Instant::now();
         let send = |s: &mut Self, page: PageId, event: InputEvent| {
             if matches!(event, InputEvent::MouseDown { .. } | InputEvent::Key { pressed: true, .. } | InputEvent::Text { .. })
-                && let Some(p) = s.pages.get_mut(&page)
+                && let Some(p) = s.pages.get_mut(&page).filter(|p| p.sees_current())
             {
                 (p.last_input, p.activated) = (Some(now), Some(p.doc));
             }
-            s.send_page(page, ToRenderer::Input { page, event });
+            s.send_input(page, event);
         };
         let enter = |s: &mut Self, page: PageId, out: &mut Vec<PageEvent>| {
             if page != pointer {
-                s.send_page(pointer, ToRenderer::Input { page: pointer, event: InputEvent::MouseLeave {} });
+                s.send_input(pointer, InputEvent::MouseLeave {});
                 if let Some(t) = s.pages.get_mut(&top) {
                     t.tree.pointer = Some(page);
                 }

@@ -66,6 +66,7 @@ pub mod fullscreen;
 pub mod geometry;
 #[doc(hidden)]
 pub mod global;
+mod inner_text;
 #[doc(hidden)]
 pub mod input;
 #[doc(hidden)]
@@ -103,7 +104,6 @@ pub mod shadow;
 #[doc(hidden)]
 pub mod state;
 #[doc(hidden)]
-pub mod svgdom;
 #[doc(hidden)]
 pub mod transplant;
 #[doc(hidden)]

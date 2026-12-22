@@ -20,7 +20,7 @@
 //!
 //! Estas API faltan de verdad (`'x' in window` es falso): `WebSocket`,
 //! `EventSource`, `SharedWorker`, Cache API, service workers,
-//! `navigator.clipboard`, `FontFace`, geolocalizacion,
+//! `FontFace`, geolocalizacion,
 //! dispositivos, notificaciones, WebRTC, WebGL (`getContext('webgl')` devuelve null;
 //! el contexto 2D esta en el modulo `canvas`), Media Source Extensions, pistas de texto,
 //! Web Animations, `FileList`, fullscreen, popover, `moveBefore`,
@@ -64,9 +64,13 @@ use rsm_webapi_wasm::wasm;
 use rsm_webapi_webgl::webgl;
 
 pub use rsm_webapi_core::limits;
+mod clipboard;
 mod compat;
+mod editing;
 mod permissions;
 mod plugins;
+pub use rsm_webapi_host::credentials;
+mod shadow_selection;
 pub use rsm_webapi_host::netinfo;
 mod trusted;
 mod uadata;
@@ -80,6 +84,7 @@ pub use canvas_path::MAX_PATH_POINTS;
 pub use csp::Policy as CspPolicy;
 pub use custom::candidate_scans;
 pub use cx::DocSlot as Tree;
+pub use editing::UserEdit;
 pub use forms::ControlState;
 pub use frames::frame_key;
 pub use gl_backend::{CanvasLayer, GlPixelFormat, GlPixels, RemoteGl, WebGlBackend};
@@ -96,6 +101,8 @@ pub use rsm_webapi_host::csp::{
     WORKER as CSP_WORKER, violation_message as csp_violation_message,
 };
 pub use rsm_webapi_host::csp::{Disposition as CspDisposition, enforced_lists as csp_enforced_lists, evaluate as csp_evaluate};
+pub use rsm_webapi_media::media::VideoFrame;
+pub use rsm_webapi_media::texttracks::{CueState, ShownCue};
 pub use scripts::ScriptOutcome;
 pub use uadata::{UaData, set_ua_data};
 #[doc(hidden)] // solo para pruebas

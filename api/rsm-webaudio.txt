@@ -32,6 +32,7 @@ Graph:: fn analyser_byte_frequency(&mut self, id: NodeId, out: &mut [u8])
 Graph:: fn analyser_byte_time(&self, id: NodeId, out: &mut [u8])
 Graph:: fn analyser_float_frequency(&mut self, id: NodeId, out: &mut [f32])
 Graph:: fn analyser_float_time(&self, id: NodeId, out: &mut [f32])
+Graph:: fn builtin_waves(&self) -> BuiltinWaves
 Graph:: fn cancel(&mut self, id: NodeId, param: u32, time: f64)
 Graph:: fn cancel_and_hold(&mut self, id: NodeId, param: u32, time: f64)
 Graph:: fn compressor_reduction(&self, id: NodeId) -> f32
@@ -44,12 +45,18 @@ Graph:: fn disconnect(&mut self, src: NodeId, output: Option<u32>, dst: Option<N
 Graph:: fn disconnect_param(&mut self, src: NodeId, output: Option<u32>, dst: NodeId, param: u32) -> bool
 Graph:: fn frequency_response(&self, id: NodeId, freqs: &[f32], mag: &mut [f32], phase: &mut [f32])
 Graph:: fn headroom(&self) -> usize
+Graph:: fn install_convolver(&mut self, id: NodeId, setup: ConvolverSetup)
 Graph:: fn is_full(&self) -> bool
 Graph:: fn native_bytes(&mut self) -> usize
 Graph:: fn new(sample_rate: f32, destination_channels: u32) -> Graph
+Graph:: fn node_count(&self) -> u32
 Graph:: fn number_of_inputs(&self, id: NodeId) -> u32
 Graph:: fn number_of_outputs(&self, id: NodeId) -> u32
+Graph:: fn oscillator_wave(&self, id: NodeId) -> Option<Wave>
+Graph:: fn own_bytes(&mut self) -> usize
 Graph:: fn param_value(&self, id: NodeId, param: u32) -> f32
+Graph:: fn prepare_convolver(&self, data: Option<Arc<AudioData>>, normalize: bool) -> ConvolverSetup
+Graph:: fn prune_param(&mut self, id: NodeId, param: u32)
 Graph:: fn render_quantum(&mut self) -> &[Vec<f32>]
 Graph:: fn sample_rate(&self) -> f32
 Graph:: fn schedule(&mut self, id: NodeId, param: u32, ev: Automation) -> Result<(), AutomationError>
@@ -60,13 +67,16 @@ Graph:: fn set_channel_config(&mut self, id: NodeId, c: ChannelConfig)
 Graph:: fn set_convolver(&mut self, id: NodeId, data: Option<Arc<AudioData>>, normalize: bool)
 Graph:: fn set_curve(&mut self, id: NodeId, curve: Option<Vec<f32>>) -> bool
 Graph:: fn set_filter_type(&mut self, id: NodeId, t: FilterType)
+Graph:: fn set_frame(&mut self, frame: u64)
 Graph:: fn set_headroom(&mut self, bytes: usize)
 Graph:: fn set_loop(&mut self, id: NodeId, looping: bool, start: f64, end: f64)
 Graph:: fn set_oscillator_type(&mut self, id: NodeId, t: OscType) -> bool
+Graph:: fn set_oscillator_wave(&mut self, id: NodeId, wave: Wave)
 Graph:: fn set_oversample(&mut self, id: NodeId, o: Oversample)
 Graph:: fn set_panner(&mut self, id: NodeId, s: PannerSettings)
 Graph:: fn set_param_value(&mut self, id: NodeId, param: u32, v: f32)
 Graph:: fn set_periodic_wave(&mut self, id: NodeId, key: u32, real: &[f32], imag: &[f32], normalize: bool) -> bool
+Graph:: fn share_builtin_waves(&mut self, from: BuiltinWaves)
 Graph:: fn start(&mut self, id: NodeId, when: f64, offset: f64, duration: Option<f64>)
 Graph:: fn stop(&mut self, id: NodeId, when: f64)
 Graph:: fn take_ended(&mut self) -> Vec<NodeId>
@@ -116,6 +126,8 @@ Resampler:: fn out_len(&self) -> usize
 Resampler:: fn span(&self, j: usize) -> (usize, usize)
 Resampler:: fn streaming(from: f32, to: f32) -> Option<Resampler>
 Resampler:: fn taps(&self) -> usize
+Wave:: fn bytes(&self) -> usize
+Wave:: fn id(&self) -> usize
 analyser: const MAX_FFT_SIZE: usize
 const MAX_CHANNELS: u32
 const MAX_FAN_IN: usize
@@ -144,15 +156,19 @@ impl AudioData
 impl Default for PannerSettings
 impl Graph
 impl Resampler
+impl Wave
 mod wav
 param: const MAX_EVENTS: usize
 resample: const MAX_RESAMPLED_SAMPLES: usize
 resample: fn resample(data: &AudioData, sample_rate: f32) -> AudioData
 resample: struct Resampler
 struct AudioData
+struct BuiltinWaves([Option<Arc<WaveTable>>; 4])
 struct ChannelConfig
+struct ConvolverSetup(Box<convolver::Convolver>)
 struct Graph
 struct PannerSettings
+struct Wave(Arc<WaveTable>)
 type NodeId = u32
 use analyser::MAX_FFT_SIZE
 use convolver::MAX_CONVOLVER_FRAMES

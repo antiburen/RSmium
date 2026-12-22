@@ -9,6 +9,7 @@
 //! de la pagina lo aplica el motor).
 
 use rsm_engine::Commit;
+use rsm_engine::host::{Clipboard, ClipboardOutcome};
 use rsm_protocol::{
     CacheMode, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, Destination, Disposition, DocumentId, EditCommand, InputEvent, LoadState,
     MediaCommand, MediaCors, MediaEvent, NetErrorCode, PageId, PermissionKind, PlayerId, Rect, RedirectMode, ReferrerPolicy, RequestId, RequestMode,
@@ -59,8 +60,14 @@ pub struct ScriptContext {
     pub time_origin_ms: i64,
     /// Tiempos de la peticion del documento.
     pub navigation: rsm_protocol::ResourceTiming,
+    /// 0 una navegacion, 1 una recarga, 2 por el historial.
+    pub navigation_kind: u32,
+    /// Redirecciones de su peticion.
+    pub redirects: u32,
     /// Lo que el usuario ya decidio sobre las notificaciones de su origen.
     pub notifications: Option<bool>,
+    /// Y sobre leer el portapapeles.
+    pub clipboard_read: Option<bool>,
     /// `crossOriginIsolated`, como lo decidio el navegador.
     pub cross_origin_isolated: bool,
     /// Bits de [`rsm_protocol::frame_features`] que su politica de permisos le concede.
@@ -183,8 +190,11 @@ pub trait EngineHost {
     fn storage(&mut self, op: StorageOp) -> RequestId;
     fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32);
     fn request_permission(&mut self, kind: PermissionKind) -> RequestId;
-    /// Solo tiene efecto como respuesta a `edit` de copiar o cortar con ese `command_id`.
-    fn clipboard_write(&mut self, command_id: u32, text: &str);
+    /// Con `command_id`, la respuesta a `edit` de copiar o cortar; sin el, lo que escribe un
+    /// script. Con `request`, se contesta con `PageEngine::clipboard_reply`.
+    fn clipboard_write(&mut self, command_id: u32, request: u32, data: Clipboard);
+    /// `navigator.clipboard.read` (`image`) y `readText`.
+    fn clipboard_read(&mut self, request: u32, image: bool);
     fn same_document_navigation(&mut self, url: &str, replace: bool);
     fn text_input_state(&mut self, editable: bool, caret: Rect);
     /// Marca una zona para repintar (`None` = toda la pagina).
@@ -218,6 +228,10 @@ pub trait EngineHost {
     /// validado.
     fn coord(&mut self, ctx: u32, m: CoordMsg) {
         let _ = (ctx, m);
+    }
+    /// Peticion de claves de acceso del documento.
+    fn credentials(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
+        let _ = op;
     }
     /// El elemento del marco tiene caja, o dejo de tenerla.
     fn frame_rendered(&mut self, frame: u32, rendered: bool);
@@ -310,6 +324,10 @@ pub trait PageEngine {
     /// Pantalla y ventana del navegador (ver `ToRenderer::Screen`).
     fn set_screen(&mut self, host: &mut dyn EngineHost, screen: rsm_webapi::ScreenInfo) {}
     fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool) {}
+    /// Cuando vence el temporizador mas cercano de los scripts.
+    fn timer_due(&self) -> Option<Instant> {
+        None
+    }
     /// La ventana presenta por el proceso de GPU: los lienzos WebGL opacos pueden ir como capa
     /// (ver `ToRenderer::GlLayers`).
     fn set_gl_layers(&mut self, host: &mut dyn EngineHost, on: bool) {}
@@ -319,7 +337,9 @@ pub trait PageEngine {
         host.find_result(find_id, 0, 0, true);
     }
     fn stop_find(&mut self, host: &mut dyn EngineHost, action: StopFindAction) {}
-    fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, text: Option<&str>) {}
+    /// `data` es lo que hay en el portapapeles al pegar.
+    fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, data: Option<&Clipboard>) {}
+    fn clipboard_reply(&mut self, host: &mut dyn EngineHost, request: u32, outcome: ClipboardOutcome) {}
     fn stop(&mut self, host: &mut dyn EngineHost) {}
     /// Orden `js` del modo de prueba: evalua `code` y escribe el resultado en la consola.
     fn test_eval(&mut self, host: &mut dyn EngineHost, code: &str) {}
@@ -362,6 +382,8 @@ pub trait PageEngine {
     fn cache_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
     /// Novedad de `BroadcastChannel` o Web Locks para el documento (`ctx` 0) o uno de sus workers.
     fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent) {}
+    /// Respuesta a una peticion de claves de acceso del documento.
+    fn credentials_event(&mut self, host: &mut dyn EngineHost, ev: rsm_webapi::credentials::CredentialsEvent) {}
     /// Quien contiene a este marco dejo de mostrarlo, o volvio a hacerlo.
     fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {}
     /// Llega antes del `load_document` del documento `ctx.doc`.

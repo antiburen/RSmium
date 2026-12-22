@@ -181,7 +181,7 @@ impl Engine<'_> {
             let inner = self.f.get(k.frag).oofs();
             queue.extend(inner.iter().map(|n| Oof { x: n.x + k.x, y: n.y + k.y, ..*n }));
             if !fixed {
-                f.overflow = f.overflow.union(self.visible_overflow(&k));
+                f.overflow = self.with_child_overflow(f.overflow, &k);
             }
             kids.push(k);
         }
@@ -269,10 +269,11 @@ impl Engine<'_> {
             if o == Overflow::Visible { Overflow::Auto } else { o }
         };
         let o = (auto(o.0), auto(o.1));
-        // `scrollbar-gutter` del elemento raiz vale para el viewport.
-        let mut gutter = (if o.1 == Overflow::Scroll { self.bar } else { 0.0 }, if o.0 == Overflow::Scroll { self.bar } else { 0.0 });
+        // `scrollbar-width` y `scrollbar-gutter` del elemento raiz valen para el viewport.
+        let bar = if root != NONE { self.bar_of(&self.t.b(root).style) } else { self.bar };
+        let mut gutter = (if o.1 == Overflow::Scroll { bar } else { 0.0 }, if o.0 == Overflow::Scroll { bar } else { 0.0 });
         if root != NONE {
-            gutter = Self::initial_gutter(&self.t.b(root).style.clone(), o, self.bar);
+            gutter = Self::initial_gutter(&self.t.b(root).style.clone(), o, bar);
         }
         // Como Blink, que conserva las barras entre pasadas: una pagina larga se coloca ya con las
         // suyas. Empezar sin ellas colocaba dos veces, a dos anchos, todo lo que habia cambiado.
@@ -280,7 +281,7 @@ impl Engine<'_> {
         let mut kept = self.kept_bars.0 > 0.0 && o == (Overflow::Auto, Overflow::Auto) && gutter == (0.0, 0.0);
         if kept {
             // Con el ancho de barra de ahora, que el zoom cambia.
-            gutter = (self.bar, if self.kept_bars.1 > 0.0 { self.bar } else { 0.0 });
+            gutter = (bar, if self.kept_bars.1 > 0.0 { bar } else { 0.0 });
         }
         loop {
             let mut f = Frag::new(root, self.vw, self.vh);
@@ -295,7 +296,7 @@ impl Engine<'_> {
                 gutter = fresh;
                 continue;
             }
-            let next = self.scrollbars(&f, o, self.bar, gutter);
+            let next = self.scrollbars(&f, o, bar, gutter);
             if next == gutter {
                 return f;
             }

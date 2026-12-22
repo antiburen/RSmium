@@ -10,6 +10,7 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 
 pub mod app;
+mod clipboard;
 pub mod commands;
 pub(crate) mod dates;
 pub(crate) mod dialogs;

@@ -3,10 +3,11 @@
 //! los de sus descendientes.
 //!
 //! Las curvas se miden sobre una poligonal fina, asi que las longitudes y las cajas de las curvas
-//! son aproximadas (diferencias por debajo de la milesima). No soportado: el texto (su caja queda
-//! vacia), `use` y lo que dibuja `<image>`.
+//! son aproximadas (diferencias por debajo de la milesima). La caja de un texto es la de las celdas
+//! de sus caracteres. No soportado: `use` y lo que dibuja `<image>`.
 
-use super::{MAX_DEPTH, Renderer, State, view_box};
+use super::text::CharBox;
+use super::{MAX_DEPTH, Renderer, State, fit, view_box};
 use crate::limits::MAX_SVG_ITEMS;
 use crate::util;
 use rsm_css::StyleEngine;
@@ -26,8 +27,54 @@ pub(crate) struct Geometry {
     pub point: Option<Point>,
 }
 
-/// Geometria de `node`. `viewport` es el tamano del `<svg>` mas externo, para los porcentajes
-/// sin `viewBox`.
+/// Los elementos de SVG desde el `<svg>` mas externo hasta `node`, cada uno con su estado y el
+/// viewport en el que estan sus hijos, y el renderizador con el que se calculan.
+type Chain<'a> = (Renderer<'a>, Vec<(NodeId, State, (f32, f32))>);
+
+/// `viewport` es el tamano del `<svg>` mas externo, para los porcentajes sin `viewBox`.
+fn chain<'a>(
+    doc: &'a Document,
+    styles: Option<(&'a StyleEngine, &'a super::Hidden)>,
+    shaper: &'a TextShaper,
+    node: NodeId,
+    viewport: (f32, f32),
+) -> Option<Chain<'a>> {
+    doc.element(node).filter(|e| e.namespace == Namespace::Svg)?;
+    let mut nodes = vec![node];
+    let mut cur = node;
+    while let Some(p) = doc.get(cur).and_then(|x| x.parent()) {
+        if !doc.element(p).is_some_and(|e| e.namespace == Namespace::Svg) || nodes.len() > MAX_DEPTH {
+            break;
+        }
+        nodes.push(p);
+        cur = p;
+    }
+    nodes.reverse();
+    let (styles, hidden) = (styles.map(|s| s.0), styles.map(|s| s.1));
+    let color = styles.and_then(|s| s.style(nodes[0])).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
+    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids: super::Ids::None, view: viewport, shared: None };
+    let mut st = State::new(color);
+    let mut out = Vec::with_capacity(nodes.len());
+    for a in nodes {
+        st = r.state(a, &st);
+        if doc.element(a).is_some_and(|e| e.name == *"svg")
+            && let Some(vb) = view_box(doc, a)
+        {
+            r.view = (vb.w, vb.h);
+        }
+        out.push((a, st.clone(), r.view));
+    }
+    Some((r, out))
+}
+
+/// El `<text>` de la cadena y su estado, que falta si no se dibuja (`display: none`).
+fn text_root<'c>(r: &Renderer, chain: &'c [(NodeId, State, (f32, f32))]) -> Option<(NodeId, Option<&'c State>)> {
+    let (text, st, _) = chain.iter().find(|c| r.doc.element(c.0).is_some_and(|e| e.name == *"text"))?;
+    let hidden = chain.iter().any(|c| r.prop(c.0, "display").is_some_and(|v| v.trim() == "none"));
+    Some((*text, (!hidden).then_some(st)))
+}
+
+/// Geometria de `node`.
 pub(crate) fn geometry(
     doc: &Document,
     styles: Option<(&StyleEngine, &super::Hidden)>,
@@ -36,29 +83,13 @@ pub(crate) fn geometry(
     viewport: (f32, f32),
     at: Option<f32>,
 ) -> Option<Geometry> {
-    doc.element(node).filter(|e| e.namespace == Namespace::Svg)?;
-    let mut chain = vec![node];
-    let mut cur = node;
-    while let Some(p) = doc.get(cur).and_then(|x| x.parent()) {
-        if !doc.element(p).is_some_and(|e| e.namespace == Namespace::Svg) || chain.len() > MAX_DEPTH {
-            break;
-        }
-        chain.push(p);
-        cur = p;
+    let (mut r, chain) = chain(doc, styles, shaper, node, viewport)?;
+    // Un `<text>` y sus `tspan` se miden sobre el texto ya colocado.
+    if let Some((text, st)) = text_root(&r, &chain) {
+        let pts: Vec<Point> = st.map_or_else(Vec::new, |st| r.layout_text(text, st).corners(node).collect());
+        return Some(Geometry { bbox: bounds(pts.into_iter(), None), length: 0.0, point: None });
     }
-    chain.reverse();
-    let (styles, hidden) = (styles.map(|s| s.0), styles.map(|s| s.1));
-    let color = styles.and_then(|s| s.style(chain[0])).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
-    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids: super::Ids::None, view: viewport, shared: None };
-    let mut st = State::new(color);
-    for &a in &chain {
-        st = r.state(a, &st);
-        if doc.element(a).is_some_and(|e| e.name == *"svg")
-            && let Some(vb) = view_box(doc, a)
-        {
-            r.view = (vb.w, vb.h);
-        }
-    }
+    let st = chain.last()?.1.clone();
     if let Some(p) = r.shape(node, &st) {
         let lines = flatten(&p);
         let length = lines.iter().map(|l| polyline_length(l)).sum();
@@ -68,6 +99,73 @@ pub(crate) fn geometry(
     let mut bbox = None;
     collect(&mut r, node, &st, Transform::IDENTITY, 0, &mut bbox);
     Some(Geometry { bbox, length: 0.0, point: None })
+}
+
+/// Los caracteres de un `<text>` o `<tspan>`, en unidades de usuario del `<text>`.
+pub(crate) fn text_chars(
+    doc: &Document,
+    styles: Option<(&StyleEngine, &super::Hidden)>,
+    shaper: &TextShaper,
+    node: NodeId,
+    viewport: (f32, f32),
+) -> Option<Vec<CharBox>> {
+    let (r, chain) = chain(doc, styles, shaper, node, viewport)?;
+    let (text, st) = text_root(&r, &chain)?;
+    Some(r.layout_text(text, st?).char_boxes(node))
+}
+
+/// Las transformaciones de las unidades de usuario de `node`: a las del viewport mas cercano
+/// (`getCTM`) y a la caja de contenido del `<svg>` mas externo, de `viewport` px.
+pub(crate) fn ctm(
+    doc: &Document,
+    styles: Option<(&StyleEngine, &super::Hidden)>,
+    shaper: &TextShaper,
+    node: NodeId,
+    viewport: (f32, f32),
+) -> Option<(Transform, Transform)> {
+    let (mut r, chain) = chain(doc, styles, shaper, node, viewport)?;
+    let (mut near, mut outer) = (Transform::IDENTITY, Transform::IDENTITY);
+    let mut view = viewport;
+    // Transformacion del elemento anterior si abre un viewport: debajo se empieza en ella.
+    let mut opened = None;
+    for (depth, (n, st, inside)) in chain.iter().enumerate() {
+        let svg = doc.element(*n).is_some_and(|e| e.name == *"svg");
+        r.view = view;
+        // El `<svg>` externo parte de su caja de contenido.
+        let mut own = if depth == 0 { Transform::IDENTITY } else { r.transform(*n, r.computed(*n).as_deref(), st) };
+        if svg {
+            let (w, h) = if depth == 0 {
+                viewport
+            } else {
+                let dim = |a: &str, base: f32| r.prop(*n, a).and_then(|v| super::length(&v, base, st.font_size)).unwrap_or(base);
+                own = own.pre(&Transform::translate(r.len(*n, "x", view.0, st.font_size), r.len(*n, "y", view.1, st.font_size)));
+                (dim("width", view.0), dim("height", view.1))
+            };
+            let vb = view_box(doc, *n);
+            if let Some(vb) = vb {
+                own = own.pre(&fit(vb, w, h, doc.attr(*n, "preserveAspectRatio")));
+            }
+            view = if vb.is_some() { *inside } else { (w, h) };
+        }
+        outer = outer.pre(&own);
+        near = opened.unwrap_or(near).pre(&own);
+        opened = svg.then_some(own);
+    }
+    Some((near, outer))
+}
+
+/// El viewport donde esta `node` (su caja para el `<svg>` mas externo, de `viewport` px) y su
+/// tamano de letra.
+pub(crate) fn viewport_of(
+    doc: &Document,
+    styles: Option<(&StyleEngine, &super::Hidden)>,
+    shaper: &TextShaper,
+    node: NodeId,
+    viewport: (f32, f32),
+) -> Option<((f32, f32), f32)> {
+    let (_, chain) = chain(doc, styles, shaper, node, viewport)?;
+    let size = chain.len().checked_sub(2).map_or(viewport, |i| chain[i].2);
+    Some((size, chain.last()?.1.font_size))
 }
 
 /// Une las cajas de los descendientes dibujables de `n`, llevadas a su espacio.
@@ -96,6 +194,10 @@ fn collect(r: &mut Renderer, n: NodeId, st: &State, t: Transform, depth: usize, 
                 }
                 collect(r, c, &st, tc, depth + 1, out);
                 r.view = old;
+            }
+            "text" => {
+                let pts: Vec<Point> = r.layout_text(c, &st).corners(c).map(|q| tc.apply(q)).collect();
+                *out = bounds(pts.into_iter(), *out);
             }
             _ => {
                 if let Some(p) = r.shape(c, &st) {

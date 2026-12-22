@@ -155,6 +155,8 @@ struct Services {
     history_length: u32,
     /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento.
     notifications: Option<bool>,
+    /// Y sobre leer el portapapeles (tambien lo dice cada respuesta a una lectura).
+    clipboard_read: Option<bool>,
     /// Bits de [`rsm_protocol::frame_features`] que su politica de permisos concede al documento.
     features: u32,
     out: VecDeque<Out>,
@@ -269,6 +271,12 @@ impl e::ScriptServices for Services {
     fn fullscreen_allowed(&mut self) -> bool {
         self.features & p::frame_features::FULLSCREEN != 0
     }
+    fn clipboard_allowed(&mut self, write: bool) -> bool {
+        self.features & if write { p::frame_features::CLIPBOARD_WRITE } else { p::frame_features::CLIPBOARD_READ } != 0
+    }
+    fn passkeys(&mut self) -> bool {
+        self.features & p::frame_features::CREDENTIALS != 0
+    }
     fn dialog(&mut self, kind: e::ScriptDialog<'_>, message: &str) -> Option<String> {
         let (kind, default) = match kind {
             e::ScriptDialog::Alert => (p::DialogKind::Alert, ""),
@@ -343,6 +351,7 @@ impl e::ScriptServices for Services {
     fn permission_state(&mut self, what: e::Permission) -> Option<bool> {
         match what {
             e::Permission::Notifications => self.notifications,
+            e::Permission::ClipboardRead => self.clipboard_read,
             _ => None,
         }
     }
@@ -564,8 +573,11 @@ impl e::Host for Bridge<'_> {
         let cut = |s: &str, max: usize| s.chars().take(max).collect::<String>();
         self.0.console(p::ConsoleLevel::Warning, &cut(message, 1024), &cut(source, 1024), 0);
     }
-    fn clipboard_write(&mut self, command_id: u32, text: &str) {
-        self.0.clipboard_write(command_id, text);
+    fn clipboard_write(&mut self, command_id: u32, request: u32, data: e::Clipboard) {
+        self.0.clipboard_write(command_id, request, data);
+    }
+    fn clipboard_read(&mut self, request: u32, image: bool) {
+        self.0.clipboard_read(request, image);
     }
     fn same_document_navigation(&mut self, url: &str, replace: bool) {
         self.0.same_document_navigation(url, replace);
@@ -642,6 +654,7 @@ impl e::Host for Bridge<'_> {
                 C::Volume(v, muted) => p::MediaCommand::Volume { volume: v as f32, muted },
                 C::Visible(visible) => p::MediaCommand::Visible { visible },
                 C::Loop(on) => p::MediaCommand::Loop { on },
+                C::PreservesPitch(on) => p::MediaCommand::PreservesPitch { on },
             },
         );
     }
@@ -666,6 +679,8 @@ impl e::Host for Bridge<'_> {
                         a: t.a.min(1 << 20),
                         b: t.b.min(1 << 20),
                         config: p::Bytes(t.config),
+                        par_h: t.par.0,
+                        par_v: t.par.1,
                     })
                     .collect();
                 self.0.media_mse(player, p::MseOp::Tracks { tracks });
@@ -748,6 +763,9 @@ impl e::Host for Bridge<'_> {
     }
     fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
         self.0.cache(ctx, data);
+    }
+    fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
+        self.0.credentials(op);
     }
     fn coord_send(&mut self, ctx: u32, op: rsm_webapi::CoordOp) {
         if let Some(m) = coord_msg(op) {
@@ -911,6 +929,7 @@ fn media_update(ev: p::MediaEvent) -> Option<rsm_engine::MediaUpdate> {
             U::State(S::Metadata { duration, width, height, has_audio, has_video, seekable })
         }
         E::Ready { state } => U::State(S::Ready(state)),
+        E::Resize { width, height } => U::State(S::Resize { width, height }),
         E::Buffered { ranges, done } => U::State(S::Buffered { ranges, done }),
         E::Seeked { seq, ticks } => U::State(S::Seeked { seq, ticks }),
         E::Ended {} => U::State(S::Ended),
@@ -1005,6 +1024,8 @@ impl PageEngine for Engine {
     fn media_event(&mut self, host: &mut dyn EngineHost, player: p::PlayerId, event: p::MediaEvent) {
         if let Some(u) = media_update(event) {
             self.page.media_event(&mut Bridge(host), player, u);
+            // Pudo ejecutar scripts: que salga lo que pidieron y se miren sus temporizadores.
+            self.after(host);
         }
     }
     fn set_media_formats(&mut self, formats: &[String]) {
@@ -1059,6 +1080,10 @@ impl PageEngine for Engine {
     }
     fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent) {
         self.page.coord_event(&mut Bridge(host), ctx, ev);
+        self.after(host);
+    }
+    fn credentials_event(&mut self, host: &mut dyn EngineHost, ev: rsm_webapi::credentials::CredentialsEvent) {
+        self.page.credentials_event(&mut Bridge(host), ev);
         self.after(host);
     }
     fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {
@@ -1149,6 +1174,7 @@ impl PageEngine for Engine {
             (s.third_party, s.access) = (cookies_blocked, false);
             s.cookies.clear();
             s.notifications = ctx.as_ref().and_then(|c| c.notifications);
+            s.clipboard_read = ctx.as_ref().and_then(|c| c.clipboard_read);
             match ctx {
                 Some(c) => {
                     self.page.set_visited_links(c.visited);
@@ -1162,6 +1188,10 @@ impl PageEngine for Engine {
                     s.local = c.local.into_iter().collect();
                     c.enabled.then(|| e::ScriptOptions {
                         canvas_noise: true,
+                        // Por delante de los scripts en el reparto, como el hilo del mezclador.
+                        audio_thread: Some(|| {
+                            let _ = rsm_sys::process::set_audio_thread();
+                        }),
                         pdf_viewer: self.environment.pdf_viewer,
                         services: self.services.clone(),
                         referrer: c.referrer,
@@ -1173,7 +1203,12 @@ impl PageEngine for Engine {
                         // Regla 9: el presupuesto de una tarea cuenta CPU del hilo, no reloj de pared.
                         budget_clock: Some(|| rsm_sys::process::current_thread_cpu_time().ok()),
                         time_origin_ms: c.time_origin_ms as f64,
-                        navigation: rsm_webapi::NavigationTiming { response: web_timing(&c.navigation), body: Default::default() },
+                        navigation: rsm_webapi::NavigationTiming {
+                            response: web_timing(&c.navigation),
+                            body: Default::default(),
+                            kind: c.navigation_kind.min(2) as u8,
+                            redirects: c.redirects,
+                        },
                         cross_origin_isolated: c.cross_origin_isolated,
                         time_zone: self.environment.time_zone.iter().map(|c| e::TimeChange { from_ms: c.0, offset_min: c.1 }).collect(),
                     })
@@ -1294,6 +1329,9 @@ impl PageEngine for Engine {
     fn set_screen(&mut self, host: &mut dyn EngineHost, screen: rsm_webapi::ScreenInfo) {
         self.page.set_screen(&mut Bridge(host), screen);
     }
+    fn timer_due(&self) -> Option<Instant> {
+        self.page.timer_due()
+    }
     fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool) {
         self.page.set_visible(&mut Bridge(host), visible);
     }
@@ -1320,7 +1358,16 @@ impl PageEngine for Engine {
         };
         self.page.stop_find(&mut Bridge(host), a);
     }
-    fn edit(&mut self, host: &mut dyn EngineHost, command: p::EditCommand, command_id: u32, text: Option<&str>) {
+    fn clipboard_reply(&mut self, host: &mut dyn EngineHost, request: u32, outcome: e::ClipboardOutcome) {
+        // `permissions.query` cuenta lo que se acaba de decidir: solo una lectura trae contenido.
+        match &outcome {
+            e::ClipboardOutcome::Ok(c) if *c != e::Clipboard::default() => self.services.borrow_mut().clipboard_read = Some(true),
+            e::ClipboardOutcome::Blocked => self.services.borrow_mut().clipboard_read = Some(false),
+            _ => {}
+        }
+        self.page.clipboard_reply(&mut Bridge(host), request, &outcome);
+    }
+    fn edit(&mut self, host: &mut dyn EngineHost, command: p::EditCommand, command_id: u32, data: Option<&e::Clipboard>) {
         use p::EditCommand as C;
         let c = match command {
             C::Undo => e::EditCommand::Undo,
@@ -1332,7 +1379,7 @@ impl PageEngine for Engine {
             C::SelectAll => e::EditCommand::SelectAll,
             C::Unselect => e::EditCommand::Unselect,
         };
-        self.page.edit(&mut Bridge(host), c, command_id, text);
+        self.page.edit(&mut Bridge(host), c, command_id, data);
     }
     fn stop(&mut self, host: &mut dyn EngineHost) {
         self.page.stop(&mut Bridge(host));

@@ -21,6 +21,7 @@ rsm-text.workspace = true
 rsm-webgl.workspace = true
 rsm-webapi.workspace = true
 rsm-strings.workspace = true
+rsm-codec.workspace = true
 rsm-profile.workspace = true
 rsm-mediaproc.workspace = true
 rsm-gpuproc.workspace = true

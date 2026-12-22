@@ -163,10 +163,6 @@ impl Processes {
         Some(self.pages.get(&page)?.ctx.as_ref()?.origin.clone())
     }
 
-    fn recent_input(&self, page: PageId) -> bool {
-        self.pages.get(&page).is_some_and(|p| p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation))
-    }
-
     /// Un marco cuyo `sandbox` no deja abrir ventanas: su script lo sabe antes de pedirlo.
     pub(crate) fn window_frame_document(&mut self, page: PageId, doc: DocumentId, flags: u32) {
         let blocked = !sandbox::allows(flags, sandbox::POPUPS) || !sandbox::allows(flags, sandbox::POPUPS_ESCAPE);
@@ -507,7 +503,7 @@ impl Processes {
                 }
             }
             WindowOp::Focus { target } => {
-                if self.recent_input(page)
+                if self.recent_input(page).is_some()
                     && let Some(id) = self.window_refs(page, &target)
                 {
                     out.push(PageEvent::FocusWindow { page: self.top_of(page), window: id });

@@ -480,6 +480,9 @@ impl Engine<'_> {
         let gap = st.flex.column_gap.resolve(self.sub_gap(b, false), 0.0);
         let size = Room2 { w: (None, None), h: (None, None) };
         let mut p = self.grid_place(b, &st, size, (gap, 0.0));
+        if crate::engine::contained(&st).0 {
+            p.items.clear();
+        }
         let min = self.grid_columns(&mut p, &st, Room::MinContent, gap);
         let max = self.grid_columns(&mut p, &st, Room::MaxContent, gap);
         (total(&min, gap), total(&max, gap))
@@ -594,13 +597,22 @@ impl Engine<'_> {
         let a = st.flex.align_content.kind;
         let stretch = matches!(a, AlignKind::Normal | AlignKind::Stretch);
         let room = ih.map_or(Room::Indefinite, Room::Definite);
+        // Con contencion de tamano el alto sale de las pistas sin lo que hay dentro.
+        let bare = self.contained_height(b).map(|declared| {
+            if st.rare_box.contain_intrinsic_height.size.is_some() {
+                return declared;
+            }
+            let mut empty = rows.clone();
+            size_tracks(&mut empty, &[], room, row_gap, stretch);
+            total(&empty, row_gap)
+        });
         size_tracks(&mut rows, &spans, room, row_gap, stretch);
         if let Some(l) = least
             && total(&rows, row_gap) < l
         {
             size_tracks(&mut rows, &spans, Room::Definite(l), row_gap, stretch);
         }
-        let content = total(&rows, row_gap);
+        let content = bare.unwrap_or_else(|| total(&rows, row_gap));
         let h = match cs.h.or(spec) {
             Some(h) => h.max(e.ver()),
             None => self.clamp_height(b, content + e.ver() + gutter.1, cs.cb_w, cs.cb_h),
@@ -832,7 +844,7 @@ impl Engine<'_> {
             if placed {
                 let mut k = self.place_oof(&o, pbox, rtl(st));
                 (k.x, k.y) = (k.x + pbox.x, k.y + pbox.y);
-                f.overflow = f.overflow.union(self.visible_overflow(&k));
+                f.overflow = self.with_child_overflow(f.overflow, &k);
                 kids.push(k);
             } else {
                 oofs.push(o);

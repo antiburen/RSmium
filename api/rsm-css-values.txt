@@ -7,6 +7,7 @@ AbsColor:: fn new(space: ColorSpace, c: [f32; 3], alpha: f32) -> Self
 AbsColor:: fn rgb(hex: u32) -> Self
 AbsColor:: fn to_rgba8(self) -> [u8; 4]
 AbsColor:: fn to_srgb(self) -> [f32; 4]
+AbsColor:: fn with_alpha(self, alpha: f32) -> Self
 AbsColor:: fn write(&self, out: &mut String)
 Align:: const AUTO: Self = Self
 Align:: const NORMAL: Self = Self
@@ -23,6 +24,7 @@ AutoLength:: fn resolve(&self, base: f32) -> Option<f32>
 BgSize:: const AUTO: Self = Self::Size(AutoLength::Auto, AutoLength::Auto)
 Color:: const BLACK: Self = Self::Abs(AbsColor::BLACK)
 Color:: const TRANSPARENT: Self = Self::Abs(AbsColor::TRANSPARENT)
+Color:: fn as_abs(&self) -> Option<AbsColor>
 Color:: fn is_transparent(&self) -> bool
 Color:: fn lerp(&self, other: &Self, t: f32) -> Self
 Color:: fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self>
@@ -32,6 +34,14 @@ Color:: fn write(&self, out: &mut String)
 ColorScheme:: fn use_dark(&self, prefers_dark: bool) -> bool
 Condition:: fn eval(&self, feature: &dyn Fn(&F) -> Option<bool>) -> Option<bool>
 Condition:: fn parse(p: &mut Parser, leaf: &mut dyn FnMut(&mut Parser) -> Option<F>, function: &mut dyn FnMut(&str, &mut Parser) -> Option<F>) -> Option<Self>
+Contain:: const INLINE_SIZE: u8 = 2
+Contain:: const LAYOUT: u8 = 4
+Contain:: const NONE: Self = Self(0)
+Contain:: const PAINT: u8 = 16
+Contain:: const SIZE: u8 = 1
+Contain:: const STYLE: u8 = 8
+Contain:: fn any(self, which: u8) -> bool
+ContainIntrinsic:: const NONE: Self = Self
 ContainerCondition:: fn matches(&self, width: Option<f32>, height: Option<f32>, vertical: bool) -> bool
 ContainerCondition:: fn parse(p: &mut Parser) -> Option<Self>
 ContainerCondition:: fn query_text(&self) -> &str
@@ -40,10 +50,12 @@ Ctx:: fn computed(element: &'a ElementCx<'a>, quirks: bool, base: Option<&'a Rc<
 Ctx:: fn depend(&self) -> Option<&'a ElementCx<'a>>
 Ctx:: fn parse_time(quirks: bool, base: Option<&'a Rc<str>>) -> Self
 Ctx:: fn px_per_unit(&self, unit: &str) -> Option<f32>
-CustomMap:: fn changed_vars(&self, o: &CustomMap) -> Vec<u32>
+CustomMap:: fn changed_vars(&self, o: &CustomMap, seen: &mut VarDiffs) -> Vec<u32>
 CustomMap:: fn child(parent: &Rc<CustomMap>, own: HashMap<Rc<str>, Option<Rc<str>>>) -> Self
 CustomMap:: fn get(&self, name: &str) -> Option<&Rc<str>>
 CustomMap:: fn names(&self) -> Vec<Rc<str>>
+DashArray:: fn computed(&self) -> Self
+DashArray:: fn none() -> Self
 Declaration:: fn name(&self) -> Rc<str>
 DeclarationBlock:: fn css_text(&self) -> String
 DeclarationBlock:: fn declarations(&self) -> &[Declaration]
@@ -58,6 +70,7 @@ DeclarationBlock:: fn remove_property(&mut self, name: &str) -> Option<String>
 DeclarationBlock:: fn set_property(&mut self, name: &str, value: &str, important: bool, opts: &ParseOptions) -> bool
 Easing:: const EASE: Self = Self::CubicBezier(0.25, 0.1, 0.25, 1.0)
 Easing:: fn eval(&self, t: f32) -> f32
+EmphasisStyle:: fn mark(&self) -> Option<char>
 FontMetrics:: fn fallback(size: f32) -> Self
 FontWeight:: const BOLD: Self = Self(700.0)
 FontWeight:: const NORMAL: Self = Self(400.0)
@@ -87,8 +100,13 @@ MediaList:: fn parse(p: &mut Parser) -> Self
 MediaList:: fn parse_str(text: &str) -> Self
 Numeric:: fn length_percentage(self) -> Option<LengthPercentage>
 Numeric:: fn value(&self) -> Option<f32>
+PaintOrder:: const NORMAL: Self = Self
+PaintOrder:: fn stroke_first(&self) -> bool
 Pair:: const ZERO: Self = Self
 Pair:: fn parse_lengths(p: &mut Parser, cx: &Ctx) -> Option<Self>
+PathData:: fn absolute(&self) -> Self
+PathData:: fn from_data(text: &str) -> Option<Self>
+PathData:: fn write_data(&self, out: &mut String)
 Point:: const CENTER: Self = Self
 Point:: fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self>
 Point:: fn parse_origin(p: &mut Parser, cx: &Ctx) -> Option<Self>
@@ -96,12 +114,19 @@ PropertyId:: fn longhands(&self) -> Vec<LonghandId>
 PropertyId:: fn name(&self) -> Rc<str>
 PropertyId:: fn parse(name: &str) -> Option<Self>
 RepeatStyle:: fn parse_border(p: &mut Parser, _: &Ctx) -> Option<Self>
+ScrollSnapAlign:: const NONE: Self = Self
+ScrollSnapType:: const NONE: Self = Self
 Size:: fn parse_basis(p: &mut Parser, cx: &Ctx) -> Option<Self>
 Size:: fn parse_max(p: &mut Parser, cx: &Ctx) -> Option<Self>
 Size:: fn resolve(&self, base: Option<f32>) -> Option<f32>
 Spacing:: fn parse_gap(p: &mut Parser, cx: &Ctx) -> Option<Self>
 Spacing:: fn resolve(&self, normal: f32, base: f32) -> f32
 Substitution:: fn run(&self, text: &str) -> Option<String>
+SvgLength:: const ZERO: Self = Self::px(0.0)
+SvgLength:: const fn px(v: f32) -> Self
+SvgLength:: fn computed(&self) -> Self
+SvgLength:: fn non_negative(p: &mut Parser, cx: &Ctx) -> Option<Self>
+SvgPaint:: fn map_color(&self, f: impl Fn(&Color) -> Color) -> Self
 TouchAction:: const AUTO: Self = Self
 TouchAction:: const NONE: Self = Self
 TrackSize:: const AUTO: Self = Self::Breadth(TrackBreadth::Auto)
@@ -167,6 +192,8 @@ color: AbsColor.space: ColorSpace
 color: Color::Abs(AbsColor)
 color: Color::Current
 color: Color::Mix(Rc<ColorMix>)
+color: Color::Relative(Rc<RelativeColor>)
+color: Color::Written(Rc<(AbsColor, Box<str>)>)
 color: ColorMix.a: Color
 color: ColorMix.alpha: f32
 color: ColorMix.b: Color
@@ -200,7 +227,8 @@ color: fn interpolation_method(p: &mut Parser) -> Option<(ColorSpace, HueMethod)
 color: fn named_color(name: &str) -> Option<AbsColor>
 color: struct AbsColor
 color: struct ColorMix
-context: Ctx.element: Option<&'a ElementCx<'a>>, pub quirks: bool, pub base: Option<&'a Rc<str>>, dependent: Cell<bool>,
+color: struct RelativeColor
+context: Ctx.element: Option<&'a ElementCx<'a>>, pub quirks: bool, pub base: Option<&'a Rc<str>>, dependent: Cell<bool>, channels: Option<Channels>,
 context: ElementCx.container: (Option<f32>, Option<f32>)
 context: ElementCx.dark: bool
 context: ElementCx.device: &'a Device
@@ -228,6 +256,7 @@ custom: enum VarRefs
 custom: fn var_hash(name: &str) -> u32
 custom: struct CustomMap
 custom: struct Substitution<'a>
+custom: struct VarDiffs(HashMap<(*const CustomMap, *const CustomMap), Diff>)
 declaration: CssWide::Inherit
 declaration: CssWide::Initial
 declaration: CssWide::Revert
@@ -270,7 +299,7 @@ device: Device.default_font_size: f32
 device: Device.default_monospace_size: f32
 device: Device.dppx: f32
 device: Device.fine_pointer: bool
-device: Device.font_metrics: Option<Rc<dyn FontMetricsProvider>>,
+device: Device.font_metrics: Option<Rc<dyn FontMetricsProvider>>, pub scrollbar_width: f32,
 device: Device.forced_colors: bool
 device: Device.height: f32
 device: Device.hover: bool
@@ -299,6 +328,8 @@ impl Color
 impl ColorMix
 impl ColorScheme
 impl ColorSpace
+impl Contain
+impl ContainIntrinsic
 impl ContainerCondition
 impl CounterChange
 impl CssValue for Align
@@ -311,10 +342,15 @@ impl CssValue for BgSize
 impl CssValue for ClipPath
 impl CssValue for Color
 impl CssValue for ColorScheme
+impl CssValue for Contain
+impl CssValue for ContainIntrinsic
 impl CssValue for Content
 impl CssValue for CounterChange
 impl CssValue for Cursor
+impl CssValue for DashArray
 impl CssValue for Easing
+impl CssValue for EmphasisPosition
+impl CssValue for EmphasisStyle
 impl CssValue for FilterOp
 impl CssValue for FontFamily
 impl CssValue for FontSetting
@@ -336,15 +372,22 @@ impl CssValue for LineHeight
 impl CssValue for ListStyleType
 impl CssValue for NameList
 impl CssValue for Number
+impl CssValue for PaintOrder
 impl CssValue for Pair
+impl CssValue for PathData
 impl CssValue for Point
 impl CssValue for Quotes
 impl CssValue for RepeatStyle
+impl CssValue for ScrollSnapAlign
+impl CssValue for ScrollSnapType
 impl CssValue for ScrollbarGutter
 impl CssValue for Shadow
 impl CssValue for SingleTransform
 impl CssValue for Size
 impl CssValue for Spacing
+impl CssValue for SvgLength
+impl CssValue for SvgPaint
+impl CssValue for SvgRadius
 impl CssValue for TabSize
 impl CssValue for TextDecorationLine
 impl CssValue for TextOverflow
@@ -358,12 +401,14 @@ impl CssValue for VerticalAlign
 impl CssValue for WillChange
 impl CssWide
 impl CustomMap
+impl DashArray
 impl Declaration
 impl DeclarationBlock
 impl Default for Device
 impl Device
 impl Easing
 impl ElementCx<'_>
+impl EmphasisStyle
 impl Extent
 impl FontMetrics
 impl FontSetting
@@ -373,6 +418,7 @@ impl Gradient
 impl GridAreas
 impl GridLine
 impl GridTemplate
+impl HueMethod
 impl Ident
 impl Image
 impl ImageSides
@@ -384,20 +430,28 @@ impl MediaFeature
 impl MediaList
 impl MediaQuery
 impl Numeric
+impl PaintOrder
 impl Pair
 impl PartialEq for AbsColor
 impl PartialEq for CustomMap
+impl PathData
 impl Point
 impl PropertyId
 impl Range
+impl RelativeColor
 impl Repeat
 impl RepeatStyle
+impl ScrollSnapAlign
+impl ScrollSnapType
+impl Segment
 impl Shadow
 impl ShapeRadius
 impl SingleTransform
 impl Size
 impl Spacing
 impl Substitution<'_>
+impl SvgLength
+impl SvgPaint
 impl Time
 impl TouchAction
 impl TrackBreadth
@@ -406,7 +460,9 @@ impl Transform
 impl TransformOp
 impl UrlRef
 impl Value
+impl VarDiffs
 impl VarRefs
+impl std::fmt::Debug for AbsColor
 impl<'a> Ctx<'a>
 impl<F> Condition<F>
 impl<T: CssValue> CssValue for List<T>
@@ -492,11 +548,27 @@ values: struct List<T>(Rc<[T]>)
 values: struct Number(pub f32)
 values: struct Pair
 values: trait CssValue: Clone + PartialEq
+values: use contain::*
+values: use decoration::*
 values: use effects::*
 values: use grid::*
 values: use image::*
 values: use keywords::*
+values: use scroll::*
+values: use svg::*
 values: use text::*
+values::contain: ContainIntrinsic.auto: bool
+values::contain: ContainIntrinsic.size: Option<Length>
+values::contain: struct Contain(pub u8)
+values::contain: struct ContainIntrinsic
+values::decoration: EmphasisPosition.left: bool
+values::decoration: EmphasisPosition.under: bool
+values::decoration: EmphasisStyle::Mark { open: bool, shape: EmphasisShape }
+values::decoration: EmphasisStyle::None
+values::decoration: EmphasisStyle::String(Rc<str>)
+values::decoration: enum EmphasisStyle
+values::decoration: fn text_stroke_width(p: &mut Parser, cx: &Ctx) -> Option<Length>
+values::decoration: struct EmphasisPosition
 values::effects: AnimationName::Name(Ident)
 values::effects: AnimationName::None
 values::effects: BasicShape::Inset { sides: [LengthPercentage; 4], radii: Option<Box<[Pair; 4]>> }, Circle { radius: ShapeRadius, at: Point }, Ellipse { x: ShapeRadius, y: ShapeRadius, at: Point }, Polygon { evenodd: bool, points: Vec<(LengthPercentage, LengthPercentage)> },
@@ -660,6 +732,38 @@ values::keywords: ScrollbarGutter::Stable
 values::keywords: ScrollbarGutter::StableBothEdges
 values::keywords: enum ScrollbarGutter
 values::keywords: struct Align
+values::scroll: ScrollSnapAlign.block: SnapAlign
+values::scroll: ScrollSnapAlign.inline: SnapAlign
+values::scroll: ScrollSnapType.axis: Option<SnapAxis>
+values::scroll: ScrollSnapType.mandatory: bool
+values::scroll: struct ScrollSnapAlign
+values::scroll: struct ScrollSnapType
+values::svg: PaintFallback::Color(Color)
+values::svg: PaintFallback::Missing
+values::svg: PaintFallback::None
+values::svg: PaintOrder.normal: bool
+values::svg: PaintOrder.order: [PaintLayer; 3]
+values::svg: PathData::None
+values::svg: PathData::Path(Rc<[Segment]>)
+values::svg: Segment.args: [f32; 7]
+values::svg: Segment.command: u8
+values::svg: SvgLength.number: bool
+values::svg: SvgLength.value: LengthPercentage
+values::svg: SvgPaint::Color(Color)
+values::svg: SvgPaint::ContextFill
+values::svg: SvgPaint::ContextStroke
+values::svg: SvgPaint::None
+values::svg: SvgPaint::Url(UrlRef, PaintFallback)
+values::svg: SvgRadius::Auto
+values::svg: SvgRadius::Length(SvgLength)
+values::svg: enum PaintFallback
+values::svg: enum PathData
+values::svg: enum SvgPaint
+values::svg: enum SvgRadius
+values::svg: struct DashArray(pub Rc<[SvgLength]>)
+values::svg: struct PaintOrder
+values::svg: struct Segment
+values::svg: struct SvgLength
 values::text: ColorScheme.dark: bool
 values::text: ColorScheme.light: bool
 values::text: ColorScheme.only: bool

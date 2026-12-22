@@ -49,9 +49,9 @@ opcional, que vendrá más adelante, podrá recortarlo; por defecto se comporta 
   decisión del usuario para ese origen, como en Chrome. `new Notification()` valida como Chrome y lanza `error`: aún no
   se muestran notificaciones. Pendiente: que un documento ya cargado note lo decidido después en otra pestaña o al
   restablecer los permisos (hasta recargarlo).
-- `chrome.loadTimes()`, `chrome.csi()` y `chrome.app` (solo con `window.chrome`): formas y valores fijos de Chrome
-  (`navigationType` `"Other"`, `tran` 15, `connectionInfo` `"http/1.1"`, `app` no instalada); los instantes salen
-  de la misma línea de tiempo que `performance.timing`, así que no revelan nada nuevo.
+- `chrome.loadTimes()`, `chrome.csi()` y `chrome.app` (solo con `window.chrome`): formas de Chrome, `tran` 15 y `app`
+  no instalada, fijos; el protocolo, la clase de navegación (`"Reload"`, `"BackForward"` u `"Other"`) y los instantes
+  son los mismos que dan `performance` y su entrada de navegación, así que no revelan nada nuevo.
 - `screenX`/`screenY`, `outerWidth`/`outerHeight`: la posición y el tamaño reales de la ventana del navegador en px
   CSS, ya en el primer script de una pestaña nueva (antes valían los del viewport hasta el primer pintado). Revelan
   dónde está la ventana y, con `screen`, algo de la disposición de los monitores, igual que en Chrome.
@@ -90,6 +90,21 @@ arrancan y responden en 13 ms; cada uno parte de unos 2 MiB de heap. Un `Worker`
 al recogerlo el GC; los mensajes que esperaban en un puerto viajan con él al transferirlo. web-platform-tests de `workers`
 (a través del motor, sin los manejadores en Python del servidor de WPT): 519 de 963 subpruebas (53,9 %); lo que falta es
 sobre todo `SharedWorker`, workers anidados y pruebas que necesitan esos manejadores.
+
+Bucle de eventos (ventana y workers): como el planificador de Chrome, las tareas se sirven por el orden en que quedan
+listas, sea cual sea su origen, así que una cadena sin fin de mensajes (`MessageChannel`, el planificador de React) no
+deja sin turno a temporizadores, `postMessage`, workers ni marcos en blanco. Un temporizador con espera entra al verlo
+vencido entre dos tareas; un mensaje al puerto que se está atendiendo, al acabar esa tarea, y también los que ya
+esperaban para un puerto cuando se entrega el primero (salen seguidos, como en Chrome). El `timeout` de
+`requestIdleCallback` vence aunque no haya reposo, y la entrada del usuario no retrasa el fotograma más de 100 ms.
+Diferencias con Chrome: un temporizador que ya venció cede siempre ante lo que se encoló antes de verlo (Chrome además
+puede dejar pasar mensajes mandados después) y no hay prioridades entre fuentes (Chrome adelanta la entrada).
+
+Precisión de los temporizadores: si a uno de una página a la vista le faltan menos de 100 ms, la espera del renderer (y
+la de los workers de ese documento) es de alta resolución (`rsm_sys::wait`), y `setTimeout(f, 4)` encadenado corre
+cada 4-5 ms, como en Chrome. Sin temporizadores o en segundo plano se espera como siempre (saltos de unos 15,6 ms).
+`performance.now()` y `Date` no cambian. Con temporizadores activos, `requestAnimationFrame` va a unos 16 ms en lugar
+de 16,7. Los workers de un marco `about:blank` no afinan sus esperas.
 
 WebSocket (`WebSocket`, `CloseEvent`; ventana y workers): estados, `open`/`message`/`error`/`close`, `binaryType`
 (`blob` y `arraybuffer`), `bufferedAmount` (baja cuando el navegador confirma que salieron los bytes), `protocol`,
@@ -170,17 +185,29 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Custom elements: el parser no construye los elementos al crearlos, sino al empezar la siguiente tarea (sus hijos ya
   están analizados cuando corre el constructor); sin registros con ámbito, elementos asociados a formularios
   (`setFormValue`, validación), reflejo ARIA de `ElementInternals` ni `:state()`.
-- Shadow DOM: `delegatesFocus` y la navegación con tabulador no entran en las sombras; `elementFromPoint` y
-  `relatedTarget` no se redirigen; las `<link rel=stylesheet>` de un árbol de sombra no se cargan; no se clonan ni
-  serializan raíces de sombra (`clonable`, `getHTML`). Con varios elementos del mismo nombre, la ventana da el primero.
+- Shadow DOM: `delegatesFocus` y la navegación con tabulador no entran en las sombras; las `<link rel=stylesheet>` de un árbol
+  de sombra no se cargan; no se clonan ni serializan raíces de sombra (`clonable`, `getHTML`). Con varios elementos del mismo nombre, la ventana da el primero.
 - Resource Timing (`rsm-webapi-perf`): entradas `resource` de `fetch()`, XHR, `<script src>`, imágenes, hojas
   (`link`), fuentes y archivos de `<use>`, también en los workers (con sus propios tiempos), con los tiempos y tamaños que
   da la red (opacos sin `Timing-Allow-Origin`, decidido en el navegador), anclados al reloj del documento y acotados entre
   su inicio y ahora; una imagen repetida da una entrada; el icono de la página no la tiene. Búfer de 250 con
   `setResourceTimingBufferSize`, `clearResourceTimings` y `resourcetimingbufferfull`. Aún sin entradas para los módulos
-  ni los marcos, sin distinguir `css` de `img` en las imágenes de las hojas ni `@import` de `link`, y sin `serverTiming`. `PerformanceObserver`
-  no conoce `paint`, y los tiempos de la navegación son los del cambio de `readyState`; los de red de su petición
-  (`fetchStart`, `requestStart`...) y los tamaños valen 0. `document.fonts` enumera como conjunto las caras `@font-face`
+  ni los marcos, sin distinguir `css` de `img` en las imágenes de las hojas ni `@import` de `link`, y sin `serverTiming`,
+  `contentType` ni `contentEncoding`.
+- La entrada `navigation` da los tiempos, tamaños y protocolo de la petición del documento, `type` (también
+  `reload` y `back_forward`) y `redirectCount` (0 si alguna redirección pasó por otro origen).
+- `PerformanceObserver` (entrega en una tarea) con `element`, `event`, `first-input`, `largest-contentful-paint`,
+  `layout-shift`, `longtask`, `mark`, `measure`, `navigation`, `paint`, `resource` y `visibility-state`;
+  `performance.eventCounts` e `interactionCount`. Todo se mide: las tareas de más de 50 ms del hilo de la ventana; la
+  pintura, de la lista de cada fotograma (`perfwatch.rs` del motor); los sucesos del usuario, hasta el paso de
+  "actualizar el renderizado" que les sigue. Límites: `presentationTime` es `null`; la duración de un suceso no
+  incluye lo que esperó en la cola del renderer antes de despacharse ni el pintado; en los saltos solo se siguen las
+  cajas que pintan algo y no se cuenta lo transformado ni lo que está dentro de una caja desplazada; una
+  `longtask` no dice de qué marco vino (`attribution` fija, como Chrome en la propia ventana). Sin
+  `long-animation-frame`, `soft-navigation`, `interaction-contentful-paint`, `back-forward-cache`,
+  `performance.measureUserAgentSpecificMemory` (no sabríamos medirlo sin inventar) ni entradas en los marcos de
+  lo que pasa en otros.
+- `document.fonts` enumera como conjunto las caras `@font-face`
   del documento (`size`, `forEach`, iteración, `has`), con su estado; las que solo tienen `local()` se quedan en `unloaded`
   (huella digital), pero con `local()` y `url()` juntos el estado sí deja ver si la fuente local está instalada, como en
   Chrome. `new FontFace(familia, 'url(...)', descriptores)` crea caras: `load()` las descarga y
@@ -198,6 +225,10 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Popover: `hint` se trata como `auto`; el ancestro de un popover es el popover abierto que lo
   contiene en el árbol o el de su botón (sin anclaje CSS ni `popovertarget` en marcos); no se devuelve el foco al cerrarlo
   ni se enfoca al abrirlo; `popoverTargetElement` guarda el `id` del elemento.
+- `keepalive` y `sendBeacon`, como Chrome: 64 KiB de cuerpos en vuelo por documento entre los dos (`fetch` rechaza con
+  `TypeError`, `sendBeacon` devuelve `false`); `sendBeacon` admite texto, `Blob`, búferes, `FormData` y
+  `URLSearchParams` (no flujos) y con un tipo fuera de la lista segura de CORS pide permiso antes (preflight). Los
+  archivos de un `FormData` van vacíos, como en `fetch`. Cómo siguen tras irse el documento: `rsmium.md`.
 - `WebSocket`: sin WebSocket sobre HTTP/2 (RFC 8441), `WebSocketStream` ni `permessage-deflate` con contexto compartido; un
   mensaje de más de 4 MiB, enviado o recibido, hace fallar la conexión (límite de la IPC). La CSP `connect-src` (con
   `default-src`) se aplica en el renderer a `fetch`, XHR, `EventSource` (que entonces cierra sin reintentar),
@@ -220,16 +251,48 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   workers o varias ventanas, que ese arnes no tiene. El reparto entre pestanas se prueba con procesos reales en
   `crates/browser/tests/coord.rs`.
 - `SharedWorker`, service workers y la Cache API (`caches`, `Cache`: faltan de verdad). IndexedDB tiene su propia sección.
-- WebGL, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
+- WebGL, WebRTC, notificaciones y geolocalización.
+- Portapapeles: `navigator.clipboard` (`readText`, `writeText`, `read`, `write`) y `ClipboardItem` con `text/plain`,
+  `text/html` e `image/png`, y los eventos `copy`, `cut` y `paste` de Copiar, Cortar y Pegar y de `execCommand`. Leer
+  pregunta al usuario; escribir pide una pulsación de los últimos 5 s. Faltan: formatos `web ` (se rechazan), más de un
+  `ClipboardItem` por escritura, `read({unsanitized})`, `onclipboardchange` y SVG. Copiar una selección de la página con el
+  teclado escribe texto y HTML (etiquetas de formato y enlaces, sin estilos calculados; el texto oculto no se copia);
+  `execCommand('copy')` escribe solo texto. La página recibe `keydown`/`keyup` de Ctrl+C, X, V, A, Z e Y y puede
+  cancelarlos; los atajos del navegador no le llegan. Una escritura cuyos datos tardan más de 5 s en resolverse falla.
+- `execCommand` y `queryCommand*`: `copy`, `cut`, `selectAll`, `unselect`, `delete`, `forwardDelete`, `insertText`,
+  `insertHTML`, `insertImage`, `insertLineBreak`, `insertParagraph`, `insertHorizontalRule`, `insertOrderedList`,
+  `insertUnorderedList`, `formatBlock`, `bold`, `italic`, `underline`, `strikeThrough`, `superscript`, `subscript`,
+  `createLink`, `unlink`, `removeFormat`, `indent`, `outdent`, `foreColor`, `backColor`, `hiliteColor`, `fontName`, `fontSize`, `justify*`,
+  `styleWithCSS`, `useCSS` y `defaultParagraphSeparator`. Los resultados siguen a Chrome en los casos corrientes, no en
+  todos los del conjunto `editing` de web-platform-tests. `undo` y `redo` deshacen en los `contenteditable` lo que hizo
+  el usuario o `execCommand`, no lo que un script cambió en el DOM ni lo escrito con `execCommand` en un campo de texto.
+  No está `paste` (devuelve `false`). Como en Chrome, no existen `heading`, `increaseFontSize`, `decreaseFontSize`,
+  `insertBrOnReturn`, `insertButton` y demás controles.
+- Escribir en `contenteditable` y `designMode` (también `plaintext-only`): texto, Intro, Mayús+Intro, borrar (con Ctrl,
+  la palabra), deshacer y rehacer, Ctrl+B/I/U, composición con IME y pegar y cortar (el HTML pegado se limpia de lo que
+  se ejecuta), con `beforeinput`/`input`, `inputType` y `getTargetRanges()` como Chrome. La selección de `getSelection()`
+  es la que se ve: cursor, ratón y flechas, con `selectionchange` y `selectstart`; en los campos de texto va al paso de
+  `selectionStart`/`selectionEnd`. También dentro de un árbol de sombra, y como en Chrome desde fuera no se ve dentro:
+  `document.getSelection()` apunta al anfitrión (con el texto y el `type` de verdad), `shadowRoot.getSelection()` enseña
+  lo de dentro, `getComposedRanges({shadowRoots})` solo entra en las raíces que se le pasan, `getTargetRanges()` va vacío
+  y `relatedTarget` se redirige. Difiere de Chrome: nodos de dentro puestos por un script con `document.getSelection()` no
+  se devuelven, mover el `Range` redirigido no mueve la selección, y los eventos cuyo `relatedTarget` redirigido coincide
+  con su objetivo sí salen de la sombra. No está: arrastrar el texto seleccionado; escribir con JavaScript
+  desactivado; el texto bidireccional (el cursor va en orden lógico); en texto girado o inclinado el cursor se pinta
+  vertical (con `translate` y `scale`, cursor y pulsación van donde se ve). El deshacer propio es uno por documento y guarda 100 pasos.
 - Documento y globales de otras ventanas (ver Marcos, en rsmium); `document.write` fuera del análisis.
 - Interfaces de SVG: existen las de cada elemento (`SVGPathElement`, `SVGRectElement`, `SVGTextElement`...), con su
-  herencia. De sus miembros propios están `getBBox` (sin el texto, que da caja vacía, ni `use` o `<image>`),
-  `getTotalLength` y `getPointAtLength` (las curvas se miden sobre una poligonal: diferencias por debajo de la milésima) y
-  `viewBox` (`animVal` igual a `baseVal`, no hay animaciones de SVG). `getPointAtLength` devuelve un `DOMPoint`. Faltan los
-  demás (`x.baseVal`, `getCTM`, `getScreenCTM`, `isPointInFill`...).
-- `DataTransfer` solo para los objetos que crea un script (`new DataTransfer()`): no hay arrastrar y soltar ni portapapeles
-  que los llenen, y `setDragImage` no hace nada.
+  herencia. Están `getBBox` (con el texto; sin `use` ni `<image>`, y sin las opciones de relleno, trazo o recorte),
+  `getCTM` y `getScreenCTM`, `getTotalLength` y `getPointAtLength` (las curvas se miden sobre una poligonal: diferencias
+  por debajo de la milésima), las medidas de `SVGTextContentElement` (`getNumberOfChars`, `getComputedTextLength`,
+  `getSubStringLength`, posiciones, caja y giro de cada carácter, `getCharNumAtPosition`) y los valores animables:
+  longitudes, números, enumeraciones, sus listas, transformaciones y `href`, con `animVal` igual a `baseVal` (no hay
+  animaciones de SVG). Las matrices y puntos son `DOMMatrix`, `DOMPoint` y `DOMRect`. Faltan `selectSubString`,
+  `preserveAspectRatio`, `points`, `isPointInFill`, `isPointInStroke` y las medidas de `textPath`.
+- `DataTransfer` para los objetos que crea un script (`new DataTransfer()`) y los de los eventos del portapapeles: no hay
+  arrastrar y soltar, y `setDragImage` no hace nada.
 - XHR síncrono en la ventana (lanza `InvalidAccessError`: bloquearía la página). En los workers sí: bloquea solo su hilo,
   como mucho 60 s o su `timeout`, sin `loadstart` ni `progress`; un fallo de red lanza `NetworkError`.
-- La CSP no restringe `eval`. `innerText` es una aproximación sin layout.
+- La CSP no restringe `eval`. `innerText` sigue los estilos computados (no el layout): no corta por dónde caen las
+  líneas ni conoce el orden visual de `thead` y `tfoot`.
 - Límites: 2 millones de nodos por ventana y 4 096 niveles de profundidad al insertar desde scripts.

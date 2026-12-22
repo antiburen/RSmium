@@ -6,6 +6,7 @@ pub use crate::commands as cmd;
 mod leave;
 mod legacy;
 pub mod nav;
+mod passkeys;
 pub use crate::omnibox;
 mod pages;
 mod paint;
@@ -206,6 +207,7 @@ pub struct Shared {
     /// Lo ultimo que se anuncio de video por hardware: HEVC y tamanos de VP9 de 8 y 10 bits.
     pub gpu_decoders: GpuDecoders,
     pub clipboard: bool,
+    pub(crate) page_clipboard: crate::clipboard::PageClipboard,
     pub test: bool,
     pub window_size: Option<(u32, u32)>,
     /// Agente de usuario de la red si se pidio uno con `--ua` (si no, el de `rsm_net`).
@@ -410,6 +412,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
             ..Default::default()
         },
         launch_args: opts.child_launch.as_ref().map_or_else(|| HostConfig::default().launch_args, |l| l.renderer.clone()),
+        passkeys: passkeys::provider(opts.test_script.is_some()),
         // El formulario local de las pruebas va por http://127.0.0.1.
         autofill_loopback_http: opts.test_script.is_some(),
         gpu: gpu_config(&opts, &profile),
@@ -458,6 +461,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         scale_override: opts.scale,
         gpu_decoders: [(false, false, None, None); 2],
         clipboard: !test,
+        page_clipboard: crate::clipboard::PageClipboard::new(!test),
         test,
         window_size: opts.window_size,
         user_agent,
@@ -1431,7 +1435,17 @@ impl App {
         let decided =
             (!origin.is_opaque()).then(|| permissions::saved(&self.s.profile.settings, &self.s.incog_permissions, incog, &origin.serialize(), kind)).flatten();
         self.s.procs.set_notification_permission(page, decided);
+        let kind = rsm_protocol::PermissionKind::ClipboardRead as u32;
+        let decided =
+            (!origin.is_opaque()).then(|| permissions::saved(&self.s.profile.settings, &self.s.incog_permissions, incog, &origin.serialize(), kind)).flatten();
+        self.s.procs.set_clipboard_permission(page, decided);
         self.s.procs.tab_page(self.windows[w].tabs[t].id, page);
+        let kind = self.windows[w].tabs[t].nav.as_ref().map_or(0, |n| match n.transition {
+            Transition::Reload => 1,
+            Transition::BackForward(_) => 2,
+            _ => 0,
+        });
+        self.s.procs.set_navigation_kind(page, kind);
         let Some(doc) = self.s.procs.load_document(page, &head, referrer, history_length) else {
             let _ = decide.send(Decision::Cancel);
             return;
@@ -1518,6 +1532,7 @@ impl App {
             | PageEvent::BeforeUnload { page, .. }
             | PageEvent::AutofillFocus { page, .. }
             | PageEvent::FormSubmitted { page, .. }
+            | PageEvent::PasskeyRequest { page, .. }
             | PageEvent::Gone { page, .. } => *page,
         };
         if let PageEvent::Frozen { ok, .. } = e {
@@ -1526,13 +1541,16 @@ impl App {
         let Some((w, t)) = self.find_page(page) else {
             // Una pregunta de una pagina que ya no esta a la vista (quiza en la cache de ida y
             // vuelta) se contesta, para que no espere para siempre.
-            if let PageEvent::Permission { request, .. } = e {
-                self.s.procs.permission_reply(page, request, false);
+            if let PageEvent::Permission { request, kind, .. } = e {
+                self.reply_unseen_permission(page, request, kind);
             } else if let PageEvent::Dialog { dialog, .. } = e {
                 self.s.procs.dialog_reply(page, dialog, false, None);
             }
             if let PageEvent::FullscreenRequest { .. } = e {
                 self.s.procs.fullscreen_reply(page, false);
+            }
+            if let PageEvent::PasskeyRequest { token, .. } = e {
+                self.s.procs.passkey_reply(token, None);
             }
             if let PageEvent::Window { window, .. } = e
                 && self.s.procs.window_tab(window).is_none()
@@ -1554,6 +1572,7 @@ impl App {
         let active = self.windows[w].active == t;
         let incog = self.windows[w].incognito;
         match e {
+            PageEvent::PasskeyRequest { token, .. } => self.passkey_request(w, t, page, token),
             PageEvent::Frame { damage, .. } => {
                 if self.windows[w].tabs[t].held.take().is_some() {
                     self.windows[w].redraw();
@@ -1686,11 +1705,7 @@ impl App {
                     self.permission_request(w, t, tab::PermissionPrompt { page: frame, request, kind, origin });
                 }
             }
-            PageEvent::Clipboard { text, .. } => {
-                if self.s.clipboard {
-                    let _ = rsm_sys::window::clipboard::set_text(&text);
-                }
-            }
+            PageEvent::Clipboard { data, reply, .. } => self.page_copies(w, t, data, reply),
             PageEvent::SameDocument { url, replace, .. } => {
                 let tb = &mut self.windows[w].tabs[t];
                 let (title, doc) = tb.entry().map(|e| (e.title.clone(), e.doc)).unwrap_or_default();
@@ -1949,8 +1964,8 @@ impl App {
             }
             Cmd::Paste => {
                 if let Some(p) = page {
-                    let text = if self.s.clipboard { rsm_sys::window::clipboard::get_text().ok().flatten() } else { None };
-                    self.s.procs.edit(p, EditCommand::Paste, text);
+                    let contents = self.s.page_clipboard.read(true);
+                    self.s.procs.edit(p, EditCommand::Paste, contents);
                 }
             }
             Cmd::PageInput(ev) => {
@@ -1969,9 +1984,7 @@ impl App {
                 }
             }
             Cmd::CopyText(t) => {
-                if self.s.clipboard {
-                    let _ = rsm_sys::window::clipboard::set_text(&t);
-                }
+                self.s.page_clipboard.write(rsm_sys::window::clipboard::Contents { text: Some(t), ..Default::default() });
             }
             Cmd::PinTab(i) => {
                 let win = &mut self.windows[w];

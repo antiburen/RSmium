@@ -114,8 +114,14 @@ pub(crate) struct Doc {
     pub(crate) frame_at: Option<Instant>,
     /// Desplazamiento del documento ya comunicado con `scroll`.
     pub(crate) scroll_seen: (f32, f32),
+    /// Lo que la pintura le cuenta a `performance`.
+    pub(crate) watch: crate::perfwatch::Watch,
+    /// Hubo entrada del usuario desde el ultimo paso de "actualizar el renderizado".
+    pub(crate) input_waiting: bool,
     /// Estilos ya ofrecidos a los observadores de tamano e interseccion.
     pub(crate) observed: (u64, (f32, f32)),
+    /// Algun script observo un tamano o una interseccion: un cambio de geometria pide fotograma.
+    pub(crate) observers: bool,
     /// Cupo de mensajes de consola: instante de la ultima reposicion y cuantos quedan.
     pub(crate) console_quota: (Instant, f32),
     /// Ya se esta atendiendo la cola de los scripts.
@@ -291,6 +297,7 @@ impl Page {
             composited: o.composited,
             subframe: false,
             no_scrollbars: false,
+            autoplay: false,
             frame_margin: (None, None),
             formats: None,
             video_overlay: false,
@@ -317,6 +324,13 @@ impl Page {
         self.env.no_scrollbars = frame.no_scrollbars;
         self.env.frame_margin = frame.margin;
         self.frame = Some(frame);
+    }
+
+    /// Los documentos que se carguen a partir de ahora pueden reproducir con sonido sin gesto
+    /// del usuario, como Chrome con `--autoplay-policy=no-user-gesture-required`. Solo lo llama
+    /// el arnes de WPT: ningun mensaje del navegador ni nada de la pagina llega aqui.
+    pub fn allow_autoplay(&mut self) {
+        self.env.autoplay = true;
     }
 
     /// Los marcos de las ventanas ajenas que el documento puede tocar (ver [`FrameTree`]).
@@ -391,6 +405,14 @@ impl Page {
     pub fn coord_event(&mut self, host: &mut dyn Host, ctx: u32, ev: rsm_webapi::CoordEvent) {
         if let Some(d) = &mut self.doc {
             d.js(|w| w.coord_event(ctx, ev));
+        }
+        self.sync(host);
+    }
+
+    /// Respuesta del anfitrion a [`Host::credentials_send`].
+    pub fn credentials_event(&mut self, host: &mut dyn Host, ev: rsm_webapi::credentials::CredentialsEvent) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.credentials_event(ev));
         }
         self.sync(host);
     }
@@ -651,12 +673,21 @@ impl Page {
         host.invalidate(None);
     }
 
+    /// Cuando vence el temporizador mas cercano de los scripts.
+    pub fn timer_due(&self) -> Option<Instant> {
+        let s = self.doc.as_ref()?.dom.script()?;
+        s.window.next_wakeup().map(|ms| s.instant(ms))
+    }
+
     pub fn set_visible(&mut self, host: &mut dyn Host, visible: bool) {
         self.env.visible = visible;
         if let Some(d) = &mut self.doc {
             let now = d.now();
             d.view.set_visible(visible, now);
-            d.js(move |w| w.set_hidden(!visible));
+            d.js(move |w| {
+                w.set_on_screen(visible);
+                w.set_hidden(!visible);
+            });
         }
         if let Some(d) = &mut self.doc {
             let now = d.now();
@@ -711,6 +742,9 @@ impl Page {
             if let crate::media::MediaUpdate::State(rsm_media::element::Update::Error { code, message }) = &update {
                 host.warn(&format!("No se puede reproducir el medio (error {code}): {message}"), d.url.as_str());
             }
+            if matches!(update, crate::media::MediaUpdate::State(_)) {
+                d.deliver_media_events(host);
+            }
             d.media_event(player, update);
             let now = d.now();
             d.media_tick(host, now);
@@ -721,6 +755,10 @@ impl Page {
     pub fn input(&mut self, host: &mut dyn Host, event: &InputEvent) {
         if let Some(d) = &mut self.doc {
             d.handle_input(host, event);
+            if d.dom.scripted() {
+                d.input_waiting = true;
+                host.request_frame();
+            }
         }
         self.sync(host);
     }
@@ -748,9 +786,19 @@ impl Page {
         self.sync(host);
     }
 
-    pub fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, text: Option<&str>) {
+    /// Una orden de edicion del usuario; `data` es lo que hay en el portapapeles al pegar.
+    pub fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, data: Option<&Clipboard>) {
         if let Some(d) = &mut self.doc {
-            d.edit(host, command, command_id, text);
+            d.edit(host, command, command_id, data);
+        }
+        self.sync(host);
+    }
+
+    /// Respuesta a [`Host::clipboard_read`] o a una escritura con numero de peticion.
+    pub fn clipboard_reply(&mut self, host: &mut dyn Host, request: u32, outcome: &ClipboardOutcome) {
+        if let Some(d) = &mut self.doc {
+            let outcome = crate::clipboard::outcome_to_web(outcome);
+            d.js(move |w| w.clipboard_reply(request, outcome));
         }
         self.sync(host);
     }
@@ -901,6 +949,7 @@ impl Page {
             None => host.invalidate(None),
             Some(zones) => zones.into_iter().for_each(|z| host.invalidate(Some(z))),
         }
+        d.observe_paint(host);
         self.laid = Some((Instant::now(), began.elapsed()));
         if !d.view.shared.gl_refused.borrow().is_empty() {
             (self.env.waker)();
@@ -924,6 +973,7 @@ impl Page {
         }
         d.prepare(host, now);
         let (list, scroll) = d.view.present(d.dom.doc(), now);
+        d.observe_paint(host);
         if !d.view.shared.gl_refused.borrow().is_empty() {
             (self.env.waker)();
         }
@@ -948,6 +998,7 @@ impl Page {
         }
         d.prepare(host, now);
         let (frame, order) = d.view.hand_over(d.dom.doc(), now);
+        d.observe_paint(host);
         if !d.view.shared.gl_refused.borrow().is_empty() {
             (self.env.waker)();
         }
@@ -996,6 +1047,12 @@ impl Page {
     /// Pasadas de layout del documento actual.
     pub fn layout_passes(&self) -> u64 {
         self.doc.as_ref().map_or(0, |d| d.view.layout_passes)
+    }
+
+    /// Veces que se han puesto al dia los observadores de tamano e interseccion (para medir
+    /// trabajo).
+    pub fn observer_passes(&self) -> u64 {
+        self.doc.as_ref().map_or(0, |d| d.view.observer_passes)
     }
 
     /// Cajas que colocaron de nuevo las pasadas de layout del documento actual.

@@ -36,7 +36,8 @@ Part 1. Data in rsmium.exe
 
 1.2 Unicode Character Database, IDNA mapping table and CLDR
     Files:    crates/text/src/unicode/tables.rs, crates/js-base/src/unicode_data.rs,
-              crates/url/src/idna/tables.rs, crates/js/data/intl.bin
+              crates/url/src/idna/tables.rs, crates/js/data/intl.bin,
+              crates/js/data/locale_info.txt
     Origin:   https://www.unicode.org/ (UCD, UTS #46) and https://cldr.unicode.org/
     Copyright (c) 1991-2026 Unicode, Inc.
     License:  Unicode License V3 (Part 4, B). The Rust standard library also carries Unicode tables

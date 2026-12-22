@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 /// Tiempo de CPU que cuenta como avance.
-const PROGRESS: Duration = Duration::from_millis(20);
+pub(crate) const PROGRESS: Duration = Duration::from_millis(20);
 /// Cada cuanto se mira el proceso mientras no llega nada.
 const POLL: Duration = Duration::from_millis(250);
 
@@ -40,12 +40,12 @@ impl Child for rsm_sys::sandbox::SandboxedProcess {
 }
 
 /// Espera `want` mensajes de `rx`. Devuelve los que llegaron y, para el registro, por que se
-/// dejo de esperar.
-pub(crate) fn wait<T>(rx: &Receiver<T>, child: &dyn Child, want: usize, limits: Limits) -> (Vec<T>, String) {
-    wait_polling(rx, child, want, limits, POLL)
+/// dejo de esperar. Deja de esperar tambien cuando `wanted` dice que ya no hace falta.
+pub(crate) fn wait<T>(rx: &Receiver<T>, child: &dyn Child, want: usize, limits: Limits, wanted: &dyn Fn() -> bool) -> (Vec<T>, String) {
+    wait_polling(rx, child, want, limits, POLL, wanted)
 }
 
-fn wait_polling<T>(rx: &Receiver<T>, child: &dyn Child, want: usize, limits: Limits, poll: Duration) -> (Vec<T>, String) {
+fn wait_polling<T>(rx: &Receiver<T>, child: &dyn Child, want: usize, limits: Limits, poll: Duration, wanted: &dyn Fn() -> bool) -> (Vec<T>, String) {
     let (start, mut last) = (Instant::now(), Instant::now());
     let mut cpu = child.cpu().unwrap_or_default();
     let mut got = Vec::new();
@@ -61,6 +61,10 @@ fn wait_polling<T>(rx: &Receiver<T>, child: &dyn Child, want: usize, limits: Lim
                 break;
             }
             Err(RecvTimeoutError::Timeout) => {
+                if !wanted() {
+                    why = "ya no hace falta";
+                    break;
+                }
                 if child.exited() {
                     why = "termino";
                     break;
@@ -150,7 +154,7 @@ mod tests {
         let (f, rx) = fake(30, Some(200), None);
         // 200 vistas de 5 ms son 1 s de reloj, 20 veces el plazo sin avanzar (50 ms).
         let limits = Limits { stall: Duration::from_millis(50), cpu_limit: Duration::from_secs(3600) };
-        let (got, why) = wait_polling(&rx, &f, 1, limits, POLL);
+        let (got, why) = wait_polling(&rx, &f, 1, limits, POLL, &|| true);
         assert_eq!(got, vec![7], "{why}");
     }
 
@@ -159,7 +163,7 @@ mod tests {
     fn asleep_is_a_crash() {
         let (f, rx) = fake(0, None, None);
         let limits = Limits { stall: Duration::from_millis(50), cpu_limit: Duration::from_secs(3600) };
-        let (got, why) = wait_polling(&rx, &f, 1, limits, POLL);
+        let (got, why) = wait_polling(&rx, &f, 1, limits, POLL, &|| true);
         assert!(got.is_empty());
         assert!(why.ends_with("sin avanzar"), "{why}");
     }
@@ -172,10 +176,25 @@ mod tests {
         let (mut f, rx) = fake(100, None, None);
         f.busy = Some(40);
         let limits = Limits { stall: Duration::from_secs(2), cpu_limit: Duration::from_secs(2) };
-        let (got, why) = wait_polling(&rx, &f, 1, limits, POLL);
+        let (got, why) = wait_polling(&rx, &f, 1, limits, POLL, &|| true);
         assert!(got.is_empty());
         assert!(why.ends_with("tope de CPU"), "{why}");
         assert!(f.looks.get() <= 25, "se paro al pasar el tope: {} vistas", f.looks.get());
+    }
+
+    /// Quien lo pidio ya no esta: no se espera a que arranque, aunque avance.
+    #[test]
+    fn an_unwanted_start_stops_the_wait() {
+        let (f, rx) = fake(30, None, None);
+        let limits = Limits { stall: Duration::from_secs(3600), cpu_limit: Duration::from_secs(3600) };
+        let asked = Cell::new(0);
+        let wanted = || {
+            asked.set(asked.get() + 1);
+            asked.get() < 3
+        };
+        let (got, why) = wait_polling(&rx, &f, 1, limits, POLL, &wanted);
+        assert!(got.is_empty());
+        assert!(why.ends_with("ya no hace falta"), "{why}");
     }
 
     /// Uno que termina sin saludar se deja de esperar en el acto.
@@ -183,7 +202,7 @@ mod tests {
     fn exit_stops_the_wait() {
         let (f, rx) = fake(0, None, Some(1));
         let limits = Limits { stall: Duration::from_secs(3600), cpu_limit: Duration::from_secs(3600) };
-        let (got, why) = wait_polling(&rx, &f, 1, limits, POLL);
+        let (got, why) = wait_polling(&rx, &f, 1, limits, POLL, &|| true);
         assert!(got.is_empty());
         assert!(why.ends_with("termino"), "{why}");
     }

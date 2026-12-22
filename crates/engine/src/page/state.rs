@@ -146,6 +146,12 @@ impl Doc {
         }
         self.report(host);
         let doc = self.dom.doc();
+        if let Some((at, n, from)) = self.input.snap_after
+            && at <= now
+        {
+            self.input.snap_after = None;
+            self.view.settle_snap(doc, n, Some(from), now);
+        }
         let moved = !self.view.advance_glides(doc, now).is_empty();
         if std::mem::take(&mut self.moved) || moved {
             self.rehover(host);
@@ -178,7 +184,7 @@ impl Doc {
                 wake(Some(*at));
             }
         }
-        if self.editing().is_some() && self.view.ui.window_focus {
+        if (self.editing().is_some() || self.view.ui.edit_host.is_some()) && self.view.ui.window_focus {
             if self.caret_at <= now {
                 self.view.ui.caret_on = !self.view.ui.caret_on;
                 self.view.canvas.stale = true;
@@ -190,6 +196,7 @@ impl Doc {
             wake(Some(self.started + PAINT_BLOCK));
         }
         wake(media);
+        wake(self.input.snap_after.map(|s| s.0));
         wake(self.view.shared.images.borrow().next_due(now));
         wake(self.view.fonts.next_due(now));
         wake(self.script_wakeup(now));
@@ -233,13 +240,21 @@ impl Doc {
     }
 
     fn update_text_input(&mut self, host: &mut dyn Host) {
-        let state = self.editing().and_then(|n| {
+        let editable = self.editing_root();
+        if self.view.ui.edit_host != editable {
+            self.view.ui.edit_host = editable;
+            self.view.canvas.stale = true;
+        }
+        let field = self.editing().and_then(|n| {
             let (content, st) = controls::content_box(&self.view, n)?;
             let f = controls::field(&self.view, self.dom.doc(), n, content, &st)?;
             let caret = self.view.shared.forms.borrow().get(n)?.edit.caret;
-            let (c, s) = (f.caret(caret), self.view.env.px());
-            Some(IRect::new((c.x * s) as i32, (c.y * s) as i32, 1, (c.h * s).ceil() as i32))
+            Some(f.caret(caret))
         });
+        let caret =
+            field.or_else(|| editable.and(self.view.selection).and_then(|s| rsm_editing::caret::caret_rect(self.dom.doc(), &self.view.layout, s.focus)));
+        let s = self.view.env.px();
+        let state = caret.map(|c| IRect::new((c.x * s) as i32, (c.y * s) as i32, 1, (c.h * s).ceil() as i32));
         if self.input.text_input != Some(state) {
             self.input.text_input = Some(state);
             host.text_input_state(state.is_some(), state.unwrap_or_default());

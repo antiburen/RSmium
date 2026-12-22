@@ -16,7 +16,7 @@ use rsm_gfx::{Color, FillRule, Path, Point, Radii};
 use rsm_layout::Rect as LRect;
 
 /// Alto de la barra y lado de sus botones, en px CSS.
-const BAR: f32 = 40.0;
+pub(crate) const BAR: f32 = 40.0;
 const SLIDER: f32 = 56.0;
 const PAD: f32 = 10.0;
 const TIME: f32 = 84.0;
@@ -97,14 +97,24 @@ fn polygon(points: &[(f32, f32)]) -> Path {
     p
 }
 
+/// Los controles de un video se ven: parado, con el raton encima hace poco o con el foco.
+fn shown(p: &Painter, n: NodeId, m: &Media) -> bool {
+    let focused = p.v.ui.focus == Some(n) && p.v.ui.focus_visible;
+    m.el.paused || m.touched.is_some() || focused
+}
+
+/// Como [`shown`], para quien no tiene el elemento prestado.
+pub(crate) fn controls_shown(p: &Painter, n: NodeId) -> bool {
+    p.v.shared.media.borrow().get(n).is_some_and(|m| shown(p, n, m))
+}
+
 /// Dibuja los controles sobre la caja `r` del elemento.
 pub(crate) fn paint(p: &mut Painter, n: NodeId, st: &ComputedStyle, r: LRect, full: bool) {
     let shared = &p.v.shared;
     let media = shared.media.borrow();
     let Some(m) = media.get(n) else { return };
     let video = p.doc.element(n).is_some_and(|e| e.is_html("video"));
-    let focused = p.v.ui.focus == Some(n) && p.v.ui.focus_visible;
-    if video && !(m.el.paused || m.touched.is_some() || focused) {
+    if video && !shown(p, n, m) {
         return;
     }
     let list = parts(r, m, video);
@@ -299,7 +309,7 @@ impl Doc {
         }
     }
 
-    fn media_user(&mut self, n: NodeId, f: impl FnOnce(&mut rsm_media::element::Element, &rsm_media::element::Markup, Option<i64>)) {
+    pub(crate) fn media_user(&mut self, n: NodeId, f: impl FnOnce(&mut rsm_media::element::Element, &rsm_media::element::Markup, Option<i64>)) {
         let base = self.view.shared.base();
         self.view.shared.media.borrow_mut().user(self.dom.doc(), n, &base, f);
         self.view.canvas.stale = true;

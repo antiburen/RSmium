@@ -115,7 +115,7 @@ impl<T: SharedBytes + ?Sized> SharedBytes for std::sync::Arc<T> {
     }
 }
 
-impl SharedBytes for Box<dyn SharedBytes> {
+impl<T: SharedBytes + ?Sized> SharedBytes for Box<T> {
     fn len(&self) -> usize {
         (**self).len()
     }
@@ -158,6 +158,7 @@ const C_STATS: usize = 56;
 const C_VIDEO_LIMIT: usize = 96;
 const C_FRAMES_DECODED: usize = 104;
 const C_FRAMES_DROPPED: usize = 108;
+const C_FRAME_SIZE: usize = 112;
 
 /// Contadores del bucle del reproductor (diagnostico de CPU): vueltas, vueltas sin esperar,
 /// lecturas de muestras, fotogramas de video decodificados, y microsegundos (de reloj) dentro de
@@ -206,6 +207,19 @@ impl<M: SharedBytes> Control<M> {
     /// Fotogramas publicados hasta ahora.
     pub fn frame_seq(&self) -> u32 {
         self.0.load_u32(C_FRAME_SEQ)
+    }
+
+    /// Tamano en pixeles (sin estirar) del ultimo fotograma mostrado. Con pixeles que no son
+    /// cuadrados no es el tamano natural del video. `None` antes del primero.
+    pub fn frame_size(&self) -> Option<(u32, u32)> {
+        let v = self.0.load_u64(C_FRAME_SIZE);
+        let (w, h) = ((v >> 32) as u32, v as u32);
+        (w > 0 && h > 0 && w.max(h) <= crate::MAX_VIDEO_SIDE).then_some((w, h))
+    }
+
+    /// Lo escribe solo el proceso de medios, antes de publicar el fotograma.
+    pub fn set_frame_size(&self, w: u32, h: u32) {
+        self.0.store_u64(C_FRAME_SIZE, u64::from(w) << 32 | u64::from(h));
     }
 
     pub fn media_flags(&self) -> u32 {

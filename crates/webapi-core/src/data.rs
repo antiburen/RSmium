@@ -1376,7 +1376,11 @@ pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         cx.set_misc(rt, name, v);
     }
     if !crate::worker::is_worker(cx) {
-        rt.eval(include_str!("datatransfer.js"), "rsm:datatransfer").map_err(|e| cx.jerr(e))?;
+        let clip = rt.eval(include_str!("datatransfer.js"), "rsm:datatransfer").map_err(|e| cx.jerr(e))?;
+        for (name, key) in [("make", "clipMake"), ("seal", "clipSeal"), ("read", "clipRead")] {
+            let v = rt.get_property(clip, name).map_err(|e| cx.jerr(e))?;
+            cx.set_misc(rt, key, v);
+        }
     }
     Ok(())
 }

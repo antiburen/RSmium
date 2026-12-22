@@ -17,6 +17,20 @@ pub fn check(cx: &Cx, directive: &'static str, blocked: &str, ok: impl FnMut(&Po
     check_sample(cx, directive, blocked, "", ok)
 }
 
+/// Comprueba `url` con `media-src` (archivos de `<track>`).
+#[doc(hidden)] // interno de rsm-webapi
+pub fn check_media(cx: &Cx, url: &str) -> bool {
+    let Ok(u) = Url::parse(url) else { return true };
+    let doc = crate::page::policy_url(cx);
+    check(cx, "media-src", url, |p| p.allows_media(&u, &doc))
+}
+
+/// Las listas de `media-src` para las redirecciones de una peticion.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn media_lists(cx: &Cx) -> Vec<Vec<String>> {
+    source_lists(cx, rsm_webapi_host::csp::MEDIA)
+}
+
 /// Como [`check`], con la muestra (`sample`) que lleva el aviso: p. ej. el nombre de la politica de
 /// Trusted Types negada.
 #[doc(hidden)] // interno de rsm-webapi

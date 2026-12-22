@@ -259,7 +259,11 @@ pub(crate) const ROOT_SHAPE: ShapeId = ShapeId(0);
 pub(crate) const EXOTIC_SHAPE: ShapeId = ShapeId(1);
 /// Raiz de los typed arrays, con sus cadenas numericas canonicas.
 pub(crate) const TYPED_SHAPE: ShapeId = ShapeId(2);
-const FIXED_SHAPES: u32 = 3;
+/// Raiz de los objetos del anfitrion cuyas propiedades con nombre tapan las de su prototipo:
+/// ni siquiera lo heredado depende de su forma, asi que no la comparten con ninguno otro.
+pub(crate) const NAMED_FIRST_SHAPE: ShapeId = ShapeId(3);
+const FIXED_SHAPES: u32 = 4;
+const NAMES: usize = 64;
 // Formas ficticias de las entradas de cache que no describen un objeto.
 pub(crate) const NUMBER_SHAPE: ShapeId = ShapeId(u32::MAX - 4);
 pub(crate) const STRING_SHAPE: ShapeId = ShapeId(u32::MAX - 3);
@@ -903,17 +907,22 @@ pub(crate) struct BufData {
     /// (los caminos rapidos fallan solos y pasan al lento, que mira esto). Su longitud es la de
     /// `lent_len`, fija al crearlo: si la memoria de WebAssembly crece, el buffer viejo no cambia.
     pub shared: Option<std::sync::Arc<rsm_shmem::SharedMemory>>,
+    /// `maxByteLength` de un ArrayBuffer redimensionable o de un SharedArrayBuffer que puede
+    /// crecer; `None` en los de tamano fijo.
+    pub max: Option<usize>,
 }
 
 impl BufData {
     /// Buffer propio con estos bytes.
     pub(crate) fn plain(data: Vec<u8>, wasm: bool) -> BufData {
-        BufData { data, detached: false, wasm, lent: false, lent_len: 0, shared: None }
+        BufData { data, detached: false, wasm, lent: false, lent_len: 0, shared: None, max: None }
     }
 
     /// Longitud en bytes (la de la memoria compartida si lo es).
     pub(crate) fn len(&self) -> usize {
         match &self.shared {
+            // El que puede crecer la sigue (tambien cuando la hace crecer otro hilo).
+            Some(m) if self.max.is_some() => m.len(),
             Some(m) => self.lent_len.min(m.len()),
             None => self.data.len(),
         }
@@ -922,7 +931,7 @@ impl BufData {
     /// Copia `out.len()` bytes desde `off`; `false` fuera de rango.
     pub(crate) fn read(&self, off: usize, out: &mut [u8]) -> bool {
         match &self.shared {
-            Some(m) => off.checked_add(out.len()).is_some_and(|e| e <= self.lent_len) && m.read_into(off, out).is_some(),
+            Some(m) => off.checked_add(out.len()).is_some_and(|e| e <= self.len()) && m.read_into(off, out).is_some(),
             None => match off.checked_add(out.len()).and_then(|e| self.data.get(off..e)) {
                 Some(s) => {
                     out.copy_from_slice(s);
@@ -936,7 +945,7 @@ impl BufData {
     /// Escribe `src` desde `off`; `false` fuera de rango.
     pub(crate) fn write(&mut self, off: usize, src: &[u8]) -> bool {
         match &self.shared {
-            Some(m) => off.checked_add(src.len()).is_some_and(|e| e <= self.lent_len) && m.write_from(off, src).is_some(),
+            Some(m) => off.checked_add(src.len()).is_some_and(|e| e <= self.len()) && m.write_from(off, src).is_some(),
             None => match off.checked_add(src.len()).and_then(|e| self.data.get_mut(off..e)) {
                 Some(d) => {
                     d.copy_from_slice(src);
@@ -960,12 +969,13 @@ pub(crate) enum TKind {
     F64,
     I64,
     U64,
+    F16,
 }
 impl TKind {
     pub fn size(self) -> usize {
         match self {
             TKind::I8 | TKind::U8 | TKind::U8C => 1,
-            TKind::I16 | TKind::U16 => 2,
+            TKind::I16 | TKind::U16 | TKind::F16 => 2,
             TKind::I32 | TKind::U32 | TKind::F32 => 4,
             _ => 8,
         }
@@ -975,9 +985,28 @@ impl TKind {
 pub(crate) struct TypedData {
     pub buffer: ObjId,
     pub offset: usize,
-    /// En elementos (bytes en DataView); None si sigue la longitud del buffer.
+    /// En elementos (bytes en DataView) de una vista sobre un buffer de tamano fijo: lo unico que
+    /// miran los caminos rapidos. `None` si el buffer es redimensionable o puede crecer.
     pub length: Option<usize>,
+    /// Sobre un buffer redimensionable o que puede crecer: la longitud pedida al crear la vista;
+    /// `None`, la vista sigue a la del buffer.
+    pub bound: Option<usize>,
     pub kind: TKind,
+}
+
+impl TypedData {
+    /// Elementos de la vista con un buffer de `len` bytes; `None` si se sale de el.
+    pub(crate) fn len_in(&self, len: usize) -> Option<usize> {
+        let size = self.kind.size();
+        match self.length.or(self.bound) {
+            Some(n) => (n.checked_mul(size)?.checked_add(self.offset)? <= len).then_some(n),
+            None => len.checked_sub(self.offset).map(|rest| rest / size),
+        }
+    }
+    /// Sigue la longitud del buffer (`byteLength` indefinida).
+    pub(crate) fn tracking(&self) -> bool {
+        self.length.is_none() && self.bound.is_none()
+    }
 }
 
 #[derive(Default)]
@@ -1058,6 +1087,8 @@ pub(crate) enum Kind {
     Iter(Box<IterData>),
     Helper(Box<HelperData>),
     ForIn(Box<ForInData>),
+    /// Recursos de `using` y de `DisposableStack`.
+    Disposer(Box<crate::stdlib::disposable::Disposer>),
     /// clase, dato opaco y bytes que el anfitrion guarda fuera del heap por este objeto (cuentan
     /// en el heap y en su limite; cabe en el hueco de la variante, sin coste por objeto).
     Host(u32, u64, u32),
@@ -1093,6 +1124,9 @@ pub(crate) struct Heap {
     pub shapes: Arena<Shape>,
     pub codes: Arena<Option<Rc<Code>>>,
     intern: SeedMap<StrKey, StrId>,
+    /// Ultimos atomos pedidos por las ligaduras, por la direccion de su literal; se vacia en
+    /// cuanto se recoge alguna cadena.
+    names: [Option<(usize, StrId)>; NAMES],
     cache: Vec<(ShapeId, PropKey, u32, u8)>,
     /// Cache comun de lecturas por forma y clave; vacio hasta el primer uso.
     mega: Vec<Mega>,
@@ -1457,6 +1491,13 @@ impl Marks<'_> {
                     self.value(v);
                 }
             }
+            Kind::Disposer(d) => {
+                self.value(d.error);
+                for r in &d.items {
+                    self.value(r.value);
+                    self.value(r.method);
+                }
+            }
             Kind::ForIn(f) => {
                 self.value(f.obj);
                 for &k in &f.keys {
@@ -1529,6 +1570,7 @@ impl Heap {
             shapes: Arena::new(),
             codes: Arena::new(),
             intern: SeedMap::default(),
+            names: [None; NAMES],
             cache: vec![NO_CACHE; CACHE_SIZE],
             mega: Vec::new(),
             bytes: 0,
@@ -1603,6 +1645,27 @@ impl Heap {
         self.str_flags[id.0 as usize] = 2 | is_key as u8;
         self.intern.insert(key, id);
         id
+    }
+    /// La clave de propiedad de un nombre de las ligaduras. Los pedidos hace poco se reconocen
+    /// sin construir la cadena ni buscarla en la tabla.
+    pub fn name_key(&mut self, s: &str) -> PropKey {
+        let at = s.as_ptr() as usize;
+        let slot = (at ^ (at >> 7) ^ s.len()) % NAMES;
+        if let Some((from, id)) = self.names[slot]
+            && from == at
+            && matches!(self.str_flat(id).map(Str::view), Some(View::L1(b)) if b == s.as_bytes())
+        {
+            return PropKey::Str(id);
+        }
+        let st = Str::from_utf8(s);
+        match index_of(st.view()) {
+            Some(i) => PropKey::Index(i),
+            None => {
+                let id = self.intern(st);
+                self.names[slot] = Some((at, id));
+                PropKey::Str(id)
+            }
+        }
     }
     pub fn intern_str(&mut self, s: &str) -> StrId {
         self.intern(Str::from_utf8(s))
@@ -1816,6 +1879,7 @@ impl Heap {
             TKind::U32 => at(d, t.offset, i).map(|b| u32::from_le_bytes(b) as f64),
             TKind::F32 => at(d, t.offset, i).map(|b| f32::from_le_bytes(b) as f64),
             TKind::F64 => at(d, t.offset, i).map(f64::from_le_bytes),
+            TKind::F16 => at(d, t.offset, i).map(|b| crate::numconv::f16_to_f64(u16::from_le_bytes(b))),
             TKind::I64 | TKind::U64 => None,
         };
         v.map_or(Value::EMPTY, Value::number)
@@ -1866,6 +1930,7 @@ impl Heap {
             // Los NaN se guardan siempre con la misma representacion.
             TKind::F32 => d.copy_from_slice(&(if n.is_nan() { f32::NAN } else { n as f32 }).to_le_bytes()),
             TKind::F64 => d.copy_from_slice(&(if n.is_nan() { f64::NAN } else { n }).to_le_bytes()),
+            TKind::F16 => d.copy_from_slice(&crate::numconv::f64_to_f16(n).to_le_bytes()),
             _ => return false,
         }
         true
@@ -2698,6 +2763,7 @@ impl Heap {
                 dead_keys.push(std::mem::take(s));
             }
         });
+        self.names = [None; NAMES];
         for s in dead_keys {
             freed += 48;
             self.intern.remove(&StrKey(s));
@@ -2841,6 +2907,7 @@ impl Heap {
         // Barrido.
         let mut bytes = 0usize;
         let strs = &self.strs;
+        self.names = [None; NAMES];
         self.intern.retain(|_, id| strs.is_marked(id.0));
         self.strs.sweep(|_, _| {});
         // Las cadenas y los objetos marcados se contaron al marcarlos; las fijas y las de un
@@ -3072,6 +3139,7 @@ fn obj_bytes(o: &Object) -> usize {
             Kind::Promise(p) => p.reactions.capacity() * 40 + 48,
             Kind::ForIn(f) => f.keys.capacity() * 8,
             Kind::Helper(h) => h.values.capacity() * 8 + 40,
+            Kind::Disposer(d) => d.items.capacity() * size_of::<crate::stdlib::disposable::Resource>() + 48,
             Kind::Bound(b) => b.2.capacity() * 8 + 40,
             Kind::Host(_, _, extra) => *extra as usize,
             // Compartido entre objetos: se reparte.

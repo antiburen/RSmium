@@ -63,9 +63,16 @@ pub(crate) fn finish_realm(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     if !rt.has_property(g, "Permissions").map_err(|e| cx.jerr(e))? {
         gone.push("permissions");
     }
+    // Solo en contextos seguros y si el integrador ofrece claves de acceso.
+    if !rt.has_property(g, "CredentialsContainer").map_err(|e| cx.jerr(e))? {
+        gone.push("credentials");
+    }
     // Lo registra el area de medios: sin ella, no existe.
     if !rt.has_property(g, "MediaCapabilities").map_err(|e| cx.jerr(e))? {
         gone.push("mediaCapabilities");
+    }
+    if !rt.has_property(g, "MediaSession").map_err(|e| cx.jerr(e))? {
+        gone.push("mediaSession");
     }
     for class in ["Navigator", "WorkerNavigator"] {
         let ctor = rt.get_property(g, class).map_err(|e| cx.jerr(e))?;
@@ -692,7 +699,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("plugins", |cx, rt, _| plain(cx, rt, "PluginArray", "plugins"))
         .getter("mimeTypes", |cx, rt, _| plain(cx, rt, "MimeTypeArray", "mimeTypes"))
         .getter("permissions", |cx, rt, _| plain(cx, rt, "Permissions", "permissions"))
+        .getter("credentials", |cx, rt, _| plain(cx, rt, "CredentialsContainer", "credentials"))
         .method("javaEnabled", 0, |_, _, _| boolean(false))
+        .getter("mediaSession", |cx, rt, call| (crate::areas::areas().media_session)(cx, rt, call.this))
         .getter("userActivation", |cx, rt, _| plain(cx, rt, "UserActivation", "userActivation"))
         .obj(rt, reg);
     let connection = Cls::new(cx, "NetworkInformation")
@@ -862,11 +871,18 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             UNDEF
         })
         .method("clear", 0, |_, _, _| UNDEF);
-    con.obj(rt, reg);
+    let con = con.obj(rt, reg);
+    // `console` es un objeto, no la instancia de una interfaz que se vea: ni `Console` global ni
+    // `console.constructor` propio.
+    let (g, proto) = (rt.global_object(), rt.class_prototype(con));
+    for (on, name) in [(g, "Console"), (proto, "constructor")] {
+        rt.delete_property(on, name).map_err(|e| cx.jerr(e))?;
+    }
     (crate::areas::areas().crypto_register)(cx, rt, reg)?;
     (crate::areas::areas().wasm_register)(cx, rt, reg)?;
     (crate::areas::areas().uadata_register)(cx, rt, reg)?;
     (crate::areas::areas().permissions_register)(cx, rt, reg)?;
+    (crate::areas::areas().credentials_register)(cx, rt, reg)?;
     (crate::areas::areas().trusted_register)(cx, rt, reg)?;
     (crate::areas::areas().compat_register)(cx, rt, reg)?;
     Cls::new(cx, "Crypto")

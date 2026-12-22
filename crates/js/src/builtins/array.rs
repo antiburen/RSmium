@@ -469,13 +469,13 @@ fn index_of(rt: &mut Runtime, a: Args) -> Res<Value> {
     Ok(miss)
 }
 /// Une los elementos; los ciclos se cortan con una lista de objetos en curso.
-pub(crate) fn join_with(rt: &mut Runtime, o: ObjId, sep: &Str, locale: Option<[Value; 2]>) -> Res<Value> {
+/// Join de los `len` primeros elementos (la longitud se lee antes de convertir el separador).
+pub(crate) fn join_with(rt: &mut Runtime, o: ObjId, len: usize, sep: &Str, locale: Option<[Value; 2]>) -> Res<Value> {
     if rt.join_stack.contains(&o) || rt.join_stack.len() > 200 {
         return Ok(Value::str(sk(atom::EMPTY)));
     }
     rt.join_stack.push(o);
     let r = (|| {
-        let len = rt.length_of(o)?;
         let mut buf = StrBuf::new();
         for i in 0..len {
             if i > 0 {
@@ -504,12 +504,14 @@ pub(crate) fn join_with(rt: &mut Runtime, o: ObjId, sep: &Str, locale: Option<[V
 fn join(rt: &mut Runtime, a: Args) -> Res<Value> {
     let o = rt.to_object(a.this)?;
     let s = rt.arg(&a, 0);
+    let len = rt.length_of(o)?;
     let sep = if s.is_undefined() { Str::from_l1(b",") } else { rt.to_str(s)? };
-    join_with(rt, o, &sep, None)
+    join_with(rt, o, len, &sep, None)
 }
 fn to_locale_string(rt: &mut Runtime, a: Args) -> Res<Value> {
     let o = rt.to_object(a.this)?;
-    join_with(rt, o, &Str::from_l1(b","), Some([rt.arg(&a, 0), rt.arg(&a, 1)]))
+    let len = rt.length_of(o)?;
+    join_with(rt, o, len, &Str::from_l1(b","), Some([rt.arg(&a, 0), rt.arg(&a, 1)]))
 }
 fn to_string(rt: &mut Runtime, a: Args) -> Res<Value> {
     let o = rt.to_object(a.this)?;

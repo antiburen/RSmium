@@ -24,13 +24,17 @@ rsm-editing.workspace = true
 rsm-strings.workspace = true
 
 [dev-dependencies]
+# Cuenta lo que se copia de memoria compartida (tests/webgl.rs).
+rsm-shmem.workspace = true
 # Solo la suite de Khronos de WebGL (tests/webgl_cts.rs): un ejecutor WARP en el proceso.
 rsm-webgl-gpu.workspace = true
 # Cache Storage del navegador en el proceso para web-platform-tests (tests/wpt.rs).
 rsm-cache.workspace = true
 rsm-idb.workspace = true
-# El presupuesto de los scripts de las pruebas cuenta el tiempo de CPU del hilo.
+# El presupuesto de los scripts de las pruebas cuenta el tiempo de CPU del hilo; el arnes de
+# WPT, sus claves de acceso de mentira (firmas y `clientDataJSON`).
 rsm-sys.workspace = true
+rsm-codec.workspace = true
 
 [lints]
 workspace = true

@@ -122,35 +122,11 @@ impl TextEdit {
     }
 
     fn prev(&self, at: usize, word: bool) -> usize {
-        if word {
-            let mut p = at;
-            for w in word_boundaries(&self.text[..at]).windows(2).rev() {
-                p = w[0];
-                if self.text[w[0]..w[1]].chars().any(char::is_alphanumeric) {
-                    break;
-                }
-            }
-            return p;
-        }
-        prev_grapheme_boundary(&self.text, at)
+        if word { word_left(&self.text, at) } else { prev_grapheme_boundary(&self.text, at) }
     }
 
     fn next(&self, at: usize, word: bool) -> usize {
-        let rest = &self.text[at..];
-        if word {
-            let b = word_boundaries(rest);
-            // Hasta el principio de la palabra siguiente, como en Windows.
-            let mut seen = false;
-            for w in b.windows(2) {
-                let alnum = rest[w[0]..w[1]].chars().any(char::is_alphanumeric);
-                if seen && !rest[w[0]..w[1]].chars().all(char::is_whitespace) {
-                    return at + w[0];
-                }
-                seen |= alnum || w[0] == 0;
-            }
-            return self.text.len();
-        }
-        next_grapheme_boundary(&self.text, at)
+        if word { word_right(&self.text, at) } else { next_grapheme_boundary(&self.text, at) }
     }
 
     pub fn backspace(&mut self, word: bool) -> bool {
@@ -273,6 +249,34 @@ impl TextEdit {
             self.set_preedit("", None);
         }
     }
+}
+
+/// Principio de la palabra que hay antes de `at` (Ctrl+izquierda, como en Windows).
+#[doc(hidden)] // interno de rsm-engine
+pub fn word_left(text: &str, at: usize) -> usize {
+    let mut p = at;
+    for w in word_boundaries(&text[..at]).windows(2).rev() {
+        p = w[0];
+        if text[w[0]..w[1]].chars().any(char::is_alphanumeric) {
+            break;
+        }
+    }
+    p
+}
+
+/// Principio de la palabra siguiente a `at` (Ctrl+derecha, como en Windows).
+#[doc(hidden)] // interno de rsm-engine
+pub fn word_right(text: &str, at: usize) -> usize {
+    let rest = &text[at..];
+    let mut seen = false;
+    for w in word_boundaries(rest).windows(2) {
+        let alnum = rest[w[0]..w[1]].chars().any(char::is_alphanumeric);
+        if seen && !rest[w[0]..w[1]].chars().all(char::is_whitespace) {
+            return at + w[0];
+        }
+        seen |= alnum || w[0] == 0;
+    }
+    text.len()
 }
 
 /// Palabra (o tramo entre palabras) que contiene la posicion.

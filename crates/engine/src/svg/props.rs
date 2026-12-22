@@ -1,20 +1,10 @@
-//! Propiedades de SVG que `rsm-css` no conoce, colores sueltos y longitudes.
+//! Lectura de valores sueltos de atributos de SVG: colores y longitudes.
 
 use crate::util;
-use rsm_css::{AbsColor, ComputedStyle, DeclarationBlock, ParseOptions, PropertyValue, Value};
+use rsm_css::{AbsColor, DeclarationBlock, ParseOptions, PropertyValue, Value};
 use rsm_gfx::Color;
 use std::borrow::Cow;
 use std::rc::Rc;
-
-pub(crate) use rsm_css::svg::{PREFIX, PROPS, preprocess};
-
-/// Valor propio (no heredado) de una propiedad renombrada.
-pub(crate) fn own_custom(st: &ComputedStyle, parent: Option<&ComputedStyle>, name: &str) -> Option<Rc<str>> {
-    let key = format!("{PREFIX}{name}");
-    let v = st.custom.get(&key)?;
-    let inherited = parent.and_then(|p| p.custom.get(&key)).is_some_and(|p| p == v);
-    (!inherited).then(|| v.clone())
-}
 
 /// Color CSS suelto; `currentColor` se resuelve con `current`.
 pub(crate) fn parse_color(s: &str, current: Color) -> Option<Color> {
@@ -146,21 +136,6 @@ pub(super) fn inline_value(style: &str, name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn renames_only_declarations() {
-        assert_eq!(preprocess("a{fill:red;stroke : blue}"), "a{--rsm-fill:red;--rsm-stroke : blue}");
-        assert_eq!(preprocess(".fill:hover{color:red}"), ".fill:hover{color:red}");
-        assert_eq!(preprocess("a{width:fill;background:url('x;fill:red')}"), "a{width:fill;background:url('x;fill:red')}");
-        assert_eq!(preprocess("/* {fill:red} */ a{FILL:red}"), "/* {fill:red} */ a{--rsm-fill:red}");
-        assert_eq!(preprocess("a{object-fit:fill}"), "a{object-fit:fill}");
-        // Las condiciones de `@supports` preguntan por lo mismo que luego se declara.
-        assert_eq!(preprocess("@supports (fill:red){a{color:red}}"), "@supports (--rsm-fill:red){a{color:red}}");
-        assert_eq!(preprocess("a:not(.mask){color:red} @media (min-width:1px){a{top:0}}"), "a:not(.mask){color:red} @media (min-width:1px){a{top:0}}");
-        // No se sale del texto con una cadena o un comentario sin cerrar.
-        preprocess("a{fill:'\\");
-        preprocess("a{fill:x}/*");
-    }
 
     #[test]
     fn inline_values() {

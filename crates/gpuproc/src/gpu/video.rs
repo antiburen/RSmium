@@ -185,6 +185,8 @@ struct Ready<'a> {
     ten_bit: bool,
     matrix: u8,
     full_range: bool,
+    /// Proporcion de los pixeles: el fotograma se anuncia con su ancho ya estirado.
+    par: (u32, u32),
     time: i64,
     duration: i64,
 }
@@ -467,6 +469,7 @@ fn mf_ready<'a>(f: &VideoFrame) -> Ready<'a> {
         ten_bit: false,
         matrix: m,
         full_range: fmt.full_range,
+        par: fmt.par,
         time: f.time,
         duration: f.duration,
     }
@@ -605,6 +608,10 @@ impl Stream {
         let tex = self.texture(dev, r.coded, r.ten_bit)?;
         (r.copy)(&tex)?;
         self.push_frame(stream, tex, r.coded, r.crop, r.matrix, r.full_range, r.time, r.duration, out);
+        if let Some(FromGpu::VideoFrame { width, .. }) = out.last_mut() {
+            let shown = u64::from(*width) * u64::from(r.par.0.max(1)) / u64::from(r.par.1.max(1));
+            *width = shown.clamp(1, u64::from(rsm_media::MAX_VIDEO_SIDE)) as u32;
+        }
         Ok(())
     }
 

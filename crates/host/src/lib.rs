@@ -19,6 +19,7 @@ mod csp;
 pub mod embed;
 mod frames;
 mod graphics;
+mod hang;
 pub mod host;
 pub mod idb;
 pub mod inbox;

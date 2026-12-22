@@ -136,6 +136,7 @@ fn stacks(st: &ComputedStyle, flags: u32, kind: Kind) -> bool {
         || e.clip_path != ClipPath::None
         || masked(st)
         || (atomic && (has_transform(st) || e.perspective != AutoLength::Auto))
+        || (atomic && crate::engine::containment(st).any(Contain::LAYOUT | Contain::PAINT))
         || e.will_change.0.iter().any(|w| {
             matches!(
                 &*w.0,
@@ -827,13 +828,16 @@ impl Layout {
             return (Overflow::Visible, Overflow::Visible);
         }
         let l = &x.style.layout;
-        if x.kind == Kind::Table {
+        let paint = crate::engine::containment(&x.style).any(Contain::PAINT);
+        if x.kind == Kind::Table && !paint {
             // Una tabla solo puede recortar, no desplazar su contenido.
             let cut = |o| matches!(o, Overflow::Hidden | Overflow::Clip);
             let o = if cut(l.overflow_x) && cut(l.overflow_y) { Overflow::Clip } else { Overflow::Visible };
             return (o, o);
         }
-        (l.overflow_x, l.overflow_y)
+        // La contencion de pintura recorta a la caja de relleno, aunque no desplace.
+        let cut = |o| if paint && o == Overflow::Visible { Overflow::Clip } else { o };
+        (cut(l.overflow_x), cut(l.overflow_y))
     }
 
     /// Nodo del que sale un elemento de pintura y que parte de el.
@@ -884,6 +888,34 @@ impl Layout {
         Some(GlyphRun { font: self.text.fonts.get(r.font as usize)?, glyphs, baseline })
     }
 
+    /// Centros horizontales de los caracteres de un tramo que llevan marca de `text-emphasis`:
+    /// todos menos los espacios y la puntuacion.
+    pub fn emphasis_centers(&self, i: &PaintItem) -> Vec<f32> {
+        let Some(run) = self.glyph_run(i) else { return Vec::new() };
+        let Some((c, r, start, end)) = self.frag_at(i.placed).and_then(|f| {
+            let it = f.lines.as_ref()?.items.get(i.item as usize)?;
+            let ItemKind::Text { run, start, end } = it.kind else { return None };
+            let c = self.tree.b(f.bx).inline.as_ref()?;
+            Some((c, c.runs.get(run as usize)?, start, end))
+        }) else {
+            return Vec::new();
+        };
+        // Los glifos de un mismo grupo de caracteres comparten marca.
+        let mut groups: Vec<(u16, f32, f32)> = Vec::new();
+        for (k, at) in (start..end).zip(&run.glyphs) {
+            let g = c.glyphs[k as usize];
+            match groups.last_mut() {
+                Some(last) if last.0 == g.cluster => last.2 += g.advance,
+                _ => groups.push((g.cluster, at.x, g.advance)),
+            }
+        }
+        let marked = |cluster: u16| {
+            let text = c.text.get((r.start + u32::from(cluster)) as usize..);
+            text.and_then(|t| t.chars().next()).is_some_and(takes_emphasis)
+        };
+        groups.into_iter().filter(|g| marked(g.0)).map(|g| g.1 + g.2 / 2.0).collect()
+    }
+
     /// Bordes colapsados de una tabla: rectangulo, estilo del que se toman color y trazo, y
     /// lado (0 arriba, 1 derecha, 2 abajo, 3 izquierda).
     pub fn collapsed_borders(&self, i: &PaintItem) -> Vec<(Rect, &ComputedStyle, u8)> {
@@ -909,4 +941,15 @@ impl Layout {
         let rules = f.extra.iter().flat_map(|e| &e.rules);
         rules.map(|(x, h)| Rect::new(x - w / 2.0, c.y, w, *h).shift(i.rect.x, i.rect.y)).collect()
     }
+}
+
+/// Ni los espacios, ni los controles, ni la puntuacion llevan marca de enfasis (CSS Text
+/// Decoration 3, 3.1); los signos que son letras de hecho (`#`, `%`, `&`, `@`) si.
+fn takes_emphasis(c: char) -> bool {
+    let punct = matches!(c, '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205E}' | '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{3011}'
+        | '\u{FF01}'..='\u{FF0F}' | '\u{FF1A}'..='\u{FF1F}' | '\u{00A1}' | '\u{00BF}' | '\u{00AB}' | '\u{00BB}' | '\u{00B7}')
+        || (c.is_ascii_punctuation() && !matches!(c, '#' | '%' | '&' | '@'));
+    // Los no-caracteres no estan asignados (categoria Cn).
+    let unassigned = u32::from(c) & 0xFFFE == 0xFFFE || matches!(c, '\u{FDD0}'..='\u{FDEF}');
+    !(c.is_whitespace() || c.is_control() || punct || unassigned)
 }

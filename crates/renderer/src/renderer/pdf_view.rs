@@ -701,7 +701,7 @@ mod tests {
             waker: Arc::new(|| {}),
             environment: Arc::default(),
         });
-        (v, PageCtx { id: 1, doc: 2, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0, frame_acks: Vec::new() })
+        (v, PageCtx { id: 1, doc: 2, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0, frame_acks: Vec::new(), pixels: Vec::new() })
     }
 
     fn open(v: &mut PdfView, h: &mut PageCtx, url: &str, data: &[u8], error: Option<NetErrorCode>) {

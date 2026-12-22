@@ -849,6 +849,7 @@ pixels: Unpack.skip_pixels: usize
 pixels: Unpack.skip_rows: usize
 pixels: fn bad_name(s: &str) -> bool
 pixels: fn block_index(prog: &crate::glsl::link::Program, name: &str) -> u32
+pixels: fn box_len(tb: usize, w: usize, h: usize, d: usize, u: &Unpack) -> Option<usize>
 pixels: fn convert_rgba(rgba: &[u8], w: usize, h: usize, format: u32, ty: u32, flip: bool, premultiply: bool) -> Option<Vec<u8>>
 pixels: fn convert_rgba2(rgba: &[u8], w: usize, h: usize, format: u32, ty: u32, flip: bool, premul: bool) -> Option<Vec<u8>>
 pixels: fn elem_bytes(view: &str) -> usize
@@ -856,6 +857,7 @@ pixels: fn f16_to_f32(h: u16) -> f32
 pixels: fn gl_type(t: Ty) -> u32
 pixels: fn half(v: f32) -> u16
 pixels: fn premultiply_packed(v: &mut [u8], ty: u32)
+pixels: fn rows_len(row: usize, h: usize, align: usize) -> Option<usize>
 pixels: fn storage_to_read(st: Storage, data: &[u8], format: u32, ty: u32) -> Option<Vec<u8>>
 pixels: fn transpose(kind: UKind, list: Vec<u32>) -> Vec<u32>
 pixels: fn unpack_box(src: &[u8], tb: usize, w: usize, h: usize, d: usize, u: &Unpack) -> Option<Vec<u8>>
