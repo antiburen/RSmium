@@ -27,11 +27,11 @@ hash del host no es el de Chrome (FNV-1a), así que el ruido de un mismo host no
 `change`. YouTube arranca su estimador de ancho de banda con `downlink`: sin él no manda su estimación al servidor de vídeo.
 
 `navigator.permissions.query({name})` (en `rsm-webapi`, `permissions.rs`) contesta lo que da Chrome con un perfil sin
-decisiones, comparado con Chrome sin cabeza: el estado depende solo del nombre, del contexto seguro, de si es un marco y de si el origen es opaco,
-así que no distingue orígenes ni incógnito. Los nombres desconocidos rechazan con `TypeError`. Pendiente: leer la decisión
-que guarda el navegador cuando alguna API pida estos permisos (hoy solo se pide Storage Access); en los marcos, el atributo
-`allow` y si son del mismo origen que la ventana superior (hoy se contesta como en uno de otro origen sin `allow`); y los
-workers.
+decisiones, comparado con Chrome sin cabeza: el estado depende del nombre, del contexto seguro, de si es un marco y de si
+el origen es opaco, salvo `notifications` (y `push`), que dice lo mismo que `Notification.permission`. Los nombres
+desconocidos rechazan con `TypeError`. Pendiente: el evento `change` de `PermissionStatus` (su `state` de notificaciones
+sí es el actual); en los marcos, el atributo `allow` y si son del mismo origen que la ventana superior (hoy se contesta
+como en uno de otro origen sin `allow`); y los workers.
 
 Lo que Chrome expone y una página puede leer, con sus valores y lo que revela de quien navega (el modo antihuella
 opcional, que vendrá más adelante, podrá recortarlo; por defecto se comporta como Chrome):
@@ -39,12 +39,15 @@ opcional, que vendrá más adelante, podrá recortarlo; por defecto se comporta 
 - `performance.memory` (`MemoryInfo`, sin global, como Chrome): el heap de JS de la página redondeado a los 100 cubos
   de Blink (de 10 MB a 4 GB), con el límite fijo de V8 en 64 bits (3 760 000 000 tras redondear) y la lectura guardada
   20 minutos por hilo. Revela poco: un tamaño grueso del heap de la propia página, nada del equipo ni de otras pestañas.
-- `Notification`: `permission` es `"default"` (`"denied"` sin contexto seguro o en un marco, sin preguntar);
-  `requestPermission()` pregunta en la propia pestaña, con la interfaz del navegador y nunca con un diálogo del
-  sistema, una sola vez aunque se llame muchas, y la respuesta se recuerda para el origen (no en incógnito). Revela la
+- `Notification`: `permission` refleja desde el primer script la decisión guardada para el origen (`"default"` si no la
+  hay; `"denied"` sin contexto seguro, en un marco o con origen opaco, sin preguntar). `requestPermission()` pregunta en
+  la propia pestaña, con la interfaz del navegador y nunca con un diálogo del sistema, una sola vez aunque se llame
+  muchas, y la respuesta se recuerda para el origen. Incógnito, como Chrome: no hereda lo concedido y sí lo bloqueado;
+  las notificaciones se deniegan sin preguntar tras 1 o 2 segundos con la pestaña a la vista, y lo decidido allí se
+  olvida al cerrar su última ventana. Una pestaña muestra sus preguntas de una en una (hasta cuatro esperando). Revela la
   decisión del usuario para ese origen, como en Chrome. `new Notification()` valida como Chrome y lanza `error`: aún no
-  se muestran notificaciones. Pendiente: que `permission` refleje al cargar la decisión ya guardada (hoy da
-  `"default"` y `requestPermission()` la devuelve sin preguntar).
+  se muestran notificaciones. Pendiente: que un documento ya cargado note lo decidido después en otra pestaña o al
+  restablecer los permisos (hasta recargarlo).
 - `chrome.loadTimes()`, `chrome.csi()` y `chrome.app` (solo con `window.chrome`): formas y valores fijos de Chrome
   (`navigationType` `"Other"`, `tran` 15, `connectionInfo` `"http/1.1"`, `app` no instalada); los instantes salen
   de la misma línea de tiempo que `performance.timing`, así que no revelan nada nuevo.

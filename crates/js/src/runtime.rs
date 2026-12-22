@@ -200,6 +200,33 @@ pub(crate) const F_RESUMED: u8 = 2;
 pub(crate) const F_REALM: u8 = 4;
 pub(crate) const NO_DST: u32 = u32::MAX;
 
+/// Unidades de un nombre que un mensaje de error muestra enteras. V8 escribe enteras las cadenas
+/// (medido en Chrome 159 hasta 16 M), pero una clave de cientos de MB se copiaria entera en cada
+/// error: las mas largas se abrevian como V8 abrevia las descripciones de simbolo.
+const ERR_KEY_MAX: usize = 1024;
+/// V8 (medido en Chrome 159): una descripcion de simbolo de mas de 128 unidades se escribe como
+/// sus primeras 56, `...<omitted>...` y las ultimas 56.
+const ERR_SYMBOL_MAX: usize = 128;
+const ERR_CLIP_SIDE: usize = 56;
+/// V8 (medido en Chrome 159): un BigInt de mas de 100 palabras de 64 bits no se escribe.
+const ERR_BIGINT_BITS: usize = 100 * 64;
+const BIG_TOO_LARGE: &str = "<a very large BigInt>";
+
+/// Un nombre o texto de la pagina para un mensaje de error, acotado como una clave.
+pub(crate) fn clip_name(v: View<'_>) -> String {
+    clip(v, ERR_KEY_MAX)
+}
+
+/// `v` como texto si cabe en `max` unidades; si no, solo su principio y su final (lo demas ni se
+/// convierte).
+fn clip(v: View<'_>, max: usize) -> String {
+    let n = v.len();
+    if n <= max {
+        return v.to_utf8();
+    }
+    format!("{}...<omitted>...{}", v.slice(0, ERR_CLIP_SIDE).to_utf8(), v.slice(n - ERR_CLIP_SIDE, n).to_utf8())
+}
+
 pub(crate) enum Job {
     Reaction(Reaction, bool, Value),
     /// promesa, objeto con `then`, funcion `then`
@@ -1257,24 +1284,33 @@ impl Runtime {
     /// `name` propio de datos, si es una cadena no vacia.
     fn data_name(&mut self, f: ObjId) -> Option<String> {
         let s = self.own_data(f, atom::NAME)?.as_str()?;
-        self.heap.str_flat(s).map(|s| s.to_string()).filter(|s| !s.is_empty())
+        self.heap.str_flat(s).map(|s| clip(s.view(), ERR_KEY_MAX)).filter(|s| !s.is_empty())
     }
     /// La clave de una propiedad como la nombran los errores de V8 (`(reading 'x')`): su texto como
-    /// clave completo (como V8, sin recortar), entre comillas simples (`'0'`, `'Symbol(s)'`,
-    /// `'[object Object]'`...). No llama a codigo del script: un objeto se nombra sin convertirlo.
+    /// clave, entre comillas simples (`'0'`, `'Symbol(s)'`, `'[object Object]'`...), acotado (ver
+    /// [`ERR_KEY_MAX`]). No llama a codigo del script: un objeto se nombra sin convertirlo.
     pub(crate) fn show_key(&mut self, v: Value) -> String {
         let t: String = match v.v() {
-            V::Str(s) => self.s(s).view().to_utf8(),
+            V::Str(s) => clip(self.s(s).view(), ERR_KEY_MAX),
             V::Sym(s) => {
                 let d = self.heap.syms.items[s.0 as usize].desc;
-                let d: String = d.map(|d| self.s(d).view().to_utf8()).unwrap_or_default();
+                let d: String = d.map(|d| clip(self.s(d).view(), ERR_SYMBOL_MAX)).unwrap_or_default();
                 format!("Symbol({d})")
             }
-            V::Big(b) => self.big(b).to_string_radix(10),
+            V::Big(b) => self.show_big(b).unwrap_or_else(|| BIG_TOO_LARGE.into()),
             V::Obj(_) => "[object Object]".into(),
             _ => return format!("'{}'", self.show(v)),
         };
         format!("'{t}'")
+    }
+    /// Cifras de un BigInt para un mensaje de error; `None` si es tan grande que V8 no las escribe.
+    fn show_big(&self, b: BigId) -> Option<String> {
+        let b = self.big(b);
+        (b.bits() <= ERR_BIGINT_BITS).then(|| b.to_string_radix(10))
+    }
+    /// Un nombre de la pagina para un mensaje de error, acotado como una clave.
+    pub(crate) fn show_name(&mut self, s: StrId) -> String {
+        clip_name(self.s(s).view())
     }
     /// Descripcion corta de un valor para mensajes de error.
     pub(crate) fn show(&mut self, v: Value) -> String {
@@ -1285,16 +1321,18 @@ impl Runtime {
             V::Num(n) => numconv::num_to_string(n),
             V::Str(s) => {
                 let s = self.s(s);
-                let t: String = s.view().to_utf8().chars().take(40).collect();
+                // 40 caracteres ocupan como mucho 80 unidades: no se convierte el resto.
+                let view = s.view();
+                let t: String = view.slice(0, view.len().min(80)).to_utf8().chars().take(40).collect();
                 format!("\"{t}\"")
             }
             V::Sym(_) => "Symbol()".into(),
-            V::Big(b) => format!("{}n", self.big(b).to_string_radix(10)),
+            V::Big(b) => self.show_big(b).map_or_else(|| BIG_TOO_LARGE.into(), |t| format!("{t}n")),
             V::Obj(o) => {
                 if self.heap.obj(o).flags & oflags::CALLABLE != 0 {
                     let name = self.heap.lookup(self.heap.obj(o).shape, atom::NAME).map(|(s, _)| self.heap.obj(o).slots[s as usize]);
                     match name.and_then(|n| n.as_str()) {
-                        Some(s) if self.heap.str_len(s) > 0 => format!("function {}", self.s(s)),
+                        Some(s) if self.heap.str_len(s) > 0 => format!("function {}", self.show_name(s)),
                         _ => "function".into(),
                     }
                 } else if matches!(self.heap.obj(o).kind, Kind::Array(_)) {

@@ -7,8 +7,8 @@
 //! no este disponible; 40 s como mucho por defecto), `esperar_video_gpu <n> [s]` (a que haya `n`
 //! videos decodificandose en el proceso de GPU), `esperar_video_compuesto [s]` (a que la ventana
 //! presente por GPU un fotograma de video compuesto debajo de la pagina), `esperar_video_perdido [s]`
-//! (a que algun video deje la GPU por la ultima `gpu_matar`), `esperar_permiso [s]` (a que la pestana pregunte un
-//! permiso; se contesta con `orden permitir|bloquear`), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
+//! (a que algun video deje la GPU por la ultima `gpu_matar`), `esperar_permiso [s] [n]` (a que la pestana pregunte un
+//! permiso, o a que tenga `n` preguntas entre la visible y la cola; se contesta con `orden permitir|bloquear`), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
 //! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
 //! `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
 //! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
@@ -107,8 +107,8 @@ pub struct Runner {
     wait_prompt: Option<Instant>,
     /// Archivo donde cada dialogo de salida anota el titulo de su pestana (`anotar_salidas`).
     leave_log: Option<PathBuf>,
-    /// `esperar_permiso`: hasta que la pestana pregunte un permiso, o el tope.
-    wait_permission: Option<Instant>,
+    /// `esperar_permiso`: hasta que la pestana tenga estas preguntas de permiso, o el tope.
+    wait_permission: Option<(usize, Instant)>,
     /// Mayor hueco entre dos pasos (la interfaz bloqueada), desde la ultima orden `gpu`.
     last_step: Option<Instant>,
     max_gap: Duration,
@@ -390,9 +390,9 @@ impl Runner {
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
         }
-        if let Some(limit) = self.wait_permission {
+        if let Some((n, limit)) = self.wait_permission {
             let w = self.window.min(app.windows.len().saturating_sub(1));
-            let asked = app.windows.get(w).is_some_and(|x| x.tab().permission.is_some());
+            let asked = app.windows.get(w).is_some_and(|x| usize::from(x.tab().permission.is_some()) + x.tab().permission_queue.len() >= n);
             if !asked && now < limit {
                 return false;
             }
@@ -567,9 +567,11 @@ impl Runner {
                     return false;
                 }
                 "esperar_permiso" => {
-                    // `esperar_permiso [segundos]`: hasta que la pestana muestre una pregunta de permiso.
+                    // `esperar_permiso [segundos] [n]`: hasta que la pestana muestre una pregunta de permiso
+                    // (y, con `n`, haya `n` entre ella y las que esperan turno).
                     let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(30).clamp(1, 600);
-                    self.wait_permission = Some(now + Duration::from_secs(secs));
+                    let n = args.get(1).and_then(|a| a.parse::<usize>().ok()).unwrap_or(1);
+                    self.wait_permission = Some((n, now + Duration::from_secs(secs)));
                     return false;
                 }
                 "ventana" => self.window = num(0) as usize,

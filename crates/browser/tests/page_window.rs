@@ -119,3 +119,137 @@ document.title = 'listo ' + (outerHeight - innerHeight > 40) + ' ' + Notificatio
     // misma que se ve despues.
     assert_eq!(titles, ["listo true default", "igual true", "respuesta granted granted", "recordado granted"].map(String::from).to_vec(), "registro: {log}");
 }
+
+/// Ejecuta el navegador con `script` y un perfil propio; devuelve los titulos anotados en
+/// `titulos.txt` y el registro del guion.
+fn run(tag: &str, script: &str) -> (Vec<String>, String) {
+    let dir = std::env::temp_dir().join(format!("rsmium-permisos-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("guion.txt"), script).unwrap();
+    let opts = Options {
+        profile_dir: Some(dir.join("perfil")),
+        custom_profile: true,
+        test_script: Some(dir.join("guion.txt")),
+        window_size: Some((900, 600)),
+        child_launch: Some(ChildLaunch { renderer: args("engine_child_entry"), media: args("media_child_entry"), gpu: args("gpu_child_entry") }),
+        no_gpu: true,
+        urls: vec!["rsm://ajustes/".into()],
+        ..Options::default()
+    };
+    assert_eq!(rsmium::app::run(opts, std::time::Instant::now()), 0);
+    let titles = std::fs::read_to_string(dir.join("titulos.txt")).unwrap_or_default().lines().map(str::to_string).collect();
+    let log = std::fs::read_to_string(dir.join("prueba.log")).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&dir);
+    (titles, log)
+}
+
+/// Titulo `listo<ruta> <Notification.permission> <permissions.query>` al cargar; `pedir()` deja
+/// `respuesta <valor> <Notification.permission> <permissions.query>`.
+const ASKING: &str = r#"<!doctype html><title>cargando</title><body><script>
+const state = async () => (await navigator.permissions.query({name: 'notifications'})).state;
+state().then(s => document.title = 'listo' + location.pathname + ' ' + Notification.permission + ' ' + s);
+window.pedir = () => Notification.requestPermission().then(async v => document.title = 'respuesta ' + v + ' ' + Notification.permission + ' ' + await state());
+</script>"#;
+
+/// Como Chrome: lo decidido en el perfil normal se ve desde el primer script; en incognito lo
+/// concedido no vale (y la peticion se deniega sola, sin preguntar), lo bloqueado si, y lo de
+/// incognito se olvida al cerrar su ultima ventana.
+#[test]
+fn incognito_does_not_inherit_granted_notifications() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (a, b) = (server(ASKING.to_string()), server(ASKING.to_string()));
+    let go = |port: u16, path: u32| format!("navegar http://127.0.0.1:{port}/{path}\nesperar_carga\nesperar_titulo listo/{path} 120\ntitulo titulos.txt\n");
+    let ask = "js pedir()\nesperar_titulo respuesta 120\ntitulo titulos.txt\n";
+    let answer = |how: &str| format!("js pedir()\nesperar_permiso 120\norden {how}\nesperar_titulo respuesta 120\ntitulo titulos.txt\n");
+    let script = [
+        go(a, 1),
+        answer("permitir"),
+        go(b, 2),
+        answer("bloquear"),
+        go(a, 3),
+        "tecla ctrl+shift+n\nventana 1\n".into(),
+        go(a, 4),
+        ask.into(),
+        go(a, 5),
+        go(b, 6),
+        "cerrar_ventana\nventana 0\n".into(),
+        go(a, 7),
+        "tecla ctrl+shift+n\nventana 1\n".into(),
+        go(a, 8),
+        "salir\n".into(),
+    ]
+    .concat();
+    let (titles, log) = run("incognito", &script);
+    let want = [
+        "listo/1 default prompt",
+        "respuesta granted granted granted",
+        "listo/2 default prompt",
+        "respuesta denied denied denied",
+        "listo/3 granted granted",
+        "listo/4 default prompt",
+        "respuesta denied denied denied",
+        "listo/5 denied denied",
+        "listo/6 denied denied",
+        "listo/7 granted granted",
+        "listo/8 default prompt",
+    ];
+    assert_eq!(titles, want.map(String::from).to_vec(), "registro: {log}");
+}
+
+/// Irse de la pagina con una pregunta abierta: su documento no va a la cache de ida y vuelta con
+/// la promesa sin contestar, y al volver se puede pedir de nuevo.
+#[test]
+fn a_document_left_with_an_open_prompt_does_not_wait_forever() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server(ASKING.to_string());
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/1\nesperar_carga\nesperar_titulo listo/1 120\n\
+         js pedir()\nesperar_permiso 120\n\
+         navegar http://127.0.0.1:{port}/2\nesperar_carga\nesperar_titulo listo/2 120\n\
+         orden volver\nesperar_carga\nesperar_titulo listo/1 120\n\
+         js pedir()\nesperar_permiso 120\norden permitir\nesperar_titulo respuesta 120\ntitulo titulos.txt\nsalir\n"
+    );
+    let (titles, log) = run("volver", &script);
+    assert_eq!(titles, ["respuesta granted granted granted"].map(String::from).to_vec(), "registro: {log}");
+    assert!(!log.contains("no llego"), "{log}");
+}
+
+/// Dos preguntas distintas en la misma pestana (acceso al almacenamiento de un marco y
+/// notificaciones de la pagina): la segunda no pisa a la primera, salen una tras otra y cada una
+/// recibe su respuesta.
+#[test]
+fn a_second_prompt_waits_for_the_first() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    // La misma pagina hace de principal (127.0.0.1) y de marco de otro sitio (localhost).
+    let page = r#"<!doctype html><title>cargando</title><style>body{margin:0}iframe,button{display:block;border:0;width:100%;height:100vh}</style><body><script>
+if (location.hostname === 'localhost') {
+  const b = document.body.appendChild(document.createElement('button'));
+  b.textContent = 'pedir';
+  b.onclick = () => document.requestStorageAccess().then(() => parent.postMessage('si', '*'), () => parent.postMessage('no', '*'));
+  onload = () => parent.postMessage('marco', '*');
+} else {
+  let saa, notif;
+  const show = () => { if (saa && notif) document.title = 'fin ' + saa + ' ' + notif; };
+  onmessage = e => { if (e.data === 'marco') document.title = 'listo'; else { saa = e.data; show(); } };
+  window.pedir = () => Notification.requestPermission().then(v => { notif = v; show(); });
+  const f = document.body.appendChild(document.createElement('iframe'));
+  f.src = 'http://localhost:' + location.port + '/marco';
+}
+</script>"#;
+    let port = server(page.to_string());
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo listo 120\n\
+         clic 450 400\nesperar_permiso 120\njs pedir()\nesperar_permiso 120 2\n\
+         orden permitir\nesperar_permiso 120\norden bloquear\nesperar_titulo fin 120\ntitulo titulos.txt\nsalir\n"
+    );
+    let (titles, log) = run("cola", &script);
+    assert_eq!(titles, ["fin si denied"].map(String::from).to_vec(), "registro: {log}");
+    assert!(!log.contains("no llego"), "{log}");
+}

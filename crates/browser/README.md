@@ -26,4 +26,4 @@ IndexedDB, media), `renderer` (renderer process), `media` (media process), `prof
 
 ## Key files
 the broker in `rsm-host` (`crates/host`), `src/renderer/`,
-`src/app/mod.rs`, `src/app/window.rs`, `src/commands.rs` (menus and shortcuts), `src/omnibox.rs`, `src/profile.rs`.
+`src/app/mod.rs`, `src/app/window.rs`, `src/app/permissions.rs` (site permissions per profile and the prompt queue), `src/commands.rs` (menus and shortcuts), `src/omnibox.rs`, `src/profile.rs`.

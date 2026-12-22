@@ -503,6 +503,8 @@ pub(crate) struct PageState {
     pub(crate) storage_access: Option<DocumentId>,
     /// Pregunta al usuario pendiente de `requestStorageAccess`: (peticion, documento).
     pub(crate) saa_prompt: Option<(RequestId, DocumentId)>,
+    /// Lo decidido sobre las notificaciones del origen del documento que esta por cargarse.
+    notification_permission: Option<bool>,
     console: VecDeque<String>,
     /// Lugar de la pagina en el arbol de marcos de su pestana.
     pub(crate) tree: frames::Node,
@@ -814,6 +816,7 @@ impl Processes {
                 dialog_open: false,
                 storage_access: None,
                 saa_prompt: None,
+                notification_permission: None,
                 console: VecDeque::new(),
                 tree: frames::Node::default(),
                 retired: None,
@@ -1058,6 +1061,14 @@ impl Processes {
         }
     }
 
+    /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento que se va a
+    /// cargar en `page` (`Notification.permission`). Solo vale para el siguiente `load_document`.
+    pub fn set_notification_permission(&mut self, page: PageId, decided: Option<bool>) {
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.notification_permission = decided;
+        }
+    }
+
     /// Empieza un documento: fija lo que el navegador sabe de el y cancela lo anterior.
     pub fn load_document(&mut self, page: PageId, head: &rsm_net::ResponseHead, referrer: String, history_length: u32) -> Option<DocumentId> {
         let pdf = broker::is_pdf_mime(head.headers.get("content-type").unwrap_or(""));
@@ -1085,6 +1096,7 @@ impl Processes {
         p.doc = doc;
         p.dialog_open = false;
         p.pending_edit = None;
+        let decided = p.notification_permission.take();
         let url = head.url.clone();
         let origin = if pdf { Origin::new_opaque() } else { url.origin() };
         let secure = url.origin().is_potentially_trustworthy();
@@ -1100,6 +1112,9 @@ impl Processes {
             cookies.clear();
             local.clear();
             visited.clear();
+        }
+        if !pdf && let ToRenderer::ScriptContext { notifications, .. } = &mut context {
+            *notifications = decided;
         }
         let _ = self.send_page(page, context);
         self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure }).then_some(doc)

@@ -70,6 +70,8 @@ pub struct Shared {
     pub permissions: RefCell<Vec<(Permission, u32)>>,
     /// Respuesta inmediata a `request_permission`; `None`, la respuesta llega despues.
     pub permission_answer: Cell<Option<bool>>,
+    /// Lo que el usuario ya habia decidido (`permission_state`).
+    pub permission_saved: Cell<Option<bool>>,
 }
 
 pub struct TestHost(pub Rc<Shared>);
@@ -269,6 +271,9 @@ impl Host for TestHost {
     }
     fn cookie_get(&mut self) -> String {
         self.0.cookies.borrow().iter().map(|c| c.split(';').next().unwrap_or("").trim().to_string()).collect::<Vec<_>>().join("; ")
+    }
+    fn permission_state(&mut self, _what: Permission) -> Option<bool> {
+        self.0.permission_saved.get()
     }
     fn request_permission(&mut self, what: Permission, id: u32) -> Option<bool> {
         self.0.permissions.borrow_mut().push((what, id));

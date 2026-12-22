@@ -696,3 +696,49 @@ p cerrado
 c cerrado"#
     );
 }
+
+/// Los mensajes de error no convierten enteros los textos enormes de la pagina. Los nombres se
+/// muestran enteros hasta 1024 unidades (V8 no recorta las cadenas); los simbolos y los BigInt,
+/// como Chrome 159.
+#[test]
+fn errores_con_textos_enormes_acotados() {
+    let read = |key: &str| format!("try {{ null[{key}] }} catch (e) {{ e.message }}");
+    let want = |key: &str| format!("Cannot read properties of null (reading '{key}')");
+    let cut = |c: char| format!("{0}...<omitted>...{0}", c.to_string().repeat(56));
+    let cases = [
+        (read("'k'.repeat(1024)"), want(&"k".repeat(1024))),
+        (read("'k'.repeat(1025)"), want(&cut('k'))),
+        (read("'k'.repeat(1 << 20)"), want(&cut('k'))),
+        (read("Symbol('s'.repeat(128))"), want(&format!("Symbol({})", "s".repeat(128)))),
+        (read("Symbol('s'.repeat(129))"), want(&format!("Symbol({})", cut('s')))),
+        ("try { null[1n << 6399n] } catch (e) { e.message.includes('very large') }".into(), "false".into()),
+        (read("(1n << 6400n)"), want("<a very large BigInt>")),
+        (
+            "var k = 'p'.repeat(1 << 20); try { undefined[k] = 1 } catch (e) { e.message }".into(),
+            format!("Cannot set properties of undefined (setting '{}')", cut('p')),
+        ),
+        ("try { new ((1n << 6400n)) } catch (e) { e.message }".into(), "<a very large BigInt> is not a constructor".into()),
+        (
+            "try { Object.create('o'.repeat(100)) } catch (e) { e.message }".into(),
+            format!("Object prototype may only be an Object or null: \"{}\"", "o".repeat(40)),
+        ),
+        (
+            "var f = () => 0; Object.defineProperty(f, 'name', { value: 'n'.repeat(5000) }); try { new f() } catch (e) { e.message }".into(),
+            format!("function {} is not a constructor", cut('n')),
+        ),
+        ("try { new RegExp('('.repeat(5000)) } catch (e) { e.message.length < 300 && e.message.includes('...<omitted>...') }".into(), "true".into()),
+        (
+            "try { new Intl.Locale('!'.repeat(100000)) } catch (e) { e.message.length }".into(),
+            format!("{}", "Incorrect locale information provided: ".len() + 64),
+        ),
+        (
+            "try { new Intl.Collator('en', { usage: 'u'.repeat(100000) }) } catch (e) { e.message.length }".into(),
+            format!("{}", "Value  out of range for Intl option usage".len() + 64),
+        ),
+    ];
+    for (src, want) in &cases {
+        let mut rt = common::runtime();
+        let got = common::ev_in(&mut rt, src);
+        assert_eq!(&got, want, "{src}");
+    }
+}

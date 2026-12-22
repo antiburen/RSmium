@@ -101,6 +101,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             referrer: "https://example.org/".into(),
             history_length: 3,
             time_origin_ms: 1_700_000_000_000,
+            notifications: Some(true),
         },
         ToRenderer::FrameContext {
             page: 4,

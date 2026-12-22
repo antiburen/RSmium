@@ -9,6 +9,7 @@ pub mod nav;
 pub use crate::omnibox;
 mod pages;
 mod paint;
+pub(crate) mod permissions;
 pub mod tab;
 pub mod window;
 
@@ -224,6 +225,9 @@ pub struct Shared {
     pub auto_downloads: [Vec<String>; 2],
     /// Gesto de la proxima navegacion de una pagina, ya gastado o no (ver `PageEvent::Navigate`).
     next_nav_gesture: Option<bool>,
+    /// Decisiones de permisos tomadas en incognito (solo `permissions`): en memoria hasta que se
+    /// cierra la ultima ventana de incognito.
+    pub(crate) incog_permissions: profile::Settings,
 }
 
 impl Shared {
@@ -439,6 +443,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         downloads: Vec::new(),
         auto_downloads: [Vec::new(), Vec::new()],
         next_nav_gesture: None,
+        incog_permissions: profile::Settings::default(),
         closed: Vec::new(),
         next_id: 0,
         scale_override: opts.scale,
@@ -662,6 +667,7 @@ impl App {
     fn tick(&mut self, el: &EventLoop) {
         self.pump(el);
         self.s.autofill.tick(self.s.clipboard);
+        self.tick_permissions();
         let loading = self.windows.iter().any(|w| w.tabs.iter().any(|t| t.loading));
         if loading && self.fast_timer.is_none() {
             self.fast_timer = el.set_timer(Duration::from_millis(60)).ok();
@@ -879,6 +885,7 @@ impl App {
             self.s.downloads.retain(|d| !d.incognito);
             self.waiting.forget(true);
             self.s.closed.retain(|c| !c.incognito);
+            self.s.incog_permissions = Default::default();
             // Su proceso de GPU tambien: la proxima sesion de incognito empieza con uno nuevo.
             self.s.procs.gpu_incognito.shutdown();
         }
@@ -1016,6 +1023,7 @@ impl App {
             self.s.procs.close_page(p);
         }
         tab.view = View::Unloaded;
+        tab.drop_permissions();
         self.windows[w].redraw();
     }
 
@@ -1060,6 +1068,7 @@ impl App {
         }
         tab.commit_entry(Entry { url, title: s::internal_title(i).into(), favicon: None, post: false, doc: None }, tr, false);
         tab.view = View::Internal(i);
+        tab.drop_permissions();
         tab.security = Security::Internal;
         tab.loading = false;
         tab.scroll = 0.0;
@@ -1155,6 +1164,7 @@ impl App {
         let title = if matches!(kind, ErrorKind::Crashed(_)) { crate::strings::CRASH_TITLE.to_string() } else { String::new() };
         tab.commit_entry(Entry { url, title, favicon: None, post: false, doc: None }, tr, false);
         tab.view = View::Error(kind);
+        tab.drop_permissions();
         tab.security = if dangerous { Security::Dangerous } else { Security::None };
         tab.loading = false;
         tab.nav = None;
@@ -1424,6 +1434,12 @@ impl App {
             let (tr, replace) = nav.map_or((Transition::Link, false), |n| (n.transition, n.replace));
             (referrer, tb.length_after(tr, replace))
         };
+        // Lo ya decidido sobre las notificaciones de su origen (y solo del suyo).
+        let origin = head.url.origin();
+        let kind = rsm_protocol::PermissionKind::Notifications as u32;
+        let decided =
+            (!origin.is_opaque()).then(|| permissions::saved(&self.s.profile.settings, &self.s.incog_permissions, incog, &origin.serialize(), kind)).flatten();
+        self.s.procs.set_notification_permission(page, decided);
         let Some(doc) = self.s.procs.load_document(page, &head, referrer, history_length) else {
             let _ = decide.send(Decision::Cancel);
             return;
@@ -1459,7 +1475,7 @@ impl App {
         tb.find_result = (0, 0);
         tb.hung = false;
         tb.dialog = None;
-        tb.permission = None;
+        tb.drop_permissions();
         tb.opener_popup_blocked = None;
         tb.progress = 0.3;
         if !incog && matches!(url.scheme(), "http" | "https") {
@@ -1556,9 +1572,10 @@ impl App {
             .map(|u| u.origin().serialize())
             .or_else(|| n.initiator.clone())
             .unwrap_or_else(|| head.url.origin().serialize());
-        let saved = self.s.profile.settings.permission(&origin, profile::PERMISSION_AUTO_DOWNLOADS);
-        let cancel = self.detach_nav(w, t);
         let incog = self.windows[w].incognito;
+        let kind = profile::PERMISSION_AUTO_DOWNLOADS;
+        let saved = permissions::saved(&self.s.profile.settings, &self.s.incog_permissions, incog, &origin, kind);
+        let cancel = self.detach_nav(w, t);
         let tb = &mut self.windows[w].tabs[t];
         // Con la lista llena, un origen nuevo ya no tiene descarga gratis: pregunta.
         let list = &mut self.s.auto_downloads[incog as usize];
@@ -1584,10 +1601,8 @@ impl App {
         let incog = self.windows[w].incognito;
         let t = self.windows[w].active;
         let Some(p) = self.windows[w].tabs[t].download_prompt.take() else { return };
-        if !incog {
-            self.s.profile.settings.set_permission(&p.origin, profile::PERMISSION_AUTO_DOWNLOADS, Some(allow));
-            self.s.profile.dirty_settings = true;
-        }
+        let (normal, private) = (&mut self.s.profile.settings, &mut self.s.incog_permissions);
+        self.s.profile.dirty_settings |= permissions::remember(normal, private, incog, &p.origin, profile::PERMISSION_AUTO_DOWNLOADS, allow);
         if allow {
             let tab::DownloadPrompt { head, decide, cancel, idempotent, .. } = p;
             self.start_download(w, t, Held { head, decide, cancel, idempotent }, None);
@@ -1746,7 +1761,14 @@ impl App {
         if let PageEvent::Frozen { ok, .. } = e {
             return self.on_frozen(page, ok);
         }
-        let Some((w, t)) = self.find_page(page) else { return };
+        let Some((w, t)) = self.find_page(page) else {
+            // Una pregunta de una pagina que ya no esta a la vista (quiza en la cache de ida y
+            // vuelta) se contesta, para que no espere para siempre.
+            if let PageEvent::Permission { request, .. } = e {
+                self.s.procs.permission_reply(page, request, false);
+            }
+            return;
+        };
         // Lo que la pagina pide para la pestana entera pasa antes por `beforeunload`.
         let leaves = match &e {
             PageEvent::Navigate { nav, .. } => nav.disposition == rsm_protocol::Disposition::CurrentTab,
@@ -1945,24 +1967,14 @@ impl App {
                     self.windows[w].redraw();
                 }
             }
-            PageEvent::Permission { request, kind, origin, .. } => {
-                let saved = self.s.profile.settings.permission(&origin.serialize(), kind as u32);
-                match saved {
-                    Some(g) => self.s.procs.permission_reply(page, request, g),
-                    None => {
-                        self.windows[w].tabs[t].permission = Some(tab::PermissionPrompt { page, request, kind, origin });
-                        self.windows[w].redraw();
-                    }
-                }
-            }
+            PageEvent::Permission { request, kind, origin, .. } => self.permission_request(w, t, tab::PermissionPrompt { page, request, kind, origin }),
             PageEvent::StorageAccess { frame, request, origin, .. } => {
-                // Una pregunta a la vez por pestana: la que llega con otra abierta se deniega.
-                let tb = &mut self.windows[w].tabs[t];
-                if tb.permission.is_some() || tb.dialog.is_some() {
+                // Con un dialogo de la pagina abierto se deniega.
+                if self.windows[w].tabs[t].dialog.is_some() {
                     self.s.procs.storage_access_reply(frame, request, None);
                 } else {
-                    tb.permission = Some(tab::PermissionPrompt { page: frame, request, kind: rsm_protocol::PermissionKind::StorageAccess, origin });
-                    self.windows[w].redraw();
+                    let kind = rsm_protocol::PermissionKind::StorageAccess;
+                    self.permission_request(w, t, tab::PermissionPrompt { page: frame, request, kind, origin });
                 }
             }
             PageEvent::Clipboard { text, .. } => {
@@ -2003,6 +2015,7 @@ impl App {
                 tb.loading = false;
                 tb.hung = false;
                 tb.dialog = None;
+                tb.drop_permissions();
                 tb.nav = None;
                 tb.view = View::Error(ErrorKind::Crashed(reason));
                 self.windows[w].redraw();
@@ -2313,26 +2326,7 @@ impl App {
             Cmd::PermissionReply(g) if self.windows[w].tab().permission.is_none() && self.windows[w].tab().download_prompt.is_some() => {
                 self.download_prompt_reply(w, g)
             }
-            Cmd::PermissionReply(g) if self.windows[w].tab().permission.as_ref().is_some_and(|p| p.kind == rsm_protocol::PermissionKind::StorageAccess) => {
-                if let Some(pp) = self.windows[w].tab_mut().permission.take()
-                    && let Some((embedded, top)) = self.s.procs.storage_access_reply(pp.page, pp.request, Some(g))
-                    && !incog
-                {
-                    crate::host::storage_access::remember_access(&mut self.s.profile.settings.permissions, &embedded, &top, Some(g));
-                    self.s.profile.dirty_settings = true;
-                }
-                self.windows[w].redraw();
-            }
-            Cmd::PermissionReply(g) => {
-                if let Some(pp) = self.windows[w].tab_mut().permission.take() {
-                    self.s.procs.permission_reply(pp.page, pp.request, g);
-                    if !incog {
-                        self.s.profile.settings.set_permission(&pp.origin.serialize(), pp.kind as u32, Some(g));
-                        self.s.profile.dirty_settings = true;
-                    }
-                }
-                self.windows[w].redraw();
-            }
+            Cmd::PermissionReply(g) => self.answer_permission(w, g),
             Cmd::DownloadsReply(allow) => self.download_prompt_reply(w, allow),
             Cmd::KillHung => {
                 if let Some(p) = page {
@@ -2366,15 +2360,13 @@ impl App {
                     self.s.procs.idb.clear(incog, |p, o, _| crate::idb::host_of(p) == host || crate::idb::host_of(o) == host);
                     let h = host.clone();
                     self.s.procs.cache.clear(incog, move |p, o, _| crate::idb::host_of(p) == h || crate::idb::host_of(o) == h);
-                    self.s.profile.settings.permissions.retain(|(o, _)| *o != origin);
-                    self.s.profile.dirty_settings = true;
+                    self.forget_site_permissions(incog, &origin);
                 }
             }
             Cmd::ResetPermissions => {
                 if let Some(u) = self.windows[w].tab().url() {
                     let origin = u.origin().serialize();
-                    self.s.profile.settings.permissions.retain(|(o, _)| *o != origin);
-                    self.s.profile.dirty_settings = true;
+                    self.forget_site_permissions(incog, &origin);
                 }
             }
             Cmd::ToggleSiteScripts => {
@@ -2598,6 +2590,9 @@ impl App {
             }
         }
         if flags & 16 != 0 {
+            if incognito {
+                self.s.incog_permissions = Default::default();
+            }
             // Ajustes de sitios: permisos, excepciones de cookies de terceros y decisiones de
             // acceso al almacenamiento. No guardan fechas: se borran enteros.
             ctx.client.cookies().clear_third_party_exceptions();

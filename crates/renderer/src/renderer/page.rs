@@ -148,6 +148,8 @@ struct Services {
     session: HashMap<String, (BTreeMap<String, String>, usize)>,
     origin: String,
     history_length: u32,
+    /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento.
+    notifications: Option<bool>,
     out: VecDeque<Out>,
     /// Pagina y documento en cuyo nombre se abren los contextos WebGL.
     gl: (p::PageId, p::DocumentId),
@@ -300,6 +302,12 @@ impl e::ScriptServices for Services {
         }
         self.push(Out::StorageAccess(id));
         None
+    }
+    fn permission_state(&mut self, what: e::Permission) -> Option<bool> {
+        match what {
+            e::Permission::Notifications => self.notifications,
+            _ => None,
+        }
     }
     fn request_permission(&mut self, what: e::Permission, id: u32) -> Option<bool> {
         self.push(Out::Permission(what, id));
@@ -1065,6 +1073,7 @@ impl PageEngine for Engine {
             (s.local_bytes, s.stale, s.storage_allowed, s.cookies_allowed) = (0, false, false, false);
             (s.third_party, s.access) = (cookies_blocked, false);
             s.cookies.clear();
+            s.notifications = ctx.as_ref().and_then(|c| c.notifications);
             match ctx {
                 Some(c) => {
                     self.page.set_visited_links(c.visited);

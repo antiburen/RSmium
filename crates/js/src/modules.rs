@@ -747,7 +747,7 @@ impl Runtime {
             if k == "type" { kind = Some(value) } else { unknown = Some(k) }
         }
         if let Some(k) = unknown {
-            return Err(self.type_err(&format!("Import attribute '{k}' is not supported")));
+            return Err(self.type_err(&format!("Import attribute '{}' is not supported", k.chars().take(64).collect::<String>())));
         }
         Ok((spec, kind))
     }

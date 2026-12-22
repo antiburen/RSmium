@@ -380,3 +380,44 @@ fn notificacion_nueva() {
     w.run_tasks(100);
     assert_eq!(js(&mut w, "ev.join()"), "error");
 }
+
+/// `navigator.permissions.query` de notificaciones (y de `push`) dice siempre lo mismo que
+/// `Notification.permission`: lo que el usuario ya habia decidido para el origen, lo contestado
+/// despues (tambien en un `PermissionStatus` anterior) y "denied" en un marco o sin contexto
+/// seguro, aunque haya una concesion guardada.
+#[test]
+fn notificaciones_igual_en_permissions_query() {
+    const ASK: &str = "globalThis.r = []; globalThis.st = null;
+        navigator.permissions.query({name: 'notifications'}).then(s => { st = s; r.push(s.state); });
+        navigator.permissions.query({name: 'push', userVisibleOnly: true}).then(s => r.push(s.state));";
+    const SEEN: &str = "Notification.permission + ' ' + r.join()";
+    let cases = [(None, "default prompt,prompt"), (Some(true), "granted granted,granted"), (Some(false), "denied denied,denied")];
+    for (saved, want) in cases {
+        let (mut w, s) = window();
+        s.permission_saved.set(saved);
+        js(&mut w, ASK);
+        w.run_tasks(20);
+        assert_eq!(js(&mut w, SEEN), want, "guardado: {saved:?}");
+    }
+    let frame = WindowOptions { url: "https://otro.test/fr.html".into(), frame_depth: 1, ..Default::default() };
+    let insecure = WindowOptions { url: "http://example.test/".into(), ..Default::default() };
+    for opts in [frame, insecure] {
+        let (mut w, s) = window_with("<!DOCTYPE html>", opts);
+        s.permission_saved.set(Some(true));
+        js(&mut w, ASK);
+        w.run_tasks(20);
+        assert_eq!(js(&mut w, SEEN), "denied denied,denied");
+    }
+
+    let (mut w, s) = window();
+    js(&mut w, ASK);
+    w.run_tasks(20);
+    js(&mut w, "Notification.requestPermission()");
+    let id = s.permissions.borrow()[0].1;
+    w.permission_reply(id, true);
+    w.run_tasks(20);
+    assert_eq!(js(&mut w, "Notification.permission + ' ' + st.state"), "granted granted");
+    js(&mut w, ASK);
+    w.run_tasks(20);
+    assert_eq!(js(&mut w, SEEN), "granted granted,granted");
+}

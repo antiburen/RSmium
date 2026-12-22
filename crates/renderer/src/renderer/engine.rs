@@ -57,6 +57,8 @@ pub struct ScriptContext {
     pub referrer: String,
     pub history_length: u32,
     pub time_origin_ms: i64,
+    /// Lo que el usuario ya decidio sobre las notificaciones de su origen.
+    pub notifications: Option<bool>,
 }
 
 /// Crea el motor de una pagina.
