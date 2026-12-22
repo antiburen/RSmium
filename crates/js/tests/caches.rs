@@ -261,7 +261,8 @@ fn compilacion_aplazada() {
     let e = rt.eval(&format!("{pad}function mala() {{ var a = 1; var b = 2; var c = 3; var d = 4; var e = 5; var f = 6; var g = 7; var h = 8; var i = 9; var j = 10; var k = 11; var l = 12; let a = 13; return a + b + c }}"), "e.js").unwrap_err();
     assert_eq!((e.name.as_str(), e.line), ("SyntaxError", 401));
     let e = rt.eval(&format!("{pad}function lanza() {{\n  var algo = 1; var mas = 2; var todavia = 3; var relleno_para_superar_el_umbral = 4; var otra_variable_larga = 5; var y_otra_mas = 6;\n  return algo.b.c\n}}\nlanza()"), "p.js").unwrap_err();
-    assert_eq!((e.name.as_str(), e.line, e.column), ("TypeError", 403, 16));
+    // Columna del nombre leido, como V8 (comprobado en Chrome 159).
+    assert_eq!((e.name.as_str(), e.line, e.column), ("TypeError", 403, 17));
     // `eval` directo y `with` ven las variables de las funciones contenedoras.
     let src = format!(
         "{pad}function con_eval(a) {{ var local = a + 1; var otra = 'relleno relleno relleno relleno relleno relleno relleno relleno relleno relleno relleno'; return (function () {{ return eval('local + otra.length') }})() }}\nfunction con_with(o) {{ var fuera = 2; var cadena_de_relleno = 'relleno relleno relleno relleno relleno relleno relleno relleno relleno'; with (o) {{ return (function () {{ return dentro + fuera }})() }} }}\n[con_eval(1), con_with({{ dentro: 5 }})].join()"

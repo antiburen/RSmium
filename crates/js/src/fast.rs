@@ -411,7 +411,7 @@ impl Runtime {
     #[inline(never)]
     pub(crate) fn get_index_v(&mut self, b: Value, kv: Value) -> Res<Value> {
         if b.is_nullish() {
-            let (bs, ks) = (self.show(b), self.show(kv));
+            let (bs, ks) = (self.show(b), self.show_key(kv));
             return Err(self.type_err(&format!("Cannot read properties of {bs} (reading {ks})")));
         }
         let key = self.to_key(kv)?;
@@ -427,7 +427,7 @@ impl Runtime {
     #[inline(never)]
     pub(crate) fn set_index_v(&mut self, b: Value, kv: Value, v: Value, strict: bool) -> Res<()> {
         if b.is_nullish() {
-            let (bs, ks) = (self.show(b), self.show(kv));
+            let (bs, ks) = (self.show(b), self.show_key(kv));
             return Err(self.type_err(&format!("Cannot set properties of {bs} (setting {ks})")));
         }
         let key = self.to_key(kv)?;

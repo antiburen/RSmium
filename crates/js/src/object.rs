@@ -192,7 +192,7 @@ impl Runtime {
             }
             V::Undef | V::Null | V::Empty | V::Cell(_) => {
                 let k = self.key_value(key);
-                let ks = self.show(k);
+                let ks = self.show_key(k);
                 let b = self.show(base);
                 Err(self.type_err(&format!("Cannot read properties of {b} (reading {ks})")))
             }
@@ -516,7 +516,7 @@ impl Runtime {
             V::Obj(o) => self.set(o, key, v, base)?,
             V::Undef | V::Null | V::Empty | V::Cell(_) => {
                 let k = self.key_value(key);
-                let ks = self.show(k);
+                let ks = self.show_key(k);
                 let b = self.show(base);
                 return Err(self.type_err(&format!("Cannot set properties of {b} (setting {ks})")));
             }

@@ -160,6 +160,32 @@ fn interrupcion() {
 }
 
 #[test]
+fn presupuesto_con_recolecciones_lentas() {
+    // Con estres cada punto seguro recolecta, y un montón grande vivo hace lenta cada
+    // recoleccion: el presupuesto se mira tras cada una, no solo cada tantos pasos.
+    let mut rt = Runtime::new(Limits { heap_bytes: 256 << 20, ..Limits::default() });
+    rt.eval("var grande = new Array(4e6).fill(0)", "a.js").unwrap();
+    rt.set_gc_stress(true);
+    rt.set_time_budget(Some(Duration::from_millis(50)));
+    let t = Instant::now();
+    let e = rt.eval("for (;;) { [].concat([1]) }", "b.js").unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Timeout);
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+}
+
+#[test]
+fn presupuesto_en_array_from_async() {
+    // Cada elemento es una microtarea nativa: el presupuesto se mira tambien ahi.
+    let mut rt = runtime();
+    rt.set_time_budget(Some(Duration::from_millis(50)));
+    rt.eval("Array.fromAsync({ length: 1e8 })", "a.js").unwrap();
+    let t = Instant::now();
+    let e = rt.run_microtasks().unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Timeout);
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+}
+
+#[test]
 fn interrupcion_desde_otro_hilo() {
     let mut rt = Runtime::new(Limits::default());
     let h = rt.interrupt_handle();

@@ -54,6 +54,23 @@ fn aggregate_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
     Ok(Value::obj(o))
 }
 
+/// `Error.captureStackTrace(objeto, funcion?)` de V8: pone en `objeto.stack` la traza actual,
+/// sin las lineas desde la llamada mas reciente a `funcion` hacia arriba si se da.
+fn capture_stack_trace(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let Some(o) = rt.arg(&a, 0).as_obj() else { return Err(rt.type_err("invalid_argument")) };
+    let f = rt.arg(&a, 1).as_obj();
+    // Con `fn`, se quitan las lineas hasta la suya incluida; si no esta en la pila, todas (V8).
+    let skip = match f {
+        Some(f) => rt.frames.iter().rev().position(|fr| fr.func == f).map_or(usize::MAX, |i| i + 1),
+        None => 0,
+    };
+    let s = rt.stack_text(o, skip);
+    if !rt.define(o, atom::STACK, Desc::data(s, A_WC))? {
+        return Err(rt.type_err("Cannot define property stack, object is not extensible"));
+    }
+    Ok(Value::UNDEFINED)
+}
+
 fn error_to_string(rt: &mut Runtime, a: Args) -> Res<Value> {
     let o = rt.this_obj(&a, "Error.prototype.toString")?;
     let name = rt.get_o(o, atom::NAME)?;
@@ -83,7 +100,14 @@ pub(super) fn init(rt: &mut Runtime) {
         rt.def(proto, atom::NAME, n, A_WC);
         rt.def(proto, atom::MESSAGE, Value::str(sk(atom::EMPTY)), A_WC);
         match base_ctor {
-            None => base_ctor = Some(c),
+            None => {
+                base_ctor = Some(c);
+                rt.protos[P::ErrorCtor as usize] = c;
+                // V8: cuantas lineas lleva `stack`.
+                let k = rt.key("stackTraceLimit");
+                rt.def(c, k, Value::int(10), A_WEC);
+                rt.method(c, "captureStackTrace", 2, capture_stack_trace);
+            }
             Some(b) => {
                 rt.heap.obj_mut(proto).proto = (Value::obj(base)).into();
                 rt.heap.obj_mut(c).proto = (Value::obj(b)).into();

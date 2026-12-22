@@ -983,7 +983,7 @@ impl Runtime {
                         sync!();
                         let x = reg!(a);
                         if reg!(o).is_nullish() {
-                            let (bs, ks) = (self.show(reg!(o)), self.show(x));
+                            let (bs, ks) = (self.show(reg!(o)), self.show_key(x));
                             throw!(self.type_err(&format!("Cannot read properties of {bs} (reading {ks})")));
                         }
                         if x.is_number() || x.is_string() || x.is_symbol() {
