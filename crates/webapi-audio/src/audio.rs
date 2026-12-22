@@ -190,7 +190,7 @@ impl State {
         // Cada grafo lleva su cuenta al dia: esto cuesta lo que hayan cambiado.
         let graphs: usize = self.ctxs.values_mut().chain(self.closed.iter_mut().map(|(_, c)| c)).map(|c| c.graph.native_bytes()).sum();
         graphs
-            + self.jobs.values().map(|j| j.data.bytes()).sum::<usize>()
+            + self.jobs.values().map(|j| j.data.bytes() + j.resampler.as_ref().map_or(0, rsm_webaudio::Resampler::bytes)).sum::<usize>()
             + self.decoding.values().map(|d| d.bytes()).sum::<usize>()
             + self.ready.values().map(|d| d.bytes()).sum::<usize>()
     }
@@ -309,7 +309,7 @@ fn decode_input(bytes: &[u8]) -> Option<rsm_webaudio::AudioData> {
 /// tramas, canales], o None si el resultado no cabe.
 fn prepare(st: &RefCell<State>, id: u32, d: rsm_webaudio::AudioData, rate: f32) -> Option<[f64; 4]> {
     let resampler = (rate.is_finite() && rate > 0.0 && rate != d.sample_rate).then(|| rsm_webaudio::Resampler::new(d.sample_rate, rate, d.frames())).flatten();
-    let frames = resampler.map_or(d.frames(), |r| r.out_len());
+    let frames = resampler.as_ref().map_or(d.frames(), |r| r.out_len());
     let nch = d.channels.len();
     // La salida no pasa de lo que admite una `AudioBuffer`; la copia decodificada cuenta.
     let native = st.borrow_mut().native();
@@ -1090,7 +1090,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                     return Ok(Value::NULL);
                 }
                 // Tramas de este paso: acotadas por el trabajo (muestras de entrada que mira cada una).
-                let taps = job.resampler.map_or(1, |r| r.taps());
+                let taps = job.resampler.as_ref().map_or(1, |r| r.taps());
                 let n = (DECODE_STEP_WORK / (taps * outs.len()).max(1)).max(1).min(job.frames - job.pos);
                 let mut tmp = vec![0.0f32; n];
                 for (o, ch) in outs.iter().zip(&job.data.channels) {

@@ -149,8 +149,8 @@
   recorridos al buscar la siguiente; en Vorbis, una por muestra de cada canal del bloque y por paso
   de acoplamiento con canales en uso, una por palabra de codigo leida (las largas se buscan por
   biseccion), una por cada cuatro valores de residuo de cada particion leida, dos por linea y una
-  por cada ocho coeficientes en el suelo 0, y una por cada 16 bytes de configuracion al crearla) y remuestrea por pasos de 2^20 muestras de entrada
-  (con el nucleo en tabla), cada uno en su tarea. El audio comprimido va directamente a los bytes de
+  por cada ocho coeficientes en el suelo 0, y una por cada 16 bytes de configuracion al crearla) y remuestrea por pasos de 2^20 productos
+  (ver el remuestreo, abajo), cada uno en su tarea. El audio comprimido va directamente a los bytes de
   los canales de la `AudioBuffer`, reservados de una vez con la longitud que diga el archivo
   (`STREAMINFO` de FLAC, la duracion de WebM, la ultima posicion de granulo de Ogg, LAME o Xing, o
   en un MP3 sin ellos la primera trama por el numero de tramas que caben), como mucho 256 tramas
@@ -162,9 +162,29 @@
   resultado bit a bit. Lo mas que ocupa es la salida (tres minutos de estereo: 61 MB, como la
   `AudioBuffer`; Chrome, unos 130). Al acabar, los canales pasan a JS uno a uno (hoy con una copia
   de cada uno: hasta un canal de mas). Pendiente: calcular fuera del hilo de la pagina (con el
-  anillo del mezclador); el WAV sigue con su copia decodificada y la de la `AudioBuffer`; el
-  remuestreo cuesta unas diez veces la decodificacion (3,4 s de CPU para tres minutos de 44,1 a
-  48 kHz).
+  anillo del mezclador); el WAV sigue con su copia decodificada y la de la `AudioBuffer`.
+- Remuestreo (`decodeAudioData`, y respuestas de `ConvolverNode` a otra frecuencia): sinc
+  enventanado (Blackman) de 15 muestras de semiancho en la senal mas lenta, con el corte a 0,9 de
+  Nyquist, como el de Chrome; nucleos por fase en `f32` y productos en `f32` en un orden fijo
+  (determinista). Con una relacion racional de denominador pequeno (44,1 a 48 kHz son 160/147),
+  un nucleo exacto por fase; con otra, 64 a 1024 fases por muestra e interpolacion lineal entre
+  las dos mas cercanas. La longitud es la de Chrome, `floor(len / (from / to))` (48 000 tramas de
+  48 a 44,1 kHz dan 44 099). Respuesta a tonos (medida en `decodeAudioData`), respecto de Nyquist de
+  la senal mas lenta:
+
+  | Frecuencia | Chrome | RSmium |
+  |---|---|---|
+  | 0,5 | 0,00 dB | 0,00 dB |
+  | 0,8 | -0,34 dB (-0,48 al bajar) | -0,44 dB |
+  | 0,9 | -6,03 dB | -6,02 dB |
+  | 0,95 | -14,1 dB (-13,3 al bajar) | -13,5 dB |
+  | 0,98 | -21,7 dB (-19,8 al bajar) | -20,3 dB |
+  | 1,02 (al bajar) | -32,5 dB | -33,4 dB |
+  | 1,05 (al bajar) | -46,7 dB | -48,4 dB |
+
+  Con una senal de prueba (tonos, un barrido y un impulso), la diferencia con Chrome es de -83 dB
+  (RMS, respecto de la senal) de 44,1 a 48 kHz y de 48 a 44,1, y de -54 dB de 22,05 a 48 kHz.
+  Tres minutos de estereo de 44,1 a 48 kHz se remuestrean en unos 0,14 s de CPU (antes, 3,4 s).
 - `ConvolverNode`: particiones crecientes (de un cuanto a 2^15 tramas), sin latencia; espectros en
   `f32`. El trabajo de cada bloque (FFT y productos) se reparte entre los cuantos de ese bloque: sin
   picos cada 2^15 tramas.

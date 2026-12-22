@@ -1,55 +1,125 @@
-//! Remuestreo con sinc enventanada (Blackman), determinista y en f64.
+//! Remuestreo con sinc enventanada (Blackman), determinista: nucleos por fase en `f32` y productos
+//! en `f32` en un orden fijo.
+//!
+//! Con una relacion racional de denominador pequeno (44,1 a 48 kHz son 160/147) cada trama de
+//! salida cae en una de `L` fases, y cada fase tiene su nucleo exacto calculado de antemano: una
+//! trama es un producto escalar. Con cualquier otra, una tabla de `P` fases por muestra de entrada
+//! y la interpolacion lineal entre las dos mas cercanas (dos productos escalares).
 
 use crate::AudioData;
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 /// Muestras de salida como maximo (todos los canales): 512 MiB en f32.
 pub const MAX_RESAMPLED_SAMPLES: usize = 1 << 27;
 
 /// Semiancho del nucleo, en muestras de la senal mas lenta.
-const HALF_WIDTH: f64 = 16.0;
+const HALF_WIDTH: f64 = 15.0;
+/// Frecuencia de corte, respecto de Nyquist de la senal mas lenta: como en Chrome, -6 dB a 0,9 y
+/// mas de 45 dB de atenuacion desde 1,05 (lo que se refleja al bajar de frecuencia).
+const CUTOFF: f64 = 0.9;
 
-/// Puntos de la tabla del nucleo en `[0, 1]` (interpolacion lineal: error relativo ~3e-7).
-const TABLE: usize = 1 << 15;
+/// Bytes de la tabla de nucleos como mucho (las fases de una relacion racional, o las de la tabla
+/// general, que se reducen para caber).
+const MAX_TABLE_BYTES: usize = 1 << 20;
+/// Fases por muestra de entrada de la tabla general, como mucho y como poco.
+const MAX_PHASES: usize = 1024;
+const MIN_PHASES: usize = 64;
 
-/// Nucleo normalizado: `sinc(pi * HALF_WIDTH * u) * blackman(u)`, `u` en `[0, 1]`. Con
-/// `u = x / half` y `cutoff * half = HALF_WIDTH`, el nucleo de cualquier relacion es `cutoff * f(u)`:
-/// una sola tabla en lugar de un seno y dos cosenos por muestra.
-fn table() -> &'static [f64] {
-    static T: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
-    T.get_or_init(|| {
-        (0..=TABLE + 1)
-            .map(|i| {
-                let u = (i as f64 / TABLE as f64).min(1.0);
-                let a = PI * HALF_WIDTH * u;
-                let s = if u == 0.0 { 1.0 } else { a.sin() / a };
-                let w = 0.42 + 0.5 * (PI * u).cos() + 0.08 * (2.0 * PI * u).cos();
-                if u >= 1.0 { 0.0 } else { s * w }
-            })
-            .collect()
-    })
-}
-
-fn kernel(t: &[f64], x: f64, cutoff: f64, half: f64) -> f64 {
+/// Nucleo en `x` muestras de entrada del centro: `c * sinc(pi * c * x) * blackman(u)`, con
+/// `c = CUTOFF * cutoff` y `u = |x| / half` (cero desde `u = 1`).
+fn kernel(x: f64, cutoff: f64, half: f64) -> f64 {
     let u = x.abs() / half;
     if u >= 1.0 {
         return 0.0;
     }
-    let p = u * TABLE as f64;
-    let i = p as usize;
-    let f = p - i as f64;
-    cutoff * (t[i] + (t[i + 1] - t[i]) * f)
+    let c = CUTOFF * cutoff;
+    let a = PI * c * x;
+    let s = if a == 0.0 { 1.0 } else { a.sin() / a };
+    let w = 0.42 + 0.5 * (PI * u).cos() + 0.08 * (2.0 * PI * u).cos();
+    c * s * w
+}
+
+/// Como calcula las trama: sus fases y los nucleos de cada una.
+#[derive(Debug)]
+enum Phases {
+    /// `t = j * m / l`: fase `j * m % l`; `l` nucleos.
+    Rational { l: u64, m: u64 },
+    /// `p` fases por muestra de entrada (`p + 1` nucleos, para interpolar entre dos).
+    Table { p: usize },
+}
+
+#[derive(Debug)]
+struct Kernels {
+    phases: Phases,
+    /// Productos por trama: de `floor(t) - reach` a `floor(t) + reach + 1`.
+    taps: usize,
+    reach: usize,
+    /// Nucleos uno tras otro, de `taps` cada uno (rellenos con ceros).
+    w: Vec<f32>,
+}
+
+/// Producto escalar en `f32`, con ocho sumas parciales en un orden fijo.
+#[inline]
+fn dot(x: &[f32], w: &[f32]) -> f32 {
+    let mut acc = [0.0f32; 8];
+    let (xc, xr) = x.as_chunks::<8>();
+    let (wc, wr) = w.as_chunks::<8>();
+    for (a, b) in xc.iter().zip(wc) {
+        for i in 0..8 {
+            acc[i] += a[i] * b[i];
+        }
+    }
+    let mut s = ((acc[0] + acc[4]) + (acc[1] + acc[5])) + ((acc[2] + acc[6]) + (acc[3] + acc[7]));
+    for (a, b) in xr.iter().zip(wr) {
+        s += a * b;
+    }
+    s
+}
+
+fn gcd(a: u64, b: u64) -> u64 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+impl Kernels {
+    fn new(from: f64, to: f64, cutoff: f64, half: f64) -> Kernels {
+        let reach = half.ceil() as usize;
+        let taps = 2 * reach + 2;
+        // Nucleo de la fase `phi` en [0, 1): el producto `i` es la muestra `floor(t) - reach + i`.
+        let push = |w: &mut Vec<f32>, phi: f64| {
+            w.extend((0..taps).map(|i| kernel(phi + reach as f64 - i as f64, cutoff, half) as f32));
+        };
+        let whole = |v: f64| v.fract() == 0.0 && v > 0.0 && v < 4.0e9;
+        if whole(from) && whole(to) {
+            let g = gcd(from as u64, to as u64);
+            let (l, m) = (to as u64 / g, from as u64 / g);
+            if (l as usize).saturating_mul(taps).saturating_mul(4) <= MAX_TABLE_BYTES {
+                let mut w = Vec::with_capacity(l as usize * taps);
+                for ph in 0..l {
+                    push(&mut w, ph as f64 / l as f64);
+                }
+                return Kernels { phases: Phases::Rational { l, m }, taps, reach, w };
+            }
+        }
+        let p = (MAX_TABLE_BYTES / (taps * 4)).saturating_sub(1).clamp(MIN_PHASES, MAX_PHASES);
+        let mut w = Vec::with_capacity((p + 1) * taps);
+        for i in 0..=p {
+            push(&mut w, i as f64 / p as f64);
+        }
+        Kernels { phases: Phases::Table { p }, taps, reach, w }
+    }
 }
 
 /// Remuestreo de una senal de `len` tramas de `from` a `to` Hz, por tramos de salida: quien llama
 /// decide cuanto calcula de una vez.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Resampler {
     ratio: f64,
-    cutoff: f64,
-    half: f64,
+    /// `from / to`: la longitud de la salida es `floor(len / inv)`, como en Chrome.
+    inv: f64,
     len: usize,
     out_len: usize,
+    k: Arc<Kernels>,
 }
 
 impl Resampler {
@@ -61,39 +131,16 @@ impl Resampler {
         }
         let ratio = to / from;
         let cutoff = ratio.min(1.0);
-        let out_len = (len as f64 * ratio).ceil();
-        let out_len = if out_len < usize::MAX as f64 { out_len as usize } else { usize::MAX };
-        Some(Resampler { ratio, cutoff, half: HALF_WIDTH / cutoff, len, out_len })
-    }
-
-    /// Tramas de salida.
-    pub fn out_len(&self) -> usize {
-        self.out_len
-    }
-
-    /// Muestras de entrada que mira cada trama de salida (el coste por trama).
-    pub fn taps(&self) -> usize {
-        (2.0 * self.half) as usize + 1
-    }
-
-    /// Calcula las tramas de salida `first..first + out.len()` del canal `ch`.
-    pub fn fill(&self, ch: &[f32], first: usize, out: &mut [f32]) {
-        let ch = &ch[..self.len.min(ch.len())];
-        let tab = table();
-        for (j, o) in (first..).zip(out.iter_mut()) {
-            let t = j as f64 / self.ratio;
-            let lo = (t - self.half).ceil().max(0.0) as usize;
-            let hi = ((t + self.half).floor() as usize).min(ch.len().saturating_sub(1));
-            let mut acc = 0.0;
-            for (k, x) in ch.iter().enumerate().take(hi + 1).skip(lo) {
-                acc += *x as f64 * kernel(tab, t - k as f64, self.cutoff, self.half);
-            }
-            *o = if acc.is_finite() { acc as f32 } else { 0.0 };
+        let half = HALF_WIDTH / cutoff;
+        // Un nucleo que no cabe en memoria (relaciones absurdas): no se remuestrea.
+        if half > 1e6 {
+            return None;
         }
+        let k = Arc::new(Kernels::new(from, to, cutoff, half));
+        let inv = from / to;
+        Some(Resampler { ratio, inv, len, out_len: out_len(len, inv), k })
     }
-}
 
-impl Resampler {
     /// Con la entrada por llegar: la longitud se da al acabar, con [`Resampler::ended`]. Mientras,
     /// [`Resampler::span`] dice que entrada necesita cada trama de salida y
     /// [`Resampler::fill_from`] la calcula desde un trozo de la entrada.
@@ -103,16 +150,56 @@ impl Resampler {
 
     /// El mismo remuestreo con la entrada ya entera, de `len` tramas.
     pub fn ended(&self, len: usize) -> Resampler {
-        let out_len = (len as f64 * self.ratio).ceil();
-        let out_len = if out_len < usize::MAX as f64 { out_len as usize } else { usize::MAX };
-        Resampler { len, out_len, ..*self }
+        Resampler { len, out_len: out_len(len, self.inv), ..self.clone() }
+    }
+
+    /// Tramas de salida.
+    pub fn out_len(&self) -> usize {
+        self.out_len
+    }
+
+    /// Muestras de entrada que mira cada trama de salida (el coste por trama).
+    pub fn taps(&self) -> usize {
+        match self.k.phases {
+            Phases::Rational { .. } => self.k.taps,
+            Phases::Table { .. } => 2 * self.k.taps,
+        }
+    }
+
+    /// Bytes de sus nucleos.
+    pub fn bytes(&self) -> usize {
+        self.k.w.capacity() * 4
+    }
+
+    /// Muestra de entrada de la trama `j` (su parte entera) y su fase.
+    #[inline]
+    fn at(&self, j: usize) -> (usize, usize, f32) {
+        match self.k.phases {
+            Phases::Rational { l, m } => {
+                let n = j as u128 * u128::from(m);
+                let l = u128::from(l);
+                ((n / l) as usize, (n % l) as usize, 0.0)
+            }
+            Phases::Table { p } => {
+                let t = j as f64 / self.ratio;
+                let q = t.floor();
+                let pos = (t - q) * p as f64;
+                let i = (pos as usize).min(p - 1);
+                (q as usize, i, (pos - i as f64) as f32)
+            }
+        }
     }
 
     /// Tramas de entrada que mira la trama de salida `j`: de la primera a la ultima, ambas
     /// incluidas (sin recortar al final de la entrada).
     pub fn span(&self, j: usize) -> (usize, usize) {
-        let t = j as f64 / self.ratio;
-        ((t - self.half).ceil().max(0.0) as usize, (t + self.half).floor() as usize)
+        let (q, _, _) = self.at(j);
+        (q.saturating_sub(self.k.reach), q + self.k.reach + 1)
+    }
+
+    /// Calcula las tramas de salida `first..first + out.len()` del canal `ch`.
+    pub fn fill(&self, ch: &[f32], first: usize, out: &mut [f32]) {
+        self.fill_from(ch, 0, first, out);
     }
 
     /// Como [`Resampler::fill`], con un trozo de la entrada que empieza en la trama `start`: el
@@ -120,20 +207,42 @@ impl Resampler {
     /// trama (o hasta el final de la entrada). Lo que no tenga cuenta como cero.
     pub fn fill_from(&self, ch: &[f32], start: usize, first: usize, out: &mut [f32]) {
         let end = self.len.min(start.saturating_add(ch.len()));
-        let tab = table();
+        let k = &*self.k;
+        let mut pad = vec![0.0f32; k.taps];
         for (j, o) in (first..).zip(out.iter_mut()) {
-            let t = j as f64 / self.ratio;
-            let lo = ((t - self.half).ceil().max(0.0) as usize).max(start);
-            let hi = ((t + self.half).floor() as usize).min(end.saturating_sub(1));
-            let mut acc = 0.0;
-            if end > 0 {
-                for k in lo..=hi {
-                    acc += ch[k - start] as f64 * kernel(tab, t - k as f64, self.cutoff, self.half);
+            let (q, ph, frac) = self.at(j);
+            // De `q - reach` a `q - reach + taps` (los que pasen del final, o de antes del
+            // principio, son cero).
+            let lo = q as isize - k.reach as isize;
+            let x: &[f32] = if lo >= start as isize && (lo as usize) + k.taps <= end {
+                let a = lo as usize - start;
+                &ch[a..a + k.taps]
+            } else {
+                for (i, v) in pad.iter_mut().enumerate() {
+                    let s = lo + i as isize;
+                    *v = if s >= start as isize && (s as usize) < end { ch[s as usize - start] } else { 0.0 };
                 }
-            }
-            *o = if acc.is_finite() { acc as f32 } else { 0.0 };
+                &pad
+            };
+            let w = &k.w[ph * k.taps..(ph + 1) * k.taps];
+            let v = match k.phases {
+                Phases::Rational { .. } => dot(x, w),
+                Phases::Table { .. } => {
+                    let a = dot(x, w);
+                    let b = dot(x, &k.w[(ph + 1) * k.taps..(ph + 2) * k.taps]);
+                    a + (b - a) * frac
+                }
+            };
+            *o = if v.is_finite() { v } else { 0.0 };
         }
     }
+}
+
+/// Tramas de salida de `len` de entrada: `floor(len / (from / to))`, la cuenta de Chrome (que con
+/// 48 000 tramas de 48 kHz a 44,1 kHz da 44 099, no 44 100).
+fn out_len(len: usize, inv: f64) -> usize {
+    let n = (len as f64 / inv).floor();
+    if n < usize::MAX as f64 { n as usize } else { usize::MAX }
 }
 
 /// Remuestrea `data` a `sample_rate`. Con la misma frecuencia devuelve una copia. Si la salida pasaria
@@ -158,7 +267,7 @@ fn resample_max(data: &AudioData, sample_rate: f32, max_samples: usize) -> Audio
         .iter()
         .map(|ch| {
             let mut out = vec![0.0; out_len];
-            r.fill(ch, 0, &mut out);
+            r.fill(&ch[..len.min(ch.len())], 0, &mut out);
             out
         })
         .collect();
@@ -254,5 +363,88 @@ mod tests {
     fn deterministic() {
         let d = AudioData { sample_rate: 48000.0, channels: vec![(0..999).map(|i| ((i * 37) % 101) as f32 / 101.0).collect()] };
         assert_eq!(resample(&d, 44100.0), resample(&d, 44100.0));
+    }
+
+    /// Longitudes medidas en Chrome (`decodeAudioData` de un WAV en un `OfflineAudioContext`).
+    #[test]
+    fn lengths_match_chrome() {
+        for (from, to, n, want) in [
+            (44_100.0, 48_000.0, 100, 108),
+            (44_100.0, 48_000.0, 147, 160),
+            (44_100.0, 48_000.0, 44_100, 48_000),
+            (44_100.0, 48_000.0, 48_000, 52_244),
+            (48_000.0, 44_100.0, 1, 0),
+            (48_000.0, 44_100.0, 147, 135),
+            (48_000.0, 44_100.0, 48_000, 44_099),
+            (22_050.0, 48_000.0, 1001, 2179),
+            (8000.0, 44_100.0, 1000, 5512),
+            (44_100.0, 47_999.0, 44_100, 47_999),
+            (96_000.0, 44_100.0, 48_000, 22_049),
+            (11_025.0, 22_050.0, 1001, 2002),
+        ] {
+            assert_eq!(Resampler::new(from, to, n).unwrap().out_len(), want, "{from} {to} {n}");
+        }
+    }
+
+    /// El nucleo en `f32` por fases da lo mismo, salvo el redondeo, que el sinc enventanado
+    /// calculado en `f64` en cada producto (lo que se hacia antes).
+    #[test]
+    fn matches_the_f64_kernel() {
+        let mut x = 11u64;
+        let mut noise = || {
+            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            ((x >> 40) as f32 / (1u64 << 23) as f32) - 1.0
+        };
+        for (from, to) in
+            [(44_100.0f32, 48_000.0f32), (48_000.0, 44_100.0), (22_050.0, 48_000.0), (44_100.0, 47_999.0), (48_000.0, 8000.0), (3000.0, 768_000.0)]
+        {
+            let input: Vec<f32> = (0..3000).map(|_| noise()).collect();
+            let r = Resampler::new(from, to, input.len()).unwrap();
+            let mut got = vec![0.0; r.out_len().min(4000)];
+            r.fill(&input, 0, &mut got);
+            let (fi, fo) = (f64::from(from), f64::from(to));
+            let cutoff = (fo / fi).min(1.0);
+            let half = HALF_WIDTH / cutoff;
+            for (j, g) in got.iter().enumerate() {
+                let t = j as f64 * fi / fo;
+                let lo = (t - half).ceil().max(0.0) as usize;
+                let hi = ((t + half).floor() as usize).min(input.len() - 1);
+                let want: f64 = (lo..=hi).map(|k| f64::from(input[k]) * kernel(t - k as f64, cutoff, half)).sum();
+                assert!((f64::from(*g) - want).abs() < 2e-6, "{from} {to} {j}: {g} {want}");
+            }
+        }
+    }
+
+    /// Respuesta del filtro, como la de Chrome (medida con tonos en `decodeAudioData`: -0,34 dB a
+    /// 0,8 de Nyquist, -6,0 a 0,9, -14,1 a 0,95, -21,7 a 0,98 y, al bajar, -32,5 a 1,02 y -46,6 a
+    /// 1,05): plana hasta 0,6 de Nyquist, -6 dB a 0,9 y al menos 45 dB de atenuacion desde 1,05.
+    #[test]
+    fn filter_response() {
+        let gain = |from: f32, to: f32, f: f64| {
+            let n = 20_000;
+            let x: Vec<f32> = (0..n).map(|i| (2.0 * PI * f * i as f64 / f64::from(from)).sin() as f32).collect();
+            let r = Resampler::new(from, to, n).unwrap();
+            let mut o = vec![0.0; r.out_len()];
+            r.fill(&x, 0, &mut o);
+            let mid = &o[o.len() / 4..3 * o.len() / 4];
+            let rms = (mid.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / mid.len() as f64).sqrt();
+            20.0 * (rms * 2f64.sqrt()).log10()
+        };
+        for (from, to) in [(44_100.0, 48_000.0), (48_000.0, 44_100.0), (22_050.0, 48_000.0)] {
+            let nyq = f64::from(from).min(f64::from(to)) / 2.0;
+            for k in 1..=12 {
+                let g = gain(from, to, nyq * 0.6 * k as f64 / 12.0);
+                assert!(g.abs() < 0.05, "{from} {to} {k}: {g}");
+            }
+            for (k, want, tol) in [(0.8, -0.44, 0.1), (0.9, -6.0, 0.3), (0.95, -13.4, 0.5), (0.98, -20.2, 0.7)] {
+                let g = gain(from, to, nyq * k);
+                assert!((g - want).abs() < tol, "{from} {to} {k}: {g}");
+            }
+        }
+        // Hasta Nyquist de la entrada (24 kHz son 1,088 veces el de la salida).
+        for k in [1.05, 1.07, 1.085] {
+            let g = gain(48_000.0, 44_100.0, 22_050.0 * k);
+            assert!(g < -45.0, "{k}: {g}");
+        }
     }
 }

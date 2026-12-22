@@ -245,7 +245,7 @@ impl Output {
 
     /// El remuestreo que vale ahora (con la longitud, al acabar).
     fn resampler(s: &Stream) -> Resampler {
-        if s.ended { s.r.ended(s.fed) } else { s.r }
+        if s.ended { s.r.ended(s.fed) } else { s.r.clone() }
     }
 
     /// Si hay tramas de salida que ya se pueden calcular: las que solo miran las `limit` primeras
@@ -303,7 +303,8 @@ impl Output {
     }
 
     fn bytes(&self) -> usize {
-        let win = self.rs.as_ref().map_or(0, |s| s.win.iter().map(Vec::capacity).sum::<usize>() * 4);
+        // La ventana y los nucleos del remuestreo.
+        let win = self.rs.as_ref().map_or(0, |s| s.win.iter().map(Vec::capacity).sum::<usize>() * 4 + s.r.bytes());
         self.chans.iter().map(Vec::capacity).sum::<usize>() + win
     }
 }
