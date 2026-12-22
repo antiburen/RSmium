@@ -2098,3 +2098,19 @@ fn the_implicit_intersection_root_is_the_viewport_without_its_scrollbars() {
         assert_eq!(got, format!("[0,0,0,0,{bar}]"), "scrolling=no {no_scrollbars}, alto {height}");
     }
 }
+
+/// `scrollbar-width` de la raiz es el de la barra del viewport: sin barra, `clientWidth` no
+/// resta nada, tambien al cambiarlo desde un script.
+#[test]
+fn the_root_scrollbar_width_applies_to_the_viewport() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>html { scrollbar-width: none }</style><body style='margin:0'><div style='height:2000px'></div>");
+    let width = "var d = document.documentElement; [innerWidth - d.clientWidth, document.body.getBoundingClientRect().width - innerWidth].join(' ')";
+    assert_eq!(t.js(width), "0 0");
+    assert_eq!(
+        t.js("d.style.scrollbarWidth = 'auto'; [innerWidth - d.clientWidth, document.body.getBoundingClientRect().width - innerWidth].join(' ')"),
+        "15 -15"
+    );
+    assert_eq!(t.js("d.style.scrollbarWidth = 'thin'; String(innerWidth - d.clientWidth)"), "11");
+    assert_eq!(t.js("d.style.scrollbarWidth = ''; String(innerWidth - d.clientWidth)"), "0");
+}

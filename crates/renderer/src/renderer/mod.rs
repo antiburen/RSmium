@@ -856,7 +856,9 @@ impl Process {
         }
         let (e, h) = (&mut p.engine, &mut p.ctx);
         match m {
-            T::LoadDocument { doc, response, secure_context, .. } => start_document(e.as_mut(), h, doc, &response, secure_context),
+            T::LoadDocument { doc, response, secure_context, .. } => {
+                start_document(e.as_mut(), h, doc, &response, secure_context, |h| Self::flush(&self.chan, h));
+            }
             T::DocumentData { doc, data, .. } if doc == h.doc => e.document_data(h, &data.0),
             T::DocumentEnd { doc, error, .. } if doc == h.doc => e.document_end(h, error),
             T::DocumentTiming { doc, body, .. } if doc == h.doc => e.document_timing(h, &body),
@@ -1072,8 +1074,20 @@ fn csp_within_limits(lists: Vec<Vec<String>>) -> Vec<Vec<String>> {
     lists.into_iter().map(|l| l.into_iter().filter(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE).take(limits::MAX_CSP_SOURCES).collect()).collect()
 }
 
-fn start_document(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, response: &rsm_protocol::ResponseHead, secure_context: bool) {
+/// Cambia de documento. `send` envia lo pendiente: lo que el viejo dejo al irse (sus ultimas
+/// escrituras y balizas) sale antes de empezar el nuevo, que al cargar puede hablar con el
+/// navegador sin pasar por la cola (la consulta de WebGL); con el primer mensaje del nuevo, el
+/// navegador da por acabado el viejo y no le admite nada mas.
+fn start_document(
+    e: &mut dyn PageEngine,
+    h: &mut PageCtx,
+    doc: DocumentId,
+    response: &rsm_protocol::ResponseHead,
+    secure_context: bool,
+    send: impl FnOnce(&mut PageCtx),
+) {
     e.unload_document(h);
+    send(h);
     h.doc = doc;
     h.dirty = true;
     e.load_document(h, doc, response, secure_context);
@@ -1317,7 +1331,7 @@ mod tests {
             kind: ResponseKind::Basic,
             redirected: false,
         };
-        start_document(e, h, doc, &head, true);
+        start_document(e, h, doc, &head, true, |_| {});
         e.document_data(h, html.as_bytes());
         e.document_end(h, None);
     }
@@ -1494,6 +1508,35 @@ mod tests {
         let many: Vec<String> = (0..14).map(|i| format!("muchas-{i}")).collect();
         want.extend(many.iter().map(String::as_str));
         assert_eq!(urls, want);
+    }
+
+    /// Lo que el documento deja al irse se envia antes de que el nuevo empiece a cargar: despues, el
+    /// navegador ya no se lo admite.
+    #[test]
+    fn the_old_document_is_sent_before_the_new_one_starts() {
+        let (mut e, mut h) = engine();
+        let old = r#"<!DOCTYPE html><script>
+            addEventListener('unload', () => { navigator.sendBeacon('/adios', 'x'); localStorage.setItem('k', 'v'); });
+        </script>"#;
+        load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", false, ("", &[]), old);
+        h.out.clear();
+        let head = ResponseHead {
+            url: "https://a.ejemplo.test/otra".into(),
+            status: 200,
+            status_text: "OK".into(),
+            content_type: "text/html; charset=utf-8".into(),
+            headers: Vec::new(),
+            kind: ResponseKind::Basic,
+            redirected: false,
+        };
+        let mut sent = Vec::new();
+        start_document(e.as_mut(), &mut h, 2, &head, true, |h| {
+            assert_eq!(h.doc, 1, "aun habla en nombre del viejo");
+            sent = std::mem::take(&mut h.out);
+        });
+        assert!(sent.iter().any(|m| matches!(m, ToBrowser::Fetch { doc: 1, keepalive: true, url, .. } if url.ends_with("/adios"))), "{sent:?}");
+        assert!(sent.iter().any(|m| matches!(m, ToBrowser::Storage { doc: 1, op: StorageOp::Set { key, .. }, .. } if key == "k")), "{sent:?}");
+        assert!(!h.out.iter().any(|m| matches!(m, ToBrowser::Fetch { .. } | ToBrowser::Storage { .. })), "{:?}", h.out);
     }
 
     /// Una baliza que aun esperaba sitio (demasiadas peticiones en curso) sale al irse el
