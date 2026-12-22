@@ -172,6 +172,9 @@ pub(crate) struct Decoder<'a> {
     /// Prediccion intra del bloque de transformada en curso (64x64): cada modo escribe todo su
     /// `w` x `h` antes de leerlo, asi que no se vacia entre bloques.
     pub(crate) intra: Vec<i32>,
+    /// Pruebas: lo mas que un grupo de CDEF tuvo copiado a la vez, en bytes.
+    #[cfg(test)]
+    pub(crate) cdef_peak: std::sync::atomic::AtomicU64,
 }
 
 /// Lado del mapa de `BlockDecoded`: 32 bloques de 4x4 y el borde.
@@ -293,6 +296,8 @@ impl<'a> Decoder<'a> {
             coefs: vec![0; 64 * 64],
             pred: Vec::new(),
             intra: vec![0; 64 * 64],
+            #[cfg(test)]
+            cdef_peak: std::sync::atomic::AtomicU64::new(0),
         };
         for plane in 0..num_planes {
             if h.frame_restoration_type[plane] != RESTORE_NONE {

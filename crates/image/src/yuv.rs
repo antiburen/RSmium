@@ -163,6 +163,10 @@ pub(crate) fn to_rgba(p: &Planes, matrix: u16, full: bool, rgba: &mut [u8], w: u
     let [cr, cg, cb] = affine(p.depth, matrix, full, p.mono);
     let vis_w = p.width.min(w.saturating_sub(x0)) as usize;
     let vis_h = p.height.min(h.saturating_sub(y0));
+    // Nada que pintar: sin depender de que el contenedor no deje un plano vacio.
+    if vis_w == 0 {
+        return Ok(());
+    }
     let (cw, ch) = (cw as usize, ch as usize);
     let mut tmp = vec![0i32; if p.mono { 0 } else { cw }];
     let (mut u, mut v) = (vec![0i32; if p.mono { 0 } else { p.width as usize }], vec![0i32; if p.mono { 0 } else { p.width as usize }]);
@@ -204,6 +208,10 @@ pub(crate) fn alpha_into(p: &Planes, rgba: &mut [u8], w: u32, h: u32, x0: u32, y
     let [c, ..] = affine(p.depth, 0, p.full_range, true);
     let vis_w = p.width.min(w.saturating_sub(x0)) as usize;
     let vis_h = p.height.min(h.saturating_sub(y0));
+    // Nada que pintar: sin depender de que el contenedor no deje un plano vacio.
+    if vis_w == 0 {
+        return Ok(());
+    }
     for y in 0..vis_h {
         let ys = &p.y[(y * p.width) as usize..][..vis_w];
         let d = (((y0 + y) * w + x0) * 4) as usize;
@@ -242,6 +250,17 @@ mod tests {
         let mut out = vec![0u8; (p.width * p.height * 4) as usize];
         to_rgba(p, matrix, full, &mut out, p.width, p.height, 0, 0).unwrap();
         [out[0], out[1], out[2], out[3]]
+    }
+
+    /// Un plano que cae entero a la derecha del lienzo no escribe nada (ni se sale del bufer),
+    /// sin depender de que el contenedor lo impida.
+    #[test]
+    fn plane_right_of_canvas_writes_nothing() {
+        let p = planes(4, 4, 8, (true, true), 200, 128, 128);
+        let mut out = vec![7u8; 4 * 4 * 4];
+        to_rgba(&p, 6, true, &mut out, 4, 4, 9, 1).unwrap();
+        alpha_into(&p, &mut out, 4, 4, 9, 1).unwrap();
+        assert!(out.iter().all(|&b| b == 7));
     }
 
     /// Valores de referencia calculados a mano con las formulas de H.273.

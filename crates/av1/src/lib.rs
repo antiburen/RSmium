@@ -81,7 +81,7 @@ pub struct Limits {
     /// Tamano exacto que tiene que tener la trama (el que declara el contenedor), si se sabe.
     pub exact_size: Option<(u32, u32)>,
     /// Hilos que puede usar la decodificacion, este incluido: las teselas (una por hilo, cada una
-    /// con su propio decodificador del tamano de la tesela) y los filtros, por franjas (unas 70
+    /// con su propio decodificador del tamano de la tesela) y los filtros, por franjas (unas 76
     /// filas de trabajo por hilo de mas). Esa memoria cuenta en `max_bytes`: si no cabe, se usan
     /// menos.
     pub threads: usize,
@@ -256,7 +256,7 @@ fn parse<'d>(config: &[u8], data: &'d [u8], limits: Option<&Limits>) -> Result<P
 const MIN_PIXELS_PER_THREAD: u64 = 1 << 17;
 
 /// Hilos para los filtros de una trama: los de `limits`, sin pasar de uno por cada
-/// [`MIN_PIXELS_PER_THREAD`] ni de lo que cabe en `max_bytes` (cada uno copia unas 70 filas).
+/// [`MIN_PIXELS_PER_THREAD`] ni de lo que cabe en `max_bytes` (cada uno copia unas 76 filas).
 fn threads(seq: &obu::SequenceHeader, h: &obu::FrameHeader, limits: &Limits) -> usize {
     let px = u64::from(h.frame_width) * u64::from(h.frame_height);
     let quarters = quarters(seq.mono_chrome, seq.subsampling_x, seq.subsampling_y);
@@ -322,28 +322,53 @@ fn tile_threads(seq: &obu::SequenceHeader, h: &obu::FrameHeader, limits: &Limits
     let px = u64::from(h.frame_width) * u64::from(h.frame_height);
     let quarters = quarters(seq.mono_chrome, seq.subsampling_x, seq.subsampling_y);
     let base = work(h.frame_width, h.frame_height, quarters);
-    let fit = limits.max_bytes.saturating_sub(base) / tile_bytes(h, quarters);
+    let fit = limits.max_bytes.saturating_sub(base) / tile_bytes(seq, h);
     (limits.threads.max(1) as u64).min(px / MIN_PIXELS_PER_THREAD + 1).min(fit).min((h.tile_cols * h.tile_rows) as u64).max(1) as usize
 }
 
-/// Memoria del decodificador de una tesela: las muestras de la mas grande (con el margen de la
-/// ultima), sus datos por bloque (16 bytes por bloque de 4x4) y lo que va por toda la trama:
-/// contextos, CDEF y restauracion, y 256 KB de buferes y probabilidades.
-fn tile_bytes(h: &obu::FrameHeader, quarters: u64) -> u64 {
-    let span = |s: &[usize]| s.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0) as u64 + 32;
-    let (rows, cols) = (span(&h.mi_row_starts[..=h.tile_rows]), span(&h.mi_col_starts[..=h.tile_cols]));
-    let samples = 16 * rows * cols * quarters / 4;
+/// Memoria del decodificador de una tesela, la mayor de todas: sus muestras (la ultima de cada
+/// fila o columna llega al margen de 128), sus datos por bloque (de 12 a 20 bytes por bloque de
+/// 4x4) y lo que va por toda la trama: contextos de arriba e izquierda (unos 38 bytes por bloque de
+/// lado), CDEF y unidades de restauracion; y 256 KB de buferes y probabilidades.
+fn tile_bytes(seq: &obu::SequenceHeader, h: &obu::FrameHeader) -> u64 {
+    let (ssx, ssy) = (usize::from(seq.subsampling_x), usize::from(seq.subsampling_y));
+    let align = |v: usize| v.div_ceil(128) * 128;
+    let (lw, lh) = (align(h.mi_cols * 4), align(h.mi_rows * 4));
+    // Modos, salto, tamanos, segmento, paletas, transformadas y tamanos para el desbloqueo: 12
+    // bytes; y los deltas del filtro y los vectores de intrabc si los hay.
+    let per_block = 12 + if h.delta_lf_present { 4 } else { 0 } + if h.allow_intrabc { 4 } else { 0 };
+    let mut most = 0u64;
+    for tr in 0..h.tile_rows {
+        for tc in 0..h.tile_cols {
+            let (r0, r1) = (h.mi_row_starts[tr], h.mi_row_starts[tr + 1]);
+            let (c0, c1) = (h.mi_col_starts[tc], h.mi_col_starts[tc + 1]);
+            let w = if tc + 1 == h.tile_cols { lw - c0 * 4 } else { (c1 - c0) * 4 };
+            let ht = if tr + 1 == h.tile_rows { lh - r0 * 4 } else { (r1 - r0) * 4 };
+            let chroma = if seq.mono_chrome { 0 } else { 2 * (w >> ssx) * (ht >> ssy) };
+            most = most.max((2 * (w * ht + chroma) + per_block * (r1 - r0) * (c1 - c0)) as u64);
+        }
+    }
     let (mr, mc) = (h.mi_rows as u64, h.mi_cols as u64);
-    // Unidades de restauracion (de 32 muestras como poco, en los tres planos, y su lista de
-    // leidas) y CDEF, de toda la trama.
-    let units = 3 * (mr / 8 + 1) * (mc / 8 + 1);
-    2 * samples + 16 * rows * cols + 64 * (mr + mc) + 48 * units + mr.div_ceil(16) * mc.div_ceil(16) + (256 << 10)
+    let mut units = 0;
+    for plane in 0..seq.num_planes() {
+        if h.frame_restoration_type[plane] != consts::RESTORE_NONE {
+            let (sx, sy) = if plane == 0 { (0, 0) } else { (ssx, ssy) };
+            let size = h.loop_restoration_size[plane];
+            let rows = decode::count_units(size, (h.frame_height as usize + sy) >> sy);
+            let cols = decode::count_units(size, (h.frame_width as usize + sx) >> sx);
+            units += (rows * cols) as u64;
+        }
+    }
+    let unit = (size_of::<decode::LrUnit>() + 8) as u64;
+    most + 64 * (mr + mc) + unit * units + mr.div_ceil(16) * mc.div_ceil(16) + (256 << 10)
 }
 
-/// Memoria de cada hilo de mas: su copia de una franja de 64 filas con margen, en todos los planos.
+/// Memoria de cada hilo de mas, en todos los planos: su franja de CDEF (64 filas y 2 de margen
+/// arriba y abajo), las 2 de la anterior que lee la siguiente y las 4 sin filtrar de encima y de
+/// debajo de su grupo; 76 filas, y 64 KB de lo demas.
 fn thread_bytes(width: u32, quarters: u64) -> u64 {
     let aw = u64::from(width).div_ceil(128) * 128;
-    70 * aw * quarters / 2 + (64 << 10)
+    76 * aw * quarters / 2 + (64 << 10)
 }
 
 fn check_size(seq: &obu::SequenceHeader, h: &obu::FrameHeader, limits: &Limits) -> Result<(), Error> {

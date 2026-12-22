@@ -443,7 +443,24 @@ impl Decoder<'_> {
                 }
                 r += 2;
             }
-            prev = band;
+            #[cfg(test)]
+            {
+                // Lo que este hilo tiene copiado a la vez: sus margenes, la cola de la franja
+                // anterior y la franja entera.
+                let bytes = |r: &Rows| 2 * r.data.capacity() as u64;
+                let live: u64 =
+                    margins.iter().map(|(u, d)| bytes(u) + bytes(d)).sum::<u64>() + prev.iter().map(bytes).sum::<u64>() + band.iter().map(bytes).sum::<u64>();
+                self.cdef_peak.fetch_max(live, std::sync::atomic::Ordering::Relaxed);
+            }
+            // De esta franja, la siguiente solo lee las dos filas de encima de la suya.
+            prev = band
+                .iter()
+                .enumerate()
+                .map(|(plane, r)| {
+                    let y0 = ((fbr + 16) * MI_SIZE) >> self.sub(plane).1;
+                    r.keep(y0.saturating_sub(2).max(r.first), y0.min(r.first + r.data.len() / r.stride.max(1)))
+                })
+                .collect();
         }
     }
 
@@ -981,6 +998,12 @@ impl Rows {
 
     fn line(&self, y: usize) -> &[u16] {
         &self.data[(y - self.first) * self.stride..(y - self.first + 1) * self.stride]
+    }
+
+    /// Copia de las filas [a, b).
+    fn keep(&self, a: usize, b: usize) -> Rows {
+        let b = b.max(a);
+        Rows { first: a, stride: self.stride, data: self.data[(a - self.first) * self.stride..(b - self.first) * self.stride].to_vec() }
     }
 }
 

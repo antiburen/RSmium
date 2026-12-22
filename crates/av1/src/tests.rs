@@ -1084,11 +1084,39 @@ fn threads_fit_the_memory_budget() {
     // Teselas: cada hilo tiene el decodificador de una; tantos como teselas como mucho.
     (big.mi_rows, big.mi_cols, big.tile_rows, big.tile_cols) = (512, 512, 1, 4);
     (big.mi_row_starts, big.mi_col_starts) = (vec![0, 512], vec![0, 128, 256, 384, 512]);
-    let tile = crate::tile_bytes(&big, q);
+    let tile = crate::tile_bytes(&seq, &big);
     assert_eq!(crate::tile_threads(&seq, &big, &lim(1 << 30, 8)), 4);
     assert_eq!(crate::tile_threads(&seq, &big, &lim(base_big + 2 * tile, 8)), 2);
     assert_eq!(crate::tile_threads(&seq, &big, &lim(base_big + tile - 1, 8)), 1);
     assert_eq!(crate::tile_threads(&seq, &h, &lim(1 << 30, 8)), 1);
+}
+
+/// Lo que copia cada grupo de CDEF a la vez cabe en lo que cuenta `thread_bytes`: tramas anchas
+/// en 4:4:4 de 12 bits (las de mas muestras por fila), con varios hilos.
+#[test]
+fn cdef_copies_fit_thread_bytes() {
+    let mut r = Rng(0xcdef_b17e);
+    let mut s = Synth::random(&mut r);
+    (s.bits, s.sub, s.mono, s.cdef, s.intrabc, s.tiles_log2) = (12, (false, false), false, true, false, (0, 0));
+    (s.width, s.height, s.base_q) = (2048, 300, 100);
+    let data = s.stream(&mut r);
+    let (seq, h0, _) = crate::parse(&[], &data, None).unwrap();
+    assert!(seq.enable_cdef && !h0.coded_lossless);
+    let q = crate::quarters(seq.mono_chrome, seq.subsampling_x, seq.subsampling_y);
+    for width in [2048u32, 8192] {
+        // Mas de 4096 de ancho pide varias teselas: la cabecera se ensancha a mano (CDEF no las mira).
+        let mut h = h0.clone();
+        (h.frame_width, h.mi_cols) = (width, width as usize / 4);
+        let want = crate::thread_bytes(width, q);
+        for threads in [1, 4] {
+            let mut d = decode::Decoder::new(&seq, &h);
+            d.cdef_idx.fill(0);
+            d.skips.fill(false);
+            d.cdef(threads);
+            let peak = d.cdef_peak.load(std::sync::atomic::Ordering::Relaxed);
+            assert!(peak > want / 2 && peak <= want, "{width} px, {threads} hilos: {peak}, se cuentan {want}");
+        }
+    }
 }
 
 /// Lo que reserva el decodificador de una tesela cabe en lo que cuenta `tile_bytes`.
@@ -1104,8 +1132,7 @@ fn tile_decoder_fits_its_estimate() {
         s.tiles_log2 = (r.below(3) as u32, r.below(3) as u32);
         let data = s.stream(&mut r);
         let Ok((seq, h, _)) = crate::parse(&[], &data, None) else { continue };
-        let q = crate::quarters(seq.mono_chrome, seq.subsampling_x, seq.subsampling_y);
-        let want = crate::tile_bytes(&h, q);
+        let want = crate::tile_bytes(&seq, &h);
         for tr in 0..h.tile_rows {
             for tc in 0..h.tile_cols {
                 let d = decode::Decoder::for_tile(&seq, &h, tr, tc);
@@ -1116,6 +1143,29 @@ fn tile_decoder_fits_its_estimate() {
         }
     }
     assert!(checked > 200, "{checked}");
+    // Tramas de 32768 de ancho y de alto, con teselas desiguales: aqui pesa lo que va por toda la
+    // trama (contextos de 32768 / 4 bloques), que el margen fijo no cubre.
+    let s = Synth { width: 64, height: 64, tiles_log2: (0, 0), intrabc: false, ..Synth::random(&mut r) };
+    let data = s.stream(&mut r);
+    let (seq, h0, _) = crate::parse(&[], &data, None).unwrap();
+    let starts = vec![0, 16, 48, 4096, 8192];
+    for wide in [true, false] {
+        let mut h = h0.clone();
+        let (w, ht) = if wide { (32768, 64) } else { (64, 32768) };
+        (h.frame_width, h.frame_height, h.mi_cols, h.mi_rows) = (w, ht, w as usize / 4, ht as usize / 4);
+        if wide {
+            (h.tile_cols, h.tile_rows, h.mi_col_starts, h.mi_row_starts) = (4, 1, starts.clone(), vec![0, 16]);
+        } else {
+            (h.tile_cols, h.tile_rows, h.mi_col_starts, h.mi_row_starts) = (1, 4, vec![0, 16], starts.clone());
+        }
+        let want = crate::tile_bytes(&seq, &h);
+        for tr in 0..h.tile_rows {
+            for tc in 0..h.tile_cols {
+                let got = decode::Decoder::for_tile(&seq, &h, tr, tc).heap_bytes();
+                assert!(got <= want, "{w}x{ht} tesela {tr},{tc}: {got} > {want}");
+            }
+        }
+    }
 }
 
 #[test]

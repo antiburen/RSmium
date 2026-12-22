@@ -47,7 +47,7 @@ No soportado o pendiente:
       y de debajo de cada grupo copiadas antes.
     - Hilos con el ambito de la llamada; si no se puede crear uno, los demas hacen su parte. Las
       tramas de menos de 128 Kpx usan uno. La memoria de cada hilo (el decodificador de la tesela mas
-      grande; unas 70 filas para los filtros) cuenta en `max_bytes`, y una prueba comprueba que lo
+      grande; 76 filas para CDEF) cuenta en `max_bytes`, y una prueba comprueba que lo
       reservado cabe en lo contado.
     - Medido en tiempo de pared con 4 hilos (maquina compartida): los filtros solos, de 0,74 a 0,92
       veces el tiempo de un hilo (99 AVIF reales); las teselas ademas, de 0,81 a 0,86 veces el de los
