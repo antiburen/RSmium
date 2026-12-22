@@ -471,6 +471,9 @@ pub(crate) struct PageState {
     videos: Vec<rsm_protocol::VideoRect>,
     next_videos: Option<(u32, Vec<rsm_protocol::VideoRect>)>,
     pub(crate) fetches: HashMap<RequestId, Canceller>,
+    /// Las de `fetches` que se pidieron con `keepalive`, con el tamano de su cuerpo (ver
+    /// [`keepalive`]).
+    pub(crate) beacons: HashMap<RequestId, usize>,
     pub(crate) last_input: Option<Instant>,
     /// Pulsacion (su `last_input`) que ya abrio una ventana emergente: cada una abre como mucho
     /// una, como el bloqueador de Chrome.
@@ -531,7 +534,7 @@ pub struct Processes {
     /// Eventos nacidos fuera de `poll`, que salen en el siguiente.
     pub(crate) deferred: Vec<PageEvent>,
     /// Peticiones con `keepalive` de documentos retirados, en vuelo.
-    keepalive: keepalive::Keepalive,
+    pub(crate) keepalive: keepalive::Keepalive,
     /// Paginas cerradas cuyo documento aun puede enviar lo de un documento retirado.
     closed: storage_access::ClosedPages,
     /// Preguntas de `beforeunload` en curso (ver [`frames::before_unload`]).
@@ -760,6 +763,7 @@ impl Processes {
                 videos: Vec::new(),
                 next_videos: None,
                 fetches: HashMap::new(),
+                beacons: HashMap::new(),
                 last_input: None,
                 popup_input: None,
                 activated: None,
@@ -795,9 +799,7 @@ impl Processes {
         let Some(mut p) = self.pages.remove(&page) else { return };
         self.forget_before_unload(page);
         self.closed.add(page, &mut p, cross);
-        for c in p.fetches.values() {
-            c.cancel();
-        }
+        self.keepalive.release(p.host, p.net.incognito, page, &mut p.fetches, &mut p.beacons);
         self.sockets.close_page(page);
         self.media.forget_page(page);
         let _ = self.send(p.host, ToRenderer::ClosePage { page });
@@ -1012,10 +1014,7 @@ impl Processes {
         let old_csp = self.pages.get(&page).map(|p| p.tree.csp.clone()).unwrap_or_default();
         self.set_csp(page, crate::csp::document_headers(head.headers.get_all("content-security-policy")));
         let p = self.pages.get_mut(&page)?;
-        for c in p.fetches.values() {
-            c.cancel();
-        }
-        p.fetches.clear();
+        self.keepalive.release(p.host, p.net.incognito, page, &mut p.fetches, &mut p.beacons);
         self.media.close_page(page);
         self.sockets.close_page(page);
         p.retired = storage_access::retire(p, false, old_csp);
@@ -1319,7 +1318,9 @@ impl Processes {
                 HostMsg::FetchDone { host, page, request } => {
                     if let Some(p) = self.pages.get_mut(&page) {
                         p.fetches.remove(&request);
+                        p.beacons.remove(&request);
                     }
+                    self.keepalive.done_live(page, request);
                     if let Some(h) = self.hosts.get_mut(&host) {
                         h.fetches = h.fetches.saturating_sub(1);
                     }
@@ -1347,6 +1348,7 @@ impl Processes {
     fn housekeeping(&mut self, out: &mut Vec<PageEvent>) {
         let now = Instant::now();
         self.before_unload_expired(out);
+        self.keepalive.expire(Instant::now());
         let retired: Vec<u32> = self.hosts.iter().filter(|(_, h)| h.retiring.is_some_and(|t| now >= t)).map(|(&id, _)| id).collect();
         for id in retired {
             self.shutdown_host(id);
@@ -1503,6 +1505,7 @@ impl Processes {
         let size = body.as_ref().map_or(0, |b| b.0.len());
         // Las que hay en vuelo, acotadas por renderer y por perfil (ver [`keepalive`]).
         let incognito = net.incognito;
+        self.keepalive.expire(Instant::now());
         if !self.keepalive.fits(host_id, incognito, size) {
             return;
         }
@@ -1882,7 +1885,23 @@ impl Processes {
                 let Some(c) = &p.ctx else { return };
                 out.push(PageEvent::Permission { page, request, kind, origin: c.origin.clone() });
             }
-            B::Fetch { request, url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, csp_src, worker, .. } => {
+            B::Fetch {
+                request,
+                url,
+                method,
+                headers,
+                body,
+                destination,
+                mode,
+                credentials,
+                cache,
+                redirect,
+                referrer_policy,
+                keepalive,
+                csp_src,
+                worker,
+                ..
+            } => {
                 if p.fetches.contains_key(&request) {
                     return self.violation(host_id, format!("peticion {request} repetida"), out);
                 }
@@ -1943,8 +1962,12 @@ impl Processes {
                 if let Some(c) = &csp {
                     req.redirect_check = Some(crate::csp::redirect_check(lists, own, c.clone()));
                 }
+                let size = req.body.len();
                 let fetch = p.net.client.fetch(req);
                 p.fetches.insert(request, fetch.canceller());
+                if keepalive {
+                    p.beacons.insert(request, size);
+                }
                 let Some(h) = self.hosts.get_mut(&host_id) else { return };
                 h.fetches += 1;
                 let chan = h.chan.clone();
@@ -2019,6 +2042,7 @@ impl Processes {
                 }
             }
             B::CancelFetch { request, .. } => {
+                p.beacons.remove(&request);
                 if let Some(c) = p.fetches.remove(&request) {
                     c.cancel();
                 }

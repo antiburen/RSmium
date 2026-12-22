@@ -205,6 +205,8 @@ pub struct Shared {
     pub auto_downloads: [Vec<String>; 2],
     /// Gesto de la proxima navegacion de una pagina, ya gastado o no (ver `PageEvent::Navigate`).
     next_nav_gesture: Option<bool>,
+    /// Pulsacion (pestana, `input_seq`) de la que viene la proxima navegacion de una pagina.
+    next_nav_click: Option<(u64, u64)>,
 }
 
 impl Shared {
@@ -395,6 +397,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         downloads: Vec::new(),
         auto_downloads: [Vec::new(), Vec::new()],
         next_nav_gesture: None,
+        next_nav_click: None,
         closed: Vec::new(),
         next_id: 0,
         scale_override: opts.scale,
@@ -1037,6 +1040,7 @@ impl App {
         // proceso navegador da por buena cualquiera en los segundos siguientes): las demas de la
         // misma pulsacion son de la pagina. La interfaz siempre es del usuario.
         let gesture = self.s.next_nav_gesture.take().unwrap_or(ui || r.user_activated);
+        let click = self.s.next_nav_click.take();
         if tr == Transition::Reload {
             r.cache = rsm_net::CacheMode::NoCache;
         }
@@ -1067,6 +1071,7 @@ impl App {
             started: Instant::now(),
             referrer,
             gesture,
+            click,
             initiator,
         });
         tab.loading = true;
@@ -1475,6 +1480,11 @@ impl App {
         let tb = &self.windows[w].tabs[t];
         let Some(n) = tb.nav.as_ref() else { return };
         let gesture = n.gesture;
+        // Una pulsacion, una descarga: las navegaciones de la misma pulsacion (con gesto o sin el,
+        // como `location.href` despues de un `window.open`) responden en cualquier orden. Si la
+        // primera en llegar uso la descarga gratis del sitio, la del gesto ya no pasa sin preguntar.
+        let click = n.click;
+        let spent = click.is_some_and(|(id, seq)| self.find_tab(id).is_some_and(|(cw, ct)| self.windows[cw].tabs[ct].download_click == Some(seq)));
         let origin = tb
             .url()
             .filter(|u| matches!(u.scheme(), "http" | "https"))
@@ -1488,10 +1498,15 @@ impl App {
         // Con la lista llena, un origen nuevo ya no tiene descarga gratis: pregunta.
         let list = &mut self.s.auto_downloads[incog as usize];
         let first = !list.contains(&origin) && list.len() < MAX_AUTO_DOWNLOAD_SITES;
-        if gesture || saved == Some(true) || (saved.is_none() && first) {
+        if saved == Some(true) || (gesture && !spent) || (saved.is_none() && first) {
             // Tambien con gesto: despues, el sitio necesita otro gesto (o permiso), como en Chrome.
             if first {
                 list.push(origin);
+            }
+            if let Some((id, seq)) = click
+                && let Some((cw, ct)) = self.find_tab(id)
+            {
+                self.windows[cw].tabs[ct].download_click = Some(seq);
             }
             return self.start_download(w, t, &head, decide, cancel);
         }
@@ -1748,6 +1763,7 @@ impl App {
                 // navegador da por buena cualquiera en los segundos siguientes): las demas de la
                 // misma pulsacion, aunque abran otras pestanas, son de la pagina.
                 let src = &mut self.windows[w].tabs[t];
+                let (src_id, src_seq) = (src.id, src.input_seq);
                 let gesture = nav.user_gesture && src.download_gesture != Some(src.input_seq);
                 if gesture {
                     src.download_gesture = Some(src.input_seq);
@@ -1763,6 +1779,7 @@ impl App {
                 }
                 use rsm_protocol::Disposition as D;
                 self.s.next_nav_gesture = Some(gesture);
+                self.s.next_nav_click = Some((src_id, src_seq));
                 match nav.disposition {
                     D::CurrentTab => {
                         self.navigate(w, t, nav.url.clone(), Transition::Link, Some(r));
@@ -1782,6 +1799,7 @@ impl App {
                     }
                 }
                 self.s.next_nav_gesture = None;
+                self.s.next_nav_click = None;
             }
             PageEvent::PopupBlocked { url, .. } => {
                 self.windows[w].tabs[t].opener_popup_blocked = Some(url);

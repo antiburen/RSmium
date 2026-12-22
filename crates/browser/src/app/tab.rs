@@ -127,6 +127,8 @@ pub struct NavInFlight {
     /// La pidio el usuario (interfaz, o la pagina con una pulsacion suya aun sin gastar): si acaba
     /// en descarga, no cuenta como descarga automatica.
     pub gesture: bool,
+    /// Pulsacion (pestana, `input_seq`) durante la que la pidio una pagina, con gesto o sin el.
+    pub click: Option<(u64, u64)>,
     /// Origen del documento que la pidio (para las descargas automaticas de un sitio).
     pub initiator: Option<String>,
 }
@@ -216,6 +218,8 @@ pub struct Tab {
     pub input_seq: u64,
     /// Pulsacion (valor de `input_seq`) que ya se gasto en una navegacion con gesto.
     pub download_gesture: Option<u64>,
+    /// Pulsacion (valor de `input_seq`) que ya dio una descarga, con gesto o gratis.
+    pub download_click: Option<u64>,
     /// Desplazamiento de las paginas internas.
     pub scroll: f32,
     pub opener_popup_blocked: Option<Url>,
@@ -263,6 +267,7 @@ impl Tab {
             download_prompt: None,
             input_seq: 0,
             download_gesture: None,
+            download_click: None,
             scroll: 0.0,
             opener_popup_blocked: None,
             bfcache: Vec::new(),

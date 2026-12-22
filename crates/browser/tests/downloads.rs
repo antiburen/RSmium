@@ -5,8 +5,8 @@ use rsm_sys::sandbox;
 use rsmium::app::{ChildLaunch, Options};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 #[test]
 fn engine_child_entry() {
@@ -72,6 +72,8 @@ struct Counters {
     slow: AtomicUsize,
     slow_closed: AtomicUsize,
     popups: AtomicUsize,
+    /// Si esta puesto, `/dl0` no contesta hasta que exista este archivo.
+    hold_dl0: OnceLock<std::path::PathBuf>,
 }
 
 fn read_head(s: &mut TcpStream) -> Option<String> {
@@ -111,6 +113,13 @@ fn server_on(l: TcpListener, page: String) -> Arc<Counters> {
             std::thread::spawn(move || {
                 while let Some(head) = read_head(&mut s) {
                     let path = head.split(' ').nth(1).unwrap_or("/").to_string();
+                    if path == "/dl0"
+                        && let Some(f) = c.hold_dl0.get()
+                    {
+                        while !f.exists() {
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
+                    }
                     if path.starts_with("/dl") {
                         let ok = reply(
                             &mut s,
@@ -273,6 +282,30 @@ fn a_click_is_one_gesture() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Lo mismo con las respuestas en el orden contrario al pedido: la de `location.href` (sin gesto,
+/// la descarga gratis del sitio) llega antes que la de `window.open` (la del gesto), que ya no
+/// pasa sin preguntar.
+#[test]
+fn a_click_is_one_gesture_in_either_order() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (port, c) = server(PAGE_CLICK);
+    // `/dl0` (la ventana nueva) no contesta hasta que la descarga de `/dl1` esta en disco.
+    let first = std::env::temp_dir().join(format!("rsmium-descargas-orden-{}", std::process::id())).join("perfil").join("Descargas").join("archivo.bin");
+    c.hold_dl0.set(first).unwrap();
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo cargada 120\nclic 450 400\nesperar_descargas 1 120\n\
+         esperar_carga\nesperar_descargas 1 120\ntecla ctrl+1\nesperar_titulo hecho 120\ntitulo titulos.txt\ninforme informe.txt\n\
+         orden bloquear\nsalir\n"
+    );
+    let (dir, titles) = run("orden", &script, |_| {});
+    let diag = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    assert_eq!(downloaded(&dir), ["archivo.bin"], "un clic, una descarga: {titles:?} {}{}", diag("prueba.log"), diag("informe.txt"));
+    assert_eq!(titles, ["hecho"], "{}{}", diag("prueba.log"), diag("informe.txt"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Con la lista de sitios de la pestana llena (64), un sitio nuevo ya no tiene descarga gratis:
 /// pregunta. La pestana pasa por 65 sitios (un servidor por puerto) y cada uno hace una
 /// descarga automatica: solo se guardan las 64 primeras.
@@ -310,9 +343,11 @@ const pause = () => new Promise(r => setTimeout(r, 20));
         }
     }
     // Tambien antes de salir: ninguna descarga a medias.
-    script.push_str("esperar_titulo hecho 600\nesperar_descargas 64 600\ntitulo titulos.txt\norden bloquear\nsalir\n");
+    script.push_str("esperar_titulo hecho 600\nesperar_descargas 64 600\ntitulo titulos.txt\ninforme informe.txt\norden bloquear\nsalir\n");
     let (dir, titles) = run("sitios", &script, |_| {});
-    assert_eq!(titles, ["hecho"]);
+    // Si falla, que diga que espera se agoto y en que estado quedo la pestana.
+    let diag = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    assert_eq!(titles, ["hecho"], "{}{}", diag("prueba.log"), diag("informe.txt"));
     assert_eq!(downloaded(&dir).len(), 64, "el sitio 65 pregunta");
     let _ = std::fs::remove_dir_all(&dir);
 }
