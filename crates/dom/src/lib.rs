@@ -195,6 +195,8 @@ pub struct Document {
     manual: HashMap<NodeId, Vec<NodeId>>,
     slot_changes: Vec<NodeId>,
     pub quirks_mode: QuirksMode,
+    /// `document.designMode` activado: todo lo que no diga otra cosa es editable.
+    pub design_mode: bool,
     /// Se ha creado alguna vez un `<base>` HTML: si no, la URL base no depende del arbol.
     base_seen: bool,
     /// Elementos por `id` (ver `ids.rs`).
@@ -227,6 +229,7 @@ impl Document {
             manual: HashMap::new(),
             slot_changes: Vec::new(),
             quirks_mode: QuirksMode::default(),
+            design_mode: false,
             base_seen: false,
             ids: Default::default(),
         };

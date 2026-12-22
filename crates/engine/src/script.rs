@@ -1302,7 +1302,7 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
         }
         DomEvent::KeyPress(c) => T::Keyboard {
             kind: "keypress".into(),
-            key: c.to_string(),
+            key: if *c == '\r' { "Enter".into() } else { c.to_string() },
             code: String::new(),
             location: 0,
             repeat: false,
@@ -1325,7 +1325,7 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
         DomEvent::Simple("input") => T::Input { kind: "input".into(), data: None, input_type: "insertText".into(), is_composing: false },
         DomEvent::Simple(kind) => {
             let bubbles = !matches!(*kind, "load" | "error" | "toggle");
-            let cancelable = matches!(*kind, "submit" | "reset");
+            let cancelable = matches!(*kind, "submit" | "reset" | "selectstart");
             T::Simple { kind: (*kind).into(), bubbles, cancelable }
         }
     }

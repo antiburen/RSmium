@@ -217,7 +217,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | webapi | url, dom, html, css, js, webapi-host, webapi-core and the areas | facade: `Window`, worker thread, hook table; re-exports the interface of all of them; geometry, network and storage are provided by the embedder |
 | webgl | - | GLSL ES to HLSL, validated WebGL GL state, commands and messages with the GPU process |
 | webgl-gpu | sys, webgl | WebGL command executor on Direct3D 11 and context server (GPU process) |
-| editing | css, dom, url, text, layout | text editing: fields, forms (state and submission), selection, find and copy (no JavaScript) |
+| editing | css, dom, url, text, layout | text editing: fields, forms (state and submission), selection, caret movement, find and copy (no JavaScript) |
 | anim | css, dom, webapi-host | CSS transitions and animations and `Element.animate()` (no JavaScript) |
 | canvas | gfx, image, text, webapi-host | 2D canvas rasterizer (no JavaScript; tainting is decided by webapi) |
 | engine | the renderer ones | page lifecycle, style, layout and painting |

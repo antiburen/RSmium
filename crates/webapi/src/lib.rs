@@ -82,6 +82,7 @@ pub use canvas_path::MAX_PATH_POINTS;
 pub use csp::Policy as CspPolicy;
 pub use custom::candidate_scans;
 pub use cx::DocSlot as Tree;
+pub use editing::UserEdit;
 pub use forms::ControlState;
 pub use frames::frame_key;
 pub use gl_backend::{CanvasLayer, GlPixelFormat, GlPixels, RemoteGl, WebGlBackend};

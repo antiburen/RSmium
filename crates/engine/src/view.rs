@@ -225,6 +225,8 @@ pub(crate) struct Ui {
     pub target: Option<NodeId>,
     pub visited: HashSet<NodeId>,
     pub caret_on: bool,
+    /// Editable con el teclado (`contenteditable` o `designMode`), para pintar su cursor.
+    pub edit_host: Option<NodeId>,
     /// Dialogos modales y popovers abiertos (`:modal`, `:popover-open`; capa superior), segun
     /// los scripts, con el numero de su ultima entrada.
     pub layer: HashMap<NodeId, (StateFlags, u32)>,
@@ -322,6 +324,8 @@ pub(crate) struct View {
     pub ui: Ui,
     pub anims: Animations,
     pub selection: Option<Selection>,
+    /// Se quito porque sus nodos salieron del arbol: la de la ventana, si la hay, sigue valiendo.
+    pub selection_dropped: bool,
     pub find: Find,
     pub canvas: Canvas,
     /// Lista desplegada abierta.
@@ -438,6 +442,7 @@ impl View {
             ui: Ui { window_focus: true, caret_on: true, ..Ui::default() },
             anims: Animations::default(),
             selection: None,
+            selection_dropped: false,
             find: Find::default(),
             canvas: Canvas::default(),
             popup: None,
@@ -673,7 +678,9 @@ impl View {
             self.ui.focus = None;
         }
         if self.selection.as_ref().is_some_and(|s| gone(&s.anchor.node) || gone(&s.focus.node)) {
+            // Con scripts, la ventana ajusta su rango y la seleccion vuelve de ella.
             self.selection = None;
+            self.selection_dropped = true;
         }
         self.shared.forms.borrow_mut().prune(doc);
     }

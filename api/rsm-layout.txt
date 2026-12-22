@@ -17,6 +17,7 @@ Layout:: fn collapsed_borders(&self, i: &PaintItem) -> Vec<(Rect, &ComputedStyle
 Layout:: fn column_rules(&self, i: &PaintItem) -> Vec<Rect>
 Layout:: fn glyph_run(&self, i: &PaintItem) -> Option<GlyphRun<'_>>
 Layout:: fn grid_tracks(&self, node: NodeId) -> Option<(&[f32], &[f32])>
+Layout:: fn has_box(&self, node: NodeId) -> bool
 Layout:: fn hit_test(&self, x: f32, y: f32) -> Option<Hit>
 Layout:: fn invalidate_all(&mut self)
 Layout:: fn memory_usage(&self) -> MemoryUsage

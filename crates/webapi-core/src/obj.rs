@@ -127,6 +127,10 @@ pub struct NodeExtra {
     pub sel_start: u32,
     pub sel_end: u32,
     pub sel_backward: bool,
+    /// La seleccion del campo se fijo alguna vez.
+    pub sel_set: bool,
+    /// La cambio un script y el integrador aun no la ha leido.
+    pub sel_script: bool,
     pub script: ScriptFlags,
     pub dialog_modal: bool,
     /// Popover abierto, y el boton que lo abrio.

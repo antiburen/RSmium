@@ -534,7 +534,7 @@ limits: const MAX_VISITED: usize
 limits: const MAX_WEB_FONTS: usize
 limits: const UNLOAD_BUDGET: std::time::Duration
 limits: use rsm_anim::limits::MAX_ANIMATIONS
-limits: use rsm_editing::limits::{MAX_COPY, MAX_FIELD, MAX_FORM_BODY, MAX_MATCHES, MAX_UNDO}
+limits: use rsm_editing::limits::{MAX_CARET_UNITS, MAX_COPY, MAX_FIELD, MAX_FORM_BODY, MAX_MATCHES, MAX_UNDO}
 media: MediaUpdate::AudioRing(Box<dyn SharedBytes>)
 media: MediaUpdate::Control(Box<dyn SharedBytes>)
 media: MediaUpdate::Decoder { gpu: bool }

@@ -10,3 +10,5 @@ pub const MAX_FORM_BODY: usize = 4 << 20;
 pub const MAX_MATCHES: usize = 10_000;
 /// Bytes de texto que se copian.
 pub const MAX_COPY: usize = 4 << 20;
+/// Caracteres y elementos sueltos que recorre el cursor en un editable o en la pagina.
+pub const MAX_CARET_UNITS: usize = 200_000;

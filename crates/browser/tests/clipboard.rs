@@ -180,6 +180,53 @@ fn refusals_and_frames_without_allow() {
     assert_eq!(clip, [r#"Some("previo") None None"#.to_string()], "registro: {log}");
 }
 
+/// Un editable que ocupa la ventana.
+const EDITOR: &str = r#"<!doctype html><meta charset=utf-8><title>cargando</title><body style="margin:0">
+<div id=h contenteditable style="height:600px"></div>
+<script>
+window.ver = n => document.title = n + ' ' + h.innerHTML.replaceAll('&nbsp;', '_') + ' [' + String(getSelection()) + ']';
+document.title = 'listo';
+</script>"#;
+
+/// Escribir en un `contenteditable` con las teclas y el raton tal como la ventana los entrega, a traves
+/// del navegador y de un renderer en su sandbox: texto, Intro, borrar, deshacer, seleccionar con
+/// el teclado, formato y el portapapeles (el de la prueba).
+#[test]
+fn typing_in_an_editable_through_the_browser() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server(EDITOR.to_string());
+    let see = |n: u32| format!("js ver('v{n}')\nesperar_titulo v{n} 120\ntitulo titulos.txt\n");
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo listo 120\nclic 100 100\n\
+         teclear h\nteclear o\nteclear x\ntecla retroceso\nteclear l\nteclear a\ntecla intro\nteclear mundo\n{}\
+         tecla ctrl+z\n{}tecla ctrl+y\n{}tecla ctrl+z\ntecla ctrl+shift+z\n{}\
+         tecla inicio\ntecla shift+derecha\ntecla shift+derecha\ntecla ctrl+b\n{}\
+         tecla ctrl+a\ntecla ctrl+x\n{}tecla ctrl+v\n{}portapapeles_ver clip.txt\nsalir\n",
+        see(1),
+        see(2),
+        see(3),
+        see(4),
+        see(5),
+        see(6),
+        see(7),
+    );
+    let (titles, clip, log) = run("escribir", &script);
+    let want = [
+        "v1 hola<div>mundo</div> []",
+        "v2 hola<div><br></div> []",
+        "v3 hola<div>mundo</div> []",
+        "v4 hola<div>mundo</div> []",
+        "v5 hola<div><b>mu</b>ndo</div> [mu]",
+        "v6 <br> []",
+    ];
+    assert_eq!(titles[..6], want.map(String::from), "registro: {log}");
+    assert!(titles[6].contains("hola") && titles[6].contains("mu"), "{titles:?}");
+    assert_eq!(clip.len(), 1, "{clip:?}");
+    assert!(clip[0].starts_with("Some(\"hola\\nmundo\")"), "{clip:?}");
+}
+
 fn fonts() -> Arc<FontShare> {
     static F: OnceLock<Arc<FontShare>> = OnceLock::new();
     F.get_or_init(|| Arc::new(FontShare::system())).clone()

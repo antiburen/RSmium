@@ -122,7 +122,7 @@ impl Doc {
     /// seleccionado o el elemento con el foco.
     fn clipboard_target(&self) -> Option<NodeId> {
         let field = self.view.ui.focus.filter(|n| self.kind(*n).is_some_and(Kind::is_text));
-        field.or_else(|| self.view.selection.map(|s| s.anchor.node)).or(self.view.ui.focus)
+        field.or_else(|| self.view.selection.map(|s| s.focus.node)).or(self.view.ui.focus)
     }
 
     /// El evento `copy`, `cut` o `paste`, si el documento tiene scripts (ver
@@ -148,8 +148,18 @@ impl Doc {
             let empty = Clipboard::default();
             let data = data.unwrap_or(&empty);
             let (prevented, _) = self.clipboard_event("paste", to_web(data));
-            if !prevented && let (Some(n), Some(t)) = (self.editing(), data.text.as_deref()) {
-                self.insert_as(n, truncate(t, MAX_FIELD), "insertFromPaste");
+            if !prevented {
+                if let Some(n) = self.editing() {
+                    if let Some(t) = data.text.as_deref() {
+                        self.insert_as(n, truncate(t, MAX_FIELD), "insertFromPaste");
+                    }
+                } else if self.editing_root().is_some() {
+                    let text = data.text.as_deref().map(|t| truncate(t, MAX_FIELD).to_string());
+                    let html = data.html.as_deref().map(|t| truncate(t, MAX_FIELD).to_string());
+                    if text.is_some() || html.is_some() {
+                        self.user_edit("insertFromPaste", text, html, None);
+                    }
+                }
             }
             return;
         }
@@ -169,6 +179,12 @@ impl Doc {
         if cut && let Some(n) = self.editing() {
             let changed = self.view.shared.forms.borrow_mut().get_mut(n).is_some_and(|c| c.edit.insert("", None));
             self.after_edit_as(n, changed, DomEvent::Input("deleteByCut"));
+        } else if cut
+            && self.editing_root().is_some()
+            && let Some(s) = self.view.selection
+        {
+            let target = s.ordered(self.dom.doc());
+            self.user_edit("deleteByCut", None, None, Some(target));
         }
     }
 }

@@ -231,11 +231,17 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `insertUnorderedList`, `formatBlock`, `bold`, `italic`, `underline`, `strikeThrough`, `superscript`, `subscript`,
   `createLink`, `unlink`, `removeFormat`, `foreColor`, `backColor`, `hiliteColor`, `fontName`, `fontSize`, `justify*`,
   `styleWithCSS`, `useCSS` y `defaultParagraphSeparator`. Los resultados siguen a Chrome en los casos corrientes, no en
-  todos los del conjunto `editing` de web-platform-tests. No están `paste` (devuelve `false`), `undo` y `redo` (lo que
-  insertan los scripts no entra en el deshacer), `indent`, `outdent`, `heading`, `increaseFontSize`, `decreaseFontSize`,
-  `insertBrOnReturn`, `insertButton` y demás controles; el formato con el cursor sin selección no se recuerda para lo que
-  se escriba después (devuelve `false`). El usuario todavía no puede escribir en un `contenteditable`, y la selección de
-  `getSelection()` y la que se ve con el ratón son independientes.
+  todos los del conjunto `editing` de web-platform-tests. `undo` y `redo` deshacen en los `contenteditable` lo que hizo
+  el usuario o `execCommand`, no lo que un script cambió en el DOM ni lo escrito con `execCommand` en un campo de texto.
+  No están `paste` (devuelve `false`), `indent`, `outdent`, `heading`, `increaseFontSize`, `decreaseFontSize`,
+  `insertBrOnReturn`, `insertButton` y demás controles.
+- Escribir en `contenteditable` y `designMode` (también `plaintext-only`): texto, Intro, Mayús+Intro, borrar (con Ctrl,
+  la palabra), deshacer y rehacer, Ctrl+B/I/U, composición con IME y pegar y cortar (el HTML pegado se limpia de lo que
+  se ejecuta), con `beforeinput`/`input`, `inputType` y `getTargetRanges()` como Chrome. La selección de `getSelection()`
+  es la que se ve: cursor, ratón y flechas, con `selectionchange` y `selectstart`; en los campos de texto va al paso de
+  `selectionStart`/`selectionEnd`. No está: arrastrar el texto seleccionado; escribir con JavaScript desactivado; el texto
+  bidireccional (el cursor va en orden lógico) y los editables dentro de un árbol de sombra; el cursor no sigue las
+  transformaciones CSS. El deshacer propio es uno por documento y guarda 100 pasos.
 - Documento y globales de otras ventanas (ver Marcos, en rsmium); `document.write` fuera del análisis.
 - Interfaces de SVG: existen las de cada elemento (`SVGPathElement`, `SVGRectElement`, `SVGTextElement`...), con su
   herencia. De sus miembros propios están `getBBox` (sin el texto, que da caja vacía, ni `use` o `<image>`),

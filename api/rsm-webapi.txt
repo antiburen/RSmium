@@ -8,10 +8,12 @@ Window:: fn blocking_script_ready(&self) -> bool
 Window:: fn blocks_back_forward_cache(&self) -> bool
 Window:: fn body_timing(&mut self, id: crate::RequestId, body: &crate::BodyTiming)
 Window:: fn cache_message(&mut self, ctx: u32, data: &[u8])
+Window:: fn clear_selection(&mut self)
 Window:: fn clipboard_event(&mut self, target: Option<NodeId>, kind: &str, data: &ClipboardData) -> (bool, ClipboardData)
 Window:: fn clipboard_reply(&mut self, id: u32, outcome: ClipboardOutcome)
 Window:: fn clone_to_for_tests(&mut self, to: &mut Window, expr: &str, claim_isolated: Option<bool>) -> Result<(), String>
 Window:: fn collect_garbage(&mut self)
+Window:: fn compose(&mut self, text: &str, done: bool)
 Window:: fn control_state(&self, node: NodeId) -> Option<ControlState>
 Window:: fn coord_event(&mut self, ctx: u32, ev: crate::host::CoordEvent)
 Window:: fn deliver_for_tests(&mut self, message: HeldMessage, claim_isolated: Option<bool>) -> Result<(), String>
@@ -83,6 +85,7 @@ Window:: fn runtime(&mut self) -> &mut Runtime
 Window:: fn selection(&mut self) -> Option<((NodeId, u32), (NodeId, u32))>
 Window:: fn serialize_for_tests(&mut self, expr: &str) -> Result<HeldMessage, String>
 Window:: fn set_control_value(&mut self, node: NodeId, value: &str)
+Window:: fn set_field_selection(&mut self, node: NodeId, start: u32, end: u32, backward: bool)
 Window:: fn set_focus(&mut self, node: Option<NodeId>)
 Window:: fn set_frame_tree(&mut self, tree: crate::FrameTree)
 Window:: fn set_hidden(&mut self, hidden: bool)
@@ -91,6 +94,7 @@ Window:: fn set_timezone(&mut self, changes: &[(i64, i32)])
 Window:: fn storage_access_reply(&mut self, id: u32, granted: bool)
 Window:: fn swap_tree(&mut self, tree: &mut crate::Tree)
 Window:: fn unload(&mut self, budget: Duration, pagehide: bool)
+Window:: fn user_edit(&mut self, edit: UserEdit)
 Window:: fn wants_animation_frame(&self) -> bool
 Window:: fn wants_idle(&self) -> bool
 Window:: fn wheel_blockers(&self) -> Vec<NodeId>
@@ -98,6 +102,11 @@ Window:: fn with_parser(host: Box<dyn Host>, options: WindowOptions, parser: Par
 Window:: fn worker_threads(&self) -> usize
 Window:: fn wrapper_count(&self) -> usize
 Window:: fn ws_notice(&mut self, id: crate::WsId, notice: crate::WsNotice)
+editing: UserEdit.data: Option<String>
+editing: UserEdit.html: Option<String>
+editing: UserEdit.kind: &'static str
+editing: UserEdit.target: Option<((NodeId, u32), (NodeId, u32))>
+editing: struct UserEdit
 impl Window
 uadata: UaData.brands: Vec<(String, String, String)>
 uadata: UaData.full_version: String
@@ -110,6 +119,7 @@ use canvas_path::MAX_PATH_POINTS
 use csp::Policy as CspPolicy
 use custom::candidate_scans
 use cx::DocSlot as Tree
+use editing::UserEdit
 use forms::ControlState
 use frames::frame_key
 use gl_backend::{CanvasLayer, GlPixelFormat, GlPixels, RemoteGl, WebGlBackend}

@@ -26,6 +26,11 @@
   const collapsed = G('Range', 'collapsed'), commonAncestor = G('Range', 'commonAncestorContainer'), deleteContents = M('Range', 'deleteContents');
   const extractContents = M('Range', 'extractContents'), setStart = M('Range', 'setStart'), setEnd = M('Range', 'setEnd'), intersects = M('Range', 'intersectsNode');
   const templateContent = G('HTMLTemplateElement', 'content'), setHTML = own(g.Element.prototype, 'innerHTML').set;
+  const cloneContents = M('Range', 'cloneContents'), replaceData = M('CharacterData', 'replaceData'), attributeNames = M('Element', 'getAttributeNames');
+  const setData = own(g.CharacterData.prototype, 'data').set, StaticRange = g.StaticRange, Observer = g.MutationObserver;
+  const observe = M('MutationObserver', 'observe'), takeRecords = M('MutationObserver', 'takeRecords'), disconnect = M('MutationObserver', 'disconnect');
+  const record_ = name => G('MutationRecord', name), rType = record_('type'), rTarget = record_('target'), rAdded = record_('addedNodes');
+  const rRemoved = record_('removedNodes'), rNext = record_('nextSibling'), rName = record_('attributeName'), rOld = record_('oldValue');
   const field = C => ({
     value: G(C, 'value'), start: G(C, 'selectionStart'), end: G(C, 'selectionEnd'), setRange: M(C, 'setRangeText'),
     setSelection: M(C, 'setSelectionRange'), select: M(C, 'select'), disabled: G(C, 'disabled'), readOnly: G(C, 'readOnly'), maxLength: G(C, 'maxLength'),
@@ -91,7 +96,7 @@
   const hostOf = node => {
     let el = isElement(node) ? node : parentNode(node);
     if (!isElement(el) || !isEditable(el)) return null;
-    for (let p = parentNode(el); isElement(p) && isEditable(p); p = parentNode(p)) el = p;
+    for (let p = parentNode(el); isElement(p) && isEditable(p) && localName(el) !== 'body'; p = parentNode(p)) el = p;
     return el;
   };
   const textField = () => {
@@ -228,12 +233,28 @@
     if (collapsed(range)) return;
     const a = blockOf(startC(range), host), b = blockOf(endC(range), host);
     deleteContents(range);
-    const node = startC(range), offset = startO(range);
+    let node = startC(range), offset = startO(range);
+    // Los movimientos cambian el numero de hijos: el punto se recuerda por el nodo que le sigue.
+    const next = !isText(node) && offset < childNodes(node).length ? childNodes(node)[offset] : null;
     if (a !== b && a !== null && b !== null && contains(host, a) && contains(host, b) && !contains(a, b) && !contains(b, a)) {
+      // De un bloque sin nada no se arrastra el `<br>` que le daba altura.
+      if (childNodes(b).length === 1 && nameOf(firstChild(b)) === 'br') remove(firstChild(b));
       moveChildren(b, a);
       remove(b);
+    } else if (a === null && b !== null && contains(host, b)) {
+      if (childNodes(b).length === 1 && nameOf(firstChild(b)) === 'br') remove(firstChild(b));
+      if (node === b) { node = parentNode(b); offset = indexOf(b); }
+      unwrap(b);
+    } else if (b === null && a !== null && contains(host, a)) {
+      const br = lastChild(a);
+      if (br !== null && nameOf(br) === 'br') remove(br);
+      for (let x = nextSibling(a); x !== null && !isBlock(x); x = nextSibling(a)) {
+        appendChild(a, x);
+        if (nameOf(x) === 'br') { remove(x); break; }
+      }
     }
-    select(node, offset);
+    if (next !== null && parentNode(next) === node) offset = indexOf(next);
+    select(node, Math.min(offset, length(node)));
   };
   const insertNodes = nodes => {
     let range = current();
@@ -278,6 +299,8 @@
       select(p, indexOf(br) + 1);
     }
   };
+  // Partir un texto por su final deja nodos vacios, que no se quedan.
+  const dropEmptyTexts = el => { for (const c of list(el)) if (isText(c) && textData(c) === '') remove(c); };
   const paragraph = host => {
     let range = current();
     let block = blockOf(startC(range), host);
@@ -302,6 +325,22 @@
     const r = createRange(doc);
     setStart(r, node, offset);
     if (block === null) {
+      if (lineEmpty(host, host, true)) {
+        let ref = node;
+        if (node === host) ref = offset < childNodes(host).length ? childNodes(host)[offset] : null;
+        else while (parentNode(ref) !== host) ref = parentNode(ref);
+        const first = make(separator);
+        appendChild(first, make('br'));
+        insertBefore(host, first, ref);
+        if (ref === null) {
+          const second = make(separator);
+          appendChild(second, make('br'));
+          appendChild(host, second);
+          select(second, 0);
+        } else if (node === host) select(host, offset + 1);
+        else select(node, offset);
+        return;
+      }
       // Texto suelto en el editable: lo que sigue al cursor pasa a un bloque nuevo.
       const el = make(separator);
       if (node === host) {
@@ -321,6 +360,7 @@
         while (parentNode(ref) !== host) ref = parentNode(ref);
         insertAfter(el, ref);
       }
+      dropEmptyTexts(el);
       placeholder(el);
       select(el, 0);
       return;
@@ -332,6 +372,8 @@
     removeAttr(next, 'id');
     appendChild(next, tail);
     insertAfter(next, block);
+    dropEmptyTexts(block);
+    dropEmptyTexts(next);
     placeholder(block);
     placeholder(next);
     select(next, 0);
@@ -586,7 +628,7 @@
   };
 
   // ---- ordenes ----
-  const SUPPORTED = set('backcolor bold copy createlink cut defaultparagraphseparator delete fontname fontsize forecolor formatblock forwarddelete hilitecolor inserthorizontalrule inserthtml insertimage insertlinebreak insertorderedlist insertparagraph inserttext insertunorderedlist italic justifycenter justifyfull justifyleft justifyright removeformat selectall strikethrough stylewithcss subscript superscript underline unlink unselect usecss');
+  const SUPPORTED = set('backcolor bold copy createlink cut defaultparagraphseparator delete fontname fontsize forecolor formatblock forwarddelete hilitecolor inserthorizontalrule inserthtml insertimage insertlinebreak insertorderedlist insertparagraph inserttext insertunorderedlist italic justifycenter justifyfull justifyleft justifyright redo removeformat selectall strikethrough stylewithcss subscript superscript underline undo unlink unselect usecss');
   // Las que tambien actuan sobre un campo de texto.
   const IN_FIELDS = set('copy cut delete forwarddelete insertlinebreak insertparagraph inserttext selectall unselect');
   const ANYWHERE = set('copy cut selectall unselect stylewithcss usecss defaultparagraphseparator');
@@ -653,7 +695,9 @@
     let type, data, done = true;
     const spec = INLINE[command];
     if (spec !== undefined) {
-      done = !collapsed(range) && toggle(spec, range, host);
+      if (plainOf(startC(range), host)) return false;
+      if (collapsed(range)) { setPending(command, range, host); return true; }
+      done = toggle(spec, range, host);
       type = spec.type;
     } else if (JUSTIFY[command] !== undefined) {
       for (const b of blocks(range, host, 'div')) styleOf(b).textAlign = JUSTIFY[command][0];
@@ -748,14 +792,17 @@
       return true;
     }
     if (command === 'copy' || command === 'cut') return clipboard(command === 'cut');
+    if (command === 'undo' || command === 'redo') return history(command === 'undo', false);
     const c = context();
     if (c.field !== null) return IN_FIELDS[command] === 1 && inField(command, value, c);
-    return inDocument(command, value, c);
+    if (c.host === null || command === 'selectall' || command === 'unselect') return inDocument(command, value, c);
+    return record(c.host, command, () => inDocument(command, value, c));
   };
 
   const enabled = command => {
     if (SUPPORTED[command] !== 1) return false;
     if (command === 'copy' || command === 'cut') return N.canCopy();
+    if (command === 'undo' || command === 'redo') return (command === 'undo' ? undoStack : redoStack).length > 0;
     const c = context();
     if (ANYWHERE[command] === 1) return true;
     if (c.field !== null) return c.editable && IN_FIELDS[command] === 1;
@@ -775,6 +822,8 @@
     const c = context();
     if (command === 'stylewithcss') return styleWithCSS;
     if (c.field !== null) return false;
+    const marks = c.range === null ? null : pendingAt(c.range);
+    if (marks !== null && marks[command] !== undefined) return marks[command];
     const n = probe(c);
     if (n === null || n === c.host) return false;
     const spec = INLINE[command];
@@ -821,6 +870,409 @@
     return '';
   };
 
+  // ---- deshacer ----
+  // Lo que cambio cada orden, anotado con un observador, para aplicarlo al reves.
+  const undoStack = [], redoStack = [];
+  const MAX_STEPS = 100, MAX_CHANGES = 10000;
+  const snapshot = () => { const r = current(); return r === null ? null : [startC(r), startO(r), endC(r), endO(r)]; };
+  const samePoints = (a, b) => a !== null && b !== null && a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
+  const restore = at => { if (at !== null && contains(doc, at[0]) && contains(doc, at[2])) select(at[0], Math.min(at[1], length(at[0])), at[2], Math.min(at[3], length(at[2]))); };
+  const nodes = l => { const out = []; for (let i = 0; i < l.length; i++) out[out.length] = l[i]; return out; };
+  const changesOf = records => {
+    const out = [];
+    for (let i = 0; i < records.length && i < MAX_CHANGES; i++) {
+      const r = records[i], type = rType(r), t = rTarget(r);
+      if (type === 'childList') out[out.length] = { type, t, added: nodes(rAdded(r)), removed: nodes(rRemoved(r)), next: rNext(r) };
+      else out[out.length] = { type, t, name: type === 'attributes' ? rName(r) : null, old: rOld(r), now: null };
+    }
+    // El valor nuevo de cada cambio es el anterior del siguiente en el mismo sitio.
+    for (let i = 0; i < out.length; i++) {
+      const c = out[i];
+      if (c.type === 'childList') continue;
+      let j = i + 1;
+      while (j < out.length && !(out[j].type === c.type && out[j].t === c.t && out[j].name === c.name)) j++;
+      c.now = j < out.length ? out[j].old : c.type === 'attributes' ? getAttr(c.t, c.name) : textData(c.t);
+    }
+    return out;
+  };
+  const push = step => {
+    const last = undoStack.length > 0 ? undoStack[undoStack.length - 1] : null;
+    // Lo que se escribe o se borra seguido se deshace junto, y cada composicion entera.
+    const joins = last !== null && last.host === step.host && last.kind === step.kind &&
+      (step.kind.indexOf('compose') === 0 || ((step.kind === 'insertText' || step.kind === 'delete') && samePoints(last.after, step.before)));
+    if (joins && last.changes.length < MAX_CHANGES) {
+      for (const c of step.changes) last.changes[last.changes.length] = c;
+      last.after = step.after;
+    } else {
+      undoStack[undoStack.length] = step;
+      if (undoStack.length > MAX_STEPS) apply(Array.prototype.shift, undoStack, []);
+    }
+    redoStack.length = 0;
+  };
+  const record = (host, kind, f) => {
+    const before = snapshot(), observer = new Observer(() => {});
+    observe(observer, host, { subtree: true, childList: true, attributes: true, attributeOldValue: true, characterData: true, characterDataOldValue: true });
+    try {
+      return f();
+    } finally {
+      const changes = changesOf(takeRecords(observer));
+      disconnect(observer);
+      if (changes.length > 0) push({ host, kind, before, after: snapshot(), changes });
+    }
+  };
+  const replay = (changes, forward) => {
+    for (let k = 0; k < changes.length; k++) {
+      const c = changes[forward ? k : changes.length - 1 - k];
+      if (c.type === 'childList') {
+        for (const x of forward ? c.removed : c.added) if (parentNode(x) === c.t) removeChild(c.t, x);
+        const ref = c.next !== null && parentNode(c.next) === c.t ? c.next : null;
+        for (const x of forward ? c.added : c.removed) insertBefore(c.t, x, ref);
+      } else if (c.type === 'characterData') {
+        apply(setData, c.t, [forward ? c.now : c.old]);
+      } else {
+        const v = forward ? c.now : c.old;
+        if (v === null) removeAttr(c.t, c.name); else setAttr(c.t, c.name, v);
+      }
+    }
+  };
+  // `user`: lo pidio el usuario, con su `beforeinput`.
+  const history = (undo, user) => {
+    const from = undo ? undoStack : redoStack, to = undo ? redoStack : undoStack;
+    while (from.length > 0 && !contains(doc, from[from.length - 1].host)) from.length--;
+    if (from.length === 0) return false;
+    const step = from[from.length - 1], type = undo ? 'historyUndo' : 'historyRedo';
+    if (user && !N.before(step.host, type, null, true, [], null)) return true;
+    if (from[from.length - 1] !== step) return true;
+    from.length--;
+    replay(step.changes, !undo);
+    restore(undo ? step.before : step.after);
+    to[to.length] = step;
+    notify(step.host, type);
+    return true;
+  };
+
+  // ---- lo que escribe el usuario ----
+  const FORMATS = { __proto__: null, formatBold: 'bold', formatItalic: 'italic', formatUnderline: 'underline' };
+  const plainOf = (node, host) => {
+    for (let el = isElement(node) ? node : parentNode(node); isElement(el); el = parentNode(el)) {
+      const v = getAttr(el, 'contenteditable');
+      if (v !== null) return v.toLowerCase() === 'plaintext-only';
+      if (el === host) break;
+    }
+    return false;
+  };
+  const preserves = node => { const w = computed(isElement(node) ? node : parentNode(node)).whiteSpace; return w === 'pre' || w === 'pre-wrap' || w === 'break-spaces'; };
+  // Nada visible en la linea a un lado de `node`, sin salir de su bloque.
+  const atLineEdge = (node, host, back) => {
+    for (let x = node; x !== host; x = parentNode(x)) {
+      for (let s = back ? previousSibling(x) : nextSibling(x); s !== null; s = back ? previousSibling(s) : nextSibling(s)) {
+        if (nameOf(s) === 'br' || isBlock(s)) return true;
+        if (!isBlank(s)) return false;
+      }
+      if (isBlock(parentNode(x))) break;
+    }
+    return true;
+  };
+  // Nada entre el cursor y el principio (`back`) o el final de su linea.
+  const lineEmpty = (host, block, back) => {
+    const at = current();
+    if (at === null) return false;
+    const r = createRange(doc);
+    if (back) { setStart(r, block, 0); setEnd(r, startC(at), startO(at)); }
+    else { setEnd(r, block, length(block)); setStart(r, startC(at), startO(at)); }
+    let found = null;
+    // La ultima (o primera) cosa visible: un salto cierra la linea.
+    const walk = n => {
+      if (found !== null) return;
+      if (isText(n)) {
+        const d = textData(n);
+        if (d !== '') found = back && d[d.length - 1] === '\n' && preserves(block);
+        return;
+      }
+      const name = nameOf(n);
+      if (name === 'br') { found = back; return; }
+      if (ATOMIC[name]) { found = false; return; }
+      const kids = list(n);
+      for (let i = 0; i < kids.length; i++) walk(kids[back ? kids.length - 1 - i : i]);
+      if (found === null && BLOCK[name] === 1) found = true;
+    };
+    walk(cloneContents(r));
+    return found === null ? true : found;
+  };
+  // Los espacios seguidos alrededor de `offset` se escriben para que se vean: se alternan con
+  // espacios de no separacion, que tambien van al principio y al final de la linea.
+  const rebalance = (node, offset, host) => {
+    if (!isText(node) || preserves(node)) return;
+    const d = textData(node), space = c => c === ' ' || c === '\u00a0';
+    let a = Math.min(offset, d.length), b = a;
+    while (a > 0 && space(d[a - 1])) a--;
+    while (b < d.length && space(d[b])) b++;
+    if (a === b) return;
+    const first = a === 0 && atLineEdge(node, host, true), last = b === d.length && atLineEdge(node, host, false);
+    let out = '';
+    for (let i = a; i < b; i++) out += (i - a) % 2 === 0 ? '\u00a0' : ' ';
+    if (b - a === 1 && !first && !last) out = ' ';
+    else {
+      if (first) out = '\u00a0' + out.slice(1);
+      if (last) out = out.slice(0, -1) + '\u00a0';
+    }
+    if (out === d.slice(a, b)) return;
+    const at = snapshot();
+    replaceData(node, a, b - a, out);
+    restore(at);
+  };
+  const rebalanceCaret = (host, before) => {
+    const r = current();
+    if (r === null || !collapsed(r)) return;
+    const node = startC(r), offset = startO(r);
+    if (before > 0 && offset >= before) rebalance(node, offset - before, host);
+    rebalance(node, offset, host);
+  };
+  const blockHere = host => { const r = current(); const b = blockOf(startC(r), host); return b === null ? host : b; };
+  // Una linea vacia al final de su bloque necesita un `<br>` para verse.
+  const ensureLine = host => {
+    const r = current();
+    if (r === null || !collapsed(r)) return;
+    const block = blockHere(host);
+    if (!lineEmpty(host, block, true) || !lineEmpty(host, block, false)) return;
+    let node = startC(r), offset = startO(r);
+    const br = make('br');
+    if (isText(node)) {
+      const p = parentNode(node);
+      insertBefore(p, br, offset === 0 ? node : offset >= textData(node).length ? nextSibling(node) : splitText(node, offset));
+    } else {
+      const kids = childNodes(node);
+      if (offset < kids.length && nameOf(kids[offset]) === 'br') return;
+      insertBefore(node, br, offset < kids.length ? kids[offset] : null);
+    }
+    select(parentNode(br), indexOf(br));
+  };
+  // Tras borrar: fuera los elementos en linea que quedan vacios y el cursor, tras el texto anterior.
+  const tidy = host => {
+    const r = current();
+    if (r === null || !collapsed(r)) return;
+    let n = startC(r), o = startO(r);
+    while (n !== host && !isBlock(n) && isBlank(n) && parentNode(n) !== null) {
+      const p = parentNode(n), i = indexOf(n);
+      remove(n);
+      n = p; o = i;
+    }
+    if (!isText(n)) {
+      let t = o > 0 ? childNodes(n)[o - 1] : null;
+      while (t !== null && isElement(t) && !ATOMIC[nameOf(t)] && !isBlock(t)) t = lastChild(t);
+      if (t !== null && isText(t)) { n = t; o = textData(t).length; }
+    }
+    select(n, o);
+    // El editable sin nada se queda con un `<br>`.
+    const only = childNodes(host).length === 1 ? firstChild(host) : null;
+    if (only !== null && nameOf(only) === 'div' && attributeNames(only).length === 0 && childNodes(only).length <= 1 && (firstChild(only) === null || nameOf(firstChild(only)) === 'br')) {
+      remove(only);
+      appendChild(host, make('br'));
+      select(host, 0);
+    }
+  };
+
+  // El formato pedido con el cursor, hasta que se escriba o el cursor se vaya.
+  let pending = null;
+  const pendingAt = r => (pending !== null && collapsed(r) && startC(r) === pending.node && startO(r) === pending.offset ? pending.marks : null);
+  const marksAt = (node, host) => {
+    const out = { __proto__: null };
+    for (const k of ['bold', 'italic', 'underline', 'strikethrough']) out[k] = isText(node) && styled(node, host, INLINE[k]);
+    return out;
+  };
+  const setPending = (command, range, host) => {
+    const marks = pendingAt(range) || { __proto__: null };
+    const n = startC(range);
+    const now = marks[command] !== undefined ? marks[command] : styled(isText(n) ? n : firstChild(n) || n, host, INLINE[command]);
+    marks[command] = !now;
+    pending = { node: startC(range), offset: startO(range), marks };
+  };
+  // Lo que solo daba altura a la linea vacia del cursor: un `<br>` o un `\n` al final.
+  const fillerAt = r => {
+    const n = startC(r), o = startO(r);
+    let next = isText(n) ? (o < textData(n).length ? n : nextSibling(n)) : o < childNodes(n).length ? childNodes(n)[o] : null;
+    while (next !== null && isText(next) && textData(next) === '') next = nextSibling(next);
+    if (next === null || nextSibling(next) !== null) return null;
+    if (nameOf(next) === 'br') return next;
+    return isText(next) && textData(next).slice(next === n ? o : 0) === '\n' && preserves(next) ? next : null;
+  };
+  const typeText = (text, host) => {
+    const marks = pendingAt(current());
+    pending = null;
+    // En una linea vacia sobra lo que solo le daba altura.
+    const filler = lineEmpty(host, blockHere(host), true) ? fillerAt(current()) : null;
+    const inside = filler !== null && filler === startC(current());
+    insertPlain(text);
+    let r = current();
+    const node = startC(r), end = startO(r);
+    if (filler !== null && parentNode(filler) !== null) {
+      if (inside) deleteData(filler, end, 1); else remove(filler);
+      restore([node, end, node, end]);
+    }
+    if (marks !== null && isText(node) && end >= text.length) {
+      select(node, end - text.length, node, end);
+      for (const k in marks) {
+        r = current();
+        const t = isText(startC(r)) ? startC(r) : firstChild(startC(r));
+        if (t !== null && styled(t, host, INLINE[k]) !== marks[k]) toggle(INLINE[k], r, host);
+      }
+      r = current();
+      select(endC(r), endO(r));
+    }
+    rebalanceCaret(host, text.length);
+  };
+  const newline = host => {
+    pending = null;
+    insertPlain('\n');
+    if (lineEmpty(host, blockHere(host), false)) {
+      const r = current(), node = startC(r), offset = startO(r);
+      const ref = isText(node) ? (offset >= textData(node).length ? nextSibling(node) : splitText(node, offset)) : childNodes(node)[offset] || null;
+      insertBefore(isText(node) ? parentNode(node) : node, createText(doc, '\n'), ref);
+      select(node, offset);
+    }
+  };
+  // Lo que se pega no trae nada que se ejecute.
+  const DROPPED = set('script style iframe frame frameset object embed applet link meta base title noscript template form svg math');
+  const clean = n => {
+    for (const c of list(n)) {
+      if (isText(c)) continue;
+      if (!isElement(c) || DROPPED[localName(c)]) { remove(c); continue; }
+      for (const a of attributeNames(c)) {
+        const value = String(getAttr(c, a)).replace(/[\u0000-\u0020]/g, '').toLowerCase();
+        if (a.toLowerCase().indexOf('on') === 0 || /^(javascript|vbscript|data:text\/html)/.test(value) || a === 'srcdoc') removeAttr(c, a);
+      }
+      clean(c);
+    }
+  };
+  const insertLines = (text, host, plain) => {
+    if (plain) { insertPlain(text.replace(/\r\n?/g, '\n')); return; }
+    const lines = text.replace(/\r\n?/g, '\n').split('\n');
+    for (let i = 0; i < lines.length && i < 10000; i++) {
+      if (i > 0) paragraph(host);
+      if (lines[i] !== '') typeText(lines[i], host);
+    }
+  };
+  const remove_ = (type, host, target) => {
+    const back = type.indexOf('Backward') > 0 || type === 'deleteByCut';
+    if (target !== null) select(target[0], target[1], target[2], target[3]);
+    let r = current();
+    if (collapsed(r)) {
+      if (!deleteOne(host, back)) return false;
+    } else {
+      // Como Chrome, lo siguiente se escribe con el formato de lo borrado.
+      const texts = textsIn(r, host), was = texts.length > 0 ? marksAt(texts[0], host) : null;
+      deleteSelection(current(), host);
+      tidy(host);
+      ensureLine(host);
+      if (was !== null) {
+        r = current();
+        const is = marksAt(startC(r), host), marks = { __proto__: null };
+        let any = false;
+        for (const k in was) if (was[k] !== is[k]) { marks[k] = was[k]; any = true; }
+        pending = any ? { node: startC(r), offset: startO(r), marks } : null;
+      }
+    }
+    rebalanceCaret(host, 0);
+    return true;
+  };
+  // Un cambio pedido por el usuario: `beforeinput`, la accion si no lo cancelan e `input`.
+  const user = (type, data, html, target) => {
+    composing = null;
+    if (type === 'historyUndo' || type === 'historyRedo') return history(type === 'historyUndo', true);
+    let r = current();
+    if (r === null) return false;
+    let host = hostOf(commonAncestor(r));
+    if (host === null) return false;
+    const plain = plainOf(startC(r), host);
+    if (plain) {
+      if (FORMATS[type] !== undefined) return false;
+      if (type === 'insertParagraph') type = 'insertLineBreak';
+    }
+    const was = snapshot(), at = target === null ? was : target;
+    const transfer = type === 'insertFromPaste' ? N.transfer(data === null ? undefined : data, plain || html === null ? undefined : html) : null;
+    const value = type === 'insertText' ? data : null;
+    const ranges = plain ? [] : [new StaticRange({ startContainer: at[0], startOffset: at[1], endContainer: at[2], endOffset: at[3] })];
+    if (!N.before(host, type, value, true, ranges, transfer)) return true;
+    // Un oyente pudo mover la seleccion o cambiar el documento.
+    r = current();
+    if (r === null) return true;
+    host = hostOf(commonAncestor(r));
+    if (host === null) return true;
+    const moved = !samePoints(was, snapshot());
+    const deleting = type.indexOf('delete') === 0;
+    const done = record(host, deleting ? 'delete' : type, () => {
+      if (FORMATS[type] !== undefined) {
+        if (collapsed(r)) { setPending(FORMATS[type], r, host); return false; }
+        return toggle(INLINE[FORMATS[type]], r, host);
+      }
+      if (deleting) return remove_(type, host, moved ? null : at);
+      deleteSelection(r, host);
+      switch (type) {
+        case 'insertText': typeText(data, host); break;
+        case 'insertParagraph': pending = null; paragraph(host); break;
+        case 'insertLineBreak': if (plain || preserves(startC(current()))) newline(host); else lineBreak(); break;
+        case 'insertFromPaste':
+          if (!plain && html !== null) {
+            const t = make('template');
+            apply(setHTML, t, [html]);
+            const content = templateContent(t);
+            clean(content);
+            insertNodes(list(content));
+          } else if (data !== null) insertLines(data, host, plain);
+          break;
+        default: return false;
+      }
+      return true;
+    });
+    if (done) N.input(host, type, value, false, transfer);
+    return true;
+  };
+
+  // ---- composicion con IME ----
+  let composing = null, compositions = 0;
+  const compose = (text, done) => {
+    if (composing !== null && composing.node !== null && !contains(doc, composing.node)) composing = null;
+    let r = current();
+    if (composing === null) {
+      if (r === null || text === '') return;
+      const host = hostOf(commonAncestor(r));
+      if (host === null) return;
+      pending = null;
+      composing = { host, node: null, start: 0, len: 0, kind: 'compose' + (++compositions) };
+      N.composition(host, 'compositionstart', collapsed(r) ? '' : selectionText(selection()));
+    }
+    const c = composing, host = c.host;
+    const held = () => c.node !== null && c.start + c.len <= length(c.node);
+    if (held()) select(c.node, c.start, c.node, c.start + c.len);
+    N.composition(host, 'compositionupdate', text);
+    r = current();
+    if (r === null || composing !== c) return;
+    const plain = plainOf(startC(r), host);
+    const ranges = plain ? [] : [new StaticRange({ startContainer: startC(r), startOffset: startO(r), endContainer: endC(r), endOffset: endO(r) })];
+    N.before(host, 'insertCompositionText', text, false, ranges, null);
+    r = current();
+    if (r === null || composing !== c) return;
+    record(host, c.kind, () => {
+      if (held()) {
+        replaceData(c.node, c.start, c.len, text);
+        select(c.node, c.start + text.length);
+      } else {
+        deleteSelection(r, host);
+        insertPlain(text);
+        const at = current();
+        c.node = startC(at);
+        c.start = startO(at) - text.length;
+      }
+      c.len = text.length;
+      if (done) rebalanceCaret(host, text.length);
+    });
+    N.input(host, 'insertCompositionText', text === '' ? null : text, true, null);
+    if (done) {
+      composing = null;
+      N.composition(host, 'compositionend', text);
+    }
+  };
+
   const lower = c => c.toLowerCase();
   return {
     exec: (command, value) => {
@@ -833,5 +1285,7 @@
     enabled: command => enabled(lower(command)),
     state: command => SUPPORTED[lower(command)] === 1 && state(lower(command)),
     value: command => query(lower(command)),
+    user,
+    compose,
   };
 })
