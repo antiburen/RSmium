@@ -398,6 +398,7 @@ impl Channel {
                 st.bytes -= msg.len();
                 if r.is_err() {
                     st.closed = true;
+                    st.stalled |= matches!(r, Err(IpcError::TimedOut));
                     st.failed = true;
                     st.msgs.clear();
                     st.bytes = 0;
@@ -436,6 +437,8 @@ struct QueueState {
     bytes: usize,
     closed: bool,
     failed: bool,
+    /// El otro extremo no recoge (ver [`AsyncChannel::stalled`]).
+    stalled: bool,
     /// Aviso pendiente de que la cola bajo (ver [`AsyncChannel::when_below`]).
     drained: Option<(usize, Drained)>,
 }
@@ -459,6 +462,13 @@ pub struct AsyncChannel {
 impl AsyncChannel {
     /// Encola un mensaje sin bloquear.
     pub fn send(&self, msg: Vec<u8>) -> Result<(), IpcError> {
+        self.send_below(msg, usize::MAX)
+    }
+
+    /// Como [`Self::send`], pero solo encola mientras lo pendiente no llegue a `ceiling`: para
+    /// quien puede esperar (datos en bloque) y asi deja sitio en la cola a los demas. Un mensaje
+    /// mayor que `ceiling` entra si la cola esta por debajo. Sin sitio: [`IpcError::QueueFull`].
+    pub fn send_below(&self, msg: Vec<u8>, ceiling: usize) -> Result<(), IpcError> {
         let limits = self.chan.limits();
         if msg.len() > limits.max_message {
             return Err(IpcError::TooLarge { len: msg.len(), max: limits.max_message });
@@ -470,7 +480,7 @@ impl AsyncChannel {
         if st.closed {
             return Err(IpcError::Closed);
         }
-        if st.bytes.saturating_add(msg.len()) > limits.max_queued_bytes {
+        if st.bytes >= ceiling || st.bytes.saturating_add(msg.len()) > limits.max_queued_bytes {
             return Err(IpcError::QueueFull);
         }
         st.bytes += msg.len();
@@ -499,12 +509,19 @@ impl AsyncChannel {
             return Err(IpcError::Closed);
         }
         if st.bytes.saturating_add(msg.len()) > limits.max_queued_bytes.saturating_add(CONTROL_RESERVE) {
+            st.stalled = true;
             return Err(IpcError::Unresponsive);
         }
         st.bytes += msg.len();
         st.msgs.push_back(msg);
         self.queue.cv.notify_one();
         Ok(())
+    }
+
+    /// El otro extremo dejo de recoger lo que se le manda: un mensaje no salio en `write_timeout` o
+    /// uno de control ya no cupo en su reserva. No se deshace: quien lo ve lo da por perdido.
+    pub fn stalled(&self) -> bool {
+        lock(&self.queue.state).stalled
     }
 
     /// Bytes pendientes de escribir (incluido el mensaje en curso).
@@ -620,6 +637,43 @@ mod tests {
         assert_eq!(rx.recv_timeout(Duration::from_secs(60)), Ok(1));
     }
 
+    /// Quien manda datos en bloque con un techo deja sitio en la cola a los demas.
+    #[test]
+    fn send_below_leaves_room_for_others() {
+        let limits = Limits { max_message: 8 << 20, max_queued_bytes: 8 << 20, write_timeout: None, ..Limits::default() };
+        let (a, b) = Channel::pair_with(limits).unwrap();
+        let a = a.spawn(|_| {}).unwrap();
+        // Mayor que el techo, con la cola vacia: entra. No cabe en la tuberia, asi que se queda.
+        a.send_below(vec![1; 2 << 20], 1 << 20).unwrap();
+        assert!(matches!(a.send_below(vec![2], 1 << 20), Err(IpcError::QueueFull)));
+        a.send(vec![3]).unwrap();
+        assert_eq!(b.recv().unwrap().len(), 2 << 20);
+        assert_eq!(b.recv().unwrap(), vec![3]);
+        assert!(!a.stalled());
+    }
+
+    /// Un mensaje que no sale en `write_timeout` es un extremo que no recoge; uno que se cierra, no.
+    #[test]
+    fn stalled_is_a_peer_that_does_not_read() {
+        let limits = Limits { write_timeout: Some(Duration::from_millis(50)), ..Limits::default() };
+        let (a, _b) = Channel::pair_with(limits).unwrap();
+        let a = a.spawn(|_| {}).unwrap();
+        a.send(vec![1; 1 << 20]).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while !a.stalled() {
+            assert!(std::time::Instant::now() < until);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let (a, b) = Channel::pair().unwrap();
+        let a = a.spawn(|_| {}).unwrap();
+        drop(b);
+        while a.send(vec![1; 1 << 16]).is_ok() {
+            assert!(std::time::Instant::now() < until);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!a.stalled());
+    }
+
     /// Los mensajes de control entran con la cola llena, en su sitio entre los demas; solo si son
     /// pequenos, y hasta que se llena la reserva.
     #[test]
@@ -633,6 +687,7 @@ mod tests {
         a.send_control(vec![3; 10]).unwrap();
         assert!(matches!(a.send_control(vec![0; MAX_CONTROL_MESSAGE + 1]), Err(IpcError::TooLarge { .. })));
         let mut queued = 0;
+        assert!(!a.stalled());
         let full = loop {
             match a.send_control(vec![4; MAX_CONTROL_MESSAGE]) {
                 Ok(()) => queued += 1,
@@ -640,6 +695,7 @@ mod tests {
             }
         };
         assert!(matches!(full, IpcError::Unresponsive), "{full}");
+        assert!(a.stalled(), "ni en la reserva: el otro extremo no recoge");
         assert_eq!(queued, (CONTROL_RESERVE - 10) / MAX_CONTROL_MESSAGE);
         assert_eq!(b.recv().unwrap().len(), 1 << 20);
         assert_eq!(b.recv().unwrap(), vec![3; 10]);

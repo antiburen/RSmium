@@ -357,7 +357,7 @@ pub fn error_code(e: &NetError) -> p::NetErrorCode {
 pub(crate) fn send(chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option<Instant>) -> bool {
     let bytes = m.encode();
     loop {
-        match chan.send(bytes.clone()) {
+        match chan.send_below(bytes.clone(), crate::host::delivery::BULK_CEILING) {
             Ok(()) => {
                 *deadline = None;
                 return true;

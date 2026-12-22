@@ -8,6 +8,7 @@
 
 mod autofill;
 mod coord;
+pub(crate) mod delivery;
 pub use crate::embed;
 pub use crate::frames::storage_access;
 use crate::frames::{self, ports};
@@ -680,7 +681,7 @@ impl Processes {
     }
 
     pub(crate) fn send(&self, host: u32, m: ToRenderer) -> bool {
-        self.hosts.get(&host).is_some_and(|h| h.chan.send(m.encode()).is_ok())
+        self.hosts.get(&host).is_some_and(|h| delivery::post(&h.chan, &m).is_ok())
     }
 
     pub(crate) fn send_page(&self, page: PageId, m: ToRenderer) -> bool {
@@ -877,7 +878,7 @@ impl Processes {
             h.retiring = Some(Instant::now() + self.cfg.hang_timeout);
             h.seq = h.seq.wrapping_add(1);
             h.retire_seq = Some(h.seq);
-            let _ = h.chan.send(ToRenderer::Ping { seq: h.seq }.encode());
+            let _ = delivery::post(&h.chan, &ToRenderer::Ping { seq: h.seq });
         } else {
             self.update_priority(p.host);
         }
@@ -887,7 +888,7 @@ impl Processes {
     fn shutdown_host(&mut self, id: u32) {
         if let Some(h) = self.hosts.remove(&id) {
             self.idb.set_backlog(id, 0);
-            let _ = h.chan.send(ToRenderer::Shutdown {}.encode());
+            let _ = delivery::post(&h.chan, &ToRenderer::Shutdown {});
             if self.by_key.get(&h.key) == Some(&id) {
                 self.by_key.remove(&h.key);
             }
@@ -976,7 +977,7 @@ impl Processes {
         p.cover.get_mut().unwrap_or_else(|e| e.into_inner()).reset();
         p.surface = Some(Surface { id, shm, layout });
         let m = ToRenderer::Surface { page, surface: id, handle: handle.0, width: p.width, height: p.height };
-        let _ = h.chan.send(m.encode());
+        let _ = delivery::post(&h.chan, &m);
     }
 
     /// La pagina ya entrego un fotograma en su superficie actual. Tras crearla o cambiar de tamano,
@@ -1431,7 +1432,7 @@ impl Processes {
                     let formats = [false, true].map(|incognito| (!incognito || any_incognito).then(|| self.media.renderer_formats(incognito)).flatten());
                     for h in self.hosts.values() {
                         if let Some(f) = &formats[usize::from(h.key.incognito)] {
-                            let _ = h.chan.send(ToRenderer::MediaFormats { formats: f.names().to_vec() }.encode());
+                            let _ = delivery::post(&h.chan, &ToRenderer::MediaFormats { formats: f.names().to_vec() });
                         }
                     }
                 }
@@ -1514,7 +1515,7 @@ impl Processes {
                     h.seq = h.seq.wrapping_add(1);
                     h.ping = Some((h.seq, now));
                     h.last_ping = now;
-                    let _ = h.chan.send(ToRenderer::Ping { seq: h.seq }.encode());
+                    let _ = delivery::post(&h.chan, &ToRenderer::Ping { seq: h.seq });
                 }
                 _ => {}
             }
@@ -1563,6 +1564,7 @@ impl Processes {
                 self.kill_host(id, GoneReason::OutOfMemory, out);
             }
         }
+        self.evict_unread(out);
     }
 
     fn emit_hung(&mut self, host: u32, hung: bool, out: &mut Vec<PageEvent>) {
@@ -1616,7 +1618,7 @@ impl Processes {
             ToBrowser::FontRequest { file } => {
                 h.font_requests += 1;
                 if h.font_requests > self.cfg.max_font_requests {
-                    let _ = h.chan.send(ToRenderer::FontData { file, shared: None }.encode());
+                    let _ = delivery::post(&h.chan, &ToRenderer::FontData { file, shared: None });
                 } else {
                     self.font_server.request(file, h.process.clone(), h.chan.clone());
                 }

@@ -95,7 +95,8 @@ const TRY: &str = r#"async () => {
   const c = await caches.open('opacas');
   const one = p => p.then(r => Array.isArray(r) ? r.length : r.type, e => e.name);
   const got = [];
-  for (const k of ['/con', '/omitidas', '/corp']) got.push(await one(c.match(k)), await one(caches.match(k)));
+  // Absolutas: en un worker de blob no hay URL base con la que resolver una relativa.
+  for (const k of ['/con', '/omitidas', '/corp'].map(k => self.origin + k)) got.push(await one(c.match(k)), await one(caches.match(k)));
   got.push(await one(c.matchAll()), await one(c.keys()));
   return got.join(' ');
 }"#;
@@ -172,6 +173,9 @@ fn server() -> u16 {
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
                 let tried = format!("<!DOCTYPE html><title>empezando</title><script>({TRY})().then(r => document.title = 'todo ' + r)</script>");
                 let worker = format!("({TRY})().then(r => postMessage(r))");
+                let blob = format!(
+                    "<!DOCTYPE html><title>empezando</title><script>new Worker(URL.createObjectURL(new Blob([`({TRY})().then(r => postMessage(r))`]))).onmessage = e => document.title = 'todo ' + e.data</script>"
+                );
                 let (ct, body) = match path.as_str() {
                     "/opacas" => ("text/html; charset=utf-8", OPAQUE),
                     "/sin-coep" | "/require-corp" | "/credentialless" => ("text/html; charset=utf-8", tried.as_str()),
@@ -180,6 +184,7 @@ fn server() -> u16 {
                         "<!DOCTYPE html><title>empezando</title><script>new Worker('/worker.js').onmessage = e => document.title = 'todo ' + e.data</script>",
                     ),
                     "/worker.js" => ("text/javascript", worker.as_str()),
+                    "/worker-blob" => ("text/html; charset=utf-8", blob.as_str()),
                     "/escribir" => ("text/html; charset=utf-8", WRITE),
                     "/leer" => ("text/html; charset=utf-8", READ),
                     "/listar" => ("text/html; charset=utf-8", LIST),
@@ -191,7 +196,7 @@ fn server() -> u16 {
                     _ => ("text/html; charset=utf-8", "<!DOCTYPE html><title>vacia</title>"),
                 };
                 let extra = match path.as_str() {
-                    "/require-corp" | "/worker.js" => "Cross-Origin-Embedder-Policy: require-corp\r\n",
+                    "/require-corp" | "/worker.js" | "/worker-blob" => "Cross-Origin-Embedder-Policy: require-corp\r\n",
                     "/credentialless" => "Cross-Origin-Embedder-Policy: credentialless\r\n",
                     "/r/corp" => "Cross-Origin-Resource-Policy: cross-origin\r\n",
                     _ => "",
@@ -355,20 +360,28 @@ fn muchas_respuestas_a_la_vez() {
 
 /// Las opacas que guarda un documento sin COEP solo llegan a otro del mismo origen si su politica
 /// las admite (la que asigno el navegador por sus cabeceras, tambien a un worker de red): si no,
-/// `TypeError`, como en Chrome.
+/// `TypeError`, como en Chrome. Vale tambien con lo leido de disco por otro navegador.
 #[test]
 fn coep_no_recupera_opacas_sin_permiso() {
     let port = server();
-    let mut p = processes();
+    let dir = std::env::temp_dir().join(format!("rsm-cache-coep-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     let net = net(false);
     let url = |path: &str| format!("http://127.0.0.1:{port}{path}");
+    let mut p = processes();
+    p.cache.open_profile(&dir, true);
     let page = load(&mut p, &net, &url("/opacas"));
     assert_eq!(title_of(&mut p, page), "guardadas 3");
+    p.close_page(page);
+    p.cache.flush_wait();
+    drop(p);
+    let mut p = processes();
+    p.cache.open_profile(&dir, true);
     // `match` de la cache y de todas, por cada una; `matchAll` y `keys`.
     let all = "todo opaque opaque opaque opaque opaque opaque 3 3";
     let strict = "todo TypeError TypeError TypeError TypeError opaque opaque TypeError 3";
     let omitted = "todo TypeError TypeError opaque opaque opaque opaque TypeError 3";
-    for (path, expected) in [("/sin-coep", all), ("/require-corp", strict), ("/credentialless", omitted), ("/worker", strict)] {
+    for (path, expected) in [("/sin-coep", all), ("/require-corp", strict), ("/credentialless", omitted), ("/worker", strict), ("/worker-blob", strict)] {
         let page = load(&mut p, &net, &url(path));
         assert_eq!(title_of(&mut p, page), expected, "{path}");
     }
