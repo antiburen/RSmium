@@ -449,7 +449,7 @@ fn setup_global(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let c2 = cx.clone();
     let is_host = rt.new_function("", 1, move |rt, call| {
         let v = call.arg(0);
-        Ok(Value::boolean(c2.obj_data(rt, v).is_some() || c2.node_of(rt, v).is_some() || crate::frames::is_proxy(&c2, rt, v)))
+        Ok(Value::boolean(c2.obj_data(rt, v).is_some() || c2.node_of(rt, v).is_some() || (crate::areas::areas().is_window_proxy)(&c2, rt, v)))
     });
     let det = rt.new_function("", 1, move |rt, call| {
         rt.detach_array_buffer(call.arg(0));

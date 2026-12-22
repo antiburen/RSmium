@@ -161,7 +161,7 @@ impl Window {
             self.cx.terminated.set(false);
         }
         crate::worker::retain(&self.cx, &mut self.rt);
-        crate::blank::prune(&self.cx, &mut self.rt);
+        rsm_webapi_frames::blank::prune(&self.cx, &mut self.rt);
         self.cx.collect(&mut self.rt);
         for c in crate::blank::descendants(&self.cx) {
             c.cx.collect(&mut self.rt);
@@ -852,7 +852,7 @@ impl Window {
     }
     /// Lo que el navegador dice de esta ventana y de las que conoce.
     pub fn window_state(&mut self, state: crate::WindowState) {
-        crate::windows::state(&self.cx, state);
+        rsm_webapi_frames::windows::state(&self.cx, state);
     }
     /// Mensaje de otra ventana (`postMessage`). `origin` es el del remitente segun el
     /// navegador y `data`, lo que serializo [`Host::post_message`] en su ventana.
@@ -860,7 +860,7 @@ impl Window {
     pub fn message_from(&mut self, source: crate::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)]) {
         let (origin, items) = (origin.to_string(), crate::worker::import(&self.cx, data, ports));
         self.run(move |cx, rt| {
-            let _ = crate::frames::receive(cx, rt, source, &origin, items);
+            let _ = rsm_webapi_frames::frames::receive(cx, rt, source, &origin, items);
         });
     }
     /// Respuestas de IndexedDB del navegador (ver [`Host::idb_send`]): `ctx` 0 es esta ventana;
@@ -1225,6 +1225,17 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     svg_geometry: rsm_webapi_svg::geometry,
     svg_text_content: rsm_webapi_svg::text_content,
     svg_install: rsm_webapi_svg::install,
+    frames_register: rsm_webapi_frames::frames::register,
+    content_window: rsm_webapi_frames::frames::content_window,
+    content_document: rsm_webapi_frames::blank::content_document,
+    is_window_proxy: rsm_webapi_frames::frames::is_proxy,
+    window_top: rsm_webapi_frames::frames::top,
+    window_parent: rsm_webapi_frames::frames::parent,
+    window_opener: rsm_webapi_frames::windows::opener,
+    set_window_opener: rsm_webapi_frames::windows::set_opener,
+    window_closing: rsm_webapi_frames::windows::closing,
+    window_close: rsm_webapi_frames::windows::close,
+    window_open: rsm_webapi_frames::windows::open,
 };
 
 /// El tipo (y si es cancelable) de un evento del usuario que cuenta para Event Timing.

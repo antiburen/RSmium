@@ -41,7 +41,8 @@ LPAC (`WIN://NOALLAPPPKG` in the token).
 The frame tree of each tab exists only in the browser (`rsm-host`, `frames.rs`). A frame's document is just another page of the
 renderer for its site; the process key is site, profile and, if the frame is cross-site, top-level site. Documents
 without network (`srcdoc`, `data:`) go with whoever wrote them. Every loaded document has its own JavaScript runtime; the initial
-blank document of a frame is another realm of its container's runtime (`rsm-webapi-core/blank.rs`), and each window only
+blank document of a frame is another realm of its container's runtime (created by `rsm-webapi-frames`; the registry of those
+realms is `rsm-webapi-core/blank.rs`), and each window only
 recognizes as its own the objects of its realm.
 
 The browser sets each document's origin, its top-level site and its isolation, and applies the embedding policy
@@ -216,6 +217,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | webapi-coord | js, webapi-host, webapi-core | `BroadcastChannel` and Web Locks for scripts (`coord.js`); the browser does the distribution |
 | webapi-credentials | codec, js, webapi-host, webapi-core | passkeys (WebAuthn) for scripts: `navigator.credentials`, `PublicKeyCredential`; the browser decides and talks to the authenticator |
 | webapi-svg | dom, js, webapi-host, webapi-core | SVG DOM for scripts: geometry, `getCTM`, text metrics and the animated value classes (`svgdom.js`) |
+| webapi-frames | dom, html, js, url, webapi-host, webapi-core | other windows for scripts: `parent`, `top`, `contentWindow`, cross-origin objects, `postMessage`, `window.open`, `opener` and the initial blank document of frames |
 | webapi | url, dom, html, css, js, webapi-host, webapi-core and the areas | facade: `Window`, worker thread, hook table; re-exports the interface of all of them; geometry, network and storage are provided by the embedder |
 | webgl | - | GLSL ES to HLSL, validated WebGL GL state, commands and messages with the GPU process |
 | webgl-gpu | sys, webgl | WebGL command executor on Direct3D 11 and context server (GPU process) |

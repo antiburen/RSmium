@@ -114,6 +114,21 @@ pub struct Areas {
     pub svg_geometry: fn(Cls) -> Cls,
     pub svg_text_content: fn(Cls) -> Cls,
     pub svg_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// Otras ventanas: lo que hace falta en cada realm para crear sus objetos.
+    pub frames_register: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// `contentWindow` y `contentDocument` de un marco.
+    pub content_window: fn(&Cx, &mut Runtime, NodeId) -> HostResult,
+    pub content_document: fn(&Cx, &mut Runtime, NodeId) -> Res<Value>,
+    /// El valor es el objeto de otra ventana o su `location`.
+    pub is_window_proxy: fn(&Cx, &mut Runtime, Value) -> bool,
+    /// `window.top`, `parent`, `opener`, `closed`, `close()` y `open()`.
+    pub window_top: fn(&Cx, &mut Runtime) -> HostResult,
+    pub window_parent: fn(&Cx, &mut Runtime) -> HostResult,
+    pub window_opener: fn(&Cx, &mut Runtime) -> HostResult,
+    pub set_window_opener: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
+    pub window_closing: fn(&Cx) -> bool,
+    pub window_close: fn(&Cx),
+    pub window_open: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
 }
 
 static AREAS: OnceLock<Areas> = OnceLock::new();
@@ -180,6 +195,17 @@ static SIN_AREAS: Areas = Areas {
     svg_geometry: |c| c,
     svg_text_content: |c| c,
     svg_install: |_, _| Ok(()),
+    frames_register: |_, _| Ok(()),
+    content_window: |_, _, _| Ok(Value::NULL),
+    content_document: |_, _, _| Ok(Value::NULL),
+    is_window_proxy: |_, _, _| false,
+    window_top: |_, rt| Ok(rt.global_object()),
+    window_parent: |_, rt| Ok(rt.global_object()),
+    window_opener: |_, _| Ok(Value::NULL),
+    set_window_opener: |_, _, _| Ok(Value::UNDEFINED),
+    window_closing: |_| false,
+    window_close: |_| {},
+    window_open: |_, _, _| Ok(Value::NULL),
     cssom_register: |_, _, _| Ok(()),
     cssom_install: |_| Ok(()),
     style_mixin: |c| c,

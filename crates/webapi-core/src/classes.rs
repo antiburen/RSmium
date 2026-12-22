@@ -186,7 +186,7 @@ pub(crate) fn register_all(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Classes> {
     crate::custom::register(cx, rt, &mut reg)?;
     crate::shadow::register(cx, rt, &mut reg)?;
     crate::extras::register(cx, rt, &mut reg)?;
-    crate::frames::register(cx, rt)?;
+    (crate::areas::areas().frames_register)(cx, rt)?;
     crate::origin_api::register(cx, rt, &mut reg)?;
     crate::animation::register(cx, rt, &mut reg)?;
     crate::window_api::finish_realm(cx, rt)?;

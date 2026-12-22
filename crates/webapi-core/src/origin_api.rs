@@ -1,6 +1,6 @@
 //! La interfaz `Origin` (HTML, "The Origin interface"): el origen como valor, que se compara sin
 //! serializar. Solo dice el de lo que el documento ya podia saber: otra ventana (que aqui se ve
-//! siempre como de otro origen, ver `frames.rs`) no lo da.
+//! siempre como de otro origen, ver `rsm-webapi-frames`) no lo da.
 
 use crate::bind::*;
 use crate::cx::{Cx, Res};
