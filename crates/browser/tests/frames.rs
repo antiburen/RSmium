@@ -1223,6 +1223,7 @@ fn hostile_main() -> ! {
                 say(format!("cookies {request}={cookies}"));
             }
             Ok(ToRenderer::PermissionReply { request, granted, .. }) => {
+                let granted = granted == Some(true);
                 say(format!("permiso {request}={granted}"));
                 if granted {
                     send(&ToBrowser::GetCookies { page, doc, request: 9 });

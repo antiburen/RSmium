@@ -4,6 +4,7 @@ pub mod edit;
 pub mod icons;
 pub(crate) mod origin;
 pub mod theme;
+pub(crate) mod url_view;
 
 use rsm_gfx::{Builder, Color, FillRule, Path, Point, Radii, Rect, Stroke};
 use rsm_text::{FamilyName, FontDb, FontQuery, ShapedRun, TextShaper, TextStyle};

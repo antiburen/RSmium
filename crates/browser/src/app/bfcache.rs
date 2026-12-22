@@ -129,8 +129,7 @@ impl App {
         let win = &mut self.windows[w];
         if visible {
             win.close_find();
-            let title = format!("{} - {}", win.tabs[t].title(), crate::strings::APP_NAME);
-            win.win.set_title(&title);
+            win.win.set_title(&win.tabs[t].window_title());
         }
         win.redraw();
         self.session_dirty = true;

@@ -780,8 +780,9 @@ impl Window {
     }
 
     /// El navegador respondio a un permiso que pidio la pagina (la peticion `id` que paso por
-    /// [`crate::Host::request_permission`]).
-    pub fn permission_reply(&mut self, id: u32, granted: bool) {
+    /// [`crate::Host::request_permission`]); `None` si el usuario cerro la pregunta sin
+    /// contestarla.
+    pub fn permission_reply(&mut self, id: u32, granted: Option<bool>) {
         self.run(move |cx, _| crate::compat::permission_reply(cx, id, granted));
     }
 

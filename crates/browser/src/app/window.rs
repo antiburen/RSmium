@@ -88,6 +88,8 @@ pub enum Focus {
     Omnibox,
     Find,
     Toolbar(usize),
+    /// Un boton de la pregunta de permiso o de descargas: 0 bloquear, 1 permitir.
+    Question(u8),
     Dialog,
     PageField,
 }
@@ -488,7 +490,7 @@ impl BrowserWindow {
     pub fn focus_omnibox(&mut self, text: Option<String>) {
         self.close_overlay();
         let t = text.unwrap_or_else(|| {
-            self.tab().display_url().filter(|u| Internal::from_url(u) != Some(Internal::NewTab)).map(|u| u.as_str().to_string()).unwrap_or_default()
+            self.tab().display_url().filter(|u| Internal::from_url(u) != Some(Internal::NewTab)).map(crate::ui::url_view::editable).unwrap_or_default()
         });
         self.omni.edit.set(&t);
         self.omni.typed = t;
@@ -903,7 +905,8 @@ impl BrowserWindow {
     pub fn activate(&mut self, s: &Shared, h: Hit, new_tab: bool, out: &mut Vec<Cmd>) {
         match h {
             // Ni recien aparecida ni otra que la que habia bajo el boton (tampoco con teclado).
-            Hit::PermAllow | Hit::PermBlock | Hit::DownloadsAllow | Hit::DownloadsBlock if !self.question.release(self.tab().question()) => {}
+            Hit::PermAllow | Hit::PermBlock | Hit::DownloadsAllow | Hit::DownloadsBlock | Hit::DialogOk | Hit::DialogCancel
+                if !self.question.release(self.tab().question()) => {}
             Hit::TabClose(i) => {
                 self.frozen_tab_w = self.layout.tabs.get(i).map(|r| r.w);
                 out.push(Cmd::CloseTab(Some(i)));
@@ -1158,8 +1161,11 @@ impl BrowserWindow {
         // Dialogo de la pagina: modal.
         if self.tab().dialog.is_some() {
             match k.key {
-                vk::RETURN => self.activate(s, Hit::DialogOk, false, out),
-                vk::ESCAPE => self.activate(s, Hit::DialogCancel, false, out),
+                vk::RETURN | vk::ESCAPE => {
+                    self.question.press_key(s.clock.now(), k.repeat);
+                    let answer = if k.key == vk::RETURN { Hit::DialogOk } else { Hit::DialogCancel };
+                    self.activate(s, answer, false, out);
+                }
                 _ => {
                     let clip = s.clipboard;
                     if let Some(d) = &mut self.tab_mut().dialog {
@@ -1168,6 +1174,16 @@ impl BrowserWindow {
                     self.redraw();
                 }
             }
+            return;
+        }
+        // Alt+Mayus+A lleva a la pregunta a la vista, como en Chrome.
+        if m.alt && m.shift && k.key == 0x41 && self.focus_question(0) {
+            return;
+        }
+        self.keep_question_focus();
+        if let Focus::Question(i) = self.focus
+            && self.question_key(s, k, i, out)
+        {
             return;
         }
         match self.focus {
@@ -1209,7 +1225,9 @@ impl BrowserWindow {
                     }
                     vk::TAB => {
                         self.blur_omnibox();
-                        self.focus = Focus::Toolbar(5);
+                        if m.shift || !self.focus_question(0) {
+                            self.focus = Focus::Toolbar(5);
+                        }
                         self.redraw();
                         return;
                     }
@@ -1258,6 +1276,8 @@ impl BrowserWindow {
                 }
             }
             Focus::Toolbar(i) => match k.key {
+                // Los botones de la pregunta van entre la informacion del sitio y el marcador.
+                vk::TAB if i == if m.shift { 5 } else { 4 } && self.focus_question(u8::from(m.shift)) => return,
                 vk::TAB => {
                     let n = TOOLBAR_ORDER.len();
                     let mut j = i;

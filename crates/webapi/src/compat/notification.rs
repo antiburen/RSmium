@@ -122,7 +122,7 @@ fn remember(cx: &Cx, rt: &mut Runtime, granted: bool) -> Res<&'static str> {
 /// El navegador contesto a la peticion `id` de `requestPermission`. La respuesta vale para
 /// todas las que esperan (el navegador pregunta una vez por origen y la recuerda); una que llega
 /// sin ninguna esperando se ignora.
-pub(crate) fn permission_reply(cx: &Cx, id: u32, granted: bool) {
+pub(crate) fn permission_reply(cx: &Cx, id: u32, granted: Option<bool>) {
     let _ = id;
     rsm_webapi_core::eventloop::queue_task(
         cx,
@@ -140,7 +140,11 @@ pub(crate) fn permission_reply(cx: &Cx, id: u32, granted: bool) {
             let fresh = cx.nobj(rt)?;
             cx.slot_set(rt, g, "notifWait", fresh)?;
             cx.slot_set(rt, g, "notifOpen", Value::number(0.0))?;
-            let s = remember(cx, rt, granted)?;
+            // Cerrada sin contestar: sigue sin decidir y no se guarda nada.
+            let s = match granted {
+                Some(g) => remember(cx, rt, g)?,
+                None => "default",
+            };
             for e in all {
                 if !e.is_object() {
                     continue;

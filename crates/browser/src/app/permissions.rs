@@ -37,9 +37,12 @@ impl Tab {
         self.quiet_denials.clear();
     }
 
-    /// La pregunta que se contestaria ahora, si ningun dialogo la tapa.
-    pub(super) fn question(&self) -> Option<Question> {
-        if self.dialog.is_some() || self.hung {
+    /// La pregunta que se contestaria ahora: el dialogo de la pagina o, sin el, la de la barra.
+    pub(crate) fn question(&self) -> Option<Question> {
+        if let Some(d) = &self.dialog {
+            return Some(Question::Dialog(self.id, d.page, d.id, d.kind == rsm_protocol::DialogKind::BeforeUnload));
+        }
+        if self.hung {
             return None;
         }
         match (&self.permission, &self.download_prompt) {
@@ -121,6 +124,30 @@ impl App {
         while self.windows[w].tabs[t].permission.is_none() {
             let Some(next) = self.windows[w].tabs[t].permission_queue.pop_front() else { break };
             self.permission_request(w, t, next);
+        }
+        self.windows[w].redraw();
+    }
+
+    /// El usuario cierra con Escape la pregunta a la vista sin contestarla: la pagina la ve sin
+    /// decidir y no se recuerda nada.
+    pub(super) fn dismiss_question(&mut self, w: usize) {
+        let t = self.windows[w].active;
+        let tb = &mut self.windows[w].tabs[t];
+        if let Some(first) = tb.permission.take() {
+            let same = tb.take_same(&first);
+            for p in std::iter::once(first).chain(same) {
+                if p.kind == PermissionKind::StorageAccess {
+                    let _ = self.s.procs.storage_access_reply(p.page, p.request, None);
+                } else {
+                    self.s.procs.permission_dismiss(p.page, p.request);
+                }
+            }
+            while self.windows[w].tabs[t].permission.is_none() {
+                let Some(next) = self.windows[w].tabs[t].permission_queue.pop_front() else { break };
+                self.permission_request(w, t, next);
+            }
+        } else if let Some(p) = tb.download_prompt.take() {
+            p.reject();
         }
         self.windows[w].redraw();
     }

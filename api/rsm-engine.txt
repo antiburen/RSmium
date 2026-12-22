@@ -53,7 +53,7 @@ Page:: fn memory_bytes(&self) -> usize
 Page:: fn new(o: PageOptions) -> Page
 Page:: fn node_rect(&mut self, node: NodeId) -> Option<[f32; 4]>
 Page:: fn paint(&mut self, host: &mut dyn Host) -> Painted
-Page:: fn permission_reply(&mut self, host: &mut dyn Host, id: u32, granted: bool)
+Page:: fn permission_reply(&mut self, host: &mut dyn Host, id: u32, granted: Option<bool>)
 Page:: fn port_message(&mut self, host: &mut dyn Host, port: u64, data: &[u8], ports: &[(u64, u64)])
 Page:: fn resize(&mut self, host: &mut dyn Host, width: u32, height: u32, scale: f32)
 Page:: fn resource_timing(&mut self, id: RequestId, t: rsm_webapi::ResourceTiming)

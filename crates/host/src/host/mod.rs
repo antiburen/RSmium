@@ -1276,7 +1276,12 @@ impl Processes {
     }
 
     pub fn permission_reply(&mut self, page: PageId, request: RequestId, granted: bool) {
-        self.send_page(page, ToRenderer::PermissionReply { page, request, granted });
+        self.send_page(page, ToRenderer::PermissionReply { page, request, granted: Some(granted) });
+    }
+
+    /// El usuario cerro la pregunta sin contestarla: la pagina la ve sin decidir.
+    pub fn permission_dismiss(&mut self, page: PageId, request: RequestId) {
+        self.send_page(page, ToRenderer::PermissionReply { page, request, granted: None });
     }
 
     /// Memoria de cada renderer.
@@ -1805,7 +1810,7 @@ impl Processes {
                 B::LoadStateChanged { state, .. } => return self.frame_load_state(page, *state),
                 B::PermissionRequest { request, kind: PermissionKind::StorageAccess, .. } => return self.on_storage_access_request(page, *request, top, out),
                 B::PermissionRequest { request, .. } => {
-                    let _ = self.send(host_id, ToRenderer::PermissionReply { page, request: *request, granted: false });
+                    let _ = self.send(host_id, ToRenderer::PermissionReply { page, request: *request, granted: Some(false) });
                     return;
                 }
                 B::Reload { .. } => return self.reload_frame(page),
@@ -2024,7 +2029,7 @@ impl Processes {
             }
             // El documento de nivel superior ya tiene acceso a lo suyo.
             B::PermissionRequest { request, kind: PermissionKind::StorageAccess, .. } => {
-                let _ = self.send(host_id, ToRenderer::PermissionReply { page, request, granted: true });
+                let _ = self.send(host_id, ToRenderer::PermissionReply { page, request, granted: Some(true) });
             }
             B::PermissionRequest { request, kind, .. } => {
                 let Some(c) = &p.ctx else { return };
