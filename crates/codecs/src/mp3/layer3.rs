@@ -246,23 +246,37 @@ pub(super) fn huffman(r: &mut Bits, g: &Granule, layout: &Layout, end: usize, is
     i
 }
 
-/// `|v|^(4/3)` con signo.
-fn pow43(v: i32) -> f32 {
+/// `|k|^(4/3)` de los valores que da Huffman (hasta 15 + 2^13 - 1).
+fn pow43_table() -> &'static [f32] {
     static T: OnceLock<Vec<f32>> = OnceLock::new();
-    let t = T.get_or_init(|| (0..8207).map(|k| (k as f64).powf(4.0 / 3.0) as f32).collect());
+    T.get_or_init(|| (0..8207).map(|k| (k as f64).powf(4.0 / 3.0) as f32).collect())
+}
+
+/// `|v|^(4/3)` con signo.
+#[inline]
+fn pow43(t: &[f32], v: i32) -> f32 {
     let a = v.unsigned_abs() as usize;
     let m = t.get(a).copied().unwrap_or_else(|| (a as f64).powf(4.0 / 3.0) as f32);
     if v < 0 { -m } else { m }
 }
 
-/// `2^(e/4)`.
+/// `2^(e/4)`: la parte fraccionaria de una tabla de cuatro y la entera exacta.
 fn exp2_q2(e: i32) -> f32 {
-    (2f64).powf(f64::from(e) / 4.0) as f32
+    const FRAC: [f64; 4] = [1.0, 1.189_207_115_002_721, std::f64::consts::SQRT_2, 1.681_792_830_507_429];
+    (FRAC[(e & 3) as usize] * 2f64.powi(e >> 2)) as f32
+}
+
+#[cfg(test)]
+pub(super) fn exp2_q2_matches_powf() {
+    for e in -400..200 {
+        assert_eq!(exp2_q2(e), (2f64).powf(f64::from(e) / 4.0) as f32, "{e}");
+    }
 }
 
 /// Cuantizacion inversa de las `n` primeras lineas en `xr`.
 pub(super) fn requantize(g: &Granule, sf: &Scalefactors, layout: &Layout, is: &[i32; GRANULE], n: usize, xr: &mut [f32; GRANULE]) {
     xr.fill(0.0);
+    let t = pow43_table();
     let shift = if g.scalefac_scale { 2 } else { 1 };
     let global = g.global_gain as i32 - 210;
     for (sfb, (a, b)) in layout.long().enumerate() {
@@ -270,9 +284,7 @@ pub(super) fn requantize(g: &Granule, sf: &Scalefactors, layout: &Layout, is: &[
         let scf = i32::from(sf.l[sfb]);
         let gain = exp2_q2(global - 2 * shift * (scf + pre));
         for k in a..b.min(n) {
-            if is[k] != 0 {
-                xr[k] = pow43(is[k]) * gain;
-            }
+            xr[k] = pow43(t, is[k]) * gain;
         }
     }
     for (sfb, start, w) in layout.short() {
@@ -281,9 +293,7 @@ pub(super) fn requantize(g: &Granule, sf: &Scalefactors, layout: &Layout, is: &[
             let gain = exp2_q2(global - 8 * i32::from(g.subblock_gain[win]) - 2 * shift * scf);
             let a = start + win * w;
             for k in a..(a + w).min(n) {
-                if is[k] != 0 {
-                    xr[k] = pow43(is[k]) * gain;
-                }
+                xr[k] = pow43(t, is[k]) * gain;
             }
         }
     }
@@ -339,11 +349,98 @@ fn alias() -> &'static ([f32; 8], [f32; 8]) {
     })
 }
 
-/// Tablas de la IMDCT: cosenos de la larga (36 x 18) y la corta (12 x 6), y las ventanas de los
-/// tipos de bloque 0, 1 y 3 (36) y del corto (12).
+/// Numero complejo para la DCT-IV rapida.
+#[derive(Clone, Copy, Default)]
+struct Cx {
+    re: f32,
+    im: f32,
+}
+
+impl Cx {
+    fn new(re: f32, im: f32) -> Cx {
+        Cx { re, im }
+    }
+
+    /// `e^(-i a)`.
+    fn turn(a: f64) -> Cx {
+        Cx::new(a.cos() as f32, -a.sin() as f32)
+    }
+
+    fn mul(self, o: Cx) -> Cx {
+        Cx::new(self.re * o.re - self.im * o.im, self.re * o.im + self.im * o.re)
+    }
+
+    fn add(self, o: Cx) -> Cx {
+        Cx::new(self.re + o.re, self.im + o.im)
+    }
+
+    fn sub(self, o: Cx) -> Cx {
+        Cx::new(self.re - o.re, self.im - o.im)
+    }
+}
+
+/// DFT de 3: `X[k] = sum x[n] e^(-2 pi i n k / 3)`.
+fn dft3(a: Cx, b: Cx, c: Cx) -> [Cx; 3] {
+    const S: f32 = 0.866_025_4;
+    let sum = b.add(c);
+    let mid = Cx::new(a.re - 0.5 * sum.re, a.im - 0.5 * sum.im);
+    let d = b.sub(c);
+    // -i (sqrt(3) / 2) (b - c)
+    let rot = Cx::new(S * d.im, -S * d.re);
+    [a.add(sum), mid.add(rot), mid.sub(rot)]
+}
+
+/// Giros de la DCT-IV de `2m` valores por una DFT de `m`: antes, `e^(-i pi (4n + 1) / 8m)`; despues,
+/// `e^(-i pi k / 2m)`.
+fn dct4_turns<const M: usize>() -> ([Cx; M], [Cx; M]) {
+    let n = (2 * M) as f64;
+    (std::array::from_fn(|j| Cx::turn(PI * (4 * j + 1) as f64 / (4.0 * n))), std::array::from_fn(|k| Cx::turn(PI * k as f64 / n)))
+}
+
+/// DCT-IV `y[n] = sum x[k] cos(pi (2n + 1)(2k + 1) / 8m)` de `2m` valores con una DFT compleja de
+/// `m`: se juntan `x[2j]` y `x[2m-1-2j]` en un complejo, se gira, se transforma y se vuelve a girar.
+fn dct4<const M: usize, const N: usize>(x: &[f32; N], pre: &[Cx; M], post: &[Cx; M], dft: impl Fn(&[Cx; M]) -> [Cx; M]) -> [f32; N] {
+    let z: [Cx; M] = std::array::from_fn(|j| Cx::new(x[2 * j], x[N - 1 - 2 * j]).mul(pre[j]));
+    let w = dft(&z);
+    let mut y = [0f32; N];
+    for k in 0..M {
+        let v = w[k].mul(post[k]);
+        y[2 * k] = v.re;
+        y[N - 1 - 2 * k] = -v.im;
+    }
+    y
+}
+
+/// DFT de 9 como dos pasadas de DFT de 3 (`n = 3 n1 + n2`, `k = k1 + 3 k2`) con los giros entre
+/// ellas.
+fn dft9(z: &[Cx; 9], tw: &[Cx; 4]) -> [Cx; 9] {
+    let mut a = [[Cx::default(); 3]; 3];
+    for (n2, row) in a.iter_mut().enumerate() {
+        *row = dft3(z[n2], z[3 + n2], z[6 + n2]);
+    }
+    // Giros W9^(n2 k1) con n2, k1 en 1..3: W^1, W^2, W^2, W^4.
+    a[1][1] = a[1][1].mul(tw[0]);
+    a[1][2] = a[1][2].mul(tw[1]);
+    a[2][1] = a[2][1].mul(tw[2]);
+    a[2][2] = a[2][2].mul(tw[3]);
+    let mut out = [Cx::default(); 9];
+    for k1 in 0..3 {
+        let r = dft3(a[0][k1], a[1][k1], a[2][k1]);
+        for (k2, v) in r.into_iter().enumerate() {
+            out[k1 + 3 * k2] = v;
+        }
+    }
+    out
+}
+
+/// Tablas de la IMDCT: giros de las DCT-IV de 18 y de 6, y las ventanas de los tipos de bloque 0,
+/// 1 y 3 (36) y del corto (12).
 struct Imdct {
-    long: Vec<f32>,
-    short: Vec<f32>,
+    pre18: [Cx; 9],
+    post18: [Cx; 9],
+    tw9: [Cx; 4],
+    pre6: [Cx; 3],
+    post6: [Cx; 3],
     windows: [[f32; 36]; 4],
     short_window: [f32; 12],
 }
@@ -351,8 +448,6 @@ struct Imdct {
 fn imdct_tables() -> &'static Imdct {
     static T: OnceLock<Imdct> = OnceLock::new();
     T.get_or_init(|| {
-        let long = (0..36).flat_map(|i| (0..18).map(move |k| (PI / 72.0 * (2 * i + 1 + 18) as f64 * (2 * k + 1) as f64).cos() as f32)).collect();
-        let short = (0..12).flat_map(|i| (0..6).map(move |k| (PI / 24.0 * (2 * i + 1 + 6) as f64 * (2 * k + 1) as f64).cos() as f32)).collect();
         let sin36 = |i: usize| (PI / 36.0 * (i as f64 + 0.5)).sin() as f32;
         let sin12 = |i: usize| (PI / 12.0 * (i as f64 + 0.5)).sin() as f32;
         let mut windows = [[0f32; 36]; 4];
@@ -371,34 +466,73 @@ fn imdct_tables() -> &'static Imdct {
                 _ => sin36(i),
             };
         }
-        Imdct { long, short, windows, short_window: std::array::from_fn(sin12) }
+        let (pre18, post18) = dct4_turns::<9>();
+        let (pre6, post6) = dct4_turns::<3>();
+        let w9 = |e: usize| Cx::turn(2.0 * PI * e as f64 / 9.0);
+        Imdct { pre18, post18, tw9: [w9(1), w9(2), w9(2), w9(4)], pre6, post6, windows, short_window: std::array::from_fn(sin12) }
     })
 }
 
+/// IMDCT larga sin ventana: `out[i] = sum x[k] cos(pi / 72 (2i + 1 + 18)(2k + 1))`, 36 valores de 18.
+/// Sale de la DCT-IV de 18 (`y`): `out[i]` es `y[i + 9]`, `-y[26 - i]` o `-y[i - 27]`.
+fn imdct36(t: &Imdct, x: &[f32; 18]) -> [f32; 36] {
+    let y = dct4(x, &t.pre18, &t.post18, |z| dft9(z, &t.tw9));
+    std::array::from_fn(|i| match i {
+        0..9 => y[i + 9],
+        9..27 => -y[26 - i],
+        _ => -y[i - 27],
+    })
+}
+
+/// IMDCT corta sin ventana: `out[i] = sum x[k] cos(pi / 24 (2i + 1 + 6)(2k + 1))`, 12 valores de 6.
+fn imdct12(t: &Imdct, x: &[f32; 6]) -> [f32; 12] {
+    let y = dct4(x, &t.pre6, &t.post6, |z| dft3(z[0], z[1], z[2]));
+    std::array::from_fn(|i| match i {
+        0..3 => y[i + 3],
+        3..9 => -y[8 - i],
+        _ => -y[i - 9],
+    })
+}
+
+/// Las dos IMDCT por su definicion, para las pruebas.
+#[cfg(test)]
+pub(super) fn imdct_by_definition(x: &[f32]) -> Vec<f32> {
+    let n = x.len();
+    (0..2 * n).map(|i| (0..n).map(|k| x[k] * (PI / (4 * n) as f64 * (2 * i + 1 + n) as f64 * (2 * k + 1) as f64).cos() as f32).sum()).collect()
+}
+
+#[cfg(test)]
+pub(super) fn imdct_fast(x: &[f32]) -> Vec<f32> {
+    let t = imdct_tables();
+    match x.len() {
+        18 => imdct36(t, x.try_into().unwrap()).to_vec(),
+        _ => imdct12(t, x.try_into().unwrap()).to_vec(),
+    }
+}
+
 /// IMDCT, ventana y solapamiento de las 32 subbandas: `xr` pasa a tener las muestras de cada
-/// subbanda (18 por subbanda) con la inversion de frecuencia hecha.
+/// subbanda (18 por subbanda) con la inversion de frecuencia hecha. Una subbanda a cero no se
+/// transforma (da cero).
 pub(super) fn imdct(g: &Granule, xr: &mut [f32; GRANULE], overlap: &mut [f32; GRANULE]) {
     let t = imdct_tables();
     for sb in 0..32 {
-        let x = &xr[18 * sb..18 * sb + 18];
+        let x: &[f32; 18] = xr[18 * sb..18 * sb + 18].try_into().expect("18 valores");
         let mut out = [0f32; 36];
         let short = g.block_type == 2 && !(g.mixed_block && sb < 2);
-        if short {
+        if x.iter().all(|&v| v == 0.0) {
+            // Sin coeficientes, la IMDCT da cero con cualquier ventana.
+        } else if short {
             for w in 0..3 {
-                let mut y = [0f32; 12];
-                for (i, yi) in y.iter_mut().enumerate() {
-                    let c = &t.short[i * 6..i * 6 + 6];
-                    *yi = (0..6).map(|k| x[3 * k + w] * c[k]).sum::<f32>() * t.short_window[i];
-                }
+                let y = imdct12(t, &std::array::from_fn(|k| x[3 * k + w]));
                 for i in 0..12 {
-                    out[6 + 6 * w + i] += y[i];
+                    out[6 + 6 * w + i] += y[i] * t.short_window[i];
                 }
             }
         } else {
             let win = &t.windows[if g.block_type == 2 { 0 } else { usize::from(g.block_type) }];
-            for (i, o) in out.iter_mut().enumerate() {
-                let c = &t.long[i * 18..i * 18 + 18];
-                *o = x.iter().zip(c).map(|(a, b)| a * b).sum::<f32>() * win[i];
+            let y = imdct36(t, x);
+            for i in 0..36 {
+                out[i] = y[i] * win[i];
             }
         }
         let ov = &mut overlap[18 * sb..18 * sb + 18];

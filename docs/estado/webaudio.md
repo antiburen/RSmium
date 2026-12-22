@@ -78,8 +78,9 @@
   resultado); las regiones de Huffman que pasan de las bandas acaban en la ultima. Diferencia con
   Chrome: los bloques mixtos de MPEG-1 y MPEG-2 (a 8 kHz coinciden) se decodifican como dice la
   norma y como Media Foundation; Chrome da silencio o ruido saturado en su parte corta. Ningun
-  codificador conocido los usa. Unas 150 veces el tiempo real (sin optimizar aun la IMDCT ni la
-  sintesis).
+  codificador conocido los usa. La sintesis usa una DCT rapida de 32 y las IMDCT, DCT-IV por una
+  DFT de 9 (o de 3); las subbandas a cero no se transforman. Tres minutos de estereo a 128 kb/s, en
+  unos 0,19 s de CPU (Chrome, unos 0,34 s en la misma maquina).
 - `decodeAudioData` de FLAC (`rsm-codecs::flac`, RFC 9639): archivo `.flac` (tambien tras una
   etiqueta ID3v2), en Ogg y en WebM/Matroska (`A_FLAC`), de 4 a 32 bits y hasta 8 canales, a la
   frecuencia del archivo. Como Chrome: hasta 16 bits las muestras se llevan a 16 y pasan a `[-1, 1]`
@@ -166,8 +167,7 @@
 
 ## Pendiente
 - `decodeAudioData` de AAC (MP4 y ADTS) y Opus en MP4: con decodificadores
-  propios, en ese orden; hoy rechaza con `EncodingError`. MP3: optimizar la IMDCT y la sintesis
-  (hoy por definicion).
+  propios, en ese orden; hoy rechaza con `EncodingError`.
 - `MediaElementAudioSourceNode` existe pero no lleva el sonido del elemento al grafo: el elemento sigue
   sonando por su cuenta y el nodo da silencio.
 - `ScriptProcessorNode` existe (y `createScriptProcessor` valida como Chrome) pero no dispara

@@ -242,6 +242,47 @@ fn the_synthesis_window_keeps_the_symmetry_of_the_standard() {
     }
 }
 
+/// Valores al azar en [-amp, amp] (generador congruencial).
+fn noise(seed: &mut u64, amp: f32) -> f32 {
+    *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+    ((*seed >> 40) as f32 / (1u64 << 23) as f32 - 1.0) * amp
+}
+
+/// La matriz de la sintesis por la DCT rapida da lo mismo que por su definicion (con entradas de
+/// todo tamano, tambien una sola subbanda y todas iguales).
+#[test]
+fn the_fast_synthesis_matrix_matches_its_definition() {
+    let mut seed = 1;
+    let mut cases: Vec<[f32; 32]> = (0..200).map(|i| std::array::from_fn(|_| noise(&mut seed, [1.0, 1e-3, 30.0][i % 3]))).collect();
+    cases.extend((0..32).map(|k| std::array::from_fn(|j| f32::from(u8::from(j == k)))));
+    cases.push([1.0; 32]);
+    for s in &cases {
+        let amp = s.iter().fold(0f32, |m, v| m.max(v.abs()));
+        let (fast, slow) = (synth::matrix_fast(s), synth::matrix_by_definition(s));
+        for i in 0..64 {
+            assert!((fast[i] - slow[i]).abs() <= 2e-6 * 32.0 * amp, "V[{i}]: {} y {}", fast[i], slow[i]);
+        }
+    }
+}
+
+/// Las IMDCT larga y corta rapidas dan lo mismo que por su definicion.
+#[test]
+fn the_fast_imdct_matches_its_definition() {
+    let mut seed = 7;
+    for n in [18, 6] {
+        let mut cases: Vec<Vec<f32>> = (0..300).map(|i| (0..n).map(|_| noise(&mut seed, [1.0, 1e-3, 30.0][i % 3])).collect()).collect();
+        cases.extend((0..n).map(|k| (0..n).map(|j| f32::from(u8::from(j == k))).collect()));
+        for x in &cases {
+            let amp = x.iter().fold(0f32, |m, v| m.max(v.abs()));
+            let (fast, slow) = (layer3::imdct_fast(x), layer3::imdct_by_definition(x));
+            assert_eq!(fast.len(), 2 * n);
+            for i in 0..2 * n {
+                assert!((fast[i] - slow[i]).abs() <= 2e-6 * n as f32 * amp, "{n}: [{i}] {} y {}", fast[i], slow[i]);
+            }
+        }
+    }
+}
+
 /// Lo que Chrome da con flujos sinteticos en los casos en que Chrome no sigue la norma o Media
 /// Foundation hace otra cosa (y que nosotros hacemos como Chrome): la posicion de intensidad de
 /// la ultima banda (la de la anterior), las posiciones que la norma da por no validas en MPEG-2
@@ -561,4 +602,10 @@ fn mf_decode(data: &[u8]) -> std::io::Result<(u32, usize, Vec<f32>)> {
     dec.drain();
     pull(&mut dec, &mut all)?;
     Ok((dec.sample_rate(), dec.channels() as usize, all))
+}
+
+/// `2^(e/4)` por tabla y potencia entera da lo mismo que con `powf`.
+#[test]
+fn gains_match_powf() {
+    layer3::exp2_q2_matches_powf();
 }
