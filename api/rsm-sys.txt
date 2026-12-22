@@ -316,7 +316,7 @@ crypto::keys: struct RsaPublic
 gpu: const MAX_SHADER_SOURCE: usize
 gpu: const MAX_TEXTURE_SIDE: u32
 gpu: fn library_steps() -> Vec<(&'static str, String)>
-gpu: use compose::{Compositor, Quad, Source, VideoTexture, yuv_matrix}
+gpu: use compose::{Compositor, Quad, Source, VideoTexture, gl_layer_usable, yuv_matrix}
 gpu: use d3d::{AdapterInfo, BLIT_HLSL, Device, Driver, Program, ShaderStage, SharedTexture, Texture, compile, receive_shared_handle}
 gpu: use present::{Presenter, SurfaceProducer, SurfaceView, composition_device}
 gpu: use vdec::{HwCodec, HwDecoder, buffer as hw_buffer}
@@ -325,9 +325,11 @@ gpu::compose: Quad.clip: Option<[i32; 4]>
 gpu::compose: Quad.dst: [f32; 4]
 gpu::compose: Quad.source: Source<'a>
 gpu::compose: Quad.uv: [f32; 4]
+gpu::compose: Source::GlOpaque(&'a super::gl::Texture)
 gpu::compose: Source::Nv12(&'a VideoTexture, [[f32; 4]; 3])
 gpu::compose: Source::Rgba(&'a Texture)
 gpu::compose: enum Source<'a>
+gpu::compose: fn gl_layer_usable(dev: &Device, t: &super::gl::Texture) -> bool
 gpu::compose: fn yuv_matrix(matrix: u8, full_range: bool) -> [[f32; 4]; 3]
 gpu::compose: struct Compositor
 gpu::compose: struct Quad<'a>

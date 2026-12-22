@@ -1550,6 +1550,7 @@ impl App {
             | PageEvent::Audible { page, .. }
             | PageEvent::Fullscreen { page, .. }
             | PageEvent::VideoFrame { page }
+            | PageEvent::GlFrame { page }
             | PageEvent::Frozen { page, .. }
             | PageEvent::AutofillFocus { page, .. }
             | PageEvent::FormSubmitted { page, .. }
@@ -1587,6 +1588,14 @@ impl App {
                     win.damage_page(
                         self.s.procs.videos(page).iter().map(|v| rsm_sys::window::Rect::new(v.area.x + cx, v.area.y + cy, v.area.width, v.area.height)),
                     );
+                }
+            }
+            PageEvent::GlFrame { .. } => {
+                // La imagen nueva ya esta en el proceso de GPU: basta presentar de nuevo.
+                let win = &mut self.windows[w];
+                if active && win.gpu.is_some() {
+                    win.gpu_video_dirty = true;
+                    win.win.request_redraw();
                 }
             }
             PageEvent::Title { title, .. } => {

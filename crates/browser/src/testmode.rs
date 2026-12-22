@@ -35,6 +35,8 @@ pub struct Runner {
     wait_gpu_off: Option<Instant>,
     /// Espera a que haya este numero de videos decodificandose en el proceso de GPU.
     wait_video_gpu: Option<(usize, Instant)>,
+    /// `esperar_lienzos_gpu`: lienzos WebGL que el proceso de GPU compone, y el tope.
+    wait_gl_layers: Option<(usize, Instant)>,
     /// `esperar_video_compuesto`: plazo (solo un tope contra cuelgues).
     wait_video_shown: Option<Instant>,
     /// `esperar_video_perdido`: plazo (solo un tope contra cuelgues).
@@ -88,6 +90,7 @@ impl Runner {
             wait_gpu: None,
             wait_gpu_off: None,
             wait_video_gpu: None,
+            wait_gl_layers: None,
             wait_video_shown: None,
             wait_video_lost: None,
             wait_gpu_frames: None,
@@ -158,6 +161,12 @@ impl Runner {
                 return false;
             }
             self.wait_video_gpu = None;
+        }
+        if let Some((n, limit)) = self.wait_gl_layers {
+            if gl_layers(app) != n && now < limit {
+                return false;
+            }
+            self.wait_gl_layers = None;
         }
         if let Some((path, w, redrawn, limit)) = &mut self.wait_capture {
             let (w, open) = (*w, *w < app.windows.len());
@@ -309,6 +318,15 @@ impl Runner {
                     let n = args.first().and_then(|a| a.parse::<usize>().ok()).unwrap_or(0);
                     let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
                     self.wait_video_gpu = Some((n, now + Duration::from_secs(secs)));
+                    return false;
+                }
+                "esperar_lienzos_gpu" => {
+                    // `esperar_lienzos_gpu <n> [s]`: hasta que el proceso de GPU componga `n` lienzos
+                    // WebGL en las pestanas activas (el tope, 180 s por defecto, solo protege de una
+                    // prueba colgada).
+                    let n = args.first().and_then(|a| a.parse::<usize>().ok()).unwrap_or(0);
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_gl_layers = Some((n, now + Duration::from_secs(secs)));
                     return false;
                 }
                 "esperar_video_perdido" => {
@@ -544,6 +562,7 @@ impl Runner {
                     ));
                     self.max_gap = Duration::ZERO;
                     out.push_str(&format!("superficies_fallidas {}\nsuperficie_enorme_pedida {:?}\n", self.surfaces_failed, self.huge_asked));
+                    out.push_str(&format!("lienzos_gpu {}\n", gl_layers(app)));
                     for (i, win) in app.windows.iter().enumerate() {
                         let how = win.gpu.as_ref().map_or("gdi".to_string(), |g| format!("gpu {}", g.pid()));
                         out.push_str(&format!("ventana {i} {} {how}\n", if win.incognito { "incognito" } else { "normal" }));
@@ -673,6 +692,12 @@ fn passwords(app: &mut App, el: &EventLoop, w: usize, sub: &str, arg: &str, path
 
 /// La pestana activa de la ventana `w`, si muestra una pagina web, ya pinto en su superficie
 /// actual (sin pagina, o con otra vista, no hay que esperar a nada).
+// Lienzos WebGL que el proceso de GPU compone en la pestana activa de las ventanas que presentan
+/// por el.
+fn gl_layers(app: &App) -> usize {
+    app.windows.iter().filter(|w| w.gpu.is_some()).filter_map(|w| w.tab().page).map(|p| app.s.procs.gl_layers(p).len()).sum()
+}
+
 fn page_drawn(app: &App, w: usize) -> bool {
     let x = &app.windows[w];
     match x.tab().page {

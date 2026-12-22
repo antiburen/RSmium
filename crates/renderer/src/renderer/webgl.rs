@@ -176,7 +176,7 @@ impl GlLink {
     pub fn backend(self: &Arc<Self>, page: PageId, doc: DocumentId) -> Box<dyn rsm_webapi::WebGlBackend> {
         let ctx = self.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1).max(1);
         let me = self.clone();
-        Box::new(rsm_webapi::RemoteGl::new(Box::new(move |m| me.ask(page, doc, ctx, m.to_vec()))))
+        Box::new(rsm_webapi::RemoteGl::new(Box::new(move |m| me.ask(page, doc, ctx, m.to_vec()))).with_layer(ctx))
     }
 }
 

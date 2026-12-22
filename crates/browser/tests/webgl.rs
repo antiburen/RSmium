@@ -79,6 +79,40 @@ else if (typeof WebGLRenderingContext === 'undefined') { out('sin-interfaz'); } 
 }
 </script></body>"#;
 
+/// Lienzo opaco (`alpha: false`) de 200x200 que se dibuja de rojo en cada fotograma: va como
+/// capa del proceso de GPU. Deja `capa:rojo` al tercer fotograma; `copy()` lo copia a un lienzo
+/// 2D entre fotogramas y deja `capa:copia-r-g-b` (el centro); `grow()` lo pasa a 500x300 y deja
+/// `capa:grande`; `lose()` pierde el contexto (`capa:perdido`).
+const LAYER_PAGE: &str = r#"<!doctype html><body style="margin:0;background:#fff"><canvas id=c width=200 height=200></canvas><script>
+const out = s => { document.title = 'capa:' + s; };
+const c = document.getElementById('c');
+c.addEventListener('webglcontextlost', () => out('perdido'));
+const gl = c.getContext('webgl', { alpha: false });
+const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); return x; };
+const p = gl.createProgram();
+gl.attachShader(p, sh(gl.VERTEX_SHADER, 'attribute vec2 a; void main(){ gl_Position = vec4(a, 0.0, 1.0); }'));
+gl.attachShader(p, sh(gl.FRAGMENT_SHADER, 'precision mediump float; void main(){ gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }'));
+gl.linkProgram(p); gl.useProgram(p);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+let n = 0, label = 'rojo';
+const loop = () => {
+  if (gl.isContextLost()) return;
+  gl.viewport(0, 0, c.width, c.height); gl.clearColor(0, 0, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 3);
+  if (++n === 3) out(label);
+  requestAnimationFrame(loop);
+};
+requestAnimationFrame(loop);
+window.copy = () => setTimeout(() => {
+  const k = document.createElement('canvas'); k.width = k.height = 8;
+  const x = k.getContext('2d'); x.drawImage(c, -c.width / 2, -c.height / 2);
+  const d = x.getImageData(0, 0, 1, 1).data; out('copia-' + d[0] + '-' + d[1] + '-' + d[2]);
+}, 0);
+window.grow = () => { c.width = 500; c.height = 300; n = 0; label = 'grande'; };
+window.lose = () => gl.getExtension('WEBGL_lose_context').loseContext();
+</script></body>"#;
+
 fn server() -> u16 {
     use std::io::{Read, Write};
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -95,8 +129,9 @@ fn server() -> u16 {
                         Ok(n) => buf.extend_from_slice(&b[..n]),
                     }
                 }
-                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", PAGE.len());
-                let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(PAGE.as_bytes()));
+                let page = if buf.starts_with(b"GET /capa") { LAYER_PAGE } else { PAGE };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", page.len());
+                let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(page.as_bytes()));
             });
         }
     });
@@ -225,6 +260,39 @@ fn late_replies_of_closed_contexts_do_not_kill_the_gpu() {
     assert_eq!(o.titles(), vec!["webgl:rojo".to_string(); 4]);
     let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
     assert!(gpu.lines().any(|l| l == "caidas []"), "{gpu}");
+}
+
+/// Un lienzo opaco va como capa: el proceso de GPU compone su ultima imagen presentada debajo de
+/// la pagina, sin leerla en cada fotograma. Se ve (rojo en la captura), se puede copiar a otro
+/// lienzo entre fotogramas, sigue al cambiar de tamano y, al perder el contexto, la capa se va y
+/// el lienzo queda en blanco (como en Chrome), sin cuelgues.
+#[test]
+fn opaque_canvas_is_a_gpu_layer() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = server();
+    let s = format!(
+        "esperar_gpu\nnavegar http://127.0.0.1:{port}/capa\nesperar_carga\nesperar_titulo capa:rojo 180\nesperar_lienzos_gpu 1\ngpu gpu.txt\ncapturar a.png\n\
+         js copy()\nesperar_titulo capa:copia 180\ntitulo titulos.txt\n\
+         js grow()\nesperar_titulo capa:grande 180\ncapturar b.png\n\
+         js lose()\nesperar_titulo capa:perdido 180\nesperar_lienzos_gpu 0\ncapturar c.png\ngpu gpu.txt\nsalir\n"
+    );
+    let o = run("capa", &s, None, false);
+    assert_eq!(o.code, 0);
+    let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
+    let layers: Vec<&str> = gpu.lines().filter(|l| l.starts_with("lienzos_gpu ")).collect();
+    assert_eq!(layers, ["lienzos_gpu 1", "lienzos_gpu 0"], "{gpu}");
+    assert_eq!(o.titles(), vec!["capa:copia-255-0-0".to_string()], "drawImage del lienzo entre fotogramas: lo presentado");
+    let (a, b, c) = (o.red_pixels("a.png"), o.red_pixels("b.png"), o.red_pixels("c.png"));
+    // 200x200 CSS, luego 500x300 (con la escala de la pantalla, por lo menos eso).
+    assert!(a >= 30_000, "a.png: {a} pixeles rojos");
+    assert!(b >= 120_000, "b.png, tras crecer: {b} pixeles rojos");
+    assert!(c < 1_000, "c.png, perdido: {c} pixeles rojos");
 }
 
 #[test]

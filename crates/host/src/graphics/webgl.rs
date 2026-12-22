@@ -51,6 +51,20 @@ pub(crate) struct GlRoutes {
 }
 
 impl GlRoutes {
+    /// Contexto del proceso de GPU de cada lienzo `rects` que nombra la pagina `page` de `host`:
+    /// solo los suyos, del perfil y del proceso de GPU actuales y no perdidos. Lo demas se ignora.
+    fn layers(&self, host: u32, page: PageId, incognito: bool, epoch: u32, rects: &[rsm_protocol::GlRect]) -> Vec<(u32, rsm_protocol::GlRect)> {
+        rects
+            .iter()
+            .filter(|l| l.ctx != VIDEO_PIXELS_CTX && !self.lost.contains(&(host, page, l.ctx)))
+            .filter_map(|l| {
+                let gid = *self.by_client.get(&(host, page, l.ctx))?;
+                let c = self.by_gid.get(&gid)?;
+                (c.host == host && c.page == page && c.epoch == epoch && c.incognito == incognito).then_some((gid, *l))
+            })
+            .collect()
+    }
+
     /// La pagina tiene una lectura de fotograma de video sin contestar.
     fn video_read_pending(&self, host: u32, page: PageId) -> bool {
         self.by_gid.values().any(|c| c.host == host && c.page == page && c.video_pending)
@@ -179,10 +193,33 @@ impl Processes {
         }
         let inbox = self.inbox.clone();
         let sink: crate::host::gpu::GlSink = Arc::new(move |g, d| inbox.push(HostMsg::Gl { gid: g, data: d }));
+        // Una presentacion para la capa: la ventana tiene que volver a presentar (despues de esta
+        // orden, por el mismo canal, asi que con la imagen nueva) aunque la pagina no cambie.
+        let snapshot = data == Request::Snapshot.encode();
         if !gpu.gl_send(gid, data, sink) {
             self.gl.by_client.remove(&key);
             self.gl.by_gid.remove(&gid);
             self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) });
+        } else if snapshot {
+            out.push(PageEvent::GlFrame { page });
+        }
+    }
+
+    /// Lienzos WebGL de la pagina que compone el proceso de GPU de su perfil: el numero de cada
+    /// uno en ese proceso y donde va. Solo contextos de la pagina (de su renderer) abiertos en el
+    /// proceso actual: la pagina nunca nombra los de otra.
+    pub fn gl_layers(&self, page: PageId) -> Vec<(u32, rsm_protocol::GlRect)> {
+        let Some(p) = self.pages.get(&page) else { return Vec::new() };
+        let gpu = if p.net.incognito { &self.gpu_incognito } else { &self.gpu };
+        self.gl.layers(p.host, page, p.net.incognito, gpu.epoch(), &p.gl)
+    }
+
+    /// Dice a la pagina si su ventana presenta por el proceso de GPU, y con ello si sus lienzos
+    /// WebGL pueden ir como capa (`ToRenderer::GlLayers`). Solo si cambia.
+    pub fn set_gl_layers(&self, page: PageId, on: bool) {
+        let Some(p) = self.pages.get(&page) else { return };
+        if p.gl_layers_on.swap(on, std::sync::atomic::Ordering::AcqRel) != on {
+            self.send(p.host, ToRenderer::GlLayers { page, on });
         }
     }
 
@@ -282,6 +319,32 @@ mod tests {
         assert!(!r.video_read_pending(1, 20) && !r.video_read_pending(2, 10));
         r.by_gid.get_mut(&1).unwrap().video_pending = true;
         assert!(r.video_read_pending(1, 10));
+    }
+
+    /// Una pagina solo compone sus propios lienzos: un contexto de otra pagina, de otro renderer,
+    /// de un proceso de GPU anterior, del otro perfil, perdido o el de las lecturas de video no
+    /// se pone aunque lo nombre.
+    #[test]
+    fn layers_only_name_own_live_contexts() {
+        let mut r = GlRoutes::default();
+        let rect = rsm_protocol::Rect::new(0, 0, 4, 4);
+        let l = |ctx| rsm_protocol::GlRect { ctx, dest: rect, area: rect };
+        let mut add = |gid, host, page, ctx, incognito, epoch| {
+            r.by_client.insert((host, page, ctx), gid);
+            r.by_gid.insert(gid, Client { host, page, ctx, incognito, epoch, video_pending: false });
+        };
+        add(10, 1, 5, 1, false, 2);
+        add(11, 1, 5, 2, false, 1);
+        add(12, 1, 6, 3, false, 2);
+        add(13, 2, 5, 4, false, 2);
+        add(14, 1, 5, 5, true, 2);
+        add(15, 1, 5, VIDEO_PIXELS_CTX, false, 2);
+        add(16, 1, 5, 7, false, 2);
+        r.lost.insert((1, 5, 7));
+        let asked: Vec<_> = [1, 2, 3, 4, 5, VIDEO_PIXELS_CTX, 7, 99].into_iter().map(l).collect();
+        assert_eq!(r.layers(1, 5, false, 2, &asked), vec![(10, l(1))]);
+        assert_eq!(r.layers(1, 5, true, 2, &asked), vec![(14, l(5))]);
+        assert!(r.layers(3, 5, false, 2, &asked).is_empty());
     }
 
     /// Un renderer no llena la espera del arranque de todos: tiene su cupo, y los demas el suyo.

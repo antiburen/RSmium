@@ -5,6 +5,7 @@ Composer:: fn compose(&mut self) -> Option<Composition>
 Composer:: fn dirty(&self) -> bool
 Composer:: fn forget(&mut self)
 Composer:: fn frames(&self) -> Vec<PlacedFrame>
+Composer:: fn gl_layers(&self) -> Vec<VideoLayer>
 Composer:: fn gliding(&self) -> bool
 Composer:: fn order(&mut self, o: ScrollOrder, now: Instant)
 Composer:: fn position(&self) -> ((f32, f32), u32)
@@ -56,6 +57,7 @@ Page:: fn scrolled(&mut self, host: &mut dyn Host, to: (f32, f32), serial: u32)
 Page:: fn selected_text(&self) -> String
 Page:: fn set_dark(&mut self, host: &mut dyn Host, dark: bool)
 Page:: fn set_frame(&mut self, frame: FrameOptions)
+Page:: fn set_gl_overlay(&mut self, host: &mut dyn Host, on: bool)
 Page:: fn set_manual_clock(&mut self, now: Instant)
 Page:: fn set_media_formats(&mut self, formats: rsm_media::mime::Formats)
 Page:: fn set_reduced_motion(&mut self, host: &mut dyn Host, reduced: bool)

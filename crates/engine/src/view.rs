@@ -64,6 +64,8 @@ pub(crate) struct Env {
     pub formats: Option<rsm_media::mime::Formats>,
     /// El anfitrion compone los videos por debajo de la pagina ([`crate::compose::VideoLayer`]).
     pub video_overlay: bool,
+    /// El anfitrion compone la imagen de los lienzos WebGL opacos ([`crate::Page::set_gl_overlay`]).
+    pub gl_overlay: bool,
     /// Pantalla y ventana reales del navegador, si las dio ([`crate::Page::set_screen`]).
     pub screen: Option<rsm_webapi::ScreenInfo>,
 }
@@ -100,6 +102,10 @@ pub(crate) struct Shared {
     pub sprites: RefCell<crate::svg::sprites::Sprites>,
     /// Contenido actual de cada `<canvas>` con contexto.
     pub canvases: RefCell<HashMap<NodeId, Arc<rsm_gfx::Image>>>,
+    /// `<canvas>` cuya imagen compone el anfitrion como una capa, si se puede abrir su hueco.
+    pub gl_layers: RefCell<HashMap<NodeId, rsm_webapi::CanvasLayer>>,
+    /// De esos, los que no pudieron abrir su hueco en el ultimo pintado (y aun no se dijo).
+    pub gl_refused: RefCell<Vec<NodeId>>,
     pub shaper: RefCell<Rc<TextShaper>>,
     base: RefCell<Url>,
     urls: RefCell<HashMap<UrlRef, Option<Rc<str>>>>,
@@ -372,6 +378,8 @@ impl View {
             media: RefCell::new(crate::media::Medias::new(env.formats.clone())),
             sprites: RefCell::default(),
             canvases: RefCell::default(),
+            gl_layers: RefCell::default(),
+            gl_refused: RefCell::default(),
             shaper: RefCell::new(shaper.clone()),
             base: RefCell::new(base.clone()),
             urls: RefCell::default(),

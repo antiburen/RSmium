@@ -480,6 +480,11 @@ impl Window {
             let _ = crate::eventloop::run_frames(cx, rt, now);
         });
     }
+    /// Cambio [`crate::Host::gl_layers`], o el anfitrion no pudo poner la capa de los `<canvas>`
+    /// `refused`: los lienzos WebGL que la dejan vuelven a entregar su imagen en el acto.
+    pub fn gl_layers_changed(&mut self, refused: &[NodeId]) {
+        crate::webgl::refuse_layers(&self.cx, &mut self.rt, refused);
+    }
     /// Hay callbacks de `requestIdleCallback` pendientes.
     pub fn wants_idle(&self) -> bool {
         !self.cx.page.borrow().ev.idle.is_empty()

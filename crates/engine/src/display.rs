@@ -180,10 +180,13 @@ pub(crate) struct Recorded {
     pub videos: Vec<Hole>,
 }
 
-/// Hueco transparente por el que se ve un video, que el anfitrion compone por debajo.
+/// Hueco transparente por el que se ve un video, o un lienzo WebGL (`gl`), que el anfitrion
+/// compone por debajo.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Hole {
+    /// Reproductor, o contexto WebGL si `gl`.
     pub player: u32,
+    pub gl: bool,
     /// Donde va el fotograma entero y la parte que puede verse, en el dispositivo al grabar.
     pub dest: Rect,
     pub area: IRect,
@@ -286,12 +289,21 @@ impl Recorder {
     /// un rectangulo del dispositivo. `false` si aqui no se puede (dentro de un giro, un sesgo o
     /// una capa) y hay que dibujar el fotograma como una imagen.
     pub fn hole(&mut self, player: u32, dest: Rect, frame: Rect, radii: Radii) -> bool {
+        self.open_hole(player, false, dest, frame, radii)
+    }
+
+    /// Como [`Self::hole`], para la imagen presentada del contexto WebGL `ctx` (un lienzo opaco).
+    pub fn gl_hole(&mut self, ctx: u32, dest: Rect, frame: Rect, radii: Radii) -> bool {
+        self.open_hole(ctx, true, dest, frame, radii)
+    }
+
+    fn open_hole(&mut self, player: u32, gl: bool, dest: Rect, frame: Rect, radii: Radii) -> bool {
         let t = self.ctm();
-        if !t.is_axis_aligned() || !self.layers.is_empty() || self.videos.len() >= 16 {
+        if !t.is_axis_aligned() || !self.layers.is_empty() || self.videos.iter().filter(|h| h.gl == gl).count() >= 16 {
             return false;
         }
         let seen = dest.intersect(&frame);
-        let mut h = Hash::new(21);
+        let mut h = Hash::new(if gl { 22 } else { 21 });
         h.u(player).size(&dest).f(dest.x - seen.x).f(dest.y - seen.y).radii(&radii);
         if !self.mark(h, &seen) {
             // Fuera de lo grabado: no hay nada que abrir, pero tampoco que dibujar.
@@ -304,7 +316,7 @@ impl Recorder {
         if let Some(m) = self.marks.last_mut() {
             m.items = (item, self.b.len() as u32);
         }
-        self.videos.push(Hole { player, dest: t.map_rect(&dest), area: t.map_rect(&seen).intersect(&limit).round_out(), space: self.space });
+        self.videos.push(Hole { player, gl, dest: t.map_rect(&dest), area: t.map_rect(&seen).intersect(&limit).round_out(), space: self.space });
         true
     }
 

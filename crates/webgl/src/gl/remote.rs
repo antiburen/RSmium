@@ -48,6 +48,13 @@ pub enum Request {
     Frame { y: u32, h: u32, last: bool },
     /// Contexto nuevo tras una perdida.
     Reset,
+    /// Fin de la presentacion sin leer el lienzo: el proceso de GPU guarda una copia del lienzo
+    /// por defecto, que compone el mismo bajo la pagina (capa de WebGL de `ToGpu::Present`), y
+    /// lo borra si no se preserva.
+    Snapshot,
+    /// Franja `[y, y + h)` de la ultima copia de [`Request::Snapshot`] (abajo primero), para usar
+    /// el lienzo como imagen o volver a pintarlo sin la capa.
+    Shown { y: u32, h: u32 },
     /// Bytes de un buffer (`getBufferSubData`), por su serie (la misma en los dos extremos).
     ReadBuffer { serial: u64, offset: u32, len: u32 },
     /// Del renderer: copiar el fotograma actual del video `player` de la pagina al nivel `level`
@@ -130,6 +137,12 @@ impl Request {
                 v.push(*last as u8);
             }
             Request::Reset => v.push(3),
+            Request::Snapshot => v.push(9),
+            Request::Shown { y, h } => {
+                v.push(10);
+                v.extend_from_slice(&y.to_le_bytes());
+                v.extend_from_slice(&h.to_le_bytes());
+            }
             Request::VideoTexture { player, target, level, flip } => {
                 v.push(5);
                 for n in [*player, *target, *level, *flip as u32] {
@@ -178,6 +191,8 @@ impl Request {
                 },
             },
             (3, 0) => Request::Reset,
+            (9, 0) => Request::Snapshot,
+            (10, 8) => Request::Shown { y: u32le(rest, 0)?, h: u32le(rest, 4)? },
             (5, 16) => Request::VideoTexture { player: u32le(rest, 0)?, target: u32le(rest, 4)?, level: u32le(rest, 8)?, flip: flag(u32le(rest, 12)?)? },
             (6, 4) => Request::VideoPixels { player: u32le(rest, 0)? },
             (7, 20) => Request::VideoTextureAt {

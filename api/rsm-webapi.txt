@@ -24,6 +24,7 @@ Window:: fn fire_load(&mut self)
 Window:: fn focused(&self) -> Option<NodeId>
 Window:: fn fragment_navigated(&mut self, url: &str)
 Window:: fn gc_count(&self) -> u64
+Window:: fn gl_layers_changed(&mut self, refused: &[NodeId])
 Window:: fn has_blocking_script(&self) -> bool
 Window:: fn has_new_observations(&self) -> bool
 Window:: fn history_traversed(&mut self, url: &str, index: u32)
@@ -91,7 +92,7 @@ use custom::candidate_scans
 use cx::DocSlot as Tree
 use forms::ControlState
 use frames::frame_key
-use gl_backend::{GlPixelFormat, GlPixels, RemoteGl, WebGlBackend}
+use gl_backend::{CanvasLayer, GlPixelFormat, GlPixels, RemoteGl, WebGlBackend}
 use global::WindowOptions
 use host::*
 use idb::{extract as idb_extract, extractor as idb_extractor, injector as idb_injector}

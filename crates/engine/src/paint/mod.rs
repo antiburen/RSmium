@@ -677,6 +677,21 @@ impl<'a> Painter<'a> {
             return;
         }
         if e.is_html("canvas") {
+            // La imagen de un lienzo WebGL opaco la pone el anfitrion por debajo, por un hueco.
+            let layer = shared.gl_layers.borrow().get(&n).copied().filter(|_| self.v.env.gl_overlay);
+            if let Some(l) = layer {
+                let natural = rsm_layout::NaturalSize::fixed(l.width as f32, l.height as f32);
+                let (dest, frame, radii) = self.fit(natural, i, st);
+                if self.rec.gl_hole(l.ctx, dest, frame, radii) {
+                    return;
+                }
+                // Aqui no cabe un hueco: el lienzo entregara su imagen; mientras, la que hubiera.
+                let mut refused = self.v.shared.gl_refused.borrow_mut();
+                if !refused.contains(&n) {
+                    refused.push(n);
+                }
+            }
+            let shared = &self.v.shared;
             let img = shared.canvases.borrow().get(&n).cloned();
             if let Some(img) = img {
                 let natural = rsm_layout::NaturalSize::fixed(img.width as f32, img.height as f32);

@@ -44,7 +44,7 @@ GpuPending:: fn poll(self, win: &Window) -> PendingState
 GpuPending:: fn request(host: &GpuHost, win: &Window) -> Option<GpuPending>
 GpuPending:: fn request_size(host: &GpuHost, w: u32, h: u32) -> Option<GpuPending>
 GpuWindow:: fn alive(&self) -> bool
-GpuWindow:: fn draw(&mut self, width: u32, height: u32, changed: &[SRect], videos: &[VideoLayer], paint: impl FnOnce(&mut [u8])) -> std::io::Result<()>
+GpuWindow:: fn draw(&mut self, width: u32, height: u32, changed: &[SRect], videos: &[VideoLayer], gl: &[GlLayer], paint: impl FnOnce(&mut [u8])) -> std::io::Result<()>
 GpuWindow:: fn has_surface(&self, width: u32, height: u32) -> bool
 GpuWindow:: fn pid(&self) -> u32
 GpuWindow:: fn up_to_date(&self) -> bool
@@ -130,6 +130,7 @@ Processes:: fn edit(&mut self, page: PageId, command: EditCommand, text: Option<
 Processes:: fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool)
 Processes:: fn frame_pages(&self, top: PageId) -> Vec<(PageId, u8, String)>
 Processes:: fn freeze(&mut self, page: PageId)
+Processes:: fn gl_layers(&self, page: PageId) -> Vec<(u32, rsm_protocol::GlRect)>
 Processes:: fn has_frames(&self, top: PageId) -> bool
 Processes:: fn has_page(&self, page: PageId) -> bool
 Processes:: fn input(&mut self, page: PageId, event: InputEvent)
@@ -148,6 +149,7 @@ Processes:: fn process_count(&self) -> usize
 Processes:: fn resize(&mut self, page: PageId, width: u32, height: u32, scale: f32)
 Processes:: fn restore_same_document(&mut self, page: PageId, doc: DocumentId, url: &Url, index: u32) -> bool
 Processes:: fn set_color_scheme(&mut self, dark: bool)
+Processes:: fn set_gl_layers(&self, page: PageId, on: bool)
 Processes:: fn set_tab_muted(&mut self, top: PageId, muted: bool)
 Processes:: fn set_tab_screen(&mut self, top: PageId, screen: Rect, avail: Rect, window: Rect)
 Processes:: fn set_visible(&mut self, page: PageId, visible: bool)
@@ -260,6 +262,7 @@ host: PageEvent::FormSubmitted { page: PageId, origin: Origin, url: Url, form: r
 host: PageEvent::Frame { page: PageId, damage: Vec<Rect> }
 host: PageEvent::Frozen { page: PageId, ok: bool }
 host: PageEvent::Fullscreen { page: PageId, on: bool }
+host: PageEvent::GlFrame { page: PageId }
 host: PageEvent::Gone { page: PageId, reason: GoneReason }
 host: PageEvent::HistoryGo { page: PageId, delta: i32 }
 host: PageEvent::HoverLink { page: PageId, url: Option<Url> }

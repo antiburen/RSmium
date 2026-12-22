@@ -264,8 +264,12 @@ medio (el de HEVC es una extensión de pago); el proceso de GPU habla directamen
   la mayor parte es el proceso de medios: demultiplexar, audio y pasar las muestras) frente a Chrome con aceleración
   sin ventana 17,2 / 13,6 / 18,7 (mediana 17,2). Sin herramientas para verlo, no consta que Chrome sin ventana
   decodificara de verdad el HEVC; su consumo es el mismo que con H.264.
-- Pendiente: HEVC en Media Source Extensions, extensiones de rango (4:2:2, 4:4:4, 12 bits) y la matriz de color de la
-  VUI (se supone BT.709 en alta definición y BT.601 si no).
+- Color: la matriz y el rango salen de la VUI del SPS (`rsm_media::hevc::VuiColor`: BT.709 y SMPTE 240M, BT.601,
+  BT.2020; el rango completo, también) y viajan con cada fotograma (`FromGpu::VideoFrame`) hasta el sombreador de
+  NV12 a RGB. Sin VUI, o con una matriz que no se compone (GBR, YCgCo), como Chrome: BT.709 en alta definición y BT.601
+  si no. H.264 los toma de Media Foundation (`MF_MT_YUV_MATRIX` y `MF_MT_VIDEO_NOMINAL_RANGE`, que su decodificador
+  saca de la misma VUI), con la misma regla si faltan.
+- Pendiente: HEVC en Media Source Extensions y extensiones de rango (4:2:2, 4:4:4, 12 bits).
 
 **Punto de entrada para otro códec (VP9 del módulo de WebM)**, sin tocar el resto:
 
@@ -429,21 +433,46 @@ proceso de GPU: rsm_webgl_gpu::Server por contexto, sobre el mismo dispositivo y
   pierde y, si cancela el evento, lo restaura en el nuevo.
 - Memoria: 1 GiB de buffers, texturas y renderbuffers por contexto (`MAX_CONTEXT_BYTES`), 16 contextos por página y el
   límite de memoria del proceso de GPU.
-- El lienzo WebGL se compone leyendo su imagen en cada fotograma (por franjas) y pintándola como la de un lienzo 2D;
-  falta la capa de composición en `ToGpu::Present`, que evitaría esa lectura.
+- **Capa de composición (hecha).** Un lienzo opaco (`alpha: false`) de un `<canvas>`, con la ventana presentando por
+  el proceso de GPU, no se lee: al acabar cada tarea que lo dibujó, el renderer manda `Request::Snapshot`, el proceso
+  de GPU copia el lienzo por defecto a una textura propia del contexto (lo presentado; sin `preserveDrawingBuffer`
+  el lienzo queda borrado) y la página deja un hueco transparente donde va el lienzo, como con el vídeo:
+  `ToBrowser::VideoLayers` lleva también `gl: Vec<GlRect>` (número de contexto del renderer, destino y parte visible)
+  y el navegador lo pasa como `GlLayer` en `ToGpu::Present`, que lo compone encima de los vídeos y debajo de la
+  página (volteado, con alfa 1). Al reenviar un `Snapshot` el navegador vuelve a presentar aunque la página no cambie
+  (`PageEvent::GlFrame`).
+  - Seguridad: el renderer solo nombra sus números de contexto; el navegador los traduce a los del proceso de GPU solo
+    para contextos de esa página, de ese renderer, del perfil y del proceso de GPU actuales y no perdidos
+    (`GlRoutes::layers`), y recorta la parte visible a la de la página. El proceso de GPU solo compone un contexto
+    suyo, vivo, opaco y con algo presentado (`Server::layer`), una textura RGBA8 de un nivel, sin multimuestreo y de
+    su mismo dispositivo (`gl_layer_usable`; si no, el dibujo falla antes de borrar nada), y recorta a la superficie.
+  - Sin capa, como antes: lienzos con alfa (debajo se vería el hueco, no el fondo de la página), dentro de un giro, de
+    una capa con opacidad o de un marco, `OffscreenCanvas`, y la ventana por GDI. El navegador le dice a la página si su
+    ventana presenta por GPU (`ToRenderer::GlLayers`); al pasar a GDI, o si el hueco no se pudo abrir, el lienzo
+    deja la capa en el acto y vuelve a entregar su imagen (`Request::Shown`, lo último presentado, por franjas).
+    `drawImage` y `texImage2D` de un lienzo con capa también leen así lo presentado, solo cuando se piden.
+  - Contexto perdido: la capa se va y el lienzo queda vacío (como en Chrome). Un cambio de tamaño cambia la capa.
+  - Pendiente: un vídeo y un lienzo con capa que se solapan se componen siempre con el lienzo encima, aunque en la
+    página vaya debajo.
 - Pruebas de extremo a extremo: `cargo test -p rsmium --test webgl` (GPU normal e incógnito con captura, GPU
-  desactivada, proceso de GPU que cae al recibir órdenes de WebGL, y una página real de three.js comparada con Chrome).
+  desactivada, proceso de GPU que cae al recibir órdenes de WebGL, una página real de three.js comparada con Chrome y
+  `opaque_canvas_is_a_gpu_layer`: lienzo opaco como capa, con captura, copia entre fotogramas, cambio de tamaño y
+  pérdida del contexto).
 
-## 6. Fase 2 (pendiente de aprobación)
+## 6. Fase 2 (hecha)
 
-| Paso | Contenido | Líneas estimadas |
-|---|---|---|
-| 1 | `sandbox::gpu_config` y `verify_current_gpu` con el perfil de 2.5; proceso de GPU con latido, relanzamiento y caída a software | 1,5-2 k |
-| 2 | Protocolo navegador ↔ GPU con validación completa (2.2) y pruebas de mensajes hostiles | 1-1,5 k |
-| 3 | Composición en el proceso de GPU: subir zonas dañadas, capas, NV12→RGB por sombreador; el navegador pasa de GDI a `SurfaceView` y vuelve a GDI si algo falla | 2,5-3,5 k |
-| 4 | Vídeo por DXVA en el proceso de GPU, con paquetes desde el proceso de medios y cambio a software en caliente | 1,5-2,5 k |
-| 5 | Ajuste de usuario, página de estado de la GPU, lista de bloqueo | 0,5-1 k |
-| | **Total** | **7-10 k** |
+| Paso | Contenido | Líneas estimadas | Estado |
+|---|---|---|---|
+| 1 | `sandbox::gpu_config` y `verify_current_gpu` con el perfil de 2.5; proceso de GPU con latido, relanzamiento y caída a software | 1,5-2 k | hecho (2.4, 2.5) |
+| 2 | Protocolo navegador ↔ GPU con validación completa (2.2) y pruebas de mensajes hostiles | 1-1,5 k | hecho |
+| 3 | Composición en el proceso de GPU: subir zonas dañadas, capas, NV12→RGB por sombreador; el navegador pasa de GDI a `SurfaceView` y vuelve a GDI si algo falla | 2,5-3,5 k | hecho; capas de vídeo y de lienzos WebGL opacos (5.4) |
+| 4 | Vídeo por DXVA en el proceso de GPU, con paquetes desde el proceso de medios y cambio a software en caliente | 1,5-2,5 k | hecho: H.264 (2.7) y HEVC (2.8), con la matriz de color de la VUI |
+| 5 | Ajuste de usuario, página de estado de la GPU, lista de bloqueo | 0,5-1 k | hecho; el estado se ve en Configuración (no hay página aparte) |
+| | **Total** | **7-10 k** | |
+
+Abierto después de la fase 2: VP9 por hardware (en curso), HEVC en Media Source Extensions, extensiones de rango de
+HEVC, plano de superposición para el vídeo a pantalla completa, filtro de win32k del proceso de GPU, y un vídeo y un
+lienzo WebGL con capa que se solapan (5.4).
 
 El rasterizado de páginas en la GPU (lo que haría que una página compleja tardara menos en pintarse) no está en la
 fase 2: `rsm-gfx` rasteriza en paralelo por CPU en 1,9 ms una pantalla de texto denso, y la lentitud percibida al

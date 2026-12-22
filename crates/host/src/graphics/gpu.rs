@@ -15,7 +15,7 @@
 
 use crate::gpu as child;
 use crate::inbox::Waker;
-use rsm_protocol::gpu::{FromGpu, GPU_PROTOCOL_VERSION, MAX_SURFACE_SIDE, ToGpu, VideoLayer};
+use rsm_protocol::gpu::{FromGpu, GPU_PROTOCOL_VERSION, GlLayer, MAX_SURFACE_SIDE, ToGpu, VideoLayer};
 use rsm_protocol::{Bytes, Rect};
 use rsm_sys::gpu::SurfaceView;
 use rsm_sys::ipc::{AsyncChannel, SharedAccess, SharedMemory};
@@ -1021,10 +1021,18 @@ impl GpuWindow {
         self.behind && self.waiting.is_none_or(|(seq, at)| self.confirmed(seq) || at.elapsed() >= STALL_LIMIT)
     }
 
-    /// Como [`Window::draw`], y compone `videos` debajo. Si una presentacion no se confirma en
+    /// Como [`Window::draw`], y compone `videos` y los lienzos WebGL `gl` debajo. Si una presentacion no se confirma en
     /// [`PRESENT_TIMEOUT`], sigue en la GPU y sube los cambios al confirmar (sin parpadeo); sin
     /// confirmar en [`STALL_LIMIT`], fuera.
-    pub fn draw(&mut self, width: u32, height: u32, changed: &[SRect], videos: &[VideoLayer], paint: impl FnOnce(&mut [u8])) -> std::io::Result<()> {
+    pub fn draw(
+        &mut self,
+        width: u32,
+        height: u32,
+        changed: &[SRect],
+        videos: &[VideoLayer],
+        gl: &[GlLayer],
+        paint: impl FnOnce(&mut [u8]),
+    ) -> std::io::Result<()> {
         if !self.alive() {
             return Err(std::io::Error::other("proceso de GPU terminado"));
         }
@@ -1070,7 +1078,7 @@ impl GpuWindow {
         let damage: Vec<Rect> = if full { Vec::new() } else { rects.iter().map(|r| Rect::new(r.x, r.y, r.width, r.height)).collect() };
         self.seq = self.seq.wrapping_add(1);
         let seq = self.seq;
-        if !self.proc.send(&ToGpu::Present { surface: self.id, seq, width, height, full, damage, videos: videos.to_vec() }) {
+        if !self.proc.send(&ToGpu::Present { surface: self.id, seq, width, height, full, damage, videos: videos.to_vec(), gl: gl.to_vec() }) {
             return Err(std::io::Error::other("proceso de GPU terminado"));
         }
         // Se espera a que lo suba: hasta entonces no se puede volver a escribir la memoria.

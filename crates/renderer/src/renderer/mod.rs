@@ -621,6 +621,7 @@ impl Process {
             | T::Resize { page, .. }
             | T::Screen { page, .. }
             | T::Visibility { page, .. }
+            | T::GlLayers { page, .. }
             | T::Find { page, .. }
             | T::StopFind { page, .. }
             | T::Zoom { page, .. }
@@ -680,6 +681,7 @@ impl Process {
                 e.set_visible(h, visible);
                 h.dirty = true;
             }
+            T::GlLayers { on, .. } => e.set_gl_layers(h, on),
             T::Find { find_id, text, forward, match_case, find_next, .. } => e.find(h, find_id, &text, forward, match_case, find_next),
             T::StopFind { action, .. } => e.stop_find(h, action),
             T::Zoom { factor, .. } => e.set_zoom(h, factor),

@@ -80,6 +80,9 @@ pub struct Executor {
     progs: HashMap<u64, Option<GpuProg>>,
     default_color: Option<GpuTex>,
     default_depth: Option<d3d::Texture>,
+    /// Copia del lienzo por defecto de la ultima presentacion sin lectura ([`Executor::snapshot`]):
+    /// la compone el proceso de GPU bajo la pagina.
+    shown: Option<d3d::Texture>,
     dr_cb: d3d::Buffer,
     /// Texturas negras opacas para unidades sin textura completa, por tipo (2D, cubo, 3D, matriz).
     blacks: Vec<GpuTex>,
@@ -345,6 +348,7 @@ impl Executor {
             texs: HashMap::new(),
             progs: HashMap::new(),
             default_color: None,
+            shown: None,
             default_depth: None,
             dr_cb,
             blacks,
@@ -1634,6 +1638,45 @@ impl Executor {
         }
         let c = self.default_color.as_ref()?;
         let data = self.dev.read_texture(&c.tex, 0, 0, [0, y, w, h]).ok()?;
+        Some(ReadBack { width: w, height: h, storage: Storage::Rgba8, data })
+    }
+
+    /// Fin de la presentacion sin leer el lienzo: lo copia a la imagen presentada ([`Self::shown`])
+    /// y, sin `preserveDrawingBuffer`, lo borra. Falso si el contexto se perdio o no hubo copia.
+    pub fn snapshot(&mut self) -> bool {
+        if self.lost.is_some() {
+            return false;
+        }
+        let Some(c) = self.default_color.as_ref() else {
+            self.shown = None;
+            return false;
+        };
+        let (w, h) = (c.w, c.h);
+        if self.shown.as_ref().is_none_or(|s| (s.desc().width, s.desc().height) != (w, h)) {
+            self.shown = self.dev.texture(TextureDesc::plain(w, h, Format::Rgba8)).ok();
+        }
+        let ok = self.shown.as_ref().is_some_and(|s| self.dev.copy_region(s, 0, 0, 0, 0, &c.tex, 0, 0, [0, 0, w, h]).is_ok());
+        if !ok {
+            self.shown = None;
+        }
+        self.end_frame();
+        ok
+    }
+
+    /// Imagen de la ultima [`Self::snapshot`] (RGBA8, abajo primero), si el contexto sigue vivo.
+    pub fn shown(&self) -> Option<&d3d::Texture> {
+        self.shown.as_ref().filter(|_| self.lost.is_none())
+    }
+
+    /// Filas `[y, y + h)` de [`Self::shown`] (recortadas a su alto).
+    pub fn shown_rows(&mut self, y: u32, h: u32) -> Option<ReadBack> {
+        let s = self.shown()?;
+        let (w, th) = (s.desc().width, s.desc().height);
+        let h = h.min(th.saturating_sub(y));
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let data = self.dev.read_texture(s, 0, 0, [0, y, w, h]).ok()?;
         Some(ReadBack { width: w, height: h, storage: Storage::Rgba8, data })
     }
 

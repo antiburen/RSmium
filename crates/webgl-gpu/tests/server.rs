@@ -96,3 +96,53 @@ fn hostile_messages_lose_the_context() {
         let _ = Reply::decode(&s.handle(&m));
     }
 }
+
+fn ask(s: &mut Server, r: Request) -> Reply {
+    Reply::decode(&s.handle(&r.encode())).unwrap()
+}
+
+/// `Snapshot` presenta sin leer: la imagen queda como capa (solo de un lienzo opaco), `Shown` la
+/// lee por franjas y, sin `preserveDrawingBuffer`, el lienzo queda borrado. Un cambio de tamano
+/// cambia la capa; perder el contexto o reiniciarlo la quita.
+#[test]
+fn snapshot_feeds_the_layer() {
+    let mut s = Server::new(Driver::Warp);
+    let opaque = Attrs { alpha: false, ..Attrs::default() };
+    assert!(send(&mut s, &[Cmd::Init { attrs: opaque, width: 4, height: 2 }, Cmd::ClearColor([1.0, 0.5, 0.0, 1.0]), Cmd::Clear(COLOR_BUFFER_BIT)]));
+    assert!(s.layer().is_none(), "sin presentar no hay capa");
+    assert_eq!(ask(&mut s, Request::Shown { y: 0, h: 2 }), Reply::NoPixels);
+    assert_eq!(ask(&mut s, Request::Snapshot), Reply::Ok);
+    let t = s.layer().expect("capa del lienzo opaco");
+    assert_eq!((t.desc().width, t.desc().height), (4, 2));
+    match ask(&mut s, Request::Shown { y: 1, h: 1 }) {
+        Reply::Pixels { width: 4, height: 1, data, .. } => assert_eq!(data, [255, 128, 0, 255].repeat(4)),
+        o => panic!("{o:?}"),
+    }
+    // Presentado: el lienzo por defecto vuelve a negro opaco; la capa sigue con lo presentado.
+    match ask(&mut s, Request::ReadPixels { x: 0, y: 0, w: 1, h: 1 }) {
+        Reply::Pixels { data, .. } => assert_eq!(data, [0, 0, 0, 255]),
+        o => panic!("{o:?}"),
+    }
+    assert!(matches!(ask(&mut s, Request::Shown { y: 0, h: 1 }), Reply::Pixels { data, .. } if data[..4] == [255, 128, 0, 255]));
+    // Otro tamano: la capa es la nueva imagen entera.
+    assert!(send(&mut s, &[Cmd::Resize { width: 8, height: 3 }, Cmd::Clear(COLOR_BUFFER_BIT)]));
+    assert_eq!(ask(&mut s, Request::Snapshot), Reply::Ok);
+    assert_eq!(s.layer().map(|t| (t.desc().width, t.desc().height)), Some((8, 3)));
+    // Una franja enorme de una vez no se lee.
+    assert_eq!(ask(&mut s, Request::Shown { y: 0, h: u32::MAX }), Reply::NoPixels);
+    // Reiniciado: sin capa hasta la proxima presentacion.
+    assert_eq!(ask(&mut s, Request::Reset), Reply::Ok);
+    assert!(s.layer().is_none());
+    // Un lienzo con alfa presenta igual, pero no es capa: lo de debajo se veria a traves.
+    assert!(send(&mut s, &[Cmd::Init { attrs: Attrs { alpha: true, ..Attrs::default() }, width: 4, height: 4 }, Cmd::Clear(COLOR_BUFFER_BIT)]));
+    assert_eq!(ask(&mut s, Request::Snapshot), Reply::Ok);
+    assert!(s.layer().is_none());
+    // Perdido por ordenes hostiles: ni capa ni presentacion.
+    s.handle(&Request::Reset.encode());
+    assert!(send(&mut s, &[Cmd::Init { attrs: opaque, width: 4, height: 4 }]));
+    assert_eq!(ask(&mut s, Request::Snapshot), Reply::Ok);
+    assert!(s.layer().is_some());
+    assert_eq!(Reply::decode(&s.handle(&[9, 9, 9])), Ok(Reply::Rejected));
+    assert!(s.layer().is_none());
+    assert_ne!(ask(&mut s, Request::Snapshot), Reply::Ok);
+}

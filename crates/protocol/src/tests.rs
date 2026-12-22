@@ -318,6 +318,22 @@ fn semantic_validation() {
     }
 }
 
+/// Lienzos WebGL de una superficie: como mucho 16, de un contexto (nunca el 0) y con
+/// rectangulos sensatos de destino no vacio.
+#[test]
+fn gl_layers_are_validated() {
+    let r = Rect::new(0, 0, 10, 10);
+    let gl = |ctx, dest| GlRect { ctx, dest, area: r };
+    let m = |gl| ToBrowser::VideoLayers { page: 1, surface: 1, videos: vec![], gl };
+    let good = m(vec![gl(3, r), gl(4, Rect::new(-5, -5, 20, 20))]);
+    assert_eq!(ToBrowser::decode(&good.encode()).unwrap(), good);
+    for bad in [m(vec![gl(0, r)]), m(vec![gl(1, Rect::new(0, 0, 0, 5))]), m(vec![gl(1, Rect::new(0, 0, -1, 5))]), m(vec![gl(1, r); 17])] {
+        assert!(ToBrowser::decode(&bad.encode()).is_err(), "{bad:?}");
+    }
+    let on = ToRenderer::GlLayers { page: 7, on: true };
+    assert_eq!(ToRenderer::decode(&on.encode()).unwrap(), on);
+}
+
 #[test]
 fn rejects_non_canonical_primitives() {
     // Booleano 2 en HoverLink { url: None } -> la opcion vale 2.

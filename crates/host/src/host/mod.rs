@@ -304,6 +304,11 @@ pub enum PageEvent {
     VideoFrame {
         page: PageId,
     },
+    /// Un lienzo WebGL de la pagina presento una imagen nueva para su capa (la compone el proceso
+    /// de GPU): la ventana tiene que presentar de nuevo.
+    GlFrame {
+        page: PageId,
+    },
     /// Un video de la pagina pide ocupar toda la pantalla, o deja de hacerlo.
     Fullscreen {
         page: PageId,
@@ -413,7 +418,11 @@ pub(crate) struct PageState {
     cover: Mutex<rsm_media::scale::Cover>,
     /// Videos que se componen por debajo de `content`, y los de la superficie que viene.
     videos: Vec<rsm_protocol::VideoRect>,
-    next_videos: Option<(u32, Vec<rsm_protocol::VideoRect>)>,
+    next_videos: Option<(u32, Vec<rsm_protocol::VideoRect>, Vec<rsm_protocol::GlRect>)>,
+    /// Lienzos WebGL que el proceso de GPU compone por debajo de `content` (ver [`Processes::gl_layers`]).
+    pub(crate) gl: Vec<rsm_protocol::GlRect>,
+    /// Ultimo `ToRenderer::GlLayers` enviado a la pagina.
+    pub(crate) gl_layers_on: std::sync::atomic::AtomicBool,
     pub(crate) fetches: HashMap<RequestId, Canceller>,
     pub(crate) last_input: Option<Instant>,
     /// Pulsacion (su `last_input`) que ya abrio una ventana emergente: cada una abre como mucho
@@ -689,6 +698,8 @@ impl Processes {
                 cover: Mutex::default(),
                 videos: Vec::new(),
                 next_videos: None,
+                gl: Vec::new(),
+                gl_layers_on: std::sync::atomic::AtomicBool::new(false),
                 fetches: HashMap::new(),
                 last_input: None,
                 popup_input: None,
@@ -1507,11 +1518,12 @@ impl Processes {
         }
         let p = self.pages.get_mut(&page).expect("pagina existe");
         match m {
-            B::VideoLayers { surface, videos, .. } => p.next_videos = Some((surface, videos)),
+            B::VideoLayers { surface, videos, gl, .. } => p.next_videos = Some((surface, videos, gl)),
             B::FrameReady { surface, buffer, damage, .. } => {
                 let Some(s) = p.surface.as_ref().filter(|s| s.id == surface) else { return };
-                if let Some((_, v)) = p.next_videos.take_if(|n| n.0 == surface) {
+                if let Some((_, v, gl)) = p.next_videos.take_if(|n| n.0 == surface) {
                     p.videos = v;
+                    p.gl = gl;
                 }
                 let (w, h) = (s.layout.width, s.layout.height);
                 let rects: Vec<Rect> =

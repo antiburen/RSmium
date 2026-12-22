@@ -259,6 +259,9 @@ pub trait PageEngine {
     /// Pantalla y ventana del navegador (ver `ToRenderer::Screen`).
     fn set_screen(&mut self, host: &mut dyn EngineHost, screen: rsm_webapi::ScreenInfo) {}
     fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool) {}
+    /// La ventana presenta por el proceso de GPU: los lienzos WebGL opacos pueden ir como capa
+    /// (ver `ToRenderer::GlLayers`).
+    fn set_gl_layers(&mut self, host: &mut dyn EngineHost, on: bool) {}
     fn set_color_scheme(&mut self, host: &mut dyn EngineHost, scheme: ColorScheme) {}
     fn input(&mut self, host: &mut dyn EngineHost, event: &InputEvent) {}
     fn find(&mut self, host: &mut dyn EngineHost, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool) {

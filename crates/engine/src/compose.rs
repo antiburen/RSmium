@@ -326,6 +326,16 @@ impl Composer {
 
     /// Videos de lo ultimo grabado, donde quedan con el desplazamiento actual.
     pub fn videos(&self) -> Vec<VideoLayer> {
+        self.holes(false)
+    }
+
+    /// Lienzos WebGL de lo ultimo grabado (en `player`, su contexto), donde quedan con el
+    /// desplazamiento actual.
+    pub fn gl_layers(&self) -> Vec<VideoLayer> {
+        self.holes(true)
+    }
+
+    fn holes(&self, gl: bool) -> Vec<VideoLayer> {
         let Some(f) = &self.frame else { return Vec::new() };
         let full = IRect::new(0, 0, f.width as i32, f.height as i32);
         let place = |h: &crate::display::Hole| {
@@ -334,7 +344,7 @@ impl Composer {
             let dest = h.dest.round_out().translate(d.0, d.1);
             (!area.is_empty()).then_some(VideoLayer { player: h.player, dest, area })
         };
-        f.videos.iter().filter_map(place).collect()
+        f.videos.iter().filter(|h| h.gl == gl).filter_map(place).collect()
     }
 
     /// Tamano del viewport para el que se grabo lo ultimo.

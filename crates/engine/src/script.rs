@@ -75,6 +75,8 @@ pub(crate) struct Queue {
     pub images: Vec<(NodeId, bool)>,
     /// Contenido nuevo de `<canvas>` (el ultimo de cada uno).
     pub canvases: Vec<(NodeId, Option<w::Bitmap>)>,
+    /// `<canvas>` que pasan a mostrar una capa del anfitrion, o dejan de hacerlo.
+    pub canvas_layers: Vec<(NodeId, Option<w::CanvasLayer>)>,
     /// Se quito algun nodo.
     pub removed: bool,
     /// Elementos cuyo texto cambio.
@@ -929,6 +931,16 @@ impl w::Host for Bridge {
         q.canvases.retain(|c| c.0 != node);
         if q.canvases.len() < MAX_QUEUED {
             q.canvases.push((node, frame));
+        }
+    }
+    fn gl_layers(&mut self) -> bool {
+        self.view(false, |v, _| v.env.gl_overlay)
+    }
+    fn canvas_layer(&mut self, _doc: &Document, node: NodeId, layer: Option<w::CanvasLayer>) {
+        let mut q = self.q.borrow_mut();
+        q.canvas_layers.retain(|c| c.0 != node);
+        if q.canvas_layers.len() < MAX_QUEUED {
+            q.canvas_layers.push((node, layer));
         }
     }
     fn decode_image(&mut self, bytes: &[u8]) -> Option<w::Bitmap> {

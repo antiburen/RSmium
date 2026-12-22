@@ -1124,6 +1124,9 @@ impl PageEngine for Engine {
     fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool) {
         self.page.set_visible(&mut Bridge(host), visible);
     }
+    fn set_gl_layers(&mut self, host: &mut dyn EngineHost, on: bool) {
+        self.page.set_gl_overlay(&mut Bridge(host), on);
+    }
     fn set_color_scheme(&mut self, host: &mut dyn EngineHost, scheme: p::ColorScheme) {
         self.page.set_dark(&mut Bridge(host), scheme == p::ColorScheme::Dark);
     }

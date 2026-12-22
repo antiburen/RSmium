@@ -501,6 +501,20 @@ wire_struct! {
     }
 }
 
+wire_struct! {
+    /// Lienzo WebGL (`ctx`, el numero de `ToBrowser::Gl`) cuya ultima imagen presentada compone el
+    /// proceso de GPU por debajo de la pagina, donde su superficie es transparente. En pixeles de
+    /// la superficie.
+    #[derive(Copy, Eq)]
+    pub struct GlRect {
+        pub ctx: u32,
+        /// Donde va la imagen entera.
+        pub dest: Rect,
+        /// Parte de la superficie en la que puede verse.
+        pub area: Rect,
+    }
+}
+
 /// Pistas de un `MediaSource`, como mucho.
 pub const MAX_MSE_TRACKS: usize = 8;
 /// Muestras por mensaje `MseOp::Frames`.

@@ -68,8 +68,8 @@ pub fn open_decoder(codec: u8, width: u32, height: u32, config: &[u8], dev: &Dev
 
 /// Copia de un fotograma del decodificador a una textura propia.
 type CopyFn<'a> = Box<dyn FnOnce(&VideoTexture) -> io::Result<()> + 'a>;
-/// Superficie de HEVC que sale: superficie, tiempo, duracion y recorte.
-type HevcOut = (u8, i64, i64, (u32, u32, u32, u32));
+/// Superficie de HEVC que sale: superficie, tiempo, duracion, recorte y color.
+type HevcOut = (u8, i64, i64, (u32, u32, u32, u32), hevc::VuiColor);
 
 /// Fotograma listo en una superficie del decodificador: se copia a una textura propia.
 struct Ready<'a> {
@@ -111,7 +111,7 @@ impl Hevc {
                     bufs.push((hw_buffer::SLICE_CONTROL, &job.slices));
                     hw.decode(u32::from(job.slot), &bufs)?;
                 }
-                hevc::Event::Output { slot, time, duration, crop } => ready.push((slot, time, duration, crop)),
+                hevc::Event::Output { slot, time, duration, crop, color } => ready.push((slot, time, duration, crop, color)),
             }
         }
         Ok(())
@@ -323,18 +323,18 @@ impl Stream {
     }
 
     fn keep_hevc(&mut self, dev: &Device, stream: u32, ready: Vec<HevcOut>, out: &mut Vec<FromGpu>) -> io::Result<()> {
-        for (slot, time, duration, crop) in ready {
+        for (slot, time, duration, crop, color) in ready {
             let Decoder::Hevc(h) = &self.dec else { return Ok(()) };
             let Some((hw, w, hgt)) = &h.hw else { continue };
             let (coded, ten_bit) = ((*w & !1, *hgt & !1), hw.ten_bit());
-            // Sin la matriz de la VUI (no se lee): BT.709 en alta definicion, BT.601 si no.
-            let matrix = if crop.3 >= 720 { 1 } else { 0 };
+            // La matriz y el rango de la VUI; sin ella, BT.709 en alta definicion y BT.601 si no.
+            let (matrix, full_range) = (color.matrix(crop.3), color.full_range);
             // Se copia aqui mismo: la superficie puede reutilizarse en la siguiente imagen.
             let tex = self.texture(dev, coded, ten_bit)?;
             let Decoder::Hevc(h) = &self.dec else { return Ok(()) };
             let Some((hw, ..)) = &h.hw else { continue };
             hw.copy_to(dev, u32::from(slot), &tex)?;
-            self.push_frame(stream, tex, coded, crop, matrix, false, time, duration, out);
+            self.push_frame(stream, tex, coded, crop, matrix, full_range, time, duration, out);
         }
         Ok(())
     }

@@ -12,7 +12,7 @@
 mod video;
 
 use rsm_protocol::Rect;
-use rsm_protocol::gpu::{FromGpu, GPU_PROTOCOL_VERSION, MAX_GPU_DAMAGE, MAX_GPU_MESSAGE, ToGpu, VideoLayer};
+use rsm_protocol::gpu::{FromGpu, GPU_PROTOCOL_VERSION, GlLayer, MAX_GPU_DAMAGE, MAX_GPU_MESSAGE, ToGpu, VideoLayer};
 use rsm_sys::gpu::{Compositor, Device, Driver, Quad, Source, SurfaceProducer, Texture};
 use rsm_sys::ipc::{Limits, SharedAccess, SharedHandle, SharedMemory};
 use rsm_sys::sandbox;
@@ -303,12 +303,12 @@ impl Gpu {
                 }
                 vec![]
             }
-            ToGpu::Present { surface, seq, width, height, full, damage, videos } => {
+            ToGpu::Present { surface, seq, width, height, full, damage, videos, gl } => {
                 if self.mode == Mode::Lose {
                     // Prueba: como si el controlador se hubiera reiniciado.
                     return vec![FromGpu::DeviceLost { reason: "dispositivo perdido (prueba)".into() }];
                 }
-                let _ = self.present(surface, width, height, full, &damage, &videos);
+                let _ = self.present(surface, width, height, full, &damage, &videos, &gl);
                 vec![FromGpu::Presented { surface, seq }]
             }
             ToGpu::DestroySurface { surface } => {
@@ -400,7 +400,8 @@ impl Gpu {
         }
     }
 
-    fn present(&mut self, surface: u32, width: u32, height: u32, full: bool, damage: &[Rect], videos: &[VideoLayer]) -> std::io::Result<()> {
+    #[allow(clippy::too_many_arguments)]
+    fn present(&mut self, surface: u32, width: u32, height: u32, full: bool, damage: &[Rect], videos: &[VideoLayer], gl: &[GlLayer]) -> std::io::Result<()> {
         let Some(s) = self.surfaces.get_mut(&surface) else { return Ok(()) };
         // Sin los pixeles de este tamano no se toca nada: redimensionar antes dejaria en pantalla
         // memoria sin iniciar.
@@ -430,6 +431,22 @@ impl Gpu {
                     uv,
                     dst: [d.x as f32, d.y as f32, d.width as f32, d.height as f32],
                     clip: Some([v.area.x, v.area.y, v.area.width, v.area.height]),
+                    blend: false,
+                });
+            }
+        }
+        // Lienzos WebGL: solo contextos de este proceso con una imagen presentada y opacos (ver
+        // `Server::layer`) y que esta composicion puede muestrear; el navegador solo nombra los de
+        // la pagina de la ventana. La imagen esta abajo primero: se voltea. Lo que quede fuera de
+        // la superficie lo recorta el dibujo.
+        for l in gl {
+            if let Some(tex) = self.gl.get(&l.context).and_then(|s| s.layer()).filter(|t| rsm_sys::gpu::gl_layer_usable(&self.device, t)) {
+                let d = l.dest;
+                quads.push(Quad {
+                    source: Source::GlOpaque(tex),
+                    uv: [0.0, 1.0, 1.0, 0.0],
+                    dst: [d.x as f32, d.y as f32, d.width as f32, d.height as f32],
+                    clip: Some([l.area.x, l.area.y, l.area.width, l.area.height]),
                     blend: false,
                 });
             }

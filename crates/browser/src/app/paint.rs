@@ -122,9 +122,31 @@ impl BrowserWindow {
                 .collect(),
             _ => Vec::new(),
         };
-        // Si cambia que videos compone la GPU, o donde, su caja se repinta entera.
-        let boxes: Vec<(rsm_protocol::PlayerId, SRect)> =
-            gpu_layers.iter().map(|(p, l)| (*p, SRect::new(l.area.x, l.area.y, l.area.width, l.area.height))).collect();
+        // Lienzos WebGL opacos que compone el proceso de GPU, igual que los videos (y encima de
+        // ellos). Con la ventana por GDI no hay capas: la pagina los pinta (se le dice abajo).
+        let gl_layers: Vec<rsm_protocol::gpu::GlLayer> = match (&self.gpu, page, &content) {
+            (Some(_), Some(page), Some(_)) => sh
+                .procs
+                .gl_layers(page)
+                .into_iter()
+                .filter_map(|(context, l)| {
+                    let a = offset(l.area);
+                    let area = SRect::new(a.x, a.y, a.width, a.height).intersect(&port)?;
+                    Some(rsm_protocol::gpu::GlLayer { context, dest: offset(l.dest), area: rsm_protocol::Rect::new(area.x, area.y, area.width, area.height) })
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        if let Some(page) = page {
+            sh.procs.set_gl_layers(page, self.gpu.is_some());
+        }
+        // Si cambia que videos o lienzos compone la GPU, o donde, su caja se repinta entera.
+        let rect = |a: rsm_protocol::Rect| SRect::new(a.x, a.y, a.width, a.height);
+        let boxes: Vec<(u64, SRect)> = gpu_layers
+            .iter()
+            .map(|(p, l)| (u64::from(*p), rect(l.area)))
+            .chain(gl_layers.iter().map(|l| (1 << 32 | u64::from(l.context), rect(l.area))))
+            .collect();
         if boxes != self.gpu_video_boxes {
             for (_, r) in boxes.iter().chain(&self.gpu_video_boxes) {
                 if content.is_some()
@@ -165,8 +187,8 @@ impl BrowserWindow {
             // Donde la pagina deja ver un video de la GPU y la interfaz no tapa, transparente:
             // el proceso de GPU pone el video debajo.
             if let Some(img) = &content {
-                for (_, l) in &gpu_layers {
-                    let area = SRect::new(l.area.x, l.area.y, l.area.width, l.area.height);
+                for area in gpu_layers.iter().map(|l| l.1.area).chain(gl_layers.iter().map(|l| l.area)) {
+                    let area = SRect::new(area.x, area.y, area.width, area.height);
                     for r in changed.iter().filter_map(|c| c.intersect(&area)) {
                         punch(img, (cx, cy), px, stride, &r, &overlays);
                     }
@@ -176,10 +198,14 @@ impl BrowserWindow {
         let layers: Vec<rsm_protocol::gpu::VideoLayer> = gpu_layers.iter().map(|l| l.1).collect();
         match &mut self.gpu {
             Some(g) => {
-                if g.draw(w, h, &changed, &layers, paint).is_err() {
+                if g.draw(w, h, &changed, &layers, &gl_layers, paint).is_err() {
                     // El proceso de GPU fallo o no llego a tiempo: de vuelta a GDI en el acto,
-                    // repintando todo, y otro intento dentro de un rato.
+                    // repintando todo, y otro intento dentro de un rato. Los lienzos WebGL los
+                    // vuelve a pintar la pagina.
                     self.gpu = None;
+                    if let Some(page) = page {
+                        sh.procs.set_gl_layers(page, false);
+                    }
                     self.gpu_retry = Some(Instant::now() + GPU_RETRY);
                     self.full_damage = true;
                     self.win.request_redraw();

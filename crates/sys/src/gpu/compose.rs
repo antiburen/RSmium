@@ -25,6 +25,7 @@ Texture2D t0 : register(t0);
 Texture2D t1 : register(t1);
 SamplerState s : register(s0);
 float4 ps_rgba(V i) : SV_Target { return t0.Sample(s, i.uv); }
+float4 ps_opaque(V i) : SV_Target { return float4(t0.Sample(s, i.uv).rgb, 1); }
 float4 ps_nv12(V i) : SV_Target {
     float4 p = float4(t0.Sample(s, i.uv).r, t1.Sample(s, i.uv).rg, 1);
     return float4(saturate(dot(m0, p)), saturate(dot(m1, p)), saturate(dot(m2, p)), 1);
@@ -32,6 +33,7 @@ float4 ps_nv12(V i) : SV_Target {
 ";
 
 const DXGI_FORMAT_R8_UNORM: u32 = 61;
+const DXGI_FORMAT_R8G8B8A8_UNORM: u32 = 28;
 const DXGI_FORMAT_R8G8_UNORM: u32 = 49;
 const D3D11_BIND_SHADER_RESOURCE: u32 = 0x8;
 const D3D11_BIND_CONSTANT_BUFFER: u32 = 0x4;
@@ -212,6 +214,8 @@ pub enum Source<'a> {
     Rgba(&'a Texture),
     /// NV12 con la matriz que pasa de (Y, U, V, 1) a RGB, por filas.
     Nv12(&'a VideoTexture, [[f32; 4]; 3]),
+    /// Lienzo WebGL opaco (RGBA8 de un nivel, de este dispositivo): se toma su color con alfa 1.
+    GlOpaque(&'a super::gl::Texture),
 }
 
 /// Rectangulo que se dibuja. Coordenadas en pixeles del destino; `uv` en 0..1 del origen.
@@ -246,6 +250,7 @@ pub fn yuv_matrix(matrix: u8, full_range: bool) -> [[f32; 4]; 3] {
 pub struct Compositor {
     vs: ComPtr,
     rgba: ComPtr,
+    opaque: ComPtr,
     nv12: ComPtr,
     sampler: ComPtr,
     blend: ComPtr,
@@ -257,8 +262,9 @@ impl Compositor {
     pub fn new(dev: &Device) -> io::Result<Compositor> {
         let code = |entry: &str, stage| compile(COMPOSE_HLSL, entry, stage).map_err(io::Error::other);
         let (vs_code, rgba_code, nv12_code) = (code("vs", ShaderStage::Vertex)?, code("ps_rgba", ShaderStage::Pixel)?, code("ps_nv12", ShaderStage::Pixel)?);
+        let opaque_code = code("ps_opaque", ShaderStage::Pixel)?;
         let d = dev.device.as_ptr();
-        let mut out = [std::ptr::null_mut(); 7];
+        let mut out = [std::ptr::null_mut(); 8];
         let sd = SAMPLER_DESC {
             Filter: 0x15,
             AddressU: 3,
@@ -343,6 +349,18 @@ impl Compositor {
                     ),
                     out[2],
                 )?,
+                opaque: ComPtr::from_out(
+                    com_call!(
+                        d,
+                        15,
+                        fn(*const c_void, usize, *mut c_void, *mut *mut c_void) -> HRESULT,
+                        opaque_code.as_ptr().cast(),
+                        opaque_code.len(),
+                        std::ptr::null_mut(),
+                        &mut out[7]
+                    ),
+                    out[7],
+                )?,
                 sampler: ComPtr::from_out(com_call!(d, 23, fn(*const SAMPLER_DESC, *mut *mut c_void) -> HRESULT, &sd, &mut out[3]), out[3])?,
                 blend: ComPtr::from_out(com_call!(d, 20, fn(*const BLEND_DESC, *mut *mut c_void) -> HRESULT, &bd, &mut out[4]), out[4])?,
                 raster: ComPtr::from_out(com_call!(d, 22, fn(*const RASTERIZER_DESC, *mut *mut c_void) -> HRESULT, &rd, &mut out[5]), out[5])?,
@@ -381,14 +399,7 @@ impl Compositor {
         }
         // La vista tiene que ser del mismo dispositivo que la composicion (WebGL lo comparte con
         // `gl::Device::share`; uno propio no sirve).
-        let mut owner = std::ptr::null_mut();
-        // SAFETY: GetDevice es la posicion 3 de ID3D11DeviceChild (una vista lo es); deja una
-        // referencia que `from_raw` suelta al salir.
-        let owner = unsafe {
-            com_call!(target.0.as_ptr(), 3, fn(*mut *mut c_void), &mut owner);
-            ComPtr::from_raw(owner)
-        };
-        if owner.as_ref().map(ComPtr::as_ptr) != Some(dev.device.as_ptr()) {
+        if !same_device(dev, &target.0) {
             return Err(invalid("vista de otro dispositivo"));
         }
         let uv = if flip { [uv[0], uv[3], uv[2], uv[1]] } else { uv };
@@ -402,6 +413,10 @@ impl Compositor {
         let rtv_p = rtv.as_ptr();
         let c = dev.context.as_ptr();
         let (tw, th) = (width as f32, height as f32);
+        // Un lienzo WebGL que no se puede muestrear aqui rechaza el dibujo antes de tocar nada.
+        if quads.iter().any(|q| matches!(q.source, Source::GlOpaque(t) if !gl_layer_usable(dev, t))) {
+            return Err(invalid("lienzo WebGL no admitido o de otro dispositivo"));
+        }
         if let Some(rgba) = clear {
             // SAFETY: ClearRenderTargetView es la posicion 50.
             unsafe { com_call!(c, 50, fn(*mut c_void, *const f32), rtv_p, rgba.as_ptr()) };
@@ -443,6 +458,8 @@ impl Compositor {
             }
             let (views, ps): (Vec<ComPtr>, *mut c_void) = match &q.source {
                 Source::Rgba(t) => (vec![dev.view(&t.tex, super::d3d::DXGI_FORMAT_B8G8R8A8_UNORM)?], self.rgba.as_ptr()),
+                // Comprobado antes de borrar (`gl_layer_usable`).
+                Source::GlOpaque(t) => (vec![dev.view(t.raw(), DXGI_FORMAT_R8G8B8A8_UNORM)?], self.opaque.as_ptr()),
                 Source::Nv12(t, m) => {
                     k.m = *m;
                     // P010 lleva los 10 bits en la parte alta de 16: como UNORM da el mismo valor
@@ -477,4 +494,31 @@ impl Compositor {
         unsafe { com_call!(c, 33, fn(u32, *const *mut c_void, *mut c_void), 0, std::ptr::null(), std::ptr::null_mut()) };
         Ok(())
     }
+}
+
+/// `t` puede ir como [`Source::GlOpaque`] en una composicion de `dev`: RGBA8 de un nivel, sin
+/// multimuestreo, que se puede muestrear y de ese mismo dispositivo.
+pub fn gl_layer_usable(dev: &Device, t: &super::gl::Texture) -> bool {
+    let d = t.desc();
+    d.format == super::gl::Format::Rgba8
+        && d.samples == 1
+        && d.levels == 1
+        && d.layers == 1
+        && !d.three_d
+        && !d.cube
+        && !d.array
+        && d.sampled
+        && same_device(dev, t.raw())
+}
+
+/// `child` (una vista o una textura: un ID3D11DeviceChild) es de `dev`.
+fn same_device(dev: &Device, child: &ComPtr) -> bool {
+    let mut owner = std::ptr::null_mut();
+    // SAFETY: GetDevice es la posicion 3 de ID3D11DeviceChild; deja una referencia que `from_raw`
+    // suelta al salir.
+    let owner = unsafe {
+        com_call!(child.as_ptr(), 3, fn(*mut *mut c_void), &mut owner);
+        ComPtr::from_raw(owner)
+    };
+    owner.as_ref().map(ComPtr::as_ptr) == Some(dev.device.as_ptr())
 }

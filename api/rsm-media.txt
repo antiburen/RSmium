@@ -137,6 +137,7 @@ TimeRanges:: fn len(&self) -> usize
 TimeRanges:: fn nearest(&self, t: f64) -> Option<f64>
 TimeRanges:: fn new() -> TimeRanges
 TimeRanges:: fn start(&self, i: usize) -> Option<f64>
+VuiColor:: fn matrix(&self, height: u32) -> u8
 audio: fn apply_gain(samples: &mut [f32], from: f32, to: f32)
 audio: fn energy(samples: &[f32]) -> f64
 audio: fn to_stereo(input: &[f32], channels: usize, out: &mut Vec<f32>)
@@ -243,16 +244,19 @@ fn to_ticks(seconds: f64) -> i64
 hevc: Error::Unsupported(&'static str)
 hevc: Event::Configure { width: u32, height: u32, ten_bit: bool, surfaces: u8 }
 hevc: Event::Decode(Job)
-hevc: Event::Output { slot: u8, time: i64, duration: i64, crop: (u32, u32, u32, u32) }
+hevc: Event::Output { slot: u8, time: i64, duration: i64, crop: (u32, u32, u32, u32), color: VuiColor }
 hevc: Job.pic_params: Vec<u8>
 hevc: Job.qmatrix: Option<Vec<u8>>, pub bitstream: Vec<u8>, pub slices: Vec<u8>,
 hevc: Job.slot: u8
+hevc: VuiColor.full_range: bool
+hevc: VuiColor.matrix_coeffs: Option<u8>
 hevc: const MAX_NALS: usize
 hevc: const MAX_SURFACES: u8
 hevc: enum Error
 hevc: enum Event
 hevc: struct Decoder
 hevc: struct Job
+hevc: struct VuiColor
 hevc::bits: Nal.data: &'a [u8]
 hevc::bits: Nal.kind: u8
 hevc::bits: Nal.layer: u8
@@ -341,6 +345,7 @@ hevc::ps: Sps.amp: bool
 hevc::ps: Sps.bit_depth_chroma_minus8: u8
 hevc::ps: Sps.bit_depth_luma_minus8: u8
 hevc::ps: Sps.chroma_format_idc: u8
+hevc::ps: Sps.color: super::VuiColor
 hevc::ps: Sps.crop: (u32, u32, u32, u32)
 hevc::ps: Sps.height: u32
 hevc::ps: Sps.id: u8
@@ -417,6 +422,7 @@ impl Sps
 impl StRps
 impl TimeRanges
 impl Track
+impl VuiColor
 impl<'a> Bits<'a>
 impl<M: SharedBytes> Control<M>
 impl<M: SharedBytes> FrameReader<M>

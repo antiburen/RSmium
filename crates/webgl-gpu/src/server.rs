@@ -47,6 +47,17 @@ impl Server {
         Server { make, exec, asm: Assembler::default() }
     }
 
+    /// Imagen presentada que el proceso de GPU compone bajo la pagina (ver
+    /// [`Request::Snapshot`]): solo la de un lienzo opaco (`alpha: false`), que tapa del todo lo
+    /// que queda debajo, y de un contexto vivo.
+    pub fn layer(&self) -> Option<&rsm_sys::gpu::gl::Texture> {
+        let e = self.exec.as_ref()?;
+        if e.is_lost() || e.state().attrs.alpha {
+            return None;
+        }
+        e.shown()
+    }
+
     /// El contexto se perdio por ordenes invalidas.
     pub fn rejected(&self) -> bool {
         self.exec.as_ref().is_some_and(Executor::rejected)
@@ -107,6 +118,23 @@ impl Server {
                 if last {
                     e.end_frame();
                 }
+                match r {
+                    Some(r) => Reply::Pixels { width: r.width, height: r.height, format: PixelFormat::Rgba8, data: r.data },
+                    None => Reply::NoPixels,
+                }
+            }
+            Request::Snapshot => {
+                if e.snapshot() {
+                    Reply::Ok
+                } else if e.is_lost() {
+                    Reply::Lost
+                } else {
+                    Reply::NoPixels
+                }
+            }
+            Request::Shown { y, h } => {
+                let w = e.shown().map_or(0, |s| s.desc().width) as u64;
+                let r = if w * h as u64 * 4 > rsm_webgl::gl::remote::MAX_PIXELS as u64 { None } else { e.shown_rows(y, h) };
                 match r {
                     Some(r) => Reply::Pixels { width: r.width, height: r.height, format: PixelFormat::Rgba8, data: r.data },
                     None => Reply::NoPixels,

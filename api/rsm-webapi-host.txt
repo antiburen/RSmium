@@ -35,6 +35,7 @@ Policy:: fn text(&self) -> &str
 Policy:: fn url_list(&self, names: &[&str], nonce: &str) -> Option<&[String]>
 Policy:: fn worker_list(&self) -> Option<&[String]>
 RemoteGl:: fn new(send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>) -> RemoteGl
+RemoteGl:: fn with_layer(mut self, ctx: u32) -> RemoteGl
 canvas_api: Bitmap.data: Arc<[u8]>
 canvas_api: Bitmap.height: u32
 canvas_api: Bitmap.width: u32
@@ -213,6 +214,9 @@ csp: fn redirect_allowed(lists: &[Vec<String>], url: &Url, doc: &Url) -> bool
 csp: fn violation_message(directive: &str, blocked: &str, report_only: bool) -> String
 csp: struct Policy
 csp: struct Verdict<'a>
+gl_backend: CanvasLayer.ctx: u32
+gl_backend: CanvasLayer.height: u32
+gl_backend: CanvasLayer.width: u32
 gl_backend: GlPixelFormat::Raw(u8)
 gl_backend: GlPixelFormat::Rgba16F
 gl_backend: GlPixelFormat::Rgba32F
@@ -222,13 +226,17 @@ gl_backend: GlPixels.format: GlPixelFormat
 gl_backend: GlPixels.height: u32
 gl_backend: GlPixels.width: u32
 gl_backend: WebGlBackend: fn frame(&mut self) -> Option<GlPixels>
+gl_backend: WebGlBackend: fn layer(&self) -> Option<u32>
 gl_backend: WebGlBackend: fn peek_frame(&mut self) -> Option<GlPixels>
 gl_backend: WebGlBackend: fn read_buffer(&mut self, _serial: u64, _offset: u32, _len: u32) -> Option<Vec<u8>>
 gl_backend: WebGlBackend: fn read_pixels(&mut self, x: i32, y: i32, w: u32, h: u32) -> Option<GlPixels>
 gl_backend: WebGlBackend: fn reset(&mut self) -> bool
+gl_backend: WebGlBackend: fn shown_frame(&mut self) -> Option<GlPixels>
+gl_backend: WebGlBackend: fn snapshot(&mut self) -> bool
 gl_backend: WebGlBackend: fn submit(&mut self, cmds: &[u8]) -> bool
 gl_backend: WebGlBackend: fn video_copy(&mut self, _player: u32, _target: u32, _level: u32, _flip: bool) -> bool
 gl_backend: enum GlPixelFormat
+gl_backend: struct CanvasLayer
 gl_backend: struct GlPixels
 gl_backend: struct RemoteGl
 gl_backend: trait WebGlBackend
@@ -269,6 +277,7 @@ host: Host: fn box_sizes(&mut self, doc: &Document, node: NodeId) -> Option<BoxS
 host: Host: fn can_play_type(&mut self, mime: &str) -> &'static str
 host: Host: fn canvas_backend(&mut self) -> Option<Box<dyn crate::CanvasBackend>>
 host: Host: fn canvas_frame(&mut self, doc: &Document, node: NodeId, frame: Option<crate::Bitmap>)
+host: Host: fn canvas_layer(&mut self, doc: &Document, node: NodeId, layer: Option<crate::gl_backend::CanvasLayer>)
 host: Host: fn client_rects(&mut self, doc: &Document, node: NodeId) -> Vec<Rect>
 host: Host: fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>>
 host: Host: fn confirm(&mut self, message: &str) -> bool
@@ -282,6 +291,7 @@ host: Host: fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> 
 host: Host: fn fetch(&mut self, request: FetchRequest) -> Option<RequestId>
 host: Host: fn focus_changed(&mut self, doc: &Document, node: Option<NodeId>)
 host: Host: fn form_submitted(&mut self, form: NodeId)
+host: Host: fn gl_layers(&mut self) -> bool
 host: Host: fn has_focus(&mut self) -> bool
 host: Host: fn has_storage_access(&mut self) -> bool
 host: Host: fn history_go(&mut self, delta: i32)

@@ -283,6 +283,7 @@ impl Page {
             frame_margin: (None, None),
             formats: None,
             video_overlay: false,
+            gl_overlay: false,
             screen: None,
         };
         Page { env, clock: DocTime::default(), manual: false, visited: Rc::default(), frame: None, doc: None, laid: None }
@@ -568,6 +569,23 @@ impl Page {
         }
     }
 
+    /// El anfitrion compone la imagen presentada de los lienzos WebGL opacos por debajo de la
+    /// pagina: la lista deja un hueco y el [`crate::compose::Composer`] dice donde queda cada uno
+    /// ([`crate::compose::Composer::gl_layers`]). Sin esto, la imagen se lee y se pinta.
+    pub fn set_gl_overlay(&mut self, host: &mut dyn Host, on: bool) {
+        self.env.gl_overlay = on;
+        if let Some(d) = &mut self.doc {
+            d.view.env.gl_overlay = on;
+            d.view.canvas.stale = true;
+            // Los lienzos que dejan la capa vuelven a entregar su imagen ya.
+            if !on {
+                d.js(|w| w.gl_layers_changed(&[]));
+            }
+        }
+        self.sync(host);
+        host.invalidate(None);
+    }
+
     /// Formatos de medios que el sistema decodifica de verdad.
     pub fn set_media_formats(&mut self, formats: rsm_media::mime::Formats) {
         if let Some(d) = &mut self.doc {
@@ -714,6 +732,11 @@ impl Page {
     /// Pone al dia estilos y layout y avisa al anfitrion de las zonas que cambiaron.
     fn sync(&mut self, host: &mut dyn Host) {
         let Some(d) = &mut self.doc else { return };
+        // Lienzos que no pudieron ir como capa en el ultimo pintado: entregan su imagen.
+        let refused = std::mem::take(&mut *d.view.shared.gl_refused.borrow_mut());
+        if !refused.is_empty() {
+            d.js(|w| w.gl_layers_changed(&refused));
+        }
         d.drain(host);
         if d.media_flush(host) {
             // Los avisos son tareas para los scripts: hace falta otra vuelta.
@@ -751,6 +774,9 @@ impl Page {
             Some(zones) => zones.into_iter().for_each(|z| host.invalidate(Some(z))),
         }
         self.laid = Some((Instant::now(), began.elapsed()));
+        if !d.view.shared.gl_refused.borrow().is_empty() {
+            (self.env.waker)();
+        }
         // El calculo de estilos puede haber iniciado una transicion.
         if !moving && d.view.animating() {
             host.request_frame();
@@ -770,6 +796,9 @@ impl Page {
         }
         d.prepare(host, now);
         let (list, scroll) = d.view.present(d.dom.doc(), now);
+        if !d.view.shared.gl_refused.borrow().is_empty() {
+            (self.env.waker)();
+        }
         d.first_paint();
         d.start_wanted(host);
         if d.view.animating() {
@@ -788,6 +817,9 @@ impl Page {
         }
         d.prepare(host, now);
         let (frame, order) = d.view.hand_over(d.dom.doc(), now);
+        if !d.view.shared.gl_refused.borrow().is_empty() {
+            (self.env.waker)();
+        }
         d.first_paint();
         d.start_wanted(host);
         if d.view.animating() {

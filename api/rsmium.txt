@@ -471,7 +471,7 @@ app::window: BrowserWindow.gpu: Option<crate::host::gpu::GpuWindow>
 app::window: BrowserWindow.gpu_epoch: Option<u32>
 app::window: BrowserWindow.gpu_pending: Option<crate::host::gpu::GpuPending>
 app::window: BrowserWindow.gpu_retry: Option<Instant>
-app::window: BrowserWindow.gpu_video_boxes: Vec<(rsm_protocol::PlayerId, SRect)>
+app::window: BrowserWindow.gpu_video_boxes: Vec<(u64, SRect)>
 app::window: BrowserWindow.gpu_video_dirty: bool
 app::window: BrowserWindow.h: u32
 app::window: BrowserWindow.hits: Vec<(Rect, Hit)>

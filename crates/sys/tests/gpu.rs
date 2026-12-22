@@ -104,6 +104,42 @@ fn compositor_blends_and_clips() {
     assert_eq!(at(6, 1), &[255, 0, 0, 255]);
 }
 
+/// Un lienzo WebGL opaco se compone volteado (esta abajo primero) y con alfa 1 aunque su
+/// textura diga otra cosa; uno de otro dispositivo, con varias muestras o que no se muestrea no
+/// se acepta, y su dibujo falla sin tocar nada.
+#[test]
+fn compositor_draws_opaque_webgl_canvas() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    use gpu::gl::{Format, TextureDesc};
+    let dev = Device::create(Driver::Warp, false).unwrap();
+    let comp = gpu::Compositor::new(&dev).unwrap();
+    let gl = gpu::gl::Device::share(&dev).unwrap();
+    let tex = gl.texture(TextureDesc::plain(2, 2, Format::Rgba8)).unwrap();
+    // RGBA, la fila de abajo (roja) primero, alfa 0: el alfa de un lienzo opaco no cuenta.
+    gl.write_texture(&tex, 0, 0, [0, 0, 2, 2], &[[255, 0, 0, 0], [255, 0, 0, 0], [0, 255, 0, 0], [0, 255, 0, 0]].concat(), 8).unwrap();
+    assert!(gpu::gl_layer_usable(&dev, &tex));
+    let dst = dev.create_texture(2, 4).unwrap();
+    let q = |t| gpu::Quad { source: gpu::Source::GlOpaque(t), uv: [0.0, 1.0, 1.0, 0.0], dst: [0.0, 0.0, 2.0, 2.0], clip: Some([0, 0, 2, 2]), blend: false };
+    comp.draw(&dev, &dst, Some([0.0, 0.0, 1.0, 1.0]), &[q(&tex)]).unwrap();
+    let px = dev.read_back(&dst).unwrap();
+    let at = |x: usize, y: usize| &px[(y * 2 + x) * 4..(y * 2 + x) * 4 + 4];
+    // BGRA: arriba verde, debajo rojo, opacos; fuera del recorte, el azul del fondo.
+    assert_eq!(at(0, 0), &[0, 255, 0, 255]);
+    assert_eq!(at(1, 1), &[0, 0, 255, 255]);
+    assert_eq!(at(0, 3), &[255, 0, 0, 255]);
+    let other = gpu::gl::Device::new(Driver::Warp).unwrap();
+    let foreign = other.texture(TextureDesc::plain(2, 2, Format::Rgba8)).unwrap();
+    let msaa = gl.texture(TextureDesc { samples: 4, sampled: false, ..TextureDesc::plain(2, 2, Format::Rgba8) }).unwrap();
+    let hidden = gl.texture(TextureDesc { sampled: false, ..TextureDesc::plain(2, 2, Format::Rgba8) }).unwrap();
+    for t in [&foreign, &msaa, &hidden] {
+        assert!(!gpu::gl_layer_usable(&dev, t));
+        assert!(comp.draw(&dev, &dst, Some([0.0, 0.0, 0.0, 1.0]), &[q(t)]).is_err());
+    }
+    assert_eq!(dev.read_back(&dst).unwrap()[..4], [0, 255, 0, 255], "un dibujo rechazado no borra");
+}
+
 #[test]
 fn compiler_rejects_bad_input() {
     if sandbox::is_sandboxed_child() {

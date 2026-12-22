@@ -116,6 +116,10 @@ wire_enum! {
         /// Respuesta del contexto WebGL `ctx` (formato de `rsm_webgl::gl::remote`); `ctx` 0 dice si
         /// hay WebGL (un byte, 1 o 0).
         Gl = 300 { ctx: u32, data: Bytes },
+        /// La ventana de la pagina presenta por el proceso de GPU (`on`): sus lienzos WebGL opacos
+        /// pueden dejar un hueco que el proceso de GPU rellena (`ToBrowser::VideoLayers`) en vez de
+        /// leerse en cada fotograma. Sin ella, se leen y se pintan con la pagina.
+        GlLayers = 301 { page: PageId, on: bool },
         Idb = 110 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
         /// Trozo de la corriente de respuestas de Cache Storage (formato de `rsm_cache_wire`) para
         /// el documento (`ctx` 0) o uno de sus workers.
@@ -230,8 +234,8 @@ wire_enum! {
         PortClose = 66 { page: PageId, doc: DocumentId, port: u64 },
         /// El elemento del marco tiene caja en la pagina, o dejo de tenerla (`display: none`).
         FrameRendered = 67 { page: PageId, doc: DocumentId, frame: u32, rendered: bool },
-        /// Videos de la superficie `surface` a partir de su proximo `FrameReady`.
-        VideoLayers = 31 { page: PageId, surface: u32, videos: Vec<VideoRect> },
+        /// Videos y lienzos WebGL de la superficie `surface` a partir de su proximo `FrameReady`.
+        VideoLayers = 31 { page: PageId, surface: u32, videos: Vec<VideoRect>, gl: Vec<GlRect> },
         /// Trozo de la corriente de peticiones de IndexedDB del documento (`ctx` 0) o de uno de
         /// sus workers. El navegador la reensambla y valida cada elemento.
         /// Mensaje para el contexto WebGL `ctx` del documento (numero que elige el renderer); `ctx` 0
@@ -574,8 +578,12 @@ impl ToBrowser {
                 check(code.is_none_or(|c| c == 1000 || (3000..=4999).contains(&c)), "codigo de cierre")?;
                 max_len(reason, limits::MAX_WS_REASON, "motivo de cierre")
             }
-            VideoLayers { videos, .. } => {
-                check(videos.len() <= 16 && videos.iter().all(|v| v.dest.is_sane() && v.area.is_sane() && v.dest.width > 0 && v.dest.height > 0), "videos")
+            VideoLayers { videos, gl, .. } => {
+                check(videos.len() <= 16 && videos.iter().all(|v| v.dest.is_sane() && v.area.is_sane() && v.dest.width > 0 && v.dest.height > 0), "videos")?;
+                check(
+                    gl.len() <= 16 && gl.iter().all(|l| l.ctx != 0 && l.dest.is_sane() && l.area.is_sane() && l.dest.width > 0 && l.dest.height > 0),
+                    "lienzos WebGL",
+                )
             }
             ClipboardWrite { text, .. } => max_len(text, limits::MAX_CLIPBOARD_TEXT, "portapapeles"),
             SameDocumentNavigation { url, .. } => check_url(url),

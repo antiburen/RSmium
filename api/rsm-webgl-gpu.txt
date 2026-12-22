@@ -9,12 +9,16 @@ Executor:: fn new(driver: Driver) -> std::io::Result<Executor>
 Executor:: fn read_pixels(&mut self, x: i32, y: i32, w: u32, h: u32) -> Option<ReadBack>
 Executor:: fn rejected(&self) -> bool
 Executor:: fn run_cmds(&mut self, cmds: &[Cmd]) -> Result<(), Lost>
+Executor:: fn shown(&self) -> Option<&d3d::Texture>
+Executor:: fn shown_rows(&mut self, y: u32, h: u32) -> Option<ReadBack>
+Executor:: fn snapshot(&mut self) -> bool
 Executor:: fn state(&self) -> &State
 Executor:: fn submit(&mut self, bytes: &[u8]) -> Result<(), Lost>
 Executor:: fn video_target(&mut self, target: u32, level: u32) -> Result<Option<(d3d::Rtv, u32, u32)>, Lost>
 Executor:: fn with_device(dev: Device) -> std::io::Result<Executor>
 Server:: fn handle(&mut self, msg: &[u8]) -> Vec<u8>
 Server:: fn handle_with_video(&mut self, msg: &[u8], draw: &mut VideoDraw<'_>) -> Vec<u8>
+Server:: fn layer(&self) -> Option<&rsm_sys::gpu::gl::Texture>
 Server:: fn new(driver: Driver) -> Server
 Server:: fn rejected(&self) -> bool
 Server:: fn shared(dev: &rsm_sys::gpu::Device) -> Server
