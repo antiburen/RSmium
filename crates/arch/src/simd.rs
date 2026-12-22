@@ -27,21 +27,20 @@
 // exigen que quien llama tenga la caracteristica, y eso lo comprueba el compilador.
 #![allow(clippy::missing_safety_doc)]
 
-// La deteccion de la CPU (`is_x86_feature_detected!`) es de `std`: el unico sitio del crate que la usa.
-extern crate std;
-
+use crate::cpu;
 use core::arch::x86_64::*;
 
 macro_rules! token {
-    ($(#[$m:meta])* $name:ident, $($feat:tt),+) => {
+    ($(#[$m:meta])* $name:ident, $mascara:expr) => {
         $(#[$m])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub struct $name(());
 
         impl $name {
-            /// El justificante, si esta CPU tiene la caracteristica (y las que implica).
+            /// El justificante, si esta CPU tiene la caracteristica (y las que implica), como lo
+            /// diria `is_x86_feature_detected!` (ver `cpu`).
             pub fn detect() -> Option<$name> {
-                if true $(&& std::arch::is_x86_feature_detected!($feat))+ { Some($name(())) } else { None }
+                cpu::tiene($mascara).then_some($name(()))
             }
         }
     };
@@ -50,28 +49,17 @@ macro_rules! token {
 token!(
     /// SSE2, SSE3 y SSSE3 (`pshufb`, `pmaddubsw`, `pmulhrsw`).
     Ssse3,
-    "sse2",
-    "sse3",
-    "ssse3"
+    cpu::SSE2 | cpu::SSE3 | cpu::SSSE3
 );
 token!(
     /// Hasta SSE4.1 (`pmulld`, `pminsd`, `blendv`...).
     Sse41,
-    "sse2",
-    "sse3",
-    "ssse3",
-    "sse4.1"
+    cpu::SSE2 | cpu::SSE3 | cpu::SSSE3 | cpu::SSE41
 );
 token!(
     /// AVX2 y todo lo anterior a ella (incluido AVX).
     Avx2,
-    "sse2",
-    "sse3",
-    "ssse3",
-    "sse4.1",
-    "sse4.2",
-    "avx",
-    "avx2"
+    cpu::SSE2 | cpu::SSE3 | cpu::SSSE3 | cpu::SSE41 | cpu::SSE42 | cpu::AVX | cpu::AVX2
 );
 
 impl Avx2 {
