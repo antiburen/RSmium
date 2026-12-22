@@ -84,6 +84,15 @@ al recogerlo el GC; los mensajes que esperaban en un puerto viajan con él al tr
 (a través del motor, sin los manejadores en Python del servidor de WPT): 519 de 963 subpruebas (53,9 %); lo que falta es
 sobre todo `SharedWorker`, workers anidados y pruebas que necesitan esos manejadores.
 
+Bucle de eventos (ventana y workers): como el planificador de Chrome, las tareas se sirven por el orden en que quedan
+listas, sea cual sea su origen, así que una cadena sin fin de mensajes (`MessageChannel`, el planificador de React) no
+deja sin turno a temporizadores, `postMessage`, workers ni marcos en blanco. Un temporizador con espera entra al verlo
+vencido entre dos tareas; un mensaje al puerto que se está atendiendo, al acabar esa tarea. El `timeout` de
+`requestIdleCallback` vence aunque no haya reposo, y la entrada del usuario no retrasa el fotograma más de 100 ms.
+Diferencias con Chrome: un puerto con varios mensajes pendientes los entrega seguidos (Chrome puede intercalar lo que
+encole cada uno), un temporizador que ya venció cede siempre ante lo que se encoló antes de verlo (Chrome además puede
+dejar pasar mensajes mandados después) y no hay prioridades entre fuentes (Chrome adelanta la entrada).
+
 WebSocket (`WebSocket`, `CloseEvent`; ventana y workers): estados, `open`/`message`/`error`/`close`, `binaryType`
 (`blob` y `arraybuffer`), `bufferedAmount` (baja cuando el navegador confirma que salieron los bytes), `protocol`,
 `extensions`, `close(code, reason)` con sus excepciones y CSP `connect-src` (con `default-src`; `ws:` se compara como `http:`

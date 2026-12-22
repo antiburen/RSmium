@@ -1541,10 +1541,7 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let args = rt.array(&[])?;
         let args = rt.root(args);
         let now = cx.now();
-        let mut p = cx.page.borrow_mut();
-        p.ev.next_timer = p.ev.next_timer.wrapping_add(1).max(1);
-        let tid = p.ev.next_timer;
-        p.ev.timers.insert(tid, crate::eventloop::Timer { due: now + timeout as f64, interval: None, nesting: 0, cb, args });
+        cx.page.borrow_mut().ev.add_timer(now, now + timeout as f64, None, 0, cb, args);
     }
     UNDEF
 }

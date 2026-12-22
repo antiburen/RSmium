@@ -134,6 +134,7 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>, net_module: bool) {
                 break;
             }
         }
+        let arrived = inbox.len();
         for m in inbox {
             if child.closing() {
                 return;
@@ -147,15 +148,15 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>, net_module: bool) {
                     }
                     child.shared.down_bytes.fetch_sub(size, Ordering::SeqCst);
                     child.shared.down_count.fetch_sub(1, Ordering::SeqCst);
-                    w.run(move |cx, rt| {
+                    // A la cola, con las demas tareas: se sirven por orden de llegada.
+                    w.queue_task(Box::new(move |cx, rt| {
                         let g = rt.global_object();
-                        let r = match deserialize_ports(cx, rt, items) {
+                        match deserialize_ports(cx, rt, items) {
                             Ok((v, ports)) => crate::eventloop::deliver_message_ports(cx, rt, g, v, "", Value::NULL, &ports),
                             Err(e) if cx.is_term(e) => Err(e),
                             Err(_) => crate::events::fire_at(cx, rt, g, "messageerror", false, false).map(|_| ()),
-                        };
-                        let _ = r;
-                    });
+                        }
+                    }));
                 }
                 Down::Port(target, items, size) => {
                     if !child.started.get() {
@@ -164,9 +165,7 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>, net_module: bool) {
                     }
                     child.shared.down_bytes.fetch_sub(size, Ordering::SeqCst);
                     child.shared.down_count.fetch_sub(1, Ordering::SeqCst);
-                    w.run(move |cx, rt| {
-                        let _ = port_incoming(cx, rt, target, items);
-                    });
+                    w.queue_task(Box::new(move |cx, rt| port_incoming(cx, rt, target, items)));
                 }
                 Down::Head(id, head) => {
                     if net_module && id == 1 && !child.started.get() {
@@ -198,7 +197,12 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>, net_module: bool) {
                 continue;
             }
         }
-        w.run_tasks(16);
+        // Lo que llego y algo mas; una tarea puede cerrar el worker y ahi se para.
+        for _ in 0..arrived + 16 {
+            if w.run_tasks(1) == 0 || child.closing() {
+                break;
+            }
+        }
         if child.closing() {
             return;
         }

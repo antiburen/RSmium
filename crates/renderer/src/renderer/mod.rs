@@ -39,6 +39,8 @@ pub const ENGINE: EngineFactory = page::create;
 const COMMIT_TIMEOUT: Duration = Duration::from_millis(500);
 /// Lo mas que se atienden mensajes seguidos antes de pasar por el motor y la pantalla.
 const DRAIN_BUDGET: Duration = Duration::from_millis(12);
+/// Lo mas que la entrada del usuario retrasa el fotograma y las tareas.
+const INPUT_STARVATION: Duration = Duration::from_millis(100);
 /// Presupuesto de fuentes cargadas en el renderer.
 const FONT_BUDGET: usize = 48 << 20;
 /// Espera maxima del mensaje `Init`.
@@ -177,14 +179,20 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
                 return 0;
             }
             n += 1;
-            // La entrada que siga esperando no se deja para despues del fotograma: es barata.
-            if (n > 256 || began.elapsed() > DRAIN_BUDGET) && !backlog.iter().take(PRIORITY_SCAN).any(is_input) {
+            if drain_done(n, began.elapsed(), || backlog.iter().take(PRIORITY_SCAN).any(is_input)) {
                 break;
             }
         }
         p.tick_and_paint();
     }
     0
+}
+
+/// Si, con `n` mensajes atendidos en `spent`, toca ya pintar y ejecutar tareas. La entrada que
+/// siga esperando no se deja para despues del fotograma (es barata), pero con un limite: si no
+/// deja de llegar, ni el fotograma ni las tareas pueden esperar para siempre.
+fn drain_done(n: usize, spent: Duration, input_waiting: impl FnOnce() -> bool) -> bool {
+    (n > 256 || spent > DRAIN_BUDGET) && (spent > INPUT_STARVATION || !input_waiting())
 }
 
 /// Siguiente mensaje que atender. Como las tareas de entrada de Chrome, la entrada del usuario
@@ -927,6 +935,17 @@ fn media_event(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, player:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La entrada que espera retrasa el fotograma y las tareas, pero no para siempre.
+    #[test]
+    fn input_that_never_stops_does_not_hold_back_the_frame_forever() {
+        let ms = Duration::from_millis(1);
+        assert!(!drain_done(1, Duration::ZERO, || false), "queda margen");
+        assert!(drain_done(1, DRAIN_BUDGET + ms, || false));
+        assert!(drain_done(257, Duration::ZERO, || false));
+        assert!(!drain_done(257, DRAIN_BUDGET + ms, || true), "la entrada va antes que el fotograma");
+        assert!(drain_done(2, INPUT_STARVATION + ms, || true), "hasta un limite");
+    }
 
     /// Cortado el canal con el navegador, el hilo lector termina las esperas de WebGL en curso (no
     /// tienen plazo de reloj: sin el aviso, el hilo que espera se quedaria colgado para siempre) y

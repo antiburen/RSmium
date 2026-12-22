@@ -716,6 +716,19 @@ fn idle_callbacks_and_new_observations_wake_the_page() {
 }
 
 #[test]
+fn an_idle_callback_timeout_runs_while_messages_never_stop() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body>x");
+    run_on_demand(&mut t, 20);
+    t.js("const c = new MessageChannel(); c.port2.onmessage = () => c.port1.postMessage(0); c.port1.postMessage(0); requestIdleCallback(() => console.log('sin plazo')); requestIdleCallback(d => console.log('plazo ' + d.didTimeout), { timeout: 50 }); 0");
+    // Nunca hay reposo: el que no tiene plazo espera; el otro corre al vencer el suyo.
+    for _ in 0..8 {
+        t.tick(20);
+    }
+    assert_eq!(t.logs(), ["plazo true"]);
+}
+
+#[test]
 fn control_state_set_before_insertion_is_kept() {
     let mut t = Test::scripted();
     t.load("<!DOCTYPE html><style>i{display:block;width:10px;height:10px} input:checked + i{width:30px}</style><div id=d></div>");

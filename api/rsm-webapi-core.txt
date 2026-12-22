@@ -71,6 +71,7 @@ HeadersData:: fn append(&mut self, name: &str, value: &str) -> Result<(), &'stat
 HeadersData:: fn get(&self, name: &str) -> Option<String>
 HeadersData:: fn set(&mut self, name: &str, value: &str) -> Result<(), &'static str>
 HeadersData:: fn sorted(&self) -> Vec<(String, String)>
+LoopState:: fn add_timer(&mut self, now: f64, due: f64, interval: Option<f64>, nesting: u32, cb: Rooted, args: Rooted) -> u32
 ObjData:: fn area<T: Any>(&self) -> Option<&T>
 ObjData:: fn area_mut<T: Any>(&mut self) -> Option<&mut T>
 ObjData:: fn area_new<T: Any>(v: T) -> ObjData
@@ -349,24 +350,18 @@ eventloop: LoopState.live_ranges: Vec<u64>
 eventloop: LoopState.nesting: u32
 eventloop: LoopState.next_frame: u32
 eventloop: LoopState.next_idle: u32
-eventloop: LoopState.next_timer: u32
 eventloop: LoopState.observing: bool
 eventloop: LoopState.selection_backward: bool
 eventloop: LoopState.selection_range: Option<u64>
-eventloop: LoopState.tasks: VecDeque<TaskFn>
-eventloop: LoopState.timers: BTreeMap<u32, Timer>
+eventloop: LoopState.tasks: VecDeque<(Turn, TaskFn)>
 eventloop: PortData.closed: bool
 eventloop: PortData.id: u64
 eventloop: PortData.queue: Vec<(Rooted, Vec<Rooted>)>
 eventloop: PortData.remote: Option<u64>
 eventloop: PortData.started: bool
-eventloop: Timer.args: Rooted
-eventloop: Timer.cb: Rooted
-eventloop: Timer.due: f64
-eventloop: Timer.interval: Option<f64>
-eventloop: Timer.nesting: u32
 eventloop: enum Algo
 eventloop: fn deliver_message_ports(cx: &Cx, rt: &mut Runtime, target: Value, data: Value, origin: &str, source: Value, ports: &[Value]) -> Res<()>
+eventloop: fn next_turn(cx: &Cx, now: f64) -> Option<(u64, bool, u64)>
 eventloop: fn next_wakeup(cx: &Cx) -> Option<f64>
 eventloop: fn queue_fire(cx: &Cx, rt: &mut Runtime, t: Tgt, ty: &str, bubbles: bool, cancelable: bool) -> Res<()>
 eventloop: fn queue_task(cx: &Cx, f: TaskFn)
@@ -375,10 +370,10 @@ eventloop: fn run_idle(cx: &Cx, rt: &mut Runtime, deadline: f64) -> Res<()>
 eventloop: fn settle_decodes(cx: &Cx, rt: &mut Runtime, node: NodeId, ok: bool)
 eventloop: fn structured_clone(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> HostResult
 eventloop: fn take_task(cx: &Cx, now: f64) -> Option<TaskFn>
+eventloop: fn task_ended()
 eventloop: struct AbortData
 eventloop: struct LoopState
 eventloop: struct PortData
-eventloop: struct Timer
 events: EventData.bubbles: bool
 events: EventData.cancelable: bool
 events: EventData.canceled: bool
@@ -473,6 +468,7 @@ impl From<FetchRequest> for NetRequest
 impl HeadersData
 impl Host for WorkerHost
 impl Item
+impl LoopState
 impl ObjData
 impl PageBudget
 impl PageState

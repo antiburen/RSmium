@@ -10,18 +10,62 @@ use crate::limits::*;
 use crate::obj::ObjData;
 use rsm_dom::NodeId;
 use rsm_js::{CallInfo, HostResult, Rooted, Runtime, Value, ValueType};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
 pub(crate) type TaskFn = Box<dyn FnOnce(&Cx, &mut Runtime) -> Res<()>>;
 
+struct Timer {
+    interval: Option<f64>,
+    nesting: u32,
+    cb: Rooted,
+    args: Rooted,
+    at: When,
+}
+
+/// Donde espera un temporizador: a que llegue su instante (los bits del `f64`, que para los no
+/// negativos ordenan como el numero) o ya a su turno, con las demas tareas.
+#[derive(Clone, Copy)]
+enum When {
+    Due(u64),
+    Ready(Turn),
+}
+
+// Orden entre tareas. Como el planificador de Chrome, las de igual prioridad se sirven por el
+// orden en que quedaron listas, sea cual sea su origen:
+// - una tarea corriente (evento, mensaje, `setTimeout` de 0 ms, aviso de un worker), al
+//   encolarla;
+// - un temporizador con espera, al verlo vencido el bucle, entre dos tareas: detras de lo que se
+//   encolo mientras tanto y delante de lo que se encole despues;
+// - un mensaje al puerto cuyo mensaje se esta entregando, al acabar esa tarea (Chrome entrega los
+//   de un puerto de uno en uno): en una cadena de mensajes, el `setTimeout(f, 0)` que se pida al
+//   atender uno corre antes que el siguiente.
+// El turno es `(tanda, al acabar, orden)`: la tanda avanza al acabar cada tarea ([`task_ended`]).
+type Turn = (u64, bool, u64);
+
+thread_local! {
+    // Los contadores son del hilo: una ventana y los documentos en blanco de sus marcos comparten
+    // bucle, y sus tareas se ordenan entre si.
+    static BATCH: Cell<u64> = const { Cell::new(0) };
+    static ORDER: Cell<u64> = const { Cell::new(0) };
+    /// El puerto cuyo mensaje se esta entregando, con la tanda en la que se entrega.
+    static DELIVERING: Cell<(u64, u64)> = const { Cell::new((u64::MAX, 0)) };
+}
+
+fn turn(after_task: bool) -> Turn {
+    let n = ORDER.with(|c| {
+        c.set(c.get() + 1);
+        c.get()
+    });
+    (BATCH.with(Cell::get), after_task, n)
+}
+
+/// Acabo una tarea: lo que dejo para su final ya esta listo, por delante de lo que se encole a
+/// partir de ahora.
 #[doc(hidden)] // interno de rsm-webapi
-pub struct Timer {
-    pub due: f64,
-    pub interval: Option<f64>,
-    pub nesting: u32,
-    pub cb: Rooted,
-    pub args: Rooted,
+pub fn task_ended() {
+    BATCH.with(|c| c.set(c.get() + 1));
 }
 
 #[derive(Default)]
@@ -33,9 +77,16 @@ pub struct LoopState {
     pub selection_backward: bool,
     /// `<img>` separados del documento que estan cargando: no se liberan hasta que acaben.
     pub held_images: HashMap<NodeId, Rooted>,
-    pub tasks: VecDeque<TaskFn>,
-    pub timers: BTreeMap<u32, Timer>,
-    pub next_timer: u32,
+    pub tasks: VecDeque<(Turn, TaskFn)>,
+    /// Mensajes al puerto cuyo mensaje se entregaba al mandarlos (su turno llega al acabar esa
+    /// tarea).
+    after_task: VecDeque<(Turn, TaskFn)>,
+    timers: BTreeMap<u32, Timer>,
+    /// Los que esperan su instante, por instante y numero.
+    delayed: BTreeSet<(u64, u32)>,
+    /// Los que esperan turno.
+    ready: BTreeSet<(Turn, u32)>,
+    next_timer: u32,
     pub nesting: u32,
     pub frames: Vec<(u32, Rooted)>,
     /// Instante del fotograma de animacion en curso, mientras corren sus callbacks: la linea de
@@ -53,15 +104,92 @@ pub struct LoopState {
     pub dropped_tasks: u64,
 }
 
+impl LoopState {
+    fn room(&mut self) -> bool {
+        let room = self.tasks.len() + self.after_task.len() < MAX_TASKS;
+        if !room {
+            self.dropped_tasks += 1;
+        }
+        room
+    }
+
+    /// Temporizador que llama a `cb` en `due` (con `due` igual a `now`, a su turno ya).
+    #[doc(hidden)] // interno de rsm-webapi
+    pub fn add_timer(&mut self, now: f64, due: f64, interval: Option<f64>, nesting: u32, cb: Rooted, args: Rooted) -> u32 {
+        self.next_timer = self.next_timer.wrapping_add(1).max(1);
+        let id = self.next_timer;
+        self.remove_timer(id);
+        let at = self.wait(id, now, due);
+        self.timers.insert(id, Timer { interval, nesting, cb, args, at });
+        id
+    }
+
+    fn wait(&mut self, id: u32, now: f64, due: f64) -> When {
+        if due <= now {
+            let t = turn(false);
+            self.ready.insert((t, id));
+            When::Ready(t)
+        } else {
+            let due = due.to_bits();
+            self.delayed.insert((due, id));
+            When::Due(due)
+        }
+    }
+
+    fn unqueue(&mut self, id: u32, at: When) {
+        match at {
+            When::Due(d) => self.delayed.remove(&(d, id)),
+            When::Ready(t) => self.ready.remove(&(t, id)),
+        };
+    }
+
+    fn remove_timer(&mut self, id: u32) {
+        if let Some(t) = self.timers.remove(&id) {
+            self.unqueue(id, t.at);
+        }
+    }
+
+    /// Los temporizadores vencidos en `now` pasan a esperar turno.
+    fn ripen(&mut self, now: f64) {
+        while let Some(&(due, id)) = self.delayed.first() {
+            if f64::from_bits(due) > now {
+                break;
+            }
+            self.delayed.remove(&(due, id));
+            let t = turn(false);
+            self.ready.insert((t, id));
+            if let Some(timer) = self.timers.get_mut(&id) {
+                timer.at = When::Ready(t);
+            }
+        }
+    }
+
+    fn first_turn(&self) -> Option<Turn> {
+        let queued = self.tasks.front().map(|t| t.0).into_iter().chain(self.after_task.front().map(|t| t.0));
+        queued.chain(self.ready.first().map(|t| t.0)).min()
+    }
+}
+
 /// Encola una tarea (se descarta si la cola esta llena).
 #[doc(hidden)] // interno de rsm-webapi
 pub fn queue_task(cx: &Cx, f: TaskFn) {
     let mut p = cx.page.borrow_mut();
-    if p.ev.tasks.len() >= MAX_TASKS {
-        p.ev.dropped_tasks += 1;
-        return;
+    if p.ev.room() {
+        p.ev.tasks.push_back((turn(false), f));
     }
-    p.ev.tasks.push_back(f);
+}
+
+/// Tarea que entrega `msg` en `port`, un puerto de este hilo.
+fn delivery(port: Rooted, data: Rooted, ports: Vec<Rooted>) -> TaskFn {
+    Box::new(move |cx, rt| {
+        let p = port.get(rt);
+        if let Some(d) = port_of(cx, rt, p) {
+            DELIVERING.with(|c| c.set((BATCH.with(Cell::get), d)));
+        }
+        let data = data.get(rt);
+        let ports: Vec<Value> = ports.iter().map(|r| r.get(rt)).collect();
+        deliver_message_ports(cx, rt, p, data, "", Value::NULL, &ports)
+    })
 }
 
 /// Encola el disparo de un evento simple.
@@ -154,15 +282,12 @@ fn set_timer(cx: &Cx, rt: &mut Runtime, call: &CallInfo, repeat: bool) -> HostRe
     let now = cx.now();
     let cb = rt.root(cb);
     let args = rt.root(args);
-    let mut p = cx.page.borrow_mut();
-    p.ev.next_timer = p.ev.next_timer.wrapping_add(1).max(1);
-    let id = p.ev.next_timer;
-    p.ev.timers.insert(id, Timer { due: now + timeout, interval: repeat.then_some(timeout), nesting: nesting + 1, cb, args });
+    let id = cx.page.borrow_mut().ev.add_timer(now, now + timeout, repeat.then_some(timeout), nesting + 1, cb, args);
     num(id as f64)
 }
 fn clear_timer(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let id = to_u32(cx, rt, call.arg(0))?;
-    cx.page.borrow_mut().ev.timers.remove(&id);
+    cx.page.borrow_mut().ev.remove_timer(id);
     UNDEF
 }
 fn call_fn(cx: &Cx, rt: &mut Runtime, f: Value, args: &[Value]) -> HostResult {
@@ -173,22 +298,34 @@ fn call_fn(cx: &Cx, rt: &mut Runtime, f: Value, args: &[Value]) -> HostResult {
 #[doc(hidden)] // interno de rsm-webapi
 pub fn next_wakeup(cx: &Cx) -> Option<f64> {
     let p = cx.page.borrow();
-    if !p.ev.tasks.is_empty() {
+    if p.ev.first_turn().is_some() {
         return Some(0.0);
     }
-    p.ev.timers.values().map(|t| t.due).fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.min(b))))
+    p.ev.delayed.first().map(|&(due, _)| f64::from_bits(due))
 }
 
-/// Saca la siguiente tarea lista (las colas antes que los temporizadores vencidos).
+/// El turno de la siguiente tarea lista de esta ventana en `now`, para elegir entre las ventanas
+/// que comparten bucle.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn next_turn(cx: &Cx, now: f64) -> Option<(u64, bool, u64)> {
+    let mut p = cx.page.borrow_mut();
+    p.ev.ripen(now);
+    p.ev.first_turn()
+}
+
+/// Saca la siguiente tarea lista (ver el orden entre tareas, arriba).
 #[doc(hidden)] // interno de rsm-webapi
 pub fn take_task(cx: &Cx, now: f64) -> Option<TaskFn> {
-    if let Some(t) = cx.page.borrow_mut().ev.tasks.pop_front() {
-        return Some(t);
+    let next = next_turn(cx, now)?;
+    let mut p = cx.page.borrow_mut();
+    if p.ev.tasks.front().is_some_and(|t| t.0 == next) {
+        return p.ev.tasks.pop_front().map(|t| t.1);
     }
-    let id = {
-        let p = cx.page.borrow();
-        p.ev.timers.iter().filter(|(_, t)| t.due <= now).min_by(|a, b| a.1.due.total_cmp(&b.1.due).then(a.0.cmp(b.0))).map(|(id, _)| *id)
-    }?;
+    if p.ev.after_task.front().is_some_and(|t| t.0 == next) {
+        return p.ev.after_task.pop_front().map(|t| t.1);
+    }
+    // Deja de esperar turno al sacarlo: `run_timer` lo vuelve a poner si repite.
+    let (_, id) = p.ev.ready.pop_first()?;
     Some(Box::new(move |cx, rt| run_timer(cx, rt, id)))
 }
 
@@ -206,15 +343,16 @@ fn run_timer(cx: &Cx, rt: &mut Runtime, id: u32) -> Res<()> {
             if hidden {
                 iv = iv.max(1000.0);
             }
-            if let Some(t) = cx.page.borrow_mut().ev.timers.get_mut(&id) {
-                t.due = now + iv;
+            let ev = &mut cx.page.borrow_mut().ev;
+            let at = ev.wait(id, now, now + iv);
+            if let Some(t) = ev.timers.get_mut(&id) {
+                t.at = at;
                 t.nesting = nesting + 1;
             }
         }
         None => {
             // Se retira antes de llamar (clearTimeout dentro no importa).
-            let t = cx.page.borrow_mut().ev.timers.remove(&id);
-            drop(t);
+            cx.page.borrow_mut().ev.remove_timer(id);
         }
     }
     let n = crate::bind::get(cx, rt, args, "length")?.as_number().unwrap_or(0.0) as u32;
@@ -430,16 +568,15 @@ fn port_post(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         _ => false,
     };
     if started {
-        let pr = rt.root(peer);
-        queue_task(
-            cx,
-            Box::new(move |cx, rt| {
-                let p = pr.get(rt);
-                let d = msg.0.get(rt);
-                let ports: Vec<Value> = msg.1.iter().map(|r| r.get(rt)).collect();
-                deliver_message_ports(cx, rt, p, d, "", Value::NULL, &ports)
-            }),
-        );
+        let f = delivery(rt.root(peer), msg.0, msg.1);
+        if DELIVERING.with(Cell::get) == (BATCH.with(Cell::get), pd) {
+            let mut p = cx.page.borrow_mut();
+            if p.ev.room() {
+                p.ev.after_task.push_back((turn(true), f));
+            }
+        } else {
+            queue_task(cx, f);
+        }
     }
     UNDEF
 }
@@ -453,16 +590,7 @@ pub(crate) fn port_start(cx: &Cx, rt: &mut Runtime, port: Value) -> Res<()> {
         _ => return Ok(()),
     };
     for msg in pending {
-        let pr = rt.root(port);
-        queue_task(
-            cx,
-            Box::new(move |cx, rt| {
-                let p = pr.get(rt);
-                let d = msg.0.get(rt);
-                let ports: Vec<Value> = msg.1.iter().map(|r| r.get(rt)).collect();
-                deliver_message_ports(cx, rt, p, d, "", Value::NULL, &ports)
-            }),
-        );
+        queue_task(cx, delivery(rt.root(port), msg.0, msg.1));
     }
     Ok(())
 }
@@ -739,10 +867,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let args = array(rt, &[])?;
             let args = rt.root(args);
             let now = cx.now();
-            let mut p = cx.page.borrow_mut();
-            p.ev.next_timer = p.ev.next_timer.wrapping_add(1).max(1);
-            let id = p.ev.next_timer;
-            p.ev.timers.insert(id, Timer { due: now + ms, interval: None, nesting: 0, cb, args });
+            cx.page.borrow_mut().ev.add_timer(now, now + ms, None, 0, cb, args);
             Ok(s)
         })
         .static_method("any", 1, |cx, rt, call| {
