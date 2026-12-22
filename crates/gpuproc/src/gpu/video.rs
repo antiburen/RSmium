@@ -731,6 +731,46 @@ mod tests {
         assert_eq!(v.streams[&3].budget, MAX_VIDEO_BYTES - G - G / 4);
     }
 
+    /// Cada paquete y cada vaciado recalculan el presupuesto del flujo antes de nada (aunque luego
+    /// se descarten por ser de otra generacion): otro flujo que crecio le deja menos.
+    #[test]
+    fn packets_and_drains_rebudget_their_stream() {
+        const G: u64 = 1 << 30;
+        let Ok(dev) = Device::create(rsm_sys::gpu::Driver::Warp, false) else {
+            println!("OMITIDA: sin WARP");
+            return;
+        };
+        let stream = |owner: u32, bytes: u64| {
+            let mut own = Own::new(Parser::Vp9(vp9::Decoder::new()), 0);
+            own.bytes = bytes;
+            Stream {
+                dec: Decoder::Own(Box::new(own)),
+                owner,
+                budget: 0,
+                mf_bytes: 0,
+                generation: 0,
+                next: 1,
+                frames: VecDeque::new(),
+                free: Vec::new(),
+                shown: None,
+            }
+        };
+        let mut v = Videos::default();
+        v.streams.insert(1, stream(10, G));
+        v.streams.insert(2, stream(10, 0));
+        v.streams.get_mut(&2).unwrap().budget = MAX_VIDEO_BYTES;
+        let stale = 7;
+        let packet = ToGpu::VideoPacket { stream: 2, generation: stale, time: 0, duration: 1, key: true, data: rsm_protocol::Bytes(vec![0]) };
+        assert!(v.handle(&dev, packet).is_empty());
+        assert_eq!(v.streams[&2].budget, MAX_OWNER_BYTES - G, "tras un paquete");
+        // El otro crece: el vaciado lo vuelve a contar.
+        if let Decoder::Own(h) = &mut v.streams.get_mut(&1).unwrap().dec {
+            h.bytes = G + G / 4;
+        }
+        assert!(v.handle(&dev, ToGpu::VideoDrain { stream: 2, generation: stale }).is_empty());
+        assert_eq!(v.streams[&2].budget, MAX_OWNER_BYTES - G - G / 4, "tras un vaciado");
+    }
+
     /// Tras una rafaga, un decodificador nuevo cada `RECONFIG_EVERY` paquetes.
     #[test]
     fn reconfigurations_are_rate_limited() {

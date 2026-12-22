@@ -495,8 +495,10 @@ fn disposable_h264(data: &[u8], length: usize) -> bool {
 /// Muestra por la que empezar tras saltar a `at`: el ultimo fotograma clave que no pasa de
 /// `at` (o la ultima muestra, en audio); si no lo hay, una que empiece poco despues. `None`:
 /// aun no hay datos alli.
-/// Primera muestra que entregar tras resolver un salto a `at` en `i`: en Opus, la de 80 ms antes
-/// si el tramo llega seguido hasta alli (si no, desde `i`).
+/// Primera muestra que entregar tras resolver un salto a `at` en `i`: en Opus, la que contiene el
+/// punto 80 ms antes, sin pasar del principio de lo guardado ni de un cambio de configuracion.
+/// Los huecos que hay por medio no cortan: dentro de 80 ms no cabe uno mayor que [`SNAP`], y
+/// `resolve` ya decidio que el tramo llega seguido hasta `at`.
 fn preroll(t: &Track, i: usize, at: i64) -> usize {
     let opus = t.frames.get(i).and_then(|f| t.config(f.config)).is_some_and(|c| c.cfg.codec == rsm_protocol::MSE_CODEC_OPUS);
     if !opus {
@@ -505,7 +507,7 @@ fn preroll(t: &Track, i: usize, at: i64) -> usize {
     let mut j = i;
     while j > 0 {
         let (prev, cur) = (&t.frames[j - 1], &t.frames[j]);
-        if prev.pts + prev.duration.max(0) + SNAP < cur.pts || prev.pts + prev.duration.max(0) <= at - OPUS_PREROLL || prev.config != cur.config {
+        if prev.pts + prev.duration.max(0) <= at - OPUS_PREROLL || prev.config != cur.config {
             break;
         }
         j -= 1;
@@ -714,8 +716,10 @@ mod tests {
             let mut g = lock(&store.st);
             let t = g.tracks.iter_mut().find(|t| t.id == 1).unwrap();
             let mut out = Vec::new();
-            while let Some(Demuxed::Packet(p)) = next(t, false).unwrap() {
-                out.push((p.time / MS20, p.discard));
+            while let Some(d) = next(t, false).unwrap() {
+                if let Demuxed::Packet(p) = d {
+                    out.push((p.time / MS20, p.discard));
+                }
             }
             out
         };
@@ -729,10 +733,26 @@ mod tests {
         assert_eq!(first(&store).first(), Some(&(0, 0)), "no antes del principio");
         store.seek(1_000_000);
         assert_eq!(first(&store).last(), Some(&(9, 50_000)), "el relleno del final llega al decodificador");
-        // Un hueco corta la vuelta atras.
+        // Lo de antes de un hueco mayor que el margen no cuenta.
         add(&store, 40..50);
         store.seek(40 * MS20 + 300_000);
         assert_eq!(first(&store).first(), Some(&(40, 0)));
+        // Un hueco pequeno dentro del margen se cruza: a 250 ms (en la 12), desde 170 ms (la 8).
+        let store = Store::default();
+        store.apply(MseOp::Tracks { tracks: vec![audio(rsm_protocol::MSE_CODEC_OPUS)] }).unwrap();
+        add(&store, 0..10);
+        add(&store, 11..20);
+        store.seek(2_500_000);
+        assert_eq!(first(&store).first(), Some(&(8, 0)), "cruza el hueco de 20 ms");
+        // Un cambio de configuracion corta: a 130 ms (la 6, de la segunda), desde la 5.
+        let store = Store::default();
+        store.apply(MseOp::Tracks { tracks: vec![audio(rsm_protocol::MSE_CODEC_OPUS)] }).unwrap();
+        add(&store, 0..5);
+        let mono = MseTrack { b: 1, ..audio(rsm_protocol::MSE_CODEC_OPUS) };
+        store.apply(MseOp::Tracks { tracks: vec![mono] }).unwrap();
+        add(&store, 5..10);
+        store.seek(1_300_000);
+        assert_eq!(first(&store).first(), Some(&(5, 0)), "no cruza el cambio de configuracion");
         let store = Store::default();
         store.apply(MseOp::Tracks { tracks: vec![audio(rsm_protocol::MSE_CODEC_AAC)] }).unwrap();
         add(&store, 0..10);

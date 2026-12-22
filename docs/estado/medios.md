@@ -172,8 +172,8 @@ VP9 en Media Source Extensions:
   (lo descartado no cuenta; YouTube pone sus paquetes de 20 ms a 0, 21, 41... ms); el `DiscardPadding` de un
   `BlockGroup` recorta el final de su paquete (redondeado a la muestra más cercana; uno negativo se ignora). Tras un
   salto, el proceso de medios entrega el Opus desde 80 ms antes (el `SeekPreRoll` de WebM, como
-  `SourceBufferStream::Seek` de Chrome: no antes del principio del tramo, sin cruzar un hueco ni un cambio de
-  configuración) y el reproductor descarta lo anterior al punto pedido. No responde a la GPU: `isTypeSupported` de solo
+  `SourceBufferStream::Seek` de Chrome: no antes del principio de lo guardado ni de un cambio de configuración; los
+  huecos pequeños se cruzan, y uno mayor que medio segundo no cabe en 80 ms) y el reproductor descarta lo anterior al punto pedido. No responde a la GPU: `isTypeSupported` de solo
   Opus no espera al proceso de GPU. El analizador de paquetes no sale nunca del paquete: el tamaño de la última trama de
   un flujo autodelimitado (multiflujo) descuenta los bytes de su propio tamaño, como libopus, y cada trama se comprueba
   contra el final.

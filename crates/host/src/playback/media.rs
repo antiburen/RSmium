@@ -57,6 +57,40 @@ fn busy_on_gpu(players: impl Iterator<Item = (u32, u32, bool)>, host: u32, key: 
     players.filter(|&(h, k, active)| h == host && k != key && active).count()
 }
 
+/// Lo que decodifica por hardware un proceso de GPU.
+#[derive(Clone, Copy)]
+struct Decodes {
+    h264: bool,
+    hevc: bool,
+    vp9: bool,
+}
+
+/// El proceso de GPU en el que abrir un video del perfil `incognito` (siempre el de su perfil, o
+/// ninguno), y si solo se puede decodificar alli. HEVC no tiene otra via, ni VP9 por encima de lo
+/// que se decodifica por software: se decodifican aunque ahora mismo no se componga por GPU.
+fn choose_gpu<G: Clone>(
+    gpus: &[Option<G>; 2],
+    compositing: [bool; 2],
+    incognito: bool,
+    codec: u8,
+    width: u32,
+    height: u32,
+    caps: impl Fn(&G) -> Decodes,
+) -> Option<(G, bool)> {
+    let hevc = codec == rsm_protocol::gpu::VIDEO_CODEC_HEVC;
+    let vp9 = codec == rsm_protocol::gpu::VIDEO_CODEC_VP9;
+    let only = hevc || (vp9 && !rsm_media::vp9::software_ok(width, height));
+    let composes = compositing[usize::from(incognito)];
+    let g = gpus[usize::from(incognito)].as_ref()?;
+    let c = caps(g);
+    let ok = match (hevc, vp9) {
+        (true, _) => c.hevc,
+        (_, true) => c.vp9 && (only || composes),
+        _ => composes && c.h264,
+    };
+    ok.then(|| (g.clone(), only))
+}
+
 /// Si un renderer con `busy` videos en la GPU puede abrir otro alli.
 fn renderer_has_room(busy: usize) -> bool {
     busy < MAX_GPU_VIDEOS_PER_RENDERER
@@ -611,16 +645,10 @@ impl Inner {
                 let _ = proc.chan.send(m.encode());
             }
         };
-        // HEVC no tiene otra via, ni VP9 por encima de lo que se decodifica por software: se
-        // decodifican aunque ahora mismo no se componga por GPU.
-        let hevc = codec == rsm_protocol::gpu::VIDEO_CODEC_HEVC;
-        let vp9 = codec == rsm_protocol::gpu::VIDEO_CODEC_VP9;
-        let only = hevc || (vp9 && !rsm_media::vp9::software_ok(width, height));
-        let Some(gpu) = self.gpu(p.incognito).filter(|g| match (hevc, vp9) {
-            (true, _) => g.dxva_hevc(),
-            (_, true) => g.dxva_vp9(false).is_some() && (only || self.compositing(p.incognito)),
-            _ => self.compositing(p.incognito) && g.dxva_h264(),
-        }) else {
+        let gpus = lock(&self.gpu).clone();
+        let compositing = [self.compositing(false), self.compositing(true)];
+        let caps = |g: &GpuHost| Decodes { h264: g.dxva_h264(), hevc: g.dxva_hevc(), vp9: g.dxva_vp9(false).is_some() };
+        let Some((gpu, only)) = choose_gpu(&gpus, compositing, p.incognito, codec, width, height, caps) else {
             return tell(p, ToMedia::GpuOpened { player: p.key, ok: false });
         };
         // El sitio se reserva con la cuenta, bajo el mismo cerrojo: dos aperturas a la vez del
@@ -1269,6 +1297,35 @@ impl Drop for MediaHub {
 
 #[cfg(test)]
 mod tests {
+
+    /// Un video de incognito se abre en el proceso de GPU de incognito y uno normal en el normal,
+    /// nunca en el del otro perfil aunque el suyo no este; cada uno con si compone su perfil.
+    #[test]
+    fn videos_open_on_their_own_profiles_gpu() {
+        use rsm_protocol::gpu::{VIDEO_CODEC_H264, VIDEO_CODEC_HEVC, VIDEO_CODEC_VP9};
+        let all = |_: &&str| Decodes { h264: true, hevc: true, vp9: true };
+        let both = [Some("normal"), Some("incognito")];
+        for codec in [VIDEO_CODEC_H264, VIDEO_CODEC_HEVC, VIDEO_CODEC_VP9] {
+            assert_eq!(choose_gpu(&both, [true; 2], false, codec, 640, 360, all).map(|g| g.0), Some("normal"));
+            assert_eq!(choose_gpu(&both, [true; 2], true, codec, 640, 360, all).map(|g| g.0), Some("incognito"));
+            assert_eq!(choose_gpu(&[Some("normal"), None], [true; 2], true, codec, 640, 360, all), None, "sin el suyo, en ninguno");
+            assert_eq!(choose_gpu(&[None, Some("incognito")], [true; 2], false, codec, 640, 360, all), None);
+        }
+        // Componer es de cada perfil: H.264 y el VP9 que cabe por software solo si compone el suyo.
+        assert!(choose_gpu(&both, [false, true], true, VIDEO_CODEC_H264, 640, 360, all).is_some());
+        assert!(choose_gpu(&both, [true, false], true, VIDEO_CODEC_H264, 640, 360, all).is_none());
+        assert!(choose_gpu(&both, [true, false], true, VIDEO_CODEC_VP9, 640, 360, all).is_none());
+        // HEVC y el VP9 4K, solo en la GPU: aunque no componga.
+        assert_eq!(choose_gpu(&both, [false; 2], true, VIDEO_CODEC_HEVC, 640, 360, all), Some(("incognito", true)));
+        assert_eq!(choose_gpu(&both, [false; 2], false, VIDEO_CODEC_VP9, 3840, 2160, all), Some(("normal", true)));
+        assert_eq!(choose_gpu(&both, [true; 2], false, VIDEO_CODEC_VP9, 640, 360, all), Some(("normal", false)));
+        // Lo que no decodifica el suyo no se abre.
+        let none = |_: &&str| Decodes { h264: false, hevc: false, vp9: false };
+        for codec in [VIDEO_CODEC_H264, VIDEO_CODEC_HEVC, VIDEO_CODEC_VP9] {
+            assert!(choose_gpu(&both, [true; 2], true, codec, 3840, 2160, none).is_none());
+        }
+    }
+
     use super::*;
 
     /// Lo que se anuncia depende solo de la GPU (no hay perfil que lo cambie) y lleva la marca
