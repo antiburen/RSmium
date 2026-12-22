@@ -35,41 +35,52 @@ struct Client {
     video_pending: bool,
 }
 
-/// Por renderer, el contexto de su ultimo mensaje de WebGL y, si no cupo en la cola hacia el, su
-/// respuesta. El renderer manda una peticion a la vez y la espera sin plazo de reloj: esa
-/// respuesta no se puede perder, y se reenvia en cada `poll` hasta que quepa o el renderer ya no
-/// este. Como mucho una por renderer: preguntar de nuevo deja de esperar lo anterior, y las de
-/// otros contextos (avisos de contexto perdido) no las espera nadie.
+/// Por renderer, su ultima peticion de WebGL sin contestar (pagina y contexto) y, si la respuesta
+/// no cupo en la cola hacia el, esa respuesta. El renderer manda una peticion a la vez y la espera
+/// sin plazo de reloj: la respuesta no se puede perder, y se reenvia en cada `poll` hasta que quepa
+/// o el renderer ya no este. Como mucho una por renderer.
+///
+/// El renderer reparte las respuestas por numero de contexto, y el de las lecturas de video es el
+/// mismo en todas sus paginas (`VIDEO_PIXELS_CTX`): por el solo sale la respuesta de esa peticion,
+/// de la pagina que la hizo y una vez. Una de mas la tomaria quien pregunte despues, y la buena de
+/// este, ya de sobra, el siguiente, quiza de otro origen. Los demas contextos son de una sola
+/// pagina.
 #[derive(Default)]
-struct GlWaits(HashMap<u32, (u32, Option<ToRenderer>)>);
+struct GlWaits(HashMap<u32, GlWait>);
+
+#[derive(Debug, PartialEq)]
+struct GlWait {
+    page: PageId,
+    ctx: u32,
+    kept: Option<ToRenderer>,
+}
 
 impl GlWaits {
-    fn asked(&mut self, host: u32, ctx: u32) {
-        self.0.insert(host, (ctx, None));
+    fn asked(&mut self, host: u32, page: PageId, ctx: u32) {
+        self.0.insert(host, GlWait { page, ctx, kept: None });
     }
 
-    /// Envia `msg`, una respuesta para `ctx`, sin bloquear.
-    fn send(&mut self, host: u32, ctx: u32, msg: ToRenderer, chan: &AsyncChannel) {
+    /// Envia `msg`, una respuesta para `ctx` de `page`, sin bloquear. Por el contexto de video se
+    /// descarta si no es la que se espera.
+    fn send(&mut self, host: u32, page: PageId, ctx: u32, msg: ToRenderer, chan: &AsyncChannel) {
+        let awaited = self.0.get_mut(&host).filter(|w| w.page == page && w.ctx == ctx && w.kept.is_none());
+        if awaited.is_none() && ctx == VIDEO_PIXELS_CTX {
+            return;
+        }
         let full = matches!(chan.send(msg.encode()), Err(IpcError::QueueFull));
-        if let Some((awaited, kept)) = self.0.get_mut(&host)
-            && *awaited == ctx
-        {
-            if full {
-                kept.get_or_insert(msg);
-            } else {
-                *kept = None;
-            }
+        let Some(w) = awaited else { return };
+        if full {
+            w.kept = Some(msg);
+        } else {
+            self.0.remove(&host);
         }
     }
 
     /// Reenvia lo guardado y olvida a los renderers que ya no estan (`chan` no los conoce).
     fn resend<'a>(&mut self, chan: impl Fn(u32) -> Option<&'a AsyncChannel>) {
-        self.0.retain(|&host, (_, kept)| {
+        self.0.retain(|&host, w| {
             let Some(chan) = chan(host) else { return false };
-            if kept.as_ref().is_some_and(|m| !matches!(chan.send(m.encode()), Err(IpcError::QueueFull))) {
-                *kept = None;
-            }
-            true
+            w.kept.as_ref().is_none_or(|m| matches!(chan.send(m.encode()), Err(IpcError::QueueFull)))
         });
     }
 }
@@ -130,26 +141,26 @@ pub(crate) fn unavailable(ctx: u32) -> Vec<u8> {
 }
 
 impl Processes {
-    /// El renderer `host` mando un mensaje de WebGL por `ctx` y espera su respuesta.
-    pub(crate) fn gl_asked(&mut self, host: u32, ctx: u32) {
-        self.gl.waits.asked(host, ctx);
+    /// El renderer `host` mando un mensaje de WebGL de `page` por `ctx` y espera su respuesta.
+    pub(crate) fn gl_asked(&mut self, host: u32, page: PageId, ctx: u32) {
+        self.gl.waits.asked(host, page, ctx);
     }
 
     /// Toda respuesta de WebGL sale por aqui: la que se espera no se pierde con la cola llena.
-    fn gl_reply(&mut self, host: u32, ctx: u32, data: Vec<u8>) {
+    fn gl_reply(&mut self, host: u32, page: PageId, ctx: u32, data: Vec<u8>) {
         let Some(h) = self.hosts.get(&host) else { return };
-        self.gl.waits.send(host, ctx, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(data) }, &h.chan);
+        self.gl.waits.send(host, page, ctx, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(data) }, &h.chan);
     }
 
     /// Contesta que no hay a un mensaje de WebGL que no llegara a ningun sitio (la pagina o su
     /// documento ya no estan): el renderer espera la respuesta.
-    pub(crate) fn gl_unanswerable(&mut self, host: u32, ctx: u32) {
-        self.gl_reply(host, ctx, unavailable(ctx));
+    pub(crate) fn gl_unanswerable(&mut self, host: u32, page: PageId, ctx: u32) {
+        self.gl_reply(host, page, ctx, unavailable(ctx));
     }
 
     pub(crate) fn on_gl(&mut self, host: u32, page: PageId, ctx: u32, data: Vec<u8>, out: &mut Vec<PageEvent>) {
         if !self.pages.contains_key(&page) {
-            return self.gl_unanswerable(host, ctx);
+            return self.gl_unanswerable(host, page, ctx);
         }
         // Las variantes resueltas (`*At`) solo las crea el navegador: si llegan del renderer, miente.
         if matches!(data.first(), Some(7 | 8)) {
@@ -159,7 +170,7 @@ impl Processes {
         if (ctx == VIDEO_PIXELS_CTX) != (data.first() == Some(&6)) {
             return self.violation(host, "WebGL: lectura de video fuera de su contexto".into(), out);
         }
-        let Some(p) = self.pages.get(&page) else { return self.gl_unanswerable(host, ctx) };
+        let Some(p) = self.pages.get(&page) else { return self.gl_unanswerable(host, page, ctx) };
         let incognito = p.net.incognito;
         let gpu = if incognito { self.gpu_incognito.clone() } else { self.gpu.clone() };
         if ctx == 0 {
@@ -167,14 +178,14 @@ impl Processes {
                 gpu.ensure_started();
             }
             let ok = gpu.webgl_available();
-            self.gl_reply(host, 0, vec![ok as u8]);
+            self.gl_reply(host, page, 0, vec![ok as u8]);
             return;
         }
         self.sweep_gl();
         let key = (host, page, ctx);
         if self.gl.lost.contains(&key) {
             if !matches!(Request::decode(&data), Ok(Request::Reset)) {
-                self.gl_reply(host, ctx, Reply::Lost.encode());
+                self.gl_reply(host, page, ctx, Reply::Lost.encode());
                 return;
             }
             self.gl.lost.remove(&key);
@@ -182,7 +193,7 @@ impl Processes {
         // Proceso de GPU arrancando (incognito, o relanzandose): el mensaje espera.
         if gpu.webgl_available() && !gpu.running() {
             if self.gl.waiting_full(host) {
-                self.gl_reply(host, ctx, Reply::Lost.encode());
+                self.gl_reply(host, page, ctx, Reply::Lost.encode());
                 return;
             }
             // Sin sondeo previo el de incognito puede no estar lanzado. Se lanza aqui: para
@@ -212,7 +223,7 @@ impl Processes {
             match resolved {
                 Some(r) if !r.from_renderer() => data = r.encode(),
                 _ => {
-                    self.gl_reply(host, ctx, Reply::NoPixels.encode());
+                    self.gl_reply(host, page, ctx, Reply::NoPixels.encode());
                     return;
                 }
             }
@@ -228,7 +239,7 @@ impl Processes {
             self.gl.by_client.remove(&key);
             self.gl.by_gid.remove(&gid);
             if !matches!(Request::decode(&data), Ok(Request::Reset)) {
-                self.gl_reply(host, ctx, Reply::Lost.encode());
+                self.gl_reply(host, page, ctx, Reply::Lost.encode());
                 return;
             }
         }
@@ -237,7 +248,7 @@ impl Processes {
             None => {
                 let open = self.gl.by_gid.values().filter(|c| c.page == page && c.host == host).count();
                 if open >= MAX_GL_PER_PAGE {
-                    self.gl_reply(host, ctx, Reply::Lost.encode());
+                    self.gl_reply(host, page, ctx, Reply::Lost.encode());
                     return;
                 }
                 self.gl.next = self.gl.next.wrapping_add(1).max(1);
@@ -261,7 +272,7 @@ impl Processes {
         if !gpu.gl_send(gid, data, sink) {
             self.gl.by_client.remove(&key);
             self.gl.by_gid.remove(&gid);
-            self.gl_reply(host, ctx, Reply::Lost.encode());
+            self.gl_reply(host, page, ctx, Reply::Lost.encode());
         } else if snapshot {
             out.push(PageEvent::GlFrame { page });
         }
@@ -310,13 +321,13 @@ impl Processes {
             // El proceso de GPU contesto basura: el contexto se da por perdido.
             Err(_) => {
                 self.close_gl(gid);
-                self.gl_reply(host, ctx, Reply::Lost.encode());
+                self.gl_reply(host, page, ctx, Reply::Lost.encode());
                 return;
             }
         }
         // Tambien si la pagina ya no existe: su renderer (si sigue vivo) espera esta respuesta
         // con el hilo principal parado, y sin ella esperaria a su plazo.
-        self.gl_reply(host, ctx, data);
+        self.gl_reply(host, page, ctx, data);
     }
 
     fn close_gl(&mut self, gid: u32) {
@@ -339,7 +350,7 @@ impl Processes {
         let list = std::mem::take(&mut self.gl.waiting);
         for (host, page, ctx, data) in list {
             let Some(p) = self.pages.get(&page).filter(|p| p.host == host) else {
-                self.gl_unanswerable(host, ctx);
+                self.gl_unanswerable(host, page, ctx);
                 continue;
             };
             let gpu = if p.net.incognito { self.gpu_incognito.clone() } else { self.gpu.clone() };
@@ -349,7 +360,7 @@ impl Processes {
                 // Mientras arranca (o se relanza) se espera lo que tarde, sin plazo propio: con el
                 // equipo cargado puede llevar decenas de segundos, y un arranque atascado ya lo da
                 // por caido `GpuHost`. En reposo es que se cerro (la ultima ventana de incognito).
-                self.gl_reply(host, ctx, Reply::Lost.encode());
+                self.gl_reply(host, page, ctx, Reply::Lost.encode());
             } else {
                 // Arrancando o relanzandose; si no hubiera lanzamiento en curso, se lanza.
                 gpu.ensure_started();
@@ -364,13 +375,13 @@ impl Processes {
     pub(crate) fn retire_gl(&mut self, page: PageId) {
         for (g, host, ctx) in self.gl.of_page(page) {
             self.close_gl(g);
-            self.gl_unanswerable(host, ctx);
+            self.gl_unanswerable(host, page, ctx);
         }
         self.gl.lost.retain(|k| k.1 != page);
         let waiting = std::mem::take(&mut self.gl.waiting);
         for w in waiting {
             if w.1 == page {
-                self.gl_unanswerable(w.0, w.2);
+                self.gl_unanswerable(w.0, page, w.2);
             } else {
                 self.gl.waiting.push(w);
             }
@@ -380,11 +391,16 @@ impl Processes {
     /// Cierra los contextos de paginas que ya no existen o cambiaron de renderer. Su renderer
     /// recibe contexto perdido: podia estar esperando una respuesta que ya no llegara.
     pub(crate) fn sweep_gl(&mut self) {
-        let dead: Vec<(u32, u32, u32)> =
-            self.gl.by_gid.iter().filter(|(_, c)| !self.pages.get(&c.page).is_some_and(|p| p.host == c.host)).map(|(g, c)| (*g, c.host, c.ctx)).collect();
-        for (g, host, ctx) in dead {
+        let dead: Vec<(u32, u32, PageId, u32)> = self
+            .gl
+            .by_gid
+            .iter()
+            .filter(|(_, c)| !self.pages.get(&c.page).is_some_and(|p| p.host == c.host))
+            .map(|(g, c)| (*g, c.host, c.page, c.ctx))
+            .collect();
+        for (g, host, page, ctx) in dead {
             self.close_gl(g);
-            self.gl_unanswerable(host, ctx);
+            self.gl_unanswerable(host, page, ctx);
         }
         let pages = &self.pages;
         self.gl.lost.retain(|(host, page, _)| pages.get(page).is_some_and(|p| p.host == *host));
@@ -485,25 +501,64 @@ mod tests {
         chan.send(vec![0; BLOCKER]).unwrap();
         let reply = |ctx| ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) };
         let mut w = GlWaits::default();
-        w.asked(1, 7);
-        w.send(1, 7, reply(7), &chan);
+        let wait = |ctx, kept| GlWait { page: 1, ctx, kept };
+        w.asked(1, 1, 7);
+        w.send(1, 1, 7, reply(7), &chan);
         // Un aviso para otro contexto no ocupa su sitio.
-        w.send(1, 8, reply(8), &chan);
+        w.send(1, 1, 8, reply(8), &chan);
         w.resend(|_| Some(&chan));
-        assert_eq!(w.0[&1], (7, Some(reply(7))), "guardada mientras no quepa");
+        assert_eq!(w.0[&1], wait(7, Some(reply(7))), "guardada mientras no quepa");
 
         assert_eq!(theirs.recv().unwrap().len(), BLOCKER);
         while chan.queued_bytes() > 0 {
             std::thread::yield_now();
         }
         w.resend(|_| Some(&chan));
-        assert_eq!(w.0[&1], (7, None));
+        assert!(w.0.is_empty(), "contestada");
         assert_eq!(theirs.recv().unwrap(), reply(7).encode());
 
         // Preguntar de nuevo deja de esperar lo anterior, y un renderer que ya no esta se olvida.
-        w.asked(1, 9);
-        assert_eq!(w.0[&1], (9, None));
+        w.asked(1, 1, 9);
+        assert_eq!(w.0[&1], wait(9, None));
         w.resend(|_| None);
         assert!(w.0.is_empty());
+    }
+
+    /// El contexto de las lecturas de video es el mismo en todas las paginas del renderer: la
+    /// respuesta de una pagina no le llega a quien pregunta desde otra, ni sale una de mas.
+    #[test]
+    fn a_video_read_answer_only_reaches_the_page_that_asked() {
+        const VIDEO: u32 = VIDEO_PIXELS_CTX;
+        let (ours, theirs) = Channel::pair_with(Limits::default()).unwrap();
+        let chan = ours.spawn(|_| {}).unwrap();
+        let reply = |data: u8| ToRenderer::Gl { ctx: VIDEO, data: rsm_protocol::Bytes(vec![data]) };
+        let (a, b, c) = (1, 2, 3);
+        let mut w = GlWaits::default();
+
+        // Espera B: lo de A no sale ni queda guardado.
+        w.asked(1, b, VIDEO);
+        w.send(1, a, VIDEO, reply(a as u8), &chan);
+        assert_eq!(w.0[&1], GlWait { page: b, ctx: VIDEO, kept: None });
+        assert_eq!(chan.queued_bytes(), 0);
+
+        // A pregunta y se cierra esperando: su renderer recibe la respuesta igual.
+        w.asked(1, a, VIDEO);
+        w.send(1, a, VIDEO, reply(10), &chan);
+        // Contestada: otro aviso para A (al cerrarla o al barrerla) no sale.
+        w.send(1, a, VIDEO, reply(11), &chan);
+        // Pregunta B; el barrido da A por perdida antes de que llegue el fotograma de B.
+        w.asked(1, b, VIDEO);
+        w.send(1, a, VIDEO, reply(12), &chan);
+        w.send(1, b, VIDEO, reply(20), &chan);
+        w.send(1, b, VIDEO, reply(21), &chan);
+        // Pregunta C: nada anterior es suyo.
+        w.asked(1, c, VIDEO);
+        w.send(1, b, VIDEO, reply(22), &chan);
+        w.send(1, c, VIDEO, reply(30), &chan);
+        assert!(w.0.is_empty());
+
+        for data in [10, 20, 30] {
+            assert_eq!(theirs.recv().unwrap(), reply(data).encode());
+        }
     }
 }

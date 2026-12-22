@@ -145,11 +145,19 @@ impl GlLink {
             if let Some(v) = g.remove(&ctx) {
                 return Some(v);
             }
-            if self.closed.load(Ordering::Acquire) || self.abandoned(page, doc) {
+            if self.closed.load(Ordering::Acquire) || self.stops_waiting(page, doc, ctx) {
                 return None;
             }
             g = self.cv.wait(g).unwrap_or_else(|p| p.into_inner());
         }
+    }
+
+    /// Una peticion ya enviada se deja de esperar si nadie va a usar la respuesta, salvo una
+    /// lectura de video: su contexto es el mismo en todas las paginas, y la respuesta que quedara
+    /// en camino la tomaria la siguiente lectura, quiza de otra pagina. El navegador la contesta
+    /// siempre, con el fotograma o con contexto perdido.
+    fn stops_waiting(&self, page: PageId, doc: DocumentId, ctx: u32) -> bool {
+        ctx != VIDEO_CTX && self.abandoned(page, doc)
     }
 
     /// La pagina se cerro o carga otro documento: nadie va a usar la respuesta.
@@ -350,5 +358,20 @@ mod tests {
         let rx = ask_in_thread(&link, &browser, 1, 13, 14);
         link.deliver(14, vec![7]);
         assert_eq!(rx.recv_timeout(CAP), Ok(Some(vec![7])));
+    }
+
+    /// Una lectura de video ya enviada espera su respuesta aunque la pagina se cierre: el contexto
+    /// es el mismo en todas, y si la dejara en camino la tomaria la lectura de otra pagina.
+    #[test]
+    fn a_video_read_takes_its_own_answer_even_if_the_page_closes() {
+        let (ours, browser) = Channel::pair().unwrap();
+        let link = Arc::new(GlLink::new(Arc::new(ours)));
+        let rx = ask_in_thread(&link, &browser, 1, 5, VIDEO_CTX);
+        link.page_message(&ToRenderer::ClosePage { page: 1 });
+        assert!(!link.stops_waiting(1, 5, VIDEO_CTX) && link.stops_waiting(1, 5, 7));
+        link.deliver(VIDEO_CTX, vec![4]);
+        assert_eq!(rx.recv_timeout(CAP), Ok(Some(vec![4])));
+        // Lo siguiente de esa pagina ni se envia.
+        assert_eq!(link.ask(1, 5, VIDEO_CTX, Vec::new()), None);
     }
 }

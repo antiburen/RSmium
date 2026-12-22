@@ -1659,8 +1659,8 @@ impl Processes {
     /// Mensajes de pagina: la pagina debe ser de este renderer y el documento el actual.
     fn on_page_message(&mut self, host_id: u32, m: ToBrowser, out: &mut Vec<PageEvent>) {
         use ToBrowser as B;
-        if let B::Gl { ctx, .. } = &m {
-            self.gl_asked(host_id, *ctx);
+        if let B::Gl { page, ctx, .. } = &m {
+            self.gl_asked(host_id, *page, *ctx);
         }
         let (page, doc) = match &m {
             B::FrameReady { page, .. }
@@ -1726,7 +1726,7 @@ impl Processes {
                 self.violation(host_id, format!("pagina {page} ajena"), out);
             } else if let B::Gl { ctx, .. } = &m {
                 // WebGL espera la respuesta: de una pagina cerrada, que no hay.
-                self.gl_unanswerable(host_id, *ctx);
+                self.gl_unanswerable(host_id, page, *ctx);
             } else if let Some(d) = doc {
                 // Lo que su documento retirado aun puede enviar (oyentes de salida al cerrarla).
                 if matches!(m, B::Fetch { keepalive: true, .. }) {
@@ -1750,7 +1750,7 @@ impl Processes {
                     return self.retired_keepalive(host_id, page, d, m);
                 }
                 if let B::Gl { ctx, .. } = &m {
-                    return self.gl_unanswerable(host_id, *ctx);
+                    return self.gl_unanswerable(host_id, page, *ctx);
                 }
                 if let Some(p) = self.pages.get_mut(&page) {
                     storage_access::retired_write(p, host_id, d, &m);
