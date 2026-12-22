@@ -21,7 +21,7 @@ Executor:: fn with_budget(dev: Device, budget: std::sync::Arc<Budget>) -> std::i
 Executor:: fn with_device(dev: Device) -> std::io::Result<Executor>
 Server:: fn handle(&mut self, msg: &[u8]) -> Vec<u8>
 Server:: fn handle_with_video(&mut self, msg: &[u8], draw: &mut VideoDraw<'_>) -> Vec<u8>
-Server:: fn layer(&self) -> Option<&rsm_sys::gpu::gl::Texture>
+Server:: fn layer(&self) -> Option<(&rsm_sys::gpu::gl::Texture, rsm_sys::gpu::GlAlpha)>
 Server:: fn new(driver: Driver) -> Server
 Server:: fn rejected(&self) -> bool
 Server:: fn shared(dev: &rsm_sys::gpu::Device, budget: std::sync::Arc<crate::Budget>) -> Server

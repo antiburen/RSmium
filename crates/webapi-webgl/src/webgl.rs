@@ -142,8 +142,13 @@ pub(crate) struct GlCtx {
     layered: Option<(u32, u32)>,
     /// Con capa, `shown` no es aun la ultima imagen presentada.
     shown_stale: bool,
-    /// El anfitrion no pudo poner la capa (dentro de un giro...): este lienzo ya no la intenta.
+    /// Este lienzo no va como capa: el proceso de GPU no pudo presentarla, o el anfitrion no
+    /// pudo ponerla (dentro de un giro, sin un color liso debajo de uno con alfa...).
     no_layer: bool,
+    /// Tras un rechazo del anfitrion, la tarea (`x2.tasks`) en que se vuelve a intentar (la
+    /// pagina puede haber cambiado) y lo que se espera al siguiente rechazo.
+    layer_retry: Option<u64>,
+    layer_backoff: u64,
     /// `OffscreenCanvas` del contexto (si no es de un `<canvas>`).
     offscreen: Option<Rooted>,
 }
@@ -276,6 +281,8 @@ pub fn get_context(cx: &Cx, rt: &mut Runtime, n: Option<NodeId>, el: Value, exis
         layered: None,
         shown_stale: false,
         no_layer: false,
+        layer_retry: None,
+        layer_backoff: LAYER_BACKOFF.0,
         offscreen,
     };
     if g.call(Cmd::Init { attrs, width: w, height: h }).is_err() {
@@ -401,9 +408,12 @@ pub fn flush(cx: &Cx, rt: &mut Runtime) {
         let out = with(cx, d, |g| {
             g.x2.tasks += 1;
             g.send();
-            // Un `<canvas>` opaco puede ir como capa: basta presentar, sin leer la imagen. Si no
-            // se puede presentar asi, este lienzo sigue por la ruta de siempre.
-            let ctx = g.backend.as_ref().and_then(|b| b.layer()).filter(|_| layers && g.canvas.is_some() && !g.attrs.alpha && !g.no_layer && !g.lost);
+            if g.layer_retry.is_some_and(|t| g.x2.tasks >= t) {
+                (g.layer_retry, g.no_layer) = (None, false);
+            }
+            // Un `<canvas>` puede ir como capa: basta presentar, sin leer la imagen. Si no se
+            // puede presentar asi, este lienzo sigue por la ruta de siempre.
+            let ctx = g.backend.as_ref().and_then(|b| b.layer()).filter(|_| layers && g.canvas.is_some() && !g.no_layer && !g.lost);
             let mut layer = None;
             if let Some(ctx) = ctx
                 && g.dirty
@@ -414,7 +424,7 @@ pub fn flush(cx: &Cx, rt: &mut Runtime) {
                     g.shown_stale = true;
                     if g.layered != Some((g.width, g.height)) {
                         g.layered = Some((g.width, g.height));
-                        layer = Some(Some(CanvasLayer { ctx, width: g.width, height: g.height }));
+                        layer = Some(Some(CanvasLayer { ctx, width: g.width, height: g.height, opaque: !g.attrs.alpha }));
                     }
                 } else {
                     g.no_layer = true;
@@ -460,16 +470,23 @@ pub fn flush(cx: &Cx, rt: &mut Runtime) {
     }
 }
 
-/// El anfitrion no pudo poner la capa de estos `<canvas>` (`Host::canvas_layer`): dejan de
-/// intentarla y vuelven a la ruta de siempre en el acto ([`flush`]), con lo ultimo presentado.
+/// Tareas que un lienzo rechazado espera para volver a intentar la capa: la primera vez y como
+/// mucho (se dobla en cada rechazo seguido; un segundo son unas 60 a 60 fps).
+const LAYER_BACKOFF: (u64, u64) = (60, 3840);
+
+/// El anfitrion no pudo poner la capa de estos `<canvas>` (`Host::canvas_layer`): vuelven a la
+/// ruta de siempre en el acto ([`flush`]), con lo ultimo presentado, y la intentan de nuevo
+/// pasado un rato que crece con cada rechazo.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn refuse_layers(cx: &Cx, rt: &mut Runtime, nodes: &[NodeId]) {
     let key = cx as *const Cx as usize;
     let ids: Vec<u64> = CONTEXTS.with(|c| c.borrow().iter().filter(|(k, _)| *k == key).map(|(_, d)| *d).collect());
     for d in ids {
         with(cx, d, |g| {
-            if g.canvas.is_some_and(|n| nodes.contains(&n)) {
+            if g.canvas.is_some_and(|n| nodes.contains(&n)) && !g.no_layer {
                 g.no_layer = true;
+                g.layer_retry = Some(g.x2.tasks.saturating_add(g.layer_backoff));
+                g.layer_backoff = g.layer_backoff.saturating_mul(2).min(LAYER_BACKOFF.1);
             }
         });
     }
@@ -552,7 +569,7 @@ fn restore(cx: &Cx, d: u64) {
                 g.told = false;
                 g.lost_by_ext = false;
                 g.restorable = false;
-                g.no_layer = false;
+                (g.no_layer, g.layer_retry, g.layer_backoff) = (false, None, LAYER_BACKOFF.0);
                 g.error = NO_ERROR;
                 g.ever_bound.clear();
                 g.exts.clear();

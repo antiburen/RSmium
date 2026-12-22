@@ -67,8 +67,8 @@ struct View {
     unseen: bool,
     /// Videos ya comunicados al navegador.
     videos: Vec<rsm_engine::VideoLayer>,
-    /// Lienzos WebGL (en `player`, su contexto) que el navegador compone, como `videos`.
-    gl: Vec<rsm_engine::VideoLayer>,
+    /// Lienzos WebGL que el navegador compone, como `videos`.
+    gl: Vec<rsm_engine::GlPlace>,
     /// Posicion ya comunicada a la pagina.
     told: ((f32, f32), u32),
     /// Donde estan los marcos del documento segun lo ultimo que se dijo al navegador.
@@ -302,7 +302,12 @@ impl Compositor {
                     {
                         let r = |r: IRect| Rect::new(r.x, r.y, r.w, r.h);
                         let list = videos.iter().take(16).map(|l| rsm_protocol::VideoRect { player: l.player, dest: r(l.dest), area: r(l.area) }).collect();
-                        let gl_list = gl.iter().take(16).map(|l| rsm_protocol::GlRect { ctx: l.player, dest: r(l.dest), area: r(l.area) }).collect();
+                        // Cada lienzo encima de los videos que tiene debajo, de los que van en la lista.
+                        let gl_list = gl
+                            .iter()
+                            .take(16)
+                            .map(|l| rsm_protocol::GlRect { ctx: l.ctx, dest: r(l.dest), area: r(l.area), backdrop: l.backdrop, after: l.after.min(16) })
+                            .collect();
                         let _ = self.chan.send(&ToBrowser::VideoLayers { page, surface: *surface, videos: list, gl: gl_list }.encode());
                         v.videos = videos;
                         v.gl = gl;

@@ -129,6 +129,36 @@ for (let i = 0; i < 6; i++) {
 document.title = 'varios' + location.search + ':' + ok;
 </script></body>"#;
 
+/// Lienzo con alfa de 200x200 sobre el fondo azul de la pagina: la mitad izquierda, rojo al
+/// 50 % (premultiplicado, o sin premultiplicar con `#recta`), la derecha transparente; una caja
+/// verde de 50x50 encima de su esquina de abajo a la derecha. Deja `alfa:listo` al tercer
+/// fotograma; `under()` pone debajo un degradado (del mismo azul: no es un color liso, la capa
+/// no cabe y el lienzo se pinta en la pagina) y deja `alfa:degradado`.
+const ALPHA_PAGE: &str = r#"<!doctype html><body style="margin:0;background:#00f"><canvas id=c width=200 height=200></canvas>
+<div style="position:absolute;left:150px;top:150px;width:50px;height:50px;background:#0f0"></div><script>
+const out = s => { document.title = 'alfa:' + s; };
+const c = document.getElementById('c');
+const straight = location.hash === '#recta';
+const gl = c.getContext('webgl', { premultipliedAlpha: !straight });
+const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); return x; };
+const p = gl.createProgram();
+gl.attachShader(p, sh(gl.VERTEX_SHADER, 'attribute vec2 a; void main(){ gl_Position = vec4(a, 0.0, 1.0); }'));
+gl.attachShader(p, sh(gl.FRAGMENT_SHADER, 'precision mediump float; uniform vec4 k; void main(){ gl_FragColor = k; }'));
+gl.linkProgram(p); gl.useProgram(p);
+gl.uniform4fv(gl.getUniformLocation(p, 'k'), straight ? [1, 0, 0, 0.5] : [0.5, 0, 0, 0.5]);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 0, -1, -1, 1, 0, -1, 0, 1, -1, 1]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+let n = 0, label = 'listo';
+const loop = () => {
+  gl.viewport(0, 0, c.width, c.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 6);
+  if (++n === 3) out(label);
+  requestAnimationFrame(loop);
+};
+requestAnimationFrame(loop);
+window.under = () => { c.style.background = 'linear-gradient(#00f, #00f)'; n = 0; label = 'degradado'; };
+</script></body>"#;
+
 fn server() -> u16 {
     use std::io::{Read, Write};
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -147,6 +177,8 @@ fn server() -> u16 {
                 }
                 let page = if buf.starts_with(b"GET /varios") {
                     MANY_PAGE
+                } else if buf.starts_with(b"GET /alfa") {
+                    ALPHA_PAGE
                 } else if buf.starts_with(b"GET /capa") {
                     LAYER_PAGE
                 } else {
@@ -169,10 +201,15 @@ struct Outcome {
 impl Outcome {
     /// Pixeles rojos puros de una captura (el lienzo WebGL compuesto en la pagina).
     fn red_pixels(&self, name: &str) -> usize {
+        self.pixels(name, |p| p[0] > 240 && p[1] < 16 && p[2] < 16)
+    }
+
+    /// Pixeles de una captura (RGBA) que cumplen `f`.
+    fn pixels(&self, name: &str, f: impl Fn(&[u8; 4]) -> bool) -> usize {
         let Ok(data) = std::fs::read(self.dir.join(name)) else { return 0 };
         let limits = rsm_image::Limits { max_pixels: 1 << 26, max_bytes: 1 << 28, max_dimension: 1 << 14 };
         let Ok(img) = rsm_image::decode(&data, &limits) else { return 0 };
-        img.rgba.as_chunks::<4>().0.iter().filter(|p| p[0] > 240 && p[1] < 16 && p[2] < 16).count()
+        img.rgba.as_chunks::<4>().0.iter().filter(|p| f(p)).count()
     }
 
     fn titles(&self) -> Vec<String> {
@@ -342,6 +379,46 @@ fn contexts_of_previous_documents_are_closed() {
     let o = run("varios", &s, None, false);
     assert_eq!(o.code, 0);
     assert_eq!(o.titles(), (0..4).map(|i| format!("varios?{i}:6")).collect::<Vec<_>>());
+}
+
+/// Un lienzo con alfa va como capa sobre el color liso que tiene debajo (el fondo de la
+/// pagina): lo semitransparente se mezcla con el, lo transparente deja verlo y lo que la pagina
+/// pinta encima sigue encima. Premultiplicado o no, igual. Con algo debajo que no es un color
+/// liso la capa se va y la pagina pinta el lienzo, con el mismo resultado.
+#[test]
+fn alpha_canvas_is_a_gpu_layer_over_a_solid_backdrop() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = server();
+    for hash in ["", "#recta"] {
+        let s = format!(
+            "esperar_gpu\nnavegar http://127.0.0.1:{port}/alfa{hash}\nesperar_carga\nesperar_titulo alfa:listo 180\nesperar_lienzos_gpu 1\ngpu gpu.txt\ncapturar a.png\n\
+             js under()\nesperar_titulo alfa:degradado 180\nesperar_lienzos_gpu 0\ncapturar b.png\ngpu gpu.txt\nsalir\n"
+        );
+        let o = run("alfa", &s, None, false);
+        assert_eq!(o.code, 0);
+        let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
+        let layers: Vec<&str> = gpu.lines().filter(|l| l.starts_with("lienzos_gpu ")).collect();
+        assert_eq!(layers, ["lienzos_gpu 1", "lienzos_gpu 0"], "{hash}: {gpu}");
+        let purple = |p: &[u8; 4]| (100..156).contains(&p[0]) && p[1] < 24 && (100..156).contains(&p[2]);
+        let blue = |p: &[u8; 4]| p[0] < 16 && p[1] < 16 && p[2] > 240;
+        let green = |p: &[u8; 4]| p[0] < 16 && p[1] > 240 && p[2] < 16;
+        for shot in ["a.png", "b.png"] {
+            // 100x200 CSS de mezcla (con la escala de la pantalla, por lo menos eso); la caja
+            // verde, 50x50, entera; nada de rojo puro (sin mezclar) ni de negro (sin fondo).
+            let (mixed, boxed) = (o.pixels(shot, purple), o.pixels(shot, green));
+            assert!(mixed >= 18_000, "{hash} {shot}: {mixed} pixeles de rojo sobre azul");
+            assert!(boxed >= 2_400, "{hash} {shot}: {boxed} pixeles verdes");
+            assert!(o.pixels(shot, blue) >= 20_000, "{hash} {shot}: falta el azul que deja ver lo transparente");
+            assert_eq!(o.red_pixels(shot), 0, "{hash} {shot}");
+            assert!(o.pixels(shot, |p| p[0] < 16 && p[1] < 16 && p[2] < 16) < 200, "{hash} {shot}: negro donde deberia verse el fondo");
+        }
+    }
 }
 
 #[test]

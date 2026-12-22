@@ -216,6 +216,7 @@ csp: struct Policy
 csp: struct Verdict<'a>
 gl_backend: CanvasLayer.ctx: u32
 gl_backend: CanvasLayer.height: u32
+gl_backend: CanvasLayer.opaque: bool
 gl_backend: CanvasLayer.width: u32
 gl_backend: GlPixelFormat::Raw(u8)
 gl_backend: GlPixelFormat::Rgba16F

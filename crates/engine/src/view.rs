@@ -64,7 +64,7 @@ pub(crate) struct Env {
     pub formats: Option<rsm_media::mime::Formats>,
     /// El anfitrion compone los videos por debajo de la pagina ([`crate::compose::VideoLayer`]).
     pub video_overlay: bool,
-    /// El anfitrion compone la imagen de los lienzos WebGL opacos ([`crate::Page::set_gl_overlay`]).
+    /// El anfitrion compone la imagen de los lienzos WebGL ([`crate::Page::set_gl_overlay`]).
     pub gl_overlay: bool,
     /// Pantalla y ventana reales del navegador, si las dio ([`crate::Page::set_screen`]).
     pub screen: Option<rsm_webapi::ScreenInfo>,

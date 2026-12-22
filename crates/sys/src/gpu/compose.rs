@@ -26,6 +26,8 @@ Texture2D t1 : register(t1);
 SamplerState s : register(s0);
 float4 ps_rgba(V i) : SV_Target { return t0.Sample(s, i.uv); }
 float4 ps_opaque(V i) : SV_Target { return float4(t0.Sample(s, i.uv).rgb, 1); }
+float4 ps_straight(V i) : SV_Target { float4 c = t0.Sample(s, i.uv); return float4(c.rgb * c.a, c.a); }
+float4 ps_color(V i) : SV_Target { return m0; }
 float4 ps_nv12(V i) : SV_Target {
     float4 p = float4(t0.Sample(s, i.uv).r, t1.Sample(s, i.uv).rg, 1);
     return float4(saturate(dot(m0, p)), saturate(dot(m1, p)), saturate(dot(m2, p)), 1);
@@ -214,8 +216,21 @@ pub enum Source<'a> {
     Rgba(&'a Texture),
     /// NV12 con la matriz que pasa de (Y, U, V, 1) a RGB, por filas.
     Nv12(&'a VideoTexture, [[f32; 4]; 3]),
-    /// Lienzo WebGL opaco (RGBA8 de un nivel, de este dispositivo): se toma su color con alfa 1.
-    GlOpaque(&'a super::gl::Texture),
+    /// Lienzo WebGL (RGBA8 de un nivel, de este dispositivo) con su forma de alfa.
+    Gl(&'a super::gl::Texture, GlAlpha),
+    /// Un color liso, RGBA con alfa premultiplicado en 0..1.
+    Color([f32; 4]),
+}
+
+/// Como lleva el alfa un lienzo WebGL (sus atributos `alpha` y `premultipliedAlpha`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlAlpha {
+    /// Sin alfa: se toma su color con alfa 1.
+    Opaque,
+    /// Alfa premultiplicado (lo normal).
+    Premultiplied,
+    /// Alfa sin premultiplicar: se premultiplica al componer.
+    Straight,
 }
 
 /// Rectangulo que se dibuja. Coordenadas en pixeles del destino; `uv` en 0..1 del origen.
@@ -251,6 +266,8 @@ pub struct Compositor {
     vs: ComPtr,
     rgba: ComPtr,
     opaque: ComPtr,
+    straight: ComPtr,
+    color: ComPtr,
     nv12: ComPtr,
     sampler: ComPtr,
     blend: ComPtr,
@@ -263,8 +280,9 @@ impl Compositor {
         let code = |entry: &str, stage| compile(COMPOSE_HLSL, entry, stage).map_err(io::Error::other);
         let (vs_code, rgba_code, nv12_code) = (code("vs", ShaderStage::Vertex)?, code("ps_rgba", ShaderStage::Pixel)?, code("ps_nv12", ShaderStage::Pixel)?);
         let opaque_code = code("ps_opaque", ShaderStage::Pixel)?;
+        let (straight_code, color_code) = (code("ps_straight", ShaderStage::Pixel)?, code("ps_color", ShaderStage::Pixel)?);
         let d = dev.device.as_ptr();
-        let mut out = [std::ptr::null_mut(); 8];
+        let mut out = [std::ptr::null_mut(); 10];
         let sd = SAMPLER_DESC {
             Filter: 0x15,
             AddressU: 3,
@@ -361,6 +379,30 @@ impl Compositor {
                     ),
                     out[7],
                 )?,
+                straight: ComPtr::from_out(
+                    com_call!(
+                        d,
+                        15,
+                        fn(*const c_void, usize, *mut c_void, *mut *mut c_void) -> HRESULT,
+                        straight_code.as_ptr().cast(),
+                        straight_code.len(),
+                        std::ptr::null_mut(),
+                        &mut out[8]
+                    ),
+                    out[8],
+                )?,
+                color: ComPtr::from_out(
+                    com_call!(
+                        d,
+                        15,
+                        fn(*const c_void, usize, *mut c_void, *mut *mut c_void) -> HRESULT,
+                        color_code.as_ptr().cast(),
+                        color_code.len(),
+                        std::ptr::null_mut(),
+                        &mut out[9]
+                    ),
+                    out[9],
+                )?,
                 sampler: ComPtr::from_out(com_call!(d, 23, fn(*const SAMPLER_DESC, *mut *mut c_void) -> HRESULT, &sd, &mut out[3]), out[3])?,
                 blend: ComPtr::from_out(com_call!(d, 20, fn(*const BLEND_DESC, *mut *mut c_void) -> HRESULT, &bd, &mut out[4]), out[4])?,
                 raster: ComPtr::from_out(com_call!(d, 22, fn(*const RASTERIZER_DESC, *mut *mut c_void) -> HRESULT, &rd, &mut out[5]), out[5])?,
@@ -414,7 +456,7 @@ impl Compositor {
         let c = dev.context.as_ptr();
         let (tw, th) = (width as f32, height as f32);
         // Un lienzo WebGL que no se puede muestrear aqui rechaza el dibujo antes de tocar nada.
-        if quads.iter().any(|q| matches!(q.source, Source::GlOpaque(t) if !gl_layer_usable(dev, t))) {
+        if quads.iter().any(|q| matches!(q.source, Source::Gl(t, _) if !gl_layer_usable(dev, t))) {
             return Err(invalid("lienzo WebGL no admitido o de otro dispositivo"));
         }
         if let Some(rgba) = clear {
@@ -459,7 +501,21 @@ impl Compositor {
             let (views, ps): (Vec<ComPtr>, *mut c_void) = match &q.source {
                 Source::Rgba(t) => (vec![dev.view(&t.tex, super::d3d::DXGI_FORMAT_B8G8R8A8_UNORM)?], self.rgba.as_ptr()),
                 // Comprobado antes de borrar (`gl_layer_usable`).
-                Source::GlOpaque(t) => (vec![dev.view(t.raw(), DXGI_FORMAT_R8G8B8A8_UNORM)?], self.opaque.as_ptr()),
+                Source::Gl(t, alpha) => {
+                    let ps = match alpha {
+                        GlAlpha::Opaque => self.opaque.as_ptr(),
+                        GlAlpha::Premultiplied => self.rgba.as_ptr(),
+                        GlAlpha::Straight => self.straight.as_ptr(),
+                    };
+                    (vec![dev.view(t.raw(), DXGI_FORMAT_R8G8B8A8_UNORM)?], ps)
+                }
+                Source::Color(c) => {
+                    if !c.iter().all(|v| v.is_finite()) {
+                        continue;
+                    }
+                    k.m[0] = c.map(|v| v.clamp(0.0, 1.0));
+                    (Vec::new(), self.color.as_ptr())
+                }
                 Source::Nv12(t, m) => {
                     k.m = *m;
                     // P010 lleva los 10 bits en la parte alta de 16: como UNORM da el mismo valor
@@ -496,7 +552,7 @@ impl Compositor {
     }
 }
 
-/// `t` puede ir como [`Source::GlOpaque`] en una composicion de `dev`: RGBA8 de un nivel, sin
+/// `t` puede ir como [`Source::Gl`] en una composicion de `dev`: RGBA8 de un nivel, sin
 /// multimuestreo, que se puede muestrear y de ese mismo dispositivo.
 pub fn gl_layer_usable(dev: &Device, t: &super::gl::Texture) -> bool {
     let d = t.desc();

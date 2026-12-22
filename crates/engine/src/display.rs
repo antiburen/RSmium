@@ -126,6 +126,8 @@ pub(crate) struct Mark {
 
 struct Clip {
     hash: u64,
+    /// Con esquinas redondeadas o de un trazado: lo de dentro ya no es un rectangulo.
+    shaped: bool,
     /// `None` en el limite de un espacio, que no recorta: solo acota lo que se graba.
     at: Option<(f32, f32)>,
     /// Recorte efectivo en el dispositivo, con los anteriores.
@@ -167,6 +169,11 @@ pub(crate) struct Recorder {
     moves: Vec<Move>,
     /// Algo depende del desplazamiento de una forma que no es una traslacion.
     pub rigid: bool,
+    /// Fondo de la lista, debajo de todo.
+    background: Color,
+    /// Marcas que son un rectangulo de color liso y opaco: su indice, lo que tapa en el
+    /// dispositivo y el color. Dicen que hay debajo de un lienzo con alfa.
+    solids: Vec<(u32, Rect, Color)>,
 }
 
 /// Lista terminada con sus marcas.
@@ -187,6 +194,9 @@ pub(crate) struct Hole {
     /// Reproductor, o contexto WebGL si `gl`.
     pub player: u32,
     pub gl: bool,
+    /// Color liso (RGBA, `0xRRGGBBFF`) que la pagina tiene debajo de un lienzo con alfa; 0 si es
+    /// opaco o un video.
+    pub backdrop: u32,
     /// Donde va el fotograma entero y la parte que puede verse, en el dispositivo al grabar.
     pub dest: Rect,
     pub area: IRect,
@@ -210,6 +220,8 @@ impl Recorder {
             videos: Vec::new(),
             moves: Vec::new(),
             rigid: false,
+            background,
+            solids: Vec::new(),
         }
     }
 
@@ -227,7 +239,7 @@ impl Recorder {
         self.stack.push(Open::Space(self.space, self.clips.len()));
         // Los recortes de fuera se mueven de otra forma: no sirven para descartar nada.
         let bounds = if matches!(s, Space::Fixed) { self.port } else { self.view };
-        self.clips.push(Clip { hash: 0, at: None, bounds });
+        self.clips.push(Clip { hash: 0, shaped: false, at: None, bounds });
         self.spaces.push(s);
         let id = (self.spaces.len() - 1) as u16;
         self.moves.push(Move { item: self.b.len() as u32, space: id, parent: self.space });
@@ -289,15 +301,41 @@ impl Recorder {
     /// un rectangulo del dispositivo. `false` si aqui no se puede (dentro de un giro, un sesgo o
     /// una capa) y hay que dibujar el fotograma como una imagen.
     pub fn hole(&mut self, player: u32, dest: Rect, frame: Rect, radii: Radii) -> bool {
-        self.open_hole(player, false, dest, frame, radii)
+        self.open_hole(player, false, 0, dest, frame, radii)
     }
 
-    /// Como [`Self::hole`], para la imagen presentada del contexto WebGL `ctx` (un lienzo opaco).
-    pub fn gl_hole(&mut self, ctx: u32, dest: Rect, frame: Rect, radii: Radii) -> bool {
-        self.open_hole(ctx, true, dest, frame, radii)
+    /// Como [`Self::hole`], para la imagen presentada del contexto WebGL `ctx`. Un lienzo con
+    /// alfa (no `opaque`) se compone sobre lo que la pagina tiene debajo, que tiene que ser un
+    /// color liso (el fondo de la pagina o de una caja que lo cubre entero): si no, `false`.
+    pub fn gl_hole(&mut self, ctx: u32, opaque: bool, dest: Rect, frame: Rect, radii: Radii) -> bool {
+        let mut backdrop = 0;
+        if !opaque {
+            let area = self.ctm().map_rect(&dest.intersect(&frame)).intersect(&self.limit());
+            let Some(c) = self.backdrop_under(&area) else { return false };
+            backdrop = u32::from_be_bytes([c.r, c.g, c.b, 0xFF]);
+        }
+        self.open_hole(ctx, true, backdrop, dest, frame, radii)
     }
 
-    fn open_hole(&mut self, player: u32, gl: bool, dest: Rect, frame: Rect, radii: Radii) -> bool {
+    /// Color liso y opaco que hay debajo de `area` (en el dispositivo) en lo ya grabado: el de
+    /// la ultima marca que la toca, si es un rectangulo liso que la cubre entera y del mismo
+    /// espacio de desplazamiento; si ninguna la toca, el fondo de la lista.
+    fn backdrop_under(&self, area: &Rect) -> Option<Color> {
+        let touch = area.round_out();
+        for (i, m) in self.marks.iter().enumerate().rev() {
+            // Las marcas llevan un pixel de margen: lo que solo roza el borde no cuenta.
+            if !m.bounds.inflate(-1).intersects(&touch) {
+                continue;
+            }
+            let solid = self.solids.binary_search_by_key(&(i as u32), |s| s.0).ok().map(|k| self.solids[k]);
+            let (_, r, c) = solid.filter(|_| m.space == self.space)?;
+            let covers = r.x <= area.x + 0.01 && r.y <= area.y + 0.01 && r.right() >= area.right() - 0.01 && r.bottom() >= area.bottom() - 0.01;
+            return covers.then_some(c);
+        }
+        (self.background.a == 255).then_some(self.background)
+    }
+
+    fn open_hole(&mut self, player: u32, gl: bool, backdrop: u32, dest: Rect, frame: Rect, radii: Radii) -> bool {
         let t = self.ctm();
         if !t.is_axis_aligned() || !self.layers.is_empty() || self.videos.iter().filter(|h| h.gl == gl).count() >= 16 {
             return false;
@@ -321,7 +359,7 @@ impl Recorder {
         if let Some(m) = self.marks.last_mut() {
             m.items = (item, self.b.len() as u32);
         }
-        self.videos.push(Hole { player, gl, dest: t.map_rect(&dest), area: t.map_rect(&seen).intersect(&limit).round_out(), space: self.space });
+        self.videos.push(Hole { player, gl, backdrop, dest: t.map_rect(&dest), area: t.map_rect(&seen).intersect(&limit).round_out(), space: self.space });
         true
     }
 
@@ -355,6 +393,16 @@ impl Recorder {
         if self.mark(h, &r) {
             if let Some(m) = self.marks.last_mut().filter(|_| flat) {
                 m.size = Some((r.w, r.h));
+            }
+            // Un rectangulo opaco sin capas ni recortes con forma: lo que tapa es exacto.
+            if let Paint::Solid(c) = p
+                && flat
+                && c.a == 255
+                && self.layers.is_empty()
+                && !self.clips.iter().any(|c| c.shaped)
+            {
+                let limit = self.clips.last().map_or(self.view, |c| c.bounds);
+                self.solids.push(((self.marks.len() - 1) as u32, self.ctm().map_rect(&r).intersect(&limit), c));
             }
             self.b.rounded_rect(r, radii, p);
         }
@@ -483,20 +531,20 @@ impl Recorder {
         }
     }
 
-    fn open_clip(&mut self, mut h: Hash, r: &Rect) {
+    fn open_clip(&mut self, mut h: Hash, r: &Rect, shaped: bool) {
         let t = self.ctm();
         let at = t.apply_xy(r.x, r.y);
         h.k(t.a).k(t.b).k(t.c).k(t.d);
         let up = self.clips.last().map_or(self.view, |c| c.bounds);
         let bounds = t.map_rect(r).intersect(&up);
-        self.clips.push(Clip { hash: h.0, at: Some(at), bounds });
+        self.clips.push(Clip { hash: h.0, shaped, at: Some(at), bounds });
         self.stack.push(Open::Clip);
     }
 
     pub fn push_clip(&mut self, r: Rect, radii: Radii) {
         let mut h = Hash::new(9);
         h.size(&r).radii(&radii);
-        self.open_clip(h, &r);
+        self.open_clip(h, &r, !radii.is_zero());
         if radii.is_zero() {
             self.b.push_clip_rect(r);
         } else {
@@ -508,7 +556,7 @@ impl Recorder {
         let b = p.bounds();
         let mut h = Hash::new(10);
         h.path(&p, Point::new(b.x, b.y)).u(rule as u32);
-        self.open_clip(h, &b);
+        self.open_clip(h, &b, true);
         self.b.push_clip_path(p, rule);
     }
 
@@ -782,20 +830,83 @@ mod tests {
         let view = Rect::new(0.0, 0.0, 100.0, 100.0);
         let mut r = Recorder::new(view, view, Color::WHITE);
         let wide = Rect::new(0.0, 0.0, 20_000.0, 300.0);
-        assert!(!r.gl_hole(1, wide, wide, Radii::default()));
+        assert!(!r.gl_hole(1, true, wide, wide, Radii::default()));
         assert!(!r.hole(2, wide, wide, Radii::default()));
         let far = Rect::new(-17_000.0, 0.0, 17_050.0, 50.0);
-        assert!(!r.gl_hole(3, far, far, Radii::default()));
+        assert!(!r.gl_hole(3, true, far, far, Radii::default()));
         // Con escala, lo que cuenta es el tamano en el dispositivo.
         r.push_transform(Transform::scale(2.0, 2.0));
         let half = Rect::new(0.0, 0.0, 9_000.0, 50.0);
-        assert!(!r.gl_hole(4, half, half, Radii::default()));
+        assert!(!r.gl_hole(4, true, half, half, Radii::default()));
         r.pop();
         let edge = Rect::new(-16_000.0, 0.0, 16_384.0, 50.0);
-        assert!(r.gl_hole(5, edge, edge, Radii::default()));
+        assert!(r.gl_hole(5, true, edge, edge, Radii::default()));
         assert!(r.hole(6, Rect::new(0.0, 0.0, 16_384.0, 16_384.0), view, Radii::default()));
         let v = r.finish().videos;
         assert_eq!(v.iter().map(|h| h.player).collect::<Vec<_>>(), [5, 6]);
+    }
+
+    /// Un lienzo con alfa solo va como capa sobre un color liso: el fondo de la lista, o el de
+    /// la ultima caja opaca que lo cubre entero. Algo que no es liso debajo (un degradado, una
+    /// caja que no lo cubre, un recorte redondeado) lo impide; lo pintado despues, encima, no.
+    #[test]
+    fn alpha_canvas_needs_a_solid_backdrop() {
+        let view = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let canvas = Rect::new(10.0, 10.0, 40.0, 40.0);
+        let hole = |build: &dyn Fn(&mut Recorder)| {
+            let mut r = Recorder::new(view, view, Color::WHITE);
+            build(&mut r);
+            let ok = r.gl_hole(3, false, canvas, canvas, Radii::default());
+            r.rect(Rect::new(20.0, 20.0, 5.0, 5.0), RED);
+            ok.then(|| r.finish().videos[0].backdrop)
+        };
+        assert_eq!(hole(&|_| {}), Some(0xFFFF_FFFF));
+        assert_eq!(hole(&|r| r.rect(Rect::new(0.0, 0.0, 60.0, 60.0), Color::rgb(1, 2, 3))), Some(0x0102_03FF));
+        // Una caja lejos no cuenta; una que solo roza el borde, tampoco.
+        assert_eq!(hole(&|r| r.rect(Rect::new(70.0, 70.0, 10.0, 10.0), RED)), Some(0xFFFF_FFFF));
+        assert_eq!(hole(&|r| r.rect(Rect::new(50.0, 10.0, 10.0, 10.0), RED)), Some(0xFFFF_FFFF));
+        assert_eq!(hole(&|r| r.rect(Rect::new(0.0, 0.0, 30.0, 60.0), RED)), None);
+        assert_eq!(hole(&|r| r.rect(Rect::new(0.0, 0.0, 60.0, 60.0), Color::rgba(0, 0, 0, 128))), None);
+        assert_eq!(
+            hole(&|r| {
+                r.push_clip(Rect::new(0.0, 0.0, 60.0, 60.0), Radii::uniform(4.0));
+                r.rect(Rect::new(0.0, 0.0, 60.0, 60.0), RED);
+                r.pop();
+            }),
+            None
+        );
+        // Opaco, da igual lo que haya debajo.
+        let mut r = Recorder::new(view, view, Color::rgba(0, 0, 0, 0));
+        assert!(!r.gl_hole(3, false, canvas, canvas, Radii::default()));
+        assert!(r.gl_hole(4, true, canvas, canvas, Radii::default()));
+        assert_eq!(r.finish().videos[0].backdrop, 0);
+    }
+
+    /// Cada lienzo dice cuantos de los videos que se nombran van debajo (en el orden de la
+    /// pagina): uno pintado entre dos videos, encima del primero y debajo del segundo. Un video que
+    /// no se ve no cuenta. Uno con alfa encima de un video no va como capa (lo de debajo no es un
+    /// color liso).
+    #[test]
+    fn gl_layers_know_the_videos_below() {
+        let view = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let mut r = Recorder::new(view, view, Color::WHITE);
+        let a = Rect::new(0.0, 0.0, 50.0, 50.0);
+        let hidden = Rect::new(500.0, 500.0, 10.0, 10.0);
+        assert!(r.hole(1, a, a, Radii::default()));
+        assert!(r.hole(9, hidden, hidden, Radii::default()));
+        assert!(r.gl_hole(3, true, a, a, Radii::default()));
+        assert!(r.hole(2, a, a, Radii::default()));
+        assert!(!r.gl_hole(5, false, a, a, Radii::default()));
+        let b = Rect::new(60.0, 60.0, 30.0, 30.0);
+        assert!(r.gl_hole(4, false, b, b, Radii::default()));
+        let mut c = crate::compose::Composer::default();
+        let rec = r.finish();
+        let mut frame = crate::compose::Frame::still(rec.list, 100, 100);
+        frame.videos = rec.videos;
+        c.commit(std::sync::Arc::new(frame), None, std::time::Instant::now());
+        assert_eq!(c.videos().iter().map(|v| v.player).collect::<Vec<_>>(), [1, 2]);
+        let gl: Vec<_> = c.gl_layers().iter().map(|l| (l.ctx, l.after, l.backdrop)).collect();
+        assert_eq!(gl, [(3, 1, 0), (4, 2, 0xFFFF_FFFF)]);
     }
 
     #[test]

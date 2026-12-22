@@ -444,34 +444,53 @@ proceso de GPU: rsm_webgl_gpu::Server por contexto, sobre el mismo dispositivo y
   agujero:** como en Chrome, donde ORB deja pasar los medios de otro origen al renderer, un renderer comprometido puede
   llegar a los píxeles de un vídeo sin CORS que su página reproduce (por `VideoPixels`, o directamente con el vídeo por
   software, cuyos fotogramas ya recibe para pintarlos). Lo que protege a la página honesta es el lienzo contaminado.
-- **Capa de composición (hecha).** Un lienzo opaco (`alpha: false`) de un `<canvas>`, con la ventana presentando por
+- **Capa de composición (hecha).** Un lienzo de un `<canvas>`, con la ventana presentando por
   el proceso de GPU, no se lee: al acabar cada tarea que lo dibujó, el renderer manda `Request::Snapshot`, el proceso
   de GPU copia el lienzo por defecto a una textura propia del contexto (lo presentado; sin `preserveDrawingBuffer`
   el lienzo queda borrado) y la página deja un hueco transparente donde va el lienzo, como con el vídeo:
   `ToBrowser::VideoLayers` lleva también `gl: Vec<GlRect>` (número de contexto del renderer, destino y parte visible)
-  y el navegador lo pasa como `GlLayer` en `ToGpu::Present`, que lo compone encima de los vídeos y debajo de la
-  página (volteado, con alfa 1). Al reenviar un `Snapshot` el navegador vuelve a presentar aunque la página no cambie
-  (`PageEvent::GlFrame`).
+  y el navegador lo pasa como `GlLayer` en `ToGpu::Present`, que lo compone debajo de la página, volteado. Al reenviar
+  un `Snapshot` el navegador vuelve a presentar aunque la página no cambie (`PageEvent::GlFrame`).
+  - Opaco (`alpha: false`): se toma con alfa 1 (tapa lo de debajo, diga lo que diga su textura).
+  - Con alfa (`alpha: true`, lo normal en WebGL: three.js, mapas, juegos): como el quad con mezcla de viz en Chrome,
+    pero sin pintar la página en dos partes. Al abrir el hueco, el grabador mira qué hay debajo en lo ya grabado
+    (`Recorder::gl_hole`): si es un color liso y opaco (el fondo de la lista, o el de la última caja de color opaco,
+    sin capas ni recortes con forma, que cubre entero el lienzo y está en su mismo espacio de desplazamiento), lo
+    manda con la capa (`GlRect.backdrop`, `0xRRGGBBFF`). El proceso de GPU dibuja en la zona visible ese color, encima
+    el lienzo mezclado con alfa premultiplicado (o premultiplicándolo antes con `premultipliedAlpha: false`; cómo lo
+    lleva lo dice el propio contexto, `Server::layer`, no la página), y encima la página con su hueco. Lo que la
+    página pinta encima del lienzo sigue encima. Si debajo no hay un color liso (un degradado, una imagen, texto, un
+    vídeo), el hueco no se abre y el lienzo se pinta en la página como antes; lo vuelve a intentar pasado un rato
+    que se dobla con cada rechazo seguido (de 60 a 3840 tareas), porque la página puede cambiar.
+  - Orden con el vídeo: cada lienzo dice cuántos de los vídeos de la lista van debajo (`after`, en el orden en que la
+    página los pinta; el navegador lo recuenta entre los que de verdad manda a la GPU), y el proceso de GPU intercala
+    los quads en ese orden.
   - Seguridad: el hueco solo se abre si cabe en lo que el navegador acepta (lado de 16384 como mucho y origen dentro
     de -16384..=32768, `hole_fits`); si no, el lienzo o el vídeo se pinta en la página, y un hueco que al desplazarse
     sale de ahí no se nombra. El navegador tampoco pasa al proceso de GPU un destino que, ya en la ventana, no aceptaría
     (si no, rechazaría la presentación entera). El renderer solo nombra sus números de contexto; el navegador los traduce a los del proceso de GPU solo
     para contextos de esa página, de ese renderer, del perfil y del proceso de GPU actuales y no perdidos
     (`GlRoutes::layers`), y recorta la parte visible a la de la página. El proceso de GPU solo compone un contexto
-    suyo, vivo, opaco y con algo presentado (`Server::layer`), una textura RGBA8 de un nivel, sin multimuestreo y de
+    suyo, vivo y con algo presentado (`Server::layer`), con alfa solo sobre un fondo opaco, una textura RGBA8 de un nivel, sin multimuestreo y de
     su mismo dispositivo (`gl_layer_usable`; si no, el dibujo falla antes de borrar nada), y recorta a la superficie.
-  - Sin capa, como antes: lienzos con alfa (debajo se vería el hueco, no el fondo de la página), dentro de un giro, de
+  - Sin capa, como antes: lienzos con alfa sin un color liso debajo, dentro de un giro, de
     una capa con opacidad o de un marco, `OffscreenCanvas`, y la ventana por GDI. El navegador le dice a la página si su
     ventana presenta por GPU (`ToRenderer::GlLayers`); al pasar a GDI, o si el hueco no se pudo abrir, el lienzo
     deja la capa en el acto y vuelve a entregar su imagen (`Request::Shown`, lo último presentado, por franjas).
     `drawImage` y `texImage2D` de un lienzo con capa también leen así lo presentado, solo cuando se piden.
   - Contexto perdido: la capa se va y el lienzo queda vacío (como en Chrome). Un cambio de tamaño cambia la capa.
-  - Pendiente: un vídeo y un lienzo con capa que se solapan se componen siempre con el lienzo encima, aunque en la
-    página vaya debajo.
+  - Medido (1920×1080 a pantalla completa, 60 fps, RTX 2060, mediana de 3 frente a 2 de Chrome; CPU por fotograma
+    del navegador más el renderer, y total con el proceso de GPU):
+
+    | Lienzo | RSmium antes | RSmium con capa | Chrome |
+    |---|---|---|---|
+    | opaco | (la misma lectura que con alfa) | 0,93 ms (total 1,98) | 1,78 ms (total 3,83) |
+    | con alfa | 16 fps, 55,5 ms (total 74) | 0,80 ms (total 1,80) | 1,37 ms (total 2,9, a 56,5 fps) |
 - Pruebas de extremo a extremo: `cargo test -p rsmium --test webgl` (GPU normal e incógnito con captura, GPU
   desactivada, proceso de GPU que cae al recibir órdenes de WebGL, una página real de three.js comparada con Chrome y
   `opaque_canvas_is_a_gpu_layer`: lienzo opaco como capa, con captura, copia entre fotogramas, cambio de tamaño y
-  pérdida del contexto).
+  pérdida del contexto; `alpha_canvas_is_a_gpu_layer_over_a_solid_backdrop`: con alfa, premultiplicado o no, mezcla
+  sobre el fondo, caja encima y vuelta a la página sobre un degradado).
 
 ## 6. Fase 2 (hecha)
 
@@ -479,14 +498,14 @@ proceso de GPU: rsm_webgl_gpu::Server por contexto, sobre el mismo dispositivo y
 |---|---|---|---|
 | 1 | `sandbox::gpu_config` y `verify_current_gpu` con el perfil de 2.5; proceso de GPU con latido, relanzamiento y caída a software | 1,5-2 k | hecho (2.4, 2.5) |
 | 2 | Protocolo navegador ↔ GPU con validación completa (2.2) y pruebas de mensajes hostiles | 1-1,5 k | hecho |
-| 3 | Composición en el proceso de GPU: subir zonas dañadas, capas, NV12→RGB por sombreador; el navegador pasa de GDI a `SurfaceView` y vuelve a GDI si algo falla | 2,5-3,5 k | hecho; capas de vídeo y de lienzos WebGL opacos (5.4) |
+| 3 | Composición en el proceso de GPU: subir zonas dañadas, capas, NV12→RGB por sombreador; el navegador pasa de GDI a `SurfaceView` y vuelve a GDI si algo falla | 2,5-3,5 k | hecho; capas de vídeo y de lienzos WebGL, opacos o con alfa sobre un color liso (5.4) |
 | 4 | Vídeo por DXVA en el proceso de GPU, con paquetes desde el proceso de medios y cambio a software en caliente | 1,5-2,5 k | hecho: H.264 (2.7) y HEVC (2.8), con la matriz de color de la VUI |
 | 5 | Ajuste de usuario, página de estado de la GPU, lista de bloqueo | 0,5-1 k | hecho; el estado se ve en Configuración (no hay página aparte) |
 | | **Total** | **7-10 k** | |
 
 Abierto después de la fase 2: VP9 por hardware (en curso), HEVC en Media Source Extensions, extensiones de rango de
-HEVC, plano de superposición para el vídeo a pantalla completa, filtro de win32k del proceso de GPU, y un vídeo y un
-lienzo WebGL con capa que se solapan (5.4).
+HEVC, plano de superposición para el vídeo a pantalla completa, filtro de win32k del proceso de GPU, y la capa de un
+lienzo con alfa sobre algo que no es un color liso (5.4).
 
 El rasterizado de páginas en la GPU (lo que haría que una página compleja tardara menos en pintarse) no está en la
 fase 2: `rsm-gfx` rasteriza en paralelo por CPU en 1,9 ms una pantalla de texto denso, y la lentitud percibida al

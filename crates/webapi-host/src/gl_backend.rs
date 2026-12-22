@@ -31,6 +31,9 @@ pub struct CanvasLayer {
     /// Tamano del lienzo por defecto presentado.
     pub width: u32,
     pub height: u32,
+    /// Sin alfa (`alpha: false`): tapa lo que tiene debajo. Uno con alfa solo puede ir como capa
+    /// sobre un color liso.
+    pub opaque: bool,
 }
 
 /// Lo que el contexto WebGL pide al integrador: un ejecutor de ordenes en el proceso de GPU.

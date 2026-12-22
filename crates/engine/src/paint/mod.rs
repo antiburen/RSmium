@@ -677,12 +677,13 @@ impl<'a> Painter<'a> {
             return;
         }
         if e.is_html("canvas") {
-            // La imagen de un lienzo WebGL opaco la pone el anfitrion por debajo, por un hueco.
+            // La imagen de un lienzo WebGL la pone el anfitrion por debajo, por un hueco (si tiene
+            // alfa, sobre el color liso que haya debajo: ver `Recorder::gl_hole`).
             let layer = shared.gl_layers.borrow().get(&n).copied().filter(|_| self.v.env.gl_overlay);
             if let Some(l) = layer {
                 let natural = rsm_layout::NaturalSize::fixed(l.width as f32, l.height as f32);
                 let (dest, frame, radii) = self.fit(natural, i, st);
-                if self.rec.gl_hole(l.ctx, dest, frame, radii) {
+                if self.rec.gl_hole(l.ctx, l.opaque, dest, frame, radii) {
                     return;
                 }
                 // Aqui no cabe un hueco: el lienzo entregara su imagen; mientras, la que hubiera.

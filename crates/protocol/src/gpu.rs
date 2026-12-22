@@ -15,7 +15,7 @@ use crate::wire::{Bytes, DecodeError, Reader, Wire, Writer};
 use crate::{wire_enum, wire_struct};
 
 /// Version de este protocolo.
-pub const GPU_PROTOCOL_VERSION: u16 = 2;
+pub const GPU_PROTOCOL_VERSION: u16 = 3;
 /// Paquete de video comprimido mas grande que se admite (un fotograma clave de 4K de sobra).
 pub const MAX_GPU_PACKET: usize = 4 << 20;
 /// Bloque de ordenes de WebGL por mensaje.
@@ -67,6 +67,12 @@ wire_struct! {
         pub dest: Rect,
         /// Parte de la superficie en la que puede verse.
         pub area: Rect,
+        /// Lo que la pagina tiene debajo del lienzo en `area`, un color liso RGBA opaco
+        /// (`0xRRGGBBFF`), o 0 si no se sabe: un lienzo con alfa sin el no se compone.
+        pub backdrop: u32,
+        /// Cuantos de los primeros `videos` de la presentacion van debajo del lienzo (el resto,
+        /// encima).
+        pub after: u8,
     }
 }
 
@@ -199,7 +205,14 @@ impl ToGpu {
                     && videos.len() <= MAX_GPU_VIDEOS
                     && videos.iter().all(|v| rect(&v.dest) && rect(&v.area))
                     && gl.len() <= MAX_GPU_GL_LAYERS
-                    && gl.iter().all(|l| rect(&l.dest) && rect(&l.area) && l.dest.width > 0 && l.dest.height > 0),
+                    && gl.iter().all(|l| {
+                        rect(&l.dest)
+                            && rect(&l.area)
+                            && l.dest.width > 0
+                            && l.dest.height > 0
+                            && (l.backdrop == 0 || l.backdrop & 0xFF == 0xFF)
+                            && usize::from(l.after) <= videos.len()
+                    }),
                 "presentacion",
             ),
             ToGpu::VideoOpen { codec, width, height, config, .. } => check(
@@ -250,12 +263,21 @@ mod tests {
     #[test]
     fn round_trip_and_hostile_values() {
         let layer = VideoLayer { stream: 1, frame: 2, dest: Rect::new(0, 0, 10, 10), area: Rect::new(0, 0, 5, 5) };
-        let gl = GlLayer { context: 3, dest: Rect::new(4, 4, 20, 10), area: Rect::new(4, 4, 20, 10) };
+        let gl = GlLayer { context: 3, dest: Rect::new(4, 4, 20, 10), area: Rect::new(4, 4, 20, 10), backdrop: 0xFFFF_FFFF, after: 0 };
         let to = [
             ToGpu::Ping { seq: 1 },
             ToGpu::CreateSurface { surface: 1, width: 800, height: 600 },
             ToGpu::Pixels { surface: 1, handle: 9, len: 800 * 600 * 4, width: 800, height: 600 },
-            ToGpu::Present { surface: 1, seq: 3, width: 800, height: 600, full: false, damage: vec![Rect::new(1, 2, 3, 4)], videos: vec![layer], gl: vec![gl] },
+            ToGpu::Present {
+                surface: 1,
+                seq: 3,
+                width: 800,
+                height: 600,
+                full: false,
+                damage: vec![Rect::new(1, 2, 3, 4)],
+                videos: vec![layer],
+                gl: vec![gl, GlLayer { backdrop: 0, after: 1, ..gl }],
+            },
             ToGpu::VideoOpen { stream: 4, codec: VIDEO_CODEC_H264, width: 1920, height: 1080, config: Bytes(vec![0, 0, 0, 1, 0x67]) },
             ToGpu::VideoPacket { stream: 4, generation: 0, time: 0, duration: 333_333, key: true, data: Bytes(vec![1]) },
             ToGpu::VideoRelease { stream: 4, frame: 7 },
@@ -300,6 +322,27 @@ mod tests {
                 damage: vec![],
                 videos: vec![VideoLayer { area: Rect::new(0, 99_999, 5, 5), ..layer }],
                 gl: vec![],
+            },
+            // Debajo de mas videos de los que hay, o con un fondo que no es opaco.
+            ToGpu::Present {
+                surface: 1,
+                seq: 3,
+                width: 800,
+                height: 600,
+                full: false,
+                damage: vec![],
+                videos: vec![layer],
+                gl: vec![GlLayer { after: 2, ..gl }],
+            },
+            ToGpu::Present {
+                surface: 1,
+                seq: 3,
+                width: 800,
+                height: 600,
+                full: false,
+                damage: vec![],
+                videos: vec![],
+                gl: vec![GlLayer { backdrop: 0xFF00_0080, ..gl }],
             },
             ToGpu::VideoPacket { stream: 4, generation: 0, time: -1, duration: 0, key: true, data: Bytes(vec![1]) },
             ToGpu::VideoOpen { stream: 4, codec: VIDEO_CODEC_H264, width: 100_000, height: 1080, config: Bytes(vec![]) },

@@ -68,6 +68,7 @@ Inbox:: fn new(waker: Waker) -> Arc<Inbox<T>>
 Inbox:: fn push(&self, m: T)
 Inbox:: fn wait(&self, timeout: Duration)
 Inbox:: fn wake(&self)
+MediaHub:: fn check_start(&self) -> Result<(), String>
 MediaHub:: fn close(&self, page: PageId, id: PlayerId)
 MediaHub:: fn close_host(&self, host: u32)
 MediaHub:: fn close_page(&self, page: PageId)
@@ -388,7 +389,7 @@ network::scripts: struct ScriptPolicy
 playback::media: HubEvent::Audible { page: PageId, audible: bool }
 playback::media: HubEvent::Formats(Formats)
 playback::media: HubEvent::Frame { page: PageId }
-playback::media: MediaConfig.launch_args: Option<Vec<OsString>>, pub extensions: bool,
+playback::media: MediaConfig.launch_args: Option<Vec<OsString>>, pub extensions: bool, pub start_stall: Option<Duration>, pub start_cpu_limit: Option<Duration>,
 playback::media: MediaConfig.null_audio: bool
 playback::media: const MAX_PLAYERS_PER_PAGE: usize
 playback::media: enum HubEvent

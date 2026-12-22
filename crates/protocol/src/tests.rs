@@ -323,11 +323,16 @@ fn semantic_validation() {
 #[test]
 fn gl_layers_are_validated() {
     let r = Rect::new(0, 0, 10, 10);
-    let gl = |ctx, dest| GlRect { ctx, dest, area: r };
-    let m = |gl| ToBrowser::VideoLayers { page: 1, surface: 1, videos: vec![], gl };
-    let good = m(vec![gl(3, r), gl(4, Rect::new(-5, -5, 20, 20))]);
+    let gl = |ctx, dest| GlRect { ctx, dest, area: r, backdrop: 0, after: 0 };
+    let video = VideoRect { player: 1, dest: r, area: r };
+    let m = |gl| ToBrowser::VideoLayers { page: 1, surface: 1, videos: vec![video], gl };
+    let good = m(vec![gl(3, r), gl(4, Rect::new(-5, -5, 20, 20)), GlRect { backdrop: 0x1020_30FF, after: 1, ..gl(5, r) }]);
     assert_eq!(ToBrowser::decode(&good.encode()).unwrap(), good);
+    // Debajo de mas videos de los que hay, o sobre un fondo que no es opaco, tampoco.
+    let (deep, faint) = (GlRect { after: 2, ..gl(1, r) }, GlRect { backdrop: 0x1020_3080, ..gl(1, r) });
     for bad in [
+        m(vec![deep]),
+        m(vec![faint]),
         m(vec![gl(0, r)]),
         m(vec![gl(1, Rect::new(0, 0, 0, 5))]),
         m(vec![gl(1, Rect::new(0, 0, -1, 5))]),

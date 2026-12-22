@@ -366,7 +366,7 @@ mod tests {
     fn layers_only_name_own_live_contexts() {
         let mut r = GlRoutes::default();
         let rect = rsm_protocol::Rect::new(0, 0, 4, 4);
-        let l = |ctx| rsm_protocol::GlRect { ctx, dest: rect, area: rect };
+        let l = |ctx| rsm_protocol::GlRect { ctx, dest: rect, area: rect, backdrop: 0, after: 0 };
         let mut add = |gid, host, page, ctx, incognito, epoch| {
             r.by_client.insert((host, page, ctx), gid);
             r.by_gid.insert(gid, Client { host, page, ctx, incognito, epoch, video_pending: false });

@@ -253,6 +253,22 @@ pub struct VideoLayer {
     pub area: IRect,
 }
 
+/// Lienzo WebGL que el anfitrion compone por debajo de la pagina, donde esta es transparente.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlPlace {
+    /// Contexto, el de `WebGlBackend::layer`.
+    pub ctx: u32,
+    /// Donde va la imagen entera, en pixeles del viewport.
+    pub dest: IRect,
+    /// Parte del viewport en la que puede verse.
+    pub area: IRect,
+    /// Color liso que la pagina tiene debajo (RGBA, `0xRRGGBBFF`) si el lienzo tiene alfa; 0 si
+    /// es opaco.
+    pub backdrop: u32,
+    /// Cuantos de los videos ([`Composer::videos`]) van debajo.
+    pub after: u8,
+}
+
 impl Composition {
     /// Anade lo que cambio despues, cuando esta composicion aun no se ha pintado.
     pub(crate) fn merge(&mut self, next: Composition) {
@@ -329,23 +345,37 @@ impl Composer {
         self.holes(false)
     }
 
-    /// Lienzos WebGL de lo ultimo grabado (en `player`, su contexto), donde quedan con el
-    /// desplazamiento actual.
-    pub fn gl_layers(&self) -> Vec<VideoLayer> {
-        self.holes(true)
+    /// Lienzos WebGL de lo ultimo grabado, donde quedan con el desplazamiento actual, cada uno
+    /// con los videos de [`Self::videos`] que tiene debajo.
+    pub fn gl_layers(&self) -> Vec<GlPlace> {
+        let mut out = Vec::new();
+        let mut videos = 0u8;
+        for (h, l) in self.placed() {
+            if !h.gl {
+                videos = videos.saturating_add(1);
+            } else {
+                out.push(GlPlace { ctx: l.player, dest: l.dest, area: l.area, backdrop: h.backdrop, after: videos });
+            }
+        }
+        out
     }
 
     fn holes(&self, gl: bool) -> Vec<VideoLayer> {
-        let Some(f) = &self.frame else { return Vec::new() };
-        let full = IRect::new(0, 0, f.width as i32, f.height as i32);
-        let place = |h: &crate::display::Hole| {
-            let d = f.shift(h.space, self.at);
-            let area = h.area.translate(d.0, d.1).intersect(&full);
-            let dest = h.dest.round_out().translate(d.0, d.1);
-            // Desplazado puede quedar fuera de lo que el navegador acepta: no se nombra.
-            (!area.is_empty() && crate::display::hole_fits(&dest)).then_some(VideoLayer { player: h.player, dest, area })
-        };
-        f.videos.iter().filter(|h| h.gl == gl).filter_map(place).collect()
+        self.placed().filter(|(h, _)| h.gl == gl).map(|(_, l)| l).collect()
+    }
+
+    /// Huecos que se ven, en el orden de la pagina, con su sitio actual.
+    fn placed(&self) -> impl Iterator<Item = (&crate::display::Hole, VideoLayer)> {
+        self.frame.iter().flat_map(move |f| {
+            let full = IRect::new(0, 0, f.width as i32, f.height as i32);
+            f.videos.iter().filter_map(move |h| {
+                let d = f.shift(h.space, self.at);
+                let area = h.area.translate(d.0, d.1).intersect(&full);
+                let dest = h.dest.round_out().translate(d.0, d.1);
+                // Desplazado puede quedar fuera de lo que el navegador acepta: no se nombra.
+                (!area.is_empty() && crate::display::hole_fits(&dest)).then_some((h, VideoLayer { player: h.player, dest, area }))
+            })
+        })
     }
 
     /// Tamano del viewport para el que se grabo lo ultimo.

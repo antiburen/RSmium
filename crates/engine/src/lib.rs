@@ -48,7 +48,7 @@ mod svg;
 mod util;
 mod view;
 
-pub use compose::VideoLayer;
+pub use compose::{GlPlace, VideoLayer};
 pub use media::MediaUpdate;
 pub use page::{Commit, Page};
 /// Para bajar la prioridad de los hilos que compilan scripts (vease `rsm_js`).

@@ -1,6 +1,7 @@
 //! El servidor del proceso de GPU: flujo troceado en mensajes de 4 MiB, lecturas por franjas y
 //! mensajes hostiles.
 
+use rsm_sys::gpu::GlAlpha;
 use rsm_sys::gpu::gl::Driver;
 use rsm_webgl::gl::consts::*;
 use rsm_webgl::gl::remote::{MAX_MESSAGE, Reply, Request, command_messages};
@@ -137,9 +138,9 @@ fn snapshot_respects_the_video_memory_budget() {
     drop(a);
 }
 
-/// `Snapshot` presenta sin leer: la imagen queda como capa (solo de un lienzo opaco), `Shown` la
-/// lee por franjas y, sin `preserveDrawingBuffer`, el lienzo queda borrado. Un cambio de tamano
-/// cambia la capa; perder el contexto o reiniciarlo la quita.
+/// `Snapshot` presenta sin leer: la imagen queda como capa (con la forma de alfa del contexto),
+/// `Shown` la lee por franjas y, sin `preserveDrawingBuffer`, el lienzo queda borrado. Un cambio
+/// de tamano cambia la capa; perder el contexto o reiniciarlo la quita.
 #[test]
 fn snapshot_feeds_the_layer() {
     let mut s = Server::new(Driver::Warp);
@@ -148,7 +149,8 @@ fn snapshot_feeds_the_layer() {
     assert!(s.layer().is_none(), "sin presentar no hay capa");
     assert_eq!(ask(&mut s, Request::Shown { y: 0, h: 2 }), Reply::NoPixels);
     assert_eq!(ask(&mut s, Request::Snapshot), Reply::Ok);
-    let t = s.layer().expect("capa del lienzo opaco");
+    let (t, kind) = s.layer().expect("capa del lienzo opaco");
+    assert_eq!(kind, GlAlpha::Opaque);
     assert_eq!((t.desc().width, t.desc().height), (4, 2));
     match ask(&mut s, Request::Shown { y: 1, h: 1 }) {
         Reply::Pixels { width: 4, height: 1, data, .. } => assert_eq!(data, [255, 128, 0, 255].repeat(4)),
@@ -169,16 +171,20 @@ fn snapshot_feeds_the_layer() {
     assert!(s.layer().is_none(), "tras cambiar de tamano, sin capa vieja");
     assert_eq!(ask(&mut s, Request::Shown { y: 0, h: 1 }), Reply::NoPixels);
     assert_eq!(ask(&mut s, Request::Snapshot), Reply::Ok);
-    assert_eq!(s.layer().map(|t| (t.desc().width, t.desc().height)), Some((8, 3)));
+    assert_eq!(s.layer().map(|(t, _)| (t.desc().width, t.desc().height)), Some((8, 3)));
     // Una franja enorme de una vez no se lee.
     assert_eq!(ask(&mut s, Request::Shown { y: 0, h: u32::MAX }), Reply::NoPixels);
     // Reiniciado: sin capa hasta la proxima presentacion.
     assert_eq!(ask(&mut s, Request::Reset), Reply::Ok);
     assert!(s.layer().is_none());
-    // Un lienzo con alfa presenta igual, pero no es capa: lo de debajo se veria a traves.
-    assert!(send(&mut s, &[Cmd::Init { attrs: Attrs { alpha: true, ..Attrs::default() }, width: 4, height: 4 }, Cmd::Clear(COLOR_BUFFER_BIT)]));
-    assert_eq!(ask(&mut s, Request::Snapshot), Reply::Ok);
-    assert!(s.layer().is_none());
+    // Con alfa, la capa dice como lo lleva (lo que diga el contexto, no quien lo nombre).
+    for (premultiplied, kind) in [(true, GlAlpha::Premultiplied), (false, GlAlpha::Straight)] {
+        s.handle(&Request::Reset.encode());
+        let attrs = Attrs { alpha: true, premultiplied_alpha: premultiplied, ..Attrs::default() };
+        assert!(send(&mut s, &[Cmd::Init { attrs, width: 4, height: 4 }, Cmd::Clear(COLOR_BUFFER_BIT)]));
+        assert_eq!(ask(&mut s, Request::Snapshot), Reply::Ok);
+        assert_eq!(s.layer().map(|l| l.1), Some(kind));
+    }
     // Perdido por ordenes hostiles: ni capa ni presentacion.
     s.handle(&Request::Reset.encode());
     assert!(send(&mut s, &[Cmd::Init { attrs: opaque, width: 4, height: 4 }]));

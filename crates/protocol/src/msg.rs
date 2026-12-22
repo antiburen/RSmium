@@ -581,7 +581,16 @@ impl ToBrowser {
             VideoLayers { videos, gl, .. } => {
                 check(videos.len() <= 16 && videos.iter().all(|v| v.dest.is_sane() && v.area.is_sane() && v.dest.width > 0 && v.dest.height > 0), "videos")?;
                 check(
-                    gl.len() <= 16 && gl.iter().all(|l| l.ctx != 0 && l.dest.is_sane() && l.area.is_sane() && l.dest.width > 0 && l.dest.height > 0),
+                    gl.len() <= 16
+                        && gl.iter().all(|l| {
+                            l.ctx != 0
+                                && l.dest.is_sane()
+                                && l.area.is_sane()
+                                && l.dest.width > 0
+                                && l.dest.height > 0
+                                && (l.backdrop == 0 || l.backdrop & 0xFF == 0xFF)
+                                && usize::from(l.after) <= videos.len()
+                        }),
                     "lienzos WebGL",
                 )
             }

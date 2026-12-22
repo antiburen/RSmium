@@ -120,8 +120,9 @@ impl BrowserWindow {
                 .collect(),
             _ => Vec::new(),
         };
-        // Lienzos WebGL opacos que compone el proceso de GPU, igual que los videos (y encima de
-        // ellos). Con la ventana por GDI no hay capas: la pagina los pinta (se le dice abajo).
+        // Lienzos WebGL que compone el proceso de GPU, igual que los videos, cada uno encima de
+        // los que la pagina pinta antes (`after`, contado entre los que van aqui). Con la ventana
+        // por GDI no hay capas: la pagina los pinta (se le dice abajo).
         let gl_layers: Vec<rsm_protocol::gpu::GlLayer> = match (&self.gpu, page, &content) {
             (Some(_), Some(page), Some(_)) => sh
                 .procs
@@ -131,7 +132,15 @@ impl BrowserWindow {
                     let dest = Some(offset(l.dest)).filter(rsm_protocol::Rect::is_sane)?;
                     let a = offset(l.area);
                     let area = SRect::new(a.x, a.y, a.width, a.height).intersect(&port)?;
-                    Some(rsm_protocol::gpu::GlLayer { context, dest, area: rsm_protocol::Rect::new(area.x, area.y, area.width, area.height) })
+                    let below = &videos[..usize::from(l.after).min(videos.len())];
+                    let after = gpu_layers.iter().filter(|(p, _)| below.iter().any(|v| v.player == *p)).count() as u8;
+                    Some(rsm_protocol::gpu::GlLayer {
+                        context,
+                        dest,
+                        area: rsm_protocol::Rect::new(area.x, area.y, area.width, area.height),
+                        backdrop: l.backdrop,
+                        after,
+                    })
                 })
                 .collect(),
             _ => Vec::new(),

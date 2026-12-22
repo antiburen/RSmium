@@ -54,14 +54,20 @@ impl Server {
     }
 
     /// Imagen presentada que el proceso de GPU compone bajo la pagina (ver
-    /// [`Request::Snapshot`]): solo la de un lienzo opaco (`alpha: false`), que tapa del todo lo
-    /// que queda debajo, y de un contexto vivo.
-    pub fn layer(&self) -> Option<&rsm_sys::gpu::gl::Texture> {
+    /// [`Request::Snapshot`]) y como lleva el alfa, segun los atributos del propio contexto (no
+    /// los que diga nadie de fuera). Solo de un contexto vivo.
+    pub fn layer(&self) -> Option<(&rsm_sys::gpu::gl::Texture, rsm_sys::gpu::GlAlpha)> {
         let e = self.exec.as_ref()?;
-        if e.is_lost() || e.state().attrs.alpha {
+        if e.is_lost() {
             return None;
         }
-        e.shown()
+        let a = e.state().attrs;
+        let alpha = match (a.alpha, a.premultiplied_alpha) {
+            (false, _) => rsm_sys::gpu::GlAlpha::Opaque,
+            (true, true) => rsm_sys::gpu::GlAlpha::Premultiplied,
+            (true, false) => rsm_sys::gpu::GlAlpha::Straight,
+        };
+        Some((e.shown()?, alpha))
     }
 
     /// El contexto se perdio por ordenes invalidas.

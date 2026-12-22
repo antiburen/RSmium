@@ -5,7 +5,7 @@ Composer:: fn compose(&mut self) -> Option<Composition>
 Composer:: fn dirty(&self) -> bool
 Composer:: fn forget(&mut self)
 Composer:: fn frames(&self) -> Vec<PlacedFrame>
-Composer:: fn gl_layers(&self) -> Vec<VideoLayer>
+Composer:: fn gl_layers(&self) -> Vec<GlPlace>
 Composer:: fn gliding(&self) -> bool
 Composer:: fn order(&mut self, o: ScrollOrder, now: Instant)
 Composer:: fn position(&self) -> ((f32, f32), u32)
@@ -129,6 +129,11 @@ compose: Composition.skip: Vec<(u32, u32)>
 compose: Frame.height: u32
 compose: Frame.list: Arc<DisplayList>
 compose: Frame.width: u32
+compose: GlPlace.after: u8
+compose: GlPlace.area: IRect
+compose: GlPlace.backdrop: u32
+compose: GlPlace.ctx: u32
+compose: GlPlace.dest: IRect
 compose: PlacedFrame.clip: IRect
 compose: PlacedFrame.covers: Vec<IRect>
 compose: PlacedFrame.key: u32
@@ -143,6 +148,7 @@ compose: VideoLayer.player: u32
 compose: struct Composer
 compose: struct Composition
 compose: struct Frame
+compose: struct GlPlace
 compose: struct PlacedFrame
 compose: struct ScrollOrder
 compose: struct VideoLayer
@@ -491,7 +497,7 @@ mod limits
 page: Commit.frame: Option<Arc<Frame>>, pub order: Option<ScrollOrder>,
 page: struct Commit
 page: struct Page
-use compose::VideoLayer
+use compose::{GlPlace, VideoLayer}
 use media::MediaUpdate
 use page::{Commit, Page}
 use rsm_js::set_compile_thread_init

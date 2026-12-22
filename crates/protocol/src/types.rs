@@ -512,6 +512,11 @@ wire_struct! {
         pub dest: Rect,
         /// Parte de la superficie en la que puede verse.
         pub area: Rect,
+        /// Color liso RGBA opaco (`0xRRGGBBFF`) que la pagina tiene debajo del lienzo en `area`,
+        /// o 0 si no lo hay (solo vale para un lienzo opaco).
+        pub backdrop: u32,
+        /// Cuantos de los `videos` del mensaje van debajo del lienzo.
+        pub after: u8,
     }
 }
 

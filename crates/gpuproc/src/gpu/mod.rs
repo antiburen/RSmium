@@ -13,7 +13,7 @@ mod video;
 
 use rsm_protocol::Rect;
 use rsm_protocol::gpu::{FromGpu, GPU_PROTOCOL_VERSION, GlLayer, MAX_GPU_DAMAGE, MAX_GPU_MESSAGE, ToGpu, VideoLayer};
-use rsm_sys::gpu::{Compositor, Device, Driver, Quad, Source, SurfaceProducer, Texture};
+use rsm_sys::gpu::{Compositor, Device, Driver, GlAlpha, Quad, Source, SurfaceProducer, Texture};
 use rsm_sys::ipc::{Limits, SharedAccess, SharedHandle, SharedMemory};
 use rsm_sys::sandbox;
 use std::collections::HashMap;
@@ -433,8 +433,50 @@ impl Gpu {
         }
         s.stale = false;
         let back = s.producer.back_buffer()?;
+        // Lienzos WebGL: solo contextos de este proceso con una imagen presentada (ver
+        // `Server::layer`, que dice tambien como lleva el alfa segun el propio contexto) y que esta
+        // composicion puede muestrear; el navegador solo nombra los de la pagina de la ventana.
+        // Uno con alfa va sobre el color liso que la pagina tiene debajo (si no lo hay, no va). La
+        // imagen esta abajo primero: se voltea. Lo que quede fuera de la superficie lo recorta el
+        // dibujo.
+        let device = &self.device;
+        let canvas = |l: &GlLayer| -> Vec<Quad<'_>> {
+            let Some((tex, alpha)) = self.gl.get(&l.context).and_then(|s| s.layer()).filter(|(t, _)| rsm_sys::gpu::gl_layer_usable(device, t)) else {
+                return Vec::new();
+            };
+            let clip = Some([l.area.x, l.area.y, l.area.width, l.area.height]);
+            let mut out = Vec::with_capacity(2);
+            if alpha != GlAlpha::Opaque {
+                if l.backdrop & 0xFF != 0xFF {
+                    return Vec::new();
+                }
+                let c = |k: u32| f32::from((l.backdrop >> k) as u8) / 255.0;
+                let a = l.area;
+                out.push(Quad {
+                    source: Source::Color([c(24), c(16), c(8), 1.0]),
+                    uv: [0.0; 4],
+                    dst: [a.x as f32, a.y as f32, a.width as f32, a.height as f32],
+                    clip,
+                    blend: false,
+                });
+            }
+            let d = l.dest;
+            out.push(Quad {
+                source: Source::Gl(tex, alpha),
+                uv: [0.0, 1.0, 1.0, 0.0],
+                dst: [d.x as f32, d.y as f32, d.width as f32, d.height as f32],
+                clip,
+                blend: alpha != GlAlpha::Opaque,
+            });
+            out
+        };
+        // En el orden de la pagina: cada lienzo encima de los videos que tiene debajo (`after`).
         let mut quads = Vec::new();
-        for v in videos {
+        for i in 0..=videos.len() {
+            for l in gl.iter().filter(|l| usize::from(l.after) == i) {
+                quads.extend(canvas(l));
+            }
+            let Some(v) = videos.get(i) else { break };
             if let Some((tex, uv, m)) = self.videos.frame(v.stream, v.frame) {
                 let d = v.dest;
                 quads.push(Quad {
@@ -442,22 +484,6 @@ impl Gpu {
                     uv,
                     dst: [d.x as f32, d.y as f32, d.width as f32, d.height as f32],
                     clip: Some([v.area.x, v.area.y, v.area.width, v.area.height]),
-                    blend: false,
-                });
-            }
-        }
-        // Lienzos WebGL: solo contextos de este proceso con una imagen presentada y opacos (ver
-        // `Server::layer`) y que esta composicion puede muestrear; el navegador solo nombra los de
-        // la pagina de la ventana. La imagen esta abajo primero: se voltea. Lo que quede fuera de
-        // la superficie lo recorta el dibujo.
-        for l in gl {
-            if let Some(tex) = self.gl.get(&l.context).and_then(|s| s.layer()).filter(|t| rsm_sys::gpu::gl_layer_usable(&self.device, t)) {
-                let d = l.dest;
-                quads.push(Quad {
-                    source: Source::GlOpaque(tex),
-                    uv: [0.0, 1.0, 1.0, 0.0],
-                    dst: [d.x as f32, d.y as f32, d.width as f32, d.height as f32],
-                    clip: Some([l.area.x, l.area.y, l.area.width, l.area.height]),
                     blend: false,
                 });
             }

@@ -97,7 +97,9 @@ gpu: FromGpu::VideoDrained = 9 { stream: u32, generation: u32 }
 gpu: FromGpu::VideoError = 8 { stream: u32, message: String }
 gpu: FromGpu::VideoFrame = 7 { stream: u32, generation: u32, frame: u32, time: i64, duration: i64, width: u32, height: u32, matrix: u8, full_range: bool }
 gpu: FromGpu::VideoOpened = 6 { stream: u32, ok: bool, message: String }
+gpu: GlLayer.after: u8
 gpu: GlLayer.area: Rect
+gpu: GlLayer.backdrop: u32
 gpu: GlLayer.context: u32
 gpu: GlLayer.dest: Rect
 gpu: ToGpu::CreateSurface = 2 { surface: u32, width: u32, height: u32 }
@@ -405,7 +407,9 @@ types: FramePlacement.clip: Rect
 types: FramePlacement.covers: Vec<Rect>
 types: FramePlacement.frame: u32
 types: FramePlacement.rect: Rect
+types: GlRect.after: u8
 types: GlRect.area: Rect
+types: GlRect.backdrop: u32
 types: GlRect.ctx: u32
 types: GlRect.dest: Rect
 types: InputEvent::Focus = 12 { focused: bool }
