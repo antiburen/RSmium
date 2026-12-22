@@ -824,6 +824,7 @@ page: PageState.history_pos: u32
 page: PageState.languages: Vec<String>
 page: PageState.last_activation: Option<std::time::Instant>
 page: PageState.last_modified: String
+page: PageState.leaving: Option<&'static str>
 page: PageState.media: crate::areas::Pending
 page: PageState.media_sources: std::collections::HashMap<String, rsm_js::Rooted>
 page: PageState.mo: crate::mutation::MoState

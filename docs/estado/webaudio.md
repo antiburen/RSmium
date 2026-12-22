@@ -270,6 +270,9 @@
   pagina cambie despues en los globales no le afecta.
 
 ## Pendiente
+- El grafo se calcula en el hilo de los scripts del documento, 50 ms por delante: mientras hay un `alert`,
+  `confirm` o `prompt` abierto, o un script largo, la salida se queda en silencio y `currentTime` parado.
+  Chrome lo calcula en un hilo de audio aparte.
 - `decodeAudioData` de MP3 en MP4 y de HE-AAC: faltan (rechazan con `EncodingError`).
 - La longitud de un ADTS se estima con su primera trama: si es mas larga que la media, la salida
   crece a pasos y copiarla cuesta decenas de ms en una tarea (archivos de minutos).

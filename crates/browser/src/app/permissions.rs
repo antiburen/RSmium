@@ -3,7 +3,7 @@
 
 use super::App;
 use super::tab::{PermissionPrompt, Tab};
-use crate::permission_policy::{Ask, VisibleDelay, decide, quiet_delay};
+use crate::permission_policy::{Ask, VisibleDelay, decide, dismissed, quiet_delay, today};
 use crate::question_guard::Question;
 use rsm_protocol::PermissionKind;
 
@@ -131,10 +131,15 @@ impl App {
     /// El usuario cierra con Escape la pregunta a la vista sin contestarla: la pagina la ve sin
     /// decidir y no se recuerda nada.
     pub(super) fn dismiss_question(&mut self, w: usize) {
-        let t = self.windows[w].active;
+        let (t, incognito) = (self.windows[w].active, self.windows[w].incognito);
         let tb = &mut self.windows[w].tabs[t];
         if let Some(first) = tb.permission.take() {
             let same = tb.take_same(&first);
+            // Cuenta para bloquear el origen (ver `permission_policy`).
+            if first.kind != PermissionKind::StorageAccess {
+                let (normal, private) = (&mut self.s.profile.settings, &mut self.s.incog_permissions);
+                self.s.profile.dirty_settings |= dismissed(normal, private, incognito, &first.origin.serialize(), first.kind as u32, today());
+            }
             for p in std::iter::once(first).chain(same) {
                 if p.kind == PermissionKind::StorageAccess {
                     let _ = self.s.procs.storage_access_reply(p.page, p.request, None);

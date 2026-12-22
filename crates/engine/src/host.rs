@@ -460,10 +460,6 @@ pub trait Host {
     fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32) {
         let _ = (level, message, source, line);
     }
-    /// `alert()`: se muestra sin esperar respuesta.
-    fn alert(&mut self, message: &str) {
-        let _ = message;
-    }
     /// `history.go(delta)`.
     fn history_go(&mut self, delta: i32) {
         let _ = delta;
@@ -627,10 +623,26 @@ pub trait ThreadWebGl: Send + Sync {
     fn webgl2_enabled(&self) -> bool;
 }
 
+/// Que dialogo abre un script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptDialog<'a> {
+    Alert,
+    Confirm,
+    /// `prompt`, con el texto que trae el campo.
+    Prompt(&'a str),
+}
+
 /// Servicios que los scripts necesitan con respuesta inmediata. El motor los llama mientras
 /// corre un script, asi que no pueden esperar al proceso navegador: quien los implementa
-/// responde con lo que ya tiene (una cache que el navegador valida y corrige despues).
+/// responde con lo que ya tiene (una cache que el navegador valida y corrige despues). Salvo
+/// [`ScriptServices::dialog`], que espera al usuario como manda HTML.
 pub trait ScriptServices {
+    /// `alert`, `confirm` o `prompt`: no vuelve hasta que el usuario (o el navegador) contesta.
+    /// `Some` si se acepto (con lo escrito, en `prompt`); `None` si se cancelo o no se muestra.
+    fn dialog(&mut self, kind: ScriptDialog<'_>, message: &str) -> Option<String> {
+        let _ = (kind, message);
+        None
+    }
     fn random_bytes(&mut self, out: &mut [u8]);
     fn digest(&mut self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>;
     /// `document.cookie`: las cookies visibles para los scripts.

@@ -158,6 +158,7 @@ Processes:: fn console(&self, page: PageId) -> Vec<String>
 Processes:: fn content(&self, page: PageId) -> Option<&Arc<rsm_gfx::Image>>
 Processes:: fn create_page(&mut self, o: PageOptions) -> Result<PageId, String>
 Processes:: fn dialog_reply(&mut self, page: PageId, dialog: u32, accepted: bool, text: Option<String>)
+Processes:: fn dialog_waiting(&self, page: PageId, dialog: u32) -> bool
 Processes:: fn document_data(&mut self, page: PageId, doc: DocumentId, data: &[u8]) -> bool
 Processes:: fn document_end(&mut self, page: PageId, doc: DocumentId, error: Option<NetErrorCode>)
 Processes:: fn document_timing(&mut self, page: PageId, doc: DocumentId, body: &rsm_net::BodyTiming)
@@ -330,7 +331,7 @@ host: PageEvent::BeforeUnload { page: PageId, ask: bool, frame: bool }
 host: PageEvent::Clipboard { page: PageId, text: String }
 host: PageEvent::ContextMenu { page: PageId, info: ContextMenuInfo }
 host: PageEvent::Cursor { page: PageId, cursor: Cursor }
-host: PageEvent::Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String }
+host: PageEvent::Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String, embedded: bool }
 host: PageEvent::Download { page: PageId, url: Url }
 host: PageEvent::Favicon { page: PageId, image: Arc<rsm_gfx::Image> }
 host: PageEvent::FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }

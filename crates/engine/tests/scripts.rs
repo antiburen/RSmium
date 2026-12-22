@@ -441,10 +441,12 @@ fn storage_cookies_history_and_dialogs() {
     assert_eq!(t.services.borrow().local.get("a").map(String::as_str), Some("1"));
     assert_eq!(t.js("try { localStorage.setItem('g', 'x'.repeat(2000)); 'cabe' } catch (e) { e.name }"), "QuotaExceededError");
     assert_eq!(t.js("document.cookie = 'k=v; path=/'; document.cookie"), "k=v");
-    // Los dialogos no bloquean: alert se muestra, confirm y prompt responden como suprimidos.
-    assert_eq!(t.js("alert('hola'); confirm('seguro?') + '|' + prompt('nombre')"), "false|null");
-    assert_eq!(t.host.alerts, ["hola"]);
-    assert!(t.errors().iter().any(|e| e.contains("does not block")));
+    // Los dialogos esperan la respuesta y el script sigue con ella: aceptados, confirm da true y
+    // prompt lo escrito; cancelados, false y null.
+    t.services.borrow_mut().answers = [None, Some(String::new()), Some("Ana".into()), None, None].into();
+    assert_eq!(t.js("alert('hola'); confirm('seguro?') + '|' + prompt('nombre', 'yo')"), "true|Ana");
+    assert_eq!(t.js("confirm() + '|' + prompt()"), "false|null");
+    assert_eq!(t.services.borrow().dialogs, ["alert hola", "confirm seguro?", "prompt nombre [yo]", "confirm ", "prompt  []"]);
     // Historial: pushState cambia la URL sin navegar; go y reload llegan al anfitrion.
     t.js("history.pushState({}, '', '/dir/otra?x=1'); location.hash = 'p'; history.go(-1); location.reload();");
     assert_eq!(t.host.same_document, ["https://example.test/dir/otra?x=1", "https://example.test/dir/otra?x=1#p"]);
@@ -1240,7 +1242,7 @@ fn before_unload_for_the_browser() {
     assert!(t.page.before_unload(&mut t.host));
     t.tick(10);
     assert_eq!(t.urls().len(), before, "{:?}", t.urls());
-    assert!(t.host.alerts.is_empty() && t.host.navigations.is_empty(), "{:?}", t.host.navigations);
+    assert!(t.services.borrow().dialogs.is_empty() && t.host.navigations.is_empty(), "{:?}", t.host.navigations);
     let mut t = Test::scripted();
     // Un plazo general propio, distinto del de salida, para ver que vuelve tras el evento.
     if let Some(o) = &mut t.script {

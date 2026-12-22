@@ -552,7 +552,9 @@ impl ToBrowser {
                     no_controls(c, "tipo")
                 })
             }
-            Dialog { message, default_text, .. } => {
+            Dialog { kind, message, default_text, .. } => {
+                // El de salida lo abre el navegador, nunca un renderer.
+                check(*kind != DialogKind::BeforeUnload, "dialogo")?;
                 max_len(message, limits::MAX_DIALOG_TEXT, "dialogo")?;
                 max_len(default_text, limits::MAX_DIALOG_TEXT, "dialogo")
             }

@@ -68,7 +68,6 @@ renderer::engine: EngineHost: fn clipboard_write(&mut self, command_id: u32, tex
 renderer::engine: EngineHost: fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32)
 renderer::engine: EngineHost: fn context_menu(&mut self, info: ContextMenuInfo)
 renderer::engine: EngineHost: fn coord(&mut self, ctx: u32, m: CoordMsg)
-renderer::engine: EngineHost: fn dialog(&mut self, kind: DialogKind, message: &str, default_text: &str) -> u32
 renderer::engine: EngineHost: fn document(&self) -> DocumentId
 renderer::engine: EngineHost: fn fetch(&mut self, req: FetchRequest) -> RequestId
 renderer::engine: EngineHost: fn fetch_keepalive(&mut self, req: FetchRequest)
@@ -155,7 +154,6 @@ renderer::engine: PageEngine: fn cache_message(&mut self, host: &mut dyn EngineH
 renderer::engine: PageEngine: fn commit(&mut self, host: &mut dyn EngineHost) -> Option<Commit>
 renderer::engine: PageEngine: fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str)
 renderer::engine: PageEngine: fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent)
-renderer::engine: PageEngine: fn dialog_reply(&mut self, host: &mut dyn EngineHost, dialog: u32, accepted: bool, text: Option<&str>)
 renderer::engine: PageEngine: fn document_data(&mut self, host: &mut dyn EngineHost, data: &[u8])
 renderer::engine: PageEngine: fn document_end(&mut self, host: &mut dyn EngineHost, error: Option<NetErrorCode>)
 renderer::engine: PageEngine: fn document_timing(&mut self, host: &mut dyn EngineHost, body: &rsm_protocol::BodyTiming)

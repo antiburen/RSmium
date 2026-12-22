@@ -151,7 +151,7 @@ struct Services {
     /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento.
     notifications: Option<bool>,
     out: VecDeque<Out>,
-    /// Pagina y documento en cuyo nombre se abren los contextos WebGL.
+    /// Pagina y documento en cuyo nombre se abren los contextos WebGL y los dialogos.
     gl: (p::PageId, p::DocumentId),
 }
 
@@ -259,6 +259,14 @@ impl e::ThreadWebGl for ThreadGl {
 }
 
 impl e::ScriptServices for Services {
+    fn dialog(&mut self, kind: e::ScriptDialog<'_>, message: &str) -> Option<String> {
+        let (kind, default) = match kind {
+            e::ScriptDialog::Alert => (p::DialogKind::Alert, ""),
+            e::ScriptDialog::Confirm => (p::DialogKind::Confirm, ""),
+            e::ScriptDialog::Prompt(default) => (p::DialogKind::Prompt, default),
+        };
+        super::dialogs::ask(self.gl.0, self.gl.1, kind, message, default)
+    }
     fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats> {
         super::formats::wait_decided()
     }
@@ -585,11 +593,6 @@ impl e::Host for Bridge<'_> {
         };
         let cut = |s: &str, max: usize| s.chars().take(max).collect::<String>();
         self.0.console(level, &cut(message, 4096), &cut(source, 1024), line);
-    }
-    fn alert(&mut self, message: &str) {
-        // Sin respuesta que esperar: el script ya siguio.
-        let cut: String = message.chars().take(4096).collect();
-        self.0.dialog(p::DialogKind::Alert, &cut, "");
     }
     fn ws_open(&mut self, socket: u32, url: &str, protocols: &[String]) {
         self.0.ws_open(socket, url, protocols.to_vec());

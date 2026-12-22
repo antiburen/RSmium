@@ -23,6 +23,9 @@ pub struct PageState {
     pub referrer: String,
     pub ready_state: &'static str,
     pub hidden: bool,
+    /// Los sucesos de salida que se estan atendiendo (`beforeunload`, `pagehide`, `unload`):
+    /// mientras, como en Chrome, no se abre ningun dialogo.
+    pub leaving: Option<&'static str>,
     pub last_modified: String,
     pub content_type: String,
     pub charset: String,
@@ -75,6 +78,7 @@ impl PageState {
             referrer: String::new(),
             ready_state: "loading",
             hidden: false,
+            leaving: None,
             last_modified: String::new(),
             content_type: "text/html".into(),
             charset: "UTF-8".into(),

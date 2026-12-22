@@ -626,16 +626,20 @@ impl Window {
     }
     /// `beforeunload`: devuelve verdadero si la pagina pide confirmar la salida.
     pub fn before_unload(&mut self) -> bool {
-        self.run(|cx, rt| {
-            let g = rt.global_object();
-            let (ev, d) = crate::events::new_event(cx, rt, "BeforeUnloadEvent", "beforeunload", false, true).ok()?;
-            crate::events::with_event(cx, d, |e| e.trusted = true);
-            let ok = crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d).ok()?;
-            let rv = crate::events::with_event(cx, d, |e| e.str("returnValue")).flatten();
-            Some(!ok || rv.is_some_and(|s| !s.is_empty()))
-        })
-        .flatten()
-        .unwrap_or(false)
+        self.cx.page.borrow_mut().leaving = Some("beforeunload");
+        let wants = self
+            .run(|cx, rt| {
+                let g = rt.global_object();
+                let (ev, d) = crate::events::new_event(cx, rt, "BeforeUnloadEvent", "beforeunload", false, true).ok()?;
+                crate::events::with_event(cx, d, |e| e.trusted = true);
+                let ok = crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d).ok()?;
+                let rv = crate::events::with_event(cx, d, |e| e.str("returnValue")).flatten();
+                Some(!ok || rv.is_some_and(|s| !s.is_empty()))
+            })
+            .flatten()
+            .unwrap_or(false);
+        self.cx.page.borrow_mut().leaving = None;
+        wants
     }
     /// `beforeunload` antes de que el navegador deje el documento, con `budget` para sus oyentes
     /// (despues las tareas vuelven a su plazo). Verdadero si piden confirmar la salida; si se
@@ -657,6 +661,7 @@ impl Window {
     /// `pagehide` (al guardarla en la cache de ida y vuelta, con `persisted`) o `pageshow` (al
     /// sacarla de ella).
     pub fn page_transition(&mut self, show: bool, persisted: bool) {
+        self.cx.page.borrow_mut().leaving = (!show).then_some("pagehide");
         self.run(move |cx, rt| {
             let g = rt.global_object();
             let ty = if show { "pageshow" } else { "pagehide" };
@@ -668,6 +673,7 @@ impl Window {
                 let _ = crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d);
             }
         });
+        self.cx.page.borrow_mut().leaving = None;
     }
     /// La pagina no puede entrar en la cache de ida y vuelta: escucha `unload` (como Chrome) o
     /// tiene workers vivos.
@@ -681,6 +687,7 @@ impl Window {
     /// Sin `pagehide` si ya lo recibio al intentar guardarla en la cache de ida y vuelta.
     pub fn unload(&mut self, budget: Duration, pagehide: bool) {
         self.set_budget(budget);
+        self.cx.page.borrow_mut().leaving = Some("unload");
         self.run(move |cx, rt| {
             let g = rt.global_object();
             if pagehide && let Ok((ev, d)) = crate::events::new_event(cx, rt, "PageTransitionEvent", "pagehide", false, false) {

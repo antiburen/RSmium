@@ -254,7 +254,6 @@ host: FrameRequest.url: String
 host: HashAlg::Sha256
 host: HashAlg::Sha384
 host: HashAlg::Sha512
-host: Host: fn alert(&mut self, message: &str)
 host: Host: fn audio_open(&mut self, player: u32, sample_rate: u32)
 host: Host: fn autofill_focus(&mut self, field: Option<crate::autofill::FocusedField>)
 host: Host: fn cache_send(&mut self, ctx: u32, data: Vec<u8>)
@@ -381,9 +380,13 @@ host: ResponseHead.redirected: bool
 host: ResponseHead.status: u16
 host: ResponseHead.status_text: String
 host: ResponseHead.url: String
+host: ScriptDialog::Alert
+host: ScriptDialog::Confirm
+host: ScriptDialog::Prompt(&'a str)
 host: ScriptOptions.services: std::rc::Rc<std::cell::RefCell<dyn ScriptServices>>, pub referrer: String, pub languages: Vec<String>, pub cookies_allowed: bool, pub heap_bytes: usize, pub task_time: std::time::Duration, pub budget_clock: Option<rsm_js::BudgetClock>, pub time_origin_ms: f64, pub navigation: rsm_webapi::NavigationTiming, pub cross_origin_isolated: bool, pub time_zone: Vec<TimeChange>, pub budget: PageBudget, pub canvas_noise: bool, pub pdf_viewer: bool,
 host: ScriptServices: fn cookies(&mut self) -> String
 host: ScriptServices: fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats>
+host: ScriptServices: fn dialog(&mut self, kind: ScriptDialog<'_>, message: &str) -> Option<String>
 host: ScriptServices: fn digest(&mut self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>
 host: ScriptServices: fn history_length(&mut self) -> u32
 host: ScriptServices: fn permission_state(&mut self, what: Permission) -> Option<bool>
@@ -436,6 +439,7 @@ host: enum MouseButton
 host: enum RedirectMode
 host: enum ReferrerPolicy
 host: enum RequestMode
+host: enum ScriptDialog<'a>
 host: enum StopFind
 host: enum StorageError
 host: enum StorageOp<'a>
