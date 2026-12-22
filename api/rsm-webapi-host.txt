@@ -191,6 +191,78 @@ canvas_path: fn mul(a: &Matrix, b: &Matrix) -> Matrix
 canvas_path: fn parse_svg(d: &str, b: &mut Builder)
 canvas_path: fn transformed(p: &CanvasPath, t: &Matrix) -> CanvasPath
 canvas_path: struct Builder
+credentials: Assertion.authenticator_data: Vec<u8>
+credentials: Assertion.client_data_json: Vec<u8>
+credentials: Assertion.credential_id: Vec<u8>
+credentials: Assertion.signature: Vec<u8>
+credentials: Assertion.user_handle: Option<Vec<u8>>, pub attachment: Option<Attachment>,
+credentials: Attachment::Any
+credentials: Attachment::CrossPlatform
+credentials: Attachment::Platform
+credentials: Attestation.attachment: Option<Attachment>
+credentials: Attestation.attestation_object: Vec<u8>
+credentials: Attestation.authenticator_data: Vec<u8>
+credentials: Attestation.client_data_json: Vec<u8>
+credentials: Attestation.credential_id: Vec<u8>
+credentials: Attestation.resident_key: Option<bool>
+credentials: Attestation.transports: u32
+credentials: Conveyance::Direct
+credentials: Conveyance::Indirect
+credentials: Conveyance::None
+credentials: CreateRequest.algorithms: Vec<i32>
+credentials: CreateRequest.attachment: Attachment
+credentials: CreateRequest.attestation: Conveyance
+credentials: CreateRequest.challenge: Vec<u8>
+credentials: CreateRequest.exclude: Vec<Descriptor>
+credentials: CreateRequest.resident_key: Requirement
+credentials: CreateRequest.rp_id: Option<String>
+credentials: CreateRequest.rp_name: String
+credentials: CreateRequest.timeout_ms: Option<u32>
+credentials: CreateRequest.user_display_name: String
+credentials: CreateRequest.user_id: Vec<u8>
+credentials: CreateRequest.user_name: String
+credentials: CreateRequest.user_verification: Requirement
+credentials: CredentialsError::ActivationRequired
+credentials: CredentialsError::BadRelyingPartyId
+credentials: CredentialsError::Excluded
+credentials: CredentialsError::InsecureProtocol
+credentials: CredentialsError::InvalidDomain
+credentials: CredentialsError::NotAllowed
+credentials: CredentialsError::NotFocused
+credentials: CredentialsError::OpaqueOrigin
+credentials: CredentialsError::Pending
+credentials: CredentialsError::PolicyBlocked
+credentials: CredentialsError::Unknown
+credentials: CredentialsEvent::Asserted { id: u32, response: Box<Assertion> }
+credentials: CredentialsEvent::Available { id: u32, available: bool }
+credentials: CredentialsEvent::Created { id: u32, response: Box<Attestation> }
+credentials: CredentialsEvent::Failed { id: u32, error: CredentialsError }
+credentials: CredentialsOp::Abort { id: u32 }
+credentials: CredentialsOp::Available { id: u32 }
+credentials: CredentialsOp::Create { id: u32, request: Box<CreateRequest> }
+credentials: CredentialsOp::Get { id: u32, request: Box<GetRequest> }
+credentials: Descriptor.id: Vec<u8>
+credentials: Descriptor.transports: u32
+credentials: GetRequest.allow: Vec<Descriptor>
+credentials: GetRequest.challenge: Vec<u8>
+credentials: GetRequest.rp_id: Option<String>
+credentials: GetRequest.timeout_ms: Option<u32>
+credentials: GetRequest.user_verification: Requirement
+credentials: Requirement::Discouraged
+credentials: Requirement::Preferred
+credentials: Requirement::Required
+credentials: const TRANSPORTS: u32
+credentials: enum Attachment
+credentials: enum Conveyance
+credentials: enum CredentialsError
+credentials: enum CredentialsEvent
+credentials: enum CredentialsOp
+credentials: enum Requirement
+credentials: struct Assertion
+credentials: struct Attestation
+credentials: struct CreateRequest
+credentials: struct Descriptor
+credentials: struct GetRequest
 csp: Disposition::Enforce
 csp: Disposition::Report
 csp: Kind::Attribute
@@ -343,6 +415,7 @@ host: Host: fn console(&mut self, level: ConsoleLevel, message: &str, source: &s
 host: Host: fn cookie_get(&mut self) -> String
 host: Host: fn cookie_set(&mut self, cookie: &str)
 host: Host: fn coord_send(&mut self, ctx: u32, op: CoordOp)
+host: Host: fn credentials_send(&mut self, op: crate::credentials::CredentialsOp)
 host: Host: fn cssom_style(&mut self, node: NodeId, text: &str)
 host: Host: fn decode_image(&mut self, bytes: &[u8]) -> Option<crate::Bitmap>
 host: Host: fn digest(&mut self, algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>>
@@ -385,6 +458,7 @@ host: Host: fn node_inserted(&mut self, doc: &Document, node: NodeId)
 host: Host: fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>)
 host: Host: fn now(&mut self) -> f64
 host: Host: fn offset_box(&mut self, doc: &Document, node: NodeId) -> OffsetBox
+host: Host: fn passkeys(&mut self) -> bool
 host: Host: fn permission_state(&mut self, what: Permission) -> Option<bool>
 host: Host: fn port_close(&mut self, port: u64)
 host: Host: fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>)
@@ -649,6 +723,7 @@ impl RemoteGl
 impl WebGlBackend for RemoteGl
 mod canvas_api
 mod canvas_path
+mod credentials
 mod csp
 mod gl_backend
 mod host

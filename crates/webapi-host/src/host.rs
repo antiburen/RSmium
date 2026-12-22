@@ -1006,6 +1006,15 @@ pub trait Host {
     fn coord_send(&mut self, ctx: u32, op: CoordOp) {
         let _ = (ctx, op);
     }
+    /// El integrador ofrece claves de acceso (WebAuthn) a este documento: sin ellas,
+    /// `navigator.credentials` y `PublicKeyCredential` no existen.
+    fn passkeys(&mut self) -> bool {
+        false
+    }
+    /// Una peticion de claves de acceso; contesta con `Window::credentials_event`.
+    fn credentials_send(&mut self, op: crate::credentials::CredentialsOp) {
+        let _ = op;
+    }
     /// `document.cookie` (solo cookies no `HttpOnly`, decididas por el navegador).
     fn cookie_get(&mut self) -> String {
         String::new()

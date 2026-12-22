@@ -99,6 +99,7 @@ areas: Areas.canvas_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
 areas: Areas.canvas_register: Register
 areas: Areas.compat_install: fn(&Rc<Cx>, &mut Runtime, bool) -> Res<()>
 areas: Areas.compat_register: Register
+areas: Areas.credentials_register: Register
 areas: Areas.crypto_register: Register
 areas: Areas.media_register: Register
 areas: Areas.mse_register: Register
@@ -253,6 +254,8 @@ custom: struct CeState
 custom: struct Def
 cx: Cx.doc: RefCell<DocSlot>
 cx: Cx.host: RefCell<Box<dyn Host>>, pub s: RefCell<State>, pub fin: Rc<RefCell<Finalized>>, pub classes: OnceCell<crate::classes::Classes>, pub h: OnceCell<Helpers>, pub job: RefCell<Option<Box<dyn FnOnce(&mut Runtime)>>>, pub terminated: Cell<bool>, pub reporting: Cell<u32>, pub page: RefCell<crate::page::PageState>, pub ce: crate::custom::Ce, pub sh: crate::shadow::ShadowState, pub ex: crate::extras::Extras, pub wk: crate::worker::Workers, pub cv: crate::canvas::CanvasState, pub me: RefCell<std::rc::Weak<Cx>>, pub realm: Cell<Option<rsm_js::RealmId>>, pub blank: crate::blank::Blank, pub idb: crate::areas::IdbState, pub crypto: RefCell<Option<Box<dyn std::any::Any>>>, pub cache: std::cell::OnceCell<Box<dyn std::any::Any>>, pub audio: std::cell::OnceCell<Box<dyn std::any::Any>>, pub coord: RefCell<Option<Box<dyn std::any::Any>>>,
+cx: Cx.host: RefCell<Box<dyn Host>>, pub s: RefCell<State>, pub fin: Rc<RefCell<Finalized>>, pub classes: OnceCell<crate::classes::Classes>, pub h: OnceCell<Helpers>, pub job: RefCell<Option<Box<dyn FnOnce(&mut Runtime)>>>, pub terminated: Cell<bool>, pub reporting: Cell<u32>, pub page: RefCell<crate::page::PageState>, pub ce: crate::custom::Ce, pub sh: crate::shadow::ShadowState, pub ex: crate::extras::Extras, pub wk: crate::worker::Workers, pub cv: crate::canvas::CanvasState, pub me: RefCell<std::rc::Weak<Cx>>, pub realm: Cell<Option<rsm_js::RealmId>>, pub blank: crate::blank::Blank, pub idb: crate::areas::IdbState, pub crypto: RefCell<Option<Box<dyn std::any::Any>>>, pub cache: std::cell::OnceCell<Box<dyn std::any::Any>>, pub coord: RefCell<Option<Box<dyn std::any::Any>>>,
+cx: Cx.host: RefCell<Box<dyn Host>>, pub s: RefCell<State>, pub fin: Rc<RefCell<Finalized>>, pub classes: OnceCell<crate::classes::Classes>, pub h: OnceCell<Helpers>, pub job: RefCell<Option<Box<dyn FnOnce(&mut Runtime)>>>, pub terminated: Cell<bool>, pub reporting: Cell<u32>, pub page: RefCell<crate::page::PageState>, pub ce: crate::custom::Ce, pub sh: crate::shadow::ShadowState, pub ex: crate::extras::Extras, pub wk: crate::worker::Workers, pub cv: crate::canvas::CanvasState, pub me: RefCell<std::rc::Weak<Cx>>, pub realm: Cell<Option<rsm_js::RealmId>>, pub blank: crate::blank::Blank, pub idb: crate::areas::IdbState, pub crypto: RefCell<Option<Box<dyn std::any::Any>>>, pub cache: std::cell::OnceCell<Box<dyn std::any::Any>>, pub coord: RefCell<Option<Box<dyn std::any::Any>>>, pub credentials: RefCell<Option<Box<dyn std::any::Any>>>,
 cx: DocSlot::Owned(Box<Document>)
 cx: DocSlot::Parsing(Box<Parser>)
 cx: Finalized.keepers: Vec<u64>
@@ -358,14 +361,17 @@ eventloop: PortData.queue: Vec<(Rooted, Vec<Rooted>)>
 eventloop: PortData.remote: Option<u64>
 eventloop: PortData.started: bool
 eventloop: enum Algo
+eventloop: fn add_algo(cx: &Cx, rt: &Runtime, signal: Value, a: Algo)
 eventloop: fn deliver_message_ports(cx: &Cx, rt: &mut Runtime, target: Value, data: Value, origin: &str, source: Value, ports: &[Value]) -> Res<()>
 eventloop: fn next_turn(cx: &Cx, now: f64) -> Option<(u64, bool, u64)>
+eventloop: fn is_signal(cx: &Cx, rt: &Runtime, v: Value) -> bool
 eventloop: fn next_wakeup(cx: &Cx) -> Option<f64>
 eventloop: fn queue_fire(cx: &Cx, rt: &mut Runtime, t: Tgt, ty: &str, bubbles: bool, cancelable: bool) -> Res<()>
 eventloop: fn queue_task(cx: &Cx, f: TaskFn)
 eventloop: fn run_frames(cx: &Cx, rt: &mut Runtime, now: f64) -> Res<()>
 eventloop: fn run_idle(cx: &Cx, rt: &mut Runtime, deadline: f64) -> Res<()>
 eventloop: fn settle_decodes(cx: &Cx, rt: &mut Runtime, node: NodeId, ok: bool)
+eventloop: fn signal_aborted(cx: &Cx, rt: &Runtime, v: Value) -> bool
 eventloop: fn structured_clone(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> HostResult
 eventloop: fn structured_clone_for_storage(cx: &Cx, rt: &mut Runtime, v: Value) -> HostResult
 eventloop: fn take_task(cx: &Cx, now: f64) -> Option<TaskFn>

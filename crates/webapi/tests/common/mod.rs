@@ -59,6 +59,9 @@ pub struct Shared {
     pub cache: RefCell<Vec<(u32, Vec<u8>)>>,
     /// Ordenes de `BroadcastChannel` y Web Locks: (contexto, orden).
     pub coord: RefCell<Vec<(u32, CoordOp)>>,
+    /// Claves de acceso: si se ofrecen, y lo que pidieron las paginas.
+    pub passkeys: std::cell::Cell<bool>,
+    pub credentials: RefCell<Vec<rsm_webapi::credentials::CredentialsOp>>,
     /// Error de todos los elementos multimedia (`MediaError`): codigo y mensaje.
     pub media_error: RefCell<Option<(u8, String)>>,
     /// `canPlayType` contesta "probably" a todo (para crear `SourceBuffer`).
@@ -377,6 +380,12 @@ impl Host for TestHost {
     }
     fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
         self.0.cache.borrow_mut().push((ctx, data));
+    }
+    fn passkeys(&mut self) -> bool {
+        self.0.passkeys.get()
+    }
+    fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
+        self.0.credentials.borrow_mut().push(op);
     }
     fn coord_send(&mut self, ctx: u32, op: CoordOp) {
         self.0.coord.borrow_mut().push((ctx, op));

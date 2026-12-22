@@ -1,4 +1,7 @@
 use super::*;
+use crate::credentials::{
+    Assertion, Attachment, Attestation, Conveyance, CreateRequest, CredentialsError, CredentialsEvent, CredentialsOp, Descriptor, GetRequest, Requirement,
+};
 
 fn mods() -> Modifiers {
     Modifiers { shift: true, ctrl: false, alt: true, meta: false }
@@ -39,6 +42,77 @@ fn resource_timing_is_validated() {
     ] {
         assert!(msg(bad).validate().is_err());
     }
+}
+
+fn create_request() -> CreateRequest {
+    CreateRequest {
+        rp_id: Some("example.org".into()),
+        rp_name: "Sitio".into(),
+        user_id: Bytes(vec![1; 16]),
+        user_name: "a@example.org".into(),
+        user_display_name: "A".into(),
+        challenge: Bytes(vec![2; 32]),
+        algorithms: vec![-7, -257],
+        timeout_ms: Some(60_000),
+        attachment: Attachment::Platform,
+        resident_key: Requirement::Preferred,
+        user_verification: Requirement::Required,
+        attestation: Conveyance::Direct,
+        exclude: vec![Descriptor { id: Bytes(vec![3; 32]), transports: 0x10 }],
+    }
+}
+
+fn get_request() -> GetRequest {
+    GetRequest { rp_id: None, challenge: Bytes(vec![4; 32]), timeout_ms: None, user_verification: Requirement::Discouraged, allow: vec![] }
+}
+
+fn assertion() -> Assertion {
+    Assertion {
+        client_data_json: Bytes(b"{}".to_vec()),
+        credential_id: Bytes(vec![1; 16]),
+        authenticator_data: Bytes(vec![2; 37]),
+        signature: Bytes(vec![3; 70]),
+        user_handle: Some(Bytes(vec![4; 16])),
+        attachment: Some(Attachment::CrossPlatform),
+    }
+}
+
+/// Claves de acceso: listas, nombres y bytes acotados en los dos sentidos.
+#[test]
+fn credential_messages_are_bounded() {
+    let op = |op: CredentialsOp| ToBrowser::Credentials { page: 1, doc: 1, op };
+    let create = |c: CreateRequest| op(CredentialsOp::Create { id: 1, request: Box::new(c) });
+    let get = |g: GetRequest| op(CredentialsOp::Get { id: 1, request: g });
+    assert!(create(create_request()).validate().is_ok() && get(get_request()).validate().is_ok());
+    let descriptor = Descriptor { id: Bytes(vec![0; 8]), transports: 0 };
+    let base = create_request();
+    for bad in [
+        CreateRequest { user_id: Bytes(vec![0; credentials::MAX_USER_ID + 1]), ..base.clone() },
+        CreateRequest { challenge: Bytes(vec![0; credentials::MAX_CHALLENGE + 1]), ..base.clone() },
+        CreateRequest { algorithms: vec![], ..base.clone() },
+        CreateRequest { algorithms: vec![-7; credentials::MAX_ALGORITHMS + 1], ..base.clone() },
+        CreateRequest { rp_id: Some("a".repeat(credentials::MAX_RP_ID + 1)), ..base.clone() },
+        CreateRequest { rp_id: Some("a\nb".into()), ..base.clone() },
+        CreateRequest { rp_name: "n".repeat(credentials::MAX_NAME + 1), ..base.clone() },
+        CreateRequest { user_name: "a\0b".into(), ..base.clone() },
+        CreateRequest { exclude: vec![descriptor.clone(); credentials::MAX_DESCRIPTORS + 1], ..base.clone() },
+        CreateRequest { exclude: vec![Descriptor { transports: 0x8, ..descriptor.clone() }], ..base.clone() },
+        CreateRequest { exclude: vec![Descriptor { id: Bytes(vec![0; credentials::MAX_CREDENTIAL_ID + 1]), transports: 0 }], ..base },
+    ] {
+        assert!(create(bad.clone()).validate().is_err(), "{bad:?}");
+    }
+    assert!(get(GetRequest { allow: vec![descriptor; credentials::MAX_DESCRIPTORS + 1], ..get_request() }).validate().is_err());
+    let back = |event: CredentialsEvent| ToRenderer::Credentials { page: 1, doc: 1, event };
+    let ok = back(CredentialsEvent::Asserted { id: 1, response: assertion() });
+    assert!(ok.validate().is_ok());
+    assert_eq!(ToRenderer::decode(&ok.encode()).unwrap(), ok);
+    let big = Assertion { signature: Bytes(vec![0; credentials::MAX_RESPONSE_FIELD + 1]), ..assertion() };
+    assert!(back(CredentialsEvent::Asserted { id: 1, response: big }).validate().is_err());
+    // Un codigo de error que no existe no se decodifica.
+    let mut bytes = back(CredentialsEvent::Failed { id: 1, error: CredentialsError::Unknown }).encode();
+    let last = bytes.len() - 1;
+    bytes[last] = 200;
+    assert!(ToRenderer::decode(&bytes).is_err());
 }
 
 fn samples_to_renderer() -> Vec<ToRenderer> {
@@ -164,6 +238,25 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             ctx: 0,
             event: LockEvent::Snapshot { id: 5, held: vec![LockInfo { name: "a".into(), exclusive: true, client: "c".into() }], pending: vec![] },
         },
+        ToRenderer::Credentials {
+            page: 1,
+            doc: 2,
+            event: CredentialsEvent::Created {
+                id: 1,
+                response: Attestation {
+                    client_data_json: Bytes(b"{}".to_vec()),
+                    credential_id: Bytes(vec![1; 16]),
+                    authenticator_data: Bytes(vec![2; 37]),
+                    attestation_object: Bytes(vec![3; 40]),
+                    transports: 0x30,
+                    attachment: None,
+                    resident_key: Some(true),
+                },
+            },
+        },
+        ToRenderer::Credentials { page: 1, doc: 2, event: CredentialsEvent::Asserted { id: 2, response: assertion() } },
+        ToRenderer::Credentials { page: 1, doc: 2, event: CredentialsEvent::Failed { id: 3, error: CredentialsError::Pending } },
+        ToRenderer::Credentials { page: 1, doc: 2, event: CredentialsEvent::Available { id: 4, available: true } },
     ]
 }
 
@@ -300,6 +393,10 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::Locks { page: 1, doc: 2, ctx: 0, op: LockOp::Request { id: 1, name: "l".into(), exclusive: true, if_available: false, steal: true } },
         ToBrowser::Locks { page: 1, doc: 2, ctx: 0, op: LockOp::Query { id: 2 } },
         ToBrowser::Locks { page: 1, doc: 2, ctx: 0, op: LockOp::SnapshotRead {} },
+        ToBrowser::Credentials { page: 1, doc: 2, op: CredentialsOp::Create { id: 1, request: Box::new(create_request()) } },
+        ToBrowser::Credentials { page: 1, doc: 2, op: CredentialsOp::Get { id: 2, request: get_request() } },
+        ToBrowser::Credentials { page: 1, doc: 2, op: CredentialsOp::Abort { id: 2 } },
+        ToBrowser::Credentials { page: 1, doc: 2, op: CredentialsOp::Available { id: 3 } },
         ToBrowser::CoordGone { page: 1, doc: 2, ctx: 3 },
         ToBrowser::AudioOpen { page: 1, doc: 2, player: 3, sample_rate: 48_000 },
         ToBrowser::Gl { page: 1, doc: 2, ctx: 1, data: Bytes(vec![1, 2, 3]) },

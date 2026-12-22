@@ -106,6 +106,8 @@ pub struct Fake {
     pub media_closed: Vec<u32>,
     /// Pantalla completa pedida o dejada: (numero, entrar). La atiende quien use el anfitrion.
     pub fullscreen: Vec<(u32, bool)>,
+    /// Peticiones de claves de acceso de la pagina.
+    pub credentials: Vec<rsm_webapi::credentials::CredentialsOp>,
 }
 
 impl Fake {
@@ -136,6 +138,9 @@ impl Fake {
 }
 
 impl Host for Fake {
+    fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
+        self.credentials.push(op);
+    }
     fn fullscreen(&mut self, id: u32, on: bool) {
         self.fullscreen.push((id, on));
     }
@@ -296,6 +301,8 @@ pub struct Services {
     pub cookies: Vec<String>,
     /// WebGL con un ejecutor WARP en el proceso (y WebGL 2 activado).
     pub webgl: bool,
+    /// Se ofrecen claves de acceso.
+    pub passkeys: bool,
 }
 
 /// Criptografia de mentira para los workers de las pruebas.
@@ -325,6 +332,9 @@ impl rsm_engine::host::ThreadCrypto for TestCrypto {
 }
 
 impl ScriptServices for Services {
+    fn passkeys(&mut self) -> bool {
+        self.passkeys
+    }
     fn dialog(&mut self, kind: ScriptDialog<'_>, message: &str) -> Option<String> {
         let default = match kind {
             ScriptDialog::Prompt(d) => format!(" [{d}]"),

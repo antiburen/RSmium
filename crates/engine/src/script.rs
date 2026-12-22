@@ -71,6 +71,8 @@ pub(crate) struct Queue {
     /// `BroadcastChannel` y Web Locks: (contexto, orden). Tampoco se descartan (un lock sin
     /// soltar bloquea a otras pestanas).
     pub coord: Vec<(u32, w::CoordOp)>,
+    /// Peticiones de claves de acceso.
+    pub credentials: Vec<w::credentials::CredentialsOp>,
     /// Bytes que suman.
     queued: usize,
     /// Navegaciones de otras ventanas: (destino, URL, reemplaza, con gesto).
@@ -948,6 +950,16 @@ impl w::Host for Bridge {
     }
     fn fullscreen_allowed(&mut self) -> bool {
         self.services(false, |s| s.fullscreen_allowed())
+    }
+    fn passkeys(&mut self) -> bool {
+        self.services(false, |s| s.passkeys())
+    }
+    fn credentials_send(&mut self, op: w::credentials::CredentialsOp) {
+        let mut q = self.q.borrow_mut();
+        // La API no deja mas peticiones sin contestar que estas.
+        if q.credentials.len() < MAX_QUEUED {
+            q.credentials.push(op);
+        }
     }
     fn fullscreen(&mut self, id: u32, on: bool) {
         let mut q = self.q.borrow_mut();

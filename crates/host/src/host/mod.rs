@@ -20,6 +20,7 @@ use crate::hang::{self, Silence};
 pub mod fonts;
 mod idb;
 pub mod isolation;
+pub mod passkeys;
 mod storage_out;
 use crate::keepalive;
 use crate::network::sockets;
@@ -84,6 +85,9 @@ pub struct HostConfig {
     /// Registro de red de diagnostico (`--registro-red=`, solo en modo de prueba). Sin el, no
     /// se registra nada.
     pub net_log: Option<Arc<crate::netlog::NetLog>>,
+    /// Quien crea y usa las claves de acceso. Sin el, las paginas no ven
+    /// `navigator.credentials`; la aplicacion pone el del sistema.
+    pub passkeys: Option<Arc<dyn rsm_sys::webauthn::Authenticator>>,
 }
 
 /// Intentos de lanzar un renderer (esperas de 100, 200 y 400 ms entre ellos).
@@ -109,6 +113,7 @@ impl Default for HostConfig {
             gpu: gpu::GpuConfig::default(),
             launch_failures: 0,
             net_log: None,
+            passkeys: None,
         }
     }
 }
@@ -300,6 +305,12 @@ pub enum PageEvent {
         kind: PermissionKind,
         origin: Origin,
     },
+    /// La pestana `page` pide crear o usar una clave de acceso: si tiene el foco se responde
+    /// con [`Processes::passkey_reply`] y la ventana que va debajo del dialogo del sistema.
+    PasskeyRequest {
+        page: PageId,
+        token: u64,
+    },
     /// El documento de `origin` en el marco `frame` pide acceso a sus cookies de terceros
     /// (`requestStorageAccess`) y hay que preguntar al usuario: se responde con
     /// [`Processes::storage_access_reply`].
@@ -442,6 +453,16 @@ pub(crate) enum HostMsg {
         gid: u32,
         data: Vec<u8>,
     },
+    /// El proveedor de claves de acceso termino (ver [`passkeys`]).
+    Passkey {
+        token: u64,
+        result: Result<passkeys::Outcome, rsm_sys::webauthn::Failure>,
+    },
+    /// La respuesta a las consultas de disponibilidad.
+    PasskeyAvailable {
+        private: bool,
+        available: bool,
+    },
 }
 
 #[derive(Default)]
@@ -528,6 +549,8 @@ pub(crate) struct PageState {
     pub(crate) popup_input: Option<Instant>,
     /// Pulsacion (su `last_input`) que ya uso la pantalla completa (ver `frames/fullscreen.rs`).
     pub(crate) fullscreen_input: Option<Instant>,
+    /// Pulsacion que ya sirvio para registrar una clave de acceso desde un marco.
+    pub(crate) passkey_input: Option<Instant>,
     /// Documento que recibio entrada del usuario, y el que tiene oyentes de `beforeunload`.
     pub(crate) activated: Option<DocumentId>,
     pub(crate) before_unload: Option<DocumentId>,
@@ -627,6 +650,8 @@ pub struct Processes {
     /// IndexedDB de los dos perfiles.
     pub idb: crate::idb::IdbHub,
     pub coord: crate::coord::CoordHub,
+    /// La peticion de `navigator.credentials` en curso (ver [`passkeys`]).
+    passkeys: passkeys::Passkeys,
     /// Cache Storage de los dos perfiles.
     pub cache: crate::cache::CacheHub,
     /// WebSocket de las paginas (ver [`sockets`]).
@@ -668,6 +693,7 @@ pub(crate) fn image_bytes_mut(img: &mut Arc<rsm_gfx::Image>) -> &mut [u8] {
 impl Processes {
     pub fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes {
         let font_server = fonts::FontServer::new(fonts.source.clone(), fonts.files);
+        let script_policy = scripts::ScriptPolicy::offering_passkeys(cfg.passkeys.is_some());
         let inbox = Inbox::new(waker.clone());
         let mut cache = crate::cache::CacheHub::new();
         let woken = inbox.clone();
@@ -696,7 +722,7 @@ impl Processes {
             next_edit: 1,
             last_memory_check: Instant::now(),
             scheme: rsm_protocol::ColorScheme::Light,
-            scripts: scripts::ScriptPolicy::default(),
+            scripts: script_policy,
             violations: Vec::new(),
             vsync: vsync::Vsync::new(),
             frames: HashMap::new(),
@@ -712,6 +738,7 @@ impl Processes {
             idb: crate::idb::IdbHub::with_usage(cache.usage(false), cache.usage(true)),
             cache,
             coord: crate::coord::CoordHub::new(),
+            passkeys: passkeys::Passkeys::default(),
             sockets: sockets::Sockets::default(),
             accounts: Default::default(),
             gl: webgl::GlRoutes::default(),
@@ -870,6 +897,7 @@ impl Processes {
                 fetch_threads: Default::default(),
                 last_input: None,
                 popup_input: None,
+                passkey_input: None,
                 fullscreen_input: None,
                 activated: None,
                 before_unload: None,
@@ -1519,6 +1547,8 @@ impl Processes {
                     self.keepalive.done(id);
                     self.start_queued();
                 }
+                HostMsg::Passkey { token, result } => self.on_passkey_done(token, result),
+                HostMsg::PasskeyAvailable { private, available } => self.on_passkey_available(private, available),
                 HostMsg::FetchDone { page, request, id } => {
                     if let Some(p) = self.pages.get_mut(&page)
                         && p.fetches.get(&request).is_some_and(|f| f.id == id)
@@ -1866,6 +1896,7 @@ impl Processes {
             | B::Idb { page, doc, .. }
             | B::Broadcast { page, doc, .. }
             | B::Locks { page, doc, .. }
+            | B::Credentials { page, doc, .. }
             | B::CoordGone { page, doc, .. }
             | B::Cache { page, doc, .. }
             | B::Gl { page, doc, .. }
@@ -1984,6 +2015,7 @@ impl Processes {
             B::Idb { doc, ctx, data, .. } => return self.on_idb(host_id, page, doc, ctx, &data.0, out),
             B::Broadcast { doc, ctx, op, .. } => return self.on_broadcast(host_id, page, doc, ctx, op, out),
             B::Locks { doc, ctx, op, .. } => return self.on_locks(host_id, page, doc, ctx, op, out),
+            B::Credentials { doc, op, .. } => return self.on_credentials(host_id, page, doc, op, out),
             B::CoordGone { doc, ctx, .. } => return self.on_coord_gone(host_id, page, doc, ctx),
             B::Cache { doc, ctx, data, .. } => return self.on_cache(host_id, page, doc, ctx, &data.0, out),
             B::Gl { ctx, data, .. } => return self.on_gl(host_id, page, ctx, data.0, out),
@@ -2399,7 +2431,7 @@ impl Processes {
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } | B::Dialog { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
             B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Cache { .. } | B::Gl { .. } => {}
-            B::Broadcast { .. } | B::Locks { .. } | B::CoordGone { .. } | B::Fullscreen { .. } | B::FrameFullscreen { .. } => {}
+            B::Broadcast { .. } | B::Locks { .. } | B::CoordGone { .. } | B::Credentials { .. } | B::Fullscreen { .. } | B::FrameFullscreen { .. } => {}
             B::AutofillFocus { .. } | B::FormSubmitted { .. } => {}
         }
     }

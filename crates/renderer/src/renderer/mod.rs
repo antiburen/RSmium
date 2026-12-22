@@ -13,6 +13,7 @@ pub mod engine;
 pub mod fonts;
 mod formats;
 pub mod page;
+mod passkeys;
 pub mod pdf_view;
 pub use crate::provisional;
 pub mod webgl;
@@ -526,6 +527,11 @@ impl EngineHost for PageCtx {
             self.out.push(ToBrowser::Cache { page: self.id, doc: self.doc, ctx, data: Bytes(c.to_vec()) });
         }
     }
+    fn credentials(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
+        if let Some(op) = passkeys::to_browser(op) {
+            self.out.push(ToBrowser::Credentials { page: self.id, doc: self.doc, op });
+        }
+    }
     fn coord(&mut self, ctx: u32, m: engine::CoordMsg) {
         let (page, doc) = (self.id, self.doc);
         self.out.push(match m {
@@ -801,6 +807,7 @@ impl Process {
             | T::Cache { page, .. }
             | T::Broadcast { page, .. }
             | T::Locks { page, .. }
+            | T::Credentials { page, .. }
             | T::FrameRendered { page, .. }
             | T::Fullscreen { page, .. }
             | T::FrameFullscreen { page, .. }
@@ -942,6 +949,7 @@ impl Process {
                 e.coord_event(h, ctx, rsm_webapi::CoordEvent::Message { channels, data: data.0 });
             }
             T::Locks { doc, ctx, event, .. } if doc == h.doc => e.coord_event(h, ctx, page::lock_event(event)),
+            T::Credentials { doc, event, .. } if doc == h.doc => e.credentials_event(h, passkeys::to_page(event)),
             T::FrameRendered { rendered, .. } => e.set_rendered(h, rendered),
             T::AutofillFill { doc, field, values, .. } if doc == h.doc => e.autofill(h, field, &values),
             T::ScriptContext {

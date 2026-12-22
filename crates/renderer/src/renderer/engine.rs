@@ -222,6 +222,10 @@ pub trait EngineHost {
     fn coord(&mut self, ctx: u32, m: CoordMsg) {
         let _ = (ctx, m);
     }
+    /// Peticion de claves de acceso del documento.
+    fn credentials(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
+        let _ = op;
+    }
     /// El elemento del marco tiene caja, o dejo de tenerla.
     fn frame_rendered(&mut self, frame: u32, rendered: bool);
     /// Navegacion de otra ventana, por referencia o por nombre.
@@ -369,6 +373,8 @@ pub trait PageEngine {
     fn cache_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
     /// Novedad de `BroadcastChannel` o Web Locks para el documento (`ctx` 0) o uno de sus workers.
     fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent) {}
+    /// Respuesta a una peticion de claves de acceso del documento.
+    fn credentials_event(&mut self, host: &mut dyn EngineHost, ev: rsm_webapi::credentials::CredentialsEvent) {}
     /// Quien contiene a este marco dejo de mostrarlo, o volvio a hacerlo.
     fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {}
     /// Llega antes del `load_document` del documento `ctx.doc`.

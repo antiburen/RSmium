@@ -1,6 +1,7 @@
 //! Mensajes en ambos sentidos, con codificacion versionada y validacion semantica.
 
 use crate::autofill::{AutofillField, FieldRole, SubmittedForm};
+use crate::credentials::{CredentialsEvent, CredentialsOp};
 use crate::types::*;
 use crate::wire::{Bytes, DecodeError, Reader, Wire, Writer};
 use crate::wire_enum;
@@ -22,6 +23,7 @@ wire_enum! {
     // rango 300..=399: WebGL
     // rango 400..=499: Cache Storage (400..=409) y coordinacion entre pestanas, BroadcastChannel y
     // Web Locks (410..=419)
+    // rango 500..=599: claves de acceso (WebAuthn)
     /// Del navegador al renderer.
     pub enum ToRenderer {
         /// Primer mensaje tras `Hello`. `font_index` es el indice de caras de `rsm_text::db::encode_index`.
@@ -168,6 +170,8 @@ wire_enum! {
         Broadcast = 410 { page: PageId, doc: DocumentId, ctx: u32, channels: Vec<u32>, data: Bytes },
         /// Novedad de una peticion de Web Locks del documento o de uno de sus workers.
         Locks = 411 { page: PageId, doc: DocumentId, ctx: u32, event: LockEvent },
+        /// Respuesta a una peticion de `navigator.credentials` del documento.
+        Credentials = 500 { page: PageId, doc: DocumentId, event: CredentialsEvent },
         /// Fin y tamanos del cuerpo del documento (Navigation Timing), antes de `DocumentEnd`.
         DocumentTiming = 412 { page: PageId, doc: DocumentId, body: BodyTiming },
         /// WebSocket `socket` de este documento: el apreton de manos termino. Estos mensajes
@@ -199,6 +203,7 @@ wire_enum! {
     // rango 300..=399: WebGL
     // rango 400..=499: Cache Storage (400..=409) y coordinacion entre pestanas, BroadcastChannel y
     // Web Locks (410..=419)
+    // rango 500..=599: claves de acceso (WebAuthn)
     /// Del renderer al navegador. Todo se valida como hostil.
     pub enum ToBrowser {
         Hello = 1 { version: u16 },
@@ -325,6 +330,8 @@ wire_enum! {
         Broadcast = 410 { page: PageId, doc: DocumentId, ctx: u32, op: BroadcastOp },
         /// Web Locks del documento o de uno de sus workers, con el mismo ambito.
         Locks = 411 { page: PageId, doc: DocumentId, ctx: u32, op: LockOp },
+        /// `navigator.credentials` de un documento (claves de acceso).
+        Credentials = 500 { page: PageId, doc: DocumentId, op: CredentialsOp },
         /// Termino el worker `ctx` (nunca 0) del documento: se van sus canales, locks y peticiones.
         CoordGone = 412 { page: PageId, doc: DocumentId, ctx: u32 },
         /// Abre el WebSocket `socket` (numero que elige el renderer, unico en la pagina). La
@@ -547,6 +554,7 @@ impl ToRenderer {
                 check(!channels.is_empty() && channels.len() <= limits::MAX_CLIENT_CHANNELS && data.0.len() <= limits::MAX_MESSAGE, "BroadcastChannel")
             }
             Locks { event, .. } => check(event.is_valid(), "Web Locks"),
+            Credentials { event, .. } => check(event.is_valid(), "claves de acceso"),
             Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
             WsOpened { protocol, extensions, .. } => {
                 max_len(protocol, 1024, "subprotocolo")?;
@@ -683,6 +691,7 @@ impl ToBrowser {
             Idb { data, .. } => check(data.0.len() <= limits::MAX_IDB_CHUNK && !data.0.is_empty(), "indexeddb"),
             Broadcast { op, .. } => check(op.is_valid(), "BroadcastChannel"),
             Locks { op, .. } => check(op.is_valid(), "Web Locks"),
+            Credentials { op, .. } => check(op.is_valid(), "claves de acceso"),
             CoordGone { ctx, .. } => check(*ctx != 0, "worker"),
             Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
             NavigateFrame { name, url, method, body, content_type, window, .. } => {

@@ -254,6 +254,8 @@ pub struct Cx {
     pub audio: std::cell::OnceCell<Box<dyn std::any::Any>>,
     /// Estado de `BroadcastChannel` y Web Locks; lo maneja `rsm-webapi-coord`.
     pub coord: RefCell<Option<Box<dyn std::any::Any>>>,
+    /// Promesas de claves de acceso en espera; las maneja `rsm-webapi-credentials`.
+    pub credentials: RefCell<Option<Box<dyn std::any::Any>>>,
 }
 
 impl Cx {
@@ -298,6 +300,7 @@ impl Cx {
             cache: std::cell::OnceCell::new(),
             audio: std::cell::OnceCell::new(),
             coord: RefCell::new(None),
+            credentials: RefCell::new(None),
         }
     }
 

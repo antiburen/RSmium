@@ -6,6 +6,7 @@ pub use crate::commands as cmd;
 mod leave;
 mod legacy;
 pub mod nav;
+mod passkeys;
 pub use crate::omnibox;
 mod pages;
 mod paint;
@@ -410,6 +411,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
             ..Default::default()
         },
         launch_args: opts.child_launch.as_ref().map_or_else(|| HostConfig::default().launch_args, |l| l.renderer.clone()),
+        passkeys: passkeys::provider(opts.test_script.is_some()),
         // El formulario local de las pruebas va por http://127.0.0.1.
         autofill_loopback_http: opts.test_script.is_some(),
         gpu: gpu_config(&opts, &profile),
@@ -1513,6 +1515,7 @@ impl App {
             | PageEvent::BeforeUnload { page, .. }
             | PageEvent::AutofillFocus { page, .. }
             | PageEvent::FormSubmitted { page, .. }
+            | PageEvent::PasskeyRequest { page, .. }
             | PageEvent::Gone { page, .. } => *page,
         };
         if let PageEvent::Frozen { ok, .. } = e {
@@ -1529,6 +1532,9 @@ impl App {
             if let PageEvent::FullscreenRequest { .. } = e {
                 self.s.procs.fullscreen_reply(page, false);
             }
+            if let PageEvent::PasskeyRequest { token, .. } = e {
+                self.s.procs.passkey_reply(token, None);
+            }
             return;
         };
         // Lo que la pagina pide para la pestana entera pasa antes por `beforeunload`.
@@ -1544,6 +1550,7 @@ impl App {
         let active = self.windows[w].active == t;
         let incog = self.windows[w].incognito;
         match e {
+            PageEvent::PasskeyRequest { token, .. } => self.passkey_request(w, t, page, token),
             PageEvent::Frame { damage, .. } => {
                 if self.windows[w].tabs[t].held.take().is_some() {
                     self.windows[w].redraw();

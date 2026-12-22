@@ -342,7 +342,11 @@ pub mod frame_features {
     pub const PICTURE_IN_PICTURE: u32 = 1 << 1;
     pub const CLIPBOARD_READ: u32 = 1 << 2;
     pub const CLIPBOARD_WRITE: u32 = 1 << 3;
-    pub const ALL: u32 = 15;
+    /// El navegador tiene un proveedor de claves de acceso: `navigator.credentials` existe.
+    pub const CREDENTIALS: u32 = 1 << 4;
+    pub const PUBLICKEY_CREATE: u32 = 1 << 5;
+    pub const PUBLICKEY_GET: u32 = 1 << 6;
+    pub const ALL: u32 = 127;
 }
 
 /// Bits del atributo `sandbox` de un marco. Sin [`sandbox::ON`] el marco no esta aislado y

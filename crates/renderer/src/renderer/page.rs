@@ -269,6 +269,9 @@ impl e::ScriptServices for Services {
     fn clipboard_allowed(&mut self, write: bool) -> bool {
         self.features & if write { p::frame_features::CLIPBOARD_WRITE } else { p::frame_features::CLIPBOARD_READ } != 0
     }
+    fn passkeys(&mut self) -> bool {
+        self.features & p::frame_features::CREDENTIALS != 0
+    }
     fn dialog(&mut self, kind: e::ScriptDialog<'_>, message: &str) -> Option<String> {
         let (kind, default) = match kind {
             e::ScriptDialog::Alert => (p::DialogKind::Alert, ""),
@@ -752,6 +755,9 @@ impl e::Host for Bridge<'_> {
     fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
         self.0.cache(ctx, data);
     }
+    fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
+        self.0.credentials(op);
+    }
     fn coord_send(&mut self, ctx: u32, op: rsm_webapi::CoordOp) {
         if let Some(m) = coord_msg(op) {
             self.0.coord(ctx, m);
@@ -1037,6 +1043,10 @@ impl PageEngine for Engine {
     }
     fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent) {
         self.page.coord_event(&mut Bridge(host), ctx, ev);
+        self.after(host);
+    }
+    fn credentials_event(&mut self, host: &mut dyn EngineHost, ev: rsm_webapi::credentials::CredentialsEvent) {
+        self.page.credentials_event(&mut Bridge(host), ev);
         self.after(host);
     }
     fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {

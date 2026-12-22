@@ -714,17 +714,20 @@ pub struct AbortData {
     pub algos: Vec<Algo>,
 }
 
-pub(crate) fn is_signal(cx: &Cx, rt: &Runtime, v: Value) -> bool {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn is_signal(cx: &Cx, rt: &Runtime, v: Value) -> bool {
     cx.obj_data(rt, v).is_some_and(|d| matches!(cx.s.borrow().objs.get(d), Some(ObjData::Abort(_))))
 }
-pub(crate) fn signal_aborted(cx: &Cx, rt: &Runtime, v: Value) -> bool {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn signal_aborted(cx: &Cx, rt: &Runtime, v: Value) -> bool {
     cx.obj_data(rt, v).is_some_and(|d| matches!(cx.s.borrow().objs.get(d), Some(ObjData::Abort(a)) if a.aborted))
 }
 pub(crate) fn signal_add_listener_removal(cx: &Cx, rt: &mut Runtime, signal: Value, key: u64, id: u64) -> Res<()> {
     add_algo(cx, rt, signal, Algo::Listener(key, id));
     Ok(())
 }
-pub(crate) fn add_algo(cx: &Cx, rt: &Runtime, signal: Value, a: Algo) {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn add_algo(cx: &Cx, rt: &Runtime, signal: Value, a: Algo) {
     if let Some(d) = cx.obj_data(rt, signal)
         && let Some(ObjData::Abort(x)) = cx.s.borrow_mut().objs.get_mut(d)
         && !x.aborted

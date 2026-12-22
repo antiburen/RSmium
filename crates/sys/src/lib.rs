@@ -11,4 +11,5 @@ pub mod time;
 pub mod tls;
 mod w32;
 pub mod wait;
+pub mod webauthn;
 pub mod window;

@@ -2,6 +2,8 @@
 BroadcastOp:: fn is_valid(&self) -> bool
 ClipboardData:: fn is_valid(&self) -> bool
 ClipboardData:: fn pixel_bytes(&self) -> Option<usize>
+CredentialsEvent:: fn is_valid(&self) -> bool
+CredentialsOp:: fn is_valid(&self) -> bool
 FieldRole:: fn is_credential(self) -> bool
 FieldRole:: fn is_password(self) -> bool
 FrameLook:: fn is_valid(&self) -> bool
@@ -94,6 +96,87 @@ autofill: struct AutofillField
 autofill: struct SubmittedForm
 const EXIT_UNREADABLE: u32
 const PROTOCOL_VERSION: u16
+credentials: Assertion.attachment: Option<Attachment>
+credentials: Assertion.authenticator_data: Bytes
+credentials: Assertion.client_data_json: Bytes
+credentials: Assertion.credential_id: Bytes
+credentials: Assertion.signature: Bytes
+credentials: Assertion.user_handle: Option<Bytes>
+credentials: Attachment::Any = 0
+credentials: Attachment::CrossPlatform = 2
+credentials: Attachment::Platform = 1
+credentials: Attestation.attachment: Option<Attachment>
+credentials: Attestation.attestation_object: Bytes
+credentials: Attestation.authenticator_data: Bytes
+credentials: Attestation.client_data_json: Bytes
+credentials: Attestation.credential_id: Bytes
+credentials: Attestation.resident_key: Option<bool>
+credentials: Attestation.transports: u32
+credentials: Conveyance::Direct = 2
+credentials: Conveyance::Indirect = 1
+credentials: Conveyance::None = 0
+credentials: CreateRequest.algorithms: Vec<i32>
+credentials: CreateRequest.attachment: Attachment
+credentials: CreateRequest.attestation: Conveyance
+credentials: CreateRequest.challenge: Bytes
+credentials: CreateRequest.exclude: Vec<Descriptor>
+credentials: CreateRequest.resident_key: Requirement
+credentials: CreateRequest.rp_id: Option<String>
+credentials: CreateRequest.rp_name: String
+credentials: CreateRequest.timeout_ms: Option<u32>
+credentials: CreateRequest.user_display_name: String
+credentials: CreateRequest.user_id: Bytes
+credentials: CreateRequest.user_name: String
+credentials: CreateRequest.user_verification: Requirement
+credentials: CredentialsError::ActivationRequired = 9
+credentials: CredentialsError::BadRelyingPartyId = 4
+credentials: CredentialsError::Excluded = 2
+credentials: CredentialsError::InsecureProtocol = 5
+credentials: CredentialsError::InvalidDomain = 3
+credentials: CredentialsError::NotAllowed = 0
+credentials: CredentialsError::NotFocused = 7
+credentials: CredentialsError::OpaqueOrigin = 6
+credentials: CredentialsError::Pending = 1
+credentials: CredentialsError::PolicyBlocked = 8
+credentials: CredentialsError::Unknown = 10
+credentials: CredentialsEvent::Asserted = 2 { id: u32, response: Assertion }
+credentials: CredentialsEvent::Available = 4 { id: u32, available: bool }
+credentials: CredentialsEvent::Created = 1 { id: u32, response: Attestation }
+credentials: CredentialsEvent::Failed = 3 { id: u32, error: CredentialsError }
+credentials: CredentialsOp::Abort = 3 { id: u32 }
+credentials: CredentialsOp::Available = 4 { id: u32 }
+credentials: CredentialsOp::Create = 1 { id: u32, request: Box<CreateRequest> }
+credentials: CredentialsOp::Get = 2 { id: u32, request: GetRequest }
+credentials: Descriptor.id: Bytes
+credentials: Descriptor.transports: u32
+credentials: GetRequest.allow: Vec<Descriptor>
+credentials: GetRequest.challenge: Bytes
+credentials: GetRequest.rp_id: Option<String>
+credentials: GetRequest.timeout_ms: Option<u32>
+credentials: GetRequest.user_verification: Requirement
+credentials: Requirement::Discouraged = 2
+credentials: Requirement::Preferred = 1
+credentials: Requirement::Required = 0
+credentials: const MAX_ALGORITHMS: usize
+credentials: const MAX_CHALLENGE: usize
+credentials: const MAX_CREDENTIAL_ID: usize
+credentials: const MAX_DESCRIPTORS: usize
+credentials: const MAX_NAME: usize
+credentials: const MAX_RESPONSE_FIELD: usize
+credentials: const MAX_RP_ID: usize
+credentials: const MAX_USER_ID: usize
+credentials: const TRANSPORTS: u32
+credentials: enum Attachment
+credentials: enum Conveyance
+credentials: enum CredentialsError
+credentials: enum CredentialsEvent
+credentials: enum CredentialsOp
+credentials: enum Requirement
+credentials: struct Assertion
+credentials: struct Attestation
+credentials: struct CreateRequest
+credentials: struct Descriptor
+credentials: struct GetRequest
 gpu: FromGpu::DeviceLost = 10 { reason: String }
 gpu: FromGpu::GlReply = 11 { context: u32, data: Bytes }
 gpu: FromGpu::Hello = 1 { version: u16 }
@@ -149,6 +232,8 @@ gpu: struct GlLayer
 gpu: struct VideoLayer
 impl BroadcastOp
 impl ClipboardData
+impl CredentialsEvent
+impl CredentialsOp
 impl FieldRole
 impl FrameLook
 impl FromGpu
@@ -276,6 +361,7 @@ media: const MEDIA_PROTOCOL_VERSION: u16
 media: enum FromMedia
 media: enum ToMedia
 mod autofill
+mod credentials
 mod gpu
 mod limits
 mod media
@@ -292,6 +378,8 @@ msg: ToBrowser::CursorChanged = 6 { page: PageId, cursor: Cursor }
 msg: ToBrowser::Dialog = 9 { page: PageId, doc: DocumentId, dialog: u32, kind: DialogKind, message: String, default_text: String }
 msg: ToBrowser::FaviconChanged = 5 { page: PageId, doc: DocumentId, width: u32, height: u32, rgba: Bytes }
 msg: ToBrowser::Fetch = 18 { page: PageId, doc: DocumentId, request: RequestId, url: String, method: String, headers: Vec<(String, String)>, body: Option<Bytes>, destination: Destination, mode: RequestMode, credentials: Credentials, cache: CacheMode, redirect: RedirectMode, referrer_policy: ReferrerPolicy, keepalive: bool, csp_src: Vec<Vec<String>>, worker: u32 }, CancelFetch = 19 { page: PageId, request: RequestId }, FontRequest = 20 { file: u32 }, ClipboardWrite = 21 { page: PageId, doc: DocumentId, command_id: u32, request: u32, data: ClipboardData }, ClipboardPixels = 420 { page: PageId, data: Bytes }, ClipboardRead = 421 { page: PageId, doc: DocumentId, request: u32, image: bool }, SameDocumentNavigation = 22 { page: PageId, doc: DocumentId, url: String, replace: bool }, TextInputState = 23 { page: PageId, editable: bool, caret: Rect }, HistoryGo = 24 { page: PageId, doc: DocumentId, delta: i32 }, SaveDocument = 34 { page: PageId, doc: DocumentId }, Reload = 25 { page: PageId, doc: DocumentId }, FrameRequest = 26 { page: PageId }, MediaOpen = 27 { page: PageId, doc: DocumentId, player: PlayerId, url: String, cors: MediaCors, mime: String, csp_src: Vec<Vec<String>> }, MediaCommand = 28 { page: PageId, player: PlayerId, command: MediaCommand }, MediaClose = 29 { page: PageId, player: PlayerId }, Fullscreen = 30 { page: PageId, doc: DocumentId, request: u32, on: bool }, FrameFullscreen = 68 { page: PageId, doc: DocumentId, frame: u32, on: bool }, FrameNavigate = 60 { page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String, sandbox: u32, referrer_policy: ReferrerPolicy, replace: bool, look: FrameLook, allow: String, allowfullscreen: bool }, FrameDetach = 61 { page: PageId, doc: DocumentId, frame: u32 }, FramePlacements = 62 { page: PageId, frames: Vec<FramePlacement> }, PostMessage = 63 { page: PageId, doc: DocumentId, target: WindowRef, target_origin: String, data: Bytes, ports: Vec<(u64, u64)> }, NavigateFrame = 64 { page: PageId, doc: DocumentId, window: Option<WindowRef>, name: String, url: String, method: String, body: Option<Bytes>, content_type: Option<String>, user_gesture: bool, replace: bool, form: bool, referrer_policy: ReferrerPolicy }, PortMessage = 65 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> }, PortClose = 66 { page: PageId, doc: DocumentId, port: u64 }, FrameRendered = 67 { page: PageId, doc: DocumentId, frame: u32, rendered: bool }, VideoLayers = 31 { page: PageId, surface: u32, videos: Vec<VideoRect>, gl: Vec<GlRect> }, Gl = 300 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }, Idb = 110 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }, Cache = 400 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }, Broadcast = 410 { page: PageId, doc: DocumentId, ctx: u32, op: BroadcastOp }, Locks = 411 { page: PageId, doc: DocumentId, ctx: u32, op: LockOp }, CoordGone = 412 { page: PageId, doc: DocumentId, ctx: u32 }, WsOpen = 100 { page: PageId, doc: DocumentId, socket: u32, url: String, protocols: Vec<String> }, WsSend = 101 { page: PageId, doc: DocumentId, socket: u32, binary: bool, data: Bytes }, WsClose = 102 { page: PageId, doc: DocumentId, socket: u32, code: Option<u16>, reason: String }, WsAbort = 103 { page: PageId, doc: DocumentId, socket: u32 }, Frozen = 48 { page: PageId, doc: DocumentId, ok: bool }, BeforeUnloadReply = 56 { page: PageId, doc: DocumentId, request: u32, wants: bool }, BeforeUnloadListeners = 57 { page: PageId, doc: DocumentId, any: bool }, AutofillFocus = 90 { page: PageId, doc: DocumentId, field: Option<AutofillField> }, FormSubmitted = 91 { page: PageId, doc: DocumentId, form: SubmittedForm }, MediaOpenMse = 32 { page: PageId, doc: DocumentId, player: PlayerId }, MediaMse = 33 { page: PageId, player: PlayerId, op: MseOp }, AudioOpen = 35 { page: PageId, doc: DocumentId, player: PlayerId, sample_rate: u32 },
+msg: ToBrowser::Fetch = 18 { page: PageId, doc: DocumentId, request: RequestId, url: String, method: String, headers: Vec<(String, String)>, body: Option<Bytes>, destination: Destination, mode: RequestMode, credentials: Credentials, cache: CacheMode, redirect: RedirectMode, referrer_policy: ReferrerPolicy, keepalive: bool, csp_src: Vec<Vec<String>>, worker: u32 }, CancelFetch = 19 { page: PageId, request: RequestId }, FontRequest = 20 { file: u32 }, ClipboardWrite = 21 { page: PageId, command_id: u32, text: String }, SameDocumentNavigation = 22 { page: PageId, doc: DocumentId, url: String, replace: bool }, TextInputState = 23 { page: PageId, editable: bool, caret: Rect }, HistoryGo = 24 { page: PageId, doc: DocumentId, delta: i32 }, SaveDocument = 34 { page: PageId, doc: DocumentId }, Reload = 25 { page: PageId, doc: DocumentId }, FrameRequest = 26 { page: PageId }, MediaOpen = 27 { page: PageId, doc: DocumentId, player: PlayerId, url: String, cors: MediaCors, mime: String, csp_src: Vec<Vec<String>> }, MediaCommand = 28 { page: PageId, player: PlayerId, command: MediaCommand }, MediaClose = 29 { page: PageId, player: PlayerId }, Fullscreen = 30 { page: PageId, doc: DocumentId, request: u32, on: bool }, FrameFullscreen = 68 { page: PageId, doc: DocumentId, frame: u32, on: bool }, FrameNavigate = 60 { page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String, sandbox: u32, referrer_policy: ReferrerPolicy, replace: bool, look: FrameLook, allow: String, allowfullscreen: bool }, FrameDetach = 61 { page: PageId, doc: DocumentId, frame: u32 }, FramePlacements = 62 { page: PageId, frames: Vec<FramePlacement> }, PostMessage = 63 { page: PageId, doc: DocumentId, target: WindowRef, target_origin: String, data: Bytes, ports: Vec<(u64, u64)> }, NavigateFrame = 64 { page: PageId, doc: DocumentId, window: Option<WindowRef>, name: String, url: String, method: String, body: Option<Bytes>, content_type: Option<String>, user_gesture: bool, replace: bool, form: bool, referrer_policy: ReferrerPolicy }, PortMessage = 65 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> }, PortClose = 66 { page: PageId, doc: DocumentId, port: u64 }, FrameRendered = 67 { page: PageId, doc: DocumentId, frame: u32, rendered: bool }, VideoLayers = 31 { page: PageId, surface: u32, videos: Vec<VideoRect>, gl: Vec<GlRect> }, Gl = 300 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }, Idb = 110 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }, Cache = 400 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }, Broadcast = 410 { page: PageId, doc: DocumentId, ctx: u32, op: BroadcastOp }, Locks = 411 { page: PageId, doc: DocumentId, ctx: u32, op: LockOp }, CoordGone = 412 { page: PageId, doc: DocumentId, ctx: u32 }, WsOpen = 100 { page: PageId, doc: DocumentId, socket: u32, url: String, protocols: Vec<String> }, WsSend = 101 { page: PageId, doc: DocumentId, socket: u32, binary: bool, data: Bytes }, WsClose = 102 { page: PageId, doc: DocumentId, socket: u32, code: Option<u16>, reason: String }, WsAbort = 103 { page: PageId, doc: DocumentId, socket: u32 }, Frozen = 48 { page: PageId, doc: DocumentId, ok: bool }, BeforeUnloadReply = 56 { page: PageId, doc: DocumentId, request: u32, wants: bool }, BeforeUnloadListeners = 57 { page: PageId, doc: DocumentId, any: bool }, AutofillFocus = 90 { page: PageId, doc: DocumentId, field: Option<AutofillField> }, FormSubmitted = 91 { page: PageId, doc: DocumentId, form: SubmittedForm }, MediaOpenMse = 32 { page: PageId, doc: DocumentId, player: PlayerId }, MediaMse = 33 { page: PageId, player: PlayerId, op: MseOp }, AudioOpen = 35 { page: PageId, doc: DocumentId, player: PlayerId, sample_rate: u32 },
+msg: ToBrowser::Fetch = 18 { page: PageId, doc: DocumentId, request: RequestId, url: String, method: String, headers: Vec<(String, String)>, body: Option<Bytes>, destination: Destination, mode: RequestMode, credentials: Credentials, cache: CacheMode, redirect: RedirectMode, referrer_policy: ReferrerPolicy, keepalive: bool, csp_src: Vec<Vec<String>>, worker: u32 }, CancelFetch = 19 { page: PageId, request: RequestId }, FontRequest = 20 { file: u32 }, ClipboardWrite = 21 { page: PageId, command_id: u32, text: String }, SameDocumentNavigation = 22 { page: PageId, doc: DocumentId, url: String, replace: bool }, TextInputState = 23 { page: PageId, editable: bool, caret: Rect }, HistoryGo = 24 { page: PageId, doc: DocumentId, delta: i32 }, SaveDocument = 34 { page: PageId, doc: DocumentId }, Reload = 25 { page: PageId, doc: DocumentId }, FrameRequest = 26 { page: PageId }, MediaOpen = 27 { page: PageId, doc: DocumentId, player: PlayerId, url: String, cors: MediaCors, mime: String, csp_src: Vec<Vec<String>> }, MediaCommand = 28 { page: PageId, player: PlayerId, command: MediaCommand }, MediaClose = 29 { page: PageId, player: PlayerId }, Fullscreen = 30 { page: PageId, doc: DocumentId, request: u32, on: bool }, FrameFullscreen = 68 { page: PageId, doc: DocumentId, frame: u32, on: bool }, FrameNavigate = 60 { page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String, sandbox: u32, referrer_policy: ReferrerPolicy, replace: bool, look: FrameLook, allow: String, allowfullscreen: bool }, FrameDetach = 61 { page: PageId, doc: DocumentId, frame: u32 }, FramePlacements = 62 { page: PageId, frames: Vec<FramePlacement> }, PostMessage = 63 { page: PageId, doc: DocumentId, target: WindowRef, target_origin: String, data: Bytes, ports: Vec<(u64, u64)> }, NavigateFrame = 64 { page: PageId, doc: DocumentId, window: Option<WindowRef>, name: String, url: String, method: String, body: Option<Bytes>, content_type: Option<String>, user_gesture: bool, replace: bool, form: bool, referrer_policy: ReferrerPolicy }, PortMessage = 65 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> }, PortClose = 66 { page: PageId, doc: DocumentId, port: u64 }, FrameRendered = 67 { page: PageId, doc: DocumentId, frame: u32, rendered: bool }, VideoLayers = 31 { page: PageId, surface: u32, videos: Vec<VideoRect>, gl: Vec<GlRect> }, Gl = 300 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }, Idb = 110 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }, Cache = 400 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }, Broadcast = 410 { page: PageId, doc: DocumentId, ctx: u32, op: BroadcastOp }, Locks = 411 { page: PageId, doc: DocumentId, ctx: u32, op: LockOp }, Credentials = 500 { page: PageId, doc: DocumentId, op: CredentialsOp }, CoordGone = 412 { page: PageId, doc: DocumentId, ctx: u32 }, WsOpen = 100 { page: PageId, doc: DocumentId, socket: u32, url: String, protocols: Vec<String> }, WsSend = 101 { page: PageId, doc: DocumentId, socket: u32, binary: bool, data: Bytes }, WsClose = 102 { page: PageId, doc: DocumentId, socket: u32, code: Option<u16>, reason: String }, WsAbort = 103 { page: PageId, doc: DocumentId, socket: u32 }, Frozen = 48 { page: PageId, doc: DocumentId, ok: bool }, BeforeUnloadReply = 56 { page: PageId, doc: DocumentId, request: u32, wants: bool }, BeforeUnloadListeners = 57 { page: PageId, doc: DocumentId, any: bool }, AutofillFocus = 90 { page: PageId, doc: DocumentId, field: Option<AutofillField> }, FormSubmitted = 91 { page: PageId, doc: DocumentId, form: SubmittedForm }, MediaOpenMse = 32 { page: PageId, doc: DocumentId, player: PlayerId }, MediaMse = 33 { page: PageId, player: PlayerId, op: MseOp }, AudioOpen = 35 { page: PageId, doc: DocumentId, player: PlayerId, sample_rate: u32 },
 msg: ToBrowser::FindResult = 12 { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }
 msg: ToBrowser::FrameReady = 3 { page: PageId, doc: DocumentId, surface: u32, buffer: u8, seq: u32, damage: Vec<Rect> }
 msg: ToBrowser::GetCookies = 13 { page: PageId, doc: DocumentId, request: RequestId }
@@ -313,6 +401,7 @@ msg: ToRenderer::ClipboardReply = 421 { page: PageId, doc: DocumentId, request: 
 msg: ToRenderer::ClosePage = 3 { page: PageId }
 msg: ToRenderer::CookieReply = 23 { page: PageId, request: RequestId, cookies: String }
 msg: ToRenderer::CreatePage = 2 { page: PageId, width: u32, height: u32, scale: f32, zoom: f32, visible: bool }
+msg: ToRenderer::Credentials = 500 { page: PageId, doc: DocumentId, event: CredentialsEvent }
 msg: ToRenderer::DialogReply = 21 { page: PageId, dialog: u32, accepted: bool, text: Option<String> }
 msg: ToRenderer::DocumentData = 7 { page: PageId, doc: DocumentId, data: Bytes }
 msg: ToRenderer::DocumentEnd = 8 { page: PageId, doc: DocumentId, error: Option<NetErrorCode> }
@@ -691,8 +780,11 @@ types::edit_flags: const CAN_UNDO: u8
 types::frame_features: const ALL: u32
 types::frame_features: const CLIPBOARD_READ: u32
 types::frame_features: const CLIPBOARD_WRITE: u32
+types::frame_features: const CREDENTIALS: u32
 types::frame_features: const FULLSCREEN: u32
 types::frame_features: const PICTURE_IN_PICTURE: u32
+types::frame_features: const PUBLICKEY_CREATE: u32
+types::frame_features: const PUBLICKEY_GET: u32
 types::sandbox: const ALL: u32
 types::sandbox: const DOWNLOADS: u32
 types::sandbox: const FORMS: u32

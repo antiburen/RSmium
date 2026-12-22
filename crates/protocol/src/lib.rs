@@ -10,6 +10,7 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 
 pub mod autofill;
+pub mod credentials;
 pub mod gpu;
 pub mod media;
 pub mod msg;
