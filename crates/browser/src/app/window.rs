@@ -219,6 +219,8 @@ pub struct BrowserWindow {
     pub hover: Option<Hit>,
     pub caption_hover: Option<HitArea>,
     pub pressed: Option<Hit>,
+    /// La pregunta pintada: solo se contesta la que ya se ha podido leer.
+    pub(crate) question: crate::question_guard::QuestionGuard,
     pub mouse: (f32, f32),
     pub focus: Focus,
     pub omni: Omnibox,
@@ -283,6 +285,7 @@ impl BrowserWindow {
             hover: None,
             caption_hover: None,
             pressed: None,
+            question: Default::default(),
             mouse: (-1.0, -1.0),
             focus: Focus::Content,
             omni: Omnibox::default(),
@@ -557,6 +560,9 @@ impl BrowserWindow {
         match ev {
             WindowEvent::Resized { width, height, state } => {
                 self.maximized = *state == SizeState::Maximized;
+                if *state == SizeState::Minimized {
+                    self.question = Default::default();
+                }
                 if *width > 0 && *height > 0 && (*width != self.w || *height != self.h) {
                     self.w = *width;
                     self.h = *height;
@@ -566,6 +572,9 @@ impl BrowserWindow {
             WindowEvent::ThemeChanged { .. } | WindowEvent::RedrawRequested => {}
             WindowEvent::Focused(f) => {
                 self.focused = *f;
+                if *f {
+                    self.question.restart(s.clock.now());
+                }
                 if self.focus == Focus::Content && self.page_input_allowed() {
                     out.push(Cmd::PageInput(InputEvent::Focus { focused: *f }));
                 }
@@ -773,6 +782,7 @@ impl BrowserWindow {
             self.blur_omnibox();
         }
         self.pressed = hit;
+        self.question.press(s.clock.now());
         match (b, hit) {
             (MouseButton::Left, Some(Hit::Tab(i))) => {
                 out.push(Cmd::SelectTab(i));
@@ -892,6 +902,8 @@ impl BrowserWindow {
     /// Activa un elemento (clic o Intro con el foco del teclado).
     pub fn activate(&mut self, s: &Shared, h: Hit, new_tab: bool, out: &mut Vec<Cmd>) {
         match h {
+            // Ni recien aparecida ni otra que la que habia bajo el boton (tampoco con teclado).
+            Hit::PermAllow | Hit::PermBlock | Hit::DownloadsAllow | Hit::DownloadsBlock if !self.question.release(self.tab().question()) => {}
             Hit::TabClose(i) => {
                 self.frozen_tab_w = self.layout.tabs.get(i).map(|r| r.w);
                 out.push(Cmd::CloseTab(Some(i)));

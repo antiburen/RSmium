@@ -9,7 +9,7 @@ use super::tab::{Internal, Security, View};
 use super::window::*;
 use crate::profile::{self, SEARCH_ENGINES};
 use crate::strings as s;
-use crate::ui::{Align, Icon, Painter, theme::Theme};
+use crate::ui::{Align, Icon, Painter, origin, theme::Theme};
 use rsm_gfx::{Color, Rect};
 
 mod passwords;
@@ -600,6 +600,9 @@ fn error(g: &mut Pg, w: &BrowserWindow, e: &ErrorKind) {
     let (x, cw) = column(g.c, 600.0);
     let top = (g.c.h * 0.14).clamp(30.0, 120.0);
     let host = w.tab().url().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+    // El host de los textos que piden decidir, sin perder su dominio registrable.
+    let fonts = g.p.fonts;
+    let host = origin::elide(&host, |h| fonts.measure(h, 14.0, false) <= cw);
     let (icon, col, title, text, code): (Icon, Color, String, String, String) = match e {
         ErrorKind::Net { code, message } => (Icon::SadPage, t.text_dim, s::ERR_TITLE.into(), message.clone(), (*code).into()),
         ErrorKind::Cert { kind, .. } => (Icon::Warning, t.danger, s::CERT_TITLE.into(), s::cert_text(&host), s::cert_code(*kind).into()),
@@ -664,6 +667,12 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
         (Security::File, _) => (Icon::Document, s::CONN_FILE, "", t.text),
         _ => (Icon::Info, s::CONN_INTERNAL, "", t.text),
     };
+    let fonts = p.fonts;
+    let title = match host.is_empty() {
+        true => vec![s::APP_NAME.to_string()],
+        false => origin::lines(&host, str::to_string, |l| fonts.measure(l, 15.0, true) <= wdt - 70.0),
+    };
+    let extra = 22.0 * (title.len() - 1) as f32;
     if let Security::Secure(info) = &tab.security {
         lines.push((s::CERTIFICATE.into(), true, t.text));
         lines.push((format!("{} {} \u{00B7} {}", s::PROTOCOL, s::tls_version(&format!("{:?}", info.version)), info.cipher_suite), false, t.text_dim));
@@ -694,20 +703,22 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
         + if perms.is_empty() { 0.0 } else { 40.0 }
         + if (tab.zoom - 1.0).abs() > 0.001 { 40.0 } else { 0.0 }
         + if scripts.is_some() { 40.0 } else { 0.0 }
+        + extra
         + 50.0;
     let r = Rect::new(x, y, wdt, h);
     p.shadow(r, 10.0, 18.0, t.shadow);
     p.rrect(r, 10.0, t.menu);
     p.hit(r, Hit::Overlay);
-    let title = if host.is_empty() { s::APP_NAME.to_string() } else { host.clone() };
-    p.text_in(&title, Rect::new(x + 20.0, y + 12.0, wdt - 70.0, 26.0), 15.0, t.text, true, Align::Left);
+    for (i, line) in title.iter().enumerate() {
+        p.text_in(line, Rect::new(x + 20.0, y + 12.0 + i as f32 * 22.0, wdt - 70.0, 26.0), 15.0, t.text, true, Align::Left);
+    }
     let cr = Rect::new(r.right() - 40.0, y + 10.0, 28.0, 28.0);
     if w.hover == Some(Hit::BubbleClose) {
         p.rrect(cr, 14.0, t.button_hover);
     }
     p.icon(Icon::Close, cr.inflate(-6.0, -6.0), t.icon);
     p.hit(cr, Hit::BubbleClose);
-    let mut yy = y + 46.0;
+    let mut yy = y + 46.0 + extra;
     p.icon(icon, Rect::new(x + 20.0, yy, 20.0, 20.0), col);
     p.text_in(head, Rect::new(x + 50.0, yy - 2.0, wdt - 70.0, 24.0), 13.0, col, true, Align::Left);
     yy += 24.0;

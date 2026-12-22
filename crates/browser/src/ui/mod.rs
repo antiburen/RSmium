@@ -2,6 +2,7 @@
 
 pub mod edit;
 pub mod icons;
+pub(crate) mod origin;
 pub mod theme;
 
 use rsm_gfx::{Builder, Color, FillRule, Path, Point, Radii, Rect, Stroke};

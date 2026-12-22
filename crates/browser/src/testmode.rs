@@ -10,7 +10,9 @@
 //! (a que algun video deje la GPU por la ultima `gpu_matar`), `esperar_permiso [s] [n]` (a que la pestana pregunte un
 //! permiso, o a que tenga `n` preguntas entre la visible y la cola; se contesta con `orden permitir|bloquear`), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
 //! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
-//! `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
+//! `clic_pregunta permitir|bloquear` (pulsa ese
+//! boton de la pregunta a la vista, que como con el usuario no vale recien aparecida), `reloj <ms>`
+//! (para el reloj de las preguntas y denegaciones, y lo adelanta), `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
 //! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
 //! `consola <archivo>` (mensajes de consola de la pagina activa), `js <expresion>` (la evalua en el
 //! documento activo y escribe en su consola `[js] resultado` o la excepcion),
@@ -35,6 +37,7 @@
 
 use crate::app::App;
 use crate::app::cmd::{Cmd, PageAction, SettingChange};
+use crate::app::window::Hit;
 use rsm_sys::window::{EventLoop, HitArea, KeyEvent, Modifiers, MouseButton, WindowEvent, vk};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -593,8 +596,29 @@ impl Runner {
                     app.windows[w].win.simulate_mouse_move(x, y);
                 }
                 "simular" => simulate(app, w, rest),
-                "clic" => {
-                    let (x, y) = (px(num(0)), px(num(1)));
+                // Adelanta el reloj de las preguntas, parado desde la primera vez.
+                "reloj" => {
+                    app.s.clock.advance(Duration::from_millis(num(0) as u64));
+                    app.tick_permissions();
+                }
+                "clic" | "clic_pregunta" => {
+                    let (x, y) = if cmd == "clic" {
+                        (px(num(0)), px(num(1)))
+                    } else {
+                        // En el boton tal como se pinta ahora.
+                        app.windows[w].redraw();
+                        app.window_event(el, w, WindowEvent::RedrawRequested);
+                        let win = &app.windows[w];
+                        let wanted = |h: &Hit| match args.first().copied() {
+                            Some("permitir") => matches!(h, Hit::PermAllow | Hit::DownloadsAllow),
+                            _ => matches!(h, Hit::PermBlock | Hit::DownloadsBlock),
+                        };
+                        let Some((r, _)) = win.hits.iter().find(|(_, h)| wanted(h)) else {
+                            log(&self.base, "clic_pregunta: no hay pregunta a la vista");
+                            return false;
+                        };
+                        (((r.x + r.w / 2.0) * win.scale) as i32, ((r.y + r.h / 2.0) * win.scale) as i32)
+                    };
                     let button = match args.get(2).copied() {
                         Some("derecho") => MouseButton::Right,
                         Some("central") => MouseButton::Middle,
