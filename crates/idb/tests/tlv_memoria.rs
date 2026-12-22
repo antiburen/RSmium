@@ -1,6 +1,7 @@
 //! Una lista de 32 MiB de NULL (un byte cada uno en el formato) no puede hacer que quien la lee
 //! reserve un elemento de memoria por cada byte: antes, 32 MiB de entrada eran mas de 1 GiB. En su
 //! propio binario de pruebas, porque mide la memoria del proceso.
+#![forbid(unsafe_code)]
 
 use rsm_idb::tlv::{Item, Stream};
 

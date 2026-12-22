@@ -2,6 +2,7 @@
 //! propio proceso. No incluye nada de la suite: lee una copia local de `sdk/tests` de la ruta de
 //! `WEBGL_CTS_DIR`. Sin la variable, la prueba no hace nada. `WEBGL_CTS_FILTER` limita a las
 //! rutas que contienen ese texto; `WEBGL_CTS_VERBOSE` muestra cada archivo.
+#![forbid(unsafe_code)]
 
 mod common;
 mod cts_comun;

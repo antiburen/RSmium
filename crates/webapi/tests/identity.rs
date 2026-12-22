@@ -1,5 +1,6 @@
 //! Identidad fijada por el proceso (`set_identity`): el agente de usuario de `navigator` y el
 //! `window.chrome` vacio. Binario aparte porque cambia un valor global del proceso.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

@@ -1,4 +1,5 @@
 //! API pequenas: elementos con nombre en la ventana, rendimiento, fuentes, balizas y viewport.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

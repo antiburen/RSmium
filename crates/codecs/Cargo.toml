@@ -7,11 +7,13 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-# Solo por la capa SIMD segura (`rsm_sys::simd`).
-rsm-sys.workspace = true
+# Solo por la capa SIMD segura (`rsm_arch::simd`).
+rsm-arch.workspace = true
 
 [lints]
 workspace = true
 
 [dev-dependencies]
+# MD5 por CNG, Media Foundation y tiempo de CPU en pruebas y ejemplos.
+rsm-sys.workspace = true
 rsm-media.workspace = true

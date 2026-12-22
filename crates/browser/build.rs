@@ -1,4 +1,5 @@
 //! Incrusta el manifiesto de Windows en el ejecutable.
+#![forbid(unsafe_code)]
 
 fn main() {
     println!("cargo:rerun-if-changed=rsmium.manifest");

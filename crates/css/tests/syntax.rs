@@ -1,4 +1,5 @@
 //! Analisis de hojas: estructura de reglas, recuperacion de errores y anidamiento.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

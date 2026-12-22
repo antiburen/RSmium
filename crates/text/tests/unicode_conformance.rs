@@ -1,5 +1,6 @@
 //! Conformidad con los archivos de prueba del UCD. Se omite si `RSM_UCD_DIR` no esta definido
 //! (los archivos de prueba no se incluyen en el repositorio).
+#![forbid(unsafe_code)]
 
 use rsm_text::unicode::{bidi::BidiInfo, linebreak::line_breaks, segment};
 

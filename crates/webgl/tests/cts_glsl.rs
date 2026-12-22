@@ -4,6 +4,7 @@
 //!
 //! Formato: `=== archivo|vs|fs|enlace` (1 exito, 0 fallo, x sin comprobar), `--- vs`, fuente,
 //! `--- fs`, fuente.
+#![forbid(unsafe_code)]
 
 use rsm_sys::gpu::gl::{Stage as DStage, compile as d3d_compile};
 use rsm_webgl::glsl::{Options, Stage, compile, hlsl, link};

@@ -1,4 +1,5 @@
 //! Hoja de estilos del agente de usuario, modo quirks y atributos de presentacion.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

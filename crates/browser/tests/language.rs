@@ -2,6 +2,7 @@
 //! mensajes de validacion lo usan) y las paginas reciben los idiomas elegidos en
 //! `navigator.languages` y en `Accept-Language`. El navegador entero, con el renderer real en su
 //! sandbox y un servidor propio en 127.0.0.1.
+#![forbid(unsafe_code)]
 
 use rsm_strings::Lang;
 use rsm_sys::sandbox;

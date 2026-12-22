@@ -1,0 +1,21 @@
+# Interfaz publica de rsm-arch (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+macro simd_fn!
+mod prefetch
+mod simd
+prefetch: fn prefetch_read<T>(s: &[T], index: usize)
+simd: fn chunk<T, const N: usize>(s: &[T], at: usize) -> Option<&[T; N]>
+simd: fn chunk_mut<T, const N: usize>(s: &mut [T], at: usize) -> Option<&mut [T; N]>
+simd: fn load128<T: Bits128>(a: &T) -> __m128i
+simd: fn load256<T: Bits256>(a: &T) -> __m256i
+simd: fn load64<T: Bits64>(a: &T) -> __m128i
+simd: fn load_f32x4(a: &[f32; 4]) -> __m128
+simd: fn load_f32x8(a: &[f32; 8]) -> __m256
+simd: fn store128<T: Bits128>(a: &mut T, v: __m128i)
+simd: fn store256<T: Bits256>(a: &mut T, v: __m256i)
+simd: fn store64<T: Bits64>(a: &mut T, v: __m128i)
+simd: fn store_f32x4(a: &mut [f32; 4], v: __m128)
+simd: fn store_f32x8(a: &mut [f32; 8], v: __m256)
+simd: trait Bits128: private::Sealed + Copy
+simd: trait Bits256: private::Sealed + Copy
+simd: trait Bits64: private::Sealed + Copy
+use prefetch::prefetch_read

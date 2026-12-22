@@ -8,7 +8,7 @@
 //!
 //! Las tablas de indices vienen del estandar (`data/`, con su aviso de licencia) y se generan con
 //! `cargo x codificaciones`. Toda entrada se trata como hostil: sin panicos y en tiempo lineal.
-
+#![doc(test(attr(forbid(unsafe_code))))]
 #![forbid(unsafe_code)]
 
 mod decode;

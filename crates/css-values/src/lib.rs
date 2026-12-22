@@ -2,6 +2,8 @@
 //! abreviaturas, declaraciones, propiedades personalizadas y consultas de medios.
 //!
 //! Interno de rsm-css: los integradores usan la fachada `rsm-css`, que reexporta lo publico.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 // Modulos de rsm-css-syntax con sus rutas de siempre (`crate::parser`...).
 use rsm_css_syntax::{limits, parser, token, util};

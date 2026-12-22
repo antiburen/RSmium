@@ -1,5 +1,6 @@
 //! Scripts y modulos analizados y compilados en otro hilo ([`Prepared`]): mismo resultado que
 //! compilarlos en el runtime, con sus funciones aplazadas compiladas tambien fuera.
+#![forbid(unsafe_code)]
 
 use rsm_js::{Limits, Prepared, Runtime};
 use std::sync::mpsc;

@@ -1,4 +1,5 @@
 //! Selectores: analisis, serializacion, especificidad y comparacion con el DOM.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

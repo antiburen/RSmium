@@ -1,4 +1,5 @@
 //! Arboles de sombra, asignacion de slots, arbol aplanado y estado de elementos personalizados.
+#![forbid(unsafe_code)]
 
 use rsm_dom::*;
 

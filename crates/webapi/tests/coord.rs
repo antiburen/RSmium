@@ -2,6 +2,7 @@
 //! que salen de la ventana y las novedades que se le entregan a mano. El reparto de verdad
 //! entre documentos (`rsm_host::coord`) se prueba en su crate y de extremo a extremo en
 //! `crates/browser/tests/coord.rs`.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

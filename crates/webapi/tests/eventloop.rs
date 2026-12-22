@@ -1,4 +1,5 @@
 //! Fase 4: bucle de eventos.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

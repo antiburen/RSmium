@@ -5,6 +5,7 @@
 //! se envia. Se comprueba que el navegador le pone el origen que el conoce, que exige un gesto
 //! reciente, que rechaza HTTP y documentos ajenos, y que una orden de relleno solo sale hacia el
 //! documento y el origen exactos.
+#![forbid(unsafe_code)]
 
 use rsm_net::{Client, Config, Request};
 use rsm_protocol::autofill::{AutofillField, FieldRole, FormKind, SubmittedForm};

@@ -1,4 +1,5 @@
 //! Pruebas de la API publica y de entradas hostiles.
+#![forbid(unsafe_code)]
 
 use rsm_url::{Host, MAX_INPUT_LEN, Origin, ParseError, Site, Url, idna, percent, psl};
 use std::time::Instant;

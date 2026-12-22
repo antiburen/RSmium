@@ -1,4 +1,5 @@
 //! Formularios nativos: edicion, casillas, listas, validacion y envio.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

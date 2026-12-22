@@ -35,8 +35,9 @@ impl FontSource for MappedSource {
         self.0.read(file, offset, len)
     }
     fn load(&self, file: u32) -> Option<FontBytes> {
-        let m = map(self.0.path(file)?)?;
-        Some(FontBytes::new(FrozenMemory::new(m).ok()?))
+        // Abierto sin compartir la escritura: nadie puede cambiarlo mientras se usa sin copiar.
+        let m = FrozenMemory::open_file(self.0.path(file)?).ok()?;
+        (m.len() as u64 <= limits::MAX_FONT_BYTES).then(|| FontBytes::new(m))
     }
     fn file_name(&self, file: u32) -> String {
         self.0.file_name(file)

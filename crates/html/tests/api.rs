@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use rsm_dom::{Document, NodeData, NodeId, QuirksMode};
 use rsm_html::{Encoding, Notification, ParseEvent, Parser, ParserOptions, parse_bytes, parse_document, parse_fragment, serialize, serialize_outer};
 

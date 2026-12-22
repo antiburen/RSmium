@@ -14,6 +14,8 @@
 //! - `anim`: transiciones y animaciones CSS.
 //! - `dom`, `script`, `scripted`: propiedad del documento, puente con `rsm-webapi` y ciclo de
 //!   vida de los scripts.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 // Animaciones con su ruta de siempre (`crate::anim`).
 use rsm_anim::anim;

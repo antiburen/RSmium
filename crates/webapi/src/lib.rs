@@ -46,6 +46,8 @@
 //! surrogates sueltos en nodos de texto se sustituyen por U+FFFD;
 //! `StyleSheetList` y `CSSRuleList` son fotos del momento, no listas vivas;
 //! profundidad maxima de insercion por script [`limits::MAX_DEPTH`].
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
 // Modulos de los crates de debajo con sus rutas de siempre (`crate::cx`...): la fachada

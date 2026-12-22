@@ -1,4 +1,5 @@
 //! `WebGL2RenderingContext` desde JavaScript, con un ejecutor WARP en el proceso de pruebas.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

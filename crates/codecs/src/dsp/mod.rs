@@ -1,5 +1,5 @@
 //! Nucleos SIMD de los decodificadores de video (prediccion inter, filtro de bucle,
-//! transformadas y sumas al destino) sobre `rsm_sys::simd`, sin `unsafe`. Cada uno da exactamente
+//! transformadas y sumas al destino) sobre `rsm_arch::simd`, sin `unsafe`. Cada uno da exactamente
 //! el mismo resultado que su version escalar, que esta junto al decodificador que lo usa.
 
 // Los bucles siguen los indices de las especificaciones, que son la referencia para revisarlos.

@@ -2,8 +2,9 @@
 //!
 //! No es un TOML completo: entiende tablas (`[a.b]`, `[[a]]`), claves con puntos, cadenas basicas y
 //! literales, booleanos, numeros, arrays (tambien en varias lineas) y tablas en linea. Lo que no
-//! entiende lo guarda como texto (`Valor::Otro`), sin fallar: las comprobaciones que dependen de ello
-//! lo tratan como sospechoso.
+//! entiende lo guarda como texto (`Valor::Otro`) y [`problemas`] lo senala: `comprobar` falla cerrado,
+//! porque un manifiesto que este lector entiende distinto que Cargo podria esconderle una tabla (por
+//! ejemplo, un `[lints]` que Cargo no ve dentro de una cadena de varias lineas).
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Valor {
@@ -11,7 +12,78 @@ pub enum Valor {
     Bool(bool),
     Arreglo(Vec<Valor>),
     Tabla(Vec<(Vec<String>, Valor)>),
+    /// Entero o real (`1`, `-2`, `1_000`, `0x1f`, `1.5e3`, `inf`).
+    Numero(String),
     Otro(String),
+}
+
+fn es_numero(t: &str) -> bool {
+    let s = t.strip_prefix(['+', '-']).unwrap_or(t);
+    if matches!(s, "inf" | "nan") {
+        return true;
+    }
+    if let Some(r) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0o")).or_else(|| s.strip_prefix("0b")) {
+        return !r.is_empty() && r.bytes().all(|c| c.is_ascii_hexdigit() || c == b'_');
+    }
+    let s = s.replace('_', "");
+    !s.is_empty() && s.bytes().next().is_some_and(|c| c.is_ascii_digit()) && s.parse::<f64>().is_ok()
+}
+
+/// Lo que este lector no entiende (o podria entender distinto que Cargo), con su linea: cadenas de varias lineas,
+/// escapes `\u`, lineas que no son ni tabla ni asignacion y valores que no sabe leer.
+pub fn problemas(texto: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for (i, l) in texto.lines().enumerate() {
+        let c = quitar_comentario(l);
+        if c.contains("\"\"\"") || c.contains("'''") {
+            out.push((i + 1, "cadena de varias lineas (`\"\"\"` o `'''`): este lector no la entiende".to_string()));
+        }
+        if c.contains("\\u") || c.contains("\\U") {
+            out.push((i + 1, "escape `\\u` en una cadena: este lector no lo entiende".to_string()));
+        }
+    }
+    let lineas: Vec<&str> = texto.lines().collect();
+    let mut i = 0;
+    while i < lineas.len() {
+        let l = quitar_comentario(lineas[i]).trim().to_string();
+        let n = i + 1;
+        i += 1;
+        if l.is_empty() {
+            continue;
+        }
+        if l.starts_with('[') {
+            if !l.ends_with(']') {
+                out.push((n, format!("cabecera de tabla no entendida: `{l}`")));
+            }
+            continue;
+        }
+        let Some(eq) = buscar_igual(&l) else {
+            out.push((n, format!("linea no entendida: `{l}`")));
+            continue;
+        };
+        let mut l = l;
+        while !equilibrado(&l[eq + 1..]) && i < lineas.len() {
+            l.push(' ');
+            l.push_str(quitar_comentario(lineas[i]).trim());
+            i += 1;
+        }
+        if partir_clave(&l[..eq]).iter().any(|k| k.is_empty()) {
+            out.push((n, "clave vacia".to_string()));
+        }
+        if contiene_otro(&valor(l[eq + 1..].trim())) {
+            out.push((n, format!("valor no entendido: `{}`", l[eq + 1..].trim())));
+        }
+    }
+    out
+}
+
+fn contiene_otro(v: &Valor) -> bool {
+    match v {
+        Valor::Otro(_) => true,
+        Valor::Arreglo(a) => a.iter().any(contiene_otro),
+        Valor::Tabla(t) => t.iter().any(|(k, v)| k.iter().any(|k| k.is_empty()) || contiene_otro(v)),
+        _ => false,
+    }
 }
 
 impl Valor {
@@ -231,6 +303,7 @@ impl Lector<'_> {
                 match t {
                     "true" => Valor::Bool(true),
                     "false" => Valor::Bool(false),
+                    t if es_numero(t) => Valor::Numero(t.to_string()),
                     _ => Valor::Otro(t.to_string()),
                 }
             }
@@ -311,5 +384,21 @@ members = [
         }
         let e = leer("[target.'cfg(windows)'.dependencies]\nfoo = { version = \"1\" }");
         assert_eq!(e[0].tabla, ["target", "cfg(windows)", "dependencies"]);
+    }
+
+    #[test]
+    fn falla_cerrado_con_lo_que_no_entiende() {
+        // Un `[lints]` que este lector veria y Cargo no (dentro de una cadena de varias lineas), y al reves.
+        let t = "[package]\nname = \"x\"\ndescription = \"\"\"\n[lints]\nworkspace = true\n\"\"\"\n";
+        assert!(!problemas(t).is_empty());
+        assert!(!problemas("[package]\ndescription = '''\nx\n'''\n").is_empty());
+        assert!(!problemas("[\"\\u006cints\"]\nworkspace = true\n").is_empty());
+        for t in ["a = ", "a = [1, 2", "a = { b = ", "a = \"sin cerrar", "solo texto", "[sin cerrar", "a = 1979-05-27", "a = { = 1 }"] {
+            assert!(!problemas(t).is_empty(), "{t}");
+        }
+        // Lo que si entiende, numeros incluidos.
+        let bueno = "[profile.dev]\nopt-level = 1\ndebug = \"line-tables-only\"\n[x]\na = [1, -2, 1_000, 0x1f, 1.5e3]\nb = { c = true, d = 'e' }\nf = [\n  \"g\", # h\n]\n";
+        assert!(problemas(bueno).is_empty(), "{:?}", problemas(bueno));
+        assert_eq!(leer("a = 3")[0].valor, Valor::Numero("3".into()));
     }
 }

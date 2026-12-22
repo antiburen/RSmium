@@ -1,4 +1,5 @@
 //! Imagenes de los `<img>` que manejan los scripts: dentro y fuera del documento.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

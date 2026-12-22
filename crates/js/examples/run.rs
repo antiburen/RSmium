@@ -1,5 +1,6 @@
 //! Ejecuta un script: `cargo run -p rsm-js --example run -- fichero.js [limite en ms]`
 //! o `-e 'codigo'`. Publica `print(...)`.
+#![forbid(unsafe_code)]
 
 use rsm_js::{Limits, Runtime, Value};
 use std::time::Duration;

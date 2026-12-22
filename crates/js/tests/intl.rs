@@ -1,6 +1,7 @@
 //! `Intl` contrastado con un navegador de referencia: `intl/chrome.txt` guarda, para cada
 //! expresion de `intl/cases.js`, el resultado de Chrome. Las diferencias conocidas estan en
 //! `intl/diferencias.txt` y la prueba comprueba que la lista siga al dia.
+#![forbid(unsafe_code)]
 
 use rsm_js::{Limits, Runtime};
 use std::collections::HashSet;

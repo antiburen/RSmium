@@ -2,6 +2,8 @@
 //! capturas de closures, constantes y tablas de excepciones.
 //!
 //! Interno de rsm-js: los integradores usan `rsm-js`.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 // Modulos de rsm-js-base y rsm-js-syntax con sus rutas de siempre (`crate::ast`...).
 use rsm_js_base::{numconv, value};

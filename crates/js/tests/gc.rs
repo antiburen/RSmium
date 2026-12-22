@@ -1,4 +1,5 @@
 //! Recolector: estres en cada punto seguro, ciclos, debilidad, raices y limites.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::{ev_in, runtime};

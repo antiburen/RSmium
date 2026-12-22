@@ -9,6 +9,8 @@
 //! recursion y ninguna reserva depende de tamanos declarados en la entrada
 //! (salvo la ventana de brotli, acotada a 16 MiB por el propio formato, y la de zstd, a 8 MiB
 //! como en Chrome).
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 #![allow(
     clippy::needless_range_loop,

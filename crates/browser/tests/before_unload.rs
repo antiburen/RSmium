@@ -3,6 +3,7 @@
 //! extremo a extremo con el navegador entero y dos sitios (127.0.0.1 y 127.0.0.2). El dialogo de
 //! salida no se pinta en el modo de prueba: lo contesta el guion (`salida`), que anota cuantos
 //! hubo (`salidas`). Todo se espera por llegada (titulos, dialogos), no por plazos.
+#![forbid(unsafe_code)]
 
 use rsm_sys::sandbox;
 use rsmium::app::{ChildLaunch, Options};

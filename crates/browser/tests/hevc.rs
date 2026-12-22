@@ -5,6 +5,7 @@
 //! mutadas: nada se rompe y el dispositivo sigue sano.
 //!
 //! Se omite (y lo dice) sin GPU, sin codificador HEVC de hardware o sin decodificador HEVC.
+#![forbid(unsafe_code)]
 
 use rsm_media::hevc;
 use rsm_sys::gpu::{Compositor, Device, Driver, HwCodec, HwDecoder, Quad, Source, hw_buffer, yuv_matrix};

@@ -3,6 +3,7 @@
 //!
 //! El mismo binario de prueba hace de renderer: `renderer_child_entry` y
 //! `hostile_child_entry` solo actuan si el proceso fue lanzado por `sandbox::launch`.
+#![forbid(unsafe_code)]
 
 use rsm_net::{Client, Config, Request};
 use rsm_protocol::{

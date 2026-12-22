@@ -3,6 +3,7 @@
 //! tenia una pestana se suelta al cerrarla.
 //!
 //! El mismo binario de prueba hace de renderer (`engine_child_entry`).
+#![forbid(unsafe_code)]
 
 use rsm_net::{Client, Config, Request};
 use rsm_sys::sandbox;

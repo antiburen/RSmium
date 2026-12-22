@@ -1,5 +1,6 @@
 //! `navigator.permissions`: lo esperado es lo que da Chrome (sin cabeza, perfil nuevo) en una
 //! ventana de origen seguro, en un marco de otro origen sin `allow` y en un origen inseguro.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

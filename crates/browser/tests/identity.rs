@@ -4,6 +4,7 @@
 //! `window.chrome` vacio por defecto (y el worker no), y `--window-chrome=no` lo quita.
 //!
 //! El mismo binario de prueba hace de renderer (`engine_child_entry`).
+#![forbid(unsafe_code)]
 
 use rsm_net::{Client, Config, Request};
 use rsm_sys::sandbox;

@@ -4,6 +4,7 @@
 //! ```text
 //! cargo run --release -p rsm-css --example style_bench
 //! ```
+#![forbid(unsafe_code)]
 
 use rsm_css::{Device, ElementState, NoState, Origin, ParseOptions, StateFlags, StyleEngine, StyleSheet};
 use rsm_dom::{Document, NodeId};

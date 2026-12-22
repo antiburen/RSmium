@@ -2,6 +2,7 @@
 //! y dos sitios (127.0.0.1 y 127.0.0.2). Cada documento anota en orden lo que recibe y lo envia
 //! con `sendBeacon` desde `unload`: las pruebas esperan a que lleguen esas balizas (no a un
 //! plazo) y comparan su contenido.
+#![forbid(unsafe_code)]
 
 use rsm_sys::sandbox;
 use rsmium::app::{ChildLaunch, Options};

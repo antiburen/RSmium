@@ -1,5 +1,6 @@
 //! El servidor del proceso de GPU: flujo troceado en mensajes de 4 MiB, lecturas por franjas y
 //! mensajes hostiles.
+#![forbid(unsafe_code)]
 
 use rsm_sys::gpu::gl::Driver;
 use rsm_webgl::gl::consts::*;

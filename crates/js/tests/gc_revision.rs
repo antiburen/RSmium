@@ -1,5 +1,6 @@
 //! Regresiones del recolector generacional halladas en revision: realms retirados, KeepDuringJob,
 //! barreras de escritura de los builtins y locales de funciones nativas, todo en estres.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::{ev_in, runtime};

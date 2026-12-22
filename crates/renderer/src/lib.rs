@@ -4,6 +4,8 @@
 //! No depende, ni indirectamente, de la red, el broker, el perfil ni los procesos de medios o de GPU
 //! (`prohibido rsm-renderer` en `pruebas/capas.txt`). `rsmium` lo reexporta como `rsmium::renderer`
 //! y lo arranca desde `main_entry`.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 // Textos de la interfaz con su ruta de siempre (`crate::strings`).
 use rsm_strings as strings;

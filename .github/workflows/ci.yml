@@ -33,11 +33,23 @@ jobs:
           rustup default stable
           rustup component add clippy rustfmt
           rustc -vV
-      # Formato, clippy -D warnings, unsafe solo en crates/sys, dependencias solo por ruta (también en
+      # Formato, clippy -D warnings, unsafe solo en los crates de la lista (confinamiento.rs), dependencias solo por ruta (también en
       # Cargo.lock), capas y presupuestos de lineas, interfaces publicas (api/), datos privados, etiquetas
       # del protocolo, licencias y fichas de crates.
       - name: Comprobaciones
         run: cargo x comprobar
+      # Las mismas comprobaciones con el xtask de la base: un PR no puede aflojar las reglas que lo juzgan
+      # (la lista de crates con unsafe, los scripts de compilacion...). Se compila desde una copia de la base
+      # fuera del arbol del PR, para que su `.cargo/config.toml` no se aplique, y se ejecuta sobre el PR.
+      - name: Comprobaciones con el xtask de la base
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch -q --depth 1 origin "$BASE"
+          git worktree add -q --detach "$RUNNER_TEMP/base" "$BASE"
+          (cd "$RUNNER_TEMP/base" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-base" cargo build --quiet --package rsm-xtask)
+          "$RUNNER_TEMP/target-base/debug/xtask.exe" comprobar
       # En un PR: humo y los crates afectados por el diff con la base (exacto respecto al grafo de crates; un
       # cambio fuera de los crates prueba todo). En cada envio a main: todo. Cada noche: el nocturno.
       - name: Pruebas del PR (humo y afectado)

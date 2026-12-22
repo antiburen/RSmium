@@ -12,7 +12,7 @@
 //!   igual, y sumar de uno en uno un valor del mismo signo satura igual que recortar al final.
 //! - Los filtros planos (7 y 15 tomas) suman en 16 bits con una suma corrida.
 
-use rsm_sys::simd::{self, chunk, chunk_mut};
+use rsm_arch::simd::{self, chunk, chunk_mut};
 use std::arch::x86_64::*;
 
 /// Parametros de un tramo de 8 muestras: `on` falso lo deja intacto.
@@ -227,7 +227,7 @@ fn wide(h: &[Half; 2]) -> bool {
     (h[0].on && h[0].size >= 2) || (h[1].on && h[1].size >= 2)
 }
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// Borde horizontal de 16 muestras: q0 de la primera en `data[q0]`, filas de `stride` en
     /// `stride`. `false` (sin tocar nada) si las filas necesarias no caben.
     pub fn lf_rows16(Avx2; data: &mut [u8], q0: usize, stride: usize, halves: &[Half; 2]) -> bool {
@@ -253,7 +253,7 @@ rsm_sys::simd_fn! {
     }
 }
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// Borde vertical de 16 filas: q0 de la primera fila en `data[q0]`. `false` (sin tocar nada)
     /// si las muestras necesarias no caben.
     pub fn lf_cols16(Avx2; data: &mut [u8], q0: usize, stride: usize, halves: &[Half; 2]) -> bool {
@@ -312,7 +312,7 @@ pub type StripEdge = (usize, [Half; 2]);
 /// Columnas maximas de una tira (las de un superbloque de luma).
 pub const STRIP_MAX: usize = 64;
 
-rsm_sys::simd_fn! {
+rsm_arch::simd_fn! {
     /// Todos los bordes verticales de una tira de 16 filas y `width` columnas (16 a
     /// [`STRIP_MAX`], multiplo de 16) que empieza en `data[q0]`: se traspone una vez la tira con 8
     /// columnas de margen a cada lado, se filtran los bordes en orden sobre las columnas
@@ -386,7 +386,7 @@ rsm_sys::simd_fn! {
 mod tests {
     use super::*;
     use crate::vp9::lf::{Seg, filter_lanes};
-    use rsm_sys::simd::Avx2;
+    use rsm_arch::simd::Avx2;
 
     struct Rng(u32);
 
@@ -511,7 +511,7 @@ mod tests {
 #[cfg(test)]
 mod bench {
     use super::*;
-    use rsm_sys::simd::Avx2;
+    use rsm_arch::simd::Avx2;
 
     /// Diagnostico: ns por llamada de cada orientacion y tamano sobre una imagen suave.
     #[test]

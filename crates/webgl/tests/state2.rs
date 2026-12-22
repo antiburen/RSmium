@@ -1,4 +1,5 @@
 //! Estado de WebGL 2: validacion de las ordenes nuevas y su codificacion.
+#![forbid(unsafe_code)]
 
 use rsm_webgl::gl::consts::*;
 use rsm_webgl::gl::consts2::*;

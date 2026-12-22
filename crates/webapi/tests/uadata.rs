@@ -1,5 +1,6 @@
 //! `navigator.userAgentData` nativo con los datos del proceso (`set_ua_data`). Binario aparte
 //! porque fija un valor global del proceso.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

@@ -2,6 +2,7 @@
 //! que las dibuja y deja sus pixeles en el documento (para abrirla en otro navegador y guardar
 //! el DOM); con `WEBGL_SCENES_REF` (ese DOM guardado) se comparan con los de aqui. Sin variables
 //! solo se comprueba que todas las escenas se dibujan sin errores de GL.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

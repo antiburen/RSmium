@@ -1,6 +1,7 @@
 //! Invalidacion de los caches de propiedades: cada caso calienta un acceso en un
 //! bucle, cambia algo de lo que depende y comprueba que el acceso lo refleja.
 //! Todo se ejecuta tambien con el recolector en modo de estres.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::{ev_in, runtime};

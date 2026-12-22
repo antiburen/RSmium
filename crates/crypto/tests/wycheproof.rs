@@ -5,6 +5,7 @@
 //! (version fija en `pruebas/suites.txt`). Sin la variable no hace nada. Cada caso `valid` debe
 //! funcionar y dar lo esperado, cada `invalid` debe fallar o dar otra cosa; `acceptable` vale de las
 //! dos formas. Imprime `SUITE crypto-vectores <familia> <casos conformes>` para `cargo x suites`.
+#![forbid(unsafe_code)]
 
 use rsm_crypto::{Format, Hash, Jwk, KeyData, Normalized, Op, Usage, Usages, Value};
 use std::collections::BTreeMap;

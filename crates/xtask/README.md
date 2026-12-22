@@ -9,7 +9,16 @@ None. `#![forbid(unsafe_code)]`.
 ## Commands
 - `cargo x comprobar [--sin-formato] [--sin-clippy]` (check; the flags skip formatting and clippy):
   - formatting (the `pruebas/formato-pendiente.txt` list, files still pending formatting, only shrinks) and clippy with `-D warnings`;
-  - `unsafe` only in `crates/sys`; dependencies only by path (manifests and `Cargo.lock`);
+  - `unsafe` only in the crates listed in `CRATES_UNSAFE` (`src/confinamiento.rs`: `crates/sys`, `crates/arch`; the workspace lints
+    must say `unsafe_code = "forbid"` and every other crate must inherit them, with `#![forbid(unsafe_code)]` in every
+    target root and the doc-test attribute in every `lib.rs`; edition 2024 everywhere; FFI only in `rsm-sys`;
+    per-crate banned constructs; no proc-macros; no `unsafe` in documentation examples; manifests the TOML reader does
+    not fully understand are errors; no versioned linkable binaries, `.rs` hidden by `.gitignore` or symlinks in
+    `crates/`; `build.rs` found on disk like Cargo does, only in the crates of `SCRIPTS_DE_COMPILACION` and equal to
+    the approved copy; `.cargo/config.toml` exactly the `x` alias; CI workflows without `--cap-lints` or `-A` in
+    `RUSTFLAGS`, no `RUSTC`/`RUSTDOC`/wrappers in CI, no `rust-toolchain` file, no `edition` per target; `#[path]` and
+    `include*!` only inside their own package; everything the walk skips is walked too; every package Cargo can build is a reviewed member, also according to
+    `Cargo.lock`); dependencies only by path (manifests and `Cargo.lock`);
   - layers and allowed dependencies, forbidden edges including indirect ones (`prohibido`), and line budgets
     per crate and per module (`pruebas/capas.txt`),
     with the largest crates and their growth since the previous measurement;
@@ -63,7 +72,7 @@ None. `#![forbid(unsafe_code)]`.
 `cargo test -p rsm-xtask` (fabricated diffs, maps, reports and JSON, and the repository itself). Smoke: `-p rsm-xtask`.
 
 ## Key files
-`src/comprobar.rs`, `src/capas.rs`, `src/api.rs`, `src/vigilar.rs`, `src/alcance.rs`, `src/probar.rs`,
+`src/comprobar.rs`, `src/confinamiento.rs`, `src/capas.rs`, `src/api.rs`, `src/vigilar.rs`, `src/alcance.rs`, `src/probar.rs`,
 `src/corredor.rs`, `src/historial.rs`, `src/ejecucion.rs`, `src/presupuestos.rs`, `src/suites.rs`,
 `src/minimos.rs`, `src/grafo.rs`, `src/protocolo.rs`, `src/archivos.rs`, `src/diff.rs`, `src/json.rs`,
 `src/toml.rs`.

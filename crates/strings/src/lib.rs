@@ -8,6 +8,8 @@
 //! ajuste del perfil o idioma de la interfaz de Windows) y se lo pasa a sus procesos hijos en
 //! [`ENV_LANG`]. Cada constante es un [`Text`] con las dos versiones, que se convierte en `&str` del
 //! idioma actual al usarla.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 use std::sync::atomic::{AtomicU8, Ordering};
 

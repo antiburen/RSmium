@@ -1,5 +1,6 @@
 //! Cache Storage de extremo a extremo sin procesos: la ventana habla con un `rsm_cache::Engine`
 //! en el mismo hilo, como lo haria con el navegador, y la red la contesta la prueba.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

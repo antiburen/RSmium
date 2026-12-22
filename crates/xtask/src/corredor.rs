@@ -81,20 +81,64 @@ pub struct Resultado {
     pub salida: String,
 }
 
+/// Cifras del resumen de libtest (`test result: ok. 9 passed; 1 failed; 2 ignored; 0 measured; 3 filtered out`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Cuenta {
+    pub pasan: u32,
+    pub fallan: u32,
+    pub ignoradas: u32,
+    pub filtradas: u32,
+}
+
+/// El resumen del arnes del binario: el ultimo `test result:` de la salida, este donde este en la linea. Las
+/// pruebas que lanzan procesos hijos del propio binario (`engine_child_entry`...) mezclan en la misma salida los
+/// resumenes de cada hijo, y una linea de un hijo sin salto de linea puede pegarse delante del resumen del padre:
+/// sumar todos los resumenes, o exigir que la linea empiece por `test result:`, da una cuenta que no es la del
+/// binario. El del padre es siempre el ultimo, porque lo escribe al acabar todas sus pruebas.
+pub fn leer_cuenta(salida: &str) -> Option<Cuenta> {
+    let r = salida.rfind("test result: ").map(|i| &salida[i + "test result: ".len()..])?;
+    let r = r.lines().next().unwrap_or("");
+    let mut c = Cuenta::default();
+    for parte in r.split(';') {
+        let p: Vec<&str> = parte.split_whitespace().collect();
+        let n = |i: usize| p.get(i.wrapping_sub(1)).and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+        if let Some(i) = p.iter().position(|x| *x == "passed") {
+            c.pasan = n(i);
+        } else if let Some(i) = p.iter().position(|x| *x == "failed") {
+            c.fallan = n(i);
+        } else if let Some(i) = p.iter().position(|x| *x == "ignored") {
+            c.ignoradas = n(i);
+        } else if let Some(i) = p.iter().position(|x| *x == "filtered") {
+            c.filtradas = n(i);
+        }
+    }
+    Some(c)
+}
+
+/// Todos los resumenes de la salida, esten donde esten en la linea (el del binario y los de sus hijos).
+pub fn leer_cuentas(salida: &str) -> Vec<Cuenta> {
+    let mut out = Vec::new();
+    let mut resto = salida;
+    while let Some(i) = resto.find("test result: ") {
+        resto = &resto[i + "test result: ".len()..];
+        if let Some(c) = leer_cuenta(&format!("test result: {}", resto.lines().next().unwrap_or(""))) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Pruebas que declara un binario (`--list --format terse`: una linea `nombre: test` por prueba).
+pub fn leer_lista(salida: &str) -> u32 {
+    salida.lines().filter(|l| l.ends_with(": test")).count() as u32
+}
+
 pub fn leer_resultado(salida: &str, ok: bool) -> (u32, Vec<String>) {
-    let mut pruebas = 0;
+    let pruebas = leer_cuenta(salida).map_or(0, |c| c.pasan + c.fallan);
     let mut fallos = BTreeSet::new();
     for l in salida.lines() {
         let t = l.trim();
-        if let Some(r) = t.strip_prefix("test result: ") {
-            // `ok. 9 passed; 1 failed; ...`
-            for parte in r.split(';') {
-                let p: Vec<&str> = parte.split_whitespace().collect();
-                if let Some(i) = p.iter().position(|x| *x == "passed" || *x == "failed") {
-                    pruebas += p.get(i.wrapping_sub(1)).and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
-                }
-            }
-        } else if let Some(n) = t.strip_prefix("test ").and_then(|r| r.strip_suffix(" ... FAILED")) {
+        if let Some(n) = t.strip_prefix("test ").and_then(|r| r.strip_suffix(" ... FAILED")) {
             fallos.insert(n.to_string());
         } else if let Some(n) = t.strip_prefix("---- ").and_then(|r| r.strip_suffix(" stdout ----")) {
             fallos.insert(n.to_string());
@@ -102,6 +146,18 @@ pub fn leer_resultado(salida: &str, ok: bool) -> (u32, Vec<String>) {
     }
     let _ = ok;
     (pruebas, fallos.into_iter().collect())
+}
+
+/// Si el binario entero (sin filtro) ejecuto todas las pruebas que declara: `None` si alguno de los resumenes (el del
+/// binario esta entre ellos, aunque una linea de un hijo se le pegue delante) no filtra nada y cuenta todas las
+/// declaradas; si no, el motivo.
+pub fn faltan_pruebas(listadas: u32, cuentas: &[Cuenta]) -> Option<String> {
+    if cuentas.iter().any(|c| c.filtradas == 0 && c.pasan + c.fallan + c.ignoradas == listadas) {
+        return None;
+    }
+    let Some(c) = cuentas.last() else { return Some(format!("el binario declara {listadas} pruebas y no dio resumen")) };
+    let vistas = c.pasan + c.fallan + c.ignoradas;
+    Some(format!("el binario declara {listadas} pruebas y el resumen cuenta {vistas} ({} filtradas): no se ejecutaron todas", c.filtradas))
 }
 
 fn ejecutar_binario(t: &Tarea, extra: &[String], hilos: Option<usize>) -> Resultado {
@@ -114,8 +170,19 @@ fn ejecutar_binario(t: &Tarea, extra: &[String], hilos: Option<usize>) -> Result
         c.env_remove(s.variable);
     }
     let inicio = Instant::now();
-    let (ok, salida) = capturar_combinado(c);
+    let (mut ok, mut salida) = capturar_combinado(c);
     let (pruebas, fallos) = leer_resultado(&salida, ok);
+    // Con el binario entero, cada prueba que declara ha de aparecer en el resumen: ninguna se queda sin ejecutar.
+    if extra.is_empty() {
+        let mut l = proceso::programa(&t.exe.to_string_lossy());
+        l.current_dir(&t.dir).env("CARGO_MANIFEST_DIR", &t.dir).env("CARGO_PKG_NAME", &t.paquete).args(["--list", "--format", "terse"]);
+        let (lista_ok, lista) = capturar_combinado(l);
+        let motivo = if lista_ok { faltan_pruebas(leer_lista(&lista), &leer_cuentas(&salida)) } else { Some("no se pudo listar".into()) };
+        if let Some(m) = motivo {
+            ok = false;
+            salida.push_str(&format!("\nrsm-xtask: {m}\n"));
+        }
+    }
     Resultado { ok, segundos: inicio.elapsed().as_secs_f64(), pruebas, fallos, salida }
 }
 
@@ -146,7 +213,8 @@ pub fn probar(raiz: &Path, nombre: &str, seleccion: &[String], tocados: &BTreeSe
             return Veredicto::Falla;
         }
     };
-    eprintln!("==> {nombre}: compilar");
+    // La copia de trabajo sale de la carpeta actual: decirla evita probar sin saberlo otra copia.
+    eprintln!("==> {nombre}: compilar en {}", raiz.display());
     let mut c = proceso::cargo(raiz);
     c.args(["test", "--locked", "--no-run", "--message-format=json-render-diagnostics"])
         .args(seleccion)
@@ -255,18 +323,53 @@ pub fn probar(raiz: &Path, nombre: &str, seleccion: &[String], tocados: &BTreeSe
         }
     }
     historial::anadir(raiz, &registros);
-    // Pruebas de documentacion: solo cargo sabe ejecutarlas.
-    let mut doc = vec!["--doc".to_string()];
-    doc.extend(seleccion.iter().cloned());
-    let v_doc = ejecucion::probar(raiz, &format!("{nombre}: documentacion"), &doc, None, false, &Opciones { repetir: 1, ..op.clone() });
-    veredicto = veredicto.max(v_doc);
+    // Pruebas de documentacion: solo cargo sabe ejecutarlas, y solo en paquetes con biblioteca (segun el grafo;
+    // `cargo test --doc` falla con "no library targets" si se le pide solo un binario, como rsm-xtask).
+    let sel_doc = seleccion_doc(seleccion, |n| g.crates.get(n).is_none_or(|c| c.lib));
+
+    if !sel_doc.is_empty() {
+        let mut doc = vec!["--doc".to_string()];
+        doc.extend(sel_doc);
+        let v_doc = ejecucion::probar(raiz, &format!("{nombre}: documentacion"), &doc, None, false, &Opciones { repetir: 1, ..op.clone() });
+        veredicto = veredicto.max(v_doc);
+    }
     eprintln!("{nombre}: {} en {:.1} s", ejecucion::texto(veredicto), t0.elapsed().as_secs_f64());
     veredicto
+}
+
+/// La seleccion para `cargo test --doc`: los `-p x` de paquetes con biblioteca (`tiene_lib`); el resto de argumentos
+/// (`--workspace`...) se deja. Vacia si no queda ningun paquete que probar.
+fn seleccion_doc(seleccion: &[String], tiene_lib: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < seleccion.len() {
+        if seleccion[i] == "-p" {
+            if let Some(n) = seleccion.get(i + 1)
+                && tiene_lib(n)
+            {
+                out.extend(["-p".to_string(), n.clone()]);
+            }
+            i += 2;
+        } else {
+            out.push(seleccion[i].clone());
+            i += 1;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn documentacion_solo_de_bibliotecas() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let lib = |n: &str| n != "rsm-xtask";
+        assert!(seleccion_doc(&s(&["-p", "rsm-xtask"]), lib).is_empty());
+        assert_eq!(seleccion_doc(&s(&["-p", "rsm-arch", "-p", "rsm-xtask", "-p", "rsm-codecs"]), lib), s(&["-p", "rsm-arch", "-p", "rsm-codecs"]));
+        assert_eq!(seleccion_doc(&s(&["--workspace"]), lib), s(&["--workspace"]));
+    }
     use crate::grafo::Crate;
 
     fn tarea(p: &str, o: &[&str]) -> Tarea {
@@ -277,7 +380,10 @@ mod pruebas {
     fn artefactos_de_cargo() {
         let raiz = PathBuf::from("C:/r");
         let mut g = Grafo::default();
-        g.crates.insert("rsm-js".into(), Crate { nombre: "rsm-js".into(), dir: "crates/js".into(), deps: Default::default(), normales: Default::default() });
+        g.crates.insert(
+            "rsm-js".into(),
+            Crate { nombre: "rsm-js".into(), dir: "crates/js".into(), deps: Default::default(), normales: Default::default(), lib: true },
+        );
         let salida = [
             r#"{"reason":"compiler-artifact","manifest_path":"C:\\r\\crates\\js\\Cargo.toml","target":{"kind":["lib"],"name":"rsm_js"},"profile":{"test":true},"executable":"C:\\t\\rsm_js-1.exe"}"#,
             r#"{"reason":"compiler-artifact","manifest_path":"C:\\r\\crates\\js\\Cargo.toml","target":{"kind":["test"],"name":"lang"},"profile":{"test":true},"executable":"C:\\t\\lang-2.exe"}"#,
@@ -308,5 +414,31 @@ mod pruebas {
         let s = "running 3 tests\ntest a ... ok\ntest b ... FAILED\ntest c ... ok\n\nfailures:\n\n---- b stdout ----\npanico\n\ntest result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
         assert_eq!(leer_resultado(s, false), (3, vec!["b".to_string()]));
         assert_eq!(leer_resultado("test result: ok. 9 passed; 0 failed; 1 ignored", true), (9, vec![]));
+    }
+
+    #[test]
+    fn cuenta_la_del_binario_y_no_la_de_sus_hijos() {
+        // Un hijo del propio binario (`engine_child_entry`) escribe su resumen, y su ultima linea sin salto se pega
+        // delante del resumen del padre.
+        let s = "running 23 tests\ntest a ... ok\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.1s\nhijo sin saltotest result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9s\n";
+        assert_eq!(leer_cuenta(s), Some(Cuenta { pasan: 23, ..Default::default() }));
+        assert_eq!(leer_resultado(s, true).0, 23);
+        assert_eq!(leer_cuenta("sin resumen"), None);
+    }
+
+    #[test]
+    fn todas_las_pruebas_declaradas_se_ejecutan() {
+        let lista = "a: test\nb::c: test\nd: test\n\n3 tests, 0 benchmarks\n";
+        assert_eq!(leer_lista(lista), 3);
+        let c = |p, f, i, x| Cuenta { pasan: p, fallan: f, ignoradas: i, filtradas: x };
+        assert_eq!(faltan_pruebas(3, &[c(2, 0, 1, 0)]), None);
+        assert!(faltan_pruebas(3, &[c(2, 0, 0, 0)]).is_some());
+        assert!(faltan_pruebas(3, &[c(3, 0, 0, 1)]).is_some());
+        assert!(faltan_pruebas(3, &[]).is_some());
+        // El resumen del padre cuadra aunque detras quede el de un hijo (o la linea del padre lleve algo delante).
+        assert_eq!(faltan_pruebas(3, &[c(3, 0, 0, 0), c(1, 0, 0, 2)]), None);
+        let s = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out\nxtest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n";
+        assert_eq!(faltan_pruebas(3, &leer_cuentas(s)), None);
+        assert_eq!(leer_cuentas(s).len(), 2);
     }
 }

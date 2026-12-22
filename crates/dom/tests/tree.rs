@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use rsm_dom::{Atom, Document, DomError, Element, MAX_ATOMS, Namespace, NodeData, NodeId, ShadowMode, ShadowRoot};
 
 fn tree() -> (Document, NodeId, [NodeId; 3]) {

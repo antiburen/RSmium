@@ -6,6 +6,8 @@
 //! - [`Origin`] y [`Site`]: origenes (tambien opacos), same-site con eTLD+1 ([`psl`]).
 //! - [`UrlSearchParams`] y [`form_urlencoded`].
 //! - [`ua`]: agente de usuario que anuncian la red y `navigator` (una sola fuente).
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 use std::fmt;
 

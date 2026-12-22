@@ -1,4 +1,5 @@
 //! `WebSocket`: construccion, estados, eventos, `binaryType`, `bufferedAmount`, cierre y CSP.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

@@ -4,6 +4,7 @@
 //!
 //! Necesita `RSM_ENCODING_INDICES_DIR` con los archivos descargados (los mismos que lee
 //! `cargo x codificaciones`); sin la variable no hace nada.
+#![forbid(unsafe_code)]
 
 use rsm_encoding::{Decoder, Encoder, Encoding};
 use std::collections::BTreeMap;

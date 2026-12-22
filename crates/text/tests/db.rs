@@ -1,4 +1,5 @@
 //! Base de fuentes del sistema, seleccion CSS, fallback, shaper y cache de glifos.
+#![forbid(unsafe_code)]
 
 use rsm_text::db::{FamilyName, FontDb, FontQuery, FontStyle, decode_index, encode_index};
 use rsm_text::glyph::{GlyphCache, GlyphRenderOptions, Synthesis};

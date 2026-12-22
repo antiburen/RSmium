@@ -1,5 +1,6 @@
 //! Varios realms en un runtime: intrinsecos propios, el realm de cada funcion, errores,
 //! corrutinas, retirada y recoleccion.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::{ev_in, runtime};

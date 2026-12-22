@@ -5,6 +5,8 @@
 //! cuentas, tipos y bytes sobrantes): el que recibe nunca se fia de lo que llega. El navegador
 //! decodifica las peticiones del renderer y lo trata como hostil (un mensaje que no se lee expulsa
 //! al renderer); el renderer decodifica las respuestas.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 use rsm_idb::tlv::Item;
 

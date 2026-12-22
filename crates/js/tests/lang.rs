@@ -1,4 +1,5 @@
 //! Semantica del lenguaje: expresiones, ambitos, funciones, clases, control de flujo.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::check;

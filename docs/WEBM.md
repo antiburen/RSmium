@@ -178,7 +178,7 @@ For Opus and Vorbis the rule does not matter in practice: decoding is on the ord
 affects the MDCT and a few CELT correlations.
 
 ### Proposal for option C (needs approval regarding rule 3)
-An `rsm_sys::simd` module, with all its `unsafe` inside `rsm-sys`:
+An `rsm_arch::simd` module (first in `rsm-sys`, moved to `rsm-arch` with the CPU instructions), with all its `unsafe` inside that crate:
 - Capability witness tokens (`Ssse3`, `Avx2`): zero-sized types that only CPU detection constructs.
 - A macro that declares, in the crate using it, a `#[target_feature]` function with a body written by the user and a safe
   wrapper that requires the witness token. The `unsafe` call is in the macro's text, in `rsm-sys`. Verified: with
@@ -208,7 +208,7 @@ Size estimate, in lines of Rust including tests; in parentheses, the size of the
 | 2 | VP9 profile 0, 8-bit: headers, probabilities and adaptation, partition tree, intra, inter (8 taps, reference scaling), the four transforms from 4 to 32 and ADST, loop filter, segmentation, tiles and threading by columns and wavefront loop filter; then the SIMD kernels | 13-17 k (13.5-30 k) | The libvpx profile 0 `vp90-2-*` vectors, MD5 per video frame |
 | 3 | VP8 inter: reuses `crates/image/src/vp8.rs` (which would become shared) and adds motion vectors, partitioning, six-tap and bilinear filters, golden and alternate references, persistent probabilities and segment map | 3-4 k new | `vp80-00-comprehensive-001` to `-017`, MD5 |
 | 4 | Vorbis: headers, floor 0 and 1, residue 0-2, coupling, IMDCT and windows | 3-4 k (2-4.7 k) | There are no official vectors: compare against another reference decode, for example Chrome's, with a tolerance |
-| - | `rsm_sys::simd` (if approved) | ~300 | Tests for the wrappers |
+| - | `rsm_arch::simd` (if approved) | ~300 | Tests for the wrappers |
 
 Integration, without relaxing anything:
 - In the media process, `Container::WebM` stops going to Media Foundation: in-house demuxer and decoders. They deliver I420
@@ -228,10 +228,10 @@ Integration, without relaxing anything:
 
 ## 5. Phase 2 progress
 
-Decision taken: GPU decoding (DXVA) when available and, otherwise, in-house decoders accelerated with `rsm_sys::simd`. No
+Decision taken: GPU decoding (DXVA) when available and, otherwise, in-house decoders accelerated with `rsm_arch::simd`. No
 code is copied from any third-party project.
 
-- Done: `rsm_sys::simd` (witness tokens `Ssse3`/`Sse41`/`Avx2`, `simd_fn!`, loads and stores from references, and
+- Done: `rsm_arch::simd` (witness tokens `Ssse3`/`Sse41`/`Avx2`, `simd_fn!`, loads and stores from references, and
   `chunk`). There are tests, and `compile_fail` doctests that show that an `unsafe` written in the body and a hand-forged
   witness token are rejected. It is the only route to SIMD according to `docs/RULES.md`.
 - Done: `rsm_media::webm`, the demuxer. It reads headers, tracks (VP8, VP9, AV1, Opus, Vorbis; encrypted or compressed ones

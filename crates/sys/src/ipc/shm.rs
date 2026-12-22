@@ -183,7 +183,7 @@ impl SharedMemory {
         // SAFETY: el rango esta dentro de la vista mapeada (comprobado) y `dst` no la solapa.
         // Otro proceso puede escribir a la vez: el resultado puede estar mezclado, pero la
         // memoria es siempre legible mientras la vista exista.
-        unsafe { std::ptr::copy_nonoverlapping(self.ptr.as_ptr().add(offset), dst.as_mut_ptr(), dst.len()) };
+        unsafe { copiar_desde(self.ptr.as_ptr().add(offset), dst) };
         Ok(())
     }
 
@@ -194,7 +194,7 @@ impl SharedMemory {
         }
         self.range(offset, src.len())?;
         // SAFETY: rango comprobado, vista escribible y `src` no la solapa.
-        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), self.ptr.as_ptr().add(offset), src.len()) };
+        unsafe { copiar_hacia(src, self.ptr.as_ptr().add(offset)) };
         Ok(())
     }
 
@@ -244,6 +244,61 @@ impl SharedMemory {
     }
 }
 
+/// Copia `dst.len()` bytes desde `src` con lecturas volatiles: la memoria es de otro proceso y
+/// puede cambiar durante la copia, y el compilador no debe suponer que no cambia (ni releer,
+/// ni fusionar, ni deducir nada de lo leido). Palabras alineadas de 8 bytes y bytes en los bordes.
+///
+/// # Safety
+/// `src..src + dst.len()` ha de ser legible durante toda la copia y no solapar `dst`.
+unsafe fn copiar_desde(src: *const u8, dst: &mut [u8]) {
+    let n = dst.len();
+    let cabeza = src.align_offset(8).min(n);
+    let mut i = 0;
+    while i < cabeza {
+        // SAFETY: `i < n`, dentro del rango legible.
+        dst[i] = unsafe { src.add(i).read_volatile() };
+        i += 1;
+    }
+    while i + 8 <= n {
+        // SAFETY: `src + i` esta alineado a 8 (tras la cabeza) y los 8 bytes estan en el rango.
+        let w = unsafe { src.add(i).cast::<u64>().read_volatile() };
+        dst[i..i + 8].copy_from_slice(&w.to_ne_bytes());
+        i += 8;
+    }
+    while i < n {
+        // SAFETY: `i < n`, dentro del rango legible.
+        dst[i] = unsafe { src.add(i).read_volatile() };
+        i += 1;
+    }
+}
+
+/// Como [`copiar_desde`], pero escribiendo `src` en `dst` con escrituras volatiles.
+///
+/// # Safety
+/// `dst..dst + src.len()` ha de ser escribible durante toda la copia y no solapar `src`.
+unsafe fn copiar_hacia(src: &[u8], dst: *mut u8) {
+    let n = src.len();
+    let cabeza = dst.align_offset(8).min(n);
+    let mut i = 0;
+    while i < cabeza {
+        // SAFETY: `i < n`, dentro del rango escribible.
+        unsafe { dst.add(i).write_volatile(src[i]) };
+        i += 1;
+    }
+    while i + 8 <= n {
+        let mut w = [0u8; 8];
+        w.copy_from_slice(&src[i..i + 8]);
+        // SAFETY: `dst + i` alineado a 8 y los 8 bytes dentro del rango.
+        unsafe { dst.add(i).cast::<u64>().write_volatile(u64::from_ne_bytes(w)) };
+        i += 8;
+    }
+    while i < n {
+        // SAFETY: `i < n`, dentro del rango escribible.
+        unsafe { dst.add(i).write_volatile(src[i]) };
+        i += 1;
+    }
+}
+
 impl Drop for SharedMemory {
     fn drop(&mut self) {
         // SAFETY: `ptr` es la base de la vista mapeada por este valor; ningun prestamo la
@@ -258,32 +313,50 @@ impl std::fmt::Debug for SharedMemory {
     }
 }
 
-/// Region de solo lectura cuyo contenido ya no cambia, accesible sin copiarla.
+/// Archivo de solo lectura cuyo contenido no cambia mientras vive el valor, accesible sin copiarlo.
 ///
-/// Es solo para archivos del sistema que el navegador mapea con
-/// [`SharedMemory::from_file`]: Windows no deja truncarlos ni sustituirlos mientras estan
-/// mapeados, y quien recibe el handle no puede escribir. Nunca debe usarse con una region que
-/// otro proceso vaya a modificar.
-pub struct FrozenMemory(SharedMemory);
+/// Solo se construye aqui, con [`FrozenMemory::open_file`]: el archivo se abre sin compartir la
+/// escritura (`FILE_SHARE_READ`), asi que la apertura falla si alguien lo tiene abierto para
+/// escribir (o tiene una seccion escribible suya), y nadie puede abrirlo para escribir, ni
+/// borrarlo ni renombrarlo, mientras el handle siga abierto; el handle vive con el valor. Una
+/// region recibida de otro proceso no puede ser `FrozenMemory`: ese proceso podria tener una
+/// vista escribible de la misma seccion; se lee con [`SharedMemory::read`].
+pub struct FrozenMemory {
+    m: SharedMemory,
+    _file: std::fs::File,
+}
 
 impl FrozenMemory {
-    /// Falla si la region se puede escribir desde aqui.
-    pub fn new(m: SharedMemory) -> io::Result<FrozenMemory> {
-        if m.access != SharedAccess::ReadOnly {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "region modificable"));
-        }
-        Ok(FrozenMemory(m))
+    /// Abre y mapea `path` entero en solo lectura, impidiendo que se modifique mientras viva.
+    pub fn open_file(path: &std::path::Path) -> io::Result<FrozenMemory> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new().read(true).share_mode(k32::FILE_SHARE_READ).open(path)?;
+        let m = SharedMemory::from_file(&file)?;
+        Ok(FrozenMemory { m, _file: file })
+    }
+
+    pub fn len(&self) -> usize {
+        self.m.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.m.len == 0
+    }
+
+    /// Comparte la seccion con `process` en solo lectura (alli se lee con copias).
+    pub fn share_with(&self, process: BorrowedHandle<'_>) -> io::Result<SharedHandle> {
+        self.m.share_with(process, SharedAccess::ReadOnly)
     }
 }
 
 impl AsRef<[u8]> for FrozenMemory {
     fn as_ref(&self) -> &[u8] {
         // SAFETY: vista legible de al menos `len` bytes que vive con `self`. Nadie la modifica:
-        // aqui es de solo lectura y, por contrato del tipo, su origen tampoco cambia.
-        unsafe { std::slice::from_raw_parts(self.0.ptr.as_ptr(), self.0.len) }
+        // aqui es de solo lectura y el archivo esta abierto sin compartir la escritura mientras
+        // viva `self` (ver el tipo).
+        unsafe { std::slice::from_raw_parts(self.m.ptr.as_ptr(), self.m.len) }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,11 +388,62 @@ mod tests {
         assert!(m.share_with(crate::process::current_process().as_handle(), SharedAccess::ReadWrite).is_err());
         let copy = SharedMemory::open_received(h, 9, SharedAccess::ReadOnly).unwrap();
         drop((m, file));
-        assert_eq!(FrozenMemory::new(copy).unwrap().as_ref(), b"contenido");
-        assert!(FrozenMemory::new(SharedMemory::create(8).unwrap()).is_err());
+        let mut b = [0u8; 9];
+        copy.read(0, &mut b).unwrap();
+        assert_eq!(&b, b"contenido");
+        drop(copy);
         std::fs::write(&path, b"").unwrap();
         assert!(SharedMemory::from_file(&std::fs::File::open(&path).unwrap()).is_err());
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// La revision lo mostro con una vista escribible de la misma seccion: un `&[u8]` vivo
+    /// cambiaba debajo. `FrozenMemory` solo existe si nadie puede escribir el archivo.
+    #[test]
+    fn frozen_only_while_nobody_can_write() {
+        let path = std::env::temp_dir().join(format!("rsm-congelado-{}", std::process::id()));
+        std::fs::write(&path, b"fijo").unwrap();
+        // Abierto para escribir por otro: no se congela.
+        let w = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        assert!(FrozenMemory::open_file(&path).is_err());
+        drop(w);
+        // Una seccion escribible del archivo (sin su handle de archivo) tampoco lo deja.
+        let rw = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        // SAFETY: handle de archivo valido; seccion sin nombre de lectura y escritura.
+        let h = unsafe { k32::CreateFileMappingW(rw.as_raw_handle(), std::ptr::null(), k32::PAGE_READWRITE, 0, 0, std::ptr::null()) };
+        let seccion = w32::owned_or_null(h).unwrap();
+        drop(rw);
+        assert!(FrozenMemory::open_file(&path).is_err());
+        drop(seccion);
+        // Congelado: nadie lo abre para escribir, ni lo borra, mientras viva.
+        let f = FrozenMemory::open_file(&path).unwrap();
+        assert_eq!(f.as_ref(), b"fijo");
+        assert!(std::fs::OpenOptions::new().write(true).open(&path).is_err());
+        assert!(std::fs::remove_file(&path).is_err());
+        let h = f.share_with(crate::process::current_process().as_handle()).unwrap();
+        let ro = SharedMemory::open_received(h, 4, SharedAccess::ReadOnly).unwrap();
+        assert!(ro.write(0, b"x").is_err());
+        drop((f, ro));
+        std::fs::write(&path, b"otro").unwrap();
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn copies_at_every_alignment() {
+        let m = SharedMemory::create(64).unwrap();
+        let src: Vec<u8> = (1..=64).collect();
+        for off in 0..9 {
+            for n in [0, 1, 7, 8, 9, 17, 64 - off] {
+                m.write(0, &[0; 64]).unwrap();
+                m.write(off, &src[..n]).unwrap();
+                let mut b = vec![0u8; n];
+                m.read(off, &mut b).unwrap();
+                assert_eq!(b, &src[..n], "{off} {n}");
+                let mut todo = [0u8; 64];
+                m.read(0, &mut todo).unwrap();
+                assert!(todo[..off].iter().chain(&todo[off + n..]).all(|&x| x == 0));
+            }
+        }
     }
 
     #[test]

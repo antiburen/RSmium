@@ -1,4 +1,5 @@
 //! WebCrypto en la pagina: `this` de `SubtleCrypto` y claves de otros realms.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

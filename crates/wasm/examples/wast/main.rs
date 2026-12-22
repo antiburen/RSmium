@@ -4,6 +4,7 @@
 //! Lee los `.wast` con un lector propio (expresiones S y WAT a binario), decodifica y valida cada
 //! modulo y comprueba los `assert_*`. Imprime por archivo `superadas/total` y, al final, lineas
 //! `SUITE wasm-spec <clave> <valor>` que recoge `cargo x suites`.
+#![forbid(unsafe_code)]
 
 mod instr;
 mod names;

@@ -3,6 +3,7 @@
 //! ```text
 //! cargo run --release -p rsm-layout --example layout_bench
 //! ```
+#![forbid(unsafe_code)]
 
 use rsm_css::{ComputedStyle, Device, NoState, Origin, ParseOptions, StyleEngine, StyleSheet};
 use rsm_dom::{Document, NodeData, NodeId};

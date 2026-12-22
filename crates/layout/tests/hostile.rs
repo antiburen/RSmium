@@ -1,5 +1,6 @@
 //! Entradas hostiles: profundidad, tamanos y combinaciones que no deben abortar, colgar ni
 //! disparar la memoria.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

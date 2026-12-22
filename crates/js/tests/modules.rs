@@ -1,4 +1,5 @@
 //! Modulos ES a traves de la API publica: el anfitrion es un mapa de fuentes en memoria.
+#![forbid(unsafe_code)]
 
 use rsm_js::{DynamicImport, JsError, Limits, ModuleId, Rooted, Runtime, Value};
 use std::cell::RefCell;

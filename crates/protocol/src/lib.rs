@@ -6,6 +6,8 @@
 //! UTF-8, etiquetas, booleanos, numeros finitos, bytes sobrantes y limites semanticos.
 //! El renderer es hostil: que un mensaje se decodifique no lo hace legitimo; el navegador
 //! comprueba ademas que la pagina, el documento y la peticion le pertenecen.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 pub mod autofill;
 pub mod gpu;

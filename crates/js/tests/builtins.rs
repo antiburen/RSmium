@@ -1,4 +1,5 @@
 //! Objetos integrados: una bateria de casos por area.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::check;

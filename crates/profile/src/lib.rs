@@ -3,6 +3,8 @@
 //!
 //! Interno del navegador: `rsmium` reexporta cada modulo con su nombre de siempre
 //! (`rsmium::profile`, `rsmium::storage`...).
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 pub mod downloads;
 pub mod locale;

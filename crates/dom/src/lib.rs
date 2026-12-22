@@ -3,6 +3,8 @@
 //! Los nodos viven en un `Vec` y se nombran con [`NodeId`] generacional: un id de un nodo
 //! liberado no resuelve a otro nodo, aunque su hueco se haya reutilizado. Todos los recorridos
 //! son iterativos, porque la profundidad del arbol la decide la pagina.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 mod atom;
 mod custom;

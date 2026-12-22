@@ -6,6 +6,8 @@
 //! - [`serialize`] / [`serialize_outer`]: `innerHTML` / `outerHTML`.
 //!
 //! El resultado no depende de como lleguen troceados los datos.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 mod entities;
 mod input;

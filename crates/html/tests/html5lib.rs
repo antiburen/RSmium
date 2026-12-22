@@ -3,6 +3,7 @@
 //! Los ficheros de pruebas no forman parte del repositorio: se indica su carpeta raiz con la
 //! variable de entorno `RSM_HTML5LIB_DIR`. Sin ella la prueba no hace nada. Ejecutar con
 //! `cargo test -p rsm-html --test html5lib -- --nocapture` para ver los porcentajes.
+#![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
 use std::fs;

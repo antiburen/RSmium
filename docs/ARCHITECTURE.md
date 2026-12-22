@@ -111,7 +111,8 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 ## Crates (each one only depends on the earlier ones listed)
 | Crate | Depends on | Role |
 |---|---|---|
-| sys | - | Win32: windows, TLS (Schannel), CNG, IPC, sandbox, Media Foundation, WASAPI; Direct3D 11 and DirectComposition (`docs/GPU.md`); safe SIMD (`simd`) |
+| sys | - | operating system calls (one of the `unsafe` crates): Win32 windows, TLS (Schannel), CNG, IPC, sandbox, Media Foundation, WASAPI; Direct3D 11 and DirectComposition (`docs/GPU.md`) |
+| arch | - | CPU instructions (one of the `unsafe` crates, no operating system): prefetch hints (`prefetch_read`) and safe SIMD (`simd`) |
 | codec | - | inflate, gzip, zlib, brotli, zstd, checksums, base64 |
 | url | - | URL Standard, origins, registrable domain |
 | encoding | - | Encoding Standard: encodings, BOM, prescan and detection |
@@ -137,7 +138,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | gfx | text | display list and rasterizer |
 | media | - | `HTMLMediaElement` state, formats, fragmented MP4, YUV to BGRA, compositing, shared memory |
 | layout | dom, css, text | box and fragment tree |
-| codecs | (sys in tests) | our own WebM decoders (Opus and VP9; VP8 and Vorbis in progress), only for the media process |
+| codecs | arch (sys in tests) | our own WebM decoders (Opus and VP9; VP8 and Vorbis in progress), only for the media process |
 | webapi-host | dom, css, webgl | web API contracts with the embedder: `Host` trait, 2D canvas (`CanvasBackend`, paths), WebGL (`WebGlBackend`) |
 | webapi-core | url, dom, html, css, js, idb, crypto, webapi-host | web API core: DOM, events, CSSOM, forms, network, 2D canvas, workers, global setup; calls the areas through hooks (`areas.rs`) |
 | webapi-webgl | dom, js, webgl, webapi-host, webapi-core | WebGL 1 and 2 for scripts |
@@ -162,6 +163,63 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | strings | - | user interface strings (no broker types); used by renderer, broker and application |
 | rsmium | all | application, user interface and process orchestration |
 | xtask | - | project tools (`cargo x`): checks, test levels and suite minimums |
+
+## Where `unsafe` lives
+`unsafe` is confined to a few small crates, one per reason (RULES, rule 3), so that each one can be audited on its
+own and the rest of the code is safe Rust by construction:
+
+| Crate | Reason | Notes |
+|---|---|---|
+| sys | operating system calls (FFI) | the only crate that knows the OS; a Linux port replaces its insides, not its API |
+| arch | CPU instructions: prefetch, SIMD, later PCLMUL CRC and similar | no OS and no FFI, so it builds unchanged on Linux; layer 0, any crate may use it |
+| jit-mem (future) | executable memory for a JIT | never writable and executable at the same time (W^X); created only when a JIT is approved (rule 11) |
+
+The list is `CRATES_UNSAFE` in `crates/xtask/src/confinamiento.rs`. `cargo x comprobar` checks:
+- the compiler side: the workspace lints say `unsafe_code = "forbid"` and every other crate inherits them
+  (`[lints] workspace = true`); as a second layer, every target root outside the list (`lib.rs`, `main.rs`, `tests/*.rs`,
+  examples, benches, `build.rs`) starts with `#![forbid(unsafe_code)]`, and every `lib.rs` with
+  `#![doc(test(attr(forbid(unsafe_code))))]` for its doc tests (among the inner attributes at the top of the file,
+  before the first item: not inside a `mod` or under `cfg_attr`). Every manifest uses `edition.workspace = true` and the
+  workspace edition is 2024 (where `#[no_mangle]`, `#[link_section]` and `extern` blocks need `unsafe`). Nothing may
+  lower the lints: `.cargo/config.toml` holds exactly the `x` alias, and the CI workflows use no `--cap-lints` and no
+  `-A` in `RUSTFLAGS`, and set no `RUSTC`, `RUSTDOC`, `RUSTC_WRAPPER` or `RUSTC_WORKSPACE_WRAPPER`; there is no
+  `rust-toolchain` file (one with `path` would swap `rustc` for any program); no target sets its own `edition`; in a PR,
+  CI also runs the base branch's xtask against the PR tree;
+- the manifests fail closed: anything the TOML reader does not understand (`"""`, `'''`, `\u` escapes, unknown values)
+  is an error, since it could hide a `[lints]` table;
+- the text: `unsafe`, `allow(unsafe_code)` (even split across lines), `proc_macro` and `unsafe` in documentation
+  examples (fenced or indented blocks in `///`, `//!`, `#[doc]` and Markdown; `doc = <macro>!` only as `include_str!` of
+  a `.md`) only in files that belong exactly to a listed package (not to a package
+  nested inside it). File extensions are compared case-insensitively (`a.RS` is `a.rs` on NTFS). FFI (`#[link]`,
+  `link_name`, `link_ordinal`, `extern` followed by a block or an ABI string) only in `rsm-sys`. Each listed crate also
+  has its own banned constructs: `rsm-arch` is `#![no_std]` with no `extern crate` at all (it detects the CPU itself),
+  without `no_mangle`, `export_name`, `link_section`, `global_asm`, `std::fs`, `std::process`, `std::net`...; none of
+  them pulls code from outside its folder (`include` in any form, `path` in any attribute, `[lib] path`, `build`). In
+  the other crates, `#[path]`, `include!`, `include_str!` and `include_bytes!` take a literal path that stays inside
+  their own package (except the shared test code in `RUTAS_ENTRE_PAQUETES`), and cannot be renamed;
+- the disk, without `.gitignore` or shortcuts: no versioned linkable or executable binaries (`.lib`, `.a`, `.o`, `.obj`,
+  `.dll`, `.so`, `.res`, `.exe`... or an `ar` archive under any name; a static library with a `.CRT$XCU` initializer
+  runs native code without one line of `unsafe`). What the walk skips (`.gitignore`, build folders, links) is walked
+  too, wherever it is: a `.rs`, a linkable binary or a symbolic link there is an error, and only this xtask's own build
+  folder is left out, with a warning; no build folder inside `crates/`;
+- the workspace: everything Cargo can build is a reviewed member. No path dependency to a folder that is not a member
+  (Cargo would build it even inside `target-*` or an ignored folder), no `[package]` outside the members, no member in
+  a folder that is not reviewed, no local package in `Cargo.lock` missing from the graph, and no procedural macros
+  (`proc-macro = true`): their expansions carry `unsafe` that the lint does not see;
+- build scripts: found on disk the way Cargo finds them (`build.rs` in each package folder, any case), and only for the
+  crates in `SCRIPTS_DE_COMPILACION` (same file; today `crates/browser`, to embed the Windows manifest), whose script
+  must equal, word for word, the approved copy kept there; no `build =` key.
+The allowed crates declare their own lints instead:
+`rsm-arch` adds `unsafe_op_in_unsafe_fn` and clippy's `undocumented_unsafe_blocks` and `missing_safety_doc` as errors.
+Each one exposes a small safe API, documents every block with `// SAFETY:`, has its own tests and gets a security
+review on every change. Unsafe code is never moved into a general-purpose crate "because it is convenient": a new
+reason is a new entry in the list, approved by the coordinator.
+
+Pending (RAM): a renderer copies every font file it receives (`FontReplies::deliver`), because the host's section could
+have a writable view and a borrowed `&[u8]` would change under the font reader. Two zero-copy designs were proposed in
+the security review: `BrokerLink::recv_frozen` (the broker hands over a section that only it can have written, so the
+renderer may borrow it as `FrozenMemory`), or `rsm-text` reading the font tables through `SharedMemory::read` copies
+of just what it needs.
 
 ## Pipeline
 bytes -> html -> DOM -> css -> layout -> display list (gfx) -> pixels -> shared memory -> window

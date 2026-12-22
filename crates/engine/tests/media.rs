@@ -1,5 +1,6 @@
 //! Medios en el motor (sin procesos): Media Source Extensions con el reproductor del anfitrion de
 //! pruebas ([`common::player`]). La reproduccion de verdad se prueba en `crates/browser/tests`.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

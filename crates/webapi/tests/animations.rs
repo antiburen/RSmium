@@ -1,4 +1,5 @@
 //! Web Animations: `Element.animate()`, `Animation` y `KeyframeEffect`.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

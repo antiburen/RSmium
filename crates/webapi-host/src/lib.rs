@@ -3,7 +3,8 @@
 //! contexto WebGL con el proceso de GPU (`WebGlBackend`).
 //!
 //! Interno de rsm-webapi: los integradores usan `rsm-webapi`, que lo reexporta todo.
-
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 // Los mismos permisos de clippy que rsm-webapi, de donde salen estos archivos.
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 

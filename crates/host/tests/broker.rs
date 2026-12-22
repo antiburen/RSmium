@@ -1,5 +1,6 @@
 //! Intermediario de red frente a un servidor en 127.0.0.1 que guarda lo que recibe: lo que un
 //! renderer puede pedir (`no-cors`, `same-origin`, navegaciones) y lo que ve de las respuestas opacas.
+#![forbid(unsafe_code)]
 
 use rsm_host::host::broker::{DocContext, Reject, build_request, filter_head, form_navigation, opaque_content_class};
 use rsm_net::{Event, Method, Request};

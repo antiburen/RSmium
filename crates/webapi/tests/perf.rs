@@ -1,6 +1,7 @@
 //! Resource Timing desde los scripts: entradas de `fetch()` y `XMLHttpRequest` con los tiempos y
 //! tamanos que da el navegador (anclados y acotados al reloj del documento), el bufer y los
 //! observadores.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

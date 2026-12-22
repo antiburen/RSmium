@@ -47,6 +47,8 @@ pub const PAGE_READWRITE: u32 = 0x04;
 pub const SEC_COMMIT: u32 = 0x0800_0000;
 pub const FILE_MAP_WRITE: u32 = 0x0002;
 pub const FILE_MAP_READ: u32 = 0x0004;
+/// Compartir solo la lectura al abrir un archivo (`CreateFileW`, `dwShareMode`).
+pub const FILE_SHARE_READ: u32 = 0x0001;
 
 pub const PROCESS_TERMINATE: u32 = 0x0001;
 pub const PROCESS_DUP_HANDLE: u32 = 0x0040;

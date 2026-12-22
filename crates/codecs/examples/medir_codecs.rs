@@ -5,6 +5,7 @@
 //! En video se decodifican todos los fotogramas de la pista sin mostrarlos.
 //!
 //! Uso: `cargo run --release -p rsm-codecs --example medir_codecs -- <archivo.webm> audio|video [veces] [fotogramas]`.
+#![forbid(unsafe_code)]
 
 use rsm_codecs::opus::{Head, MultiDecoder};
 use rsm_codecs::vp9;

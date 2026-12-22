@@ -1,4 +1,5 @@
 //! Fase 2: DOM.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

@@ -1,4 +1,5 @@
 //! Elementos personalizados: definicion, mejora, reacciones y casos hostiles.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

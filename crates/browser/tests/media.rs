@@ -3,6 +3,7 @@
 //!
 //! Los archivos se generan aqui con los codificadores del sistema. No suena nada: el audio va
 //! siempre a un sumidero nulo que mide las muestras ([`MediaConfig::null_audio`]).
+#![forbid(unsafe_code)]
 
 use rsm_net::{Client, Config, Request};
 use rsm_protocol::{InputEvent, Modifiers, MouseButton};

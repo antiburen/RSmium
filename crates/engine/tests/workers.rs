@@ -1,4 +1,5 @@
 //! Workers a traves del motor: hilos propios, red por el anfitrion de la pagina.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

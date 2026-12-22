@@ -1,7 +1,7 @@
 //! Ejecucion: trampas, presupuesto de pasos, reentrada del anfitrion, excepciones entre anfitrion y
 //! WebAssembly, crecimiento de memoria y limites de pila. Los modulos se escriben en WAT con el lector
 //! de la suite (`examples/wast`).
-
+#![forbid(unsafe_code)]
 #![allow(dead_code)]
 
 #[path = "../examples/wast/instr.rs"]

@@ -1,4 +1,5 @@
 //! Paginas hostiles y GC bajo estres.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

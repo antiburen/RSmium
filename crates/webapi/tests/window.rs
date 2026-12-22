@@ -1,4 +1,5 @@
 //! Fase 5: Window y CSSOM.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

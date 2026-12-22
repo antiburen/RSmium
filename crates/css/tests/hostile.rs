@@ -1,4 +1,5 @@
 //! Entradas hostiles: nada debe provocar panico, desbordar la pila ni tardar sin limite.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

@@ -1,4 +1,5 @@
 //! Fase 1: identidad de envoltorios y vida de los nodos separados.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

@@ -1,4 +1,5 @@
 //! Pintado: se rasteriza la lista y se comprueban pixeles.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

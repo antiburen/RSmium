@@ -11,6 +11,7 @@ mod archivos;
 mod capas;
 mod codificaciones;
 mod comprobar;
+mod confinamiento;
 mod corredor;
 mod diff;
 mod ejecucion;
@@ -33,7 +34,7 @@ const AYUDA: &str = "\
 cargo x <orden>
 
   comprobar [--sin-formato] [--sin-clippy]
-      Formato, clippy -D warnings, unsafe solo en crates/sys, dependencias solo por ruta,
+      Formato, clippy -D warnings, unsafe solo en crates/sys y crates/arch, dependencias solo por ruta,
       datos privados, etiquetas del protocolo, licencias, fichas de crates y tamano de archivos.
 
   probar humo                 Compila todo y ejecuta las pruebas de pruebas/humo.txt (< 1 min en caliente).

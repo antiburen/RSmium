@@ -1,4 +1,5 @@
 //! Consultas para scripts, desplazamiento, texto y pintado.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

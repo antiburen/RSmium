@@ -8,6 +8,8 @@
 //! No soportado (pendiente de declarar en `docs/STATUS.md`): glifos de color bajo rotacion o
 //! sesgo (se dibujan como contorno del color del texto), filtros SVG por URL, mascaras de imagen,
 //! interpolacion de gradientes en espacios de color distintos de sRGB premultiplicado.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 pub mod blend;
 pub mod codec;

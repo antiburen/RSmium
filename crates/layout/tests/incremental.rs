@@ -1,5 +1,6 @@
 //! Mutaciones aleatorias con semilla fija: el layout incremental debe dar lo mismo que uno
 //! hecho desde cero.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

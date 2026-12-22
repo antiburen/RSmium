@@ -1,4 +1,5 @@
 //! Interaccion: estados, enlaces, desplazamiento, seleccion, busqueda, foco y formularios.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

@@ -6,6 +6,7 @@
 //! `cargo run --release -p rsm-media --example medir_vp9`; para ver el efecto de las extensiones
 //! de la CPU, con `RUSTFLAGS="-C target-cpu=x86-64-v2"` o `x86-64-v3`. Las variantes con
 //! intrinsecas a mano necesitan `unsafe` y no estan aqui.
+#![forbid(unsafe_code)]
 
 mod nucleos;
 use nucleos::*;

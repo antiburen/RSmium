@@ -3,6 +3,8 @@
 //!
 //! Todo es codigo seguro y puro: no toca la GPU. Lo usan el renderer (que valida y genera las
 //! ordenes) y el proceso de GPU (que las vuelve a validar como hostiles y las ejecuta).
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 pub mod caps;
 pub mod gl;

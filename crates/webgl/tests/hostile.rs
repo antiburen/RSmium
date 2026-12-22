@@ -1,5 +1,6 @@
 //! Entradas hostiles: el compilador termina sin panics ni desbordar la pila (las pruebas corren
 //! en hilos de 2 MiB) y sin gastar memoria dictada por la entrada.
+#![forbid(unsafe_code)]
 
 use rsm_webgl::glsl::{Options, Stage, compile, hlsl, link};
 use std::rc::Rc;

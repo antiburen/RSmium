@@ -6,6 +6,8 @@
 //! Politica por defecto: HTTPS primero (HTTP solo con autorizacion del integrador), HSTS,
 //! contenido mixto bloqueado, cookies de terceros bloqueadas, `strict-origin-when-cross-origin`,
 //! proteccion de red local sobre la IP resuelta y ninguna peticion que no pida el integrador.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 pub mod cache;
 mod clear;

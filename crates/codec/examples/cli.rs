@@ -1,6 +1,7 @@
 //! Herramienta de pruebas: `cli <deflate|zlib|gzip|brotli|zstd|http> <entrada> <salida> [maximo]`
 //! descomprime (con salida `-`, en streaming; con `rep`, mejor de 10 vueltas en streaming);
 //! `cli compress <nivel> <entrada> <salida>` produce DEFLATE crudo.
+#![forbid(unsafe_code)]
 use rsm_codec::{Format, decompress_partial, deflate};
 use std::time::Instant;
 

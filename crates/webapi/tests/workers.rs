@@ -1,4 +1,5 @@
 //! Workers dedicados: hilos propios, mensajes, red a traves de la pagina, errores, limites.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

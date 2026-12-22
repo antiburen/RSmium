@@ -1,5 +1,6 @@
 //! Autorrelleno: anuncio del campo con el foco, envio de formularios con contrasena y relleno,
 //! con y sin scripts.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;
