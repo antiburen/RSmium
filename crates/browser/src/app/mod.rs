@@ -1503,7 +1503,7 @@ impl App {
             | PageEvent::Audible { page, .. }
             | PageEvent::FullscreenEnded { page }
             | PageEvent::FullscreenRequest { page, .. }
-            | PageEvent::PointerLockEnded { page }
+            | PageEvent::PointerLockEnded { page, .. }
             | PageEvent::PointerLockRequest { page, .. }
             | PageEvent::VideoFrame { page }
             | PageEvent::GlFrame { page }
@@ -1528,7 +1528,7 @@ impl App {
                 self.s.procs.fullscreen_reply(page, false);
             }
             if let PageEvent::PointerLockRequest { .. } = e {
-                self.s.procs.pointer_lock_reply(page, false);
+                self.s.procs.pointer_lock_reply(page, rsm_protocol::PointerLockResult::NotFocused);
             }
             return;
         };
@@ -1611,7 +1611,7 @@ impl App {
             PageEvent::FullscreenRequest { page, origin } => self.fullscreen_request(w, t, page, origin),
             PageEvent::FullscreenEnded { page } => self.fullscreen_ended(w, page),
             PageEvent::PointerLockRequest { page, origin, unadjusted } => self.pointer_request(w, t, page, origin, unadjusted),
-            PageEvent::PointerLockEnded { page } => self.pointer_ended(w, page),
+            PageEvent::PointerLockEnded { page, by_page } => self.pointer_ended(w, page, by_page),
             PageEvent::Cursor { cursor, .. } => {
                 self.windows[w].tabs[t].cursor = cursor;
                 if active && self.windows[w].hover == Some(window::Hit::Content) {
@@ -1980,6 +1980,7 @@ impl App {
             Cmd::Fullscreen => self.toggle_fullscreen(w),
             Cmd::ExitPageFullscreen => self.leave_page_fullscreen(w),
             Cmd::ReleasePointer => self.release_pointer(w),
+            Cmd::EscapePointer => self.escape_pointer(w),
             // Pasa antes por `leave_first`, que pregunta a las pestanas.
             Cmd::Exit => self.quit_now(),
             Cmd::CloseWindow => {

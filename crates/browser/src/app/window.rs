@@ -251,6 +251,7 @@ pub struct BrowserWindow {
     /// Una pagina ocupa toda la ventana (`requestFullscreen`).
     pub page_fullscreen: Option<PageFullscreen>,
     pub page_lock: Option<PageLock>,
+    pub lock_memory: crate::page_pointer::LockMemory,
     /// La pulsacion de Escape que la termino: su soltado tampoco llega a la pagina.
     pub(crate) swallow_escape: bool,
 }
@@ -324,6 +325,7 @@ impl BrowserWindow {
             page_focus: None,
             page_fullscreen: None,
             page_lock: None,
+            lock_memory: Default::default(),
             swallow_escape: false,
         }
     }

@@ -299,7 +299,7 @@ impl WindowRef {
 
 wire_unit_enum! {
     /// Como queda una peticion de bloqueo del puntero. `Released` tambien es la orden de soltarlo.
-    pub enum PointerLockResult { Released = 0, Locked = 1, NoGesture = 2, NotFocused = 3, Sandboxed = 4, InUse = 5 }
+    pub enum PointerLockResult { Released = 0, Locked = 1, NoGesture = 2, NotFocused = 3, Sandboxed = 4, InUse = 5, Cooldown = 6 }
 }
 
 /// Funciones que la politica de permisos da al documento de un marco (`FrameContext`).

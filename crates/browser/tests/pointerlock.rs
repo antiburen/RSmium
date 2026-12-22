@@ -156,11 +156,25 @@ fn a_click_locks_the_pointer_and_the_user_always_gets_it_back() {
         &read("libre"),
         "js lock()\n",
         &read("rechazo"),
+        // Ni con un gesto, hasta pasado un momento (el reloj de las pruebas esta parado).
+        "js say('x')\nclic 300 300\n",
+        &read("rechazo"),
+        "reloj 1300\n",
         // Lo que suelta la pagina lo puede volver a pedir sin gesto.
         &lock,
         "js document.exitPointerLock()\n",
         &read("libre"),
         "js lock()\n",
+        &read("bloqueado"),
+        // Soltar y pedir de una vez lo deja bloqueado.
+        "js say('x'); document.exitPointerLock(); lock()\n",
+        &read("bloqueado"),
+        "mover_relativo 12 -7\n",
+        &read("raton"),
+        // Con el aviso ya caducado, volver a pedirlo no lo ensena otra vez.
+        "js document.exitPointerLock()\n",
+        &read("libre"),
+        "reloj 6000\nesperar 200\njs lock()\n",
         &read("bloqueado"),
         // Otra pestana.
         "tecla ctrl+t\nesperar 200\npantalla pantalla.txt\ntecla ctrl+w\n",
@@ -187,6 +201,7 @@ fn a_click_locks_the_pointer_and_the_user_always_gets_it_back() {
         "tecla esc\n",
         &read("libre"),
         // Quitar el elemento lo suelta.
+        "reloj 1300\n",
         &lock,
         "js c.remove()\n",
         &read("libre"),
@@ -214,9 +229,14 @@ fn a_click_locks_the_pointer_and_the_user_always_gets_it_back() {
         ("clic 0 quieto", quiet),
         ("libre", normal),
         ("rechazo NotAllowedError", normal),
+        ("rechazo SecurityError", normal),
         ("bloqueado c", locked),
         ("libre", normal),
         ("bloqueado c", locked),
+        ("bloqueado c", locked),
+        ("raton 12,-7 quieto", locked),
+        ("libre", normal),
+        ("bloqueado c", quiet),
         // Otra pestana, dialogo y permiso: con la pestana o la pregunta a la vista, y despues.
         ("", normal),
         ("libre", normal),
@@ -298,7 +318,7 @@ fn frames_lock_the_pointer_only_when_their_sandbox_allows_it() {
         "tecla esc\n",
         &read("libre"),
         // Quitar el marco lo suelta.
-        "clic 250 288\nesperar_titulo bloqueado 120\njs f.remove()\nesperar 500\ntitulo titulos.txt\npantalla pantalla.txt\nsalir\n",
+        "reloj 1300\nclic 250 288\nesperar_titulo bloqueado 120\njs f.remove()\nesperar 500\ntitulo titulos.txt\npantalla pantalla.txt\nsalir\n",
     ]
     .concat();
     let (titles, screen, log) = run("marcos", &script);
@@ -309,6 +329,7 @@ fn frames_lock_the_pointer_only_when_their_sandbox_allows_it() {
         "registro: {log}"
     );
     let normal = "normal con_barras".to_string();
-    let locked = format!("normal con_barras raton {} con_aviso", child.trim_end_matches('/'));
+    // El aviso nombra la pestana, no el marco (como en Chrome).
+    let locked = format!("normal con_barras raton http://127.0.0.1:{allowed} con_aviso");
     assert_eq!(screen, [normal.clone(), locked.clone(), locked.clone(), locked, normal.clone(), normal], "registro: {log}");
 }

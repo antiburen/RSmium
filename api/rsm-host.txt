@@ -191,7 +191,7 @@ Processes:: fn page_key(&self, page: PageId) -> Option<&SiteKey>
 Processes:: fn page_pid(&self, page: PageId) -> Option<u32>
 Processes:: fn permission_dismiss(&mut self, page: PageId, request: RequestId)
 Processes:: fn permission_reply(&mut self, page: PageId, request: RequestId, granted: bool)
-Processes:: fn pointer_lock_reply(&mut self, top: PageId, granted: bool)
+Processes:: fn pointer_lock_reply(&mut self, top: PageId, result: PointerLockResult)
 Processes:: fn poll(&mut self, out: &mut Vec<PageEvent>)
 Processes:: fn priority_boosted(&self, page: PageId) -> bool
 Processes:: fn priority_restores(&self, page: PageId) -> u32
@@ -355,7 +355,7 @@ host: PageEvent::HoverLink { page: PageId, url: Option<Url> }
 host: PageEvent::LoadState { page: PageId, state: LoadState, progress: f32 }
 host: PageEvent::Navigate { page: PageId, nav: Box<PageNavigation> }
 host: PageEvent::Permission { page: PageId, request: RequestId, kind: PermissionKind, origin: Origin }
-host: PageEvent::PointerLockEnded { page: PageId }
+host: PageEvent::PointerLockEnded { page: PageId, by_page: bool }
 host: PageEvent::PointerLockRequest { page: PageId, origin: String, unadjusted: bool }
 host: PageEvent::PopupBlocked { page: PageId, url: Url }
 host: PageEvent::Reload { page: PageId }

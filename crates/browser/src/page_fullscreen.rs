@@ -65,7 +65,7 @@ impl BrowserWindow {
         if k.pressed && (self.page_fullscreen.is_some() || self.page_lock.is_some()) {
             self.swallow_escape = true;
             if self.page_lock.is_some() {
-                out.push(Cmd::ReleasePointer);
+                out.push(Cmd::EscapePointer);
             }
             if self.page_fullscreen.is_some() {
                 out.push(Cmd::ExitPageFullscreen);

@@ -389,6 +389,8 @@ pub enum PageEvent {
     /// La pestana `page` suelta el puntero porque la pagina o su documento lo decidieron.
     PointerLockEnded {
         page: PageId,
+        /// Lo solto la propia pagina (`exitPointerLock`), no un cambio de documento.
+        by_page: bool,
     },
     /// El foco del teclado paso a un campo rellenable del documento `doc` de `frame` (la propia
     /// pestana o uno de sus marcos), o salio de el. `origin` lo fijo el navegador; la caja ya

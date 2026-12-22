@@ -542,6 +542,7 @@ types: PermissionKind::Midi = 5
 types: PermissionKind::Notifications = 1
 types: PermissionKind::PersistentStorage = 6
 types: PermissionKind::StorageAccess = 7
+types: PointerLockResult::Cooldown = 6
 types: PointerLockResult::InUse = 5
 types: PointerLockResult::Locked = 1
 types: PointerLockResult::NoGesture = 2

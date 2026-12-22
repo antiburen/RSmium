@@ -360,6 +360,7 @@ app::window: BrowserWindow.hover: Option<Hit>
 app::window: BrowserWindow.incognito: bool
 app::window: BrowserWindow.last_paint: Option<Instant>
 app::window: BrowserWindow.layout: Layout
+app::window: BrowserWindow.lock_memory: crate::page_pointer::LockMemory
 app::window: BrowserWindow.maximized: bool
 app::window: BrowserWindow.mouse: (f32, f32)
 app::window: BrowserWindow.omni: Omnibox
@@ -516,6 +517,7 @@ commands: Cmd::DialogReply { accepted: bool, text: Option<String> }
 commands: Cmd::DownloadsReply(bool)
 commands: Cmd::DuplicateTab(usize)
 commands: Cmd::Edit(EditCommand)
+commands: Cmd::EscapePointer
 commands: Cmd::Exit
 commands: Cmd::ExitPageFullscreen
 commands: Cmd::Find { text: String, forward: bool, next: bool }
@@ -696,6 +698,7 @@ page_fullscreen: struct PageFullscreen
 page_pointer: PageLock.origin: String
 page_pointer: PageLock.page: PageId
 page_pointer: PageLock.tab: u64
+page_pointer: struct LockMemory
 page_pointer: struct PageLock
 strings: fn cert_code(k: CertErrorKind) -> &'static str
 strings: fn cert_lines(c: &CertificateInfo) -> Vec<String>

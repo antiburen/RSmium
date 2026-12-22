@@ -6,12 +6,25 @@
 use crate::app::window::{BrowserWindow, Focus, mods};
 use crate::app::{App, tab::View};
 use crate::commands::Cmd;
-use rsm_protocol::{InputEvent, MouseButton, PageId};
+use rsm_protocol::{InputEvent, MouseButton, PageId, PointerLockResult};
 use rsm_sys::window::WindowEvent;
 use std::time::{Duration, Instant};
 
 /// Lo que dura el aviso.
 const NOTICE: Duration = Duration::from_secs(5);
+/// Lo que no se puede volver a bloquear tras soltarlo el usuario con Escape, como en Chrome.
+const COOLDOWN: Duration = Duration::from_millis(1250);
+
+/// Lo que la ventana recuerda del ultimo bloqueo.
+#[derive(Default)]
+pub struct LockMemory {
+    /// Cuando lo solto el usuario con Escape.
+    escaped: Option<Instant>,
+    /// Lo solto la propia pagina: pestana, origen y hasta cuando se veia su aviso. Si vuelve a
+    /// pedirlo, el aviso sigue donde estaba (ya caducado, no vuelve, como en Chrome): soltar y
+    /// pedir en bucle no lo hace parpadear.
+    released: Option<(u64, String, Option<Instant>)>,
+}
 
 /// Puntero bloqueado por una pagina.
 pub struct PageLock {
@@ -97,8 +110,19 @@ impl App {
         let watched = t == win.active && tab.page == Some(page) && matches!(tab.view, View::Web);
         let busy = tab.question().is_some() || tab.hung || win.win.is_minimized() || win.omni.focused || win.overlay.is_some();
         // Las ventanas de las pruebas nunca estan delante ni se quedan con el raton de nadie.
-        if !watched || busy || (!test && (!win.focused || !win.win.lock_pointer(unadjusted))) {
-            self.s.procs.pointer_lock_reply(page, false);
+        let now = self.s.clock.now();
+        let cooling = win.lock_memory.escaped.is_some_and(|t| now.saturating_duration_since(t) < COOLDOWN);
+        let refused = if !watched || busy {
+            Some(PointerLockResult::NotFocused)
+        } else if cooling {
+            Some(PointerLockResult::Cooldown)
+        } else if !test && (!win.focused || !win.win.lock_pointer(unadjusted)) {
+            Some(PointerLockResult::NotFocused)
+        } else {
+            None
+        };
+        if let Some(result) = refused {
+            self.s.procs.pointer_lock_reply(page, result);
             // Si fallo al cambiar de modo, la ventana ya no lo tiene.
             if self.windows[w].page_lock.as_ref().is_some_and(|l| l.page == page) {
                 self.release_pointer(w);
@@ -108,30 +132,59 @@ impl App {
         let tab = tab.id;
         win.close_find();
         win.focus = Focus::Content;
-        let now = self.s.clock.now();
-        win.page_lock = Some(PageLock { tab, page, origin, notice: Some(now + NOTICE) });
+        let again = win.lock_memory.released.take().filter(|r| r.0 == tab && r.1 == origin);
+        let notice = match again {
+            Some((_, _, until)) => until.filter(|t| now < *t),
+            None => Some(now + NOTICE),
+        };
+        win.page_lock = Some(PageLock { tab, page, origin, notice });
         // A pantalla completa, un solo aviso dice las dos cosas.
-        if let Some(full) = &mut win.page_fullscreen {
+        if let Some(full) = &mut win.page_fullscreen
+            && notice.is_some()
+        {
             full.remind(now);
         }
         win.redraw();
-        self.s.procs.pointer_lock_reply(page, true);
+        self.s.procs.pointer_lock_reply(page, PointerLockResult::Locked);
+    }
+
+    /// Deja de tener bloqueado el puntero en la ventana `w`.
+    fn unlock_window(&mut self, w: usize) -> Option<PageLock> {
+        let win = self.windows.get_mut(w)?;
+        let lock = win.page_lock.take()?;
+        win.win.unlock_pointer();
+        win.content_buttons = 0;
+        win.redraw();
+        Some(lock)
     }
 
     /// Suelta el puntero de la ventana `w`, sin contar con la pagina.
     pub(crate) fn release_pointer(&mut self, w: usize) {
-        let Some(win) = self.windows.get_mut(w) else { return };
-        let Some(lock) = win.page_lock.take() else { return };
-        win.win.unlock_pointer();
-        win.content_buttons = 0;
-        win.redraw();
-        self.s.procs.release_pointer(lock.page);
+        if let Some(lock) = self.unlock_window(w) {
+            self.windows[w].lock_memory.released = None;
+            self.s.procs.release_pointer(lock.page);
+        }
     }
 
-    /// El anfitrion lo dio por soltado: la pagina salio, navego o murio.
-    pub(crate) fn pointer_ended(&mut self, w: usize, page: PageId) {
-        if self.windows[w].page_lock.as_ref().is_some_and(|l| l.page == page) {
-            self.release_pointer(w);
+    /// El usuario pulso Escape: ademas, no se vuelve a conceder enseguida.
+    pub(crate) fn escape_pointer(&mut self, w: usize) {
+        let now = self.s.clock.now();
+        if let Some(win) = self.windows.get_mut(w)
+            && win.page_lock.is_some()
+        {
+            win.lock_memory.escaped = Some(now);
+        }
+        self.release_pointer(w);
+    }
+
+    /// El anfitrion lo dio por soltado (`by_page`: con `exitPointerLock`; si no, porque la
+    /// pagina salio, navego o murio). El anfitrion ya lo sabe: decirle que lo suelte negaria
+    /// tambien lo que la pagina haya vuelto a pedir entretanto.
+    pub(crate) fn pointer_ended(&mut self, w: usize, page: PageId, by_page: bool) {
+        if self.windows[w].page_lock.as_ref().is_some_and(|l| l.page == page)
+            && let Some(lock) = self.unlock_window(w)
+        {
+            self.windows[w].lock_memory.released = by_page.then_some((lock.tab, lock.origin, lock.notice));
         }
     }
 

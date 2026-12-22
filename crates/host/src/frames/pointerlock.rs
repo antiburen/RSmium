@@ -46,7 +46,7 @@ impl Processes {
                 if let Some(p) = self.pages.get_mut(&page) {
                     p.pointer_lock.released = Some(doc);
                 }
-                out.push(PageEvent::PointerLockEnded { page: top });
+                out.push(PageEvent::PointerLockEnded { page: top, by_page: true });
             }
             return self.answer_lock(page, doc, request, PointerLockResult::Released);
         }
@@ -71,10 +71,10 @@ impl Processes {
         if let Some(result) = refused {
             return self.answer_lock(page, doc, request, result);
         }
-        // El origen que se ensena es el del documento que lo pide; si no tiene uno que ensenar,
-        // el de la pestana.
+        // Como Chrome, se ensena el origen de la pestana, no el del marco que lo pide; si la
+        // pestana no tiene uno que ensenar, el del documento.
         let shown = |id: PageId| self.pages.get(&id).and_then(|p| p.ctx.as_ref()).map(|c| c.origin.serialize()).filter(|o| o != "null");
-        let origin = shown(page).or_else(|| shown(top)).unwrap_or_else(|| "null".into());
+        let origin = shown(top).or_else(|| shown(page)).unwrap_or_else(|| "null".into());
         if let Some(t) = self.pages.get_mut(&top) {
             t.tree.pointer_lock.pending = Some((page, doc, request));
         }
@@ -85,14 +85,14 @@ impl Processes {
         self.send_page(page, ToRenderer::PointerLock { page, doc, request, result });
     }
 
-    /// La interfaz contesta a [`PageEvent::PointerLockRequest`] de la pestana `top`.
-    pub fn pointer_lock_reply(&mut self, top: PageId, granted: bool) {
+    /// La interfaz contesta a [`PageEvent::PointerLockRequest`] de la pestana `top`: con
+    /// [`PointerLockResult::Locked`] lo concede y con otro, lo niega.
+    pub fn pointer_lock_reply(&mut self, top: PageId, result: PointerLockResult) {
         let Some(t) = self.pages.get_mut(&top) else { return };
         let Some((page, doc, request)) = t.tree.pointer_lock.pending.take() else { return };
-        if granted {
+        if result == PointerLockResult::Locked {
             t.tree.pointer_lock.owner = Some(page);
         }
-        let result = if granted { PointerLockResult::Locked } else { PointerLockResult::NotFocused };
         self.answer_lock(page, doc, request, result);
     }
 
@@ -118,7 +118,7 @@ impl Processes {
         let Some(t) = self.pages.get(&top) else { return };
         let holders = [t.tree.pointer_lock.owner, t.tree.pointer_lock.pending.map(|p| p.0)];
         if holders.into_iter().flatten().any(|o| self.page_within(o, page)) && self.release_pointer(top) {
-            self.deferred.push(PageEvent::PointerLockEnded { page: top });
+            self.deferred.push(PageEvent::PointerLockEnded { page: top, by_page: false });
         }
     }
 }

@@ -21,6 +21,7 @@ pub const LOCKED: u8 = 1;
 const NO_GESTURE: u8 = 2;
 const NOT_FOCUSED: u8 = 3;
 const SANDBOXED: u8 = 4;
+const COOLDOWN: u8 = 6;
 
 /// La peticion que espera al navegador.
 struct Request {
@@ -227,6 +228,7 @@ pub fn reply(cx: &Cx, id: u32, result: u8) {
                     "SecurityError",
                     "Blocked pointer lock on an element because the element's frame is sandboxed and the 'allow-pointer-lock' permission is not set.",
                 ),
+                COOLDOWN => ("SecurityError", "Pointer lock cannot be acquired immediately after the user has exited the lock."),
                 _ => ("InUseAttributeError", "The pointer is already locked."),
             };
             fail(cx, r.promises, name, message);
