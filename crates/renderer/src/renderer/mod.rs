@@ -1147,8 +1147,9 @@ mod tests {
     fn edit_commands_keep_their_place_among_input() {
         use rsm_protocol::{Bytes, ClipboardData, EditCommand, InputEvent, Modifiers};
         let msg = |m| Wake::Message(m);
-        let key =
-            |key| msg(ToRenderer::Input { page: 1, doc: 1, event: InputEvent::Key { key, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() } });
+        let key = |key| {
+            msg(ToRenderer::Input { page: 1, doc: 1, event: InputEvent::Key { key, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() } })
+        };
         let edit = |command_id| msg(ToRenderer::Edit { page: 1, command: EditCommand::Copy, command_id, data: ClipboardData::default() });
         let net = || msg(ToRenderer::NetData { page: 1, request: 1, data: Bytes(Vec::new()) });
         let pixels = || msg(ToRenderer::ClipboardPixels { page: 1, data: Bytes(Vec::new()) });
