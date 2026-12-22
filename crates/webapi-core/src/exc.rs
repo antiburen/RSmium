@@ -88,6 +88,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         let (n, m) = data(cx, rt, call.this).unwrap_or_else(|| ("Error".into(), String::new()));
         sv(rt, &if m.is_empty() { n.to_string() } else { format!("{n}: {m}") })
     });
+    cls.b = cls.b.error_data();
     let id = cls.obj(rt, reg);
     let ctor = rt.class_constructor(id);
     let proto = rt.class_prototype(id);

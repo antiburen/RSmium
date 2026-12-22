@@ -78,6 +78,7 @@ const COPY_LINK: &Text
 const COPY_PATH: &Text
 const CRASH_TITLE: &Text
 const CUT: &Text
+const DIALOG_MUTE: &Text
 const DL_CANCELLED: &Text
 const DL_COMPLETE: &Text
 const DL_FAILED: &Text
@@ -86,6 +87,7 @@ const DONE: &Text
 const DOWNLOADS: &Text
 const DOWNLOADS_EMPTY: &Text
 const DUPLICATE: &Text
+const EMBEDDED_PAGE_SAYS: &Text
 const ENV_LANG: &str
 const ERR_FILE: &Text
 const ERR_INVALID_URL: &Text
@@ -257,6 +259,7 @@ const THEME_DARK: &Text
 const THEME_LIGHT: &Text
 const THEME_SYSTEM: &Text
 const THIRD_PARTY_COOKIES: &Text
+const THIS_PAGE_SAYS: &Text
 const TODAY: &Text
 const TP_ALLOWED_TEXT: &Text
 const TP_ALLOWED_TITLE: &Text
@@ -279,6 +282,7 @@ fn cert_no_bypass(host: &str) -> String
 fn cert_text(host: &str) -> String
 fn cookies_in_use(n: usize) -> String
 fn dl_progress(received: u64, total: u64) -> String
+fn embedded_page_says(origin: &str) -> String
 fn err_blocked(why: &str) -> String
 fn err_closed(host: &str) -> String
 fn err_connect(host: &str) -> String

@@ -176,37 +176,6 @@ pub fn object_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool 
     true
 }
 
-/// El atributo `allow` de un marco (y `allowfullscreen`, con `legacy`) deja `feature` al documento
-/// de origen `child` que hay dentro. Vale para las funciones que por defecto son `self`
-/// (Permissions Policy): lo que `allow` diga de la funcion; si no la nombra, `allowfullscreen` la
-/// deja a cualquiera y, sin el, solo al mismo origen que quien lo contiene. `src` es la URL que
-/// pidio el elemento (`None`: `srcdoc` o ninguna) y `parent`, el origen de quien lo contiene.
-pub fn frame_allows(feature: &str, allow: &str, legacy: bool, parent: &Origin, src: Option<&Url>, child: &Origin) -> bool {
-    let declared = allow.split(';').take(64).find_map(|policy| {
-        let mut words = policy.split_ascii_whitespace();
-        words.next().filter(|name| name.eq_ignore_ascii_case(feature)).map(|_| words.take(64).collect::<Vec<_>>())
-    });
-    let same = |a: &Origin| !a.is_opaque() && !child.is_opaque() && a.serialize() == child.serialize();
-    // `'src'`: el origen de lo que pide el elemento. Un marco aislado tiene un origen opaco que la
-    // politica si nombra.
-    let from_src = || match src {
-        Some(u) if matches!(u.scheme(), "http" | "https") => child.is_opaque() || same(&u.origin()),
-        Some(_) => true,
-        None => child.is_opaque() || same(parent),
-    };
-    match declared {
-        Some(list) if list.is_empty() => from_src(),
-        Some(list) => list.iter().any(|item| match *item {
-            "*" => true,
-            "'self'" => same(parent),
-            "'src'" => from_src(),
-            "'none'" => false,
-            origin => Url::parse(origin).is_ok_and(|u| same(&u.origin())),
-        }),
-        None => legacy || same(parent),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,33 +189,6 @@ mod tests {
     fn allowed(headers: &[(&str, &str)], url: &str, ancestors: &[&str]) -> bool {
         let a: Vec<Origin> = ancestors.iter().map(|x| o(x)).collect();
         embedding_allowed(headers, &u(url), &a).is_ok()
-    }
-
-    #[test]
-    fn frame_allow_attribute() {
-        let parent = o("https://a.example");
-        let allows = |allow: &str, legacy: bool, src: &str, child: &str| frame_allows("fullscreen", allow, legacy, &parent, Some(&u(src)), &o(child));
-        let (own, other) = ("https://a.example/v", "https://v.example/v");
-        // Sin nada, solo el mismo origen.
-        assert!(allows("", false, own, "https://a.example"));
-        assert!(!allows("", false, other, "https://v.example"));
-        assert!(!allows("autoplay; camera *", false, other, "https://v.example"));
-        // `allowfullscreen` y `allow="fullscreen"`; lo segundo solo para el origen de `src`.
-        assert!(allows("", true, other, "https://v.example"));
-        assert!(allows("autoplay; fullscreen", false, other, "https://v.example"));
-        assert!(!allows("fullscreen", false, other, "https://otro.example"));
-        assert!(allows("fullscreen *", false, other, "https://otro.example"));
-        assert!(allows("Fullscreen https://v.example", false, other, "https://v.example"));
-        assert!(!allows("fullscreen 'self'", false, other, "https://v.example"));
-        // `allow` manda sobre `allowfullscreen`.
-        assert!(!allows("fullscreen 'none'", true, own, "https://a.example"));
-        assert!(!allows("fullscreen https://otro.example", true, other, "https://v.example"));
-        // Aislado (origen opaco): solo si `allow` la nombra.
-        let opaque = Origin::new_opaque();
-        assert!(!frame_allows("fullscreen", "", false, &parent, Some(&u(own)), &opaque));
-        assert!(frame_allows("fullscreen", "fullscreen", false, &parent, Some(&u(own)), &opaque));
-        // `srcdoc` es del origen de quien lo escribe.
-        assert!(frame_allows("fullscreen", "", false, &parent, None, &parent));
     }
 
     #[test]

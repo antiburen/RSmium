@@ -209,7 +209,8 @@ pub struct FrameRequest {
     pub no_scrollbars: bool,
     /// `marginwidth` y `marginheight`: margenes del `body` del documento del marco, en px CSS.
     pub margin: (Option<u32>, Option<u32>),
-    /// Valor del atributo `allow`, y si lleva `allowfullscreen`: que permisos delega.
+    /// Atributo `allow` de un `<iframe>` (Permissions Policy), recortado a 4096 bytes por
+    /// directivas enteras, y si lleva `allowfullscreen`: que permisos delega.
     pub allow: String,
     pub allowfullscreen: bool,
 }
@@ -461,10 +462,6 @@ pub trait Host {
     fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32) {
         let _ = (level, message, source, line);
     }
-    /// `alert()`: se muestra sin esperar respuesta.
-    fn alert(&mut self, message: &str) {
-        let _ = message;
-    }
     /// `history.go(delta)`.
     fn history_go(&mut self, delta: i32) {
         let _ = delta;
@@ -633,10 +630,26 @@ pub trait ThreadWebGl: Send + Sync {
     fn webgl2_enabled(&self) -> bool;
 }
 
+/// Que dialogo abre un script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptDialog<'a> {
+    Alert,
+    Confirm,
+    /// `prompt`, con el texto que trae el campo.
+    Prompt(&'a str),
+}
+
 /// Servicios que los scripts necesitan con respuesta inmediata. El motor los llama mientras
 /// corre un script, asi que no pueden esperar al proceso navegador: quien los implementa
-/// responde con lo que ya tiene (una cache que el navegador valida y corrige despues).
+/// responde con lo que ya tiene (una cache que el navegador valida y corrige despues). Salvo
+/// [`ScriptServices::dialog`], que espera al usuario como manda HTML.
 pub trait ScriptServices {
+    /// `alert`, `confirm` o `prompt`: no vuelve hasta que el usuario (o el navegador) contesta.
+    /// `Some` si se acepto (con lo escrito, en `prompt`); `None` si se cancelo o no se muestra.
+    fn dialog(&mut self, kind: ScriptDialog<'_>, message: &str) -> Option<String> {
+        let _ = (kind, message);
+        None
+    }
     fn random_bytes(&mut self, out: &mut [u8]);
     fn digest(&mut self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>;
     /// `document.cookie`: las cookies visibles para los scripts.
@@ -740,6 +753,10 @@ pub struct ScriptOptions {
     pub budget_clock: Option<rsm_js::BudgetClock>,
     /// Milisegundos desde 1970 (UTC) al empezar la navegacion.
     pub time_origin_ms: f64,
+    /// Tiempos de la peticion del documento, contados desde `time_origin_ms`.
+    pub navigation: rsm_webapi::NavigationTiming,
+    /// `crossOriginIsolated` (lo decide el anfitrion): tambien da a los relojes su resolucion.
+    pub cross_origin_isolated: bool,
     /// Cambios de hora de la zona del usuario, por orden. Vacia: UTC.
     pub time_zone: Vec<TimeChange>,
     /// Presupuesto de workers y lienzos, comun a los documentos de una pagina y sus marcos.

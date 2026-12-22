@@ -32,7 +32,6 @@ pub mod collections;
 #[doc(hidden)]
 pub mod csp;
 #[doc(hidden)]
-pub mod cssom;
 #[doc(hidden)]
 pub mod custom;
 #[doc(hidden)]

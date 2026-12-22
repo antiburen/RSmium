@@ -332,3 +332,15 @@ fn bitmaprenderer_muestra_el_imagebitmap() {
     let r = raster(&t.paint(), 100, 60);
     assert_eq!(pixel(&r, 100, 30, 15), (255, 255, 255));
 }
+
+/// `ImageData` no admite memoria compartida (su Web IDL no tiene `[AllowShared]`): `TypeError`, no un
+/// error sobre una vista vacia.
+#[test]
+fn image_data_rechaza_memoria_compartida() {
+    let mut t = Test::scripted();
+    t.script.as_mut().expect("scripts").cross_origin_isolated = true;
+    t.load("<!DOCTYPE html><body>");
+    let got = t.js("try { new ImageData(new Uint8ClampedArray(new SharedArrayBuffer(16)), 2); 'sin error' } catch (e) { e.name }");
+    assert_eq!(got, "TypeError");
+    assert_eq!(t.js("String(new ImageData(new Uint8ClampedArray(16), 2).height)"), "2");
+}

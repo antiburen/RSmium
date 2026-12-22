@@ -34,6 +34,7 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime, worker: bool) -> Res<()> {
     let keep = rt.root(def);
     memory::install(cx, rt, def)?;
     chrome::install(cx, rt)?;
+    crate::plugins::install(cx, rt)?;
     drop(keep);
     Ok(())
 }

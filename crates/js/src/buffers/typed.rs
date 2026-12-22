@@ -1,8 +1,8 @@
 //! ArrayBuffer, TypedArrays y DataView.
 
-use super::iter::{IT_ENTRIES, IT_KEYS, IT_VALUES};
-use super::*;
 use crate::bigint::Big;
+use crate::builtins::iter::{IT_ENTRIES, IT_KEYS, IT_VALUES};
+use crate::builtins::*;
 
 /// Tamano maximo de un ArrayBuffer.
 const MAX_BUFFER: usize = 1 << 31;
@@ -61,6 +61,87 @@ fn encode(k: TKind, v: Raw, little: bool) -> ([u8; 8], usize) {
     (out, n)
 }
 
+/// Copiar de `from` a `to` deja los mismos bytes que convertir elemento a elemento (entre tipos
+/// iguales, ademas, se conservan los bits de un NaN).
+fn same_bytes(from: TKind, to: TKind) -> bool {
+    use TKind::*;
+    from == to || matches!((from, to), (I8 | U8 | U8C, I8 | U8) | (U8, U8C) | (I16, U16) | (U16, I16) | (I32, U32) | (U32, I32) | (I64, U64) | (U64, I64))
+}
+
+/// Elementos que se convierten de una tanda (como numeros, en la pila).
+const RUN: usize = 256;
+
+/// Lee elementos de tipo `k` como numeros. Los BigInt nunca se convierten: sus bytes se copian.
+fn load(k: TKind, src: &[u8], out: &mut [f64]) {
+    fn each<const N: usize>(src: &[u8], out: &mut [f64], f: impl Fn([u8; N]) -> f64) {
+        for (o, c) in out.iter_mut().zip(src.as_chunks::<N>().0) {
+            *o = f(*c);
+        }
+    }
+    match k {
+        TKind::I8 => each(src, out, |b: [u8; 1]| f64::from(b[0] as i8)),
+        TKind::U8 | TKind::U8C => each(src, out, |b: [u8; 1]| f64::from(b[0])),
+        TKind::I16 => each(src, out, |b| f64::from(i16::from_le_bytes(b))),
+        TKind::U16 => each(src, out, |b| f64::from(u16::from_le_bytes(b))),
+        TKind::I32 => each(src, out, |b| f64::from(i32::from_le_bytes(b))),
+        TKind::U32 => each(src, out, |b| f64::from(u32::from_le_bytes(b))),
+        TKind::F32 => each(src, out, |b| f64::from(f32::from_le_bytes(b))),
+        TKind::F64 => each(src, out, f64::from_le_bytes),
+        TKind::I64 | TKind::U64 => {}
+    }
+}
+
+/// Escribe numeros como elementos de tipo `k`, con las mismas reglas que [`encode`].
+fn store(k: TKind, src: &[f64], dst: &mut [u8]) {
+    fn each<const N: usize>(src: &[f64], dst: &mut [u8], f: impl Fn(f64) -> [u8; N]) {
+        for (c, &v) in dst.as_chunks_mut::<N>().0.iter_mut().zip(src) {
+            *c = f(v);
+        }
+    }
+    let int = crate::numconv::to_int32;
+    let canonical = |v: f64| if v.is_nan() { f64::NAN } else { v };
+    match k {
+        TKind::I8 | TKind::U8 => each(src, dst, |v| [int(v) as u8]),
+        // NaN pasa a 0 en la conversion a entero.
+        TKind::U8C => each(src, dst, |v| [v.clamp(0.0, 255.0).round_ties_even() as u8]),
+        TKind::I16 | TKind::U16 => each(src, dst, |v| (int(v) as u16).to_le_bytes()),
+        TKind::I32 | TKind::U32 => each(src, dst, |v| int(v).to_le_bytes()),
+        TKind::F32 => each(src, dst, |v| (canonical(v) as f32).to_le_bytes()),
+        TKind::F64 => each(src, dst, |v| canonical(v).to_le_bytes()),
+        TKind::I64 | TKind::U64 => {}
+    }
+}
+
+/// Convierte los elementos de `src` en los de `dst` (tantos como quepan en ambos).
+fn convert(from: TKind, src: &[u8], to: TKind, dst: &mut [u8]) {
+    if same_bytes(from, to) {
+        dst.copy_from_slice(src);
+        return;
+    }
+    let mut run = [0f64; RUN];
+    for (s, d) in src.chunks(RUN * from.size()).zip(dst.chunks_mut(RUN * to.size())) {
+        let n = s.len() / from.size();
+        load(from, s, &mut run[..n]);
+        store(to, &run[..n], d);
+    }
+}
+
+/// Rellena `d` repitiendo `pattern`, de 1, 2, 4 u 8 bytes.
+fn repeat(d: &mut [u8], pattern: &[u8]) {
+    if pattern.iter().all(|&b| b == pattern[0]) {
+        d.fill(pattern[0]);
+        return;
+    }
+    let mut done = pattern.len().min(d.len());
+    d[..done].copy_from_slice(&pattern[..done]);
+    // Se duplica lo ya escrito, sin salir de la cache: cada tramo es multiplo del patron.
+    while done < d.len() {
+        let step = done.min(d.len() - done).min(1 << 16);
+        d.copy_within(..step, done);
+        done += step;
+    }
+}
+
 impl Runtime {
     fn tdata(&self, o: ObjId) -> Option<TypedData> {
         match &self.heap.obj(o).kind {
@@ -76,7 +157,7 @@ impl Runtime {
     }
     pub(crate) fn typed_out_of_bounds(&self, o: ObjId) -> bool {
         match self.tdata(o) {
-            Some(t) => self.buf(t.buffer).is_none_or(|b| b.detached || t.offset + t.length.unwrap_or(0) * t.kind.size() > b.data.len()),
+            Some(t) => self.buf(t.buffer).is_none_or(|b| b.detached || t.offset + t.length.unwrap_or(0) * t.kind.size() > b.len()),
             None => true,
         }
     }
@@ -90,8 +171,13 @@ impl Runtime {
     fn read_raw(&mut self, buffer: ObjId, off: usize, k: TKind, little: bool) -> Res<Value> {
         let n = k.size();
         let mut b = [0u8; 8];
-        match self.buf(buffer).and_then(|d| d.data.get(off..off + n)) {
-            Some(s) => b[..n].copy_from_slice(s),
+        match self.buf(buffer) {
+            Some(d) => match d.data.get(off..off + n) {
+                Some(s) => b[..n].copy_from_slice(s),
+                // `SharedArrayBuffer` (su `data` esta vacio): por la memoria compartida.
+                None if d.shared.is_some() && d.read(off, &mut b[..n]) => {}
+                None => return Ok(Value::UNDEFINED),
+            },
             None => return Ok(Value::UNDEFINED),
         }
         if !little {
@@ -112,10 +198,101 @@ impl Runtime {
     }
     fn write_raw(&mut self, buffer: ObjId, off: usize, k: TKind, v: Raw, little: bool) {
         let (bytes, n) = encode(k, v, little);
+        if let Kind::Buffer(d) = &mut self.heap.obj_mut(buffer).kind {
+            match d.data.get_mut(off..off + n) {
+                Some(s) => s.copy_from_slice(&bytes[..n]),
+                None => {
+                    d.write(off, &bytes[..n]);
+                }
+            }
+        }
+    }
+    /// Los dos buffers ven los mismos bytes: el mismo objeto o la misma memoria compartida.
+    fn same_block(&self, a: ObjId, b: ObjId) -> bool {
+        let shared = |x: ObjId| self.buf(x).and_then(|d| d.shared.as_ref());
+        a == b || matches!((shared(a), shared(b)), (Some(x), Some(y)) if std::sync::Arc::ptr_eq(x, y))
+    }
+    /// Entrega a `f` los `len` bytes desde `off` para que los escriba todos (con memoria compartida
+    /// es un tramo intermedio, no su contenido). Fuera de rango no hace nada.
+    fn write_span(&mut self, buffer: ObjId, off: usize, len: usize, f: impl FnOnce(&mut [u8])) {
+        let Kind::Buffer(d) = &mut self.heap.obj_mut(buffer).kind else { return };
+        if d.shared.is_some() {
+            let mut tmp = vec![0; len];
+            f(&mut tmp);
+            d.write(off, &tmp);
+        } else if let Some(s) = off.checked_add(len).and_then(|e| d.data.get_mut(off..e)) {
+            f(s);
+        }
+    }
+    /// `memmove` dentro de un buffer.
+    fn move_bytes(&mut self, buffer: ObjId, src: usize, dst: usize, n: usize) {
         if let Kind::Buffer(d) = &mut self.heap.obj_mut(buffer).kind
-            && let Some(s) = d.data.get_mut(off..off + n)
+            && src + n <= d.len()
+            && dst + n <= d.len()
         {
-            s.copy_from_slice(&bytes[..n]);
+            match &d.shared {
+                Some(m) => {
+                    m.copy_within(src, dst, n);
+                }
+                None => d.data.copy_within(src..src + n, dst),
+            }
+        }
+    }
+    /// Copia byte a byte hacia delante (lo que pide `slice`): si el destino empieza dentro del
+    /// origen, lo ya copiado se repite.
+    fn copy_forward(&mut self, buffer: ObjId, src: usize, dst: usize, n: usize) {
+        let step = if dst > src && dst - src < n { dst - src } else { n };
+        let mut done = 0;
+        while done < n {
+            let k = step.min(n - done);
+            self.move_bytes(buffer, src + done, dst + done, k);
+            done += k;
+        }
+    }
+    /// Pasa `n` elementos de un tipado (tipo, buffer, byte inicial) a otro como si se leyeran todos
+    /// antes de escribir. No ejecuta codigo del script; los rangos vienen validados.
+    fn copy_elements(&mut self, src: (TKind, ObjId, usize), dst: (TKind, ObjId, usize), n: usize) {
+        let ((from, sb, soff), (to, db, doff)) = (src, dst);
+        if sb == db && same_bytes(from, to) {
+            self.move_bytes(db, soff, doff, n * from.size());
+        } else if self.same_block(sb, db) {
+            // Pueden solaparse: se aparta todo el origen.
+            let mut tmp = vec![0; n * from.size()];
+            if self.buf(sb).is_some_and(|b| b.read(soff, &mut tmp)) {
+                self.write_span(db, doff, n * to.size(), |d| convert(from, &tmp, to, d));
+            }
+        } else {
+            let mut tmp = [0u8; 4096];
+            let per = tmp.len() / 8;
+            for first in (0..n).step_by(per) {
+                let k = per.min(n - first);
+                let s = &mut tmp[..k * from.size()];
+                if !self.buf(sb).is_some_and(|b| b.read(soff + first * from.size(), s)) {
+                    return;
+                }
+                self.write_span(db, doff + first * to.size(), k * to.size(), |d| convert(from, s, to, d));
+            }
+        }
+    }
+    /// Longitud de un array denso cuyos elementos son todos numeros: leerlos y convertirlos no
+    /// puede ejecutar codigo del script.
+    fn number_array(&self, o: ObjId) -> Option<usize> {
+        if !self.is_dense(o) {
+            return None;
+        }
+        let e = self.heap.obj(o).elems();
+        e.iter().all(|v| v.as_number().is_some()).then_some(e.len())
+    }
+    /// Escribe los numeros de un array (ver `number_array`) como elementos desde el byte `off`.
+    fn copy_numbers(&mut self, src: ObjId, kind: TKind, buffer: ObjId, off: usize) {
+        let n = self.heap.obj(src).elems().len();
+        let mut run = [0f64; RUN];
+        for first in (0..n).step_by(RUN) {
+            let k = RUN.min(n - first);
+            for (o, v) in run.iter_mut().zip(&self.heap.obj(src).elems()[first..first + k]) {
+                *o = v.as_number().unwrap_or(f64::NAN);
+            }
+            self.write_span(buffer, off + first * kind.size(), k * kind.size(), |d| store(kind, &run[..k], d));
         }
     }
     /// Convierte un valor JS al tipo de elemento (puede ejecutar codigo del script).
@@ -158,7 +335,7 @@ impl Runtime {
             return Err(self.range_err("Array buffer allocation failed"));
         }
         self.charge(n)?;
-        Ok(self.new_obj_proto(proto, Kind::Buffer(Box::new(BufData { data, detached: false, wasm: false, lent: false, lent_len: 0 }))))
+        Ok(self.new_obj_proto(proto, Kind::Buffer(Box::new(BufData::plain(data, false)))))
     }
     fn new_typed(&mut self, kind: TKind, buffer: ObjId, offset: usize, length: usize, proto: Value) -> ObjId {
         self.new_obj_proto(proto, Kind::Typed(Box::new(TypedData { buffer, offset, length: Some(length), kind })))
@@ -223,13 +400,13 @@ fn buffer_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
 }
 fn this_buffer(rt: &mut Runtime, v: Value) -> Res<ObjId> {
     match v.as_obj() {
-        Some(o) if matches!(rt.heap.obj(o).kind, Kind::Buffer(_)) => Ok(o),
+        Some(o) if matches!(&rt.heap.obj(o).kind, Kind::Buffer(d) if d.shared.is_none()) => Ok(o),
         _ => Err(rt.type_err("Method ArrayBuffer.prototype method called on incompatible receiver")),
     }
 }
 fn buffer_byte_length(rt: &mut Runtime, a: Args) -> Res<Value> {
     let b = this_buffer(rt, a.this)?;
-    Ok(Value::number(rt.buf(b).map_or(0, |d| d.data.len()) as f64))
+    Ok(Value::number(rt.buf(b).map_or(0, |d| d.len()) as f64))
 }
 fn buffer_is_view(rt: &mut Runtime, a: Args) -> Res<Value> {
     Ok(Value::boolean(rt.arg(&a, 0).as_obj().is_some_and(|o| matches!(rt.heap.obj(o).kind, Kind::Typed(_) | Kind::DataView(_)))))
@@ -247,17 +424,20 @@ fn buffer_slice(rt: &mut Runtime, a: Args) -> Res<Value> {
     let c = rt.species_ctor(b, default)?;
     let r = rt.construct(c, &[Value::number(n as f64)], c)?;
     let nb = this_buffer(rt, r)?;
+    if rt.buf(nb).is_some_and(|d| d.detached) {
+        return Err(rt.type_err("Species constructor returned a detached ArrayBuffer"));
+    }
     if nb == b {
         return Err(rt.type_err("ArrayBuffer subclass returned this from species constructor"));
     }
     if rt.buf(nb).map_or(0, |d| d.data.len()) < n {
         return Err(rt.type_err("Species constructor returned a too small ArrayBuffer"));
     }
-    // El constructor de especie pudo modificar el original.
-    let src: Vec<u8> = rt.buf(b).and_then(|d| d.data.get(start..start + n)).map(|s| s.to_vec()).unwrap_or_default();
-    if let Kind::Buffer(d) = &mut rt.heap.obj_mut(nb).kind {
-        d.data[..src.len()].copy_from_slice(&src);
+    // El constructor de especie pudo separar el original.
+    if rt.buf(b).is_some_and(|d| d.detached) {
+        return Err(rt.type_err("Cannot perform ArrayBuffer.prototype.slice on a detached ArrayBuffer"));
     }
+    rt.copy_elements((TKind::U8, b, start), (TKind::U8, nb, 0), n);
     Ok(r)
 }
 
@@ -289,7 +469,7 @@ fn typed_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
         if b.detached {
             return Err(rt.type_err("Cannot construct a typed array on a detached ArrayBuffer"));
         }
-        let blen = b.data.len();
+        let blen = b.len();
         let len = match new_len {
             Some(n) => {
                 if offset + n.saturating_mul(size) > blen {
@@ -313,12 +493,26 @@ fn typed_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
         }
         let len = rt.typed_len(src);
         let o = rt.typed_alloc(kind, len, proto)?;
-        for i in 0..len {
-            if let Some(v) = rt.typed_get(src, i) {
-                rt.typed_set(o, i, v)?;
-            }
-        }
         rt.work(len)?;
+        if let Some(t) = rt.tdata(o) {
+            rt.copy_elements((st.kind, st.buffer, st.offset), (kind, t.buffer, 0), len);
+        }
+        return Ok(Value::obj(o));
+    }
+    // Un array de numeros con la iteracion de siempre se copia sin pasar por el iterador.
+    let ob = rt.heap.obj(src);
+    if matches!(ob.kind, Kind::Array(_))
+        && !is_big(kind)
+        && ob.shape == ROOT_SHAPE
+        && ob.proto.as_obj() == Some(rt.proto(P::Array))
+        && rt.array_iter_pristine()
+        && let Some(len) = rt.number_array(src)
+    {
+        let o = rt.typed_alloc(kind, len, proto)?;
+        rt.work(len)?;
+        if let Some(t) = rt.tdata(o) {
+            rt.copy_numbers(src, kind, t.buffer, 0);
+        }
         return Ok(Value::obj(o));
     }
     // Iterable u objeto tipo array.
@@ -394,9 +588,20 @@ fn typed_fill(rt: &mut Runtime, a: Args) -> Res<Value> {
     let end = rt.rel_index(rt.arg(&a, 2), len, len)?;
     rt.valid_typed(a.this)?;
     let end = end.min(rt.typed_len(o));
-    rt.work(end.saturating_sub(start))?;
-    for i in start..end {
-        rt.write_raw(t.buffer, t.offset + i * t.kind.size(), t.kind, raw, true);
+    let n = end.saturating_sub(start);
+    rt.work(n)?;
+    let (bytes, size) = encode(t.kind, raw, true);
+    let off = t.offset + start * size;
+    if let Kind::Buffer(d) = &mut rt.heap.obj_mut(t.buffer).kind {
+        if d.shared.is_some() {
+            let mut tmp = [0u8; 4096];
+            repeat(&mut tmp, &bytes[..size]);
+            for done in (0..n * size).step_by(tmp.len()) {
+                d.write(off + done, &tmp[..tmp.len().min(n * size - done)]);
+            }
+        } else if let Some(s) = d.data.get_mut(off..off + n * size) {
+            repeat(s, &bytes[..size]);
+        }
     }
     Ok(a.this)
 }
@@ -411,12 +616,7 @@ fn typed_copy_within(rt: &mut Runtime, a: Args) -> Res<Value> {
     let n = end.saturating_sub(from).min(len - to) * t.kind.size();
     let (src, dst) = (t.offset + from * t.kind.size(), t.offset + to * t.kind.size());
     rt.work(n)?;
-    if let Kind::Buffer(d) = &mut rt.heap.obj_mut(t.buffer).kind
-        && src + n <= d.data.len()
-        && dst + n <= d.data.len()
-    {
-        d.data.copy_within(src..src + n, dst);
-    }
+    rt.move_bytes(t.buffer, src, dst, n);
     Ok(a.this)
 }
 /// map (0) y filter (1).
@@ -478,21 +678,19 @@ fn typed_set_method(rt: &mut Runtime, a: Args) -> Res<Value> {
         if is_big(st.kind) != is_big(t.kind) {
             return Err(rt.type_err("Cannot mix BigInt and other types, use explicit conversions"));
         }
-        // Copia intermedia: origen y destino pueden compartir buffer.
-        let mut vals = Vec::with_capacity(n);
-        for i in 0..n {
-            vals.push(rt.typed_get(so, i).unwrap_or(Value::UNDEFINED));
-        }
         rt.work(n)?;
-        for (i, &v) in vals.iter().enumerate() {
-            rt.typed_set(o, off as usize + i, v)?;
-        }
+        rt.copy_elements((st.kind, st.buffer, st.offset), (t.kind, t.buffer, t.offset + off as usize * t.kind.size()), n);
         return Ok(Value::UNDEFINED);
     }
     let so = rt.to_object(src)?;
     let n = rt.length_of(so)?;
     if off + n as f64 > len as f64 {
         return Err(rt.range_err("offset is out of bounds"));
+    }
+    if !is_big(t.kind) && rt.number_array(so).is_some() {
+        rt.work(n)?;
+        rt.copy_numbers(so, t.kind, t.buffer, t.offset + off as usize * t.kind.size());
+        return Ok(Value::UNDEFINED);
     }
     for i in 0..n {
         let v = rt.elem(so, i)?;
@@ -507,14 +705,23 @@ fn typed_slice(rt: &mut Runtime, a: Args) -> Res<Value> {
     let start = rt.rel_index(rt.arg(&a, 0), len, 0)?;
     let end = rt.rel_index(rt.arg(&a, 1), len, len)?;
     let n = end.saturating_sub(start);
-    let (out, _) = rt.typed_species(o, &t, n)?;
+    let (out, nt) = rt.typed_species(o, &t, n)?;
     if n > 0 {
         rt.valid_typed(a.this)?;
         let end = end.min(rt.typed_len(o));
         rt.work(n)?;
-        for (k, i) in (start..end).enumerate() {
-            if let Some(v) = rt.typed_get(o, i) {
-                rt.typed_set(out, k, v)?;
+        let count = end.saturating_sub(start);
+        let from = t.offset + start * t.kind.size();
+        if nt.kind == t.kind && nt.buffer == t.buffer {
+            rt.copy_forward(t.buffer, from, nt.offset, count * t.kind.size());
+        } else if !rt.same_block(t.buffer, nt.buffer) {
+            rt.copy_elements((t.kind, t.buffer, from), (nt.kind, nt.buffer, nt.offset), count);
+        } else {
+            // Otro tipo sobre los mismos bytes: el orden elemento a elemento se ve.
+            for (k, i) in (start..end).enumerate() {
+                if let Some(v) = rt.typed_get(o, i) {
+                    rt.typed_set(out, k, v)?;
+                }
             }
         }
     }
@@ -679,12 +886,16 @@ fn dataview_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
     if a.new_target.is_empty() {
         return Err(rt.type_err("Constructor DataView requires 'new'"));
     }
-    let b = this_buffer(rt, rt.arg(&a, 0)).map_err(|_| rt.type_err("First argument to DataView constructor must be an ArrayBuffer"))?;
+    // ArrayBuffer o SharedArrayBuffer.
+    let b = match rt.arg(&a, 0).as_obj() {
+        Some(o) if matches!(rt.heap.obj(o).kind, Kind::Buffer(_)) => o,
+        _ => return Err(rt.type_err("First argument to DataView constructor must be an ArrayBuffer")),
+    };
     let offset = rt.to_index(rt.arg(&a, 1))?;
     if rt.buf(b).is_some_and(|d| d.detached) {
         return Err(rt.type_err("Cannot construct a DataView on a detached ArrayBuffer"));
     }
-    let blen = rt.buf(b).map_or(0, |d| d.data.len());
+    let blen = rt.buf(b).map_or(0, |d| d.len());
     if offset > blen {
         return Err(rt.range_err("Start offset is outside the bounds of the buffer"));
     }

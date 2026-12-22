@@ -380,6 +380,14 @@ pub fn structured_clone(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) ->
     call_fn(cx, rt, f, &[v, transfer])
 }
 
+/// Igual, para guardar (`history.pushState`, `Notification.data`): sin `SharedArrayBuffer` ni objetos
+/// de WebAssembly.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn structured_clone_for_storage(cx: &Cx, rt: &mut Runtime, v: Value) -> HostResult {
+    let f = cx.misc(rt, "clone");
+    call_fn(cx, rt, f, &[v, Value::UNDEFINED, Value::TRUE])
+}
+
 /// Despacha un evento `message` en `target`, con los puertos transferidos (`event.ports`).
 #[doc(hidden)] // interno de rsm-webapi
 pub fn deliver_message_ports(cx: &Cx, rt: &mut Runtime, target: Value, data: Value, origin: &str, source: Value, ports: &[Value]) -> Res<()> {
@@ -693,7 +701,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("timeRemaining", 0, |cx, rt, call| {
             let dl = cx.slot_get(rt, call.this, "deadline")?.as_number().unwrap_or(0.0);
             let now = cx.now();
-            num(crate::window_api::coarse((dl - now).max(0.0)))
+            // Una duracion: hacia abajo, sin el salto de los instantes.
+            let res = crate::limits::TIMER_RESOLUTION_MS;
+            num(((dl - now).max(0.0) / res).floor() * res)
         })
         .getter("didTimeout", |cx, rt, call| {
             let v = cx.slot_get(rt, call.this, "timeout")?;

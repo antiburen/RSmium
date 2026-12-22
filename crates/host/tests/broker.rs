@@ -37,7 +37,15 @@ fn recording_server(ct: &'static str, body: &'static [u8]) -> (u16, std::sync::A
 
 fn local_doc(port: u16) -> DocContext {
     let url = Url::parse(&format!("http://127.0.0.1:{port}/pagina")).unwrap();
-    DocContext { origin: url.origin(), top_site: Site::from_url(&url), top_origin: url.origin(), url, address_space: rsm_net::AddressSpace::Local }
+    DocContext {
+        origin: url.origin(),
+        top_site: Site::from_url(&url),
+        top_origin: url.origin(),
+        url,
+        address_space: rsm_net::AddressSpace::Local,
+        isolation: Default::default(),
+        policy: Default::default(),
+    }
 }
 
 fn no_cors(doc: &DocContext, url: &str, method: &str, headers: &[(&str, &str)]) -> Result<Request, Reject> {

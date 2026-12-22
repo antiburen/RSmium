@@ -14,6 +14,7 @@ rsm-css.workspace = true
 rsm-js.workspace = true
 rsm-idb.workspace = true
 rsm-crypto.workspace = true
+rsm-shmem.workspace = true
 rsm-webapi-host.workspace = true
 rsm-strings.workspace = true
 

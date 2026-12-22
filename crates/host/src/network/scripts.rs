@@ -247,8 +247,11 @@ impl ScriptPolicy {
             referrer,
             history_length: history_length.max(1),
             time_origin_ms: unix_ms(),
+            navigation: crate::timing::no_timing(),
             // Lo pone quien carga el documento de una pestana; en un marco no hay notificaciones.
             notifications: None,
+            cross_origin_isolated: ctx.isolation.capability(&ctx.policy),
+            features: ctx.features(),
         }
     }
 }
@@ -385,6 +388,8 @@ mod tests {
                 origin: url.origin(),
                 address_space: rsm_net::AddressSpace::Public,
                 url,
+                isolation: Default::default(),
+                policy: Default::default(),
             }
         };
         let (a, b) = (ctx("https://a.example/"), ctx("https://b.example/"));

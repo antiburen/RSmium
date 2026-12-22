@@ -7,6 +7,7 @@
 
 mod autofill;
 pub mod compositor;
+mod dialogs;
 pub mod engine;
 pub mod fonts;
 mod formats;
@@ -19,8 +20,8 @@ use compositor::{Msg, Positions};
 use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
 use rsm_engine::host::WsNotice;
 use rsm_protocol::{
-    Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DialogKind, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION,
-    PageId, PermissionKind, PlayerId, Rect, RequestId, StorageOp, ToBrowser, ToRenderer, limits,
+    Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION, PageId,
+    PermissionKind, PlayerId, Rect, RequestId, StorageOp, ToBrowser, ToRenderer, limits,
 };
 use rsm_sys::ipc::{Channel, IpcError, Limits};
 use rsm_sys::sandbox;
@@ -89,7 +90,10 @@ fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sende
         match ToRenderer::decode(&b) {
             Ok(ToRenderer::FontData { file, shared }) => replies.deliver(file, shared),
             Ok(ToRenderer::Gl { ctx, data }) => webgl::deliver(ctx, data.0),
+            // El hilo principal esta esperandola.
+            Ok(m @ ToRenderer::DialogReply { .. }) => dialogs::on_message(&m),
             Ok(m) => {
+                dialogs::on_message(&m);
                 webgl::page_message(&m);
                 let m = match incoming(formats::gate(), m) {
                     Incoming::Reply(pong) => {
@@ -118,6 +122,7 @@ fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sende
         }
     }
     webgl::disconnected();
+    dialogs::disconnected();
     let _ = tx.send(Wake::Message(ToRenderer::Shutdown {}));
     None
 }
@@ -153,6 +158,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     };
     let Ok((comp, positions)) = compositor::spawn(chan.clone(), tx.clone()) else { return 5 };
     webgl::install(chan.clone());
+    dialogs::install(chan.clone());
     let rcomp = comp.clone();
     let rchan = chan.clone();
     let rrep = replies.clone();
@@ -228,7 +234,6 @@ fn next(backlog: &mut VecDeque<Wake>) -> Option<Wake> {
                     | T::Zoom { .. }
                     | T::Shutdown {}
                     | T::RestoreSameDocument { .. }
-                    | T::DialogReply { .. }
             )
         )
     };
@@ -376,11 +381,6 @@ impl EngineHost for PageCtx {
             replace: req.replace,
             form: req.form,
         });
-    }
-    fn dialog(&mut self, kind: DialogKind, message: &str, default_text: &str) -> u32 {
-        let dialog = self.id();
-        self.out.push(ToBrowser::Dialog { page: self.id, doc: self.doc, dialog, kind, message: message.into(), default_text: default_text.into() });
-        dialog
     }
     fn context_menu(&mut self, info: ContextMenuInfo) {
         self.out.push(ToBrowser::ContextMenu { page: self.id, doc: self.doc, info });
@@ -701,6 +701,7 @@ impl Process {
             T::LoadDocument { page, .. }
             | T::DocumentData { page, .. }
             | T::DocumentEnd { page, .. }
+            | T::DocumentTiming { page, .. }
             | T::NetResponse { page, .. }
             | T::NetData { page, .. }
             | T::NetEnd { page, .. }
@@ -774,6 +775,7 @@ impl Process {
             T::LoadDocument { doc, response, secure_context, .. } => start_document(e.as_mut(), h, doc, &response, secure_context),
             T::DocumentData { doc, data, .. } if doc == h.doc => e.document_data(h, &data.0),
             T::DocumentEnd { doc, error, .. } if doc == h.doc => e.document_end(h, error),
+            T::DocumentTiming { doc, body, .. } if doc == h.doc => e.document_timing(h, &body),
             T::NetResponse { request, head, timing, .. } => {
                 e.resource_timing(h, request, Some(&timing), None);
                 e.fetch_response(h, request, &head)
@@ -810,7 +812,8 @@ impl Process {
             T::Stop { .. } => e.stop(h),
             T::TestEval { code, .. } => e.test_eval(h, &code),
             T::Edit { command, command_id, text, .. } => e.edit(h, command, command_id, text.as_deref()),
-            T::DialogReply { dialog, accepted, text, .. } => e.dialog_reply(h, dialog, accepted, text.as_deref()),
+            // La entrega el hilo lector a quien la espera (ver `dialogs`).
+            T::DialogReply { .. } => {}
             T::PermissionReply { request, granted, .. } => e.permission_reply(h, request, granted),
             T::CookieReply { request, cookies, .. } => e.cookies_reply(h, request, &cookies),
             T::StorageReply { request, result, .. } => e.storage_reply(h, request, &result),
@@ -839,8 +842,8 @@ impl Process {
                 h.dirty = true;
                 p.next_tick = Some(Instant::now());
             }
-            T::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look, features, .. } => {
-                e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look, features })
+            T::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look, .. } => {
+                e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look })
             }
             T::Fullscreen { doc, request, on, .. } if doc == h.doc => e.fullscreen_reply(h, request, on),
             T::FrameFullscreen { doc, frame, on, .. } if doc == h.doc => {
@@ -861,9 +864,38 @@ impl Process {
             T::Locks { doc, ctx, event, .. } if doc == h.doc => e.coord_event(h, ctx, page::lock_event(event)),
             T::FrameRendered { rendered, .. } => e.set_rendered(h, rendered),
             T::AutofillFill { doc, field, values, .. } if doc == h.doc => e.autofill(h, field, &values),
-            T::ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, notifications, .. } => {
-                let ctx = ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, notifications };
-                e.script_context(h, ctx);
+            T::ScriptContext {
+                doc,
+                enabled,
+                cookies_allowed,
+                cookies,
+                local,
+                visited,
+                referrer,
+                history_length,
+                time_origin_ms,
+                navigation,
+                notifications,
+                cross_origin_isolated,
+                features,
+                ..
+            } => {
+                let c = ScriptContext {
+                    doc,
+                    enabled,
+                    cookies_allowed,
+                    cookies,
+                    local,
+                    visited,
+                    referrer,
+                    history_length,
+                    time_origin_ms,
+                    navigation,
+                    notifications,
+                    cross_origin_isolated,
+                    features,
+                };
+                e.script_context(h, c);
             }
             _ => {}
         }
@@ -1105,7 +1137,10 @@ mod tests {
                 referrer: String::new(),
                 history_length: 1,
                 time_origin_ms: 0,
+                navigation: rsm_protocol::ResourceTiming { marks: Vec::new(), next_hop_protocol: String::new(), from_cache: false, timing_allow_passed: false },
                 notifications: None,
+                cross_origin_isolated: false,
+                features: rsm_protocol::frame_features::ALL,
             },
         );
         if framed {
@@ -1121,7 +1156,6 @@ mod tests {
                     name: String::new(),
                     cookies_blocked: false,
                     look: Default::default(),
-                    features: rsm_protocol::frame_features::ALL,
                 },
             );
         }

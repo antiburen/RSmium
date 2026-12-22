@@ -199,7 +199,7 @@ macro_rules! imm64 {
 macro_rules! load {
     ($r:ident, $mem:ident, $m:expr, $n:literal) => {{
         let ea = ($r[ix($m.a)] as u32 as usize) + $m.off as usize;
-        match $mem.get(ea..ea + $n).and_then(|b| <[u8; $n]>::try_from(b).ok()) {
+        match crate::mem::Heap::ld::<$n>(&$mem, ea) {
             Some(a) => a,
             None => trap!(MemoryOutOfBounds),
         }
@@ -209,10 +209,8 @@ macro_rules! load {
 macro_rules! store {
     ($r:ident, $mem:ident, $m:expr, $bytes:expr) => {{
         let ea = ($r[ix($m.a)] as u32 as usize) + $m.off as usize;
-        let b = $bytes;
-        match $mem.get_mut(ea..ea + b.len()).and_then(|d| <&mut [u8; _]>::try_from(d).ok()) {
-            Some(d) => *d = b,
-            None => trap!(MemoryOutOfBounds),
+        if !crate::mem::Heap::st(&mut $mem, ea, $bytes) {
+            trap!(MemoryOutOfBounds);
         }
     }};
 }
@@ -343,17 +341,11 @@ fn init_frame(stack: &mut [u64], base: usize, code: &Code) {
     stack[base + code.param_slots as usize..base + code.local_slots as usize].fill(0);
 }
 
-/// Lee `N` bytes de la memoria en `ea`.
-#[inline(always)]
-fn load_n<const N: usize>(mem: &[u8], ea: usize) -> Option<[u8; N]> {
-    mem.get(ea..ea + N).and_then(|b| <[u8; N]>::try_from(b).ok())
-}
-
 /// `load_n` o la trampa (sin pasar por un `Result` con los bytes: su error arrastraria el valor
 /// cargado por la pila en cada carga).
 macro_rules! mload {
     ($n:literal, $mem:expr, $ea:expr) => {
-        match load_n::<$n>($mem, $ea) {
+        match crate::mem::Heap::ld::<$n>(&$mem, $ea) {
             Some(b) => b,
             None => trap!(MemoryOutOfBounds),
         }
@@ -362,14 +354,11 @@ macro_rules! mload {
 
 /// Escribe los `N` bytes bajos de `imm` (extendido con ceros) en `a + off`.
 #[inline(always)]
-fn store_imm<const N: usize>(mem: &mut [u8], a: u64, off: u32, imm: u32) -> Result<(), Trap> {
+fn store_imm<const N: usize>(mem: &mut impl crate::mem::Heap, a: u64, off: u32, imm: u32) -> Result<(), Trap> {
     let ea = (a as u32 as usize) + off as usize;
     let bytes = (imm as u64).to_le_bytes();
-    match (mem.get_mut(ea..ea + N).and_then(|d| <&mut [u8; N]>::try_from(d).ok()), bytes.first_chunk::<N>()) {
-        (Some(d), Some(b)) => {
-            *d = *b;
-            Ok(())
-        }
+    match bytes.first_chunk::<N>() {
+        Some(b) if mem.st(ea, *b) => Ok(()),
         _ => {
             std::hint::cold_path();
             Err(Trap::new(TrapKind::MemoryOutOfBounds))
@@ -517,7 +506,20 @@ impl Store {
         let mut stack = std::mem::take(&mut self.stack);
         let mut mem_id = NONE;
         let mut mem = Vec::new();
-        let r = self.run_loop(entry, host, &mut stack, &mut mem_id, &mut mem);
+        // Cada instanciacion del bucle sale cuando la instancia de arriba tiene la otra clase de memoria.
+        let mut shared = false;
+        let r = loop {
+            let r = if shared {
+                self.run_loop::<crate::mem::SharedKind>(entry, host, &mut stack, &mut mem_id, &mut mem)
+            } else {
+                self.run_loop::<crate::mem::PlainKind>(entry, host, &mut stack, &mut mem_id, &mut mem)
+            };
+            match r {
+                Ok(true) => shared = !shared,
+                Ok(false) => break Ok(()),
+                Err(e) => break Err(e),
+            }
+        };
         if mem_id != NONE {
             self.memories[mem_id as usize].data = std::mem::take(&mut mem);
         }
@@ -570,7 +572,16 @@ impl Store {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn run_loop(&mut self, entry: usize, host: &mut dyn Host, stack: &mut Vec<u64>, mem_id: &mut u32, mem: &mut Vec<u8>) -> Result<(), Trap> {
+    /// Bucle de despacho para una clase de memoria 0 (`K`). `Ok(true)`: la instancia de arriba tiene la
+    /// otra clase y hay que seguir con la otra instanciacion; `Ok(false)`: termino.
+    fn run_loop<K: crate::mem::Kind>(
+        &mut self,
+        entry: usize,
+        host: &mut dyn Host,
+        stack: &mut Vec<u64>,
+        mem_id: &mut u32,
+        mem: &mut Vec<u8>,
+    ) -> Result<bool, Trap> {
         // Excepcion pendiente de desenrollar (indice) y su pc.
         let mut pending: Option<(u32, u32)> = None;
         // Modulo de la instancia en curso: solo se vuelve a clonar (operacion atomica) al cambiar de
@@ -585,7 +596,7 @@ impl Store {
             }
             let mut depth = self.frames.len();
             if depth <= entry {
-                return Ok(());
+                return Ok(false);
             }
             let mut fr = self.frames[depth - 1];
             let inst_idx = fr.inst as usize;
@@ -597,6 +608,9 @@ impl Store {
             let nimp = cm.module.num_imported_funcs;
             let mut code = &cm.code[(fr.func - nimp) as usize];
             let want = self.instances[inst_idx].mems.first().copied().unwrap_or(NONE);
+            if self.memories.get(want as usize).is_some_and(|m| m.shm.is_some()) != K::SHARED {
+                return Ok(true);
+            }
             if *mem_id != want {
                 if *mem_id != NONE {
                     self.memories[*mem_id as usize].data = std::mem::take(mem);
@@ -630,7 +644,7 @@ impl Store {
                 () => {{
                     depth = self.frames.len();
                     if depth <= entry {
-                        return Ok(());
+                        return Ok(false);
                     }
                     fr = self.frames[depth - 1];
                     if fr.inst as usize != inst_idx {
@@ -686,7 +700,8 @@ impl Store {
             }
             // La memoria 0 como porcion: su puntero y su longitud se quedan en registros. Lo que la
             // cambia de tamano (o la devuelve al almacen) sale antes a `'outer`.
-            let heap: &mut [u8] = mem.as_mut_slice();
+            let shm = if K::SHARED { self.memories.get(want as usize).and_then(|m| m.shm.clone()) } else { None };
+            let Some(mut heap) = K::heap(mem.as_mut_slice(), shm.as_deref()) else { trap!(Unreachable) };
             loop {
                 // Por referencia: cada brazo lee solo los campos que usa (copiar la instruccion
                 // entera antes del `match` hace decodificarlos todos en el despacho comun).
@@ -770,6 +785,17 @@ impl Store {
                             pc += 1;
                         }
                     }
+                    Ins::I32StoreAddIBrCmp { op, v, d, imm, c, cost, t } => {
+                        store!(r, heap, crate::ins::M { v: 0, a: d as u32, off: 0 }, (r[ix(v as u32)] as u32).to_le_bytes());
+                        let x = (r[ix(d as u32)] as u32).wrapping_add(imm as i32 as u32);
+                        r[ix(d as u32)] = x as u64;
+                        if op.eval(x, r[ix(c as u32)] as u32) {
+                            fuel!(cost);
+                            pc = t as usize;
+                        } else {
+                            pc += 2;
+                        }
+                    }
                     Ins::I32AddIBrCmpI { op, d, imm, cost, k, t } => {
                         let v = (r[ix(d as u32)] as u32).wrapping_add(imm as i32 as u32);
                         r[ix(d as u32)] = v as u64;
@@ -809,6 +835,40 @@ impl Store {
                         let x = u32::from_le_bytes(mload!(4, heap, (r[ix(a as u32)] as u32 as usize) + off as usize));
                         r[ix(v as u32)] = x as u64;
                         pc = if x == 0 { t as usize } else { pc + 1 };
+                    }
+                    Ins::F32MulAdd { d, a, b, c } => {
+                        let (x, y, z) = (<f32 as Get>::get(r[ix(a as u32)]), <f32 as Get>::get(r[ix(b as u32)]), <f32 as Get>::get(r[ix(c as u32)]));
+                        r[ix(d as u32)] = Put::put(x * y + z);
+                    }
+                    Ins::F32MulSub { d, a, b, c } => {
+                        let (x, y, z) = (<f32 as Get>::get(r[ix(a as u32)]), <f32 as Get>::get(r[ix(b as u32)]), <f32 as Get>::get(r[ix(c as u32)]));
+                        r[ix(d as u32)] = Put::put(x * y - z);
+                    }
+                    Ins::F32SubMul { d, a, b, c } => {
+                        let (x, y, z) = (<f32 as Get>::get(r[ix(a as u32)]), <f32 as Get>::get(r[ix(b as u32)]), <f32 as Get>::get(r[ix(c as u32)]));
+                        r[ix(d as u32)] = Put::put(z - x * y);
+                    }
+                    Ins::F32Mul2Add { d, a, b, c, e } => {
+                        let (x, y) = (<f32 as Get>::get(r[ix(a as u32)]), <f32 as Get>::get(r[ix(b as u32)]));
+                        let (z, w) = (<f32 as Get>::get(r[ix(c as u32)]), <f32 as Get>::get(r[ix(e as u32)]));
+                        r[ix(d as u32)] = Put::put(x * y + z * w);
+                    }
+                    Ins::F32Mul2Sub { d, a, b, c, e } => {
+                        let (x, y) = (<f32 as Get>::get(r[ix(a as u32)]), <f32 as Get>::get(r[ix(b as u32)]));
+                        let (z, w) = (<f32 as Get>::get(r[ix(c as u32)]), <f32 as Get>::get(r[ix(e as u32)]));
+                        r[ix(d as u32)] = Put::put(x * y - z * w);
+                    }
+                    Ins::F64MulAdd { d, a, b, c } => {
+                        let (x, y, z) = (<f64 as Get>::get(r[ix(a as u32)]), <f64 as Get>::get(r[ix(b as u32)]), <f64 as Get>::get(r[ix(c as u32)]));
+                        r[ix(d as u32)] = Put::put(x * y + z);
+                    }
+                    Ins::F64MulSub { d, a, b, c } => {
+                        let (x, y, z) = (<f64 as Get>::get(r[ix(a as u32)]), <f64 as Get>::get(r[ix(b as u32)]), <f64 as Get>::get(r[ix(c as u32)]));
+                        r[ix(d as u32)] = Put::put(x * y - z);
+                    }
+                    Ins::F64SubMul { d, a, b, c } => {
+                        let (x, y, z) = (<f64 as Get>::get(r[ix(a as u32)]), <f64 as Get>::get(r[ix(b as u32)]), <f64 as Get>::get(r[ix(c as u32)]));
+                        r[ix(d as u32)] = Put::put(z - x * y);
                     }
                     Ins::I32Add3 { d, a, b, c } => {
                         r[ix(d as u32)] = (r[ix(a as u32)] as u32).wrapping_add(r[ix(b as u32)] as u32).wrapping_add(r[ix(c as u32)] as u32) as u64;
@@ -861,6 +921,7 @@ impl Store {
                         }
                         let tail = matches!(*ins, Ins::ReturnCall { .. });
                         self.frames[depth - 1].pc = pc as u32;
+                        drop(heap);
                         match self.do_call(host, stack, mem_id, mem, base + fs, sf, base, b as usize, tail, depth) {
                             Ok(()) => continue 'outer,
                             Err(Trap { kind: TrapKind::Exception(e) }) => {
@@ -890,6 +951,7 @@ impl Store {
                         }
                         let tail = matches!(*ins, Ins::ReturnCallIndirect { .. });
                         self.frames[depth - 1].pc = pc as u32;
+                        drop(heap);
                         match self.do_call(host, stack, mem_id, mem, base + fs, sf, base, b as usize, tail, depth) {
                             Ok(()) => continue 'outer,
                             Err(Trap { kind: TrapKind::Exception(e) }) => {
@@ -907,6 +969,7 @@ impl Store {
                         }
                         let tail = matches!(*ins, Ins::ReturnCallRef { .. });
                         self.frames[depth - 1].pc = pc as u32;
+                        drop(heap);
                         match self.do_call(host, stack, mem_id, mem, base + fs, (e - 1) as u32, base, b as usize, tail, depth) {
                             Ok(()) => continue 'outer,
                             Err(Trap { kind: TrapKind::Exception(e) }) => {
@@ -941,10 +1004,18 @@ impl Store {
                         r[ix(d + 1)] = y;
                     }
                     Ins::Const { d, v } => r[ix(d)] = v,
-                    Ins::StoreI8 { a, off, imm } => store_imm::<1>(heap, r[ix(a)], off, imm)?,
-                    Ins::StoreI16 { a, off, imm } => store_imm::<2>(heap, r[ix(a)], off, imm)?,
-                    Ins::StoreI32 { a, off, imm } => store_imm::<4>(heap, r[ix(a)], off, imm)?,
-                    Ins::StoreI64 { a, off, imm } => store_imm::<8>(heap, r[ix(a)], off, imm)?,
+                    Ins::StoreI8 { a, off, imm } => store_imm::<1>(&mut heap, r[ix(a)], off, imm)?,
+                    Ins::StoreI16 { a, off, imm } => store_imm::<2>(&mut heap, r[ix(a)], off, imm)?,
+                    Ins::StoreI32 { a, off, imm } => store_imm::<4>(&mut heap, r[ix(a)], off, imm)?,
+                    Ins::StoreI64 { a, off, imm } => store_imm::<8>(&mut heap, r[ix(a)], off, imm)?,
+                    Ins::MemCopy4 { a, b, oa, ob } => {
+                        let x = load!(r, heap, crate::ins::M { v: 0, a: a as u32, off: oa }, 4);
+                        store!(r, heap, crate::ins::M { v: 0, a: b as u32, off: ob }, x);
+                    }
+                    Ins::MemCopy8 { a, b, oa, ob } => {
+                        let x = load!(r, heap, crate::ins::M { v: 0, a: a as u32, off: oa }, 8);
+                        store!(r, heap, crate::ins::M { v: 0, a: b as u32, off: ob }, x);
+                    }
                     Ins::SelectR { d, a, b, c } => {
                         r[ix(d as u32)] = if r[ix(c as u32)] as u32 != 0 { r[ix(a as u32)] } else { r[ix(b as u32)] };
                     }
@@ -985,22 +1056,22 @@ impl Store {
                     Ins::I32LoadAdd(x) => {
                         let base = (r[ix(x.b as u32)] as u32).wrapping_add((r[ix(x.a as u32)] as u32).wrapping_shl(x.sh as u32));
                         let ea = base as usize + x.off as usize;
-                        match heap.get(ea..ea + 4) {
-                            Some(b) => r[ix(x.v as u32)] = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as u64,
+                        match crate::mem::Heap::ld::<4>(&heap, ea) {
+                            Some(b) => r[ix(x.v as u32)] = u32::from_le_bytes(b) as u64,
                             None => trap!(MemoryOutOfBounds),
                         }
                     }
                     Ins::I32Load8UAdd(x) => {
                         let base = (r[ix(x.b as u32)] as u32).wrapping_add((r[ix(x.a as u32)] as u32).wrapping_shl(x.sh as u32));
-                        match heap.get(base as usize + x.off as usize) {
-                            Some(b) => r[ix(x.v as u32)] = *b as u64,
+                        match crate::mem::Heap::ld::<1>(&heap, base as usize + x.off as usize) {
+                            Some([b]) => r[ix(x.v as u32)] = b as u64,
                             None => trap!(MemoryOutOfBounds),
                         }
                     }
                     Ins::I32Load8SAdd(x) => {
                         let base = (r[ix(x.b as u32)] as u32).wrapping_add((r[ix(x.a as u32)] as u32).wrapping_shl(x.sh as u32));
-                        match heap.get(base as usize + x.off as usize) {
-                            Some(b) => r[ix(x.v as u32)] = *b as i8 as i32 as u32 as u64,
+                        match crate::mem::Heap::ld::<1>(&heap, base as usize + x.off as usize) {
+                            Some([b]) => r[ix(x.v as u32)] = b as i8 as i32 as u32 as u64,
                             None => trap!(MemoryOutOfBounds),
                         }
                     }
@@ -1059,6 +1130,14 @@ impl Store {
                         let b = mload!(2, heap, shl_imm_ea(r[ix(a as u32)], sh, imm, off));
                         r[ix(v as u32)] = u16::from_le_bytes(b) as u64;
                     }
+                    Ins::I32SubShlI { d, a, b, sh } => {
+                        r[ix(d)] = ((r[ix(a)] as u32).wrapping_sub(r[ix(b)] as u32).wrapping_shl(sh as u32)) as u64;
+                    }
+                    Ins::CmpSelR { op, c, p, q, d, a, b } => {
+                        let k = op.eval(r[ix(p as u32)] as u32, r[ix(q as u32)] as u32);
+                        r[ix(c as u32)] = k as u64;
+                        r[ix(d as u32)] = if k { r[ix(a as u32)] } else { r[ix(b as u32)] };
+                    }
                     Ins::I32ShlAdd { d, a, b, sh } => {
                         r[ix(d)] = (r[ix(b)] as u32).wrapping_add((r[ix(a)] as u32).wrapping_shl(sh as u32)) as u64;
                     }
@@ -1083,13 +1162,24 @@ impl Store {
                     Ins::MemOp { k, v, a, side } => {
                         let Side::Mem { mem: mi, off, lane } = code.side[side as usize] else { trap!(Unreachable) };
                         let id = self.instances[inst_idx].mems[mi as usize];
-                        let m64 = self.memories[id as usize].memory64;
-                        let data: &mut [u8] = if *mem_id == id { &mut *heap } else { &mut self.memories[id as usize].data };
+                        let mi = &mut self.memories[id as usize];
+                        let m64 = mi.memory64;
+                        let data = if *mem_id == id && mi.shm.is_none() { crate::mem::Heap::view(&mut heap) } else { mi.view() };
                         let addr = if m64 { r[ix(a)] } else { r[ix(a)] as u32 as u64 };
                         let Some(ea) = addr.checked_add(off) else { trap!(MemoryOutOfBounds) };
-                        mem_op(k, data, ea, r, v as usize, lane)?;
+                        if k >= crate::ins::ATOMIC_K {
+                            // Operandos seguidos desde la direccion (`pop_materialized`).
+                            let v = ix(v);
+                            if v + 3 > r.len() {
+                                trap!(Unreachable);
+                            }
+                            crate::mem::atomic((k - crate::ins::ATOMIC_K) as u8, data, ea, r, v, host)?;
+                        } else {
+                            mem_op(k, data, ea, r, v as usize, lane)?;
+                        }
                     }
                     Ins::Cold { op, base: b, x, y } => {
+                        drop(heap);
                         put_back!();
                         self.cold(op, inst_idx as u32, r, b as usize, x, y)?;
                         continue_frame(&mut self.frames[depth - 1], pc);
@@ -1477,8 +1567,9 @@ impl Store {
         let oob = || Err(Trap::new(TrapKind::MemoryOutOfBounds));
         match op {
             Cold::MemorySize => {
-                r[b] = self.memories[mem(x)].data.len() as u64 / crate::limits::PAGE_SIZE;
+                r[b] = self.memories[mem(x)].byte_len() / crate::limits::PAGE_SIZE;
             }
+            Cold::AtomicFence => std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst),
             Cold::MemoryGrow => {
                 let idx = mem(x);
                 let m64 = self.memories[idx].memory64;
@@ -1493,19 +1584,42 @@ impl Store {
                 let m = &mut self.memories[mem(x)];
                 let (d, v, n) = (r[b], r[b + 1] as u8, r[b + 2]);
                 match d.checked_add(n) {
-                    Some(e) if e <= m.data.len() as u64 => m.data[d as usize..e as usize].fill(v),
+                    Some(e) if e <= m.byte_len() => match &m.shm {
+                        Some(sm) => {
+                            sm.fill(d as usize, v, n as usize).ok_or(Trap::new(TrapKind::MemoryOutOfBounds))?;
+                        }
+                        None => m.data[d as usize..e as usize].fill(v),
+                    },
                     _ => return oob(),
                 }
             }
             Cold::MemoryCopy => {
                 let (d, s, n) = (r[b], r[b + 1], r[b + 2]);
                 let (md, ms) = (mem(x), mem(y));
-                let dl = self.memories[md].data.len() as u64;
-                let sl = self.memories[ms].data.len() as u64;
+                let dl = self.memories[md].byte_len();
+                let sl = self.memories[ms].byte_len();
                 if d.checked_add(n).is_none_or(|e| e > dl) || s.checked_add(n).is_none_or(|e| e > sl) {
                     return oob();
                 }
-                if md == ms {
+                let (shd, shs) = (self.memories[md].shm.clone(), self.memories[ms].shm.clone());
+                if shd.is_some() || shs.is_some() {
+                    let fail = || Trap::new(TrapKind::MemoryOutOfBounds);
+                    match (&shd, &shs) {
+                        (Some(a), Some(b)) if std::sync::Arc::ptr_eq(a, b) => a.copy_within(s as usize, d as usize, n as usize).ok_or_else(fail)?,
+                        _ => {
+                            // Por trozos, para no copiar de golpe una memoria entera.
+                            let mut buf = vec![0u8; (n as usize).min(1 << 16)];
+                            let step = buf.len().max(1) as u64;
+                            let mut done = 0u64;
+                            while done < n {
+                                let k = step.min(n - done) as usize;
+                                self.memories[ms].view().get(s + done, &mut buf[..k])?;
+                                self.memories[md].view().put(d + done, &buf[..k])?;
+                                done += k as u64;
+                            }
+                        }
+                    }
+                } else if md == ms {
                     self.memories[md].data.copy_within(s as usize..(s + n) as usize, d as usize);
                 } else {
                     let src = self.memories[ms].data[s as usize..(s + n) as usize].to_vec();
@@ -1574,17 +1688,7 @@ fn continue_frame(f: &mut Frame, pc: usize) {
 }
 
 /// Acceso a memoria general (`MemOp`): escalares de otra memoria o de 64 bits y los de SIMD.
-fn mem_op(k: u16, data: &mut [u8], ea: u64, r: &mut [u64], v: usize, lane: u8) -> Result<(), Trap> {
-    let oob = || Trap::new(TrapKind::MemoryOutOfBounds);
-    let get = |n: usize| -> Result<&[u8], Trap> {
-        let ea = usize::try_from(ea).map_err(|_| oob())?;
-        data.get(ea..ea.checked_add(n).ok_or_else(oob)?).ok_or_else(oob)
-    };
-    let le = |b: &[u8]| -> u64 {
-        let mut a = [0u8; 8];
-        a[..b.len()].copy_from_slice(b);
-        u64::from_le_bytes(a)
-    };
+fn mem_op(k: u16, mut data: crate::mem::MemView, ea: u64, r: &mut [u64], v: usize, lane: u8) -> Result<(), Trap> {
     if k < 0x100 {
         let code = k as u8;
         if code <= 0x35 {
@@ -1602,7 +1706,7 @@ fn mem_op(k: u16, data: &mut [u8], ea: u64, r: &mut [u64], v: usize, lane: u8) -
                 0x34 => (4, true),
                 _ => (4, false),
             };
-            let raw = le(get(n)?);
+            let raw = data.get_le(ea, n)?;
             let i64res = matches!(code, 0x29 | 0x2b | 0x30..=0x35);
             let val = if signed {
                 let sh = 64 - 8 * n as u32;
@@ -1621,10 +1725,7 @@ fn mem_op(k: u16, data: &mut [u8], ea: u64, r: &mut [u64], v: usize, lane: u8) -
             _ => 2,
         };
         let bytes = r[v].to_le_bytes();
-        let ea = usize::try_from(ea).map_err(|_| oob())?;
-        let d = data.get_mut(ea..ea.checked_add(n).ok_or_else(oob)?).ok_or_else(oob)?;
-        d.copy_from_slice(&bytes[..n]);
-        return Ok(());
+        return data.put(ea, &bytes[..n]);
     }
     crate::simd::mem(k - 0x100, data, ea, r, v, lane)
 }

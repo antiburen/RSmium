@@ -782,6 +782,159 @@ fn nosniff_and_corp() {
     assert!(matches!(c.fetch(i).collect(), Err(NetError::Blocked(BlockReason::Corp))));
 }
 
+/// COEP del documento que pide: `require-corp` exige CORP a lo `no-cors` de otro origen;
+/// `credentialless` lo deja pasar sin cookies; el guion de un worker tiene que traer COEP.
+#[test]
+fn embedder_policy_corp_credentials_and_workers() {
+    use rsm_net::isolation::Coep;
+    let srv = serve(|s, req, _| {
+        let line = req.line().to_string();
+        let cookie = req.header("cookie").unwrap_or_default();
+        if line.contains("/set") {
+            respond(s, "200 OK", &[("Set-Cookie", "sid=abc; Path=/")], b"")
+        } else if line.contains("/salta-corp") {
+            respond(s, "302 Found", &[("Location", "/corp"), ("Cross-Origin-Resource-Policy", "cross-origin")], b"")
+        } else if line.contains("/salta") {
+            respond(s, "302 Found", &[("Location", "/corp")], b"")
+        } else if line.contains("/corp") {
+            respond(s, "200 OK", &[("Cross-Origin-Resource-Policy", "cross-origin")], cookie.as_bytes())
+        } else if line.contains("/w-coep") {
+            respond(s, "200 OK", &[("Content-Type", "text/javascript"), ("Cross-Origin-Embedder-Policy", "credentialless")], b"1")
+        } else if line.contains("/w") {
+            respond(s, "200 OK", &[("Content-Type", "text/javascript")], b"1")
+        } else {
+            respond(s, "200 OK", &[], cookie.as_bytes())
+        }
+    });
+    let c = http_client();
+    c.fetch(Request::navigate(srv.url("/set"))).collect().unwrap();
+    let own = srv.url("/");
+    // Otro origen del mismo sitio: las cookies irian.
+    let other = Url::parse(&format!("http://127.0.0.1:{}/", own.port().unwrap().wrapping_add(1).max(1))).unwrap();
+    let img = |doc: &Url, path: &str, coep: Coep| {
+        let mut r = Request::subresource(srv.url(path), doc, Destination::Image, Site::from_url(doc));
+        r.credentials = CredentialsMode::Include;
+        r.allow_local_network = true;
+        r.embedder_policy = coep;
+        c.fetch(r).collect().map(|(_, b, _)| b)
+    };
+    assert_eq!(img(&other, "/img", Coep::UnsafeNone).unwrap(), b"sid=abc");
+    assert!(matches!(img(&other, "/img", Coep::RequireCorp), Err(NetError::Blocked(BlockReason::Corp))));
+    assert_eq!(img(&other, "/corp", Coep::RequireCorp).unwrap(), b"sid=abc");
+    assert_eq!(img(&other, "/img", Coep::Credentialless).unwrap(), b"", "sin cookies");
+    assert_eq!(img(&other, "/corp", Coep::Credentialless).unwrap(), b"");
+    // Del mismo origen no cambia nada.
+    assert_eq!(img(&own, "/img", Coep::RequireCorp).unwrap(), b"sid=abc");
+    assert_eq!(img(&own, "/img", Coep::Credentialless).unwrap(), b"sid=abc");
+    let worker = |path: &str, coep: Coep| {
+        let mut r = Request::subresource(srv.url(path), &own, Destination::Worker, Site::from_url(&own));
+        r.mode = Mode::SameOrigin;
+        r.allow_local_network = true;
+        r.embedder_policy = coep;
+        c.fetch(r).collect().map(|_| ())
+    };
+    // CORP en cada salto: una redireccion de otro origen sin CORP no deja pasar aunque el destino
+    // final lo traiga.
+    assert_eq!(img(&other, "/salta-corp", Coep::RequireCorp).unwrap(), b"sid=abc");
+    assert!(matches!(img(&other, "/salta", Coep::RequireCorp), Err(NetError::Blocked(BlockReason::Corp))));
+    assert!(worker("/w", Coep::UnsafeNone).is_ok());
+    assert!(matches!(worker("/w", Coep::RequireCorp), Err(NetError::Blocked(BlockReason::Coep))));
+    assert!(worker("/w-coep", Coep::RequireCorp).is_ok());
+    // El `import` estatico de un worker de modulo lleva el mismo destino, va con CORS y no la necesita.
+    let mut import = Request::subresource(srv.url("/w"), &own, Destination::Worker, Site::from_url(&own));
+    import.mode = Mode::Cors;
+    import.allow_local_network = true;
+    import.embedder_policy = Coep::RequireCorp;
+    assert!(c.fetch(import).collect().is_ok());
+}
+
+/// La cache HTTP separa lo pedido con credenciales de lo pedido sin ellas: una respuesta
+/// personalizada con cookies no llega despues a un documento `credentialless`.
+#[test]
+fn cache_is_split_by_credentials() {
+    use rsm_net::isolation::Coep;
+    let hits = Arc::new(AtomicUsize::new(0));
+    let h2 = hits.clone();
+    let srv = serve(move |s, req, _| {
+        let line = req.line().to_string();
+        let cookie = req.header("cookie").unwrap_or_default();
+        if line.contains("/set") {
+            return respond(s, "200 OK", &[("Set-Cookie", "sid=abc; Path=/")], b"");
+        }
+        h2.fetch_add(1, Ordering::SeqCst);
+        respond(s, "200 OK", &[("Cache-Control", "max-age=600"), ("Content-Type", "image/png")], format!("hola {cookie}").as_bytes())
+    });
+    let c = http_client();
+    c.fetch(Request::navigate(srv.url("/set"))).collect().unwrap();
+    let own = srv.url("/");
+    let other = Url::parse(&format!("http://127.0.0.1:{}/", own.port().unwrap().wrapping_add(1).max(1))).unwrap();
+    let img = |coep: Coep| {
+        let mut r = Request::subresource(srv.url("/img"), &other, Destination::Image, Site::from_url(&other));
+        r.credentials = CredentialsMode::Include;
+        r.allow_local_network = true;
+        r.embedder_policy = coep;
+        let (h, b, _) = c.fetch(r).collect().unwrap();
+        (String::from_utf8(b).unwrap(), h.from_cache)
+    };
+    assert_eq!(img(Coep::UnsafeNone), ("hola sid=abc".to_string(), false));
+    assert_eq!(img(Coep::UnsafeNone), ("hola sid=abc".to_string(), true), "con credenciales, de la cache");
+    assert_eq!(img(Coep::Credentialless), ("hola ".to_string(), false), "sin credenciales, a la red y sin la personalizada");
+    assert_eq!(img(Coep::Credentialless), ("hola ".to_string(), true));
+    assert_eq!(img(Coep::UnsafeNone), ("hola sid=abc".to_string(), true));
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    // Un POST a la URL invalida las dos entradas, tambien la de sin credenciales.
+    let mut post = Request::subresource(srv.url("/img"), &other, Destination::Empty, Site::from_url(&other));
+    post.method = Method::Post;
+    post.body = Body::from(b"x".to_vec());
+    post.allow_local_network = true;
+    c.fetch(post).collect().unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    assert_eq!(img(Coep::Credentialless), ("hola ".to_string(), false), "sin credenciales, invalidada");
+    assert_eq!(img(Coep::UnsafeNone), ("hola sid=abc".to_string(), false), "con credenciales, invalidada");
+    assert_eq!(hits.load(Ordering::SeqCst), 5);
+}
+
+/// `credentialless`: una cadena de redirecciones mismo origen -> otro -> mismo origen queda
+/// marcada (`tainted`), asi que el ultimo salto, aunque sea del mismo origen, va sin cookies.
+#[test]
+fn credentialless_redirect_chain_through_other_origin_is_tainted() {
+    use rsm_net::isolation::Coep;
+    let b = serve(|s, req, _| {
+        let back = req.line().split_once("?a=").map(|x| x.1.split(' ').next().unwrap_or("").to_string()).unwrap_or_default();
+        respond(s, "302 Found", &[("Location", &format!("http://127.0.0.1:{back}/final"))], b"")
+    });
+    let b_url = b.url("/r2");
+    let a = serve(move |s, req, _| {
+        let line = req.line().to_string();
+        let cookie = req.header("cookie").unwrap_or_default();
+        if line.contains("/set") {
+            respond(s, "200 OK", &[("Set-Cookie", "sid=abc; Path=/")], b"")
+        } else if line.contains("/r1") {
+            let port = line.split_once("?p=").map(|x| x.1.split(' ').next().unwrap_or("").to_string()).unwrap_or_default();
+            respond(s, "302 Found", &[("Location", &format!("{b_url}?a={port}"))], b"")
+        } else if line.contains("/final") {
+            respond(s, "200 OK", &[("Content-Type", "image/png")], format!("fin {cookie}").as_bytes())
+        } else {
+            respond(s, "404 Not Found", &[], b"")
+        }
+    });
+    let c = http_client();
+    c.fetch(Request::navigate(a.url("/set"))).collect().unwrap();
+    let own = a.url("/");
+    let port = own.port().unwrap();
+    let get = |path: &str, coep: Coep| {
+        let mut r = Request::subresource(a.url(path), &own, Destination::Image, Site::from_url(&own));
+        r.credentials = CredentialsMode::Include;
+        r.allow_local_network = true;
+        r.embedder_policy = coep;
+        String::from_utf8(c.fetch(r).collect().unwrap().1).unwrap()
+    };
+    let chain = format!("/r1?p={port}");
+    assert_eq!(get("/final", Coep::Credentialless), "fin sid=abc", "mismo origen sin saltos: con cookies");
+    assert_eq!(get(&chain, Coep::UnsafeNone), "fin sid=abc");
+    assert_eq!(get(&chain, Coep::Credentialless), "fin ", "tras pasar por otro origen: sin cookies");
+}
+
 #[test]
 fn mixed_content_blocked() {
     let c = client();
@@ -1030,6 +1183,22 @@ fn timed(c: &Client, r: Request) -> (ResponseHead, BodyTiming) {
         }
     }
     panic!("sin fin")
+}
+
+/// Fetch: un GET o HEAD al mismo origen no lleva `Origin` aunque sea en modo `cors`; un POST al
+/// mismo origen si.
+#[test]
+fn same_origin_get_and_head_send_no_origin() {
+    let srv = serve(|s, _, _| respond(s, "200 OK", &[], b""));
+    let c = http_client();
+    let page = srv.url("/");
+    for (method, path, origin) in [(Method::Get, "/g", false), (Method::Head, "/h", false), (Method::Post, "/p", true)] {
+        let mut r = Request::cors(method, srv.url(path), &page, Site::from_url(&page));
+        r.allow_local_network = true;
+        assert!(c.fetch(r).collect().is_ok());
+        let sent = srv.reqs.lock().unwrap().iter().rfind(|r| r.line().contains(path)).cloned().unwrap();
+        assert_eq!(sent.header("origin"), origin.then(|| page.origin().serialize()), "{path}");
+    }
 }
 
 /// Con un nombre que hay que resolver (un literal IP no se resuelve), la conexion empieza cuando

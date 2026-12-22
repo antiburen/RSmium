@@ -24,7 +24,7 @@ pub struct ShadowState {
 }
 
 /// Marca de los ids de hojas construidas (las demas las guarda el integrador).
-pub(crate) const CONSTRUCTED: u64 = 1 << 62;
+pub const CONSTRUCTED: u64 = 1 << 62;
 /// Hojas construidas vivas como maximo.
 pub const MAX_CONSTRUCTED_SHEETS: usize = 65_536;
 /// Hojas adoptadas por raiz como maximo.
@@ -501,23 +501,25 @@ impl ShadowState {
 }
 
 /// Hoja por id: las construidas las guarda este modulo; el resto, el integrador.
-pub(crate) fn style_sheet(cx: &Cx, id: u64) -> Option<Rc<rsm_css::StyleSheet>> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn style_sheet(cx: &Cx, id: u64) -> Option<Rc<rsm_css::StyleSheet>> {
     if id & CONSTRUCTED != 0 {
         return cx.sh.sheets.borrow().get(&id).cloned();
     }
     cx.host().style_sheet(id)
 }
 
-pub(crate) fn modify_style_sheet(cx: &Cx, id: u64, f: &mut dyn FnMut(&mut rsm_css::StyleSheet)) -> bool {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn modify_style_sheet(cx: &Cx, id: u64, f: &mut dyn FnMut(&mut rsm_css::StyleSheet)) -> bool {
     if id & CONSTRUCTED == 0 {
         return cx.host().modify_style_sheet(id, f);
     }
     {
         let mut map = cx.sh.sheets.borrow_mut();
-        let Some(old) = map.get(&id) else { return false };
-        let mut s = (**old).clone();
-        f(&mut s);
-        map.insert(id, Rc::new(s));
+        // Sin mas duenos (lo normal al insertar reglas una a una) se modifica en su sitio.
+        let Some(mut sheet) = map.remove(&id) else { return false };
+        f(Rc::make_mut(&mut sheet));
+        map.insert(id, sheet);
     }
     publish_users(cx, id);
     true
@@ -542,63 +544,20 @@ fn publish(cx: &Cx, root: NodeId) {
     cx.with_host(|h, d| h.attribute_changed(d, host, "", None));
 }
 
-fn parse_sheet(cx: &Cx, text: &str) -> rsm_css::StyleSheet {
-    let base = cx.page.borrow().url.as_str().to_string();
-    let mut s = rsm_css::StyleSheet::parse(&rsm_css::svg::preprocess(text), rsm_css::ParseOptions { quirks: false, base: Some(base.into()) });
-    // Las hojas construidas no admiten `@import`.
-    s.rules
-        .retain(|r| !matches!(r, rsm_css::CssRule::Import(_)) && !matches!(r, rsm_css::CssRule::Unknown { name, .. } if name.eq_ignore_ascii_case("import")));
-    s
-}
-
-/// `new CSSStyleSheet(options)`.
-pub(crate) fn sheet_ctor(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
-    if c.new_target.is_none() {
-        return Err(cx.type_error(rt, "Failed to construct 'CSSStyleSheet': Please use the 'new' operator."));
-    }
+/// Guarda una hoja nueva de `new CSSStyleSheet()` y devuelve su id (con [`CONSTRUCTED`]).
+#[doc(hidden)] // interno de rsm-webapi
+pub fn add_constructed_sheet(cx: &Cx, rt: &mut Runtime, sheet: rsm_css::StyleSheet) -> Res<u64> {
     if cx.sh.sheets.borrow().len() >= MAX_CONSTRUCTED_SHEETS {
         crate::cx::Cx::collect(cx, rt);
         if cx.sh.sheets.borrow().len() >= MAX_CONSTRUCTED_SHEETS {
             return Err(dom_err(cx, rt, "QuotaExceededError", "Too many style sheets."));
         }
     }
-    let media = dict_get(cx, rt, c.arg(0), "media")?;
-    let media = if media.is_undefined() { String::new() } else { to_str(cx, rt, media)? };
-    let disabled = dict_bool(cx, rt, c.arg(0), "disabled", false)?;
     let n = cx.sh.next_sheet.get() + 1;
     cx.sh.next_sheet.set(n);
     let id = CONSTRUCTED | n;
-    let sheet = rsm_css::StyleSheet { media: rsm_css::MediaList::parse_str(&media), disabled, ..Default::default() };
     cx.sh.sheets.borrow_mut().insert(id, Rc::new(sheet));
-    let data = crate::cssom::SheetData { id, href: None, title: None, media };
-    let class = cx.c().get("CSSStyleSheet");
-    let v = cx.new_obj_for(rt, c, class, crate::obj::ObjData::Sheet(Box::new(data)))?;
-    Ok(v)
-}
-
-/// `replace()` y `replaceSync()`.
-pub(crate) fn sheet_replace(cx: &Cx, rt: &mut Runtime, c: &CallInfo, promise: bool) -> HostResult {
-    let id = crate::cssom::this_sheet(cx, rt, c)?;
-    if id & CONSTRUCTED == 0 {
-        let e = dom_err(cx, rt, "NotAllowedError", "Can't call replace on non-constructed CSSStyleSheets.");
-        if promise {
-            let p = rt.create_promise();
-            rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?;
-            return Ok(p);
-        }
-        return Err(e);
-    }
-    let text = arg_str(cx, rt, c, 0)?;
-    let new = parse_sheet(cx, &text);
-    modify_style_sheet(cx, id, &mut |s| {
-        s.rules = new.rules.clone();
-    });
-    if promise {
-        let p = rt.create_promise();
-        rt.fulfill_promise(p, c.this).map_err(|e| cx.jerr(e))?;
-        return Ok(p);
-    }
-    UNDEF
+    Ok(id)
 }
 
 /// Raiz (documento o raiz de sombra) del objeto `this` de `adoptedStyleSheets`.
@@ -619,7 +578,7 @@ fn set_adopted(cx: &Cx, rt: &mut Runtime, root: NodeId, list: Value) -> Res<()> 
     let items = crate::bind::list_from(cx, rt, list, MAX_ADOPTED)?;
     let mut ids = Vec::with_capacity(items.len());
     for v in items {
-        let Some(id) = crate::cssom::sheet_of(cx, rt, v) else {
+        let Some(id) = (crate::areas::areas().sheet_id)(cx, rt, v) else {
             return Err(cx.type_error(rt, "Failed to set the 'adoptedStyleSheets' property: Failed to convert value to 'CSSStyleSheet'."));
         };
         if id & CONSTRUCTED == 0 {

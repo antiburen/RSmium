@@ -21,6 +21,7 @@ CoordHub:: fn has_out(&self) -> bool
 CoordHub:: fn locks(&mut self, c: Client, key: &Key, op: LockOp) -> Result<(), String>
 CoordHub:: fn new() -> CoordHub
 CoordHub:: fn take_out(&mut self) -> Vec<Out>
+DocContext:: fn features(&self) -> u32
 DocContext:: fn may_become(&self, url: &Url) -> bool
 DocContext:: fn network_url(&self) -> Option<Url>
 Entry:: fn blocked(&mut self, why: impl Into<String>)
@@ -158,8 +159,10 @@ Processes:: fn console(&self, page: PageId) -> Vec<String>
 Processes:: fn content(&self, page: PageId) -> Option<&Arc<rsm_gfx::Image>>
 Processes:: fn create_page(&mut self, o: PageOptions) -> Result<PageId, String>
 Processes:: fn dialog_reply(&mut self, page: PageId, dialog: u32, accepted: bool, text: Option<String>)
+Processes:: fn dialog_waiting(&self, page: PageId, dialog: u32) -> bool
 Processes:: fn document_data(&mut self, page: PageId, doc: DocumentId, data: &[u8]) -> bool
 Processes:: fn document_end(&mut self, page: PageId, doc: DocumentId, error: Option<NetErrorCode>)
+Processes:: fn document_timing(&mut self, page: PageId, doc: DocumentId, body: &rsm_net::BodyTiming)
 Processes:: fn drawn(&self, page: PageId) -> bool
 Processes:: fn edit(&mut self, page: PageId, command: EditCommand, text: Option<String>)
 Processes:: fn exit_fullscreen(&mut self, top: PageId) -> bool
@@ -228,10 +231,12 @@ SharedUsage:: fn idb_of_site(&self, site: &str) -> u64
 SharedUsage:: fn replace_idb(&self, all: Vec<(OriginKey, u64)>)
 SharedUsage:: fn set_idb(&self, k: &OriginKey, bytes: u64)
 SiteKey:: fn fits(&self, url: &Url, content_type: &str) -> bool
+SiteKey:: fn for_document(url: &Url, headers: &rsm_net::Headers, incognito: bool) -> SiteKey
 SiteKey:: fn for_frame(url: &Url, top: &Site, incognito: bool) -> SiteKey
 SiteKey:: fn for_pdf(pdf: &Url, top: &Site, incognito: bool) -> SiteKey
 SiteKey:: fn for_url(url: &Url, incognito: bool) -> SiteKey
 SiteKey:: fn is_pdf(&self) -> bool
+SiteKey:: fn isolate(self, origin: &Origin, top: Option<&Origin>) -> SiteKey
 cache: const INCOGNITO_QUOTA: Quota
 cache: const MAX_DRAIN: usize
 cache: const MAX_HOST_OUT: usize
@@ -254,7 +259,6 @@ coord: struct Client
 coord: struct CoordHub
 coord: struct Key
 embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
-embed: fn frame_allows(feature: &str, allow: &str, legacy: bool, parent: &Origin, src: Option<&Url>, child: &Origin) -> bool
 embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 embed: fn object_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 frames::storage_access: const ACCESS_KIND: u32
@@ -330,7 +334,7 @@ host: PageEvent::BeforeUnload { page: PageId, ask: bool, frame: bool }
 host: PageEvent::Clipboard { page: PageId, text: String }
 host: PageEvent::ContextMenu { page: PageId, info: ContextMenuInfo }
 host: PageEvent::Cursor { page: PageId, cursor: Cursor }
-host: PageEvent::Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String }
+host: PageEvent::Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String, embedded: bool }
 host: PageEvent::Download { page: PageId, url: Url }
 host: PageEvent::Favicon { page: PageId, image: Arc<rsm_gfx::Image> }
 host: PageEvent::FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }
@@ -372,6 +376,7 @@ host: ProcessInfo.private_bytes: u64
 host: ProcessInfo.site: String
 host: ProcessInfo.working_set: u64
 host: SiteKey.incognito: bool
+host: SiteKey.isolated: bool
 host: SiteKey.site: String
 host: SiteKey.within: Option<String>
 host: enum GoneReason
@@ -394,6 +399,7 @@ host::fonts: FontShare.source: Arc<DirSource>
 host::fonts: const UI_FONT_BUDGET: usize
 host::fonts: struct FontServer
 host::fonts: struct FontShare
+host::isolation: use rsm_net::isolation::Isolation
 idb: fn host_of(origin: &str) -> &str
 idb: struct IdbHub
 impl CacheHub
@@ -432,6 +438,7 @@ mod coord
 mod embed
 mod host
 mod host::fonts
+mod host::isolation
 mod idb
 mod inbox
 mod netlog
@@ -439,7 +446,9 @@ mod timing
 netlog: struct Entry
 netlog: struct NetLog
 network::broker: DocContext.address_space: rsm_net::AddressSpace
+network::broker: DocContext.isolation: crate::host::isolation::Isolation
 network::broker: DocContext.origin: Origin
+network::broker: DocContext.policy: rsm_net::permissions_policy::Policy
 network::broker: DocContext.top_origin: Origin
 network::broker: DocContext.top_site: Site
 network::broker: DocContext.url: Url
@@ -508,4 +517,6 @@ playback::mixer: struct Meter
 playback::mixer: struct Mixer
 playback::mixer: type Listener = Arc<dyn Fn(Notice) + Send + Sync>
 timing: fn body_timing(b: &rsm_net::BodyTiming, withheld: bool) -> p::BodyTiming
+timing: fn navigation_timing(head: &rsm_net::ResponseHead) -> p::ResourceTiming
+timing: fn no_timing() -> p::ResourceTiming
 timing: fn resource_timing(t: &rsm_net::Timing, withheld: bool) -> p::ResourceTiming

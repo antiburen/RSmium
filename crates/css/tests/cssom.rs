@@ -178,8 +178,11 @@ fn rules_api() {
     assert_eq!(s.insert_rule("x! { }", 1), Err(CssError::Syntax));
     assert_eq!(s.insert_rule("g {} h {}", 1), Err(CssError::Syntax));
     // Nada puede ir antes de un `@import`, y un `@import` no puede ir tras otras reglas.
-    assert_eq!(s.insert_rule("z { top: 0 }", 0), Err(CssError::Syntax));
-    assert_eq!(s.insert_rule("@import 'b.css';", 3), Err(CssError::Syntax));
+    assert_eq!(s.insert_rule("z { top: 0 }", 0), Err(CssError::Hierarchy));
+    assert_eq!(s.insert_rule("@import 'b.css';", 3), Err(CssError::Hierarchy));
+    // `@namespace` va tras los `@import`, y solo si aun no hay otras reglas.
+    assert_eq!(s.insert_rule("@namespace x url(y);", 1), Err(CssError::State));
+    assert_eq!(s.insert_rule("@namespace x url(y);", 0), Err(CssError::Hierarchy));
     assert_eq!(s.insert_rule("@import 'b.css';", 1), Ok(1));
     assert_eq!(s.delete_rule(2), Ok(()));
     assert_eq!(s.delete_rule(99), Err(CssError::IndexSize));

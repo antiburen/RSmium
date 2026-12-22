@@ -190,6 +190,7 @@ use rsm_js_syntax::{lexer, parser, regexp};
 use rsm_js_compiler::{bytecode, compiler};
 
 mod api;
+mod buffers;
 mod builtins;
 mod eval;
 mod fast;
@@ -201,6 +202,7 @@ mod object;
 mod ops;
 mod perfil;
 mod runtime;
+mod stdlib;
 
 pub use api::{
     BudgetClock, CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HeapStats, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType,

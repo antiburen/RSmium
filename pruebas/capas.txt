@@ -19,7 +19,7 @@ crate rsm-media      0
 crate rsm-webaudio   0
 crate rsm-protocol   0
 crate rsm-webgl      0  dev:rsm-sys
-crate rsm-wasm       0
+crate rsm-shmem      0
 crate rsm-codecs     1  rsm-arch dev:rsm-sys dev:rsm-media
 crate rsm-xtask      0
 crate rsm-css-syntax 0
@@ -37,6 +37,7 @@ crate rsm-cache-wire 2  rsm-idb
 crate rsm-cache      3  rsm-sys rsm-url rsm-idb rsm-cache-wire
 crate rsm-profile    1  rsm-sys rsm-url rsm-protocol
 crate rsm-js-syntax  1  rsm-js-base
+crate rsm-wasm       1  rsm-shmem
 
 # Capa 2: cascada, pintura, compilador de JS y TLS.
 crate rsm-tls        2  rsm-crypto rsm-sys
@@ -49,7 +50,7 @@ crate rsm-js-compiler 2 rsm-js-base rsm-js-syntax
 # Capa 3: layout, maquina virtual de JS y contratos de la API web con el integrador.
 crate rsm-net        3  rsm-sys rsm-codec rsm-url rsm-tls dev:rsm-net
 crate rsm-layout     3  rsm-dom rsm-css rsm-text
-crate rsm-js         3  rsm-js-base rsm-js-syntax rsm-js-compiler dev:rsm-sys
+crate rsm-js         3  rsm-js-base rsm-js-syntax rsm-js-compiler rsm-shmem dev:rsm-sys
 crate rsm-webapi-host 3 rsm-url rsm-dom rsm-css rsm-webgl
 # Interprete de PDF del visor (entrada hostil, corre en el renderer). Por fases: rsm-codec y rsm-sys (CNG,
 # cifrado) en F1; rsm-image, rsm-text y rsm-gfx en F2 (docs/estado/pdf.md).
@@ -59,7 +60,7 @@ crate rsm-pdf        3  rsm-sys rsm-codec rsm-image rsm-text rsm-gfx
 crate rsm-canvas     4  rsm-gfx rsm-image rsm-text rsm-webapi-host
 crate rsm-anim       4  rsm-css rsm-dom rsm-webapi-host dev:rsm-html
 crate rsm-editing    4  rsm-css rsm-dom rsm-encoding rsm-url rsm-text rsm-layout rsm-strings dev:rsm-html
-crate rsm-webapi-core 4 rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-crypto rsm-webapi-host rsm-strings
+crate rsm-webapi-core 4 rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-crypto rsm-shmem rsm-webapi-host rsm-strings
 
 # Capa 5: areas de la API web que el nucleo llama por enganches.
 crate rsm-webapi-webgl 5 rsm-dom rsm-js rsm-webgl rsm-webapi-host rsm-webapi-core
@@ -68,6 +69,7 @@ crate rsm-webapi-idb 5  rsm-idb rsm-js rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-cache 5 rsm-idb rsm-cache-wire rsm-js rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-media 5 rsm-dom rsm-js rsm-media rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-crypto 5 rsm-crypto rsm-js rsm-webapi-core
+crate rsm-webapi-cssom 5 rsm-css rsm-dom rsm-js rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-wasm 5  rsm-wasm rsm-js rsm-webapi-core
 crate rsm-webapi-perf 5 rsm-js rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-coord 5 rsm-js rsm-webapi-host rsm-webapi-core
@@ -75,7 +77,7 @@ crate rsm-webapi-fonts 5 rsm-js rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-audio 5 rsm-js rsm-webaudio rsm-media rsm-codecs rsm-webapi-host rsm-webapi-core
 
 # Capa 6: fachada de la API web.
-crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host rsm-webapi-core rsm-webapi-webgl rsm-webapi-canvas rsm-webapi-idb rsm-webapi-cache rsm-webapi-media rsm-webapi-crypto rsm-webapi-wasm rsm-webapi-perf rsm-webapi-coord rsm-webapi-fonts rsm-webapi-audio dev:rsm-idb dev:rsm-cache dev:rsm-cache-wire dev:rsm-webgl dev:rsm-webgl-gpu dev:rsm-sys dev:rsm-strings
+crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host rsm-webapi-core rsm-webapi-webgl rsm-webapi-canvas rsm-webapi-idb rsm-webapi-cache rsm-webapi-media rsm-webapi-crypto rsm-webapi-cssom rsm-webapi-wasm rsm-webapi-perf rsm-webapi-coord rsm-webapi-fonts rsm-webapi-audio dev:rsm-idb dev:rsm-cache dev:rsm-cache-wire dev:rsm-webgl dev:rsm-webgl-gpu dev:rsm-sys dev:rsm-strings
 
 # Capa 7: motor de paginas (nunca net ni el protocolo: no conoce procesos ni red; ver `prohibido`). No depende
 # de sys directamente, pero lo alcanza por rsm-webapi-core -> rsm-crypto -> rsm-sys: pendiente de partir

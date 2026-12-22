@@ -82,8 +82,9 @@ impl BrowserWindow {
     }
 
     /// Quien ocupa la pantalla y como salir, unos segundos al entrar y al llevar el raton arriba.
-    pub(crate) fn paint_fullscreen_notice(&self, p: &mut Painter<Hit>, sh: &Shared, c: Rect) {
-        let Some(full) = self.page_fullscreen.as_ref().filter(|f| f.noticed(sh.clock.now())) else { return };
+    /// Devuelve la caja que ocupa.
+    pub(crate) fn paint_fullscreen_notice(&self, p: &mut Painter<Hit>, sh: &Shared, c: Rect) -> Option<Rect> {
+        let full = self.page_fullscreen.as_ref().filter(|f| f.noticed(sh.clock.now()))?;
         let room = (c.w - 48.0).clamp(0.0, 520.0);
         let fonts = p.fonts;
         let mut lines = origin::lines(&full.origin, s::fullscreen_by, |l| fonts.measure(l, 15.0, true) <= room);
@@ -103,6 +104,7 @@ impl BrowserWindow {
             y += step;
         }
         p.hit(r, Hit::Overlay);
+        Some(r)
     }
 }
 

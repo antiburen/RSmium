@@ -10,7 +10,8 @@
 //! quedarsela.
 
 use crate::host::{PageEvent, Processes, USER_ACTIVATION};
-use rsm_protocol::{DocumentId, PageId, ToRenderer, frame_features, limits};
+use rsm_net::permissions_policy::Feature;
+use rsm_protocol::{DocumentId, PageId, ToRenderer, limits};
 use std::collections::VecDeque;
 
 /// Pantalla completa de una pestana (solo cuenta en la pagina de nivel superior).
@@ -71,10 +72,11 @@ impl Processes {
     fn fullscreen_chain(&self, mut page: PageId) -> Option<VecDeque<(PageId, u32)>> {
         let mut chain = VecDeque::new();
         for _ in 0..=limits::MAX_FRAME_DEPTH {
-            let Some((_, f)) = self.frame_of(page) else { return Some(chain) };
-            if f.features & frame_features::FULLSCREEN == 0 {
+            let ctx = self.pages.get(&page)?.ctx.as_ref()?;
+            if !ctx.policy.enabled(Feature::Fullscreen) {
                 return None;
             }
+            let Some((_, f)) = self.frame_of(page) else { return Some(chain) };
             chain.push_front((f.parent, f.key));
             page = f.parent;
         }

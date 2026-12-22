@@ -23,6 +23,9 @@ pub struct PageState {
     pub referrer: String,
     pub ready_state: &'static str,
     pub hidden: bool,
+    /// Los sucesos de salida que se estan atendiendo (`beforeunload`, `pagehide`, `unload`):
+    /// mientras, como en Chrome, no se abre ningun dialogo.
+    pub leaving: Option<&'static str>,
     pub last_modified: String,
     pub content_type: String,
     pub charset: String,
@@ -37,6 +40,9 @@ pub struct PageState {
     /// El navegador abre los PDF: `navigator.pdfViewerEnabled` y la lista fija de plugins.
     pub pdf_viewer: bool,
     pub time_origin: f64,
+    pub navigation: crate::host::NavigationTiming,
+    /// `crossOriginIsolated` (lo decide el navegador).
+    pub cross_origin_isolated: bool,
     pub cookies_allowed: bool,
     pub window_name: String,
     pub console_group: u32,
@@ -74,6 +80,7 @@ impl PageState {
             referrer: String::new(),
             ready_state: "loading",
             hidden: false,
+            leaving: None,
             last_modified: String::new(),
             content_type: "text/html".into(),
             charset: "UTF-8".into(),
@@ -83,6 +90,8 @@ impl PageState {
             languages: vec!["en-US".into(), "en".into()],
             pdf_viewer: false,
             time_origin: 0.0,
+            navigation: Default::default(),
+            cross_origin_isolated: false,
             cookies_allowed: true,
             window_name: String::new(),
             console_group: 0,
@@ -136,7 +145,8 @@ pub(crate) fn policy_url(cx: &Cx) -> Url {
 }
 
 /// URL base del documento: el primer `<base href>` o la URL del documento.
-pub(crate) fn base_url(cx: &Cx) -> Url {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn base_url(cx: &Cx) -> Url {
     let version = cx.doc().version();
     if let Some((v, u)) = &cx.page.borrow().base_cache
         && *v == version

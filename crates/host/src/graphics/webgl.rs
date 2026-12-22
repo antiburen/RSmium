@@ -270,8 +270,13 @@ impl Processes {
         // orden, por el mismo canal, asi que con la imagen nueva) aunque la pagina no cambie.
         let snapshot = data == Request::Snapshot.encode();
         if !gpu.gl_send(gid, data, sink) {
-            self.gl.by_client.remove(&key);
-            self.gl.by_gid.remove(&gid);
+            // No cupo, o no hay proceso: contexto perdido para la pagina. La ruta se queda, para
+            // que su cierre o su `Reset` lleguen al proceso de GPU, que puede tenerlo abierto.
+            if ctx != VIDEO_PIXELS_CTX {
+                self.gl.lost.insert(key);
+            } else if let Some(c) = self.gl.by_gid.get_mut(&gid) {
+                c.video_pending = false;
+            }
             self.gl_reply(host, page, ctx, Reply::Lost.encode());
         } else if snapshot {
             out.push(PageEvent::GlFrame { page });

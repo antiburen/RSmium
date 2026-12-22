@@ -221,7 +221,7 @@ app::autofill: struct Suggest
 app::nav: AppMsg::DlDone { id: u64, result: Result<PathBuf, String>, partial: Option<u64> }
 app::nav: AppMsg::DlProgress { id: u64, received: u64, total: Option<u64> }
 app::nav: AppMsg::NavData { tab: u64, nav: u64, data: Vec<u8> }
-app::nav: AppMsg::NavDone { tab: u64, nav: u64 }
+app::nav: AppMsg::NavDone { tab: u64, nav: u64, timing: rsm_net::BodyTiming }
 app::nav: AppMsg::NavError { tab: u64, nav: u64, error: NetError }
 app::nav: AppMsg::NavHead { tab: u64, nav: u64, head: Box<ResponseHead> }
 app::nav: Decision::Cancel
@@ -271,12 +271,6 @@ app::tab: NavInFlight.decide: Option<mpsc::Sender<Decision>>, pub doc: Option<(P
 app::tab: NavInFlight.id: u64
 app::tab: NavInFlight.transition: Transition
 app::tab: NavInFlight.url: Url
-app::tab: PageDialog.edit: crate::ui::edit::TextEdit
-app::tab: PageDialog.id: u32
-app::tab: PageDialog.kind: DialogKind
-app::tab: PageDialog.message: String
-app::tab: PageDialog.origin: String
-app::tab: PageDialog.page: PageId
 app::tab: PermissionPrompt.kind: PermissionKind
 app::tab: PermissionPrompt.origin: Origin
 app::tab: PermissionPrompt.page: PageId
@@ -338,9 +332,9 @@ app::tab: struct Cached
 app::tab: struct DownloadPrompt
 app::tab: struct Entry
 app::tab: struct NavInFlight
-app::tab: struct PageDialog
 app::tab: struct PermissionPrompt
 app::tab: struct Tab
+app::tab: use crate::dialogs::PageDialog
 app::window: BrowserWindow.active: usize
 app::window: BrowserWindow.caption_hover: Option<HitArea>
 app::window: BrowserWindow.content_buttons: u8
@@ -399,6 +393,7 @@ app::window: Hit::BubbleClose
 app::window: Hit::Content
 app::window: Hit::DialogCancel
 app::window: Hit::DialogField
+app::window: Hit::DialogMute
 app::window: Hit::DialogOk
 app::window: Hit::Downloads
 app::window: Hit::DownloadsAllow
@@ -617,6 +612,13 @@ commands: fn tab_menu(i: usize, pinned: bool, muted: bool, count: usize, can_reo
 commands: struct MenuItem
 dates: fn civil(ts: i64) -> (i64, u32, u32, u32, u32)
 dates: fn local_civil(ts: i64) -> (i64, u32, u32, u32, u32)
+dialogs: PageDialog.edit: TextEdit
+dialogs: PageDialog.id: u32
+dialogs: PageDialog.kind: DialogKind
+dialogs: PageDialog.message: String
+dialogs: PageDialog.origin: String
+dialogs: PageDialog.page: PageId
+dialogs: struct PageDialog
 fn main_entry()
 identity: UaVariant::Chrome
 identity: UaVariant::Hybrid
@@ -636,6 +638,7 @@ impl Fonts
 impl Internal
 impl MenuItem
 impl Options
+impl PageDialog
 impl PageFullscreen
 impl PageUi
 impl Runner

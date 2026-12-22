@@ -150,11 +150,30 @@ struct Services {
     history_length: u32,
     /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento.
     notifications: Option<bool>,
-    /// En un marco, los bits de [`rsm_protocol::frame_features`] que le delegan.
-    frame_features: Option<u32>,
+    /// Bits de [`rsm_protocol::frame_features`] que su politica de permisos concede al documento.
+    features: u32,
     out: VecDeque<Out>,
-    /// Pagina y documento en cuyo nombre se abren los contextos WebGL.
+    /// Pagina y documento en cuyo nombre se abren los contextos WebGL y los dialogos.
     gl: (p::PageId, p::DocumentId),
+}
+
+/// Tiempos del protocolo (decimas de milisegundo) a los de la linea de tiempo (milisegundos).
+fn web_timing(t: &p::ResourceTiming) -> rsm_webapi::ResourceTiming {
+    rsm_webapi::ResourceTiming {
+        marks: t.marks.iter().map(|m| f64::from(*m) / 10.0).collect(),
+        next_hop_protocol: t.next_hop_protocol.clone(),
+        from_cache: t.from_cache,
+        timing_allow_passed: t.timing_allow_passed,
+    }
+}
+
+fn web_body_timing(b: &p::BodyTiming) -> rsm_webapi::BodyTiming {
+    rsm_webapi::BodyTiming {
+        response_end: f64::from(b.response_end) / 10.0,
+        transfer_size: b.transfer_size,
+        encoded_body_size: b.encoded_body_size,
+        decoded_body_size: b.decoded_body_size,
+    }
 }
 
 impl Services {
@@ -243,7 +262,15 @@ impl e::ThreadWebGl for ThreadGl {
 
 impl e::ScriptServices for Services {
     fn fullscreen_allowed(&mut self) -> bool {
-        self.frame_features.is_none_or(|f| f & p::frame_features::FULLSCREEN != 0)
+        self.features & p::frame_features::FULLSCREEN != 0
+    }
+    fn dialog(&mut self, kind: e::ScriptDialog<'_>, message: &str) -> Option<String> {
+        let (kind, default) = match kind {
+            e::ScriptDialog::Alert => (p::DialogKind::Alert, ""),
+            e::ScriptDialog::Confirm => (p::DialogKind::Confirm, ""),
+            e::ScriptDialog::Prompt(default) => (p::DialogKind::Prompt, default),
+        };
+        super::dialogs::ask(self.gl.0, self.gl.1, kind, message, default)
     }
     fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats> {
         super::formats::wait_decided()
@@ -571,11 +598,6 @@ impl e::Host for Bridge<'_> {
         };
         let cut = |s: &str, max: usize| s.chars().take(max).collect::<String>();
         self.0.console(level, &cut(message, 4096), &cut(source, 1024), line);
-    }
-    fn alert(&mut self, message: &str) {
-        // Sin respuesta que esperar: el script ya siguio.
-        let cut: String = message.chars().take(4096).collect();
-        self.0.dialog(p::DialogKind::Alert, &cut, "");
     }
     fn ws_open(&mut self, socket: u32, url: &str, protocols: &[String]) {
         self.0.ws_open(socket, url, protocols.to_vec());
@@ -1043,9 +1065,7 @@ impl PageEngine for Engine {
         let mut origin = rsm_url::Url::parse(&response.url).map(|u| u.origin()).ok();
         let mut cookies_blocked = false;
         let mut tab = host.page();
-        let mut features = None;
         if let Some(f) = self.frame.take().filter(|f| f.doc == doc) {
-            features = Some(f.features);
             cookies_blocked = f.cookies_blocked;
             tab = f.tab;
             // El origen de un marco lo fija el navegador: puede ser opaco o el de quien lo contiene.
@@ -1063,7 +1083,7 @@ impl PageEngine for Engine {
         let script = {
             let mut s = self.services.borrow_mut();
             s.gl = (host.page(), doc);
-            s.frame_features = features;
+            s.features = ctx.as_ref().map_or(0, |c| c.features);
             // Solo pruebas: sonda de aislamiento de los videos (ver `webgl::ENV_PROBE`). No se
             // compila en el binario normal.
             #[cfg(feature = "pruebas")]
@@ -1111,6 +1131,8 @@ impl PageEngine for Engine {
                         // Regla 9: el presupuesto de una tarea cuenta CPU del hilo, no reloj de pared.
                         budget_clock: Some(|| rsm_sys::process::current_thread_cpu_time().ok()),
                         time_origin_ms: c.time_origin_ms as f64,
+                        navigation: rsm_webapi::NavigationTiming { response: web_timing(&c.navigation), body: Default::default() },
+                        cross_origin_isolated: c.cross_origin_isolated,
                         time_zone: self.environment.time_zone.iter().map(|c| e::TimeChange { from_ms: c.0, offset_min: c.1 }).collect(),
                     })
                 }
@@ -1144,27 +1166,19 @@ impl PageEngine for Engine {
         // tambien por la pagina (una coincidencia solo pierde una observacion).
         let key = (self as *const Self as usize as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(id);
         if let Some(t) = timing {
-            let mark = |i: usize| t.marks.get(i).map_or(0.0, |m| f64::from(*m) / 10.0);
+            let t = web_timing(t);
+            let mark = |i: usize| t.marks.get(i).copied().unwrap_or(0.0);
             rsm_webapi::netinfo::observe_head(key, mark(8), mark(10), t.from_cache);
-            let marks = t.marks.iter().map(|m| f64::from(*m) / 10.0).collect();
-            let t = rsm_webapi::ResourceTiming {
-                marks,
-                next_hop_protocol: t.next_hop_protocol.clone(),
-                from_cache: t.from_cache,
-                timing_allow_passed: t.timing_allow_passed,
-            };
             self.page.resource_timing(id, t);
         }
         if let Some(b) = body {
             rsm_webapi::netinfo::observe_body(key, f64::from(b.response_end) / 10.0, b.transfer_size);
-            let b = rsm_webapi::BodyTiming {
-                response_end: f64::from(b.response_end) / 10.0,
-                transfer_size: b.transfer_size,
-                encoded_body_size: b.encoded_body_size,
-                decoded_body_size: b.decoded_body_size,
-            };
-            self.page.body_timing(id, b);
+            self.page.body_timing(id, web_body_timing(b));
         }
+    }
+    fn document_timing(&mut self, host: &mut dyn EngineHost, body: &p::BodyTiming) {
+        self.page.document_timing(web_body_timing(body));
+        self.after(host);
     }
     fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: e::WsNotice) {
         self.page.ws_notice(&mut Bridge(host), socket, notice);

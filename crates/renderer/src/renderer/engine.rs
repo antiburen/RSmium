@@ -10,8 +10,8 @@
 
 use rsm_engine::Commit;
 use rsm_protocol::{
-    CacheMode, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, Destination, DialogKind, Disposition, DocumentId, EditCommand, InputEvent,
-    LoadState, MediaCommand, MediaCors, MediaEvent, NetErrorCode, PageId, PermissionKind, PlayerId, Rect, RedirectMode, ReferrerPolicy, RequestId, RequestMode,
+    CacheMode, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, Destination, Disposition, DocumentId, EditCommand, InputEvent, LoadState,
+    MediaCommand, MediaCors, MediaEvent, NetErrorCode, PageId, PermissionKind, PlayerId, Rect, RedirectMode, ReferrerPolicy, RequestId, RequestMode,
     ResponseHead, StopFindAction, StorageOp, StorageResult,
 };
 use rsm_text::FontDb;
@@ -57,8 +57,14 @@ pub struct ScriptContext {
     pub referrer: String,
     pub history_length: u32,
     pub time_origin_ms: i64,
+    /// Tiempos de la peticion del documento.
+    pub navigation: rsm_protocol::ResourceTiming,
     /// Lo que el usuario ya decidio sobre las notificaciones de su origen.
     pub notifications: Option<bool>,
+    /// `crossOriginIsolated`, como lo decidio el navegador.
+    pub cross_origin_isolated: bool,
+    /// Bits de [`rsm_protocol::frame_features`] que su politica de permisos le concede.
+    pub features: u32,
 }
 
 /// Crea el motor de una pagina.
@@ -163,7 +169,6 @@ pub trait EngineHost {
     fn set_cursor(&mut self, cursor: Cursor);
     fn set_hover_link(&mut self, url: Option<&str>);
     fn navigate(&mut self, req: NavigationRequest);
-    fn dialog(&mut self, kind: DialogKind, message: &str, default_text: &str) -> u32;
     fn context_menu(&mut self, info: ContextMenuInfo);
     fn load_state(&mut self, state: LoadState, progress: f32);
     fn find_result(&mut self, find_id: u32, matches: u32, active: u32, final_update: bool);
@@ -264,8 +269,6 @@ pub struct FrameContext {
     pub name: String,
     pub cookies_blocked: bool,
     pub look: rsm_protocol::FrameLook,
-    /// Bits de [`rsm_protocol::frame_features`] que le delegan los marcos que lo contienen.
-    pub features: u32,
 }
 
 /// Motor de una pagina. Los metodos por defecto no hacen nada.
@@ -319,7 +322,6 @@ pub trait PageEngine {
     /// El elemento del marco `frame` entra o sale de pantalla completa porque su documento lo
     /// pide.
     fn frame_fullscreen(&mut self, host: &mut dyn EngineHost, frame: u32, on: bool) {}
-    fn dialog_reply(&mut self, host: &mut dyn EngineHost, dialog: u32, accepted: bool, text: Option<&str>) {}
     fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: Option<bool>) {}
     fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str) {}
     fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult) {}
@@ -352,6 +354,8 @@ pub trait PageEngine {
     fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {}
     /// Llega antes del `load_document` del documento `ctx.doc`.
     fn script_context(&mut self, host: &mut dyn EngineHost, ctx: ScriptContext) {}
+    /// Fin y tamanos del cuerpo del documento (antes de `document_end`).
+    fn document_timing(&mut self, host: &mut dyn EngineHost, body: &rsm_protocol::BodyTiming) {}
     fn set_environment(&mut self, host: &mut dyn EngineHost, env: Arc<Environment>) {}
     fn media_event(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: MediaEvent) {}
     /// Formatos de medios que el sistema decodifica de verdad.

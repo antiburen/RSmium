@@ -11,7 +11,8 @@ use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use std::rc::Rc;
 
 /// Nodo de `this`, o TypeError.
-pub(crate) fn this_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<NodeId> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn this_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<NodeId> {
     match cx.node_of(rt, call.this) {
         Some(n) if cx.doc().get(n).is_some() => Ok(n),
         _ => Err(cx.type_error(rt, "Illegal invocation")),

@@ -108,12 +108,19 @@ pub struct ClassBuilder {
     index_len: Option<IndexLen>,
     finalizer: Option<Box<dyn FnMut(u64)>>,
     movable: bool,
+    error_data: bool,
 }
 
 impl ClassBuilder {
     /// Clase nueva con el nombre que vera el script.
     pub fn new(name: &str) -> ClassBuilder {
         ClassBuilder { name: name.into(), ..ClassBuilder::default() }
+    }
+    /// Sus instancias son errores (tienen [[ErrorData]]), como `DOMException`: `Error.isError`
+    /// las reconoce.
+    pub fn error_data(mut self) -> Self {
+        self.error_data = true;
+        self
     }
     /// Clase de la que hereda el prototipo.
     pub fn parent(mut self, parent: ClassId) -> Self {
@@ -215,6 +222,7 @@ pub(crate) struct HostClass {
     /// Realm donde se registro ([`crate::runtime::DEAD_REALM`] si ese realm se solto).
     pub realm: u16,
     pub movable: bool,
+    pub error_data: bool,
     /// Generacion del hueco (ver [`ClassId`]).
     pub generation: u32,
 }
@@ -1004,19 +1012,25 @@ impl Runtime {
         let r = self.buffer_owning(bytes, proto).map(Value::obj);
         self.leave(r)
     }
-    /// Bytes de un ArrayBuffer, o de la ventana de un typed array o DataView.
-    pub fn buffer_bytes(&self, v: Value) -> Option<&[u8]> {
+    /// El buffer de `v` (un ArrayBuffer, SharedArrayBuffer o una vista) y la ventana de la vista.
+    fn source_of(&self, v: Value) -> Option<(ObjId, Option<std::ops::Range<usize>>)> {
         let o = v.as_obj()?;
-        let (buf, range) = match &self.heap.obj(o).kind {
-            Kind::Buffer(_) => (o, None),
+        match &self.heap.obj(o).kind {
+            Kind::Buffer(_) => Some((o, None)),
             Kind::Typed(t) | Kind::DataView(t) => {
                 let n = t.length? * t.kind.size();
-                (t.buffer, Some(t.offset..t.offset + n))
+                Some((t.buffer, Some(t.offset..t.offset + n)))
             }
-            _ => return None,
-        };
+            _ => None,
+        }
+    }
+    /// Bytes de un ArrayBuffer, o de la ventana de un typed array o DataView. Un `BufferSource` sin
+    /// `[AllowShared]`: de un SharedArrayBuffer (o una vista sobre uno) no da nada.
+    pub fn buffer_bytes(&self, v: Value) -> Option<&[u8]> {
+        let (buf, range) = self.source_of(v)?;
+        // Un `SharedArrayBuffer` no se presta: sus bytes cambian desde otros hilos.
         match &self.heap.obj(buf).kind {
-            Kind::Buffer(d) if !d.detached => match range {
+            Kind::Buffer(d) if !d.detached && d.shared.is_none() => match range {
                 Some(r) => d.data.get(r),
                 None => Some(&d.data),
             },
@@ -1046,17 +1060,9 @@ impl Runtime {
     }
     /// Como [`Runtime::buffer_bytes`], para escribir.
     pub fn buffer_bytes_mut(&mut self, v: Value) -> Option<&mut [u8]> {
-        let o = v.as_obj()?;
-        let (buf, range) = match &self.heap.obj(o).kind {
-            Kind::Buffer(_) => (o, None),
-            Kind::Typed(t) | Kind::DataView(t) => {
-                let n = t.length? * t.kind.size();
-                (t.buffer, Some(t.offset..t.offset + n))
-            }
-            _ => return None,
-        };
+        let (buf, range) = self.source_of(v)?;
         match &mut self.heap.obj_mut(buf).kind {
-            Kind::Buffer(d) if !d.detached => match range {
+            Kind::Buffer(d) if !d.detached && d.shared.is_none() => match range {
                 Some(r) => d.data.get_mut(r),
                 None => Some(&mut d.data),
             },
@@ -1067,12 +1073,88 @@ impl Runtime {
     /// WebAssembly no se separa asi (`None`): solo al crecer, con [`Runtime::wasm_buffer_detach`].
     pub fn detach_array_buffer(&mut self, v: Value) -> Option<Vec<u8>> {
         match &mut self.heap.obj_mut(v.as_obj()?).kind {
-            Kind::Buffer(d) if !d.detached && !d.wasm => {
+            Kind::Buffer(d) if !d.detached && !d.wasm && d.shared.is_none() => {
                 d.detached = true;
                 Some(std::mem::take(&mut d.data))
             }
             _ => None,
         }
+    }
+
+    // ---- SharedArrayBuffer ----
+
+    /// Si `v` es un SharedArrayBuffer o una vista sobre uno: lo que un `BufferSource` sin
+    /// `[AllowShared]` rechaza con `TypeError`.
+    pub fn is_shared_source(&self, v: Value) -> bool {
+        self.source_of(v).is_some_and(|(b, _)| self.shared_of(b).is_some())
+    }
+    /// Bytes de un `BufferSource` con `[AllowShared]`: los de un ArrayBuffer sin copiar; los de un
+    /// SharedArrayBuffer, copiados (otros hilos los cambian mientras se usan).
+    pub fn allow_shared_bytes(&self, v: Value) -> Option<std::borrow::Cow<'_, [u8]>> {
+        let (buf, range) = self.source_of(v)?;
+        let Kind::Buffer(d) = &self.heap.obj(buf).kind else { return None };
+        if d.shared.is_none() {
+            return self.buffer_bytes(v).map(Into::into);
+        }
+        let r = range.unwrap_or(0..d.len());
+        let mut out = vec![0; r.len()];
+        d.read(r.start, &mut out).then(|| out.into())
+    }
+    /// Bytes que abarca un `BufferSource` con `[AllowShared]`, sin leerlos.
+    pub fn allow_shared_len(&self, v: Value) -> Option<usize> {
+        let (buf, range) = self.source_of(v)?;
+        match &self.heap.obj(buf).kind {
+            Kind::Buffer(d) if !d.detached => Some(range.map_or(d.len(), |r| r.len())),
+            _ => None,
+        }
+    }
+    /// Escribe `src` desde `at` dentro de un `BufferSource` con `[AllowShared]`; `false` (sin escribir
+    /// nada) si no cabe o no lo es.
+    pub fn allow_shared_write(&mut self, v: Value, at: usize, src: &[u8]) -> bool {
+        let Some(len) = self.allow_shared_len(v) else { return false };
+        if at.checked_add(src.len()).is_none_or(|e| e > len) {
+            return false;
+        }
+        let Some((buf, range)) = self.source_of(v) else { return false };
+        match &mut self.heap.obj_mut(buf).kind {
+            Kind::Buffer(d) => d.write(range.map_or(0, |r| r.start) + at, src),
+            _ => false,
+        }
+    }
+
+    /// Publica el global `SharedArrayBuffer` (solo en contextos aislados de origen cruzado, como
+    /// Chrome; sin el, el constructor existe igual para los buffers de memorias compartidas).
+    pub fn expose_shared_array_buffer(&mut self) {
+        let c = Value::obj(self.proto(P::SharedArrayBufferCtor));
+        let k = self.key("SharedArrayBuffer");
+        let g = self.global;
+        self.def(g, k, c, A_WC);
+    }
+    /// Si este hilo puede bloquearse en `Atomics.wait` (no el principal de una pagina).
+    pub fn set_can_block(&mut self, can: bool) {
+        self.can_block = can;
+    }
+    /// Si este hilo puede bloquearse (lo que fijo [`Runtime::set_can_block`]; por defecto, si).
+    pub fn can_block(&self) -> bool {
+        self.can_block
+    }
+    /// Presupuesto (de todo el proceso) al que se cobran los `SharedArrayBuffer` que crea JS.
+    pub fn set_shared_budget(&mut self, b: std::sync::Arc<dyn rsm_shmem::Budget>) {
+        self.shared_budget = Some(b);
+    }
+    /// SharedArrayBuffer sobre `m` (la misma memoria, no una copia): de otro hilo o de una memoria
+    /// compartida de WebAssembly (`wasm`).
+    pub fn shared_array_buffer(&mut self, m: std::sync::Arc<rsm_shmem::SharedMemory>, wasm: bool) -> Value {
+        // El que llega en un mensaje mantiene viva su memoria hasta que se recoja: tambien cuenta.
+        if !wasm {
+            self.press_gc(m.len());
+        }
+        let proto = Value::obj(self.proto(P::SharedArrayBuffer));
+        Value::obj(self.new_shared_obj(m, wasm, proto))
+    }
+    /// La memoria de un SharedArrayBuffer.
+    pub fn shared_memory_of(&self, v: Value) -> Option<std::sync::Arc<rsm_shmem::SharedMemory>> {
+        self.shared_of(v.as_obj()?).cloned()
     }
 
     // ---- memoria de WebAssembly ----
@@ -1086,7 +1168,7 @@ impl Runtime {
     pub fn wasm_memory_buffer(&mut self, data: Vec<u8>) -> Result<Value, JsError> {
         self.enter();
         let proto = Value::obj(self.proto(P::ArrayBuffer));
-        let o = self.new_obj_proto(proto, Kind::Buffer(Box::new(crate::heap::BufData { data, detached: false, wasm: true, lent: false, lent_len: 0 })));
+        let o = self.new_obj_proto(proto, Kind::Buffer(Box::new(crate::heap::BufData::plain(data, true))));
         self.leave(Ok(Value::obj(o)))
     }
 
@@ -1195,7 +1277,7 @@ impl Runtime {
 
     fn new_wasm_buffer_object(&mut self, data: Vec<u8>) -> Value {
         let proto = Value::obj(self.proto(P::ArrayBuffer));
-        let o = self.new_obj_proto(proto, Kind::Buffer(Box::new(crate::heap::BufData { data, detached: false, wasm: true, lent: false, lent_len: 0 })));
+        let o = self.new_obj_proto(proto, Kind::Buffer(Box::new(crate::heap::BufData::plain(data, true))));
         Value::obj(o)
     }
 
@@ -1403,6 +1485,7 @@ impl Runtime {
             finalizer: b.finalizer,
             realm: self.heap.realm,
             movable: b.movable,
+            error_data: b.error_data,
             generation,
         };
         match self.classes.get_mut(idx as usize) {

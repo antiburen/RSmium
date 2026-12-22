@@ -24,6 +24,27 @@ pub fn resource_timing(t: &rsm_net::Timing, withheld: bool) -> p::ResourceTiming
     }
 }
 
+/// Tiempos de la peticion de un documento (Navigation Timing). Las redirecciones solo se ven si
+/// todas fueron del mismo origen que el documento.
+pub fn navigation_timing(head: &rsm_net::ResponseHead) -> p::ResourceTiming {
+    document_timing(&head.timing, &head.url_list, &head.url)
+}
+
+fn document_timing(timing: &rsm_net::Timing, url_list: &[rsm_url::Url], url: &rsm_url::Url) -> p::ResourceTiming {
+    // El documento recibe sus tiempos aunque venga de otro origen (HTML): `Timing-Allow-Origin`
+    // solo decide lo que ve quien lo pidio.
+    let mut t = resource_timing(&rsm_net::Timing { timing_allow_passed: true, ..timing.clone() }, false);
+    if url_list.iter().any(|u| u.origin() != url.origin()) {
+        t.marks[..2].fill(0);
+    }
+    t
+}
+
+/// Tiempos de un documento que no vino de la red.
+pub fn no_timing() -> p::ResourceTiming {
+    resource_timing(&rsm_net::Timing::default(), false)
+}
+
 /// Fin y tamanos del cuerpo. `withheld`: el cuerpo no llego al renderer (bloqueado por ORB o
 /// por tipo): como un error de red, sin tamanos.
 pub fn body_timing(b: &rsm_net::BodyTiming, withheld: bool) -> p::BodyTiming {
@@ -79,5 +100,17 @@ mod tests {
         assert_eq!(body_timing(&b, false).response_end, 123);
         let w = body_timing(&b, true);
         assert_eq!((w.transfer_size, w.encoded_body_size, w.decoded_body_size), (0, 0, 0));
+    }
+
+    /// En la entrada de navegacion las redirecciones solo se ven si todas son del mismo origen.
+    #[test]
+    fn navigation_redirects_are_hidden_across_origins() {
+        let url = rsm_url::Url::parse("https://a.example/fin").unwrap();
+        let t = rsm_net::Timing { redirect_start: 100, redirect_end: 900, fetch_start: 900, timing_allow_passed: true, ..Default::default() };
+        let marks = |from: &str| document_timing(&t, &[rsm_url::Url::parse(from).unwrap(), url.clone()], &url).marks[..3].to_vec();
+        assert_eq!(marks("https://a.example/inicio"), [1, 9, 9]);
+        assert_eq!(marks("https://b.example/inicio"), [0, 0, 9]);
+        let t = rsm_net::Timing { timing_allow_passed: false, ..t };
+        assert_eq!(document_timing(&t, std::slice::from_ref(&url), &url).marks[2], 9);
     }
 }

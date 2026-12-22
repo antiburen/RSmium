@@ -30,6 +30,7 @@ No soportado o pendiente:
 - Los datos de un origen se cargan enteros en memoria del navegador mientras alguna página los usa (se sueltan al cerrarse).
 - No hay punto de control de microtareas tras cada oyente, sino tras cada evento: una promesa resuelta en un oyente se ve
   después de todos los oyentes de ese evento (la transacción sigue activa).
-- Un `Proxy` de un array se acepta como clave; `SharedArrayBuffer` y `Float16Array` no existen.
+- Un `Proxy` de un array se acepta como clave; `Float16Array` no existe (un `SharedArrayBuffer` da `DataCloneError`,
+  como en Chrome).
 - El documento inicial en blanco de un marco lanza `SecurityError` al usar IndexedDB.
 - Sin eventos de cuota del sistema ni `navigator.storage`; sin Storage Buckets.

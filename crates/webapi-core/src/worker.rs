@@ -14,6 +14,8 @@
 //!   reconstruyen en el otro hilo. Los `ArrayBuffer` transferidos se mueven sin copiarse.
 //! - `terminate()` marca el cierre e interrumpe el runtime desde fuera: corta tambien un bucle
 //!   infinito o una espera de `importScripts`.
+//! - Sin tope de tiempo por tarea (como Chrome): un worker puede calcular minutos sin bloquear la
+//!   pagina.
 //! - Limites por pagina: [`MAX_WORKERS`] vivos, [`WORKER_HEAP_BYTES`] de heap cada uno y
 //!   [`WORKERS_TOTAL_HEAP_BYTES`] entre todos; colas de mensajes acotadas en bytes.
 //!
@@ -47,8 +49,6 @@ pub const WORKERS_TOTAL_HEAP_BYTES: usize = MAX_WORKERS * WORKER_HEAP_BYTES;
 const MIN_WORKER_HEAP: usize = 16 << 20;
 /// Pila del hilo de cada worker.
 pub const WORKER_STACK_BYTES: usize = 4 << 20;
-/// Tiempo maximo de una tarea de un worker (un worker puede calcular mucho, pero no colgarse).
-pub const WORKER_TASK_TIME: Duration = Duration::from_secs(60);
 /// Bytes maximos de un mensaje.
 pub const MAX_MESSAGE_BYTES: usize = 128 << 20;
 /// Bytes de mensajes en cola en cada sentido: el worker espera; la ventana descarta y avisa.
@@ -105,6 +105,64 @@ pub enum HostItem {
         placeholder: Option<Arc<crate::canvas::Placeholder>>,
     },
     CryptoKey(Arc<rsm_crypto::Key>),
+    /// `SharedArrayBuffer`: la misma memoria, que solo viaja dentro del grupo de agentes (la ventana
+    /// y sus workers dedicados, en este proceso); fuera de el, `DataCloneError`.
+    SharedBuffer(Arc<rsm_shmem::SharedMemory>),
+    /// `WebAssembly.Module` o `WebAssembly.Memory` compartida (el area de WebAssembly lo entiende).
+    Wasm(WasmShared),
+}
+
+/// Objeto de WebAssembly que viaja en un mensaje dentro del grupo de agentes.
+#[doc(hidden)] // interno de rsm-webapi
+pub struct WasmShared {
+    /// Solo puede llegar a un realm con `crossOriginIsolated`: una `Memory` compartida o un `Module`
+    /// que usa memoria compartida. Un `Module` sin ella va a cualquier realm del grupo.
+    pub isolated_only: bool,
+    pub object: Arc<dyn std::any::Any + Send + Sync>,
+}
+
+/// Enganches del area de WebAssembly para el clonado estructurado: sacar un objeto suyo (`Ok(None)`
+/// si `v` no lo es; error si no se puede clonar) y reconstruirlo en este realm. Los pone el area al
+/// registrarse, una sola vez; despues no cambian.
+#[derive(Clone, Copy)]
+#[doc(hidden)] // interno de rsm-webapi
+pub struct WasmClone {
+    pub export: fn(&Cx, &mut Runtime, Value) -> Res<Option<WasmShared>>,
+    pub import: fn(&Cx, &mut Runtime, WasmShared) -> Res<Value>,
+}
+
+static WASM_CLONE: std::sync::OnceLock<WasmClone> = std::sync::OnceLock::new();
+
+/// Pone los enganches de WebAssembly (la primera vez; las siguientes no cambian nada).
+#[doc(hidden)] // interno de rsm-webapi
+pub fn set_wasm_clone(h: WasmClone) {
+    let _ = WASM_CLONE.set(h);
+}
+
+/// Saca un `WebAssembly.Module` o `Memory` compartida; `None` si `v` no es ninguno.
+pub(crate) fn wasm_export(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<WasmShared>> {
+    match WASM_CLONE.get() {
+        Some(h) => (h.export)(cx, rt, v),
+        None => Ok(None),
+    }
+}
+
+/// Lo reconstruye en este realm; `DataCloneError` si necesita aislamiento y este realm no lo tiene.
+pub(crate) fn wasm_import(cx: &Cx, rt: &mut Runtime, w: WasmShared) -> Res<Value> {
+    let refused = w.isolated_only && !cx.page.borrow().cross_origin_isolated;
+    match WASM_CLONE.get() {
+        Some(h) if !refused => (h.import)(cx, rt, w),
+        _ => Err(dom_err(cx, rt, "DataCloneError", "The WebAssembly object could not be deserialized here.")),
+    }
+}
+
+/// `SharedArrayBuffer` sobre una memoria que llega en un mensaje: solo en un realm aislado (el grupo
+/// de agentes de quien la envio).
+pub(crate) fn shared_buffer_import(cx: &Cx, rt: &mut Runtime, m: Arc<rsm_shmem::SharedMemory>) -> Res<Value> {
+    if !cx.page.borrow().cross_origin_isolated {
+        return Err(dom_err(cx, rt, "DataCloneError", "#<SharedArrayBuffer> could not be deserialized here."));
+    }
+    Ok(rt.shared_array_buffer(m, false))
 }
 
 impl Item {
@@ -151,7 +209,9 @@ function ser(v, transfer) {
     const list = apply(from, ArrayC, [transfer]);
     for (let i = 0; i < list.length; i++) {
       const t = list[i];
-      const k = t !== null && typeof t === 'object' ? (tag(t) === '[object ArrayBuffer]' ? 0 : kindOf(t)) : -1;
+      const tt = t !== null && typeof t === 'object' ? tag(t) : '';
+      if (tt === '[object SharedArrayBuffer]') throw fail('SharedArrayBuffer at index ' + i + ' is not transferable.');
+      const k = tt === '' ? -1 : tt === '[object ArrayBuffer]' ? 0 : kindOf(t);
       if (k !== 0 && k !== 2 && k !== 4 && k !== 5) throw fail('Value at index ' + i + ' does not have a transferable type.');
       if (apply(mapHas, tset, [t])) throw fail('Value at index ' + i + ' is a duplicate of an earlier value.');
       apply(mapSet, tset, [t, true]);
@@ -187,6 +247,9 @@ function ser(v, transfer) {
       case '[object Date]': push(out, 12); push(out, apply(dateValue, x, [])); return;
       case '[object RegExp]': push(out, 13); push(out, apply(reSource, x, [])); push(out, apply(reFlags, x, [])); return;
       case '[object ArrayBuffer]': push(out, apply(mapHas, tset, [x]) ? 25 : 14); push(out, x); return;
+      // La misma memoria (dentro del grupo de agentes) y los objetos de WebAssembly que se pueden enviar.
+      case '[object SharedArrayBuffer]': push(out, 27); push(out, x); return;
+      case '[object WebAssembly.Module]': case '[object WebAssembly.Memory]': push(out, 28); push(out, x); return;
       case '[object DataView]': push(out, 16); go(apply(dvBuf, x, []), depth + 1); push(out, apply(dvOff, x, [])); push(out, apply(dvLen, x, [])); return;
       case '[object Map]': {
         const e = []; apply(mapForEach, x, [(val, key) => { push(e, key); push(e, val); }]);
@@ -245,7 +308,7 @@ function deser(a) {
       case 11: return reg(O(BigIntC(rd())));
       case 12: return reg(new DateC(rd()));
       case 13: { const s = rd(), f = rd(); return reg(new RegExpC(s, f)); }
-      case 14: case 22: case 25: case 26: return reg(rd());
+      case 14: case 22: case 25: case 26: case 27: case 28: return reg(rd());
       case 15: { const slot = objs.length; push(objs, null); const name = rd(); const b = go(depth + 1); const off = rd(), len = rd(); const C = ctors[name]; if (!C) throw fail('Malformed message.'); const o = new C(b, off, len); objs[slot] = o; return o; }
       case 16: { const slot = objs.length; push(objs, null); const b = go(depth + 1); const off = rd(), len = rd(); const o = new DV(b, off, len); objs[slot] = o; return o; }
       case 17: { const m = reg(new MapC()); const c = rd(); for (let j = 0; j < c; j++) { const k = go(depth + 1); const v = go(depth + 1); apply(mapSet, m, [k, v]); } return m; }
@@ -331,6 +394,14 @@ pub fn serialize(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> Res<Ve
                         Item::Bytes(Vec::new())
                     }
                     22 | 26 => Item::Host(host_item(cx, rt, x, tag == 26)?),
+                    27 => match rt.shared_memory_of(x) {
+                        Some(m) => Item::Host(HostItem::SharedBuffer(m)),
+                        None => return Err(dom_err(cx, rt, "DataCloneError", "The object could not be cloned.")),
+                    },
+                    28 => match wasm_export(cx, rt, x)? {
+                        Some(w) => Item::Host(HostItem::Wasm(w)),
+                        None => return Err(dom_err(cx, rt, "DataCloneError", "The object could not be cloned.")),
+                    },
                     _ => return Err(dom_err(cx, rt, "DataCloneError", "The object could not be cloned.")),
                 }
             }
@@ -483,6 +554,8 @@ pub fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Va
                 Item::Host(HostItem::ImageData { width, height, rgba }) => crate::canvas::image_data_from(cx, rt, width, height, &rgba)?,
                 Item::Host(HostItem::Bitmap { image, clean }) => crate::canvas::bitmap_from(cx, rt, image, clean)?,
                 Item::Host(HostItem::CryptoKey(k)) => (crate::areas::areas().crypto_wrap_key)(cx, rt, k)?,
+                Item::Host(HostItem::SharedBuffer(m)) => shared_buffer_import(cx, rt, m)?,
+                Item::Host(HostItem::Wasm(w)) => wasm_import(cx, rt, w)?,
                 Item::Host(HostItem::Offscreen { backend, width, height, clean, placeholder }) => {
                     crate::canvas::adopt_offscreen(cx, rt, backend, width, height, clean, placeholder)?
                 }
@@ -974,6 +1047,8 @@ pub struct Init {
     pub credentials: String,
     pub languages: Vec<String>,
     pub time_origin: f64,
+    /// El de quien lo crea (un worker dedicado esta en su mismo grupo).
+    pub cross_origin_isolated: bool,
     pub time_zone: Vec<(i64, i32)>,
     /// Origen de la pagina, si no es el de su URL (marcos aislados).
     pub origin: Option<String>,
@@ -990,8 +1065,8 @@ pub struct Init {
     pub services: Arc<dyn ThreadServices>,
     pub canvas_budget: Arc<AtomicUsize>,
     pub canvas_noise: bool,
-    /// El reloj del presupuesto de tiempo de quien lo crea (el de CPU del hilo, con el renderer):
-    /// el hilo del worker mide con el mismo, no con el de pared.
+    /// El reloj del presupuesto de tiempo de quien lo crea (el de CPU del hilo, con el renderer).
+    /// Un worker dedicado no tiene presupuesto por tarea; si algo se lo pone, mide con este reloj.
     pub budget_clock: Option<rsm_js::BudgetClock>,
 }
 
@@ -1089,6 +1164,8 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         credentials,
         languages: page.languages.clone(),
         time_origin: page.time_origin,
+        // Un worker `data:` (origen opaco) nunca esta aislado (HTML, "run a worker").
+        cross_origin_isolated: page.cross_origin_isolated && url.scheme() != "data",
         time_zone: cx.wk.time_zone.borrow().clone(),
         origin: page.frame.origin.as_ref().map(|o| o.serialize()),
         csp: page.scripts.policies.clone(),
@@ -1896,7 +1973,8 @@ fn import_scripts(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
                 None => return Err(net_err(cx, rt)),
             }
         } else {
-            match fetch_sync(&c, u.as_str(), Destination::Script, ("no-cors", "same-origin"), true, crate::csp::script_lists(cx, "")) {
+            // Con cookies tambien de otro origen, como Chrome (la norma deja el modo por defecto).
+            match fetch_sync(&c, u.as_str(), Destination::Script, ("no-cors", "include"), true, crate::csp::script_lists(cx, "")) {
                 Ok(s) => s,
                 Err(Some(_)) => return Err(net_err(cx, rt)),
                 Err(None) => {
@@ -1941,6 +2019,8 @@ fn scope_post(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 /// Nombres del global que existen en un worker (los anadidos por este crate; los del
 /// lenguaje se quedan todos).
 const WORKER_GLOBALS: &[&str] = &[
+    // Del lenguaje, pero solo con `crossOriginIsolated` (se publica despues de `before`).
+    "SharedArrayBuffer",
     "EventTarget",
     "Event",
     "CustomEvent",
@@ -2035,7 +2115,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("crypto", crate::window_api::win_obj("Crypto", "crypto"))
         .getter("console", crate::window_api::win_obj("Console", "console"))
         .getter("isSecureContext", |cx, _, _| boolean(crate::page::secure_context(cx)))
-        .getter("crossOriginIsolated", |_, _, _| boolean(false))
+        .getter("crossOriginIsolated", |cx, _, _| boolean(cx.page.borrow().cross_origin_isolated))
         .getter("origin", |cx, rt, _| {
             let o = cx.page.borrow().origin().serialize();
             sv(rt, &o)

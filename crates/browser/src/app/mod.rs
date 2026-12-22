@@ -531,6 +531,7 @@ impl App {
             Event::Wake => self.pump(el),
             Event::Timer(_) => self.tick(el),
         }
+        self.settle_dialogs();
         if self.exiting {
             el.exit();
         }
@@ -1171,6 +1172,8 @@ impl App {
         let title = if matches!(kind, ErrorKind::Crashed(_)) { crate::strings::CRASH_TITLE.to_string() } else { String::new() };
         tab.commit_entry(Entry { url, title, favicon: None, post: false, doc: None }, tr, false);
         tab.view = View::Error(kind);
+        // El enlace bajo el raton era de la pagina que se va.
+        tab.hover_url = None;
         tab.drop_permissions();
         tab.security = if dangerous { Security::Dangerous } else { Security::None };
         tab.loading = false;
@@ -1259,12 +1262,13 @@ impl App {
                     self.cancel_nav(w, t);
                 }
             }
-            AppMsg::NavDone { tab, nav } => {
+            AppMsg::NavDone { tab, nav, timing } => {
                 if let Some((w, t)) = self.find_tab(tab) {
                     let tb = &mut self.windows[w].tabs[t];
                     if tb.nav.as_ref().is_some_and(|n| n.id == nav) {
                         let n = tb.nav.take();
                         if let Some((page, doc)) = n.and_then(|n| n.doc) {
+                            self.s.procs.document_timing(page, doc, &timing);
                             self.s.procs.document_end(page, doc, None);
                         } else {
                             tb.loading = false;
@@ -1396,11 +1400,11 @@ impl App {
         if park {
             self.park_current(w, t);
         }
-        // Renderer del sitio de la URL final; un PDF, en el del visor.
+        // Renderer del sitio de la URL final; un PDF, en el del visor (sin scripts: nunca aislado).
         let key = if crate::host::broker::is_pdf_mime(head.headers.get("content-type").unwrap_or("")) {
             SiteKey::for_pdf(&head.url, &rsm_url::Site::from_url(&head.url), incog)
         } else {
-            SiteKey::for_url(&head.url, incog)
+            SiteKey::for_document(&head.url, &head.headers, incog)
         };
         let host = head.url.host_str().unwrap_or("").to_string();
         let zoom = self.s.profile.settings.zoom_for(&host);
@@ -1804,6 +1808,8 @@ impl App {
             // vuelta) se contesta, para que no espere para siempre.
             if let PageEvent::Permission { request, .. } = e {
                 self.s.procs.permission_reply(page, request, false);
+            } else if let PageEvent::Dialog { dialog, .. } = e {
+                self.s.procs.dialog_reply(page, dialog, false, None);
             }
             if let PageEvent::FullscreenRequest { .. } = e {
                 self.s.procs.fullscreen_reply(page, false);
@@ -1956,18 +1962,8 @@ impl App {
                 self.windows[w].tabs[t].opener_popup_blocked = Some(url);
                 self.windows[w].damage_strip();
             }
-            // Con el dialogo de salida delante, los de la pagina se descartan.
-            PageEvent::Dialog { dialog, .. } if self.windows[w].tabs[t].dialog.as_ref().is_some_and(|d| d.kind == rsm_protocol::DialogKind::BeforeUnload) => {
-                self.s.procs.dialog_reply(page, dialog, false, None)
-            }
-            PageEvent::Dialog { dialog, kind, message, default_text, origin, .. } => {
-                self.windows[w].tabs[t].dialog =
-                    Some(tab::PageDialog { page, id: dialog, kind, message, origin, edit: crate::ui::edit::TextEdit::new(&default_text) });
-                if active {
-                    self.windows[w].blur_omnibox();
-                    self.windows[w].focus = Focus::Dialog;
-                }
-                self.windows[w].redraw();
+            PageEvent::Dialog { dialog, kind, message, default_text, origin, embedded, .. } => {
+                self.page_dialog(w, t, page, dialog, kind, &message, &default_text, (origin, embedded))
             }
             PageEvent::ContextMenu { info, .. } => {
                 if !active {
@@ -2346,14 +2342,7 @@ impl App {
                 self.windows[w].tab_mut().dialog = None;
                 self.leave_reply(el, w, active, accepted);
             }
-            Cmd::DialogReply { accepted, text } => {
-                if let Some(d) = self.windows[w].tab_mut().dialog.take() {
-                    let text = (d.kind == rsm_protocol::DialogKind::Prompt && accepted).then_some(text).flatten();
-                    self.s.procs.dialog_reply(d.page, d.id, accepted, text);
-                }
-                self.windows[w].focus = Focus::Content;
-                self.windows[w].redraw();
-            }
+            Cmd::DialogReply { accepted, text } => self.dialog_answered(w, accepted, text),
             // Sin otra pregunta de permiso en pantalla, la respuesta es para la de descargas.
             Cmd::PermissionReply(g) if self.windows[w].tab().permission.is_none() && self.windows[w].tab().download_prompt.is_some() => {
                 self.download_prompt_reply(w, g)
