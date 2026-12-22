@@ -262,7 +262,7 @@ fn child_nodes(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     if v.is_object() {
         return Ok(v);
     }
-    let l = crate::collections::live_list(cx, rt, n, NodeListData::Children(n))?;
+    let l = crate::collections::live_list(cx, rt, n, crate::collections::CollKind::ChildNodes)?;
     cx.slot_set(rt, call.this, "childNodes", l)?;
     Ok(l)
 }

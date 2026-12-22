@@ -92,11 +92,6 @@ impl ObjData {
 #[doc(hidden)] // interno de rsm-webapi
 pub enum NodeListData {
     Static(Rc<[NodeId]>),
-    Children(NodeId),
-    /// `getElementsByName`: raiz y nombre.
-    ByName(NodeId, Rc<str>),
-    /// `label.labels` y parecidos: el control.
-    Labels(NodeId),
     Empty,
 }
 

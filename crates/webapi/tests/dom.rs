@@ -144,6 +144,127 @@ fn acceso_por_nombre_y_prototipo() {
     );
 }
 
+/// Cada recorrido de una coleccion viva cuesta segun lo que mide, tambien mientras el bucle
+/// cambia el documento: se cuentan los nodos visitados.
+#[test]
+fn colecciones_vivas_sin_recorridos_repetidos() {
+    const N: u64 = 200;
+    let (mut w, _) = window();
+    js(
+        &mut w,
+        r#"var n = 200, b = document.body;
+        b.innerHTML = '<div id=c>' + '<i class=k></i>'.repeat(n) + '</div><form id=f>' + '<input name=g>'.repeat(n) + '</form><select id=s>' + '<option>o</option>'.repeat(n) + '</select><table id=t>' + '<tr></tr>'.repeat(n) + '</table><ul id=u></ul>';
+        var c = document.getElementById('c'), f = document.getElementById('f'), s = document.getElementById('s'), t = document.getElementById('t'), u = document.getElementById('u');"#,
+    );
+    // Los nodos del documento: lo que cuesta, una vez, una coleccion de todo el documento.
+    let all = w.document().len() as u64;
+    let mut visited = |src: &str| {
+        let before = w.document().walked();
+        let r = js(&mut w, src);
+        assert!(!r.contains("Error"), "{src}: {r}");
+        w.document().walked() - before
+    };
+    for (src, max) in [
+        ("Array.from(c.children)", 3 * N),
+        ("for (const e of c.childNodes) e.nodeName", 3 * N),
+        ("for (let i = 0; i < c.children.length; i++) c.children[i].setAttribute('data-x', i)", 3 * N),
+        ("for (let i = c.childNodes.length - 1; i >= 0; i--) c.childNodes.item(i).nodeName", 3 * N),
+        ("for (let i = 0; i < c.children.length; i++) { c.children[i].append('t'); u.appendChild(document.createElement('li')) }", 3 * N),
+        ("for (let i = 0; i < f.length; i++) { f[i].value = i; f.elements[i].title = i; u.appendChild(document.createElement('li')).remove() }", 2 * N),
+        ("for (let i = 0; i < s.length; i++) { s[i].textContent = 'x'; s.options[i].value = i }", 3 * N),
+        ("for (const row of t.rows) row.appendChild(document.createElement('td')).textContent = 'c'", 3 * N),
+        ("for (let i = 0; i < t.rows.length; i++) t.rows[i].cells.length", 3 * N),
+        ("var l = document.getElementsByTagName('i'); for (let i = 0; i < l.length; i++) { l[i].style.color = 'red'; l[i].className = 'k' }", 2 * all),
+        ("var k = document.getElementsByClassName('k'); for (let i = 0; i < k.length; i++) { k[i].style.top = '0'; k[i].title = i }", 2 * all),
+    ] {
+        let v = visited(src);
+        assert!(v <= max + 50, "{src}: {v} > {max}");
+    }
+    // Vaciar por delante o por detras no vuelve a contar los que quedan.
+    let v = visited("while (c.childNodes.length > 100) c.removeChild(c.childNodes[0]); while (c.children.length) c.children[c.children.length - 1].remove()");
+    assert!(v <= 2 * N, "{v}");
+}
+
+/// Tras cambios de todo tipo, cada coleccion guardada dice lo mismo que un recorrido nuevo.
+#[test]
+fn colecciones_vivas_al_dia() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const b = document.body;
+        b.innerHTML = '<div id=r><form id=f></form><select id=s><optgroup></optgroup></select><table id=t><thead></thead><tbody><tr></tr></tbody></table><i id=x></i></div><input form=f name=fuera><label for=a></label>';
+        const r = document.getElementById('r'), f = document.getElementById('f'), s = document.getElementById('s'), t = document.getElementById('t');
+        const a = document.createElement('input'); a.id = 'a'; r.appendChild(a);
+        const vivas = {
+            hijos: [r.children, () => { const v = []; for (let e = r.firstElementChild; e; e = e.nextElementSibling) v.push(e); return v; }],
+            nodos: [r.childNodes, () => { const v = []; for (let e = r.firstChild; e; e = e.nextSibling) v.push(e); return v; }],
+            por_etiqueta: [r.getElementsByTagName('input'), () => r.querySelectorAll('input')],
+            por_clase: [r.getElementsByClassName('k'), () => r.querySelectorAll('.k')],
+            enlaces: [document.links, () => document.querySelectorAll('a[href]')],
+            por_nombre: [document.getElementsByName('n'), () => document.querySelectorAll('[name=n]')],
+            elementos: [f.elements, () => [...document.querySelectorAll('input')].filter(e => e.form === f)],
+            opciones: [s.options, () => [...s.children].flatMap(c => c.localName == 'optgroup' ? [...c.children].filter(o => o.localName == 'option') : c.localName == 'option' ? [c] : [])],
+            elegidas: [s.selectedOptions, () => [...s.options].filter(o => o.selected)],
+            filas: [t.rows, () => ['thead', '', 'tfoot'].flatMap(s => [...t.children].flatMap(c => c.localName == 'tr' ? (s == '' ? [c] : []) : (s == '' ? c.localName == 'tbody' : c.localName == s) ? [...c.children].filter(x => x.localName == 'tr') : []))],
+            etiquetas: [a.labels, () => [...document.querySelectorAll('label')].filter(l => l.control === a)],
+        };
+        let semilla = 1;
+        const azar = n => (semilla = (semilla * 48271) % 2147483647) % n;
+        const crear = () => {
+            const e = document.createElement(['div', 'input', 'a', 'label', 'option', 'tr', 'i'][azar(7)]);
+            if (azar(3) == 0) e.className = 'k';
+            if (azar(3) == 0) e.setAttribute('href', 'x');
+            if (azar(3) == 0) e.setAttribute('name', 'n');
+            if (azar(4) == 0) e.setAttribute('for', 'a');
+            return e;
+        };
+        for (let paso = 0; paso < 600; paso++) {
+            const todos = [r, f, s, s.querySelector('optgroup'), t, t.tHead, t.tBodies[0], ...r.querySelectorAll('*')].filter(Boolean);
+            const e = todos[azar(todos.length)];
+            switch (azar(9)) {
+                case 0: case 1: e.insertBefore(crear(), e.childNodes[azar(e.childNodes.length + 1)] || null); break;
+                case 2: if (![r, f, s, t, a].includes(e)) e.remove(); break;
+                case 3: e.classList.toggle('k'); break;
+                case 4: e.toggleAttribute(['href', 'name', 'title'][azar(3)]); if (e.hasAttribute('name')) e.setAttribute('name', azar(2) ? 'n' : 'm'); break;
+                case 5: if (e.localName == 'option') e.selected = !e.selected; else if (azar(2)) e.setAttribute('for', 'a'); else e.removeAttribute('for'); break;
+                case 6: if (e.localName == 'input' && e !== a) e.toggleAttribute('form') && e.setAttribute('form', 'f'); break;
+                case 7: e.append('t'); break;
+                case 8: if (![r, f, s, t, a].includes(e) && !e.contains(f)) f.appendChild(e); break;
+            }
+            for (const [nombre, [viva, esperada]] of Object.entries(vivas)) {
+                const want = [...esperada()];
+                // Por indice en orden y a saltos, para usar el cursor desde los dos extremos.
+                eq(viva.length, want.length, nombre + ' longitud en el paso ' + paso);
+                for (let k = 0; k < 3 && want.length; k++) { const i = azar(want.length); assert(viva[i] === want[i], nombre + '[' + i + '] en el paso ' + paso); }
+                if (paso % 37 == 0) assert(want.every((x, i) => viva.item ? viva.item(i) === x : viva[i] === x), nombre + ' entera en el paso ' + paso);
+            }
+        }
+        "#,
+    );
+}
+
+/// El formulario que el parser asocio a un control se pierde al sacar uno de los dos, como en
+/// Chrome.
+#[test]
+fn formulario_del_parser_tras_mover() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<form id=f><input name=a><div><input name=b></div></form><table><form id=g><tr><td><input name=c></td></tr></form></table>';
+        const f = document.getElementById('f'), g = document.getElementById('g');
+        eq(f.elements.length, 2); eq(g.elements.length, 1);
+        const a = f.elements[0]; document.body.appendChild(a);
+        eq(f.elements.length, 1); eq(a.form, null);
+        const c = g.elements[0]; eq(c.form, g); document.body.appendChild(c);
+        eq(g.elements.length, 0); eq(c.form, null);
+        const d = f.querySelector('div'); document.body.appendChild(d);
+        eq(f.elements.length, 0); eq(d.firstChild.form, null);
+        "#,
+    );
+}
+
 #[test]
 fn parser_y_serializador() {
     let (mut w, _) = window();

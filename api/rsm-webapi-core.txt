@@ -215,7 +215,7 @@ collections: CollData.kind: CollKind
 collections: CollData.root: NodeId
 collections: CollKind::Children
 collections: CollKind::Tag(Rc<str>)
-collections: CollKind::TagNs(Option<Rc<str>>, Rc<str>), Class(Rc<[String]>), Forms, Images, Links, Scripts, Embeds, Anchors, FormElements, Options, SelectedOptions, Rows, Bodies, Cells, Areas, DatalistOptions, FieldsetElements,
+collections: CollKind::TagNs(Option<Rc<str>>, Rc<str>), Class(Rc<[String]>), Forms, Images, Links, Scripts, Embeds, Anchors, FormElements, Options, SelectedOptions, Rows, Bodies, Cells, Areas, DatalistOptions, FieldsetElements, ChildNodes, Name(Rc<str>), Labels,
 collections: enum CollKind
 collections: struct CollData
 csp: fn check(cx: &Cx, directive: &'static str, blocked: &str, ok: impl FnMut(&Policy) -> bool) -> bool
@@ -478,6 +478,7 @@ impl CeState
 impl Child
 impl Classes
 impl Cls
+impl CollData
 impl Cx
 impl Default for WindowOptions
 impl DocSlot
@@ -756,10 +757,7 @@ obj: NodeExtra.sel_set: bool
 obj: NodeExtra.sel_start: u32
 obj: NodeExtra.selected: Option<bool>
 obj: NodeExtra.value: Option<String>
-obj: NodeListData::ByName(NodeId, Rc<str>)
-obj: NodeListData::Children(NodeId)
 obj: NodeListData::Empty
-obj: NodeListData::Labels(NodeId)
 obj: NodeListData::Static(Rc<[NodeId]>)
 obj: ObjData::Abort(Box<crate::eventloop::AbortData>)
 obj: ObjData::Area(Box<dyn Any>)
