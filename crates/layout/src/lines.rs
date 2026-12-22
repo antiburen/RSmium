@@ -39,6 +39,8 @@ struct Seg {
     done: bool,
 }
 
+mod wrap;
+
 /// Donde y con que ancho se colocan las lineas, en coordenadas de la caja de borde.
 pub(crate) struct LineArea {
     pub x: f32,
@@ -318,14 +320,22 @@ impl Engine<'_> {
         let mut text_start = 0u32;
         let mut first = true;
         let mut y = area.y;
+        // Anchos maximos de las lineas del parrafo en curso (`text-wrap-style`), de atras adelante.
+        let mut caps: Vec<f32> = Vec::new();
+        let mut paragraph = true;
         while pos < k.segs.len() {
             let indent = if first { indent } else { 0.0 };
+            if paragraph && !matches!(st.text.text_wrap_style, TextWrapStyle::Auto | TextWrapStyle::Stable) {
+                caps = self.wrap_caps(&mut k, pos, (area, y, indent, &st), bfc, &mut out);
+                caps.reverse();
+            }
+            let cap = caps.pop().unwrap_or(f32::INFINITY);
             let mut later = Vec::new();
             // Alto de la franja en la que la linea esquiva flotados.
             let mut band_h = 1.0;
             let mut taller = 0;
             let fit = loop {
-                let fit = self.fit_line(&mut k, pos, (area, y, indent, band_h), bfc, &mut out, &mut later);
+                let fit = self.fit_line(&mut k, pos, (area, y, indent, band_h, cap), bfc, &mut out, &mut later);
                 match fit {
                     Fit::Line(b) => break b,
                     Fit::MoveDown => match bfc.next_edge(oy + y) {
@@ -371,6 +381,7 @@ impl Engine<'_> {
                 self.line_float(f, (area, y), bfc, &mut out);
             }
             pos = fit.end;
+            paragraph = fit.forced;
         }
         out.bottom = y;
         out
@@ -439,8 +450,9 @@ impl Engine<'_> {
     }
 
     /// Decide hasta donde llega la linea que empieza en `pos`.
-    fn fit_line(&mut self, k: &mut Breaker, pos: usize, at: (&LineArea, f32, f32, f32), bfc: &mut Bfc, out: &mut LineOut, later: &mut Vec<u32>) -> Fit {
-        let (area, y, indent, band_h) = at;
+    fn fit_line(&mut self, k: &mut Breaker, pos: usize, at: (&LineArea, f32, f32, f32, f32), bfc: &mut Bfc, out: &mut LineOut, later: &mut Vec<u32>) -> Fit {
+        // `cap` es el ancho maximo que pide `text-wrap-style`.
+        let (area, y, indent, band_h, cap) = at;
         let (ox, oy) = area.origin;
         let (l0, r0) = (ox + area.x, ox + area.x + area.w);
         let band = |bfc: &Bfc| {
@@ -448,7 +460,7 @@ impl Engine<'_> {
             (r - l, r - l < area.w - EPS)
         };
         let (mut avail, mut narrowed) = band(bfc);
-        avail -= indent;
+        avail = avail.min(cap) - indent;
         // `w` incluye los espacios pendientes; `hang` es cuanto de ello cuelga.
         let (mut w, mut hang) = (0.0f32, 0.0f32);
         // Ultimo punto de corte que cabe, y el anterior.
@@ -473,7 +485,7 @@ impl Engine<'_> {
                         if later.is_empty() && (w - hang + fw <= avail + EPS || !has) {
                             self.line_float(bx, (area, y), bfc, out);
                             (avail, narrowed) = band(bfc);
-                            avail -= indent;
+                            avail = avail.min(cap) - indent;
                         } else {
                             later.push(bx);
                         }

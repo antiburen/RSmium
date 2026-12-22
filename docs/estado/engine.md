@@ -103,7 +103,8 @@ No soportado o pendiente:
   dentro de un grupo con opacidad, mezcla o filtro propios, ni a más de dos niveles.
 - `scroll-padding` y `scroll-margin` se aplican al saltar a un fragmento, en `scrollIntoView()` y con `scroll-snap`.
 - SVG: filtros, máscaras, marcadores, `<image>`, `foreignObject`, `textPath`, animaciones y patrones en el relleno de
-  texto. Un archivo `.svg` abierto directamente se muestra como una imagen: sin DOM ni scripts.
+  texto. Un patrón o degradado heredado con `context-fill` o `context-stroke` usa la caja de cada forma, no la del
+  elemento que da el contexto. Un archivo `.svg` abierto directamente se muestra como una imagen: sin DOM ni scripts.
 - Formularios: `pattern`, selectores de archivo, fecha y color, `datalist`; texto de los campos sin bidi.
 - Arrastrar y soltar, `contenteditable`, `accesskey` y desplazamiento automático al seleccionar.
 - `:visited` marca los enlaces seguidos en el propio documento y los que indique el anfitrión.

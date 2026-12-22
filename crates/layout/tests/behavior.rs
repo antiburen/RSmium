@@ -475,3 +475,21 @@ fn empty_boxes_do_not_make_scrollbars() {
     assert_eq!((width("abs"), width("turned"), width("nested")), (200.0, 200.0, 200.0));
     assert_eq!((width("child"), width("full")), (500.0, 510.0));
 }
+
+#[test]
+fn changing_text_wrap_style_relays_out_like_a_fresh_page() {
+    let body =
+        |style: &str| format!("<div id=b style=\"width:200px;font-size:16px;{style}\">uno dos tres cuatro cinco seis siete ocho nueve diez once doce</div>");
+    let mut p = page(&body(""));
+    let plain = p.dump();
+    let b = p.id("b");
+    for style in ["text-wrap:balance", "text-wrap:pretty", "text-wrap:stable", ""] {
+        let old = p.doc.attr(b, "style").map(str::to_string);
+        p.doc.set_attr(b, "style", &format!("width:200px;font-size:16px;{style}"));
+        p.styles.attribute_changed(&p.doc, b, "style", old.as_deref());
+        p.update();
+        assert_eq!(p.dump(), page(&body(style)).dump(), "{style}");
+    }
+    assert_eq!(p.dump(), plain);
+    assert_ne!(page(&body("text-wrap:balance")).dump(), plain);
+}
