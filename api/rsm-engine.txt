@@ -250,6 +250,7 @@ host: HashAlg::Sha256
 host: HashAlg::Sha384
 host: HashAlg::Sha512
 host: Host: fn alert(&mut self, message: &str)
+host: Host: fn audio_open(&mut self, player: u32, sample_rate: u32)
 host: Host: fn autofill_focus(&mut self, field: Option<crate::autofill::FocusedField>)
 host: Host: fn cache_send(&mut self, ctx: u32, data: Vec<u8>)
 host: Host: fn cancel_fetch(&mut self, id: RequestId)
@@ -495,6 +496,7 @@ limits: const MAX_WEB_FONTS: usize
 limits: const UNLOAD_BUDGET: std::time::Duration
 limits: use rsm_anim::limits::MAX_ANIMATIONS
 limits: use rsm_editing::limits::{MAX_COPY, MAX_FIELD, MAX_FORM_BODY, MAX_MATCHES, MAX_UNDO}
+media: MediaUpdate::AudioRing(Box<dyn SharedBytes>)
 media: MediaUpdate::Control(Box<dyn SharedBytes>)
 media: MediaUpdate::Decoder { gpu: bool }
 media: MediaUpdate::Frames { memory: Box<dyn SharedBytes>, width: u32, height: u32 }

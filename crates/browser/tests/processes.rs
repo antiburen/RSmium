@@ -149,7 +149,11 @@ fn processes_with(entry: &str, env: Vec<(OsString, OsString)>, tweak: impl FnOnc
         launch_env: env,
         ping_interval: Duration::from_millis(300),
         hang_timeout: Duration::from_secs(3),
+        // Un renderer que tarda en arrancar con la maquina cargada no deja de contestar.
+        freeze_timeout: Duration::from_secs(120),
         gpu: gpu_on(),
+        // Nunca se abre un dispositivo de audio.
+        media: rsmium::host::media::MediaConfig { null_audio: true, ..Default::default() },
         ..HostConfig::default()
     };
     tweak(&mut cfg);
@@ -402,6 +406,89 @@ fn hostile_main() -> ! {
             let r = rsm_webgl::gl::remote::Request::VideoTexture { player: 1, target: 0x0DE1, level: 0, flip: false };
             let ctx = rsm_webgl::gl::remote::VIDEO_PIXELS_CTX;
             send(&ToBrowser::Gl { page, doc, ctx, data: rsm_protocol::Bytes(r.encode()) });
+        }
+        // Salidas de Web Audio que el renderer nunca cierra: ni al congelarse la pagina (dice que
+        // si) ni al cambiar de documento.
+        // Confirma que se ha congelado y luego abre medios o los pone a sonar (el motor nunca lo
+        // hace en una pagina congelada).
+        "audio_tras_congelar" | "mse_tras_congelar" | "play_tras_congelar" | "audio_sin_play" | "mse_sin_play" | "marco_tras_congelar" => {
+            while let Ok(b) = chan.recv() {
+                match ToRenderer::decode(&b) {
+                    Ok(ToRenderer::Freeze { .. }) => {
+                        send(&ToBrowser::Frozen { page, doc, ok: true });
+                        let _ = match scenario.as_str() {
+                            "audio_tras_congelar" | "audio_sin_play" => send(&ToBrowser::AudioOpen { page, doc, player: 7, sample_rate: 48_000 }),
+                            "mse_tras_congelar" | "mse_sin_play" => send(&ToBrowser::MediaOpenMse { page, doc, player: 7 }),
+                            "marco_tras_congelar" => send(&frame_navigate(page, doc)),
+                            _ => true,
+                        };
+                        if !scenario.ends_with("sin_play") && scenario != "marco_tras_congelar" {
+                            send(&ToBrowser::MediaCommand { page, player: 7, command: rsm_protocol::MediaCommand::Play {} });
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        // No contesta a la orden de congelarse, y abre medios y marcos.
+        "sin_contestar" => {
+            while let Ok(b) = chan.recv() {
+                match ToRenderer::decode(&b) {
+                    Ok(ToRenderer::Freeze { .. }) => {
+                        send(&ToBrowser::AudioOpen { page, doc, player: 7, sample_rate: 48_000 });
+                        send(&ToBrowser::MediaCommand { page, player: 7, command: rsm_protocol::MediaCommand::Play {} });
+                        send(&frame_navigate(page, doc));
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        // La orden de descongelarse llega antes de que conteste a la de congelarse: lo que abra
+        // despues es de una pagina normal.
+        "descongelar_en_vuelo" => {
+            while let Ok(b) = chan.recv() {
+                match ToRenderer::decode(&b) {
+                    Ok(ToRenderer::Thaw { .. }) => {
+                        send(&ToBrowser::Frozen { page, doc, ok: true });
+                        send(&ToBrowser::AudioOpen { page, doc, player: 7, sample_rate: 48_000 });
+                        send(&ToBrowser::MediaCommand { page, player: 7, command: rsm_protocol::MediaCommand::Play {} });
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        "audio_sin_cerrar" => {
+            let open = |doc: u64| {
+                send(&ToBrowser::AudioOpen { page, doc, player: 7, sample_rate: 48_000 });
+                send(&ToBrowser::MediaCommand { page, player: 7, command: rsm_protocol::MediaCommand::Play {} });
+            };
+            open(doc);
+            let mut doc = doc;
+            while let Ok(b) = chan.recv() {
+                match ToRenderer::decode(&b) {
+                    // Abre otra justo antes de responder que se ha congelado.
+                    Ok(ToRenderer::Freeze { .. }) => {
+                        open(doc);
+                        send(&ToBrowser::Frozen { page, doc, ok: true });
+                    }
+                    Ok(ToRenderer::Thaw { .. }) => open(doc),
+                    Ok(ToRenderer::LoadDocument { page: pg, doc: d, .. }) if pg == page => {
+                        doc = d;
+                        open(doc);
+                    }
+                    // Otra pagina del mismo renderer: abre su salida con el mismo numero y cierra
+                    // la de la primera.
+                    Ok(ToRenderer::LoadDocument { page: pg, doc: d, .. }) => {
+                        send(&ToBrowser::AudioOpen { page: pg, doc: d, player: 7, sample_rate: 48_000 });
+                        send(&ToBrowser::MediaClose { page, player: 7 });
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
         }
         // Renderer honrado: pide video justo cuando el proceso de GPU (el de incognito) arranca.
         // El navegador las guarda hasta que arranca y las resuelve entonces: no lo expulsa.
@@ -1080,6 +1167,138 @@ fn empty_gl_orders_do_not_kill_the_gpu() {
     assert!(p.gpu_incognito.crash_log().is_empty(), "{:?}", p.gpu_incognito.crash_log());
     assert!(p.violations.is_empty(), "{:?}", p.violations);
     p.close_page(page);
+}
+
+/// Un renderer que no cierra sus salidas de Web Audio no las conserva: el navegador las cierra al
+/// congelar la pagina (cache de ida y vuelta: alli no hay indicador de sonido ni silencio de
+/// pestana) y al cambiar de documento.
+#[test]
+fn audio_outputs_do_not_outlive_freezing_or_navigation() {
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "audio_sin_cerrar".into())]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let (page, _) = load(&mut p, &net, &url);
+    let wait = |p: &mut Processes, n: usize| {
+        let end = Instant::now() + Duration::from_secs(30);
+        while p.media.audio_outputs(page) != n && Instant::now() < end {
+            pump_until(p, Duration::from_millis(50), |_| false);
+        }
+        assert_eq!(p.media.audio_outputs(page), n);
+    };
+    wait(&mut p, 1);
+    p.freeze(page);
+    assert_eq!(p.media.audio_outputs(page), 0, "al congelar");
+    let evs = pump_until(&mut p, Duration::from_secs(30), |e| matches!(e, PageEvent::Frozen { .. }));
+    assert!(evs.iter().any(|e| matches!(e, PageEvent::Frozen { ok: true, .. })));
+    assert_eq!(p.media.audio_outputs(page), 0, "tras congelarse");
+    p.thaw(page);
+    wait(&mut p, 1);
+    // Otro documento: la del anterior se cierra aunque el renderer no lo pida.
+    let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
+    let doc = p.load_document(page, &head, String::new(), 2).unwrap();
+    assert_eq!(p.media.audio_outputs(page), 0, "al cambiar de documento");
+    p.document_data(page, doc, &body);
+    wait(&mut p, 1);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+    p.close_page(page);
+    assert_eq!(p.media.audio_outputs(page), 0);
+}
+
+/// Un marco nuevo (el renderer de la pagina lo pide) en el `frame` 7.
+fn frame_navigate(page: u32, doc: u64) -> ToBrowser {
+    ToBrowser::FrameNavigate {
+        page,
+        doc,
+        frame: 7,
+        url: "about:blank".into(),
+        srcdoc: None,
+        name: String::new(),
+        sandbox: 0,
+        referrer_policy: ReferrerPolicy::Default,
+        replace: true,
+        look: Default::default(),
+    }
+}
+
+/// Un renderer que no contesta a la orden de congelarse no abre medios ni marcos mientras tanto
+/// (sin expulsarlo: uno legitimo pudo enviarlo antes de recibirla), y la pagina no se congela.
+#[test]
+fn a_page_that_never_answers_freeze_opens_nothing() {
+    let (port, _) = server();
+    let net = net();
+    let cfg = |c: &mut HostConfig| c.freeze_timeout = Duration::from_millis(500);
+    let mut p = processes_with("hostile_child_entry", vec![("RSM_HOSTIL".into(), "sin_contestar".into())], cfg);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
+    p.freeze(page);
+    let evs = pump_until(&mut p, Duration::from_secs(30), |e| matches!(e, PageEvent::Frozen { .. }));
+    assert!(evs.iter().any(|e| matches!(e, PageEvent::Frozen { ok: false, page: pg } if *pg == page)), "{evs:?}");
+    assert_eq!(p.media.audio_outputs(page), 0);
+    assert!(!p.has_frames(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Descongelada antes de que llegue la respuesta: la respuesta no la deja congelada, y lo que
+/// abra despues vale.
+#[test]
+fn thawing_with_the_answer_in_flight_leaves_the_page_normal() {
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "descongelar_en_vuelo".into())]);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
+    p.freeze(page);
+    p.thaw(page);
+    let end = Instant::now() + Duration::from_secs(30);
+    while p.media.audio_outputs(page) != 1 && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(50), |_| false);
+    }
+    assert_eq!(p.media.audio_outputs(page), 1);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Una pagina congelada (confirmado por su renderer) que abre medios (aunque no los ponga a
+/// sonar), los pone a sonar o crea marcos es de un renderer comprometido: sonaria en la cache,
+/// sin indicador ni silencio de pestana.
+#[test]
+fn media_on_a_frozen_page_is_a_violation() {
+    let (port, _) = server();
+    let net = net();
+    for scenario in ["audio_tras_congelar", "mse_tras_congelar", "play_tras_congelar", "audio_sin_play", "mse_sin_play", "marco_tras_congelar"] {
+        let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), scenario.into())]);
+        let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
+        p.freeze(page);
+        let evs = pump_until(&mut p, Duration::from_secs(30), |e| matches!(e, PageEvent::Frozen { .. }));
+        assert!(evs.iter().any(|e| matches!(e, PageEvent::Frozen { ok: true, .. })), "{scenario}");
+        let end = Instant::now() + Duration::from_secs(30);
+        while p.violations.is_empty() && Instant::now() < end {
+            pump_until(&mut p, Duration::from_millis(50), |_| false);
+        }
+        let what = if scenario.starts_with("marco") { "marcos" } else { "medios" };
+        assert_eq!(p.violations, [format!("{what} en la pagina congelada {page}")], "{scenario}");
+        assert_eq!(p.media.audio_outputs(page), 0, "{scenario}");
+    }
+}
+
+/// Dos paginas con salidas del mismo numero: cerrar la de una no toca la de la otra.
+#[test]
+fn audio_outputs_are_per_page() {
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "audio_sin_cerrar".into())]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let (first, _) = load(&mut p, &net, &url);
+    let end = Instant::now() + Duration::from_secs(30);
+    while p.media.audio_outputs(first) != 1 && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(50), |_| false);
+    }
+    assert_eq!(p.media.audio_outputs(first), 1);
+    let (second, _) = load(&mut p, &net, &url);
+    let end = Instant::now() + Duration::from_secs(30);
+    while (p.media.audio_outputs(second) != 1 || p.media.audio_outputs(first) != 0) && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(50), |_| false);
+    }
+    assert_eq!((p.media.audio_outputs(first), p.media.audio_outputs(second)), (0, 1));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
 /// Las ultimas escrituras de un documento retirado (las de sus oyentes de `pagehide` y `unload`)

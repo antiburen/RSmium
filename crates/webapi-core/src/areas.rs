@@ -81,6 +81,8 @@ pub struct Areas {
     pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>,
     /// `document.fonts` y `FontFace` en la ventana.
     pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// Web Audio (`AudioContext` y los suyos), solo en ventanas.
+    pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
 }
 
 static AREAS: OnceLock<Areas> = OnceLock::new();
@@ -135,6 +137,7 @@ static SIN_AREAS: Areas = Areas {
     perf_request: |_, _, _, _, _| Ok(()),
     csp_violation: |_, _, _, _, _, _, _| Ok(()),
     fonts_install: |_, _| Ok(()),
+    audio_install: |_, _| Ok(()),
 };
 
 // ---- estado de las areas que guarda el nucleo ----

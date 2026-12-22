@@ -237,6 +237,12 @@ fn hostil_millon_de_puntos() {
     t.js("x.beginPath(); x.moveTo(0, 0); for (let i = 0; i < 1000000; i++) x.lineTo(i % 100, (i * 7) % 100); x.lineTo(199, 93); x.lineWidth = 6; x.fill(); x.stroke();");
     assert!(px(&mut t, "x", 50, 50)[3] > 128, "la figura de los puntos");
     assert!(px(&mut t, "x", 190, 93)[3] > 128, "el ultimo segmento");
+    // Fuera de la figura no queda nada: con el acumulador del rasterizador en f32, el redondeo
+    // de cientos de miles de bordes por fila dejaba alfa 240 hasta el final de la fila.
+    for (x, y) in [(190, 10), (150, 40), (130, 5)] {
+        let p = px(&mut t, "x", x, y);
+        assert_eq!(p[3], 0, "fuera del trazado en {x},{y}: {p:?}");
+    }
     assert!(t.errors().is_empty(), "{:?}", t.errors());
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "rsm-codecs"
-description = "Decodificadores propios de audio y video (Opus, VP9, VP8, Vorbis) para el proceso de medios"
+description = "Decodificadores propios de audio y video (Opus, MP3, FLAC, VP9, VP8, Vorbis) para el proceso de medios"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

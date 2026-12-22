@@ -20,6 +20,7 @@ rsm-profile = { path = "crates/profile" }
 rsm-host = { path = "crates/host" }
 rsm-codec = { path = "crates/codec" }
 rsm-av1 = { path = "crates/av1" }
+rsm-codecs = { path = "crates/codecs" }
 rsm-url = { path = "crates/url" }
 rsm-encoding = { path = "crates/encoding" }
 rsm-net = { path = "crates/net" }
@@ -52,10 +53,11 @@ rsm-webapi-crypto = { path = "crates/webapi-crypto" }
 rsm-webapi-perf = { path = "crates/webapi-perf" }
 rsm-webapi-coord = { path = "crates/webapi-coord" }
 rsm-webapi-fonts = { path = "crates/webapi-fonts" }
+rsm-webapi-audio = { path = "crates/webapi-audio" }
+rsm-webaudio = { path = "crates/webaudio" }
 rsm-webapi = { path = "crates/webapi" }
 rsm-media = { path = "crates/media" }
 rsm-pdf = { path = "crates/pdf" }
-rsm-codecs = { path = "crates/codecs" }
 rsm-webgl = { path = "crates/webgl" }
 rsm-webgl-gpu = { path = "crates/webgl-gpu" }
 rsm-idb = { path = "crates/idb" }

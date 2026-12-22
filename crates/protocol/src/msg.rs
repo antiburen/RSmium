@@ -295,6 +295,11 @@ wire_enum! {
         MediaOpenMse = 32 { page: PageId, doc: DocumentId, player: PlayerId },
         /// Datos y cambios del `MediaSource` de un reproductor abierto con `MediaOpenMse`.
         MediaMse = 33 { page: PageId, player: PlayerId, op: MseOp },
+        /// Salida de un `AudioContext` de la pagina, como un reproductor mas (`player`, del mismo
+        /// espacio de numeros que `MediaOpen`): el navegador responde con `MediaEvent::Control` y
+        /// `MediaEvent::AudioRing`, y la mezcla con los demas. Suena con `MediaCommand::Play`, se
+        /// para con `Pause` y se cierra con `MediaClose`. `sample_rate`: el de las muestras.
+        AudioOpen = 35 { page: PageId, doc: DocumentId, player: PlayerId, sample_rate: u32 },
     }
 }
 
@@ -563,6 +568,7 @@ impl ToBrowser {
             }
             MediaCommand { command, .. } => check(command.is_valid(), "orden de medios"),
             MediaMse { op, .. } => check(op.is_valid(), "MediaSource"),
+            AudioOpen { sample_rate, .. } => check((MIN_AUDIO_RATE..=MAX_AUDIO_RATE).contains(sample_rate), "frecuencia de audio"),
             FrameNavigate { url, srcdoc, name, sandbox, look, .. } => {
                 check_url(url)?;
                 check(srcdoc.as_ref().is_none_or(|s| s.len() <= limits::MAX_SRCDOC), "srcdoc")?;

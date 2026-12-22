@@ -577,7 +577,18 @@ pub struct MultiDecoder {
     gain: f32,
 }
 
+/// Memoria de cada flujo (sus decodificadores SILK y CELT), de sobra: unos 254 KiB medidos con un
+/// asignador que cuenta (`tests/opus_memoria.rs`).
+const STREAM_BYTES: usize = 264 << 10;
+/// Lo que ocupa un multiflujo ademas de sus flujos (y lo que asigna al decodificar), de sobra.
+const MULTI_BYTES: usize = 64 << 10;
+
 impl MultiDecoder {
+    /// Memoria que ocupa un decodificador de `head`, decodificando.
+    pub fn bytes_for(head: &Head) -> usize {
+        head.streams.saturating_mul(STREAM_BYTES) + MULTI_BYTES
+    }
+
     pub fn new(head: Head) -> MultiDecoder {
         let decoders = (0..head.streams).map(|s| OpusDecoder::new(if s < head.coupled { 2 } else { 1 })).collect();
         let gain = 10f32.powf(f32::from(head.output_gain_q8) / (20.0 * 256.0));

@@ -527,6 +527,12 @@ pub trait Host {
         let _ = csp_src;
         self.media_open(player, url, cors, mime);
     }
+    /// Salida de un `AudioContext` como reproductor `player`: el bloque de control y el anillo llegan
+    /// con [`crate::Page::media_event`]; suena y se para con `media_command`, se cierra con
+    /// `media_close`.
+    fn audio_open(&mut self, player: u32, sample_rate: u32) {
+        let _ = (player, sample_rate);
+    }
     /// Abre un reproductor alimentado por un `MediaSource` de la pagina (ver [`Self::media_source`]).
     fn media_open_mse(&mut self, player: u32) {
         let _ = player;

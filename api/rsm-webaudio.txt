@@ -1,0 +1,169 @@
+# Interfaz publica de rsm-webaudio (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+AudioData.channels: Vec<Vec<f32>>,
+AudioData.sample_rate: f32
+AudioData:: fn bytes(&self) -> usize
+AudioData:: fn frames(&self) -> usize
+Automation::ExponentialRamp { value: f32, end_time: f64 }
+Automation::LinearRamp { value: f32, end_time: f64 }
+Automation::SetCurve { values: Vec<f32>, start: f64, duration: f64 }
+Automation::SetTarget { target: f32, start: f64, time_constant: f64 }
+Automation::SetValue { value: f32, time: f64 }
+AutomationError::Overlap
+ChannelConfig.count: u32
+ChannelConfig.interpretation: Interpretation
+ChannelConfig.mode: CountMode
+CountMode::ClampedMax
+CountMode::Explicit
+CountMode::Max
+DistanceModel::Exponential
+DistanceModel::Inverse
+DistanceModel::Linear
+FilterType::Allpass
+FilterType::Bandpass
+FilterType::Highpass
+FilterType::Highshelf
+FilterType::Lowpass
+FilterType::Lowshelf
+FilterType::Notch
+FilterType::Peaking
+Graph:: const DESTINATION: NodeId = 0
+Graph:: const LISTENER: NodeId = 1
+Graph:: fn analyser_byte_frequency(&mut self, id: NodeId, out: &mut [u8])
+Graph:: fn analyser_byte_time(&self, id: NodeId, out: &mut [u8])
+Graph:: fn analyser_float_frequency(&mut self, id: NodeId, out: &mut [f32])
+Graph:: fn analyser_float_time(&self, id: NodeId, out: &mut [f32])
+Graph:: fn cancel(&mut self, id: NodeId, param: u32, time: f64)
+Graph:: fn cancel_and_hold(&mut self, id: NodeId, param: u32, time: f64)
+Graph:: fn compressor_reduction(&self, id: NodeId) -> f32
+Graph:: fn connect(&mut self, src: NodeId, output: u32, dst: NodeId, input: u32) -> bool
+Graph:: fn connect_param(&mut self, src: NodeId, output: u32, dst: NodeId, param: u32) -> bool
+Graph:: fn create(&mut self, kind: NodeKind) -> Option<NodeId>
+Graph:: fn current_frame(&self) -> u64
+Graph:: fn current_time(&self) -> f64
+Graph:: fn disconnect(&mut self, src: NodeId, output: Option<u32>, dst: Option<NodeId>, input: Option<u32>) -> bool
+Graph:: fn disconnect_param(&mut self, src: NodeId, output: Option<u32>, dst: NodeId, param: u32) -> bool
+Graph:: fn frequency_response(&self, id: NodeId, freqs: &[f32], mag: &mut [f32], phase: &mut [f32])
+Graph:: fn headroom(&self) -> usize
+Graph:: fn is_full(&self) -> bool
+Graph:: fn native_bytes(&mut self) -> usize
+Graph:: fn new(sample_rate: f32, destination_channels: u32) -> Graph
+Graph:: fn number_of_inputs(&self, id: NodeId) -> u32
+Graph:: fn number_of_outputs(&self, id: NodeId) -> u32
+Graph:: fn param_value(&self, id: NodeId, param: u32) -> f32
+Graph:: fn render_quantum(&mut self) -> &[Vec<f32>]
+Graph:: fn sample_rate(&self) -> f32
+Graph:: fn schedule(&mut self, id: NodeId, param: u32, ev: Automation) -> Result<(), AutomationError>
+Graph:: fn set_analyser(&mut self, id: NodeId, fft_size: u32, min_db: f64, max_db: f64, smoothing: f64) -> bool
+Graph:: fn set_automation_rate(&mut self, id: NodeId, param: u32, a_rate: bool)
+Graph:: fn set_buffer(&mut self, id: NodeId, data: Option<Arc<AudioData>>)
+Graph:: fn set_channel_config(&mut self, id: NodeId, c: ChannelConfig)
+Graph:: fn set_convolver(&mut self, id: NodeId, data: Option<Arc<AudioData>>, normalize: bool)
+Graph:: fn set_curve(&mut self, id: NodeId, curve: Option<Vec<f32>>) -> bool
+Graph:: fn set_filter_type(&mut self, id: NodeId, t: FilterType)
+Graph:: fn set_headroom(&mut self, bytes: usize)
+Graph:: fn set_loop(&mut self, id: NodeId, looping: bool, start: f64, end: f64)
+Graph:: fn set_oscillator_type(&mut self, id: NodeId, t: OscType) -> bool
+Graph:: fn set_oversample(&mut self, id: NodeId, o: Oversample)
+Graph:: fn set_panner(&mut self, id: NodeId, s: PannerSettings)
+Graph:: fn set_param_value(&mut self, id: NodeId, param: u32, v: f32)
+Graph:: fn set_periodic_wave(&mut self, id: NodeId, key: u32, real: &[f32], imag: &[f32], normalize: bool) -> bool
+Graph:: fn start(&mut self, id: NodeId, when: f64, offset: f64, duration: Option<f64>)
+Graph:: fn stop(&mut self, id: NodeId, when: f64)
+Graph:: fn take_ended(&mut self) -> Vec<NodeId>
+Graph:: fn work(&self) -> u64
+Interpretation::Discrete
+Interpretation::Speakers
+NodeKind::Analyser
+NodeKind::Biquad
+NodeKind::BufferSource
+NodeKind::ChannelMerger { inputs: u32 }
+NodeKind::ChannelSplitter { outputs: u32 }
+NodeKind::ConstantSource
+NodeKind::Convolver
+NodeKind::Delay { max_time: f64 }
+NodeKind::DynamicsCompressor
+NodeKind::Gain
+NodeKind::IirFilter { feedforward: Vec<f64>, feedback: Vec<f64> }
+NodeKind::Oscillator
+NodeKind::Panner
+NodeKind::Silent { inputs: u32, outputs: u32, output_channels: u32 }
+NodeKind::StereoPanner
+NodeKind::WaveShaper
+OscType::Custom
+OscType::Sawtooth
+OscType::Sine
+OscType::Square
+OscType::Triangle
+Oversample::None
+Oversample::X2
+Oversample::X4
+PannerSettings.cone_inner: f64
+PannerSettings.cone_outer: f64
+PannerSettings.cone_outer_gain: f64
+PannerSettings.distance_model: DistanceModel
+PannerSettings.max_distance: f64
+PannerSettings.model: PanningModel
+PannerSettings.ref_distance: f64
+PannerSettings.rolloff: f64
+PanningModel::EqualPower
+PanningModel::Hrtf
+Resampler:: fn bytes(&self) -> usize
+Resampler:: fn ended(&self, len: usize) -> Resampler
+Resampler:: fn fill(&self, ch: &[f32], first: usize, out: &mut [f32])
+Resampler:: fn fill_from(&self, ch: &[f32], start: usize, first: usize, out: &mut [f32])
+Resampler:: fn new(from: f32, to: f32, len: usize) -> Option<Resampler>
+Resampler:: fn out_len(&self) -> usize
+Resampler:: fn span(&self, j: usize) -> (usize, usize)
+Resampler:: fn streaming(from: f32, to: f32) -> Option<Resampler>
+Resampler:: fn taps(&self) -> usize
+analyser: const MAX_FFT_SIZE: usize
+const MAX_CHANNELS: u32
+const MAX_FAN_IN: usize
+const MAX_NODES: usize
+const MAX_PORTS: u32
+const MAX_SAMPLE_RATE: f32
+const MIN_SAMPLE_RATE: f32
+const QUANTUM: usize
+convolver: const MAX_CONVOLVER_FRAMES: usize
+effects: const MAX_DELAY_FRAMES: usize
+effects: const MAX_DELAY_SAMPLES: usize
+enum Automation
+enum AutomationError
+enum CountMode
+enum DistanceModel
+enum FilterType
+enum Interpretation
+enum NodeKind
+enum OscType
+enum Oversample
+enum PanningModel
+filter: const MAX_IIR_COEFS: usize
+fn convolver_bytes(frames: usize, channels: usize) -> usize
+fn delay_bytes(max_time: f64, rate: f32) -> usize
+impl AudioData
+impl Default for PannerSettings
+impl Graph
+impl Resampler
+mod wav
+param: const MAX_EVENTS: usize
+resample: const MAX_RESAMPLED_SAMPLES: usize
+resample: fn resample(data: &AudioData, sample_rate: f32) -> AudioData
+resample: struct Resampler
+struct AudioData
+struct ChannelConfig
+struct Graph
+struct PannerSettings
+type NodeId = u32
+use analyser::MAX_FFT_SIZE
+use convolver::MAX_CONVOLVER_FRAMES
+use effects::{MAX_DELAY_FRAMES, MAX_DELAY_SAMPLES}
+use filter::MAX_IIR_COEFS
+use param::MAX_EVENTS
+use resample::{MAX_RESAMPLED_SAMPLES, Resampler, resample}
+use wave::MAX_COEFFICIENTS
+wav: const MAX_CHUNKS: usize
+wav: const MAX_WAV_RATE: u32
+wav: const MAX_WAV_SAMPLES: usize
+wav: const MIN_WAV_RATE: u32
+wav: fn decode(bytes: &[u8]) -> Option<AudioData>
+wave: const MAX_COEFFICIENTS: usize

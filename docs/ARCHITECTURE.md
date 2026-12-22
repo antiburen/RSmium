@@ -138,8 +138,9 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | text | codec | TrueType/CFF, shaping, glyph rasterization |
 | gfx | text | display list and rasterizer |
 | media | - | `HTMLMediaElement` state, formats, fragmented MP4, YUV to BGRA, compositing, shared memory |
+| webaudio | - | Web Audio DSP: node graph, `AudioParam`, channel mixing, resampling (no JavaScript) |
 | layout | dom, css, text | box and fragment tree |
-| codecs | arch (sys in tests) | our own WebM decoders (Opus and VP9; VP8 and Vorbis in progress), only for the media process |
+| codecs | arch (sys and media in tests) | our own decoders (Opus, Vorbis, MP3, FLAC and VP9; VP8 pending): media process and, for `decodeAudioData`, renderer |
 | webapi-host | dom, css, webgl | web API contracts with the embedder: `Host` trait, 2D canvas (`CanvasBackend`, paths), WebGL (`WebGlBackend`) |
 | webapi-core | url, dom, html, css, js, idb, crypto, webapi-host | web API core: DOM, events, CSSOM, forms, network, 2D canvas, workers, global setup; calls the areas through hooks (`areas.rs`) |
 | webapi-webgl | dom, js, webgl, webapi-host, webapi-core | WebGL 1 and 2 for scripts |
@@ -148,6 +149,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | webapi-crypto | crypto, js, webapi-core | WebCrypto (`crypto.subtle`, `CryptoKey`) |
 | webapi-perf | js, webapi-host, webapi-core | performance timeline: `performance`, `PerformanceObserver`, navigation and resource entries (Resource Timing) |
 | webapi-fonts | js, webapi-host, webapi-core | `document.fonts` (`FontFaceSet`) and `FontFace` |
+| webapi-audio | js, webaudio, media, codecs, webapi-host, webapi-core | Web Audio for scripts (`audio.js`, `decodeAudioData`) |
 | webapi-coord | js, webapi-host, webapi-core | `BroadcastChannel` and Web Locks for scripts (`coord.js`); the browser does the distribution |
 | webapi | url, dom, html, css, js, webapi-host, webapi-core and the areas | facade: `Window`, worker thread, hook table; re-exports the interface of all of them; geometry, network and storage are provided by the embedder |
 | webgl | - | GLSL ES to HLSL, validated WebGL GL state, commands and messages with the GPU process |

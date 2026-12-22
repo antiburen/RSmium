@@ -302,6 +302,11 @@ host: FrameSel::Name(std::rc::Rc<str>)
 host: Host: fn abort_fetch(&mut self, id: RequestId)
 host: Host: fn alert(&mut self, message: &str)
 host: Host: fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>)
+host: Host: fn audio_close(&mut self, id: u32)
+host: Host: fn audio_open(&mut self, sample_rate: f32, channels: u32) -> Option<u32>
+host: Host: fn audio_pause(&mut self, id: u32, paused: bool)
+host: Host: fn audio_position(&mut self, id: u32) -> Option<f64>
+host: Host: fn audio_write(&mut self, id: u32, samples: &[f32]) -> usize
 host: Host: fn box_sizes(&mut self, doc: &Document, node: NodeId) -> Option<BoxSizes>
 host: Host: fn cache_send(&mut self, ctx: u32, data: Vec<u8>)
 host: Host: fn can_play_type(&mut self, mime: &str) -> &'static str

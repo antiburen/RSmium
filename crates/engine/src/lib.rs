@@ -49,6 +49,7 @@ mod shadow;
 mod svg;
 mod util;
 mod view;
+mod webaudio;
 
 pub use compose::{GlPlace, VideoLayer};
 pub use media::MediaUpdate;

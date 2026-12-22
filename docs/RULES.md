@@ -10,6 +10,9 @@ Chromium is a reference for architecture and behavior, never a dependency.
    - `crates/url/data/public_suffix_list.txt`: Public Suffix List (MPL 2.0).
    - `crates/codecs/src/opus/{silk,celt}_tables.rs`: numeric tables from RFC 6716 and its reference
      implementation (BSD, notice reproduced in the header of each file).
+   - `crates/codecs/src/mp3/tables.rs`: layer III tables of ISO/IEC 11172-3 and 13818-3 (Huffman, band widths,
+     `pretab`, antialias, `slen`, MPEG-2 partitions and synthesis window) taken from minimp3 (CC0 1.0) and converted
+     to our format; provenance in the header of the file.
    - `crates/encoding/data/indices.bin` and `crates/encoding/src/tables.rs`: indexes and labels from the WHATWG
      Encoding Standard (CC BY 4.0, notice in `crates/encoding/data/AVISO.txt`).
    - `crates/pdf/src/names.rs`: PDF font encodings (ISO 32000-2 annex D), CFF standard strings (Adobe TN 5176)

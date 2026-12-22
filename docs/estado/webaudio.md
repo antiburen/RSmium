@@ -1,0 +1,248 @@
+# Web Audio (`rsm-webaudio`, `rsm-webapi-audio`)
+
+## Hecho
+- Interfaces con la forma de Chrome 159 (nombres, herencia, `length` de constructores y metodos,
+  accesores de solo lectura y de lectura y escritura): `BaseAudioContext`, `AudioContext`,
+  `OfflineAudioContext`, `AudioNode`, `AudioScheduledSourceNode`, `AudioParam`, `AudioBuffer`,
+  `PeriodicWave`, `AudioListener`, `AudioDestinationNode`, todos los nodos de `BaseAudioContext` y sus
+  constructores, `OfflineAudioCompletionEvent` y `AudioProcessingEvent`. La API se instala al primer uso
+  de cualquiera de sus nombres (no cuesta nada a las paginas que no la usan). Solo en ventanas, no en
+  workers (como Chrome).
+- Proceso de la senal en Rust (`rsm-webaudio`, sin dependencias): cuanto de 128 tramas, mezcla de canales
+  del estandar, automatizacion de `AudioParam` (a-rate y k-rate), y los nodos `Gain`, `ConstantSource`,
+  `Oscillator` (con `PeriodicWave`), `AudioBufferSource`, `Analyser`, `Delay`, `StereoPanner`,
+  `BiquadFilter`, `IIRFilter`, `WaveShaper`, `ChannelSplitter`, `ChannelMerger`, `DynamicsCompressor`,
+  `Panner` (equal-power) y `Convolver`.
+- `OfflineAudioContext` determinista: el mismo grafo da las mismas muestras en cualquier equipo, sin
+  ruido anadido ni datos del hardware. `startRendering` por trozos de 32 768 tramas (una tarea cada uno),
+  `suspend(t)`/`resume()`, `complete` y `statechange`.
+- Politica de reproduccion automatica de Chrome: un `AudioContext` empieza `running` solo si el documento
+  ya tuvo activacion del usuario; si no, `suspended` con el aviso de Chrome en la consola, y `resume()`
+  queda pendiente hasta que arranca tras un gesto. `suspend()`, `close()` y `statechange`.
+- Valores de Chrome en Windows: `sampleRate` 48 000 (o el de las opciones, 3 000 a 768 000),
+  `baseLatency` 0,01, `outputLatency` 0, `destination.maxChannelCount` 2, `renderQuantumSize` 128.
+- Salida: el contexto en marcha calcula 50 ms por delante del reloj y lo entrega al integrador
+  (`Host::audio_open/audio_write/audio_position/audio_pause/audio_close`). Sin salida (sin dispositivo
+  o en pruebas) se calcula igual y se descarta: `currentTime`, `ended` y los analizadores se comportan
+  igual. Con salida que da su posicion, el reloj del contexto es el del dispositivo (lo que ya sono
+  mas lo que no cupo), no el del `Host`, y no calcula mas de 100 ms por delante de el.
+- En el motor (`rsm-engine`, `webaudio.rs`) cada salida es un reproductor mas, con un numero del
+  mismo espacio que los de `<video>`: `AudioOpen { player, sample_rate }` al navegador, que responde
+  con `MediaEvent::Control` (bloque de control de solo lectura, con el reloj) y
+  `MediaEvent::AudioRing` (anillo `rsm_media::shared` que escribe el renderer, en estereo: mono se
+  duplica y de mas de dos canales quedan los dos primeros). `resume`/`suspend` son
+  `MediaCommand::Play`/`Pause`; `close`, `MediaClose`. Hasta que llega el anillo no se acepta nada
+  y el contexto sigue con su reloj. Al destruirse el documento (navegacion o reinicio por un
+  `<meta charset>` tardio) el motor suelta todas sus salidas y manda `MediaClose` por cada una; desde
+  ahi no abre mas (tampoco desde `pagehide` o `unload`). Una pagina con una salida abierta no entra
+  en la cache de ida y vuelta.
+- En el navegador (`rsm-host`, `MediaHub::open_audio`) cada salida es una voz del mezclador, como las
+  de `<video>`: el navegador crea el bloque de control (compartido solo con el renderer de la pagina,
+  de solo lectura) y el anillo (solo con ese renderer, de lectura y escritura; un cuarto de segundo,
+  entre 4096 y 262 144 tramas), y suena por el dispositivo o, en pruebas, por el sumidero nulo. Tope
+  de 16 salidas por pagina: las demas no reciben anillo y su contexto sigue con su reloj, sin sonar.
+  `Play`/`Pause`, `MediaClose`, el silencio de la pestana y el indicador de sonido van a esa voz; el
+  cambio de documento, el cierre de la pagina y el fin del renderer la cierran. La voz no se cierra ni
+  espera a juntar datos al quedarse sin ellos: suena lo que haya, y su reloj cuenta solo lo que sono.
+  De la cabecera del anillo (la escribe la pagina) solo vale donde empezar a leer, acotado a lo
+  escrito: la frecuencia es la de la apertura y el tiempo no salta. Fuera de 8000 a 192 000 Hz el
+  dispositivo se abre en el extremo mas cercano y la voz convierte por interpolacion lineal.
+- `decodeAudioData` (promesa y retrollamadas, el `ArrayBuffer` queda separado como en Chrome): WAV
+  (PCM de 8, 16, 24 y 32 bits y coma flotante de 32 y 64) y Opus en WebM/Matroska y en Ogg, con
+  decodificadores propios (`rsm-codecs`, demultiplexores `rsm-media::webm` y `rsm-media::ogg`),
+  remuestreado a la frecuencia del contexto. Opus: la primera pista de audio; sin las muestras de
+  relleno del principio (en WebM, como Chrome, el mayor entre `CodecDelay` redondeado a la unidad de
+  tiempo del archivo, 6,5 ms con la de 1 ms son 7 ms, y el `pre-skip` de `OpusHead`; en Ogg, el
+  `pre-skip`) ni las del final (`DiscardPadding` de WebM, posicion de granulo de la pagina final de
+  Ogg); hasta 8 canales, los de la familia 1 en el orden de Web Audio (L, R, C, LFE, traseros,
+  laterales), y no mas flujos que canales (ningun archivo real los tiene; cada flujo cuesta su estado). Un paquete o un
+  trozo de contenedor que no se puede leer acaba la decodificacion con lo que haya (sin nada,
+  `EncodingError`). En Ogg, las paginas con CRC mal se saltan y un paquete que pierde un trozo se
+  descarta; no se recorta el principio por la posicion de granulo de la primera pagina (flujos que
+  no empiezan en 0) y los flujos encadenados acaban en el primero.
+- `decodeAudioData` de Opus en MP4 no fragmentado (`rsm-media::mp4`: la primera pista de audio,
+  sus tablas leidas del archivo sin copiarlas). Como Chrome, de lo decodificado queda la ventana de
+  la primera edicion con contenido de la lista de edicion (`media_time` y su duracion) y de ella se
+  quita el `pre-skip` de `dOps`; sin lista, todo menos el `pre-skip`. Medido con Chrome 159 sobre
+  MP4 propios de 200 paquetes de 960 muestras (la misma longitud y las mismas muestras, a -100 dB):
+
+  | `pre-skip` | Lista de edicion | Chrome | RSmium |
+  |---|---|---|---|
+  | 312 | ninguna | 191 688 | 191 688 |
+  | 312 | `media_time` 312, 191 688 | 191 376 | 191 376 |
+  | 312 | `media_time` 312, 190 688 | 190 376 | 190 376 |
+  | 312 | `media_time` 0, 192 000 | 191 688 | 191 688 |
+  | 0 | `media_time` 500, 191 500 | 191 500 | 191 500 |
+  | 0 | ninguna | 192 000 | 192 000 |
+
+  Unas tablas que repiten la misma posicion no dan mas muestras que bytes tiene el archivo. Las
+  ediciones vacias del principio no cuentan, una duracion de cero llega hasta el final y los
+  tiempos pasan a 48 kHz hacia abajo. No se admiten aun AAC (Chrome si) ni MP3 en MP4, ni el
+  MP4 fragmentado en `decodeAudioData`; `rsm-media::adts` lee ya las tramas ADTS de AAC.
+- `decodeAudioData` de MP3 (capa III: MPEG-1, MPEG-2 y MPEG-2.5, `rsm-codecs::mp3` con
+  `rsm-media::mp3`), a la frecuencia del archivo: la etiqueta ID3v2 del principio y la ID3v1 del
+  final se saltan, hacen falta dos tramas seguidas que cuadren para reconocerlo, y se quitan las
+  muestras que diga la etiqueta de LAME (`retraso + 529` al principio, `relleno - 529` al final) o
+  `iTunSMPB` (su retraso al principio, y se deja su longitud), como Chrome; sin ellas, nada. Como
+  Chrome, una cabecera Xing sin numero de tramas ni de bytes no cuenta: su trama es audio (en
+  silencio) y de LAME solo se quita lo del principio; si lo que se quita no deja nada,
+  `EncodingError`. Formato libre (sin tasa en la cabecera): no se admite (Chrome si). Una
+  trama que no se puede decodificar se salta; tras basura entre tramas se olvida el deposito de
+  bits (las que lo pidan salen en silencio); si los canales cambian a mitad se acaba con lo que haya.
+  Comprobado contra Chrome (`decodeAudioData`, flujos sinteticos que recorren toda la sintaxis): a
+  menos de 0,01 pasos de 16 bits. Donde la norma o Media Foundation hacen otra cosa, como Chrome: la
+  banda 21 (y la corta 12) usa la posicion de intensidad de la anterior; en MPEG-2 todas las
+  posiciones de intensidad valen (la norma da por no valida la mas alta); el estereo se aplica
+  antes de reordenar los bloques cortos (con tipos de bloque distintos en los dos canales cambia el
+  resultado); las regiones de Huffman que pasan de las bandas acaban en la ultima. Diferencia con
+  Chrome: los bloques mixtos de MPEG-1 y MPEG-2 (a 8 kHz coinciden) se decodifican como dice la
+  norma y como Media Foundation; Chrome da silencio o ruido saturado en su parte corta. Ningun
+  codificador conocido los usa. La sintesis usa una DCT rapida de 32 y las IMDCT, DCT-IV por una
+  DFT de 9 (o de 3); las subbandas a cero no se transforman. Tres minutos de estereo a 128 kb/s, en
+  unos 0,19 s de CPU (Chrome, unos 0,34 s en la misma maquina).
+- `decodeAudioData` de FLAC (`rsm-codecs::flac`, RFC 9639): archivo `.flac` (tambien tras una
+  etiqueta ID3v2), en Ogg y en WebM/Matroska (`A_FLAC`), de 4 a 32 bits y hasta 8 canales, a la
+  frecuencia del archivo. Como Chrome: hasta 16 bits las muestras se llevan a 16 y pasan a `[-1, 1]`
+  como en un WAV (los positivos entre 32 767, los negativos entre 32 768); no se recorta nada (ni con el total de `STREAMINFO` ni con la
+  posicion de granulo de Ogg); en un `.flac` una trama rota (CRC-8 o CRC-16 mal, o que no cuadra
+  con `STREAMINFO` en canales, frecuencia o tamano de bloque) se salta buscando la siguiente
+  cabecera; en Ogg y WebM un CRC-16 mal no impide usar la trama, y una trama que no se puede leer
+  se salta; en Ogg hace falta la version 1 de la correspondencia y `VORBIS_COMMENT` tras la primera
+  cabecera; metadatos sin su ultimo bloque, error. Comprobado contra Chrome (`decodeAudioData` de
+  archivos hechos a mano) y contra Media Foundation. Diferencia con Chrome: una trama con otros bits
+  por muestra que `STREAMINFO` se salta (Chrome la decodifica).
+- `decodeAudioData` de Vorbis (`rsm-codecs::vorbis`, especificacion de Xiph): en Ogg y en
+  WebM/Matroska (`A_VORBIS`, cabeceras con el encaje de Xiph en `CodecPrivate`), hasta 8 canales
+  y 655 350 Hz (como FLAC),
+  a la frecuencia y con los canales de la cabecera (no los de la pista), en el orden de Chrome (el de
+  Opus). Como Chrome: en Ogg, si la primera posicion de granulo es menor que lo decodificado hasta
+  ella se quita del principio la diferencia (una mayor no cambia nada), y la ultima quita del final
+  lo que sobre, como mucho el ultimo paquete; en WebM, `CodecDelay` y `DiscardPadding` redondeados
+  a la muestra a la frecuencia del flujo (sin pasar por la escala de tiempo, al contrario que Opus);
+  un paquete que no se puede decodificar se salta y uno cortado da lo que se pueda leer. Comprobado
+  contra Chrome con archivos reales (diferencia maxima 8e-7) y con flujos al azar que recorren toda
+  la sintaxis. Donde Chrome se aparta de la norma, se hace como Chrome: los libros de codigos tienen
+  que formar un arbol completo (una sola entrada usada, solo de longitud 1); el desacoplamiento va
+  del primer paso al ultimo; y en los residuos solo se leen vectores enteros (si la particion no es
+  multiplo de las dimensiones del libro, lo que sobra queda a cero). Diferencias con Chrome: como libvorbis, un
+  residuo cuyo libro de clases no cabe (`clasificaciones^dimensiones` mayor que sus entradas) hace
+  la configuracion no valida (no se ha medido que hace Chrome); un paquete vacio se salta (Chrome acaba la decodificacion en el segundo); el suelo 0 con curvas casi
+  singulares (valores de mas de 1e7, que ningun codificador da) difiere hasta un 1 % relativo; con
+  un desbordamiento los dos dan valores no finitos; y en WebM Chrome rechaza algunas
+  configuraciones validas que aqui se decodifican (las de libvorbis las acepta). Con dos de los
+  flujos al azar Chrome no acaba nunca (`decodeAudioData` no responde); aqui decodifican con su
+  trabajo contado. Unas 300 veces el tiempo real en estereo a 44,1 kHz.
+- Limites: 64 contextos vivos por ventana, 65 536 nodos por contexto, 4096 conexiones por entrada o
+  parametro (las demas se ignoran; Chrome no tiene tope), 256 MiB por `decodeAudioData` (WAV de 3000
+  a 768 000 Hz), 2^28 muestras por `AudioBuffer`, y 512 MiB de memoria propia por pagina: los nodos
+  (sus buses, parametros con sus eventos, analizadores, curvas, convolvers), las muestras que usan
+  (una copia por `AudioBuffer` aunque la usen muchos; la tabla que las comparte no las retiene: la
+  copia que ya no usa ningun nodo, como la de un `ConvolverNode` tras calcular su respuesta, se
+  suelta), las conexiones, las formas de onda (una por `PeriodicWave`,
+  compartida por sus osciladores; las integradas, una por contexto), las lineas de retardo y los
+  pre-retardos del compresor (contados con dos canales al crearlos) y las decodificaciones en curso.
+  Crear o configurar lo que no cabe da `NotSupportedError` (en `decodeAudioData`, `EncodingError`);
+  los eventos de automatizacion y las conexiones que no caben se ignoran. Al calcular, lo que crecen
+  buses, lineas de retardo y el estado por canal de WaveShaper (sobremuestreo), IIRFilter y
+  BiquadFilter (hasta 32 canales) sale del mismo tope: sin margen no crecen y esos canales suenan a
+  silencio. El convolver reserva al asignar la respuesta todo lo que usara (lineas de retardo de
+  dos entradas incluidas), y el canal de sobra de cada bus cuenta desde que se crea. Las lineas de retardo y los compresores dejan siempre 8 MiB del margen para los buses. Chrome no tiene este tope (solo el de la memoria del proceso).
+- Cada grafo lleva su cuenta de memoria al dia (vuelve a contar solo los nodos que cambian), asi
+  que comprobar el tope no cuesta lo que mide el grafo.
+- El calculo va en el hilo de la pagina, acotado por tarea: en tiempo real, 0,1 s de audio y 2^22
+  unidades de trabajo como mucho (una por muestra de cada canal que entra o sale de un nodo, de cada
+  parametro y de cada canal de cada conexion que se mezcla; por muestra de salida, ademas, un IIR
+  cuenta sus coeficientes, un WaveShaper con sobremuestreo sus pasos por los filtros (4 x 31 con x2,
+  12 x 31 con x4) y un biquad automatizado 64 por sus coeficientes; en los convolvers, sus
+  operaciones; unos 10 ms con un grafo corriente). Nunca menos de un cuanto por tarea: un cuanto muy
+  caro (cientos de miles de conexiones, decenas de WaveShaper x4 de 32 canales) ocupa su tarea
+  entera, como en Chrome ocupa su hilo de audio. Un retraso de
+  hasta 2 s se recupera en las tareas siguientes; uno mayor queda como hueco. Sin conexion, trozos
+  de 32 768 tramas con el mismo presupuesto. Se cuenta trabajo y no tiempo: no depende de la
+  maquina. `decodeAudioData` decodifica el audio comprimido por pasos de 2^17 unidades: muestras de
+  salida y de cada canal de cada flujo decodificado, bytes leidos, bytes comprobados con el CRC de
+  Ogg (tambien los de paginas falsas) y elementos de WebM recorridos (unos 3 ms de media de Opus
+  estereo, 6 ms de ocho flujos acoplados; en MP3, dos unidades por muestra y canal, y 64 KiB por
+  cada busqueda de trama tras basura; en FLAC, `1 + orden / 16` por muestra de cada subtrama
+  empezada, salga bien o no (un LPC de orden 32 cuesta unas cuatro veces una literal), y los bytes
+  recorridos al buscar la siguiente; en Vorbis, una por muestra de cada canal del bloque y por paso
+  de acoplamiento con canales en uso, una por palabra de codigo leida (las largas se buscan por
+  biseccion), una por cada cuatro valores de residuo de cada particion leida, dos por linea y una
+  por cada ocho coeficientes en el suelo 0, y una por cada 16 bytes de configuracion al crearla) y remuestrea por pasos de 2^20 productos
+  (ver el remuestreo, abajo), cada uno en su tarea. El audio comprimido va directamente a los bytes de
+  los canales de la `AudioBuffer`, reservados de una vez con la longitud que diga el archivo
+  (`STREAMINFO` de FLAC, la duracion de WebM, la ultima posicion de granulo de Ogg, LAME o Xing, o
+  en un MP3 sin ellos la primera trama por el numero de tramas que caben), como mucho 256 tramas
+  por byte del archivo (de entrada y, remuestreadas, de salida) y nunca mas que el margen; sin longitud, o si no basta, crece (doblando, o
+  un cuarto mas pasada la longitud, o lo justo si no cabe) solo dentro de la memoria propia de la
+  pagina, con el estado de los decodificadores. A otra frecuencia se remuestrea mientras se
+  decodifica (de la entrada solo queda la ventana del nucleo; lo que el final de un MP3 o la primera
+  posicion de granulo de Vorbis aun pueden quitar no se remuestrea antes de saberse), con el mismo
+  resultado bit a bit. Lo mas que ocupa es la salida (tres minutos de estereo: 61 MB, como la
+  `AudioBuffer`; Chrome, unos 130). Al acabar, los canales pasan a JS uno a uno (hoy con una copia
+  de cada uno: hasta un canal de mas). Pendiente: calcular fuera del hilo de la pagina (con el
+  anillo del mezclador); el WAV sigue con su copia decodificada y la de la `AudioBuffer`.
+- Remuestreo (`decodeAudioData`, y respuestas de `ConvolverNode` a otra frecuencia): sinc
+  enventanado (Blackman) de 15 muestras de semiancho en la senal mas lenta, con el corte a 0,9 de
+  Nyquist, como el de Chrome; nucleos por fase en `f32` y productos en `f32` en un orden fijo
+  (determinista). Con una relacion racional de denominador pequeno (44,1 a 48 kHz son 160/147),
+  un nucleo exacto por fase; con otra, 64 a 1024 fases por muestra e interpolacion lineal entre
+  las dos mas cercanas. La longitud es la de Chrome, `floor(len / (from / to))` (48 000 tramas de
+  48 a 44,1 kHz dan 44 099). Respuesta a tonos (medida en `decodeAudioData`), respecto de Nyquist de
+  la senal mas lenta:
+
+  | Frecuencia | Chrome | RSmium |
+  |---|---|---|
+  | 0,5 | 0,00 dB | 0,00 dB |
+  | 0,8 | -0,34 dB (-0,48 al bajar) | -0,44 dB |
+  | 0,9 | -6,03 dB | -6,02 dB |
+  | 0,95 | -14,1 dB (-13,3 al bajar) | -13,5 dB |
+  | 0,98 | -21,7 dB (-19,8 al bajar) | -20,3 dB |
+  | 1,02 (al bajar) | -32,5 dB | -33,4 dB |
+  | 1,05 (al bajar) | -46,7 dB | -48,4 dB |
+
+  Con una senal de prueba (tonos, un barrido y un impulso), la diferencia con Chrome es de -83 dB
+  (RMS, respecto de la senal) de 44,1 a 48 kHz y de 48 a 44,1, y de -54 dB de 22,05 a 48 kHz.
+  Tres minutos de estereo de 44,1 a 48 kHz se remuestrean en unos 0,14 s de CPU (antes, 3,4 s).
+  Los nucleos ocupan como mucho 8 MiB (entre las frecuencias de un contexto y las de un archivo,
+  menos de 2): bajar mas de unas mil veces con frecuencias sin relacion entera pequena no se
+  remuestrea (la `AudioBuffer` queda a la frecuencia del archivo; Chrome si remuestrea).
+- `ConvolverNode`: particiones crecientes (de un cuanto a 2^15 tramas), sin latencia; espectros en
+  `f32`. El trabajo de cada bloque (FFT y productos) se reparte entre los cuantos de ese bloque: sin
+  picos cada 2^15 tramas.
+- Un `OfflineAudioContext` terminado conserva su grafo como Chrome (`reduction` del compresor y los
+  analizadores dan lo del final del calculo), pero solo los 8 ultimos de la pagina, fuera del tope
+  de 64 contextos y dentro de los 512 MiB. Con uno mas antiguo, `reduction` da 0 y los analizadores
+  no tocan el array (en Chrome dura lo que duren los nodos).
+- Automatizacion de `AudioParam`: hasta 65 536 eventos por parametro (los demas se ignoran; Chrome no
+  tiene tope); programarlos en cualquier orden cuesta `log n` cada uno.
+- Los primordiales de `audio.js` se capturan al crear la ventana (`audio_boot.js`): lo que la
+  pagina cambie despues en los globales no le afecta.
+
+## Pendiente
+- `decodeAudioData` de AAC (MP4 y ADTS) y de MP3 en MP4: con decodificadores propios; hoy
+  rechaza con `EncodingError`.
+- `MediaElementAudioSourceNode` existe pero no lleva el sonido del elemento al grafo: el elemento sigue
+  sonando por su cuenta y el nodo da silencio.
+- `ScriptProcessorNode` existe (y `createScriptProcessor` valida como Chrome) pero no dispara
+  `audioprocess` y da silencio. `AudioWorklet.addModule` rechaza con `AbortError` y `AudioWorkletNode`
+  falla como con un procesador sin registrar.
+- `createMediaStreamSource` y `createMediaStreamDestination`: sin `MediaStream`, fallan.
+- `DynamicsCompressorNode` no da las muestras de Chrome (y por eso tampoco su huella de audio). La
+  especificacion fija la estructura (pre-retardo de 6 ms, `[[detector average]]`, `[[compressor gain]]`,
+  makeup `(1/curva(1))^0.6`) y deja al navegador la forma de la rodilla, la curva del detector y la de
+  la envolvente. Medido contra Chrome 159 (`cargo run --release -p rsm-webaudio --example medir_compresor`):
+  - Curva estatica (continua de -60 a +12 dB, y con otros `threshold`/`knee`/`ratio`): a menos del
+    0,03 %, salvo con `ratio` 1 (Chrome sigue comprimiendo un poco: ganancia 1,026 a -60 dB).
+  - Dinamica: Chrome cae mucho al empezar (ganancia 0,24 a los 6 ms con `attack` 0,003 frente a 0,495
+    del regimen) y se recupera en unos 10 000 cuadros; su liberacion depende de `release` de forma
+    adaptativa. La nuestra (detector instantaneo, ataque y liberacion exponenciales) no cae.
+  - Huella (triangulo de 10 kHz, 4410 cuadros): 1932,04 frente a 1079,888 (+79 %). Un modelo ajustado a
+    las medidas de Chrome (detector lento y mas rapido cuanto mas se comprime) la deja en 1146,7
+    (+6,2 %), pero no la iguala y su detector decrece con la atenuacion (la especificacion pide que
+    crezca). Igualarla al bit exigiria reproducir el codigo de Chromium (regla 1): pendiente de decision.
+- `PannerNode` con `HRTF` usa equal-power. `playbackStats`, `onsinkchange` y dispositivos de salida
+  (`setSinkId` solo acepta el predeterminado).
+- `latencyHint` se valida pero no cambia `baseLatency`.
+- Los nodos no se liberan del grafo cuando el script los suelta (sin finalizacion): cuentan para el limite
+  de nodos hasta que se cierra el contexto.

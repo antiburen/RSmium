@@ -375,6 +375,7 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
     // En los workers, en `worker::setup_scope` (con el prototipo del global ya cambiado).
     if !worker {
         (crate::areas::areas().cache_install)(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+        (crate::areas::areas().audio_install)(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     }
     cx.realm.set(Some(rt.current_realm()));
     Ok(cx)

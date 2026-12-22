@@ -16,6 +16,10 @@ None (only `std`). It is the base: it cannot depend on any other crate in the wo
   certificate validation is never disabled.
 - `media`: decoding through Media Foundation and audio output through WASAPI.
 - `system`, `time`: system information and clocks.
+- `alloc`: an allocator that counts live memory and its peak, to measure in test binaries what something really
+
+  takes.
+
 
 ## Security invariants
 - Every `unsafe` block carries `// SAFETY:` and sits behind a safe function: no caller

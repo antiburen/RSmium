@@ -58,10 +58,17 @@ Decoder:: fn feed(&mut self, packet: &[u8], time: i64, duration: i64) -> Result<
 Decoder:: fn flush(&mut self)
 Decoder:: fn new() -> Self
 Decoder:: fn surfaces(&self) -> u8
+Demuxer:: fn next(&mut self, b: &[u8]) -> Event
+Demuxer:: fn next(&mut self, b: &[u8]) -> Option<Range<usize>>
+Demuxer:: fn next(&mut self, data: &[u8]) -> Event
 Demuxer:: fn next(&mut self, src: &dyn Source) -> Res<Option<Frame>>
+Demuxer:: fn next_within(&mut self, src: &dyn Source, budget: usize) -> (Res<Next>, usize)
+Demuxer:: fn open(b: &[u8]) -> Option<Demuxer>
+Demuxer:: fn open(data: &[u8]) -> Option<Demuxer>
 Demuxer:: fn open(src: &dyn Source) -> Res<Demuxer>
 Demuxer:: fn seek(&mut self, src: &dyn Source, time_ns: i64) -> Res<()>
 Demuxer:: fn track(&self, number: u64) -> Option<&Track>
+Demuxer:: fn work(&self) -> usize
 Element:: fn advancing(&self) -> bool
 Element:: fn awaits_stable(&self) -> bool
 Element:: fn current_time(&self, clock: Option<i64>) -> f64
@@ -110,7 +117,10 @@ FrameReader:: fn row(&mut self, slot: usize, r: usize) -> Option<(&[u8], &[u8])>
 FrameWriter:: fn layout(&self) -> FrameLayout
 FrameWriter:: fn new(mem: M, layout: FrameLayout) -> Option<FrameWriter<M>>
 FrameWriter:: fn publish<C: SharedBytes>(&mut self, control: &Control<C>, time: i64, matrix: u32, full_range: bool, mut rows: impl FnMut(bool, usize, &mut dyn FnMut(&[u8])))
+Header:: fn config(&self) -> [u8; 2]
 Header:: fn intra(&self) -> bool
+Header:: fn parse(b: &[u8]) -> Option<Header>
+Header:: fn rate(&self) -> u32
 Init:: fn track(&self, id: u32) -> Option<&Track>
 LocalBytes:: fn new(len: usize) -> LocalBytes
 Matrix:: fn from_code(c: u32) -> Matrix
@@ -121,6 +131,10 @@ Parser:: fn pending(&self) -> usize
 Parser:: fn push(&mut self, data: &[u8])
 Parser:: fn reset(&mut self)
 Persist:: fn reset(&mut self)
+Reader:: fn next(&mut self, data: &[u8]) -> Event
+Reader:: fn open(data: &[u8], accept: impl Fn(&[u8]) -> bool) -> Option<Reader>
+Reader:: fn position(&self) -> usize
+Reader:: fn work(&self) -> usize
 Refusal:: fn message(self) -> &'static str
 Refusal:: fn name(self) -> &'static str
 Resampler:: fn process(&mut self, input: &[f32], rate: f64, out: &mut Vec<f32>, max_out: usize) -> usize
@@ -156,6 +170,21 @@ TimeRanges:: fn nearest(&self, t: f64) -> Option<f64>
 TimeRanges:: fn new() -> TimeRanges
 TimeRanges:: fn start(&self, i: usize) -> Option<f64>
 VuiColor:: fn matrix(&self, height: u32) -> u8
+adts: Demuxer.first: Header
+adts: Event::End
+adts: Event::Frame(Range<usize>, Header)
+adts: Event::Progress
+adts: Header.blocks: u8
+adts: Header.channels: u8
+adts: Header.header_len: usize
+adts: Header.len: usize
+adts: Header.object: u8
+adts: Header.rate_index: u8
+adts: const MAX_RESYNC_STEP: usize
+adts: const RATES: [u32; 13]
+adts: enum Event
+adts: struct Demuxer
+adts: struct Header
 audio: fn apply_gain(samples: &mut [f32], from: f32, to: f32)
 audio: fn energy(samples: &[f32]) -> f64
 audio: fn to_stereo(input: &[f32], channels: usize, out: &mut Vec<f32>)
@@ -439,6 +468,7 @@ impl LocalBytes
 impl Matrix
 impl Parser
 impl Persist
+impl Reader
 impl Refusal
 impl Resampler
 impl Scaler
@@ -480,6 +510,7 @@ mime::codec: const PCM: &str
 mime::codec: const VORBIS: &str
 mime::codec: const VP8: &str
 mime::codec: const VP9: &str
+mod adts
 mod audio
 mod element
 mod fmp4
@@ -490,6 +521,8 @@ mod hevc::ps
 mod mime
 mod mime::codec
 mod mp3
+mod mp4
+mod ogg
 mod ranges
 mod scale
 mod shared
@@ -499,16 +532,74 @@ mod vp9::header
 mod webm
 mod webm::stream
 mod yuv
+mp3: Demuxer.channels: u32
+mp3: Demuxer.gapless: Gapless
+mp3: Demuxer.sample_rate: u32
+mp3: Demuxer.samples_per_frame: u32
+mp3: Demuxer.version: u8
+mp3: Event::End
+mp3: Event::Frame { range: std::ops::Range<usize>, after_gap: bool }
+mp3: Event::Progress
+mp3: Gapless.end_trim: u64
+mp3: Gapless.keep: Option<u64>
+mp3: Gapless.skip: u64
 mp3: Info.channels: u32
 mp3: Info.duration: f64
 mp3: Info.layer: u8
 mp3: Info.sample_rate: u32
 mp3: Info.start: usize
+mp3: const DECODER_DELAY: u64
 mp3: const MAX_DECLARED_FRAMES: u32
 mp3: const MAX_FRAMES: usize
+mp3: const MAX_RESYNC_STEP: usize
 mp3: const MAX_SYNC_SEARCH: usize
+mp3: enum Event
 mp3: fn probe(data: &[u8]) -> Option<Info>
+mp3: struct Demuxer
+mp3: struct Gapless
 mp3: struct Info
+mp4: Codec::Aac(Vec<u8>)
+mp4: Codec::Mp3
+mp4: Codec::Opus(Vec<u8>)
+mp4: Demuxer.smpb: Option<Smpb>
+mp4: Demuxer.track: Track
+mp4: Edit.duration: u64
+mp4: Edit.empty: u64
+mp4: Edit.media_time: i64
+mp4: Smpb.delay: u64
+mp4: Smpb.length: u64
+mp4: Smpb.padding: u64
+mp4: Track.channels: u32
+mp4: Track.codec: Codec
+mp4: Track.duration: u64
+mp4: Track.edit: Option<Edit>
+mp4: Track.movie_timescale: u32
+mp4: Track.rate: u32
+mp4: Track.samples: u32
+mp4: Track.timescale: u32
+mp4: const MAX_CONFIG: usize
+mp4: enum Codec
+mp4: struct Demuxer
+mp4: struct Edit
+mp4: struct Smpb
+mp4: struct Track
+ogg: Event::End
+ogg: Event::Packet(Packet)
+ogg: Event::Progress
+ogg: Event::TooLarge
+ogg: Packet.data: Vec<u8>
+ogg: Packet.eos: bool
+ogg: Packet.granule: Option<i64>
+ogg: const BOS: u8
+ogg: const CONTINUED: u8
+ogg: const EOS: u8
+ogg: const MAX_PACKET: usize
+ogg: const MAX_STREAMS: usize
+ogg: enum Event
+ogg: fn page_crc(page: &[u8]) -> u32
+ogg: fn write_page(out: &mut Vec<u8>, serial: u32, seq: u32, flags: u8, granule: i64, packet: &[u8])
+ogg: struct Packet
+ogg: struct Reader
 ranges: struct TimeRanges(Vec<(f64, f64)>)
 scale: Placement.clip: (i32, i32, i32, i32)
 scale: Placement.dest: (i32, i32, i32, i32)
@@ -656,6 +747,9 @@ webm: Frame.duration_ns: Option<u64>
 webm: Frame.keyframe: bool
 webm: Frame.time_ns: i64
 webm: Frame.track: u64
+webm: Next::End
+webm: Next::Frame(Frame)
+webm: Next::Pending
 webm: Source: fn len(&self) -> Option<u64>
 webm: Source: fn read_at(&self, pos: u64, buf: &mut [u8]) -> io::Result<usize>
 webm: Track.bit_depth: u32
@@ -688,6 +782,7 @@ webm: const MAX_HEADER_ELEMENT: u64
 webm: const MAX_TRACKS: usize
 webm: enum Codec
 webm: enum Error
+webm: enum Next
 webm: enum TrackKind
 webm: fn opus_packet_duration_ns(p: &[u8]) -> Option<u64>
 webm: struct Demuxer

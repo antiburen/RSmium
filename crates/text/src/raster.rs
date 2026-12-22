@@ -16,13 +16,15 @@ pub const MAX_DIM: usize = 1 << 14;
 /// Maximo de subdivisiones por curva.
 const MAX_SUBDIV: usize = 128;
 
-/// Acumulador de cobertura de `w` x `h` celdas.
+/// Acumulador de cobertura de `w` x `h` celdas. En `f64`: con cientos de miles de bordes por
+/// fila, el redondeo de `f32` dejaba un resto que se extendia por el resto de la fila (fuera de
+/// la figura). Los bordes se calculan en `f32`; lo que se suma en las celdas, en `f64`.
 #[derive(Default, Clone)]
 pub struct Rasterizer {
     w: usize,
     h: usize,
     stride: usize,
-    acc: Vec<f32>,
+    acc: Vec<f64>,
     min_x: usize,
     max_x: usize,
     min_y: usize,
@@ -168,7 +170,7 @@ impl Rasterizer {
             let row = y * stride;
             let dy = ((y + 1) as f32).min(y1) - (y as f32).max(y0);
             let xnext = x + dxdy * dy;
-            let d = dy * dir;
+            let d = f64::from(dy * dir);
             let (xa, xb) = if x < xnext { (x, xnext) } else { (xnext, x) };
             let xa_floor = xa.floor().max(0.0);
             let xai = (xa_floor as usize).min(wmax - 1);
@@ -177,14 +179,14 @@ impl Rasterizer {
             self.min_x = self.min_x.min(xai);
             self.max_x = self.max_x.max(xbi.min(self.w));
             if xbi <= xai + 1 {
-                let xm = (0.5 * (x + xnext) - xa_floor).clamp(0.0, 1.0);
+                let xm = f64::from((0.5 * (x + xnext) - xa_floor).clamp(0.0, 1.0));
                 self.acc[row + xai] += d - d * xm;
                 self.acc[row + xai + 1] += d * xm;
             } else {
-                let s = (xb - xa).recip();
-                let x0f = xa - xa_floor;
+                let s = f64::from(xb - xa).recip();
+                let x0f = f64::from(xa - xa_floor);
                 let a0 = 0.5 * s * (1.0 - x0f) * (1.0 - x0f);
-                let x1f = xb - xb_ceil + 1.0;
+                let x1f = f64::from(xb - xb_ceil + 1.0);
                 let am = 0.5 * s * x1f * x1f;
                 self.acc[row + xai] += d * a0;
                 if xbi == xai + 2 {
@@ -195,7 +197,7 @@ impl Rasterizer {
                     for xi in xai + 2..xbi - 1 {
                         self.acc[row + xi] += d * s;
                     }
-                    let a2 = a1 + (xbi - xai - 3) as f32 * s;
+                    let a2 = a1 + (xbi - xai - 3) as f64 * s;
                     self.acc[row + xbi - 1] += d * (1.0 - a2 - am);
                 }
                 self.acc[row + xbi.min(wmax)] += d * am;
@@ -248,7 +250,7 @@ impl Rasterizer {
             let row = &mut self.acc[y * stride..y * stride + stride];
             let o = y * out_stride;
             let Some(orow) = out.get_mut(o + x0..o + w) else { continue };
-            let mut s = 0.0f32;
+            let mut s = 0.0f64;
             for (a, d) in row[x0..w].iter_mut().zip(orow.iter_mut()) {
                 s += *a;
                 *a = 0.0;
@@ -280,7 +282,7 @@ impl Rasterizer {
         let w = self.w;
         for y in y0..y1 {
             let row = &mut self.acc[y * stride..y * stride + stride];
-            let mut s = 0.0f32;
+            let mut s = 0.0f64;
             for (a, d) in row[x0..w].iter_mut().zip(line.iter_mut()) {
                 s += *a;
                 *a = 0.0;
@@ -367,5 +369,33 @@ impl OutlineSink for OutlineRaster<'_> {
 impl Drop for OutlineRaster<'_> {
     fn drop(&mut self) {
         self.finish();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Cientos de miles de bordes por fila (un trazado de un millon de puntos en un lienzo) no
+    /// dejan cobertura fuera de la figura: en `f32`, el redondeo de las sumas dejaba un resto que
+    /// llegaba hasta el final de la fila.
+    #[test]
+    fn many_edges_leave_nothing_outside_the_figure() {
+        let mut r = Rasterizer::new(200, 4);
+        for i in 0..200_000u32 {
+            // Cuadrilateros finos e inclinados que se solapan en x < 100, con bordes fraccionarios.
+            let x = (i % 97) as f32 + 0.37;
+            let k = (i % 13) as f32 * 0.11;
+            r.line(x, 0.0, x + 3.0 + k, 4.0);
+            r.line(x + 3.0 + k, 4.0, x + 4.3 + k, 4.0);
+            r.line(x + 4.3 + k, 4.0, x + 1.3, 0.0);
+            r.line(x + 1.3, 0.0, x, 0.0);
+        }
+        let mut out = vec![0u8; 200 * 4];
+        r.accumulate(FillRule::NonZero, &mut out, 200);
+        for y in 0..4 {
+            assert_eq!(out[y * 200 + 50], 255, "dentro, fila {y}");
+            assert!(out[y * 200 + 110..y * 200 + 200].iter().all(|&v| v == 0), "fuera, fila {y}: {:?}", &out[y * 200 + 110..y * 200 + 120]);
+        }
     }
 }

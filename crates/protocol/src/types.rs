@@ -431,6 +431,11 @@ pub type PlayerId = u32;
 pub const MEDIA_TICKS: i64 = 10_000_000;
 /// Duracion maxima creible de un medio (un ano).
 pub const MAX_MEDIA_TICKS: i64 = 366 * 24 * 3600 * MEDIA_TICKS;
+/// Frecuencias de muestreo de una salida de Web Audio (las de `AudioContext`).
+pub const MIN_AUDIO_RATE: u32 = 3000;
+pub const MAX_AUDIO_RATE: u32 = 768_000;
+/// Bytes del anillo de una salida de Web Audio (medio segundo a la frecuencia mas alta sobra).
+pub const MAX_AUDIO_RING: u64 = 16 << 20;
 /// Lado maximo de un fotograma de video.
 pub const MAX_VIDEO_SIDE: u32 = 8192;
 
@@ -485,6 +490,9 @@ wire_enum! {
         Origin = 10 { opaque: bool },
         /// El video pasa a decodificarse en el proceso de GPU (`gpu`) o vuelve a software.
         Decoder = 11 { gpu: bool },
+        /// Anillo de muestras de una salida de `AudioOpen` (lectura y escritura en el renderer: lo
+        /// escribe el y lo lee el navegador, que no se fia de lo que encuentra).
+        AudioRing = 12 { handle: u64, len: u64 },
     }
 }
 
@@ -616,6 +624,7 @@ impl MediaEvent {
             MediaEvent::Buffered { ranges, .. } => ranges.len() <= 64 && ranges.iter().all(|r| 0 <= r.0 && r.0 <= r.1 && r.1 <= MAX_MEDIA_TICKS),
             MediaEvent::Seeked { ticks, .. } => (0..=MAX_MEDIA_TICKS).contains(ticks),
             MediaEvent::Error { code, message } => (1..=4).contains(code) && message.len() <= 512,
+            MediaEvent::AudioRing { len, .. } => *len <= MAX_AUDIO_RING,
             _ => true,
         }
     }

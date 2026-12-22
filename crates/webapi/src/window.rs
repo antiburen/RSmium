@@ -893,4 +893,5 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     perf_request: rsm_webapi_perf::resource::request,
     csp_violation: crate::violation::fire,
     fonts_install: rsm_webapi_fonts::install,
+    audio_install: rsm_webapi_audio::install,
 };

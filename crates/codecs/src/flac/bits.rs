@@ -1,0 +1,93 @@
+//! Lector de bits de FLAC (del mas significativo al menos): lee de ocho en ocho bytes y, pasado el
+//! final, da ceros y lo anota.
+
+pub(super) struct Bits<'a> {
+    data: &'a [u8],
+    /// Bit siguiente.
+    pos: usize,
+}
+
+impl<'a> Bits<'a> {
+    pub(super) fn new(data: &'a [u8]) -> Bits<'a> {
+        Bits { data, pos: 0 }
+    }
+
+    /// Los 64 bits siguientes (ceros pasado el final), alineados a la izquierda... salvo los
+    /// `pos & 7` primeros, que ya se quitan.
+    #[inline]
+    fn peek(&self) -> u64 {
+        let at = self.pos >> 3;
+        let w = match self.data.get(at..at + 8) {
+            Some(b) => u64::from_be_bytes(b.try_into().unwrap_or([0; 8])),
+            None => {
+                let mut b = [0u8; 8];
+                if let Some(rest) = self.data.get(at..) {
+                    b[..rest.len()].copy_from_slice(rest);
+                }
+                u64::from_be_bytes(b)
+            }
+        };
+        w << (self.pos & 7)
+    }
+
+    /// `n` bits sin signo (hasta 32).
+    #[inline]
+    pub(super) fn read(&mut self, n: u32) -> u32 {
+        if n == 0 {
+            return 0;
+        }
+        let v = (self.peek() >> (64 - n)) as u32;
+        self.pos += n as usize;
+        v
+    }
+
+    /// `n` bits con signo en complemento a dos (hasta 33).
+    #[inline]
+    pub(super) fn read_signed(&mut self, n: u32) -> i64 {
+        if n == 0 {
+            return 0;
+        }
+        let v = if n > 32 {
+            let hi = u64::from(self.read(n - 32));
+            (hi << 32) | u64::from(self.read(32))
+        } else {
+            u64::from(self.read(n))
+        };
+        ((v << (64 - n)) as i64) >> (64 - n)
+    }
+
+    /// Ceros antes del siguiente 1 (que se consume). Pasado el final se detiene.
+    #[inline]
+    pub(super) fn unary(&mut self) -> u32 {
+        let mut n = 0u32;
+        loop {
+            let w = self.peek();
+            // Los ultimos 7 bits pueden no estar cargados.
+            let z = w.leading_zeros().min(57);
+            if z < 57 {
+                self.pos += z as usize + 1;
+                return n + z;
+            }
+            self.pos += 57;
+            n = n.saturating_add(57);
+            if self.overrun() {
+                return n;
+            }
+        }
+    }
+
+    /// Hasta el siguiente byte.
+    pub(super) fn align(&mut self) {
+        self.pos = (self.pos + 7) & !7;
+    }
+
+    /// Bytes leidos (tras `align`).
+    pub(super) fn byte_pos(&self) -> usize {
+        self.pos >> 3
+    }
+
+    /// Se ha leido mas alla del final.
+    pub(super) fn overrun(&self) -> bool {
+        self.pos > self.data.len() * 8
+    }
+}

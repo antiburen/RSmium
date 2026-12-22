@@ -1,0 +1,12 @@
+[package]
+name = "rsm-webaudio"
+description = "Motor DSP de Web Audio: grafo de nodos, AudioParam, mezcla de canales y nodos de la especificacion"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -32,6 +32,14 @@ pub struct Shared {
     pub titles: RefCell<Vec<String>>,
     /// WebSocket: lo que pidieron las paginas, como texto (`open:url|p1,p2`, `send:id:texto`...).
     pub ws: RefCell<Vec<String>>,
+    /// Web Audio: con `audio_sink`, salida nula que solo cuenta; lo que se pidio (`open:48000:2`,
+    /// `pause:1:true`, `close:1`) y las muestras recibidas.
+    pub audio_sink: Cell<bool>,
+    pub audio: RefCell<Vec<String>>,
+    pub audio_samples: Cell<usize>,
+    pub audio_peak: Cell<f32>,
+    /// Reloj del "dispositivo" de la salida nula (segundos sonados), si lo tiene.
+    pub audio_clock: Cell<Option<f64>>,
     pub next_id: Cell<u64>,
     pub seed: Cell<u64>,
     pub threads: Arc<TestThreads>,
@@ -137,6 +145,26 @@ impl Host for TestHost {
     }
     fn now(&mut self) -> f64 {
         self.0.now.get()
+    }
+    fn audio_open(&mut self, sample_rate: f32, channels: u32) -> Option<u32> {
+        self.0.audio.borrow_mut().push(format!("open:{sample_rate}:{channels}"));
+        self.0.audio_sink.get().then_some(1)
+    }
+    fn audio_write(&mut self, id: u32, samples: &[f32]) -> usize {
+        assert_eq!(id, 1);
+        self.0.audio_samples.set(self.0.audio_samples.get() + samples.len());
+        let peak = samples.iter().fold(self.0.audio_peak.get(), |m, x| m.max(x.abs()));
+        self.0.audio_peak.set(peak);
+        samples.len() / 2
+    }
+    fn audio_position(&mut self, _id: u32) -> Option<f64> {
+        self.0.audio_clock.get()
+    }
+    fn audio_pause(&mut self, id: u32, paused: bool) {
+        self.0.audio.borrow_mut().push(format!("pause:{id}:{paused}"));
+    }
+    fn audio_close(&mut self, id: u32) {
+        self.0.audio.borrow_mut().push(format!("close:{id}"));
     }
     fn console(&mut self, level: ConsoleLevel, message: &str, _source: &str, _line: u32) {
         self.0.console.borrow_mut().push((level, message.to_string()));

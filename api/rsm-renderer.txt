@@ -59,6 +59,7 @@ renderer::compositor: type Positions = Arc<Mutex<HashMap<PageId, ((f32, f32), u3
 renderer::engine: CoordMsg::Broadcast(rsm_protocol::BroadcastOp)
 renderer::engine: CoordMsg::Gone
 renderer::engine: CoordMsg::Locks(rsm_protocol::LockOp)
+renderer::engine: EngineHost: fn audio_open(&mut self, player: PlayerId, sample_rate: u32)
 renderer::engine: EngineHost: fn autofill_focus(&mut self, field: Option<rsm_protocol::autofill::AutofillField>)
 renderer::engine: EngineHost: fn before_unload_listeners(&mut self, any: bool)
 renderer::engine: EngineHost: fn cache(&mut self, ctx: u32, data: Vec<u8>)

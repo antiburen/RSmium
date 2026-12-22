@@ -83,8 +83,10 @@ Inbox:: fn new(waker: Waker) -> Arc<Inbox<T>>
 Inbox:: fn push(&self, m: T)
 Inbox:: fn wait(&self, timeout: Duration)
 Inbox:: fn wake(&self)
+MediaHub:: fn audio_outputs(&self, page: PageId) -> usize
 MediaHub:: fn check_host_start(&self, host: u32) -> Result<(), String>
 MediaHub:: fn check_start(&self) -> Result<(), String>
+MediaHub:: fn clock_threads(&self) -> usize
 MediaHub:: fn close(&self, page: PageId, id: PlayerId)
 MediaHub:: fn close_host(&self, host: u32)
 MediaHub:: fn close_page(&self, page: PageId)
@@ -105,6 +107,7 @@ MediaHub:: fn meters(&self, page: PageId) -> Vec<Meter>
 MediaHub:: fn mse(&self, page: PageId, id: PlayerId, op: rsm_protocol::MseOp)
 MediaHub:: fn new(cfg: MediaConfig, listener: HubListener) -> MediaHub
 MediaHub:: fn open(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, client: Client, request: Request, mime: String, incognito: bool)
+MediaHub:: fn open_audio(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: &SandboxedProcess, chan: &AsyncChannel, sample_rate: u32)
 MediaHub:: fn open_mse(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, incognito: bool)
 MediaHub:: fn poll_gpu(&self)
 MediaHub:: fn probe(&self)
@@ -120,6 +123,7 @@ MediaHub:: fn set_page_muted(&self, page: PageId, muted: bool)
 MediaHub:: fn set_page_visible(&self, page: PageId, visible: bool)
 Mixer:: fn add(&self, player: u32, control: Arc<Shm>, ring: Shm) -> bool
 Mixer:: fn clock(&self, player: u32) -> Option<i64>
+Mixer:: fn clock_threads(&self) -> usize
 Mixer:: fn meter(&self, player: u32) -> Option<Meter>
 Mixer:: fn new(null_audio: bool, listener: Listener) -> Mixer
 Mixer:: fn play(&self, player: u32, on: bool)
@@ -129,6 +133,7 @@ Mixer:: fn seeked(&self, player: u32)
 Mixer:: fn seeking(&self) -> bool
 Mixer:: fn set_hidden(&self, player: u32, hidden: bool)
 Mixer:: fn set_rate(&self, player: u32, rate: f32)
+Mixer:: fn set_stream(&self, player: u32, rate: u32)
 Mixer:: fn set_tab_muted(&self, player: u32, muted: bool)
 Mixer:: fn set_tracks(&self, player: u32, audio: bool, video: bool)
 Mixer:: fn set_volume(&self, player: u32, volume: f32, muted: bool)
@@ -282,6 +287,7 @@ host: GoneReason::LaunchFailed(String)
 host: GoneReason::OutOfMemory
 host: GoneReason::UserKilled
 host: HostConfig.autofill_loopback_http: bool
+host: HostConfig.freeze_timeout: Duration
 host: HostConfig.gpu: gpu::GpuConfig
 host: HostConfig.hang_timeout: Duration
 host: HostConfig.launch_args: Vec<OsString>
@@ -458,6 +464,7 @@ playback::media: HubEvent::Formats(Formats)
 playback::media: HubEvent::Frame { page: PageId }
 playback::media: MediaConfig.launch_args: Option<Vec<OsString>>, pub extensions: bool, pub start_stall: Option<Duration>, pub start_cpu_limit: Option<Duration>,
 playback::media: MediaConfig.null_audio: bool
+playback::media: const MAX_AUDIO_OUTPUTS_PER_PAGE: usize
 playback::media: const MAX_PLAYERS_PER_PAGE: usize
 playback::media: enum HubEvent
 playback::media: fn gpu_frames_by_pid() -> Vec<(u32, u32)>

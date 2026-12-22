@@ -1,11 +1,35 @@
 # Interfaz publica de rsm-codecs (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Decoder:: fn bytes(&self) -> usize
+Decoder:: fn bytes_for(ident: &Ident) -> usize
+Decoder:: fn bytes_for(info: &StreamInfo) -> usize
+Decoder:: fn channel(&self, c: usize) -> &[f32]
+Decoder:: fn channel(&self, c: usize) -> &[i64]
 Decoder:: fn decode(&mut self, data: &[u8]) -> Result<Option<Arc<Frame>>, Error>
+Decoder:: fn decode(&mut self, data: &[u8], check_crc: bool) -> Result<(usize, usize), Error>
+Decoder:: fn decode(&mut self, frame: &[u8], pcm: &mut [f32]) -> Result<usize, Error>
+Decoder:: fn decode(&mut self, packet: &[u8]) -> Result<usize, Error>
+Decoder:: fn forget_reservoir(&mut self)
+Decoder:: fn ident(&self) -> &Ident
+Decoder:: fn info(&self) -> &StreamInfo
 Decoder:: fn new() -> Decoder
+Decoder:: fn new(ident: Ident, setup: Setup) -> Decoder
+Decoder:: fn new(info: StreamInfo) -> Decoder
+Decoder:: fn reset(&mut self)
 Decoder:: fn set_max_size(&mut self, big: usize, small: usize)
 Decoder:: fn set_threads(&mut self, n: usize)
+Decoder:: fn work(&self) -> usize
 Frame:: fn new(width: usize, height: usize, ss_x: usize, ss_y: usize) -> Frame
 Frame:: fn rows(&self, plane: usize) -> impl Iterator<Item = &[u8]>
+FrameHeader:: fn channels(&self) -> usize
+FrameHeader:: fn parse(b: &[u8]) -> Option<FrameHeader>
 Head:: fn parse(d: &[u8]) -> Option<Head>
+Header:: fn channels(&self) -> usize
+Header:: fn granules(&self) -> usize
+Header:: fn parse(b: &[u8]) -> Option<Header>
+Header:: fn samples(&self) -> usize
+Header:: fn side_len(&self) -> usize
+Ident:: fn parse(p: &[u8]) -> Option<Ident>
+MultiDecoder:: fn bytes_for(head: &Head) -> usize
 MultiDecoder:: fn channels(&self) -> usize
 MultiDecoder:: fn decode(&mut self, packet: &[u8], pcm: &mut [f32]) -> Result<usize, Error>
 MultiDecoder:: fn head(&self) -> &Head
@@ -32,16 +56,99 @@ RangeDecoder:: fn tell(&self) -> i32
 RangeDecoder:: fn tell_frac(&self) -> u32
 RangeDecoder:: fn uint(&mut self, ft: u32) -> u32
 RangeDecoder:: fn update(&mut self, fl: u32, fh: u32, ft: u32)
+Setup:: fn bytes(&self) -> usize
+Setup:: fn parse(ident: &Ident, p: &[u8]) -> Result<Setup, Error>
+Setup:: fn parse_within(ident: &Ident, p: &[u8], max_bytes: usize) -> Result<Setup, Error>
+SideInfo:: fn parse(h: &Header, b: &[u8]) -> Result<SideInfo, Error>
+StreamInfo:: fn parse(b: &[u8]) -> Option<StreamInfo>
+flac: Error::BadCrc
+flac: Error::InvalidData
+flac: Error::InvalidHeader
+flac: Error::Mismatch
+flac: Error::Truncated
+flac: FrameHeader.assignment: u8
+flac: FrameHeader.bits_per_sample: u32
+flac: FrameHeader.block_size: usize
+flac: FrameHeader.len: usize
+flac: FrameHeader.sample_rate: u32
+flac: StreamInfo.bits_per_sample: u32
+flac: StreamInfo.channels: usize
+flac: StreamInfo.max_block: u32
+flac: StreamInfo.min_block: u32
+flac: StreamInfo.sample_rate: u32
+flac: StreamInfo.total_samples: u64
+flac: const MAX_BLOCK: usize
+flac: const MAX_CHANNELS: usize
+flac: const MAX_RATE: u32
+flac: enum Error
+flac: fn crc16(data: &[u8]) -> u16
+flac: fn crc8(data: &[u8]) -> u8
+flac: fn parse_metadata(b: &[u8], max_blocks: usize) -> Option<(StreamInfo, usize)>
+flac: struct Decoder
+flac: struct FrameHeader
+flac: struct StreamInfo
 impl Decoder
 impl Default for Decoder
 impl Frame
+impl FrameHeader
 impl Head
+impl Header
+impl Ident
 impl MultiDecoder
 impl OpusDecoder
+impl Setup
+impl SideInfo
+impl StreamInfo
 impl<'a> RangeDecoder<'a>
+mod flac
+mod mp3
 mod opus
 mod opus::range
+mod vorbis
 mod vp9
+mp3: Error::BufferTooSmall
+mp3: Error::InvalidFrame
+mp3: Error::MissingReservoir
+mp3: Granule.big_values: u32
+mp3: Granule.block_type: u8
+mp3: Granule.count1table_select: bool
+mp3: Granule.global_gain: u32
+mp3: Granule.mixed_block: bool
+mp3: Granule.part2_3_length: u32
+mp3: Granule.preflag: bool
+mp3: Granule.region0_count: u32
+mp3: Granule.region1_count: u32
+mp3: Granule.scalefac_compress: u32
+mp3: Granule.scalefac_scale: bool
+mp3: Granule.subblock_gain: [u8; 3]
+mp3: Granule.table_select: [u8; 3]
+mp3: Header.bitrate_kbps: u32
+mp3: Header.crc: bool
+mp3: Header.len: usize
+mp3: Header.mode: Mode
+mp3: Header.mode_ext: u8
+mp3: Header.rate_index: usize
+mp3: Header.sample_rate: u32
+mp3: Header.version: Version
+mp3: Mode::DualChannel
+mp3: Mode::JointStereo
+mp3: Mode::Mono
+mp3: Mode::Stereo
+mp3: SideInfo.granules: [[Granule; 2]; 2]
+mp3: SideInfo.main_data_begin: usize
+mp3: SideInfo.scfsi: [[bool; 4]; 2]
+mp3: Version::Mpeg1
+mp3: Version::Mpeg2
+mp3: Version::Mpeg25
+mp3: const GRANULE: usize
+mp3: const MAX_FRAME_SAMPLES: usize
+mp3: enum Error
+mp3: enum Mode
+mp3: enum Version
+mp3: struct Decoder
+mp3: struct Granule
+mp3: struct Header
+mp3: struct SideInfo
 opus: Error::BufferTooSmall
 opus: Error::InvalidPacket
 opus: Head.channels: usize
@@ -61,6 +168,24 @@ opus::range: RangeDecoder.error: bool
 opus::range: const BITRES: u32
 opus::range: fn ilog(v: u32) -> i32
 opus::range: struct RangeDecoder<'a>
+vorbis: Error::InvalidHeader
+vorbis: Error::InvalidPacket
+vorbis: Error::InvalidSetup
+vorbis: Error::NotAudio
+vorbis: Error::TooLarge
+vorbis: Ident.blocksize: [usize; 2]
+vorbis: Ident.channels: usize
+vorbis: Ident.sample_rate: u32
+vorbis: const MAX_BLOCK: usize
+vorbis: const MAX_CHANNELS: usize
+vorbis: const MAX_PACKET_SAMPLES: usize
+vorbis: const MAX_RATE: u32
+vorbis: const MAX_SETUP_BYTES: usize
+vorbis: enum Error
+vorbis: fn is_comment(p: &[u8]) -> bool
+vorbis: struct Decoder
+vorbis: struct Ident
+vorbis: struct Setup
 vp9: Error::Invalid(&'static str)
 vp9: Error::Unsupported(&'static str)
 vp9: const MAX_DIMENSION: usize
