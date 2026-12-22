@@ -35,7 +35,8 @@ cargo x <orden>
 
   comprobar [--sin-formato] [--sin-clippy]
       Formato, clippy -D warnings, unsafe solo en crates/sys y crates/arch, dependencias solo por ruta,
-      datos privados, etiquetas del protocolo, licencias, fichas de crates y tamano de archivos.
+      datos privados, etiquetas del protocolo, licencias, avisos de terceros, fichas de crates y tamano
+      de archivos.
 
   probar humo                 Compila todo y ejecuta las pruebas de pruebas/humo.txt (< 1 min en caliente).
   probar afectado [rutas...]  Prueba los crates tocados y los que dependen de ellos. Sin rutas, lee
