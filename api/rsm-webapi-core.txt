@@ -251,7 +251,7 @@ custom: struct Ce
 custom: struct CeState
 custom: struct Def
 cx: Cx.doc: RefCell<DocSlot>
-cx: Cx.host: RefCell<Box<dyn Host>>, pub s: RefCell<State>, pub fin: Rc<RefCell<Finalized>>, pub classes: OnceCell<crate::classes::Classes>, pub h: OnceCell<Helpers>, pub job: RefCell<Option<Box<dyn FnOnce(&mut Runtime)>>>, pub terminated: Cell<bool>, pub reporting: Cell<u32>, pub page: RefCell<crate::page::PageState>, pub ce: crate::custom::Ce, pub sh: crate::shadow::ShadowState, pub ex: crate::extras::Extras, pub wk: crate::worker::Workers, pub cv: crate::canvas::CanvasState, pub me: RefCell<std::rc::Weak<Cx>>, pub realm: Cell<Option<rsm_js::RealmId>>, pub blank: crate::blank::Blank, pub idb: crate::areas::IdbState, pub crypto: RefCell<Option<Box<dyn std::any::Any>>>, pub cache: std::cell::OnceCell<Box<dyn std::any::Any>>, pub coord: RefCell<Option<Box<dyn std::any::Any>>>,
+cx: Cx.host: RefCell<Box<dyn Host>>, pub s: RefCell<State>, pub fin: Rc<RefCell<Finalized>>, pub classes: OnceCell<crate::classes::Classes>, pub h: OnceCell<Helpers>, pub job: RefCell<Option<Box<dyn FnOnce(&mut Runtime)>>>, pub terminated: Cell<bool>, pub reporting: Cell<u32>, pub page: RefCell<crate::page::PageState>, pub ce: crate::custom::Ce, pub sh: crate::shadow::ShadowState, pub ex: crate::extras::Extras, pub wk: crate::worker::Workers, pub cv: crate::canvas::CanvasState, pub me: RefCell<std::rc::Weak<Cx>>, pub realm: Cell<Option<rsm_js::RealmId>>, pub blank: crate::blank::Blank, pub idb: crate::areas::IdbState, pub crypto: RefCell<Option<Box<dyn std::any::Any>>>, pub cache: std::cell::OnceCell<Box<dyn std::any::Any>>, pub audio: std::cell::OnceCell<Box<dyn std::any::Any>>, pub coord: RefCell<Option<Box<dyn std::any::Any>>>,
 cx: DocSlot::Owned(Box<Document>)
 cx: DocSlot::Parsing(Box<Parser>)
 cx: Finalized.keepers: Vec<u64>
@@ -410,7 +410,6 @@ events: fn with_event<R>(cx: &Cx, d: u64, f: impl FnOnce(&mut EventData) -> R) -
 events: struct EventData
 exc: fn dom_err(cx: &Cx, rt: &mut Runtime, name: &str, msg: &str) -> Value
 extras: Extras.selectors: RefCell<HashMap<Box<str>, Option<rsm_css::SelectorList>>>, named: RefCell<Named>, pub interactive: Cell<f64>, pub complete: Cell<f64>, pub observer_task: Cell<bool>,
-extras: const MAX_BEACON_BYTES: usize
 extras: fn on_interactive(cx: &Cx)
 extras: fn on_load(cx: &Cx, rt: &mut Runtime) -> Res<()>
 extras: fn on_resize(cx: &Cx, rt: &mut Runtime) -> Res<()>
@@ -475,6 +474,7 @@ impl HeadersData
 impl Host for WorkerHost
 impl Item
 impl LoopState
+impl NetState
 impl ObjData
 impl PageBudget
 impl PageState
@@ -648,12 +648,13 @@ net: HeadersData.guard: Guard
 net: HeadersData.list: Vec<(String, String)>
 net: Inflight.boxed: bool
 net: Inflight.clones: Vec<Rooted>
+net: Inflight.keepalive: usize
 net: Inflight.promise: Option<Rooted>
 net: Inflight.response: Option<Rooted>
 net: Inflight.signal: Option<Rooted>
 net: Inflight.url: String
 net: Inflight.xhr: Option<Rooted>
-net: NetState.beacons: std::collections::VecDeque<RequestId>
+net: NetState.beacons: std::collections::VecDeque<(RequestId, usize)>
 net: NetState.inflight: HashMap<RequestId, Inflight>
 net: NetState.waiters: Vec<(Rooted, Rooted, u8)>
 net: RequestData.body: Body

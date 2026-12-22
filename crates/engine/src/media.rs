@@ -39,7 +39,7 @@ type Mem = Box<dyn SharedBytes>;
 /// Novedad del reproductor `player` que abrio [`Host::media_open`].
 pub enum MediaUpdate {
     /// Bloque de control (ver [`rsm_media::shared::Control`]), de solo lectura.
-    Control(Box<dyn SharedBytes>),
+    Control(Box<dyn SharedBytes + Send>),
     /// Memoria de fotogramas para video de ese tamano, de solo lectura.
     Frames {
         memory: Box<dyn SharedBytes>,
@@ -58,7 +58,7 @@ pub enum MediaUpdate {
     },
     State(Update),
     /// Anillo de muestras de una salida de Web Audio (lectura y escritura).
-    AudioRing(Box<dyn SharedBytes>),
+    AudioRing(Box<dyn SharedBytes + Send>),
 }
 
 /// Orden pendiente para el anfitrion.
@@ -540,7 +540,7 @@ impl Doc {
             MediaUpdate::AudioRing(_) => {}
             MediaUpdate::Control(mem) => {
                 if let Some(m) = g.map.get_mut(&n) {
-                    m.control = Some(Control(mem)).filter(Control::valid);
+                    m.control = Some(Control(mem as Mem)).filter(Control::valid);
                 }
             }
             MediaUpdate::Frames { memory, width, height } => {

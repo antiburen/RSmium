@@ -250,6 +250,8 @@ pub struct Cx {
     pub crypto: RefCell<Option<Box<dyn std::any::Any>>>,
     /// Estado de Cache Storage; lo maneja `rsm-webapi-cache`.
     pub cache: std::cell::OnceCell<Box<dyn std::any::Any>>,
+    /// Estado de Web Audio; lo maneja `rsm-webapi-audio`.
+    pub audio: std::cell::OnceCell<Box<dyn std::any::Any>>,
     /// Estado de `BroadcastChannel` y Web Locks; lo maneja `rsm-webapi-coord`.
     pub coord: RefCell<Option<Box<dyn std::any::Any>>>,
 }
@@ -294,6 +296,7 @@ impl Cx {
             idb: Default::default(),
             crypto: RefCell::new(None),
             cache: std::cell::OnceCell::new(),
+            audio: std::cell::OnceCell::new(),
             coord: RefCell::new(None),
         }
     }

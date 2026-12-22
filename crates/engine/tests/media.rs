@@ -302,11 +302,15 @@ fn audio_context_output_goes_to_the_mixer_ring() {
     let n = r.read(&mut got, 1 << 14);
     assert!(n > 0 && got.iter().any(|s| s.abs() > 0.5), "suena el oscilador: {n}");
     assert!(got.chunks(2).all(|f| f[0] == f[1]), "mono duplicado en los dos canales");
-    // El reloj del contexto es el del mezclador, por mucho tiempo que pase para la pagina (lo
-    // calculado antes de llegar el anillo no sono, pero ya paso: queda como desfase fijo).
-    let at = |t: &mut Test, s: f64| {
+    // El reloj del contexto sigue al del mezclador, por mucho tiempo que pase para la pagina: lo
+    // calculado, que es `currentTime`, va `LEAD` por delante de lo sonado (lo calculado antes de
+    // llegar el anillo no sono, pero ya paso: queda como desfase fijo).
+    let mut at = |t: &mut Test, s: f64| {
         Control(control.clone()).set_clock(rsm_media::to_ticks(s), true);
-        t.tick(2000);
+        for _ in 0..5 {
+            t.tick(2000);
+            r.read(&mut Vec::new(), 1 << 14);
+        }
         t.js("c.currentTime").parse::<f64>().unwrap()
     };
     let (t0, t1) = (at(&mut t, 0.25), at(&mut t, 0.75));

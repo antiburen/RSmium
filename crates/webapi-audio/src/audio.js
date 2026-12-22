@@ -13,7 +13,7 @@
   const FLT_MAX = 3.4028234663852886e38;
   const QUANTUM = 128, MAX_CHANNELS = 32, MIN_RATE = 3000, MAX_RATE = 768000;
   // Los de Chrome en Windows (ver `docs/estado/webaudio.md`).
-  const DEFAULT_RATE = 48000, BASE_LATENCY = 0.01, OUTPUT_LATENCY = 0;
+  const DEFAULT_RATE = 48000, BASE_LATENCY = 0.01;
 
   // ---- utilidades ----
   const D = new WM();
@@ -101,7 +101,7 @@
   const RATES = ['a-rate', 'k-rate'];
   class AudioParam {
     constructor(t) { illegal(t); }
-    get value() { const p = own(this, 'param'); if (p.ctx.live) N.pump(p.ctx.id); return N.pget(p.ctx.id, p.node, p.idx); }
+    get value() { const p = own(this, 'param'); return N.pget(p.ctx.id, p.node, p.idx); }
     set value(v) {
       const p = own(this, 'param');
       let n = float(v, "Failed to set the 'value' property on 'AudioParam': ");
@@ -539,7 +539,6 @@
     const ok = what === 0 || what === 2 ? isF32(array) : isU8(array);
     if (!ok) throw new TE(`Failed to execute '${name}' on 'AnalyserNode': parameter 1 is not of type '${what === 0 || what === 2 ? 'Float32Array' : 'Uint8Array'}'.`);
     notShared(array, `Failed to execute '${name}' on 'AnalyserNode': `, what === 0 || what === 2 ? 'Float32Array' : 'Uint8Array');
-    if (n.ctx.live) N.pump(n.ctx.id);
     N.aread(n.ctx.id, n.id, array, what);
   }
 
@@ -718,7 +717,7 @@
     get threshold() { return own(this, 'node').threshold; }
     get knee() { return own(this, 'node').knee; }
     get ratio() { return own(this, 'node').ratio; }
-    get reduction() { const n = own(this, 'node'); if (n.ctx.live) N.pump(n.ctx.id); return N.reduction(n.ctx.id, n.id); }
+    get reduction() { const n = own(this, 'node'); return N.reduction(n.ctx.id, n.id); }
     get attack() { return own(this, 'node').attack; }
     get release() { return own(this, 'node').release; }
   }
@@ -1151,7 +1150,7 @@
   function baseCtx(self, rate, channels, offline) {
     const id = N.ctx(rate, channels, !offline);
     if (id < 0) throw ex('NotSupportedError', `Failed to construct '${offline ? 'OfflineAudioContext' : 'AudioContext'}': The number of hardware contexts provided (${64}) is greater than or equal to the maximum bound (${64}).`);
-    const C = { kind: 'ctx', kinds: { ctx: true }, id, rate: MathFround(rate), state: 'suspended', offline, live: !offline, pub: self, sources: new MapC(), resumes: [], timer: false };
+    const C = { kind: 'ctx', kinds: { ctx: true }, id, rate: MathFround(rate), state: 'suspended', offline, live: !offline, pub: self, sources: new MapC(), resumes: [], timer: false, latency: 0, heard: 0, heardAt: 0 };
     bind(self, C);
     const dest = new AudioDestinationNode(KEY);
     apply(wmSet, D, [dest, { kind: 'node', kinds: { node: true }, ctx: C, id: 0, ins: 1, outs: 0, cc: channels, mode: 2, interp: 0, maxc: offline ? channels : 2, rule: (n, what, v, w) => {
@@ -1215,12 +1214,18 @@
       else N.warn('The AudioContext was not allowed to start. It must be resumed (or created) after a user gesture on the page. https://developer.chrome.com/blog/autoplay/#web_audio');
     }
     get baseLatency() { own(this, 'ctx'); return BASE_LATENCY; }
-    get outputLatency() { own(this, 'ctx'); return OUTPUT_LATENCY; }
+    get outputLatency() { const C = own(this, 'ctx'); return C.state === 'closed' ? C.latency : N.latency(C.id); }
     get sinkId() { return own(this, 'ctx').sinkId; }
     getOutputTimestamp() {
       const C = own(this, 'ctx');
-      if (C.state !== 'running') return { contextTime: 0, performanceTime: 0 };
-      return { contextTime: N.time(C.id), performanceTime: perfNow ? apply(perfNow, perf, []) : 0 };
+      if (C.state === 'closed') return { contextTime: 0, performanceTime: 0 };
+      const s = N.stamp(C.id);
+      // La misma posicion conserva su instante (en pausa, el de cuando se oyo); ninguno retrocede.
+      if (s[0] > C.heard) {
+        C.heard = s[0];
+        C.heardAt = MathMax(C.heardAt, perfNow ? apply(perfNow, perf, []) - s[1] : 0);
+      }
+      return { contextTime: C.heard, performanceTime: C.heardAt };
     }
     resume() {
       let C;
@@ -1245,6 +1250,7 @@
       try { C = own(this, 'ctx'); } catch (e) { return rejected(e); }
       if (C.state === 'closed') return rejected(ex('InvalidStateError', "Failed to execute 'close' on 'AudioContext': Cannot close a closed AudioContext."));
       C.closedAt = N.time(C.id);
+      C.latency = N.latency(C.id);
       N.close(C.id);
       setState(C, 'closed');
       C.live = false;

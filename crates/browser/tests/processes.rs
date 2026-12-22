@@ -1966,6 +1966,53 @@ fn hanging_server() -> (u16, Arc<Mutex<Vec<std::net::TcpStream>>>) {
     (port, held)
 }
 
+/// Lo que un documento retirado pide con `keepalive` y no cabe en vuelo espera turno en el
+/// navegador: acaban saliendo todas, como en Chrome.
+#[test]
+fn retired_keepalive_that_does_not_fit_waits_its_turn() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let hang = l.local_addr().unwrap().port();
+    // Guarda la ruta de cada peticion y la deja sin contestar hasta que la prueba la suelte.
+    let seen = Arc::new(Mutex::new((std::collections::BTreeSet::new(), Vec::new())));
+    let theirs = seen.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let theirs = theirs.clone();
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                let mut r = std::io::BufReader::new(s);
+                if std::io::BufRead::read_line(&mut r, &mut line).is_err() {
+                    return;
+                }
+                let Some(path) = line.split_whitespace().nth(1).map(str::to_string) else { return };
+                let mut g = theirs.lock().unwrap();
+                g.0.insert(path);
+                g.1.push(r.into_inner());
+            });
+        }
+    });
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "retenido".into()), ("RSM_PUERTO2".into(), hang.to_string().into())]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let (page, _) = load(&mut p, &net, &url);
+    let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
+    let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+    assert!(p.document_data(page, doc, &body));
+    p.document_end(page, doc, None);
+    // El plazo solo evita que la prueba cuelgue si algo se rompe.
+    let end = Instant::now() + Duration::from_secs(120);
+    while seen.lock().unwrap().0.len() < 16 && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+        assert!(p.keepalive_in_flight() <= 8, "{}", p.keepalive_in_flight());
+        // Cortar las retenidas deja sitio a las que esperan.
+        seen.lock().unwrap().1.clear();
+    }
+    assert_eq!(seen.lock().unwrap().0.len(), 16, "{:?}", seen.lock().unwrap().0);
+    p.close_profile_requests(true);
+    assert_eq!(p.keepalive_in_flight(), 0);
+}
+
 /// Las peticiones con `keepalive` de documentos retirados no acaparan la red del perfil: aunque
 /// cada documento pida las suyas a un servidor que no contesta, en vuelo hay pocas, y la
 /// navegacion del mismo perfil sigue funcionando. Cerrar la pagina (y con ella su renderer) no

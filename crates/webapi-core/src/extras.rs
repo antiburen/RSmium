@@ -17,9 +17,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// Bytes maximos de un `sendBeacon`.
-pub const MAX_BEACON_BYTES: usize = 64 << 10;
-
 #[derive(Default)]
 #[doc(hidden)] // interno de rsm-webapi
 pub struct Extras {
@@ -173,31 +170,42 @@ fn send_beacon(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
     }
     let data = c.arg(1);
     crate::data::reject_shared(cx, rt, data, "Failed to execute 'sendBeacon' on 'Navigator'")?;
-    let (body, ctype): (Option<Rc<[u8]>>, Option<&str>) = if data.is_nullish() {
+    // El cuerpo y su tipo, como en `fetch`; un flujo no se puede enviar.
+    let (body, ctype): (Option<Rc<[u8]>>, Option<String>) = if data.is_nullish() {
         (None, None)
-    } else if let Some(b) = rt.buffer_bytes(data) {
-        (Some(b.into()), None)
     } else {
-        let t = to_str(cx, rt, data)?;
-        (Some(t.into_bytes().into()), Some("text/plain;charset=UTF-8"))
+        let tag = cx.misc(rt, "tagOf");
+        let t = call(cx, rt, tag, Value::UNDEFINED, &[data])?;
+        if to_str(cx, rt, t)? == "[object ReadableStream]" {
+            return Err(cx.type_error(rt, "Failed to execute 'sendBeacon' on 'Navigator': sendBeacon cannot have a ReadableStream body."));
+        }
+        let (bytes, ctype) = crate::net::extract_body(cx, rt, data)?;
+        (Some(bytes.into()), ctype)
     };
-    if body.as_ref().is_some_and(|b| b.len() > MAX_BEACON_BYTES) {
+    let size = body.as_ref().map_or(0, |b| b.len());
+    // Ni sola ni con lo que el documento tiene en vuelo pasa de 64 KiB.
+    if !cx.page.borrow().net.keepalive_fits(size) {
         return boolean(false);
     }
     // CSP `connect-src`: no sale, pero se acepto (como en el estandar, la negativa llega despues).
     if !crate::csp::check_connect(cx, &url) {
         return boolean(true);
     }
+    // Con un tipo fuera de la lista segura de CORS, pide permiso antes (con preflight).
+    let safe = ctype.as_deref().is_none_or(|t| {
+        let essence = t.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+        matches!(essence.as_str(), "application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain")
+    });
     let mut headers = Vec::new();
     if let Some(t) = ctype {
-        headers.push(("content-type".to_string(), t.to_string()));
+        headers.push(("content-type".to_string(), t));
     }
     let req = FetchRequest {
         url: url.as_str().to_string(),
         method: "POST".into(),
         headers,
         body,
-        mode: "no-cors".into(),
+        mode: if safe { "no-cors" } else { "cors" }.into(),
         credentials: "include".into(),
         cache: "default".into(),
         redirect: "follow".into(),
@@ -215,7 +223,7 @@ fn send_beacon(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
         if p.net.beacons.len() >= crate::net::MAX_BEACONS {
             p.net.beacons.pop_front();
         }
-        p.net.beacons.push_back(id);
+        p.net.beacons.push_back((id, size));
     }
     boolean(id.is_some())
 }

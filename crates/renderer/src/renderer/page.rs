@@ -1129,6 +1129,10 @@ impl PageEngine for Engine {
                     s.local = c.local.into_iter().collect();
                     c.enabled.then(|| e::ScriptOptions {
                         canvas_noise: true,
+                        // Por delante de los scripts en el reparto, como el hilo del mezclador.
+                        audio_thread: Some(|| {
+                            let _ = rsm_sys::process::set_audio_thread();
+                        }),
                         pdf_viewer: self.environment.pdf_viewer,
                         services: self.services.clone(),
                         referrer: c.referrer,
