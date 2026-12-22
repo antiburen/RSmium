@@ -351,11 +351,12 @@ fn a_click_does_not_take_the_download_asked_before_it() {
     let (port, c) = server(PAGE_EARLIER);
     let script = format!(
         "navegar http://127.0.0.1:{port}/\nesperar_titulo cargada 120\nclic 450 400\nesperar_descargas 1 120\n\
-         js fetch('/abrir')\nesperar_descargas 2 120\nsalir\n"
+         js fetch('/abrir')\nesperar_descargas 2 120\ninforme informe.txt\nsalir\n"
     );
     let (dir, _) = run("antes", &script, |_| {});
-    assert_eq!(c.written.load(Ordering::SeqCst), 2);
-    assert_eq!(downloaded(&dir).len(), 2, "las dos se descargan");
+    let diag = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    assert_eq!(c.written.load(Ordering::SeqCst), 2, "{}{}", diag("prueba.log"), diag("informe.txt"));
+    assert_eq!(downloaded(&dir).len(), 2, "las dos se descargan: {}{}", diag("prueba.log"), diag("informe.txt"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

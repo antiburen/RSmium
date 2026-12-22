@@ -7,7 +7,7 @@
 //! lo concedio para el par (sitio incrustado, sitio de nivel superior). La primera vez hace
 //! falta un gesto del usuario en el propio marco y se le pregunta; la decision se recuerda.
 
-use crate::host::{DocContext, NetContext, PageEvent, PageState, Processes, USER_ACTIVATION};
+use crate::host::{DocContext, NetContext, PageEvent, PageState, Processes};
 use rsm_net::cookies::{CookieContext, CookieJar, SameSiteContext};
 use rsm_protocol::{DocumentId, PageId, RequestId, StorageOp, ToRenderer, limits, sandbox};
 use rsm_url::{Site, Url};
@@ -263,7 +263,7 @@ impl Processes {
             Some(false) => Some(false),
             None => {
                 // Preguntar exige un gesto reciente en el propio marco, y una pregunta a la vez.
-                let gesture = p.last_input.is_some_and(|t| t.elapsed() < USER_ACTIVATION);
+                let gesture = p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation);
                 let busy = p.saa_prompt.is_some_and(|(_, doc)| doc == p.doc);
                 if !gesture || busy {
                     return Some(false);

@@ -40,7 +40,7 @@ pub(crate) mod ports;
 pub mod storage_access;
 
 use crate::host::isolation::Isolation;
-use crate::host::{GoneReason, HostMsg, PageEvent, PageNavigation, PageOptions, Processes, SiteKey, USER_ACTIVATION, embed, image_bytes_mut, push_console};
+use crate::host::{GoneReason, HostMsg, PageEvent, PageNavigation, PageOptions, Processes, SiteKey, embed, image_bytes_mut, push_console};
 use crate::network::broker::{self, DocContext};
 use rsm_net::permissions_policy::Container;
 use rsm_net::{Canceller, Event, Fetch, Request};
@@ -1228,7 +1228,7 @@ impl Processes {
         let Some(p) = self.pages.get(&page) else { return };
         let Some(ctx) = p.ctx.as_ref() else { return };
         let form_check = crate::csp::form_action(form, &p.tree.csp, &url, ctx);
-        let gesture = user_gesture && p.last_input.is_some_and(|t| t.elapsed() < USER_ACTIVATION);
+        let gesture = user_gesture && p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation);
         let (initiator, referrer) = (ctx.origin.clone(), self.referrer_source(page).unwrap_or_else(|| ctx.url.clone()));
         let own = self.frame_of(page).map(|f| (f.0, f.1.sandbox));
         let top = self.top_of(page);
