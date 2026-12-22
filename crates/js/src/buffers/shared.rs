@@ -6,7 +6,7 @@
 //! rapidos de los typed arrays fallan y pasan al lento, que lee y escribe por la memoria compartida.
 //! No crecen (`growable` es falso), como los ArrayBuffer de este motor.
 
-use super::*;
+use crate::builtins::*;
 use rsm_shmem::SharedMemory;
 use std::sync::Arc;
 

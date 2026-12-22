@@ -381,7 +381,7 @@ host: ResponseHead.redirected: bool
 host: ResponseHead.status: u16
 host: ResponseHead.status_text: String
 host: ResponseHead.url: String
-host: ScriptOptions.services: std::rc::Rc<std::cell::RefCell<dyn ScriptServices>>, pub referrer: String, pub languages: Vec<String>, pub cookies_allowed: bool, pub heap_bytes: usize, pub task_time: std::time::Duration, pub budget_clock: Option<rsm_js::BudgetClock>, pub time_origin_ms: f64, pub cross_origin_isolated: bool, pub time_zone: Vec<TimeChange>, pub budget: PageBudget, pub canvas_noise: bool, pub pdf_viewer: bool,
+host: ScriptOptions.services: std::rc::Rc<std::cell::RefCell<dyn ScriptServices>>, pub referrer: String, pub languages: Vec<String>, pub cookies_allowed: bool, pub heap_bytes: usize, pub task_time: std::time::Duration, pub budget_clock: Option<rsm_js::BudgetClock>, pub time_origin_ms: f64, pub navigation: rsm_webapi::NavigationTiming, pub cross_origin_isolated: bool, pub time_zone: Vec<TimeChange>, pub budget: PageBudget, pub canvas_noise: bool, pub pdf_viewer: bool,
 host: ScriptServices: fn cookies(&mut self) -> String
 host: ScriptServices: fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats>
 host: ScriptServices: fn digest(&mut self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>

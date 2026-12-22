@@ -7,7 +7,6 @@ pub(crate) use crate::strings::{Str, StrBuf, View};
 pub(crate) use crate::value::*;
 
 mod array;
-mod atomics;
 mod collections;
 pub(crate) use collections::schedule_cleanup;
 pub(crate) mod date;
@@ -24,10 +23,8 @@ pub(crate) mod promise;
 mod proxy;
 mod reflect;
 mod regexp;
-mod shared;
 mod string;
 pub(crate) mod symbol;
-mod typed;
 
 impl Runtime {
     /// Funcion nativa con selector y dato asociado.
@@ -209,9 +206,7 @@ pub(crate) fn init(rt: &mut Runtime) {
     promise::init(rt);
     proxy::init(rt);
     reflect::init(rt);
-    typed::init(rt);
-    shared::init(rt);
-    atomics::init(rt);
+    crate::buffers::init(rt);
     global::init(rt);
     crate::intl::init(rt);
 }

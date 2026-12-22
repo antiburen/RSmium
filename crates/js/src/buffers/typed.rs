@@ -1,7 +1,7 @@
 //! ArrayBuffer, TypedArrays y DataView.
 
-use super::iter::{IT_ENTRIES, IT_KEYS, IT_VALUES};
-use super::*;
+use crate::builtins::iter::{IT_ENTRIES, IT_KEYS, IT_VALUES};
+use crate::builtins::*;
 use crate::bigint::Big;
 
 /// Tamano maximo de un ArrayBuffer.

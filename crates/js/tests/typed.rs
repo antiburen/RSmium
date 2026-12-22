@@ -1,6 +1,8 @@
 //! Copias de typed arrays y ArrayBuffer: los caminos de bloque dan lo mismo que copiar elemento a
 //! elemento, respetan el solapamiento, los buffers separados por el camino y los bits de un NaN.
 
+#![forbid(unsafe_code)]
+
 mod common;
 
 use common::{ev_in, runtime};
