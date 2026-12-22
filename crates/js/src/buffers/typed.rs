@@ -1,8 +1,8 @@
 //! ArrayBuffer, TypedArrays y DataView.
 
+use crate::bigint::Big;
 use crate::builtins::iter::{IT_ENTRIES, IT_KEYS, IT_VALUES};
 use crate::builtins::*;
-use crate::bigint::Big;
 
 /// Tamano maximo de un ArrayBuffer.
 const MAX_BUFFER: usize = 1 << 31;
