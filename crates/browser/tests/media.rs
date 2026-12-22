@@ -450,7 +450,9 @@ fn html(path: &str) -> Option<String> {
         "/sinrango" => page("<video muted src=/sinrango.mp4 width=320 height=180></video>", "await when('canplaythrough'); v.currentTime = 2.5; await when('seeked'); say('FIN ' + v.currentTime.toFixed(1));"),
         "/ocupado" => page(
             "<video muted autoplay loop src=/mudo.mp4 width=320 height=180></video>",
-            "await when('playing'); say('LISTO'); document.addEventListener('click', () => setTimeout(() => { const t = Date.now(); while (Date.now() - t < 8000); say('OCUPADA ' + t + ' ' + Date.now()); say('FIN'); }, 0), { once: true });",
+            // El bucle no tiene fin propio: no se mide con el reloj de pared (RULES, regla 9). Lo corta
+            // el motor a los 10 s de CPU por tarea, y la prueba solo mira antes.
+            "await when('playing'); say('LISTO'); document.addEventListener('click', () => setTimeout(() => { for (;;) v.currentTime; }, 0), { once: true });",
         ),
         // La posicion de partida se toma antes de `play()`: con el equipo cargado la pagina puede
         // ir segundos por detras del reloj del reproductor, y tomada despues el video podia estar
@@ -1450,38 +1452,43 @@ fn a_busy_page_does_not_freeze_the_video() {
     let late = |r: &Run| r.p.media.meters(page).first().is_some_and(|m| m.clock >= 2.0);
     r.wait_for(late);
     assert!(late(&r), "el reloj del video no llego a 2 s");
-    // Ocupa la pagina: el clic arranca un bucle de 8 s en la siguiente tarea, y lo que diga la
-    // pagina mientras tanto no sale hasta que acaba. Al acabar dice cuando empezo y cuando acabo
-    // (`Date.now`, la hora del sistema), y solo cuentan las miradas de dentro: asi da igual cuantos
-    // turnos tenga este hilo o cuanto tarde el renderer en empezar (en la CI llego a 5,5 s con el
-    // equipo saturado, y con cotas calculadas desde el clic apenas quedaba 1,5 s para mirar).
+    // Ocupa la pagina: el clic arranca, en la siguiente tarea, un bucle que no suelta la pagina.
+    // No se mira durante un tiempo fijo: con el equipo cargado esta prueba tiene pocos turnos y el
+    // decodificador da pocos fotogramas (en la CI, 46 en 8 s, y 11 miradas), asi que se mira hasta
+    // haber visto cambiar la imagen.
     let cpu = cpu_times(&r);
     let stats = |r: &Run| r.p.media.meters(page).first().map_or([0; rsm_media::shared::STATS], |m| m.stats);
     let stats_before = stats(&r);
     let clicked = Instant::now();
     r.click(160, 90);
-    let epoch_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-    // Cada mirada: hora antes y despues de leer la imagen, y su luz.
-    let mut looks: Vec<(u64, u64, u8)> = Vec::new();
-    let give_up = clicked + Duration::from_secs(60);
-    while !r.said().iter().any(|l| l == "FIN") {
-        assert!(Instant::now() < give_up, "el script no acabo en 60 s: {:?}", r.said());
-        let before = epoch_ms();
-        let l = r.light(160, 90);
-        looks.push((before, epoch_ms(), l));
+    let mut seen = Vec::new();
+    let mut looks = 0usize;
+    // Solo cuenta lo visto mientras el renderer ha gastado entre 1 y 9 s de CPU desde el clic: antes
+    // el bucle puede no haber empezado (parado no gasta nada) y despues el motor puede haberlo
+    // cortado. El otro tope solo evita que la prueba se cuelgue si el bucle no llega a empezar.
+    let give_up = clicked + Duration::from_secs(120);
+    let mut busy = Duration::ZERO;
+    while seen.len() < 3 && busy < Duration::from_secs(9) && Instant::now() < give_up {
         r.pump(Duration::from_millis(20));
+        busy = cpu_used(&cpu, &cpu_times(&r), "renderer");
+        if busy < Duration::from_secs(1) {
+            continue;
+        }
+        looks += 1;
+        let l = r.light(160, 90);
+        if let Some(level) = (0..3).find(|s| near(l, shown(luma(*s))))
+            && seen.last() != Some(&level)
+        {
+            seen.push(level);
+        }
     }
     let wall = clicked.elapsed();
-    let busy = r.said().iter().find_map(|l| l.strip_prefix("OCUPADA ").map(str::to_string)).unwrap_or_default();
-    let (from, to) = busy.split_once(' ').and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))).unwrap_or_else(|| panic!("{:?}", r.said()));
     let after = cpu_times(&r);
     // Contadores del bucle del reproductor (ver `rsm_media::shared::STATS`).
     let loops: Vec<u32> = stats(&r).iter().zip(stats_before).map(|(a, b)| a.wrapping_sub(b)).collect();
     let report = format!(
-        "{} miradas, ocupada {} ms desde {} ms tras el clic; CPU en nucleos: {}; reproductor (vueltas, sin esperar, lecturas, fotogramas, y us en leer, entregar, recoger y publicar): {loops:?}",
-        looks.len(),
-        to - from,
-        from.saturating_sub(looks.first().map_or(from, |l| l.0)),
+        "{looks} miradas en {} ms; CPU en nucleos: {}; reproductor (vueltas, sin esperar, lecturas, fotogramas, y us en leer, entregar, recoger y publicar): {loops:?}",
+        wall.as_millis(),
         cpu_report(&cpu, &after, wall)
     );
     // El bucle del reproductor no gira en vacio: cada vuelta sin esperar hace algo (leer una
@@ -1493,16 +1500,7 @@ fn a_busy_page_does_not_freeze_the_video() {
     let media = cpu_used(&cpu, &after, "medios");
     let (eager, work) = (loops[1], loops[2] + loops[3]);
     assert!(eager <= 4 * work + 100, "{eager} vueltas sin esperar para {work} lecturas y fotogramas (CPU de medios {media:?}): {report}");
-    let mut seen = Vec::new();
-    for (_, _, l) in looks.iter().filter(|(before, after, _)| *before >= from && *after <= to) {
-        if let Some(level) = (0..3).find(|s| near(*l, shown(luma(*s))))
-            && seen.last() != Some(&level)
-        {
-            seen.push(level);
-        }
-    }
-    // En 8 s de pagina ocupada, un video de 3 s en bucle con un gris por segundo cambia de gris al
-    // menos dos veces.
+    // Un video de 3 s en bucle con un gris por segundo: la imagen cambia de gris dos veces.
     assert!(seen.len() >= 3, "la imagen no avanzo mientras el script ocupaba la pagina: {seen:?}; {report}");
 }
 

@@ -1352,11 +1352,17 @@ const v = document.querySelector('video'), sleep = ms => new Promise(r => setTim
     const add = async (sb, u, off) => { sb.timestampOffset = off; sb.appendBuffer(await (await fetch(u)).arrayBuffer()); await new Promise(r => sb.addEventListener('updateend', r, { once: true })); };
     await add(sv, '/baja.mp4', 0); await add(sa, '/audio.mp4', 0);
     let waited = false; v.addEventListener('waiting', () => { if (v.currentTime > 1) waited = true; });
+    // Sin plazo propio: lo que avanza queda en el titulo y el guion solo corta si deja de cambiar.
+    // Un equipo sin GPU y cargado decodifica a pocos fotogramas por segundo, y el final llega mucho
+    // despues de que el reloj (que sigue al sonido) alcance la duracion.
+    const progress = () => 'avance ' + [v.currentTime.toFixed(2), v.readyState, v.getVideoPlaybackQuality().totalVideoFrames];
+    const until = async done => { while (!done() && !v.error) { document.title = progress(); await sleep(100); } };
     await v.play();
-    for (const end = performance.now() + 30000; !(waited && v.currentTime >= 1.9) && performance.now() < end; ) await sleep(20);
+    // Si el reloj pasa de la imagen que hay, ya no va a esperar: se sigue y el titulo lo cuenta.
+    await until(() => (waited && v.currentTime >= 1.9) || v.currentTime > 2.5);
     const at = v.currentTime; await sleep(1000); const later = v.currentTime;
     await add(sv, '/alta.mp4', 2); ms.endOfStream();
-    for (const end = performance.now() + 30000; !v.ended && performance.now() < end; ) await sleep(20);
+    await until(() => v.ended);
     const b = v.buffered, ranges = [...Array(b.length).keys()].map(i => b.start(i).toFixed(2) + '-' + b.end(i).toFixed(2)).join(' ');
     // Lo de detras de «fin» explica un fallo: tiempos, estado y lo almacenado.
     document.title = 'mse: espera ' + waited + ' ' + (at >= 1.9 && at <= 2.1) + ' ' + (later <= 2.1) + ' fin ' + v.ended + ' | ' + [at, later, v.currentTime].map(t => t.toFixed(2)) + ' rs ' + v.readyState + ' [' + ranges + '] ' + (v.error ? 'error ' + v.error.code : '');
@@ -1405,7 +1411,7 @@ fn mse_clock_waits_for_video_when_audio_runs_ahead() {
     // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
-    std::fs::write(dir.join("guion.txt"), format!("navegar http://127.0.0.1:{port}/\nesperar_titulo mse: 120\ntitulo titulos.txt\nsalir\n")).unwrap();
+    std::fs::write(dir.join("guion.txt"), format!("navegar http://127.0.0.1:{port}/\nesperar_titulo mse: 120 avance\ntitulo titulos.txt\nsalir\n")).unwrap();
     let opts = Options {
         profile_dir: Some(dir.join("perfil")),
         custom_profile: true,
