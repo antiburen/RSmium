@@ -510,6 +510,11 @@ pub trait Host {
     fn coord_send(&mut self, ctx: u32, op: rsm_webapi::CoordOp) {
         let _ = (ctx, op);
     }
+    /// Peticion de claves de acceso del documento; la respuesta llega con
+    /// [`crate::Page::credentials_event`].
+    fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
+        let _ = op;
+    }
     /// El elemento del marco `key` tiene caja en la pagina, o dejo de tenerla.
     fn frame_rendered(&mut self, key: u32, rendered: bool) {
         let _ = (key, rendered);
@@ -678,6 +683,10 @@ pub trait ScriptServices {
     /// contienen se la delegan.
     fn fullscreen_allowed(&mut self) -> bool {
         true
+    }
+    /// El integrador ofrece claves de acceso (WebAuthn) a este documento.
+    fn passkeys(&mut self) -> bool {
+        false
     }
     /// Lo que el usuario ya decidio sobre `what` para el origen del documento; `None`, nada.
     fn permission_state(&mut self, what: Permission) -> Option<bool> {

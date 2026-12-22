@@ -188,6 +188,8 @@ Processes:: fn page_fetches(&self, page: PageId) -> usize
 Processes:: fn page_in_background(&self, page: PageId) -> Option<bool>
 Processes:: fn page_key(&self, page: PageId) -> Option<&SiteKey>
 Processes:: fn page_pid(&self, page: PageId) -> Option<u32>
+Processes:: fn passkey_pending(&self) -> bool
+Processes:: fn passkey_reply(&mut self, token: u64, owner: Option<Owner>)
 Processes:: fn permission_dismiss(&mut self, page: PageId, request: RequestId)
 Processes:: fn permission_reply(&mut self, page: PageId, request: RequestId, granted: bool)
 Processes:: fn poll(&mut self, out: &mut Vec<PageEvent>)
@@ -324,7 +326,7 @@ host: HostConfig.media: media::MediaConfig
 host: HostConfig.memory_limit: usize
 host: HostConfig.message_burst: u32
 host: HostConfig.message_rate: u32
-host: HostConfig.net_log: Option<Arc<crate::netlog::NetLog>>,
+host: HostConfig.net_log: Option<Arc<crate::netlog::NetLog>>, pub passkeys: Option<Arc<dyn rsm_sys::webauthn::Authenticator>>,
 host: HostConfig.ping_interval: Duration
 host: HostConfig.soft_memory_limit: u64
 host: NetContext.client: Client
@@ -351,6 +353,7 @@ host: PageEvent::HistoryGo { page: PageId, delta: i32 }
 host: PageEvent::HoverLink { page: PageId, url: Option<Url> }
 host: PageEvent::LoadState { page: PageId, state: LoadState, progress: f32 }
 host: PageEvent::Navigate { page: PageId, nav: Box<PageNavigation> }
+host: PageEvent::PasskeyRequest { page: PageId, token: u64 }
 host: PageEvent::Permission { page: PageId, request: RequestId, kind: PermissionKind, origin: Origin }
 host: PageEvent::PopupBlocked { page: PageId, url: Url }
 host: PageEvent::Reload { page: PageId }
@@ -403,8 +406,13 @@ host::fonts: const UI_FONT_BUDGET: usize
 host::fonts: struct FontServer
 host::fonts: struct FontShare
 host::isolation: use rsm_net::isolation::Isolation
+host::passkeys::fake: const CANCEL: u8
+host::passkeys::fake: const HANG: u8
+host::passkeys::fake: const REGISTERED: [u8; 4]
+host::passkeys::fake: struct Fake
 idb: fn host_of(origin: &str) -> &str
 idb: struct IdbHub
+impl Authenticator for Fake
 impl CacheHub
 impl CoordHub
 impl Default for CacheHub
@@ -442,6 +450,8 @@ mod embed
 mod host
 mod host::fonts
 mod host::isolation
+mod host::passkeys
+mod host::passkeys::fake
 mod idb
 mod inbox
 mod netlog
@@ -473,6 +483,7 @@ network::broker: fn to_document_head(h: &rsm_net::ResponseHead) -> p::ResponseHe
 network::broker: struct DocContext
 network::scripts: ScriptPolicy.enabled: bool
 network::scripts: ScriptPolicy.languages: Vec<String>
+network::scripts: ScriptPolicy.passkeys: bool
 network::scripts: ScriptPolicy.pdf_viewer: bool
 network::scripts: ScriptPolicy.reduced_motion: bool
 network::scripts: ScriptPolicy.sites: HashMap<String, bool>

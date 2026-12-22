@@ -63,6 +63,10 @@ pub(crate) fn finish_realm(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     if !rt.has_property(g, "Permissions").map_err(|e| cx.jerr(e))? {
         gone.push("permissions");
     }
+    // Solo en contextos seguros y si el integrador ofrece claves de acceso.
+    if !rt.has_property(g, "CredentialsContainer").map_err(|e| cx.jerr(e))? {
+        gone.push("credentials");
+    }
     // Lo registra el area de medios: sin ella, no existe.
     if !rt.has_property(g, "MediaCapabilities").map_err(|e| cx.jerr(e))? {
         gone.push("mediaCapabilities");
@@ -692,6 +696,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("plugins", |cx, rt, _| plain(cx, rt, "PluginArray", "plugins"))
         .getter("mimeTypes", |cx, rt, _| plain(cx, rt, "MimeTypeArray", "mimeTypes"))
         .getter("permissions", |cx, rt, _| plain(cx, rt, "Permissions", "permissions"))
+        .getter("credentials", |cx, rt, _| plain(cx, rt, "CredentialsContainer", "credentials"))
         .method("javaEnabled", 0, |_, _, _| boolean(false))
         .getter("userActivation", |cx, rt, _| plain(cx, rt, "UserActivation", "userActivation"))
         .obj(rt, reg);
@@ -867,6 +872,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     (crate::areas::areas().wasm_register)(cx, rt, reg)?;
     (crate::areas::areas().uadata_register)(cx, rt, reg)?;
     (crate::areas::areas().permissions_register)(cx, rt, reg)?;
+    (crate::areas::areas().credentials_register)(cx, rt, reg)?;
     (crate::areas::areas().trusted_register)(cx, rt, reg)?;
     (crate::areas::areas().compat_register)(cx, rt, reg)?;
     Cls::new(cx, "Crypto")

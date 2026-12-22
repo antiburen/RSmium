@@ -43,6 +43,8 @@ pub struct Areas {
     pub uadata_register: Register,
     /// `Permissions` y `PermissionStatus` (`navigator.permissions`).
     pub permissions_register: Register,
+    /// `navigator.credentials` y `PublicKeyCredential`, si el integrador ofrece claves de acceso.
+    pub credentials_register: Register,
     /// Trusted Types: sus clases y el getter `trustedTypes` de la ventana.
     pub trusted_register: Register,
     pub trusted_types: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
@@ -135,6 +137,7 @@ static SIN_AREAS: Areas = Areas {
     wasm_register: |_, _, _| Ok(()),
     uadata_register: |_, _, _| Ok(()),
     permissions_register: |_, _, _| Ok(()),
+    credentials_register: |_, _, _| Ok(()),
     trusted_register: |_, _, _| Ok(()),
     trusted_types: |_, _, _| Ok(Value::UNDEFINED),
     compat_register: |_, _, _| Ok(()),

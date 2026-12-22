@@ -685,7 +685,12 @@ impl Window {
     /// tiene workers vivos.
     pub fn blocks_back_forward_cache(&self) -> bool {
         let unload = self.cx.s.borrow().listeners.get(&0).is_some_and(|v| v.iter().any(|l| &*l.ty == "unload"));
-        unload || self.worker_threads() > 0 || self.cx.idb.busy.get() || rsm_webapi_cache::busy(&self.cx) || rsm_webapi_coord::busy(&self.cx)
+        unload
+            || self.worker_threads() > 0
+            || self.cx.idb.busy.get()
+            || rsm_webapi_cache::busy(&self.cx)
+            || rsm_webapi_coord::busy(&self.cx)
+            || rsm_webapi_credentials::busy(&self.cx)
     }
     /// Antes de descartar la pagina, como Chrome: `pagehide` (sin `persisted`), `visibilitychange`
     /// a `hidden` si se veia y `unload`, en una sola tarea con `budget` en total. Despues el
@@ -825,6 +830,10 @@ impl Window {
         } else {
             crate::worker::coord_to_worker(&self.cx, ctx, ev);
         }
+    }
+    /// Respuesta a una peticion de claves de acceso (ver [`Host::credentials_send`]).
+    pub fn credentials_event(&mut self, ev: crate::credentials::CredentialsEvent) {
+        rsm_webapi_credentials::receive(&self.cx, ev);
     }
     /// Mensaje de otra ventana para un puerto que esta aqui (ver [`Host::port_message`]).
     pub fn port_message(&mut self, port: u64, data: &[u8], ports: &[(u64, u64)]) {
@@ -1004,6 +1013,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     wasm_register: crate::wasm::register,
     uadata_register: crate::uadata::register,
     permissions_register: crate::permissions::register,
+    credentials_register: rsm_webapi_credentials::register,
     trusted_register: crate::trusted::register,
     trusted_types: crate::trusted::trusted_types,
     compat_register: crate::compat::register,

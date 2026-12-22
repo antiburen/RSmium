@@ -30,6 +30,9 @@ AudioOutput:: fn start(&self) -> io::Result<()>
 AudioOutput:: fn stop(&self) -> io::Result<()>
 AudioOutput:: fn write(&self, samples: &[f32]) -> io::Result<usize>
 Buffer:: fn size(&self) -> u32
+Cancel:: fn arm(&self, hook: impl Fn() + Send + 'static) -> Option<Armed<'_>>
+Cancel:: fn cancel(&self)
+Cancel:: fn cancelled(&self) -> bool
 Channel:: fn close(&self)
 Channel:: fn is_broken(&self) -> bool
 Channel:: fn limits(&self) -> Limits
@@ -152,6 +155,7 @@ NamedProbe:: fn names_user(&self) -> io::Result<bool>
 NamedProbe:: fn open(tag: &str) -> (bool, bool)
 NamedProbe:: fn open_in(dir: &str, tag: &str) -> (bool, bool)
 NamedProbe:: fn owner_rights(&self) -> io::Result<Option<u32>>
+Owner:: const NONE: Owner = Owner(0)
 Packet:: fn duration(&self) -> i64
 Packet:: fn new(stream: u32, data: &[u8], time: i64, duration: i64, keyframe: bool) -> io::Result<Packet>
 Packet:: fn size(&self) -> usize
@@ -251,6 +255,7 @@ Window:: fn monitor_work_area(&self) -> Rect
 Window:: fn new(el: &EventLoop, attrs: &WindowAttributes) -> io::Result<Window>
 Window:: fn new_popup(el: &EventLoop, owner: &Window, rect: Rect, background: u32) -> io::Result<Window>
 Window:: fn outer_rect(&self) -> Rect
+Window:: fn passkey_owner(&self) -> crate::webauthn::Owner
 Window:: fn present(&self, frame: &Frame<'_>, damage: &[Rect]) -> io::Result<()>
 Window:: fn refresh_rate(&self) -> Option<u32>
 Window:: fn request_redraw(&self)
@@ -629,6 +634,7 @@ impl AsyncChannel
 impl AudioDecoder
 impl AudioOutput
 impl Buffer
+impl Cancel
 impl Channel
 impl CivilTime
 impl Codec
@@ -640,6 +646,7 @@ impl Default for SandboxConfig
 impl Default for WindowAttributes
 impl Demuxer
 impl Device
+impl Drop for Armed<'_>
 impl Drop for AsyncChannel
 impl Drop for Demuxer
 impl Drop for EcPrivate
@@ -662,6 +669,7 @@ impl HwDecoder
 impl LowMemoryMonitor
 impl MediaWriter
 impl NamedProbe
+impl Owner
 impl Packet
 impl Presenter
 impl Process
@@ -828,6 +836,7 @@ mod sandbox
 mod system
 mod time
 mod tls
+mod webauthn
 mod window
 mod window::auth
 mod window::clipboard
@@ -988,6 +997,76 @@ unsafe impl GlobalAlloc for Counting
 unsafe impl Send for Hasher
 unsafe impl Send for SharedMemory
 unsafe impl Sync for SharedMemory
+webauthn: Asserted.authenticator_data: Vec<u8>
+webauthn: Asserted.credential_id: Vec<u8>
+webauthn: Asserted.signature: Vec<u8>
+webauthn: Asserted.used_transport: u32
+webauthn: Asserted.user_handle: Vec<u8>
+webauthn: Attachment::Any
+webauthn: Attachment::CrossPlatform
+webauthn: Attachment::Platform
+webauthn: Attested.attestation_object: Vec<u8>
+webauthn: Attested.authenticator_data: Vec<u8>
+webauthn: Attested.credential_id: Vec<u8>
+webauthn: Attested.resident_key: Option<bool>
+webauthn: Attested.transports: Option<u32>
+webauthn: Attested.used_transport: u32
+webauthn: Authenticator: fn get_assertion(&self, owner: Owner, req: &GetRequest, cancel: &Cancel) -> Result<Asserted, Failure>
+webauthn: Authenticator: fn make_credential(&self, owner: Owner, req: &MakeRequest, cancel: &Cancel) -> Result<Attested, Failure>
+webauthn: Authenticator: fn platform_available(&self, private_mode: bool) -> bool
+webauthn: Conveyance::Direct
+webauthn: Conveyance::Indirect
+webauthn: Conveyance::None
+webauthn: Credential.id: Vec<u8>
+webauthn: Credential.transports: u32
+webauthn: Failure::Constraint
+webauthn: Failure::InvalidState
+webauthn: Failure::NotAllowed
+webauthn: Failure::NotSupported
+webauthn: Failure::Unknown
+webauthn: GetRequest.allow: Vec<Credential>
+webauthn: GetRequest.client_data_json: Vec<u8>
+webauthn: GetRequest.private_mode: bool
+webauthn: GetRequest.rp_id: String
+webauthn: GetRequest.timeout_ms: u32
+webauthn: GetRequest.user_verification: Requirement
+webauthn: MakeRequest.algorithms: Vec<i32>
+webauthn: MakeRequest.attachment: Attachment
+webauthn: MakeRequest.attestation: Conveyance
+webauthn: MakeRequest.client_data_json: Vec<u8>
+webauthn: MakeRequest.exclude: Vec<Credential>
+webauthn: MakeRequest.private_mode: bool
+webauthn: MakeRequest.resident_key: Requirement
+webauthn: MakeRequest.rp_id: String
+webauthn: MakeRequest.rp_name: String
+webauthn: MakeRequest.timeout_ms: u32
+webauthn: MakeRequest.user_display_name: String
+webauthn: MakeRequest.user_id: Vec<u8>
+webauthn: MakeRequest.user_name: String
+webauthn: MakeRequest.user_verification: Requirement
+webauthn: Requirement::Discouraged
+webauthn: Requirement::Preferred
+webauthn: Requirement::Required
+webauthn: const TRANSPORT_BLE: u32
+webauthn: const TRANSPORT_HYBRID: u32
+webauthn: const TRANSPORT_INTERNAL: u32
+webauthn: const TRANSPORT_NFC: u32
+webauthn: const TRANSPORT_SMART_CARD: u32
+webauthn: const TRANSPORT_USB: u32
+webauthn: enum Attachment
+webauthn: enum Conveyance
+webauthn: enum Failure
+webauthn: enum Requirement
+webauthn: fn system() -> Option<Arc<dyn Authenticator>>
+webauthn: struct Armed<'a>(&'a Cancel)
+webauthn: struct Asserted
+webauthn: struct Attested
+webauthn: struct Cancel(Arc<CancelState>)
+webauthn: struct Credential
+webauthn: struct GetRequest
+webauthn: struct MakeRequest
+webauthn: struct Owner(pub(crate) usize)
+webauthn: trait Authenticator: Send + Sync + std::fmt::Debug
 window: fn prefers_reduced_motion() -> bool
 window: fn visible_window_titles(patterns: &[&str]) -> io::Result<Vec<String>>
 window: fn wait_for_vblank() -> io::Result<()>

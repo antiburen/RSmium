@@ -41,6 +41,20 @@ fn serve_fullscreen(t: &mut Test) -> usize {
     asked.len()
 }
 
+/// Contesta las peticiones de claves de acceso como un navegador sin usuario ni autenticador: se
+/// cancelan y no hay autenticador del equipo.
+fn serve_credentials(t: &mut Test) {
+    use rsm_webapi::credentials::{CredentialsError, CredentialsEvent, CredentialsOp};
+    for op in std::mem::take(&mut t.host.credentials) {
+        let ev = match op {
+            CredentialsOp::Create { id, .. } | CredentialsOp::Get { id, .. } => CredentialsEvent::Failed { id, error: CredentialsError::NotAllowed },
+            CredentialsOp::Available { id } => CredentialsEvent::Available { id, available: false },
+            CredentialsOp::Abort { .. } => continue,
+        };
+        t.page.credentials_event(&mut t.host, ev);
+    }
+}
+
 /// Da los clics que pidio `test_driver`, uno por vuelta.
 fn serve_clicks(t: &mut Test) {
     let next = t.page.eval(&mut t.host, "self.__clicks && __clicks.length ? __clicks[0].x + ',' + __clicks[0].y : ''");
@@ -221,6 +235,7 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
     // Como `Test::load_as`, sin servir nada: lo que pida la pagina lo sirve `serve`.
     h.status = 200;
     t.host.doc_url = url.clone();
+    t.services.borrow_mut().passkeys = url_path.starts_with("/webauthn/") || url_path.starts_with("/credential-management/");
     let script = t.script.clone();
     t.page.load_document(&mut t.host, &h, script);
     t.page.document_data(&mut t.host, &body);
@@ -241,6 +256,7 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
         serve(&mut t, &server, &mut served);
         serve_clicks(&mut t);
         serve_fullscreen(&mut t);
+        serve_credentials(&mut t);
         t.tick(if i < 100 { 10 } else { 100 });
         if i.is_multiple_of(10) {
             t.paint();

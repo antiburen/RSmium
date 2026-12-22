@@ -38,13 +38,15 @@ impl Processes {
         self.deliver_coord();
     }
 
-    /// Se van los clientes de IndexedDB, Cache Storage, `BroadcastChannel` y Web Locks de la pagina (su
+    /// Se van los clientes de IndexedDB, Cache Storage, `BroadcastChannel` y Web Locks de la pagina y
+    /// su peticion de claves de acceso (su
     /// documento cambia o la pagina se cierra o se pierde).
     pub(crate) fn page_clients_gone(&mut self, page: PageId) {
         self.idb.gone(|c| c.page == page);
         self.cache.gone(|c| c.page == page);
         self.forget_storage(|c| c.page == page);
         self.coord.gone(|c| c.page == page);
+        self.passkeys_page_gone(page);
         self.deliver_coord();
     }
 
@@ -55,6 +57,7 @@ impl Processes {
         // Su cola se va con el; el motor de IndexedDB deja de contarla.
         self.idb.set_backlog(host, 0);
         self.coord.gone(|c| c.host == host);
+        self.passkeys_host_gone(host);
         self.deliver_coord();
     }
 

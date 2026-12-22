@@ -327,6 +327,9 @@ impl Host for BlankHost {
     fn storage_keys(&mut self, kind: StorageKind) -> Result<Vec<String>, StorageError> {
         self.with(Err(StorageError::Denied), |h| h.storage_keys(kind))
     }
+    fn passkeys(&mut self) -> bool {
+        self.with(false, |h| h.passkeys())
+    }
     fn cookie_get(&mut self) -> String {
         self.with(String::new(), |h| h.cookie_get())
     }

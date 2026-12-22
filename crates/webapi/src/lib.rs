@@ -67,6 +67,7 @@ pub use rsm_webapi_core::limits;
 mod compat;
 mod permissions;
 mod plugins;
+pub use rsm_webapi_host::credentials;
 pub use rsm_webapi_host::netinfo;
 mod trusted;
 mod uadata;

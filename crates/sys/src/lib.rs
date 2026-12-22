@@ -10,4 +10,5 @@ pub mod system;
 pub mod time;
 pub mod tls;
 mod w32;
+pub mod webauthn;
 pub mod window;

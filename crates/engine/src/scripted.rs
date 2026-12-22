@@ -550,6 +550,9 @@ impl Doc {
         for (ctx, op) in q.coord {
             host.coord_send(ctx, op);
         }
+        for op in q.credentials {
+            host.credentials_send(op);
+        }
         for (target, url, replace, user_gesture) in q.window_navs {
             let req = NavigationRequest {
                 url,
@@ -724,6 +727,7 @@ impl Queue {
             && self.idb.is_empty()
             && self.cache.is_empty()
             && self.coord.is_empty()
+            && self.credentials.is_empty()
             && self.window_navs.is_empty()
             && self.title.is_none()
             && !self.frame

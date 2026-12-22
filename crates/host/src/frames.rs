@@ -298,7 +298,7 @@ impl Processes {
     }
 
     /// Origen de los documentos que contienen a `page`, del padre al de nivel superior.
-    fn ancestor_origins(&self, mut page: PageId) -> Vec<Origin> {
+    pub(crate) fn ancestor_origins(&self, mut page: PageId) -> Vec<Origin> {
         let mut out = Vec::new();
         for _ in 0..=limits::MAX_FRAME_DEPTH {
             if let Some(c) = self.pages.get(&page).and_then(|p| p.ctx.as_ref()) {

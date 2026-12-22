@@ -299,7 +299,11 @@ impl WindowRef {
 pub mod frame_features {
     pub const FULLSCREEN: u32 = 1;
     pub const PICTURE_IN_PICTURE: u32 = 1 << 1;
-    pub const ALL: u32 = 3;
+    /// El navegador tiene un proveedor de claves de acceso: `navigator.credentials` existe.
+    pub const CREDENTIALS: u32 = 1 << 2;
+    pub const PUBLICKEY_CREATE: u32 = 1 << 3;
+    pub const PUBLICKEY_GET: u32 = 1 << 4;
+    pub const ALL: u32 = 31;
 }
 
 /// Bits del atributo `sandbox` de un marco. Sin [`sandbox::ON`] el marco no esta aislado y

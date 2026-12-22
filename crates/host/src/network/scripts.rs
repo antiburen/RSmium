@@ -32,6 +32,8 @@ pub struct ScriptPolicy {
     /// Excepciones por servidor: `true` permite, `false` bloquea.
     pub sites: HashMap<String, bool>,
     pub languages: Vec<String>,
+    /// Hay proveedor de claves de acceso: los documentos ven `navigator.credentials`.
+    pub passkeys: bool,
     /// Preferencia del sistema; las paginas la ven y el desplazamiento la respeta.
     pub reduced_motion: bool,
     /// «Abrir los PDF en RSmium»: si no, se descargan y las paginas no ven el visor.
@@ -52,6 +54,7 @@ impl Default for ScriptPolicy {
             languages: Vec::new(),
             reduced_motion: rsm_sys::window::prefers_reduced_motion(),
             pdf_viewer: true,
+            passkeys: false,
             time_zone: zone_table(now - span, now + span, &|t| rsm_sys::time::offsets_at(t).map(|o| o.total_minutes).unwrap_or(0)),
             incognito_sites: HashMap::new(),
             visited: HashMap::new(),
@@ -91,6 +94,11 @@ pub const KIND: u32 = 30;
 const PREFIX: &str = "js:";
 
 impl ScriptPolicy {
+    /// La de un navegador que ofrece (o no) claves de acceso.
+    pub(crate) fn offering_passkeys(passkeys: bool) -> ScriptPolicy {
+        ScriptPolicy { passkeys, ..ScriptPolicy::default() }
+    }
+
     /// Lee la preferencia del usuario de los permisos guardados y sus idiomas.
     pub fn load(&mut self, permissions: &[(String, u32)], languages: &[String]) {
         self.enabled = true;
@@ -251,7 +259,7 @@ impl ScriptPolicy {
             // Lo pone quien carga el documento de una pestana; en un marco no hay notificaciones.
             notifications: None,
             cross_origin_isolated: ctx.isolation.capability(&ctx.policy),
-            features: ctx.features(),
+            features: ctx.features() | if self.passkeys { rsm_protocol::frame_features::CREDENTIALS } else { 0 },
         }
     }
 }
