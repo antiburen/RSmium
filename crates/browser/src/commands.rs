@@ -1,6 +1,6 @@
 //! Ordenes de la interfaz, menus y atajos de teclado (los de Chrome en Windows).
 
-use super::tab::Internal;
+use crate::app::tab::Internal;
 use crate::strings as s;
 use crate::ui::Icon;
 use rsm_protocol::{EditCommand, InputEvent};
@@ -49,7 +49,7 @@ pub enum PageAction {
     FocusSearch,
     CopyText(String),
     /// Gestor de contrasenas y direcciones.
-    Pw(super::autofill::PwAction),
+    Pw(crate::app::autofill::PwAction),
     /// Quita una excepcion de cookies de terceros o una decision de acceso al almacenamiento
     /// (su clave entre los permisos del perfil).
     RemoveCookieSetting(String),

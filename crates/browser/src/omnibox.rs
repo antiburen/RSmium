@@ -1,7 +1,7 @@
 //! Omnibox: sugerencias locales (historial y marcadores), autocompletado en linea y
 //! presentacion de la URL. Nada de lo escrito sale de la maquina hasta pulsar Intro.
 
-use super::nav::{Input, classify};
+use crate::app::nav::{Input, classify};
 use crate::profile::Profile;
 use crate::strings as s;
 use crate::ui::edit::TextEdit;

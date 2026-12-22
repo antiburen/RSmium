@@ -2,11 +2,11 @@
 
 pub mod autofill;
 mod bfcache;
-pub mod cmd;
+pub use crate::commands as cmd;
 mod leave;
 mod legacy;
 pub mod nav;
-pub mod omnibox;
+pub use crate::omnibox;
 mod pages;
 mod paint;
 pub mod tab;

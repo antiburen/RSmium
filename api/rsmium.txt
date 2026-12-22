@@ -171,6 +171,8 @@ app: struct Download
 app: struct Options
 app: struct Shared
 app: type GpuDecoders = [(bool, bool, Option<(u32, u32)>, Option<(u32, u32)>); 2]
+app: use crate::commands as cmd
+app: use crate::omnibox
 app: use pages::{civil as pages_civil, local_civil}
 app::autofill: AutofillState.addresses: AddressBook
 app::autofill: AutofillState.bubbles: HashMap<u64, Offer>
@@ -215,112 +217,6 @@ app::autofill: enum PwAction
 app::autofill: fn paint(w: &BrowserWindow, p: &mut Painter<Hit>, sh: &Shared, t: &Theme, c: Rect)
 app::autofill: struct AutofillState
 app::autofill: struct Suggest
-app::cmd: Cmd::Autofill(usize)
-app::cmd: Cmd::Back
-app::cmd: Cmd::ClearSiteData
-app::cmd: Cmd::CloseOthers(usize)
-app::cmd: Cmd::CloseRight(usize)
-app::cmd: Cmd::CloseTab(Option<usize>)
-app::cmd: Cmd::CloseWindow
-app::cmd: Cmd::CopyText(String)
-app::cmd: Cmd::DialogReply { accepted: bool, text: Option<String> }
-app::cmd: Cmd::DownloadsReply(bool)
-app::cmd: Cmd::DuplicateTab(usize)
-app::cmd: Cmd::Edit(EditCommand)
-app::cmd: Cmd::Exit
-app::cmd: Cmd::Find { text: String, forward: bool, next: bool }
-app::cmd: Cmd::Forward
-app::cmd: Cmd::Fullscreen
-app::cmd: Cmd::Go(String, bool)
-app::cmd: Cmd::HardReload
-app::cmd: Cmd::Home
-app::cmd: Cmd::KillHung
-app::cmd: Cmd::LastTab
-app::cmd: Cmd::MoveActive(i32)
-app::cmd: Cmd::MoveTab(usize, usize)
-app::cmd: Cmd::MuteTab(usize)
-app::cmd: Cmd::NewIncognito
-app::cmd: Cmd::NewTab
-app::cmd: Cmd::NewTabRight(usize)
-app::cmd: Cmd::NewWindow
-app::cmd: Cmd::NextTab
-app::cmd: Cmd::OpenInNewTab(String, bool)
-app::cmd: Cmd::OpenInNewWindow(String, bool)
-app::cmd: Cmd::OpenPopup
-app::cmd: Cmd::OpenUrl(String)
-app::cmd: Cmd::Page(PageAction)
-app::cmd: Cmd::PageInput(InputEvent)
-app::cmd: Cmd::PasswordBubble(u8)
-app::cmd: Cmd::Paste
-app::cmd: Cmd::PermissionReply(bool)
-app::cmd: Cmd::PinTab(usize)
-app::cmd: Cmd::PrevTab
-app::cmd: Cmd::Reload
-app::cmd: Cmd::ReloadTab(usize)
-app::cmd: Cmd::RemoveHistory(String)
-app::cmd: Cmd::ReopenClosed
-app::cmd: Cmd::ResetPermissions
-app::cmd: Cmd::Search(String)
-app::cmd: Cmd::SelectTab(usize)
-app::cmd: Cmd::Show(Internal)
-app::cmd: Cmd::Stop
-app::cmd: Cmd::StopFind
-app::cmd: Cmd::ToggleBookmark
-app::cmd: Cmd::ToggleBookmarksBar
-app::cmd: Cmd::ToggleSiteScripts
-app::cmd: Cmd::ToggleThirdPartyCookies
-app::cmd: Cmd::WaitHung
-app::cmd: Cmd::ZoomIn
-app::cmd: Cmd::ZoomOut
-app::cmd: Cmd::ZoomReset
-app::cmd: MenuItem.accel: String
-app::cmd: MenuItem.checked: bool
-app::cmd: MenuItem.cmd: Option<Cmd>
-app::cmd: MenuItem.enabled: bool
-app::cmd: MenuItem.icon: Option<Icon>
-app::cmd: MenuItem.label: String
-app::cmd: MenuItem.separator: bool
-app::cmd: MenuItem.zoom_row: bool
-app::cmd: PageAction::Back
-app::cmd: PageAction::CancelDownload(u64)
-app::cmd: PageAction::ChooseDownloadDir
-app::cmd: PageAction::ClearDownloads
-app::cmd: PageAction::ClearFlag(u8)
-app::cmd: PageAction::ClearRange(u8)
-app::cmd: PageAction::ContinueHttp
-app::cmd: PageAction::CopyText(String)
-app::cmd: PageAction::DoClear
-app::cmd: PageAction::FocusOmnibox
-app::cmd: PageAction::FocusSearch
-app::cmd: PageAction::Open(String)
-app::cmd: PageAction::OpenNewTab(String)
-app::cmd: PageAction::Pw(super::autofill::PwAction)
-app::cmd: PageAction::Reload
-app::cmd: PageAction::RemoveBookmark(String)
-app::cmd: PageAction::RemoveCookieSetting(String)
-app::cmd: PageAction::RemoveHistory(String)
-app::cmd: PageAction::ResumeDownload(u64)
-app::cmd: PageAction::Setting(SettingChange)
-app::cmd: PageAction::ToggleAdvanced
-app::cmd: SettingChange::AskDownload(bool)
-app::cmd: SettingChange::BookmarksBar(bool)
-app::cmd: SettingChange::Engine(u8)
-app::cmd: SettingChange::Gpu(bool)
-app::cmd: SettingChange::HomeButton(bool)
-app::cmd: SettingChange::Javascript(bool)
-app::cmd: SettingChange::Language(u32)
-app::cmd: SettingChange::OpenPdf(bool)
-app::cmd: SettingChange::Startup(u8)
-app::cmd: SettingChange::Theme(u8)
-app::cmd: SettingChange::Webm(bool)
-app::cmd: enum Cmd
-app::cmd: enum PageAction
-app::cmd: enum SettingChange
-app::cmd: fn accelerator(k: &KeyEvent, content: bool) -> Option<Cmd>
-app::cmd: fn app_menu(incognito: bool, bookmarks_bar: bool) -> Vec<MenuItem>
-app::cmd: fn page_menu(info: &rsm_protocol::ContextMenuInfo, can_back: bool, can_fwd: bool, engine: &str, incognito: bool) -> Vec<MenuItem>
-app::cmd: fn tab_menu(i: usize, pinned: bool, muted: bool, count: usize, can_reopen: bool) -> Vec<MenuItem>
-app::cmd: struct MenuItem
 app::nav: AppMsg::DlDone { id: u64, result: Result<PathBuf, String>, partial: Option<u64> }
 app::nav: AppMsg::DlProgress { id: u64, received: u64, total: Option<u64> }
 app::nav: AppMsg::NavData { tab: u64, nav: u64, data: Vec<u8> }
@@ -346,27 +242,6 @@ app::nav: fn reserve_download_path(dir: &std::path::Path, name: &str) -> std::io
 app::nav: fn spawn(fetch: Fetch, inbox: Arc<Inbox<AppMsg>>, in_flight: InFlight, tab: u64, nav: u64) -> mpsc::Sender<Decision>
 app::nav: fn spawn_resume(fetch: Fetch, inbox: Arc<Inbox<AppMsg>>, id: u64, path: PathBuf, offset: u64)
 app::nav: type InFlight = Arc<AtomicUsize>
-app::omnibox: Omnibox.edit: TextEdit
-app::omnibox: Omnibox.focused: bool
-app::omnibox: Omnibox.popup: bool
-app::omnibox: Omnibox.selected: usize
-app::omnibox: Omnibox.suggestions: Vec<Suggestion>
-app::omnibox: Omnibox.typed: String
-app::omnibox: SugKind::Bookmark
-app::omnibox: SugKind::History
-app::omnibox: SugKind::Search
-app::omnibox: SugKind::Url
-app::omnibox: Suggestion.detail: String
-app::omnibox: Suggestion.fill: String
-app::omnibox: Suggestion.kind: SugKind
-app::omnibox: Suggestion.text: String
-app::omnibox: Suggestion.url: String
-app::omnibox: enum SugKind
-app::omnibox: fn display_url(u: &Url) -> String
-app::omnibox: fn inline_completion(typed: &str, sug: &Suggestion) -> Option<String>
-app::omnibox: fn suggest(text: &str, profile: &Profile, incognito: bool) -> Vec<Suggestion>
-app::omnibox: struct Omnibox
-app::omnibox: struct Suggestion
 app::pages: fn civil(ts: i64) -> (i64, u32, u32, u32, u32)
 app::pages: fn local_civil(ts: i64) -> (i64, u32, u32, u32, u32)
 app::tab: Cached.address_space: rsm_net::AddressSpace
@@ -631,6 +506,112 @@ app::window: struct Layout
 app::window: struct Menu
 app::window: struct PageUi
 app::window: struct TabDrag
+commands: Cmd::Autofill(usize)
+commands: Cmd::Back
+commands: Cmd::ClearSiteData
+commands: Cmd::CloseOthers(usize)
+commands: Cmd::CloseRight(usize)
+commands: Cmd::CloseTab(Option<usize>)
+commands: Cmd::CloseWindow
+commands: Cmd::CopyText(String)
+commands: Cmd::DialogReply { accepted: bool, text: Option<String> }
+commands: Cmd::DownloadsReply(bool)
+commands: Cmd::DuplicateTab(usize)
+commands: Cmd::Edit(EditCommand)
+commands: Cmd::Exit
+commands: Cmd::Find { text: String, forward: bool, next: bool }
+commands: Cmd::Forward
+commands: Cmd::Fullscreen
+commands: Cmd::Go(String, bool)
+commands: Cmd::HardReload
+commands: Cmd::Home
+commands: Cmd::KillHung
+commands: Cmd::LastTab
+commands: Cmd::MoveActive(i32)
+commands: Cmd::MoveTab(usize, usize)
+commands: Cmd::MuteTab(usize)
+commands: Cmd::NewIncognito
+commands: Cmd::NewTab
+commands: Cmd::NewTabRight(usize)
+commands: Cmd::NewWindow
+commands: Cmd::NextTab
+commands: Cmd::OpenInNewTab(String, bool)
+commands: Cmd::OpenInNewWindow(String, bool)
+commands: Cmd::OpenPopup
+commands: Cmd::OpenUrl(String)
+commands: Cmd::Page(PageAction)
+commands: Cmd::PageInput(InputEvent)
+commands: Cmd::PasswordBubble(u8)
+commands: Cmd::Paste
+commands: Cmd::PermissionReply(bool)
+commands: Cmd::PinTab(usize)
+commands: Cmd::PrevTab
+commands: Cmd::Reload
+commands: Cmd::ReloadTab(usize)
+commands: Cmd::RemoveHistory(String)
+commands: Cmd::ReopenClosed
+commands: Cmd::ResetPermissions
+commands: Cmd::Search(String)
+commands: Cmd::SelectTab(usize)
+commands: Cmd::Show(Internal)
+commands: Cmd::Stop
+commands: Cmd::StopFind
+commands: Cmd::ToggleBookmark
+commands: Cmd::ToggleBookmarksBar
+commands: Cmd::ToggleSiteScripts
+commands: Cmd::ToggleThirdPartyCookies
+commands: Cmd::WaitHung
+commands: Cmd::ZoomIn
+commands: Cmd::ZoomOut
+commands: Cmd::ZoomReset
+commands: MenuItem.accel: String
+commands: MenuItem.checked: bool
+commands: MenuItem.cmd: Option<Cmd>
+commands: MenuItem.enabled: bool
+commands: MenuItem.icon: Option<Icon>
+commands: MenuItem.label: String
+commands: MenuItem.separator: bool
+commands: MenuItem.zoom_row: bool
+commands: PageAction::Back
+commands: PageAction::CancelDownload(u64)
+commands: PageAction::ChooseDownloadDir
+commands: PageAction::ClearDownloads
+commands: PageAction::ClearFlag(u8)
+commands: PageAction::ClearRange(u8)
+commands: PageAction::ContinueHttp
+commands: PageAction::CopyText(String)
+commands: PageAction::DoClear
+commands: PageAction::FocusOmnibox
+commands: PageAction::FocusSearch
+commands: PageAction::Open(String)
+commands: PageAction::OpenNewTab(String)
+commands: PageAction::Pw(crate::app::autofill::PwAction)
+commands: PageAction::Reload
+commands: PageAction::RemoveBookmark(String)
+commands: PageAction::RemoveCookieSetting(String)
+commands: PageAction::RemoveHistory(String)
+commands: PageAction::ResumeDownload(u64)
+commands: PageAction::Setting(SettingChange)
+commands: PageAction::ToggleAdvanced
+commands: SettingChange::AskDownload(bool)
+commands: SettingChange::BookmarksBar(bool)
+commands: SettingChange::Engine(u8)
+commands: SettingChange::Gpu(bool)
+commands: SettingChange::HomeButton(bool)
+commands: SettingChange::Javascript(bool)
+commands: SettingChange::Language(u32)
+commands: SettingChange::OpenPdf(bool)
+commands: SettingChange::Startup(u8)
+commands: SettingChange::Theme(u8)
+commands: SettingChange::Webm(bool)
+commands: enum Cmd
+commands: enum PageAction
+commands: enum SettingChange
+commands: fn accelerator(k: &KeyEvent, content: bool) -> Option<Cmd>
+commands: fn app_menu(incognito: bool, bookmarks_bar: bool) -> Vec<MenuItem>
+commands: fn page_menu(info: &rsm_protocol::ContextMenuInfo, can_back: bool, can_fwd: bool, engine: &str, incognito: bool) -> Vec<MenuItem>
+commands: fn tab_menu(i: usize, pinned: bool, muted: bool, count: usize, can_reopen: bool) -> Vec<MenuItem>
+commands: struct MenuItem
 fn main_entry()
 identity: UaVariant::Chrome
 identity: UaVariant::Hybrid
@@ -659,18 +640,39 @@ impl UaVariant
 impl<'a, H: Copy> Painter<'a, H>
 mod app
 mod app::autofill
-mod app::cmd
 mod app::nav
-mod app::omnibox
 mod app::tab
 mod app::window
+mod commands
 mod identity
+mod omnibox
 mod strings
 mod testmode
 mod ui
 mod ui::edit
 mod ui::icons
 mod ui::theme
+omnibox: Omnibox.edit: TextEdit
+omnibox: Omnibox.focused: bool
+omnibox: Omnibox.popup: bool
+omnibox: Omnibox.selected: usize
+omnibox: Omnibox.suggestions: Vec<Suggestion>
+omnibox: Omnibox.typed: String
+omnibox: SugKind::Bookmark
+omnibox: SugKind::History
+omnibox: SugKind::Search
+omnibox: SugKind::Url
+omnibox: Suggestion.detail: String
+omnibox: Suggestion.fill: String
+omnibox: Suggestion.kind: SugKind
+omnibox: Suggestion.text: String
+omnibox: Suggestion.url: String
+omnibox: enum SugKind
+omnibox: fn display_url(u: &Url) -> String
+omnibox: fn inline_completion(typed: &str, sug: &Suggestion) -> Option<String>
+omnibox: fn suggest(text: &str, profile: &Profile, incognito: bool) -> Vec<Suggestion>
+omnibox: struct Omnibox
+omnibox: struct Suggestion
 strings: fn cert_code(k: CertErrorKind) -> &'static str
 strings: fn cert_lines(c: &CertificateInfo) -> Vec<String>
 strings: fn crash_text(r: &GoneReason) -> String
