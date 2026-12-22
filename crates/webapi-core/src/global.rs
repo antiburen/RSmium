@@ -99,8 +99,9 @@ const DateC = Date, dateValue = Date.prototype.valueOf, RegExpC = RegExp, reTest
 const ErrorC = Error, FunctionC = Function, evalC = eval, StringC = String, NumberC = Number, BooleanC = Boolean, BigIntC = BigInt, SymbolC = Symbol;
 const ABC = ArrayBuffer, abSlice = ArrayBuffer.prototype.slice, abLen = gopd(ArrayBuffer.prototype, 'byteLength').get;
 const TA = O.getPrototypeOf(Uint8Array), taBuf = gopd(TA.prototype, 'buffer').get, taOff = gopd(TA.prototype, 'byteOffset').get, taLen = gopd(TA.prototype, 'byteLength').get, taLength = gopd(TA.prototype, 'length').get, taTag = gopd(TA.prototype, Symbol.toStringTag).get, taSet = TA.prototype.set;
+const abResizable = gopd(ArrayBuffer.prototype, 'resizable').get, abMax = gopd(ArrayBuffer.prototype, 'maxByteLength').get, isRaw = JSON.isRawJSON;
 const U8 = Uint8Array, DV = DataView, dvBuf = gopd(DataView.prototype, 'buffer').get, dvOff = gopd(DataView.prototype, 'byteOffset').get, dvLen = gopd(DataView.prototype, 'byteLength').get;
-const ctors = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array };
+const ctors = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array, Float16Array };
 const errors = { Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
 const toStr = O.prototype.toString, strSlice = String.prototype.slice, jsonStr = JSON.stringify;
 const empty = freeze(create(null));
@@ -140,8 +141,18 @@ function clone(v, transfer, storage) {
       case '[object BigInt]': out = O(apply(BigIntC.prototype.valueOf, x, [])); break;
       case '[object Date]': out = new DateC(apply(dateValue, x, [])); break;
       case '[object RegExp]': out = new RegExpC(apply(reSource, x, []), apply(reFlags, x, [])); break;
-      case '[object ArrayBuffer]': out = apply(abSlice, x, [0]); break;
-      case '[object DataView]': { const b = go(apply(dvBuf, x, []), depth + 1); out = new DV(b, apply(dvOff, x, []), apply(dvLen, x, [])); break; }
+      case '[object ArrayBuffer]':
+        if (apply(abResizable, x, [])) {
+          out = new ABC(apply(abLen, x, []), { __proto__: null, maxByteLength: apply(abMax, x, []) });
+          apply(taSet, new U8(out), [new U8(x)]);
+        } else out = apply(abSlice, x, [0]);
+        break;
+      case '[object DataView]': {
+        const tr = tracking(x);
+        if (tr === undefined) throw dce('An ArrayBufferView is out of bounds and could not be cloned.');
+        const b = go(apply(dvBuf, x, []), depth + 1);
+        out = tr ? new DV(b, apply(dvOff, x, [])) : new DV(b, apply(dvOff, x, []), apply(dvLen, x, [])); break;
+      }
       case '[object Map]': out = new MapC(); apply(mapSet, memo, [x, out]); apply(mapForEach, x, [(val, key) => apply(mapSet, out, [go(key, depth + 1), go(val, depth + 1)])]); return out;
       case '[object Set]': out = new SetC(); apply(mapSet, memo, [x, out]); apply(setForEach, x, [val => apply(setAdd, out, [go(val, depth + 1)])]); return out;
       case '[object Error]': {
@@ -160,7 +171,7 @@ function clone(v, transfer, storage) {
         return out;
       }
       case '[object Object]': {
-        if (isHost(x)) throw dce('The object could not be cloned.');
+        if (isHost(x) || isRaw(x)) throw dce('The object could not be cloned.');
         out = {}; apply(mapSet, memo, [x, out]);
         const keys = ownKeys(x);
         for (let i = 0; i < keys.length; i++) { const key = keys[i]; if (typeof key !== 'string') continue; const d = gopd(x, key); if (!d || !d.enumerable) continue; defProp(out, key, { __proto__: null, value: go(x[key], depth + 1), writable: true, enumerable: true, configurable: true }); }
@@ -169,8 +180,10 @@ function clone(v, transfer, storage) {
       default:
         if (cloneHost) { const h = cloneHost(x, !!storage); if (h !== undefined) { out = h; break; } }
         if (k in typedTags) {
-          const b = go(apply(taBuf, x, []), depth + 1);
-          out = new ctors[apply(taTag, x, [])](b, apply(taOff, x, []), apply(taLength, x, []));
+          const tr = tracking(x);
+          if (tr === undefined) throw dce('An ArrayBufferView is out of bounds and could not be cloned.');
+          const b = go(apply(taBuf, x, []), depth + 1), C = ctors[apply(taTag, x, [])];
+          out = tr ? new C(b, apply(taOff, x, [])) : new C(b, apply(taOff, x, []), apply(taLength, x, []));
           break;
         }
         throw dce('The object could not be cloned.');
@@ -184,7 +197,7 @@ function clone(v, transfer, storage) {
 }
 const typedTags = create(null);
 for (const n in ctors) typedTags['[object ' + n + ']'] = true;
-let isHost = () => false, detach = null, cloneHost = null, noDetach = null;
+let isHost = () => false, detach = null, cloneHost = null, noDetach = null, tracking = null;
 // Presupuesto de entradas por mensaje: como la vista previa de Chrome, un objeto grande se resume
 // y registrar no cuesta mas por ser grande (hay scripts que miden lo que tarda `console.log`).
 let inspectLeft = 0;
@@ -252,7 +265,7 @@ return {
   copyBytes: (dst, src) => { apply(taSet, new U8(apply(taBuf, dst, []), apply(taOff, dst, []), apply(taLen, dst, [])), [new U8(src)]); },
   inspect: v => inspect(v, 0),
   clone,
-  setCloneHooks: (err, host, det, copy, nodet) => { cloneError = err; isHost = host; detach = det; cloneHost = copy; noDetach = nodet; },
+  setCloneHooks: (err, host, det, copy, nodet, track) => { cloneError = err; isHost = host; detach = det; cloneHost = copy; noDetach = nodet; tracking = track; },
   bufferLen: b => apply(abLen, b, []),
 };
 })()"#;
@@ -380,6 +393,14 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
     // `SharedArrayBuffer` solo con `crossOriginIsolated`, como Chrome; `Atomics.wait` solo en workers.
     if o.cross_origin_isolated {
         rt.expose_shared_array_buffer();
+        // El `notify` de un worker despierta el bucle de la ventana para sus `Atomics.waitAsync`
+        // (los workers ponen el suyo).
+        if !worker
+            && !blank
+            && let Some(s) = cx.host().thread_services()
+        {
+            rt.set_async_waker(std::sync::Arc::new(move || s.wake()));
+        }
     }
     if !worker {
         rt.set_can_block(false);
@@ -453,8 +474,9 @@ fn setup_global(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     });
     // La memoria de WebAssembly no es separable: no se puede transferir.
     let nodet = rt.new_function("", 1, move |rt, call| Ok(Value::boolean(rt.is_wasm_memory_buffer(call.arg(0)))));
+    let track = crate::worker::view_tracking_hook(rt);
     let hooks = cx.misc(rt, "setCloneHooks");
-    rt.call_raw(hooks, Value::UNDEFINED, &[dce, is_host, det, copy, nodet])?;
+    rt.call_raw(hooks, Value::UNDEFINED, &[dce, is_host, det, copy, nodet, track])?;
     // Constructores con nombre propio.
     crate::forms::install_named_constructors(cx, rt)?;
     crate::matrix::install(cx, rt)?;

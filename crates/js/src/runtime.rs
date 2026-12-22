@@ -141,6 +141,7 @@ pub(crate) enum P {
     F64,
     BigI64,
     BigU64,
+    F16,
     ArrayCtor,
     EvalFn,
     ThrowTypeError,
@@ -429,6 +430,9 @@ pub struct Runtime {
     // ---- SharedArrayBuffer y Atomics ----
     /// Si este hilo puede bloquearse en `Atomics.wait` (no el principal de una pagina).
     pub(crate) can_block: bool,
+    /// Promesas de `Atomics.waitAsync` pendientes y el aviso para sus `notify`.
+    pub(crate) async_waits: Vec<crate::buffers::AsyncWait>,
+    pub(crate) async_waker: Option<rsm_shmem::Waker>,
     /// Presupuesto (de todo el proceso) al que se cobran los `SharedArrayBuffer`.
     pub(crate) shared_budget: Option<Arc<dyn rsm_shmem::Budget>>,
 }
@@ -525,6 +529,8 @@ impl Runtime {
             realm_gens: vec![0],
 
             can_block: true,
+            async_waits: Vec::new(),
+            async_waker: None,
             shared_budget: None,
         };
         crate::builtins::init(&mut rt);

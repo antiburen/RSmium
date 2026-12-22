@@ -125,7 +125,8 @@ pub fn half(v: f32) -> u16 {
 pub fn view_matches(view: &str, ty: u32) -> bool {
     match ty {
         UNSIGNED_BYTE => matches!(view, "Uint8Array" | "Uint8ClampedArray"),
-        UNSIGNED_SHORT_5_6_5 | UNSIGNED_SHORT_4_4_4_4 | UNSIGNED_SHORT_5_5_5_1 | HALF_FLOAT_OES | UNSIGNED_SHORT => view == "Uint16Array",
+        UNSIGNED_SHORT_5_6_5 | UNSIGNED_SHORT_4_4_4_4 | UNSIGNED_SHORT_5_5_5_1 | UNSIGNED_SHORT => view == "Uint16Array",
+        HALF_FLOAT_OES => matches!(view, "Uint16Array" | "Float16Array"),
         FLOAT => view == "Float32Array",
         UNSIGNED_INT | UNSIGNED_INT_24_8_WEBGL => view == "Uint32Array",
         _ => false,
@@ -158,7 +159,8 @@ pub fn view_matches2(view: &str, ty: u32) -> bool {
         BYTE => view == "Int8Array",
         SHORT => view == "Int16Array",
         INT => view == "Int32Array",
-        UNSIGNED_SHORT | UNSIGNED_SHORT_5_6_5 | UNSIGNED_SHORT_4_4_4_4 | UNSIGNED_SHORT_5_5_5_1 | HALF_FLOAT => view == "Uint16Array",
+        UNSIGNED_SHORT | UNSIGNED_SHORT_5_6_5 | UNSIGNED_SHORT_4_4_4_4 | UNSIGNED_SHORT_5_5_5_1 => view == "Uint16Array",
+        HALF_FLOAT => matches!(view, "Uint16Array" | "Float16Array"),
         UNSIGNED_INT | UNSIGNED_INT_2_10_10_10_REV | UNSIGNED_INT_10F_11F_11F_REV | UNSIGNED_INT_5_9_9_9_REV | UNSIGNED_INT_24_8 => view == "Uint32Array",
         FLOAT => view == "Float32Array",
         _ => false,
@@ -167,7 +169,7 @@ pub fn view_matches2(view: &str, ty: u32) -> bool {
 
 pub fn elem_bytes(view: &str) -> usize {
     match view {
-        "Int16Array" | "Uint16Array" => 2,
+        "Int16Array" | "Uint16Array" | "Float16Array" => 2,
         "Int32Array" | "Uint32Array" | "Float32Array" => 4,
         "Float64Array" | "BigInt64Array" | "BigUint64Array" => 8,
         _ => 1,

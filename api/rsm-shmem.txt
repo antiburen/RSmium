@@ -1,4 +1,6 @@
 # Interfaz publica de rsm-shmem (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+AsyncWaiter:: fn finish(self) -> bool
+AsyncWaiter:: fn woken(&self) -> bool
 Budget: fn release(&self, n: u64)
 Budget: fn try_charge(&self, n: u64) -> bool
 Error::Budget
@@ -17,6 +19,7 @@ SharedMemory:: fn fill(&self, addr: usize, byte: u8, len: usize) -> Option<()>
 SharedMemory:: fn grow_by(&self, delta: usize) -> Result<usize, Error>
 SharedMemory:: fn grow_to(&self, new_len: usize) -> Result<usize, Error>
 SharedMemory:: fn is_empty(&self) -> bool
+SharedMemory:: fn is_growable(&self) -> bool
 SharedMemory:: fn len(&self) -> usize
 SharedMemory:: fn max_len(&self) -> usize
 SharedMemory:: fn new(len: usize, max: usize) -> Result<SharedMemory, Error>
@@ -25,7 +28,9 @@ SharedMemory:: fn poke(&self)
 SharedMemory:: fn read(&self, addr: usize, n: usize) -> Option<u64>
 SharedMemory:: fn read_into(&self, addr: usize, out: &mut [u8]) -> Option<()>
 SharedMemory:: fn rmw(&self, addr: usize, n: usize, op: Rmw, v: u64) -> Option<u64>
+SharedMemory:: fn set_growable(&mut self)
 SharedMemory:: fn wait(&self, addr: usize, n: usize, expected: u64, timeout: Option<Duration>, interrupted: &mut dyn FnMut() -> bool) -> Option<WaitResult>
+SharedMemory:: fn wait_async(self: &Arc<Self>, addr: usize, n: usize, expected: u64, wake: Option<Waker>) -> Option<Option<AsyncWaiter>>
 SharedMemory:: fn waiting(&self) -> usize
 SharedMemory:: fn with_budget(len: usize, max: usize, budget: Option<Arc<dyn Budget>>) -> Result<SharedMemory, Error>
 SharedMemory:: fn write(&self, addr: usize, n: usize, v: u64) -> Option<()>
@@ -41,8 +46,12 @@ enum Rmw
 enum WaitResult
 fn aligned(addr: usize, n: usize) -> bool
 fn chunk_bytes(len: usize) -> usize
+impl AsyncWaiter
+impl Drop for AsyncWaiter
 impl Drop for SharedMemory
 impl SharedMemory
 impl std::fmt::Debug for SharedMemory
+struct AsyncWaiter
 struct SharedMemory
 trait Budget: Send + Sync
+type Waker = Arc<dyn Fn() + Send + Sync>

@@ -1018,8 +1018,9 @@ impl Runtime {
         match &self.heap.obj(o).kind {
             Kind::Buffer(_) => Some((o, None)),
             Kind::Typed(t) | Kind::DataView(t) => {
-                let n = t.length? * t.kind.size();
-                Some((t.buffer, Some(t.offset..t.offset + n)))
+                // Una vista fuera de su buffer (encogido) no abarca ningun byte.
+                let range = self.view_len(t).map_or(0..0, |n| t.offset..t.offset + n * t.kind.size());
+                Some((t.buffer, Some(range)))
             }
             _ => None,
         }
@@ -1054,7 +1055,16 @@ impl Runtime {
                 TKind::F64 => "Float64Array",
                 TKind::I64 => "BigInt64Array",
                 TKind::U64 => "BigUint64Array",
+                TKind::F16 => "Float16Array",
             }),
+            _ => None,
+        }
+    }
+    /// Si la vista `v` sigue la longitud de su buffer redimensionable (se creo sin longitud);
+    /// `None` si no es una vista o esta separada o fuera de su buffer.
+    pub fn view_tracking(&self, v: Value) -> Option<bool> {
+        match &self.heap.obj(v.as_obj()?).kind {
+            Kind::Typed(t) | Kind::DataView(t) => self.view_len(t).map(|_| t.tracking()),
             _ => None,
         }
     }

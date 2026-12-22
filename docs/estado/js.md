@@ -6,7 +6,8 @@ Conformidad medida con test262 (`language`, `built-ins` y `annexB`): 41 285 de 4
 incluidas las de módulos, `import()`, `import.meta`, `await` de nivel superior y módulos JSON.
 De lo posterior a ES2023 están los ayudantes de iteradores (con `concat`, `zip`, `join` e `includes`), las operaciones
 de `Set`, `getOrInsert`, `Promise.try`, `RegExp.escape`, `Error.isError` (también con `DOMException`),
-`Math.sumPrecise` y `f16round`, `JSON.rawJSON` y el texto original en el `reviver` (solo se prepara si la función puede
+`Math.sumPrecise` y `f16round`, los buffers redimensionables (`SharedArrayBuffer` crecible) con `transfer`,
+`Float16Array` y `DataView` de 16 bits, base64 y hexadecimal en `Uint8Array`, `Atomics.waitAsync` y `pause`, `JSON.rawJSON` y el texto original en el `reviver` (solo se prepara si la función puede
 leer su tercer argumento; si lo lee, analizar así cuesta más del doble que antes).
 Contando como fallo las 7 608 omitidas por características no soportadas, 84,26 %. Sin compilación JIT, por seguridad:
 el renderer prohíbe el código dinámico, así que el cálculo intensivo será bastante más lento que en Chrome.
@@ -87,11 +88,14 @@ No soportado o pendiente:
   y variantes de colación; fuera de latín, griego y cirílico se ordena por punto de código. `Segmenter` no usa diccionarios
   (chino, japonés, tailandés). Zonas: la local, UTC, desplazamientos fijos y unas sesenta zonas IANA cuya regla actual se
   aplica a cualquier fecha; las demás dan RangeError. Sin las mayúsculas propias del turco, azerí y lituano.
-- `ShadowRealm` y `Atomics.waitAsync`; `SharedArrayBuffer` crecible (`growable` siempre `false`). `SharedArrayBuffer`
+- `ShadowRealm`. `SharedArrayBuffer`
   solo existe si el anfitrion lo publica (`crossOriginIsolated`, como Chrome); `Atomics` siempre. `FinalizationRegistry` limpia en una microtarea tras la recolección. Con varios realms: el prototipo de generadores
   y funciones cuando `prototype` no es un objeto, y el realm de algunos errores de constructores derivados.
-- Posterior a ES2023: faltan buffers redimensionables y `transfer`, `Float16Array` y `DataView` de 16 bits, base64 y
-  hexadecimal en `Uint8Array`, `using`, `DisposableStack` y `SuppressedError`, modificadores y grupos repetidos en
+- `Atomics.waitAsync` resuelve su promesa como tarea del anfitrion (`settle_async_waits`): ventanas y workers lo hacen;
+  `evaluate` y las pruebas sin bucle tienen que llamarlo ellos.
+- `DataView.prototype.byteLength` y `byteOffset` devuelven 0 con el buffer separado o la vista fuera de el, como pide hoy
+  test262; Chrome 159 todavia lanza `TypeError`.
+- Posterior a ES2023: faltan `using`, `DisposableStack` y `SuppressedError`, modificadores y grupos repetidos en
   RegExp, y `Temporal`. De los iteradores no hay `chunks` ni `windows` (Chrome tampoco).
 - `Function.prototype.caller` y `arguments` son los `%ThrowTypeError%` de la especificación; V8 usa otros accesores,
   que devuelven `null` en las funciones no estrictas.

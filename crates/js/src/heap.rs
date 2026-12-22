@@ -903,17 +903,22 @@ pub(crate) struct BufData {
     /// (los caminos rapidos fallan solos y pasan al lento, que mira esto). Su longitud es la de
     /// `lent_len`, fija al crearlo: si la memoria de WebAssembly crece, el buffer viejo no cambia.
     pub shared: Option<std::sync::Arc<rsm_shmem::SharedMemory>>,
+    /// `maxByteLength` de un ArrayBuffer redimensionable o de un SharedArrayBuffer que puede
+    /// crecer; `None` en los de tamano fijo.
+    pub max: Option<usize>,
 }
 
 impl BufData {
     /// Buffer propio con estos bytes.
     pub(crate) fn plain(data: Vec<u8>, wasm: bool) -> BufData {
-        BufData { data, detached: false, wasm, lent: false, lent_len: 0, shared: None }
+        BufData { data, detached: false, wasm, lent: false, lent_len: 0, shared: None, max: None }
     }
 
     /// Longitud en bytes (la de la memoria compartida si lo es).
     pub(crate) fn len(&self) -> usize {
         match &self.shared {
+            // El que puede crecer la sigue (tambien cuando la hace crecer otro hilo).
+            Some(m) if self.max.is_some() => m.len(),
             Some(m) => self.lent_len.min(m.len()),
             None => self.data.len(),
         }
@@ -922,7 +927,7 @@ impl BufData {
     /// Copia `out.len()` bytes desde `off`; `false` fuera de rango.
     pub(crate) fn read(&self, off: usize, out: &mut [u8]) -> bool {
         match &self.shared {
-            Some(m) => off.checked_add(out.len()).is_some_and(|e| e <= self.lent_len) && m.read_into(off, out).is_some(),
+            Some(m) => off.checked_add(out.len()).is_some_and(|e| e <= self.len()) && m.read_into(off, out).is_some(),
             None => match off.checked_add(out.len()).and_then(|e| self.data.get(off..e)) {
                 Some(s) => {
                     out.copy_from_slice(s);
@@ -936,7 +941,7 @@ impl BufData {
     /// Escribe `src` desde `off`; `false` fuera de rango.
     pub(crate) fn write(&mut self, off: usize, src: &[u8]) -> bool {
         match &self.shared {
-            Some(m) => off.checked_add(src.len()).is_some_and(|e| e <= self.lent_len) && m.write_from(off, src).is_some(),
+            Some(m) => off.checked_add(src.len()).is_some_and(|e| e <= self.len()) && m.write_from(off, src).is_some(),
             None => match off.checked_add(src.len()).and_then(|e| self.data.get_mut(off..e)) {
                 Some(d) => {
                     d.copy_from_slice(src);
@@ -960,12 +965,13 @@ pub(crate) enum TKind {
     F64,
     I64,
     U64,
+    F16,
 }
 impl TKind {
     pub fn size(self) -> usize {
         match self {
             TKind::I8 | TKind::U8 | TKind::U8C => 1,
-            TKind::I16 | TKind::U16 => 2,
+            TKind::I16 | TKind::U16 | TKind::F16 => 2,
             TKind::I32 | TKind::U32 | TKind::F32 => 4,
             _ => 8,
         }
@@ -975,9 +981,28 @@ impl TKind {
 pub(crate) struct TypedData {
     pub buffer: ObjId,
     pub offset: usize,
-    /// En elementos (bytes en DataView); None si sigue la longitud del buffer.
+    /// En elementos (bytes en DataView) de una vista sobre un buffer de tamano fijo: lo unico que
+    /// miran los caminos rapidos. `None` si el buffer es redimensionable o puede crecer.
     pub length: Option<usize>,
+    /// Sobre un buffer redimensionable o que puede crecer: la longitud pedida al crear la vista;
+    /// `None`, la vista sigue a la del buffer.
+    pub bound: Option<usize>,
     pub kind: TKind,
+}
+
+impl TypedData {
+    /// Elementos de la vista con un buffer de `len` bytes; `None` si se sale de el.
+    pub(crate) fn len_in(&self, len: usize) -> Option<usize> {
+        let size = self.kind.size();
+        match self.length.or(self.bound) {
+            Some(n) => (n.checked_mul(size)?.checked_add(self.offset)? <= len).then_some(n),
+            None => len.checked_sub(self.offset).map(|rest| rest / size),
+        }
+    }
+    /// Sigue la longitud del buffer (`byteLength` indefinida).
+    pub(crate) fn tracking(&self) -> bool {
+        self.length.is_none() && self.bound.is_none()
+    }
 }
 
 #[derive(Default)]
@@ -1816,6 +1841,7 @@ impl Heap {
             TKind::U32 => at(d, t.offset, i).map(|b| u32::from_le_bytes(b) as f64),
             TKind::F32 => at(d, t.offset, i).map(|b| f32::from_le_bytes(b) as f64),
             TKind::F64 => at(d, t.offset, i).map(f64::from_le_bytes),
+            TKind::F16 => at(d, t.offset, i).map(|b| crate::numconv::f16_to_f64(u16::from_le_bytes(b))),
             TKind::I64 | TKind::U64 => None,
         };
         v.map_or(Value::EMPTY, Value::number)
@@ -1866,6 +1892,7 @@ impl Heap {
             // Los NaN se guardan siempre con la misma representacion.
             TKind::F32 => d.copy_from_slice(&(if n.is_nan() { f32::NAN } else { n as f32 }).to_le_bytes()),
             TKind::F64 => d.copy_from_slice(&(if n.is_nan() { f64::NAN } else { n }).to_le_bytes()),
+            TKind::F16 => d.copy_from_slice(&crate::numconv::f64_to_f16(n).to_le_bytes()),
             _ => return false,
         }
         true

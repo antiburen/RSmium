@@ -20,14 +20,10 @@ use std::time::Duration;
 const UNSUPPORTED: &[&str] = &[
     "Temporal",
     "ShadowRealm",
-    "resizable-arraybuffer",
-    "arraybuffer-transfer",
     "decorators",
     "explicit-resource-management",
-    "Float16Array",
     "regexp-modifiers",
     "regexp-duplicate-named-groups",
-    "uint8array-base64",
     "source-phase-imports",
     "import-defer",
     "tail-call-optimization",
@@ -36,7 +32,6 @@ const UNSUPPORTED: &[&str] = &[
     "IsHTMLDDA",
     "import-bytes",
     "import-text",
-    "Atomics.waitAsync",
     "canonical-tz",
     "immutable-arraybuffer",
     "nonextensible-applies-to-private",
@@ -233,6 +228,49 @@ fn install_agent_common(rt: &mut Runtime, a: Value) {
     let _ = rt.set_property(a, "monotonicNow", now);
 }
 
+/// Temporizadores de las pruebas que usan `atomicsHelper.js` (su `setTimeout` propio son microtareas,
+/// y una espera vencida se resuelve en una tarea).
+type Timers = Rc<RefCell<Vec<(std::time::Instant, Rooted)>>>;
+
+fn install_timers(rt: &mut Runtime) -> Timers {
+    let timers = Timers::default();
+    let t = timers.clone();
+    let set_timeout = rt.new_function("setTimeout", 2, move |rt, c| {
+        let ms = c.arg(1).as_number().unwrap_or(0.0).clamp(0.0, 60_000.0);
+        let due = std::time::Instant::now() + Duration::from_secs_f64(ms / 1000.0);
+        t.borrow_mut().push((due, rt.root(c.arg(0))));
+        Ok(Value::UNDEFINED)
+    });
+    let g = rt.global_object();
+    let _ = rt.define_property(g, "setTimeout", set_timeout, false);
+    timers
+}
+
+/// El bucle de eventos: las promesas de `Atomics.waitAsync` y los temporizadores, hasta que no quede
+/// nada (o pasen 10 s).
+fn run_tasks(rt: &mut Runtime, timers: &Timers) -> Result<(), rsm_js::JsError> {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while (rt.has_async_waits() || !timers.borrow().is_empty()) && std::time::Instant::now() < end {
+        let mut ran = rt.settle_async_waits();
+        if ran {
+            rt.run_microtasks()?;
+        }
+        let now = std::time::Instant::now();
+        let due = timers.borrow().iter().position(|t| t.0 <= now);
+        if let Some(i) = due {
+            let (_, f) = timers.borrow_mut().remove(i);
+            let f = f.get(rt);
+            rt.call_function(f, Value::UNDEFINED, &[])?;
+            rt.run_microtasks()?;
+            ran = true;
+        }
+        if !ran {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    Ok(())
+}
+
 /// Un agente: su runtime, que si puede bloquearse; recibe la difusion y llama a su funcion.
 fn agent_main(src: &str, hub: &Arc<Hub>, ready: std::sync::mpsc::Sender<rsm_js::InterruptHandle>) {
     let mut rt = Runtime::new(Limits::default());
@@ -262,6 +300,7 @@ fn agent_main(src: &str, hub: &Arc<Hub>, ready: std::sync::mpsc::Sender<rsm_js::
     let _ = rt.set_property(root.get(&rt), "agent", ar.get(&rt));
     let g = rt.global_object();
     let _ = rt.define_property(g, "$262", root.get(&rt), false);
+    let timers = install_timers(&mut rt);
     let _ = ready.send(rt.interrupt_handle());
     if rt.eval(src, "agent").is_err() {
         return;
@@ -287,6 +326,7 @@ fn agent_main(src: &str, hub: &Arc<Hub>, ready: std::sync::mpsc::Sender<rsm_js::
     let fv = f.get(&rt);
     let _ = rt.call_function(fv, Value::UNDEFINED, &[sab, idv]);
     let _ = rt.run_microtasks();
+    let _ = run_tasks(&mut rt, &timers);
 }
 
 /// Para y espera a los agentes de una prueba.
@@ -436,6 +476,7 @@ fn run_case_in(path: &Path, src: &str, meta: &Meta, harness: &HashMap<String, St
     if let Ok(h) = rt.get_property(g, "$262") {
         install_agent(&mut rt, h, hub);
     }
+    let timers = if meta.includes.iter().any(|f| f == "atomicsHelper.js") { install_timers(&mut rt) } else { Timers::default() };
     let raw = meta.flags.iter().any(|f| f == "raw");
     let is_async = meta.flags.iter().any(|f| f == "async");
     if !raw {
@@ -481,6 +522,9 @@ fn run_case_in(path: &Path, src: &str, meta: &Meta, harness: &HashMap<String, St
         return Err(if e.kind == ErrorKind::Timeout { "TIEMPO".into() } else { e.to_string() });
     }
     if let Err(e) = loader.drain(&mut rt) {
+        return Err(e.to_string());
+    }
+    if let Err(e) = run_tasks(&mut rt, &timers) {
         return Err(e.to_string());
     }
     if is_async {
