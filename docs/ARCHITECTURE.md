@@ -24,17 +24,18 @@ Tested on Windows 11 (10.0.26300). If that call or any other step fails, the chi
 nothing behind if the browser crashes: the directories are temporary kernel objects. No ACL can name a fixed
 package SID.
 
-The process and its initial thread are born with a DACL that only admits SYSTEM; before they are allowed to run
-they first get the medium integrity label (`NO_READ_UP | NO_WRITE_UP | NO_EXECUTE_UP`) and then the DACL that
-admits SYSTEM, the browser and that child. The threads and unnamed objects the child creates carry no label, so their
-DACL (the token's default one) does not admit the user. Every one of these DACLs, and the object directory, has an
-entry for `OWNER RIGHTS` with no rights: otherwise the owner (the user) would implicitly get `READ_CONTROL` and
-`WRITE_DAC`. With that entry, a child whose token has the user enabled (media with extensions) would leave the
-browser without `WRITE_DAC` on the handles it gets at creation, so that child is born owned by SYSTEM. What the child
-creates with a name only names SYSTEM, its logon SID and its package SID, not the user. Neither another child of the same
-type nor another low integrity process of the user can open them, not even while they are being born
-(`sys/tests/sandbox_vecinos.rs`). The renderer, and the browser before letting any child that asks for it run,
-require LPAC (`WIN://NOALLAPPPKG` in the token).
+The process and its initial thread are born with a DACL that only admits SYSTEM; before they are allowed to run they
+first get the medium integrity label (`NO_READ_UP | NO_WRITE_UP | NO_EXECUTE_UP`) and then the DACL that admits SYSTEM,
+the browser and that child. The threads and unnamed objects the child creates carry no label, so their DACL (the token's
+default one) does not admit the user. So a thread the child creates later can't be opened even from medium integrity,
+and external dump tools fail on it; this is deliberate. Every one of these DACLs, and the object directory, has an entry
+for `OWNER RIGHTS` with no rights: otherwise the owner (the user) would implicitly get `READ_CONTROL` and `WRITE_DAC`.
+With that entry, a child whose token has the user enabled (media with extensions) would leave the browser without
+`WRITE_DAC` on the handles it gets at creation, so that child is born owned by SYSTEM. What the child creates with a
+name only names SYSTEM, its logon SID and its package SID, not the user. Neither another child of the same type nor
+another low integrity process of the user can open them, not even while they are being born
+(`sys/tests/sandbox_vecinos.rs`). The renderer, and the browser before letting any child that asks for it run, require
+LPAC (`WIN://NOALLAPPPKG` in the token).
 
 ## Frames
 The frame tree of each tab exists only in the browser (`rsm-host`, `frames.rs`). A frame's document is just another page of the
