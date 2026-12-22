@@ -460,6 +460,17 @@ pub(crate) fn push_slot(pool: &mut Vec<Vec<Value>>, slots: &mut Vec<Value>, v: V
 
 pub(crate) type NativeFn = fn(&mut crate::Runtime, Args) -> Result<Value, Value>;
 
+/// Funcion de la biblioteca sin terminar, para las lineas `at Array.map (<anonymous>)` de la pila.
+#[derive(Clone, Copy)]
+pub(crate) struct NativeAt {
+    /// `u32::MAX` si no sale en la pila.
+    pub f: u32,
+    /// Marcos del script que habia al entrar: la llamo el de arriba de ellos.
+    pub depth: u32,
+    pub this: Value,
+    pub ctor: bool,
+}
+
 /// Argumentos de una funcion nativa: residen en la pila de la VM.
 #[derive(Clone, Copy)]
 pub(crate) struct Args {
@@ -3212,6 +3223,10 @@ mod tests {
         let v = rt.eval(src, "t.js").unwrap();
         assert_eq!(v.as_number(), Some(120.0));
         assert!(rt.callers.is_empty(), "{}", rt.callers.len());
+        // Ni las funciones nativas en curso, tambien tras lanzar desde una de ellas.
+        assert!(rt.natives.is_empty());
+        assert!(rt.eval("[[1]].map(a => a.map(b => JSON.parse('{')))", "t.js").is_err());
+        assert!(rt.natives.is_empty());
     }
 
     /// Una menor descuenta lo que libera de cada objeto corriente muerto (sin slots, con el

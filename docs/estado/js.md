@@ -7,6 +7,12 @@ incluidas las de módulos, `import()`, `import.meta`, `await` de nivel superior 
 Contando como fallo las 8 650 omitidas por características no soportadas, 82,17 %. Sin compilación JIT, por seguridad:
 el renderer prohíbe el código dinámico, así que el cálculo intensivo será bastante más lento que en Chrome.
 
+La pila de los errores (`stack`) lista las funciones de la biblioteca como V8 (`at Array.map (<anonymous>)`,
+`at g.next (<anonymous>)`), sin las del anfitrión ni las que solo pasan la llamada. Difiere de Chrome: el código de
+`eval` y `Function` se nombra de otra forma, `'' + array` muestra `join` y `toString` cuando V8 no los muestra, y
+`x is not a constructor` nombra por su valor lo que no es una cadena de nombres e índices simples (el `super` sin
+constructor dice otra cosa que V8).
+
 Compilación fuera del hilo que ejecuta (`Prepared`): el análisis y la compilación no dependen del heap, así que un
 script o módulo se prepara en otro hilo y el runtime solo lo carga y lo ejecuta, con el mismo resultado y los mismos
 errores. El motor lo usa con los scripts y módulos externos de 4 KiB o más: hasta que se compilan no están listos y la

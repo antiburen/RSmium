@@ -1221,7 +1221,7 @@ impl Runtime {
                         }
                         Kind::Native(nf, _) | Kind::NativeData(nf, _) if self.heap.obj(fo).realm == self.heap.realm => {
                             let a = Args { this, base: args as u32, argc: argc as u32, new_target: Value::EMPTY, callee: fo };
-                            let r = call_rt!(nf(self, a));
+                            let r = call_rt!(self.run_native(nf, a));
                             reg!(d) = r;
                             self.tmp.truncate(tmp_base);
                         }
@@ -1268,7 +1268,7 @@ impl Runtime {
                         }
                         &(Kind::Native(nf, _) | Kind::NativeData(nf, _)) if x.flags & oflags::CTOR != 0 && x.realm == self.heap.realm => {
                             let a = Args { this: Value::UNDEFINED, base: args as u32, argc: argc as u32, new_target: f, callee: fo };
-                            let r = call_rt!(nf(self, a));
+                            let r = call_rt!(self.run_native(nf, a));
                             reg!(d) = r;
                             self.tmp.truncate(tmp_base);
                         }
