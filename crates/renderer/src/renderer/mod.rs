@@ -442,8 +442,9 @@ impl EngineHost for PageCtx {
         self.out.push(ToBrowser::Reload { page: self.id, doc: self.doc });
     }
     fn frame_navigate(&mut self, frame: u32, req: engine::FrameNavigation) {
-        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, look } = req;
-        self.out.push(ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, look });
+        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, look, allow } = req;
+        let m = ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, look, allow };
+        self.out.push(m);
     }
     fn frame_detach(&mut self, frame: u32) {
         self.out.push(ToBrowser::FrameDetach { page: self.id, doc: self.doc, frame });
@@ -858,9 +859,10 @@ impl Process {
                 time_origin_ms,
                 navigation,
                 notifications,
+                cross_origin_isolated,
                 ..
             } => {
-                let ctx = ScriptContext {
+                let c = ScriptContext {
                     doc,
                     enabled,
                     cookies_allowed,
@@ -872,8 +874,9 @@ impl Process {
                     time_origin_ms,
                     navigation,
                     notifications,
+                    cross_origin_isolated,
                 };
-                e.script_context(h, ctx);
+                e.script_context(h, c);
             }
             _ => {}
         }
@@ -1109,6 +1112,7 @@ mod tests {
                 time_origin_ms: 0,
                 navigation: rsm_protocol::ResourceTiming { marks: Vec::new(), next_hop_protocol: String::new(), from_cache: false, timing_allow_passed: false },
                 notifications: None,
+                cross_origin_isolated: false,
             },
         );
         if framed {

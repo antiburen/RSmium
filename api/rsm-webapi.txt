@@ -8,9 +8,11 @@ Window:: fn blocking_script_ready(&self) -> bool
 Window:: fn blocks_back_forward_cache(&self) -> bool
 Window:: fn body_timing(&mut self, id: crate::RequestId, body: &crate::BodyTiming)
 Window:: fn cache_message(&mut self, ctx: u32, data: &[u8])
+Window:: fn clone_to_for_tests(&mut self, to: &mut Window, expr: &str, claim_isolated: Option<bool>) -> Result<(), String>
 Window:: fn collect_garbage(&mut self)
 Window:: fn control_state(&self, node: NodeId) -> Option<ControlState>
 Window:: fn coord_event(&mut self, ctx: u32, ev: crate::host::CoordEvent)
+Window:: fn deliver_for_tests(&mut self, message: HeldMessage, claim_isolated: Option<bool>) -> Result<(), String>
 Window:: fn dispatch_event(&mut self, target: Option<NodeId>, event: crate::TrustedEvent) -> bool
 Window:: fn document(&self) -> Ref<'_, Document>
 Window:: fn document_mut(&self) -> RefMut<'_, Document>
@@ -73,6 +75,7 @@ Window:: fn run_resize_observers(&mut self)
 Window:: fn run_tasks(&mut self, max: usize) -> usize
 Window:: fn runtime(&mut self) -> &mut Runtime
 Window:: fn selection(&mut self) -> Option<((NodeId, u32), (NodeId, u32))>
+Window:: fn serialize_for_tests(&mut self, expr: &str) -> Result<HeldMessage, String>
 Window:: fn set_control_value(&mut self, node: NodeId, value: &str)
 Window:: fn set_focus(&mut self, node: Option<NodeId>)
 Window:: fn set_hidden(&mut self, hidden: bool)
@@ -118,8 +121,10 @@ use scripts::ScriptOutcome
 use uadata::{UaData, set_ua_data}
 use wasm::{keep_natives_for_tests as wasm_keep_natives_for_tests, natives_for_tests as wasm_natives_for_tests}
 use wasm::{memory_in_use as wasm_memory_in_use, set_memory_cap as set_wasm_memory_cap}
+use window::HeldMessage
 use window::Window
 use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, approximated_device_memory, set_identity, set_physical_memory_mb, user_agent}
 use worker::PageBudget
 use worker::{MAX_WORKERS, WORKER_HEAP_BYTES, WORKERS_TOTAL_HEAP_BYTES}
+window: struct HeldMessage(Vec<crate::worker::Item>)
 window: struct Window

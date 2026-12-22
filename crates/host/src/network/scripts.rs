@@ -250,6 +250,7 @@ impl ScriptPolicy {
             navigation: crate::timing::no_timing(),
             // Lo pone quien carga el documento de una pestana; en un marco no hay notificaciones.
             notifications: None,
+            cross_origin_isolated: ctx.isolation.capability(),
         }
     }
 }
@@ -386,6 +387,7 @@ mod tests {
                 origin: url.origin(),
                 address_space: rsm_net::AddressSpace::Public,
                 url,
+                isolation: Default::default(),
             }
         };
         let (a, b) = (ctx("https://a.example/"), ctx("https://b.example/"));

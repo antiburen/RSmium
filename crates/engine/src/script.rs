@@ -224,6 +224,7 @@ impl Script {
             cookies_allowed: o.cookies_allowed,
             time_origin: o.time_origin_ms,
             navigation: o.navigation.clone(),
+            cross_origin_isolated: o.cross_origin_isolated,
             frame_depth: frame.map_or(0, |f| f.depth.max(1)),
             frame_name: frame.map(|f| f.name.clone()).unwrap_or_default(),
             origin: frame.map(|f| f.origin.clone()),

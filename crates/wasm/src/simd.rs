@@ -576,17 +576,15 @@ pub(crate) fn exec(op: u16, r: &mut [u64], b: usize, imm: u32, consts: &[u128]) 
 
 /// Accesos SIMD a memoria (`MemOp` con `k = 0x100 + sub`). `v` es la ranura del valor (en las de carril,
 /// el v128 de entrada; el resultado va una ranura antes, en la base).
-pub(crate) fn mem(sub: u16, data: &mut [u8], ea: u64, r: &mut [u64], v: usize, lane: u8) -> Result<(), Trap> {
-    let oob = || Trap::new(TrapKind::MemoryOutOfBounds);
-    let ea = usize::try_from(ea).map_err(|_| oob())?;
-    let rd = |n: usize| -> Result<&[u8], Trap> { data.get(ea..ea.checked_add(n).ok_or_else(oob)?).ok_or_else(oob) };
+pub(crate) fn mem(sub: u16, mut data: crate::mem::MemView, ea: u64, r: &mut [u64], v: usize, lane: u8) -> Result<(), Trap> {
+    let rd = |n: usize| -> Result<[u8; 16], Trap> {
+        let mut b = [0u8; 16];
+        data.get(ea, &mut b[..n])?;
+        Ok(b)
+    };
     let l = lane as usize;
     match sub {
-        0 => {
-            let mut o = [0u8; 16];
-            o.copy_from_slice(rd(16)?);
-            set(r, v, o);
-        }
+        0 => set(r, v, rd(16)?),
         1..=6 => {
             let b = rd(8)?;
             let o = match sub {
@@ -609,31 +607,29 @@ pub(crate) fn mem(sub: u16, data: &mut [u8], ea: u64, r: &mut [u64], v: usize, l
             let b = rd(n)?;
             let mut o = [0u8; 16];
             if sub >= 92 {
-                o[..n].copy_from_slice(b);
+                o[..n].copy_from_slice(&b[..n]);
             } else {
                 for k in 0..16 / n {
-                    o[k * n..k * n + n].copy_from_slice(b);
+                    o[k * n..k * n + n].copy_from_slice(&b[..n]);
                 }
             }
             set(r, v, o);
         }
         11 => {
             let x = get(r, v);
-            let d = data.get_mut(ea..ea.checked_add(16).ok_or_else(oob)?).ok_or_else(oob)?;
-            d.copy_from_slice(&x);
+            data.put(ea, &x)?;
         }
         84..=87 => {
             let n = 1 << (sub - 84);
             let b = rd(n)?;
             let mut x = get(r, v);
-            x[l * n..l * n + n].copy_from_slice(b);
+            x[l * n..l * n + n].copy_from_slice(&b[..n]);
             set(r, v - 1, x);
         }
         88..=91 => {
             let n = 1 << (sub - 88);
             let x = get(r, v);
-            let d = data.get_mut(ea..ea.checked_add(n).ok_or_else(oob)?).ok_or_else(oob)?;
-            d.copy_from_slice(&x[l * n..l * n + n]);
+            data.put(ea, &x[l * n..l * n + n])?;
         }
         _ => return Err(Trap::new(TrapKind::Unsupported("unknown SIMD memory instruction"))),
     }
@@ -1284,39 +1280,23 @@ macro_rules! shift_ops {
 }
 pub(crate) use {bin_ops, extract_ops, replace_ops, shift_ops, shuf_ops, splat_ops, un_ops};
 
-/// Operacion SIMD sin memoria con los operandos en sus ranuras (`Ins::V`): los v128 se leen enteros
-/// antes de escribir `d`, que puede ser una de ellas.
+/// Operacion SIMD sin memoria con los operandos en sus ranuras (`Ins::V`) que el despacho principal
+/// no hace por si mismo (las de `bin_ops!`, `un_ops!`, `shift_ops!`, `splat_ops!`, `extract_ops!`,
+/// `replace_ops!`, `shuf_ops!`, constantes, `shuffle` y `bitselect` no llegan aqui): las frecuentes
+/// de las demas, y el resto en `slow`. Los v128 se leen enteros antes de escribir `d`, que puede ser
+/// una de ellas.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fast(op: u16, r: &mut R, d: u16, a: u16, b: u16, c: u16, imm: u32, consts: &[u128]) -> Result<(), Trap> {
     let x = rv(r, a);
     let y = rv(r, b);
-    let sa = r[at(a, 0)];
-    let sb = r[at(b, 0)];
-    let sh = sb as u32;
     let scalar = |r: &mut R, v: u64| r[at(d, 0)] = v;
     let out: u128 = match op {
-        bin_ops!() => bin(op, x, y),
-        un_ops!() => un(op, x),
-        shift_ops!() => shift(op, x, sh),
-        12 => consts.get(imm as usize).copied().unwrap_or(0),
-        13 => shuffle(x, y, consts.get(imm as usize).copied().unwrap_or(0)),
-        shuf_ops!() => shuffle_op(op, x, y, imm),
-        splat_ops!() => splat_of(op, sa),
-        extract_ops!() => {
-            r[at(d, 0)] = extract(op, x, imm);
-            return Ok(());
-        }
-        replace_ops!() => replace(op, x, sb, imm),
         65 => cmp::<f32, 4>(x, y, |p, q| p == q),
         66 => cmp::<f32, 4>(x, y, |p, q| p != q),
         67 => cmp::<f32, 4>(x, y, |p, q| p < q),
         68 => cmp::<f32, 4>(x, y, |p, q| p > q),
         69 => cmp::<f32, 4>(x, y, |p, q| p <= q),
         70 => cmp::<f32, 4>(x, y, |p, q| p >= q),
-        82 => {
-            let m = rv(r, c);
-            (x & m) | (y & !m)
-        }
         83 => {
             scalar(r, (x != 0) as u64);
             return Ok(());

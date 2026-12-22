@@ -2076,6 +2076,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             let f = cx.misc(rt, "isU8c");
             if crate::bind::call(cx, rt, f, Value::UNDEFINED, &[a0])? == Value::TRUE {
                 need(cx, rt, call, 2, "ImageData")?;
+                crate::data::reject_shared(cx, rt, a0, "Failed to construct 'ImageData'")?;
                 let len = rt.buffer_bytes(a0).map_or(0, |b| b.len()) as u64;
                 let w = to_u32(cx, rt, call.arg(1))? as u64;
                 if len == 0 || !len.is_multiple_of(4) {

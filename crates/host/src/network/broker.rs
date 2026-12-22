@@ -22,6 +22,8 @@ pub struct DocContext {
     /// Origen del documento de nivel superior de la pestana.
     pub top_origin: Origin,
     pub address_space: rsm_net::AddressSpace,
+    /// Aislamiento de origen cruzado: politica COEP de sus peticiones y `crossOriginIsolated`.
+    pub isolation: crate::host::isolation::Isolation,
 }
 
 impl DocContext {
@@ -119,6 +121,7 @@ pub fn build_request(
     req.initiator = Some(doc.origin.clone());
     req.top_level_origin = Some(doc.top_origin.clone());
     req.initiator_address_space = doc.address_space;
+    req.embedder_policy = doc.isolation.coep;
     req.mode = match mode {
         p::RequestMode::SameOrigin => Mode::SameOrigin,
         p::RequestMode::NoCors => Mode::NoCors,
@@ -628,7 +631,14 @@ mod tests {
 
     fn doc() -> DocContext {
         let url = Url::parse("https://a.example/pagina").unwrap();
-        DocContext { origin: url.origin(), top_site: Site::from_url(&url), top_origin: url.origin(), url, address_space: rsm_net::AddressSpace::Public }
+        DocContext {
+            origin: url.origin(),
+            top_site: Site::from_url(&url),
+            top_origin: url.origin(),
+            url,
+            address_space: rsm_net::AddressSpace::Public,
+            isolation: Default::default(),
+        }
     }
 
     #[test]

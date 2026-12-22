@@ -76,7 +76,7 @@ impl Runtime {
     }
     pub(crate) fn typed_out_of_bounds(&self, o: ObjId) -> bool {
         match self.tdata(o) {
-            Some(t) => self.buf(t.buffer).is_none_or(|b| b.detached || t.offset + t.length.unwrap_or(0) * t.kind.size() > b.data.len()),
+            Some(t) => self.buf(t.buffer).is_none_or(|b| b.detached || t.offset + t.length.unwrap_or(0) * t.kind.size() > b.len()),
             None => true,
         }
     }
@@ -90,8 +90,13 @@ impl Runtime {
     fn read_raw(&mut self, buffer: ObjId, off: usize, k: TKind, little: bool) -> Res<Value> {
         let n = k.size();
         let mut b = [0u8; 8];
-        match self.buf(buffer).and_then(|d| d.data.get(off..off + n)) {
-            Some(s) => b[..n].copy_from_slice(s),
+        match self.buf(buffer) {
+            Some(d) => match d.data.get(off..off + n) {
+                Some(s) => b[..n].copy_from_slice(s),
+                // `SharedArrayBuffer` (su `data` esta vacio): por la memoria compartida.
+                None if d.shared.is_some() && d.read(off, &mut b[..n]) => {}
+                None => return Ok(Value::UNDEFINED),
+            },
             None => return Ok(Value::UNDEFINED),
         }
         if !little {
@@ -112,10 +117,13 @@ impl Runtime {
     }
     fn write_raw(&mut self, buffer: ObjId, off: usize, k: TKind, v: Raw, little: bool) {
         let (bytes, n) = encode(k, v, little);
-        if let Kind::Buffer(d) = &mut self.heap.obj_mut(buffer).kind
-            && let Some(s) = d.data.get_mut(off..off + n)
-        {
-            s.copy_from_slice(&bytes[..n]);
+        if let Kind::Buffer(d) = &mut self.heap.obj_mut(buffer).kind {
+            match d.data.get_mut(off..off + n) {
+                Some(s) => s.copy_from_slice(&bytes[..n]),
+                None => {
+                    d.write(off, &bytes[..n]);
+                }
+            }
         }
     }
     /// Convierte un valor JS al tipo de elemento (puede ejecutar codigo del script).
@@ -158,7 +166,7 @@ impl Runtime {
             return Err(self.range_err("Array buffer allocation failed"));
         }
         self.charge(n)?;
-        Ok(self.new_obj_proto(proto, Kind::Buffer(Box::new(BufData { data, detached: false, wasm: false, lent: false, lent_len: 0 }))))
+        Ok(self.new_obj_proto(proto, Kind::Buffer(Box::new(BufData::plain(data, false)))))
     }
     fn new_typed(&mut self, kind: TKind, buffer: ObjId, offset: usize, length: usize, proto: Value) -> ObjId {
         self.new_obj_proto(proto, Kind::Typed(Box::new(TypedData { buffer, offset, length: Some(length), kind })))
@@ -223,13 +231,13 @@ fn buffer_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
 }
 fn this_buffer(rt: &mut Runtime, v: Value) -> Res<ObjId> {
     match v.as_obj() {
-        Some(o) if matches!(rt.heap.obj(o).kind, Kind::Buffer(_)) => Ok(o),
+        Some(o) if matches!(&rt.heap.obj(o).kind, Kind::Buffer(d) if d.shared.is_none()) => Ok(o),
         _ => Err(rt.type_err("Method ArrayBuffer.prototype method called on incompatible receiver")),
     }
 }
 fn buffer_byte_length(rt: &mut Runtime, a: Args) -> Res<Value> {
     let b = this_buffer(rt, a.this)?;
-    Ok(Value::number(rt.buf(b).map_or(0, |d| d.data.len()) as f64))
+    Ok(Value::number(rt.buf(b).map_or(0, |d| d.len()) as f64))
 }
 fn buffer_is_view(rt: &mut Runtime, a: Args) -> Res<Value> {
     Ok(Value::boolean(rt.arg(&a, 0).as_obj().is_some_and(|o| matches!(rt.heap.obj(o).kind, Kind::Typed(_) | Kind::DataView(_)))))
@@ -289,7 +297,7 @@ fn typed_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
         if b.detached {
             return Err(rt.type_err("Cannot construct a typed array on a detached ArrayBuffer"));
         }
-        let blen = b.data.len();
+        let blen = b.len();
         let len = match new_len {
             Some(n) => {
                 if offset + n.saturating_mul(size) > blen {
@@ -412,10 +420,15 @@ fn typed_copy_within(rt: &mut Runtime, a: Args) -> Res<Value> {
     let (src, dst) = (t.offset + from * t.kind.size(), t.offset + to * t.kind.size());
     rt.work(n)?;
     if let Kind::Buffer(d) = &mut rt.heap.obj_mut(t.buffer).kind
-        && src + n <= d.data.len()
-        && dst + n <= d.data.len()
+        && src + n <= d.len()
+        && dst + n <= d.len()
     {
-        d.data.copy_within(src..src + n, dst);
+        match &d.shared {
+            Some(m) => {
+                m.copy_within(src, dst, n);
+            }
+            None => d.data.copy_within(src..src + n, dst),
+        }
     }
     Ok(a.this)
 }
@@ -679,12 +692,16 @@ fn dataview_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
     if a.new_target.is_empty() {
         return Err(rt.type_err("Constructor DataView requires 'new'"));
     }
-    let b = this_buffer(rt, rt.arg(&a, 0)).map_err(|_| rt.type_err("First argument to DataView constructor must be an ArrayBuffer"))?;
+    // ArrayBuffer o SharedArrayBuffer.
+    let b = match rt.arg(&a, 0).as_obj() {
+        Some(o) if matches!(rt.heap.obj(o).kind, Kind::Buffer(_)) => o,
+        _ => return Err(rt.type_err("First argument to DataView constructor must be an ArrayBuffer")),
+    };
     let offset = rt.to_index(rt.arg(&a, 1))?;
     if rt.buf(b).is_some_and(|d| d.detached) {
         return Err(rt.type_err("Cannot construct a DataView on a detached ArrayBuffer"));
     }
-    let blen = rt.buf(b).map_or(0, |d| d.data.len());
+    let blen = rt.buf(b).map_or(0, |d| d.len());
     if offset > blen {
         return Err(rt.range_err("Start offset is outside the bounds of the buffer"));
     }

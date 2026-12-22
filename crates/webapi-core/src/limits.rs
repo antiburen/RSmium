@@ -38,8 +38,10 @@ pub const MAX_IMPORT_MAP_BYTES: usize = 4 << 20;
 pub const MAX_IMPORT_MAP_ENTRIES: usize = 20_000;
 /// Bytes maximos de una cadena de cookie escrita por el script.
 pub const MAX_COOKIE_BYTES: usize = 4096;
-/// Resolucion de `performance.now()` en milisegundos.
+/// Resolucion de `performance.now()` y demas instantes en milisegundos (como Chrome: 100 us), y la
+/// de un documento con `crossOriginIsolated` (5 us).
 pub const TIMER_RESOLUTION_MS: f64 = 0.1;
+pub const ISOLATED_TIMER_RESOLUTION_MS: f64 = 0.005;
 /// Marcos de un documento que cuenta `window.length`.
 pub const MAX_FRAMES: usize = 256;
 /// Bytes de un mensaje entre ventanas de procesos distintos.

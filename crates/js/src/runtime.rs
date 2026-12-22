@@ -125,6 +125,8 @@ pub(crate) enum P {
     WeakSet,
     WeakRef,
     ArrayBuffer,
+    SharedArrayBuffer,
+    SharedArrayBufferCtor,
     DataView,
     TypedArray,
     TypedArrayCtor,
@@ -420,6 +422,12 @@ pub struct Runtime {
     pub(crate) detached: Vec<u16>,
     /// Generacion de cada hueco de `realms` (ver `RealmId`).
     pub(crate) realm_gens: Vec<u16>,
+
+    // ---- SharedArrayBuffer y Atomics ----
+    /// Si este hilo puede bloquearse en `Atomics.wait` (no el principal de una pagina).
+    pub(crate) can_block: bool,
+    /// Presupuesto (de todo el proceso) al que se cobran los `SharedArrayBuffer`.
+    pub(crate) shared_budget: Option<Arc<dyn rsm_shmem::Budget>>,
 }
 
 pub(crate) const TICKS: u32 = 2048;
@@ -512,6 +520,9 @@ impl Runtime {
             realms: vec![RealmSlot::Active],
             detached: Vec::new(),
             realm_gens: vec![0],
+
+            can_block: true,
+            shared_budget: None,
         };
         crate::builtins::init(&mut rt);
         rt.tmp.clear();

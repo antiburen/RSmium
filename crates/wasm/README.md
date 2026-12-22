@@ -4,7 +4,7 @@ In-house WebAssembly: a complete binary-format decoder and validator and an inte
 (translation to register-based code). The JavaScript binding lives in `rsm-wasm-js` (`docs/estado/wasm.md`).
 
 ## Allowed dependencies
-None (only `std`). `#![forbid(unsafe_code)]`.
+`rsm-shmem` (shared memory of threads). `#![forbid(unsafe_code)]`.
 
 ## Public interface
 - `decode(bytes) -> Result<Module, Error>` (decodes and validates) and `validate(bytes)`.
@@ -14,6 +14,8 @@ None (only `std`). `#![forbid(unsafe_code)]`.
 - `Module`: types, imports, exports, functions, tables, memories, globals, tags,
   segments, bodies and custom sections, already validated.
 - `types`: value and reference types (with GC and `exnref`) and the subtyping relation.
+- Threads: `Store::adopt_shared_memory`/`shared_memory` (give the same `SharedMemory` to another thread),
+  `CompiledModule::uses_shared_memory` and `Host::can_block` (whether `memory.atomic.wait` can block here).
 - `limits`: the limits of the WebAssembly JS API and our own (block depth, operand stack).
 
 ## Security invariants
@@ -33,7 +35,8 @@ None (only `std`). `#![forbid(unsafe_code)]`.
 
 ## How to test
 `cargo test -p rsm-wasm` (`tests/hostile.rs` with mutations that are also executed, `RSM_FUZZ_ITERS` raises
-the iteration count; `tests/exec.rs`: traps, interruption, re-entry, host exceptions). Benchmarking:
+the iteration count; `tests/exec.rs`: traps, interruption, re-entry, host exceptions; `tests/fusions.rs`: each
+fusion of the translator against the instructions it replaces). Benchmarking:
 `cargo run --release -p rsm-wasm --example bench -- <module.wasm> <export> [args]`; with `--features perfil`
 it counts the internal instructions executed and the most frequent pairs (`Store::profile`, for measurement only). Official
 suite: `cargo run --release -p rsm-wasm --example wast -- <WebAssembly/spec root>` (or

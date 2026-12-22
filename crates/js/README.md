@@ -7,7 +7,7 @@ front end (lexer, AST, parser, RegExp) in `rsm-js-syntax` and the bytecode compi
 crate re-exports `Value`.
 
 ## Allowed dependencies
-`rsm-js-base`, `rsm-js-syntax`, `rsm-js-compiler`.
+`rsm-js-base`, `rsm-js-syntax`, `rsm-js-compiler`, `rsm-shmem` (`SharedArrayBuffer`).
 
 ## Public interface
 - `Runtime` with `Limits`: `eval`, modules (`compile_module`, `link_module`, `evaluate_module`), realms,
@@ -15,6 +15,11 @@ crate re-exports `Value`.
 - `Value`, `Rooted`, `ClassBuilder`, `CallInfo`, `JsError`, `DynamicImport`, `ModuleId`.
 - WebAssembly memory: `wasm_memory_buffer`, `with_wasm_buffer_lent`, `with_wasm_loans` and `lend_more` (they always lend and give back),
   `wasm_buffer_detach`, `is_wasm_memory_buffer`; `poll_interrupt` for long-running host code.
+- `SharedArrayBuffer`: `expose_shared_array_buffer` (only with `crossOriginIsolated`), `set_can_block`/`can_block`
+  (`Atomics.wait`), `set_shared_budget`, `shared_array_buffer` and `shared_memory_of` (the same memory in another thread).
+- Bytes of a `BufferSource`: `buffer_bytes`/`buffer_bytes_mut` do not give those of a `SharedArrayBuffer`. Each web
+  API decides according to its Web IDL: without `[AllowShared]`, `TypeError` (`is_shared_source`); with it,
+  `allow_shared_bytes` (copy), `allow_shared_len` and `allow_shared_write`.
 
 ## Security invariants
 - Every script is hostile: limits on memory, stack, nesting and realms; RegExp with a step
@@ -23,6 +28,10 @@ crate re-exports `Value`.
 - The GC only frees what no root reaches; whatever the host holds goes in `Rooted`.
 - A WebAssembly memory ArrayBuffer cannot be detached by JS (transfer); while its bytes are
   lent to WebAssembly it looks detached (length 0) on every path, and it does not count towards the JS heap.
+- A `SharedArrayBuffer` cannot be detached and does not grow; its bytes live in `rsm-shmem` (never in the buffer's
+  `Vec`, so the typed array fast paths do not see them) and are charged to the budget the host gives. Its bytes
+  bring the collection forward like those of an ArrayBuffer, and before the `RangeError` for the budget a
+  collection runs. `Atomics.wait` is interrupted by `InterruptHandle` and the time budget.
 
 ## How to test
 `cargo test -p rsm-js` (`tests/hostile.rs` takes about 30 s). test262: `cargo x suites --solo test262`

@@ -315,6 +315,7 @@ data: UrlData.url: Url
 data: enum FdValue
 data: fn blob_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<BlobData>
 data: fn new_blob(cx: &Cx, rt: &mut Runtime, b: BlobData) -> HostResult
+data: fn reject_shared(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<()>
 data: fn resolve_blob_url(cx: &Cx, url: &str) -> Option<(String, Rc<[u8]>)>
 data: struct BlobData
 data: struct CodecData
@@ -374,6 +375,7 @@ eventloop: fn run_frames(cx: &Cx, rt: &mut Runtime, now: f64) -> Res<()>
 eventloop: fn run_idle(cx: &Cx, rt: &mut Runtime, deadline: f64) -> Res<()>
 eventloop: fn settle_decodes(cx: &Cx, rt: &mut Runtime, node: NodeId, ok: bool)
 eventloop: fn structured_clone(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> HostResult
+eventloop: fn structured_clone_for_storage(cx: &Cx, rt: &mut Runtime, v: Value) -> HostResult
 eventloop: fn take_task(cx: &Cx, now: f64) -> Option<TaskFn>
 eventloop: struct AbortData
 eventloop: struct LoopState
@@ -444,6 +446,7 @@ global: WindowOptions.canvas_noise: bool
 global: WindowOptions.charset: String
 global: WindowOptions.content_type: String
 global: WindowOptions.cookies_allowed: bool
+global: WindowOptions.cross_origin_isolated: bool
 global: WindowOptions.csp: Vec<String>
 global: WindowOptions.frame_depth: u8
 global: WindowOptions.frame_name: String
@@ -513,6 +516,7 @@ input: enum TrustedEvent
 input: fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>, ev: &TrustedEvent) -> Res<bool>
 input: struct Modifiers
 input: struct MouseData
+limits: const ISOLATED_TIMER_RESOLUTION_MS: f64
 limits: const MAX_BLOB_BYTES: usize
 limits: const MAX_CACHED_SELECTORS: usize
 limits: const MAX_CACHED_SELECTOR_BYTES: usize
@@ -808,6 +812,7 @@ page: PageState.console_group: u32
 page: PageState.console_timers: std::collections::HashMap<String, f64>
 page: PageState.content_type: String
 page: PageState.cookies_allowed: bool
+page: PageState.cross_origin_isolated: bool
 page: PageState.ev: crate::eventloop::LoopState
 page: PageState.focus_visible: bool
 page: PageState.focused: Option<NodeId>
@@ -935,6 +940,7 @@ window_api: const USER_AGENT: &str
 window_api: const WINDOW_CHROME_DEFAULT: bool
 window_api: fn approximated_device_memory(physical_mb: u64) -> f64
 window_api: fn base64_encode(bytes: &[u8]) -> String
+window_api: fn clamp_time(ms: f64, res: f64) -> f64
 window_api: fn coarse(ms: f64) -> f64
 window_api: fn coarse_now(cx: &Cx) -> f64
 window_api: fn evaluate_media(cx: &Cx, rt: &mut Runtime) -> Res<()>
@@ -971,8 +977,9 @@ worker: ExitGuard.pending: Arc<AtomicUsize>
 worker: ExitGuard.services: Arc<dyn ThreadServices>
 worker: ExitGuard.up: Sender<(u32, Up)>
 worker: HostItem::Blob { bytes: Vec<u8>, ty: String, file: Option<(String, f64)> }
-worker: HostItem::Port { id: u64, peer: u64, pending: Vec<Vec<Item>> }, ImageData { width: u32, height: u32, rgba: Vec<u8> }, Bitmap { image: Option<crate::canvas_api::Bitmap>, clean: bool }, Offscreen { backend: Option<Box<dyn crate::canvas_api::CanvasBackend>>, width: u32, height: u32, clean: bool, placeholder: Option<Arc<crate::canvas::Placeholder>> }, CryptoKey(Arc<rsm_crypto::Key>),
+worker: HostItem::Port { id: u64, peer: u64, pending: Vec<Vec<Item>> }, ImageData { width: u32, height: u32, rgba: Vec<u8> }, Bitmap { image: Option<crate::canvas_api::Bitmap>, clean: bool }, Offscreen { backend: Option<Box<dyn crate::canvas_api::CanvasBackend>>, width: u32, height: u32, clean: bool, placeholder: Option<Arc<crate::canvas::Placeholder>> }, CryptoKey(Arc<rsm_crypto::Key>), SharedBuffer(Arc<rsm_shmem::SharedMemory>), Wasm(WasmShared),
 worker: Init.credentials: String
+worker: Init.cross_origin_isolated: bool
 worker: Init.csp: Vec<crate::csp::Policy>
 worker: Init.id: u32
 worker: Init.languages: Vec<String>
@@ -1006,6 +1013,9 @@ worker: Up::WsAbort(u64)
 worker: Up::WsClose(u64, Option<u16>, String)
 worker: Up::WsOpen(u64, crate::host::WsOpen)
 worker: Up::WsSend(u64, crate::host::WsData)
+worker: WasmClone.export: fn(&Cx, &mut Runtime, Value) -> Res<Option<WasmShared>>, pub import: fn(&Cx, &mut Runtime, WasmShared) -> Res<Value>,
+worker: WasmShared.isolated_only: bool
+worker: WasmShared.object: Arc<dyn std::any::Any + Send + Sync>
 worker: WorkerHost.child: Rc<Child>
 worker: WorkerHost.start: Instant
 worker: const MAX_MESSAGE_BYTES: usize
@@ -1015,7 +1025,6 @@ worker: const MAX_WORKERS: usize
 worker: const WORKERS_TOTAL_HEAP_BYTES: usize
 worker: const WORKER_HEAP_BYTES: usize
 worker: const WORKER_STACK_BYTES: usize
-worker: const WORKER_TASK_TIME: Duration
 worker: enum Down
 worker: enum HostItem
 worker: enum Item
@@ -1043,6 +1052,7 @@ worker: fn route_head(cx: &Cx, id: RequestId, head: &ResponseHead) -> bool
 worker: fn route_timing(cx: &Cx, id: RequestId, t: &crate::host::ResourceTiming) -> bool
 worker: fn route_ws(cx: &Cx, id: crate::host::WsId, n: &crate::host::WsNotice) -> bool
 worker: fn serialize(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> Res<Vec<Item>>
+worker: fn set_wasm_clone(h: WasmClone)
 worker: fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc<Child>) -> Res<()>
 worker: fn thread_services(cx: &Cx) -> Option<Arc<dyn ThreadServices>>
 worker: struct Budget
@@ -1052,5 +1062,7 @@ worker: struct Init
 worker: struct NetRequest
 worker: struct PageBudget
 worker: struct Shared
+worker: struct WasmClone
+worker: struct WasmShared
 worker: struct WorkerHost
 worker: struct Workers
