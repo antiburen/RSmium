@@ -22,7 +22,7 @@ use rsm_protocol::{
     Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DialogKind, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION,
     PageId, PermissionKind, PlayerId, Rect, RequestId, StorageOp, ToBrowser, ToRenderer, limits,
 };
-use rsm_sys::ipc::{Channel, Limits};
+use rsm_sys::ipc::{Channel, IpcError, Limits};
 use rsm_sys::sandbox;
 use rsm_text::FontDb;
 use std::collections::{HashMap, VecDeque};
@@ -55,7 +55,15 @@ pub fn channel_limits() -> Limits {
 }
 
 /// Punto de entrada del proceso hijo. Comprueba el aislamiento antes de leer nada.
+///
+/// Codigos de salida: 0, cerrado por el navegador; 2, sin aislamiento; 3, sin canal; 4, no se
+/// pudo saludar; 5, sin hilos; 6, sin `Init`; 7, sin numeros aleatorios del sistema;
+/// [`rsm_protocol::EXIT_UNREADABLE`] mas la etiqueta, llego un mensaje que no se puede leer.
 pub fn child_main(factory: EngineFactory) -> ! {
+    // Como `main_entry`, para quien entre por aqui sin pasar por el (los binarios de prueba): el
+    // modo de error heredado es global en el padre, y otro hilo suyo puede cambiarlo mientras crea
+    // este proceso, que entonces no pasaria la comprobacion.
+    sandbox::quiet_errors();
     if sandbox::verify_current().is_err() {
         std::process::exit(2);
     }
@@ -69,9 +77,15 @@ pub fn child_main(factory: EngineFactory) -> ! {
 
 /// Hilo lector del canal con el navegador: las respuestas de fuentes y de WebGL se entregan sin
 /// pasar por el hilo principal (que puede estar esperandolas); el resto va al compositor o al hilo
-/// principal. Al cortarse el canal, las esperas de WebGL acaban y el proceso se cierra.
-fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sender<Msg>, tx: &mpsc::Sender<Wake>) {
-    while let Ok(b) = chan.recv() {
+/// principal. Al cortarse el canal, las esperas de WebGL acaban y el proceso se cierra. Si llega
+/// algo que no se puede leer, devuelve el codigo con el que salir ya.
+fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sender<Msg>, tx: &mpsc::Sender<Wake>) -> Option<u32> {
+    loop {
+        let b = match chan.recv() {
+            Ok(b) => b,
+            Err(IpcError::TooLarge { .. }) => return Some(ToRenderer::unreadable_exit(&[])),
+            Err(_) => break,
+        };
         match ToRenderer::decode(&b) {
             Ok(ToRenderer::FontData { file, shared }) => replies.deliver(file, shared),
             Ok(ToRenderer::Gl { ctx, data }) => webgl::deliver(ctx, data.0),
@@ -98,12 +112,14 @@ fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sende
                     break;
                 }
             }
-            // El navegador nunca envia mensajes invalidos: el canal no es fiable.
-            Err(_) => break,
+            // El navegador nunca envia mensajes invalidos: el canal no es fiable. No es un cierre
+            // normal, y el codigo de salida lo dice.
+            Err(_) => return Some(ToRenderer::unreadable_exit(&b)),
         }
     }
     webgl::disconnected();
     let _ = tx.send(Wake::Message(ToRenderer::Shutdown {}));
+    None
 }
 
 fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
@@ -140,7 +156,13 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     let rcomp = comp.clone();
     let rchan = chan.clone();
     let rrep = replies.clone();
-    let reader = std::thread::Builder::new().name("rsm-renderer-ipc".into()).spawn(move || read_browser(&rchan, &rrep, &rcomp, &tx));
+    let reader = std::thread::Builder::new().name("rsm-renderer-ipc".into()).spawn(move || {
+        // Desde aqui mismo: el hilo principal puede estar ocupado, y con su salida normal
+        // pareceria un cierre pedido.
+        if let Some(code) = read_browser(&rchan, &rrep, &rcomp, &tx) {
+            std::process::exit(code as i32);
+        }
+    });
     if reader.is_err() {
         return 5;
     }
@@ -954,6 +976,46 @@ mod tests {
         reader.join().unwrap();
         assert!(matches!(rx.recv_timeout(Duration::from_secs(60)), Ok(Wake::Message(ToRenderer::Shutdown {}))));
     }
+    /// Un mensaje que no se puede leer no es un cierre normal: el lector devuelve el codigo de
+    /// salida, que dice de que clase era, y no pide cerrar (seria salir con 0).
+    #[test]
+    fn an_unreadable_message_has_its_own_exit_code() {
+        let read = |sent: Option<Vec<u8>>| {
+            let (mine, browser) = Channel::pair().unwrap();
+            let (comp, _comp_rx) = mpsc::channel();
+            let (tx, rx) = mpsc::channel();
+            match sent {
+                Some(data) => browser.send(&data).unwrap(),
+                None => drop(browser),
+            }
+            let code = read_browser(&mine, &fonts::FontReplies::default(), &comp, &tx);
+            (code, rx.try_recv().is_ok())
+        };
+        // Tiempos desordenados: la conexion empieza antes de acabar la resolucion.
+        let marks = vec![0, 0, 1, 2, 9, 3, 10, 0, 11, 0, 12];
+        let timing = rsm_protocol::ResourceTiming { marks, next_hop_protocol: "h2".into(), from_cache: false, timing_allow_passed: true };
+        let head = ResponseHead {
+            url: "https://example.test/secreto".into(),
+            status: 200,
+            status_text: "OK".into(),
+            content_type: "text/html".into(),
+            headers: Vec::new(),
+            kind: ResponseKind::Basic,
+            redirected: false,
+        };
+        let bad = ToRenderer::NetResponse { page: PAGE, request: 1, head, timing };
+        assert!(ToRenderer::decode(&bad.encode()).is_err());
+        let (code, asked_to_close) = read(Some(bad.encode()));
+        assert_eq!((code.and_then(ToRenderer::unreadable_kind), asked_to_close), (Some("NetResponse"), false));
+        // Ni siquiera un mensaje.
+        let (code, _) = read(Some(vec![1]));
+        assert_eq!(code.and_then(ToRenderer::unreadable_kind), Some("desconocido"));
+        // Cortar el canal si es un cierre normal.
+        assert_eq!(read(None), (None, true));
+        assert_eq!(ToRenderer::unreadable_kind(0), None);
+        assert_eq!(ToRenderer::unreadable_kind(0xC000_0005), None);
+    }
+
     use rsm_protocol::{ResponseHead, ResponseKind};
 
     const PAGE: PageId = 7;

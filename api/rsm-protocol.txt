@@ -46,6 +46,8 @@ ToMedia:: fn encode(&self) -> Vec<u8>
 ToMedia:: fn validate(&self) -> Result<(), DecodeError>
 ToRenderer:: fn decode(data: &[u8]) -> Result<ToRenderer, DecodeError>
 ToRenderer:: fn encode(&self) -> Vec<u8>
+ToRenderer:: fn unreadable_exit(data: &[u8]) -> u32
+ToRenderer:: fn unreadable_kind(code: u32) -> Option<&'static str>
 ToRenderer:: fn validate(&self) -> Result<(), DecodeError>
 WindowRef:: fn is_valid(&self) -> bool
 Writer:: fn bytes(&mut self, b: &[u8])
@@ -87,6 +89,7 @@ autofill: enum FormKind
 autofill: fn valid_fill(values: &[(FieldRole, String)]) -> bool
 autofill: struct AutofillField
 autofill: struct SubmittedForm
+const EXIT_UNREADABLE: u32
 const PROTOCOL_VERSION: u16
 gpu: FromGpu::DeviceLost = 10 { reason: String }
 gpu: FromGpu::GlReply = 11 { context: u32, data: Bytes }
