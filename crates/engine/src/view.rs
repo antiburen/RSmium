@@ -819,6 +819,11 @@ impl View {
         if let Some(m) = &media {
             sheet.media = MediaList::parse_str(m);
         }
+        // Un `<style>` de un arbol de sombra solo vale dentro de el, de lo que se ocupa
+        // `sync_shadow`: aqui queda para su `sheet`, sin efecto en el documento.
+        if !doc.ancestors(n).any(|a| a == doc.root()) {
+            sheet.media = MediaList::parse_str("not all");
+        }
         for s in self.slots.iter_mut().filter(|s| s.owner == Some(n)) {
             s.owner = None;
             if let Some(id) = s.id.take() {
@@ -980,6 +985,8 @@ impl View {
         if !self.laid_out || self.styles.uses_container_queries() {
             return self.flush(doc, now);
         }
+        // Un `<style>` recien puesto o cambiado cuenta ya para `getComputedStyle`.
+        self.install_pending_styles(doc);
         self.root = doc.document_element();
         self.sync_shadow(doc);
         if self.restyle_step(doc, now) != StyleChange::None {

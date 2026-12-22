@@ -791,6 +791,16 @@ impl w::Host for Bridge {
         }
     }
 
+    fn register_property(&mut self, registration: rsm_css::Registration) -> bool {
+        self.view(false, |v, _| {
+            let new = v.styles.register_property(registration);
+            if new {
+                v.sheets_changed();
+            }
+            new
+        })
+    }
+
     fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>> {
         // Los valores computados no dependen del layout: no hace falta esperarlo.
         self.view(None, |v, now| {
