@@ -22,6 +22,16 @@ fn install_cause(rt: &mut Runtime, o: ObjId, options: Value) -> Res<()> {
     Ok(())
 }
 
+fn is_error(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let v = rt.arg(&a, 0);
+    let yes = v.as_obj().is_some_and(|o| match rt.heap.obj(o).kind {
+        Kind::Error => true,
+        Kind::Host(class, ..) => rt.class_ref(class).is_some_and(|c| c.error_data),
+        _ => false,
+    });
+    Ok(Value::boolean(yes))
+}
+
 fn error_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
     let (kind, _) = rt.fn_data(&a);
     let nt = if a.new_target.is_empty() { Value::obj(a.callee) } else { a.new_target };
@@ -112,6 +122,7 @@ pub(super) fn init(rt: &mut Runtime) {
                 let k = rt.key("stackTraceLimit");
                 rt.def(c, k, Value::int(10), A_WEC);
                 rt.method(c, "captureStackTrace", 2, capture_stack_trace);
+                rt.method(c, "isError", 1, is_error);
             }
             Some(b) => {
                 rt.heap.obj_mut(proto).proto = (Value::obj(base)).into();

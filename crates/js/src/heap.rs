@@ -945,6 +945,17 @@ pub(crate) struct IterData {
     pub index: usize,
     pub extra: Value,
 }
+/// Estado de un ayudante de iteradores (`map`, `concat`, `zip`...) o del envoltorio de
+/// `Iterator.from`: el significado de `values` y `count` depende de `op` (ver `builtins/iterator.rs`).
+pub(crate) struct HelperData {
+    pub op: u8,
+    /// Modo de `zip`.
+    pub mode: u8,
+    /// Estado de generador.
+    pub state: u8,
+    pub count: f64,
+    pub values: Vec<Value>,
+}
 pub(crate) struct ForInData {
     pub obj: Value,
     pub keys: Vec<PropKey>,
@@ -975,6 +986,8 @@ pub(crate) enum Kind {
     /// destino, this, argumentos
     Bound(Box<(Value, Value, Vec<Value>)>),
     Error,
+    /// Lo que devuelve `JSON.rawJSON`: `JSON.stringify` copia tal cual su texto.
+    RawJson,
     /// Envoltorio de primitivo.
     Prim(Value),
     Date(f64),
@@ -996,6 +1009,7 @@ pub(crate) enum Kind {
     DataView(Box<TypedData>),
     Arguments(Box<ArgsData>),
     Iter(Box<IterData>),
+    Helper(Box<HelperData>),
     ForIn(Box<ForInData>),
     /// clase, dato opaco y bytes que el anfitrion guarda fuera del heap por este objeto (cuentan
     /// en el heap y en su limite; cabe en el hueco de la variante, sin coste por objeto).
@@ -1299,7 +1313,7 @@ impl Marks<'_> {
             self.value(v);
         }
         match &ob.kind {
-            Kind::Plain | Kind::Native(..) | Kind::Error | Kind::Date(_) | Kind::Buffer(_) | Kind::Host(..) | Kind::HostFn(_) => {}
+            Kind::Plain | Kind::Native(..) | Kind::Error | Kind::RawJson | Kind::Date(_) | Kind::Buffer(_) | Kind::Host(..) | Kind::HostFn(_) => {}
             // Las colecciones debiles se resuelven al final del marcado.
             Kind::WeakMap(_) | Kind::WeakSet(_) | Kind::WeakRef(_) => {}
             // Del registro solo se alcanzan la limpieza y los valores; objetivos y testigos no.
@@ -1390,6 +1404,11 @@ impl Marks<'_> {
             Kind::Iter(i) => {
                 self.value(i.target);
                 self.value(i.extra);
+            }
+            Kind::Helper(h) => {
+                for &v in &h.values {
+                    self.value(v);
+                }
             }
             Kind::ForIn(f) => {
                 self.value(f.obj);
@@ -3005,6 +3024,7 @@ fn obj_bytes(o: &Object) -> usize {
             Kind::WeakMap(m) | Kind::WeakSet(m) => m.capacity() * 24,
             Kind::Promise(p) => p.reactions.capacity() * 40 + 48,
             Kind::ForIn(f) => f.keys.capacity() * 8,
+            Kind::Helper(h) => h.values.capacity() * 8 + 40,
             Kind::Bound(b) => b.2.capacity() * 8 + 40,
             Kind::Host(_, _, extra) => *extra as usize,
             // Compartido entre objetos: se reparte.

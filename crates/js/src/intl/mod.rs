@@ -133,7 +133,10 @@ impl Runtime {
         self.def(proto, atom::CONSTRUCTOR, Value::obj(c), A_WC);
         let k = self.key(name);
         self.def(intl, k, Value::obj(c), A_WC);
-        self.method(c, "supportedLocalesOf", 1, supported_locales_of);
+        // `Intl.Locale` no es un servicio: no lo tiene.
+        if name != "Locale" {
+            self.method(c, "supportedLocalesOf", 1, supported_locales_of);
+        }
         c
     }
 

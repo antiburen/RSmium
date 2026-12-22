@@ -104,12 +104,19 @@ pub struct ClassBuilder {
     index_len: Option<IndexLen>,
     finalizer: Option<Box<dyn FnMut(u64)>>,
     movable: bool,
+    error_data: bool,
 }
 
 impl ClassBuilder {
     /// Clase nueva con el nombre que vera el script.
     pub fn new(name: &str) -> ClassBuilder {
         ClassBuilder { name: name.into(), ..ClassBuilder::default() }
+    }
+    /// Sus instancias son errores (tienen [[ErrorData]]), como `DOMException`: `Error.isError`
+    /// las reconoce.
+    pub fn error_data(mut self) -> Self {
+        self.error_data = true;
+        self
     }
     /// Clase de la que hereda el prototipo.
     pub fn parent(mut self, parent: ClassId) -> Self {
@@ -211,6 +218,7 @@ pub(crate) struct HostClass {
     /// Realm donde se registro ([`crate::runtime::DEAD_REALM`] si ese realm se solto).
     pub realm: u16,
     pub movable: bool,
+    pub error_data: bool,
     /// Generacion del hueco (ver [`ClassId`]).
     pub generation: u32,
 }
@@ -1269,6 +1277,7 @@ impl Runtime {
             finalizer: b.finalizer,
             realm: self.heap.realm,
             movable: b.movable,
+            error_data: b.error_data,
             generation,
         };
         match self.classes.get_mut(idx as usize) {

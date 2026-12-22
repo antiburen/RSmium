@@ -250,3 +250,17 @@ fn query_command_supported() {
     let (mut w, _) = window();
     assert_eq!(js(&mut w, "[typeof document.queryCommandSupported, document.queryCommandSupported('copy')].join()"), "function,false");
 }
+
+/// `DOMException` tiene [[ErrorData]]: `Error.isError` la reconoce, creada por el script o
+/// lanzada por la plataforma, y no reconoce otros objetos del anfitrion.
+#[test]
+fn dom_exception_es_un_error() {
+    let (mut w, _) = window();
+    assert_eq!(
+        js(
+            &mut w,
+            "var thrown; try { document.body.appendChild(document) } catch (e) { thrown = e } [Error.isError(new DOMException()), thrown.name, Error.isError(thrown), Error.isError(document.body)].join()"
+        ),
+        "true,HierarchyRequestError,true,false"
+    );
+}

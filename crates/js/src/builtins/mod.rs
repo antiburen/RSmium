@@ -196,14 +196,17 @@ pub(crate) fn init(rt: &mut Runtime) {
     error::init(rt);
     symbol::init(rt);
     iter::init(rt);
+    crate::stdlib::iterator::init(rt);
     array::init(rt);
     string::init(rt);
     number::init(rt);
     math::init(rt);
+    crate::stdlib::math_precise::init(rt);
     json::init(rt);
     date::init(rt);
     regexp::init(rt);
     collections::init(rt);
+    crate::stdlib::set_methods::init(rt);
     promise::init(rt);
     proxy::init(rt);
     reflect::init(rt);

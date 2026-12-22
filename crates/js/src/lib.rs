@@ -200,6 +200,7 @@ mod object;
 mod ops;
 mod perfil;
 mod runtime;
+mod stdlib;
 
 pub use api::{CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HeapStats, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType};
 pub use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_compile};

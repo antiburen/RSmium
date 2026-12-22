@@ -798,6 +798,62 @@ fn legacy_get(rt: &mut Runtime, a: Args) -> Res<Value> {
     };
     Ok(if v.is_undefined() { empty } else { v })
 }
+/// Como en V8, `$1` y compania tienen un setter que no hace nada.
+fn legacy_ignore(_: &mut Runtime, _: Args) -> Res<Value> {
+    Ok(Value::UNDEFINED)
+}
+
+/// Escapa `s` para usarlo literalmente en una expresion regular (`RegExp.escape`).
+fn escape(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let v = rt.arg(&a, 0);
+    let Some(id) = v.as_str() else { return Err(rt.type_err("input argument must be a string")) };
+    let s = rt.s(id);
+    let mut out = StrBuf::new();
+    let mut i = 0;
+    while let Some((cp, n)) = s.view().code_point(i) {
+        let c = char::from_u32(cp);
+        match c {
+            // Al principio, una letra o cifra podria alargar un escape anterior (`\c`, `\1`).
+            Some(c) if i == 0 && c.is_ascii_alphanumeric() => push_hex(&mut out, cp),
+            Some(c @ ('^' | '$' | '\\' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '/')) => {
+                out.push(u16::from(b'\\'));
+                out.push(c as u16);
+            }
+            Some('\t') => out.push_ascii("\\t"),
+            Some('\n') => out.push_ascii("\\n"),
+            Some('\x0B') => out.push_ascii("\\v"),
+            Some('\x0C') => out.push_ascii("\\f"),
+            Some('\r') => out.push_ascii("\\r"),
+            Some(c) if ",-=<>#&!%:;@~'`\"".contains(c) || u16::try_from(cp).is_ok_and(crate::strings::is_space) => push_hex(&mut out, cp),
+            // Un sustituto suelto.
+            None => push_hex(&mut out, cp),
+            Some(_) => {
+                for k in 0..n {
+                    out.push(s.at(i + k).unwrap_or(0));
+                }
+            }
+        }
+        i += n;
+        rt.check_str_len(out.len())?;
+        rt.work(16)?;
+    }
+    rt.finish_buf(out)
+}
+
+/// `\xHH` hasta 0xFF; `\uXXXX` por unidad UTF-16 en los demas.
+fn push_hex(out: &mut StrBuf, cp: u32) {
+    if cp <= 0xFF {
+        out.push_ascii(&format!("\\x{cp:02x}"));
+        return;
+    }
+    // Un sustituto suelto es una sola unidad; fuera del plano basico, dos.
+    let mut units = [cp as u16, 0];
+    let n = char::from_u32(cp).map_or(1, |c| c.encode_utf16(&mut units).len());
+    for u in &units[..n] {
+        out.push_ascii(&format!("\\u{u:04x}"));
+    }
+}
+
 fn legacy_set_input(rt: &mut Runtime, a: Args) -> Res<Value> {
     let v = rt.arg(&a, 0);
     let id = rt.to_str_id(v)?;
@@ -831,8 +887,12 @@ pub(super) fn init(rt: &mut Runtime) {
         ("$'", 14),
     ];
     for (n, m) in legacy {
-        rt.getter_magic(c, n, legacy_get, m);
+        let g = rt.native_data(&format!("get {n}"), 0, legacy_get, m, Value::UNDEFINED);
+        let s = rt.native_fn(&format!("set {n}"), 1, legacy_ignore);
+        let k = rt.key(n);
+        let _ = rt.define(c, k, crate::object::Desc::accessor(Value::obj(g), Value::obj(s), A_C));
     }
+    rt.method(c, "escape", 1, escape);
     for n in ["input", "$_"] {
         let g = rt.native_data(&format!("get {n}"), 0, legacy_get, 10, Value::UNDEFINED);
         let s = rt.native_fn(&format!("set {n}"), 1, legacy_set_input);

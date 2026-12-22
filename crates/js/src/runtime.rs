@@ -166,6 +166,9 @@ pub(crate) enum P {
     FinRegistry,
     /// El constructor `Error` (de el se lee `Error.stackTraceLimit`).
     ErrorCtor,
+    /// %IteratorHelperPrototype% y %WrapForValidIteratorPrototype%.
+    IteratorHelper,
+    WrapIterator,
     Count,
 }
 
@@ -1785,8 +1788,10 @@ impl Runtime {
 /// Lo construido en `new <callee>(...)` a partir de la posicion del `new`: una cadena de
 /// identificadores, `.x`, `#x` y `[...]`, quizas entre parentesis. `['x']` pasa a `.x`.
 fn new_callee_text(text: &crate::heap::SrcText, pos: usize) -> Option<String> {
-    const MAX: usize = 120;
-    let end = (pos + 3 + MAX).min(text.len());
+    // Como los nombres en los demas mensajes: enteros hasta aqui.
+    const MAX: usize = 1024;
+    // Cabe `new `, el nombre mas largo y lo que lo sigue.
+    let end = (pos + 5 + MAX).min(text.len());
     let u = String::from_utf16_lossy(&text.units(pos.min(end), end));
     let rest = u.strip_prefix("new")?;
     if !rest.starts_with(char::is_whitespace) && !rest.starts_with('(') {
@@ -1846,6 +1851,10 @@ fn new_callee_text(text: &crate::heap::SrcText, pos: usize) -> Option<String> {
     // Lo que sigue: si estaba entre parentesis, tienen que cerrarse ya.
     let tail = s[chars.peek().map_or(s.len(), |&(i, _)| i)..].trim_start();
     if parens > 0 && !tail.starts_with(')') {
+        return None;
+    }
+    // Cortado por el limite de lectura: un principio no se da por el todo.
+    if tail.is_empty() && end < text.len() {
         return None;
     }
     (out.len() <= MAX && !out.ends_with('.')).then_some(out)
