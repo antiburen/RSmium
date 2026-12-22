@@ -7,7 +7,7 @@ use crate::declaration::{DeclarationBlock, ParseOptions};
 use crate::device::Device;
 use crate::hints::presentational_hints;
 use crate::limits::*;
-use crate::matching::{ElementState, MatchContext, Names, StateFlags, VisitedMode};
+use crate::matching::{ElementState, MatchContext, Names, SIB_ADJACENT, SIB_BACKWARD, SIB_FORWARD, StateFlags, VisitedMode};
 use crate::properties::{ComputedStyle, Font, PropertyValue};
 use crate::selector::PseudoElement;
 use crate::stylesheet::{FontFaceRule, KeyframesRule, StyleSheet};
@@ -176,6 +176,11 @@ pub struct StyleEngine {
     /// Hojas anadidas o retiradas desde la ultima pasada que solo pueden afectar a los
     /// elementos con alguno de estos nombres (ver [`sheet_subject_keys`]).
     sheet_keys: Option<crate::stylist::SheetKeys>,
+    /// Padres cuyos hijos se compararon con reglas que dependen de los hermanos, con el sentido
+    /// (`SIB_*` de `matching`). Como en Blink, insertar o quitar un hijo solo hace mirar a sus
+    /// hermanos bajo estos padres: con una regla `li:last-child` en la hoja, anadir algo al
+    /// `<body>` ya no recalcula todos sus hijos. Se acumulan (no se borran al dejar de cumplirse).
+    sibling_parents: FastMap<NodeId, u8>,
 }
 
 /// Numeracion de las pasadas, comun a todos los motores para que no se confundan.
@@ -681,6 +686,7 @@ impl StyleEngine {
             grown: 0,
             stylist_quirks: false,
             data: FastMap::default(),
+            sibling_parents: FastMap::default(),
             dirty: Dirty { all: true, ..Dirty::default() },
             cache: StyleCache::default(),
             inline: InlineCache::default(),
@@ -1201,13 +1207,28 @@ impl StyleEngine {
         {
             self.mark(p, false);
         }
-        if !(deps.forward || deps.backward) {
+        // Solo en el sentido en que los hijos de este padre se compararon con reglas de hermanos.
+        // El alcance (contiguo o lejano) es el de la hoja: dos pasos contiguos encadenados
+        // (`:first-child + .b`) llegan mas lejos que cada uno.
+        let bits = parent.and_then(|p| self.sibling_parents.get(&p)).copied().unwrap_or(0);
+        // Por `+` y `~` solo importa si el nodo, o el elemento que queda antes de su hueco (que
+        // deja o pasa a tener otro hermano siguiente), puede cumplir el compuesto de la izquierda.
+        let left = |n: Option<NodeId>| match n.and_then(|n| doc.get(n)) {
+            None => n.is_some(),
+            Some(_) => doc.element(n.unwrap()).is_some_and(|e| has_name(&deps.sibling_left, e)),
+        };
+        let before = std::iter::successors(prev, |p| doc.get(*p).and_then(|x| x.prev_sibling())).find(|p| doc.element(*p).is_some());
+        let adjacent = bits & SIB_ADJACENT != 0 && (deps.sibling_left_any || left(Some(node)) || left(before));
+        let forward = deps.forward && (bits & SIB_FORWARD != 0 || adjacent);
+        let backward = deps.backward && bits & SIB_BACKWARD != 0;
+        let (forward_far, backward_far) = (deps.forward_far, deps.backward_far);
+        if !(forward || backward) {
             return;
         }
         // Las dependencias lejanas se agrupan por padre; las del hermano contiguo no lo necesitan.
         // Bajo un padre con pocos hijos (como `<html>`) recorrerlos cada vez es barato, y agruparlos
         // recalcularia el subarbol de todos.
-        let far = deps.forward && deps.forward_far || deps.backward && deps.backward_far;
+        let far = forward && forward_far || backward && backward_far;
         let few = parent.is_some_and(|p| doc.children(p).nth(FEW_CHILDREN).is_none());
         if far && !few && !parent.is_some_and(|p| self.should_walk_siblings(p)) {
             return;
@@ -1224,11 +1245,11 @@ impl StyleEngine {
                 cur = doc.get(n).and_then(|x| if forward { x.next_sibling() } else { x.prev_sibling() });
             }
         };
-        if deps.forward {
-            walk(next, true, deps.forward_far);
+        if forward {
+            walk(next, true, forward_far);
         }
-        if deps.backward {
-            walk(prev, false, deps.backward_far);
+        if backward {
+            walk(prev, false, backward_far);
         }
     }
 
@@ -1252,10 +1273,12 @@ impl StyleEngine {
                 self.extra_hints.retain(|n, _| *n != node && !doc.ancestors(*n).any(|a| a == node));
             }
             let shadow = doc.has_shadow_trees();
+            self.sibling_parents.remove(&node);
             for d in doc.descendants(node) {
                 if self.data.remove(&d).is_some() {
                     note(&mut self.removed, d);
                 }
+                self.sibling_parents.remove(&d);
             }
             if shadow {
                 for d in doc.shadow_including_inclusive_descendants(node) {
@@ -1605,6 +1628,11 @@ impl StyleEngine {
             }
         }
         let stats = pass.stats;
+        for cx in [&pass.cx, &pass.cx_visited] {
+            for (p, bits) in cx.take_sibling_parents() {
+                *self.sibling_parents.entry(p).or_insert(0) |= bits;
+            }
+        }
         self.restyled = restyled;
         self.viewport_used |= viewport_used.get();
         if dirty.all {
@@ -1750,6 +1778,11 @@ impl StyleEngine {
             let d = pass.compute(&self.data, n, e, &parents, block);
             parents.style = Some(d.style.clone());
             result = Some(d.style);
+        }
+        for cx in [&pass.cx, &pass.cx_visited] {
+            for (p, bits) in cx.take_sibling_parents() {
+                *self.sibling_parents.entry(p).or_insert(0) |= bits;
+            }
         }
         result
     }

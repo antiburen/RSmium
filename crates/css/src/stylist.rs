@@ -141,6 +141,11 @@ pub(crate) struct Deps {
     pub sibling_deep: FastMap<u32, ()>,
     pub sibling_next: FastMap<u32, ()>,
     pub sibling_after: FastMap<u32, ()>,
+    /// Nombres que exigen los compuestos a la izquierda de un `+` o un `~` (`.a` en `.a ~ .b`),
+    /// y si alguno no exige ninguno: insertar o quitar un elemento sin ellos, entre dos que
+    /// tampoco los tienen, no cambia lo que cumplen sus hermanos por esos combinadores.
+    pub sibling_left: FastMap<u32, ()>,
+    pub sibling_left_any: bool,
 }
 
 /// Elementos de un subarbol que se revisan antes de darlo por relevante para `:has()`.
@@ -429,6 +434,14 @@ impl Deps {
         self.forward_far |= sibs > 0 && !near;
         for (i, c) in sel.compounds.iter().enumerate() {
             self.cur_key = best_key(&c.parts).or(if i == 0 { inherited } else { None });
+            if i > 0 && sib(&sel.compounds[i - 1]) {
+                let mut keys = Vec::new();
+                if subject_keys(&c.parts, &mut keys, 0) {
+                    self.sibling_left.extend(keys.into_iter().map(|k| (k, ())));
+                } else {
+                    self.sibling_left_any = true;
+                }
+            }
             if i > 0 {
                 scope = match sel.compounds[i - 1].combinator {
                     Combinator::Descendant | Combinator::Child | Combinator::Slot | Combinator::Part => DEP_SUBTREE,

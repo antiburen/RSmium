@@ -51,6 +51,10 @@ No soportado o pendiente:
   `:has()` que lo pide (`:has(.precio[style])` y el `style` de otro elemento) no busca anclas. Si el sujeto no tiene nombre tras una dependencia de
   hermanos (`.card:first-child .t + *`), se recalculan los que siguen a un `.t` (o el subárbol de los `.t` con `>` o
   descendiente); los sujetos de esos subárboles se buscan una vez por pasada.
+- Como en Blink, al comparar se apunta en cada padre si sus hijos dependen de su posición (`:nth-child`,
+  `:last-child`...) o de un `+`/`~`. Insertar o quitar un hijo solo hace mirar a sus hermanos bajo esos padres, y
+  por `+`/`~` solo si el nodo, o el elemento que queda antes del hueco, puede cumplir el compuesto de la izquierda
+  (`.t` en `.t ~ .s`). Las marcas no se quitan aunque dejen de hacer falta.
 - Insertar o quitar texto solo afecta a `:has()` si hay `:empty` dentro de él. Si a un elemento solo le cambia lo que
   no se hereda, de sus hijos se recalculan los que lo piden con `inherit`.
 - En árboles de profundidad extrema, los selectores con búsquedas largas dejan de coincidir al agotar su presupuesto.
