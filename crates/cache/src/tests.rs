@@ -670,7 +670,7 @@ fn coste_de_leer_una_entrada() {
         let mut resp = rs(b"cuerpo");
         resp.headers = (0..hr).map(|i| (format!("r{i}"), "v".into())).collect();
         resp.url_list = (0..ul).map(|i| format!("https://a.example/{i}")).collect();
-        let e = Entry { req, resp, padding: 0, body_id: 0, body_len: 0 };
+        let e = Entry { req, resp, padding: 0, body_id: 0, body_len: 0, vary: None };
         let it = Item::List(vec![e.req.to_item(), e.resp.to_item(), Item::Num(0.0), Item::Num(0.0), Item::Num(0.0)]);
         let bytes = it.to_bytes();
         let cost = super::engine::decode_cost(&e) as usize;
@@ -901,4 +901,235 @@ fn gone_suelta_los_manejadores() {
     assert_eq!(t.e.handle(w, &p, &Call::Gone.encode(0)).expect("valida"), None);
     // El manejador ya no es suyo: usarlo es una violacion.
     assert!(t.e.handle(w, &p, &Call::Release { handle: h }.encode(0)).is_err());
+}
+
+/// Empieza una llamada y cuenta los turnos hasta su respuesta.
+fn turns(t: &mut T, c: Client, p: &OriginKey, call: Call) -> (usize, Outcome) {
+    let mut progress = t.e.start(c, p, &call.encode(5)).expect("violacion");
+    let mut n = 1;
+    loop {
+        match progress {
+            Progress::Done(r) => return (n, Reply::decode(&r.expect("sin respuesta")).expect("respuesta ilegible").outcome),
+            Progress::More => {
+                assert!(t.e.busy(p));
+                n += 1;
+                progress = t.e.resume(p);
+            }
+        }
+    }
+}
+
+fn puts(h: u32, urls: impl Iterator<Item = String>) -> Call {
+    Call::Batch { handle: h, ops: urls.map(|u| BatchOp::Put(rq(&u), rs(b"x"))).collect() }
+}
+
+fn count(t: &mut T, c: Client, p: &OriginKey, h: u32) -> usize {
+    t.find(c, p, Target::Handle(h), None, Options::default(), Mode::Keys).len()
+}
+
+/// Por turnos, un lote y una consulta dan lo mismo que de una vez; la particion queda ocupada.
+#[test]
+fn por_turnos_da_lo_mismo() {
+    let mut t = t();
+    let (c, p) = (cl(1), part("https://a.example"));
+    let h = t.open(c, &p, "c");
+    t.e.set_turn_steps(1);
+    let urls = || (0..5).map(|i| format!("https://a.example/{i}"));
+    let (n, r) = turns(&mut t, c, &p, puts(h, urls()));
+    assert_eq!((n, r), (5, Outcome::Batch(vec![true; 5])));
+    let all = Call::Match { target: Target::Handle(h), query: None, options: Options::default(), mode: Mode::All, skip: 1 };
+    let (n, r) = turns(&mut t, c, &p, all.clone());
+    assert!(n > 4, "{n}");
+    t.e.set_turn_steps(TURN_STEPS);
+    assert_eq!(turns(&mut t, c, &p, all), (1, r));
+    // Con la particion ocupada no se admite otra llamada de ella (el que la atiende espera).
+    t.e.set_turn_steps(1);
+    assert!(matches!(t.e.start(c, &p, &puts(h, urls()).encode(1)), Ok(Progress::More)));
+    assert!(t.e.busy(&p) && t.e.start(cl(2), &p, &Call::Names.encode(2)).is_err());
+    assert!(!t.e.busy(&part("https://b.example")));
+}
+
+/// Abandonar un lote a medias deja la cache como estaba.
+#[test]
+fn abandonar_un_lote_a_medias() {
+    let mut t = t();
+    let (c, p) = (cl(1), part("https://a.example"));
+    let h = t.open(c, &p, "c");
+    t.put(c, &p, h, "https://a.example/0", b"antes");
+    let usage = t.e.usage(&p);
+    t.e.set_turn_steps(1);
+    // Reemplaza la que habia y anade otra: se abandona con las dos hechas.
+    let call = puts(h, (0..3).map(|i| format!("https://a.example/{i}")));
+    assert!(matches!(t.e.start(c, &p, &call.encode(1)), Ok(Progress::More)));
+    assert!(matches!(t.e.resume(&p), Progress::More));
+    t.e.abort_pending();
+    assert!(!t.e.busy(&p));
+    assert_eq!(t.e.usage(&p), usage);
+    t.e.set_turn_steps(TURN_STEPS);
+    let m = t.find(c, &p, Target::Handle(h), None, Options::default(), Mode::All);
+    assert_eq!(m.len(), 1);
+    assert_eq!(m[0].1.as_ref().unwrap().body, b"antes");
+}
+
+/// Si quien pidio un lote se va a medias, el lote termina y lo que solo el tenia abierto se suelta.
+#[test]
+fn irse_con_un_lote_a_medias() {
+    let mut t = t();
+    let (c, p) = (cl(1), part("https://a.example"));
+    let h = t.open(c, &p, "c");
+    t.call(c, &p, Call::Delete { name: name("c") });
+    t.e.set_turn_steps(1);
+    assert!(matches!(t.e.start(c, &p, &puts(h, (0..3).map(|i| format!("https://a.example/{i}"))).encode(1)), Ok(Progress::More)));
+    t.e.clients_gone(|_| true);
+    let reply = loop {
+        if let Progress::Done(r) = t.e.resume(&p) {
+            break Reply::decode(&r.expect("sin respuesta")).expect("respuesta ilegible").outcome;
+        }
+    };
+    assert_eq!(reply, Outcome::Batch(vec![true; 3]));
+    assert_eq!((t.e.usage(&p), t.e.memory()), (0, 0));
+}
+
+/// Una particion con un lote a medias no se descarga de memoria, aunque sobre.
+#[test]
+fn con_un_lote_a_medias_no_se_descarga() {
+    let d = dir("medias");
+    let mut t = disk(&d);
+    let (c, p) = (cl(1), part("https://a.example"));
+    let h = t.open(c, &p, "c");
+    t.put(c, &p, h, "https://a.example/antes", b"x");
+    t.e.set_memory_budget(1);
+    t.e.set_turn_steps(1);
+    assert!(matches!(t.e.start(c, &p, &puts(h, (0..3).map(|i| format!("https://a.example/{i}"))).encode(1)), Ok(Progress::More)));
+    // Otra particion entra y se guarda todo: se descargaria la menos usada.
+    let other = part("https://b.example");
+    t.e.set_turn_steps(TURN_STEPS);
+    t.open(cl(2), &other, "c");
+    t.e.flush();
+    while let Progress::More = t.e.resume(&p) {}
+    assert_eq!(count(&mut t, c, &p, h), 4);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Buscar y sustituir no recorre las entradas que solo comparten la ruta: un lote grande sobre
+/// miles de ellas cabe en un turno.
+#[test]
+fn un_lote_no_recorre_las_entradas_de_la_misma_ruta() {
+    let mut t = t();
+    let (c, p) = (cl(1), part("https://a.example"));
+    let h = t.open(c, &p, "c");
+    for k in 0..4 {
+        let (n, r) = turns(&mut t, c, &p, puts(h, (0..1000).map(|i| format!("https://a.example/v?{k}-{i}"))));
+        assert_eq!(r, Outcome::Batch(vec![true; 1000]));
+        assert!(n <= 2, "lote {k}: {n} turnos");
+    }
+}
+
+/// Un `Vary` enorme se guarda leido y sin repetidos; con demasiados nombres distintos no se guarda.
+#[test]
+fn vary_enorme() {
+    let mut t = t();
+    let (c, p) = (cl(1), part("https://a.example"));
+    let h = t.open(c, &p, "c");
+    let with = |vary: String| {
+        let mut r = rs(b"x");
+        r.headers.push(("vary".into(), vary));
+        r
+    };
+    let put = |t: &mut T, vary: String| t.call(c, &p, Call::Batch { handle: h, ops: vec![BatchOp::Put(rq("https://a.example/v"), with(vary))] });
+    assert_eq!(put(&mut t, "a,".repeat(30_000)), Outcome::Batch(vec![true]));
+    let kept: Vec<_> = t.e.parts[&p].caches.values().flat_map(|c| c.entries.values()).map(|e| e.vary.clone()).collect();
+    assert_eq!(kept, [Some("a".into())]);
+    let many = |n: usize| (0..n).map(|i| format!("x{i}")).collect::<Vec<_>>().join(",");
+    assert_eq!(put(&mut t, many(crate::MAX_VARY)), Outcome::Batch(vec![true]));
+    assert_eq!(put(&mut t, many(crate::MAX_VARY + 1)), Outcome::Failed(Failure::Type));
+}
+
+/// Borrar la cache por nombre y guardar no pierde lo que un manejador abierto sigue usando; al
+/// soltarlo, no queda nada en disco.
+#[test]
+fn guardar_no_borra_lo_que_un_manejador_usa() {
+    let d = dir("usada");
+    let mut t = disk(&d);
+    let (c, p) = (cl(1), part("https://a.example"));
+    let h = t.open(c, &p, "c");
+    t.put(c, &p, h, "https://a.example/1", b"uno");
+    assert_eq!(t.call(c, &p, Call::Delete { name: name("c") }), Outcome::Bool(true));
+    t.e.flush();
+    let m = t.find(c, &p, Target::Handle(h), Some("https://a.example/1"), Options::default(), Mode::First);
+    assert_eq!(m.first().and_then(|m| m.1.as_ref()).map(|r| r.body.clone()), Some(b"uno".to_vec()));
+    assert!(t.e.handle(c, &p, &Call::Release { handle: h }.encode(1)).unwrap().is_none());
+    t.e.flush();
+    assert!(std::fs::read_dir(&d).unwrap().next().is_none(), "{:?}", files(&d));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn tope_de_manejadores_por_cliente() {
+    let mut t = t();
+    let (c, p) = (cl(1), part("https://a.example"));
+    let first = t.open(c, &p, "c");
+    for _ in 1..MAX_HANDLES {
+        t.open(c, &p, "c");
+    }
+    let open = Call::Open { name: name("c") }.encode(1);
+    assert!(t.e.handle(c, &p, &open).is_err());
+    // Otro cliente no se ve afectado, y soltar uno deja sitio.
+    t.open(cl(2), &p, "c");
+    assert!(t.e.handle(c, &p, &Call::Release { handle: first }.encode(1)).unwrap().is_none());
+    t.open(c, &p, "c");
+    assert!(t.e.handle(c, &p, &open).is_err());
+}
+
+#[test]
+fn tope_de_caches_por_particion() {
+    let mut t = t();
+    let (c, p) = (cl(1), part("https://a.example"));
+    for i in 0..MAX_CACHES {
+        t.open(c, &p, &i.to_string());
+    }
+    assert_eq!(t.call(c, &p, Call::Open { name: name("otra") }), Outcome::Failed(Failure::Quota));
+    t.open(c, &p, "0");
+}
+
+#[test]
+fn cada_entrada_cuenta_su_estructura() {
+    let mut t = t();
+    let (c, p) = (cl(1), part("https://a.example"));
+    let h = t.open(c, &p, "c");
+    t.put(c, &p, h, "https://a.example/x", b"");
+    let e = "https://a.example/x".len() + "GET".len() + "OK".len() + "content-type".len() + "text/plain".len();
+    assert_eq!(t.e.usage(&p), e as u64 + 64);
+}
+
+#[test]
+fn una_respuesta_de_consulta_se_parte_por_bytes() {
+    let mut t = t();
+    let (c, p) = (cl(1), part("https://a.example"));
+    let h = t.open(c, &p, "c");
+    let body = vec![0u8; MAX_REPLY_BYTES / 4 + 1];
+    for i in 0..5 {
+        t.put(c, &p, h, &format!("https://a.example/{i}"), &body);
+    }
+    let all = |skip| Call::Match { target: Target::Handle(h), query: None, options: Options::default(), mode: Mode::All, skip };
+    let page = |o| match o {
+        Outcome::Entries { entries, more } => (entries.len(), more),
+        o => panic!("{o:?}"),
+    };
+    assert_eq!(page(t.call(c, &p, all(0))), (3, true));
+    assert_eq!(page(t.call(c, &p, all(3))), (2, false));
+}
+
+#[test]
+fn tope_de_entradas() {
+    let mut t = t();
+    let (c, p) = (cl(1), part("https://a.example"));
+    let h = t.open(c, &p, "c");
+    for k in 0..MAX_ENTRIES / 1000 {
+        let call = puts(h, (0..1000).map(|i| format!("https://a.example/{k}-{i}")));
+        assert_eq!(t.call(c, &p, call), Outcome::Batch(vec![true; 1000]), "lote {k}");
+    }
+    assert_eq!(t.put(c, &p, h, "https://a.example/otra", b""), Outcome::Failed(Failure::Quota));
+    // Sustituir una no anade ninguna.
+    assert_eq!(t.put(c, &p, h, "https://a.example/0-0", b""), Outcome::Batch(vec![true]));
 }

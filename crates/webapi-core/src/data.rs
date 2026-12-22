@@ -1347,16 +1347,16 @@ pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
                d(p, Symbol.iterator, p.entries); d(p, 'forEach', function (cb, thisArg) { const a = apply(pairs, this, []); for (let i = 0; i < a.length; i++) apply(cb, thisArg, [a[i][1], a[i][0], this]); }); }\
              const RS = ReadableStream.prototype; d(RS, Symbol.asyncIterator, async function* () { const r = this.getReader(); try { for (;;) { const x = await r.read(); if (x.done) return; yield x.value; } } finally { r.releaseLock(); } });\
              return { u8: b => new U8(b), copyBytesPrefix: (dst, src) => { const s = new U8(src); apply(set, new U8(apply(buf, dst, []), apply(off, dst, []), apply(len, dst, [])), [s]); },\
-               shift: a => apply(shift, a, []), hasIterator: o => typeof o[Symbol.iterator] === 'function' }; })()",
+               shift: a => apply(shift, a, []), hasIterator: o => typeof o[Symbol.iterator] === 'function', box: v => ({ __proto__: null, v }) }; })()",
             "rsm:data",
         )
         .map_err(|e| cx.jerr(e))?;
-    for name in ["u8", "copyBytesPrefix", "shift", "hasIterator"] {
+    for name in ["u8", "copyBytesPrefix", "shift", "hasIterator", "box"] {
         let v = rt.get_property(f, name).map_err(|e| cx.jerr(e))?;
         cx.set_misc(rt, name, v);
     }
     let h = rt.eval(include_str!("streams.js"), "rsm:streams").map_err(|e| cx.jerr(e))?;
-    for name in ["tee", "consumeStream"] {
+    for name in ["tee", "consumeStream", "boxStream"] {
         let v = rt.get_property(h, name).map_err(|e| cx.jerr(e))?;
         cx.set_misc(rt, name, v);
     }

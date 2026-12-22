@@ -78,6 +78,7 @@ IdbHub:: fn receive(&mut self, incognito: bool, client: Client, origin: &OriginK
 IdbHub:: fn resumable(&self) -> bool
 IdbHub:: fn resume(&mut self) -> Vec<(u32, String)>
 IdbHub:: fn set_backlog(&mut self, host: u32, bytes: usize)
+IdbHub:: fn set_max_unsent(&mut self, bytes: usize)
 IdbHub:: fn take_out(&mut self) -> Vec<(Client, Vec<u8>)>
 IdbHub:: fn tick(&mut self)
 IdbHub:: fn with_usage(normal: SharedUsage, incognito: SharedUsage) -> IdbHub

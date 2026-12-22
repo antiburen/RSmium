@@ -2,6 +2,8 @@
 //! URL sin fragmento (y sin consulta si `ignoreSearch`), metodo y `Vary`.
 
 use rsm_cache_wire::{Headers, Options, Request, Response};
+use std::collections::HashMap;
+use std::collections::hash_map::Entry::{Occupied, Vacant};
 
 /// URL sin consulta ni fragmento: la clave del indice de cada cache.
 pub fn base_url(url: &str) -> &str {
@@ -14,49 +16,116 @@ fn key_url(url: &str, ignore_search: bool) -> &str {
     if ignore_search { u.split('?').next().unwrap_or(u) } else { u }
 }
 
+/// Nombres distintos de un `Vary` como mucho: una respuesta con mas no se guarda (como `*`).
+pub const MAX_VARY: usize = 64;
+
 /// Valor combinado de una cabecera (valores separados por ", "), como `get` de `Headers`.
-fn combined(h: &Headers, name: &str) -> Option<String> {
-    let mut vals = h.iter().filter(|(n, _)| n == name).map(|(_, v)| v.as_str());
-    let first = vals.next()?;
-    let mut out = String::from(first);
-    for v in vals {
-        out.push_str(", ");
-        out.push_str(v);
+fn combined(h: &Headers) -> HashMap<&str, String> {
+    let mut out: HashMap<&str, String> = HashMap::new();
+    for (n, v) in h {
+        match out.entry(n.as_str()) {
+            Occupied(e) => {
+                let s = e.into_mut();
+                s.push_str(", ");
+                s.push_str(v);
+            }
+            Vacant(e) => {
+                e.insert(v.clone());
+            }
+        }
     }
-    Some(out)
+    out
 }
 
-/// Nombres de cabecera que lista `Vary` (en minusculas).
-fn vary_names(h: &Headers) -> Vec<String> {
-    h.iter().filter(|(n, _)| n == "vary").flat_map(|(_, v)| v.split(',')).map(|f| f.trim().to_ascii_lowercase()).filter(|f| !f.is_empty()).collect()
+/// El valor combinado de `name` en `h` es `want` (sin construirlo).
+fn combined_is(h: &Headers, name: &str, want: Option<&str>) -> bool {
+    let mut values = h.iter().filter(|(n, _)| n == name).map(|(_, v)| v.as_str());
+    let (Some(first), Some(want)) = (values.next(), want) else { return want.is_none() && !h.iter().any(|(n, _)| n == name) };
+    let Some(mut rest) = want.strip_prefix(first) else { return false };
+    for v in values {
+        let Some(r) = rest.strip_prefix(", ").and_then(|r| r.strip_prefix(v)) else { return false };
+        rest = r;
+    }
+    rest.is_empty()
+}
+
+/// Nombres de cabecera que lista `Vary`.
+fn vary_fields(h: &Headers) -> impl Iterator<Item = &str> {
+    h.iter().filter(|(n, _)| n == "vary").flat_map(|(_, v)| v.split(',')).map(str::trim).filter(|f| !f.is_empty())
+}
+
+/// El `Vary` de una respuesta, leido una vez al guardarla: los nombres en minusculas, sin repetir y
+/// separados por comas (vacio: sin `Vary`). `None`: lleva `*` o mas de [`MAX_VARY`] nombres, y no
+/// casa con nada salvo con `ignoreVary`.
+pub(crate) fn parse_vary(h: &Headers) -> Option<Box<str>> {
+    let mut names: Vec<String> = Vec::new();
+    for f in vary_fields(h) {
+        if f == "*" {
+            return None;
+        }
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(f)) {
+            if names.len() == MAX_VARY {
+                return None;
+            }
+            names.push(f.to_ascii_lowercase());
+        }
+    }
+    Some(names.join(",").into_boxed_str())
 }
 
 /// La respuesta lleva `Vary: *` (no se puede guardar).
 pub fn vary_star(r: &Response) -> bool {
-    vary_names(&r.headers).iter().any(|f| f == "*")
+    vary_fields(&r.headers).any(|f| f == "*")
+}
+
+/// Una consulta preparada una vez para compararla con muchas entradas.
+pub(crate) struct Query {
+    /// URL sin fragmento (y sin consulta si `ignoreSearch`).
+    pub url: String,
+    method: bool,
+    headers: HashMap<String, String>,
+    pub options: Options,
+}
+
+impl Query {
+    pub fn new(q: &Request, options: Options) -> Query {
+        Query {
+            url: key_url(&q.url, options.ignore_search).to_string(),
+            method: options.ignore_method || q.method == "GET",
+            headers: combined(&q.headers).into_iter().map(|(n, v)| (n.to_string(), v)).collect(),
+            options,
+        }
+    }
+
+    /// Puede casar con algo (solo `GET`, salvo con `ignoreMethod`).
+    pub fn can_match(&self) -> bool {
+        self.method
+    }
+
+    /// La URL guardada es la de la consulta (sin fragmento, y sin consulta si `ignoreSearch`).
+    fn url_matches(&self, url: &str) -> bool {
+        url.strip_prefix(self.url.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('#') || (self.options.ignore_search && rest.starts_with('?')))
+    }
+
+    /// Casa con la entrada de peticion `req` y `Vary` leido `vary` (`None`: no se mira el `Vary`).
+    pub fn matches(&self, req: &Request, vary: Option<&Option<Box<str>>>) -> bool {
+        if !self.method || !self.url_matches(&req.url) {
+            return false;
+        }
+        let Some(vary) = vary else { return true };
+        if self.options.ignore_vary {
+            return true;
+        }
+        let Some(names) = vary else { return false };
+        names.split(',').filter(|n| !n.is_empty()).all(|n| combined_is(&req.headers, n, self.headers.get(n).map(String::as_str)))
+    }
 }
 
 /// La peticion de una consulta casa con una entrada guardada.
 pub fn matches(query: &Request, req: &Request, resp: Option<&Response>, o: &Options) -> bool {
-    if !o.ignore_method && query.method != "GET" {
-        return false;
-    }
-    if key_url(&query.url, o.ignore_search) != key_url(&req.url, o.ignore_search) {
-        return false;
-    }
-    let Some(resp) = resp else { return true };
-    if o.ignore_vary {
-        return true;
-    }
-    for f in vary_names(&resp.headers) {
-        if f == "*" {
-            return false;
-        }
-        if combined(&query.headers, &f) != combined(&req.headers, &f) {
-            return false;
-        }
-    }
-    true
+    let vary = resp.map(|r| parse_vary(&r.headers));
+    Query::new(query, *o).matches(req, vary.as_ref())
 }
 
 #[cfg(test)]
@@ -100,5 +169,24 @@ mod tests {
         let star = rs(&[("vary", "*")]);
         assert!(vary_star(&star));
         assert!(!matches(&rq("https://a.example/x?q=1", &[]), &stored, Some(&star), &o));
+        // Una cabecera repetida se combina, a los dos lados.
+        let twice = rq("https://a.example/x?q=1", &[("accept", "a"), ("accept", "b")]);
+        let by_accept = rs(&[("vary", "accept")]);
+        assert!(matches(&rq("https://a.example/x?q=1", &[("accept", "a"), ("accept", "b")]), &twice, Some(&by_accept), &o));
+        assert!(matches(&rq("https://a.example/x?q=1", &[("accept", "a, b")]), &twice, Some(&by_accept), &o));
+        for other in [&[("accept", "a")][..], &[("accept", "a, b, c")], &[("accept", "b, a")], &[]] {
+            assert!(!matches(&rq("https://a.example/x?q=1", other), &twice, Some(&by_accept), &o), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn vary_se_lee_una_vez_sin_repetidos_y_con_tope() {
+        let h = |v: &str| vec![("vary".to_string(), v.to_string())];
+        assert_eq!(parse_vary(&[].to_vec()).as_deref(), Some(""));
+        assert_eq!(parse_vary(&h(&"a,A, a ,".repeat(5000))).as_deref(), Some("a"));
+        let many = |n: usize| (0..n).map(|i| format!("x{i}")).collect::<Vec<_>>().join(",");
+        assert!(parse_vary(&h(&many(MAX_VARY))).is_some());
+        assert_eq!(parse_vary(&h(&many(MAX_VARY + 1))), None);
+        assert_eq!(parse_vary(&h("a, *")), None);
     }
 }
