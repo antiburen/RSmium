@@ -91,6 +91,8 @@ Method:: fn as_str(&self) -> &str
 Method:: fn is_safe(&self) -> bool
 Method:: fn parse(s: &str) -> Option<Method>
 NetError:: fn is_certificate_error(&self) -> bool
+NetError:: fn is_zstd_window_too_big(&self) -> bool
+NetError:: fn zstd_window_too_big() -> NetError
 Orb:: fn feed(&mut self, data: &[u8]) -> Option<bool>
 Orb:: fn finish(&mut self) -> bool
 ReferrerPolicy:: fn from_header(v: &str) -> Option<ReferrerPolicy>

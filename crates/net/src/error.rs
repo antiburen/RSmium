@@ -94,6 +94,9 @@ pub enum NetError {
     Config(String),
 }
 
+/// Principio del mensaje de `NetError::Decode` para la ventana zstd demasiado grande.
+pub(crate) const ZSTD_WINDOW_TOO_BIG: &str = "ZSTD_WINDOW_SIZE_TOO_BIG";
+
 impl NetError {
     pub(crate) fn from_tls(e: TlsError) -> NetError {
         match e {
@@ -121,6 +124,16 @@ impl NetError {
     /// (conexion reutilizada que el servidor ya habia cerrado).
     pub(crate) fn is_stale_connection(&self) -> bool {
         matches!(self, NetError::ConnectionClosed | NetError::Io(_))
+    }
+
+    /// Error de un cuerpo zstd con ventana mayor de 8 MiB, que Chrome rechaza.
+    pub fn zstd_window_too_big() -> NetError {
+        NetError::Decode(format!("{ZSTD_WINDOW_TOO_BIG}: ventana zstd mayor de 8 MiB"))
+    }
+
+    /// Cuerpo zstd con ventana mayor de 8 MiB (Chrome: `ERR_ZSTD_WINDOW_SIZE_TOO_BIG`).
+    pub fn is_zstd_window_too_big(&self) -> bool {
+        matches!(self, NetError::Decode(m) if m.starts_with(ZSTD_WINDOW_TOO_BIG))
     }
 
     pub fn is_certificate_error(&self) -> bool {

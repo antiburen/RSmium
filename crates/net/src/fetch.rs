@@ -474,8 +474,9 @@ impl Fetcher {
         if !self.author_headers.contains("accept-language") && !cfg.accept_language.is_empty() {
             h.append("accept-language", &cfg.accept_language);
         }
-        // Un rango se cuenta sobre el cuerpo tal cual: sin compresion (Fetch, 4.5).
-        let encoding = if self.author_headers.contains("range") { "identity" } else { "gzip, deflate, br" };
+        // Un rango se cuenta sobre el cuerpo tal cual: sin compresion (Fetch, 4.5). Si no, lo
+        // mismo que Chrome.
+        let encoding = if self.author_headers.contains("range") { "identity" } else { "gzip, deflate, br, zstd" };
         h.append("accept-encoding", encoding);
         if let Some(r) = policy::compute_referrer(self.req.referrer.as_ref(), url, self.referrer_policy) {
             h.append("referer", &r);
@@ -1029,7 +1030,9 @@ impl Fetcher {
             let chunk = resp.body.next(&body_ctx)?;
             let Some(chunk) = chunk else { break };
             received += chunk.len() as u64;
-            if decoder.is_identity() && received > max_body {
+            // Tambien con codificacion: lo que sigue al fin de un gzip se descarta sin
+            // descomprimir y, sin este tope, se leeria sin limite.
+            if received > max_body {
                 return Err(NetError::TooLarge("cuerpo"));
             }
             if let Some(t) = &mut tee {

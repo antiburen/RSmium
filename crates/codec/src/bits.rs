@@ -41,6 +41,12 @@ impl<'a> Bits<'a> {
         }
     }
 
+    /// Bytes de entrada que quedan sin cargar en el acumulador.
+    #[inline(always)]
+    pub fn bytes_left(&self) -> usize {
+        self.data.len() - self.pos
+    }
+
     /// Bits validos en el acumulador.
     #[inline(always)]
     pub fn avail(&self) -> u32 {
@@ -90,6 +96,16 @@ impl<'a> Bits<'a> {
         let v = (self.acc & ((1u64 << k) - 1)) as u32;
         self.consume_unchecked(k);
         Ok(v)
+    }
+
+    /// Lee `k` bits que el llamador ya sabe que estan en el acumulador (bucles rapidos; si no,
+    /// es un error de logica: en depuracion salta, en produccion da bits de mas a cero).
+    #[inline(always)]
+    pub fn take_unchecked(&mut self, k: u32) -> u32 {
+        debug_assert!(self.n >= k);
+        let v = (self.acc & ((1u64 << k) - 1)) as u32;
+        self.consume_unchecked(k);
+        v
     }
 
     /// Descarta hasta el limite de byte; devuelve los bits descartados.

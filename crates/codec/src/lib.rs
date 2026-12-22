@@ -1,4 +1,4 @@
-//! Compresion y sumas: inflate, zlib, gzip, brotli, crc32, adler32, base64.
+//! Compresion y sumas: inflate, zlib, gzip, brotli, zstd, crc32, adler32, base64.
 //!
 //! Dos formas de uso:
 //! * de una vez: [`decompress`] (limite maximo de salida obligatorio);
@@ -7,7 +7,8 @@
 //!
 //! Toda entrada se trata como hostil: la salida nunca supera `max_output`, no hay
 //! recursion y ninguna reserva depende de tamanos declarados en la entrada
-//! (salvo la ventana de brotli, acotada a 16 MiB por el propio formato).
+//! (salvo la ventana de brotli, acotada a 16 MiB por el propio formato, y la de zstd, a 8 MiB
+//! como en Chrome).
 
 #![allow(
     clippy::needless_range_loop,
@@ -30,6 +31,7 @@ pub mod deflate;
 mod huff;
 mod inflate;
 mod window;
+mod zstd;
 
 pub use checksum::{Adler32, Crc32, adler32, crc32};
 pub use container::{Decoder, Status};
@@ -45,8 +47,13 @@ pub enum Format {
     Gzip,
     /// Brotli (RFC 7932).
     Brotli,
+    /// Zstandard (RFC 8878), varias tramas, sin diccionario y con ventana de hasta 8 MiB.
+    Zstd,
     /// `Content-Encoding: deflate` real: zlib, o DEFLATE crudo si la cabecera zlib no es valida.
     HttpDeflate,
+    /// `Content-Encoding: gzip` como Chrome: un solo miembro, sin comprobar CRC-32 ni longitud;
+    /// el pie de 8 bytes se salta (puede faltar) y lo que siga se ignora.
+    HttpGzip,
 }
 
 /// Errores de descompresion.
@@ -111,4 +118,14 @@ pub fn gzip_decompress(input: &[u8], max_output: usize) -> Result<Vec<u8>, Error
 /// Brotli de una vez.
 pub fn brotli_decompress(input: &[u8], max_output: usize) -> Result<Vec<u8>, Error> {
     decompress(Format::Brotli, input, max_output)
+}
+
+/// Zstandard de una vez.
+pub fn zstd_decompress(input: &[u8], max_output: usize) -> Result<Vec<u8>, Error> {
+    decompress(Format::Zstd, input, max_output)
+}
+
+/// `true` si el error es el de una ventana zstd mayor que la que admite Chrome (8 MiB).
+pub fn is_zstd_window_error(e: Error) -> bool {
+    e == zstd::WINDOW_TOO_BIG
 }

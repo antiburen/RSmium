@@ -112,7 +112,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | Crate | Depends on | Role |
 |---|---|---|
 | sys | - | Win32: windows, TLS (Schannel), CNG, IPC, sandbox, Media Foundation, WASAPI; Direct3D 11 and DirectComposition (`docs/GPU.md`); safe SIMD (`simd`) |
-| codec | - | inflate, gzip, zlib, brotli, checksums, base64 |
+| codec | - | inflate, gzip, zlib, brotli, zstd, checksums, base64 |
 | url | - | URL Standard, origins, registrable domain |
 | encoding | - | Encoding Standard: encodings, BOM, prescan and detection |
 | net | sys, codec, url | HTTP/1.1 and HTTP/2, cookies, cache, HSTS |

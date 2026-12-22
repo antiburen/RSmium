@@ -1,7 +1,7 @@
 //! CRC-32 (IEEE, el de gzip/PNG/zip) y Adler-32 (zlib).
 
-const fn make_tables() -> [[u32; 256]; 8] {
-    let mut t = [[0u32; 256]; 8];
+const fn make_tables() -> [[u32; 256]; 16] {
+    let mut t = [[0u32; 256]; 16];
     let mut i = 0;
     while i < 256 {
         let mut c = i as u32;
@@ -16,7 +16,7 @@ const fn make_tables() -> [[u32; 256]; 8] {
     let mut i = 0;
     while i < 256 {
         let mut s = 1;
-        while s < 8 {
+        while s < 16 {
             let p = t[s - 1][i];
             t[s][i] = t[0][(p & 0xff) as usize] ^ (p >> 8);
             s += 1;
@@ -26,7 +26,10 @@ const fn make_tables() -> [[u32; 256]; 8] {
     t
 }
 
-static TABLES: [[u32; 256]; 8] = make_tables();
+/// Slicing-by-16: 16 bytes por vuelta con 16 tablas (16 KiB). Con PCLMULQDQ (plegado sin
+/// tablas, como zlib de Chromium) iria varias veces mas rapido, pero necesita `core::arch`, que es
+/// `unsafe`: queda anotado para `rsm-sys`.
+static TABLES: [[u32; 256]; 16] = make_tables();
 
 /// CRC-32 incremental.
 #[derive(Clone, Copy, Debug)]
@@ -47,18 +50,27 @@ impl Crc32 {
 
     pub fn update(&mut self, data: &[u8]) {
         let mut c = self.state;
-        let mut chunks = data.chunks_exact(8);
+        let mut chunks = data.chunks_exact(16);
         for ch in &mut chunks {
-            let lo = u32::from_le_bytes([ch[0], ch[1], ch[2], ch[3]]) ^ c;
-            let hi = u32::from_le_bytes([ch[4], ch[5], ch[6], ch[7]]);
-            c = TABLES[7][(lo & 0xff) as usize]
-                ^ TABLES[6][((lo >> 8) & 0xff) as usize]
-                ^ TABLES[5][((lo >> 16) & 0xff) as usize]
-                ^ TABLES[4][(lo >> 24) as usize]
-                ^ TABLES[3][(hi & 0xff) as usize]
-                ^ TABLES[2][((hi >> 8) & 0xff) as usize]
-                ^ TABLES[1][((hi >> 16) & 0xff) as usize]
-                ^ TABLES[0][(hi >> 24) as usize];
+            let w = |k: usize| u32::from_le_bytes([ch[k], ch[k + 1], ch[k + 2], ch[k + 3]]);
+            let (a, b, x, d) = (w(0) ^ c, w(4), w(8), w(12));
+            let t = |n: usize, v: u32, sh: u32| TABLES[n][((v >> sh) & 0xff) as usize];
+            c = t(15, a, 0)
+                ^ t(14, a, 8)
+                ^ t(13, a, 16)
+                ^ t(12, a, 24)
+                ^ t(11, b, 0)
+                ^ t(10, b, 8)
+                ^ t(9, b, 16)
+                ^ t(8, b, 24)
+                ^ t(7, x, 0)
+                ^ t(6, x, 8)
+                ^ t(5, x, 16)
+                ^ t(4, x, 24)
+                ^ t(3, d, 0)
+                ^ t(2, d, 8)
+                ^ t(1, d, 16)
+                ^ t(0, d, 24);
         }
         for &b in chunks.remainder() {
             c = TABLES[0][((c ^ b as u32) & 0xff) as usize] ^ (c >> 8);
@@ -136,5 +148,37 @@ mod tests {
         c.update(&data[..13]);
         c.update(&data[13..]);
         assert_eq!(c.finish(), crc32(&data));
+    }
+
+    /// Las 16 tablas frente al CRC bit a bit, en todas las longitudes y alineaciones de 0 a 70
+    /// bytes y troceando al azar.
+    #[test]
+    fn slicing_matches_bitwise() {
+        let bitwise = |d: &[u8]| {
+            let mut c = 0xffff_ffffu32;
+            for &b in d {
+                c ^= u32::from(b);
+                for _ in 0..8 {
+                    c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+                }
+            }
+            !c
+        };
+        let data: Vec<u8> = (0..4096u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        for start in 0..16 {
+            for len in 0..70 {
+                let d = &data[start..start + len];
+                assert_eq!(crc32(d), bitwise(d), "{start} {len}");
+            }
+        }
+        let mut c = Crc32::new();
+        let mut p = 0;
+        for (i, n) in [1usize, 15, 16, 17, 33, 100, 1000, 7].iter().cycle().enumerate().take(40) {
+            let end = (p + n + i).min(data.len());
+            c.update(&data[p..end]);
+            p = end;
+        }
+        c.update(&data[p..]);
+        assert_eq!(c.finish(), bitwise(&data));
     }
 }
