@@ -6,8 +6,8 @@
 //! exige un buffer compartido y un hilo que pueda bloquearse (no el principal de una pagina) y se
 //! despierta al interrumpir el runtime (un worker que se termina). `waitAsync` todavia no existe.
 
-use crate::builtins::*;
 use crate::bigint::Big;
+use crate::builtins::*;
 use rsm_shmem::{Rmw, WaitResult};
 use std::time::{Duration, Instant};
 
