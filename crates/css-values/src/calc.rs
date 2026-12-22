@@ -639,7 +639,7 @@ pub enum Range {
 }
 
 impl Range {
-    fn apply(self, v: f32, math: bool) -> Option<f32> {
+    pub(crate) fn apply(self, v: f32, math: bool) -> Option<f32> {
         match self {
             Range::NonNegative if v < 0.0 => math.then_some(0.0),
             _ => Some(v),

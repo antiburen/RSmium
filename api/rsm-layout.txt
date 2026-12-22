@@ -15,6 +15,7 @@ Layout:: fn client_rect(&self, node: NodeId) -> Rect
 Layout:: fn client_rects(&self, node: NodeId) -> Vec<Rect>
 Layout:: fn collapsed_borders(&self, i: &PaintItem) -> Vec<(Rect, &ComputedStyle, u8)>
 Layout:: fn column_rules(&self, i: &PaintItem) -> Vec<Rect>
+Layout:: fn emphasis_centers(&self, i: &PaintItem) -> Vec<f32>
 Layout:: fn glyph_run(&self, i: &PaintItem) -> Option<GlyphRun<'_>>
 Layout:: fn grid_tracks(&self, node: NodeId) -> Option<(&[f32], &[f32])>
 Layout:: fn hit_test(&self, x: f32, y: f32) -> Option<Hit>
@@ -29,12 +30,15 @@ Layout:: fn paint_source(&self, i: &PaintItem) -> Option<(NodeId, Part)>
 Layout:: fn paint_style(&self, i: &PaintItem) -> Option<&ComputedStyle>
 Layout:: fn position_at(&self, doc: &Document, x: f32, y: f32) -> Option<TextPosition>
 Layout:: fn range_rects(&self, node: NodeId, range: Range<usize>) -> Vec<Rect>
+Layout:: fn root_snaps(&self) -> bool
 Layout:: fn scroll_boxes(&self) -> Vec<NodeId>
 Layout:: fn scroll_metrics(&self, node: NodeId) -> ScrollMetrics
 Layout:: fn set_scroll(&mut self, node: NodeId, left: f32, top: f32) -> (f32, f32)
 Layout:: fn set_scrollbar_width(&mut self, width: f32)
 Layout:: fn set_viewport(&mut self, width: f32, height: f32)
 Layout:: fn set_viewport_scrollable(&mut self, scrollable: bool)
+Layout:: fn snap_scroll(&mut self, node: NodeId, from: Option<(f32, f32)>, to: (f32, f32)) -> (f32, f32)
+Layout:: fn snaps(&self, node: NodeId) -> bool
 Layout:: fn take_container_changes(&mut self) -> Vec<(NodeId, (f32, f32))>
 Layout:: fn update(&mut self, doc: &Document, styles: &StyleEngine, change: StyleChange) -> LayoutStats
 Layout:: fn viewport_overflow(&self) -> (rsm_css::values::Overflow, rsm_css::values::Overflow)

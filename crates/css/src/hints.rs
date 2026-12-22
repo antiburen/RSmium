@@ -89,6 +89,56 @@ fn url(v: &str) -> String {
     s
 }
 
+/// Atributos de presentacion de SVG que son propiedades CSS con el mismo valor. `d` no: puede
+/// ser enorme y cambiar a cada fotograma, y quien lo dibuja ya lee el atributo.
+const SVG_PRESENTATION: [&str; 17] = [
+    "clip-rule",
+    "dominant-baseline",
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "paint-order",
+    "stop-color",
+    "stop-opacity",
+    "stroke",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-opacity",
+    "stroke-width",
+    "text-anchor",
+];
+
+/// Los de geometria, que solo lo son en los elementos que la tienen.
+fn svg_geometry(element: &str) -> &'static [&'static str] {
+    match element {
+        "rect" => &["x", "y", "rx", "ry"],
+        "circle" => &["cx", "cy", "r"],
+        "ellipse" => &["cx", "cy", "rx", "ry"],
+        "image" | "foreignObject" | "svg" => &["x", "y"],
+        _ => &[],
+    }
+}
+
+fn svg_hints(e: &Element, css: &mut String) {
+    let name = e.name.as_str();
+    // En los de animacion, `fill` y los demas quieren decir otra cosa.
+    if name.starts_with("animate") || &*name == "set" {
+        return;
+    }
+    let geometry = svg_geometry(&name);
+    for a in &e.attributes {
+        let n = a.name.as_str();
+        let v = a.value.trim();
+        // Un `;` o una llave abririan otra declaracion.
+        if (SVG_PRESENTATION.contains(&&*n) || geometry.contains(&&*n)) && !v.is_empty() && !v.contains([';', '{', '}', '!']) {
+            let _ = write!(css, "{}:{v};", &*n);
+        }
+    }
+}
+
 /// Declaraciones equivalentes a los atributos de presentacion del elemento, o cadena vacia.
 pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element) -> String {
     let mut css = String::new();
@@ -100,6 +150,11 @@ pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element) ->
                 let _ = write!(css, "{prop}:{v};");
             }
         }
+        svg_hints(e, &mut css);
+        return css;
+    }
+    if e.namespace == Namespace::Svg {
+        svg_hints(e, &mut css);
         return css;
     }
     if e.namespace != Namespace::Html {

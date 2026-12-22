@@ -101,7 +101,7 @@ const ALIASES: [(&str, &str); 17] = [
 ];
 
 /// Propiedades que tambien se aceptan con prefijo `-webkit-` (o `-moz-` las marcadas).
-const PREFIXED: [&str; 52] = [
+const PREFIXED: [&str; 56] = [
     "align-content",
     "align-items",
     "align-self",
@@ -114,6 +114,10 @@ const PREFIXED: [&str; 52] = [
     "animation-name",
     "animation-play-state",
     "animation-timing-function",
+    "text-emphasis",
+    "text-emphasis-color",
+    "text-emphasis-position",
+    "text-emphasis-style",
     "appearance",
     "backdrop-filter",
     "backface-visibility",

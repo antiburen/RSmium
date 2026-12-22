@@ -528,6 +528,7 @@ impl Layout {
         for (n, s) in all {
             self.set_scroll(n, s.0, s.1);
         }
+        self.resnap();
     }
 
     // --- Punteria ---

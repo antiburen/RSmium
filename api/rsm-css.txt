@@ -86,7 +86,6 @@ impl Keyframe
 impl StyleEngine
 impl StyleRule
 impl StyleSheet
-mod svg
 stylesheet: CssError::Hierarchy
 stylesheet: CssError::IndexSize
 stylesheet: CssError::State
@@ -149,11 +148,6 @@ stylist: Origin::UserAgent
 stylist: enum Origin
 supports: fn supports_condition(text: &str) -> bool
 supports: fn supports_declaration(name: &str, value: &str) -> bool
-svg: const PREFIX: &str
-svg: const PROPS: &[&str]
-svg: fn preprocess(css: &str) -> Cow<'_, str>
-svg: fn public_name(name: &str) -> &str
-svg: fn storage_name(name: &str) -> Cow<'_, str>
 use calc::{CalcNode, LengthPercentage, MathFn}
 use color::{AbsColor, Color, ColorMix, ColorSpace, HueMethod}
 use context::{FontMetrics, FontMetricsProvider}

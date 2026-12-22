@@ -146,6 +146,12 @@ impl Doc {
         }
         self.report(host);
         let doc = self.dom.doc();
+        if let Some((at, n, from)) = self.input.snap_after
+            && at <= now
+        {
+            self.input.snap_after = None;
+            self.view.settle_snap(doc, n, Some(from), now);
+        }
         let moved = !self.view.advance_glides(doc, now).is_empty();
         if std::mem::take(&mut self.moved) || moved {
             self.rehover(host);
@@ -188,6 +194,7 @@ impl Doc {
             wake(Some(self.started + PAINT_BLOCK));
         }
         wake(media);
+        wake(self.input.snap_after.map(|s| s.0));
         wake(self.view.shared.images.borrow().next_due(now));
         wake(self.view.fonts.next_due(now));
         wake(self.script_wakeup(now));

@@ -434,6 +434,26 @@ impl Bridge {
     }
 }
 
+impl Bridge {
+    /// `scrollTo` (a una posicion) y `scrollBy` (con direccion), con su `scroll-snap`.
+    fn scroll(&mut self, doc: &Document, node: Option<NodeId>, to: (f64, f64), behavior: w::ScrollBehavior, relative: bool) {
+        let Some(n) = node.or(doc.document_element()) else { return };
+        self.q.borrow_mut().scrolled = true;
+        self.view((), |v, now| {
+            v.flush_for_script(doc, now);
+            let finite = |v: f64| if v.is_finite() { v as f32 } else { 0.0 };
+            let from = relative.then(|| v.layout.scroll_metrics(n)).map(|m| (m.left, m.top));
+            let (x, y) = v.layout.snap_scroll(n, from, (finite(to.0), finite(to.1)));
+            if behavior == w::ScrollBehavior::Smooth {
+                v.glide_to(doc, n, x, y, now, Duration::from_millis(300));
+            } else {
+                v.stop_glide(n);
+                v.scroll_to(doc, n, x, y);
+            }
+        });
+    }
+}
+
 impl w::Host for Bridge {
     fn now(&mut self) -> f64 {
         self.clock.ms()
@@ -602,18 +622,10 @@ impl w::Host for Bridge {
         })
     }
     fn scroll_to(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: w::ScrollBehavior) {
-        let Some(n) = node.or(doc.document_element()) else { return };
-        self.q.borrow_mut().scrolled = true;
-        self.view((), |v, now| {
-            v.flush_for_script(doc, now);
-            let (x, y) = (if x.is_finite() { x as f32 } else { 0.0 }, if y.is_finite() { y as f32 } else { 0.0 });
-            if behavior == w::ScrollBehavior::Smooth {
-                v.glide_to(doc, n, x, y, now, Duration::from_millis(300));
-            } else {
-                v.stop_glide(n);
-                v.scroll_to(doc, n, x, y);
-            }
-        });
+        self.scroll(doc, node, (x, y), behavior, false);
+    }
+    fn scroll_relative(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: w::ScrollBehavior) {
+        self.scroll(doc, node, (x, y), behavior, true);
     }
     fn scroll_into_view(&mut self, _doc: &Document, node: NodeId, block: &str, _inline: &str, _behavior: w::ScrollBehavior) {
         let mut q = self.q.borrow_mut();

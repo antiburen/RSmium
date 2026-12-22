@@ -705,6 +705,17 @@ impl Engine<'_> {
                         let (a, d) = font.strut();
                         v.grow(group, shift - a, shift + d);
                     }
+                    // Las marcas de enfasis piden sitio encima o debajo de las letras (medido en
+                    // Chrome 159: medio `em` debajo y cuatro decimas encima).
+                    let own = &self.t.b(it.bx).style;
+                    if own.rare.text_emphasis_style.mark().is_some() {
+                        let size = own.font.font_size.0;
+                        if own.rare.text_emphasis_position.under {
+                            v.grow(group, shift, shift + font.descent + (size * 0.5).round());
+                        } else {
+                            v.grow(group, shift - font.ascent - (size * 0.4).round(), shift);
+                        }
+                    }
                     let run = k.c.runs.get(l.seg.run as usize).filter(|_| l.seg.ty == ItemType::Text);
                     let up_part = self.t.b(self.t.b(it.bx).parent).part;
                     if font.normal_line_height()

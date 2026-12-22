@@ -670,6 +670,11 @@ pub trait Host {
     fn scroll_to(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: ScrollBehavior) {
         let _ = (doc, node, x, y, behavior);
     }
+    /// `scrollBy`: como [`Host::scroll_to`], pero con direccion (`scroll-snap` pasa a la
+    /// siguiente posicion en ese sentido).
+    fn scroll_relative(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: ScrollBehavior) {
+        self.scroll_to(doc, node, x, y, behavior);
+    }
     /// `scrollIntoView`: `block` e `inline` son `start`, `center`, `end` o `nearest`.
     fn scroll_into_view(&mut self, doc: &Document, node: NodeId, block: &str, inline: &str, behavior: ScrollBehavior) {
         let _ = (doc, node, block, inline, behavior);

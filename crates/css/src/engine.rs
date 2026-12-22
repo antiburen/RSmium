@@ -664,6 +664,7 @@ fn same_heritable(a: &ComputedStyle, b: &ComputedStyle) -> bool {
     eq(&a.font, &b.font)
         && eq(&a.text, &b.text)
         && eq(&a.inherited, &b.inherited)
+        && eq(&a.rare, &b.rare)
         && eq(&a.custom, &b.custom)
         && a.explicit_font_size == b.explicit_font_size
         && a.layout.display.is_flex_or_grid() == b.layout.display.is_flex_or_grid()
@@ -681,6 +682,7 @@ fn inherit_change(a: &ComputedStyle, b: &ComputedStyle) -> Option<InheritChange>
     }
     let rest = eq(&a.font, &b.font)
         && eq(&a.text, &b.text)
+        && eq(&a.rare, &b.rare)
         && a.explicit_font_size == b.explicit_font_size
         && a.layout.display.is_flex_or_grid() == b.layout.display.is_flex_or_grid();
     if !rest {

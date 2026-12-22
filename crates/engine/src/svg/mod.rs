@@ -1,8 +1,8 @@
 //! SVG basico: formas, trazados, grupos, `use`, gradientes, recortes y texto simple, traducido
 //! a ordenes de dibujo. Sirve para `<svg>` en el documento y para SVG cargado como imagen.
 //!
-//! `rsm-css` no conoce las propiedades de SVG. Para que las hojas puedan fijarlas,
-//! [`preprocess`] las renombra a propiedades personalizadas, que pasan por la misma cascada.
+//! Las propiedades de SVG (`fill`, `stroke`, `cx`...) son propiedades CSS de `rsm-css`; los
+//! atributos de presentacion entran en la cascada con especificidad cero.
 //!
 //! No soportado: filtros, mascaras, patrones, marcadores, `<image>`, `<foreignObject>`,
 //! `textPath` y animaciones.
@@ -14,16 +14,16 @@ mod props;
 pub(crate) mod sprites;
 
 pub(crate) use geometry::geometry;
+pub(crate) use props::parse_color;
 use props::parse_color_in;
-pub(crate) use props::{own_custom, parse_color, preprocess};
 
 use crate::limits::{MAX_SVG_BYTES, MAX_SVG_ITEMS};
 use crate::util;
 use crate::view::Shared;
 use path::{Numbers, parse_path, parse_transform, transformed};
-use props::{PROPS, inline_value, length, opacity, reference_id};
-use rsm_css::values::{Display, PointerEvents, TransformBox, Visibility};
-use rsm_css::{ComputedStyle, Device, ElementState, NoState, Origin, ParseOptions, StyleEngine, StyleSheet};
+use props::{inline_value, length, opacity, reference_id};
+use rsm_css::values::{Display, DominantBaseline, PathData, PointerEvents, TransformBox, Visibility};
+use rsm_css::{ComputedStyle, Device, ElementState, LonghandId, NoState, Origin, ParseOptions, PropertyId, PropertyValue, StyleEngine, StyleSheet};
 use rsm_dom::{Document, Namespace, NodeId};
 use rsm_gfx::list::{GradientKind, Spread};
 use rsm_gfx::{BlendMode, Builder, Color, DisplayList, FillRule, Gradient, LineCap, LineJoin, Paint, Path, Point, Radii, Rect, Stroke, Transform};
@@ -157,6 +157,11 @@ struct State {
     dark: bool,
     /// `pointer-events`, para la punteria.
     pointer: PointerEvents,
+    /// Relleno y trazo del `<use>` en curso, para `context-fill` y `context-stroke`.
+    context: Option<Rc<(Ink, Ink)>>,
+    /// `paint-order` pone el trazo debajo del relleno.
+    stroke_first: bool,
+    baseline: DominantBaseline,
 }
 
 impl State {
@@ -183,6 +188,9 @@ impl State {
             anchor: 0,
             dark: false,
             pointer: PointerEvents::Auto,
+            context: None,
+            stroke_first: false,
+            baseline: DominantBaseline::Auto,
         }
     }
 }
@@ -217,7 +225,8 @@ pub(crate) fn render(
     let ids = if refers { Ids::Doc(doc) } else { Ids::None };
     let color = styles.and_then(|s| s.style(node)).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
     let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids, view: (w, h), shared };
-    let st = r.state(node, &State::new(color));
+    // El `<svg>` exterior hereda tambien de lo que lo rodea en la pagina.
+    let st = r.state_from(node, &State::new(color), true);
     r.viewport(node, &st, w, h, 0);
     r.out.finish()
 }
@@ -248,7 +257,7 @@ fn stylesheet(doc: &Document, root: NodeId) -> Option<(StyleEngine, Hidden)> {
     (!css.is_empty()).then(|| {
         let mut e = StyleEngine::new(Device { scripting: false, ..Device::default() });
         for c in &css {
-            e.add_sheet(Rc::new(StyleSheet::parse(&preprocess(c), ParseOptions::default())), Origin::Author);
+            e.add_sheet(Rc::new(StyleSheet::parse(c, ParseOptions::default())), Origin::Author);
         }
         e.restyle(doc, &NoState);
         let mut hidden = Hidden::new();
@@ -352,33 +361,51 @@ impl Ids<'_> {
 }
 
 impl<'a> Renderer<'a> {
-    /// Valor propio de una propiedad: atributo `style`, hojas y atributo de presentacion.
+    fn computed(&self, n: NodeId) -> Option<Rc<ComputedStyle>> {
+        self.styles?.style(n).or_else(|| self.hidden?.get(&n).cloned())
+    }
+
+    /// Valor propio de una propiedad: el que la cascada le dio al elemento (hojas, atributo
+    /// `style` y atributos de presentacion) o, si no, el atributo.
     fn prop(&self, n: NodeId, name: &str) -> Option<String> {
+        self.prop_in(n, name, false)
+    }
+
+    /// Como [`Self::prop`]; con `inherited`, las de SVG valen aunque sean heredadas.
+    fn prop_in(&self, n: NodeId, name: &str, inherited: bool) -> Option<String> {
         let e = self.doc.element(n)?;
+        if let Some(PropertyId::Longhand(id)) = PropertyId::parse(name)
+            && ComputedStyle::svg_bit(id) != 0
+            && let Some(st) = self.computed(n)
+            && (st.declares(id) || inherited && id.is_inherited())
+        {
+            return Some(st.get(id).to_css());
+        }
         if let Some(s) = e.attr("style")
             && s.contains(name)
             && let Some(v) = inline_value(s, name)
         {
             return Some(v);
         }
-        if let Some(s) = self.styles
-            && PROPS.contains(&name)
-            && let Some(st) = s.style(n).or_else(|| self.hidden?.get(&n).cloned())
-        {
-            let parent = self.doc.get(n).and_then(|x| x.parent()).and_then(|p| s.style(p).or_else(|| self.hidden?.get(&p).cloned()));
-            if let Some(v) = own_custom(&st, parent.as_deref(), name) {
-                return Some(v.to_string());
-            }
-        }
         e.attr(name).map(str::to_string)
     }
 
     fn state(&self, n: NodeId, up: &State) -> State {
+        self.state_from(n, up, false)
+    }
+
+    fn state_from(&self, n: NodeId, up: &State, inherited: bool) -> State {
         let mut s = up.clone();
         let computed = self.styles.and_then(|e| e.style(n));
-        let get = |name: &str| self.prop(n, name).filter(|v| v.trim() != "inherit");
+        let get = |name: &str| self.prop_in(n, name, inherited).filter(|v| v.trim() != "inherit");
         if let Some(st) = &computed {
-            s.color = util::color(st.resolve_color(&st.text.color));
+            // Dentro de un `<use>`, un `color` que solo se hereda del padre del original no vale:
+            // se hereda del `<use>`.
+            let copied =
+                s.context.is_some() && self.doc.get(n).and_then(|x| x.parent()).and_then(|p| self.computed(p)).is_some_and(|p| p.text.color == st.text.color);
+            if !copied {
+                s.color = util::color(st.resolve_color(&st.text.color));
+            }
             s.dark = st.inherited.color_scheme.use_dark(self.styles.is_some_and(|e| e.device().prefers_dark));
             s.visible = st.inherited.visibility == Visibility::Visible;
             s.pointer = st.inherited.pointer_events;
@@ -391,7 +418,12 @@ impl<'a> Renderer<'a> {
         if let Some(c) = get("color").and_then(|v| parse_color_in(&v, up.color, s.dark)) {
             s.color = c;
         }
-        let ink = |v: String| parse_ink(&v, s.color, s.dark);
+        let context = s.context.clone();
+        let ink = |v: String| match v.trim() {
+            "context-fill" => context.as_ref().map(|c| c.0.clone()),
+            "context-stroke" => context.as_ref().map(|c| c.1.clone()),
+            _ => parse_ink(&v, s.color, s.dark),
+        };
         if let Some(v) = get("fill").and_then(ink) {
             s.fill = v;
         }
@@ -461,6 +493,13 @@ impl<'a> Renderer<'a> {
         }
         if let Some(v) = get("font-family") {
             s.families = v.split(',').take(16).map(FamilyName::parse).collect();
+        }
+        if let Some(v) = get("paint-order") {
+            let mut words = v.split_ascii_whitespace().filter(|w| *w != "markers");
+            s.stroke_first = words.next() == Some("stroke");
+        }
+        if let Some(v) = get("dominant-baseline") {
+            s.baseline = DominantBaseline::from_keyword(v.trim()).unwrap_or(DominantBaseline::Auto);
         }
         if let Some(v) = get("text-anchor") {
             s.anchor = match v.trim() {
@@ -612,6 +651,7 @@ impl<'a> Renderer<'a> {
         let size = (dim(self, "width", self.view.0), dim(self, "height", self.view.1));
         let (x, y) = (self.len(n, "x", self.view.0, st.font_size), self.len(n, "y", self.view.1, st.font_size));
         self.out.push_transform(Transform::translate(x, y));
+        let st = &State { context: Some(Rc::new((st.fill.clone(), st.stroke.clone()))), ..st.clone() };
         if let Some(target) = self.href(n) {
             self.instance(target, st, size, depth);
         } else if let Some((sprite, id)) = self.external(n) {
@@ -661,7 +701,18 @@ impl<'a> Renderer<'a> {
         let l = |a: &str, base: f32| self.len(n, a, base, st.font_size);
         let mut p = Path::new();
         match &*e.name.as_str() {
-            "path" => p = parse_path(e.attr("d")?),
+            "path" => {
+                let declared = self.computed(n).filter(|s| s.declares(LonghandId::svg_d));
+                p = match declared.as_ref().map(|s| s.get(LonghandId::svg_d)) {
+                    Some(PropertyValue::svg_d(data @ PathData::Path(_))) => {
+                        let mut text = String::new();
+                        data.write_data(&mut text);
+                        parse_path(&text)
+                    }
+                    Some(_) => return None,
+                    None => parse_path(e.attr("d")?),
+                };
+            }
             "rect" => {
                 let r = Rect::new(l("x", vw), l("y", vh), l("width", vw), l("height", vh));
                 if !(r.w > 0.0 && r.h > 0.0) {
@@ -711,12 +762,22 @@ impl<'a> Renderer<'a> {
         let bounds = p.bounds();
         let rule = if st.even_odd { FillRule::EvenOdd } else { FillRule::NonZero };
         let stroke = (st.width > 0.0).then(|| self.ink(&st.stroke, st.stroke_opacity, bounds)).flatten();
-        if let Some(f) = self.ink(&st.fill, st.fill_opacity, bounds) {
-            self.out.fill_path(p.clone(), rule, f);
-        }
-        if let Some(c) = stroke {
-            let s = Stroke { width: st.width, cap: st.cap, join: st.join, miter_limit: st.miter, dashes: st.dashes.to_vec(), dash_offset: st.dash_offset };
-            self.out.stroke_path(p, s, c);
+        let fill = self.ink(&st.fill, st.fill_opacity, bounds);
+        let style = Stroke { width: st.width, cap: st.cap, join: st.join, miter_limit: st.miter, dashes: st.dashes.to_vec(), dash_offset: st.dash_offset };
+        if st.stroke_first {
+            if let Some(c) = stroke {
+                self.out.stroke_path(p.clone(), style, c);
+            }
+            if let Some(f) = fill {
+                self.out.fill_path(p, rule, f);
+            }
+        } else {
+            if let Some(f) = fill {
+                self.out.fill_path(p.clone(), rule, f);
+            }
+            if let Some(c) = stroke {
+                self.out.stroke_path(p, style, c);
+            }
         }
     }
 
@@ -857,7 +918,7 @@ impl<'a> Renderer<'a> {
                     None => continue,
                 };
                 if s.visible {
-                    self.out.shaped_run(r, Point::new(c.x - shift + at, c.y), color);
+                    self.out.shaped_run(r, Point::new(c.x - shift + at, c.y + baseline_offset(s.baseline, &r.metrics)), color);
                 }
             }
         }
@@ -944,5 +1005,19 @@ impl Chunk {
     /// Caja aproximada del tramo con el estilo `s`.
     fn rect(&self, s: &State) -> Rect {
         Rect::new(self.x - self.shift(), self.y - s.font_size, self.width, s.font_size * 1.2)
+    }
+}
+
+/// Cuanto baja la linea base alfabetica para que la que pide `dominant-baseline` quede en `y`.
+fn baseline_offset(baseline: DominantBaseline, m: &rsm_text::VMetrics) -> f32 {
+    use DominantBaseline as B;
+    match baseline {
+        B::Auto | B::Alphabetic | B::UseScript | B::NoChange | B::ResetSize => 0.0,
+        B::Middle => m.x_height / 2.0,
+        B::Central => (m.ascent - m.descent) / 2.0,
+        B::Mathematical => m.ascent / 2.0,
+        B::Hanging => m.ascent * 0.8,
+        B::TextBeforeEdge => m.ascent,
+        B::TextAfterEdge | B::Ideographic => -m.descent,
     }
 }
