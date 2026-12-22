@@ -9,7 +9,7 @@
 //! proceso de medios decide cuando toca mostrarlo y el navegador lo pide al presentar.
 
 use rsm_media::{hevc, vp9};
-use rsm_protocol::gpu::{FromGpu, ToGpu, VIDEO_CODEC_H264, VIDEO_CODEC_HEVC, VIDEO_CODEC_VP9};
+use rsm_protocol::gpu::{FromGpu, MAX_VIDEO_IN_FLIGHT, ToGpu, VIDEO_AHEAD, VIDEO_CODEC_H264, VIDEO_CODEC_HEVC, VIDEO_CODEC_VP9};
 use rsm_sys::gpu::{Device, HwCodec, HwDecoder, VideoTexture, hw_buffer, yuv_matrix};
 use rsm_sys::media::{ColorMatrix, Packet, VideoDecoder, VideoFrame};
 use std::collections::{HashMap, VecDeque};
@@ -17,9 +17,11 @@ use std::io;
 
 /// Flujos de video a la vez.
 const MAX_STREAMS: usize = 32;
-/// Fotogramas guardados por flujo: los que el reproductor tiene por delante del reloj y el que
-/// se ve. Si no los suelta, se descartan los mas antiguos que no se ven.
-const MAX_FRAMES: usize = 12;
+/// Fotogramas guardados por flujo: todos los que el reproductor aun puede mostrar (los de las
+/// muestras que tiene en camino, los que ha recogido y el que se ve). Con menos, al decodificar en
+/// rafaga (tras un salto) se tiraba el que iba a mostrar: video en negro o congelado. Si no los
+/// suelta, se descartan los mas antiguos que no se ven.
+const MAX_FRAMES: usize = MAX_VIDEO_IN_FLIGHT + VIDEO_AHEAD + 1;
 /// Texturas libres que se guardan para reutilizar, por flujo.
 const MAX_FREE: usize = 4;
 /// Memoria de video de los flujos: superficies de los decodificadores (los propios y, estimadas,
@@ -772,6 +774,40 @@ mod tests {
         }
         assert!(v.handle(&dev, ToGpu::VideoDrain { stream: 2, generation: stale }).is_empty());
         assert_eq!(v.streams[&2].budget, MAX_OWNER_BYTES - G - G / 4, "tras un vaciado");
+    }
+
+    /// Tras un salto el reproductor manda de golpe todas las muestras que puede tener en camino y
+    /// el proceso de GPU decodifica mucho antes de que le digan cual mostrar: el primero que aun
+    /// puede mostrar (con todo lo demas en camino, recogido o por recoger) sigue ahi. Antes se
+    /// tiraba y, sin ninguno mostrado, el video quedaba en negro.
+    #[test]
+    fn frames_the_player_may_still_show_are_kept() {
+        let Ok(dev) = Device::create(rsm_sys::gpu::Driver::Warp, false) else {
+            println!("OMITIDA: sin WARP");
+            return;
+        };
+        let own = Own::new(Parser::Vp9(vp9::Decoder::new()), 0);
+        let mut s = Stream {
+            dec: Decoder::Own(Box::new(own)),
+            owner: 1,
+            budget: MAX_OWNER_BYTES,
+            mf_bytes: 0,
+            generation: 0,
+            next: 1,
+            frames: VecDeque::new(),
+            free: Vec::new(),
+            shown: None,
+        };
+        let mut out = Vec::new();
+        let live = MAX_VIDEO_IN_FLIGHT + VIDEO_AHEAD + 1;
+        for i in 0..live {
+            let tex = s.texture(&dev, (64, 64), false).expect("textura");
+            s.push_frame(1, tex, (64, 64), (0, 0, 64, 64), 1, false, i as i64, 1, &mut out);
+        }
+        let mut v = Videos::default();
+        v.streams.insert(1, s);
+        assert_eq!(v.streams[&1].frames.front().map(|f| f.id), Some(1));
+        assert!(v.frame(1, 1).is_some(), "el primero que se va a mostrar");
     }
 
     /// Tras una rafaga, un decodificador nuevo cada `RECONFIG_EVERY` paquetes.

@@ -131,6 +131,8 @@ gpu: const MAX_GPU_TEXT: usize
 gpu: const MAX_GPU_VIDEOS: usize
 gpu: const MAX_SURFACE_SIDE: u32
 gpu: const MAX_VIDEO_CONFIG: usize
+gpu: const MAX_VIDEO_IN_FLIGHT: usize
+gpu: const VIDEO_AHEAD: usize
 gpu: const VIDEO_CODEC_H264: u8
 gpu: const VIDEO_CODEC_HEVC: u8
 gpu: const VIDEO_CODEC_MAX: u8
