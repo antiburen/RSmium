@@ -810,6 +810,50 @@ impl Store {
                         r[ix(v as u32)] = x as u64;
                         pc = if x == 0 { t as usize } else { pc + 1 };
                     }
+                    Ins::F32MulAdd { d, a, b, c } => {
+                        let (x, y, z) = (<f32 as Get>::get(r[ix(a as u32)]), <f32 as Get>::get(r[ix(b as u32)]), <f32 as Get>::get(r[ix(c as u32)]));
+                        r[ix(d as u32)] = Put::put(x * y + z);
+                    }
+                    Ins::F32MulSub { d, a, b, c } => {
+                        let (x, y, z) = (<f32 as Get>::get(r[ix(a as u32)]), <f32 as Get>::get(r[ix(b as u32)]), <f32 as Get>::get(r[ix(c as u32)]));
+                        r[ix(d as u32)] = Put::put(x * y - z);
+                    }
+                    Ins::F32SubMul { d, a, b, c } => {
+                        let (x, y, z) = (<f32 as Get>::get(r[ix(a as u32)]), <f32 as Get>::get(r[ix(b as u32)]), <f32 as Get>::get(r[ix(c as u32)]));
+                        r[ix(d as u32)] = Put::put(z - x * y);
+                    }
+                    Ins::F32Mul2Add { d, a, b, c, e } => {
+                        let (x, y) = (<f32 as Get>::get(r[ix(a as u32)]), <f32 as Get>::get(r[ix(b as u32)]));
+                        let (z, w) = (<f32 as Get>::get(r[ix(c as u32)]), <f32 as Get>::get(r[ix(e as u32)]));
+                        r[ix(d as u32)] = Put::put(x * y + z * w);
+                    }
+                    Ins::F32Mul2Sub { d, a, b, c, e } => {
+                        let (x, y) = (<f32 as Get>::get(r[ix(a as u32)]), <f32 as Get>::get(r[ix(b as u32)]));
+                        let (z, w) = (<f32 as Get>::get(r[ix(c as u32)]), <f32 as Get>::get(r[ix(e as u32)]));
+                        r[ix(d as u32)] = Put::put(x * y - z * w);
+                    }
+                    Ins::F64MulAdd { d, a, b, c } => {
+                        let (x, y, z) = (<f64 as Get>::get(r[ix(a as u32)]), <f64 as Get>::get(r[ix(b as u32)]), <f64 as Get>::get(r[ix(c as u32)]));
+                        r[ix(d as u32)] = Put::put(x * y + z);
+                    }
+                    Ins::F64MulSub { d, a, b, c } => {
+                        let (x, y, z) = (<f64 as Get>::get(r[ix(a as u32)]), <f64 as Get>::get(r[ix(b as u32)]), <f64 as Get>::get(r[ix(c as u32)]));
+                        r[ix(d as u32)] = Put::put(x * y - z);
+                    }
+                    Ins::F64SubMul { d, a, b, c } => {
+                        let (x, y, z) = (<f64 as Get>::get(r[ix(a as u32)]), <f64 as Get>::get(r[ix(b as u32)]), <f64 as Get>::get(r[ix(c as u32)]));
+                        r[ix(d as u32)] = Put::put(z - x * y);
+                    }
+                    Ins::F64Mul2Add { d, a, b, c, e } => {
+                        let (x, y) = (<f64 as Get>::get(r[ix(a as u32)]), <f64 as Get>::get(r[ix(b as u32)]));
+                        let (z, w) = (<f64 as Get>::get(r[ix(c as u32)]), <f64 as Get>::get(r[ix(e as u32)]));
+                        r[ix(d as u32)] = Put::put(x * y + z * w);
+                    }
+                    Ins::F64Mul2Sub { d, a, b, c, e } => {
+                        let (x, y) = (<f64 as Get>::get(r[ix(a as u32)]), <f64 as Get>::get(r[ix(b as u32)]));
+                        let (z, w) = (<f64 as Get>::get(r[ix(c as u32)]), <f64 as Get>::get(r[ix(e as u32)]));
+                        r[ix(d as u32)] = Put::put(x * y - z * w);
+                    }
                     Ins::I32Add3 { d, a, b, c } => {
                         r[ix(d as u32)] = (r[ix(a as u32)] as u32).wrapping_add(r[ix(b as u32)] as u32).wrapping_add(r[ix(c as u32)] as u32) as u64;
                     }
@@ -945,6 +989,14 @@ impl Store {
                     Ins::StoreI16 { a, off, imm } => store_imm::<2>(heap, r[ix(a)], off, imm)?,
                     Ins::StoreI32 { a, off, imm } => store_imm::<4>(heap, r[ix(a)], off, imm)?,
                     Ins::StoreI64 { a, off, imm } => store_imm::<8>(heap, r[ix(a)], off, imm)?,
+                    Ins::MemCopy4 { a, b, oa, ob } => {
+                        let x = load!(r, heap, crate::ins::M { v: 0, a: a as u32, off: oa }, 4);
+                        store!(r, heap, crate::ins::M { v: 0, a: b as u32, off: ob }, x);
+                    }
+                    Ins::MemCopy8 { a, b, oa, ob } => {
+                        let x = load!(r, heap, crate::ins::M { v: 0, a: a as u32, off: oa }, 8);
+                        store!(r, heap, crate::ins::M { v: 0, a: b as u32, off: ob }, x);
+                    }
                     Ins::SelectR { d, a, b, c } => {
                         r[ix(d as u32)] = if r[ix(c as u32)] as u32 != 0 { r[ix(a as u32)] } else { r[ix(b as u32)] };
                     }

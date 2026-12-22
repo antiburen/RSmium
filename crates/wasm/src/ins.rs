@@ -108,6 +108,22 @@ pub(crate) enum Ins {
         off: u32,
         imm: u32,
     },
+    /// Copia 4 bytes de `a + oa` a `b + ob` (una carga de 32 bits cuyo valor solo lee el
+    /// almacenamiento siguiente: `memcpy` por palabras, copias de campos). Atrapa como la carga y,
+    /// si no, como el almacenamiento.
+    MemCopy4 {
+        a: u16,
+        b: u16,
+        oa: u32,
+        ob: u32,
+    },
+    /// Lo mismo con 8 bytes.
+    MemCopy8 {
+        a: u16,
+        b: u16,
+        oa: u32,
+        ob: u32,
+    },
     /// `d = c != 0 ? a : b` con tres operandos (sin copiar `a` antes; el destino se puede redirigir).
     SelectR {
         d: u16,
@@ -231,6 +247,77 @@ pub(crate) enum Ins {
         a: u16,
         b: u16,
         c: u16,
+    },
+    /// `d = a * b + c` en `f32`. Cada operacion redondea por separado, como sin fundir (no es
+    /// `fma`): solo se ahorra el despacho del producto.
+    F32MulAdd {
+        d: u16,
+        a: u16,
+        b: u16,
+        c: u16,
+    },
+    /// `d = a * b - c` en `f32`.
+    F32MulSub {
+        d: u16,
+        a: u16,
+        b: u16,
+        c: u16,
+    },
+    /// `d = c - a * b` en `f32`.
+    F32SubMul {
+        d: u16,
+        a: u16,
+        b: u16,
+        c: u16,
+    },
+    /// `d = a * b + c * e` en `f32` (productos escalares).
+    F32Mul2Add {
+        d: u16,
+        a: u16,
+        b: u16,
+        c: u16,
+        e: u16,
+    },
+    /// `d = a * b - c * e` en `f32` (productos vectoriales, determinantes).
+    F32Mul2Sub {
+        d: u16,
+        a: u16,
+        b: u16,
+        c: u16,
+        e: u16,
+    },
+    /// Las mismas seis en `f64`.
+    F64MulAdd {
+        d: u16,
+        a: u16,
+        b: u16,
+        c: u16,
+    },
+    F64MulSub {
+        d: u16,
+        a: u16,
+        b: u16,
+        c: u16,
+    },
+    F64SubMul {
+        d: u16,
+        a: u16,
+        b: u16,
+        c: u16,
+    },
+    F64Mul2Add {
+        d: u16,
+        a: u16,
+        b: u16,
+        c: u16,
+        e: u16,
+    },
+    F64Mul2Sub {
+        d: u16,
+        a: u16,
+        b: u16,
+        c: u16,
+        e: u16,
     },
     /// `c = a` y `d = a + imm` (copia y post-incremento).
     I32CopyAddI {
@@ -779,6 +866,16 @@ impl Ins {
         | Ins::I32Load16SIdx { v, .. }
         | Ins::I32Load16UIdx { v, .. }
         | Ins::I32Add3 { d: v, .. }
+        | Ins::F32MulAdd { d: v, .. }
+        | Ins::F32MulSub { d: v, .. }
+        | Ins::F32SubMul { d: v, .. }
+        | Ins::F32Mul2Add { d: v, .. }
+        | Ins::F32Mul2Sub { d: v, .. }
+        | Ins::F64MulAdd { d: v, .. }
+        | Ins::F64MulSub { d: v, .. }
+        | Ins::F64SubMul { d: v, .. }
+        | Ins::F64Mul2Add { d: v, .. }
+        | Ins::F64Mul2Sub { d: v, .. }
         | Ins::I32AbsSign { d: v, .. }
         | Ins::I32CopyAddI { d: v, .. }
         | Ins::V { d: v, .. } = self

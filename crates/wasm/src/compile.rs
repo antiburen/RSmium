@@ -693,6 +693,72 @@ impl<'a> Tr<'a> {
         }
     }
 
+    /// Funde `a + b` o `a - b` (`f32` o `f64`) con el producto que calcula uno de los dos operandos, o
+    /// los dos. Cada operacion sigue redondeando por separado (no es `fma`), asi que el valor es el
+    /// mismo; solo se ahorran despachos. La carga util de un NaN puede cambiar (la suma se compila en
+    /// cualquier orden de operandos, aqui y sin fundir), como permite la especificacion: solo pide un
+    /// NaN aritmetico, y canonico si lo eran las entradas. Si funde, quita los productos ya emitidos.
+    fn fuse_mul_add(&mut self, code: u16, a: Entry, b: Entry) -> Option<Ins> {
+        let wide = code >= 0xa0;
+        let sub = code == 0x93 || code == 0xa1;
+        let mul = |i: Ins| match (i, wide) {
+            (Ins::F32Mul(x), false) | (Ins::F64Mul(x), true) => Some(x),
+            _ => None,
+        };
+        let d = a.slot as u16;
+        let n16 = |x: u32| x as u16;
+        if let Some(y) = self.last_producer(&b).and_then(mul) {
+            // Los dos operandos son productos: el de `a`, justo antes del de `b`. Sin el de `b` nadie
+            // pisa ya lo que lee el de `a`; el de `b` no puede leer lo que escribe el de `a` (es el
+            // operando de debajo), pero se comprueba.
+            let n = self.code.ins.len();
+            if matches!(a.src, Src::Temp)
+                && n >= 2
+                && n - 2 >= self.fence
+                && let Some(x) = mul(self.code.ins[n - 2])
+                && x.d == a.slot
+                && y.a != x.d
+                && y.b != x.d
+            {
+                self.code.ins.truncate(n - 2);
+                self.patch = None;
+                let (a, b, c, e) = (n16(x.a), n16(x.b), n16(y.a), n16(y.b));
+                return Some(match (wide, sub) {
+                    (false, false) => Ins::F32Mul2Add { d, a, b, c, e },
+                    (false, true) => Ins::F32Mul2Sub { d, a, b, c, e },
+                    (true, false) => Ins::F64Mul2Add { d, a, b, c, e },
+                    (true, true) => Ins::F64Mul2Sub { d, a, b, c, e },
+                });
+            }
+            // Una constante en `a` se carga en su ranura, que el producto no lee (esta por debajo).
+            self.code.ins.pop();
+            self.patch = None;
+            let c = n16(self.src(a));
+            let (a, b) = (n16(y.a), n16(y.b));
+            return Some(match (wide, sub) {
+                (false, false) => Ins::F32MulAdd { d, a, b, c },
+                (false, true) => Ins::F32SubMul { d, a, b, c },
+                (true, false) => Ins::F64MulAdd { d, a, b, c },
+                (true, true) => Ins::F64SubMul { d, a, b, c },
+            });
+        }
+        let x = self.last_producer(&a).and_then(mul)?;
+        // Una constante en `b` se carga en la ranura de encima de `a`, que el producto puede leer.
+        if matches!(b.src, Src::Const(_)) && (x.a == b.slot || x.b == b.slot) {
+            return None;
+        }
+        self.code.ins.pop();
+        self.patch = None;
+        let c = n16(self.src(b));
+        let (a, b) = (n16(x.a), n16(x.b));
+        Some(match (wide, sub) {
+            (false, false) => Ins::F32MulAdd { d, a, b, c },
+            (false, true) => Ins::F32MulSub { d, a, b, c },
+            (true, false) => Ins::F64MulAdd { d, a, b, c },
+            (true, true) => Ins::F64MulSub { d, a, b, c },
+        })
+    }
+
     fn binop(&mut self, code: u16) {
         let b = self.pop();
         let a = self.pop();
@@ -769,6 +835,15 @@ impl<'a> Tr<'a> {
                     return;
                 }
             }
+        }
+        // `x * y +- z` y `x * y +- z * w` en coma flotante: los productos (que solo lee esta) y la
+        // suma o resta en una instruccion.
+        if matches!(code, 0x92 | 0x93 | 0xa0 | 0xa1)
+            && let Some(i) = self.fuse_mul_add(code, a, b)
+        {
+            self.emit_val(i, d);
+            self.push_temp(false);
+            return;
         }
         // Constante a la izquierda: se cambia de lado (o resta al reves) para usarla como inmediato.
         if let (Src::Const(v), false) = (a.src, matches!(b.src, Src::Const(_))) {
@@ -1001,6 +1076,23 @@ impl<'a> Tr<'a> {
                     0x3b | 0x3d => Ins::StoreI16 { a, off, imm },
                     _ => Ins::StoreI8 { a, off, imm },
                 });
+                return;
+            }
+            // El valor lo acaba de cargar la instruccion anterior (y solo lo lee este almacenamiento):
+            // una copia de memoria a memoria. La direccion de destino, si es constante, va a su
+            // ranura, que la carga no lee (esta por debajo del valor).
+            if fast
+                && let Some(l) = self.last_producer(&val)
+                && let Some(m) = match (l, code) {
+                    (Ins::I32Load(m), 0x36) | (Ins::F32Load(m), 0x38) | (Ins::I64Load(m), 0x37) | (Ins::F64Load(m), 0x39) => Some(m),
+                    _ => None,
+                }
+            {
+                self.code.ins.pop();
+                self.patch = None;
+                let sa = self.src(addr);
+                let (a, b, oa, ob) = (m.a as u16, sa as u16, m.off, a.offset as u32);
+                self.emit(if matches!(code, 0x36 | 0x38) { Ins::MemCopy4 { a, b, oa, ob } } else { Ins::MemCopy8 { a, b, oa, ob } });
                 return;
             }
             let sv = self.src(val);

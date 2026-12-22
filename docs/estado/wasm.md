@@ -38,12 +38,16 @@
   memoria con la traduccion que copia los operandos y lo pasa todo por `simd::exec`. Lo que comparten las
   dos traducciones (las funciones de carriles) lo fijan resultados conocidos (`simd_known_results`:
   redondeo de `q15mulr`, `any_true`, `swizzle` con el indice 15) y la suite de la especificacion.
-- Fusiones del traductor contra la misma funcion sin fusiones: `tests/exec.rs` genera 500 modulos al azar
+- Fusiones del traductor contra la misma funcion sin fusiones: `tests/fusions.rs` genera 500 modulos al azar
   con semilla fija (bloques con salidas tempranas, bucles con contador, cargas con direcciones compuestas,
   valor absoluto, copia y suma, indices leidos de tablas) y compara resultado, trampa y memoria con la
   misma funcion con un `block end` vacio entre cada dos instrucciones (cada fin de bloque es una etiqueta y
-  corta las fusiones que miran atras). Las comprobaciones de etiqueta y de ranura de las fusiones
-  (mutantes) las detecta esta prueba sola.
+  corta las fusiones que miran atras). Otros 500 con coma flotante (`f32` y `f64`: productos con sumas y
+  restas a uno u otro lado, acumuladores en locales, infinitos, NaN, cero negativo) y copias de memoria de
+  4 y 8 bytes; de un NaN se compara que lo sea, no su carga util, que la especificacion deja libre. Las
+  comprobaciones de etiqueta y de ranura de las fusiones (mutantes) las detecta esta prueba sola; que los
+  productos fundidos redondean cada paso (no son `fma`) lo fija una prueba aparte con valores en los que
+  `fma` daria otro resultado.
 - Suite oficial (`WebAssembly/spec`, commit de `pruebas/suites.txt`) con lector propio de `.wast`/WAT:
   `test/core` 64 161 de 64 161 asertos (GC incluido) y `test/legacy` 164 de 164.
 - Rendimiento (minimo de 5 ejecuciones; `--features perfil` cuenta las instrucciones internas ejecutadas):
@@ -136,6 +140,16 @@
     codigo; WebP baja pero sigue lejos (sobre todo escalar y `shuffle` sin `pshufb`); AVIF y OxiPNG comparan un hilo
     contra los varios de Chrome, que en squoosh.app usa la version con hilos (`SharedArrayBuffer`, fase 2 del
     aislamiento). Un AVIF de mas de 60 s lo mataba el tope por tarea de los workers, que ya no existe (Chrome no lo pone).
+  - Rapier, fusiones de coma flotante y de copias (2026-12-22). El perfil de los 200 pasos (en tareas
+    sueltas para no chocar con el tope por tarea de la pagina) es casi todo coma flotante: productos seguidos
+    de una suma o resta. El traductor funde `x * y +- z`, `z - x * y` y `x * y +- z * w` (`f32` y `f64`) en
+    una instruccion que redondea cada paso como sin fundir, y una carga de 4 u 8 bytes cuyo valor solo lee el
+    almacenamiento siguiente en una copia de memoria a memoria (el `memcpy` por palabras de compiler-builtins
+    y las copias de campos). Instrucciones internas de los 200 pasos: 6,09 G a 5,31 G (-12,8 %), mismo
+    resultado. Tiempo, 5 pares alternados con la maquina cargada: minimo 12,8 a 11,9 s, mediana 18,9 a
+    13,7 s (la proporcion por pares, mediana 0,79; el ruido es grande). Lo siguiente por tamano: un `sqrtf`
+    por software de `libm` (raiz bit a bit, unas 265 instrucciones internas por llamada) es el 30 % de lo
+    ejecutado; Chrome ejecuta el mismo codigo. Despues, `memset` por palabras (1,6 %).
   - Squoosh elige la version: WebP con SIMD si `WebAssembly.validate` acepta SIMD (aqui si); AVIF y OxiPNG
     no tienen version SIMD, sino una con hilos que Chrome usa en squoosh.app (aislamiento de origen cruzado,
     `SharedArrayBuffer`) y RSmium todavia no (`crossOriginIsolated` es `false`, no hay `SharedArrayBuffer`).
