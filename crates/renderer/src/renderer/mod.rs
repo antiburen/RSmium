@@ -106,22 +106,24 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
                 Ok(ToRenderer::FontData { file, shared }) => rrep.deliver(file, shared),
                 Ok(ToRenderer::Gl { ctx, data }) => webgl::deliver(ctx, data.0),
                 Ok(m) => {
-                    if let ToRenderer::MediaFormats { formats } = &m {
-                        formats::deliver(formats);
-                    }
-                    if let Some(pong) = formats::answers_ping(&m) {
-                        let _ = rchan.send(&pong.encode());
-                        continue;
-                    }
-                    let mine = match compositor::route(&m) {
-                        Some(true) => {
+                    let m = match incoming(formats::gate(), m) {
+                        Incoming::Reply(pong) => {
+                            let _ = rchan.send(&pong.encode());
+                            continue;
+                        }
+                        Incoming::Compositor(m) => {
                             let _ = rcomp.send(Msg::Browser(m));
                             continue;
                         }
-                        Some(false) => rcomp.send(Msg::Browser(m.clone())).is_ok(),
-                        None => true,
+                        Incoming::Both(m) => {
+                            if rcomp.send(Msg::Browser(m.clone())).is_err() {
+                                break;
+                            }
+                            m
+                        }
+                        Incoming::Engine(m) => m,
                     };
-                    if !mine || tx.send(Wake::Message(m)).is_err() {
+                    if tx.send(Wake::Message(m)).is_err() {
                         break;
                     }
                 }
@@ -792,6 +794,33 @@ fn start_document(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, resp
 
 /// Evento de un reproductor. Solo los del documento actual: los numeros de reproductor se
 /// repiten en cada documento, y uno tardio del anterior no debe llegar al del nuevo.
+/// Lo que hace el hilo lector con un mensaje del navegador.
+#[derive(Debug, PartialEq)]
+enum Incoming {
+    /// Lo contesta el mismo (un `Ping` mientras el motor espera los formatos).
+    Reply(ToBrowser),
+    /// Solo para el compositor.
+    Compositor(ToRenderer),
+    /// Para el compositor y el motor.
+    Both(ToRenderer),
+    /// Para el motor.
+    Engine(ToRenderer),
+}
+
+fn incoming(gate: &formats::Gate, m: ToRenderer) -> Incoming {
+    if let ToRenderer::MediaFormats { formats } = &m {
+        gate.deliver(formats);
+    }
+    if let Some(pong) = formats::answers_ping_with(gate, &m) {
+        return Incoming::Reply(pong);
+    }
+    match compositor::route(&m) {
+        Some(true) => Incoming::Compositor(m),
+        Some(false) => Incoming::Both(m),
+        None => Incoming::Engine(m),
+    }
+}
+
 fn media_event(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, player: PlayerId, event: rsm_protocol::MediaEvent) {
     if doc == h.doc {
         e.media_event(h, player, event);
@@ -804,6 +833,32 @@ mod tests {
     use rsm_protocol::{ResponseHead, ResponseKind};
 
     const PAGE: PageId = 7;
+
+    /// El hilo lector entrega los formatos y, mientras el motor los espera, contesta el mismo los
+    /// `Ping` (el motor no puede); fuera de esa espera los `Ping` van al motor.
+    #[test]
+    fn the_reader_answers_pings_while_the_engine_waits_for_formats() {
+        let g = Arc::new(formats::Gate::new());
+        let ping = || ToRenderer::Ping { seq: 3 };
+        assert_eq!(incoming(&g, ping()), Incoming::Engine(ping()));
+        let other = g.clone();
+        let t = std::thread::spawn(move || other.wait_decided(std::time::Duration::from_secs(3600)));
+        while !g.waiting() {
+            std::thread::yield_now();
+        }
+        assert_eq!(incoming(&g, ping()), Incoming::Reply(ToBrowser::Pong { seq: 3 }));
+        assert_eq!(incoming(&g, ToRenderer::Shutdown {}), Incoming::Engine(ToRenderer::Shutdown {}));
+        g.deliver(&[rsm_media::mime::GPU_DECIDED.to_string()]);
+        assert!(t.join().unwrap().is_some_and(|f| f.gpu_decided()));
+        assert_eq!(incoming(&g, ping()), Incoming::Engine(ping()));
+        // Los formatos que llegan por el canal se entregan a la espera.
+        let other = formats::Gate::new();
+        assert!(matches!(incoming(&other, ToRenderer::MediaFormats { formats: vec![rsm_media::mime::GPU_DECIDED.to_string()] }), Incoming::Engine(_)));
+        assert!(other.wait_decided(std::time::Duration::ZERO).is_some_and(|f| f.gpu_decided()));
+        assert_eq!(incoming(&g, ToRenderer::FrameTick { page: 1 }), Incoming::Compositor(ToRenderer::FrameTick { page: 1 }));
+        let shown = || ToRenderer::Visibility { page: 1, visible: true };
+        assert_eq!(incoming(&g, shown()), Incoming::Both(shown()));
+    }
 
     fn engine() -> (Box<dyn PageEngine>, PageCtx) {
         let fonts = Arc::new(FontDb::new(Vec::new(), Arc::new(rsm_text::db::DirSource::new(std::path::Path::new("."))), 1 << 20));

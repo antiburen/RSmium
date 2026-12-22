@@ -398,6 +398,7 @@ host: MseRequest::Error(u8, String)
 host: MseRequest::Remove { track: u32, start: i64, end: i64 }
 host: MseRequest::Samples { track: u32, samples: Vec<MseSample>, data: Vec<u8> }
 host: MseRequest::Tracks(Vec<MseTrackInfo>)
+host: MseSample.discard: i64
 host: MseSample.dts: i64
 host: MseSample.duration: i64
 host: MseSample.key: bool

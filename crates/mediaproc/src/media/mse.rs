@@ -26,12 +26,18 @@ const WAIT: Duration = Duration::from_millis(50);
 /// Configuraciones guardadas por pista: la actual, la del decodificador y las que aun usa alguna
 /// muestra (una por cada cambio de calidad que siga en el bufer).
 const MAX_CONFIGS: usize = 32;
+/// Opus tras un salto: se decodifica desde 80 ms antes (el `SeekPreRoll` de WebM que pone todo
+/// codificador, RFC 7845) para que el decodificador converja; el reproductor descarta lo
+/// anterior al punto pedido. Chrome hace lo mismo.
+const OPUS_PREROLL: i64 = 800_000;
 
 struct Stored {
     pts: i64,
     dts: i64,
     duration: i64,
     key: bool,
+    /// Lo que sobra al final de la muestra decodificada (100 ns).
+    discard: i64,
     /// Configuracion con la que se anadio (segmento de inicializacion vigente entonces).
     config: u32,
     data: Box<[u8]>,
@@ -189,7 +195,7 @@ impl Store {
             MseOp::Frames { track, frames } => {
                 let t = st.tracks.iter_mut().find(|x| x.id == track).ok_or("pista desconocida")?;
                 let mut added = 0usize;
-                for MseFrame { pts, dts, duration, size, key } in frames {
+                for MseFrame { pts, dts, duration, size, key, discard } in frames {
                     let size = size as usize;
                     if size > t.pending.len() {
                         return Err("muestra sin datos");
@@ -203,7 +209,7 @@ impl Store {
                     if at < t.next && t.seek.is_none() {
                         t.next += 1;
                     }
-                    t.frames.insert(at, Stored { pts, dts, duration, key: key || !t.video, config: t.current, data });
+                    t.frames.insert(at, Stored { pts, dts, duration, key: key || !t.video, discard, config: t.current, data });
                     t.end_sent = false;
                 }
                 st.bytes += added;
@@ -388,7 +394,7 @@ fn next(t: &mut Track, ended: bool) -> io::Result<Option<Demuxed>> {
     if let Some(at) = t.seek
         && let Some(i) = resolve(t, at, ended)
     {
-        t.next = i;
+        t.next = preroll(t, i, at);
         t.seek = None;
         t.skip = t.video.then_some((at, 0));
     }
@@ -417,7 +423,11 @@ fn next(t: &mut Track, ended: bool) -> io::Result<Option<Demuxed>> {
                 fmp4::avc_to_annexb(&f.data, *length, prefix, &mut out).ok_or_else(|| invalid("NAL de H.264 mal formada"))?;
                 Packet::new(id, &out, f.pts, f.duration, f.key)?
             }
-            None => Packet::new(id, &f.data, f.pts, f.duration, f.key || !vp9)?,
+            None => {
+                let mut p = Packet::new(id, &f.data, f.pts, f.duration, f.key || !vp9)?;
+                p.discard = f.discard;
+                p
+            }
         };
         return Ok(Some(Demuxed::Packet(packet)));
     }
@@ -485,6 +495,24 @@ fn disposable_h264(data: &[u8], length: usize) -> bool {
 /// Muestra por la que empezar tras saltar a `at`: el ultimo fotograma clave que no pasa de
 /// `at` (o la ultima muestra, en audio); si no lo hay, una que empiece poco despues. `None`:
 /// aun no hay datos alli.
+/// Primera muestra que entregar tras resolver un salto a `at` en `i`: en Opus, la de 80 ms antes
+/// si el tramo llega seguido hasta alli (si no, desde `i`).
+fn preroll(t: &Track, i: usize, at: i64) -> usize {
+    let opus = t.frames.get(i).and_then(|f| t.config(f.config)).is_some_and(|c| c.cfg.codec == rsm_protocol::MSE_CODEC_OPUS);
+    if !opus {
+        return i;
+    }
+    let mut j = i;
+    while j > 0 {
+        let (prev, cur) = (&t.frames[j - 1], &t.frames[j]);
+        if prev.pts + prev.duration.max(0) + SNAP < cur.pts || prev.pts + prev.duration.max(0) <= at - OPUS_PREROLL || prev.config != cur.config {
+            break;
+        }
+        j -= 1;
+    }
+    j
+}
+
 fn resolve(t: &Track, at: i64, ended: bool) -> Option<usize> {
     let before = t.frames.iter().enumerate().filter(|(_, f)| f.key && f.pts <= at).max_by_key(|(_, f)| f.pts);
     if let Some((i, f)) = before {
@@ -514,7 +542,7 @@ mod tests {
     /// Lo que entrega `Store::read` tras resolver un salto a `at` desde la primera muestra.
     fn deliver(frames: &[(i64, i64, u8, u8)], at: Option<i64>) -> Vec<i64> {
         let cfg = MseTrack { id: 1, video: true, codec: rsm_protocol::MSE_CODEC_H264, a: 16, b: 16, config: rsm_protocol::Bytes(Vec::new()) };
-        let frames = frames.iter().map(|&(pts, dts, r, k)| Stored { pts, dts, duration: 1, key: k == 5, config: 0, data: slice(r, k) }).collect();
+        let frames = frames.iter().map(|&(pts, dts, r, k)| Stored { pts, dts, duration: 1, key: k == 5, discard: 0, config: 0, data: slice(r, k) }).collect();
         let configs = vec![Config { serial: 0, cfg, avc: Some((4, Vec::new())) }];
         let mut t = Track {
             id: 1,
@@ -569,7 +597,7 @@ mod tests {
         for p in pts {
             let nal = if p == key { [0, 0, 0, 2, 0x65, 0x88] } else { [0, 0, 0, 2, 0x41, 0x9a] };
             data.extend_from_slice(&nal);
-            frames.push(MseFrame { pts: p, dts: p, duration: 1, size: 6, key: p == key });
+            frames.push(MseFrame { pts: p, dts: p, duration: 1, size: 6, key: p == key, discard: 0 });
         }
         store.apply(MseOp::Data { track: 1, data: rsm_protocol::Bytes(data) }).unwrap();
         store.apply(MseOp::Frames { track: 1, frames }).unwrap();
@@ -643,7 +671,8 @@ mod tests {
     fn the_video_limit_is_the_end_of_the_run_the_clock_is_in() {
         const FRAME: i64 = 333_333;
         let add = |store: &Store, frames: std::ops::Range<i64>| {
-            let list: Vec<MseFrame> = frames.clone().map(|i| MseFrame { pts: i * FRAME, dts: i * FRAME, duration: FRAME, size: 6, key: i % 30 == 0 }).collect();
+            let list: Vec<MseFrame> =
+                frames.clone().map(|i| MseFrame { pts: i * FRAME, dts: i * FRAME, duration: FRAME, size: 6, key: i % 30 == 0, discard: 0 }).collect();
             let data: Vec<u8> = frames.flat_map(|i| if i % 30 == 0 { [0, 0, 0, 2, 0x65, 0x88] } else { [0, 0, 0, 2, 0x41, 0x9a] }).collect();
             store.apply(MseOp::Data { track: 1, data: rsm_protocol::Bytes(data) }).unwrap();
             store.apply(MseOp::Frames { track: 1, frames: list }).unwrap();
@@ -665,6 +694,50 @@ mod tests {
         assert_eq!(store.video_limit(0), Some(200 * FRAME));
         store.apply(MseOp::End { ended: true }).unwrap();
         assert_eq!(store.video_limit(0), None, "terminado, no llegara mas: sin tope");
+    }
+
+    /// Opus tras un salto empieza 80 ms antes del punto pedido (sin cruzar un hueco ni el
+    /// principio), como Chrome; el video y el AAC, no. El `DiscardPadding` llega al paquete.
+    #[test]
+    fn opus_seeks_start_80_ms_early_and_keep_their_discard_padding() {
+        const MS20: i64 = 200_000;
+        let audio = |codec| MseTrack { id: 1, video: false, codec, a: 48000, b: 2, config: rsm_protocol::Bytes(Vec::new()) };
+        let add = |store: &Store, frames: std::ops::Range<i64>| {
+            let list: Vec<MseFrame> = frames
+                .clone()
+                .map(|i| MseFrame { pts: i * MS20, dts: i * MS20, duration: MS20, size: 1, key: true, discard: if i == 9 { 50_000 } else { 0 } })
+                .collect();
+            store.apply(MseOp::Data { track: 1, data: rsm_protocol::Bytes(vec![0xFC; frames.count()]) }).unwrap();
+            store.apply(MseOp::Frames { track: 1, frames: list }).unwrap();
+        };
+        let first = |store: &Store| {
+            let mut g = lock(&store.st);
+            let t = g.tracks.iter_mut().find(|t| t.id == 1).unwrap();
+            let mut out = Vec::new();
+            while let Some(Demuxed::Packet(p)) = next(t, false).unwrap() {
+                out.push((p.time / MS20, p.discard));
+            }
+            out
+        };
+        let store = Store::default();
+        store.apply(MseOp::Tracks { tracks: vec![audio(rsm_protocol::MSE_CODEC_OPUS)] }).unwrap();
+        add(&store, 0..10);
+        // 130 ms esta en la muestra 6 (120..140); 80 ms antes, 50 ms, en la 2.
+        store.seek(1_300_000);
+        assert_eq!(first(&store).first(), Some(&(2, 0)));
+        store.seek(600_000);
+        assert_eq!(first(&store).first(), Some(&(0, 0)), "no antes del principio");
+        store.seek(1_000_000);
+        assert_eq!(first(&store).last(), Some(&(9, 50_000)), "el relleno del final llega al decodificador");
+        // Un hueco corta la vuelta atras.
+        add(&store, 40..50);
+        store.seek(40 * MS20 + 300_000);
+        assert_eq!(first(&store).first(), Some(&(40, 0)));
+        let store = Store::default();
+        store.apply(MseOp::Tracks { tracks: vec![audio(rsm_protocol::MSE_CODEC_AAC)] }).unwrap();
+        add(&store, 0..10);
+        store.seek(1_300_000);
+        assert_eq!(first(&store).first(), Some(&(6, 0)), "AAC, sin margen");
     }
 
     /// Las configuraciones guardadas estan acotadas: las que nadie usa se olvidan y una pagina

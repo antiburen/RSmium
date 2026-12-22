@@ -281,6 +281,35 @@ fn packet_parsing() {
     assert!(parse_packet(&[], &mut frames).is_err());
 }
 
+/// Multiflujo (tramas autodelimitadas salvo la ultima): el tamano de la ultima trama de un
+/// flujo cuenta los bytes de su propio tamano. Antes, un paquete de 10 bytes leia hasta el 11 y
+/// el proceso de medios caia (hallado en revision).
+#[test]
+fn self_delimited_sizes_stay_inside_the_packet() {
+    let head = Head::parse(&[b"OpusHead".as_slice(), &[1, 2, 0, 0, 0x80, 0xBB, 0, 0, 0, 0, 1, 2, 0, 0, 1]].concat()).unwrap();
+    let mut dec = MultiDecoder::new(head);
+    let mut pcm = vec![0f32; MAX_PACKET_SAMPLES * 2];
+    assert!(dec.decode(&[0xFA, 0x01, 0x07, 0, 0, 0, 0, 0, 0, 0], &mut pcm).is_err());
+    let mut frames = Vec::new();
+    // Codigo 2: 1 + 1 (s0) + 1 (tamano autodelimitado) + 1 + 7 no caben en 10.
+    assert!(parse_packet_ext(&[0xFA, 0x01, 0x07, 0, 0, 0, 0, 0, 0, 0], &mut frames, true).is_err());
+    let used = parse_packet_ext(&[0xFA, 0x01, 0x06, 0, 0, 0, 0, 0, 0, 0], &mut frames, true).unwrap().1;
+    assert_eq!((frames.clone(), used), (vec![3..4, 4..10], 10), "justo cabe");
+    // Codigo 0 y codigo 3 VBR, igual.
+    assert!(parse_packet_ext(&[0xF8, 0x04, 0, 0, 0], &mut frames, true).is_err());
+    assert_eq!(parse_packet_ext(&[0xF8, 0x03, 0, 0, 0], &mut frames, true).unwrap().1, 5);
+    assert!(parse_packet_ext(&[0xFB, 0x82, 0x01, 0x04, 0, 0, 0, 0], &mut frames, true).is_err());
+    assert_eq!(parse_packet_ext(&[0xFB, 0x82, 0x01, 0x03, 0, 0, 0, 0], &mut frames, true).unwrap().1, 8);
+    for v in 0..=255u8 {
+        for len in 2..16 {
+            let p: Vec<u8> = (0..len).map(|i| if i == 0 { 0xF8 | (v & 3) } else { v.wrapping_mul(i as u8 + 7) }).collect();
+            if let Ok((_, used)) = parse_packet_ext(&p, &mut frames, true) {
+                assert!(used <= p.len() && frames.iter().all(|r| r.end <= p.len()), "{p:?}");
+            }
+        }
+    }
+}
+
 /// Diagnostico (no es una prueba normal): primer paquete que se aparta de la referencia.
 #[test]
 #[ignore]

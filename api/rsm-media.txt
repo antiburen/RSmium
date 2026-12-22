@@ -229,6 +229,7 @@ fmp4: Codec::Aac { config: Vec<u8>, channels: u32, rate: u32 }
 fmp4: Codec::Avc { config: Vec<u8>, width: u32, height: u32 }
 fmp4: Error::Malformed(&'static str)
 fmp4: Error::Unsupported(&'static str)
+fmp4: Frame.discard: i64
 fmp4: Frame.dts: i64
 fmp4: Frame.duration: i64
 fmp4: Frame.key: bool

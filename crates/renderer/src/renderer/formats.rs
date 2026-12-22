@@ -77,18 +77,14 @@ impl Gate {
     }
 }
 
-/// Desde el hilo que lee el canal.
-pub fn deliver(names: &[String]) {
-    GATE.deliver(names);
+/// La del proceso: el hilo que lee el canal le entrega los formatos y el del motor espera en ella.
+pub fn gate() -> &'static Gate {
+    &GATE
 }
 
 /// Desde el hilo que lee el canal: la respuesta a un `Ping` si la tiene que dar el, porque el
 /// del motor esta en la espera acotada de los formatos (no colgado).
-pub fn answers_ping(m: &rsm_protocol::ToRenderer) -> Option<rsm_protocol::ToBrowser> {
-    answers_ping_with(&GATE, m)
-}
-
-fn answers_ping_with(g: &Gate, m: &rsm_protocol::ToRenderer) -> Option<rsm_protocol::ToBrowser> {
+pub fn answers_ping_with(g: &Gate, m: &rsm_protocol::ToRenderer) -> Option<rsm_protocol::ToBrowser> {
     match m {
         rsm_protocol::ToRenderer::Ping { seq } if g.waiting() => Some(rsm_protocol::ToBrowser::Pong { seq: *seq }),
         _ => None,

@@ -449,6 +449,7 @@ types: MouseButton::Forward = 4
 types: MouseButton::Left = 0
 types: MouseButton::Middle = 2
 types: MouseButton::Right = 1
+types: MseFrame.discard: i64
 types: MseFrame.dts: i64
 types: MseFrame.duration: i64
 types: MseFrame.key: bool

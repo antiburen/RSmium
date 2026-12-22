@@ -234,6 +234,8 @@ impl WebmState {
                 key: f.keyframe,
                 offset: data.len(),
                 size: f.data.len(),
+                // Solo lo que sobra al final (positivo), como Chrome.
+                discard: f.discard_padding_ns.max(0),
             });
             data.extend_from_slice(&f.data);
         }

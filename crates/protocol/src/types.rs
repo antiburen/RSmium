@@ -525,7 +525,8 @@ wire_struct! {
 
 wire_struct! {
     /// Muestra codificada: tiempos en 100 ns; sus `size` bytes son los siguientes de su pista.
-    pub struct MseFrame { pub pts: i64, pub dts: i64, pub duration: i64, pub size: u32, pub key: bool }
+    /// `discard`: lo que sobra al final de la muestra ya decodificada (`DiscardPadding`).
+    pub struct MseFrame { pub pts: i64, pub dts: i64, pub duration: i64, pub size: u32, pub key: bool, pub discard: i64 }
 }
 
 wire_enum! {
@@ -559,7 +560,13 @@ impl MseOp {
             MseOp::Data { data, .. } => data.0.len() <= MAX_MSE_DATA,
             MseOp::Frames { frames, .. } => {
                 frames.len() <= MAX_MSE_FRAMES
-                    && frames.iter().all(|f| time(f.pts) && time(f.dts) && (0..=MAX_MEDIA_TICKS).contains(&f.duration) && f.size <= MAX_MSE_FRAME)
+                    && frames.iter().all(|f| {
+                        time(f.pts)
+                            && time(f.dts)
+                            && (0..=MAX_MEDIA_TICKS).contains(&f.duration)
+                            && (0..=MAX_MEDIA_TICKS).contains(&f.discard)
+                            && f.size <= MAX_MSE_FRAME
+                    })
             }
             MseOp::Remove { start, end, .. } => time(*start) && time(*end) && start <= end,
             MseOp::End { .. } => true,

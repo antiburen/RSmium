@@ -695,6 +695,42 @@ mod tests {
         assert!(big <= MAX_OWNER_BYTES, "{big}");
     }
 
+    /// `Videos` reparte con el dueno de cada flujo: sin contarse a si mismo, con lo de los demas
+    /// flujos de su renderer y lo de todos.
+    #[test]
+    fn streams_are_budgeted_by_their_owner() {
+        const G: u64 = 1 << 30;
+        let stream = |owner: u32, bytes: u64| {
+            let mut own = Own::new(Parser::Vp9(vp9::Decoder::new()), 0);
+            own.bytes = bytes;
+            Stream {
+                dec: Decoder::Own(Box::new(own)),
+                owner,
+                budget: 0,
+                mf_bytes: 0,
+                generation: 0,
+                next: 1,
+                frames: VecDeque::new(),
+                free: Vec::new(),
+                shown: None,
+            }
+        };
+        let mut v = Videos::default();
+        v.streams.insert(1, stream(10, G / 4));
+        v.streams.insert(2, stream(10, G));
+        v.streams.insert(3, stream(20, G / 10));
+        // El 1: del total quedan 2 - 1,1 GiB; de su renderer, 1,5 - 1 GiB.
+        assert_eq!(v.budget(1, 10), (MAX_OWNER_BYTES - G).min(MAX_VIDEO_BYTES - G - G / 10));
+        assert_eq!(v.budget(1, 10), MAX_OWNER_BYTES - G);
+        // El 2, al trabajar con el: su renderer tiene 0,25 GiB en el 1.
+        v.rebudget(2);
+        assert_eq!(v.streams[&2].budget, (MAX_OWNER_BYTES - G / 4).min(MAX_VIDEO_BYTES - G / 4 - G / 10));
+        assert_eq!(v.streams[&2].budget, MAX_OWNER_BYTES - G / 4);
+        // El 3, solo en su renderer: lo que deja el total.
+        v.rebudget(3);
+        assert_eq!(v.streams[&3].budget, MAX_VIDEO_BYTES - G - G / 4);
+    }
+
     /// Tras una rafaga, un decodificador nuevo cada `RECONFIG_EVERY` paquetes.
     #[test]
     fn reconfigurations_are_rate_limited() {

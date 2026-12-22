@@ -392,6 +392,7 @@ playback::media: MediaConfig.launch_args: Option<Vec<OsString>>, pub extensions:
 playback::media: MediaConfig.null_audio: bool
 playback::media: const MAX_PLAYERS_PER_PAGE: usize
 playback::media: enum HubEvent
+playback::media: fn gpu_frames_by_pid() -> Vec<(u32, u32)>
 playback::media: fn gpu_last_error() -> String
 playback::media: fn gpu_stats() -> [u32; 4]
 playback::media: fn with_gpu(base: &Formats, caps: GpuCaps) -> Formats

@@ -363,6 +363,29 @@ fn video_server_with(data: Vec<u8>, script: &'static str) -> u16 {
     port
 }
 
+/// Fotogramas que decodifico el proceso de GPU normal y el de incognito de esta ejecucion (por
+/// su pid: los de otras pruebas en paralelo no cuentan).
+fn frames_by_process(report: &str) -> (u32, u32) {
+    let pid = |prefix: &str| {
+        report
+            .lines()
+            .find_map(|l| l.strip_prefix(prefix))
+            .and_then(|l| l.rsplit(' ').next())
+            .and_then(|p| p.strip_prefix("Some(")?.strip_suffix(')')?.parse::<u32>().ok())
+    };
+    let list = report.lines().find_map(|l| l.strip_prefix("video_gpu_fotogramas_por_pid ")).unwrap_or("[]");
+    let frames = |pid: Option<u32>| {
+        pid.and_then(|pid| {
+            list.trim_matches(|c| c == '[' || c == ']').split("), (").find_map(|e| {
+                let (p, n) = e.trim_matches(|c| c == '(' || c == ')').split_once(", ")?;
+                (p.parse::<u32>().ok()? == pid).then(|| n.parse::<u32>().ok())?
+            })
+        })
+        .unwrap_or(0)
+    };
+    (frames(pid("pid ")), frames(pid("incognito ")))
+}
+
 fn counters(report: &str) -> [u32; 4] {
     let line = report.lines().find_map(|l| l.strip_prefix("video_gpu_paquetes_fotogramas_mostrados_perdidas ")).unwrap_or("[0, 0, 0, 0]");
     let v: Vec<u32> = line.trim_matches(|c| c == '[' || c == ']').split(", ").filter_map(|x| x.parse().ok()).collect();
@@ -1264,6 +1287,8 @@ fn vp9_mse_plays_on_gpu_and_falls_back_to_software() {
     assert_eq!(title, "fin 2 352x288", "{r}");
     let c = counters(&r);
     assert!(c[1] - before[1] >= 2 && c[3] == before[3], "se decodifica en el proceso de GPU sin perdidas: {before:?} -> {c:?} {r}");
+    let (normal, private) = frames_by_process(&r);
+    assert!(normal >= 2 && private == 0, "en el proceso de GPU normal: {normal} {private} {r}");
     // En incognito igual, en su propio proceso de GPU: lo que anuncia es lo que reproduce, y
     // la pagina no distingue el perfil.
     let (title, r) = run("vp90-2-03-size-352x288.webm", true, false);
@@ -1273,6 +1298,9 @@ fn vp9_mse_plays_on_gpu_and_falls_back_to_software() {
     // sumar perdidas (la de la caida del proceso de GPU).
     assert!(i[1] - c[1] >= 2, "incognito decodifica en su proceso de GPU: {c:?} -> {i:?} {r}");
     assert!(r.contains("incognito Running"), "{r}");
+    // Por pid, de esta ejecucion: los fotogramas salen del de incognito y el normal no suma.
+    let (normal, private) = frames_by_process(&r);
+    assert!(private >= 2 && normal == 0, "en el proceso de GPU de incognito: {normal} {private} {r}");
     let c = i;
     // 66x66: el controlador no tiene configuracion; se pasa al VP9 propio y llega al final.
     let (title, r) = run("vp90-2-02-size-66x66.webm", false, false);

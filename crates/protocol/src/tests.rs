@@ -522,3 +522,11 @@ fn websocket_messages_are_bounded() {
     let msg = |n: usize| ToRenderer::WsMessage { page: 1, doc: 1, socket: 1, binary: false, data: Bytes(vec![b'a'; n]) };
     assert!(msg(limits::MAX_WS_MESSAGE).validate().is_ok() && msg(limits::MAX_WS_MESSAGE + 1).validate().is_err());
 }
+
+/// Muestras de Media Source: el relleno del final (`DiscardPadding`) nunca negativo ni enorme.
+#[test]
+fn mse_frames_are_validated() {
+    let op = |duration: i64, discard: i64| MseOp::Frames { track: 1, frames: vec![MseFrame { pts: 0, dts: 0, duration, size: 1, key: true, discard }] };
+    assert!(op(200_000, 0).is_valid() && op(200_000, 65_000).is_valid() && op(0, MAX_MEDIA_TICKS).is_valid());
+    assert!(!op(200_000, -1).is_valid() && !op(200_000, MAX_MEDIA_TICKS + 1).is_valid() && !op(-1, 0).is_valid());
+}

@@ -735,6 +735,7 @@ media::mf: Demuxed::FormatChanged(u32)
 media::mf: Demuxed::Gap
 media::mf: Demuxed::Packet(Packet)
 media::mf: Demuxed::StreamEnd(u32)
+media::mf: Packet.discard: i64
 media::mf: Packet.keyframe: bool
 media::mf: Packet.stream: u32
 media::mf: Packet.time: i64

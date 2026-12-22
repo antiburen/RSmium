@@ -616,7 +616,17 @@ impl e::Host for Bridge<'_> {
                     self.0.media_mse(player, p::MseOp::Data { track, data: p::Bytes(c.to_vec()) });
                 }
                 for c in samples.chunks(p::MAX_MSE_FRAMES) {
-                    let frames = c.iter().map(|s| p::MseFrame { pts: s.pts, dts: s.dts, duration: s.duration.max(0), size: s.size, key: s.key }).collect();
+                    let frames = c
+                        .iter()
+                        .map(|s| p::MseFrame {
+                            pts: s.pts,
+                            dts: s.dts,
+                            duration: s.duration.max(0),
+                            size: s.size,
+                            key: s.key,
+                            discard: s.discard.clamp(0, p::MAX_MEDIA_TICKS),
+                        })
+                        .collect();
                     self.0.media_mse(player, p::MseOp::Frames { track, frames });
                 }
             }

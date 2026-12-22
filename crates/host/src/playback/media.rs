@@ -96,6 +96,30 @@ fn count(i: usize) {
     GPU_STATS[i].fetch_add(1, Ordering::Relaxed);
 }
 
+/// Fotogramas decodificados por cada proceso de GPU (su pid), los ultimos [`MAX_GPU_PIDS`]
+/// (diagnostico, como [`gpu_stats`]: que el video de incognito se decodifica en el suyo).
+static GPU_FRAMES_BY_PID: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
+const MAX_GPU_PIDS: usize = 16;
+
+pub fn gpu_frames_by_pid() -> Vec<(u32, u32)> {
+    lock(&GPU_FRAMES_BY_PID).clone()
+}
+
+fn count_frame(pid: Option<u32>) {
+    count(1);
+    let Some(pid) = pid else { return };
+    let mut g = lock(&GPU_FRAMES_BY_PID);
+    match g.iter_mut().find(|e| e.0 == pid) {
+        Some(e) => e.1 = e.1.saturating_add(1),
+        None => {
+            if g.len() >= MAX_GPU_PIDS {
+                g.remove(0);
+            }
+            g.push((pid, 1));
+        }
+    }
+}
+
 /// Ultimo error de un decodificador del proceso de GPU (diagnostico, como [`gpu_stats`]).
 static GPU_ERROR: Mutex<String> = Mutex::new(String::new());
 
@@ -612,13 +636,14 @@ impl Inner {
             p.set_gpu(true);
         }
         let weak = Arc::downgrade(p);
+        let pid = gpu.pid();
         let sink: crate::graphics::gpu::VideoSink = Arc::new(move |m: FromGpu| {
             let Some(p) = weak.upgrade() else { return };
             let player = p.key;
             let to = match m {
                 FromGpu::VideoOpened { ok, .. } => ToMedia::GpuOpened { player, ok },
                 FromGpu::VideoFrame { generation, frame, time, duration, width, height, .. } => {
-                    count(1);
+                    count_frame(pid);
                     ToMedia::GpuFrame { player, generation, frame, time, duration, width, height }
                 }
                 FromGpu::VideoDrained { generation, .. } => ToMedia::GpuDrained { player, generation },

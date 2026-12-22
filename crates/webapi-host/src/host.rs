@@ -165,6 +165,8 @@ pub struct MseSample {
     pub duration: i64,
     pub size: u32,
     pub key: bool,
+    /// Lo que sobra al final de la muestra decodificada (`DiscardPadding` de WebM).
+    pub discard: i64,
 }
 
 /// Lo que un `MediaSource` adjunto le pasa al reproductor de su elemento.

@@ -443,6 +443,7 @@ fn take_media(cx: &Cx, d: u64, b: u64, frames: Vec<Frame>, data: &[u8]) -> Resul
                     duration: ticks(m.end) - ticks(m.pts),
                     size: f.size as u32,
                     key: m.key,
+                    discard: rsm_media::to_ticks(f.discard as f64 / f64::from(t.timescale)),
                 });
                 x.bytes += f.size;
             }

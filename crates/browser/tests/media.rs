@@ -201,7 +201,12 @@ fn opus_webm() -> Vec<u8> {
                 x ^= x << 5;
                 x as u8
             }));
-            c.extend(el(&[0xA3], &b));
+            if second == 1 && i == 49 {
+                // El ultimo, en un BlockGroup con 10 ms de DiscardPadding (en ns).
+                c.extend(el(&[0xA0], &[el(&[0xA1], &b), el(&[0x75, 0xA2], &10_000_000i64.to_be_bytes())].concat()));
+            } else {
+                c.extend(el(&[0xA3], &b));
+            }
         }
         body.extend(el(&[0x1F, 0x43, 0xB6, 0x75], &c));
     }
@@ -354,7 +359,8 @@ fn html(path: &str) -> Option<String> {
              sb.appendBuffer(await (await fetch('/opus.webm')).arrayBuffer()); await new Promise(r => sb.addEventListener('updateend', r, { once: true }));
              say('anadido ' + sb.buffered.length + ' ' + sb.buffered.start(0).toFixed(2) + ' ' + sb.buffered.end(0).toFixed(2));
              ms.endOfStream();
-             addEventListener('mousedown', async () => { await v.play(); await when('ended'); say('FIN ' + v.currentTime.toFixed(1) + ' ' + v.duration.toFixed(1)); });
+             addEventListener('mousedown', async () => { await v.play(); await when('ended'); say('FIN ' + v.currentTime.toFixed(1) + ' ' + v.duration.toFixed(1));
+               v.currentTime = 1.5; await when('seeked'); await v.play(); await when('ended'); say('OTRA ' + v.currentTime.toFixed(1)); });
              say('LISTO');",
         ),
         // Medios de otro origen sin CORS (opacos): ORB en la descarga de medios.
@@ -1014,8 +1020,10 @@ fn media_source_opus() {
     let said = r.until("FIN");
     assert_eq!(said.last().unwrap(), "FIN 2.0 2.0");
     let m = r.p.media.meters(r.page)[0];
-    // 2 s a 48 kHz menos el retardo del codificador, al sumidero nulo.
+    // 2 s a 48 kHz menos el retardo del codificador y el relleno del final, al sumidero nulo.
     assert!(m.samples > 90_000 && m.mean_energy > 1e-4, "el audio no sono: {m:?}");
+    // Tras un salto se decodifica desde 80 ms antes y se descarta hasta el punto pedido.
+    assert_eq!(r.until("OTRA").last().unwrap(), "OTRA 2.0");
     assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
 }
 

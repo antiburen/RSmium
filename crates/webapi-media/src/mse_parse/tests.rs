@@ -200,6 +200,21 @@ fn webm_opus_track_and_durations() {
     // Un paquete que no dice su duracion se trata como antes: hasta el siguiente.
     p.push(&cluster(2000, &[simple(2, 0, true, &[0x63]), simple(2, 30, true, &[0xFC])]));
     assert_eq!(frames(&all(&mut p)), [(2000, 30, true, vec![0x63]), (2030, 20, true, vec![0xFC])]);
+    // El ultimo paquete en un BlockGroup con DiscardPadding (en ns, con signo): lo que sobra al
+    // final pasa tal cual; uno negativo (relleno al principio, que Chrome tampoco usa), como 0.
+    let group = |rel: i16, pad: i64| {
+        let block = [vec![0x82], rel.to_be_bytes().to_vec(), vec![0, 0xFC]].concat();
+        el(0xA0, &[el(0xA1, &block), el(0x75A2, &pad.to_be_bytes())].concat())
+    };
+    p.push(&cluster(3000, &[simple(2, 0, true, &[0xFC]), group(20, 6_500_000), group(40, -1_000_000)]));
+    let discard: Vec<(i64, i64)> = all(&mut p)
+        .iter()
+        .flat_map(|i| match i {
+            Parsed::Media { frames, .. } => frames.iter().map(|f| (f.pts / 1_000_000, f.discard)).collect(),
+            Parsed::Init(_) => Vec::new(),
+        })
+        .collect();
+    assert_eq!(discard, [(3000, 0), (3020, 6_500_000), (3040, 0)]);
     // Solo audio.
     let mut p = StreamParser::new(Kind::WebM);
     p.push(&init(&[opus_track(1, 1, &head)]));

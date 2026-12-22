@@ -138,7 +138,9 @@ VP9 por DXVA:
   Media Foundation (H.264, estimadas en 20 con el tamaño de la pista) y las texturas de los fotogramas copiados; si falta
   sitio para otro fotograma suelta los libres y los más antiguos que no se ven, sin bajar de dos. Deja crear 8
   decodificadores seguidos y uno más cada 16 paquetes. El navegador deja 8 vídeos por renderer en la GPU (además del
-  máximo de 32 en total), y reserva el hueco bajo el mismo cerrojo con el que cuenta.
+  máximo de 32 en total), y reserva el hueco bajo el mismo cerrojo con el que cuenta. La parte es por renderer, no por
+  sitio de la pestaña: una página con iframes de dos dominios suyos (dos renderers) tiene dos partes, dentro siempre de
+  los 2 GiB del total. La página de pruebas `gpu` da también los fotogramas decodificados por cada proceso de GPU (pid).
 
 VP9 en Media Source Extensions:
 - El proceso de GPU dice al arrancar hasta qué tamaño decodifica VP9 de 8 y de 10 bits (prueba 8192x8192, 8192x4352,
@@ -165,9 +167,16 @@ VP9 en Media Source Extensions:
   (o 63 ms en vídeo y 23 ms en audio), y espera al cierre del cluster.
 - Opus (`audio/webm; codecs="opus"`, también dentro de `video/webm`) se decodifica en el proceso de medios con el
   decodificador propio (`rsm-codecs::opus`, `media/opus.rs`), a 48 kHz, con la ganancia y el mapa de canales de su
-  `OpusHead`. Al empezar el flujo (tiempo 0) descarta el `pre_skip` del codificador, aunque ocupe varios paquetes; tras
-  un salto a la mitad, no. No responde a la GPU: `isTypeSupported` de solo Opus no espera al proceso de GPU. Aún no se
-  aplican el `DiscardPadding` del final ni el `SeekPreRoll` de 80 ms tras un salto (Chrome descarta ese tramo).
+  `OpusHead`. Como Chrome (`OpusAudioDecoder`, `AudioDiscardHelper`): al empezar y tras cada salto descarta el
+  `pre_skip` del codificador, aunque ocupe varios paquetes, y lo que sale va seguido desde el tiempo del primer paquete
+  (lo descartado no cuenta; YouTube pone sus paquetes de 20 ms a 0, 21, 41... ms); el `DiscardPadding` de un
+  `BlockGroup` recorta el final de su paquete (redondeado a la muestra más cercana; uno negativo se ignora). Tras un
+  salto, el proceso de medios entrega el Opus desde 80 ms antes (el `SeekPreRoll` de WebM, como
+  `SourceBufferStream::Seek` de Chrome: no antes del principio del tramo, sin cruzar un hueco ni un cambio de
+  configuración) y el reproductor descarta lo anterior al punto pedido. No responde a la GPU: `isTypeSupported` de solo
+  Opus no espera al proceso de GPU. El analizador de paquetes no sale nunca del paquete: el tamaño de la última trama de
+  un flujo autodelimitado (multiflujo) descuenta los bytes de su propio tamaño, como libopus, y cada trama se comprueba
+  contra el final.
   Prueba extremo a extremo sin GPU: `media_source_opus` (`crates/browser/tests/media.rs`), con un WebM fabricado de
   paquetes CELT cualesquiera (no hay codificador) que suenan en el sumidero nulo.
 - El proceso de medios pide el decodificador de la GPU (`VIDEO_CODEC_VP9`) con el tamaño de la pista. Si el controlador no
@@ -186,7 +195,13 @@ VP9 en Media Source Extensions:
   vectores `vp90-2-02-size-*`), así que siguen yendo a software.
 - YouTube (una carga, 2026-12-22, perfil nuevo, pestaña silenciada): pide VP9 2160p con Opus, como Chrome
   (`vp9 (313) / opus (251)` en sus estadísticas), y reproduce (6 s, 3 perdidos de 167) hasta que el diálogo de
-  cookies, que sale tarde, la pausa.
+  cookies, que sale tarde, la pausa. Otra carga, rechazando las cookies: 2160p, 19,5 s, 6 perdidos de 492.
+- Sonido de YouTube comprobado sin oírlo (2026-12-22): con una instrumentación temporal (no está en el código) se
+  guardaron los 30 s de Opus que la página añadió (1500 paquetes de 20 ms, estéreo, `pre_skip` 312), se pasaron por el
+  `Store` real y se decodificaron con el Opus propio y con el de Windows (`MSOpusDecoder.dll`) como referencia: mismas
+  muestras (1 439 688) sin desfase, 78,4 dB de señal/ruido en total y 59,8 dB en el peor segundo (el primero), con una
+  diferencia máxima de 0,003. Tras un salto a 15 s, desde 80 ms antes: 28,6 dB en los primeros 20 ms y 48,5 dB en el
+  primer segundo; sin ese margen, 8,0 y 27,4 dB.
 
 WebM por trozos para Media Source Extensions (`rsm-media::webm::stream`): segmento de
 inicialización (EBML, `Segment`, `Info`, `Tracks`) y clusteres de tamaño conocido o desconocido, en trozos de cualquier

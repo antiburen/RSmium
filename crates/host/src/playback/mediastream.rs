@@ -469,7 +469,7 @@ mod early_tests {
         assert!((MAX_EARLY_BYTES / op_bytes(&data)) < MAX_EARLY_OPS);
         assert!(op_bytes(&MseOp::End { ended: true }) > 0);
         assert_eq!(
-            op_bytes(&MseOp::Frames { track: 1, frames: vec![rsm_protocol::MseFrame { pts: 0, dts: 0, duration: 1, size: 1, key: true }; 3] }),
+            op_bytes(&MseOp::Frames { track: 1, frames: vec![rsm_protocol::MseFrame { pts: 0, dts: 0, duration: 1, size: 1, key: true, discard: 0 }; 3] }),
             3 * std::mem::size_of::<rsm_protocol::MseFrame>()
         );
     }

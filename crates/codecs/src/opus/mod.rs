@@ -188,6 +188,9 @@ fn parse_packet_ext(packet: &[u8], frames: &mut Vec<std::ops::Range<usize>>, sel
         if sz > len {
             return Err(Error::InvalidPacket);
         }
+        // Lo que queda para la ultima trama tambien pierde los bytes de su tamano (libopus:
+        // `bytes + size > last_size`).
+        last_size = last_size.checked_sub(bytes).ok_or(Error::InvalidPacket)?;
         sizes[count - 1] = sz;
         if cbr {
             if sz * count > len {
@@ -203,7 +206,8 @@ fn parse_packet_ext(packet: &[u8], frames: &mut Vec<std::ops::Range<usize>>, sel
         sizes[count - 1] = last_size;
     }
     for &s in sizes.iter().take(count) {
-        if s > MAX_FRAME_BYTES {
+        // Defensa general: ninguna trama sale del paquete.
+        if s > MAX_FRAME_BYTES || pos + s > packet.len() {
             return Err(Error::InvalidPacket);
         }
         frames.push(pos..pos + s);

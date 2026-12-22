@@ -1,8 +1,9 @@
 //! Audio de un reproductor: AAC (y lo de los archivos) con el decodificador del sistema, Opus de
 //! Media Source Extensions con el propio (`rsm-codecs`).
 //!
-//! Opus sale siempre a 48 kHz. Como Chrome, al empezar el flujo se descartan las muestras de
-//! `pre_skip` de la cabecera (`OpusHead`): el retardo del codificador.
+//! Opus sale siempre a 48 kHz. Como Chrome, al empezar y tras cada salto se descartan las muestras de
+//! `pre_skip` de la cabecera (`OpusHead`), el retardo del codificador, y al final de cada paquete
+//! las de su `DiscardPadding` (el relleno del ultimo).
 
 use rsm_codecs::opus::{Head, MAX_PACKET_SAMPLES, MultiDecoder};
 use rsm_sys::media::{AudioChunk, AudioDecoder, Packet, TICKS_PER_SECOND};
@@ -36,7 +37,7 @@ impl ADec {
     pub fn push(&mut self, p: &Packet) -> io::Result<bool> {
         match self {
             ADec::System(d) => d.push(p),
-            ADec::Opus(d) => d.push(&p.to_vec()?, p.time),
+            ADec::Opus(d) => d.push(&p.to_vec()?, p.time, p.discard),
         }
     }
 
@@ -71,6 +72,11 @@ pub struct SoftOpus {
     fresh: bool,
     /// Muestras del retardo del codificador que faltan por descartar (puede pasar de un paquete).
     skip: usize,
+    /// Tiempo del primer paquete desde el principio o el salto, y muestras entregadas desde
+    /// entonces: como en Chrome (`AudioDiscardHelper`), lo que sale va seguido desde ahi y lo
+    /// descartado al principio no cuenta.
+    base: i64,
+    emitted: u64,
     pcm: Vec<f32>,
 }
 
@@ -83,26 +89,30 @@ impl SoftOpus {
     pub fn new(config: &[u8]) -> io::Result<SoftOpus> {
         let head = Head::parse(config).ok_or_else(|| invalid("OpusHead invalido"))?;
         let channels = head.channels;
-        Ok(SoftOpus { dec: MultiDecoder::new(head), ready: None, fresh: true, skip: 0, pcm: vec![0.0; MAX_PACKET_SAMPLES * channels] })
+        Ok(SoftOpus { dec: MultiDecoder::new(head), ready: None, fresh: true, skip: 0, base: 0, emitted: 0, pcm: vec![0.0; MAX_PACKET_SAMPLES * channels] })
     }
 
-    /// `time` en ticks de [`TICKS_PER_SECOND`].
-    fn push(&mut self, data: &[u8], time: i64) -> io::Result<bool> {
+    /// `time` y `discard` (lo que sobra al final) en ticks de [`TICKS_PER_SECOND`].
+    fn push(&mut self, data: &[u8], time: i64, discard: i64) -> io::Result<bool> {
         if self.ready.is_some() {
             return Ok(false);
         }
         let n = self.dec.decode(data, &mut self.pcm).map_err(|_| invalid("paquete Opus invalido"))?;
         let ch = self.dec.channels();
-        // Solo en el comienzo del flujo (no tras un salto a la mitad): ahi el retardo del
-        // codificador es silencio que no se oye en Chrome.
-        if std::mem::replace(&mut self.fresh, false) && time <= 0 {
-            self.skip = self.dec.head().pre_skip;
+        // Al empezar y tras cada salto (el decodificador vuelve de cero), como Chrome: el retardo
+        // del codificador no se oye.
+        if std::mem::replace(&mut self.fresh, false) {
+            (self.skip, self.base, self.emitted) = (self.dec.head().pre_skip, time, 0);
         }
         let skip = self.skip.min(n);
         self.skip -= skip;
-        if skip < n {
-            let start = time + (skip as i64) * TICKS_PER_SECOND / i64::from(OPUS_RATE);
-            self.ready = Some((AudioChunk { time: start, frames: n - skip }, self.pcm[skip * ch..n * ch].to_vec()));
+        // Redondeado como Chrome (`AudioDiscardHelper::TimeDeltaToFrames`).
+        let tail = (i128::from(discard.max(0)) * i128::from(OPUS_RATE) + i128::from(TICKS_PER_SECOND) / 2) / i128::from(TICKS_PER_SECOND);
+        let end = n - usize::try_from(tail).unwrap_or(usize::MAX).min(n - skip);
+        if skip < end {
+            let after = i64::try_from(i128::from(self.emitted) * i128::from(TICKS_PER_SECOND) / i128::from(OPUS_RATE)).unwrap_or(i64::MAX);
+            self.ready = Some((AudioChunk { time: self.base.saturating_add(after), frames: end - skip }, self.pcm[skip * ch..end * ch].to_vec()));
+            self.emitted += (end - skip) as u64;
         }
         Ok(true)
     }
@@ -140,25 +150,33 @@ mod tests {
         vec![if stereo { 0xFC } else { 0xF8 }]
     }
 
+    /// El retardo del codificador se descarta al empezar y tras cada salto, y lo que sale va
+    /// seguido desde el tiempo del primer paquete (como Chrome: YouTube pone sus paquetes de
+    /// 20 ms a 0, 21, 41... ms y se oyen sin huecos).
     #[test]
-    fn skips_the_encoder_delay_only_at_the_start() {
+    fn skips_the_encoder_delay_after_every_reset() {
         let mut d = SoftOpus::new(&head(2, 312)).unwrap();
         let mut out = Vec::new();
-        assert!(d.push(&silence(true), 0).unwrap());
-        assert!(!d.push(&silence(true), 200_000).unwrap(), "sin sacar lo anterior no entra mas");
+        assert!(d.push(&silence(true), 0, 0).unwrap());
+        assert!(!d.push(&silence(true), 210_000, 0).unwrap(), "sin sacar lo anterior no entra mas");
         let c = d.pull(&mut out).unwrap();
-        assert_eq!((c.frames, c.time, out.len()), (960 - 312, 312 * TICKS_PER_SECOND / 48_000, (960 - 312) * 2));
-        assert!(d.push(&silence(true), 200_000).unwrap());
+        assert_eq!((c.frames, c.time, out.len()), (960 - 312, 0, (960 - 312) * 2));
+        assert!(d.push(&silence(true), 210_000, 0).unwrap());
         let c = d.pull(&mut out).unwrap();
-        assert_eq!((c.frames, c.time), (960, 200_000));
-        // Un salto a la mitad no descarta nada; uno al principio, si.
+        assert_eq!((c.frames, c.time), (960, 135_000), "seguido de lo anterior: 648 muestras");
+        // Tras un salto a la mitad, igual.
         d.flush();
-        assert!(d.push(&silence(true), 5_000_000).unwrap());
-        assert_eq!(d.pull(&mut out).unwrap().frames, 960);
-        d.flush();
-        assert!(d.push(&silence(true), 0).unwrap());
-        assert_eq!(d.pull(&mut out).unwrap().frames, 960 - 312);
+        assert!(d.push(&silence(true), 5_000_000, 0).unwrap());
+        let c = d.pull(&mut out).unwrap();
+        assert_eq!((c.frames, c.time), (960 - 312, 5_000_000));
         assert!(d.pull(&mut out).is_none());
+        // Sin desbordar al final de la escala.
+        d.flush();
+        assert!(d.push(&silence(true), i64::MAX - 1, 0).unwrap());
+        assert!(d.push(&silence(true), 0, 0).is_ok());
+        assert_eq!(d.pull(&mut out).unwrap().time, i64::MAX - 1);
+        assert!(d.push(&silence(true), 0, 0).unwrap());
+        assert_eq!(d.pull(&mut out).unwrap().time, i64::MAX);
     }
 
     /// CELT con bytes cualesquiera tras el TOC se decodifica (ruido): asi lo usa la prueba de
@@ -177,7 +195,7 @@ mod tests {
                 x ^= x << 5;
                 x as u8
             }));
-            assert!(d.push(&p, i * 200_000).unwrap());
+            assert!(d.push(&p, i * 200_000, 0).unwrap());
             out.clear();
             assert_eq!(d.pull(&mut out).unwrap().frames, 960);
             energy += out.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>();
@@ -185,18 +203,38 @@ mod tests {
         assert!(energy / (50.0 * 1920.0) > 1e-4, "{energy}");
     }
 
+    /// El `DiscardPadding` quita muestras del final del paquete (redondeadas a la mas cercana);
+    /// si pasa del paquete, lo deja vacio. Junto al retardo inicial, se suman.
+    #[test]
+    fn discard_padding_trims_the_end() {
+        let mut d = SoftOpus::new(&head(1, 0)).unwrap();
+        let mut out = Vec::new();
+        // 10 ms = 480 muestras.
+        assert!(d.push(&silence(false), 1_000_000, 100_000).unwrap());
+        let c = d.pull(&mut out).unwrap();
+        assert_eq!((c.frames, c.time, out.len()), (480, 1_000_000, 480));
+        // 1 tick son 0,0048 muestras: nada.
+        assert!(d.push(&silence(false), 1_200_000, 1).unwrap());
+        assert_eq!(d.pull(&mut out).unwrap().frames, 960);
+        assert!(d.push(&silence(false), 1_400_000, 400_000).unwrap());
+        assert!(d.pull(&mut out).is_none(), "todo el paquete");
+        let mut d = SoftOpus::new(&head(1, 312)).unwrap();
+        assert!(d.push(&silence(false), 0, 100_000).unwrap());
+        assert_eq!(d.pull(&mut out).unwrap().frames, 960 - 312 - 480);
+    }
+
     /// Un retardo mayor que un paquete se descarta a lo largo de los siguientes.
     #[test]
     fn long_encoder_delay_spans_packets() {
         let mut d = SoftOpus::new(&head(1, 2000)).unwrap();
         let mut out = Vec::new();
-        assert!(d.push(&silence(false), 0).unwrap());
+        assert!(d.push(&silence(false), 0, 0).unwrap());
         assert!(d.pull(&mut out).is_none(), "960 de 2000");
-        assert!(d.push(&silence(false), 200_000).unwrap());
+        assert!(d.push(&silence(false), 200_000, 0).unwrap());
         assert!(d.pull(&mut out).is_none(), "1920 de 2000");
-        assert!(d.push(&silence(false), 400_000).unwrap());
+        assert!(d.push(&silence(false), 400_000, 0).unwrap());
         let c = d.pull(&mut out).unwrap();
-        assert_eq!((c.frames, c.time), (960 - 80, 400_000 + 80 * TICKS_PER_SECOND / 48_000));
+        assert_eq!((c.frames, c.time), (960 - 80, 0), "lo descartado no cuenta");
     }
 
     #[test]
@@ -206,7 +244,7 @@ mod tests {
         assert!(SoftOpus::new(&head(3, 0)).is_err(), "familia 0 con mas de dos canales");
         let mut d = SoftOpus::new(&head(1, 0)).unwrap();
         // Codigo 3 con 0 tramas.
-        assert_eq!(d.push(&[0xFB, 0x00], 0).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(d.push(&[0xFB, 0x00], 0, 0).unwrap_err().kind(), io::ErrorKind::InvalidData);
         let mut a = ADec::Opus(Box::new(SoftOpus::new(&head(1, 0)).unwrap()));
         assert_eq!((a.sample_rate(), a.channels()), (48_000, 1));
         let p = Packet::new(0, &silence(false), 0, 200_000, true).unwrap();
@@ -214,5 +252,10 @@ mod tests {
         let mut out = Vec::new();
         assert_eq!(a.pull(&mut out).unwrap().unwrap().frames, 960);
         assert_eq!(out.len(), 960);
+        // El relleno del paquete llega al decodificador.
+        let mut p = Packet::new(0, &silence(false), 200_000, 200_000, true).unwrap();
+        p.discard = 100_000;
+        assert!(a.push(&p).unwrap());
+        assert_eq!(a.pull(&mut out).unwrap().unwrap().frames, 480);
     }
 }
