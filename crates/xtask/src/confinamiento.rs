@@ -133,6 +133,7 @@ const BINARIOS_PERMITIDOS: &[(&str, &str)] = &[];
 const RUTAS_ENTRE_PAQUETES: &[(&str, &str, &str)] = &[
     ("crates/engine/tests/", "crates/webapi/tests/cts_comun/", "pruebas de conformidad de WebGL comunes con rsm-webapi"),
     ("crates/webapi/tests/", "crates/wasm/examples/wast/", "lector de `.wast` comun con rsm-wasm"),
+    ("crates/browser/tests/", "crates/engine/tests/wptserve/", "servidor y lista de pruebas de WPT comunes con rsm-engine"),
 ];
 
 /// Archivos de herramientas que fijan el compilador (`rust-toolchain`): hoy ninguno es legitimo, y uno con `path`

@@ -80,6 +80,15 @@ crypto-vectores tls-x25519 518
 crypto-vectores x25519 518
 codec-vp9 vectores 303
 
+# web-platform-tests en los procesos del navegador, con los marcos cargados (crates/browser/tests/wpt.rs): subpruebas
+# superadas en los archivos que terminan. Linea base con cada documento en su propio entorno JS.
+wpt-browser html/browsers/the-window-object 100
+wpt-browser html/browsers/windows/nested-browsing-contexts 6
+wpt-browser html/browsers/origin 12
+wpt-browser html/browsers/the-windowproxy-exotic-object 13
+wpt-browser html/semantics/embedded-content/the-iframe-element 77
+wpt-browser webmessaging 237
+
 # Suites de Khronos de WebGL a traves del motor, en WARP (crates/engine/tests/webgl_cts.rs):
 # comprobaciones superadas y archivos sin fallos.
 webgl-khronos comprobaciones 72885

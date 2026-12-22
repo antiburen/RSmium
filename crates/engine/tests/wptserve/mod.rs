@@ -7,6 +7,8 @@
 //! del navegador que el motor no tiene (`Origin`, consulta previa de CORS, redirecciones,
 //! respuestas opacas), con las reglas de Fetch. Un manejador que no esta aqui responde 404.
 
+pub mod files;
+
 use rsm_engine::host::{Credentials, Destination, FetchRequest, RedirectMode, ReferrerPolicy, RequestMode, ResponseHead};
 use rsm_url::Url;
 use rsm_webapi::WsNotice;
