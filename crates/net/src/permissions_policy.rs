@@ -8,22 +8,41 @@ use crate::headers::Headers;
 use crate::isolation::{Bare, Sf};
 use rsm_url::{Origin, Url};
 
+/// Cuantos rasgos hay.
+const COUNT: usize = 7;
+
 /// Los rasgos que se aplican.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
     CrossOriginIsolated,
     Fullscreen,
     PictureInPicture,
+    ClipboardRead,
+    ClipboardWrite,
+    PublicKeyCredentialsCreate,
+    PublicKeyCredentialsGet,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 3] = [Feature::CrossOriginIsolated, Feature::Fullscreen, Feature::PictureInPicture];
+    pub const ALL: [Feature; COUNT] = [
+        Feature::CrossOriginIsolated,
+        Feature::Fullscreen,
+        Feature::PictureInPicture,
+        Feature::ClipboardRead,
+        Feature::ClipboardWrite,
+        Feature::PublicKeyCredentialsCreate,
+        Feature::PublicKeyCredentialsGet,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Feature::CrossOriginIsolated => "cross-origin-isolated",
             Feature::Fullscreen => "fullscreen",
             Feature::PictureInPicture => "picture-in-picture",
+            Feature::ClipboardRead => "clipboard-read",
+            Feature::ClipboardWrite => "clipboard-write",
+            Feature::PublicKeyCredentialsCreate => "publickey-credentials-create",
+            Feature::PublicKeyCredentialsGet => "publickey-credentials-get",
         }
     }
 
@@ -116,7 +135,7 @@ pub fn container_allowlist(allow: &str, feature: Feature, parent: &Origin, src: 
 
 /// Lo que el elemento de un marco concede a cada rasgo.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Container([Option<Allowlist>; 3]);
+pub struct Container([Option<Allowlist>; COUNT]);
 
 impl Container {
     /// `allow` y `allowfullscreen`, los atributos del elemento; `parent`, el origen de quien lo
@@ -136,9 +155,9 @@ impl Container {
 /// La politica de un documento. Sin calcular (`default`), no permite nada.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Policy {
-    enabled: [bool; 3],
+    enabled: [bool; COUNT],
     /// Lo que declara su cabecera, que tambien limita a sus marcos.
-    declared: [Option<Allowlist>; 3],
+    declared: [Option<Allowlist>; COUNT],
 }
 
 impl Policy {
@@ -148,7 +167,7 @@ impl Policy {
 
     /// Documento de nivel superior de origen `origin`, con las cabeceras de su respuesta.
     pub fn top(headers: &Headers, origin: &Origin) -> Policy {
-        Policy::with(headers, origin, [true; 3])
+        Policy::with(headers, origin, [true; COUNT])
     }
 
     /// Documento de origen `origin` en un marco de este, de origen `own`, cuyo elemento concede
@@ -168,7 +187,7 @@ impl Policy {
     }
 
     /// "Is feature enabled in document for origin": lo heredado y lo que declara su cabecera.
-    fn with(headers: &Headers, origin: &Origin, inherited: [bool; 3]) -> Policy {
+    fn with(headers: &Headers, origin: &Origin, inherited: [bool; COUNT]) -> Policy {
         let declared = Feature::ALL.map(|f| declared_allowlist(headers, f, origin));
         let enabled = Feature::ALL.map(|f| inherited[f as usize] && declared[f as usize].as_ref().is_none_or(|d| d.matches(origin)));
         Policy { enabled, declared }
@@ -212,6 +231,23 @@ mod tests {
         assert_eq!(d("Cross-Origin-Isolated=()"), None);
     }
 
+    /// El portapapeles: por defecto solo el mismo origen; un marco ajeno necesita `allow`, y la
+    /// cabecera de quien lo contiene lo limita.
+    #[test]
+    fn clipboard_features() {
+        let (a, b) = (o("https://a.com"), o("https://b.com"));
+        for (feature, name) in [(Feature::ClipboardRead, "clipboard-read"), (Feature::ClipboardWrite, "clipboard-write")] {
+            assert_eq!(feature.name(), name);
+            let run = |header: &str, allow: &str, child: &Origin| in_frame(feature, header, allow, false, child, child, "");
+            assert!(Policy::top(&h(&[]), &a).enabled(feature));
+            assert!(!Policy::top(&h(&[("permissions-policy", &format!("{name}=()"))]), &a).enabled(feature));
+            assert!(run("", "", &a));
+            assert!(!run("", "", &b));
+            assert!(run("", name, &b));
+            assert!(!run(&format!("{name}=(self)"), name, &b));
+        }
+    }
+
     #[test]
     fn allow_attribute() {
         let (a, b) = (o("https://a.com"), o("https://b.com"));
@@ -233,6 +269,21 @@ mod tests {
         let top = Policy::top(&h(&[("permissions-policy", parent_header)]), &a);
         let container = Container::new(allow, legacy, &a, src);
         top.frame(&a, &container, child, &h(&[("permissions-policy", child_header)])).enabled(feature)
+    }
+
+    #[test]
+    fn credential_features_default_to_the_same_origin_and_can_be_delegated() {
+        let (a, b) = (o("https://a.com"), o("https://b.com"));
+        for f in [Feature::PublicKeyCredentialsCreate, Feature::PublicKeyCredentialsGet] {
+            assert!(Policy::top(&Headers::new(), &a).enabled(f));
+            assert!(in_frame(f, "", "", false, &a, &a, ""));
+            assert!(!in_frame(f, "", "", false, &b, &b, ""));
+            assert!(in_frame(f, "", f.name(), false, &b, &b, ""));
+            let header = format!("{}=()", f.name());
+            assert!(!Policy::top(&h(&[("permissions-policy", &header)]), &a).enabled(f));
+        }
+        // Delegar la firma no delega el alta.
+        assert!(!in_frame(Feature::PublicKeyCredentialsCreate, "", "publickey-credentials-get", false, &b, &b, ""));
     }
 
     #[test]

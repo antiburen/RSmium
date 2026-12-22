@@ -133,6 +133,9 @@ impl Compiler<'_> {
                                 t
                             };
                             self.named(init, to, Some(name))?;
+                            if kind.disposes() {
+                                self.add_resource(*kind, to)?;
+                            }
                             self.init_var(name, to)?;
                         }
                         self.release(t);
@@ -207,6 +210,10 @@ impl Compiler<'_> {
                 let [init, test, update, body] = **parts;
                 self.reset_completion();
                 self.enter_scope(*scope)?;
+                let disposal = match self.ast.get(init) {
+                    &Node::Var(k, _) if k.disposes() => Some(self.open_disposal(k == VarKind::AwaitUsing)?),
+                    _ => None,
+                };
                 if init != NIL {
                     if matches!(self.ast.get(init), Node::Var(..)) {
                         self.stmt(init)?;
@@ -243,6 +250,9 @@ impl Compiler<'_> {
                 self.patch_all(exit);
                 let (breaks, _) = self.pop_loop();
                 self.patch_all(breaks);
+                if let Some(d) = disposal {
+                    self.close_disposal(d)?;
+                }
                 self.exit_scope();
             }
             &Node::ForIn(scope, lhs, rhs, body) => {
@@ -297,8 +307,19 @@ impl Compiler<'_> {
                     self.emit_t(Op::IterNext(v, it))
                 };
                 let start = self.here();
+                let disposal = match self.ast.get(lhs) {
+                    &Node::Var(k, _) if k.disposes() => {
+                        let d = self.open_disposal(k == VarKind::AwaitUsing)?;
+                        self.add_resource(k, v)?;
+                        Some(d)
+                    }
+                    _ => None,
+                };
                 self.for_binding(lhs, v)?;
                 self.stmt(body)?;
+                if let Some(d) = disposal {
+                    self.close_disposal(d)?;
+                }
                 let end = self.here();
                 self.patch_conts();
                 self.emit(Op::Loop(top));
@@ -408,9 +429,7 @@ impl Compiler<'_> {
             }
             Node::Block(scope, body) => {
                 self.enter_scope(*scope)?;
-                for &s in body.iter() {
-                    self.stmt(s)?;
-                }
+                self.stmt_list(body)?;
                 self.exit_scope();
             }
             Node::Empty => {}

@@ -215,7 +215,7 @@ pub enum Body {
     Failed,
 }
 
-fn extract_body(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<(Vec<u8>, Option<String>)> {
+pub(crate) fn extract_body(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<(Vec<u8>, Option<String>)> {
     if v.is_string() {
         return Ok((to_str(cx, rt, v)?.into_bytes(), Some("text/plain;charset=UTF-8".into())));
     }
@@ -308,6 +308,8 @@ pub struct Inflight {
     pub url: String,
     /// La promesa se cumple con la respuesta en una caja ([`fetch_boxed`]).
     pub boxed: bool,
+    /// Pedida con `keepalive`: los bytes de su cuerpo (ver [`NetState::keepalive_fits`]).
+    pub keepalive: usize,
 }
 
 #[derive(Default)]
@@ -318,11 +320,22 @@ pub struct NetState {
     pub waiters: Vec<(Rooted, Rooted, u8)>,
     /// Ultimas balizas (`sendBeacon`) enviadas: nadie espera su respuesta, pero una redireccion
     /// negada por la CSP se avisa igual.
-    pub beacons: std::collections::VecDeque<RequestId>,
+    pub beacons: std::collections::VecDeque<(RequestId, usize)>,
 }
 
 /// Balizas que se recuerdan para avisar de sus redirecciones negadas.
 pub(crate) const MAX_BEACONS: usize = 64;
+/// Bytes de cuerpo que un documento tiene en vuelo con `keepalive` (Fetch y Chrome).
+pub(crate) const MAX_KEEPALIVE_BYTES: usize = 64 << 10;
+
+impl NetState {
+    /// Caben `n` bytes mas de cuerpo con `keepalive`, entre `fetch` y `sendBeacon`.
+    pub(crate) fn keepalive_fits(&self, n: usize) -> bool {
+        let fetches: usize = self.inflight.values().map(|i| i.keepalive).sum();
+        let beacons: usize = self.beacons.iter().map(|b| b.1).sum();
+        fetches + beacons + n <= MAX_KEEPALIVE_BYTES
+    }
+}
 
 fn response_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
     let d = cx.obj_data(rt, v)?;
@@ -921,6 +934,12 @@ fn start_fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo, in_box: bool) -> Host
         Body::Bytes(b) => Some(b),
         _ => None,
     };
+    let kept = if keepalive { body.as_ref().map_or(0, |b| b.len()) } else { 0 };
+    if keepalive && !cx.page.borrow().net.keepalive_fits(kept) {
+        let e = network_error(cx, rt);
+        rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?;
+        return Ok(p);
+    }
     let id = cx.host().fetch(FetchRequest {
         url,
         method,
@@ -946,7 +965,16 @@ fn start_fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo, in_box: bool) -> Host
     let pr = rt.root(p);
     cx.page.borrow_mut().net.inflight.insert(
         id,
-        Inflight { promise: Some(pr), response: None, xhr: None, signal: Some(sr), clones: Vec::new(), url: u.as_str().to_string(), boxed: in_box },
+        Inflight {
+            promise: Some(pr),
+            response: None,
+            xhr: None,
+            signal: Some(sr),
+            clones: Vec::new(),
+            url: u.as_str().to_string(),
+            boxed: in_box,
+            keepalive: kept,
+        },
     );
     let cx2 = cx.self_rc();
     let _ = cx2;
@@ -1081,7 +1109,7 @@ fn fail_by_csp(cx: &Cx, rt: &mut Runtime, id: RequestId) -> Res<()> {
 pub fn on_blocked(cx: &Cx, rt: &mut Runtime, id: RequestId, blocked: &str) -> Res<()> {
     let beacon = {
         let mut p = cx.page.borrow_mut();
-        let i = p.net.beacons.iter().position(|b| *b == id);
+        let i = p.net.beacons.iter().position(|b| b.0 == id);
         i.and_then(|i| p.net.beacons.remove(i)).is_some()
     };
     if beacon {
@@ -1157,6 +1185,8 @@ fn data_for(cx: &Cx, rt: &mut Runtime, id: RequestId, resp: Value, bytes: &[u8])
 
 #[doc(hidden)] // interno de rsm-webapi
 pub fn on_finished(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<()> {
+    // Una baliza que termina libera sus bytes.
+    cx.page.borrow_mut().net.beacons.retain(|b| b.0 != id);
     let Some(inf) = cx.page.borrow_mut().net.inflight.remove(&id) else { return Ok(()) };
     if let Some(x) = inf.xhr {
         let x = x.get(rt);
@@ -1578,6 +1608,7 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             clones: Vec::new(),
             url: u.as_ref().map(|u| u.as_str().to_string()).unwrap_or_default(),
             boxed: false,
+            keepalive: 0,
         },
     );
     if timeout > 0 {
@@ -1606,10 +1637,7 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let args = rt.array(&[])?;
         let args = rt.root(args);
         let now = cx.now();
-        let mut p = cx.page.borrow_mut();
-        p.ev.next_timer = p.ev.next_timer.wrapping_add(1).max(1);
-        let tid = p.ev.next_timer;
-        p.ev.timers.insert(tid, crate::eventloop::Timer { due: now + timeout as f64, interval: None, nesting: 0, cb, args });
+        cx.page.borrow_mut().ev.add_timer(now, now + timeout as f64, None, 0, cb, args);
     }
     UNDEF
 }

@@ -126,7 +126,7 @@ fn antihuellas() {
         eq(navigator.userAgent.indexOf('Windows NT 10.0') > 0, true); eq(navigator.hardwareConcurrency, 4); eq(navigator.platform, 'Win32');
         eq(navigator.plugins.length, 0); eq(navigator.mimeTypes.length, 0); eq(navigator.webdriver, false); eq(navigator.language, 'en-US');
         eq('deviceMemory' in navigator, false); eq('getBattery' in navigator, false); eq('connection' in navigator, true);
-        eq('mediaDevices' in navigator, false); eq('geolocation' in navigator, false); eq('clipboard' in navigator, false); eq('serviceWorker' in navigator, false);
+        eq('mediaDevices' in navigator, false); eq('geolocation' in navigator, false); eq('clipboard' in navigator, true); eq('serviceWorker' in navigator, false);
         eq('userAgentData' in navigator, false); eq('sendBeacon' in navigator, true);
         eq(screen.width % 100, 0); eq(screen.colorDepth, 24); eq(devicePixelRatio, 1);
         const t = performance.now(); eq(Math.round(t * 10) / 10, t, 'resolucion reducida');
@@ -211,7 +211,7 @@ fn estilos_y_geometria() {
         r#"
         document.body.innerHTML = '<div id=caja style="color: red; margin-top: 3px">x</div>';
         const d = document.getElementById('caja');
-        eq(d.style.color, 'rgb(255, 0, 0)'); eq(d.style.marginTop, '3px'); d.style.backgroundColor = 'blue';
+        eq(d.style.color, 'red'); eq(d.style.marginTop, '3px'); d.style.backgroundColor = 'blue';
         assert(d.getAttribute('style').indexOf('background-color') >= 0);
         d.style.setProperty('--var', '5'); eq(d.style.getPropertyValue('--var'), '5');
         d.style.removeProperty('color'); eq(d.style.color, '');

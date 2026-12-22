@@ -154,6 +154,8 @@ impl Player {
 
 #[derive(Default)]
 pub struct Players {
+    /// Cuenta un fotograma nuevo (sin imagen) cada vez que avanza el reloj de un video.
+    pub frames: bool,
     players: BTreeMap<u32, Player>,
     /// Lo pedido desde la ultima apertura, para la vuelta siguiente: un reproductor de verdad no
     /// contesta en el mismo instante en que se abre (la pagina ve antes `loadstart`).
@@ -163,6 +165,13 @@ pub struct Players {
 impl Players {
     /// Atiende lo que pidio la pagina y avanza los relojes hasta `now`. Devuelve las novedades
     /// para el motor. `fetch` da los bytes de una URL (y si la respuesta es opaca).
+    /// Las muestras (inicio y fin) que tiene la pista `track` del `MediaSource`, ordenadas.
+    pub fn samples(&self, track: u32) -> Vec<(i64, i64)> {
+        let mut out: Vec<(i64, i64)> = self.players.values().filter_map(|p| p.tracks.get(&track)).flatten().copied().collect();
+        out.sort_unstable();
+        out
+    }
+
     pub fn pump(&mut self, calls: Vec<Call>, now: Instant, fetch: &mut Fetch<'_>) -> Vec<(u32, MediaUpdate)> {
         let mut out = Vec::new();
         let mut now_calls = std::mem::take(&mut self.later);
@@ -259,7 +268,7 @@ impl Players {
                         }
                         Command::Rate(r) => p.rate = r,
                         Command::Loop(on) => p.looping = on,
-                        Command::Volume(..) | Command::Visible(_) => {}
+                        Command::Volume(..) | Command::Visible(_) | Command::PreservesPitch(_) => {}
                     }
                     p.last = Some(now);
                 }
@@ -307,7 +316,11 @@ impl Players {
                 out.push((id, MediaUpdate::State(Update::Ready(state))));
             }
             if let Some(m) = &p.control {
-                Control(Mem(m.clone())).set_clock(p.clock, p.playing && enough && !p.ended);
+                let control = Control(Mem(m.clone()));
+                if self.frames && (control.frame_seq() == 0 || control.clock() != p.clock) {
+                    control.bump_frame_seq();
+                }
+                control.set_clock(p.clock, p.playing && enough && !p.ended);
             }
         }
         out

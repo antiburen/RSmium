@@ -1797,3 +1797,71 @@ fn vp9_mse_plays_on_gpu_and_falls_back_to_software() {
     let (title, r) = run("vp90-2-03-size-352x288.webm", false, true);
     assert_eq!(title, "fin 2 352x288", "{r}");
 }
+
+/// Variable con la que este binario hace de navegador (ver `fake_browser_entry`).
+const FAKE_BROWSER: &str = "RSM_NAVEGADOR_FALSO";
+
+/// Hace de navegador: lanza el proceso de GPU como lo hace el navegador, dice su pid y espera a
+/// que lo maten.
+#[test]
+fn fake_browser_entry() {
+    if std::env::var_os(FAKE_BROWSER).is_none() || sandbox::is_sandboxed_child() {
+        return;
+    }
+    let mut cfg = sandbox::gpu_config();
+    cfg.args = args("gpu_child_entry");
+    // `dormido`: duerme un minuto antes de saludar, sin leer el canal, asi que cerrarse este no lo
+    // termina: solo el job. No llega a tocar el controlador: vale en un equipo sin GPU.
+    cfg.env = vec![(rsmium::gpu::ENV.into(), "1".into()), (rsmium::gpu::ENV_TEST.into(), "dormido".into())];
+    cfg.limits = rsmium::gpu::channel_limits();
+    let (process, _channel) = sandbox::launch(&cfg).unwrap();
+    println!("GPU-PID {}", process.pid());
+    std::thread::sleep(Duration::from_secs(120));
+}
+
+/// Si el navegador muere de golpe, su proceso de GPU termina aunque no este leyendo el canal: lo
+/// termina el sistema al cerrarse el job, cuyo unico handle tenia el navegador.
+#[test]
+fn gpu_process_ends_with_an_abruptly_killed_browser() {
+    use rsm_sys::process::{Process, ProcessAccess};
+    use std::io::BufRead;
+    struct Browser(std::process::Child);
+    impl Drop for Browser {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    // La prueba se lanza a si misma para hacer de navegador. `sandbox::launch` no sirve: el navegador
+    // tiene que poder lanzar a su vez su proceso de GPU.
+    #[allow(clippy::disallowed_methods)]
+    let mut browser = Browser(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["fake_browser_entry", "--exact", "--nocapture", "--test-threads=1"])
+            .env(FAKE_BROWSER, "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let out = std::io::BufReader::new(browser.0.stdout.take().unwrap());
+    let pid: u32 = out
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|l| l.split_once("GPU-PID ").and_then(|(_, p)| p.trim().parse().ok()))
+        .expect("el navegador falso no lanzo el proceso de GPU");
+    // Un proceso terminado no deja abrirse o ya no tiene memoria.
+    let alive = || Process::open(pid, ProcessAccess::QueryLimited).and_then(|p| p.memory_usage()).is_ok_and(|m| m.working_set > 0);
+    assert!(alive(), "el proceso de GPU {pid} no estaba vivo antes de matar al navegador");
+    // `TerminateProcess`: el navegador no ejecuta nada mas.
+    browser.0.kill().unwrap();
+    browser.0.wait().unwrap();
+    // El plazo solo corta el fallo: dormido, el proceso acabaria solo pasado un minuto.
+    let end = Instant::now() + Duration::from_secs(30);
+    while alive() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!alive(), "el proceso de GPU {pid} sigue vivo sin su navegador");
+}

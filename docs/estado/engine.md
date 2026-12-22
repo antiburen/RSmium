@@ -10,8 +10,10 @@ por página, con las reglas de su `<style>`); a lo que muestra un `<use>` sin te
 `<svg>` oculto) se le aplican las hojas, como a la copia en los demás navegadores (hasta 4 096 elementos). Los colores
 con `light-dark()` siguen el `color-scheme` del elemento. El ratón, `:hover`, el cursor y `elementFromPoint` llegan a
 las formas de un `<svg>` en línea con su `pointer-events` (un relleno `transparent` cuenta, `none` no); el trazo se
-mide sin juntas ni extremos, el texto por la caja de cada tramo (el destino es el `<text>`, no su `tspan`) y las
-máscaras no recortan la puntería.
+mide sin juntas ni extremos, el texto por la celda de cada carácter (el destino es el `<text>`, no su `tspan`) y las
+máscaras no recortan la puntería. El texto se coloca carácter a carácter (`x`, `y`, `dx`, `dy`, `rotate`,
+`textLength`, `text-anchor`) y es lo mismo que miden los scripts. Los patrones (`<pattern>`) se repiten en rellenos y
+trazos, y las pinturas heredan de su plantilla (`href`).
 
 Con scripts (clásicos y módulos, en el orden del estándar: bloqueantes, `defer`, `async`, `document.write`), medido en release en
 diez sitios reales: primer pintado entre 85 y 285 ms desde la cabecera (GitHub, 0,8 s, porque antes
@@ -39,8 +41,7 @@ No soportado o pendiente:
 - Shadow DOM: estilo, layout, pintura y punteria usan el árbol aplanado; las `<link>` de hojas dentro de una sombra
   no se cargan.
 - Con scripts: los scripts no esperan a las hojas de estilo pendientes; los módulos que llegan juntos se compilan antes de pintar; las hojas que añade un script van al final de la
-  cascada; `scroll` solo se avisa para el documento; la selección
-  hecha por scripts no se pinta; `IntersectionObserver` no descuenta recortes de ancestros; los valores usados de
+  cascada; `scroll` solo se avisa para el documento; `IntersectionObserver` no descuenta recortes de ancestros; los valores usados de
   `getComputedStyle` solo cubren `width` y `height`; el aviso de validación nativo no sale si el envío lo inicia un clic.
 - `Content-Security-Policy` solo restringe scripts (cabecera y `<meta>`), no imágenes ni estilos.
 - Al abrir un menú desplegable hecho con scripts puede quedar una franja sin repintar junto a él.
@@ -99,9 +100,12 @@ No soportado o pendiente:
   invertirse, se acorta como en la especificación. Sin eventos ni transiciones en pseudoelementos.
 - Filtros SVG, `border-image`, `background-blend-mode`; máscaras por luminancia. `backdrop-filter` no se aplica
   dentro de un grupo con opacidad, mezcla o filtro propios, ni a más de dos niveles.
-- `scroll-padding` y `scroll-margin` se aplican al saltar a un fragmento y en `scrollIntoView()`; `scroll-snap-*` no.
-- SVG: filtros, máscaras, patrones, marcadores, `<image>`, `foreignObject`, `textPath` y animaciones.
+- `scroll-padding` y `scroll-margin` se aplican al saltar a un fragmento, en `scrollIntoView()` y con `scroll-snap`.
+- SVG: filtros, máscaras, marcadores, `<image>`, `foreignObject`, `textPath`, animaciones y patrones en el relleno de
+  texto. Un patrón o degradado heredado con `context-fill` o `context-stroke` usa la caja de cada forma, no la del
+  elemento que da el contexto. Un archivo `.svg` abierto directamente se muestra como una imagen: sin DOM ni scripts.
 - Formularios: `pattern`, selectores de archivo, fecha y color, `datalist`; texto de los campos sin bidi.
-- Arrastrar y soltar, `contenteditable`, `accesskey` y desplazamiento automático al seleccionar.
+- Arrastrar y soltar, `accesskey` y desplazamiento automático al seleccionar; en `contenteditable` hace falta
+  JavaScript (la edición la hace la ventana de scripts; ver `webapi.md`).
 - `:visited` marca los enlaces seguidos en el propio documento y los que indique el anfitrión.
 - La página no pide `/favicon.ico` si no lo declara.

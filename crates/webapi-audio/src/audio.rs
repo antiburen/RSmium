@@ -2,23 +2,26 @@
 //! salida por el integrador (`Host::audio_*`), la decodificacion de `decodeAudioData` y los
 //! eventos de confianza.
 //!
-//! Reloj de un `AudioContext`: en marcha avanza con el reloj del `Host` desde la ultima
-//! reanudacion; el grafo se calcula por delante (`LEAD`) a golpe de temporizador interno, y lo
-//! calculado va a la salida del integrador. Sin salida (sin dispositivo, o en pruebas) se calcula
-//! igual y se descarta. Un `OfflineAudioContext` no tiene reloj: `audio.js` le pide trozos.
+//! Un `AudioContext` se calcula en el hilo de audio (ver [`crate::live`]): las llamadas van a un
+//! grafo que responde al momento y, al acabar la tarea, juntas, al que suena. Su reloj avanza con
+//! el de la salida (o, sin dispositivo, con el del hilo) desde la ultima reanudacion, calculado
+//! por delante (`LEAD`); dentro de una tarea no cambia. Sin hilo (`Host::audio_thread` da `None`) el
+//! que suena se calcula a golpe de temporizador interno. Un `OfflineAudioContext` no tiene reloj:
+//! `audio.js` le pide trozos, que se calculan en el hilo de los scripts.
 
 use crate::bind::{call, get, list_from, to_num, to_str};
 use crate::cx::{Cx, Res};
 use crate::exc::dom_err;
+use crate::live::{self, Device, Live, Op, Sound};
 use rsm_js::{CallInfo, Runtime, Value};
 use rsm_webaudio::{
     Automation, ChannelConfig, CountMode, DistanceModel, FilterType, Graph, Interpretation, NodeId, NodeKind, OscType, Oversample, PannerSettings,
     PanningModel, QUANTUM,
 };
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 
 /// Nombres globales de Web Audio (forma de Chrome; ver `docs/estado/webaudio.md`).
 pub const NAMES: &[&str] = &[
@@ -85,6 +88,11 @@ pub use rsm_webaudio::delay_bytes;
 /// nodos y formas de onda (cada una una vez) y decodificaciones en curso. La de los `Float32Array` la
 /// cuenta el tope del motor JS.
 pub const MAX_NATIVE_BYTES: usize = 512 << 20;
+/// Llamadas entregadas que un contexto junta como mucho sin aplicar en el grafo que suena, y bytes
+/// que retienen (curvas, muestras, respuestas preparadas): al pasarlos las aplica el hilo de los
+/// scripts.
+pub const MAX_BATCH_CALLS: usize = 1 << 16;
+pub const MAX_BATCH_BYTES: usize = 32 << 20;
 /// Contextos sin conexion terminados que se conservan (los mas recientes).
 pub const MAX_CLOSED: usize = 8;
 /// Decodificaciones a la vez (las demas esperan su turno en `audio.js`).
@@ -98,51 +106,118 @@ pub const DECODE_PACKET_WORK: usize = 1 << 17;
 const MAX_LIST: usize = 1 << 16;
 
 struct Ctx {
+    /// Sin conexion, el grafo que se calcula; en tiempo real, el que responde a los scripts, que
+    /// no se calcula (el que suena esta en `live`).
     graph: Graph,
     channels: u32,
-    /// En tiempo real (`AudioContext`); si no, sin conexion.
-    live: bool,
-    /// Salida del integrador (contexto en tiempo real, tras la primera reanudacion).
+    /// En tiempo real (`AudioContext`).
+    live: Option<Realtime>,
+}
+
+/// Lo que el hilo de los scripts guarda de un contexto en tiempo real.
+struct Realtime {
+    sound: Arc<Live>,
+    /// Lo calcula el hilo de audio.
+    threaded: bool,
+    /// Llamadas de la primitiva en curso, aun sin entregar; lo que retienen que el grafo de los
+    /// scripts ya no (o nunca) tiene, y las tablas de oscilador ya contadas en ello.
+    ops: Vec<Op>,
+    held: usize,
+    waves: HashSet<usize>,
+    /// Salida del integrador (tras la primera reanudacion).
     out: Option<u32>,
     running: bool,
-    /// Reloj del `Host` (ms) y tramas reproducidas en la ultima reanudacion.
-    base_ms: f64,
-    base_frames: u64,
-    scratch: Vec<f32>,
-    /// Fuentes que acabaron, con la trama del calculo en que acabaron: `ended` sale cuando el reloj
-    /// llega alli (lo calculado por delante aun no ha sonado).
-    ended: Vec<(u64, NodeId)>,
-    /// Reloj del dispositivo, si la salida lo tiene: trama del grafo de lo primero que acepto, y
-    /// tramas que no cupieron (no suenan, pero el grafo ya las calculo).
-    device_start: Option<u64>,
-    dropped: u64,
-    /// Tramas sonadas segun el dispositivo en la ultima consulta.
-    device_played: Option<u64>,
+}
+
+impl Drop for Realtime {
+    fn drop(&mut self) {
+        self.sound.kill();
+    }
+}
+
+impl Realtime {
+    fn now(&self, cx: &Cx) -> f64 {
+        if self.threaded { live::clock_ms() } else { cx.now() }
+    }
+}
+
+/// La salida de un contexto sin hilo de audio, por las llamadas del `Host`.
+struct HostDevice<'a> {
+    cx: &'a Cx,
+    id: u32,
+}
+
+impl Device for HostDevice<'_> {
+    fn write(&mut self, samples: &[f32]) -> usize {
+        self.cx.with_host(|h, _| h.audio_write(self.id, samples))
+    }
+    fn position(&mut self) -> Option<f64> {
+        self.cx.with_host(|h, _| h.audio_position(self.id))
+    }
+}
+
+/// El grafo que suena; sin hilo, con el reloj de su salida al dia.
+fn sounding<'a>(cx: &Cx, r: &'a Realtime) -> MutexGuard<'a, Sound> {
+    let mut s = r.sound.sound(r.now(cx));
+    if !r.threaded {
+        let mut dev = r.out.map(|id| HostDevice { cx, id });
+        s.sync(r.now(cx), dev.as_mut().map(|d| d as &mut dyn Device));
+    }
+    s
 }
 
 impl Ctx {
-    /// Pregunta al integrador cuanto ha sonado la salida: con dispositivo, ese es el reloj.
-    fn sync_device(&mut self, cx: &Cx) {
-        let (Some(o), true) = (self.out, self.running) else { return };
-        // Antes de lo primero que acepte, no ha sonado nada del grafo.
-        let start = self.device_start.unwrap_or(self.graph.current_frame());
-        let rate = f64::from(self.graph.sample_rate());
-        self.device_played = cx
-            .with_host(|h, _| h.audio_position(o))
-            .filter(|p| p.is_finite() && *p >= 0.0)
-            .map(|p| start.saturating_add((p * rate) as u64).saturating_add(self.dropped));
+    fn new(rate: f32, channels: u32, live: Option<Realtime>) -> Ctx {
+        let mut graph = Graph::new(rate, channels);
+        // Solo crece dentro de `with_room`.
+        graph.set_headroom(0);
+        Ctx { graph, channels, live }
     }
 
-    /// Tramas que ya deberian haber sonado.
-    fn played(&self, now_ms: f64) -> u64 {
-        if !self.running {
-            return self.base_frames;
+    /// Una llamada al grafo y, en tiempo real, despues la misma al que suena.
+    fn call(&mut self, f: impl Fn(&mut Graph) + Send + 'static) {
+        self.call_if(move |g| {
+            f(g);
+            true
+        });
+    }
+
+    /// Como `call`, para lo que puede no admitirse: solo llega al que suena si aqui se admitio.
+    fn call_if(&mut self, f: impl Fn(&mut Graph) -> bool + Send + 'static) -> bool {
+        let done = f(&mut self.graph);
+        if done && let Some(r) = &mut self.live {
+            r.ops.push(Box::new(move |s: &mut Sound, _| {
+                f(&mut s.graph);
+            }));
         }
-        if let Some(d) = self.device_played {
-            return d;
+        done
+    }
+
+    /// La llamada siguiente al que suena retiene `bytes`.
+    fn holds(&mut self, bytes: usize) {
+        if let Some(r) = &mut self.live {
+            r.held = r.held.saturating_add(bytes);
         }
-        let elapsed = ((now_ms - self.base_ms).max(0.0) / 1000.0 * f64::from(self.graph.sample_rate())) as u64;
-        self.base_frames.saturating_add(elapsed)
+    }
+
+    /// Pone al oscilador que suena la tabla que ya se calculo para el de los scripts.
+    fn follow_wave(&mut self, node: NodeId) {
+        if let Some(r) = &mut self.live
+            && let Some(w) = self.graph.oscillator_wave(node)
+        {
+            if r.waves.insert(w.id()) {
+                r.held = r.held.saturating_add(w.bytes());
+            }
+            r.ops.push(Box::new(move |s: &mut Sound, _| s.graph.set_oscillator_wave(node, w)));
+        }
+    }
+
+    /// Lee del grafo que suena (en tiempo real) o del de los scripts.
+    fn read<R>(&mut self, cx: &Cx, f: impl FnOnce(&mut Graph) -> R) -> R {
+        match &self.live {
+            Some(r) => f(&mut sounding(cx, r).graph),
+            None => f(&mut self.graph),
+        }
     }
 }
 
@@ -188,7 +263,12 @@ impl State {
             self.bufs_mark = (2 * self.bufs.len()).max(64);
         }
         // Cada grafo lleva su cuenta al dia: esto cuesta lo que hayan cambiado.
-        let graphs: usize = self.ctxs.values_mut().chain(self.closed.iter_mut().map(|(_, c)| c)).map(|c| c.graph.native_bytes()).sum();
+        let graphs: usize = self
+            .ctxs
+            .values_mut()
+            .chain(self.closed.iter_mut().map(|(_, c)| c))
+            .map(|c| c.graph.native_bytes() + c.live.as_ref().map_or(0, |r| r.sound.bytes()))
+            .sum();
         graphs
             + self.jobs.values().map(|j| job_bytes(&j.data, j.resampler.as_ref())).sum::<usize>()
             + self.decoding.values().map(|d| d.bytes()).sum::<usize>()
@@ -238,9 +318,14 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, primordials: Value) -> Res<()> {
     let n = rt.object();
     let keep = rt.root(n);
     let st = Rc::new(RefCell::new(State::default()));
+    let _ = cx.audio.set(Box::new(st.clone()));
     for (name, arity, f) in prims() {
         let (c, s) = (cx.clone(), st.clone());
-        let v = rt.new_function(name, arity, move |rt, call| f(&c, rt, call, &s));
+        let v = rt.new_function(name, arity, move |rt, call| {
+            let r = f(&c, rt, call, &s);
+            deliver(&c, &s);
+            r
+        });
         rt.set_property(n, name, v).map_err(|e| cx.jerr(e))?;
     }
     call(cx, rt, init, Value::UNDEFINED, &[n, primordials])?;
@@ -409,28 +494,45 @@ fn kind_of(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> Res<Option<NodeKind>> {
 
 // ---- primitivas ----
 
-/// Como `with`, para lo que puede reservar memoria (crear nodos, tablas, eventos, calcular): el
-/// grafo puede crecer lo que quede hasta `MAX_NATIVE_BYTES`, y nada fuera de aqui.
-impl Ctx {
-    fn new(rate: f32, channels: u32, live: bool) -> Ctx {
-        let mut graph = Graph::new(rate, channels);
-        // Solo crece dentro de `with_room`.
-        graph.set_headroom(0);
-        Ctx {
-            graph,
-            channels,
-            live,
-            out: None,
-            running: false,
-            base_ms: 0.0,
-            base_frames: 0,
-            scratch: Vec::new(),
-            ended: Vec::new(),
-            device_start: None,
-            dropped: 0,
-            device_played: None,
+/// El estado de Web Audio del realm, si la pagina lo uso.
+fn state_of(cx: &Cx) -> Option<&Rc<RefCell<State>>> {
+    cx.audio.get().and_then(|b| b.downcast_ref())
+}
+
+/// Entrega al grafo que suena las llamadas de una primitiva: las aplica antes del cuanto
+/// siguiente.
+fn deliver(cx: &Cx, st: &RefCell<State>) {
+    if !st.borrow().ctxs.values().any(|c| c.live.as_ref().is_some_and(|r| !r.ops.is_empty())) {
+        return;
+    }
+    let mut s = st.borrow_mut();
+    let room = MAX_NATIVE_BYTES.saturating_sub(s.native());
+    let mut wake = false;
+    for c in s.ctxs.values_mut() {
+        let Some(r) = &mut c.live else { continue };
+        if r.ops.is_empty() {
+            continue;
+        }
+        let behind = r.sound.commit(std::mem::take(&mut r.ops), room, std::mem::take(&mut r.held));
+        r.waves.clear();
+        // Los tiempos pasados de las llamadas siguientes se recortan con el reloj.
+        c.graph.set_frame(r.sound.frame());
+        if r.threaded && r.running && !behind {
+            wake = true;
+        } else {
+            // Sin hilo, parado (el hilo no lo mira) o atrasado: se aplica ya.
+            drop(r.sound.sound(r.now(cx)));
         }
     }
+    if wake {
+        live::wake();
+    }
+}
+
+/// Algun `AudioContext` esta en marcha.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn running(cx: &Cx) -> bool {
+    state_of(cx).is_some_and(|st| st.borrow().ctxs.values().any(|c| c.live.as_ref().is_some_and(|r| r.running)))
 }
 
 /// `f` con el contexto `id` y, solo mientras dura, margen para crecer hasta `MAX_NATIVE_BYTES`.
@@ -459,52 +561,29 @@ fn ended_list(rt: &mut Runtime, ids: Vec<NodeId>) -> Res<Value> {
     Ok(rt.array(&v)?)
 }
 
-/// Calcula hasta `LEAD` por delante del reloj, lo entrega a la salida y devuelve las fuentes cuyo
-/// final ya alcanzo el reloj.
-fn pump(cx: &Cx, c: &mut Ctx) -> Vec<NodeId> {
-    let now = cx.now();
-    c.sync_device(cx);
-    if c.running {
-        let rate = f64::from(c.graph.sample_rate());
-        if c.device_played.is_none() && c.played(now) > c.graph.current_frame() + (MAX_CATCH_UP * rate) as u64 {
-            (c.base_ms, c.base_frames) = (now, c.graph.current_frame());
-        }
-        let first = c.graph.current_frame();
-        let target = (c.played(now) + (LEAD * rate) as u64).min(first + (MAX_PUMP * rate) as u64);
-        let ch = c.channels as usize;
-        let w0 = c.graph.work();
-        c.scratch.clear();
-        while c.graph.current_frame() < target && c.graph.work() - w0 < RENDER_WORK {
-            let q = c.graph.render_quantum();
-            if c.out.is_some() {
-                for i in 0..QUANTUM {
-                    for k in 0..ch {
-                        c.scratch.push(q.get(k).and_then(|x| x.get(i)).copied().unwrap_or(0.0));
-                    }
-                }
-            }
-            let at = c.graph.current_frame();
-            c.ended.extend(c.graph.take_ended().into_iter().map(|id| (at, id)));
-        }
-        if let Some(o) = c.out
-            && !c.scratch.is_empty()
-        {
-            let frames = c.scratch.len() / ch.max(1);
-            let taken = cx.with_host(|h, _| h.audio_write(o, &c.scratch)).min(frames);
-            c.device_start.get_or_insert(first);
-            c.dropped += (frames - taken) as u64;
-        }
+/// Sin hilo de audio, calcula hasta `LEAD` por delante del reloj del contexto `id` y entrega lo
+/// calculado a la salida: antes de leer de el.
+fn advance(cx: &Cx, st: &RefCell<State>, id: Value) {
+    if with(st, id, |x| x.live.as_ref().is_none_or(|r| r.threaded)).unwrap_or(true) {
+        return;
     }
-    let played = c.played(now);
-    let mut due = Vec::new();
-    c.ended.retain(|&(at, id)| {
-        let ready = at <= played;
-        if ready {
-            due.push(id);
-        }
-        !ready
+    let room = MAX_NATIVE_BYTES.saturating_sub(st.borrow_mut().native());
+    with(st, id, |x| {
+        let Some(r) = &x.live else { return };
+        let now = r.now(cx);
+        let mut s = sounding(cx, r);
+        let mut dev = r.out.map(|id| HostDevice { cx, id });
+        s.graph.set_headroom(room);
+        s.drive(now, dev.as_mut().map(|d| d as &mut dyn Device));
+        s.graph.set_headroom(0);
+        r.sound.recount(&mut s);
     });
-    due
+}
+
+/// Las fuentes que acabaron desde la consulta anterior.
+fn pump(cx: &Cx, st: &RefCell<State>, id: Value) -> Vec<NodeId> {
+    advance(cx, st, id);
+    with(st, id, |x| x.live.as_ref().map_or_else(Vec::new, |r| sounding(cx, r).due())).unwrap_or_default()
 }
 
 fn prims() -> Vec<(&'static str, u32, Prim)> {
@@ -512,14 +591,20 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
         (
             "ctx",
             3,
-            Box::new(|_, rt, c, st| {
+            Box::new(|cx, rt, c, st| {
                 let mut s = st.borrow_mut();
                 if s.ctxs.len() >= MAX_CONTEXTS {
                     return Ok(Value::number(-1.0));
                 }
                 let rate = num(c.arg(0)) as f32;
                 let channels = u(c.arg(1)).clamp(1, rsm_webaudio::MAX_CHANNELS);
-                let live = rt.to_boolean(c.arg(2));
+                let live = rt.to_boolean(c.arg(2)).then(|| {
+                    // El grafo que suena, con la frecuencia ya ajustada por el de los scripts.
+                    let rate = Graph::new(rate, channels).sample_rate();
+                    let sound = Live::new(rate, channels);
+                    let threaded = cx.with_host(|h, _| h.audio_thread()).is_some_and(|setup| live::attach(&sound, setup));
+                    Realtime { sound, threaded, ops: Vec::new(), held: 0, waves: HashSet::new(), out: None, running: false }
+                });
                 s.next = s.next.wrapping_add(1).max(1);
                 let id = s.next;
                 s.ctxs.insert(id, Ctx::new(rate, channels, live));
@@ -532,7 +617,19 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             Box::new(|cx, rt, c, st| {
                 let Some(k) = kind_of(cx, rt, c)? else { return Ok(Value::number(-1.0)) };
                 // -1: demasiados nodos; sin memoria, NotSupportedError aqui.
-                match with_room(st, c.arg(0), |x| (x.graph.create(k), x.graph.is_full())) {
+                match with_room(st, c.arg(0), |x| {
+                    let id = x.graph.create(k.clone());
+                    if id.is_some()
+                        && let Some(r) = &mut x.live
+                    {
+                        let waves = x.graph.builtin_waves();
+                        r.ops.push(Box::new(move |s: &mut Sound, _| {
+                            s.graph.share_builtin_waves(waves);
+                            s.graph.create(k);
+                        }));
+                    }
+                    (id, x.graph.is_full())
+                }) {
                     Some((Some(id), _)) => Ok(Value::number(f64::from(id))),
                     Some((None, false)) => Err(no_memory(cx, rt)),
                     _ => Ok(Value::number(-1.0)),
@@ -545,28 +642,32 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             "connect",
             5,
             Box::new(|_, _, c, st| {
-                Ok(Value::boolean(with_room(st, c.arg(0), |x| x.graph.connect(u(c.arg(1)), u(c.arg(2)), u(c.arg(3)), u(c.arg(4)))).unwrap_or(false)))
+                let (a, b, d, e) = (u(c.arg(1)), u(c.arg(2)), u(c.arg(3)), u(c.arg(4)));
+                Ok(Value::boolean(with_room(st, c.arg(0), |x| x.call_if(move |g| g.connect(a, b, d, e))).unwrap_or(false)))
             }),
         ),
         (
             "connectParam",
             5,
             Box::new(|_, _, c, st| {
-                Ok(Value::boolean(with_room(st, c.arg(0), |x| x.graph.connect_param(u(c.arg(1)), u(c.arg(2)), u(c.arg(3)), u(c.arg(4)))).unwrap_or(false)))
+                let (a, b, d, e) = (u(c.arg(1)), u(c.arg(2)), u(c.arg(3)), u(c.arg(4)));
+                Ok(Value::boolean(with_room(st, c.arg(0), |x| x.call_if(move |g| g.connect_param(a, b, d, e))).unwrap_or(false)))
             }),
         ),
         (
             "disconnect",
             5,
             Box::new(|_, _, c, st| {
-                Ok(Value::boolean(with(st, c.arg(0), |x| x.graph.disconnect(u(c.arg(1)), opt(c.arg(2)), opt(c.arg(3)), opt(c.arg(4)))).unwrap_or(false)))
+                let (a, b, d, e) = (u(c.arg(1)), opt(c.arg(2)), opt(c.arg(3)), opt(c.arg(4)));
+                Ok(Value::boolean(with(st, c.arg(0), |x| x.call_if(move |g| g.disconnect(a, b, d, e))).unwrap_or(false)))
             }),
         ),
         (
             "disconnectParam",
             5,
             Box::new(|_, _, c, st| {
-                Ok(Value::boolean(with(st, c.arg(0), |x| x.graph.disconnect_param(u(c.arg(1)), opt(c.arg(2)), u(c.arg(3)), u(c.arg(4)))).unwrap_or(false)))
+                let (a, b, d, e) = (u(c.arg(1)), opt(c.arg(2)), u(c.arg(3)), u(c.arg(4)));
+                Ok(Value::boolean(with(st, c.arg(0), |x| x.call_if(move |g| g.disconnect_param(a, b, d, e))).unwrap_or(false)))
             }),
         ),
         (
@@ -579,16 +680,26 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                     _ => CountMode::Max,
                 };
                 let interpretation = if u(c.arg(4)) == 1 { Interpretation::Discrete } else { Interpretation::Speakers };
-                with(st, c.arg(0), |x| x.graph.set_channel_config(u(c.arg(1)), ChannelConfig { count: u(c.arg(2)), mode, interpretation }));
+                let (node, config) = (u(c.arg(1)), ChannelConfig { count: u(c.arg(2)), mode, interpretation });
+                with(st, c.arg(0), |x| x.call(move |g| g.set_channel_config(node, config)));
                 Ok(Value::UNDEFINED)
             }),
         ),
-        ("pget", 3, Box::new(|_, _, c, st| Ok(Value::number(f64::from(with(st, c.arg(0), |x| x.graph.param_value(u(c.arg(1)), u(c.arg(2)))).unwrap_or(0.0)))))),
+        (
+            "pget",
+            3,
+            Box::new(|cx, _, c, st| {
+                let (n, p) = (u(c.arg(1)), u(c.arg(2)));
+                advance(cx, st, c.arg(0));
+                Ok(Value::number(f64::from(with(st, c.arg(0), |x| x.read(cx, |g| g.param_value(n, p))).unwrap_or(0.0))))
+            }),
+        ),
         (
             "pset",
             4,
             Box::new(|_, _, c, st| {
-                with(st, c.arg(0), |x| x.graph.set_param_value(u(c.arg(1)), u(c.arg(2)), num(c.arg(3)) as f32));
+                let (n, p, v) = (u(c.arg(1)), u(c.arg(2)), num(c.arg(3)) as f32);
+                with(st, c.arg(0), |x| x.call(move |g| g.set_param_value(n, p, v)));
                 Ok(Value::UNDEFINED)
             }),
         ),
@@ -604,21 +715,26 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                     3 => Automation::SetTarget { target: a as f32, start: b, time_constant: d },
                     _ => Automation::SetCurve { values: f32s(rt, c.arg(7)).unwrap_or_default(), start: a, duration: b },
                 };
-                Ok(Value::boolean(with_room(st, c.arg(0), |x| x.graph.schedule(u(c.arg(1)), u(c.arg(2)), ev).is_ok()).unwrap_or(true)))
+                let (n, p) = (u(c.arg(1)), u(c.arg(2)));
+                let curve = if let Automation::SetCurve { values, .. } = &ev { values.len() * 4 } else { 0 };
+                Ok(Value::boolean(
+                    with_room(st, c.arg(0), |x| {
+                        x.holds(curve);
+                        if x.live.is_some() {
+                            x.graph.prune_param(n, p);
+                        }
+                        x.call_if(move |g| g.schedule(n, p, ev.clone()).is_ok())
+                    })
+                    .unwrap_or(true),
+                ))
             }),
         ),
         (
             "cancel",
             5,
             Box::new(|_, rt, c, st| {
-                let hold = rt.to_boolean(c.arg(4));
-                with(st, c.arg(0), |x| {
-                    if hold {
-                        x.graph.cancel_and_hold(u(c.arg(1)), u(c.arg(2)), num(c.arg(3)));
-                    } else {
-                        x.graph.cancel(u(c.arg(1)), u(c.arg(2)), num(c.arg(3)));
-                    }
-                });
+                let (hold, n, p, t) = (rt.to_boolean(c.arg(4)), u(c.arg(1)), u(c.arg(2)), num(c.arg(3)));
+                with(st, c.arg(0), |x| x.call(move |g| if hold { g.cancel_and_hold(n, p, t) } else { g.cancel(n, p, t) }));
                 Ok(Value::UNDEFINED)
             }),
         ),
@@ -626,8 +742,8 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             "prate",
             4,
             Box::new(|_, rt, c, st| {
-                let a = rt.to_boolean(c.arg(3));
-                with(st, c.arg(0), |x| x.graph.set_automation_rate(u(c.arg(1)), u(c.arg(2)), a));
+                let (a, n, p) = (rt.to_boolean(c.arg(3)), u(c.arg(1)), u(c.arg(2)));
+                with(st, c.arg(0), |x| x.call(move |g| g.set_automation_rate(n, p, a)));
                 Ok(Value::UNDEFINED)
             }),
         ),
@@ -635,8 +751,8 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             "start",
             5,
             Box::new(|_, _, c, st| {
-                let d = num(c.arg(4));
-                with(st, c.arg(0), |x| x.graph.start(u(c.arg(1)), num(c.arg(2)), num(c.arg(3)), d.is_finite().then_some(d)));
+                let (n, when, offset, d) = (u(c.arg(1)), num(c.arg(2)), num(c.arg(3)), num(c.arg(4)));
+                with(st, c.arg(0), |x| x.call(move |g| g.start(n, when, offset, d.is_finite().then_some(d))));
                 Ok(Value::UNDEFINED)
             }),
         ),
@@ -644,7 +760,8 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             "stop",
             3,
             Box::new(|_, _, c, st| {
-                with(st, c.arg(0), |x| x.graph.stop(u(c.arg(1)), num(c.arg(2))));
+                let (n, when) = (u(c.arg(1)), num(c.arg(2)));
+                with(st, c.arg(0), |x| x.call(move |g| g.stop(n, when)));
                 Ok(Value::UNDEFINED)
             }),
         ),
@@ -659,7 +776,13 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                     4 => OscType::Custom,
                     _ => OscType::Sine,
                 };
-                if with_room(st, c.arg(0), |x| x.graph.set_oscillator_type(u(c.arg(1)), t)) == Some(false) {
+                let n = u(c.arg(1));
+                if with_room(st, c.arg(0), |x| {
+                    let done = x.graph.set_oscillator_type(n, t);
+                    x.follow_wave(n);
+                    done
+                }) == Some(false)
+                {
                     return Err(no_memory(cx, rt));
                 }
                 Ok(Value::UNDEFINED)
@@ -672,7 +795,13 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                 // `key`: la del PeriodicWave; sus osciladores comparten tabla.
                 let (re, im) = (f32s(rt, c.arg(2)).unwrap_or_default(), f32s(rt, c.arg(3)).unwrap_or_default());
                 let norm = rt.to_boolean(c.arg(4));
-                if with_room(st, c.arg(0), |x| x.graph.set_periodic_wave(u(c.arg(1)), u(c.arg(5)), &re, &im, norm)) == Some(false) {
+                let (n, key) = (u(c.arg(1)), u(c.arg(5)));
+                if with_room(st, c.arg(0), |x| {
+                    let done = x.graph.set_periodic_wave(n, key, &re, &im, norm);
+                    x.follow_wave(n);
+                    done
+                }) == Some(false)
+                {
                     return Err(no_memory(cx, rt));
                 }
                 Ok(Value::UNDEFINED)
@@ -683,7 +812,10 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             5,
             Box::new(|cx, rt, c, st| {
                 let d = audio_data(cx, rt, st, c.arg(4), c.arg(2), c.arg(3))?;
-                with(st, c.arg(0), |x| x.graph.set_buffer(u(c.arg(1)), d));
+                let n = u(c.arg(1));
+                // Las muestras no se cuentan aparte: cada fuente recibe su buffer una vez y el grafo de
+                // los scripts lo conserva.
+                with(st, c.arg(0), |x| x.call(move |g| g.set_buffer(n, d.clone())));
                 Ok(Value::UNDEFINED)
             }),
         ),
@@ -692,7 +824,8 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             5,
             Box::new(|_, rt, c, st| {
                 let l = rt.to_boolean(c.arg(2));
-                with(st, c.arg(0), |x| x.graph.set_loop(u(c.arg(1)), l, num(c.arg(3)), num(c.arg(4))));
+                let (n, start, end) = (u(c.arg(1)), num(c.arg(3)), num(c.arg(4)));
+                with(st, c.arg(0), |x| x.call(move |g| g.set_loop(n, l, start, end)));
                 Ok(Value::UNDEFINED)
             }),
         ),
@@ -710,17 +843,20 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                     7 => FilterType::Allpass,
                     _ => FilterType::Lowpass,
                 };
-                with(st, c.arg(0), |x| x.graph.set_filter_type(u(c.arg(1)), t));
+                let n = u(c.arg(1));
+                with(st, c.arg(0), |x| x.call(move |g| g.set_filter_type(n, t)));
                 Ok(Value::UNDEFINED)
             }),
         ),
         (
             "response",
             5,
-            Box::new(|_, rt, c, st| {
+            Box::new(|cx, rt, c, st| {
                 let freqs = f32s(rt, c.arg(2)).unwrap_or_default();
                 let (mut mag, mut phase) = (vec![0.0f32; freqs.len()], vec![0.0f32; freqs.len()]);
-                with(st, c.arg(0), |x| x.graph.frequency_response(u(c.arg(1)), &freqs, &mut mag, &mut phase));
+                let n = u(c.arg(1));
+                advance(cx, st, c.arg(0));
+                with(st, c.arg(0), |x| x.read(cx, |g| g.frequency_response(n, &freqs, &mut mag, &mut phase)));
                 write_f32s(rt, c.arg(3), &mag);
                 write_f32s(rt, c.arg(4), &phase);
                 Ok(Value::UNDEFINED)
@@ -731,7 +867,12 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             3,
             Box::new(|cx, rt, c, st| {
                 let curve = f32s(rt, c.arg(2));
-                if with_room(st, c.arg(0), |x| x.graph.set_curve(u(c.arg(1)), curve)) == Some(false) {
+                let n = u(c.arg(1));
+                if with_room(st, c.arg(0), |x| {
+                    x.holds(curve.as_ref().map_or(0, |c| c.len() * 4));
+                    x.call_if(move |g| g.set_curve(n, curve.clone()))
+                }) == Some(false)
+                {
                     return Err(no_memory(cx, rt));
                 }
                 Ok(Value::UNDEFINED)
@@ -746,7 +887,8 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                     2 => Oversample::X4,
                     _ => Oversample::None,
                 };
-                with(st, c.arg(0), |x| x.graph.set_oversample(u(c.arg(1)), o));
+                let n = u(c.arg(1));
+                with(st, c.arg(0), |x| x.call(move |g| g.set_oversample(n, o)));
                 Ok(Value::UNDEFINED)
             }),
         ),
@@ -754,7 +896,8 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             "analyser",
             6,
             Box::new(|cx, rt, c, st| {
-                if with_room(st, c.arg(0), |x| x.graph.set_analyser(u(c.arg(1)), u(c.arg(2)), num(c.arg(3)), num(c.arg(4)), num(c.arg(5)))) == Some(false) {
+                let (n, size, min, max, smoothing) = (u(c.arg(1)), u(c.arg(2)), num(c.arg(3)), num(c.arg(4)), num(c.arg(5)));
+                if with_room(st, c.arg(0), |x| x.call_if(move |g| g.set_analyser(n, size, min, max, smoothing))) == Some(false) {
                     return Err(no_memory(cx, rt));
                 }
                 Ok(Value::UNDEFINED)
@@ -763,9 +906,10 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
         (
             "aread",
             4,
-            Box::new(|_, rt, c, st| {
+            Box::new(|cx, rt, c, st| {
                 // 0: frecuencia en float, 1: en bytes, 2: tiempo en float, 3: en bytes.
                 let (node, arr, what) = (u(c.arg(1)), c.arg(2), u(c.arg(3)));
+                advance(cx, st, c.arg(0));
                 let len = match what {
                     0 | 2 => rt.buffer_bytes(arr).map_or(0, |b| b.len() / 4),
                     _ => rt.buffer_bytes(arr).map_or(0, <[u8]>::len),
@@ -775,7 +919,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                         let mut v = vec![0.0f32; len];
                         // Un contexto ya soltado (mas antiguo que los `MAX_CLOSED` guardados) no toca el array.
                         if with(st, c.arg(0), |x| {
-                            if what == 0 { x.graph.analyser_float_frequency(node, &mut v) } else { x.graph.analyser_float_time(node, &mut v) }
+                            x.read(cx, |g| if what == 0 { g.analyser_float_frequency(node, &mut v) } else { g.analyser_float_time(node, &mut v) })
                         })
                         .is_some()
                         {
@@ -785,7 +929,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                     _ => {
                         let mut v = vec![0u8; len];
                         let alive = with(st, c.arg(0), |x| {
-                            if what == 1 { x.graph.analyser_byte_frequency(node, &mut v) } else { x.graph.analyser_byte_time(node, &mut v) }
+                            x.read(cx, |g| if what == 1 { g.analyser_byte_frequency(node, &mut v) } else { g.analyser_byte_time(node, &mut v) })
                         });
                         if alive.is_some()
                             && let Some(b) = rt.buffer_bytes_mut(arr)
@@ -808,8 +952,16 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                     let frames = (d.frames() as f64 * f64::from(rate) / f64::from(d.sample_rate)).ceil() as usize;
                     st.borrow_mut().reserve(cx, rt, rsm_webaudio::convolver_bytes(frames, d.channels.len()))?;
                 }
-                let norm = rt.to_boolean(c.arg(4));
-                with(st, c.arg(0), |x| x.graph.set_convolver(u(c.arg(1)), d, norm));
+                let (norm, n) = (rt.to_boolean(c.arg(4)), u(c.arg(1)));
+                with(st, c.arg(0), |x| match &mut x.live {
+                    // En tiempo real solo lo calcula el que suena: se prepara aqui y alli se pone.
+                    Some(r) => {
+                        r.held = r.held.saturating_add(d.as_ref().map_or(0, |d| rsm_webaudio::convolver_bytes(d.frames(), d.channels.len())));
+                        let setup = x.graph.prepare_convolver(d, norm);
+                        r.ops.push(Box::new(move |s: &mut Sound, _| s.graph.install_convolver(n, setup)));
+                    }
+                    None => x.graph.set_convolver(n, d, norm),
+                });
                 Ok(Value::UNDEFINED)
             }),
         ),
@@ -831,31 +983,58 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                     cone_outer: num(c.arg(8)),
                     cone_outer_gain: num(c.arg(9)),
                 };
-                with(st, c.arg(0), |x| x.graph.set_panner(u(c.arg(1)), s));
+                let n = u(c.arg(1));
+                with(st, c.arg(0), |x| x.call(move |g| g.set_panner(n, s)));
                 Ok(Value::UNDEFINED)
             }),
         ),
         (
             "reduction",
             2,
-            Box::new(|_, _, c, st| Ok(Value::number(f64::from(with(st, c.arg(0), |x| x.graph.compressor_reduction(u(c.arg(1)))).unwrap_or(0.0))))),
+            Box::new(|cx, _, c, st| {
+                let n = u(c.arg(1));
+                advance(cx, st, c.arg(0));
+                Ok(Value::number(f64::from(with(st, c.arg(0), |x| x.read(cx, |g| g.compressor_reduction(n))).unwrap_or(0.0))))
+            }),
         ),
         (
             "time",
             1,
             Box::new(|cx, _, c, st| {
-                let now = cx.now();
+                advance(cx, st, c.arg(0));
                 let t = with(st, c.arg(0), |x| {
-                    x.sync_device(cx);
-                    if !x.live {
-                        // Sin conexion: lo calculado.
-                        return x.graph.current_time();
+                    // Sin conexion, lo calculado. En tiempo real, la trama que se calcula a
+                    // continuacion: avanza tambien dentro de una tarea (como en Chrome).
+                    if let Some(r) = &x.live {
+                        x.graph.set_frame(r.sound.frame());
                     }
-                    // En tiempo real, el reloj (en cuantos), se haya calculado o no.
-                    let f = x.played(now);
-                    (f - f % QUANTUM as u64) as f64 / f64::from(x.graph.sample_rate())
+                    x.graph.current_time()
                 });
                 Ok(Value::number(t.unwrap_or(0.0)))
+            }),
+        ),
+        (
+            "stamp",
+            1,
+            Box::new(|cx, rt, c, st| {
+                // La posicion que se oye (s) y hace cuantos ms era esa.
+                advance(cx, st, c.arg(0));
+                let (time, age) = with(st, c.arg(0), |x| {
+                    let Some(r) = &x.live else { return (0.0, 0.0) };
+                    let (frame, age) = sounding(cx, r).stamp(r.now(cx));
+                    (frame as f64 / f64::from(x.graph.sample_rate()), age)
+                })
+                .unwrap_or((0.0, 0.0));
+                Ok(rt.array(&[Value::number(time), Value::number(age)])?)
+            }),
+        ),
+        (
+            "latency",
+            1,
+            Box::new(|cx, _, c, st| {
+                advance(cx, st, c.arg(0));
+                let l = with(st, c.arg(0), |x| x.live.as_ref().map_or(0.0, |r| sounding(cx, r).latency()));
+                Ok(Value::number(l.unwrap_or(0.0)))
             }),
         ),
         (
@@ -870,19 +1049,29 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             "resume",
             1,
             Box::new(|cx, _, c, st| {
-                let now = cx.now();
                 let mut s = st.borrow_mut();
                 let Some(x) = s.ctxs.get_mut(&u(c.arg(0))) else { return Ok(Value::FALSE) };
-                if x.running {
+                let (rate, channels) = (x.graph.sample_rate(), x.channels);
+                let Some(r) = &mut x.live else { return Ok(Value::FALSE) };
+                if r.running {
                     return Ok(Value::TRUE);
                 }
-                if x.out.is_none() {
-                    x.out = cx.with_host(|h, _| h.audio_open(x.graph.sample_rate(), x.channels));
-                } else if let Some(o) = x.out {
+                let mut stream = None;
+                if let Some(o) = r.out {
                     cx.with_host(|h, _| h.audio_pause(o, false));
+                } else {
+                    r.out = cx.with_host(|h, _| h.audio_open(rate, channels));
+                    if let (Some(o), true) = (r.out, r.threaded) {
+                        stream = cx.with_host(|h, _| h.audio_stream(o));
+                    }
                 }
-                (x.running, x.base_ms, x.base_frames) = (true, now, x.graph.current_frame());
-                x.device_played = None;
+                r.running = true;
+                r.ops.push(Box::new(move |s: &mut Sound, now| {
+                    if stream.is_some() {
+                        s.stream = stream;
+                    }
+                    s.start(now);
+                }));
                 Ok(Value::TRUE)
             }),
         ),
@@ -890,15 +1079,19 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             "suspend",
             1,
             Box::new(|cx, _, c, st| {
-                let now = cx.now();
                 with(st, c.arg(0), |x| {
-                    if x.running {
-                        x.sync_device(cx);
-                        x.base_frames = x.played(now).min(x.graph.current_frame());
-                        x.running = false;
-                        if let Some(o) = x.out {
-                            cx.with_host(|h, _| h.audio_pause(o, true));
-                        }
+                    let Some(r) = &mut x.live else { return };
+                    if !r.running {
+                        return;
+                    }
+                    r.running = false;
+                    // Sin hilo, el reloj del dispositivo se mira ahora.
+                    if !r.threaded {
+                        drop(sounding(cx, r));
+                    }
+                    r.ops.push(Box::new(|s: &mut Sound, now| s.stop(now)));
+                    if let Some(o) = r.out {
+                        cx.with_host(|h, _| h.audio_pause(o, true));
                     }
                 });
                 Ok(Value::UNDEFINED)
@@ -911,10 +1104,10 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                 let id = u(c.arg(0));
                 let mut s = st.borrow_mut();
                 let Some(x) = s.ctxs.remove(&id) else { return Ok(Value::UNDEFINED) };
-                if let Some(o) = x.out {
+                if let Some(o) = x.live.as_ref().and_then(|r| r.out) {
                     cx.with_host(|h, _| h.audio_close(o));
                 }
-                if !x.live {
+                if x.live.is_none() {
                     if s.closed.len() >= MAX_CLOSED {
                         s.closed.pop_front();
                     }
@@ -923,14 +1116,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                 Ok(Value::UNDEFINED)
             }),
         ),
-        (
-            "pump",
-            1,
-            Box::new(|cx, rt, c, st| {
-                let ended = with_room(st, c.arg(0), |x| pump(cx, x)).unwrap_or_default();
-                ended_list(rt, ended)
-            }),
-        ),
+        ("pump", 1, Box::new(|cx, rt, c, st| ended_list(rt, pump(cx, st, c.arg(0))))),
         (
             "render",
             4,
@@ -980,11 +1166,9 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                 let args = rt.array(&[])?;
                 let args = rt.root(args);
                 let ms = num(c.arg(1)).clamp(0.0, 60_000.0);
-                let due = cx.now() + if ms.is_finite() { ms } else { 0.0 };
-                let mut p = cx.page.borrow_mut();
-                p.ev.next_timer = p.ev.next_timer.wrapping_add(1).max(1);
-                let id = p.ev.next_timer;
-                p.ev.timers.insert(id, crate::eventloop::Timer { due, interval: None, nesting: 0, cb, args });
+                let now = cx.now();
+                let due = now + if ms.is_finite() { ms } else { 0.0 };
+                cx.page.borrow_mut().ev.add_timer(now, due, None, 0, cb, args);
                 Ok(Value::UNDEFINED)
             }),
         ),
@@ -1223,7 +1407,7 @@ mod tests {
     #[test]
     fn graphs_have_headroom_only_inside_with_room() {
         let st = RefCell::new(State::default());
-        let c = Ctx::new(48_000.0, 2, false);
+        let c = Ctx::new(48_000.0, 2, None);
         assert_eq!(c.graph.headroom(), 0);
         st.borrow_mut().ctxs.insert(1, c);
         let used = st.borrow_mut().native();

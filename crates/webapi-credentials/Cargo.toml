@@ -1,0 +1,16 @@
+[package]
+name = "rsm-webapi-credentials"
+description = "Claves de acceso para scripts: navigator.credentials y PublicKeyCredential (WebAuthn)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-codec.workspace = true
+rsm-js.workspace = true
+rsm-webapi-core.workspace = true
+rsm-webapi-host.workspace = true
+
+[lints]
+workspace = true

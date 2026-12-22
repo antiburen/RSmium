@@ -829,6 +829,19 @@ fn idle_callbacks_and_new_observations_wake_the_page() {
 }
 
 #[test]
+fn an_idle_callback_timeout_runs_while_messages_never_stop() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body>x");
+    run_on_demand(&mut t, 20);
+    t.js("const c = new MessageChannel(); c.port2.onmessage = () => c.port1.postMessage(0); c.port1.postMessage(0); requestIdleCallback(() => console.log('sin plazo')); requestIdleCallback(d => console.log('plazo ' + d.didTimeout), { timeout: 50 }); 0");
+    // Nunca hay reposo: el que no tiene plazo espera; el otro corre al vencer el suyo.
+    for _ in 0..8 {
+        t.tick(20);
+    }
+    assert_eq!(t.logs(), ["plazo true"]);
+}
+
+#[test]
 fn control_state_set_before_insertion_is_kept() {
     let mut t = Test::scripted();
     t.load("<!DOCTYPE html><style>i{display:block;width:10px;height:10px} input:checked + i{width:30px}</style><div id=d></div>");
@@ -942,8 +955,7 @@ fn svg_properties_from_insert_rule_apply() {
         const k = new CSSStyleSheet(); k.replaceSync('#r{fill:rgb(0, 128, 0)}'); document.adoptedStyleSheets = [k];
         console.log(v.cssRules[0].cssText + ' | ' + k.cssRules[0].cssText);</script>",
     );
-    // (Chrome escribe `currentcolor`; aqui el valor se guarda tal cual, sin normalizar.)
-    assert_eq!(t.logs(), ["#s { fill: currentColor; color: rgb(145, 71, 255); } | #r { fill: rgb(0, 128, 0); }"]);
+    assert_eq!(t.logs(), ["#s { fill: currentcolor; color: rgb(145, 71, 255); } | #r { fill: rgb(0, 128, 0); }"]);
     let fill = |t: &mut Test, id: &str| t.js(&format!("getComputedStyle(document.getElementById('{id}')).fill"));
     assert_eq!(fill(&mut t, "s"), "rgb(145, 71, 255)");
     assert_eq!(fill(&mut t, "r"), "rgb(0, 128, 0)");
@@ -1013,6 +1025,17 @@ fn blocked_parser_preloads_what_follows() {
     assert_eq!(t.host.states.last(), Some(&LoadState::Complete));
 }
 
+/// Una pagina con mas de cien scripts seguidos: todos salen a la vez, no de uno en uno segun
+/// llega el parser.
+#[test]
+fn blocked_parser_preloads_a_long_run_of_scripts() {
+    let mut t = Test::scripted();
+    t.page.load_document(&mut t.host, &head("https://example.test/dir/page.html", "text/html; charset=utf-8"), t.script.clone());
+    let html: String = (0..150).map(|i| format!("<script src=s{i}.js></script>")).collect();
+    t.page.document_data(&mut t.host, format!("<!DOCTYPE html>{html}").as_bytes());
+    assert_eq!(t.urls().len(), 150);
+}
+
 /// Cache de ida y vuelta: `pagehide` y `pageshow` con `persisted`, y lo que la impide.
 #[test]
 fn freeze_and_thaw_fire_page_transition_events() {
@@ -1054,7 +1077,7 @@ fn svg_paint_properties_through_the_cssom() {
     t.load("<!DOCTYPE html><body style='margin:0'><style>.b{fill:blue}</style><svg width=300 height=100><rect id=a width=80 height=80 /><rect id=b class=b x=100 width=80 height=80 /><rect id=c x=200 width=80 height=80 style='opacity:1' /></svg>");
     t.js("const a = document.getElementById('a'), c = document.getElementById('c'); a.style.fill = 'red'; c.style.setProperty('stroke', 'lime'); c.style.strokeWidth = '4px'; c.setAttribute('style', c.getAttribute('style') + ';fill:#008000'); c.style.opacity = '0.5'; 0");
     let r = t.js("const g = id => getComputedStyle(document.getElementById(id)); [g('a').fill, g('b').fill, g('c').fill, g('c').stroke, g('c').strokeWidth, g('a').stroke, a.style.fill, a.style.cssText, c.style.getPropertyValue('fill'), c.style.length].join(' | ')");
-    assert_eq!(r, "rgb(255, 0, 0) | rgb(0, 0, 255) | rgb(0, 128, 0) | rgb(0, 255, 0) | 4px | none | red | fill: red; | #008000 | 4");
+    assert_eq!(r, "rgb(255, 0, 0) | rgb(0, 0, 255) | rgb(0, 128, 0) | rgb(0, 255, 0) | 4px | none | red | fill: red; | rgb(0, 128, 0) | 4");
     let px = raster(&t.paint(), W, H);
     assert_eq!((pixel(&px, W, 40, 40), pixel(&px, W, 140, 40)), ((255, 0, 0), (0, 0, 255)), "el relleno puesto por script se pinta");
     t.js("a.style.removeProperty('fill'); 0");
@@ -2074,4 +2097,20 @@ fn the_implicit_intersection_root_is_the_viewport_without_its_scrollbars() {
         let bar = if height > 1000 && !no_scrollbars { 15 } else { 0 };
         assert_eq!(got, format!("[0,0,0,0,{bar}]"), "scrolling=no {no_scrollbars}, alto {height}");
     }
+}
+
+/// `scrollbar-width` de la raiz es el de la barra del viewport: sin barra, `clientWidth` no
+/// resta nada, tambien al cambiarlo desde un script.
+#[test]
+fn the_root_scrollbar_width_applies_to_the_viewport() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>html { scrollbar-width: none }</style><body style='margin:0'><div style='height:2000px'></div>");
+    let width = "var d = document.documentElement; [innerWidth - d.clientWidth, document.body.getBoundingClientRect().width - innerWidth].join(' ')";
+    assert_eq!(t.js(width), "0 0");
+    assert_eq!(
+        t.js("d.style.scrollbarWidth = 'auto'; [innerWidth - d.clientWidth, document.body.getBoundingClientRect().width - innerWidth].join(' ')"),
+        "15 -15"
+    );
+    assert_eq!(t.js("d.style.scrollbarWidth = 'thin'; String(innerWidth - d.clientWidth)"), "11");
+    assert_eq!(t.js("d.style.scrollbarWidth = ''; String(innerWidth - d.clientWidth)"), "0");
 }

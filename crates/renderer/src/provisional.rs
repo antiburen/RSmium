@@ -8,6 +8,7 @@
 
 use crate::renderer::engine::{EngineHost, EngineInit, PageEngine};
 use crate::strings as s;
+use rsm_engine::host::Clipboard;
 use rsm_engine::{Commit, compose::Frame};
 use rsm_gfx::{Builder, Color, ImageQuality, Point, Rect as GRect};
 use rsm_protocol::{
@@ -398,7 +399,7 @@ impl PageEngine for Provisional {
         host.invalidate(None);
     }
 
-    fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, _text: Option<&str>) {
+    fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, _data: Option<&Clipboard>) {
         match command {
             EditCommand::SelectAll => {
                 self.select_all = true;
@@ -410,7 +411,7 @@ impl PageEngine for Provisional {
             }
             EditCommand::Copy | EditCommand::Cut if self.select_all => {
                 if let Some(d) = &self.doc {
-                    host.clipboard_write(command_id, &d.text);
+                    host.clipboard_write(command_id, 0, Clipboard { text: Some(d.text.clone()), ..Clipboard::default() });
                 }
             }
             _ => {}

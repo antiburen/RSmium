@@ -129,8 +129,8 @@ pub(super) fn context_class(cx: &Rc<Cx>, name: &str) -> Cls {
             let usage = a_u32(cx, rt, call, 2)?;
             let cmd = if v.is_nullish() {
                 None
-            } else if let Some((view, bytes)) = view_bytes(rt, v) {
-                let Some(bytes) = v2::view_range(cx, rt, call, 3, view, bytes, d)? else { return UNDEF };
+            } else if let Some(bytes) = v2::view_range(cx, rt, call, 3, v, d)? {
+                let Some(bytes) = bytes else { return UNDEF };
                 Some(Cmd::BufferData { target, size: bytes.len() as u32, data: Some(bytes), usage })
             } else {
                 let n = a_i64(cx, rt, call, 1)?;
@@ -153,10 +153,10 @@ pub(super) fn context_class(cx: &Rc<Cx>, name: &str) -> Cls {
             need_n(cx, rt, call, 3, "bufferSubData")?;
             let target = a_u32(cx, rt, call, 0)?;
             let off = a_i64(cx, rt, call, 1)?;
-            let Some((view, bytes)) = view_bytes(rt, call.arg(2)) else {
+            let Some(bytes) = v2::view_range(cx, rt, call, 3, call.arg(2), d)? else {
                 return Err(cx.type_error(rt, "Failed to execute 'bufferSubData' on 'WebGLRenderingContext': parameter 3 is not of type 'ArrayBuffer'."));
             };
-            let Some(bytes) = v2::view_range(cx, rt, call, 3, view, bytes, d)? else { return UNDEF };
+            let Some(bytes) = bytes else { return UNDEF };
             with(cx, d, |g| {
                 if !g.lost {
                     if off < 0 || off > u32::MAX as i64 {
@@ -345,7 +345,7 @@ pub(super) fn context_class(cx: &Rc<Cx>, name: &str) -> Cls {
         })
         .method("flush", 0, |cx, rt, call| {
             let d = this(cx, rt, call)?;
-            let lost_now = with(cx, d, |g| !g.lost && !g.send()).unwrap_or(false);
+            let lost_now = with(cx, d, |g| !g.lost && !g.post()).unwrap_or(false);
             if lost_now {
                 lose(cx, rt, d, false);
             }

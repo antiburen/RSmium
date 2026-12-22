@@ -2,6 +2,8 @@
 audio: const DECODE_PACKET_WORK: usize
 audio: const DECODE_STEP_WORK: usize
 audio: const LEAD: f64
+audio: const MAX_BATCH_BYTES: usize
+audio: const MAX_BATCH_CALLS: usize
 audio: const MAX_BUFFER_SAMPLES: usize
 audio: const MAX_CATCH_UP: f64
 audio: const MAX_CLOSED: usize
@@ -14,6 +16,7 @@ audio: const MAX_RENDER_CHUNK: usize
 audio: const NAMES: &[&str]
 audio: const RENDER_WORK: u64
 audio: fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
+audio: fn running(cx: &Cx) -> bool
 audio: use rsm_webaudio::delay_bytes
 mod audio
-use audio::install
+use audio::{install, running}

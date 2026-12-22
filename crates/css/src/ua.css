@@ -335,6 +335,8 @@ textarea {
   cursor: text;
   overflow: clip;
 }
+[contenteditable="" i], [contenteditable=true i] { overflow-wrap: break-word; }
+[contenteditable=plaintext-only i] { overflow-wrap: break-word; white-space: pre-wrap; }
 textarea {
   white-space: pre-wrap;
   overflow-wrap: break-word;

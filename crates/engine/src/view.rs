@@ -227,6 +227,8 @@ pub(crate) struct Ui {
     pub target: Option<NodeId>,
     pub visited: HashSet<NodeId>,
     pub caret_on: bool,
+    /// Editable con el teclado (`contenteditable` o `designMode`), para pintar su cursor.
+    pub edit_host: Option<NodeId>,
     /// Dialogos modales y popovers abiertos (`:modal`, `:popover-open`; capa superior), segun
     /// los scripts, con el numero de su ultima entrada.
     pub layer: HashMap<NodeId, (StateFlags, u32)>,
@@ -311,6 +313,9 @@ pub(crate) struct SheetSlot {
     pub source: Option<u64>,
 }
 
+/// Lo que tarda el desplazamiento hasta una posicion de `scroll-snap`.
+const SNAP_GLIDE: Duration = Duration::from_millis(250);
+
 pub(crate) struct View {
     pub env: Env,
     /// Hojas del documento: las ven los scripts por su posicion.
@@ -324,6 +329,8 @@ pub(crate) struct View {
     pub ui: Ui,
     pub anims: Animations,
     pub selection: Option<Selection>,
+    /// Se quito porque sus nodos salieron del arbol: la de la ventana, si la hay, sigue valiendo.
+    pub selection_dropped: bool,
     pub find: Find,
     pub canvas: Canvas,
     /// Lista desplegada abierta.
@@ -448,6 +455,7 @@ impl View {
             ui: Ui { window_focus: true, caret_on: true, ..Ui::default() },
             anims: Animations::default(),
             selection: None,
+            selection_dropped: false,
             find: Find::default(),
             canvas: Canvas::default(),
             popup: None,
@@ -685,7 +693,9 @@ impl View {
             self.ui.focus = None;
         }
         if self.selection.as_ref().is_some_and(|s| gone(&s.anchor.node) || gone(&s.focus.node)) {
+            // Con scripts, la ventana ajusta su rango y la seleccion vuelve de ella.
             self.selection = None;
+            self.selection_dropped = true;
         }
         self.shared.forms.borrow_mut().prune(doc);
     }
@@ -802,7 +812,7 @@ impl View {
         }
         self.style_installs += 1;
         let base = self.shared.base.borrow().as_str().to_string();
-        let mut sheet = rsm_css::StyleSheet::parse(&crate::svg::preprocess(&text), Self::parse_options(doc, &base));
+        let mut sheet = rsm_css::StyleSheet::parse(&text, Self::parse_options(doc, &base));
         if !sheet.pending_imports().is_empty() || self.slots.iter().any(|s| s.owner == Some(n) && s.loading) {
             return;
         }
@@ -1054,8 +1064,17 @@ impl View {
         self.layout_passes += 1;
         self.relayout = false;
         self.laid_out = true;
+        let was = self.root_scroll(doc);
         let stats = self.layout.update(doc, &self.styles, if first { StyleChange::Unknown } else { change });
         self.boxes_laid_out += stats.laid_out as u64;
+        // `scroll-snap` pudo mover el documento: el compositor tiene que seguirlo.
+        let at = self.root_scroll(doc);
+        if at != was
+            && self.layout.root_snaps()
+            && let Some(root) = doc.document_element()
+        {
+            self.scroll_to(doc, root, at.0, at.1);
+        }
         self.containers(doc);
         self.canvas.stale = true;
         if !self.scrolled.is_empty() && first {
@@ -1336,14 +1355,16 @@ impl View {
         for n in self.shared.forms.borrow().scrollable() {
             add(n, (false, true));
         }
+        // El documento con `scroll-snap` lo desplaza la pagina, que sabe a donde ajustarlo.
+        let root_snaps = self.layout.root_snaps();
         // El documento con `overflow: hidden` no lo desplaza la rueda: decide la pagina.
         let (ox, oy) = self.layout.viewport_overflow();
         let fixed = |o: rsm_css::values::Overflow| matches!(o, rsm_css::values::Overflow::Hidden | rsm_css::values::Overflow::Clip);
-        if fixed(ox) || fixed(oy) {
+        if fixed(ox) || fixed(oy) || root_snaps {
             out.push(OwnWheel {
                 rect: rsm_gfx::IRect::new(0, 0, self.env.width as i32, self.env.height as i32),
                 space: Space::Fixed,
-                axes: (fixed(ox), fixed(oy)),
+                axes: (fixed(ox) || root_snaps, fixed(oy) || root_snaps),
             });
         }
         if self.popup.is_some() {
@@ -1352,11 +1373,37 @@ impl View {
         out
     }
 
-    /// Desplaza con una animacion corta, sumandose a la que hubiera.
-    pub fn glide_by(&mut self, doc: &Document, n: NodeId, dx: f32, dy: f32, now: Instant) -> bool {
+    /// A donde va el desplazamiento de `n`: el destino de su animacion o donde esta.
+    fn scroll_goal(&self, doc: &Document, n: NodeId, now: Instant) -> (f32, f32) {
         let m = self.layout.scroll_metrics(n);
         let goal = self.goal.filter(|g| g.1 > now && doc.document_element() == Some(n)).map(|g| g.0);
-        let base = self.glides.iter().find(|g| g.node == n).map(|g| g.to).or(goal).unwrap_or((m.left, m.top));
+        self.glides.iter().find(|g| g.node == n).map(|g| g.to).or(goal).unwrap_or((m.left, m.top))
+    }
+
+    /// Desplaza un contenedor con `scroll-snap` a la siguiente posicion de ajuste en el sentido
+    /// pedido. `false` (sin hacer nada) si `n` no ajusta.
+    pub fn glide_snapped(&mut self, doc: &Document, n: NodeId, dx: f32, dy: f32, now: Instant) -> bool {
+        if !self.layout.snaps(n) {
+            return false;
+        }
+        let base = self.scroll_goal(doc, n, now);
+        let to = self.layout.snap_scroll(n, Some(base), (base.0 + dx, base.1 + dy));
+        self.glide_to(doc, n, to.0, to.1, now, SNAP_GLIDE);
+        true
+    }
+
+    /// Al acabar un arrastre o un gesto que empezo en `from`, lleva `n` a su posicion de ajuste.
+    pub fn settle_snap(&mut self, doc: &Document, n: NodeId, from: Option<(f32, f32)>, now: Instant) {
+        if self.layout.snaps(n) {
+            let m = self.layout.scroll_metrics(n);
+            let to = self.layout.snap_scroll(n, from, (m.left, m.top));
+            self.glide_to(doc, n, to.0, to.1, now, SNAP_GLIDE);
+        }
+    }
+
+    /// Desplaza con una animacion corta, sumandose a la que hubiera.
+    pub fn glide_by(&mut self, doc: &Document, n: NodeId, dx: f32, dy: f32, now: Instant) -> bool {
+        let base = self.scroll_goal(doc, n, now);
         let before = self.canvas.order.take();
         let moved = self.glide_to(doc, n, base.0 + dx, base.1 + dy, now, Duration::from_millis(150));
         let mine = self.canvas.order.take();

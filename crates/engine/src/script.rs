@@ -17,6 +17,7 @@
 //! descuenta los recortes de los ancestros con `overflow`; los valores usados de
 //! `getComputedStyle` solo cubren `width` y `height`.
 
+use crate::clipboard::ClipboardOp;
 use crate::dom::Loan;
 use crate::hooks::DomEvent;
 use crate::host::{self, ConsoleLevel, Key, ScriptOptions, ScriptServices, StorageOp, StorageReply};
@@ -44,6 +45,8 @@ pub(crate) enum Outgoing {
     /// Para un puerto que esta en otra ventana.
     Port(u64, Vec<u8>, Vec<(u64, u64)>),
     Close(u64),
+    /// Abrir, cerrar o enfocar una ventana: en orden con sus mensajes.
+    Op(w::WindowOp),
 }
 
 /// Lo que los scripts pidieron y aun no se ha atendido.
@@ -57,6 +60,8 @@ pub(crate) struct Queue {
     /// Ordenes de WebSocket, en orden.
     pub ws: Vec<WsOp>,
     pub navigations: Vec<w::NavigationRequest>,
+    /// Cuantas navegaciones se pidieron antes del primer `window.open`.
+    pub navigations_first: Option<usize>,
     pub reload: bool,
     /// Cambios de URL dentro del documento: (URL, reemplaza).
     pub history: Vec<(String, bool)>,
@@ -70,6 +75,8 @@ pub(crate) struct Queue {
     /// `BroadcastChannel` y Web Locks: (contexto, orden). Tampoco se descartan (un lock sin
     /// soltar bloquea a otras pestanas).
     pub coord: Vec<(u32, w::CoordOp)>,
+    /// Peticiones de claves de acceso.
+    pub credentials: Vec<w::credentials::CredentialsOp>,
     /// Bytes que suman.
     queued: usize,
     /// Navegaciones de otras ventanas: (destino, URL, reemplaza, con gesto).
@@ -82,6 +89,8 @@ pub(crate) struct Queue {
     pub frame_exits: Vec<u32>,
     /// Elementos insertados, o cuyo recurso cambio.
     pub resources: Vec<NodeId>,
+    /// Portapapeles: lo que piden los scripts, en orden.
+    pub clipboard: Vec<ClipboardOp>,
     /// Elementos a los que un script puso `src` o `srcdoc` (ver `Doc::frame_source_set`).
     pub sources_set: Vec<(NodeId, bool)>,
     /// `<img>` cuya imagen puede ser otra, y si la cambiaron sus atributos.
@@ -122,6 +131,20 @@ impl Queue {
     pub fn take(&mut self) -> Queue {
         let (next_fetch, next_ws) = (self.next_fetch, self.next_ws);
         std::mem::replace(self, Queue { next_fetch, next_ws, ..Queue::default() })
+    }
+
+    /// Guarda algo para el portapapeles; `false` si hay demasiado pendiente. De las copias que
+    /// no esperan respuesta solo queda la ultima.
+    fn clipboard(&mut self, op: ClipboardOp) -> bool {
+        if matches!(op, ClipboardOp::Write(0, _)) {
+            self.clipboard.retain(|o| !matches!(o, ClipboardOp::Write(0, _)));
+        }
+        let bytes: usize = self.clipboard.iter().map(ClipboardOp::bytes).sum();
+        let room = self.clipboard.len() < crate::limits::MAX_CLIPBOARD_OPS && bytes.saturating_add(op.bytes()) <= 2 * crate::limits::MAX_CLIPBOARD_PIXELS;
+        if room {
+            self.clipboard.push(op);
+        }
+        room
     }
 
     /// Guarda un mensaje saliente. Un script que escribe sin parar no acumula memoria aqui.
@@ -207,7 +230,17 @@ impl Script {
         let waited = o.navigation.response.marks.last().copied().unwrap_or(0.0).clamp(0.0, 3_600_000.0);
         let start = start.checked_sub(std::time::Duration::from_secs_f64(waited / 1000.0)).unwrap_or(start);
         let clock = Rc::new(Clock { start, time: Cell::new(time), held: Cell::new(None) });
-        let bridge = Bridge { view: loan.clone(), q: q.clone(), services: o.services.clone(), clock: clock.clone(), waker, threads: None, kit: None, fonts };
+        let bridge = Bridge {
+            view: loan.clone(),
+            q: q.clone(),
+            services: o.services.clone(),
+            clock: clock.clone(),
+            waker,
+            threads: None,
+            kit: None,
+            fonts,
+            audio_thread: o.audio_thread,
+        };
         let options = w::WindowOptions {
             url: url.as_str().to_string(),
             referrer: o.referrer.clone(),
@@ -307,6 +340,8 @@ struct Bridge {
     /// Rasterizador y texto de los lienzos, creados con el primero.
     kit: Option<std::sync::Arc<crate::canvas2d::CanvasKit>>,
     fonts: std::sync::Arc<rsm_text::FontDb>,
+    /// Ver `ScriptOptions::audio_thread`.
+    audio_thread: Option<fn()>,
 }
 
 /// Lo que los workers piden desde su hilo: la criptografia del anfitrion y despertar al motor.
@@ -423,6 +458,54 @@ impl Bridge {
     }
 }
 
+/// El `<svg>` mas externo que contiene a un elemento y su caja de contenido.
+struct SvgOuter {
+    root: NodeId,
+    /// Desde la caja de borde hasta la de contenido.
+    offset: (f32, f32),
+    size: (f32, f32),
+}
+
+impl Bridge {
+    /// `None` si el `<svg>` mas externo no tiene caja.
+    fn svg_outer(v: &View, doc: &Document, node: NodeId) -> Option<SvgOuter> {
+        let (mut root, mut cur) = (node, node);
+        while let Some(p) = doc.get(cur).and_then(|x| x.parent()) {
+            if !doc.element(p).is_some_and(|e| e.namespace == rsm_dom::Namespace::Svg) {
+                break;
+            }
+            if doc.element(p).is_some_and(|e| e.name == *"svg") {
+                root = p;
+            }
+            cur = p;
+        }
+        let border = v.layout.offset_rect(doc, root)?;
+        let st = v.styles.style(root)?;
+        let side = |s: &str| (px(&st, &format!("border-{s}-width")), px(&st, &format!("padding-{s}")));
+        let ((bl, pl), (br, pr), (bt, pt), (bb, pb)) = (side("left"), side("right"), side("top"), side("bottom"));
+        let size = ((border.w - bl - br - pl - pr).max(0.0), (border.h - bt - bb - pt - pb).max(0.0));
+        Some(SvgOuter { root, offset: (bl + pl, bt + pt), size })
+    }
+
+    /// `scrollTo` (a una posicion) y `scrollBy` (con direccion), con su `scroll-snap`.
+    fn scroll(&mut self, doc: &Document, node: Option<NodeId>, to: (f64, f64), behavior: w::ScrollBehavior, relative: bool) {
+        let Some(n) = node.or(doc.document_element()) else { return };
+        self.q.borrow_mut().scrolled = true;
+        self.view((), |v, now| {
+            v.flush_for_script(doc, now);
+            let finite = |v: f64| if v.is_finite() { v as f32 } else { 0.0 };
+            let from = relative.then(|| v.layout.scroll_metrics(n)).map(|m| (m.left, m.top));
+            let (x, y) = v.layout.snap_scroll(n, from, (finite(to.0), finite(to.1)));
+            if behavior == w::ScrollBehavior::Smooth {
+                v.glide_to(doc, n, x, y, now, Duration::from_millis(300));
+            } else {
+                v.stop_glide(n);
+                v.scroll_to(doc, n, x, y);
+            }
+        });
+    }
+}
+
 impl w::Host for Bridge {
     fn now(&mut self) -> f64 {
         self.clock.ms()
@@ -442,6 +525,12 @@ impl w::Host for Bridge {
     }
     fn audio_close(&mut self, id: u32) {
         self.view((), |v, _| v.shared.media.borrow_mut().audio.close(id));
+    }
+    fn audio_thread(&mut self) -> Option<fn()> {
+        self.audio_thread
+    }
+    fn audio_stream(&mut self, id: u32) -> Option<Box<dyn w::AudioStream>> {
+        self.view(None, |v, _| v.shared.media.borrow().audio.stream(id).map(|s| Box::new(s) as Box<dyn w::AudioStream>))
     }
 
     fn console(&mut self, l: w::ConsoleLevel, message: &str, source: &str, line: u32) {
@@ -586,18 +675,10 @@ impl w::Host for Bridge {
         })
     }
     fn scroll_to(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: w::ScrollBehavior) {
-        let Some(n) = node.or(doc.document_element()) else { return };
-        self.q.borrow_mut().scrolled = true;
-        self.view((), |v, now| {
-            v.flush_for_script(doc, now);
-            let (x, y) = (if x.is_finite() { x as f32 } else { 0.0 }, if y.is_finite() { y as f32 } else { 0.0 });
-            if behavior == w::ScrollBehavior::Smooth {
-                v.glide_to(doc, n, x, y, now, Duration::from_millis(300));
-            } else {
-                v.stop_glide(n);
-                v.scroll_to(doc, n, x, y);
-            }
-        });
+        self.scroll(doc, node, (x, y), behavior, false);
+    }
+    fn scroll_relative(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: w::ScrollBehavior) {
+        self.scroll(doc, node, (x, y), behavior, true);
     }
     fn scroll_into_view(&mut self, _doc: &Document, node: NodeId, block: &str, _inline: &str, _behavior: w::ScrollBehavior) {
         let mut q = self.q.borrow_mut();
@@ -617,23 +698,50 @@ impl w::Host for Bridge {
     }
     fn svg_geometry(&mut self, doc: &Document, node: NodeId, at: Option<f64>) -> Option<w::SvgGeometry> {
         self.fresh(doc, None, |v| {
-            // Los porcentajes sin `viewBox` van contra la caja del `<svg>` mas externo.
-            let mut root = node;
-            let mut cur = node;
-            while let Some(p) = doc.get(cur).and_then(|x| x.parent()) {
-                if !doc.element(p).is_some_and(|e| e.namespace == rsm_dom::Namespace::Svg) {
-                    break;
-                }
-                if doc.element(p).is_some_and(|e| e.name == *"svg") {
-                    root = p;
-                }
-                cur = p;
-            }
-            let vp = v.layout.bounding_client_rect(root).map_or((0.0, 0.0), |b| (b.w, b.h));
+            let vp = Bridge::svg_outer(v, doc, node).map_or((0.0, 0.0), |o| o.size);
             let shaper = v.shared.shaper();
             let g = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, vp, at.map(|a| a as f32))?;
             let r = |b: rsm_gfx::Rect| w::Rect { x: f64::from(b.x), y: f64::from(b.y), width: f64::from(b.w), height: f64::from(b.h) };
             Some(w::SvgGeometry { bbox: g.bbox.map(r), length: f64::from(g.length), point: g.point.map(|p| (f64::from(p.x), f64::from(p.y))) })
+        })
+    }
+    fn svg_text(&mut self, doc: &Document, node: NodeId) -> Vec<w::SvgChar> {
+        self.fresh(doc, Vec::new(), |v| {
+            let Some(o) = Bridge::svg_outer(v, doc, node) else { return Vec::new() };
+            let shaper = v.shared.shaper();
+            let chars = crate::svg::text_chars(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, o.size).unwrap_or_default();
+            let pt = |p: rsm_gfx::Point| (f64::from(p.x), f64::from(p.y));
+            chars
+                .into_iter()
+                .map(|c| w::SvgChar {
+                    start: pt(c.start),
+                    end: pt(c.end),
+                    extent: w::Rect { x: f64::from(c.extent.x), y: f64::from(c.extent.y), width: f64::from(c.extent.w), height: f64::from(c.extent.h) },
+                    rotate: f64::from(c.rotate),
+                    advance: f64::from(c.advance),
+                    trailing: c.trailing,
+                })
+                .collect()
+        })
+    }
+    fn svg_ctm(&mut self, doc: &Document, node: NodeId) -> Option<(w::Matrix2d, w::Matrix2d)> {
+        self.fresh(doc, None, |v| {
+            let o = Bridge::svg_outer(v, doc, node)?;
+            v.styles.style(node)?;
+            let shaper = v.shared.shaper();
+            let (near, outer) = crate::svg::ctm(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, o.size)?;
+            let [a, b, c, d, e, f] = v.layout.client_transform(o.root)?;
+            let screen = rsm_gfx::Transform::new(a, b, c, d, e, f).pre(&rsm_gfx::Transform::translate(o.offset.0, o.offset.1)).pre(&outer);
+            let m = |t: rsm_gfx::Transform| [t.a, t.b, t.c, t.d, t.e, t.f].map(f64::from);
+            Some((m(near), m(screen)))
+        })
+    }
+    fn svg_viewport(&mut self, doc: &Document, node: NodeId) -> (f64, f64, f64) {
+        self.fresh(doc, (0.0, 0.0, 16.0), |v| {
+            let size = Bridge::svg_outer(v, doc, node).map_or((0.0, 0.0), |o| o.size);
+            let shaper = v.shared.shaper();
+            let found = crate::svg::viewport_of(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, size);
+            found.map_or((0.0, 0.0, 16.0), |((w, h), em)| (f64::from(w), f64::from(h), f64::from(em)))
         })
     }
     fn box_sizes(&mut self, doc: &Document, node: NodeId) -> Option<w::BoxSizes> {
@@ -836,6 +944,13 @@ impl w::Host for Bridge {
     fn post_message(&mut self, target: w::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
         self.q.borrow_mut().message(data.len(), Outgoing::Window(target, target_origin.to_string(), data, ports));
     }
+    fn window_op(&mut self, op: w::WindowOp) {
+        let mut q = self.q.borrow_mut();
+        if matches!(op, w::WindowOp::Open { .. }) && q.navigations_first.is_none() {
+            q.navigations_first = Some(q.navigations.len());
+        }
+        q.message(0, Outgoing::Op(op));
+    }
     fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
         self.q.borrow_mut().message(data.len(), Outgoing::Port(port, data, ports));
     }
@@ -914,6 +1029,16 @@ impl w::Host for Bridge {
     fn fullscreen_allowed(&mut self) -> bool {
         self.services(false, |s| s.fullscreen_allowed())
     }
+    fn passkeys(&mut self) -> bool {
+        self.services(false, |s| s.passkeys())
+    }
+    fn credentials_send(&mut self, op: w::credentials::CredentialsOp) {
+        let mut q = self.q.borrow_mut();
+        // La API no deja mas peticiones sin contestar que estas.
+        if q.credentials.len() < MAX_QUEUED {
+            q.credentials.push(op);
+        }
+    }
     fn fullscreen(&mut self, id: u32, on: bool) {
         let mut q = self.q.borrow_mut();
         if q.fullscreen.len() < MAX_QUEUED {
@@ -928,6 +1053,15 @@ impl w::Host for Bridge {
         if q.frame_exits.len() < MAX_QUEUED {
             q.frame_exits.push(frame);
         }
+    }
+    fn clipboard_allowed(&mut self, write: bool) -> bool {
+        self.services(false, |s| s.clipboard_allowed(write))
+    }
+    fn clipboard_write(&mut self, request: u32, data: w::ClipboardData) -> bool {
+        crate::clipboard::from_web(data).is_some_and(|c| self.q.borrow_mut().clipboard(ClipboardOp::Write(request, c)))
+    }
+    fn clipboard_read(&mut self, request: u32, image: bool) -> bool {
+        self.q.borrow_mut().clipboard(ClipboardOp::Read(request, image))
     }
     fn permission_state(&mut self, what: rsm_webapi::Permission) -> Option<bool> {
         self.services(None, |s| s.permission_state(what))
@@ -994,11 +1128,12 @@ impl w::Host for Bridge {
                 return None;
             }
             let m = v.shared.media.borrow();
-            let st = m.state(node)?;
             if !m.origin_clean(node) {
                 return None;
             }
-            Some((m.gpu_player(node)?, st.width, st.height))
+            // La textura lleva los pixeles del fotograma tal cual.
+            let (width, height) = m.frame_size(node).unwrap_or_default();
+            Some((m.gpu_player(node)?, width, height))
         })
     }
     fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<w::ImageSource> {
@@ -1073,6 +1208,12 @@ impl w::Host for Bridge {
         self.services(None, |s| s.digest(alg, data))
     }
 
+    fn text_tracks_changed(&mut self, doc: &Document, node: NodeId) {
+        self.view((), |v, _| v.shared.media.borrow_mut().tracks_changed(doc, node));
+    }
+    fn video_frame_requested(&mut self, doc: &Document, node: NodeId) {
+        self.view((), |v, _| v.shared.media.borrow_mut().frame_requested(doc, node));
+    }
     fn media_state(&mut self, _doc: &Document, node: NodeId) -> Option<w::MediaState> {
         self.view(None, |v, _| v.shared.media.borrow().state(node))
     }
@@ -1277,7 +1418,7 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
         }
         DomEvent::KeyPress(c) => T::Keyboard {
             kind: "keypress".into(),
-            key: c.to_string(),
+            key: if *c == '\r' { "Enter".into() } else { c.to_string() },
             code: String::new(),
             location: 0,
             repeat: false,
@@ -1286,7 +1427,10 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
             key_code: *c as u32,
             char_code: *c as u32,
         },
-        DomEvent::BeforeInput(text) => T::Input { kind: "beforeinput".into(), data: Some(text.clone()), input_type: "insertText".into(), is_composing: false },
+        DomEvent::BeforeInput(text, input_type) => {
+            T::Input { kind: "beforeinput".into(), data: Some(text.clone()), input_type: (*input_type).into(), is_composing: false }
+        }
+        DomEvent::Input(input_type) => T::Input { kind: "input".into(), data: None, input_type: (*input_type).into(), is_composing: false },
         // Al milisegundo, como lo dan los demas navegadores (0.1 y no 0.10000000149).
         DomEvent::Anim { kind, name, elapsed } if kind.starts_with("transition") => {
             T::Transition { kind: (*kind).into(), property: name.to_string(), elapsed: (f64::from(*elapsed) * 1000.0).round() / 1000.0 }
@@ -1297,7 +1441,7 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
         DomEvent::Simple("input") => T::Input { kind: "input".into(), data: None, input_type: "insertText".into(), is_composing: false },
         DomEvent::Simple(kind) => {
             let bubbles = !matches!(*kind, "load" | "error" | "toggle");
-            let cancelable = matches!(*kind, "submit" | "reset");
+            let cancelable = matches!(*kind, "submit" | "reset" | "selectstart");
             T::Simple { kind: (*kind).into(), bubbles, cancelable }
         }
     }

@@ -17,6 +17,7 @@ rsm-crypto.workspace = true
 rsm-shmem.workspace = true
 rsm-webapi-host.workspace = true
 rsm-strings.workspace = true
+rsm-sys.workspace = true
 
 [lints]
 workspace = true

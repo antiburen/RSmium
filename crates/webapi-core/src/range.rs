@@ -791,6 +791,17 @@ fn selection_range(cx: &Cx, rt: &mut Runtime) -> Res<Option<(Value, u64, RangeDa
     }
 }
 fn set_selection_range(cx: &Cx, rt: &mut Runtime, r: Option<Value>) -> Res<()> {
+    store_selection_range(cx, rt, r)?;
+    // Como Chrome, una seleccion puesta por un script dentro de un editable le da el foco.
+    let Some((_, _, r)) = selection_range(cx, rt)? else { return Ok(()) };
+    let host = crate::elements::editing_host_of(&cx.doc(), r.start.0);
+    match host {
+        Some(h) if cx.page.borrow().focused != Some(h) => crate::focus::set_focus(cx, rt, Some(h), false),
+        _ => Ok(()),
+    }
+}
+
+fn store_selection_range(cx: &Cx, rt: &mut Runtime, r: Option<Value>) -> Res<()> {
     let g = rt.global_object();
     let v = r.unwrap_or(Value::UNDEFINED);
     cx.slot_set(rt, g, "selRange", v)?;
@@ -1026,7 +1037,70 @@ pub fn selection_points(cx: &Cx) -> Option<((NodeId, u32), (NodeId, u32))> {
 pub fn set_selection_points(cx: &Cx, rt: &mut Runtime, anchor: (NodeId, u32), focus: (NodeId, u32)) -> Res<()> {
     let back = cmp_points(&cx.doc(), focus, anchor) == Ordering::Less;
     let r = if back { new_range(cx, rt, focus, anchor)? } else { new_range(cx, rt, anchor, focus)? };
-    set_selection_range(cx, rt, Some(r))?;
+    store_selection_range(cx, rt, Some(r))?;
     cx.page.borrow_mut().ev.selection_backward = back;
     Ok(())
+}
+
+/// El usuario quito la seleccion.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn clear_selection_points(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    if cx.page.borrow().ev.selection_range.is_none() {
+        return Ok(());
+    }
+    store_selection_range(cx, rt, None)
+}
+
+/// La seleccion esta dentro de `host`.
+pub(crate) fn selection_inside(cx: &Cx, host: NodeId) -> bool {
+    let d = cx.doc();
+    let Some(data) = cx.page.borrow().ev.selection_range else { return false };
+    let start = match cx.s.borrow().objs.get(data) {
+        Some(ObjData::Range(r)) => r.start.0,
+        _ => return false,
+    };
+    start == host || d.ancestors(start).any(|a| a == host)
+}
+
+/// Pone el cursor al principio de `host`, si la seleccion no esta ya dentro.
+pub(crate) fn caret_into(cx: &Cx, rt: &mut Runtime, host: NodeId) -> Res<()> {
+    if selection_inside(cx, host) {
+        return Ok(());
+    }
+    let start = {
+        let d = cx.doc();
+        let (mut at, mut offset) = (host, 0);
+        let mut n = d.get(host).and_then(|x| x.first_child());
+        let mut index = 0;
+        // Bajando por los primeros hijos hasta el primer texto visible o algo sin contenido.
+        while let Some(c) = n {
+            if let Some(t) = d.get(c).and_then(|x| x.as_text()) {
+                if !t.chars().all(|c| c.is_ascii_whitespace()) {
+                    (at, offset) = (c, 0);
+                    break;
+                }
+                n = d.get(c).and_then(|x| x.next_sibling());
+                index += 1;
+                continue;
+            }
+            let Some(e) = d.element(c) else {
+                n = d.get(c).and_then(|x| x.next_sibling());
+                index += 1;
+                continue;
+            };
+            let atomic = matches!(
+                &*e.name.as_str(),
+                "br" | "img" | "input" | "select" | "textarea" | "button" | "video" | "audio" | "canvas" | "iframe" | "svg" | "hr" | "table"
+            ) || e.attr("contenteditable").is_some_and(|v| v.eq_ignore_ascii_case("false"));
+            if atomic {
+                offset = index;
+                break;
+            }
+            (at, offset, index) = (c, 0, 0);
+            n = d.get(c).and_then(|x| x.first_child());
+        }
+        (at, offset)
+    };
+    let r = new_range(cx, rt, start, start)?;
+    store_selection_range(cx, rt, Some(r))
 }

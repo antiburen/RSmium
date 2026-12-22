@@ -196,6 +196,7 @@ pub(crate) fn init(rt: &mut Runtime) {
     symbol::init(rt);
     iter::init(rt);
     crate::stdlib::iterator::init(rt);
+    crate::stdlib::disposable::init(rt);
     array::init(rt);
     string::init(rt);
     number::init(rt);

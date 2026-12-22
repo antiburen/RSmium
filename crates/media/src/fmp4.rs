@@ -19,9 +19,9 @@ pub const MAX_CONFIG: usize = 64 << 10;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Codec {
     /// H.264 con su `AVCDecoderConfigurationRecord`.
-    Avc { config: Vec<u8>, width: u32, height: u32 },
+    Avc { config: Vec<u8>, width: u32, height: u32, par: (u32, u32) },
     /// HEVC con su `HEVCDecoderConfigurationRecord` (ya comprobado con [`hevc_parameter_sets`]).
-    Hevc { config: Vec<u8>, width: u32, height: u32 },
+    Hevc { config: Vec<u8>, width: u32, height: u32, par: (u32, u32) },
     /// AAC con su AudioSpecificConfig.
     Aac { config: Vec<u8>, channels: u32, rate: u32 },
 }
@@ -312,6 +312,8 @@ fn parse_trak(trak: &[u8]) -> Res<Option<Track>> {
     let (v, _) = r.full()?;
     r.skip(if v == 1 { 16 } else { 8 })?;
     let id = r.u32()?;
+    // El tamano con el que se presenta la pista (16.16), para los videos sin `pasp`.
+    let shown = r.skip(if v == 1 { 64 } else { 60 }).ok().and_then(|_| Some((r.u32().ok()? >> 16, r.u32().ok()? >> 16)));
     let mdia = need(trak, b"mdia", "pista sin mdia")?;
     let mdhd = need(mdia, b"mdhd", "pista sin mdhd")?;
     let mut r = Rd::new(mdhd);
@@ -351,7 +353,8 @@ fn parse_trak(trak: &[u8]) -> Res<Option<Track>> {
             if avcc.len() < 7 || avcc.len() > MAX_CONFIG || avcc[0] != 1 {
                 return Err(bad("avcC"));
             }
-            Codec::Avc { config: avcc.to_vec(), width, height }
+            let par = pixel_aspect(r.rest(), (width, height), shown)?;
+            Codec::Avc { config: avcc.to_vec(), width, height, par }
         }
         b"hvc1" | b"hev1" if &handler == b"vide" => {
             let mut r = Rd::new(entry);
@@ -362,7 +365,8 @@ fn parse_trak(trak: &[u8]) -> Res<Option<Track>> {
             if hvcc.len() < HVCC_HEADER || hvcc.len() > MAX_CONFIG || hvcc[0] != 1 || hevc_parameter_sets(hvcc).is_none() {
                 return Err(bad("hvcC"));
             }
-            Codec::Hevc { config: hvcc.to_vec(), width, height }
+            let par = pixel_aspect(r.rest(), (width, height), shown)?;
+            Codec::Hevc { config: hvcc.to_vec(), width, height, par }
         }
         b"mp4a" if &handler == b"soun" => {
             let mut r = Rd::new(entry);
@@ -378,6 +382,21 @@ fn parse_trak(trak: &[u8]) -> Res<Option<Track>> {
         _ => return Err(Error::Unsupported("codec no admitido")),
     };
     Ok(Some(Track { id, timescale, codec, defaults: Defaults::default(), shift: 0, language, edit: edit_list(trak)? }))
+}
+
+/// Proporcion de los pixeles de una pista de video segun el contenedor, como en Chrome: la del
+/// `pasp` y, si no la hay (o es 1:1), la que sale del tamano de presentacion del `tkhd`. La que
+/// diga el propio flujo (la VUI del SPS) no cuenta.
+fn pixel_aspect(entry: &[u8], (width, height): (u32, u32), shown: Option<(u32, u32)>) -> Res<(u32, u32)> {
+    let pasp = children(entry)?.into_iter().find(|c| &c.0 == b"pasp").and_then(|(_, b)| {
+        let mut r = Rd::new(b);
+        Some((r.u32().ok()?, r.u32().ok()?))
+    });
+    Ok(match (pasp, shown) {
+        (Some((h, v)), _) if h != v && h > 0 && v > 0 => (h, v),
+        (_, Some((w, h))) => crate::pixel_aspect_for_display(width, height, w, h),
+        _ => (1, 1),
+    })
 }
 
 /// Longitud de un descriptor MPEG-4 (hasta 4 bytes de 7 bits).
@@ -771,12 +790,28 @@ mod tests {
     }
 
     #[test]
+    fn the_container_says_the_pixel_aspect_and_pasp_wins_over_the_track_header() {
+        let pasp = |h: u32, v: u32| bx(b"pasp", &cat(&[&h.to_be_bytes(), &v.to_be_bytes()]));
+        let of = |entry: &[u8], shown| pixel_aspect(entry, (480, 360), shown).unwrap();
+        assert_eq!(of(&pasp(4, 3), Some((480, 360))), (4, 3));
+        assert_eq!(of(&pasp(1, 1), Some((640, 360))), (4, 3));
+        assert_eq!(of(&[], Some((640, 360))), (4, 3));
+        assert_eq!(of(&[], Some((0, 0))), (1, 1));
+        assert_eq!(of(&[], None), (1, 1));
+        // Como en Chrome: el lado que crece es el que haga falta.
+        assert_eq!(crate::natural_size(480, 360, (4, 3)), (640, 360));
+        assert_eq!(crate::natural_size(480, 360, (3, 4)), (480, 480));
+        assert_eq!(crate::natural_size(480, 360, (0, 3)), (480, 360));
+        assert_eq!(crate::natural_size(8000, 360, (1000, 1)), (crate::MAX_VIDEO_SIDE, 360));
+    }
+
+    #[test]
     fn hevc_tracks_and_their_parameter_sets() {
         for kind in [b"hvc1", b"hev1"] {
             let mut p = Parser::default();
             p.push(&hevc_init(kind));
             let Ok(Some(Item::Init(i))) = p.next(None) else { panic!("{kind:?}") };
-            assert_eq!(i.tracks[0].codec, Codec::Hevc { config: hvcc(), width: 640, height: 360 });
+            assert_eq!(i.tracks[0].codec, Codec::Hevc { config: hvcc(), width: 640, height: 360, par: (1, 1) });
             assert!(i.tracks[0].codec.is_video());
         }
         let (len, sets) = hevc_parameter_sets(&hvcc()).unwrap();
@@ -936,7 +971,7 @@ mod tests {
             assert_eq!(i.tracks.len(), 2);
             assert_eq!(
                 i.tracks[0].codec,
-                Codec::Avc { config: vec![1, 0x64, 0, 0x28, 0xFF, 0xE1, 0, 3, 0x67, 1, 2, 1, 0, 2, 0x68, 3], width: 320, height: 180 }
+                Codec::Avc { config: vec![1, 0x64, 0, 0x28, 0xFF, 0xE1, 0, 3, 0x67, 1, 2, 1, 0, 2, 0x68, 3], width: 320, height: 180, par: (1, 1) }
             );
             assert_eq!(i.tracks[1].codec, Codec::Aac { config: vec![0x11, 0x90], channels: 2, rate: 48_000 });
             assert_eq!(i.tracks[1].timescale, 48_000);

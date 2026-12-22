@@ -109,6 +109,81 @@ fn interceptores() {
     assert!(!data.borrow().contains_key("x"));
 }
 
+/// Coleccion de prueba: tiene `dato` elementos (el numero de su dato opaco) y un nombre,
+/// `propio`, que solo aparece si el dato es impar.
+fn coleccion(rt: &mut Runtime, name: &str, first: bool, asked: Rc<RefCell<Vec<String>>>) -> rsm_js::ClassId {
+    let b = ClassBuilder::new(name)
+        .named_getter(move |rt, d, k| {
+            asked.borrow_mut().push(k.to_string());
+            let found = matches!(k, "length" | "item" | "toString") || (k == "propio" && d % 2 == 1);
+            found.then(|| rt.string(&format!("nombre:{k}:{d}")).map_err(Value::from)).transpose()
+        })
+        .indexed_getter(|_, d, i| Ok((u64::from(i) < d).then(|| Value::from(i * 10))))
+        .getter("length", |rt, call| Ok(Value::from(rt.host_data(call.this).map_or(0, |x| x.1 as u32))))
+        .method("item", 1, |_, _| Ok(Value::from(7u32)));
+    rt.register_class(if first { b.named_properties_first() } else { b })
+}
+
+#[test]
+fn nombres_del_anfitrion_y_prototipo() {
+    let mut rt = runtime();
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let normal = coleccion(&mut rt, "Coleccion", false, asked.clone());
+    let delante = coleccion(&mut rt, "Formulario", true, asked.clone());
+    let global = rt.global_object();
+    for (name, class, data) in [("a", normal, 2), ("b", normal, 3), ("f", delante, 2)] {
+        let o = rt.new_host_object(class, data);
+        rt.set_property(global, name, o).unwrap();
+    }
+    // Lo heredado tapa al nombre, que ni se pregunta; repetido, para pasar por los caches.
+    let src = "var r; for (let i = 0; i < 50; i++) r = [a.length, b.length, a.item(), typeof a.toString, 'length' in a].join(); r";
+    assert_eq!(ev_in(&mut rt, src), "2,3,7,function,true");
+    assert!(asked.borrow().is_empty(), "{:?}", asked.borrow());
+    assert_eq!(ev_in(&mut rt, "Object.getOwnPropertyDescriptor(a, 'length') + ',' + a.hasOwnProperty('item')"), "undefined,false");
+    // Lo que no se hereda se sigue preguntando cada vez, con objetos de la misma forma.
+    let src = "var r; for (let i = 0; i < 50; i++) r = [a, b, a, b].map(o => o.propio).join(); r";
+    assert_eq!(ev_in(&mut rt, src), ",nombre:propio:3,,nombre:propio:3");
+    // Una propiedad nueva en el prototipo pasa a taparlo, y al borrarla vuelve.
+    let src = "var P = Object.getPrototypeOf(a), leer = o => o.propio, r = [];
+        for (let i = 0; i < 50; i++) leer(b);
+        P.propio = 'proto'; for (let i = 0; i < 50; i++) r[0] = leer(b) + leer(a);
+        delete P.propio; r[1] = leer(b) + leer(a); r.join()";
+    assert_eq!(ev_in(&mut rt, src), "protoproto,nombre:propio:3undefined");
+    // Con los nombres por delante manda el getter, aunque lo mismo ya se haya leido heredado
+    // en otro objeto con ese prototipo.
+    assert_eq!(ev_in(&mut rt, "var r; for (let i = 0; i < 50; i++) r = [f.length, f.item, f.propio].join(); r"), "nombre:length:2,nombre:item:2,");
+    let src = "Object.setPrototypeOf(f, P); var leer = o => o.length, r; for (let i = 0; i < 50; i++) r = leer(a) + ',' + leer(f) + ',' + leer(a); r";
+    assert_eq!(ev_in(&mut rt, src), "2,nombre:length:2,2");
+    // Un proxy en la cadena no ejecuta sus trampas al mirar si el nombre se hereda.
+    let src = "var vistas = []; Object.setPrototypeOf(b, new Proxy({}, { getOwnPropertyDescriptor(t, k) { vistas.push(k) } })); b.propio + '|' + vistas.join()";
+    assert_eq!(ev_in(&mut rt, src), "nombre:propio:3|");
+}
+
+#[test]
+fn iteracion_de_colecciones_del_anfitrion() {
+    let mut rt = runtime();
+    let class = coleccion(&mut rt, "Coleccion", false, Rc::default());
+    let global = rt.global_object();
+    let o = rt.new_host_object(class, 3);
+    rt.set_property(global, "c", o).unwrap();
+    assert_eq!(ev_in(&mut rt, "Coleccion.prototype[Symbol.iterator] = Array.prototype[Symbol.iterator]"), "function values() { [native code] }");
+    assert_eq!(ev_in(&mut rt, "var r = []; for (const x of c) r.push(x); r.join() + '|' + Array.from(c) + '|' + [...c]"), "0,10,20|0,10,20|0,10,20");
+    let src = "var it = Array.prototype.entries.call(c), r = []; for (const [i, x] of it) r.push(i + ':' + x); r.join() + '|' + it.next().done";
+    assert_eq!(ev_in(&mut rt, src), "0:0,1:10,2:20|true");
+    // La longitud se relee en cada paso.
+    let src = "var n = 3, o = { get length() { return n }, 0: 'a', 1: 'b', 2: 'c', [Symbol.iterator]: Array.prototype.values };
+        var r = []; for (const x of o) { r.push(x); n = 2 } r.join()";
+    assert_eq!(ev_in(&mut rt, src), "a,b");
+    // Lo que lanza un paso llega al que itera, y la pila nombra el `next` que no se llamo.
+    let src = "var o = { get length() { throw new Error('largo') }, [Symbol.iterator]: Array.prototype.values };
+        try { Array.from(o) } catch (e) { e.message + ':' + /at .*next/.test(e.stack) }";
+    assert_eq!(ev_in(&mut rt, src), "largo:true");
+    // Un `next` sustituido se sigue llamando.
+    let src = "var P = Object.getPrototypeOf([][Symbol.iterator]()), next = P.next, k = 0;
+        P.next = function () { k++; return next.call(this) }; var r = Array.from(c).join(); P.next = next; r + '|' + k";
+    assert_eq!(ev_in(&mut rt, src), "0,10,20|4");
+}
+
 #[test]
 fn errores_con_posicion() {
     let mut rt = runtime();
@@ -535,4 +610,32 @@ fn funciones_aplazadas_ligeras() {
     ev_in(&mut rt, "globalThis.w = new WeakSet([f8(0)[1]])");
     rt.collect_garbage();
     assert_eq!(ev_in(&mut rt, "w.has(f8(0)[1])"), "true");
+}
+
+/// Un tramo de una vista, sin copiar el resto: fuera de rango, separado y sumas que desbordarian.
+#[test]
+fn allow_shared_range_reads_only_what_it_is_asked() {
+    let mut rt = runtime();
+    rt.expose_shared_array_buffer();
+    let view = |rt: &mut Runtime, src: &str| rt.eval(src, "v.js").unwrap();
+    let range = |rt: &Runtime, v: Value, at: usize, len: usize| rt.allow_shared_range(v, at, len).map(|b| b.into_owned());
+    let plain = view(&mut rt, "globalThis.a = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7]).subarray(2, 7); a");
+    assert_eq!(range(&rt, plain, 1, 2), Some(vec![3, 4]));
+    assert_eq!(range(&rt, plain, 3, 99), Some(vec![5, 6]));
+    assert_eq!(range(&rt, plain, 5, 1), Some(vec![]));
+    assert_eq!(range(&rt, plain, 99, 1), Some(vec![]));
+    assert_eq!(range(&rt, plain, usize::MAX, usize::MAX), Some(vec![]));
+    assert_eq!(range(&rt, plain, 1, usize::MAX), Some(vec![3, 4, 5, 6]));
+
+    let gone = view(&mut rt, "globalThis.g = new ArrayBuffer(8); globalThis.gv = new Uint8Array(g); g");
+    let gone_view = view(&mut rt, "gv");
+    rt.detach_array_buffer(gone).unwrap();
+    assert_eq!(range(&rt, gone, 0, 1), None);
+    assert_eq!(range(&rt, gone_view, 0, 1), None);
+
+    let shared = view(&mut rt, "globalThis.s = new Uint8Array(new SharedArrayBuffer(1 << 20), 8); s[100] = 9; s");
+    let before = rsm_shmem::copied_bytes();
+    assert_eq!(range(&rt, shared, 100, 32).map(|b| (b.len(), b[0])), Some((32, 9)));
+    assert_eq!(rsm_shmem::copied_bytes() - before, 32);
+    assert_eq!(range(&rt, shared, 1 << 30, 4), Some(vec![]));
 }
