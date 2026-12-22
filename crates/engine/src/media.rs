@@ -135,8 +135,6 @@ pub(crate) struct Medias {
     notices: Vec<(NodeId, w::MediaNotice)>,
     /// Elementos cuyo tamano natural cambio.
     resized: Vec<NodeId>,
-    /// Video a pantalla completa.
-    pub full: Option<NodeId>,
     /// Salidas de los `AudioContext`, con numeros de reproductor de este mismo espacio.
     pub audio: crate::webaudio::Outputs,
 }
@@ -601,11 +599,10 @@ impl Doc {
                 if let Some(p) = g.map.remove(&n).and_then(|m| m.player) {
                     g.orders.push(Order::Close(p, n));
                 }
-                g.full = g.full.filter(|f| *f != n);
                 continue;
             }
             let connected = doc.is_connected(n);
-            let full = g.full == Some(n);
+            let full = self.view.fullscreen_element() == Some(n);
             let near = full
                 || self
                     .view
@@ -675,10 +672,6 @@ impl Doc {
             }
             if gone {
                 g.with(doc, n, &base, |e, m, _, clock| e.pause(m, clock));
-                if full {
-                    g.full = None;
-                    host.set_fullscreen(false);
-                }
             } else {
                 g.collect(doc, n);
             }
@@ -779,20 +772,8 @@ impl Doc {
         for p in g.audio.close_all() {
             host.media_close(p);
         }
-        if g.full.take().is_some() {
-            host.set_fullscreen(false);
-        }
         g.orders.clear();
         g.notices.clear();
-    }
-
-    /// Entra o sale de pantalla completa.
-    pub(crate) fn set_full(&mut self, host: &mut dyn Host, n: Option<NodeId>) {
-        let old = std::mem::replace(&mut self.view.shared.media.borrow_mut().full, n);
-        if old != n {
-            host.set_fullscreen(n.is_some());
-            self.view.canvas.forget();
-        }
     }
 }
 

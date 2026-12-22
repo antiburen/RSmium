@@ -404,6 +404,27 @@ fn promise_with_resolvers(rt: &mut Runtime, a: Args) -> Res<Value> {
     Ok(Value::obj(o))
 }
 
+/// `Promise.try(f, ...args)`: lo que devuelve `f` como con `Promise.resolve`, o una promesa
+/// rechazada con lo que lance.
+fn promise_try(rt: &mut Runtime, a: Args) -> Res<Value> {
+    if a.this.as_obj().is_none() {
+        return Err(rt.type_err("Promise.try called on non-object"));
+    }
+    let f = rt.arg(&a, 0);
+    let args: Vec<Value> = (1..a.argc as usize).map(|i| rt.arg(&a, i)).collect();
+    // `f` corre antes de construir la promesa; lo que lance un `resolve` propio se propaga.
+    match rt.call(f, Value::UNDEFINED, &args) {
+        Ok(v) => promise_resolve_with(rt, a.this, v),
+        Err(e) if e == Value::TERMINATE => Err(e),
+        Err(e) => {
+            rt.keep(e);
+            let cap = rt.new_capability(a.this)?;
+            rt.cap_reject(&cap, e)?;
+            Ok(cap.promise)
+        }
+    }
+}
+
 /// Promise.all (0), allSettled (1), any (2) y race (3).
 fn promise_combinator(rt: &mut Runtime, a: Args) -> Res<Value> {
     let (which, _) = rt.fn_data(&a);
@@ -537,6 +558,7 @@ pub(super) fn init(rt: &mut Runtime) {
     rt.method(ctor, "resolve", 1, promise_static_resolve);
     rt.method(ctor, "reject", 1, promise_static_reject);
     rt.method(ctor, "withResolvers", 0, promise_with_resolvers);
+    rt.method(ctor, "try", 1, promise_try);
     for (i, name) in ["all", "allSettled", "any", "race"].into_iter().enumerate() {
         let f = rt.native_data(name, 1, promise_combinator, i as i32, Value::UNDEFINED);
         let k = rt.key(name);

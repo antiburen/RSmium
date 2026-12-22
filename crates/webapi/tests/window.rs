@@ -301,7 +301,9 @@ fn css_supports_escape_y_report_error() {
         assert(CSS.supports('(display: flex)')); assert(CSS.supports('display: flex')); assert(!CSS.supports('(display: nada)'));
         assert(CSS.supports('(display: flex) and (color: red)')); assert(!CSS.supports('(display: flex) and (color: nada)'));
         assert(CSS.supports('(display: nada) or (color: red)')); assert(CSS.supports('not (display: nada)')); assert(CSS.supports('((display: flex))'));
-        assert(CSS.supports('--mi-variable', 'lo que sea')); assert(!CSS.supports('selector(:has(a))')); assert(!CSS.supports('(display: flex'));
+        assert(CSS.supports('--mi-variable', 'lo que sea'));
+        // Como en Chrome: `selector()`, y lo que queda sin cerrar al final se cierra solo.
+        assert(CSS.supports('selector(:has(a))')); assert(CSS.supports('(display: flex')); assert(!CSS.supports('selector(::nada)')); assert(!CSS.supports('display: flex)'));
         eq(CSS.escape('a.b#c'), 'a\\.b\\#c'); eq(CSS.escape('1a'), '\\31 a'); eq(CSS.escape('-'), '\\-'); eq(CSS.escape('ñ_-x'), 'ñ_-x');
         window.visto = 0; addEventListener('error', e => { visto++; e.preventDefault(); }); reportError(new Error('avisado')); eq(visto, 1);
         "#,

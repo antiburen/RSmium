@@ -67,16 +67,18 @@ Historial y cache de ida y vuelta:
 - Al dejar un documento (también al cerrar la pestaña o cuando su página va a otro proceso), él y sus marcos reciben,
   como en Chrome, `pagehide` sin `persisted`, `visibilitychange` a `hidden` y `unload`; al entrar en la cache de ida y
   vuelta, `pagehide` con `persisted` y `visibilitychange`. Los tres oyentes tienen 500 ms en total (lo que da Chrome a
-  `unload`); si se agotan, el documento ya no ejecuta nada más y la navegación sigue. Sus últimas escrituras de cookies y
-  almacenamiento se aplican con su origen, y lo que pida entonces con `keepalive` (`sendBeacon`, `fetch`) sale en su
+  `unload`); si se agotan, el documento ya no ejecuta nada más y la navegación sigue. Sus últimas escrituras de cookies
+  y almacenamiento se aplican con su origen, y lo que pida entonces con `keepalive` (`sendBeacon`, `fetch`) sale en su
   nombre y sin respuesta, hasta 16 peticiones y 64 KiB de cuerpos por documento; nada más (ni ventanas, ni navegación,
   ni diálogos, ni permisos, ni lecturas). En vuelo, como mucho 4 (64 KiB) por renderer y 8 (256 KiB) por perfil, con
-  30 s de plazo: lo que no cabe se descarta, y se cortan si su renderer cae o se le expulsa o al cerrarse el perfil, no
-  al cerrarse en orden. Las que tenía en curso al irse se cancelan. El navegador recuerda 10 s las 32 últimas páginas
-  cerradas, cada una solo para su renderer. Un renderer sin páginas termina en cuanto contesta a un `Ping` enviado tras
-  la última (ya corrieron sus oyentes de salida y llegó lo que enviaron), o a los 8 s si no contesta. Al cerrar el perfil de incógnito
-  o borrar los datos se olvida lo que sus documentos retirados aún podían enviar, y los renderers de incógnito en
-  retirada terminan en el acto (una sesión nueva nunca reutiliza su proceso).
+  30 s de plazo: lo que no cabe se descarta, y se cortan si su renderer cae o se le expulsa o al cerrarse el perfil, no al
+  cerrarse en orden. De las que tenía en curso al irse, las que pidió con `keepalive` (antes o en `beforeunload`)
+  siguen, dentro de esos mismos topes y con 30 s desde entonces, sin respuesta; las demás se cancelan. El navegador
+  recuerda 10 s las 32 últimas páginas cerradas, cada una solo para su renderer. Un renderer sin páginas termina en
+  cuanto contesta a un `Ping` enviado tras la última (ya corrieron sus oyentes de salida y llegó lo que enviaron), o a
+  los 8 s si no contesta. Al cerrar el perfil de incógnito o borrar los datos se olvida lo que sus documentos retirados
+  aún podían enviar, y los renderers de incógnito en retirada terminan en el acto (una sesión nueva nunca reutiliza su
+  proceso).
 - Antes de dejar una página, por algo que hace el usuario (barra de direcciones, atrás y adelante, recargar, cerrar la
   pestaña o la ventana, salir del navegador) o que empieza ella misma (`location`, enlaces, formularios, `history`,
   `location.reload()`), como Chrome (medido): `beforeunload` en ella y en sus marcos, y si alguno pide confirmar y su documento
@@ -116,6 +118,10 @@ No soportado o pendiente:
   así que el servidor recibe una petición más. Un POST (o cualquiera con cuerpo) no se repite: su respuesta queda en
   pausa sin leerla, como cuando Chrome topa con el límite de conexiones por servidor; caben 8 así por perfil y la
   siguiente aparece en la lista como fallida, con el motivo. «Reanudar» con las 8 plazas ocupadas aún no hace nada.
+- Descargas automáticas, como mucho una por pulsación en toda la pestaña, la pidan la página, sus marcos (también de
+  otro sitio) o la ventana que abre: se deciden por el orden en que se pidieron, y las demás preguntan. Ir a otra página
+  desde la interfaz empieza de nuevo. Diferencia con Chrome: una página de la ventana abierta que baja algo ella misma,
+  sin pulsación propia, cuenta aparte.
 - La interfaz está en español y en inglés, como Chrome: español si la interfaz de Windows lo está; si no, inglés (o
   `--lang=en|es`, o el ajuste Idioma, que se aplica al reiniciar). No hay más idiomas. `Accept-Language` y
   `navigator.languages` siguen al idioma elegido. Los avisos de la consola de desarrollo siguen solo en español.

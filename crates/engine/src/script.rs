@@ -76,6 +76,10 @@ pub(crate) struct Queue {
     pub window_navs: Vec<(w::WindowRef, String, bool, bool)>,
     pub title: Option<String>,
     pub frame: bool,
+    /// Pantalla completa: (numero de peticion, entrar).
+    pub fullscreen: Vec<(u32, bool)>,
+    /// Marcos cuyo elemento salio de la pantalla completa.
+    pub frame_exits: Vec<u32>,
     /// Elementos insertados, o cuyo recurso cambio.
     pub resources: Vec<NodeId>,
     /// `<img>` cuya imagen puede ser otra, y si la cambiaron sus atributos.
@@ -705,6 +709,7 @@ impl w::Host for Bridge {
                         "before" => PseudoElement::Before,
                         "after" => PseudoElement::After,
                         "marker" => PseudoElement::Marker,
+                        "backdrop" => PseudoElement::Backdrop,
                         "placeholder" => PseudoElement::Placeholder,
                         _ => return None,
                     };
@@ -920,6 +925,24 @@ impl w::Host for Bridge {
     }
     fn request_storage_access(&mut self, id: u32) -> Option<bool> {
         self.services(Some(false), |s| s.request_storage_access(id))
+    }
+    fn fullscreen_allowed(&mut self) -> bool {
+        self.services(false, |s| s.fullscreen_allowed())
+    }
+    fn fullscreen(&mut self, id: u32, on: bool) {
+        let mut q = self.q.borrow_mut();
+        if q.fullscreen.len() < MAX_QUEUED {
+            q.fullscreen.push((id, on));
+        }
+    }
+    fn fullscreen_stack(&mut self, doc: &Document, stack: &[NodeId]) {
+        self.view((), |v, _| v.set_fullscreen(doc, stack));
+    }
+    fn frame_fullscreen_exit(&mut self, frame: u32) {
+        let mut q = self.q.borrow_mut();
+        if q.frame_exits.len() < MAX_QUEUED {
+            q.frame_exits.push(frame);
+        }
     }
     fn permission_state(&mut self, what: rsm_webapi::Permission) -> Option<bool> {
         self.services(None, |s| s.permission_state(what))
@@ -1327,6 +1350,7 @@ pub(crate) fn fetch_request(r: &w::FetchRequest) -> host::FetchRequest {
             "manual" => R::Manual,
             _ => R::Follow,
         },
+        keepalive: r.keepalive,
         worker: 0,
     }
 }

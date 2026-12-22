@@ -1045,7 +1045,7 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .method("prompt", 0, dialog(2))
         .method("matchMedia", 1, match_media)
         .method("getSelection", 0, crate::range::get_selection)
-        .method("getComputedStyle", 1, crate::cssom::get_computed_style)
+        .method("getComputedStyle", 1, |cx, rt, c| (crate::areas::areas().computed_style)(cx, rt, c))
         .method("focus", 0, |_, _, _| UNDEF)
         .method("blur", 0, |_, _, _| UNDEF)
         .method("close", 0, |_, _, _| UNDEF)

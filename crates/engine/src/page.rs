@@ -139,6 +139,9 @@ pub(crate) struct Doc {
     pub(crate) open_scripts: u32,
     pub(crate) base_set: bool,
     title: Option<String>,
+    /// El historial o la cache de ida y vuelta pueden haber dejado a la vista otro titulo que
+    /// `title`: el siguiente se cuenta aunque sea el mismo.
+    title_stale: bool,
     pub(crate) policy: Option<ReferrerPolicy>,
     loading: HashMap<u32, Loading>,
     next_load: u32,
@@ -183,6 +186,8 @@ pub(crate) struct Doc {
     /// Base que fijaria un `<base>` visto por el escaner.
     scan_base: Option<Url>,
     preloads: Vec<Preload>,
+    /// Sin scripts: el video cuyo boton pidio la pantalla completa y espera respuesta.
+    pub(crate) pending_full: Option<NodeId>,
     /// URL ya pedidas por el documento, para no adelantarlas otra vez.
     asked: std::collections::HashSet<Rc<str>>,
 }
@@ -341,6 +346,25 @@ impl Page {
     pub fn coord_event(&mut self, host: &mut dyn Host, ctx: u32, ev: rsm_webapi::CoordEvent) {
         if let Some(d) = &mut self.doc {
             d.js(|w| w.coord_event(ctx, ev));
+        }
+        self.sync(host);
+    }
+
+    /// Respuesta del anfitrion a [`Host::fullscreen`] (la peticion `id`) o, con `id` cero,
+    /// salida de la pantalla completa que decidio el. El tamano nuevo de la ventana debe llegar
+    /// antes.
+    pub fn fullscreen_reply(&mut self, host: &mut dyn Host, id: u32, on: bool) {
+        if let Some(d) = &mut self.doc {
+            d.fullscreen_reply(host, id, on);
+        }
+        self.sync(host);
+    }
+
+    /// El elemento del marco `key` entra (`on`) o sale de pantalla completa porque su documento
+    /// lo pide y el anfitrion lo permite.
+    pub fn frame_fullscreen(&mut self, host: &mut dyn Host, key: u32, on: bool) {
+        if let Some(d) = &mut self.doc {
+            d.frame_fullscreen(host, key, on);
         }
         self.sync(host);
     }
@@ -727,6 +751,7 @@ impl Page {
     pub fn thaw(&mut self, host: &mut dyn Host) {
         if let Some(d) = &mut self.doc {
             d.hid = false;
+            d.title_stale = true;
             d.js(|w| w.page_transition(true, true));
         }
         host.invalidate(None);
@@ -745,6 +770,7 @@ impl Page {
                 d.entry_scroll.insert(d.entry, d.view.root_scroll(doc));
             }
             d.entry = index;
+            d.title_stale = true;
             // Como Chrome: la entrada vuelve donde se dejo; si no se conoce, a su fragmento.
             match (d.entry_scroll.get(&index).copied(), doc.document_element()) {
                 (Some((x, y)), Some(root)) => {

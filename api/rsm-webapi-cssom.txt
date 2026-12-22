@@ -1,0 +1,12 @@
+# Interfaz publica de rsm-webapi-cssom (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+fn cites_node(data: &ObjData, cites: &dyn Fn(&NodeId) -> bool) -> bool
+fn constructed_sheet(data: &ObjData) -> Option<u64>
+rules: fn sheet_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64>
+rules: fn sheet_owner_mixin(c: Cls) -> Cls
+rules: fn style_sheets(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
+style: fn get_computed_style(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
+style: fn install(rt: &mut Runtime) -> Result<(), rsm_js::JsError>
+style: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
+style: fn style_mixin(c: Cls) -> Cls
+use rules::{sheet_of as sheet_id, sheet_owner_mixin, style_sheets}
+use style::{get_computed_style, install, register, style_mixin}

@@ -62,6 +62,8 @@ pub struct PageState {
     pub frame: crate::frames::FrameState,
     /// Promesas de `document.requestStorageAccess()` que esperan al navegador, y el ultimo numero.
     pub storage_access: (u32, std::collections::HashMap<u32, rsm_js::Rooted>),
+    /// Pantalla completa: la capa superior y lo que espera al navegador.
+    pub fullscreen: crate::fullscreen::FullscreenState,
 }
 
 impl PageState {
@@ -105,6 +107,7 @@ impl PageState {
             media_sources: Default::default(),
             frame: Default::default(),
             storage_access: Default::default(),
+            fullscreen: Default::default(),
         }
     }
 
@@ -142,7 +145,8 @@ pub(crate) fn policy_url(cx: &Cx) -> Url {
 }
 
 /// URL base del documento: el primer `<base href>` o la URL del documento.
-pub(crate) fn base_url(cx: &Cx) -> Url {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn base_url(cx: &Cx) -> Url {
     let version = cx.doc().version();
     if let Some((v, u)) = &cx.page.borrow().base_cache
         && *v == version

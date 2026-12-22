@@ -167,7 +167,9 @@ fn font_face_descriptors() {
            font-weight: 100 900; font-style: italic; font-stretch: 75% 125%; unicode-range: U+0-7F, u+4??, U+1F600; font-display: swap }
          @font-face { font-family: NoSrc }",
     );
-    assert_eq!(r.len(), 1);
+    // La segunda no define ninguna fuente, pero esta en el CSSOM.
+    assert_eq!(r.len(), 2);
+    assert!(matches!(&r[1], CssRule::FontFace(f) if &*f.family == "NoSrc" && f.sources.is_empty()));
     let CssRule::FontFace(f) = &r[0] else { panic!() };
     assert_eq!(&*f.family, "My Font");
     assert_eq!(f.sources.len(), 2);

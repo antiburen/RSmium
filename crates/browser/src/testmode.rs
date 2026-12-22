@@ -38,6 +38,7 @@
 //! fallidas y esperando turno (y, en otra linea cada una, las que fallaron con motivo).
 //! `ajustes_cookies <archivo>` anota las excepciones y accesos que la pagina de ajustes de la
 //! pestana activa deja quitar, y `quitar_ajuste_cookies <clave>` quita uno como su boton.
+//! `pantalla <archivo>` anota si una pagina ocupa la ventana, su origen y si se ve el aviso.
 
 use crate::app::App;
 use crate::app::cmd::{Cmd, PageAction, SettingChange};
@@ -325,6 +326,11 @@ impl Runner {
             if !settled && now < limit {
                 return false;
             }
+            if !settled {
+                // Se sigue (la prueba comprueba el resultado), pero queda anotado para diagnosticarla.
+                let curso = d.iter().filter(|x| x.rec.state == crate::profile::DL_IN_PROGRESS).count();
+                log(&self.base, &format!("plazo agotado: esperar_descargas {n} (hay {}, {curso} en curso)", d.len()));
+            }
             self.wait_downloads = None;
         }
         if let Some(limit) = self.wait_link {
@@ -428,6 +434,9 @@ impl Runner {
             }
             if !done && now < *limit {
                 return false;
+            }
+            if !done {
+                log(&self.base, &format!("plazo agotado: esperar_titulo {prefix} (titulo {title:?})"));
             }
             self.wait_title = None;
             self.title_progress = None;
@@ -764,6 +773,21 @@ impl Runner {
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(report.as_bytes()));
                 }
                 "silenciar" => app.exec(el, w, Cmd::MuteTab(num(0) as usize)),
+                // Anota si una pagina tiene la pantalla, de quien es y si el aviso esta a la
+                // vista; y el alto del contenido, que dice si se ven las barras del navegador.
+                "pantalla" => {
+                    let path = self.path(rest);
+                    let win = &app.windows[w];
+                    let chrome = if win.layout.content_px.1 == 0 { "sin_barras" } else { "con_barras" };
+                    let line = match &win.page_fullscreen {
+                        Some(f) => {
+                            let notice = if f.noticed(app.s.clock.now()) { "con_aviso" } else { "sin_aviso" };
+                            format!("pagina {} {notice} {chrome}\n", f.origin)
+                        }
+                        None => format!("normal {chrome}\n"),
+                    };
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(line.as_bytes()));
+                }
                 "medios" => {
                     let path = self.path(rest);
                     let report = media_report(app, w);

@@ -108,12 +108,19 @@ pub struct ClassBuilder {
     index_len: Option<IndexLen>,
     finalizer: Option<Box<dyn FnMut(u64)>>,
     movable: bool,
+    error_data: bool,
 }
 
 impl ClassBuilder {
     /// Clase nueva con el nombre que vera el script.
     pub fn new(name: &str) -> ClassBuilder {
         ClassBuilder { name: name.into(), ..ClassBuilder::default() }
+    }
+    /// Sus instancias son errores (tienen [[ErrorData]]), como `DOMException`: `Error.isError`
+    /// las reconoce.
+    pub fn error_data(mut self) -> Self {
+        self.error_data = true;
+        self
     }
     /// Clase de la que hereda el prototipo.
     pub fn parent(mut self, parent: ClassId) -> Self {
@@ -215,6 +222,7 @@ pub(crate) struct HostClass {
     /// Realm donde se registro ([`crate::runtime::DEAD_REALM`] si ese realm se solto).
     pub realm: u16,
     pub movable: bool,
+    pub error_data: bool,
     /// Generacion del hueco (ver [`ClassId`]).
     pub generation: u32,
 }
@@ -593,7 +601,9 @@ impl Runtime {
             err.kind = if stop == Stop::Timeout { ErrorKind::Timeout } else { ErrorKind::Interrupted };
             err.message = if stop == Stop::Timeout { "Script exceeded its time budget".into() } else { "Script interrupted".into() };
             err.value = Value::UNDEFINED;
-            if stop == Stop::Interrupted {
+            // Dentro de otra ejecucion la peticion sigue en pie: quien reciba este error puede
+            // tragarselo.
+            if stop == Stop::Interrupted && self.frames.is_empty() && self.native_depth == 0 {
                 self.interrupt.store(false, Ordering::Relaxed);
             }
             return err;
@@ -1477,6 +1487,7 @@ impl Runtime {
             finalizer: b.finalizer,
             realm: self.heap.realm,
             movable: b.movable,
+            error_data: b.error_data,
             generation,
         };
         match self.classes.get_mut(idx as usize) {

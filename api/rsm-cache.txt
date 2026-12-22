@@ -12,6 +12,7 @@ Engine:: fn memory(&self) -> u64
 Engine:: fn new() -> Engine
 Engine:: fn quota(&mut self) -> Quota
 Engine:: fn resume(&mut self, part: &OriginKey) -> Progress
+Engine:: fn set_embedder(&mut self, client: Client, embedder: Embedder)
 Engine:: fn set_idb_usage(&mut self, f: PartUsage)
 Engine:: fn set_index_budget(&mut self, bytes: u64)
 Engine:: fn set_memory_budget(&mut self, bytes: u64)
@@ -24,6 +25,9 @@ Engine:: fn start(&mut self, client: Client, part: &OriginKey, msg: &Item) -> Re
 Engine:: fn usage(&mut self, part: &OriginKey) -> u64
 Engine:: fn with_store(store: Box<dyn Store>) -> Engine
 Entry:: fn size(&self) -> u64
+engine: Embedder::Credentialless
+engine: Embedder::RequireCorp
+engine: Embedder::UnsafeNone
 engine: Entry.body_id: u64
 engine: Entry.body_len: u64
 engine: Entry.padding: u64
@@ -46,6 +50,7 @@ engine: const MEMORY_BUDGET: u64
 engine: const MIN_TOTAL: u64
 engine: const PADDING_RANGE: u64
 engine: const TURN_STEPS: u64
+engine: enum Embedder
 engine: enum Progress
 engine: fn quota_for_disk(free: u64, used: u64) -> Quota
 engine: fn site_of(origin: &str) -> String
@@ -58,6 +63,7 @@ engine: type UsageSink = Box<dyn Fn(&OriginKey, u64) + Send>
 impl Default for Engine
 impl Default for Quota
 impl DiskStore
+impl Embedder
 impl Engine
 impl Entry
 impl Store for DiskStore
@@ -83,6 +89,6 @@ store: Store: fn unreadable(&mut self) -> Vec<(String, i64)>
 store: Store: fn used(&self, _part: &OriginKey) -> Option<i64>
 store: struct DiskStore
 store: trait Store: Send
-use engine::{ Engine, Entry, INDEX_DECODE_BUDGET, MAX_CACHES, MAX_ENTRIES, MAX_HANDLES, MAX_INDEX_BYTES, MAX_PART_ENTRIES, MAX_RAM_BODIES, MAX_RAM_BODIES_SITE, MAX_REPLY_BYTES, MEMORY_BUDGET, MIN_TOTAL, OtherUsage, PADDING_RANGE, Progress, Quota, TURN_STEPS, UsageSink, Violation, quota_for_disk, site_of }
+use engine::{ Embedder, Engine, Entry, INDEX_DECODE_BUDGET, MAX_CACHES, MAX_ENTRIES, MAX_HANDLES, MAX_INDEX_BYTES, MAX_PART_ENTRIES, MAX_RAM_BODIES, MAX_RAM_BODIES_SITE, MAX_REPLY_BYTES, MEMORY_BUDGET, MIN_TOTAL, OtherUsage, PADDING_RANGE, Progress, Quota, TURN_STEPS, UsageSink, Violation, quota_for_disk, site_of }
 use query::{MAX_VARY, matches, vary_star}
 use store::{DiskStore, Store}

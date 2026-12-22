@@ -404,6 +404,15 @@ impl ContainerCondition {
         Some(Self { name: name.map(Into::into), condition, text })
     }
 
+    /// La condicion tal como se escribio, sin el nombre del contenedor.
+    pub fn query_text(&self) -> &str {
+        let text = self.text.trim();
+        if self.name.is_none() {
+            return text;
+        }
+        text[text.find(|c: char| c.is_whitespace() || c == '(').unwrap_or(text.len())..].trim_start()
+    }
+
     /// Evalua contra un contenedor de tamano conocido en los ejes indicados.
     #[doc(hidden)] // interno de rsm-css
     pub fn matches(&self, width: Option<f32>, height: Option<f32>, vertical: bool) -> bool {

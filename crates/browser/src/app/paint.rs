@@ -278,6 +278,10 @@ impl BrowserWindow {
         let mut actions = Vec::new();
         self.keep_question_focus();
         let above = self.paint_all(&mut p, sh, &t, &mut actions);
+        // El aviso, lo ultimo: nada lo tapa. Flota su caja justa, no la holgada de su texto, que
+        // alrededor dejaria de verse el video que pone debajo la GPU.
+        let floating = p.b.len();
+        let notice = self.paint_fullscreen_notice(&mut p, sh, self.layout.content);
         p.b.pop_transform();
         self.page_actions = actions;
         self.hits = std::mem::take(&mut p.hits);
@@ -292,7 +296,7 @@ impl BrowserWindow {
             let r = Rect::new(r.x * s, r.y * s, r.w * s, r.h * s).round_out();
             SRect::new(r.x, r.y, r.w, r.h)
         };
-        self.overlays = list.items[above.min(list.items.len())..].iter().filter_map(|i| i.bounds()).map(outer).collect();
+        self.overlays = list.items[above.min(floating)..floating].iter().filter_map(|i| i.bounds()).chain(notice).map(outer).collect();
         list
     }
 

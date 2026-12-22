@@ -1,4 +1,4 @@
-//! Enganches del nucleo hacia las areas que pueden vivir en su propio crate: WebGL, lienzo 2D, IndexedDB,
+//! Enganches del nucleo hacia las areas que pueden vivir en su propio crate: CSSOM, WebGL, lienzo 2D, IndexedDB,
 //! Cache Storage, medios y MSE, y WebCrypto. El nucleo no nombra sus modulos ni sus tipos; los llama por esta
 //! tabla, que la ventana rellena una sola vez (la primera que se crea; las siguientes ya la
 //! encuentran puesta) y que despues no cambia. Son punteros a funciones de Rust: nada de esto es
@@ -87,6 +87,18 @@ pub struct Areas {
     pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>,
     /// `securitypolicyviolation`: directiva, lo negado, la politica, la muestra y si es de solo aviso.
     pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>,
+    /// CSSOM: sus clases (`CSS`, estilos, hojas, reglas) y lo que se ajusta tras registrarlas.
+    pub cssom_register: Register,
+    pub cssom_install: fn(&mut Runtime) -> Result<(), rsm_js::JsError>,
+    /// `element.style`, y `sheet` de `<style>` y `<link>`.
+    pub style_mixin: fn(Cls) -> Cls,
+    pub sheet_owner_mixin: fn(Cls) -> Cls,
+    /// `document.styleSheets` y `getComputedStyle`.
+    pub style_sheets: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
+    pub computed_style: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
+    /// El id de una `CSSStyleSheet`; y, si el estado es el de una construida, el suyo.
+    pub sheet_id: fn(&Cx, &Runtime, Value) -> Option<u64>,
+    pub constructed_sheet: fn(&ObjData) -> Option<u64>,
     /// `document.fonts` y `FontFace` en la ventana.
     pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     /// Web Audio (`AudioContext` y los suyos), solo en ventanas.
@@ -154,6 +166,14 @@ static SIN_AREAS: Areas = Areas {
     fonts_install: |_, _| Ok(()),
     audio_install: |_, _| Ok(()),
     audio_flush: |_| {},
+    cssom_register: |_, _, _| Ok(()),
+    cssom_install: |_| Ok(()),
+    style_mixin: |c| c,
+    sheet_owner_mixin: |c| c,
+    style_sheets: |_, _, _| Ok(Value::NULL),
+    computed_style: |_, _, _| Ok(Value::NULL),
+    sheet_id: |_, _, _| None,
+    constructed_sheet: |_| None,
 };
 
 // ---- estado de las areas que guarda el nucleo ----

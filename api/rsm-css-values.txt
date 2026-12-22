@@ -34,6 +34,7 @@ Condition:: fn eval(&self, feature: &dyn Fn(&F) -> Option<bool>) -> Option<bool>
 Condition:: fn parse(p: &mut Parser, leaf: &mut dyn FnMut(&mut Parser) -> Option<F>, function: &mut dyn FnMut(&str, &mut Parser) -> Option<F>) -> Option<Self>
 ContainerCondition:: fn matches(&self, width: Option<f32>, height: Option<f32>, vertical: bool) -> bool
 ContainerCondition:: fn parse(p: &mut Parser) -> Option<Self>
+ContainerCondition:: fn query_text(&self) -> &str
 CssWide:: fn as_str(self) -> &'static str
 Ctx:: fn computed(element: &'a ElementCx<'a>, quirks: bool, base: Option<&'a Rc<str>>) -> Self
 Ctx:: fn depend(&self) -> Option<&'a ElementCx<'a>>
