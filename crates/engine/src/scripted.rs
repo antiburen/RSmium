@@ -450,6 +450,10 @@ impl Doc {
             }
         }
         self.style_attrs(host, q.style_attrs);
+        // Antes que los recursos: asi un `src` nuevo navega una sola vez.
+        for (n, srcdoc) in q.sources_set {
+            self.frame_source_set(host, n, if srcdoc { "srcdoc" } else { "src" });
+        }
         self.resources(host, &q.resources);
         self.texts(host, &q.texts);
         if q.removed {
@@ -535,6 +539,7 @@ impl Doc {
                 user_gesture,
                 replace,
                 form: false,
+                referrer_policy: self.policy,
             };
             host.navigate_frame(Some(target), "", req);
         }
@@ -570,6 +575,7 @@ impl Doc {
                 continue;
             }
             let req = NavigationRequest {
+                referrer_policy: self.navigation_policy(n.source),
                 url: n.url,
                 method,
                 body,
@@ -701,6 +707,7 @@ impl Queue {
             && self.title.is_none()
             && !self.frame
             && self.resources.is_empty()
+            && self.sources_set.is_empty()
             && self.images.is_empty()
             && !self.removed
             && self.texts.is_empty()

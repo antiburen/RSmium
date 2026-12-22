@@ -1183,6 +1183,7 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
             user_gesture,
             replace: false,
             form: true,
+            source: Some(form),
         }
     } else {
         if scheme == "http" || scheme == "https" || scheme == "file" {
@@ -1197,6 +1198,7 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
             user_gesture,
             replace: false,
             form: true,
+            source: Some(form),
         }
     };
     // CSP `form-action` (sin respaldo de `default-src`): negada, no se envia.
@@ -1381,7 +1383,7 @@ fn activate(cx: &Cx, rt: &mut Runtime, a: NodeId, target: NodeId) -> Res<()> {
             let href = get_attr(&cx.doc(), a, "href").unwrap_or_default();
             if let Some(u) = crate::page::resolve(cx, &href) {
                 let tgt = get_attr(&cx.doc(), a, "target").unwrap_or_default();
-                crate::window_api::navigate_to(cx, rt, u, false, &tgt)?;
+                crate::window_api::navigate_from(cx, rt, u, false, &tgt, Some(a))?;
             }
         }
         "button" => {

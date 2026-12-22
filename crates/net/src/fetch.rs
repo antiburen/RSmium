@@ -926,6 +926,8 @@ impl Fetcher {
                 self.inner.accept_ch.observe(&url, resp.headers.get_combined("accept-ch").as_deref());
             }
         }
+        // Lo que acaba de salir como `Referer`, antes de que una redireccion cambie la politica.
+        let sent = policy::compute_referrer(self.req.referrer.as_ref(), &url, self.referrer_policy);
         if let Some(p) = resp.headers.get_combined("referrer-policy").and_then(|v| ReferrerPolicy::from_header(&v))
             && matches!(resp.status, 301 | 302 | 303 | 307 | 308)
         {
@@ -988,6 +990,8 @@ impl Fetcher {
         }
         self.fetch_site = policy::worse_site(self.fetch_site, policy::fetch_site(self.req.initiator.as_ref(), &next));
         drop(resp);
+        // El siguiente salto parte de lo ya enviado (Fetch, "main fetch"): lo recortado no vuelve.
+        self.req.referrer = sent.and_then(|r| Url::parse(&r).ok());
         self.rec.redirected();
         self.url = next.clone();
         self.url_list.push(next);
@@ -1019,6 +1023,7 @@ impl Fetcher {
             security,
             content_length,
             referrer_policy: resp.headers.get_combined("referrer-policy").and_then(|v| ReferrerPolicy::from_header(&v)),
+            referrer: policy::compute_referrer(self.req.referrer.as_ref(), &self.url, self.referrer_policy),
             timing: self.rec.timing(resp.version, resp.from_cache, matches!(response_type, ResponseType::Opaque | ResponseType::OpaqueRedirect)),
         }
     }

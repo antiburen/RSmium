@@ -192,9 +192,11 @@ pub struct NavigationRequest {
     pub replace: bool,
     /// Envio de un formulario (lo rige `form-action`).
     pub form: bool,
+    /// La del documento, o la del enlace o formulario que la pide. `None`: la de por defecto.
+    pub referrer_policy: Option<ReferrerPolicy>,
 }
 
-pub use rsm_webapi::{FrameSel, NamedBase, PageBudget, Permission, WindowRef, WsNotice, validate_message};
+pub use rsm_webapi::{FrameSel, FrameTree, NamedBase, PageBudget, Permission, WindowRef, WsNotice, validate_message};
 
 /// Lo que un documento pide cargar en uno de sus marcos.
 #[derive(Debug, Clone)]

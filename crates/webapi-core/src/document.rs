@@ -52,6 +52,31 @@ pub(crate) fn is_html_document(cx: &Cx, d: &Document, n: NodeId) -> bool {
     cx.s.try_borrow().ok().and_then(|s| s.docs.get(&doc).map(|i| i.html)).unwrap_or(true)
 }
 
+/// `document.domain = v`. Los origenes van cada uno en su agente, como en Chrome: se comprueba
+/// que se pueda pedir y no se relaja nada.
+fn set_domain(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let doc = this_doc(cx, rt, call)?;
+    let value = arg_str(cx, rt, call, 0)?;
+    let origin = cx.page.borrow().origin();
+    if doc == cx.doc().root() && domain_allows(&origin, &value) {
+        return UNDEF;
+    }
+    let value: String = value.chars().take(64).collect();
+    Err(dom_err(cx, rt, "SecurityError", &format!("Failed to set the 'domain' property on 'Document': '{value}' is not a suffix of the document's domain.")))
+}
+
+/// `value` es el host de `origin` o un sufijo suyo que aun tiene su dominio registrable
+/// (HTML, "is a registrable domain suffix of or is equal to").
+fn domain_allows(origin: &rsm_url::Origin, value: &str) -> bool {
+    let (Some(own), Ok(given)) = (origin.host(), rsm_url::Host::parse(value, false)) else { return false };
+    if *own == given {
+        return true;
+    }
+    let rsm_url::Host::Domain(domain) = &given else { return false };
+    let registrable = rsm_url::Url::parse(&format!("http://{domain}/")).ok().and_then(|u| u.origin().registrable_domain().map(str::to_string));
+    registrable.is_some() && registrable.as_deref() == origin.registrable_domain() && own.to_string().ends_with(&format!(".{domain}"))
+}
+
 pub(crate) fn this_doc(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<NodeId> {
     let n = this_node(cx, rt, call)?;
     if !is_document(&cx.doc(), n) {
@@ -599,10 +624,15 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let r = cx.page.borrow().last_modified.clone();
             sv(rt, &r)
         })
-        .getter("domain", |cx, rt, _| {
-            let h = cx.page.borrow().url.host_str().unwrap_or("").to_string();
-            sv(rt, &h)
-        })
+        // El host del origen: el de quien lo escribio en un `about:`, "" en un origen opaco.
+        .accessor(
+            "domain",
+            |cx, rt, _| {
+                let h = cx.page.borrow().origin().host().map(ToString::to_string).unwrap_or_default();
+                sv(rt, &h)
+            },
+            set_domain,
+        )
         .accessor(
             "dir",
             |cx, rt, call| {
@@ -624,14 +654,23 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let doc = this_doc(cx, rt, call)?;
             Ok(if doc == cx.doc().root() { rt.global_object() } else { Value::NULL })
         })
-        .getter("location", |cx, rt, call| {
-            let doc = this_doc(cx, rt, call)?;
-            if doc != cx.doc().root() {
-                return Ok(Value::NULL);
-            }
-            let g = rt.global_object();
-            get(cx, rt, g, "location")
-        })
+        .accessor(
+            "location",
+            |cx, rt, call| {
+                let doc = this_doc(cx, rt, call)?;
+                if doc != cx.doc().root() {
+                    return Ok(Value::NULL);
+                }
+                let g = rt.global_object();
+                get(cx, rt, g, "location")
+            },
+            |cx, rt, call| {
+                if this_doc(cx, rt, call)? != cx.doc().root() {
+                    return UNDEF;
+                }
+                crate::window_api::loc_set("href")(cx, rt, call)
+            },
+        )
         .method("hasFocus", 0, |cx, _, _| boolean(cx.host().has_focus()))
         // `execCommand` no existe: ninguna orden se admite (Monaco y otros lo preguntan).
         .method("queryCommandSupported", 1, |_, _, _| boolean(false))

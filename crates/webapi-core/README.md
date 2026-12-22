@@ -14,6 +14,9 @@ Re-exported by `rsm-webapi`. Whatever is marked `#[doc(hidden)]` is internal to 
 facade).
 
 ## Security invariants
+- A window of another document is only reachable as the standard's cross-origin `WindowProxy` and `Location`, built in
+  `src/frames.rs` by code evaluated before any page script and using only what it saved then; the browser process decides
+  which window a reference means.
 - Scripts are hostile: limits in `src/limits.rs`; CSP in `src/csp.rs`; structured cloning that
   validates what it receives in `src/message.rs`. `SharedArrayBuffer` and WebAssembly objects only travel within
   the agent cluster (the window and its dedicated workers): `message.rs` (another process, disk) rejects them.
@@ -29,4 +32,4 @@ facade).
 ## Key files
 `src/cx.rs`, `src/obj.rs`, `src/areas.rs`, `src/global.rs`, `src/bind.rs`, `src/events.rs`,
 `src/eventloop.rs`, `src/node.rs`, `src/element.rs`, `src/forms.rs`, `src/net.rs`, `src/worker.rs`,
-`src/message.rs`, `src/canvas.rs`, `src/window_api.rs`. In-house JavaScript: `*.js` in `src/`.
+`src/message.rs`, `src/canvas.rs`, `src/window_api.rs`, `src/frames.rs`. In-house JavaScript: `*.js` in `src/`.

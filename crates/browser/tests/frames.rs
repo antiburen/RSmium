@@ -1130,6 +1130,7 @@ fn hostile_main() -> ! {
         user_gesture,
         replace: false,
         form: true,
+        referrer_policy: ReferrerPolicy::Default,
     };
     let post = |page: u32, target: WindowRef, origin: &str, text: &str| ToBrowser::PostMessage {
         page,
@@ -1180,6 +1181,7 @@ fn hostile_main() -> ! {
                     user_gesture: true,
                     replace: false,
                     form: false,
+                    referrer_policy: ReferrerPolicy::Default,
                 });
                 send(&ToBrowser::NavigateFrame {
                     page,
@@ -1193,6 +1195,7 @@ fn hostile_main() -> ! {
                     user_gesture: true,
                     replace: false,
                     form: false,
+                    referrer_policy: ReferrerPolicy::Default,
                 });
             }
             // Mensajes en nombre de la pagina que lo contiene, que es de otro renderer.
@@ -1267,6 +1270,7 @@ fn hostile_main() -> ! {
                     user_gesture: false,
                     replace: false,
                     form: true,
+                    referrer_policy: rsm_protocol::ReferrerPolicy::Default,
                 });
             }
             "csp_form_nombre" => {
@@ -2081,5 +2085,63 @@ fn worker_main_script_redirected_to_another_origin_does_not_run() {
     load(&mut p, &net, &a.url("/"));
     wait_title(&mut p, &mut seen, "fin ");
     assert_eq!(seen.title(), "fin error propio error propio");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Lo que un documento de un marco ve en `document.referrer` (la politica de quien lo pone, el
+/// recorte de cada redireccion, `srcdoc` y `about:blank`), y lo que se cuenta de las ventanas
+/// ajenas: cuantos marcos tienen y como se llaman.
+#[test]
+fn frames_see_their_referrer_and_the_frames_of_other_windows() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    let say = |who: &str| format!("<!DOCTYPE html><script>parent.postMessage('{who}|' + document.referrer, '*')</script>");
+    b.page(
+        "/mira",
+        "<!DOCTYPE html><iframe name=nieto></iframe><script>
+        parent.postMessage('mira|' + document.referrer, '*');
+        const r = f => { try { return String(f()); } catch (e) { return e.name; } };
+        onmessage = () => parent.postMessage('ve|' + [r(() => parent.length), r(() => parent.frames[0] === window),
+            r(() => parent.frames.otro === parent[1]), r(() => parent.otro !== window), r(() => parent.nada),
+            r(() => parent[9]), r(() => parent.document), r(() => parent.location.href), r(() => parent.parent === parent)].join(), '*');
+        </script>",
+    );
+    b.page("/sin", &say("sin"));
+    b.page_with("/salto", &format!("Location: {}\r\n", a.url("/llega")), "");
+    a.page_with("/salta", &format!("Location: {}\r\n", b.url("/salto")), "");
+    a.page("/llega", &say("redirigido"));
+    a.page("/propio", &say("propio"));
+    a.page(
+        "/dir/pagina",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><script>
+            const vistos = [];
+            onmessage = e => {{
+                vistos.push(e.data);
+                if (e.data.startsWith('ve|')) {{
+                    const w = frames.caja, suyos = [w.length, typeof w.nieto, w.frames.nieto === w[0]].join();
+                    let ajeno; try {{ w.nada; ajeno = 'visto'; }} catch (x) {{ ajeno = x.name; }}
+                    const blanco = frames[5].document.referrer === location.href;
+                    document.title = JSON.stringify([vistos.sort(), suyos, ajeno, blanco]);
+                }}
+            }};
+            onload = () => frames.caja.postMessage('mira', '*');
+            </script>
+            <iframe name=caja src='{}'></iframe><iframe name=otro src='/propio'></iframe>
+            <iframe srcdoc=\"<script>parent.postMessage('srcdoc|' + document.referrer, '*')</script>\"></iframe>
+            <iframe referrerpolicy=no-referrer src='{}'></iframe><iframe src='/salta'></iframe><iframe></iframe>",
+            b.url("/mira"),
+            b.url("/sin"),
+        ),
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net(), &a.url("/dir/pagina"));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |_, s| s.title().starts_with('['));
+    let origin = a.url("/");
+    let expected = format!(
+        "[[\"mira|{origin}\",\"propio|{}\",\"redirigido|{origin}\",\"sin|\",\"srcdoc|{origin}\",\"ve|6,true,true,true,SecurityError,SecurityError,SecurityError,SecurityError,true\"],\"1,object,true\",\"SecurityError\",true]",
+        a.url("/dir/pagina"),
+    );
+    assert_eq!(seen.title(), expected, "{:#?}", p.console(page));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
