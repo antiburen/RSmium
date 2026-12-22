@@ -6,7 +6,7 @@
 //! consulta y la comparten todos los renderers.
 
 use rsm_protocol::{ToBrowser, limits};
-use rsm_sys::ipc::{Channel, FrozenMemory, SharedAccess, SharedHandle, SharedMemory};
+use rsm_sys::ipc::{Channel, SharedAccess, SharedHandle, SharedMemory};
 use rsm_text::{FontBytes, FontSource};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
@@ -28,7 +28,11 @@ impl FontReplies {
         let data = shared.and_then(|(h, len)| {
             let len = usize::try_from(len).ok().filter(|&l| l as u64 <= limits::MAX_FONT_BYTES)?;
             let shm = SharedMemory::open_received(SharedHandle(h), len, SharedAccess::ReadOnly).ok()?;
-            Some(FontBytes::new(FrozenMemory::new(shm).ok()?))
+            // Una copia: quien envia la seccion podria tener una vista escribible de ella, y un
+            // `&[u8]` prestado cambiaria debajo del lector de fuentes.
+            let mut v = vec![0u8; len];
+            shm.read(0, &mut v).ok()?;
+            Some(FontBytes::from(v))
         });
         let mut g = self.slots.lock().unwrap_or_else(|p| p.into_inner());
         g.insert(file, data);

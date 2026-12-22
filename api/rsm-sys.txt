@@ -117,7 +117,10 @@ Format:: fn bytes(self) -> u32
 Format:: fn is_depth(self) -> bool
 Format:: fn is_integer(self) -> bool
 Format:: fn renderable(self) -> bool
-FrozenMemory:: fn new(m: SharedMemory) -> io::Result<FrozenMemory>
+FrozenMemory:: fn is_empty(&self) -> bool
+FrozenMemory:: fn len(&self) -> usize
+FrozenMemory:: fn open_file(path: &std::path::Path) -> io::Result<FrozenMemory>
+FrozenMemory:: fn share_with(&self, process: BorrowedHandle<'_>) -> io::Result<SharedHandle>
 HashAlg:: const fn output_len(self) -> usize
 Hasher:: fn algorithm(&self) -> HashAlg
 Hasher:: fn finish(self) -> Result<Vec<u8>, CryptoError>
@@ -689,7 +692,7 @@ ipc::channel: struct Limits
 ipc::shm: SharedAccess::ReadOnly
 ipc::shm: SharedAccess::ReadWrite
 ipc::shm: enum SharedAccess
-ipc::shm: struct FrozenMemory(SharedMemory)
+ipc::shm: struct FrozenMemory
 ipc::shm: struct SharedHandle(pub u64)
 ipc::shm: struct SharedMemory
 media: use com::{error_code, startup_steps}
