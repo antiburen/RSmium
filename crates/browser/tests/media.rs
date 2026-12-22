@@ -143,9 +143,10 @@ fn closing_a_renderer_does_not_wait_for_its_media_start() {
             assert!(!start.is_finished() && t.elapsed() < Duration::from_secs(60), "el lanzamiento no empezo");
             std::thread::yield_now();
         }
-        let t = Instant::now();
         hub.close_host(7);
-        assert!(t.elapsed() < Duration::from_secs(2), "cerrar el renderer espero al arranque: {:?}", t.elapsed());
+        // Vuelve con el arranque aun en curso (el proceso de medios tarda al menos 6 s): se mira
+        // eso y no cuanto ha tardado el cierre, que en un equipo cargado puede ser mucho.
+        assert_eq!(hub.launches(), 1, "cerrar el renderer espero al arranque");
         let r = start.join().unwrap();
         assert!(r.as_ref().is_err_and(|e| e.contains("se cerro")), "{r:?}");
     });

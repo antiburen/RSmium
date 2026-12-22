@@ -11,8 +11,8 @@ crate rsm-arch       0
 crate rsm-strings    0
 crate rsm-codec      0
 crate rsm-av1        0
-crate rsm-url        0
-crate rsm-encoding   0
+crate rsm-url        0  dev:rsm-sys
+crate rsm-encoding   0  dev:rsm-sys
 crate rsm-dom        0
 crate rsm-js-base    0
 crate rsm-media      0
@@ -28,7 +28,7 @@ crate rsm-css-syntax 0
 crate rsm-html       1  rsm-dom rsm-encoding dev:rsm-html
 crate rsm-selectors  1  rsm-css-syntax rsm-dom
 crate rsm-css-values 1  rsm-css-syntax
-crate rsm-image      1  rsm-codec rsm-av1
+crate rsm-image      1  rsm-codec rsm-av1 dev:rsm-sys
 crate rsm-idb        1  rsm-codec dev:rsm-sys
 crate rsm-text       1  rsm-codec
 crate rsm-webgl-gpu  1  rsm-sys rsm-webgl

@@ -111,6 +111,9 @@ dependencies = [
 [[package]]
 name = "rsm-encoding"
 version = "0.1.0"
+dependencies = [
+ "rsm-sys",
+]
 
 [[package]]
 name = "rsm-engine"
@@ -201,6 +204,7 @@ version = "0.1.0"
 dependencies = [
  "rsm-av1",
  "rsm-codec",
+ "rsm-sys",
 ]
 
 [[package]]
@@ -348,6 +352,9 @@ dependencies = [
 [[package]]
 name = "rsm-url"
 version = "0.1.0"
+dependencies = [
+ "rsm-sys",
+]
 
 [[package]]
 name = "rsm-wasm"

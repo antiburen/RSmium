@@ -130,11 +130,15 @@ fn net() -> NetContext {
 }
 
 fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
+    // Los plazos cortos de cuelgue son para los renderers hostiles, que lo provocan a proposito. A
+    // uno de verdad, con el equipo saturado, le pasan mas de 3 s sin contestar (o 6 sin saludar) y
+    // se le mataba: su marco quedaba vacio y la pagina no terminaba.
+    let hang = if entry == "engine_child_entry" { 60 } else { 3 };
     let cfg = HostConfig {
         launch_args: [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
         launch_env: env,
         ping_interval: Duration::from_millis(300),
-        hang_timeout: Duration::from_secs(3),
+        hang_timeout: Duration::from_secs(hang),
         log_console: true,
         gpu: gpu_on(),
         ..HostConfig::default()
@@ -1197,6 +1201,8 @@ fn hostile_main() -> ! {
                     form: false,
                     referrer_policy: ReferrerPolicy::Default,
                 });
+                // El ultimo: cuando llega, lo anterior que fuera a llegar ya ha llegado.
+                send(&post(page, WindowRef::Parent {}, "*", "fin"));
             }
             // Mensajes en nombre de la pagina que lo contiene, que es de otro renderer.
             "suplantar" => {
@@ -1466,6 +1472,10 @@ fn hostile_frame_cannot_forge_origin_or_reach_other_windows() {
     let want = format!("mensaje origen={} fuente=Child {{ frame: 7 }} datos=hola", b.base);
     assert!(console_has(&mut p, &mut seen, page, &want), "{:#?}", p.console(page));
     assert!(console_has(&mut p, &mut seen, page, "Navegación bloqueada"), "{:#?}", p.console(page));
+    // El mensaje enviado al final y el segundo bloqueo: se esperan, no se supone que ya estan.
+    assert!(console_has(&mut p, &mut seen, page, "datos=fin"), "{:#?}", p.console(page));
+    let both = |p: &Processes, _: &Seen| p.console(page).iter().filter(|l| l.contains("Navegaci\u{f3}n bloqueada")).count() >= 2;
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), both), "{:#?}", p.console(page));
     pump(&mut p, &mut seen, Duration::from_millis(500), |_, _| false);
     let console = p.console(page).join("\n");
     assert!(!console.contains("no debe llegar"), "{console}");
@@ -1661,10 +1671,14 @@ fn hung_background_tab_goes_back_to_background() {
     let hung = |s: &Seen| s.events.iter().any(|e| matches!(e, PageEvent::Unresponsive { hung: true, .. }));
     // Cuando se vio la ultima subida: el plazo empieza de nuevo en ella.
     let boosted_at = std::cell::Cell::new((0, Instant::now()));
+    // La subida ocurrio despues de la ultima mirada que aun no la veia: se cuenta desde esa, para
+    // que verla tarde (un equipo cargado) no acorte el plazo medido.
+    let looked = std::cell::Cell::new(Instant::now());
     let done = |p: &Processes, s: &Seen| {
         let n = p.priority_restores(page);
+        let before = looked.replace(Instant::now());
         if n != boosted_at.get().0 {
-            boosted_at.set((n, Instant::now()));
+            boosted_at.set((n, before));
         }
         hung(s)
     };

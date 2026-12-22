@@ -166,7 +166,7 @@ esperar 3000
 capturar f.png
 esperar 3000
 capturar g.png
-esperar_gpu_desactivada
+esperar_gpu_desactivada 600
 gpu gpu.txt
 capturar h.png
 salir
@@ -969,13 +969,15 @@ fn slow_gpu_start_is_not_a_crash_but_a_stuck_one_is() {
         println!("OMITIDA: sin GPU de hardware");
         return;
     }
-    let script = "esperar_gpu\ngpu gpu.txt\nsalir\n";
+    // Los topes de estas esperas solo protegen de un cuelgue: con el equipo saturado un arranque
+    // sano (o tres que fallan) pasa de los de por omision (180 y 280 s).
+    let script = "esperar_gpu 600\ngpu gpu.txt\nsalir\n";
     let o = run_app("lento", script, Some("lento"), None, false);
     assert_not_hung(&o);
     let r = o.reports();
     println!("{r:?}");
     assert!(r[0].contains("Running") && r[0].contains("caidas []"), "lento pero vivo: sin caidas: {}", r[0]);
-    let script = "esperar_gpu_desactivada\ngpu gpu.txt\nsalir\n";
+    let script = "esperar_gpu_desactivada 600\ngpu gpu.txt\nsalir\n";
     let o = run_app("dormido", script, Some("dormido"), None, false);
     assert_not_hung(&o);
     let r = o.reports();
