@@ -269,6 +269,9 @@ struct Video {
     parked: VecDeque<Packet>,
     parked_bytes: usize,
     ready: VecDeque<Ready>,
+    /// El ultimo decodificado de antes del punto de salto, por si el salto acaba sin ninguno
+    /// posterior.
+    before: Option<Ready>,
     writer: Option<FrameWriter<Shm>>,
     /// Tamano pedido al navegador y aun sin respuesta.
     asked: Option<(u32, u32)>,
@@ -359,6 +362,7 @@ impl Player {
                                 parked: VecDeque::new(),
                                 parked_bytes: 0,
                                 ready: VecDeque::new(),
+                                before: None,
                                 writer: None,
                                 asked: None,
                                 finished: false,
@@ -519,6 +523,7 @@ impl Player {
             v.dec.flush();
             v.parked.clear();
             v.ready.clear();
+            v.before = None;
             (v.parked_bytes, v.finished, v.draining, v.drained, v.end, v.no_data) = (0, false, false, false, ticks, false);
             if v.switch.is_some() {
                 // No queda nada de la configuracion anterior que decodificar.
@@ -555,6 +560,7 @@ impl Player {
             Err(e) => return Err(decode_error(e)),
         };
         v.ready.clear();
+        v.before = None;
         if let Some(k) = v.parked.iter().position(|p| p.keyframe) {
             v.parked_bytes -= v.parked.drain(..k).map(|p| p.size()).sum::<usize>();
             return Ok(true);
@@ -762,7 +768,10 @@ impl Player {
                     self.o.control.frame_decoded();
                     // Anterior al punto de salto: solo servia de referencia.
                     if f.time + f.duration.max(1) > self.from {
+                        v.before = None;
                         v.ready.push_back(f);
+                    } else {
+                        v.before = Some(f);
                     }
                     return Ok(true);
                 }
@@ -802,6 +811,12 @@ impl Player {
                             return Ok(true);
                         }
                         v.drained = true;
+                        // El salto quedo detras del ultimo fotograma (con Media Source Extensions el
+                        // navegador no sabe la duracion y salta al reloj final; o el audio es mas largo
+                        // que la imagen): se ve ese ultimo, como en Chrome.
+                        if self.preview && v.ready.is_empty() {
+                            v.ready.extend(v.before.take());
+                        }
                         return Ok(true);
                     }
                 }
@@ -1095,6 +1110,7 @@ fn reopen(v: &mut Video, demux: &Source, o: &Shared) -> Result<(), Failure> {
         r.close();
         // Sus fotogramas se iban con su flujo.
         v.ready.clear();
+        v.before = None;
         if let Ok(d) = open_video(demux, v.stream, o.player, &o.chan, o.gpu.as_ref(), true, &o.control) {
             v.dec = d;
             return Ok(());
@@ -1337,16 +1353,22 @@ mod tests {
     const FRAME: i64 = TICKS_PER_SECOND / 30;
 
     /// Un MP4 H.264 de un segundo, sin sonido.
-    fn clip(name: &str) -> Vec<u8> {
+    /// Un segundo de imagen (30 fotogramas) y `sound` segundos de audio AAC (0, sin audio).
+    fn clip(name: &str, sound: u32) -> Vec<u8> {
         let dir = std::env::temp_dir().join(format!("rsm-mediaproc-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("clip.mp4");
         let mut w = rsm_sys::media::MediaWriter::create(&path).unwrap();
         let v = w.add_h264(320, 180, 30, 500_000).unwrap();
+        let a = (sound > 0).then(|| w.add_aac(48_000, 2).unwrap());
         for f in 0..30u32 {
             let mut picture = vec![128u8; 320 * 180 * 3 / 2];
             picture[..320 * 180].fill(60 + f as u8 * 5);
             w.write(v, &picture, i64::from(f) * FRAME, FRAME).unwrap();
+        }
+        for tenth in 0..sound * 10 {
+            let silence = vec![0u8; 4800 * 4];
+            w.write(a.unwrap(), &silence, i64::from(tenth) * TICKS_PER_SECOND / 10, TICKS_PER_SECOND / 10).unwrap();
         }
         w.finish().unwrap();
         let data = std::fs::read(&path).unwrap();
@@ -1369,7 +1391,10 @@ mod tests {
     impl Fake {
         /// Parado en `clock`.
         fn open(name: &str, clock: i64) -> Fake {
-            let data = clip(name);
+            Fake::open_clip(clip(name, 0), clock)
+        }
+
+        fn open_clip(data: Vec<u8>, clock: i64) -> Fake {
             let (mine, browser) = Channel::pair().unwrap();
             let mine = Arc::new(mine);
             let shm = |len| Shm(rsm_sys::ipc::SharedMemory::create(len).unwrap());
@@ -1489,5 +1514,19 @@ mod tests {
         // Con el reloj en el final, lo que se ve es el ultimo fotograma.
         let shown = f.software_picture();
         assert!(shown < end && end - shown < FRAME * 3 / 2, "el ultimo fotograma antes de {end}: {shown}");
+    }
+
+    /// Un video terminado pierde la GPU y el navegador salta a su reloj, que esta detras del ultimo
+    /// fotograma: con Media Source Extensions no sabe la duracion, y en un archivo con el audio mas
+    /// largo que la imagen el reloj acaba despues de ella. No quedaba ninguna imagen (negro).
+    #[test]
+    fn a_seek_past_the_last_picture_shows_it() {
+        let end = 30 * FRAME;
+        let f = Fake::open_clip(clip("audio-largo", 2), end);
+        f.wait_decoded(30);
+        f.shared.lost();
+        f.tx.send(Cmd::Seek(end + TICKS_PER_SECOND / 2, 0)).unwrap();
+        let shown = f.software_picture();
+        assert!(shown < end && end - shown < FRAME * 3 / 2, "el ultimo fotograma, no {shown}");
     }
 }

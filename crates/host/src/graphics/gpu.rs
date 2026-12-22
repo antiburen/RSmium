@@ -18,7 +18,7 @@ use crate::inbox::Waker;
 use rsm_protocol::gpu::{FromGpu, GPU_PROTOCOL_VERSION, GlLayer, MAX_SURFACE_SIDE, ToGpu, VideoLayer};
 use rsm_protocol::{Bytes, Rect};
 use rsm_sys::gpu::SurfaceView;
-use rsm_sys::ipc::{AsyncChannel, SharedAccess, SharedMemory};
+use rsm_sys::ipc::{AsyncChannel, IpcError, SharedAccess, SharedMemory};
 use rsm_sys::sandbox::{self, SandboxedProcess};
 use rsm_sys::window::{Rect as SRect, Window};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -310,6 +310,8 @@ pub(crate) struct Proc {
     process: SandboxedProcess,
     chan: AsyncChannel,
     dead: AtomicBool,
+    /// No cupo una orden ni en la reserva de control: no lee.
+    stuck: AtomicBool,
     last_pong: Mutex<Instant>,
     surfaces: Mutex<Surfaces>,
     presented: Mutex<HashMap<u32, u32>>,
@@ -321,13 +323,91 @@ pub(crate) struct Proc {
 }
 
 impl Proc {
+    /// Encola `m` sin bloquear; lo que no se puede perder ([`must_arrive`]), con la reserva de
+    /// control. Falso si no salio. Si ni la reserva tiene sitio, el proceso no lee: el latido lo
+    /// retira (aqui puede haber cerrojos suyos tomados).
     fn send(&self, m: &ToGpu) -> bool {
-        !self.dead.load(Ordering::Acquire) && self.chan.send(m.encode()).is_ok()
+        if self.dead.load(Ordering::Acquire) {
+            return false;
+        }
+        let bytes = m.encode();
+        let sent = if must_arrive(m) { self.chan.send_control(bytes) } else { self.chan.send(bytes) };
+        if matches!(sent, Err(IpcError::Unresponsive)) {
+            self.stuck.store(true, Ordering::Release);
+        }
+        sent.is_ok()
     }
 
     pub fn alive(&self) -> bool {
         !self.dead.load(Ordering::Acquire)
     }
+}
+
+/// Ordenes pequenas que el proceso de GPU no puede perder: perdida, se queda ocupado uno de sus
+/// decodificadores (`VideoClose`), una imagen del decodificador (`VideoRelease`), una superficie
+/// (`DestroySurface`) o un contexto WebGL (la orden vacia); se mezclan los fotogramas de antes y
+/// de despues de un salto (`VideoFlush`); o el reproductor espera un final que no llega
+/// (`VideoDrain`). Lo demas es grande (ordenes, muestras), tiene via de fallo (abrir, presentar,
+/// pedir superficie) o es el latido, que esta para notar la cola parada.
+fn must_arrive(m: &ToGpu) -> bool {
+    match m {
+        ToGpu::VideoClose { .. } | ToGpu::VideoRelease { .. } | ToGpu::VideoFlush { .. } | ToGpu::VideoDrain { .. } | ToGpu::DestroySurface { .. } => true,
+        ToGpu::GlCommands { data, .. } => data.0.is_empty(),
+        _ => false,
+    }
+}
+
+/// Envia y, solo si salio, anota, con el cerrojo de la tabla: su orden es el del canal y el hilo
+/// lector no ve la respuesta antes de que este anotada. Lo que no salio no se anota: nadie lo va a
+/// contestar, y el siguiente latido daria por sordo a un proceso sano.
+fn send_then_note(table: &Mutex<GlTable>, send: impl FnOnce() -> bool, note: impl FnOnce(&mut GlTable)) -> bool {
+    let mut g = lock(table);
+    let sent = send();
+    if sent {
+        note(&mut g);
+    }
+    sent
+}
+
+/// Que hacer con la GPU tras perder un proceso suyo.
+#[derive(Debug, PartialEq, Eq)]
+enum AfterLoss {
+    /// No se lanza otro.
+    Stay,
+    /// Demasiadas caidas: desactivada hasta reiniciar.
+    Disable,
+    Relaunch,
+}
+
+/// Se decide con el estado en la mano. `crashes`: las caidas que cuentan.
+fn after_loss(status: &GpuStatus, crashes: usize) -> AfterLoss {
+    match status {
+        GpuStatus::Off | GpuStatus::Unavailable(_) => AfterLoss::Stay,
+        _ if crashes >= MAX_CRASHES => AfterLoss::Disable,
+        // Se cerro (`shutdown`) entre que se noto la perdida y ahora.
+        GpuStatus::Idle => AfterLoss::Stay,
+        GpuStatus::Starting | GpuStatus::Running(_) => AfterLoss::Relaunch,
+    }
+}
+
+/// Apunta el motivo de una perdida (se guardan las ultimas).
+fn log_loss(g: &mut State, why: &str) {
+    if g.crash_log.len() >= 16 {
+        g.crash_log.remove(0);
+    }
+    g.crash_log.push(why.chars().take(200).collect());
+}
+
+/// Con el estado en la mano: toma el lanzamiento. Falso si no toca (hay proceso, esta
+/// desactivada o ya hay uno en curso).
+fn claim_launch(g: &mut State) -> bool {
+    if g.proc.as_ref().is_some_and(|p| p.alive()) || matches!(g.status, GpuStatus::Unavailable(_)) {
+        return false;
+    }
+    // Tambien con un lanzamiento ya en curso: si se pidio cerrar mientras arrancaba
+    // ([`GpuHost::shutdown`]) y se vuelve a pedir, ya no esta en reposo.
+    g.status = GpuStatus::Starting;
+    !std::mem::replace(&mut g.launching, true)
 }
 
 /// Por que no arranco el proceso de GPU.
@@ -525,10 +605,8 @@ impl GpuHost {
             self.gl_close(context);
             return false;
         }
-        // Anotar y enviar a la vez: el orden de la tabla es el del canal.
-        let mut g = lock(&p.gl);
-        g.ask(context, sink);
-        p.send(&ToGpu::GlCommands { context, data: Bytes(data) })
+        let m = ToGpu::GlCommands { context, data: Bytes(data) };
+        send_then_note(&p.gl, || p.send(&m), |g| g.ask(context, sink))
     }
 
     /// Contextos WebGL abiertos en el proceso de GPU actual (sin cerrar por [`Self::gl_close`]).
@@ -554,10 +632,11 @@ impl GpuHost {
         let Some(p) = self.process() else { return false };
         lock(&p.videos).insert(stream, sink);
         let m = ToGpu::VideoOpen { stream, owner, codec, width, height, config: Bytes(config) };
-        // Anotar y enviar a la vez: el orden de la cuenta es el del canal.
-        let mut g = lock(&p.gl);
-        g.video_order(&m);
-        p.send(&m)
+        let sent = send_then_note(&p.gl, || p.send(&m), |g| g.video_order(&m));
+        if !sent {
+            lock(&p.videos).remove(&stream);
+        }
+        sent
     }
 
     /// Flujos de video abiertos en este proceso (pagina de estado y pruebas).
@@ -571,9 +650,7 @@ impl GpuHost {
         if let ToGpu::VideoClose { stream } = &m {
             lock(&p.videos).remove(stream);
         }
-        let mut g = lock(&p.gl);
-        g.video_order(&m);
-        p.send(&m)
+        send_then_note(&p.gl, || p.send(&m), |g| g.video_order(&m))
     }
 }
 
@@ -582,19 +659,14 @@ impl Inner {
         if !lock(&self.cfg).enabled {
             return;
         }
-        {
-            let mut g = lock(&self.state);
-            if g.proc.as_ref().is_some_and(|p| p.alive()) || matches!(g.status, GpuStatus::Unavailable(_)) {
-                return;
-            }
-            // Tambien con un lanzamiento ya en curso: si se pidio cerrar mientras arrancaba
-            // ([`GpuHost::shutdown`]) y se vuelve a pedir, ya no esta en reposo.
-            g.status = GpuStatus::Starting;
-            if g.launching {
-                return;
-            }
-            g.launching = true;
+        let claimed = claim_launch(&mut lock(&self.state));
+        if claimed {
+            self.spawn_launch();
         }
+    }
+
+    /// El hilo del lanzamiento tomado con [`claim_launch`].
+    fn spawn_launch(self: &Arc<Self>) {
         let me = Arc::downgrade(self);
         let r = std::thread::Builder::new().name("gpu-arranque".into()).spawn(move || {
             let Some(me) = me.upgrade() else { return };
@@ -626,8 +698,7 @@ impl Inner {
                 }
                 Err(LaunchFailure { reason, crash, .. }) => {
                     if crash {
-                        drop(g);
-                        me.crashed(&reason);
+                        me.crashed_locked(g, &reason);
                         return;
                     }
                     g.status = GpuStatus::Unavailable(reason);
@@ -733,6 +804,7 @@ impl Inner {
             process,
             chan,
             dead: AtomicBool::new(false),
+            stuck: AtomicBool::new(false),
             last_pong: Mutex::new(Instant::now()),
             surfaces: Mutex::new(Surfaces::default()),
             presented: Mutex::new(HashMap::new()),
@@ -755,14 +827,16 @@ impl Inner {
                 if !p.alive() {
                     return;
                 }
+                if p.stuck.load(Ordering::Acquire) {
+                    me.unresponsive(&p);
+                    return;
+                }
                 if lock(&p.last_pong).elapsed() > HANG_TIMEOUT {
                     me.gone(&p, "no responde");
                     return;
                 }
                 seq = seq.wrapping_add(1);
-                let mut g = lock(&p.gl);
-                g.ping(seq);
-                p.send(&ToGpu::Ping { seq });
+                send_then_note(&p.gl, || p.send(&ToGpu::Ping { seq }), |g| g.ping(seq));
             }
         });
     }
@@ -838,13 +912,25 @@ impl Inner {
         if !self.release(p) {
             return;
         }
-        {
-            let mut g = lock(&self.state);
-            if g.proc.as_ref().is_some_and(|q| Arc::ptr_eq(q, p)) {
-                g.proc = None;
-            }
+        let mut g = lock(&self.state);
+        if g.proc.as_ref().is_some_and(|q| Arc::ptr_eq(q, p)) {
+            g.proc = None;
         }
-        self.crashed(why);
+        self.crashed_locked(g, why);
+    }
+
+    /// El proceso no lee lo que se le manda (ni la reserva de control tiene sitio): fuera, y otro
+    /// en su lugar. No es una caida: no acerca a desactivar la GPU.
+    fn unresponsive(self: &Arc<Self>, p: &Arc<Proc>) {
+        if !self.release(p) {
+            return;
+        }
+        let mut g = lock(&self.state);
+        if g.proc.as_ref().is_some_and(|q| Arc::ptr_eq(q, p)) {
+            g.proc = None;
+        }
+        log_loss(&mut g, "no leia lo que se le mandaba (no cuenta como caida)");
+        self.after_loss_locked(g);
     }
 
     /// Termina el proceso y avisa a sus flujos y contextos. Falso si ya estaba terminado.
@@ -867,28 +953,31 @@ impl Inner {
         true
     }
 
-    fn crashed(self: &Arc<Self>, why: &str) {
-        let relaunch = {
-            let mut g = lock(&self.state);
-            let now = Instant::now();
-            g.crashes.retain(|t| now.duration_since(*t) < CRASH_WINDOW);
-            g.crashes.push(now);
-            if g.crash_log.len() >= 16 {
-                g.crash_log.remove(0);
-            }
-            g.crash_log.push(why.chars().take(200).collect());
-            if g.crashes.len() >= MAX_CRASHES {
+    /// Cuenta una caida. Contar, decidir y tomar el relanzamiento van bajo el mismo cerrojo: un
+    /// [`GpuHost::shutdown`] no se cuela entre medias.
+    fn crashed_locked(self: &Arc<Self>, mut g: MutexGuard<'_, State>, why: &str) {
+        let now = Instant::now();
+        g.crashes.retain(|t| now.duration_since(*t) < CRASH_WINDOW);
+        g.crashes.push(now);
+        log_loss(&mut g, why);
+        self.after_loss_locked(g);
+    }
+
+    fn after_loss_locked(self: &Arc<Self>, mut g: MutexGuard<'_, State>) {
+        let launch = match after_loss(&g.status, g.crashes.len()) {
+            AfterLoss::Stay => false,
+            AfterLoss::Disable => {
+                let why = g.crash_log.last().cloned().unwrap_or_default();
                 g.status = GpuStatus::Unavailable(format!("desactivada tras {MAX_CRASHES} caidas (la ultima: {why})"));
                 false
-            } else {
-                g.status = GpuStatus::Starting;
-                true
             }
+            AfterLoss::Relaunch => lock(&self.cfg).enabled && claim_launch(&mut g),
         };
+        drop(g);
         self.epoch.fetch_add(1, Ordering::AcqRel);
         (self.waker)();
-        if relaunch {
-            self.start();
+        if launch {
+            self.spawn_launch();
         }
     }
 }
@@ -1176,6 +1265,60 @@ mod tests {
 
     fn sink() -> GlSink {
         Arc::new(|_, _| {})
+    }
+
+    /// La reserva de control es para ordenes pequenas que nadie repite; lo demas va por la cola
+    /// normal, con su tope.
+    #[test]
+    fn only_small_unrepeatable_orders_use_the_reserve() {
+        for m in [
+            ToGpu::VideoClose { stream: 1 },
+            ToGpu::VideoRelease { stream: 1, frame: 2 },
+            ToGpu::VideoFlush { stream: 1, generation: 2 },
+            ToGpu::VideoDrain { stream: 1, generation: 2 },
+            ToGpu::DestroySurface { surface: 1 },
+            ToGpu::GlCommands { context: 1, data: Bytes(Vec::new()) },
+        ] {
+            assert!(must_arrive(&m));
+        }
+        assert!(!must_arrive(&ToGpu::GlCommands { context: 1, data: Bytes(vec![1]) }));
+        assert!(!must_arrive(&ToGpu::Ping { seq: 1 }));
+    }
+
+    /// Lo que no cupo en la cola no se espera: el siguiente latido no da por sordo al proceso.
+    #[test]
+    fn a_request_that_did_not_go_out_is_not_awaited() {
+        let t = Mutex::new(GlTable::default());
+        assert!(!send_then_note(&t, || false, |g| g.ask(1, sink())));
+        let open = ToGpu::VideoOpen { stream: 1, owner: 1, codec: 0, width: 64, height: 64, config: Bytes(Vec::new()) };
+        assert!(!send_then_note(&t, || false, |g| g.video_order(&open)));
+        let mut t = lock(&t);
+        t.ping(1);
+        assert!(t.pong(1));
+        assert!(t.ctxs.is_empty() && t.order.is_empty() && t.streams.is_empty());
+    }
+
+    #[test]
+    fn what_to_do_after_losing_the_process() {
+        use AfterLoss::{Disable, Relaunch, Stay};
+        assert_eq!(after_loss(&GpuStatus::Starting, 1), Relaunch);
+        // Cerrada entre medias (la ultima ventana de incognito): no se relanza.
+        assert_eq!(after_loss(&GpuStatus::Idle, 1), Stay);
+        assert_eq!(after_loss(&GpuStatus::Idle, MAX_CRASHES), Disable);
+        assert_eq!(after_loss(&GpuStatus::Starting, MAX_CRASHES), Disable);
+        // Ya desactivada: nada la vuelve a encender.
+        assert_eq!(after_loss(&GpuStatus::Unavailable(String::new()), 0), Stay);
+    }
+
+    /// Una caida que se atiende despues de `shutdown` (aqui, en reposo) no deja un proceso de GPU
+    /// relanzado.
+    #[test]
+    fn a_crash_noticed_after_shutdown_does_not_relaunch() {
+        let host = GpuHost::new(GpuConfig { enabled: true, ..GpuConfig::default() }, Arc::new(|| {}), false);
+        host.inner.crashed_locked(lock(&host.inner.state), "prueba");
+        assert_eq!(host.status(), GpuStatus::Idle);
+        assert!(!lock(&host.inner.state).launching);
+        assert_eq!(host.crash_log(), ["prueba"]);
     }
 
     /// Hostil: se pide y se cierra el contexto en el acto. Su respuesta, que llega despues, se
