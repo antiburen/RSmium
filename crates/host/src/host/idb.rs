@@ -79,7 +79,7 @@ impl Processes {
         hosts.dedup();
         for host in hosts {
             self.flush_storage(host);
-            if self.hosts.get(&host).is_some_and(|h| h.storage.idb() > crate::idb::MAX_UNSENT) {
+            if self.hosts.get(&host).is_some_and(|h| h.storage.idb() > self.idb.max_unsent()) {
                 self.violation(host, "IndexedDB: demasiadas respuestas sin recoger".into(), out);
             }
         }

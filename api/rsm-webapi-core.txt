@@ -642,6 +642,7 @@ net: Guard::Request
 net: Guard::Response
 net: HeadersData.guard: Guard
 net: HeadersData.list: Vec<(String, String)>
+net: Inflight.boxed: bool
 net: Inflight.clones: Vec<Rooted>
 net: Inflight.promise: Option<Rooted>
 net: Inflight.response: Option<Rooted>
@@ -690,10 +691,12 @@ net: XhrData.url: String
 net: XhrData.with_credentials: bool
 net: enum Body
 net: enum Guard
+net: fn fetch_boxed(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
 net: fn on_blocked(cx: &Cx, rt: &mut Runtime, id: RequestId, blocked: &str) -> Res<()>
 net: fn on_data(cx: &Cx, rt: &mut Runtime, id: RequestId, bytes: &[u8]) -> Res<()>
 net: fn on_finished(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<()>
 net: fn on_response(cx: &Cx, rt: &mut Runtime, id: RequestId, head: &ResponseHead) -> Res<()>
+net: fn read_boxed(cx: &Cx, rt: &mut Runtime, resp: Value) -> HostResult
 net: struct HeadersData
 net: struct Inflight
 net: struct NetState

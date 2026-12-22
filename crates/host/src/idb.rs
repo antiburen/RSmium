@@ -29,7 +29,7 @@ const MAX_STREAMS: usize = 4096;
 const MAX_HOST_OUT: usize = 32 << 20;
 /// Lo que no son lecturas (avisos, listas de bases) no se puede retener: un renderer que acumule
 /// esto sin recogerlo se expulsa. Sin leer, las lecturas se paran mucho antes.
-pub(crate) const MAX_UNSENT: usize = 512 << 20;
+const MAX_UNSENT: usize = 512 << 20;
 
 /// Servidor de un origen o sitio serializado (`https://a.example:8080` -> `a.example`).
 pub fn host_of(origin: &str) -> &str {
@@ -66,6 +66,8 @@ pub struct IdbHub {
     /// usuario cambia una excepcion, el documento sigue con los suyos hasta que se va).
     streams: HashMap<(bool, Client), (Stream, OriginKey)>,
     last_flush: Instant,
+    /// [`MAX_UNSENT`], salvo en pruebas.
+    max_unsent: usize,
 }
 
 impl Default for IdbHub {
@@ -83,10 +85,28 @@ impl IdbHub {
     /// Con el uso compartido con Cache Storage de cada perfil: lo de una API cuenta en la cuota
     /// del sitio de la otra.
     pub fn with_usage(normal: SharedUsage, incognito: SharedUsage) -> IdbHub {
-        let mut h = IdbHub { normal: backend(), incognito: backend(), usage: [normal, incognito], streams: HashMap::new(), last_flush: Instant::now() };
+        let mut h = IdbHub {
+            normal: backend(),
+            incognito: backend(),
+            usage: [normal, incognito],
+            streams: HashMap::new(),
+            last_flush: Instant::now(),
+            max_unsent: MAX_UNSENT,
+        };
         h.share(false);
         h.share(true);
         h
+    }
+
+    /// Respuestas sin recoger de un renderer a partir de las que se le expulsa.
+    pub(crate) fn max_unsent(&self) -> usize {
+        self.max_unsent
+    }
+
+    /// Baja [`IdbHub::max_unsent`] (pruebas).
+    #[doc(hidden)]
+    pub fn set_max_unsent(&mut self, bytes: usize) {
+        self.max_unsent = bytes;
     }
 
     /// Conecta un motor con el uso compartido de su perfil.

@@ -333,6 +333,8 @@
   let Resp = null;
   return {
     tee: s => apply(tee, s, []),
+    // Para Cache Storage (`read_boxed`): los bytes en una caja sin prototipo.
+    boxStream: async s => ({ __proto__: null, v: (await readAll(s)).buffer }),
     consumeStream: (s, m, headers) => {
       Resp = Resp || g.Response;
       const f = Resp.prototype[m];
