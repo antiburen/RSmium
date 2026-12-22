@@ -25,7 +25,7 @@
 //! El renderer elige los numeros de sus peticiones, pero no su particion: la pone el navegador a
 //! partir de lo que sabe del documento.
 
-use rsm_cache::{DiskStore, Engine, Progress, Quota, Store, site_of};
+use rsm_cache::{DiskStore, Embedder, Engine, Progress, Quota, Store, site_of};
 use rsm_cache_wire::{Call, Failure, Outcome, Reply, peek_call_id};
 use rsm_idb::disk::Cipher;
 use rsm_idb::tlv::{Item, frame};
@@ -298,6 +298,7 @@ pub type Delivery = Result<(Vec<u8>, Credit), String>;
 struct Queued {
     part: Arc<OriginKey>,
     call: Frame,
+    embedder: Embedder,
 }
 
 enum Frame {
@@ -556,11 +557,12 @@ fn run(mut engine: Engine, jobs: Receiver<Job>, out: Sender<Out>, memory: Arc<At
         resume_first = step.is_some();
         // La llamada atendida en este turno y su respuesta, si termino.
         let done = match step {
-            Some(Step::Call(client, Queued { part, call })) => match call {
+            Some(Step::Call(client, Queued { part, call, embedder })) => match call {
                 Frame::Rejected(id) => Some((client, Some(Ok(framed(&Reply { id, outcome: Outcome::Failed(Failure::Quota) }.encode()))))),
                 Frame::Bytes(bytes) => {
                     let item = bytes.get(4..).and_then(Item::decode);
                     drop(bytes);
+                    engine.set_embedder(client, embedder);
                     match item.map(|i| engine.start(client, &part, &i)) {
                         Some(Ok(Progress::Done(reply))) => Some((client, reply.map(|r| Ok(framed(&r))))),
                         Some(Ok(Progress::More)) => {
@@ -688,11 +690,13 @@ struct ClientStream {
     admitted: bool,
     /// Llamada que no cabe, que se descarta segun llega: bytes que faltan y su identificador.
     skip: Option<(usize, u32)>,
+    /// La COEP de su documento, la ultima que dio el navegador.
+    embedder: Embedder,
 }
 
 impl ClientStream {
     fn new(part: &OriginKey) -> ClientStream {
-        ClientStream { part: Arc::new(part.clone()), buf: Vec::new(), admitted: false, skip: None }
+        ClientStream { part: Arc::new(part.clone()), buf: Vec::new(), admitted: false, skip: None, embedder: Embedder::default() }
     }
 
     /// Longitud que declara la llamada a medias, con la cabecera.
@@ -831,7 +835,7 @@ impl CacheHub {
 
     /// Trozo de la corriente de un cliente. `Err`: violacion del protocolo (de tamano o de limites;
     /// las del contenido y las del motor llegan despues, con las respuestas).
-    pub fn receive(&mut self, incognito: bool, client: Client, part: &OriginKey, data: &[u8]) -> Result<(), String> {
+    pub fn receive(&mut self, incognito: bool, client: Client, part: &OriginKey, data: &[u8], embedder: Embedder) -> Result<(), String> {
         let refused = |what: &str| Err(format!("Cache Storage: {what}"));
         // De las corrientes de este renderer: cuantas y lo que tienen a medias. De todas las del
         // perfil: lo que declaran las llamadas a medias que se admitieron, y de quien.
@@ -855,6 +859,7 @@ impl CacheHub {
             return refused("llamada demasiado grande");
         }
         let s = self.streams.entry((incognito, client)).or_insert_with(|| ClientStream::new(part));
+        s.embedder = embedder;
         let w = if incognito { &self.incognito } else { &self.normal };
         let fits = |len: usize| {
             let f = lock(&w.flow.0);
@@ -879,7 +884,7 @@ impl CacheHub {
                 gone = true;
                 break;
             }
-            let call = Queued { part: s.part.clone(), call };
+            let call = Queued { part: s.part.clone(), call, embedder: s.embedder };
             let bytes = call.bytes();
             let mut f = lock(&w.flow.0);
             if f.queued.get(&client.host).is_some_and(|l| l.bytes + bytes > MAX_QUEUED || l.calls >= MAX_CALLS) {
@@ -1042,7 +1047,7 @@ mod tests {
     fn send(hub: &mut CacheHub, incognito: bool, c: Client, call: Call, id: u32) {
         let mut b = Vec::new();
         frame(&call.encode(id), &mut b);
-        hub.receive(incognito, c, &("https://a.example".into(), "https://a.example".into()), &b).unwrap();
+        hub.receive(incognito, c, &("https://a.example".into(), "https://a.example".into()), &b, Embedder::UnsafeNone).unwrap();
     }
 
     /// Respuestas que han llegado, por cliente.
@@ -1169,7 +1174,7 @@ mod tests {
         for i in 0..64 {
             frame(&q.encode(100 + i), &mut b);
         }
-        hub.receive(false, c, &("https://a.example".into(), "https://a.example".into()), &b).unwrap();
+        hub.receive(false, c, &("https://a.example".into(), "https://a.example".into()), &b, Embedder::UnsafeNone).unwrap();
         wait_until("el hilo espera", || lock(&hub.normal.flow.0).waiting);
         assert!(lock(&hub.normal.flow.0).out_bytes <= MAX_OUT + (5 << 20));
         assert!(hub.normal.queued(c.host) > 0, "quedan llamadas sin atender");
@@ -1336,7 +1341,7 @@ mod tests {
         let mut buf = Vec::new();
         frame(&put_call(hb, "https://a.example/3", vec![3; 100 << 20]).encode(4), &mut buf);
         let part: OriginKey = ("https://a.example".into(), "https://a.example".into());
-        assert_eq!(hub.receive(false, b, &part, &buf), Ok(()));
+        assert_eq!(hub.receive(false, b, &part, &buf, Embedder::UnsafeNone), Ok(()));
         let b_bytes = hub.normal.queued(1);
         assert_eq!(b_bytes, buf.len());
         // Termina el put de A (su respuesta llega; el navegador la descarta al encaminarla porque
@@ -1376,7 +1381,7 @@ mod tests {
         frame(&Call::Gone.encode(0), &mut b);
         frame(&Call::Names.encode(9), &mut b);
         let part: OriginKey = ("https://a.example".into(), "https://a.example".into());
-        assert!(hub.receive(false, Client { ctx: 4, ..w }, &part, &b).is_err());
+        assert!(hub.receive(false, Client { ctx: 4, ..w }, &part, &b, Embedder::UnsafeNone).is_err());
     }
 
     /// Bytes a medias, corrientes y llamadas sin respuesta se cuentan por renderer, no por `ctx`.
@@ -1393,18 +1398,21 @@ mod tests {
         };
         let mut res = Ok(());
         for ctx in 0..8 {
-            res = hub.receive(false, with_ctx(ctx), &part, &partial(MAX_PARTIAL / 4));
+            res = hub.receive(false, with_ctx(ctx), &part, &partial(MAX_PARTIAL / 4), Embedder::UnsafeNone);
             if res.is_err() {
                 break;
             }
         }
         assert!(res.is_err(), "un renderer no puede tener mas de MAX_PARTIAL a medias");
-        assert!(hub.receive(false, Client { host: 2, page: 1, doc: 1, ctx: 0 }, &part, &partial(1024)).is_ok(), "otro renderer no se ve afectado");
+        assert!(
+            hub.receive(false, Client { host: 2, page: 1, doc: 1, ctx: 0 }, &part, &partial(1024), Embedder::UnsafeNone).is_ok(),
+            "otro renderer no se ve afectado"
+        );
         // Corrientes.
         let mut hub = CacheHub::new();
         let mut last = Ok(());
         for ctx in 0..(MAX_STREAMS as u32 + 1) {
-            last = hub.receive(false, with_ctx(ctx), &part, &[0, 0]);
+            last = hub.receive(false, with_ctx(ctx), &part, &[0, 0], Embedder::UnsafeNone);
             if last.is_err() {
                 break;
             }
@@ -1422,7 +1430,7 @@ mod tests {
         let mut err = None;
         for ctx in 0..8 {
             for chunk in big.chunks(4 << 20) {
-                if let Err(e) = hub.receive(false, with_ctx(ctx), &part, chunk) {
+                if let Err(e) = hub.receive(false, with_ctx(ctx), &part, chunk, Embedder::UnsafeNone) {
                     err = Some(e);
                     break;
                 }
@@ -1507,7 +1515,7 @@ mod tests {
         for i in 0..40 {
             frame(&q.encode(100 + i), &mut b);
         }
-        hub.receive(false, c, &("https://a.example".into(), "https://a.example".into()), &b).unwrap();
+        hub.receive(false, c, &("https://a.example".into(), "https://a.example".into()), &b, Embedder::UnsafeNone).unwrap();
         wait_until("el hilo espera", || lock(&hub.normal.flow.0).waiting);
         hub.flush();
         let (tx, rx) = channel();
@@ -1596,7 +1604,7 @@ mod tests {
             for i in 0..40 {
                 frame(&q.encode(100 + i), &mut b);
             }
-            hub.receive(false, c, &part, &b).unwrap();
+            hub.receive(false, c, &part, &b, Embedder::UnsafeNone).unwrap();
             wait_until("el hilo espera", || lock(&hub.normal.flow.0).waiting);
             hub.clear(false, |_, _, _| true);
             hub.flush();
@@ -1684,7 +1692,7 @@ mod tests {
         let mut b = Vec::new();
         frame(&call.encode(id), &mut b);
         for part in b.chunks(chunk) {
-            hub.receive(false, c, &(o.into(), o.into()), part).unwrap();
+            hub.receive(false, c, &(o.into(), o.into()), part, Embedder::UnsafeNone).unwrap();
         }
     }
 
@@ -1875,11 +1883,11 @@ mod tests {
     fn una_llamada_ilegible_expulsa() {
         let mut hub = CacheHub::new();
         let part: OriginKey = ("https://a.example".into(), "https://a.example".into());
-        assert_eq!(hub.receive(false, client(1), &part, &[3, 0, 0, 0, 0xEE, 0xEE, 0xEE]), Ok(()));
+        assert_eq!(hub.receive(false, client(1), &part, &[3, 0, 0, 0, 0xEE, 0xEE, 0xEE], Embedder::UnsafeNone), Ok(()));
         wait_until("violacion", || hub.messages().into_iter().any(|(_, r)| matches!(r, Err(e) if e.contains("mal formada"))));
         // Una longitud imposible, en el acto.
-        assert!(hub.receive(false, client(2), &part, &[0, 0, 0, 0]).is_err());
-        assert!(hub.receive(false, client(3), &part, &u32::MAX.to_le_bytes()).is_err());
+        assert!(hub.receive(false, client(2), &part, &[0, 0, 0, 0], Embedder::UnsafeNone).is_err());
+        assert!(hub.receive(false, client(3), &part, &u32::MAX.to_le_bytes(), Embedder::UnsafeNone).is_err());
         assert_eq!(hub.normal.queued(1), 0);
     }
 }

@@ -93,6 +93,17 @@ hora (se decide con lo que hace falta liberar, no con lo que ocupa la victima, p
 (al menos 512 MiB). Las respuestas opacas no guardan cuerpo, cabeceras ni estado: cuentan con un relleno de
 hasta 14.431 KiB fijo por URL y particion.
 
+`Cross-Origin-Embedder-Policy`: como Chrome, un documento (o worker) con `require-corp` o `credentialless` no puede
+recuperar con `match` ni `matchAll` una respuesta opaca que guardo otro documento del origen sin esa politica, salvo
+que su `Cross-Origin-Resource-Policy` la deje incrustar o, con `credentialless`, que se pidiera sin credenciales: la
+llamada entera falla con `TypeError` (`keys` no comprueba, ni hace falta: no entrega respuestas). Lo decide el hilo
+del motor con la politica que el navegador asigno al documento por sus cabeceras o, si el documento no la exige, a su
+worker de red; los workers `blob:` y `data:` heredan la del documento. Para ello la red dice de cada respuesta si se
+puede incrustar y si se pidio con credenciales, y de una opaca solo eso se guarda (dos cabeceras de marca que la
+pagina no ve). Las opacas guardadas por versiones anteriores no llevan marcas y no llegan a ninguna de las dos.
+Que worker hace una llamada lo dice el renderer: uno hostil puede saltarse la politica que solo tenga el worker, o
+poner marcas falsas al guardar, y en ambos casos solo consigue una opaca vacia.
+
 ## No soportado (por ahora)
 - `SharedWorker` y service workers no existen todavia; `navigator.storage.getDirectory()` (OPFS) y `storageBuckets`
   tampoco.

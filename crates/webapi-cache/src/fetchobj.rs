@@ -2,8 +2,9 @@
 //! crean a partir de una entrada guardada. Usa el estado de `rsm-webapi-core` (`ObjData`), sin
 //! anadir nada al nucleo.
 
+use crate::bind::to_str;
 use crate::cx::{Cx, Res};
-use crate::net::{Body, Guard, HeadersData, ResponseData};
+use crate::net::{Body, Guard, HeadersData, ResponseData, SLOT_MARKS};
 use crate::obj::ObjData;
 use rsm_js::{Runtime, Value};
 
@@ -58,6 +59,8 @@ pub struct ResponseParts {
     pub unusable: bool,
     /// No tiene cuerpo (`body` es `null`).
     pub null_body: bool,
+    /// Nombres de las marcas de una opaca ([`SLOT_MARKS`]).
+    pub marks: Vec<String>,
 }
 
 /// Partes de una `Response`. `None` si no lo es.
@@ -71,7 +74,9 @@ pub fn response_parts(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<Respons
     let s = cx.slot_get(rt, v, "stream")?;
     let taken = s.is_object() && (cx.slot_get(rt, s, "reader")?.is_object() || cx.slot_get(rt, s, "disturbed")? == Value::TRUE);
     let headers = headers_list(cx, rt, v)?;
-    Ok(Some(ResponseParts { status, status_text, ty, url, redirected, headers, unusable: used || taken, null_body: none && !s.is_object() }))
+    let marks = cx.slot_get(rt, v, SLOT_MARKS)?;
+    let marks = if marks.is_undefined() { Vec::new() } else { to_str(cx, rt, marks)?.split(',').map(str::to_string).collect() };
+    Ok(Some(ResponseParts { status, status_text, ty, url, redirected, headers, unusable: used || taken, null_body: none && !s.is_object(), marks }))
 }
 
 /// `Request` de una entrada guardada, con cabeceras inmutables.
@@ -108,6 +113,10 @@ pub fn cached_response(cx: &Cx, rt: &mut Runtime, parts: ResponseParts, body: Op
     let v = cx.new_obj(rt, cx.c().get("Response"), ObjData::Response(Box::new(r)))?;
     let keep = rt.root(v);
     set_headers(cx, rt, v, HeadersData { list: parts.headers, guard: Guard::Immutable })?;
+    if !parts.marks.is_empty() {
+        let marks = rt.string(&parts.marks.join(","))?;
+        cx.slot_set(rt, v, SLOT_MARKS, marks)?;
+    }
     drop(keep);
     Ok(v)
 }
