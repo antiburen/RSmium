@@ -76,6 +76,7 @@ dependencies = [
  "rsm-css-values",
  "rsm-dom",
  "rsm-selectors",
+ "rsm-sys",
 ]
 
 [[package]]
@@ -238,6 +239,7 @@ version = "0.1.0"
 dependencies = [
  "rsm-css",
  "rsm-dom",
+ "rsm-sys",
  "rsm-text",
 ]
 

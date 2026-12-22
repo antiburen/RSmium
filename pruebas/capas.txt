@@ -43,13 +43,13 @@ crate rsm-wasm       1  rsm-shmem
 crate rsm-tls        2  rsm-crypto rsm-sys
 crate rsm-mediaproc  2  rsm-sys rsm-media rsm-protocol rsm-codecs
 crate rsm-gpuproc    2  rsm-sys rsm-media rsm-protocol rsm-webgl rsm-webgl-gpu
-crate rsm-css        2  rsm-css-syntax rsm-selectors rsm-css-values rsm-dom
+crate rsm-css        2  rsm-css-syntax rsm-selectors rsm-css-values rsm-dom dev:rsm-sys
 crate rsm-gfx        2  rsm-text
 crate rsm-js-compiler 2 rsm-js-base rsm-js-syntax
 
 # Capa 3: layout, maquina virtual de JS y contratos de la API web con el integrador.
 crate rsm-net        3  rsm-sys rsm-codec rsm-url rsm-tls dev:rsm-net
-crate rsm-layout     3  rsm-dom rsm-css rsm-text
+crate rsm-layout     3  rsm-dom rsm-css rsm-text dev:rsm-sys
 crate rsm-js         3  rsm-js-base rsm-js-syntax rsm-js-compiler rsm-shmem dev:rsm-sys
 crate rsm-webapi-host 3 rsm-url rsm-dom rsm-css rsm-webgl
 # Interprete de PDF del visor (entrada hostil, corre en el renderer). Por fases: rsm-codec y rsm-sys (CNG,
