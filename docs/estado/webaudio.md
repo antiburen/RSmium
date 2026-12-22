@@ -20,12 +20,40 @@
   ya tuvo activacion del usuario; si no, `suspended` con el aviso de Chrome en la consola, y `resume()`
   queda pendiente hasta que arranca tras un gesto. `suspend()`, `close()` y `statechange`.
 - Valores de Chrome en Windows: `sampleRate` 48 000 (o el de las opciones, 3 000 a 768 000),
-  `baseLatency` 0,01, `outputLatency` 0, `destination.maxChannelCount` 2, `renderQuantumSize` 128.
-- Salida: el contexto en marcha calcula 50 ms por delante del reloj y lo entrega al integrador
-  (`Host::audio_open/audio_write/audio_position/audio_pause/audio_close`). Sin salida (sin dispositivo
-  o en pruebas) se calcula igual y se descarta: `currentTime`, `ended` y los analizadores se comportan
-  igual. Con salida que da su posicion, el reloj del contexto es el del dispositivo (lo que ya sono
-  mas lo que no cupo), no el del `Host`, y no calcula mas de 100 ms por delante de el.
+  `baseLatency` 0,01, `destination.maxChannelCount` 2, `renderQuantumSize` 128. `outputLatency` es 0 al
+  arrancar y despues el adelanto medio de lo calculado sobre lo oido, en multiplos de 8 ms como Chrome sin
+  permiso de microfono (aqui 0,040, como el Chrome 159 medido): lo fija el diseno, no el equipo.
+- Hilo de audio (`rsm-webapi-audio`, `live.rs`): los contextos en marcha se calculan en un hilo aparte, asi
+  que siguen sonando y su reloj avanzando con un `alert`, `confirm` o `prompt` abierto o durante un
+  script largo (como en Chrome). Hay un hilo por proceso de renderizado (un proceso sirve a un solo
+  sitio), no uno por documento: hasta 64 contextos por ventana harian muchas pilas para el mismo
+  trabajo. Se crea con el primer contexto y duerme sin despertares si no hay ninguno en marcha; una
+  pagina sin `AudioContext` no lo tiene. Como el del mezclador, va con prioridad `HIGHEST` dentro de su
+  proceso, fuera de EcoQoS y en la tarea "Audio" de MMCSS (`rsm-sys`; en el renderer entra desde dentro
+  del sandbox). Un renderer con alguna pagina sonando no pasa a segundo plano aunque este oculta.
+- Cada contexto en tiempo real lleva dos grafos con las mismas llamadas: el de los scripts, que
+  responde al momento (errores, `value` recien puesto, nodos nuevos) y no se calcula, y el que suena,
+  que recibe cada llamada en cuanto se hace y la aplica antes del cuanto siguiente, como Chrome: no hay
+  atomicidad por tarea, solo por llamada. Si junta mas de 65 536 llamadas o 32 MiB en curvas, muestras y
+  respuestas sin aplicar, las aplica el hilo de los scripts. Los parametros, los analizadores y
+  `reduction` se leen del que suena. La memoria de los dos cuenta en el tope de la pagina (las muestras
+  compartidas, una vez).
+- Reloj, como en Chrome 159 (medido): `currentTime` es la trama que se calcula a continuacion, avanza
+  dentro de una tarea (un `while (ctx.currentTime < t)` termina, tambien nada mas crear el contexto) y
+  `start(ctx.currentTime)` suena alli aunque la tarea siga. `ended` sale cuando se calcula el final.
+  `getOutputTimestamp` da lo que ya se oye, unos 50 ms por detras, y lo conserva en pausa.
+- Salida: el contexto en marcha calcula 50 ms por delante del reloj y el hilo lo escribe en el anillo del
+  mezclador (`Host::audio_open`, `audio_stream`, `audio_pause`, `audio_close`). Sin salida (sin
+  dispositivo) se calcula igual y se descarta: `currentTime`, `ended` y los analizadores se comportan
+  igual. Con salida que da su posicion, lo oido es lo que dice el dispositivo (mas lo que no cupo), y
+  no se calcula mas de 100 ms por delante de eso. Un integrador sin hilo
+  (`Host::audio_thread` devuelve `None`; pruebas con reloj propio) calcula en el hilo de los scripts a
+  golpe de temporizador, con `audio_write` y `audio_position`.
+- Medido (mezclador con sumidero nulo, 10 s, equipo de 16 nucleos): 35 ms de media por delante de lo que
+  suena y ningun corte, en reposo y con los 16 nucleos ocupados. Con 40 ms de adelanto ya hay cortes
+  con la CPU ocupada (6 en 10 s) y con 30 ms, cientos; sin subir la prioridad del hilo, de 1 a 5 cortes
+  de 10 ms incluso en reposo. Chrome 159 en la misma maquina: `baseLatency` 0,01, `outputLatency`
+  0,040 a 0,048, `playbackStats.averageLatency` 0,048 y ningun corte en los dos casos.
 - En el motor (`rsm-engine`, `webaudio.rs`) cada salida es un reproductor mas, con un numero del
   mismo espacio que los de `<video>`: `AudioOpen { player, sample_rate }` al navegador, que responde
   con `MediaEvent::Control` (bloque de control de solo lectura, con el reloj) y
@@ -198,15 +226,19 @@
   dos entradas incluidas), y el canal de sobra de cada bus cuenta desde que se crea. Las lineas de retardo y los compresores dejan siempre 8 MiB del margen para los buses. Chrome no tiene este tope (solo el de la memoria del proceso).
 - Cada grafo lleva su cuenta de memoria al dia (vuelve a contar solo los nodos que cambian), asi
   que comprobar el tope no cuesta lo que mide el grafo.
-- El calculo va en el hilo de la pagina, acotado por tarea: en tiempo real, 0,1 s de audio y 2^22
-  unidades de trabajo como mucho (una por muestra de cada canal que entra o sale de un nodo, de cada
+- El calculo va acotado por vuelta del hilo de audio (cada 5 ms; en tiempo real) o por tarea (sin
+  conexion, en el hilo de los scripts): en tiempo real, 0,1 s de audio y 2^22
+  unidades de trabajo por contexto como mucho (una por muestra de cada canal que entra o sale de un nodo, de cada
   parametro y de cada canal de cada conexion que se mezcla; por muestra de salida, ademas, un IIR
   cuenta sus coeficientes, un WaveShaper con sobremuestreo sus pasos por los filtros (4 x 31 con x2,
   12 x 31 con x4) y un biquad automatizado 64 por sus coeficientes; en los convolvers, sus
   operaciones; unos 10 ms con un grafo corriente). Nunca menos de un cuanto por tarea: un cuanto muy
   caro (cientos de miles de conexiones, decenas de WaveShaper x4 de 32 canales) ocupa su tarea
-  entera, como en Chrome ocupa su hilo de audio. Un retraso de
-  hasta 2 s se recupera en las tareas siguientes; uno mayor queda como hueco. Sin conexion, trozos
+  entera, como en Chrome ocupa su hilo de audio. Si una vuelta del hilo de audio tarda mas de 5 ms,
+  duerme despues lo que tardo: un grafo hostil no pasa de medio nucleo (Chrome no tiene tope: ocupa uno
+  entero con la prioridad de tiempo real y suena a cortes). El hilo deja un contexto al cerrarse, o al
+  irse su documento o su renderer. Un retraso de
+  hasta 2 s se recupera en las vueltas siguientes; uno mayor queda como hueco. Sin conexion, trozos
   de 32 768 tramas con el mismo presupuesto. Se cuenta trabajo y no tiempo: no depende de la
   maquina. `decodeAudioData` decodifica el audio comprimido por pasos de 2^17 unidades: muestras de
   salida y de cada canal de cada flujo decodificado, bytes leidos, bytes comprobados con el CRC de
@@ -270,9 +302,11 @@
   pagina cambie despues en los globales no le afecta.
 
 ## Pendiente
-- El grafo se calcula en el hilo de los scripts del documento, 50 ms por delante: mientras hay un `alert`,
-  `confirm` o `prompt` abierto, o un script largo, la salida se queda en silencio y `currentTime` parado.
-  Chrome lo calcula en un hilo de audio aparte.
+- Un contexto creado y arrancado en la misma tarea que abre un dialogo no suena hasta que se cierra: la
+  salida se pide al acabar la tarea.
+- Lo que cuenta para no bajar la prioridad es que la pagina suene (energia en la salida, con 2 s de
+  margen); un contexto en marcha que solo da silencio no la mantiene.
+- Sin hilo de audio (integradores con reloj propio) el reloj solo avanza si avanza el del `Host`.
 - `decodeAudioData` de MP3 en MP4 y de HE-AAC: faltan (rechazan con `EncodingError`).
 - La longitud de un ADTS se estima con su primera trama: si es mas larga que la media, la salida
   crece a pasos y copiarla cuesta decenas de ms en una tarea (archivos de minutos).
@@ -280,7 +314,8 @@
   sonando por su cuenta y el nodo da silencio.
 - `ScriptProcessorNode` existe (y `createScriptProcessor` valida como Chrome) pero no dispara
   `audioprocess` y da silencio. `AudioWorklet.addModule` rechaza con `AbortError` y `AudioWorkletNode`
-  falla como con un procesador sin registrar.
+  falla como con un procesador sin registrar. (Chrome ejecuta el JavaScript del procesador en el hilo de
+  audio; aqui no se ejecuta.)
 - `createMediaStreamSource` y `createMediaStreamDestination`: sin `MediaStream`, fallan.
 - `DynamicsCompressorNode` no da las muestras de Chrome (y por eso tampoco su huella de audio). La
   especificacion fija la estructura (pre-retardo de 6 ms, `[[detector average]]`, `[[compressor gain]]`,

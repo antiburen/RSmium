@@ -357,6 +357,7 @@ fn class_of(item: ItemRef<'_>) -> (&'static str, u16) {
         CssRule::Import(_) => ("CSSImportRule", 3),
         CssRule::Namespace { .. } => ("CSSNamespaceRule", 10),
         CssRule::FontFace(_) => ("CSSFontFaceRule", 5),
+        CssRule::Property(_) => ("CSSPropertyRule", 0),
         CssRule::Keyframes(_) => ("CSSKeyframesRule", 7),
         // `@page` no tiene efecto (no se imprime): una regla sin mas.
         CssRule::Page { .. } => ("CSSRule", 6),
@@ -575,9 +576,6 @@ fn insert_rule(cx: &Cx, rt: &mut Runtime, owner: Value, text: &str, index: usize
     if index > seen.len() {
         return Err(css_error(cx, rt, CssError::IndexSize, text));
     }
-    // Como en las hojas: `fill`, `stroke`... se guardan con su nombre interno (lo usan
-    // styled-components y Emotion, que insertan casi todas sus reglas asi).
-    let parsed = rsm_css::svg::preprocess(text).into_owned();
     let constructed = sheet.id().is_some_and(|id| id & crate::shadow::CONSTRUCTED != 0);
     let res: Result<usize, CssError> = match &node {
         None => {
@@ -587,7 +585,7 @@ fn insert_rule(cx: &Cx, rt: &mut Runtime, owner: Value, text: &str, index: usize
             };
             sheet
                 .write(cx, |s| {
-                    let rule = s.parse_rule(&parsed, None, 0)?;
+                    let rule = s.parse_rule(text, None, 0)?;
                     if constructed && matches!(rule, CssRule::Import(_)) {
                         return Err(CssError::Syntax);
                     }
@@ -600,7 +598,7 @@ fn insert_rule(cx: &Cx, rt: &mut Runtime, owner: Value, text: &str, index: usize
         Some(n) => {
             let context = n.style_context(cx);
             let depth = n.depth();
-            let rule = sheet.read(cx, |s| s.parse_rule(&parsed, Some(context.as_ref()), depth)).unwrap_or(Err(CssError::State));
+            let rule = sheet.read(cx, |s| s.parse_rule(text, Some(context.as_ref()), depth)).unwrap_or(Err(CssError::State));
             match rule {
                 Ok(rule) => {
                     let end = n.read(cx, |i| match i {
@@ -666,7 +664,7 @@ fn append_frame(cx: &Cx, rt: &mut Runtime, owner: Value, text: &str) -> HostResu
         Some(n) => n,
         None => return Err(cx.type_error(rt, "Illegal invocation")),
     };
-    let Some(frame) = Keyframe::parse(&rsm_css::svg::preprocess(text), &node.options(cx)) else { return UNDEF };
+    let Some(frame) = Keyframe::parse(text, &node.options(cx)) else { return UNDEF };
     let added = node.write(cx, |i| match i {
         ItemMut::Rule(CssRule::Keyframes(k)) => {
             let k = Rc::make_mut(k);
@@ -897,7 +895,7 @@ fn rule_text(cx: &Cx, node: &Rc<RuleNode>) -> String {
         ItemRef::Rule(r) => r.css_text(),
         ItemRef::Frame(f) => f.css_text(),
     });
-    crate::style::public_names(t.unwrap_or_default())
+    t.unwrap_or_default()
 }
 
 /// `style` de las reglas con declaraciones (con `descriptors`, `@font-face`).
@@ -1344,10 +1342,44 @@ fn register_statements(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg, rule: rsm_j
         .obj(rt, reg);
 }
 
-/// `@font-face`, `@keyframes` y sus fotogramas.
+/// `@font-face`, `@property`, `@keyframes` y sus fotogramas.
 fn register_descriptors(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg, rule: rsm_js::ClassId) {
     let face = Cls::new(cx, "CSSFontFaceRule").parent(rule);
     style_accessor(face, true).obj(rt, reg);
+    Cls::new(cx, "CSSPropertyRule")
+        .parent(rule)
+        .getter("name", |cx, rt, call| {
+            let t = of_rule(cx, rt, call, String::new(), |r| match r {
+                CssRule::Property(p) => Some(p.registration.name.to_string()),
+                _ => None,
+            })?;
+            sv(rt, &t)
+        })
+        .getter("syntax", |cx, rt, call| {
+            let t = of_rule(cx, rt, call, String::new(), |r| match r {
+                CssRule::Property(p) => Some(p.syntax.to_string()),
+                _ => None,
+            })?;
+            sv(rt, &t)
+        })
+        .getter("inherits", |cx, rt, call| {
+            let v = of_rule(cx, rt, call, false, |r| match r {
+                CssRule::Property(p) => Some(p.registration.inherits),
+                _ => None,
+            })?;
+            boolean(v)
+        })
+        .getter("initialValue", |cx, rt, call| {
+            let t = of_rule(cx, rt, call, None, |r| match r {
+                CssRule::Property(p) => Some(p.registration.initial.clone()),
+                _ => None,
+            })?;
+            match t {
+                Some(v) => sv(rt, &v),
+                None => Ok(Value::NULL),
+            }
+        })
+        .obj(rt, reg);
     Cls::new(cx, "CSSKeyframesRule")
         .parent(rule)
         .accessor(

@@ -22,6 +22,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 /// Proceso de GPU real en estas pruebas: el navegador lo lleva activado por defecto.
 #[test]
 fn gpu_child_entry() {
@@ -310,8 +317,8 @@ fn end_to_end_local_server() {
     p.edit(page, rsm_protocol::EditCommand::Copy, None);
     let mut copied = String::new();
     pump_until(&mut p, Duration::from_secs(10), |e| {
-        if let PageEvent::Clipboard { text, .. } = e {
-            copied = text.clone();
+        if let PageEvent::Clipboard { data, .. } = e {
+            copied = data.text.clone().unwrap_or_default();
             return true;
         }
         false
@@ -1082,7 +1089,8 @@ fn hostile_main() -> ! {
             send(&fetch(page, doc, 2, &format!("http://127.0.0.1:{port2}/secreto"), headers));
             send(&fetch(page, doc, 3, &format!("http://127.0.0.1:{port2}/dato.txt"), vec![]));
             // Escribir en el portapapeles sin orden del navegador.
-            send(&ToBrowser::ClipboardWrite { page, command_id: 1, text: "malicioso".into() });
+            let data = rsm_protocol::ClipboardData { text: Some("malicioso".into()), ..Default::default() };
+            send(&ToBrowser::ClipboardWrite { page, doc, command_id: 1, request: 0, data });
             let mut done = 0;
             while done < 3 {
                 let Ok(b) = chan.recv() else { break };
@@ -1315,7 +1323,7 @@ fn empty_gl_orders_do_not_kill_the_gpu() {
     let joined = p.console(page).join("\n");
     println!("{joined} {:?}", p.gpu_incognito.crash_log());
     if !p.gpu_incognito.webgl_available() {
-        println!("OMITIDA: sin GPU");
+        omitida("sin GPU");
         return;
     }
     // Si el proceso debiera la respuesta de la orden vacia, la del contexto 2 (que llega detras)
@@ -1966,6 +1974,53 @@ fn hanging_server() -> (u16, Arc<Mutex<Vec<std::net::TcpStream>>>) {
     (port, held)
 }
 
+/// Lo que un documento retirado pide con `keepalive` y no cabe en vuelo espera turno en el
+/// navegador: acaban saliendo todas, como en Chrome.
+#[test]
+fn retired_keepalive_that_does_not_fit_waits_its_turn() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let hang = l.local_addr().unwrap().port();
+    // Guarda la ruta de cada peticion y la deja sin contestar hasta que la prueba la suelte.
+    let seen = Arc::new(Mutex::new((std::collections::BTreeSet::new(), Vec::new())));
+    let theirs = seen.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let theirs = theirs.clone();
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                let mut r = std::io::BufReader::new(s);
+                if std::io::BufRead::read_line(&mut r, &mut line).is_err() {
+                    return;
+                }
+                let Some(path) = line.split_whitespace().nth(1).map(str::to_string) else { return };
+                let mut g = theirs.lock().unwrap();
+                g.0.insert(path);
+                g.1.push(r.into_inner());
+            });
+        }
+    });
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "retenido".into()), ("RSM_PUERTO2".into(), hang.to_string().into())]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let (page, _) = load(&mut p, &net, &url);
+    let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
+    let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+    assert!(p.document_data(page, doc, &body));
+    p.document_end(page, doc, None);
+    // El plazo solo evita que la prueba cuelgue si algo se rompe.
+    let end = Instant::now() + Duration::from_secs(120);
+    while seen.lock().unwrap().0.len() < 16 && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+        assert!(p.keepalive_in_flight() <= 8, "{}", p.keepalive_in_flight());
+        // Cortar las retenidas deja sitio a las que esperan.
+        seen.lock().unwrap().1.clear();
+    }
+    assert_eq!(seen.lock().unwrap().0.len(), 16, "{:?}", seen.lock().unwrap().0);
+    p.close_profile_requests(true);
+    assert_eq!(p.keepalive_in_flight(), 0);
+}
+
 /// Las peticiones con `keepalive` de documentos retirados no acaparan la red del perfil: aunque
 /// cada documento pida las suyas a un servidor que no contesta, en vuelo hay pocas, y la
 /// navegacion del mismo perfil sigue funcionando. Cerrar la pagina (y con ella su renderer) no
@@ -1985,6 +2040,12 @@ fn retired_keepalive_cannot_starve_the_profile() {
         p.document_end(page, doc, None);
         pump_until(&mut p, Duration::from_millis(300), |_| false);
     }
+    // Se espera a la primera (con el equipo cargado tarda en salir) y un rato mas, por si salieran
+    // mas de las que caben. El plazo solo protege de un cuelgue.
+    let end = Instant::now() + Duration::from_secs(60);
+    while p.keepalive_in_flight() == 0 && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
     pump_until(&mut p, Duration::from_secs(1), |_| false);
     let in_flight = p.keepalive_in_flight();
     assert!((1..=8).contains(&in_flight), "en vuelo: {in_flight}");
@@ -1993,9 +2054,15 @@ fn retired_keepalive_cannot_starve_the_profile() {
     let t = Instant::now();
     let (head, _, _) = net.client.fetch(Request::navigate(Url::parse(&format!("{url}dato.txt")).unwrap())).collect().unwrap();
     assert_eq!(head.status, 200);
-    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    // No ha esperado a que venzan las retenidas: siguen en vuelo. El tope solo protege de un
+    // cuelgue.
+    assert!(p.keepalive_in_flight() >= 1, "la navegacion espero a las retenidas ({:?})", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(60), "{:?}", t.elapsed());
     p.close_page(page);
-    pump_until(&mut p, Duration::from_secs(2), |_| false);
+    let end = Instant::now() + Duration::from_secs(60);
+    while p.process_count() != 0 && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
     assert_eq!(p.process_count(), 0);
     let left = p.keepalive_in_flight();
     assert!((1..=8).contains(&left), "en vuelo: {left}");

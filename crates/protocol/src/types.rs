@@ -203,6 +203,39 @@ wire_unit_enum! {
     pub enum EditCommand { Undo = 0, Redo = 1, Cut = 2, Copy = 3, Paste = 4, Delete = 5, SelectAll = 6, Unselect = 7 }
 }
 
+wire_struct! {
+    /// Contenido del portapapeles en un mensaje. Si lleva imagen (`width > 0`), sus pixeles (BGRA sin
+    /// premultiplicar, `width * height * 4` bytes) llegan antes en trozos `ClipboardPixels`.
+    #[derive(Default)]
+    pub struct ClipboardData {
+        pub text: Option<String>,
+        pub html: Option<String>,
+        pub width: u32,
+        pub height: u32,
+    }
+}
+
+impl ClipboardData {
+    /// Bytes de pixeles que le corresponden; `None` si el tamano de la imagen no es admisible.
+    pub fn pixel_bytes(&self) -> Option<usize> {
+        if (self.width == 0) != (self.height == 0) || self.width.max(self.height) > crate::limits::MAX_CLIPBOARD_SIDE {
+            return None;
+        }
+        (self.width as usize).checked_mul(self.height as usize)?.checked_mul(4).filter(|n| *n <= crate::limits::MAX_CLIPBOARD_PIXELS)
+    }
+
+    /// Cumple los limites del protocolo.
+    pub fn is_valid(&self) -> bool {
+        let len = self.text.as_ref().map_or(0, String::len) + self.html.as_ref().map_or(0, String::len);
+        len <= crate::limits::MAX_CLIPBOARD_TEXT && self.pixel_bytes().is_some()
+    }
+}
+
+wire_unit_enum! {
+    /// Como acaba una peticion del portapapeles de la pagina. `Blocked`: el usuario no lo permite.
+    pub enum ClipboardStatus { Ok = 0, Blocked = 1, NotAllowed = 2, NotFocused = 3, Failed = 4 }
+}
+
 wire_unit_enum! {
     pub enum MediaKind { None = 0, Image = 1, Video = 2, Audio = 3, Canvas = 4 }
 }
@@ -280,6 +313,65 @@ wire_enum! {
         /// ventana ([`window_base`]), con `id` si es un hijo o un marco; `index` es la posicion,
         /// o `u32::MAX` si cuenta `name`.
         Named = 5 { base: u8, id: u32, index: u32, name: String },
+        /// La que abrio la ventana de este documento (`window.opener`).
+        Opener = 6 {},
+        /// La que este documento abrio con `window.open`, por la clave que eligio.
+        Popup = 7 { key: u32 },
+        /// Otra ventana de su grupo, por el identificador que le dio el navegador (`e.source`).
+        Window = 8 { id: u32 },
+    }
+}
+
+wire_struct! {
+    /// Tamano y sitio que pide `window.open` para una ventana emergente, en px CSS.
+    #[derive(Copy, Default, Eq)]
+    pub struct PopupFeatures {
+        pub width: Option<u32>,
+        pub height: Option<u32>,
+        pub left: Option<i32>,
+        pub top: Option<i32>,
+    }
+}
+
+wire_enum! {
+    /// Lo que un documento pide hacer con las ventanas que abre o que lo abrieron. Todo lo
+    /// decide el navegador.
+    pub enum WindowOp {
+        /// `window.open`; `key` la elige el documento para nombrar la ventana despues. `url`
+        /// puede ser `about:blank`. `features`: pide una ventana emergente.
+        Open = 1 {
+            key: u32, url: String, name: String, features: Option<PopupFeatures>, noopener: bool,
+            referrer_policy: ReferrerPolicy, user_gesture: bool,
+        },
+        /// `close()` de la propia ventana (`None`) o de la que se diga.
+        Close = 2 { target: Option<WindowRef> },
+        Focus = 3 { target: WindowRef },
+        /// `window.opener = null`.
+        Disown = 4 {},
+    }
+}
+
+wire_enum! {
+    /// Lo que el navegador dice a un documento sobre su ventana y las que conoce.
+    pub enum WindowState {
+        /// Antes del documento: si tiene `opener`, si puede cerrarse, su nombre y si su marco
+        /// tiene prohibido abrir ventanas.
+        Context = 1 { opener: bool, script_opened: bool, name: String, popups_blocked: bool, unblocked: bool },
+        Closed = 2 { window: WindowRef },
+    }
+}
+
+impl WindowOp {
+    /// Los textos, acotados, y las referencias con sentido.
+    pub fn is_valid(&self) -> bool {
+        match self {
+            WindowOp::Open { url, name, .. } => {
+                !url.is_empty() && url.len() <= crate::limits::MAX_URL && name.len() <= crate::limits::MAX_FRAME_NAME && !name.chars().any(char::is_control)
+            }
+            WindowOp::Close { target } => target.as_ref().is_none_or(WindowRef::is_valid),
+            WindowOp::Focus { target } => target.is_valid(),
+            WindowOp::Disown {} => true,
+        }
     }
 }
 
@@ -307,7 +399,13 @@ impl WindowRef {
 pub mod frame_features {
     pub const FULLSCREEN: u32 = 1;
     pub const PICTURE_IN_PICTURE: u32 = 1 << 1;
-    pub const ALL: u32 = 3;
+    pub const CLIPBOARD_READ: u32 = 1 << 2;
+    pub const CLIPBOARD_WRITE: u32 = 1 << 3;
+    /// El navegador tiene un proveedor de claves de acceso: `navigator.credentials` existe.
+    pub const CREDENTIALS: u32 = 1 << 4;
+    pub const PUBLICKEY_CREATE: u32 = 1 << 5;
+    pub const PUBLICKEY_GET: u32 = 1 << 6;
+    pub const ALL: u32 = 127;
 }
 
 /// Bits del atributo `sandbox` de un marco. Sin [`sandbox::ON`] el marco no esta aislado y
@@ -476,6 +574,8 @@ wire_enum! {
         /// Atributo `loop`: al llegar al final, el navegador vuelve al principio por su cuenta
         /// (sin esperar a la pagina, que puede estar ocupada) y lo avisa con `Looped`.
         Loop = 7 { on: bool },
+        /// `preservesPitch`: a otra velocidad, el sonido conserva el tono.
+        PreservesPitch = 8 { on: bool },
     }
 }
 
@@ -508,6 +608,8 @@ wire_enum! {
         /// Anillo de muestras de una salida de `AudioOpen` (lectura y escritura en el renderer: lo
         /// escribe el y lo lee el navegador, que no se fia de lo que encuentra).
         AudioRing = 12 { handle: u64, len: u64 },
+        /// El tamano natural del video cambio (otra calidad del mismo flujo).
+        Resize = 13 { width: u32, height: u32 },
     }
 }
 
@@ -567,7 +669,8 @@ pub const MSE_CODEC_HEVC: u8 = 5;
 wire_struct! {
     /// Pista de Media Source Extensions: `a` y `b` son ancho y alto (video) o frecuencia y
     /// canales (audio); `config` el `avcC`, el `hvcC`, el AudioSpecificConfig o el `CodecPrivate` de WebM.
-    pub struct MseTrack { pub id: u32, pub video: bool, pub codec: u8, pub a: u32, pub b: u32, pub config: Bytes }
+    /// `par_h`:`par_v`, la proporcion de los pixeles de un video segun su contenedor.
+    pub struct MseTrack { pub id: u32, pub video: bool, pub codec: u8, pub a: u32, pub b: u32, pub config: Bytes, pub par_h: u32, pub par_v: u32 }
 }
 
 wire_struct! {
@@ -640,6 +743,7 @@ impl MediaEvent {
     pub fn is_valid(&self) -> bool {
         match self {
             MediaEvent::Metadata { duration, width, height, .. } => *duration <= MAX_MEDIA_TICKS && *width <= MAX_VIDEO_SIDE && *height <= MAX_VIDEO_SIDE,
+            MediaEvent::Resize { width, height } => (1..=MAX_VIDEO_SIDE).contains(width) && (1..=MAX_VIDEO_SIDE).contains(height),
             MediaEvent::Frames { len, width, height, .. } => (1..=MAX_VIDEO_SIDE).contains(width) && (1..=MAX_VIDEO_SIDE).contains(height) && *len <= 1 << 30,
             MediaEvent::Ready { state } => (1..=4).contains(state),
             MediaEvent::Buffered { ranges, .. } => ranges.len() <= 64 && ranges.iter().all(|r| 0 <= r.0 && r.0 <= r.1 && r.1 <= MAX_MEDIA_TICKS),

@@ -348,6 +348,7 @@ pub(crate) struct Early {
     pub playing: bool,
     pub seek: Option<(i64, u32)>,
     pub rate: Option<f32>,
+    pub preserves_pitch: Option<bool>,
     pub volume: Option<(f32, bool)>,
     pub hidden: bool,
 }
@@ -629,7 +630,7 @@ impl Inner {
         let p = Arc::new(Process { id, process, chan, idle: Mutex::new(None), dead: AtomicBool::new(false) });
         let limits =
             crate::startup::Limits { stall: self.cfg.start_stall.unwrap_or(START_STALL), cpu_limit: self.cfg.start_cpu_limit.unwrap_or(START_CPU_LIMIT) };
-        let (got, waited) = crate::startup::wait(&rx, &p.process, 1, limits);
+        let (got, waited) = crate::startup::wait(&rx, &p.process, 1, limits, &|| true);
         match got.first() {
             Some(FromMedia::Hello { version }) if *version == rsm_protocol::media::MEDIA_PROTOCOL_VERSION => Ok((p, rx)),
             _ => {
@@ -757,6 +758,7 @@ impl Inner {
             F::Hello { .. } | F::Formats { .. } => return,
             F::Want { player, .. }
             | F::VideoConfig { player, .. }
+            | F::Resize { player, .. }
             | F::Metadata { player, .. }
             | F::Ready { player, .. }
             | F::Buffered { player, .. }
@@ -807,6 +809,7 @@ impl Inner {
                 p.tell(MediaEvent::Metadata { duration, width, height, has_audio, has_video, seekable: lock(&p.length).is_some() });
             }
             F::Ready { state, .. } => p.tell(MediaEvent::Ready { state }),
+            F::Resize { width, height, .. } => p.tell(MediaEvent::Resize { width, height }),
             F::Buffered { ranges, .. } => {
                 let (Some(total), duration) = (*lock(&p.length), *lock(&p.duration)) else { return };
                 if total == 0 || duration <= 0 {
@@ -1612,6 +1615,7 @@ impl MediaHub {
                 MediaCommand::Pause { .. } => early.playing = false,
                 MediaCommand::Seek { ticks, seq } => early.seek = Some((ticks, seq)),
                 MediaCommand::Rate { rate } => early.rate = Some(rate),
+                MediaCommand::PreservesPitch { on } => early.preserves_pitch = Some(on),
                 MediaCommand::Volume { volume, muted } => early.volume = Some((volume, muted)),
                 MediaCommand::Visible { visible } => early.hidden = !visible,
                 MediaCommand::Loop { .. } => {}
@@ -1641,6 +1645,7 @@ impl MediaHub {
                 p.to_media(&ToMedia::Seek { player: p.key, ticks, seq });
             }
             MediaCommand::Rate { rate } => mixer.set_rate(p.key, rate),
+            MediaCommand::PreservesPitch { on } => mixer.set_preserves_pitch(p.key, on),
             MediaCommand::Volume { volume, muted } => mixer.set_volume(p.key, volume, muted),
             MediaCommand::Visible { visible } => {
                 early.hidden = !visible;

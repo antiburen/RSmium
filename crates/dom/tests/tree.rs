@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use rsm_dom::{Atom, Document, DomError, Element, MAX_ATOMS, Namespace, NodeData, NodeId, ShadowMode, ShadowRoot};
+use rsm_dom::{Atom, DEP_CLASS, DEP_HREF, DEP_NAME, DEP_OWNER, Document, DomError, Element, MAX_ATOMS, Namespace, NodeData, NodeId, ShadowMode, ShadowRoot};
 
 fn tree() -> (Document, NodeId, [NodeId; 3]) {
     let mut d = Document::new();
@@ -214,4 +214,54 @@ fn element_by_id_follows_every_change() {
     let s = mk(&mut d, sr, "s");
     assert_eq!(d.element_by_id("s"), None);
     assert_eq!(d.element_by_id_in(sr, "s"), Some(s));
+}
+
+#[test]
+fn child_counts_and_cursor_steps() {
+    let mut d = Document::new();
+    let root = d.create_element("div");
+    let kids: Vec<_> = (0..100)
+        .map(|i| {
+            let n = if i % 2 == 0 { d.create_element("i") } else { d.create_text("t") };
+            d.append(root, n).unwrap();
+            n
+        })
+        .collect();
+    assert_eq!((d.child_count(root, false), d.child_count(root, true)), (100, 50));
+    let cursor = Default::default();
+    let before = d.walked();
+    for (i, &n) in kids.iter().enumerate() {
+        assert_eq!(d.child_at(root, false, i as u32, &cursor), Some(n));
+    }
+    for (i, &n) in kids.iter().enumerate().rev() {
+        assert_eq!(d.child_at(root, false, i as u32, &cursor), Some(n));
+    }
+    // Un paso por elemento, hacia delante y hacia atras.
+    assert!(d.walked() - before <= 200, "{}", d.walked() - before);
+    assert_eq!(d.child_at(root, true, 10, &cursor), Some(kids[20]));
+    assert_eq!(d.child_at(root, true, 50, &cursor), None);
+    d.detach(kids[0]);
+    assert_eq!(d.child_at(root, true, 10, &cursor), Some(kids[22]));
+    assert_eq!((d.child_count(root, false), d.child_count(root, true)), (99, 49));
+}
+
+#[test]
+fn change_stamps_tell_what_a_cache_depends_on() {
+    let mut d = Document::new();
+    let (a, b, c) = (d.create_element("div"), d.create_element("div"), d.create_element("div"));
+    d.append(d.root(), a).unwrap();
+    d.append(a, b).unwrap();
+    let at = d.version();
+    d.mark_read();
+    assert!(!d.subtree_changed_since(a, at) && !d.children_changed_since(a, at));
+    d.append(b, c).unwrap();
+    assert!(d.subtree_changed_since(a, at) && d.subtree_changed_since(d.root(), at));
+    assert!(!d.children_changed_since(a, at) && d.children_changed_since(b, at));
+    let at = d.version();
+    d.mark_read();
+    d.set_attr(c, "style", "x");
+    assert!(!d.subtree_changed_since(a, at));
+    assert!(!d.attrs_changed_since(DEP_CLASS | DEP_HREF | DEP_NAME | DEP_OWNER, at));
+    d.set_attr(c, "class", "x");
+    assert!(d.attrs_changed_since(DEP_CLASS, at) && !d.attrs_changed_since(DEP_HREF, at));
 }

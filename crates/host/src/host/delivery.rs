@@ -95,6 +95,12 @@ fn is_control(m: &ToRenderer) -> bool {
         | R::Find { .. }
         | R::StopFind { .. }
         | R::Edit { .. }
+        // Los pixeles van delante de la orden o la respuesta que los describe.
+        | R::ClipboardPixels { .. }
+        | R::ClipboardReply { .. }
+        // `Context` llega antes que su documento.
+        | R::WindowState { .. }
+        | R::Credentials { .. }
         | R::AutofillFill { .. }
         | R::TestEval { .. }
         | R::FrameLoaded { .. }
@@ -162,6 +168,10 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::Find { page, .. }
         | R::StopFind { page, .. }
         | R::Edit { page, .. }
+        | R::ClipboardPixels { page, .. }
+        | R::ClipboardReply { page, .. }
+        | R::WindowState { page, .. }
+        | R::Credentials { page, .. }
         | R::AutofillFill { page, .. }
         | R::TestEval { page, .. }
         | R::FrameLoaded { page, .. }

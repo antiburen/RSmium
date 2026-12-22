@@ -22,6 +22,7 @@ Policy:: fn allows_connect(&self, url: &Url, doc: &Url) -> bool
 Policy:: fn allows_eval(&self) -> bool
 Policy:: fn allows_inline(&self, kind: Kind, nonce: &str, source: &str, host: &mut dyn Host) -> bool
 Policy:: fn allows_inline_style(&self, attr: bool, nonce: &str, source: &str, digest: &mut dyn FnMut(DigestAlgorithm, &[u8]) -> Option<Vec<u8>>) -> bool
+Policy:: fn allows_media(&self, url: &Url, doc: &Url) -> bool
 Policy:: fn allows_nonced(&self, names: &[&str], url: &Url, doc: &Url, nonce: &str) -> bool
 Policy:: fn allows_url(&self, url: &Url, doc: &Url, nonce: &str, parser_inserted: bool) -> bool
 Policy:: fn allows_wasm(&self) -> bool
@@ -39,6 +40,7 @@ Policy:: fn url_list(&self, names: &[&str], nonce: &str) -> Option<&[String]>
 Policy:: fn worker_list(&self) -> Option<&[String]>
 RemoteGl:: fn new(send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>) -> RemoteGl
 RemoteGl:: fn with_layer(mut self, ctx: u32) -> RemoteGl
+RemoteGl:: fn with_post(mut self, post: Box<dyn FnMut(&[u8]) -> bool>) -> RemoteGl
 canvas_api: Bitmap.data: Arc<[u8]>
 canvas_api: Bitmap.height: u32
 canvas_api: Bitmap.width: u32
@@ -191,6 +193,78 @@ canvas_path: fn mul(a: &Matrix, b: &Matrix) -> Matrix
 canvas_path: fn parse_svg(d: &str, b: &mut Builder)
 canvas_path: fn transformed(p: &CanvasPath, t: &Matrix) -> CanvasPath
 canvas_path: struct Builder
+credentials: Assertion.authenticator_data: Vec<u8>
+credentials: Assertion.client_data_json: Vec<u8>
+credentials: Assertion.credential_id: Vec<u8>
+credentials: Assertion.signature: Vec<u8>
+credentials: Assertion.user_handle: Option<Vec<u8>>, pub attachment: Option<Attachment>,
+credentials: Attachment::Any
+credentials: Attachment::CrossPlatform
+credentials: Attachment::Platform
+credentials: Attestation.attachment: Option<Attachment>
+credentials: Attestation.attestation_object: Vec<u8>
+credentials: Attestation.authenticator_data: Vec<u8>
+credentials: Attestation.client_data_json: Vec<u8>
+credentials: Attestation.credential_id: Vec<u8>
+credentials: Attestation.resident_key: Option<bool>
+credentials: Attestation.transports: u32
+credentials: Conveyance::Direct
+credentials: Conveyance::Indirect
+credentials: Conveyance::None
+credentials: CreateRequest.algorithms: Vec<i32>
+credentials: CreateRequest.attachment: Attachment
+credentials: CreateRequest.attestation: Conveyance
+credentials: CreateRequest.challenge: Vec<u8>
+credentials: CreateRequest.exclude: Vec<Descriptor>
+credentials: CreateRequest.resident_key: Requirement
+credentials: CreateRequest.rp_id: Option<String>
+credentials: CreateRequest.rp_name: String
+credentials: CreateRequest.timeout_ms: Option<u32>
+credentials: CreateRequest.user_display_name: String
+credentials: CreateRequest.user_id: Vec<u8>
+credentials: CreateRequest.user_name: String
+credentials: CreateRequest.user_verification: Requirement
+credentials: CredentialsError::ActivationRequired
+credentials: CredentialsError::BadRelyingPartyId
+credentials: CredentialsError::Excluded
+credentials: CredentialsError::InsecureProtocol
+credentials: CredentialsError::InvalidDomain
+credentials: CredentialsError::NotAllowed
+credentials: CredentialsError::NotFocused
+credentials: CredentialsError::OpaqueOrigin
+credentials: CredentialsError::Pending
+credentials: CredentialsError::PolicyBlocked
+credentials: CredentialsError::Unknown
+credentials: CredentialsEvent::Asserted { id: u32, response: Box<Assertion> }
+credentials: CredentialsEvent::Available { id: u32, available: bool }
+credentials: CredentialsEvent::Created { id: u32, response: Box<Attestation> }
+credentials: CredentialsEvent::Failed { id: u32, error: CredentialsError }
+credentials: CredentialsOp::Abort { id: u32 }
+credentials: CredentialsOp::Available { id: u32 }
+credentials: CredentialsOp::Create { id: u32, request: Box<CreateRequest> }
+credentials: CredentialsOp::Get { id: u32, request: Box<GetRequest> }
+credentials: Descriptor.id: Vec<u8>
+credentials: Descriptor.transports: u32
+credentials: GetRequest.allow: Vec<Descriptor>
+credentials: GetRequest.challenge: Vec<u8>
+credentials: GetRequest.rp_id: Option<String>
+credentials: GetRequest.timeout_ms: Option<u32>
+credentials: GetRequest.user_verification: Requirement
+credentials: Requirement::Discouraged
+credentials: Requirement::Preferred
+credentials: Requirement::Required
+credentials: const TRANSPORTS: u32
+credentials: enum Attachment
+credentials: enum Conveyance
+credentials: enum CredentialsError
+credentials: enum CredentialsEvent
+credentials: enum CredentialsOp
+credentials: enum Requirement
+credentials: struct Assertion
+credentials: struct Attestation
+credentials: struct CreateRequest
+credentials: struct Descriptor
+credentials: struct GetRequest
 csp: Disposition::Enforce
 csp: Disposition::Report
 csp: Kind::Attribute
@@ -233,6 +307,7 @@ gl_backend: GlPixels.width: u32
 gl_backend: WebGlBackend: fn frame(&mut self) -> Option<GlPixels>
 gl_backend: WebGlBackend: fn layer(&self) -> Option<u32>
 gl_backend: WebGlBackend: fn peek_frame(&mut self) -> Option<GlPixels>
+gl_backend: WebGlBackend: fn post(&mut self, cmds: &[u8]) -> bool
 gl_backend: WebGlBackend: fn read_buffer(&mut self, _serial: u64, _offset: u32, _len: u32) -> Option<Vec<u8>>
 gl_backend: WebGlBackend: fn read_pixels(&mut self, x: i32, y: i32, w: u32, h: u32) -> Option<GlPixels>
 gl_backend: WebGlBackend: fn reset(&mut self) -> bool
@@ -245,6 +320,9 @@ gl_backend: struct CanvasLayer
 gl_backend: struct GlPixels
 gl_backend: struct RemoteGl
 gl_backend: trait WebGlBackend
+host: AudioStream: fn closed(&self) -> bool
+host: AudioStream: fn position(&mut self) -> Option<f64>
+host: AudioStream: fn write(&mut self, samples: &[f32]) -> usize
 host: BodyTiming.decoded_body_size: u64
 host: BodyTiming.encoded_body_size: u64
 host: BodyTiming.response_end: f64
@@ -253,6 +331,14 @@ host: BoxSizes.border_box: (f64, f64)
 host: BoxSizes.content: Rect
 host: BoxSizes.content_box: (f64, f64)
 host: BoxSizes.device_pixel_content_box: (f64, f64)
+host: ClipboardData.html: Option<String>
+host: ClipboardData.png: Option<Vec<u8>>,
+host: ClipboardData.text: Option<String>
+host: ClipboardOutcome::Blocked
+host: ClipboardOutcome::Failed
+host: ClipboardOutcome::NotAllowed
+host: ClipboardOutcome::NotFocused
+host: ClipboardOutcome::Ok(ClipboardData)
 host: ConsoleLevel::Debug
 host: ConsoleLevel::Error
 host: ConsoleLevel::Info
@@ -313,6 +399,8 @@ host: Host: fn audio_close(&mut self, id: u32)
 host: Host: fn audio_open(&mut self, sample_rate: f32, channels: u32) -> Option<u32>
 host: Host: fn audio_pause(&mut self, id: u32, paused: bool)
 host: Host: fn audio_position(&mut self, id: u32) -> Option<f64>
+host: Host: fn audio_stream(&mut self, id: u32) -> Option<Box<dyn AudioStream>>
+host: Host: fn audio_thread(&mut self) -> Option<fn()>
 host: Host: fn audio_write(&mut self, id: u32, samples: &[f32]) -> usize
 host: Host: fn box_sizes(&mut self, doc: &Document, node: NodeId) -> Option<BoxSizes>
 host: Host: fn cache_send(&mut self, ctx: u32, data: Vec<u8>)
@@ -321,12 +409,16 @@ host: Host: fn canvas_backend(&mut self) -> Option<Box<dyn crate::CanvasBackend>
 host: Host: fn canvas_frame(&mut self, doc: &Document, node: NodeId, frame: Option<crate::Bitmap>)
 host: Host: fn canvas_layer(&mut self, doc: &Document, node: NodeId, layer: Option<crate::gl_backend::CanvasLayer>)
 host: Host: fn client_rects(&mut self, doc: &Document, node: NodeId) -> Vec<Rect>
+host: Host: fn clipboard_allowed(&mut self, write: bool) -> bool
+host: Host: fn clipboard_read(&mut self, request: u32, image: bool) -> bool
+host: Host: fn clipboard_write(&mut self, request: u32, data: ClipboardData) -> bool
 host: Host: fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>>
 host: Host: fn confirm(&mut self, message: &str) -> bool
 host: Host: fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32)
 host: Host: fn cookie_get(&mut self) -> String
 host: Host: fn cookie_set(&mut self, cookie: &str)
 host: Host: fn coord_send(&mut self, ctx: u32, op: CoordOp)
+host: Host: fn credentials_send(&mut self, op: crate::credentials::CredentialsOp)
 host: Host: fn cssom_style(&mut self, node: NodeId, text: &str)
 host: Host: fn decode_image(&mut self, bytes: &[u8]) -> Option<crate::Bitmap>
 host: Host: fn digest(&mut self, algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>>
@@ -369,6 +461,7 @@ host: Host: fn node_inserted(&mut self, doc: &Document, node: NodeId)
 host: Host: fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>)
 host: Host: fn now(&mut self) -> f64
 host: Host: fn offset_box(&mut self, doc: &Document, node: NodeId) -> OffsetBox
+host: Host: fn passkeys(&mut self) -> bool
 host: Host: fn permission_state(&mut self, what: Permission) -> Option<bool>
 host: Host: fn port_close(&mut self, port: u64)
 host: Host: fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>)
@@ -376,6 +469,7 @@ host: Host: fn post_message(&mut self, target: WindowRef, target_origin: &str, d
 host: Host: fn prompt(&mut self, message: &str, default: &str) -> Option<String>
 host: Host: fn random_bytes(&mut self, out: &mut [u8])
 host: Host: fn range_rects(&mut self, doc: &Document, start: (NodeId, u32), end: (NodeId, u32)) -> Vec<Rect>
+host: Host: fn register_property(&mut self, registration: rsm_css::Registration) -> bool
 host: Host: fn reload(&mut self)
 host: Host: fn request_animation_frame(&mut self)
 host: Host: fn request_permission(&mut self, what: Permission, id: u32) -> Option<bool>
@@ -385,6 +479,7 @@ host: Host: fn screen_info(&mut self) -> Option<ScreenInfo>
 host: Host: fn script_animation(&mut self, doc: &Document, node: NodeId, id: u64, animation: Option<&ScriptAnimation>)
 host: Host: fn scroll_into_view(&mut self, doc: &Document, node: NodeId, block: &str, inline: &str, behavior: ScrollBehavior)
 host: Host: fn scroll_metrics(&mut self, doc: &Document, node: Option<NodeId>) -> ScrollMetrics
+host: Host: fn scroll_relative(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: ScrollBehavior)
 host: Host: fn scroll_to(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: ScrollBehavior)
 host: Host: fn selection_changed(&mut self, doc: &Document)
 host: Host: fn storage_clear(&mut self, kind: StorageKind) -> Result<(), StorageError>
@@ -395,17 +490,23 @@ host: Host: fn storage_set(&mut self, kind: StorageKind, key: &str, value: &str)
 host: Host: fn style_attr_applied(&mut self, doc: &Document, node: NodeId) -> bool
 host: Host: fn style_sheet(&mut self, id: u64) -> Option<Rc<rsm_css::StyleSheet>>
 host: Host: fn style_sheets(&mut self, doc: &Document) -> Vec<SheetInfo>
+host: Host: fn svg_ctm(&mut self, doc: &Document, node: NodeId) -> Option<(Matrix2d, Matrix2d)>
 host: Host: fn svg_geometry(&mut self, doc: &Document, node: NodeId, at: Option<f64>) -> Option<SvgGeometry>
+host: Host: fn svg_text(&mut self, doc: &Document, node: NodeId) -> Vec<SvgChar>
+host: Host: fn svg_viewport(&mut self, doc: &Document, node: NodeId) -> (f64, f64, f64)
 host: Host: fn text_changed(&mut self, doc: &Document, parent: NodeId)
+host: Host: fn text_tracks_changed(&mut self, doc: &Document, node: NodeId)
 host: Host: fn thread_services(&mut self) -> Option<Arc<dyn ThreadServices>>
 host: Host: fn title_changed(&mut self, title: &str)
 host: Host: fn used_value(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String>
+host: Host: fn video_frame_requested(&mut self, doc: &Document, node: NodeId)
 host: Host: fn video_player(&mut self, doc: &Document, node: NodeId) -> Option<(u32, u32, u32)>
 host: Host: fn video_tainted(&mut self, doc: &Document, node: NodeId) -> bool
 host: Host: fn viewport(&mut self) -> Viewport
 host: Host: fn webgl2_enabled(&mut self) -> bool
 host: Host: fn webgl_backend(&mut self) -> Option<Box<dyn crate::WebGlBackend>>
 host: Host: fn webgl_supported(&mut self) -> bool
+host: Host: fn window_op(&mut self, op: WindowOp)
 host: Host: fn ws_abort(&mut self, id: WsId)
 host: Host: fn ws_close(&mut self, id: WsId, code: Option<u16>, reason: &str)
 host: Host: fn ws_open(&mut self, request: WsOpen) -> Option<WsId>
@@ -425,6 +526,7 @@ host: MediaAction::Load
 host: MediaAction::Muted(bool)
 host: MediaAction::Pause
 host: MediaAction::Play { promise: u32 }
+host: MediaAction::PreservesPitch(bool)
 host: MediaAction::Rate(f64)
 host: MediaAction::Seek(f64)
 host: MediaAction::Source
@@ -450,6 +552,7 @@ host: MediaState.paused: bool
 host: MediaState.rate: f64
 host: MediaState.ready: u8
 host: MediaState.seeking: bool
+host: MediaState.varies_pitch: bool
 host: MediaState.volume: f64
 host: MediaState.width: u32
 host: MseCodec::Aac
@@ -475,6 +578,7 @@ host: MseTrackInfo.b: u32
 host: MseTrackInfo.codec: MseCodec
 host: MseTrackInfo.config: Vec<u8>
 host: MseTrackInfo.id: u32
+host: MseTrackInfo.par: (u32, u32)
 host: MseTrackInfo.video: bool
 host: NamedBase::Child(u32)
 host: NamedBase::Frame(u32)
@@ -484,13 +588,25 @@ host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>,
 host: NavigationRequest.method: String
 host: NavigationRequest.url: String
 host: NavigationTiming.body: BodyTiming
+host: NavigationTiming.kind: u8
+host: NavigationTiming.redirects: u32
 host: NavigationTiming.response: ResourceTiming
 host: OffsetBox.height: f64
 host: OffsetBox.left: f64
 host: OffsetBox.parent: Option<NodeId>
 host: OffsetBox.top: f64
 host: OffsetBox.width: f64
+host: PaintedContent.identifier: Option<String>
+host: PaintedContent.image: Option<(String, f64, f64)>
+host: PaintedContent.node: NodeId
+host: PaintedContent.rect: [f64; 4]
+host: PaintedContent.size: f64
+host: Permission::ClipboardRead
 host: Permission::Notifications
+host: PopupFeatures.height: Option<u32>
+host: PopupFeatures.left: Option<i32>
+host: PopupFeatures.top: Option<i32>
+host: PopupFeatures.width: Option<u32>
 host: Rect.height: f64
 host: Rect.width: f64
 host: Rect.x: f64
@@ -535,10 +651,19 @@ host: SheetInfo.id: u64
 host: SheetInfo.media: String
 host: SheetInfo.owner: Option<NodeId>
 host: SheetInfo.title: Option<String>
+host: ShiftedBox.current: [f64; 4]
+host: ShiftedBox.node: Option<NodeId>
+host: ShiftedBox.previous: [f64; 4]
 host: StorageError::Denied
 host: StorageError::Quota
 host: StorageKind::Local
 host: StorageKind::Session
+host: SvgChar.advance: f64
+host: SvgChar.end: (f64, f64)
+host: SvgChar.extent: Rect
+host: SvgChar.rotate: f64
+host: SvgChar.start: (f64, f64)
+host: SvgChar.trailing: bool
 host: SvgGeometry.bbox: Option<Rect>
 host: SvgGeometry.length: f64
 host: SvgGeometry.point: Option<(f64, f64)>
@@ -556,11 +681,20 @@ host: Viewport.height: f64
 host: Viewport.scroll_x: f64
 host: Viewport.scroll_y: f64
 host: Viewport.width: f64
+host: WindowOp::Close(Option<WindowRef>)
+host: WindowOp::Disown
+host: WindowOp::Focus(WindowRef)
+host: WindowOp::Open { key: u32, url: String, name: String, features: Option<PopupFeatures>, noopener: bool, noreferrer: bool, user_gesture: bool }
 host: WindowRef::Child(u32)
 host: WindowRef::Frame(u32)
 host: WindowRef::Named(NamedBase, FrameSel)
+host: WindowRef::Opener
 host: WindowRef::Parent
+host: WindowRef::Popup(u32)
 host: WindowRef::Top
+host: WindowRef::Window(u32)
+host: WindowState::Closed(WindowRef)
+host: WindowState::Context { opener: bool, script_opened: bool, name: String, popups_blocked: bool, unblocked: bool }
 host: WsData::Binary(Vec<u8>)
 host: WsData::Text(String)
 host: WsNotice::Binary(Vec<u8>)
@@ -571,6 +705,7 @@ host: WsNotice::Sent(usize)
 host: WsNotice::Text(String)
 host: WsOpen.protocols: Vec<String>
 host: WsOpen.url: String
+host: enum ClipboardOutcome
 host: enum ConsoleLevel
 host: enum CoordEvent
 host: enum CoordOp
@@ -587,11 +722,14 @@ host: enum Permission
 host: enum ScrollBehavior
 host: enum StorageError
 host: enum StorageKind
+host: enum WindowOp
 host: enum WindowRef
+host: enum WindowState
 host: enum WsData
 host: enum WsNotice
 host: struct BodyTiming
 host: struct BoxSizes
+host: struct ClipboardData
 host: struct FetchRequest
 host: struct FontFaceEntry
 host: struct FrameTree
@@ -604,6 +742,8 @@ host: struct MseTrackInfo
 host: struct NavigationRequest
 host: struct NavigationTiming
 host: struct OffsetBox
+host: struct PaintedContent
+host: struct PopupFeatures
 host: struct Rect
 host: struct ResourceTiming
 host: struct ResponseHead
@@ -611,11 +751,15 @@ host: struct ScreenInfo
 host: struct ScriptAnimation
 host: struct ScrollMetrics
 host: struct SheetInfo
+host: struct ShiftedBox
+host: struct SvgChar
 host: struct SvgGeometry
 host: struct Viewport
 host: struct WsOpen
+host: trait AudioStream: Send
 host: trait Host
 host: trait ThreadServices: Send + Sync
+host: type Matrix2d = [f64; 6]
 host: type RequestId = u64
 host: type WsId = u64
 impl Bitmap
@@ -629,6 +773,7 @@ impl RemoteGl
 impl WebGlBackend for RemoteGl
 mod canvas_api
 mod canvas_path
+mod credentials
 mod csp
 mod gl_backend
 mod host

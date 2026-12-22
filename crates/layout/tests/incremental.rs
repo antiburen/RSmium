@@ -62,6 +62,17 @@ const STYLES: &[&str] = &[
     "counter-increment:c 2",
 ];
 
+/// Se suman a [`STYLES`] para la prueba del reparto de lineas; anchos estrechos para que haya
+/// varias.
+const WRAPPING: &[&str] = &[
+    "text-wrap:balance;width:90px",
+    "text-wrap:balance",
+    "text-wrap:pretty;width:90px",
+    "text-wrap:pretty",
+    "text-wrap:stable",
+    "text-wrap:balance;width:120px;font-size:20px",
+];
+
 const SHEET: &str = "<style>.a{color:green}.b{font-size:20px}.c::before{content:counter(c) ' '}\
     .d > *{margin:4px}.e{display:flex}.f::after{content:'fin';float:right}\
     div:empty{height:7px}li:nth-child(2n){padding:2px}</style>";
@@ -72,6 +83,8 @@ struct World {
     layout: Layout,
     device: Device,
     root: NodeId,
+    /// Estilos entre los que se elige.
+    pool: Vec<&'static str>,
 }
 
 fn elements(doc: &Document, root: NodeId) -> Vec<NodeId> {
@@ -85,7 +98,7 @@ impl World {
         let p = page(&format!("{SHEET}<div id=r></div>"));
         let root = p.id("r");
         let device = p.styles.device().clone();
-        Self { doc: p.doc, styles: p.styles, layout: p.layout, device, root }
+        Self { doc: p.doc, styles: p.styles, layout: p.layout, device, root, pool: STYLES.to_vec() }
     }
 
     fn insert(&mut self, rng: &mut Rng) {
@@ -99,7 +112,7 @@ impl World {
         } else {
             let tag = rng.pick(&["div", "span", "p", "ul", "li", "b", "br", "ol", "button"]);
             let e = self.doc.create_element(tag);
-            self.doc.set_attr(e, "style", rng.pick(STYLES));
+            self.doc.set_attr(e, "style", rng.pick(&self.pool));
             e
         };
         self.doc.insert_before(parent, node, before).unwrap();
@@ -144,7 +157,7 @@ impl World {
             6 | 7 => {
                 let e = all[rng.next(all.len())];
                 let old = self.doc.attr(e, "style").map(str::to_string);
-                self.doc.set_attr(e, "style", rng.pick(STYLES));
+                self.doc.set_attr(e, "style", rng.pick(&self.pool));
                 self.styles.attribute_changed(&self.doc, e, "style", old.as_deref());
             }
             8 => {
@@ -194,8 +207,11 @@ fn paint_dump(l: &Layout) -> String {
 }
 
 fn run(seed: u64, steps: usize, batch: usize) {
+    run_with(World::new(), seed, steps, batch);
+}
+
+fn run_with(mut w: World, seed: u64, steps: usize, batch: usize) {
     let mut rng = Rng(seed);
-    let mut w = World::new();
     for _ in 0..40 {
         w.insert(&mut rng);
     }
@@ -228,6 +244,16 @@ fn incremental_equals_full() {
 fn incremental_equals_full_in_batches() {
     for seed in 1..=4 {
         run(seed * 0x1234_5678_9ABC, 25, 20);
+    }
+}
+
+/// `text-wrap: balance` y `pretty` que aparecen y desaparecen.
+#[test]
+fn text_wrap_changes_match_fresh_pages() {
+    for seed in 1..=8 {
+        let mut w = World::new();
+        w.pool.extend_from_slice(WRAPPING);
+        run_with(w, seed * 0x2545_F491_4F6C, 50, 3);
     }
 }
 

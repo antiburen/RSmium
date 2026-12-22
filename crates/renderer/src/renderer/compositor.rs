@@ -14,6 +14,7 @@ use rsm_engine::compose::{Composer, Frame, ScrollOrder};
 use rsm_gfx::{IRect, Part};
 use rsm_protocol::{ConsoleLevel, DocumentId, InputEvent, PageId, Rect, SurfaceLayout, ToBrowser, ToRenderer};
 use rsm_sys::ipc::{Channel, SharedAccess, SharedHandle, SharedMemory};
+use rsm_sys::wait;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -86,14 +87,14 @@ struct View {
 
 pub struct Compositor {
     chan: Arc<Channel>,
-    main: Sender<Wake>,
+    main: wait::Sender<Wake>,
     positions: Positions,
     raster: rsm_gfx::Renderer,
     views: HashMap<PageId, View>,
 }
 
 /// Arranca el hilo. Devuelve por donde hablarle y el buzon de desplazamientos.
-pub fn spawn(chan: Arc<Channel>, main: Sender<Wake>) -> std::io::Result<(Sender<Msg>, Positions)> {
+pub fn spawn(chan: Arc<Channel>, main: wait::Sender<Wake>) -> std::io::Result<(Sender<Msg>, Positions)> {
     let (tx, rx) = channel();
     let positions = Positions::default();
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 4);
@@ -482,7 +483,7 @@ mod tests {
     #[test]
     fn wheel_for_another_document_is_dropped() {
         let (chan, _browser) = Channel::pair().unwrap();
-        let (main, woken) = channel();
+        let (main, woken) = wait::channel();
         let raster = rsm_gfx::Renderer::new(rsm_gfx::RenderOptions::default(), 1 << 20, 1 << 20);
         let mut c = Compositor { chan: Arc::new(chan), main, positions: Positions::default(), raster, views: HashMap::new() };
         let (url, status_text, content_type) = ("https://a.example/".into(), "OK".into(), "text/html".into());

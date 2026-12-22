@@ -171,13 +171,13 @@
   alineacion natural obligada) y `memory.atomic.wait` interrumpible (la terminacion de un worker lo corta;
   en el hilo principal de una pagina, trampa como en Chrome). Suite `wasm-threads` (`test/core/threads`
   del repositorio de la propuesta, con hilos de verdad en el ejecutor de `.wast`): 456/456. En el navegador,
-  la memoria compartida solo con `crossOriginIsolated`: si no, un modulo que la define o importa no compila
-  (`validate` da `false`) y `Memory({shared: true})` (que exige `maximum`) da una memoria normal. Aqui es mas estricto que Chrome,
-  que sin aislamiento oculta el global `SharedArrayBuffer` pero compila esos modulos y da un
-  `SharedArrayBuffer` como `buffer`. Las atomicas sobre una memoria propia no necesitan aislamiento.
+  como en Chrome, la memoria compartida existe tambien sin `crossOriginIsolated` (no esta el global
+  `SharedArrayBuffer`, pero el `buffer` de `Memory({shared: true})`, que exige `maximum`, lo es); sin
+  aislamiento ni la memoria ni ese buffer se envian o clonan: `DataCloneError` en quien envia.
 - Clonado y mensajes (el grupo de agentes aqui es la ventana y sus workers dedicados): un `Module` sin
   memoria compartida va a `structuredClone`, a la propia ventana y a los workers este o no aislada; una
-  `Memory` compartida, un `SharedArrayBuffer` y un `Module` que usa memoria compartida, solo aislada.
+  `Memory` compartida, un `SharedArrayBuffer` y un `Module` que usa memoria compartida, solo aislada. Con el modulo somos
+  mas estrictos que Chrome 159, que sin aislar lo clona y lo entrega a un worker (no lleva memoria).
 - Un worker `data:` nunca esta aislado (HTML, "run a worker"): sin `SharedArrayBuffer`, y lo compartido que
   le llega da `messageerror`. Chrome 159 y la norma se lo entregan (al recibir solo exigen el mismo grupo
   de agentes); aqui somos mas estrictos.

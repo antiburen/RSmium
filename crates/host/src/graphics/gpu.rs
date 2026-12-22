@@ -769,7 +769,14 @@ impl Inner {
             .map_err(|e| fail(e.to_string(), true))?;
         let stall = cfg.start_stall.unwrap_or(START_STALL);
         let cpu_limit = cfg.start_cpu_limit.unwrap_or(START_CPU_LIMIT);
-        let (got, waited) = crate::startup::wait(&rx, &process, 2, crate::startup::Limits { stall, cpu_limit });
+        // Solo queda este hilo: se cerro el navegador (o incognito) mientras arrancaba. Sin
+        // dejarlo aqui, los arranques abandonados se acumulan y con el equipo cargado se ahogan.
+        let wanted = || Arc::strong_count(self) > 1;
+        let (got, waited) = crate::startup::wait(&rx, &process, 2, crate::startup::Limits { stall, cpu_limit }, &wanted);
+        if !wanted() {
+            let _ = process.kill();
+            return Err(fail("ya no hace falta".into(), false));
+        }
         let said_hello = matches!(got.first(), Some(FromGpu::Hello { .. }));
         let mut got = got.into_iter();
         let (hello, info) = (got.next().ok_or(()), got.next().ok_or(()));

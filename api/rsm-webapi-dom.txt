@@ -1,0 +1,13 @@
+# Interfaz publica de rsm-webapi-dom (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+markup: const MAX_XML_DEPTH: usize
+markup: fn parse_xml_fragment(cx: &Cx, rt: &mut Runtime, context: NodeId, markup: &str) -> Res<NodeId>
+markup: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
+markup: fn serialize_children(cx: &Cx, n: NodeId) -> String
+markup: fn serialize_outer(cx: &Cx, n: NodeId) -> String
+mod markup
+mod traversal
+traversal: fn cites_node(o: &ObjData, cites: &dyn Fn(&NodeId) -> bool) -> bool
+traversal: fn create_node_iterator(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
+traversal: fn create_tree_walker(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
+traversal: fn on_remove(cx: &Cx, rt: &mut Runtime, removed: NodeId) -> Res<()>
+traversal: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>

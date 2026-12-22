@@ -130,11 +130,15 @@ fn net() -> NetContext {
 }
 
 fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
+    // Los plazos cortos de cuelgue son para los renderers hostiles, que lo provocan a proposito. A
+    // uno de verdad, con el equipo saturado, le pasan mas de 3 s sin contestar (o 6 sin saludar) y
+    // se le mataba: su marco quedaba vacio y la pagina no terminaba.
+    let hang = if entry == "engine_child_entry" { 60 } else { 3 };
     let cfg = HostConfig {
         launch_args: [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
         launch_env: env,
         ping_interval: Duration::from_millis(300),
-        hang_timeout: Duration::from_secs(3),
+        hang_timeout: Duration::from_secs(hang),
         log_console: true,
         gpu: gpu_on(),
         ..HostConfig::default()
@@ -1130,6 +1134,7 @@ fn hostile_main() -> ! {
         user_gesture,
         replace: false,
         form: true,
+        opener: false,
         referrer_policy: ReferrerPolicy::Default,
     };
     let post = |page: u32, target: WindowRef, origin: &str, text: &str| ToBrowser::PostMessage {
@@ -1181,6 +1186,7 @@ fn hostile_main() -> ! {
                     user_gesture: true,
                     replace: false,
                     form: false,
+                    opener: false,
                     referrer_policy: ReferrerPolicy::Default,
                 });
                 send(&ToBrowser::NavigateFrame {
@@ -1195,8 +1201,11 @@ fn hostile_main() -> ! {
                     user_gesture: true,
                     replace: false,
                     form: false,
+                    opener: false,
                     referrer_policy: ReferrerPolicy::Default,
                 });
+                // El ultimo: cuando llega, lo anterior que fuera a llegar ya ha llegado.
+                send(&post(page, WindowRef::Parent {}, "*", "fin"));
             }
             // Mensajes en nombre de la pagina que lo contiene, que es de otro renderer.
             "suplantar" => {
@@ -1493,6 +1502,10 @@ fn hostile_frame_cannot_forge_origin_or_reach_other_windows() {
     let want = format!("mensaje origen={} fuente=Child {{ frame: 7 }} datos=hola", b.base);
     assert!(console_has(&mut p, &mut seen, page, &want), "{:#?}", p.console(page));
     assert!(console_has(&mut p, &mut seen, page, "Navegación bloqueada"), "{:#?}", p.console(page));
+    // El mensaje enviado al final y el segundo bloqueo: se esperan, no se supone que ya estan.
+    assert!(console_has(&mut p, &mut seen, page, "datos=fin"), "{:#?}", p.console(page));
+    let both = |p: &Processes, _: &Seen| p.console(page).iter().filter(|l| l.contains("Navegaci\u{f3}n bloqueada")).count() >= 2;
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), both), "{:#?}", p.console(page));
     pump(&mut p, &mut seen, Duration::from_millis(500), |_, _| false);
     let console = p.console(page).join("\n");
     assert!(!console.contains("no debe llegar"), "{console}");
@@ -1714,10 +1727,14 @@ fn hung_background_tab_goes_back_to_background() {
     let hung = |s: &Seen| s.events.iter().any(|e| matches!(e, PageEvent::Unresponsive { hung: true, .. }));
     // Cuando se vio la ultima subida: el plazo empieza de nuevo en ella.
     let boosted_at = std::cell::Cell::new((0, Instant::now()));
+    // La subida ocurrio despues de la ultima mirada que aun no la veia: se cuenta desde esa, para
+    // que verla tarde (un equipo cargado) no acorte el plazo medido.
+    let looked = std::cell::Cell::new(Instant::now());
     let done = |p: &Processes, s: &Seen| {
         let n = p.priority_restores(page);
+        let before = looked.replace(Instant::now());
         if n != boosted_at.get().0 {
-            boosted_at.set((n, Instant::now()));
+            boosted_at.set((n, before));
         }
         hung(s)
     };
@@ -2197,4 +2214,38 @@ fn frames_see_their_referrer_and_the_frames_of_other_windows() {
     );
     assert_eq!(seen.title(), expected, "{:#?}", p.console(page));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// El navegador dice al documento como se llego a el: recarga o historial, cuantas
+/// redirecciones siguio su peticion y por que protocolo.
+#[test]
+fn navigation_timing_tells_redirects_and_reloads() {
+    let a = Site::start("127.0.0.1");
+    a.page_with("/salta", "Location: /llega\r\n", "");
+    a.page(
+        "/llega",
+        "<!DOCTYPE html><script>const n = performance.getEntriesByType('navigation')[0];
+         document.title = [n.type, n.redirectCount, n.nextHopProtocol].join()</script>",
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", Vec::new());
+    for (kind, path, want) in [(0, "/salta", "navigate,1,http/1.1"), (1, "/llega", "reload,0,http/1.1"), (2, "/llega", "back_forward,0,http/1.1")] {
+        let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&a.url(path)).unwrap())).collect().unwrap();
+        let options = PageOptions {
+            key: SiteKey::for_document(&head.url, &head.headers, true),
+            net: net.clone(),
+            width: 640,
+            height: 400,
+            scale: 1.0,
+            zoom: 1.0,
+            visible: true,
+        };
+        let page = p.create_page(options).unwrap();
+        p.set_navigation_kind(page, kind);
+        let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+        assert!(p.document_data(page, doc, &body));
+        p.document_end(page, doc, None);
+        let mut seen = Seen::default();
+        assert!(pump(&mut p, &mut seen, Duration::from_secs(120), |_, s| s.title() == want), "{:?}", seen.titles);
+    }
 }

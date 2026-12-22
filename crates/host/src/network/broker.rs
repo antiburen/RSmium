@@ -78,7 +78,12 @@ impl DocContext {
     pub fn features(&self) -> u32 {
         use rsm_net::permissions_policy::Feature;
         let bit = |f: Feature, bit: u32| if self.policy.enabled(f) { bit } else { 0 };
-        bit(Feature::Fullscreen, p::frame_features::FULLSCREEN) | bit(Feature::PictureInPicture, p::frame_features::PICTURE_IN_PICTURE)
+        bit(Feature::Fullscreen, p::frame_features::FULLSCREEN)
+            | bit(Feature::PictureInPicture, p::frame_features::PICTURE_IN_PICTURE)
+            | bit(Feature::ClipboardRead, p::frame_features::CLIPBOARD_READ)
+            | bit(Feature::ClipboardWrite, p::frame_features::CLIPBOARD_WRITE)
+            | bit(Feature::PublicKeyCredentialsCreate, p::frame_features::PUBLICKEY_CREATE)
+            | bit(Feature::PublicKeyCredentialsGet, p::frame_features::PUBLICKEY_GET)
     }
 
     /// URL con la que el documento usa la red, las cookies y las politicas: la suya o, si no

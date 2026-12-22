@@ -79,7 +79,17 @@ fn webm_vp9_init_segment() {
     assert_eq!(i.duration, Some(2.0));
     assert_eq!(
         i.tracks,
-        [TrackDesc { id: 1, video: true, codec: MseCodec::Vp9, a: 3840, b: 2160, config: vec![], timescale: 1_000_000_000, language: "und".into() }]
+        [TrackDesc {
+            id: 1,
+            video: true,
+            codec: MseCodec::Vp9,
+            a: 3840,
+            b: 2160,
+            config: vec![],
+            par: (1, 1),
+            timescale: 1_000_000_000,
+            language: "und".into()
+        }]
     );
     // VP8, Vorbis, Opus sin OpusHead o una pista sin tamano no se fingen.
     for bad in [
@@ -192,7 +202,17 @@ fn webm_opus_track_and_durations() {
     let [Parsed::Init(i)] = &items[..] else { panic!("{} cosas", items.len()) };
     assert_eq!(
         i.tracks[1],
-        TrackDesc { id: 2, video: false, codec: MseCodec::Opus, a: 48_000, b: 2, config: head.clone(), timescale: 1_000_000_000, language: "und".into() }
+        TrackDesc {
+            id: 2,
+            video: false,
+            codec: MseCodec::Opus,
+            a: 48_000,
+            b: 2,
+            config: head.clone(),
+            par: (1, 1),
+            timescale: 1_000_000_000,
+            language: "und".into()
+        }
     );
     // CELT de 20 ms y de 10 ms: salen sin esperar a la siguiente ni al fin del cluster.
     p.push(&cluster(1000, &[simple(2, 0, true, &[0xFC, 1]), simple(2, 20, true, &[0xF4, 2])]));

@@ -11,7 +11,6 @@
 use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
 use crate::events;
-use crate::obj::ObjData;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use rsm_webapi_core::window_api::{coarse, coarse_now};
 use rsm_webapi_host::host::{BodyTiming, RequestId, ResourceTiming};
@@ -156,11 +155,7 @@ pub fn finished(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<()> {
     let list = global_obj(cx, rt, "perfPending")?;
     rt.delete_property(list, &pending_key(id)).map_err(|e| cx.jerr(e))?;
     let start = cx.slot_get(rt, p, "startTime")?.as_number().unwrap_or(0.0);
-    let c = cx.c().get("PerformanceResourceTiming");
-    let e = cx.new_obj(rt, c, ObjData::Plain)?;
-    let ty = rt.string("resource")?;
-    cx.slot_set(rt, e, "entryType", ty)?;
-    cx.slot_set(rt, e, "detail", Value::NULL)?;
+    let e = crate::entry::new_entry(cx, rt, "PerformanceResourceTiming", "", "resource", 0.0, 0.0)?;
     for k in ["name", "initiatorType", "startTime"] {
         let v = cx.slot_get(rt, p, k)?;
         cx.slot_set(rt, e, k, v)?;
@@ -201,6 +196,17 @@ fn limit(cx: &Cx, rt: &mut Runtime) -> Res<u32> {
 pub fn entries(cx: &Cx, rt: &mut Runtime) -> Res<Vec<Value>> {
     let buf = global_array(cx, rt, "perfResources")?;
     list_from(cx, rt, buf, MAX_BUFFER as usize)
+}
+
+/// `responseEnd` de la ultima entrada de `url` en el bufer, o 0.
+pub(crate) fn response_end(cx: &Cx, rt: &mut Runtime, url: &str) -> Res<f64> {
+    for e in entries(cx, rt)?.into_iter().rev() {
+        let name = cx.slot_get(rt, e, "name")?;
+        if rt.value_to_string(name).is_ok_and(|n| n == url) {
+            return Ok(cx.slot_get(rt, e, "responseEnd")?.as_number().unwrap_or(0.0));
+        }
+    }
+    Ok(0.0)
 }
 
 /// "Add a PerformanceResourceTiming entry": al bufer si cabe; si no, al secundario, y el evento
@@ -269,7 +275,7 @@ fn perf_obj(cx: &Cx, rt: &mut Runtime) -> HostResult {
         return Ok(v);
     }
     let c = cx.c().get("Performance");
-    let o = cx.new_obj(rt, c, ObjData::Plain)?;
+    let o = cx.new_obj(rt, c, crate::obj::ObjData::Plain)?;
     cx.slot_set(rt, g, "performance", o)?;
     Ok(o)
 }

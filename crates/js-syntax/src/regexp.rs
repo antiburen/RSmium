@@ -2,6 +2,7 @@
 //! por backtracking con pila explicita y presupuesto de pasos.
 
 use crate::strings::View;
+use std::collections::{HashMap, HashSet};
 
 /// Pasos maximos por busqueda: corta los patrones catastroficos.
 #[doc(hidden)] // interno de rsm-js
@@ -25,6 +26,8 @@ enum Node {
     Seq(Vec<Node>),
     Alt(Vec<Node>),
     Group(Box<Node>, Option<u32>),
+    /// `(?ims-ims:...)`: banderas que se ponen y que se quitan dentro.
+    Modify(u8, u8, Box<Node>),
     BackRef(u32),
     NamedRef(Vec<u16>),
     Start,
@@ -39,16 +42,20 @@ enum Node {
 enum I {
     Char(u32, bool),
     CharFold(u32, bool),
-    Any(bool),
+    /// (hacia atras, `s`)
+    Any(bool, bool),
     Class(u32, bool, bool),
-    Start,
-    End,
-    WordB(bool),
+    /// `^` y `$`, con `m`.
+    Start(bool),
+    End(bool),
+    /// (negada, `i`)
+    WordB(bool, bool),
     Save(u32),
     /// Prueba primero el primer destino.
     Split(u32, u32),
     Jmp(u32),
-    BackRef(u32, bool),
+    /// (grupo, hacia atras, `i`)
+    BackRef(u32, bool, bool),
     /// negado, fin
     Look(bool, u32),
     LookEnd,
@@ -94,6 +101,8 @@ pub struct Regex {
     anchored: bool,
     /// Caracteres Latin1 de cada conjunto, ya con la equivalencia de mayusculas.
     bits: Vec<Bits>,
+    /// Los conjuntos que se comparan sin distinguir mayusculas.
+    folds: Vec<bool>,
 }
 
 /// Conjunto de unidades Latin1.
@@ -119,6 +128,18 @@ impl Bits {
     }
 }
 
+const MOD_I: u8 = 1;
+const MOD_M: u8 = 2;
+const MOD_S: u8 = 4;
+
+/// Las banderas dentro de `(?add-remove:...)`.
+fn modified(mut fl: Flags, add: u8, remove: u8) -> Flags {
+    for (bit, flag) in [(MOD_I, &mut fl.icase), (MOD_M, &mut fl.multiline), (MOD_S, &mut fl.dot_all)] {
+        *flag = (*flag || add & bit != 0) && remove & bit == 0;
+    }
+    fl
+}
+
 /// Anade a `out` los comienzos posibles de `n`; true si puede no consumir nada.
 fn starts(n: &Node, fl: Flags, sets: &[Bits], out: &mut Bits) -> bool {
     match n {
@@ -131,6 +152,7 @@ fn starts(n: &Node, fl: Flags, sets: &[Bits], out: &mut Bits) -> bool {
             out.join(Bits::ALL);
             false
         }
+        &Node::Modify(add, remove, ref b) => starts(b, modified(fl, add, remove), sets, out),
         &Node::Class(i, neg) => {
             let b = sets[i as usize];
             out.join(Bits(b.0.map(|w| if neg { !w } else { w })));
@@ -178,12 +200,24 @@ struct P<'a> {
     i: usize,
     u: bool,
     v: bool,
+    /// Sin distinguir mayusculas en el punto que se lee.
+    icase: bool,
     named: bool,
     ngroups: u32,
     caps: u32,
     names: Vec<(Vec<u16>, u32)>,
+    /// Nombres de grupo que ya pueden participar junto a lo que se lee.
+    seen: HashSet<Vec<u16>>,
     sets: Vec<Set>,
     depth: u32,
+}
+
+/// Une dos conjuntos de nombres; false si alguno se repite.
+fn merge(into: &mut HashSet<Vec<u16>>, mut from: HashSet<Vec<u16>>) -> bool {
+    if from.len() > into.len() {
+        std::mem::swap(into, &mut from);
+    }
+    from.into_iter().all(|n| into.insert(n))
 }
 
 type R<T> = Result<T, String>;
@@ -328,9 +362,28 @@ impl P<'_> {
 
     fn disjunction(&mut self) -> R<Node> {
         self.enter()?;
-        let mut alts = vec![self.alternative()?];
-        while self.eat(b'|') {
+        // Un nombre puede repetirse en alternativas distintas, pero no en la misma.
+        let outer = std::mem::take(&mut self.seen);
+        let mut all = HashSet::new();
+        let mut alts = Vec::new();
+        loop {
             alts.push(self.alternative()?);
+            let mine = std::mem::take(&mut self.seen);
+            if all.is_empty() {
+                all = mine;
+            } else {
+                // Repetirse entre alternativas vale.
+                let (small, mut big) = if mine.len() > all.len() { (all, mine) } else { (mine, all) };
+                big.extend(small);
+                all = big;
+            }
+            if !self.eat(b'|') {
+                break;
+            }
+        }
+        self.seen = outer;
+        if !merge(&mut self.seen, all) {
+            return e("Duplicate capture group name");
         }
         self.depth -= 1;
         Ok(if alts.len() == 1 { alts.pop().unwrap_or(Node::Empty) } else { Node::Alt(alts) })
@@ -390,7 +443,7 @@ impl P<'_> {
                     } else if k == 60 {
                         self.i += 1;
                         let name = self.group_name()?;
-                        if self.names.iter().any(|n| n.0 == name) {
+                        if !self.seen.insert(name.clone()) {
                             return e("Duplicate capture group name");
                         }
                         self.caps += 1;
@@ -400,7 +453,17 @@ impl P<'_> {
                         self.close()?;
                         Node::Group(Box::new(d), Some(idx))
                     } else {
-                        return e("Invalid group");
+                        let add = self.modifiers()?;
+                        let remove = if self.eat(b'-') { self.modifiers()? } else { 0 };
+                        if !self.eat(b':') || add & remove != 0 || add | remove == 0 {
+                            return e("Invalid group");
+                        }
+                        let outer = self.icase;
+                        self.icase = (outer || add & MOD_I != 0) && remove & MOD_I == 0;
+                        let d = self.disjunction()?;
+                        self.icase = outer;
+                        self.close()?;
+                        Node::Modify(add, remove, Box::new(d))
                     }
                 } else {
                     self.caps += 1;
@@ -461,6 +524,23 @@ impl P<'_> {
         }
         let greedy = !self.eat(b'?');
         Ok(Node::Repeat(Box::new(atom), min, max, greedy, caps0 + 1, self.caps + 1))
+    }
+    /// Las letras `i`, `m` y `s` de un modificador, sin repetir.
+    fn modifiers(&mut self) -> R<u8> {
+        let mut set = 0;
+        loop {
+            let bit = match char::from_u32(self.unit(0)) {
+                Some('i') => MOD_I,
+                Some('m') => MOD_M,
+                Some('s') => MOD_S,
+                _ => return Ok(set),
+            };
+            if set & bit != 0 {
+                return e("Repeated flag in modifiers");
+            }
+            set |= bit;
+            self.i += 1;
+        }
     }
     fn close(&mut self) -> R<()> {
         if self.eat(b')') { Ok(()) } else { e("Unterminated group") }
@@ -682,7 +762,15 @@ impl P<'_> {
         let c = self.unit(0);
         let set = match c | 32 {
             100 => digits(),
-            119 => word(),
+            119 => {
+                let mut w = word();
+                // Con `iu`, la `s` larga y el signo kelvin son letras (y `\W` no las incluye).
+                if self.icase && self.u {
+                    w.extend_from_slice(&[(0x17F, 0x17F), (0x212A, 0x212A)]);
+                    w = norm(w);
+                }
+                w
+            }
             115 => space(),
             112 if self.u => {
                 self.i += 1;
@@ -903,7 +991,9 @@ struct C<'a> {
     prog: Vec<I>,
     nregs: u32,
     flags: Flags,
-    names: &'a [(Vec<u16>, u32)],
+    /// Grupos de cada nombre.
+    names: HashMap<&'a [u16], Vec<u32>>,
+    folds: Vec<bool>,
 }
 
 impl C<'_> {
@@ -921,8 +1011,17 @@ impl C<'_> {
                 let u = self.flags.unicode;
                 self.prog.push(if self.flags.icase { I::CharFold(canon(c, u), back) } else { I::Char(c, back) });
             }
-            Node::Any => self.prog.push(I::Any(back)),
-            &Node::Class(s, neg) => self.prog.push(I::Class(s, neg, back)),
+            Node::Any => self.prog.push(I::Any(back, self.flags.dot_all)),
+            &Node::Class(s, neg) => {
+                self.folds[s as usize] = self.flags.icase;
+                self.prog.push(I::Class(s, neg, back));
+            }
+            &Node::Modify(add, remove, ref b) => {
+                let outer = self.flags;
+                self.flags = modified(outer, add, remove);
+                self.emit(b, back)?;
+                self.flags = outer;
+            }
             Node::Seq(v) => {
                 if back {
                     for x in v.iter().rev() {
@@ -960,16 +1059,22 @@ impl C<'_> {
                 self.emit(b, back)?;
                 self.prog.push(I::Save(i * 2 + !back as u32));
             }
-            &Node::BackRef(i) => self.prog.push(I::BackRef(i, back)),
+            &Node::BackRef(i) => self.prog.push(I::BackRef(i, back, self.flags.icase)),
             Node::NamedRef(name) => {
-                let Some(g) = self.names.iter().find(|x| &x.0 == name) else {
+                let Some(groups) = self.names.get(name.as_slice()) else {
                     return e("Invalid named capture referenced");
                 };
-                self.prog.push(I::BackRef(g.1, back));
+                // Como mucho participa uno de los del mismo nombre; los demas no consumen nada.
+                for &g in groups {
+                    self.prog.push(I::BackRef(g, back, self.flags.icase));
+                }
+                if self.prog.len() > MAX_PATTERN {
+                    return e("Regular expression too large");
+                }
             }
-            Node::Start => self.prog.push(I::Start),
-            Node::End => self.prog.push(I::End),
-            &Node::WordB(neg) => self.prog.push(I::WordB(neg)),
+            Node::Start => self.prog.push(I::Start(self.flags.multiline)),
+            Node::End => self.prog.push(I::End(self.flags.multiline)),
+            &Node::WordB(neg) => self.prog.push(I::WordB(neg, self.flags.icase)),
             Node::Look(ahead, neg, b) => {
                 let at = self.here();
                 self.prog.push(I::Look(*neg, 0));
@@ -1090,12 +1195,22 @@ pub fn compile(pattern: &[u16], flags: &[u16]) -> Result<Regex, String> {
         }
         i += 1;
     }
-    let mut p = P { s: pattern, i: 0, u: fl.unicode, v, named, ngroups, caps: 0, names: Vec::new(), sets: Vec::new(), depth: 0 };
+    let (names, seen, sets) = (Vec::new(), HashSet::new(), Vec::new());
+    let mut p = P { s: pattern, i: 0, u: fl.unicode, v, icase: fl.icase, named, ngroups, caps: 0, names, seen, sets, depth: 0 };
     let root = p.disjunction()?;
     if p.i < pattern.len() {
         return e("Unmatched ')'");
     }
-    let bits: Vec<Bits> = p.sets.iter().map(|s| Bits::of(|c| in_set(s, c, fl))).collect();
+    let mut groups: HashMap<&[u16], Vec<u32>> = HashMap::new();
+    for (name, g) in &p.names {
+        groups.entry(name.as_slice()).or_default().push(*g);
+    }
+    let mut c = C { prog: vec![I::Save(0)], nregs: 0, flags: fl, names: groups, folds: vec![false; p.sets.len()] };
+    c.emit(&root, false)?;
+    c.prog.push(I::Save(1));
+    c.prog.push(I::Match);
+    let (prog, nregs, folds) = (c.prog, c.nregs, c.folds);
+    let bits: Vec<Bits> = p.sets.iter().zip(&folds).map(|(s, &icase)| Bits::of(|c| in_set(s, c, Flags { icase, ..fl }))).collect();
     let mut first = Bits::default();
     let first = if starts(&root, fl, &bits, &mut first) { None } else { Some(first) };
     let anchored = !fl.multiline
@@ -1104,12 +1219,7 @@ pub fn compile(pattern: &[u16], flags: &[u16]) -> Result<Regex, String> {
             Node::Seq(v) => matches!(v.first(), Some(Node::Start)),
             _ => false,
         };
-    let mut c = C { prog: vec![I::Save(0)], nregs: 0, flags: fl, names: &p.names };
-    c.emit(&root, false)?;
-    c.prog.push(I::Save(1));
-    c.prog.push(I::Match);
-    let (prog, nregs) = (c.prog, c.nregs);
-    Ok(Regex { prog, sets: p.sets, ncaps: p.caps + 1, names: p.names, flags: fl, nregs, first, anchored, bits })
+    Ok(Regex { prog, sets: p.sets, ncaps: p.caps + 1, names: p.names, flags: fl, nregs, first, anchored, bits, folds })
 }
 
 enum Bt {
@@ -1166,10 +1276,12 @@ impl M<'_> {
         if c < 256 {
             return self.re.bits[set as usize].has(c as u8);
         }
-        in_set(&self.re.sets[set as usize], c, self.re.flags)
+        let icase = self.re.folds[set as usize];
+        in_set(&self.re.sets[set as usize], c, Flags { icase, ..self.re.flags })
     }
-    fn word_at(&self, pos: usize) -> bool {
-        self.s.at(pos).is_some_and(|c| is_word(c as u32))
+    /// Con `i` en modo Unicode, la `s` larga y el signo kelvin cuentan como letras.
+    fn word_at(&self, pos: usize, icase: bool) -> bool {
+        self.s.at(pos).is_some_and(|c| is_word(c as u32) || icase && self.re.flags.unicode && matches!(c, 0x17F | 0x212A))
     }
 
     /// Ejecuta desde `pc`; al terminar deja la pila en su nivel inicial.
@@ -1196,8 +1308,8 @@ impl M<'_> {
                     }
                     _ => false,
                 },
-                I::Any(back) => match self.read(pos, back) {
-                    Some((x, p)) if fl.dot_all || !is_nl(x) => {
+                I::Any(back, dot_all) => match self.read(pos, back) {
+                    Some((x, p)) if dot_all || !is_nl(x) => {
                         pos = p;
                         true
                     }
@@ -1210,11 +1322,11 @@ impl M<'_> {
                     }
                     _ => false,
                 },
-                I::Start => pos == 0 || (fl.multiline && self.s.at(pos - 1).is_some_and(|c| is_nl(c as u32))),
-                I::End => pos == self.s.len() || (fl.multiline && self.s.at(pos).is_some_and(|c| is_nl(c as u32))),
-                I::WordB(neg) => {
-                    let a = pos > 0 && self.word_at(pos - 1);
-                    (a != self.word_at(pos)) != neg
+                I::Start(m) => pos == 0 || (m && self.s.at(pos - 1).is_some_and(|c| is_nl(c as u32))),
+                I::End(m) => pos == self.s.len() || (m && self.s.at(pos).is_some_and(|c| is_nl(c as u32))),
+                I::WordB(neg, icase) => {
+                    let a = pos > 0 && self.word_at(pos - 1, icase);
+                    (a != self.word_at(pos, icase)) != neg
                 }
                 I::Save(slot) => {
                     self.stack.push(Bt::Cap(slot, self.caps[slot as usize]));
@@ -1230,7 +1342,7 @@ impl M<'_> {
                     pc = a;
                     continue;
                 }
-                I::BackRef(i, back) => {
+                I::BackRef(i, back, icase) => {
                     let (a, b) = (self.caps[i as usize * 2], self.caps[i as usize * 2 + 1]);
                     if a == NONE || b == NONE {
                         true
@@ -1241,7 +1353,7 @@ impl M<'_> {
                             Some(st)
                                 if (0..n).all(|k| {
                                     let (x, y) = (self.s.at(a + k).unwrap_or(0) as u32, self.s.at(st + k).unwrap_or(0) as u32);
-                                    x == y || (fl.icase && canon(x, fl.unicode) == canon(y, fl.unicode))
+                                    x == y || (icase && canon(x, fl.unicode) == canon(y, fl.unicode))
                                 }) =>
                             {
                                 self.steps += n as u64;
@@ -1293,7 +1405,7 @@ impl M<'_> {
                             let hit = match atom {
                                 I::Char(x, _) => c == x,
                                 I::CharFold(x, _) => canon(c, fl.unicode) == x,
-                                I::Any(_) => fl.dot_all || !is_nl(c),
+                                I::Any(_, dot_all) => dot_all || !is_nl(c),
                                 I::Class(set, neg, _) => self.in_class(set, c) != neg,
                                 _ => false,
                             };

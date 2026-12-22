@@ -23,6 +23,8 @@ StyleEngine:: fn node_inserted(&mut self, doc: &Document, node: NodeId)
 StyleEngine:: fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>)
 StyleEngine:: fn pseudo_style(&self, node: NodeId, pseudo: PseudoElement) -> Option<Rc<ComputedStyle>>
 StyleEngine:: fn referenced_images(&self) -> Vec<UrlRef>
+StyleEngine:: fn register_property(&mut self, registration: Registration) -> bool
+StyleEngine:: fn registry(&self) -> Rc<Registry>
 StyleEngine:: fn remove_sheet(&mut self, id: SheetId) -> Option<Rc<StyleSheet>>
 StyleEngine:: fn restyle(&mut self, doc: &Document, state: &dyn ElementState) -> RestyleStats
 StyleEngine:: fn restyle_generation(&self) -> u64
@@ -30,6 +32,7 @@ StyleEngine:: fn restyled_after(&self, since: u64) -> Option<Vec<NodeId>>
 StyleEngine:: fn restyled_since(&self, since: u64) -> Option<&[NodeId]>
 StyleEngine:: fn set_adopted_sheets(&mut self, sheets: Vec<Rc<StyleSheet>>)
 StyleEngine:: fn set_animated(&mut self, node: NodeId, values: Option<Rc<[PropertyValue]>>) -> bool
+StyleEngine:: fn set_animated_custom(&mut self, node: NodeId, values: Option<Rc<[AnimatedCustom]>>) -> bool
 StyleEngine:: fn set_container_size(&mut self, node: NodeId, size: Option<(f32, f32)>)
 StyleEngine:: fn set_device(&mut self, device: Device)
 StyleEngine:: fn set_extra_hint(&mut self, node: NodeId, prop: &'static str, value: Option<String>)
@@ -57,6 +60,7 @@ StyleSheet:: fn parse(text: &str, options: ParseOptions) -> Self
 StyleSheet:: fn parse_rule(&self, text: &str, context: Option<Option<&SelectorList>>, depth: usize) -> Result<CssRule, CssError>
 StyleSheet:: fn pending_imports(&self) -> Vec<(usize, &ImportRule)>
 StyleSheet:: fn resolve_import(&mut self, index: usize, sheet: Rc<StyleSheet>) -> bool
+cascade: type AnimatedCustom = (Rc<str>, Option<Rc<str>>)
 engine: RestyleStats.elements: usize
 engine: RestyleStats.rules_matched: usize
 engine: RestyleStats.selectors_tested: usize
@@ -86,7 +90,6 @@ impl Keyframe
 impl StyleEngine
 impl StyleRule
 impl StyleSheet
-mod svg
 stylesheet: CssError::Hierarchy
 stylesheet: CssError::IndexSize
 stylesheet: CssError::State
@@ -101,6 +104,7 @@ stylesheet: CssRule::Media { media: MediaList, rules: Vec<CssRule> }
 stylesheet: CssRule::Namespace { prefix: Box<str>, url: Box<str> }
 stylesheet: CssRule::NestedDeclarations(Rc<DeclarationBlock>)
 stylesheet: CssRule::Page { selector: Box<str>, block: Rc<DeclarationBlock> }
+stylesheet: CssRule::Property(Rc<PropertyRule>)
 stylesheet: CssRule::Style(StyleRule)
 stylesheet: CssRule::Supports { condition: Box<str>, enabled: bool, rules: Vec<CssRule> }
 stylesheet: CssRule::Unknown { name: Box<str>, prelude: Box<str>, block: Option<Box<str>> },
@@ -124,6 +128,8 @@ stylesheet: Keyframe.block: Rc<DeclarationBlock>
 stylesheet: Keyframe.offsets: Vec<f32>
 stylesheet: KeyframesRule.frames: Vec<Keyframe>
 stylesheet: KeyframesRule.name: Rc<str>
+stylesheet: PropertyRule.registration: Rc<Registration>
+stylesheet: PropertyRule.syntax: Box<str>
 stylesheet: StyleRule.block: Rc<DeclarationBlock>
 stylesheet: StyleRule.rules: Vec<CssRule>
 stylesheet: StyleRule.selectors: SelectorList
@@ -140,6 +146,7 @@ stylesheet: struct FontFaceRule
 stylesheet: struct ImportRule
 stylesheet: struct Keyframe
 stylesheet: struct KeyframesRule
+stylesheet: struct PropertyRule
 stylesheet: struct StyleRule
 stylesheet: struct StyleSheet
 stylesheet: type LayerName = Vec<Box<str>>
@@ -149,12 +156,8 @@ stylist: Origin::UserAgent
 stylist: enum Origin
 supports: fn supports_condition(text: &str) -> bool
 supports: fn supports_declaration(name: &str, value: &str) -> bool
-svg: const PREFIX: &str
-svg: const PROPS: &[&str]
-svg: fn preprocess(css: &str) -> Cow<'_, str>
-svg: fn public_name(name: &str) -> &str
-svg: fn storage_name(name: &str) -> Cow<'_, str>
 use calc::{CalcNode, LengthPercentage, MathFn}
+use cascade::AnimatedCustom
 use color::{AbsColor, Color, ColorMix, ColorSpace, HueMethod}
 use context::{FontMetrics, FontMetricsProvider}
 use custom::CustomMap
@@ -165,10 +168,11 @@ use hints::{FrameTrack, frameset_template, frameset_tracks}
 use matching::{ElementState, MatchContext, NoState, StateFlags, VisitedMode, closest, matches, query_selector, query_selector_all}
 use media::{Cmp, Condition, ContainerCondition, FeatureValue, MediaFeature, MediaList, MediaQuery}
 use properties::*
+use registered::{RegisterError, Registration, Registry, Syntax}
 use rsm_css_syntax::limits
 use rsm_css_values::values
 use selector::{ AttrOp, AttrSelector, Combinator, Compound, Nth, NthKind, PseudoClass, PseudoElement, RelativeSelector, Selector, SelectorList, Simple, parse_selector_list }
 use shorthand::ShorthandId
-use stylesheet::{ CssError, CssRule, FontDisplay, FontFaceRule, FontSource, ImportRule, Keyframe, KeyframesRule, LayerName, StyleRule, StyleSheet, parse_keyframe_selector }
+use stylesheet::{ CssError, CssRule, FontDisplay, FontFaceRule, FontSource, ImportRule, Keyframe, KeyframesRule, LayerName, PropertyRule, StyleRule, StyleSheet, parse_keyframe_selector }
 use stylist::Origin
 use supports::{supports_condition, supports_declaration}

@@ -40,6 +40,7 @@ names! {
     // Pseudovariables: nombres imposibles como identificador.
     K_NEWTARGET = "%newtarget", K_HOME = "%home", K_FUNC = "%func",
     K_STARDEFAULT = "*default*", K_EVALVARS = "%evalvars", K_WITHOBJ = "%with", K_IMPORTMETA = "%meta",
+    K_USING = "using",
 }
 #[doc(hidden)] // interno de rsm-js
 pub const RESERVED: Name = K_YIELD;

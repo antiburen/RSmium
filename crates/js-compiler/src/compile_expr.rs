@@ -1385,7 +1385,7 @@ impl Compiler<'_> {
                 self.bind(t, v, decl)?;
             }
             &Node::Ident(name) => match decl {
-                Some(VarKind::Let | VarKind::Const) => self.init_var(name, value)?,
+                Some(VarKind::Let | VarKind::Const | VarKind::Using | VarKind::AwaitUsing) => self.init_var(name, value)?,
                 _ => {
                     let res = self.resolve(name)?;
                     self.set_ref(&res, name, value)?;

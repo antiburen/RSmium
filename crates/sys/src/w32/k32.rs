@@ -40,6 +40,8 @@ pub const WAIT_OBJECT_0: u32 = 0;
 pub const WAIT_TIMEOUT: u32 = 258;
 pub const WAIT_FAILED: u32 = 0xFFFF_FFFF;
 pub const INFINITE: u32 = 0xFFFF_FFFF;
+pub const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: u32 = 0x0000_0002;
+pub const TIMER_MODIFY_STATE: u32 = 0x0002;
 
 pub const DUPLICATE_CLOSE_SOURCE: u32 = 1;
 pub const DUPLICATE_SAME_ACCESS: u32 = 2;
@@ -47,6 +49,13 @@ pub const HANDLE_FLAG_INHERIT: u32 = 1;
 
 pub const PAGE_READONLY: u32 = 0x02;
 pub const PAGE_READWRITE: u32 = 0x04;
+pub const PAGE_WRITECOPY: u32 = 0x08;
+pub const PAGE_EXECUTE_READ: u32 = 0x20;
+pub const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+pub const PAGE_EXECUTE_WRITECOPY: u32 = 0x80;
+pub const PAGE_GUARD: u32 = 0x100;
+pub const MEM_COMMIT: u32 = 0x1000;
+pub const ERROR_MOD_NOT_FOUND: u32 = 126;
 pub const SEC_COMMIT: u32 = 0x0800_0000;
 pub const FILE_MAP_WRITE: u32 = 0x0002;
 pub const FILE_MAP_READ: u32 = 0x0004;
@@ -137,6 +146,11 @@ pub const ProcessPowerThrottling: i32 = 4;
 pub const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
 pub const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 1;
 
+// THREAD_INFORMATION_CLASS (SetThreadInformation)
+pub const ThreadPowerThrottling: i32 = 3;
+pub const THREAD_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
+pub const THREAD_POWER_THROTTLING_EXECUTION_SPEED: u32 = 1;
+
 // PROCESS_MITIGATION_POLICY
 pub const ProcessDEPPolicy: i32 = 0;
 pub const ProcessASLRPolicy: i32 = 1;
@@ -177,6 +191,15 @@ pub struct SECURITY_ATTRIBUTES {
 }
 
 #[repr(C)]
+#[derive(Default)]
+pub struct MODULEINFO {
+    pub lpBaseOfDll: *mut c_void,
+    pub SizeOfImage: u32,
+    pub EntryPoint: *mut c_void,
+}
+
+#[repr(C)]
+#[derive(Default)]
 pub struct MEMORY_BASIC_INFORMATION {
     pub BaseAddress: *mut c_void,
     pub AllocationBase: *mut c_void,
@@ -301,6 +324,13 @@ pub struct MEMORYSTATUSEX {
 }
 
 #[repr(C)]
+pub struct THREAD_POWER_THROTTLING_STATE {
+    pub Version: u32,
+    pub ControlMask: u32,
+    pub StateMask: u32,
+}
+
+#[repr(C)]
 pub struct PROCESS_POWER_THROTTLING_STATE {
     pub Version: u32,
     pub ControlMask: u32,
@@ -381,6 +411,10 @@ unsafe extern "system" {
     pub fn GetProcAddress(module: HMODULE, name: *const u8) -> *mut c_void;
     pub fn CloseHandle(h: HANDLE) -> BOOL;
     pub fn FreeLibrary(module: HMODULE) -> BOOL;
+    pub safe fn SetLastError(code: u32);
+    pub fn OutputDebugStringW(text: *const u16);
+    pub fn K32GetModuleInformation(process: HANDLE, module: HMODULE, info: *mut MODULEINFO, len: u32) -> BOOL;
+    pub fn VirtualProtect(addr: *const c_void, size: usize, protect: u32, old: *mut u32) -> BOOL;
     pub safe fn SetErrorMode(mode: u32) -> u32;
     pub safe fn GetErrorMode() -> u32;
     pub fn GetProcessTimes(p: HANDLE, creation: *mut FILETIME, exit: *mut FILETIME, kernel: *mut FILETIME, user: *mut FILETIME) -> BOOL;
@@ -404,6 +438,9 @@ unsafe extern "system" {
     pub fn WriteFile(h: HANDLE, buf: *const u8, len: u32, written: *mut u32, ov: *mut OVERLAPPED) -> BOOL;
     pub fn GetOverlappedResult(h: HANDLE, ov: *mut OVERLAPPED, n: *mut u32, wait: BOOL) -> BOOL;
     pub fn CancelIoEx(h: HANDLE, ov: *mut OVERLAPPED) -> BOOL;
+    pub fn CreateWaitableTimerExW(sa: *const SECURITY_ATTRIBUTES, name: *const u16, flags: u32, access: u32) -> HANDLE;
+    pub fn SetWaitableTimer(timer: HANDLE, due: *const i64, period_ms: i32, routine: *const c_void, arg: *const c_void, resume: BOOL) -> BOOL;
+    pub fn CancelWaitableTimer(timer: HANDLE) -> BOOL;
     pub fn CreateEventW(sa: *const SECURITY_ATTRIBUTES, manual: BOOL, initial: BOOL, name: *const u16) -> HANDLE;
     pub fn SetEvent(h: HANDLE) -> BOOL;
     pub fn ResetEvent(h: HANDLE) -> BOOL;
@@ -444,6 +481,7 @@ unsafe extern "system" {
     pub fn SetPriorityClass(h: HANDLE, class: u32) -> BOOL;
     pub fn GetCurrentThread() -> HANDLE;
     pub fn SetThreadPriority(h: HANDLE, priority: i32) -> BOOL;
+    pub fn SetThreadInformation(h: HANDLE, class: i32, info: *const c_void, size: u32) -> BOOL;
     pub fn GetPriorityClass(h: HANDLE) -> u32;
     pub fn SetProcessInformation(h: HANDLE, class: i32, info: *const c_void, size: u32) -> BOOL;
     pub fn GetProcessMitigationPolicy(h: HANDLE, policy: i32, buf: *mut c_void, len: usize) -> BOOL;
@@ -466,6 +504,11 @@ unsafe extern "system" {
     pub fn SystemTimeToFileTime(st: *const SYSTEMTIME, ft: *mut FILETIME) -> BOOL;
     pub fn FileTimeToSystemTime(ft: *const FILETIME, st: *mut SYSTEMTIME) -> BOOL;
     pub fn GetUserPreferredUILanguages(flags: u32, count: *mut u32, buf: *mut u16, len: *mut u32) -> BOOL;
+}
+
+#[link(name = "avrt", kind = "raw-dylib")]
+unsafe extern "system" {
+    pub fn AvSetMmThreadCharacteristicsW(task: *const u16, index: *mut u32) -> HANDLE;
 }
 
 #[link(name = "advapi32", kind = "raw-dylib")]

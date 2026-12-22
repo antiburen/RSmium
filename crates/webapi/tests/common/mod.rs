@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[derive(Default)]
 pub struct Shared {
     pub now: Cell<f64>,
+    /// Cuanto avanza el reloj en cada lectura (0: solo lo mueve el test).
+    pub step: Cell<f64>,
     pub console: RefCell<Vec<(ConsoleLevel, String)>>,
     pub navigations: RefCell<Vec<NavigationRequest>>,
     pub history: RefCell<Vec<(String, bool)>>,
@@ -35,6 +37,8 @@ pub struct Shared {
     /// Web Audio: con `audio_sink`, salida nula que solo cuenta; lo que se pidio (`open:48000:2`,
     /// `pause:1:true`, `close:1`) y las muestras recibidas.
     pub audio_sink: Cell<bool>,
+    /// Web Audio calculado en el hilo de audio (con su propio reloj, no el de la prueba).
+    pub audio_threaded: Cell<bool>,
     pub audio: RefCell<Vec<String>>,
     pub audio_samples: Cell<usize>,
     pub audio_peak: Cell<f32>,
@@ -57,6 +61,9 @@ pub struct Shared {
     pub cache: RefCell<Vec<(u32, Vec<u8>)>>,
     /// Ordenes de `BroadcastChannel` y Web Locks: (contexto, orden).
     pub coord: RefCell<Vec<(u32, CoordOp)>>,
+    /// Claves de acceso: si se ofrecen, y lo que pidieron las paginas.
+    pub passkeys: std::cell::Cell<bool>,
+    pub credentials: RefCell<Vec<rsm_webapi::credentials::CredentialsOp>>,
     /// Error de todos los elementos multimedia (`MediaError`): codigo y mensaje.
     pub media_error: RefCell<Option<(u8, String)>>,
     /// `canPlayType` contesta "probably" a todo (para crear `SourceBuffer`).
@@ -72,6 +79,31 @@ pub struct Shared {
     pub permission_answer: Cell<Option<bool>>,
     /// Lo que el usuario ya habia decidido (`permission_state`).
     pub permission_saved: Cell<Option<bool>>,
+    /// Portapapeles de mentira: lo que hay en el y lo que se pidio escribir (peticion, contenido).
+    pub clipboard: RefCell<ClipboardData>,
+    pub clipboard_writes: RefCell<Vec<(u32, ClipboardData)>>,
+    /// Peticiones de `navigator.clipboard` por contestar (ver [`answer_clipboard`]).
+    pub clipboard_replies: RefCell<Vec<(u32, ClipboardOutcome)>>,
+    /// Lo que contesta el "navegador" en vez de hacer lo pedido.
+    pub clipboard_refusal: RefCell<Option<ClipboardOutcome>>,
+    /// La politica de permisos no concede el portapapeles.
+    pub clipboard_forbidden: Cell<bool>,
+    /// El documento no tiene el foco.
+    pub unfocused: Cell<bool>,
+}
+
+/// Contesta las peticiones del portapapeles hasta que no quede ninguna.
+pub fn answer_clipboard(w: &mut Window, sh: &Shared) {
+    for _ in 0..100 {
+        w.run_tasks(100);
+        let replies = std::mem::take(&mut *sh.clipboard_replies.borrow_mut());
+        if replies.is_empty() {
+            return;
+        }
+        for (id, outcome) in replies {
+            w.clipboard_reply(id, outcome);
+        }
+    }
 }
 
 pub struct TestHost(pub Rc<Shared>);
@@ -150,7 +182,12 @@ impl Host for TestHost {
         Some(Box::new(RemoteGl::new(Box::new(move |m| (!s.gl_dead.get()).then(|| server.handle(m))))))
     }
     fn now(&mut self) -> f64 {
-        self.0.now.get()
+        let t = self.0.now.get();
+        self.0.now.set(t + self.0.step.get());
+        t
+    }
+    fn audio_thread(&mut self) -> Option<fn()> {
+        self.0.audio_threaded.get().then_some(|| {})
     }
     fn audio_open(&mut self, sample_rate: f32, channels: u32) -> Option<u32> {
         self.0.audio.borrow_mut().push(format!("open:{sample_rate}:{channels}"));
@@ -240,6 +277,22 @@ impl Host for TestHost {
     fn navigate(&mut self, request: NavigationRequest) {
         self.0.navigations.borrow_mut().push(request);
     }
+    /// Las ventanas abiertas se apuntan como las navegaciones.
+    fn window_op(&mut self, op: WindowOp) {
+        if let WindowOp::Open { url, name, user_gesture, .. } = op {
+            self.0.navigations.borrow_mut().push(NavigationRequest {
+                url,
+                method: "GET".into(),
+                body: None,
+                content_type: None,
+                target: name,
+                user_gesture,
+                replace: false,
+                form: false,
+                source: None,
+            });
+        }
+    }
     fn history_update(&mut self, url: &str, replace: bool) {
         self.0.history.borrow_mut().push((url.to_string(), replace));
     }
@@ -285,6 +338,35 @@ impl Host for TestHost {
         c.retain(|x| x.split('=').next().unwrap_or("").trim() != name);
         c.push(cookie.to_string());
     }
+    fn has_focus(&mut self) -> bool {
+        !self.0.unfocused.get()
+    }
+    fn clipboard_allowed(&mut self, _write: bool) -> bool {
+        !self.0.clipboard_forbidden.get()
+    }
+    fn clipboard_write(&mut self, request: u32, data: ClipboardData) -> bool {
+        if data.png.as_ref().is_some_and(|p| !p.starts_with(b"\x89PNG")) {
+            return false;
+        }
+        self.0.clipboard_writes.borrow_mut().push((request, data.clone()));
+        let refusal = self.0.clipboard_refusal.borrow().clone();
+        if refusal.is_none() {
+            *self.0.clipboard.borrow_mut() = data;
+        }
+        if request != 0 {
+            self.0.clipboard_replies.borrow_mut().push((request, refusal.unwrap_or_else(|| ClipboardOutcome::Ok(ClipboardData::default()))));
+        }
+        true
+    }
+    fn clipboard_read(&mut self, request: u32, image: bool) -> bool {
+        let mut data = self.0.clipboard.borrow().clone();
+        if !image {
+            data.png = None;
+        }
+        let refusal = self.0.clipboard_refusal.borrow().clone();
+        self.0.clipboard_replies.borrow_mut().push((request, refusal.unwrap_or(ClipboardOutcome::Ok(data))));
+        true
+    }
     fn focus_changed(&mut self, _doc: &Document, node: Option<NodeId>) {
         *self.0.focus.borrow_mut() = node;
     }
@@ -318,6 +400,12 @@ impl Host for TestHost {
     }
     fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
         self.0.cache.borrow_mut().push((ctx, data));
+    }
+    fn passkeys(&mut self) -> bool {
+        self.0.passkeys.get()
+    }
+    fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
+        self.0.credentials.borrow_mut().push(op);
     }
     fn coord_send(&mut self, ctx: u32, op: CoordOp) {
         self.0.coord.borrow_mut().push((ctx, op));
@@ -378,6 +466,10 @@ pub fn window_with(html: &str, opts: WindowOptions) -> (Window, Rc<Shared>) {
 
 /// Como [`window_with`], con el estado del `Host` ya preparado.
 pub fn window_with_shared(html: &str, mut opts: WindowOptions, shared: Rc<Shared>) -> (Window, Rc<Shared>) {
+    // Un marco de las pruebas es de otro origen sin `allow`: la politica no le da el portapapeles.
+    if opts.frame_depth > 0 {
+        shared.clipboard_forbidden.set(true);
+    }
     // Como en el renderer: el presupuesto de cada tarea cuenta CPU del hilo (regla 9), no lo que
     // la prueba pasa sin turno con el equipo cargado.
     opts.budget_clock.get_or_insert(|| rsm_sys::process::current_thread_cpu_time().ok());

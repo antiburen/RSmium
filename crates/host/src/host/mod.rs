@@ -7,6 +7,7 @@
 //! malformado o imposible expulsa al renderer.
 
 mod autofill;
+mod clipboard;
 mod coord;
 pub(crate) mod delivery;
 mod dialogs;
@@ -21,6 +22,7 @@ pub use delivery::TestDelivery;
 pub mod fonts;
 mod idb;
 pub mod isolation;
+pub mod passkeys;
 mod storage_out;
 use crate::keepalive;
 use crate::network::sockets;
@@ -32,8 +34,8 @@ use crate::storage::LocalStorage;
 pub(crate) use broker::DocContext;
 use rsm_net::Client;
 use rsm_protocol::{
-    ContextMenuInfo, Cursor, DialogKind, Disposition, DocumentId, EditCommand, InputEvent, LoadState, NetErrorCode, PROTOCOL_VERSION, PageId, PermissionKind,
-    Rect, RequestId, StopFindAction, SurfaceLayout, ToBrowser, ToRenderer, limits,
+    ContextMenuInfo, Cursor, DialogKind, Disposition, DocumentId, InputEvent, LoadState, NetErrorCode, PROTOCOL_VERSION, PageId, PermissionKind, Rect,
+    RequestId, StopFindAction, SurfaceLayout, ToBrowser, ToRenderer, limits,
 };
 use rsm_sys::ipc::{AsyncChannel, IpcError, Limits, SharedAccess, SharedMemory};
 use rsm_sys::sandbox::{self, SandboxConfig, SandboxedProcess};
@@ -77,6 +79,13 @@ pub struct HostConfig {
     pub media: media::MediaConfig,
     /// Admite el gestor de contrasenas en `http://` de loopback (solo pruebas).
     pub autofill_loopback_http: bool,
+    /// Sin bloqueador de ventanas emergentes: abrir no pide una pulsacion. Para las pruebas
+    /// que no pueden pulsar (como `--disable-popup-blocking` en Chrome).
+    pub popups_without_gesture: bool,
+    /// Cuanto vale como gesto lo que el usuario hizo en la pagina (abrir ventanas, navegar,
+    /// pantalla completa...). La aplicacion lo alarga en modo de prueba: cuenta desde que el
+    /// navegador entrega la entrada, y en un equipo cargado el renderer puede tardar mas.
+    pub user_activation: Duration,
     /// Proceso de GPU (apagado por defecto aqui; la aplicacion lo enciende segun el ajuste).
     pub gpu: gpu::GpuConfig,
     /// Pruebas (caracteristica `pruebas`): cuantos lanzamientos de renderer fallan a proposito,
@@ -89,6 +98,9 @@ pub struct HostConfig {
     /// hasta entonces lo que hace el usuario es para el anterior. Como Chrome
     /// (`kNewContentRenderingDelay`): pasado, se quita de la vista y la entrada va al nuevo.
     pub first_paint_hold: Duration,
+    /// Quien crea y usa las claves de acceso. Sin el, las paginas no ven
+    /// `navigator.credentials`; la aplicacion pone el del sistema.
+    pub passkeys: Option<Arc<dyn rsm_sys::webauthn::Authenticator>>,
 }
 
 /// Intentos de lanzar un renderer (esperas de 100, 200 y 400 ms entre ellos).
@@ -111,10 +123,13 @@ impl Default for HostConfig {
             log_console: false,
             media: media::MediaConfig::default(),
             autofill_loopback_http: false,
+            popups_without_gesture: false,
+            user_activation: USER_ACTIVATION,
             gpu: gpu::GpuConfig::default(),
             launch_failures: 0,
             net_log: None,
             first_paint_hold: Duration::from_secs(4),
+            passkeys: None,
         }
     }
 }
@@ -269,6 +284,25 @@ pub enum PageEvent {
         page: PageId,
         nav: Box<PageNavigation>,
     },
+    /// La ventana `window` que abrio un documento de la pestana de `page`: se navega su pestana
+    /// (ver [`Processes::window_tab`]) o se crea. `nav` falta en `about:blank`; `features`, si
+    /// pide una ventana emergente.
+    Window {
+        page: PageId,
+        window: u32,
+        nav: Option<Box<PageNavigation>>,
+        features: Option<rsm_protocol::PopupFeatures>,
+    },
+    /// Un script cierra la ventana `window`.
+    CloseWindow {
+        page: PageId,
+        window: u32,
+    },
+    /// Un script pide ver la ventana `window`.
+    FocusWindow {
+        page: PageId,
+        window: u32,
+    },
     PopupBlocked {
         page: PageId,
         url: Url,
@@ -306,6 +340,12 @@ pub enum PageEvent {
         kind: PermissionKind,
         origin: Origin,
     },
+    /// La pestana `page` pide crear o usar una clave de acceso: si tiene el foco se responde
+    /// con [`Processes::passkey_reply`] y la ventana que va debajo del dialogo del sistema.
+    PasskeyRequest {
+        page: PageId,
+        token: u64,
+    },
     /// El documento de `origin` en el marco `frame` pide acceso a sus cookies de terceros
     /// (`requestStorageAccess`) y hay que preguntar al usuario: se responde con
     /// [`Processes::storage_access_reply`].
@@ -315,9 +355,13 @@ pub enum PageEvent {
         request: RequestId,
         origin: Origin,
     },
+    /// El documento de la pestana `page` (o uno de sus marcos) escribe en el portapapeles:
+    /// Copiar, Cortar o un script. Con `reply` se contesta con
+    /// [`Processes::clipboard_write_reply`].
     Clipboard {
         page: PageId,
-        text: String,
+        data: rsm_sys::window::clipboard::Contents,
+        reply: Option<(PageId, DocumentId, u32)>,
     },
     SameDocument {
         page: PageId,
@@ -444,6 +488,16 @@ pub(crate) enum HostMsg {
         gid: u32,
         data: Vec<u8>,
     },
+    /// El proveedor de claves de acceso termino (ver [`passkeys`]).
+    Passkey {
+        token: u64,
+        result: Result<passkeys::Outcome, rsm_sys::webauthn::Failure>,
+    },
+    /// La respuesta a las consultas de disponibilidad.
+    PasskeyAvailable {
+        private: bool,
+        available: bool,
+    },
 }
 
 #[derive(Default)]
@@ -533,10 +587,13 @@ pub(crate) struct PageState {
     pub(crate) popup_input: Option<Instant>,
     /// Pulsacion (su `last_input`) que ya uso la pantalla completa (ver `frames/fullscreen.rs`).
     pub(crate) fullscreen_input: Option<Instant>,
+    /// Pulsacion que ya sirvio para registrar una clave de acceso desde un marco.
+    pub(crate) passkey_input: Option<Instant>,
     /// Documento que recibio entrada del usuario, y el que tiene oyentes de `beforeunload`.
     pub(crate) activated: Option<DocumentId>,
     pub(crate) before_unload: Option<DocumentId>,
-    pub(crate) pending_edit: Option<(u32, Instant)>,
+    pub(crate) pending_edits: VecDeque<(u32, Instant)>,
+    pub(crate) clip: clipboard::PageClipboard,
     /// Dialogo por cuya respuesta espera su script (ver `dialogs`).
     pub(crate) dialog: Option<u32>,
     /// Documento que obtuvo acceso a sus cookies sin particionar (Storage Access API).
@@ -545,6 +602,10 @@ pub(crate) struct PageState {
     pub(crate) saa_prompt: Option<(RequestId, DocumentId)>,
     /// Lo decidido sobre las notificaciones del origen del documento que esta por cargarse.
     notification_permission: Option<bool>,
+    /// Y sobre leer el portapapeles.
+    clipboard_permission: Option<bool>,
+    /// Como se llega al proximo documento (ver `ScriptContext::navigation_kind`).
+    navigation_kind: u32,
     console: VecDeque<String>,
     /// Lugar de la pagina en el arbol de marcos de su pestana.
     pub(crate) tree: frames::Node,
@@ -599,6 +660,8 @@ pub struct Processes {
     next_host: u32,
     next_page: PageId,
     pub(crate) next_doc: DocumentId,
+    /// `window.open`, `opener` y lo que cada ventana puede hacer con las demas.
+    pub(crate) windows: crate::windows::Windows,
     next_surface: u32,
     next_edit: u32,
     last_memory_check: Instant,
@@ -629,6 +692,8 @@ pub struct Processes {
     /// IndexedDB de los dos perfiles.
     pub idb: crate::idb::IdbHub,
     pub coord: crate::coord::CoordHub,
+    /// La peticion de `navigator.credentials` en curso (ver [`passkeys`]).
+    passkeys: passkeys::Passkeys,
     /// Cache Storage de los dos perfiles.
     pub cache: crate::cache::CacheHub,
     /// WebSocket de las paginas (ver [`sockets`]).
@@ -670,6 +735,7 @@ pub(crate) fn image_bytes_mut(img: &mut Arc<rsm_gfx::Image>) -> &mut [u8] {
 impl Processes {
     pub fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes {
         let font_server = fonts::FontServer::new(fonts.source.clone(), fonts.files);
+        let script_policy = scripts::ScriptPolicy::offering_passkeys(cfg.passkeys.is_some());
         let inbox = Inbox::new(waker.clone());
         let mut cache = crate::cache::CacheHub::new();
         let woken = inbox.clone();
@@ -694,11 +760,12 @@ impl Processes {
             next_host: 1,
             next_page: 1,
             next_doc: 1,
+            windows: Default::default(),
             next_surface: 1,
             next_edit: 1,
             last_memory_check: Instant::now(),
             scheme: rsm_protocol::ColorScheme::Light,
-            scripts: scripts::ScriptPolicy::default(),
+            scripts: script_policy,
             violations: Vec::new(),
             vsync: vsync::Vsync::new(),
             frames: HashMap::new(),
@@ -714,6 +781,7 @@ impl Processes {
             idb: crate::idb::IdbHub::with_usage(cache.usage(false), cache.usage(true)),
             cache,
             coord: crate::coord::CoordHub::new(),
+            passkeys: passkeys::Passkeys::default(),
             sockets: sockets::Sockets::default(),
             accounts: Default::default(),
             gl: webgl::GlRoutes::default(),
@@ -873,14 +941,18 @@ impl Processes {
                 fetch_threads: Default::default(),
                 last_input: None,
                 popup_input: None,
+                passkey_input: None,
                 fullscreen_input: None,
                 activated: None,
                 before_unload: None,
-                pending_edit: None,
+                pending_edits: VecDeque::new(),
+                clip: Default::default(),
                 dialog: None,
                 storage_access: None,
                 saa_prompt: None,
                 notification_permission: None,
+                clipboard_permission: None,
+                navigation_kind: 0,
                 console: VecDeque::new(),
                 tree: frames::Node::default(),
                 retired: None,
@@ -916,6 +988,7 @@ impl Processes {
         self.cancel_dialog(page);
         let Some(mut p) = self.pages.remove(&page) else { return };
         self.forget_before_unload(page);
+        self.window_page_closing(page);
         self.closed.add(page, &mut p, cross);
         self.keepalive.release(p.host, p.net.incognito, &mut p.fetches);
         self.sockets.close_page(page);
@@ -963,7 +1036,6 @@ impl Processes {
     }
 
     fn kill_host(&mut self, id: u32, reason: GoneReason, out: &mut Vec<PageEvent>) {
-        self.keepalive.close_host(id);
         let Some(h) = self.hosts.remove(&id) else { return };
         self.host_clients_gone(id);
         if self.by_key.get(&h.key) == Some(&id) {
@@ -981,10 +1053,9 @@ impl Processes {
             let frame = self.page_lost(page, &reason, out);
             self.media.forget_page(page);
             self.sockets.close_page(page);
-            if let Some(p) = self.pages.remove(&page) {
-                for f in p.fetches.values() {
-                    f.cancel.cancel();
-                }
+            if let Some(mut p) = self.pages.remove(&page) {
+                // Sus `keepalive` ya son del navegador: siguen; las demas se cancelan.
+                self.keepalive.release(id, p.net.incognito, &mut p.fetches);
             }
             if !frame {
                 out.push(PageEvent::Gone { page, reason: reason.clone() });
@@ -995,17 +1066,26 @@ impl Processes {
     pub(crate) fn violation(&mut self, host: u32, what: String, out: &mut Vec<PageEvent>) {
         eprintln!("rsmium: renderer {host} expulsado: {what}");
         self.violations.push(what.clone());
+        // De un renderer expulsado no sigue nada, tampoco sus `keepalive`.
+        self.keepalive.close_host(host);
+        for p in self.pages.values_mut().filter(|p| p.host == host) {
+            for (_, f) in p.fetches.drain() {
+                f.cancel.cancel();
+            }
+        }
         self.kill_host(host, GoneReason::Killed(what), out);
     }
 
-    fn update_priority(&mut self, host: u32) {
-        let visible = self.pages.values().any(|p| p.host == host && p.visible);
+    /// Un renderer pasa a segundo plano cuando no tiene ninguna pagina a la vista ni, como en
+    /// Chrome, ninguna que este sonando.
+    pub(crate) fn update_priority(&mut self, host: u32) {
+        let wanted = self.pages.values().any(|p| p.host == host && (p.visible || p.tree.audible));
         if let Some(h) = self.hosts.get_mut(&host)
             && !h.boosted
-            && h.background != Some(!visible)
+            && h.background != Some(!wanted)
         {
-            h.background = Some(!visible);
-            let _ = h.process.set_background(!visible);
+            h.background = Some(!wanted);
+            let _ = h.process.set_background(!wanted);
         }
     }
 
@@ -1127,9 +1207,24 @@ impl Processes {
 
     /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento que se va a
     /// cargar en `page` (`Notification.permission`). Solo vale para el siguiente `load_document`.
+    /// El proximo documento de `page` es una recarga (1) o sale del historial (2).
+    pub fn set_navigation_kind(&mut self, page: PageId, kind: u32) {
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.navigation_kind = kind.min(2);
+        }
+    }
+
     pub fn set_notification_permission(&mut self, page: PageId, decided: Option<bool>) {
         if let Some(p) = self.pages.get_mut(&page) {
             p.notification_permission = decided;
+        }
+    }
+
+    /// Como [`Processes::set_notification_permission`], con la decision sobre leer el
+    /// portapapeles (`permissions.query({name: 'clipboard-read'})`).
+    pub fn set_clipboard_permission(&mut self, page: PageId, decided: Option<bool>) {
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.clipboard_permission = decided;
         }
     }
 
@@ -1159,8 +1254,10 @@ impl Processes {
         p.doc = doc;
         // Lo que se ve sigue siendo del anterior hasta que este pinte (o venza el plazo).
         p.holding = (p.shown != 0 && p.tree.link.is_none()).then(Instant::now);
-        p.pending_edit = None;
+        p.pending_edits.clear();
         let decided = p.notification_permission.take();
+        let paste_decided = p.clipboard_permission.take();
+        let kind = std::mem::take(&mut p.navigation_kind);
         let url = head.url.clone();
         let origin = if pdf { Origin::new_opaque() } else { url.origin() };
         let secure = url.origin().is_potentially_trustworthy();
@@ -1181,11 +1278,17 @@ impl Processes {
             local.clear();
             visited.clear();
         }
-        if !pdf && let ToRenderer::ScriptContext { notifications, .. } = &mut context {
+        if !pdf && let ToRenderer::ScriptContext { notifications, clipboard_read, .. } = &mut context {
+            *clipboard_read = paste_decided;
             *notifications = decided;
         }
-        if !pdf && let ToRenderer::ScriptContext { time_origin_ms, navigation, .. } = &mut context {
+        if !pdf {
+            let origin = p.ctx.as_ref()?.origin.clone();
+            self.window_document(page, doc, &origin, &head.headers, secure);
+        }
+        if !pdf && let ToRenderer::ScriptContext { time_origin_ms, navigation, navigation_kind, redirects, .. } = &mut context {
             *navigation = crate::timing::navigation_timing(head);
+            (*navigation_kind, *redirects) = (kind, crate::timing::redirect_count(head));
             // El origen de tiempo del documento es el principio de su peticion.
             *time_origin_ms -= navigation.marks.last().map_or(0, |m| i64::from(*m / 10));
         }
@@ -1373,20 +1476,6 @@ impl Processes {
         }
     }
 
-    /// Ejecuta una orden de edicion; `text` es el portapapeles al pegar.
-    pub fn edit(&mut self, page: PageId, command: EditCommand, text: Option<String>) {
-        // Las ordenes de edicion van al marco que tiene el teclado.
-        let page = self.focus_page(page);
-        let id = self.next_edit;
-        self.next_edit += 1;
-        if let Some(p) = self.pages.get_mut(&page) {
-            p.pending_edit = matches!(command, EditCommand::Copy | EditCommand::Cut).then(|| (id, Instant::now()));
-            p.last_input = Some(Instant::now());
-        }
-        let text = text.map(|t| t.chars().take(limits::MAX_CLIPBOARD_TEXT / 4).collect());
-        self.send_page(page, ToRenderer::Edit { page, command, command_id: id, text });
-    }
-
     pub fn permission_reply(&mut self, page: PageId, request: RequestId, granted: bool) {
         self.send_page(page, ToRenderer::PermissionReply { page, request, granted: Some(granted) });
     }
@@ -1435,6 +1524,11 @@ impl Processes {
         self.pages.get(&page).and_then(|p| p.background_at_create)
     }
 
+    /// El renderer de `page` esta en segundo plano (diagnostico y pruebas).
+    pub fn in_background(&self, page: PageId) -> bool {
+        self.pages.get(&page).and_then(|p| self.hosts.get(&p.host)).is_some_and(|h| h.background == Some(true))
+    }
+
     /// Si el proceso de `page` tiene la prioridad devuelta y aun no ha respondido (pruebas).
     pub fn priority_boosted(&self, page: PageId) -> bool {
         self.pages.get(&page).and_then(|p| self.hosts.get(&p.host)).is_some_and(|h| h.boosted)
@@ -1465,6 +1559,7 @@ impl Processes {
     /// (escrituras y `keepalive`) ya no sale: el perfil se cerro o se borraron sus datos.
     pub fn forget_retired(&mut self, incognito: bool) {
         self.closed.forget(incognito);
+        self.keepalive.forget_queued(incognito);
         for p in self.pages.values_mut().filter(|p| p.net.incognito == incognito) {
             p.retired = None;
         }
@@ -1543,7 +1638,12 @@ impl Processes {
                         }
                     }
                 }
-                HostMsg::KeepaliveDone(id) => self.keepalive.done(id),
+                HostMsg::KeepaliveDone(id) => {
+                    self.keepalive.done(id);
+                    self.start_queued();
+                }
+                HostMsg::Passkey { token, result } => self.on_passkey_done(token, result),
+                HostMsg::PasskeyAvailable { private, available } => self.on_passkey_available(private, available),
                 HostMsg::FetchDone { page, request, id } => {
                     if let Some(p) = self.pages.get_mut(&page)
                         && p.fetches.get(&request).is_some_and(|f| f.id == id)
@@ -1552,6 +1652,7 @@ impl Processes {
                     }
                     // Si su documento se fue y seguia, libera su sitio.
                     self.keepalive.done(id);
+                    self.start_queued();
                 }
                 HostMsg::Frame { frame, nav, ev } => self.on_frame_event(frame, nav, ev, out),
             }
@@ -1581,6 +1682,7 @@ impl Processes {
         let now = Instant::now();
         self.before_unload_expired(out);
         self.keepalive.expire(Instant::now());
+        self.start_queued();
         let mut retired: Vec<u32> = Vec::new();
         for (&id, h) in self.hosts.iter_mut() {
             if let Some(silence) = &mut h.retiring {
@@ -1778,13 +1880,9 @@ impl Processes {
             },
         };
         let size = body.as_ref().map_or(0, |b| b.0.len());
-        // Las que hay en vuelo, acotadas por renderer y por perfil (ver [`keepalive`]).
         let incognito = net.incognito;
-        self.keepalive.expire(Instant::now());
-        if !self.keepalive.fits(host_id, incognito, size) {
-            return;
-        }
         let Some((ctx, access, csp)) = retired.and_then(|r| r.keepalive(host_id, doc, size)) else { return };
+        let site = Site::from_origin(&ctx.origin);
         // CSP `connect-src` del documento retirado (sus cabeceras) mas las que manda el renderer.
         let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
         let lists = crate::csp::lists(csp, destination, csp_src);
@@ -1803,8 +1901,20 @@ impl Processes {
         if !lists.is_empty() {
             req.redirect_check = Some(crate::csp::redirect_check(lists, own, Arc::new(Mutex::new(None))));
         }
-        let fetch = net.client.fetch(req);
-        let id = self.keepalive.start(host_id, incognito, size, fetch.canceller());
+        // Las que hay en vuelo, acotadas por sitio y por perfil; lo que no cabe espera turno (ver
+        // [`keepalive`]).
+        let queued = keepalive::Queued { host: host_id, site, incognito, size, request: req, client: net.client.clone() };
+        self.keepalive.expire(Instant::now());
+        self.start_queued();
+        if let Some(q) = self.keepalive.admit(queued) {
+            self.send_keepalive(q);
+        }
+    }
+
+    /// Envia una peticion con `keepalive` de un documento retirado.
+    fn send_keepalive(&mut self, q: keepalive::Queued) {
+        let fetch = q.client.fetch(q.request);
+        let id = self.keepalive.start(q.host, q.site, q.incognito, q.size, fetch.canceller());
         let inbox = self.inbox.clone();
         // Nadie espera la respuesta: basta con que la peticion salga; la descarga se corta al
         // llegar la cabecera.
@@ -1818,6 +1928,13 @@ impl Processes {
         });
         if spawned.is_err() {
             self.keepalive.done(id);
+        }
+    }
+
+    /// Envia lo que esperaba turno y ya cabe.
+    fn start_queued(&mut self) {
+        while let Some(q) = self.keepalive.ready() {
+            self.send_keepalive(q);
         }
     }
 
@@ -1837,7 +1954,7 @@ impl Processes {
             | B::CursorChanged { page, .. }
             | B::FindResult { page, .. }
             | B::CancelFetch { page, .. }
-            | B::ClipboardWrite { page, .. }
+            | B::ClipboardPixels { page, .. }
             | B::MediaCommand { page, .. }
             | B::MediaClose { page, .. }
             | B::MediaMse { page, .. }
@@ -1854,6 +1971,8 @@ impl Processes {
             | B::Storage { page, doc, .. }
             | B::Console { page, doc, .. }
             | B::PermissionRequest { page, doc, .. }
+            | B::ClipboardWrite { page, doc, .. }
+            | B::ClipboardRead { page, doc, .. }
             | B::Fetch { page, doc, .. }
             | B::MediaOpen { page, doc, .. }
             | B::MediaOpenMse { page, doc, .. }
@@ -1868,11 +1987,13 @@ impl Processes {
             | B::FrameNavigate { page, doc, .. }
             | B::FrameDetach { page, doc, .. }
             | B::PostMessage { page, doc, .. }
+            | B::Window { page, doc, .. }
             | B::PortMessage { page, doc, .. }
             | B::PortClose { page, doc, .. }
             | B::Idb { page, doc, .. }
             | B::Broadcast { page, doc, .. }
             | B::Locks { page, doc, .. }
+            | B::Credentials { page, doc, .. }
             | B::CoordGone { page, doc, .. }
             | B::Cache { page, doc, .. }
             | B::Gl { page, doc, .. }
@@ -1936,7 +2057,12 @@ impl Processes {
             p.retired = None;
         }
         let Some(p) = self.pages.get(&page) else { return };
-        if self.leave.waiting(page) && matches!(m, B::PermissionRequest { .. } | B::Navigate { .. } | B::HistoryGo { .. } | B::Reload { .. }) {
+        if self.leave.waiting(page)
+            && matches!(
+                m,
+                B::PermissionRequest { .. } | B::ClipboardRead { .. } | B::Navigate { .. } | B::HistoryGo { .. } | B::Reload { .. } | B::Window { .. }
+            )
+        {
             return;
         }
         // Congelada, el motor no abre medios ni los pone a sonar (sonarian sin indicador ni
@@ -1947,7 +2073,7 @@ impl Processes {
             m,
             B::AudioOpen { .. } | B::MediaOpen { .. } | B::MediaOpenMse { .. } | B::MediaCommand { command: rsm_protocol::MediaCommand::Play {}, .. }
         );
-        let frames = matches!(m, B::FrameNavigate { .. } | B::NavigateFrame { .. });
+        let frames = matches!(m, B::FrameNavigate { .. } | B::NavigateFrame { .. } | B::Window { .. });
         match frozen {
             Frozen::Yes if media => return self.violation(host_id, format!("medios en la pagina congelada {page}"), out),
             Frozen::Yes if frames => return self.violation(host_id, format!("marcos en la pagina congelada {page}"), out),
@@ -1984,18 +2110,20 @@ impl Processes {
                 return self.violation(host_id, "mensaje entre ventanas mal formado".into(), out);
             }
             B::PostMessage { target, target_origin, data, ports, .. } => return self.on_post_message(page, &target, &target_origin, data, &ports),
+            B::Window { op, .. } => return self.on_window_op(page, op, out),
             B::PortMessage { port, data, ports, .. } => return self.on_port_message(page, port, data, &ports),
             B::PortClose { port, .. } => return self.ports.close(page, port),
             B::Idb { doc, ctx, data, .. } => return self.on_idb(host_id, page, doc, ctx, &data.0, out),
             B::Broadcast { doc, ctx, op, .. } => return self.on_broadcast(host_id, page, doc, ctx, op, out),
             B::Locks { doc, ctx, op, .. } => return self.on_locks(host_id, page, doc, ctx, op, out),
+            B::Credentials { doc, op, .. } => return self.on_credentials(host_id, page, doc, op, out),
             B::CoordGone { doc, ctx, .. } => return self.on_coord_gone(host_id, page, doc, ctx),
             B::Cache { doc, ctx, data, .. } => return self.on_cache(host_id, page, doc, ctx, &data.0, out),
             B::Gl { ctx, data, .. } => return self.on_gl(host_id, page, ctx, data.0, out),
             B::FrameRendered { frame, rendered, .. } => return self.on_frame_rendered(page, frame, rendered),
             B::Fullscreen { doc, request, on, .. } => return self.on_fullscreen(page, doc, request, on, out),
             B::FrameFullscreen { frame, on, .. } => return self.on_frame_fullscreen(page, frame, on),
-            B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, form, referrer_policy, .. } => {
+            B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, form, opener, referrer_policy, .. } => {
                 return self.on_navigate_frame(
                     page,
                     window,
@@ -2004,7 +2132,7 @@ impl Processes {
                     method,
                     body.map(|b| b.0),
                     content_type,
-                    (user_gesture, replace, form, referrer_policy),
+                    (user_gesture, replace, form, opener, referrer_policy),
                     out,
                 );
             }
@@ -2099,7 +2227,7 @@ impl Processes {
                     return;
                 }
                 let Ok(check) = crate::csp::form_action(form, &p.tree.csp, &url, ctx) else { return push_console(p, "CSP form-action".into()) };
-                let gesture = user_gesture && p.last_input.is_some_and(|t| t.elapsed() < USER_ACTIVATION);
+                let gesture = user_gesture && p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation);
                 if framed {
                     if disposition == Disposition::CurrentTab {
                         // Un marco que navega se navega a si mismo: la pestana no se entera.
@@ -2191,6 +2319,10 @@ impl Processes {
             B::PermissionRequest { request, kind: PermissionKind::StorageAccess, .. } => {
                 let _ = self.send(host_id, ToRenderer::PermissionReply { page, request, granted: Some(true) });
             }
+            // Leer el portapapeles solo se pide con `ClipboardRead`, que comprueba sus condiciones.
+            B::PermissionRequest { request, kind: PermissionKind::ClipboardRead, .. } => {
+                let _ = self.send(host_id, ToRenderer::PermissionReply { page, request, granted: Some(false) });
+            }
             B::PermissionRequest { request, kind, .. } => {
                 let Some(c) = &p.ctx else { return };
                 out.push(PageEvent::Permission { page, request, kind, origin: c.origin.clone() });
@@ -2277,7 +2409,7 @@ impl Processes {
                 let size = req.body.len();
                 let fetch = p.net.client.fetch(req);
                 let (id, gone) = (self.keepalive.number(), Arc::new(Mutex::new(false)));
-                let beacon = keepalive.then_some(size);
+                let beacon = keepalive.then(|| (size, Site::from_origin(&ctx.origin)));
                 p.fetches.insert(request, keepalive::PageFetch { id, cancel: fetch.canceller(), beacon, gone: gone.clone() });
                 let inbox = self.inbox.clone();
                 let spawned = std::thread::Builder::new().name("rsm-fetch".into()).stack_size(256 << 10).spawn(move || {
@@ -2355,11 +2487,9 @@ impl Processes {
                     f.cancel.cancel();
                 }
             }
-            B::ClipboardWrite { command_id, text, .. } => {
-                if p.pending_edit.take().is_some_and(|(id, t)| id == command_id && t.elapsed() < USER_ACTIVATION) {
-                    out.push(PageEvent::Clipboard { page: top, text });
-                }
-            }
+            B::ClipboardWrite { command_id, request, data, .. } => self.on_clipboard_write(page, command_id, request, data, out),
+            B::ClipboardPixels { data, .. } => self.on_clipboard_pixels(page, &data.0),
+            B::ClipboardRead { request, image, .. } => self.on_clipboard_read(page, request, image, out),
             B::SameDocumentNavigation { url, replace, .. } => {
                 let Some(ctx) = p.ctx.as_mut() else { return };
                 let Ok(url) = Url::parse(&url) else { return };
@@ -2386,7 +2516,7 @@ impl Processes {
             B::Reload { .. } => out.push(PageEvent::Reload { page }),
             B::SaveDocument { .. } => {
                 // Solo el visor lo pide, y solo tras una pulsacion real del usuario.
-                let gesture = p.last_input.is_some_and(|t| t.elapsed() < USER_ACTIVATION);
+                let gesture = p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation);
                 let pdf = self.hosts.get(&host_id).is_some_and(|h| h.key.is_pdf());
                 if let Some(url) = p.ctx.as_ref().map(|c| c.url.clone()).filter(|u| gesture && pdf && matches!(u.scheme(), "http" | "https" | "file" | "data"))
                 {
@@ -2409,8 +2539,9 @@ impl Processes {
             B::BeforeUnloadReply { .. } => {}
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } | B::Dialog { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
+            B::Window { .. } => {}
             B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Cache { .. } | B::Gl { .. } => {}
-            B::Broadcast { .. } | B::Locks { .. } | B::CoordGone { .. } | B::Fullscreen { .. } | B::FrameFullscreen { .. } => {}
+            B::Broadcast { .. } | B::Locks { .. } | B::CoordGone { .. } | B::Credentials { .. } | B::Fullscreen { .. } | B::FrameFullscreen { .. } => {}
             B::AutofillFocus { .. } | B::FormSubmitted { .. } => {}
         }
     }

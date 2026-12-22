@@ -280,6 +280,17 @@ impl<T: Wire> Wire for Option<T> {
     }
 }
 
+/// Para que un mensaje grande no agrande a todos los demas.
+impl<T: Wire> Wire for Box<T> {
+    const MIN_SIZE: usize = T::MIN_SIZE;
+    fn put(&self, w: &mut Writer) {
+        (**self).put(w);
+    }
+    fn get(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        T::get(r).map(Box::new)
+    }
+}
+
 impl<T: Wire> Wire for Vec<T> {
     const MIN_SIZE: usize = 4;
     fn put(&self, w: &mut Writer) {
