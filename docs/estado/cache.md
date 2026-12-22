@@ -51,9 +51,10 @@ sellado con DPAPI con su propia entropia (`rsmium-cache-storage-v1`) y con la pa
 Cada perfil tiene su motor en su propio hilo (sellar, escribir, buscar o borrar nunca detiene al broker, que es el hilo
 de la interfaz). Las llamadas de cada cliente se atienden en orden y por turnos entre renderers y, dentro de cada uno,
 entre sus documentos y workers, asi que las lecturas grandes de una pestana no dejan sin servicio a las demas; un
-borrado de datos va detras de todo lo encolado antes y, si se cierra antes de llegar a el, se aplica al cerrar. Las violaciones vuelven al broker y expulsan al renderer. Contrapresion: con mas de 128 MiB de
-respuestas sin recoger el hilo deja de atender llamadas (no de guardar, borrar ni soltar clientes), y el broker recoge
-como mucho 64 MiB por vuelta. El guardado periodico de la interfaz solo lo pide; solo el cierre espera a que este en
+borrado de datos va detras de todo lo encolado antes y, si se cierra antes de llegar a el, se aplica al cerrar. Las violaciones vuelven al broker y expulsan al renderer. Las respuestas van a una cola por renderer que le da trozos a
+su canal mientras caben (hasta 16 MiB en el canal) y sigue cuando se vacia: ningun trozo se tira. Contrapresion: con 32
+MiB de respuestas sin entregar a un renderer el hilo deja de atenderle (no de guardar, borrar ni soltar clientes), y con
+128 MiB entre todos solo atiende a los que no tienen nada pendiente; el broker recoge como mucho 64 MiB por vuelta. El guardado periodico de la interfaz solo lo pide; solo el cierre espera a que este en
 disco, sin esperar a la cola. Por renderer (no por documento ni worker): 4096 corrientes, una llamada a medias de
 como mucho `MAX_CALL` (cabe el mayor `put`) y `MAX_IN_FLIGHT` bytes de llamadas sin respuesta; pasarse expulsa, y la API
 de la pagina tendra que respetarlo (rechazar antes un lote mayor y esperar respuestas). Escritura atomica; los cuerpos

@@ -87,6 +87,63 @@ r.onsuccess = () => {
 };
 </script>";
 
+/// Un valor de 100 MiB: mucho mas de lo que cabe en la cola del canal. Despues, otra peticion.
+const BIG: &str = "<!DOCTYPE html><title>empezando</title><script>
+const body = (n, seed) => { const a = new Uint8Array(n); for (let i = 0; i < n; i += 1 << 20) a[i] = ((i >> 20) + seed) % 251; a[n - 1] = 77; return a; };
+const check = (a, n, seed) => {
+  if (a.byteLength !== n) return 'tamano ' + a.byteLength;
+  for (let i = 0; i < n; i += 1 << 20) if (a[i] !== ((i >> 20) + seed) % 251) return 'cortado en ' + i;
+  return a[n - 1] === 77 ? 'ok' : 'cortado al final';
+};
+const n = 100 << 20;
+const r = indexedDB.open('grande');
+r.onupgradeneeded = () => r.result.createObjectStore('s');
+r.onsuccess = () => {
+  const w = r.result.transaction('s', 'readwrite');
+  w.objectStore('s').put(body(n, 3), 1);
+  w.oncomplete = () => {
+    const g = r.result.transaction('s').objectStore('s').get(1);
+    g.onsuccess = () => {
+      const read = check(g.result, n, 3);
+      indexedDB.databases().then(l => { document.title = 'grande ' + read + ' ' + l.length; });
+    };
+    g.onerror = () => { document.title = 'error ' + g.error; };
+  };
+  w.onerror = () => { document.title = 'error ' + w.error; };
+};
+</script>";
+
+/// Seis lecturas de 30 MiB en una transaccion, y detras una escritura y otra lectura: las lecturas
+/// que esperan sitio no cambian el orden.
+const MANY: &str = "<!DOCTYPE html><title>empezando</title><script>
+const body = (n, seed) => { const a = new Uint8Array(n); for (let i = 0; i < n; i += 1 << 20) a[i] = ((i >> 20) + seed) % 251; a[n - 1] = 77; return a; };
+const check = (a, n, seed) => {
+  if (a.byteLength !== n) return 'tamano ' + a.byteLength;
+  for (let i = 0; i < n; i += 1 << 20) if (a[i] !== ((i >> 20) + seed) % 251) return 'cortado en ' + i;
+  return a[n - 1] === 77 ? 'ok' : 'cortado al final';
+};
+const n = 30 << 20;
+const r = indexedDB.open('muchas');
+r.onupgradeneeded = () => r.result.createObjectStore('s');
+r.onsuccess = () => {
+  const w = r.result.transaction('s', 'readwrite');
+  w.objectStore('s').put(body(n, 5), 1);
+  w.oncomplete = () => {
+    const t = r.result.transaction('s', 'readwrite');
+    const s = t.objectStore('s');
+    const seen = [];
+    for (let i = 0; i < 6; i++) { const g = s.get(1); g.onsuccess = () => seen.push(check(g.result, n, 5)); }
+    s.put('nuevo', 1);
+    const last = s.get(1);
+    last.onsuccess = () => seen.push(last.result);
+    t.commit();
+    t.oncomplete = () => { document.title = 'muchas ' + seen.join(' '); };
+    t.onabort = () => { document.title = 'error ' + t.error; };
+  };
+  w.onerror = () => { document.title = 'error ' + w.error; };
+};
+</script>";
+
 const LIST: &str = "<!DOCTYPE html><title>empezando</title><script>
 indexedDB.databases().then(l => { document.title = 'bases ' + l.map(d => d.name).join(','); }, e => { document.title = 'error ' + e; });
 </script>";
@@ -117,6 +174,8 @@ fn server() -> u16 {
                     "/escribir" => WRITE,
                     "/leer" => READ,
                     "/listar" => LIST,
+                    "/grande" => BIG,
+                    "/muchas" => MANY,
                     "/clave-escribir" => WRITE_KEY,
                     "/clave-leer" => READ_KEY,
                     _ => "<!DOCTYPE html><title>vacia</title>",
@@ -186,7 +245,12 @@ fn pump_until(p: &mut Processes, timeout: Duration, mut f: impl FnMut(&PageEvent
 
 /// Titulo final de la pagina (el primero que no sea `empezando`).
 fn title_of(p: &mut Processes, page: u32) -> String {
-    let evs = pump_until(p, Duration::from_secs(30), |e| matches!(e, PageEvent::Title { page: x, title } if *x == page && title != "empezando"));
+    title_within(p, page, Duration::from_secs(30))
+}
+
+/// Como [`title_of`], para paginas que mueven cientos de MiB.
+fn title_within(p: &mut Processes, page: u32, timeout: Duration) -> String {
+    let evs = pump_until(p, timeout, |e| matches!(e, PageEvent::Title { page: x, title } if *x == page && title != "empezando"));
     evs.iter()
         .rev()
         .find_map(|e| match e {
@@ -264,6 +328,27 @@ fn crypto_key_is_sealed_on_disk_and_stays_non_extractable() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
     drop(p);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Una pagina que lee mas de lo que cabe en la cola de su canal lo recibe entero: ningun trozo se
+/// tira y las peticiones siguientes siguen funcionando.
+fn large_replies(path: &str, expected: &str) {
+    let port = server();
+    let mut p = processes("engine_child_entry", vec![]);
+    // Incognito: en memoria, sin escribir cientos de MiB en disco.
+    let (page, _) = load(&mut p, &net(true), &format!("http://127.0.0.1:{port}{path}"));
+    assert_eq!(title_within(&mut p, page, Duration::from_secs(120)), expected, "{:?}", p.violations);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+#[test]
+fn una_respuesta_mayor_que_la_cola_del_canal() {
+    large_replies("/grande", "grande ok 1");
+}
+
+#[test]
+fn muchas_respuestas_a_la_vez() {
+    large_replies("/muchas", &format!("muchas {}nuevo", "ok ".repeat(6)));
 }
 
 // ---- renderer hostil ----

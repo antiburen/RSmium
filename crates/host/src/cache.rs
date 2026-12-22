@@ -6,8 +6,11 @@
 //! nunca detiene al broker (el hilo de la interfaz). Las peticiones le llegan en orden por un canal
 //! y las atiende de una en una, asi que una lectura siempre ve las escrituras pedidas antes. Las
 //! respuestas (y las violaciones, que expulsan al renderer) vuelven por otro canal y despiertan al
-//! broker; si se acumulan mas de [`MAX_OUT`] bytes sin recoger, el hilo espera (contrapresion), y
-//! el broker recoge como mucho [`MAX_DRAIN`] bytes por vuelta.
+//! broker, que recoge como mucho [`MAX_DRAIN`] bytes por vuelta. Los bytes de cada respuesta
+//! cuentan hasta que se entrega al renderer (se suelta su [`Credit`]): con [`MAX_HOST_OUT`] sin
+//! entregar no se atiende mas a ese renderer, y con [`MAX_OUT`] entre todos solo a los que no
+//! tienen nada pendiente (contrapresion: uno que no lee no hace crecer al navegador ni deja sin
+//! servicio a los demas).
 //!
 //! Los limites de lo que manda un renderer (bytes a medias, corrientes y llamadas sin respuesta)
 //! son del proceso, no de cada `ctx`, que elige el renderer.
@@ -39,8 +42,11 @@ const MAX_STREAMS: usize = 4096;
 /// Bytes de llamadas encoladas y sin atender por renderer: lo que promete el renderer y un margen
 /// para los `Release`, que no tienen respuesta.
 const MAX_QUEUED: usize = rsm_cache_wire::MAX_IN_FLIGHT + (1 << 20);
-/// Bytes de respuestas sin recoger por motor: por encima, su hilo espera.
+/// Bytes de respuestas sin entregar por motor: por encima, solo se atiende a los renderers que no
+/// tienen ninguna pendiente.
 pub const MAX_OUT: usize = 128 << 20;
+/// Bytes de respuestas sin entregar de un renderer: por encima, su hilo deja de atenderle.
+pub const MAX_HOST_OUT: usize = 32 << 20;
 /// Bytes de respuestas que el broker recoge en cada vuelta como mucho.
 pub const MAX_DRAIN: usize = 64 << 20;
 /// Tope de incognito, que vive en memoria: los cuerpos cuentan.
@@ -151,28 +157,64 @@ enum Job {
     Clear(ClearPred),
     /// Guardar los indices; con canal, se avisa al terminar.
     Flush(Option<Sender<()>>),
-    /// El broker recogio respuestas: quiza se puede seguir.
+    /// El broker entrego respuestas (o cierra): quiza se puede seguir.
     Drained,
 }
 
 /// Estado compartido entre el broker y el hilo de un motor.
 #[derive(Default)]
 struct Flow {
-    /// Respuestas en el canal sin recoger: bytes y cuantas.
+    /// Respuestas sin entregar: bytes (en total y por renderer) y cuantas siguen en el canal.
     out_bytes: usize,
+    unsent: HashMap<u32, usize>,
     out_items: usize,
     /// Bytes de llamadas encoladas sin atender, por renderer.
     queued: HashMap<u32, usize>,
     /// Los mismos bytes por cliente: al irse un cliente ([`CacheHub::gone`]) se descuentan en el
     /// acto, como hace el renderer, sin esperar a que el hilo de E/S llegue a `Job::Gone`.
     by_client: HashMap<Client, usize>,
-    /// El hilo tiene llamadas esperando a que se recojan respuestas.
+    /// El hilo tiene llamadas esperando a que se entreguen respuestas.
     waiting: bool,
     /// Terminar sin atender lo que quede en la cola.
     closing: bool,
 }
 
 type FlowRef = Arc<(Mutex<Flow>, Condvar)>;
+
+/// Se puede atender una llamada del renderer `host`: con nada pendiente, siempre.
+fn may_serve(f: &Flow, host: u32) -> bool {
+    f.unsent.get(&host).is_none_or(|&n| n < MAX_HOST_OUT && f.out_bytes <= MAX_OUT)
+}
+
+/// Bytes de una respuesta que el motor cuenta como no entregados hasta que se suelta esto.
+pub struct Credit {
+    flow: FlowRef,
+    jobs: Option<Sender<Job>>,
+    host: u32,
+    bytes: usize,
+}
+
+impl Drop for Credit {
+    fn drop(&mut self) {
+        let waiting = {
+            let mut f = lock(&self.flow.0);
+            f.out_bytes = f.out_bytes.saturating_sub(self.bytes);
+            if let Some(n) = f.unsent.get_mut(&self.host) {
+                *n = n.saturating_sub(self.bytes);
+                if *n == 0 {
+                    f.unsent.remove(&self.host);
+                }
+            }
+            f.waiting
+        };
+        if waiting && let Some(tx) = &self.jobs {
+            let _ = tx.send(Job::Drained);
+        }
+    }
+}
+
+/// Respuesta enmarcada (con su vale) o violacion que expulsa al renderer.
+pub type Delivery = Result<(Vec<u8>, Credit), String>;
 
 /// Descuenta `size` bytes atendidos de `client`, si sigue (si se fue, ya se desconto todo).
 fn unqueue(f: &mut Flow, client: Client, size: usize) {
@@ -259,15 +301,20 @@ impl Sched {
         }
     }
 
-    /// Lo siguiente que toca; con `calls` falso, solo un borrado que no tenga llamadas delante.
-    fn next(&mut self, calls: bool) -> Option<Step> {
+    /// Hay algo que hacer: una llamada de un renderer al que se puede atender, o un borrado sin
+    /// llamadas delante.
+    fn runnable(&self, may: impl Fn(u32) -> bool) -> bool {
+        self.segs.front().is_some_and(|s| s.turn.is_empty() || s.turn.iter().any(|&h| may(h)))
+    }
+
+    /// Lo siguiente que toca: la llamada del primer renderer por turno al que `may` deja atender,
+    /// o un borrado que no tenga llamadas delante.
+    fn next(&mut self, may: impl Fn(u32) -> bool) -> Option<Step> {
         loop {
             let seg = self.segs.front_mut()?;
-            if let Some(h) = seg.turn.front().copied() {
-                if !calls {
-                    return None;
-                }
-                seg.turn.pop_front();
+            if !seg.turn.is_empty() {
+                let i = seg.turn.iter().position(|&h| may(h))?;
+                let h = seg.turn.remove(i)?;
                 let cs = seg.clients.get_mut(&h).expect("clientes del renderer");
                 let c = cs.pop_front().expect("cliente");
                 let q = seg.calls.get_mut(&c).expect("cola del cliente");
@@ -314,10 +361,6 @@ struct Worker {
     thread: Option<JoinHandle<()>>,
 }
 
-fn over(flow: &FlowRef) -> bool {
-    lock(&flow.0).out_bytes > MAX_OUT
-}
-
 fn run(mut engine: Engine, jobs: Receiver<Job>, out: Sender<Out>, memory: Arc<AtomicU64>, flow: FlowRef, wake: Arc<Mutex<Option<Wake>>>) {
     let wake = || {
         if let Some(w) = lock(&wake).as_ref() {
@@ -327,7 +370,10 @@ fn run(mut engine: Engine, jobs: Receiver<Job>, out: Sender<Out>, memory: Arc<At
     let mut sched = Sched::default();
     loop {
         // Lo que haya llegado: sin esperar si hay trabajo que se puede hacer ya.
-        let ready = !sched.is_empty() && !over(&flow);
+        let ready = {
+            let f = lock(&flow.0);
+            sched.runnable(|h| may_serve(&f, h))
+        };
         let first = if ready {
             jobs.try_recv().ok()
         } else {
@@ -378,10 +424,14 @@ fn run(mut engine: Engine, jobs: Receiver<Job>, out: Sender<Out>, memory: Arc<At
             engine.flush();
             return;
         }
-        // Un paso: una llamada (si no hay demasiadas respuestas sin recoger) o un borrado.
-        let blocked = over(&flow);
-        lock(&flow.0).waiting = blocked && !sched.is_empty();
-        match sched.next(!blocked) {
+        // Un paso: una llamada (de un renderer sin demasiado pendiente de entregar) o un borrado.
+        let step = {
+            let mut f = lock(&flow.0);
+            let step = sched.next(|h| may_serve(&f, h));
+            f.waiting = step.is_none() && !sched.is_empty();
+            step
+        };
+        match step {
             Some(Step::Call(client, part, item, size)) => {
                 let r = match engine.handle(client, &part, &item) {
                     Ok(Some(reply)) => {
@@ -395,7 +445,11 @@ fn run(mut engine: Engine, jobs: Receiver<Job>, out: Sender<Out>, memory: Arc<At
                 let mut f = lock(&flow.0);
                 unqueue(&mut f, client, size);
                 if let Some(r) = r {
-                    f.out_bytes += r.as_ref().map_or(0, Vec::len);
+                    let n = r.as_ref().map_or(0, Vec::len);
+                    if n > 0 {
+                        f.out_bytes += n;
+                        *f.unsent.entry(client.host).or_default() += n;
+                    }
                     f.out_items += 1;
                     drop(f);
                     let _ = out.send((client, r));
@@ -441,22 +495,19 @@ impl Worker {
     }
 
     /// Saca respuestas del canal hasta `budget` bytes; devuelve los bytes sacados.
-    fn drain(&self, budget: usize, into: &mut Vec<Out>) -> usize {
+    fn drain(&self, budget: usize, into: &mut Vec<(Client, Delivery)>) -> usize {
         let mut taken = 0;
-        let mut any = false;
         while taken < budget {
-            let Ok(o) = self.rx.try_recv() else { break };
-            let n = o.1.as_ref().map_or(0, Vec::len);
-            taken += n;
-            any = true;
+            let Ok((client, r)) = self.rx.try_recv() else { break };
+            taken += r.as_ref().map_or(0, Vec::len);
             let mut f = lock(&self.flow.0);
-            f.out_bytes = f.out_bytes.saturating_sub(n);
             f.out_items = f.out_items.saturating_sub(1);
             drop(f);
-            into.push(o);
-        }
-        if any && lock(&self.flow.0).waiting {
-            self.send(Job::Drained);
+            let r = r.map(|bytes| {
+                let credit = Credit { flow: self.flow.clone(), jobs: self.tx.clone(), host: client.host, bytes: bytes.len() };
+                (bytes, credit)
+            });
+            into.push((client, r));
         }
         taken
     }
@@ -465,6 +516,7 @@ impl Worker {
     fn retire(mut self, usage: &SharedUsage) -> Option<JoinHandle<()>> {
         usage.retire(&self.alive);
         lock(&self.flow.0).closing = true;
+        self.send(Job::Drained);
         self.tx = None;
         self.thread.take()
     }
@@ -493,7 +545,6 @@ pub struct CacheHub {
     normal: Worker,
     incognito: Worker,
     streams: HashMap<(bool, Client), ClientStream>,
-    out: Vec<Out>,
     wake: Arc<Mutex<Option<Wake>>>,
     usage: [SharedUsage; 2],
     incognito_quota: Quota,
@@ -527,7 +578,6 @@ impl CacheHub {
             normal: Worker::start(Engine::new(), &usage[0], wake.clone()),
             incognito: Worker::start(memory_engine(q), &usage[1], wake.clone()),
             streams: HashMap::new(),
-            out: Vec::new(),
             wake,
             usage,
             incognito_quota: q,
@@ -609,21 +659,28 @@ impl CacheHub {
         Ok(())
     }
 
-    /// Respuestas pendientes (como mucho [`MAX_DRAIN`] bytes por vuelta), ya troceadas en mensajes,
-    /// y las violaciones (`Err`) de cada cliente.
-    pub fn messages(&mut self) -> Vec<(Client, Result<rsm_protocol::ToRenderer, String>)> {
-        let taken = self.normal.drain(MAX_DRAIN, &mut self.out);
-        self.incognito.drain(MAX_DRAIN.saturating_sub(taken).max(1), &mut self.out);
+    /// Respuestas pendientes (como mucho [`MAX_DRAIN`] bytes por vuelta) y violaciones (`Err`) de
+    /// cada cliente.
+    pub fn replies(&mut self) -> Vec<(Client, Delivery)> {
+        let mut out = Vec::new();
+        let taken = self.normal.drain(MAX_DRAIN, &mut out);
+        self.incognito.drain(MAX_DRAIN.saturating_sub(taken).max(1), &mut out);
         if self.normal.pending() || self.incognito.pending() {
             // Queda algo: otra vuelta.
             if let Some(w) = lock(&self.wake).as_ref() {
                 w();
             }
         }
+        out
+    }
+
+    /// Como [`CacheHub::replies`], ya troceadas en mensajes y dadas por entregadas.
+    #[cfg(test)]
+    fn messages(&mut self) -> Vec<(Client, Result<rsm_protocol::ToRenderer, String>)> {
         let mut v = Vec::new();
-        for (c, r) in std::mem::take(&mut self.out) {
+        for (c, r) in self.replies() {
             match r {
-                Ok(bytes) => {
+                Ok((bytes, _credit)) => {
                     for chunk in bytes.chunks(rsm_protocol::limits::MAX_CACHE_CHUNK) {
                         v.push((c, Ok(rsm_protocol::ToRenderer::Cache { page: c.page, doc: c.doc, ctx: c.ctx, data: rsm_protocol::Bytes(chunk.to_vec()) })));
                     }
@@ -635,7 +692,7 @@ impl CacheHub {
     }
 
     pub fn has_out(&mut self) -> bool {
-        !self.out.is_empty() || self.normal.pending() || self.incognito.pending()
+        self.normal.pending() || self.incognito.pending()
     }
 
     /// Los clientes que cumplen `pred` ya no existen: se sueltan sus caches abiertas.
@@ -658,7 +715,6 @@ impl CacheHub {
             }
         }
         self.streams.retain(|(_, c), _| !pred(c));
-        self.out.retain(|(c, _)| !pred(c));
     }
 
     /// Borra los datos de las particiones de un perfil que cumplen `pred` (particion, origen,
@@ -897,6 +953,54 @@ mod tests {
             n >= 64 * (4 << 20)
         });
         assert_eq!(hub.normal.queued(c.host), 0);
+    }
+
+    /// Un renderer que no recoge sus respuestas deja de ser atendido (lo que el navegador guarda
+    /// para el no crece) y los demas siguen; al entregarlas, llega todo.
+    #[test]
+    fn un_renderer_que_no_recoge_no_crece() {
+        let mut hub = CacheHub::new();
+        let c = client(1);
+        let h = open_handle(&mut hub, false, c);
+        send(&mut hub, false, c, put_call(h, "https://a.example/x", vec![3; 4 << 20]), 2);
+        let mut got = Vec::new();
+        wait_until("put", || {
+            replies(&mut hub, &mut got);
+            !got.is_empty()
+        });
+        let q = Call::Match { target: rsm_cache_wire::Target::Handle(h), query: None, options: Default::default(), mode: rsm_cache_wire::Mode::All, skip: 0 };
+        for i in 0..24 {
+            send(&mut hub, false, c, q.clone(), 100 + i);
+        }
+        // El navegador recoge las respuestas pero no las entrega (guarda sus vales).
+        let mut held = Vec::new();
+        let size = |v: &[(Client, Delivery)]| v.iter().map(|(_, r)| r.as_ref().map_or(0, |d| d.0.len())).sum::<usize>();
+        wait_until("el hilo espera", || {
+            held.extend(hub.replies());
+            lock(&hub.normal.flow.0).waiting && !hub.normal.pending()
+        });
+        held.extend(hub.replies());
+        assert!(size(&held) <= MAX_HOST_OUT + (5 << 20), "{}", size(&held));
+        assert!(hub.normal.queued(c.host) > 0, "quedan llamadas sin atender");
+        // Otro renderer si se atiende, aunque llegue despues.
+        send(&mut hub, false, Client { host: 2, page: 2, doc: 1, ctx: 0 }, Call::Names, 7);
+        let mut other = false;
+        wait_until("el otro renderer", || {
+            for (who, r) in hub.replies() {
+                assert_eq!(who.host, 2, "el que no recoge no puede recibir mas");
+                other |= r.is_ok();
+            }
+            other
+        });
+        // Al entregarlas (soltar los vales), sigue hasta el final.
+        let mut n = held.len();
+        held.clear();
+        wait_until("todas", || {
+            n += hub.replies().len();
+            n == 24
+        });
+        assert_eq!(hub.normal.queued(c.host), 0);
+        wait_until("nada pendiente", || lock(&hub.normal.flow.0).out_bytes == 0 && lock(&hub.normal.flow.0).unsent.is_empty());
     }
 
     /// Almacen en memoria que deja escribir un cuerpo por cada permiso que da la prueba.

@@ -77,6 +77,44 @@ const QUOTA: &str = r#"<!DOCTYPE html><title>empezando</title><script>
 navigator.storage.estimate().then(e => { document.title = 'cuota ' + e.usage + ' ' + e.quota + ' ' + JSON.stringify(e.usageDetails); }, e => { document.title = 'error ' + e.name; });
 </script>"#;
 
+/// Una respuesta de 100 MiB: mucho mas de lo que cabe en la cola del canal. Despues, otra llamada.
+const BIG: &str = r#"<!DOCTYPE html><title>empezando</title><script>
+const body = (n, seed) => { const a = new Uint8Array(n); for (let i = 0; i < n; i += 1 << 20) a[i] = ((i >> 20) + seed) % 251; a[n - 1] = 77; return a; };
+const check = (a, n, seed) => {
+  if (a.byteLength !== n) return 'tamano ' + a.byteLength;
+  for (let i = 0; i < n; i += 1 << 20) if (a[i] !== ((i >> 20) + seed) % 251) return 'cortado en ' + i;
+  return a[n - 1] === 77 ? 'ok' : 'cortado al final';
+};
+(async () => {
+  try {
+    const c = await caches.open('grande');
+    const n = 100 << 20;
+    await c.put('/g', new Response(body(n, 3)));
+    const read = check(new Uint8Array(await (await c.match('/g')).arrayBuffer()), n, 3);
+    document.title = 'grande ' + read + ' ' + (await caches.keys()).join(',');
+  } catch (e) { document.title = 'error ' + e.name + ' ' + e.message; }
+})();
+</script>"#;
+
+/// 40 respuestas de 4 MiB pedidas a la vez: 160 MiB.
+const MANY: &str = r#"<!DOCTYPE html><title>empezando</title><script>
+const body = (n, seed) => { const a = new Uint8Array(n); for (let i = 0; i < n; i += 1 << 20) a[i] = ((i >> 20) + seed) % 251; a[n - 1] = 77; return a; };
+const check = (a, n, seed) => {
+  if (a.byteLength !== n) return 'tamano ' + a.byteLength;
+  for (let i = 0; i < n; i += 1 << 20) if (a[i] !== ((i >> 20) + seed) % 251) return 'cortado en ' + i;
+  return a[n - 1] === 77 ? 'ok' : 'cortado al final';
+};
+(async () => {
+  try {
+    const c = await caches.open('muchas');
+    const n = 4 << 20;
+    await c.put('/p', new Response(body(n, 5)));
+    const all = await Promise.all(Array.from({ length: 40 }, () => c.match('/p').then(r => r.arrayBuffer()).then(b => check(new Uint8Array(b), n, 5))));
+    document.title = 'muchas ' + all.filter(x => x === 'ok').length + ' ' + (await c.keys()).length;
+  } catch (e) { document.title = 'error ' + e.name + ' ' + e.message; }
+})();
+</script>"#;
+
 const LIST: &str = r#"<!DOCTYPE html><title>empezando</title><script>
 caches.keys().then(k => { document.title = 'caches [' + k.join(',') + ']'; }, e => { document.title = 'error ' + e.name; });
 </script>"#;
@@ -108,6 +146,8 @@ fn server() -> u16 {
                     "/escribir" => ("text/html; charset=utf-8", WRITE),
                     "/leer" => ("text/html; charset=utf-8", READ),
                     "/listar" => ("text/html; charset=utf-8", LIST),
+                    "/grande" => ("text/html; charset=utf-8", BIG),
+                    "/muchas" => ("text/html; charset=utf-8", MANY),
                     "/medir" => ("text/html; charset=utf-8", MEASURE),
                     "/cuota" => ("text/html; charset=utf-8", QUOTA),
                     "/dato" => ("text/plain", "dato-del-servidor"),
@@ -161,7 +201,12 @@ fn load(p: &mut Processes, net: &NetContext, url: &str) -> u32 {
 
 /// Titulo final de la pagina (el primero que no sea `empezando`).
 fn title_of(p: &mut Processes, page: u32) -> String {
-    let end = Instant::now() + Duration::from_secs(30);
+    title_within(p, page, Duration::from_secs(30))
+}
+
+/// Como [`title_of`], para paginas que mueven cientos de MiB.
+fn title_within(p: &mut Processes, page: u32, timeout: Duration) -> String {
+    let end = Instant::now() + timeout;
     let mut last = String::new();
     while Instant::now() < end {
         p.wait(Duration::from_millis(20));
@@ -242,4 +287,25 @@ fn estimate_y_workers_desde_la_pagina() {
     let page = load(&mut p, &net(false), &format!("http://localhost:{port}/cuota"));
     assert_eq!(title_of(&mut p, page), "cuota 0 10737418240 {}");
     assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Una pagina que lee mas de lo que cabe en la cola de su canal lo recibe entero: ningun trozo se
+/// tira y las llamadas siguientes siguen funcionando.
+fn large_replies(path: &str, expected: &str) {
+    let port = server();
+    let mut p = processes();
+    // Incognito: en memoria, sin escribir cientos de MiB en disco.
+    let page = load(&mut p, &net(true), &format!("http://127.0.0.1:{port}{path}"));
+    assert_eq!(title_within(&mut p, page, Duration::from_secs(120)), expected, "{:?}", p.violations);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+#[test]
+fn una_respuesta_mayor_que_la_cola_del_canal() {
+    large_replies("/grande", "grande ok grande");
+}
+
+#[test]
+fn muchas_respuestas_a_la_vez() {
+    large_replies("/muchas", "muchas 40 1");
 }

@@ -309,3 +309,68 @@ fn la_cuota_se_comparte_con_otras_apis() {
     let r = put(&mut t, A, 2, 2, val(&[("id", n(2.0)), ("v", Item::str("poco"))]));
     assert_eq!(code(&r), R_OK, "{r:?}");
 }
+
+/// Con demasiada salida sin entregar, las lecturas de un renderer esperan en la cola de su
+/// transaccion (y lo que va detras de ellas, en orden); otro renderer no se entera. Al bajar lo
+/// pendiente, `resume` sigue y la confirmacion llega al final.
+#[test]
+fn las_lecturas_esperan_a_que_se_recoja_la_salida() {
+    let mut t = T::new();
+    open_with_store(&mut t, A, 1, 1);
+    t.send(A, vec![n(BEGIN as f64), n(1.0), n(2.0), n(1.0), Item::List(vec![n(1.0)])]);
+    put(&mut t, A, 2, 3, val(&[("id", n(1.0)), ("pad", Item::Bytes(vec![7; 1000]))]));
+    t.send(A, vec![n(COMMIT as f64), n(2.0)]);
+    t.recv(A);
+    t.b.set_output_limit(2500);
+    let get = |t: &mut T, txn: u32, req: u32| {
+        t.send(A, vec![n(GET as f64), n(txn as f64), n(req as f64), n(1.0), n(-1.0), Range::only(Key::Number(1.0)).to_item(), n(0.0)]);
+    };
+    // Una transaccion bloqueada por otra: al arrancar no vuelca todo de golpe.
+    t.send(A, vec![n(BEGIN as f64), n(1.0), n(3.0), n(1.0), Item::List(vec![n(1.0)])]);
+    t.send(A, vec![n(BEGIN as f64), n(1.0), n(4.0), n(1.0), Item::List(vec![n(1.0)])]);
+    for req in 10..20 {
+        get(&mut t, 4, req);
+    }
+    // Una escritura detras de las lecturas y la confirmacion, ya pedida.
+    t.send(A, vec![n(PUT as f64), n(4.0), n(20.0), n(1.0), Item::Null, val(&[("id", n(1.0))]), Item::Bool(true)]);
+    get(&mut t, 4, 21);
+    t.send(A, vec![n(COMMIT as f64), n(4.0)]);
+    assert!(!t.b.has_out(), "la transaccion 4 espera a la 3");
+    t.send(A, vec![n(COMMIT as f64), n(3.0)]);
+    let out = t.b.take_out();
+    let bytes: usize = out.iter().map(|x| x.1.len()).sum();
+    assert!(bytes > 2000 && bytes < 2500 + 1200, "una sola transaccion volco {bytes} bytes");
+    // El navegador aun no lo ha entregado: nada sigue.
+    t.b.set_backlog(A.host, bytes);
+    assert!(!t.b.resumable());
+    assert!(t.b.resume().is_empty() && !t.b.has_out());
+    // Otro renderer lee mientras tanto.
+    open_and_read_other(&mut t);
+    let mut got: Vec<Vec<Item>> = Vec::new();
+    let mut s = Stream::default();
+    for (_, b) in out {
+        got.extend(s.push(&b).unwrap().into_iter().map(|i| i.into_list().unwrap()));
+    }
+    let mut rounds = 0;
+    while !got.iter().any(|m| code(m) == R_COMPLETE && m[1] == n(4.0)) {
+        t.b.set_backlog(A.host, 0);
+        assert!(t.b.resumable(), "quedan lecturas y hay margen: {got:?}");
+        assert!(t.b.resume().is_empty());
+        got.extend(t.recv(A));
+        rounds += 1;
+        assert!(rounds < 20);
+    }
+    assert!(rounds >= 3, "once lecturas de 1 KB con 2500 bytes de margen en {rounds} vueltas");
+    let results: Vec<&Vec<Item>> = got.iter().filter(|m| code(m) == R_OK).collect();
+    let order: Vec<u32> = results.iter().map(|m| m[1].u32().unwrap()).collect();
+    assert_eq!(order, (10..=21).collect::<Vec<_>>());
+    let size = |i: usize| results[i][2].size();
+    assert!(size(9) > 1000 && size(11) < 200, "las lecturas de antes ven lo de antes y la de despues lo nuevo");
+    assert!(!t.b.resumable());
+}
+
+/// B, otro renderer del mismo origen, lee una base suya sin esperar a A.
+fn open_and_read_other(t: &mut T) {
+    t.send(B, vec![n(DATABASES as f64), n(1.0)]);
+    assert_eq!(code(&t.recv(B)[0]), R_OK);
+}

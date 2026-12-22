@@ -393,7 +393,14 @@ impl Channel {
                     st.failed = true;
                     st.msgs.clear();
                     st.bytes = 0;
+                    st.drained = None;
                     return;
+                }
+                let low = st.bytes;
+                if let Some((_, f)) = st.drained.take_if(|d| low <= d.0) {
+                    // Fuera del cerrojo: el aviso puede volver a mirar la cola.
+                    drop(st);
+                    f();
                 }
             }
         });
@@ -421,7 +428,12 @@ struct QueueState {
     bytes: usize,
     closed: bool,
     failed: bool,
+    /// Aviso pendiente de que la cola bajo (ver [`AsyncChannel::when_below`]).
+    drained: Option<(usize, Drained)>,
 }
+
+/// Aviso de que la cola de escritura bajo.
+type Drained = Box<dyn FnOnce() + Send>;
 
 struct WriteQueue {
     state: Mutex<QueueState>,
@@ -464,6 +476,22 @@ impl AsyncChannel {
         lock(&self.queue.state).bytes
     }
 
+    /// Llama a `f` una vez, cuando los bytes pendientes de escribir sean `low` o menos: ahora mismo
+    /// (en este hilo) si ya lo son, y si no en el hilo escritor. Solo hay un aviso pendiente (el
+    /// ultimo pedido sustituye al anterior) y no llega si el canal se rompe o se cierra antes.
+    pub fn when_below(&self, low: usize, f: impl FnOnce() + Send + 'static) {
+        let mut st = lock(&self.queue.state);
+        if st.closed || st.failed {
+            return;
+        }
+        if st.bytes <= low {
+            drop(st);
+            f();
+        } else {
+            st.drained = Some((low, Box::new(f)));
+        }
+    }
+
     pub fn is_alive(&self) -> bool {
         !self.chan.is_broken() && !lock(&self.queue.state).failed
     }
@@ -473,6 +501,7 @@ impl AsyncChannel {
             let mut st = lock(&self.queue.state);
             st.closed = true;
             st.msgs.clear();
+            st.drained = None;
         }
         self.queue.cv.notify_all();
         self.chan.close();
@@ -532,6 +561,27 @@ mod tests {
             r => panic!("esperaba TooLarge, {r:?}"),
         }
         assert!(matches!(b.recv(), Err(IpcError::Broken)));
+    }
+
+    /// El aviso de cola baja llega cuando el otro extremo lee, no antes; y en el acto si ya esta baja.
+    #[test]
+    fn avisa_cuando_la_cola_baja() {
+        let limits = Limits { max_queued_bytes: 8 << 20, write_timeout: None, ..Limits::default() };
+        let (a, b) = Channel::pair_with(limits).unwrap();
+        let a = a.spawn(|_| {}).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let t = tx.clone();
+        a.when_below(0, move || t.send(0).unwrap());
+        assert_eq!(rx.try_recv(), Ok(0), "la cola vacia avisa en el acto");
+        // Mucho mas que lo que cabe en la tuberia: sin leer, la cola no baja.
+        a.send(vec![1; 1 << 20]).unwrap();
+        a.send(vec![2; 1 << 20]).unwrap();
+        a.when_below(0, move || tx.send(1).unwrap());
+        assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+        assert_eq!(b.recv().unwrap().len(), 1 << 20);
+        assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty), "aun queda un mensaje");
+        assert_eq!(b.recv().unwrap().len(), 1 << 20);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(60)), Ok(1));
     }
 
     #[test]

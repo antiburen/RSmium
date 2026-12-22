@@ -15,6 +15,7 @@ pub use crate::graphics::gpu;
 use crate::graphics::{vsync, webgl};
 pub mod fonts;
 mod idb;
+mod storage_out;
 use crate::keepalive;
 use crate::network::sockets;
 pub use crate::network::{broker, scripts};
@@ -458,6 +459,8 @@ pub(crate) struct RendererHost {
     /// lo que enviaron), o en este momento si no contesta (colgado).
     retiring: Option<Instant>,
     retire_seq: Option<u32>,
+    /// Respuestas de IndexedDB y Cache Storage que esperan sitio en su canal.
+    storage: storage_out::StorageOut,
 }
 
 struct Surface {
@@ -768,6 +771,7 @@ impl Processes {
                 fetches: 0,
                 retiring: None,
                 retire_seq: None,
+                storage: Default::default(),
             },
         );
         self.by_key.insert(key.clone(), id);
@@ -879,6 +883,7 @@ impl Processes {
     /// Cierre ordenado: sus peticiones con `keepalive` siguen hasta su plazo.
     fn shutdown_host(&mut self, id: u32) {
         if let Some(h) = self.hosts.remove(&id) {
+            self.idb.set_backlog(id, 0);
             let _ = h.chan.send(ToRenderer::Shutdown {}.encode());
             if self.by_key.get(&h.key) == Some(&id) {
                 self.by_key.remove(&h.key);
@@ -1370,12 +1375,7 @@ impl Processes {
     pub fn poll(&mut self, out: &mut Vec<PageEvent>) {
         out.append(&mut self.deferred);
         self.idb.tick();
-        if self.idb.has_out() {
-            self.deliver_idb();
-        }
-        if self.cache.has_out() {
-            self.deliver_cache(out);
-        }
+        self.pump_storage(out);
         self.retry_gl(out);
         let msgs = self.inbox.drain(MAX_MESSAGES_PER_POLL);
         for m in msgs {
