@@ -483,7 +483,7 @@ mod tests {
     #[test]
     fn wheel_for_another_document_is_dropped() {
         let (chan, _browser) = Channel::pair().unwrap();
-        let (main, woken) = channel();
+        let (main, woken) = wait::channel();
         let raster = rsm_gfx::Renderer::new(rsm_gfx::RenderOptions::default(), 1 << 20, 1 << 20);
         let mut c = Compositor { chan: Arc::new(chan), main, positions: Positions::default(), raster, views: HashMap::new() };
         let (url, status_text, content_type) = ("https://a.example/".into(), "OK".into(), "text/html".into());

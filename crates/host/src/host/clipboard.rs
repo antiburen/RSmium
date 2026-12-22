@@ -69,7 +69,7 @@ impl Processes {
         self.pages.get(&page).and_then(|p| p.ctx.as_ref()).is_some_and(|c| c.policy.enabled(feature))
     }
 
-    fn recent_input(&self, page: PageId) -> Option<Instant> {
+    pub(crate) fn recent_input(&self, page: PageId) -> Option<Instant> {
         self.pages.get(&page).and_then(|p| p.last_input).filter(|t| t.elapsed() < USER_ACTIVATION)
     }
 
@@ -209,7 +209,7 @@ impl Processes {
 
     /// Manda los pixeles de la imagen de `c` y devuelve lo que la describe, dentro de los limites
     /// del protocolo: lo que no cabe se recorta (texto) o no va (HTML e imagen).
-    fn send_pixels(&self, page: PageId, c: Contents) -> ClipboardData {
+    fn send_pixels(&mut self, page: PageId, c: Contents) -> ClipboardData {
         let mut data = ClipboardData { text: c.text, html: c.html, ..ClipboardData::default() };
         let len = |s: &Option<String>| s.as_ref().map_or(0, String::len);
         if len(&data.text) + len(&data.html) > limits::MAX_CLIPBOARD_TEXT {
