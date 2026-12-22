@@ -59,9 +59,7 @@ CookieJar:: fn third_party_exceptions(&self) -> Vec<String>
 Destination:: fn as_str(self) -> &'static str
 Destination:: fn is_navigation(self) -> bool
 Destination:: fn priority(self) -> &'static str
-Feature:: const ALL: [Feature; 5] = [Feature::CrossOriginIsolated, Feature::Fullscreen, Feature::PictureInPicture, Feature::ClipboardRead, Feature::ClipboardWrite]
-Feature:: const ALL: [Feature; 3] = [Feature::CrossOriginIsolated, Feature::Fullscreen, Feature::PictureInPicture]
-Feature:: const ALL: [Feature; COUNT] = [Feature::CrossOriginIsolated, Feature::Fullscreen, Feature::PictureInPicture, Feature::PublicKeyCredentialsCreate, Feature::PublicKeyCredentialsGet]
+Feature:: const ALL: [Feature; COUNT] = [Feature::CrossOriginIsolated, Feature::Fullscreen, Feature::PictureInPicture, Feature::ClipboardRead, Feature::ClipboardWrite, Feature::PublicKeyCredentialsCreate, Feature::PublicKeyCredentialsGet]
 Feature:: fn name(self) -> &'static str
 Fetch:: fn cancel(&self)
 Fetch:: fn canceller(&self) -> Canceller
@@ -363,8 +361,6 @@ permissions_policy: enum Feature
 permissions_policy: fn container_allowlist(allow: &str, feature: Feature, parent: &Origin, src: &Origin) -> Option<Allowlist>
 permissions_policy: fn declared_allowlist(headers: &Headers, feature: Feature, own: &Origin) -> Option<Allowlist>
 permissions_policy: struct Allowlist
-permissions_policy: struct Container([Option<Allowlist>; Feature::ALL.len()])
-permissions_policy: struct Container([Option<Allowlist>; 3])
 permissions_policy: struct Container([Option<Allowlist>; COUNT])
 permissions_policy: struct Policy
 policy: fn compute_referrer(referrer: Option<&Url>, target: &Url, policy: Option<ReferrerPolicy>) -> Option<String>

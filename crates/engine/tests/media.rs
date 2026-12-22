@@ -609,3 +609,16 @@ fn sequence_mode_places_the_earliest_track_at_the_start() {
     }
     assert_eq!(t.host.titles.last().map(String::as_str), Some("-0.2|0.1-0.3"));
 }
+
+/// Sin gesto no se reproduce con sonido; el arnes de WPT lo permite, como wptrunner a Chrome.
+#[test]
+fn a_page_plays_with_sound_without_a_gesture_only_when_allowed() {
+    for allowed in [false, true] {
+        let mut t = Test::scripted();
+        if allowed {
+            t.page.allow_autoplay();
+        }
+        t.load("<!DOCTYPE html><video></video><script>document.querySelector('video').play().catch(e => console.log(e.name))</script>");
+        assert_eq!(t.logs().contains(&"NotAllowedError"), !allowed, "permitido: {allowed}");
+    }
+}

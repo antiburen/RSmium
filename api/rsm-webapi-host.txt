@@ -40,6 +40,7 @@ Policy:: fn url_list(&self, names: &[&str], nonce: &str) -> Option<&[String]>
 Policy:: fn worker_list(&self) -> Option<&[String]>
 RemoteGl:: fn new(send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>) -> RemoteGl
 RemoteGl:: fn with_layer(mut self, ctx: u32) -> RemoteGl
+RemoteGl:: fn with_post(mut self, post: Box<dyn FnMut(&[u8]) -> bool>) -> RemoteGl
 canvas_api: Bitmap.data: Arc<[u8]>
 canvas_api: Bitmap.height: u32
 canvas_api: Bitmap.width: u32
@@ -306,6 +307,7 @@ gl_backend: GlPixels.width: u32
 gl_backend: WebGlBackend: fn frame(&mut self) -> Option<GlPixels>
 gl_backend: WebGlBackend: fn layer(&self) -> Option<u32>
 gl_backend: WebGlBackend: fn peek_frame(&mut self) -> Option<GlPixels>
+gl_backend: WebGlBackend: fn post(&mut self, cmds: &[u8]) -> bool
 gl_backend: WebGlBackend: fn read_buffer(&mut self, _serial: u64, _offset: u32, _len: u32) -> Option<Vec<u8>>
 gl_backend: WebGlBackend: fn read_pixels(&mut self, x: i32, y: i32, w: u32, h: u32) -> Option<GlPixels>
 gl_backend: WebGlBackend: fn reset(&mut self) -> bool
@@ -593,12 +595,12 @@ host: OffsetBox.left: f64
 host: OffsetBox.parent: Option<NodeId>
 host: OffsetBox.top: f64
 host: OffsetBox.width: f64
-host: Permission::ClipboardRead
 host: PaintedContent.identifier: Option<String>
 host: PaintedContent.image: Option<(String, f64, f64)>
 host: PaintedContent.node: NodeId
 host: PaintedContent.rect: [f64; 4]
 host: PaintedContent.size: f64
+host: Permission::ClipboardRead
 host: Permission::Notifications
 host: PopupFeatures.height: Option<u32>
 host: PopupFeatures.left: Option<i32>
@@ -739,8 +741,8 @@ host: struct MseTrackInfo
 host: struct NavigationRequest
 host: struct NavigationTiming
 host: struct OffsetBox
-host: struct PopupFeatures
 host: struct PaintedContent
+host: struct PopupFeatures
 host: struct Rect
 host: struct ResourceTiming
 host: struct ResponseHead
@@ -748,8 +750,8 @@ host: struct ScreenInfo
 host: struct ScriptAnimation
 host: struct ScrollMetrics
 host: struct SheetInfo
-host: struct SvgChar
 host: struct ShiftedBox
+host: struct SvgChar
 host: struct SvgGeometry
 host: struct Viewport
 host: struct WsOpen

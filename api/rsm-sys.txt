@@ -145,7 +145,6 @@ LowMemoryMonitor:: fn new() -> io::Result<LowMemoryMonitor>
 LowMemoryMonitor:: fn wait(&self, timeout: Option<Duration>) -> io::Result<bool>
 MediaWriter:: fn add_aac(&mut self, rate: u32, channels: u32) -> io::Result<u32>
 MediaWriter:: fn add_h264(&mut self, width: u32, height: u32, fps: u32, bitrate: u32) -> io::Result<u32>
-MediaWriter:: fn add_h264_high(&mut self, width: u32, height: u32, fps: u32, bitrate: u32) -> io::Result<u32>
 MediaWriter:: fn add_h264_anamorphic(&mut self, width: u32, height: u32, fps: u32, bitrate: u32, par: (u32, u32)) -> io::Result<u32>
 MediaWriter:: fn add_h264_high(&mut self, width: u32, height: u32, fps: u32, bitrate: u32) -> io::Result<u32>
 MediaWriter:: fn add_hevc(&mut self, width: u32, height: u32, fps: u32, bitrate: u32) -> io::Result<u32>
@@ -358,6 +357,7 @@ gpu: fn library_steps() -> Vec<(&'static str, String)>
 gpu: use compose::{Compositor, GlAlpha, Quad, Source, VideoTexture, gl_layer_usable, yuv_matrix}
 gpu: use d3d::{AdapterInfo, BLIT_HLSL, Device, Driver, Program, ShaderStage, SharedTexture, Texture, compile, receive_shared_handle}
 gpu: use present::{Presenter, SurfaceProducer, SurfaceView, composition_device}
+gpu: use refuse::refuse_library_load
 gpu: use vdec::{HwCodec, HwDecoder, buffer as hw_buffer}
 gpu::compose: GlAlpha::Opaque
 gpu::compose: GlAlpha::Premultiplied
@@ -630,6 +630,7 @@ gpu::present: fn composition_device(device: &Device) -> io::Result<()>
 gpu::present: struct Presenter
 gpu::present: struct SurfaceProducer
 gpu::present: struct SurfaceView
+gpu::refuse: fn refuse_library_load(importer: &str, library: &str) -> io::Result<()>
 gpu::vdec: HwCodec::HevcMain
 gpu::vdec: HwCodec::HevcMain10
 gpu::vdec: HwCodec::Vp9Profile0
@@ -725,8 +726,6 @@ impl<T> Clone for Sender<T>
 impl<T> Drop for Sender<T>
 impl<T> Receiver<T>
 impl<T> Sender<T>
-ipc: use channel::{AsyncChannel, Channel, IpcError, Limits}
-ipc: use channel::{AsyncChannel, Channel, IpcError, Limits}
 ipc: use channel::{AsyncChannel, Channel, IpcError, Limits, Patience}
 ipc: use shm::{FrozenMemory, SharedAccess, SharedHandle, SharedMemory}
 ipc::channel: IpcError::Broken

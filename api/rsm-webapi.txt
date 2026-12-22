@@ -103,8 +103,8 @@ Window:: fn set_timezone(&mut self, changes: &[(i64, i32)])
 Window:: fn storage_access_reply(&mut self, id: u32, granted: bool)
 Window:: fn swap_tree(&mut self, tree: &mut crate::Tree)
 Window:: fn unload(&mut self, budget: Duration, pagehide: bool)
-Window:: fn user_edit(&mut self, edit: UserEdit)
 Window:: fn update_text_tracks(&mut self, node: NodeId, time: Option<f64>, playing: bool) -> crate::CueState
+Window:: fn user_edit(&mut self, edit: UserEdit)
 Window:: fn wants_animation_frame(&self) -> bool
 Window:: fn wants_idle(&self) -> bool
 Window:: fn wheel_blockers(&self) -> Vec<NodeId>
