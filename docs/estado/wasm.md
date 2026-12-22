@@ -158,8 +158,10 @@
   - Squoosh elige la version: WebP con SIMD si `WebAssembly.validate` acepta SIMD (aqui si); AVIF y OxiPNG
     no tienen version SIMD, sino una con hilos que Chrome usa en squoosh.app (aislamiento de origen cruzado,
     `SharedArrayBuffer`). Estas medidas son de antes de los hilos: AVIF (> 40 veces) y OxiPNG (~14)
-    comparan un hilo contra varios. Ya hay memoria compartida y atomicos (abajo); falta medir esas versiones
-    (cada acceso a una memoria compartida va por el camino general de `MemOp`, sin el rapido).
+    comparan un hilo contra varios. Ya hay memoria compartida y atomicos (abajo); falta medir esas versiones.
+    El bucle de despacho se instancia una vez por clase de memoria 0 (propia o compartida), con las mismas
+    instrucciones rapidas y fusionadas en las dos: en rsm-codec compilado a WebAssembly (inflate y CRC32) la
+    memoria compartida cuesta 1,13 veces la propia (2,5 cuando iba por `MemOp`); la propia no cambia (0,99).
 
 - Hilos (propuesta *threads*): memorias `shared` (en `rsm-shmem`: trozos de 64 KiB que se reservan al crecer y
   se cobran al presupuesto de memoria del proceso mientras viva algun almacen o buffer que la vea), todos los

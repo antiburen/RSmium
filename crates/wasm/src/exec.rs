@@ -199,7 +199,7 @@ macro_rules! imm64 {
 macro_rules! load {
     ($r:ident, $mem:ident, $m:expr, $n:literal) => {{
         let ea = ($r[ix($m.a)] as u32 as usize) + $m.off as usize;
-        match $mem.get(ea..ea + $n).and_then(|b| <[u8; $n]>::try_from(b).ok()) {
+        match crate::mem::Heap::ld::<$n>(&$mem, ea) {
             Some(a) => a,
             None => trap!(MemoryOutOfBounds),
         }
@@ -209,10 +209,8 @@ macro_rules! load {
 macro_rules! store {
     ($r:ident, $mem:ident, $m:expr, $bytes:expr) => {{
         let ea = ($r[ix($m.a)] as u32 as usize) + $m.off as usize;
-        let b = $bytes;
-        match $mem.get_mut(ea..ea + b.len()).and_then(|d| <&mut [u8; _]>::try_from(d).ok()) {
-            Some(d) => *d = b,
-            None => trap!(MemoryOutOfBounds),
+        if !crate::mem::Heap::st(&mut $mem, ea, $bytes) {
+            trap!(MemoryOutOfBounds);
         }
     }};
 }
@@ -343,17 +341,11 @@ fn init_frame(stack: &mut [u64], base: usize, code: &Code) {
     stack[base + code.param_slots as usize..base + code.local_slots as usize].fill(0);
 }
 
-/// Lee `N` bytes de la memoria en `ea`.
-#[inline(always)]
-fn load_n<const N: usize>(mem: &[u8], ea: usize) -> Option<[u8; N]> {
-    mem.get(ea..ea + N).and_then(|b| <[u8; N]>::try_from(b).ok())
-}
-
 /// `load_n` o la trampa (sin pasar por un `Result` con los bytes: su error arrastraria el valor
 /// cargado por la pila en cada carga).
 macro_rules! mload {
     ($n:literal, $mem:expr, $ea:expr) => {
-        match load_n::<$n>($mem, $ea) {
+        match crate::mem::Heap::ld::<$n>(&$mem, $ea) {
             Some(b) => b,
             None => trap!(MemoryOutOfBounds),
         }
@@ -362,14 +354,11 @@ macro_rules! mload {
 
 /// Escribe los `N` bytes bajos de `imm` (extendido con ceros) en `a + off`.
 #[inline(always)]
-fn store_imm<const N: usize>(mem: &mut [u8], a: u64, off: u32, imm: u32) -> Result<(), Trap> {
+fn store_imm<const N: usize>(mem: &mut impl crate::mem::Heap, a: u64, off: u32, imm: u32) -> Result<(), Trap> {
     let ea = (a as u32 as usize) + off as usize;
     let bytes = (imm as u64).to_le_bytes();
-    match (mem.get_mut(ea..ea + N).and_then(|d| <&mut [u8; N]>::try_from(d).ok()), bytes.first_chunk::<N>()) {
-        (Some(d), Some(b)) => {
-            *d = *b;
-            Ok(())
-        }
+    match bytes.first_chunk::<N>() {
+        Some(b) if mem.st(ea, *b) => Ok(()),
         _ => {
             std::hint::cold_path();
             Err(Trap::new(TrapKind::MemoryOutOfBounds))
@@ -517,7 +506,20 @@ impl Store {
         let mut stack = std::mem::take(&mut self.stack);
         let mut mem_id = NONE;
         let mut mem = Vec::new();
-        let r = self.run_loop(entry, host, &mut stack, &mut mem_id, &mut mem);
+        // Cada instanciacion del bucle sale cuando la instancia de arriba tiene la otra clase de memoria.
+        let mut shared = false;
+        let r = loop {
+            let r = if shared {
+                self.run_loop::<crate::mem::SharedKind>(entry, host, &mut stack, &mut mem_id, &mut mem)
+            } else {
+                self.run_loop::<crate::mem::PlainKind>(entry, host, &mut stack, &mut mem_id, &mut mem)
+            };
+            match r {
+                Ok(true) => shared = !shared,
+                Ok(false) => break Ok(()),
+                Err(e) => break Err(e),
+            }
+        };
         if mem_id != NONE {
             self.memories[mem_id as usize].data = std::mem::take(&mut mem);
         }
@@ -570,7 +572,16 @@ impl Store {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn run_loop(&mut self, entry: usize, host: &mut dyn Host, stack: &mut Vec<u64>, mem_id: &mut u32, mem: &mut Vec<u8>) -> Result<(), Trap> {
+    /// Bucle de despacho para una clase de memoria 0 (`K`). `Ok(true)`: la instancia de arriba tiene la
+    /// otra clase y hay que seguir con la otra instanciacion; `Ok(false)`: termino.
+    fn run_loop<K: crate::mem::Kind>(
+        &mut self,
+        entry: usize,
+        host: &mut dyn Host,
+        stack: &mut Vec<u64>,
+        mem_id: &mut u32,
+        mem: &mut Vec<u8>,
+    ) -> Result<bool, Trap> {
         // Excepcion pendiente de desenrollar (indice) y su pc.
         let mut pending: Option<(u32, u32)> = None;
         // Modulo de la instancia en curso: solo se vuelve a clonar (operacion atomica) al cambiar de
@@ -585,7 +596,7 @@ impl Store {
             }
             let mut depth = self.frames.len();
             if depth <= entry {
-                return Ok(());
+                return Ok(false);
             }
             let mut fr = self.frames[depth - 1];
             let inst_idx = fr.inst as usize;
@@ -597,6 +608,9 @@ impl Store {
             let nimp = cm.module.num_imported_funcs;
             let mut code = &cm.code[(fr.func - nimp) as usize];
             let want = self.instances[inst_idx].mems.first().copied().unwrap_or(NONE);
+            if self.memories.get(want as usize).is_some_and(|m| m.shm.is_some()) != K::SHARED {
+                return Ok(true);
+            }
             if *mem_id != want {
                 if *mem_id != NONE {
                     self.memories[*mem_id as usize].data = std::mem::take(mem);
@@ -630,7 +644,7 @@ impl Store {
                 () => {{
                     depth = self.frames.len();
                     if depth <= entry {
-                        return Ok(());
+                        return Ok(false);
                     }
                     fr = self.frames[depth - 1];
                     if fr.inst as usize != inst_idx {
@@ -686,7 +700,8 @@ impl Store {
             }
             // La memoria 0 como porcion: su puntero y su longitud se quedan en registros. Lo que la
             // cambia de tamano (o la devuelve al almacen) sale antes a `'outer`.
-            let heap: &mut [u8] = mem.as_mut_slice();
+            let shm = if K::SHARED { self.memories.get(want as usize).and_then(|m| m.shm.clone()) } else { None };
+            let Some(mut heap) = K::heap(mem.as_mut_slice(), shm.as_deref()) else { trap!(Unreachable) };
             loop {
                 // Por referencia: cada brazo lee solo los campos que usa (copiar la instruccion
                 // entera antes del `match` hace decodificarlos todos en el despacho comun).
@@ -906,6 +921,7 @@ impl Store {
                         }
                         let tail = matches!(*ins, Ins::ReturnCall { .. });
                         self.frames[depth - 1].pc = pc as u32;
+                        drop(heap);
                         match self.do_call(host, stack, mem_id, mem, base + fs, sf, base, b as usize, tail, depth) {
                             Ok(()) => continue 'outer,
                             Err(Trap { kind: TrapKind::Exception(e) }) => {
@@ -935,6 +951,7 @@ impl Store {
                         }
                         let tail = matches!(*ins, Ins::ReturnCallIndirect { .. });
                         self.frames[depth - 1].pc = pc as u32;
+                        drop(heap);
                         match self.do_call(host, stack, mem_id, mem, base + fs, sf, base, b as usize, tail, depth) {
                             Ok(()) => continue 'outer,
                             Err(Trap { kind: TrapKind::Exception(e) }) => {
@@ -952,6 +969,7 @@ impl Store {
                         }
                         let tail = matches!(*ins, Ins::ReturnCallRef { .. });
                         self.frames[depth - 1].pc = pc as u32;
+                        drop(heap);
                         match self.do_call(host, stack, mem_id, mem, base + fs, (e - 1) as u32, base, b as usize, tail, depth) {
                             Ok(()) => continue 'outer,
                             Err(Trap { kind: TrapKind::Exception(e) }) => {
@@ -986,10 +1004,10 @@ impl Store {
                         r[ix(d + 1)] = y;
                     }
                     Ins::Const { d, v } => r[ix(d)] = v,
-                    Ins::StoreI8 { a, off, imm } => store_imm::<1>(heap, r[ix(a)], off, imm)?,
-                    Ins::StoreI16 { a, off, imm } => store_imm::<2>(heap, r[ix(a)], off, imm)?,
-                    Ins::StoreI32 { a, off, imm } => store_imm::<4>(heap, r[ix(a)], off, imm)?,
-                    Ins::StoreI64 { a, off, imm } => store_imm::<8>(heap, r[ix(a)], off, imm)?,
+                    Ins::StoreI8 { a, off, imm } => store_imm::<1>(&mut heap, r[ix(a)], off, imm)?,
+                    Ins::StoreI16 { a, off, imm } => store_imm::<2>(&mut heap, r[ix(a)], off, imm)?,
+                    Ins::StoreI32 { a, off, imm } => store_imm::<4>(&mut heap, r[ix(a)], off, imm)?,
+                    Ins::StoreI64 { a, off, imm } => store_imm::<8>(&mut heap, r[ix(a)], off, imm)?,
                     Ins::MemCopy4 { a, b, oa, ob } => {
                         let x = load!(r, heap, crate::ins::M { v: 0, a: a as u32, off: oa }, 4);
                         store!(r, heap, crate::ins::M { v: 0, a: b as u32, off: ob }, x);
@@ -1038,22 +1056,22 @@ impl Store {
                     Ins::I32LoadAdd(x) => {
                         let base = (r[ix(x.b as u32)] as u32).wrapping_add((r[ix(x.a as u32)] as u32).wrapping_shl(x.sh as u32));
                         let ea = base as usize + x.off as usize;
-                        match heap.get(ea..ea + 4) {
-                            Some(b) => r[ix(x.v as u32)] = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as u64,
+                        match crate::mem::Heap::ld::<4>(&heap, ea) {
+                            Some(b) => r[ix(x.v as u32)] = u32::from_le_bytes(b) as u64,
                             None => trap!(MemoryOutOfBounds),
                         }
                     }
                     Ins::I32Load8UAdd(x) => {
                         let base = (r[ix(x.b as u32)] as u32).wrapping_add((r[ix(x.a as u32)] as u32).wrapping_shl(x.sh as u32));
-                        match heap.get(base as usize + x.off as usize) {
-                            Some(b) => r[ix(x.v as u32)] = *b as u64,
+                        match crate::mem::Heap::ld::<1>(&heap, base as usize + x.off as usize) {
+                            Some([b]) => r[ix(x.v as u32)] = b as u64,
                             None => trap!(MemoryOutOfBounds),
                         }
                     }
                     Ins::I32Load8SAdd(x) => {
                         let base = (r[ix(x.b as u32)] as u32).wrapping_add((r[ix(x.a as u32)] as u32).wrapping_shl(x.sh as u32));
-                        match heap.get(base as usize + x.off as usize) {
-                            Some(b) => r[ix(x.v as u32)] = *b as i8 as i32 as u32 as u64,
+                        match crate::mem::Heap::ld::<1>(&heap, base as usize + x.off as usize) {
+                            Some([b]) => r[ix(x.v as u32)] = b as i8 as i32 as u32 as u64,
                             None => trap!(MemoryOutOfBounds),
                         }
                     }
@@ -1146,7 +1164,7 @@ impl Store {
                         let id = self.instances[inst_idx].mems[mi as usize];
                         let mi = &mut self.memories[id as usize];
                         let m64 = mi.memory64;
-                        let data = if *mem_id == id && mi.shm.is_none() { crate::mem::MemView::Plain(&mut *heap) } else { mi.view() };
+                        let data = if *mem_id == id && mi.shm.is_none() { crate::mem::Heap::view(&mut heap) } else { mi.view() };
                         let addr = if m64 { r[ix(a)] } else { r[ix(a)] as u32 as u64 };
                         let Some(ea) = addr.checked_add(off) else { trap!(MemoryOutOfBounds) };
                         if k >= crate::ins::ATOMIC_K {
@@ -1161,6 +1179,7 @@ impl Store {
                         }
                     }
                     Ins::Cold { op, base: b, x, y } => {
+                        drop(heap);
                         put_back!();
                         self.cold(op, inst_idx as u32, r, b as usize, x, y)?;
                         continue_frame(&mut self.frames[depth - 1], pc);

@@ -969,7 +969,7 @@ impl<'a> Tr<'a> {
     fn mem_access(&mut self, code: u8, a: &ops::MemArg, is_load: bool) {
         let mt = self.m.memories[a.mem as usize];
         // Las compartidas no se prestan como porcion al bucle (otros hilos las escriben): por `MemOp`.
-        let fast = a.mem == 0 && !mt.memory64 && !mt.shared && a.offset <= u32::MAX as u64;
+        let fast = a.mem == 0 && !mt.memory64 && a.offset <= u32::MAX as u64;
         let (_, t) = if is_load { crate::validate::load_info(code) } else { crate::validate::store_info(code) };
         if is_load {
             let addr = self.pop();
@@ -1708,14 +1708,14 @@ impl<'a> Tr<'a> {
                     self.pop();
                 }
             }
-            Op::SimdLoad(0, a) if !old_simd() && a.mem == 0 && !self.m.memories[0].memory64 && !self.m.memories[0].shared && a.offset <= u32::MAX as u64 => {
+            Op::SimdLoad(0, a) if !old_simd() && a.mem == 0 && !self.m.memories[0].memory64 && a.offset <= u32::MAX as u64 => {
                 let addr = self.pop();
                 let sa = self.src(addr);
                 let d = addr.slot;
                 self.emit_val(Ins::V128Load(M { v: d, a: sa, off: a.offset as u32 }), d);
                 self.push_temp(true);
             }
-            Op::SimdStore(a) if !old_simd() && a.mem == 0 && !self.m.memories[0].memory64 && !self.m.memories[0].shared && a.offset <= u32::MAX as u64 => {
+            Op::SimdStore(a) if !old_simd() && a.mem == 0 && !self.m.memories[0].memory64 && a.offset <= u32::MAX as u64 => {
                 let v = self.pop();
                 let addr = self.pop();
                 let sv = self.src(v);

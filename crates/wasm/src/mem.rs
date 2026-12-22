@@ -1,13 +1,102 @@
 //! Memoria lineal vista igual sea propia (`&mut [u8]`) o compartida entre hilos (`SharedMemory`), y las
 //! atomicas del prefijo 0xfe.
 //!
-//! El bucle de despacho solo usa porciones: las memorias compartidas no se prestan como porcion (otros
-//! hilos las escriben a la vez) y el traductor lleva todos sus accesos a `Ins::MemOp`, que pasa por aqui.
+//! El bucle de despacho es generico sobre la clase de la memoria 0 ([`Kind`]): con una propia lee y escribe
+//! la porcion; con una compartida, las mismas instrucciones (rapidas y fusionadas) pasan por `SharedMemory`
+//! (otros hilos la escriben a la vez, asi que nunca se presta como porcion).
 
 use crate::ops::AtomicKind;
 use crate::store::{Host, Trap, TrapKind};
 use rsm_shmem::{Rmw, SharedMemory, WaitResult};
 use std::time::Duration;
+
+/// Accesos del bucle de despacho a la memoria 0: `N` bytes en `ea` (little-endian), `None`/`false` fuera.
+pub(crate) trait Heap {
+    fn ld<const N: usize>(&self, ea: usize) -> Option<[u8; N]>;
+    fn st<const N: usize>(&mut self, ea: usize, b: [u8; N]) -> bool;
+    fn view(&mut self) -> MemView<'_>;
+}
+
+/// Memoria propia: la porcion prestada al bucle.
+pub(crate) struct PlainHeap<'a>(pub(crate) &'a mut [u8]);
+
+impl Heap for PlainHeap<'_> {
+    #[inline(always)]
+    fn ld<const N: usize>(&self, ea: usize) -> Option<[u8; N]> {
+        self.0.get(ea..ea + N).and_then(|b| <[u8; N]>::try_from(b).ok())
+    }
+    #[inline(always)]
+    fn st<const N: usize>(&mut self, ea: usize, b: [u8; N]) -> bool {
+        match self.0.get_mut(ea..ea + N).and_then(|d| <&mut [u8; N]>::try_from(d).ok()) {
+            Some(d) => {
+                *d = b;
+                true
+            }
+            None => false,
+        }
+    }
+    fn view(&mut self) -> MemView<'_> {
+        MemView::Plain(self.0)
+    }
+}
+
+/// Memoria compartida: cada acceso, con los limites de ahora (otro hilo puede hacerla crecer).
+pub(crate) struct SharedHeap<'a>(pub(crate) &'a SharedMemory);
+
+impl Heap for SharedHeap<'_> {
+    #[inline(always)]
+    fn ld<const N: usize>(&self, ea: usize) -> Option<[u8; N]> {
+        let mut out = [0u8; N];
+        if N <= 8 {
+            let v = self.0.read(ea, N)?.to_le_bytes();
+            out.copy_from_slice(v.get(..N)?);
+        } else {
+            self.0.read_into(ea, &mut out)?;
+        }
+        Some(out)
+    }
+    #[inline(always)]
+    fn st<const N: usize>(&mut self, ea: usize, b: [u8; N]) -> bool {
+        if N <= 8 {
+            let mut w = [0u8; 8];
+            if let Some(d) = w.get_mut(..N) {
+                d.copy_from_slice(&b);
+            }
+            self.0.write(ea, N, u64::from_le_bytes(w)).is_some()
+        } else {
+            self.0.write_from(ea, &b).is_some()
+        }
+    }
+    fn view(&mut self) -> MemView<'_> {
+        MemView::Shared(self.0)
+    }
+}
+
+/// Clase de la memoria 0 de la instancia en curso; el bucle se instancia una vez por clase.
+pub(crate) trait Kind {
+    const SHARED: bool;
+    type H<'a>: Heap;
+    fn heap<'a>(plain: &'a mut [u8], shared: Option<&'a SharedMemory>) -> Option<Self::H<'a>>;
+}
+
+pub(crate) struct PlainKind;
+pub(crate) struct SharedKind;
+
+impl Kind for PlainKind {
+    const SHARED: bool = false;
+    type H<'a> = PlainHeap<'a>;
+    fn heap<'a>(plain: &'a mut [u8], _: Option<&'a SharedMemory>) -> Option<PlainHeap<'a>> {
+        Some(PlainHeap(plain))
+    }
+}
+
+impl Kind for SharedKind {
+    const SHARED: bool = true;
+    type H<'a> = SharedHeap<'a>;
+    fn heap<'a>(_: &'a mut [u8], shared: Option<&'a SharedMemory>) -> Option<SharedHeap<'a>> {
+        shared.map(SharedHeap)
+    }
+}
 
 pub(crate) enum MemView<'a> {
     Plain(&'a mut [u8]),
