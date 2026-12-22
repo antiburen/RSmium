@@ -18,9 +18,8 @@ Frame:: fn still(list: Arc<DisplayList>, width: u32, height: u32) -> Frame
 Page:: fn autofill(&mut self, host: &mut dyn Host, field: u32, values: &[(crate::autofill::Role, String)]) -> usize
 Page:: fn before_unload(&mut self, host: &mut dyn Host) -> bool
 Page:: fn body_timing(&mut self, id: RequestId, b: rsm_webapi::BodyTiming)
-Page:: fn cache_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8])
-
 Page:: fn boxes_laid_out(&self) -> u64
+Page:: fn cache_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8])
 Page:: fn collect_garbage(&mut self)
 Page:: fn commit(&mut self, host: &mut dyn Host) -> Option<Commit>
 Page:: fn computed(&mut self, node: NodeId, property: &str) -> Option<String>

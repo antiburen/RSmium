@@ -930,7 +930,7 @@ impl Compressed {
         *spent += n * dec.channels() * AAC_SAMPLE_WORK;
         let from = self.skip.min(n);
         self.skip -= from;
-        if from < n && !self.out.push(n - from, |c, i| dec.channel(c)[from + i], room) {
+        if from < n && !self.out.push(n - from, |c| dec.channel(c)[from..].iter().copied(), room) {
             return Err(self.fail());
         }
         Ok(used)
