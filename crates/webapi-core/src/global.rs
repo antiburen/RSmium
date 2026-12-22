@@ -446,6 +446,9 @@ fn setup_global(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
             if storage {
                 return Err(crate::exc::dom_err(&c3, rt, "DataCloneError", "#<SharedArrayBuffer> could not be cloned."));
             }
+            if !c3.page.borrow().cross_origin_isolated {
+                return Err(crate::worker::not_isolated(&c3, rt));
+            }
             return crate::worker::shared_buffer_import(&c3, rt, m);
         }
         match crate::worker::wasm_export(&c3, rt, v)? {

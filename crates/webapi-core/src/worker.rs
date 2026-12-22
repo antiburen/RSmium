@@ -156,6 +156,11 @@ pub(crate) fn wasm_import(cx: &Cx, rt: &mut Runtime, w: WasmShared) -> Res<Value
     }
 }
 
+/// Como Chrome: sin aislamiento un `SharedArrayBuffer` no sale del hilo ni se clona.
+pub(crate) fn not_isolated(cx: &Cx, rt: &mut Runtime) -> Value {
+    dom_err(cx, rt, "DataCloneError", "SharedArrayBuffer transfer requires self.crossOriginIsolated.")
+}
+
 /// `SharedArrayBuffer` sobre una memoria que llega en un mensaje: solo en un realm aislado (el grupo
 /// de agentes de quien la envio).
 pub(crate) fn shared_buffer_import(cx: &Cx, rt: &mut Runtime, m: Arc<rsm_shmem::SharedMemory>) -> Res<Value> {
@@ -394,6 +399,7 @@ pub fn serialize(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> Res<Ve
                         Item::Bytes(Vec::new())
                     }
                     22 | 26 => Item::Host(host_item(cx, rt, x, tag == 26)?),
+                    27 if !cx.page.borrow().cross_origin_isolated => return Err(not_isolated(cx, rt)),
                     27 => match rt.shared_memory_of(x) {
                         Some(m) => Item::Host(HostItem::SharedBuffer(m)),
                         None => return Err(dom_err(cx, rt, "DataCloneError", "The object could not be cloned.")),
