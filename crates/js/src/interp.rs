@@ -1607,6 +1607,42 @@ impl Runtime {
                         sync!();
                         reg!(d) = tri!(self.for_in_next(reg!(s)));
                     }
+                    Op::UsingOpen(d) => {
+                        sync!();
+                        reg!(d) = self.scope_disposer();
+                    }
+                    Op::UsingAdd(c, v) | Op::UsingAddAsync(c, v) => {
+                        sync!();
+                        let is_async = matches!(op, Op::UsingAddAsync(..));
+                        tri!(self.add_disposable(reg!(c), reg!(v), is_async));
+                    }
+                    Op::UsingDispose(c, kv) => {
+                        sync!();
+                        let thrown = (reg!(kv) == Value::int(1)).then(|| reg!(kv + 1));
+                        self.using_begin(reg!(c), thrown);
+                        if let Some(e) = tri!(self.using_dispose(reg!(c))) {
+                            reg!(kv) = Value::int(1);
+                            reg!(kv + 1) = e;
+                        }
+                    }
+                    Op::UsingBegin(c, kv) => {
+                        let thrown = (reg!(kv) == Value::int(1)).then(|| reg!(kv + 1));
+                        self.using_begin(reg!(c), thrown);
+                    }
+                    Op::UsingNext(d, c) => {
+                        sync!();
+                        reg!(d) = tri!(self.using_next(reg!(c)));
+                    }
+                    Op::UsingFail(c, e) => {
+                        sync!();
+                        tri!(self.using_fail(reg!(c), reg!(e)));
+                    }
+                    Op::UsingEnd(c, kv) => {
+                        if let Some(e) = self.using_end(reg!(c)) {
+                            reg!(kv) = Value::int(1);
+                            reg!(kv + 1) = e;
+                        }
+                    }
 
                     Op::GenStart => {
                         sync!();

@@ -653,6 +653,15 @@ impl Parser<'_> {
             let start = self.tok.start;
             let name = self.tok.name;
             let is_let = name == K_LET && self.let_decl()?;
+            if (name == K_USING || name == K_AWAIT)
+                && self.using_scope()
+                && let Some(kind) = self.using_decl(false)?
+            {
+                self.start_using(kind)?;
+                let n = self.var_list(kind, start)?;
+                self.semicolon()?;
+                return Ok(n);
+            }
             match name {
                 K_FUNCTION => return self.func_decl(false, start),
                 K_ASYNC => {
@@ -704,6 +713,52 @@ impl Parser<'_> {
         })
     }
 
+    /// `using` no vale en el nivel superior de un script o de `eval` ni suelto en un `case`.
+    fn using_scope(&self) -> bool {
+        matches!(self.ast.scopes[self.cur()].kind, ScopeKind::Block | ScopeKind::Function | ScopeKind::Arrow | ScopeKind::Body | ScopeKind::Module)
+    }
+
+    /// Si aqui empieza `using x` o `await using x`, sin saltos de linea entre ellos. En la
+    /// cabecera de un `for`, `using of` es el identificador `using` salvo que declare `of`.
+    fn using_decl(&mut self, in_for: bool) -> PResult<Option<VarKind>> {
+        let (p, t, e) = (self.lx.pos, self.tok, self.prev_end);
+        let mut kind = VarKind::Using;
+        if self.kw(K_AWAIT) {
+            if !(self.fc.is_async && !self.fc.no_await) {
+                return Ok(None);
+            }
+            self.next()?;
+            if self.tok.nl {
+                (self.lx.pos, self.tok, self.prev_end) = (p, t, e);
+                return Ok(None);
+            }
+            kind = VarKind::AwaitUsing;
+        }
+        let mut found = false;
+        if self.kw(K_USING) {
+            let n = self.peek()?;
+            found = n.t == T::Name && !n.nl && (n.esc || n.name >= RESERVED);
+            if found && in_for && n.name == K_OF && !n.esc {
+                self.next()?;
+                self.next()?;
+                found = matches!(self.tok.t, T::Assign | T::Semi | T::Comma) || kind == VarKind::AwaitUsing && self.kw(K_OF);
+            }
+        }
+        (self.lx.pos, self.tok, self.prev_end) = (p, t, e);
+        Ok(found.then_some(kind))
+    }
+
+    /// Consume `using` o `await using`.
+    fn start_using(&mut self, kind: VarKind) -> PResult<()> {
+        if kind == VarKind::AwaitUsing {
+            self.note_await();
+            self.ast.module.has_tla |= !self.fc.in_func;
+            self.next()?;
+        }
+        self.next()?;
+        Ok(())
+    }
+
     fn func_decl(&mut self, is_async: bool, start: u32) -> PResult<N> {
         self.next()?;
         let is_gen = self.eat(T::Op(BinOp::Mul))?;
@@ -748,8 +803,11 @@ impl Parser<'_> {
             let dk = match kind {
                 VarKind::Var => DeclKind::Var,
                 VarKind::Let => DeclKind::Let,
-                VarKind::Const => DeclKind::Const,
+                VarKind::Const | VarKind::Using | VarKind::AwaitUsing => DeclKind::Const,
             };
+            if kind.disposes() && !matches!(self.ast.get(t), Node::Ident(_)) {
+                return err(self.ast.pos(t), "Using declarations may not have binding patterns");
+            }
             self.declare_pattern(t, dk)?;
             let mut init = NIL;
             if self.eat(T::Assign)? {
@@ -757,6 +815,9 @@ impl Parser<'_> {
             } else if !(self.no_in && (self.kw(K_IN) || self.kw(K_OF))) {
                 if kind == VarKind::Const {
                     return err(self.tok.start, "Missing initializer in const declaration");
+                }
+                if kind.disposes() {
+                    return err(self.tok.start, "Missing initializer in using declaration");
                 }
                 if !matches!(self.ast.get(t), Node::Ident(_)) {
                     return err(self.tok.start, "Missing initializer in destructuring declaration");
@@ -1188,10 +1249,14 @@ impl Parser<'_> {
             } {
                 Some(VarKind::Let)
             } else {
-                None
+                self.using_decl(true)?
             };
             if let Some(k) = decl {
-                self.next()?;
+                if k.disposes() {
+                    self.start_using(k)?;
+                } else {
+                    self.next()?;
+                }
                 init = self.var_list(k, istart)?;
             } else {
                 let_start = self.kw(K_LET);
@@ -1207,6 +1272,9 @@ impl Parser<'_> {
         if (is_of || self.kw(K_IN)) && init != NIL {
             if is_await && !is_of {
                 return self.unexpected();
+            }
+            if !is_of && decl.is_some_and(VarKind::disposes) {
+                return err(istart, "Using declarations are not allowed in for-in loops");
             }
             if is_of && (let_start || async_of && !is_await) {
                 return err(istart, "The left-hand side of a for-of loop may not be 'async' or 'let'.");

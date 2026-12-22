@@ -66,7 +66,9 @@ pub(crate) mod sym {
     pub const REPLACE: PropKey = PropKey::Sym(SymId(10));
     pub const SEARCH: PropKey = PropKey::Sym(SymId(11));
     pub const SPLIT: PropKey = PropKey::Sym(SymId(12));
-    pub const NAMES: [&str; 13] = [
+    pub const DISPOSE: PropKey = PropKey::Sym(SymId(13));
+    pub const ASYNC_DISPOSE: PropKey = PropKey::Sym(SymId(14));
+    pub const NAMES: [&str; 15] = [
         "iterator",
         "asyncIterator",
         "hasInstance",
@@ -80,6 +82,8 @@ pub(crate) mod sym {
         "replace",
         "search",
         "split",
+        "dispose",
+        "asyncDispose",
     ];
 }
 
@@ -165,6 +169,7 @@ pub(crate) enum P {
     IntlDisplayNames,
     IntlSegmenter,
     IntlSegments,
+    IntlDurationFormat,
     IntlSegmentIter,
     FinRegistry,
     /// El constructor `Error` (de el se lee `Error.stackTraceLimit`).
@@ -172,6 +177,9 @@ pub(crate) enum P {
     /// %IteratorHelperPrototype% y %WrapForValidIteratorPrototype%.
     IteratorHelper,
     WrapIterator,
+    SuppressedError,
+    DisposableStack,
+    AsyncDisposableStack,
     Count,
 }
 

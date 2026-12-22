@@ -21,9 +21,6 @@ const UNSUPPORTED: &[&str] = &[
     "Temporal",
     "ShadowRealm",
     "decorators",
-    "explicit-resource-management",
-    "regexp-modifiers",
-    "regexp-duplicate-named-groups",
     "source-phase-imports",
     "import-defer",
     "tail-call-optimization",
@@ -41,8 +38,6 @@ const UNSUPPORTED: &[&str] = &[
     "export-defer",
     "regexp-buffer-boundaries",
     // Intl: lo que el motor declara como no soportado.
-    "Intl.DurationFormat",
-    "Intl.Locale-info",
     "Intl.Era-monthcode",
     "intl-normative-optional",
 ];

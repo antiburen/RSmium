@@ -1083,6 +1083,8 @@ pub(crate) enum Kind {
     Iter(Box<IterData>),
     Helper(Box<HelperData>),
     ForIn(Box<ForInData>),
+    /// Recursos de `using` y de `DisposableStack`.
+    Disposer(Box<crate::stdlib::disposable::Disposer>),
     /// clase, dato opaco y bytes que el anfitrion guarda fuera del heap por este objeto (cuentan
     /// en el heap y en su limite; cabe en el hueco de la variante, sin coste por objeto).
     Host(u32, u64, u32),
@@ -1480,6 +1482,13 @@ impl Marks<'_> {
             Kind::Helper(h) => {
                 for &v in &h.values {
                     self.value(v);
+                }
+            }
+            Kind::Disposer(d) => {
+                self.value(d.error);
+                for r in &d.items {
+                    self.value(r.value);
+                    self.value(r.method);
                 }
             }
             Kind::ForIn(f) => {
@@ -3099,6 +3108,7 @@ fn obj_bytes(o: &Object) -> usize {
             Kind::Promise(p) => p.reactions.capacity() * 40 + 48,
             Kind::ForIn(f) => f.keys.capacity() * 8,
             Kind::Helper(h) => h.values.capacity() * 8 + 40,
+            Kind::Disposer(d) => d.items.capacity() * size_of::<crate::stdlib::disposable::Resource>() + 48,
             Kind::Bound(b) => b.2.capacity() * 8 + 40,
             Kind::Host(_, _, extra) => *extra as usize,
             // Compartido entre objetos: se reparte.
