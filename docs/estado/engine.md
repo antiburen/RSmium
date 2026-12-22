@@ -39,8 +39,7 @@ No soportado o pendiente:
 - Shadow DOM: estilo, layout, pintura y punteria usan el árbol aplanado; las `<link>` de hojas dentro de una sombra
   no se cargan.
 - Con scripts: los scripts no esperan a las hojas de estilo pendientes; los módulos que llegan juntos se compilan antes de pintar; las hojas que añade un script van al final de la
-  cascada; `scroll` solo se avisa para el documento; la selección
-  hecha por scripts no se pinta; `IntersectionObserver` no descuenta recortes de ancestros; los valores usados de
+  cascada; `scroll` solo se avisa para el documento; `IntersectionObserver` no descuenta recortes de ancestros; los valores usados de
   `getComputedStyle` solo cubren `width` y `height`; el aviso de validación nativo no sale si el envío lo inicia un clic.
 - `Content-Security-Policy` solo restringe scripts (cabecera y `<meta>`), no imágenes ni estilos.
 - Al abrir un menú desplegable hecho con scripts puede quedar una franja sin repintar junto a él.
@@ -102,6 +101,7 @@ No soportado o pendiente:
 - `scroll-padding` y `scroll-margin` se aplican al saltar a un fragmento y en `scrollIntoView()`; `scroll-snap-*` no.
 - SVG: filtros, máscaras, patrones, marcadores, `<image>`, `foreignObject`, `textPath` y animaciones.
 - Formularios: `pattern`, selectores de archivo, fecha y color, `datalist`; texto de los campos sin bidi.
-- Arrastrar y soltar, `contenteditable`, `accesskey` y desplazamiento automático al seleccionar.
+- Arrastrar y soltar, `accesskey` y desplazamiento automático al seleccionar; en `contenteditable` hace falta
+  JavaScript (la edición la hace la ventana de scripts; ver `webapi.md`).
 - `:visited` marca los enlaces seguidos en el propio documento y los que indique el anfitrión.
 - La página no pide `/favicon.ico` si no lo declara.

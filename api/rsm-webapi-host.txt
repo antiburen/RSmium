@@ -256,6 +256,14 @@ host: BoxSizes.border_box: (f64, f64)
 host: BoxSizes.content: Rect
 host: BoxSizes.content_box: (f64, f64)
 host: BoxSizes.device_pixel_content_box: (f64, f64)
+host: ClipboardData.html: Option<String>
+host: ClipboardData.png: Option<Vec<u8>>,
+host: ClipboardData.text: Option<String>
+host: ClipboardOutcome::Blocked
+host: ClipboardOutcome::Failed
+host: ClipboardOutcome::NotAllowed
+host: ClipboardOutcome::NotFocused
+host: ClipboardOutcome::Ok(ClipboardData)
 host: ConsoleLevel::Debug
 host: ConsoleLevel::Error
 host: ConsoleLevel::Info
@@ -326,6 +334,9 @@ host: Host: fn canvas_backend(&mut self) -> Option<Box<dyn crate::CanvasBackend>
 host: Host: fn canvas_frame(&mut self, doc: &Document, node: NodeId, frame: Option<crate::Bitmap>)
 host: Host: fn canvas_layer(&mut self, doc: &Document, node: NodeId, layer: Option<crate::gl_backend::CanvasLayer>)
 host: Host: fn client_rects(&mut self, doc: &Document, node: NodeId) -> Vec<Rect>
+host: Host: fn clipboard_allowed(&mut self, write: bool) -> bool
+host: Host: fn clipboard_read(&mut self, request: u32, image: bool) -> bool
+host: Host: fn clipboard_write(&mut self, request: u32, data: ClipboardData) -> bool
 host: Host: fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>>
 host: Host: fn confirm(&mut self, message: &str) -> bool
 host: Host: fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32)
@@ -495,6 +506,7 @@ host: OffsetBox.left: f64
 host: OffsetBox.parent: Option<NodeId>
 host: OffsetBox.top: f64
 host: OffsetBox.width: f64
+host: Permission::ClipboardRead
 host: Permission::Notifications
 host: Rect.height: f64
 host: Rect.width: f64
@@ -576,6 +588,7 @@ host: WsNotice::Sent(usize)
 host: WsNotice::Text(String)
 host: WsOpen.protocols: Vec<String>
 host: WsOpen.url: String
+host: enum ClipboardOutcome
 host: enum ConsoleLevel
 host: enum CoordEvent
 host: enum CoordOp
@@ -597,6 +610,7 @@ host: enum WsData
 host: enum WsNotice
 host: struct BodyTiming
 host: struct BoxSizes
+host: struct ClipboardData
 host: struct FetchRequest
 host: struct FontFaceEntry
 host: struct FrameTree

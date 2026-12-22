@@ -58,9 +58,19 @@ and dispatches the mouse with that same data, so whatever the user sees is what 
 ## Permissions policy
 `rsm_net::permissions_policy` holds the one policy of the platform: for each document the browser computes which features it
 may use from the parent's policy, the frame element's `allow` and `allowfullscreen` attributes and the `Permissions-Policy`
-header of every document on the way down. Features: `fullscreen`, `picture-in-picture`, `cross-origin-isolated`. The result
+header of every document on the way down. Features: `fullscreen`, `picture-in-picture`, `cross-origin-isolated`,
+`clipboard-read`, `clipboard-write`. The result
 travels in the `DocContext` of the page; the browser checks it before granting anything and the renderer only receives the
 bits (`ScriptContext::features`) to answer its scripts.
+
+## Clipboard
+The browser owns the clipboard. `navigator.clipboard` (`rsm-webapi/clipboard.js`) checks what the page can check for itself
+and the browser checks it again (`host/clipboard.rs`): secure context, permissions policy, keyboard focus and, to write, a
+recent user input (at most 16 writes per input). Reading always ends in a user decision: the browser turns the request into a
+`ClipboardRead` permission question and only then reads; a renderer cannot ask for that permission any other way. Keyboard
+Copy and Cut are answered by the page with the command number the browser gave it, once. Text and HTML travel in the message
+and image pixels (BGRA) in chunks before it; the engine converts them from and to PNG, so no process that touches the system
+clipboard decodes page data. In test mode the pages' clipboard lives in memory.
 
 ## Cross-origin isolation
 COOP `same-origin` and COEP (`require-corp` or `credentialless`) on a top-level document of a secure context open an
@@ -207,7 +217,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | webapi | url, dom, html, css, js, webapi-host, webapi-core and the areas | facade: `Window`, worker thread, hook table; re-exports the interface of all of them; geometry, network and storage are provided by the embedder |
 | webgl | - | GLSL ES to HLSL, validated WebGL GL state, commands and messages with the GPU process |
 | webgl-gpu | sys, webgl | WebGL command executor on Direct3D 11 and context server (GPU process) |
-| editing | css, dom, url, text, layout | text editing: fields, forms (state and submission), selection, find and copy (no JavaScript) |
+| editing | css, dom, url, text, layout | text editing: fields, forms (state and submission), selection, caret movement, find and copy (no JavaScript) |
 | anim | css, dom, webapi-host | CSS transitions and animations and `Element.animate()` (no JavaScript) |
 | canvas | gfx, image, text, webapi-host | 2D canvas rasterizer (no JavaScript; tainting is decided by webapi) |
 | engine | the renderer ones | page lifecycle, style, layout and painting |

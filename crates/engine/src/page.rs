@@ -737,9 +737,19 @@ impl Page {
         self.sync(host);
     }
 
-    pub fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, text: Option<&str>) {
+    /// Una orden de edicion del usuario; `data` es lo que hay en el portapapeles al pegar.
+    pub fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, data: Option<&Clipboard>) {
         if let Some(d) = &mut self.doc {
-            d.edit(host, command, command_id, text);
+            d.edit(host, command, command_id, data);
+        }
+        self.sync(host);
+    }
+
+    /// Respuesta a [`Host::clipboard_read`] o a una escritura con numero de peticion.
+    pub fn clipboard_reply(&mut self, host: &mut dyn Host, request: u32, outcome: &ClipboardOutcome) {
+        if let Some(d) = &mut self.doc {
+            let outcome = crate::clipboard::outcome_to_web(outcome);
+            d.js(move |w| w.clipboard_reply(request, outcome));
         }
         self.sync(host);
     }

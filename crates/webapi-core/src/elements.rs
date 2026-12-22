@@ -1066,7 +1066,19 @@ pub(crate) fn is_editable(d: &Document, n: NodeId) -> bool {
         }
         cur = d.get(x).and_then(|y| y.parent()).filter(|&p| d.element(p).is_some());
     }
-    false
+    d.design_mode && d.is_connected(n)
+}
+
+/// La raiz de una zona editable por `contenteditable`: su padre no lo es.
+pub(crate) fn is_editing_host(d: &Document, n: NodeId) -> bool {
+    let parent = d.get(n).and_then(|x| x.parent()).filter(|&p| d.element(p).is_some());
+    get_attr(d, n, "contenteditable").is_some() && is_editable(d, n) && !parent.is_some_and(|p| is_editable(d, p))
+}
+
+/// La raiz editable que contiene a `n`, sin contar `designMode`.
+pub(crate) fn editing_host_of(d: &Document, n: NodeId) -> Option<NodeId> {
+    let start = if d.element(n).is_some() { n } else { d.get(n)?.parent()? };
+    std::iter::once(start).chain(d.ancestors(start)).find(|&e| is_editing_host(d, e))
 }
 
 // ---- tablas ----

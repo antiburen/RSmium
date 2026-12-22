@@ -81,9 +81,9 @@ No soportado o pendiente:
 - La rueda no pasa a la página al llegar al final de un marco; el tabulador no cruza de un marco a otro; la búsqueda no entra en
   los marcos.
 - Política de permisos (`allow`, `allowfullscreen` y la cabecera `Permissions-Policy`, con la de cada documento de arriba):
-  solo `fullscreen`, `picture-in-picture` y `cross-origin-isolated`. Se analizan 4 KiB de `allow`, en directivas enteras.
+  solo `fullscreen`, `picture-in-picture`, `cross-origin-isolated`, `clipboard-read` y `clipboard-write`. Se analizan 4 KiB de `allow`, en directivas enteras.
   Sin `-Report-Only`, informes ni `document.featurePolicy`.
-- `credentialless`, la directiva `sandbox` de CSP y `frame-src` en un `<meta>`. Los permisos que pide un marco se deniegan, salvo el acceso al almacenamiento.
+- `credentialless`, la directiva `sandbox` de CSP y `frame-src` en un `<meta>`. Los permisos que pide un marco se deniegan, salvo el acceso al almacenamiento y leer el portapapeles con `allow="clipboard-read"` (se pregunta por el origen de arriba).
 - Storage Access API: sin `requestStorageAccessFor`, sin `requestStorageAccess({...})` para otros almacenamientos ni la
   cabecera `Sec-Fetch-Storage-Access`; el acceso no pasa a la siguiente carga del marco (se vuelve a pedir, sin
   preguntar). El marco aislado necesita `allow-storage-access-by-user-activation`.

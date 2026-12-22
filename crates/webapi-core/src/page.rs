@@ -120,7 +120,8 @@ impl PageState {
 /// Activacion transitoria del HTML, como Chrome: durante un gesto del usuario y hasta
 /// [`ACTIVATION_EXPIRY`] despues, mientras nada la consuma. La miran `isActive` y lo que exige un
 /// gesto (abrir ventanas, navegar a otra ventana, enviar formularios a otra).
-pub(crate) fn transient_activation(cx: &Cx) -> bool {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn transient_activation(cx: &Cx) -> bool {
     let pg = cx.page.borrow();
     pg.user_activation || pg.last_activation.is_some_and(|t| t.elapsed() < ACTIVATION_EXPIRY)
 }

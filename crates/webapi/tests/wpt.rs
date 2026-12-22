@@ -159,6 +159,16 @@ fn serve_idb(w: &mut Window, sh: &Shared, b: &mut rsm_idb::Backend, streams: &mu
     any
 }
 
+/// Portapapeles: el falso en memoria de las pruebas. Devuelve si habia respuestas pendientes.
+fn serve_clipboard(w: &mut Window, sh: &Shared) -> bool {
+    let replies = std::mem::take(&mut *sh.clipboard_replies.borrow_mut());
+    let any = !replies.is_empty();
+    for (id, outcome) in replies {
+        w.clipboard_reply(id, outcome);
+    }
+    any
+}
+
 /// Ejecuta un archivo de prueba: (subpruebas superadas, totales, estado del arnes).
 fn run_file(root: &Path, path: &Path) -> (usize, usize, String) {
     let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
@@ -210,7 +220,7 @@ fn run_file(root: &Path, path: &Path) -> (usize, usize, String) {
         serve(&mut w, &shared, root, &mut served);
         w.run_tasks(1000);
         let ops = std::mem::take(&mut *shared.coord.borrow_mut());
-        if serve_idb(&mut w, &shared, &mut idb, &mut streams) | coord.serve(&mut w, ops) {
+        if serve_idb(&mut w, &shared, &mut idb, &mut streams) | coord.serve(&mut w, ops) | serve_clipboard(&mut w, &shared) {
             w.run_tasks(1000);
             if start.elapsed() < Duration::from_secs(20) {
                 continue;

@@ -21,6 +21,7 @@
 //! avisa para el documento, no para cajas con desplazamiento propio; el aviso de validacion nativo no se muestra cuando el
 //! envio lo inicia un clic (si el evento `invalid`).
 
+use crate::clipboard::ClipboardOp;
 use crate::hooks::DomEvent;
 use crate::host::*;
 use crate::limits::*;
@@ -28,6 +29,7 @@ use crate::page::{Doc, Fetch};
 use crate::script::{self, Queue};
 use crate::util::{collapse, trim};
 use rsm_dom::NodeId;
+use rsm_editing::point::byte_of;
 use rsm_url::Url;
 use rsm_webapi as w;
 use std::collections::HashSet;
@@ -55,7 +57,7 @@ impl Doc {
         }
         let time = self.clock;
         let view = &mut self.view;
-        let (r, controls) = self.dom.lend(|s| {
+        let (r, controls, selection) = self.dom.lend(|s| {
             s.set_clock(time);
             let loan = s.loan.clone();
             let held = s.hold_clock();
@@ -75,15 +77,25 @@ impl Doc {
             // En el orden en que entraron, que es el de pintado, no en el del primer cambio.
             modal.sort_by_key(|m| m.0);
             let states: Vec<(NodeId, w::ControlState)> = changed.into_iter().filter_map(|n| Some((n, s.window.control_state(n)?))).collect();
-            (r, (states, modal))
+            let selection = s.window.selection();
+            (r, (states, modal), selection)
         })?;
         let (controls, modal) = controls;
+        self.pull_selection(selection);
         let doc = self.dom.doc();
         for (entry, n, flags) in modal {
             self.view.layer_changed(doc, n, flags, entry);
         }
         for (n, st) in controls {
             let changed = self.view.shared.forms.borrow_mut().mirror(doc, n, &st.value, st.checked, &st.selected);
+            if let Some((a, b, backward)) = st.selection {
+                if let Some(c) = self.view.shared.forms.borrow_mut().get_mut(n).filter(|c| c.kind.is_text()) {
+                    let (a, b) = (byte_of(c.edit.text(), a), byte_of(c.edit.text(), b));
+                    c.edit.select(if backward { b..a } else { a..b });
+                    self.input.field_synced = Some((n, c.edit.selection(), backward));
+                }
+                self.view.canvas.stale = true;
+            }
             for c in changed {
                 self.view.control_changed(doc, c);
                 self.view.content_resized(doc, c);
@@ -108,6 +120,29 @@ impl Doc {
         }
     }
 
+    /// Seleccion de un campo de texto en unidades UTF-16: (inicio, fin, hacia atras).
+    fn field_selection(&self, n: NodeId) -> Option<(u32, u32, bool)> {
+        let forms = self.view.shared.forms.borrow();
+        let c = forms.get(n).filter(|c| c.kind.is_text())?;
+        let s = c.edit.selection();
+        let units = |byte: usize| c.edit.text()[..byte].encode_utf16().count() as u32;
+        Some((units(s.start), units(s.end), c.edit.caret < c.edit.anchor))
+    }
+
+    /// Manda a la ventana el cursor del campo con el foco, si el usuario lo movio.
+    pub(crate) fn push_field_selection(&mut self) {
+        if !self.dom.scripted() {
+            return;
+        }
+        let Some(n) = self.view.ui.focus else { return };
+        let Some((a, b, backward)) = self.field_selection(n) else { return };
+        let now = self.view.shared.forms.borrow().get(n).map(|c| (n, c.edit.selection(), backward));
+        if self.input.field_synced != now {
+            self.input.field_synced = now;
+            self.js(move |w| w.set_field_selection(n, a, b, backward));
+        }
+    }
+
     /// Ofrece un evento a los scripts. `false` si cancelaron la accion por defecto, o si ya
     /// la ejecuto la ventana (la activacion de un clic).
     pub(crate) fn dispatch(&mut self, target: NodeId, event: DomEvent) -> bool {
@@ -116,10 +151,17 @@ impl Doc {
         }
         let (mods, left) = (self.input.mods, self.input.left);
         // Lo que el usuario escribio o eligio tiene que estar en la ventana antes del aviso.
-        if matches!(event, DomEvent::Simple("input"))
+        if matches!(event, DomEvent::Simple("input") | DomEvent::Input(_))
             && let Some(v) = self.user_value(target)
         {
-            self.js(move |w| w.set_control_value(target, &v));
+            // El cursor, con el valor: fijar el valor lo lleva al final.
+            let selection = self.field_selection(target);
+            self.js(move |w| {
+                w.set_control_value(target, &v);
+                if let Some((a, b, backward)) = selection {
+                    w.set_field_selection(target, a, b, backward);
+                }
+            });
         }
         let pointer = match &event {
             DomEvent::Mouse { kind: "mousedown", x, y, button, clicks } => {
@@ -442,6 +484,12 @@ impl Doc {
         for (id, on) in q.fullscreen {
             host.fullscreen(id, on);
         }
+        for op in q.clipboard {
+            match op {
+                ClipboardOp::Write(request, data) => host.clipboard_write(0, request, data),
+                ClipboardOp::Read(request, image) => host.clipboard_read(request, image),
+            }
+        }
         if q.focus.is_some() {
             self.view.popup = None;
             self.show_caret();
@@ -717,6 +765,7 @@ impl Queue {
     pub(crate) fn is_idle(&self) -> bool {
         self.console.is_empty()
             && self.fullscreen.is_empty()
+            && self.clipboard.is_empty()
             && self.frame_exits.is_empty()
             && self.console_dropped == 0
             && self.canvases.is_empty()

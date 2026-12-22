@@ -6,6 +6,7 @@
 //! compartida sin depender del principal.
 
 mod autofill;
+mod clipboard;
 pub mod compositor;
 mod dialogs;
 pub mod engine;
@@ -18,7 +19,7 @@ pub mod webgl;
 
 use compositor::{Msg, Positions};
 use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
-use rsm_engine::host::WsNotice;
+use rsm_engine::host::{Clipboard, WsNotice};
 use rsm_protocol::{
     Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION, PageId,
     PermissionKind, PlayerId, Rect, RequestId, StorageOp, ToBrowser, ToRenderer, limits,
@@ -325,6 +326,8 @@ struct PageCtx {
     next_id: u32,
     /// Marcos que pasaron a pantalla completa: el navegador lo sabe cuando ya esten pintados.
     frame_acks: Vec<u32>,
+    /// Pixeles de la imagen del portapapeles que esta llegando.
+    pixels: Vec<u8>,
 }
 
 impl PageCtx {
@@ -460,8 +463,11 @@ impl EngineHost for PageCtx {
         self.out.push(ToBrowser::PermissionRequest { page: self.id, doc: self.doc, request, kind });
         request
     }
-    fn clipboard_write(&mut self, command_id: u32, text: &str) {
-        self.out.push(ToBrowser::ClipboardWrite { page: self.id, command_id, text: text.into() });
+    fn clipboard_write(&mut self, command_id: u32, request: u32, data: Clipboard) {
+        clipboard::send(&mut self.out, self.id, self.doc, command_id, request, data);
+    }
+    fn clipboard_read(&mut self, request: u32, image: bool) {
+        self.out.push(ToBrowser::ClipboardRead { page: self.id, doc: self.doc, request, image });
     }
     fn same_document_navigation(&mut self, url: &str, replace: bool) {
         self.out.push(ToBrowser::SameDocumentNavigation { page: self.id, doc: self.doc, url: url.into(), replace });
@@ -724,8 +730,17 @@ impl Process {
                 if !self.formats.is_empty() {
                     engine.set_media_formats(&self.formats);
                 }
-                let ctx =
-                    PageCtx { id: *page, doc: 0, fonts: self.fonts.clone(), out: Vec::new(), dirty: true, raf: false, next_id: 0, frame_acks: Vec::new() };
+                let ctx = PageCtx {
+                    id: *page,
+                    doc: 0,
+                    fonts: self.fonts.clone(),
+                    out: Vec::new(),
+                    dirty: true,
+                    raf: false,
+                    next_id: 0,
+                    frame_acks: Vec::new(),
+                    pixels: Vec::new(),
+                };
                 let geometry = (*width, *height, *scale, *zoom);
                 self.pages.insert(
                     *page,
@@ -765,6 +780,8 @@ impl Process {
             | T::Zoom { page, .. }
             | T::Stop { page }
             | T::Edit { page, .. }
+            | T::ClipboardPixels { page, .. }
+            | T::ClipboardReply { page, .. }
             | T::DialogReply { page, .. }
             | T::PermissionReply { page, .. }
             | T::CookieReply { page, .. }
@@ -861,7 +878,17 @@ impl Process {
             }
             T::Stop { .. } => e.stop(h),
             T::TestEval { code, .. } => e.test_eval(h, &code),
-            T::Edit { command, command_id, text, .. } => e.edit(h, command, command_id, text.as_deref()),
+            T::Edit { command, command_id, data, .. } => {
+                let data = clipboard::receive(&mut h.pixels, data);
+                e.edit(h, command, command_id, Some(&data))
+            }
+            T::ClipboardPixels { data, .. } => clipboard::chunk(&mut h.pixels, &data.0),
+            T::ClipboardReply { doc, request, status, data, .. } => {
+                let data = clipboard::receive(&mut h.pixels, data);
+                if doc == h.doc {
+                    e.clipboard_reply(h, request, clipboard::outcome(status, data));
+                }
+            }
             // La entrega el hilo lector a quien la espera (ver `dialogs`).
             T::DialogReply { .. } => {}
             T::PermissionReply { request, granted, .. } => e.permission_reply(h, request, granted),
@@ -929,6 +956,7 @@ impl Process {
                 time_origin_ms,
                 navigation,
                 notifications,
+                clipboard_read,
                 cross_origin_isolated,
                 features,
                 ..
@@ -945,6 +973,7 @@ impl Process {
                     time_origin_ms,
                     navigation,
                     notifications,
+                    clipboard_read,
                     cross_origin_isolated,
                     features,
                 };
@@ -1188,7 +1217,7 @@ mod tests {
             waker: Arc::new(|| {}),
             environment: Arc::default(),
         });
-        (e, PageCtx { id: PAGE, doc: 0, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0, frame_acks: Vec::new() })
+        (e, PageCtx { id: PAGE, doc: 0, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0, frame_acks: Vec::new(), pixels: Vec::new() })
     }
 
     /// Carga `html` como documento `doc` de `url`, con lo que el navegador concede antes.
@@ -1210,6 +1239,7 @@ mod tests {
                 time_origin_ms: 0,
                 navigation: rsm_protocol::ResourceTiming { marks: Vec::new(), next_hop_protocol: String::new(), from_cache: false, timing_allow_passed: false },
                 notifications: None,
+                clipboard_read: None,
                 cross_origin_isolated: false,
                 features: rsm_protocol::frame_features::ALL,
             },

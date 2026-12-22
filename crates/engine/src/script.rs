@@ -17,6 +17,7 @@
 //! descuenta los recortes de los ancestros con `overflow`; los valores usados de
 //! `getComputedStyle` solo cubren `width` y `height`.
 
+use crate::clipboard::ClipboardOp;
 use crate::dom::Loan;
 use crate::hooks::DomEvent;
 use crate::host::{self, ConsoleLevel, Key, ScriptOptions, ScriptServices, StorageOp, StorageReply};
@@ -82,6 +83,8 @@ pub(crate) struct Queue {
     pub frame_exits: Vec<u32>,
     /// Elementos insertados, o cuyo recurso cambio.
     pub resources: Vec<NodeId>,
+    /// Portapapeles: lo que piden los scripts, en orden.
+    pub clipboard: Vec<ClipboardOp>,
     /// Elementos a los que un script puso `src` o `srcdoc` (ver `Doc::frame_source_set`).
     pub sources_set: Vec<(NodeId, bool)>,
     /// `<img>` cuya imagen puede ser otra, y si la cambiaron sus atributos.
@@ -122,6 +125,20 @@ impl Queue {
     pub fn take(&mut self) -> Queue {
         let (next_fetch, next_ws) = (self.next_fetch, self.next_ws);
         std::mem::replace(self, Queue { next_fetch, next_ws, ..Queue::default() })
+    }
+
+    /// Guarda algo para el portapapeles; `false` si hay demasiado pendiente. De las copias que
+    /// no esperan respuesta solo queda la ultima.
+    fn clipboard(&mut self, op: ClipboardOp) -> bool {
+        if matches!(op, ClipboardOp::Write(0, _)) {
+            self.clipboard.retain(|o| !matches!(o, ClipboardOp::Write(0, _)));
+        }
+        let bytes: usize = self.clipboard.iter().map(ClipboardOp::bytes).sum();
+        let room = self.clipboard.len() < crate::limits::MAX_CLIPBOARD_OPS && bytes.saturating_add(op.bytes()) <= 2 * crate::limits::MAX_CLIPBOARD_PIXELS;
+        if room {
+            self.clipboard.push(op);
+        }
+        room
     }
 
     /// Guarda un mensaje saliente. Un script que escribe sin parar no acumula memoria aqui.
@@ -947,6 +964,15 @@ impl w::Host for Bridge {
             q.frame_exits.push(frame);
         }
     }
+    fn clipboard_allowed(&mut self, write: bool) -> bool {
+        self.services(false, |s| s.clipboard_allowed(write))
+    }
+    fn clipboard_write(&mut self, request: u32, data: w::ClipboardData) -> bool {
+        crate::clipboard::from_web(data).is_some_and(|c| self.q.borrow_mut().clipboard(ClipboardOp::Write(request, c)))
+    }
+    fn clipboard_read(&mut self, request: u32, image: bool) -> bool {
+        self.q.borrow_mut().clipboard(ClipboardOp::Read(request, image))
+    }
     fn permission_state(&mut self, what: rsm_webapi::Permission) -> Option<bool> {
         self.services(None, |s| s.permission_state(what))
     }
@@ -1295,7 +1321,7 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
         }
         DomEvent::KeyPress(c) => T::Keyboard {
             kind: "keypress".into(),
-            key: c.to_string(),
+            key: if *c == '\r' { "Enter".into() } else { c.to_string() },
             code: String::new(),
             location: 0,
             repeat: false,
@@ -1304,7 +1330,10 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
             key_code: *c as u32,
             char_code: *c as u32,
         },
-        DomEvent::BeforeInput(text) => T::Input { kind: "beforeinput".into(), data: Some(text.clone()), input_type: "insertText".into(), is_composing: false },
+        DomEvent::BeforeInput(text, input_type) => {
+            T::Input { kind: "beforeinput".into(), data: Some(text.clone()), input_type: (*input_type).into(), is_composing: false }
+        }
+        DomEvent::Input(input_type) => T::Input { kind: "input".into(), data: None, input_type: (*input_type).into(), is_composing: false },
         // Al milisegundo, como lo dan los demas navegadores (0.1 y no 0.10000000149).
         DomEvent::Anim { kind, name, elapsed } if kind.starts_with("transition") => {
             T::Transition { kind: (*kind).into(), property: name.to_string(), elapsed: (f64::from(*elapsed) * 1000.0).round() / 1000.0 }
@@ -1315,7 +1344,7 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
         DomEvent::Simple("input") => T::Input { kind: "input".into(), data: None, input_type: "insertText".into(), is_composing: false },
         DomEvent::Simple(kind) => {
             let bubbles = !matches!(*kind, "load" | "error" | "toggle");
-            let cancelable = matches!(*kind, "submit" | "reset");
+            let cancelable = matches!(*kind, "submit" | "reset" | "selectstart");
             T::Simple { kind: (*kind).into(), bubbles, cancelable }
         }
     }

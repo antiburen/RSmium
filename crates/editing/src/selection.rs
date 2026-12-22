@@ -1,6 +1,8 @@
-//! Seleccion de texto del documento y busqueda en la pagina.
+//! Seleccion del documento (entre dos puntos del DOM, los que ven los scripts) y busqueda en la
+//! pagina.
 
 use crate::limits::{MAX_COPY, MAX_MATCHES};
+use crate::point::{Point, compare};
 use rsm_css::StyleEngine;
 use rsm_css::values::{Display, UserSelect, Visibility, WhiteSpaceCollapse};
 use rsm_dom::{Document, NodeId};
@@ -14,8 +16,8 @@ pub type Ranges = Vec<(NodeId, Range<usize>)>;
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[doc(hidden)] // interno de rsm-engine
 pub struct Selection {
-    pub anchor: TextPosition,
-    pub focus: TextPosition,
+    pub anchor: Point,
+    pub focus: Point,
 }
 
 /// Ancestro mas cercano que no es una caja en linea.
@@ -29,36 +31,65 @@ fn shown(doc: &Document, styles: &StyleEngine, n: NodeId) -> bool {
     parent.and_then(|p| styles.style(p)).is_some_and(|s| s.inherited.visibility == Visibility::Visible && s.layout.display != Display::None)
 }
 
+/// El nodo siguiente a `n` y a todo lo que contiene.
+fn following(doc: &Document, mut n: NodeId) -> Option<NodeId> {
+    loop {
+        let node = doc.get(n)?;
+        if let Some(s) = node.next_sibling() {
+            return Some(s);
+        }
+        n = node.parent()?;
+    }
+}
+
+/// El primer nodo de texto que empieza en `p` o despues (el propio, si `p` esta en un texto).
+fn node_at(doc: &Document, p: Point) -> Option<NodeId> {
+    if doc.get(p.node)?.as_text().is_some() {
+        return Some(p.node);
+    }
+    doc.children(p.node).nth(p.offset as usize).or_else(|| following(doc, p.node))
+}
+
 impl Selection {
+    pub fn caret(p: Point) -> Self {
+        Self { anchor: p, focus: p }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.anchor == self.focus
     }
 
-    pub fn ranges(&self, doc: &Document) -> Ranges {
+    /// Los dos extremos en orden de documento.
+    pub fn ordered(&self, doc: &Document) -> (Point, Point) {
         let (a, f) = (self.anchor, self.focus);
-        if a.node == f.node {
-            return vec![(a.node, a.offset.min(f.offset)..a.offset.max(f.offset))];
-        }
+        if compare(doc, a, f) == std::cmp::Ordering::Greater { (f, a) } else { (a, f) }
+    }
+
+    pub fn ranges(&self, doc: &Document) -> Ranges {
         let mut out = Vec::new();
-        let mut end = None;
-        for n in doc.descendants(doc.root()) {
-            let Some(len) = doc.get(n).and_then(|x| x.as_text()).map(str::len) else { continue };
-            match end {
-                None if n == a.node || n == f.node => {
-                    let (first, last) = if n == a.node { (a, f) } else { (f, a) };
-                    out.push((n, first.offset.min(len)..len));
-                    end = Some(last);
-                }
-                None => {}
-                Some(last) if n == last.node => {
-                    out.push((n, 0..last.offset.min(len)));
-                    return out;
-                }
-                Some(_) => out.push((n, 0..len)),
-            }
+        if self.is_empty() || !self.anchor.valid(doc) || !self.focus.valid(doc) {
+            return out;
         }
-        // Algun extremo ya no esta en el documento.
-        Vec::new()
+        let (a, z) = self.ordered(doc);
+        let Some(first) = node_at(doc, a) else { return out };
+        let inside = doc.get(z.node).is_some_and(|n| n.as_text().is_some());
+        // El primer nodo que ya no entra.
+        let stop = if inside { following(doc, z.node) } else { node_at(doc, z) };
+        let mut n = Some(first);
+        while let Some(x) = n {
+            if Some(x) == stop {
+                break;
+            }
+            if let Some(t) = doc.get(x).and_then(|y| y.as_text()) {
+                let from = if x == a.node { a.position(doc).map_or(0, |p| p.offset) } else { 0 };
+                let to = if x == z.node { z.position(doc).map_or(t.len(), |p| p.offset) } else { t.len() };
+                if from < to {
+                    out.push((x, from..to));
+                }
+            }
+            n = doc.get(x).and_then(|y| y.first_child()).or_else(|| following(doc, x));
+        }
+        out
     }
 
     /// Texto seleccionado, con un salto de linea entre bloques.
@@ -109,28 +140,6 @@ pub fn edge(doc: &Document, styles: &StyleEngine, last: bool) -> Option<TextPosi
         }
     }
     found
-}
-
-/// Nodo de texto visible siguiente o anterior a `n`.
-#[doc(hidden)] // interno de rsm-engine
-pub fn neighbor(doc: &Document, styles: &StyleEngine, n: NodeId, forward: bool) -> Option<NodeId> {
-    let ok = |c: &NodeId| doc.get(*c).is_some_and(|x| x.as_text().is_some_and(|t| !t.is_empty())) && shown(doc, styles, *c);
-    let mut prev = None;
-    let mut seen = false;
-    for c in doc.descendants(doc.root()) {
-        if c == n {
-            if !forward {
-                return prev;
-            }
-            seen = true;
-        } else if ok(&c) {
-            if seen {
-                return Some(c);
-            }
-            prev = Some(c);
-        }
-    }
-    None
 }
 
 #[derive(Default)]
@@ -276,8 +285,14 @@ mod tests {
         let (doc, s) = setup("<p>uno <i>dos</i></p><p>tres\n cuatro</p>");
         let a = edge(&doc, &s, false).unwrap();
         let z = edge(&doc, &s, true).unwrap();
-        let sel = Selection { anchor: z, focus: TextPosition { offset: 1, ..a } };
+        let point = |p: TextPosition| Point::from_position(&doc, p);
+        let sel = Selection { anchor: point(z), focus: point(TextPosition { offset: 1, ..a }) };
         assert_eq!(sel.text(&doc, &s), "no dos\ntres cuatro");
-        assert_eq!(neighbor(&doc, &s, a.node, true), sel.ranges(&doc).get(1).map(|r| r.0));
+        let ranges = sel.ranges(&doc);
+        assert_eq!((ranges.len(), ranges[0].clone()), (3, (a.node, 1..4)));
+        // Con extremos entre elementos: los dos parrafos enteros.
+        let body = doc.descendants(doc.root()).find(|n| doc.element(*n).is_some_and(|e| e.is_html("body"))).unwrap();
+        let all = Selection { anchor: Point::new(body, 0), focus: Point::new(body, 2) };
+        assert_eq!(all.text(&doc, &s), "uno dos\ntres cuatro");
     }
 }

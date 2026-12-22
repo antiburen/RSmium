@@ -1308,7 +1308,8 @@ pub(crate) fn dispatch_click(cx: &Cx, rt: &mut Runtime, n: NodeId, w: Value, ev:
 
 fn has_activation(d: &Document, n: NodeId) -> bool {
     match local(d, n).as_str() {
-        "a" | "area" => has_attr(d, n, "href"),
+        // Un enlace en una zona editable no se sigue: ahi se escribe.
+        "a" | "area" => has_attr(d, n, "href") && !crate::elements::is_editable(d, n),
         "button" | "label" | "summary" => true,
         "input" => !matches!(
             input_type(d, n).as_str(),
@@ -1766,6 +1767,9 @@ pub struct ControlState {
     pub checked: bool,
     /// `<option>` elegidas de un `<select>`, en orden de documento.
     pub selected: Vec<NodeId>,
+    /// Seleccion de un campo de texto (inicio, fin, hacia atras) si la acaba de cambiar un
+    /// script, en unidades UTF-16.
+    pub selection: Option<(u32, u32, bool)>,
 }
 
 /// El integrador cambia el valor por una accion del usuario (ya validada).
@@ -1779,7 +1783,32 @@ pub fn control_state(cx: &Cx, n: NodeId) -> Option<crate::ControlState> {
     }
     let s = cx.s.borrow();
     let selected = if name == "select" { selected_options(&d, &s, n) } else { Vec::new() };
-    Some(crate::ControlState { value: control_value_in(&d, &s, n), checked: name == "input" && checked_in(&d, &s, n), selected })
+    let value = control_value_in(&d, &s, n);
+    drop(s);
+    let selection =
+        cx.s.borrow_mut().node_extra.get_mut(&n).and_then(|x| std::mem::take(&mut x.sel_script).then_some((x.sel_start, x.sel_end, x.sel_backward)));
+    let s = cx.s.borrow();
+    Some(crate::ControlState { value, checked: name == "input" && checked_in(&d, &s, n), selected, selection })
+}
+
+/// El usuario movio el cursor o la seleccion de un campo de texto: lo ven `selectionStart` y
+/// compania, con sus eventos.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn set_selection_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, start: u32, end: u32, backward: bool) -> Res<()> {
+    {
+        let mut s = cx.s.borrow_mut();
+        let x = s.node_extra.entry(n).or_default();
+        let same = x.sel_set && (x.sel_start, x.sel_end, x.sel_backward) == (start, end, backward);
+        (x.sel_start, x.sel_end, x.sel_backward, x.sel_set, x.sel_script) = (start, end, backward, true, false);
+        if same {
+            return Ok(());
+        }
+    }
+    crate::eventloop::queue_fire(cx, rt, Tgt::Node(n), "selectionchange", true, false)?;
+    if start != end {
+        crate::eventloop::queue_fire(cx, rt, Tgt::Node(n), "select", true, false)?;
+    }
+    Ok(())
 }
 
 #[doc(hidden)] // interno de rsm-webapi
@@ -1800,7 +1829,11 @@ fn selection_mixin(c: Cls) -> Cls {
         let s = cx.s.borrow();
         let x = s.node_extra.get(&n);
         let (a, b, back) = x.map_or((len, len, false), |x| {
-            if x.dirty_value || x.sel_start != 0 || x.sel_end != 0 { (x.sel_start.min(len), x.sel_end.min(len), x.sel_backward) } else { (len, len, false) }
+            if x.dirty_value || x.sel_set || x.sel_start != 0 || x.sel_end != 0 {
+                (x.sel_start.min(len), x.sel_end.min(len), x.sel_backward)
+            } else {
+                (len, len, false)
+            }
         });
         drop(s);
         match which {
@@ -1819,7 +1852,10 @@ fn selection_mixin(c: Cls) -> Cls {
             x.sel_start = a;
             x.sel_end = b;
             x.sel_backward = dir == Some("backward");
+            (x.sel_set, x.sel_script) = (true, true);
         }
+        state_changed(cx, rt, n);
+        crate::eventloop::queue_fire(cx, rt, Tgt::Node(n), "selectionchange", true, false)?;
         crate::eventloop::queue_fire(cx, rt, Tgt::Node(n), "select", true, false)?;
         Ok(())
     }
@@ -1866,6 +1902,8 @@ fn selection_mixin(c: Cls) -> Cls {
     .method("select", 0, |cx, rt, call| {
         let n = this_element(cx, rt, call)?;
         if applies(&cx.doc(), n) {
+            // Como Chrome, `select()` da el foco al control (`execCommand('copy')` copia de ahi).
+            crate::focus::focus_node(cx, rt, n)?;
             let len = crate::domcore::utf16_len(&control_value(cx, &cx.doc(), n));
             set_range(cx, rt, n, 0, len, None)?;
         }
@@ -1917,6 +1955,9 @@ fn selection_mixin(c: Cls) -> Cls {
         let x = st.node_extra.entry(n).or_default();
         x.sel_start = s2;
         x.sel_end = e2;
+        (x.sel_set, x.sel_script) = (true, true);
+        drop(st);
+        state_changed(cx, rt, n);
         UNDEF
     })
 }

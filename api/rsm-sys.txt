@@ -1039,21 +1039,27 @@ window::auth: enum Reauth
 window::auth: fn available() -> bool
 window::auth: struct PromptConfig
 window::auth: struct ReauthPrompt
+window::clipboard: Contents.html: Option<String>
+window::clipboard: Contents.image: Option<Image>
+window::clipboard: Contents.text: Option<String>
 window::clipboard: const MAX_CLIPBOARD_BYTES: usize
 window::clipboard: const MAX_IMAGE_SIDE: u32
 window::clipboard: fn build_cf_html(fragment: &str) -> Vec<u8>
 window::clipboard: fn clear() -> io::Result<()>
 window::clipboard: fn dib_to_image(d: &[u8]) -> Option<Image>
+window::clipboard: fn get_contents(image: bool) -> io::Result<Contents>
 window::clipboard: fn get_html() -> io::Result<Option<String>>
 window::clipboard: fn get_image() -> io::Result<Option<Image>>
 window::clipboard: fn get_text() -> io::Result<Option<String>>
 window::clipboard: fn image_to_dibv5(img: &Image) -> Option<Vec<u8>>
 window::clipboard: fn parse_cf_html(data: &[u8]) -> Option<String>
 window::clipboard: fn sequence_number() -> io::Result<u32>
+window::clipboard: fn set_contents(contents: &Contents) -> io::Result<()>
 window::clipboard: fn set_html(fragment: &str, alt_text: Option<&str>) -> io::Result<()>
 window::clipboard: fn set_image(img: &Image) -> io::Result<()>
 window::clipboard: fn set_secret_text(text: &str) -> io::Result<u32>
 window::clipboard: fn set_text(text: &str) -> io::Result<()>
+window::clipboard: struct Contents
 window::dialog: FileFilter.name: String
 window::dialog: FileFilter.patterns: String
 window::dialog: fn open_files(owner: Option<&Window>, title: &str, filters: &[FileFilter], multiple: bool) -> io::Result<Vec<PathBuf>>

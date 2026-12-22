@@ -60,7 +60,13 @@ pub mod limits {
     pub const MAX_FAVICON_SIDE: u32 = 256;
     pub const MAX_DIALOG_TEXT: usize = 64 << 10;
     pub const MAX_CONSOLE_TEXT: usize = 64 << 10;
+    /// Texto y HTML de un contenido del portapapeles, sumados.
     pub const MAX_CLIPBOARD_TEXT: usize = 4 << 20;
+    /// Pixeles (BGRA) de una imagen del portapapeles; viajan en trozos de `MAX_CLIPBOARD_CHUNK`.
+    pub const MAX_CLIPBOARD_PIXELS: usize = 64 << 20;
+    pub const MAX_CLIPBOARD_CHUNK: usize = 4 << 20;
+    /// Lado maximo de esa imagen.
+    pub const MAX_CLIPBOARD_SIDE: u32 = 16_384;
     pub const MAX_COOKIE_LINE: usize = 8192;
     pub const MAX_COOKIE_STRING: usize = 1 << 20;
     pub const MAX_STORAGE_ITEM: usize = 5 << 20;

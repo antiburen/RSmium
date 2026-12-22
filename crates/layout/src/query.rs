@@ -330,6 +330,11 @@ impl Layout {
         self.local_rects(node).into_iter().map(|(i, r)| self.to_viewport(i).bounds(r)).collect()
     }
 
+    /// El nodo genero una caja.
+    pub fn has_box(&self, node: NodeId) -> bool {
+        self.tree.box_of(node).is_some()
+    }
+
     /// `getBoundingClientRect()`. `None` si el nodo no tiene caja.
     pub fn bounding_client_rect(&self, node: NodeId) -> Option<Rect> {
         let v = self.client_rects(node);

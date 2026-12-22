@@ -49,7 +49,14 @@ pub const MAX_FONT_BYTES: usize = 16 << 20;
 /// Bytes de todas las fuentes web de la pagina, ya descomprimidas.
 pub const FONT_BUDGET: usize = 64 << 20;
 /// Campos de texto, formularios, busqueda y copia (en `rsm-editing`).
-pub use rsm_editing::limits::{MAX_COPY, MAX_FIELD, MAX_FORM_BODY, MAX_MATCHES, MAX_UNDO};
+pub use rsm_editing::limits::{MAX_CARET_UNITS, MAX_COPY, MAX_FIELD, MAX_FORM_BODY, MAX_MATCHES, MAX_UNDO};
+/// Bytes de texto mas HTML de una escritura o lectura del portapapeles (el del protocolo).
+pub const MAX_CLIPBOARD_TEXT: usize = 4 << 20;
+/// Bytes BGRA de una imagen del portapapeles (16 millones de pixeles) y lado maximo.
+pub const MAX_CLIPBOARD_PIXELS: usize = 64 << 20;
+pub const MAX_CLIPBOARD_SIDE: u32 = 16_384;
+/// Escrituras y lecturas del portapapeles sin entregar al anfitrion.
+pub const MAX_CLIPBOARD_OPS: usize = 128;
 /// Capas de fondo por caja.
 pub const MAX_LAYERS: usize = 32;
 /// Copias de una imagen de fondo que se dibujan una a una.

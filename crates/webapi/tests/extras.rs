@@ -282,11 +282,12 @@ fn la_entrada_de_navegacion_tiene_los_tiempos_de_recurso() {
     );
 }
 
-/// `document.queryCommandSupported` existe y no admite ninguna orden (sin `execCommand`).
+/// `document.queryCommandSupported` admite las ordenes que `execCommand` ejecuta y solo esas.
 #[test]
 fn query_command_supported() {
     let (mut w, _) = window();
-    assert_eq!(js(&mut w, "[typeof document.queryCommandSupported, document.queryCommandSupported('copy')].join()"), "function,false");
+    let r = js(&mut w, "['copy', 'insertText', 'paste', 'indent', 'undo', 'redo'].map(c => document.queryCommandSupported(c)).join()");
+    assert_eq!(r, "true,true,false,false,true,true");
 }
 
 /// `performance.memory` como Chrome sin `--enable-precise-memory-info`: `MemoryInfo` no es un

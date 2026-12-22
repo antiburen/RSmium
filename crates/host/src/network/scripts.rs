@@ -250,6 +250,7 @@ impl ScriptPolicy {
             navigation: crate::timing::no_timing(),
             // Lo pone quien carga el documento de una pestana; en un marco no hay notificaciones.
             notifications: None,
+            clipboard_read: None,
             cross_origin_isolated: ctx.isolation.capability(&ctx.policy),
             features: ctx.features(),
         }

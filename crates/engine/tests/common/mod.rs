@@ -58,6 +58,9 @@ pub struct Fake {
     pub finds: Vec<(u32, u32, u32)>,
     pub warnings: Vec<String>,
     pub clipboard: Vec<String>,
+    /// Escrituras completas en el portapapeles (orden, peticion, contenido) y lecturas pedidas.
+    pub clipboard_writes: Vec<(u32, u32, Clipboard)>,
+    pub clipboard_reads: Vec<(u32, bool)>,
     pub same_document: Vec<String>,
     pub text_input: Vec<bool>,
     pub damage: Vec<Option<IRect>>,
@@ -216,8 +219,12 @@ impl Host for Fake {
     fn warn(&mut self, message: &str, _source: &str) {
         self.warnings.push(message.into());
     }
-    fn clipboard_write(&mut self, _command_id: u32, text: &str) {
-        self.clipboard.push(text.into());
+    fn clipboard_write(&mut self, command_id: u32, request: u32, data: Clipboard) {
+        self.clipboard.extend(data.text.clone());
+        self.clipboard_writes.push((command_id, request, data));
+    }
+    fn clipboard_read(&mut self, request: u32, image: bool) {
+        self.clipboard_reads.push((request, image));
     }
     fn same_document_navigation(&mut self, url: &str, _replace: bool) {
         self.same_document.push(url.into());

@@ -1178,7 +1178,7 @@ impl Processes {
     }
 
     /// `page` es `ancestor` o esta dentro de alguno de sus marcos.
-    fn page_within(&self, mut page: PageId, ancestor: PageId) -> bool {
+    pub(crate) fn page_within(&self, mut page: PageId, ancestor: PageId) -> bool {
         for _ in 0..=limits::MAX_FRAME_DEPTH {
             if page == ancestor {
                 return true;

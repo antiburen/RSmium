@@ -66,7 +66,8 @@ renderer::engine: EngineHost: fn autofill_focus(&mut self, field: Option<rsm_pro
 renderer::engine: EngineHost: fn before_unload_listeners(&mut self, any: bool)
 renderer::engine: EngineHost: fn cache(&mut self, ctx: u32, data: Vec<u8>)
 renderer::engine: EngineHost: fn cancel_fetch(&mut self, id: RequestId)
-renderer::engine: EngineHost: fn clipboard_write(&mut self, command_id: u32, text: &str)
+renderer::engine: EngineHost: fn clipboard_read(&mut self, request: u32, image: bool)
+renderer::engine: EngineHost: fn clipboard_write(&mut self, command_id: u32, request: u32, data: Clipboard)
 renderer::engine: EngineHost: fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32)
 renderer::engine: EngineHost: fn context_menu(&mut self, info: ContextMenuInfo)
 renderer::engine: EngineHost: fn coord(&mut self, ctx: u32, m: CoordMsg)
@@ -155,13 +156,14 @@ renderer::engine: NavigationRequest.url: String
 renderer::engine: PageEngine: fn autofill(&mut self, host: &mut dyn EngineHost, field: u32, values: &[(rsm_protocol::autofill::FieldRole, String)])
 renderer::engine: PageEngine: fn before_unload(&mut self, host: &mut dyn EngineHost) -> bool
 renderer::engine: PageEngine: fn cache_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8])
+renderer::engine: PageEngine: fn clipboard_reply(&mut self, host: &mut dyn EngineHost, request: u32, outcome: ClipboardOutcome)
 renderer::engine: PageEngine: fn commit(&mut self, host: &mut dyn EngineHost) -> Option<Commit>
 renderer::engine: PageEngine: fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str)
 renderer::engine: PageEngine: fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent)
 renderer::engine: PageEngine: fn document_data(&mut self, host: &mut dyn EngineHost, data: &[u8])
 renderer::engine: PageEngine: fn document_end(&mut self, host: &mut dyn EngineHost, error: Option<NetErrorCode>)
 renderer::engine: PageEngine: fn document_timing(&mut self, host: &mut dyn EngineHost, body: &rsm_protocol::BodyTiming)
-renderer::engine: PageEngine: fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, text: Option<&str>)
+renderer::engine: PageEngine: fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, data: Option<&Clipboard>)
 renderer::engine: PageEngine: fn fetch_blocked(&mut self, host: &mut dyn EngineHost, id: RequestId, blocked: &str)
 renderer::engine: PageEngine: fn fetch_data(&mut self, host: &mut dyn EngineHost, id: RequestId, data: &[u8])
 renderer::engine: PageEngine: fn fetch_end(&mut self, host: &mut dyn EngineHost, id: RequestId, error: Option<NetErrorCode>)
@@ -204,6 +206,7 @@ renderer::engine: PageEngine: fn timer_due(&self) -> Option<Instant>
 renderer::engine: PageEngine: fn unload_document(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn wheel_seen(&mut self, host: &mut dyn EngineHost, event: &InputEvent)
 renderer::engine: PageEngine: fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: rsm_engine::host::WsNotice)
+renderer::engine: ScriptContext.clipboard_read: Option<bool>
 renderer::engine: ScriptContext.cookies: String
 renderer::engine: ScriptContext.cookies_allowed: bool
 renderer::engine: ScriptContext.cross_origin_isolated: bool

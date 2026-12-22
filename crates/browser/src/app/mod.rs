@@ -205,6 +205,7 @@ pub struct Shared {
     /// Lo ultimo que se anuncio de video por hardware: HEVC y tamanos de VP9 de 8 y 10 bits.
     pub gpu_decoders: GpuDecoders,
     pub clipboard: bool,
+    pub(crate) page_clipboard: crate::clipboard::PageClipboard,
     pub test: bool,
     pub window_size: Option<(u32, u32)>,
     /// Agente de usuario de la red si se pidio uno con `--ua` (si no, el de `rsm_net`).
@@ -452,6 +453,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         scale_override: opts.scale,
         gpu_decoders: [(false, false, None, None); 2],
         clipboard: !test,
+        page_clipboard: crate::clipboard::PageClipboard::new(!test),
         test,
         window_size: opts.window_size,
         user_agent,
@@ -1424,6 +1426,10 @@ impl App {
         let decided =
             (!origin.is_opaque()).then(|| permissions::saved(&self.s.profile.settings, &self.s.incog_permissions, incog, &origin.serialize(), kind)).flatten();
         self.s.procs.set_notification_permission(page, decided);
+        let kind = rsm_protocol::PermissionKind::ClipboardRead as u32;
+        let decided =
+            (!origin.is_opaque()).then(|| permissions::saved(&self.s.profile.settings, &self.s.incog_permissions, incog, &origin.serialize(), kind)).flatten();
+        self.s.procs.set_clipboard_permission(page, decided);
         let Some(doc) = self.s.procs.load_document(page, &head, referrer, history_length) else {
             let _ = decide.send(Decision::Cancel);
             return;
@@ -1515,8 +1521,8 @@ impl App {
         let Some((w, t)) = self.find_page(page) else {
             // Una pregunta de una pagina que ya no esta a la vista (quiza en la cache de ida y
             // vuelta) se contesta, para que no espere para siempre.
-            if let PageEvent::Permission { request, .. } = e {
-                self.s.procs.permission_reply(page, request, false);
+            if let PageEvent::Permission { request, kind, .. } = e {
+                self.reply_unseen_permission(page, request, kind);
             } else if let PageEvent::Dialog { dialog, .. } = e {
                 self.s.procs.dialog_reply(page, dialog, false, None);
             }
@@ -1722,11 +1728,7 @@ impl App {
                     self.permission_request(w, t, tab::PermissionPrompt { page: frame, request, kind, origin });
                 }
             }
-            PageEvent::Clipboard { text, .. } => {
-                if self.s.clipboard {
-                    let _ = rsm_sys::window::clipboard::set_text(&text);
-                }
-            }
+            PageEvent::Clipboard { data, reply, .. } => self.page_copies(w, t, data, reply),
             PageEvent::SameDocument { url, replace, .. } => {
                 let tb = &mut self.windows[w].tabs[t];
                 let (title, doc) = tb.entry().map(|e| (e.title.clone(), e.doc)).unwrap_or_default();
@@ -1985,8 +1987,8 @@ impl App {
             }
             Cmd::Paste => {
                 if let Some(p) = page {
-                    let text = if self.s.clipboard { rsm_sys::window::clipboard::get_text().ok().flatten() } else { None };
-                    self.s.procs.edit(p, EditCommand::Paste, text);
+                    let contents = self.s.page_clipboard.read(true);
+                    self.s.procs.edit(p, EditCommand::Paste, contents);
                 }
             }
             Cmd::PageInput(ev) => {
@@ -2005,9 +2007,7 @@ impl App {
                 }
             }
             Cmd::CopyText(t) => {
-                if self.s.clipboard {
-                    let _ = rsm_sys::window::clipboard::set_text(&t);
-                }
+                self.s.page_clipboard.write(rsm_sys::window::clipboard::Contents { text: Some(t), ..Default::default() });
             }
             Cmd::PinTab(i) => {
                 let win = &mut self.windows[w];

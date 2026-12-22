@@ -150,6 +150,8 @@ struct Services {
     history_length: u32,
     /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento.
     notifications: Option<bool>,
+    /// Y sobre leer el portapapeles (tambien lo dice cada respuesta a una lectura).
+    clipboard_read: Option<bool>,
     /// Bits de [`rsm_protocol::frame_features`] que su politica de permisos concede al documento.
     features: u32,
     out: VecDeque<Out>,
@@ -264,6 +266,9 @@ impl e::ScriptServices for Services {
     fn fullscreen_allowed(&mut self) -> bool {
         self.features & p::frame_features::FULLSCREEN != 0
     }
+    fn clipboard_allowed(&mut self, write: bool) -> bool {
+        self.features & if write { p::frame_features::CLIPBOARD_WRITE } else { p::frame_features::CLIPBOARD_READ } != 0
+    }
     fn dialog(&mut self, kind: e::ScriptDialog<'_>, message: &str) -> Option<String> {
         let (kind, default) = match kind {
             e::ScriptDialog::Alert => (p::DialogKind::Alert, ""),
@@ -338,6 +343,7 @@ impl e::ScriptServices for Services {
     fn permission_state(&mut self, what: e::Permission) -> Option<bool> {
         match what {
             e::Permission::Notifications => self.notifications,
+            e::Permission::ClipboardRead => self.clipboard_read,
             _ => None,
         }
     }
@@ -558,8 +564,11 @@ impl e::Host for Bridge<'_> {
         let cut = |s: &str, max: usize| s.chars().take(max).collect::<String>();
         self.0.console(p::ConsoleLevel::Warning, &cut(message, 1024), &cut(source, 1024), 0);
     }
-    fn clipboard_write(&mut self, command_id: u32, text: &str) {
-        self.0.clipboard_write(command_id, text);
+    fn clipboard_write(&mut self, command_id: u32, request: u32, data: e::Clipboard) {
+        self.0.clipboard_write(command_id, request, data);
+    }
+    fn clipboard_read(&mut self, request: u32, image: bool) {
+        self.0.clipboard_read(request, image);
     }
     fn same_document_navigation(&mut self, url: &str, replace: bool) {
         self.0.same_document_navigation(url, replace);
@@ -1116,6 +1125,7 @@ impl PageEngine for Engine {
             (s.third_party, s.access) = (cookies_blocked, false);
             s.cookies.clear();
             s.notifications = ctx.as_ref().and_then(|c| c.notifications);
+            s.clipboard_read = ctx.as_ref().and_then(|c| c.clipboard_read);
             match ctx {
                 Some(c) => {
                     self.page.set_visited_links(c.visited);
@@ -1294,7 +1304,16 @@ impl PageEngine for Engine {
         };
         self.page.stop_find(&mut Bridge(host), a);
     }
-    fn edit(&mut self, host: &mut dyn EngineHost, command: p::EditCommand, command_id: u32, text: Option<&str>) {
+    fn clipboard_reply(&mut self, host: &mut dyn EngineHost, request: u32, outcome: e::ClipboardOutcome) {
+        // `permissions.query` cuenta lo que se acaba de decidir: solo una lectura trae contenido.
+        match &outcome {
+            e::ClipboardOutcome::Ok(c) if *c != e::Clipboard::default() => self.services.borrow_mut().clipboard_read = Some(true),
+            e::ClipboardOutcome::Blocked => self.services.borrow_mut().clipboard_read = Some(false),
+            _ => {}
+        }
+        self.page.clipboard_reply(&mut Bridge(host), request, &outcome);
+    }
+    fn edit(&mut self, host: &mut dyn EngineHost, command: p::EditCommand, command_id: u32, data: Option<&e::Clipboard>) {
         use p::EditCommand as C;
         let c = match command {
             C::Undo => e::EditCommand::Undo,
@@ -1306,7 +1325,7 @@ impl PageEngine for Engine {
             C::SelectAll => e::EditCommand::SelectAll,
             C::Unselect => e::EditCommand::Unselect,
         };
-        self.page.edit(&mut Bridge(host), c, command_id, text);
+        self.page.edit(&mut Bridge(host), c, command_id, data);
     }
     fn stop(&mut self, host: &mut dyn EngineHost) {
         self.page.stop(&mut Bridge(host));

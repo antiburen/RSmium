@@ -2,9 +2,10 @@
 //! `Document` (propio o prestado al parser) y el [`Host`] del integrador.
 
 use crate::cx::{Cx, DocSlot};
+use crate::editing::UserEdit;
 use crate::forms::ControlState;
 use crate::global::WindowOptions;
-use crate::host::Host;
+use crate::host::{ClipboardData, ClipboardOutcome, Host};
 use rsm_dom::{Document, NodeId};
 use rsm_html::Parser;
 use rsm_js::{Runtime, Value};
@@ -950,6 +951,18 @@ impl Window {
     pub fn control_state(&self, node: NodeId) -> Option<ControlState> {
         crate::forms::control_state(&self.cx, node)
     }
+    /// Contesta una peticion de `navigator.clipboard` (ver [`Host::clipboard_read`]).
+    pub fn clipboard_reply(&mut self, id: u32, outcome: ClipboardOutcome) {
+        self.run(move |cx, rt| {
+            let _ = crate::clipboard::reply(cx, rt, id, outcome);
+        });
+    }
+    /// Un `copy`, `cut` o `paste` del usuario en `target` (ver `clipboard::event`): si lo
+    /// cancelaron y, al copiar o cortar, lo que pusieron en `clipboardData`.
+    pub fn clipboard_event(&mut self, target: Option<NodeId>, kind: &str, data: &ClipboardData) -> (bool, ClipboardData) {
+        let (kind, data) = (kind.to_string(), data.clone());
+        self.run(move |cx, rt| crate::clipboard::event(cx, rt, target, &kind, &data).unwrap_or_default()).unwrap_or_default()
+    }
     /// Elemento con el foco.
     pub fn focused(&self) -> Option<NodeId> {
         self.cx.page.borrow().focused
@@ -962,6 +975,32 @@ impl Window {
     pub fn set_selection(&mut self, anchor: (NodeId, u32), focus: (NodeId, u32)) {
         self.run(move |cx, rt| {
             let _ = crate::range::set_selection_points(cx, rt, anchor, focus);
+        });
+    }
+    /// Cursor o seleccion que el usuario dejo en un campo de texto, en unidades UTF-16.
+    pub fn set_field_selection(&mut self, node: NodeId, start: u32, end: u32, backward: bool) {
+        self.run(move |cx, rt| {
+            let _ = crate::forms::set_selection_from_user(cx, rt, node, start, end, backward);
+        });
+    }
+    /// El usuario quito la seleccion.
+    pub fn clear_selection(&mut self) {
+        self.run(|cx, rt| {
+            let _ = crate::range::clear_selection_points(cx, rt);
+        });
+    }
+    /// El usuario escribe, borra, pega o deshace en el editable de la seleccion.
+    pub fn user_edit(&mut self, edit: UserEdit) {
+        let c = self.cx.clone();
+        self.run(move |_, rt| {
+            let _ = crate::editing::user(&c, rt, &edit);
+        });
+    }
+    /// Composicion con IME en el editable: texto provisional o, con `done`, definitivo.
+    pub fn compose(&mut self, text: &str, done: bool) {
+        let (c, text) = (self.cx.clone(), text.to_string());
+        self.run(move |_, rt| {
+            let _ = crate::editing::compose(&c, rt, &text, done);
         });
     }
 

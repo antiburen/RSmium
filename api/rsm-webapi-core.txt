@@ -320,6 +320,7 @@ data: struct FormDataData
 data: struct ParamsData
 data: struct ReaderData
 data: struct UrlData
+document: fn body_of(d: &Document, doc: NodeId) -> Option<NodeId>
 document: fn storage_access_reply(cx: &Cx, id: u32, granted: bool)
 domcore: const MAX_DEPTH: usize
 domcore: const MAX_NODES: usize
@@ -422,8 +423,10 @@ extras: struct Extras
 focus: fn set_focus(cx: &Cx, rt: &mut Runtime, new: Option<NodeId>, trusted: bool) -> Res<()>
 forms: ControlState.checked: bool
 forms: ControlState.selected: Vec<NodeId>
+forms: ControlState.selection: Option<(u32, u32, bool)>
 forms: ControlState.value: String
 forms: fn control_state(cx: &Cx, n: NodeId) -> Option<crate::ControlState>
+forms: fn set_selection_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, start: u32, end: u32, backward: bool) -> Res<()>
 forms: fn set_value_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, v: &str) -> Res<()>
 forms: struct ControlState
 frames: FrameState.base: Option<rsm_url::Url>
@@ -740,6 +743,8 @@ obj: NodeExtra.return_value: Option<String>
 obj: NodeExtra.script: ScriptFlags
 obj: NodeExtra.sel_backward: bool
 obj: NodeExtra.sel_end: u32
+obj: NodeExtra.sel_script: bool
+obj: NodeExtra.sel_set: bool
 obj: NodeExtra.sel_start: u32
 obj: NodeExtra.selected: Option<bool>
 obj: NodeExtra.value: Option<String>
@@ -852,10 +857,12 @@ page: PageState.ws: crate::websocket::WsState
 page: const ACTIVATION_EXPIRY: std::time::Duration
 page: fn base_url(cx: &Cx) -> Url
 page: fn secure_context(cx: &Cx) -> bool
+page: fn transient_activation(cx: &Cx) -> bool
 page: struct PageState
 range: RangeData.end: (NodeId, u32)
 range: RangeData.start: (NodeId, u32)
 range: const MAX_RANGE_DEPTH: usize
+range: fn clear_selection_points(cx: &Cx, rt: &mut Runtime) -> Res<()>
 range: fn selection_points(cx: &Cx) -> Option<((NodeId, u32), (NodeId, u32))>
 range: fn set_selection_points(cx: &Cx, rt: &mut Runtime, anchor: (NodeId, u32), focus: (NodeId, u32)) -> Res<()>
 range: struct RangeData
