@@ -359,7 +359,7 @@ fn open(inner: &Arc<Inner>, p: &Arc<Player>, kind: Option<Container>, total: Opt
     // llego a este reproductor, que aun no tenia proceso o al que el proceso aun no conocia. Sin el,
     // un HEVC (solo por hardware) esperaria en vano y un H.264 seguiria por software.
     if !gpu && inner.gpu_h264(p.incognito) {
-        let _ = proc.chan.send(ToMedia::GpuReady { player: p.key }.encode());
+        proc.control(&ToMedia::GpuReady { player: p.key });
     }
     // Lo que se ordeno antes de estar listo, y a partir de aqui las ordenes van directas.
     let mut e = lock(&p.early);
@@ -371,11 +371,11 @@ fn open(inner: &Arc<Inner>, p: &Arc<Player>, kind: Option<Container>, total: Opt
         mixer.set_rate(p.key, r);
     }
     if e.hidden {
-        let _ = proc.chan.send(ToMedia::Visible { player: p.key, visible: false }.encode());
+        proc.control(&ToMedia::Visible { player: p.key, visible: false });
     }
     if let Some((ticks, seq)) = e.seek.take() {
         mixer.seek(p.key, ticks);
-        let _ = proc.chan.send(ToMedia::Seek { player: p.key, ticks, seq }.encode());
+        proc.control(&ToMedia::Seek { player: p.key, ticks, seq });
     }
     if e.playing {
         mixer.play(p.key, true);

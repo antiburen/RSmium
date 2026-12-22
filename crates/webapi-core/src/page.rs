@@ -37,6 +37,9 @@ pub struct PageState {
     /// El navegador abre los PDF: `navigator.pdfViewerEnabled` y la lista fija de plugins.
     pub pdf_viewer: bool,
     pub time_origin: f64,
+    pub navigation: crate::host::NavigationTiming,
+    /// `crossOriginIsolated` (lo decide el navegador).
+    pub cross_origin_isolated: bool,
     pub cookies_allowed: bool,
     pub window_name: String,
     pub console_group: u32,
@@ -81,6 +84,8 @@ impl PageState {
             languages: vec!["en-US".into(), "en".into()],
             pdf_viewer: false,
             time_origin: 0.0,
+            navigation: Default::default(),
+            cross_origin_isolated: false,
             cookies_allowed: true,
             window_name: String::new(),
             console_group: 0,

@@ -394,6 +394,22 @@ fn hostile_main() -> ! {
         "enorme" => {
             idb(u32::MAX.to_le_bytes().to_vec());
         }
+        "sin_recoger" => {
+            // Unas cuantas bases de nombre largo y la lista pedida muchas veces: cada respuesta
+            // pasa de 1 MiB.
+            let mut msgs = Vec::new();
+            for i in 1..=20 {
+                let name = format!("{i:0>32000}");
+                msgs.push(Item::List(vec![n(1.0), n(f64::from(i)), Item::str(&name), n(1.0), n(f64::from(i)), n(f64::from(i))]));
+                msgs.push(Item::List(vec![n(6.0), n(f64::from(i))]));
+            }
+            msgs.extend((0..40).map(|i| Item::List(vec![n(3.0), n(f64::from(100 + i))])));
+            for chunk in stream(&msgs[..40]).chunks(1 << 19).map(<[u8]>::to_vec).chain([stream(&msgs[40..])]) {
+                idb(chunk);
+            }
+            // Y no lee nada: lo que no cabe en el canal se queda en el navegador.
+            std::thread::sleep(Duration::from_secs(300));
+        }
         "inventada" => {
             // Una escritura en una transaccion que nunca abrio.
             idb(stream(&[Item::List(vec![n(20.0), n(7.0), n(1.0), n(1.0), Item::Null, Item::Bytes(vec![]), Item::Bool(true)])]));
@@ -430,6 +446,20 @@ fn hostile(scenario: &str) -> (Processes, u32) {
     let mut p = processes("hostile_idb_entry", vec![("RSM_HOSTIL_IDB".into(), scenario.into())]);
     let (page, _) = load(&mut p, &net(false), &format!("http://127.0.0.1:{port}/"));
     (p, page)
+}
+
+/// Las respuestas de IndexedDB que no caben en el canal esperan en el navegador, con un tope por
+/// renderer (512 MiB, bajado aqui): pasarlo lo expulsa.
+#[test]
+fn hostile_renderer_unsent_replies() {
+    let (mut p, page) = hostile("sin_recoger");
+    p.idb.set_max_unsent(8 << 20);
+    let evs = pump_until(&mut p, Duration::from_secs(120), |e| matches!(e, PageEvent::Gone { .. }));
+    let gone = evs.iter().find_map(|e| match e {
+        PageEvent::Gone { page: x, reason } if *x == page => Some(reason.clone()),
+        _ => None,
+    });
+    assert!(matches!(&gone, Some(GoneReason::Killed(w)) if w.contains("sin recoger")), "{gone:?}");
 }
 
 #[test]

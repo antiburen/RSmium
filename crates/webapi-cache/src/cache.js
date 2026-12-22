@@ -8,7 +8,7 @@
   const thenF = PromiseC.prototype.then;
   const MapC = Map, mGet = MapC.prototype.get, mSet = MapC.prototype.set, mDel = MapC.prototype.delete, mHas = MapC.prototype.has, mForEach = MapC.prototype.forEach, mClear = MapC.prototype.clear;
   const WM = WeakMap, wmGet = WeakMap.prototype.get, wmSet = WeakMap.prototype.set;
-  const RequestC = g.Request, fetchF = g.fetch, abF = g.Response.prototype.arrayBuffer, FR = g.FinalizationRegistry, frRegister = FR.prototype.register;
+  const RequestC = g.Request, FR = g.FinalizationRegistry, frRegister = FR.prototype.register;
   const urlOf = gopd(RequestC.prototype, 'url').get, indexOfF = StringC.prototype.indexOf, sliceF = StringC.prototype.slice;
   const iterSym = Symbol.iterator, tagSym = Symbol.toStringTag;
   // Arrays internos sin prototipo: un setter que la pagina ponga en Array.prototype no los toca.
@@ -22,6 +22,10 @@
   }
   const ex = (name, msg) => new DOMEx(msg, name);
   const then = (p, a, b) => apply(thenF, p, [a, b]);
+  // Escucha una promesa interna (`N.readBody`, `N.fetch`), que la pagina no ve. Con `constructor`
+  // propio no se consulta nada de la pagina al escuchar, y se cumple con una caja sin prototipo
+  // (`{ v }`): ningun `then` de la pagina puede cambiar lo que se guarda.
+  const inner = (p, a, b) => { dp(p, 'constructor', { __proto__: null, value: undefined }); then(p, x => a(x.v), b); };
   // Promesa con el resultado de `f` (o rechazada con lo que lance).
   const run = f => new PromiseC(res => { res(f()); });
 
@@ -172,7 +176,7 @@
     // Sin cuerpo no se lee nada (la respuesta no queda usada).
     for (let i = 0; i < resps.length; i++) {
       if (N.respInfo(resps[i])[4]) { bodies[i] = null; if (--left === 0) done(); continue; }
-      then(apply(abF, resps[i], []), b => { bodies[i] = b; if (--left === 0) done(); }, e => failed(e));
+      inner(N.readBody(resps[i]), b => { bodies[i] = b; if (--left === 0) done(); }, e => failed(e));
     }
     const sent = then(all, () => call(id => {
       const ops = nil();
@@ -278,7 +282,7 @@
     let left = reqs.length, done = null, failed = null;
     const all = new PromiseC((res, rej) => { done = res; failed = rej; });
     for (let i = 0; i < reqs.length; i++) {
-      then(apply(fetchF, g, [reqs[i]]), r => {
+      inner(N.fetch(reqs[i]), r => {
         try { checkResponse(r, where, true); } catch (e) { failed(e); return; }
         resps[i] = r;
         if (--left === 0) done();

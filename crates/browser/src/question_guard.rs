@@ -1,7 +1,7 @@
-//! Contestar una pregunta del navegador (un permiso, descargar varios archivos) solo vale si ya
-//! estaba a la vista: como Chrome, las pulsaciones sobre una pregunta recien aparecida no
-//! cuentan, para que un doble clic o un clic que iba a otra cosa no conteste lo que no se ha
-//! llegado a leer. Aqui esta tambien el reloj de esos plazos, que las pruebas paran y adelantan.
+//! Contestar una pregunta (un permiso, descargar varios archivos o un dialogo de la pagina) solo
+//! vale si ya estaba a la vista: como Chrome, las pulsaciones sobre una pregunta recien aparecida
+//! no cuentan, para que un doble clic, o un clic o una tecla que iban a otra cosa, no contesten lo
+//! que no se ha llegado a leer. Aqui esta tambien el reloj de esos plazos, que las pruebas paran y adelantan.
 
 use rsm_protocol::{PageId, RequestId};
 use std::time::{Duration, Instant};
@@ -31,6 +31,8 @@ pub(crate) enum Question {
     Permission(u64, PageId, RequestId),
     /// Descargar varios archivos: la pestana y el origen.
     Downloads(u64, String),
+    /// Un dialogo de la pagina o el de salida: la pestana, la pagina, su numero y si es de salida.
+    Dialog(u64, PageId, u32, bool),
 }
 
 /// La pregunta pintada en una ventana y la que habia al bajar el boton.
@@ -38,6 +40,8 @@ pub(crate) enum Question {
 pub(crate) struct QuestionGuard {
     shown: Option<(Question, Instant)>,
     pressed: Option<Question>,
+    /// La pregunta cuyos botones tienen el foco del teclado.
+    pub(crate) focused: Option<Question>,
 }
 
 impl QuestionGuard {
@@ -63,11 +67,24 @@ impl QuestionGuard {
         self.pressed = armed.map(|s| s.0.clone());
     }
 
+    /// Baja una tecla que contesta: como el boton, pero una repetida (mantenida) no vale.
+    pub(crate) fn press_key(&mut self, now: Instant, repeat: bool) {
+        self.press(now);
+        if repeat {
+            self.pressed = None;
+        }
+    }
+
     /// Se suelta el boton sobre una respuesta: vale si `current`, la pregunta que se contestaria,
     /// es la que habia al bajarlo.
     pub(crate) fn release(&mut self, current: Option<Question>) -> bool {
         let pressed = self.pressed.take();
-        pressed.is_some() && pressed == current
+        let valid = pressed.is_some() && pressed == current;
+        if valid {
+            // La siguiente empieza su plazo aunque sea igual que esta.
+            self.shown = None;
+        }
+        valid
     }
 }
 
@@ -124,9 +141,29 @@ mod tests {
         assert!(!click(&mut g, at(5000), question(2)));
         assert!(click(&mut g, at(5500), question(2)));
         // Activarse con el boton bajado lo anula.
+        g.painted(question(2), at(5500));
         g.press(at(6000));
         g.restart(at(6000));
         assert!(!g.release(question(2)));
+    }
+
+    #[test]
+    fn a_held_key_never_answers_and_each_question_starts_over() {
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let mut g = QuestionGuard::default();
+        let leave = Some(Question::Dialog(1, 1, 0, true));
+        g.painted(leave.clone(), at(0));
+        g.press_key(at(5000), true);
+        assert!(!g.release(leave.clone()));
+        g.press_key(at(5000), false);
+        assert!(g.release(leave.clone()));
+        // La misma, pedida otra vez antes de que se haya pintado sin ella.
+        g.press_key(at(5100), false);
+        assert!(!g.release(leave.clone()));
+        g.painted(leave.clone(), at(5100));
+        g.press_key(at(5200), false);
+        assert!(!g.release(leave));
     }
 
     #[test]

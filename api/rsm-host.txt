@@ -78,6 +78,7 @@ IdbHub:: fn receive(&mut self, incognito: bool, client: Client, origin: &OriginK
 IdbHub:: fn resumable(&self) -> bool
 IdbHub:: fn resume(&mut self) -> Vec<(u32, String)>
 IdbHub:: fn set_backlog(&mut self, host: u32, bytes: usize)
+IdbHub:: fn set_max_unsent(&mut self, bytes: usize)
 IdbHub:: fn take_out(&mut self) -> Vec<(Client, Vec<u8>)>
 IdbHub:: fn tick(&mut self)
 IdbHub:: fn with_usage(normal: SharedUsage, incognito: SharedUsage) -> IdbHub
@@ -159,8 +160,10 @@ Processes:: fn create_page(&mut self, o: PageOptions) -> Result<PageId, String>
 Processes:: fn dialog_reply(&mut self, page: PageId, dialog: u32, accepted: bool, text: Option<String>)
 Processes:: fn document_data(&mut self, page: PageId, doc: DocumentId, data: &[u8]) -> bool
 Processes:: fn document_end(&mut self, page: PageId, doc: DocumentId, error: Option<NetErrorCode>)
+Processes:: fn document_timing(&mut self, page: PageId, doc: DocumentId, body: &rsm_net::BodyTiming)
 Processes:: fn drawn(&self, page: PageId) -> bool
 Processes:: fn edit(&mut self, page: PageId, command: EditCommand, text: Option<String>)
+Processes:: fn fetch_threads(&self, page: PageId) -> (usize, usize)
 Processes:: fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool)
 Processes:: fn forget_retired(&mut self, incognito: bool)
 Processes:: fn frame_leave_answer(&mut self, top: PageId, go: bool)
@@ -181,6 +184,7 @@ Processes:: fn page_fetches(&self, page: PageId) -> usize
 Processes:: fn page_in_background(&self, page: PageId) -> Option<bool>
 Processes:: fn page_key(&self, page: PageId) -> Option<&SiteKey>
 Processes:: fn page_pid(&self, page: PageId) -> Option<u32>
+Processes:: fn permission_dismiss(&mut self, page: PageId, request: RequestId)
 Processes:: fn permission_reply(&mut self, page: PageId, request: RequestId, granted: bool)
 Processes:: fn poll(&mut self, out: &mut Vec<PageEvent>)
 Processes:: fn priority_boosted(&self, page: PageId) -> bool
@@ -225,10 +229,12 @@ SharedUsage:: fn idb_of_site(&self, site: &str) -> u64
 SharedUsage:: fn replace_idb(&self, all: Vec<(OriginKey, u64)>)
 SharedUsage:: fn set_idb(&self, k: &OriginKey, bytes: u64)
 SiteKey:: fn fits(&self, url: &Url, content_type: &str) -> bool
+SiteKey:: fn for_document(url: &Url, headers: &rsm_net::Headers, incognito: bool) -> SiteKey
 SiteKey:: fn for_frame(url: &Url, top: &Site, incognito: bool) -> SiteKey
 SiteKey:: fn for_pdf(pdf: &Url, top: &Site, incognito: bool) -> SiteKey
 SiteKey:: fn for_url(url: &Url, incognito: bool) -> SiteKey
 SiteKey:: fn is_pdf(&self) -> bool
+SiteKey:: fn isolate(self, origin: &Origin, top: Option<&Origin>) -> SiteKey
 cache: const INCOGNITO_QUOTA: Quota
 cache: const MAX_DRAIN: usize
 cache: const MAX_HOST_OUT: usize
@@ -367,6 +373,7 @@ host: ProcessInfo.private_bytes: u64
 host: ProcessInfo.site: String
 host: ProcessInfo.working_set: u64
 host: SiteKey.incognito: bool
+host: SiteKey.isolated: bool
 host: SiteKey.site: String
 host: SiteKey.within: Option<String>
 host: enum GoneReason
@@ -389,6 +396,7 @@ host::fonts: FontShare.source: Arc<DirSource>
 host::fonts: const UI_FONT_BUDGET: usize
 host::fonts: struct FontServer
 host::fonts: struct FontShare
+host::isolation: use rsm_net::isolation::{FEATURE, Isolation}
 idb: fn host_of(origin: &str) -> &str
 idb: struct IdbHub
 impl CacheHub
@@ -427,6 +435,7 @@ mod coord
 mod embed
 mod host
 mod host::fonts
+mod host::isolation
 mod idb
 mod inbox
 mod netlog
@@ -434,12 +443,15 @@ mod timing
 netlog: struct Entry
 netlog: struct NetLog
 network::broker: DocContext.address_space: rsm_net::AddressSpace
+network::broker: DocContext.isolation: crate::host::isolation::Isolation
 network::broker: DocContext.origin: Origin
 network::broker: DocContext.top_origin: Origin
 network::broker: DocContext.top_site: Site
 network::broker: DocContext.url: Url
 network::broker: Reject::Policy(&'static str)
 network::broker: const MAX_FETCHES_PER_PAGE: usize
+network::broker: const MAX_FETCH_THREADS_PER_PAGE: usize
+network::broker: const MAX_FETCH_THREADS_PER_RENDERER: usize
 network::broker: enum Reject
 network::broker: fn build_request(doc: &DocContext, url: &str, method: &str, headers: &[(String, String)], body: Option<Vec<u8>>, dest: p::Destination, mode: p::RequestMode, credentials: p::Credentials, cache: p::CacheMode, redirect: p::RedirectMode, referrer: p::ReferrerPolicy) -> Result<Request, Reject>
 network::broker: fn destination(d: p::Destination) -> Destination
@@ -503,4 +515,6 @@ playback::mixer: struct Meter
 playback::mixer: struct Mixer
 playback::mixer: type Listener = Arc<dyn Fn(Notice) + Send + Sync>
 timing: fn body_timing(b: &rsm_net::BodyTiming, withheld: bool) -> p::BodyTiming
+timing: fn navigation_timing(head: &rsm_net::ResponseHead) -> p::ResourceTiming
+timing: fn no_timing() -> p::ResourceTiming
 timing: fn resource_timing(t: &rsm_net::Timing, withheld: bool) -> p::ResourceTiming

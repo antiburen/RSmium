@@ -108,6 +108,15 @@ const BIN: &[&str] = &[
     "i64x2.ge_s",
     "i64x2.extmul_low_i32x4_s",
     "i64x2.extmul_high_i32x4_u",
+    "i64x2.extmul_low_i32x4_u",
+    "i64x2.extmul_high_i32x4_s",
+    "i8x16.relaxed_swizzle",
+    "f32x4.relaxed_min",
+    "f32x4.relaxed_max",
+    "f64x2.relaxed_min",
+    "f64x2.relaxed_max",
+    "i16x8.relaxed_q15mulr_s",
+    "i16x8.relaxed_dot_i8x16_i7x16_s",
     "f32x4.add",
     "f32x4.sub",
     "f32x4.mul",
@@ -189,6 +198,41 @@ const UN: &[&str] = &[
     "f64x2.promote_low_f32x4",
     "f64x2.convert_low_i32x4_s",
     "f64x2.convert_low_i32x4_u",
+    "i32x4.relaxed_trunc_f32x4_s",
+    "i32x4.relaxed_trunc_f32x4_u",
+    "i32x4.relaxed_trunc_f64x2_s_zero",
+    "i32x4.relaxed_trunc_f64x2_u_zero",
+];
+
+/// Relaxed SIMD de tres operandos.
+const TERN: &[&str] = &[
+    "f32x4.relaxed_madd",
+    "f32x4.relaxed_nmadd",
+    "f64x2.relaxed_madd",
+    "f64x2.relaxed_nmadd",
+    "i8x16.relaxed_laneselect",
+    "i16x8.relaxed_laneselect",
+    "i32x4.relaxed_laneselect",
+    "i64x2.relaxed_laneselect",
+    "i32x4.relaxed_dot_i8x16_i7x16_add_s",
+];
+
+/// Constantes de borde de f64 (bits): infinitos, ceros, 1, maximo, subnormales y NaN.
+const F64_EDGES: &[u64] = &[
+    0x7ff0_0000_0000_0000,
+    0xfff0_0000_0000_0000,
+    0x8000_0000_0000_0000,
+    0,
+    0x3ff0_0000_0000_0000,
+    0xbff8_0000_0000_0000,
+    0x7fef_ffff_ffff_ffff,
+    0xffef_ffff_ffff_ffff,
+    1,
+    0x000f_ffff_ffff_ffff,
+    0x0010_0000_0000_0000,
+    0x7ff8_0000_0000_0000,
+    0x41e0_0000_0000_0000,
+    0xc1e0_0000_0020_0000,
 ];
 
 const SHIFT: &[&str] = &[
@@ -222,7 +266,25 @@ const LANES: &[(&str, u64, &str)] = &[
 /// el compilador ponga los operandos (la especificacion la deja libre): esos carriles se llevan al NaN
 /// canonico antes de comparar.
 fn canon(op: &str, e: String) -> String {
-    let arith = ["add", "sub", "mul", "div", "min", "max", "sqrt", "ceil", "floor", "trunc", "nearest", "demote_f64x2_zero", "promote_low_f32x4"];
+    let arith = [
+        "add",
+        "sub",
+        "mul",
+        "div",
+        "min",
+        "max",
+        "sqrt",
+        "ceil",
+        "floor",
+        "trunc",
+        "nearest",
+        "demote_f64x2_zero",
+        "promote_low_f32x4",
+        "relaxed_min",
+        "relaxed_max",
+        "relaxed_madd",
+        "relaxed_nmadd",
+    ];
     let Some((ty, name)) = op.split_once('.') else { return e };
     if !matches!(ty, "f32x4" | "f64x2") || !arith.contains(&name) {
         return e;
@@ -295,13 +357,21 @@ impl Gen {
     fn bytes(&mut self) -> String {
         let mut v = [0u8; 16];
         for c in v.chunks_mut(4) {
-            let w: u32 = match self.pick(8) {
+            let w: u32 = match self.pick(15) {
                 0 => 0,
                 1 => u32::MAX,
                 2 => 0x8000_0000,
                 3 => 0x7fff_ffff,
                 4 => 0x7fc0_0000,
                 5 => 0x0080_ff7f,
+                // Bordes de f32: infinitos, 1.0, maximo, subnormales minimo y maximo, -1.5.
+                6 => 0x7f80_0000,
+                7 => 0xff80_0000,
+                8 => 0x3f80_0000,
+                9 => 0x7f7f_ffff,
+                10 => 1,
+                11 => 0x007f_ffff,
+                12 => 0xbfc0_0000,
                 _ => self.next() as u32,
             };
             c.copy_from_slice(&w.to_le_bytes());
@@ -380,8 +450,28 @@ impl Gen {
         if depth > 4 {
             return format!("(local.get $v{})", self.pick(4));
         }
-        match self.pick(16) {
+        match self.pick(22) {
             0..=2 => format!("(local.get $v{})", self.pick(4)),
+            16 => {
+                let e = F64_EDGES;
+                let (p, q) = (e[self.pick(e.len() as u64) as usize], e[self.pick(e.len() as u64) as usize]);
+                format!("(v128.const i64x2 0x{p:x} 0x{q:x})")
+            }
+            17 => {
+                let op = self.of(TERN);
+                canon(op, format!("({op} {} {} {})", self.vec(depth + 1), self.vec(depth + 1), self.vec(depth + 1)))
+            }
+            // v128 como resultado de bloques, argumento de llamada y en `select`.
+            18 => match self.pick(3) {
+                0 => format!("(block (result v128) (drop (br_if 0 {} {})) {})", self.vec(depth + 1), self.int(depth + 1), self.vec(depth + 1)),
+                1 => format!("(if (result v128) {} (then {}) (else {}))", self.int(depth + 1), self.vec(depth + 1), self.vec(depth + 1)),
+                _ => format!("(loop (result v128) {})", self.vec(depth + 1)),
+            },
+            19 => format!("(call $g {} {})", self.vec(depth + 1), self.vec(depth + 1)),
+            20 => {
+                let (a, b, c) = (self.vec(depth + 1), self.vec(depth + 1), self.int(depth + 1));
+                if self.pick(2) == 0 { format!("(select (result v128) {a} {b} {c})") } else { format!("(select {a} {b} {c})") }
+            }
             3 => format!("(v128.const i8x16 {})", self.bytes()),
             4 => {
                 let op = self.of(&["v128.load", "v128.load", "v128.load8x8_s", "v128.load16x4_u", "v128.load32_splat", "v128.load64_zero"]);
@@ -473,6 +563,8 @@ impl Gen {
             r#"(module (memory $m0 (export "m0") {} 1) (memory $m1 (export "m1") 1)
               (data (memory $m0) ({}.const 0) "\01\80\ff\7f\00\00\c0\7f\fe\ff\ff\ff\00\00\00\80\10\20\30\40\50\60\70\80\90\a0\b0\c0\d0\e0\f0\00")
               (data (memory $m1) (i32.const 0) "\ff\fe\fd\fc\03\02\01\00\00\00\80\3f\00\00\80\bf")
+              (func $g (param v128 v128) (result v128)
+                (i32x4.add (local.get 0) (i8x16.swizzle (local.get 1) (local.get 0))))
               (func (export "f") (param $i0 i32) (param $i1 i32) (param $i2 i32) (result i32)
                 (local $v0 v128) (local $v1 v128) (local $v2 v128) (local $v3 v128) (local $t v128)
                 (local.set $v1 (v128.load $m0 {}))
@@ -556,4 +648,49 @@ fn shuffle_kinds_match_their_lanes() {
         }
     }
     assert!(n >= 60, "{n}");
+}
+
+/// Resultados conocidos de operaciones cuyos fallos darian lo mismo con las dos traducciones (las
+/// dos usan las mismas funciones de carriles): redondeo de `q15mulr`, `any_true` con un solo bit en
+/// la mitad baja, `swizzle` con el indice 15.
+#[test]
+fn simd_known_results() {
+    let text = r#"(module (memory 1)
+      (func (export "q15") (result i32)
+        (local $v v128)
+        (local.set $v (i16x8.q15mulr_sat_s (i16x8.splat (i32.const 1)) (i16x8.splat (i32.const 16384))))
+        (i32.and (i32.and (i32.eq (i16x8.extract_lane_s 0 (local.get $v)) (i32.const 1))
+                          (i32.eq (i16x8.extract_lane_s 3 (local.get $v)) (i32.const 1)))
+                 (i32.and (i32.eq (i8x16.bitmask (i16x8.eq (local.get $v) (i16x8.splat (i32.const 1)))) (i32.const 0xffff))
+                          (i32.eq (i16x8.extract_lane_s 7 (local.get $v)) (i32.const 1)))))
+      (func (export "rq15") (result i32)
+        (i8x16.bitmask (i16x8.eq (i16x8.relaxed_q15mulr_s (i16x8.splat (i32.const 1)) (i16x8.splat (i32.const 16384))) (i16x8.splat (i32.const 1)))))
+      (func (export "any") (result i32) (v128.any_true (v128.const i64x2 1 0)))
+      (func (export "anyhi") (result i32) (v128.any_true (v128.const i64x2 0 0x8000000000000000)))
+      (func (export "none") (result i32) (v128.any_true (v128.const i64x2 0 0)))
+      (func (export "swz") (result i32)
+        (i8x16.extract_lane_u 0 (i8x16.swizzle
+          (v128.const i8x16 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 0x9f)
+          (v128.const i8x16 15 16 0 0 0 0 0 0 0 0 0 0 0 0 0 0))))
+      (func (export "swz16") (result i32)
+        (i8x16.extract_lane_u 1 (i8x16.swizzle
+          (v128.const i8x16 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 0x9f)
+          (v128.const i8x16 15 16 0 0 0 0 0 0 0 0 0 0 0 0 0 0))))
+      (func (export "rswz") (result i32)
+        (i8x16.extract_lane_u 0 (i8x16.relaxed_swizzle
+          (v128.const i8x16 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 0x9f)
+          (v128.const i8x16 15 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)))))"#;
+    let bytes = wasm(text);
+    for old in [false, true] {
+        OLD_SIMD.with(|c| c.set(old));
+        let cm = compile(&bytes);
+        OLD_SIMD.with(|c| c.set(false));
+        let cm = cm.expect("compila");
+        let mut s = Store::new();
+        let i = s.instantiate(&cm, &[], &mut H).expect("instancia");
+        for (name, want) in [("q15", 1), ("rq15", 0xffff), ("any", 1), ("anyhi", 1), ("none", 0), ("swz", 0x9f), ("swz16", 0), ("rswz", 0x9f)] {
+            let Some(Extern::Func(f)) = s.export(i, name) else { panic!("{name}") };
+            assert_eq!(s.call(f, &[], &mut H).expect(name), vec![Val::I32(want)], "{name} (traduccion de antes: {old})");
+        }
+    }
 }

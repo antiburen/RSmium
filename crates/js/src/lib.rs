@@ -190,6 +190,7 @@ use rsm_js_syntax::{lexer, parser, regexp};
 use rsm_js_compiler::{bytecode, compiler};
 
 mod api;
+mod buffers;
 mod builtins;
 mod eval;
 mod fast;

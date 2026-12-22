@@ -79,7 +79,7 @@ impl Processes {
         hosts.dedup();
         for host in hosts {
             self.flush_storage(host);
-            if self.hosts.get(&host).is_some_and(|h| h.storage.idb() > crate::idb::MAX_UNSENT) {
+            if self.hosts.get(&host).is_some_and(|h| h.storage.idb() > self.idb.max_unsent()) {
                 self.violation(host, "IndexedDB: demasiadas respuestas sin recoger".into(), out);
             }
         }
@@ -151,6 +151,7 @@ mod tests {
             top_origin: Url::parse("https://blog.example/").unwrap().origin(),
             url,
             address_space: rsm_net::AddressSpace::Public,
+            isolation: Default::default(),
         };
         // Marco de otro sitio: particionado por el sitio de nivel superior.
         assert_eq!(origin_key(&c, &net), ("https://blog.example".to_string(), "https://widget.example".to_string()));

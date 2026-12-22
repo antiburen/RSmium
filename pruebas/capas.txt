@@ -19,7 +19,7 @@ crate rsm-media      0
 crate rsm-webaudio   0
 crate rsm-protocol   0
 crate rsm-webgl      0  dev:rsm-sys
-crate rsm-wasm       0
+crate rsm-shmem      0
 crate rsm-codecs     1  rsm-arch dev:rsm-sys dev:rsm-media
 crate rsm-xtask      0
 crate rsm-css-syntax 0
@@ -37,6 +37,7 @@ crate rsm-cache-wire 2  rsm-idb
 crate rsm-cache      3  rsm-sys rsm-url rsm-idb rsm-cache-wire
 crate rsm-profile    1  rsm-sys rsm-url rsm-protocol
 crate rsm-js-syntax  1  rsm-js-base
+crate rsm-wasm       1  rsm-shmem
 
 # Capa 2: cascada, pintura, compilador de JS y TLS.
 crate rsm-tls        2  rsm-crypto rsm-sys
@@ -49,7 +50,7 @@ crate rsm-js-compiler 2 rsm-js-base rsm-js-syntax
 # Capa 3: layout, maquina virtual de JS y contratos de la API web con el integrador.
 crate rsm-net        3  rsm-sys rsm-codec rsm-url rsm-tls dev:rsm-net
 crate rsm-layout     3  rsm-dom rsm-css rsm-text
-crate rsm-js         3  rsm-js-base rsm-js-syntax rsm-js-compiler dev:rsm-sys
+crate rsm-js         3  rsm-js-base rsm-js-syntax rsm-js-compiler rsm-shmem dev:rsm-sys
 crate rsm-webapi-host 3 rsm-url rsm-dom rsm-css rsm-webgl
 # Interprete de PDF del visor (entrada hostil, corre en el renderer). Por fases: rsm-codec y rsm-sys (CNG,
 # cifrado) en F1; rsm-image, rsm-text y rsm-gfx en F2 (docs/estado/pdf.md).
@@ -59,7 +60,7 @@ crate rsm-pdf        3  rsm-sys rsm-codec rsm-image rsm-text rsm-gfx
 crate rsm-canvas     4  rsm-gfx rsm-image rsm-text rsm-webapi-host
 crate rsm-anim       4  rsm-css rsm-dom rsm-webapi-host dev:rsm-html
 crate rsm-editing    4  rsm-css rsm-dom rsm-encoding rsm-url rsm-text rsm-layout rsm-strings dev:rsm-html
-crate rsm-webapi-core 4 rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-crypto rsm-webapi-host rsm-strings
+crate rsm-webapi-core 4 rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-crypto rsm-shmem rsm-webapi-host rsm-strings
 
 # Capa 5: areas de la API web que el nucleo llama por enganches.
 crate rsm-webapi-webgl 5 rsm-dom rsm-js rsm-webgl rsm-webapi-host rsm-webapi-core

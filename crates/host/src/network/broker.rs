@@ -6,11 +6,54 @@ use rsm_net::{Body, CacheMode, CredentialsMode, Destination, Event, Fetch, Metho
 use rsm_protocol as p;
 use rsm_sys::ipc::{AsyncChannel, IpcError};
 use rsm_url::{Origin, Site, Url};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Peticiones simultaneas por pagina.
 pub const MAX_FETCHES_PER_PAGE: usize = 256;
+/// Hilos de peticion vivos como mucho por pagina y por renderer. Cada peticion tiene uno hasta que
+/// acaba, tambien despues de cancelada (cuando [`MAX_FETCHES_PER_PAGE`] ya no la cuenta): pedir y
+/// cancelar sin parar crearia hilos sin limite. Muy por encima de lo que una pagina honrada llega a
+/// tener, que son sus peticiones en curso y las que acaba de cancelar.
+pub const MAX_FETCH_THREADS_PER_PAGE: usize = 4 * MAX_FETCHES_PER_PAGE;
+pub const MAX_FETCH_THREADS_PER_RENDERER: usize = 8 * MAX_FETCHES_PER_PAGE;
+
+/// Hilos de peticion vivos de una pagina o de un renderer.
+#[derive(Clone, Default)]
+pub(crate) struct ThreadCount(Arc<AtomicUsize>);
+
+impl ThreadCount {
+    pub(crate) fn live(&self) -> usize {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// El sitio de un hilo de peticion en la cuenta de su pagina y en la de su renderer: los ocupa
+/// hasta que se suelta, al acabar el hilo.
+pub(crate) struct ThreadSlot([ThreadCount; 2]);
+
+impl ThreadSlot {
+    /// Un sitio, si ninguna de las dos cuentas esta al tope. Solo el hilo del navegador los ocupa.
+    pub(crate) fn take(page: &ThreadCount, renderer: &ThreadCount) -> Option<ThreadSlot> {
+        if page.live() >= MAX_FETCH_THREADS_PER_PAGE || renderer.live() >= MAX_FETCH_THREADS_PER_RENDERER {
+            return None;
+        }
+        let both = [page.clone(), renderer.clone()];
+        for c in &both {
+            c.0.fetch_add(1, Ordering::AcqRel);
+        }
+        Some(ThreadSlot(both))
+    }
+}
+
+impl Drop for ThreadSlot {
+    fn drop(&mut self) {
+        for c in &self.0 {
+            c.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
 /// Espera maxima cuando la cola hacia el renderer esta llena.
 const BACKPRESSURE_LIMIT: Duration = Duration::from_secs(20);
 
@@ -22,6 +65,8 @@ pub struct DocContext {
     /// Origen del documento de nivel superior de la pestana.
     pub top_origin: Origin,
     pub address_space: rsm_net::AddressSpace,
+    /// Aislamiento de origen cruzado: politica COEP de sus peticiones y `crossOriginIsolated`.
+    pub isolation: crate::host::isolation::Isolation,
 }
 
 impl DocContext {
@@ -119,6 +164,7 @@ pub fn build_request(
     req.initiator = Some(doc.origin.clone());
     req.top_level_origin = Some(doc.top_origin.clone());
     req.initiator_address_space = doc.address_space;
+    req.embedder_policy = doc.isolation.coep;
     req.mode = match mode {
         p::RequestMode::SameOrigin => Mode::SameOrigin,
         p::RequestMode::NoCors => Mode::NoCors,
@@ -647,7 +693,14 @@ mod tests {
 
     fn doc() -> DocContext {
         let url = Url::parse("https://a.example/pagina").unwrap();
-        DocContext { origin: url.origin(), top_site: Site::from_url(&url), top_origin: url.origin(), url, address_space: rsm_net::AddressSpace::Public }
+        DocContext {
+            origin: url.origin(),
+            top_site: Site::from_url(&url),
+            top_origin: url.origin(),
+            url,
+            address_space: rsm_net::AddressSpace::Public,
+            isolation: Default::default(),
+        }
     }
 
     #[test]

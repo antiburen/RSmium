@@ -7,6 +7,8 @@ use crate::cx::{Cx, Res, UNDEF};
 pub const MAX_PERF_OBSERVERS: usize = 1024;
 use crate::obj::ObjData;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
+use rsm_webapi_core::window_api::coarse;
+use rsm_webapi_host::host::BodyTiming;
 use std::rc::Rc;
 
 // ---- rendimiento ----
@@ -209,8 +211,44 @@ pub(crate) fn nav_entry(cx: &Cx, rt: &mut Runtime) -> HostResult {
     cx.slot_set(rt, v, "entryType", t)?;
     cx.slot_set(rt, v, "startTime", Value::number(0.0))?;
     cx.slot_set(rt, v, "detail", Value::NULL)?;
+    fill_navigation(cx, rt, v)?;
     cx.slot_set(rt, g, "navEntry", v)?;
     Ok(v)
+}
+
+/// Pone en la entrada de navegacion lo que se sabe de la peticion del documento. Sin dato (no vino
+/// de la red, o no se puede saber) quedan los valores de [`RESOURCE_ZERO`].
+fn fill_navigation(cx: &Cx, rt: &mut Runtime, entry: Value) -> Res<()> {
+    let n = cx.page.borrow().navigation.clone();
+    let marks = &n.response.marks;
+    if n.response.timing_allow_passed && marks.len() == crate::resource::MARK_NAMES.len() {
+        for (name, ms) in crate::resource::MARK_NAMES.iter().zip(marks) {
+            cx.slot_set(rt, entry, name, Value::number(coarse(*ms)))?;
+        }
+        let proto = rt.string(&n.response.next_hop_protocol)?;
+        cx.slot_set(rt, entry, "nextHopProtocol", proto)?;
+        let delivery = rt.string(if n.response.from_cache { "cache" } else { "" })?;
+        cx.slot_set(rt, entry, "deliveryType", delivery)?;
+    }
+    let b = &n.body;
+    if b.response_end > 0.0 {
+        cx.slot_set(rt, entry, "responseEnd", Value::number(coarse(b.response_end)))?;
+        for (name, size) in [("transferSize", b.transfer_size), ("encodedBodySize", b.encoded_body_size), ("decodedBodySize", b.decoded_body_size)] {
+            cx.slot_set(rt, entry, name, Value::number(size as f64))?;
+        }
+    }
+    Ok(())
+}
+
+/// Llego el final del cuerpo del documento.
+pub fn navigation_body(cx: &Cx, rt: &mut Runtime, body: &BodyTiming) -> Res<()> {
+    cx.page.borrow_mut().navigation.body = body.clone();
+    let g = rt.global_object();
+    let entry = cx.slot_get(rt, g, "navEntry")?;
+    if entry.is_object() {
+        fill_navigation(cx, rt, entry)?;
+    }
+    Ok(())
 }
 
 /// Valor propio de la entrada (`slot`) o, si no lo tiene, `default`.
@@ -272,8 +310,8 @@ pub fn register_observers(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<(
         .method("getEntriesByType", 1, |cx, rt, c| list_filter(cx, rt, c, false, true))
         .method("getEntriesByName", 1, |cx, rt, c| list_filter(cx, rt, c, true, false))
         .obj(rt, reg);
-    // Las entradas de recursos llevan sus valores; la de navegacion, que no los tiene (los tiempos
-    // de su peticion no se miden), los de siempre: 0, el inicio de la navegacion.
+    // Las entradas llevan sus valores; las que no los tienen (un documento que no vino de la red),
+    // los de siempre: 0, el inicio de la navegacion.
     let mut res = Cls::new(cx, "PerformanceResourceTiming")
         .parent(reg.get("PerformanceEntry"))
         .getter("initiatorType", |cx, rt, c| {

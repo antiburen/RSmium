@@ -52,4 +52,5 @@ Media Foundation.
 `src/mp3/layer3.rs`, `src/flac/mod.rs`, `src/aac/mod.rs`, `src/aac/ics.rs`, `src/aac/tools.rs`, `src/aac/filterbank.rs`,
 `src/vp9/mod.rs`, `src/vp9/decode.rs`, `src/vp9/recon.rs`, `src/vp9/lf.rs`,
 `src/vp9/tests.rs`. SIMD kernels (inter prediction, loop filter, transforms), each one tested against its scalar
-version: `src/dsp/` (`mc.rs`, `lf16.rs`, `kernels.rs`, `txfm_x8.rs`).
+version: `src/dsp/` (`mc.rs`, `lf16.rs`, `kernels.rs`, `txfm_x8.rs`, `audio.rs`). The audio ones (FFT, comb filter)
+give the same samples, bit by bit, with and without AVX2.

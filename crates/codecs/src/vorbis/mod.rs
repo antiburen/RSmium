@@ -15,8 +15,9 @@ mod residue;
 use bits::{Bits, ilog};
 use codebook::{Codebook, take};
 use floor::{Decoded, Floor};
-use mdct::Mdct;
+use mdct::{Block, Mdct};
 use residue::Residue;
+use rsm_arch::simd::Avx2;
 
 /// Canales como mucho.
 pub const MAX_CHANNELS: usize = 8;
@@ -120,6 +121,8 @@ pub struct Setup {
 const FLOOR_BYTES: usize = 1024;
 const RESIDUE_BYTES: usize = 1024;
 const MAPPING_BYTES: usize = 256;
+/// Memoria de las tablas de vectores de una configuracion como mucho.
+const TABLE_BYTES: usize = 256 << 10;
 
 impl Setup {
     pub fn parse(ident: &Ident, p: &[u8]) -> Result<Setup, Error> {
@@ -214,9 +217,23 @@ impl Setup {
         Ok(Setup { books, floors, residues, mappings, modes, max_dims, bytes: max - budget })
     }
 
-    /// Memoria que ocupa: todo lo que se ha descontado del presupuesto.
+    /// Memoria que ocupa: lo que se ha descontado del presupuesto y las tablas.
     pub fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    /// Calcula de una vez los vectores de los libros de residuo, con `max_bytes` de memoria como
+    /// mucho (y [`TABLE_BYTES`]): se decodifica lo mismo sin recalcularlos en cada palabra. Los
+    /// libros que no caben se calculan al leer. Da los bytes que ocupan, ya en
+    /// [`Setup::bytes`].
+    pub fn precompute_vectors(&mut self, max_bytes: usize) -> usize {
+        let room = TABLE_BYTES.min(max_bytes);
+        let mut left = room;
+        for b in self.residues.iter().flat_map(Residue::books) {
+            self.books[b].build_table(&mut left);
+        }
+        self.bytes += room - left;
+        room - left
     }
 }
 
@@ -236,6 +253,8 @@ pub struct Decoder {
     /// El vector de un libro (contado en la configuracion).
     tmp: Vec<f32>,
     work: usize,
+    /// Con que se sintetiza: AVX2 si la CPU lo tiene.
+    simd: Option<Avx2>,
 }
 
 impl Decoder {
@@ -266,6 +285,7 @@ impl Decoder {
             scratch: Vec::new(),
             tmp: vec![0.0; setup.max_dims],
             work: 0,
+            simd: Avx2::detect(),
             ident,
             setup,
         }
@@ -362,28 +382,16 @@ impl Decoder {
         let right = if long && next_long { half } else { short / 2 };
         let left_start = n / 4 - left / 2;
         let right_start = 3 * n / 4 - right / 2;
-        let rise_l = &self.slopes[usize::from(left == half && long)];
-        let rise_r = &self.slopes[usize::from(right == half && long)];
+        // Cada pendiente mide `left` o `right`: la del bloque largo (`half`) o la del corto.
+        let rise_l = &self.slopes[usize::from(left == half && long)][..left];
+        let rise_r = &self.slopes[usize::from(right == half && long)][..right];
         for c in 0..ch {
-            let v = &mut self.cur[c];
             if used[c] {
                 s.floors[map.submaps[map.mux[c] as usize].0].curve(&floors[c], &mut curve, &mut self.work);
-                for (x, f) in v[..half].iter_mut().zip(&curve) {
-                    *x *= f;
-                }
-            } else {
-                v[..half].fill(0.0);
             }
             tick(n);
-            mdct.inverse(v, n, &mut self.scratch);
-            v[..left_start].fill(0.0);
-            for (x, w) in v[left_start..left_start + left].iter_mut().zip(rise_l.iter()) {
-                *x *= w;
-            }
-            for (x, w) in v[right_start..right_start + right].iter_mut().zip(rise_r.iter().rev()) {
-                *x *= w;
-            }
-            v[right_start + right..n].fill(0.0);
+            let block = Block { curve: used[c].then_some(&curve[..]), rise: (left_start, rise_l), fall: (right_start, rise_r) };
+            mdct.synthesize(&mut self.cur[c], &block, &mut self.scratch, self.simd);
         }
         // Solape con el bloque anterior: del centro del anterior al centro de este.
         let pn = self.prev_n;

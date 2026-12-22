@@ -155,6 +155,25 @@ struct Services {
     gl: (p::PageId, p::DocumentId),
 }
 
+/// Tiempos del protocolo (decimas de milisegundo) a los de la linea de tiempo (milisegundos).
+fn web_timing(t: &p::ResourceTiming) -> rsm_webapi::ResourceTiming {
+    rsm_webapi::ResourceTiming {
+        marks: t.marks.iter().map(|m| f64::from(*m) / 10.0).collect(),
+        next_hop_protocol: t.next_hop_protocol.clone(),
+        from_cache: t.from_cache,
+        timing_allow_passed: t.timing_allow_passed,
+    }
+}
+
+fn web_body_timing(b: &p::BodyTiming) -> rsm_webapi::BodyTiming {
+    rsm_webapi::BodyTiming {
+        response_end: f64::from(b.response_end) / 10.0,
+        transfer_size: b.transfer_size,
+        encoded_body_size: b.encoded_body_size,
+        decoded_body_size: b.decoded_body_size,
+    }
+}
+
 impl Services {
     fn push(&mut self, m: Out) {
         if self.out.len() < OUT_QUEUE {
@@ -686,6 +705,7 @@ impl e::Host for Bridge<'_> {
                 referrer_policy: policy,
                 replace: r.replace,
                 look: p::FrameLook { no_scrollbars: r.no_scrollbars, margin: r.margin },
+                allow: r.allow,
             },
         );
     }
@@ -1099,6 +1119,8 @@ impl PageEngine for Engine {
                         // Regla 9: el presupuesto de una tarea cuenta CPU del hilo, no reloj de pared.
                         budget_clock: Some(|| rsm_sys::process::current_thread_cpu_time().ok()),
                         time_origin_ms: c.time_origin_ms as f64,
+                        navigation: rsm_webapi::NavigationTiming { response: web_timing(&c.navigation), body: Default::default() },
+                        cross_origin_isolated: c.cross_origin_isolated,
                         time_zone: self.environment.time_zone.iter().map(|c| e::TimeChange { from_ms: c.0, offset_min: c.1 }).collect(),
                     })
                 }
@@ -1132,27 +1154,19 @@ impl PageEngine for Engine {
         // tambien por la pagina (una coincidencia solo pierde una observacion).
         let key = (self as *const Self as usize as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(id);
         if let Some(t) = timing {
-            let mark = |i: usize| t.marks.get(i).map_or(0.0, |m| f64::from(*m) / 10.0);
+            let t = web_timing(t);
+            let mark = |i: usize| t.marks.get(i).copied().unwrap_or(0.0);
             rsm_webapi::netinfo::observe_head(key, mark(8), mark(10), t.from_cache);
-            let marks = t.marks.iter().map(|m| f64::from(*m) / 10.0).collect();
-            let t = rsm_webapi::ResourceTiming {
-                marks,
-                next_hop_protocol: t.next_hop_protocol.clone(),
-                from_cache: t.from_cache,
-                timing_allow_passed: t.timing_allow_passed,
-            };
             self.page.resource_timing(id, t);
         }
         if let Some(b) = body {
             rsm_webapi::netinfo::observe_body(key, f64::from(b.response_end) / 10.0, b.transfer_size);
-            let b = rsm_webapi::BodyTiming {
-                response_end: f64::from(b.response_end) / 10.0,
-                transfer_size: b.transfer_size,
-                encoded_body_size: b.encoded_body_size,
-                decoded_body_size: b.decoded_body_size,
-            };
-            self.page.body_timing(id, b);
+            self.page.body_timing(id, web_body_timing(b));
         }
+    }
+    fn document_timing(&mut self, host: &mut dyn EngineHost, body: &p::BodyTiming) {
+        self.page.document_timing(web_body_timing(body));
+        self.after(host);
     }
     fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: e::WsNotice) {
         self.page.ws_notice(&mut Bridge(host), socket, notice);
@@ -1185,7 +1199,7 @@ impl PageEngine for Engine {
         }
         self.after(host);
     }
-    fn permission_reply(&mut self, host: &mut dyn EngineHost, id: p::RequestId, granted: bool) {
+    fn permission_reply(&mut self, host: &mut dyn EngineHost, id: p::RequestId, granted: Option<bool>) {
         if let Some(i) = self.permission_requests.iter().position(|r| r.0 == id) {
             let (_, pid) = self.permission_requests.remove(i);
             self.page.permission_reply(&mut Bridge(host), pid, granted);
@@ -1193,7 +1207,7 @@ impl PageEngine for Engine {
         }
         let Some(i) = self.access_requests.iter().position(|r| r.0 == id) else { return };
         let (_, sid) = self.access_requests.remove(i);
-        if !granted {
+        if granted != Some(true) {
             self.page.storage_access_reply(&mut Bridge(host), sid, false);
             return self.after(host);
         }

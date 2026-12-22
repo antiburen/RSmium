@@ -349,7 +349,9 @@ pub enum Destination {
     Script,
     /// Modulo ES (o JSON): como `Script`, pero no retrasa por si mismo el evento `load`.
     Module,
-    /// Script principal de un worker clasico (`worker-src`).
+    /// Script principal de un worker (clasico o de modulo) y los `import` estaticos de un worker de
+    /// modulo (`worker-src`). Al principal, que va en modo `same-origin`, el navegador le exige la
+    /// COEP de quien lo crea.
     Worker,
     Style,
     Image,
@@ -415,6 +417,14 @@ pub struct BodyTiming {
     pub transfer_size: u64,
     pub encoded_body_size: u64,
     pub decoded_body_size: u64,
+}
+
+/// Tiempos de la peticion del propio documento (Navigation Timing). El origen de tiempo de la
+/// ventana es el principio de esa peticion.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NavigationTiming {
+    pub response: ResourceTiming,
+    pub body: BodyTiming,
 }
 
 /// Otra ventana del arbol de marcos de la pestana, vista desde este documento. El navegador

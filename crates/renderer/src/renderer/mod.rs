@@ -74,13 +74,14 @@ fn salida_por(e: &rsm_sys::ipc::IpcError) -> i32 {
             E::Closed => 5,
             E::QueueFull => 6,
             E::Io(_) => 7,
+            E::Unresponsive => 8,
         }
 }
 
 /// Punto de entrada del proceso hijo. Comprueba el aislamiento antes de leer nada.
 ///
 /// Codigos de salida: 0, cerrado por el navegador; 2, sin aislamiento; 3, sin canal; 4, no se
-/// pudo saludar; 5, sin hilos; 6, sin `Init`; 7, sin numeros aleatorios del sistema; 20 a 27, el
+/// pudo saludar; 5, sin hilos; 6, sin `Init`; 7, sin numeros aleatorios del sistema; 20 a 28, el
 /// canal se corto (ver `salida_por`); 31, sin compositor;
 /// [`rsm_protocol::EXIT_UNREADABLE`] mas la etiqueta, llego un mensaje que no se puede leer.
 pub fn child_main(factory: EngineFactory) -> ! {
@@ -478,8 +479,9 @@ impl EngineHost for PageCtx {
         self.out.push(ToBrowser::Reload { page: self.id, doc: self.doc });
     }
     fn frame_navigate(&mut self, frame: u32, req: engine::FrameNavigation) {
-        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, look } = req;
-        self.out.push(ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, look });
+        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, look, allow } = req;
+        let m = ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, look, allow };
+        self.out.push(m);
     }
     fn frame_detach(&mut self, frame: u32) {
         self.out.push(ToBrowser::FrameDetach { page: self.id, doc: self.doc, frame });
@@ -730,6 +732,7 @@ impl Process {
             T::LoadDocument { page, .. }
             | T::DocumentData { page, .. }
             | T::DocumentEnd { page, .. }
+            | T::DocumentTiming { page, .. }
             | T::NetResponse { page, .. }
             | T::NetData { page, .. }
             | T::NetEnd { page, .. }
@@ -801,6 +804,7 @@ impl Process {
             T::LoadDocument { doc, response, secure_context, .. } => start_document(e.as_mut(), h, doc, &response, secure_context),
             T::DocumentData { doc, data, .. } if doc == h.doc => e.document_data(h, &data.0),
             T::DocumentEnd { doc, error, .. } if doc == h.doc => e.document_end(h, error),
+            T::DocumentTiming { doc, body, .. } if doc == h.doc => e.document_timing(h, &body),
             T::NetResponse { request, head, timing, .. } => {
                 e.resource_timing(h, request, Some(&timing), None);
                 e.fetch_response(h, request, &head)
@@ -880,9 +884,36 @@ impl Process {
             T::Locks { doc, ctx, event, .. } if doc == h.doc => e.coord_event(h, ctx, page::lock_event(event)),
             T::FrameRendered { rendered, .. } => e.set_rendered(h, rendered),
             T::AutofillFill { doc, field, values, .. } if doc == h.doc => e.autofill(h, field, &values),
-            T::ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, notifications, .. } => {
-                let ctx = ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, notifications };
-                e.script_context(h, ctx);
+            T::ScriptContext {
+                doc,
+                enabled,
+                cookies_allowed,
+                cookies,
+                local,
+                visited,
+                referrer,
+                history_length,
+                time_origin_ms,
+                navigation,
+                notifications,
+                cross_origin_isolated,
+                ..
+            } => {
+                let c = ScriptContext {
+                    doc,
+                    enabled,
+                    cookies_allowed,
+                    cookies,
+                    local,
+                    visited,
+                    referrer,
+                    history_length,
+                    time_origin_ms,
+                    navigation,
+                    notifications,
+                    cross_origin_isolated,
+                };
+                e.script_context(h, c);
             }
             _ => {}
         }
@@ -1117,7 +1148,9 @@ mod tests {
                 referrer: String::new(),
                 history_length: 1,
                 time_origin_ms: 0,
+                navigation: rsm_protocol::ResourceTiming { marks: Vec::new(), next_hop_protocol: String::new(), from_cache: false, timing_allow_passed: false },
                 notifications: None,
+                cross_origin_isolated: false,
             },
         );
         if framed {

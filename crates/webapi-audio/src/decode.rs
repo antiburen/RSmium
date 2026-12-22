@@ -183,14 +183,16 @@ impl Output {
         true
     }
 
-    /// Anade `n` tramas de entrada: `sample(c, i)` es la `i` del canal `c`. False si no caben.
-    fn push(&mut self, n: usize, sample: impl Fn(usize, usize) -> f32, room: &mut usize) -> bool {
+    /// Anade `n` tramas de entrada: `chan(c)` da las del canal `c` seguidas (al menos `n`). False
+    /// si no caben. Con iteradores y no con un indice, cada canal se copia de un tiron, sin
+    /// comprobar limites en cada muestra.
+    fn push<I: Iterator<Item = f32>>(&mut self, n: usize, chan: impl Fn(usize) -> I, room: &mut usize) -> bool {
         if !self.make_room(n, room) {
             return false;
         }
         if let Some(s) = &mut self.rs {
             for (c, w) in s.win.iter_mut().enumerate() {
-                w.extend((0..n).map(|i| sample(c, i)));
+                w.extend(chan(c).take(n));
             }
             s.fed += n;
             return true;
@@ -198,29 +200,7 @@ impl Output {
         for (c, o) in self.chans.iter_mut().enumerate() {
             let start = o.len();
             o.resize(start + n * 4, 0);
-            for (i, d) in o[start..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                *d = sample(c, i).to_le_bytes();
-            }
-        }
-        true
-    }
-
-    /// Como `push`, con las `n` tramas de cada canal seguidas: `chan(c)` (de al menos `n`).
-    fn push_slices<'a>(&mut self, n: usize, chan: impl Fn(usize) -> &'a [f32], room: &mut usize) -> bool {
-        if !self.make_room(n, room) {
-            return false;
-        }
-        if let Some(s) = &mut self.rs {
-            for (c, w) in s.win.iter_mut().enumerate() {
-                w.extend_from_slice(&chan(c)[..n]);
-            }
-            s.fed += n;
-            return true;
-        }
-        for (c, o) in self.chans.iter_mut().enumerate() {
-            let start = o.len();
-            o.resize(start + n * 4, 0);
-            for (d, x) in o[start..].as_chunks_mut::<4>().0.iter_mut().zip(&chan(c)[..n]) {
+            for (d, x) in o[start..].as_chunks_mut::<4>().0.iter_mut().zip(chan(c)) {
                 *d = x.to_le_bytes();
             }
         }
@@ -775,9 +755,10 @@ impl Compressed {
     fn start_vorbis(&mut self, ident: vorbis::Ident, setup: &[u8], room: &mut usize) -> bool {
         let state = vorbis::Decoder::bytes_for(&ident) + VORBIS_FIXED;
         let Some(left) = room.checked_sub(state) else { return false };
-        let Ok(s) = vorbis::Setup::parse_within(&ident, setup, left) else { return false };
+        let Ok(mut s) = vorbis::Setup::parse_within(&ident, setup, left) else { return false };
         let Some(rest) = left.checked_sub(s.bytes()) else { return false };
-        *room = rest;
+        // Las tablas de los libros solo aceleran: con poco de lo que sobre, o sin ellas.
+        *room = rest - s.precompute_vectors(rest / 64);
         self.dec_bytes = vorbis::Decoder::bytes_for(&ident) + VORBIS_FIXED + s.bytes();
         self.coded = 0;
         let n = ident.channels;
@@ -949,7 +930,7 @@ impl Compressed {
         *spent += n * dec.channels() * AAC_SAMPLE_WORK;
         let from = self.skip.min(n);
         self.skip -= from;
-        if from < n && !self.out.push(n - from, |c, i| dec.channel(c)[from + i], room) {
+        if from < n && !self.out.push(n - from, |c| dec.channel(c)[from..].iter().copied(), room) {
             return Err(self.fail());
         }
         Ok(used)
@@ -1277,7 +1258,11 @@ impl Compressed {
     fn push(&mut self, from: usize, to: usize, room: &mut usize) -> bool {
         let ch = self.order.len();
         let (pcm, order) = (&self.pcm, &self.order);
-        self.out.push(to - from, |c, i| pcm[(from + i) * ch + order[c]], room)
+        let chan = |c: usize| {
+            let at = order[c];
+            pcm[from * ch..to * ch].chunks_exact(ch).map(move |frame| frame[at])
+        };
+        self.out.push(to - from, chan, room)
     }
 
     /// Decodifica un paquete de Vorbis y anade sus muestras: en Ogg con la posicion de granulo de
@@ -1318,7 +1303,7 @@ impl Compressed {
         }
         // Del decodificador, al orden de Chrome (el de Opus).
         let (Some(Codec::Vorbis(dec)), order) = (&self.dec, &self.order) else { return false };
-        self.out.push_slices(keep - from, |c| &dec.channel(order[c])[from..], room)
+        self.out.push(keep - from, |c| dec.channel(order[c])[from..].iter().copied(), room)
     }
 
     /// Anade las `n` muestras de la ultima trama de FLAC; false si no caben en `room`.
@@ -1327,14 +1312,8 @@ impl Compressed {
             return true;
         }
         let Some(Codec::Flac { dec, .. }) = &self.dec else { return false };
-        self.out.push(
-            n,
-            |c, i| {
-                let v = dec.channel(c)[i];
-                (v as f64 * scale[usize::from(v >= 0)]) as f32
-            },
-            room,
-        )
+        let sample = move |&v: &i64| (v as f64 * scale[usize::from(v >= 0)]) as f32;
+        self.out.push(n, |c| dec.channel(c)[..n].iter().map(sample), room)
     }
 
     /// Fin de un MP3: se quitan las muestras del final que digan LAME o `iTunSMPB`.

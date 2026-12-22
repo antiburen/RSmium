@@ -57,8 +57,12 @@ pub struct ScriptContext {
     pub referrer: String,
     pub history_length: u32,
     pub time_origin_ms: i64,
+    /// Tiempos de la peticion del documento.
+    pub navigation: rsm_protocol::ResourceTiming,
     /// Lo que el usuario ya decidio sobre las notificaciones de su origen.
     pub notifications: Option<bool>,
+    /// `crossOriginIsolated`, como lo decidio el navegador.
+    pub cross_origin_isolated: bool,
 }
 
 /// Crea el motor de una pagina.
@@ -246,6 +250,8 @@ pub struct FrameNavigation {
     pub referrer_policy: ReferrerPolicy,
     pub replace: bool,
     pub look: rsm_protocol::FrameLook,
+    /// Atributo `allow` del marco.
+    pub allow: String,
 }
 
 /// Lo que el navegador decidio de una pagina que es un marco.
@@ -309,7 +315,7 @@ pub trait PageEngine {
     /// Orden `js` del modo de prueba: evalua `code` y escribe el resultado en la consola.
     fn test_eval(&mut self, host: &mut dyn EngineHost, code: &str) {}
     fn dialog_reply(&mut self, host: &mut dyn EngineHost, dialog: u32, accepted: bool, text: Option<&str>) {}
-    fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: bool) {}
+    fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: Option<bool>) {}
     fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str) {}
     fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult) {}
     fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32) {}
@@ -341,6 +347,8 @@ pub trait PageEngine {
     fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {}
     /// Llega antes del `load_document` del documento `ctx.doc`.
     fn script_context(&mut self, host: &mut dyn EngineHost, ctx: ScriptContext) {}
+    /// Fin y tamanos del cuerpo del documento (antes de `document_end`).
+    fn document_timing(&mut self, host: &mut dyn EngineHost, body: &rsm_protocol::BodyTiming) {}
     fn set_environment(&mut self, host: &mut dyn EngineHost, env: Arc<Environment>) {}
     fn media_event(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: MediaEvent) {}
     /// Formatos de medios que el sistema decodifica de verdad.

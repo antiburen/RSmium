@@ -657,3 +657,19 @@ fn media_foundation_decodes_the_same() {
         assert!(worst <= scale * 0.5, "{channels} canales, {bps} bits: {worst}");
     }
 }
+
+/// El CRC-16 de ocho en ocho bytes da lo mismo que bit a bit, con cualquier longitud.
+#[test]
+fn crc16_matches_the_bit_by_bit_one() {
+    let data: Vec<u8> = (0..4096u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    for len in (0..100).chain([255, 256, 1023, 4096]) {
+        let mut want = 0u16;
+        for &b in &data[..len] {
+            want ^= u16::from(b) << 8;
+            for _ in 0..8 {
+                want = if want & 0x8000 != 0 { (want << 1) ^ 0x8005 } else { want << 1 };
+            }
+        }
+        assert_eq!(crc16(&data[..len]), want, "longitud {len}");
+    }
+}

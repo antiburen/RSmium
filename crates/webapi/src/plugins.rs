@@ -85,6 +85,17 @@ fn by_name(cx: &Cx, rt: &mut Runtime, name: &str, mimes: bool) -> Result<Option<
     Ok(names.iter().position(|x| *x == name).and_then(|i| list.get(i).copied()))
 }
 
+/// Las tres listas son iterables: con propiedades indexadas y `length`, WebIDL les da el iterador
+/// de `Array.prototype`.
+pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
+    rt.eval(
+        "(() => { const v = Array.prototype.values; for (const C of [PluginArray, MimeTypeArray, Plugin]) Object.defineProperty(C.prototype, Symbol.iterator, { value: v, writable: true, configurable: true }); })()",
+        "rsm:plugins",
+    )
+    .map_err(|e| cx.jerr(e))?;
+    Ok(())
+}
+
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     Cls::new(cx, "PluginArray")
         .getter("length", |cx, rt, _| num(plugins(cx, rt)?.len() as f64))

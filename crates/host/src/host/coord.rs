@@ -94,6 +94,7 @@ mod tests {
             top_origin: Url::parse("https://blog.example/").unwrap().origin(),
             url,
             address_space: rsm_net::AddressSpace::Public,
+            isolation: Default::default(),
         };
         let k = key(&c, &net);
         assert!(k.incognito);

@@ -1752,3 +1752,23 @@ fn each_title_change_is_told_once() {
     t.settle();
     assert_eq!(t.host.titles, ["espera", "fin", "otra", "mas"]);
 }
+
+/// Tras volver en el historial dentro del mismo documento se cuenta el titulo que ponga la pagina,
+/// aunque sea el ultimo contado: la entrada a la que se vuelve puede estar mostrando otro.
+#[test]
+fn a_title_set_after_a_history_traversal_is_told_again() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><title>a</title><script>onpopstate = () => { document.title = 'b' }</script>");
+    t.js("history.pushState(null, '', '?dos')");
+    t.settle();
+    t.js("document.title = 'b'");
+    t.settle();
+    assert_eq!(t.host.titles, ["a", "b"]);
+    t.page.restore_same_document(&mut t.host, "https://example.test/dir/page.html", 0);
+    t.settle();
+    assert_eq!(t.host.titles, ["a", "b", "b"]);
+    // Sin otro viaje, repetirlo no lo cuenta de nuevo.
+    t.js("document.title = 'b'");
+    t.settle();
+    assert_eq!(t.host.titles, ["a", "b", "b"]);
+}

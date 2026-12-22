@@ -100,6 +100,10 @@ No soportado o pendiente:
   así que el servidor recibe una petición más. Un POST (o cualquiera con cuerpo) no se repite: su respuesta queda en
   pausa sin leerla, como cuando Chrome topa con el límite de conexiones por servidor; caben 8 así por perfil y la
   siguiente aparece en la lista como fallida, con el motivo. «Reanudar» con las 8 plazas ocupadas aún no hace nada.
+- Descargas automáticas, como mucho una por pulsación en toda la pestaña, la pidan la página, sus marcos (también de
+  otro sitio) o la ventana que abre: se deciden por el orden en que se pidieron, y las demás preguntan. Ir a otra página
+  desde la interfaz empieza de nuevo. Diferencia con Chrome: una página de la ventana abierta que baja algo ella misma,
+  sin pulsación propia, cuenta aparte.
 - La interfaz está en español y en inglés, como Chrome: español si la interfaz de Windows lo está; si no, inglés (o
   `--lang=en|es`, o el ajuste Idioma, que se aplica al reiniciar). No hay más idiomas. `Accept-Language` y
   `navigator.languages` siguen al idioma elegido. Los avisos de la consola de desarrollo siguen solo en español.

@@ -118,6 +118,7 @@ impl Doc {
             open_scripts: 0,
             base_set: false,
             title: None,
+            title_stale: false,
             policy: head.header("referrer-policy").and_then(ReferrerPolicy::parse),
             loading: HashMap::new(),
             next_load: 0,
@@ -319,7 +320,7 @@ impl Doc {
     /// Avisa al anfitrion del titulo, solo si cambia: `document.title = x` llega por el API y otra
     /// vez como cambio del texto de `<title>`.
     pub(crate) fn tell_title(&mut self, host: &mut dyn Host, title: String) {
-        if self.title.as_ref() != Some(&title) {
+        if std::mem::take(&mut self.title_stale) || self.title.as_ref() != Some(&title) {
             host.set_title(&title);
             self.title = Some(title);
         }

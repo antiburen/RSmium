@@ -15,6 +15,7 @@ pub use crate::graphics::gpu;
 use crate::graphics::{vsync, webgl};
 pub mod fonts;
 mod idb;
+pub mod isolation;
 mod storage_out;
 use crate::keepalive;
 use crate::network::sockets;
@@ -149,6 +150,8 @@ pub struct SiteKey {
     /// no comparte proceso con sus propias pestanas ni con el mismo incrustado en otra parte:
     /// su almacenamiento esta particionado y su memoria tambien debe estarlo.
     pub within: Option<String>,
+    /// Documento de un grupo aislado ([`isolation`]): por origen y aparte de los que no lo son.
+    pub isolated: bool,
 }
 
 impl SiteKey {
@@ -161,7 +164,7 @@ impl SiteKey {
         } else {
             site.serialize()
         };
-        SiteKey { site: s, incognito, within: None }
+        SiteKey { site: s, incognito, within: None, isolated: false }
     }
 
     /// Proceso del visor de PDF: uno por sitio del PDF, sitio de nivel superior y perfil, aparte
@@ -169,7 +172,7 @@ impl SiteKey {
     /// incruste la misma pagina: un PDF hostil no debe convivir con el extracto del banco.
     pub fn for_pdf(pdf: &Url, top: &Site, incognito: bool) -> SiteKey {
         let k = SiteKey::for_url(pdf, incognito);
-        SiteKey { site: format!("{PDF_SITE}{}", k.site), incognito, within: Some(top.serialize()) }
+        SiteKey { site: format!("{PDF_SITE}{}", k.site), within: Some(top.serialize()), ..k }
     }
 
     /// Si es la clave de un proceso del visor de PDF.
@@ -403,7 +406,6 @@ pub(crate) enum HostMsg {
         msg: Result<Vec<u8>, String>,
     },
     FetchDone {
-        host: u32,
         page: PageId,
         request: RequestId,
         /// Numero propio de la peticion (ver [`keepalive::PageFetch::id`]).
@@ -455,7 +457,7 @@ pub(crate) struct RendererHost {
     /// la necesita mas que una pestana visible), y vuelve a poderse al responder a tiempo.
     boost_ok: bool,
     font_requests: u32,
-    fetches: usize,
+    fetch_threads: broker::ThreadCount,
     /// Sin paginas: termina al contestar al `Ping` de `retire_seq`, que va tras el ultimo
     /// `ClosePage` (los mensajes se atienden en orden: ya corrieron sus oyentes de salida y llego
     /// lo que enviaron), o en este momento si no contesta (colgado).
@@ -495,6 +497,8 @@ pub(crate) struct PageState {
     /// Ultimo `ToRenderer::GlLayers` enviado a la pagina.
     pub(crate) gl_layers_on: std::sync::atomic::AtomicBool,
     pub(crate) fetches: HashMap<RequestId, keepalive::PageFetch>,
+    /// Hilos de sus peticiones, tambien de las canceladas que aun no han acabado.
+    fetch_threads: broker::ThreadCount,
     pub(crate) last_input: Option<Instant>,
     /// Pulsacion (su `last_input`) que ya abrio una ventana emergente: cada una abre como mucho
     /// una, como el bloqueador de Chrome.
@@ -770,7 +774,7 @@ impl Processes {
                 restores: 0,
                 boost_ok: true,
                 font_requests: 0,
-                fetches: 0,
+                fetch_threads: Default::default(),
                 retiring: None,
                 retire_seq: None,
                 storage: Default::default(),
@@ -814,6 +818,7 @@ impl Processes {
                 gl: Vec::new(),
                 gl_layers_on: std::sync::atomic::AtomicBool::new(false),
                 fetches: HashMap::new(),
+                fetch_threads: Default::default(),
                 last_input: None,
                 popup_input: None,
                 activated: None,
@@ -1102,7 +1107,9 @@ impl Processes {
         let url = head.url.clone();
         let origin = if pdf { Origin::new_opaque() } else { url.origin() };
         let secure = url.origin().is_potentially_trustworthy();
-        p.ctx = Some(DocContext { top_site: Site::from_url(&url), top_origin: url.origin(), origin, address_space: head.address_space, url });
+        // El visor de PDF no ejecuta scripts: nunca aislado.
+        let isolation = if pdf { Default::default() } else { isolation::Isolation::top(&head.url, &head.headers) };
+        p.ctx = Some(DocContext { top_site: Site::from_url(&url), top_origin: url.origin(), origin, address_space: head.address_space, url, isolation });
         let response = broker::to_document_head(head);
         // Antes del documento, lo que sus scripts pueden usar con respuesta inmediata.
         let p = self.pages.get(&page)?;
@@ -1117,6 +1124,11 @@ impl Processes {
         }
         if !pdf && let ToRenderer::ScriptContext { notifications, .. } = &mut context {
             *notifications = decided;
+        }
+        if !pdf && let ToRenderer::ScriptContext { time_origin_ms, navigation, .. } = &mut context {
+            *navigation = crate::timing::navigation_timing(head);
+            // El origen de tiempo del documento es el principio de su peticion.
+            *time_origin_ms -= navigation.marks.last().map_or(0, |m| i64::from(*m / 10));
         }
         let _ = self.send_page(page, context);
         self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure }).then_some(doc)
@@ -1159,6 +1171,12 @@ impl Processes {
             c.url = url.clone();
         }
         self.send_page(page, ToRenderer::RestoreSameDocument { page, doc, url: url.as_str().into(), index })
+    }
+
+    /// Fin y tamanos del cuerpo del documento (Navigation Timing), antes de `document_end`.
+    pub fn document_timing(&mut self, page: PageId, doc: DocumentId, body: &rsm_net::BodyTiming) {
+        let body = crate::timing::body_timing(body, false);
+        self.send_page(page, ToRenderer::DocumentTiming { page, doc, body });
     }
 
     pub fn document_end(&mut self, page: PageId, doc: DocumentId, error: Option<NetErrorCode>) {
@@ -1273,7 +1291,12 @@ impl Processes {
     }
 
     pub fn permission_reply(&mut self, page: PageId, request: RequestId, granted: bool) {
-        self.send_page(page, ToRenderer::PermissionReply { page, request, granted });
+        self.send_page(page, ToRenderer::PermissionReply { page, request, granted: Some(granted) });
+    }
+
+    /// El usuario cerro la pregunta sin contestarla: la pagina la ve sin decidir.
+    pub fn permission_dismiss(&mut self, page: PageId, request: RequestId) {
+        self.send_page(page, ToRenderer::PermissionReply { page, request, granted: None });
     }
 
     /// Memoria de cada renderer.
@@ -1355,6 +1378,13 @@ impl Processes {
         self.pages.get(&page).map_or(0, |p| p.fetches.len())
     }
 
+    /// Hilos de peticion vivos de `page` y de su renderer (diagnostico y pruebas).
+    pub fn fetch_threads(&self, page: PageId) -> (usize, usize) {
+        let p = self.pages.get(&page);
+        let h = p.and_then(|p| self.hosts.get(&p.host));
+        (p.map_or(0, |p| p.fetch_threads.live()), h.map_or(0, |h| h.fetch_threads.live()))
+    }
+
     /// Peticiones con `keepalive` en vuelo (diagnostico y pruebas).
     pub fn keepalive_in_flight(&self) -> usize {
         self.keepalive.in_flight()
@@ -1417,7 +1447,7 @@ impl Processes {
                     }
                 }
                 HostMsg::KeepaliveDone(id) => self.keepalive.done(id),
-                HostMsg::FetchDone { host, page, request, id } => {
+                HostMsg::FetchDone { page, request, id } => {
                     if let Some(p) = self.pages.get_mut(&page)
                         && p.fetches.get(&request).is_some_and(|f| f.id == id)
                     {
@@ -1425,9 +1455,6 @@ impl Processes {
                     }
                     // Si su documento se fue y seguia, libera su sitio.
                     self.keepalive.done(id);
-                    if let Some(h) = self.hosts.get_mut(&host) {
-                        h.fetches = h.fetches.saturating_sub(1);
-                    }
                 }
                 HostMsg::Frame { frame, nav, ev } => self.on_frame_event(frame, nav, ev, out),
             }
@@ -1813,7 +1840,7 @@ impl Processes {
                 B::LoadStateChanged { state, .. } => return self.frame_load_state(page, *state),
                 B::PermissionRequest { request, kind: PermissionKind::StorageAccess, .. } => return self.on_storage_access_request(page, *request, top, out),
                 B::PermissionRequest { request, .. } => {
-                    let _ = self.send(host_id, ToRenderer::PermissionReply { page, request: *request, granted: false });
+                    let _ = self.send(host_id, ToRenderer::PermissionReply { page, request: *request, granted: Some(false) });
                     return;
                 }
                 B::Reload { .. } => return self.reload_frame(page),
@@ -1821,8 +1848,8 @@ impl Processes {
             }
         }
         match m {
-            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, look, .. } => {
-                return self.on_frame_navigate(page, frame, &url, srcdoc, (name, look), sandbox, referrer_policy);
+            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, look, allow, .. } => {
+                return self.on_frame_navigate(page, frame, &url, srcdoc, (name, look, allow), sandbox, referrer_policy);
             }
             B::FrameDetach { frame, .. } => return self.on_frame_detach(page, frame, out),
             B::FramePlacements { frames, .. } => return self.on_placements(page, frames, out),
@@ -2032,7 +2059,7 @@ impl Processes {
             }
             // El documento de nivel superior ya tiene acceso a lo suyo.
             B::PermissionRequest { request, kind: PermissionKind::StorageAccess, .. } => {
-                let _ = self.send(host_id, ToRenderer::PermissionReply { page, request, granted: true });
+                let _ = self.send(host_id, ToRenderer::PermissionReply { page, request, granted: Some(true) });
             }
             B::PermissionRequest { request, kind, .. } => {
                 let Some(c) = &p.ctx else { return };
@@ -2072,14 +2099,16 @@ impl Processes {
                     let who = format!("{} {page:?} {}", if framed { "marco" } else { "pagina" }, ctx.url.as_str().chars().take(300).collect::<String>());
                     l.begin(&method, &url, who, format!("{destination:?} {mode:?} {credentials:?} {redirect:?}"))
                 });
-                if p.fetches.len() >= broker::MAX_FETCHES_PER_PAGE {
+                let Some(h) = self.hosts.get(&host_id) else { return };
+                let (chan, room) = (h.chan.clone(), p.fetches.len() < broker::MAX_FETCHES_PER_PAGE);
+                let Some(thread) = room.then(|| broker::ThreadSlot::take(&p.fetch_threads, &h.fetch_threads)).flatten() else {
                     if let Some(mut e) = log {
                         e.blocked("demasiadas peticiones");
                         e.finish();
                     }
                     let _ = self.send(host_id, reply_err(NetErrorCode::TooManyRequests));
                     return;
-                }
+                };
                 let mut req = match broker::build_request(
                     ctx,
                     &url,
@@ -2120,15 +2149,15 @@ impl Processes {
                 let (id, gone) = (self.keepalive.number(), Arc::new(Mutex::new(false)));
                 let beacon = keepalive.then_some(size);
                 p.fetches.insert(request, keepalive::PageFetch { id, cancel: fetch.canceller(), beacon, gone: gone.clone() });
-                let Some(h) = self.hosts.get_mut(&host_id) else { return };
-                h.fetches += 1;
-                let chan = h.chan.clone();
                 let inbox = self.inbox.clone();
                 let spawned = std::thread::Builder::new().name("rsm-fetch".into()).stack_size(256 << 10).spawn(move || {
+                    // Ocupa su sitio en las cuentas hasta que acaba.
+                    let _thread = thread;
                     broker::pump(fetch, chan, (page, request), csp, slot, log, &gone);
-                    inbox.push(HostMsg::FetchDone { host: host_id, page, request, id });
+                    inbox.push(HostMsg::FetchDone { page, request, id });
                 });
                 if spawned.is_err() {
+                    p.fetches.remove(&request);
                     let _ = self.send(host_id, reply_err(NetErrorCode::Failed));
                 }
             }

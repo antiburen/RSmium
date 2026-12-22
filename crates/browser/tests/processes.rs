@@ -7,16 +7,18 @@
 
 use rsm_net::{Client, Config, Request};
 use rsm_protocol::{
-    CacheMode, ConsoleLevel, Credentials, Destination, InputEvent, LoadState, RedirectMode, ReferrerPolicy, RequestMode, ToBrowser, ToRenderer,
+    CacheMode, ConsoleLevel, Credentials, Destination, InputEvent, LoadState, NetErrorCode, RedirectMode, ReferrerPolicy, RequestMode, ToBrowser, ToRenderer,
 };
 use rsm_sys::sandbox;
 use rsm_url::Url;
+use rsmium::host::broker::{MAX_FETCH_THREADS_PER_PAGE, MAX_FETCH_THREADS_PER_RENDERER};
 use rsmium::host::fonts::FontShare;
 use rsmium::host::{GoneReason, HostConfig, NetContext, PageEvent, PageOptions, Processes, SiteKey};
 use rsmium::storage::LocalStorage;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -117,7 +119,8 @@ fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
                         "<script>let ok = 0, ko = 0; const fin = () => {{ if (ok + ko == {n}) document.title = 'ws ' + ok + ' ' + ko; }};
                          for (let i = 0; i < {n}; i++) {{ const w = new WebSocket('ws://127.0.0.1:{port}/', 'chat'); w.onopen = () => {{ ok++; fin(); }}; w.onerror = () => {{ ko++; fin(); }}; }}</script>"
                     );
-                    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let head =
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                     let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(body.as_bytes()));
                     return;
                 }
@@ -200,6 +203,57 @@ fn pump_until(p: &mut Processes, timeout: Duration, mut f: impl FnMut(&PageEvent
         }
     }
     all
+}
+
+/// Navigation Timing: la entrada de navegacion lleva los tiempos y tamanos de la peticion del
+/// documento, y el reloj de la pagina cuenta desde que se pidio.
+#[test]
+fn navigation_timing_reaches_the_document() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let _ = s.read(&mut [0; 4096]);
+            let body = "<!DOCTYPE html><title>x</title><script>addEventListener('load', () => { try { \
+                const e = performance.getEntriesByType('navigation')[0], t = performance.timing; \
+                document.title = [e.domainLookupStart, e.domainLookupEnd, e.connectEnd, e.requestStart, e.responseStart, e.responseEnd, \
+                    e.encodedBodySize, e.decodedBodySize, t.responseStart - t.navigationStart, performance.now() >= e.responseEnd - 1000].join(); } catch (x) { document.title = 'ERR,' + x; } });</script>";
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let (mut head, body, _) = net.client.fetch(Request::navigate(url)).collect().unwrap();
+    // Tiempos fijos (en microsegundos): la respuesta tardo 5 s, sin esperar de verdad.
+    head.timing = rsm_net::Timing {
+        domain_lookup_start: 1_000,
+        domain_lookup_end: 2_000,
+        connect_start: 2_000,
+        connect_end: 3_000,
+        request_start: 4_000,
+        response_start: 5_000_000,
+        next_hop_protocol: "http/1.1".into(),
+        timing_allow_passed: true,
+        ..Default::default()
+    };
+    let page = p
+        .create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net: net.clone(), width: 640, height: 400, scale: 1.0, zoom: 1.0, visible: true })
+        .unwrap();
+    let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+    assert!(p.document_data(page, doc, &body));
+    p.document_timing(page, doc, &rsm_net::BodyTiming { response_end: 5_001_000, transfer_size: 400, encoded_body_size: 100, decoded_body_size: 100 });
+    p.document_end(page, doc, None);
+    let mut title = String::new();
+    pump_until(&mut p, Duration::from_secs(30), |e| {
+        if let PageEvent::Title { title: t, .. } = e {
+            title = t.clone();
+        }
+        title.contains(',')
+    });
+    assert_eq!(title, "1,2,3,4,5000,5001,100,100,5000,true");
 }
 
 #[test]
@@ -363,6 +417,9 @@ fn fetch(page: u32, doc: u64, request: u32, url: &str, headers: Vec<(String, Str
         worker: 0,
     }
 }
+
+/// Peticiones que pide y cancela por pagina el escenario `pedir_y_cancelar`.
+const FLOOD: u32 = 1500;
 
 fn hostile_main() -> ! {
     if sandbox::verify_current().is_err() {
@@ -1044,6 +1101,53 @@ fn hostile_main() -> ! {
             }
             send(&report("terminado".into()));
         }
+        // Tres paginas en este renderer. Cuatro peticiones que el servidor no contesta ocupan los
+        // hilos de red; despues, pedir y cancelar sin parar en dos paginas y una peticion en la
+        // tercera. Cuando el navegador lo pide, una mas en esta.
+        "pedir_y_cancelar" => {
+            let mut docs = vec![(page, doc)];
+            while docs.len() < 3 {
+                let Ok(b) = chan.recv() else { std::process::exit(7) };
+                if let Ok(ToRenderer::LoadDocument { page, doc, .. }) = ToRenderer::decode(&b) {
+                    docs.push((page, doc));
+                }
+            }
+            let held = format!("{url}colgada");
+            let get = |(page, doc): (u32, u64), request: u32| {
+                send(&fetch(page, doc, request, &held, vec![]));
+            };
+            (1..=4).for_each(|i| get(docs[0], i));
+            for &(page, doc) in &docs[..2] {
+                for request in 100..100 + FLOOD {
+                    get((page, doc), request);
+                    send(&ToBrowser::CancelFetch { page, request });
+                }
+            }
+            get(docs[2], 9);
+            // Las respuestas van en orden: la de la tercera pagina es la ultima.
+            let mut refused = [0u32; 3];
+            while refused[2] == 0 {
+                let Ok(b) = chan.recv() else { std::process::exit(7) };
+                if let Ok(ToRenderer::NetEnd { page, error: Some(NetErrorCode::TooManyRequests), .. }) = ToRenderer::decode(&b)
+                    && let Some(i) = docs.iter().position(|d| d.0 == page)
+                {
+                    refused[i] += 1;
+                }
+            }
+            send(&report(format!("rechazadas {refused:?}")));
+            while let Ok(b) = chan.recv() {
+                if matches!(ToRenderer::decode(&b), Ok(ToRenderer::TestEval { .. })) {
+                    break;
+                }
+            }
+            get(docs[2], 10);
+            while let Ok(b) = chan.recv() {
+                if let Ok(ToRenderer::NetEnd { request: 10, error, .. }) = ToRenderer::decode(&b) {
+                    send(&report(format!("despues {error:?}")));
+                    break;
+                }
+            }
+        }
         _ => {}
     }
     // Todo enviado: si el navegador lo lee sin haberlo expulsado, el escenario no se detecto.
@@ -1270,6 +1374,7 @@ fn frame_navigate(page: u32, doc: u64) -> ToBrowser {
         referrer_policy: ReferrerPolicy::Default,
         replace: true,
         look: Default::default(),
+        allow: String::new(),
     }
 }
 
@@ -1402,7 +1507,7 @@ fn retired_document_writes_with_its_own_origin() {
     assert!(ka.iter().all(|l| l.to_ascii_lowercase().contains(&referer)), "{ka:?}");
     assert!(asked("/sin-marca").is_empty() && asked("/grande").is_empty());
     // Otro renderer (otra clave de proceso) intenta escribir en nombre del documento retirado.
-    let key = SiteKey { site: "http://intruso.test".into(), incognito: true, within: None };
+    let key = SiteKey { site: "http://intruso.test".into(), incognito: true, within: None, isolated: false };
     let intruder = p.create_page(PageOptions { key, net: net.clone(), width: 64, height: 64, scale: 1.0, zoom: 1.0, visible: false }).unwrap();
     let url = format!("http://127.0.0.1:{port1}/?pagina={page}&doc={old}");
     let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
@@ -1458,7 +1563,7 @@ fn closed_page_sends_only_what_a_retired_document_may() {
     assert!(!asked("/no-cerrada"));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
     // Otro renderer escribe en nombre de la pagina cerrada.
-    let key = SiteKey { site: "http://intruso.test".into(), incognito: true, within: None };
+    let key = SiteKey { site: "http://intruso.test".into(), incognito: true, within: None, isolated: false };
     let intruder = p.create_page(PageOptions { key, net: net.clone(), width: 64, height: 64, scale: 1.0, zoom: 1.0, visible: false }).unwrap();
     let url = format!("http://127.0.0.1:{port}/?pagina={page}&doc={doc}");
     let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
@@ -2218,7 +2323,7 @@ fn a_page_cannot_mix_profiles() {
     let mut normal_net = net();
     normal_net.incognito = false;
     let opts = |incognito: bool, net: &NetContext| PageOptions {
-        key: SiteKey { site: "http://127.0.0.1".into(), incognito, within: None },
+        key: SiteKey { site: "http://127.0.0.1".into(), incognito, within: None, isolated: false },
         net: net.clone(),
         width: 64,
         height: 64,
@@ -2229,4 +2334,85 @@ fn a_page_cannot_mix_profiles() {
     assert!(p.create_page(opts(false, &incognito_net)).is_err(), "proceso normal con la red de incognito");
     assert!(p.create_page(opts(true, &normal_net)).is_err(), "proceso de incognito con la red normal");
     assert!(p.create_page(opts(true, &incognito_net)).is_ok());
+}
+
+/// Pedir y cancelar sin parar no crea hilos sin limite: cada peticion cuenta en los de su pagina y
+/// en los de su renderer hasta que su hilo acaba, tambien cancelada; al acabar, se puede volver a
+/// pedir. Los 4 hilos de red de la prueba se quedan con peticiones que el servidor no contesta, asi
+/// que ninguna cancelada acaba hasta que las suelta (NORMAS, regla 9).
+#[test]
+fn cancelled_fetches_count_until_their_threads_end() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let open = Arc::new(AtomicBool::new(false));
+    let release = open.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let release = release.clone();
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let path = String::from_utf8_lossy(&buf).split_whitespace().nth(1).unwrap_or("/").to_string();
+                while path == "/colgada" && !release.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let page = "<!DOCTYPE html>";
+                let out = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
+                let _ = s.write_all(out.as_bytes());
+            });
+        }
+    });
+    // Sin plazos de red que suelten los hilos antes que la prueba.
+    let long = Duration::from_secs(600);
+    let client = Client::new(Config { incognito: true, max_workers: 4, response_timeout: long, read_timeout: long, ..Config::default() }).unwrap();
+    client.allow_http("127.0.0.1");
+    let net = NetContext { client, storage: Arc::new(LocalStorage::new()), incognito: true };
+    let env = vec![("RSM_HOSTIL".into(), "pedir_y_cancelar".into())];
+    let mut p = processes_with("hostile_child_entry", env, |c| {
+        // Lo que se mide son los hilos, no la inundacion de mensajes.
+        c.max_pending = 1 << 20;
+        c.message_burst = 1 << 24;
+        c.hang_timeout = Duration::from_secs(600);
+    });
+    let url = format!("http://127.0.0.1:{port}/");
+    let pages = [(); 3].map(|()| load(&mut p, &net, &url).0);
+    assert_eq!(p.memory_report().len(), 1, "las tres paginas en el mismo renderer");
+    // Los topes de tiempo solo evitan que la prueba cuelgue si algo se rompe.
+    let said = |p: &mut Processes, what: &str| {
+        let end = Instant::now() + Duration::from_secs(300);
+        loop {
+            if let Some(l) = p.console(pages[0]).iter().find(|l| l.contains(what)) {
+                return l.clone();
+            }
+            assert!(Instant::now() < end, "sin `{what}`: {:?} {:?}", p.violations, p.fetch_threads(pages[0]));
+            pump_until(p, Duration::from_millis(100), |_| false);
+        }
+    };
+    let (page, renderer) = (MAX_FETCH_THREADS_PER_PAGE as u32, MAX_FETCH_THREADS_PER_RENDERER as u32);
+    // La primera llega a su tope con las 4 colgadas; la segunda, al del renderer; la tercera ya no
+    // tiene sitio.
+    let want = [FLOOD - (page - 4), FLOOD - (renderer - page), 1];
+    let refused = said(&mut p, "rechazadas");
+    assert!(refused.contains(&format!("rechazadas {want:?}")), "{refused}");
+    let both = (MAX_FETCH_THREADS_PER_PAGE, MAX_FETCH_THREADS_PER_RENDERER);
+    assert_eq!(p.fetch_threads(pages[0]), both);
+    assert_eq!(p.fetch_threads(pages[2]), (0, MAX_FETCH_THREADS_PER_RENDERER));
+    assert_eq!(p.page_fetches(pages[0]), 4, "las canceladas ya no estan en curso");
+    open.store(true, Ordering::SeqCst);
+    let end = Instant::now() + Duration::from_secs(300);
+    while p.fetch_threads(pages[0]).1 > 0 {
+        assert!(Instant::now() < end, "quedan hilos: {:?}", p.fetch_threads(pages[0]));
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    p.test_eval(pages[0], "otra");
+    let after = said(&mut p, "despues");
+    assert!(after.contains("despues None"), "{after}");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
 }

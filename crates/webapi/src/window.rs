@@ -13,6 +13,17 @@ use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
 use std::time::Duration;
 
+/// Pruebas: un mensaje serializado que aun no ha llegado a nadie ([`Window::serialize_for_tests`]).
+#[doc(hidden)]
+pub struct HeldMessage(Vec<crate::worker::Item>);
+
+/// `nombre: mensaje` de un error de JS.
+fn error_text(rt: &mut Runtime, e: Value) -> String {
+    let name = rt.get_property(e, "name").and_then(|n| rt.value_to_string(n)).unwrap_or_default();
+    let message = rt.get_property(e, "message").and_then(|m| rt.value_to_string(m)).unwrap_or_default();
+    format!("{name}: {message}")
+}
+
 /// Contexto de una pagina: `Runtime`, documento y objetos del DOM.
 pub struct Window {
     rt: Runtime,
@@ -49,7 +60,10 @@ impl Window {
     fn build(host: Box<dyn Host>, o: WindowOptions, doc: DocSlot, worker: Option<Rc<crate::worker::Child>>) -> Result<Window, String> {
         crate::areas::install(AREAS);
         let mut rt = Runtime::new(o.limits.clone());
-        rt.set_time_budget(Some(o.task_time_limit));
+        // Un worker dedicado no tiene tope por tarea, como en Chrome: no bloquea la pagina y puede
+        // calcular minutos (un AVIF grande). Lo paran `terminate()`, que la pagina se cierre o
+        // navegue y que lo recoja el GC, con la interrupcion de su runtime.
+        rt.set_time_budget(if worker.is_some() { None } else { Some(o.task_time_limit) });
         if let Some(clock) = o.budget_clock {
             rt.set_budget_clock(clock);
         }
@@ -164,6 +178,43 @@ impl Window {
     /// tiene el arbol de repuesto no debe ejecutarse nada que lea el documento.
     pub fn swap_tree(&mut self, tree: &mut crate::Tree) {
         std::mem::swap(&mut *self.cx.doc.borrow_mut(), tree);
+    }
+    /// Pruebas: clona el valor de `expr` de esta ventana como un mensaje y lo reconstruye en el global
+    /// `got` de `to` ([`Window::serialize_for_tests`] y [`Window::deliver_for_tests`] seguidas), como si
+    /// llegara a otro realm (lo que ninguna pagina puede provocar entre un realm
+    /// aislado y otro que no). `claim_isolated` cambia solo lo que ve el nucleo del receptor mientras lo
+    /// reconstruye, para probar por separado sus comprobaciones y las de cada area.
+    #[doc(hidden)]
+    pub fn clone_to_for_tests(&mut self, to: &mut Window, expr: &str, claim_isolated: Option<bool>) -> Result<(), String> {
+        let message = self.serialize_for_tests(expr)?;
+        to.deliver_for_tests(message, claim_isolated)
+    }
+    /// Pruebas: serializa el valor de `expr` como un mensaje que aun no ha llegado a nadie.
+    #[doc(hidden)]
+    pub fn serialize_for_tests(&mut self, expr: &str) -> Result<HeldMessage, String> {
+        let expr = expr.to_string();
+        let items = self
+            .run(move |cx, rt| {
+                let v = rt.eval(&expr, "prueba").map_err(|e| e.to_string())?;
+                crate::worker::serialize(cx, rt, v, Value::UNDEFINED).map_err(|e| error_text(rt, e))
+            })
+            .ok_or("sin ejecutar")??;
+        Ok(HeldMessage(items))
+    }
+    /// Pruebas: reconstruye en el global `got` lo que guardo [`Window::serialize_for_tests`].
+    #[doc(hidden)]
+    pub fn deliver_for_tests(&mut self, message: HeldMessage, claim_isolated: Option<bool>) -> Result<(), String> {
+        let items = message.0;
+        self.run(move |cx, rt| {
+            let real = cx.page.borrow().cross_origin_isolated;
+            cx.page.borrow_mut().cross_origin_isolated = claim_isolated.unwrap_or(real);
+            let r = crate::worker::deserialize_ports(cx, rt, items);
+            cx.page.borrow_mut().cross_origin_isolated = real;
+            let (v, _) = r.map_err(|e| error_text(rt, e))?;
+            let g = rt.global_object();
+            rt.set_property(g, "got", v).map_err(|e| e.to_string())
+        })
+        .ok_or("sin ejecutar")?
     }
     /// El `Runtime` de la pagina.
     pub fn runtime(&mut self) -> &mut Runtime {
@@ -371,6 +422,13 @@ impl Window {
         let t = timing.clone();
         self.run(move |cx, rt| {
             let _ = rsm_webapi_perf::resource::timing(cx, rt, id, &t);
+        });
+    }
+    /// Fin y tamanos del cuerpo del propio documento (Navigation Timing).
+    pub fn navigation_body(&mut self, body: &crate::BodyTiming) {
+        let b = body.clone();
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_perf::observer::navigation_body(cx, rt, &b);
         });
     }
     /// Fin y tamanos del cuerpo (antes de su [`Window::fetch_finished`]).
@@ -780,8 +838,9 @@ impl Window {
     }
 
     /// El navegador respondio a un permiso que pidio la pagina (la peticion `id` que paso por
-    /// [`crate::Host::request_permission`]).
-    pub fn permission_reply(&mut self, id: u32, granted: bool) {
+    /// [`crate::Host::request_permission`]); `None` si el usuario cerro la pregunta sin
+    /// contestarla.
+    pub fn permission_reply(&mut self, id: u32, granted: Option<bool>) {
         self.run(move |cx, _| crate::compat::permission_reply(cx, id, granted));
     }
 

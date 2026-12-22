@@ -13,9 +13,9 @@ pub(crate) mod permissions;
 pub mod tab;
 pub mod window;
 
-pub use pages::{civil as pages_civil, local_civil};
+pub use crate::dates::{civil as pages_civil, local_civil};
 
-use crate::download_queue::{self, DownloadQueue, Held, Waiting};
+use crate::download_queue::DownloadQueue;
 use crate::host::fonts::FontShare;
 use crate::host::{GoneReason, HostConfig, NetContext, PageEvent, PageOptions, Processes, SiteKey};
 use crate::inbox::{Inbox, Waker};
@@ -43,9 +43,6 @@ pub(crate) static GL_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::A
 pub const ZOOM_LEVELS: [f32; 17] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
 /// Pestanas cerradas recordadas.
 const MAX_CLOSED: usize = 25;
-/// Origenes que recuerda cada pestana como ya descargados sin gesto del usuario.
-const MAX_AUTO_DOWNLOAD_SITES: usize = 64;
-
 pub struct Download {
     pub id: u64,
     pub incognito: bool,
@@ -257,7 +254,7 @@ impl Shared {
         self.closed.iter().any(|c| c.incognito == incognito)
     }
 
-    fn id(&mut self) -> u64 {
+    pub(crate) fn id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
     }
@@ -674,6 +671,7 @@ impl App {
         self.pump(el);
         self.s.autofill.tick(self.s.clipboard);
         self.tick_permissions();
+        self.release_held_downloads();
         let loading = self.windows.iter().any(|w| w.tabs.iter().any(|t| t.loading));
         if loading && self.fast_timer.is_none() {
             self.fast_timer = el.set_timer(Duration::from_millis(60)).ok();
@@ -968,8 +966,7 @@ impl App {
         if win.tabs[i].is_internal() == Some(Internal::NewTab) {
             win.focus_omnibox(Some(String::new()));
         }
-        let title = format!("{} - {}", win.tabs[i].title(), s::APP_NAME);
-        win.win.set_title(&title);
+        win.win.set_title(&win.tabs[i].window_title());
         win.redraw();
         // Pestana descartada o restaurada: se carga al activarla el usuario.
         if matches!(self.windows[w].tabs[i].view, View::Unloaded) {
@@ -1151,6 +1148,7 @@ impl App {
             gesture,
             click,
             initiator,
+            held: None,
         });
         tab.loading = true;
         tab.progress = 0.05;
@@ -1228,7 +1226,7 @@ impl App {
         }
     }
 
-    fn find_tab(&self, id: u64) -> Option<(usize, usize)> {
+    pub(crate) fn find_tab(&self, id: u64) -> Option<(usize, usize)> {
         for (wi, w) in self.windows.iter().enumerate() {
             if let Some(ti) = w.tabs.iter().position(|t| t.id == id) {
                 return Some((wi, ti));
@@ -1261,12 +1259,13 @@ impl App {
                     self.cancel_nav(w, t);
                 }
             }
-            AppMsg::NavDone { tab, nav } => {
+            AppMsg::NavDone { tab, nav, timing } => {
                 if let Some((w, t)) = self.find_tab(tab) {
                     let tb = &mut self.windows[w].tabs[t];
                     if tb.nav.as_ref().is_some_and(|n| n.id == nav) {
                         let n = tb.nav.take();
                         if let Some((page, doc)) = n.and_then(|n| n.doc) {
+                            self.s.procs.document_timing(page, doc, &timing);
                             self.s.procs.document_end(page, doc, None);
                         } else {
                             tb.loading = false;
@@ -1347,34 +1346,7 @@ impl App {
         }
     }
 
-    /// Si la respuesta se descarga en vez de mostrarse. Los PDF se muestran en el visor salvo
-    /// que el usuario prefiera descargarlos (`pdf_viewer`).
-    fn should_download(head: &rsm_net::ResponseHead, pdf_viewer: bool) -> bool {
-        if head.headers.get("content-disposition").is_some_and(crate::downloads::is_attachment) {
-            return true;
-        }
-        let ct = head.headers.get("content-type").unwrap_or("");
-        if crate::host::broker::is_pdf_mime(ct) {
-            return !pdf_viewer;
-        }
-        let m = crate::host::broker::mime_essence(ct);
-        let render = m.is_empty()
-            || m.starts_with("text/")
-            || m.starts_with("image/")
-            || matches!(
-                m.as_str(),
-                "application/json"
-                    | "application/xml"
-                    | "application/xhtml+xml"
-                    | "application/javascript"
-                    | "application/ld+json"
-                    | "application/rss+xml"
-                    | "application/atom+xml"
-            );
-        !render
-    }
-
-    fn on_nav_head(&mut self, tab: u64, nav: u64, head: rsm_net::ResponseHead) {
+    pub(crate) fn on_nav_head(&mut self, tab: u64, nav: u64, head: rsm_net::ResponseHead) {
         let Some((w, t)) = self.find_tab(tab) else { return };
         let incog = self.windows[w].incognito;
         let tb = &mut self.windows[w].tabs[t];
@@ -1398,11 +1370,11 @@ impl App {
         if park {
             self.park_current(w, t);
         }
-        // Renderer del sitio de la URL final; un PDF, en el del visor.
+        // Renderer del sitio de la URL final; un PDF, en el del visor (sin scripts: nunca aislado).
         let key = if crate::host::broker::is_pdf_mime(head.headers.get("content-type").unwrap_or("")) {
             SiteKey::for_pdf(&head.url, &rsm_url::Site::from_url(&head.url), incog)
         } else {
-            SiteKey::for_url(&head.url, incog)
+            SiteKey::for_document(&head.url, &head.headers, incog)
         };
         let host = head.url.host_str().unwrap_or("").to_string();
         let zoom = self.s.profile.settings.zoom_for(&host);
@@ -1494,277 +1466,11 @@ impl App {
         let _ = decide.send(Decision::Render);
         if visible {
             win.close_find();
-            let title = format!("{} - {}", win.tabs[t].title(), s::APP_NAME);
-            win.win.set_title(&title);
+            win.win.set_title(&win.tabs[t].window_title());
         }
         win.redraw();
         self.session_dirty = true;
         self.prune_bfcache();
-    }
-
-    /// Donde guardar una descarga llamada `name`: la carpeta de descargas (con el nombre ya
-    /// reservado) o lo que elija el usuario si quiere que se le pregunte (`None` si cancela).
-    fn download_path(&self, w: usize, name: &str) -> Option<PathBuf> {
-        let dir = self.s.profile.download_dir(self.s.custom_profile);
-        if self.s.profile.settings.ask_download_location && !self.s.test {
-            match rsm_sys::window::dialog::save_file_in(Some(&self.windows[w].win), s::SAVE_AS, &[], name, Some(&dir)) {
-                Ok(Some(p)) => Some(p),
-                _ => None,
-            }
-        } else {
-            let _ = std::fs::create_dir_all(&dir);
-            nav::reserve_download_path(&dir, name).ok()
-        }
-    }
-
-    /// Descarga `url` sin navegar (boton «Descargar» del visor de PDF). La peticion sale del
-    /// navegador, con las cookies del perfil de la ventana, como al reanudar una descarga.
-    fn download_url(&mut self, w: usize, url: Url) {
-        let incog = self.windows[w].incognito;
-        let name = crate::downloads::suggested_name(None, &url, "application/pdf");
-        if self.download_must_wait(incog) {
-            return self.waiting.push_url(incog, url, name);
-        }
-        self.fetch_download(w, url, name, None);
-    }
-
-    /// Empieza una descarga pidiendola desde el navegador, con las cookies del perfil de la ventana.
-    fn fetch_download(&mut self, w: usize, url: Url, name: String, validator: Option<String>) {
-        let incog = self.windows[w].incognito;
-        let Some(path) = self.download_path(w, &name) else { return };
-        let id = self.s.id();
-        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
-        let rec = DownloadRecord {
-            id,
-            url: url.as_str().chars().take(2048).collect(),
-            path: path.display().to_string(),
-            name: file,
-            received: 0,
-            total: 0,
-            state: profile::DL_IN_PROGRESS,
-            started: profile::now(),
-        };
-        // Si se pidio por HTTP es que el usuario ya lo habia aceptado.
-        let mut req = Request::get(url);
-        req.allow_http_fallback = req.url.scheme() == "http";
-        let fetch = self.s.ctx(incog).client.fetch(req);
-        let cancel = fetch.canceller();
-        self.s.downloads.push(Download { id, incognito: incog, rec, cancel: Some(cancel), validator, partial: None, reason: None });
-        nav::spawn_resume(fetch, self.s.inbox.clone(), id, path, 0);
-        if let Some(win) = self.windows.get_mut(w) {
-            win.overlay = Some(Overlay::Downloads);
-            win.redraw();
-        }
-    }
-
-    /// La navegacion en curso de la pestana acaba en descarga: deja de serlo y suelta su
-    /// cancelador.
-    fn detach_nav(&mut self, w: usize, t: usize) -> Option<Canceller> {
-        let tb = &mut self.windows[w].tabs[t];
-        let cancel = tb.nav.as_mut().and_then(|n| n.cancel.take());
-        tb.nav = None;
-        tb.loading = false;
-        cancel
-    }
-
-    /// Descarga que sale de una navegacion. Sin gesto del usuario, cada sitio tiene una por
-    /// pestana; las siguientes esperan su permiso («descargar varios archivos», recordado en el
-    /// perfil salvo en incognito), como en Chrome. Una pagina que navega sin parar a archivos
-    /// adjuntos no abre descargas sin limite.
-    fn automatic_download(&mut self, w: usize, t: usize, head: rsm_net::ResponseHead, decide: std::sync::mpsc::Sender<Decision>) {
-        let tb = &self.windows[w].tabs[t];
-        let Some(n) = tb.nav.as_ref() else { return };
-        let (gesture, idempotent) = (n.gesture, n.idempotent);
-        // Una pulsacion, una descarga: las navegaciones de la misma pulsacion (con gesto o sin el,
-        // como `location.href` despues de un `window.open`) responden en cualquier orden. Si la
-        // primera en llegar uso la descarga gratis del sitio, la del gesto ya no pasa sin preguntar.
-        let click = n.click;
-        let spent = click.is_some_and(|(id, seq)| self.find_tab(id).is_some_and(|(cw, ct)| self.windows[cw].tabs[ct].download_click == Some(seq)));
-        let origin = tb
-            .url()
-            .filter(|u| matches!(u.scheme(), "http" | "https"))
-            .map(|u| u.origin().serialize())
-            .or_else(|| n.initiator.clone())
-            .unwrap_or_else(|| head.url.origin().serialize());
-        let incog = self.windows[w].incognito;
-        let kind = profile::PERMISSION_AUTO_DOWNLOADS;
-        let saved = permissions::saved(&self.s.profile.settings, &self.s.incog_permissions, incog, &origin, kind);
-        let cancel = self.detach_nav(w, t);
-        let tb = &mut self.windows[w].tabs[t];
-        // Con la lista llena, un origen nuevo ya no tiene descarga gratis: pregunta.
-        let list = &mut self.s.auto_downloads[incog as usize];
-        // La que espera turno ya tiene apartada la gratis de su sitio.
-        let first = !list.contains(&origin) && !self.waiting.reserves(incog, &origin) && list.len() < MAX_AUTO_DOWNLOAD_SITES;
-        if saved == Some(true) || (gesture && !spent) || (saved.is_none() && first) {
-            // Tambien con gesto: despues, el sitio necesita otro gesto (o permiso), como en Chrome.
-            // La pulsacion ya dio su descarga, tambien si espera turno.
-            if let Some((id, seq)) = click
-                && let Some((cw, ct)) = self.find_tab(id)
-            {
-                self.windows[cw].tabs[ct].download_click = Some(seq);
-            }
-            // Se gasta al empezar la descarga, no si solo espera turno.
-            return self.start_download(w, t, Held { head: Box::new(head), decide, cancel, idempotent }, first.then_some(origin));
-        }
-        let held = tab::DownloadPrompt { origin, head: Box::new(head), decide, cancel, idempotent };
-        // Bloqueado, o ya hay una pregunta (o un permiso) en pantalla: se descarta.
-        if saved == Some(false) || tb.download_prompt.is_some() || tb.permission.is_some() {
-            held.reject();
-            self.windows[w].redraw();
-            return;
-        }
-        // Una pestana abierta solo para la descarga se cierra, como en Chrome, tambien si aun hay
-        // que preguntar: la pregunta pasa a la pestana de la pulsacion que la abrio, si esta libre.
-        let opener = click.and_then(|(id, _)| self.find_tab(id).map(|x| (id, x))).filter(|&(_, (cw, ct))| {
-            let o = &self.windows[cw].tabs[ct];
-            (cw, ct) != (w, t) && o.download_prompt.is_none() && o.permission.is_none()
-        });
-        let (mut w, mut t) = (w, t);
-        if let Some((id, _)) = opener
-            && self.windows[w].tabs[t].entries.is_empty()
-            && self.windows[w].tabs.len() > 1
-        {
-            let was_active = self.windows[w].active == t;
-            self.close_tab(w, t);
-            // Cerrar movio los indices.
-            let Some(at) = self.find_tab(id) else { return held.reject() };
-            (w, t) = at;
-            if was_active {
-                self.activate_tab(w, t);
-            }
-        }
-        self.windows[w].tabs[t].download_prompt = Some(held);
-        self.windows[w].redraw();
-    }
-
-    /// Respuesta del usuario a la pregunta de descargas automaticas de la pestana activa.
-    fn download_prompt_reply(&mut self, w: usize, allow: bool) {
-        let incog = self.windows[w].incognito;
-        let t = self.windows[w].active;
-        let Some(p) = self.windows[w].tabs[t].download_prompt.take() else { return };
-        let (normal, private) = (&mut self.s.profile.settings, &mut self.s.incog_permissions);
-        self.s.profile.dirty_settings |= permissions::remember(normal, private, incog, &p.origin, profile::PERMISSION_AUTO_DOWNLOADS, allow);
-        if allow {
-            let tab::DownloadPrompt { head, decide, cancel, idempotent, .. } = p;
-            self.start_download(w, t, Held { head, decide, cancel, idempotent }, None);
-        } else {
-            p.reject();
-        }
-        if let Some(win) = self.windows.get_mut(w) {
-            win.redraw();
-        }
-    }
-
-    /// Descargas en curso del perfil (normal o incognito) y cuantas puede haber a la vez: una
-    /// fraccion fija de los hilos de red, para que nunca los ocupen todos (cada una tiene uno
-    /// mientras dura).
-    fn download_slots(&self, incog: bool) -> (usize, usize) {
-        let active = self.s.downloads.iter().filter(|d| d.incognito == incog && d.rec.state == profile::DL_IN_PROGRESS).count();
-        (active, (self.s.ctx(incog).client.config().max_workers / 4).max(1))
-    }
-
-    /// Si una descarga nueva del perfil tiene que esperar turno: no hay plaza, o ya hay otras
-    /// esperando (van por orden de llegada).
-    fn download_must_wait(&self, incog: bool) -> bool {
-        let (active, max) = self.download_slots(incog);
-        active >= max || self.waiting.has(incog)
-    }
-
-    /// Empieza las descargas que esperaban turno mientras haya plaza.
-    fn start_queued_downloads(&mut self) {
-        loop {
-            let room = [false, true].map(|i| self.download_slots(i).0 < self.download_slots(i).1);
-            let Some(q) = self.waiting.take(room) else { return };
-            // Sin ventana de su perfil no hay donde empezarla (incognito ya lo olvida al cerrar).
-            let Some(w) = self.windows.iter().position(|x| x.incognito == q.incognito) else { continue };
-            download_queue::spend_free(&mut self.s.auto_downloads[q.incognito as usize], q.free, MAX_AUTO_DOWNLOAD_SITES);
-            match q.what {
-                Waiting::Again { url, name, validator } => self.fetch_download(w, url, name, validator),
-                Waiting::Paused(held) => self.begin_download(w, held),
-            }
-        }
-    }
-
-    /// Descarga que sale de una navegacion: empieza o, sin plaza, espera turno.
-    fn start_download(&mut self, w: usize, t: usize, held: Held, free: Option<String>) {
-        let incog = self.windows[w].incognito;
-        if !self.download_must_wait(incog) {
-            download_queue::spend_free(&mut self.s.auto_downloads[incog as usize], free, MAX_AUTO_DOWNLOAD_SITES);
-            self.begin_download(w, held);
-        } else if let Err(held) = self.waiting.push(incog, held, free) {
-            // No se puede pedir de nuevo y no cabe en pausa: falla a la vista, no en silencio.
-            let id = self.s.id();
-            self.s.downloads.push(download_queue::refused(id, incog, held));
-            self.windows[w].overlay = Some(Overlay::Downloads);
-            self.windows[w].redraw();
-        }
-        // Una pestana abierta solo para la descarga se cierra.
-        if self.windows.get(w).is_some_and(|x| x.tabs.get(t).is_some_and(|tb| tb.entries.is_empty()) && x.tabs.len() > 1) {
-            self.close_tab(w, t);
-        }
-    }
-
-    /// Empieza a escribir la respuesta retenida de una navegacion.
-    fn begin_download(&mut self, w: usize, held: Held) {
-        let incog = self.windows[w].incognito;
-        let Held { head, decide, cancel, .. } = held;
-        let name = download_queue::suggested_name(&head);
-        let Some(path) = self.download_path(w, &name) else {
-            let _ = decide.send(Decision::Cancel);
-            return;
-        };
-        let id = self.s.id();
-        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
-        let rec = DownloadRecord {
-            id,
-            url: head.url.as_str().chars().take(2048).collect(),
-            path: path.display().to_string(),
-            name: file,
-            received: 0,
-            total: head.content_length.unwrap_or(0),
-            state: profile::DL_IN_PROGRESS,
-            started: profile::now(),
-        };
-        if decide.send(Decision::Download { id, path: path.clone() }).is_err() {
-            // La navegacion ya no existe: se suelta el nombre reservado.
-            let _ = std::fs::remove_file(crate::downloads::partial(&path));
-            return;
-        }
-        let validator = download_queue::validator(&head);
-        self.s.downloads.push(Download { id, incognito: incog, rec, cancel, validator, partial: None, reason: None });
-        if let Some(win) = self.windows.get_mut(w) {
-            win.overlay = Some(Overlay::Downloads);
-            win.redraw();
-        }
-    }
-
-    /// Reanuda una descarga interrumpida desde lo que ya hay en su archivo temporal.
-    fn resume_download(&mut self, id: u64) {
-        let Some(d) = self.s.downloads.iter().find(|d| d.id == id && d.resumable()) else { return };
-        let (incog, path, validator) = (d.incognito, PathBuf::from(&d.rec.path), d.validator.clone());
-        if self.download_slots(incog).0 >= self.download_slots(incog).1 {
-            return;
-        }
-        let Ok(url) = Url::parse(&d.rec.url) else { return };
-        let offset = std::fs::metadata(crate::downloads::partial(&path)).map_or(0, |m| m.len());
-        // Si se descargo por HTTP es que el usuario ya lo habia aceptado.
-        let http = url.scheme() == "http";
-        let mut req = Request::get(url);
-        req.allow_http_fallback = http;
-        if offset > 0 {
-            req = req.with_range(offset, None, validator.as_deref());
-        }
-        let fetch = self.s.ctx(incog).client.fetch(req);
-        let cancel = fetch.canceller();
-        let Some(d) = self.s.downloads.iter_mut().find(|d| d.id == id) else { return };
-        d.cancel = Some(cancel);
-        d.partial = None;
-        d.rec.state = profile::DL_IN_PROGRESS;
-        d.rec.received = offset;
-        nav::spawn_resume(fetch, self.s.inbox.clone(), id, path, offset);
-        for w in &mut self.windows {
-            w.redraw();
-        }
     }
 
     fn on_page_event(&mut self, el: &EventLoop, e: PageEvent) {
@@ -1870,8 +1576,7 @@ impl App {
                 }
                 let win = &mut self.windows[w];
                 if active {
-                    let tt = format!("{} - {}", win.tabs[t].title(), s::APP_NAME);
-                    win.win.set_title(&tt);
+                    win.win.set_title(&win.tabs[t].window_title());
                 }
                 win.damage_strip();
                 self.session_dirty = true;
@@ -1903,7 +1608,7 @@ impl App {
                 }
             }
             PageEvent::HoverLink { url, .. } => {
-                self.windows[w].tabs[t].hover_url = url.map(|u| omnibox::display_url(&u));
+                self.windows[w].tabs[t].hover_url = url;
                 let win = &mut self.windows[w];
                 let c = win.layout.content;
                 win.damage(rsm_gfx::Rect::new(c.x, c.bottom() - 30.0, c.w, 30.0));
@@ -1939,7 +1644,8 @@ impl App {
                 }
                 use rsm_protocol::Disposition as D;
                 self.s.next_nav_gesture = Some(gesture);
-                self.s.next_nav_click = Some((src_id, src_seq));
+                // Sin ninguna pulsacion en la pagina no hay a cual atribuirlo.
+                self.s.next_nav_click = (src_seq > 0).then_some((src_id, src_seq));
                 match nav.disposition {
                     D::CurrentTab => {
                         self.navigate(w, t, nav.url.clone(), Transition::Link, Some(r));
@@ -1973,6 +1679,7 @@ impl App {
                 self.windows[w].tabs[t].dialog =
                     Some(tab::PageDialog { page, id: dialog, kind, message, origin, edit: crate::ui::edit::TextEdit::new(&default_text) });
                 if active {
+                    self.windows[w].blur_omnibox();
                     self.windows[w].focus = Focus::Dialog;
                 }
                 self.windows[w].redraw();
@@ -2073,6 +1780,10 @@ impl App {
     // --------------------------------------------------------------------------------------
 
     pub fn exec(&mut self, el: &EventLoop, w: usize, c: Cmd) {
+        // Ir a otra pagina desde la interfaz: lo que se descargo con la ultima pulsacion ya no cuenta.
+        if matches!(c, Cmd::Go(_, false) | Cmd::OpenUrl(_) | Cmd::Home | Cmd::Back | Cmd::Forward | Cmd::Reload | Cmd::HardReload) {
+            self.windows[w].tab_mut().download_click = None;
+        }
         if w >= self.windows.len() {
             return;
         }
@@ -2372,6 +2083,7 @@ impl App {
             }
             Cmd::PermissionReply(g) => self.answer_permission(w, g),
             Cmd::DownloadsReply(allow) => self.download_prompt_reply(w, allow),
+            Cmd::QuestionDismiss => self.dismiss_question(w),
             Cmd::KillHung => {
                 if let Some(p) = page {
                     let mut evs = Vec::new();

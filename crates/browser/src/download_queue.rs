@@ -7,6 +7,7 @@
 //! respuesta queda en pausa sin leerla, y solo caben [`MAX_PAUSED`] asi por perfil.
 
 use crate::app::nav::Decision;
+use crate::app::tab::NavInFlight;
 use rsm_net::{Canceller, ResponseHead};
 use rsm_url::Url;
 use std::collections::VecDeque;
@@ -109,6 +110,18 @@ impl DownloadQueue {
             }
         }
     }
+}
+
+/// Si entre las navegaciones `navs` hay una pedida antes que la numero `id`, con gesto del usuario
+/// o sin el, que sigue sin respuesta y es de `site` o de la misma pulsacion (`click`: un marco de
+/// otro sitio y la pagina comparten pulsacion, no sitio). Las descargas automaticas se deciden por
+/// el orden en que se pidieron, no por el orden en que llegan sus respuestas: la de la pagina espera
+/// a la del usuario pedida antes, y la del usuario no le quita la gratis a una pedida antes que ella.
+pub(crate) fn asked_before<'a>(mut navs: impl Iterator<Item = &'a NavInFlight>, id: u64, site: &str, click: Option<(u64, u64)>, gesture: bool) -> bool {
+    navs.any(|n| {
+        let related = n.initiator.as_deref() == Some(site) || (click.is_some() && n.click == click);
+        n.id < id && n.gesture == gesture && n.doc.is_none() && related
+    })
 }
 
 /// La descarga que no puede esperar turno: falla a la vista, con su motivo, no en silencio.
