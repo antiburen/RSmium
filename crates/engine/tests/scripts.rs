@@ -2116,3 +2116,29 @@ fn the_root_scrollbar_width_applies_to_the_viewport() {
     assert_eq!(t.js("d.style.scrollbarWidth = 'thin'; String(innerWidth - d.clientWidth)"), "11");
     assert_eq!(t.js("d.style.scrollbarWidth = ''; String(innerWidth - d.clientWidth)"), "0");
 }
+
+#[test]
+fn a_manual_clock_with_a_step_ends_a_script_that_waits_for_time_to_pass() {
+    let mut t = Test::scripted();
+    t.page.set_manual_clock_step(std::time::Duration::from_micros(20));
+    t.load("<!DOCTYPE html><script>const t0 = performance.now(); while (performance.now() - t0 < 50) {} window.waited = performance.now() - t0;</script>");
+    assert_eq!(t.js("waited >= 50 && waited < 60"), "true");
+    // Lo que avanzo leyendo se queda, y un `tick` sigue sumando lo que dice.
+    let before: f64 = t.js("const t1 = performance.now(); while (performance.now() - t1 < 50) {} String(performance.now())").parse().unwrap();
+    t.tick(10);
+    let after: f64 = t.js("performance.now()").parse().unwrap();
+    assert!((9.5..12.0).contains(&(after - before)), "{before} {after}");
+}
+
+#[test]
+fn commit_styles_writes_the_style_attribute_once() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body><script>let writes = 0;
+      customElements.define('x-c', class extends HTMLElement { static observedAttributes = ['style']; attributeChangedCallback() { writes++; } });
+      const e = document.createElement('x-c'); e.style.marginTop = '1px'; document.body.append(e);
+      const a = e.animate({ opacity: [0.5, 0.5], visibility: ['hidden', 'hidden'] }, 1000);
+      writes = 0; a.commitStyles();</script>",
+    );
+    assert_eq!(t.js("[writes, e.style.opacity, e.style.visibility, e.style.marginTop].join(' ')"), "1 0.5 hidden 1px");
+}

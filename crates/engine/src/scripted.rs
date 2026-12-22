@@ -57,7 +57,7 @@ impl Doc {
         }
         let time = self.clock;
         let view = &mut self.view;
-        let (r, controls, selection) = self.dom.lend(|s| {
+        let (r, controls, selection, time) = self.dom.lend(|s| {
             s.set_clock(time);
             let loan = s.loan.clone();
             let held = s.hold_clock();
@@ -78,8 +78,10 @@ impl Doc {
             modal.sort_by_key(|m| m.0);
             let states: Vec<(NodeId, w::ControlState)> = changed.into_iter().filter_map(|n| Some((n, s.window.control_state(n)?))).collect();
             let selection = s.window.selection();
-            (r, (states, modal), selection)
+            (r, (states, modal), selection, s.clock_time())
         })?;
+        // Con el reloj manual que avanza al leerlo, el documento sigue donde quedo.
+        self.clock = time;
         let (controls, modal) = controls;
         self.pull_selection(selection);
         let doc = self.dom.doc();
