@@ -255,6 +255,9 @@ pub struct Packet {
     /// Tiempo de presentacion en unidades de 100 ns.
     pub time: i64,
     pub keyframe: bool,
+    /// Lo que sobra al final de la muestra decodificada, en unidades de 100 ns (`DiscardPadding`
+    /// de WebM; lo aplica el decodificador propio de Opus).
+    pub discard: i64,
     sample: ComPtr,
 }
 
@@ -291,7 +294,7 @@ impl Packet {
         if keyframe {
             Attrs(&sample).set_u32(&MF_SAMPLE_CLEAN_POINT, 1)?;
         }
-        Ok(Packet { stream, time, keyframe, sample })
+        Ok(Packet { stream, time, keyframe, discard: 0, sample })
     }
 
     /// Copia de los bytes comprimidos (para decodificarlos en otro proceso).
@@ -498,7 +501,7 @@ impl Demuxer {
         match sample {
             Some(sample) => {
                 let keyframe = Attrs(&sample).u32(&MF_SAMPLE_CLEAN_POINT).is_some_and(|v| v != 0);
-                Ok(Demuxed::Packet(Packet { stream: actual, time, keyframe, sample }))
+                Ok(Demuxed::Packet(Packet { stream: actual, time, keyframe, discard: 0, sample }))
             }
             None => Ok(Demuxed::Gap),
         }

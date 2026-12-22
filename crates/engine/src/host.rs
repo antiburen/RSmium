@@ -8,7 +8,7 @@
 
 use rsm_gfx::{DisplayList, IRect};
 use rsm_text::FontDb;
-pub use rsm_webapi::MseRequest;
+pub use rsm_webapi::{MseCodec, MseRequest};
 use std::sync::Arc;
 
 pub type RequestId = u32;
@@ -656,6 +656,13 @@ pub trait ScriptServices {
     }
     /// WebGL para los workers. Sin el, sus interfaces no existen en ellos.
     fn thread_webgl(&mut self) -> Option<Arc<dyn ThreadWebGl>> {
+        None
+    }
+    /// Formatos de medios en cuanto el navegador sepa que decodifica el proceso de GPU
+    /// ([`rsm_media::mime::Formats::gpu_decided`]). La unica espera de esta interfaz, acotada:
+    /// como Chrome, `canPlayType` de HEVC e `isTypeSupported` de VP9 no responden antes de
+    /// saberlo. `None` si no llegan a tiempo (y entonces no se vuelve a esperar).
+    fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats> {
         None
     }
     /// Hay WebGL (proceso de GPU). Sin el, sus interfaces no existen.

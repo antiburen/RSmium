@@ -275,18 +275,15 @@ is a paid extension); the GPU process talks directly to `ID3D11VideoDecoder`:
   from the same VUI), with the same rule if they are missing.
 - Pending: HEVC in Media Source Extensions and range extensions (4:2:2, 4:4:4, 12 bits).
 
-**Entry point for another codec (VP9 from the WebM module)**, without touching the rest:
+**VP9 (Media Source Extensions)**, following the same path as HEVC:
 
-1. GPU process: `rsmium::gpu::video::open_decoder(codec, width, height, config, device)` returns the Media Foundation
-   decoder for `codec` (`rsm_protocol::gpu::VIDEO_CODEC_*`; `VIDEO_CODEC_VP9` = 2 is already reserved and validated in
-   the protocol). It must deliver NV12 video frames in DXGI textures, like `VideoDecoder::h264_gpu` (`rsm-sys`), which
-   shows how to pass the device with `IMFDXGIDeviceManager`. Copies, numbering, composition and fallback to software do
-   not depend on the codec.
-2. Media process: `Source::h264_config` (in `media/player.rs`) gives the size and the stream configuration; VP9 would
-   need its equivalent and to call `Remote::open` with `VIDEO_CODEC_VP9`.
-3. Browser: today the GPU is only requested if the GPU process announces H.264 (`FromGpu::Info::dxva_h264`); hardware
-   VP9 would need its own announcement. Note: WebM is demuxed in the "extensions" media profile, which the user enables
-   separately.
+1. GPU process: `open_decoder` with `VIDEO_CODEC_VP9` creates an `Own` with the `rsm-media::vp9` parser, which gives the
+   same events as the HEVC one (configure, decode, output). `FromGpu::Info` carries `dxva_vp9` and `dxva_vp9_10`, the
+   largest size the driver accepts (`Device::hw_codec_max`), or (0, 0).
+2. Media process: `Source::gpu_config` gives `VIDEO_CODEC_VP9` and the track size. If the GPU cannot, the local decoder
+   is our own VP9 (`media/soft.rs`) up to 1080p; above that, as with HEVC, only the GPU (`gpu_only`).
+3. Browser: `MediaHub::renderer_formats` adds `mse-vp9:WxH` to the formats of each profile's renderers (each profile
+   uses its own GPU process), and the application announces them again when what the GPU process decodes changes.
 
 ## 3. Prototype tests
 

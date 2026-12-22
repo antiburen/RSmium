@@ -98,6 +98,9 @@ pub struct AdapterInfo {
     pub dxva_h264: bool,
     /// HEVC Main por hardware (la unica forma en que se reproduce HEVC).
     pub dxva_hevc: bool,
+    /// Mayor tamano de VP9 perfil 0 y perfil 2 por hardware, `(0, 0)` si no hay.
+    pub dxva_vp9: (u32, u32),
+    pub dxva_vp9_10: (u32, u32),
 }
 
 /// Estado visible (pagina de estado y pruebas).
@@ -396,6 +399,11 @@ impl GpuHost {
         lock(&self.inner.state).status.clone()
     }
 
+    /// Ya se sabe si hay proceso de GPU y que decodifica: ni sin lanzar ni arrancando.
+    pub fn decided(&self) -> bool {
+        !matches!(lock(&self.inner.state).status, GpuStatus::Idle | GpuStatus::Starting)
+    }
+
     /// La espera mas larga del hilo de la interfaz a este proceso desde la ultima llamada (la
     /// unica es la de cada fotograma, acotada por [`PRESENT_TIMEOUT`]).
     pub fn take_max_wait(&self) -> Duration {
@@ -436,6 +444,14 @@ impl GpuHost {
     /// Si hay decodificacion HEVC por hardware ahora mismo.
     pub fn dxva_hevc(&self) -> bool {
         matches!(self.status(), GpuStatus::Running(AdapterInfo { dxva_hevc: true, .. })) && self.process().is_some()
+    }
+
+    /// Mayor tamano de VP9 (perfil 2 si `ten_bit`) que decodifica el hardware ahora mismo.
+    pub fn dxva_vp9(&self, ten_bit: bool) -> Option<(u32, u32)> {
+        match self.status() {
+            GpuStatus::Running(a) if self.process().is_some() => Some(if ten_bit { a.dxva_vp9_10 } else { a.dxva_vp9 }).filter(|s| s.0 > 0),
+            _ => None,
+        }
     }
 
     /// Pid del proceso (pruebas).
@@ -503,10 +519,12 @@ impl GpuHost {
     }
 
     /// Abre un decodificador de video en el proceso de GPU. Sus mensajes van a `sink`.
-    pub fn open_video(&self, stream: u32, codec: u8, width: u32, height: u32, config: Vec<u8>, sink: VideoSink) -> bool {
+    /// `owner`: el renderer del video (el proceso de GPU reparte la memoria de video por el).
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_video(&self, stream: u32, owner: u32, codec: u8, width: u32, height: u32, config: Vec<u8>, sink: VideoSink) -> bool {
         let Some(p) = self.process() else { return false };
         lock(&p.videos).insert(stream, sink);
-        let m = ToGpu::VideoOpen { stream, codec, width, height, config: Bytes(config) };
+        let m = ToGpu::VideoOpen { stream, owner, codec, width, height, config: Bytes(config) };
         // Anotar y enviar a la vez: el orden de la cuenta es el del canal.
         let mut g = lock(&p.gl);
         g.video_order(&m);
@@ -633,12 +651,11 @@ impl Inner {
         let said_hello = matches!(got.first(), Some(FromGpu::Hello { .. }));
         let mut got = got.into_iter();
         let (hello, info) = (got.next().ok_or(()), got.next().ok_or(()));
-        let (description, vendor, device, driver, software, dxva_h264, dxva_hevc, error) = match (hello, info) {
-            (Ok(FromGpu::Hello { version }), Ok(FromGpu::Info { description, vendor, device, driver, software, dxva_h264, dxva_hevc, error }))
-                if version == GPU_PROTOCOL_VERSION =>
-            {
-                (description, vendor, device, driver, software, dxva_h264, dxva_hevc, error)
-            }
+        let (description, vendor, device, driver, software, dxva_h264, dxva_hevc, dxva_vp9, dxva_vp9_10, error) = match (hello, info) {
+            (
+                Ok(FromGpu::Hello { version }),
+                Ok(FromGpu::Info { description, vendor, device, driver, software, dxva_h264, dxva_hevc, dxva_vp9, dxva_vp9_10, error }),
+            ) if version == GPU_PROTOCOL_VERSION => (description, vendor, device, driver, software, dxva_h264, dxva_hevc, dxva_vp9, dxva_vp9_10, error),
             _ => {
                 // Codigo de salida si ya termino (con el canal roto, termina enseguida): dice si fue
                 // el propio proceso (sus codigos de salida) o el sistema al cargarlo.
@@ -677,7 +694,7 @@ impl Inner {
         });
         *lock(&slot) = Some(Arc::downgrade(&p));
         self.heartbeat(&p);
-        Ok((p, AdapterInfo { description, vendor, device, driver, dxva_h264, dxva_hevc }))
+        Ok((p, AdapterInfo { description, vendor, device, driver, dxva_h264, dxva_hevc, dxva_vp9, dxva_vp9_10 }))
     }
 
     fn heartbeat(self: &Arc<Self>, p: &Arc<Proc>) {
@@ -1164,7 +1181,7 @@ mod tests {
     /// tambien; un latido contestado por delante deja al reproductor esperando para siempre.
     #[test]
     fn a_pong_that_skips_a_video_answer_is_a_violation() {
-        let open = |stream| ToGpu::VideoOpen { stream, codec: 1, width: 2, height: 2, config: Bytes(Vec::new()) };
+        let open = |stream| ToGpu::VideoOpen { stream, owner: 1, codec: 1, width: 2, height: 2, config: Bytes(Vec::new()) };
         let opened = |stream, ok| FromGpu::VideoOpened { stream, ok, message: String::new() };
         let mut t = GlTable::default();
         t.video_order(&open(1));

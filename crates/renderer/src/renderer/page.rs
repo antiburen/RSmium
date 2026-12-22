@@ -232,6 +232,9 @@ impl e::ThreadWebGl for ThreadGl {
 }
 
 impl e::ScriptServices for Services {
+    fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats> {
+        super::formats::wait_decided()
+    }
     fn webgl_supported(&mut self) -> bool {
         super::webgl::link().is_some_and(|l| l.supported(self.gl.0, self.gl.1))
     }
@@ -600,7 +603,14 @@ impl e::Host for Bridge<'_> {
                     .into_iter()
                     .take(p::MAX_MSE_TRACKS)
                     .filter(|t| t.config.len() <= p::MAX_MSE_CONFIG)
-                    .map(|t| p::MseTrack { id: t.id, video: t.video, a: t.a.min(1 << 20), b: t.b.min(1 << 20), config: p::Bytes(t.config) })
+                    .map(|t| p::MseTrack {
+                        id: t.id,
+                        video: t.video,
+                        codec: mse_codec(t.codec),
+                        a: t.a.min(1 << 20),
+                        b: t.b.min(1 << 20),
+                        config: p::Bytes(t.config),
+                    })
                     .collect();
                 self.0.media_mse(player, p::MseOp::Tracks { tracks });
             }
@@ -610,7 +620,17 @@ impl e::Host for Bridge<'_> {
                     self.0.media_mse(player, p::MseOp::Data { track, data: p::Bytes(c.to_vec()) });
                 }
                 for c in samples.chunks(p::MAX_MSE_FRAMES) {
-                    let frames = c.iter().map(|s| p::MseFrame { pts: s.pts, dts: s.dts, duration: s.duration.max(0), size: s.size, key: s.key }).collect();
+                    let frames = c
+                        .iter()
+                        .map(|s| p::MseFrame {
+                            pts: s.pts,
+                            dts: s.dts,
+                            duration: s.duration.max(0),
+                            size: s.size,
+                            key: s.key,
+                            discard: s.discard.clamp(0, p::MAX_MEDIA_TICKS),
+                        })
+                        .collect();
                     self.0.media_mse(player, p::MseOp::Frames { track, frames });
                 }
             }
@@ -1073,7 +1093,12 @@ impl PageEngine for Engine {
     }
     fn resource_timing(&mut self, _host: &mut dyn EngineHost, id: p::RequestId, timing: Option<&p::ResourceTiming>, body: Option<&p::BodyTiming>) {
         // Decimas de milisegundo a milisegundos; la linea de tiempo los acota a su reloj.
+        // Las peticiones se numeran por pagina: el estimador de red del proceso las distingue
+        // tambien por la pagina (una coincidencia solo pierde una observacion).
+        let key = (self as *const Self as usize as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(id);
         if let Some(t) = timing {
+            let mark = |i: usize| t.marks.get(i).map_or(0.0, |m| f64::from(*m) / 10.0);
+            rsm_webapi::netinfo::observe_head(key, mark(8), mark(10), t.from_cache);
             let marks = t.marks.iter().map(|m| f64::from(*m) / 10.0).collect();
             let t = rsm_webapi::ResourceTiming {
                 marks,
@@ -1084,6 +1109,7 @@ impl PageEngine for Engine {
             self.page.resource_timing(id, t);
         }
         if let Some(b) = body {
+            rsm_webapi::netinfo::observe_body(key, f64::from(b.response_end) / 10.0, b.transfer_size);
             let b = rsm_webapi::BodyTiming {
                 response_end: f64::from(b.response_end) / 10.0,
                 transfer_size: b.transfer_size,
@@ -1299,6 +1325,16 @@ pub(super) fn lock_event(ev: p::LockEvent) -> rsm_webapi::CoordEvent {
         p::LockEvent::Stolen { id } => C::Stolen(id),
         p::LockEvent::Failed { id } => C::Failed(id),
         p::LockEvent::Snapshot { id, held, pending } => C::Snapshot { id, held: entries(held), pending: entries(pending) },
+    }
+}
+
+/// Codec de una pista de Media Source Extensions en el protocolo.
+fn mse_codec(c: e::MseCodec) -> u8 {
+    match c {
+        e::MseCodec::H264 => p::MSE_CODEC_H264,
+        e::MseCodec::Aac => p::MSE_CODEC_AAC,
+        e::MseCodec::Vp9 => p::MSE_CODEC_VP9,
+        e::MseCodec::Opus => p::MSE_CODEC_OPUS,
     }
 }
 

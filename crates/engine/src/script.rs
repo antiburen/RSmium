@@ -359,6 +359,18 @@ impl Bridge {
     }
 
     /// Usa la vista prestada. Fuera de un prestamo (no deberia ocurrir) responde `d`.
+    /// Formatos para una respuesta que depende del proceso de GPU: si el navegador aun no sabe
+    /// que decodifica, se espera a que lo diga ([`host::ScriptServices::decided_media_formats`]).
+    fn gpu_formats(&mut self) -> rsm_media::mime::Formats {
+        let Some(f) = self.view(None, |v, _| Some(v.shared.media.borrow().formats())) else { return rsm_media::mime::Formats::new(Vec::new()) };
+        if f.gpu_decided() {
+            return f;
+        }
+        let Some(decided) = self.services.borrow_mut().decided_media_formats() else { return f };
+        self.view((), |v, _| v.shared.media.borrow_mut().set_formats(decided.clone()));
+        decided
+    }
+
     fn view<R>(&mut self, d: R, f: impl FnOnce(&mut View, Instant) -> R) -> R {
         let now = self.clock.view_now();
         match self.view.borrow_mut().as_deref_mut() {
@@ -1038,7 +1050,17 @@ impl w::Host for Bridge {
         })
     }
     fn can_play_type(&mut self, mime: &str) -> &'static str {
+        if rsm_media::mime::depends_on_gpu(mime) {
+            return self.gpu_formats().can_play_type(mime);
+        }
         self.view("", |v, _| v.shared.media.borrow().formats().can_play_type(mime))
+    }
+    fn mse_webm(&mut self, mime: &str) -> bool {
+        // Solo VP9 depende del proceso de GPU: Opus responde sin esperarlo.
+        if rsm_media::mime::webm_depends_on_gpu(mime) {
+            return self.gpu_formats().mse_webm(mime);
+        }
+        self.view(false, |v, _| v.shared.media.borrow().formats().mse_webm(mime))
     }
     fn media_source(&mut self, doc: &Document, node: NodeId, request: w::MseRequest) {
         self.view((), |v, _| {

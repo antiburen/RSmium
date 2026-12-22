@@ -22,3 +22,5 @@ pub mod csp;
 pub mod gl_backend;
 #[doc(hidden)]
 pub mod host;
+/// Estimacion de la calidad de la red para `navigator.connection`.
+pub mod netinfo;

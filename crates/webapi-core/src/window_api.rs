@@ -561,6 +561,7 @@ pub(crate) fn navigator_common(c: Cls) -> Cls {
         .getter("hardwareConcurrency", |_, _, _| num(HARDWARE_CONCURRENCY as f64))
         .getter("deviceMemory", |_, _, _| num(approximated_device_memory(PHYSICAL_MEMORY_MB.load(std::sync::atomic::Ordering::Relaxed))))
         .getter("userAgentData", win_obj("NavigatorUAData", "userAgentData"))
+        .getter("connection", win_obj("NetworkInformation", "connection"))
 }
 
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
@@ -640,6 +641,13 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("javaEnabled", 0, |_, _, _| boolean(false))
         .getter("userActivation", |cx, rt, _| plain(cx, rt, "UserActivation", "userActivation"))
         .obj(rt, reg);
+    let connection = Cls::new(cx, "NetworkInformation")
+        .parent(reg.get("EventTarget"))
+        .getter("effectiveType", |cx, rt, _| sv(rt, net_quality(cx).effective_type))
+        .getter("rtt", |cx, _, _| num(net_quality(cx).rtt))
+        .getter("downlink", |cx, _, _| num(net_quality(cx).downlink))
+        .getter("saveData", |_, _, _| boolean(false));
+    events::handler_props(connection, &["change"]).obj(rt, reg);
     Cls::new(cx, "UserActivation")
         .getter("hasBeenActive", |cx, _, _| boolean(cx.page.borrow().has_been_active))
         .getter("isActive", |cx, _, _| boolean(crate::page::transient_activation(cx)))
@@ -887,6 +895,11 @@ fn dialog(kind: u8) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
             }
         }
     }
+}
+
+/// `navigator.connection` para el host de este documento o worker (el ruido depende de el).
+fn net_quality(cx: &Cx) -> rsm_webapi_host::netinfo::Quality {
+    rsm_webapi_host::netinfo::quality(crate::page::doc_url(cx).hostname())
 }
 
 pub(crate) fn win_obj(class: &'static str, key: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {

@@ -77,6 +77,9 @@ pub struct Frame {
     pub key: bool,
     pub offset: usize,
     pub size: usize,
+    /// Lo que sobra al final de la muestra decodificada, en la escala de la pista (el
+    /// `DiscardPadding` de WebM; en MP4, 0).
+    pub discard: i64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -518,7 +521,7 @@ fn parse_moof(moof: &[u8], moof_len: usize, mdat_head: usize, total: usize, moof
                 // Sin dependencias (`sample_depends_on` = 2) o sin la marca de no sincronizable.
                 let key = !track.codec.is_video() || (sflags >> 24) & 0x3 == 2 || sflags & 0x0001_0000 == 0;
                 let at = dts.saturating_add(track.shift);
-                frames.push(Frame { track: id, dts: at, pts: at.saturating_add(cto), duration: i64::from(duration), key, offset, size });
+                frames.push(Frame { track: id, dts: at, pts: at.saturating_add(cto), duration: i64::from(duration), key, offset, size, discard: 0 });
                 next.by_track[slot].1 = dts.checked_add(i64::from(duration)).ok_or(bad("tiempo"))?;
                 data_at = end as i64;
             }

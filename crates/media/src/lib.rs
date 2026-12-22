@@ -9,7 +9,9 @@
 //! - [`mime`]: contenedores, codecs, deteccion por contenido y `canPlayType`.
 //! - [`fmp4`]: MP4 fragmentado para Media Source Extensions.
 //! - [`hevc`]: analisis de HEVC y estado del decodificador para decodificar por hardware (DXVA).
-//! - [`webm`]: demultiplexor WebM propio, para los decodificadores propios.
+//! - [`vp9`]: analisis de VP9 y estado del decodificador para decodificar por hardware (DXVA).
+//! - [`webm`]: demultiplexor WebM propio, para los decodificadores propios, y WebM por trozos
+//!   para Media Source Extensions ([`webm::stream`]).
 //! - [`mp3`]: formato y duracion de un MP3 (para quien no tiene el demultiplexor del sistema).
 //! - [`yuv`]: conversion de 4:2:0 a BGRA.
 //! - [`scale`]: coloca un fotograma en su rectangulo de destino, fila a fila.
@@ -17,6 +19,13 @@
 //! - [`audio`]: mezcla a estereo y cambio de velocidad.
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
+
+/// Pixeles de un fotograma de video que se decodifica, como mucho (8192x4352, el nivel 6.2 de
+/// VP9 y HEVC). Junto al lado maximo de cada codec, acota la memoria de video que un flujo hostil
+/// puede reservar.
+pub const MAX_VIDEO_PIXELS: u64 = 8192 * 4352;
+/// Lado de un fotograma de video que se decodifica, como mucho (el de VP9 y HEVC; nivel 6.2).
+pub const MAX_VIDEO_SIDE: u32 = 8192;
 
 pub mod audio;
 pub mod element;
@@ -27,6 +36,7 @@ pub mod mp3;
 pub mod ranges;
 pub mod scale;
 pub mod shared;
+pub mod vp9;
 pub mod webm;
 pub mod yuv;
 

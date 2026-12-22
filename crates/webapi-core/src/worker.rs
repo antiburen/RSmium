@@ -1994,6 +1994,7 @@ const WORKER_GLOBALS: &[&str] = &[
     "DedicatedWorkerGlobalScope",
     "WorkerNavigator",
     "WorkerLocation",
+    "NetworkInformation",
     "ImageData",
     "ImageBitmap",
     "OffscreenCanvas",

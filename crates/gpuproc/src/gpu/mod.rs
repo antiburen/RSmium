@@ -80,8 +80,8 @@ fn child_main(test: Option<String>) -> ! {
     };
     let send = |m: FromGpu| chan.send(&m.encode()).is_ok();
     // Pruebas de arranque lento, con el plazo sin avanzar de siempre (15 s): `lento` trabaja 20 s
-    // antes de saludar (avanza, como con el equipo saturado) y `dormido` duerme 60 s (no avanza,
-    // como uno colgado).
+    // antes de saludar (avanza, como con el equipo saturado), `dormido` duerme 60 s (no avanza,
+    // como uno colgado) y `tarde` duerme 3 s (llega despues de que la pagina pregunte).
     match std::env::var(ENV_TEST).ok().as_deref() {
         Some("lento") => {
             let t = std::time::Instant::now();
@@ -98,6 +98,7 @@ fn child_main(test: Option<String>) -> ! {
                 x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
             }
         }
+        Some("tarde") => std::thread::sleep(Duration::from_secs(3)),
         _ => {}
     }
     if !send(FromGpu::Hello { version: GPU_PROTOCOL_VERSION }) {
@@ -116,6 +117,8 @@ fn child_main(test: Option<String>) -> ! {
         software: false,
         dxva_h264: false,
         dxva_hevc: false,
+        dxva_vp9: (0, 0),
+        dxva_vp9_10: (0, 0),
         error,
     };
     // `sin-gpu` ni toca el controlador: como un equipo sin GPU (antes creaba el dispositivo igual, y
@@ -137,6 +140,8 @@ fn child_main(test: Option<String>) -> ! {
     let sin_dxva = test == Some("sin-dxva");
     let dxva_h264 = !sin_dxva && rsm_sys::media::VideoDecoder::h264_gpu(1280, 720, &[], &device, true).is_ok();
     let dxva_hevc = !sin_dxva && device.supports_hw_codec(rsm_sys::gpu::HwCodec::HevcMain);
+    let vp9_max = |c| if sin_dxva { (0, 0) } else { device.hw_codec_max(c).unwrap_or((0, 0)) };
+    let (dxva_vp9, dxva_vp9_10) = (vp9_max(rsm_sys::gpu::HwCodec::Vp9Profile0), vp9_max(rsm_sys::gpu::HwCodec::Vp9Profile2));
     let error = match (&adapter, &compositor) {
         (None, _) => "adaptador desconocido".to_string(),
         (_, Err(e)) => format!("compositor: {e}"),
@@ -158,6 +163,8 @@ fn child_main(test: Option<String>) -> ! {
         software: a.software,
         dxva_h264,
         dxva_hevc,
+        dxva_vp9,
+        dxva_vp9_10,
         error: error.clone(),
     });
     let Ok(compositor) = compositor.map_err(|_| ()).and_then(|c| if error.is_empty() { Ok(c) } else { Err(()) }) else { std::process::exit(0) };

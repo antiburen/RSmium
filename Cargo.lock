@@ -248,6 +248,7 @@ version = "0.1.0"
 name = "rsm-mediaproc"
 version = "0.1.0"
 dependencies = [
+ "rsm-codecs",
  "rsm-media",
  "rsm-protocol",
  "rsm-sys",

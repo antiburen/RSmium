@@ -9,6 +9,8 @@
 use std::collections::VecDeque;
 use std::io;
 
+pub mod stream;
+
 /// Pistas por archivo.
 pub const MAX_TRACKS: usize = 16;
 /// Bloque mas grande (un fotograma, o todos los de un bloque con lacing).
@@ -21,6 +23,8 @@ pub const MAX_CUES_ELEMENT: u64 = 16 << 20;
 pub const MAX_CUES: usize = 1 << 18;
 /// `CodecPrivate` mas grande (cabeceras de Vorbis incluidas).
 pub const MAX_CODEC_PRIVATE: usize = 1 << 20;
+/// Cabecera EBML que se lee entera.
+const MAX_EBML_HEADER: u64 = 4096;
 /// Elementos de nivel de segmento que se recorren antes del primer cluster.
 const MAX_TOP_ELEMENTS: usize = 4096;
 /// Clusteres que se recorren buscando un instante sin `Cues`.
@@ -434,6 +438,27 @@ fn u32_sat(v: u64) -> u32 {
 // ---------------------------------------------------------------------------------------
 // Cabeceras
 
+/// Cuerpo de la cabecera EBML: tipo de documento y version que hace falta para leerlo.
+fn check_ebml(body: &[u8]) -> Res<()> {
+    let mut doctype = String::new();
+    let mut read_version = 1;
+    for c in children(body) {
+        let (id, b) = c?;
+        match id {
+            ID_DOCTYPE => doctype = String::from_utf8_lossy(&b[..b.len().min(16)]).trim_end_matches('\0').to_string(),
+            ID_DOCTYPE_READ_VERSION => read_version = uint(b)?,
+            _ => {}
+        }
+    }
+    if doctype != "webm" && doctype != "matroska" {
+        return Err(Error::Unsupported("tipo de documento"));
+    }
+    if read_version > 4 {
+        return Err(Error::Unsupported("version de Matroska"));
+    }
+    Ok(())
+}
+
 fn parse_info(d: &[u8], scale: &mut u64, duration: &mut Option<f64>) -> Res<()> {
     for c in children(d) {
         let (id, b) = c?;
@@ -655,6 +680,26 @@ fn lace_sizes(kind: u8, d: &[u8]) -> Res<(Vec<usize>, usize)> {
     Ok((sizes, p))
 }
 
+/// `BlockGroup` mas grande: su bloque y algo de metadatos.
+const MAX_BLOCK_GROUP: u64 = MAX_BLOCK + 4096;
+
+/// El `Block` de un `BlockGroup` y lo que lo acompana.
+fn block_group(b: &[u8]) -> Res<Option<(&[u8], BlockMeta)>> {
+    let mut block = None;
+    let mut meta = BlockMeta { duration: None, keyframe: Some(true), discard_padding: 0 };
+    for c in children(b) {
+        let (id, v) = c?;
+        match id {
+            ID_BLOCK => block = Some(v),
+            ID_BLOCK_DURATION => meta.duration = Some(uint(v)?),
+            ID_REFERENCE_BLOCK => meta.keyframe = Some(false),
+            ID_DISCARD_PADDING => meta.discard_padding = sint(v)?,
+            _ => {}
+        }
+    }
+    Ok(block.map(|b| (b, meta)))
+}
+
 struct BlockMeta {
     duration: Option<u64>,
     keyframe: Option<bool>,
@@ -669,23 +714,7 @@ impl Demuxer {
         if h.id != ID_EBML {
             return Err(Error::Invalid("no empieza por EBML"));
         }
-        let body = read_body(src, 0, &h, 4096)?;
-        let mut doctype = String::new();
-        let mut read_version = 1;
-        for c in children(&body) {
-            let (id, b) = c?;
-            match id {
-                ID_DOCTYPE => doctype = String::from_utf8_lossy(&b[..b.len().min(16)]).trim_end_matches('\0').to_string(),
-                ID_DOCTYPE_READ_VERSION => read_version = uint(b)?,
-                _ => {}
-            }
-        }
-        if doctype != "webm" && doctype != "matroska" {
-            return Err(Error::Unsupported("tipo de documento"));
-        }
-        if read_version > 4 {
-            return Err(Error::Unsupported("version de Matroska"));
-        }
+        check_ebml(&read_body(src, 0, &h, MAX_EBML_HEADER)?)?;
         let mut pos = h.len + h.size.unwrap_or(0);
         // Segmento (se saltan elementos Void o desconocidos delante).
         let seg = loop {
@@ -799,20 +828,8 @@ impl Demuxer {
                     self.block(&b, true, BlockMeta { duration: None, keyframe: None, discard_padding: 0 })?;
                 }
                 ID_BLOCK_GROUP => {
-                    let b = read_body(src, pos, &h, MAX_BLOCK + 4096)?;
-                    let mut block = None;
-                    let mut meta = BlockMeta { duration: None, keyframe: Some(true), discard_padding: 0 };
-                    for c in children(&b) {
-                        let (id, v) = c?;
-                        match id {
-                            ID_BLOCK => block = Some(v),
-                            ID_BLOCK_DURATION => meta.duration = Some(uint(v)?),
-                            ID_REFERENCE_BLOCK => meta.keyframe = Some(false),
-                            ID_DISCARD_PADDING => meta.discard_padding = sint(v)?,
-                            _ => {}
-                        }
-                    }
-                    if let Some(block) = block {
+                    let b = read_body(src, pos, &h, MAX_BLOCK_GROUP)?;
+                    if let Some((block, meta)) = block_group(&b)? {
                         self.block(block, false, meta)?;
                     }
                 }
@@ -839,48 +856,8 @@ impl Demuxer {
     }
 
     fn block(&mut self, b: &[u8], simple: bool, meta: BlockMeta) -> Res<()> {
-        let (track, n) = read_size(b).ok_or(Error::Truncated)?;
-        let track = track.ok_or(Error::Invalid("numero de pista del bloque"))?;
-        let rest = &b[n..];
-        if rest.len() < 3 {
-            return Err(Error::Truncated);
-        }
-        let rel = i64::from(i16::from_be_bytes([rest[0], rest[1]]));
-        let flags = rest[2];
-        let data = &rest[3..];
-        let Some(t) = self.track(track) else { return Ok(()) };
-        let default_duration = t.default_duration_ns;
         let cluster_ts = self.cluster.map_or(0, |c| c.timestamp);
-        let scale = self.timestamp_scale as i64;
-        let units = i64::try_from(cluster_ts).unwrap_or(i64::MAX).saturating_add(rel);
-        let time_ns = units.saturating_mul(scale);
-        let keyframe = if simple { flags & 0x80 != 0 } else { meta.keyframe.unwrap_or(true) };
-        let duration_ns = meta.duration.map(|d| d.saturating_mul(self.timestamp_scale)).or((default_duration > 0).then_some(default_duration));
-        let lacing = (flags >> 1) & 3;
-        if lacing == 0 {
-            self.queue.push_back(Frame { track, time_ns, duration_ns, keyframe, discard_padding_ns: meta.discard_padding, data: data.to_vec() });
-            return Ok(());
-        }
-        let (sizes, mut p) = lace_sizes(lacing, data)?;
-        let count = sizes.len() as i64;
-        let each = match (meta.duration, default_duration) {
-            (_, d) if d > 0 => d as i64,
-            (Some(d), _) => (d.saturating_mul(self.timestamp_scale) as i64) / count.max(1),
-            _ => 0,
-        };
-        for (i, s) in sizes.into_iter().enumerate() {
-            let last = i as i64 == count - 1;
-            self.queue.push_back(Frame {
-                track,
-                time_ns: time_ns.saturating_add(each.saturating_mul(i as i64)),
-                duration_ns: (each > 0).then_some(each as u64),
-                keyframe: keyframe && i == 0,
-                discard_padding_ns: if last { meta.discard_padding } else { 0 },
-                data: data[p..p + s].to_vec(),
-            });
-            p += s;
-        }
-        Ok(())
+        block_frames(b, simple, meta, &self.tracks, cluster_ts, self.timestamp_scale, &mut self.queue)
     }
 
     /// Se coloca en el cluster que contiene `time_ns` o el anterior a el (o al principio). Los
@@ -934,6 +911,73 @@ impl Demuxer {
         self.pos = best;
         Ok(())
     }
+}
+
+/// Fotogramas de un bloque (con su lacing), a la cola.
+fn block_frames(b: &[u8], simple: bool, meta: BlockMeta, tracks: &[Track], cluster_ts: u64, timestamp_scale: u64, queue: &mut VecDeque<Frame>) -> Res<()> {
+    let (track, n) = read_size(b).ok_or(Error::Truncated)?;
+    let track = track.ok_or(Error::Invalid("numero de pista del bloque"))?;
+    let rest = &b[n..];
+    if rest.len() < 3 {
+        return Err(Error::Truncated);
+    }
+    let rel = i64::from(i16::from_be_bytes([rest[0], rest[1]]));
+    let flags = rest[2];
+    let data = &rest[3..];
+    let Some(t) = tracks.iter().find(|t| t.number == track) else { return Ok(()) };
+    let default_duration = t.default_duration_ns;
+    let scale = i64::try_from(timestamp_scale).unwrap_or(i64::MAX);
+    let units = i64::try_from(cluster_ts).unwrap_or(i64::MAX).saturating_add(rel);
+    let time_ns = units.saturating_mul(scale);
+    let keyframe = if simple { flags & 0x80 != 0 } else { meta.keyframe.unwrap_or(true) };
+    let duration_ns = meta.duration.map(|d| d.saturating_mul(timestamp_scale)).or((default_duration > 0).then_some(default_duration));
+    let lacing = (flags >> 1) & 3;
+    if lacing == 0 {
+        queue.push_back(Frame { track, time_ns, duration_ns, keyframe, discard_padding_ns: meta.discard_padding, data: data.to_vec() });
+        return Ok(());
+    }
+    let (sizes, mut p) = lace_sizes(lacing, data)?;
+    let count = sizes.len() as i64;
+    // Duraciones de 64 bits sin signo: mas alla de i64::MAX no se vuelven negativas.
+    let signed = |d: u64| i64::try_from(d).unwrap_or(i64::MAX);
+    let each = match (meta.duration, default_duration) {
+        (_, d) if d > 0 => signed(d),
+        (Some(d), _) => signed(d.saturating_mul(timestamp_scale)) / count.max(1),
+        _ => 0,
+    };
+    for (i, s) in sizes.into_iter().enumerate() {
+        let last = i as i64 == count - 1;
+        queue.push_back(Frame {
+            track,
+            time_ns: time_ns.saturating_add(each.saturating_mul(i as i64)),
+            duration_ns: (each > 0).then_some(each as u64),
+            keyframe: keyframe && i == 0,
+            discard_padding_ns: if last { meta.discard_padding } else { 0 },
+            data: data[p..p + s].to_vec(),
+        });
+        p += s;
+    }
+    Ok(())
+}
+
+/// Duracion de un paquete Opus segun su TOC (RFC 6716, 3.1), como la calcula Chrome para los
+/// bloques de WebM sin duracion. `None` si el paquete no la dice o pasa de 120 ms.
+pub fn opus_packet_duration_ns(p: &[u8]) -> Option<u64> {
+    let toc = *p.first()?;
+    let config = toc >> 3;
+    // En microsegundos.
+    let frame_us: u64 = match config {
+        0..=11 => [10_000, 20_000, 40_000, 60_000][usize::from(config % 4)],
+        12..=15 => [10_000, 20_000][usize::from(config % 2)],
+        _ => [2_500, 5_000, 10_000, 20_000][usize::from(config % 4)],
+    };
+    let frames = match toc & 3 {
+        0 => 1,
+        1 | 2 => 2,
+        _ => u64::from(*p.get(1)? & 0x3F),
+    };
+    let us = frame_us * frames;
+    (frames > 0 && us <= 120_000).then_some(us * 1000)
 }
 
 /// `Timestamp` de un cluster, si es su primer hijo (lo habitual) o esta entre los primeros.
@@ -1070,6 +1114,36 @@ mod tests {
             v.push(f);
         }
         Ok((d, v))
+    }
+
+    #[test]
+    fn opus_durations_from_the_toc() {
+        // CELT 20 ms, una trama; SILK 60 ms, dos; CELT 2,5 ms, codigo 3 con 48 tramas.
+        assert_eq!(opus_packet_duration_ns(&[0xF8]), Some(20_000_000));
+        assert_eq!(opus_packet_duration_ns(&[0x19, 0]), Some(120_000_000));
+        assert_eq!(opus_packet_duration_ns(&[0x83, 48]), Some(120_000_000));
+        assert_eq!(opus_packet_duration_ns(&[0x63]), None, "codigo 3 sin cuenta");
+        assert_eq!(opus_packet_duration_ns(&[0xFB, 0]), None, "cero tramas");
+        assert_eq!(opus_packet_duration_ns(&[0xFB, 7]), None, "140 ms");
+        assert_eq!(opus_packet_duration_ns(&[]), None);
+    }
+
+    /// Una duracion de 64 bits sin signo mayor que i64::MAX no se vuelve negativa en un bloque
+    /// con lacing: los tiempos no retroceden y la duracion se queda en el maximo.
+    #[test]
+    fn huge_lacing_durations_are_clamped() {
+        let file = sample_file(false);
+        let d = Demuxer::open(&file).unwrap();
+        let mut t = d.tracks[0].clone();
+        t.default_duration_ns = u64::MAX;
+        // Pista 1, tiempo relativo 0, clave con lacing fijo; dos fotogramas de un byte.
+        let block = [0x81, 0, 0, 0x84, 1, b'a', b'b'];
+        let mut q = VecDeque::new();
+        block_frames(&block, true, BlockMeta { duration: None, keyframe: None, discard_padding: 0 }, &[t], 0, 1_000_000, &mut q).unwrap();
+        let f: Vec<&Frame> = q.iter().collect();
+        assert_eq!(f.len(), 2);
+        assert!(f[1].time_ns >= f[0].time_ns, "{} {}", f[0].time_ns, f[1].time_ns);
+        assert_eq!(f[0].duration_ns, Some(i64::MAX as u64));
     }
 
     #[test]

@@ -248,6 +248,10 @@ pub struct Request {
     /// Sitio de nivel superior de la pestana. `None` en navegaciones de nivel superior
     /// (se toma el de la propia URL en cada salto).
     pub top_level_site: Option<Site>,
+    /// Origen del documento de nivel superior de la pestana, para las Client Hints de alta
+    /// entropia: solo van a ese origen y segun lo que pidio. `None` en navegaciones de nivel
+    /// superior (es el de la propia URL); en otra peticion sin el, no van.
+    pub top_level_origin: Option<Origin>,
     /// Espacio de direcciones del documento iniciador (lo da `ResponseHead::address_space`).
     pub initiator_address_space: AddressSpace,
     pub mode: Mode,
@@ -295,6 +299,7 @@ impl Request {
             body: Body::Empty,
             initiator: None,
             top_level_site: None,
+            top_level_origin: None,
             initiator_address_space: AddressSpace::Public,
             mode: Mode::NoCors,
             credentials: CredentialsMode::Include,

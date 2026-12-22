@@ -11,7 +11,7 @@ medios consigue crear de verdad al arrancar. En un Windows 11 con las extensione
 | MP4 | H.264, AAC, MP3 |
 | WebM | VP8, VP9, Opus: solo si el usuario activa «Permitir vídeo WebM/VP9 con un aislamiento menor» (apagado por defecto) |
 | Sueltos | MP3, AAC (ADTS), WAV, FLAC |
-| Solo con GPU | HEVC (`hvc1`/`hev1`, Main; Main 10 sin probar con un vídeo real) en MP4: decodificado por DXVA en el proceso de GPU con un analizador propio (`rsm-media::hevc`); nunca por software. `canPlayType` lo anuncia solo si el proceso de GPU lo decodifica, y no en incógnito ni en Media Source Extensions |
+| Solo con GPU | HEVC (`hvc1`/`hev1`, Main; Main 10 sin probar con un vídeo real) en MP4: decodificado por DXVA en el proceso de GPU con un analizador propio (`rsm-media::hevc`); nunca por software. `canPlayType` lo anuncia solo si el proceso de GPU lo decodifica, y no en Media Source Extensions. En incógnito, igual, con su propio proceso de GPU |
 | No | AV1, Vorbis, Ogg, HLS, DASH |
 
 Aislamiento del proceso que decodifica, comprobado con un hijo real tras decodificar un vídeo: sin red (tampoco loopback), sin
@@ -74,7 +74,8 @@ entero), decide qué muestras quedan (marcas de tiempo, `timestampOffset`, venta
 tramo, `remove`, expulsión por cuota de 150 MB con vídeo y 12 MB solo audio, `QuotaExceededError`) y calcula `buffered`; al
 proceso de medios solo le pasa las muestras, que este guarda y entrega a los mismos decodificadores de Windows creados a partir
 de `avcC` y AudioSpecificConfig. `MediaSource.isTypeSupported` responde según eso: `true` para MP4 con H.264 y AAC si el sistema
-los decodifica, `false` para WebM, VP9, HEVC, AV1, Opus o E-AC-3 (así YouTube elige H.264 y AAC). Probado con dos pruebas
+los decodifica; WebM con VP9 según el hardware y con Opus siempre (ver «VP9 en Media Source Extensions»); `false` para
+HEVC, AV1, Vorbis o E-AC-3. Probado con dos pruebas
 extremo a extremo (vídeo y audio juntos y en dos `SourceBuffer`, a trozos que parten las cajas, salto, `remove`, volver a
 añadir, `endOfStream`, la imagen en pantalla y el audio en el sumidero) y en www.youtube.com: tras rechazar las cookies, «Big
 Buck Bunny 60fps 4K» se reproduce con imagen y sonido (al sumidero nulo) y avanza al ritmo del reloj; en la consola solo hay
@@ -95,6 +96,132 @@ avisos propios de YouTube (`Polymer::Attributes: couldn't decode Array as JSON`)
   nueva, también tras un salto. Hay como mucho 32 configuraciones vivas por pista. `changeType` solo admite MP4. Añadir un
   `SourceBuffer` después de que todos tengan pistas no se admite (`QuotaExceededError`).
 - Una URL `blob:` de un `Blob` (no de un `MediaSource`) como fuente de un medio no se reproduce.
+
+Reproducción sin gesto, saltos y estadísticas, comparados con Chrome sin ventana en las mismas páginas de loopback:
+- Sin gesto del usuario solo empieza lo silenciado: `muted` o volumen 0. Un vídeo sin pista de audio pero sin `muted`
+  tampoco (`play()` da `NotAllowedError` y `autoplay` no arranca), y subir el volumen de lo que empezó solo lo pausa. Chrome
+  con un perfil nuevo tampoco arranca solo un vídeo de YouTube con sonido; no hay índice de interacción con los medios (MEI)
+  ni lista precargada.
+- Al asignar `currentTime`, `readyState` baja a 1 en la misma asignación y sale `seeking` (y `waiting` si reproducía). Lo que
+  cuente el reproductor mientras salta no cambia `readyState`. Al acabar, en este orden: `seeked` con `readyState` 4, y
+  después `loadeddata` (si no había datos aún), `canplay`, `playing` (si reproducía) y `canplaythrough`. Se comprobó con MSE y con
+  archivos, dentro y fuera de lo añadido, reproduciendo y en pausa, al volver a reproducir tras el final y al dar la vuelta con
+  `loop`. El primer salto de un vídeo con `preload=metadata` (la miniatura de WhatsApp) tiene imagen en `seeked`. La única
+  diferencia es que, con `preload=metadata` y un servidor local rápido, Chrome ya tiene datos antes de saltar (`loadeddata`
+  antes de `seeking`) y RSmium no.
+- `getVideoPlaybackQuality()` devuelve un `VideoPlaybackQuality` nuevo en cada llamada; también existen `webkitDecodedFrameCount`
+  y `webkitDroppedFrameCount`. `totalVideoFrames` cuenta los fotogramas que da el decodificador, incluidos los anteriores al
+  punto de un salto. `droppedVideoFrames` cuenta los que tocaba mostrar y se saltaron por llegar tarde; si no se ve, no se
+  cuenta. Los contadores empiezan de cero con cada carga. `corruptedVideoFrames` es siempre 0: un fotograma con datos dañados
+  para la reproducción con `MEDIA_ERR_DECODE` en vez de mostrarse. Chrome actualiza sus contadores a ratos; los de RSmium van al
+  día. No existen `webkitAudioDecodedByteCount` ni `webkitVideoDecodedByteCount`.
+
+VP9 por DXVA:
+- `rsm-media::vp9` lee la cabecera sin comprimir (perfiles 0 y 2; 8 y 10 bits; 4:2:0), parte las supertramas (anexo B),
+  lleva las ocho ranuras de referencia y sus tamaños, y llena `DXVA_PicParams_VP9` (208 bytes) y un corte corto por
+  fotograma. El fotograma va entero al búfer de datos: la cabecera comprimida y los contextos de probabilidad los
+  analiza y guarda el propio hardware, así que el lado de la CPU no decodifica entropía.
+- Con el controlador real (RTX 2060), contra los 296 vectores oficiales de libvpx con su MD5 por fotograma
+  (`crates/browser/tests/vp9.rs`, con `RSM_VP9_VECTORES`): 227 exactos al bit, inter incluidos. Los que fallan:
+  64 de `vp90-2-02-size-*` (8 a 66 px), para los que el controlador no ofrece configuración y `rsm-sys` responde
+  `Unsupported` (lo que deberá ir a la CPU); `vp90-2-13-largescaling` (19200 px, más que el límite de 16384); y cuatro
+  `vp90-2-21-resize_inter_*` que bajan a la mitad (160x90) con el decodificador ya creado: el controlador rechaza esos
+  fotogramas (`E_INVALIDARG`). El cambio de tamaño en fotogramas inter con referencias escaladas funciona por encima
+  de ese mínimo.
+- Empieza en un fotograma clave o en uno solo intra; lo que depende de referencias que faltan se salta, y tras un error
+  espera al siguiente fotograma clave.
+- Lo que no llega al controlador: referencias con una escala fuera de 1/16 a 2 (las tres activas), perfil 1 o 3 con
+  4:2:0, un fotograma inter de otro perfil que el decodificador creado, y más de 8192·4352 píxeles
+  (`rsm_media::MAX_VIDEO_PIXELS`, nivel 6.2) o 8192 de lado (`rsm_media::MAX_VIDEO_SIDE`, el mismo para todo el vídeo).
+  El proceso de GPU reparte 2 GiB de memoria de vídeo entre todos los flujos, y como mucho 1,5 GiB a los de un mismo
+  renderer (el navegador le dice de cuál es cada uno): cuentan las superficies de los decodificadores propios, las de
+  Media Foundation (H.264, estimadas en 20 con el tamaño de la pista) y las texturas de los fotogramas copiados; si falta
+  sitio para otro fotograma suelta los libres y los más antiguos que no se ven, sin bajar de dos. Deja crear 8
+  decodificadores seguidos y uno más cada 16 paquetes. El navegador deja 8 vídeos por renderer en la GPU (además del
+  máximo de 32 en total), y reserva el hueco bajo el mismo cerrojo con el que cuenta. La parte es por renderer, no por
+  sitio de la pestaña: una página con iframes de dos dominios suyos (dos renderers) tiene dos partes, dentro siempre de
+  los 2 GiB del total. La página de pruebas `gpu` da también los fotogramas decodificados por cada proceso de GPU (pid).
+
+VP9 en Media Source Extensions:
+- El proceso de GPU dice al arrancar hasta qué tamaño decodifica VP9 de 8 y de 10 bits (prueba 8192x8192, 8192x4352,
+  4096x2304, 3840x2160 y 1920x1088). El navegador lo pasa a los renderers del perfil normal como nombres de formato
+  (`mse-vp9:WxH`, `mse-vp9-10:WxH`). Incógnito decodifica sus vídeos en su propio proceso de GPU (no mezcla píxeles con
+  el normal) y sus renderers reciben lo que anuncia ese proceso, que ve el mismo adaptador: una página no distingue el
+  perfil preguntando por VP9 o HEVC, y lo que se anuncia se reproduce. Ese proceso se arranca con el primer renderer de
+  incógnito, no antes.
+- `MediaSource.isTypeSupported` y `addSourceBuffer` admiten `video/webm` con `vp9` o `vp09.PP.LL.DD` (perfil 0 con 8 bits
+  o perfil 2 con 10 bits, croma 4:2:0, niveles válidos) solo si el hardware lo decodifica. Como Chrome, `width` y
+  `height` no cuentan: delatarían el tamaño máximo del hardware. `canPlayType` de archivos WebM no cambia (sigue siendo
+  del perfil de extensiones).
+- Como Chrome (`RenderMediaClient`), la respuesta espera a que el navegador sepa qué decodifica el proceso de GPU: los
+  nombres de formato llevan la marca `gpu-decidida` cuando la GPU ya arrancó, falló o no hay. Sin ella, `isTypeSupported`
+  de WebM y `canPlayType` de HEVC bloquean el hilo de la página hasta que llega (máximo 20 s; si se agota, no se vuelve a
+  esperar y se responde con lo que haya). Mientras espera, el hilo del motor no contesta los `Ping` del navegador, que
+  lo daría por colgado a los 8 s (YouTube pregunta al cargar): los contesta el hilo que lee el canal, solo durante esa
+  espera. Medido en reposo: la GPU se decide de 0,5 a 1,4 s después de abrir el navegador
+  (con carga, más de 8 s); una página que pregunta nada más cargar espera de 0,9 a 1,3 s. Chrome espera sin límite.
+- El renderer lee el WebM con `rsm-media::webm::stream` (mismo `SourceBuffer` que MP4: marcas de tiempo, cuota, `buffered`).
+  Pistas VP9 y Opus; otro codec hace fallar el segmento. Lo que el proceso de medios guarda antes de conocer las
+  pistas se cuenta también en bytes (160 MB). Duración de cada muestra como Chrome: la de Opus, la que dice el TOC del
+  paquete (RFC 6716; Chrome hace lo mismo); si no, hasta la siguiente de su pista; la última de un cluster, la mayor vista
+  (o 63 ms en vídeo y 23 ms en audio), y espera al cierre del cluster.
+- Opus (`audio/webm; codecs="opus"`, también dentro de `video/webm`) se decodifica en el proceso de medios con el
+  decodificador propio (`rsm-codecs::opus`, `media/opus.rs`), a 48 kHz, con la ganancia y el mapa de canales de su
+  `OpusHead`. Como Chrome (`OpusAudioDecoder`, `AudioDiscardHelper`): al empezar y tras cada salto descarta el
+  `pre_skip` del codificador, aunque ocupe varios paquetes, y lo que sale va seguido desde el tiempo del primer paquete
+  (lo descartado no cuenta; YouTube pone sus paquetes de 20 ms a 0, 21, 41... ms); el `DiscardPadding` de un
+  `BlockGroup` recorta el final de su paquete (redondeado a la muestra más cercana; uno negativo se ignora). Tras un
+  salto, el proceso de medios entrega el Opus desde 80 ms antes (el `SeekPreRoll` de WebM, como
+  `SourceBufferStream::Seek` de Chrome: no antes del principio de lo guardado ni de un cambio de configuración; los
+  huecos pequeños se cruzan, y uno mayor que medio segundo no cabe en 80 ms) y el reproductor descarta lo anterior al punto pedido. No responde a la GPU: `isTypeSupported` de solo
+  Opus no espera al proceso de GPU. El analizador de paquetes no sale nunca del paquete: el tamaño de la última trama de
+  un flujo autodelimitado (multiflujo) descuenta los bytes de su propio tamaño, como libopus, y cada trama se comprueba
+  contra el final.
+  Prueba extremo a extremo sin GPU: `media_source_opus` (`crates/browser/tests/media.rs`), con un WebM fabricado de
+  paquetes CELT cualesquiera (no hay codificador) que suenan en el sumidero nulo.
+- El proceso de medios pide el decodificador de la GPU (`VIDEO_CODEC_VP9`) con el tamaño de la pista. Si el controlador no
+  lo acepta (tamaños por debajo de su mínimo, o un cambio de tamaño que rechaza) sigue con el VP9 propio por software
+  (`rsm-codecs::vp9`, perfil 0, hasta 1920x1088; `media/soft.rs`). Ese límite se comprueba en la cabecera de cada
+  fotograma, también los ocultos y solo intra, antes de reservar nada (`Decoder::set_max_size`). Por encima de 1080p no hay software: espera al proceso de
+  GPU como HEVC, no se rinde por lentitud, y si la GPU falla el error llega a la página.
+- Medido en loopback con un VP9 3840x2160 a 30 fps (24 s, solo vídeo) en una RTX 2060: primer fotograma a 200-240 ms del
+  `sourceopen`, 0 perdidos en 714 fotogramas. Un vector de 66x66 pasa a software y llega al final. Prueba extremo a extremo:
+  `vp9_mse_plays_on_gpu_and_falls_back_to_software` (`crates/browser/tests/gpu.rs`, con `RSM_VP9_VECTORES`).
+- El VP9 de archivos WebM sigue por Media Foundation (perfil de extensiones), no por `rsm-codecs`.
+- Si el controlador ofrece configuraciones pero alguna no se puede leer (`GetVideoDecoderConfig` falla; se vio una vez
+  con VP9 4K en la RTX 2060), `rsm-sys` las vuelve a leer hasta tres veces antes de responder `Unsupported`. Sin
+  configuraciones (tamaños por debajo del mínimo) no se reintenta: crear el decodificador con superficies mayores
+  (64, 128 o 256 px) sí da configuración, pero el controlador rechaza después esos fotogramas (`E_INVALIDARG` en los 64
+  vectores `vp90-2-02-size-*`), así que siguen yendo a software.
+- YouTube (una carga, 2026-12-22, perfil nuevo, pestaña silenciada): pide VP9 2160p con Opus, como Chrome
+  (`vp9 (313) / opus (251)` en sus estadísticas), y reproduce (6 s, 3 perdidos de 167) hasta que el diálogo de
+  cookies, que sale tarde, la pausa. Otra carga, rechazando las cookies: 2160p, 19,5 s, 6 perdidos de 492.
+- Sonido de YouTube comprobado sin oírlo (2026-12-22): con una instrumentación temporal (no está en el código) se
+  guardaron los 30 s de Opus que la página añadió (1500 paquetes de 20 ms, estéreo, `pre_skip` 312), se pasaron por el
+  `Store` real y se decodificaron con el Opus propio y con el de Windows (`MSOpusDecoder.dll`) como referencia: mismas
+  muestras (1 439 688) sin desfase, 78,4 dB de señal/ruido en total y 59,8 dB en el peor segundo (el primero), con una
+  diferencia máxima de 0,003. Tras un salto a 15 s, desde 80 ms antes: 28,6 dB en los primeros 20 ms y 48,5 dB en el
+  primer segundo; sin ese margen, 8,0 y 27,4 dB.
+
+WebM por trozos para Media Source Extensions (`rsm-media::webm::stream`): segmento de
+inicialización (EBML, `Segment`, `Info`, `Tracks`) y clusteres de tamaño conocido o desconocido, en trozos de cualquier
+tamaño; los fotogramas salen según se completa cada bloque. Solo guarda un elemento que lee (cabeceras hasta 4 MiB,
+bloques hasta 16 MiB, y un tamaño mayor falla al llegar su cabecera); `Cues`, `SeekHead`, `Void`, capítulos y etiquetas se
+saltan sin guardarlos. Como en Chrome, un elemento desconocido a nivel de segmento es un error, y también un codec que no
+es VP8, VP9, AV1, Opus o Vorbis, o una pista cifrada.
+
+YouTube sin sesión (perfil nuevo, sin Google Search):
+- Con H.264 y AAC, YouTube ofrece como mucho 1080p; Chrome llega a 2160p con VP9 o AV1.
+- CPU y memoria de todo el árbol de procesos con 1080p a 60 fps: RSmium, 80-90 % de un núcleo y 510-600 MB privados;
+  Chrome sin ventana y silenciado, 75-78 % y unos 850 MB. No son situaciones iguales.
+- Los saltos en vídeos que YouTube sirve por GET funcionan. Con SABR (POST a `videoplayback`), YouTube pide el destino
+  después de `waiting`, como en Chrome. Su petición lleva ya la estimación de ancho de banda (campo 1.23 de
+  `ClientAbrState`), que faltaba sin `navigator.connection`. En dQw4w9WgXcQ el salto llega a `seeked`. En aqz-KE-bpKQ el
+  servidor responde siempre «atestación requerida» (parte UMP 58, `STREAM_PROTECTION_STATUS` 3) sin medios, aunque la
+  petición lleva un token de atestación. Chrome recibe 2 (pendiente) y luego 1 (bien). Unas peticiones a `videoplayback`
+  sin `rn` reciben 403. Que se acepte la atestación es cosa de la integridad de Google: no se intenta engañar.
+- Cambiar la calidad a 1080p (`setPlaybackQualityRange`) deja el vídeo en pausa a los pocos segundos.
+- `HTMLMediaElement.fastSeek()` existe y Chrome no la tiene; YouTube no la usa al saltar.
 
 Qué cubre WPT y qué cubren las pruebas de proceso real:
 - WPT (`media-source` y `html/semantics/embedded-content/media-elements`) corre en el arnés del motor

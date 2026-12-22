@@ -113,11 +113,21 @@ pub struct Options {
     /// `--window-chrome=si|no` (oculta, para medir): `window.chrome` vacio o ausente.
     pub window_chrome: Option<bool>,
     /// `--client-hints=rsmium|rsmium-chromium` (oculta, para medir): `Sec-CH-UA*` y
-    /// `navigator.userAgentData` con esas marcas.
+    /// `navigator.userAgentData` con esas marcas. Sin ella, las que van con el agente de usuario
+    /// ([`crate::identity::default_client_hints`]).
     pub client_hints: Option<crate::identity::ClientHints>,
     /// `--registro-red=<archivo>`: registro de red de diagnostico, solo con `--prueba=`
     /// (ver [`crate::testmode::net_log`]).
     pub net_log: Option<PathBuf>,
+    /// `--client-hints=no` (oculta, para medir): sin Client Hints.
+    pub no_client_hints: bool,
+}
+
+impl Options {
+    /// Client Hints que se anuncian: las pedidas, ninguna con `--client-hints=no` o las del agente.
+    pub fn effective_client_hints(&self) -> Option<crate::identity::ClientHints> {
+        if self.no_client_hints { None } else { self.client_hints.or_else(|| crate::identity::default_client_hints(self.user_agent)) }
+    }
 }
 
 /// Argumentos con los que se relanza el binario para cada clase de proceso aislado.
@@ -152,6 +162,7 @@ pub fn parse_args(args: &[String]) -> Options {
             o.user_agent = crate::identity::UaVariant::parse(v);
         } else if let Some(v) = a.strip_prefix("--client-hints=") {
             o.client_hints = crate::identity::ClientHints::parse(v);
+            o.no_client_hints = v == "no";
         } else if let Some(v) = a.strip_prefix("--window-chrome=") {
             o.window_chrome = match v {
                 "si" => Some(true),
@@ -172,6 +183,10 @@ pub fn parse_args(args: &[String]) -> Options {
     o
 }
 
+/// Video por hardware que anuncia cada proceso de GPU (normal, incognito): si ya se sabe (arranco
+/// o no puede), HEVC y el mayor VP9 de 8 y de 10 bits.
+pub type GpuDecoders = [(bool, bool, Option<(u32, u32)>, Option<(u32, u32)>); 2];
+
 /// Estado compartido por todas las ventanas.
 pub struct Shared {
     pub fonts: Arc<FontShare>,
@@ -188,8 +203,8 @@ pub struct Shared {
     pub closed: Vec<ClosedTab>,
     pub next_id: u64,
     pub scale_override: Option<f32>,
-    /// Lo ultimo que se anuncio de HEVC por hardware.
-    pub gpu_hevc: bool,
+    /// Lo ultimo que se anuncio de video por hardware: HEVC y tamanos de VP9 de 8 y 10 bits.
+    pub gpu_decoders: GpuDecoders,
     pub clipboard: bool,
     pub test: bool,
     pub window_size: Option<(u32, u32)>,
@@ -284,6 +299,24 @@ pub fn choose_language(opt: Option<rsm_strings::Lang>, permissions: &[(String, u
     })
 }
 
+/// Entorno de los renderers: el pedido, mas el de la identidad (con las Client Hints que de
+/// verdad se usan, las mismas que la red).
+fn renderer_launch_env(opts: &Options) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let mut env = opts.renderer_env.clone();
+    if opts.no_webgl2 {
+        env.push((crate::renderer::webgl::ENV_NO_WEBGL2.into(), "1".into()));
+    }
+    env.extend(crate::identity::renderer_env(opts.user_agent, opts.window_chrome, opts.effective_client_hints()));
+    env
+}
+
+/// Borra las cookies del filtro y, con ellas, las preferencias de Client Hints (`Accept-CH`):
+/// si no, un sitio guardaria unos bits de identidad que sobrevivirian al borrado.
+fn clear_cookies(client: &rsm_net::Client, filter: &rsm_net::ClearFilter) {
+    client.cookies().clear_matching(filter);
+    client.clear_client_hints(filter);
+}
+
 fn net_context(profile: &Profile, incognito: bool, user_agent: Option<&str>, client_hints: Option<&rsm_net::ClientHints>) -> NetContext {
     let languages = requested_languages();
     let cfg = Config {
@@ -350,7 +383,8 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         *l = crate::locale::site_languages(ui_lang.code(), chosen, &windows_languages);
     }
     let user_agent = opts.user_agent.map(crate::identity::UaVariant::user_agent);
-    let client_hints = opts.client_hints.map(crate::identity::net_client_hints);
+    let hints = opts.effective_client_hints();
+    let client_hints = hints.map(crate::identity::net_client_hints);
     let normal = net_context(&profile, false, user_agent.as_deref(), client_hints.as_ref());
     crate::host::storage_access::load(&profile.settings.permissions, normal.client.cookies());
     let cfg = HostConfig {
@@ -369,11 +403,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         launch_failures: opts.renderer_launch_failures,
         net_log: crate::testmode::net_log(&opts),
         launch_env: {
-            let mut env = opts.renderer_env.clone();
-            if opts.no_webgl2 {
-                env.push((crate::renderer::webgl::ENV_NO_WEBGL2.into(), "1".into()));
-            }
-            env.extend(crate::identity::renderer_env(opts.user_agent, opts.window_chrome, opts.client_hints));
+            let mut env = renderer_launch_env(&opts);
             env.push((rsm_strings::ENV_LANG.into(), ui_lang.code().into()));
             env
         },
@@ -405,7 +435,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         closed: Vec::new(),
         next_id: 0,
         scale_override: opts.scale,
-        gpu_hevc: false,
+        gpu_decoders: [(false, false, None, None); 2],
         clipboard: !test,
         test,
         window_size: opts.window_size,
@@ -587,15 +617,20 @@ impl App {
                 w.win.request_redraw();
             }
         }
-        // El video solo se decodifica en la GPU mientras una ventana normal la usa para presentar.
-        let composing = self.windows.iter().any(|w| !w.incognito && w.gpu.is_some());
-        self.s.procs.media.set_gpu_compositing(composing);
-        // Los videos HEVC que esperaban a que arrancara el proceso de GPU.
+        // El video de cada perfil solo se decodifica en su proceso de GPU mientras una ventana del
+        // perfil lo usa para presentar.
+        for incognito in [false, true] {
+            let composing = self.windows.iter().any(|w| w.incognito == incognito && w.gpu.is_some());
+            self.s.procs.media.set_gpu_compositing(incognito, composing);
+        }
+        // Los videos solo de GPU que esperaban a que arrancara su proceso.
         self.s.procs.media.poll_gpu();
-        // Si cambia lo que decodifica el proceso de GPU, los renderers lo saben (canPlayType).
-        let hevc = self.s.procs.gpu.dxva_hevc();
-        if self.s.gpu_hevc != hevc {
-            self.s.gpu_hevc = hevc;
+        // Si cambia lo que decodifica un proceso de GPU, los renderers de su perfil lo saben
+        // (canPlayType, isTypeSupported).
+        let caps = |g: &crate::host::gpu::GpuHost| (g.decided(), g.dxva_hevc(), g.dxva_vp9(false), g.dxva_vp9(true));
+        let decoders = [caps(&self.s.procs.gpu), caps(&self.s.procs.gpu_incognito)];
+        if self.s.gpu_decoders != decoders {
+            self.s.gpu_decoders = decoders;
             self.s.procs.media.refresh_formats();
         }
         // Cada video, en la GPU solo si el navegador lo compone debajo de una ventana por GPU.
@@ -2307,7 +2342,7 @@ impl App {
                     let origin = u.origin().serialize();
                     let ctx = self.s.ctx(incog);
                     let site = rsm_net::ClearFilter::site(&host);
-                    ctx.client.cookies().clear_matching(&site);
+                    clear_cookies(&ctx.client, &site);
                     ctx.client.cache().clear_matching(&site);
                     ctx.storage.clear_host(&host);
                     self.s.procs.idb.clear(incog, |p, o, _| crate::idb::host_of(p) == host || crate::idb::host_of(o) == host);
@@ -2531,7 +2566,7 @@ impl App {
         let filter = rsm_net::ClearFilter::since(since);
         if flags & 2 != 0 {
             // Cookies y HSTS por la fecha en que se crearon o se vieron.
-            ctx.client.cookies().clear_matching(&filter);
+            clear_cookies(&ctx.client, &filter);
             ctx.client.cookies().clear_blocked_log();
             ctx.client.hsts().clear_matching(&filter);
             // `localStorage` no guarda fechas: se borra entero. IndexedDB, por el ultimo cambio de
@@ -2594,5 +2629,68 @@ mod language_tests {
         let o = parse_args(&["--lang=en".to_string()]);
         assert_eq!(o.lang, Some(Lang::En));
         assert_eq!(parse_args(&["--lang=fr".to_string()]).lang, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Los renderers reciben las Client Hints que se usan de verdad (las del agente si no se
+    /// pidieron otras), no solo las de la opcion.
+    #[test]
+    fn renderers_get_the_effective_client_hints() {
+        let hints = |args: &[&str]| {
+            let o = parse_args(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+            renderer_launch_env(&o).into_iter().find(|(k, _)| k == crate::identity::ENV_CLIENT_HINTS).map(|(_, v)| v)
+        };
+        assert_eq!(hints(&[]), Some("rsmium-chromium".into()));
+        assert_eq!(hints(&["--client-hints=rsmium"]), Some("rsmium".into()));
+        assert_eq!(hints(&["--client-hints=no"]), None);
+    }
+
+    /// Borrar las cookies (de un sitio o desde una fecha) olvida tambien lo pedido con `Accept-CH`.
+    #[test]
+    fn clearing_cookies_forgets_client_hints() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { break };
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                log.lock().unwrap().push(String::from_utf8_lossy(&buf).to_ascii_lowercase());
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nAccept-CH: Sec-CH-UA-Arch\r\nSet-Cookie: id=1\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx");
+            }
+        });
+        let ch = rsm_net::ClientHints {
+            brands: "\"B\";v=\"1\"".into(),
+            full_version_list: String::new(),
+            full_version: String::new(),
+            platform_version: String::new(),
+        };
+        let c = rsm_net::Client::new(rsm_net::Config { client_hints: Some(ch), ..rsm_net::Config::default() }).unwrap();
+        c.allow_http("127.0.0.1");
+        let url = rsm_url::Url::parse(&format!("http://127.0.0.1:{port}/id")).unwrap();
+        let go = || c.fetch(rsm_net::Request::navigate(url.clone())).collect().unwrap();
+        let last = || seen.lock().unwrap().last().cloned().unwrap();
+        for filter in [rsm_net::ClearFilter::site("127.0.0.1"), rsm_net::ClearFilter::since(0)] {
+            go();
+            go();
+            assert!(last().contains("sec-ch-ua-arch") && last().contains("cookie: id=1"), "{}", last());
+            clear_cookies(&c, &filter);
+            go();
+            assert!(!last().contains("sec-ch-ua-arch") && !last().contains("cookie:"), "{}", last());
+            clear_cookies(&c, &rsm_net::ClearFilter::all());
+        }
     }
 }

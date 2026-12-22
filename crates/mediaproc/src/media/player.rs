@@ -8,16 +8,16 @@
 use super::Shm;
 use super::cache::Cache;
 use super::mse::Store;
+use super::opus::ADec;
 use super::remote::{self, GpuFrame, Remote};
+use super::soft::{self, SoftFrame, SoftVp9};
 use rsm_media::audio::to_stereo;
-use rsm_media::shared::{Control, FrameLayout, FrameWriter, MEDIA_AUDIO_DONE, MEDIA_FINISHED, MEDIA_STARVING, RingWriter};
-use rsm_protocol::gpu::{VIDEO_CODEC_H264, VIDEO_CODEC_HEVC};
+use rsm_media::shared::{Control, FrameLayout, FrameWriter, MEDIA_AUDIO_DONE, MEDIA_FINISHED, MEDIA_STARVING, RingWriter, SharedBytes};
+use rsm_protocol::gpu::{VIDEO_CODEC_H264, VIDEO_CODEC_HEVC, VIDEO_CODEC_VP9};
 use rsm_protocol::media::FromMedia;
 use rsm_protocol::{MAX_MEDIA_TICKS, MAX_VIDEO_SIDE};
 use rsm_sys::ipc::Channel;
-use rsm_sys::media::{
-    AudioDecoder, ColorMatrix, Container, Demuxed, Demuxer, Packet, PixelLayout, StreamKind, TICKS_PER_SECOND, VideoDecoder, VideoFormat, VideoFrame,
-};
+use rsm_sys::media::{ColorMatrix, Container, Demuxed, Demuxer, Packet, PixelLayout, StreamKind, TICKS_PER_SECOND, VideoDecoder, VideoFormat, VideoFrame};
 use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -135,12 +135,25 @@ impl Source {
                 (rsm_sys::media::Codec::Hevc, w, h, seq) => Some((VIDEO_CODEC_HEVC, w, h, seq)),
                 _ => None,
             },
-            Source::Mse(s) => s.h264_config(i).map(|(w, h, c)| (VIDEO_CODEC_H264, w, h, c)),
+            Source::Mse(s) => {
+                s.h264_config(i).map(|(w, h, c)| (VIDEO_CODEC_H264, w, h, c)).or_else(|| s.vp9_config(i).map(|(w, h)| (VIDEO_CODEC_VP9, w, h, Vec::new())))
+            }
         }
     }
-    fn audio_decoder(&self, i: u32) -> io::Result<AudioDecoder> {
+
+    /// Decodificador en este proceso: VP9 de Media Source Extensions con el propio (hasta
+    /// 1080p); lo demas con el del sistema.
+    fn local_video(&self, i: u32) -> io::Result<VDec> {
+        if let Source::Mse(s) = self
+            && let Some((w, h)) = s.vp9_config(i)
+        {
+            return SoftVp9::new(w, h).map(|d| VDec::Soft(Box::new(d)));
+        }
+        self.video_decoder(i).map(VDec::Local)
+    }
+    fn audio_decoder(&self, i: u32) -> io::Result<ADec> {
         match self {
-            Source::File(d) => d.audio_decoder(i),
+            Source::File(d) => d.audio_decoder(i).map(ADec::System),
             Source::Mse(s) => s.audio_decoder(i),
         }
     }
@@ -173,6 +186,8 @@ enum VDec {
     Local(VideoDecoder),
     /// En el proceso de GPU: los fotogramas se quedan alli.
     Gpu(Remote),
+    /// VP9 con el decodificador propio.
+    Soft(Box<SoftVp9>),
 }
 
 impl VDec {
@@ -180,30 +195,36 @@ impl VDec {
         match self {
             VDec::Local(d) => d.push(p),
             VDec::Gpu(r) => r.push(p),
+            VDec::Soft(d) => d.push(p),
         }
     }
     fn pull(&mut self) -> io::Result<Option<Ready>> {
         Ok(match self {
             VDec::Local(d) => d.pull()?.map(|f| Ready { time: f.time, duration: f.duration, frame: Decoded::Local(f) }),
             VDec::Gpu(r) => r.pull()?.map(|f| Ready { time: f.time, duration: f.duration, frame: Decoded::Gpu(f) }),
+            VDec::Soft(d) => d.pull().map(|f| Ready { time: f.time, duration: f.duration, frame: Decoded::Soft(f) }),
         })
     }
     fn drain(&mut self) {
         match self {
             VDec::Local(d) => d.drain(),
             VDec::Gpu(r) => r.drain(),
+            // No retiene nada.
+            VDec::Soft(_) => {}
         }
     }
     fn flush(&mut self) {
         match self {
             VDec::Local(d) => d.flush(),
             VDec::Gpu(r) => r.flush(),
+            VDec::Soft(d) => d.flush(),
         }
     }
     fn size(&self) -> Option<(u32, u32)> {
         match self {
             VDec::Local(d) => d.format().map(|f| display_size(&f)),
             VDec::Gpu(r) => Some((r.width, r.height)),
+            VDec::Soft(d) => Some(d.size()),
         }
     }
     fn is_gpu(&self) -> bool {
@@ -214,6 +235,7 @@ impl VDec {
 enum Decoded {
     Local(VideoFrame),
     Gpu(GpuFrame),
+    Soft(SoftFrame),
 }
 
 /// Fotograma listo para mostrarse cuando le toque.
@@ -228,12 +250,13 @@ impl Ready {
         match &self.frame {
             Decoded::Local(f) => (f.format.width, f.format.height),
             Decoded::Gpu(f) => (f.width, f.height),
+            Decoded::Soft(f) => f.size(),
         }
     }
     fn gpu_id(&self) -> Option<u32> {
         match &self.frame {
             Decoded::Gpu(f) => Some(f.frame),
-            Decoded::Local(_) => None,
+            Decoded::Local(_) | Decoded::Soft(_) => None,
         }
     }
 }
@@ -264,7 +287,7 @@ struct Video {
 
 struct Audio {
     stream: u32,
-    dec: AudioDecoder,
+    dec: ADec,
     parked: VecDeque<Packet>,
     parked_bytes: usize,
     /// Estereo listo para el anillo.
@@ -476,8 +499,8 @@ impl Player {
             Cmd::Seek(ticks, seq) => {
                 self.restart_at(ticks)?;
                 self.seeking = Some(seq);
-                // Para la pagina el salto ya es un `seeking`: solo se vuelve a avisar al llenarse.
-                self.state = 2;
+                // La pagina baja a solo metadatos al saltar: se le vuelve a contar lo que haya.
+                self.state = 1;
             }
         }
         Ok(())
@@ -517,14 +540,18 @@ impl Player {
     /// desde el anterior al instante actual, como un salto que la pagina no ve. Los fotogramas que
     /// estaban en la GPU se pierden.
     fn fall_back(&mut self, why: io::Error) -> Result<bool, Failure> {
-        let _ = why;
         let v = self.video.as_mut().expect("hay video");
         if let Some(n) = v.switch.take() {
             // El decodificador nuevo es ya de la configuracion siguiente: lo anterior no le sirve.
             v.parked_bytes -= v.parked.drain(..n.min(v.parked.len())).map(|p| p.size()).sum::<usize>();
             v.draining = false;
         }
-        v.dec = VDec::Local(self.demux.video_decoder(v.stream).map_err(decode_error)?);
+        // Sin decodificador aqui (VP9 de mas de 1080p), el error que cuenta es el de la GPU.
+        v.dec = match self.demux.local_video(v.stream) {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => return Err(decode_error(why)),
+            Err(e) => return Err(decode_error(e)),
+        };
         v.ready.clear();
         if let Some(k) = v.parked.iter().position(|p| p.keyframe) {
             v.parked_bytes -= v.parked.drain(..k).map(|p| p.size()).sum::<usize>();
@@ -567,16 +594,20 @@ impl Player {
         let (w, h) = front.size();
         if front.gpu_id().is_some() {
             // En la GPU: nada que copiar; se dice cual toca y el navegador lo compone.
-            let mut due = None;
-            if self.preview {
-                due = v.ready.pop_front();
-            }
-            while v.ready.front().is_some_and(|f| f.time <= clock) {
-                if let (Some(skipped), VDec::Gpu(r)) = (due.as_ref().and_then(Ready::gpu_id), &v.dec) {
-                    r.release(skipped);
-                }
-                due = v.ready.pop_front();
-            }
+            let dec = &v.dec;
+            let due = take_due(
+                &self.o.control,
+                &mut v.ready,
+                self.preview,
+                clock,
+                |f| (f.time, (0, 0)),
+                (0, 0),
+                |skipped| {
+                    if let (Some(id), VDec::Gpu(r)) = (skipped.gpu_id(), dec) {
+                        r.release(id);
+                    }
+                },
+            );
             let Some(f) = due else { return };
             v.end = f.time + f.duration;
             self.preview = false;
@@ -594,13 +625,19 @@ impl Player {
             }
             return;
         }
-        let Some(f) = take_due(&mut v.ready, clock, self.preview, |f| (f.time, f.size()), (w, h)) else { return };
+        let Some(f) = take_due(&self.o.control, &mut v.ready, self.preview, clock, |f| (f.time, f.size()), (w, h), drop) else { return };
         v.end = f.time + f.duration;
         self.preview = false;
-        if let (Some(w), Decoded::Local(frame)) = (&mut v.writer, &f.frame) {
-            publish(w, &self.o.control, frame);
-            let _ = self.o.chan.send(&FromMedia::Frame { player: self.o.player }.encode());
+        match (&mut v.writer, &f.frame) {
+            (Some(w), Decoded::Local(frame)) => publish(w, &self.o.control, frame),
+            (Some(w), Decoded::Soft(s)) => {
+                let (matrix, full) = s.color();
+                let mut line = Vec::new();
+                w.publish(&self.o.control, s.time, matrix, full, |chroma, r, put| soft::rows(&s.frame, chroma, r, &mut line, put));
+            }
+            _ => return,
         }
+        let _ = self.o.chan.send(&FromMedia::Frame { player: self.o.player }.encode());
     }
 
     /// Lleva al anillo lo que quepa del audio decodificado.
@@ -710,6 +747,7 @@ impl Player {
             match pulled {
                 Some(f) => {
                     self.o.control.count(3);
+                    self.o.control.frame_decoded();
                     // Anterior al punto de salto: solo servia de referencia.
                     if f.time + f.duration.max(1) > self.from {
                         v.ready.push_back(f);
@@ -878,19 +916,16 @@ impl Player {
         if !(video_first && audio_first) {
             return;
         }
-        if let Some(seq) = self.seeking.take() {
-            self.send(FromMedia::Seeked { player: self.o.player, seq, ticks: self.from });
-        }
         let video_done = self.video.as_ref().is_none_or(|v| v.drained && v.ready.is_empty());
         let audio_done = self.audio.as_ref().is_none_or(|a| a.drained && a.pcm.is_empty());
         // Sin verse, el video no llega a drenarse: manda el fin de los flujos.
         let hidden_done = !self.visible && self.open_streams == 0;
         let filled = self.video.as_ref().is_none_or(|v| v.drained || !self.visible || v.ready.len() >= VIDEO_AHEAD - 1)
             && self.audio.as_ref().is_none_or(|a| a.drained || a.ring.free() < a.ring.queued());
-        let state = if filled { 4 } else { 2 };
-        if state > self.state {
-            self.state = state;
-            self.send(FromMedia::Ready { player: self.o.player, state });
+        // Un salto acaba con el destino listo y lo siguiente decodificandose: Chrome da entonces
+        // `HAVE_ENOUGH_DATA` ya en `seeked`, este todo lo que sigue decodificado o no.
+        for m in readiness(self.o.player, &mut self.state, filled, &mut self.seeking, self.from) {
+            self.send(m);
         }
         if audio_done && self.audio.is_some() {
             let flags = self.o.control.media_flags();
@@ -971,13 +1006,36 @@ fn open_hevc<R>(deadline: Instant, mut open: impl FnMut() -> io::Result<R>, mut 
     }
 }
 
-/// Decodificador del flujo `index`. H.264: en el proceso de GPU si el navegador lo permite
-/// (`ready`) y si no (o si falla al abrirlo) por software. HEVC: solo en el proceso de GPU (nunca
-/// por software), aunque el navegador aun no lo haya permitido: si el proceso de GPU esta
-/// arrancando, el navegador contesta cuando acaba (que si o que no); si no lo hay, lo rechaza y se
-/// espera un poco a que avise de que ya lo hay ([`open_hevc`]).
+/// Abre en el proceso de GPU un video sin otra via (HEVC, VP9 por encima de lo que va por
+/// software). Se intenta aunque el navegador no haya avisado (`ready` es de H.264: dice si alguna
+/// ventana compone por GPU, y estos no lo necesitan). Quien decide es el navegador; si aun no hay
+/// proceso de GPU que lo decodifique, lo rechaza y avisa cuando lo haya ([`open_hevc`]).
 /// Esperar al proceso de GPU no es un decodificador atascado: como la red, no cuenta para el
 /// vigilante.
+#[allow(clippy::too_many_arguments)]
+fn open_hardware_only(
+    player: u32,
+    chan: &Arc<Channel>,
+    shared: &Arc<remote::Shared>,
+    codec: u8,
+    width: u32,
+    height: u32,
+    config: &[u8],
+    control: &Control<Arc<Shm>>,
+) -> io::Result<Remote> {
+    let open = || {
+        control.set_blocked(true);
+        let r = Remote::open(player, chan.clone(), shared.clone(), codec, width, height, config.to_vec());
+        control.set_blocked(false);
+        r
+    };
+    open_hevc(Instant::now() + HEVC_READY_TIMEOUT, open, |left| wait_gpu(shared, control, left))
+}
+
+/// Decodificador del flujo `index`. H.264: en el proceso de GPU si el navegador lo permite
+/// (`ready`) y si no (o si falla al abrirlo) por software. HEVC y el VP9 grande: solo en el
+/// proceso de GPU (nunca por software), ver [`open_hardware_only`]; si el proceso de GPU esta
+/// arrancando, el navegador contesta cuando acaba (que si o que no).
 fn open_video(
     demux: &Source,
     index: u32,
@@ -990,22 +1048,11 @@ fn open_video(
     match (gpu, demux.gpu_config(index)) {
         (shared, Some((VIDEO_CODEC_HEVC, w, h, config))) => {
             let shared = shared.ok_or_else(hevc_unsupported)?;
-            // Se intenta aunque el navegador no haya avisado (`ready` es de H.264: dice si alguna
-            // ventana compone por GPU, y HEVC no lo necesita). Quien decide es el navegador; si
-            // aun no hay proceso de GPU con HEVC, lo rechaza y avisa cuando lo haya.
-            let open = || {
-                control.set_blocked(true);
-                let r = Remote::open(player, chan.clone(), shared.clone(), VIDEO_CODEC_HEVC, w, h, config.clone());
-                control.set_blocked(false);
-                r
-            };
-            let wait = |left| {
-                control.set_blocked(true);
-                let ok = shared.wait_ready(left);
-                control.set_blocked(false);
-                ok
-            };
-            open_hevc(Instant::now() + HEVC_READY_TIMEOUT, open, wait).map(VDec::Gpu)
+            open_hardware_only(player, chan, shared, VIDEO_CODEC_HEVC, w, h, &config, control).map(VDec::Gpu)
+        }
+        // VP9 mayor de lo que se decodifica por software: como HEVC, solo en la GPU.
+        (Some(shared), Some((VIDEO_CODEC_VP9, w, h, config))) if !rsm_media::vp9::software_ok(w, h) => {
+            open_hardware_only(player, chan, shared, VIDEO_CODEC_VP9, w, h, &config, control).map(VDec::Gpu)
         }
         (Some(shared), Some((codec, w, h, config))) if ready => {
             control.set_blocked(true);
@@ -1013,11 +1060,19 @@ fn open_video(
             control.set_blocked(false);
             match r {
                 Ok(r) => Ok(VDec::Gpu(r)),
-                Err(_) => demux.video_decoder(index).map(VDec::Local),
+                Err(_) => demux.local_video(index),
             }
         }
-        _ => demux.video_decoder(index).map(VDec::Local),
+        _ => demux.local_video(index),
     }
+}
+
+/// Espera como mucho `left` a que el navegador permita el proceso de GPU.
+fn wait_gpu(shared: &remote::Shared, control: &Control<Arc<Shm>>, left: Duration) -> bool {
+    control.set_blocked(true);
+    let ok = shared.wait_ready(left);
+    control.set_blocked(false);
+    ok
 }
 
 /// Cambio de configuracion: un decodificador nuevo con la de las muestras que siguen, en la GPU si
@@ -1033,22 +1088,40 @@ fn reopen(v: &mut Video, demux: &Source, o: &Shared) -> Result<(), Failure> {
             return Ok(());
         }
     }
-    v.dec = VDec::Local(demux.video_decoder(v.stream).map_err(decode_error)?);
+    v.dec = demux.local_video(v.stream).map_err(decode_error)?;
     Ok(())
 }
 
-/// Fotograma que toca mostrar con el reloj en `clock` (con `preview`, al menos el primero),
-/// descartando los que ya pasaron. Solo los de tamano `size`, el de la memoria compartida actual:
-/// tras un cambio de calidad, el primero del tamano nuevo se queda delante hasta que llegue su
-/// memoria (se pide al verlo primero). Publicarlo en la del tamano anterior lo recortaba.
-fn take_due<T>(q: &mut VecDeque<T>, clock: i64, preview: bool, key: impl Fn(&T) -> (i64, (u32, u32)), size: (u32, u32)) -> Option<T> {
+/// Saca de `ready` lo que ya toca segun `clock` y devuelve el que se muestra (con `preview`, al
+/// menos el primero: la imagen previa a reproducir); los que se saltaron por llegar tarde se suman
+/// a los perdidos de `control`: de los que ya tocaban solo se ve el ultimo, y Chrome cuenta los
+/// demas como perdidos. La imagen previa no cuenta. `skip` recibe cada uno que no se muestra.
+/// Solo los de tamano `size`, el de la memoria compartida actual: tras un cambio de calidad, el
+/// primero del tamano nuevo se queda delante hasta que llegue su memoria (se pide al verlo
+/// primero). Publicarlo en la del tamano anterior lo recortaba. En la GPU no hay memoria que
+/// recortar: `key` y `size` dan lo mismo para todos.
+fn take_due<T, M: SharedBytes>(
+    control: &Control<M>,
+    ready: &mut VecDeque<T>,
+    preview: bool,
+    clock: i64,
+    key: impl Fn(&T) -> (i64, (u32, u32)),
+    size: (u32, u32),
+    mut skip: impl FnMut(T),
+) -> Option<T> {
     let mut due = None;
-    if preview && q.front().is_some_and(|f| key(f).1 == size) {
-        due = q.pop_front();
+    if preview && ready.front().is_some_and(|f| key(f).1 == size) {
+        due = ready.pop_front();
     }
-    while q.front().is_some_and(|f| key(f).0 <= clock && key(f).1 == size) {
-        due = q.pop_front();
+    let mut popped = 0u32;
+    while ready.front().is_some_and(|f| key(f).0 <= clock && key(f).1 == size) {
+        if let Some(old) = due.take() {
+            skip(old);
+        }
+        due = ready.pop_front();
+        popped += 1;
     }
+    control.frames_dropped(popped.saturating_sub(1));
     due
 }
 
@@ -1104,6 +1177,22 @@ fn publish(w: &mut FrameWriter<Shm>, control: &Control<Arc<Shm>>, f: &VideoFrame
     });
 }
 
+/// Lo que se cuenta al navegador cuando hay datos para seguir, en orden: el estado si sube y,
+/// despues, el fin del salto en curso (`seeked` llega con los datos ya contados). Un salto acaba
+/// con `HAVE_ENOUGH_DATA` aunque no este todo decodificado, como en Chrome.
+fn readiness(player: u32, state: &mut u8, filled: bool, seeking: &mut Option<u32>, from: i64) -> Vec<FromMedia> {
+    let mut out = Vec::new();
+    let now = if filled || seeking.is_some() { 4 } else { 2 };
+    if now > *state {
+        *state = now;
+        out.push(FromMedia::Ready { player, state: now });
+    }
+    if let Some(seq) = seeking.take() {
+        out.push(FromMedia::Seeked { player, seq, ticks: from });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1113,7 +1202,10 @@ mod tests {
         // Ultimos fotogramas de la calidad baja y primeros de la alta, todos ya vencidos.
         let (low, high) = ((320, 180), (640, 360));
         let mut q: VecDeque<(i64, (u32, u32))> = [(10, low), (20, low), (30, high), (40, high)].into();
-        let key = |f: &(i64, (u32, u32))| *f;
+        type F = (i64, (u32, u32));
+        let key: fn(&F) -> F = |f| *f;
+        let control = Control(rsm_media::shared::LocalBytes::new(rsm_media::shared::CONTROL_LEN));
+        let take_due = |q: &mut VecDeque<F>, clock, preview, key: fn(&F) -> F, size| take_due(&control, q, preview, clock, key, size, drop);
         assert_eq!(take_due(&mut q, 100, false, key, low), Some((20, low)), "el ultimo del tamano de la memoria");
         assert_eq!(q.front(), Some(&(30, high)), "el de otro tamano no se publica en ella");
         assert_eq!(take_due(&mut q, 100, false, key, low), None);
@@ -1188,5 +1280,43 @@ mod tests {
         );
         assert_eq!(r.err().map(|e| e.kind()), Some(io::ErrorKind::BrokenPipe));
         assert_eq!(tries, 1);
+    }
+
+    #[test]
+    fn late_frames_are_dropped_and_counted() {
+        let take = |q: &[i64], first: Option<i64>, clock: i64| {
+            let control = Control(rsm_media::shared::LocalBytes::new(rsm_media::shared::CONTROL_LEN));
+            control.frames_dropped(5);
+            let mut q: VecDeque<i64> = first.into_iter().chain(q.iter().copied()).collect();
+            let mut skipped = Vec::new();
+            let due = take_due(&control, &mut q, first.is_some(), clock, |t| (*t, (0, 0)), (0, 0), |t| skipped.push(t));
+            (due, control.video_frames().1 - 5, skipped, q.into_iter().collect::<Vec<_>>())
+        };
+        // A tiempo: uno y sin perdidas; nada aun: ninguno.
+        assert_eq!(take(&[10, 20, 30], None, 15), (Some(10), 0, vec![], vec![20, 30]));
+        assert_eq!(take(&[10, 20], None, 5), (None, 0, vec![], vec![10, 20]));
+        // Con retraso se muestra el ultimo que ya tocaba y los anteriores se pierden.
+        assert_eq!(take(&[10, 20, 30, 40], None, 35), (Some(30), 2, vec![10, 20], vec![40]));
+        // La imagen previa se suelta sin contar como perdida.
+        assert_eq!(take(&[10, 20], Some(0), 15), (Some(10), 0, vec![0], vec![20]));
+        assert_eq!(take(&[10, 20], Some(0), 25), (Some(20), 1, vec![0, 10], vec![]));
+        assert_eq!(take(&[10], Some(0), 5), (Some(0), 0, vec![], vec![10]));
+    }
+
+    /// El estado sube antes de `seeked`, y un salto acaba siempre con 4 (Chrome da `seeked` con
+    /// `readyState` 4); sin salto y sin llenar, 2; lo que no sube no se repite.
+    #[test]
+    fn readiness_reports_the_state_before_seeked() {
+        let (mut state, mut seeking) = (1, Some(7));
+        let got = readiness(3, &mut state, false, &mut seeking, 90);
+        assert_eq!(got, [FromMedia::Ready { player: 3, state: 4 }, FromMedia::Seeked { player: 3, seq: 7, ticks: 90 }]);
+        assert_eq!((state, seeking), (4, None));
+        assert_eq!(readiness(3, &mut state, true, &mut seeking, 90), []);
+        let mut state = 1;
+        assert_eq!(readiness(3, &mut state, false, &mut None, 0), [FromMedia::Ready { player: 3, state: 2 }]);
+        assert_eq!(readiness(3, &mut state, false, &mut None, 0), []);
+        assert_eq!(readiness(3, &mut state, true, &mut None, 0), [FromMedia::Ready { player: 3, state: 4 }]);
+        // Ya en 4 (un salto que no bajo el estado del proceso): solo `seeked`.
+        assert_eq!(readiness(3, &mut state, false, &mut Some(8), 5), [FromMedia::Seeked { player: 3, seq: 8, ticks: 5 }]);
     }
 }

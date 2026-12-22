@@ -1,7 +1,7 @@
 //! Media Source Extensions: `MediaSource`, `SourceBuffer` y `SourceBufferList`.
 //!
-//! Lo que la pagina anade se demultiplexa aqui ([`rsm_media::fmp4`]: solo MP4 fragmentado con
-//! H.264 y AAC) y se decide aqui que muestras quedan (marcas de tiempo, ventana de anadido,
+//! Lo que la pagina anade se demultiplexa aqui (MP4 fragmentado con H.264 y AAC, o WebM con VP9
+//! si el proceso de GPU lo decodifica; ver [`crate::mse_parse`]) y se decide aqui que muestras quedan (marcas de tiempo, ventana de anadido,
 //! sustituciones y expulsion por cuota); del renderer solo salen las muestras al reproductor
 //! del elemento ([`Host::media_source`]). Aqui se guardan sus tiempos y tamanos, no sus bytes.
 //!
@@ -13,10 +13,11 @@ use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
 use crate::exc::dom_err;
 use crate::host::{MseRequest, MseSample, MseTrackInfo};
+use crate::mse_parse::{InitDesc, Kind, Parsed, StreamParser, TrackDesc};
 use crate::obj::ObjData;
 use rsm_dom::NodeId;
 use rsm_js::{CallInfo, Rooted, Runtime, Value};
-use rsm_media::fmp4::{Codec, Frame, Init, Item, Parser};
+use rsm_media::fmp4::Frame;
 use std::rc::Rc;
 
 /// `SourceBuffer` por `MediaSource`.
@@ -120,8 +121,8 @@ pub(crate) struct SbData {
     timestamp_offset: f64,
     window_start: f64,
     window_end: f64,
-    parser: Parser,
-    init: Option<Init>,
+    parser: StreamParser,
+    init: Option<InitDesc>,
     tracks: Vec<TrackState>,
     /// Fin del ultimo grupo en modo `sequence`.
     group_end: Option<f64>,
@@ -155,8 +156,13 @@ fn this_sb(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
     }
 }
 
-/// Codecs de un tipo MIME que MSE acepta aqui: MP4 con H.264 y AAC.
+/// Codecs de un tipo MIME que MSE acepta aqui: MP4 con H.264 y AAC, y WebM con Opus y con VP9 si
+/// el proceso de GPU decodifica ese perfil (por software solo se decodifica lo que el hardware
+/// no puede, y hasta 1080p: no se anuncia lo que no se puede mantener).
 pub(crate) fn supported(cx: &Cx, mime: &str) -> bool {
+    if Kind::of(mime) == Kind::WebM {
+        return cx.with_host(|h, _| h.mse_webm(mime));
+    }
     let lower = mime.trim().to_ascii_lowercase();
     let mut parts = lower.split(';');
     let essence = parts.next().unwrap_or("").trim();
@@ -333,17 +339,17 @@ fn maybe_send_tracks(cx: &Cx, d: u64, changed: bool) {
 }
 
 /// Primer segmento de inicializacion de un `SourceBuffer`, o uno nuevo.
-fn take_init(cx: &Cx, d: u64, b: u64, init: Init) -> Result<bool, &'static str> {
+fn take_init(cx: &Cx, d: u64, b: u64, init: InitDesc) -> Result<bool, &'static str> {
     let mut next = ms_data(cx, d, |m| m.next_track).unwrap_or(1);
     let r = sb_data(cx, b, |x| {
         let mut changed = false;
         if let Some(old) = &x.init {
             // Mismas pistas (en numero y clase): solo puede cambiar su configuracion.
-            if old.tracks.len() != init.tracks.len() || old.tracks.iter().zip(&init.tracks).any(|(a, b)| a.codec.is_video() != b.codec.is_video()) {
+            if old.tracks.len() != init.tracks.len() || old.tracks.iter().zip(&init.tracks).any(|(a, b)| a.video != b.video) {
                 return Err("las pistas cambiaron entre segmentos de inicializacion");
             }
             for (t, n) in x.tracks.iter_mut().zip(&init.tracks) {
-                let info = info_of(t.id, &n.codec);
+                let info = info_of(t.id, n);
                 if info != t.info {
                     t.info = info;
                     changed = true;
@@ -352,7 +358,7 @@ fn take_init(cx: &Cx, d: u64, b: u64, init: Init) -> Result<bool, &'static str> 
             }
         } else {
             for t in &init.tracks {
-                x.tracks.push(TrackState { file: t.id, id: next, info: info_of(next, &t.codec), timescale: t.timescale, frames: Vec::new(), need_key: true });
+                x.tracks.push(TrackState { file: t.id, id: next, info: info_of(next, t), timescale: t.timescale, frames: Vec::new(), need_key: true });
                 next += 1;
             }
         }
@@ -376,11 +382,8 @@ fn take_init(cx: &Cx, d: u64, b: u64, init: Init) -> Result<bool, &'static str> 
     Ok(became)
 }
 
-fn info_of(id: u32, c: &Codec) -> MseTrackInfo {
-    match c {
-        Codec::Avc { config, width, height } => MseTrackInfo { id, video: true, a: *width, b: *height, config: config.clone() },
-        Codec::Aac { config, channels, rate } => MseTrackInfo { id, video: false, a: *rate, b: *channels, config: config.clone() },
-    }
+fn info_of(id: u32, t: &TrackDesc) -> MseTrackInfo {
+    MseTrackInfo { id, video: t.video, codec: t.codec, a: t.a, b: t.b, config: t.config.clone() }
 }
 
 fn ticks(s: f64) -> i64 {
@@ -440,6 +443,7 @@ fn take_media(cx: &Cx, d: u64, b: u64, frames: Vec<Frame>, data: &[u8]) -> Resul
                     duration: ticks(m.end) - ticks(m.pts),
                     size: f.size as u32,
                     key: m.key,
+                    discard: rsm_media::to_ticks(f.discard as f64 / f64::from(t.timescale)),
                 });
                 x.bytes += f.size;
             }
@@ -542,25 +546,21 @@ fn run_append(cx: &Cx, rt: &mut Runtime, sb: Value, b: u64, generation: u32) -> 
         let item = {
             let mut s = cx.s.borrow_mut();
             match s.objs.get_mut(b).and_then(ObjData::area_mut::<SbData>) {
-                Some(x) => {
-                    let init = x.init.clone();
-                    x.parser.next(init.as_ref())
-                }
+                Some(x) => x.parser.next(),
                 _ => Ok(None),
             }
         };
         match item {
             Ok(None) => break,
-            Ok(Some(Item::Init(i))) => match take_init(cx, d, b, i) {
+            Ok(Some(Parsed::Init(i))) => match take_init(cx, d, b, i) {
                 Ok(false) => {}
                 // Pasa a `activeSourceBuffers`.
                 Ok(true) => {
                     // Sus pistas, en el `SourceBuffer` y en el elemento; esta activo si alguna lo esta.
-                    let list: Vec<(bool, String, String)> = sb_data(cx, b, |x| {
-                        x.init.as_ref().map(|i| i.tracks.iter().map(|t| (t.codec.is_video(), t.id.to_string(), t.language.clone())).collect())
-                    })
-                    .flatten()
-                    .unwrap_or_default();
+                    let list: Vec<(bool, String, String)> =
+                        sb_data(cx, b, |x| x.init.as_ref().map(|i| i.tracks.iter().map(|t| (t.video, t.id.to_string(), t.language.clone())).collect()))
+                            .flatten()
+                            .unwrap_or_default();
                     let media = ms_data(cx, d, |m| m.media).flatten();
                     crate::tracks::add(cx, rt, sb, media, &list)?;
                     let on = crate::tracks::any_on(cx, rt, sb)?;
@@ -576,7 +576,7 @@ fn run_append(cx: &Cx, rt: &mut Runtime, sb: Value, b: u64, generation: u32) -> 
                     break;
                 }
             },
-            Ok(Some(Item::Media { frames, data })) => match take_media(cx, d, b, frames, &data) {
+            Ok(Some(Parsed::Media { frames, data })) => match take_media(cx, d, b, frames, &data) {
                 Ok(h) => highest = highest.max(h),
                 Err(e) => {
                     failure = Some(e);
@@ -584,7 +584,7 @@ fn run_append(cx: &Cx, rt: &mut Runtime, sb: Value, b: u64, generation: u32) -> 
                 }
             },
             Err(e) => {
-                failure = Some(e.message());
+                failure = Some(e);
                 break;
             }
         }
@@ -869,7 +869,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 timestamp_offset: 0.0,
                 window_start: 0.0,
                 window_end: f64::INFINITY,
-                parser: Parser::default(),
+                parser: StreamParser::new(Kind::of(&t)),
                 init: None,
                 tracks: Vec::new(),
                 group_end: None,
@@ -1182,7 +1182,15 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 return Err(dom_err(cx, rt, "NotSupportedError", &format!("Failed to execute 'changeType' on 'SourceBuffer': Changing to the type provided ('{t}') is not supported.")));
             }
             reopen_of(cx, rt, call.this, d)?;
-            sb_data(cx, b, |x| x.parser.reset());
+            sb_data(cx, b, |x| {
+                // Otro contenedor, otro analizador; las pistas se comparan con el siguiente
+                // segmento de inicializacion.
+                if x.parser.kind() != Kind::of(&t) {
+                    x.parser = StreamParser::new(Kind::of(&t));
+                } else {
+                    x.parser.reset();
+                }
+            });
             UNDEF
         });
     crate::events::handler_props(sb, &["updatestart", "update", "updateend", "error", "abort"]).obj(rt, reg);

@@ -242,11 +242,27 @@ pub(crate) fn run(inner: &Arc<Inner>, p: &Arc<Player>, client: &Client, request:
     pump(p, &proc, &mut d, total)
 }
 
+/// Ordenes y bytes de Media Source Extensions que se guardan antes de conocer las pistas: lo
+/// que cabe en la cuota de un `SourceBuffer` (150 MB) con margen.
+const MAX_EARLY_OPS: usize = 1 << 16;
+const MAX_EARLY_BYTES: usize = 160 << 20;
+
+/// Bytes que ocupa una orden guardada (los de las muestras y su lista; lo demas es poco).
+fn op_bytes(op: &MseOp) -> usize {
+    match op {
+        MseOp::Data { data, .. } => data.0.len(),
+        MseOp::Frames { frames, .. } => frames.len().saturating_mul(std::mem::size_of::<rsm_protocol::MseFrame>()),
+        MseOp::Tracks { tracks } => tracks.iter().map(|t| t.config.0.len() + 32).sum(),
+        MseOp::Remove { .. } | MseOp::End { .. } => 32,
+    }
+}
+
 /// Reproductor de un `MediaSource`: espera a tener las pistas y pasa lo que llegue de la pagina.
 pub(crate) fn run_mse(inner: &Arc<Inner>, p: &Arc<Player>, rx: &std::sync::mpsc::Receiver<MseOp>) -> Result<(), Failure> {
     let mut early = Vec::new();
-    // Hasta las pistas no hay reproductor: lo que llegue antes se guarda (acotado por la cuota
-    // de la pagina, que ya lo comprobo).
+    let mut early_bytes = 0usize;
+    // Hasta las pistas no hay reproductor: lo que llegue antes se guarda, acotado en mensajes y
+    // en bytes (la cuota de la pagina la cuenta un renderer que puede estar comprometido).
     let first = loop {
         if p.closed() {
             return Ok(());
@@ -254,7 +270,8 @@ pub(crate) fn run_mse(inner: &Arc<Inner>, p: &Arc<Player>, rx: &std::sync::mpsc:
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(op @ MseOp::Tracks { .. }) => break op,
             Ok(op) => {
-                if early.len() >= 1 << 16 {
+                early_bytes = early_bytes.saturating_add(op_bytes(&op));
+                if early.len() >= MAX_EARLY_OPS || early_bytes > MAX_EARLY_BYTES {
                     return Err((3, "demasiados datos antes de las pistas".into()));
                 }
                 early.push(op);
@@ -298,8 +315,8 @@ fn open(inner: &Arc<Inner>, p: &Arc<Player>, kind: Option<Container>, total: Opt
     let media = proc.process.as_handle();
     let hc = control.share_with(media, SharedAccess::ReadWrite).map_err(err)?;
     let ha = audio.share_with(media, SharedAccess::ReadWrite).map_err(err)?;
-    // Video H.264 en el proceso de GPU si lo hay (y no es incognito).
-    let gpu = p.gpu_ok && inner.gpu_h264();
+    // Video H.264 en el proceso de GPU del perfil si lo hay.
+    let gpu = inner.gpu_h264(p.incognito);
     let message = match kind {
         Some(kind) => ToMedia::Open {
             player: p.key,
@@ -335,7 +352,7 @@ fn open(inner: &Arc<Inner>, p: &Arc<Player>, kind: Option<Container>, total: Opt
     // La GPU paso a estar disponible mientras se abria: su aviso (`set_gpu_compositing`) no
     // llego a este reproductor, que aun no tenia proceso o al que el proceso aun no conocia. Sin el,
     // un HEVC (solo por hardware) esperaria en vano y un H.264 seguiria por software.
-    if !gpu && p.gpu_ok && inner.gpu_h264() {
+    if !gpu && inner.gpu_h264(p.incognito) {
         let _ = proc.chan.send(ToMedia::GpuReady { player: p.key }.encode());
     }
     // Lo que se ordeno antes de estar listo, y a partir de aqui las ordenes van directas.
@@ -442,5 +459,24 @@ fn restart(p: &Player, d: &mut Download<'_>, offset: u64, retries: &mut u32) -> 
         if d.start(p, offset).is_ok() {
             return true;
         }
+    }
+}
+
+#[cfg(test)]
+mod early_tests {
+    use super::*;
+
+    /// Lo guardado antes de las pistas se cuenta en bytes: 65 536 ordenes de 256 KiB serian
+    /// 16 GiB.
+    #[test]
+    fn early_data_is_counted_in_bytes() {
+        let data = MseOp::Data { track: 1, data: rsm_protocol::Bytes(vec![0; 256 << 10]) };
+        assert_eq!(op_bytes(&data), 256 << 10);
+        assert!((MAX_EARLY_BYTES / op_bytes(&data)) < MAX_EARLY_OPS);
+        assert!(op_bytes(&MseOp::End { ended: true }) > 0);
+        assert_eq!(
+            op_bytes(&MseOp::Frames { track: 1, frames: vec![rsm_protocol::MseFrame { pts: 0, dts: 0, duration: 1, size: 1, key: true, discard: 0 }; 3] }),
+            3 * std::mem::size_of::<rsm_protocol::MseFrame>()
+        );
     }
 }

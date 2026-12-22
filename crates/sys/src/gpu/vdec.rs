@@ -20,6 +20,9 @@ const IID_ID3D11VIDEODEVICE: GUID = guid(0x10ec4d5b, 0x975a, 0x4689, [0xb9, 0xe4
 const IID_ID3D11VIDEOCONTEXT: GUID = guid(0x61f21c45, 0x3c0e, 0x4a74, [0x9c, 0xea, 0x67, 0x10, 0x0d, 0x9a, 0xd5, 0xe4]);
 const HEVC_MAIN: GUID = guid(0x5b11d51b, 0x2f4c, 0x4452, [0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0]);
 const HEVC_MAIN10: GUID = guid(0x107af0e0, 0xef1a, 0x4d19, [0xab, 0xa8, 0x67, 0xa1, 0x63, 0x07, 0x3d, 0x13]);
+/// `D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0` y `D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2`.
+const VP9_PROFILE0: GUID = guid(0x463707f8, 0xa1d0, 0x4585, [0x87, 0x6d, 0x83, 0xaa, 0x6d, 0x60, 0xb8, 0x9e]);
+const VP9_PROFILE2: GUID = guid(0xa4c749ef, 0x6ecf, 0x48aa, [0x84, 0x48, 0x50, 0xa7, 0xa1, 0x16, 0x5f, 0xf7]);
 const D3D11_BIND_DECODER: u32 = 0x200;
 const E_PENDING: HRESULT = 0x8000_000Au32 as i32;
 /// Superficies como mucho.
@@ -40,6 +43,10 @@ pub mod buffer {
 pub enum HwCodec {
     HevcMain,
     HevcMain10,
+    /// VP9 perfil 0 (8 bits, 4:2:0).
+    Vp9Profile0,
+    /// VP9 perfil 2 (10 bits, 4:2:0).
+    Vp9Profile2,
 }
 
 impl HwCodec {
@@ -47,6 +54,8 @@ impl HwCodec {
         match self {
             HwCodec::HevcMain => (HEVC_MAIN, DXGI_FORMAT_NV12),
             HwCodec::HevcMain10 => (HEVC_MAIN10, DXGI_FORMAT_P010),
+            HwCodec::Vp9Profile0 => (VP9_PROFILE0, DXGI_FORMAT_NV12),
+            HwCodec::Vp9Profile2 => (VP9_PROFILE2, DXGI_FORMAT_P010),
         }
     }
 }
@@ -60,7 +69,7 @@ struct DECODER_DESC {
 }
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct DECODER_CONFIG {
     guid1: GUID,
     guid2: GUID,
@@ -101,6 +110,70 @@ fn video_device(dev: &Device) -> io::Result<ComPtr> {
     dev.raw().query(&IID_ID3D11VIDEODEVICE)
 }
 
+/// Lo que dice el controlador de las configuraciones de un tamano.
+#[derive(Debug, PartialEq)]
+enum Offer<C> {
+    /// La primera con cortes cortos (`ConfigBitstreamRaw` 1).
+    Raw(C),
+    /// Ninguna para este tamano: fuera de lo que hace el hardware.
+    None,
+    /// Las hay, todas leidas, y ninguna con cortes cortos.
+    NoRaw,
+    /// Alguna no se pudo leer (`GetVideoDecoderConfig` fallo): puede ser pasajero.
+    Unread,
+}
+
+/// Elige entre las configuraciones leidas (`None` las que fallaron al leerse) segun su
+/// `ConfigBitstreamRaw`.
+fn choose<C>(read: impl IntoIterator<Item = Option<(C, u32)>>) -> Offer<C> {
+    let (mut any, mut unread) = (false, false);
+    for c in read {
+        any = true;
+        match c {
+            Some((c, 1)) => return Offer::Raw(c),
+            Some(_) => {}
+            None => unread = true,
+        }
+    }
+    if unread {
+        Offer::Unread
+    } else if any {
+        Offer::NoRaw
+    } else {
+        Offer::None
+    }
+}
+
+/// Veces que se vuelven a leer las configuraciones si alguna no se pudo leer.
+const CONFIG_ATTEMPTS: usize = 3;
+
+/// Cuantas configuraciones ofrece el controlador para `desc` y la primera con cortes cortos, si
+/// la hay. Si alguna no se pudo leer se vuelve a intentar (se ha visto con VP9 4K en una RTX
+/// 2060, sin poder repetirlo): sin eso el video no se decodifica.
+fn raw_config(vd: &ComPtr, desc: &DECODER_DESC) -> io::Result<(u32, Offer<DECODER_CONFIG>)> {
+    let mut last = (0, Offer::None);
+    for _ in 0..CONFIG_ATTEMPTS {
+        let mut count = 0u32;
+        // SAFETY: GetVideoDecoderConfigCount (14).
+        hr_check(unsafe { com_call!(vd.as_ptr(), 14, fn(*const DECODER_DESC, *mut u32) -> HRESULT, desc, &mut count) })?;
+        let offer = choose((0..count.min(64)).map(|i| {
+            let mut c = DECODER_CONFIG::default();
+            // SAFETY: GetVideoDecoderConfig (15) escribe una configuracion.
+            let hr = unsafe { com_call!(vd.as_ptr(), 15, fn(*const DECODER_DESC, u32, *mut DECODER_CONFIG) -> HRESULT, desc, i, &mut c) };
+            (hr >= 0).then_some((c, c.ConfigBitstreamRaw))
+        }));
+        let retry = matches!(offer, Offer::Unread);
+        last = (count, offer);
+        if !retry {
+            break;
+        }
+    }
+    Ok(last)
+}
+
+/// Tamanos que se prueban para saber hasta donde decodifica un perfil, de mayor a menor.
+const PROBE_SIZES: [(u32, u32); 5] = [(8192, 8192), (8192, 4352), (4096, 2304), (3840, 2160), (1920, 1088)];
+
 impl Device {
     /// Si el adaptador decodifica `codec` por hardware.
     pub fn supports_hw_codec(&self, codec: HwCodec) -> bool {
@@ -125,6 +198,20 @@ impl Device {
         let hr = unsafe { com_call!(vd.as_ptr(), 13, fn(*const GUID, u32, *mut i32) -> HRESULT, &want, format, &mut ok) };
         hr >= 0 && ok != 0
     }
+
+    /// El mayor de [`PROBE_SIZES`] para el que el controlador decodifica `codec` con cortes cortos,
+    /// o `None` si ninguno (ni el codec).
+    pub fn hw_codec_max(&self, codec: HwCodec) -> Option<(u32, u32)> {
+        if !self.supports_hw_codec(codec) {
+            return None;
+        }
+        let vd = video_device(self).ok()?;
+        let (profile, format) = codec.profile();
+        PROBE_SIZES.into_iter().find(|&(w, h)| {
+            let desc = DECODER_DESC { Guid: profile, SampleWidth: w, SampleHeight: h, OutputFormat: format };
+            matches!(raw_config(&vd, &desc), Ok((_, Offer::Raw(_))))
+        })
+    }
 }
 
 /// Decodificador con sus superficies (una matriz de texturas).
@@ -145,21 +232,24 @@ impl HwDecoder {
         let video_context = dev.context.query(&IID_ID3D11VIDEOCONTEXT)?;
         let (profile, format) = codec.profile();
         let desc = DECODER_DESC { Guid: profile, SampleWidth: width, SampleHeight: height, OutputFormat: format };
-        let mut count = 0u32;
-        // SAFETY: GetVideoDecoderConfigCount (14).
-        hr_check(unsafe { com_call!(vd.as_ptr(), 14, fn(*const DECODER_DESC, *mut u32) -> HRESULT, &desc, &mut count) })?;
-        let mut chosen = None;
-        for i in 0..count.min(64) {
-            let mut c = DECODER_CONFIG::default();
-            // SAFETY: GetVideoDecoderConfig (15) escribe una configuracion.
-            if unsafe { com_call!(vd.as_ptr(), 15, fn(*const DECODER_DESC, u32, *mut DECODER_CONFIG) -> HRESULT, &desc, i, &mut c) } >= 0
-                && c.ConfigBitstreamRaw == 1
-            {
-                chosen = Some(c);
-                break;
+        let (count, chosen) = raw_config(&vd, &desc)?;
+        // Sin configuraciones: el tamano esta fuera de lo que hace el hardware (el de VP9 de una
+        // RTX 2060 no tiene para 66 px y si para 130). Es `Unsupported`, como un codec sin
+        // hardware: se decodifica por CPU si se puede.
+        let Offer::Raw(config) = chosen else {
+            if matches!(chosen, Offer::None) {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, "el controlador no decodifica este tamano"));
             }
-        }
-        let config = chosen.ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "el controlador no acepta cortes cortos"))?;
+            // Diagnostico: se ha visto alguna vez sin poder repetirlo (VP9 4K en una RTX 2060).
+            let mut seen = String::new();
+            for i in 0..count.min(4) {
+                let mut c = DECODER_CONFIG::default();
+                // SAFETY: GetVideoDecoderConfig (15) escribe una configuracion.
+                let hr = unsafe { com_call!(vd.as_ptr(), 15, fn(*const DECODER_DESC, u32, *mut DECODER_CONFIG) -> HRESULT, &desc, i, &mut c) };
+                seen += &format!(" {hr:#x}/{}", c.ConfigBitstreamRaw);
+            }
+            return Err(io::Error::new(io::ErrorKind::Unsupported, format!("el controlador no acepta cortes cortos ({count}:{seen}, {width}x{height})")));
+        };
         let mut d = std::ptr::null_mut();
         // SAFETY: CreateVideoDecoder (3); `d` recibe una referencia.
         let decoder = unsafe {
@@ -245,11 +335,36 @@ impl HwDecoder {
         result.and(end)
     }
 
+    /// Lee la superficie `slot` (NV12): plano Y y plano UV seguidos, con el ancho y el alto de la
+    /// superficie (alineados a 16). Espera a la GPU; para pruebas y diagnostico.
+    pub fn read_surface(&self, dev: &Device, slot: u32) -> io::Result<(Vec<u8>, u32, u32)> {
+        if slot as usize >= self.views.len() {
+            return Err(invalid("superficie inexistente"));
+        }
+        dev.read_back_nv12(&self.surfaces, slot)
+    }
+
     /// Copia la superficie `slot` a una textura propia (en la GPU).
     pub fn copy_to(&self, dev: &Device, slot: u32, dst: &VideoTexture) -> io::Result<()> {
         if slot as usize >= self.views.len() {
             return Err(invalid("superficie inexistente"));
         }
         dev.copy_nv12(dst, &self.surfaces, slot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Solo se reintenta si alguna configuracion no se pudo leer; sin configuraciones o sin
+    /// cortes cortos es definitivo.
+    #[test]
+    fn which_offers_are_retried() {
+        assert_eq!(choose([Some((7, 2)), Some((8, 1)), None]), Offer::Raw(8));
+        assert_eq!(choose([None, Some((8, 1))]), Offer::Raw(8), "una buena aunque otra falle");
+        assert_eq!(choose([Some((7, 2)), None]), Offer::Unread);
+        assert_eq!(choose([Some((7, 2)), Some((8, 0))]), Offer::NoRaw);
+        assert_eq!(choose(std::iter::empty::<Option<(u8, u32)>>()), Offer::None);
     }
 }

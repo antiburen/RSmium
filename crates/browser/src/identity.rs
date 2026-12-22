@@ -2,9 +2,11 @@
 //! `navigator` (ventanas y workers), si existe `window.chrome` y las Client Hints de agente de
 //! usuario (`Sec-CH-UA*` y `navigator.userAgentData`).
 //!
-//! Por defecto: el agente de Chrome, `window.chrome` vacio y sin Client Hints. Las opciones ocultas
+//! Por defecto: el agente de Chrome, `window.chrome` vacio y las Client Hints que manda todo
+//! navegador basado en Chromium con ese agente: la marca propia, Chromium y la GREASE (como Brave o
+//! Edge con la suya; ver [`default_client_hints`]). Las opciones ocultas
 //! `--ua=chrome|propio|minimo|hibrido`, `--window-chrome=si|no` y
-//! `--client-hints=rsmium|rsmium-chromium` sirven para medir que hacen las webs con cada identidad:
+//! `--client-hints=rsmium|rsmium-chromium|no` sirven para medir que hacen las webs con cada identidad:
 //! el navegador usa lo mismo en su red y se lo pasa a los renderers por el entorno, asi que todas
 //! las superficies dicen lo mismo.
 
@@ -22,6 +24,18 @@ pub fn net_client_hints(h: ClientHints) -> rsm_net::ClientHints {
         full_version_list: full,
         full_version: format!("{}.0.0.0", rsm_url::ua::CHROME_MAJOR),
         platform_version: rsm_renderer::identity::platform_version().to_string(),
+    }
+}
+
+/// Client Hints que van con este agente de usuario si no se pidieron otras: Chrome las manda
+/// siempre (`Sec-CH-UA*` a todo origen confiable y `navigator.userAgentData`), asi que un agente
+/// de Chrome sin ellas no es coherente. Con el de Chrome (o el hibrido), RSmium y Chromium; con el
+/// propio, solo RSmium; con el minimo, que no es de navegador de escritorio, ninguna.
+pub fn default_client_hints(ua: Option<UaVariant>) -> Option<ClientHints> {
+    match ua {
+        None | Some(UaVariant::Chrome) | Some(UaVariant::Hybrid) => Some(ClientHints::WithChromium),
+        Some(UaVariant::Own) => Some(ClientHints::Own),
+        Some(UaVariant::Minimal) => None,
     }
 }
 
@@ -78,6 +92,21 @@ pub fn renderer_env(ua: Option<UaVariant>, window_chrome: Option<bool>, hints: O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_hints_follow_the_user_agent() {
+        assert_eq!(default_client_hints(None), Some(ClientHints::WithChromium));
+        assert_eq!(default_client_hints(Some(UaVariant::Chrome)), Some(ClientHints::WithChromium));
+        assert_eq!(default_client_hints(Some(UaVariant::Hybrid)), Some(ClientHints::WithChromium));
+        assert_eq!(default_client_hints(Some(UaVariant::Own)), Some(ClientHints::Own));
+        assert_eq!(default_client_hints(Some(UaVariant::Minimal)), None);
+        // Las de la opcion mandan; `--client-hints=no` las quita.
+        let o = crate::app::parse_args(&["--client-hints=rsmium".into()]);
+        assert_eq!(o.effective_client_hints(), Some(ClientHints::Own));
+        let o = crate::app::parse_args(&["--client-hints=no".into()]);
+        assert_eq!(o.effective_client_hints(), None);
+        assert_eq!(crate::app::parse_args(&[]).effective_client_hints(), Some(ClientHints::WithChromium));
+    }
 
     #[test]
     fn variants_are_coherent() {

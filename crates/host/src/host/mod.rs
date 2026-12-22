@@ -443,6 +443,10 @@ pub(crate) struct RendererHost {
     boosted: bool,
     /// Veces que se le devolvio la prioridad normal por no responder en segundo plano.
     restores: u32,
+    /// Se le puede devolver la prioridad normal si no responde en segundo plano. Deja de poderse si,
+    /// ya con ella, tardo en responder o no respondio (estaba ocupado en una tarea larga, no esperando CPU: no
+    /// la necesita mas que una pestana visible), y vuelve a poderse al responder a tiempo.
+    boost_ok: bool,
     font_requests: u32,
     fetches: usize,
     /// Sin paginas: termina al contestar al `Ping` de `retire_seq`, que va tras el ultimo
@@ -500,6 +504,8 @@ pub(crate) struct PageState {
     pub(crate) tree: frames::Node,
     /// El documento anterior, para sus ultimas escrituras.
     pub(crate) retired: Option<storage_access::Retired>,
+    /// Prioridad (`true`: segundo plano) que tenia su proceso al mandarle la pagina.
+    background_at_create: Option<bool>,
 }
 
 /// Opciones de una pagina nueva.
@@ -602,9 +608,11 @@ impl Processes {
         let media = media::MediaHub::new(cfg.media.clone(), Arc::new(move |e| events.push(HostMsg::Media(e))));
         media.probe();
         let gpu = gpu::GpuHost::new(cfg.gpu.clone(), waker.clone(), true);
-        media.set_gpu(gpu.clone());
+        media.set_gpu(false, gpu.clone());
         // Incognito tiene su propio proceso de GPU: nunca ve pixeles del perfil normal ni al reves.
+        // Sus videos se decodifican en el, como los del normal en el suyo.
         let gpu_incognito = gpu::GpuHost::new(cfg.gpu.clone(), waker.clone(), false);
+        media.set_gpu(true, gpu_incognito.clone());
         Processes {
             cfg,
             hosts: HashMap::new(),
@@ -713,7 +721,7 @@ impl Processes {
         };
         let _ = chan.send(init.encode());
         let _ = chan.send(self.scripts.environment().encode());
-        if let Some(f) = self.media.formats_for(key.incognito) {
+        if let Some(f) = self.media.renderer_formats(key.incognito) {
             let _ = chan.send(ToRenderer::MediaFormats { formats: f.names().to_vec() }.encode());
         }
         let now = Instant::now();
@@ -735,6 +743,7 @@ impl Processes {
                 background: None,
                 boosted: false,
                 restores: 0,
+                boost_ok: true,
                 font_requests: 0,
                 fetches: 0,
                 retiring: None,
@@ -785,6 +794,7 @@ impl Processes {
                 console: VecDeque::new(),
                 tree: frames::Node::default(),
                 retired: None,
+                background_at_create: None,
             },
         );
         if let Some(h) = self.hosts.get_mut(&host) {
@@ -795,6 +805,12 @@ impl Processes {
         let m = ToRenderer::CreatePage { page, width: p.width, height: p.height, scale: p.scale, zoom: p.zoom, visible: p.visible };
         // La prioridad que le toca, antes de que el proceso empiece a trabajar en la pagina.
         self.update_priority(host);
+        // Que el proceso ya la tenga al recibir la pagina no se ve desde fuera de forma fiable (la
+        // de despues se pone en microsegundos): se apunta la que tenia al mandarla.
+        let bg = self.hosts.get(&host).and_then(|h| h.background);
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.background_at_create = bg;
+        }
         self.send(host, m);
         if o.visible {
             self.make_surface(page);
@@ -1047,7 +1063,7 @@ impl Processes {
         let url = head.url.clone();
         let origin = if pdf { Origin::new_opaque() } else { url.origin() };
         let secure = url.origin().is_potentially_trustworthy();
-        p.ctx = Some(DocContext { top_site: Site::from_url(&url), origin, address_space: head.address_space, url });
+        p.ctx = Some(DocContext { top_site: Site::from_url(&url), top_origin: url.origin(), origin, address_space: head.address_space, url });
         let response = broker::to_document_head(head);
         // Antes del documento, lo que sus scripts pueden usar con respuesta inmediata.
         let p = self.pages.get(&page)?;
@@ -1242,6 +1258,12 @@ impl Processes {
         self.pages.get(&page).and_then(|p| self.hosts.get(&p.host)).and_then(|h| h.background)
     }
 
+    /// Prioridad (`true`: segundo plano) que tenia el proceso de `page` cuando se le mando la
+    /// pagina (pruebas).
+    pub fn background_at_create(&self, page: PageId) -> Option<bool> {
+        self.pages.get(&page).and_then(|p| p.background_at_create)
+    }
+
     /// Si el proceso de `page` tiene la prioridad devuelta y aun no ha respondido (pruebas).
     pub fn priority_boosted(&self, page: PageId) -> bool {
         self.pages.get(&page).and_then(|p| self.hosts.get(&p.host)).is_some_and(|h| h.boosted)
@@ -1330,9 +1352,12 @@ impl Processes {
                     }
                 }
                 HostMsg::Media(media::HubEvent::Formats(_)) => {
-                    // Cada renderer, los de su perfil: HEVC solo existe en el normal (por la GPU).
+                    // Cada renderer, los del proceso de GPU de su perfil.
+                    // Sin renderers de incognito no se arranca su proceso de GPU.
+                    let any_incognito = self.hosts.values().any(|h| h.key.incognito);
+                    let formats = [false, true].map(|incognito| (!incognito || any_incognito).then(|| self.media.renderer_formats(incognito)).flatten());
                     for h in self.hosts.values() {
-                        if let Some(f) = self.media.formats_for(h.key.incognito) {
+                        if let Some(f) = &formats[usize::from(h.key.incognito)] {
                             let _ = h.chan.send(ToRenderer::MediaFormats { formats: f.names().to_vec() }.encode());
                         }
                     }
@@ -1381,7 +1406,7 @@ impl Processes {
             } else {
                 now.duration_since(h.last_ping) > self.cfg.hang_timeout * 2
             };
-            if late && !h.hung && !h.boosted && h.background == Some(true) {
+            if late && !h.hung && !h.boosted && h.boost_ok && h.background == Some(true) {
                 // En segundo plano (prioridad ociosa) un proceso sano puede no recibir CPU mientras
                 // el equipo esta ocupado: no es un bloqueo. Vuelve a prioridad normal y el plazo
                 // empieza de nuevo, una sola vez por espera; al responder recupera la de segundo
@@ -1425,7 +1450,11 @@ impl Processes {
             }
             self.emit_hung(id, hung, out);
             // Ya se sabe que esta colgado: la prioridad subida no sirvio y vuelve a la que le toca.
+            // Estaba ocupado, no sin CPU: no se le vuelve a subir hasta que responda a tiempo.
             if let Some(h) = self.hosts.get_mut(&id) {
+                if h.boosted {
+                    h.boost_ok = false;
+                }
                 h.boosted = false;
             }
             self.update_priority(id);
@@ -1484,11 +1513,10 @@ impl Processes {
                 self.shutdown_host(host_id);
             }
             ToBrowser::Pong { seq } => {
-                if h.ping.is_some_and(|(s, _)| s == seq) {
-                    h.ping = None;
-                    h.boosted = false;
-                    if h.hung {
-                        h.hung = false;
+                let mut w = Watch { ping: h.ping, boosted: h.boosted, boost_ok: h.boost_ok, hung: h.hung };
+                if let Some(was_hung) = w.pong(seq, now, self.cfg.hang_timeout) {
+                    (h.ping, h.boosted, h.boost_ok, h.hung) = (w.ping, w.boosted, w.boost_ok, w.hung);
+                    if was_hung {
                         self.emit_hung(host_id, false, out);
                     }
                     self.update_priority(host_id);
@@ -2026,7 +2054,7 @@ impl Processes {
                 match req {
                     Ok(r) => {
                         let Some(h) = self.hosts.get(&host_id) else { return };
-                        self.media.open(host_id, (page, doc), player, h.process.clone(), h.chan.clone(), p.net.client.clone(), r, mime, !p.net.incognito);
+                        self.media.open(host_id, (page, doc), player, h.process.clone(), h.chan.clone(), p.net.client.clone(), r, mime, h.key.incognito);
                     }
                     Err(broker::Reject::Policy(why)) => {
                         push_console(p, format!("{}: {why}", crate::strings::FETCH_REJECTED));
@@ -2037,7 +2065,7 @@ impl Processes {
             }
             B::MediaOpenMse { doc, player, .. } => {
                 let Some(h) = self.hosts.get(&host_id) else { return };
-                self.media.open_mse(host_id, (page, doc), player, h.process.clone(), h.chan.clone(), !p.net.incognito);
+                self.media.open_mse(host_id, (page, doc), player, h.process.clone(), h.chan.clone(), h.key.incognito);
             }
             B::MediaMse { player, op, .. } => self.media.mse(page, player, op),
             B::MediaCommand { player, command, .. } => self.media.command(page, player, command),
@@ -2121,6 +2149,39 @@ impl Drop for Processes {
     }
 }
 
+/// Si a un proceso en segundo plano se le puede volver a subir la prioridad tras responder a un
+/// ping que espero `waited`. Con la prioridad devuelta (el plazo cuenta desde la subida), un proceso
+/// que solo esperaba CPU responde enseguida; uno ocupado tarda lo que le quede de tarea. Sin subida,
+/// responder dentro del plazo es responder a tiempo; mas tarde no cambia nada.
+fn boost_ok_after_pong(boosted: bool, was_ok: bool, waited: Duration, hang_timeout: Duration) -> bool {
+    if boosted { waited <= hang_timeout / 4 } else { was_ok || waited <= hang_timeout }
+}
+
+/// Lo que la vigilancia de un proceso cambia al llegar un Pong.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Watch {
+    ping: Option<(u32, Instant)>,
+    boosted: bool,
+    boost_ok: bool,
+    hung: bool,
+}
+
+impl Watch {
+    /// Pong `seq` llegado en `now`: si responde al ping pendiente, decide si se le podra volver a
+    /// subir la prioridad, olvida el ping y la subida y lo da por despierto. Devuelve si estaba
+    /// colgado, o `None` si no era la respuesta esperada (y no cambia nada).
+    fn pong(&mut self, seq: u32, now: Instant, hang_timeout: Duration) -> Option<bool> {
+        let (s, sent) = self.ping?;
+        if s != seq {
+            return None;
+        }
+        self.boost_ok = boost_ok_after_pong(self.boosted, self.boost_ok, now.saturating_duration_since(sent), hang_timeout);
+        self.ping = None;
+        self.boosted = false;
+        Some(std::mem::take(&mut self.hung))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2154,6 +2215,47 @@ mod tests {
         assert_eq!(viewer, SiteKey::for_pdf(&u("https://www.banco.example/otro.pdf"), &top, false));
         // Ningun sitio de pagina pasa por una clave del visor.
         assert!(!SiteKey::for_url(&u("http://pdf/"), false).is_pdf());
+    }
+
+    #[test]
+    fn pong_after_a_boost_decides_the_next_boost() {
+        let t = Duration::from_secs(8);
+        let ms = Duration::from_millis;
+        // Con la prioridad subida: rapido es que esperaba CPU; entre T/4 y T, que estaba ocupado.
+        assert!(boost_ok_after_pong(true, false, ms(100), t));
+        assert!(boost_ok_after_pong(true, true, t / 4, t));
+        assert!(!boost_ok_after_pong(true, true, t / 4 + ms(1), t));
+        assert!(!boost_ok_after_pong(true, true, t / 2, t));
+        assert!(!boost_ok_after_pong(true, true, t - ms(500), t));
+        // Sin subida: a tiempo lo devuelve; tarde, lo deja como estaba.
+        assert!(boost_ok_after_pong(false, false, t / 2, t));
+        assert!(boost_ok_after_pong(false, false, t, t));
+        assert!(!boost_ok_after_pong(false, false, t + ms(1), t));
+        assert!(boost_ok_after_pong(false, true, t * 2, t));
+    }
+
+    /// La llamada del Pong: con la prioridad subida, tardar mas de T/4 impide la siguiente subida;
+    /// el ping, la subida y el cuelgue se olvidan; un Pong que no es el esperado no cambia nada.
+    #[test]
+    fn pong_updates_the_watch() {
+        let t = Duration::from_secs(8);
+        let sent = Instant::now();
+        let w = Watch { ping: Some((5, sent)), boosted: true, boost_ok: true, hung: true };
+        let mut late = w;
+        assert_eq!(late.pong(5, sent + t / 2, t), Some(true));
+        assert_eq!(late, Watch { ping: None, boosted: false, boost_ok: false, hung: false });
+        let mut quick = w;
+        assert_eq!(quick.pong(5, sent + t / 8, t), Some(true));
+        assert!(quick.boost_ok);
+        let mut calm = Watch { boosted: false, boost_ok: false, hung: false, ..w };
+        assert_eq!(calm.pong(5, sent + t / 2, t), Some(false));
+        assert_eq!(calm, Watch { ping: None, boosted: false, boost_ok: true, hung: false });
+        let mut other = w;
+        assert_eq!(other.pong(4, sent, t), None);
+        assert_eq!(other, w);
+        let mut none = Watch { ping: None, ..w };
+        assert_eq!(none.pong(5, sent, t), None);
+        assert_eq!(none, Watch { ping: None, ..w });
     }
 
     /// Mensajes aceptados enviando a ritmo fijo durante `secs` segundos, o `None` si nunca se corta.

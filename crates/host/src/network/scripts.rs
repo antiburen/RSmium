@@ -346,7 +346,13 @@ mod tests {
         let mut p = ScriptPolicy::default();
         let ctx = |s: &str| {
             let url = Url::parse(s).unwrap();
-            DocContext { top_site: rsm_url::Site::from_url(&url), origin: url.origin(), address_space: rsm_net::AddressSpace::Public, url }
+            DocContext {
+                top_site: rsm_url::Site::from_url(&url),
+                top_origin: url.origin(),
+                origin: url.origin(),
+                address_space: rsm_net::AddressSpace::Public,
+                url,
+            }
         };
         let (a, b) = (ctx("https://a.example/"), ctx("https://b.example/"));
         p.visited(&a, &Url::parse("https://destino.example/x").unwrap());

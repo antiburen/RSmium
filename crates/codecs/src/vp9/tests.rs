@@ -160,6 +160,45 @@ fn hostile_packets() {
     }
 }
 
+/// Cabecera de un fotograma clave de perfil 0 de `w` x `h` (lo demas, ceros).
+fn key_header(w: u32, h: u32) -> Vec<u8> {
+    let mut bits: Vec<bool> = Vec::new();
+    let mut put = |v: u32, n: u32| (0..n).rev().for_each(|i| bits.push((v >> i) & 1 == 1));
+    put(2, 2); // frame_marker
+    put(0, 2); // perfil 0
+    put(0, 1); // show_existing_frame
+    put(0, 1); // clave
+    put(1, 1); // show_frame
+    put(0, 1); // error_resilient
+    put(0x49_83_42, 24);
+    put(2, 3); // BT.709
+    put(0, 1); // rango
+    put(w - 1, 16);
+    put(h - 1, 16);
+    put(0, 1);
+    let mut out = vec![0u8; bits.len().div_ceil(8) + 64];
+    for (i, b) in bits.iter().enumerate() {
+        if *b {
+            out[i / 8] |= 0x80 >> (i % 8);
+        }
+    }
+    out
+}
+
+/// Con un maximo pedido, un fotograma mayor (en cualquier orientacion) falla en la cabecera,
+/// antes de reservar sus planos, y tambien si va oculto en una supertrama.
+#[test]
+fn max_size_is_checked_in_the_header() {
+    let mut dec = Decoder::new();
+    dec.set_max_size(1920, 1088);
+    for (w, h) in [(1921, 1080), (1080, 1921), (1920, 1089), (3840, 2160)] {
+        assert_eq!(dec.decode(&key_header(w, h)).err(), Some(Error::Unsupported("fotograma mayor que el maximo pedido")), "{w}x{h}");
+        assert!(dec.pool.is_empty() && dec.refs.iter().all(Option::is_none), "nada reservado");
+    }
+    // Dentro del maximo el tamano no es el problema (el resto de la cabecera, inventado, si).
+    assert_ne!(dec.decode(&key_header(1088, 1920)).err(), Some(Error::Unsupported("fotograma mayor que el maximo pedido")));
+}
+
 struct Mem(Vec<u8>);
 
 impl rsm_sys::media::ByteSource for Mem {

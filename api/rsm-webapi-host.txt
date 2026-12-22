@@ -14,6 +14,9 @@ Builder:: fn quad_to(&mut self, m: &Matrix, cx: f64, cy: f64, x: f64, y: f64)
 Builder:: fn rect(&mut self, m: &Matrix, x: f64, y: f64, w: f64, h: f64)
 Builder:: fn round_rect(&mut self, m: &Matrix, x: f64, y: f64, w: f64, h: f64, radii: [(f64, f64); 4])
 CompositeOp:: const NAMES: [(&'static str, CompositeOp); 26] = [("", CompositeOp::SourceOver), ("", CompositeOp::SourceIn), ("", CompositeOp::SourceOut), ("", CompositeOp::SourceAtop), ("", CompositeOp::DestinationOver), ("", CompositeOp::DestinationIn), ("", CompositeOp::DestinationOut), ("", CompositeOp::DestinationAtop), ("", CompositeOp::Lighter), ("", CompositeOp::Copy), ("", CompositeOp::Xor), ("", CompositeOp::Multiply), ("", CompositeOp::Screen), ("", CompositeOp::Overlay), ("", CompositeOp::Darken), ("", CompositeOp::Lighten), ("", CompositeOp::ColorDodge), ("", CompositeOp::ColorBurn), ("", CompositeOp::HardLight), ("", CompositeOp::SoftLight), ("", CompositeOp::Difference), ("", CompositeOp::Exclusion), ("", CompositeOp::Hue), ("", CompositeOp::Saturation), ("", CompositeOp::Color), ("", CompositeOp::Luminosity)]
+Estimator:: fn body(&mut self, id: u64, response_end: f64, transfer_size: u64)
+Estimator:: fn head(&mut self, id: u64, request_start: f64, response_start: f64, from_cache: bool)
+Estimator:: fn quality(&self, multiplier: f64) -> Quality
 Policy:: fn allows(&self, names: &[&str], url: &Url, doc: &Url) -> bool
 Policy:: fn allows_connect(&self, url: &Url, doc: &Url) -> bool
 Policy:: fn allows_eval(&self) -> bool
@@ -343,6 +346,7 @@ host: Host: fn media_ranges(&mut self, doc: &Document, node: NodeId, kind: Media
 host: Host: fn media_source(&mut self, doc: &Document, node: NodeId, request: MseRequest)
 host: Host: fn media_state(&mut self, doc: &Document, node: NodeId) -> Option<MediaState>
 host: Host: fn modify_style_sheet(&mut self, id: u64, f: &mut dyn FnMut(&mut rsm_css::StyleSheet)) -> bool
+host: Host: fn mse_webm(&mut self, mime: &str) -> bool
 host: Host: fn navigate(&mut self, request: NavigationRequest)
 host: Host: fn navigate_window(&mut self, target: WindowRef, url: &str, replace: bool, user_gesture: bool)
 host: Host: fn node_inserted(&mut self, doc: &Document, node: NodeId)
@@ -415,7 +419,9 @@ host: MediaRanges::Played
 host: MediaRanges::Seekable
 host: MediaState.current_src: String
 host: MediaState.current_time: f64
+host: MediaState.decoded_frames: u32
 host: MediaState.default_rate: f64
+host: MediaState.dropped_frames: u32
 host: MediaState.duration: f64
 host: MediaState.ended: bool
 host: MediaState.error: Option<(u8, String)>
@@ -428,6 +434,10 @@ host: MediaState.ready: u8
 host: MediaState.seeking: bool
 host: MediaState.volume: f64
 host: MediaState.width: u32
+host: MseCodec::Aac
+host: MseCodec::H264
+host: MseCodec::Opus
+host: MseCodec::Vp9
 host: MseRequest::Buffered(Vec<(f64, f64)>)
 host: MseRequest::Duration(f64)
 host: MseRequest::Ended(bool)
@@ -435,6 +445,7 @@ host: MseRequest::Error(u8, String)
 host: MseRequest::Remove { track: u32, start: i64, end: i64 }
 host: MseRequest::Samples { track: u32, samples: Vec<MseSample>, data: Vec<u8> }
 host: MseRequest::Tracks(Vec<MseTrackInfo>)
+host: MseSample.discard: i64
 host: MseSample.dts: i64
 host: MseSample.duration: i64
 host: MseSample.key: bool
@@ -442,6 +453,7 @@ host: MseSample.pts: i64
 host: MseSample.size: u32
 host: MseTrackInfo.a: u32
 host: MseTrackInfo.b: u32
+host: MseTrackInfo.codec: MseCodec
 host: MseTrackInfo.config: Vec<u8>
 host: MseTrackInfo.id: u32
 host: MseTrackInfo.video: bool
@@ -545,6 +557,7 @@ host: enum FrameSel
 host: enum MediaAction
 host: enum MediaNotice
 host: enum MediaRanges
+host: enum MseCodec
 host: enum MseRequest
 host: enum NamedBase
 host: enum ScrollBehavior
@@ -584,6 +597,7 @@ impl Builder
 impl CompositeOp
 impl Default for MediaState
 impl Default for Viewport
+impl Estimator
 impl Policy
 impl RemoteGl
 impl WebGlBackend for RemoteGl
@@ -592,3 +606,25 @@ mod canvas_path
 mod csp
 mod gl_backend
 mod host
+mod netinfo
+netinfo: Quality.downlink: f64
+netinfo: Quality.effective_type: &'static str
+netinfo: Quality.rtt: f64
+netinfo: const DEFAULT_KBPS: f64
+netinfo: const DEFAULT_RTT_MS: f64
+netinfo: const KBPS_STEP: f64
+netinfo: const MAX_KBPS: f64
+netinfo: const MAX_PENDING: usize
+netinfo: const MAX_RTT_MS: f64
+netinfo: const MAX_SAMPLES: usize
+netinfo: const MIN_THROUGHPUT_BYTES: u64
+netinfo: const RTT_STEP_MS: f64
+netinfo: fn effective_type(rtt_ms: f64) -> &'static str
+netinfo: fn noise(host: &str, salt: u8) -> f64
+netinfo: fn observe_body(id: u64, response_end: f64, transfer_size: u64)
+netinfo: fn observe_head(id: u64, request_start: f64, response_start: f64, from_cache: bool)
+netinfo: fn quality(host: &str) -> Quality
+netinfo: fn rounded(rtt_ms: f64, kbps: f64, multiplier: f64) -> (f64, f64)
+netinfo: fn set_salt(salt: u8)
+netinfo: struct Estimator
+netinfo: struct Quality

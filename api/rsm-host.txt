@@ -34,8 +34,10 @@ FontServer:: fn request(&self, file: u32, process: Arc<SandboxedProcess>, chan: 
 FontShare:: fn system() -> FontShare
 GpuHost:: fn crash_for_test(&self)
 GpuHost:: fn crash_log(&self) -> Vec<String>
+GpuHost:: fn decided(&self) -> bool
 GpuHost:: fn dxva_h264(&self) -> bool
 GpuHost:: fn dxva_hevc(&self) -> bool
+GpuHost:: fn dxva_vp9(&self, ten_bit: bool) -> Option<(u32, u32)>
 GpuHost:: fn enabled(&self) -> bool
 GpuHost:: fn ensure_started(&self)
 GpuHost:: fn epoch(&self) -> u32
@@ -43,7 +45,7 @@ GpuHost:: fn gl_close(&self, context: u32)
 GpuHost:: fn gl_contexts(&self) -> usize
 GpuHost:: fn gl_send(&self, context: u32, data: Vec<u8>, sink: GlSink) -> bool
 GpuHost:: fn new(cfg: GpuConfig, waker: Waker, start: bool) -> GpuHost
-GpuHost:: fn open_video(&self, stream: u32, codec: u8, width: u32, height: u32, config: Vec<u8>, sink: VideoSink) -> bool
+GpuHost:: fn open_video(&self, stream: u32, owner: u32, codec: u8, width: u32, height: u32, config: Vec<u8>, sink: VideoSink) -> bool
 GpuHost:: fn pid(&self) -> Option<u32>
 GpuHost:: fn running(&self) -> bool
 GpuHost:: fn set_enabled(&self, on: bool)
@@ -92,7 +94,6 @@ MediaHub:: fn extension_processes(&self) -> usize
 MediaHub:: fn extensions(&self) -> bool
 MediaHub:: fn forget_page(&self, page: PageId)
 MediaHub:: fn formats(&self) -> Option<Formats>
-MediaHub:: fn formats_for(&self, incognito: bool) -> Option<Formats>
 MediaHub:: fn gpu_frame(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)>
 MediaHub:: fn gpu_layer(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)>
 MediaHub:: fn gpu_players(&self) -> usize
@@ -103,17 +104,18 @@ MediaHub:: fn launches(&self) -> usize
 MediaHub:: fn meters(&self, page: PageId) -> Vec<Meter>
 MediaHub:: fn mse(&self, page: PageId, id: PlayerId, op: rsm_protocol::MseOp)
 MediaHub:: fn new(cfg: MediaConfig, listener: HubListener) -> MediaHub
-MediaHub:: fn open(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, client: Client, request: Request, mime: String, gpu_ok: bool)
-MediaHub:: fn open_mse(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, gpu_ok: bool)
+MediaHub:: fn open(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, client: Client, request: Request, mime: String, incognito: bool)
+MediaHub:: fn open_mse(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, incognito: bool)
 MediaHub:: fn poll_gpu(&self)
 MediaHub:: fn probe(&self)
 MediaHub:: fn processes(&self) -> Vec<(u32, u64, u64)>
 MediaHub:: fn reconcile(&self, composited: impl Fn(PageId, PlayerId) -> bool)
 MediaHub:: fn refresh_formats(&self)
+MediaHub:: fn renderer_formats(&self, incognito: bool) -> Option<Formats>
 MediaHub:: fn seeking(&self) -> bool
 MediaHub:: fn set_extensions(&self, on: bool)
-MediaHub:: fn set_gpu(&self, gpu: GpuHost)
-MediaHub:: fn set_gpu_compositing(&self, on: bool)
+MediaHub:: fn set_gpu(&self, incognito: bool, gpu: GpuHost)
+MediaHub:: fn set_gpu_compositing(&self, incognito: bool, on: bool)
 MediaHub:: fn set_page_muted(&self, page: PageId, muted: bool)
 MediaHub:: fn set_page_visible(&self, page: PageId, visible: bool)
 Mixer:: fn add(&self, player: u32, control: Arc<Shm>, ring: Shm) -> bool
@@ -133,6 +135,7 @@ Mixer:: fn set_volume(&self, player: u32, volume: f32, muted: bool)
 NetLog:: fn begin(self: &Arc<Self>, method: &str, url: &str, initiator: String, destination: String) -> Entry
 NetLog:: fn create(path: &Path) -> std::io::Result<Arc<NetLog>>
 Processes:: fn autofill_fill(&mut self, page: PageId, doc: DocumentId, field: u32, origin: &Origin, values: Vec<(FieldRole, String)>) -> bool
+Processes:: fn background_at_create(&self, page: PageId) -> Option<bool>
 Processes:: fn before_unload(&mut self, top: PageId) -> bool
 Processes:: fn close_page(&mut self, page: PageId)
 Processes:: fn close_profile_requests(&mut self, incognito: bool)
@@ -245,6 +248,8 @@ graphics::gpu: AdapterInfo.device: u32
 graphics::gpu: AdapterInfo.driver: u64
 graphics::gpu: AdapterInfo.dxva_h264: bool
 graphics::gpu: AdapterInfo.dxva_hevc: bool
+graphics::gpu: AdapterInfo.dxva_vp9: (u32, u32)
+graphics::gpu: AdapterInfo.dxva_vp9_10: (u32, u32)
 graphics::gpu: AdapterInfo.vendor: u32
 graphics::gpu: GpuConfig.enabled: bool
 graphics::gpu: GpuConfig.launch_args: Option<Vec<OsString>>, pub launch_env: Vec<(OsString, OsString)>, pub start_stall: Option<Duration>, pub start_cpu_limit: Option<Duration>, pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>,
@@ -409,6 +414,7 @@ netlog: struct Entry
 netlog: struct NetLog
 network::broker: DocContext.address_space: rsm_net::AddressSpace
 network::broker: DocContext.origin: Origin
+network::broker: DocContext.top_origin: Origin
 network::broker: DocContext.top_site: Site
 network::broker: DocContext.url: Url
 network::broker: Reject::Policy(&'static str)
@@ -443,6 +449,10 @@ network::scripts: fn set_webm_allowed(permissions: &mut Vec<(String, u32)>, on: 
 network::scripts: fn webm_allowed(permissions: &[(String, u32)]) -> bool
 network::scripts: fn zone_table(from: i64, to: i64, offset: &dyn Fn(i64) -> i32) -> Vec<(i64, i32)>
 network::scripts: struct ScriptPolicy
+playback::media: GpuCaps.decided: bool
+playback::media: GpuCaps.hevc: bool
+playback::media: GpuCaps.vp9: Option<(u32, u32)>
+playback::media: GpuCaps.vp9_10: Option<(u32, u32)>
 playback::media: HubEvent::Audible { page: PageId, audible: bool }
 playback::media: HubEvent::Formats(Formats)
 playback::media: HubEvent::Frame { page: PageId }
@@ -450,7 +460,11 @@ playback::media: MediaConfig.launch_args: Option<Vec<OsString>>, pub extensions:
 playback::media: MediaConfig.null_audio: bool
 playback::media: const MAX_PLAYERS_PER_PAGE: usize
 playback::media: enum HubEvent
+playback::media: fn gpu_frames_by_pid() -> Vec<(u32, u32)>
+playback::media: fn gpu_last_error() -> String
 playback::media: fn gpu_stats() -> [u32; 4]
+playback::media: fn with_gpu(base: &Formats, caps: GpuCaps) -> Formats
+playback::media: struct GpuCaps
 playback::media: struct MediaConfig
 playback::media: struct MediaHub
 playback::media: type HubListener = Arc<dyn Fn(HubEvent) + Send + Sync>

@@ -15,7 +15,7 @@ use crate::wire::{Bytes, DecodeError, Reader, Wire, Writer};
 use crate::{wire_enum, wire_struct};
 
 /// Version de este protocolo.
-pub const GPU_PROTOCOL_VERSION: u16 = 3;
+pub const GPU_PROTOCOL_VERSION: u16 = 4;
 /// Paquete de video comprimido mas grande que se admite (un fotograma clave de 4K de sobra).
 pub const MAX_GPU_PACKET: usize = 4 << 20;
 /// Bloque de ordenes de WebGL por mensaje.
@@ -98,7 +98,8 @@ wire_enum! {
         DestroySurface = 5 { surface: u32 },
         /// Decodificador por hardware. `codec`: `VIDEO_CODEC_*`. `config`: para H.264, SPS y PPS
         /// con codigos de inicio; para otros codecs, lo que defina su decodificador.
-        VideoOpen = 6 { stream: u32, codec: u8, width: u32, height: u32, config: Bytes },
+        /// `owner`: el renderer del que es, para repartir la memoria de video entre sitios.
+        VideoOpen = 6 { stream: u32, owner: u32, codec: u8, width: u32, height: u32, config: Bytes },
         /// Muestra comprimida (Annex B). `generation` cambia con cada salto.
         VideoPacket = 7 { stream: u32, generation: u32, time: i64, duration: i64, key: bool, data: Bytes },
         /// Descarta lo pendiente (salto); lo siguiente es de `generation`.
@@ -124,7 +125,20 @@ wire_enum! {
     pub enum FromGpu {
         Hello = 1 { version: u16 },
         /// Adaptador en uso. `error` no vacio: no hay dispositivo y el proceso va a terminar.
-        Info = 2 { description: String, vendor: u32, device: u32, driver: u64, software: bool, dxva_h264: bool, dxva_hevc: bool, error: String },
+        /// `dxva_vp9` y `dxva_vp9_10`: tamano mayor que se decodifica de VP9 perfil 0 y perfil 2 por
+        /// hardware, `(0, 0)` si no se decodifica.
+        Info = 2 {
+            description: String,
+            vendor: u32,
+            device: u32,
+            driver: u64,
+            software: bool,
+            dxva_h264: bool,
+            dxva_hevc: bool,
+            dxva_vp9: (u32, u32),
+            dxva_vp9_10: (u32, u32),
+            error: String,
+        },
         Pong = 3 { seq: u32 },
         /// `handle`: handle de superficie de composicion valido en el proceso de GPU.
         SurfaceReady = 4 { surface: u32, handle: u64 },
@@ -243,7 +257,10 @@ impl FromGpu {
 
     pub fn validate(&self) -> Result<(), DecodeError> {
         match self {
-            FromGpu::Info { description, error, .. } => check(text(description) && text(error), "informacion"),
+            FromGpu::Info { description, error, dxva_vp9, dxva_vp9_10, .. } => {
+                let size = |s: &(u32, u32)| *s == (0, 0) || (side(s.0) && side(s.1));
+                check(text(description) && text(error) && size(dxva_vp9) && size(dxva_vp9_10), "informacion")
+            }
             FromGpu::VideoOpened { message, .. } | FromGpu::VideoError { message, .. } => check(text(message), "mensaje"),
             FromGpu::DeviceLost { reason } => check(text(reason), "motivo"),
             FromGpu::VideoFrame { time, duration, width, height, matrix, .. } => check(
@@ -278,7 +295,7 @@ mod tests {
                 videos: vec![layer],
                 gl: vec![gl, GlLayer { backdrop: 0, after: 1, ..gl }],
             },
-            ToGpu::VideoOpen { stream: 4, codec: VIDEO_CODEC_H264, width: 1920, height: 1080, config: Bytes(vec![0, 0, 0, 1, 0x67]) },
+            ToGpu::VideoOpen { stream: 4, owner: 1, codec: VIDEO_CODEC_H264, width: 1920, height: 1080, config: Bytes(vec![0, 0, 0, 1, 0x67]) },
             ToGpu::VideoPacket { stream: 4, generation: 0, time: 0, duration: 333_333, key: true, data: Bytes(vec![1]) },
             ToGpu::VideoRelease { stream: 4, frame: 7 },
             ToGpu::GlCommands { context: 1, data: Bytes(vec![]) },
@@ -345,7 +362,7 @@ mod tests {
                 gl: vec![GlLayer { backdrop: 0xFF00_0080, ..gl }],
             },
             ToGpu::VideoPacket { stream: 4, generation: 0, time: -1, duration: 0, key: true, data: Bytes(vec![1]) },
-            ToGpu::VideoOpen { stream: 4, codec: VIDEO_CODEC_H264, width: 100_000, height: 1080, config: Bytes(vec![]) },
+            ToGpu::VideoOpen { stream: 4, owner: 1, codec: VIDEO_CODEC_H264, width: 100_000, height: 1080, config: Bytes(vec![]) },
         ] {
             assert!(ToGpu::decode(&bad.encode()).is_err(), "{bad:?}");
         }
@@ -359,6 +376,8 @@ mod tests {
                 software: false,
                 dxva_h264: true,
                 dxva_hevc: true,
+                dxva_vp9: (8192, 4352),
+                dxva_vp9_10: (0, 0),
                 error: String::new(),
             },
             FromGpu::SurfaceReady { surface: 1, handle: 0x40 },
@@ -377,6 +396,20 @@ mod tests {
                 software: false,
                 dxva_h264: false,
                 dxva_hevc: false,
+                dxva_vp9: (0, 0),
+                dxva_vp9_10: (0, 0),
+                error: String::new(),
+            },
+            FromGpu::Info {
+                description: String::new(),
+                vendor: 0,
+                device: 0,
+                driver: 0,
+                software: false,
+                dxva_h264: false,
+                dxva_hevc: false,
+                dxva_vp9: (8192, 0),
+                dxva_vp9_10: (0, 0),
                 error: String::new(),
             },
             FromGpu::VideoFrame { stream: 1, generation: 0, frame: 1, time: 0, duration: 1, width: 0, height: 1080, matrix: 1, full_range: false },

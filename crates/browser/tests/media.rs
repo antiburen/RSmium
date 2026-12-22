@@ -270,6 +270,48 @@ const say = t => console.log('R:' + t);
 const when = n => new Promise(r => v.addEventListener(n, r, { once: true }));
 </script>";
 
+/// WebM de 2 s con una pista Opus estereo: 100 paquetes CELT de 20 ms con bytes cualesquiera
+/// (se decodifican a ruido; no hay codificador), sin `BlockDuration`, en clusters de 1 s, y un
+/// `pre_skip` de 312 muestras como el de YouTube.
+fn opus_webm() -> Vec<u8> {
+    fn size(n: usize) -> Vec<u8> {
+        let mut v = (n as u64 | (1 << 56)).to_be_bytes().to_vec();
+        v[0] = 0x01;
+        v
+    }
+    fn el(id: &[u8], body: &[u8]) -> Vec<u8> {
+        [id, &size(body.len()), body].concat()
+    }
+    let head = [b"OpusHead".as_slice(), &[1, 2], &312u16.to_le_bytes(), &48_000u32.to_le_bytes(), &[0, 0, 0]].concat();
+    let audio = el(&[0xE1], &[el(&[0x9F], &[2]), el(&[0xB5], &48_000f64.to_be_bytes())].concat());
+    let track = el(&[0xAE], &[el(&[0xD7], &[1]), el(&[0x83], &[2]), el(&[0x86], b"A_OPUS"), el(&[0x63, 0xA2], &head), audio].concat());
+    let info = el(&[0x15, 0x49, 0xA9, 0x66], &[el(&[0x2A, 0xD7, 0xB1], &1_000_000u32.to_be_bytes()), el(&[0x44, 0x89], &2000f64.to_be_bytes())].concat());
+    let mut body = [info, el(&[0x16, 0x54, 0xAE, 0x6B], &track)].concat();
+    let mut x = 0x9E37_79B9_u32;
+    for second in 0..2u16 {
+        let mut c = el(&[0xE7], &(u32::from(second) * 1000).to_be_bytes());
+        for i in 0..50u16 {
+            let mut b = vec![0x81];
+            b.extend_from_slice(&((i * 20) as i16).to_be_bytes());
+            b.extend_from_slice(&[0x80, 0xFC]);
+            b.extend((0..80).map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x as u8
+            }));
+            if second == 1 && i == 49 {
+                // El ultimo, en un BlockGroup con 10 ms de DiscardPadding (en ns).
+                c.extend(el(&[0xA0], &[el(&[0xA1], &b), el(&[0x75, 0xA2], &10_000_000i64.to_be_bytes())].concat()));
+            } else {
+                c.extend(el(&[0xA3], &b));
+            }
+        }
+        body.extend(el(&[0x1F, 0x43, 0xB6, 0x75], &c));
+    }
+    [el(&[0x1A, 0x45, 0xDF, 0xA3], &el(&[0x42, 0x82], b"webm")), el(&[0x18, 0x53, 0x80, 0x67], &body)].concat()
+}
+
 fn html(path: &str) -> Option<String> {
     let page = |media: &str, script: &str| {
         Some(format!(
@@ -284,9 +326,57 @@ fn html(path: &str) -> Option<String> {
              log.length = 0; const p = v.play(); say('promesa ' + (p instanceof Promise)); await p; say('tras play ' + log.join());
              const t0 = v.currentTime; while (v.currentTime < t0 + 0.4) await new Promise(r => setTimeout(r, 20)); say('avanza ' + (v.currentTime < 2.5) + ' ' + v.currentTime);
              v.pause(); await when('pause'); const t = v.currentTime; await new Promise(r => setTimeout(r, 300)); say('parado ' + (v.currentTime === t));
-             log.length = 0; const rs = v.readyState; v.currentTime = 2.5; say('salto ' + v.seeking + ' ' + v.currentTime); await when('seeked'); say('tras salto ' + log.join() + ' ' + v.currentTime.toFixed(1) + ' ' + rs);
+             log.length = 0; v.currentTime = 2.5; say('salto ' + v.seeking + ' ' + v.currentTime + ' ' + v.readyState); await when('seeked'); const rs = v.readyState; if (!log.includes('canplaythrough')) await when('canplaythrough'); say('tras salto ' + log.join() + ' ' + v.currentTime.toFixed(1) + ' ' + rs);
              v.playbackRate = 2; log.length = 0; v.play(); await when('ended'); say('fin ' + v.ended + ' ' + v.paused + ' ' + v.currentTime.toFixed(1) + ' ' + log.join());
              say('FIN');",
+        ),
+        // Como la miniatura del centro de ayuda de WhatsApp: un video fuera del documento, con
+        // `preload=metadata`, que salta y dibuja en un lienzo al llegar `seeked`.
+        "/miniatura" => page(
+            "<video width=2 height=2></video>",
+            "const w = document.createElement('video'); w.preload = 'metadata'; w.muted = true; const ev = [];
+             for (const n of ['loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough', 'seeking', 'seeked', 'waiting']) w.addEventListener(n, () => ev.push(n + ':' + w.readyState));
+             w.src = '/clip.mp4';
+             await new Promise(r => w.addEventListener('loadedmetadata', r, { once: true }));
+             w.currentTime = 1.5; await new Promise(r => w.addEventListener('seeked', r, { once: true }));
+             const c = document.createElement('canvas'); c.width = 320; c.height = 180; const x = c.getContext('2d'); x.drawImage(w, 0, 0);
+             const light = x.getImageData(160, 90, 1, 1).data[1];
+             if (!ev.some(e => e.startsWith('canplaythrough'))) await new Promise(r => w.addEventListener('canplaythrough', r, { once: true }));
+             say('MINIATURA ' + ev.join() + ' ' + light);",
+        ),
+        // Saltos con MSE, dentro y fuera de lo anadido, reproduciendo y en pausa. Se apunta cada
+        // evento con `readyState`, desde la asignacion hasta `canplaythrough` despues de `seeked`.
+        "/saltos" => page(
+            "<video muted width=320 height=180></video>",
+            "const once = (t, n) => new Promise(r => t.addEventListener(n, r, { once: true }));
+             const sleep = ms => new Promise(r => setTimeout(r, ms));
+             const vd = await (await fetch('/fragv.mp4')).arrayBuffer(), ad = await (await fetch('/fraga.mp4')).arrayBuffer();
+             const caso = async (name, playing, inside) => {
+               const v = document.createElement('video'); v.muted = true; document.body.append(v);
+               const ms = new MediaSource(); v.src = URL.createObjectURL(ms); await once(ms, 'sourceopen');
+               const sv = ms.addSourceBuffer('video/mp4; codecs=\"avc1.42E01E\"'), sa = ms.addSourceBuffer('audio/mp4; codecs=\"mp4a.40.2\"');
+               const add = async () => { sv.appendBuffer(vd); await once(sv, 'updateend'); sa.appendBuffer(ad); await once(sa, 'updateend'); };
+               await add();
+               if (!inside) { sv.remove(1.5, 100); await once(sv, 'updateend'); sa.remove(1.5, 100); await once(sa, 'updateend'); }
+               if (v.readyState < 4) await once(v, 'canplaythrough');
+               if (playing) { await v.play(); await sleep(200); }
+               const ev = [];
+               for (const n of ['canplay', 'canplaythrough', 'playing', 'waiting', 'seeking', 'seeked', 'pause', 'ended']) v.addEventListener(n, () => ev.push(n + ':' + v.readyState));
+               const done = new Promise(r => v.addEventListener('seeked', () => v.addEventListener('canplaythrough', r, { once: true }), { once: true }));
+               v.currentTime = 2.2; ev.push('set:' + v.readyState);
+               if (!inside) { await sleep(500); ev.push('antes:' + v.readyState); await add(); }
+               await done; say('SALTO ' + name + ' ' + ev.join() + ' ' + v.currentTime.toFixed(1)); v.remove();
+             };
+             await caso('play-dentro', true, true); await caso('pausa-dentro', false, true);
+             await caso('play-fuera', true, false); await caso('pausa-fuera', false, false);
+             say('FIN');",
+        ),
+        "/calidad" => page(
+            "<video id=v src=/clip.mp4 muted width=320 height=180></video>",
+            "const q = () => { const x = v.getVideoPlaybackQuality(); return [x.totalVideoFrames, x.droppedVideoFrames, x.corruptedVideoFrames, v.webkitDecodedFrameCount, v.webkitDroppedFrameCount].join('/'); };
+             say('forma ' + Object.getOwnPropertyNames(VideoPlaybackQuality.prototype).sort().join() + ' ' + (v.getVideoPlaybackQuality() !== v.getVideoPlaybackQuality()) + ' ' + (() => { try { new VideoPlaybackQuality(); return 'si'; } catch (e) { return e.name; } })() + ' ' + Object.keys(v.getVideoPlaybackQuality()).length);
+             const t0 = performance.now(); const c = v.getVideoPlaybackQuality().creationTime; say('creada ' + (c >= t0 && c <= performance.now()));
+             await when('canplaythrough'); await v.play(); await when('ended'); say('CALIDAD ' + q());",
         ),
         "/politica" => page(
             "<video id=v src=/clip.mp4 width=320 height=180></video>",
@@ -356,6 +446,20 @@ fn html(path: &str) -> Option<String> {
              await add(sv, '/fragv.mp4'); say('repuesto ' + sv.buffered.start(0).toFixed(1));
              ms.endOfStream();
              addEventListener('mousedown', async () => { v.muted = false; await v.play(); await when('ended'); say('FIN ' + v.currentTime.toFixed(1)); });
+             say('LISTO');",
+        ),
+        // Opus en WebM por Media Source Extensions (el itag 251 de YouTube), sin proceso de GPU.
+        "/mse-opus" => page(
+            "<audio></audio>",
+            "say('tipos ' + ['audio/webm; codecs=\"opus\"', 'video/webm; codecs=\"opus\"', 'audio/webm; codecs=\"vorbis\"', 'audio/webm'].map(t => MediaSource.isTypeSupported(t)).join());
+             const ms = new MediaSource(); v.src = URL.createObjectURL(ms);
+             await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+             const sb = ms.addSourceBuffer('audio/webm; codecs=\"opus\"');
+             sb.appendBuffer(await (await fetch('/opus.webm')).arrayBuffer()); await new Promise(r => sb.addEventListener('updateend', r, { once: true }));
+             say('anadido ' + sb.buffered.length + ' ' + sb.buffered.start(0).toFixed(2) + ' ' + sb.buffered.end(0).toFixed(2));
+             ms.endOfStream();
+             addEventListener('mousedown', async () => { await v.play(); await when('ended'); say('FIN ' + v.currentTime.toFixed(1) + ' ' + v.duration.toFixed(1));
+               v.currentTime = 1.5; await when('seeked'); await v.play(); await when('ended'); say('OTRA ' + v.currentTime.toFixed(1)); });
              say('LISTO');",
         ),
         // Medios de otro origen sin CORS (opacos): ORB en la descarga de medios.
@@ -429,6 +533,8 @@ fn server() -> Server {
                     ("video/mp4", fragmented_clip().to_vec(), true)
                 } else if path == "/mudo.mp4" {
                     ("video/mp4", mute_clip().to_vec(), true)
+                } else if path == "/opus.webm" {
+                    ("audio/webm", opus_webm(), true)
                 } else if path == "/falso.webm" {
                     // Cabecera EBML y relleno: basta para que el navegador lo tome por WebM.
                     let mut d = vec![0x1A, 0x45, 0xDF, 0xA3];
@@ -700,6 +806,82 @@ fn stalls_must_be_complete() {
     assert_eq!(without_stalls(bad), bad);
 }
 
+/// Primer salto sin datos (la miniatura de WhatsApp): en `seeked` hay imagen y `readyState` 4 (como
+/// en Chrome), y despues llegan `loadeddata`, `canplay` y `canplaythrough`, como en Chrome.
+#[test]
+fn seek_of_a_detached_video_has_data_at_seeked() {
+    let mut r = open("/miniatura");
+    let said = r.until("MINIATURA");
+    let line = said.iter().find_map(|l| l.strip_prefix("MINIATURA ")).unwrap_or_else(|| panic!("{said:?}"));
+    let (events, light) = line.rsplit_once(' ').unwrap();
+    let events: Vec<&str> = events.split(',').collect();
+    assert_eq!(events[..2], ["loadedmetadata:1", "seeking:1"], "{line}");
+    let at: u8 = events[2].strip_prefix("seeked:").and_then(|s| s.parse().ok()).unwrap_or_else(|| panic!("{line}"));
+    assert_eq!(at, 4, "{line}");
+    let names: Vec<&str> = events[3..].iter().map(|e| e.split(':').next().unwrap()).collect();
+    assert_eq!(names, ["loadeddata", "canplay", "canplaythrough"], "{line}");
+    assert!(near(light.parse().unwrap(), shown(luma(1))), "{line}: fotograma del segundo 1.5");
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// Saltos con MSE en el orden de Chrome (medido con los mismos casos): `readyState` 1 desde la
+/// asignacion hasta `seeked`, `waiting` si reproducia, y `canplay`, `playing` y `canplaythrough`
+/// despues de `seeked`. Fuera de lo anadido espera a que lleguen los datos.
+#[test]
+fn media_source_seeks_like_chrome() {
+    let mut r = open("/saltos");
+    let said = r.until("FIN");
+    let got: Vec<&str> = said.iter().filter_map(|l| l.strip_prefix("SALTO ")).collect();
+    // `seeked` lleva `readyState` 4, como en Chrome; se comprueba aparte.
+    let mut cases = Vec::new();
+    for l in &got {
+        let mut seeked = None;
+        let norm: Vec<String> = l
+            .split(' ')
+            .nth(1)
+            .unwrap()
+            .split(',')
+            .map(|e| match e.strip_prefix("seeked:") {
+                Some(s) => {
+                    seeked = s.parse::<u8>().ok();
+                    "seeked".to_string()
+                }
+                None if e.starts_with("canplay") || e.starts_with("playing") => e.split(':').next().unwrap().to_string(),
+                None => e.to_string(),
+            })
+            .collect();
+        assert_eq!(seeked, Some(4), "{l}");
+        assert!(l.ends_with(" 2.2"), "{l}");
+        cases.push(format!("{} {}", l.split(' ').next().unwrap(), norm.join(",")));
+    }
+    assert_eq!(
+        cases,
+        [
+            "play-dentro set:1,seeking:1,waiting:1,seeked,canplay,playing,canplaythrough",
+            "pausa-dentro set:1,seeking:1,seeked,canplay,canplaythrough",
+            "play-fuera set:1,seeking:1,waiting:1,antes:1,seeked,canplay,playing,canplaythrough",
+            "pausa-fuera set:1,seeking:1,antes:1,seeked,canplay,canplaythrough",
+        ],
+        "{said:?}"
+    );
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// `getVideoPlaybackQuality()` como en Chrome: un objeto nuevo en cada llamada con lo que conto el
+/// reproductor. Reproducido entero, se decodificaron al menos sus 90 fotogramas.
+#[test]
+fn video_playback_quality_counts_frames() {
+    let mut r = open("/calidad");
+    let said = r.until("CALIDAD");
+    assert_eq!(said[0], "forma constructor,corruptedVideoFrames,creationTime,droppedVideoFrames,totalVideoFrames true TypeError 0");
+    assert_eq!(said[1], "creada true");
+    let n: Vec<u32> = said[2].strip_prefix("CALIDAD ").unwrap().split('/').map(|x| x.parse().unwrap()).collect();
+    let frames = FPS * SECONDS;
+    assert!(n[0] >= frames && n[0] < 2 * frames, "{said:?}");
+    assert!(n[1] < n[0] && n[2] == 0, "{said:?}");
+    assert_eq!((n[3], n[4]), (n[0], n[1]), "{said:?}");
+}
+
 #[test]
 fn events_seek_and_pixels() {
     let mut r = open("/eventos");
@@ -711,18 +893,13 @@ fn events_seek_and_pixels() {
     assert_eq!(said[3], "tras play play,playing");
     assert!(said[4].starts_with("avanza true"), "{}", said[4]);
     assert_eq!(said[5], "parado true");
-    assert_eq!(said[6], "salto true 2.5");
-    // Si al parar se habia quedado sin datos (readyState 2, con el equipo cargado), al llenarse en
-    // el punto nuevo vuelve a HAVE_ENOUGH_DATA antes de `seeked`, y la especificacion manda avisar
-    // de esa subida (`canplay`, `canplaythrough`). Con datos (4), no cambia nada.
+    // Como Chrome: al asignar `currentTime` baja a HAVE_METADATA, y `canplay` y `canplaythrough`
+    // salen despues de `seeked`.
+    assert_eq!(said[6], "salto true 2.5 1");
     let jump = said[7].strip_prefix("tras salto ").unwrap_or_else(|| panic!("{}", said[7]));
-    let before: u8 = jump.rsplit(' ').next().and_then(|r| r.parse().ok()).unwrap_or_else(|| panic!("{jump}"));
-    let rise = match before {
-        0..=2 => "canplay,canplaythrough,",
-        3 => "canplaythrough,",
-        _ => "",
-    };
-    assert_eq!(jump, format!("seeking,{rise}seeked 2.5 {before}"));
+    let (events, at) = jump.rsplit_once(' ').unwrap();
+    assert_eq!(events, "seeking,seeked,canplay,canplaythrough 2.5", "{jump}");
+    assert!(at.parse::<u8>().is_ok_and(|s| s >= 2), "readyState en seeked: {jump}");
     // El fotograma del tercer segundo, en pantalla.
     r.wait_for(|r| near(r.light(160, 90), shown(luma(2))));
     assert!(near(r.light(160, 90), shown(luma(2))), "luz {} esperada {}", r.light(160, 90), shown(luma(2)));
@@ -932,6 +1109,26 @@ fn media_source_with_separate_audio_and_video() {
     let m = r.p.media.meters(r.page)[0];
     // Al sumidero nulo: el tono tiene energia media de 0,067 por muestra.
     assert!(m.samples > 48_000 && m.mean_energy > 0.01, "el audio no sono: {m:?}");
+}
+
+/// Opus en WebM por Media Source Extensions sin GPU: `isTypeSupported` como Chrome, cada paquete
+/// dura lo que dice su TOC (el ultimo del cluster no espera) y el audio suena hasta el final.
+#[test]
+fn media_source_opus() {
+    let mut r = open("/mse-opus");
+    let said = r.until("LISTO");
+    println!("{said:#?}");
+    assert_eq!(said[0], "tipos true,true,false,false");
+    assert_eq!(said[1], "anadido 1 0.00 2.00");
+    r.click(500, 300);
+    let said = r.until("FIN");
+    assert_eq!(said.last().unwrap(), "FIN 2.0 2.0");
+    let m = r.p.media.meters(r.page)[0];
+    // 2 s a 48 kHz menos el retardo del codificador y el relleno del final, al sumidero nulo.
+    assert!(m.samples > 90_000 && m.mean_energy > 1e-4, "el audio no sono: {m:?}");
+    // Tras un salto se decodifica desde 80 ms antes y se descarta hasta el punto pedido.
+    assert_eq!(r.until("OTRA").last().unwrap(), "OTRA 2.0");
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
 }
 
 /// La imagen la compone el navegador: un script que ocupa la pagina no la congela.

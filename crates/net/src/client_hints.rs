@@ -1,8 +1,9 @@
 //! User-Agent Client Hints en la red, como Chrome: las de baja entropia (`Sec-CH-UA`,
 //! `Sec-CH-UA-Mobile`, `Sec-CH-UA-Platform`) van en toda peticion a una URL confiable; las de alta
 //! entropia (version de la plataforma, lista de versiones...) solo si el origen las pidio con
-//! `Accept-CH` en la respuesta a una navegacion de nivel superior, y solo en peticiones de primera
-//! parte (el sitio de nivel superior es el del origen). La preferencia vive en memoria mientras
+//! `Accept-CH` en la respuesta a una navegacion de nivel superior, y solo en peticiones a ese mismo
+//! origen cuando es el de nivel superior (`Request::top_level_origin`). No se delegan con
+//! Permissions-Policy: ningun otro origen las recibe. La preferencia vive en memoria mientras
 //! vive el cliente; no hay `Critical-CH` (no se repite la peticion).
 
 use crate::headers::Headers;
@@ -35,13 +36,29 @@ const HIGH: &[(&str, u16)] = &[
     ("sec-ch-ua-form-factors", 128),
 ];
 
-/// Origenes con preferencia guardada como mucho.
+/// Origenes con preferencia guardada como mucho; al llenarse se olvida la menos usada.
 const MAX_ORIGINS: usize = 1024;
 
-/// Lo que pidio cada origen con `Accept-CH`.
+/// Preferencia de un origen.
+struct Pref {
+    mask: u16,
+    /// Cuando se vio (segundos Unix), para borrar por fecha.
+    observed: i64,
+    /// Ultimo uso (contador), para olvidar la menos usada.
+    used: u64,
+}
+
+#[derive(Default)]
+struct Prefs {
+    map: HashMap<String, Pref>,
+    tick: u64,
+}
+
+/// Lo que pidio cada origen con `Accept-CH`. Se borra con las cookies y los datos de sitios: si
+/// no, un sitio podria guardar unos bits de identidad que sobrevivieran al borrado.
 #[derive(Default)]
 pub(crate) struct AcceptCh {
-    origins: Mutex<HashMap<String, u16>>,
+    origins: Mutex<Prefs>,
 }
 
 impl AcceptCh {
@@ -53,17 +70,41 @@ impl AcceptCh {
         }
         let mask = accept_ch.map_or(0, parse);
         let key = url.origin().serialize();
-        let mut m = self.origins.lock().unwrap_or_else(|p| p.into_inner());
+        let mut st = self.origins.lock().unwrap_or_else(|p| p.into_inner());
         if mask == 0 {
-            m.remove(&key);
-        } else if m.len() < MAX_ORIGINS || m.contains_key(&key) {
-            m.insert(key, mask);
+            st.map.remove(&key);
+            return;
         }
+        if st.map.len() >= MAX_ORIGINS
+            && !st.map.contains_key(&key)
+            && let Some(old) = st.map.iter().min_by_key(|(_, p)| p.used).map(|(k, _)| k.clone())
+        {
+            st.map.remove(&old);
+        }
+        st.tick += 1;
+        let used = st.tick;
+        st.map.insert(key, Pref { mask, observed: crate::time::now(), used });
     }
 
     pub fn get(&self, url: &Url) -> u16 {
-        let m = self.origins.lock().unwrap_or_else(|p| p.into_inner());
-        m.get(&url.origin().serialize()).copied().unwrap_or(0)
+        let mut st = self.origins.lock().unwrap_or_else(|p| p.into_inner());
+        st.tick += 1;
+        let tick = st.tick;
+        st.map.get_mut(&url.origin().serialize()).map_or(0, |p| {
+            p.used = tick;
+            p.mask
+        })
+    }
+
+    /// Olvida lo que pidieron los origenes del filtro (por sitio y fecha en que se vio).
+    pub fn clear_matching(&self, filter: &crate::ClearFilter) -> usize {
+        let mut st = self.origins.lock().unwrap_or_else(|p| p.into_inner());
+        let before = st.map.len();
+        st.map.retain(|origin, p| {
+            let host = Url::parse(origin).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+            !(filter.time_matches(p.observed) && filter.site_matches(&host))
+        });
+        before - st.map.len()
     }
 }
 
@@ -141,6 +182,42 @@ mod tests {
         let insecure = Url::parse("http://c.test/").unwrap();
         s.observe(&insecure, Some("sec-ch-ua-platform-version"));
         assert_eq!(s.get(&insecure), 0);
+    }
+
+    /// Con el cupo lleno se olvida el origen menos usado; olvidar uno (navegacion sin `Accept-CH`)
+    /// libera su sitio sin echar a otro.
+    #[test]
+    fn full_store_forgets_the_least_used() {
+        let s = AcceptCh::default();
+        let url = |i: usize| Url::parse(&format!("https://o{i}.test/")).unwrap();
+        for i in 0..MAX_ORIGINS {
+            s.observe(&url(i), Some("sec-ch-ua-arch"));
+        }
+        // o0 se usa: el menos usado pasa a ser o1.
+        assert_eq!(s.get(&url(0)), 1);
+        let extra = Url::parse("https://extra.test/").unwrap();
+        s.observe(&extra, Some("sec-ch-ua-arch"));
+        assert_eq!((s.get(&extra), s.get(&url(0)), s.get(&url(1)), s.get(&url(2))), (1, 1, 0, 1));
+        // o2 deja de pedir: otro nuevo cabe sin echar a nadie (o3 es ahora el menos usado).
+        s.observe(&url(2), None);
+        let other = Url::parse("https://otro.test/").unwrap();
+        s.observe(&other, Some("sec-ch-ua-arch"));
+        assert_eq!((s.get(&other), s.get(&url(3))), (1, 1));
+    }
+
+    /// Se borra con las cookies: por sitio (todos sus origenes) o todo lo visto desde una fecha.
+    #[test]
+    fn cleared_with_site_data() {
+        let s = AcceptCh::default();
+        let (a, www, b) = (Url::parse("https://a.test/").unwrap(), Url::parse("https://www.a.test/").unwrap(), Url::parse("https://b.test/").unwrap());
+        for u in [&a, &www, &b] {
+            s.observe(u, Some("sec-ch-ua-arch"));
+        }
+        assert_eq!(s.clear_matching(&crate::ClearFilter::site("a.test")), 2);
+        assert_eq!((s.get(&a), s.get(&www), s.get(&b)), (0, 0, 1));
+        assert_eq!(s.clear_matching(&crate::ClearFilter::since(crate::time::now() + 3600)), 0);
+        assert_eq!(s.clear_matching(&crate::ClearFilter::since(0)), 1);
+        assert_eq!(s.get(&b), 0);
     }
 
     #[test]

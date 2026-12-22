@@ -66,6 +66,7 @@ use rsm_webapi_webgl::webgl;
 pub use rsm_webapi_core::limits;
 mod permissions;
 mod plugins;
+pub use rsm_webapi_host::netinfo;
 mod trusted;
 mod uadata;
 mod violation;

@@ -48,12 +48,31 @@ Riesgo aceptado, igual que Chrome (ORB v0.1): un HTML que empieza por texto, JSO
 pasan. Pendiente: sustituir el olfateo final por el analisis de JavaScript que pide ORB, en un proceso aislado aparte
 (no en el navegador) y con limite de tamano.
 
+Cabeceras de petición en el orden de Chrome (pseudo-campos de HTTP/2 incluidos: `:method`, `:authority`, `:scheme`,
+`:path`). Client Hints de agente de usuario: las de baja entropía (`Sec-CH-UA`, `-Mobile`, `-Platform`) en toda petición a
+un origen confiable; las de alta entropía, las que pidió con `Accept-CH` el origen de nivel superior (en la respuesta a una
+navegación de nivel superior), y solo a ese mismo origen: sin delegación por Permissions-Policy, ningún otro las recibe. Lo
+pedido se borra con las cookies (por sitio o por fecha) y, con más de 1024 orígenes, se olvida el menos usado.
+
+Huella de red frente a Google /search (experimento del 2026-12-21; nada de esto está en el código): Chrome sin cabeza
+desde el mismo equipo obtiene resultados; RSmium va a `/sorry`, también con la cabecera, el orden y las Client Hints de
+Chrome. Con los SETTINGS de HTTP/2 de Chrome (65536 / sin push / 6291456 / 262144, sin `MAX_CONCURRENT_STREAMS`),
+`WINDOW_UPDATE` de 15663105 y prioridad exclusiva de peso 256 en HEADERS, sigue en `/sorry` (una sola prueba, tras el
+control de Chrome): HTTP/2 por sí solo no lo decide. Un relé con JavaScript y cabeceras de Chrome pero TLS de OpenSSL y
+HTTP/1.1 también acabó en `/sorry`. Lo que queda es el ClientHello, que con Schannel no se puede cambiar (ni orden, ni
+GREASE, ni extensiones). Capturado en loopback:
+- Chrome 159: GREASE (cifrados, extensiones, grupos, versiones), X25519MLKEM768, ALPS (17613), compresión de
+  certificados (27), ECH (65037), `status_request`, SCT, firmas ML-DSA; orden de extensiones aleatorio en cada conexión.
+- Schannel (RSmium): sin GREASE ni ninguna de esas extensiones, con `post_handshake_auth` (49), cifrados AES-256
+  primero y CBC con SHA-384/256, firmas con SHA-1 y orden fijo. Es la huella de los clientes de Windows (.NET, PowerShell).
+Probar el ClientHello exige un cliente TLS propio (también hará falta para Linux); con Schannel no hay forma.
+
 No soportado o pendiente:
 - HTTP/3 y autenticación HTTP. Las respuestas 206 no se guardan en caché.
-- Prioridades: se envía la cabecera `priority` (RFC 9218) como Chrome (documento, hojas y fuentes antes que scripts, y
-  estos antes que imágenes), pero el cliente no reordena sus propias peticiones ni las conexiones HTTP/1.1.
+- Prioridades: se envía la cabecera `priority` (RFC 9218) como Chrome, solo en HTTP/2 (documento, hojas y fuentes
+  antes que scripts, y estos antes que imágenes), pero el cliente no reordena sus propias peticiones.
 - Cuerpos de subida en streaming y progreso de subida.
-- Lista de precarga HSTS y Client Hints.
+- Lista de precarga HSTS.
 - Cookies particionadas (CHIPS): la clave es solo el sitio de nivel superior, sin el bit de antecesor de otro sitio que
   añadió Chrome. Tope de 180 cookies y 10 KiB por sitio en cada partición.
 - Proxy del sistema: solo proxy HTTP explícito, y con proxy no se aplica la protección de red local.

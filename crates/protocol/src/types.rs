@@ -531,15 +531,24 @@ pub const MAX_MSE_CONFIG: usize = 16 << 10;
 /// Muestra mas grande que se acepta.
 pub const MAX_MSE_FRAME: u32 = 16 << 20;
 
+/// Codecs de una pista de Media Source Extensions ([`MseTrack::codec`]).
+pub const MSE_CODEC_H264: u8 = 1;
+pub const MSE_CODEC_AAC: u8 = 2;
+/// VP9 en WebM: muestras tal cual (supertramas incluidas), sin configuracion previa.
+pub const MSE_CODEC_VP9: u8 = 3;
+/// Opus en WebM: `config` es el `OpusHead` (`CodecPrivate`).
+pub const MSE_CODEC_OPUS: u8 = 4;
+
 wire_struct! {
     /// Pista de Media Source Extensions: `a` y `b` son ancho y alto (video) o frecuencia y
-    /// canales (audio); `config` el `avcC` o el AudioSpecificConfig.
-    pub struct MseTrack { pub id: u32, pub video: bool, pub a: u32, pub b: u32, pub config: Bytes }
+    /// canales (audio); `config` el `avcC`, el AudioSpecificConfig o el `CodecPrivate` de WebM.
+    pub struct MseTrack { pub id: u32, pub video: bool, pub codec: u8, pub a: u32, pub b: u32, pub config: Bytes }
 }
 
 wire_struct! {
     /// Muestra codificada: tiempos en 100 ns; sus `size` bytes son los siguientes de su pista.
-    pub struct MseFrame { pub pts: i64, pub dts: i64, pub duration: i64, pub size: u32, pub key: bool }
+    /// `discard`: lo que sobra al final de la muestra ya decodificada (`DiscardPadding`).
+    pub struct MseFrame { pub pts: i64, pub dts: i64, pub duration: i64, pub size: u32, pub key: bool, pub discard: i64 }
 }
 
 wire_enum! {
@@ -564,13 +573,22 @@ impl MseOp {
         match self {
             MseOp::Tracks { tracks } => {
                 tracks.len() <= MAX_MSE_TRACKS
-                    && tracks.iter().all(|t| t.config.0.len() <= MAX_MSE_CONFIG && t.a <= 1 << 20 && t.b <= 1 << 20)
+                    && tracks.iter().all(|t| {
+                        let codec = if t.video { matches!(t.codec, MSE_CODEC_H264 | MSE_CODEC_VP9) } else { matches!(t.codec, MSE_CODEC_AAC | MSE_CODEC_OPUS) };
+                        codec && t.config.0.len() <= MAX_MSE_CONFIG && t.a <= 1 << 20 && t.b <= 1 << 20
+                    })
                     && tracks.iter().enumerate().all(|(i, t)| tracks[..i].iter().all(|o| o.id != t.id))
             }
             MseOp::Data { data, .. } => data.0.len() <= MAX_MSE_DATA,
             MseOp::Frames { frames, .. } => {
                 frames.len() <= MAX_MSE_FRAMES
-                    && frames.iter().all(|f| time(f.pts) && time(f.dts) && (0..=MAX_MEDIA_TICKS).contains(&f.duration) && f.size <= MAX_MSE_FRAME)
+                    && frames.iter().all(|f| {
+                        time(f.pts)
+                            && time(f.dts)
+                            && (0..=MAX_MEDIA_TICKS).contains(&f.duration)
+                            && (0..=MAX_MEDIA_TICKS).contains(&f.discard)
+                            && f.size <= MAX_MSE_FRAME
+                    })
             }
             MseOp::Remove { start, end, .. } => time(*start) && time(*end) && start <= end,
             MseOp::End { .. } => true,

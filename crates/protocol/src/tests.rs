@@ -616,3 +616,11 @@ fn coordination_messages_are_bounded() {
     assert!(snap(vec![info(limits::MAX_CLIENT_ID + 1)]).validate().is_err());
     assert!(snap(vec![info(1); limits::MAX_LOCK_SNAPSHOT + 1]).validate().is_err());
 }
+
+/// Muestras de Media Source: el relleno del final (`DiscardPadding`) nunca negativo ni enorme.
+#[test]
+fn mse_frames_are_validated() {
+    let op = |duration: i64, discard: i64| MseOp::Frames { track: 1, frames: vec![MseFrame { pts: 0, dts: 0, duration, size: 1, key: true, discard }] };
+    assert!(op(200_000, 0).is_valid() && op(200_000, 65_000).is_valid() && op(0, MAX_MEDIA_TICKS).is_valid());
+    assert!(!op(200_000, -1).is_valid() && !op(200_000, MAX_MEDIA_TICKS + 1).is_valid() && !op(-1, 0).is_valid());
+}

@@ -19,6 +19,8 @@ pub struct DocContext {
     pub url: Url,
     pub origin: Origin,
     pub top_site: Site,
+    /// Origen del documento de nivel superior de la pestana.
+    pub top_origin: Origin,
     pub address_space: rsm_net::AddressSpace,
 }
 
@@ -115,6 +117,7 @@ pub fn build_request(
     let mut req = Request::subresource(url, &doc.url, destination(dest), doc.top_site.clone());
     req.method = method;
     req.initiator = Some(doc.origin.clone());
+    req.top_level_origin = Some(doc.top_origin.clone());
     req.initiator_address_space = doc.address_space;
     req.mode = match mode {
         p::RequestMode::SameOrigin => Mode::SameOrigin,
@@ -533,7 +536,7 @@ mod tests {
 
     fn doc() -> DocContext {
         let url = Url::parse("https://a.example/pagina").unwrap();
-        DocContext { origin: url.origin(), top_site: Site::from_url(&url), url, address_space: rsm_net::AddressSpace::Public }
+        DocContext { origin: url.origin(), top_site: Site::from_url(&url), top_origin: url.origin(), url, address_space: rsm_net::AddressSpace::Public }
     }
 
     #[test]
@@ -561,6 +564,25 @@ mod tests {
         .unwrap();
         assert_eq!(r.initiator.as_ref().unwrap().serialize(), "https://a.example");
         assert_eq!(r.top_level_site.as_ref().unwrap(), &doc().top_site);
+        assert_eq!(r.top_level_origin.as_ref().unwrap(), &doc().top_origin);
+        // Un marco: el origen de nivel superior es el de la pestana, no el suyo.
+        let top = Url::parse("https://top.example/").unwrap().origin();
+        let framed = DocContext { top_origin: top.clone(), ..doc() };
+        let in_frame = build_request(
+            &framed,
+            "https://a.example/img",
+            "GET",
+            &[],
+            None,
+            p::Destination::Image,
+            p::RequestMode::NoCors,
+            p::Credentials::Include,
+            p::CacheMode::Default,
+            p::RedirectMode::Follow,
+            p::ReferrerPolicy::Default,
+        )
+        .unwrap();
+        assert_eq!(in_frame.top_level_origin, Some(top));
         assert!(r.headers.get("cookie").is_none() && r.headers.get("origin").is_none() && r.headers.get("sec-fetch-site").is_none());
         assert_eq!(r.headers.get("x-propia"), Some("1"));
         // `Authorization` la pone la pagina (con preflight hacia otro origen); sin CORS, no.

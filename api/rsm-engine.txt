@@ -377,6 +377,7 @@ host: ResponseHead.status_text: String
 host: ResponseHead.url: String
 host: ScriptOptions.services: std::rc::Rc<std::cell::RefCell<dyn ScriptServices>>, pub referrer: String, pub languages: Vec<String>, pub cookies_allowed: bool, pub heap_bytes: usize, pub task_time: std::time::Duration, pub budget_clock: Option<rsm_js::BudgetClock>, pub time_origin_ms: f64, pub time_zone: Vec<TimeChange>, pub budget: PageBudget, pub canvas_noise: bool, pub pdf_viewer: bool,
 host: ScriptServices: fn cookies(&mut self) -> String
+host: ScriptServices: fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats>
 host: ScriptServices: fn digest(&mut self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>
 host: ScriptServices: fn history_length(&mut self) -> u32
 host: ScriptServices: fn random_bytes(&mut self, out: &mut [u8])
@@ -449,8 +450,8 @@ host: trait ThreadCrypto: Send + Sync
 host: trait ThreadWebGl: Send + Sync
 host: type RequestId = u32
 host: type Waker = Arc<dyn Fn() + Send + Sync>
-host: use rsm_webapi::MseRequest
 host: use rsm_webapi::{FrameSel, NamedBase, PageBudget, WindowRef, WsNotice, validate_message}
+host: use rsm_webapi::{MseCodec, MseRequest}
 impl Composer
 impl Composition
 impl FieldInfo

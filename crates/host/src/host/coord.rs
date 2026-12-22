@@ -88,6 +88,7 @@ mod tests {
         let c = DocContext {
             origin: url.origin(),
             top_site: Site::from_url(&Url::parse("https://blog.example/").unwrap()),
+            top_origin: Url::parse("https://blog.example/").unwrap().origin(),
             url,
             address_space: rsm_net::AddressSpace::Public,
         };
@@ -95,7 +96,7 @@ mod tests {
         assert!(k.incognito);
         assert_eq!(k.partition, super::super::storage_access::storage_partition(&c, &net));
         assert_eq!(k.partition, "https://blog.example");
-        let own = DocContext { top_site: Site::from_origin(&c.origin), ..c };
+        let own = DocContext { top_site: Site::from_origin(&c.origin), top_origin: c.origin.clone(), ..c };
         assert_ne!(key(&own, &net), k);
     }
 }

@@ -131,6 +131,16 @@ fn gives_up(fallback: bool, idle: Duration) -> bool {
     fallback && idle > STALL_TIMEOUT
 }
 
+/// Si hay decodificador en el proceso de medios al que pasar: no para HEVC ni para VP9 de mas de
+/// lo que se decodifica por software.
+fn has_software(codec: u8, width: u32, height: u32) -> bool {
+    match codec {
+        rsm_protocol::gpu::VIDEO_CODEC_HEVC => false,
+        rsm_protocol::gpu::VIDEO_CODEC_VP9 => rsm_media::vp9::software_ok(width, height),
+        _ => true,
+    }
+}
+
 fn lost_error() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "proceso de GPU perdido")
 }
@@ -179,7 +189,7 @@ impl Remote {
             g = shared.cv.wait(g).unwrap_or_else(|e| e.into_inner());
         }
         drop(g);
-        let fallback = codec != rsm_protocol::gpu::VIDEO_CODEC_HEVC;
+        let fallback = has_software(codec, width, height);
         Ok(Remote { player, chan, shared, generation: 0, in_flight: 0, draining: false, progress: Instant::now(), closed: false, fallback, width, height })
     }
 
@@ -306,6 +316,12 @@ mod tests {
         assert!(!gives_up(true, Duration::from_secs(1)));
         assert!(gives_up(true, STALL_TIMEOUT + Duration::from_millis(1)));
         assert!(!gives_up(false, Duration::from_secs(600)));
+        use rsm_protocol::gpu::{VIDEO_CODEC_H264, VIDEO_CODEC_HEVC, VIDEO_CODEC_VP9};
+        assert!(has_software(VIDEO_CODEC_H264, 3840, 2160));
+        assert!(!has_software(VIDEO_CODEC_HEVC, 640, 360));
+        assert!(has_software(VIDEO_CODEC_VP9, 1920, 1080));
+        assert!(has_software(VIDEO_CODEC_VP9, 1080, 1920));
+        assert!(!has_software(VIDEO_CODEC_VP9, 2560, 1440));
     }
 
     /// `GpuReady` repetido no cuenta dos veces, y uno anterior a `GpuLost` ya no vale.

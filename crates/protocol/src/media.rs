@@ -9,7 +9,7 @@ use crate::wire::{Bytes, DecodeError, Reader, Wire, Writer};
 use crate::wire_enum;
 
 /// Version de este protocolo.
-pub const MEDIA_PROTOCOL_VERSION: u16 = 4;
+pub const MEDIA_PROTOCOL_VERSION: u16 = 5;
 /// Trozo maximo de datos del medio por mensaje.
 pub const MAX_MEDIA_CHUNK: usize = 256 << 10;
 /// Mensaje maximo en cualquiera de los dos sentidos (el mayor: un paquete de video para el

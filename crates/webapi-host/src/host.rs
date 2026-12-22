@@ -153,11 +153,21 @@ pub enum StorageError {
     Denied,
 }
 
+/// Codec de una pista de un `MediaSource`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MseCodec {
+    H264,
+    Aac,
+    Vp9,
+    Opus,
+}
+
 /// Pista de un `MediaSource`: `a` y `b` son ancho y alto (video) o frecuencia y canales.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MseTrackInfo {
     pub id: u32,
     pub video: bool,
+    pub codec: MseCodec,
     pub a: u32,
     pub b: u32,
     pub config: Vec<u8>,
@@ -171,6 +181,8 @@ pub struct MseSample {
     pub duration: i64,
     pub size: u32,
     pub key: bool,
+    /// Lo que sobra al final de la muestra decodificada (`DiscardPadding` de WebM).
+    pub discard: i64,
 }
 
 /// Lo que un `MediaSource` adjunto le pasa al reproductor de su elemento.
@@ -212,6 +224,9 @@ pub struct MediaState {
     pub error: Option<(u8, String)>,
     pub width: u32,
     pub height: u32,
+    /// Fotogramas de video decodificados y perdidos por llegar tarde (`getVideoPlaybackQuality`).
+    pub decoded_frames: u32,
+    pub dropped_frames: u32,
 }
 impl Default for MediaState {
     fn default() -> Self {
@@ -231,6 +246,8 @@ impl Default for MediaState {
             error: None,
             width: 0,
             height: 0,
+            decoded_frames: 0,
+            dropped_frames: 0,
         }
     }
 }
@@ -695,6 +712,12 @@ pub trait Host {
     fn can_play_type(&mut self, mime: &str) -> &'static str {
         let _ = mime;
         ""
+    }
+    /// `MediaSource.isTypeSupported` de un tipo WebM: Opus, y VP9 que decodifica el proceso de
+    /// GPU (`rsm_media::mime::Formats::mse_webm`).
+    fn mse_webm(&mut self, mime: &str) -> bool {
+        let _ = mime;
+        false
     }
 
     // ---- estilos ----

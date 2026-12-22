@@ -590,6 +590,7 @@ impl Processes {
                     url: Url::parse("about:srcdoc").expect("valida"),
                     origin: pctx.origin.clone(),
                     top_site: pctx.top_site.clone(),
+                    top_origin: pctx.top_origin.clone(),
                     address_space: pctx.address_space,
                 };
                 let Some((page, doc)) = self.commit_frame(id, ctx, head, csp, true) else { return self.notify_loaded(id) };
@@ -621,6 +622,7 @@ impl Processes {
                 r.initiator = Some(ictx.origin.clone());
                 r.initiator_address_space = ictx.address_space;
                 r.top_level_site = Some(pctx.top_site.clone());
+                r.top_level_origin = Some(pctx.top_origin.clone());
                 r.referrer = Some(ictx.url.clone());
                 r.referrer_policy = broker::referrer_policy(policy);
                 r.user_activated = user_gesture;
@@ -820,8 +822,11 @@ impl Processes {
                 if !shown || attachment {
                     return self.block_frame(id, url.as_str(), "no se puede mostrar en un marco");
                 }
-                let Some(top_site) = self.pages.get(&parent).and_then(|p| p.ctx.as_ref()).map(|c| c.top_site.clone()) else { return };
-                let ctx = DocContext { origin: url.origin(), top_site, address_space: head.address_space, url: url.clone() };
+                let Some((top_site, top_origin)) = self.pages.get(&parent).and_then(|p| p.ctx.as_ref()).map(|c| (c.top_site.clone(), c.top_origin.clone()))
+                else {
+                    return;
+                };
+                let ctx = DocContext { origin: url.origin(), top_site, top_origin, address_space: head.address_space, url: url.clone() };
                 let mut csp: Vec<String> = head.headers.get_all("content-security-policy").map(str::to_string).take(16).collect();
                 let mut doc_head = broker::to_document_head(&head);
                 // Los documentos `data:` van en el proceso de quien los escribio, con su politica.

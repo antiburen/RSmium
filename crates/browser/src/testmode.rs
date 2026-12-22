@@ -700,10 +700,12 @@ impl Runner {
                     out.push_str(&format!("caidas {:?}\n", app.s.procs.gpu.crash_log()));
                     out.push_str(&format!("espera_gpu_max {}\n", app.s.procs.gpu.take_max_wait().max(app.s.procs.gpu_incognito.take_max_wait()).as_millis()));
                     out.push_str(&format!(
-                        "bloqueo_max {}\nvideos_gpu {}\nvideo_gpu_paquetes_fotogramas_mostrados_perdidas {:?}\n",
+                        "bloqueo_max {}\nvideos_gpu {}\nvideo_gpu_paquetes_fotogramas_mostrados_perdidas {:?}\nvideo_gpu_fotogramas_por_pid {:?}\nvideo_gpu_error {}\n",
                         self.max_gap.as_millis(),
                         app.s.procs.media.gpu_players(),
-                        crate::host::media::gpu_stats()
+                        crate::host::media::gpu_stats(),
+                        crate::host::media::gpu_frames_by_pid(),
+                        crate::host::media::gpu_last_error()
                     ));
                     self.max_gap = Duration::ZERO;
                     out.push_str(&format!("superficies_fallidas {}\nsuperficie_enorme_pedida {:?}\n", self.surfaces_failed, self.huge_asked));

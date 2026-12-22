@@ -55,6 +55,7 @@ rsm-webapi-fonts = { path = "crates/webapi-fonts" }
 rsm-webapi = { path = "crates/webapi" }
 rsm-media = { path = "crates/media" }
 rsm-pdf = { path = "crates/pdf" }
+rsm-codecs = { path = "crates/codecs" }
 rsm-webgl = { path = "crates/webgl" }
 rsm-webgl-gpu = { path = "crates/webgl-gpu" }
 rsm-idb = { path = "crates/idb" }

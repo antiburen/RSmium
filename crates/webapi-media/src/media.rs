@@ -235,6 +235,13 @@ pub(crate) struct TimeRangesData(pub Vec<(f64, f64)>);
 /// Codigo y mensaje de `MediaError`.
 pub(crate) struct MediaErrorData(pub u8, pub String);
 
+/// `VideoPlaybackQuality`: una foto de los contadores del reproductor.
+pub(crate) struct QualityData {
+    created: f64,
+    total: u32,
+    dropped: u32,
+}
+
 /// `TextTrackList` de un elemento de medios y las pistas que se le anadieron por script.
 pub(crate) struct TextTracksData {
     pub media: NodeId,
@@ -447,6 +454,17 @@ pub fn track_element(c: Cls) -> Cls {
 pub fn video(c: Cls) -> Cls {
     c.getter("videoWidth", |cx, rt, call| num(f64::from(state(cx, rt, call)?.width)))
         .getter("videoHeight", |cx, rt, call| num(f64::from(state(cx, rt, call)?.height)))
+        // Como Chrome: un objeto nuevo en cada llamada, con lo contado hasta ahora por el
+        // reproductor del elemento (se reinicia con cada carga). Un fotograma con datos danados
+        // para el reproductor con MEDIA_ERR_DECODE en vez de mostrarse, asi que no hay corruptos.
+        .method("getVideoPlaybackQuality", 0, |cx, rt, call| {
+            let s = state(cx, rt, call)?;
+            let c = cx.c().get("VideoPlaybackQuality");
+            let q = QualityData { created: rsm_webapi_core::window_api::coarse_now(cx), total: s.decoded_frames, dropped: s.dropped_frames };
+            cx.new_obj(rt, c, ObjData::area_new(q))
+        })
+        .getter("webkitDecodedFrameCount", |cx, rt, call| num(f64::from(state(cx, rt, call)?.decoded_frames)))
+        .getter("webkitDroppedFrameCount", |cx, rt, call| num(f64::from(state(cx, rt, call)?.dropped_frames)))
 }
 
 #[doc(hidden)] // interno de rsm-webapi
@@ -560,6 +578,22 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             None => Err(cx.type_error(rt, "Illegal invocation")),
         }
     }
+    fn quality(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<(f64, u32, u32)> {
+        let d = cx.obj_data(rt, call.this);
+        match d.and_then(|d| cx.s.borrow().objs.get(d).and_then(ObjData::area::<QualityData>).map(|q| (q.created, q.total, q.dropped))) {
+            Some(r) => Ok(r),
+            None => Err(cx.type_error(rt, "Illegal invocation")),
+        }
+    }
+    Cls::new(cx, "VideoPlaybackQuality")
+        .getter("creationTime", |cx, rt, call| num(quality(cx, rt, call)?.0))
+        .getter("totalVideoFrames", |cx, rt, call| num(f64::from(quality(cx, rt, call)?.1)))
+        .getter("droppedVideoFrames", |cx, rt, call| num(f64::from(quality(cx, rt, call)?.2)))
+        .getter("corruptedVideoFrames", |cx, rt, call| {
+            quality(cx, rt, call)?;
+            num(0.0)
+        })
+        .obj(rt, reg);
     let id = Cls::new(cx, "MediaError")
         .getter("code", |cx, rt, call| num(f64::from(error(cx, rt, call)?.0)))
         .getter("message", |cx, rt, call| {
