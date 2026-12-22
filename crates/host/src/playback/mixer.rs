@@ -557,19 +557,25 @@ fn run(weak: &std::sync::Weak<Inner>) {
             return;
         }
         let now = Instant::now();
-        let mut active = false;
+        let (mut active, mut on_screen) = (false, false);
         for (&player, v) in g.iter_mut() {
             if let Some(enough) = v.tick(inner.null_audio, now) {
                 notices.push(Notice::Data { player, enough });
             }
             active |= v.playing;
+            on_screen |= v.playing && v.has_video && !v.hidden;
             let audible = v.playing && v.heard.is_some_and(|t| now.duration_since(t) < QUIET);
             if audible != v.audible {
                 v.audible = audible;
                 notices.push(Notice::Audible { player, audible });
             }
         }
-        if notices.is_empty() {
+        if notices.is_empty() && on_screen {
+            // Con un video a la vista el reloj avanza a su paso: la espera con plazo de la
+            // variable de condicion va a saltos de unos 15,6 ms y los fotogramas con el.
+            drop(g);
+            std::thread::sleep(STEP);
+        } else if notices.is_empty() {
             // Sin nada en marcha se duerme hasta que cambie algo.
             let wait = if active { STEP } else { Duration::from_millis(250) };
             drop(inner.cv.wait_timeout(g, wait));

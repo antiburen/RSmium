@@ -14,6 +14,9 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
+/// Encoladas hasta las que se juntan los mensajes pendientes de un puerto.
+const MAX_FOLLOW_SCAN: usize = 4096;
+
 pub(crate) type TaskFn = Box<dyn FnOnce(&Cx, &mut Runtime) -> Res<()>>;
 
 struct Timer {
@@ -40,7 +43,9 @@ enum When {
 //   encolo mientras tanto y delante de lo que se encole despues;
 // - un mensaje al puerto cuyo mensaje se esta entregando, al acabar esa tarea (Chrome entrega los
 //   de un puerto de uno en uno): en una cadena de mensajes, el `setTimeout(f, 0)` que se pida al
-//   atender uno corre antes que el siguiente.
+//   atender uno corre antes que el siguiente;
+// - los demas mensajes que ya esperaban para ese puerto, igual: al entregar el primero pasan al
+//   final de esa tarea y salen seguidos (como Chrome, que vacia el puerto de una vez).
 // El turno es `(tanda, al acabar, orden)`: la tanda avanza al acabar cada tarea ([`task_ended`]).
 type Turn = (u64, bool, u64);
 
@@ -77,7 +82,10 @@ pub struct LoopState {
     pub selection_backward: bool,
     /// `<img>` separados del documento que estan cargando: no se liberan hasta que acaben.
     pub held_images: HashMap<NodeId, Rooted>,
-    pub tasks: VecDeque<(Turn, TaskFn)>,
+    /// Las encoladas, con el puerto si entregan un mensaje a uno.
+    pub tasks: VecDeque<(Turn, Option<u64>, TaskFn)>,
+    /// Cuantas de `tasks` son de cada puerto.
+    port_tasks: HashMap<u64, u32>,
     /// Mensajes al puerto cuyo mensaje se entregaba al mandarlos (su turno llega al acabar esa
     /// tarea).
     after_task: VecDeque<(Turn, TaskFn)>,
@@ -164,6 +172,36 @@ impl LoopState {
         }
     }
 
+    /// Saca la primera de `tasks`.
+    fn pop_task(&mut self) -> Option<TaskFn> {
+        let (_, port, f) = self.tasks.pop_front()?;
+        if let Some(port) = port
+            && let Some(n) = self.port_tasks.get_mut(&port)
+        {
+            *n -= 1;
+            if *n == 0 {
+                self.port_tasks.remove(&port);
+            }
+        }
+        Some(f)
+    }
+
+    /// Lo que aun esperaba para `port` pasa al final de la tarea en curso.
+    fn follow(&mut self, port: u64) {
+        // Una pasada por la cola y solo si queda algo suyo. Con muchisimas encoladas no se hace:
+        // con miles de puertos serian miles de pasadas.
+        if self.tasks.len() > MAX_FOLLOW_SCAN || self.port_tasks.remove(&port).is_none() {
+            return;
+        }
+        for (t, p, f) in std::mem::take(&mut self.tasks) {
+            if p == Some(port) {
+                self.after_task.push_back((turn(true), f));
+            } else {
+                self.tasks.push_back((t, p, f));
+            }
+        }
+    }
+
     fn first_turn(&self) -> Option<Turn> {
         let queued = self.tasks.front().map(|t| t.0).into_iter().chain(self.after_task.front().map(|t| t.0));
         queued.chain(self.ready.first().map(|t| t.0)).min()
@@ -175,7 +213,16 @@ impl LoopState {
 pub fn queue_task(cx: &Cx, f: TaskFn) {
     let mut p = cx.page.borrow_mut();
     if p.ev.room() {
-        p.ev.tasks.push_back((turn(false), f));
+        p.ev.tasks.push_back((turn(false), None, f));
+    }
+}
+
+/// Encola la entrega de un mensaje al puerto `port`.
+fn queue_delivery(cx: &Cx, port: u64, f: TaskFn) {
+    let ev = &mut cx.page.borrow_mut().ev;
+    if ev.room() {
+        ev.tasks.push_back((turn(false), Some(port), f));
+        *ev.port_tasks.entry(port).or_default() += 1;
     }
 }
 
@@ -185,6 +232,7 @@ fn delivery(port: Rooted, data: Rooted, ports: Vec<Rooted>) -> TaskFn {
         let p = port.get(rt);
         if let Some(d) = port_of(cx, rt, p) {
             DELIVERING.with(|c| c.set((BATCH.with(Cell::get), d)));
+            cx.page.borrow_mut().ev.follow(d);
         }
         let data = data.get(rt);
         let ports: Vec<Value> = ports.iter().map(|r| r.get(rt)).collect();
@@ -319,7 +367,7 @@ pub fn take_task(cx: &Cx, now: f64) -> Option<TaskFn> {
     let next = next_turn(cx, now)?;
     let mut p = cx.page.borrow_mut();
     if p.ev.tasks.front().is_some_and(|t| t.0 == next) {
-        return p.ev.tasks.pop_front().map(|t| t.1);
+        return p.ev.pop_task();
     }
     if p.ev.after_task.front().is_some_and(|t| t.0 == next) {
         return p.ev.after_task.pop_front().map(|t| t.1);
@@ -583,7 +631,7 @@ fn port_post(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
                 p.ev.after_task.push_back((turn(true), f));
             }
         } else {
-            queue_task(cx, f);
+            queue_delivery(cx, pd, f);
         }
     }
     UNDEF
@@ -598,7 +646,7 @@ pub(crate) fn port_start(cx: &Cx, rt: &mut Runtime, port: Value) -> Res<()> {
         _ => return Ok(()),
     };
     for msg in pending {
-        queue_task(cx, delivery(rt.root(port), msg.0, msg.1));
+        queue_delivery(cx, d, delivery(rt.root(port), msg.0, msg.1));
     }
     Ok(())
 }

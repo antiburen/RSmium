@@ -60,7 +60,7 @@ crate rsm-pdf        3  rsm-sys rsm-codec rsm-image rsm-text rsm-gfx
 crate rsm-canvas     4  rsm-gfx rsm-image rsm-text rsm-webapi-host
 crate rsm-anim       4  rsm-css rsm-dom rsm-webapi-host dev:rsm-html
 crate rsm-editing    4  rsm-css rsm-dom rsm-encoding rsm-url rsm-text rsm-layout rsm-strings dev:rsm-html
-crate rsm-webapi-core 4 rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-crypto rsm-shmem rsm-webapi-host rsm-strings
+crate rsm-webapi-core 4 rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-crypto rsm-shmem rsm-webapi-host rsm-strings rsm-sys
 
 # Capa 5: areas de la API web que el nucleo llama por enganches.
 crate rsm-webapi-webgl 5 rsm-dom rsm-js rsm-webgl rsm-webapi-host rsm-webapi-core
@@ -76,7 +76,7 @@ crate rsm-webapi-fonts 5 rsm-js rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-audio 5 rsm-js rsm-webaudio rsm-media rsm-codecs rsm-webapi-host rsm-webapi-core
 
 # Capa 6: fachada de la API web.
-crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host rsm-webapi-core rsm-webapi-webgl rsm-webapi-canvas rsm-webapi-idb rsm-webapi-cache rsm-webapi-media rsm-webapi-crypto rsm-webapi-wasm rsm-webapi-perf rsm-webapi-coord rsm-webapi-fonts rsm-webapi-audio dev:rsm-idb dev:rsm-cache dev:rsm-cache-wire dev:rsm-webgl dev:rsm-webgl-gpu dev:rsm-sys dev:rsm-strings
+crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host rsm-webapi-core rsm-webapi-webgl rsm-webapi-canvas rsm-webapi-idb rsm-webapi-cache rsm-webapi-media rsm-webapi-crypto rsm-webapi-wasm rsm-webapi-perf rsm-webapi-coord rsm-webapi-fonts rsm-webapi-audio rsm-sys dev:rsm-idb dev:rsm-cache dev:rsm-cache-wire dev:rsm-webgl dev:rsm-webgl-gpu dev:rsm-strings
 
 # Capa 7: motor de paginas (nunca net ni el protocolo: no conoce procesos ni red; ver `prohibido`). No depende
 # de sys directamente, pero lo alcanza por rsm-webapi-core -> rsm-crypto -> rsm-sys: pendiente de partir

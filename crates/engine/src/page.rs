@@ -578,12 +578,21 @@ impl Page {
         host.invalidate(None);
     }
 
+    /// Cuando vence el temporizador mas cercano de los scripts.
+    pub fn timer_due(&self) -> Option<Instant> {
+        let s = self.doc.as_ref()?.dom.script()?;
+        s.window.next_wakeup().map(|ms| s.instant(ms))
+    }
+
     pub fn set_visible(&mut self, host: &mut dyn Host, visible: bool) {
         self.env.visible = visible;
         if let Some(d) = &mut self.doc {
             let now = d.now();
             d.view.set_visible(visible, now);
-            d.js(move |w| w.set_hidden(!visible));
+            d.js(move |w| {
+                w.set_on_screen(visible);
+                w.set_hidden(!visible);
+            });
         }
         if let Some(d) = &mut self.doc {
             let now = d.now();

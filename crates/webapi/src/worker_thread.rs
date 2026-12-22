@@ -26,6 +26,7 @@ pub(crate) fn thread_main(init: Init) {
         up: init.up,
         down: init.down,
         shared: init.shared,
+        on_screen: init.on_screen,
         pending: init.pending,
         services: init.services,
         next_req: Cell::new(0),
@@ -220,7 +221,8 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>, net_module: bool) {
         if !held.is_empty() && child.started.get() {
             continue;
         }
-        match child.down.recv_timeout(wait) {
+        let precise = wait < rsm_sys::wait::SOON && child.on_screen.load(Ordering::Relaxed);
+        match child.down.recv_timeout(wait, precise) {
             Ok(m) => child.deferred.borrow_mut().push_back(m),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,

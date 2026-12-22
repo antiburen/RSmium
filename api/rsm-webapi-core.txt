@@ -354,7 +354,7 @@ eventloop: LoopState.next_idle: u32
 eventloop: LoopState.observing: bool
 eventloop: LoopState.selection_backward: bool
 eventloop: LoopState.selection_range: Option<u64>
-eventloop: LoopState.tasks: VecDeque<(Turn, TaskFn)>
+eventloop: LoopState.tasks: VecDeque<(Turn, Option<u64>, TaskFn)>
 eventloop: PortData.closed: bool
 eventloop: PortData.id: u64
 eventloop: PortData.queue: Vec<(Rooted, Vec<Rooted>)>
@@ -947,9 +947,10 @@ window_api: fn set_physical_memory_mb(mb: u64)
 window_api: fn user_agent() -> &'static str
 window_api: struct MqlData
 worker: Child.deferred: RefCell<VecDeque<Down>>, pub module: bool, pub name: String, pub closing: Cell<bool>, pub started: Cell<bool>, pub canvas_budget: Arc<AtomicUsize>, pub csp: RefCell<Vec<crate::csp::Policy>>,
-worker: Child.down: Receiver<Down>
+worker: Child.down: wait::Receiver<Down>
 worker: Child.id: u32
 worker: Child.next_req: Cell<u64>
+worker: Child.on_screen: Arc<AtomicBool>
 worker: Child.pending: Arc<AtomicUsize>
 worker: Child.services: Arc<dyn ThreadServices>
 worker: Child.shared: Arc<Shared>
@@ -982,7 +983,7 @@ worker: Init.languages: Vec<String>
 worker: Init.module: bool
 worker: Init.name: String
 worker: Init.origin: Option<String>
-worker: Init.source: Option<Vec<u8>>, pub heap: usize, pub up: Sender<(u32, Up)>, pub down: Receiver<Down>, pub shared: Arc<Shared>, pub budget: Arc<Budget>, pub pending: Arc<AtomicUsize>, pub services: Arc<dyn ThreadServices>, pub canvas_budget: Arc<AtomicUsize>, pub canvas_noise: bool, pub budget_clock: Option<rsm_js::BudgetClock>,
+worker: Init.source: Option<Vec<u8>>, pub heap: usize, pub up: Sender<(u32, Up)>, pub down: wait::Receiver<Down>, pub shared: Arc<Shared>, pub budget: Arc<Budget>, pub on_screen: Arc<AtomicBool>, pub pending: Arc<AtomicUsize>, pub services: Arc<dyn ThreadServices>, pub canvas_budget: Arc<AtomicUsize>, pub canvas_noise: bool, pub budget_clock: Option<rsm_js::BudgetClock>,
 worker: Init.time_origin: f64
 worker: Init.time_zone: Vec<(i64, i32)>
 worker: Init.url: String

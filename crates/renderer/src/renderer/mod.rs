@@ -24,6 +24,7 @@ use rsm_protocol::{
 };
 use rsm_sys::ipc::{Channel, IpcError, Limits};
 use rsm_sys::sandbox;
+use rsm_sys::wait;
 use rsm_text::FontDb;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -81,7 +82,7 @@ pub fn child_main(factory: EngineFactory) -> ! {
 /// pasar por el hilo principal (que puede estar esperandolas); el resto va al compositor o al hilo
 /// principal. Al cortarse el canal, las esperas de WebGL acaban y el proceso se cierra. Si llega
 /// algo que no se puede leer, devuelve el codigo con el que salir ya.
-fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sender<Msg>, tx: &mpsc::Sender<Wake>) -> Option<u32> {
+fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sender<Msg>, tx: &wait::Sender<Wake>) -> Option<u32> {
     loop {
         let b = match chan.recv() {
             Ok(b) => b,
@@ -142,7 +143,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
         let _ = rsm_sys::process::lower_current_thread();
     }));
     let replies = Arc::new(fonts::FontReplies::default());
-    let (tx, rx) = mpsc::channel::<Wake>();
+    let (tx, rx) = wait::channel::<Wake>();
     // Aviso de los hilos del motor: como mucho uno en cola.
     let woken = Arc::new(AtomicBool::new(false));
     let waker: Arc<dyn Fn() + Send + Sync> = {
@@ -168,7 +169,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     if reader.is_err() {
         return 5;
     }
-    let (index, files, scheme) = match rx.recv_timeout(INIT_TIMEOUT) {
+    let (index, files, scheme) = match rx.recv_timeout(INIT_TIMEOUT, false) {
         Ok(Wake::Message(ToRenderer::Init { version, font_index, font_files, scheme, .. })) if version == PROTOCOL_VERSION => (font_index, font_files, scheme),
         _ => return 6,
     };
@@ -181,7 +182,8 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     loop {
         if backlog.is_empty() {
             let timeout = p.next_deadline().map_or(Duration::from_secs(5), |d| d.saturating_duration_since(Instant::now()));
-            match rx.recv_timeout(timeout) {
+            // Con un temporizador a punto de vencer, la espera se afina.
+            match rx.recv_timeout(timeout, p.timer_soon()) {
                 Ok(m) => backlog.push_back(m),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -901,6 +903,12 @@ impl Process {
         self.pages.values().filter(|p| !p.frozen).filter_map(each).min()
     }
 
+    /// Si a algun temporizador de una pagina a la vista le queda poco.
+    fn timer_soon(&self) -> bool {
+        let limit = Instant::now() + wait::SOON;
+        self.pages.values().any(|p| p.visible && !p.frozen && p.engine.timer_due().is_some_and(|t| t < limit))
+    }
+
     fn tick_and_paint(&mut self) {
         let now = Instant::now();
         for (id, p) in self.pages.iter_mut().filter(|(_, p)| !p.frozen) {
@@ -1008,7 +1016,7 @@ mod tests {
         let mine = Arc::new(mine);
         webgl::install(mine.clone());
         let (comp, _comp_rx) = mpsc::channel();
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = wait::channel();
         let reader = std::thread::spawn({
             let mine = mine.clone();
             move || read_browser(&mine, &fonts::FontReplies::default(), &comp, &tx)
@@ -1023,7 +1031,7 @@ mod tests {
         // El tope solo corta un cuelgue: con el aviso, acaba en el acto.
         assert_eq!(waited.recv_timeout(Duration::from_secs(60)), Ok(None), "la espera de WebGL acaba sin respuesta");
         reader.join().unwrap();
-        assert!(matches!(rx.recv_timeout(Duration::from_secs(60)), Ok(Wake::Message(ToRenderer::Shutdown {}))));
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(60), false), Ok(Wake::Message(ToRenderer::Shutdown {}))));
     }
     /// Un mensaje que no se puede leer no es un cierre normal: el lector devuelve el codigo de
     /// salida, que dice de que clase era, y no pide cerrar (seria salir con 0).
@@ -1032,7 +1040,7 @@ mod tests {
         let read = |sent: Option<Vec<u8>>| {
             let (mine, browser) = Channel::pair().unwrap();
             let (comp, _comp_rx) = mpsc::channel();
-            let (tx, rx) = mpsc::channel();
+            let (tx, rx) = wait::channel();
             match sent {
                 Some(data) => browser.send(&data).unwrap(),
                 None => drop(browser),

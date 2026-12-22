@@ -623,6 +623,10 @@ impl Window {
             let _ = crate::eventloop::run_idle(cx, rt, deadline);
         });
     }
+    /// Si el documento esta a la vista: solo entonces sus workers afinan sus esperas.
+    pub fn set_on_screen(&self, on_screen: bool) {
+        self.cx.wk.on_screen.store(on_screen, std::sync::atomic::Ordering::Relaxed);
+    }
     /// Cambio de visibilidad: `visibilitychange` y estrangulado de temporizadores.
     pub fn set_hidden(&mut self, hidden: bool) {
         if self.cx.page.borrow().hidden == hidden {

@@ -29,6 +29,7 @@ use crate::exc::dom_err;
 use crate::host::{ConsoleLevel, Destination, FetchRequest, Host, RequestId, ResponseHead, ThreadServices};
 use crate::obj::ObjData;
 use rsm_js::{CallInfo, HostResult, InterruptHandle, Rooted, Runtime, Value, ValueType};
+use rsm_sys::wait;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -901,7 +902,7 @@ pub struct Budget {
 
 /// Lo que la ventana sabe de un worker.
 struct Handle {
-    down: Sender<Down>,
+    down: wait::Sender<Down>,
     shared: Arc<Shared>,
     /// El objeto `Worker`, enraizado solo mientras escucha eventos (si nadie escucha y el
     /// script ya no lo alcanza, el GC lo recoge y el worker se termina).
@@ -946,8 +947,10 @@ impl Drop for Parent {
 pub struct Child {
     pub id: u32,
     pub up: Sender<(u32, Up)>,
-    pub down: Receiver<Down>,
+    pub down: wait::Receiver<Down>,
     pub shared: Arc<Shared>,
+    /// El del documento que lo creo (ver [`Workers::on_screen`]).
+    pub on_screen: Arc<AtomicBool>,
     pub pending: Arc<AtomicUsize>,
     pub services: Arc<dyn ThreadServices>,
     pub next_req: Cell<u64>,
@@ -998,6 +1001,8 @@ pub struct Workers {
     next_port: Cell<u64>,
     /// Presupuesto que comparte con los demas documentos de su pagina.
     pub budget: RefCell<PageBudget>,
+    /// El documento esta a la vista: solo entonces sus workers afinan las esperas.
+    pub on_screen: Arc<AtomicBool>,
     /// Puertos que ahora estan en otra ventana: lo que se les mande sale por el integrador.
     outside: RefCell<HashSet<u64>>,
 }
@@ -1058,9 +1063,10 @@ pub struct Init {
     pub source: Option<Vec<u8>>,
     pub heap: usize,
     pub up: Sender<(u32, Up)>,
-    pub down: Receiver<Down>,
+    pub down: wait::Receiver<Down>,
     pub shared: Arc<Shared>,
     pub budget: Arc<Budget>,
+    pub on_screen: Arc<AtomicBool>,
     pub pending: Arc<AtomicUsize>,
     pub services: Arc<dyn ThreadServices>,
     pub canvas_budget: Arc<AtomicUsize>,
@@ -1146,7 +1152,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     }
     p.next = p.next.wrapping_add(1).max(1);
     let id = p.next;
-    let (dtx, drx) = mpsc::channel();
+    let (dtx, drx) = wait::channel();
     let shared = Arc::new(Shared {
         closing: AtomicBool::new(false),
         interrupt: Mutex::new(None),
@@ -1175,6 +1181,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         down: drx,
         shared: shared.clone(),
         budget: p.budget.clone(),
+        on_screen: cx.wk.child.borrow().as_ref().map_or_else(|| cx.wk.on_screen.clone(), |c| c.on_screen.clone()),
         pending: p.pending.clone(),
         services: p.services.clone(),
         canvas_budget: cx.cv.budget(),
@@ -1827,7 +1834,7 @@ pub fn fetch_sync(
             child.send(Up::Abort(id));
             return Err(None);
         }
-        let m = match child.down.recv_timeout(Duration::from_millis(200)) {
+        let m = match child.down.recv_timeout(Duration::from_millis(200), false) {
             Ok(m) => m,
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => return Err(None),
@@ -1891,7 +1898,7 @@ pub(crate) fn fetch_blocking(cx: &Cx, request: crate::host::FetchRequest, limit:
             child.send(Up::Abort(id));
             return Some(out);
         }
-        let m = match child.down.recv_timeout((end - now).min(Duration::from_millis(200))) {
+        let m = match child.down.recv_timeout((end - now).min(Duration::from_millis(200)), false) {
             Ok(m) => m,
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => return Some(out),

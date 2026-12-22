@@ -233,6 +233,25 @@ fn las_tareas_se_sirven_por_el_orden_en_que_quedan_listas() {
     assert_eq!(orden(cadena, 0.0), "m1 t m2 m3 m4 m5");
     let repetido = "let k = 0, m = 0; const id = setInterval(() => { log.push('i' + ++k); if (k === 3) clearInterval(id); }, 0); const f = () => { log.push('m' + ++m); if (m < 5) post(f); }; post(f);";
     assert_eq!(orden(repetido, 0.0), "i1 m1 i2 m2 i3 m3 m4 m5");
+    // Los que ya esperaban para un puerto salen seguidos, al acabar la tarea del primero.
+    let dos = "const o = new MessageChannel(); o.port1.onmessage = e => log.push(e.data); for (const k of [1, 2, 3]) { post('x' + k); o.port2.postMessage('y' + k); }";
+    assert_eq!(orden(dos, 0.0), "y1 x1 x2 x3 y2 y3");
+    assert_eq!(orden("post(() => { log.push('o1'); setTimeout(() => log.push('t0'), 0); post('o3'); }); post('o2');", 0.0), "o1 o2 t0 o3");
+}
+
+#[test]
+fn un_intervalo_vencido_pasa_delante_del_segundo_mensaje_pendiente_de_un_puerto() {
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        "window.log = []; let k = 0; const c = new MessageChannel(); c.port1.onmessage = e => log.push(e.data); const id = setInterval(() => { log.push('i' + ++k); if (k === 1) { c.port2.postMessage('m1'); c.port2.postMessage('m2'); } else clearInterval(id); }, 5);",
+    );
+    sh.now.set(5.0);
+    w.run_tasks(1);
+    // La primera vuelta tardo tanto que la segunda ya vencio.
+    sh.now.set(20.0);
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "log.join(' ')"), "i1 m1 i2 m2");
 }
 
 #[test]
@@ -247,4 +266,17 @@ fn un_temporizador_que_vence_a_mitad_de_una_cadena_de_mensajes_entra_en_la_cola(
     sh.now.set(5.0);
     w.run_tasks(100);
     assert_eq!(js(&mut w, "log.join(' ')"), "m1 m2 m3 t m4 m5");
+}
+
+#[test]
+fn varios_mensajes_en_vuelo_en_un_puerto_tampoco_dejan_sin_turno_a_los_temporizadores() {
+    // Los pendientes de un puerto salen seguidos, pero los que se manden mientras tanto no se
+    // cuelan delante de lo que ya esperaba.
+    let (mut w, sh) = window();
+    js(&mut w, SIN_FIN);
+    js(&mut w, "for (let i = 0; i < 4; i++) sinFin.port1.postMessage(0); setTimeout(() => log.push('t10'), 10);");
+    w.run_tasks(10);
+    advance_some(&mut w, &sh, 10.0);
+    assert_eq!(js(&mut w, "log.join()"), "t10");
+    assert!(js(&mut w, "String(pasos)").parse::<u32>().unwrap() >= 10, "y los mensajes siguen");
 }

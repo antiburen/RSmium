@@ -9,6 +9,7 @@
 mod common;
 mod wptserve;
 use common::*;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -18,6 +19,36 @@ const ORIGIN: &str = "http://web-platform.test";
 const MIN_TURNS: usize = 300;
 /// Tiempo real sin que acabe ninguna subprueba tras el que se da por colgada.
 const PATIENCE: Duration = Duration::from_secs(10);
+/// Lo que puede crecer la memoria del hilo que corre un archivo: el limite blando del renderer.
+/// Pasado, el script se corta y el archivo cuenta como fallido.
+const MEMORY_CAP: isize = 1536 << 20;
+/// Archivos que esperan, sin salir del script, a que el reloj avance: con el manual no acaban nunca.
+const SYSTEM_CLOCK: &[&str] = &["/dom/events/Event-timestamp-safe-resolution.html"];
+
+#[global_allocator]
+static ALLOCATOR: rsm_sys::alloc::ThreadCounting = rsm_sys::alloc::ThreadCounting;
+
+thread_local! {
+    static CAP: Cell<isize> = const { Cell::new(MEMORY_CAP) };
+    /// Lo que el hilo tenia vivo al empezar el archivo.
+    static BASE: Cell<isize> = const { Cell::new(0) };
+    /// Veces que se ha visto pasado el tope.
+    static CAPPED: Cell<u32> = const { Cell::new(0) };
+}
+
+/// El reloj del presupuesto de los scripts: la CPU del hilo; pasado el tope de memoria salta una
+/// hora en cada lectura, y el script en marcha se corta.
+fn budget_clock() -> Option<Duration> {
+    let cpu = rsm_sys::process::current_thread_cpu_time().ok()?;
+    if rsm_sys::alloc::thread_bytes() - BASE.get() > CAP.get() {
+        CAPPED.set(CAPPED.get() + 1);
+    }
+    Some(cpu + Duration::from_secs(3600) * CAPPED.get())
+}
+
+fn out_of_memory() -> (usize, usize, String) {
+    (0, 0, format!("memoria: el archivo paso de {} MB", CAP.get() >> 20))
+}
 
 const REPORT: &str = r#"
 setup({ output: false, explicit_timeout: true });
@@ -255,7 +286,15 @@ fn serve(t: &mut Test, server: &wptserve::Server, served: &mut Served) -> usize 
 }
 
 fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, String)]) -> (usize, usize, String) {
+    BASE.set(rsm_sys::alloc::thread_bytes());
+    CAPPED.set(0);
     let mut t = Test::scripted();
+    if SYSTEM_CLOCK.contains(&url_path) {
+        t.system_clock();
+    }
+    if let Some(s) = t.script.as_mut() {
+        s.budget_clock = Some(budget_clock);
+    }
     // Las pruebas `.https.` se cargan en un origen seguro, como en wptserve.
     let origin = if url_path.contains(".https.") { ORIGIN.replace("http:", "https:") } else { ORIGIN.to_string() };
     let server = wptserve::Server::new(root);
@@ -303,7 +342,7 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
     let (mut last, mut since) = (String::new(), Instant::now());
     let mut i = 0usize;
     let mut stop_at = None;
-    while !done(&mut t) {
+    while CAPPED.get() == 0 && !done(&mut t) {
         if stop_at.is_some_and(|s| i >= s) {
             break;
         }
@@ -322,6 +361,9 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
         }
         std::thread::sleep(Duration::from_millis(1));
         i += 1;
+    }
+    if CAPPED.get() > 0 {
+        return out_of_memory();
     }
     let q = "typeof __wpt === 'undefined' ? '' : __wpt.filter(t => t[1] === 0).length + '|' + __wpt.length + '|' + __wptStatus + '|' + __wpt.filter(t => t[1] !== 0).slice(0, 3).map(t => t[0].slice(0, 60) + ' => ' + String(t[2]).slice(0, 160)).join(' ;; ')";
     let r = t.page.eval(&mut t.host, q).and_then(|r| r.ok()).unwrap_or_default();
@@ -439,4 +481,12 @@ fn web_platform_tests() {
         all.complete,
         all.files
     );
+}
+
+#[test]
+fn un_archivo_que_no_para_de_asignar_memoria_se_corta_y_cuenta_como_fallido() {
+    CAP.set(16 << 20);
+    let page = "<script>const a = []; for (;;) a.push({});</script>";
+    let (_, _, status) = run_one(Path::new("sin-wpt"), "/memoria.html", Some(page), &[]);
+    assert!(status.starts_with("memoria"), "{status}");
 }
