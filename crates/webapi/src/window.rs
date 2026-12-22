@@ -572,7 +572,8 @@ impl Window {
     }
     /// Hay callbacks de `requestAnimationFrame` pendientes.
     pub fn wants_animation_frame(&self) -> bool {
-        !self.cx.page.borrow().ev.frames.is_empty()
+        let p = self.cx.page.borrow();
+        !p.ev.frames.is_empty() || p.fullscreen.has_events()
     }
     /// Paso "update the rendering": callbacks de `requestAnimationFrame` con la
     /// marca de tiempo del fotograma.
@@ -849,6 +850,29 @@ impl Window {
     /// contestarla.
     pub fn permission_reply(&mut self, id: u32, granted: Option<bool>) {
         self.run(move |cx, _| crate::compat::permission_reply(cx, id, granted));
+    }
+
+    /// El navegador respondio a una peticion de pantalla completa (`id`, el que paso por
+    /// [`crate::Host::fullscreen`]) o, con `id` cero, saco de ella al documento.
+    pub fn fullscreen_reply(&mut self, id: u32, on: bool) {
+        self.run(move |cx, rt| {
+            let _ = crate::fullscreen::reply(cx, rt, id, on);
+        });
+    }
+
+    /// El elemento del marco `node` entra o sale de pantalla completa porque su documento lo
+    /// pide, con el permiso del navegador.
+    pub fn frame_fullscreen(&mut self, node: NodeId, on: bool) {
+        self.run(move |cx, rt| {
+            let _ = crate::fullscreen::frame_element(cx, rt, node, on);
+        });
+    }
+
+    /// El usuario pulso el boton de pantalla completa de los controles del video `node`.
+    pub fn fullscreen_from_controls(&mut self, node: NodeId) {
+        self.run(move |cx, rt| {
+            let _ = crate::fullscreen::from_controls(cx, rt, node);
+        });
     }
 
     pub fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice) {

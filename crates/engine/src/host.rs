@@ -209,8 +209,10 @@ pub struct FrameRequest {
     pub no_scrollbars: bool,
     /// `marginwidth` y `marginheight`: margenes del `body` del documento del marco, en px CSS.
     pub margin: (Option<u32>, Option<u32>),
-    /// Atributo `allow` de un `<iframe>` (Permissions Policy), recortado a 4096 bytes.
+    /// Atributo `allow` de un `<iframe>` (Permissions Policy), recortado a 4096 bytes por
+    /// directivas enteras, y si lleva `allowfullscreen`: que permisos delega.
     pub allow: String,
+    pub allowfullscreen: bool,
 }
 
 /// Lo que el anfitrion decidio de la pagina cuando es un marco dentro de otra.
@@ -545,9 +547,14 @@ pub trait Host {
     fn media_close(&mut self, player: u32) {
         let _ = player;
     }
-    /// Un video pasa a ocupar toda la pantalla, o deja de hacerlo.
-    fn set_fullscreen(&mut self, on: bool) {
-        let _ = on;
+    /// El documento pide la pantalla completa (`on`) o la deja. Con `id` distinto de cero se
+    /// responde con [`crate::Page::fullscreen_reply`]; cero solo avisa de que la deja.
+    fn fullscreen(&mut self, id: u32, on: bool) {
+        let _ = (id, on);
+    }
+    /// El documento saco de la pantalla completa el elemento del marco `frame`.
+    fn frame_fullscreen_exit(&mut self, frame: u32) {
+        let _ = frame;
     }
     /// El foco paso a un campo que se puede autorrellenar (o salio de el, con `None`).
     fn autofill_focus(&mut self, field: Option<crate::autofill::FocusedField>) {
@@ -661,6 +668,11 @@ pub trait ScriptServices {
     fn request_storage_access(&mut self, id: u32) -> Option<bool> {
         let _ = id;
         Some(self.storage_access())
+    }
+    /// El documento puede pedir la pantalla completa: en un marco, si todos los que lo
+    /// contienen se la delegan.
+    fn fullscreen_allowed(&mut self) -> bool {
+        true
     }
     /// Lo que el usuario ya decidio sobre `what` para el origen del documento; `None`, nada.
     fn permission_state(&mut self, what: Permission) -> Option<bool> {

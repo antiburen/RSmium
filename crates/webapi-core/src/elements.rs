@@ -1221,7 +1221,7 @@ fn class_extras(cx: &Rc<Cx>, name: &str, c: Cls) -> Cls {
         ),
         "HTMLAreaElement" => hyperlink(c),
         "HTMLMediaElement" => (crate::areas::areas().media_element)(c),
-        "HTMLVideoElement" => (crate::areas::areas().media_video)(c),
+        "HTMLVideoElement" => crate::fullscreen::video_extras((crate::areas::areas().media_video)(c)),
         "HTMLTrackElement" => (crate::areas::areas().media_track_element)(c),
         "HTMLBaseElement" => c.accessor(
             "href",

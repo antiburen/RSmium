@@ -24,9 +24,18 @@ pub struct DocContext {
     pub address_space: rsm_net::AddressSpace,
     /// Aislamiento de origen cruzado: politica COEP de sus peticiones y `crossOriginIsolated`.
     pub isolation: crate::host::isolation::Isolation,
+    /// Lo que la politica de permisos le deja usar.
+    pub policy: rsm_net::permissions_policy::Policy,
 }
 
 impl DocContext {
+    /// Sus permisos, como van al renderer (`rsm_protocol::frame_features`).
+    pub fn features(&self) -> u32 {
+        use rsm_net::permissions_policy::Feature;
+        let bit = |f: Feature, bit: u32| if self.policy.enabled(f) { bit } else { 0 };
+        bit(Feature::Fullscreen, p::frame_features::FULLSCREEN) | bit(Feature::PictureInPicture, p::frame_features::PICTURE_IN_PICTURE)
+    }
+
     /// URL con la que el documento usa la red, las cookies y las politicas: la suya o, si no
     /// vino de la red (`about:srcdoc`), la del origen que heredo. `None` si su origen es opaco
     /// (marco aislado, `data:`): no tiene cookies ni almacenamiento, aunque su URL sea la de un
@@ -647,6 +656,7 @@ mod tests {
             url,
             address_space: rsm_net::AddressSpace::Public,
             isolation: Default::default(),
+            policy: Default::default(),
         }
     }
 

@@ -19,6 +19,7 @@ pub use rsm_profile::downloads;
 pub(crate) mod download_queue;
 pub mod identity;
 pub mod omnibox;
+pub mod page_fullscreen;
 pub(crate) mod permission_policy;
 pub(crate) mod question_guard;
 mod question_keys;

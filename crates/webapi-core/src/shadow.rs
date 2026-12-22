@@ -387,6 +387,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let h = cx.doc().shadow_host(r);
             cx.wrap_opt(rt, h)
         })
+        .getter("fullscreenElement", |cx, rt, c| {
+            let r = this_root(cx, rt, c)?;
+            crate::fullscreen::shadow_element(cx, rt, r)
+        })
         .getter("activeElement", |cx, rt, c| {
             let r = this_root(cx, rt, c)?;
             let focused = cx.page.borrow().focused;

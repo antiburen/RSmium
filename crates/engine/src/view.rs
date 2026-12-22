@@ -228,6 +228,20 @@ pub(crate) struct Ui {
     /// Dialogos modales y popovers abiertos (`:modal`, `:popover-open`; capa superior), segun
     /// los scripts.
     pub layer: HashMap<NodeId, StateFlags>,
+    /// Elementos a pantalla completa, en orden de entrada.
+    pub fullscreen: Vec<NodeId>,
+    /// Cuando entro en la capa superior cada elemento que esta en ella (dialogo modal, popover
+    /// o pantalla completa): el ultimo se pinta encima.
+    pub layer_order: HashMap<NodeId, u32>,
+    pub layer_next: u32,
+}
+
+impl Ui {
+    /// `n` entra en la capa superior (o vuelve a quedar encima).
+    fn enter_layer(&mut self, n: NodeId) {
+        self.layer_next = self.layer_next.saturating_add(1);
+        self.layer_order.insert(n, self.layer_next);
+    }
 }
 
 struct State<'a> {
@@ -254,6 +268,7 @@ impl ElementState for State<'_> {
         if let Some(&l) = ui.layer.get(&n) {
             on(true, l);
         }
+        on(ui.fullscreen.contains(&n), StateFlags::FULLSCREEN | StateFlags::MODAL);
         on(self.within.contains(&n), StateFlags::FOCUS_WITHIN);
         on(!self.doc.is_defined(n), StateFlags::UNDEFINED);
         if ui.focus == Some(n) {
@@ -261,6 +276,10 @@ impl ElementState for State<'_> {
             on(ui.focus_visible, StateFlags::FOCUS_VISIBLE);
         }
         f
+    }
+
+    fn top_layer_order(&self, n: NodeId) -> u32 {
+        self.ui.layer_order.get(&n).copied().unwrap_or(0)
     }
 }
 
@@ -868,10 +887,48 @@ impl View {
         }
         if flags == StateFlags::NONE {
             self.ui.layer.remove(&n);
+            if !self.ui.fullscreen.contains(&n) {
+                self.ui.layer_order.remove(&n);
+            }
         } else {
             self.ui.layer.insert(n, flags);
+            if old == StateFlags::NONE {
+                self.ui.enter_layer(n);
+            }
         }
         self.styles.state_changed(doc, n, StateFlags::MODAL | StateFlags::POPOVER_OPEN);
+        self.dirty = true;
+        self.canvas.stale = true;
+    }
+
+    /// El elemento que ocupa la pantalla, si el documento esta a pantalla completa.
+    pub fn fullscreen_element(&self) -> Option<NodeId> {
+        self.ui.fullscreen.last().copied()
+    }
+
+    /// Los elementos a pantalla completa pasan a ser `stack`, en orden de entrada.
+    pub fn set_fullscreen(&mut self, doc: &Document, stack: &[NodeId]) {
+        if self.ui.fullscreen == stack {
+            return;
+        }
+        let old = std::mem::replace(&mut self.ui.fullscreen, stack.to_vec());
+        // Uno que ya estaba y pasa arriba tambien queda encima de lo demas.
+        let raised = stack.len() >= old.len() && stack.last() != old.last();
+        for (i, &n) in stack.iter().enumerate() {
+            if !old.contains(&n) || (raised && i + 1 == stack.len()) {
+                self.ui.enter_layer(n);
+            }
+        }
+        for &n in &old {
+            if !stack.contains(&n) && !self.ui.layer.contains_key(&n) {
+                self.ui.layer_order.remove(&n);
+            }
+        }
+        for &n in old.iter().chain(stack) {
+            if doc.get(n).is_some() {
+                self.styles.state_changed(doc, n, StateFlags::FULLSCREEN | StateFlags::MODAL);
+            }
+        }
         self.dirty = true;
         self.canvas.stale = true;
     }

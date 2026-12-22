@@ -4,7 +4,7 @@
 use super::SiteKey;
 use rsm_url::{Origin, Url};
 
-pub use rsm_net::isolation::{FEATURE, Isolation};
+pub use rsm_net::isolation::Isolation;
 
 impl SiteKey {
     /// Clave de un documento de nivel superior: la de su sitio o, si abre un grupo aislado, otra.
