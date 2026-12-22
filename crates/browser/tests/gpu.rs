@@ -1089,11 +1089,13 @@ fn translucent_page_over_gpu_video_blends_with_the_current_frame() {
     assert!(bad.is_empty(), "la capa semitransparente no oscurece el fotograma de ahora: {bad:?} (capturas en {})", o.dir.display());
 }
 
-/// Para el video en un tramo de gris claro y conocido y, con un clic, lo pone a pantalla completa.
+/// Cuando el guion pone `window.parar`, para el video en un tramo de gris claro y conocido; con
+/// un clic lo pone a pantalla completa. No antes: un video parado por software no pasa a la GPU
+/// hasta que vuelve a reproducirse, y arrancar su proceso puede tardar mas que ese tramo.
 const FULL_SCRIPT: &str = "
 const v = document.querySelector('video');
 v.onclick = () => v.requestFullscreen().then(() => document.title = 'dentro');
-const iv = setInterval(() => { if (v.currentTime > 2.2 && v.currentTime < 3.5) { clearInterval(iv); v.pause(); document.title = 'listo'; } }, 20);
+const iv = setInterval(() => { if (window.parar && v.currentTime > 2.2 && v.currentTime < 3.5) { clearInterval(iv); v.pause(); document.title = 'listo'; } }, 20);
 ";
 
 /// El aviso de pantalla completa queda encima de un video que compone el proceso de GPU debajo
@@ -1109,15 +1111,20 @@ fn fullscreen_notice_stays_above_a_gpu_video() {
         return;
     }
     let port = video_server_with(clip(), FULL_SCRIPT);
-    // El raton arriba vuelve a ensenar el aviso: la captura no depende de lo que tardara lo de antes.
+    // Se para con el video ya mostrado por la GPU. El reloj de los avisos se para antes de
+    // entrar: el aviso sigue a la vista hasta la captura, tarde lo que tarde.
     let script = "esperar_gpu
 esperar_video_gpu 1
+esperar_video_compuesto
+esperar_fotogramas_gpu 3
+js window.parar = true
 esperar_titulo listo 180
+reloj 0
 clic 300 200
 esperar_titulo dentro 180
 esperar_videos_quietos
+esperar_video_gpu 1
 esperar_video_compuesto
-mover 450 1
 capturar a.png
 gpu gpu.txt
 pantalla pantalla.txt
