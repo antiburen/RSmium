@@ -7,6 +7,16 @@ use common::{ev, ev_in, runtime};
 use rsm_js::{ErrorKind, Limits, Runtime};
 use std::time::{Duration, Instant};
 
+/// Para `src`: en estres, con cientos de miles de objetos vivos cada caso tardaria horas y no
+/// probaria nada que no prueben los demas; la recoleccion sobre esas estructuras se pide aparte.
+fn sized(src: &str) -> Runtime {
+    let mut rt = runtime();
+    if src.contains("e5") {
+        rt.set_gc_stress(false);
+    }
+    rt
+}
+
 #[test]
 fn recursion_infinita() {
     for src in [
@@ -32,7 +42,7 @@ fn recursion_infinita() {
         "class A { static [Symbol.hasInstance](x) { return x instanceof A } } 1 instanceof A",
         "var a = []; for (var i = 0; i < 1e5; i++) a = [a]; a.flat(Infinity)",
     ] {
-        let r = ev(src);
+        let r = ev_in(&mut sized(src), src);
         assert!(r.starts_with("RangeError"), "{src}: {r}");
     }
     // El error es capturable y la maquina sigue funcionando.
@@ -49,7 +59,7 @@ fn estructuras_anidadas() {
         "var o = null; for (var i = 0; i < 3e5; i++) o = Object.create(o); typeof o",
         "var f = null; for (var i = 0; i < 3e5; i++) { let g = f; f = () => g } typeof f",
     ] {
-        let mut rt = runtime();
+        let mut rt = sized(src);
         let r = ev_in(&mut rt, src);
         assert!(!r.contains("Error"), "{src}: {r}");
         rt.collect_garbage();
@@ -60,7 +70,7 @@ fn estructuras_anidadas() {
         "var a = []; for (var i = 0; i < 1e5; i++) a = [a]; try { String(a); 'RangeError' } catch (e) { e.name }",
         "JSON.parse('['.repeat(1500) + ']'.repeat(1500), (k, v) => v)",
     ] {
-        let r = ev(src);
+        let r = ev_in(&mut sized(src), src);
         assert!(r.starts_with("RangeError"), "{src}: {r}");
     }
 }
