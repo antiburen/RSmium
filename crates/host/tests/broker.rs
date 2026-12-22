@@ -386,3 +386,121 @@ fn blocked_download_is_cancelled() {
     std::thread::sleep(Duration::from_millis(500));
     assert!(written.load(Ordering::SeqCst) < TOTAL / 2, "{} de {TOTAL}", written.load(Ordering::SeqCst));
 }
+
+/// Mensajes que recibe el renderer de una peticion del mismo origen a un servidor que escribe
+/// `pieces` (cada una tras `gate`, si la hay, para cuando el renderer ya tiene la anterior).
+/// `missing`: bytes que la cabecera anuncia de mas; el servidor cierra sin mandarlos.
+fn pump_pieces(pieces: Vec<Vec<u8>>, gate: Option<std::sync::mpsc::Receiver<()>>, missing: usize) -> std::sync::mpsc::Receiver<p::ToRenderer> {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let Some(mut s) = l.incoming().flatten().next() else { return };
+        let mut b = [0u8; 4096];
+        let _ = s.read(&mut b);
+        let total: usize = pieces.iter().map(Vec::len).sum::<usize>() + missing;
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n");
+        if s.write_all(head.as_bytes()).is_err() {
+            return;
+        }
+        for (i, piece) in pieces.iter().enumerate() {
+            if i > 0
+                && let Some(g) = &gate
+                && g.recv().is_err()
+            {
+                return;
+            }
+            if s.write_all(piece).and_then(|_| s.flush()).is_err() {
+                return;
+            }
+        }
+        // Que el cliente lea hasta el final antes de cerrar (si no falta nada).
+        if missing == 0 {
+            let _ = s.read(&mut b);
+        }
+    });
+    let doc = local_doc(port);
+    let req = no_cors(&doc, &format!("http://127.0.0.1:{port}/datos"), "GET", &[]).unwrap();
+    let (a, b) = rsm_sys::ipc::Channel::pair().unwrap();
+    let chan = std::sync::Arc::new(a.spawn(|_| {}).unwrap());
+    let sender = chan.clone();
+    std::thread::spawn(move || rsm_host::host::broker::pump(client().fetch(req), sender, 1, 5, None));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok(m) = b.recv() {
+            let m = p::ToRenderer::decode(&m).unwrap();
+            let end = matches!(m, p::ToRenderer::NetEnd { .. });
+            if tx.send(m).is_err() || end {
+                break;
+            }
+        }
+        drop(chan);
+    });
+    rx
+}
+
+/// Una respuesta que llega poco a poco (como eventos del servidor): cada trozo llega al renderer
+/// sin esperar al siguiente, aunque el servidor no escriba mas hasta que lo tenga.
+#[test]
+fn streamed_bodies_are_not_held_back() {
+    let (go, gate) = std::sync::mpsc::channel();
+    let rx = pump_pieces(vec![b"uno ".to_vec(), b"dos ".to_vec(), b"tres".to_vec()], Some(gate), 0);
+    let mut got = Vec::new();
+    let mut body = Vec::new();
+    while got.len() < 3 {
+        match rx.recv_timeout(Duration::from_secs(30)).expect("un trozo retenido sin mas entrada") {
+            p::ToRenderer::NetData { data, .. } => {
+                body.extend_from_slice(&data.0);
+                got.push(data.0);
+                let _ = go.send(());
+            }
+            p::ToRenderer::NetEnd { .. } => break,
+            _ => {}
+        }
+    }
+    assert_eq!(body, b"uno dos tres");
+    assert_eq!(got.len(), 3, "{got:?}");
+}
+
+/// Un cuerpo grande que llega a trozos pequenos llega entero y en orden, en mensajes de como
+/// mucho el maximo del protocolo, y con el fin despues de todos los datos.
+#[test]
+fn joined_bodies_arrive_whole_and_in_order() {
+    let pieces: Vec<Vec<u8>> = (0..1500u32).map(|i| (0..2048u32).map(|k| (i * 31 + k) as u8).collect()).collect();
+    let expected = pieces.concat();
+    let rx = pump_pieces(pieces, None, 0);
+    let mut body = Vec::new();
+    loop {
+        match rx.recv_timeout(Duration::from_secs(30)).unwrap() {
+            p::ToRenderer::NetData { data, .. } => {
+                assert!(data.0.len() <= p::limits::MAX_DATA_CHUNK);
+                body.extend_from_slice(&data.0);
+            }
+            p::ToRenderer::NetEnd { error, .. } => {
+                assert_eq!(error, None);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(body == expected, "{} de {} bytes", body.len(), expected.len());
+}
+
+/// Un cuerpo cortado a medias: lo recibido, tambien lo que estuviera juntado, llega antes del
+/// error.
+#[test]
+fn joined_data_goes_before_the_error() {
+    let rx = pump_pieces(vec![b"uno ".to_vec(), b"dos ".to_vec(), b"tres".to_vec()], None, 100);
+    let mut body = Vec::new();
+    loop {
+        match rx.recv_timeout(Duration::from_secs(30)).unwrap() {
+            p::ToRenderer::NetData { data, .. } => body.extend_from_slice(&data.0),
+            p::ToRenderer::NetEnd { error, .. } => {
+                assert!(error.is_some());
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(body, b"uno dos tres");
+}

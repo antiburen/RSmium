@@ -29,6 +29,11 @@ salida y de entrada (con la de entrada llena se deja de leer del socket), 512 co
 5 s de espera del cierre y plazos de DNS, conexión y respuesta de `Config`. Probado contra un servidor local propio con
 tramas hostiles (enmascaradas, reservadas, longitudes absurdas, UTF-8 inválido, cierre inválido, bomba de descompresión).
 
+El intermediario de `rsm-host` junta los trozos del cuerpo que llegan seguidos antes de mandarlos al renderer: hasta
+256 KB o lo que llegue en 4 ms. El primer trozo, y el que llega tras una pausa, sale enseguida, así que una respuesta que
+llega poco a poco (eventos del servidor) no espera más que eso; lo juntado sale antes del fin o de un error, y la contrapresión del
+canal es la de siempre.
+
 ORB (Opaque Response Blocking, `rsm_net::orb`, aplicado por el intermediario de `rsm-host` en la ruta de los renderers):
 una respuesta opaca solo llega a un renderer si puede ser un script, una hoja de estilo o una imagen. Se decide con la
 cabecera (JavaScript, CSS y SVG pasan; la lista que nunca se olfatea, audio, video, todo 206, codificaciones de contenido

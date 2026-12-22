@@ -626,6 +626,7 @@ vp9::header: const KEY_FRAME: u8
 vp9::header: const SWITCHABLE: u8
 vp9::header: enum HeaderError
 vp9::header: fn parse(data: &[u8], p: &mut Persist) -> Result<Header, HeaderError>
+vp9::header: fn returns_picture(packet: &[u8], need_key: &mut bool) -> bool
 vp9::header: fn superframe(data: &[u8]) -> Vec<std::ops::Range<usize>>
 vp9::header: struct BitReader<'a>
 vp9::header: struct Header

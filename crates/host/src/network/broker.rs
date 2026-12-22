@@ -358,6 +358,63 @@ pub(crate) fn send(chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option
     }
 }
 
+/// Datos de una respuesta que se juntan antes de mandarlos: hasta esto, o lo que llegue en
+/// [`COALESCE_WAIT`]. La red entrega trozos de unos KB (un registro TLS); cada mensaje le cuesta
+/// al renderer despertar y repartirlo, y con video eran cientos por segundo.
+const COALESCE_BYTES: usize = 256 << 10;
+/// Lo que puede esperar un trozo tras otro recien enviado. El primero, o uno que llega tras una
+/// pausa, sale enseguida: una respuesta que llega poco a poco (eventos del servidor, una
+/// conversacion) no espera nada mas.
+const COALESCE_WAIT: Duration = Duration::from_millis(4);
+/// Con algo juntado se pregunta a la red sin bloquear y se duerme a pasos de esto: una espera con
+/// plazo en el canal dura en Windows lo que el reloj del sistema (unos 16 ms), y `sleep` usa un
+/// temporizador de alta resolucion.
+const COALESCE_STEP: Duration = Duration::from_millis(1);
+
+/// Junta los trozos de cuerpo que llegan seguidos ([`COALESCE_BYTES`], [`COALESCE_WAIT`]).
+#[derive(Default)]
+struct Coalescer {
+    pending: Vec<u8>,
+    /// Cuando se envio lo ultimo.
+    sent: Option<Instant>,
+}
+
+impl Coalescer {
+    /// Un trozo que llega en `now`: lo que hay que enviar ya, si algo. Pasado el plazo desde el
+    /// ultimo envio no se retiene nada, aunque sigan llegando trozos sin parar.
+    fn data(&mut self, d: Vec<u8>, now: Instant) -> Option<Vec<u8>> {
+        let due = self.sent.is_none_or(|t| now.saturating_duration_since(t) >= COALESCE_WAIT);
+        if self.pending.is_empty() {
+            if due {
+                self.sent = Some(now);
+                return Some(d);
+            }
+            self.pending = d;
+        } else {
+            self.pending.extend_from_slice(&d);
+        }
+        if due || self.pending.len() >= COALESCE_BYTES { self.take(now) } else { None }
+    }
+
+    /// Cuanto se puede esperar al siguiente trozo antes de enviar lo juntado (`None`: nada
+    /// juntado, se espera sin plazo).
+    fn wait(&self, now: Instant) -> Option<Duration> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        Some(self.sent.map_or(Duration::ZERO, |t| (t + COALESCE_WAIT).saturating_duration_since(now)))
+    }
+
+    /// Lo juntado, para enviarlo ya.
+    fn take(&mut self, now: Instant) -> Option<Vec<u8>> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        self.sent = Some(now);
+        Some(std::mem::take(&mut self.pending))
+    }
+}
+
 /// Que hacer con el cuerpo de una respuesta mientras se bombea hacia el renderer.
 enum Gate {
     /// Se entrega tal cual.
@@ -407,7 +464,36 @@ pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::
         let ok = send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing }, deadline);
         ok && (!allow || held.iter().all(|d| data(d, deadline)))
     };
-    for ev in fetch {
+    let mut fetch = fetch;
+    let mut joined = Coalescer::default();
+    loop {
+        let ev = match joined.wait(Instant::now()) {
+            None => fetch.recv(),
+            Some(left) => match fetch.try_recv() {
+                Some(ev) => Some(ev),
+                // Nada mas en el plazo: sale lo juntado.
+                None if left.is_zero() => {
+                    if let Some(d) = joined.take(Instant::now())
+                        && !data(&d, &mut deadline)
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                None => {
+                    std::thread::sleep(left.min(COALESCE_STEP));
+                    continue;
+                }
+            },
+        };
+        let Some(ev) = ev else { break };
+        // Lo juntado sale antes que cualquier otra cosa (el fin, un error), en orden.
+        if !matches!(ev, Event::Data(_) | Event::Progress { .. })
+            && let Some(d) = joined.take(Instant::now())
+            && !data(&d, &mut deadline)
+        {
+            break;
+        }
         let ok = match ev {
             Event::Head(h) => {
                 let (head, _) = filter_head(&h);
@@ -436,7 +522,7 @@ pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::
                 }
             }
             Event::Data(d) => match &mut gate {
-                Gate::Open => data(&d, &mut deadline),
+                Gate::Open => joined.data(d, Instant::now()).is_none_or(|d| data(&d, &mut deadline)),
                 Gate::Withhold => true,
                 Gate::Sniff { orb, held, .. } => {
                     let verdict = orb.feed(&d);
@@ -565,6 +651,52 @@ mod tests {
         let d = DocContext { url: u("about:srcdoc"), ..doc() };
         assert_eq!(d.network_url().unwrap().as_str(), "https://a.example/");
         assert!(d.may_become(&u("about:srcdoc#x")) && !d.may_become(&u("about:blank")) && !d.may_become(&u("data:text/html,x")));
+    }
+
+    /// Los trozos seguidos se juntan en un mensaje; el primero, y uno tras una pausa, salen ya; lo
+    /// juntado sale al llenarse o al vencer el plazo.
+    #[test]
+    fn body_chunks_are_joined_without_delaying_the_first() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut c = Coalescer::default();
+        assert_eq!(c.wait(t0), None);
+        assert_eq!(c.data(vec![1; 10], t0), Some(vec![1; 10]));
+        assert_eq!(c.wait(t0), None, "nada juntado: se espera sin plazo");
+        // Seguidos: se juntan, con el plazo contado desde el ultimo envio.
+        assert_eq!(c.data(vec![2; 5], ms(1)), None);
+        assert_eq!(c.data(vec![3; 5], ms(2)), None);
+        assert_eq!(c.wait(ms(3)), Some(COALESCE_WAIT - Duration::from_millis(3)));
+        assert_eq!(c.wait(ms(10)), Some(Duration::ZERO));
+        let mut joined = vec![2; 5];
+        joined.extend_from_slice(&[3; 5]);
+        assert_eq!(c.take(ms(10)), Some(joined));
+        assert_eq!(c.take(ms(10)), None);
+        // Uno justo tras ese envio espera; uno tras una pausa sale solo.
+        assert_eq!(c.data(vec![4], ms(11)), None);
+        assert_eq!(c.take(ms(14)), Some(vec![4]));
+        let pause = 14 + COALESCE_WAIT.as_millis() as u64;
+        assert_eq!(c.data(vec![5], ms(pause)), Some(vec![5]));
+        assert_eq!(c.data(vec![6], ms(pause + COALESCE_WAIT.as_millis() as u64 - 1)), None);
+        // Con algo ya juntado, uno tras la pausa se une (va detras, en orden) y sale ya.
+        assert_eq!(c.data(vec![7], ms(pause + 100)), Some(vec![6, 7]));
+        assert_eq!(c.take(ms(pause + 100)), None);
+        // Trozos sin parar, uno por milisegundo: un mensaje cada plazo, no uno al llenarse.
+        let mut c = Coalescer::default();
+        let sizes: Vec<usize> = (0..13).filter_map(|i| c.data(vec![8], ms(i)).map(|d| d.len())).collect();
+        assert_eq!(sizes, [1, 4, 4, 4]);
+        // Al llenarse sale enseguida, sin esperar al plazo.
+        let mut c = Coalescer::default();
+        assert!(c.data(vec![0; 1], t0).is_some());
+        let piece = 16 << 10;
+        let mut messages = 0;
+        for _ in 0..COALESCE_BYTES / piece * 4 {
+            if let Some(d) = c.data(vec![9; piece], t0) {
+                assert_eq!(d.len(), COALESCE_BYTES);
+                messages += 1;
+            }
+        }
+        assert_eq!((messages, c.take(t0)), (4, None));
     }
 
     #[test]
