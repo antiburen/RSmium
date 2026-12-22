@@ -95,6 +95,7 @@ impl Doc {
             frame_at: None,
             scroll_seen: (0.0, 0.0),
             observed: (u64::MAX, (0.0, 0.0)),
+            observers: false,
             console_quota: (now, crate::scripted::CONSOLE_BURST),
             draining: false,
             visited: Rc::default(),

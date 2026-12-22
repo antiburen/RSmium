@@ -276,7 +276,11 @@ impl Doc {
         // (pestana de fondo, marco con `display: none`) no hay fotogramas: pedir despertar
         // dejaba el renderer dando vueltas sin parar (el marco oculto de anuncios de YouTube con
         // `requestAnimationFrame` pendiente: 9 s de CPU en 24).
-        let wants = s.window.wants_animation_frame() || s.window.wants_idle() || s.window.has_new_observations();
+        // Tambien un cambio de geometria que los observadores aun no han visto, llegado despues
+        // del ultimo fotograma: sin esto esperaba a la siguiente actividad de la pagina. Con el
+        // pintado retenido no hay fotogramas que pedir.
+        let unseen = self.observers && (self.view.geometry_pending() || self.view.geometry_key(self.dom.doc()) != self.observed) && !self.paint_blocked(now);
+        let wants = unseen || s.window.wants_animation_frame() || s.window.wants_idle() || s.window.has_new_observations();
         let frame = (wants && self.view.env.visible).then(|| self.frame_at.map_or(now, |f| (f + FRAME).max(now)));
         [at, frame].into_iter().flatten().min()
     }
@@ -366,8 +370,9 @@ impl Doc {
         // objetivos nuevos.
         let at = self.now();
         self.view.flush(self.dom.doc(), at);
-        let seen = (self.view.layout_passes + self.view.scroll_gen, self.view.root_scroll(self.dom.doc()));
+        let seen = self.view.geometry_key(self.dom.doc());
         let fresh = self.dom.script().is_some_and(|s| s.window.has_new_observations());
+        self.observers |= fresh;
         if seen != self.observed || fresh {
             self.observed = seen;
             self.view.observer_passes += 1;

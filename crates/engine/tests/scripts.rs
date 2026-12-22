@@ -6,6 +6,7 @@ mod common;
 use common::*;
 use rsm_engine::host::*;
 use rsm_gfx::Color;
+use std::time::Duration;
 
 const GREEN: Color = Color::rgb(0, 128, 0);
 
@@ -748,6 +749,7 @@ fn frames(t: &mut Test) {
 #[test]
 fn geometry_changes_that_restyle_nothing_reach_the_observers() {
     let mut t = Test::scripted();
+    t.page.set_manual_clock(t.now);
     t.load("<!DOCTYPE html><body style='margin:0'><div id=a style='width:100px;height:100px'></div><p id=p style='white-space:pre;line-height:20px;margin:0'>x</p><div id=box style='height:50px;overflow:scroll'><div style='height:1000px'></div><div id=deep style='height:20px'></div></div>");
     t.js("var el = id => document.getElementById(id), a = el('a'), p = el('p'), box = el('box');
          var r = new ResizeObserver(l => l.forEach(e => console.log(e.target.id + ' ' + e.contentRect.height)));
@@ -772,6 +774,30 @@ fn geometry_changes_that_restyle_nothing_reach_the_observers() {
     frames(&mut t);
     assert_eq!(t.js("n"), "5");
     assert_eq!((t.page.layout_passes(), t.page.observer_passes()), passes);
+}
+
+/// Un cambio llegado justo despues de un fotograma, sin rAF ni temporizadores, pide despertar
+/// para los observadores: si no, esperaban a la siguiente actividad de la pagina (una imagen
+/// que no cargaba hasta mover el raton).
+#[test]
+fn a_change_just_after_a_frame_wakes_the_page_for_its_observers() {
+    let mut t = Test::scripted();
+    t.page.set_manual_clock(t.now);
+    t.load("<!DOCTYPE html><body style='margin:0'><div id=spacer style='height:2000px'></div><div id=a style='height:10px'></div>");
+    t.js("var seen = []; new IntersectionObserver(l => seen.push(l[0].isIntersecting)).observe(document.getElementById('a')); 0");
+    frames(&mut t);
+    assert_eq!(t.js("seen.join()"), "false");
+    let soon = Duration::from_millis(100);
+    let idle = t.page.tick(&mut t.host, t.now);
+    assert!(idle.is_none_or(|at| at > t.now + soon), "sin cambios no pide fotogramas");
+    t.js("document.getElementById('spacer').remove(); 0");
+    // En el instante del ultimo fotograma aun no toca otro: pide despertar para cuando toque.
+    let wake = t.page.tick(&mut t.host, t.now).expect("pide despertar");
+    assert!(wake > t.now && wake < t.now + soon);
+    t.now = wake;
+    let next = t.page.tick(&mut t.host, t.now);
+    assert_eq!(t.js("seen.join()"), "false,true");
+    assert!(next.is_none_or(|at| at > t.now + soon), "visto el cambio, deja de pedirlos");
 }
 
 /// Lleva la pagina como el anfitrion: solo llama a `tick` cuando ella lo pide.

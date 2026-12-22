@@ -1119,6 +1119,16 @@ impl View {
         }
     }
 
+    /// Queda por recalcular algo que puede cambiar la geometria.
+    pub fn geometry_pending(&self) -> bool {
+        self.dirty || self.relayout || self.style_pending
+    }
+
+    /// Lo que cambia con la geometria que ven los observadores de tamano e interseccion.
+    pub fn geometry_key(&self, doc: &Document) -> (u64, (f32, f32)) {
+        (self.layout_passes + self.scroll_gen, self.root_scroll(doc))
+    }
+
     /// Queda algo por recalcular.
     pub fn pending(&self) -> bool {
         self.dirty || self.relayout || self.style_pending || self.animate || self.canvas.stale || self.canvas.order.is_some()

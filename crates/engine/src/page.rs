@@ -116,6 +116,8 @@ pub(crate) struct Doc {
     pub(crate) scroll_seen: (f32, f32),
     /// Estilos ya ofrecidos a los observadores de tamano e interseccion.
     pub(crate) observed: (u64, (f32, f32)),
+    /// Algun script observo un tamano o una interseccion: un cambio de geometria pide fotograma.
+    pub(crate) observers: bool,
     /// Cupo de mensajes de consola: instante de la ultima reposicion y cuantos quedan.
     pub(crate) console_quota: (Instant, f32),
     /// Ya se esta atendiendo la cola de los scripts.
