@@ -786,6 +786,10 @@ impl Window {
             }
         });
     }
+    /// Los marcos de las ventanas ajenas que la pagina puede tocar, segun el navegador.
+    pub fn set_frame_tree(&mut self, tree: crate::FrameTree) {
+        self.cx.page.borrow_mut().frame.tree = Some(tree);
+    }
     /// Mensaje de otra ventana (`postMessage`). `origin` es el del remitente segun el
     /// navegador y `data`, lo que serializo [`Host::post_message`] en su ventana.
     /// `ports`, los puertos que lleva, con los identificadores que valen aqui.
@@ -885,6 +889,13 @@ impl Window {
         self.run(move |cx, rt| {
             let _ = crate::media::notice(cx, rt, node, notice);
         });
+    }
+
+    /// Tareas que hay que pasar para entregar los eventos de elementos de medios que ya estan en
+    /// cola (0 si no hay).
+    pub fn media_undelivered(&self) -> usize {
+        let p = self.cx.page.borrow();
+        if p.media.undelivered > 0 { p.ev.tasks.len() } else { 0 }
     }
 
     // ---- entrada del usuario ----

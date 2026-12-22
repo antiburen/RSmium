@@ -9,6 +9,7 @@
 //! GPU de hardware se omiten (y lo dicen) si no la hay.
 #![forbid(unsafe_code)]
 
+use rsm_host::host::gpu::{GpuConfig, GpuHost, GpuStatus};
 use rsm_sys::sandbox;
 use rsmium::app::{ChildLaunch, Options};
 use std::path::PathBuf;
@@ -1002,6 +1003,40 @@ fn gpu_start_that_burns_cpu_without_finishing_is_a_crash() {
     assert!(r.contains("Unavailable") && r.contains("no arranco"), "gastar CPU sin terminar cuenta como caida: {r}");
 }
 
+/// Si se cierra el navegador mientras arranca su proceso de GPU, el arranque se deja y el proceso
+/// se termina: esperarlo (`vueltas` no acaba nunca, y aqui sin tope de CPU) lo dejaba vivo, y con
+/// el equipo cargado se juntaban decenas ahogandose entre si.
+#[test]
+fn a_gpu_start_nobody_needs_is_abandoned() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let cfg = GpuConfig {
+        enabled: true,
+        launch_args: Some(["gpu_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect()),
+        launch_env: vec![(rsmium::gpu::ENV_TEST.into(), "vueltas".into())],
+        start_cpu_limit: Some(Duration::from_secs(36_000)),
+        ..GpuConfig::default()
+    };
+    // El aviso vive mientras viva el anfitrion, y a este solo lo sujeta ya el hilo que arranca.
+    let held = std::sync::Arc::new(());
+    let (alive, inside) = (std::sync::Arc::downgrade(&held), held);
+    let host = GpuHost::new(
+        cfg,
+        std::sync::Arc::new(move || {
+            let _ = &inside;
+        }),
+        true,
+    );
+    // Que haya proceso que abandonar (si no hubiera dado tiempo, se abandona antes de crearlo).
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(host.status(), GpuStatus::Starting);
+    drop(host);
+    while alive.upgrade().is_some() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Un proceso de GPU que muere al nacer, sin llegar a saludar (con el equipo saturado el sistema a
 /// veces no puede cargarlo: 0xC0000142), no dice nada de la GPU: se relanza sin contarlo como caida.
 /// Antes contaba, y tres en cinco minutos desactivaban la GPU toda la sesion.
@@ -1089,11 +1124,13 @@ fn translucent_page_over_gpu_video_blends_with_the_current_frame() {
     assert!(bad.is_empty(), "la capa semitransparente no oscurece el fotograma de ahora: {bad:?} (capturas en {})", o.dir.display());
 }
 
-/// Para el video en un tramo de gris claro y conocido y, con un clic, lo pone a pantalla completa.
+/// Cuando el guion pone `window.parar`, para el video en un tramo de gris claro y conocido; con
+/// un clic lo pone a pantalla completa. No antes: un video parado por software no pasa a la GPU
+/// hasta que vuelve a reproducirse, y arrancar su proceso puede tardar mas que ese tramo.
 const FULL_SCRIPT: &str = "
 const v = document.querySelector('video');
 v.onclick = () => v.requestFullscreen().then(() => document.title = 'dentro');
-const iv = setInterval(() => { if (v.currentTime > 2.2 && v.currentTime < 3.5) { clearInterval(iv); v.pause(); document.title = 'listo'; } }, 20);
+const iv = setInterval(() => { if (window.parar && v.currentTime > 2.2 && v.currentTime < 3.5) { clearInterval(iv); v.pause(); document.title = 'listo'; } }, 20);
 ";
 
 /// El aviso de pantalla completa queda encima de un video que compone el proceso de GPU debajo
@@ -1109,15 +1146,20 @@ fn fullscreen_notice_stays_above_a_gpu_video() {
         return;
     }
     let port = video_server_with(clip(), FULL_SCRIPT);
-    // El raton arriba vuelve a ensenar el aviso: la captura no depende de lo que tardara lo de antes.
+    // Se para con el video ya mostrado por la GPU. El reloj de los avisos se para antes de
+    // entrar: el aviso sigue a la vista hasta la captura, tarde lo que tarde.
     let script = "esperar_gpu
 esperar_video_gpu 1
+esperar_video_compuesto
+esperar_fotogramas_gpu 3
+js window.parar = true
 esperar_titulo listo 180
+reloj 0
 clic 300 200
 esperar_titulo dentro 180
 esperar_videos_quietos
+esperar_video_gpu 1
 esperar_video_compuesto
-mover 450 1
 capturar a.png
 gpu gpu.txt
 pantalla pantalla.txt

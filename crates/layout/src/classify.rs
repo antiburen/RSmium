@@ -192,6 +192,9 @@ pub(crate) fn classify(e: &Element, st: &ComputedStyle, replaced: bool, in_flex:
     if e.namespace != Namespace::Html {
         return (kind, flags);
     }
+    if e.name == "button" || button_label(e).is_some() {
+        flags |= FIT;
+    }
     match &*e.name.as_str() {
         "br" => return (Kind::Br, INLINE_LEVEL),
         "wbr" => return (Kind::Wbr, INLINE_LEVEL),

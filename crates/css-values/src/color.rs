@@ -1,10 +1,10 @@
-//! Colores de CSS Color 4 y `color-mix()`.
+//! Colores de CSS Color 4, `color-mix()` y colores relativos (`rgb(from ...)`, CSS Color 5).
 
 use crate::calc::{Range, Unit, parse_number_or_percent, parse_numeric};
-use crate::context::Ctx;
+use crate::context::{Channels, Ctx};
 use crate::named_colors::NAMED;
 use crate::parser::Parser;
-use crate::token::Token;
+use crate::token::{Token, tokenize};
 use crate::util::{lower, write_number, write_unit};
 use std::fmt::Write;
 use std::rc::Rc;
@@ -110,6 +110,17 @@ pub enum Color {
     Abs(AbsColor),
     /// Mezcla que depende de `currentColor`.
     Mix(Rc<ColorMix>),
+    /// Color relativo a otro que depende de `currentColor`.
+    Relative(Rc<RelativeColor>),
+}
+
+/// `funcion(from origen canales)` a la espera de saber el color de origen.
+#[derive(Debug, PartialEq)]
+pub struct RelativeColor {
+    function: &'static str,
+    origin: Color,
+    /// Lo que sigue al origen, como se escribio; ya comprobado.
+    channels: Box<str>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -286,6 +297,7 @@ impl Color {
             Self::Current => current,
             Self::Abs(c) => *c,
             Self::Mix(m) => m.resolve(current),
+            Self::Relative(r) => r.resolve(current),
         }
     }
 
@@ -297,6 +309,11 @@ impl Color {
         match self {
             Self::Current => out.push_str("currentcolor"),
             Self::Abs(c) => c.write(out),
+            Self::Relative(r) => {
+                let _ = write!(out, "{}(from ", r.function);
+                r.origin.write(out);
+                let _ = write!(out, " {})", r.channels);
+            }
             Self::Mix(m) => {
                 let _ = write!(out, "color-mix(in {}", m.space.name());
                 out.push_str(match m.hue {
@@ -345,6 +362,7 @@ impl Color {
     fn depth(&self) -> usize {
         match self {
             Self::Mix(m) => 1 + m.a.depth().max(m.b.depth()),
+            Self::Relative(r) => 1 + r.origin.depth(),
             _ => 0,
         }
     }
@@ -475,8 +493,97 @@ fn clamp01(v: f32) -> f32 {
     if v.is_nan() { v } else { v.clamp(0.0, 1.0) }
 }
 
+/// Funciones que admiten `from`, con el nombre con que se escriben.
+fn relative_name(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "rgb" | "rgba" => "rgb",
+        "hsl" | "hsla" => "hsl",
+        "hwb" => "hwb",
+        "lab" => "lab",
+        "oklab" => "oklab",
+        "lch" => "lch",
+        "oklch" => "oklch",
+        "color" => "color",
+        _ => return None,
+    })
+}
+
+/// `funcion(from origen ...)`, con `p` detras de `from`.
+fn relative(function: &'static str, p: &mut Parser, cx: &Ctx) -> Option<Color> {
+    let origin = Color::parse(p, cx)?;
+    let channels = p.rest();
+    if let Color::Abs(origin) = origin {
+        return relative_channels(function, p, origin, cx).map(Color::Abs);
+    }
+    // Se comprueba ya con un origen cualquiera: la sintaxis no depende de el.
+    relative_channels(function, p, AbsColor::BLACK, cx)?;
+    Some(Color::Relative(Rc::new(RelativeColor { function, origin, channels: channels.into() })))
+}
+
+fn relative_channels(function: &str, p: &mut Parser, origin: AbsColor, cx: &Ctx) -> Option<AbsColor> {
+    use ColorSpace as S;
+    // Espacio, nombres de sus canales y lo que vale en cada uno el 100 %.
+    let (space, names, full): (S, [&'static str; 3], [f32; 3]) = match function {
+        "rgb" => (S::Srgb, ["r", "g", "b"], [255.0; 3]),
+        "hsl" => (S::Hsl, ["h", "s", "l"], [100.0; 3]),
+        "hwb" => (S::Hwb, ["h", "w", "b"], [100.0; 3]),
+        "lab" => (S::Lab, ["l", "a", "b"], [100.0, 125.0, 125.0]),
+        "oklab" => (S::Oklab, ["l", "a", "b"], [1.0, 0.4, 0.4]),
+        "lch" => (S::Lch, ["l", "c", "h"], [100.0, 150.0, 1.0]),
+        "oklch" => (S::Oklch, ["l", "c", "h"], [1.0, 0.4, 1.0]),
+        _ => {
+            let space = ColorSpace::from_name(p.ident()?).filter(|s| s.is_predefined())?;
+            let names = if matches!(space, S::XyzD50 | S::XyzD65) { ["x", "y", "z"] } else { ["r", "g", "b"] };
+            (space, names, [1.0; 3])
+        }
+    };
+    let from = origin.convert(space);
+    let scale = if function == "rgb" { 255.0 } else { 1.0 };
+    let [a, b, c] = from.c.map(|v| zero_nan(v) * scale);
+    let inner = cx.with_channels(Channels { names, values: [a, b, c, zero_nan(from.alpha)] });
+    let mut v = [0.0; 3];
+    for (i, slot) in v.iter_mut().enumerate() {
+        *slot = if space.hue() == Some(i) { hue(p, &inner)? } else { component(p, &inner, full[i])?.0 };
+    }
+    // Sin `/`, el alfa es el del origen.
+    let alpha = if !p.delim('/') {
+        from.alpha
+    } else if p.keyword("none") {
+        f32::NAN
+    } else {
+        parse_number_or_percent(p, &inner, Range::All)?.clamp(0.0, 1.0)
+    };
+    p.finish()?;
+    if inner.take_dependent() {
+        cx.depend();
+    }
+    let srgb = |rgb: [f64; 3]| AbsColor::new(S::Srgb, rgb.map(|v| v as f32), alpha);
+    let c = v.map(|v| f64::from(zero_nan(v)));
+    Some(match function {
+        "rgb" => AbsColor::new(S::Srgb, v.map(|v| v / 255.0), alpha),
+        "hsl" => srgb(hsl_to_rgb(c)),
+        "hwb" => srgb(hwb_to_rgb(c)),
+        _ => AbsColor::new(space, v, alpha),
+    })
+}
+
+impl RelativeColor {
+    fn resolve(&self, current: AbsColor) -> AbsColor {
+        let origin = self.origin.resolve(current);
+        let src = crate::token::preprocess(&self.channels);
+        let toks = tokenize(&src);
+        let mut p = Parser::new(&src, &toks);
+        relative_channels(self.function, &mut p, origin, &Ctx::parse_time(false, None)).unwrap_or(origin)
+    }
+}
+
 fn function(name: &str, mut p: Parser, cx: &Ctx) -> Option<Color> {
     let p = &mut p;
+    if let Some(function) = relative_name(name)
+        && p.keyword("from")
+    {
+        return relative(function, p, cx);
+    }
     let color = match name {
         "rgb" | "rgba" => {
             let (r, u) = component(p, cx, 255.0)?;

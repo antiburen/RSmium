@@ -240,6 +240,8 @@ pub struct Page {
     visited: Rc<std::collections::HashSet<String>>,
     /// La pagina es un marco dentro de otra.
     frame: Option<FrameOptions>,
+    /// Lo ultimo que el navegador dijo de los marcos de otras ventanas para el documento actual.
+    frame_tree: Option<FrameTree>,
     pub(crate) doc: Option<Doc>,
     /// Cuando acabo el ultimo calculo de estilos y layout, y lo que costo.
     laid: Option<(Instant, Duration)>,
@@ -293,7 +295,7 @@ impl Page {
             gl_overlay: false,
             screen: None,
         };
-        Page { env, clock: DocTime::default(), manual: false, visited: Rc::default(), frame: None, doc: None, laid: None }
+        Page { env, clock: DocTime::default(), manual: false, visited: Rc::default(), frame: None, frame_tree: None, doc: None, laid: None }
     }
 
     /// La pagina es un marco dentro de otra: vale para los documentos que se carguen a partir
@@ -303,6 +305,18 @@ impl Page {
         self.env.no_scrollbars = frame.no_scrollbars;
         self.env.frame_margin = frame.margin;
         self.frame = Some(frame);
+    }
+
+    /// Los marcos de las ventanas ajenas que el documento puede tocar (ver [`FrameTree`]).
+    pub fn frame_tree(&mut self, tree: FrameTree) {
+        self.frame_tree = Some(tree);
+        self.apply_frame_tree();
+    }
+
+    fn apply_frame_tree(&mut self) {
+        if let (Some(s), Some(tree)) = (self.doc.as_mut().and_then(|d| d.dom.script_mut()), &self.frame_tree) {
+            s.window.set_frame_tree(tree.clone());
+        }
     }
 
     /// El marco `key` del documento termino de cargar.
@@ -439,6 +453,7 @@ impl Page {
         let mut d = Doc::new(self.env.clone(), head, script, None, self.clock, self.frame.clone());
         d.visited = self.visited.clone();
         self.doc = Some(d);
+        self.frame_tree = None;
         let d = self.doc.as_mut().expect("recien creado");
         d.begin(host, head);
         d.report(host);
@@ -465,6 +480,7 @@ impl Page {
         n.begin(host, &head);
         n.data(host, &raw);
         self.doc = Some(n);
+        self.apply_frame_tree();
     }
 
     /// Fin del documento; `failed` si la descarga se corto.
@@ -661,6 +677,9 @@ impl Page {
         if let Some(d) = &mut self.doc {
             if let crate::media::MediaUpdate::State(rsm_media::element::Update::Error { code, message }) = &update {
                 host.warn(&format!("No se puede reproducir el medio (error {code}): {message}"), d.url.as_str());
+            }
+            if matches!(update, crate::media::MediaUpdate::State(_)) {
+                d.deliver_media_events(host);
             }
             d.media_event(player, update);
             let now = d.now();

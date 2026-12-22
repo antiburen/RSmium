@@ -40,7 +40,7 @@ Ctx:: fn computed(element: &'a ElementCx<'a>, quirks: bool, base: Option<&'a Rc<
 Ctx:: fn depend(&self) -> Option<&'a ElementCx<'a>>
 Ctx:: fn parse_time(quirks: bool, base: Option<&'a Rc<str>>) -> Self
 Ctx:: fn px_per_unit(&self, unit: &str) -> Option<f32>
-CustomMap:: fn changed_vars(&self, o: &CustomMap) -> Vec<u32>
+CustomMap:: fn changed_vars(&self, o: &CustomMap, seen: &mut VarDiffs) -> Vec<u32>
 CustomMap:: fn child(parent: &Rc<CustomMap>, own: HashMap<Rc<str>, Option<Rc<str>>>) -> Self
 CustomMap:: fn get(&self, name: &str) -> Option<&Rc<str>>
 CustomMap:: fn names(&self) -> Vec<Rc<str>>
@@ -167,6 +167,7 @@ color: AbsColor.space: ColorSpace
 color: Color::Abs(AbsColor)
 color: Color::Current
 color: Color::Mix(Rc<ColorMix>)
+color: Color::Relative(Rc<RelativeColor>)
 color: ColorMix.a: Color
 color: ColorMix.alpha: f32
 color: ColorMix.b: Color
@@ -200,7 +201,8 @@ color: fn interpolation_method(p: &mut Parser) -> Option<(ColorSpace, HueMethod)
 color: fn named_color(name: &str) -> Option<AbsColor>
 color: struct AbsColor
 color: struct ColorMix
-context: Ctx.element: Option<&'a ElementCx<'a>>, pub quirks: bool, pub base: Option<&'a Rc<str>>, dependent: Cell<bool>,
+color: struct RelativeColor
+context: Ctx.element: Option<&'a ElementCx<'a>>, pub quirks: bool, pub base: Option<&'a Rc<str>>, dependent: Cell<bool>, channels: Option<Channels>,
 context: ElementCx.container: (Option<f32>, Option<f32>)
 context: ElementCx.dark: bool
 context: ElementCx.device: &'a Device
@@ -228,6 +230,7 @@ custom: enum VarRefs
 custom: fn var_hash(name: &str) -> u32
 custom: struct CustomMap
 custom: struct Substitution<'a>
+custom: struct VarDiffs(HashMap<(*const CustomMap, *const CustomMap), Diff>)
 declaration: CssWide::Inherit
 declaration: CssWide::Initial
 declaration: CssWide::Revert
@@ -270,7 +273,7 @@ device: Device.default_font_size: f32
 device: Device.default_monospace_size: f32
 device: Device.dppx: f32
 device: Device.fine_pointer: bool
-device: Device.font_metrics: Option<Rc<dyn FontMetricsProvider>>,
+device: Device.font_metrics: Option<Rc<dyn FontMetricsProvider>>, pub scrollbar_width: f32,
 device: Device.forced_colors: bool
 device: Device.height: f32
 device: Device.hover: bool
@@ -390,6 +393,7 @@ impl PartialEq for CustomMap
 impl Point
 impl PropertyId
 impl Range
+impl RelativeColor
 impl Repeat
 impl RepeatStyle
 impl Shadow
@@ -406,6 +410,7 @@ impl Transform
 impl TransformOp
 impl UrlRef
 impl Value
+impl VarDiffs
 impl VarRefs
 impl<'a> Ctx<'a>
 impl<F> Condition<F>

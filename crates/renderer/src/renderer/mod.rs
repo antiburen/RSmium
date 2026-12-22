@@ -417,6 +417,7 @@ impl EngineHost for PageCtx {
             user_gesture: req.user_gesture,
             replace: req.replace,
             form: req.form,
+            referrer_policy: req.referrer_policy,
         });
     }
     fn context_menu(&mut self, info: ContextMenuInfo) {
@@ -535,6 +536,7 @@ impl EngineHost for PageCtx {
             user_gesture: req.user_gesture,
             replace: req.replace,
             form: req.form,
+            referrer_policy: req.referrer_policy,
         });
     }
     fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str, csp_src: Vec<Vec<String>>) {
@@ -766,6 +768,7 @@ impl Process {
             | T::FrameContext { page, .. }
             | T::FrameLoaded { page, .. }
             | T::FrameMessage { page, .. }
+            | T::FrameTree { page, .. }
             | T::PortMessage { page, .. }
             | T::Idb { page, .. }
             | T::Cache { page, .. }
@@ -892,6 +895,9 @@ impl Process {
             }
             T::FrameLoaded { doc, frame, .. } if doc == h.doc => e.frame_loaded(h, frame),
             T::FrameMessage { doc, source, origin, data, ports, .. } if doc == h.doc => e.frame_message(h, source, &origin, &data.0, &ports),
+            T::FrameTree { doc, self_index, top, parent, children, same_top, same_parent, same_children, .. } if doc == h.doc => {
+                e.frame_tree(h, rsm_engine::host::FrameTree { self_index, top, parent, children, same_top, same_parent, same_children })
+            }
             T::PortMessage { doc, port, data, ports, .. } if doc == h.doc => e.port_message(h, port, &data.0, &ports),
             T::Idb { doc, ctx, data, .. } if doc == h.doc => e.idb_message(h, ctx, &data.0),
             T::Cache { doc, ctx, data, .. } if doc == h.doc => e.cache_message(h, ctx, &data.0),

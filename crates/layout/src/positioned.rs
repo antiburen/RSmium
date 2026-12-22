@@ -181,7 +181,7 @@ impl Engine<'_> {
             let inner = self.f.get(k.frag).oofs();
             queue.extend(inner.iter().map(|n| Oof { x: n.x + k.x, y: n.y + k.y, ..*n }));
             if !fixed {
-                f.overflow = f.overflow.union(self.visible_overflow(&k));
+                f.overflow = self.with_child_overflow(f.overflow, &k);
             }
             kids.push(k);
         }

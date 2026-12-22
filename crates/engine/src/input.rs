@@ -823,10 +823,12 @@ impl Doc {
             self.go_to_fragment(&url);
             return;
         }
+        let referrer_policy = self.navigation_policy(Some(link));
         self.go(
             host,
             target,
             NavigationRequest {
+                referrer_policy,
                 url: url.into_string(),
                 method: "GET",
                 body: None,
@@ -912,6 +914,7 @@ impl Doc {
         let target = s.target.clone().or(self.default_target.clone());
         let blank = target.as_deref().is_some_and(|t| trim(t).eq_ignore_ascii_case("_blank"));
         let req = NavigationRequest {
+            referrer_policy: self.navigation_policy(Some(form)),
             url: s.url,
             method: s.method,
             body: s.body,

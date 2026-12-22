@@ -1,5 +1,5 @@
 //! Cambios aleatorios con semilla fija sobre paginas generadas (DOM, clases, estilos,
-//! atributos, fuente de la raiz, tamano de la ventana, zoom y desplazamiento): tras cada paso,
+//! atributos, variables CSS, fuente de la raiz, tamano de la ventana, zoom y desplazamiento): tras cada paso,
 //! las cajas y el pintado de la pagina que se ha ido poniendo al dia deben ser los de una que
 //! recibe los mismos cambios antes de colocar nada.
 
@@ -35,11 +35,13 @@ const SHEET: &str = "body{margin:0;font:14px/18px monospace} .a{color:green} .b{
 .p{display:table-cell} .q::before{content:attr(data-x) ' '} .r::after{content:attr(title)} [data-x=xx]{margin-left:10px}
 [title=t]>div{padding:2px} .s{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;width:90px}
 .t{display:contents} .v{position:sticky;top:0} .w{display:inline} .x{width:10rem;min-height:1rem}
-.y{height:50%} html.scroll{overflow-y:scroll} html.big{font-size:22px} html.none{overflow:hidden}";
+.y{height:50%} html.scroll{overflow-y:scroll} html.big{font-size:22px} html.none{overflow:hidden}
+:root{--a:20px;--b:green} .va{width:var(--a,80px);color:var(--b,black)} .vb{--a:33px} .vc{--own:2px;padding-left:var(--own)}
+.vd::before{content:'x';margin-right:var(--a)} .ve>*{margin-top:var(--a,1px)}";
 
 const CLASSES: &[&str] = &[
     "", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "tall", "wide", "m", "n", "o", "p", "q", "r", "q b", "s", "t", "v", "w", "x", "y", "i tall",
-    "d x",
+    "d x", "va", "vb", "vc", "vd", "ve", "vb va", "vc va",
 ];
 
 const STYLES: &[&str] = &[
@@ -69,6 +71,14 @@ const STYLES: &[&str] = &[
     "visibility:collapse",
     "line-height:0",
     "border:3px dashed",
+    "--a:12px",
+    "--a:50px;--b:red",
+    "--b:blue;--own:9px",
+    "--a:initial",
+    "--a:var(--own,4px)",
+    "width:var(--a);color:var(--b)",
+    "--own:1px;height:var(--a)",
+    "color:var(--b);visibility:hidden",
 ];
 
 const TEXTS: &[&str] = &["uno", "dos tres cuatro", " ", "", "palabralarguisimasinespacios", "a b c d e f g h i j k l m n o p q r s t u v w x y z"];
@@ -92,7 +102,7 @@ fn markup(rng: &mut Rng, depth: usize, out: &mut String) {
 /// Un cambio del DOM, como script sobre `all` (los descendientes de `#r`) y `e` (uno de ellos).
 fn mutation(rng: &mut Rng) -> String {
     let (i, j) = (rng.next(1000), rng.next(1000));
-    let body = match rng.next(13) {
+    let body = match rng.next(14) {
         0 => format!("e.className = '{}'", rng.pick(CLASSES)),
         1 => format!("e.setAttribute('style', '{}')", rng.pick(STYLES)),
         2 => format!("e.style.color = '{}'", rng.pick(&["red", "blue", ""])),
@@ -114,6 +124,13 @@ fn mutation(rng: &mut Rng) -> String {
         10 => format!("e.hidden = {}", rng.next(2) == 0),
         // La capa superior.
         11 => "e.popover = 'manual'; if (e.matches(':popover-open')) e.hidePopover(); else e.showPopover()".into(),
+        // Variables: en la raiz (las heredan todos) y en un elemento cualquiera.
+        12 => format!(
+            "{}.style.setProperty('{}', '{}')",
+            rng.pick(&["document.documentElement", "r", "e"]),
+            rng.pick(&["--a", "--b", "--own", "--nadie"]),
+            rng.pick(&["3px", "44px", "red", "blue", "initial", ""])
+        ),
         _ => format!("r.className = '{}'", rng.pick(CLASSES)),
     };
     format!("(function () {{ var r = document.getElementById('r'), all = r.getElementsByTagName('*'), e = all[{i} % all.length] || r; {body} }})();")
@@ -134,7 +151,8 @@ fn read_or_scroll(rng: &mut Rng) -> String {
 /// Las cajas de `#r`, `<body>` y la raiz, con sus desplazamientos.
 const DUMP: &str = "(function () { var r = document.getElementById('r'), list = [document.documentElement, document.body, r].concat(Array.from(r.getElementsByTagName('*')));
     return [innerWidth, innerHeight, scrollX, scrollY].join() + '\\n' + list.map(function (e) { var b = e.getBoundingClientRect();
-        return [e.tagName, e.className, b.x, b.y, b.width, b.height, e.scrollWidth, e.scrollHeight, e.scrollTop, e.scrollLeft, e.getClientRects().length].join() }).join('\\n') })()";
+        var s = getComputedStyle(e), before = getComputedStyle(e, '::before');
+        return [e.tagName, e.className, b.x, b.y, b.width, b.height, e.scrollWidth, e.scrollHeight, e.scrollTop, e.scrollLeft, e.getClientRects().length, s.color, s.getPropertyValue('--a'), s.getPropertyValue('--b'), before.marginRight].join() }).join('\\n') })()";
 
 /// Los desplazamientos de la pagina y de sus cajas, como script que los repite.
 const SCROLLS: &str = "(function () { var all = document.getElementById('r').getElementsByTagName('*'), s = 'scrollTo(' + scrollX + ',' + scrollY + ');';

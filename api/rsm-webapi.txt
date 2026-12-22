@@ -50,6 +50,7 @@ Window:: fn media_changed(&mut self)
 Window:: fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice)
 Window:: fn media_source_attach(&mut self, url: &str, node: NodeId) -> bool
 Window:: fn media_source_detach(&mut self, node: NodeId)
+Window:: fn media_undelivered(&self) -> usize
 Window:: fn message_from(&mut self, source: crate::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)])
 Window:: fn module_scripts(&self) -> Vec<NodeId>
 Window:: fn navigation_body(&mut self, body: &crate::BodyTiming)
@@ -82,6 +83,7 @@ Window:: fn selection(&mut self) -> Option<((NodeId, u32), (NodeId, u32))>
 Window:: fn serialize_for_tests(&mut self, expr: &str) -> Result<HeldMessage, String>
 Window:: fn set_control_value(&mut self, node: NodeId, value: &str)
 Window:: fn set_focus(&mut self, node: Option<NodeId>)
+Window:: fn set_frame_tree(&mut self, tree: crate::FrameTree)
 Window:: fn set_hidden(&mut self, hidden: bool)
 Window:: fn set_selection(&mut self, anchor: (NodeId, u32), focus: (NodeId, u32))
 Window:: fn set_timezone(&mut self, changes: &[(i64, i32)])
