@@ -48,7 +48,7 @@ pub struct LazyGoal {
 const MAX_LAZY_LEVEL: u8 = 3;
 /// Tamanos minimos del fuente y de la funcion para aplazar su compilacion.
 const LAZY_SOURCE: usize = 4096;
-const LAZY_FUNC: u32 = 160;
+const LAZY_FUNC: u32 = 64;
 
 #[derive(Clone)]
 struct FnCtx {

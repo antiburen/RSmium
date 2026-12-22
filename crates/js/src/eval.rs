@@ -383,36 +383,44 @@ impl Runtime {
                 Box::new(ExtraCode { handlers: f.handlers.into(), evals: f.evals.into(), templates, tpl_cache })
             });
             let children: Box<[CodeId]> = f.children.iter().map(|&c| ids[c as usize]).collect();
-            let rare = (!children.is_empty() || f.lazy.is_some() || extra.is_some()).then(|| Box::new(RareCode { children, lazy: f.lazy, extra }));
-            let mut code = Code {
-                ops: f.ops.into(),
-                keys: keys.into(),
-                consts: data.clone(),
-                pos: f.pos.into(),
-                upvals: f.upvals.into(),
-                rare,
-                ics: Default::default(),
-                heat: Default::default(),
-                name: as_str(f.name),
-                src: f.src,
-                nparams: f.nparams,
-                nregs: f.nregs.max(1),
-                length: f.length,
-                flags: f.flags,
-                args_reg: f.args_reg,
-                rest_reg: f.rest_reg,
+            let rare = (!children.is_empty() || extra.is_some()).then(|| Box::new(RareCode { children, extra }));
+            let old = stub.filter(|_| i == root);
+            let (name, src, upvals) = match old {
+                Some((_, o)) => (o.name, o.src, o.upvals.clone()),
+                None => (as_str(f.name), f.src, f.upvals.into()),
             };
-            let (id, code) = match stub {
-                Some((id, old)) if i == root => {
-                    (code.name, code.src, code.upvals) = (old.name, old.src, old.upvals.clone());
-                    let code = Rc::new(code);
+            let lazy = f.lazy.map(|l| *l);
+            // La cabecera es la misma con lo compilado o sin ello.
+            macro_rules! code {
+                ($body:expr) => {
+                    Code {
+                        consts: data.clone(),
+                        upvals,
+                        lazy,
+                        name,
+                        src,
+                        nparams: f.nparams,
+                        nregs: f.nregs.max(1),
+                        length: f.length,
+                        flags: f.flags,
+                        args_reg: f.args_reg,
+                        rest_reg: f.rest_reg,
+                        body: $body,
+                    }
+                };
+            }
+            let code: Rc<Code> = if f.flags & flags::LAZY != 0 {
+                Rc::new(code!([]))
+            } else {
+                let body = Body { ops: f.ops.into(), keys: keys.into(), pos: f.pos.into(), rare, ics: Default::default(), heat: Default::default() };
+                Rc::new(code!([body]))
+            };
+            let id = match old {
+                Some((id, _)) => {
                     self.heap.replace_code(id, code.clone());
-                    (id, code)
+                    id
                 }
-                _ => {
-                    let code = Rc::new(code);
-                    (self.heap.alloc_code(code.clone()), code)
-                }
+                None => self.heap.alloc_code(code.clone()),
             };
             ids.push(id);
             last = Some((id, code));
@@ -444,7 +452,7 @@ impl Runtime {
         Ok(())
     }
     fn compile_stub(&mut self, id: CodeId, stub: &Code) -> Res<Rc<Code>> {
-        let Some(lazy) = stub.rare.as_ref().and_then(|r| r.lazy.as_ref()) else { return Err(self.type_err("bad bytecode")) };
+        let Some(lazy) = stub.lazy.as_ref() else { return Err(self.type_err("bad bytecode")) };
         let source = stub.consts.source.clone();
         let mut vars = Vec::with_capacity(lazy.vars.len());
         for &(name, kind, chk) in &lazy.vars {
