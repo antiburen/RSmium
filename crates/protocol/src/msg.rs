@@ -77,6 +77,9 @@ wire_enum! {
             page: PageId, doc: DocumentId, enabled: bool, cookies_allowed: bool, cookies: String,
             local: Vec<(String, String)>, visited: Vec<String>, referrer: String, history_length: u32,
             time_origin_ms: i64,
+            /// Tiempos de la peticion del documento (Navigation Timing), contados desde
+            /// `time_origin_ms`; opacos (todo a 0) si no hubo red o no se pueden saber.
+            navigation: ResourceTiming,
             /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento.
             notifications: Option<bool>,
         },
@@ -136,6 +139,8 @@ wire_enum! {
         Broadcast = 410 { page: PageId, doc: DocumentId, ctx: u32, channels: Vec<u32>, data: Bytes },
         /// Novedad de una peticion de Web Locks del documento o de uno de sus workers.
         Locks = 411 { page: PageId, doc: DocumentId, ctx: u32, event: LockEvent },
+        /// Fin y tamanos del cuerpo del documento (Navigation Timing), antes de `DocumentEnd`.
+        DocumentTiming = 412 { page: PageId, doc: DocumentId, body: BodyTiming },
         /// WebSocket `socket` de este documento: el apreton de manos termino. Estos mensajes
         /// llevan el documento para que el renderer ignore lo que llegue tras una navegacion.
         WsOpened = 100 { page: PageId, doc: DocumentId, socket: u32, protocol: String, extensions: String },
@@ -437,7 +442,8 @@ impl ToRenderer {
                 check(time_zone.len() <= limits::MAX_TIME_CHANGES && time_zone.iter().all(|c| c.1.abs() <= 24 * 60), "zona horaria")?;
                 check(languages.len() <= 32 && languages.iter().all(|l| l.len() <= 64), "idiomas")
             }
-            ScriptContext { cookies, local, visited, referrer, history_length, .. } => {
+            ScriptContext { cookies, local, visited, referrer, history_length, navigation, .. } => {
+                check_timing(navigation)?;
                 max_len(cookies, limits::MAX_COOKIE_STRING, "cookies")?;
                 max_len(referrer, limits::MAX_URL, "referrer")?;
                 check(local.iter().map(|i| i.0.len() + i.1.len()).sum::<usize>() <= limits::MAX_STORAGE_ITEM, "almacenamiento")?;

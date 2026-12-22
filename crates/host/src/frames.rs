@@ -120,7 +120,7 @@ pub(crate) struct Node {
 pub(crate) enum FrameEv {
     Head(Box<rsm_net::ResponseHead>),
     Data(Vec<u8>),
-    Done,
+    Done(rsm_net::BodyTiming),
     Error(rsm_net::NetError),
 }
 
@@ -217,7 +217,7 @@ fn pump_events(fetch: &mut Fetch, inbox: &crate::inbox::Inbox<HostMsg>, frame: F
                     if let Some(e) = log.as_mut() {
                         e.error("documento demasiado grande");
                     }
-                    inbox.push(HostMsg::Frame { frame, nav, ev: FrameEv::Done });
+                    inbox.push(HostMsg::Frame { frame, nav, ev: FrameEv::Done(Default::default()) });
                     return;
                 }
                 // La interfaz no debe acumular un documento entero si va mas lenta que la red.
@@ -227,11 +227,11 @@ fn pump_events(fetch: &mut Fetch, inbox: &crate::inbox::Inbox<HostMsg>, frame: F
                 FrameEv::Data(d)
             }
             Some(Event::Progress { .. }) => continue,
-            Some(Event::Done { .. }) => FrameEv::Done,
+            Some(Event::Done { timing, .. }) => FrameEv::Done(timing),
             Some(Event::Error(e)) => FrameEv::Error(e),
             None => return,
         };
-        let last = matches!(ev, FrameEv::Done | FrameEv::Error(_));
+        let last = matches!(ev, FrameEv::Done(_) | FrameEv::Error(_));
         inbox.push(HostMsg::Frame { frame, nav, ev });
         if last {
             return;
@@ -593,7 +593,7 @@ impl Processes {
                     top_origin: pctx.top_origin.clone(),
                     address_space: pctx.address_space,
                 };
-                let Some((page, doc)) = self.commit_frame(id, ctx, head, csp, true) else { return self.notify_loaded(id) };
+                let Some((page, doc)) = self.commit_frame(id, ctx, head, crate::timing::no_timing(), csp, true) else { return self.notify_loaded(id) };
                 self.document_data(page, doc, text.as_bytes());
                 self.document_end(page, doc, None);
             }
@@ -669,6 +669,7 @@ impl Processes {
         id: FrameId,
         mut ctx: DocContext,
         response: rsm_protocol::ResponseHead,
+        navigation: rsm_protocol::ResourceTiming,
         csp: Vec<String>,
         inherits_process: bool,
     ) -> Option<(PageId, DocumentId)> {
@@ -761,7 +762,9 @@ impl Processes {
             seen = Some(p.net.client.cookies().cookie_header(&cc).unwrap_or_default()).filter(|c| c.len() <= limits::MAX_COOKIE_STRING);
         }
         let opaque = p.ctx.as_ref().is_some_and(|c| c.origin.is_opaque());
-        if let ToRenderer::ScriptContext { enabled: e, cookies_allowed, cookies, .. } = &mut context {
+        if let ToRenderer::ScriptContext { enabled: e, cookies_allowed, cookies, time_origin_ms, navigation: timing, .. } = &mut context {
+            *time_origin_ms -= navigation.marks.last().map_or(0, |m| i64::from(*m / 10));
+            *timing = navigation;
             *cookies_allowed = enabled && !opaque;
             *e = enabled;
             *cookies = seen.filter(|_| *cookies_allowed).unwrap_or_default();
@@ -837,7 +840,8 @@ impl Processes {
                     doc_head.headers.truncate(limits::MAX_HEADERS);
                     csp = parent_csp;
                 }
-                if self.commit_frame(id, ctx, doc_head, csp, inherits).is_none() {
+                let timing = crate::timing::navigation_timing(&head);
+                if self.commit_frame(id, ctx, doc_head, timing, csp, inherits).is_none() {
                     self.block_frame(id, url.as_str(), "sin proceso");
                 }
                 self.recompose_all(self.frames.get(&id).map_or(parent, |f| f.top), out);
@@ -849,11 +853,12 @@ impl Processes {
                 }
                 self.document_data(page, doc, &data);
             }
-            FrameEv::Done => {
+            FrameEv::Done(timing) => {
                 if let Some(f) = self.frames.get_mut(&id) {
                     f.nav = None;
                 }
                 if let Some((page, doc)) = page.and_then(|p| Some((p, self.pages.get(&p)?.doc))) {
+                    self.document_timing(page, doc, &timing);
                     self.document_end(page, doc, None);
                 }
             }

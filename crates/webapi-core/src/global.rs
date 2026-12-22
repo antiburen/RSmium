@@ -36,6 +36,8 @@ pub struct WindowOptions {
     pub cookies_allowed: bool,
     /// Milisegundos desde la epoca Unix al inicio de la navegacion.
     pub time_origin: f64,
+    /// Tiempos de la peticion del documento, contados desde `time_origin`.
+    pub navigation: crate::host::NavigationTiming,
     /// Profundidad en el arbol de marcos: 0 en la ventana de nivel superior.
     pub frame_depth: u8,
     /// `window.name` inicial (el atributo `name` del marco).
@@ -66,6 +68,7 @@ impl Default for WindowOptions {
             csp: Vec::new(),
             cookies_allowed: true,
             time_origin: 0.0,
+            navigation: Default::default(),
             frame_depth: 0,
             frame_name: String::new(),
             origin: None,
@@ -284,6 +287,7 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
     page.languages = o.languages.clone();
     page.pdf_viewer = o.pdf_viewer;
     page.time_origin = o.time_origin;
+    page.navigation = o.navigation.clone();
     page.cookies_allowed = o.cookies_allowed;
     page.frame.depth = o.frame_depth;
     page.window_name = o.frame_name.clone();

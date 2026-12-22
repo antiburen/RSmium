@@ -472,6 +472,17 @@ impl Page {
         }
     }
 
+    /// Fin y tamanos del cuerpo del documento (Navigation Timing).
+    pub fn document_timing(&mut self, b: rsm_webapi::BodyTiming) {
+        if let Some(d) = &mut self.doc {
+            // Si el documento se vuelve a empezar (otra codificacion), la ventana nueva lo conserva.
+            if let Some(o) = &mut d.script_options {
+                o.navigation.body = b.clone();
+            }
+            d.js(move |w| w.navigation_body(&b));
+        }
+    }
+
     /// Fin y tamanos del cuerpo de una respuesta (para la linea de tiempo de la ventana).
     pub fn body_timing(&mut self, id: RequestId, b: rsm_webapi::BodyTiming) {
         if let Some(d) = &mut self.doc {

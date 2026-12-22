@@ -449,6 +449,7 @@ global: WindowOptions.frame_depth: u8
 global: WindowOptions.frame_name: String
 global: WindowOptions.languages: Vec<String>
 global: WindowOptions.limits: Limits
+global: WindowOptions.navigation: crate::host::NavigationTiming
 global: WindowOptions.origin: Option<String>
 global: WindowOptions.pdf_viewer: bool
 global: WindowOptions.referrer: String
@@ -818,6 +819,7 @@ page: PageState.last_modified: String
 page: PageState.media: crate::areas::Pending
 page: PageState.media_sources: std::collections::HashMap<String, rsm_js::Rooted>
 page: PageState.mo: crate::mutation::MoState
+page: PageState.navigation: crate::host::NavigationTiming
 page: PageState.net: crate::net::NetState
 page: PageState.pdf_viewer: bool
 page: PageState.popovers: Vec<NodeId>

@@ -117,7 +117,8 @@ fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
                         "<script>let ok = 0, ko = 0; const fin = () => {{ if (ok + ko == {n}) document.title = 'ws ' + ok + ' ' + ko; }};
                          for (let i = 0; i < {n}; i++) {{ const w = new WebSocket('ws://127.0.0.1:{port}/', 'chat'); w.onopen = () => {{ ok++; fin(); }}; w.onerror = () => {{ ko++; fin(); }}; }}</script>"
                     );
-                    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let head =
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                     let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(body.as_bytes()));
                     return;
                 }
@@ -200,6 +201,57 @@ fn pump_until(p: &mut Processes, timeout: Duration, mut f: impl FnMut(&PageEvent
         }
     }
     all
+}
+
+/// Navigation Timing: la entrada de navegacion lleva los tiempos y tamanos de la peticion del
+/// documento, y el reloj de la pagina cuenta desde que se pidio.
+#[test]
+fn navigation_timing_reaches_the_document() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let _ = s.read(&mut [0; 4096]);
+            let body = "<!DOCTYPE html><title>x</title><script>addEventListener('load', () => { try { \
+                const e = performance.getEntriesByType('navigation')[0], t = performance.timing; \
+                document.title = [e.domainLookupStart, e.domainLookupEnd, e.connectEnd, e.requestStart, e.responseStart, e.responseEnd, \
+                    e.encodedBodySize, e.decodedBodySize, t.responseStart - t.navigationStart, performance.now() >= e.responseEnd - 1000].join(); } catch (x) { document.title = 'ERR,' + x; } });</script>";
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let (mut head, body, _) = net.client.fetch(Request::navigate(url)).collect().unwrap();
+    // Tiempos fijos (en microsegundos): la respuesta tardo 5 s, sin esperar de verdad.
+    head.timing = rsm_net::Timing {
+        domain_lookup_start: 1_000,
+        domain_lookup_end: 2_000,
+        connect_start: 2_000,
+        connect_end: 3_000,
+        request_start: 4_000,
+        response_start: 5_000_000,
+        next_hop_protocol: "http/1.1".into(),
+        timing_allow_passed: true,
+        ..Default::default()
+    };
+    let page = p
+        .create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net: net.clone(), width: 640, height: 400, scale: 1.0, zoom: 1.0, visible: true })
+        .unwrap();
+    let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+    assert!(p.document_data(page, doc, &body));
+    p.document_timing(page, doc, &rsm_net::BodyTiming { response_end: 5_001_000, transfer_size: 400, encoded_body_size: 100, decoded_body_size: 100 });
+    p.document_end(page, doc, None);
+    let mut title = String::new();
+    pump_until(&mut p, Duration::from_secs(30), |e| {
+        if let PageEvent::Title { title: t, .. } = e {
+            title = t.clone();
+        }
+        title.contains(',')
+    });
+    assert_eq!(title, "1,2,3,4,5000,5001,100,100,5000,true");
 }
 
 #[test]

@@ -195,6 +195,10 @@ impl Script {
         let ((url, content_type, charset), (start, time), (waker, fonts)) = (doc, clock, env);
         let loan: Loan<View> = Rc::default();
         let q: Rc<RefCell<Queue>> = Rc::default();
+        // El reloj de la pagina cuenta desde que se pidio el documento: lo que tardo la respuesta ya
+        // ha pasado. `responseStart` es la ultima marca.
+        let waited = o.navigation.response.marks.last().copied().unwrap_or(0.0).clamp(0.0, 3_600_000.0);
+        let start = start.checked_sub(std::time::Duration::from_secs_f64(waited / 1000.0)).unwrap_or(start);
         let clock = Rc::new(Clock { start, time: Cell::new(time), held: Cell::new(None) });
         let bridge = Bridge {
             view: loan.clone(),
@@ -219,6 +223,7 @@ impl Script {
             csp,
             cookies_allowed: o.cookies_allowed,
             time_origin: o.time_origin_ms,
+            navigation: o.navigation.clone(),
             frame_depth: frame.map_or(0, |f| f.depth.max(1)),
             frame_name: frame.map(|f| f.name.clone()).unwrap_or_default(),
             origin: frame.map(|f| f.origin.clone()),

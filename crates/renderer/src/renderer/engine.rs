@@ -57,6 +57,8 @@ pub struct ScriptContext {
     pub referrer: String,
     pub history_length: u32,
     pub time_origin_ms: i64,
+    /// Tiempos de la peticion del documento.
+    pub navigation: rsm_protocol::ResourceTiming,
     /// Lo que el usuario ya decidio sobre las notificaciones de su origen.
     pub notifications: Option<bool>,
 }
@@ -338,6 +340,8 @@ pub trait PageEngine {
     fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {}
     /// Llega antes del `load_document` del documento `ctx.doc`.
     fn script_context(&mut self, host: &mut dyn EngineHost, ctx: ScriptContext) {}
+    /// Fin y tamanos del cuerpo del documento (antes de `document_end`).
+    fn document_timing(&mut self, host: &mut dyn EngineHost, body: &rsm_protocol::BodyTiming) {}
     fn set_environment(&mut self, host: &mut dyn EngineHost, env: Arc<Environment>) {}
     fn media_event(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: MediaEvent) {}
     /// Formatos de medios que el sistema decodifica de verdad.

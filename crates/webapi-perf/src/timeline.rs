@@ -69,7 +69,7 @@ const TIMING: &[&str] = &[
 ];
 
 /// Un instante de `PerformanceTiming`, en ms desde el origen; 0 si no se conoce o no ha
-/// llegado. De la red no se da nada: los scripts no la ven.
+/// llegado. Los de la red son los de la peticion del documento.
 fn timing_value(cx: &Cx, name: &str) -> Option<f64> {
     if !TIMING.contains(&name) {
         return None;
@@ -77,7 +77,12 @@ fn timing_value(cx: &Cx, name: &str) -> Option<f64> {
     Some(match name {
         "domInteractive" | "domContentLoadedEventStart" | "domContentLoadedEventEnd" => cx.ex.interactive.get(),
         "domComplete" | "loadEventStart" | "loadEventEnd" => cx.ex.complete.get(),
-        _ => 0.0,
+        "responseEnd" => cx.page.borrow().navigation.body.response_end,
+        _ => {
+            let n = &cx.page.borrow().navigation.response;
+            let at = crate::resource::MARK_NAMES.iter().position(|m| *m == name);
+            at.and_then(|i| n.marks.get(i).copied()).filter(|_| n.timing_allow_passed).unwrap_or(0.0)
+        }
     })
 }
 

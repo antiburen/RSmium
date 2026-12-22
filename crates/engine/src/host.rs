@@ -727,6 +727,8 @@ pub struct ScriptOptions {
     pub budget_clock: Option<rsm_js::BudgetClock>,
     /// Milisegundos desde 1970 (UTC) al empezar la navegacion.
     pub time_origin_ms: f64,
+    /// Tiempos de la peticion del documento, contados desde `time_origin_ms`.
+    pub navigation: rsm_webapi::NavigationTiming,
     /// Cambios de hora de la zona del usuario, por orden. Vacia: UTC.
     pub time_zone: Vec<TimeChange>,
     /// Presupuesto de workers y lienzos, comun a los documentos de una pagina y sus marcos.

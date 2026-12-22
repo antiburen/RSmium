@@ -1032,6 +1032,22 @@ fn timed(c: &Client, r: Request) -> (ResponseHead, BodyTiming) {
     panic!("sin fin")
 }
 
+/// Fetch: un GET o HEAD al mismo origen no lleva `Origin` aunque sea en modo `cors`; un POST al
+/// mismo origen si.
+#[test]
+fn same_origin_get_and_head_send_no_origin() {
+    let srv = serve(|s, _, _| respond(s, "200 OK", &[], b""));
+    let c = http_client();
+    let page = srv.url("/");
+    for (method, path, origin) in [(Method::Get, "/g", false), (Method::Head, "/h", false), (Method::Post, "/p", true)] {
+        let mut r = Request::cors(method, srv.url(path), &page, Site::from_url(&page));
+        r.allow_local_network = true;
+        assert!(c.fetch(r).collect().is_ok());
+        let sent = srv.reqs.lock().unwrap().iter().rfind(|r| r.line().contains(path)).cloned().unwrap();
+        assert_eq!(sent.header("origin"), origin.then(|| page.origin().serialize()), "{path}");
+    }
+}
+
 /// Con un nombre que hay que resolver (un literal IP no se resuelve), la conexion empieza cuando
 /// acaba la resolucion: con los tiempos desordenados el renderer rechaza la respuesta y se cierra.
 #[test]

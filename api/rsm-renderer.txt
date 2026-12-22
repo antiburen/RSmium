@@ -157,6 +157,7 @@ renderer::engine: PageEngine: fn coord_event(&mut self, host: &mut dyn EngineHos
 renderer::engine: PageEngine: fn dialog_reply(&mut self, host: &mut dyn EngineHost, dialog: u32, accepted: bool, text: Option<&str>)
 renderer::engine: PageEngine: fn document_data(&mut self, host: &mut dyn EngineHost, data: &[u8])
 renderer::engine: PageEngine: fn document_end(&mut self, host: &mut dyn EngineHost, error: Option<NetErrorCode>)
+renderer::engine: PageEngine: fn document_timing(&mut self, host: &mut dyn EngineHost, body: &rsm_protocol::BodyTiming)
 renderer::engine: PageEngine: fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, text: Option<&str>)
 renderer::engine: PageEngine: fn fetch_blocked(&mut self, host: &mut dyn EngineHost, id: RequestId, blocked: &str)
 renderer::engine: PageEngine: fn fetch_data(&mut self, host: &mut dyn EngineHost, id: RequestId, data: &[u8])
@@ -202,6 +203,7 @@ renderer::engine: ScriptContext.doc: DocumentId
 renderer::engine: ScriptContext.enabled: bool
 renderer::engine: ScriptContext.history_length: u32
 renderer::engine: ScriptContext.local: Vec<(String, String)>
+renderer::engine: ScriptContext.navigation: rsm_protocol::ResourceTiming
 renderer::engine: ScriptContext.notifications: Option<bool>
 renderer::engine: ScriptContext.referrer: String
 renderer::engine: ScriptContext.time_origin_ms: i64
