@@ -81,6 +81,7 @@ Page:: fn set_screen(&mut self, host: &mut dyn Host, screen: rsm_webapi::ScreenI
 Page:: fn set_video_overlay(&mut self, on: bool)
 Page:: fn set_visible(&mut self, host: &mut dyn Host, visible: bool)
 Page:: fn set_visited_links(&mut self, urls: Vec<String>)
+Page:: fn set_window_context(&mut self, context: Option<WindowState>)
 Page:: fn set_zoom(&mut self, host: &mut dyn Host, zoom: f32)
 Page:: fn stop(&mut self, host: &mut dyn Host)
 Page:: fn stop_find(&mut self, host: &mut dyn Host, action: StopFind)
@@ -92,6 +93,7 @@ Page:: fn tick(&mut self, host: &mut dyn Host, now: Instant) -> Option<Instant>
 Page:: fn timer_due(&self) -> Option<Instant>
 Page:: fn unload_document(&mut self, host: &mut dyn Host)
 Page:: fn wheel_seen(&mut self, host: &mut dyn Host, event: &InputEvent)
+Page:: fn window_state(&mut self, host: &mut dyn Host, state: WindowState)
 Page:: fn ws_notice(&mut self, host: &mut dyn Host, socket: u32, notice: rsm_webapi::WsNotice)
 ReferrerPolicy:: fn parse(s: &str) -> Option<ReferrerPolicy>
 ResponseHead:: fn charset(&self) -> Option<String>
@@ -322,6 +324,7 @@ host: Host: fn set_hover_link(&mut self, url: Option<&str>)
 host: Host: fn set_title(&mut self, title: &str)
 host: Host: fn text_input_state(&mut self, editable: bool, caret: IRect)
 host: Host: fn warn(&mut self, message: &str, source: &str)
+host: Host: fn window_op(&mut self, op: WindowOp, referrer_policy: Option<ReferrerPolicy>)
 host: Host: fn ws_abort(&mut self, socket: u32)
 host: Host: fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str)
 host: Host: fn ws_open(&mut self, socket: u32, url: &str, protocols: &[String])
@@ -369,7 +372,7 @@ host: MouseButton::Left
 host: MouseButton::Middle
 host: MouseButton::Other
 host: MouseButton::Right
-host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form: bool, pub referrer_policy: Option<ReferrerPolicy>,
+host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form: bool, pub opener: bool, pub referrer_policy: Option<ReferrerPolicy>,
 host: NavigationRequest.method: &'static str
 host: NavigationRequest.url: String
 host: PageOptions.composited: bool
@@ -495,6 +498,8 @@ host: type RequestId = u32
 host: type Waker = Arc<dyn Fn() + Send + Sync>
 host: use crate::clipboard::{Clipboard, ClipboardImage, ClipboardOutcome}
 host: use rsm_webapi::{FrameSel, FrameTree, NamedBase, PageBudget, Permission, WindowRef, WsNotice, validate_message}
+host: use rsm_webapi::{FrameSel, FrameTree, NamedBase, PageBudget, Permission, WindowRef, WsNotice, validate_message}
+host: use rsm_webapi::{FrameSel, FrameTree, NamedBase, PageBudget, Permission, PopupFeatures, WindowOp, WindowRef, WindowState, WsNotice, validate_message}
 host: use rsm_webapi::{MseCodec, MseRequest}
 impl Composer
 impl Composition

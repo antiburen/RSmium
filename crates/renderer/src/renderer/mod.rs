@@ -545,6 +545,9 @@ impl EngineHost for PageCtx {
             self.out.push(ToBrowser::PostMessage { page: self.id, doc: self.doc, target, target_origin: target_origin.into(), data: Bytes(data), ports });
         }
     }
+    fn window_op(&mut self, op: rsm_protocol::WindowOp) {
+        self.out.push(ToBrowser::Window { page: self.id, doc: self.doc, op });
+    }
     fn navigate_frame(&mut self, window: Option<rsm_protocol::WindowRef>, name: &str, req: NavigationRequest) {
         self.out.push(ToBrowser::NavigateFrame {
             page: self.id,
@@ -558,6 +561,7 @@ impl EngineHost for PageCtx {
             user_gesture: req.user_gesture,
             replace: req.replace,
             form: req.form,
+            opener: req.opener,
             referrer_policy: req.referrer_policy,
         });
     }
@@ -801,6 +805,7 @@ impl Process {
             | T::FrameContext { page, .. }
             | T::FrameLoaded { page, .. }
             | T::FrameMessage { page, .. }
+            | T::WindowState { page, .. }
             | T::FrameTree { page, .. }
             | T::PortMessage { page, .. }
             | T::Idb { page, .. }
@@ -943,6 +948,7 @@ impl Process {
                 e.frame_tree(h, rsm_engine::host::FrameTree { self_index, top, parent, children, same_top, same_parent, same_children })
             }
             T::PortMessage { doc, port, data, ports, .. } if doc == h.doc => e.port_message(h, port, &data.0, &ports),
+            T::WindowState { doc, state, .. } => e.window_state(h, doc, state),
             T::Idb { doc, ctx, data, .. } if doc == h.doc => e.idb_message(h, ctx, &data.0),
             T::Cache { doc, ctx, data, .. } if doc == h.doc => e.cache_message(h, ctx, &data.0),
             T::Broadcast { doc, ctx, channels, data, .. } if doc == h.doc => {

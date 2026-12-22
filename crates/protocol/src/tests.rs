@@ -380,6 +380,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             user_gesture: true,
             replace: false,
             form: true,
+            opener: true,
             referrer_policy: ReferrerPolicy::Origin,
         },
         ToBrowser::WsOpen { page: 1, doc: 2, socket: 3, url: "wss://a.example/s".into(), protocols: vec!["a".into(), "b".into()] },

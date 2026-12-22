@@ -889,11 +889,13 @@ impl Doc {
             return;
         }
         let referrer_policy = self.navigation_policy(Some(link));
+        let opener = self.keeps_opener(Some(link), target.unwrap_or_default());
         self.go(
             host,
             target,
             NavigationRequest {
                 referrer_policy,
+                opener,
                 url: url.into_string(),
                 method: "GET",
                 body: None,
@@ -980,6 +982,7 @@ impl Doc {
         let blank = target.as_deref().is_some_and(|t| trim(t).eq_ignore_ascii_case("_blank"));
         let req = NavigationRequest {
             referrer_policy: self.navigation_policy(Some(form)),
+            opener: self.keeps_opener(Some(form), target.as_deref().unwrap_or_default()),
             url: s.url,
             method: s.method,
             body: s.body,

@@ -111,6 +111,7 @@ renderer::engine: EngineHost: fn set_hover_link(&mut self, url: Option<&str>)
 renderer::engine: EngineHost: fn set_title(&mut self, title: &str)
 renderer::engine: EngineHost: fn storage(&mut self, op: StorageOp) -> RequestId
 renderer::engine: EngineHost: fn text_input_state(&mut self, editable: bool, caret: Rect)
+renderer::engine: EngineHost: fn window_op(&mut self, op: rsm_protocol::WindowOp)
 renderer::engine: EngineHost: fn ws_abort(&mut self, socket: u32)
 renderer::engine: EngineHost: fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str)
 renderer::engine: EngineHost: fn ws_open(&mut self, socket: u32, url: &str, protocols: Vec<String>)
@@ -151,7 +152,7 @@ renderer::engine: FrameNavigation.replace: bool
 renderer::engine: FrameNavigation.sandbox: u32
 renderer::engine: FrameNavigation.srcdoc: Option<String>
 renderer::engine: FrameNavigation.url: String
-renderer::engine: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form: bool, pub referrer_policy: ReferrerPolicy,
+renderer::engine: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form: bool, pub opener: bool, pub referrer_policy: ReferrerPolicy,
 renderer::engine: NavigationRequest.method: String
 renderer::engine: NavigationRequest.url: String
 renderer::engine: PageEngine: fn autofill(&mut self, host: &mut dyn EngineHost, field: u32, values: &[(rsm_protocol::autofill::FieldRole, String)])
@@ -207,6 +208,7 @@ renderer::engine: PageEngine: fn tick(&mut self, host: &mut dyn EngineHost, now:
 renderer::engine: PageEngine: fn timer_due(&self) -> Option<Instant>
 renderer::engine: PageEngine: fn unload_document(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn wheel_seen(&mut self, host: &mut dyn EngineHost, event: &InputEvent)
+renderer::engine: PageEngine: fn window_state(&mut self, host: &mut dyn EngineHost, doc: DocumentId, state: rsm_protocol::WindowState)
 renderer::engine: PageEngine: fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: rsm_engine::host::WsNotice)
 renderer::engine: ScriptContext.clipboard_read: Option<bool>
 renderer::engine: ScriptContext.cookies: String

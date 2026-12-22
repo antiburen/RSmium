@@ -1130,6 +1130,7 @@ fn hostile_main() -> ! {
         user_gesture,
         replace: false,
         form: true,
+        opener: false,
         referrer_policy: ReferrerPolicy::Default,
     };
     let post = |page: u32, target: WindowRef, origin: &str, text: &str| ToBrowser::PostMessage {
@@ -1181,6 +1182,7 @@ fn hostile_main() -> ! {
                     user_gesture: true,
                     replace: false,
                     form: false,
+                    opener: false,
                     referrer_policy: ReferrerPolicy::Default,
                 });
                 send(&ToBrowser::NavigateFrame {
@@ -1195,6 +1197,7 @@ fn hostile_main() -> ! {
                     user_gesture: true,
                     replace: false,
                     form: false,
+                    opener: false,
                     referrer_policy: ReferrerPolicy::Default,
                 });
             }

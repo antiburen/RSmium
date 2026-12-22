@@ -152,6 +152,7 @@ Processes:: fn background_at_create(&self, page: PageId) -> Option<bool>
 Processes:: fn before_unload(&mut self, top: PageId) -> bool
 Processes:: fn clipboard_read_reply(&mut self, top: PageId, id: RequestId, result: Result<Contents, ClipboardStatus>)
 Processes:: fn clipboard_write_reply(&mut self, (page, doc, request): (PageId, DocumentId, u32), status: ClipboardStatus)
+Processes:: fn bind_window(&mut self, window: u32, tab: u64)
 Processes:: fn close_page(&mut self, page: PageId)
 Processes:: fn close_profile_requests(&mut self, incognito: bool)
 Processes:: fn composite_videos(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32))
@@ -216,11 +217,15 @@ Processes:: fn snapshot(&self, page: PageId) -> Option<Vec<u8>>
 Processes:: fn stop(&mut self, page: PageId)
 Processes:: fn stop_find(&mut self, page: PageId, action: StopFindAction)
 Processes:: fn storage_access_reply(&mut self, page: PageId, request: RequestId, decision: Option<bool>) -> Option<(Site, Site)>
+Processes:: fn tab_closed(&mut self, tab: u64)
+Processes:: fn tab_page(&mut self, tab: u64, page: PageId)
 Processes:: fn test_eval(&mut self, page: PageId, code: &str)
 Processes:: fn thaw(&mut self, page: PageId)
 Processes:: fn top_of(&self, page: PageId) -> PageId
 Processes:: fn videos(&self, page: PageId) -> &[rsm_protocol::VideoRect]
 Processes:: fn wait(&self, timeout: Duration)
+Processes:: fn window_closed(&mut self, window: u32)
+Processes:: fn window_tab(&self, window: u32) -> Option<u64>
 ScriptPolicy:: fn allows(&self, url: &Url) -> bool
 ScriptPolicy:: fn allows_in(&self, url: &Url, incognito: bool) -> bool
 ScriptPolicy:: fn clear_visited(&mut self)
@@ -333,6 +338,7 @@ host: HostConfig.message_burst: u32
 host: HostConfig.message_rate: u32
 host: HostConfig.net_log: Option<Arc<crate::netlog::NetLog>>, pub passkeys: Option<Arc<dyn rsm_sys::webauthn::Authenticator>>,
 host: HostConfig.ping_interval: Duration
+host: HostConfig.popups_without_gesture: bool
 host: HostConfig.soft_memory_limit: u64
 host: NetContext.client: Client
 host: NetContext.incognito: bool
@@ -342,21 +348,15 @@ host: PageEvent::AutofillFocus { page: PageId, frame: PageId, doc: DocumentId, f
 host: PageEvent::BeforeUnload { page: PageId, ask: bool, frame: bool }
 host: PageEvent::Clipboard { page: PageId, data: rsm_sys::window::clipboard::Contents, reply: Option<(PageId, DocumentId, u32)> }
 host: PageEvent::ContextMenu { page: PageId, info: ContextMenuInfo }
+host: PageEvent::Audible { page: PageId, audible: bool }
+host: PageEvent::AutofillFocus { page: PageId, frame: PageId, doc: DocumentId, field: Option<rsm_protocol::autofill::AutofillField>, origin: Origin }
+host: PageEvent::BeforeUnload { page: PageId, ask: bool, frame: bool }
+host: PageEvent::Clipboard { page: PageId, text: String }
+host: PageEvent::ContextMenu { page: PageId, info: ContextMenuInfo }
 host: PageEvent::Cursor { page: PageId, cursor: Cursor }
-host: PageEvent::Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String, embedded: bool }
-host: PageEvent::Download { page: PageId, url: Url }
 host: PageEvent::Favicon { page: PageId, image: Arc<rsm_gfx::Image> }
-host: PageEvent::FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }
-host: PageEvent::FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool }
 host: PageEvent::Frame { page: PageId, damage: Vec<Rect> }
-host: PageEvent::Frozen { page: PageId, ok: bool }
-host: PageEvent::FullscreenEnded { page: PageId }
-host: PageEvent::FullscreenRequest { page: PageId, origin: String }
-host: PageEvent::GlFrame { page: PageId }
-host: PageEvent::Gone { page: PageId, reason: GoneReason }
-host: PageEvent::HistoryGo { page: PageId, delta: i32 }
 host: PageEvent::HoverLink { page: PageId, url: Option<Url> }
-host: PageEvent::LoadState { page: PageId, state: LoadState, progress: f32 }
 host: PageEvent::Navigate { page: PageId, nav: Box<PageNavigation> }
 host: PageEvent::PasskeyRequest { page: PageId, token: u64 }
 host: PageEvent::Permission { page: PageId, request: RequestId, kind: PermissionKind, origin: Origin }
@@ -365,9 +365,14 @@ host: PageEvent::Reload { page: PageId }
 host: PageEvent::SameDocument { page: PageId, url: Url, replace: bool }
 host: PageEvent::StorageAccess { page: PageId, frame: PageId, request: RequestId, origin: Origin }
 host: PageEvent::TextInput { page: PageId, editable: bool, caret: Rect }
+host: PageEvent::Permission { page: PageId, request: RequestId, kind: PermissionKind, origin: Origin }
+host: PageEvent::PopupBlocked { page: PageId, url: Url }
+host: PageEvent::Reload { page: PageId }
+host: PageEvent::SameDocument { page: PageId, url: Url, replace: bool }
+host: PageEvent::StorageAccess { page: PageId, frame: PageId, request: RequestId, origin: Origin }
+host: PageEvent::TextInput { page: PageId, editable: bool, caret: Rect }
 host: PageEvent::Title { page: PageId, title: String }
-host: PageEvent::Unresponsive { page: PageId, hung: bool }
-host: PageEvent::VideoFrame { page: PageId }
+host: PageEvent::Window { page: PageId, window: u32, nav: Option<Box<PageNavigation>>, features: Option<rsm_protocol::PopupFeatures> }, CloseWindow { page: PageId, window: u32 }, FocusWindow { page: PageId, window: u32 }, PopupBlocked { page: PageId, url: Url }, Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String, embedded: bool }, ContextMenu { page: PageId, info: ContextMenuInfo }, LoadState { page: PageId, state: LoadState, progress: f32 }, FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }, Permission { page: PageId, request: RequestId, kind: PermissionKind, origin: Origin }, StorageAccess { page: PageId, frame: PageId, request: RequestId, origin: Origin }, Clipboard { page: PageId, text: String }, SameDocument { page: PageId, url: Url, replace: bool }, TextInput { page: PageId, editable: bool, caret: Rect }, Unresponsive { page: PageId, hung: bool }, HistoryGo { page: PageId, delta: i32 }, Reload { page: PageId }, Download { page: PageId, url: Url }, Gone { page: PageId, reason: GoneReason }, Frozen { page: PageId, ok: bool }, BeforeUnload { page: PageId, ask: bool, frame: bool }, Audible { page: PageId, audible: bool }, VideoFrame { page: PageId }, GlFrame { page: PageId }, FullscreenRequest { page: PageId, origin: String }, FullscreenEnded { page: PageId }, AutofillFocus { page: PageId, frame: PageId, doc: DocumentId, field: Option<rsm_protocol::autofill::AutofillField>, origin: Origin }, FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool },
 host: PageNavigation.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form_check: Option<rsm_net::RedirectCheck>,
 host: PageNavigation.initiator: Origin
 host: PageNavigation.method: String

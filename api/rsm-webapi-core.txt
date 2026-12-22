@@ -440,6 +440,7 @@ frames: FrameState.depth: u8
 frames: FrameState.origin: Option<rsm_url::Origin>
 frames: FrameState.remotes: Vec<(WindowRef, rsm_js::Rooted)>
 frames: FrameState.tree: Option<FrameTree>
+frames: FrameState.windows: crate::windows::WindowsState
 frames: fn frame_key(n: NodeId) -> u32
 frames: fn receive(cx: &Cx, rt: &mut Runtime, source: WindowRef, origin: &str, items: Option<Vec<crate::worker::Item>>) -> Res<()>
 frames: struct FrameState
@@ -609,6 +610,7 @@ mod transplant
 mod traversal
 mod websocket
 mod window_api
+mod windows
 mod worker
 modules: Fail::Error(Rc<Rooted>)
 modules: Fail::Fetch(String)
@@ -976,6 +978,9 @@ window_api: fn set_identity(user_agent: Option<&str>, window_chrome: Option<bool
 window_api: fn set_physical_memory_mb(mb: u64)
 window_api: fn user_agent() -> &'static str
 window_api: struct MqlData
+windows: WindowsState.popups_blocked: bool
+windows: fn state(cx: &Cx, s: WindowState)
+windows: struct WindowsState
 worker: Child.deferred: RefCell<VecDeque<Down>>, pub module: bool, pub name: String, pub closing: Cell<bool>, pub started: Cell<bool>, pub canvas_budget: Arc<AtomicUsize>, pub csp: RefCell<Vec<crate::csp::Policy>>,
 worker: Child.down: wait::Receiver<Down>
 worker: Child.id: u32

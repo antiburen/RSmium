@@ -69,6 +69,8 @@ pub fn create(init: EngineInit) -> Box<dyn PageEngine> {
         environment: init.environment,
         context: None,
         frame: None,
+        doc: 0,
+        opened: None,
         services: Rc::new(RefCell::new(Services::default())),
         cookie_request: None,
         cookies_at: now,
@@ -91,6 +93,9 @@ struct Engine {
     context: Option<ScriptContext>,
     /// Si la pagina es un marco, lo que el navegador decidio del documento que esta por llegar.
     frame: Option<super::engine::FrameContext>,
+    /// Ventana del documento que se esta mostrando, y lo dicho del que se va a cargar.
+    doc: u64,
+    opened: Option<(u64, e::WindowState)>,
     services: Rc<RefCell<Services>>,
     /// Peticion de la copia de cookies en curso.
     cookie_request: Option<p::RequestId>,
@@ -524,6 +529,7 @@ impl e::Host for Bridge<'_> {
             user_gesture: r.user_gesture,
             replace: r.replace,
             form: r.form,
+            opener: r.opener,
             referrer_policy: referrer(r.referrer_policy),
         });
     }
@@ -773,9 +779,27 @@ impl e::Host for Bridge<'_> {
             user_gesture: r.user_gesture,
             replace: r.replace,
             form: r.form,
+            opener: r.opener,
             referrer_policy: referrer(r.referrer_policy),
         };
         self.0.navigate_frame(window.map(window_ref), name, req);
+    }
+    fn window_op(&mut self, op: e::WindowOp, referrer_policy: Option<e::ReferrerPolicy>) {
+        let op = match op {
+            e::WindowOp::Open { key, url, name, features, noopener, noreferrer: _, user_gesture } => p::WindowOp::Open {
+                key,
+                url,
+                name,
+                features: features.map(|f| p::PopupFeatures { width: f.width, height: f.height, left: f.left, top: f.top }),
+                noopener,
+                referrer_policy: referrer(referrer_policy),
+                user_gesture,
+            },
+            e::WindowOp::Close(target) => p::WindowOp::Close { target: target.map(window_ref) },
+            e::WindowOp::Focus(target) => p::WindowOp::Focus { target: window_ref(target) },
+            e::WindowOp::Disown => p::WindowOp::Disown {},
+        };
+        self.0.window_op(op);
     }
 }
 
@@ -785,6 +809,9 @@ fn window_ref(w: e::WindowRef) -> p::WindowRef {
         e::WindowRef::Parent => p::WindowRef::Parent {},
         e::WindowRef::Child(frame) => p::WindowRef::Child { frame },
         e::WindowRef::Frame(id) => p::WindowRef::Frame { id },
+        e::WindowRef::Opener => p::WindowRef::Opener {},
+        e::WindowRef::Popup(key) => p::WindowRef::Popup { key },
+        e::WindowRef::Window(id) => p::WindowRef::Window { id },
         e::WindowRef::Named(base, sel) => {
             use p::window_base as b;
             let (base, id) = match base {
@@ -1004,6 +1031,23 @@ impl PageEngine for Engine {
     fn script_context(&mut self, _host: &mut dyn EngineHost, ctx: ScriptContext) {
         self.context = Some(ctx);
     }
+    fn window_state(&mut self, host: &mut dyn EngineHost, doc: u64, state: p::WindowState) {
+        let state = match state {
+            p::WindowState::Context { opener, script_opened, name, popups_blocked, unblocked } => {
+                e::WindowState::Context { opener, script_opened, name, popups_blocked, unblocked }
+            }
+            p::WindowState::Closed { window } => match incoming_ref(window) {
+                Some(r) => e::WindowState::Closed(r),
+                None => return,
+            },
+        };
+        if doc != self.doc {
+            self.opened = Some((doc, state));
+            return;
+        }
+        self.page.window_state(&mut Bridge(host), state);
+        self.after(host);
+    }
     fn frame_context(&mut self, _host: &mut dyn EngineHost, ctx: super::engine::FrameContext) {
         self.frame = Some(ctx);
     }
@@ -1015,17 +1059,7 @@ impl PageEngine for Engine {
         self.page.frame_tree(tree);
     }
     fn frame_message(&mut self, host: &mut dyn EngineHost, source: p::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)]) {
-        let source = match source {
-            p::WindowRef::Top {} => e::WindowRef::Top,
-            p::WindowRef::Parent {} => e::WindowRef::Parent,
-            p::WindowRef::Child { frame } => e::WindowRef::Child(frame),
-            p::WindowRef::Frame { id } => e::WindowRef::Frame(id),
-            // Un hermano con nombre: el mismo objeto que `parent.frames[nombre]`.
-            p::WindowRef::Named { base, index: u32::MAX, name, .. } if base == p::window_base::PARENT => {
-                e::WindowRef::Named(e::NamedBase::Parent, e::FrameSel::Name(name.into()))
-            }
-            p::WindowRef::Named { .. } => return,
-        };
+        let Some(source) = incoming_ref(source) else { return };
         self.page.frame_message(&mut Bridge(host), source, origin, data, ports);
         self.after(host);
     }
@@ -1108,6 +1142,8 @@ impl PageEngine for Engine {
                 margin: f.look.margin,
             });
         }
+        self.doc = doc;
+        self.page.set_window_context(self.opened.take().filter(|w| w.0 == doc).map(|w| w.1));
         let script = {
             let mut s = self.services.borrow_mut();
             s.gl = (host.page(), doc);
@@ -1456,6 +1492,24 @@ fn mse_codec(c: e::MseCodec) -> u8 {
         e::MseCodec::Vp9 => p::MSE_CODEC_VP9,
         e::MseCodec::Opus => p::MSE_CODEC_OPUS,
     }
+}
+
+/// La ventana de la que habla el navegador, como la conoce el motor.
+fn incoming_ref(r: p::WindowRef) -> Option<e::WindowRef> {
+    Some(match r {
+        p::WindowRef::Top {} => e::WindowRef::Top,
+        p::WindowRef::Parent {} => e::WindowRef::Parent,
+        p::WindowRef::Child { frame } => e::WindowRef::Child(frame),
+        p::WindowRef::Frame { id } => e::WindowRef::Frame(id),
+        // Un hermano con nombre: el mismo objeto que `parent.frames[nombre]`.
+        p::WindowRef::Named { base, index: u32::MAX, name, .. } if base == p::window_base::PARENT => {
+            e::WindowRef::Named(e::NamedBase::Parent, e::FrameSel::Name(name.into()))
+        }
+        p::WindowRef::Named { .. } => return None,
+        p::WindowRef::Opener {} => e::WindowRef::Opener,
+        p::WindowRef::Popup { key } => e::WindowRef::Popup(key),
+        p::WindowRef::Window { id } => e::WindowRef::Window(id),
+    })
 }
 
 #[cfg(test)]

@@ -45,6 +45,8 @@ pub(crate) enum Outgoing {
     /// Para un puerto que esta en otra ventana.
     Port(u64, Vec<u8>, Vec<(u64, u64)>),
     Close(u64),
+    /// Abrir, cerrar o enfocar una ventana: en orden con sus mensajes.
+    Op(w::WindowOp),
 }
 
 /// Lo que los scripts pidieron y aun no se ha atendido.
@@ -58,6 +60,8 @@ pub(crate) struct Queue {
     /// Ordenes de WebSocket, en orden.
     pub ws: Vec<WsOp>,
     pub navigations: Vec<w::NavigationRequest>,
+    /// Cuantas navegaciones se pidieron antes del primer `window.open`.
+    pub navigations_first: Option<usize>,
     pub reload: bool,
     /// Cambios de URL dentro del documento: (URL, reemplaza).
     pub history: Vec<(String, bool)>,
@@ -939,6 +943,13 @@ impl w::Host for Bridge {
     }
     fn post_message(&mut self, target: w::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
         self.q.borrow_mut().message(data.len(), Outgoing::Window(target, target_origin.to_string(), data, ports));
+    }
+    fn window_op(&mut self, op: w::WindowOp) {
+        let mut q = self.q.borrow_mut();
+        if matches!(op, w::WindowOp::Open { .. }) && q.navigations_first.is_none() {
+            q.navigations_first = Some(q.navigations.len());
+        }
+        q.message(0, Outgoing::Op(op));
     }
     fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
         self.q.borrow_mut().message(data.len(), Outgoing::Port(port, data, ports));

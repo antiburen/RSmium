@@ -139,6 +139,8 @@ wire_enum! {
         /// `postMessage` de otra ventana. `origin` lo pone el navegador: es el del documento
         /// que lo envio de verdad.
         FrameMessage = 62 { page: PageId, doc: DocumentId, source: WindowRef, origin: String, data: Bytes, ports: Vec<(u64, u64)> },
+        /// Lo que el documento tiene que saber de su ventana y de las que conoce.
+        WindowState = 68 { page: PageId, doc: DocumentId, state: WindowState },
         /// Mensaje para el puerto `port` de este documento, enviado desde otra ventana.
         PortMessage = 63 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },
         /// El documento que contiene a este marco dejo de mostrarlo (o volvio a hacerlo).
@@ -305,12 +307,16 @@ wire_enum! {
         NavigateFrame = 64 {
             page: PageId, doc: DocumentId, window: Option<WindowRef>, name: String, url: String, method: String,
             body: Option<Bytes>, content_type: Option<String>, user_gesture: bool, replace: bool, form: bool,
+            /// La ventana nueva que abra tiene `opener`.
+            opener: bool,
             referrer_policy: ReferrerPolicy,
         },
         /// Mensaje para un puerto que este documento entrego a otra ventana (o cuyo par recibio).
         PortMessage = 65 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },
         /// Nadie queda en este documento al otro lado del puerto `port`.
         PortClose = 66 { page: PageId, doc: DocumentId, port: u64 },
+        /// `window.open`, `close`, `focus` y `opener = null`.
+        Window = 69 { page: PageId, doc: DocumentId, op: WindowOp },
         /// El elemento del marco tiene caja en la pagina, o dejo de tenerla (`display: none`).
         FrameRendered = 67 { page: PageId, doc: DocumentId, frame: u32, rendered: bool },
         /// Videos y lienzos WebGL de la superficie `surface` a partir de su proximo `FrameReady`.
@@ -542,6 +548,13 @@ impl ToRenderer {
                     "arbol de marcos",
                 )
             }
+            WindowState { state, .. } => check(
+                match state {
+                    crate::types::WindowState::Context { name, .. } => name.len() <= limits::MAX_FRAME_NAME,
+                    crate::types::WindowState::Closed { window } => window.is_valid(),
+                },
+                "ventana",
+            ),
             FrameMessage { origin, data, ports, source, .. } => {
                 check(source.is_valid(), "ventana")?;
                 max_len(origin, limits::MAX_ORIGIN, "origen")?;
@@ -680,6 +693,7 @@ impl ToBrowser {
                     "marco",
                 )
             }
+            Window { op, .. } => check(op.is_valid(), "ventana"),
             PostMessage { target_origin, data, ports, target, .. } => {
                 check(target.is_valid(), "ventana")?;
                 max_len(target_origin, limits::MAX_ORIGIN, "origen de destino")?;

@@ -77,6 +77,9 @@ pub struct HostConfig {
     pub media: media::MediaConfig,
     /// Admite el gestor de contrasenas en `http://` de loopback (solo pruebas).
     pub autofill_loopback_http: bool,
+    /// Sin bloqueador de ventanas emergentes: abrir no pide una pulsacion. Para las pruebas
+    /// que no pueden pulsar (como `--disable-popup-blocking` en Chrome).
+    pub popups_without_gesture: bool,
     /// Proceso de GPU (apagado por defecto aqui; la aplicacion lo enciende segun el ajuste).
     pub gpu: gpu::GpuConfig,
     /// Pruebas (caracteristica `pruebas`): cuantos lanzamientos de renderer fallan a proposito,
@@ -110,6 +113,7 @@ impl Default for HostConfig {
             log_console: false,
             media: media::MediaConfig::default(),
             autofill_loopback_http: false,
+            popups_without_gesture: false,
             gpu: gpu::GpuConfig::default(),
             launch_failures: 0,
             net_log: None,
@@ -267,6 +271,25 @@ pub enum PageEvent {
     Navigate {
         page: PageId,
         nav: Box<PageNavigation>,
+    },
+    /// La ventana `window` que abrio un documento de la pestana de `page`: se navega su pestana
+    /// (ver [`Processes::window_tab`]) o se crea. `nav` falta en `about:blank`; `features`, si
+    /// pide una ventana emergente.
+    Window {
+        page: PageId,
+        window: u32,
+        nav: Option<Box<PageNavigation>>,
+        features: Option<rsm_protocol::PopupFeatures>,
+    },
+    /// Un script cierra la ventana `window`.
+    CloseWindow {
+        page: PageId,
+        window: u32,
+    },
+    /// Un script pide ver la ventana `window`.
+    FocusWindow {
+        page: PageId,
+        window: u32,
     },
     PopupBlocked {
         page: PageId,
@@ -620,6 +643,8 @@ pub struct Processes {
     next_host: u32,
     next_page: PageId,
     pub(crate) next_doc: DocumentId,
+    /// `window.open`, `opener` y lo que cada ventana puede hacer con las demas.
+    pub(crate) windows: crate::windows::Windows,
     next_surface: u32,
     next_edit: u32,
     last_memory_check: Instant,
@@ -718,6 +743,7 @@ impl Processes {
             next_host: 1,
             next_page: 1,
             next_doc: 1,
+            windows: Default::default(),
             next_surface: 1,
             next_edit: 1,
             last_memory_check: Instant::now(),
@@ -943,6 +969,7 @@ impl Processes {
         self.cancel_dialog(page);
         let Some(mut p) = self.pages.remove(&page) else { return };
         self.forget_before_unload(page);
+        self.window_page_closing(page);
         self.closed.add(page, &mut p, cross);
         self.keepalive.release(p.host, p.net.incognito, &mut p.fetches);
         self.sockets.close_page(page);
@@ -1225,6 +1252,10 @@ impl Processes {
         if !pdf && let ToRenderer::ScriptContext { notifications, clipboard_read, .. } = &mut context {
             *clipboard_read = paste_decided;
             *notifications = decided;
+        }
+        if !pdf {
+            let origin = p.ctx.as_ref()?.origin.clone();
+            self.window_document(page, doc, &origin, &head.headers, secure);
         }
         if !pdf && let ToRenderer::ScriptContext { time_origin_ms, navigation, .. } = &mut context {
             *navigation = crate::timing::navigation_timing(head);
@@ -1891,6 +1922,7 @@ impl Processes {
             | B::FrameNavigate { page, doc, .. }
             | B::FrameDetach { page, doc, .. }
             | B::PostMessage { page, doc, .. }
+            | B::Window { page, doc, .. }
             | B::PortMessage { page, doc, .. }
             | B::PortClose { page, doc, .. }
             | B::Idb { page, doc, .. }
@@ -1961,7 +1993,7 @@ impl Processes {
         }
         let Some(p) = self.pages.get(&page) else { return };
         if self.leave.waiting(page)
-            && matches!(m, B::PermissionRequest { .. } | B::ClipboardRead { .. } | B::Navigate { .. } | B::HistoryGo { .. } | B::Reload { .. })
+            && matches!(m, B::PermissionRequest { .. } | B::ClipboardRead { .. } | B::Navigate { .. } | B::HistoryGo { .. } | B::Reload { .. } | B::Window { .. })
         {
             return;
         }
@@ -1973,7 +2005,7 @@ impl Processes {
             m,
             B::AudioOpen { .. } | B::MediaOpen { .. } | B::MediaOpenMse { .. } | B::MediaCommand { command: rsm_protocol::MediaCommand::Play {}, .. }
         );
-        let frames = matches!(m, B::FrameNavigate { .. } | B::NavigateFrame { .. });
+        let frames = matches!(m, B::FrameNavigate { .. } | B::NavigateFrame { .. } | B::Window { .. });
         match frozen {
             Frozen::Yes if media => return self.violation(host_id, format!("medios en la pagina congelada {page}"), out),
             Frozen::Yes if frames => return self.violation(host_id, format!("marcos en la pagina congelada {page}"), out),
@@ -2010,6 +2042,7 @@ impl Processes {
                 return self.violation(host_id, "mensaje entre ventanas mal formado".into(), out);
             }
             B::PostMessage { target, target_origin, data, ports, .. } => return self.on_post_message(page, &target, &target_origin, data, &ports),
+            B::Window { op, .. } => return self.on_window_op(page, op, out),
             B::PortMessage { port, data, ports, .. } => return self.on_port_message(page, port, data, &ports),
             B::PortClose { port, .. } => return self.ports.close(page, port),
             B::Idb { doc, ctx, data, .. } => return self.on_idb(host_id, page, doc, ctx, &data.0, out),
@@ -2022,7 +2055,7 @@ impl Processes {
             B::FrameRendered { frame, rendered, .. } => return self.on_frame_rendered(page, frame, rendered),
             B::Fullscreen { doc, request, on, .. } => return self.on_fullscreen(page, doc, request, on, out),
             B::FrameFullscreen { frame, on, .. } => return self.on_frame_fullscreen(page, frame, on),
-            B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, form, referrer_policy, .. } => {
+            B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, form, opener, referrer_policy, .. } => {
                 return self.on_navigate_frame(
                     page,
                     window,
@@ -2031,7 +2064,7 @@ impl Processes {
                     method,
                     body.map(|b| b.0),
                     content_type,
-                    (user_gesture, replace, form, referrer_policy),
+                    (user_gesture, replace, form, opener, referrer_policy),
                     out,
                 );
             }
@@ -2430,6 +2463,7 @@ impl Processes {
             B::BeforeUnloadReply { .. } => {}
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } | B::Dialog { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
+            B::Window { .. } => {}
             B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Cache { .. } | B::Gl { .. } => {}
             B::Broadcast { .. } | B::Locks { .. } | B::CoordGone { .. } | B::Credentials { .. } | B::Fullscreen { .. } | B::FrameFullscreen { .. } => {}
             B::AutofillFocus { .. } | B::FormSubmitted { .. } => {}

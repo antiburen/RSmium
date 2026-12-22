@@ -192,12 +192,14 @@ pub struct NavigationRequest {
     pub replace: bool,
     /// Envio de un formulario (lo rige `form-action`).
     pub form: bool,
+    /// La ventana nueva que abra un destino con nombre tiene `opener`.
+    pub opener: bool,
     /// La del documento, o la del enlace o formulario que la pide. `None`: la de por defecto.
     pub referrer_policy: Option<ReferrerPolicy>,
 }
 
 pub use crate::clipboard::{Clipboard, ClipboardImage, ClipboardOutcome};
-pub use rsm_webapi::{FrameSel, FrameTree, NamedBase, PageBudget, Permission, WindowRef, WsNotice, validate_message};
+pub use rsm_webapi::{FrameSel, FrameTree, NamedBase, PageBudget, Permission, PopupFeatures, WindowOp, WindowRef, WindowState, WsNotice, validate_message};
 
 /// Lo que un documento pide cargar en uno de sus marcos.
 #[derive(Debug, Clone)]
@@ -494,6 +496,10 @@ pub trait Host {
         let _ = (target, target_origin, data, ports);
     }
     /// Mensaje para un puerto que esta en otra ventana.
+    /// `window.open`, `close`, `focus` u `opener = null`; `referrer_policy` rige lo que abra.
+    fn window_op(&mut self, op: WindowOp, referrer_policy: Option<ReferrerPolicy>) {
+        let _ = (op, referrer_policy);
+    }
     fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
         let _ = (port, data, ports);
     }
