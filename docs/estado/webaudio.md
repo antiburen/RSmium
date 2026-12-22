@@ -131,7 +131,20 @@
   un desbordamiento los dos dan valores no finitos; y en WebM Chrome rechaza algunas
   configuraciones validas que aqui se decodifican (las de libvorbis las acepta). Con dos de los
   flujos al azar Chrome no acaba nunca (`decodeAudioData` no responde); aqui decodifican con su
-  trabajo contado. Unas 300 veces el tiempo real en estereo a 44,1 kHz.
+  trabajo contado.
+- CPU de `decodeAudioData` con archivos propios de estereo de unos tres minutos (FLAC y Vorbis a
+  44,1 kHz, 196 s; Opus a 48 kHz, 180 s), a la frecuencia del archivo, en ms (mediana de 4 medidas
+  alternadas con Chrome en un equipo compartido y cargado: cada medida varia un 25 %, asi que en
+  Vorbis y Opus los dos estan a la par):
+
+  | Formato | Chrome | RSmium |
+  |---|---|---|
+  | FLAC | 221 | 155 |
+  | Vorbis en Ogg | 276 | 254 |
+  | Opus en Ogg | 461 | 449 |
+
+  Lo que mas pesa: en Opus, la decodificacion PVQ y la MDCT inversa de CELT; en Vorbis, la MDCT
+  inversa y la lectura de residuos con sus libros.
 - Limites: 64 contextos vivos por ventana, 65 536 nodos por contexto, 4096 conexiones por entrada o
   parametro (las demas se ignoran; Chrome no tiene tope), 256 MiB por `decodeAudioData` (WAV de 3000
   a 768 000 Hz), 2^28 muestras por `AudioBuffer`, y 512 MiB de memoria propia por pagina: los nodos
@@ -174,7 +187,8 @@
   (`STREAMINFO` de FLAC, la duracion de WebM, la ultima posicion de granulo de Ogg, LAME o Xing, o
   en un MP3 sin ellos la primera trama por el numero de tramas que caben), como mucho 256 tramas
   por byte del archivo (de entrada y, remuestreadas, de salida) y nunca mas que el margen; sin longitud, o si no basta, crece (doblando, o
-  un cuarto mas pasada la longitud, o lo justo si no cabe) solo dentro de la memoria propia de la
+  un cuarto mas pasada la longitud; si eso no cabe, la mitad del margen que quede o lo justo, si es
+  mas, para no copiar la salida entera en cada paquete) solo dentro de la memoria propia de la
   pagina, con el estado de los decodificadores. A otra frecuencia se remuestrea mientras se
   decodifica (de la entrada solo queda la ventana del nucleo; lo que el final de un MP3 o la primera
   posicion de granulo de Vorbis aun pueden quitar no se remuestrea antes de saberse), con el mismo

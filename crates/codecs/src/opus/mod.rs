@@ -573,9 +573,9 @@ pub struct MultiDecoder {
     gain: f32,
 }
 
-/// Memoria de cada flujo (sus decodificadores SILK y CELT), de sobra: unos 254 KiB medidos con un
+/// Memoria de cada flujo (sus decodificadores SILK y CELT), de sobra: unos 70 KiB medidos con un
 /// asignador que cuenta (`tests/opus_memoria.rs`).
-const STREAM_BYTES: usize = 264 << 10;
+const STREAM_BYTES: usize = 96 << 10;
 /// Lo que ocupa un multiflujo ademas de sus flujos (y lo que asigna al decodificar), de sobra.
 const MULTI_BYTES: usize = 64 << 10;
 

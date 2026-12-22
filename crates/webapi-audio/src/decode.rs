@@ -73,10 +73,9 @@ const MAX_FLAC_BLOCKS: usize = 1024;
 const MIN_SCAN: usize = 4096;
 /// Memoria del estado de un decodificador de FLAC aparte de sus muestras.
 const FLAC_STATE: usize = 1 << 10;
-/// Memoria de un decodificador de Vorbis aparte de sus bloques, su configuracion y `pcm`.
+/// Memoria de un decodificador de Vorbis aparte de sus bloques y su configuracion (sus muestras se
+/// pasan a la salida desde el decodificador, sin copia intermedia).
 const VORBIS_FIXED: usize = 4 << 10;
-/// Lo que se descuenta al crearlo: con las muestras de un paquete en `pcm`.
-const VORBIS_STATE: usize = VORBIS_FIXED + vorbis::MAX_PACKET_SAMPLES * vorbis::MAX_CHANNELS * 4;
 /// Bytes de configuracion de Vorbis que se crean por unidad de trabajo.
 const SETUP_BYTES_PER_UNIT: usize = 16;
 /// Productos del remuestreo por unidad de trabajo (los mismos que en un paso de `decodestep`).
@@ -154,17 +153,18 @@ impl Output {
             return true;
         }
         let cost = |c: usize| (c - cap).saturating_mul(4 * ch);
-        // Lo que diga el contenedor, de una vez; sin eso (o si no basta), se dobla, y si eso no
-        // cabe, lo justo.
+        if cost(need) > *room {
+            return false;
+        }
+        // Lo que diga el contenedor, de una vez; sin eso (o si no basta), se dobla. Si eso no
+        // cabe, la mitad del margen que quede (o lo justo, si es mas): crecer paquete a paquete
+        // copiaria la salida entera en cada uno.
         let grown = match self.hint {
             Some(h) if need <= h => h,
             Some(_) => need.max(cap + cap / 4),
             None => need.max(cap.saturating_mul(2)).max(FIRST_FRAMES),
         };
-        let target = if cost(grown) <= *room { grown } else { need };
-        if cost(target) > *room {
-            return false;
-        }
+        let target = if cost(grown) <= *room { grown } else { need.max(cap + *room / (4 * ch.max(1)) / 2) };
         *room -= cost(target);
         for c in &mut self.chans {
             c.reserve_exact(target * 4 - c.len());
@@ -174,34 +174,65 @@ impl Output {
 
     /// Anade `n` tramas de entrada: `sample(c, i)` es la `i` del canal `c`. False si no caben.
     fn push(&mut self, n: usize, sample: impl Fn(usize, usize) -> f32, room: &mut usize) -> bool {
-        let ch = self.chans.len();
+        if !self.make_room(n, room) {
+            return false;
+        }
         if let Some(s) = &mut self.rs {
-            let len = s.win.first().map_or(0, Vec::len);
-            let cap = s.win.first().map_or(0, Vec::capacity);
-            let need = len + n;
-            if need > cap {
-                let target = need.max(cap * 2).max(4096);
-                let cost = (target - cap).saturating_mul(4 * ch);
-                if cost > *room {
-                    return false;
-                }
-                *room -= cost;
-                for w in &mut s.win {
-                    w.reserve_exact(target - w.len());
-                }
-            }
             for (c, w) in s.win.iter_mut().enumerate() {
                 w.extend((0..n).map(|i| sample(c, i)));
             }
             s.fed += n;
             return true;
         }
-        if !self.reserve(n, room) {
+        for (c, o) in self.chans.iter_mut().enumerate() {
+            let start = o.len();
+            o.resize(start + n * 4, 0);
+            for (i, d) in o[start..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                *d = sample(c, i).to_le_bytes();
+            }
+        }
+        true
+    }
+
+    /// Como `push`, con las `n` tramas de cada canal seguidas: `chan(c)` (de al menos `n`).
+    fn push_slices<'a>(&mut self, n: usize, chan: impl Fn(usize) -> &'a [f32], room: &mut usize) -> bool {
+        if !self.make_room(n, room) {
             return false;
         }
+        if let Some(s) = &mut self.rs {
+            for (c, w) in s.win.iter_mut().enumerate() {
+                w.extend_from_slice(&chan(c)[..n]);
+            }
+            s.fed += n;
+            return true;
+        }
         for (c, o) in self.chans.iter_mut().enumerate() {
-            for i in 0..n {
-                o.extend_from_slice(&sample(c, i).to_le_bytes());
+            let start = o.len();
+            o.resize(start + n * 4, 0);
+            for (d, x) in o[start..].as_chunks_mut::<4>().0.iter_mut().zip(&chan(c)[..n]) {
+                *d = x.to_le_bytes();
+            }
+        }
+        true
+    }
+
+    /// Sitio para `n` tramas de entrada mas (en la ventana del remuestreo o en la salida); false
+    /// si no cabe en `room`.
+    fn make_room(&mut self, n: usize, room: &mut usize) -> bool {
+        let ch = self.chans.len();
+        let Some(s) = &mut self.rs else { return self.reserve(n, room) };
+        let len = s.win.first().map_or(0, Vec::len);
+        let cap = s.win.first().map_or(0, Vec::capacity);
+        let need = len + n;
+        if need > cap {
+            let target = need.max(cap * 2).max(4096);
+            let cost = (target - cap).saturating_mul(4 * ch);
+            if cost > *room {
+                return false;
+            }
+            *room -= cost;
+            for w in &mut s.win {
+                w.reserve_exact(target - w.len());
             }
         }
         true
@@ -656,17 +687,17 @@ impl Compressed {
 
     /// Crea el decodificador de Vorbis si su configuracion y su estado caben en `room`.
     fn start_vorbis(&mut self, ident: vorbis::Ident, setup: &[u8], room: &mut usize) -> bool {
-        let state = vorbis::Decoder::bytes_for(&ident) + VORBIS_STATE;
+        let state = vorbis::Decoder::bytes_for(&ident) + VORBIS_FIXED;
         let Some(left) = room.checked_sub(state) else { return false };
         let Ok(s) = vorbis::Setup::parse_within(&ident, setup, left) else { return false };
         let Some(rest) = left.checked_sub(s.bytes()) else { return false };
         *room = rest;
-        // `pcm` se cuenta aparte, por lo que ocupa.
         self.dec_bytes = vorbis::Decoder::bytes_for(&ident) + VORBIS_FIXED + s.bytes();
         self.coded = 0;
         let n = ident.channels;
         self.order = ORDER[n].to_vec();
-        self.pcm = Vec::with_capacity(vorbis::MAX_PACKET_SAMPLES * n);
+        // Las muestras se toman del decodificador: `pcm` no hace falta.
+        self.pcm = Vec::new();
         self.skip = 0;
         self.rate = ident.sample_rate as f32;
         if !self.open_output(n, room) {
@@ -1063,12 +1094,6 @@ impl Compressed {
         let res = dec.decode(data);
         *spent += dec.work();
         let n = res.unwrap_or(0);
-        let ch = self.out.channels();
-        if n > 0 {
-            // Al orden de Chrome (el de Opus), entrelazado en `pcm`.
-            self.pcm.clear();
-            self.pcm.extend((0..n).flat_map(|i| (0..ch).map(move |c| (i, c))).map(|(i, c)| dec.channel(c)[i]));
-        }
         self.raw = self.raw.saturating_add(n as u64);
         let raw = i64::try_from(self.raw).unwrap_or(i64::MAX);
         let mut keep = n;
@@ -1092,7 +1117,12 @@ impl Compressed {
         keep = keep.saturating_sub(usize::try_from(padding).unwrap_or(usize::MAX));
         let from = self.skip.min(keep);
         self.skip -= self.skip.min(n);
-        from >= keep || self.push(from, keep, room)
+        if from >= keep {
+            return true;
+        }
+        // Del decodificador, al orden de Chrome (el de Opus).
+        let (Some(Codec::Vorbis(dec)), order) = (&self.dec, &self.order) else { return false };
+        self.out.push_slices(keep - from, |c| &dec.channel(order[c])[from..], room)
     }
 
     /// Anade las `n` muestras de la ultima trama de FLAC; false si no caben en `room`.

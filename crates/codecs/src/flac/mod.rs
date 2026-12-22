@@ -383,10 +383,26 @@ fn subframe(r: &mut Bits, bps: u32, out: &mut [i64], work: &mut usize) -> Result
 /// Suma a cada residuo (desde `order`) la prediccion de las muestras anteriores. Aritmetica
 /// envolvente: un flujo hostil no puede desbordar, solo dar ruido.
 fn predict(out: &mut [i64], order: usize, coefs: &[i64], shift: u32) {
-    for i in order..out.len() {
+    // Con el orden fijo en el tipo, el bucle de coeficientes se desenrolla (mismas operaciones,
+    // en el mismo orden).
+    macro_rules! orders {
+        ($($n:literal)*) => {
+            match order {
+                $($n => predict_n::<$n>(out, coefs, shift),)*
+                _ => {}
+            }
+        };
+    }
+    orders!(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
+}
+
+fn predict_n<const N: usize>(out: &mut [i64], coefs: &[i64], shift: u32) {
+    let Some(c) = coefs.first_chunk::<N>() else { return };
+    for i in N..out.len() {
+        let Some(prev) = out[i - N..i].first_chunk::<N>() else { return };
         let mut acc = 0i64;
-        for (j, c) in coefs.iter().enumerate() {
-            acc = acc.wrapping_add(c.wrapping_mul(out[i - 1 - j]));
+        for j in 0..N {
+            acc = acc.wrapping_add(c[j].wrapping_mul(prev[N - 1 - j]));
         }
         out[i] = out[i].wrapping_add(acc >> shift);
     }
@@ -418,12 +434,8 @@ fn residual(r: &mut Bits, order: usize, out: &mut [i64]) -> Result<(), Error> {
             }
         } else {
             for o in &mut out[i..end] {
-                let q = r.unary();
                 // Un residuo cabe en 32 bits con signo: mas es un flujo roto.
-                if q > (u32::MAX >> k) {
-                    return Err(Error::InvalidData);
-                }
-                let v = (u64::from(q) << k) | u64::from(r.read(k));
+                let v = r.rice(k).ok_or(Error::InvalidData)?;
                 *o = (v >> 1) as i64 ^ -((v & 1) as i64);
             }
             if r.overrun() {

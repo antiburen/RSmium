@@ -5,59 +5,71 @@ use super::*;
 // ---------------------------------------------------------------------------------------
 // PVQ
 
-/// V(N, K): numero de vectores de N enteros con suma de valores absolutos K.
-pub(super) struct Pvq {
-    pub(super) table: Vec<u64>,
-    pub(super) k1: usize,
+/// Pulsos de una banda como mucho (`get_pulses` de la pseudo-asignacion maxima, 40).
+pub(super) const PVQ_K: usize = 128;
+/// Filas y columnas de la tabla V(N, K).
+const PVQ_ROWS: usize = MAX_BAND + 1;
+const PVQ_COLS: usize = PVQ_K + 1;
+
+/// V(N, K) para N <= `MAX_BAND` y K <= `PVQ_K`: numero de vectores de N enteros con suma de
+/// valores absolutos K, `V(N, K) = V(N-1, K) + V(N, K-1) + V(N-1, K-1)` (saturando). Se calcula al
+/// compilar: no depende del flujo. Por columnas de K: al decodificar, N baja de uno en uno con K
+/// casi siempre igual, y las entradas que se leen quedan seguidas.
+static PVQ_V: [u64; PVQ_ROWS * PVQ_COLS] = pvq_table();
+
+const fn pvq_table() -> [u64; PVQ_ROWS * PVQ_COLS] {
+    let mut t = [0u64; PVQ_ROWS * PVQ_COLS];
+    t[0] = 1;
+    let mut nn = 1;
+    while nn < PVQ_ROWS {
+        t[nn] = 1;
+        let mut kk = 1;
+        while kk < PVQ_COLS {
+            let a = t[kk * PVQ_ROWS + nn - 1];
+            let b = t[(kk - 1) * PVQ_ROWS + nn];
+            let c = t[(kk - 1) * PVQ_ROWS + nn - 1];
+            t[kk * PVQ_ROWS + nn] = a.saturating_add(b).saturating_add(c);
+            kk += 1;
+        }
+        nn += 1;
+    }
+    t
 }
 
-impl Pvq {
-    pub(super) fn fill(&mut self, n: usize, k: usize) {
-        self.k1 = k + 1;
-        self.table.clear();
-        self.table.resize((n + 1) * self.k1, 0);
-        self.table[0] = 1;
-        for nn in 1..=n {
-            self.table[nn * self.k1] = 1;
-            for kk in 1..=k {
-                let a = self.table[(nn - 1) * self.k1 + kk];
-                let b = self.table[nn * self.k1 + kk - 1];
-                let c = self.table[(nn - 1) * self.k1 + kk - 1];
-                self.table[nn * self.k1 + kk] = a.saturating_add(b).saturating_add(c);
-            }
-        }
-    }
+/// V(n, k) de la tabla.
+#[inline]
+fn pvq_v(n: usize, k: usize) -> u64 {
+    PVQ_V[k * PVQ_ROWS + n]
+}
 
-    #[inline]
-    pub(super) fn v(&self, n: usize, k: usize) -> u64 {
-        self.table[n * self.k1 + k]
+/// Decodifica un vector de `y.len()` enteros con suma de valores absolutos `k` (RFC 6716,
+/// 4.3.4.1). `y.len() <= MAX_BAND` y `k <= PVQ_K` siempre (el tamano de banda mayor y los pulsos
+/// de la pseudo-asignacion mayor); fuera de ahi, ceros.
+pub(super) fn pvq_decode(y: &mut [i32], k: usize, rd: &mut RangeDecoder) {
+    let n = y.len();
+    if n >= PVQ_ROWS || k >= PVQ_COLS {
+        y.fill(0);
+        return;
     }
-
-    pub(super) fn decode(&mut self, y: &mut [i32], k: usize, rd: &mut RangeDecoder) {
-        let n = y.len();
-        self.fill(n, k);
-        let total = self.v(n, k).min(u64::from(u32::MAX));
-        let mut i = u64::from(rd.uint(total as u32));
-        let mut k = k;
-        for j in 0..n {
-            let a = self.v(n - j - 1, k);
-            let b = self.v(n - j, k);
-            let mut p = a.saturating_add(b) / 2;
-            let sgn = if i < p {
-                1
-            } else {
-                i -= p;
-                -1
-            };
-            let k0 = k;
-            p = p.saturating_sub(self.v(n - j - 1, k));
-            while p > i && k > 0 {
-                k -= 1;
-                p = p.saturating_sub(self.v(n - j - 1, k));
-            }
-            y[j] = sgn * (k0 - k) as i32;
-            i = i.saturating_sub(p);
+    let total = pvq_v(n, k).min(u64::from(u32::MAX));
+    let mut i = u64::from(rd.uint(total as u32));
+    let mut k = k;
+    for (j, out) in y.iter_mut().enumerate() {
+        let a = pvq_v(n - j - 1, k);
+        let b = pvq_v(n - j, k);
+        let mut p = a.saturating_add(b) / 2;
+        // El signo sin salto (no se puede predecir).
+        let neg = i >= p;
+        i -= if neg { p } else { 0 };
+        let k0 = k;
+        p = p.saturating_sub(a);
+        while p > i && k > 0 {
+            k -= 1;
+            p = p.saturating_sub(pvq_v(n - j - 1, k));
         }
+        let mag = (k0 - k) as i32;
+        *out = if neg { -mag } else { mag };
+        i = i.saturating_sub(p);
     }
 }
 
@@ -232,7 +244,6 @@ pub(super) fn stereo_merge(x: &mut [f32], y: &mut [f32], mid: f32) {
 /// Lo que comparten todas las bandas de una trama durante la decodificacion de PVQ.
 pub(super) struct BandCtx<'a, 'b> {
     pub(super) rd: &'a mut RangeDecoder<'b>,
-    pub(super) pvq: &'a mut Pvq,
     pub(super) remaining_bits: i32,
     pub(super) seed: u32,
     pub(super) spread: i32,
@@ -349,7 +360,7 @@ pub(super) fn quant_band(
         if q != 0 {
             let k = get_pulses(q);
             let iy = &mut cx.iy[..n];
-            cx.pvq.decode(iy, k as usize, cx.rd);
+            pvq_decode(iy, k as usize, cx.rd);
             let ryy: f32 = iy.iter().map(|&v| (v * v) as f32).sum();
             let g = gain / ryy.max(1e-30).sqrt();
             for (o, &v) in x.iter_mut().zip(iy.iter()) {

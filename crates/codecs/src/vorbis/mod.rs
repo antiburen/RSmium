@@ -393,17 +393,37 @@ impl Decoder {
             return Ok(0);
         }
         let count = pn / 4 + n / 4;
+        // `out[t] = a + b`, con `a = prev[pn/2 + t]` y `b = cur[t + n/4 - pn/4]` donde existen y
+        // 0 donde no (sumado igual: `x + 0.0` no es siempre `x`).
+        let a_len = (pn - pn / 2).min(count);
+        let b_from = (pn / 4).saturating_sub(n / 4).min(count);
+        let b_to = (n + pn / 4).saturating_sub(n / 4).min(count).max(b_from);
+        let b_at = b_from + n / 4 - pn / 4;
         for c in 0..ch {
             let (prev, cur, out) = (&self.cur[c], &self.prev[c], &mut self.out[c]);
-            for (t, o) in out[..count].iter_mut().enumerate() {
-                let a = if pn / 2 + t < pn { prev[pn / 2 + t] } else { 0.0 };
-                let ci = (t + n / 4) as isize - (pn / 4) as isize;
-                let b = if ci >= 0 && (ci as usize) < n { cur[ci as usize] } else { 0.0 };
-                *o = a + b;
+            let o = &mut out[..count];
+            o[..a_len].copy_from_slice(&prev[pn / 2..pn / 2 + a_len]);
+            o[a_len..].fill(0.0);
+            for x in &mut o[..b_from] {
+                *x += 0.0;
+            }
+            for (x, y) in o[b_from..b_to].iter_mut().zip(&cur[b_at..b_at + (b_to - b_from)]) {
+                *x += y;
+            }
+            for x in &mut o[b_to..] {
+                *x += 0.0;
             }
         }
         Ok(count)
     }
+}
+
+/// Magnitud y angulo a dos canales, sin saltos: con `t = av` si `mv > 0` y `-av` si no, sale
+/// `(mv, mv - t)` si `av > 0` y `(mv + t, mv)` si no (lo mismo que los cuatro casos de la norma).
+#[inline]
+fn couple(mv: f32, av: f32) -> (f32, f32) {
+    let t = if mv > 0.0 { av } else { -av };
+    if av > 0.0 { (mv, mv - t) } else { (mv + t, mv) }
 }
 
 /// Deshace el acoplamiento de los `half` primeros valores (seccion 4.3.5). Como Chrome, del primer
@@ -419,17 +439,19 @@ fn decouple(coupling: &[(usize, usize)], cur: &mut [Vec<f32>], half: usize, used
         }
         work += half;
         tick(half);
-        for j in 0..half {
-            let (mv, av) = (cur[m][j], cur[a][j]);
-            let (nm, na) = if mv > 0.0 {
-                if av > 0.0 { (mv, mv - av) } else { (mv + av, mv) }
-            } else if av > 0.0 {
-                (mv, mv + av)
-            } else {
-                (mv - av, mv)
-            };
-            cur[m][j] = nm;
-            cur[a][j] = na;
+        if m == a {
+            // Ningun archivo valido (la configuracion lo rechaza), pero se hace como dice.
+            for j in 0..half {
+                let (nm, na) = couple(cur[m][j], cur[a][j]);
+                cur[m][j] = nm;
+                cur[a][j] = na;
+            }
+            continue;
+        }
+        let (lo, hi) = cur.split_at_mut(m.max(a));
+        let (mc, ac) = if m < a { (&mut lo[m], &mut hi[0]) } else { (&mut hi[0], &mut lo[a]) };
+        for (x, y) in mc[..half].iter_mut().zip(&mut ac[..half]) {
+            (*x, *y) = couple(*x, *y);
         }
     }
     work
