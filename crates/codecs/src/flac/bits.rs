@@ -93,6 +93,46 @@ impl<'a> Bits<'a> {
         (q <= (u32::MAX >> k)).then_some((u64::from(q) << k) | low)
     }
 
+    /// Un tramo de valores de Rice con parametro `k` (hasta 30), ya sin el zigzag del signo, como
+    /// `rice` uno a uno: `false` si alguno no cabe. Los bits siguientes se guardan en un registro y
+    /// se vuelven a cargar solo cuando el valor siguiente no cabe en lo que queda, no para cada uno.
+    pub(super) fn rice_run(&mut self, k: u32, out: &mut [i64]) -> bool {
+        let signed = |v: u64| (v >> 1) as i64 ^ -((v & 1) as i64);
+        let max_q = u32::MAX >> k;
+        let mut i = 0;
+        while i < out.len() {
+            if let Some(w) = self.data.get(self.pos >> 3..).and_then(|d| d.first_chunk::<8>()) {
+                let skip = (self.pos & 7) as u32;
+                let mut cache = u64::from_be_bytes(*w) << skip;
+                // Bits de `cache` que son del flujo, desde arriba.
+                let mut valid = 64 - skip;
+                let start = i;
+                for o in &mut out[start..] {
+                    let z = cache.leading_zeros();
+                    let len = z + 1 + k;
+                    if len > valid || z > max_q {
+                        break;
+                    }
+                    // En dos desplazamientos: `z + 1` y `64 - k` pueden valer 64.
+                    let low = ((cache << z) << 1) >> 1 >> (63 - k);
+                    *o = signed((u64::from(z) << k) | low);
+                    cache = (cache << (len - 1)) << 1;
+                    valid -= len;
+                    i += 1;
+                }
+                self.pos += (64 - skip - valid) as usize;
+                if i > start {
+                    continue;
+                }
+            }
+            // Un valor largo, roto o junto al final: por el camino general.
+            let Some(v) = self.rice(k) else { return false };
+            out[i] = signed(v);
+            i += 1;
+        }
+        true
+    }
+
     /// Hasta el siguiente byte.
     pub(super) fn align(&mut self) {
         self.pos = (self.pos + 7) & !7;
@@ -106,5 +146,51 @@ impl<'a> Bits<'a> {
     /// Se ha leido mas alla del final.
     pub(super) fn overrun(&self) -> bool {
         self.pos > self.data.len() * 8
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Bits;
+
+    /// Un tramo de valores de Rice da lo mismo que uno a uno, y deja el lector en el mismo sitio:
+    /// con bytes al azar y con muchos ceros (cocientes largos), con todos los parametros, desde
+    /// cualquier bit y pasando del final.
+    #[test]
+    fn rice_runs_match_single_values() {
+        let mut s = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        for round in 0..4000 {
+            let len = (next() % 300) as usize;
+            let sparse = round % 3 == 0;
+            let data: Vec<u8> = (0..len).map(|_| if sparse && !next().is_multiple_of(12) { 0 } else { next() as u8 }).collect();
+            let k = (next() % 31) as u32;
+            let n = (next() % 120) as usize;
+            let skip = (next() % 8) as u32;
+            let (mut one, mut run) = (Bits::new(&data), Bits::new(&data));
+            one.read(skip);
+            run.read(skip);
+            let mut want = vec![7i64; n];
+            let mut fits = true;
+            for o in &mut want {
+                let Some(v) = one.rice(k) else {
+                    fits = false;
+                    break;
+                };
+                *o = (v >> 1) as i64 ^ -((v & 1) as i64);
+            }
+            let mut got = vec![7i64; n];
+            assert_eq!(run.rice_run(k, &mut got), fits, "vuelta {round} k={k}");
+            if fits {
+                assert_eq!(got, want, "vuelta {round} k={k}");
+                assert_eq!(run.pos, one.pos, "vuelta {round} k={k}");
+                assert_eq!(run.overrun(), one.overrun());
+            }
+        }
     }
 }

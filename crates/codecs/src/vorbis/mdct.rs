@@ -7,7 +7,28 @@
 //! `z[m] = X[2m] + i X[M-1-2m]`: `T = e^{-i pi (p + 1/4)/M} FFT(z[m] e^{-i pi m / M})[p]`,
 //! `u[2p] = Re T[p]` y `u[M-1-2p] = -Im T[p]`.
 
+use crate::dsp::audio::small_stages;
+use rsm_sys::simd::Avx2;
 use std::f64::consts::PI;
+
+/// Lo que se hace a un canal despues del suelo y antes del solape.
+pub(super) struct Block<'a> {
+    /// La curva del suelo (`n/2` valores) que multiplica el residuo; `None` si el canal no se usa.
+    pub(super) curve: Option<&'a [f32]>,
+    /// Donde empieza la pendiente que sube de la ventana, y la pendiente.
+    pub(super) rise: (usize, &'a [f32]),
+    /// Donde empieza la que baja, y la que sube de su tamano (se recorre al reves).
+    pub(super) fall: (usize, &'a [f32]),
+}
+
+rsm_sys::simd_fn! {
+    /// [`Mdct::synthesize_body`] compilado con AVX2: las mismas operaciones en el mismo orden, de
+    /// ocho en ocho, con las mismas muestras. Las etapas cortas de la FFT, que el compilador no
+    /// junta, con [`small_stages`].
+    fn synthesize_avx2(Avx2; token: Avx2, m: &Mdct, v: &mut [f32], block: &Block, scratch: &mut Vec<f32>) {
+        m.synthesize_body(v, block, scratch, |re, im| small_stages(token, re, im, &m.tw_c, &m.tw_s));
+    }
+}
 
 pub(super) struct Mdct {
     n: usize,
@@ -45,9 +66,59 @@ impl Mdct {
         }
     }
 
+    /// Con el residuo en `v[..n/2]`, deja en `v[..n]` las muestras del bloque ya con la ventana:
+    /// suelo por residuo, transformada y ventana. Con o sin `simd` salen las mismas muestras.
+    pub(super) fn synthesize(&self, v: &mut [f32], block: &Block, scratch: &mut Vec<f32>, simd: Option<Avx2>) {
+        match simd {
+            Some(token) => synthesize_avx2(token, token, self, v, block, scratch),
+            None => self.synthesize_body(v, block, scratch, |re, im| self.small_stages(re, im)),
+        }
+    }
+
+    #[inline(always)]
+    fn synthesize_body(&self, v: &mut [f32], block: &Block, scratch: &mut Vec<f32>, small: impl FnOnce(&mut [f32], &mut [f32])) {
+        let n = self.n;
+        match block.curve {
+            Some(curve) => {
+                for (x, f) in v[..n / 2].iter_mut().zip(curve) {
+                    *x *= f;
+                }
+            }
+            None => v[..n / 2].fill(0.0),
+        }
+        self.inverse_with(v, scratch, small);
+        let ((left_start, rise), (right_start, fall)) = (block.rise, block.fall);
+        v[..left_start].fill(0.0);
+        for (x, w) in v[left_start..left_start + rise.len()].iter_mut().zip(rise) {
+            *x *= w;
+        }
+        for (x, w) in v[right_start..right_start + fall.len()].iter_mut().zip(fall.iter().rev()) {
+            *x *= w;
+        }
+        v[right_start + fall.len()..n].fill(0.0);
+    }
+
     /// `v[..n/2]` son los coeficientes; deja las `n` muestras en `v[..n]`.
+    #[cfg(test)]
     pub(super) fn inverse(&self, v: &mut [f32], n: usize, scratch: &mut Vec<f32>) {
         debug_assert_eq!(n, self.n);
+        self.inverse_with(v, scratch, |re, im| self.small_stages(re, im));
+    }
+
+    /// Las etapas de mariposas de 1, 2 y 4, una detras de otra sobre toda la FFT.
+    #[inline(always)]
+    fn small_stages(&self, re: &mut [f32], im: &mut [f32]) {
+        let (c, s) = (&self.tw_c, &self.tw_s);
+        small_stage::<1, 2>(re, im, c, s);
+        small_stage::<2, 4>(re, im, &c[1..], &s[1..]);
+        small_stage::<4, 8>(re, im, &c[3..], &s[3..]);
+    }
+
+    /// La transformada, con `small` haciendo las tres primeras etapas de la FFT (`n` es de 64 o
+    /// mas: las hay siempre).
+    #[inline(always)]
+    fn inverse_with(&self, v: &mut [f32], scratch: &mut Vec<f32>, small: impl FnOnce(&mut [f32], &mut [f32])) {
+        let n = self.n;
         let m = n / 2;
         let k = n / 4;
         scratch.clear();
@@ -62,31 +133,24 @@ impl Mdct {
         }
         // FFT de base 2 sobre el orden de bits invertido: en cada bloque, las mitades y los giros
         // de la etapa son seguidos.
-        let mut len = 2;
-        let mut off = 0;
+        small(re, im);
+        let mut len = 16;
+        let mut off = 7;
         while len <= k {
             let h = len / 2;
             let (tc, ts) = (&self.tw_c[off..off + h], &self.tw_s[off..off + h]);
-            match h {
-                // Las etapas cortas, con el tamano fijo en el tipo: sin bucles de uno, dos o cuatro.
-                1 => small_stage::<1, 2>(re, im, tc, ts),
-                2 => small_stage::<2, 4>(re, im, tc, ts),
-                4 => small_stage::<4, 8>(re, im, tc, ts),
-                _ => {
-                    for (br, bi) in re.chunks_exact_mut(len).zip(im.chunks_exact_mut(len)) {
-                        let (xr, yr) = br.split_at_mut(h);
-                        let (xi, yi) = bi.split_at_mut(h);
-                        // De ocho en ocho (las mismas operaciones, en vectores).
-                        let it = xr
-                            .as_chunks_mut::<8>()
-                            .0
-                            .iter_mut()
-                            .zip(yr.as_chunks_mut::<8>().0)
-                            .zip(xi.as_chunks_mut::<8>().0.iter_mut().zip(yi.as_chunks_mut::<8>().0));
-                        for (((xr, yr), (xi, yi)), (c, s)) in it.zip(tc.as_chunks::<8>().0.iter().zip(ts.as_chunks::<8>().0)) {
-                            butterflies(xr, yr, xi, yi, c, s);
-                        }
-                    }
+            for (br, bi) in re.chunks_exact_mut(len).zip(im.chunks_exact_mut(len)) {
+                let (xr, yr) = br.split_at_mut(h);
+                let (xi, yi) = bi.split_at_mut(h);
+                // De ocho en ocho (las mismas operaciones, en vectores).
+                let it = xr
+                    .as_chunks_mut::<8>()
+                    .0
+                    .iter_mut()
+                    .zip(yr.as_chunks_mut::<8>().0)
+                    .zip(xi.as_chunks_mut::<8>().0.iter_mut().zip(yi.as_chunks_mut::<8>().0));
+                for (((xr, yr), (xi, yi)), (c, s)) in it.zip(tc.as_chunks::<8>().0.iter().zip(ts.as_chunks::<8>().0)) {
+                    butterflies(xr, yr, xi, yi, c, s);
                 }
             }
             off += h;

@@ -54,9 +54,14 @@ pub(super) fn pvq_decode(y: &mut [i32], k: usize, rd: &mut RangeDecoder) {
     let total = pvq_v(n, k).min(u64::from(u32::MAX));
     let mut i = u64::from(rd.uint(total as u32));
     let mut k = k;
-    for (j, out) in y.iter_mut().enumerate() {
-        let a = pvq_v(n - j - 1, k);
-        let b = pvq_v(n - j, k);
+    // La columna de la tabla con los pulsos que quedan: `column[n]` es V(n, k).
+    let columns = PVQ_V.as_chunks::<PVQ_ROWS>().0;
+    let mut column = &columns[k];
+    let mut j = 0;
+    // Sin pulsos, lo que queda es cero (y `i`, 0): en las bandas con pocos, casi todo el vector.
+    while j < n && k > 0 {
+        let a = column[n - j - 1];
+        let b = column[n - j];
         let mut p = a.saturating_add(b) / 2;
         // El signo sin salto (no se puede predecir).
         let neg = i >= p;
@@ -65,16 +70,23 @@ pub(super) fn pvq_decode(y: &mut [i32], k: usize, rd: &mut RangeDecoder) {
         p = p.saturating_sub(a);
         while p > i && k > 0 {
             k -= 1;
-            p = p.saturating_sub(pvq_v(n - j - 1, k));
+            column = &columns[k];
+            p = p.saturating_sub(column[n - j - 1]);
         }
         let mag = (k0 - k) as i32;
-        *out = if neg { -mag } else { mag };
+        y[j] = if neg { -mag } else { mag };
         i = i.saturating_sub(p);
+        j += 1;
     }
+    y[j..].fill(0);
 }
 
 pub(super) fn exp_rotation1(x: &mut [f32], len: usize, stride: usize, c: f32, s: f32) {
     if len <= stride {
+        return;
+    }
+    if stride == 1 {
+        rotate_chain(&mut x[..len], c, s);
         return;
     }
     for i in 0..len - stride {
@@ -90,6 +102,28 @@ pub(super) fn exp_rotation1(x: &mut [f32], len: usize, stride: usize, c: f32, s:
             x[i + stride] = c * x2 + s * x1;
             x[i] = c * x1 - s * x2;
         }
+    }
+}
+
+/// [`exp_rotation1`] con paso 1, donde cada giro usa lo que acaba de dejar el anterior: ese valor
+/// se lleva en un registro en vez de escribirlo y volverlo a leer (las mismas operaciones).
+fn rotate_chain(x: &mut [f32], c: f32, s: f32) {
+    let len = x.len();
+    let mut carry = x[0];
+    for i in 0..len - 1 {
+        let x2 = x[i + 1];
+        x[i] = c * carry - s * x2;
+        carry = c * x2 + s * carry;
+    }
+    x[len - 1] = carry;
+    if len > 2 {
+        let mut carry = x[len - 2];
+        for i in (0..len - 2).rev() {
+            let x1 = x[i];
+            x[i + 1] = c * carry + s * x1;
+            carry = c * x1 - s * carry;
+        }
+        x[0] = carry;
     }
 }
 
@@ -361,7 +395,9 @@ pub(super) fn quant_band(
             let k = get_pulses(q);
             let iy = &mut cx.iy[..n];
             pvq_decode(iy, k as usize, cx.rd);
-            let ryy: f32 = iy.iter().map(|&v| (v * v) as f32).sum();
+            // Entera: con `k` <= `PVQ_K` los cuadrados suman 16 384 como mucho, exactos tambien en
+            // coma flotante, y asi se puede sumar de varios en varios.
+            let ryy = iy.iter().map(|&v| v * v).sum::<i32>() as f32;
             let g = gain / ryy.max(1e-30).sqrt();
             for (o, &v) in x.iter_mut().zip(iy.iter()) {
                 *o = g * v as f32;

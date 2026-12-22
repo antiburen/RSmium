@@ -35,5 +35,6 @@ paquetes cortados) y resumenes de lo que da Chrome con ellos (`src/vorbis/tests.
 
 ## Archivos clave
 `src/opus/mod.rs`, `src/opus/silk.rs`, `src/opus/celt.rs`, `src/vorbis/mod.rs`, `src/mp3/mod.rs`, `src/mp3/layer3.rs`, `src/flac/mod.rs`, `src/vp9/mod.rs`, `src/vp9/decode.rs`, `src/vp9/recon.rs`,
-`src/vp9/lf.rs`, `src/vp9/tests.rs`. Nucleos SIMD (prediccion inter, filtro de bucle, transformadas), cada uno probado
-contra su version escalar: `src/dsp/` (`mc.rs`, `lf16.rs`, `kernels.rs`, `txfm_x8.rs`).
+`src/vp9/lf.rs`, `src/vp9/tests.rs`. Nucleos SIMD (prediccion inter, filtro de bucle, transformadas; FFT y filtro de
+peine del audio), cada uno probado contra su version escalar: `src/dsp/` (`mc.rs`, `lf16.rs`, `kernels.rs`,
+`txfm_x8.rs`, `audio.rs`). Los de audio dan las mismas muestras, bit a bit, con AVX2 y sin el.

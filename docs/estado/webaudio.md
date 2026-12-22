@@ -133,18 +133,21 @@
   flujos al azar Chrome no acaba nunca (`decodeAudioData` no responde); aqui decodifican con su
   trabajo contado.
 - CPU de `decodeAudioData` con archivos propios de estereo de unos tres minutos (FLAC y Vorbis a
-  44,1 kHz, 196 s; Opus a 48 kHz, 180 s), a la frecuencia del archivo, en ms (mediana de 4 medidas
-  alternadas con Chrome en un equipo compartido y cargado: cada medida varia un 25 %, asi que en
-  Vorbis y Opus los dos estan a la par):
+  44,1 kHz, 196 s; Opus a 48 kHz, 180 s), a la frecuencia del archivo (mediana de 10 rondas de 10
+  decodificaciones alternadas con Chrome en un equipo compartido y cargado; las cifras absolutas
+  cambian con la carga y en Opus la razon por ronda va de 0,76 a 1,11, asi que los dos estan a la
+  par):
 
-  | Formato | Chrome | RSmium |
-  |---|---|---|
-  | FLAC | 221 | 155 |
-  | Vorbis en Ogg | 276 | 254 |
-  | Opus en Ogg | 461 | 449 |
+  | Formato | Chrome, ms | RSmium, ms | RSmium, segundos de CPU por hora de audio |
+  |---|---|---|---|
+  | FLAC | 269 | 128 | 2,4 |
+  | Vorbis en Ogg | 311 | 179 | 3,3 |
+  | Opus en Ogg | 495 | 464 | 9,3 |
 
-  Lo que mas pesa: en Opus, la decodificacion PVQ y la MDCT inversa de CELT; en Vorbis, la MDCT
-  inversa y la lectura de residuos con sus libros.
+  Lo que mas pesa: en Opus, la decodificacion PVQ y el reparto de las bandas de CELT; en Vorbis, la
+  MDCT inversa y la curva del suelo; en FLAC, la prediccion lineal y los residuos Rice. Las FFT de
+  Opus y Vorbis y el filtro de peine usan AVX2 si la CPU lo tiene, con las mismas muestras bit a
+  bit que sin el.
 - Limites: 64 contextos vivos por ventana, 65 536 nodos por contexto, 4096 conexiones por entrada o
   parametro (las demas se ignoran; Chrome no tiene tope), 256 MiB por `decodeAudioData` (WAV de 3000
   a 768 000 Hz), 2^28 muestras por `AudioBuffer`, y 512 MiB de memoria propia por pagina: los nodos

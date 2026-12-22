@@ -350,7 +350,7 @@ fn render_point(x0: i32, y0: i32, x1: i32, y1: i32, x: i32) -> i32 {
 }
 
 /// `render_line` (seccion 9.2.7) sobre la curva: cada punto es el valor de la tabla de dB.
-fn render_line(x0: i32, y0: i32, x1: i32, y1: i32, out: &mut [f32]) {
+pub(super) fn render_line(x0: i32, y0: i32, x1: i32, y1: i32, out: &mut [f32]) {
     let n = out.len() as i32;
     let dy = y1 - y0;
     let adx = x1 - x0;
@@ -360,16 +360,13 @@ fn render_line(x0: i32, y0: i32, x1: i32, y1: i32, out: &mut [f32]) {
     let base = dy / adx;
     let sy = if dy < 0 { base - 1 } else { base + 1 };
     let ady = dy.abs() - base.abs() * adx;
+    let db = db_table();
+    let value = |y: i32| db[usize::from(y.clamp(0, 255) as u8)];
+    let Some((first, rest)) = out.get_mut(x0 as usize..x1.min(n) as usize).and_then(<[f32]>::split_first_mut) else { return };
     let mut y = y0;
     let mut err = 0;
-    let db = db_table();
-    let put = |x: i32, y: i32, out: &mut [f32]| {
-        if x < n {
-            out[x as usize] = db[y.clamp(0, 255) as usize];
-        }
-    };
-    put(x0, y, out);
-    for x in x0 + 1..x1.min(n) {
+    *first = value(y);
+    for o in rest {
         err += ady;
         if err >= adx {
             err -= adx;
@@ -377,6 +374,6 @@ fn render_line(x0: i32, y0: i32, x1: i32, y1: i32, out: &mut [f32]) {
         } else {
             y += base;
         }
-        put(x, y, out);
+        *o = value(y);
     }
 }
