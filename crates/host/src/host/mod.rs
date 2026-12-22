@@ -2005,7 +2005,10 @@ impl Processes {
         }
         let Some(p) = self.pages.get(&page) else { return };
         if self.leave.waiting(page)
-            && matches!(m, B::PermissionRequest { .. } | B::ClipboardRead { .. } | B::Navigate { .. } | B::HistoryGo { .. } | B::Reload { .. } | B::Window { .. })
+            && matches!(
+                m,
+                B::PermissionRequest { .. } | B::ClipboardRead { .. } | B::Navigate { .. } | B::HistoryGo { .. } | B::Reload { .. } | B::Window { .. }
+            )
         {
             return;
         }
