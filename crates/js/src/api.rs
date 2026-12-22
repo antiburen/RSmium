@@ -286,6 +286,78 @@ pub enum ErrorKind {
     Timeout,
 }
 
+/// Reparto del heap por tipos, con las cuentas exactas del recolector (no por muestreo).
+/// Cada par es (cuantos, bytes). Los bytes de un objeto incluyen su cabecera de 64 bytes y lo que
+/// posee (elementos, datos de un buffer...), salvo el vector de ranuras de sus propiedades, que va
+/// en [`HeapStats::slot_vectors`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeapStats {
+    /// Bytes que el heap cuenta en total (lo mismo que [`Runtime::memory_usage`]).
+    pub total: usize,
+    /// Objetos corrientes con 2 propiedades o menos.
+    pub small_plain: (usize, usize),
+    /// Objetos corrientes con mas.
+    pub plain: (usize, usize),
+    pub arrays: (usize, usize),
+    /// Funciones del script, nativas, del anfitrion y ligadas.
+    pub functions: (usize, usize),
+    /// `ArrayBuffer`, vistas tipadas y `DataView`.
+    pub buffers: (usize, usize),
+    /// Objetos de clases del anfitrion, con los bytes que declara fuera del heap.
+    pub host: (usize, usize),
+    /// El resto de objetos (errores, mapas, promesas, generadores...).
+    pub other: (usize, usize),
+    /// Vectores de ranuras de las propiedades de todos los objetos, por capacidad.
+    pub slot_vectors: (usize, usize),
+    /// Bytes de vectores de ranuras de los objetos corrientes con 2 propiedades o menos.
+    pub small_vectors: usize,
+    /// Objetos por numero de ranuras: 0, 1, ... 8 y 9 o mas.
+    pub slot_counts: [usize; 10],
+    pub strings: (usize, usize),
+    /// Formas de los objetos, con sus tablas y diccionarios.
+    pub shapes: (usize, usize),
+    /// Bytecode, constantes y fuentes de las funciones compiladas.
+    pub code: (usize, usize),
+    pub cells: (usize, usize),
+    pub symbols: (usize, usize),
+    pub bigints: (usize, usize),
+    /// Vectores pequenos guardados para reutilizar.
+    pub pool: usize,
+}
+
+impl std::fmt::Display for HeapStats {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kb = |b: usize| b as f64 / 1024.0;
+        writeln!(f, "heap JS: {:.1} KiB", kb(self.total))?;
+        let rows = [
+            ("objetos <=2 props", self.small_plain),
+            ("objetos >2 props", self.plain),
+            ("arrays", self.arrays),
+            ("funciones", self.functions),
+            ("buffers", self.buffers),
+            ("anfitrion", self.host),
+            ("otros objetos", self.other),
+            ("vectores de ranuras", self.slot_vectors),
+            ("cadenas", self.strings),
+            ("formas", self.shapes),
+            ("codigo", self.code),
+            ("celdas", self.cells),
+            ("simbolos", self.symbols),
+            ("bigint", self.bigints),
+        ];
+        for (name, (n, b)) in rows {
+            writeln!(f, "  {name}: {n} = {:.1} KiB ({:.1} %)", kb(b), b as f64 * 100.0 / self.total.max(1) as f64)?;
+        }
+        writeln!(f, "  vectores de objetos <=2 props: {:.1} KiB", kb(self.small_vectors))?;
+        writeln!(f, "  reserva: {:.1} KiB", kb(self.pool))?;
+        write!(f, "  objetos por ranuras (0..8, 9+):")?;
+        for n in self.slot_counts {
+            write!(f, " {n}")?;
+        }
+        writeln!(f)
+    }
+}
+
 /// Error devuelto al anfitrion.
 #[derive(Clone, Debug)]
 pub struct JsError {
@@ -1553,6 +1625,11 @@ impl Runtime {
     /// Bytes estimados en uso por el heap gestionado.
     pub fn memory_usage(&self) -> usize {
         self.heap.bytes
+    }
+    /// Reparto del heap por tipos con las cuentas del recolector. Incluye lo inalcanzable que
+    /// aun no se ha recogido; tras [`Self::collect_garbage`], solo lo vivo.
+    pub fn heap_stats(&self) -> HeapStats {
+        self.heap.stats()
     }
     /// Fuerza una recoleccion completa. Los valores no enraizados que el
     /// anfitrion conserve dejan de ser validos.

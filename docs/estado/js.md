@@ -35,6 +35,19 @@ uso) para los sitios con mas formas; se invalidan por clave y sobreviven a la re
 se conservan hasta el final del punto de microtareas (KeepDuringJob, como en la especificacion): un bucle de microtareas que
 nunca vacia la cola los retiene todos hasta agotar el limite de memoria.
 
+Reparto del heap: `Runtime::heap_stats` da cuantos y cuantos bytes hay de cada tipo con las cuentas del recolector, y en
+el modo de prueba la orden `js %heap` lo escribe en la consola de la pagina tras una recoleccion completa. Lo vivo tras
+cargar (diciembre de 2026): YouTube 8,9 MiB, Google (busqueda) 10,4 MiB, react.dev 22 MiB. El bytecode con sus fuentes es lo
+mayor (30-49 %), luego cadenas (9-19 %), funciones (8-17 %), formas (8-13 %) y vectores de ranuras (7-15 %); los objetos
+corrientes, 3-11 %.
+
+Probado y descartado por ahora: ranuras dentro del objeto (hasta 2, sin vector; el objeto sigue en 64 bytes). Ahorra
+memoria donde hay muchos objetos pequenos (pico del caso `objects` -17 %, `json` -13 %), pero la lectura de cada ranura
+pasa por un `match` y cambia el codigo de `run_fast`: `objects` +2 %, `calls` +5 %, `typed` +7 % en ciclos (`json` -4 %).
+Con 3 ranuras el objeto crecia a 72 bytes, con el mismo coste. En paginas reales lo que ahorraria es poco: los vectores
+de objetos con 2 ranuras o menos (funciones flecha incluidas) son un 1-3 % del heap JS. Siguiente paso si `objects` sigue por encima de Chrome sin
+JIT: un vivero que copie (la menor movería lo vivo y soltaria el resto de golpe), solo cuando el interprete no de mas.
+
 `Intl` (ECMA-402): 1 007 de 1 075 pruebas aplicables de `intl402` (93,67 %); contando como fallo las 2 346 omitidas (casi
 todas de `Temporal`), 29,44 %. Contrastado además con Chrome 159 en 1 539 expresiones propias: 1 520 coinciden y las
 otras 19 están en `crates/js/tests/intl/diferencias.txt`. Incluye `Locale`, `Collator`, `NumberFormat`, `DateTimeFormat`,

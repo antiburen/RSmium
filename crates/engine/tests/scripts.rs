@@ -1027,3 +1027,23 @@ fn preload_uses_document_encoding() {
     assert!(asked.iter().any(|u| u == "https://example.test/i.png?%93%FA"), "{asked:?}");
     assert!(!asked.iter().any(|u| u.contains("%EF%BF%BD") || u.contains("%E6%97%A5") || u.contains("65533")), "{asked:?}");
 }
+
+#[test]
+fn reparto_del_heap_en_pruebas() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><script>var basura = []; for (var i = 0; i < 3000; i++) basura.push({ a: i }); var vivos = []; for (var i = 0; i < 2000; i++) vivos.push({ a: i, b: i });</script>");
+    let n =
+        |s: &str| -> usize { s.lines().find_map(|l| l.trim().strip_prefix("objetos <=2 props: ")).and_then(|r| r.split(' ').next()).unwrap().parse().unwrap() };
+    let a = t.js("%heap");
+    assert!(a.starts_with("heap JS: "), "{a}");
+    // Tras una recoleccion completa: lo que se suelta deja de contar.
+    t.js("basura = null; 0");
+    let b = t.js("%heap");
+    assert!(n(&a) >= n(&b) + 3000 && n(&b) >= 2000, "{a}\n{b}");
+    t.js("vivos = null; 0");
+    assert!(n(&t.js("%heap")) + 2000 <= n(&b));
+    // Solo la orden de pruebas lo ve: para la pagina no es JS, como en Chrome.
+    t.load("<!DOCTYPE html><script>var r = []; for (const f of [() => eval('%heap'), () => Function('%heap'), () => (0, eval)('%heap')]) { try { f(); r.push('no') } catch (e) { r.push(e.name) } } console.log(r.join())</script><script>%heap</script>");
+    assert_eq!(t.logs().last().copied(), Some("SyntaxError,SyntaxError,SyntaxError"));
+    assert!(t.errors().iter().any(|e| e.contains("SyntaxError")), "{:?}", t.errors());
+}

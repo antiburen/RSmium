@@ -420,3 +420,55 @@ fn array_buffer_sin_copia() {
     // Tambien cuando la capacidad, no la longitud, es lo que no cabe.
     assert!(rt.array_buffer_from_vec(Vec::with_capacity(16 << 20)).is_err());
 }
+
+#[test]
+fn reparto_del_heap() {
+    let mut rt = Runtime::new(Limits { heap_bytes: 64 << 20, ..Limits::default() });
+    let parts = |s: &rsm_js::HeapStats| {
+        [s.small_plain, s.plain, s.arrays, s.functions, s.buffers, s.host, s.other, s.strings, s.shapes, s.code, s.cells, s.symbols, s.bigints]
+            .iter()
+            .map(|p| p.1)
+            .sum::<usize>()
+            + s.slot_vectors.1
+            + s.pool
+    };
+    rt.collect_garbage();
+    let a = rt.heap_stats();
+    // Tras una completa, las partes suman lo que el heap cuenta.
+    assert_eq!(parts(&a), a.total, "{a}");
+    ev_in(
+        &mut rt,
+        "globalThis.keep = { small: [], big: [], arr: [], fns: [], bufs: [], s: [] };
+         for (let i = 0; i < 1000; i++) {
+           keep.small.push({ a: i, b: i });
+           keep.big.push({ a: i, b: i, c: i, d: i, e: i });
+           keep.arr.push([i, i, i]);
+           keep.fns.push(() => i);
+           keep.s.push('cadena-' + i);
+         }
+         for (let i = 0; i < 10; i++) keep.bufs.push(new ArrayBuffer(10000));
+         keep.big.push(10n ** 50n, Symbol('x'));",
+    );
+    rt.collect_garbage();
+    let b = rt.heap_stats();
+    assert_eq!(parts(&b), b.total, "{b}");
+    assert_eq!(b.total, rt.memory_usage());
+    let d = |x: (usize, usize), y: (usize, usize)| x.0 - y.0;
+    assert!((1000..1010).contains(&d(b.small_plain, a.small_plain)), "{b}");
+    assert!((1000..1010).contains(&d(b.plain, a.plain)), "{b}");
+    assert!((1006..1020).contains(&d(b.arrays, a.arrays)), "{b}");
+    assert!((1000..1010).contains(&d(b.functions, a.functions)), "{b}");
+    assert!((10..12).contains(&d(b.buffers, a.buffers)) && b.buffers.1 - a.buffers.1 >= 100_000, "{b}");
+    assert!(d(b.strings, a.strings) >= 1000 && d(b.bigints, a.bigints) >= 1 && d(b.symbols, a.symbols) >= 1, "{b}");
+    // Las ranuras: 5 en cada grande y un vector por objeto con alguna.
+    assert!(b.slot_counts[5] - a.slot_counts[5] >= 1000 && b.slot_counts[2] - a.slot_counts[2] >= 1000, "{b}");
+    assert!(b.small_vectors - a.small_vectors >= 1000 * 32, "{b}");
+    assert!(b.slot_vectors.1 - a.slot_vectors.1 >= 1000 * (32 + 40), "{b}");
+    // Lo que se suelta deja de contar.
+    ev_in(&mut rt, "keep = null");
+    rt.collect_garbage();
+    let c = rt.heap_stats();
+    assert_eq!(parts(&c), c.total, "{c}");
+    assert!(c.small_plain.0 < a.small_plain.0 + 10 && c.arrays.0 < a.arrays.0 + 10 && c.buffers.1 < a.buffers.1 + 1000, "{c}");
+    assert!(c.to_string().starts_with("heap JS: "));
+}

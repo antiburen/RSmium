@@ -62,6 +62,7 @@ Runtime:: fn get_property(&mut self, obj: Value, name: &str) -> Result<Value, Js
 Runtime:: fn global_object(&self) -> Value
 Runtime:: fn has_pending_microtasks(&self) -> bool
 Runtime:: fn has_property(&mut self, obj: Value, name: &str) -> Result<bool, JsError>
+Runtime:: fn heap_stats(&self) -> HeapStats
 Runtime:: fn host_class_slots(&self) -> usize
 Runtime:: fn host_data(&self, v: Value) -> Option<(ClassId, u64)>
 Runtime:: fn host_slot(&mut self, o: Value, key: Value) -> Value
@@ -138,6 +139,24 @@ api: ErrorType::RangeError
 api: ErrorType::ReferenceError
 api: ErrorType::SyntaxError
 api: ErrorType::TypeError
+api: HeapStats.arrays: (usize, usize)
+api: HeapStats.bigints: (usize, usize)
+api: HeapStats.buffers: (usize, usize)
+api: HeapStats.cells: (usize, usize)
+api: HeapStats.code: (usize, usize)
+api: HeapStats.functions: (usize, usize)
+api: HeapStats.host: (usize, usize)
+api: HeapStats.other: (usize, usize)
+api: HeapStats.plain: (usize, usize)
+api: HeapStats.pool: usize
+api: HeapStats.shapes: (usize, usize)
+api: HeapStats.slot_counts: [usize; 10]
+api: HeapStats.slot_vectors: (usize, usize)
+api: HeapStats.small_plain: (usize, usize)
+api: HeapStats.small_vectors: usize
+api: HeapStats.strings: (usize, usize)
+api: HeapStats.symbols: (usize, usize)
+api: HeapStats.total: usize
 api: JsError.column: u32
 api: JsError.kind: ErrorKind
 api: JsError.line: u32
@@ -161,6 +180,7 @@ api: enum ValueType
 api: struct CallInfo
 api: struct ClassBuilder
 api: struct ClassId(pub(crate) u32)
+api: struct HeapStats
 api: struct HostArgs
 api: struct InterruptHandle(Arc<AtomicBool>)
 api: struct JsError
@@ -184,6 +204,7 @@ impl Prepared
 impl Rooted
 impl Runtime
 impl std::error::Error for JsError
+impl std::fmt::Display for HeapStats
 impl std::fmt::Display for JsError
 impl std::ops::Deref for HostArgs
 modules: DynamicImport.module: Option<ModuleId>
@@ -206,7 +227,7 @@ runtime: Limits.stack_values: usize
 runtime: const MAX_REALMS: usize
 runtime: struct Limits
 runtime: struct Runtime
-use api::{CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType}
+use api::{CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HeapStats, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType}
 use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_compile}
 use modules::{DynamicImport, ModuleId, ModuleRequest}
 use runtime::{Limits, MAX_REALMS, Runtime}

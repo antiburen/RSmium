@@ -2797,8 +2797,11 @@ impl Heap {
                 m.iters.retain(|x| x.0 != i);
             }
         }
-        for b in self.bigs.items.iter() {
-            bytes += 32 + b.mag.len() * 4;
+        // Solo los vivos: los huecos libres tambien estan en `items`.
+        for (i, b) in self.bigs.items.iter().enumerate() {
+            if self.bigs.is_live(i as u32) {
+                bytes += 32 + b.mag.len() * 4;
+            }
         }
         self.codes.sweep(|_, _| {});
         let (mut units, mut sources): (IdSet<usize>, IdSet<usize>) = Default::default();
@@ -2883,6 +2886,76 @@ impl Heap {
         let objs = &self.objs;
         self.weak_all.retain(|w| objs.is_live(w.0));
         self.gc_count += 1;
+    }
+}
+
+impl Heap {
+    /// Reparto exacto de lo que hay en el heap ahora, con las mismas cuentas que la
+    /// recoleccion completa (incluye lo inalcanzable que aun no se ha recogido).
+    pub(crate) fn stats(&self) -> crate::api::HeapStats {
+        let mut st = crate::api::HeapStats { total: self.bytes, ..Default::default() };
+        for (i, s) in self.strs.items.iter().enumerate() {
+            if self.strs.is_live(i as u32) {
+                st.strings.0 += 1;
+                st.strings.1 += 24 + s.ext_bytes();
+            }
+        }
+        st.strings.1 += self.intern.len() * 48;
+        for (i, o) in self.objs.items.iter().enumerate() {
+            if !self.objs.is_live(i as u32) {
+                continue;
+            }
+            let n = o.slots.len();
+            st.slot_counts[n.min(st.slot_counts.len() - 1)] += 1;
+            let vec = o.slots.capacity() * 8;
+            st.slot_vectors.0 += (o.slots.capacity() != 0) as usize;
+            st.slot_vectors.1 += vec;
+            let extra = obj_bytes(o) - 64 - vec;
+            let cat = match o.kind {
+                Kind::Plain if n <= 2 => {
+                    st.small_vectors += vec;
+                    &mut st.small_plain
+                }
+                Kind::Plain => &mut st.plain,
+                Kind::Array(_) => &mut st.arrays,
+                Kind::Func(_) | Kind::Native(..) | Kind::NativeData(..) | Kind::HostFn(_) | Kind::Bound(_) => &mut st.functions,
+                Kind::Buffer(_) | Kind::Typed(_) | Kind::DataView(_) => &mut st.buffers,
+                Kind::Host(..) => &mut st.host,
+                _ => &mut st.other,
+            };
+            cat.0 += 1;
+            cat.1 += 64 + extra;
+        }
+        for (i, sh) in self.shapes.items.iter().enumerate() {
+            if self.shapes.is_live(i as u32) {
+                st.shapes.0 += 1;
+                st.shapes.1 += 96 + sh.table.as_ref().map_or(0, |t| t.len() * 24 + 32) + sh.dict.as_ref().map_or(0, |d| d.order.len() * 48 + 96);
+            }
+        }
+        let mut units: IdSet<usize> = Default::default();
+        let mut sources: IdSet<usize> = Default::default();
+        // Como en la completa: los huecos libres de `codes` quedan en `None`.
+        for c in self.codes.items.iter().flatten() {
+            st.code.0 += 1;
+            st.code.1 += c.bytes();
+            if units.insert(Rc::as_ptr(&c.consts) as usize) {
+                st.code.1 += size_of::<UnitData>() + c.consts.consts.len() * 8;
+                let src = &c.consts.source;
+                if sources.insert(Rc::as_ptr(src) as usize) {
+                    st.code.1 += src.text.bytes() + src.lines.len() * 4;
+                }
+            }
+        }
+        st.cells = (self.cells.count(), self.cells.count() * 16);
+        st.symbols = (self.syms.count(), self.syms.count() * 16);
+        for (i, b) in self.bigs.items.iter().enumerate() {
+            if self.bigs.is_live(i as u32) {
+                st.bigints.0 += 1;
+                st.bigints.1 += 32 + b.mag.len() * 4;
+            }
+        }
+        st.pool = self.pool.len() * POOL_VEC_BYTES;
+        st
     }
 }
 
