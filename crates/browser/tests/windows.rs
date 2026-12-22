@@ -219,6 +219,31 @@ onload = () => document.title = 'listo';
         ),
         "/avisa" => "<!doctype html><title>avisa</title><script>opener.postMessage('abierta', '*');</script>".into(),
         "/marco_ajeno" => format!("<!doctype html><script>onmessage = () => parent.postMessage(String(window.open('{a}/nada?marco', 'n')), '*');</script>"),
+        // Dos ventanas con `beforeunload`: la una navega o cierra la otra.
+        "/editor" => format!(
+            r#"<!doctype html><title>listo</title>{BIG}<button id=go>abrir</button><script>
+let w;
+onbeforeunload = e => e.preventDefault();
+go.onclick = () => w = window.open('/borrador', 'b');
+onmessage = e => {{
+  if (e.data === 'abre') window.open('/dice?fuera', 'b');
+  else if (e.data === 'navega') w.location = '/dice?fuera';
+  else w.close();
+  setTimeout(() => e.source.postMessage(e.data, '*'));
+}};
+</script>"#
+        ),
+        "/borrador" => format!(
+            r#"<!doctype html><title>borrador</title>{BIG}<button id=go>seguir</button><script>
+let paso = 0;
+onbeforeunload = e => e.preventDefault();
+onmessage = e => document.title = 'visto-' + e.data;
+go.onclick = () => {{
+  if (++paso === 1) opener.location = '/dice?fuera';
+  else opener.postMessage(paso === 2 ? 'abre' : 'cierra', '*');
+}};
+</script>"#
+        ),
         _ => "<!doctype html><title>nada</title>".into(),
     };
     let more = if name == "/aislada" { "Cross-Origin-Opener-Policy: same-origin\r\n" } else { "" };
@@ -444,4 +469,27 @@ fn a_frame_of_another_origin_cannot_reach_the_popup() {
     let log = run("marco", &script);
     assert_eq!(s.answers(), ["marco/null"], "{log}");
     assert!(s.requests("/nada?marco").is_empty(), "{log}");
+}
+
+/// Navegar o cerrar otra ventana pregunta antes a su pagina, en los dos sentidos. Si el usuario se
+/// queda, lo que la otra ventana vuelva a pedir se descarta hasta que la toque de nuevo.
+#[test]
+fn another_window_leaves_a_page_only_after_asking_it() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let s = sites();
+    let script = [
+        open(s.port, "/editor", "listo"),
+        "clic 200 300\nesperar_titulo borrador 120\nsalida cancelar\n".into(),
+        // La abierta navega a quien la abrio; despues esa navega a la abierta por su nombre.
+        "clic 200 300\nesperar_salida 1 120\nclic 200 300\nesperar_salida 2 120\n".into(),
+        // Sin tocarla, otra peticion no pregunta ni navega.
+        "js opener.postMessage('navega', '*')\nesperar_titulo visto-navega 120\n".into(),
+        "salida salir\nclic 200 300\nesperar_salida 3 120\nesperar_titulo listo 120\nsalidas informe.txt\ninforme informe.txt\nsalir\n".into(),
+    ]
+    .concat();
+    let log = run("salida", &script);
+    assert!(log.lines().any(|l| l == "3"), "{log}");
+    assert_eq!(log.lines().filter(|l| l.starts_with("pestana ")).count(), 1, "{log}");
 }

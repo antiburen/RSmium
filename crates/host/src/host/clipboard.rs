@@ -2,7 +2,7 @@
 //! seguro, la politica de permisos, el foco del teclado y la pulsacion, y leer acaba siempre en
 //! una decision del usuario (la toma la aplicacion, con [`PageEvent::Permission`]).
 
-use super::{PageEvent, Processes, USER_ACTIVATION};
+use super::{PageEvent, Processes};
 use rsm_net::permissions_policy::Feature;
 use rsm_protocol::{ClipboardData, ClipboardStatus, DocumentId, EditCommand, PageId, PermissionKind, RequestId, ToRenderer, limits};
 use rsm_sys::window::Image;
@@ -70,7 +70,7 @@ impl Processes {
     }
 
     pub(crate) fn recent_input(&self, page: PageId) -> Option<Instant> {
-        self.pages.get(&page).and_then(|p| p.last_input).filter(|t| t.elapsed() < USER_ACTIVATION)
+        self.pages.get(&page).and_then(|p| p.last_input).filter(|t| t.elapsed() < self.cfg.user_activation)
     }
 
     /// Un trozo de imagen: solo se guarda si la pagina podria escribirlo.
@@ -94,7 +94,7 @@ impl Processes {
             // orden. El renderer contesta en orden: las anteriores ya no tendran respuesta.
             let Some(p) = self.pages.get_mut(&page) else { return };
             match p.pending_edits.iter().position(|(id, _)| *id == command_id) {
-                Some(i) if p.pending_edits.drain(..=i).next_back().is_some_and(|(_, t)| t.elapsed() < USER_ACTIVATION) => Ok(()),
+                Some(i) if p.pending_edits.drain(..=i).next_back().is_some_and(|(_, t)| t.elapsed() < self.cfg.user_activation) => Ok(()),
                 _ => Err(ClipboardStatus::NotAllowed),
             }
         } else if !self.clipboard_focus(page) {
@@ -195,7 +195,7 @@ impl Processes {
         if let Some(p) = self.pages.get_mut(&page) {
             // Cada Copiar o Cortar espera la suya: otra orden antes de la respuesta no la anula.
             if matches!(command, EditCommand::Copy | EditCommand::Cut) {
-                p.pending_edits.retain(|(_, t)| t.elapsed() < USER_ACTIVATION);
+                p.pending_edits.retain(|(_, t)| t.elapsed() < self.cfg.user_activation);
                 if p.pending_edits.len() == MAX_PENDING_EDITS {
                     p.pending_edits.pop_front();
                 }

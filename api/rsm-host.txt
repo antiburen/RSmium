@@ -342,6 +342,7 @@ host: HostConfig.net_log: Option<Arc<crate::netlog::NetLog>>, pub passkeys: Opti
 host: HostConfig.ping_interval: Duration
 host: HostConfig.popups_without_gesture: bool
 host: HostConfig.soft_memory_limit: u64
+host: HostConfig.user_activation: Duration
 host: NetContext.client: Client
 host: NetContext.incognito: bool
 host: NetContext.storage: Arc<LocalStorage>

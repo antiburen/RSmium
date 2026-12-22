@@ -62,9 +62,12 @@ abiertas por cada una. La emergente enseña siempre la barra de direcciones, que
 pregunta del navegador a la vista, se abre en una pestaña (detrás, si la pregunta es de la suya) y ningún `focus()` trae
 otra delante.
 
-Pendiente, por este orden:
-- Cuando quien abrió navega una pestaña ya abierta (por su nombre o por `location`), esa pestaña no pregunta `beforeunload`:
-  lo que el usuario hubiera escrito en ella se pierde. Es lo primero.
+Cuando otra ventana navega o cierra una pestaña con `beforeunload` y activación (por su nombre, por `location`, `close()`,
+o la emergente sobre su `opener`), se pregunta antes, como al salir de ella a mano; si el usuario se queda, lo que pidan las
+otras ventanas se descarta sin volver a preguntar hasta que vuelva a usar la página.
+
+Pendiente:
+- `popup.closed` ya es `true` tras `close()` aunque el usuario decida quedarse (Chrome ejecuta `beforeunload` en el acto).
 - El `about:blank` de la ventana nueva se ve como de otro origen (no se puede escribir en él desde quien la abre) y
   `popup.frames` no se conoce; `top.opener` desde un marco de la emergente es `null`.
 - Un marco con `sandbox` necesita `allow-popups` y `allow-popups-to-escape-sandbox`: el aislamiento no se hereda a una pestaña, y
