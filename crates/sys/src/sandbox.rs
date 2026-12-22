@@ -142,6 +142,14 @@ pub fn gpu_config() -> SandboxConfig {
     c
 }
 
+/// [`gpu_config`] en su propio AppContainer, para el proceso de GPU de las ventanas de incognito:
+/// nada de lo que el perfil normal deje a su AppContainer (archivos, objetos con nombre) le llega.
+pub fn gpu_incognito_config() -> SandboxConfig {
+    let mut c = gpu_config();
+    c.app_container = "RSmium.Gpu.Incognito".into();
+    c
+}
+
 /// Como [`verify_current`], para el proceso de GPU: todo menos win32k desactivado.
 pub fn verify_current_gpu() -> io::Result<SandboxStatus> {
     let s = current_status()?;
@@ -158,6 +166,37 @@ pub fn verify_current_gpu() -> io::Result<SandboxStatus> {
         && s.child_processes_blocked
         && s.microsoft_signed_only;
     if ok { Ok(s) } else { Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("proceso de GPU no aislado: {s:?}"))) }
+}
+
+/// Derechos que intenta [`open_probe`], uno a uno: (nombre, derecho de proceso, el de hilo
+/// equivalente: leer o escribir la memoria de un hilo es leer o cambiar su contexto).
+const PROBE_RIGHTS: [(&str, u32, u32); 12] = [
+    ("todo", 0x001F_FFFF, 0x001F_FFFF),
+    ("terminar", k32::PROCESS_TERMINATE, 0x0001),
+    ("crear_hilo", 0x0002, 0x0002),
+    ("operar_memoria", 0x0008, 0x0100),
+    ("leer_memoria", k32::PROCESS_VM_READ, 0x0008),
+    ("escribir_memoria", 0x0020, 0x0010),
+    ("duplicar_handles", k32::PROCESS_DUP_HANDLE, 0x0040),
+    ("cambiar", k32::PROCESS_SET_INFORMATION, 0x0020),
+    ("consultar", k32::PROCESS_QUERY_INFORMATION, 0x0040),
+    ("consultar_poco", k32::PROCESS_QUERY_LIMITED_INFORMATION, 0x0800),
+    ("suspender", 0x0800, 0x0002),
+    ("esperar_y_leer_permisos", k32::SYNCHRONIZE | 0x0002_0000, k32::SYNCHRONIZE | 0x0002_0000),
+];
+
+/// Que derechos consigue este proceso sobre otro proceso (`thread == false`, por PID) o hilo
+/// (por TID): `(derecho, abierto)`. Diagnostico para las pruebas de aislamiento entre procesos
+/// del sandbox.
+pub fn open_probe(id: u32, thread: bool) -> Vec<(&'static str, bool)> {
+    PROBE_RIGHTS
+        .iter()
+        .map(|&(name, p, t)| {
+            // SAFETY: sin herencia; un identificador invalido o sin derechos solo da NULL.
+            let h = unsafe { if thread { k32::OpenThread(t, 0, id) } else { k32::OpenProcess(p, 0, id) } };
+            (name, w32::owned_or_null(h).is_ok())
+        })
+        .collect()
 }
 
 /// Si este proceso puede leer el registro del usuario (`true`) o el de la maquina (`false`).
@@ -249,11 +288,16 @@ pub struct SandboxedProcess {
     process: OwnedHandle,
     job: OwnedHandle,
     pid: u32,
+    main_tid: u32,
 }
 
 impl SandboxedProcess {
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+    /// Identificador del hilo con el que se creo el proceso.
+    pub fn main_thread_id(&self) -> u32 {
+        self.main_tid
     }
 
     /// Espera a que termine. `None` si sigue vivo al agotar `timeout`.
@@ -319,6 +363,23 @@ impl SidBuf {
         let mut size = k32::SECURITY_MAX_SID_SIZE as u32;
         // SAFETY: el bufer tiene SECURITY_MAX_SID_SIZE bytes y esta alineado a 4.
         w32::check(unsafe { k32::CreateWellKnownSid(kind, std::ptr::null_mut(), b.0.as_mut_ptr().cast(), &mut size) })?;
+        Ok(b)
+    }
+    /// SID aleatorio de la autoridad nula con cuatro subautoridades, como el que Chromium da a
+    /// cada proceso del sandbox (`Sid::GenerateRandomSid`): ningun otro proceso lo tiene.
+    fn random() -> io::Result<SidBuf> {
+        let mut b = SidBuf([0; 17]);
+        // Revision 1, 4 subautoridades, autoridad de 6 bytes a cero (SECURITY_NULL_SID_AUTHORITY).
+        b.0[0] = 1 | (4 << 8);
+        for i in 0..2 {
+            let r = w32::random_u64()?;
+            b.0[2 + 2 * i] = r as u32;
+            b.0[3 + 2 * i] = (r >> 32) as u32;
+        }
+        // SAFETY: el bufer esta alineado y tiene sitio para un SID de 4 subautoridades.
+        if unsafe { k32::IsValidSid(b.ptr()) } == 0 {
+            return Err(io::Error::other("SID aleatorio no valido"));
+        }
         Ok(b)
     }
     fn ptr(&self) -> PSID {
@@ -453,8 +514,23 @@ fn token_u32(token: HANDLE, class: i32) -> io::Result<u32> {
 }
 
 /// Token restringido: sin privilegios, todos los grupos (y el usuario) solo para denegar
-/// salvo Everyone/Users/logon, y SIDs restrictivos Everyone, Users, RESTRICTED y logon.
-fn restricted_token(app_sid: PSID, with_lists: bool) -> io::Result<OwnedHandle> {
+/// salvo Everyone/Users/logon, y SIDs restrictivos Everyone, Users, RESTRICTED, logon y uno
+/// aleatorio propio de este proceso.
+///
+/// Devuelve tambien la DACL con la que se cierra el hijo ([`LockdownDacl::lock_child`]): la de su
+/// proceso, sus hilos y lo que cree, como `SetLockdownDefaultDacl` + `AddRestrictingRandomSid`
+/// de Chromium: SYSTEM, el usuario completo (el navegador) y el SID aleatorio. Ni RESTRICTED, ni
+/// logon, ni el SID del AppContainer, que comparten todos los procesos del mismo perfil: con
+/// ellos un renderer podia abrir otro renderer (o una GPU la otra) y leer su memoria. Otro
+/// proceso del sandbox no pasa ni la comprobacion del AppContainer (su SID no esta en la DACL)
+/// ni la restringida (su SID aleatorio es otro); `sys/tests/sandbox_vecinos.rs` lo comprueba con
+/// cada perfil.
+///
+/// La DACL por defecto de este token es otra, la que hereda el objeto token del hijo al crearse:
+/// tiene que dejar al hijo leer su propio token (`current_status`), y con la de arriba no podria.
+/// Esa si nombra lo compartido, pero para abrir el token de otro proceso hace falta antes abrir
+/// el proceso, que la DACL de arriba impide.
+fn restricted_token(app_sid: PSID, with_lists: bool) -> io::Result<(OwnedHandle, LockdownDacl)> {
     let mut raw: HANDLE = std::ptr::null_mut();
     // SAFETY: pseudo-handle del proceso actual; `raw` recibe un handle nuevo.
     w32::check(unsafe {
@@ -471,6 +547,7 @@ fn restricted_token(app_sid: PSID, with_lists: bool) -> io::Result<OwnedHandle> 
     let users = SidBuf::well_known(k32::WinBuiltinUsersSid)?;
     let restricted = SidBuf::well_known(k32::WinRestrictedCodeSid)?;
     let system = SidBuf::well_known(k32::WinLocalSystemSid)?;
+    let own = SidBuf::random()?;
 
     let user_buf = token_info(th, k32::TokenUser)?;
     // SAFETY: TOKEN_USER empieza por SID_AND_ATTRIBUTES.
@@ -497,6 +574,7 @@ fn restricted_token(app_sid: PSID, with_lists: bool) -> io::Result<OwnedHandle> 
         k32::SID_AND_ATTRIBUTES { Sid: everyone.ptr(), Attributes: 0 },
         k32::SID_AND_ATTRIBUTES { Sid: users.ptr(), Attributes: 0 },
         k32::SID_AND_ATTRIBUTES { Sid: restricted.ptr(), Attributes: 0 },
+        k32::SID_AND_ATTRIBUTES { Sid: own.ptr(), Attributes: 0 },
     ];
     if let Some(l) = logon {
         restrict.push(k32::SID_AND_ATTRIBUTES { Sid: l, Attributes: 0 });
@@ -522,27 +600,62 @@ fn restricted_token(app_sid: PSID, with_lists: bool) -> io::Result<OwnedHandle> 
     })?;
     let new_token = w32::owned_or_null(new_raw)?;
 
-    // DACL por defecto: los objetos que cree el hijo deben ser accesibles para el propio
-    // hijo (pasa la comprobacion restringida) y para SYSTEM; el usuario completo no.
-    let mut sids: Vec<PSID> = vec![system.ptr(), restricted.ptr(), app_sid];
+    // DACL por defecto (ver arriba): SYSTEM, el navegador y solo este hijo.
+    let mut token_sids: Vec<PSID> = vec![system.ptr(), restricted.ptr(), app_sid];
     if let Some(l) = logon {
-        sids.push(l);
+        token_sids.push(l);
     }
-    let acl_len: u32 = 8 + sids.iter().map(|&s| 8 + sid_len(s)).sum::<u32>();
-    let mut acl = vec![0u32; (acl_len as usize).div_ceil(4)];
-    let acl_ptr = acl.as_mut_ptr().cast::<k32::ACL>();
-    // SAFETY: `acl` tiene `acl_len` bytes alineados a 4.
-    w32::check(unsafe { k32::InitializeAcl(acl_ptr, acl_len, k32::ACL_REVISION) })?;
-    for s in &sids {
-        // SAFETY: ACL inicializada con espacio para cada ACE; `s` es un SID valido.
-        w32::check(unsafe { k32::AddAccessAllowedAce(acl_ptr, k32::ACL_REVISION, k32::GENERIC_ALL, *s) })?;
+    LockdownDacl::new(&token_sids)?.set_default(new_token.as_raw_handle())?;
+    // Se aplica al hijo ya creado (ver `LockdownDacl::lock_child`).
+    let lock = LockdownDacl::new(&[system.ptr(), user.Sid, own.ptr()])?;
+    Ok((new_token, lock))
+}
+
+/// La DACL de [`restricted_token`]: copia los SID, asi que vive sola.
+struct LockdownDacl(Vec<u32>);
+
+impl LockdownDacl {
+    fn new(sids: &[PSID]) -> io::Result<LockdownDacl> {
+        let acl_len: u32 = 8 + sids.iter().map(|&s| 8 + sid_len(s)).sum::<u32>();
+        let mut acl = vec![0u32; (acl_len as usize).div_ceil(4)];
+        let acl_ptr = acl.as_mut_ptr().cast::<k32::ACL>();
+        // SAFETY: `acl` tiene `acl_len` bytes alineados a 4.
+        w32::check(unsafe { k32::InitializeAcl(acl_ptr, acl_len, k32::ACL_REVISION) })?;
+        for s in sids {
+            // SAFETY: ACL inicializada con espacio para cada ACE; `s` es un SID valido.
+            w32::check(unsafe { k32::AddAccessAllowedAce(acl_ptr, k32::ACL_REVISION, k32::GENERIC_ALL, *s) })?;
+        }
+        Ok(LockdownDacl(acl))
     }
-    let dacl = k32::TOKEN_DEFAULT_DACL { DefaultDacl: acl_ptr };
-    // SAFETY: estructura valida que apunta a la ACL viva.
-    w32::check(unsafe {
-        k32::SetTokenInformation(new_token.as_raw_handle(), k32::TokenDefaultDacl, (&raw const dacl).cast(), size_of::<k32::TOKEN_DEFAULT_DACL>() as u32)
-    })?;
-    Ok(new_token)
+    fn ptr(&self) -> *const k32::ACL {
+        self.0.as_ptr().cast()
+    }
+    /// DACL por defecto del token.
+    fn set_default(&self, token: HANDLE) -> io::Result<()> {
+        let dacl = k32::TOKEN_DEFAULT_DACL { DefaultDacl: self.ptr().cast_mut() };
+        // SAFETY: estructura valida que apunta a la ACL viva.
+        w32::check(unsafe { k32::SetTokenInformation(token, k32::TokenDefaultDacl, (&raw const dacl).cast(), size_of::<k32::TOKEN_DEFAULT_DACL>() as u32) })
+    }
+    /// Sustituye la DACL de un objeto del nucleo (sin heredar nada).
+    fn apply(&self, object: HANDLE) -> io::Result<()> {
+        let info = k32::DACL_SECURITY_INFORMATION | k32::PROTECTED_DACL_SECURITY_INFORMATION;
+        // SAFETY: handle valido con WRITE_DAC; la ACL vive durante la llamada.
+        let r = unsafe { k32::SetSecurityInfo(object, k32::SE_KERNEL_OBJECT, info, std::ptr::null_mut(), std::ptr::null_mut(), self.ptr(), std::ptr::null()) };
+        if r == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(r as i32)) }
+    }
+    /// Al crear un proceso de AppContainer, Windows anade el SID del paquete a su DACL por defecto
+    /// y a la de su proceso y su hilo; en un perfil sin SID restrictivos (medios con extensiones)
+    /// eso basta para que otro proceso del mismo AppContainer lo abra. Se quita de los tres antes
+    /// de dejarlo correr.
+    fn lock_child(&self, process: HANDLE, thread: HANDLE) -> io::Result<()> {
+        let mut raw: HANDLE = std::ptr::null_mut();
+        // SAFETY: handle de proceso con acceso completo; `raw` recibe un handle nuevo.
+        w32::check(unsafe { k32::OpenProcessToken(process, k32::TOKEN_ADJUST_DEFAULT | k32::TOKEN_QUERY, &mut raw) })?;
+        let tok = w32::owned_or_null(raw)?;
+        self.set_default(tok.as_raw_handle())?;
+        self.apply(process)?;
+        self.apply(thread)
+    }
 }
 
 w32::dll_api! { struct KernelBase from "kernelbase.dll" {
@@ -754,7 +867,7 @@ fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     let exe = std::env::current_exe()?;
     let sysdir = crate::system::system_directory()?;
     let app = AppContainerSid::derive(&cfg.app_container).map_err(|e| ctx("AppContainer", e))?;
-    let token = restricted_token(app.0, !cfg.relax.unrestricted_token).map_err(|e| ctx("token restringido", e))?;
+    let (token, lock) = restricted_token(app.0, !cfg.relax.unrestricted_token).map_err(|e| ctx("token restringido", e))?;
     let job = create_job(cfg.memory_limit).map_err(|e| ctx("job", e))?;
     let (server, client) = pipe_pair().map_err(|e| ctx("tuberia", e))?;
 
@@ -863,10 +976,11 @@ fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     }
     // SAFETY: handles nuevos devueltos por CreateProcessAsUserW, propiedad nuestra.
     let (process, thread) = unsafe { (OwnedHandle::from_raw_handle(pi.hProcess), OwnedHandle::from_raw_handle(pi.hThread)) };
-    let child = SandboxedProcess { process, job, pid: pi.dwProcessId };
+    let child = SandboxedProcess { process, job, pid: pi.dwProcessId, main_tid: pi.dwThreadId };
 
     // Falla cerrado: comprobar desde fuera antes de dejar correr al hijo. Si algo no cuadra,
     // `child` se suelta y el proceso suspendido se termina.
+    lock.lock_child(child.process.as_raw_handle(), thread.as_raw_handle()).map_err(|e| ctx("DACL del hijo", e))?;
     verify_child(&child, !cfg.relax.unrestricted_token)?;
     // SAFETY: hilo principal suspendido del hijo.
     if unsafe { k32::ResumeThread(thread.as_raw_handle()) } == u32::MAX {

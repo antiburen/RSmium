@@ -75,6 +75,8 @@ pub struct GpuConfig {
     pub start_stall: Option<Duration>,
     /// Entradas de lista de bloqueo anadidas (pruebas).
     pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>,
+    /// El proceso de las ventanas de incognito (su propio AppContainer).
+    pub incognito: bool,
 }
 
 /// Adaptador que usa el proceso de GPU.
@@ -350,7 +352,7 @@ impl Inner {
     /// Lanza el proceso y espera su saludo y su adaptador. El error dice si cuenta como caida.
     fn launch(self: &Arc<Self>) -> Result<(Arc<Proc>, AdapterInfo), (String, bool)> {
         let cfg = lock(&self.cfg).clone();
-        let mut sc = sandbox::gpu_config();
+        let mut sc = if cfg.incognito { sandbox::gpu_incognito_config() } else { sandbox::gpu_config() };
         match &cfg.launch_args {
             Some(a) => {
                 sc.args = a.clone();

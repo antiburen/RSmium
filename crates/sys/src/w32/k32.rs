@@ -59,6 +59,9 @@ pub const TOKEN_ASSIGN_PRIMARY: u32 = 0x0001;
 pub const TOKEN_DUPLICATE: u32 = 0x0002;
 pub const TOKEN_QUERY: u32 = 0x0008;
 pub const TOKEN_ADJUST_DEFAULT: u32 = 0x0080;
+pub const SE_KERNEL_OBJECT: i32 = 6;
+pub const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
+pub const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
 
 pub const CREATE_SUSPENDED: u32 = 0x0000_0004;
 pub const DETACHED_PROCESS: u32 = 0x0000_0008;
@@ -405,6 +408,7 @@ unsafe extern "system" {
     pub fn AssignProcessToJobObject(job: HANDLE, process: HANDLE) -> BOOL;
     pub fn IsProcessInJob(process: HANDLE, job: HANDLE, result: *mut BOOL) -> BOOL;
     pub fn OpenProcess(access: u32, inherit: BOOL, pid: u32) -> HANDLE;
+    pub fn OpenThread(access: u32, inherit: BOOL, tid: u32) -> HANDLE;
     pub fn K32GetProcessMemoryInfo(h: HANDLE, counters: *mut PROCESS_MEMORY_COUNTERS_EX, cb: u32) -> BOOL;
     pub fn GlobalMemoryStatusEx(status: *mut MEMORYSTATUSEX) -> BOOL;
     pub fn GetDiskFreeSpaceExW(dir: *const u16, free_to_caller: *mut u64, total: *mut u64, total_free: *mut u64) -> BOOL;
@@ -443,6 +447,7 @@ unsafe extern "system" {
     pub fn OpenProcessToken(process: HANDLE, access: u32, token: *mut HANDLE) -> BOOL;
     pub fn GetTokenInformation(token: HANDLE, class: i32, buf: *mut c_void, len: u32, ret: *mut u32) -> BOOL;
     pub fn SetTokenInformation(token: HANDLE, class: i32, buf: *const c_void, len: u32) -> BOOL;
+    pub fn SetSecurityInfo(handle: HANDLE, kind: i32, info: u32, owner: PSID, group: PSID, dacl: *const ACL, sacl: *const ACL) -> u32;
     pub fn CreateRestrictedToken(
         token: HANDLE,
         flags: u32,

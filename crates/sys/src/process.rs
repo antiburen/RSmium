@@ -15,6 +15,11 @@ pub fn current_pid() -> u32 {
     k32::GetCurrentProcessId()
 }
 
+/// Identificador del hilo actual.
+pub fn current_tid() -> u32 {
+    k32::GetCurrentThreadId()
+}
+
 /// Memoria de un proceso en bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MemoryUsage {

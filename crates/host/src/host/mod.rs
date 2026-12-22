@@ -528,7 +528,7 @@ impl Processes {
         media.set_gpu(false, gpu.clone());
         // Incognito tiene su propio proceso de GPU: nunca ve pixeles del perfil normal ni al reves.
         // Sus videos se decodifican en el, como los del normal en el suyo.
-        let gpu_incognito = gpu::GpuHost::new(cfg.gpu.clone(), waker.clone(), false);
+        let gpu_incognito = gpu::GpuHost::new(gpu::GpuConfig { incognito: true, ..cfg.gpu.clone() }, waker.clone(), false);
         media.set_gpu(true, gpu_incognito.clone());
         Processes {
             cfg,

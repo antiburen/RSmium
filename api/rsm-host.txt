@@ -194,7 +194,7 @@ graphics::gpu: AdapterInfo.dxva_h264: bool
 graphics::gpu: AdapterInfo.dxva_hevc: bool
 graphics::gpu: AdapterInfo.vendor: u32
 graphics::gpu: GpuConfig.enabled: bool
-graphics::gpu: GpuConfig.launch_args: Option<Vec<OsString>>, pub launch_env: Vec<(OsString, OsString)>, pub start_stall: Option<Duration>, pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>,
+graphics::gpu: GpuConfig.launch_args: Option<Vec<OsString>>, pub launch_env: Vec<(OsString, OsString)>, pub start_stall: Option<Duration>, pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>, pub incognito: bool,
 graphics::gpu: GpuStatus::Idle
 graphics::gpu: GpuStatus::Off
 graphics::gpu: GpuStatus::Running(AdapterInfo)

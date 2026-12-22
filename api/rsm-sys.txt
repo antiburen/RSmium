@@ -160,6 +160,7 @@ Rect:: const fn new(x: i32, y: i32, width: i32, height: i32) -> Rect
 Rect:: fn contains(&self, x: i32, y: i32) -> bool
 Rect:: fn intersect(&self, o: &Rect) -> Option<Rect>
 SandboxedProcess:: fn kill(&self) -> io::Result<()>
+SandboxedProcess:: fn main_thread_id(&self) -> u32
 SandboxedProcess:: fn memory_usage(&self) -> io::Result<crate::process::MemoryUsage>
 SandboxedProcess:: fn pid(&self) -> u32
 SandboxedProcess:: fn set_background(&self, background: bool) -> io::Result<()>
@@ -818,6 +819,7 @@ process: fn current_memory_usage() -> io::Result<MemoryUsage>
 process: fn current_pid() -> u32
 process: fn current_process() -> BorrowedHandle<'static>
 process: fn current_thread_cpu_time() -> io::Result<std::time::Duration>
+process: fn current_tid() -> u32
 process: fn cycles_per_second() -> io::Result<f64>
 process: fn lower_current_thread() -> io::Result<()>
 process: fn memory_usage(process: BorrowedHandle<'_>) -> io::Result<MemoryUsage>
@@ -867,9 +869,11 @@ sandbox: fn can_read_registry(user_hive: bool) -> bool
 sandbox: fn child_channel(limits: Limits) -> io::Result<Channel>
 sandbox: fn current_status() -> io::Result<SandboxStatus>
 sandbox: fn gpu_config() -> SandboxConfig
+sandbox: fn gpu_incognito_config() -> SandboxConfig
 sandbox: fn is_sandboxed_child() -> bool
 sandbox: fn launch(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)>
 sandbox: fn media_config(profile: MediaProfile) -> SandboxConfig
+sandbox: fn open_probe(id: u32, thread: bool) -> Vec<(&'static str, bool)>
 sandbox: fn quiet_errors()
 sandbox: fn try_load_system_dll(name: &str) -> io::Result<()>
 sandbox: fn verify_current() -> io::Result<SandboxStatus>
