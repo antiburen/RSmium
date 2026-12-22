@@ -14,7 +14,7 @@ pub mod fonts;
 mod formats;
 pub mod page;
 mod passkeys;
-pub mod pdf_view;
+use crate::pdf_view;
 pub use crate::provisional;
 pub mod webgl;
 
@@ -321,11 +321,11 @@ pub enum Wake {
 }
 
 /// Estado del motor visible para el [`EngineHost`]: mensajes salientes y dano.
-struct PageCtx {
+pub(crate) struct PageCtx {
     id: PageId,
     doc: DocumentId,
     fonts: Arc<FontDb>,
-    out: Vec<ToBrowser>,
+    pub(crate) out: Vec<ToBrowser>,
     /// Hay algo nuevo que grabar.
     dirty: bool,
     raf: bool,

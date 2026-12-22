@@ -11,7 +11,7 @@
 //! ajustar al ancho y descargar. Teclado: flechas, Re Pag, Av Pag, espacio, Inicio y Fin.
 //! Sin texto seleccionable, busqueda, enlaces ni impresion todavia (docs/estado/pdf.md).
 
-use super::engine::{EngineHost, EngineInit, PageEngine};
+use crate::renderer::engine::{EngineHost, EngineInit, PageEngine};
 use crate::strings as s;
 use rsm_engine::{Commit, compose::Frame};
 use rsm_gfx::{Builder, Color, IRect, Image, ImageQuality, Point, Rect as GRect};
@@ -659,7 +659,7 @@ mod tests {
         assert_eq!(percent_decode("a%0Ab.pdf"), "ab.pdf");
     }
 
-    use super::super::PageCtx;
+    use crate::renderer::PageCtx;
     use rsm_protocol::{Modifiers, ResponseKind, ToBrowser};
 
     /// PDF de `n` paginas de 200 x 200 puntos, cada una con un cuadrado rojo.
