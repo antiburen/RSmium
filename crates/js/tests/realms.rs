@@ -262,12 +262,17 @@ fn solo_los_objetos_de_clases_movibles_cambian_de_clase() {
     let b = rt.register_class(ClassBuilder::new("NodoB").movable());
     let plain_b = rt.register_class(ClassBuilder::new("PlanoB"));
     rt.enter_realm(main).unwrap();
+    assert!(rt.set_host_extra_bytes(va, 1 << 20));
     assert!(!rt.rehome_host_object(vp, b, 3, other), "de una clase no movible");
     assert!(!rt.rehome_host_object(va, plain_b, 3, other), "a una clase no movible");
     assert!(!rt.rehome_host_object(va, b, 3, main), "a un realm que no es el de la clase");
     assert!(rt.rehome_host_object(va, b, 3, other));
     assert_eq!(rt.realm_of(va), Some(other));
     assert_eq!(rt.host_data(va).map(|d| d.1), Some(3));
+    // Conserva los bytes que declaro fuera del heap: al quitarlos se descuentan.
+    let before = rt.memory_usage();
+    assert!(rt.set_host_extra_bytes(va, 0));
+    assert_eq!(before - rt.memory_usage(), 1 << 20);
     // A un realm retirado, no.
     let c = rt.new_host_object(a, 4);
     rt.remove_realm(other);
@@ -380,4 +385,20 @@ fn al_cambiar_de_clase_solo_se_suelta_el_campo_privado_indicado() {
     rt.enter_realm(main).unwrap();
     assert!(rt.rehome_host_object(v, b, 2, other));
     assert_eq!(ev_in(&mut rt, "S.has(v) + ' ' + P.has(v) + ' ' + v.visible"), "false true 2");
+}
+
+#[test]
+fn tipo_del_receptor_en_la_pila() {
+    // Como V8: sin tipo cuando el receptor es el global de cualquier realm (el de un iframe, en
+    // Chrome), y la clase para los objetos del anfitrion (`HTMLBodyElement.f`).
+    let (mut rt, _, _) = two();
+    let class = rt.register_class(ClassBuilder::new("Nodo"));
+    let n = rt.new_host_object(class, 1);
+    let mg = rt.global_object();
+    rt.set_property(mg, "nodo", n).unwrap();
+    let src = "function F() { return new Error('x').stack.split('\\n')[1].split(' (')[0] } [F.call(otro), F.call(globalThis), F.call(nodo), F.call({})].join()";
+    assert_eq!(ev_in(&mut rt, src), "    at F,    at F,    at Nodo.F,    at Object.F");
+    // Un constructor sin nombre: `Object` (V8 pone el nombre que infiere del codigo, que aqui
+    // no se guarda).
+    assert_eq!(ev_in(&mut rt, "F.call(new (0, class {})())"), "    at Object.F");
 }

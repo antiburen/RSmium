@@ -2571,17 +2571,19 @@ impl Parser<'_> {
         self.expect(T::RBracket)?;
         Ok(i)
     }
-    fn dot_name(&mut self, e: N, opt: bool, pos: u32) -> PResult<N> {
+    /// `e.nombre`: el nodo lleva la posicion del nombre, como las columnas de V8 (`a.b()` y
+    /// `null.x` se situan en `b` y en `x`).
+    fn dot_name(&mut self, e: N, opt: bool, _pos: u32) -> PResult<N> {
         let t = self.tok;
         match t.t {
             T::Name => {
                 self.next()?;
-                Ok(self.node(Node::Member(e, t.name, opt), pos))
+                Ok(self.node(Node::Member(e, t.name, opt), t.start))
             }
             T::PrivName => {
                 self.next()?;
                 self.reference(t.name);
-                Ok(self.node(Node::PrivMember(e, t.name, opt), pos))
+                Ok(self.node(Node::PrivMember(e, t.name, opt), t.start))
             }
             _ => self.unexpected(),
         }

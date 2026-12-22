@@ -45,6 +45,8 @@ fn pool_floor(young_budget: usize) -> usize {
 fn pool_cap_for(live: usize, young_budget: usize) -> usize {
     (live / 8).max(pool_floor(young_budget)).min(POOL_MAX_BYTES) / POOL_VEC_BYTES
 }
+/// Entradas de la cache de datos de funciones sin capturas.
+pub(crate) const SHARED_FNS: usize = 64;
 /// Elementos a partir de los cuales una tabla deja de crecer doblando.
 const GENTLE_GROWTH: usize = 64 << 10;
 
@@ -73,7 +75,9 @@ impl<T: Default> Arena<T> {
     fn alloc(&mut self, v: T) -> u32 {
         let i = match self.free.pop() {
             Some(i) => {
-                self.items[i as usize] = v;
+                // Un hueco libre guarda `T::default()`, que no tiene nada que soltar: se
+                // sobrescribe sin pasar por su destructor.
+                std::mem::forget(std::mem::replace(&mut self.items[i as usize], v));
                 i
             }
             None => {
@@ -141,6 +145,28 @@ impl<T: Default> Arena<T> {
                 let x = &mut self.items[i as usize];
                 f(i, x);
                 *x = T::default();
+                self.free.push(i);
+            }
+        }
+    }
+    /// Como [`Self::sweep_young`], pero `f` dice si ya ha soltado todo lo del elemento: entonces
+    /// se sobrescribe sin pasar por su destructor (en un objeto corriente, casi todo el barrido).
+    fn sweep_young_trivial(&mut self, mut f: impl FnMut(u32, &mut T) -> bool) {
+        for w in 0..self.live.len() {
+            let mut dead = self.live[w] & !self.old[w] & !self.marks[w];
+            self.live[w] &= !dead;
+            self.old[w] |= self.marks[w] & self.live[w];
+            self.marks[w] = 0;
+            self.dirty[w] = 0;
+            while dead != 0 {
+                let i = (w * 64) as u32 + dead.trailing_zeros();
+                dead &= dead - 1;
+                let x = &mut self.items[i as usize];
+                if f(i, x) {
+                    std::mem::forget(std::mem::take(x));
+                } else {
+                    *x = T::default();
+                }
                 self.free.push(i);
             }
         }
@@ -388,6 +414,8 @@ pub(crate) struct Object {
     pub realm: u16,
 }
 const _: () = assert!(size_of::<Object>() <= 64);
+// Los bytes de fuera de un objeto del anfitrion caben en el hueco de su variante.
+const _: () = assert!(size_of::<Kind>() <= 24);
 
 impl Object {
     /// Elementos densos de un array o de `arguments`.
@@ -937,8 +965,9 @@ pub(crate) enum Kind {
     Arguments(Box<ArgsData>),
     Iter(Box<IterData>),
     ForIn(Box<ForInData>),
-    /// clase, dato opaco
-    Host(u32, u64),
+    /// clase, dato opaco y bytes que el anfitrion guarda fuera del heap por este objeto (cuentan
+    /// en el heap y en su limite; cabe en el hueco de la variante, sin coste por objeto).
+    Host(u32, u64, u32),
     /// Espacio de nombres de un modulo.
     Namespace(Box<NamespaceData>),
     /// Objeto de `Intl` con su estado interno.
@@ -2058,6 +2087,29 @@ impl Heap {
     pub fn own_shape_keys(&self, o: ObjId) -> Vec<(PropKey, u8)> {
         self.shape_keys(self.objs.items[o.0 as usize].shape)
     }
+    /// Anade `key` si la forma del objeto ya tiene esa transicion (una transicion solo existe
+    /// para claves que la forma no tiene, asi que no hace falta buscarla antes). `false` si no
+    /// la tiene: entonces no cambia nada.
+    #[inline]
+    pub fn add_by_transition(&mut self, o: ObjId, key: PropKey, attrs: u8, v: Value) -> bool {
+        let shape = self.objs.items[o.0 as usize].shape;
+        let sh = &self.shapes.items[shape.0 as usize];
+        // Las de diccionario no tienen transiciones (`add_prop` solo las crea en las compartidas).
+        let found = match &sh.trans_map {
+            Some(m) => m.get(&(key, attrs)).copied(),
+            None => sh.trans.iter().find(|t| t.0 == key && t.1 == attrs).map(|t| t.2),
+        };
+        let Some(next) = found else { return false };
+        self.objs.set_dirty(o.0);
+        self.touch(o, key);
+        let ob = &mut self.objs.items[o.0 as usize];
+        ob.shape = next;
+        let grown = push_slot(&mut self.pool, &mut ob.slots, v);
+        if grown != 0 {
+            self.charge(grown);
+        }
+        true
+    }
     /// Anade una propiedad que no existe.
     pub fn add_prop(&mut self, o: ObjId, key: PropKey, attrs: u8, v: Value) {
         // Tambien sin valor del heap: la clave puede ser nueva y el diccionario cambia.
@@ -2255,6 +2307,28 @@ impl Heap {
             Kind::Func(d) => Some(d),
             _ => None,
         }
+    }
+    /// Objeto `home` de un metodo (para `super`), en sus datos propios: los compartidos se copian.
+    /// Un solo sitio para los dos bucles del interprete.
+    pub fn set_home(&mut self, f: Value, home: Value) {
+        if let Some(fo) = f.as_obj()
+            && let Some(fd) = self.func_own(fo)
+        {
+            fd.home.set(home);
+            self.remember(home);
+        }
+    }
+    /// [`Self::func`] para cambiarla: si sus datos son compartidos con otras funciones, antes
+    /// se copian (solo se comparten los de funciones sin capturas, sin `home` ni clase).
+    #[inline(never)]
+    pub fn func_own(&mut self, o: ObjId) -> Option<&FuncData> {
+        let Kind::Func(d) = &mut self.objs.items[o.0 as usize].kind else { return None };
+        if Rc::strong_count(d) > 1 {
+            let copy = FuncData { code: d.code.clone(), code_id: d.code_id, upvals: d.upvals.clone(), home: d.home.clone(), class: Default::default() };
+            debug_assert!(d.class.get().is_none());
+            *d = Rc::new(copy);
+        }
+        Some(&**d)
     }
     #[inline]
     pub fn obj_mut(&mut self, o: ObjId) -> &mut Object {
@@ -2537,12 +2611,24 @@ impl Heap {
         let (finalize, pool) = (&mut self.finalize, &mut self.pool);
         let mut watched = false;
         let mut iters: Vec<(ObjId, u32)> = Vec::new();
-        self.objs.sweep_young(|i, o| {
+        self.objs.sweep_young_trivial(|i, o| {
+            watched |= o.flags & oflags::WATCHED != 0;
+            // Lo habitual: un objeto corriente, cuyos huecos vuelven a la reserva.
+            if let Kind::Plain = o.kind {
+                let mut slots = std::mem::take(&mut o.slots);
+                freed += 64 + slots.capacity() * 8;
+                if slots.capacity() == POOLED && pool.len() < cap {
+                    slots.clear();
+                    pool.push(slots);
+                    // Sigue ocupando memoria: ahora en la reserva.
+                    freed -= POOL_VEC_BYTES;
+                }
+                return true;
+            }
             // Lo mismo que cuenta una completa.
             freed += obj_bytes(o);
-            watched |= o.flags & oflags::WATCHED != 0;
             match &o.kind {
-                Kind::Host(class, data) => finalize.push((*class, *data)),
+                Kind::Host(class, data, _) => finalize.push((*class, *data)),
                 Kind::HostFn(f) => finalize.push((u32::MAX, *f as u64)),
                 Kind::Iter(it) => {
                     if let Some(t) = it.target.as_obj() {
@@ -2560,6 +2646,7 @@ impl Heap {
                     freed -= POOL_VEC_BYTES;
                 }
             }
+            false
         });
         // Un iterador liberado no puede quedarse en su coleccion: su hueco se reutiliza.
         for (t, i) in iters {
@@ -2696,7 +2783,7 @@ impl Heap {
                 }
             }
             match o.kind {
-                Kind::Host(class, data) => finalize.push((class, data)),
+                Kind::Host(class, data, _) => finalize.push((class, data)),
                 Kind::HostFn(i) => finalize.push((u32::MAX, i as u64)),
                 _ => {}
             }
@@ -2710,8 +2797,11 @@ impl Heap {
                 m.iters.retain(|x| x.0 != i);
             }
         }
-        for b in self.bigs.items.iter() {
-            bytes += 32 + b.mag.len() * 4;
+        // Solo los vivos: los huecos libres tambien estan en `items`.
+        for (i, b) in self.bigs.items.iter().enumerate() {
+            if self.bigs.is_live(i as u32) {
+                bytes += 32 + b.mag.len() * 4;
+            }
         }
         self.codes.sweep(|_, _| {});
         let (mut units, mut sources): (IdSet<usize>, IdSet<usize>) = Default::default();
@@ -2799,6 +2889,76 @@ impl Heap {
     }
 }
 
+impl Heap {
+    /// Reparto exacto de lo que hay en el heap ahora, con las mismas cuentas que la
+    /// recoleccion completa (incluye lo inalcanzable que aun no se ha recogido).
+    pub(crate) fn stats(&self) -> crate::api::HeapStats {
+        let mut st = crate::api::HeapStats { total: self.bytes, ..Default::default() };
+        for (i, s) in self.strs.items.iter().enumerate() {
+            if self.strs.is_live(i as u32) {
+                st.strings.0 += 1;
+                st.strings.1 += 24 + s.ext_bytes();
+            }
+        }
+        st.strings.1 += self.intern.len() * 48;
+        for (i, o) in self.objs.items.iter().enumerate() {
+            if !self.objs.is_live(i as u32) {
+                continue;
+            }
+            let n = o.slots.len();
+            st.slot_counts[n.min(st.slot_counts.len() - 1)] += 1;
+            let vec = o.slots.capacity() * 8;
+            st.slot_vectors.0 += (o.slots.capacity() != 0) as usize;
+            st.slot_vectors.1 += vec;
+            let extra = obj_bytes(o) - 64 - vec;
+            let cat = match o.kind {
+                Kind::Plain if n <= 2 => {
+                    st.small_vectors += vec;
+                    &mut st.small_plain
+                }
+                Kind::Plain => &mut st.plain,
+                Kind::Array(_) => &mut st.arrays,
+                Kind::Func(_) | Kind::Native(..) | Kind::NativeData(..) | Kind::HostFn(_) | Kind::Bound(_) => &mut st.functions,
+                Kind::Buffer(_) | Kind::Typed(_) | Kind::DataView(_) => &mut st.buffers,
+                Kind::Host(..) => &mut st.host,
+                _ => &mut st.other,
+            };
+            cat.0 += 1;
+            cat.1 += 64 + extra;
+        }
+        for (i, sh) in self.shapes.items.iter().enumerate() {
+            if self.shapes.is_live(i as u32) {
+                st.shapes.0 += 1;
+                st.shapes.1 += 96 + sh.table.as_ref().map_or(0, |t| t.len() * 24 + 32) + sh.dict.as_ref().map_or(0, |d| d.order.len() * 48 + 96);
+            }
+        }
+        let mut units: IdSet<usize> = Default::default();
+        let mut sources: IdSet<usize> = Default::default();
+        // Como en la completa: los huecos libres de `codes` quedan en `None`.
+        for c in self.codes.items.iter().flatten() {
+            st.code.0 += 1;
+            st.code.1 += c.bytes();
+            if units.insert(Rc::as_ptr(&c.consts) as usize) {
+                st.code.1 += size_of::<UnitData>() + c.consts.consts.len() * 8;
+                let src = &c.consts.source;
+                if sources.insert(Rc::as_ptr(src) as usize) {
+                    st.code.1 += src.text.bytes() + src.lines.len() * 4;
+                }
+            }
+        }
+        st.cells = (self.cells.count(), self.cells.count() * 16);
+        st.symbols = (self.syms.count(), self.syms.count() * 16);
+        for (i, b) in self.bigs.items.iter().enumerate() {
+            if self.bigs.is_live(i as u32) {
+                st.bigints.0 += 1;
+                st.bigints.1 += 32 + b.mag.len() * 4;
+            }
+        }
+        st.pool = self.pool.len() * POOL_VEC_BYTES;
+        st
+    }
+}
+
 /// Memoria estimada de un objeto con lo que posee.
 fn obj_bytes(o: &Object) -> usize {
     64 + o.slots.capacity() * 8
@@ -2814,6 +2974,7 @@ fn obj_bytes(o: &Object) -> usize {
             Kind::Promise(p) => p.reactions.capacity() * 40 + 48,
             Kind::ForIn(f) => f.keys.capacity() * 8,
             Kind::Bound(b) => b.2.capacity() * 8 + 40,
+            Kind::Host(_, _, extra) => *extra as usize,
             // Compartido entre objetos: se reparte.
             Kind::RegExp(r) => r.re.bytes() / Rc::strong_count(&r.re).max(1) + 32,
             _ => 0,
@@ -2836,6 +2997,7 @@ pub(crate) fn weak_key(v: Value) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::{P, atom};
     use crate::{Limits, Runtime};
 
     fn full(rt: &mut Runtime) {
@@ -2861,19 +3023,147 @@ mod tests {
         rt.heap.pool.len() * POOL_VEC_BYTES
     }
 
+    /// Datos compartidos de funciones sin capturas: la cache no retiene el codigo de funciones
+    /// muertas (se vacia en cada completa), y una entrada con el mismo `CodeId` pero otro codigo
+    /// (el id de un codigo liberado se reutiliza) no se da por buena.
+    #[test]
+    fn datos_compartidos_no_sobreviven_a_su_codigo() {
+        let mut rt = Runtime::new(Limits::default());
+        let code_of = |rt: &mut Runtime, name: &str| {
+            let g = rt.global_object().as_obj().unwrap();
+            let k = rt.key(name);
+            let f = rt.get_o(g, k).unwrap().as_obj().unwrap();
+            let id = rt.heap.func(f).unwrap().code_id;
+            (id, rt.code(id).unwrap())
+        };
+        rt.eval("var f = eval('(function () { return 1 })'); f(); var g = eval('(function () { return 2 })');", "t.js").unwrap();
+        let (fid, fcode) = code_of(&mut rt, "f");
+        let (_, gcode) = code_of(&mut rt, "g");
+        let fweak = Rc::downgrade(&fcode);
+
+        // Otro codigo con el mismo id: datos nuevos con ese codigo, no los de la cache.
+        let d = rt.shared_func_data(fid, fcode.clone());
+        assert!(Rc::ptr_eq(&d.code, &fcode));
+        assert!(Rc::ptr_eq(&rt.shared_func_data(fid, fcode.clone()), &d));
+        let d2 = rt.shared_func_data(fid, gcode.clone());
+        assert!(Rc::ptr_eq(&d2.code, &gcode));
+        // La cache se queda con los de `f`, como al crearla.
+        rt.shared_func_data(fid, fcode.clone());
+        drop((d, d2, fcode, gcode));
+
+        // Muerta la funcion, la completa libera su codigo aunque la cache lo tuviera.
+        rt.eval("f(); f = g = undefined", "t.js").unwrap();
+        rt.collect_garbage();
+        assert!(fweak.upgrade().is_none(), "la cache retiene el codigo de una funcion muerta");
+        assert_eq!(common_eval(&mut rt, "(function () { return 3 })()"), "3");
+    }
+
+    fn common_eval(rt: &mut Runtime, src: &str) -> String {
+        let v = rt.eval(src, "t.js").unwrap();
+        rt.value_to_string(v).unwrap()
+    }
+
+    /// `new` con constructores cuya forma pone `prototype` en otra ranura (la cache de
+    /// `proto_from_ctor` mira la forma), y con un `prototype` accesor (se lee por el camino general).
+    #[test]
+    fn prototype_de_constructores_de_otra_forma() {
+        let mut rt = Runtime::new(Limits::default());
+        rt.eval(
+            "var f = function () {}, g = function () {}, h = function () {}, p1 = {}, p2 = {}, acc = { get prototype() { return p2 } }; f.prototype = p1",
+            "t.js",
+        )
+        .unwrap();
+        let get = |rt: &mut Runtime, name: &str| {
+            let gl = rt.global_object().as_obj().unwrap();
+            let k = rt.key(name);
+            rt.get_o(gl, k).unwrap()
+        };
+        let (f, g, h, p1, p2, acc) = (get(&mut rt, "f"), get(&mut rt, "g"), get(&mut rt, "h"), get(&mut rt, "p1"), get(&mut rt, "p2"), get(&mut rt, "acc"));
+        assert_eq!(rt.proto_from_ctor(f, P::Object).unwrap(), p1);
+        // `g` con una forma de una sola propiedad: `prototype` en la ranura 0.
+        let plain = rt.new_object();
+        rt.heap.add_prop(plain, atom::PROTOTYPE, A_W, p2);
+        let shape = rt.heap.obj(plain).shape;
+        let go = rt.heap.obj_mut(g.as_obj().unwrap());
+        (go.shape, go.slots) = (shape, vec![p2]);
+        assert_eq!(rt.proto_from_ctor(g, P::Object).unwrap(), p2);
+        assert_eq!(rt.proto_from_ctor(f, P::Object).unwrap(), p1);
+        // `h` con la forma de `acc`: el getter da `p2`.
+        let (ashape, aslots) = {
+            let a = rt.heap.obj(acc.as_obj().unwrap());
+            (a.shape, a.slots.clone())
+        };
+        let ho = rt.heap.obj_mut(h.as_obj().unwrap());
+        (ho.shape, ho.slots) = (ashape, aslots);
+        assert_eq!(rt.proto_from_ctor(h, P::Object).unwrap(), p2);
+        assert_eq!(rt.proto_from_ctor(h, P::Object).unwrap(), p2);
+    }
+
+    /// Las menores respetan el tope de la reserva, que sale del presupuesto de lo nuevo; una
+    /// completa con poco vivo lo baja y recorta lo guardado de antes.
+    #[test]
+    fn reserva_sigue_su_tope_en_menores_y_completas() {
+        let minor = |rt: &mut Runtime| {
+            rt.heap.want_full = false;
+            rt.gc();
+        };
+        for (heap, garbage_objs) in [(64usize << 20, 30_000), (512 << 20, 80_000)] {
+            let mut rt = Runtime::new(Limits { heap_bytes: heap, ..Limits::default() });
+            garbage(&mut rt, garbage_objs);
+            minor(&mut rt);
+            let floor = pool_floor(rt.heap.young_budget());
+            // 64 MiB: suelo de 512 KiB; 512 MiB: de 2 MiB, mas que 32 768 vectores.
+            let want = (garbage_objs * POOL_VEC_BYTES).min(floor);
+            assert_eq!(pool_bytes(&rt), want, "heap de {heap}");
+        }
+
+        // Mucho vivo: tope de 4 MiB y reserva llena.
+        let mut rt = Runtime::new(Limits::default());
+        rt.eval("var vivos = []; for (let i = 0; i < 400000; i++) vivos.push({ a: i, b: [i] })", "t.js").unwrap();
+        full(&mut rt);
+        garbage(&mut rt, 300_000);
+        full(&mut rt);
+        assert_eq!(pool_bytes(&rt), POOL_MAX_BYTES);
+        // Sin lo vivo, la completa baja el tope al suelo y la reserva no se queda por encima.
+        rt.eval("vivos = null", "t.js").unwrap();
+        full(&mut rt);
+        let floor = pool_floor(rt.heap.young_budget());
+        assert_eq!(rt.heap.pool_cap * POOL_VEC_BYTES, floor);
+        assert!(rt.heap.pool.len() <= rt.heap.pool_cap, "{} vectores con tope {}", rt.heap.pool.len(), rt.heap.pool_cap);
+    }
+
+    /// Un spread de objeto no pasa del limite del heap: se mira antes de copiar.
+    #[test]
+    fn spread_respeta_el_limite() {
+        let mut rt = Runtime::new(Limits::default());
+        // Deja sitio para el objeto (64) y casi todos sus slots, pero no todos.
+        rt.register_function("aprieta", 0, |rt, _| {
+            rt.heap.limit = rt.heap.bytes + 64 + 20 * 8 - 8;
+            Ok(Value::UNDEFINED)
+        });
+        let src = "var big = {}; for (let i = 0; i < 20; i++) big['p' + i] = i;
+            function copia(apretar) { if (apretar) aprieta(); try { const c = { ...big }; return 'copiado' } catch (e) { return 'sin memoria' } }
+            var r1 = copia(false), r2 = copia(true);";
+        rt.eval(src, "t.js").unwrap();
+        // Otra entrada: el limite vuelve a ser el de siempre.
+        let v = rt.eval("r1 + '/' + r2", "t.js").unwrap();
+        assert_eq!(rt.value_to_string(v).unwrap(), "copiado/sin memoria");
+    }
+
     /// Lo que se carga al crear objetos y arrays es lo que cuenta [`obj_bytes`] al recolectarlos:
     /// los slots y elementos por capacidad, tomen o no el vector de la reserva.
     #[test]
     fn la_cuenta_de_objetos_coincide_con_la_recoleccion() {
         let codigo = "class P { constructor(x) { this.x = x; this.y = x; } }
             function crea(i) {
-                switch (i % 7) {
+                switch (i % 8) {
                     case 0: return new P(i);
                     case 1: return { a: i, b: i, c: i, d: i, e: i, f: i };
                     case 2: { const o = {}; o.a = i; o.b = i; o.c = i; o.d = i; o.e = i; o.f = i; o.g = i; o.h = i; o.j = i; return o; }
                     case 3: return [i, i, i];
                     case 4: { const a = []; for (let k = 0; k < 11; k++) a.push(k); return a; }
                     case 5: return function () { return 5; };
+                    case 6: return Object.keys(vivos[0]);
                     default: return { ...vivos[0] };
                 }
             }
@@ -2907,6 +3197,63 @@ mod tests {
             }
             assert_eq!(charged, counted, "con reserva: {pooled}");
         }
+    }
+
+    /// Los datos de los marcos llamantes que guarda `run_fast` no se quedan atras: ni al volver
+    /// ni al salir a media pila por una excepcion o por el camino general, tambien desde
+    /// funciones llamadas por codigo nativo.
+    #[test]
+    fn run_fast_no_deja_datos_de_llamantes() {
+        let mut rt = Runtime::new(Limits::default());
+        let src = "function lanza(n) { throw n } function medio(n) { return n > 0 ? medio(n - 1) : lanza(7) }
+            function rest(...a) { return medio(3) } let r = 0;
+            for (let i = 0; i < 5; i++) { try { [1, 2].map(x => rest(x)) } catch (e) { r += e } try { medio(4) } catch (e) { r += e } }
+            function hondo(n) { return n > 0 ? hondo(n - 1) + 1 : 0 } r + hondo(50)";
+        let v = rt.eval(src, "t.js").unwrap();
+        assert_eq!(v.as_number(), Some(120.0));
+        assert!(rt.callers.is_empty(), "{}", rt.callers.len());
+    }
+
+    /// Una menor descuenta lo que libera de cada objeto corriente muerto (sin slots, con el
+    /// vector que se guarda y con otros mayores), tambien con la reserva llena, y los huecos
+    /// liberados se reutilizan con su contenido limpio.
+    #[test]
+    fn la_menor_descuenta_cada_objeto_corriente() {
+        let mut rt = Runtime::new(Limits::default());
+        full(&mut rt);
+        rt.heap.want_full = false;
+        rt.gc();
+        // Claves de atomos: no hay cadenas nuevas que la menor libere aparte.
+        let keys = [atom::NAME, atom::VALUE, atom::DONE, atom::NEXT, atom::RETURN, atom::THROW, atom::THEN, atom::CONSTRUCTOR, atom::LENGTH];
+        let before = (rt.heap.bytes, pool_bytes(&rt));
+        let mut dead = 0;
+        // Bastantes de cuatro para llenar la reserva.
+        for (n, count) in [(0, 1000), (4, 36_000), (2, 1000), (7, 1000), (9, 1000)] {
+            for _ in 0..count {
+                let o = rt.new_object();
+                for &k in &keys[..n] {
+                    rt.heap.add_prop(o, k, A_WEC, Value::int(1));
+                }
+                dead += obj_bytes(rt.heap.obj(o));
+            }
+        }
+        rt.tmp.clear();
+        // Lo que salio de la reserva ya contaba: pasa de ella a los objetos.
+        let charged = rt.heap.bytes - before.0 + (before.1 - pool_bytes(&rt));
+        let pool_pre = pool_bytes(&rt);
+        assert!(rt.heap.bytes < rt.heap.threshold, "tiene que ser una menor");
+        rt.heap.want_full = false;
+        rt.gc();
+        assert!(rt.heap.pool.len() == rt.heap.pool_cap.max(pool_cap_for(0, rt.heap.young_budget())), "reserva llena");
+        let pooled = pool_bytes(&rt) - pool_pre;
+        // Se libera lo de los objetos, salvo lo que pasa a la reserva; sus formas nuevas (lo
+        // demas cargado) quedan, porque las menores no liberan formas.
+        let shapes = charged - dead;
+        assert!(shapes < 2048, "{shapes}");
+        assert_eq!(rt.heap.bytes, before.0 - before.1 + pool_pre + shapes + pooled);
+        // Los huecos vuelven limpios: un objeto nuevo no ve nada del anterior.
+        let o = rt.new_object();
+        assert!(rt.heap.obj(o).slots.is_empty() && matches!(rt.heap.obj(o).kind, Kind::Plain));
     }
 
     /// La reserva de vectores cuenta en el heap y guarda como mucho un octavo de lo vivo tras la

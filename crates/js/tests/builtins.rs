@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod common;
-use common::check;
+use common::{check, ev_in, runtime};
 
 #[test]
 fn object_y_function() {
@@ -441,4 +441,258 @@ fn propiedades_binarias_de_unicode() {
         ),
         ("/\\P{Unified_Ideograph}/u.test('\u{4e00}')", "false"),
     ]);
+}
+
+/// `JSON.parse` de objetos con las mismas claves (que reutilizan las transiciones de forma), con
+/// claves repetidas, en otro orden, numericas, `__proto__` y mas claves que las de una forma
+/// compartida (diccionario).
+#[test]
+fn json_parse_de_objetos_repetidos() {
+    let many: String = (0..120).map(|i| format!("\"k{i}\":{i}")).collect::<Vec<_>>().join(",");
+    let big = format!("[{{{many}}},{{{many}}}]");
+    check(&[
+        (
+            r#"var a = JSON.parse('[{"x":1,"y":2},{"x":3,"y":4},{"y":5,"x":6},{"x":7,"x":8,"y":9},{"0":1,"x":2},{"__proto__":1,"x":2}]');
+               a.map(o => Object.keys(o).join('') + Object.values(o).join('')).join('|') + '|' + (Object.getPrototypeOf(a[5]) === Object.prototype) + a[5].__proto__"#,
+            "xy12|xy34|yx56|xy89|0x12|__proto__x12|true1",
+        ),
+        (
+            &format!("var b = JSON.parse('{big}'); [Object.keys(b[0]).length, Object.keys(b[1]).length, b[1].k0, b[1].k119, Object.keys(b[1])[119]].join()"),
+            "120,120,0,119,k119",
+        ),
+        (
+            r#"var c = JSON.parse('[{"x":1,"y":2},{"x":1,"y":2}]'); Object.defineProperty(c[0], 'z', { value: 3, enumerable: false });
+               var d = JSON.parse('[{"x":1,"y":2,"z":4}]')[0]; [Object.keys(d).join(''), d.z, Object.getOwnPropertyDescriptor(d, 'z').writable, Object.getOwnPropertyDescriptor(d, 'z').enumerable].join()"#,
+            "xyz,4,true,true",
+        ),
+    ]);
+}
+
+/// La primera clave de cada objeto se prueba antes con la del ultimo objeto abierto a la misma
+/// profundidad: acierte o no, con escapes, y con el recolector en estres (la pista caduca).
+#[test]
+fn json_parse_primera_clave_por_profundidad() {
+    let src = r#"var t = '[' + Array.from({ length: 300 }, (_, i) => i % 3 == 0 ? '{"a":{"b":' + i + '},"c":[{"d":1}]}' : i % 3 == 1 ? '{"a":{"e":' + i + '},"c":[{"f":2}]}' : '{"\u0061b":{"b":' + i + '},"g":{}}').join() + ']';
+        var r = JSON.parse(t), out = [];
+        for (const o of r) out.push(Object.keys(o).join('') + ':' + Object.keys(Object.values(o)[0]).join('') + ':' + JSON.stringify(Object.values(o)[1]));
+        out.slice(0, 3).join('|') + '|' + out.slice(297).join('|') + '|' + r.length + ',' + (r[2].ab.b + r[299].ab.b)"#;
+    let want = r#"ac:b:[{"d":1}]|ac:e:[{"f":2}]|abg:b:{}|ac:b:[{"d":1}]|ac:e:[{"f":2}]|abg:b:{}|300,301"#;
+    for stress in [false, true] {
+        let mut rt = common::runtime();
+        rt.set_gc_stress(stress);
+        assert_eq!(common::ev_in(&mut rt, src), want, "estres: {stress}");
+    }
+}
+
+/// Lo que V8 hace distinto de la especificacion y las paginas dan por hecho, comprobado contra
+/// Chrome 159: `toString` de funciones ligadas, `Error.captureStackTrace`,
+/// `Error.stackTraceLimit` y el formato y las columnas de las lineas de `stack`.
+#[test]
+fn errores_y_funciones_como_v8() {
+    check(&[
+        ("(function f(a, b) {}).bind(null).toString()", "function () { [native code] }"),
+        (
+            "[(() => 1).bind().toString(), Math.max.bind().toString(), Math.max.toString()].join('|')",
+            "function () { [native code] }|function () { [native code] }|function max() { [native code] }",
+        ),
+        ("new Proxy(function f() {}, {}).toString()", "function () { [native code] }"),
+        (
+            "[typeof Error.captureStackTrace, Error.captureStackTrace.length, JSON.stringify(Object.getOwnPropertyDescriptor(Error, 'stackTraceLimit'))].join()",
+            r#"function,2,{"value":10,"writable":true,"enumerable":true,"configurable":true}"#,
+        ),
+        ("try { null.x } catch (e) { e.message }", "Cannot read properties of null (reading 'x')"),
+        ("try { undefined[Symbol('s')] = 1 } catch (e) { e.message }", "Cannot set properties of undefined (setting 'Symbol(s)')"),
+        ("try { null[Symbol()] } catch (e) { e.message }", "Cannot read properties of null (reading 'Symbol()')"),
+        ("try { null[5] } catch (e) { e.message }", "Cannot read properties of null (reading '5')"),
+        ("var o = {}; try { o.foo() } catch (e) { e.message }", "o.foo is not a function"),
+        ("var explicit = null; try { explicit() } catch (e) { e.message }", "explicit is not a function"),
+        ("var o = { a: {} }; try { o.a.b .c () } catch (e) { e.message }", "Cannot read properties of undefined (reading 'c')"),
+    ]);
+    let src = "function g(){ return new Error('x').stack }
+var out = [g()];
+function h(){ return new Error('y') } function h2(){ return h() }
+out.push(h2().stack);
+var o = {}; Error.captureStackTrace(o); out.push(o.stack, Object.keys(o).length);
+var o2 = {message:'m', name:'N'}; function k1(){ Error.captureStackTrace(o2, k1) } function k0(){ k1() } k0(); out.push(o2.stack);
+Error.stackTraceLimit = 1; out.push(h2().stack);
+Error.stackTraceLimit = 0; out.push(h2().stack);
+Error.stackTraceLimit = 'x'; var e4 = h2(); out.push(String(e4.stack), e4.hasOwnProperty('stack'));
+delete Error.stackTraceLimit; out.push(String(h2().stack));
+Error.stackTraceLimit = 10;
+try { Error.captureStackTrace(1) } catch (er) { out.push(er.constructor.name + ':' + er.message) }
+try { Error.captureStackTrace(Object.freeze({})) } catch (er) { out.push(er.constructor.name + ':' + er.message) }
+var p = { m() { return new Error('a').stack } }; out.push(p.m(), p . m());
+class P { constructor() { this.s = new Error('e').stack } meth() { return new Error('f').stack } static st() { return new Error('g').stack } }
+out.push(new P().s, new P().meth(), P.st(), (0, function () { return new Error('d').stack })());
+try { undefinedFn() } catch (e) { out.push(e.stack) }
+function F() { return new Error('x').stack }
+var px = new Proxy({}, {}); px.m = F; var sinp = Object.create(null); sinp.F = F; out.push(px.m(), sinp.F());
+var sk = {}; function k2() { Error.captureStackTrace(sk, Math.max) } k2(); out.push(sk.stack);
+Error.stackTraceLimit = 1.7; out.push(h2().stack); Error.stackTraceLimit = -1; out.push(h2().stack); Error.stackTraceLimit = Infinity; out.push(h2().stack); Error.stackTraceLimit = 10;
+try { null['k'.repeat(300)] } catch (e) { out.push(e.message.length) }
+function G() { return new Error('x').stack.split('\\n')[1] }
+var p2 = Object.create(Array.prototype); Object.defineProperty(p2, 'constructor', { get() { out.push('getter!'); return Map } }); var e2 = Object.create(p2); e2.G = G;
+var a5 = Object.create({ constructor: 5 }); a5.G = G; out.push(G.call(globalThis), e2.G(), a5.G());
+out.join('\\n--\\n')";
+    let want = "Error: x
+    at g (test.js:1:22)
+    at test.js:2:12
+--
+Error: y
+    at h (test.js:3:22)
+    at h2 (test.js:3:61)
+    at test.js:4:10
+--
+Error
+    at test.js:5:19
+--
+0
+--
+N: m
+    at k0 (test.js:6:99)
+    at test.js:6:106
+--
+Error: y
+    at h (test.js:3:22)
+--
+Error: y
+--
+undefined
+--
+true
+--
+undefined
+--
+TypeError:invalid_argument
+--
+TypeError:Cannot define property stack, object is not extensible
+--
+Error: a
+    at Object.m (test.js:14:24)
+    at test.js:14:61
+--
+Error: a
+    at Object.m (test.js:14:24)
+    at test.js:14:70
+--
+Error: e
+    at new P (test.js:15:36)
+    at test.js:16:10
+--
+Error: f
+    at P.meth (test.js:15:75)
+    at test.js:16:29
+--
+Error: g
+    at P.st (test.js:15:119)
+    at test.js:16:39
+--
+Error: d
+    at test.js:16:70
+    at test.js:16:93
+--
+ReferenceError: undefinedFn is not defined
+    at test.js:17:7
+--
+Error: x
+    at Proxy.F (test.js:18:23)
+    at test.js:19:95
+--
+Error: x
+    at Object.F (test.js:18:23)
+    at test.js:19:105
+--
+Error
+--
+Error: y
+    at h (test.js:3:22)
+--
+Error: y
+--
+Error: y
+    at h (test.js:3:22)
+    at h2 (test.js:3:61)
+    at test.js:21:145
+--
+343
+--
+    at G (test.js:23:23)
+--
+    at Array.G (test.js:23:23)
+--
+    at Object.G (test.js:23:23)";
+    let got = common::ev(src);
+    assert_eq!(got, want);
+}
+
+/// `Array.fromAsync`, comparado con Chrome 159. Diferencia a proposito: Chrome cierra el iterador
+/// ante cualquier fallo, tambien cuando falla su propio `next()` (y el sincrono, dos veces); aqui,
+/// como la especificacion (y test262), solo cuando falla lo que hace `fromAsync` con el valor.
+#[test]
+fn array_from_async() {
+    let src = r#"var log = [];
+function it(vals, name) { var i = 0; return { [Symbol.iterator]() { return { next() { return i < vals.length ? { value: vals[i++], done: false } : { done: true } }, return() { log.push(name + ' cerrado'); return {} } } } } }
+function ait(name, fail) { var i = 0; return { [Symbol.asyncIterator]() { return { next() { i++; if (fail && i == 2) return Promise.reject('rechazo'); return Promise.resolve(i > 3 ? { done: true } : { value: i, done: false }) }, return() { log.push(name + ' cerrado'); return {} } } } } }
+class Sub extends Array {}
+var r = [];
+var steps = [
+  () => Array.fromAsync([1, Promise.resolve(2), 3], function (x, i) { return x * 2 + i + this.k }, { k: 100 }),
+  () => Array.fromAsync({ length: 3, 0: 'a', 1: Promise.resolve('b') }),
+  () => Array.fromAsync((async function* () { yield 1; yield Promise.resolve(2) })()),
+  () => Array.fromAsync(ait('a')),
+  () => Array.fromAsync(ait('b', true)),
+  () => Array.fromAsync(it([1, Promise.reject('malo'), 3], 's')),
+  () => Array.fromAsync(it([1, 2], 'm'), x => { if (x == 2) throw 'mapa'; return x }),
+  () => Array.fromAsync(it([1, 2], 'p'), x => x == 2 ? Promise.reject('promesa') : x),
+  () => Array.fromAsync.call(Sub, [1, 2]).then(a => (a instanceof Sub) + ':' + a.length),
+  () => Array.fromAsync.call(function () { return Object.create(null) }, { length: 1, 0: 'x' }).then(a => JSON.stringify(a)),
+  () => Array.fromAsync(5),
+  () => Array.fromAsync(null),
+  () => Array.fromAsync([1], 7),
+  () => { try { return Array.fromAsync.call(1, 'xy') } catch (e) { return 'sync ' + e } },
+  () => Array.fromAsync({ length: 2, 0: Promise.reject('r'), 1: 2 }),
+  () => { var n = 0; return Array.fromAsync({ [Symbol.iterator]() { return { next() { if (n++) throw 'next'; return { value: 1, done: false } }, return() { log.push('n cerrado'); return {} } } } }) },
+  () => Array.fromAsync({ [Symbol.asyncIterator]() { return { next() { return Promise.resolve(1) }, return() { log.push('o cerrado'); return {} } } } }),
+  () => Array.fromAsync({ [Symbol.asyncIterator]() { return { next() { return Promise.resolve({ get done() { throw 'done' } }) }, return() { log.push('d cerrado'); return {} } } } }),
+  () => Array.fromAsync.call(function () { return Object.freeze({}) }, it([1], 'c')),
+  () => Array.fromAsync({ [Symbol.asyncIterator]() { return { next() { return Promise.resolve({ done: false, get value() { throw 'value' } }) }, return() { log.push('v cerrado'); return {} } } } }),
+  () => Array.fromAsync({ length: 1, 0: 1 }, () => { throw 'mapa tipo array' }),
+];
+var chain = Promise.resolve();
+steps.forEach((s, n) => { chain = chain.then(() => Promise.resolve(s()).then(v => r.push(n + ' ok ' + (Array.isArray(v) ? '[' + v.join() + ']' : v)), e => r.push(n + ' err ' + (e && e.constructor && e.constructor.name == 'TypeError' ? 'TypeError' : e)))) });
+chain.then(() => globalThis.salida = ([Array.fromAsync.length, Array.fromAsync.name, typeof Array.fromAsync([]).then, ...r, ...log].join('\n')));"#;
+    let mut rt = runtime();
+    rt.eval(src, "test.js").unwrap();
+    rt.run_microtasks().unwrap();
+    assert_eq!(
+        ev_in(&mut rt, "salida"),
+        r#"1
+fromAsync
+function
+0 ok [102,105,108]
+1 ok [a,b,]
+2 ok [1,2]
+3 ok [1,2,3]
+4 err rechazo
+5 err malo
+6 err mapa
+7 err promesa
+8 ok true:2
+9 ok {"0":"x","length":1}
+10 ok []
+11 err TypeError
+12 err TypeError
+13 ok [x,y]
+14 err r
+15 err next
+16 err TypeError
+17 err done
+18 err TypeError
+19 err value
+20 err mapa tipo array
+s cerrado
+m cerrado
+p cerrado
+c cerrado"#
+    );
 }

@@ -11,6 +11,7 @@ mod collections;
 pub(crate) use collections::schedule_cleanup;
 pub(crate) mod date;
 mod error;
+mod from_async;
 mod function;
 mod global;
 pub(crate) mod iter;
@@ -23,7 +24,7 @@ mod proxy;
 mod reflect;
 mod regexp;
 mod string;
-mod symbol;
+pub(crate) mod symbol;
 mod typed;
 
 impl Runtime {

@@ -290,6 +290,78 @@ pub enum ErrorKind {
     Timeout,
 }
 
+/// Reparto del heap por tipos, con las cuentas exactas del recolector (no por muestreo).
+/// Cada par es (cuantos, bytes). Los bytes de un objeto incluyen su cabecera de 64 bytes y lo que
+/// posee (elementos, datos de un buffer...), salvo el vector de ranuras de sus propiedades, que va
+/// en [`HeapStats::slot_vectors`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeapStats {
+    /// Bytes que el heap cuenta en total (lo mismo que [`Runtime::memory_usage`]).
+    pub total: usize,
+    /// Objetos corrientes con 2 propiedades o menos.
+    pub small_plain: (usize, usize),
+    /// Objetos corrientes con mas.
+    pub plain: (usize, usize),
+    pub arrays: (usize, usize),
+    /// Funciones del script, nativas, del anfitrion y ligadas.
+    pub functions: (usize, usize),
+    /// `ArrayBuffer`, vistas tipadas y `DataView`.
+    pub buffers: (usize, usize),
+    /// Objetos de clases del anfitrion, con los bytes que declara fuera del heap.
+    pub host: (usize, usize),
+    /// El resto de objetos (errores, mapas, promesas, generadores...).
+    pub other: (usize, usize),
+    /// Vectores de ranuras de las propiedades de todos los objetos, por capacidad.
+    pub slot_vectors: (usize, usize),
+    /// Bytes de vectores de ranuras de los objetos corrientes con 2 propiedades o menos.
+    pub small_vectors: usize,
+    /// Objetos por numero de ranuras: 0, 1, ... 8 y 9 o mas.
+    pub slot_counts: [usize; 10],
+    pub strings: (usize, usize),
+    /// Formas de los objetos, con sus tablas y diccionarios.
+    pub shapes: (usize, usize),
+    /// Bytecode, constantes y fuentes de las funciones compiladas.
+    pub code: (usize, usize),
+    pub cells: (usize, usize),
+    pub symbols: (usize, usize),
+    pub bigints: (usize, usize),
+    /// Vectores pequenos guardados para reutilizar.
+    pub pool: usize,
+}
+
+impl std::fmt::Display for HeapStats {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kb = |b: usize| b as f64 / 1024.0;
+        writeln!(f, "heap JS: {:.1} KiB", kb(self.total))?;
+        let rows = [
+            ("objetos <=2 props", self.small_plain),
+            ("objetos >2 props", self.plain),
+            ("arrays", self.arrays),
+            ("funciones", self.functions),
+            ("buffers", self.buffers),
+            ("anfitrion", self.host),
+            ("otros objetos", self.other),
+            ("vectores de ranuras", self.slot_vectors),
+            ("cadenas", self.strings),
+            ("formas", self.shapes),
+            ("codigo", self.code),
+            ("celdas", self.cells),
+            ("simbolos", self.symbols),
+            ("bigint", self.bigints),
+        ];
+        for (name, (n, b)) in rows {
+            writeln!(f, "  {name}: {n} = {:.1} KiB ({:.1} %)", kb(b), b as f64 * 100.0 / self.total.max(1) as f64)?;
+        }
+        writeln!(f, "  vectores de objetos <=2 props: {:.1} KiB", kb(self.small_vectors))?;
+        writeln!(f, "  reserva: {:.1} KiB", kb(self.pool))?;
+        write!(f, "  objetos por ranuras (0..8, 9+):")?;
+        for n in self.slot_counts {
+            write!(f, " {n}")?;
+        }
+        writeln!(f)
+    }
+}
+
 /// Error devuelto al anfitrion.
 #[derive(Clone, Debug)]
 pub struct JsError {
@@ -361,7 +433,7 @@ impl Drop for Runtime {
     fn drop(&mut self) {
         let classes = &mut self.classes;
         for (i, o) in self.heap.objs.items.iter().enumerate() {
-            if let Kind::Host(class, data) = o.kind
+            if let Kind::Host(class, data, _) = o.kind
                 && self.heap.objs.is_live(i as u32)
                 && let Some(f) = classes
                     .get_mut((class & CLASS_INDEX_MASK) as usize)
@@ -662,7 +734,7 @@ impl Runtime {
     }
     /// Lineas `    at nombre (fuente:linea:columna)` de la pila JS actual, como las de `stack` en
     /// los errores: para los errores del anfitrion (`DOMException`).
-    pub fn stack_trace(&self) -> String {
+    pub fn stack_trace(&mut self) -> String {
         self.trace()
     }
     /// Fuente y linea del marco JS mas interno (quien llamo a la funcion del anfitrion en curso),
@@ -922,6 +994,14 @@ impl Runtime {
             }
             Value::obj(b)
         });
+        self.leave(r)
+    }
+    /// ArrayBuffer que se queda con `bytes` sin copiarlos (como [`Runtime::array_buffer`], con
+    /// el mismo limite de memoria y el mismo error si no cabe).
+    pub fn array_buffer_from_vec(&mut self, bytes: Vec<u8>) -> Result<Value, JsError> {
+        self.enter();
+        let proto = Value::obj(self.proto(P::ArrayBuffer));
+        let r = self.buffer_owning(bytes, proto).map(Value::obj);
         self.leave(r)
     }
     /// Bytes de un ArrayBuffer, o de la ventana de un typed array o DataView.
@@ -1362,7 +1442,7 @@ impl Runtime {
     /// Crea un objeto de la clase con un dato opaco de 64 bits.
     pub fn new_host_object(&mut self, class: ClassId, data: u64) -> Value {
         let proto = self.class_ref(class.0).map_or(Value::NULL, |c| Value::obj(c.proto));
-        let o = self.new_obj_proto(proto, Kind::Host(class.0, data));
+        let o = self.new_obj_proto(proto, Kind::Host(class.0, data, 0));
         if self.host_hooks(class.0) {
             self.heap.obj_mut(o).shape = EXOTIC_SHAPE;
         }
@@ -1394,7 +1474,7 @@ impl Runtime {
     /// Clase y dato opaco de un objeto del anfitrion.
     pub fn host_data(&self, v: Value) -> Option<(ClassId, u64)> {
         match self.heap.obj(v.as_obj()?).kind {
-            Kind::Host(c, d) if self.class_ref(c).is_some() => Some((ClassId(c), d)),
+            Kind::Host(c, d, _) if self.class_ref(c).is_some() => Some((ClassId(c), d)),
             _ => None,
         }
     }
@@ -1428,14 +1508,14 @@ impl Runtime {
     /// interceptan las mismas propiedades; `false` si no se puede.
     pub fn rehome_host_object(&mut self, v: Value, class: ClassId, data: u64, realm: RealmId) -> bool {
         let Some(o) = v.as_obj() else { return false };
-        let Kind::Host(old, _) = self.heap.obj(o).kind else { return false };
+        let Kind::Host(old, _, extra) = self.heap.obj(o).kind else { return false };
         let movable = |c: u32| self.class_ref(c).is_some_and(|c| c.movable && c.realm != crate::runtime::DEAD_REALM);
         let to_realm = self.class_ref(class.0).is_some_and(|c| c.realm == realm.0);
         if !self.realm_is_alive(realm) || !to_realm || !movable(old) || !movable(class.0) || self.host_hooks(old) != self.host_hooks(class.0) {
             return false;
         }
         let ob = self.heap.obj_mut(o);
-        ob.kind = Kind::Host(class.0, data);
+        ob.kind = Kind::Host(class.0, data, extra);
         ob.realm = realm.0;
         true
     }
@@ -1443,11 +1523,29 @@ impl Runtime {
     pub fn set_host_data(&mut self, v: Value, data: u64) -> bool {
         let Some(o) = v.as_obj() else { return false };
         match &mut self.heap.obj_mut(o).kind {
-            Kind::Host(_, d) => {
+            Kind::Host(_, d, _) => {
                 *d = data;
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Declara los bytes que el anfitrion guarda fuera del heap por un objeto suyo (un bitmap, una
+    /// lista de registros...). Cuentan como del heap: disparan la recoleccion, entran en el limite
+    /// y se descuentan al recogerlo. Sustituye la cifra anterior. Devuelve `false` si `v` no es
+    /// un objeto del anfitrion o si la cuenta ya pasa del limite: en ese caso la cifra se guarda
+    /// igual (la memoria existe) y la siguiente reserva del script falla con "Out of memory".
+    pub fn set_host_extra_bytes(&mut self, v: Value, bytes: u32) -> bool {
+        let Some(o) = v.as_obj() else { return false };
+        let Kind::Host(_, _, extra) = &mut self.heap.obj_mut(o).kind else { return false };
+        let old = std::mem::replace(extra, bytes) as usize;
+        let new = bytes as usize;
+        if new >= old {
+            self.heap.charge(new - old)
+        } else {
+            self.heap.bytes = self.heap.bytes.saturating_sub(old - new);
+            self.heap.bytes <= self.heap.limit
         }
     }
 
@@ -1674,6 +1772,11 @@ impl Runtime {
     /// Bytes estimados en uso por el heap gestionado.
     pub fn memory_usage(&self) -> usize {
         self.heap.bytes
+    }
+    /// Reparto del heap por tipos con las cuentas del recolector. Incluye lo inalcanzable que
+    /// aun no se ha recogido; tras [`Self::collect_garbage`], solo lo vivo.
+    pub fn heap_stats(&self) -> HeapStats {
+        self.heap.stats()
     }
     /// Fuerza una recoleccion completa. Los valores no enraizados que el
     /// anfitrion conserve dejan de ser validos.

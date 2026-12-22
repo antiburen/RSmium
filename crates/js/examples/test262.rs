@@ -34,7 +34,6 @@ const UNSUPPORTED: &[&str] = &[
     "regexp-modifiers",
     "regexp-duplicate-named-groups",
     "promise-try",
-    "Array.fromAsync",
     "Math.sumPrecise",
     "uint8array-base64",
     "source-phase-imports",

@@ -1320,3 +1320,23 @@ fn console_shows_error_stacks_and_where_it_was_called() {
     let at = &t.host.console_at;
     assert_eq!(at[at.len() - 2..], [("https://example.test/dir/page.html".to_string(), 3), ("https://example.test/dir/page.html".to_string(), 4)]);
 }
+
+#[test]
+fn reparto_del_heap_en_pruebas() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><script>var basura = []; for (var i = 0; i < 3000; i++) basura.push({ a: i }); var vivos = []; for (var i = 0; i < 2000; i++) vivos.push({ a: i, b: i });</script>");
+    let n =
+        |s: &str| -> usize { s.lines().find_map(|l| l.trim().strip_prefix("objetos <=2 props: ")).and_then(|r| r.split(' ').next()).unwrap().parse().unwrap() };
+    let a = t.js("%heap");
+    assert!(a.starts_with("heap JS: "), "{a}");
+    // Tras una recoleccion completa: lo que se suelta deja de contar.
+    t.js("basura = null; 0");
+    let b = t.js("%heap");
+    assert!(n(&a) >= n(&b) + 3000 && n(&b) >= 2000, "{a}\n{b}");
+    t.js("vivos = null; 0");
+    assert!(n(&t.js("%heap")) + 2000 <= n(&b));
+    // Solo la orden de pruebas lo ve: para la pagina no es JS, como en Chrome.
+    t.load("<!DOCTYPE html><script>var r = []; for (const f of [() => eval('%heap'), () => Function('%heap'), () => (0, eval)('%heap')]) { try { f(); r.push('no') } catch (e) { r.push(e.name) } } console.log(r.join())</script><script>%heap</script>");
+    assert_eq!(t.logs().last().copied(), Some("SyntaxError,SyntaxError,SyntaxError"));
+    assert!(t.errors().iter().any(|e| e.contains("SyntaxError")), "{:?}", t.errors());
+}

@@ -1011,6 +1011,7 @@ pub(super) fn init(rt: &mut Runtime) {
     rt.method(c, "isArray", 1, is_array);
     rt.method(c, "of", 0, array_of);
     rt.method(c, "from", 1, array_from);
+    rt.method(c, "fromAsync", 1, super::from_async::array_from_async);
     rt.species_getter(c);
     if let Own::Acc(g, ..) = rt.own(c, sym::SPECIES)
         && let Some(g) = g.as_obj()

@@ -10,6 +10,10 @@ const MAX_DEPTH: usize = 2000;
 struct Parser<'a> {
     s: View<'a>,
     i: usize,
+    /// Primera clave del ultimo objeto abierto a cada profundidad: la forma vacia tiene tantas
+    /// transiciones que no guarda la ultima. Sigue viva mientras dure el analisis: la usa un
+    /// objeto del resultado parcial, que esta en las raices temporales.
+    first: Vec<PropKey>,
 }
 
 enum Frame {
@@ -105,7 +109,25 @@ impl Parser<'_> {
     /// Clave de una propiedad de `o`. Los objetos de una lista suelen repetir las mismas
     /// claves en el mismo orden: se prueba antes con la siguiente de la ultima vez.
     fn key(&mut self, rt: &mut Runtime, o: ObjId) -> Res<PropKey> {
-        if let Some(k) = rt.heap.next_key(rt.heap.obj(o).shape)
+        let guess = rt.heap.next_key(rt.heap.obj(o).shape);
+        self.key_guess(rt, guess)
+    }
+    /// Primera clave de un objeto nuevo, a la profundidad `depth`.
+    fn first_key(&mut self, rt: &mut Runtime, o: ObjId, depth: usize) -> Res<PropKey> {
+        let mut guess = rt.heap.next_key(rt.heap.obj(o).shape);
+        if guess.is_none() {
+            guess = self.first.get(depth).copied();
+        }
+        let k = self.key_guess(rt, guess)?;
+        if self.first.len() <= depth {
+            self.first.resize(depth + 1, k);
+        }
+        self.first[depth] = k;
+        Ok(k)
+    }
+    /// Lee una clave probando antes si es `guess`.
+    fn key_guess(&mut self, rt: &mut Runtime, guess: Option<PropKey>) -> Res<PropKey> {
+        if let Some(k) = guess
             && let PropKey::Str(id) = k
             && let (View::L1(b), Some(View::L1(t))) = (self.s, rt.heap.str_flat(id).map(|s| s.view()))
             && b[self.i + 1..].starts_with(t)
@@ -188,7 +210,7 @@ impl Parser<'_> {
                         if self.s.at(self.i) != Some(34) {
                             return self.fail(rt);
                         }
-                        let key = self.key(rt, o)?;
+                        let key = self.first_key(rt, o, stack.len())?;
                         self.ws();
                         if self.s.at(self.i) != Some(58) {
                             return self.fail(rt);
@@ -250,7 +272,11 @@ impl Parser<'_> {
                     }
                     Frame::Obj(o, key) => {
                         let (o, k) = (*o, *key);
-                        if !matches!(k, PropKey::Index(_)) && rt.heap.lookup(rt.heap.obj(o).shape, k).is_none() {
+                        if matches!(k, PropKey::Index(_)) {
+                            rt.def(o, k, v, A_WEC);
+                        } else if rt.heap.add_by_transition(o, k, A_WEC, v) {
+                            // Lo habitual: objetos con las mismas claves en el mismo orden.
+                        } else if rt.heap.lookup(rt.heap.obj(o).shape, k).is_none() {
                             rt.heap.add_prop(o, k, A_WEC, v);
                         } else {
                             rt.def(o, k, v, A_WEC);
@@ -293,7 +319,7 @@ impl Parser<'_> {
 
 impl Runtime {
     pub(crate) fn json_parse(&mut self, text: &Str) -> Res<Value> {
-        let mut p = Parser { s: text.view(), i: 0 };
+        let mut p = Parser { s: text.view(), i: 0, first: Vec::new() };
         // El resultado parcial queda protegido por las raices temporales.
         let v = p.value(self)?;
         p.ws();
@@ -386,6 +412,8 @@ struct Ser {
     /// Recoleccion en la que se lleno `no_to_json`: tras otra, el identificador de un prototipo
     /// liberado puede ser ya el de otro objeto.
     no_to_json_gc: u64,
+    /// Elementos escritos desde la ultima vez que se miro el limite del heap.
+    steps: u32,
 }
 
 impl Ser {
@@ -400,6 +428,7 @@ impl Ser {
             gc: rt.heap.gc_count,
             no_to_json: Vec::new(),
             no_to_json_gc: rt.heap.gc_count,
+            steps: 0,
         }
     }
     /// Claves de un objeto corriente con forma compartida y solo propiedades de datos
@@ -519,7 +548,11 @@ impl Ser {
             }
             V::Str(s) => {
                 let st = rt.s(s);
+                let long = st.len() > 1024;
                 quote(&mut self.out, st.view());
+                if long {
+                    self.room_now(rt)?;
+                }
             }
             V::Big(_) => return Err(rt.type_err("Do not know how to serialize a BigInt")),
             V::Obj(o) if !rt.is_callable(v) => {
@@ -554,6 +587,7 @@ impl Ser {
                 self.out.push_ascii("null");
             }
             rt.work(64)?;
+            self.room(rt)?;
         }
         if n > 0 {
             self.stack.pop();
@@ -593,6 +627,7 @@ impl Ser {
                     self.truncate(mark);
                 }
                 rt.work(64)?;
+                self.room(rt)?;
             }
             self.close(o, any);
             return Ok(());
@@ -625,9 +660,27 @@ impl Ser {
                 self.truncate(mark);
             }
             rt.work(64)?;
+            self.room(rt)?;
         }
         self.close(o, any);
         Ok(())
+    }
+    /// El texto que se va escribiendo ocupa memoria antes de ser cadena: cuenta para el limite
+    /// del heap (sin esto, `JSON.stringify(Array(1e8))` escribiria medio GB antes de fallar).
+    /// Se mira cada 64 elementos (y tras cada cadena larga): entre medias crece poco.
+    #[inline]
+    fn room(&mut self, rt: &mut Runtime) -> Res<()> {
+        self.steps += 1;
+        if self.steps < 64 { Ok(()) } else { self.room_now(rt) }
+    }
+    #[inline(never)]
+    fn room_now(&mut self, rt: &mut Runtime) -> Res<()> {
+        self.steps = 0;
+        let bytes = match &self.out {
+            StrBuf::L1(v) => v.len(),
+            StrBuf::U16(v) => v.len() * 2,
+        };
+        if rt.heap.bytes.saturating_add(bytes) > rt.heap.limit { Err(rt.oom()) } else { Ok(()) }
     }
     fn close(&mut self, o: ObjId, any: bool) {
         if any {

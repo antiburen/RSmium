@@ -104,7 +104,9 @@ pub(crate) fn fn_to_string(rt: &mut Runtime, a: Args) -> Res<Value> {
             return Ok(rt.new_string(Str::from_u16(&units)));
         }
     }
+    // Como V8: las ligadas y los proxies se escriben sin nombre (`function () { [native code] }`).
     let name = match rt.own(o, atom::NAME) {
+        _ if matches!(rt.heap.obj(o).kind, Kind::Bound(..) | Kind::Proxy(..)) => String::new(),
         Own::Data(v, _) if v.is_string() => rt.to_rust_string(v)?,
         _ => String::new(),
     };

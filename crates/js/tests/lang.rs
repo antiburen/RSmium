@@ -58,6 +58,11 @@ fn numeros_por_el_camino_rapido() {
     check(&[
         ("Object.is(-6 % 3, -0) && Object.is(-0 % 5, -0) && Object.is(6 % -3, 0)", "true"),
         ("[-7 % 2, 7 % -2, 5.5 % 2, 9007199254740992 % 3, -9007199254740992 % 7]", "-1,1,1.5,2,-4"),
+        // Resto con divisor constante sobre variables (el camino rapido de enteros y sus bordes).
+        (
+            "function m(x) { return [x % 3, x % -3, x % 1, x % 0].map(r => Object.is(r, -0) ? '-0' : String(r)).join(' ') } [0, -0, 7, -7, 2 ** 31 - 1, 2 ** 31, 7.5, NaN, Infinity].map(m).join('|')",
+            "0 0 0 NaN|-0 -0 -0 NaN|1 1 0 NaN|-1 -1 -0 NaN|1 1 0 NaN|2 2 0 NaN|1.5 1.5 0.5 NaN|NaN NaN NaN NaN|NaN NaN NaN NaN",
+        ),
         ("[5 % 0, Infinity % 2, 2 % Infinity, -2 % -Infinity, 1e300 % 7]", "NaN,NaN,2,-2,1"),
         ("let s = 0; for (let i = -50; i < 50; i++) s += i % 7 + (i * 3) % -4; s", "-3"),
         ("[(255).toString(16), (-255).toString(2), (35).toString(36), (-0).toString(2), (0.5).toString(2)]", "ff,-11111111,z,0,0.1"),
@@ -83,6 +88,17 @@ fn objetos_nuevos_por_el_cache() {
     ]);
 }
 
+/// Un double justo en medio de dos candidatos igual de cortos se escribe con el par, como Chrome
+/// (comprobado en Chrome 159: 1658206780088562.2 por String, JSON y toString); la biblioteca
+/// estandar de Rust da ...562.3.
+#[test]
+fn empate_de_digitos_al_par_como_chrome() {
+    check(&[(
+        "const x = new Float64Array(new BigUint64Array([0x43179085685d83c9n]).buffer)[0]; [String(x), JSON.stringify([x]), x.toString(), '' + -x].join('|')",
+        "1658206780088562.2|[1658206780088562.2]|1658206780088562.2|-1658206780088562.2",
+    )]);
+}
+
 /// Texto de los numeros (escrito en la pila) en sus formas mas largas, por String, por la
 /// concatenacion y por JSON.
 #[test]
@@ -102,19 +118,150 @@ fn texto_de_numeros_en_sus_formas_largas() {
 /// Callbacks llamados desde codigo nativo por el camino preparado (map, filter, reduce, find,
 /// sort, typed arrays, Array.from): funciones que no lo admiten, excepciones, recursion sin
 /// fin, una funcion de compilacion aplazada, y todo tambien con el recolector en estres.
+/// Las funciones sin capturas comparten sus datos internos: cada closure sigue siendo un objeto
+/// propio, y un `home` (metodos con `super`) o una clase no se comparten.
+#[test]
+fn closures_sin_capturas_independientes() {
+    let src = "var out = [];
+        function mk() { return x => x + 1; }
+        const f1 = mk(), f2 = mk();
+        f1.extra = 5;
+        out.push([f1 === f2, f2.extra, f1(1), f2(2), f1.name, f2.length].join());
+        function mkf() { return function (a, b) { return 7; }; }
+        const g1 = mkf(), g2 = mkf();
+        out.push([g1.prototype === g2.prototype, g1(), g2(), g1.length].join());
+        function obj(p) { return { __proto__: p, m() { return super.v; } }; }
+        const os = [];
+        for (let i = 0; i < 70; i++) os.push(obj({ v: i }));
+        out.push(os.map(o => o.m()).join().length + ':' + os[3].m() + ':' + os[69].m());
+        const a = obj({ v: 'a' }), b = obj({ v: 'b' });
+        out.push(a.m() + b.m() + a.m());
+        function cls(base) { return class extends base { m() { return super.m() + '!'; } }; }
+        const C1 = cls(class { m() { return 1; } }), C2 = cls(class { m() { return 2; } });
+        out.push(new C1().m() + new C2().m() + new C1().m());
+        out.push(String(C1 === C2));
+        const vs = [];
+        for (let i = 0; i < 200; i++) { const h = mk(); h.i = i; vs.push(h); }
+        out.push(vs.reduce((s, h) => s + h.i + h(0), 0));
+        out.join('|')";
+    for stress in [false, true] {
+        let mut rt = common::runtime();
+        rt.set_gc_stress(stress);
+        assert_eq!(common::ev_in(&mut rt, src), "false,,2,3,,1|false,7,7,2|199:3:69|aba|1!2!1!|false|20100", "estres: {stress}");
+    }
+}
+
+/// Recursion a traves de callbacks nativos (`map` que llama a JS que vuelve a llamar a `map`):
+/// corta el limite de reentradas nativas con un RangeError, mucho antes que el de marcos JS. En
+/// un hilo con pila amplia: sin ese limite, el de marcos lo pararia igual y el fallo se lee.
+#[test]
+fn recursion_por_callbacks_nativos() {
+    let h = std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(|| {
+            let mut rt = rsm_js::Runtime::new(rsm_js::Limits { native_depth: 40, call_depth: 3000, ..rsm_js::Limits::default() });
+            common::ev_in(&mut rt, "var d = 0; function r(n) { d = n; return [n].map(x => r(x + 1)) } try { r(0) } catch (e) { e.name + ':' + d }")
+        })
+        .unwrap();
+    let out = h.join().unwrap();
+    let (name, depth) = out.split_once(':').unwrap();
+    assert_eq!(name, "RangeError");
+    let depth: u32 = depth.parse().unwrap();
+    assert!((30..=40).contains(&depth), "profundidad {depth}: no la ha cortado el limite nativo");
+}
+
+/// Un bucle nativo que solo llama a callbacks cortos (sin llamadas ni bucles dentro) tambien
+/// atiende una interrupcion.
+#[test]
+fn callbacks_nativos_atienden_la_interrupcion() {
+    let mut rt = rsm_js::Runtime::new(rsm_js::Limits::default());
+    rt.register_function("corta", 0, |rt, _| {
+        rt.interrupt_handle().interrupt();
+        Ok(rsm_js::Value::UNDEFINED)
+    });
+    let e = rt.eval("var n = 0; const a = new Array(200000).fill(1); a[10] = 0; a.forEach(x => { n++; if (x === 0) corta() })", "t.js").unwrap_err();
+    assert_eq!(e.kind, rsm_js::ErrorKind::Interrupted);
+    rt.interrupt_handle().clear();
+    let n: f64 = common::ev_in(&mut rt, "n").parse().unwrap();
+    assert!(n < 20_000.0, "{n} callbacks despues de pedir la interrupcion");
+}
+
+/// Los argumentos de cada callback se quitan de la pila al volver: muchas llamadas seguidas no
+/// la agotan.
+#[test]
+fn callbacks_nativos_no_dejan_restos_en_la_pila() {
+    let mut rt = rsm_js::Runtime::new(rsm_js::Limits { stack_values: 20_000, ..rsm_js::Limits::default() });
+    assert_eq!(
+        common::ev_in(
+            &mut rt,
+            "let s = 0; const a = new Array(50000).fill(2); a.forEach(x => { s += x }); a.map(x => x + 1).filter(x => x > 2).length + ':' + s"
+        ),
+        "50000:100000"
+    );
+}
+
+/// `new` toma el `prototype` de cada constructor aunque se alternen constructores de formas
+/// distintas, de la misma forma con otro prototipo, de diccionario o con `prototype` accesor.
+/// Llamadas anidadas por todos los caminos (corriente, `new`, accesor, resto de argumentos,
+/// excepcion capturada a media pila): cada marco vuelve con su propio codigo y sus variables.
+#[test]
+fn cada_marco_vuelve_a_su_codigo() {
+    let src = "class P { constructor(n) { this.n = n; this.v = n > 0 ? hoja(n - 1) : 0 } get doble() { return medio(this.n) * 2 } }
+        function hoja(n) { const a = 'h' + n; return n % 4 == 0 ? new P(n).v + a.length : n % 4 == 1 ? { get g() { return medio(n) } }.g : n % 4 == 2 ? resto(n, 1, 2) : salta(n) }
+        function medio(n) { let m = n * 3; return n > 0 ? hoja(n - 1) + m : m }
+        function resto(n, ...xs) { const r = xs.length; return hoja(n - 1) + r }
+        function salta(n) { try { if (n > 2) throw n; return hoja(n - 1) } catch (e) { return hoja(e - 1) + 100 } }
+        let out = []; for (let i = 0; i < 12; i++) out.push(hoja(i) + new P(i % 3).doble); out.join()";
+    for stress in [false, true] {
+        let mut rt = common::runtime();
+        rt.set_gc_stress(stress);
+        assert_eq!(common::ev_in(&mut rt, src), "2,15,29,107,119,146,126,236,250,255,267,379", "estres: {stress}");
+    }
+}
+
+#[test]
+fn new_usa_el_prototype_de_cada_constructor() {
+    let src = "function F() {} F.prototype = { k: 'f' };
+        function G() {} G.otra = 1; G.prototype = { k: 'g' };
+        function H() {} H.prototype = { k: 'h' };
+        function D() {} for (let i = 0; i < 50; i++) D['p' + i] = i; for (let i = 0; i < 50; i++) delete D['p' + i];
+        D.prototype = { k: 'd1' };
+        // Sin `length` ni `name`: su `prototype` va en otra ranura.
+        function K() {} delete K.name; delete K.length; K.prototype = { k: 'k' };
+        // Diccionario con objetos en otras ranuras ademas de la del `prototype`.
+        function Q() {} delete Q.name; delete Q.length; Q.prototype = { k: 'q' }; Q.a = 1; Q.b = { k: 'mal' };
+        const B = function () {}.bind(); class C { get k() { return 'c'; } }
+        let out = '';
+        for (let i = 0; i < 3; i++) {
+            out += new F().k + new Q().k + new K().k + new G().k + new H().k + new D().k + new C().k + (new B() instanceof B ? '' : 'x');
+            // El diccionario cambia sin cambiar de forma: su `prototype` se mueve de ranura.
+            if (i == 1) { delete D.length; delete D.name; }
+            D.prototype = { k: 'd' + (i + 2) };
+            H.prototype = i == 1 ? 5 : { k: 'h' + i };
+            out += Object.getPrototypeOf(new H()) === Object.prototype ? 'O' : '';
+            out += '|';
+        }
+        out";
+    for stress in [false, true] {
+        let mut rt = common::runtime();
+        rt.set_gc_stress(stress);
+        assert_eq!(common::ev_in(&mut rt, src), "fqkghd1c|fqkgh0d2cO|fqkgundefinedd3c|", "estres: {stress}");
+    }
+}
+
 #[test]
 fn callbacks_desde_codigo_nativo() {
     let relleno =
         "function relleno_N(a, b) { var t = a + b; for (var i = 0; i < 3; i++) { t += i * 2 } if (t > 100) { return t - 1 } return { t, lista: [a, b, t] } }\n";
     let mut src: String = (0..200).map(|i| relleno.replace("_N", &format!("_{i}"))).collect();
-    src.push_str("var out = []; out.push([1, 2, 3].map(x => x * 2).join() + ';' + [5, 1, 4].sort((a, b) => a - b).join() + ';' + [1, 2, 3, 4].filter(x => x & 1).join() + ';' + [1, 2, 3].reduce((p, x) => p + x, 10) + ';' + [1, 2, 3].findLastIndex(x => x < 3)); out.push(['1', '2', '3'].map(Number).join() + ';' + ['10', '10', '10'].map(parseInt).join() + ';' + [1, 2].map(function () { return arguments.length }).join() + ';' + [1, 2].map((...r) => r.length).join()); out.push([1].map(function () { return typeof this }, 5) + ';' + [1].map(function () { 'use strict'; return typeof this }, 5) + ';' + [1].map(Math.max.bind(null, 7))); try { [1, 2, 3].forEach(x => { if (x === 2) throw new Error('corte' + x) }) } catch (e) { out.push(e.message) } try { [1].map(class C {}) } catch (e) { out.push(e.name) } function r(n) { return [n].map(x => r(x + 1)) } try { r(0) } catch (e) { out.push(e.name) } out.push([1, 2, 3].map(x => [x].map(y => [y, y].reduce((a, b) => a + b))).join()); var g = []; [3, 1, 2].sort((a, b) => { g.push(a + b); return a - b }); out.push(g.length > 0); var arr = [1, 2, 3, 4]; out.push(arr.map((x, i, a) => { if (i === 0) a.pop(); return x }).length + ':' + arr.length); out.push(new Int8Array([1, 2, 3]).map(x => x * 3).join() + ';' + new Int8Array([1, 2, 3]).filter(x => x > 1).join() + ';' + Array.from([1, 2], x => x + 1).join()); let k = 0; const objs = []; for (let i = 0; i < 2000; i++) objs.push({ v: i }); out.push(objs.map(o => ({ w: o.v * 2 })).filter(o => o.w % 4 === 0).reduce((s, o) => s + o.w, 0));");
+    src.push_str("var out = []; out.push([1, 2, 3].map(x => x * 2).join() + ';' + [5, 1, 4].sort((a, b) => a - b).join() + ';' + [1, 2, 3, 4].filter(x => x & 1).join() + ';' + [1, 2, 3].reduce((p, x) => p + x, 10) + ';' + [1, 2, 3].findLastIndex(x => x < 3)); out.push(['1', '2', '3'].map(Number).join() + ';' + ['10', '10', '10'].map(parseInt).join() + ';' + [1, 2].map(function () { return arguments.length }).join() + ';' + [1, 2].map((...r) => r.length).join()); out.push([1].map(function () { return typeof this }, 5) + ';' + [1].map(function () { 'use strict'; return typeof this }, 5) + ';' + [1].map(Math.max.bind(null, 7))); try { [1, 2, 3].forEach(x => { if (x === 2) throw new Error('corte' + x) }) } catch (e) { out.push(e.message) } try { [1].map(class C {}) } catch (e) { out.push(e.name) } out.push([1, 2, 3].map(x => [x].map(y => [y, y].reduce((a, b) => a + b))).join()); var g = []; [3, 1, 2].sort((a, b) => { g.push(a + b); return a - b }); out.push(g.length > 0); var arr = [1, 2, 3, 4]; out.push(arr.map((x, i, a) => { if (i === 0) a.pop(); return x }).length + ':' + arr.length); out.push(new Int8Array([1, 2, 3]).map(x => x * 3).join() + ';' + new Int8Array([1, 2, 3]).filter(x => x > 1).join() + ';' + Array.from([1, 2], x => x + 1).join()); let k = 0; const objs = []; for (let i = 0; i < 2000; i++) objs.push({ v: i }); out.push(objs.map(o => ({ w: o.v * 2 })).filter(o => o.w % 4 === 0).reduce((s, o) => s + o.w, 0));");
     src.push_str("; [1, 2, 3].map(relleno_5).map(o => o.t).join() + '/' + [1, 2, 3].map(relleno_6).map(o => o.t).join() + '/' + out.join('|')");
     for stress in [false, true] {
         let mut rt = common::runtime();
         rt.set_gc_stress(stress);
         assert_eq!(
             common::ev_in(&mut rt, &src),
-            "7,9,11/7,9,11/2,4,6;1,4,5;1,3;16;1|1,2,3;10,NaN,2;3,3;3,3|object;number;7|corte2|TypeError|RangeError|2,4,6|true|4:3|3,6,9;2,3;2,3|1998000",
+            "7,9,11/7,9,11/2,4,6;1,4,5;1,3;16;1|1,2,3;10,NaN,2;3,3;3,3|object;number;7|corte2|TypeError|2,4,6|true|4:3|3,6,9;2,3;2,3|1998000",
             "estres: {stress}"
         );
     }

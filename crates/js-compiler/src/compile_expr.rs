@@ -713,7 +713,13 @@ impl Compiler<'_> {
                 self.move_to(dst, t);
             }
             Node::Call(callee, args, opt) => {
+                // La llamada se situa donde V8: en el nombre llamado (`f()`, `a.f()`), o en el
+                // parentesis si es otra expresion.
+                let at = if matches!(self.ast.get(*callee), Node::Ident(_) | Node::Member(..) | Node::PrivMember(..)) { *callee } else { n };
                 let base = self.tmps(2)?;
+                if at != n {
+                    self.at(at);
+                }
                 let no_this = self.callee(*callee, base)?;
                 if *opt {
                     self.opt_exit(base);
@@ -724,11 +730,11 @@ impl Compiler<'_> {
                 }
                 match self.args(args, None)? {
                     Some(argc) if no_this && !is_eval => {
-                        self.at(n);
+                        self.at(at);
                         self.emit(Op::CallU(base, argc, dst));
                     }
                     Some(argc) => {
-                        self.at(n);
+                        self.at(at);
                         if is_eval {
                             let site = self.eval_site()?;
                             self.emit(Op::CallEval(base, argc, dst));
@@ -738,13 +744,13 @@ impl Compiler<'_> {
                         }
                     }
                     None if is_eval => {
-                        self.at(n);
+                        self.at(at);
                         let site = self.eval_site()?;
                         self.emit(Op::CallEval(base, EVAL_SPREAD, dst));
                         self.emit(Op::Target(site));
                     }
                     None => {
-                        self.at(n);
+                        self.at(at);
                         self.emit(Op::CallArr(base, dst));
                     }
                 }

@@ -100,7 +100,7 @@ impl Runtime {
     fn exotic_for(&self, o: ObjId, key: PropKey) -> bool {
         match &self.heap.obj(o).kind {
             Kind::Proxy(..) | Kind::Namespace(_) => true,
-            &Kind::Host(class, _) => self.host_hooks(class),
+            &Kind::Host(class, _, _) => self.host_hooks(class),
             Kind::Array(_) | Kind::Prim(_) => key == atom::LENGTH,
             // Las cadenas numericas canonicas ("1.5", "-0", "Infinity", "NaN") son indices.
             Kind::Typed(_) => match key {
@@ -491,6 +491,9 @@ impl Runtime {
     pub(crate) fn run_fast(&mut self, stop: usize, tmp_base: usize) -> Exit {
         let mut fi = self.frames.len() - 1;
         let Some(mut data) = self.heap.func(self.frames[fi].func).cloned() else { return Exit::Slow };
+        // Datos de los marcos llamantes entrados aqui (en `self.callers`, por encima de este
+        // tope): al volver se recuperan sin buscarlos ni tocar su cuenta de referencias.
+        let callers = self.callers.len();
         let mut code: &Code = &data.code;
         let mut base = self.frames[fi].base as usize;
         let mut pc = self.frames[fi].pc as usize;
@@ -672,7 +675,7 @@ impl Runtime {
                     base = f.base as usize;
                     pc = 0;
                     match self.heap.func(f.func) {
-                        Some(d) => data = d.clone(),
+                        Some(d) => self.callers.push(std::mem::replace(&mut data, d.clone())),
                         None => break 'run Exit::Slow,
                     }
                     code = &data.code;
@@ -911,7 +914,17 @@ impl Runtime {
                 }
                 Op::SubI(d, a, i) => arith_i!(d, a, i, BinOp::Sub, |x, y| x - y),
                 Op::MulI(d, a, i) => arith_i!(d, a, i, BinOp::Mul, |x, y| x * y),
-                Op::ModI(d, a, i) => arith_i!(d, a, i, BinOp::Mod, |x, y| canon(num_mod(x, y))),
+                Op::ModI(d, a, i) => {
+                    // Lo habitual (`i % 3`): dividendo entero no negativo (con +0, no -0), un resto de
+                    // enteros sin pasar por la conversion general. El signo es el del dividendo.
+                    let v = reg!(a);
+                    match v.as_number() {
+                        Some(x) if i != 0 && x.is_sign_positive() && (x as i32) as f64 == x => {
+                            reg!(d) = Value::int(x as i32 % i as i32);
+                        }
+                        _ => arith_i!(d, a, i, BinOp::Mod, |x, y| canon(num_mod(x, y))),
+                    }
+                }
                 Op::AndI(d, a, i) => int_op_i!(d, a, i, BinOp::BitAnd, |x, y| x & y),
                 Op::OrI(d, a, i) => int_op_i!(d, a, i, BinOp::BitOr, |x, y| x | y),
                 Op::ShlI(d, a, i) => int_op_i!(d, a, i, BinOp::Shl, |x, y| x.wrapping_shl(y as u32 & 31)),
@@ -1195,7 +1208,7 @@ impl Runtime {
                             let next = f.clone();
                             if self.push_simple::<false>(fo, &next.code, this, args, argc as usize, dst, Value::EMPTY) {
                                 fi += 1;
-                                data = next;
+                                self.callers.push(std::mem::replace(&mut data, next));
                                 code = &data.code;
                                 (base, pc) = (args, 0);
                                 ops = &code.ops[..];
@@ -1229,11 +1242,20 @@ impl Runtime {
                         Kind::Func(fd) if x.flags & oflags::CTOR != 0 => {
                             sync!();
                             let next = fd.clone();
-                            let this = if next.code.flags & flags::DERIVED != 0 { Value::EMPTY } else { tri!(self.construct_this(f)) };
+                            // `this`: con el `prototype` en la ranura guardada para esta forma de
+                            // constructor (lo habitual), sin salir del bucle.
+                            let cached = if x.shape == self.ctor_proto.0 { x.slots.get(self.ctor_proto.1 as usize).copied() } else { None };
+                            let this = if next.code.flags & flags::DERIVED != 0 {
+                                Value::EMPTY
+                            } else if let Some(p) = cached.filter(|p| p.is_object()) {
+                                Value::obj(self.new_obj_proto(p, Kind::Plain))
+                            } else {
+                                tri!(self.construct_this(f))
+                            };
                             let dst = (base + d as usize) as u32;
                             if self.push_simple_new(fo, &next.code, this, args, argc as usize, dst, f) {
                                 fi += 1;
-                                data = next;
+                                self.callers.push(std::mem::replace(&mut data, next));
                                 code = &data.code;
                                 (base, pc) = (args, 0);
                                 ops = &code.ops[..];
@@ -1266,6 +1288,7 @@ impl Runtime {
                     let dst = f.dst;
                     self.frames.pop();
                     if fi == stop {
+                        // Aqui ya se han recuperado todos los datos guardados por este bucle.
                         self.stack.truncate(base);
                         return Exit::Done(v);
                     }
@@ -1273,9 +1296,12 @@ impl Runtime {
                     let f = &self.frames[fi];
                     base = f.base as usize;
                     pc = f.pc as usize;
-                    match self.heap.func(f.func) {
-                        Some(d) => data = d.clone(),
-                        None => break 'run Exit::Slow,
+                    match if self.callers.len() > callers { self.callers.pop() } else { None } {
+                        Some(d) => data = d,
+                        None => match self.heap.func(f.func) {
+                            Some(d) => data = d.clone(),
+                            None => break 'run Exit::Slow,
+                        },
                     }
                     code = &data.code;
                     ops = &code.ops[..];
@@ -1325,15 +1351,7 @@ impl Runtime {
                         _ => Value::UNDEFINED,
                     };
                 }
-                Op::SetHome(f, h) => {
-                    let home = reg!(h);
-                    if let Some(fo) = reg!(f).as_obj()
-                        && let Some(fd) = self.heap.func(fo)
-                    {
-                        fd.home.set(home);
-                        self.heap.remember(home);
-                    }
-                }
+                Op::SetHome(f, h) => self.heap.set_home(reg!(f), reg!(h)),
                 Op::SuperBase(p) => {
                     let h = reg!(p);
                     reg!(p) = call_rt!(self.super_base(h)).map_or(Value::NULL, Value::obj);
@@ -1446,6 +1464,9 @@ impl Runtime {
             }
         };
         self.frames[fi].pc = pc as u32;
+        // Al salir a media pila (camino general, excepcion), los marcos siguen; sus datos se
+        // vuelven a buscar al entrar de nuevo.
+        self.callers.truncate(callers);
         exit
     }
 

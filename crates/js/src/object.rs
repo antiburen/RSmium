@@ -213,7 +213,7 @@ impl Runtime {
         loop {
             match self.heap.obj(cur).kind {
                 Kind::Proxy(..) => return self.proxy_get(cur, key, receiver),
-                Kind::Host(class, data) => {
+                Kind::Host(class, data, _) => {
                     if let Some(v) = self.host_get(class, data, cur, key)? {
                         return Ok(v);
                     }
@@ -428,7 +428,7 @@ impl Runtime {
             match self.heap.obj(cur).kind {
                 Kind::Proxy(..) => return self.proxy_set(cur, key, v, receiver),
                 Kind::Namespace(_) => return Ok(false),
-                Kind::Host(class, data) => {
+                Kind::Host(class, data, _) => {
                     if self.host_set(class, data, cur, key, v)? {
                         return Ok(true);
                     }
@@ -567,7 +567,7 @@ impl Runtime {
     pub(crate) fn get_own(&mut self, o: ObjId, key: PropKey) -> Res<Option<Desc>> {
         match self.heap.obj(o).kind {
             Kind::Proxy(..) => return self.proxy_get_own(o, key),
-            Kind::Host(class, data) => {
+            Kind::Host(class, data, _) => {
                 if let Own::None = self.own(o, key)
                     && let Some(v) = self.host_get(class, data, o, key)?
                 {
@@ -844,7 +844,7 @@ impl Runtime {
     pub(crate) fn delete(&mut self, o: ObjId, key: PropKey) -> Res<bool> {
         match self.heap.obj(o).kind {
             Kind::Proxy(..) => return self.proxy_delete(o, key),
-            Kind::Host(class, data) => {
+            Kind::Host(class, data, _) => {
                 if matches!(self.own(o, key), Own::None) {
                     return self.host_delete(class, data, key);
                 }
@@ -951,7 +951,7 @@ impl Runtime {
     pub(crate) fn own_keys(&mut self, o: ObjId) -> Res<Vec<PropKey>> {
         match self.heap.obj(o).kind {
             Kind::Proxy(..) => self.proxy_own_keys(o),
-            Kind::Host(class, data) => {
+            Kind::Host(class, data, _) => {
                 let mut keys = self.host_keys(class, data)?;
                 let own = self.ordinary_keys(o, true, true, false);
                 keys.extend(own);

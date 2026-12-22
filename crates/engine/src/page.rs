@@ -931,8 +931,18 @@ impl Page {
     }
 
     /// Ejecuta codigo en la pagina y devuelve su resultado como texto, o el mensaje de la
-    /// excepcion. Para pruebas y diagnostico; `None` si el documento no tiene scripts.
+    /// excepcion. Solo para la orden `js` del modo de prueba (y las pruebas): la pagina no llega
+    /// aqui. `None` si el documento no tiene scripts.
     pub fn eval(&mut self, host: &mut dyn Host, source: &str) -> Option<Result<String, String>> {
+        // `%heap` (no es JS valido; en la pagina es SyntaxError): reparto del heap JS de lo vivo,
+        // tras una recoleccion completa.
+        if source == "%heap" {
+            return self.doc.as_mut()?.js(|w| {
+                let rt = w.runtime();
+                rt.collect_garbage();
+                Ok(rt.heap_stats().to_string())
+            });
+        }
         let src = source.to_string();
         let r = self.doc.as_mut()?.js(move |w| w.eval(&src, "rsm:eval"));
         self.sync(host);

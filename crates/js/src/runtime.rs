@@ -164,6 +164,8 @@ pub(crate) enum P {
     IntlSegments,
     IntlSegmentIter,
     FinRegistry,
+    /// El constructor `Error` (de el se lee `Error.stackTraceLimit`).
+    ErrorCtor,
     Count,
 }
 
@@ -291,6 +293,8 @@ pub struct Runtime {
     pub(crate) heap: Heap,
     pub(crate) stack: Vec<Value>,
     pub(crate) frames: Vec<Frame>,
+    /// Datos de funcion de los marcos llamantes que `run_fast` ha entrado (ver alli).
+    pub(crate) callers: Vec<Rc<FuncData>>,
     /// Raices temporales: valores en uso por codigo nativo.
     pub(crate) tmp: Vec<Value>,
     /// Objetivos de `WeakRef` creados o leidos en el trabajo en curso (KeepDuringJob): raices
@@ -366,6 +370,12 @@ pub struct Runtime {
     pub(crate) typed_ctors: Vec<ObjId>,
     /// Formas iniciales de las funciones sin y con `prototype`.
     pub(crate) fn_shapes: [Option<ShapeId>; 2],
+    /// Datos compartidos de las funciones sin capturas, por codigo (cache directa de
+    /// [`SHARED_FNS`] entradas; se vacia en cada completa para no retener codigo).
+    pub(crate) shared_fns: Option<Box<[Option<Rc<FuncData>>; SHARED_FNS]>>,
+    /// Ultima forma de constructor vista por `new` y la ranura de su `prototype` (de datos):
+    /// evita buscar la clave en cada `new`. Se vacia en cada completa (las formas se reutilizan).
+    pub(crate) ctor_proto: (ShapeId, u32),
     /// Desplazamiento de la hora local respecto a UTC, en minutos.
     pub(crate) tz_offset_min: i32,
     /// Cambios de desplazamiento de la zona local: (instante UTC en ms, minutos al este).
@@ -413,6 +423,7 @@ impl Runtime {
             heap,
             stack: Vec::new(),
             frames: Vec::new(),
+            callers: Vec::new(),
             tmp: Vec::new(),
             kept: Vec::new(),
             prof: None,
@@ -461,6 +472,8 @@ impl Runtime {
             grow_proto: ProtoRef::NONE,
             typed_ctors: Vec::new(),
             fn_shapes: [None; 2],
+            shared_fns: None,
+            ctor_proto: (EXOTIC_SHAPE, 0),
             tz_offset_min: 0,
             tz_table: Vec::new(),
             tz_labels: Vec::new(),
@@ -888,6 +901,10 @@ impl Runtime {
         // se pide y, en estres, una de cada tres.
         let full = self.heap.want_full || self.heap.bytes > self.heap.threshold || self.heap.stress && self.heap.gc_count.is_multiple_of(3);
         self.heap.want_full = false;
+        if full {
+            self.shared_fns = None;
+            self.ctor_proto = (EXOTIC_SHAPE, 0);
+        }
         self.heap.begin_gc(!full);
         self.mark_roots(full);
         if !full {
@@ -923,6 +940,11 @@ impl Runtime {
 
     /// Lo que se hace fuera del barrido: limpiezas pendientes y finalizadores.
     fn after_gc(&mut self, full: bool) {
+        // Una recoleccion completa tarda mas que mirar el reloj: el siguiente paso comprueba el
+        // presupuesto de tiempo (con muchas seguidas, como en estres, se pasaria sin verlo).
+        if full {
+            self.ticks = 1;
+        }
         // Limpieza de los `FinalizationRegistry` con objetivos recogidos: en una tarea aparte.
         for r in std::mem::take(&mut self.heap.fin_ready) {
             crate::builtins::schedule_cleanup(self, r);
@@ -1145,33 +1167,97 @@ impl Runtime {
     }
     /// Anade la propiedad `stack` con la descripcion del error y la traza actual.
     pub(crate) fn capture_stack(&mut self, o: ObjId) {
+        let s = self.stack_text(o, 0);
+        self.heap.add_prop(o, atom::STACK, A_WC, s);
+    }
+    /// Texto de `stack` para `o`: cabecera y las lineas de la pila (sin las `skip` de arriba),
+    /// tantas como diga `Error.stackTraceLimit` del realm, como V8. Si no es un numero, no hay
+    /// traza: `undefined`.
+    pub(crate) fn stack_text(&mut self, o: ObjId, skip: usize) -> Value {
+        let limit = self.stack_trace_limit();
+        let Some(limit) = limit else { return Value::UNDEFINED };
         let mut out = self.stack_header(o);
-        out.push_str(&self.trace());
+        out.push_str(&self.trace_from(skip, limit));
         if out.ends_with('\n') {
             out.pop();
         }
-        let s = self.str(&out);
-        self.heap.add_prop(o, atom::STACK, A_WC, s);
+        self.str(&out)
+    }
+    /// `Error.stackTraceLimit` del realm actual, si es un numero (leido sin ejecutar codigo).
+    fn stack_trace_limit(&mut self) -> Option<usize> {
+        let err = self.proto(P::ErrorCtor);
+        let k = self.key("stackTraceLimit");
+        match self.own(err, k) {
+            // La conversion satura: NaN y negativos dan 0, Infinity el maximo.
+            Own::Data(v, _) => Some(v.as_number()? as usize),
+            _ => None,
+        }
     }
     /// Lineas `    at nombre (fuente:linea:columna)` de la pila actual, cada una con su salto.
-    pub(crate) fn trace(&self) -> String {
+    pub(crate) fn trace(&mut self) -> String {
+        self.trace_from(0, 10)
+    }
+    /// Como [`Self::trace`], sin las `skip` lineas de arriba y con `limit` como mucho. Como V8:
+    /// `new F` para constructores y sin nombre (`at fuente:l:c`) para el codigo de nivel
+    /// superior y las funciones anonimas.
+    pub(crate) fn trace_from(&mut self, skip: usize, limit: usize) -> String {
         let mut out = String::new();
         let n = self.frames.len();
-        for f in self.frames.iter().rev().take(12) {
-            let Some(code) = self.heap.func(f.func).map(|d| &d.code) else { continue };
+        for i in (0..n).rev().skip(skip).take(limit) {
+            let (func, pc, flags, this) = (self.frames[i].func, self.frames[i].pc, self.frames[i].flags, self.frames[i].this);
+            let Some(code) = self.heap.func(func).map(|d| d.code.clone()) else { continue };
             let src = &code.consts.source;
-            let pos = crate::bytecode::find_pos(&code.pos, f.pc.saturating_sub(1));
+            let pos = crate::bytecode::find_pos(&code.pos, pc.saturating_sub(1));
             let (l, c) = src.line_col(pos.max(code.src.0));
-            let name = match self.heap.str_flat(code.name) {
-                Some(s) if s.len() > 0 => s.to_string(),
-                _ => "<anonymous>".into(),
-            };
-            out.push_str(&format!("    at {name} ({}:{l}:{c})\n", src.name));
-        }
-        if n > 12 {
-            out.push_str("    ...\n");
+            let name = self.heap.str_flat(code.name).map(|s| s.to_string()).unwrap_or_default();
+            if name.is_empty() {
+                out.push_str(&format!("    at {}:{l}:{c}\n", src.name));
+            } else if flags & F_CONSTRUCT != 0 {
+                out.push_str(&format!("    at new {name} ({}:{l}:{c})\n", src.name));
+            } else {
+                let ty = self.receiver_type(this).map(|t| t + ".").unwrap_or_default();
+                out.push_str(&format!("    at {ty}{name} ({}:{l}:{c})\n", src.name));
+            }
         }
         out
+    }
+    /// Tipo del receptor de un metodo en una linea de la pila, como V8 (`Object.m`, `P.meth`):
+    /// el nombre de la funcion si lo es, si no el de su `constructor` (`Object` si no tiene),
+    /// sin ejecutar codigo. Nada para llamadas sin receptor (el global de cualquier realm).
+    fn receiver_type(&mut self, this: Value) -> Option<String> {
+        let o = this.as_obj()?;
+        if o == self.global || self.realms.iter().any(|r| matches!(r, RealmSlot::Parked(s) if s.global == o)) {
+            return None;
+        }
+        let ob = self.heap.obj(o);
+        if matches!(ob.kind, Kind::Proxy(..)) {
+            return Some("Proxy".into());
+        }
+        if ob.flags & oflags::CALLABLE != 0 {
+            return self.data_name(o);
+        }
+        let mut cur = ob.proto.as_obj();
+        for _ in 0..32 {
+            let Some(p) = cur else { break };
+            if let Some(c) = self.own_data(p, atom::CONSTRUCTOR) {
+                return c.as_obj().and_then(|c| self.data_name(c)).or_else(|| Some("Object".into()));
+            }
+            cur = self.heap.obj(p).proto.as_obj();
+        }
+        Some("Object".into())
+    }
+    /// Propiedad propia de datos guardada en la forma, sin ejecutar codigo.
+    fn own_data(&mut self, o: ObjId, key: PropKey) -> Option<Value> {
+        let (slot, attrs) = self.heap.lookup(self.heap.obj(o).shape, key)?;
+        if attrs & A_ACC != 0 {
+            return None;
+        }
+        self.heap.obj(o).slots.get(slot as usize).copied()
+    }
+    /// `name` propio de datos, si es una cadena no vacia.
+    fn data_name(&mut self, f: ObjId) -> Option<String> {
+        let s = self.own_data(f, atom::NAME)?.as_str()?;
+        self.heap.str_flat(s).map(|s| s.to_string()).filter(|s| !s.is_empty())
     }
     /// La clave de una propiedad como la nombran los errores de V8 (`(reading 'x')`): su texto como
     /// clave, entre comillas simples (`'0'`, `'Symbol(s)'`, `'[object Object]'`...). No llama a
@@ -1599,7 +1685,19 @@ impl Runtime {
 /// y corchetes o parentesis equilibrados. `None` si no parece una expresion sencilla.
 fn callee_text(text: &crate::heap::SrcText, pos: usize) -> Option<String> {
     const MAX: usize = 120;
-    if pos >= text.len() || text.units(pos, pos + 1) != [u16::from(b'(')] {
+    // La posicion de la llamada es la del nombre llamado (`f` en `f()`, `b` en `a.b()`), como
+    // las columnas de V8; si no, la del parentesis.
+    let at = |i: usize| (i < text.len()).then(|| text.units(i, i + 1)[0]);
+    let is_ident = |c: u16| c == u16::from(b'$') || c == u16::from(b'_') || char::from_u32(c.into()).is_some_and(char::is_alphanumeric);
+    let start = pos;
+    let mut pos = pos;
+    while at(pos).is_some_and(is_ident) && pos - start < MAX {
+        pos += 1;
+    }
+    while at(pos).is_some_and(|c| c == u16::from(b' ') || c == u16::from(b'\t')) {
+        pos += 1;
+    }
+    if at(pos) != Some(u16::from(b'(')) {
         return None;
     }
     let from = pos.saturating_sub(MAX);
@@ -1608,7 +1706,7 @@ fn callee_text(text: &crate::heap::SrcText, pos: usize) -> Option<String> {
     let mut depth: Vec<u16> = Vec::new();
     while i > 0 {
         let c = u[i - 1];
-        let ident = c == u16::from(b'$') || c == u16::from(b'_') || char::from_u32(c.into()).is_some_and(char::is_alphanumeric);
+        let ident = is_ident(c);
         if c == u16::from(b']') || c == u16::from(b')') {
             depth.push(c);
         } else if c == u16::from(b'[') || c == u16::from(b'(') {

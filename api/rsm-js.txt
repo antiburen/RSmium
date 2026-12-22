@@ -27,6 +27,7 @@ Prepared:: fn script(text: Vec<u16>, name: &str, limits: &Limits) -> Prepared
 Rooted:: fn get(&self, rt: &Runtime) -> Value
 Runtime:: fn array(&mut self, items: &[Value]) -> Result<Value, JsError>
 Runtime:: fn array_buffer(&mut self, bytes: &[u8]) -> Result<Value, JsError>
+Runtime:: fn array_buffer_from_vec(&mut self, bytes: Vec<u8>) -> Result<Value, JsError>
 Runtime:: fn budget_clock(&self) -> Option<BudgetClock>
 Runtime:: fn buffer_bytes(&self, v: Value) -> Option<&[u8]>
 Runtime:: fn buffer_bytes_mut(&mut self, v: Value) -> Option<&mut [u8]>
@@ -64,6 +65,7 @@ Runtime:: fn get_property(&mut self, obj: Value, name: &str) -> Result<Value, Js
 Runtime:: fn global_object(&self) -> Value
 Runtime:: fn has_pending_microtasks(&self) -> bool
 Runtime:: fn has_property(&mut self, obj: Value, name: &str) -> Result<bool, JsError>
+Runtime:: fn heap_stats(&self) -> HeapStats
 Runtime:: fn host_class_slots(&self) -> usize
 Runtime:: fn host_data(&self, v: Value) -> Option<(ClassId, u64)>
 Runtime:: fn host_slot(&mut self, o: Value, key: Value) -> Value
@@ -109,6 +111,7 @@ Runtime:: fn set_dynamic_import_hook(&mut self, f: impl Fn(&mut Runtime, Dynamic
 Runtime:: fn set_emulates_undefined(&mut self, v: Value)
 Runtime:: fn set_gc_stress(&mut self, on: bool)
 Runtime:: fn set_host_data(&mut self, v: Value, data: u64) -> bool
+Runtime:: fn set_host_extra_bytes(&mut self, v: Value, bytes: u32) -> bool
 Runtime:: fn set_host_slot(&mut self, o: Value, key: Value, v: Value) -> bool
 Runtime:: fn set_import_meta_hook(&mut self, f: impl Fn(&mut Runtime, ModuleId, Value) + 'static)
 Runtime:: fn set_index(&mut self, obj: Value, index: u32, value: Value) -> Result<(), JsError>
@@ -120,7 +123,7 @@ Runtime:: fn set_timezone(&mut self, changes: &[(i64, i32)])
 Runtime:: fn set_timezone_offset(&mut self, minutes_east: i32)
 Runtime:: fn show_wasm_loan<R>(&mut self, loan: &mut WasmLoan, f: impl FnOnce(&mut Runtime, Option<Value>) -> (R, Value)) -> R
 Runtime:: fn show_wasm_loans<R>(&mut self, loans: &mut [WasmLoan], f: impl FnOnce(&mut Runtime, &[Option<Value>]) -> (R, Vec<Value>)) -> R
-Runtime:: fn stack_trace(&self) -> String
+Runtime:: fn stack_trace(&mut self) -> String
 Runtime:: fn strict_equals(&mut self, a: Value, b: Value) -> bool
 Runtime:: fn string(&mut self, s: &str) -> Result<Value, JsError>
 Runtime:: fn string_utf16(&mut self, s: &[u16]) -> Result<Value, JsError>
@@ -154,6 +157,24 @@ api: ErrorType::RangeError
 api: ErrorType::ReferenceError
 api: ErrorType::SyntaxError
 api: ErrorType::TypeError
+api: HeapStats.arrays: (usize, usize)
+api: HeapStats.bigints: (usize, usize)
+api: HeapStats.buffers: (usize, usize)
+api: HeapStats.cells: (usize, usize)
+api: HeapStats.code: (usize, usize)
+api: HeapStats.functions: (usize, usize)
+api: HeapStats.host: (usize, usize)
+api: HeapStats.other: (usize, usize)
+api: HeapStats.plain: (usize, usize)
+api: HeapStats.pool: usize
+api: HeapStats.shapes: (usize, usize)
+api: HeapStats.slot_counts: [usize; 10]
+api: HeapStats.slot_vectors: (usize, usize)
+api: HeapStats.small_plain: (usize, usize)
+api: HeapStats.small_vectors: usize
+api: HeapStats.strings: (usize, usize)
+api: HeapStats.symbols: (usize, usize)
+api: HeapStats.total: usize
 api: JsError.column: u32
 api: JsError.kind: ErrorKind
 api: JsError.line: u32
@@ -178,6 +199,7 @@ api: enum ValueType
 api: struct CallInfo
 api: struct ClassBuilder
 api: struct ClassId(pub(crate) u32)
+api: struct HeapStats
 api: struct HostArgs
 api: struct InterruptHandle(Arc<AtomicBool>)
 api: struct JsError
@@ -206,6 +228,7 @@ impl Runtime
 impl WasmLoan
 impl WasmLoans
 impl std::error::Error for JsError
+impl std::fmt::Display for HeapStats
 impl std::fmt::Display for JsError
 impl std::ops::Deref for HostArgs
 modules: DynamicImport.module: Option<ModuleId>
@@ -229,7 +252,7 @@ runtime: const MAX_REALMS: usize
 runtime: struct Limits
 runtime: struct Runtime
 runtime: type CodeForEval = Rc<dyn Fn(&mut Runtime, Value) -> Option<Value>>
-use api::{ BudgetClock, CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType, WasmLoan, WasmLoans }
+use api::{ BudgetClock, CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HeapStats, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType, WasmLoan, WasmLoans }
 use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_compile}
 use modules::{DynamicImport, ModuleId, ModuleRequest}
 use runtime::{CodeForEval, Limits, MAX_REALMS, Runtime}

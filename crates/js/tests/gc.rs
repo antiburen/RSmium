@@ -175,6 +175,17 @@ fn limite_de_memoria() {
     watchdog.join().unwrap();
 }
 
+/// El texto de `JSON.stringify` cuenta para el limite mientras se escribe: falla al llenarlo, no
+/// tras escribir cientos de MB hasta el tope de longitud de las cadenas.
+#[test]
+fn json_stringify_cuenta_lo_escrito() {
+    let mut rt = Runtime::new(Limits { heap_bytes: 8 << 20, ..Limits::default() });
+    let e = rt.eval("JSON.stringify(Array(1e8))", "m.js").unwrap_err();
+    assert_eq!((e.name.as_str(), e.message.as_str()), ("RangeError", "Out of memory"));
+    let v = rt.eval("JSON.stringify(Array(1e5)).length", "m.js").unwrap();
+    assert_eq!(rt.value_to_string(v).unwrap(), "500001");
+}
+
 /// Compactar a peticion no mueve nada vivo: ni objetos, ni cadenas, ni formas, ni codigo.
 #[test]
 fn compactar_conserva_lo_vivo() {

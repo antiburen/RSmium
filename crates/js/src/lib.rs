@@ -59,9 +59,9 @@
 //! let visto = rt.get_property(global, "visto").unwrap();
 //! assert_eq!(visto.as_number(), Some(42.0));
 //!
-//! // Los errores llevan mensaje, linea y columna.
+//! // Los errores llevan mensaje, linea y columna (la del nombre leido, como V8).
 //! let e = rt.eval("let x = 1;\nx.y.z", "fallo.js").unwrap_err();
-//! assert_eq!((e.name.as_str(), e.line, e.column), ("TypeError", 2, 4));
+//! assert_eq!((e.name.as_str(), e.line, e.column), ("TypeError", 2, 5));
 //!
 //! // Un bucle infinito se corta por presupuesto de tiempo.
 //! rt.set_time_budget(Some(Duration::from_millis(20)));
@@ -203,8 +203,8 @@ mod perfil;
 mod runtime;
 
 pub use api::{
-    BudgetClock, CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType, WasmLoan,
-    WasmLoans,
+    BudgetClock, CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HeapStats, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType,
+    WasmLoan, WasmLoans,
 };
 pub use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_compile};
 pub use modules::{DynamicImport, ModuleId, ModuleRequest};

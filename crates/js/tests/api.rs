@@ -371,3 +371,139 @@ fn perfil_sin_confundir_funciones_liberadas() {
         assert!(r.lines().any(|l| l.split('\t').nth(3) == Some(format!("f{i}").as_str())), "f{i}: {r}");
     }
 }
+
+/// Lo que un objeto del anfitrion declara fuera del heap cuenta en el heap: llena el limite (con
+/// cifras que sumadas pasarian de u32) y se descuenta al recogerlo o al rebajarla.
+#[test]
+fn bytes_de_fuera_de_objetos_del_anfitrion() {
+    let mut rt = Runtime::new(Limits { heap_bytes: 64 << 20, ..Limits::default() });
+    let class = rt.register_class(ClassBuilder::new("Lienzo"));
+    rt.register_function("lienzo", 1, move |rt, call| {
+        let o = rt.new_host_object(class, 0);
+        let n = call.arg(0).as_number().unwrap_or(0.0);
+        rt.set_host_extra_bytes(o, n as u32);
+        Ok(o)
+    });
+    let global = rt.global_object();
+    rt.collect_garbage();
+    let base = rt.memory_usage();
+
+    // De 1 MiB en 1 MiB, el script se queda sin memoria hacia los 64 MiB del limite.
+    assert_eq!(ev_in(&mut rt, "var ls; try { ls = []; for (let i = 0; i < 1000; i++) ls.push(lienzo(1 << 20)) } catch (e) { e.message }"), "Out of memory");
+    let n: usize = ev_in(&mut rt, "ls.length").parse().unwrap();
+    assert!((40..64).contains(&n), "{n} lienzos de 1 MiB");
+    assert!(rt.memory_usage() >= base + (n << 20));
+    // Soltados, la recoleccion los descuenta y el script vuelve a tener sitio.
+    ev_in(&mut rt, "ls = undefined");
+    rt.collect_garbage();
+    assert!(rt.memory_usage() < base + (1 << 20), "{} sobre {base}", rt.memory_usage());
+    assert_eq!(ev_in(&mut rt, "var ls2 = []; for (let i = 0; i < 20; i++) ls2.push(lienzo(1 << 20)); ls2.length"), "20");
+    ev_in(&mut rt, "ls2 = undefined");
+    rt.collect_garbage();
+
+    // Cifras de 4 GiB - 1: varias ya no caben en un u32 y la cuenta no se desborda.
+    let a = rt.new_host_object(class, 0);
+    let b = rt.new_host_object(class, 0);
+    rt.set_property(global, "a", a).unwrap();
+    rt.set_property(global, "b", b).unwrap();
+    rt.collect_garbage();
+    let before = rt.memory_usage();
+    assert!(!rt.set_host_extra_bytes(a, u32::MAX));
+    assert!(!rt.set_host_extra_bytes(b, u32::MAX));
+    assert_eq!(rt.memory_usage(), before + 2 * u32::MAX as usize);
+    rt.collect_garbage();
+    assert_eq!(rt.memory_usage(), before + 2 * u32::MAX as usize);
+    // Rebajar la cifra la descuenta; un valor que no es del anfitrion no cambia nada.
+    assert!(!rt.set_host_extra_bytes(a, 1 << 10));
+    assert!(rt.set_host_extra_bytes(b, 1 << 20));
+    assert_eq!(rt.memory_usage(), before + (1 << 10) + (1 << 20));
+    let plain = rt.eval("({})", "t.js").unwrap();
+    assert!(!rt.set_host_extra_bytes(plain, 1 << 20));
+    assert!(!rt.set_host_extra_bytes(Value::from(1), 1 << 20));
+    // La recoleccion completa cuenta lo mismo que se cargo; al soltarlos, se van.
+    rt.collect_garbage();
+    let after = rt.memory_usage();
+    ev_in(&mut rt, "a = b = undefined");
+    rt.collect_garbage();
+    assert!(after - rt.memory_usage() >= (1 << 10) + (1 << 20));
+    assert!(rt.memory_usage() < before);
+}
+
+#[test]
+fn array_buffer_sin_copia() {
+    let mut rt = Runtime::new(Limits { heap_bytes: 8 << 20, ..Limits::default() });
+    let mut data = Vec::with_capacity(1 << 20);
+    data.extend((0..1000u32).map(|i| i as u8));
+    let ptr = data.as_ptr();
+    let before = rt.memory_usage();
+    let b = rt.array_buffer_from_vec(data).unwrap();
+    // Se queda con el vector (sin copia) y cuenta su capacidad, como al recolectarlo.
+    assert_eq!(rt.buffer_bytes(b).map(|s| s.as_ptr()), Some(ptr));
+    assert!(rt.memory_usage() - before >= 1 << 20);
+    let g = rt.global_object();
+    rt.set_property(g, "buf", b).unwrap();
+    assert_eq!(ev_in(&mut rt, "[buf.byteLength, new Uint8Array(buf)[999], buf instanceof ArrayBuffer]"), "1000,231,true");
+    // Al transferirlo (separarlo) devuelve el mismo vector, y en JS queda vacio.
+    let back = rt.detach_array_buffer(b).unwrap();
+    assert_eq!((back.as_ptr(), back.len(), back[999]), (ptr, 1000, 231));
+    assert_eq!(ev_in(&mut rt, "buf.byteLength"), "0");
+    // Lo que no cabe en el heap da el mismo error que `array_buffer`.
+    let e = rt.array_buffer_from_vec(vec![0; 16 << 20]).unwrap_err();
+    let e2 = rt.array_buffer(&vec![0; 16 << 20]).unwrap_err();
+    assert_eq!((e.name.as_str(), e.message.as_str()), ("RangeError", "Array buffer allocation failed"));
+    assert_eq!((e.name, e.message), (e2.name, e2.message));
+    // Tambien cuando la capacidad, no la longitud, es lo que no cabe.
+    assert!(rt.array_buffer_from_vec(Vec::with_capacity(16 << 20)).is_err());
+}
+
+#[test]
+fn reparto_del_heap() {
+    let mut rt = Runtime::new(Limits { heap_bytes: 64 << 20, ..Limits::default() });
+    let parts = |s: &rsm_js::HeapStats| {
+        [s.small_plain, s.plain, s.arrays, s.functions, s.buffers, s.host, s.other, s.strings, s.shapes, s.code, s.cells, s.symbols, s.bigints]
+            .iter()
+            .map(|p| p.1)
+            .sum::<usize>()
+            + s.slot_vectors.1
+            + s.pool
+    };
+    rt.collect_garbage();
+    let a = rt.heap_stats();
+    // Tras una completa, las partes suman lo que el heap cuenta.
+    assert_eq!(parts(&a), a.total, "{a}");
+    ev_in(
+        &mut rt,
+        "globalThis.keep = { small: [], big: [], arr: [], fns: [], bufs: [], s: [] };
+         for (let i = 0; i < 1000; i++) {
+           keep.small.push({ a: i, b: i });
+           keep.big.push({ a: i, b: i, c: i, d: i, e: i });
+           keep.arr.push([i, i, i]);
+           keep.fns.push(() => i);
+           keep.s.push('cadena-' + i);
+         }
+         for (let i = 0; i < 10; i++) keep.bufs.push(new ArrayBuffer(10000));
+         keep.big.push(10n ** 50n, Symbol('x'));",
+    );
+    rt.collect_garbage();
+    let b = rt.heap_stats();
+    assert_eq!(parts(&b), b.total, "{b}");
+    assert_eq!(b.total, rt.memory_usage());
+    let d = |x: (usize, usize), y: (usize, usize)| x.0 - y.0;
+    assert!((1000..1010).contains(&d(b.small_plain, a.small_plain)), "{b}");
+    assert!((1000..1010).contains(&d(b.plain, a.plain)), "{b}");
+    assert!((1006..1020).contains(&d(b.arrays, a.arrays)), "{b}");
+    assert!((1000..1010).contains(&d(b.functions, a.functions)), "{b}");
+    assert!((10..12).contains(&d(b.buffers, a.buffers)) && b.buffers.1 - a.buffers.1 >= 100_000, "{b}");
+    assert!(d(b.strings, a.strings) >= 1000 && d(b.bigints, a.bigints) >= 1 && d(b.symbols, a.symbols) >= 1, "{b}");
+    // Las ranuras: 5 en cada grande y un vector por objeto con alguna.
+    assert!(b.slot_counts[5] - a.slot_counts[5] >= 1000 && b.slot_counts[2] - a.slot_counts[2] >= 1000, "{b}");
+    assert!(b.small_vectors - a.small_vectors >= 1000 * 32, "{b}");
+    assert!(b.slot_vectors.1 - a.slot_vectors.1 >= 1000 * (32 + 40), "{b}");
+    // Lo que se suelta deja de contar.
+    ev_in(&mut rt, "keep = null");
+    rt.collect_garbage();
+    let c = rt.heap_stats();
+    assert_eq!(parts(&c), c.total, "{c}");
+    assert!(c.small_plain.0 < a.small_plain.0 + 10 && c.arrays.0 < a.arrays.0 + 10 && c.buffers.1 < a.buffers.1 + 1000, "{c}");
+    assert!(c.to_string().starts_with("heap JS: "));
+}
