@@ -156,6 +156,10 @@ fn imagenes_y_contaminacion() {
     assert!(near(px(&mut t, "x", 5, 5), [255, 0, 0, 255], 1));
     assert!(near(px(&mut t, "x", 15, 15), [255, 0, 0, 255], 1));
     assert!(t.js("x.canvas.toDataURL()").starts_with("data:image/png;base64,iVBOR"));
+    // JPEG de verdad (FFD8 en base64 es `/9j/`), con la calidad del script; WebP cae en PNG.
+    assert!(t.js("x.canvas.toDataURL('image/jpeg')").starts_with("data:image/jpeg;base64,/9j/"));
+    assert_eq!(t.js("x.canvas.toDataURL('image/jpeg', 0.1).length < x.canvas.toDataURL('image/jpeg', 1).length"), "true");
+    assert!(t.js("x.canvas.toDataURL('image/webp')").starts_with("data:image/png;base64,iVBOR"));
     t.js("window.y = d.getContext('2d'); y.drawImage(b, 0, 0);");
     assert_eq!(t.js("try { y.getImageData(0, 0, 1, 1); 'leido' } catch (e) { e.name }"), "SecurityError");
     assert_eq!(t.js("try { d.toDataURL(); 'leido' } catch (e) { e.name }"), "SecurityError");

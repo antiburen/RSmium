@@ -1,0 +1,7 @@
+# Interfaz publica de rsm-webapi-canvas (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+canvas2d: const MAX_STATE_DEPTH: usize
+canvas2d: fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
+canvas2d: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
+canvas2d: struct Ctx2D
+canvas2d: struct PatternData
+mod canvas2d

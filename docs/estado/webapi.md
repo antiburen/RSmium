@@ -33,6 +33,25 @@ que guarda el navegador cuando alguna API pida estos permisos (hoy solo se pide 
 `allow` y si son del mismo origen que la ventana superior (hoy se contesta como en uno de otro origen sin `allow`); y los
 workers.
 
+Lo que Chrome expone y una página puede leer, con sus valores y lo que revela de quien navega (el modo antihuella
+opcional, que vendrá más adelante, podrá recortarlo; por defecto se comporta como Chrome):
+
+- `performance.memory` (`MemoryInfo`, sin global, como Chrome): el heap de JS de la página redondeado a los 100 cubos
+  de Blink (de 10 MB a 4 GB), con el límite fijo de V8 en 64 bits (3 760 000 000 tras redondear) y la lectura guardada
+  20 minutos por hilo. Revela poco: un tamaño grueso del heap de la propia página, nada del equipo ni de otras pestañas.
+- `Notification`: `permission` es `"default"` (`"denied"` sin contexto seguro o en un marco, sin preguntar);
+  `requestPermission()` pregunta en la propia pestaña, con la interfaz del navegador y nunca con un diálogo del
+  sistema, una sola vez aunque se llame muchas, y la respuesta se recuerda para el origen (no en incógnito). Revela la
+  decisión del usuario para ese origen, como en Chrome. `new Notification()` valida como Chrome y lanza `error`: aún no
+  se muestran notificaciones. Pendiente: que `permission` refleje al cargar la decisión ya guardada (hoy da
+  `"default"` y `requestPermission()` la devuelve sin preguntar).
+- `chrome.loadTimes()`, `chrome.csi()` y `chrome.app` (solo con `window.chrome`): formas y valores fijos de Chrome
+  (`navigationType` `"Other"`, `tran` 15, `connectionInfo` `"http/1.1"`, `app` no instalada); los instantes salen
+  de la misma línea de tiempo que `performance.timing`, así que no revelan nada nuevo.
+- `screenX`/`screenY`, `outerWidth`/`outerHeight`: la posición y el tamaño reales de la ventana del navegador en px
+  CSS, ya en el primer script de una pestaña nueva (antes valían los del viewport hasta el primer pintado). Revelan
+  dónde está la ventana y, con `screen`, algo de la disposición de los monitores, igual que en Chrome.
+
 Custom elements: definición, mejora (también de los elementos del parser), reacciones con su pila de colas y la cola de
 respaldo, elementos personalizados integrados (`is`), `:defined`, `disabledFeatures` y `ElementInternals` con
 `shadowRoot` y `states`. Shadow DOM: `attachShadow`, slots con asignación por nombre y manual, `slotchange`,
@@ -50,7 +69,7 @@ los que fallan por la red se pueden reintentar. Límites por página: 10 000 mó
 Workers dedicados (`new Worker(url, {type, name, credentials})`, clásicos y de módulo, desde URL del mismo origen,
 `blob:` y `data:`): cada uno con su `Runtime`, su hilo (4 MiB de pila, comprobado en el sandbox real), su bucle de eventos,
 64 MiB de heap y 60 s por tarea. Dentro hay `self`, `WorkerGlobalScope`, `WorkerNavigator` (los mismos valores genéricos
-que la ventana), `WorkerLocation`, `importScripts`, `fetch`, XHR, temporizadores, `crypto`, `performance`, `Blob`, `URL`,
+que la ventana, con `mediaCapabilities`), `WorkerLocation`, `importScripts`, `fetch`, XHR, temporizadores, `crypto`, `performance`, `Blob`, `URL`,
 `TextEncoder`... (las mismas clases de la ventana, sin las del documento). Toda su red pasa por el `Host` de la página.
 Mensajes con clonado estructurado entre hilos y transferencia de `ArrayBuffer` (sin copia) y `MessagePort` (también entre
 dos workers); errores sin capturar llegan al `Worker` como `ErrorEvent`; `terminate()` corta también un bucle infinito o
@@ -67,7 +86,7 @@ WebSocket (`WebSocket`, `CloseEvent`; ventana y workers): estados, `open`/`messa
 `extensions`, `close(code, reason)` con sus excepciones y CSP `connect-src` (con `default-src`; `ws:` se compara como `http:`
 y `wss:` como `https:`). La conexión la abre solo el navegador (`rsm-host`, `network/sockets.rs`): el renderer pide abrir, enviar, cerrar
 y cortar por IPC, y el navegador valida origen, sitio de nivel superior, contenido mixto (`ws:` desde `https:` lanza
-`SecurityError`), red local, cookies y límites: 128 conexiones por página, 64 por origen, ritmo de envío, colas acotadas en
+`SecurityError`), red local, cookies y límites: 128 conexiones por página, 128 por sitio de nivel superior, 64 por origen y 255 por perfil (como Chrome, que las cuenta por contexto de red; incógnito aparte), ritmo de envío, colas acotadas en
 bytes y mensajes de hasta 4 MiB por la IPC (uno mayor hace fallar la conexión); al navegar o cerrar una pestaña se cortan
 sus conexiones. Desde un worker, todo pasa por la página. `EventSource` (ventana y workers, en `eventsource.js` sobre el
 `fetch` con cuerpo en streaming): análisis del flujo (BOM, CR/LF/CRLF partidos entre trozos, comentarios, `event`, `data`,
@@ -128,8 +147,9 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Canvas: WebGL, `bitmaprenderer` y WebGPU (`getContext` devuelve null), `captureStream`, regiones de pulsación,
   `drawFocusIfNeeded` y `scrollPathIntoView` (no hacen nada), fuentes web en el texto del lienzo (solo las del sistema),
   `getTransform` devuelve un objeto con `a`..`f` (no hay `DOMMatrix`), `currentcolor` es negro, `alpha: false` solo
-  pinta el fondo negro inicial, gama amplia y HDR, y no hay codificador JPEG ni WebP (se entrega PNG, como permite el
-  estándar). Con `crossorigin` se da la imagen por limpia si cargó (el motor la pide con CORS).
+  pinta el fondo negro inicial, gama amplia y HDR, y no hay codificador WebP (se entrega PNG, como permite el estándar).
+  `toDataURL`/`toBlob` con `image/jpeg` dan JPEG baseline 4:2:0 (calidad de 0 a 1, 0,92 por defecto, la
+  transparencia sobre negro, como Chrome). Con `crossorigin` se da la imagen por limpia si cargó (el motor la pide con CORS).
 - Custom elements: el parser no construye los elementos al crearlos, sino al empezar la siguiente tarea (sus hijos ya
   están analizados cuando corre el constructor); sin registros con ámbito, elementos asociados a formularios
   (`setFormValue`, validación), reflejo ARIA de `ElementInternals` ni `:state()`.

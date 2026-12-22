@@ -49,10 +49,12 @@ GpuHost:: fn open_video(&self, stream: u32, owner: u32, codec: u8, width: u32, h
 GpuHost:: fn pid(&self) -> Option<u32>
 GpuHost:: fn running(&self) -> bool
 GpuHost:: fn set_enabled(&self, on: bool)
+GpuHost:: fn shutdown(&self)
 GpuHost:: fn status(&self) -> GpuStatus
 GpuHost:: fn surfaces_in_flight(&self) -> usize
 GpuHost:: fn take_max_wait(&self) -> Duration
 GpuHost:: fn video(&self, m: ToGpu) -> bool
+GpuHost:: fn video_streams(&self) -> usize
 GpuHost:: fn webgl_available(&self) -> bool
 GpuPending:: fn answered(&self) -> Option<bool>
 GpuPending:: fn poll(self, win: &Window) -> PendingState
@@ -105,6 +107,7 @@ MediaHub:: fn kill_processes(&self)
 MediaHub:: fn launches(&self) -> usize
 MediaHub:: fn meters(&self, page: PageId) -> Vec<Meter>
 MediaHub:: fn mse(&self, page: PageId, id: PlayerId, op: rsm_protocol::MseOp)
+MediaHub:: fn mse_threads(&self) -> usize
 MediaHub:: fn new(cfg: MediaConfig, listener: HubListener) -> MediaHub
 MediaHub:: fn open(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, client: Client, request: Request, mime: String, incognito: bool)
 MediaHub:: fn open_audio(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: &SandboxedProcess, chan: &AsyncChannel, sample_rate: u32)
@@ -257,7 +260,7 @@ graphics::gpu: AdapterInfo.dxva_vp9: (u32, u32)
 graphics::gpu: AdapterInfo.dxva_vp9_10: (u32, u32)
 graphics::gpu: AdapterInfo.vendor: u32
 graphics::gpu: GpuConfig.enabled: bool
-graphics::gpu: GpuConfig.launch_args: Option<Vec<OsString>>, pub launch_env: Vec<(OsString, OsString)>, pub start_stall: Option<Duration>, pub start_cpu_limit: Option<Duration>, pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>,
+graphics::gpu: GpuConfig.launch_args: Option<Vec<OsString>>, pub launch_env: Vec<(OsString, OsString)>, pub start_stall: Option<Duration>, pub start_cpu_limit: Option<Duration>, pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>, pub incognito: bool,
 graphics::gpu: GpuStatus::Idle
 graphics::gpu: GpuStatus::Off
 graphics::gpu: GpuStatus::Running(AdapterInfo)

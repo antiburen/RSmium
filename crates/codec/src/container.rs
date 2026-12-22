@@ -156,6 +156,12 @@ impl Decoder {
         crate::huff::table_work().wrapping_sub(self.work0)
     }
 
+    /// Permite `n` bytes mas de salida a partir de lo ya producido (un flujo largo que se
+    /// acota por partes, como los mensajes de WebSocket con contexto compartido).
+    pub fn allow_more(&mut self, n: usize) {
+        self.max = self.win.total().saturating_add(n as u64);
+    }
+
     /// `true` si el flujo ya termino.
     pub fn is_done(&self) -> bool {
         self.phase == Phase::Done

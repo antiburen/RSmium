@@ -1,7 +1,7 @@
 # rsm-webapi-core
 
 Core of the web API for scripts: DOM and Shadow DOM, custom elements, events and event loop,
-CSSOM, forms, fetch, XHR, streams, WebSocket, EventSource, storage, 2D canvas, workers,
+CSSOM, forms, fetch, XHR, streams, WebSocket, EventSource, storage, canvas surfaces, workers,
 messaging and the installation of a window's global object (`global.rs`). Split out of `rsm-webapi`
 (docs/CRATE-SPLIT.md); embedders keep using the `rsm-webapi` facade.
 
@@ -16,7 +16,7 @@ facade).
 ## Security invariants
 - Scripts are hostile: limits in `src/limits.rs`; CSP in `src/csp.rs`; structured cloning that
   validates what it receives in `src/message.rs`.
-- The areas (WebGL, IndexedDB, media, WebCrypto) keep their state in `ObjData::Area`, which can only be read with its
+- The areas (WebGL, 2D canvas, IndexedDB, media, WebCrypto) keep their state in `ObjData::Area`, which can only be read with its
   exact type (`ObjData::area::<T>`), giving the same error as before if it is not. The core calls them through the
   table in `src/areas.rs`, which is set only once when the first window is created and is not reachable from
   JavaScript; hooks that receive `&ObjData` do not touch `cx.s` or call back into JavaScript.

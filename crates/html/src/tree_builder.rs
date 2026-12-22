@@ -58,6 +58,24 @@ pub enum Notification {
     ElementClosed(NodeId),
 }
 
+/// Cambio que el parser hizo en los hijos de `parent`, con los hermanos de ese momento (para
+/// los registros `childList` de `MutationObserver`). Solo se anotan con
+/// [`crate::Parser::set_record_insertions`]; el texto que se anade a un nodo de texto ya
+/// insertado no cuenta (como en Chrome, no genera registros).
+///
+/// Casi siempre es un nodo nuevo (`node`). Al rehacer un `<selectedcontent>` es un cambio de
+/// todos sus hijos (`node` vacio): los quitados (`removed`) quedan separados, sin liberar, y los
+/// libera quien recoge la lista.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Insertion {
+    pub parent: NodeId,
+    pub node: Option<NodeId>,
+    pub added: Vec<NodeId>,
+    pub removed: Vec<NodeId>,
+    pub prev: Option<NodeId>,
+    pub next: Option<NodeId>,
+}
+
 #[derive(Clone, Debug)]
 struct Entry {
     id: NodeId,
@@ -178,6 +196,9 @@ pub(crate) struct TreeBuilder {
     pub(crate) charset_request: Option<String>,
     pub(crate) notify: bool,
     pub(crate) notes: Vec<Notification>,
+    /// Anotar las inserciones en `inserted`.
+    pub(crate) record: bool,
+    pub(crate) inserted: Vec<Insertion>,
     /// `select` con `selectedcontent`: (selectedcontent, opcion seleccionada).
     selects: HashMap<NodeId, (NodeId, Option<NodeId>)>,
     /// Opciones cerradas pendientes de reflejar en `selectedcontent`: (option, select).
@@ -215,6 +236,8 @@ impl TreeBuilder {
             charset_request: None,
             notify: false,
             notes: Vec::new(),
+            record: false,
+            inserted: Vec::new(),
             selects: HashMap::new(),
             closed_options: Vec::new(),
             shadow_templates: Vec::new(),
@@ -307,25 +330,58 @@ impl TreeBuilder {
     fn update_selected_content(&mut self, doc: &mut Document) {
         for (option, select) in std::mem::take(&mut self.closed_options) {
             crate::work::add(1);
-            let Some((content, selected)) = self.selects.get_mut(&select) else { continue };
-            let explicit = doc.attr(option, "selected").is_some();
-            if !explicit && selected.is_some() {
+            let Some(&(content, selected)) = self.selects.get(&select) else { continue };
+            if selected != Some(option) {
                 continue;
             }
-            *selected = Some(option);
-            let content = *content;
-            while let Some(c) = doc.get(content).and_then(|n| n.first_child()) {
-                crate::work::add(1);
+            let kids: Vec<NodeId> = doc.children(option).collect();
+            let copies = kids
+                .into_iter()
+                .map(|k| {
+                    crate::work::add(1);
+                    clone_subtree(doc, k)
+                })
+                .collect();
+            self.replace_selected_content(doc, content, copies);
+        }
+    }
+
+    /// Una `option` entra en un `select` con `selectedcontent`: si pasa a ser la seleccionada,
+    /// el contenido se vacia ya (como Chrome) y se rellena al cerrarse la opcion.
+    fn option_inserted(&mut self, doc: &mut Document, option: NodeId, explicit: bool) {
+        let Some(sel) = crate::work::counted(&self.stack).rev().find(|x| x.is(N::Select)).map(|x| x.id) else { return };
+        let Some((content, selected)) = self.selects.get_mut(&sel) else { return };
+        if !explicit && selected.is_some() {
+            return;
+        }
+        *selected = Some(option);
+        let content = *content;
+        self.replace_selected_content(doc, content, Vec::new());
+    }
+
+    /// "Reemplazar todo" en `content`: un unico cambio con lo quitado y lo anadido.
+    fn replace_selected_content(&mut self, doc: &mut Document, content: NodeId, copies: Vec<NodeId>) {
+        let record = self.record && self.fragment_root.is_none() && !self.inside_template() && doc.is_connected(content);
+        let mut removed = Vec::new();
+        while let Some(c) = doc.get(content).and_then(|n| n.first_child()) {
+            crate::work::add(1);
+            if record {
+                doc.detach(c);
+                removed.push(c);
+            } else {
                 doc.free_subtree(c);
             }
-            let kids: Vec<NodeId> = doc.children(option).collect();
-            for k in kids {
-                crate::work::add(1);
-                let copy = clone_subtree(doc, k);
-                if doc.append(content, copy).is_err() {
-                    doc.free_subtree(copy);
-                }
+        }
+        let mut added = Vec::new();
+        for copy in copies {
+            if doc.append(content, copy).is_err() {
+                doc.free_subtree(copy);
+            } else if record {
+                added.push(copy);
             }
+        }
+        if !removed.is_empty() || !added.is_empty() {
+            self.inserted.push(Insertion { parent: content, node: None, added, removed, prev: None, next: None });
         }
     }
 
@@ -564,6 +620,17 @@ impl TreeBuilder {
         templates > self.shadow_templates.len() || self.context.as_ref().is_some_and(|c| c.is(N::Template))
     }
 
+    /// Anota la insercion de `node`, recien hecha, si se piden (nunca en fragmentos ni dentro
+    /// de `<template>`).
+    fn note_insert(&mut self, doc: &Document, node: NodeId) {
+        if !self.record || self.fragment_root.is_some() || self.inside_template() {
+            return;
+        }
+        let Some(n) = doc.get(node) else { return };
+        let Some(parent) = n.parent() else { return };
+        self.inserted.push(Insertion { parent, node: Some(node), added: Vec::new(), removed: Vec::new(), prev: n.prev_sibling(), next: n.next_sibling() });
+    }
+
     fn create_element(&mut self, doc: &mut Document, tag: &Tag, ns: Namespace) -> (NodeId, Entry) {
         let mut el = Element::new(ns, tag.name.as_str());
         el.attributes.reserve(tag.attrs.len());
@@ -648,8 +715,14 @@ impl TreeBuilder {
             doc.set_parser_form_owner(id, Some(form));
         }
         let inserted = self.insert_node_at(doc, id, loc);
+        if inserted {
+            self.note_insert(doc, id);
+        }
         if inserted && self.notify && !self.inside_template() && self.fragment_root.is_none() {
             self.notes.push(Notification::ElementInserted(id));
+        }
+        if inserted && ns == Namespace::Html && tag.name == "option" && !self.selects.is_empty() {
+            self.option_inserted(doc, id, tag.attr("selected").is_some());
         }
         if ns == Namespace::Html
             && tag.name == "selectedcontent"
@@ -711,13 +784,17 @@ impl TreeBuilder {
         let t = doc.create_text(p.text);
         if doc.insert_before(p.parent, t, p.reference).is_err() {
             doc.free_subtree(t);
+        } else {
+            self.note_insert(doc, t);
         }
     }
 
     fn insert_data_node(&mut self, doc: &mut Document, data: NodeData, at: Option<(NodeId, Option<NodeId>)>) {
         let loc = at.unwrap_or_else(|| self.place(doc, None));
         let n = doc.create(data);
-        if !self.insert_node_at(doc, n, loc) {
+        if self.insert_node_at(doc, n, loc) {
+            self.note_insert(doc, n);
+        } else {
             doc.free_subtree(n);
         }
     }
@@ -925,7 +1002,9 @@ impl TreeBuilder {
                     doc.detach(c);
                 }
             }
-            let _ = doc.append(fb, new_id);
+            if doc.append(fb, new_id).is_ok() {
+                self.note_insert(doc, new_id);
+            }
             if self.notify && !self.inside_template() && self.fragment_root.is_none() {
                 self.notes.push(Notification::ElementInserted(new_id));
             }
@@ -1125,8 +1204,11 @@ impl TreeBuilder {
     fn create_root(&mut self, doc: &mut Document, tag: &Tag) {
         let (id, entry) = self.create_element(doc, tag, Namespace::Html);
         let loc = (self.document_target(doc), None);
-        if self.insert_node_at(doc, id, loc) && self.notify {
-            self.notes.push(Notification::ElementInserted(id));
+        if self.insert_node_at(doc, id, loc) {
+            self.note_insert(doc, id);
+            if self.notify {
+                self.notes.push(Notification::ElementInserted(id));
+            }
         }
         self.push(entry);
         self.mode = Mode::BeforeHead;

@@ -366,6 +366,7 @@ host: Host: fn random_bytes(&mut self, out: &mut [u8])
 host: Host: fn range_rects(&mut self, doc: &Document, start: (NodeId, u32), end: (NodeId, u32)) -> Vec<Rect>
 host: Host: fn reload(&mut self)
 host: Host: fn request_animation_frame(&mut self)
+host: Host: fn request_permission(&mut self, what: Permission, id: u32) -> Option<bool>
 host: Host: fn request_storage_access(&mut self, id: u32) -> Option<bool>
 host: Host: fn resource_element_changed(&mut self, doc: &Document, node: NodeId)
 host: Host: fn screen_info(&mut self) -> Option<ScreenInfo>
@@ -441,6 +442,7 @@ host: MediaState.volume: f64
 host: MediaState.width: u32
 host: MseCodec::Aac
 host: MseCodec::H264
+host: MseCodec::Hevc
 host: MseCodec::Opus
 host: MseCodec::Vp9
 host: MseRequest::Buffered(Vec<(f64, f64)>)
@@ -474,6 +476,7 @@ host: OffsetBox.left: f64
 host: OffsetBox.parent: Option<NodeId>
 host: OffsetBox.top: f64
 host: OffsetBox.width: f64
+host: Permission::Notifications
 host: Rect.height: f64
 host: Rect.width: f64
 host: Rect.x: f64
@@ -525,6 +528,7 @@ host: StorageKind::Session
 host: SvgGeometry.bbox: Option<Rect>
 host: SvgGeometry.length: f64
 host: SvgGeometry.point: Option<(f64, f64)>
+host: ThreadServices: fn can_play_type(&self, mime: &str) -> &'static str
 host: ThreadServices: fn canvas_backend(&self) -> Option<Box<dyn crate::CanvasBackend>>
 host: ThreadServices: fn decode_image(&self, bytes: &[u8]) -> Option<crate::Bitmap>
 host: ThreadServices: fn digest(&self, algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>>
@@ -565,6 +569,7 @@ host: enum MediaRanges
 host: enum MseCodec
 host: enum MseRequest
 host: enum NamedBase
+host: enum Permission
 host: enum ScrollBehavior
 host: enum StorageError
 host: enum StorageKind

@@ -57,6 +57,8 @@ impl Limits
 impl std::error::Error for Error
 impl std::fmt::Display for Error
 impl<'a> Animation<'a>
+jpeg_enc: const DEFAULT_JPEG_QUALITY: f64
+jpeg_enc: fn encode_jpeg(width: u32, height: u32, rgba: &[u8], format: PixelFormat, quality: f64) -> Result<Vec<u8>, Error>
 png_enc: PixelFormat::Premultiplied
 png_enc: PixelFormat::Straight
 png_enc: enum PixelFormat
@@ -64,4 +66,5 @@ png_enc: fn encode_png(width: u32, height: u32, rgba: &[u8], format: PixelFormat
 struct Info
 use anim::{Animation, Frame}
 use common::{Image, Limits}
+use jpeg_enc::{DEFAULT_JPEG_QUALITY, encode_jpeg}
 use png_enc::{PixelFormat, encode_png}

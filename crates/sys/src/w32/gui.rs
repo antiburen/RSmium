@@ -329,4 +329,5 @@ dll_api! { pub struct Userenv from "userenv.dll" {
     fn DeriveAppContainerSidFromAppContainerName(name: *const u16, sid: *mut PSID) -> HRESULT;
     fn CreateAppContainerProfile(name: *const u16, display: *const u16, desc: *const u16,
         caps: *const c_void, count: u32, sid: *mut PSID) -> HRESULT;
+    fn DeleteAppContainerProfile(name: *const u16) -> HRESULT;
 }}

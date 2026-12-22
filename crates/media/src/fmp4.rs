@@ -1,7 +1,8 @@
 //! MP4 fragmentado (ISO BMFF) para Media Source Extensions: segmentos de inicializacion
 //! (`ftyp` + `moov`) y de medios (`moof` + `mdat`), en trozos de cualquier tamano.
 //!
-//! Solo lo que hace falta para reproducir: pistas H.264 (`avc1`/`avc3`) y AAC (`mp4a`), sus
+//! Solo lo que hace falta para reproducir: pistas H.264 (`avc1`/`avc3`), HEVC (`hvc1`/`hev1`,
+//! que solo decodifica el proceso de GPU) y AAC (`mp4a`), sus
 //! escalas de tiempo y los valores por defecto de `trex`/`tfhd`. Lo cifrado (`encv`, `enca`) y
 //! cualquier otro codec es un error: MSE no se finge. Toda entrada es hostil: tamanos y
 //! cuentas se acotan antes de reservar nada, y las cajas se recorren sin recursion.
@@ -12,20 +13,22 @@ pub const MAX_TRACKS: usize = 8;
 pub const MAX_SAMPLES: usize = 1 << 17;
 /// Caja mas grande que se acepta (un `mdat` de un segmento).
 pub const MAX_BOX: u64 = 64 << 20;
-/// Configuracion de codec (`avcC`, AudioSpecificConfig).
+/// Configuracion de codec (`avcC`, `hvcC`, AudioSpecificConfig).
 pub const MAX_CONFIG: usize = 64 << 10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Codec {
     /// H.264 con su `AVCDecoderConfigurationRecord`.
     Avc { config: Vec<u8>, width: u32, height: u32 },
+    /// HEVC con su `HEVCDecoderConfigurationRecord` (ya comprobado con [`hevc_parameter_sets`]).
+    Hevc { config: Vec<u8>, width: u32, height: u32 },
     /// AAC con su AudioSpecificConfig.
     Aac { config: Vec<u8>, channels: u32, rate: u32 },
 }
 
 impl Codec {
     pub fn is_video(&self) -> bool {
-        matches!(self, Codec::Avc { .. })
+        matches!(self, Codec::Avc { .. } | Codec::Hevc { .. })
     }
 }
 
@@ -350,6 +353,17 @@ fn parse_trak(trak: &[u8]) -> Res<Option<Track>> {
             }
             Codec::Avc { config: avcc.to_vec(), width, height }
         }
+        b"hvc1" | b"hev1" if &handler == b"vide" => {
+            let mut r = Rd::new(entry);
+            r.skip(24)?;
+            let (width, height) = (u32::from(r.u16()?), u32::from(r.u16()?));
+            r.skip(50)?;
+            let hvcc = need(r.rest(), b"hvcC", "hvc1 sin hvcC")?;
+            if hvcc.len() < HVCC_HEADER || hvcc.len() > MAX_CONFIG || hvcc[0] != 1 || hevc_parameter_sets(hvcc).is_none() {
+                return Err(bad("hvcC"));
+            }
+            Codec::Hevc { config: hvcc.to_vec(), width, height }
+        }
         b"mp4a" if &handler == b"soun" => {
             let mut r = Rd::new(entry);
             r.skip(16)?;
@@ -627,8 +641,41 @@ pub fn avc_parameter_sets(avcc: &[u8]) -> Option<(usize, Vec<Vec<u8>>)> {
     Some((length, sets))
 }
 
-/// Pasa una muestra H.264 de longitudes (`length` bytes por NAL) a flujo con codigos de inicio.
-/// `None` si las longitudes no cuadran.
+/// Bytes fijos de un `hvcC` antes de su longitud de NAL y sus listas.
+const HVCC_HEADER: usize = 23;
+
+/// NAL de un `hvcC`: longitud de NAL de las muestras y VPS, SPS y PPS (en ese orden, como los
+/// pone el registro), para empezar a decodificar. Las demas (SEI) se omiten. `None` si el registro
+/// esta mal formado o le falta un SPS o un PPS.
+pub fn hevc_parameter_sets(hvcc: &[u8]) -> Option<(usize, Vec<Vec<u8>>)> {
+    let mut r = Rd::new(hvcc);
+    r.skip(21).ok()?;
+    let length = usize::from(r.u8().ok()? & 3) + 1;
+    let arrays = r.u8().ok()?;
+    let mut sets = Vec::new();
+    let (mut sps, mut pps) = (false, false);
+    for _ in 0..arrays {
+        let kind = r.u8().ok()? & 0x3F;
+        let n = r.u16().ok()?;
+        for _ in 0..n {
+            let len = usize::from(r.u16().ok()?);
+            let nal = r.take(len).ok()?;
+            // La cabecera de NAL (2 bytes) dice lo mismo que la lista.
+            if nal.len() < 2 || (nal[0] >> 1) & 0x3F != kind {
+                return None;
+            }
+            if (32..=34).contains(&kind) {
+                sps |= kind == 33;
+                pps |= kind == 34;
+                sets.push(nal.to_vec());
+            }
+        }
+    }
+    (sps && pps).then_some((length, sets))
+}
+
+/// Pasa una muestra H.264 o HEVC de longitudes (`length` bytes por NAL) a flujo con codigos de
+/// inicio. `None` si las longitudes no cuadran.
 pub fn avc_to_annexb(sample: &[u8], length: usize, prefix: &[Vec<u8>], out: &mut Vec<u8>) -> Option<()> {
     out.clear();
     for p in prefix {
@@ -689,6 +736,112 @@ mod tests {
         let es = cat(&[&[0x03, (3 + dcd.len()) as u8, 0, 1, 0], &dcd]);
         let esds = bx(b"esds", &full(0, 0, &es));
         bx(b"mp4a", &cat(&[&[0; 16], &2u16.to_be_bytes(), &[0; 6], &(48_000u32 << 16).to_be_bytes(), &esds]))
+    }
+
+    const VPS: (u8, &[u8]) = (32, &[0x40, 1, 0xAA]);
+    const SPS: (u8, &[u8]) = (33, &[0x42, 1, 0xBB, 0xCC]);
+    const PPS: (u8, &[u8]) = (34, &[0x44, 1, 0xDD]);
+    const SEI: (u8, &[u8]) = (39, &[0x4E, 1, 5]);
+
+    /// `hvcC` con NAL de 4 bytes y una lista por NAL.
+    fn hvcc_of(nals: &[(u8, &[u8])]) -> Vec<u8> {
+        let mut v = vec![1, 1, 0x60, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 93, 0xF0, 0, 0xFC, 0xFD, 0xF8, 0xF8, 0, 0, 0x0F, nals.len() as u8];
+        for (kind, nal) in nals {
+            v.extend_from_slice(&[0x80 | kind, 0, 1]);
+            v.extend_from_slice(&(nal.len() as u16).to_be_bytes());
+            v.extend_from_slice(nal);
+        }
+        v
+    }
+
+    /// Un VPS, un SPS, un PPS y un SEI (que se omite).
+    fn hvcc() -> Vec<u8> {
+        hvcc_of(&[VPS, SPS, PPS, SEI])
+    }
+
+    fn hvc1(kind: &[u8; 4]) -> Vec<u8> {
+        bx(kind, &cat(&[&[0; 24], &640u16.to_be_bytes(), &360u16.to_be_bytes(), &[0; 50], &bx(b"hvcC", &hvcc())]))
+    }
+
+    fn hevc_init(kind: &[u8; 4]) -> Vec<u8> {
+        let mvhd = bx(b"mvhd", &full(0, 0, &cat(&[&[0; 8], &1000u32.to_be_bytes(), &0u32.to_be_bytes(), &[0; 80]])));
+        let trex = bx(b"trex", &full(0, 0, &cat(&[&1u32.to_be_bytes(), &1u32.to_be_bytes(), &1000u32.to_be_bytes(), &[0; 8]])));
+        let moov = bx(b"moov", &cat(&[&mvhd, &trak(1, 30_000, b"vide", hvc1(kind)), &bx(b"mvex", &trex)]));
+        cat(&[&bx(b"ftyp", b"iso6\0\0\0\0"), &moov])
+    }
+
+    #[test]
+    fn hevc_tracks_and_their_parameter_sets() {
+        for kind in [b"hvc1", b"hev1"] {
+            let mut p = Parser::default();
+            p.push(&hevc_init(kind));
+            let Ok(Some(Item::Init(i))) = p.next(None) else { panic!("{kind:?}") };
+            assert_eq!(i.tracks[0].codec, Codec::Hevc { config: hvcc(), width: 640, height: 360 });
+            assert!(i.tracks[0].codec.is_video());
+        }
+        let (len, sets) = hevc_parameter_sets(&hvcc()).unwrap();
+        assert_eq!(len, 4);
+        assert_eq!(sets, [vec![0x40, 1, 0xAA], vec![0x42, 1, 0xBB, 0xCC], vec![0x44, 1, 0xDD]]);
+        let mut out = Vec::new();
+        avc_to_annexb(&[0, 0, 0, 3, 0x26, 1, 0xAF], len, &sets, &mut out).unwrap();
+        assert_eq!(out, [0, 0, 0, 1, 0x40, 1, 0xAA, 0, 0, 0, 1, 0x42, 1, 0xBB, 0xCC, 0, 0, 0, 1, 0x44, 1, 0xDD, 0, 0, 0, 1, 0x26, 1, 0xAF]);
+        // Sin PPS, con una NAL que no es de su lista, cortado o con otra version: no sirve.
+        let good = hvcc();
+        let without_pps = hvcc_of(&[VPS, SPS, SEI]);
+        assert!(hevc_parameter_sets(&without_pps).is_none());
+        assert!(hevc_parameter_sets(&hvcc_of(&[VPS, PPS])).is_none());
+        assert!(hevc_parameter_sets(&hvcc_of(&[SPS, PPS])).is_some());
+        let mut liar = good.clone();
+        liar[23] = 0x80 | 33;
+        assert!(hevc_parameter_sets(&liar).is_none());
+        for cut in 0..good.len() - 8 {
+            assert!(hevc_parameter_sets(&good[..cut]).is_none(), "cortado en {cut}");
+        }
+        let mut init = hevc_init(b"hvc1");
+        let at = init.windows(4).position(|w| w == b"hvcC").unwrap();
+        init[at + 4] = 2;
+        let mut p = Parser::default();
+        p.push(&init);
+        assert_eq!(p.next(None), Err(bad("hvcC")));
+        let mut init = hevc_init(b"hvc1");
+        let at = init.windows(4).position(|w| w == b"hvcC").unwrap();
+        init[at + 4 + 23] = 0x80 | 33;
+        let mut p = Parser::default();
+        p.push(&init);
+        assert_eq!(p.next(None), Err(bad("hvcC")));
+    }
+
+    #[test]
+    fn hostile_hevc_input_is_an_error_not_a_panic() {
+        let good = cat(&[&hevc_init(b"hev1"), &media_segment(0)]);
+        let mut s = 0x9E37_79B9_7F4A_7C15u64;
+        for round in 0..3000 {
+            let mut d = good.clone();
+            for _ in 0..1 + round % 8 {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                let i = (s as usize) % d.len();
+                d[i] = (s >> 32) as u8;
+            }
+            let cut = if round % 5 == 0 { (s as usize) % d.len() } else { d.len() };
+            let mut p = Parser::default();
+            p.push(&d[..cut]);
+            let mut init = None;
+            while let Ok(Some(item)) = p.next(init.as_ref()) {
+                if let Item::Init(i) = item {
+                    if let Some(Codec::Hevc { config, .. }) = i.tracks.first().map(|t| &t.codec) {
+                        assert!(hevc_parameter_sets(config).is_some());
+                    }
+                    init = Some(i);
+                }
+            }
+            let _ = hevc_parameter_sets(&d[d.len().min(at_hvcc(&good))..]);
+        }
+    }
+
+    fn at_hvcc(d: &[u8]) -> usize {
+        d.windows(4).position(|w| w == b"hvcC").map_or(0, |a| a + 4)
     }
 
     fn init_segment() -> Vec<u8> {

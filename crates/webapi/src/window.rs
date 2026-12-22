@@ -207,6 +207,21 @@ impl Window {
         crate::scripts::mark_parser_inserted(&self.cx, node);
         self.run(move |cx, rt| crate::scripts::prepare(cx, rt, node, true).unwrap_or(crate::ScriptOutcome::Continue)).unwrap_or(crate::ScriptOutcome::Continue)
     }
+    /// Hay algun `MutationObserver` registrado: solo entonces anota el parser sus inserciones.
+    pub fn has_mutation_observers(&self) -> bool {
+        rsm_webapi_core::mutation::any_observer(&self.cx)
+    }
+    /// Cambios que hizo el parser, en orden: sus registros `childList` se entregan al acabar, en
+    /// el punto de control de microtareas. Los nodos quitados quedan a cargo de la ventana.
+    pub fn parser_inserted(&mut self, list: Vec<rsm_html::Insertion>) {
+        self.run(move |cx, rt| {
+            if let Err(e) = rsm_webapi_core::mutation::parser_inserted(cx, rt, list)
+                && !cx.is_term(e)
+            {
+                let _ = crate::events::report_exception(cx, rt, e);
+            }
+        });
+    }
     /// El script bloqueante ya tiene su codigo (o fallo).
     pub fn blocking_script_ready(&self) -> bool {
         crate::scripts::blocking_ready(&self.cx)
@@ -225,6 +240,11 @@ impl Window {
     /// `interactive`, se ejecutan los scripts diferidos y `DOMContentLoaded`
     /// (cuando esten todos cargados).
     pub fn finish_parsing(&mut self) {
+        self.finish_parsing_with(Vec::new());
+    }
+    /// Como [`Window::finish_parsing`], con lo ultimo que inserto el parser: sus registros se
+    /// encolan en la tarea de `readystatechange` y llegan tras ella, como en Chrome.
+    pub fn finish_parsing_with(&mut self, last: Vec<rsm_html::Insertion>) {
         {
             let mut slot = self.cx.doc.borrow_mut();
             if let DocSlot::Parsing(_) = &*slot {
@@ -239,17 +259,22 @@ impl Window {
             }
         }
         self.cx.page.borrow_mut().scripts.parsing = false;
-        self.set_ready_state("interactive");
+        self.set_ready_state("interactive", last);
         self.run(|cx, rt| {
             let _ = crate::scripts::try_finish_defer(cx, rt);
         });
     }
-    fn set_ready_state(&mut self, s: &'static str) {
+    fn set_ready_state(&mut self, s: &'static str, records: Vec<rsm_html::Insertion>) {
         self.cx.page.borrow_mut().ready_state = s;
         if s == "interactive" {
             crate::extras::on_interactive(&self.cx);
         }
         self.run(|cx, rt| {
+            if let Err(e) = rsm_webapi_core::mutation::parser_inserted(cx, rt, records)
+                && !cx.is_term(e)
+            {
+                let _ = crate::events::report_exception(cx, rt, e);
+            }
             let root = cx.doc().root();
             let _ = crate::events::fire(cx, rt, crate::events::Tgt::Node(root), "readystatechange", false, false, true);
         });
@@ -264,7 +289,7 @@ impl Window {
         if self.cx.page.borrow().ready_state == "complete" {
             return;
         }
-        self.set_ready_state("complete");
+        self.set_ready_state("complete", Vec::new());
         self.run(|cx, rt| {
             let g = rt.global_object();
             let doc = cx.doc().root();
@@ -754,6 +779,12 @@ impl Window {
         self.run(move |cx, _| crate::document::storage_access_reply(cx, id, granted));
     }
 
+    /// El navegador respondio a un permiso que pidio la pagina (la peticion `id` que paso por
+    /// [`crate::Host::request_permission`]).
+    pub fn permission_reply(&mut self, id: u32, granted: bool) {
+        self.run(move |cx, _| crate::compat::permission_reply(cx, id, granted));
+    }
+
     pub fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice) {
         self.run(move |cx, rt| {
             let _ = crate::media::notice(cx, rt, node, notice);
@@ -860,6 +891,8 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     media_register: crate::media::register,
     mse_register: crate::mse::register,
     webgl_register: crate::webgl::register,
+    canvas_register: rsm_webapi_canvas::canvas2d::register,
+    canvas_install: rsm_webapi_canvas::canvas2d::install,
     crypto_register: crate::subtle::register,
     plugins_register: crate::plugins::register,
     wasm_register: crate::wasm::register,
@@ -867,6 +900,8 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     permissions_register: crate::permissions::register,
     trusted_register: crate::trusted::register,
     trusted_types: crate::trusted::trusted_types,
+    compat_register: crate::compat::register,
+    compat_install: crate::compat::install,
     webgl_context: crate::webgl::get_context,
     webgl_snapshot: crate::webgl::canvas_snapshot,
     webgl_is_global: crate::webgl::is_global,

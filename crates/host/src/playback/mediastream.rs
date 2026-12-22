@@ -213,6 +213,12 @@ fn send(p: &Player, proc: &Process, m: &ToMedia) -> bool {
 
 /// Abre el medio y atiende su descarga hasta que se cierre. Se ejecuta en su propio hilo.
 pub(crate) fn run(inner: &Arc<Inner>, p: &Arc<Player>, client: &Client, request: &Request, mime: &str) -> Result<(), Failure> {
+    // Lo mas probable es MP4, MP3, AAC o WAV: su proceso arranca mientras llegan los primeros
+    // bytes. Solo WebM necesita el otro perfil, y se adivina por lo que dice la pagina.
+    let hint = |s: &str| s.to_ascii_lowercase().contains("webm");
+    if !hint(mime) && !hint(request.url.path()) {
+        inner.prewarm(p.host, MediaProfile::Strict);
+    }
     let mut d = Download { client, request, fetch: None, pos: 0, rest: Vec::new(), skip: 0, ranges: true, validator: None, final_url: None };
     let head = d.start(p, 0)?;
     // Primeros bytes, para saber que es.
@@ -263,11 +269,13 @@ pub(crate) fn run_mse(inner: &Arc<Inner>, p: &Arc<Player>, rx: &std::sync::mpsc:
     let mut early_bytes = 0usize;
     // Hasta las pistas no hay reproductor: lo que llegue antes se guarda, acotado en mensajes y
     // en bytes (la cuota de la pagina la cuenta un renderer que puede estar comprometido).
+    // Sin plazo: al cerrar el reproductor se suelta el emisor (`Player::stop`) y `recv` vuelve
+    // en el acto; un hilo nunca espera a un reproductor cerrado.
     let first = loop {
         if p.closed() {
             return Ok(());
         }
-        match rx.recv_timeout(Duration::from_millis(200)) {
+        match rx.recv() {
             Ok(op @ MseOp::Tracks { .. }) => break op,
             Ok(op) => {
                 early_bytes = early_bytes.saturating_add(op_bytes(&op));
@@ -276,7 +284,6 @@ pub(crate) fn run_mse(inner: &Arc<Inner>, p: &Arc<Player>, rx: &std::sync::mpsc:
                 }
                 early.push(op);
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(_) => return Ok(()),
         }
     };
@@ -290,13 +297,12 @@ pub(crate) fn run_mse(inner: &Arc<Inner>, p: &Arc<Player>, rx: &std::sync::mpsc:
         if p.closed() {
             return Ok(());
         }
-        match rx.recv_timeout(Duration::from_millis(200)) {
+        match rx.recv() {
             Ok(op) => {
                 if !send(p, &proc, &ToMedia::Mse { player: p.key, op }) {
                     return Ok(());
                 }
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(_) => return Ok(()),
         }
     }

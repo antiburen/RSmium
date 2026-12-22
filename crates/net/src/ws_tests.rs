@@ -232,7 +232,7 @@ fn handshake_rejections() {
         ("subprotocolo no pedido", Hs { protocol: Some("otro"), ..Hs::default() }, vec!["chat".into()]),
         ("subprotocolo sin pedir", Hs { protocol: Some("chat"), ..Hs::default() }, vec![]),
         ("extension desconocida", Hs { extensions: Some("x-rara"), ..Hs::default() }, vec![]),
-        ("deflate con contexto", Hs { extensions: Some("permessage-deflate"), ..Hs::default() }, vec![]),
+        ("ventana del cliente sin valor", Hs { extensions: Some("permessage-deflate; client_max_window_bits"), ..Hs::default() }, vec![]),
     ];
     for (name, hs, protos) in cases {
         let srv = serve(move |mut s| {
@@ -346,6 +346,33 @@ fn oversized_fragmented_message_is_refused() {
 }
 
 #[test]
+fn permessage_deflate_with_server_context_takeover() {
+    // Lo que contestan muchos servidores a la oferta de Chrome: contexto compartido. El segundo
+    // mensaje solo se entiende con el primero.
+    const MSGS: [&[u8]; 3] = [
+        b"\xca\xc8\xcf\x49\x54\xc8\x2d\xcd\x4b\xc9\xd7\x51\xc8\x40\x67\x87\xa7\x26\x05\xe7\x27\x67\xa7\x96\x00\x00",
+        b"\xca\x20\x4a\x15\x00",
+        b"\x42\xe5\x01\x00",
+    ];
+    let srv = serve(move |mut s| {
+        handshake(&mut s, &Hs { extensions: Some("permessage-deflate; client_max_window_bits=15"), ..Hs::default() });
+        for m in MSGS {
+            let mut f = frame(fr::OP_TEXT, true, m);
+            f[0] |= 0x40;
+            s.write_all(&f).unwrap();
+        }
+        let _ = s.read(&mut [0u8; 64]);
+    });
+    let mut ws = client().websocket(WsRequest::new(srv.url()));
+    let ev = collect(&mut ws);
+    assert!(matches!(&ev[0], WsEvent::Open { extensions, .. } if extensions == "permessage-deflate; client_max_window_bits=15"), "{ev:?}");
+    let texts: Vec<&str> = ev.iter().filter_map(|e| if let WsEvent::Text(t) = e { Some(t.as_str()) } else { None }).collect();
+    let first = "hola mundo, hola mundo, hola WebSocket";
+    assert_eq!(texts, [first, first, "hola WebSocket"], "{ev:?}");
+    srv.finish();
+}
+
+#[test]
 fn permessage_deflate_and_decompression_bomb() {
     fn stored(data: &[u8]) -> Vec<u8> {
         let mut v = vec![0u8];
@@ -357,7 +384,8 @@ fn permessage_deflate_and_decompression_bomb() {
     let bomb = rsm_codec::deflate::compress(&vec![0u8; 8 << 20]);
     let srv = serve(move |mut s| {
         let h = handshake(&mut s, &Hs { extensions: Some("permessage-deflate; server_no_context_takeover"), ..Hs::default() });
-        assert!(h.contains("client_no_context_takeover") && h.contains("server_no_context_takeover"));
+        // La oferta de Chrome, tal cual.
+        assert!(h.contains("\r\nSec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n"), "{h}");
         let mut f = frame(fr::OP_TEXT, true, &stored(b"comprimido"));
         f[0] |= 0x40;
         s.write_all(&f).unwrap();

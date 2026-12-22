@@ -4,12 +4,12 @@ Web API for scripts: DOM, Shadow DOM, custom elements, events, event loop, CSSOM
 streams, workers, messaging, WebSocket, EventSource, IndexedDB, Canvas 2D, MSE, forms and
 storage. It joins `rsm-js` with `rsm-dom`. It is the facade: only `Window`, the worker
 thread and the table of area hooks live here (`window.rs`, `worker_thread.rs`). The core is in
-`rsm-webapi-core`; WebGL, IndexedDB, media and WebCrypto in `rsm-webapi-webgl`, `-idb`, `-media` and
+`rsm-webapi-core`; WebGL, 2D canvas, IndexedDB, media and WebCrypto in `rsm-webapi-webgl`, `-canvas`, `-idb`, `-media` and
 `-crypto`; the `Host` trait and the canvas and WebGL contracts in `rsm-webapi-host`. This crate
 re-exports all of it under the same names.
 
 ## Allowed dependencies
-`rsm-url`, `rsm-dom`, `rsm-html`, `rsm-css`, `rsm-js`, `rsm-webapi-host`, `rsm-webapi-core` and the four
+`rsm-url`, `rsm-dom`, `rsm-html`, `rsm-css`, `rsm-js`, `rsm-webapi-host`, `rsm-webapi-core` and the
 areas (in tests also `rsm-idb`, `rsm-webgl`, `rsm-webgl-gpu`, `rsm-sys`). No networking, processes or
 layout: the embedder provides them through the `Host` trait.
 

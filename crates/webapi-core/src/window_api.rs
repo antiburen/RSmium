@@ -63,6 +63,10 @@ pub(crate) fn finish_realm(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     if !rt.has_property(g, "Permissions").map_err(|e| cx.jerr(e))? {
         gone.push("permissions");
     }
+    // Lo registra el area de medios: sin ella, no existe.
+    if !rt.has_property(g, "MediaCapabilities").map_err(|e| cx.jerr(e))? {
+        gone.push("mediaCapabilities");
+    }
     for class in ["Navigator", "WorkerNavigator"] {
         let ctor = rt.get_property(g, class).map_err(|e| cx.jerr(e))?;
         if !ctor.is_object() {
@@ -118,7 +122,8 @@ pub fn coarse_now(cx: &Cx) -> f64 {
     coarse(cx.now())
 }
 /// Numero como lo escribe JS (`ToString`) para los casos habituales.
-pub(crate) fn fmt_num(v: f64) -> String {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn fmt_num(v: f64) -> String {
     if v.is_nan() {
         return "NaN".into();
     }
@@ -339,7 +344,8 @@ impl crate::page::PageState {
 // ---- base64 ----
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-pub(crate) fn base64_encode(bytes: &[u8]) -> String {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn base64_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for ch in bytes.chunks(3) {
         let b = [ch[0], *ch.get(1).unwrap_or(&0), *ch.get(2).unwrap_or(&0)];
@@ -533,7 +539,8 @@ pub(crate) fn rounded_dpr(v: f64) -> f64 {
 
 /// Lo que `Navigator` y `WorkerNavigator` tienen en comun: los mismos valores genericos.
 pub(crate) fn navigator_common(c: Cls) -> Cls {
-    c.getter("userAgent", |_, rt, _| sv(rt, user_agent()))
+    c.getter("mediaCapabilities", win_obj("MediaCapabilities", "mediaCapabilities"))
+        .getter("userAgent", |_, rt, _| sv(rt, user_agent()))
         .getter("appVersion", |_, rt, _| {
             let ua = user_agent();
             sv(rt, ua.strip_prefix("Mozilla/").unwrap_or(ua))
@@ -814,6 +821,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     (crate::areas::areas().uadata_register)(cx, rt, reg)?;
     (crate::areas::areas().permissions_register)(cx, rt, reg)?;
     (crate::areas::areas().trusted_register)(cx, rt, reg)?;
+    (crate::areas::areas().compat_register)(cx, rt, reg)?;
     Cls::new(cx, "Crypto")
         .method("getRandomValues", 1, get_random_values)
         .method("randomUUID", 0, random_uuid)
@@ -1025,8 +1033,8 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     let w = events::handler_props(w, events::GLOBAL_HANDLERS);
     let w = events::handler_props(w, events::WINDOW_HANDLERS);
     w.plain(rt, reg);
-    // `window.chrome` como en Chrome fuera de las extensiones, pero vacio: ni `runtime`, ni
-    // `loadTimes`, ni `csi`, ni `app`. Algunas paginas lo miran para creerse el agente de usuario.
+    // `window.chrome` como en Chrome fuera de las extensiones (sin `runtime`); `loadTimes`, `csi` y
+    // `app` los pone `compat_install`. Algunas paginas lo miran para creerse el agente de usuario.
     if window_chrome() {
         let g = rt.global_object();
         let o = rt.object();

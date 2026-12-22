@@ -326,6 +326,10 @@ impl Doc {
             return None;
         }
         loop {
+            // Con observadores el parser anota lo que inserta; sus registros salen antes de cada
+            // script y al final del trozo (antes de los `load` de los scripts asincronos).
+            let observed = self.dom.script().is_some_and(|s| s.window.has_mutation_observers());
+            self.dom.record_insertions(observed);
             let ev = self.dom.run();
             for n in self.dom.take_notifications() {
                 match n {
@@ -335,10 +339,13 @@ impl Doc {
             }
             match ev {
                 ParseEvent::NeedInput | ParseEvent::InsertionPoint => break,
+                // Lote lleno: se entrega (y se vacia la cola) antes de seguir.
+                ParseEvent::Insertions => self.parser_mutations(),
                 ParseEvent::Script(node) => {
                     // Tras ejecutar un script ya no se rehace el documento por un `<meta>` tardio:
                     // repetiria sus efectos.
                     self.raw = None;
+                    self.parser_mutations();
                     // El parser se detiene aqui hasta que el script haya corrido.
                     let outcome = self.js(move |w| w.parser_script(node));
                     if outcome == Some(w::ScriptOutcome::Blocking) {
@@ -369,12 +376,15 @@ impl Doc {
                     self.raw = None;
                     self.scanner = None;
                     self.drop_preloads(host);
-                    self.js(|w| w.finish_parsing());
+                    // Lo ultimo llega tras `readystatechange` (interactive), como en Chrome.
+                    let last = self.dom.take_insertions();
+                    self.js(move |w| w.finish_parsing_with(last));
                     self.drain(host);
                     break;
                 }
             }
         }
+        self.parser_mutations();
         // Los elementos que siguen abiertos pueden haber recibido texto.
         if let Some(last) = self.last {
             let doc = self.dom.doc();
@@ -383,6 +393,15 @@ impl Doc {
             }
         }
         None
+    }
+
+    /// Entrega a los `MutationObserver` lo que inserto el parser desde la ultima vez.
+    fn parser_mutations(&mut self) {
+        let list = self.dom.take_insertions();
+        if list.is_empty() {
+            return;
+        }
+        self.js(move |w| w.parser_inserted(list));
     }
 
     fn inserted(&mut self, host: &mut dyn Host, n: NodeId) {

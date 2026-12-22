@@ -148,6 +148,7 @@ fn from_mp4(i: &fmp4::Init) -> InitDesc {
         .map(|t| {
             let (video, codec, a, b, config) = match &t.codec {
                 fmp4::Codec::Avc { config, width, height } => (true, MseCodec::H264, *width, *height, config.clone()),
+                fmp4::Codec::Hevc { config, width, height } => (true, MseCodec::Hevc, *width, *height, config.clone()),
                 fmp4::Codec::Aac { config, channels, rate } => (false, MseCodec::Aac, *rate, *channels, config.clone()),
             };
             TrackDesc { id: t.id, video, codec, a, b, config, timescale: t.timescale, language: t.language.clone() }

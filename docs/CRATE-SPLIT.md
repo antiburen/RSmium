@@ -90,7 +90,9 @@ the core barely names move up above it.
   by the window's methods (same `Cx`). This is pinned by `crates/webapi/tests/areas.rs`.
 
 **Second round (planned, not executed):** with the same hooks pattern, move out of `rsm-webapi-core`
-`net` + `websocket` + `eventsource.js` (about 2 400), `canvas.rs` (2 431; tightly coupled with `worker` and webgl),
+`net` + `websocket` + `eventsource.js` (about 2 400), `canvas.rs` (done: the 2D context and its
+interfaces are in `rsm-webapi-canvas`; the surfaces, `ImageData`, `ImageBitmap` and their transfer between
+threads, which `worker` and webgl use, stay in the core),
 `forms` (2 511) and the workers (`worker`, `modules`, `scripts`, about 3 600), until the core is below
 25 000 and its exception can be removed. Moving the in-house JS into a data crate would lower the figure without untangling anything: it
 is not done.

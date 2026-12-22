@@ -51,6 +51,7 @@ Page:: fn memory_bytes(&self) -> usize
 Page:: fn new(o: PageOptions) -> Page
 Page:: fn node_rect(&mut self, node: NodeId) -> Option<[f32; 4]>
 Page:: fn paint(&mut self, host: &mut dyn Host) -> Painted
+Page:: fn permission_reply(&mut self, host: &mut dyn Host, id: u32, granted: bool)
 Page:: fn port_message(&mut self, host: &mut dyn Host, port: u64, data: &[u8], ports: &[(u64, u64)])
 Page:: fn resize(&mut self, host: &mut dyn Host, width: u32, height: u32, scale: f32)
 Page:: fn resource_timing(&mut self, id: RequestId, t: rsm_webapi::ResourceTiming)
@@ -382,6 +383,7 @@ host: ScriptServices: fn decided_media_formats(&mut self) -> Option<rsm_media::m
 host: ScriptServices: fn digest(&mut self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>
 host: ScriptServices: fn history_length(&mut self) -> u32
 host: ScriptServices: fn random_bytes(&mut self, out: &mut [u8])
+host: ScriptServices: fn request_permission(&mut self, what: Permission, id: u32) -> Option<bool>
 host: ScriptServices: fn request_storage_access(&mut self, id: u32) -> Option<bool>
 host: ScriptServices: fn set_cookie(&mut self, line: &str)
 host: ScriptServices: fn storage(&mut self, session: bool, op: StorageOp<'_>) -> Result<StorageReply, StorageError>
@@ -451,7 +453,7 @@ host: trait ThreadCrypto: Send + Sync
 host: trait ThreadWebGl: Send + Sync
 host: type RequestId = u32
 host: type Waker = Arc<dyn Fn() + Send + Sync>
-host: use rsm_webapi::{FrameSel, NamedBase, PageBudget, WindowRef, WsNotice, validate_message}
+host: use rsm_webapi::{FrameSel, NamedBase, PageBudget, Permission, WindowRef, WsNotice, validate_message}
 host: use rsm_webapi::{MseCodec, MseRequest}
 impl Composer
 impl Composition

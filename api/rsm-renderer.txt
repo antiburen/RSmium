@@ -232,4 +232,5 @@ renderer::webgl: fn deliver(ctx: u32, data: Vec<u8>)
 renderer::webgl: fn disconnected()
 renderer::webgl: fn install(chan: Arc<Channel>)
 renderer::webgl: fn link() -> Option<Arc<GlLink>>
+renderer::webgl: fn page_message(m: &rsm_protocol::ToRenderer)
 renderer::webgl: struct GlLink

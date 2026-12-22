@@ -429,7 +429,10 @@ GPU process: one rsm_webgl_gpu::Server per context, on the same device and the s
   in a bounded queue (`MAX_WAITING`, and per renderer), for as long as the startup takes: it has no wall-clock cap, only
   the progress and CPU cap of the startup itself (see "It starts slowly"), and if it fails the answer is `Lost`. The
   startup runs on its own thread: the UI thread never waits for it, only the renderer that made the call. The renderer
-  waits for each response with no wall-clock deadline; if the channel to the browser is cut, its waits end at once.
+  waits for each response with no wall-clock deadline; if the channel to the browser is cut, its waits end at once, and it
+  also stops waiting as soon as its page closes or loads another document (the reader thread sees that, not the main
+  one, which is the one waiting). The browser answers `Lost` to what was waiting for a page that is already closed: a
+  renderer's requests go one at a time, so such a wait left all of its pages without WebGL.
 - `Rejected` (malformed commands or commands that fail GL state validation): the renderer is lying and the browser
   expels it. A response for a context that was never opened makes the browser treat the GPU process as broken.
 - Incognito uses its own GPU process. A context from the process before a crash is not reused: the page loses it and,

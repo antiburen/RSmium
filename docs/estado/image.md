@@ -1,6 +1,6 @@
 # image
 
-**Resumen:** PNG y APNG, JPEG, GIF, WebP, BMP e ICO; animaciones bajo demanda; codificador PNG.
+**Resumen:** PNG y APNG, JPEG, GIF, WebP, BMP e ICO; animaciones bajo demanda; codificadores PNG y JPEG (baseline 4:2:0, para el lienzo).
 
 Contrastado con un decodificador independiente: PNG, GIF, BMP, ICO y WebP coinciden; JPEG dentro de ±3 por canal.
 

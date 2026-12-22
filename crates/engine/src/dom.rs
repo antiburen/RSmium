@@ -100,6 +100,15 @@ impl Dom {
     pub fn take_notifications(&mut self) -> Vec<Notification> {
         self.tree.parser().map(|p| p.take_notifications()).unwrap_or_default()
     }
+    /// Que el parser anote (o no) los nodos que inserta, para `MutationObserver`.
+    pub fn record_insertions(&mut self, on: bool) {
+        if let Some(p) = self.tree.parser() {
+            p.set_record_insertions(on);
+        }
+    }
+    pub fn take_insertions(&mut self) -> Vec<rsm_html::Insertion> {
+        self.tree.parser().map(|p| p.take_insertions()).unwrap_or_default()
+    }
     pub fn script_finished(&mut self) {
         if let Some(p) = self.tree.parser() {
             p.script_finished();

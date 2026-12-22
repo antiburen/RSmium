@@ -11,13 +11,26 @@ medios consigue crear de verdad al arrancar. En un Windows 11 con las extensione
 | MP4 | H.264, AAC, MP3 |
 | WebM | VP8, VP9, Opus: solo si el usuario activa «Permitir vídeo WebM/VP9 con un aislamiento menor» (apagado por defecto) |
 | Sueltos | MP3, AAC (ADTS), WAV, FLAC |
-| Solo con GPU | HEVC (`hvc1`/`hev1`, Main; Main 10 sin probar con un vídeo real) en MP4: decodificado por DXVA en el proceso de GPU con un analizador propio (`rsm-media::hevc`); nunca por software. `canPlayType` lo anuncia solo si el proceso de GPU lo decodifica, y no en Media Source Extensions. En incógnito, igual, con su propio proceso de GPU |
+| Solo con GPU | HEVC (`hvc1`/`hev1`, Main; Main 10 sin probar con un vídeo real) en MP4: decodificado por DXVA en el proceso de GPU con un analizador propio (`rsm-media::hevc`); nunca por software. `canPlayType` y `MediaSource.isTypeSupported` lo anuncian solo si el proceso de GPU lo decodifica. En incógnito, igual, con su propio proceso de GPU |
 | No | AV1, Vorbis, Ogg, HLS, DASH |
 
 Aislamiento del proceso que decodifica, comprobado con un hijo real tras decodificar un vídeo: sin red (tampoco loopback), sin
 leer ni listar archivos del usuario, sin crear procesos, sin win32k, sin código dinámico y solo con binarios de Microsoft.
 Relajaciones respecto al renderer, todas en `sandbox::media_config`:
 - Ambos perfiles: capacidad `registryRead` (lectura del registro de la máquina). Sin ella `MFStartup` devuelve `E_NOTIMPL`.
+- Solo el estricto (el LPAC): capacidad `lpacAppExperience`. Sin ella cada salto del lector de Media Foundation
+  (`SetCurrentPosition`) gastaba 270-345 ms de CPU, unos 200 ms en el núcleo, con los datos ya en memoria. El póster de
+  WhatsApp, que salta antes de reproducir, tardaba por eso; sin LPAC, o con LPAC y esta capacidad, el salto baja a menos
+  de 1 ms. Con el clip de prueba del navegador, el primer salto pasa de 550-650 ms a 28 ms, y el segundo de 290-360 ms a
+  14 ms (Chrome: 60-87 ms con el medio ya abierto). Ninguna otra capacidad LPAC probada sola lo arregla (`lpacMedia`,
+  `lpacCom`, `lpacPnPNotifications`, `lpacServicesManagement`, `lpacInstrumentation`). Tampoco quitar mitigaciones de creación
+  ni la prioridad. Es una capacidad del sistema que Chromium también da a su proceso de Media Foundation (`kMediaFoundationCdm`
+  en `sandbox/policy/win/sandbox_win.cc`, junto a otras diez). Microsoft no documenta qué abre. Lo que se sabe en público:
+  su SID figura en las ACL de estados WNF del ciclo de vida de las aplicaciones (arranque de aplicaciones, ahorro de energía)
+  y en los permisos de algunas clases COM/WinRT. No se ha identificado qué objeto toca el salto; por el gasto en el núcleo
+  parece un acceso denegado que se reintenta. La prueba `decodes_inside_the_media_sandbox` comprueba que con ella siguen
+  bloqueados la red, los archivos, el registro del usuario y los procesos hijos, y que 8 saltos gastan menos de 800 ms de
+  CPU (sin la capacidad pasan de 2 s). El proceso de GPU no la lleva (prueba `only_the_strict_media_profile_gets_app_experience`).
 - Solo el de extensiones (WebM): AppContainer sin privilegios reducidos y token sin listas restrictivas. **Ese proceso puede
   leer el registro del usuario**, aunque no tiene por dónde sacarlo salvo el canal con el navegador. Por eso está apagado
   por defecto, tras un ajuste de Configuración > Privacidad y seguridad. Apagado, `canPlayType` responde vacío para WebM, los
@@ -73,14 +86,23 @@ demultiplexa lo que se añade con un analizador propio de MP4 fragmentado (`rsm-
 entero), decide qué muestras quedan (marcas de tiempo, `timestampOffset`, ventana de añadido, sustitución de lo que había en el
 tramo, `remove`, expulsión por cuota de 150 MB con vídeo y 12 MB solo audio, `QuotaExceededError`) y calcula `buffered`; al
 proceso de medios solo le pasa las muestras, que este guarda y entrega a los mismos decodificadores de Windows creados a partir
-de `avcC` y AudioSpecificConfig. `MediaSource.isTypeSupported` responde según eso: `true` para MP4 con H.264 y AAC si el sistema
-los decodifica; WebM con VP9 según el hardware y con Opus siempre (ver «VP9 en Media Source Extensions»); `false` para
-HEVC, AV1, Vorbis o E-AC-3. Probado con dos pruebas
+de `avcC` y AudioSpecificConfig; HEVC (`hvcC`) va siempre al proceso de GPU, con sus VPS/SPS/PPS. `MediaSource.isTypeSupported`
+responde según eso: `true` para MP4 con H.264 y AAC si el sistema los decodifica, y con HEVC (`hvc1`/`hev1`) solo si lo
+decodifica el proceso de GPU (lo mismo que `canPlayType`); WebM con VP9 según el hardware y con Opus siempre (ver «VP9 en
+Media Source Extensions»); `false` para AV1, Vorbis o E-AC-3, y `false` sin `codecs`
+(`video/mp4` a secas, como Chrome). `navigator.mediaCapabilities` (`decodingInfo`, `encodingInfo`; también en los workers,
+con los formatos que tenía la página al crear el primero; **pendiente**: un worker ya creado no se entera si después cambian
+los formatos, p. ej. al arrancar o caerse el proceso de GPU o al activar WebM, y sigue respondiendo con los
+que se le dieron) responde lo mismo que
+`canPlayType` («probably») para `file` y que `isTypeSupported` para `media-source`, con la validación y los mensajes de
+Chrome; `powerEfficient` solo para H.264 y HEVC hasta 4K; `webrtc` no se admite (no hay WebRTC). HEVC por MSE: el analizador y
+la entrega al proceso de GPU tienen pruebas propias; la prueba extremo a extremo (fragmento generado con el codificador HEVC de
+hardware) se omite en equipos sin ese codificador. Probado con dos pruebas
 extremo a extremo (vídeo y audio juntos y en dos `SourceBuffer`, a trozos que parten las cajas, salto, `remove`, volver a
 añadir, `endOfStream`, la imagen en pantalla y el audio en el sumidero) y en www.youtube.com: tras rechazar las cookies, «Big
 Buck Bunny 60fps 4K» se reproduce con imagen y sonido (al sumidero nulo) y avanza al ritmo del reloj; en la consola solo hay
 avisos propios de YouTube (`Polymer::Attributes: couldn't decode Array as JSON`). Limitaciones:
-- Solo MP4 fragmentado con H.264 (`avc1`/`avc3`) y AAC. Nada de WebM en MSE, ni contenido cifrado (EME), ni `ManagedMediaSource`
+- Solo MP4 fragmentado con H.264 (`avc1`/`avc3`), HEVC (`hvc1`/`hev1`, solo con el proceso de GPU) y AAC. Nada de WebM en MSE, ni contenido cifrado (EME), ni `ManagedMediaSource`
   ni `MediaSource` en workers (`canConstructInDedicatedWorker` es `false`).
 - Si el audio añadido va por delante del vídeo, el reloj se para al acabarse la imagen (`waiting`), como en Chrome, y
   sigue cuando llega el resto.
@@ -268,5 +290,9 @@ No soportado o pendiente:
 - Un archivo puede atascar para siempre el analizador de Windows: a los 10 s sin avanzar (sin contar la red) el elemento recibe
   `error`, y ese hilo queda ocupado hasta que el proceso de medios termina.
 - Hasta que termina la comprobación de formatos (unas décimas al arrancar), `canPlayType` supone H.264, AAC, MP3 y WAV.
+- El proceso de medios de cada renderer nace con su primer vídeo o audio, a la vez que la descarga de los primeros bytes (o al
+  adjuntar un `MediaSource`): crearlo cuesta de 20 ms a 2 s con el equipo cargado y así no se suma. Medido en las pruebas: de
+  los primeros bytes a los metadatos, 50-120 ms. Se adivina el perfil (el de WebM solo si la página dice `webm`); si no se usa, se
+  cierra a los 10 s como cualquiera sin reproductores.
 - La latencia de salida (unos 120 ms en cola) no se descuenta más allá de lo que informa WASAPI, y la sincronía no se ha medido
   con un dispositivo real: las pruebas usan un sumidero nulo.

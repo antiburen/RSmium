@@ -7,7 +7,8 @@
 //! no este disponible; 40 s como mucho por defecto), `esperar_video_gpu <n> [s]` (a que haya `n`
 //! videos decodificandose en el proceso de GPU), `esperar_video_compuesto [s]` (a que la ventana
 //! presente por GPU un fotograma de video compuesto debajo de la pagina), `esperar_video_perdido [s]`
-//! (a que algun video deje la GPU por la ultima `gpu_matar`), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
+//! (a que algun video deje la GPU por la ultima `gpu_matar`), `esperar_permiso [s]` (a que la pestana pregunte un
+//! permiso; se contesta con `orden permitir|bloquear`), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
 //! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
 //! `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
 //! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
@@ -106,6 +107,8 @@ pub struct Runner {
     wait_prompt: Option<Instant>,
     /// Archivo donde cada dialogo de salida anota el titulo de su pestana (`anotar_salidas`).
     leave_log: Option<PathBuf>,
+    /// `esperar_permiso`: hasta que la pestana pregunte un permiso, o el tope.
+    wait_permission: Option<Instant>,
     /// Mayor hueco entre dos pasos (la interfaz bloqueada), desde la ultima orden `gpu`.
     last_step: Option<Instant>,
     max_gap: Duration,
@@ -148,6 +151,7 @@ impl Runner {
             wait_queue: None,
             wait_prompt: None,
             leave_log: None,
+            wait_permission: None,
             last_step: None,
             max_gap: Duration::ZERO,
             window: 0,
@@ -386,6 +390,19 @@ impl Runner {
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
         }
+        if let Some(limit) = self.wait_permission {
+            let w = self.window.min(app.windows.len().saturating_sub(1));
+            let asked = app.windows.get(w).is_some_and(|x| x.tab().permission.is_some());
+            if !asked && now < limit {
+                return false;
+            }
+            self.wait_permission = None;
+            if !asked {
+                log(&self.base, "esperar_permiso: no llego ninguna pregunta");
+            }
+            self.wait_until = Some(now + Duration::from_millis(50));
+            return false;
+        }
         while self.pc < self.lines.len() {
             let line = self.lines[self.pc].clone();
             self.pc += 1;
@@ -549,6 +566,12 @@ impl Runner {
                     self.wait_until = Some(now + Duration::from_millis(50));
                     return false;
                 }
+                "esperar_permiso" => {
+                    // `esperar_permiso [segundos]`: hasta que la pestana muestre una pregunta de permiso.
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(30).clamp(1, 600);
+                    self.wait_permission = Some(now + Duration::from_secs(secs));
+                    return false;
+                }
                 "ventana" => self.window = num(0) as usize,
                 "tecla" => {
                     let (key, mods) = parse_key(rest);
@@ -707,6 +730,7 @@ impl Runner {
                         crate::host::media::gpu_frames_by_pid(),
                         crate::host::media::gpu_last_error()
                     ));
+                    out.push_str(&format!("flujos_gpu {} {}\n", app.s.procs.gpu.video_streams(), app.s.procs.gpu_incognito.video_streams()));
                     self.max_gap = Duration::ZERO;
                     out.push_str(&format!("superficies_fallidas {}\nsuperficie_enorme_pedida {:?}\n", self.surfaces_failed, self.huge_asked));
                     out.push_str(&format!("lienzos_gpu {}\n", gl_layers(app)));

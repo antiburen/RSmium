@@ -470,6 +470,7 @@ pub fn video(c: Cls) -> Cls {
 #[doc(hidden)] // interno de rsm-webapi
 pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     crate::tracks::register(cx, rt, reg)?;
+    crate::capabilities::register(cx, rt, reg)?;
     fn list(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<Vec<(f64, f64)>> {
         let d = cx.obj_data(rt, call.this);
         match d.and_then(|d| cx.s.borrow().objs.get(d).and_then(ObjData::area::<TimeRangesData>).map(|r| r.0.clone())) {

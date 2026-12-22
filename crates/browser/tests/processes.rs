@@ -66,6 +66,9 @@ fn fonts() -> Arc<FontShare> {
     F.get_or_init(|| Arc::new(FontShare::system())).clone()
 }
 
+/// Conexiones WebSocket por origen en un perfil (`MAX_PER_ORIGIN` de `rsm-host`, que no es publico).
+const WS_PER_ORIGIN: usize = 64;
+
 /// Servidor HTTP minimo; guarda las cabeceras recibidas.
 fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -107,6 +110,17 @@ fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
                     "/w-estricto.js" => "Content-Security-Policy: connect-src 'none'\r\n",
                     _ => "",
                 };
+                // Abre tantas conexiones WebSocket al puerto `p` como su origen admite en un perfil.
+                if let Some(port) = path.strip_prefix("/ws-tope?p=") {
+                    let n = WS_PER_ORIGIN;
+                    let body = format!(
+                        "<script>let ok = 0, ko = 0; const fin = () => {{ if (ok + ko == {n}) document.title = 'ws ' + ok + ' ' + ko; }};
+                         for (let i = 0; i < {n}; i++) {{ const w = new WebSocket('ws://127.0.0.1:{port}/', 'chat'); w.onopen = () => {{ ok++; fin(); }}; w.onerror = () => {{ ko++; fin(); }}; }}</script>"
+                    );
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(body.as_bytes()));
+                    return;
+                }
                 let (ct, body): (&str, Vec<u8>) = match path.as_str() {
                     "/csp" | "/csp-ro" | "/csp-form" => ("text/html; charset=utf-8", b"<html><title>csp</title></html>".to_vec()),
                     "/" => (
@@ -1098,7 +1112,9 @@ fn hostile_invalid_messages_are_killed() {
 #[test]
 fn video_requests_wait_for_the_gpu_without_killing_the_renderer() {
     let (mut p, page, _) = hostile("video_con_gpu_arrancando", vec![]);
-    let end = Instant::now() + Duration::from_secs(40);
+    // El plazo solo corta un cuelgue: lo que espera se contesta cuando el proceso de GPU acaba de
+    // arrancar, que con el equipo cargado puede pasar de 40 s (el navegador ya no corta a los 15).
+    let end = Instant::now() + Duration::from_secs(300);
     while Instant::now() < end && !p.console(page).iter().any(|l| l.contains("terminado")) {
         pump_until(&mut p, Duration::from_millis(300), |_| false);
     }
@@ -1819,6 +1835,39 @@ fn websockets_are_opened_by_the_browser_and_mediated() {
 }
 
 #[test]
+fn websocket_limits_are_per_profile() {
+    // El perfil normal y el de incognito tienen sus propias conexiones: llenar el tope de un
+    // origen en uno no deja sin ninguna al otro.
+    let (port, _) = server();
+    let (wsport, _) = ws_server();
+    let mut p = processes("engine_child_entry", vec![]);
+    let url = format!("http://127.0.0.1:{port}/ws-tope?p={wsport}");
+    let mut titles = Vec::new();
+    for incognito in [false, true] {
+        let mut n = net();
+        n.incognito = incognito;
+        let (head, body, _) = n.client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
+        let page = p
+            .create_page(PageOptions { key: SiteKey::for_url(&head.url, incognito), net: n, width: 64, height: 64, scale: 1.0, zoom: 1.0, visible: true })
+            .unwrap();
+        let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+        assert!(p.document_data(page, doc, &body));
+        p.document_end(page, doc, None);
+        let mut title = String::new();
+        pump_until(&mut p, Duration::from_secs(60), |e| {
+            if let PageEvent::Title { title: t, .. } = e {
+                title = t.clone();
+            }
+            title.starts_with("ws ")
+        });
+        titles.push(title);
+    }
+    let all = format!("ws {WS_PER_ORIGIN} 0");
+    assert_eq!(titles, [all.clone(), all], "normal, incognito");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+#[test]
 fn hostile_websocket_orders_are_killed() {
     // Acepta conexiones y nunca contesta al saludo: el WebSocket queda abierto (conectando).
     let silent = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1954,4 +2003,29 @@ fn webcrypto_works_inside_the_sandboxed_renderer() {
     assert!(seen.ends_with(expected), "{seen}");
     p.close_page(page);
     assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Una pagina tiene un solo perfil: si el de su proceso y el de su red no coinciden, no se crea
+/// (una pagina de incognito no acaba en un renderer normal ni con la red normal, ni al reves).
+#[test]
+fn a_page_cannot_mix_profiles() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let mut p = processes("renderer_child_entry", Vec::new());
+    let incognito_net = net();
+    let mut normal_net = net();
+    normal_net.incognito = false;
+    let opts = |incognito: bool, net: &NetContext| PageOptions {
+        key: SiteKey { site: "http://127.0.0.1".into(), incognito, within: None },
+        net: net.clone(),
+        width: 64,
+        height: 64,
+        scale: 1.0,
+        zoom: 1.0,
+        visible: false,
+    };
+    assert!(p.create_page(opts(false, &incognito_net)).is_err(), "proceso normal con la red de incognito");
+    assert!(p.create_page(opts(true, &normal_net)).is_err(), "proceso de incognito con la red normal");
+    assert!(p.create_page(opts(true, &incognito_net)).is_ok());
 }

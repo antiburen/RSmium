@@ -106,6 +106,125 @@ fn mse_audio_and_video_tracks() {
 /// reproductor de pruebas no da fotogramas) contamina igual el lienzo 2D y `texImage2D` lo
 /// rechaza: la decision es del origen, no de si hubo pixeles que copiar. El del mismo origen no.
 #[test]
+fn media_capabilities_agree_with_can_play_type_and_mse() {
+    // Lo que responde `navigator.mediaCapabilities` sale de `canPlayType` (archivos) y de
+    // `MediaSource.isTypeSupported`, y valida como Chrome (mensajes medidos en Chrome).
+    let mut t = Test::scripted();
+    t.load(
+        r#"<!DOCTYPE html><body><script>
+        const out = [], mc = navigator.mediaCapabilities;
+        const V = (ct, x) => Object.assign({ contentType: ct, width: 1280, height: 720, bitrate: 2000000, framerate: 30 }, x || {});
+        const A = ct => ({ contentType: ct, channels: '2', bitrate: 128000, samplerate: 44100 });
+        const ask = async (name, p) => { try { const r = await p(); out.push(name + ' ' + [r.supported, r.smooth, r.powerEfficient, 'keySystemAccess' in r ? String(r.keySystemAccess) : '-'].join()); } catch (e) { out.push(name + ' ' + e.name + ': ' + e.message.replace("Failed to execute 'decodingInfo' on 'MediaCapabilities': ", '')); } };
+        const avc = 'video/mp4; codecs="avc1.42E01E"';
+        (async () => {
+          out.push('mse ' + ['video/mp4', 'audio/mp4', avc].map(t => MediaSource.isTypeSupported(t)).join());
+          await ask('file', () => mc.decodingInfo({ type: 'file', video: V(avc) }));
+          await ask('ms', () => mc.decodingInfo({ type: 'media-source', video: V(avc), audio: A('audio/mp4; codecs="mp4a.40.2"') }));
+          await ask('sincodec', () => mc.decodingInfo({ type: 'file', video: V('video/mp4') }));
+          await ask('mp3', () => mc.decodingInfo({ type: 'file', audio: A('audio/mpeg') }));
+          await ask('dos', () => mc.decodingInfo({ type: 'media-source', video: V('video/mp4; codecs="avc1.42E01E, mp4a.40.2"') }));
+          await ask('vp9', () => mc.decodingInfo({ type: 'media-source', video: V('video/webm; codecs="vp09.00.10.08"') }));
+          await ask('8k', () => mc.decodingInfo({ type: 'file', video: V(avc, { width: 7680, height: 4320 }) }));
+          await ask('webrtc', () => mc.decodingInfo({ type: 'webrtc', video: V(avc) }));
+          await ask('foo', () => mc.decodingInfo({ type: 'file', video: V('video/foo') }));
+          await ask('html', () => mc.decodingInfo({ type: 'file', video: V('text/html') }));
+          await ask('sintipo', () => mc.decodingInfo({ video: V(avc) }));
+          await ask('tipo', () => mc.decodingInfo({ type: 'x', video: V(avc) }));
+          await ask('nada', () => mc.decodingInfo({ type: 'file' }));
+          await ask('ancho', () => mc.decodingInfo({ type: 'file', video: { contentType: avc, height: 1, bitrate: 1, framerate: 1 } }));
+          await ask('fps', () => mc.decodingInfo({ type: 'file', video: V(avc, { framerate: 0 }) }));
+          await ask('vacio', () => mc.decodingInfo());
+          const e = await mc.encodingInfo({ type: 'webrtc', video: V('video/VP8') });
+          out.push('enc ' + Object.keys(e).join() + ' ' + e.supported);
+          try { await mc.encodingInfo({ type: 'record', video: V(avc) }); } catch (x) { out.push('record ' + x.name); }
+          try { new MediaCapabilities(); } catch (x) { out.push('ctor ' + x.name); }
+          out.push('mismo ' + (navigator.mediaCapabilities === mc) + ' ' + Object.prototype.toString.call(mc));
+          document.title = out.join('#');
+        })();
+        </script>"#,
+    );
+    for _ in 0..50 {
+        if t.host.titles.last().is_some_and(|s| s.contains("mismo")) {
+            break;
+        }
+        t.tick(10);
+    }
+    let title = t.host.titles.last().cloned().unwrap_or_default();
+    let want = [
+        "mse false,false,true",
+        "file true,true,true,null",
+        "ms true,true,true,null",
+        "sincodec false,false,false,null",
+        "mp3 true,true,true,null",
+        "dos false,false,false,null",
+        "vp9 false,false,false,null",
+        "8k true,true,false,null",
+        "webrtc false,false,false,null",
+        "foo false,false,false,null",
+        "html TypeError: The video configuration dictionary is not valid.",
+        "sintipo TypeError: Failed to read the 'type' property from 'MediaDecodingConfiguration': Required member is undefined.",
+        "tipo TypeError: Failed to read the 'type' property from 'MediaDecodingConfiguration': The provided value 'x' is not a valid enum value of type MediaDecodingType.",
+        "nada TypeError: The configuration dictionary has neither |video| nor |audio| specified and needs at least one of them.",
+        "ancho TypeError: Failed to read the 'video' property from 'MediaConfiguration': Failed to read the 'width' property from 'VideoConfiguration': Required member is undefined.",
+        "fps TypeError: The video configuration dictionary is not valid.",
+        "vacio TypeError: 1 argument required, but only 0 present.",
+        "enc powerEfficient,smooth,supported false",
+        "record TypeError",
+        "ctor TypeError",
+        "mismo true [object MediaCapabilities]",
+    ];
+    assert_eq!(title.split('#').collect::<Vec<_>>(), want);
+}
+
+#[test]
+fn hevc_in_media_source_only_when_it_plays() {
+    // HEVC solo lo decodifica el proceso de GPU: el navegador lo anuncia en los formatos si lo
+    // hay. Sin el, `isTypeSupported` dice que no, como `canPlayType`; con el, las dos que si.
+    for gpu in [false, true] {
+        let mut t = Test::scripted();
+        let mut names: Vec<String> = ["mp4", "h264", "aac"].iter().map(|s| s.to_string()).collect();
+        if gpu {
+            names.push("hevc".into());
+        }
+        t.page.set_media_formats(rsm_media::mime::Formats::new(names));
+        t.load(
+            r#"<!DOCTYPE html><body><script>
+            const ts = ['video/mp4; codecs="hvc1.1.6.L93.B0"', 'video/mp4; codecs="hev1.1.6.L93.B0, mp4a.40.2"', 'video/mp4; codecs="hvc1"', 'video/mp4; codecs="hvc1x"'];
+            document.title = ts.map(t => MediaSource.isTypeSupported(t) + '/' + (document.createElement('video').canPlayType(t) || 'no')).join(' ')
+              + ' audio ' + MediaSource.isTypeSupported('audio/mp4; codecs="hvc1.1.6.L93.B0"');
+            </script>"#,
+        );
+        let want = if gpu { "true/probably true/probably true/probably false/no audio false" } else { "false/no false/no false/no false/no audio false" };
+        assert_eq!(t.host.titles.last().map(String::as_str), Some(want), "con GPU: {gpu}");
+    }
+}
+
+#[test]
+fn media_capabilities_in_workers() {
+    // Como en Chrome, tambien en `WorkerNavigator`, con las mismas respuestas que la pagina.
+    let mut t = Test::scripted();
+    t.load(
+        r#"<!DOCTYPE html><body><script>
+        const src = `const V = ct => ({ contentType: ct, width: 640, height: 360, bitrate: 1000000, framerate: 30 });
+          Promise.all([navigator.mediaCapabilities.decodingInfo({ type: 'file', video: V('video/mp4; codecs="avc1.42E01E"') }),
+                       navigator.mediaCapabilities.decodingInfo({ type: 'media-source', video: V('video/mp4; codecs="avc1.42E01E"') }),
+                       navigator.mediaCapabilities.decodingInfo({ type: 'file', video: V('video/webm; codecs="vp8"') })])
+            .then(r => postMessage([typeof MediaCapabilities, navigator.mediaCapabilities === navigator.mediaCapabilities].concat(r.map(x => x.supported)).join()));`;
+        const w = new Worker(URL.createObjectURL(new Blob([src])));
+        w.onmessage = e => { document.title = 'worker ' + e.data; };
+        </script>"#,
+    );
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !t.host.titles.last().is_some_and(|s| s.starts_with("worker")) {
+        assert!(std::time::Instant::now() < end, "{:?} {:?}", t.host.titles, t.host.console);
+        t.tick(0);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(t.host.titles.last().unwrap(), "worker function,true,true,true,false");
+}
+
+#[test]
 fn cross_origin_video_without_a_frame_still_taints() {
     let mut t = Test::scripted();
     t.services.borrow_mut().webgl = true;

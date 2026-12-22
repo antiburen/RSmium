@@ -1,4 +1,4 @@
-//! Decodificadores de imagen: PNG/APNG, JPEG, GIF, WebP, BMP e ICO, y codificador PNG. De AVIF
+//! Decodificadores de imagen: PNG/APNG, JPEG, GIF, WebP, BMP e ICO, y codificadores PNG y JPEG. De AVIF
 //! se lee el contenedor (dimensiones, transparencia, mosaico, color y transformaciones), pero
 //! aun no hay decodificador de AV1: `decode` da [`Error::Unsupported`].
 //!
@@ -12,7 +12,7 @@
 //! * [`decode`] / [`decode_scaled`]: primer fotograma; el escalado 1/2, 1/4 y 1/8 es
 //!   nativo en JPEG (IDCT reducida) y por promedio en el resto.
 //! * [`Animation`]: fotogramas bajo demanda sobre un unico lienzo.
-//! * [`encode_png`]: codificador PNG para capturas.
+//! * [`encode_png`]: codificador PNG para capturas; [`encode_jpeg`]: JPEG baseline para el lienzo.
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 #![allow(
@@ -33,6 +33,7 @@ mod common;
 mod gif;
 mod ico;
 mod jpeg;
+mod jpeg_enc;
 mod png;
 mod png_enc;
 mod vp8;
@@ -44,6 +45,7 @@ mod yuv;
 
 pub use anim::{Animation, Frame};
 pub use common::{Image, Limits};
+pub use jpeg_enc::{DEFAULT_JPEG_QUALITY, encode_jpeg};
 pub use png_enc::{PixelFormat, encode_png};
 
 /// Formatos reconocidos.

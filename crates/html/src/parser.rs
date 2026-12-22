@@ -5,7 +5,7 @@ use rsm_dom::{Document, NodeId};
 use crate::encoding::{Decoder, Detection, Encoding, detect, prescan, sniff_bom};
 use crate::input::Input;
 use crate::tokenizer::{Run, Tokenizer};
-use crate::tree_builder::{Notification, TreeBuilder};
+use crate::tree_builder::{Insertion, Notification, TreeBuilder};
 
 /// Bytes que se esperan antes de decidir la codificacion sin informacion externa.
 const SNIFF_BYTES: usize = 1024;
@@ -52,7 +52,14 @@ pub enum ParseEvent {
     EncodingChange(Encoding),
     /// Fin del documento.
     Done,
+    /// Hay [`INSERTION_BATCH`] cambios anotados: el integrador los recoge con
+    /// [`Parser::take_insertions`] y vuelve a llamar a `run`. Solo con
+    /// [`Parser::set_record_insertions`]; asi la lista no crece sin limite.
+    Insertions,
 }
+
+/// Cambios anotados que detienen `run` con [`ParseEvent::Insertions`].
+pub const INSERTION_BATCH: usize = 4096;
 
 enum Bytes {
     /// Se alimenta con texto: la codificacion no aplica.
@@ -139,6 +146,25 @@ impl Parser {
     /// Avisos acumulados desde la ultima llamada.
     pub fn take_notifications(&mut self) -> Vec<Notification> {
         std::mem::take(&mut self.tb.notes)
+    }
+
+    /// Anotar los nodos nuevos que inserta el parser (para `MutationObserver`). Sin observadores
+    /// no hace falta: apagado no cuesta nada.
+    pub fn set_record_insertions(&mut self, on: bool) {
+        self.tb.record = on;
+        if !on {
+            for i in std::mem::take(&mut self.tb.inserted) {
+                for n in i.removed {
+                    self.doc.free_subtree(n);
+                }
+            }
+        }
+    }
+
+    /// Inserciones anotadas desde la ultima llamada, en orden (el texto pendiente ya esta
+    /// insertado siempre que `run` devuelve).
+    pub fn take_insertions(&mut self) -> Vec<Insertion> {
+        std::mem::take(&mut self.tb.inserted)
     }
 
     pub fn feed_str(&mut self, s: &str) {
@@ -286,6 +312,10 @@ impl Parser {
                     self.tb.flush_text(&mut self.doc);
                     self.input.push_marker();
                     return ParseEvent::Script(script);
+                }
+                if self.tb.inserted.len() >= INSERTION_BATCH {
+                    self.tb.flush_text(&mut self.doc);
+                    return ParseEvent::Insertions;
                 }
             }
             if self.tok.eof_emitted() {

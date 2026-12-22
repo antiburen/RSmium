@@ -629,7 +629,7 @@ impl Processes {
         media.set_gpu(false, gpu.clone());
         // Incognito tiene su propio proceso de GPU: nunca ve pixeles del perfil normal ni al reves.
         // Sus videos se decodifican en el, como los del normal en el suyo.
-        let gpu_incognito = gpu::GpuHost::new(cfg.gpu.clone(), waker.clone(), false);
+        let gpu_incognito = gpu::GpuHost::new(gpu::GpuConfig { incognito: true, ..cfg.gpu.clone() }, waker.clone(), false);
         media.set_gpu(true, gpu_incognito.clone());
         Processes {
             cfg,
@@ -774,6 +774,11 @@ impl Processes {
 
     /// Crea una pagina en el renderer de su sitio (lanzandolo si hace falta).
     pub fn create_page(&mut self, o: PageOptions) -> Result<PageId, String> {
+        // Un solo perfil por pagina: el del proceso (`key`) y el de la red tienen que coincidir, o
+        // una pagina de incognito podria acabar en un renderer normal (o con la red normal).
+        if o.key.incognito != o.net.incognito {
+            return Err("el perfil de la pagina y el de su red no coinciden".into());
+        }
         let host = match self.by_key.get(&o.key) {
             Some(&h) => h,
             None => self.launch(&o.key)?,
@@ -2078,7 +2083,7 @@ impl Processes {
             B::WsOpen { doc, socket, url, protocols, .. } => {
                 let Some(ctx) = &p.ctx else { return };
                 let Some(h) = self.hosts.get(&host_id) else { return };
-                let verdict = self.sockets.open(h.chan.clone(), &p.net.client, ctx, page, doc, socket, &url, protocols);
+                let verdict = self.sockets.open(h.chan.clone(), &p.net.client, p.net.incognito, ctx, page, doc, socket, &url, protocols);
                 if verdict == sockets::Verdict::Duplicate {
                     self.violation(host_id, format!("WebSocket {socket} repetido"), out);
                 }

@@ -595,6 +595,7 @@ types: const MEDIA_TICKS: i64
 types: const MIN_AUDIO_RATE: u32
 types: const MSE_CODEC_AAC: u8
 types: const MSE_CODEC_H264: u8
+types: const MSE_CODEC_HEVC: u8
 types: const MSE_CODEC_OPUS: u8
 types: const MSE_CODEC_VP9: u8
 types: enum BroadcastOp

@@ -1,4 +1,4 @@
-//! Enganches del nucleo hacia las areas que pueden vivir en su propio crate: WebGL, IndexedDB,
+//! Enganches del nucleo hacia las areas que pueden vivir en su propio crate: WebGL, lienzo 2D, IndexedDB,
 //! Cache Storage, medios y MSE, y WebCrypto. El nucleo no nombra sus modulos ni sus tipos; los llama por esta
 //! tabla, que la ventana rellena una sola vez (la primera que se crea; las siguientes ya la
 //! encuentran puesta) y que despues no cambia. Son punteros a funciones de Rust: nada de esto es
@@ -30,6 +30,10 @@ pub struct Areas {
     pub media_register: Register,
     pub mse_register: Register,
     pub webgl_register: Register,
+    /// Contexto 2D, `Path2D`, gradientes, patrones, `ImageData`, `ImageBitmap` y `OffscreenCanvas`.
+    pub canvas_register: Register,
+    /// Metodos de `HTMLCanvasElement`, `createImageBitmap` y los ayudantes JS de `ImageData`.
+    pub canvas_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     pub crypto_register: Register,
     /// `PluginArray`, `MimeTypeArray`, `Plugin` y `MimeType` (los del visor de PDF).
     pub plugins_register: Register,
@@ -42,6 +46,10 @@ pub struct Areas {
     /// Trusted Types: sus clases y el getter `trustedTypes` de la ventana.
     pub trusted_register: Register,
     pub trusted_types: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
+    /// Lo que Chrome tiene y el nucleo no: `Notification`, `performance.memory` y lo que falta en
+    /// `window.chrome` (las clases, y despues su instalacion en el realm; `true` en un worker).
+    pub compat_register: Register,
+    pub compat_install: fn(&Rc<Cx>, &mut Runtime, bool) -> Res<()>,
     /// `getContext('webgl' | 'webgl2')` de un `<canvas>` (con su nodo) o de un `OffscreenCanvas`.
     pub webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult,
     /// Imagen actual de un lienzo con contexto WebGL, si lo tiene.
@@ -99,7 +107,8 @@ fn poner_una_vez(celda: &OnceLock<Areas>, a: Areas) {
 }
 
 /// La tabla. Antes de crear la primera ventana no hay areas: se comportan como si faltaran.
-pub(crate) fn areas() -> &'static Areas {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn areas() -> &'static Areas {
     AREAS.get().unwrap_or(&SIN_AREAS)
 }
 
@@ -107,6 +116,8 @@ static SIN_AREAS: Areas = Areas {
     media_register: |_, _, _| Ok(()),
     mse_register: |_, _, _| Ok(()),
     webgl_register: |_, _, _| Ok(()),
+    canvas_register: |_, _, _| Ok(()),
+    canvas_install: |_, _| Ok(()),
     crypto_register: |_, _, _| Ok(()),
     plugins_register: |_, _, _| Ok(()),
     wasm_register: |_, _, _| Ok(()),
@@ -114,6 +125,8 @@ static SIN_AREAS: Areas = Areas {
     permissions_register: |_, _, _| Ok(()),
     trusted_register: |_, _, _| Ok(()),
     trusted_types: |_, _, _| Ok(Value::UNDEFINED),
+    compat_register: |_, _, _| Ok(()),
+    compat_install: |_, _, _| Ok(()),
     webgl_context: |_, _, _, _, _, _, _, _| Ok(Value::NULL),
     webgl_snapshot: |_, _, _| Ok(None),
     webgl_is_global: |_| false,

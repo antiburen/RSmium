@@ -4,6 +4,7 @@ pub mod autofill;
 mod bfcache;
 pub mod cmd;
 mod leave;
+mod legacy;
 pub mod nav;
 pub mod omnibox;
 mod pages;
@@ -382,6 +383,12 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         let chosen = opts.lang.is_some() || crate::locale::ui_language(&profile.settings.permissions) != crate::locale::UI_LANGUAGE_SYSTEM;
         *l = crate::locale::site_languages(ui_lang.code(), chosen, &windows_languages);
     }
+    // Las pruebas no tocan el registro del usuario.
+    if let Some(d) = &profile_dir
+        && opts.test_script.is_none()
+    {
+        legacy::spawn_cleanup(d);
+    }
     let user_agent = opts.user_agent.map(crate::identity::UaVariant::user_agent);
     let hints = opts.effective_client_hints();
     let client_hints = hints.map(crate::identity::net_client_hints);
@@ -571,8 +578,15 @@ impl App {
     /// Pantalla, area de trabajo y ventana reales para la pestana activa de la ventana `w` y sus
     /// marcos (`screen`, `outerWidth`, `screenX`...). El anfitrion solo los envia si cambian.
     fn push_screen(&mut self, w: usize) {
+        if let Some(page) = self.windows[w].tab().page {
+            self.push_screen_to(w, page);
+        }
+    }
+
+    /// Lo mismo para una pagina concreta de la ventana `w` (una recien creada, antes de que
+    /// corra ningun script: si no, `screenX` y compania valdrian 0 hasta el primer repintado).
+    fn push_screen_to(&mut self, w: usize, page: rsm_protocol::PageId) {
         let win = &self.windows[w];
-        let Some(page) = win.tab().page else { return };
         let r = |r: rsm_sys::window::Rect| rsm_protocol::Rect::new(r.x, r.y, r.width, r.height);
         let (screen, avail, window) = (r(win.win.monitor_rect()), r(win.win.monitor_work_area()), r(win.win.frame_rect()));
         self.s.procs.set_tab_screen(page, screen, avail, window);
@@ -633,11 +647,12 @@ impl App {
             self.s.gpu_decoders = decoders;
             self.s.procs.media.refresh_formats();
         }
-        // Cada video, en la GPU solo si el navegador lo compone debajo de una ventana por GPU.
+        // Cada video, en la GPU solo si el navegador lo compone debajo de una ventana por GPU (la
+        // de incognito, en su propio proceso de GPU).
         let shown: Vec<(rsm_protocol::PageId, rsm_protocol::PlayerId)> = self
             .windows
             .iter()
-            .filter(|w| !w.incognito && w.gpu.is_some())
+            .filter(|w| w.gpu.is_some())
             .filter_map(|w| w.tab().page)
             .flat_map(|page| self.s.procs.videos(page).iter().map(move |v| (page, v.player)))
             .collect();
@@ -864,6 +879,8 @@ impl App {
             self.s.downloads.retain(|d| !d.incognito);
             self.waiting.forget(true);
             self.s.closed.retain(|c| !c.incognito);
+            // Su proceso de GPU tambien: la proxima sesion de incognito empieza con uno nuevo.
+            self.s.procs.gpu_incognito.shutdown();
         }
         self.session_dirty = true;
     }
@@ -1398,6 +1415,7 @@ impl App {
             }
         };
         self.s.procs.set_zoom(page, zoom);
+        self.push_screen_to(w, page);
         // `document.referrer` con la politica aplicada, y la longitud del historial de sesion.
         let (referrer, history_length) = {
             let tb = &self.windows[w].tabs[t];

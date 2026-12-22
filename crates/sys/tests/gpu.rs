@@ -884,7 +884,7 @@ fn gpu_sandbox_matrix() {
     let el = rsm_sys::window::EventLoop::new().unwrap();
     let profiles: Vec<(&str, SandboxConfig)> = vec![
         ("renderer (todo cerrado)", SandboxConfig::default()),
-        ("medios estricto (renderer + registryRead)", base()),
+        ("medios estricto (renderer + registryRead + lpacAppExperience)", base()),
         ("+ binarios no Microsoft", with(|c| c.relax.non_microsoft_binaries = true)),
         ("+ codigo dinamico", with(|c| c.relax.dynamic_code = true)),
         ("+ AppContainer normal (no LPAC)", with(|c| c.less_privileged = false)),

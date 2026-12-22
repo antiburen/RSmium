@@ -546,10 +546,12 @@ pub const MSE_CODEC_AAC: u8 = 2;
 pub const MSE_CODEC_VP9: u8 = 3;
 /// Opus en WebM: `config` es el `OpusHead` (`CodecPrivate`).
 pub const MSE_CODEC_OPUS: u8 = 4;
+/// HEVC (`hvc1`/`hev1`): `config` es el `hvcC`; solo lo decodifica el proceso de GPU.
+pub const MSE_CODEC_HEVC: u8 = 5;
 
 wire_struct! {
     /// Pista de Media Source Extensions: `a` y `b` son ancho y alto (video) o frecuencia y
-    /// canales (audio); `config` el `avcC`, el AudioSpecificConfig o el `CodecPrivate` de WebM.
+    /// canales (audio); `config` el `avcC`, el `hvcC`, el AudioSpecificConfig o el `CodecPrivate` de WebM.
     pub struct MseTrack { pub id: u32, pub video: bool, pub codec: u8, pub a: u32, pub b: u32, pub config: Bytes }
 }
 
@@ -582,7 +584,11 @@ impl MseOp {
             MseOp::Tracks { tracks } => {
                 tracks.len() <= MAX_MSE_TRACKS
                     && tracks.iter().all(|t| {
-                        let codec = if t.video { matches!(t.codec, MSE_CODEC_H264 | MSE_CODEC_VP9) } else { matches!(t.codec, MSE_CODEC_AAC | MSE_CODEC_OPUS) };
+                        let codec = if t.video {
+                            matches!(t.codec, MSE_CODEC_H264 | MSE_CODEC_VP9 | MSE_CODEC_HEVC)
+                        } else {
+                            matches!(t.codec, MSE_CODEC_AAC | MSE_CODEC_OPUS)
+                        };
                         codec && t.config.0.len() <= MAX_MSE_CONFIG && t.a <= 1 << 20 && t.b <= 1 << 20
                     })
                     && tracks.iter().enumerate().all(|(i, t)| tracks[..i].iter().all(|o| o.id != t.id))

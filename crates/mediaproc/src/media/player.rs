@@ -135,9 +135,10 @@ impl Source {
                 (rsm_sys::media::Codec::Hevc, w, h, seq) => Some((VIDEO_CODEC_HEVC, w, h, seq)),
                 _ => None,
             },
-            Source::Mse(s) => {
-                s.h264_config(i).map(|(w, h, c)| (VIDEO_CODEC_H264, w, h, c)).or_else(|| s.vp9_config(i).map(|(w, h)| (VIDEO_CODEC_VP9, w, h, Vec::new())))
-            }
+            Source::Mse(s) => s
+                .video_config(i)
+                .map(|(hevc, w, h, c)| (if hevc { VIDEO_CODEC_HEVC } else { VIDEO_CODEC_H264 }, w, h, c))
+                .or_else(|| s.vp9_config(i).map(|(w, h)| (VIDEO_CODEC_VP9, w, h, Vec::new()))),
         }
     }
 

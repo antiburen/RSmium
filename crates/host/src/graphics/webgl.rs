@@ -8,6 +8,7 @@
 //! si no esta, muere, o la pagina ya no existe, la respuesta es de contexto perdido. Si el
 //! proceso de GPU dice que las ordenes no eran validas, el renderer miente y se le expulsa.
 
+use crate::graphics::gpu::GpuStatus;
 use crate::host::{HostMsg, PageEvent, Processes};
 use rsm_protocol::{PageId, ToRenderer};
 use rsm_webgl::gl::remote::{Reply, Request, VIDEO_PIXELS_CTX};
@@ -257,6 +258,8 @@ impl Processes {
                 return;
             }
         }
+        // Tambien si la pagina ya no existe: su renderer (si sigue vivo) espera esta respuesta
+        // con el hilo principal parado, y sin ella esperaria a su plazo.
         self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(data) });
     }
 
@@ -283,7 +286,10 @@ impl Processes {
             let gpu = if p.net.incognito { self.gpu_incognito.clone() } else { self.gpu.clone() };
             if gpu.running() {
                 self.on_gl(host, page, ctx, data, out);
-            } else if !gpu.webgl_available() {
+            } else if !gpu.webgl_available() || matches!(gpu.status(), GpuStatus::Idle) {
+                // Mientras arranca (o se relanza) se espera lo que tarde, sin plazo propio: con el
+                // equipo cargado puede llevar decenas de segundos, y un arranque atascado ya lo da
+                // por caido `GpuHost`. En reposo es que se cerro (la ultima ventana de incognito).
                 self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) });
             } else {
                 // Arrancando o relanzandose; si no hubiera lanzamiento en curso, se lanza.

@@ -940,7 +940,8 @@ pub fn is_worker(cx: &Cx) -> bool {
 }
 
 /// Servicios del integrador si este contexto es un worker.
-pub(crate) fn thread_services(cx: &Cx) -> Option<Arc<dyn ThreadServices>> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn thread_services(cx: &Cx) -> Option<Arc<dyn ThreadServices>> {
     child(cx).map(|c| c.services.clone())
 }
 
@@ -1621,6 +1622,9 @@ pub struct WorkerHost {
 }
 
 impl Host for WorkerHost {
+    fn can_play_type(&mut self, mime: &str) -> &'static str {
+        self.child.services.can_play_type(mime)
+    }
     fn now(&mut self) -> f64 {
         self.start.elapsed().as_secs_f64() * 1000.0
     }
@@ -1994,6 +1998,7 @@ const WORKER_GLOBALS: &[&str] = &[
     "DedicatedWorkerGlobalScope",
     "WorkerNavigator",
     "WorkerLocation",
+    "MediaCapabilities",
     "NetworkInformation",
     "ImageData",
     "ImageBitmap",

@@ -188,6 +188,8 @@ pub struct State {
     /// Raiz -> (guardian, dato).
     pub root_keeper: HashMap<NodeId, (Value, u64)>,
     pub pending_free: Vec<NodeId>,
+    /// Nodos que un `MutationRecord` aun no envuelto mantiene vivos (cuenta).
+    pub pins: HashMap<NodeId, u32>,
     pub objs: Slab,
     /// Contenido de `<template>` -> la plantilla.
     pub template_of: HashMap<NodeId, NodeId>,
@@ -254,6 +256,7 @@ impl Cx {
                 keeper_root: HashMap::new(),
                 root_keeper: HashMap::new(),
                 pending_free: Vec::new(),
+                pins: HashMap::new(),
                 objs: Slab::new(),
                 template_of: HashMap::new(),
                 listeners: HashMap::new(),
@@ -632,6 +635,25 @@ impl Cx {
         Ok(())
     }
     /// Envoltorios vivos del subarbol (incluido el contenido de plantillas).
+    /// Si algun nodo del subarbol esta sujeto por un `MutationRecord`.
+    fn pinned_in(&self, top: NodeId) -> bool {
+        let s = self.s.borrow();
+        if s.pins.is_empty() {
+            return false;
+        }
+        let d = self.doc();
+        let mut stack = vec![top];
+        while let Some(n) = stack.pop() {
+            if s.pins.contains_key(&n) {
+                return true;
+            }
+            stack.extend(d.children(n));
+            stack.extend(d.element(n).and_then(|e| e.template_contents));
+            stack.extend(d.shadow_root(n));
+        }
+        false
+    }
+
     fn wrappers_in(&self, rt: &Runtime, top: NodeId) -> Vec<(Value, u64)> {
         let d = self.doc();
         let s = self.s.borrow();
@@ -726,6 +748,7 @@ impl Cx {
     /// nadie alcanza. Solo se llama fuera de cualquier operacion del DOM.
     pub fn collect(&self, rt: &mut Runtime) {
         let fin = std::mem::take(&mut *self.fin.borrow_mut());
+        let mut unpinned = Vec::new();
         if !fin.objs.is_empty() {
             crate::worker::finalized(self, &fin.objs);
         }
@@ -747,10 +770,22 @@ impl Cx {
                 }
             }
             for d in fin.objs {
-                if let Some(crate::obj::ObjData::Sheet(sd)) = s.objs.remove(d)
-                    && sd.id & crate::shadow::CONSTRUCTED != 0
-                {
-                    self.sh.forget_sheets(&[sd.id]);
+                match s.objs.remove(d) {
+                    Some(crate::obj::ObjData::Sheet(sd)) if sd.id & crate::shadow::CONSTRUCTED != 0 => {
+                        self.sh.forget_sheets(&[sd.id]);
+                    }
+                    Some(crate::obj::ObjData::MutationRecord(r)) => {
+                        for n in r.nodes() {
+                            if let Some(c) = s.pins.get_mut(&n) {
+                                *c -= 1;
+                                if *c == 0 {
+                                    s.pins.remove(&n);
+                                    unpinned.push(n);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
                 }
                 s.listeners.remove(&d);
             }
@@ -762,6 +797,10 @@ impl Cx {
                     s.pending_free.push(root);
                 }
             }
+        }
+        for n in unpinned {
+            let root = self.tree_root(n);
+            self.s.borrow_mut().pending_free.push(root);
         }
         self.free_pending(rt);
     }
@@ -784,6 +823,9 @@ impl Cx {
                 continue;
             }
             if self.keeper_value(rt, root).is_some() {
+                continue;
+            }
+            if self.pinned_in(root) {
                 continue;
             }
             // Si quedara algun envoltorio vivo (p. ej. un nodo que el parser

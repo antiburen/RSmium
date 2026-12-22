@@ -86,6 +86,8 @@ pub struct GpuConfig {
     pub start_cpu_limit: Option<Duration>,
     /// Entradas de lista de bloqueo anadidas (pruebas).
     pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>,
+    /// El proceso de las ventanas de incognito (su propio AppContainer).
+    pub incognito: bool,
 }
 
 /// Adaptador que usa el proceso de GPU.
@@ -345,6 +347,8 @@ struct State {
     crash_log: Vec<String>,
     /// Hay un lanzamiento en curso.
     launching: bool,
+    /// Se pidio cerrarlo mientras arrancaba: al terminar de arrancar se cierra.
+    shut_pending: bool,
 }
 
 pub(crate) struct Inner {
@@ -375,7 +379,7 @@ impl GpuHost {
         };
         let inner = Arc::new(Inner {
             cfg: Mutex::new(cfg),
-            state: Mutex::new(State { status, proc: None, crashes: Vec::new(), crash_log: Vec::new(), launching: false }),
+            state: Mutex::new(State { status, proc: None, crashes: Vec::new(), crash_log: Vec::new(), launching: false, shut_pending: false }),
             waker,
             next_surface: AtomicU32::new(1),
             epoch: AtomicU32::new(0),
@@ -389,7 +393,11 @@ impl GpuHost {
 
     /// Lo lanza si esta activado y aun no se ha intentado.
     pub fn ensure_started(&self) {
-        let idle = { lock(&self.inner.state).proc.is_none() };
+        let idle = {
+            let mut g = lock(&self.inner.state);
+            g.shut_pending = false;
+            g.proc.is_none()
+        };
         if idle {
             Inner::start(&self.inner);
         }
@@ -457,6 +465,27 @@ impl GpuHost {
     /// Pid del proceso (pruebas).
     pub fn pid(&self) -> Option<u32> {
         self.process().map(|p| p.process.pid())
+    }
+
+    /// Lo cierra sin contarlo como caida (se cerro la ultima ventana de incognito): vuelve a
+    /// `Idle` y [`Self::ensure_started`] lanza otro proceso, nuevo. Si esta arrancando, se cierra
+    /// en cuanto termine de arrancar.
+    pub fn shutdown(&self) {
+        let p = {
+            let mut g = lock(&self.inner.state);
+            if g.launching {
+                g.shut_pending = true;
+            }
+            if matches!(g.status, GpuStatus::Running(_) | GpuStatus::Starting) {
+                g.status = GpuStatus::Idle;
+            }
+            g.proc.take()
+        };
+        if let Some(p) = p {
+            self.inner.release(&p);
+        }
+        self.inner.epoch.fetch_add(1, Ordering::AcqRel);
+        (self.inner.waker)();
     }
 
     /// Lo mata como si hubiera fallado (pruebas y pagina de estado).
@@ -531,6 +560,11 @@ impl GpuHost {
         p.send(&m)
     }
 
+    /// Flujos de video abiertos en este proceso (pagina de estado y pruebas).
+    pub fn video_streams(&self) -> usize {
+        self.process().map_or(0, |p| lock(&p.videos).len())
+    }
+
     /// Orden de video para un flujo abierto con [`Self::open_video`].
     pub fn video(&self, m: ToGpu) -> bool {
         let Some(p) = self.process() else { return false };
@@ -571,7 +605,16 @@ impl Inner {
             };
             let mut g = lock(&me.state);
             g.launching = false;
+            let shut = r.is_ok() && std::mem::take(&mut g.shut_pending);
             match r {
+                Ok((p, _)) if shut => {
+                    g.status = GpuStatus::Idle;
+                    drop(g);
+                    me.release(&p);
+                    me.epoch.fetch_add(1, Ordering::AcqRel);
+                    (me.waker)();
+                    return;
+                }
                 Ok((p, info)) => {
                     g.proc = Some(p);
                     g.status = GpuStatus::Running(info);
@@ -598,7 +641,7 @@ impl Inner {
     fn launch(self: &Arc<Self>, attempt: u32) -> Result<(Arc<Proc>, AdapterInfo), LaunchFailure> {
         let fail = |reason: String, crash: bool| LaunchFailure { reason, crash, unborn: false };
         let cfg = lock(&self.cfg).clone();
-        let mut sc = sandbox::gpu_config();
+        let mut sc = if cfg.incognito { sandbox::gpu_incognito_config() } else { sandbox::gpu_config() };
         match &cfg.launch_args {
             Some(a) => {
                 sc.args = a.clone();
@@ -787,8 +830,22 @@ impl Inner {
 
     /// El proceso murio, se colgo o se porto mal: fuera, y a contar la caida.
     pub(crate) fn gone(self: &Arc<Self>, p: &Arc<Proc>, why: &str) {
-        if p.dead.swap(true, Ordering::AcqRel) {
+        if !self.release(p) {
             return;
+        }
+        {
+            let mut g = lock(&self.state);
+            if g.proc.as_ref().is_some_and(|q| Arc::ptr_eq(q, p)) {
+                g.proc = None;
+            }
+        }
+        self.crashed(why);
+    }
+
+    /// Termina el proceso y avisa a sus flujos y contextos. Falso si ya estaba terminado.
+    fn release(&self, p: &Arc<Proc>) -> bool {
+        if p.dead.swap(true, Ordering::AcqRel) {
+            return false;
         }
         let _ = p.process.kill();
         p.chan.close();
@@ -802,13 +859,7 @@ impl Inner {
         for (c, s) in gl {
             s(c, lost.clone());
         }
-        {
-            let mut g = lock(&self.state);
-            if g.proc.as_ref().is_some_and(|q| Arc::ptr_eq(q, p)) {
-                g.proc = None;
-            }
-        }
-        self.crashed(why);
+        true
     }
 
     fn crashed(self: &Arc<Self>, why: &str) {

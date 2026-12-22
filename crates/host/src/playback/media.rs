@@ -27,7 +27,7 @@ use rsm_sys::sandbox::{self, MediaProfile, SandboxedProcess};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::windows::io::AsHandle;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -356,6 +356,8 @@ impl Player {
         self.closed.store(true, Ordering::Release);
         drop(g);
         self.cv.notify_all();
+        // Sin el emisor, el hilo de Media Source Extensions sale de su espera en el acto.
+        lock(&self.mse).take();
     }
 
     pub fn close(&self) {
@@ -431,6 +433,8 @@ pub(crate) struct Inner {
     /// proceso, se les contesta que no. Una por reproductor vivo (la ultima que pidio): un proceso
     /// de medios que repita `GpuOpen` no la hace crecer.
     gpu_waiting: Mutex<Vec<GpuWaiting>>,
+    /// Hilos `rsm-medios-mse` vivos de este navegador (ver [`MediaHub::mse_threads`]).
+    mse_threads: Arc<AtomicUsize>,
 }
 
 /// Apertura en la GPU que espera al arranque: reproductor, codec, ancho, alto y configuracion.
@@ -641,6 +645,20 @@ impl Inner {
         for (_, x) in lock(&self.launching).iter().filter(|(k, _)| f(k)) {
             x.cancelled.store(true, Ordering::Release);
         }
+    }
+
+    /// Lanza ya, en segundo plano, el proceso de medios que `host` pedira en cuanto sepa que
+    /// reproduce: crear el proceso aislado (de decenas de milisegundos a segundos con el equipo
+    /// cargado) se solapa con la descarga de los primeros bytes o con la espera de las pistas
+    /// de un `MediaSource`. Si al final no se usa, se cierra como cualquiera sin reproductores.
+    pub(crate) fn prewarm(self: &Arc<Self>, host: u32, profile: MediaProfile) {
+        if lock(&self.processes).get(&(host, profile)).is_some_and(|p| !p.dead.load(Ordering::Acquire)) {
+            return;
+        }
+        let inner = self.clone();
+        let _ = std::thread::Builder::new().name("rsm-medios-previo".into()).stack_size(256 << 10).spawn(move || {
+            let _ = inner.process((host, profile));
+        });
     }
 
     /// El proceso de `key` dejo de ser de fiar: se termina y sus reproductores reciben un error.
@@ -984,6 +1002,7 @@ impl MediaHub {
                 gpu: Mutex::new([None, None]),
                 gpu_compositing: [AtomicBool::new(false), AtomicBool::new(false)],
                 gpu_waiting: Mutex::default(),
+                mse_threads: Arc::default(),
             }),
         }
     }
@@ -1340,7 +1359,18 @@ impl MediaHub {
         // Los datos los da la propia pagina: no hay respuesta de otro origen.
         p.tell(MediaEvent::Origin { opaque: false });
         let i2 = inner.clone();
+        inner.prewarm(host, MediaProfile::Strict);
+        // Se cuenta antes de lanzarlo: el hilo vive hasta que suelta `_gone`.
+        struct Gone(Arc<AtomicUsize>);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        inner.mse_threads.fetch_add(1, Ordering::AcqRel);
+        let gone = Gone(inner.mse_threads.clone());
         let spawned = std::thread::Builder::new().name("rsm-medios-mse".into()).stack_size(512 << 10).spawn(move || {
+            let _gone = gone;
             if let Err((code, why)) = mediastream::run_mse(&i2, &p, &rx)
                 && !p.closed()
             {
@@ -1656,6 +1686,12 @@ impl MediaHub {
     /// Procesos de medios vivos del perfil de extensiones.
     pub fn extension_processes(&self) -> usize {
         lock(&self.inner.processes).keys().filter(|k| k.1 == MediaProfile::Extensions).count()
+    }
+
+    /// Hilos que alimentan reproductores de Media Source Extensions de este navegador (pruebas y
+    /// pagina de estado).
+    pub fn mse_threads(&self) -> usize {
+        self.inner.mse_threads.load(Ordering::Acquire)
     }
 
     /// Procesos de medios vivos: identificador, memoria privada y residente.

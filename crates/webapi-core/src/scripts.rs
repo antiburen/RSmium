@@ -763,11 +763,23 @@ fn pump_written(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         if has_blocking(cx) {
             return Ok(());
         }
-        let ev = match &mut *cx.doc.borrow_mut() {
-            crate::cx::DocSlot::Parsing(p) => p.run(),
+        // Lo escrito genera registros en el acto, como cualquier cambio del script (tambien si
+        // el observador se creo en este mismo script).
+        let observed = crate::mutation::any_observer(cx);
+        let (ev, list) = match &mut *cx.doc.borrow_mut() {
+            crate::cx::DocSlot::Parsing(p) => {
+                p.set_record_insertions(observed);
+                let ev = p.run();
+                (ev, p.take_insertions())
+            }
             crate::cx::DocSlot::Owned(_) => return Ok(()),
         };
-        let rsm_html::ParseEvent::Script(n) = ev else { return Ok(()) };
+        crate::mutation::parser_inserted(cx, rt, list)?;
+        let n = match ev {
+            rsm_html::ParseEvent::Script(n) => n,
+            rsm_html::ParseEvent::Insertions => continue,
+            _ => return Ok(()),
+        };
         mark_parser_inserted(cx, n);
         if prepare(cx, rt, n, true)? == ScriptOutcome::Blocking {
             return Ok(());

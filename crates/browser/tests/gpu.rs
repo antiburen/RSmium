@@ -613,6 +613,58 @@ fn paused_video_shows_the_frame_of_its_current_time() {
     assert!(ok, "parado en {t}: la imagen es de otro instante (luz {luma:?})");
 }
 
+/// En incognito el video H.264 se decodifica en su propio proceso de GPU y alli se queda (antes
+/// la ventana de incognito no contaba como compuesta por GPU y el video pasaba a software al
+/// segundo). Al cerrar la ultima ventana de incognito su proceso de GPU se cierra, y la siguiente
+/// sesion de incognito tiene uno nuevo.
+#[test]
+fn incognito_video_stays_on_its_gpu_and_the_process_closes_with_the_last_window() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = video_server(clip());
+    let script = format!(
+        "esperar_gpu
+tecla ctrl+shift+n
+esperar 1000
+ventana 1
+navegar http://127.0.0.1:{port}/
+esperar_gpu
+esperar_video_gpu 1
+esperar 3500
+gpu gpu.txt
+cerrar_ventana
+ventana 0
+esperar 500
+gpu gpu.txt
+tecla ctrl+shift+n
+esperar 1000
+ventana 1
+esperar_gpu
+gpu gpu.txt
+salir
+"
+    );
+    let o = run_app("incognito-video", &script, None, None, false);
+    assert_not_hung(&o);
+    let r = o.reports();
+    println!("{r:#?}");
+    assert_eq!(r.len(), 3);
+    assert!(r[0].contains("videos_gpu 1"), "el video de incognito sigue en la GPU: {}", r[0]);
+    assert!(r[0].contains("flujos_gpu 0 1"), "lo decodifica el proceso de GPU de incognito, no el normal: {}", r[0]);
+    let incognito_pid = |s: &str| s.lines().find_map(|l| l.strip_prefix("incognito ")).map(str::to_string).unwrap_or_default();
+    let first = incognito_pid(&r[0]);
+    assert!(first.contains("Some("), "{first}");
+    assert!(r[1].contains("incognito Idle None"), "sin ventanas de incognito su proceso de GPU se cierra: {}", r[1]);
+    let second = incognito_pid(&r[2]);
+    assert!(second.contains("Running") && second.contains("Some("), "{second}");
+    assert_ne!(first.rsplit(' ').next(), second.rsplit(' ').next(), "la nueva sesion de incognito tiene otro proceso de GPU");
+}
+
 /// HEVC (`hvc1`), solo por hardware: el proceso de GPU lo decodifica con el analizador propio y
 /// DXVA, se ve en la ventana y `canPlayType` lo anuncia; sin GPU, `canPlayType` no lo anuncia.
 #[test]
@@ -941,7 +993,7 @@ fn translucent_page_over_gpu_video_blends_with_the_current_frame() {
     // fotograma compuesto. Entre capturas, en vez de una pausa fija (con el equipo cargado podia
     // no haber pasado nada), a que la GPU muestre 9 fotogramas mas (unos 300 ms a 30 fps): cada
     // captura es de otro fotograma.
-    let mut script = String::from("esperar_gpu\nesperar_video_gpu 1\nesperar_video_compuesto\n");
+    let mut script = String::from("esperar_gpu\nesperar_video_gpu 1\nesperar_video_compuesto\nesperar_fotogramas_gpu 3\n");
     for i in 0..12 {
         script.push_str(&format!("esperar_fotogramas_gpu 9\ncapturar c{i}.png\n"));
     }

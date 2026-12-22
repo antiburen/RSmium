@@ -15,6 +15,7 @@ rsm-js.workspace = true
 rsm-webapi-host.workspace = true
 rsm-webapi-core.workspace = true
 rsm-webapi-webgl.workspace = true
+rsm-webapi-canvas.workspace = true
 rsm-webapi-idb.workspace = true
 rsm-webapi-cache.workspace = true
 rsm-webapi-media.workspace = true

@@ -170,6 +170,194 @@ fn mutation_observer() {
 }
 
 #[test]
+fn registros_sujetan_sus_nodos_hasta_leerlos() {
+    // Los envoltorios de un registro se crean al leerlo: hasta entonces sus nodos, ya
+    // fuera del arbol y sin envoltorio, no se pueden liberar ni reutilizar.
+    let (mut w, _) = window();
+    js(
+        &mut w,
+        r#"(() => {
+            const h = document.createElement('section'); document.body.appendChild(h);
+            const mo = new MutationObserver(() => {}); mo.observe(h, { childList: true });
+            h.innerHTML = '<p>uno</p><i>dos</i>'; h.innerHTML = '<b>tres</b>';
+            window.rs = mo.takeRecords(); mo.disconnect(); h.remove();
+        })()"#,
+    );
+    w.collect_garbage();
+    let held = w.node_count();
+    js(&mut w, "for (let i = 0; i < 50; i++) document.body.appendChild(document.createElement('hr')).remove()");
+    w.collect_garbage();
+    check(
+        &mut w,
+        r#"
+        eq(rs.length, 2); eq(rs[0].type, 'childList'); eq(rs[0].target.nodeName, 'SECTION');
+        eq(rs[0].addedNodes[0].textContent + rs[0].addedNodes[1].nodeName, 'unoI');
+        eq(rs[1].removedNodes[1].textContent, 'dos'); eq(rs[1].addedNodes[0].textContent, 'tres');
+        eq(rs[1].addedNodes, rs[1].addedNodes); eq(rs[0].previousSibling, null); eq(rs[0].attributeName, null);
+        "#,
+    );
+    js(&mut w, "rs = null");
+    w.collect_garbage();
+    assert!(w.node_count() + 6 <= held, "los nodos siguen sujetos: {held} -> {}", w.node_count());
+    // Registros que nadie lee: al morir sueltan sus nodos, que nunca tuvieron envoltorio.
+    js(
+        &mut w,
+        r#"(() => {
+            const h = document.createElement('section'); document.body.appendChild(h);
+            const mo = new MutationObserver(() => {}); mo.observe(h, { childList: true });
+            h.innerHTML = '<p>uno</p><i>dos</i><b>tres</b>';
+            window.rs = mo.takeRecords(); mo.disconnect(); h.remove();
+        })()"#,
+    );
+    w.collect_garbage();
+    let held = w.node_count();
+    js(&mut w, "rs = null");
+    w.collect_garbage();
+    assert!(w.node_count() + 7 <= held, "los nodos de registros sin leer siguen sujetos: {held} -> {}", w.node_count());
+}
+
+#[test]
+fn registros_cuentan_sus_valores_antiguos_en_el_monton() {
+    // Un registro sujeta el valor antiguo del atributo mientras el script lo guarde: ese texto
+    // tiene que contar en el monton de JS, o una pagina sujeta memoria sin limite.
+    let (mut w, _) = window();
+    js(
+        &mut w,
+        r#"(() => {
+            const d = document.createElement('div'); document.body.appendChild(d);
+            const mo = new MutationObserver(() => {}); mo.observe(d, { attributes: true, attributeOldValue: true });
+            const big = 'v'.repeat(256 * 1024);
+            for (let i = 0; i <= 40; i++) d.setAttribute('a', big + i);
+            window.rs = mo.takeRecords(); mo.disconnect(); d.removeAttribute('a');
+        })()"#,
+    );
+    w.collect_garbage();
+    let held = w.js_heap_bytes();
+    check(
+        &mut w,
+        "eq(rs.length, 41); eq(rs[40].oldValue.length, 256 * 1024 + 2); eq(rs[40].oldValue.slice(-2), '39'); eq(rs[0].oldValue, null); eq(rs[3].attributeName, 'a');",
+    );
+    js(&mut w, "rs = null");
+    w.collect_garbage();
+    let freed = held.saturating_sub(w.js_heap_bytes());
+    assert!(freed >= 40 * 256 * 1024, "los valores antiguos no cuentan en el monton: se liberaron {freed} bytes");
+}
+
+#[test]
+fn cada_registro_cuenta_en_el_monton() {
+    // Lo de la revision: 200 000 registros de `setAttributeNS` con valores de 64 B. Cada uno
+    // sujeta fuera del monton sus datos y sus textos cortos (de 315 a 530 B medidos); el monton
+    // tiene que crecer mas o menos eso, no solo lo del objeto de JS.
+    const N: usize = 200_000;
+    let (mut w, _) = window();
+    w.collect_garbage();
+    let before = w.js_heap_bytes();
+    js(
+        &mut w,
+        r#"(() => {
+            const d = document.createElement('div'); document.body.appendChild(d);
+            const mo = new MutationObserver(() => {}); mo.observe(d, { attributes: true, attributeOldValue: true });
+            const v = 'v'.repeat(62);
+            for (let i = 0; i < 200000; i++) d.setAttributeNS('urn:x', 'a', v + (i % 100).toString().padStart(2, '0'));
+            window.rs = mo.takeRecords(); mo.disconnect();
+        })()"#,
+    );
+    w.collect_garbage();
+    let held = w.js_heap_bytes();
+    check(&mut w, "eq(rs.length, 200000); eq(rs[199999].oldValue.length, 64); eq(rs[5].attributeNamespace, 'urn:x');");
+    js(&mut w, "rs = null");
+    w.collect_garbage();
+    let grown = held.saturating_sub(before) / N;
+    let freed = held.saturating_sub(w.js_heap_bytes()) / N;
+    // Coste fijo (256), valor antiguo (64), nombre (1) y espacio de nombres (5), mas el objeto.
+    assert!(freed >= 256 + 64 + 6, "cada registro libero {freed} bytes del monton");
+    assert!(grown >= freed && grown < 2048, "cada registro hizo crecer el monton {grown} bytes");
+}
+
+/// Bytes del monton que suelta cada uno de los `n` registros que `make` deja en `rs`.
+fn freed_per_record(make: &str, n: usize) -> usize {
+    let (mut w, _) = window();
+    js(&mut w, make);
+    check(&mut w, &format!("eq(rs.length, {n})"));
+    w.collect_garbage();
+    let held = w.js_heap_bytes();
+    js(&mut w, "rs = null");
+    w.collect_garbage();
+    held.saturating_sub(w.js_heap_bytes()) / n
+}
+
+#[test]
+fn los_textos_cortos_de_un_registro_cuentan() {
+    // Mismo registro salvo el nombre y el espacio de nombres: 1 + 5 B contra 60 + 60 B, cortos
+    // los dos, asi que viven fuera del monton y solo los cuenta el coste nativo del registro.
+    let make = |name: &str, ns: &str| {
+        format!(
+            "(() => {{ const d = document.createElement('div'); const mo = new MutationObserver(() => {{}});
+               mo.observe(d, {{ attributes: true }});
+               for (let i = 0; i < 20000; i++) d.setAttributeNS('{ns}', '{name}', 'x');
+               window.rs = mo.takeRecords(); mo.disconnect(); }})()"
+        )
+    };
+    let short = freed_per_record(&make("a", "urn:x"), 20_000);
+    let long = freed_per_record(&make(&"a".repeat(60), &format!("urn:{}", "x".repeat(56))), 20_000);
+    assert!(long >= short + 110, "textos de 120 B: {long} bytes por registro; de 6 B: {short}");
+}
+
+#[test]
+fn los_nodos_de_un_registro_cuentan() {
+    // Mismo registro salvo los nodos anadidos: 50 contra 1. Los nodos siguen en el documento,
+    // asi que lo que se suelta de mas es la lista del registro (8 B por nodo).
+    let make = |k: usize| {
+        format!(
+            "(() => {{ const d = document.createElement('div'); const mo = new MutationObserver(() => {{}});
+               mo.observe(d, {{ childList: true }}); const h = '<i></i>'.repeat({k});
+               for (let i = 0; i < 4000; i++) d.insertAdjacentHTML('beforeend', h);
+               window.rs = mo.takeRecords(); mo.disconnect(); window.d = d; }})()"
+        )
+    };
+    let one = freed_per_record(&make(1), 4000);
+    let fifty = freed_per_record(&make(50), 4000);
+    assert!(fifty >= one + 49 * 8 * 9 / 10, "50 nodos: {fifty} bytes por registro; 1 nodo: {one}");
+}
+
+#[test]
+fn el_valor_anterior_corto_de_un_registro_cuenta() {
+    // Mismo registro salvo `oldValue`: 1 B contra 60 B, cortos los dos (fuera del monton).
+    let make = |old: &str| {
+        format!(
+            "(() => {{ const t = document.createTextNode('{old}'); const mo = new MutationObserver(() => {{}});
+               mo.observe(t, {{ characterData: true, characterDataOldValue: true }});
+               for (let i = 0; i < 20000; i++) t.data = '{old}';
+               window.rs = mo.takeRecords(); mo.disconnect(); window.t = t; }})()"
+        )
+    };
+    let short = freed_per_record(&make("x"), 20_000);
+    let long = freed_per_record(&make(&"x".repeat(60)), 20_000);
+    assert!(long >= short + 55, "oldValue de 60 B: {long} bytes por registro; de 1 B: {short}");
+}
+
+#[test]
+fn los_nodos_quitados_de_un_registro_cuentan() {
+    // Mismo registro salvo los nodos quitados: 50 contra 1. Los nodos los sigue sujetando la
+    // pagina, asi que lo que se suelta de mas es la lista del registro (8 B por nodo).
+    let make = |k: usize| {
+        format!(
+            "(() => {{ const d = document.createElement('div'); window.keep = []; const mo = new MutationObserver(() => {{}});
+               mo.observe(d, {{ childList: true }}); const h = '<i></i>'.repeat({k});
+               window.rs = [];
+               for (let i = 0; i < 4000; i++) {{
+                 d.insertAdjacentHTML('beforeend', h); for (const n of d.childNodes) keep.push(n); mo.takeRecords();
+                 d.textContent = ''; rs.push(...mo.takeRecords());
+               }}
+               mo.disconnect(); window.d = d; }})()"
+        )
+    };
+    let one = freed_per_record(&make(1), 4000);
+    let fifty = freed_per_record(&make(50), 4000);
+    assert!(fifty >= one + 49 * 8 * 9 / 10, "50 nodos quitados: {fifty} bytes por registro; 1 nodo: {one}");
+}
+
+#[test]
 fn formularios() {
     let (mut w, sh) = window();
     check(
@@ -229,6 +417,9 @@ fn elementos_html() {
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); assert(svg instanceof SVGSVGElement); eq(svg.tagName, 'svg');
         svg.setAttribute('class', 'k'); eq(svg.className.baseVal, 'k');
         const div = document.createElement('div'); div.innerHTML = 'a<br>b<p>c</p>'; eq(div.innerText, 'a\nb\nc');
+        // Iconos SVG (WhatsApp): su <title> no se pinta y no cuenta; el <text> si, en su linea.
+        document.body.append(div); div.innerHTML = '<span>a<svg><title>t1</title><desc>d1</desc><metadata>m1</metadata><style>s1{}</style><text>tx</text><g><title>t2</title></g></svg>b</span>';
+        eq(div.innerText, 'a\ntx\nb');
         div.tabIndex = 3; eq(div.tabIndex, 3); eq(document.createElement('button').tabIndex, 0); eq(document.createElement('span').tabIndex, -1);
         const sel = document.createElement('select'); sel.innerHTML = '<option>a</option><option>b</option>'; eq(sel.selectedOptions.length, 1); sel.multiple = true; eq(sel.selectedOptions.length, 0);
         const det = document.createElement('details'); det.open = true; eq(det.getAttribute('open'), '');

@@ -110,51 +110,104 @@ fn queue(cx: &Cx, rt: &mut Runtime, target: NodeId, kind: Kind<'_>) -> Res<()> {
     Ok(())
 }
 
+/// Datos de un `MutationRecord`. Los envoltorios de los nodos se crean al leerlos;
+/// hasta que muere el registro, sus nodos quedan sujetos (`State::pins`).
+#[doc(hidden)] // interno de rsm-webapi
+pub struct RecData {
+    ty: &'static str,
+    target: NodeId,
+    added: Vec<NodeId>,
+    removed: Vec<NodeId>,
+    prev: Option<NodeId>,
+    next: Option<NodeId>,
+    attr: Option<(Text, Option<Text>)>,
+    old: Option<Text>,
+}
+
+/// Texto de un registro. Los cortos van aqui; los largos, como cadena de JS en una ranura del
+/// registro, para que el monton de JS los cuente (un registro sujeta el valor antiguo de un
+/// atributo, que puede ser enorme, mientras el script lo guarde).
+enum Text {
+    Here(String),
+    /// En la ranura de su mismo nombre (`oldValue`, `attributeName`, `attributeNamespace`).
+    Slot,
+}
+
+/// Mas largo que esto, el texto va al monton de JS (lo que queda fuera no llega a duplicar el
+/// tamano del propio registro).
+const TEXT_HERE: usize = 64;
+
+/// Lo que un registro ocupa fuera del monton de JS ademas de sus textos cortos y sus listas de
+/// nodos: la entrada del almacen, `RecData` y su caja, las cuentas de `pins` de sus nodos.
+/// Medido: entre 315 y 530 bytes por registro, con textos y nodos incluidos.
+const RECORD_BYTES: usize = 256;
+
+impl Text {
+    fn bytes(&self) -> usize {
+        match self {
+            Text::Here(t) => t.capacity(),
+            Text::Slot => 0,
+        }
+    }
+}
+
+impl RecData {
+    /// Nodos que el registro mantiene vivos.
+    pub(crate) fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let ends = [Some(self.target), self.prev, self.next];
+        ends.into_iter().flatten().chain(self.added.iter().copied()).chain(self.removed.iter().copied())
+    }
+}
+
 fn make_record(cx: &Cx, rt: &mut Runtime, target: NodeId, kind: &Kind<'_>, want_old: bool) -> Res<Value> {
-    let c = cx.c().get("MutationRecord");
-    let rec = cx.new_obj(rt, c, ObjData::MutationRecord)?;
-    let t = cx.wrap(rt, target)?;
-    cx.slot_set(rt, rec, "target", t)?;
-    let (ty, added, removed, prev, next) = match kind {
-        Kind::ChildList { added, removed, prev, next } => ("childList", added.to_vec(), removed.to_vec(), *prev, *next),
+    let mut big: Vec<(&'static str, String)> = Vec::new();
+    let mut r = RecData { ty: "childList", target, added: Vec::new(), removed: Vec::new(), prev: None, next: None, attr: None, old: None };
+    match kind {
+        Kind::ChildList { added, removed, prev, next } => {
+            (r.added, r.removed, r.prev, r.next) = (added.to_vec(), removed.to_vec(), *prev, *next);
+        }
         Kind::Attributes { name, ns, old } => {
-            let n = rt.string(name)?;
-            cx.slot_set(rt, rec, "attributeName", n)?;
-            if let Some(ns) = ns {
-                let n = rt.string(&ns.as_str())?;
-                cx.slot_set(rt, rec, "attributeNamespace", n)?;
-            }
-            if want_old && let Some(o) = old {
-                let v = rt.string(o)?;
-                cx.slot_set(rt, rec, "oldValue", v)?;
-            }
-            ("attributes", Vec::new(), Vec::new(), None, None)
+            r.ty = "attributes";
+            let ns = ns.as_ref().map(|n| n.as_str().to_string());
+            r.attr = Some((text(&mut big, "attributeName", name.to_string()), ns.map(|n| text(&mut big, "attributeNamespace", n))));
+            r.old = old.filter(|_| want_old).map(|o| text(&mut big, "oldValue", o.to_string()));
         }
         Kind::CharacterData { old } => {
-            if want_old {
-                let v = rt.string(old)?;
-                cx.slot_set(rt, rec, "oldValue", v)?;
-            }
-            ("characterData", Vec::new(), Vec::new(), None, None)
+            r.ty = "characterData";
+            r.old = want_old.then(|| text(&mut big, "oldValue", old.to_string()));
         }
-    };
-    let tv = rt.string(ty)?;
-    cx.slot_set(rt, rec, "type", tv)?;
-    let a = crate::collections::static_list(cx, rt, &added)?;
-    cx.slot_set(rt, rec, "addedNodes", a)?;
-    let r = crate::collections::static_list(cx, rt, &removed)?;
-    cx.slot_set(rt, rec, "removedNodes", r)?;
-    // Los nodos quitados deben seguir vivos mientras viva el registro.
-    for &n in &removed {
-        let w = cx.wrap(rt, n)?;
-        let keep = cx.slot_obj(rt, rec, "keep")?;
-        crate::bind::define(cx, rt, keep, &format!("{}", n.index()), w)?;
     }
-    let p = cx.wrap_opt(rt, prev)?;
-    cx.slot_set(rt, rec, "previousSibling", p)?;
-    let n = cx.wrap_opt(rt, next)?;
-    cx.slot_set(rt, rec, "nextSibling", n)?;
-    Ok(rec)
+    {
+        let mut s = cx.s.borrow_mut();
+        for n in r.nodes() {
+            *s.pins.entry(n).or_insert(0) += 1;
+        }
+    }
+    // Lo que el registro sujeta fuera del monton cuenta en el: una pagina que guarda millones de
+    // registros llega al limite de su monton en vez de crecer sin tope.
+    let texts = r.attr.as_ref().map_or(0, |(n, ns)| n.bytes() + ns.as_ref().map_or(0, Text::bytes)) + r.old.as_ref().map_or(0, Text::bytes);
+    let extra = RECORD_BYTES + texts + (r.added.capacity() + r.removed.capacity()) * size_of::<NodeId>();
+    // Sin almacen privado: solo lo necesitan las listas, y se crea al leerlas.
+    let c = cx.c().get("MutationRecord");
+    let data = cx.s.borrow_mut().objs.insert(ObjData::MutationRecord(Box::new(r)));
+    let v = rt.new_host_object(c, data);
+    // Los datos nativos viven lo que el objeto: se sueltan en su finalizador, asi que no hace
+    // falta devolver la cuenta antes.
+    rt.set_host_extra_bytes(v, u32::try_from(extra).unwrap_or(u32::MAX));
+    for (key, t) in big {
+        let js = rt.string(&t).map_err(|e| cx.jerr(e))?;
+        cx.slot_set(rt, v, key, js)?;
+    }
+    Ok(v)
+}
+
+/// `t` en el registro si es corto; si no, apartado en `big` para su ranura `key`.
+fn text(big: &mut Vec<(&'static str, String)>, key: &'static str, t: String) -> Text {
+    if t.len() <= TEXT_HERE {
+        return Text::Here(t);
+    }
+    big.push((key, t));
+    Text::Slot
 }
 
 fn observer_value(cx: &Cx, rt: &mut Runtime, obs: u64) -> Res<Option<Value>> {
@@ -184,18 +237,16 @@ fn observer_value(cx: &Cx, rt: &mut Runtime, obs: u64) -> Res<Option<Value>> {
 
 fn enqueue_record(cx: &Cx, rt: &mut Runtime, obs: u64, rec: Value) -> Res<()> {
     let Some(ov) = observer_value(cx, rt, obs)? else { return Ok(()) };
-    {
-        let mut s = cx.s.borrow_mut();
-        if let Some(ObjData::MutationObserver(o)) = s.objs.get_mut(obs) {
-            if o.pending >= MAX_PENDING_RECORDS {
-                return Ok(());
-            }
+    // `pending` es la longitud de la cola "q" (interna: el script no la ve hasta que se le entrega).
+    let len = match cx.s.borrow_mut().objs.get_mut(obs) {
+        Some(ObjData::MutationObserver(o)) if o.pending < MAX_PENDING_RECORDS => {
             o.pending += 1;
+            o.pending - 1
         }
-    }
+        _ => return Ok(()),
+    };
     let q = cx.slot_get(rt, ov, "q")?;
-    let len = crate::bind::get(cx, rt, q, "length")?.as_number().unwrap_or(0.0) as u32;
-    rt.define_property(q, &len.to_string(), rec, true).map_err(|e| cx.jerr(e))?;
+    rt.set_index(q, len as u32, rec).map_err(|e| cx.jerr(e))?;
     let need_root = !cx.page.borrow().mo.pending.iter().any(|x| x.0 == obs);
     if need_root {
         let r = rt.root(ov);
@@ -222,6 +273,26 @@ pub(crate) fn queue_child_list(
         return Ok(());
     }
     queue(cx, rt, target, Kind::ChildList { added, removed, prev, next })
+}
+/// Hay algun observador registrado (si no, el parser no necesita anotar sus inserciones).
+#[doc(hidden)] // interno de rsm-webapi
+pub fn any_observer(cx: &Cx) -> bool {
+    !cx.page.borrow().mo.regs.is_empty()
+}
+
+/// Nodos que inserto el parser: un registro `childList` por nodo, con los hermanos que tenia al
+/// insertarse. Se entregan en el siguiente punto de control de microtareas.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn parser_inserted(cx: &Cx, rt: &mut Runtime, list: Vec<rsm_html::Insertion>) -> Res<()> {
+    // Los nodos que quito el parser se liberan cuando ya nada los sujete (ni un registro).
+    cx.s.borrow_mut().pending_free.extend(list.iter().flat_map(|i| i.removed.iter().copied()));
+    for i in list {
+        match i.node {
+            Some(n) => queue_child_list(cx, rt, i.parent, &[n], &[], i.prev, i.next)?,
+            None => queue_child_list(cx, rt, i.parent, &i.added, &i.removed, i.prev, i.next)?,
+        }
+    }
+    Ok(())
 }
 pub(crate) fn queue_attribute(cx: &Cx, rt: &mut Runtime, target: NodeId, name: &str, ns: Option<Atom>, old: Option<&str>) -> Res<()> {
     queue(cx, rt, target, Kind::Attributes { name, ns, old })
@@ -412,10 +483,45 @@ fn take_records(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     Ok(q)
 }
 
-fn rec_slot(name: &'static str, default_null: bool) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
-    move |cx, rt, call| {
-        let v = cx.slot_get(rt, call.this, name)?;
-        Ok(if v.is_undefined() && default_null { Value::NULL } else { v })
+/// Lee un campo del registro: `f` da un valor ya hecho o la lista de nodos.
+fn rec_get(cx: &Cx, rt: &mut Runtime, this: Value, f: impl Fn(&RecData) -> Field) -> HostResult {
+    let d = cx.obj_data(rt, this).unwrap_or(0);
+    let field = match cx.s.borrow().objs.get(d) {
+        Some(ObjData::MutationRecord(r)) => f(r),
+        _ => return Err(cx.type_error(rt, "Illegal invocation")),
+    };
+    Ok(match field {
+        Field::Str(Some(v)) => rt.string(&v)?,
+        Field::Str(None) => Value::NULL,
+        Field::Slot(key) => cx.slot_get(rt, this, key)?,
+        Field::Node(n) => cx.wrap_opt(rt, n)?,
+        Field::List(key, nodes) => {
+            let v = cx.slot_get(rt, this, key)?;
+            if v.is_object() {
+                return Ok(v);
+            }
+            let l = crate::collections::static_list(cx, rt, &nodes)?;
+            cx.slot_set(rt, this, key, l)?;
+            l
+        }
+    })
+}
+
+enum Field {
+    Str(Option<String>),
+    Node(Option<NodeId>),
+    List(&'static str, Vec<NodeId>),
+    /// Texto largo, en su ranura.
+    Slot(&'static str),
+}
+
+impl Field {
+    fn text(t: Option<&Text>, key: &'static str) -> Field {
+        match t {
+            Some(Text::Here(s)) => Field::Str(Some(s.clone())),
+            Some(Text::Slot) => Field::Slot(key),
+            None => Field::Str(None),
+        }
     }
 }
 
@@ -440,15 +546,15 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("takeRecords", 0, take_records)
         .obj(rt, reg);
     Cls::new(cx, "MutationRecord")
-        .getter("type", rec_slot("type", false))
-        .getter("target", rec_slot("target", true))
-        .getter("addedNodes", rec_slot("addedNodes", true))
-        .getter("removedNodes", rec_slot("removedNodes", true))
-        .getter("previousSibling", rec_slot("previousSibling", true))
-        .getter("nextSibling", rec_slot("nextSibling", true))
-        .getter("attributeName", rec_slot("attributeName", true))
-        .getter("attributeNamespace", rec_slot("attributeNamespace", true))
-        .getter("oldValue", rec_slot("oldValue", true))
+        .getter("type", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::Str(Some(r.ty.into()))))
+        .getter("target", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::Node(Some(r.target))))
+        .getter("addedNodes", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::List("addedNodes", r.added.clone())))
+        .getter("removedNodes", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::List("removedNodes", r.removed.clone())))
+        .getter("previousSibling", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::Node(r.prev)))
+        .getter("nextSibling", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::Node(r.next)))
+        .getter("attributeName", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::text(r.attr.as_ref().map(|a| &a.0), "attributeName")))
+        .getter("attributeNamespace", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::text(r.attr.as_ref().and_then(|a| a.1.as_ref()), "attributeNamespace")))
+        .getter("oldValue", |cx, rt, c| rec_get(cx, rt, c.this, |r| Field::text(r.old.as_ref(), "oldValue")))
         .obj(rt, reg);
     Ok(())
 }

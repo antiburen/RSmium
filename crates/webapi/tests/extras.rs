@@ -251,3 +251,132 @@ fn query_command_supported() {
     let (mut w, _) = window();
     assert_eq!(js(&mut w, "[typeof document.queryCommandSupported, document.queryCommandSupported('copy')].join()"), "function,false");
 }
+
+/// `performance.memory` como Chrome sin `--enable-precise-memory-info`: `MemoryInfo` no es un
+/// global, cada lectura da un objeto nuevo, los tamanos caen en los cubos de Blink (multiplos de
+/// 10 000 desde unos 10 MB) y la lectura se guarda 20 minutos: lo que se reserve mientras tanto
+/// no se ve, y pasado el plazo si.
+#[test]
+fn memoria_de_performance_como_chrome() {
+    let (mut w, s) = window();
+    check(
+        &mut w,
+        r#"
+        eq(typeof MemoryInfo, 'undefined'); eq('memory' in performance, true);
+        const m = performance.memory; assert(m !== performance.memory, 'objeto nuevo en cada lectura');
+        eq(Object.prototype.toString.call(m), '[object MemoryInfo]');
+        eq(Object.keys(Object.getPrototypeOf(m)).join(), 'totalJSHeapSize,usedJSHeapSize,jsHeapSizeLimit');
+        for (const k of ['totalJSHeapSize', 'usedJSHeapSize', 'jsHeapSizeLimit']) {
+          const v = m[k]; assert(Number.isInteger(v) && v >= 10000000 && v % 10000 === 0, k + ' ' + v);
+        }
+        assert(m.usedJSHeapSize <= m.totalJSHeapSize && m.totalJSHeapSize <= m.jsHeapSizeLimit);
+        // El limite de V8 (4 294 705 152) cae por encima del ultimo cubo: Chrome dice 3 760 000 000.
+        eq(m.jsHeapSizeLimit, 3760000000);
+        const d = Object.getOwnPropertyDescriptor(Performance.prototype, 'memory');
+        eq(typeof d.get, 'function'); eq(d.set, undefined); eq(d.enumerable, true);
+        throws(() => d.get.call({}), 'TypeError');
+        globalThis.antes = m.usedJSHeapSize;
+        globalThis.lastre = []; for (let i = 0; i < 40; i++) lastre.push(new Array(100000).fill(i + 0.5));
+        eq(performance.memory.usedJSHeapSize, antes, 'lo reservado no se ve hasta que caduca la lectura');
+        "#,
+    );
+    s.now.set(s.now.get() + 20.0 * 60.0 * 1000.0 + 1.0);
+    check(
+        &mut w,
+        "assert(performance.memory.usedJSHeapSize > antes, 'pasado el plazo, la lectura nueva: ' + performance.memory.usedJSHeapSize + ' ' + antes);",
+    );
+}
+
+/// `Notification`: "default" mientras no se pregunte (y "denied" sin contexto seguro, sin
+/// preguntar), `requestPermission()` pasa por el navegador una sola vez aunque se llame varias, y
+/// la respuesta cumple todas las promesas y llama a las funciones de la forma antigua; despues ya
+/// no se pregunta.
+#[test]
+fn notificaciones_por_el_flujo_de_permisos() {
+    let (mut w, s) = window();
+    check(
+        &mut w,
+        r#"
+        eq(Notification.permission, 'default'); eq(Notification.maxActions, 2);
+        globalThis.r = [];
+        Notification.requestPermission().then(v => r.push('p1:' + v));
+        Notification.requestPermission(v => r.push('f:' + v)).then(v => r.push('p2:' + v));
+        throws(() => Notification.requestPermission(5), 'TypeError');
+        "#,
+    );
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "r.join()"), "", "nadie contesto aun");
+    let asked = s.permissions.borrow().clone();
+    assert_eq!(asked.len(), 1, "una sola pregunta al navegador: {asked:?}");
+    assert_eq!(asked[0].0, rsm_webapi::Permission::Notifications);
+    w.permission_reply(asked[0].1, true);
+    w.run_tasks(100);
+    // La funcion se llama al llegar la respuesta; las promesas, en sus microtareas.
+    assert_eq!(js(&mut w, "r.join()"), "f:granted,p1:granted,p2:granted");
+    check(&mut w, "eq(Notification.permission, 'granted'); Notification.requestPermission().then(v => r.push('otra:' + v));");
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "r.join()"), "f:granted,p1:granted,p2:granted,otra:granted");
+    assert_eq!(s.permissions.borrow().len(), 1, "lo contestado no se vuelve a preguntar");
+    // Una respuesta que llega sin nadie esperando no cambia nada.
+    w.permission_reply(asked[0].1, false);
+    w.run_tasks(100);
+    check(&mut w, "eq(Notification.permission, 'granted');");
+
+    // Sin contexto seguro: "denied" sin preguntar.
+    let (mut w, s) = window_with("<!DOCTYPE html>", WindowOptions { url: "http://example.test/".into(), ..Default::default() });
+    check(&mut w, "eq(Notification.permission, 'denied'); globalThis.r = []; Notification.requestPermission().then(v => r.push(v));");
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "r.join()"), "denied");
+    assert!(s.permissions.borrow().is_empty());
+
+    // Respuesta que el navegador ya sabe (lo contestado antes para el origen).
+    let (mut w, s) = window();
+    s.permission_answer.set(Some(false));
+    check(&mut w, "globalThis.r = []; Notification.requestPermission().then(v => r.push(v));");
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "r.join() + ' ' + Notification.permission"), "denied denied");
+}
+
+/// Muchas peticiones a la vez: una pregunta al navegador; mas de 16 esperando se quedan en
+/// "default" sin acumular nada.
+#[test]
+fn notificaciones_acotadas() {
+    let (mut w, s) = window();
+    check(&mut w, "globalThis.r = []; for (let i = 0; i < 40; i++) Notification.requestPermission().then(v => r.push(v));");
+    w.run_tasks(200);
+    assert_eq!(s.permissions.borrow().len(), 1);
+    assert_eq!(js(&mut w, "r.length + ' ' + r.every(v => v === 'default')"), "24 true");
+    let id = s.permissions.borrow()[0].1;
+    w.permission_reply(id, false);
+    w.run_tasks(200);
+    assert_eq!(js(&mut w, "r.length + ' ' + r.filter(v => v === 'denied').length"), "40 16");
+}
+
+/// `new Notification()` valida sus opciones como Chrome, se queda con sus valores y, como aun no
+/// se muestran notificaciones del sistema, lanza `error`.
+#[test]
+fn notificacion_nueva() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        throws(() => new Notification(), 'TypeError', 'sin titulo');
+        throws(() => Notification('x'), 'TypeError', 'sin new');
+        throws(() => new Notification('x', { dir: 'arriba' }), 'TypeError', 'dir');
+        throws(() => new Notification('x', { silent: true, vibrate: [100] }), 'TypeError', 'silent');
+        throws(() => new Notification('x', { renotify: true }), 'TypeError', 'renotify');
+        throws(() => new Notification('x', { actions: [{ action: 'a', title: 'A' }] }), 'TypeError', 'actions');
+        const n = new Notification('hola', { body: 'b', icon: 'i.png', vibrate: [1, 2, 3, 4], data: { a: 1 } });
+        assert(n instanceof EventTarget);
+        eq(n.title, 'hola'); eq(n.body, 'b'); eq(n.dir, 'auto'); eq(n.lang, ''); eq(n.tag, '');
+        eq(n.icon, 'https://example.test/dir/i.png'); eq(n.badge, ''); eq(n.image, '');
+        eq(n.vibrate.join(), '1,2,3'); assert(Object.isFrozen(n.vibrate)); eq(n.actions.length, 0);
+        eq(n.data.a, 1); eq(n.renotify, false); eq(n.silent, false); eq(n.requireInteraction, false);
+        eq(new Notification('x').data, null);
+        assert(Number.isInteger(n.timestamp));
+        globalThis.ev = []; n.onerror = e => ev.push(e.type); n.addEventListener('show', () => ev.push('show'));
+        "#,
+    );
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "ev.join()"), "error");
+}

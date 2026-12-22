@@ -25,12 +25,12 @@ pub use work::take as work_taken;
 
 use rsm_dom::{Document, NodeId};
 
-pub use parser::{ParseEvent, Parser, ParserOptions};
+pub use parser::{INSERTION_BATCH, ParseEvent, Parser, ParserOptions};
 /// Codificaciones (Encoding Standard): el crate `rsm-encoding`, aqui por compatibilidad.
 pub use rsm_encoding as encoding;
 pub use rsm_encoding::Encoding;
 pub use serialize::{serialize, serialize_outer, serialize_with};
-pub use tree_builder::{MAX_ACTIVE_FORMATTING, MAX_DEPTH, Notification};
+pub use tree_builder::{Insertion, MAX_ACTIVE_FORMATTING, MAX_DEPTH, Notification};
 
 use input::Input;
 use tokenizer::{Run, Tokenizer};
@@ -42,6 +42,7 @@ fn drive(mut p: Parser) -> Document {
             ParseEvent::Script(_) => p.script_finished(),
             ParseEvent::EncodingChange(_) => {}
             ParseEvent::Done | ParseEvent::NeedInput | ParseEvent::InsertionPoint => break,
+            ParseEvent::Insertions => {}
         }
     }
     p.into_document()

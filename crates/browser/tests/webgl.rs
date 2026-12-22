@@ -278,6 +278,94 @@ fn script(port: u16, incognito: bool) -> String {
     s
 }
 
+/// Un contexto pedido mientras el proceso de GPU arranca espera lo que tarde: con el equipo
+/// cargado arrancar lleva mas de 15 s, y antes el contexto se daba por perdido a los 15 s de
+/// reloj. `lento` tarda 20 s en saludar, avanzando (no es un arranque atascado).
+#[test]
+fn a_context_waits_for_a_slow_gpu_start() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = server();
+    let s = format!("navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo webgl: 180\ntitulo titulos.txt\nsalir\n");
+    let o = run("lento", &s, Some("lento"), false);
+    assert_eq!(o.code, 0);
+    assert_eq!(o.titles(), vec!["webgl:rojo".to_string()], "el contexto debe esperar al proceso de GPU");
+}
+
+/// Servidor de [`closing_a_waiting_page_frees_its_renderer`]: `/` pide un contexto WebGL en
+/// cuanto dice que va a pedirlo; `/vivo`, del mismo sitio (el mismo renderer), con `dibuja()`
+/// pinta verde con WebGL y pone en el titulo el pixel que lee.
+fn waiting_server() -> u16 {
+    use std::io::{Read, Write};
+    const WAITS: &str = "<!doctype html><title>cargando</title><canvas id=c></canvas><script>
+document.title = 'pidiendo';
+setTimeout(() => { const gl = document.getElementById('c').getContext('webgl'); if (gl) { gl.clearColor(1, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); } }, 50);
+</script>";
+    const ALIVE: &str = "<!doctype html><title>listo</title><canvas id=c></canvas><script>
+function dibuja() {
+  const gl = document.getElementById('c').getContext('webgl');
+  const px = new Uint8Array(4);
+  if (gl) { gl.clearColor(0, 1, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); }
+  document.title = 'vivo ' + (px[0] < 16 && px[1] > 240 && px[2] < 16 ? 'verde' : px.join());
+}
+</script>";
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf);
+                let body = if req.starts_with("GET /vivo ") { ALIVE } else { WAITS };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(body.as_bytes()));
+            });
+        }
+    });
+    port
+}
+
+/// Una pagina que espera a WebGL mientras el proceso de GPU arranca (`lento`: 20 s) y se cierra
+/// no deja sin WebGL a su renderer: otra pestana del mismo sitio dibuja. Las peticiones de WebGL
+/// del proceso van de una en una, y antes el navegador descartaba en silencio la que esperaba la
+/// pagina cerrada: el renderer seguia esperandola, con el turno tomado, el plazo entero (10
+/// minutos), y con el todo el WebGL de sus paginas. Ahora el navegador contesta "contexto perdido"
+/// y, ademas, el renderer deja de esperar en cuanto sabe que la pagina se cerro.
+#[test]
+fn closing_a_waiting_page_frees_its_renderer() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = waiting_server();
+    // La otra pagina se carga antes, para que el renderer no se cierre con la que espera. Los
+    // plazos solo son topes contra cuelgues de la prueba.
+    let s = format!(
+        "navegar http://127.0.0.1:{port}/vivo\nesperar_titulo listo 60\n\
+         tecla ctrl+t\nnavegar http://127.0.0.1:{port}/\nesperar_titulo pidiendo 60\ntecla ctrl+w\n\
+         js dibuja()\nesperar_titulo vivo 150\ntitulo titulos.txt\nsalir\n"
+    );
+    let o = run("cerrar-esperando", &s, Some("lento"), false);
+    assert_eq!(o.code, 0);
+    assert_eq!(o.titles(), vec!["vivo verde".to_string()], "el WebGL de las otras paginas del renderer debe seguir");
+}
+
 #[test]
 fn draws_through_the_gpu_process_in_both_profiles() {
     if sandbox::is_sandboxed_child() {

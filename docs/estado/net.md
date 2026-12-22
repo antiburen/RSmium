@@ -20,8 +20,11 @@ proxy HTTP/2). Apretón de manos con `Sec-WebSocket-Key` aleatoria de CNG y comp
 subprotocolos (el servidor solo puede elegir uno pedido), tramas de texto y binarias con fragmentación (los mensajes
 salientes de más de 256 KiB van en fragmentos, leyendo entre uno y otro para no bloquearse con un eco), ping/pong, cierre
 con código y motivo (códigos de cierre y UTF-8 validados), enmascarado de todas las tramas del cliente con máscara nueva
-por trama, UTF-8 estricto en los textos y `permessage-deflate` (sin contexto compartido en ningún sentido, acordado en el
-apretón de manos; el cliente nunca comprime lo que envía). Mismas políticas que `fetch`: contenido mixto, puertos vetados,
+por trama, UTF-8 estricto en los textos y `permessage-deflate` con la oferta de Chrome (`permessage-deflate;
+client_max_window_bits`): el servidor puede comprimir con contexto compartido entre mensajes (un solo flujo DEFLATE por
+conexión, cada mensaje acotado por separado) o sin él, y elegir `server_max_window_bits` y `client_max_window_bits`; el
+cliente nunca comprime lo que envía. Si el servidor cierra el flujo con un bloque final, el siguiente mensaje empieza otro
+sin la ventana anterior (no se ha visto en la práctica). Los parámetros entre comillas deben cerrarlas, y uno repetido es un fallo, como en Chrome. Mismas políticas que `fetch`: contenido mixto, puertos vetados,
 HSTS, protección de red local sobre la IP resuelta, cookies con sus reglas de terceros (también se guardan las de
 `Set-Cookie` del 101) y `ws:` solo hacia loopback o hosts que el usuario autorizó. Límites: 16 MiB por mensaje (ya
 descomprimido: tope contra bombas) y por trama (la longitud declarada se compara antes de reservar nada), 16 MiB en cola de

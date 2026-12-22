@@ -191,7 +191,7 @@ pub struct NavigationRequest {
     pub form: bool,
 }
 
-pub use rsm_webapi::{FrameSel, NamedBase, PageBudget, WindowRef, WsNotice, validate_message};
+pub use rsm_webapi::{FrameSel, NamedBase, PageBudget, Permission, WindowRef, WsNotice, validate_message};
 
 /// Lo que un documento pide cargar en uno de sus marcos.
 #[derive(Debug, Clone)]
@@ -647,6 +647,12 @@ pub trait ScriptServices {
     fn request_storage_access(&mut self, id: u32) -> Option<bool> {
         let _ = id;
         Some(self.storage_access())
+    }
+    /// Un permiso que pide la pagina (`Notification.requestPermission()`): `Some` si ya se sabe;
+    /// si no, la respuesta llega con `Page::permission_reply(id, ..)`. Sin navegador, denegado.
+    fn request_permission(&mut self, what: Permission, id: u32) -> Option<bool> {
+        let _ = (what, id);
+        Some(false)
     }
     /// `session` elige `sessionStorage`.
     fn storage(&mut self, session: bool, op: StorageOp<'_>) -> Result<StorageReply, StorageError> {

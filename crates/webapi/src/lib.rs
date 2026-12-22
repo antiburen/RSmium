@@ -64,6 +64,7 @@ use rsm_webapi_wasm::wasm;
 use rsm_webapi_webgl::webgl;
 
 pub use rsm_webapi_core::limits;
+mod compat;
 mod permissions;
 mod plugins;
 pub use rsm_webapi_host::netinfo;

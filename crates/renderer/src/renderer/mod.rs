@@ -76,6 +76,7 @@ fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sende
             Ok(ToRenderer::FontData { file, shared }) => replies.deliver(file, shared),
             Ok(ToRenderer::Gl { ctx, data }) => webgl::deliver(ctx, data.0),
             Ok(m) => {
+                webgl::page_message(&m);
                 let m = match incoming(formats::gate(), m) {
                     Incoming::Reply(pong) => {
                         let _ = chan.send(&pong.encode());

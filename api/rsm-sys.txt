@@ -141,9 +141,13 @@ MediaWriter:: fn add_hevc(&mut self, width: u32, height: u32, fps: u32, bitrate:
 MediaWriter:: fn add_mp3(&mut self, rate: u32, channels: u32) -> io::Result<u32>
 MediaWriter:: fn create(path: &Path) -> io::Result<MediaWriter>
 MediaWriter:: fn create_fragmented(path: &Path) -> io::Result<MediaWriter>
+MediaWriter:: fn create_fragmented_with_hardware(path: &Path) -> io::Result<MediaWriter>
 MediaWriter:: fn create_with_hardware(path: &Path) -> io::Result<MediaWriter>
 MediaWriter:: fn finish(mut self) -> io::Result<()>
 MediaWriter:: fn write(&mut self, stream: u32, data: &[u8], time: i64, duration: i64) -> io::Result<()>
+NamedProbe:: fn create(tag: &str) -> io::Result<NamedProbe>
+NamedProbe:: fn names_user(&self) -> io::Result<bool>
+NamedProbe:: fn open(tag: &str) -> (bool, bool)
 Packet:: fn duration(&self) -> i64
 Packet:: fn new(stream: u32, data: &[u8], time: i64, duration: i64, keyframe: bool) -> io::Result<Packet>
 Packet:: fn size(&self) -> usize
@@ -164,6 +168,7 @@ Rect:: const fn new(x: i32, y: i32, width: i32, height: i32) -> Rect
 Rect:: fn contains(&self, x: i32, y: i32) -> bool
 Rect:: fn intersect(&self, o: &Rect) -> Option<Rect>
 SandboxedProcess:: fn kill(&self) -> io::Result<()>
+SandboxedProcess:: fn main_thread_id(&self) -> u32
 SandboxedProcess:: fn memory_usage(&self) -> io::Result<crate::process::MemoryUsage>
 SandboxedProcess:: fn pid(&self) -> u32
 SandboxedProcess:: fn set_background(&self, background: bool) -> io::Result<()>
@@ -652,6 +657,7 @@ impl HwCodec
 impl HwDecoder
 impl LowMemoryMonitor
 impl MediaWriter
+impl NamedProbe
 impl Packet
 impl Presenter
 impl Process
@@ -836,6 +842,7 @@ process: fn current_memory_usage() -> io::Result<MemoryUsage>
 process: fn current_pid() -> u32
 process: fn current_process() -> BorrowedHandle<'static>
 process: fn current_thread_cpu_time() -> io::Result<std::time::Duration>
+process: fn current_tid() -> u32
 process: fn cycles_per_second() -> io::Result<f64>
 process: fn lower_current_thread() -> io::Result<()>
 process: fn memory_usage(process: BorrowedHandle<'_>) -> io::Result<MemoryUsage>
@@ -870,6 +877,7 @@ sandbox: SandboxStatus.force_relocate_images: bool
 sandbox: SandboxStatus.high_entropy_aslr: bool
 sandbox: SandboxStatus.in_job: bool
 sandbox: SandboxStatus.integrity_rid: u32
+sandbox: SandboxStatus.less_privileged: bool
 sandbox: SandboxStatus.microsoft_signed_only: bool
 sandbox: SandboxStatus.no_low_label_images: bool
 sandbox: SandboxStatus.no_remote_images: bool
@@ -878,20 +886,29 @@ sandbox: SandboxStatus.quiet_errors: bool
 sandbox: SandboxStatus.restricted_token: bool
 sandbox: SandboxStatus.strict_handle_checks: bool
 sandbox: SandboxStatus.win32k_disabled: bool
+sandbox: const LEGACY_PROFILES: [&str; 5]
+sandbox: const LPAC_APP_EXPERIENCE: &str
 sandbox: const QUIET_ERROR_MODE: u32
 sandbox: enum MediaProfile
+sandbox: fn as_low_integrity<R>(f: impl FnOnce() -> R) -> io::Result<R>
 sandbox: fn can_read_registry(user_hive: bool) -> bool
 sandbox: fn child_channel(limits: Limits) -> io::Result<Channel>
 sandbox: fn current_status() -> io::Result<SandboxStatus>
 sandbox: fn gpu_config() -> SandboxConfig
+sandbox: fn gpu_incognito_config() -> SandboxConfig
 sandbox: fn is_sandboxed_child() -> bool
 sandbox: fn launch(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)>
 sandbox: fn media_config(profile: MediaProfile) -> SandboxConfig
+sandbox: fn open_probe(id: u32, thread: bool) -> Vec<(&'static str, bool)>
+sandbox: fn open_probe_low_integrity(id: u32, thread: bool) -> io::Result<Vec<(&'static str, bool)>>
 sandbox: fn quiet_errors()
+sandbox: fn remove_legacy_profiles() -> io::Result<Vec<(&'static str, io::Error)>>
+sandbox: fn scan_read_probe(address: usize, want: &[u8], first: u32, stride: u32, max_pid: u32, stop: &std::sync::atomic::AtomicBool) -> Vec<u32>
 sandbox: fn try_load_system_dll(name: &str) -> io::Result<()>
 sandbox: fn verify_current() -> io::Result<SandboxStatus>
 sandbox: fn verify_current_gpu() -> io::Result<SandboxStatus>
 sandbox: fn verify_current_media(profile: MediaProfile) -> io::Result<SandboxStatus>
+sandbox: struct NamedProbe
 sandbox: struct Relax
 sandbox: struct SandboxConfig
 sandbox: struct SandboxStatus

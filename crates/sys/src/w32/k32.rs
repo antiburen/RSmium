@@ -61,6 +61,23 @@ pub const TOKEN_ASSIGN_PRIMARY: u32 = 0x0001;
 pub const TOKEN_DUPLICATE: u32 = 0x0002;
 pub const TOKEN_QUERY: u32 = 0x0008;
 pub const TOKEN_ADJUST_DEFAULT: u32 = 0x0080;
+pub const SE_KERNEL_OBJECT: i32 = 6;
+pub const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
+/// `SECURITY_DESCRIPTOR` absoluto en 64 bits.
+pub const SECURITY_DESCRIPTOR_LEN: usize = 40;
+pub const SYSTEM_MANDATORY_LABEL_NO_WRITE_UP: u32 = 0x1;
+pub const SYSTEM_MANDATORY_LABEL_NO_READ_UP: u32 = 0x2;
+pub const SYSTEM_MANDATORY_LABEL_NO_EXECUTE_UP: u32 = 0x4;
+pub const WinMediumLabelSid: i32 = 67;
+pub const WinLowLabelSid: i32 = 66;
+pub const SecurityImpersonation: i32 = 2;
+pub const TokenImpersonation: i32 = 2;
+pub const TOKEN_ALL_ACCESS: u32 = 0x000F_01FF;
+pub const LABEL_SECURITY_INFORMATION: u32 = 0x0000_0010;
+pub const EVENT_ALL_ACCESS: u32 = 0x001F_0003;
+pub const FILE_MAP_ALL_ACCESS: u32 = 0x000F_001F;
+pub const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
+pub const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
 
 pub const CREATE_SUSPENDED: u32 = 0x0000_0004;
 pub const DETACHED_PROCESS: u32 = 0x0000_0008;
@@ -78,6 +95,7 @@ pub const TokenUser: i32 = 1;
 pub const TokenGroups: i32 = 2;
 pub const TokenDefaultDacl: i32 = 6;
 pub const TokenIntegrityLevel: i32 = 25;
+pub const TokenSecurityAttributes: i32 = 39;
 pub const TokenIsAppContainer: i32 = 29;
 
 pub const SE_GROUP_INTEGRITY: u32 = 0x20;
@@ -407,6 +425,10 @@ unsafe extern "system" {
     pub fn AssignProcessToJobObject(job: HANDLE, process: HANDLE) -> BOOL;
     pub fn IsProcessInJob(process: HANDLE, job: HANDLE, result: *mut BOOL) -> BOOL;
     pub fn OpenProcess(access: u32, inherit: BOOL, pid: u32) -> HANDLE;
+    pub fn OpenThread(access: u32, inherit: BOOL, tid: u32) -> HANDLE;
+    pub fn ReadProcessMemory(process: HANDLE, address: *const c_void, buf: *mut c_void, len: usize, read: *mut usize) -> BOOL;
+    pub fn OpenEventW(access: u32, inherit: BOOL, name: *const u16) -> HANDLE;
+    pub fn OpenFileMappingW(access: u32, inherit: BOOL, name: *const u16) -> HANDLE;
     pub fn K32GetProcessMemoryInfo(h: HANDLE, counters: *mut PROCESS_MEMORY_COUNTERS_EX, cb: u32) -> BOOL;
     pub fn GlobalMemoryStatusEx(status: *mut MEMORYSTATUSEX) -> BOOL;
     pub fn GetDiskFreeSpaceExW(dir: *const u16, free_to_caller: *mut u64, total: *mut u64, total_free: *mut u64) -> BOOL;
@@ -427,6 +449,7 @@ unsafe extern "system" {
     pub fn GlobalSize(h: HANDLE) -> usize;
     pub fn GlobalFree(h: HANDLE) -> HANDLE;
     pub fn LocalFree(h: *mut c_void) -> *mut c_void;
+    pub fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> BOOL;
     pub fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> BOOL;
     pub fn MulDiv(a: i32, b: i32, c: i32) -> i32;
     pub fn GetDynamicTimeZoneInformation(tz: *mut DYNAMIC_TIME_ZONE_INFORMATION) -> u32;
@@ -445,6 +468,21 @@ unsafe extern "system" {
     pub fn OpenProcessToken(process: HANDLE, access: u32, token: *mut HANDLE) -> BOOL;
     pub fn GetTokenInformation(token: HANDLE, class: i32, buf: *mut c_void, len: u32, ret: *mut u32) -> BOOL;
     pub fn SetTokenInformation(token: HANDLE, class: i32, buf: *const c_void, len: u32) -> BOOL;
+    pub fn DuplicateTokenEx(token: HANDLE, access: u32, sa: *const SECURITY_ATTRIBUTES, level: i32, kind: i32, new_token: *mut HANDLE) -> BOOL;
+    pub fn SetThreadToken(thread: *const HANDLE, token: HANDLE) -> BOOL;
+    pub fn RevertToSelf() -> BOOL;
+    pub fn SetSecurityInfo(handle: HANDLE, kind: i32, info: u32, owner: PSID, group: PSID, dacl: *const ACL, sacl: *const ACL) -> u32;
+    pub fn GetSecurityInfo(
+        handle: HANDLE,
+        kind: i32,
+        info: u32,
+        owner: *mut PSID,
+        group: *mut PSID,
+        dacl: *mut *mut ACL,
+        sacl: *mut *mut ACL,
+        sd: *mut *mut c_void,
+    ) -> u32;
+    pub fn GetAce(acl: *const ACL, index: u32, ace: *mut *mut c_void) -> BOOL;
     pub fn CreateRestrictedToken(
         token: HANDLE,
         flags: u32,
@@ -479,6 +517,11 @@ unsafe extern "system" {
     pub fn FreeSid(sid: PSID) -> *mut c_void;
     pub fn InitializeAcl(acl: *mut ACL, len: u32, revision: u32) -> BOOL;
     pub fn AddAccessAllowedAce(acl: *mut ACL, revision: u32, mask: u32, sid: PSID) -> BOOL;
+    pub fn AddAccessAllowedAceEx(acl: *mut ACL, revision: u32, flags: u32, mask: u32, sid: PSID) -> BOOL;
+    pub fn AddMandatoryAce(acl: *mut ACL, revision: u32, flags: u32, policy: u32, sid: PSID) -> BOOL;
+    pub fn InitializeSecurityDescriptor(sd: *mut c_void, revision: u32) -> BOOL;
+    pub fn SetSecurityDescriptorDacl(sd: *mut c_void, present: BOOL, dacl: *const ACL, defaulted: BOOL) -> BOOL;
+    pub fn SetSecurityDescriptorSacl(sd: *mut c_void, present: BOOL, sacl: *const ACL, defaulted: BOOL) -> BOOL;
     pub fn RegGetValueW(key: isize, subkey: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut c_void, len: *mut u32) -> i32;
 }
 
@@ -497,7 +540,50 @@ pub struct OSVERSIONINFOW {
 unsafe extern "system" {
     /// La version real (`GetVersionEx` miente segun el manifiesto).
     pub fn RtlGetVersion(info: *mut OSVERSIONINFOW) -> i32;
+    pub fn NtCreateLowBoxToken(
+        token: *mut HANDLE,
+        existing: HANDLE,
+        access: u32,
+        attrs: *const OBJECT_ATTRIBUTES,
+        package: PSID,
+        cap_count: u32,
+        caps: *const SID_AND_ATTRIBUTES,
+        handle_count: u32,
+        handles: *const HANDLE,
+    ) -> i32;
+    pub fn NtCreateDirectoryObject(dir: *mut HANDLE, access: u32, attrs: *const OBJECT_ATTRIBUTES) -> i32;
+    pub fn NtCreateSymbolicLinkObject(link: *mut HANDLE, access: u32, attrs: *const OBJECT_ATTRIBUTES, target: *const UNICODE_STRING) -> i32;
 }
+
+/// `UNICODE_STRING` (longitudes en bytes).
+#[repr(C)]
+pub struct UNICODE_STRING {
+    pub Length: u16,
+    pub MaximumLength: u16,
+    pub Buffer: *const u16,
+}
+
+/// `OBJECT_ATTRIBUTES`.
+#[repr(C)]
+pub struct OBJECT_ATTRIBUTES {
+    pub Length: u32,
+    pub RootDirectory: HANDLE,
+    pub ObjectName: *const UNICODE_STRING,
+    pub Attributes: u32,
+    pub SecurityDescriptor: *const c_void,
+    pub SecurityQualityOfService: *const c_void,
+}
+pub const OBJ_CASE_INSENSITIVE: u32 = 0x40;
+pub const DIRECTORY_ALL_ACCESS: u32 = 0x000F_000F;
+/// Herencia de un ACE: a objetos y contenedores hijos, sin aplicarse al propio.
+pub const OBJECT_INHERIT_ACE: u32 = 0x1;
+pub const CONTAINER_INHERIT_ACE: u32 = 0x2;
+pub const INHERIT_ONLY_ACE: u32 = 0x8;
+pub const DIRECTORY_QUERY: u32 = 0x1;
+pub const DIRECTORY_TRAVERSE: u32 = 0x2;
+pub const DIRECTORY_CREATE_OBJECT: u32 = 0x4;
+pub const DIRECTORY_CREATE_SUBDIRECTORY: u32 = 0x8;
+pub const SYMBOLIC_LINK_ALL_ACCESS: u32 = 0x000F_0001;
 
 #[link(name = "bcrypt", kind = "raw-dylib")]
 unsafe extern "system" {

@@ -1,5 +1,5 @@
 //! Identidad fijada por el proceso (`set_identity`): el agente de usuario de `navigator` y el
-//! `window.chrome` vacio. Binario aparte porque cambia un valor global del proceso.
+//! `window.chrome` de Chrome. Binario aparte porque cambia un valor global del proceso.
 #![forbid(unsafe_code)]
 
 mod common;
@@ -17,16 +17,34 @@ fn identidad_del_proceso() {
         r#"
         eq(navigator.userAgent, 'RSmium/9.9.9'); eq(navigator.appVersion, 'RSmium/9.9.9'); eq(clientInformation.userAgent, 'RSmium/9.9.9');
         eq('userAgentData' in navigator, false); eq(navigator.vendor, '');
-        // Existe, es un objeto vacio y no da datos ni capacidades.
+        // El de Chrome en una pagina normal: `loadTimes`, `csi` y `app`, sin `runtime` (solo lo
+        // tienen las extensiones) y sin capacidades.
         eq(typeof window.chrome, 'object'); eq(chrome === null, false); eq(Object.getPrototypeOf(chrome), Object.prototype);
-        eq(Object.getOwnPropertyNames(chrome).length, 0); eq(Object.getOwnPropertySymbols(chrome).length, 0);
-        eq(typeof chrome.runtime, 'undefined'); eq(typeof chrome.loadTimes, 'undefined'); eq(typeof chrome.csi, 'undefined'); eq(typeof chrome.app, 'undefined');
-        eq(JSON.stringify(chrome), '{}');
+        eq(Object.keys(chrome).join(), 'loadTimes,csi,app'); eq(Object.getOwnPropertySymbols(chrome).length, 0);
+        eq(typeof chrome.runtime, 'undefined');
+        eq(String(chrome.loadTimes), 'function () { [native code] }'); eq(chrome.loadTimes.name, '');
+        const lt = chrome.loadTimes();
+        eq(Object.keys(lt).join(), 'requestTime,startLoadTime,commitLoadTime,finishDocumentLoadTime,finishLoadTime,firstPaintTime,firstPaintAfterLoadTime,navigationType,wasFetchedViaSpdy,wasNpnNegotiated,npnNegotiatedProtocol,wasAlternateProtocolAvailable,connectionInfo');
+        eq(lt.navigationType, 'Other'); eq(lt.npnNegotiatedProtocol, 'unknown'); eq(lt.connectionInfo, 'http/1.1'); eq(lt.wasFetchedViaSpdy, false);
+        // En segundos, en la linea de tiempo de `performance.timing`.
+        eq(lt.requestTime, performance.timing.navigationStart / 1000); eq(lt.firstPaintAfterLoadTime, 0);
+        assert(lt !== chrome.loadTimes(), 'objeto nuevo');
+        const c = chrome.csi();
+        eq(Object.keys(c).join(), 'startE,onloadT,pageT,tran'); eq(c.startE, performance.timing.navigationStart); eq(c.tran, 15);
+        assert(c.pageT >= 0);
+        eq(chrome.app.isInstalled, false); eq(chrome.app.getDetails(), null); eq(chrome.app.getIsInstalled(), false);
+        eq(chrome.app.runningState(), 'cannot_run'); eq(chrome.app.InstallState.NOT_INSTALLED, 'not_installed');
+        eq(chrome.app.RunningState.READY_TO_RUN, 'ready_to_run');
+        throws(() => chrome.app.installState(), 'TypeError');
+        globalThis.estado = []; chrome.app.installState(s => estado.push(s)); eq(estado.length, 0, 'en otra tarea');
+        eq(JSON.stringify(chrome), '{"app":{"isInstalled":false,"InstallState":{"DISABLED":"disabled","INSTALLED":"installed","NOT_INSTALLED":"not_installed"},"RunningState":{"CANNOT_RUN":"cannot_run","READY_TO_RUN":"ready_to_run","RUNNING":"running"}}}');
         // Como en Chrome: una propiedad de datos de la ventana que la pagina puede sustituir.
         const d = Object.getOwnPropertyDescriptor(window, 'chrome'); eq(d.writable, true); eq(d.enumerable, true);
         window.chrome = 5; eq(window.chrome, 5);
         "#,
     );
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "estado.join()"), "not_installed");
 }
 
 /// `navigator.deviceMemory`: con la memoria del equipo, redondeada como Chrome y solo en contextos

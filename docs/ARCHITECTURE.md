@@ -14,6 +14,24 @@
 Pages are painted into shared memory that the browser composites. A crashed renderer leaves
 the tab in an error state without affecting the rest.
 
+## Isolation between sandboxed processes
+Each child (renderer, media, GPU) has its own AppContainer: a random package SID, no profile, and its own named
+object directory (`\Sessions\<n>\AppContainerNamedObjects\<SID>`), which the browser creates and hands to the
+child's token. The token is built with ntdll's `NtCreateLowBoxToken`, which is undocumented: it is Chromium's
+lowbox path (`CreateLowBoxToken` and `CreateLowBoxObjectDirectory` in `sandbox/win`), used there since Windows 8.
+Tested on Windows 11 (10.0.26300). If that call or any other step fails, the child is not launched
+(`sys/src/sandbox.rs`, `launch`). It costs about 30 µs per process (an AppContainer profile cost 20 ms) and leaves
+nothing behind if the browser crashes: the directories are temporary kernel objects. No ACL can name a fixed
+package SID.
+
+The process and its initial thread are born with a DACL that only admits SYSTEM; before they are allowed to run
+they first get the medium integrity label (`NO_READ_UP | NO_WRITE_UP | NO_EXECUTE_UP`) and then the DACL that
+admits SYSTEM, the browser and that child (the one its new threads and objects also carry). What the child creates
+with a name only names SYSTEM, its logon SID and its package SID, not the user. Neither another child of the same
+type nor another low integrity process of the user can open them, not even while they are being born
+(`sys/tests/sandbox_vecinos.rs`). The renderer, and the browser before letting any child that asks for it run,
+require LPAC (`WIN://NOALLAPPPKG` in the token).
+
 ## Frames
 The frame tree of each tab exists only in the browser (`rsm-host`, `frames.rs`). A frame's document is just another page of the
 renderer for its site; the process key is site, profile and, if the frame is cross-site, top-level site. Documents
@@ -58,7 +76,8 @@ browser: master clock (control block read by the other two)
 - The codecs are Windows'. They are not in the renderer because `MFStartup` fails without reading the
   machine's registry, and the renderer sandbox is not relaxed for anything.
 - **Strict** profile (MP4, MP3, AAC, WAV, FLAC): the renderer sandbox plus the
-  `registryRead` capability. **Extensions** profile (WebM): additionally without LPAC or restricting lists in the
+  `registryRead` and `lpacAppExperience` capabilities (without the latter, every Media Foundation seek spends
+  ~300 ms of CPU; see `docs/estado/medios.md`). **Extensions** profile (WebM): additionally without LPAC or restricting lists in the
   token, because Windows only finds VP8/VP9, which come in a package, with the user's
   identity. Each profile is a separate process; the extensions one is only launched for WebM and only if the
   user allows it in the settings (off by default), and the browser checks that at launch.
@@ -83,7 +102,7 @@ worker --Up::Ws*--> page (dispatches by identifier) --> same as above
 - Connections are opened only by the browser. The renderer picks a connection number per document and asks to open, send,
   close and abort; the browser checks that the page and the document belong to it, validates the URL again (scheme,
   mixed content, banned ports, local network on the resolved IP, cookies with their third-party policy) and enforces the
-  limits (connections per page and per origin, send rate, queues bounded in bytes, and messages of up to 4 MiB over the
+  limits (connections per page, per origin and in total, send rate, queues bounded in bytes, and messages of up to 4 MiB over the
   IPC). Every message coming back carries the document: anything from an earlier one is discarded. Navigating, closing the tab or
   the renderer dying aborts its connections.
 - `rsm_net::ws` is the client (RFC 6455 over HTTP/1.1); `wsframe` holds the frames and messages, pure and tested with
@@ -142,8 +161,9 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | layout | dom, css, text | box and fragment tree |
 | codecs | arch (sys and media in tests) | our own decoders (Opus, Vorbis, MP3, FLAC and VP9; VP8 pending): media process and, for `decodeAudioData`, renderer |
 | webapi-host | dom, css, webgl | web API contracts with the embedder: `Host` trait, 2D canvas (`CanvasBackend`, paths), WebGL (`WebGlBackend`) |
-| webapi-core | url, dom, html, css, js, idb, crypto, webapi-host | web API core: DOM, events, CSSOM, forms, network, 2D canvas, workers, global setup; calls the areas through hooks (`areas.rs`) |
+| webapi-core | url, dom, html, css, js, idb, crypto, webapi-host | web API core: DOM, events, CSSOM, forms, network, canvas surfaces, workers, global setup; calls the areas through hooks (`areas.rs`) |
 | webapi-webgl | dom, js, webgl, webapi-host, webapi-core | WebGL 1 and 2 for scripts |
+| webapi-canvas | css, js, webapi-host, webapi-core | 2D canvas for scripts: 2D context, `Path2D`, gradients, patterns, `OffscreenCanvas`, `createImageBitmap` |
 | webapi-idb | idb, js, webapi-host, webapi-core | IndexedDB for scripts (`idb.js`) |
 | webapi-media | dom, js, media, webapi-host, webapi-core | `HTMLMediaElement`, text tracks and Media Source Extensions |
 | webapi-crypto | crypto, js, webapi-core | WebCrypto (`crypto.subtle`, `CryptoKey`) |
