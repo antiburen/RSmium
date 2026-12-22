@@ -222,6 +222,8 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
     h.status = 200;
     t.host.doc_url = url.clone();
     let script = t.script.clone();
+    // Como wptrunner, que arranca Chrome con `--autoplay-policy=no-user-gesture-required`.
+    t.page.allow_autoplay();
     t.page.load_document(&mut t.host, &h, script);
     t.page.document_data(&mut t.host, &body);
     t.page.document_end(&mut t.host, false);

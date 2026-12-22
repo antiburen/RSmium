@@ -509,3 +509,16 @@ fn a_page_that_answers_every_event_with_another_does_not_hold_the_engine() {
     let n: usize = t.js("log.length").parse().unwrap();
     assert!((1..100).contains(&n), "{n} eventos");
 }
+
+/// Sin gesto no se reproduce con sonido; el arnes de WPT lo permite, como wptrunner a Chrome.
+#[test]
+fn a_page_plays_with_sound_without_a_gesture_only_when_allowed() {
+    for allowed in [false, true] {
+        let mut t = Test::scripted();
+        if allowed {
+            t.page.allow_autoplay();
+        }
+        t.load("<!DOCTYPE html><video></video><script>document.querySelector('video').play().catch(e => console.log(e.name))</script>");
+        assert_eq!(t.logs().contains(&"NotAllowedError"), !allowed, "permitido: {allowed}");
+    }
+}

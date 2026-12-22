@@ -15,6 +15,7 @@ Composer:: fn videos(&self) -> Vec<VideoLayer>
 Composer:: fn wheel(&mut self, x: i32, y: i32, by: (f32, f32), smooth: bool, now: Instant) -> bool
 Frame:: fn memory(&self) -> usize
 Frame:: fn still(list: Arc<DisplayList>, width: u32, height: u32) -> Frame
+Page:: fn allow_autoplay(&mut self)
 Page:: fn autofill(&mut self, host: &mut dyn Host, field: u32, values: &[(crate::autofill::Role, String)]) -> usize
 Page:: fn before_unload(&mut self, host: &mut dyn Host) -> bool
 Page:: fn body_timing(&mut self, id: RequestId, b: rsm_webapi::BodyTiming)

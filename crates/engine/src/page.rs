@@ -289,6 +289,7 @@ impl Page {
             composited: o.composited,
             subframe: false,
             no_scrollbars: false,
+            autoplay: false,
             frame_margin: (None, None),
             formats: None,
             video_overlay: false,
@@ -305,6 +306,13 @@ impl Page {
         self.env.no_scrollbars = frame.no_scrollbars;
         self.env.frame_margin = frame.margin;
         self.frame = Some(frame);
+    }
+
+    /// Los documentos que se carguen a partir de ahora pueden reproducir con sonido sin gesto
+    /// del usuario, como Chrome con `--autoplay-policy=no-user-gesture-required`. Solo lo llama
+    /// el arnes de WPT: ningun mensaje del navegador ni nada de la pagina llega aqui.
+    pub fn allow_autoplay(&mut self) {
+        self.env.autoplay = true;
     }
 
     /// Los marcos de las ventanas ajenas que el documento puede tocar (ver [`FrameTree`]).

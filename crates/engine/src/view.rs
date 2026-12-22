@@ -58,6 +58,8 @@ pub(crate) struct Env {
     pub subframe: bool,
     /// Marco con `scrolling="no"`: el viewport no tiene barras.
     pub no_scrollbars: bool,
+    /// Reproducir sin gesto del usuario (ver [`crate::Page::allow_autoplay`]).
+    pub autoplay: bool,
     /// `marginwidth` y `marginheight` del elemento del marco (ver [`crate::FrameOptions`]).
     pub frame_margin: (Option<u32>, Option<u32>),
     /// Formatos de medios que el sistema decodifica, si ya se sabe.
@@ -419,7 +421,11 @@ impl View {
             nodes: RefCell::default(),
             dirty_images: RefCell::default(),
             forms: RefCell::default(),
-            media: RefCell::new(crate::media::Medias::new(env.formats.clone())),
+            media: {
+                let mut media = crate::media::Medias::new(env.formats.clone());
+                media.activated = env.autoplay;
+                RefCell::new(media)
+            },
             sprites: RefCell::default(),
             canvases: RefCell::default(),
             gl_layers: RefCell::default(),
