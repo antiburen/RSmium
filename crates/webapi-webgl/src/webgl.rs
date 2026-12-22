@@ -21,7 +21,7 @@
 use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
 use crate::exc::dom_err;
-use crate::gl_backend::{GlPixelFormat, GlPixels, WebGlBackend};
+use crate::gl_backend::{CanvasLayer, GlPixelFormat, GlPixels, WebGlBackend};
 use crate::obj::ObjData;
 use rsm_dom::NodeId;
 use rsm_js::{CallInfo, HostResult, Rooted, Runtime, Value};
@@ -135,8 +135,20 @@ pub(crate) struct GlCtx {
     height: u32,
     /// Lo de WebGL 2 que solo vive en el renderer (sincronizacion, consultas, retroalimentacion).
     x2: v2::Extra,
-    /// Ultima imagen presentada (lo que se ve del lienzo).
+    /// Ultima imagen presentada (lo que se ve del lienzo). Con capa, se lee solo si hace falta.
     shown: Option<crate::Bitmap>,
+    /// El anfitrion compone la imagen presentada como una capa (`Host::canvas_layer`), con este
+    /// tamano: no se lee en cada fotograma.
+    layered: Option<(u32, u32)>,
+    /// Con capa, `shown` no es aun la ultima imagen presentada.
+    shown_stale: bool,
+    /// Este lienzo no va como capa: el proceso de GPU no pudo presentarla, o el anfitrion no
+    /// pudo ponerla (dentro de un giro, sin un color liso debajo de uno con alfa...).
+    no_layer: bool,
+    /// Tras un rechazo del anfitrion, la tarea (`x2.tasks`) en que se vuelve a intentar (la
+    /// pagina puede haber cambiado) y lo que se espera al siguiente rechazo.
+    layer_retry: Option<u64>,
+    layer_backoff: u64,
     /// `OffscreenCanvas` del contexto (si no es de un `<canvas>`).
     offscreen: Option<Rooted>,
 }
@@ -193,6 +205,12 @@ impl GlCtx {
             self.lost = true;
         }
         ok
+    }
+    /// Con capa, trae la ultima imagen presentada si aun no se tenia.
+    fn read_shown(&mut self) {
+        if std::mem::take(&mut self.shown_stale) {
+            self.shown = self.backend.as_mut().and_then(|b| b.shown_frame()).and_then(|p| to_bitmap(&p, self.attrs));
+        }
     }
     fn alloc(&mut self) -> Option<u32> {
         if self.next_id >= 1 << 30 {
@@ -260,6 +278,11 @@ pub fn get_context(cx: &Cx, rt: &mut Runtime, n: Option<NodeId>, el: Value, exis
         height: h,
         x2: v2::Extra::default(),
         shown: None,
+        layered: None,
+        shown_stale: false,
+        no_layer: false,
+        layer_retry: None,
+        layer_backoff: LAYER_BACKOFF.0,
         offscreen,
     };
     if g.call(Cmd::Init { attrs, width: w, height: h }).is_err() {
@@ -292,6 +315,7 @@ pub fn canvas_snapshot(cx: &Cx, rt: &mut Runtime, el: Value) -> Res<Option<crate
             let p = g.backend.as_mut().and_then(|b| b.peek_frame())?;
             return to_bitmap(&p, g.attrs);
         }
+        g.read_shown();
         g.shown.clone()
     })
     .flatten())
@@ -375,6 +399,7 @@ pub fn flush(cx: &Cx, rt: &mut Runtime) {
         c.iter().filter(|(k, _)| *k == key).map(|(_, d)| *d).collect()
     });
     let mut placed = false;
+    let layers = !ids.is_empty() && cx.with_host(|h, _| h.gl_layers());
     for d in ids {
         // Un `OffscreenCanvas` solo presenta si esta enlazado a un `<canvas>`; si no, lo dibujado
         // sigue en el lienzo para `transferToImageBitmap`.
@@ -383,19 +408,52 @@ pub fn flush(cx: &Cx, rt: &mut Runtime) {
         let out = with(cx, d, |g| {
             g.x2.tasks += 1;
             g.send();
-            let newly_lost = g.lost && !g.told;
-            let frame = if g.dirty && !g.lost && shows {
-                g.dirty = !g.attrs.preserve_drawing_buffer;
+            if g.layer_retry.is_some_and(|t| g.x2.tasks >= t) {
+                (g.layer_retry, g.no_layer) = (None, false);
+            }
+            // Un `<canvas>` puede ir como capa: basta presentar, sin leer la imagen. Si no se
+            // puede presentar asi, este lienzo sigue por la ruta de siempre.
+            let ctx = g.backend.as_ref().and_then(|b| b.layer()).filter(|_| layers && g.canvas.is_some() && !g.no_layer && !g.lost);
+            let mut layer = None;
+            if let Some(ctx) = ctx
+                && g.dirty
+            {
+                if g.backend.as_mut().is_some_and(|b| b.snapshot()) {
+                    g.dirty = false;
+                    g.shown = None;
+                    g.shown_stale = true;
+                    if g.layered != Some((g.width, g.height)) {
+                        g.layered = Some((g.width, g.height));
+                        layer = Some(Some(CanvasLayer { ctx, width: g.width, height: g.height, opaque: !g.attrs.alpha }));
+                    }
+                } else {
+                    g.no_layer = true;
+                }
+            }
+            let on = ctx.is_some() && !g.no_layer;
+            let frame = if g.dirty && !g.lost && shows && !on {
                 g.dirty = false;
-                g.backend.as_mut().and_then(|b| b.frame()).map(|p| (p, g.attrs))
+                g.backend.as_mut().and_then(|b| b.frame()).map(|p| to_bitmap(&p, g.attrs))
             } else {
                 None
             };
-            (g.canvas, frame, newly_lost)
+            // Deja la capa: la pagina vuelve a pintar el lienzo con lo ultimo presentado (nada
+            // si el contexto se perdio).
+            if !on && g.layered.take().is_some() {
+                layer = Some(None);
+                if frame.is_none() && !g.lost {
+                    g.read_shown();
+                }
+            }
+            let newly_lost = g.lost && !g.told;
+            let unlayered = matches!(layer, Some(None)) && frame.is_none();
+            (g.canvas, frame.or_else(|| unlayered.then(|| if g.lost { None } else { g.shown.clone() })), layer, newly_lost)
         });
-        let Some((canvas, frame, newly_lost)) = out else { continue };
-        if let Some((p, attrs)) = frame {
-            let bmp = to_bitmap(&p, attrs);
+        let Some((canvas, frame, layer, newly_lost)) = out else { continue };
+        if let (Some(n), Some(l)) = (canvas, layer) {
+            cx.with_host(|h, doc| h.canvas_layer(doc, n, l));
+        }
+        if let Some(bmp) = frame {
             with(cx, d, |g| g.shown = bmp.clone());
             match (canvas, off) {
                 (Some(n), _) => cx.with_host(|h, doc| h.canvas_frame(doc, n, bmp)),
@@ -410,6 +468,29 @@ pub fn flush(cx: &Cx, rt: &mut Runtime) {
     if placed {
         crate::canvas::poll_placeholders(cx);
     }
+}
+
+/// Tareas que un lienzo rechazado espera para volver a intentar la capa: la primera vez y como
+/// mucho (se dobla en cada rechazo seguido; un segundo son unas 60 a 60 fps).
+const LAYER_BACKOFF: (u64, u64) = (60, 3840);
+
+/// El anfitrion no pudo poner la capa de estos `<canvas>` (`Host::canvas_layer`): vuelven a la
+/// ruta de siempre en el acto ([`flush`]), con lo ultimo presentado, y la intentan de nuevo
+/// pasado un rato que crece con cada rechazo.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn refuse_layers(cx: &Cx, rt: &mut Runtime, nodes: &[NodeId]) {
+    let key = cx as *const Cx as usize;
+    let ids: Vec<u64> = CONTEXTS.with(|c| c.borrow().iter().filter(|(k, _)| *k == key).map(|(_, d)| *d).collect());
+    for d in ids {
+        with(cx, d, |g| {
+            if g.canvas.is_some_and(|n| nodes.contains(&n)) && !g.no_layer {
+                g.no_layer = true;
+                g.layer_retry = Some(g.x2.tasks.saturating_add(g.layer_backoff));
+                g.layer_backoff = g.layer_backoff.saturating_mul(2).min(LAYER_BACKOFF.1);
+            }
+        });
+    }
+    flush(cx, rt);
 }
 
 /// RGBA de abajo arriba a BGRA premultiplicado de arriba abajo.
@@ -488,6 +569,7 @@ fn restore(cx: &Cx, d: u64) {
                 g.told = false;
                 g.lost_by_ext = false;
                 g.restorable = false;
+                (g.no_layer, g.layer_retry, g.layer_backoff) = (false, None, LAYER_BACKOFF.0);
                 g.error = NO_ERROR;
                 g.ever_bound.clear();
                 g.exts.clear();

@@ -27,6 +27,35 @@ const MAX_HEADER_RBSP: usize = 4 << 10;
 /// Superficies como mucho (DPB de 16 mas la actual y margen).
 pub const MAX_SURFACES: u8 = 20;
 
+/// Color de la imagen segun la VUI de su SPS (`video_signal_type`): coeficientes de la matriz
+/// (H.273) y rango.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VuiColor {
+    /// `matrix_coeffs` si la VUI lo da.
+    pub matrix_coeffs: Option<u8>,
+    /// `video_full_range_flag`: 0..255 en vez de 16..235.
+    pub full_range: bool,
+}
+
+impl VuiColor {
+    /// Matriz de YUV a RGB que componer (0 BT.601, 1 BT.709, 2 BT.2020, como
+    /// `rsm_protocol::gpu::FromGpu::VideoFrame`) para una imagen de `height` lineas visibles. Sin
+    /// matriz, o con una que no se compone (GBR, YCgCo...), la de siempre: BT.709 en alta
+    /// definicion y BT.601 si no (como Chrome).
+    pub fn matrix(&self, height: u32) -> u8 {
+        match self.matrix_coeffs {
+            // BT.709 y SMPTE 240M (casi la misma).
+            Some(1 | 7) => 1,
+            // BT.470 BG, SMPTE 170M y FCC (casi la misma).
+            Some(4..=6) => 0,
+            // BT.2020 sin y con luminancia constante (esta, aproximada).
+            Some(9 | 10) => 2,
+            _ if height >= 720 => 1,
+            _ => 0,
+        }
+    }
+}
+
 /// Lo que el decodificador de hardware tiene que hacer, en este orden.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -39,12 +68,14 @@ pub enum Event {
         surfaces: u8,
     },
     Decode(Job),
-    /// Entregar la superficie `slot` (ya decodificada) con su tiempo; zona visible incluida.
+    /// Entregar la superficie `slot` (ya decodificada) con su tiempo; zona visible y color
+    /// incluidos.
     Output {
         slot: u8,
         time: i64,
         duration: i64,
         crop: (u32, u32, u32, u32),
+        color: VuiColor,
     },
 }
 
@@ -90,6 +121,7 @@ pub struct Decoder {
     pps: Vec<Option<Arc<Pps>>>,
     config: Option<Config>,
     crop: (u32, u32, u32, u32),
+    color: VuiColor,
     dpb: Vec<Pic>,
     /// La siguiente IRAP empieza el flujo (inicio, tras un salto o un fin de secuencia).
     first: bool,
@@ -123,6 +155,7 @@ impl Decoder {
             pps: vec![None; 64],
             config: None,
             crop: (0, 0, 0, 0),
+            color: VuiColor::default(),
             dpb: Vec::new(),
             first: true,
             need_irap: true,
@@ -232,7 +265,7 @@ impl Decoder {
         let Some(i) = self.dpb.iter().enumerate().filter(|(_, p)| p.output).min_by_key(|(_, p)| p.poc).map(|(i, _)| i) else { return false };
         let p = &mut self.dpb[i];
         p.output = false;
-        out.push(Event::Output { slot: p.slot, time: p.time, duration: p.duration, crop: self.crop });
+        out.push(Event::Output { slot: p.slot, time: p.time, duration: p.duration, crop: self.crop, color: self.color });
         if !p.is_ref {
             self.dpb.remove(i);
         }
@@ -276,6 +309,7 @@ impl Decoder {
         }
         let (l, r, t, bm) = sps.crop;
         self.crop = (l, t, sps.width - l - r, sps.height - t - bm);
+        self.color = sps.color;
         // POC (8.3.1).
         let max_lsb = sps.max_poc_lsb();
         let lsb = if idr { 0 } else { b.first.poc_lsb };

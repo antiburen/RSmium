@@ -57,6 +57,12 @@ fn sps(reorder: u32, dpb: u32) -> Vec<u8> {
 }
 
 fn sps_with(reorder: u32, dpb: u32, chroma: u32) -> Vec<u8> {
+    sps_vui(reorder, dpb, chroma, None)
+}
+
+/// Con `vui`, una VUI que escribe ella (despues de su bandera; sin extensiones detras si no las
+/// escribe).
+fn sps_vui(reorder: u32, dpb: u32, chroma: u32, vui: Option<&dyn Fn(&mut BW)>) -> Vec<u8> {
     let mut w = BW::default();
     w.put(0, 4);
     w.put(0, 3);
@@ -99,8 +105,16 @@ fn sps_with(reorder: u32, dpb: u32, chroma: u32) -> Vec<u8> {
     w.put(0, 1);
     w.put(1, 1);
     w.put(1, 1);
-    w.put(0, 1); // vui
-    w.put(0, 1); // extensiones
+    match vui {
+        Some(f) => {
+            w.put(1, 1);
+            f(&mut w);
+        }
+        None => {
+            w.put(0, 1); // vui
+            w.put(0, 1); // extensiones
+        }
+    }
     w.nal(33)
 }
 
@@ -234,6 +248,69 @@ fn unsupported_formats_are_errors() {
     let s = sps_with(0, 1, 3);
     let r = d.feed(&au(&[s, pps(), slice(19, 2, 0, &[], &[])]), 0, 1);
     assert_eq!(r, Err(Error::Unsupported("solo 4:2:0")));
+}
+
+/// La matriz y el rango de la VUI llegan con cada imagen; sin VUI, o con una VUI cortada, el
+/// color de siempre (y el SPS sigue valiendo).
+#[test]
+fn vui_color_reaches_the_outputs() {
+    // Relacion de aspecto propia (255 y su tamano), sobrebarrido, senal: formato, rango completo
+    // y descripcion de color (primarios, transferencia y matriz 9, BT.2020).
+    let full = |w: &mut BW| {
+        w.put(1, 1);
+        w.put(255, 8);
+        w.put(4, 16);
+        w.put(3, 16);
+        w.put(1, 1);
+        w.put(0, 1);
+        w.put(1, 1);
+        w.put(5, 3);
+        w.put(1, 1);
+        w.put(1, 1);
+        w.put(9, 8);
+        w.put(16, 8);
+        w.put(9, 8);
+        w.put(0, 1); // sin informacion de cuadro ni HRD... el resto de la VUI no se lee
+    };
+    let color = |nal: Vec<u8>| ps::parse_sps(&bits::rbsp(&nal[4..], MAX_PS_RBSP)).map(|s| s.color);
+    let bt2020 = VuiColor { matrix_coeffs: Some(9), full_range: true };
+    assert_eq!(color(sps_vui(0, 1, 1, Some(&full))), Some(bt2020));
+    // Solo la senal, sin descripcion de color: rango limitado y sin matriz.
+    let signal = |w: &mut BW| {
+        w.put(0, 1);
+        w.put(0, 1);
+        w.put(1, 1);
+        w.put(5, 3);
+        w.put(0, 1);
+        w.put(0, 1);
+    };
+    assert_eq!(color(sps_vui(0, 1, 1, Some(&signal))), Some(VuiColor::default()));
+    // Cortada a mitad de la relacion de aspecto: el SPS vale, con el color de siempre.
+    let cut = |w: &mut BW| {
+        w.put(1, 1);
+        w.put(255, 8);
+    };
+    assert_eq!(color(sps_vui(0, 1, 1, Some(&cut))), Some(VuiColor::default()));
+    // Cada imagen sale con el color de su SPS.
+    let mut d = Decoder::new();
+    let mut ev = d.feed(&au(&[sps_vui(0, 1, 1, Some(&full)), pps(), slice(19, 2, 0, &[], &[])]), 0, 1).unwrap();
+    ev.extend(d.drain());
+    let colors: Vec<VuiColor> = ev.iter().filter_map(|e| if let Event::Output { color, .. } = e { Some(*color) } else { None }).collect();
+    assert_eq!(colors, vec![bt2020]);
+}
+
+/// La matriz que se compone: la de la VUI si se sabe componer; si no, por la altura.
+#[test]
+fn vui_matrix_mapping() {
+    let m = |c: Option<u8>, h| VuiColor { matrix_coeffs: c, full_range: false }.matrix(h);
+    assert_eq!(
+        [m(Some(1), 480), m(Some(7), 480), m(Some(5), 1080), m(Some(6), 1080), m(Some(4), 1080), m(Some(9), 480), m(Some(10), 480)],
+        [1, 1, 0, 0, 0, 2, 2]
+    );
+    // Sin especificar (2), GBR (0), YCgCo (8) o reservado: BT.709 desde 720 lineas, BT.601 por debajo.
+    for c in [None, Some(0), Some(2), Some(8), Some(200)] {
+        assert_eq!((m(c, 720), m(c, 719)), (1, 0), "{c:?}");
+    }
 }
 
 /// Generador pseudoaleatorio con semilla fija.

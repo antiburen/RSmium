@@ -1,4 +1,6 @@
 # Interfaz publica de rsm-webgl-gpu (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Budget:: fn new(limit: u64) -> std::sync::Arc<Budget>
+Budget:: fn used(&self) -> u64
 Executor:: fn buffer_bytes(&self, serial: u64, offset: u32, len: u32) -> Option<Vec<u8>>
 Executor:: fn end_frame(&mut self)
 Executor:: fn frame(&mut self) -> Option<ReadBack>
@@ -9,26 +11,36 @@ Executor:: fn new(driver: Driver) -> std::io::Result<Executor>
 Executor:: fn read_pixels(&mut self, x: i32, y: i32, w: u32, h: u32) -> Option<ReadBack>
 Executor:: fn rejected(&self) -> bool
 Executor:: fn run_cmds(&mut self, cmds: &[Cmd]) -> Result<(), Lost>
+Executor:: fn shown(&self) -> Option<&d3d::Texture>
+Executor:: fn shown_rows(&mut self, y: u32, h: u32) -> Option<ReadBack>
+Executor:: fn snapshot(&mut self) -> bool
 Executor:: fn state(&self) -> &State
 Executor:: fn submit(&mut self, bytes: &[u8]) -> Result<(), Lost>
 Executor:: fn video_target(&mut self, target: u32, level: u32) -> Result<Option<(d3d::Rtv, u32, u32)>, Lost>
+Executor:: fn with_budget(dev: Device, budget: std::sync::Arc<Budget>) -> std::io::Result<Executor>
 Executor:: fn with_device(dev: Device) -> std::io::Result<Executor>
 Server:: fn handle(&mut self, msg: &[u8]) -> Vec<u8>
 Server:: fn handle_with_video(&mut self, msg: &[u8], draw: &mut VideoDraw<'_>) -> Vec<u8>
+Server:: fn layer(&self) -> Option<(&rsm_sys::gpu::gl::Texture, rsm_sys::gpu::GlAlpha)>
 Server:: fn new(driver: Driver) -> Server
 Server:: fn rejected(&self) -> bool
-Server:: fn shared(dev: &rsm_sys::gpu::Device) -> Server
+Server:: fn shared(dev: &rsm_sys::gpu::Device, budget: std::sync::Arc<crate::Budget>) -> Server
 Server:: fn warp() -> Server
+Server:: fn with_budget(driver: Driver, budget: std::sync::Arc<crate::Budget>) -> Server
 exec: ReadBack.data: Vec<u8>
 exec: ReadBack.height: u32
 exec: ReadBack.storage: Storage
 exec: ReadBack.width: u32
+exec: const DEFAULT_BUDGET: u64
+exec: struct Budget
 exec: struct Executor
 exec: struct Lost(pub String)
 exec: struct ReadBack
+impl Budget
+impl Drop for Executor
 impl Executor
 impl Server
 server: struct Server
 server: type VideoDraw<'a> = dyn FnMut(u32, u32, &rsm_sys::gpu::gl::Rtv, u32, u32, bool) -> bool + 'a
-use exec::{Executor, Lost, ReadBack}
+use exec::{Budget, DEFAULT_BUDGET, Executor, Lost, ReadBack}
 use server::{Server, VideoDraw}

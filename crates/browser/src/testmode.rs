@@ -5,7 +5,9 @@
 //! Una orden por linea (`#` comenta). Coordenadas en DIP de la ventana:
 //! `esperar <ms>`, `esperar_carga`, `esperar_gpu [s]` (a que cada ventana presente por GPU o esta
 //! no este disponible; 40 s como mucho por defecto), `esperar_video_gpu <n> [s]` (a que haya `n`
-//! videos decodificandose en el proceso de GPU), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
+//! videos decodificandose en el proceso de GPU), `esperar_video_compuesto [s]` (a que la ventana
+//! presente por GPU un fotograma de video compuesto debajo de la pagina), `esperar_video_perdido [s]`
+//! (a que algun video deje la GPU por la ultima `gpu_matar`), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
 //! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
 //! `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
 //! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
@@ -26,9 +28,7 @@
 //! `esperar_cola <en_curso> <en_cola> [s]`, a que haya justo esas descargas en curso y esperando
 //! turno; `esperar_pregunta_descarga [s]`, a que la pestana activa pregunte si deja descargar
 //! varios archivos, y `descargas <archivo>` anota cuantas hay en la lista, en curso, completas,
-//! fallidas y esperando turno (y, en otra linea cada una, las que fallaron con motivo). `esperar_fotogramas_gpu <n> [s]`
-//! espera a que se hayan mostrado `n` fotogramas mas de videos decodificados en el proceso de GPU
-//! (contados desde la orden).
+//! fallidas y esperando turno (y, en otra linea cada una, las que fallaron con motivo).
 
 use crate::app::App;
 use crate::app::cmd::{Cmd, PageAction, SettingChange};
@@ -61,18 +61,39 @@ pub struct Runner {
     wait_gpu_off: Option<Instant>,
     /// Espera a que haya este numero de videos decodificandose en el proceso de GPU.
     wait_video_gpu: Option<(usize, Instant)>,
+    /// `esperar_lienzos_gpu`: lienzos WebGL que el proceso de GPU compone, y el tope.
+    wait_gl_layers: Option<(usize, Instant)>,
+    /// `esperar_video_compuesto`: plazo (solo un tope contra cuelgues).
+    wait_video_shown: Option<Instant>,
+    /// `esperar_video_perdido`: plazo (solo un tope contra cuelgues).
+    wait_video_lost: Option<Instant>,
+    /// `esperar_fotogramas_gpu`: fotogramas de video mostrados en la GPU (`gpu_stats`) a los que
+    /// llegar, y plazo (solo un tope contra cuelgues).
+    wait_gpu_frames: Option<(u32, Instant)>,
+    /// Videos perdidos por el proceso de GPU (`gpu_stats`) al ejecutar la ultima `gpu_matar`.
+    lost_at_kill: u32,
+    /// `capturar` a la espera de que la pagina haya pintado en su superficie actual y la ventana
+    /// lo presente: archivo, ventana, si ya se repinto con lo de la pagina y plazo (solo un tope
+    /// contra cuelgues).
+    wait_capture: Option<(PathBuf, usize, bool, Instant)>,
     /// `esperar_titulo`: prefijo que espera en el titulo de la pestana activa y plazo.
     wait_title: Option<(String, Instant)>,
+    /// `esperar_videos_quietos`: plazo (solo un tope contra cuelgues).
+    wait_media_settled: Option<Instant>,
+    /// `superficies_abandonadas`: las que faltan por pedir (0: ya pedidas, se espera a que se
+    /// contesten todas) y plazo (solo un tope contra cuelgues).
+    wait_abandoned: Option<(usize, Instant)>,
+    /// `superficies_sin_recoger`: las que faltan por pedir, las pedidas (que se sueltan, sin
+    /// recogerlas, cuando el proceso conteste a todas) y plazo (solo un tope contra cuelgues).
+    wait_unclaimed: Option<(usize, Vec<crate::host::gpu::GpuPending>, Instant)>,
+    /// Respuestas `SurfaceFailed` vistas por `superficies_sin_recoger`.
+    surfaces_failed: usize,
+    /// `superficie_enorme`: si se llego a pedir al proceso de GPU una superficie mas grande de lo
+    /// que admite (no deberia: no la contestaria).
+    huge_asked: Option<bool>,
     /// `esperar_titulo ... avance`: el plazo cuenta desde el ultimo cambio de titulo (el ultimo
     /// visto y lo que se alarga el plazo con cada cambio).
     title_progress: Option<(String, Duration)>,
-    /// Mayor hueco entre dos pasos (la interfaz bloqueada), desde la ultima orden `gpu`.
-    last_step: Option<Instant>,
-    max_gap: Duration,
-    window: usize,
-    base: PathBuf,
-    /// Ultima posicion del raton que movio el guion (px fisicos de la ventana).
-    mouse: Option<(i32, i32)>,
     /// Dialogos de salida (`beforeunload`): la respuesta (`salida salir|cancelar`) y cuantos
     /// hubo (`salidas <archivo>`). Ni se pintan ni esperan. `esperar_salida <n> [s]`: hasta que
     /// haya habido `n`.
@@ -83,10 +104,15 @@ pub struct Runner {
     wait_downloads: Option<(usize, Instant)>,
     wait_queue: Option<(usize, usize, Instant)>,
     wait_prompt: Option<Instant>,
-    /// `esperar_fotogramas_gpu`: total de fotogramas de GPU mostrados que hay que alcanzar.
-    wait_gpu_frames: Option<(u32, Instant)>,
     /// Archivo donde cada dialogo de salida anota el titulo de su pestana (`anotar_salidas`).
     leave_log: Option<PathBuf>,
+    /// Mayor hueco entre dos pasos (la interfaz bloqueada), desde la ultima orden `gpu`.
+    last_step: Option<Instant>,
+    max_gap: Duration,
+    window: usize,
+    base: PathBuf,
+    /// Ultima posicion del raton que movio el guion (px fisicos de la ventana).
+    mouse: Option<(i32, i32)>,
 }
 
 impl Runner {
@@ -102,21 +128,31 @@ impl Runner {
             wait_gpu: None,
             wait_gpu_off: None,
             wait_video_gpu: None,
+            wait_gl_layers: None,
+            wait_video_shown: None,
+            wait_video_lost: None,
+            wait_gpu_frames: None,
+            lost_at_kill: 0,
+            wait_capture: None,
             wait_title: None,
+            wait_abandoned: None,
+            wait_unclaimed: None,
+            surfaces_failed: 0,
+            huge_asked: None,
+            wait_media_settled: None,
             title_progress: None,
-            last_step: None,
-            max_gap: Duration::ZERO,
-            window: 0,
-            base: path.parent().map(Path::to_path_buf).unwrap_or_default(),
-            mouse: None,
             leave: (true, 0),
             wait_leave: None,
             wait_cache: None,
             wait_downloads: None,
             wait_queue: None,
             wait_prompt: None,
-            wait_gpu_frames: None,
             leave_log: None,
+            last_step: None,
+            max_gap: Duration::ZERO,
+            window: 0,
+            base: path.parent().map(Path::to_path_buf).unwrap_or_default(),
+            mouse: None,
         })
     }
 
@@ -181,6 +217,55 @@ impl Runner {
             }
             self.wait_video_gpu = None;
         }
+        if let Some((n, limit)) = self.wait_gl_layers {
+            if gl_layers(app) != n && now < limit {
+                return false;
+            }
+            self.wait_gl_layers = None;
+        }
+        if let Some((path, w, redrawn, limit)) = &mut self.wait_capture {
+            let (w, open) = (*w, *w < app.windows.len());
+            if open && now < *limit {
+                if !page_drawn(app, w) {
+                    return false;
+                }
+                if !*redrawn {
+                    // La ventana se pinto antes de que llegara lo de la pagina: otra vez.
+                    *redrawn = true;
+                    app.windows[w].redraw();
+                    app.window_event(el, w, WindowEvent::RedrawRequested);
+                }
+                if !presented(app, w) {
+                    return false;
+                }
+            }
+            if open && let Err(e) = capture(app, w, path) {
+                log(&self.base, &format!("captura {}: {e}", path.display()));
+            }
+            self.wait_capture = None;
+        }
+        if let Some(limit) = self.wait_video_lost {
+            if crate::host::media::gpu_stats()[3] <= self.lost_at_kill && now < limit {
+                return false;
+            }
+            self.wait_video_lost = None;
+        }
+        if let Some((target, limit)) = self.wait_gpu_frames {
+            if crate::host::media::gpu_stats()[2] < target && now < limit {
+                return false;
+            }
+            self.wait_gpu_frames = None;
+        }
+        if let Some(limit) = self.wait_video_shown {
+            // Que haya un video en la GPU no quiere decir que ya se vea: falta su primer fotograma
+            // decodificado y que la ventana lo presente compuesto (con el equipo cargado, segundos).
+            let w = self.window.min(app.windows.len().saturating_sub(1));
+            let shown = app.windows.get(w).is_some_and(|x| !x.gpu_video_boxes.is_empty() && x.gpu.is_some()) && presented(app, w);
+            if !shown && now < limit {
+                return false;
+            }
+            self.wait_video_shown = None;
+        }
         if let Some(limit) = self.wait_gpu_off {
             let off = matches!(app.s.procs.gpu.status(), crate::host::gpu::GpuStatus::Unavailable(_) | crate::host::gpu::GpuStatus::Off);
             if !off && now < limit {
@@ -234,11 +319,52 @@ impl Runner {
             }
             self.wait_queue = None;
         }
-        if let Some((n, limit)) = self.wait_gpu_frames {
-            if crate::host::media::gpu_stats()[2] < n && now < limit {
+        if let Some(limit) = self.wait_media_settled {
+            if app.s.procs.media.seeking() && now < limit {
                 return false;
             }
-            self.wait_gpu_frames = None;
+            self.wait_media_settled = None;
+        }
+        if let Some((n, limit)) = self.wait_abandoned {
+            let w = self.window.min(app.windows.len().saturating_sub(1));
+            let Some(win) = app.windows.get(w) else { return true };
+            let host = win.gpu_host(&app.s);
+            if n > 0 {
+                if !host.running() && now < limit {
+                    return false;
+                }
+                // Como una ventana que deja de esperar justo despues de pedirla, `n` veces seguidas.
+                for _ in 0..n {
+                    drop(crate::host::gpu::GpuPending::request(host, &win.win));
+                }
+                self.wait_abandoned = Some((0, now + Duration::from_secs(60)));
+                return false;
+            }
+            if host.surfaces_in_flight() > 0 && now < limit {
+                return false;
+            }
+            self.wait_abandoned = None;
+        }
+        if let Some((n, list, limit)) = &mut self.wait_unclaimed {
+            let w = self.window.min(app.windows.len().saturating_sub(1));
+            let Some(win) = app.windows.get(w) else { return true };
+            let host = win.gpu_host(&app.s);
+            if *n > 0 {
+                if !host.running() && now < *limit {
+                    return false;
+                }
+                for _ in 0..*n {
+                    list.extend(crate::host::gpu::GpuPending::request(host, &win.win));
+                }
+                (*n, *limit) = (0, now + Duration::from_secs(60));
+                return false;
+            }
+            if list.iter().any(|p| p.answered().is_none()) && now < *limit {
+                return false;
+            }
+            // Contestadas todas y sin recoger: al soltarlas, el proceso tiene que liberarlas.
+            self.surfaces_failed += list.iter().filter(|p| p.answered() == Some(false)).count();
+            self.wait_unclaimed = None;
         }
         if let Some((prefix, limit)) = &mut self.wait_title {
             let w = self.window.min(app.windows.len().saturating_sub(1));
@@ -324,13 +450,38 @@ impl Runner {
                     }
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{line}"));
                 }
-                "esperar_fotogramas_gpu" => {
-                    // `esperar_fotogramas_gpu <n> [s]`: `n` fotogramas de GPU mas que al dar la orden
-                    // (el contador es del proceso entero y no vuelve a cero).
-                    let n = args.first().and_then(|a| a.parse::<u32>().ok()).unwrap_or(0);
+                "esperar_lienzos_gpu" => {
+                    // `esperar_lienzos_gpu <n> [s]`: hasta que el proceso de GPU componga `n` lienzos
+                    // WebGL en las pestanas activas (el tope, 180 s por defecto, solo protege de una
+                    // prueba colgada).
+                    let n = args.first().and_then(|a| a.parse::<usize>().ok()).unwrap_or(0);
                     let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
-                    let base = crate::host::media::gpu_stats()[2];
-                    self.wait_gpu_frames = Some((base.saturating_add(n), now + Duration::from_secs(secs)));
+                    self.wait_gl_layers = Some((n, now + Duration::from_secs(secs)));
+                    return false;
+                }
+                "esperar_video_perdido" => {
+                    // `esperar_video_perdido [s]`: hasta que, desde la ultima `gpu_matar`, algun video
+                    // haya dejado la GPU por la caida. Con el equipo cargado puede volver a ella antes de
+                    // que la interfaz mire `videos_gpu` (el tope, 180 s por defecto, solo protege de una
+                    // prueba colgada).
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_video_lost = Some(now + Duration::from_secs(secs));
+                    return false;
+                }
+                "esperar_fotogramas_gpu" => {
+                    // `esperar_fotogramas_gpu <n> [s]`: hasta que la GPU haya mostrado `n` fotogramas de
+                    // video mas (el tope, 180 s por defecto, solo protege de una prueba colgada).
+                    let n = args.first().and_then(|a| a.parse::<u32>().ok()).unwrap_or(1);
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_gpu_frames = Some((crate::host::media::gpu_stats()[2].saturating_add(n), now + Duration::from_secs(secs)));
+                    return false;
+                }
+                "esperar_video_compuesto" => {
+                    // `esperar_video_compuesto [s]`: hasta que la ventana presente por GPU algun video
+                    // compuesto debajo de la pagina (el tope, 180 s por defecto, solo protege de una
+                    // prueba colgada).
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_video_shown = Some(now + Duration::from_secs(secs));
                     return false;
                 }
                 "esperar_gpu" => {
@@ -352,6 +503,39 @@ impl Runner {
                     self.wait_load = Some(now + Duration::from_secs(25));
                     self.wait_until = Some(now + Duration::from_millis(150));
                     return false;
+                }
+                "esperar_videos_quietos" => {
+                    // `esperar_videos_quietos [s]`: hasta que ningun reproductor este en mitad de un
+                    // salto (tambien los del navegador, como la vuelta a la posicion de una pausa):
+                    // su imagen ya es la de su posicion. Tope de 180 s por omision contra cuelgues.
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_media_settled = Some(now + Duration::from_secs(secs));
+                    self.wait_until = Some(now + Duration::from_millis(50));
+                    return false;
+                }
+                "superficies_abandonadas" => {
+                    // `superficies_abandonadas <n>`: con el proceso de GPU en marcha, pide `n`
+                    // superficies para la ventana y deja de esperarlas en el acto; luego espera a que
+                    // el proceso conteste a todas (tope: 180 s para arrancar, 60 s para contestar).
+                    let n = args.first().and_then(|a| a.parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
+                    self.wait_abandoned = Some((n, now + Duration::from_secs(180)));
+                    return false;
+                }
+                "superficies_sin_recoger" => {
+                    // `superficies_sin_recoger <n>`: con el proceso de GPU en marcha, pide `n`
+                    // superficies para la ventana, espera a que el proceso conteste a todas y las
+                    // suelta sin recogerlas (tope: 180 s para arrancar, 60 s para contestar). Las que
+                    // no pudo crear se cuentan en `superficies_fallidas` (orden `gpu`).
+                    let n = args.first().and_then(|a| a.parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
+                    self.wait_unclaimed = Some((n, Vec::new(), now + Duration::from_secs(180)));
+                    return false;
+                }
+                "superficie_enorme" => {
+                    // Pide una superficie mas ancha de lo que admite el proceso de GPU (el sistema no
+                    // dejaria crear una ventana asi): no debe llegar a pedirse.
+                    let host = app.windows[w].gpu_host(&app.s);
+                    let side = rsm_protocol::gpu::MAX_SURFACE_SIDE + 1;
+                    self.huge_asked = Some(crate::host::gpu::GpuPending::request_size(host, side, 1).is_some());
                 }
                 "esperar_titulo" => {
                     // `esperar_titulo <prefijo> [segundos] [avance]`: hasta que el titulo empiece por el
@@ -444,6 +628,15 @@ impl Runner {
                     // Pinta lo pendiente antes de capturar.
                     app.windows[w].redraw();
                     app.window_event(el, w, WindowEvent::RedrawRequested);
+                    // La pagina puede no haber pintado aun en su superficie actual (recien creada o
+                    // con otro tamano, con el renderer ocupado) y, por GPU, lo pintado se ve cuando
+                    // su proceso lo presenta: con el equipo cargado, mas que la espera de la
+                    // interfaz. Se captura entonces.
+                    let drawn = page_drawn(app, w);
+                    if !drawn || !presented(app, w) {
+                        self.wait_capture = Some((path, w, drawn, now + Duration::from_secs(60)));
+                        return false;
+                    }
                     if let Err(e) = capture(app, w, &path) {
                         log(&self.base, &format!("captura {}: {e}", path.display()));
                     }
@@ -513,13 +706,20 @@ impl Runner {
                         crate::host::media::gpu_stats()
                     ));
                     self.max_gap = Duration::ZERO;
+                    out.push_str(&format!("superficies_fallidas {}\nsuperficie_enorme_pedida {:?}\n", self.surfaces_failed, self.huge_asked));
+                    out.push_str(&format!("lienzos_gpu {}\n", gl_layers(app)));
+                    out.push_str(&format!("presentaciones_lienzo {}\n", crate::app::GL_FRAMES.load(std::sync::atomic::Ordering::Relaxed)));
+                    out.push_str(&format!("contextos_gl {}\n", app.s.procs.gpu.gl_contexts()));
                     for (i, win) in app.windows.iter().enumerate() {
                         let how = win.gpu.as_ref().map_or("gdi".to_string(), |g| format!("gpu {}", g.pid()));
                         out.push_str(&format!("ventana {i} {} {how}\n", if win.incognito { "incognito" } else { "normal" }));
                     }
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(out.as_bytes()));
                 }
-                "gpu_matar" => app.s.procs.gpu.crash_for_test(),
+                "gpu_matar" => {
+                    self.lost_at_kill = crate::host::media::gpu_stats()[3];
+                    app.s.procs.gpu.crash_for_test();
+                }
                 "salida" => self.leave.0 = rest != "cancelar",
                 "esperar_salida" => {
                     let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(30).clamp(1, 600);
@@ -651,6 +851,28 @@ fn passwords(app: &mut App, el: &EventLoop, w: usize, sub: &str, arg: &str, path
     }
     app.windows[w].redraw();
     Ok(())
+}
+
+/// La pestana activa de la ventana `w`, si muestra una pagina web, ya pinto en su superficie
+/// actual (sin pagina, o con otra vista, no hay que esperar a nada).
+// Lienzos WebGL que el proceso de GPU compone en la pestana activa de las ventanas que presentan
+/// por el.
+fn gl_layers(app: &App) -> usize {
+    app.windows.iter().filter(|w| w.gpu.is_some()).filter_map(|w| w.tab().page).map(|p| app.s.procs.gl_layers(p).len()).sum()
+}
+
+fn page_drawn(app: &App, w: usize) -> bool {
+    let x = &app.windows[w];
+    match x.tab().page {
+        Some(p) if matches!(x.tab().view, crate::app::tab::View::Web) => app.s.procs.drawn(p),
+        _ => true,
+    }
+}
+
+/// Lo ultimo que se pinto en la ventana ya se ve: por GDI en el acto; por GPU, cuando su proceso
+/// confirma la presentacion.
+fn presented(app: &App, w: usize) -> bool {
+    app.windows[w].gpu.as_ref().is_none_or(|g| g.up_to_date())
 }
 
 /// Cada ventana ya presenta por su proceso de GPU, o este no esta (apagado o no disponible).

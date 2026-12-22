@@ -118,3 +118,17 @@ fn video_requests_round_trip_and_only_the_browser_resolves() {
     bad[13] = 2;
     assert!(Request::decode(&bad).is_err());
 }
+
+/// La presentacion sin leer y la lectura de lo presentado van y vuelven, y con otro tamano
+/// estan mal formadas.
+#[test]
+fn snapshot_requests_round_trip() {
+    use rsm_webgl::gl::remote::Request;
+    for r in [Request::Snapshot, Request::Shown { y: 7, h: 300 }] {
+        assert_eq!(Request::decode(&r.encode()).unwrap(), r);
+        assert!(r.from_renderer());
+        let mut long = r.encode();
+        long.push(0);
+        assert!(Request::decode(&long).is_err());
+    }
+}

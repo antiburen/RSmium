@@ -352,6 +352,11 @@ pub enum PageEvent {
     VideoFrame {
         page: PageId,
     },
+    /// Un lienzo WebGL de la pagina presento una imagen nueva para su capa (la compone el proceso
+    /// de GPU): la ventana tiene que presentar de nuevo.
+    GlFrame {
+        page: PageId,
+    },
     /// Un video de la pagina pide ocupar toda la pantalla, o deja de hacerlo.
     Fullscreen {
         page: PageId,
@@ -465,11 +470,17 @@ pub(crate) struct PageState {
     pub(crate) visible: bool,
     surface: Option<Surface>,
     pub(crate) content: Option<Arc<rsm_gfx::Image>>,
+    /// La pagina ya pinto en la superficie actual (`content` no es solo lo que habia antes).
+    drawn: bool,
     /// Donde `content` tapa los videos; se olvida lo que la pagina repinta.
     cover: Mutex<rsm_media::scale::Cover>,
     /// Videos que se componen por debajo de `content`, y los de la superficie que viene.
     videos: Vec<rsm_protocol::VideoRect>,
-    next_videos: Option<(u32, Vec<rsm_protocol::VideoRect>)>,
+    next_videos: Option<(u32, Vec<rsm_protocol::VideoRect>, Vec<rsm_protocol::GlRect>)>,
+    /// Lienzos WebGL que el proceso de GPU compone por debajo de `content` (ver [`Processes::gl_layers`]).
+    pub(crate) gl: Vec<rsm_protocol::GlRect>,
+    /// Ultimo `ToRenderer::GlLayers` enviado a la pagina.
+    pub(crate) gl_layers_on: std::sync::atomic::AtomicBool,
     pub(crate) fetches: HashMap<RequestId, Canceller>,
     pub(crate) last_input: Option<Instant>,
     /// Pulsacion (su `last_input`) que ya abrio una ventana emergente: cada una abre como mucho
@@ -756,9 +767,12 @@ impl Processes {
                 visible: o.visible,
                 surface: None,
                 content: None,
+                drawn: false,
                 cover: Mutex::default(),
                 videos: Vec::new(),
                 next_videos: None,
+                gl: Vec::new(),
+                gl_layers_on: std::sync::atomic::AtomicBool::new(false),
                 fetches: HashMap::new(),
                 last_input: None,
                 popup_input: None,
@@ -907,10 +921,17 @@ impl Processes {
             }
         }
         p.content = rsm_gfx::Image::new(p.width, p.height, data);
+        p.drawn = false;
         p.cover.get_mut().unwrap_or_else(|e| e.into_inner()).reset();
         p.surface = Some(Surface { id, shm, layout });
         let m = ToRenderer::Surface { page, surface: id, handle: handle.0, width: p.width, height: p.height };
         let _ = h.chan.send(m.encode());
+    }
+
+    /// La pagina ya entrego un fotograma en su superficie actual. Tras crearla o cambiar de tamano,
+    /// `content` es solo lo que habia antes (o nada) hasta que el renderer pinta.
+    pub fn drawn(&self, page: PageId) -> bool {
+        self.pages.get(&page).is_some_and(|p| p.drawn)
     }
 
     /// Contenido actual de una pagina visible (BGRA premultiplicado).
@@ -1011,6 +1032,7 @@ impl Processes {
         self.page_clients_gone(page);
         let old_csp = self.pages.get(&page).map(|p| p.tree.csp.clone()).unwrap_or_default();
         self.set_csp(page, crate::csp::document_headers(head.headers.get_all("content-security-policy")));
+        self.retire_gl(page);
         let p = self.pages.get_mut(&page)?;
         for c in p.fetches.values() {
             c.cancel();
@@ -1607,6 +1629,9 @@ impl Processes {
             let known = self.hosts.get(&host_id).is_some_and(|h| h.closed_pages.contains(&page));
             if !known {
                 self.violation(host_id, format!("pagina {page} ajena"), out);
+            } else if let B::Gl { ctx, .. } = &m {
+                // WebGL espera la respuesta: de una pagina cerrada, que no hay.
+                self.gl_unanswerable(host_id, *ctx);
             } else if let Some(d) = doc {
                 // Lo que su documento retirado aun puede enviar (oyentes de salida al cerrarla).
                 if matches!(m, B::Fetch { keepalive: true, .. }) {
@@ -1628,6 +1653,9 @@ impl Processes {
                 // recien retirado y lo que su script pidio con `keepalive`.
                 if matches!(m, B::Fetch { keepalive: true, .. }) {
                     return self.retired_keepalive(host_id, page, d, m);
+                }
+                if let B::Gl { ctx, .. } = &m {
+                    return self.gl_unanswerable(host_id, *ctx);
                 }
                 if let Some(p) = self.pages.get_mut(&page) {
                     storage_access::retired_write(p, host_id, d, &m);
@@ -1697,11 +1725,12 @@ impl Processes {
         }
         let p = self.pages.get_mut(&page).expect("pagina existe");
         match m {
-            B::VideoLayers { surface, videos, .. } => p.next_videos = Some((surface, videos)),
+            B::VideoLayers { surface, videos, gl, .. } => p.next_videos = Some((surface, videos, gl)),
             B::FrameReady { surface, buffer, damage, .. } => {
                 let Some(s) = p.surface.as_ref().filter(|s| s.id == surface) else { return };
-                if let Some((_, v)) = p.next_videos.take_if(|n| n.0 == surface) {
+                if let Some((_, v, gl)) = p.next_videos.take_if(|n| n.0 == surface) {
                     p.videos = v;
+                    p.gl = gl;
                 }
                 let (w, h) = (s.layout.width, s.layout.height);
                 let rects: Vec<Rect> =
@@ -1721,6 +1750,7 @@ impl Processes {
                             }
                         }
                     }
+                    p.drawn = true;
                 }
                 let _ = self.send(host_id, ToRenderer::SurfaceAck { page, surface, buffer });
                 self.frame_painted(page, rects, out);

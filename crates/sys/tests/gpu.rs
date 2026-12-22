@@ -104,6 +104,88 @@ fn compositor_blends_and_clips() {
     assert_eq!(at(6, 1), &[255, 0, 0, 255]);
 }
 
+/// Un lienzo WebGL opaco se compone volteado (esta abajo primero) y con alfa 1 aunque su
+/// textura diga otra cosa; uno de otro dispositivo, con varias muestras o que no se muestrea no
+/// se acepta, y su dibujo falla sin tocar nada.
+#[test]
+fn compositor_draws_opaque_webgl_canvas() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    use gpu::gl::{Format, TextureDesc};
+    let dev = Device::create(Driver::Warp, false).unwrap();
+    let comp = gpu::Compositor::new(&dev).unwrap();
+    let gl = gpu::gl::Device::share(&dev).unwrap();
+    let tex = gl.texture(TextureDesc::plain(2, 2, Format::Rgba8)).unwrap();
+    // RGBA, la fila de abajo (roja) primero, alfa 0: el alfa de un lienzo opaco no cuenta.
+    gl.write_texture(&tex, 0, 0, [0, 0, 2, 2], &[[255, 0, 0, 0], [255, 0, 0, 0], [0, 255, 0, 0], [0, 255, 0, 0]].concat(), 8).unwrap();
+    assert!(gpu::gl_layer_usable(&dev, &tex));
+    let dst = dev.create_texture(2, 4).unwrap();
+    let q = |t| gpu::Quad {
+        source: gpu::Source::Gl(t, gpu::GlAlpha::Opaque),
+        uv: [0.0, 1.0, 1.0, 0.0],
+        dst: [0.0, 0.0, 2.0, 2.0],
+        clip: Some([0, 0, 2, 2]),
+        blend: false,
+    };
+    comp.draw(&dev, &dst, Some([0.0, 0.0, 1.0, 1.0]), &[q(&tex)]).unwrap();
+    let px = dev.read_back(&dst).unwrap();
+    let at = |x: usize, y: usize| &px[(y * 2 + x) * 4..(y * 2 + x) * 4 + 4];
+    // BGRA: arriba verde, debajo rojo, opacos; fuera del recorte, el azul del fondo.
+    assert_eq!(at(0, 0), &[0, 255, 0, 255]);
+    assert_eq!(at(1, 1), &[0, 0, 255, 255]);
+    assert_eq!(at(0, 3), &[255, 0, 0, 255]);
+    // Un recorte mas ancho que el destino (y que la textura) no dibuja fuera del destino.
+    let wide = gpu::Quad { clip: Some([-5, -5, 100, 100]), ..q(&tex) };
+    comp.draw(&dev, &dst, Some([0.0, 0.0, 1.0, 1.0]), &[wide]).unwrap();
+    let px = dev.read_back(&dst).unwrap();
+    let at = |x: usize, y: usize| &px[(y * 2 + x) * 4..(y * 2 + x) * 4 + 4];
+    assert_eq!(at(0, 0), &[0, 255, 0, 255]);
+    assert_eq!(at(1, 2), &[255, 0, 0, 255], "debajo del destino, el fondo");
+    let other = gpu::gl::Device::new(Driver::Warp).unwrap();
+    let foreign = other.texture(TextureDesc::plain(2, 2, Format::Rgba8)).unwrap();
+    let msaa = gl.texture(TextureDesc { samples: 4, sampled: false, ..TextureDesc::plain(2, 2, Format::Rgba8) }).unwrap();
+    let hidden = gl.texture(TextureDesc { sampled: false, ..TextureDesc::plain(2, 2, Format::Rgba8) }).unwrap();
+    // Con varias muestras aunque se pueda muestrear (Direct3D lo permite, como Texture2DMS): el
+    // sombreador de la composicion lee una sola.
+    let msaa_sampled = gl.texture(TextureDesc { samples: 4, sampled: true, ..TextureDesc::plain(2, 2, Format::Rgba8) }).unwrap();
+    for t in [&foreign, &msaa, &hidden, &msaa_sampled] {
+        assert!(!gpu::gl_layer_usable(&dev, t));
+        assert!(comp.draw(&dev, &dst, Some([0.0, 0.0, 0.0, 1.0]), &[q(t)]).is_err());
+    }
+    assert_eq!(dev.read_back(&dst).unwrap()[..4], [0, 255, 0, 255], "un dibujo rechazado no borra");
+}
+
+/// Un lienzo WebGL con alfa se mezcla sobre lo que hay debajo (aqui un color liso, como el fondo
+/// de la pagina que pone el proceso de GPU): premultiplicado tal cual, sin premultiplicar
+/// multiplicando antes por su alfa.
+#[test]
+fn compositor_blends_webgl_canvas_with_alpha() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    use gpu::gl::{Format, TextureDesc};
+    let dev = Device::create(Driver::Warp, false).unwrap();
+    let comp = gpu::Compositor::new(&dev).unwrap();
+    let gl = gpu::gl::Device::share(&dev).unwrap();
+    let tex = gl.texture(TextureDesc::plain(1, 1, Format::Rgba8)).unwrap();
+    let dst = dev.create_texture(1, 1).unwrap();
+    let draw = |px: [u8; 4], alpha| {
+        gl.write_texture(&tex, 0, 0, [0, 0, 1, 1], &px, 4).unwrap();
+        let back = gpu::Quad { source: gpu::Source::Color([0.0, 0.0, 1.0, 1.0]), uv: [0.0; 4], dst: [0.0, 0.0, 1.0, 1.0], clip: None, blend: false };
+        let canvas = gpu::Quad { source: gpu::Source::Gl(&tex, alpha), uv: [0.0, 1.0, 1.0, 0.0], dst: [0.0, 0.0, 1.0, 1.0], clip: None, blend: true };
+        comp.draw(&dev, &dst, Some([0.0; 4]), &[back, canvas]).unwrap();
+        dev.read_back(&dst).unwrap()
+    };
+    // BGRA. Rojo premultiplicado al 50 % sobre azul: medio rojo y medio azul.
+    assert!(close(&draw([128, 0, 0, 128], gpu::GlAlpha::Premultiplied), &[127, 0, 128, 255]));
+    // El mismo rojo sin premultiplicar (255 con alfa 128) da lo mismo.
+    assert!(close(&draw([255, 0, 0, 128], gpu::GlAlpha::Straight), &[127, 0, 128, 255]));
+    // Transparente: queda el azul de debajo.
+    assert!(close(&draw([0, 0, 0, 0], gpu::GlAlpha::Premultiplied), &[255, 0, 0, 255]));
+    assert!(close(&draw([255, 255, 255, 0], gpu::GlAlpha::Straight), &[255, 0, 0, 255]));
+}
+
 #[test]
 fn compiler_rejects_bad_input() {
     if sandbox::is_sandboxed_child() {

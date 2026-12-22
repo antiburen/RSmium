@@ -250,7 +250,7 @@ impl Players {
                     let Some(p) = self.players.get_mut(&player) else { continue };
                     match command {
                         Command::Play => p.playing = true,
-                        Command::Pause => p.playing = false,
+                        Command::Pause { .. } => p.playing = false,
                         Command::Seek { ticks, seq } => {
                             (p.clock, p.seek, p.ended) = (ticks.max(0), Some((ticks.max(0), seq)), false);
                         }

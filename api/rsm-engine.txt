@@ -5,6 +5,7 @@ Composer:: fn compose(&mut self) -> Option<Composition>
 Composer:: fn dirty(&self) -> bool
 Composer:: fn forget(&mut self)
 Composer:: fn frames(&self) -> Vec<PlacedFrame>
+Composer:: fn gl_layers(&self) -> Vec<GlPlace>
 Composer:: fn gliding(&self) -> bool
 Composer:: fn order(&mut self, o: ScrollOrder, now: Instant)
 Composer:: fn position(&self) -> ((f32, f32), u32)
@@ -34,7 +35,6 @@ Page:: fn fetch_data(&mut self, _host: &mut dyn Host, id: RequestId, data: &[u8]
 Page:: fn fetch_end(&mut self, host: &mut dyn Host, id: RequestId, ok: bool)
 Page:: fn fetch_response(&mut self, host: &mut dyn Host, id: RequestId, head: &ResponseHead)
 Page:: fn find(&mut self, host: &mut dyn Host, find_id: u32, text: &str, forward: bool, match_case: bool, next: bool)
-Page:: fn fix_clock(&mut self, at: Instant)
 Page:: fn frame_boxes(&self) -> Vec<(u32, IRect)>
 Page:: fn frame_loaded(&mut self, host: &mut dyn Host, key: u32)
 Page:: fn frame_message(&mut self, host: &mut dyn Host, source: WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)])
@@ -61,6 +61,8 @@ Page:: fn scrolled(&mut self, host: &mut dyn Host, to: (f32, f32), serial: u32)
 Page:: fn selected_text(&self) -> String
 Page:: fn set_dark(&mut self, host: &mut dyn Host, dark: bool)
 Page:: fn set_frame(&mut self, frame: FrameOptions)
+Page:: fn set_gl_overlay(&mut self, host: &mut dyn Host, on: bool)
+Page:: fn set_manual_clock(&mut self, now: Instant)
 Page:: fn set_media_formats(&mut self, formats: rsm_media::mime::Formats)
 Page:: fn set_reduced_motion(&mut self, host: &mut dyn Host, reduced: bool)
 Page:: fn set_rendered(&mut self, host: &mut dyn Host, rendered: bool)
@@ -132,6 +134,11 @@ compose: Composition.skip: Vec<(u32, u32)>
 compose: Frame.height: u32
 compose: Frame.list: Arc<DisplayList>
 compose: Frame.width: u32
+compose: GlPlace.after: u8
+compose: GlPlace.area: IRect
+compose: GlPlace.backdrop: u32
+compose: GlPlace.ctx: u32
+compose: GlPlace.dest: IRect
 compose: PlacedFrame.clip: IRect
 compose: PlacedFrame.covers: Vec<IRect>
 compose: PlacedFrame.key: u32
@@ -146,6 +153,7 @@ compose: VideoLayer.player: u32
 compose: struct Composer
 compose: struct Composition
 compose: struct Frame
+compose: struct GlPlace
 compose: struct PlacedFrame
 compose: struct ScrollOrder
 compose: struct VideoLayer
@@ -499,7 +507,7 @@ mod limits
 page: Commit.frame: Option<Arc<Frame>>, pub order: Option<ScrollOrder>,
 page: struct Commit
 page: struct Page
-use compose::VideoLayer
+use compose::{GlPlace, VideoLayer}
 use media::MediaUpdate
 use page::{Commit, Page}
 use rsm_js::set_compile_thread_init

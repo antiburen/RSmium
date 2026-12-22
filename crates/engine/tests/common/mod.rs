@@ -402,11 +402,11 @@ impl Test {
             composited: false,
             waker: Arc::new(|| {}),
         };
-        // Reloj fijo: la pagina solo ve pasar el tiempo que piden las pruebas con `tick`, nunca
-        // el real (una maquina lenta u otras pruebas en paralelo no cambian lo que vence).
+        // Reloj manual: la pagina ve solo el tiempo que marca `tick` (regla 9), no lo que tarda la
+        // maquina entre medias.
         let now = Instant::now();
         let mut page = Page::new(o);
-        page.fix_clock(now);
+        page.set_manual_clock(now);
         Test { page, host: Fake::default(), now, script: None, services: Rc::default(), headers: Vec::new() }
     }
 
@@ -426,6 +426,7 @@ impl Test {
             waker: Arc::new(|| {}),
         };
         t.page = Page::new(o);
+        t.page.set_manual_clock(t.now);
         t
     }
 
@@ -495,9 +496,11 @@ impl Test {
         h.headers = self.headers.clone();
         self.host.doc_url = url.into();
         self.page.load_document(&mut self.host, &h, self.script.clone());
-        // El cuerpo llega 1 ms despues del origen de tiempo del documento, como en una carga de
-        // verdad: lo que mide desde el origen (`performance`, fotogramas) no empieza en cero.
-        self.tick(1);
+        // Con el reloj manual, entre crear el documento y recibir sus bytes pasa 1 ms, como poco
+        // pasa siempre en un navegador: sus scripts y fotogramas no ocurren en el instante 0. Sin
+        // `tick`: aun no hay nada que hacer, y hacerlo ya contaria como haber ejecutado JS.
+        self.now += Duration::from_millis(1);
+        self.page.set_manual_clock(self.now);
         self.page.document_data(&mut self.host, body);
         self.page.document_end(&mut self.host, false);
         self.settle()
@@ -607,8 +610,7 @@ impl Test {
         self
     }
 
-    /// Avanza `ms` el reloj de la pagina, que esta fijo (ver [`Test::sized`]): el tiempo real
-    /// gastado entre medias no cuenta.
+    /// Avanza el reloj de la pagina `ms` (reloj manual: nada mas pasa entre dos `tick`).
     pub fn tick(&mut self, ms: u64) -> &mut Self {
         self.now += Duration::from_millis(ms);
         self.page.tick(&mut self.host, self.now);

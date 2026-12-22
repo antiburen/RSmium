@@ -443,7 +443,10 @@ wire_enum! {
     /// Orden de la pagina a uno de sus reproductores.
     pub enum MediaCommand {
         Play = 1 {},
-        Pause = 2 {},
+        /// `at`: posicion (ticks) en la que la pagina vio el video al pararlo con `pause()`, o < 0.
+        /// La orden tarda en llegar y el reloj avanza algo mas: el navegador vuelve a `at`, para
+        /// que la imagen parada sea la de `currentTime`.
+        Pause = 2 { at: i64 },
         /// Salto a `ticks`; `seq` vuelve en `MediaEvent::Seeked`.
         Seek = 3 { ticks: i64, seq: u32 },
         Rate = 4 { rate: f32 },
@@ -495,6 +498,25 @@ wire_struct! {
         pub dest: Rect,
         /// Parte de la superficie en la que puede verse.
         pub area: Rect,
+    }
+}
+
+wire_struct! {
+    /// Lienzo WebGL (`ctx`, el numero de `ToBrowser::Gl`) cuya ultima imagen presentada compone el
+    /// proceso de GPU por debajo de la pagina, donde su superficie es transparente. En pixeles de
+    /// la superficie.
+    #[derive(Copy, Eq)]
+    pub struct GlRect {
+        pub ctx: u32,
+        /// Donde va la imagen entera.
+        pub dest: Rect,
+        /// Parte de la superficie en la que puede verse.
+        pub area: Rect,
+        /// Color liso RGBA opaco (`0xRRGGBBFF`) que la pagina tiene debajo del lienzo en `area`,
+        /// o 0 si no lo hay (solo vale para un lienzo opaco).
+        pub backdrop: u32,
+        /// Cuantos de los `videos` del mensaje van debajo del lienzo.
+        pub after: u8,
     }
 }
 

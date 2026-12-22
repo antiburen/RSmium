@@ -18,9 +18,11 @@ use std::time::{Duration, Instant};
 /// hasta un bufer de imagenes entero (16 en H.264) antes de entregar la primera si el flujo no
 /// dice cuanto reordena: con menos margen se quedaria esperando entrada para siempre.
 const MAX_IN_FLIGHT: usize = 24;
-/// Lo que se espera a que el proceso de GPU acepte o vacie, antes de darlo por perdido.
-const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
+// Abrir y vaciar esperan su respuesta sin plazo de reloj (con el equipo cargado, cualquier plazo
+// perdia videos sanos): el navegador garantiza que llega, o que llega [`Shared::lost`]. Contesta que
+// no si no hay proceso de GPU, avisa si el proceso muere o se cuelga (latido) y lo mata si deja
+// sin respuesta una apertura o un vaciado mientras contesta a lo demas; y si el reproductor se
+// cierra, tambien acaba la espera ([`Shared::close`], desde `Handle`, en `super`).
 /// Con el cupo lleno y sin fotogramas durante este tiempo, el proceso de GPU no decodifica este
 /// video: se sigue por software. Solo si hay software al que pasar: con HEVC (solo por hardware)
 /// rendirse es romper el video, y un proceso de GPU lento por un equipo cargado no es uno que no
@@ -44,6 +46,8 @@ struct State {
     frames: VecDeque<GpuFrame>,
     drained: Option<u32>,
     lost: bool,
+    /// Se cerro el reproductor ([`Shared::close`]): para siempre, aunque se vuelva a abrir.
+    closed: bool,
     /// El navegador avisa de que ya se puede usar el proceso de GPU.
     ready: bool,
 }
@@ -83,13 +87,14 @@ impl Shared {
         self.cv.notify_all();
     }
 
-    /// Espera el aviso de [`Self::ready`] como mucho `timeout` (y lo consume).
+    /// Espera el aviso de [`Self::ready`] como mucho `timeout` (y lo consume). Cerrar el
+    /// reproductor acaba la espera sin el.
     pub fn wait_ready(&self, timeout: Duration) -> bool {
         let until = Instant::now() + timeout;
         let mut g = lock(&self.st);
         while !g.ready {
             let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            if left.is_zero() || g.closed {
                 return false;
             }
             g = self.cv.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
@@ -103,8 +108,20 @@ impl Shared {
         std::mem::take(&mut lock(&self.st).ready)
     }
 
+    /// Se cerro el reproductor: las esperas en curso y las siguientes acaban.
+    pub fn close(&self) {
+        lock(&self.st).closed = true;
+        self.cv.notify_all();
+    }
+
+    /// El navegador retira la GPU (o la perdio). Un aviso de [`Self::ready`] anterior queda sin
+    /// efecto: lo que vale es el ultimo que dio el navegador (si no, uno repetido que llego con el
+    /// video ya en la GPU lo devolveria alli en cuanto pasara a software).
     pub fn lost(&self) {
-        lock(&self.st).lost = true;
+        let mut g = lock(&self.st);
+        g.lost = true;
+        g.ready = false;
+        drop(g);
         self.cv.notify_all();
     }
 }
@@ -138,12 +155,20 @@ pub struct Remote {
 impl Remote {
     /// Abre el decodificador en el proceso de GPU y espera su respuesta.
     pub fn open(player: u32, chan: Arc<Channel>, shared: Arc<Shared>, codec: u8, width: u32, height: u32, config: Vec<u8>) -> io::Result<Remote> {
-        *lock(&shared.st) = State::default();
+        {
+            // Lo de una apertura anterior no cuenta; el cierre del reproductor, si: si llego antes
+            // de empezar, no se espera a nada.
+            let mut g = lock(&shared.st);
+            let closed = g.closed;
+            *g = State { closed, ..State::default() };
+            if closed {
+                return Err(lost_error());
+            }
+        }
         chan.send(&FromMedia::GpuOpen { player, codec, width, height, config: Bytes(config) }.encode()).map_err(|_| lost_error())?;
-        let deadline = Instant::now() + OPEN_TIMEOUT;
         let mut g = lock(&shared.st);
         loop {
-            if g.lost {
+            if g.lost || g.closed {
                 return Err(lost_error());
             }
             match g.opened {
@@ -151,11 +176,7 @@ impl Remote {
                 Some(false) => return Err(io::Error::new(io::ErrorKind::Unsupported, "el proceso de GPU no abre este video")),
                 None => {}
             }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(lost_error());
-            }
-            g = shared.cv.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
+            g = shared.cv.wait(g).unwrap_or_else(|e| e.into_inner());
         }
         drop(g);
         let fallback = codec != rsm_protocol::gpu::VIDEO_CODEC_HEVC;
@@ -175,7 +196,7 @@ impl Remote {
     pub fn push(&mut self, p: &Packet) -> io::Result<bool> {
         {
             let mut g = lock(&self.shared.st);
-            if g.lost {
+            if g.lost || g.closed {
                 return Err(lost_error());
             }
             if self.in_flight >= MAX_IN_FLIGHT && g.frames.is_empty() {
@@ -216,10 +237,9 @@ impl Remote {
 
     /// Siguiente fotograma ya decodificado, o `None` si hace falta mas entrada.
     pub fn pull(&mut self) -> io::Result<Option<GpuFrame>> {
-        let deadline = Instant::now() + DRAIN_TIMEOUT;
         let mut g = lock(&self.shared.st);
         loop {
-            if g.lost {
+            if g.lost || g.closed {
                 return Err(lost_error());
             }
             while let Some(f) = g.frames.pop_front() {
@@ -233,11 +253,7 @@ impl Remote {
             if !self.draining || g.drained == Some(self.generation) {
                 return Ok(None);
             }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(None);
-            }
-            g = self.shared.cv.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
+            g = self.shared.cv.wait(g).unwrap_or_else(|e| e.into_inner());
         }
     }
 
@@ -290,5 +306,21 @@ mod tests {
         assert!(!gives_up(true, Duration::from_secs(1)));
         assert!(gives_up(true, STALL_TIMEOUT + Duration::from_millis(1)));
         assert!(!gives_up(false, Duration::from_secs(600)));
+    }
+
+    /// `GpuReady` repetido no cuenta dos veces, y uno anterior a `GpuLost` ya no vale.
+    #[test]
+    fn repeated_gpu_ready_is_idempotent_and_lost_revokes_it() {
+        let s = Shared::default();
+        s.ready();
+        s.ready();
+        assert!(s.take_ready());
+        assert!(!s.take_ready(), "dos avisos seguidos son uno");
+        s.ready();
+        s.lost();
+        assert!(!s.take_ready(), "retirado despues");
+        s.lost();
+        s.ready();
+        assert!(s.take_ready(), "permitido otra vez despues");
     }
 }

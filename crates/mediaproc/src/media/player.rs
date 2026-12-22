@@ -33,6 +33,8 @@ const DECODER_WAIT: Duration = Duration::from_millis(2);
 const MAX_PARKED: usize = 48 << 20;
 /// Retraso a partir del cual se salta al siguiente fotograma clave.
 const LATE: i64 = TICKS_PER_SECOND / 2;
+/// Margen con el que el reloj ya esta en el final del video (ver `fall_back`).
+const END_SLACK: i64 = TICKS_PER_SECOND / 20;
 /// Hueco de audio que se rellena con silencio como maximo.
 const MAX_SILENCE: i64 = 10 * TICKS_PER_SECOND;
 /// La cabecera puede tardar lo que tarde la red; de un analizador atascado se ocupa [`Pulse`].
@@ -528,8 +530,19 @@ impl Player {
             v.parked_bytes -= v.parked.drain(..k).map(|p| p.size()).sum::<usize>();
             return Ok(true);
         }
+        let read_all = v.finished && v.parked.is_empty();
         let clock = self.o.control.clock();
-        self.restart_at(clock)?;
+        let at_end = read_all && self.demux.duration().is_some_and(|d| clock >= d - END_SLACK);
+        if let Err(e) = self.restart_at(clock) {
+            // Con todo leido y el reloj ya en el final o mas alla, adonde el sistema no deja saltar:
+            // no queda nada que mostrar (lo que retenia la GPU se pierde) y el video termina aqui,
+            // en vez de acabar en error. Cualquier otro error del salto es un error.
+            if !at_end {
+                return Err(e);
+            }
+            let v = self.video.as_mut().expect("hay video");
+            (v.draining, v.drained) = (true, true);
+        }
         Ok(true)
     }
 
@@ -959,8 +972,12 @@ fn open_hevc<R>(deadline: Instant, mut open: impl FnMut() -> io::Result<R>, mut 
 }
 
 /// Decodificador del flujo `index`. H.264: en el proceso de GPU si el navegador lo permite
-/// (`ready`) y si no por software. HEVC: solo en el proceso de GPU (nunca por software); si aun
-/// no esta listo, se espera un poco a que lo este ([`open_hevc`]).
+/// (`ready`) y si no (o si falla al abrirlo) por software. HEVC: solo en el proceso de GPU (nunca
+/// por software), aunque el navegador aun no lo haya permitido: si el proceso de GPU esta
+/// arrancando, el navegador contesta cuando acaba (que si o que no); si no lo hay, lo rechaza y se
+/// espera un poco a que avise de que ya lo hay ([`open_hevc`]).
+/// Esperar al proceso de GPU no es un decodificador atascado: como la red, no cuenta para el
+/// vigilante.
 fn open_video(
     demux: &Source,
     index: u32,
@@ -976,21 +993,29 @@ fn open_video(
             // Se intenta aunque el navegador no haya avisado (`ready` es de H.264: dice si alguna
             // ventana compone por GPU, y HEVC no lo necesita). Quien decide es el navegador; si
             // aun no hay proceso de GPU con HEVC, lo rechaza y avisa cuando lo haya.
+            let open = || {
+                control.set_blocked(true);
+                let r = Remote::open(player, chan.clone(), shared.clone(), VIDEO_CODEC_HEVC, w, h, config.clone());
+                control.set_blocked(false);
+                r
+            };
             let wait = |left| {
-                // Esperar al proceso de GPU no es un decodificador atascado: como la red, no cuenta
-                // para el vigilante.
                 control.set_blocked(true);
                 let ok = shared.wait_ready(left);
                 control.set_blocked(false);
                 ok
             };
-            open_hevc(Instant::now() + HEVC_READY_TIMEOUT, || Remote::open(player, chan.clone(), shared.clone(), VIDEO_CODEC_HEVC, w, h, config.clone()), wait)
-                .map(VDec::Gpu)
+            open_hevc(Instant::now() + HEVC_READY_TIMEOUT, open, wait).map(VDec::Gpu)
         }
-        (Some(shared), Some((codec, w, h, config))) if ready => match Remote::open(player, chan.clone(), shared.clone(), codec, w, h, config) {
-            Ok(r) => Ok(VDec::Gpu(r)),
-            Err(_) => demux.video_decoder(index).map(VDec::Local),
-        },
+        (Some(shared), Some((codec, w, h, config))) if ready => {
+            control.set_blocked(true);
+            let r = Remote::open(player, chan.clone(), shared.clone(), codec, w, h, config);
+            control.set_blocked(false);
+            match r {
+                Ok(r) => Ok(VDec::Gpu(r)),
+                Err(_) => demux.video_decoder(index).map(VDec::Local),
+            }
+        }
         _ => demux.video_decoder(index).map(VDec::Local),
     }
 }

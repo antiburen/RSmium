@@ -1633,6 +1633,12 @@ impl Runtime {
     pub fn set_budget_clock(&mut self, clock: BudgetClock) {
         self.budget_clock = Some(clock);
     }
+
+    /// El reloj de [`Self::set_budget_clock`] (para dar el mismo a los runtimes que crea este, como
+    /// los de sus workers).
+    pub fn budget_clock(&self) -> Option<BudgetClock> {
+        self.budget_clock
+    }
     /// Fija la zona horaria local de `Date` como desplazamiento en minutos al
     /// este de UTC (sin horario de verano). Por defecto, UTC.
     pub fn set_timezone_offset(&mut self, minutes_east: i32) {

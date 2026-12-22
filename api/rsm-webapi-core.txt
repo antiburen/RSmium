@@ -932,7 +932,7 @@ worker: Init.languages: Vec<String>
 worker: Init.module: bool
 worker: Init.name: String
 worker: Init.origin: Option<String>
-worker: Init.source: Option<Vec<u8>>, pub heap: usize, pub up: Sender<(u32, Up)>, pub down: Receiver<Down>, pub shared: Arc<Shared>, pub budget: Arc<Budget>, pub pending: Arc<AtomicUsize>, pub services: Arc<dyn ThreadServices>, pub canvas_budget: Arc<AtomicUsize>, pub canvas_noise: bool,
+worker: Init.source: Option<Vec<u8>>, pub heap: usize, pub up: Sender<(u32, Up)>, pub down: Receiver<Down>, pub shared: Arc<Shared>, pub budget: Arc<Budget>, pub pending: Arc<AtomicUsize>, pub services: Arc<dyn ThreadServices>, pub canvas_budget: Arc<AtomicUsize>, pub canvas_noise: bool, pub budget_clock: Option<rsm_js::BudgetClock>,
 worker: Init.time_origin: f64
 worker: Init.time_zone: Vec<(i64, i32)>
 worker: Init.url: String

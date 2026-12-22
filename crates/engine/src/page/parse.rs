@@ -1,0 +1,560 @@
+//! Documento: creacion, analisis incremental de los bytes (con su codificacion) y lo que
+//! provoca cada elemento al insertarse y al cerrarse.
+
+use super::{BASE_URI, CARET_BLINK, Doc, DocKind, Loading, MAX_ENTRY_SCROLLS, TIDY_PERIOD, escape};
+use crate::dom::{Dom, Lent};
+use crate::host::*;
+use crate::input::InputState;
+use crate::limits::*;
+use crate::script::{DocTime, Script};
+use crate::util::{collapse, trim};
+use crate::view::{Env, View};
+use rsm_dom::{Namespace, NodeId};
+use rsm_html::encoding::{Bom, Decoder, Detection};
+use rsm_html::{Encoding, Notification, ParseEvent, Parser, ParserOptions};
+use rsm_url::Url;
+use rsm_webapi as w;
+use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+impl Doc {
+    pub(crate) fn new(
+        mut env: Env,
+        head: &ResponseHead,
+        script: Option<ScriptOptions>,
+        forced: Option<Encoding>,
+        clock: DocTime,
+        frame: Option<FrameOptions>,
+    ) -> Doc {
+        let url = Url::parse(&head.url).or_else(|_| Url::parse("about:blank")).expect("about:blank es valida");
+        let mime = head.mime();
+        let kind = match &*mime {
+            "" | "text/html" | "application/xhtml+xml" => DocKind::Html,
+            m if m.starts_with("image/") => DocKind::Image,
+            _ => DocKind::Text,
+        };
+        // Solo los documentos HTML de la red ejecutan scripts; en un marco, tambien los que
+        // el anfitrion sirvio sin red (`about:srcdoc`, `data:`), que ya decidio si pueden.
+        let script = script.filter(|_| kind == DocKind::Html && (frame.is_some() || matches!(url.scheme(), "http" | "https")));
+        // Un documento `about:` resuelve sus URL contra el que lo contiene.
+        let about_base = frame.as_ref().filter(|_| url.scheme() == "about").and_then(|f| Url::parse(&f.base).ok());
+        let charset = forced.map(|e| e.name().to_string()).or_else(|| head.charset());
+        let parser = |scripting: bool| {
+            // Sin BOM, cabecera ni `<meta>`, deteccion por el contenido (con la pista del dominio).
+            let detection = Some(Detection::for_url(url.scheme(), url.host_str().unwrap_or("")));
+            let opts = ParserOptions { scripting, detection, ..ParserOptions::default() };
+            match (kind, forced) {
+                (DocKind::Html, Some(e)) => Parser::with_encoding(e, opts),
+                (DocKind::Html, None) => Parser::for_bytes(charset.as_deref(), opts),
+                _ => Parser::new(opts),
+            }
+        };
+        let now = clock.now();
+        let csp: Vec<String> = head.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-security-policy")).map(|h| h.1.clone()).collect();
+        let csp_report_only: Vec<String> =
+            head.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-security-policy-report-only")).map(|h| h.1.clone()).collect();
+        let csp_policies = csp
+            .iter()
+            .flat_map(|h| rsm_webapi::CspPolicy::parse_list(h))
+            .chain(csp_report_only.iter().flat_map(|h| rsm_webapi::CspPolicy::parse_report_only_list(h)))
+            .collect();
+        let window = script.as_ref().and_then(|o| {
+            let content_type = if mime.is_empty() { "text/html" } else { &mime };
+            Script::new(
+                o,
+                parser(true),
+                (&url, content_type, charset.as_deref().unwrap_or("UTF-8")),
+                csp.clone(),
+                (now, clock),
+                frame.as_ref(),
+                (env.waker.clone(), env.fonts.clone()),
+            )
+            .ok()
+        });
+        let dom = match window {
+            Some(mut s) => {
+                for h in &csp_report_only {
+                    s.window.add_csp_report_only(h);
+                }
+                Dom::scripted_with(s)
+            }
+            None => Dom::plain(parser(false)),
+        };
+        env.scripting = dom.scripted();
+        Doc {
+            clock,
+            script_options: script,
+            frames: Default::default(),
+            frame,
+            csp,
+            csp_report_only,
+            csp_policies,
+            scan_csp: Vec::new(),
+            loads: Vec::new(),
+            frame_at: None,
+            scroll_seen: (0.0, 0.0),
+            observed: (u64::MAX, (0.0, 0.0)),
+            console_quota: (now, crate::scripted::CONSOLE_BURST),
+            draining: false,
+            visited: Rc::default(),
+            dom,
+            view: Lent::new(View::new(env, about_base.as_ref().unwrap_or(&url))),
+            base: about_base.unwrap_or_else(|| url.clone()),
+            url,
+            default_target: None,
+            input: InputState::default(),
+            kind,
+            decoder: None,
+            raw: (kind == DocKind::Html && forced.is_none()).then(Vec::new),
+            charset,
+            encoding: forced,
+            received: 0,
+            parsed: false,
+            finished: false,
+            stopped: false,
+            failed: false,
+            blocked: false,
+            open_scripts: 0,
+            base_set: false,
+            title: None,
+            policy: head.header("referrer-policy").and_then(ReferrerPolicy::parse),
+            loading: HashMap::new(),
+            next_load: 0,
+            sheets: 0,
+            fetches: HashMap::new(),
+            script_csp: HashMap::new(),
+            queue: VecDeque::new(),
+            buffers: HashMap::new(),
+            counts: (0, 0),
+            lazy: Vec::new(),
+            swept: (0, now),
+            tidy: (None, 0),
+            tidied: now.checked_sub(TIDY_PERIOD).unwrap_or(now),
+            tidy_bytes: 0,
+            icon: None,
+            refresh: None,
+            started: now,
+            painted: false,
+            entry: 0,
+            entry_scroll: HashMap::new(),
+            hid: false,
+            body_seen: false,
+            reported: None,
+            styles_seen: u64::MAX,
+            last: None,
+            fragment_pending: false,
+            moved: false,
+            caret_at: now + CARET_BLINK,
+            scanner: (kind == DocKind::Html).then(crate::preload::Scanner::default),
+            scan_base: None,
+            preloads: Vec::new(),
+            asked: std::collections::HashSet::new(),
+        }
+    }
+
+    /// Cabecera con la que se puede volver a crear el documento.
+    pub(crate) fn head(&self) -> ResponseHead {
+        let headers = self
+            .csp
+            .iter()
+            .map(|c| ("content-security-policy".to_string(), c.clone()))
+            .chain(self.csp_report_only.iter().map(|c| ("content-security-policy-report-only".to_string(), c.clone())))
+            .collect();
+        ResponseHead { url: self.url.as_str().into(), status: 200, content_type: "text/html".into(), headers, ..ResponseHead::default() }
+    }
+
+    /// Instante actual segun el reloj que marca `tick`.
+    pub fn now(&self) -> Instant {
+        self.clock.now()
+    }
+
+    pub(crate) fn begin(&mut self, host: &mut dyn Host, head: &ResponseHead) {
+        self.sync_style_csp();
+        if let Some(r) = head.header("refresh") {
+            self.set_refresh(r);
+        }
+        let name = self.url.path().rsplit('/').next().unwrap_or("").to_string();
+        match self.kind {
+            DocKind::Html => {}
+            DocKind::Text => {
+                let enc = self.charset.as_deref().and_then(|c| Encoding::for_label(c.as_bytes())).unwrap_or(Encoding::Utf8);
+                self.decoder = Some(Decoder::with_options(enc, false, Bom::Sniff));
+                self.dom.feed_str("<!DOCTYPE html><html><head><meta name=\"color-scheme\" content=\"light dark\"></head><body><pre style=\"word-wrap: break-word; white-space: pre-wrap;\">");
+            }
+            DocKind::Image => {
+                let mut key = self.url.clone();
+                key.set_fragment(None);
+                let k: Rc<str> = Rc::from(key.as_str());
+                let mut images = self.view.shared.images.borrow_mut();
+                images.add(&k, false);
+                // Es la respuesta del propio documento: de su origen.
+                images.set_opaque(&k, false);
+                drop(images);
+                let mut html = String::from("<!DOCTYPE html><html style=\"height:100%\"><head><title>");
+                escape(&name, &mut html);
+                html.push_str("</title></head><body style=\"margin:0;height:100%;background:#0e0e0e;display:flex;align-items:center;justify-content:center\"><img style=\"max-width:100%;max-height:100%;background:#fff\" src=\"");
+                escape(key.as_str(), &mut html);
+                html.push_str("\">");
+                self.dom.feed_str(&html);
+                self.dom.finish();
+            }
+        }
+        self.pump(host);
+    }
+
+    /// Recibe datos del documento. Devuelve la codificacion con la que hay que volver a empezar.
+    /// Resuelve `href` contra `base` con la consulta en la codificacion del documento ("encoding-parse a
+    /// URL"), con la que ya se sabe.
+    pub(crate) fn join_in_doc_encoding(&self, base: &Url, href: &str) -> Option<Url> {
+        let enc = self.encoding.or_else(|| self.charset.as_deref().and_then(|c| Encoding::for_label(c.as_bytes()))).unwrap_or(Encoding::Utf8);
+        match enc.output_encoding() {
+            Encoding::Utf8 => base.join(href).ok(),
+            e => Url::parse_with_base_encoded(href, Some(base), &|q, sink| rsm_html::encoding::encode_or_fail_for_url(e, q, sink)).ok(),
+        }
+    }
+
+    /// Codificacion del documento: la del parser (se guarda) o la de la cabecera.
+    pub(crate) fn doc_encoding(&mut self) -> Encoding {
+        if let Some(e) = self.dom.encoding() {
+            self.encoding = Some(e);
+        }
+        self.encoding.or_else(|| self.charset.as_deref().and_then(|c| Encoding::for_label(c.as_bytes()))).unwrap_or(Encoding::Utf8)
+    }
+
+    pub(crate) fn data(&mut self, host: &mut dyn Host, data: &[u8]) -> Option<Encoding> {
+        if self.stopped || self.received >= MAX_DOCUMENT {
+            return None;
+        }
+        let data = &data[..data.len().min(MAX_DOCUMENT - self.received)];
+        self.received += data.len();
+        match self.kind {
+            DocKind::Html => {
+                if let Some(raw) = &mut self.raw {
+                    if raw.len() + data.len() <= MAX_RESTART_BYTES {
+                        raw.extend_from_slice(data);
+                    } else {
+                        self.raw = None;
+                    }
+                }
+                self.dom.feed(data);
+                self.doc_encoding();
+                let enc = self.pump(host);
+                self.speculate(host, data);
+                return enc;
+            }
+            DocKind::Text => {
+                if self.received <= MAX_PLAIN_TEXT
+                    && let Some(dec) = &mut self.decoder
+                {
+                    let (mut text, mut html) = (String::new(), String::new());
+                    dec.decode(data, false, &mut text);
+                    escape(&text, &mut html);
+                    self.dom.feed_str(&html);
+                }
+            }
+            DocKind::Image => {
+                let mut key = self.url.clone();
+                key.set_fragment(None);
+                let known = self.view.shared.images.borrow_mut().receive(key.as_str(), data);
+                if known {
+                    self.image_changed(key.as_str());
+                }
+                return None;
+            }
+        }
+        self.pump(host)
+    }
+
+    /// No llegaran mas datos del documento.
+    /// Fin de los datos. Devuelve la codificacion de un `<meta>` tardio que obliga a empezar de nuevo.
+    pub(crate) fn finish(&mut self, host: &mut dyn Host) -> Option<Encoding> {
+        if self.finished {
+            self.report(host);
+            return None;
+        }
+        self.finished = true;
+        if self.kind == DocKind::Image {
+            let mut key = self.url.clone();
+            key.set_fragment(None);
+            let key: Rc<str> = key.as_str().into();
+            let svg = self.view.shared.images.borrow().info(&key).is_some_and(|i| i.1.is_none());
+            self.view.shared.images.borrow_mut().finish(&key, !self.failed || self.received > 0, svg);
+            self.image_changed(&key);
+            if let Some((_, Some(s))) = self.view.shared.images.borrow().info(&key)
+                && let (Some(w), Some(h)) = (s.width, s.height)
+            {
+                let name = self.url.path().rsplit('/').next().unwrap_or("");
+                host.set_title(&format!("{name} ({w}\u{00d7}{h})"));
+            }
+        } else {
+            self.dom.finish();
+        }
+        // Si el parser espera a un script, seguira cuando llegue (`resume`).
+        let restart = self.pump(host);
+        self.report(host);
+        restart
+    }
+
+    /// Anota en el historial una navegacion dentro del documento.
+    pub(crate) fn note_same_document(&mut self, host: &mut dyn Host, url: &Url, replace: bool) {
+        host.same_document_navigation(url.as_str(), replace);
+        if !replace {
+            if self.entry_scroll.len() < MAX_ENTRY_SCROLLS {
+                let doc = self.dom.doc();
+                self.entry_scroll.insert(self.entry, self.view.root_scroll(doc));
+            }
+            self.entry = self.entry.saturating_add(1);
+            // Las entradas siguientes dejan de existir.
+            let e = self.entry;
+            self.entry_scroll.retain(|k, _| *k < e);
+        }
+    }
+
+    pub(crate) fn pump_more(&mut self, host: &mut dyn Host) {
+        // Un cambio de codificacion a estas alturas ya no puede rehacer el documento.
+        self.pump(host);
+    }
+
+    pub(crate) fn set_title(&mut self, title: String) {
+        self.title = Some(title);
+    }
+
+    /// Avanza el analisis con lo recibido.
+    fn pump(&mut self, host: &mut dyn Host) -> Option<Encoding> {
+        if self.blocked {
+            return None;
+        }
+        loop {
+            let ev = self.dom.run();
+            for n in self.dom.take_notifications() {
+                match n {
+                    Notification::ElementInserted(n) => self.inserted(host, n),
+                    Notification::ElementClosed(n) => self.closed(host, n),
+                }
+            }
+            match ev {
+                ParseEvent::NeedInput | ParseEvent::InsertionPoint => break,
+                ParseEvent::Script(node) => {
+                    // Tras ejecutar un script ya no se rehace el documento por un `<meta>` tardio:
+                    // repetiria sus efectos.
+                    self.raw = None;
+                    // El parser se detiene aqui hasta que el script haya corrido.
+                    let outcome = self.js(move |w| w.parser_script(node));
+                    if outcome == Some(w::ScriptOutcome::Blocking) {
+                        // Se reanuda en `resume`, cuando llegue su codigo.
+                        self.blocked = true;
+                        self.drain(host);
+                        break;
+                    }
+                    if self.dom.script().is_some_and(|s| s.window.has_blocking_script()) {
+                        // El script escribio con `document.write` otro externo: el suyo sigue
+                        // abierto hasta que ese haya corrido.
+                        self.blocked = true;
+                        self.open_scripts += 1;
+                        self.drain(host);
+                        break;
+                    }
+                    self.drain(host);
+                    self.dom.script_finished();
+                }
+                ParseEvent::EncodingChange(e) => {
+                    if self.raw.is_some() {
+                        return Some(e);
+                    }
+                }
+                ParseEvent::Done => {
+                    self.doc_encoding();
+                    self.parsed = true;
+                    self.raw = None;
+                    self.scanner = None;
+                    self.drop_preloads(host);
+                    self.js(|w| w.finish_parsing());
+                    self.drain(host);
+                    break;
+                }
+            }
+        }
+        // Los elementos que siguen abiertos pueden haber recibido texto.
+        if let Some(last) = self.last {
+            let doc = self.dom.doc();
+            for a in std::iter::once(last).chain(doc.ancestors(last)) {
+                self.view.content_appended(doc, a);
+            }
+        }
+        None
+    }
+
+    fn inserted(&mut self, host: &mut dyn Host, n: NodeId) {
+        self.last = Some(n);
+        if !self.body_seen {
+            self.body_seen = self.dom.doc().element(n).is_some_and(|e| e.is_html("body") || e.is_html("frameset"));
+        }
+        self.view.node_inserted(self.dom.doc(), n);
+        self.element_added(host, n, false);
+    }
+
+    /// Un elemento entro en el documento: lo que carga o registra segun su etiqueta.
+    /// `scripted` indica que lo inserto (o lo cambio) un script.
+    pub(crate) fn element_added(&mut self, host: &mut dyn Host, n: NodeId, scripted: bool) {
+        if self.dom.doc().element(n).is_some_and(|e| e.attr("style").is_some()) {
+            self.check_style_attr(host, n);
+        }
+        let doc = self.dom.doc();
+        let Some(e) = doc.element(n) else { return };
+        if e.namespace != Namespace::Html {
+            return;
+        }
+        match &*e.name.as_str() {
+            "base" => {
+                if let Some(t) = e.attr("target").filter(|_| self.default_target.is_none()) {
+                    self.default_target = Some(t.to_string());
+                }
+                if !self.base_set
+                    && let Some(u) = e.attr("href").and_then(|h| self.url.join(trim(h)).ok()).filter(|u| !matches!(u.scheme(), "data" | "javascript"))
+                {
+                    // Decide el primero, tambien si la CSP (`base-uri`, sin respaldo de
+                    // `default-src`) lo niega: entonces se queda la URL del documento.
+                    self.base_set = true;
+                    if self.csp_allows(host, "base-uri", BASE_URI, &u, "") {
+                        self.view.set_base(&u);
+                        self.base = u;
+                    }
+                }
+            }
+            "meta" => {
+                let content = e.attr("content").unwrap_or("").to_string();
+                if e.attr("http-equiv").is_some_and(|h| trim(h).eq_ignore_ascii_case("refresh")) {
+                    self.set_refresh(&content);
+                } else if e.attr("http-equiv").is_some_and(|h| trim(h).eq_ignore_ascii_case("content-security-policy")) {
+                    // Solo vale la que el parser encuentra dentro de `<head>`.
+                    let head = doc.ancestors(n).any(|a| doc.element(a).is_some_and(|e| e.is_html("head")));
+                    if head && !scripted {
+                        // Tambien sin scripts: la CSP rige lo que pide el motor.
+                        self.csp_policies.extend(rsm_webapi::CspPolicy::parse_list(&content));
+                        self.sync_style_csp();
+                        self.js(move |w| w.add_csp(&content));
+                    }
+                } else if e.attr("name").is_some_and(|h| trim(h).eq_ignore_ascii_case("referrer")) {
+                    self.policy = ReferrerPolicy::parse(&content).or(self.policy);
+                }
+            }
+            "a" | "area" if !self.visited.is_empty() => {
+                let url = e.attr("href").and_then(|h| self.base.join(trim(h)).ok());
+                if url.is_some_and(|u| self.visited.contains(u.as_str())) {
+                    self.view.set_visited(doc, n);
+                }
+            }
+            // Las hojas de los arboles de sombra no son del documento.
+            "link" if doc.containing_shadow_root(n).is_none() => {
+                if scripted {
+                    self.drop_sheets(n);
+                }
+                self.link(host, n)
+            }
+            "img" => self.picture(host, n, false),
+            // Un `<object>` puede ser una imagen (`pictures.rs`) o un PDF (un marco del visor); cada
+            // uno mira si le toca.
+            "object" => {
+                self.picture(host, n, false);
+                self.frame_changed(host, n, scripted);
+            }
+            "audio" | "video" | "source" => {
+                let video = e.is_html("video");
+                self.view.shared.media.borrow_mut().added(doc, n, &self.base);
+                if video {
+                    self.picture(host, n, false);
+                }
+            }
+            "iframe" | "frame" | "embed" => self.frame_changed(host, n, scripted),
+            "input" | "select" | "textarea" | "button" => {
+                // Un script pudo darle valor o marca antes de insertarlo: se conservan.
+                self.view.shared.forms.borrow_mut().refresh(doc, n);
+                let picture = e.attr("type").is_some_and(|t| trim(t).eq_ignore_ascii_case("image"));
+                if e.attr("autofocus").is_some() && self.view.ui.focus.is_none() && !scripted {
+                    self.view.set_focus(doc, Some(n), true);
+                }
+                if picture {
+                    self.picture(host, n, false);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn closed(&mut self, host: &mut dyn Host, n: NodeId) {
+        self.last = Some(n);
+        self.view.content_appended(self.dom.doc(), n);
+        self.element_closed(host, n, false);
+    }
+
+    /// El contenido de un elemento esta completo (o lo cambio un script).
+    pub(crate) fn element_closed(&mut self, host: &mut dyn Host, n: NodeId, scripted: bool) {
+        let doc = self.dom.doc();
+        let Some(e) = doc.element(n) else { return };
+        if e.namespace != Namespace::Html {
+            return;
+        }
+        if scripted && e.is_html("style") {
+            if self.view.style_is_current(doc, n) {
+                return;
+            }
+            self.drop_sheets(n);
+        }
+        let doc = self.dom.doc();
+        let Some(e) = doc.element(n) else { return };
+        match &*e.name.as_str() {
+            "title" if (self.title.is_none() || scripted) && self.kind != DocKind::Image => {
+                let svg = doc.ancestors(n).any(|a| doc.element(a).is_some_and(|e| e.namespace == Namespace::Svg));
+                let t = collapse(&doc.text_content(n));
+                if !svg {
+                    host.set_title(&t);
+                    self.title = Some(t);
+                }
+            }
+            "style" if doc.containing_shadow_root(n).is_none() => {
+                let css = e.attr("type").is_none_or(|t| matches!(&*trim(t).to_ascii_lowercase(), "" | "text/css"));
+                let text = doc.text_content(n);
+                if css && (!text.trim().is_empty() || self.dom.scripted()) {
+                    let (media, nonce) = (e.attr("media").map(str::to_string), e.attr("nonce").unwrap_or("").to_string());
+                    if !text.trim().is_empty() && !self.inline_style_allowed(host, false, &nonce, &text) {
+                        return;
+                    }
+                    let slot = self.slot(Some(n), None, media.clone());
+                    let url: Rc<str> = self.base.as_str().into();
+                    let id = self.new_loading(Loading {
+                        slot: Some(slot),
+                        parent: None,
+                        sheet: None,
+                        pending: 0,
+                        depth: 0,
+                        url,
+                        media,
+                        integrity: None,
+                        nonce: String::new(),
+                    });
+                    self.parse_sheet(host, id, &text);
+                }
+            }
+            "textarea" | "select" => {
+                self.view.shared.forms.borrow_mut().refresh(doc, n);
+                self.view.content_resized(doc, n);
+            }
+            _ => {}
+        }
+    }
+
+    fn set_refresh(&mut self, content: &str) {
+        let (time, rest) = content.split_once([';', ',']).unwrap_or((content, ""));
+        let Ok(secs) = trim(time).split('.').next().unwrap_or("").parse::<u64>() else { return };
+        let rest = trim(rest);
+        let target = match rest.get(..4).filter(|p| p.eq_ignore_ascii_case("url=")) {
+            Some(_) => trim(&rest[4..]).trim_matches(['"', '\'']),
+            None => rest,
+        };
+        let url = if target.is_empty() { Some(self.url.clone()) } else { self.base.join(target).ok() };
+        if let Some(u) = url.filter(|u| matches!(u.scheme(), "http" | "https")) {
+            self.refresh = Some((self.now() + Duration::from_secs(secs.min(86_400)), u.into_string()));
+        }
+    }
+}

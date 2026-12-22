@@ -5,4 +5,5 @@ webgl: fn flush(cx: &Cx, rt: &mut Runtime)
 webgl: fn get_context(cx: &Cx, rt: &mut Runtime, n: Option<NodeId>, el: Value, existing: Value, mode: Value, opts: Value, webgl2: bool) -> HostResult
 webgl: fn hide_if_unsupported(cx: &Cx, rt: &mut Runtime) -> Res<()>
 webgl: fn is_global(name: &str) -> bool
+webgl: fn refuse_layers(cx: &Cx, rt: &mut Runtime, nodes: &[NodeId])
 webgl: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>

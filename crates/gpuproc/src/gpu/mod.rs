@@ -12,8 +12,8 @@
 mod video;
 
 use rsm_protocol::Rect;
-use rsm_protocol::gpu::{FromGpu, GPU_PROTOCOL_VERSION, MAX_GPU_DAMAGE, MAX_GPU_MESSAGE, ToGpu, VideoLayer};
-use rsm_sys::gpu::{Compositor, Device, Driver, Quad, Source, SurfaceProducer, Texture};
+use rsm_protocol::gpu::{FromGpu, GPU_PROTOCOL_VERSION, GlLayer, MAX_GPU_DAMAGE, MAX_GPU_MESSAGE, ToGpu, VideoLayer};
+use rsm_sys::gpu::{Compositor, Device, Driver, GlAlpha, Quad, Source, SurfaceProducer, Texture};
 use rsm_sys::ipc::{Limits, SharedAccess, SharedHandle, SharedMemory};
 use rsm_sys::sandbox;
 use std::collections::HashMap;
@@ -30,14 +30,24 @@ pub const ENV: &str = "RSM_GPU";
 /// el dispositivo en la primera presentacion), `escritor` (intenta escribir en los pixeles de las
 /// ventanas; si pudiera, terminaria con 77), `ajeno` (contesta con superficies que no se pidieron)
 /// `handle` (entrega un handle que no es una superficie), `caida-gl` (termina al recibir ordenes
-/// de WebGL, como si el controlador fallara en mitad de un dibujo), `lento` (trabaja 20 s antes de
-/// saludar) y `dormido` (duerme 60 s antes de saludar).
+/// de WebGL, como si el controlador fallara en mitad de un dibujo), `gl-lento` (tarda 5 s en
+/// contestar cada `readPixels`: la respuesta esta en camino mucho tiempo), `sin-superficies`
+/// (no puede crear ninguna superficie: contesta `SurfaceFailed`), `nace-muerto` (el primer intento
+/// de lanzarlo muere al nacer, como si el sistema no pudiera cargarlo), `vaciado-mudo` (no contesta a los
+/// vaciados de video pero si al latido: deja a un reproductor esperando para siempre),
+/// `colgado-al-vaciar` (deja de contestar a todo, latido incluido, al recibir un vaciado de video),
+/// `lento` (trabaja 20 s antes de
+/// saludar), `dormido` (duerme 60 s antes de saludar) y `vueltas` (trabaja sin parar y nunca saluda).
 pub const ENV_TEST: &str = "RSM_GPU_PRUEBA";
+/// Solo en pruebas (con [`ENV_TEST`]): numero de intento de lanzamiento (0 el primero), para
+/// el modo `nace-muerto`.
+pub const ENV_ATTEMPT: &str = "RSM_GPU_INTENTO";
 /// Superficies (ventanas) por proceso.
 const MAX_SURFACES: usize = 64;
 /// Codigos de `rsm_webgl::gl::remote::Request` que atiende el proceso de GPU fuera de los contextos.
 const GL_VIDEO_TEXTURE_AT: u8 = 7;
 const GL_VIDEO_PIXELS_AT: u8 = 8;
+const GL_READ_PIXELS: u8 = 1;
 
 /// Contextos WebGL por proceso (el navegador limita ademas los de cada pagina).
 pub const MAX_GL_CONTEXTS: usize = 256;
@@ -55,6 +65,11 @@ pub fn child_entry() {
 }
 
 fn child_main(test: Option<String>) -> ! {
+    // Prueba `nace-muerto`: el primer intento muere al nacer, sin decir nada, como cuando el
+    // sistema no puede cargar el proceso (con el equipo saturado: 0xC0000142).
+    if test.as_deref() == Some("nace-muerto") && std::env::var(ENV_ATTEMPT).ok().as_deref() == Some("0") {
+        std::process::exit(0xC000_0142_u32 as i32);
+    }
     // Antes de nada: sin el aislamiento previsto no se carga el controlador.
     if sandbox::verify_current_gpu().is_err() {
         std::process::exit(2);
@@ -76,6 +91,13 @@ fn child_main(test: Option<String>) -> ! {
             }
         }
         Some("dormido") => std::thread::sleep(Duration::from_secs(60)),
+        // `vueltas`: no deja de trabajar y nunca saluda (como uno perdido en un bucle).
+        Some("vueltas") => {
+            let mut x = 0u64;
+            loop {
+                x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+            }
+        }
         _ => {}
     }
     if !send(FromGpu::Hello { version: GPU_PROTOCOL_VERSION }) {
@@ -96,10 +118,11 @@ fn child_main(test: Option<String>) -> ! {
         dxva_hevc: false,
         error,
     };
-    let device = match (test, Device::create(Driver::Hardware, true)) {
-        (Some("sin-gpu"), _) => Err("sin GPU (prueba)".to_string()),
-        (_, Ok(d)) => Ok(d),
-        (_, Err(e)) => Err(e.to_string()),
+    // `sin-gpu` ni toca el controlador: como un equipo sin GPU (antes creaba el dispositivo igual, y
+    // con la GPU ocupada por otros procesos eso podia tardar minutos).
+    let device = match test {
+        Some("sin-gpu") => Err("sin GPU (prueba)".to_string()),
+        _ => Device::create(Driver::Hardware, true).map_err(|e| e.to_string()),
     };
     let device = match device {
         Ok(d) => d,
@@ -151,14 +174,37 @@ fn child_main(test: Option<String>) -> ! {
         Some("ajeno") => Mode::Foreign,
         Some("handle") => Mode::BadHandle,
         Some("caida-gl") => Mode::GlCrash,
+        Some("gl-lento") => Mode::GlSlow,
+        Some("sin-superficies") => Mode::NoSurfaces,
+        Some("vaciado-mudo") => Mode::DrainMute,
+        Some("colgado-al-vaciar") => Mode::DrainHang,
         _ => Mode::Normal,
     };
-    let mut gpu = Gpu { device, compositor, surfaces: HashMap::new(), videos: Videos::default(), gl: HashMap::new(), mode, pixel_target: None };
+    let mut gpu = Gpu {
+        device,
+        compositor,
+        surfaces: HashMap::new(),
+        videos: Videos::default(),
+        gl: HashMap::new(),
+        gl_budget: rsm_webgl_gpu::Budget::new(rsm_webgl_gpu::DEFAULT_BUDGET),
+        mode,
+        pixel_target: None,
+    };
     loop {
         let Ok(bytes) = chan.recv() else { std::process::exit(0) };
         // El navegador no deberia mandar nada invalido; si lo hace, se ignora.
         let Ok(m) = ToGpu::decode(&bytes) else { continue };
-        let replies = gpu.handle(m);
+        if gpu.mode == Mode::DrainHang && matches!(m, ToGpu::VideoDrain { .. }) {
+            gpu.mode = Mode::Hung;
+        }
+        if gpu.mode == Mode::Hung {
+            continue;
+        }
+        let mut replies = gpu.handle(m);
+        // Prueba `vaciado-mudo`: contesta a todo menos a los vaciados de video.
+        if gpu.mode == Mode::DrainMute {
+            replies.retain(|r| !matches!(r, FromGpu::VideoDrained { .. }));
+        }
         for r in replies {
             if !send(r) {
                 std::process::exit(0);
@@ -194,6 +240,15 @@ enum Mode {
     Foreign,
     BadHandle,
     GlCrash,
+    GlSlow,
+    /// Ninguna superficie se puede crear (como sin memoria de video): contesta `SurfaceFailed`.
+    NoSurfaces,
+    /// No contesta a los vaciados de video (`VideoDrained`); al latido, si.
+    DrainMute,
+    /// Al recibir un vaciado de video pasa a [`Mode::Hung`].
+    DrainHang,
+    /// No contesta a nada (como colgado): el latido del navegador lo expulsa.
+    Hung,
 }
 
 struct Gpu {
@@ -204,6 +259,8 @@ struct Gpu {
     /// Contextos WebGL, por el numero que les da el navegador. Usan el mismo dispositivo y el
     /// mismo hilo que la composicion.
     gl: HashMap<u32, rsm_webgl_gpu::Server>,
+    /// Memoria de video de los lienzos de todos los contextos de este proceso.
+    gl_budget: std::sync::Arc<rsm_webgl_gpu::Budget>,
     mode: Mode,
     /// Destino de la ultima lectura de un fotograma de video (se reutiliza si el tamano no
     /// cambia: cada lectura no crea una textura nueva).
@@ -215,8 +272,10 @@ impl Gpu {
         match m {
             ToGpu::Ping { seq } => vec![FromGpu::Pong { seq }],
             ToGpu::CreateSurface { surface, width, height } => {
-                if self.surfaces.len() >= MAX_SURFACES && !self.surfaces.contains_key(&surface) {
-                    return vec![];
+                // Sin superficie se contesta igual: el navegador cuenta las que se quedan sin
+                // respuesta y, con muchas, da el proceso por roto.
+                if self.mode == Mode::NoSurfaces || (self.surfaces.len() >= MAX_SURFACES && !self.surfaces.contains_key(&surface)) {
+                    return vec![FromGpu::SurfaceFailed { surface }];
                 }
                 let made = SurfaceProducer::new(&self.device, width, height).and_then(|p| Ok((p, self.device.create_texture(width, height)?)));
                 match made {
@@ -234,7 +293,7 @@ impl Gpu {
                         self.surfaces.insert(surface, Surface { producer, width, height, content, pixels: None, stale: true });
                         vec![FromGpu::SurfaceReady { surface, handle }]
                     }
-                    Err(_) => vec![],
+                    Err(_) => vec![FromGpu::SurfaceFailed { surface }],
                 }
             }
             ToGpu::Pixels { surface, handle, len, width, height } => {
@@ -255,12 +314,12 @@ impl Gpu {
                 }
                 vec![]
             }
-            ToGpu::Present { surface, seq, width, height, full, damage, videos } => {
+            ToGpu::Present { surface, seq, width, height, full, damage, videos, gl } => {
                 if self.mode == Mode::Lose {
                     // Prueba: como si el controlador se hubiera reiniciado.
                     return vec![FromGpu::DeviceLost { reason: "dispositivo perdido (prueba)".into() }];
                 }
-                let _ = self.present(surface, width, height, full, &damage, &videos);
+                let _ = self.present(surface, width, height, full, &damage, &videos, &gl);
                 vec![FromGpu::Presented { surface, seq }]
             }
             ToGpu::DestroySurface { surface } => {
@@ -279,6 +338,10 @@ impl Gpu {
                 // Lectura de un fotograma de video (la pide el navegador, nunca el renderer): no
                 // es de ningun contexto.
                 let tag = data.0.first().copied();
+                // Prueba `gl-lento`.
+                if self.mode == Mode::GlSlow && tag == Some(GL_READ_PIXELS) {
+                    std::thread::sleep(Duration::from_secs(5));
+                }
                 if tag == Some(GL_VIDEO_PIXELS_AT) {
                     let reply = self.video_pixels(&data.0);
                     return vec![FromGpu::GlReply { context, data: rsm_protocol::Bytes(reply) }];
@@ -288,7 +351,7 @@ impl Gpu {
                         let lost = rsm_webgl::gl::remote::Reply::Lost.encode();
                         return vec![FromGpu::GlReply { context, data: rsm_protocol::Bytes(lost) }];
                     }
-                    self.gl.insert(context, rsm_webgl_gpu::Server::shared(&self.device));
+                    self.gl.insert(context, rsm_webgl_gpu::Server::shared(&self.device, self.gl_budget.clone()));
                 }
                 let server = self.gl.get_mut(&context).expect("creado");
                 let reply = if tag == Some(GL_VIDEO_TEXTURE_AT) {
@@ -348,7 +411,8 @@ impl Gpu {
         }
     }
 
-    fn present(&mut self, surface: u32, width: u32, height: u32, full: bool, damage: &[Rect], videos: &[VideoLayer]) -> std::io::Result<()> {
+    #[allow(clippy::too_many_arguments)]
+    fn present(&mut self, surface: u32, width: u32, height: u32, full: bool, damage: &[Rect], videos: &[VideoLayer], gl: &[GlLayer]) -> std::io::Result<()> {
         let Some(s) = self.surfaces.get_mut(&surface) else { return Ok(()) };
         // Sin los pixeles de este tamano no se toca nada: redimensionar antes dejaria en pantalla
         // memoria sin iniciar.
@@ -369,8 +433,50 @@ impl Gpu {
         }
         s.stale = false;
         let back = s.producer.back_buffer()?;
+        // Lienzos WebGL: solo contextos de este proceso con una imagen presentada (ver
+        // `Server::layer`, que dice tambien como lleva el alfa segun el propio contexto) y que esta
+        // composicion puede muestrear; el navegador solo nombra los de la pagina de la ventana.
+        // Uno con alfa va sobre el color liso que la pagina tiene debajo (si no lo hay, no va). La
+        // imagen esta abajo primero: se voltea. Lo que quede fuera de la superficie lo recorta el
+        // dibujo.
+        let device = &self.device;
+        let canvas = |l: &GlLayer| -> Vec<Quad<'_>> {
+            let Some((tex, alpha)) = self.gl.get(&l.context).and_then(|s| s.layer()).filter(|(t, _)| rsm_sys::gpu::gl_layer_usable(device, t)) else {
+                return Vec::new();
+            };
+            let clip = Some([l.area.x, l.area.y, l.area.width, l.area.height]);
+            let mut out = Vec::with_capacity(2);
+            if alpha != GlAlpha::Opaque {
+                if l.backdrop & 0xFF != 0xFF {
+                    return Vec::new();
+                }
+                let c = |k: u32| f32::from((l.backdrop >> k) as u8) / 255.0;
+                let a = l.area;
+                out.push(Quad {
+                    source: Source::Color([c(24), c(16), c(8), 1.0]),
+                    uv: [0.0; 4],
+                    dst: [a.x as f32, a.y as f32, a.width as f32, a.height as f32],
+                    clip,
+                    blend: false,
+                });
+            }
+            let d = l.dest;
+            out.push(Quad {
+                source: Source::Gl(tex, alpha),
+                uv: [0.0, 1.0, 1.0, 0.0],
+                dst: [d.x as f32, d.y as f32, d.width as f32, d.height as f32],
+                clip,
+                blend: alpha != GlAlpha::Opaque,
+            });
+            out
+        };
+        // En el orden de la pagina: cada lienzo encima de los videos que tiene debajo (`after`).
         let mut quads = Vec::new();
-        for v in videos {
+        for i in 0..=videos.len() {
+            for l in gl.iter().filter(|l| usize::from(l.after) == i) {
+                quads.extend(canvas(l));
+            }
+            let Some(v) = videos.get(i) else { break };
             if let Some((tex, uv, m)) = self.videos.frame(v.stream, v.frame) {
                 let d = v.dest;
                 quads.push(Quad {

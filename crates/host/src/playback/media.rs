@@ -27,8 +27,8 @@ use rsm_sys::sandbox::{self, MediaProfile, SandboxedProcess};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::windows::io::AsHandle;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 /// Reproductores abiertos a la vez por pagina.
@@ -37,7 +37,13 @@ pub const MAX_PLAYERS_PER_PAGE: usize = 48;
 const MEMORY_LIMIT: usize = 2 << 30;
 /// Un proceso de medios sin reproductores se conserva este tiempo por si llega otro.
 const LINGER: Duration = Duration::from_secs(10);
-const HELLO_TIMEOUT: Duration = Duration::from_secs(20);
+/// Arranque (ver [`crate::startup`]): sin avanzar en [`START_STALL`], o gastados
+/// [`START_CPU_LIMIT`] de CPU propia sin saludar, es un fallo. Con el equipo saturado un
+/// arranque sano puede tardar mucho mas de reloj; un tope de reloj (20 s) lo daba por fallido.
+const START_STALL: Duration = Duration::from_secs(15);
+const START_CPU_LIMIT: Duration = Duration::from_secs(60);
+/// Lo que se espera a la lista de formatos tras pedirla a un proceso que ya saludo.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Contadores del video por GPU (diagnostico: pagina de estado y pruebas): paquetes enviados,
 /// fotogramas decodificados, fotogramas mostrados y perdidas.
@@ -51,8 +57,13 @@ fn count(i: usize) {
     GPU_STATS[i].fetch_add(1, Ordering::Relaxed);
 }
 
-/// Numero de salto de la vuelta de `loop` (los de la pagina empiezan en 1).
+/// Numero de los saltos que da el navegador por su cuenta: la vuelta de `loop` y la vuelta a la
+/// posicion de una pausa (los de la pagina empiezan en 1).
 const LOOP_SEQ: u32 = 0;
+/// Al parar, si el reloj paso de la posicion que vio la pagina en mas que esto (la orden tardo en
+/// llegar: con el equipo cargado, decimas de segundo), se vuelve a ella. Menos de un fotograma a
+/// 60 fps no se ve: no compensa decodificar de nuevo.
+const PAUSE_REWIND: i64 = rsm_media::TICKS / 60;
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -81,9 +92,15 @@ pub struct MediaConfig {
     /// Permite el perfil de aislamiento menor que necesitan WebM, VP8 y VP9 (ver
     /// [`MediaProfile::Extensions`]). Apagado por defecto: lo decide el usuario en Configuracion.
     pub extensions: bool,
+    /// Pruebas: cuanto puede pasar el arranque sin avanzar (por omision [`START_STALL`]).
+    pub start_stall: Option<Duration>,
+    /// Pruebas: CPU que puede gastar el arranque (por omision [`START_CPU_LIMIT`]).
+    pub start_cpu_limit: Option<Duration>,
 }
 
 pub(crate) struct Process {
+    /// Unico entre todos los procesos de medios del navegador.
+    id: u64,
     pub process: SandboxedProcess,
     pub chan: AsyncChannel,
     /// Desde cuando no tiene reproductores.
@@ -147,6 +164,12 @@ pub(crate) struct Player {
     /// (rangos) tienen que ser iguales: si no, la pagina podria leer pixeles de otro origen
     /// que creyo del suyo.
     pub opaque: Mutex<Option<bool>>,
+}
+
+/// Un video con ese origen de respuesta puede ir a una textura WebGL: solo si se sabe que no fue
+/// opaca.
+fn texturable(opaque: Option<bool>) -> bool {
+    opaque == Some(false)
 }
 
 /// Ultimo valor de cada orden que llego antes de tiempo.
@@ -215,12 +238,41 @@ impl Player {
     }
 }
 
+/// Numero del proximo proceso de medios: cada uno tiene el suyo, nunca repetido.
+static NEXT_PROCESS: AtomicU64 = AtomicU64::new(1);
+
+/// Lo que ocupa `key` en `map` es el proceso `id`.
+fn is_current<K: Eq + std::hash::Hash, T>(map: &HashMap<K, T>, key: &K, id: u64, id_of: impl Fn(&T) -> u64) -> bool {
+    map.get(key).is_some_and(|p| id_of(p) == id)
+}
+
+/// Quita de `map` lo que hay en `key` si es el proceso `id` (o, sin `id`, lo que haya).
+fn take_same<K: Eq + std::hash::Hash, T>(map: &mut HashMap<K, T>, key: &K, id: Option<u64>, id_of: impl Fn(&T) -> u64) -> Option<T> {
+    if id.is_some_and(|id| !is_current(map, key, id, &id_of)) {
+        return None;
+    }
+    map.remove(key)
+}
+
+/// Un lanzamiento en curso. Quien llega mientras tanto espera su resultado en vez de lanzar otro.
+#[derive(Default)]
+struct Launching {
+    done: Mutex<Option<Result<Arc<Process>, String>>>,
+    cv: Condvar,
+    /// Se cerro el renderer (o se apago su perfil) mientras arrancaba: al acabar, se termina.
+    cancelled: AtomicBool,
+}
+
 /// Nombres de formato del perfil estricto y del de extensiones.
 type Probed = (Option<Vec<String>>, Option<Vec<String>>);
 
 pub(crate) struct Inner {
     cfg: MediaConfig,
     processes: Mutex<HashMap<(u32, MediaProfile), Arc<Process>>>,
+    /// Lanzamientos en curso, por la misma clave. El arranque puede tardar minutos (ver
+    /// [`crate::startup`]) y se espera sin el candado de `processes`: cerrar un renderer o apagar
+    /// el perfil de extensiones (desde el hilo de la interfaz) no espera a ningun arranque.
+    launching: Mutex<HashMap<(u32, MediaProfile), Arc<Launching>>>,
     players: Mutex<HashMap<u32, Arc<Player>>>,
     next: AtomicU32,
     listener: HubListener,
@@ -237,6 +289,21 @@ pub(crate) struct Inner {
     /// Alguna ventana del perfil normal se presenta por el proceso de GPU: solo entonces se
     /// decodifica alli (si no, nadie podria componer esos fotogramas).
     gpu_compositing: AtomicBool,
+    /// Videos HEVC (solo por la GPU) que esperan a que arranque el proceso de GPU para abrirse.
+    /// Esperan lo que dure el arranque, que tiene su propio vigilante por progreso: si acaba sin
+    /// proceso, se les contesta que no. Una por reproductor vivo (la ultima que pidio): un proceso
+    /// de medios que repita `GpuOpen` no la hace crecer.
+    gpu_waiting: Mutex<Vec<GpuWaiting>>,
+}
+
+/// Apertura en la GPU que espera al arranque: reproductor, codec, ancho, alto y configuracion.
+type GpuWaiting = (Weak<Player>, (u8, u32, u32, Vec<u8>));
+
+/// Deja en `list` una espera por reproductor vivo: la de `me` sustituye a la que ya tuviera y las
+/// de reproductores que ya no existen se quitan.
+fn wait_once<T, X>(list: &mut Vec<(Weak<T>, X)>, me: Weak<T>, x: X) {
+    list.retain(|(q, _)| q.strong_count() > 0 && !q.ptr_eq(&me));
+    list.push((me, x));
 }
 
 /// Todos los reproductores del navegador.
@@ -338,6 +405,9 @@ impl Inner {
         let (tx, rx) = std::sync::mpsc::channel();
         let weak = Arc::downgrade(self);
         let mut greeted = false;
+        // Su hilo lector solo habla por el: no da por muerto ni manda mensajes a otro que ya
+        // ocupe su clave (el renderer se cerro y se lanzo otro antes de que este notara su fin).
+        let id = NEXT_PROCESS.fetch_add(1, Ordering::Relaxed);
         let chan = chan
             .spawn(move |r| {
                 let Some(inner) = weak.upgrade() else { return };
@@ -350,34 +420,96 @@ impl Inner {
                     (Some(m @ FromMedia::Formats { .. }), None) if greeted => {
                         let _ = tx.send(m);
                     }
-                    (Some(m), Some(o)) if greeted => inner.on_message(o, m),
+                    (Some(m), Some(o)) if greeted => inner.on_message(o, id, m),
                     // Canal roto o mensaje invalido: el proceso deja de ser de fiar.
-                    (_, Some(o)) => inner.process_gone(o),
+                    (_, Some(o)) => inner.process_gone(o, Some(id)),
                     (_, None) => {}
                 }
             })
             .map_err(|e| e.to_string())?;
-        let p = Arc::new(Process { process, chan, idle: Mutex::new(None), dead: AtomicBool::new(false) });
-        match rx.recv_timeout(HELLO_TIMEOUT) {
-            Ok(FromMedia::Hello { version }) if version == rsm_protocol::media::MEDIA_PROTOCOL_VERSION => Ok((p, rx)),
-            _ => Err("el proceso de medios no arranco".into()),
+        let p = Arc::new(Process { id, process, chan, idle: Mutex::new(None), dead: AtomicBool::new(false) });
+        let limits =
+            crate::startup::Limits { stall: self.cfg.start_stall.unwrap_or(START_STALL), cpu_limit: self.cfg.start_cpu_limit.unwrap_or(START_CPU_LIMIT) };
+        let (got, waited) = crate::startup::wait(&rx, &p.process, 1, limits);
+        match got.first() {
+            Some(FromMedia::Hello { version }) if *version == rsm_protocol::media::MEDIA_PROTOCOL_VERSION => Ok((p, rx)),
+            _ => {
+                let _ = p.process.kill();
+                Err(format!("el proceso de medios no arranco ({waited})"))
+            }
         }
     }
 
     pub fn process(self: &Arc<Self>, key: (u32, MediaProfile)) -> Result<Arc<Process>, String> {
-        // Se lanza con el mapa cerrado: dos reproductores a la vez no deben crear dos procesos.
-        let mut g = lock(&self.processes);
-        if let Some(p) = g.get(&key).filter(|p| !p.dead.load(Ordering::Acquire)) {
-            *lock(&p.idle) = None;
-            return Ok(p.clone());
+        // Dos reproductores a la vez no deben crear dos procesos: el segundo espera al primero.
+        // El arranque se espera sin candados (ver `launching`).
+        let (launch, mine) = {
+            let g = lock(&self.processes);
+            if let Some(p) = g.get(&key).filter(|p| !p.dead.load(Ordering::Acquire)) {
+                *lock(&p.idle) = None;
+                return Ok(p.clone());
+            }
+            let mut l = lock(&self.launching);
+            match l.get(&key) {
+                Some(x) => (x.clone(), false),
+                None => {
+                    let x = Arc::new(Launching::default());
+                    l.insert(key, x.clone());
+                    (x, true)
+                }
+            }
+        };
+        if !mine {
+            let mut done = lock(&launch.done);
+            while done.is_none() {
+                done = launch.cv.wait(done).unwrap_or_else(|e| e.into_inner());
+            }
+            return done.clone().unwrap_or_else(|| Err("el proceso de medios no arranco".into()));
         }
-        let (p, _) = self.launch(Some(key), key.1)?;
-        g.insert(key, p.clone());
-        Ok(p)
+        // Si `launch` fallara sin volver (panico), quien espera no debe quedarse colgado.
+        struct Finish<'a>(&'a Inner, (u32, MediaProfile), &'a Launching, Option<Result<Arc<Process>, String>>);
+        impl Drop for Finish<'_> {
+            fn drop(&mut self) {
+                let r = self.3.take().unwrap_or_else(|| Err("el proceso de medios no arranco".into()));
+                let (r, unwanted) = {
+                    let mut g = lock(&self.0.processes);
+                    lock(&self.0.launching).remove(&self.1);
+                    let cancelled =
+                        self.2.cancelled.load(Ordering::Acquire) || (self.1.1 == MediaProfile::Extensions && !self.0.extensions.load(Ordering::Acquire));
+                    match r {
+                        Ok(p) if cancelled => (Err("el renderer se cerro (o su perfil se apago) mientras arrancaba el proceso de medios".into()), Some(p)),
+                        Ok(p) => {
+                            g.insert(self.1, p.clone());
+                            (Ok(p), None)
+                        }
+                        Err(e) => (Err(e), None),
+                    }
+                };
+                // Fuera del candado: soltar un proceso espera a su hilo lector, que puede quererlo.
+                if let Some(p) = unwanted {
+                    let _ = p.process.kill();
+                }
+                *lock(&self.2.done) = Some(r);
+                self.2.cv.notify_all();
+            }
+        }
+        let mut finish = Finish(self, key, &launch, None);
+        finish.3 = Some(self.launch(Some(key), key.1).map(|(p, _)| p));
+        drop(finish);
+        lock(&launch.done).clone().unwrap_or_else(|| Err("el proceso de medios no arranco".into()))
     }
 
-    fn process_gone(self: &Arc<Self>, key: (u32, MediaProfile)) {
-        let Some(p) = lock(&self.processes).remove(&key) else { return };
+    /// Los lanzamientos en curso que cumplen `f` terminan su proceso al acabar de arrancar.
+    fn cancel_launches(&self, f: impl Fn(&(u32, MediaProfile)) -> bool) {
+        for (_, x) in lock(&self.launching).iter().filter(|(k, _)| f(k)) {
+            x.cancelled.store(true, Ordering::Release);
+        }
+    }
+
+    /// El proceso de `key` dejo de ser de fiar: se termina y sus reproductores reciben un error.
+    /// Con `id`, solo si es ese proceso (`None`: el que haya).
+    fn process_gone(self: &Arc<Self>, key: (u32, MediaProfile), id: Option<u64>) {
+        let Some(p) = take_same(&mut lock(&self.processes), &key, id, |p| p.id) else { return };
         p.dead.store(true, Ordering::Release);
         let _ = p.process.kill();
         let players: Vec<Arc<Player>> = lock(&self.players).values().cloned().collect();
@@ -402,7 +534,11 @@ impl Inner {
     }
 
     /// Mensaje de un proceso de medios. Se valida contra lo que el navegador sabe.
-    fn on_message(self: &Arc<Self>, owner: (u32, MediaProfile), m: FromMedia) {
+    fn on_message(self: &Arc<Self>, owner: (u32, MediaProfile), id: u64, m: FromMedia) {
+        // Solo cuenta el proceso que ocupa su clave: uno viejo que aun no noto su fin, no.
+        if !is_current(&lock(&self.processes), &owner, id, |p| p.id) {
+            return;
+        }
         use FromMedia as F;
         let key = match &m {
             F::Hello { .. } | F::Formats { .. } => return,
@@ -425,7 +561,7 @@ impl Inner {
         };
         let Some(p) = self.player(key) else { return };
         if p.host != owner.0 {
-            return self.process_gone(owner);
+            return self.process_gone(owner, Some(id));
         }
         let mixer = self.mixer();
         match m {
@@ -540,6 +676,18 @@ impl Inner {
         if hevc && p.gpu_ok {
             p.hevc_waiting.store(true, Ordering::Release);
         }
+        // Con el proceso de GPU arrancando (o relanzandose) aun no se sabe si decodifica HEVC: se
+        // espera a que acabe (ver `poll_gpu`).
+        if hevc
+            && p.gpu_ok
+            && let Some(g) = self.gpu()
+            && g.webgl_available()
+            && !g.running()
+        {
+            g.ensure_started();
+            wait_once(&mut lock(&self.gpu_waiting), Arc::downgrade(p), (codec, width, height, config));
+            return;
+        }
         let Some(gpu) = self.gpu().filter(|g| p.gpu_ok && if hevc { g.dxva_hevc() } else { self.gpu_compositing.load(Ordering::Acquire) && g.dxva_h264() })
         else {
             return tell(p, ToMedia::GpuOpened { player: p.key, ok: false });
@@ -630,6 +778,7 @@ impl MediaHub {
             inner: Arc::new(Inner {
                 cfg,
                 processes: Mutex::default(),
+                launching: Mutex::default(),
                 players: Mutex::default(),
                 next: AtomicU32::new(1),
                 listener,
@@ -641,6 +790,7 @@ impl MediaHub {
                 hidden: Mutex::default(),
                 gpu: Mutex::new(None),
                 gpu_compositing: AtomicBool::new(false),
+                gpu_waiting: Mutex::default(),
             }),
         }
     }
@@ -648,6 +798,27 @@ impl MediaHub {
     /// Proceso de GPU con el que decodificar video (perfil normal).
     pub fn set_gpu(&self, gpu: GpuHost) {
         *lock(&self.inner.gpu) = Some(gpu);
+    }
+
+    /// Abre los videos que esperaban a que arrancara el proceso de GPU, si ya acabo de arrancar
+    /// (bien o mal). Se llama en cada vuelta del bucle del navegador.
+    pub fn poll_gpu(&self) {
+        let mut g = lock(&self.inner.gpu_waiting);
+        if g.is_empty() {
+            return;
+        }
+        let gpu = self.inner.gpu();
+        let starting = gpu.as_ref().is_some_and(|g| g.webgl_available() && !g.running());
+        if starting {
+            return;
+        }
+        let list = std::mem::take(&mut *g);
+        drop(g);
+        for (p, (codec, width, height, config)) in list {
+            if let Some(p) = p.upgrade().filter(|p| !p.closed()) {
+                self.inner.gpu_open(&p, codec, width, height, config);
+            }
+        }
     }
 
     /// Si alguna ventana se presenta por el proceso de GPU. Al dejar de haberla, los videos que
@@ -728,6 +899,12 @@ impl MediaHub {
         }
     }
 
+    /// Algun reproductor esta en mitad de un salto, suyo o del navegador (pruebas: la imagen aun
+    /// no es la de su posicion).
+    pub fn seeking(&self) -> bool {
+        lock(&self.inner.mixer).as_ref().is_some_and(|m| m.seeking())
+    }
+
     /// Reproductores cuyo video se decodifica ahora en el proceso de GPU.
     pub fn gpu_players(&self) -> usize {
         lock(&self.inner.players).values().filter(|p| p.gpu_active.load(Ordering::Acquire)).count()
@@ -764,7 +941,7 @@ impl MediaHub {
                     }
                 };
                 let _ = p.chan.send(ToMedia::Probe {}.encode());
-                let names = match rx.recv_timeout(HELLO_TIMEOUT) {
+                let names = match rx.recv_timeout(PROBE_TIMEOUT) {
                     Ok(FromMedia::Formats { formats }) => formats,
                     _ => Vec::new(),
                 };
@@ -781,6 +958,30 @@ impl MediaHub {
 
     pub fn formats(&self) -> Option<Formats> {
         self.inner.current_formats()
+    }
+
+    /// Pruebas: lanza un proceso de medios del perfil estricto, espera su saludo como siempre y
+    /// lo cierra. El error dice por que no arranco.
+    #[doc(hidden)]
+    pub fn check_start(&self) -> Result<(), String> {
+        let (p, _) = self.inner.launch(None, MediaProfile::Strict)?;
+        let _ = p.chan.send(ToMedia::Shutdown {}.encode());
+        let _ = p.process.wait(Some(Duration::from_millis(500)));
+        let _ = p.process.kill();
+        Ok(())
+    }
+
+    /// Pide el proceso de medios estricto de un renderer, como al abrir un reproductor
+    /// (pruebas del arranque).
+    #[doc(hidden)]
+    pub fn check_host_start(&self, host: u32) -> Result<(), String> {
+        self.inner.process((host, MediaProfile::Strict)).map(|_| ())
+    }
+
+    /// Lanzamientos de procesos de medios en curso (pruebas del arranque).
+    #[doc(hidden)]
+    pub fn launches(&self) -> usize {
+        lock(&self.inner.launching).len()
     }
 
     /// Formatos para un renderer de ese perfil: HEVC, que solo se decodifica por hardware, si
@@ -815,9 +1016,10 @@ impl MediaHub {
         if on {
             return self.probe();
         }
+        self.inner.cancel_launches(|k| k.1 == MediaProfile::Extensions);
         let keys: Vec<(u32, MediaProfile)> = lock(&self.inner.processes).keys().filter(|k| k.1 == MediaProfile::Extensions).copied().collect();
         for k in keys {
-            self.inner.process_gone(k);
+            self.inner.process_gone(k, None);
         }
         if let Some(f) = self.inner.current_formats() {
             (self.inner.listener)(HubEvent::Formats(f));
@@ -924,7 +1126,8 @@ impl MediaHub {
             hevc_waiting: AtomicBool::new(false),
             gpu_unwanted: Mutex::new(None),
             gpu_switched: Mutex::new(Some(Instant::now())),
-            opaque: Mutex::new(None),
+            // Los datos los da la propia pagina.
+            opaque: Mutex::new(Some(false)),
         });
         {
             let mut g = lock(&inner.players);
@@ -970,6 +1173,19 @@ impl MediaHub {
         Some((p.key, f))
     }
 
+    /// Como [`Self::gpu_frame`], para copiarlo a una textura WebGL: solo un video de la pagina o
+    /// con CORS. De otro origen sin el (respuesta opaca), o sin saberlo aun, no se da: la pagina
+    /// ya no lo pide (`texImage2D` de un video contaminado es un `SecurityError`), pero un renderer
+    /// comprometido si podria, y luego leer la textura. Sus pixeles para el lienzo 2D si se dan
+    /// (ver docs/GPU.md).
+    pub fn gpu_texture_frame(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)> {
+        let p = self.find(page, id)?;
+        if !texturable(*lock(&p.opaque)) {
+            return None;
+        }
+        self.gpu_frame(page, id)
+    }
+
     fn find(&self, page: PageId, id: PlayerId) -> Option<Arc<Player>> {
         // El identificador lo elige la pagina: si lo repite, cuenta el ultimo.
         lock(&self.inner.players).values().filter(|p| p.page == page && p.id == id).max_by_key(|p| p.key).cloned()
@@ -990,7 +1206,7 @@ impl MediaHub {
         if !early.open {
             match c {
                 MediaCommand::Play {} => early.playing = true,
-                MediaCommand::Pause {} => early.playing = false,
+                MediaCommand::Pause { .. } => early.playing = false,
                 MediaCommand::Seek { ticks, seq } => early.seek = Some((ticks, seq)),
                 MediaCommand::Rate { rate } => early.rate = Some(rate),
                 MediaCommand::Volume { volume, muted } => early.volume = Some((volume, muted)),
@@ -1005,7 +1221,18 @@ impl MediaHub {
                 // Despierta al reproductor, que en pausa duerme mas.
                 p.to_media(&ToMedia::Visible { player: p.key, visible: !early.hidden });
             }
-            MediaCommand::Pause {} => mixer.play(p.key, false),
+            MediaCommand::Pause { at } => {
+                mixer.play(p.key, false);
+                // La pagina ya dice que esta parado en `at` (`currentTime`): la imagen tiene que ser
+                // esa. Como la vuelta de `loop`, es un salto que la pagina no ve; si hay uno suyo en
+                // curso, manda el suyo.
+                let past = at >= 0 && mixer.clock(p.key).is_some_and(|c| c > at + PAUSE_REWIND);
+                if past && !p.seeking.load(Ordering::Acquire) && lock(&p.length).is_some() && !p.errored.load(Ordering::Acquire) {
+                    p.seek.store(LOOP_SEQ, Ordering::Release);
+                    mixer.seek(p.key, at);
+                    p.to_media(&ToMedia::Seek { player: p.key, ticks: at, seq: LOOP_SEQ });
+                }
+            }
             MediaCommand::Seek { ticks, seq } => {
                 mixer.seek(p.key, ticks);
                 p.to_media(&ToMedia::Seek { player: p.key, ticks, seq });
@@ -1048,6 +1275,7 @@ impl MediaHub {
     /// El renderer termino: sus procesos de medios tambien.
     pub fn close_host(&self, host: u32) {
         self.close_where(|p| p.host == host);
+        self.inner.cancel_launches(|k| k.0 == host);
         let gone: Vec<Arc<Process>> = {
             let mut g = lock(&self.inner.processes);
             let keys: Vec<_> = g.keys().filter(|k| k.0 == host).copied().collect();
@@ -1177,9 +1405,62 @@ impl MediaHub {
 impl Drop for MediaHub {
     fn drop(&mut self) {
         self.close_where(|_| true);
+        self.inner.cancel_launches(|_| true);
         let all: Vec<Arc<Process>> = lock(&self.inner.processes).drain().map(|(_, p)| p).collect();
         for p in all {
             let _ = p.process.kill();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un proceso que acaba solo se quita a si mismo: si su clave ya es de otro (el renderer se
+    /// cerro y se lanzo uno nuevo), ese sigue. Sin decir cual, se quita el que haya.
+    #[test]
+    fn a_dying_process_only_removes_itself() {
+        // Proceso 1, el viejo, ya fuera; el 2 ocupa su clave. Se mira por su numero, como en
+        // `processes`.
+        let id = |p: &u64| *p;
+        let mut map = HashMap::from([(7u32, 2u64)]);
+        assert!(!is_current(&map, &7, 1, id), "los mensajes del viejo no cuentan");
+        assert!(is_current(&map, &7, 2, id));
+        assert_eq!(take_same(&mut map, &7, Some(1), id), None);
+        assert_eq!(map.get(&7), Some(&2), "quito al nuevo");
+        assert_eq!(take_same(&mut map, &8, Some(1), id), None);
+        assert_eq!(take_same(&mut map, &7, Some(2), id), Some(2));
+        assert!(map.is_empty());
+        map.insert(7, 1);
+        assert_eq!(take_same(&mut map, &7, None, id), Some(1));
+        assert!(map.is_empty());
+    }
+
+    /// Solo un video que se sabe no opaco va a una textura WebGL: ni uno opaco ni uno del que aun
+    /// no se sabe (la respuesta no ha llegado).
+    #[test]
+    fn only_known_non_opaque_videos_are_texturable() {
+        assert!(texturable(Some(false)));
+        assert!(!texturable(Some(true)));
+        assert!(!texturable(None));
+    }
+
+    /// Un proceso de medios que repite la apertura de un mismo video mientras arranca el proceso
+    /// de GPU no hace crecer la lista: queda la ultima. Y las de reproductores cerrados se van.
+    #[test]
+    fn one_gpu_wait_per_live_player() {
+        let (a, b) = (Arc::new(1u32), Arc::new(2u32));
+        let mut list = Vec::new();
+        for i in 0..100 {
+            wait_once(&mut list, Arc::downgrade(&a), i);
+        }
+        wait_once(&mut list, Arc::downgrade(&b), 7);
+        assert_eq!(list.len(), 2, "una por reproductor");
+        assert!(list.iter().any(|(p, x)| p.ptr_eq(&Arc::downgrade(&a)) && *x == 99), "la ultima que pidio");
+        drop(b);
+        wait_once(&mut list, Arc::downgrade(&a), 100);
+        assert_eq!(list.len(), 1, "la del cerrado se quita");
+        assert_eq!(list[0].1, 100);
     }
 }

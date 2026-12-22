@@ -131,6 +131,7 @@ app: Options.child_launch: Option<ChildLaunch>
 app: Options.client_hints: Option<crate::identity::ClientHints>
 app: Options.custom_profile: bool
 app: Options.gpu_block_vendor: Option<u32>
+app: Options.gpu_start_cpu: Option<Duration>
 app: Options.gpu_test: Option<String>
 app: Options.incognito: bool
 app: Options.lang: Option<rsm_strings::Lang>
@@ -479,7 +480,7 @@ app::window: BrowserWindow.gpu: Option<crate::host::gpu::GpuWindow>
 app::window: BrowserWindow.gpu_epoch: Option<u32>
 app::window: BrowserWindow.gpu_pending: Option<crate::host::gpu::GpuPending>
 app::window: BrowserWindow.gpu_retry: Option<Instant>
-app::window: BrowserWindow.gpu_video_boxes: Vec<(rsm_protocol::PlayerId, SRect)>
+app::window: BrowserWindow.gpu_video_boxes: Vec<(u64, SRect)>
 app::window: BrowserWindow.gpu_video_dirty: bool
 app::window: BrowserWindow.h: u32
 app::window: BrowserWindow.hits: Vec<(Rect, Hit)>

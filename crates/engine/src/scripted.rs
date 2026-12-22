@@ -53,10 +53,10 @@ impl Doc {
         if self.dom.scripted() {
             self.raw = None;
         }
-        let ahead = self.ahead;
+        let time = self.clock;
         let view = &mut self.view;
         let (r, controls) = self.dom.lend(|s| {
-            s.set_ahead(ahead);
+            s.set_clock(time);
             let loan = s.loan.clone();
             let held = s.hold_clock();
             let r = view.lend(&loan, || f(&mut s.window));
@@ -414,6 +414,18 @@ impl Doc {
             self.view.popup = None;
             self.show_caret();
         }
+        // Lienzos WebGL que muestran una capa del anfitrion (o la dejan): cambia la lista.
+        if !q.canvas_layers.is_empty() {
+            let mut map = self.view.shared.gl_layers.borrow_mut();
+            for (n, layer) in q.canvas_layers {
+                match layer {
+                    Some(l) => map.insert(n, l),
+                    None => map.remove(&n),
+                };
+            }
+            drop(map);
+            self.view.canvas.stale = true;
+        }
         // Lienzos redibujados: solo cambia su imagen en la lista grabada.
         if !q.canvases.is_empty() {
             let mut map = self.view.shared.canvases.borrow_mut();
@@ -669,6 +681,7 @@ impl Queue {
             && self.console_dropped == 0
             && self.alerts.is_empty()
             && self.canvases.is_empty()
+            && self.canvas_layers.is_empty()
             && self.fetches.is_empty()
             && self.aborts.is_empty()
             && self.ws.is_empty()

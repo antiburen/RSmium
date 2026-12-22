@@ -989,6 +989,9 @@ pub struct Init {
     pub services: Arc<dyn ThreadServices>,
     pub canvas_budget: Arc<AtomicUsize>,
     pub canvas_noise: bool,
+    /// El reloj del presupuesto de tiempo de quien lo crea (el de CPU del hilo, con el renderer):
+    /// el hilo del worker mide con el mismo, no con el de pared.
+    pub budget_clock: Option<rsm_js::BudgetClock>,
 }
 
 fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
@@ -1098,6 +1101,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         services: p.services.clone(),
         canvas_budget: cx.cv.budget(),
         canvas_noise: !cx.cv.no_noise.get(),
+        budget_clock: rt.budget_clock(),
     };
     drop(page);
     let now = cx.host().now();

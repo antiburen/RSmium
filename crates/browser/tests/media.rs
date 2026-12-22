@@ -55,6 +55,104 @@ fn media_child_entry() {
     }
 }
 
+/// Arranque lento pero trabajando (como con el equipo saturado): 6 s de reloj gastando CPU antes
+/// de ser un proceso de medios.
+#[test]
+fn media_child_slow() {
+    if sandbox::is_sandboxed_child() {
+        burn(Some(Duration::from_secs(6)));
+        rsmium::media::child_entry();
+    }
+}
+
+/// Arranque dormido (como uno colgado): no avanza.
+#[test]
+fn media_child_asleep() {
+    if sandbox::is_sandboxed_child() {
+        std::thread::sleep(Duration::from_secs(120));
+        rsmium::media::child_entry();
+    }
+}
+
+/// Arranque perdido en un bucle: trabaja sin terminar nunca.
+#[test]
+fn media_child_spinning() {
+    if sandbox::is_sandboxed_child() {
+        burn(None);
+    }
+}
+
+fn burn(time: Option<Duration>) {
+    let t = Instant::now();
+    let mut x = 0u64;
+    while time.is_none_or(|d| t.elapsed() < d) {
+        x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+    }
+}
+
+/// El arranque del proceso de medios no tiene tope de reloj: uno lento que avanza (gasta CPU)
+/// arranca aunque pase de sobra el plazo sin avanzar; uno dormido no avanza y falla por eso; uno
+/// que trabaja sin terminar falla al gastar su tope de CPU (aqui 1 s en vez de 60 s).
+#[test]
+fn media_start_is_limited_by_progress_and_cpu_not_wall_clock() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let hub = |entry: &str, stall: u64, cpu: u64| {
+        let args = [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect();
+        let cfg = MediaConfig {
+            null_audio: true,
+            launch_args: Some(args),
+            start_stall: Some(Duration::from_secs(stall)),
+            start_cpu_limit: Some(Duration::from_secs(cpu)),
+            ..MediaConfig::default()
+        };
+        rsmium::host::media::MediaHub::new(cfg, Arc::new(|_| {}))
+    };
+    let t = Instant::now();
+    let slow = hub("media_child_slow", 3, 3600).check_start();
+    assert!(slow.is_ok(), "lento pero avanzando: {slow:?}");
+    assert!(t.elapsed() >= Duration::from_secs(6), "saludo antes de acabar de trabajar: {:?}", t.elapsed());
+    let asleep = hub("media_child_asleep", 2, 3600).check_start().unwrap_err();
+    assert!(asleep.contains("no arranco") && asleep.ends_with("sin avanzar)"), "{asleep}");
+    let spinning = hub("media_child_spinning", 3600, 1).check_start().unwrap_err();
+    assert!(spinning.contains("no arranco") && spinning.ends_with("tope de CPU)"), "{spinning}");
+}
+
+/// Mientras arranca el proceso de medios de un renderer, cerrar ese renderer (lo hace el hilo de
+/// la interfaz) vuelve en el acto, sin esperar al arranque; y el proceso que acaba arrancando se
+/// termina en vez de quedarse sin dueno.
+#[test]
+fn closing_a_renderer_does_not_wait_for_its_media_start() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let args = ["media_child_slow", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect();
+    let cfg = MediaConfig {
+        null_audio: true,
+        launch_args: Some(args),
+        start_stall: Some(Duration::from_secs(3)),
+        start_cpu_limit: Some(Duration::from_secs(3600)),
+        ..MediaConfig::default()
+    };
+    let hub = rsmium::host::media::MediaHub::new(cfg, Arc::new(|_| {}));
+    std::thread::scope(|s| {
+        let start = s.spawn(|| hub.check_host_start(7));
+        let t = Instant::now();
+        while hub.launches() == 0 {
+            assert!(!start.is_finished() && t.elapsed() < Duration::from_secs(60), "el lanzamiento no empezo");
+            std::thread::yield_now();
+        }
+        let t = Instant::now();
+        hub.close_host(7);
+        assert!(t.elapsed() < Duration::from_secs(2), "cerrar el renderer espero al arranque: {:?}", t.elapsed());
+        let r = start.join().unwrap();
+        assert!(r.as_ref().is_err_and(|e| e.contains("se cerro")), "{r:?}");
+    });
+    assert!(hub.processes().is_empty(), "quedo un proceso de medios sin renderer");
+    assert_eq!(hub.launches(), 0);
+}
+
 /// Video gris: oscuro el primer segundo, medio el segundo y claro el tercero. Con un tono.
 fn clip() -> &'static [u8] {
     static V: OnceLock<Vec<u8>> = OnceLock::new();
@@ -276,8 +374,13 @@ fn html(path: &str) -> Option<String> {
         "/controles" => page("<video controls muted src=/clip.mp4 width=320 height=180></video>", "await when('canplaythrough'); for (const n of ['play', 'pause', 'seeked']) v.addEventListener(n, () => say(n + ' ' + v.currentTime.toFixed(1))); say('LISTO');"),
         "/marco" => Some("<!DOCTYPE html><body style='margin:0'><iframe id=f src=/politica style='border:0;width:320px;height:200px;display:block'></iframe><script>
             const v = { play() {} }; addEventListener('keydown', () => { f.style.display = 'none'; });</script>".to_string()),
-        _ if path.starts_with("/roto") => page(
-            &format!("<video muted src='{}' width=320 height=180></video>", path.replace("/roto", "/malo")),
+        // `/bucle-...`: el mismo archivo en bucle (nunca acaba: lo que le pase, le pasa reproduciendo).
+        _ if path.starts_with("/roto") || path.starts_with("/bucle") => page(
+            &format!(
+                "<video muted{} src='{}' width=320 height=180></video>",
+                if path.starts_with("/bucle") { " loop" } else { "" },
+                path.replace("/roto", "/malo").replace("/bucle", "/malo")
+            ),
             "v.addEventListener('error', () => { say('MOTIVO ' + v.error.message); say('FIN error ' + v.error.code); }); v.addEventListener('ended', () => say('FIN entero')); v.addEventListener('playing', () => say('REPRODUCIENDO')); v.play().catch(() => {}); ",
         ),
         _ => None,
@@ -427,7 +530,7 @@ fn open_with(path: &str, extensions: bool) -> Run {
     let args = |entry: &str| [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect::<Vec<_>>();
     let cfg = HostConfig {
         launch_args: args("engine_child_entry"),
-        media: MediaConfig { null_audio: true, launch_args: Some(args("media_child_entry")), extensions },
+        media: MediaConfig { null_audio: true, launch_args: Some(args("media_child_entry")), extensions, ..MediaConfig::default() },
         gpu: gpu_on(),
         ..HostConfig::default()
     };
@@ -924,7 +1027,9 @@ fn corrupt_files_end_in_an_element_error() {
 
 #[test]
 fn killing_the_decoder_only_breaks_the_element() {
-    let mut r = open("/roto-corte-100");
+    // En bucle: un video de 3 s que se acaba antes de matar el decodificador (con el equipo
+    // cargado, el reloj corre mientras la prueba espera turno) terminaria bien y no probaria nada.
+    let mut r = open("/bucle-corte-100");
     // Lo que se prueba exige que el elemento ya este reproduciendo: con el equipo cargado el reloj
     // del navegador puede avanzar antes de que el renderer reciba los metadatos, y un error con el
     // elemento aun sin datos es, segun el estandar, «fuente no admitida» (4), no de decodificacion.

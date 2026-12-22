@@ -22,6 +22,20 @@ pub struct GlPixels {
     pub data: Vec<u8>,
 }
 
+/// Capa que el anfitrion compone con la imagen presentada de un contexto WebGL opaco
+/// ([`crate::host::Host::canvas_layer`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CanvasLayer {
+    /// Numero del contexto para el anfitrion ([`WebGlBackend::layer`]).
+    pub ctx: u32,
+    /// Tamano del lienzo por defecto presentado.
+    pub width: u32,
+    pub height: u32,
+    /// Sin alfa (`alpha: false`): tapa lo que tiene debajo. Uno con alfa solo puede ir como capa
+    /// sobre un color liso.
+    pub opaque: bool,
+}
+
 /// Lo que el contexto WebGL pide al integrador: un ejecutor de ordenes en el proceso de GPU.
 pub trait WebGlBackend {
     /// Ejecuta un bloque de ordenes. Falso si el contexto se perdio (dispositivo perdido o
@@ -49,6 +63,21 @@ pub trait WebGlBackend {
     fn peek_frame(&mut self) -> Option<GlPixels> {
         None
     }
+    /// Numero con que el anfitrion conoce este contexto para componer su imagen presentada como
+    /// una capa ([`crate::host::Host::canvas_layer`]); `None` si no puede.
+    fn layer(&self) -> Option<u32> {
+        None
+    }
+    /// Presenta sin leer: la imagen queda en el proceso de GPU para la capa y, sin
+    /// `preserveDrawingBuffer`, el lienzo queda borrado. Falso si no se pudo (contexto perdido).
+    fn snapshot(&mut self) -> bool {
+        false
+    }
+    /// Lo ultimo presentado con [`Self::snapshot`] (RGBA8, abajo primero), para usar el lienzo
+    /// como imagen o pintarlo sin la capa.
+    fn shown_frame(&mut self) -> Option<GlPixels> {
+        None
+    }
 }
 
 /// [`WebGlBackend`] que habla con un contexto del proceso de GPU por mensajes
@@ -56,11 +85,43 @@ pub trait WebGlBackend {
 /// un mensaje y espera la respuesta; `None` si el canal se cerro.
 pub struct RemoteGl {
     send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>,
+    layer: Option<u32>,
 }
 
 impl RemoteGl {
     pub fn new(send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>) -> RemoteGl {
-        RemoteGl { send }
+        RemoteGl { send, layer: None }
+    }
+    /// Con el numero `ctx` con que el anfitrion compone su capa ([`WebGlBackend::layer`]).
+    pub fn with_layer(mut self, ctx: u32) -> RemoteGl {
+        self.layer = Some(ctx);
+        self
+    }
+    /// Imagen entera por franjas que caben en una respuesta: `ask(y, h)` pide la franja.
+    fn rows(&mut self, ask: impl Fn(u32, u32) -> remote::Request) -> Option<GlPixels> {
+        let mut out: Option<GlPixels> = None;
+        let mut y = 0u32;
+        loop {
+            let w = out.as_ref().map_or(16384, |o| o.width);
+            let n = remote::rows_per_message(w, remote::PixelFormat::Rgba8);
+            match self.ask(&ask(y, n))? {
+                remote::Reply::Pixels { width, height, data, .. } if height > 0 && height <= n => {
+                    let o = out.get_or_insert(GlPixels { width, height: 0, format: GlPixelFormat::Rgba8, data: Vec::new() });
+                    if o.width != width {
+                        return None;
+                    }
+                    o.data.extend_from_slice(&data);
+                    o.height += height;
+                    y += height;
+                    if height < n || o.height >= gl::MAX_CANVAS_SIDE {
+                        break;
+                    }
+                }
+                remote::Reply::NoPixels => break,
+                _ => return None,
+            }
+        }
+        out
     }
     fn ask(&mut self, r: &remote::Request) -> Option<remote::Reply> {
         let bytes = (self.send)(&r.encode())?;
@@ -114,29 +175,16 @@ impl WebGlBackend for RemoteGl {
         out
     }
     fn peek_frame(&mut self) -> Option<GlPixels> {
-        let mut out: Option<GlPixels> = None;
-        let mut y = 0u32;
-        loop {
-            let w = out.as_ref().map_or(16384, |o| o.width);
-            let n = remote::rows_per_message(w, remote::PixelFormat::Rgba8);
-            match self.ask(&remote::Request::Frame { y, h: n, last: false })? {
-                remote::Reply::Pixels { width, height, data, .. } if height > 0 && height <= n => {
-                    let o = out.get_or_insert(GlPixels { width, height: 0, format: GlPixelFormat::Rgba8, data: Vec::new() });
-                    if o.width != width {
-                        return None;
-                    }
-                    o.data.extend_from_slice(&data);
-                    o.height += height;
-                    y += height;
-                    if height < n || o.height >= gl::MAX_CANVAS_SIDE {
-                        break;
-                    }
-                }
-                remote::Reply::NoPixels => break,
-                _ => return None,
-            }
-        }
-        out
+        self.rows(|y, h| remote::Request::Frame { y, h, last: false })
+    }
+    fn layer(&self) -> Option<u32> {
+        self.layer
+    }
+    fn snapshot(&mut self) -> bool {
+        matches!(self.ask(&remote::Request::Snapshot), Some(remote::Reply::Ok))
+    }
+    fn shown_frame(&mut self) -> Option<GlPixels> {
+        self.rows(|y, h| remote::Request::Shown { y, h })
     }
     fn reset(&mut self) -> bool {
         matches!(self.ask(&remote::Request::Reset), Some(remote::Reply::Ok))

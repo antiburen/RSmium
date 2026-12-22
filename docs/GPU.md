@@ -93,6 +93,7 @@ lie about pixels. Binary format from `rsm-protocol`, with decoding that validate
 | GPU process response | Validation in the browser |
 |---|---|
 | `SurfaceReady { id, handle }` | an id it asked for; the handle is duplicated from the child and only accepted if `CreateSurfaceFromHandle` takes it |
+| `SurfaceFailed { id }` | an id it asked for; it could not be created (no memory, too many): the window stays on GDI. Every `CreateSurface` gets an answer: the ones the window stops waiting for are remembered until it arrives, and with more than 64 unanswered the process is expelled |
 | `VideoFrame { player, pts, texture }` | existing player; finite pts; texture opened with `open_shared`, which requires BGRA or NV12, a single mip level and an allowed size |
 | `DeviceLost { reason }` / `Stats` | informational only |
 
@@ -123,8 +124,11 @@ allocation size dictated by the message, a GPU memory budget per client (texture
 - **It does not start, or the device is not created** (no GPU, blocklisted driver, software adapter): everything keeps
   working as today (GDI and software decoding). WARP is **not** used as an alternative: it uses more CPU than GDI.
 - **It starts slowly**: as long as the process is alive and using CPU it does not count as a crash (with the machine
-  saturated or an antivirus scanning the binary it can take tens of seconds). If nothing progresses in 15 s (neither
-  messages nor CPU time), or it exceeds 180 s in total, then it does count. Meanwhile, GDI.
+  saturated or an antivirus scanning the binary it can take minutes). If nothing progresses in 15 s (neither messages
+  nor CPU time), or it spends 60 s of its own CPU without finishing, then it does count. The cap is CPU time and not
+  wall clock: with other processes keeping the CPU and GPU busy, one startup took more than 3 minutes with about 5 s of
+  CPU. If it dies at birth, without ever saying hello (the system could not load it, 0xC0000142), it is relaunched up to
+  3 times without counting it. Meanwhile, GDI.
 - **It hangs**: the browser sends it a heartbeat every second; with no answer in 10 s (like Chrome's watchdog: on a
   saturated machine a healthy process can take seconds to get scheduled, and every false crash brings the GPU closer to
   being disabled) it kills and relaunches it. The UI does not wait for that deadline: each frame waits at most 300 ms to
@@ -264,8 +268,12 @@ is a paid extension); the GPU process talks directly to `ID3D11VideoDecoder`:
   most of it is the media process: demuxing, audio and passing the samples) versus headless Chrome with acceleration
   17.2 / 13.6 / 18.7 (median 17.2). With no tools to check it, there is no evidence that headless Chrome actually
   decoded the HEVC; its usage is the same as with H.264.
-- Pending: HEVC in Media Source Extensions, range extensions (4:2:2, 4:4:4, 12 bits) and the VUI color matrix (BT.709 is
-  assumed for high definition and BT.601 otherwise).
+- Color: the matrix and the range come from the SPS VUI (`rsm_media::hevc::VuiColor`: BT.709 and SMPTE 240M, BT.601,
+  BT.2020; full range too) and travel with each frame (`FromGpu::VideoFrame`) to the NV12 to RGB shader. With no VUI, or
+  with a matrix that is not composited (GBR, YCgCo), as Chrome does: BT.709 in high definition and BT.601 otherwise.
+  H.264 takes them from Media Foundation (`MF_MT_YUV_MATRIX` and `MF_MT_VIDEO_NOMINAL_RANGE`, which its decoder gets
+  from the same VUI), with the same rule if they are missing.
+- Pending: HEVC in Media Source Extensions and range extensions (4:2:2, 4:4:4, 12 bits).
 
 **Entry point for another codec (VP9 from the WebM module)**, without touching the rest:
 
@@ -420,29 +428,96 @@ GPU process: one rsm_webgl_gpu::Server per context, on the same device and the s
   whether WebGL is available: with the GPU disabled, with no device or after three crashes, the answer is no and the
   WebGL interfaces do not exist in the page.
 - There is never an endless wait: with no GPU process (or if it dies with contexts open) the browser answers `Lost` and
-  the page receives `webglcontextlost`; while the process is starting (incognito, relaunch) messages wait at most 15 s;
-  the renderer waits at most 20 s for each response.
+  the page receives `webglcontextlost`; while the process is starting (incognito, relaunch) messages wait in the browser,
+  in a bounded queue (`MAX_WAITING`, and per renderer), for as long as the startup takes: it has no wall-clock cap, only
+  the progress and CPU cap of the startup itself (see "It starts slowly"), and if it fails the answer is `Lost`. The
+  startup runs on its own thread: the UI thread never waits for it, only the renderer that made the call. The renderer
+  waits for each response with no wall-clock deadline; if the channel to the browser is cut, its waits end at once.
 - `Rejected` (malformed commands or commands that fail GL state validation): the renderer is lying and the browser
   expels it. A response for a context that was never opened makes the browser treat the GPU process as broken.
 - Incognito uses its own GPU process. A context from the process before a crash is not reused: the page loses it and,
   if it cancels the event, restores it in the new one.
 - Memory: 1 GiB of buffers, textures and renderbuffers per context (`MAX_CONTEXT_BYTES`), 16 contexts per page and the
   GPU process memory limit.
-- The WebGL canvas is composited by reading back its image every frame (in strips) and painting it like a 2D canvas
-  image; the composition layer in `ToGpu::Present`, which would avoid that readback, is still missing.
+- Memory: the default framebuffers and the presented layer images of all the contexts in the process share a budget of
+  2 GiB (`rsm_webgl_gpu::Budget`): the default framebuffer always counts; if the presented image does not fit,
+  `Snapshot` answers `NoPixels` and the canvas goes on through the usual readback. **Known limit:** the budget belongs to
+  the GPU process, not to each site (the GPU process knows nothing about sites): a site with many large canvases (16 per
+  page, in several tabs) can use it up, and other sites' canvases lose their layer and go back to the per-frame readback.
+  Performance is lost, not content, and no memory goes over the cap.
+- On a change of document (the page or a frame), the browser closes the contexts of the previous document in the GPU
+  process (`retire_gl`): they stop occupying memory and counting towards the page's 16.
+- Video in WebGL: `VideoTexture` (GPU-to-GPU copy of the frame into a texture) is only resolved for a video that is
+  same-origin or CORS-approved (`MediaHub::gpu_texture_frame`); for a cross-origin video without CORS (opaque response)
+  the browser does not give the frame even if a compromised renderer asks (the page already gets `SecurityError`).
+  `VideoPixels` (the pixels for the 2D canvas, which draws them and becomes tainted) does give them, as Chrome does.
+  **Known limit of the model, not a hole:** as in Chrome, where ORB lets cross-origin media into the renderer, a
+  compromised renderer can reach the pixels of a non-CORS video its page plays (through `VideoPixels`, or directly with
+  software video, whose frames it already receives to paint them). What protects the honest page is the tainted canvas.
+- **Composition layer (done).** A `<canvas>` element's canvas, with the window presenting through the GPU process, is not
+  read back: at the end of each task that drew on it, the renderer sends `Request::Snapshot`, the GPU process copies the
+  default framebuffer into a texture owned by the context (what was presented; without `preserveDrawingBuffer` the canvas
+  is left cleared), and the page leaves a transparent hole where the canvas goes, as with video: `ToBrowser::VideoLayers`
+  also carries `gl: Vec<GlRect>` (the renderer's context number, destination and visible part) and the browser passes it
+  on as a `GlLayer` in `ToGpu::Present`, which composites it under the page, flipped. When it forwards a `Snapshot` the
+  browser presents again even if the page does not change (`PageEvent::GlFrame`).
+  - Opaque (`alpha: false`): taken with alpha 1 (it covers what is below, whatever its texture says).
+  - With alpha (`alpha: true`, the usual case in WebGL: three.js, maps, games): like the blended quad of viz in Chrome,
+    but without painting the page in two parts. When opening the hole, the recorder looks at what is below in what is
+    already recorded (`Recorder::gl_hole`): if it is a solid opaque color (the list's background, or that of the last box
+    with an opaque color, without shaped layers or clips, that covers the whole canvas and is in its same scroll space),
+    it sends it with the layer (`GlRect.backdrop`, `0xRRGGBBFF`). The GPU process draws that color in the visible area,
+    on top of it the canvas blended with premultiplied alpha (or premultiplying it first with `premultipliedAlpha:
+    false`; which one is said by the context itself, `Server::layer`, not by the page), and on top the page with its
+    hole. What the page paints over the canvas stays on top. If there is no solid color below (a gradient, an image,
+    text, a video), the hole is not opened and the canvas is painted into the page as before; it tries again after a
+    while that doubles with each consecutive rejection (from 60 to 3840 tasks), because the page can change.
+  - Order with video: each canvas says how many of the videos in the list go below it (`after`, in the order the page
+    paints them; the browser recounts it among the ones it really sends to the GPU), and the GPU process interleaves the
+    quads in that order.
+  - Security: the hole is only opened if it fits in what the browser accepts (side of at most 16384 and origin within
+    -16384..=32768, `hole_fits`); otherwise the canvas or video is painted into the page, and a hole that leaves that
+    range when scrolled is not named. The browser does not pass to the GPU process a destination that, once placed in the
+    window, it would not accept either (otherwise it would reject the whole presentation). The renderer only names its
+    own context numbers; the browser translates them into the GPU process's only for contexts of that page, of that
+    renderer, of the current profile and GPU process and not lost (`GlRoutes::layers`), and clips the visible part to
+    that of the page. The GPU process only composites a context of its own, alive and with something presented
+    (`Server::layer`), with alpha only over an opaque backdrop, a single-level RGBA8 texture, without multisampling and
+    of its own device (`gl_layer_usable`; otherwise the draw fails before clearing anything), and clips to the surface.
+  - Without a layer, as before: canvases with alpha with no solid color below, inside a transform, an opacity layer or a
+    frame, `OffscreenCanvas`, and the window on GDI. The browser tells the page whether its window presents through the
+    GPU (`ToRenderer::GlLayers`); when moving to GDI, or if the hole could not be opened, the canvas leaves the layer at
+    once and delivers its image again (`Request::Shown`, what was last presented, in strips). `drawImage` and
+    `texImage2D` of a canvas with a layer also read what was presented that way, only when asked for.
+  - Lost context: the layer goes away and the canvas is left empty (as in Chrome). A size change changes the layer.
+  - Measured (1920x1080 full screen, 60 fps, RTX 2060, median of 3 versus 2 for Chrome; CPU per frame of browser plus
+    renderer, and total with the GPU process):
+
+    | Canvas | RSmium before | RSmium with layer | Chrome |
+    |---|---|---|---|
+    | opaque | (the same readback as with alpha) | 0.93 ms (total 1.98) | 1.78 ms (total 3.83) |
+    | with alpha | 16 fps, 55.5 ms (total 74) | 0.80 ms (total 1.80) | 1.37 ms (total 2.9, at 56.5 fps) |
 - End-to-end tests: `cargo test -p rsmium --test webgl` (normal and incognito GPU with capture, GPU disabled, a GPU
-  process that crashes on receiving WebGL commands, and a real three.js page compared with Chrome).
+  process that crashes on receiving WebGL commands, a real three.js page compared with Chrome and
+  `opaque_canvas_is_a_gpu_layer`: an opaque canvas as a layer, with capture, copy between frames, size change and context
+  loss; `alpha_canvas_is_a_gpu_layer_over_a_solid_backdrop`: with alpha, premultiplied or not, blending over the
+  background, a box on top and back to the page over a gradient).
 
-## 6. Phase 2 (pending approval)
 
-| Step | Content | Estimated lines |
-|---|---|---|
-| 1 | `sandbox::gpu_config` and `verify_current_gpu` with the profile in 2.5; GPU process with heartbeat, relaunch and fallback to software | 1.5-2 k |
-| 2 | Browser ↔ GPU protocol with full validation (2.2) and hostile-message tests | 1-1.5 k |
-| 3 | Composition in the GPU process: upload damaged areas, layers, NV12→RGB in a shader; the browser moves from GDI to `SurfaceView` and back to GDI if anything fails | 2.5-3.5 k |
-| 4 | DXVA video in the GPU process, with packets from the media process and live switching to software | 1.5-2.5 k |
-| 5 | User setting, GPU status page, blocklist | 0.5-1 k |
-| | **Total** | **7-10 k** |
+## 6. Phase 2 (done)
+
+| Step | Content | Estimated lines | Status |
+|---|---|---|---|
+| 1 | `sandbox::gpu_config` and `verify_current_gpu` with the profile in 2.5; GPU process with heartbeat, relaunch and fallback to software | 1.5-2 k | done (2.4, 2.5) |
+| 2 | Browser ↔ GPU protocol with full validation (2.2) and hostile-message tests | 1-1.5 k | done |
+| 3 | Composition in the GPU process: upload damaged areas, layers, NV12→RGB in a shader; the browser moves from GDI to `SurfaceView` and back to GDI if anything fails | 2.5-3.5 k | done; video layers and WebGL canvas layers, opaque or with alpha over a solid color (5.4) |
+| 4 | DXVA video in the GPU process, with packets from the media process and live switching to software | 1.5-2.5 k | done: H.264 (2.7) and HEVC (2.8), with the VUI color matrix |
+| 5 | User setting, GPU status page, blocklist | 0.5-1 k | done; the status is shown in Settings (there is no separate page) |
+| | **Total** | **7-10 k** | |
+
+Open after phase 2: hardware VP9 (in progress), HEVC in Media Source Extensions, HEVC range extensions, an overlay
+plane for full-screen video, a win32k filter for the GPU process, and the layer of a canvas with alpha over something
+that is not a solid color (5.4).
 
 Rasterizing pages on the GPU (what would make a complex page paint faster) is not part of phase 2: `rsm-gfx`
 rasterizes a screen of dense text in parallel on the CPU in 1.9 ms, and the perceived slowness when loading pages comes

@@ -199,9 +199,10 @@ fn module() -> w32::HMODULE {
     unsafe { k32::GetModuleHandleW(std::ptr::null()) }
 }
 
-/// Registra las clases de ventana si no lo estan. No basta con hacerlo una vez por proceso:
-/// Windows las borra cuando termina el ultimo hilo del proceso con ventanas (y se veia al
-/// ejecutar la aplicacion por segunda vez en otro hilo, como en las pruebas de una en una).
+/// Registra las clases de ventana, en cada bucle de eventos y no una vez por proceso: Windows las
+/// borra cuando termina el ultimo hilo del proceso con ventanas. Dos bucles seguidos en hilos
+/// distintos del mismo proceso, como dos pruebas, daban «no se ha encontrado la clase de ventana»
+/// (1407). Si aun existen, bien.
 fn register_classes(gui: Gui) -> io::Result<()> {
     const ERROR_CLASS_ALREADY_EXISTS: i32 = 1410;
     for (name, style, proc_) in

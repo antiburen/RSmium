@@ -926,9 +926,11 @@ fn video_format(t: &ComPtr, layout: PixelLayout) -> io::Result<VideoFormat> {
         }
     }
     let par = a.pair(&MF_MT_PIXEL_ASPECT_RATIO).filter(|p| p.0 > 0 && p.1 > 0 && p.0 < 10_000 && p.1 < 10_000).unwrap_or((1, 1));
+    // MFVideoTransferMatrix (el decodificador lo toma de la VUI del flujo): SMPTE 240M es casi
+    // BT.709.
     let matrix = match a.u32(&MF_MT_YUV_MATRIX) {
-        Some(1) => ColorMatrix::Bt709,
-        Some(2) | Some(3) => ColorMatrix::Bt601,
+        Some(1) | Some(3) => ColorMatrix::Bt709,
+        Some(2) => ColorMatrix::Bt601,
         Some(4) | Some(5) => ColorMatrix::Bt2020,
         _ if h >= 720 => ColorMatrix::Bt709,
         _ => ColorMatrix::Bt601,

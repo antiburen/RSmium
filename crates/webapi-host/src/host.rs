@@ -949,6 +949,18 @@ pub trait Host {
     fn canvas_frame(&mut self, doc: &Document, node: NodeId, frame: Option<crate::Bitmap>) {
         let _ = (doc, node, frame);
     }
+    /// El anfitrion compone por su cuenta la imagen presentada de los contextos WebGL opacos
+    /// ([`crate::WebGlBackend::layer`]): basta presentarla ([`crate::WebGlBackend::snapshot`]),
+    /// sin leerla, y anunciar el `<canvas>` con [`Host::canvas_layer`].
+    fn gl_layers(&mut self) -> bool {
+        false
+    }
+    /// El `<canvas>` muestra la capa `layer` del anfitrion (`None`: deja de mostrarla; su
+    /// contenido vuelve a llegar por [`Host::canvas_frame`]). Si el anfitrion no puede ponerla
+    /// (dentro de un giro, una capa con opacidad...), lo dice con `Window::gl_layers_changed`.
+    fn canvas_layer(&mut self, doc: &Document, node: NodeId, layer: Option<crate::gl_backend::CanvasLayer>) {
+        let _ = (doc, node, layer);
+    }
     /// Decodifica una imagen (`createImageBitmap(blob)`).
     fn decode_image(&mut self, bytes: &[u8]) -> Option<crate::Bitmap> {
         let _ = bytes;

@@ -360,6 +360,8 @@ gl::remote: Request::Frame { y: u32, h: u32, last: bool }
 gl::remote: Request::ReadBuffer { serial: u64, offset: u32, len: u32 }
 gl::remote: Request::ReadPixels { x: i32, y: i32, w: u32, h: u32 }
 gl::remote: Request::Reset
+gl::remote: Request::Shown { y: u32, h: u32 }
+gl::remote: Request::Snapshot
 gl::remote: Request::VideoPixels { player: u32 }
 gl::remote: Request::VideoPixelsAt { stream: u32, frame: u32 }
 gl::remote: Request::VideoTexture { player: u32, target: u32, level: u32, flip: bool }

@@ -15,7 +15,7 @@ use crate::wire::{Bytes, DecodeError, Reader, Wire, Writer};
 use crate::{wire_enum, wire_struct};
 
 /// Version de este protocolo.
-pub const GPU_PROTOCOL_VERSION: u16 = 1;
+pub const GPU_PROTOCOL_VERSION: u16 = 3;
 /// Paquete de video comprimido mas grande que se admite (un fotograma clave de 4K de sobra).
 pub const MAX_GPU_PACKET: usize = 4 << 20;
 /// Bloque de ordenes de WebGL por mensaje.
@@ -26,6 +26,8 @@ pub const MAX_GPU_MESSAGE: usize = MAX_GPU_PACKET + 4096;
 pub const MAX_GPU_DAMAGE: usize = 64;
 /// Videos que se componen en una ventana a la vez.
 pub const MAX_GPU_VIDEOS: usize = 16;
+/// Lienzos WebGL que se componen en una ventana a la vez (los de una pagina, como mucho).
+pub const MAX_GPU_GL_LAYERS: usize = 16;
 /// Configuracion de un decodificador (SPS y PPS de H.264).
 pub const MAX_VIDEO_CONFIG: usize = 64 << 10;
 /// Lado maximo de una superficie de ventana.
@@ -55,6 +57,25 @@ wire_struct! {
     }
 }
 
+wire_struct! {
+    /// La ultima imagen presentada de un contexto WebGL (`context`, el numero de
+    /// `ToGpu::GlCommands`) que se compone debajo de la ventana. En pixeles de la superficie.
+    #[derive(Copy, Eq)]
+    pub struct GlLayer {
+        pub context: u32,
+        /// Donde va la imagen entera.
+        pub dest: Rect,
+        /// Parte de la superficie en la que puede verse.
+        pub area: Rect,
+        /// Lo que la pagina tiene debajo del lienzo en `area`, un color liso RGBA opaco
+        /// (`0xRRGGBBFF`), o 0 si no se sabe: un lienzo con alfa sin el no se compone.
+        pub backdrop: u32,
+        /// Cuantos de los primeros `videos` de la presentacion van debajo del lienzo (el resto,
+        /// encima).
+        pub after: u8,
+    }
+}
+
 wire_enum! {
     // Etiquetas por area, como en `msg.rs`: un mensaje nuevo toma la siguiente libre de su area y un
     // area nueva reserva aqui un bloque de 100 a partir de 100 (lo comprueba `cargo x comprobar`).
@@ -65,14 +86,15 @@ wire_enum! {
     pub enum ToGpu {
         /// Latido: debe contestar con `Pong` con el mismo numero.
         Ping = 1 { seq: u32 },
-        /// Superficie de composicion para una ventana; responde `SurfaceReady`.
+        /// Superficie de composicion para una ventana; responde siempre: `SurfaceReady` o, si no se
+        /// pudo crear, `SurfaceFailed`.
         CreateSurface = 2 { surface: u32, width: u32, height: u32 },
         /// Memoria compartida (valida en el proceso de GPU, de solo lectura) con los pixeles BGRA
         /// premultiplicados de la ventana, `width * 4` bytes por fila.
         Pixels = 3 { surface: u32, handle: u64, len: u64, width: u32, height: u32 },
-        /// Sube las zonas danadas (todo si `full`), compone los videos debajo y presenta. Sin
-        /// zonas y sin `full` solo cambian los videos.
-        Present = 4 { surface: u32, seq: u32, width: u32, height: u32, full: bool, damage: Vec<Rect>, videos: Vec<VideoLayer> },
+        /// Sube las zonas danadas (todo si `full`), compone debajo los videos y luego los lienzos
+        /// WebGL (`gl`) y presenta. Sin zonas y sin `full` solo cambia lo de debajo.
+        Present = 4 { surface: u32, seq: u32, width: u32, height: u32, full: bool, damage: Vec<Rect>, videos: Vec<VideoLayer>, gl: Vec<GlLayer> },
         DestroySurface = 5 { surface: u32 },
         /// Decodificador por hardware. `codec`: `VIDEO_CODEC_*`. `config`: para H.264, SPS y PPS
         /// con codigos de inicio; para otros codecs, lo que defina su decodificador.
@@ -97,6 +119,7 @@ wire_enum! {
     // rango 6..=9: video por DXVA
     // rango 10..=10: nucleo (perdida del dispositivo)
     // rango 11..=99: WebGL
+    // rango 100..=199: nucleo (superficies que no se pudieron crear)
     /// Del proceso de GPU al navegador. Todo se valida como hostil.
     pub enum FromGpu {
         Hello = 1 { version: u16 },
@@ -114,6 +137,9 @@ wire_enum! {
         /// Se perdio el dispositivo (reinicio del controlador): el proceso termina.
         DeviceLost = 10 { reason: String },
         GlReply = 11 { context: u32, data: Bytes },
+        /// No se pudo crear la superficie pedida (sin memoria, demasiadas): la ventana sigue por
+        /// software. Callar no vale: el navegador cuenta las que se quedan sin respuesta.
+        SurfaceFailed = 100 { surface: u32 },
     }
 }
 
@@ -171,13 +197,22 @@ impl ToGpu {
             ToGpu::Pixels { len, width, height, .. } => {
                 check(side(*width) && side(*height) && *len >= u64::from(*width) * u64::from(*height) * 4 && *len <= 1 << 30, "pixeles")
             }
-            ToGpu::Present { width, height, damage, videos, .. } => check(
+            ToGpu::Present { width, height, damage, videos, gl, .. } => check(
                 side(*width)
                     && side(*height)
                     && damage.len() <= MAX_GPU_DAMAGE
                     && damage.iter().all(rect)
                     && videos.len() <= MAX_GPU_VIDEOS
-                    && videos.iter().all(|v| rect(&v.dest) && rect(&v.area)),
+                    && videos.iter().all(|v| rect(&v.dest) && rect(&v.area))
+                    && gl.len() <= MAX_GPU_GL_LAYERS
+                    && gl.iter().all(|l| {
+                        rect(&l.dest)
+                            && rect(&l.area)
+                            && l.dest.width > 0
+                            && l.dest.height > 0
+                            && (l.backdrop == 0 || l.backdrop & 0xFF == 0xFF)
+                            && usize::from(l.after) <= videos.len()
+                    }),
                 "presentacion",
             ),
             ToGpu::VideoOpen { codec, width, height, config, .. } => check(
@@ -228,11 +263,21 @@ mod tests {
     #[test]
     fn round_trip_and_hostile_values() {
         let layer = VideoLayer { stream: 1, frame: 2, dest: Rect::new(0, 0, 10, 10), area: Rect::new(0, 0, 5, 5) };
+        let gl = GlLayer { context: 3, dest: Rect::new(4, 4, 20, 10), area: Rect::new(4, 4, 20, 10), backdrop: 0xFFFF_FFFF, after: 0 };
         let to = [
             ToGpu::Ping { seq: 1 },
             ToGpu::CreateSurface { surface: 1, width: 800, height: 600 },
             ToGpu::Pixels { surface: 1, handle: 9, len: 800 * 600 * 4, width: 800, height: 600 },
-            ToGpu::Present { surface: 1, seq: 3, width: 800, height: 600, full: false, damage: vec![Rect::new(1, 2, 3, 4)], videos: vec![layer] },
+            ToGpu::Present {
+                surface: 1,
+                seq: 3,
+                width: 800,
+                height: 600,
+                full: false,
+                damage: vec![Rect::new(1, 2, 3, 4)],
+                videos: vec![layer],
+                gl: vec![gl, GlLayer { backdrop: 0, after: 1, ..gl }],
+            },
             ToGpu::VideoOpen { stream: 4, codec: VIDEO_CODEC_H264, width: 1920, height: 1080, config: Bytes(vec![0, 0, 0, 1, 0x67]) },
             ToGpu::VideoPacket { stream: 4, generation: 0, time: 0, duration: 333_333, key: true, data: Bytes(vec![1]) },
             ToGpu::VideoRelease { stream: 4, frame: 7 },
@@ -244,8 +289,61 @@ mod tests {
         for bad in [
             ToGpu::CreateSurface { surface: 1, width: 0, height: 10 },
             ToGpu::Pixels { surface: 1, handle: 9, len: 10, width: 800, height: 600 },
-            ToGpu::Present { surface: 1, seq: 3, width: 800, height: 600, full: false, damage: vec![Rect::new(0, 0, -1, 4)], videos: vec![] },
-            ToGpu::Present { surface: 1, seq: 3, width: 800, height: 600, full: false, damage: vec![], videos: vec![layer; MAX_GPU_VIDEOS + 1] },
+            ToGpu::Present { surface: 1, seq: 3, width: 800, height: 600, full: false, damage: vec![Rect::new(0, 0, -1, 4)], videos: vec![], gl: vec![] },
+            ToGpu::Present { surface: 1, seq: 3, width: 800, height: 600, full: false, damage: vec![], videos: vec![layer; MAX_GPU_VIDEOS + 1], gl: vec![] },
+            ToGpu::Present { surface: 1, seq: 3, width: 800, height: 600, full: false, damage: vec![], videos: vec![], gl: vec![gl; MAX_GPU_GL_LAYERS + 1] },
+            ToGpu::Present {
+                surface: 1,
+                seq: 3,
+                width: 800,
+                height: 600,
+                full: false,
+                damage: vec![],
+                videos: vec![],
+                gl: vec![GlLayer { dest: Rect::new(0, 0, 0, 10), ..gl }],
+            },
+            // Una zona visible imposible, en un lienzo o en un video.
+            ToGpu::Present {
+                surface: 1,
+                seq: 3,
+                width: 800,
+                height: 600,
+                full: false,
+                damage: vec![],
+                videos: vec![],
+                gl: vec![GlLayer { area: Rect::new(0, 0, -1, 10), ..gl }],
+            },
+            ToGpu::Present {
+                surface: 1,
+                seq: 3,
+                width: 800,
+                height: 600,
+                full: false,
+                damage: vec![],
+                videos: vec![VideoLayer { area: Rect::new(0, 99_999, 5, 5), ..layer }],
+                gl: vec![],
+            },
+            // Debajo de mas videos de los que hay, o con un fondo que no es opaco.
+            ToGpu::Present {
+                surface: 1,
+                seq: 3,
+                width: 800,
+                height: 600,
+                full: false,
+                damage: vec![],
+                videos: vec![layer],
+                gl: vec![GlLayer { after: 2, ..gl }],
+            },
+            ToGpu::Present {
+                surface: 1,
+                seq: 3,
+                width: 800,
+                height: 600,
+                full: false,
+                damage: vec![],
+                videos: vec![],
+                gl: vec![GlLayer { backdrop: 0xFF00_0080, ..gl }],
+            },
             ToGpu::VideoPacket { stream: 4, generation: 0, time: -1, duration: 0, key: true, data: Bytes(vec![1]) },
             ToGpu::VideoOpen { stream: 4, codec: VIDEO_CODEC_H264, width: 100_000, height: 1080, config: Bytes(vec![]) },
         ] {
@@ -264,6 +362,7 @@ mod tests {
                 error: String::new(),
             },
             FromGpu::SurfaceReady { surface: 1, handle: 0x40 },
+            FromGpu::SurfaceFailed { surface: 2 },
             FromGpu::VideoFrame { stream: 1, generation: 0, frame: 1, time: 0, duration: 1, width: 1920, height: 1080, matrix: 1, full_range: false },
         ];
         for m in from {

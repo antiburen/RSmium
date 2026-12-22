@@ -16,7 +16,7 @@ pub mod gl;
 mod present;
 mod vdec;
 
-pub use compose::{Compositor, Quad, Source, VideoTexture, yuv_matrix};
+pub use compose::{Compositor, GlAlpha, Quad, Source, VideoTexture, gl_layer_usable, yuv_matrix};
 pub(crate) use d3d::IID_ID3D11TEXTURE2D as IID_TEXTURE2D;
 pub use d3d::{AdapterInfo, BLIT_HLSL, Device, Driver, Program, ShaderStage, SharedTexture, Texture, compile, receive_shared_handle};
 pub use present::{Presenter, SurfaceProducer, SurfaceView, composition_device};

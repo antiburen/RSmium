@@ -77,12 +77,29 @@ impl Outcome {
         }
         img.width > 100 && colors.len() >= 3
     }
+
+    /// Luz (verde medio de un cuadro de 8x8) en (300, 300) de la captura: dentro del video de
+    /// 640x360 que la pagina pone arriba a la izquierda, debajo de la barra.
+    fn video_luma(&self, name: &str) -> Option<u32> {
+        let data = std::fs::read(self.dir.join(name)).ok()?;
+        let limits = rsm_image::Limits { max_pixels: 1 << 26, max_bytes: 1 << 28, max_dimension: 1 << 14 };
+        let img = rsm_image::decode(&data, &limits).ok()?;
+        let w = img.width as usize;
+        let sum: u32 = (300..308).flat_map(|y| (300..308).map(move |x| (x, y))).map(|(x, y)| u32::from(img.rgba[(y * w + x) * 4 + 1])).sum();
+        Some(sum / 64)
+    }
 }
 
 fn run_app(tag: &str, script: &str, gpu_test: Option<&str>, block: Option<u32>, incognito_too: bool) -> Outcome {
+    run_app_with(tag, script, gpu_test, block, incognito_too, |_| {})
+}
+
+/// Como [`run_app`], con `tweak` para cambiar alguna opcion mas.
+fn run_app_with(tag: &str, script: &str, gpu_test: Option<&str>, block: Option<u32>, incognito_too: bool, tweak: impl FnOnce(&mut Options)) -> Outcome {
     let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-{tag}", std::process::id()));
+    // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
+    let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::remove_file(dir.join("gpu.txt"));
     let mut full = String::from(script);
     if incognito_too {
         full = full.replace("#incognito", "tecla ctrl+shift+n");
@@ -99,6 +116,8 @@ fn run_app(tag: &str, script: &str, gpu_test: Option<&str>, block: Option<u32>, 
         urls: vec!["rsm://ajustes/".into()],
         ..Options::default()
     };
+    let mut opts = opts;
+    tweak(&mut opts);
     let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
     let t = Instant::now();
     let code = rsmium::app::run(opts, Instant::now());
@@ -228,6 +247,67 @@ fn failing_gpu_process_never_leaves_the_window_unpainted() {
     }
 }
 
+/// Un proceso de GPU honrado que no puede crear superficies (sin memoria de video) contesta
+/// `SurfaceFailed`: la ventana sigue por GDI y el proceso sigue vivo, aunque se le pidan y se
+/// abandonen muchas mas superficies de las que se toleran sin respuesta (64). Antes se callaba,
+/// cada reintento de la ventana dejaba una superficie abandonada para siempre y al llegar a 65 se
+/// le mataba por «no entrega superficies» (tres veces, y la GPU quedaba desactivada).
+#[test]
+fn gpu_process_that_cannot_create_surfaces_is_not_killed() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    // Dos tandas de 40: juntas pasan del tope, pero cada una se contesta antes de la siguiente.
+    let script = "superficies_abandonadas 40
+superficies_abandonadas 40
+capturar a.png
+gpu gpu.txt
+salir
+";
+    let o = run_app("sin-superficies", script, Some("sin-superficies"), None, false);
+    assert_not_hung(&o);
+    let r = o.reports();
+    println!("{r:?}");
+    let r = r.first().cloned().unwrap_or_default();
+    assert!(r.contains("estado Running") && r.contains("caidas []"), "sigue en marcha, sin caidas: {r}");
+    assert!(r.contains("ventana 0 normal gdi"), "{r}");
+    assert!(o.painted("a.png"));
+}
+
+/// Una superficie que el proceso de GPU creo y la ventana dejo sin recoger se le pide soltar: si
+/// no, se acumularian y, pasado su tope (64), ya no podria crear ninguna. Dos tandas de 40, todas
+/// contestadas antes de soltarlas: juntas pasan del tope. Y una mas grande de lo que admite el
+/// proceso no se llega a pedir (la descartaria sin contestar).
+#[test]
+fn unclaimed_surfaces_are_released_and_oversized_ones_never_asked() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let script = "esperar_gpu
+superficies_sin_recoger 40
+superficies_sin_recoger 40
+superficie_enorme
+gpu gpu.txt
+salir
+";
+    let o = run_app("sin-recoger", script, None, None, false);
+    assert_not_hung(&o);
+    let r = o.reports();
+    println!("{r:?}");
+    let r = r.first().cloned().unwrap_or_default();
+    assert!(r.contains("estado Running") && r.contains("caidas []"), "sigue en marcha, sin caidas: {r}");
+    assert!(r.contains("superficies_fallidas 0\n"), "las sin recoger se liberan: {r}");
+    assert!(r.contains("superficie_enorme_pedida Some(false)"), "la enorme no se pide: {r}");
+}
+
 /// Un proceso de GPU que intenta escribir en los pixeles de la ventana no puede: la memoria se
 /// le entrega de solo lectura (si pudiera, terminaria con 77 y contaria como caida).
 #[test]
@@ -312,6 +392,13 @@ fn clip() -> Vec<u8> {
     data
 }
 
+/// Con `window.mark` (la posicion del video en un momento dado), para el video cuando ya va 1,2 s
+/// mas alla (en un bucle de 4 s: otro tramo de [`clip`]) y pone el titulo `avanza`.
+const ADVANCE_SCRIPT: &str = "
+const v = document.querySelector('video');
+setInterval(() => { if (typeof window.mark === 'number' && (v.currentTime - window.mark + 4) % 4 > 1.2) { v.pause(); window.mark = undefined; document.title = 'avanza ' + v.currentTime; } }, 50);
+";
+
 /// Servidor local con una pagina que reproduce el video en bucle y en silencio.
 fn video_server(data: Vec<u8>) -> u16 {
     video_server_with(data, "")
@@ -381,7 +468,7 @@ fn video_decodes_on_gpu_and_survives_its_crash() {
         println!("OMITIDA: sin GPU de hardware");
         return;
     }
-    let port = video_server(clip());
+    let port = video_server_with(clip(), ADVANCE_SCRIPT);
     // Sin esperas fijas alrededor de la caida: el relanzamiento y el regreso a la GPU pueden
     // tardar menos de un segundo o varios (proceso nuevo en frio, siguiente fotograma clave, 2 s
     // de margen entre cambios), asi que se espera a cada estado con un plazo.
@@ -395,10 +482,19 @@ gpu gpu.txt
 esperar 4500
 gpu gpu.txt
 gpu_matar
-esperar_video_gpu 0 120
+esperar_video_perdido 120
 gpu gpu.txt
-esperar 300
+js { const x = document.querySelector('video'); x.pause(); window.mark = x.currentTime; document.title = 'parado ' + x.currentTime; }
+esperar_titulo parado 120
+titulo titulos.txt
+esperar_videos_quietos
 capturar b.png
+js document.querySelector('video').play()
+esperar_titulo avanza 120
+titulo titulos.txt
+esperar_videos_quietos
+capturar b2.png
+js document.querySelector('video').play()
 esperar_video_gpu 1 180
 esperar 1500
 gpu gpu.txt
@@ -406,6 +502,8 @@ capturar c.png
 salir
 ";
     let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-video", std::process::id()));
+    // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
+    let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
     std::fs::write(dir.join("guion.txt"), script).unwrap();
     let opts = Options {
@@ -429,17 +527,67 @@ salir
     let (c0, c1) = (counters(&r[0]), counters(&r[1]));
     assert!(r[0].contains("videos_gpu 1"), "el video debe decodificarse en el proceso de GPU: {}", r[0]);
     assert!(c1[1] > c0[1] && c1[2] > c0[2], "debe seguir decodificando y mostrando en la GPU: {c0:?} -> {c1:?}");
-    // Tras la caida, por software en el acto (videos_gpu 0) y la ventana pintada; luego vuelve a
+    // Tras la caida, deja la GPU y la ventana sigue pintada; luego vuelve a
     // la GPU, y sigue mostrando fotogramas alli.
     // Pasado el final del video (4 s, en bucle) sigue en la GPU: volver al principio no es un
     // cambio de formato.
     assert!(r[2].contains("videos_gpu 1") && counters(&r[2])[2] > c1[2], "tras dar la vuelta, sigue en la GPU: {}", r[2]);
-    assert!(r[3].contains("videos_gpu 0"), "tras la caida, por software: {}", r[3]);
+    // Deja la GPU al caer esta (`perdidas` sube). Con el equipo cargado puede volver a ella antes
+    // de que la interfaz llegue a mirar, asi que `videos_gpu 0` no siempre se llega a ver.
+    assert!(counters(&r[3])[3] > counters(&r[2])[3], "tras la caida, deja la GPU: {} -> {}", r[2], r[3]);
     assert!(r[4].contains("videos_gpu 1"), "relanzado, el video vuelve a la GPU: {}", r[4]);
     assert!(counters(&r[4])[2] > counters(&r[3])[2], "de vuelta en la GPU, muestra fotogramas: {} -> {}", r[3], r[4]);
-    for n in ["a.png", "b.png", "c.png"] {
+    for n in ["a.png", "b.png", "b2.png", "c.png"] {
         assert!(o.painted(n), "{n} sin pintar");
     }
+    // Tras la caida la imagen sigue, vaya por donde vaya (software o la GPU de vuelta): parado en
+    // un punto (b) y otra vez mas de 1,2 s mas alla (b2), la ventana muestra el tramo del clip de
+    // ese instante (cada segundo, otro gris). Un video congelado hasta que vuelva la GPU mostraria
+    // un tramo anterior. La pausa llega al reproductor algo despues de que la pagina anote la
+    // posicion (con el equipo cargado, decimas de segundo mas alla): el navegador vuelve a ella
+    // (`esperar_videos_quietos`, hasta que esa vuelta acaba) y la imagen parada es la de
+    // `currentTime`. Antes se veia la de hasta medio segundo despues.
+    let titles = std::fs::read_to_string(o.dir.join("titulos.txt")).unwrap_or_default();
+    let times: Vec<f64> = titles.lines().filter_map(|l| l.split_whitespace().nth(1)?.parse().ok()).collect();
+    assert_eq!(times.len(), 2, "{titles}");
+    for (shot, t) in [("b.png", times[0]), ("b2.png", times[1])] {
+        // Gris del tramo (Y = 64 + 40 k en x = 300, sin color): G = (Y - 16) * 1,164. En el borde
+        // entre tramos, cualquiera de los dos.
+        let expect = |t: f64| ((t.rem_euclid(4.0)).floor() * 40.0 + 48.0) * 1.164;
+        let luma = o.video_luma(shot).map(f64::from);
+        let ok = luma.is_some_and(|l| [t - 0.05, t, t + 0.05].iter().any(|&x| (l - expect(x)).abs() <= 15.0));
+        assert!(ok, "tras la caida, {shot} muestra el instante {t}: luz {luma:?}, {titles}");
+    }
+}
+
+/// Para en cuanto pasa de 1,5 s y deja ocupada la pagina 700 ms antes de anotar el instante en el
+/// titulo: la orden de parar llega al reproductor mucho despues de que la pagina fije la posicion,
+/// como con el equipo cargado.
+const PAUSE_LATE_SCRIPT: &str = "
+const v = document.querySelector('video');
+const iv = setInterval(() => { if (v.currentTime >= 1.5) { clearInterval(iv); v.pause(); const t = v.currentTime; const end = performance.now() + 700; while (performance.now() < end); document.title = 'parado ' + t; } }, 20);
+";
+
+/// La imagen de un video parado es la de su `currentTime`, aunque la orden de parar llegue tarde
+/// al reproductor y su reloj haya seguido: el navegador vuelve a la posicion que vio la pagina.
+/// Antes se quedaba la de hasta medio segundo despues (con el equipo cargado), otro tramo del clip.
+#[test]
+fn paused_video_shows_the_frame_of_its_current_time() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = video_server_with(clip(), PAUSE_LATE_SCRIPT);
+    let script = format!("navegar http://127.0.0.1:{port}/\nesperar_titulo parado 120\ntitulo titulos.txt\nesperar_videos_quietos\ncapturar a.png\nsalir\n");
+    let o = run_app("pausa-tarde", &script, Some("sin-gpu"), None, false);
+    assert_not_hung(&o);
+    let title = std::fs::read_to_string(o.dir.join("titulos.txt")).unwrap_or_default();
+    let t: f64 = title.split_whitespace().nth(1).and_then(|x| x.parse().ok()).expect("instante en el titulo");
+    // Gris del tramo, como en `video_decodes_on_gpu_and_survives_its_crash`.
+    let expect = |t: f64| ((t.rem_euclid(4.0)).floor() * 40.0 + 48.0) * 1.164;
+    let luma = o.video_luma("a.png").map(f64::from);
+    println!("{title} luz {luma:?}");
+    let ok = luma.is_some_and(|l| [t - 0.05, t, t + 0.05].iter().any(|&x| (l - expect(x)).abs() <= 15.0));
+    assert!(ok, "parado en {t}: la imagen es de otro instante (luz {luma:?})");
 }
 
 /// HEVC (`hvc1`), solo por hardware: el proceso de GPU lo decodifica con el analizador propio y
@@ -473,18 +621,21 @@ fn hevc_plays_only_on_gpu() {
         println!("OMITIDA: sin codificador o decodificador HEVC de hardware");
         return;
     };
-    let script = "setInterval(() => console.log('hevc ' + document.querySelector('video').canPlayType('video/mp4; codecs=\"hvc1.1.6.L93.B0\"')), 300);";
+    // En la consola y en el titulo, para poder esperarlo.
+    let script = "setInterval(() => { const t = 'hevc ' + document.querySelector('video').canPlayType('video/mp4; codecs=\"hvc1.1.6.L93.B0\"'); console.log(t); document.title = t; }, 300);";
     let port = video_server_with(data, script);
     let run = |no_gpu: bool, tag: &str| {
         // Sin GPU no hay video en ella que esperar: solo a que la pagina diga lo suyo.
         // Con GPU: a que muestre fotogramas de verdad (no un plazo fijo, que con el equipo cargado
         // no alcanzaba) y a que el video siga en la GPU al tomar el informe.
         let script = if no_gpu {
-            "esperar 3000\ngpu gpu.txt\nconsola consola.txt\nsalir\n"
+            "esperar_titulo hevc 120\ngpu gpu.txt\nconsola consola.txt\nsalir\n"
         } else {
             "esperar_gpu\nesperar_video_gpu 1\nesperar_fotogramas_gpu 60\nesperar_video_gpu 1\ngpu gpu.txt\nconsola consola.txt\ncapturar a.png\nsalir\n"
         };
         let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-{tag}", std::process::id()));
+        // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
+        let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::create_dir_all(&dir);
         std::fs::write(dir.join("guion.txt"), script).unwrap();
         let opts = Options {
@@ -632,6 +783,8 @@ fn video_box_never_shows_other_content() {
     }
     script.push_str("gpu gpu.txt\nsalir\n");
     let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-fuga", std::process::id()));
+    // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
+    let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
     std::fs::write(dir.join("guion.txt"), &script).unwrap();
     let opts = Options {
@@ -706,6 +859,46 @@ fn slow_gpu_start_is_not_a_crash_but_a_stuck_one_is() {
     assert!(r[0].contains("Unavailable") && r[0].contains("no arranco"), "sin avanzar: cuenta como caida: {}", r[0]);
 }
 
+/// Uno que no deja de trabajar pero nunca termina de arrancar (perdido en un bucle) si es una
+/// caida: el tope es de CPU propia gastada (aqui 2 s en vez de 60 s), no de reloj.
+#[test]
+fn gpu_start_that_burns_cpu_without_finishing_is_a_crash() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let script = "esperar_gpu_desactivada\ngpu gpu.txt\nsalir\n";
+    let o = run_app_with("vueltas", script, Some("vueltas"), None, false, |opts| opts.gpu_start_cpu = Some(Duration::from_secs(2)));
+    assert_not_hung(&o);
+    let r = o.reports();
+    println!("{r:?}");
+    let r = r.first().cloned().unwrap_or_default();
+    assert!(r.contains("Unavailable") && r.contains("no arranco"), "gastar CPU sin terminar cuenta como caida: {r}");
+}
+
+/// Un proceso de GPU que muere al nacer, sin llegar a saludar (con el equipo saturado el sistema a
+/// veces no puede cargarlo: 0xC0000142), no dice nada de la GPU: se relanza sin contarlo como caida.
+/// Antes contaba, y tres en cinco minutos desactivaban la GPU toda la sesion.
+#[test]
+fn gpu_process_that_dies_at_birth_is_relaunched_without_a_crash() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let o = run_app("nace-muerto", "esperar_gpu\ngpu gpu.txt\nsalir\n", Some("nace-muerto"), None, false);
+    assert_not_hung(&o);
+    let r = o.reports();
+    println!("{r:?}");
+    let r = r.first().cloned().unwrap_or_default();
+    assert!(r.contains("Running") && r.contains("caidas []"), "relanzado sin caidas: {r}");
+}
+
 /// Lo que la pagina pinta semitransparente encima de un video de la GPU (los controles de un
 /// reproductor) se mezcla con el fotograma de ahora, nunca con uno viejo que quedo en la memoria
 /// de la ventana. El video empieza por software (la ventana aun pinta por GDI, con el fotograma
@@ -721,12 +914,18 @@ fn translucent_page_over_gpu_video_blends_with_the_current_frame() {
         return;
     }
     let port = leak_server(clip());
-    let mut script = String::from("esperar_gpu\nesperar_video_gpu 1\n");
+    // Que el video pase a la GPU no es que ya se vea: se espera a que la ventana presente su primer
+    // fotograma compuesto. Entre capturas, en vez de una pausa fija (con el equipo cargado podia
+    // no haber pasado nada), a que la GPU muestre 9 fotogramas mas (unos 300 ms a 30 fps): cada
+    // captura es de otro fotograma.
+    let mut script = String::from("esperar_gpu\nesperar_video_gpu 1\nesperar_video_compuesto\n");
     for i in 0..12 {
-        script.push_str(&format!("esperar 300\ncapturar c{i}.png\n"));
+        script.push_str(&format!("esperar_fotogramas_gpu 9\ncapturar c{i}.png\n"));
     }
     script.push_str("gpu gpu.txt\nsalir\n");
     let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-capa", std::process::id()));
+    // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
+    let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
     std::fs::write(dir.join("guion.txt"), &script).unwrap();
     let opts = Options {
@@ -895,8 +1094,9 @@ fn mse_quality_switch_decodes_each_part_with_its_own_parameters() {
         let wait_gpu = if no_gpu { "" } else { "esperar_gpu\n" };
         let script = format!("{wait_gpu}navegar http://127.0.0.1:{port}/\nesperar_titulo mse: 120 avance\ntitulo titulos.txt\ngpu gpu.txt\nsalir\n");
         let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-{tag}", std::process::id()));
+        // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
+        let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::remove_file(dir.join("titulos.txt"));
         std::fs::write(dir.join("guion.txt"), script).unwrap();
         let opts = Options {
             profile_dir: Some(dir.join("perfil")),
@@ -1012,8 +1212,9 @@ fn mse_clock_waits_for_video_when_audio_runs_ahead() {
         }
     });
     let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-mse-espera", std::process::id()));
+    // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
+    let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::remove_file(dir.join("titulos.txt"));
     std::fs::write(dir.join("guion.txt"), format!("navegar http://127.0.0.1:{port}/\nesperar_titulo mse: 120\ntitulo titulos.txt\nsalir\n")).unwrap();
     let opts = Options {
         profile_dir: Some(dir.join("perfil")),
@@ -1059,14 +1260,18 @@ fn one_keyframe_clip() -> Vec<u8> {
 
 /// A un cuarto de velocidad, mira el video cada 50 ms desde que se gira: gris del tramo en curso
 /// (o del de al lado), hasta el ultimo tramo y sin saltos del reloj. La pagina no sabe cuando lo gira la prueba: lo ve en
-/// el estilo.
+/// el estilo. Un salto es que el reloj avance mas de 0,3 s por encima de lo que toca por el tiempo
+/// pasado: con el equipo cargado el temporizador de la pagina puede tardar segundos en volver, y
+/// entonces el reloj avanzo con razon.
 const ROTATE_SCRIPT: &str = "
 const v = document.querySelector('video'); v.playbackRate = 0.25; const c = document.createElement('canvas'); c.width = 64; c.height = 36;
 const g = c.getContext('2d', { willReadFrequently: true });
-let good = 0, bad = 0, jumps = 0, last = -1, reached = 0;
+let good = 0, bad = 0, jumps = 0, last = -1, lastAt = 0, reached = 0;
 const timer = setInterval(() => {
   if (!v.style.transform) return;
-  const t = v.currentTime; if (last >= 0 && t - last > 0.3) jumps++; last = t;
+  const t = v.currentTime, at = performance.now();
+  if (last >= 0 && t - last - 0.25 * (at - lastAt) / 1000 > 0.3) jumps++;
+  last = t; lastAt = at;
   // Dos franjas vecinas (4 pixeles cada una en el lienzo): una con el gris del segundo y otra 60 mas.
   g.drawImage(v, 0, 0, 64, 36); const d = g.getImageData(0, 18, 64, 1).data; const a = d[2 * 4 + 1], b = d[6 * 4 + 1];
   const lv = y => ((y - 16) * 298 + 128) >> 8, near = (x, y) => Math.abs(x - lv(y)) <= 14;
@@ -1100,8 +1305,9 @@ fn gpu_to_software_without_a_keyframe_ahead_keeps_playing() {
         "esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_video_gpu 1\njs document.querySelector('video').loop = false, document.querySelector('video').style.transform = 'rotate(1deg)'\nesperar_video_gpu 0 60\ngpu gpu.txt\nesperar_titulo gpu: 60\ntitulo titulos.txt\nsalir\n"
     );
     let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-clave", std::process::id()));
+    // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
+    let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::remove_file(dir.join("titulos.txt"));
     std::fs::write(dir.join("guion.txt"), script).unwrap();
     let opts = Options {
         profile_dir: Some(dir.join("perfil")),
@@ -1124,6 +1330,61 @@ fn gpu_to_software_without_a_keyframe_ahead_keeps_playing() {
     assert!(title.starts_with("gpu: bien true hasta el final true saltos 0 girado true"), "la imagen sigue tras pasar a software: {title}");
 }
 
+/// Un proceso de GPU que contesta al latido pero no al vaciado del final de un video dejaria al
+/// reproductor esperando para siempre (sin plazo de reloj): el navegador lleva la cuenta de las
+/// respuestas de video que debe (tambien las de los vaciados) y, al llegar un latido que las deja
+/// atras, lo expulsa. El video sigue y llega al final (sin volver atras: ya se habia leido todo, y
+/// saltar al final de nuevo daba un error del video).
+#[test]
+fn gpu_that_leaves_a_drain_unanswered_is_expelled_and_the_video_ends() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = video_server(clip());
+    let script = format!(
+        "esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_video_gpu 1\njs {{ const x = document.querySelector('video'); x.loop = false; x.addEventListener('ended', () => document.title = 'fin: terminado'); x.addEventListener('error', () => document.title = 'fin: error ' + x.error.code + ' ' + x.error.message); setInterval(() => {{ if (!document.title.startsWith('fin:')) document.title = 'avance ' + x.currentTime.toFixed(1) + ' ' + x.readyState + ' ' + x.paused; }}, 200); }}\nesperar_titulo fin: 60 avance\ntitulo titulos.txt\ngpu gpu.txt\nsalir\n"
+    );
+    let o = run_app("vaciado-mudo", &script, Some("vaciado-mudo"), None, false);
+    assert_not_hung(&o);
+    let title = std::fs::read_to_string(o.dir.join("titulos.txt")).unwrap_or_default();
+    let r = o.reports();
+    println!("{title} {r:?}");
+    assert!(title.starts_with("fin: terminado"), "el video llega al final: {title}");
+    let r = r.first().cloned().unwrap_or_default();
+    assert!(r.contains("deja sin respuesta a WebGL o al video"), "expulsado por el vaciado sin respuesta: {r}");
+}
+
+/// Un proceso de GPU que se cuelga al recibir el vaciado del final deja de presentar: la ventana
+/// vuelve a GDI (2 s sin presentar) y el video pasa a software con todo leido y el reloj ya en el
+/// final. Lo que retenia la GPU se pierde y no hay adonde volver (el sistema no deja saltar al
+/// final): el video termina, sin error. Antes acababa en error 3.
+#[test]
+fn gpu_that_hangs_at_the_final_drain_lets_the_video_end() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = video_server(clip());
+    let script = format!(
+        "esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_video_gpu 1\njs {{ const x = document.querySelector('video'); x.loop = false; x.addEventListener('ended', () => document.title = 'fin: terminado ' + x.currentTime.toFixed(2) + ' ' + x.duration.toFixed(2)); x.addEventListener('error', () => document.title = 'fin: error ' + x.error.code + ' ' + x.error.message); setInterval(() => {{ if (!document.title.startsWith('fin:')) document.title = 'avance ' + x.currentTime.toFixed(1) + ' ' + x.readyState + ' ' + x.paused; }}, 200); }}\nesperar_titulo fin: 60 avance\ntitulo titulos.txt\ngpu gpu.txt\nsalir\n"
+    );
+    let o = run_app("colgado-al-vaciar", &script, Some("colgado-al-vaciar"), None, false);
+    assert_not_hung(&o);
+    let title = std::fs::read_to_string(o.dir.join("titulos.txt")).unwrap_or_default();
+    let r = o.reports();
+    println!("{title} {r:?}");
+    assert!(title.starts_with("fin: terminado"), "el video llega al final: {title}");
+    let r = r.first().cloned().unwrap_or_default();
+    assert!(r.contains("videos_gpu 0"), "el video dejo la GPU: {r}");
+}
+
 /// Un video que deja de componerse en la GPU (aqui, girado; con el equipo cargado basta un rato
 /// sin presentar) pasa a software, y al volver a componerse vuelve a la GPU en su siguiente
 /// fotograma clave.
@@ -1142,8 +1403,9 @@ fn video_returns_to_the_gpu_after_falling_to_software() {
         "esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_video_gpu 1\njs {v} = 'rotate(1deg)'\nesperar_video_gpu 0 60\ngpu gpu.txt\njs {v} = ''\nesperar_video_gpu 1 60\ngpu gpu.txt\nsalir\n"
     );
     let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-vuelta", std::process::id()));
+    // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
+    let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::remove_file(dir.join("gpu.txt"));
     std::fs::write(dir.join("guion.txt"), script).unwrap();
     let opts = Options {
         profile_dir: Some(dir.join("perfil")),

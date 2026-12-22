@@ -74,8 +74,90 @@ else if (typeof WebGLRenderingContext === 'undefined') { out('sin-interfaz'); } 
     const res = draw();
     // El titulo, tras dos fotogramas: para entonces el lienzo ya esta compuesto en la ventana.
     requestAnimationFrame(() => requestAnimationFrame(() => { if (!document.title.startsWith('webgl:')) out(res); }));
+    // `#bucle`: sigue dibujando y leyendo en cada fotograma (siempre hay una orden en camino).
+    if (location.hash === '#bucle') { const loop = () => { draw(); requestAnimationFrame(loop); }; requestAnimationFrame(loop); }
   }
 }
+</script></body>"#;
+
+/// Lienzo opaco (`alpha: false`) de 200x200 que se dibuja de rojo en cada fotograma: va como
+/// capa del proceso de GPU. Deja `capa:rojo` al tercer fotograma; `copy()` lo copia a un lienzo
+/// 2D entre fotogramas y deja `capa:copia-r-g-b` (el centro); `grow()` lo pasa a 500x300 y deja
+/// `capa:grande`; `lose()` pierde el contexto (`capa:perdido`).
+const LAYER_PAGE: &str = r#"<!doctype html><body style="margin:0;background:#fff"><canvas id=c width=200 height=200></canvas><script>
+const out = s => { document.title = 'capa:' + s; };
+const c = document.getElementById('c');
+c.addEventListener('webglcontextlost', () => out('perdido'));
+const gl = c.getContext('webgl', { alpha: false });
+const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); return x; };
+const p = gl.createProgram();
+gl.attachShader(p, sh(gl.VERTEX_SHADER, 'attribute vec2 a; void main(){ gl_Position = vec4(a, 0.0, 1.0); }'));
+gl.attachShader(p, sh(gl.FRAGMENT_SHADER, 'precision mediump float; void main(){ gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }'));
+gl.linkProgram(p); gl.useProgram(p);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+let n = 0, label = 'rojo';
+const loop = () => {
+  if (gl.isContextLost()) return;
+  gl.viewport(0, 0, c.width, c.height); gl.clearColor(0, 0, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 3);
+  if (++n === 3) out(label);
+  requestAnimationFrame(loop);
+};
+requestAnimationFrame(loop);
+window.copy = () => setTimeout(() => {
+  const k = document.createElement('canvas'); k.width = k.height = 8;
+  const x = k.getContext('2d'); x.drawImage(c, -c.width / 2, -c.height / 2);
+  const d = x.getImageData(0, 0, 1, 1).data; out('copia-' + d[0] + '-' + d[1] + '-' + d[2]);
+}, 0);
+window.grow = () => { c.width = 500; c.height = 300; n = 0; label = 'grande'; };
+window.lose = () => gl.getExtension('WEBGL_lose_context').loseContext();
+</script></body>"#;
+
+/// Seis contextos WebGL vivos a la vez: deja `varios?<consulta>:<n>` con cuantos borran y leen bien (sin
+/// perderse).
+const MANY_PAGE: &str = r#"<!doctype html><body><script>
+const live = [];
+let ok = 0;
+for (let i = 0; i < 6; i++) {
+  const c = document.createElement('canvas'); c.width = c.height = 4;
+  const gl = c.getContext('webgl'); if (!gl) continue;
+  live.push(gl);
+  gl.clearColor(0, 1, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  const px = new Uint8Array(4); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  if (!gl.isContextLost() && px[1] === 255) ok++;
+}
+document.title = 'varios' + location.search + ':' + ok;
+</script></body>"#;
+
+/// Lienzo con alfa de 200x200 sobre el fondo azul de la pagina: la mitad izquierda, rojo al
+/// 50 % (premultiplicado, o sin premultiplicar con `#recta`), la derecha transparente; una caja
+/// verde de 50x50 encima de su esquina de abajo a la derecha. Deja `alfa:listo` al tercer
+/// fotograma; `under()` pone debajo un degradado (del mismo azul: no es un color liso, la capa
+/// no cabe y el lienzo se pinta en la pagina) y deja `alfa:degradado`.
+const ALPHA_PAGE: &str = r#"<!doctype html><body style="margin:0;background:#00f"><canvas id=c width=200 height=200></canvas>
+<div style="position:absolute;left:150px;top:150px;width:50px;height:50px;background:#0f0"></div><script>
+const out = s => { document.title = 'alfa:' + s; };
+const c = document.getElementById('c');
+const straight = location.hash === '#recta';
+const gl = c.getContext('webgl', { premultipliedAlpha: !straight });
+const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); return x; };
+const p = gl.createProgram();
+gl.attachShader(p, sh(gl.VERTEX_SHADER, 'attribute vec2 a; void main(){ gl_Position = vec4(a, 0.0, 1.0); }'));
+gl.attachShader(p, sh(gl.FRAGMENT_SHADER, 'precision mediump float; uniform vec4 k; void main(){ gl_FragColor = k; }'));
+gl.linkProgram(p); gl.useProgram(p);
+gl.uniform4fv(gl.getUniformLocation(p, 'k'), straight ? [1, 0, 0, 0.5] : [0.5, 0, 0, 0.5]);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 0, -1, -1, 1, 0, -1, 0, 1, -1, 1]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+let n = 0, label = 'listo';
+const loop = () => {
+  gl.viewport(0, 0, c.width, c.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 6);
+  if (++n === 3) out(label);
+  requestAnimationFrame(loop);
+};
+requestAnimationFrame(loop);
+window.under = () => { c.style.background = 'linear-gradient(#00f, #00f)'; n = 0; label = 'degradado'; };
 </script></body>"#;
 
 fn server() -> u16 {
@@ -94,8 +176,17 @@ fn server() -> u16 {
                         Ok(n) => buf.extend_from_slice(&b[..n]),
                     }
                 }
-                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", PAGE.len());
-                let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(PAGE.as_bytes()));
+                let page = if buf.starts_with(b"GET /varios") {
+                    MANY_PAGE
+                } else if buf.starts_with(b"GET /alfa") {
+                    ALPHA_PAGE
+                } else if buf.starts_with(b"GET /capa") {
+                    LAYER_PAGE
+                } else {
+                    PAGE
+                };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", page.len());
+                let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(page.as_bytes()));
             });
         }
     });
@@ -111,10 +202,15 @@ struct Outcome {
 impl Outcome {
     /// Pixeles rojos puros de una captura (el lienzo WebGL compuesto en la pagina).
     fn red_pixels(&self, name: &str) -> usize {
+        self.pixels(name, |p| p[0] > 240 && p[1] < 16 && p[2] < 16)
+    }
+
+    /// Pixeles de una captura (RGBA) que cumplen `f`.
+    fn pixels(&self, name: &str, f: impl Fn(&[u8; 4]) -> bool) -> usize {
         let Ok(data) = std::fs::read(self.dir.join(name)) else { return 0 };
         let limits = rsm_image::Limits { max_pixels: 1 << 26, max_bytes: 1 << 28, max_dimension: 1 << 14 };
         let Ok(img) = rsm_image::decode(&data, &limits) else { return 0 };
-        img.rgba.as_chunks::<4>().0.iter().filter(|p| p[0] > 240 && p[1] < 16 && p[2] < 16).count()
+        img.rgba.as_chunks::<4>().0.iter().filter(|p| f(p)).count()
     }
 
     /// Lo que dejo el guion para diagnosticar un fallo: consola, informe y registro de la prueba.
@@ -202,6 +298,138 @@ fn draws_through_the_gpu_process_in_both_profiles() {
     for shot in ["normal.png", "incognito.png"] {
         let red = o.red_pixels(shot);
         assert!(red >= 30_000, "{shot}: {red} pixeles rojos");
+    }
+}
+
+/// Regresion: la respuesta de una orden de WebGL que llega despues de cerrar su contexto (se
+/// cierra la pestana con una lectura en camino y otra pagina usa WebGL, que barre los contextos
+/// de paginas cerradas) se descarta; antes el navegador la tomaba por una mentira del proceso de
+/// GPU y lo mataba. Con `gl-lento` cada `readPixels` tarda 5 s en contestarse: al
+/// cerrar la pestana hay uno en camino, y sigue en camino cuando la otra pagina ya usa WebGL.
+#[test]
+fn late_replies_of_closed_contexts_do_not_kill_the_gpu() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = server();
+    let mut s = String::from("esperar_gpu\n");
+    for i in 0..2 {
+        s += &format!(
+            "tecla ctrl+t\nnavegar http://127.0.0.1:{port}/?{i}#bucle\nesperar_carga\nesperar_titulo webgl: 180\ntitulo titulos.txt\ntecla ctrl+w\nnavegar http://127.0.0.1:{port}/?fin{i}\nesperar_carga\nesperar_titulo webgl: 180\ntitulo titulos.txt\n"
+        );
+    }
+    s += "gpu gpu.txt\nsalir\n";
+    let o = run("gl-tarde", &s, Some("gl-lento"), false);
+    assert_eq!(o.code, 0);
+    assert_eq!(o.titles(), vec!["webgl:rojo".to_string(); 4]);
+    let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
+    assert!(gpu.lines().any(|l| l == "caidas []"), "{gpu}");
+}
+
+/// Un lienzo opaco va como capa: el proceso de GPU compone su ultima imagen presentada debajo de
+/// la pagina, sin leerla en cada fotograma. Se ve (rojo en la captura), se puede copiar a otro
+/// lienzo entre fotogramas, sigue al cambiar de tamano y, al perder el contexto, la capa se va y
+/// el lienzo queda en blanco (como en Chrome), sin cuelgues.
+#[test]
+fn opaque_canvas_is_a_gpu_layer() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = server();
+    let s = format!(
+        "esperar_gpu\nnavegar http://127.0.0.1:{port}/capa\nesperar_carga\nesperar_titulo capa:rojo 180\nesperar_lienzos_gpu 1\ngpu gpu.txt\ncapturar a.png\n\
+         js copy()\nesperar_titulo capa:copia 180\ntitulo titulos.txt\n\
+         js grow()\nesperar_titulo capa:grande 180\ncapturar b.png\n\
+         js lose()\nesperar_titulo capa:perdido 180\nesperar_lienzos_gpu 0\ncapturar c.png\ngpu gpu.txt\nsalir\n"
+    );
+    let o = run("capa", &s, None, false);
+    assert_eq!(o.code, 0);
+    let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
+    let layers: Vec<&str> = gpu.lines().filter(|l| l.starts_with("lienzos_gpu ")).collect();
+    assert_eq!(layers, ["lienzos_gpu 1", "lienzos_gpu 0"], "{gpu}");
+    // Cada presentacion del lienzo, aunque la pagina no cambie, vuelve a presentar la ventana.
+    let frames = gpu.lines().find_map(|l| l.strip_prefix("presentaciones_lienzo ")).and_then(|n| n.parse::<u64>().ok());
+    assert!(frames.is_some_and(|n| n >= 1), "{gpu}");
+    assert_eq!(o.titles(), vec!["capa:copia-255-0-0".to_string()], "drawImage del lienzo entre fotogramas: lo presentado");
+    let (a, b, c) = (o.red_pixels("a.png"), o.red_pixels("b.png"), o.red_pixels("c.png"));
+    // 200x200 CSS, luego 500x300 (con la escala de la pantalla, por lo menos eso).
+    assert!(a >= 30_000, "a.png: {a} pixeles rojos");
+    assert!(b >= 120_000, "b.png, tras crecer: {b} pixeles rojos");
+    assert!(c < 1_000, "c.png, perdido: {c} pixeles rojos");
+}
+
+/// Al cambiar de documento en la misma pagina (`location.replace`: sin cache de ida y vuelta, la
+/// pagina y su renderer se reutilizan), sus contextos WebGL se cierran en el proceso de GPU: no
+/// siguen contando para el tope de la pagina (16). Cuatro documentos de seis contextos cada uno
+/// tienen los seis, y al final el proceso de GPU solo tiene abiertos los seis del ultimo.
+#[test]
+fn contexts_of_previous_documents_are_closed() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = server();
+    let mut s = format!("esperar_gpu\nnavegar http://127.0.0.1:{port}/varios?0\nesperar_carga\nesperar_titulo varios?0: 180\ntitulo titulos.txt\n");
+    for i in 1..4 {
+        s.push_str(&format!("js location.replace('/varios?{i}')\nesperar_titulo varios?{i}: 180\ntitulo titulos.txt\n"));
+    }
+    s.push_str("gpu gpu.txt\nsalir\n");
+    let o = run("varios", &s, None, false);
+    assert_eq!(o.code, 0);
+    assert_eq!(o.titles(), (0..4).map(|i| format!("varios?{i}:6")).collect::<Vec<_>>());
+    let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
+    let open = gpu.lines().find_map(|l| l.strip_prefix("contextos_gl ")).and_then(|n| n.parse::<usize>().ok());
+    assert_eq!(open, Some(6), "{gpu}");
+}
+
+/// Un lienzo con alfa va como capa sobre el color liso que tiene debajo (el fondo de la
+/// pagina): lo semitransparente se mezcla con el, lo transparente deja verlo y lo que la pagina
+/// pinta encima sigue encima. Premultiplicado o no, igual. Con algo debajo que no es un color
+/// liso la capa se va y la pagina pinta el lienzo, con el mismo resultado.
+#[test]
+fn alpha_canvas_is_a_gpu_layer_over_a_solid_backdrop() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = server();
+    for hash in ["", "#recta"] {
+        let s = format!(
+            "esperar_gpu\nnavegar http://127.0.0.1:{port}/alfa{hash}\nesperar_carga\nesperar_titulo alfa:listo 180\nesperar_lienzos_gpu 1\ngpu gpu.txt\ncapturar a.png\n\
+             js under()\nesperar_titulo alfa:degradado 180\nesperar_lienzos_gpu 0\ncapturar b.png\ngpu gpu.txt\nsalir\n"
+        );
+        let o = run("alfa", &s, None, false);
+        assert_eq!(o.code, 0);
+        let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
+        let layers: Vec<&str> = gpu.lines().filter(|l| l.starts_with("lienzos_gpu ")).collect();
+        assert_eq!(layers, ["lienzos_gpu 1", "lienzos_gpu 0"], "{hash}: {gpu}");
+        let purple = |p: &[u8; 4]| (100..156).contains(&p[0]) && p[1] < 24 && (100..156).contains(&p[2]);
+        let blue = |p: &[u8; 4]| p[0] < 16 && p[1] < 16 && p[2] > 240;
+        let green = |p: &[u8; 4]| p[0] < 16 && p[1] > 240 && p[2] < 16;
+        for shot in ["a.png", "b.png"] {
+            // 100x200 CSS de mezcla (con la escala de la pantalla, por lo menos eso); la caja
+            // verde, 50x50, entera; nada de rojo puro (sin mezclar) ni de negro (sin fondo).
+            let (mixed, boxed) = (o.pixels(shot, purple), o.pixels(shot, green));
+            assert!(mixed >= 18_000, "{hash} {shot}: {mixed} pixeles de rojo sobre azul");
+            assert!(boxed >= 2_400, "{hash} {shot}: {boxed} pixeles verdes");
+            assert!(o.pixels(shot, blue) >= 20_000, "{hash} {shot}: falta el azul que deja ver lo transparente");
+            assert_eq!(o.red_pixels(shot), 0, "{hash} {shot}");
+            assert!(o.pixels(shot, |p| p[0] < 16 && p[1] < 16 && p[2] < 16) < 200, "{hash} {shot}: negro donde deberia verse el fondo");
+        }
     }
 }
 
@@ -522,8 +750,17 @@ fn video_page_server(data: Vec<u8>) -> u16 {
                     .lines()
                     .find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_string))
                     .and_then(|r| r.split('-').next()?.parse::<usize>().ok());
+                // `/mezcla/<puerto>/...`: su propio video y el de otro origen (`<puerto>`), sin CORS.
+                let mixed = path.strip_prefix("/mezcla/").and_then(|r| r.split('/').next()).map(|p| {
+                    format!(
+                        "<!doctype html><body style=margin:0><video src=/v.mp4 autoplay muted loop width=64 height=64></video>\
+                         <video src=http://127.0.0.1:{p}/v.mp4 autoplay muted loop width=64 height=64></video>"
+                    )
+                });
                 let (ct, body): (&str, &[u8]) = if path == "/v.mp4" {
                     ("video/mp4", &data[..])
+                } else if let Some(m) = &mixed {
+                    ("text/html; charset=utf-8", m.as_bytes())
                 } else if path.starts_with("/propio") {
                     // Control: una pagina con su propio video que tambien sondea.
                     ("text/html; charset=utf-8", VIDEO_PAGE.as_bytes())
@@ -605,8 +842,11 @@ fn video_reads_survive_a_gpu_relaunch() {
         return;
     }
     let port = video_page_server(quadrants_clip("video-relanzar"));
+    // Se mata la GPU con el video en ella. Con el equipo cargado el video puede pasar un rato a
+    // software (la ventana sin componerlo mas de 1 s) y volver en el siguiente fotograma clave:
+    // se espera a que este en la GPU, que es lo que esta prueba necesita.
     let s = format!(
-        "esperar_gpu\nnavegar http://127.0.0.1:{port}/#bucle\nesperar_carga\nesperar_titulo video: 60\ngpu gpu.txt\ngpu_matar\nesperar_titulo bucle-fin 60\ntitulo titulos.txt\nsalir\n"
+        "esperar_gpu\nnavegar http://127.0.0.1:{port}/#bucle\nesperar_carga\nesperar_titulo video: 60\nesperar_video_gpu 1\ngpu gpu.txt\ngpu_matar\nesperar_titulo bucle-fin 60\ntitulo titulos.txt\nsalir\n"
     );
     let o = run("video-relanzar", &s, None, false);
     assert_eq!(o.code, 0);
@@ -829,8 +1069,10 @@ fn cross_origin_gpu_video_draws_and_taints() {
         return;
     }
     let (a, b) = origin_servers(quadrants_clip("pinta"));
+    // Con el equipo cargado la ventana puede volver un rato a GDI, y el video a software hasta su
+    // siguiente fotograma clave: se espera a que este en la GPU antes de mirarlo.
     let s = format!(
-        "esperar_gpu\nnavegar http://127.0.0.1:{a}/pinta#{b}\nesperar_carga\nesperar_titulo pinta: 60\ntitulo titulos.txt\ngpu gpu.txt\ncapturar pinta.png\nsalir\n"
+        "esperar_gpu\nnavegar http://127.0.0.1:{a}/pinta#{b}\nesperar_carga\nesperar_titulo pinta: 60\ntitulo titulos.txt\nesperar_video_gpu 1\ngpu gpu.txt\ncapturar pinta.png\nsalir\n"
     );
     let o = run("pinta", &s, None, false);
     assert_eq!(o.code, 0);
@@ -890,6 +1132,38 @@ fn other_pages_cannot_read_a_gpu_video() {
     // El video de la victima seguia en la GPU mientras tanto (si no, la sonda no probaria nada).
     let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
     assert!(gpu.contains("videos_gpu 1"), "{gpu}");
+}
+
+/// Un video de otro origen sin CORS (respuesta opaca) que la pagina reproduce en la GPU no se
+/// copia a una textura WebGL aunque su renderer lo pida directamente (como uno comprometido, sin
+/// el `SecurityError` de la pagina): el navegador no da su fotograma. El suyo, en la misma pagina
+/// y a la vez, si (control: la sonda veria una fuga). Sus pixeles si se dan, como en Chrome: el
+/// lienzo 2D lo dibuja (y queda contaminado); ver docs/GPU.md.
+#[test]
+fn cross_origin_gpu_video_cannot_be_read() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let page = video_page_server(quadrants_clip("propio"));
+    let foreign = video_page_server(quadrants_clip("ajeno"));
+    let s = format!(
+        "esperar_gpu\nnavegar http://127.0.0.1:{page}/mezcla/{foreign}/sonda-video\nesperar_carga\nesperar_video_gpu 2\ngpu gpu.txt\n\
+         esperar_titulo sonda: 300\ntitulo titulos.txt\ngpu gpu.txt\nsalir\n"
+    );
+    let env = vec![("RSM_PRUEBA_SONDA_VIDEO".into(), "1".into())];
+    let o = run_env("video-ajeno", &s, None, false, env);
+    assert_eq!(o.code, 0);
+    let t = o.titles();
+    println!("{t:?}");
+    assert_eq!(t.len(), 1, "{t:?}");
+    // Tras leer el suyo, diez vueltas mas: textura solo del suyo; pixeles de los dos; todo contesta.
+    assert!(t[0].ends_with(" tras 1 2 0"), "textura solo de su propio video: {}", t[0]);
+    let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
+    assert_eq!(gpu.matches("videos_gpu 2").count(), 2, "los dos videos en la GPU mientras tanto: {gpu}");
 }
 
 /// Regresion (la inestabilidad de `without_gpu_webgl_does_not_exist` bajo carga): si lanzar el

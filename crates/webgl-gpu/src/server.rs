@@ -36,15 +36,38 @@ impl Server {
     }
 
     /// Contexto sobre el dispositivo de la composicion (mismo dispositivo y contexto inmediato,
-    /// mismo hilo). `Reset` crea el ejecutor de nuevo sobre el mismo dispositivo.
-    pub fn shared(dev: &rsm_sys::gpu::Device) -> Server {
+    /// mismo hilo), con la memoria de video contada en `budget` (el del proceso). `Reset` crea el
+    /// ejecutor de nuevo sobre el mismo dispositivo.
+    pub fn shared(dev: &rsm_sys::gpu::Device, budget: std::sync::Arc<crate::Budget>) -> Server {
         let gl = rsm_sys::gpu::gl::Device::share(dev).ok();
-        Server::with_factory(Box::new(move || gl.as_ref().and_then(|g| Executor::with_device(g.clone()).ok())))
+        Server::with_factory(Box::new(move || gl.as_ref().and_then(|g| Executor::with_budget(g.clone(), budget.clone()).ok())))
+    }
+
+    /// Contexto con dispositivo propio, con la memoria de video contada en `budget`.
+    pub fn with_budget(driver: Driver, budget: std::sync::Arc<crate::Budget>) -> Server {
+        Server::with_factory(Box::new(move || rsm_sys::gpu::gl::Device::new(driver).and_then(|d| Executor::with_budget(d, budget.clone())).ok()))
     }
 
     fn with_factory(mut make: Box<dyn FnMut() -> Option<Executor>>) -> Server {
         let exec = make();
         Server { make, exec, asm: Assembler::default() }
+    }
+
+    /// Imagen presentada que el proceso de GPU compone bajo la pagina (ver
+    /// [`Request::Snapshot`]) y como lleva el alfa, segun los atributos del propio contexto (no
+    /// los que diga nadie de fuera). Solo de un contexto vivo.
+    pub fn layer(&self) -> Option<(&rsm_sys::gpu::gl::Texture, rsm_sys::gpu::GlAlpha)> {
+        let e = self.exec.as_ref()?;
+        if e.is_lost() {
+            return None;
+        }
+        let a = e.state().attrs;
+        let alpha = match (a.alpha, a.premultiplied_alpha) {
+            (false, _) => rsm_sys::gpu::GlAlpha::Opaque,
+            (true, true) => rsm_sys::gpu::GlAlpha::Premultiplied,
+            (true, false) => rsm_sys::gpu::GlAlpha::Straight,
+        };
+        Some((e.shown()?, alpha))
     }
 
     /// El contexto se perdio por ordenes invalidas.
@@ -107,6 +130,23 @@ impl Server {
                 if last {
                     e.end_frame();
                 }
+                match r {
+                    Some(r) => Reply::Pixels { width: r.width, height: r.height, format: PixelFormat::Rgba8, data: r.data },
+                    None => Reply::NoPixels,
+                }
+            }
+            Request::Snapshot => {
+                if e.snapshot() {
+                    Reply::Ok
+                } else if e.is_lost() {
+                    Reply::Lost
+                } else {
+                    Reply::NoPixels
+                }
+            }
+            Request::Shown { y, h } => {
+                let w = e.shown().map_or(0, |s| s.desc().width) as u64;
+                let r = if w * h as u64 * 4 > rsm_webgl::gl::remote::MAX_PIXELS as u64 { None } else { e.shown_rows(y, h) };
                 match r {
                     Some(r) => Reply::Pixels { width: r.width, height: r.height, format: PixelFormat::Rgba8, data: r.data },
                     None => Reply::NoPixels,

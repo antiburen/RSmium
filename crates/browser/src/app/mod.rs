@@ -33,6 +33,10 @@ use std::time::{Duration, Instant};
 use tab::{Entry, Internal, NavInFlight, Security, Tab, Transition, View};
 use window::{BrowserWindow, Focus, Overlay};
 
+/// Presentaciones de lienzos WebGL compuestos por la GPU que pidieron volver a presentar la ventana
+/// (diagnostico: modo de prueba).
+pub(crate) static GL_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Niveles de zoom (como Chrome).
 pub const ZOOM_LEVELS: [f32; 17] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
 /// Pestanas cerradas recordadas.
@@ -94,6 +98,8 @@ pub struct Options {
     /// que se anade a la lista de bloqueo.
     pub gpu_test: Option<String>,
     pub gpu_block_vendor: Option<u32>,
+    /// Pruebas: CPU que puede gastar el arranque del proceso de GPU (por omision, la de siempre).
+    pub gpu_start_cpu: Option<Duration>,
     /// `--sin-webgl2`: desactiva WebGL 2 (`getContext('webgl2')` da null).
     pub no_webgl2: bool,
     /// Pruebas: variables de entorno de mas para los renderers.
@@ -309,6 +315,7 @@ fn gpu_config(opts: &Options, profile: &Profile) -> crate::host::gpu::GpuConfig 
         if let Some(v) = opts.gpu_block_vendor.or(env_block) {
             c.extra_blocklist.push((v, None, None));
         }
+        c.start_cpu_limit = opts.gpu_start_cpu;
     }
     if let Some(l) = &opts.child_launch {
         c.launch_args = Some(l.gpu.clone());
@@ -353,6 +360,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
             null_audio: opts.test_script.is_some(),
             launch_args: opts.child_launch.as_ref().map(|l| l.media.clone()),
             extensions: crate::host::scripts::webm_allowed(&profile.settings.permissions),
+            ..Default::default()
         },
         launch_args: opts.child_launch.as_ref().map_or_else(|| HostConfig::default().launch_args, |l| l.renderer.clone()),
         // El formulario local de las pruebas va por http://127.0.0.1.
@@ -582,6 +590,8 @@ impl App {
         // El video solo se decodifica en la GPU mientras una ventana normal la usa para presentar.
         let composing = self.windows.iter().any(|w| !w.incognito && w.gpu.is_some());
         self.s.procs.media.set_gpu_compositing(composing);
+        // Los videos HEVC que esperaban a que arrancara el proceso de GPU.
+        self.s.procs.media.poll_gpu();
         // Si cambia lo que decodifica el proceso de GPU, los renderers lo saben (canPlayType).
         let hevc = self.s.procs.gpu.dxva_hevc();
         if self.s.gpu_hevc != hevc {
@@ -1673,6 +1683,7 @@ impl App {
             | PageEvent::Audible { page, .. }
             | PageEvent::Fullscreen { page, .. }
             | PageEvent::VideoFrame { page }
+            | PageEvent::GlFrame { page }
             | PageEvent::Frozen { page, .. }
             | PageEvent::BeforeUnload { page, .. }
             | PageEvent::AutofillFocus { page, .. }
@@ -1720,6 +1731,15 @@ impl App {
                     win.damage_page(
                         self.s.procs.videos(page).iter().map(|v| rsm_sys::window::Rect::new(v.area.x + cx, v.area.y + cy, v.area.width, v.area.height)),
                     );
+                }
+            }
+            PageEvent::GlFrame { .. } => {
+                // La imagen nueva ya esta en el proceso de GPU: basta presentar de nuevo.
+                let win = &mut self.windows[w];
+                if active && win.gpu.is_some() {
+                    win.gpu_video_dirty = true;
+                    win.win.request_redraw();
+                    GL_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             }
             PageEvent::Title { title, .. } => {

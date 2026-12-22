@@ -580,7 +580,7 @@ impl e::Host for Bridge<'_> {
             player,
             match c {
                 C::Play => p::MediaCommand::Play {},
-                C::Pause => p::MediaCommand::Pause {},
+                C::Pause { at } => p::MediaCommand::Pause { at: at.map_or(-1, |t| t.clamp(0, p::MAX_MEDIA_TICKS)) },
                 C::Seek { ticks, seq } => p::MediaCommand::Seek { ticks: ticks.clamp(0, p::MAX_MEDIA_TICKS), seq },
                 C::Rate(r) => p::MediaCommand::Rate { rate: r as f32 },
                 C::Volume(v, muted) => p::MediaCommand::Volume { volume: v as f32, muted },
@@ -1006,11 +1006,13 @@ impl PageEngine for Engine {
                 && let Some(link) = super::webgl::link()
             {
                 let page = host.page();
-                let control = response.url.contains("/propio/");
+                // `/propio/`: con su video; `/mezcla/`: con el suyo y otro de otro origen sin CORS.
+                let mixed = response.url.contains("/mezcla/");
+                let control = mixed || response.url.contains("/propio/");
                 std::thread::spawn(move || {
                     // Despues de que el documento ponga su propio titulo.
                     std::thread::sleep(std::time::Duration::from_secs(3));
-                    link.probe_foreign_videos(page, doc, control);
+                    link.probe_foreign_videos(page, doc, control, if mixed { 10 } else { 0 });
                 });
             }
             s.out.clear();
@@ -1152,6 +1154,9 @@ impl PageEngine for Engine {
     }
     fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool) {
         self.page.set_visible(&mut Bridge(host), visible);
+    }
+    fn set_gl_layers(&mut self, host: &mut dyn EngineHost, on: bool) {
+        self.page.set_gl_overlay(&mut Bridge(host), on);
     }
     fn set_color_scheme(&mut self, host: &mut dyn EngineHost, scheme: p::ColorScheme) {
         self.page.set_dark(&mut Bridge(host), scheme == p::ColorScheme::Dark);

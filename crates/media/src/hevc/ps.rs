@@ -255,6 +255,8 @@ pub struct Sps {
     pub lt_sps: Vec<(u32, bool)>,
     pub temporal_mvp: bool,
     pub strong_intra_smoothing: bool,
+    /// Color de la VUI (sin VUI, o si no se entiende, el de por defecto).
+    pub color: super::VuiColor,
 }
 
 impl Sps {
@@ -394,6 +396,8 @@ pub fn parse_sps(rbsp: &[u8]) -> Option<Sps> {
     }
     let temporal_mvp = b.flag()?;
     let strong_intra_smoothing = b.flag()?;
+    // De la VUI solo el color; una VUI cortada no invalida lo demas.
+    let color = if b.flag().unwrap_or(false) { vui_color(&mut b).unwrap_or_default() } else { super::VuiColor::default() };
     Some(Sps {
         id,
         profile_idc,
@@ -428,7 +432,28 @@ pub fn parse_sps(rbsp: &[u8]) -> Option<Sps> {
         lt_sps,
         temporal_mvp,
         strong_intra_smoothing,
+        color,
     })
+}
+
+/// Principio de `vui_parameters()` (E.2.1) hasta `matrix_coeffs`.
+fn vui_color(b: &mut Bits) -> Option<super::VuiColor> {
+    if b.flag()? && b.u(8)? == 255 {
+        b.skip(32)?; // sar_width y sar_height
+    }
+    if b.flag()? {
+        b.skip(1)?; // overscan_appropriate_flag
+    }
+    let mut c = super::VuiColor::default();
+    if b.flag()? {
+        b.skip(3)?; // video_format
+        c.full_range = b.flag()?;
+        if b.flag()? {
+            b.skip(16)?; // colour_primaries y transfer_characteristics
+            c.matrix_coeffs = Some(b.u(8)? as u8);
+        }
+    }
+    Some(c)
 }
 
 /// Parametros de imagen.

@@ -594,6 +594,9 @@ impl Texture {
     pub fn desc(&self) -> &TextureDesc {
         &self.desc
     }
+    pub(crate) fn raw(&self) -> &ComPtr {
+        &self.t
+    }
     fn sub(&self, level: u32, layer: u32) -> u32 {
         if self.desc.three_d { level } else { level + layer * self.desc.levels }
     }

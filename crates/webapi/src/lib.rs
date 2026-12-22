@@ -80,7 +80,7 @@ pub use custom::candidate_scans;
 pub use cx::DocSlot as Tree;
 pub use forms::ControlState;
 pub use frames::frame_key;
-pub use gl_backend::{GlPixelFormat, GlPixels, RemoteGl, WebGlBackend};
+pub use gl_backend::{CanvasLayer, GlPixelFormat, GlPixels, RemoteGl, WebGlBackend};
 pub use global::WindowOptions;
 pub use host::*;
 pub use idb::{extract as idb_extract, extractor as idb_extractor, injector as idb_injector};

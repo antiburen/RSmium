@@ -66,6 +66,35 @@ pub fn child_main(factory: EngineFactory) -> ! {
     std::process::exit(code)
 }
 
+/// Hilo lector del canal con el navegador: las respuestas de fuentes y de WebGL se entregan sin
+/// pasar por el hilo principal (que puede estar esperandolas); el resto va al compositor o al hilo
+/// principal. Al cortarse el canal, las esperas de WebGL acaban y el proceso se cierra.
+fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sender<Msg>, tx: &mpsc::Sender<Wake>) {
+    while let Ok(b) = chan.recv() {
+        match ToRenderer::decode(&b) {
+            Ok(ToRenderer::FontData { file, shared }) => replies.deliver(file, shared),
+            Ok(ToRenderer::Gl { ctx, data }) => webgl::deliver(ctx, data.0),
+            Ok(m) => {
+                let mine = match compositor::route(&m) {
+                    Some(true) => {
+                        let _ = comp.send(Msg::Browser(m));
+                        continue;
+                    }
+                    Some(false) => comp.send(Msg::Browser(m.clone())).is_ok(),
+                    None => true,
+                };
+                if !mine || tx.send(Wake::Message(m)).is_err() {
+                    break;
+                }
+            }
+            // El navegador nunca envia mensajes invalidos: el canal no es fiable.
+            Err(_) => break,
+        }
+    }
+    webgl::disconnected();
+    let _ = tx.send(Wake::Message(ToRenderer::Shutdown {}));
+}
+
 fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     crate::identity::apply_in_renderer();
     // Tope de memoria lineal de WebAssembly de todo el proceso: min(4 GiB, 1/4 de la RAM fisica).
@@ -98,30 +127,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     let rcomp = comp.clone();
     let rchan = chan.clone();
     let rrep = replies.clone();
-    let reader = std::thread::Builder::new().name("rsm-renderer-ipc".into()).spawn(move || {
-        while let Ok(b) = rchan.recv() {
-            match ToRenderer::decode(&b) {
-                Ok(ToRenderer::FontData { file, shared }) => rrep.deliver(file, shared),
-                Ok(ToRenderer::Gl { ctx, data }) => webgl::deliver(ctx, data.0),
-                Ok(m) => {
-                    let mine = match compositor::route(&m) {
-                        Some(true) => {
-                            let _ = rcomp.send(Msg::Browser(m));
-                            continue;
-                        }
-                        Some(false) => rcomp.send(Msg::Browser(m.clone())).is_ok(),
-                        None => true,
-                    };
-                    if !mine || tx.send(Wake::Message(m)).is_err() {
-                        break;
-                    }
-                }
-                // El navegador nunca envia mensajes invalidos: el canal no es fiable.
-                Err(_) => break,
-            }
-        }
-        let _ = tx.send(Wake::Message(ToRenderer::Shutdown {}));
-    });
+    let reader = std::thread::Builder::new().name("rsm-renderer-ipc".into()).spawn(move || read_browser(&rchan, &rrep, &rcomp, &tx));
     if reader.is_err() {
         return 5;
     }
@@ -655,6 +661,7 @@ impl Process {
             | T::Resize { page, .. }
             | T::Screen { page, .. }
             | T::Visibility { page, .. }
+            | T::GlLayers { page, .. }
             | T::Find { page, .. }
             | T::StopFind { page, .. }
             | T::Zoom { page, .. }
@@ -743,6 +750,7 @@ impl Process {
                 e.set_visible(h, visible);
                 h.dirty = true;
             }
+            T::GlLayers { on, .. } => e.set_gl_layers(h, on),
             T::Find { find_id, text, forward, match_case, find_next, .. } => e.find(h, find_id, &text, forward, match_case, find_next),
             T::StopFind { action, .. } => e.stop_find(h, action),
             T::Zoom { factor, .. } => {
@@ -872,6 +880,33 @@ fn media_event(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, player:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cortado el canal con el navegador, el hilo lector termina las esperas de WebGL en curso (no
+    /// tienen plazo de reloj: sin el aviso, el hilo que espera se quedaria colgado para siempre) y
+    /// pide al hilo principal que cierre.
+    #[test]
+    fn cutting_the_browser_channel_ends_webgl_waits() {
+        let (mine, browser) = Channel::pair().unwrap();
+        let mine = Arc::new(mine);
+        webgl::install(mine.clone());
+        let (comp, _comp_rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let reader = std::thread::spawn({
+            let mine = mine.clone();
+            move || read_browser(&mine, &fonts::FontReplies::default(), &comp, &tx)
+        });
+        let (done, waited) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(webgl::link().unwrap().video_pixels(1, 1, 1));
+        });
+        // La peticion ya salio: la espera esta en curso. Se corta el canal sin contestar.
+        assert!(matches!(ToBrowser::decode(&browser.recv().unwrap()), Ok(ToBrowser::Gl { .. })));
+        drop(browser);
+        // El tope solo corta un cuelgue: con el aviso, acaba en el acto.
+        assert_eq!(waited.recv_timeout(Duration::from_secs(60)), Ok(None), "la espera de WebGL acaba sin respuesta");
+        reader.join().unwrap();
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(60)), Ok(Wake::Message(ToRenderer::Shutdown {}))));
+    }
     use rsm_protocol::{ResponseHead, ResponseKind};
 
     const PAGE: PageId = 7;
