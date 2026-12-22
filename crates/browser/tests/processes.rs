@@ -2033,6 +2033,12 @@ fn retired_keepalive_cannot_starve_the_profile() {
         p.document_end(page, doc, None);
         pump_until(&mut p, Duration::from_millis(300), |_| false);
     }
+    // Se espera a la primera (con el equipo cargado tarda en salir) y un rato mas, por si salieran
+    // mas de las que caben. El plazo solo protege de un cuelgue.
+    let end = Instant::now() + Duration::from_secs(60);
+    while p.keepalive_in_flight() == 0 && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
     pump_until(&mut p, Duration::from_secs(1), |_| false);
     let in_flight = p.keepalive_in_flight();
     assert!((1..=8).contains(&in_flight), "en vuelo: {in_flight}");
@@ -2041,9 +2047,15 @@ fn retired_keepalive_cannot_starve_the_profile() {
     let t = Instant::now();
     let (head, _, _) = net.client.fetch(Request::navigate(Url::parse(&format!("{url}dato.txt")).unwrap())).collect().unwrap();
     assert_eq!(head.status, 200);
-    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    // No ha esperado a que venzan las retenidas: siguen en vuelo. El tope solo protege de un
+    // cuelgue.
+    assert!(p.keepalive_in_flight() >= 1, "la navegacion espero a las retenidas ({:?})", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(60), "{:?}", t.elapsed());
     p.close_page(page);
-    pump_until(&mut p, Duration::from_secs(2), |_| false);
+    let end = Instant::now() + Duration::from_secs(60);
+    while p.process_count() != 0 && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
     assert_eq!(p.process_count(), 0);
     let left = p.keepalive_in_flight();
     assert!((1..=8).contains(&left), "en vuelo: {left}");

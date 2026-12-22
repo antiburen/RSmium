@@ -914,36 +914,31 @@ mod tests {
 
     #[test]
     fn hostile_peer_that_never_reads_cannot_block_sender() {
-        let limits = Limits { max_message: 1 << 20, max_queued_bytes: 4 << 20, write_timeout: Some(Duration::from_millis(300)), read_timeout: None };
+        // Sin plazo de escritura, el escritor no se rinde nunca: un `send` que esperara al otro
+        // extremo no volveria, y cada uno ha de contestar que la cola esta llena.
+        let limits = Limits { max_message: 1 << 20, max_queued_bytes: 4 << 20, write_timeout: None, read_timeout: None };
         let (a, _peer_never_reads) = Channel::pair_with(limits).unwrap();
+        let ac = a.spawn(|_| {}).unwrap();
         let (tx, rx) = mpsc::channel();
-        let ac = a
-            .spawn(move |m| {
-                let _ = tx.send(m.is_ok());
-            })
-            .unwrap();
-        let start = std::time::Instant::now();
-        let mut full = false;
-        for _ in 0..64 {
-            match ac.send(vec![0u8; 1 << 20]) {
-                Ok(()) => {}
-                Err(IpcError::QueueFull | IpcError::Broken) => {
-                    full = true;
-                    break;
-                }
-                Err(e) => panic!("{e}"),
-            }
-        }
-        assert!(full, "la cola debe acotarse");
-        assert!(start.elapsed() < Duration::from_millis(250), "send no debe bloquear");
-        // El escritor se rinde por tiempo y el canal queda roto.
+        let sender = thread::spawn(move || {
+            let full = (0..64).find_map(|_| ac.send(vec![0u8; 1 << 20]).err());
+            let _ = tx.send(matches!(full, Some(IpcError::QueueFull)));
+            ac
+        });
+        // El plazo solo protege de un cuelgue.
+        assert_eq!(rx.recv_timeout(Duration::from_secs(60)), Ok(true), "la cola debe acotarse sin bloquear `send`");
+        drop(sender.join().unwrap());
+
+        // Con plazo, el escritor se rinde y el canal queda roto.
+        let limits = Limits { write_timeout: Some(Duration::from_millis(300)), ..limits };
+        let (a, _peer_never_reads) = Channel::pair_with(limits).unwrap();
+        let ac = a.spawn(|_| {}).unwrap();
+        ac.send(vec![0u8; 1 << 20]).unwrap();
         let t0 = std::time::Instant::now();
-        while ac.is_alive() && t0.elapsed() < Duration::from_secs(5) {
+        while ac.is_alive() && t0.elapsed() < Duration::from_secs(60) {
             thread::sleep(Duration::from_millis(20));
         }
         assert!(!ac.is_alive());
-        drop(ac);
-        drop(rx);
     }
 
     #[test]

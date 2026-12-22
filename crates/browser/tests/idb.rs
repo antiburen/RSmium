@@ -474,11 +474,15 @@ fn hostile_renderer_streams() {
         assert!(matches!(&gone, Some(GoneReason::Killed(w)) if w.contains(why)), "{scenario}: {gone:?}");
     }
     let (mut p, page) = hostile("legitimo");
-    pump_until(&mut p, Duration::from_secs(20), |_| false);
-    let log = p.console(page);
-    assert!(
-        log.iter().any(|l| l.contains("respuesta 102")) && log.iter().any(|l| l.contains("respuesta 100")) && log.iter().any(|l| l.contains("terminado")),
-        "{log:?}"
-    );
+    // Se espera a lo que dice, no un tiempo fijo; el plazo solo protege de un cuelgue.
+    let said = |p: &Processes| {
+        let log = p.console(page);
+        ["respuesta 102", "respuesta 100", "terminado"].iter().all(|x| log.iter().any(|l| l.contains(x)))
+    };
+    let end = Instant::now() + Duration::from_secs(60);
+    while !said(&p) && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    assert!(said(&p), "{:?}", p.console(page));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
