@@ -215,6 +215,5 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   que los llenen, y `setDragImage` no hace nada.
 - XHR síncrono en la ventana (lanza `InvalidAccessError`: bloquearía la página). En los workers sí: bloquea solo su hilo,
   como mucho 60 s o su `timeout`, sin `loadstart` ni `progress`; un fallo de red lanza `NetworkError`.
-- `CSS.supports` solo entiende declaraciones con `not`, `and` y `or` (no `selector()`).
 - La CSP no restringe `eval`. `innerText` es una aproximación sin layout.
 - Límites: 2 millones de nodos por ventana y 4 096 niveles de profundidad al insertar desde scripts.

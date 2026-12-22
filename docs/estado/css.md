@@ -1,6 +1,6 @@
 # css
 
-**Resumen:** Parser, selectores nivel 4, cascada con capas, valores computados, invalidación, CSSOM básico y hoja UA.
+**Resumen:** Parser, selectores nivel 4, cascada con capas, valores computados, invalidación, CSSOM y hoja UA.
 
 Cifras con 50 000 elementos y 5 000 reglas: primer cálculo 400 ms, cambio de clase en un elemento menos de 0,1 ms,
 777 bytes de estilo por elemento. `:visited` solo afecta a colores de pintura y nunca es visible para los scripts.
@@ -18,7 +18,18 @@ tarea larga tras abrir un vídeo (el emparejado, un 60 % de eso): el techo serí
 de ralentizar el caso de un solo hilo. Lo que ya podía ir fuera del hilo principal (forma del texto, imágenes, pintado)
 no llega al 1 % de su tiempo.
 
+CSSOM: cada regla que se aplica tiene su interfaz (`CSSMediaRule`, `CSSImportRule`, `CSSKeyframesRule`,
+`CSSNestedDeclarations`...), con `insertRule`/`deleteRule` en hojas y grupos, listas vivas, un solo objeto por regla y
+`MediaList` que se escribe. `CSS.supports()` y `@supports` (con `selector()` y `at-rule()`) solo dicen que sí a lo que
+tiene efecto: no a `::first-line`, `::first-letter`, `::backdrop`, `::file-selector-button`, `::-webkit-*` sin más,
+`:playing` ni `:paused`, que se analizan pero no hacen nada. `element.style` y `getComputedStyle` enumeran lo que se
+entiende de lo que enumera Chrome.
+
 No soportado o pendiente:
+- CSSOM: `@page` (no se imprime) es un `CSSRule` sin más y las reglas desconocidas no se ven; no hay `CSSPageRule`,
+  `CSSStyleProperties` ni `CSSFontFaceDescriptors`. `cssText` sangra los grupos anidados y escribe `@keyframes nombre {`
+  algo distinto que Chrome. No se pueden insertar más reglas anidadas que las que admite el análisis
+  (`HierarchyRequestError`).
 - `@property`, `@counter-style`, `@scope`, `@starting-style`; `style()` y `scroll-state()` en `@container`.
 - `mask-mode` (las máscaras solo usan el canal alfa), propiedades SVG, `zoom`, `scroll-snap-*`, `contain`, `text-emphasis`, shapes; de `font-variant` solo `caps`.
 - Las propiedades de pintado de SVG (`fill`, `stroke`, `stroke-width`, opacidades...) no están en la cascada: se guardan

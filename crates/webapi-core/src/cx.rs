@@ -771,8 +771,8 @@ impl Cx {
             }
             for d in fin.objs {
                 match s.objs.remove(d) {
-                    Some(crate::obj::ObjData::Sheet(sd)) if sd.id & crate::shadow::CONSTRUCTED != 0 => {
-                        self.sh.forget_sheets(&[sd.id]);
+                    Some(o @ crate::obj::ObjData::Area(_)) if let Some(id) = (crate::areas::areas().constructed_sheet)(&o) => {
+                        self.sh.forget_sheets(&[id]);
                     }
                     Some(crate::obj::ObjData::MutationRecord(r)) => {
                         for n in r.nodes() {
