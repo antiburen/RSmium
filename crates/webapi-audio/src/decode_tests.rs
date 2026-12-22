@@ -1497,3 +1497,316 @@ fn output_that_outgrows_the_room_does_not_copy_per_packet() {
     assert_eq!(packets, total / 8 / 960);
     assert!(grows <= 20, "{grows} reservas");
 }
+
+// ---- AAC-LC (con el decodificador propio encendido) ----
+
+/// Un bloque AAC-LC mono o estereo (dos SCE o un CPE) con una sola linea por canal, puesta con un
+/// pulso sobre una tupla de ceros: el libro 1 la codifica con un bit, y la diferencia cero de
+/// factor de escala, con otro. `line` de 0 a 3.
+fn aac_block(stereo: bool, line: u32) -> Vec<u8> {
+    let mut bits: Vec<bool> = Vec::new();
+    let mut put = |v: u32, n: u32| (0..n).rev().for_each(|i| bits.push((v >> i) & 1 == 1));
+    put(u32::from(stereo), 3);
+    put(0, 4);
+    if stereo {
+        // Sin ventana comun.
+        put(0, 1);
+    }
+    for channel in 0..1 + u32::from(stereo) {
+        // `global_gain`; `ics_info` larga, seno, una banda; una seccion del libro 1.
+        put(160, 8);
+        put(0, 4);
+        put(1, 6);
+        put(0, 1);
+        put(1, 4);
+        put(1, 5);
+        put(0, 1);
+        // Un pulso: banda 0, posicion y amplitud.
+        put(1, 1);
+        put(0, 2);
+        put(0, 6);
+        put((line + channel) % 4, 5);
+        put(3 + line + 4 * channel, 4);
+        // Sin TNS ni control de ganancia; la tupla de ceros.
+        put(0, 1);
+        put(0, 1);
+        put(0, 1);
+    }
+    put(7, 3);
+    while !bits.len().is_multiple_of(8) {
+        bits.push(false);
+    }
+    bits.chunks(8).map(|c| c.iter().fold(0, |a, &b| (a << 1) | u8::from(b))).collect()
+}
+
+fn aac_blocks(stereo: bool, n: u32) -> Vec<Vec<u8>> {
+    (0..n).map(|i| aac_block(stereo, i * 7 % 4)).collect()
+}
+
+/// Cabecera ADTS sin CRC de AAC-LC a 48 kHz.
+fn adts_file(channels: u8, blocks: &[Vec<u8>]) -> Vec<u8> {
+    let mut f = Vec::new();
+    for b in blocks {
+        let len = b.len() + 7;
+        f.extend([0xFF, 0xF1, 0x4C | (channels >> 2), (channels & 3) << 6 | (len >> 11) as u8, (len >> 3) as u8, ((len & 7) << 5) as u8 | 0x1F, 0xFC]);
+        f.extend(b);
+    }
+    f
+}
+
+fn bx(kind: &[u8; 4], parts: &[&[u8]]) -> Vec<u8> {
+    let body = parts.concat();
+    [&(body.len() as u32 + 8).to_be_bytes(), &kind[..], &body].concat()
+}
+
+fn words(v: &[u32]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_be_bytes()).collect()
+}
+
+/// Lo que dice un MP4 de las muestras que sobran.
+#[derive(Clone, Default)]
+struct Trim {
+    /// Entradas de `elst`: (duracion en la escala de la pelicula, comienzo).
+    edits: Vec<(u32, i32)>,
+    /// `iTunSMPB`: retraso, relleno y longitud.
+    smpb: Option<(u32, u32, u32)>,
+    /// Escala de la pelicula (0: la de la pista).
+    movie: u32,
+    /// Duracion de la ultima trama (0: 1024).
+    last: u32,
+}
+
+/// M4A a 48 kHz con `asc` y los bloques en un solo trozo.
+fn m4a(asc: &[u8], blocks: &[Vec<u8>], trim: &Trim) -> Vec<u8> {
+    let n = blocks.len() as u32;
+    let movie = if trim.movie == 0 { 48_000 } else { trim.movie };
+    let last = if trim.last == 0 { 1024 } else { trim.last };
+    let desc = |tag: u8, body: &[u8]| [&[tag, body.len() as u8][..], body].concat();
+    let dcd = [&[0x40, 0x15, 0, 0, 0][..], &words(&[128_000, 128_000]), &desc(5, asc)].concat();
+    let es = [&[0, 1, 0][..], &desc(4, &dcd), &desc(6, &[2])].concat();
+    let esds = bx(b"esds", &[&[0; 4], &desc(3, &es)]);
+    let mp4a = bx(b"mp4a", &[&[0; 6], &[0, 1], &[0; 8], &[0, 2, 0, 16, 0, 0, 0, 0], &words(&[48_000 << 16]), &esds]);
+    let sizes: Vec<u32> = blocks.iter().map(|b| b.len() as u32).collect();
+    let moov = |offset: u32| {
+        let stbl = bx(
+            b"stbl",
+            &[
+                &bx(b"stsd", &[&words(&[0, 1]), &mp4a]),
+                &bx(b"stts", &[&words(&[0, 2, n - 1, 1024, 1, last])]),
+                &bx(b"stsc", &[&words(&[0, 1, 1, n, 1])]),
+                &bx(b"stsz", &[&words(&[0, 0, n]), &words(&sizes)]),
+                &bx(b"stco", &[&words(&[0, 1, offset])]),
+            ],
+        );
+        let mdia = bx(
+            b"mdia",
+            &[
+                &bx(b"mdhd", &[&words(&[0, 0, 0, 48_000, (n - 1) * 1024 + last, 0])]),
+                &bx(b"hdlr", &[&words(&[0, 0]), b"soun", &[0; 13]]),
+                &bx(b"minf", &[&stbl]),
+            ],
+        );
+        let edts = if trim.edits.is_empty() {
+            Vec::new()
+        } else {
+            let entries: Vec<u32> = trim.edits.iter().flat_map(|&(d, m)| [d, m as u32, 0x1_0000]).collect();
+            bx(b"edts", &[&bx(b"elst", &[&words(&[0, trim.edits.len() as u32]), &words(&entries)])])
+        };
+        let udta = trim.smpb.map_or(Vec::new(), |(delay, padding, length)| {
+            let text = format!(" 00000000 {delay:08X} {padding:08X} {length:016X} 00000000");
+            let item = bx(b"----", &[&bx(b"name", &[&[0; 4], b"iTunSMPB"]), &bx(b"data", &[&words(&[1, 0]), text.as_bytes()])]);
+            bx(b"udta", &[&bx(b"meta", &[&[0; 4], &bx(b"hdlr", &[&[0; 25]]), &bx(b"ilst", &[&item])])])
+        });
+        let mvhd = bx(b"mvhd", &[&words(&[0, 0, 0, movie, 0]), &[0; 80]]);
+        bx(b"moov", &[&mvhd, &bx(b"trak", &[&edts, &mdia]), &udta])
+    };
+    let ftyp = bx(b"ftyp", &[b"M4A ", &[0; 4], b"M4A mp42"]);
+    let offset = (ftyp.len() + moov(0).len() + 8) as u32;
+    [ftyp, moov(offset), bx(b"mdat", &[&blocks.concat()])].concat()
+}
+
+/// AAC-LC a 48 kHz y `channels` canales.
+fn asc(channels: u8) -> [u8; 2] {
+    [0x11, 0x80 | channels << 3]
+}
+
+/// Decodifica los bloques directamente.
+fn aac_direct(channels: u8, blocks: &[Vec<u8>]) -> Vec<Vec<f32>> {
+    let mut d = aac::Decoder::new(aac::Config::parse(&asc(channels)).unwrap());
+    let mut out = vec![Vec::new(); usize::from(channels)];
+    for b in blocks {
+        d.decode(b).unwrap();
+        for (c, o) in out.iter_mut().enumerate() {
+            o.extend_from_slice(d.channel(c));
+        }
+    }
+    out
+}
+
+fn aac_all(bytes: &[u8], work: usize) -> Option<(AudioData, usize)> {
+    let mut c = Compressed::open_with(bytes, true)?;
+    for steps in 1..1_000_000 {
+        match c.step(bytes, work, usize::MAX) {
+            Step::More => {}
+            Step::Done => return Some((c.finish(), steps)),
+            Step::Failed => return None,
+        }
+    }
+    panic!("no acaba");
+}
+
+#[test]
+fn aac_is_taken_only_with_its_switch() {
+    let blocks = aac_blocks(true, 4);
+    for file in [adts_file(2, &blocks), m4a(&asc(2), &blocks, &Trim::default())] {
+        assert_eq!(Compressed::open(&file).is_some(), OWN_AAC);
+        assert!(Compressed::open_with(&file, false).is_none());
+        assert!(Compressed::open_with(&file, true).is_some());
+    }
+}
+
+#[test]
+fn aac_in_adts_and_mp4_matches_direct_decoding() {
+    for stereo in [false, true] {
+        let channels = 1 + u8::from(stereo);
+        // En estereo el bloque lleva un CPE.
+        let blocks = aac_blocks(stereo, 30);
+        let want = aac_direct(channels, &blocks);
+        assert!(want.iter().all(|c| c.iter().any(|v| v.abs() > 1e-3)));
+        for file in [adts_file(channels, &blocks), m4a(&asc(channels), &blocks, &Trim::default())] {
+            let (got, _) = aac_all(&file, 1 << 20).unwrap();
+            assert_eq!(got.sample_rate, 48_000.0);
+            assert_eq!(got.channels, want);
+        }
+    }
+}
+
+/// Lo que queda de 24 tramas segun la lista de edicion, `iTunSMPB` y la duracion de las tablas:
+/// (comienzo, longitud) medidos con `decodeAudioData` de Chrome sobre los mismos casos.
+#[test]
+fn aac_mp4_trimming_matches_chrome() {
+    const N: u32 = 24 * 1024;
+    let edits = |e: &[(u32, i32)]| Trim { edits: e.to_vec(), ..Trim::default() };
+    let smpb = |d, p, l| Trim { smpb: Some((d, p, l)), ..Trim::default() };
+    let cases: [(Trim, usize, usize); 20] = [
+        (Trim::default(), 0, 24_576),
+        (edits(&[(N - 1024, 1024)]), 1024, 23_552),
+        (edits(&[(10_000, 2112)]), 2112, 10_000),
+        (smpb(2112, 300, N - 2412), 2112, 22_164),
+        (Trim { edits: vec![(9000, 1024)], ..smpb(2112, 300, N - 2412) }, 2112, 7912),
+        (edits(&[(5000, -1), (10_000, 1024)]), 1024, 10_000),
+        (Trim { movie: 1000, ..edits(&[(200, 2112)]) }, 2112, 9600),
+        (Trim { movie: 600, ..edits(&[(101, 1500)]) }, 1500, 8080),
+        (edits(&[(3 * N, 1024)]), 1024, 23_552),
+        (Trim { last: 500, ..Trim::default() }, 0, 24_052),
+        (Trim { last: 500, ..edits(&[(N - 1548, 1024)]) }, 1024, 23_028),
+        (Trim { edits: vec![(9000, 3000)], ..smpb(2112, 300, N - 2412) }, 3000, 9000),
+        (Trim { edits: vec![(9000, 1024)], ..smpb(500, 300, N - 2412) }, 1024, 9000),
+        (smpb(2112, 300, 7000), 2112, 22_164),
+        (smpb(2112, 5000, N - 2412), 2112, 17_464),
+        (smpb(2112, 300, N), 2112, 22_464),
+        (smpb(20_000, 0, 1000), 0, 24_576),
+        (smpb(0, 300, 7000), 0, 24_276),
+        (smpb(2112, 30_000, 7000), 2112, 22_464),
+        (smpb(100, 3000, 5000), 100, 21_476),
+    ];
+    let blocks = aac_blocks(false, 24);
+    let want = aac_direct(1, &blocks);
+    for (i, (trim, from, len)) in cases.iter().enumerate() {
+        let (got, _) = aac_all(&m4a(&asc(1), &blocks, trim), 1 << 20).unwrap_or_else(|| panic!("caso {i}"));
+        assert_eq!(got.channels[0].len(), *len, "caso {i}");
+        assert_eq!(got.channels[0], want[0][*from..from + len], "caso {i}");
+    }
+}
+
+/// Como Chrome: una trama rota acaba con lo decodificado hasta ella, y sin nada es un error.
+#[test]
+fn a_broken_aac_frame_ends_the_decoding() {
+    let good = aac_blocks(true, 10);
+    let want = aac_direct(2, &good);
+    for broken in [0, 1, 4] {
+        let mut blocks = good.clone();
+        blocks[broken].truncate(3);
+        for file in [adts_file(2, &blocks), m4a(&asc(2), &blocks, &Trim::default())] {
+            let got = aac_all(&file, 1 << 20).map(|g| g.0.channels);
+            let expect = (broken > 0).then(|| want.iter().map(|c| c[..broken * 1024].to_vec()).collect::<Vec<_>>());
+            assert_eq!(got, expect, "trama {broken}");
+        }
+    }
+}
+
+/// HE-AAC, declarado o escondido en el relleno de una trama cualquiera, hace fallar todo: nunca
+/// se entrega solo la mitad grave.
+#[test]
+fn he_aac_is_never_decoded_as_lc() {
+    let blocks = aac_blocks(true, 6);
+    // Objeto 5 (SBR) y 29 (PS), y la senalizacion al final de una configuracion LC.
+    for asc in [&[0x2B, 0x11, 0x88, 0x00][..], &[0xEB, 0x11, 0x88, 0x00], &[0x13, 0x10, 0x56, 0xE5, 0x98]] {
+        assert!(Compressed::open_with(&m4a(asc, &blocks, &Trim::default()), true).is_none());
+    }
+    // `FIL` con `EXT_SBR_DATA` delante del `END` de la quinta trama.
+    let mut hidden = blocks.clone();
+    hidden[4] = {
+        let mut b = vec![0b1100_0101, 0b1010_0000, 0x00];
+        b.extend(&blocks[4]);
+        b
+    };
+    for file in [adts_file(2, &hidden), m4a(&asc(2), &hidden, &Trim::default())] {
+        assert!(aac_all(&file, 1 << 20).is_none());
+        assert!(aac_all(&file, 1).is_none());
+    }
+}
+
+#[test]
+fn aac_work_per_step_is_bounded_and_resampling_matches() {
+    let blocks = aac_blocks(true, 60);
+    let file = adts_file(2, &blocks);
+    let (whole, one) = aac_all(&file, 1 << 24).unwrap();
+    let (split, steps) = aac_all(&file, 1 << 13).unwrap();
+    assert_eq!(whole.channels, split.channels);
+    // Cada trama cuesta al menos sus 2048 muestras por `AAC_SAMPLE_WORK`.
+    assert!(one == 1 && steps >= 60 / 3, "{one} {steps}");
+    let mut c = Compressed::open_with(&file, true).unwrap().resample_to(44_100.0);
+    let mut n = 0;
+    while c.step(&file, 1 << 16, usize::MAX) == Step::More {
+        n += 1;
+        assert!(n < 10_000);
+    }
+    let d = c.finish();
+    assert_eq!(d.sample_rate, 44_100.0);
+    assert!(d.channels[0].len().abs_diff(60 * 1024 * 441 / 480) <= 2, "{}", d.channels[0].len());
+}
+
+/// Un M4A que dice tener cuatro mil millones de tramas no reserva por ello mas que unas pocas
+/// decenas de tramas por byte del archivo (aqui 7.1, lo que mas ocupa cada una).
+#[test]
+fn a_declared_sample_count_does_not_reserve_memory() {
+    let mut file = m4a(&asc(7), &aac_blocks(true, 2000), &Trim::default());
+    assert!((35_000..45_000).contains(&file.len()), "{}", file.len());
+    let find = |f: &[u8], k: &[u8]| f.windows(4).position(|w| w == k).unwrap();
+    // `stts`: version, entradas y la primera cuenta. `stsz`: version, tamano fijo y cuenta.
+    let at = find(&file, b"stts") + 12;
+    file[at..at + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+    let at = find(&file, b"stsz") + 8;
+    file[at..at + 8].copy_from_slice(&words(&[aac_block(true, 0).len() as u32, u32::MAX]));
+    let mut c = Compressed::open_with(&file, true).unwrap();
+    assert_eq!(c.step(&file, 1 << 17, usize::MAX), Step::More);
+    assert!(c.out.frames_out() > 0 && c.bytes() < 32 << 20, "{}", c.bytes());
+}
+
+/// Sin margen de memoria no hay salida, y ninguna entrada recortada da un panico.
+#[test]
+fn aac_stays_within_the_room_and_survives_cut_files() {
+    let blocks = aac_blocks(true, 12);
+    for file in [adts_file(2, &blocks), m4a(&asc(2), &blocks, &Trim::default())] {
+        let mut c = Compressed::open_with(&file, true).unwrap();
+        assert_eq!(c.step(&file, 1 << 20, 1000), Step::Failed);
+        let mut r = Rng(9);
+        for cut in (0..file.len()).step_by(7) {
+            let _ = aac_all(&file[..cut], 1 << 16);
+            let mut bad = file.clone();
+            bad[cut] ^= 1 << (r.next() % 8);
+            let _ = aac_all(&bad, 1 << 16);
+        }
+    }
+}

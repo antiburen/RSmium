@@ -189,6 +189,38 @@ pub fn comprobar_archivo(rel: &str, bytes: &[u8], vetadas: &[String], paquetes: 
     out
 }
 
+// ------------------------------------------------------------------ avisos de terceros
+
+const REGLAS: &str = "docs/RULES.md";
+/// Avisos de terceros que acompanan al ejecutable (`package-release.ps1` los mete en el zip).
+const AVISOS: &str = "THIRD-PARTY-NOTICES.txt";
+
+/// Archivos de datos de terceros que nombra la regla 1: las rutas `crates/...` entre acentos
+/// graves, con un grupo `{a,b}` desplegado. Un comodin `*` se queda como esta.
+fn rutas_de_la_regla_1(reglas: &str) -> Vec<String> {
+    let regla = reglas.lines().skip_while(|l| !l.starts_with("1. ")).take_while(|l| !l.starts_with("2. "));
+    let mut out = Vec::new();
+    for l in regla {
+        for ruta in l.split('`').skip(1).step_by(2).filter(|t| t.starts_with("crates/")) {
+            match ruta.split_once('{').and_then(|(antes, resto)| resto.split_once('}').map(|(grupo, despues)| (antes, grupo, despues))) {
+                Some((antes, grupo, despues)) => out.extend(grupo.split(',').map(|g| format!("{antes}{g}{despues}"))),
+                None => out.push(ruta.to_string()),
+            }
+        }
+    }
+    out
+}
+
+/// Cada archivo de las excepciones de la regla 1 tiene que figurar en los avisos, escrito igual.
+pub fn comprobar_avisos(reglas: &str, avisos: &str) -> Vec<Problema> {
+    let rutas = rutas_de_la_regla_1(reglas);
+    if rutas.is_empty() {
+        // Si la regla cambia de forma, que no deje de comprobarse en silencio.
+        return vec![error(REGLAS, 0, "avisos", "no se encuentran los archivos de las excepciones de la regla 1".into())];
+    }
+    rutas.iter().filter(|r| !avisos.contains(r.as_str())).map(|r| error(AVISOS, 0, "avisos", format!("falta {r}, una excepcion de la regla 1"))).collect()
+}
+
 // ------------------------------------------------------------------ manifiestos
 
 /// Dependencias que no son por ruta, tablas `patch`/`replace`, crates que se saltan los lints del workspace y macros
@@ -315,6 +347,11 @@ pub fn ejecutar(raiz: &Path, op: &Opciones) -> bool {
         Err(err) => vec![error(&e.rel, 0, "lectura", err.to_string())],
     });
     problemas.extend(por_archivo.into_iter().flatten());
+    match (std::fs::read_to_string(raiz.join(REGLAS)), std::fs::read_to_string(raiz.join(AVISOS))) {
+        (Ok(reglas), Ok(avisos)) => problemas.extend(comprobar_avisos(&reglas, &avisos)),
+        (Err(e), _) => problemas.push(error(REGLAS, 0, "avisos", e.to_string())),
+        (_, Err(e)) => problemas.push(error(AVISOS, 0, "avisos", e.to_string())),
+    }
     for e in lista.iter().filter(|e| e.rel.rsplit('/').next().is_some_and(|n| n.eq_ignore_ascii_case("Cargo.toml"))) {
         if let Ok(t) = std::fs::read_to_string(&e.ruta) {
             problemas.extend(comprobar_manifiesto(&e.rel, &t));
@@ -575,6 +612,28 @@ mod pruebas {
         let mut bin = vec![0u8; 10];
         bin.extend(v()[0].as_bytes());
         assert!(comprobar_archivo("crates/x/tests/data/a.bin", &bin, &v(), &paq()).is_empty());
+    }
+
+    #[test]
+    fn avisos_de_terceros() {
+        let reglas = "1. **Nada.** Salvo:\n   - `crates/a/{x,y}_t.rs` y `crates/b/t*.rs`, de `std`.\n2. Otra: `crates/c.rs`.\n";
+        assert_eq!(rutas_de_la_regla_1(reglas), ["crates/a/x_t.rs", "crates/a/y_t.rs", "crates/b/t*.rs"]);
+        assert!(comprobar_avisos(reglas, "crates/a/x_t.rs, crates/a/y_t.rs y crates/b/t*.rs").is_empty());
+        let falta = comprobar_avisos(reglas, "crates/a/x_t.rs crates/b/t*.rs");
+        assert_eq!(falta.len(), 1);
+        assert!(falta[0].mensaje.contains("crates/a/y_t.rs"), "{}", falta[0].mensaje);
+        // Sin rutas que mirar, error: la comprobacion no se apaga sola.
+        assert_eq!(comprobar_avisos("sin reglas", "")[0].regla, "avisos");
+    }
+
+    #[test]
+    fn repositorio_con_sus_avisos() {
+        let raiz = proceso::raiz();
+        let leer = |r: &str| std::fs::read_to_string(raiz.join(r)).expect(r);
+        let reglas = leer(REGLAS);
+        assert!(rutas_de_la_regla_1(&reglas).len() >= 10);
+        let p = comprobar_avisos(&reglas, &leer(AVISOS));
+        assert!(p.is_empty(), "{p:#?}");
     }
 
     #[test]

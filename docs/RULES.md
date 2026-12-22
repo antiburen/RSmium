@@ -13,6 +13,10 @@ Chromium is a reference for architecture and behavior, never a dependency.
    - `crates/codecs/src/mp3/tables.rs`: layer III tables of ISO/IEC 11172-3 and 13818-3 (Huffman, band widths,
      `pretab`, antialias, `slen`, MPEG-2 partitions and synthesis window) taken from minimp3 (CC0 1.0) and converted
      to our format; provenance in the header of the file.
+   - `crates/codecs/src/aac/tables.rs`: AAC-LC tables of ISO/IEC 14496-3 (spectral and scalefactor Huffman codebooks,
+     band offsets per sample rate, TNS band and order limits) taken from the AAC decoder of the Android Open Source
+     Project, the one opencore-aac distributes (Apache 2.0, license text in `crates/codecs/src/aac/LICENSE-APACHE-2.0`)
+     and converted to our format; provenance and copyright notices in the header of the file.
    - `crates/encoding/data/indices.bin` and `crates/encoding/src/tables.rs`: indexes and labels from the WHATWG
      Encoding Standard (CC BY 4.0, notice in `crates/encoding/data/AVISO.txt`).
    - `crates/pdf/src/names.rs`: PDF font encodings (ISO 32000-2 annex D), CFF standard strings (Adobe TN 5176)
