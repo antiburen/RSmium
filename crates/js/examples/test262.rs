@@ -285,6 +285,9 @@ fn resolve(from: &Path, spec: &str) -> PathBuf {
 fn run_case(path: &Path, src: &str, meta: &Meta, harness: &HashMap<String, String>, strict: bool, stress: bool) -> Result<(), String> {
     let mut rt = Runtime::new(Limits::default());
     rt.set_time_budget(Some(Duration::from_secs(if stress { 60 } else { 10 })));
+    // El presupuesto se mide en CPU de este hilo: en un equipo cargado o lento, lo que pasa esperando
+    // turno no convierte en fallo una prueba larga (RULES, regla 9).
+    rt.set_budget_clock(|| rsm_sys::process::current_thread_cpu_time().ok());
     install_host(&mut rt);
     let raw = meta.flags.iter().any(|f| f == "raw");
     let is_async = meta.flags.iter().any(|f| f == "async");
