@@ -41,6 +41,12 @@ pub trait WebGlBackend {
     /// Ejecuta un bloque de ordenes. Falso si el contexto se perdio (dispositivo perdido o
     /// el proceso de GPU rechazo las ordenes).
     fn submit(&mut self, cmds: &[u8]) -> bool;
+    /// Como [`Self::submit`], para las ordenes de las que la pagina no espera nada (`flush`,
+    /// `fenceSync`): puede volver sin saber si el contexto sigue; si se habia perdido, lo dice una
+    /// llamada posterior.
+    fn post(&mut self, cmds: &[u8]) -> bool {
+        self.submit(cmds)
+    }
     /// Rectangulo del destino de lectura actual (tras ejecutar lo enviado).
     fn read_pixels(&mut self, x: i32, y: i32, w: u32, h: u32) -> Option<GlPixels>;
     /// Imagen del lienzo por defecto, para componer (RGBA8). Sin `preserveDrawingBuffer`, el
@@ -85,12 +91,18 @@ pub trait WebGlBackend {
 /// un mensaje y espera la respuesta; `None` si el canal se cerro.
 pub struct RemoteGl {
     send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>,
+    post: Option<Box<dyn FnMut(&[u8]) -> bool>>,
     layer: Option<u32>,
 }
 
 impl RemoteGl {
     pub fn new(send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>) -> RemoteGl {
-        RemoteGl { send, layer: None }
+        RemoteGl { send, post: None, layer: None }
+    }
+    /// Con una forma de enviar ordenes sin esperar su respuesta ([`WebGlBackend::post`]).
+    pub fn with_post(mut self, post: Box<dyn FnMut(&[u8]) -> bool>) -> RemoteGl {
+        self.post = Some(post);
+        self
     }
     /// Con el numero `ctx` con que el anfitrion compone su capa ([`WebGlBackend::layer`]).
     pub fn with_layer(mut self, ctx: u32) -> RemoteGl {
@@ -147,6 +159,12 @@ impl WebGlBackend for RemoteGl {
             }
         }
         true
+    }
+    fn post(&mut self, cmds: &[u8]) -> bool {
+        match &mut self.post {
+            Some(post) => remote::command_messages(cmds).into_iter().all(|m| post(&m)),
+            None => self.submit(cmds),
+        }
     }
     fn read_pixels(&mut self, x: i32, y: i32, w: u32, h: u32) -> Option<GlPixels> {
         // Por franjas que caben en una respuesta (formato de peor caso).

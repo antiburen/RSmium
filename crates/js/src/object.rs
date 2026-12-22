@@ -1033,6 +1033,14 @@ impl Runtime {
         if matches!(self.heap.obj(o).kind, Kind::Proxy(..)) {
             return self.proxy_prevent_extensions(o);
         }
+        // Un typed array sobre un buffer redimensionable puede ganar o perder indices: no se puede
+        // sellar (salvo el de longitud fija sobre un SharedArrayBuffer, que nunca encoge).
+        if let Kind::Typed(t) = &self.heap.obj(o).kind
+            && t.length.is_none()
+            && (t.tracking() || self.shared_of(t.buffer).is_none())
+        {
+            return Ok(false);
+        }
         self.heap.obj_mut(o).flags &= !oflags::EXTENSIBLE;
         Ok(true)
     }

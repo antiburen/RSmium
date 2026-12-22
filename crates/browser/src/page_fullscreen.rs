@@ -149,9 +149,8 @@ impl App {
 
     /// Antes de atender `e`: una ventana o pestana que la pagina pone delante la termina.
     pub(crate) fn fullscreen_before(&mut self, w: usize, e: &PageEvent) {
-        if let PageEvent::Navigate { nav, .. } = e
-            && !matches!(nav.disposition, Disposition::CurrentTab | Disposition::NewBackgroundTab)
-        {
+        let in_front = matches!(e, PageEvent::Navigate { nav, .. } if !matches!(nav.disposition, Disposition::CurrentTab | Disposition::NewBackgroundTab));
+        if in_front || matches!(e, PageEvent::Window { .. }) {
             self.leave_page_fullscreen(w);
         }
     }

@@ -11,5 +11,8 @@ rsm-dom.workspace = true
 rsm-css.workspace = true
 rsm-text.workspace = true
 
+[dev-dependencies]
+rsm-sys.workspace = true
+
 [lints]
 workspace = true

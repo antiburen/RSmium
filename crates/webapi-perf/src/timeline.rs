@@ -1,7 +1,8 @@
-//! `performance`: marcas, medidas, la lista de entradas y `performance.timing`.
+//! `performance`: marcas, medidas, la linea de tiempo y `performance.timing`.
 
 use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
+use crate::entry::{BASE_KEYS, new_entry};
 use crate::exc::dom_err;
 use crate::obj::ObjData;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
@@ -11,14 +12,7 @@ use std::rc::Rc;
 // ---- performance ----
 
 fn perf_entry(cx: &Cx, rt: &mut Runtime, class: &str, name: &str, ty: &str, start: f64, dur: f64, detail: Value) -> HostResult {
-    let c = cx.c().get(class);
-    let v = cx.new_obj(rt, c, ObjData::Plain)?;
-    let n = rt.string(name)?;
-    cx.slot_set(rt, v, "name", n)?;
-    let t = rt.string(ty)?;
-    cx.slot_set(rt, v, "entryType", t)?;
-    cx.slot_set(rt, v, "startTime", Value::number(start))?;
-    cx.slot_set(rt, v, "duration", Value::number(dur))?;
+    let v = new_entry(cx, rt, class, name, ty, start, dur)?;
     cx.slot_set(rt, v, "detail", detail)?;
     Ok(v)
 }
@@ -28,13 +22,39 @@ pub(crate) fn perf_entries(cx: &Cx, rt: &mut Runtime) -> Res<Value> {
     if v.is_object() {
         return Ok(v);
     }
-    // La entrada de navegacion va siempre la primera.
-    let nav = crate::observer::nav_entry(cx, rt)?;
-    let a = array(rt, &[nav])?;
+    // Un worker no navega ni tiene visibilidad: empieza sin entradas.
+    if rsm_webapi_core::worker::is_worker(cx) {
+        let a = array(rt, &[])?;
+        cx.slot_set(rt, g, "perfEntries", a)?;
+        return Ok(a);
+    }
+    // La entrada de navegacion va siempre la primera, y despues la visibilidad con la que empezo
+    // el documento (si cambio antes de que se mirara, [`visibility_changed`] ya la creo).
+    let nav = crate::navigation::nav_entry(cx, rt)?;
+    let hidden = cx.page.borrow().hidden;
+    let shown = crate::kinds::visibility_entry(cx, rt, hidden, 0.0)?;
+    let a = array(rt, &[nav, shown])?;
     cx.slot_set(rt, g, "perfEntries", a)?;
     Ok(a)
 }
-fn push_entry(cx: &Cx, rt: &mut Runtime, e: Value) -> Res<()> {
+
+/// `document.visibilityState` acaba de cambiar (antes de avisar a los scripts).
+pub fn visibility_changed(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    let hidden = cx.page.borrow().hidden;
+    let g = rt.global_object();
+    if !cx.slot_get(rt, g, "perfEntries")?.is_object() {
+        // Aun sin linea de tiempo: la inicial es la de antes del cambio.
+        cx.page.borrow_mut().hidden = !hidden;
+        let made = perf_entries(cx, rt);
+        cx.page.borrow_mut().hidden = hidden;
+        made?;
+    }
+    let e = crate::kinds::visibility_entry(cx, rt, hidden, coarse_now(cx))?;
+    push_entry(cx, rt, e)
+}
+
+/// Anade una entrada a la linea de tiempo y la da a los observadores.
+pub(crate) fn push_entry(cx: &Cx, rt: &mut Runtime, e: Value) -> Res<()> {
     let list = perf_entries(cx, rt)?;
     let n = get(cx, rt, list, "length")?.as_number().unwrap_or(0.0) as u32;
     if n >= 1 << 16 {
@@ -122,6 +142,27 @@ fn legacy_timing(cx: &Cx, rt: &mut Runtime) -> HostResult {
     Ok(o)
 }
 
+/// La marca que piden `performance.mark(nombre, opciones)` y `new PerformanceMark(...)`.
+fn make_mark(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let name = arg_str(cx, rt, call, 0)?;
+    // Los nombres de `performance.timing` ya son marcas de la navegacion (en un worker no las hay).
+    if !rsm_webapi_core::worker::is_worker(cx) && TIMING.contains(&name.as_str()) {
+        let message = format!("'{name}' is part of the PerformanceTiming interface, and cannot be used as a mark name.");
+        return Err(dom_err(cx, rt, "SyntaxError", &message));
+    }
+    let options = call.arg(1);
+    if !options.is_undefined() && !options.is_null() && !options.is_object() {
+        return Err(cx.type_error(rt, "The provided value is not of type 'PerformanceMarkOptions'."));
+    }
+    let start = dict_num(cx, rt, options, "startTime")?.unwrap_or_else(|| coarse_now(cx));
+    if start < 0.0 {
+        return Err(cx.type_error(rt, "'startTime' cannot be negative."));
+    }
+    let detail = dict_get(cx, rt, call.arg(1), "detail")?;
+    let detail = if detail.is_undefined() { Value::NULL } else { crate::eventloop::structured_clone(cx, rt, detail, Value::UNDEFINED)? };
+    perf_entry(cx, rt, "PerformanceMark", &name, "mark", start, 0.0, detail)
+}
+
 fn find_mark(cx: &Cx, rt: &mut Runtime, name: &str) -> Res<Option<f64>> {
     let list = perf_entries(cx, rt)?;
     let n = get(cx, rt, list, "length")?.as_number().unwrap_or(0.0) as u32;
@@ -197,18 +238,25 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .getter("entryType", entry_get("entryType"))
         .getter("startTime", entry_get("startTime"))
         .getter("duration", entry_get("duration"))
-        .method("toJSON", 0, |cx, rt, call| {
-            let o = rt.object();
-            for k in ["name", "entryType", "startTime", "duration"] {
-                let v = cx.slot_get(rt, call.this, k)?;
-                define(cx, rt, o, k, v)?;
-            }
-            Ok(o)
-        })
+        .getter("navigationId", entry_get("navigationId"))
+        .method("toJSON", 0, |cx, rt, call| crate::entry::json(cx, rt, call.this, &BASE_KEYS))
         .obj(rt, reg);
-    Cls::new(cx, "PerformanceMark").parent(entry).getter("detail", entry_get("detail")).obj(rt, reg);
+    Cls::new(cx, "PerformanceMark")
+        .parent(entry)
+        // El constructor hace la marca sin anotarla en la linea de tiempo.
+        .ctor(|cx, rt, call| {
+            if call.new_target.is_none() || call.args.is_empty() {
+                return Err(cx.type_error(rt, "Failed to construct 'PerformanceMark': 1 argument required, but only 0 present."));
+            }
+            make_mark(cx, rt, call)
+        })
+        .getter("detail", entry_get("detail"))
+        .obj(rt, reg);
     Cls::new(cx, "PerformanceMeasure").parent(entry).getter("detail", entry_get("detail")).obj(rt, reg);
-    let pn = Cls::new(cx, "PerformanceNavigation").getter("type", |_, _, _| num(0.0)).getter("redirectCount", |_, _, _| num(0.0)).obj(rt, reg);
+    let pn = Cls::new(cx, "PerformanceNavigation")
+        .getter("type", |cx, _, _| num(f64::from(crate::navigation::navigation_type(cx).1)))
+        .getter("redirectCount", |cx, _, _| num(f64::from(cx.page.borrow().navigation.redirects)))
+        .obj(rt, reg);
     crate::classes::constants(rt, pn, &[("TYPE_NAVIGATE", 0), ("TYPE_RELOAD", 1), ("TYPE_BACK_FORWARD", 2), ("TYPE_RESERVED", 255)])?;
     let perf = Cls::new(cx, "Performance")
         .parent(reg.get("EventTarget"))
@@ -219,16 +267,11 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             let c = cx.c().get("PerformanceNavigation");
             cx.new_obj(rt, c, ObjData::Plain)
         })
+        .getter("eventCounts", |cx, rt, _| crate::input::event_counts(cx, rt))
+        .getter("interactionCount", |cx, rt, _| num(crate::entry::state(cx, rt, "interactionCount")?))
         .method("mark", 1, |cx, rt, call| {
             need(cx, rt, call, 1, "mark")?;
-            let name = arg_str(cx, rt, call, 0)?;
-            let start = dict_num(cx, rt, call.arg(1), "startTime")?.unwrap_or_else(|| coarse_now(cx));
-            if start < 0.0 {
-                return Err(cx.type_error(rt, "'startTime' cannot be negative."));
-            }
-            let detail = dict_get(cx, rt, call.arg(1), "detail")?;
-            let detail = if detail.is_undefined() { Value::NULL } else { crate::eventloop::structured_clone(cx, rt, detail, Value::UNDEFINED)? };
-            let e = perf_entry(cx, rt, "PerformanceMark", &name, "mark", start, 0.0, detail)?;
+            let e = make_mark(cx, rt, call)?;
             push_entry(cx, rt, e)?;
             Ok(e)
         })

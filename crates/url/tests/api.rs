@@ -2,7 +2,6 @@
 #![forbid(unsafe_code)]
 
 use rsm_url::{Host, MAX_INPUT_LEN, Origin, ParseError, Site, Url, idna, percent, psl};
-use std::time::Instant;
 
 fn u(s: &str) -> Url {
     Url::parse(s).unwrap()
@@ -134,7 +133,9 @@ fn hostile_inputs() {
     let huge = "a".repeat(MAX_INPUT_LEN + 1);
     assert_eq!(Url::parse(&format!("http://h/{huge}")), Err(ParseError::TooLong));
 
-    let t = Instant::now();
+    // CPU de este hilo, no reloj: un equipo cargado no es una entrada cuadratica.
+    let cpu = || rsm_sys::process::current_thread_cpu_time().unwrap();
+    let t = cpu();
     let cases = [
         format!("http://h/{}", "../".repeat(200_000)),
         format!("http://h/{}", "%2e%2E/".repeat(100_000)),
@@ -154,7 +155,7 @@ fn hostile_inputs() {
     for c in &cases {
         let _ = Url::parse(c);
     }
-    assert!(t.elapsed().as_secs() < 20, "demasiado lento: {:?}", t.elapsed());
+    assert!((cpu() - t).as_secs() < 20, "demasiado lento: {:?}", cpu() - t);
     assert_eq!(Url::parse(&format!("http://h:{}80/", "0".repeat(1000))).unwrap().port(), None);
 }
 

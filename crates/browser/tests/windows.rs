@@ -87,7 +87,7 @@ const BIG: &str = "<style>#go{position:fixed;left:0;top:0;width:100%;height:100%
 
 /// El documento de cada ruta y sus cabeceras de mas. `a` y `b` son los dos origenes.
 fn page(path: &str, a: &str, b: &str) -> (String, &'static str) {
-    let (name, query) = path.split_once('?').unwrap_or((path, ""));
+    let name = path.split('?').next().unwrap_or(path);
     let body = match name {
         // Marcos: `src = src`, `location.assign` en el del mismo origen y la `location` ajena.
         "/marcos" => format!(
@@ -117,10 +117,137 @@ onload = () => {{
             r#"<!doctype html><title>cargando</title>{BIG}<a id=go rel=noreferrer href="/ref?2">seguir</a>
 <script>{DIO} dio('referente', location.search.slice(1), document.referrer).then(() => document.title = 'ref' + location.search.slice(1));</script>"#
         ),
+        // Un inicio de sesion en una ventana emergente: cruza de origen, vuelve, entrega una
+        // ficha a quien la abrio y se cierra.
+        "/app" => format!(
+            r#"<!doctype html><title>listo</title>{BIG}<button id=go>entrar</button><script>{DIO}
+let w;
+onmessage = e => dio('mensaje', e.origin, e.data, e.source === w);
+go.onclick = () => {{
+  w = window.open('/entrar/inicio', 'entrada', 'popup,width=500,height=600');
+  dio('abierta', w !== null, w && w.closed, window.opener);
+  const t = setInterval(() => {{ if (w.closed) {{ clearInterval(t); dio('cerrada').then(() => document.title = 'fin'); }} }}, 50);
+}};
+</script>"#
+        ),
+        "/entrar/inicio" => format!("<!doctype html><script>location = '{b}/proveedor';</script>"),
+        "/proveedor" => format!(
+            r#"<!doctype html><script>{DIO}
+dio('proveedor', opener !== null, opener && opener.closed, name).then(() => location = '{a}/entrar/hecho');
+</script>"#
+        ),
+        "/entrar/hecho" => format!(
+            r#"<!doctype html><script>{DIO}
+opener.postMessage('a otro origen', '{b}');
+opener.postMessage('ficha', '{a}');
+dio('hecho', name, opener !== null, opener.location === opener.window.location).then(() => close());
+</script>"#
+        ),
+        // Sin gesto, con `noopener`, enlaces y nombres.
+        "/abre" => format!(
+            r#"<!doctype html><title>cargando</title>{BIG}<button id=go>abrir</button><script>{DIO}
+dio('sin_gesto', window.open('/nada?sin_gesto'));
+let paso = 0, w;
+go.onclick = () => {{
+  paso++;
+  if (paso === 1) dio('noopener', window.open('/dice?noopener', '_blank', 'noopener'));
+  if (paso === 2) {{
+    w = window.open('/dice?primera', 'n');
+    dio('doble', window.open('/nada?doble'));
+  }}
+  if (paso === 3) dio('mismo', window.open('/dice?segunda', 'n') === w);
+  if (paso === 4) {{ w.close(); dio('cerrada', w.closed); }}
+}};
+onload = () => document.title = 'listo';
+</script>"#
+        ),
+        "/dice" => format!(
+            r#"<!doctype html><script>{DIO}
+dio('dice', location.search.slice(1), opener !== null, name).then(() => document.title = location.search.slice(1));
+</script>"#
+        ),
+        "/enlaces" => format!(
+            r#"<!doctype html><title>listo</title>{BIG}<a id=go target=_blank href="/dice?enlace">abrir</a><script>{DIO}
+onmessage = () => 0;
+onclick = () => setTimeout(() => {{ go.rel = 'opener'; go.href = '/dice?con_opener'; }});
+</script>"#
+        ),
+        // `Cross-Origin-Opener-Policy` corta la relacion; una pestana no abierta no se cierra.
+        "/corta" => format!(
+            r#"<!doctype html><title>listo</title>{BIG}<button id=go>abrir</button><script>{DIO}
+close();
+dio('sigo', window.closed);
+go.onclick = () => {{
+  const w = window.open('/aislada');
+  const t = setInterval(() => {{ if (w.closed) {{ clearInterval(t); w.postMessage('hola', '*'); dio('cortada', w.closed).then(() => document.title = 'fin'); }} }}, 50);
+}};
+</script>"#
+        ),
+        "/aislada" => format!("<!doctype html><script>{DIO} onmessage = () => dio('recibido'); dio('aislada', opener === null, name).then(() => document.title = 'aislada');</script>"),
+        // La cierra el usuario.
+        "/mano" => format!(
+            r#"<!doctype html><title>listo</title>{BIG}<button id=go>abrir</button><script>{DIO}
+go.onclick = () => {{
+  const w = window.open('/dice?mano');
+  const t = setInterval(() => {{ if (w.closed) {{ clearInterval(t); dio('a_mano', w.closed).then(() => document.title = 'fin'); }} }}, 50);
+}};
+</script>"#
+        ),
+        // Un marco aislado que no puede salir del aislamiento no abre ventanas.
+        "/aislado" => r#"<!doctype html><title>cargando</title><script>onmessage = () => document.title = 'hecho';</script><iframe sandbox="allow-scripts allow-same-origin allow-popups" src="/dentro"></iframe>"#.into(),
+        "/dentro" => format!(
+            "<!doctype html><script>{DIO} dio('aislado', window.open('/nada?aislado')).then(() => parent.postMessage('hecho', '*'));</script>"
+        ),
+        // Con una pregunta nuestra a la vista no sale otra ventana ni pestana que la tape.
+        "/pregunta" => format!(
+            r#"<!doctype html><title>listo</title>{BIG}<button id=go>abrir</button><script>{DIO}
+let paso = 0, w;
+onmessage = () => {{ w.focus(); dio('llego').then(() => document.title = 'sigue'); }};
+go.onclick = () => {{
+  if (++paso === 1) Notification.requestPermission();
+  else w = window.open('/avisa', '_blank', 'popup,width=500,height=500,left=-4000,top=-4000');
+}};
+</script>"#
+        ),
+        // Un marco de otro origen no navega la ventana que abrio la pagina, ni por su nombre.
+        "/con_marco" => format!(
+            r#"<!doctype html><title>cargando</title>{BIG}<button id=go>abrir</button><iframe id=f src="{b}/marco_ajeno"></iframe><script>{DIO}
+go.onclick = () => window.open('/avisa', 'n');
+onmessage = e => {{ if (e.data === 'abierta') f.contentWindow.postMessage('prueba', '*'); else dio('marco', e.data).then(() => document.title = 'fin'); }};
+onload = () => document.title = 'listo';
+</script>"#
+        ),
+        "/avisa" => "<!doctype html><title>avisa</title><script>opener.postMessage('abierta', '*');</script>".into(),
+        "/marco_ajeno" => format!("<!doctype html><script>onmessage = () => parent.postMessage(String(window.open('{a}/nada?marco', 'n')), '*');</script>"),
+        // Dos ventanas con `beforeunload`: la una navega o cierra la otra.
+        "/editor" => format!(
+            r#"<!doctype html><title>listo</title>{BIG}<button id=go>abrir</button><script>
+let w;
+onbeforeunload = e => e.preventDefault();
+go.onclick = () => w = window.open('/borrador', 'b');
+onmessage = e => {{
+  if (e.data === 'abre') window.open('/dice?fuera', 'b');
+  else if (e.data === 'navega') w.location = '/dice?fuera';
+  else w.close();
+  setTimeout(() => e.source.postMessage(e.data, '*'));
+}};
+</script>"#
+        ),
+        "/borrador" => format!(
+            r#"<!doctype html><title>borrador</title>{BIG}<button id=go>seguir</button><script>
+let paso = 0;
+onbeforeunload = e => e.preventDefault();
+onmessage = e => document.title = 'visto-' + e.data;
+go.onclick = () => {{
+  if (++paso === 1) opener.location = '/dice?fuera';
+  else opener.postMessage(paso === 2 ? 'abre' : 'cierra', '*');
+}};
+</script>"#
+        ),
         _ => "<!doctype html><title>nada</title>".into(),
     };
-    let _ = (a, query);
-    (body, "")
+    let more = if name == "/aislada" { "Cross-Origin-Opener-Policy: same-origin\r\n" } else { "" };
+    (body, more)
 }
 
 /// El mismo contenido en 127.0.0.1 y 127.0.0.2 (dos sitios), en el mismo puerto.
@@ -178,7 +305,9 @@ fn run(tag: &str, script: &str) -> String {
     let report = std::fs::read_to_string(dir.join("informe.txt")).unwrap_or_default();
     let log = std::fs::read_to_string(dir.join("prueba.log")).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(!log.contains("no aparecio") && !log.contains("no llego"), "{log}");
+    for missing in ["no aparecio", "no llego", "plazo agotado"] {
+        assert!(!log.contains(missing), "{log}");
+    }
     format!("{report}{log}")
 }
 
@@ -210,4 +339,157 @@ fn frames_reload_and_navigations_carry_their_referrer() {
     assert_eq!(s.requests("/ref?2"), ["/ref?2 -"], "{log}");
     let answers: Vec<String> = s.answers().into_iter().filter(|a| !a.starts_with("hijo/")).collect();
     assert_eq!(answers, ["ajena/SecurityError/SecurityError".to_string(), format!("referente/1/{origin}/"), "referente/2/".to_string()], "{log}");
+}
+
+/// El inicio de sesion de una ventana emergente: la que abre la ve cerrada al final y recibe la
+/// ficha de su origen, con `source` igual a lo que devolvio `open`.
+#[test]
+fn a_sign_in_popup_talks_to_its_opener_across_origins() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let s = sites();
+    let script = [open(s.port, "/app", "listo"), "clic 200 300\nesperar_titulo fin 120\ninforme informe.txt\nsalir\n".into()].concat();
+    let log = run("sesion", &script);
+    let origin = format!("http://127.0.0.1:{}", s.port);
+    let mut answers = s.answers();
+    answers.sort();
+    let mut expected = vec![
+        "abierta/true/false/null".to_string(),
+        "cerrada".to_string(),
+        "hecho/entrada/true/true".to_string(),
+        format!("mensaje/{origin}/ficha/true"),
+        "proveedor/true/false/entrada".to_string(),
+    ];
+    expected.sort();
+    assert_eq!(answers, expected, "{log}");
+    // La emergente fue a otra ventana y ya no esta.
+    assert_eq!(log.lines().filter(|l| l.starts_with("pestana ")).count(), 1, "{log}");
+}
+
+/// Sin pulsacion no se abre nada, una pulsacion abre una ventana, `noopener` y `target=_blank` no
+/// dan `opener`, un nombre ya abierto se navega sin abrir otra y `close()` la cierra.
+#[test]
+fn popups_need_a_gesture_and_names_reuse_the_window() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let s = sites();
+    let back = "tecla ctrl+1\n";
+    let script = [
+        open(s.port, "/abre", "listo"),
+        // Cada ventana nueva queda delante: se espera a la suya y se vuelve a la primera.
+        format!("clic 200 300\nesperar_titulo noopener 120\n{back}clic 200 300\nesperar_titulo primera 120\n{back}"),
+        "clic 200 300\ntecla ctrl+2\nesperar_titulo segunda 120\ninforme informe.txt\n".into(),
+        format!("{back}clic 200 300\nesperar_titulo listo 120\ninforme informe.txt\n"),
+        open(s.port, "/enlaces", "listo"),
+        format!("clic 200 300\nesperar_titulo enlace 120\n{back}clic 200 300\nesperar_titulo con_opener 120\n{back}"),
+        open(s.port, "/corta", "listo"),
+        "clic 200 300\n".into(),
+        format!("esperar_titulo aislada 120\n{back}esperar_titulo fin 120\nsalir\n"),
+    ]
+    .concat();
+    let log = run("nombres", &script);
+    let mut answers = s.answers();
+    answers.sort();
+    let mut expected: Vec<String> = [
+        "aislada/true/",
+        "cerrada/true",
+        "cortada/true",
+        "dice/con_opener/true/",
+        "dice/enlace/false/",
+        "dice/noopener/false/",
+        "dice/primera/true/n",
+        "dice/segunda/true/n",
+        "doble/null",
+        "mismo/true",
+        "noopener/null",
+        "sigo/false",
+        "sin_gesto/null",
+    ]
+    .map(String::from)
+    .to_vec();
+    expected.sort();
+    assert_eq!(answers, expected, "{log}");
+    assert!(s.requests("/nada?sin_gesto").is_empty() && s.requests("/nada?doble").is_empty(), "{log}");
+}
+
+/// Cerrada a mano, quien la abrio la ve cerrada; un marco aislado sin
+/// `allow-popups-to-escape-sandbox` recibe `null` y un aviso, sin que se abra nada.
+#[test]
+fn closed_by_hand_and_refused_to_a_sandboxed_frame() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let s = sites();
+    let script = [
+        open(s.port, "/mano", "listo"),
+        "clic 200 300\nesperar_titulo mano 120\ntecla ctrl+w\nesperar_titulo fin 120\n".into(),
+        format!("navegar http://127.0.0.1:{}/aislado\n", s.port),
+        "esperar_titulo hecho 120\nconsola informe.txt\ninforme informe.txt\nsalir\n".into(),
+    ]
+    .concat();
+    let log = run("cerradas", &script);
+    let mut answers = s.answers();
+    answers.sort();
+    assert_eq!(answers, ["a_mano/true", "aislado/null", "dice/mano/true/"], "{log}");
+    assert!(s.requests("/nada?aislado").is_empty(), "{log}");
+    assert!(log.contains("allow-popups"), "{log}");
+    assert_eq!(log.lines().filter(|l| l.starts_with("pestana ")).count(), 1, "{log}");
+}
+
+/// Con una pregunta de permiso a la vista, lo que pide una ventana emergente se abre en una
+/// pestana detras, y `focus()` no la trae: nada de la pagina se pone encima de la pregunta.
+#[test]
+fn a_popup_never_covers_a_permission_question() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let s = sites();
+    let script = [
+        open(s.port, "/pregunta", "listo"),
+        "clic 200 300\nesperar_permiso 120\nclic 600 500\nesperar_titulo sigue 120\nesperar_permiso 10\ninforme informe.txt\nsalir\n".into(),
+    ]
+    .concat();
+    let log = run("pregunta", &script);
+    assert_eq!(s.answers(), ["llego"], "{log}");
+    // Los informes son de la primera ventana: la emergente es su segunda pestana.
+    assert_eq!(log.lines().filter(|l| l.starts_with("pestana ")).count(), 2, "{log}");
+}
+
+/// Lo que puede una ventana no lo heredan sus marcos de otro origen: el nombre de la ventana
+/// abierta no les da acceso.
+#[test]
+fn a_frame_of_another_origin_cannot_reach_the_popup() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let s = sites();
+    let script = [open(s.port, "/con_marco", "listo"), "clic 200 300\nesperar_titulo avisa 120\ntecla ctrl+1\nesperar_titulo fin 120\nsalir\n".into()].concat();
+    let log = run("marco", &script);
+    assert_eq!(s.answers(), ["marco/null"], "{log}");
+    assert!(s.requests("/nada?marco").is_empty(), "{log}");
+}
+
+/// Navegar o cerrar otra ventana pregunta antes a su pagina, en los dos sentidos. Si el usuario se
+/// queda, lo que la otra ventana vuelva a pedir se descarta hasta que la toque de nuevo.
+#[test]
+fn another_window_leaves_a_page_only_after_asking_it() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let s = sites();
+    let script = [
+        open(s.port, "/editor", "listo"),
+        "clic 200 300\nesperar_titulo borrador 120\nsalida cancelar\n".into(),
+        // La abierta navega a quien la abrio; despues esa navega a la abierta por su nombre.
+        "clic 200 300\nesperar_salida 1 120\nclic 200 300\nesperar_salida 2 120\n".into(),
+        // Sin tocarla, otra peticion no pregunta ni navega.
+        "js opener.postMessage('navega', '*')\nesperar_titulo visto-navega 120\n".into(),
+        "salida salir\nclic 200 300\nesperar_salida 3 120\nesperar_titulo listo 120\nsalidas informe.txt\ninforme informe.txt\nsalir\n".into(),
+    ]
+    .concat();
+    let log = run("salida", &script);
+    assert!(log.lines().any(|l| l == "3"), "{log}");
+    assert_eq!(log.lines().filter(|l| l.starts_with("pestana ")).count(), 1, "{log}");
 }

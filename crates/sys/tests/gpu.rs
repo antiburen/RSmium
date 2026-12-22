@@ -15,6 +15,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 fn pattern(w: u32, h: u32, seed: u32) -> Vec<u8> {
     let mut v = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
@@ -38,15 +45,15 @@ fn close(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Dispositivo de la GPU real, o `None` diciendo por que se omite la prueba.
-fn hardware(test: &str) -> Option<Device> {
+fn hardware() -> Option<Device> {
     match Device::create(Driver::Hardware, false) {
         Ok(d) if !d.adapter().is_ok_and(|a| a.software) => Some(d),
         Ok(_) => {
-            println!("OMITIDA {test}: el unico adaptador es de software");
+            omitida("el unico adaptador es de software");
             None
         }
         Err(e) => {
-            println!("OMITIDA {test}: sin GPU de hardware ({e})");
+            omitida(format_args!("sin GPU de hardware ({e})"));
             None
         }
     }
@@ -78,7 +85,7 @@ fn warp_draws_with_system_compiler() {
 
 #[test]
 fn hardware_draws_with_system_compiler() {
-    let Some(dev) = hardware("hardware_draws_with_system_compiler") else { return };
+    let Some(dev) = hardware() else { return };
     println!("adaptador: {:?}, nivel 0x{:x}", dev.adapter().unwrap(), dev.feature_level());
     assert!(draw_roundtrip(&dev).unwrap());
 }
@@ -209,7 +216,7 @@ fn shared_texture_crosses_devices() {
     if sandbox::is_sandboxed_child() {
         return;
     }
-    let producer = hardware("shared_texture_crosses_devices (GPU)").unwrap_or_else(|| Device::create(Driver::Warp, false).unwrap());
+    let producer = hardware().unwrap_or_else(|| Device::create(Driver::Warp, false).unwrap());
     let consumer =
         if producer.adapter().unwrap().software { Device::create(Driver::Warp, false).unwrap() } else { Device::create(Driver::Hardware, false).unwrap() };
     let shared = producer.create_shared_texture(96, 64).unwrap();
@@ -236,7 +243,7 @@ fn presents_texture_in_own_window() {
         return;
     }
     use rsm_sys::window::{Event, EventLoop, Window, WindowAttributes};
-    let dev = hardware("presents_texture_in_own_window (GPU)").unwrap_or_else(|| Device::create(Driver::Warp, false).unwrap());
+    let dev = hardware().unwrap_or_else(|| Device::create(Driver::Warp, false).unwrap());
     let el = EventLoop::new().unwrap();
     let attrs = WindowAttributes {
         title: "rsm-gpu-prueba".into(),
@@ -291,7 +298,7 @@ fn surface_handle_shows_foreign_drawing() {
         return;
     }
     use rsm_sys::window::{Event, EventLoop, Window, WindowAttributes};
-    let dev = hardware("surface_handle_shows_foreign_drawing (GPU)").unwrap_or_else(|| Device::create(Driver::Warp, false).unwrap());
+    let dev = hardware().unwrap_or_else(|| Device::create(Driver::Warp, false).unwrap());
     let el = EventLoop::new().unwrap();
     let attrs = WindowAttributes {
         title: "rsm-gpu-superficie".into(),
@@ -472,7 +479,7 @@ fn dxva_decodes_like_software() {
     if sandbox::is_sandboxed_child() {
         return;
     }
-    let Some(_) = hardware("dxva_decodes_like_software") else { return };
+    let Some(_) = hardware() else { return };
     let data = make_mp4();
     let sw = decode(Arc::new(Mem(data.clone())), None).unwrap();
     let dev = Device::create(Driver::Hardware, true).unwrap();
@@ -532,7 +539,7 @@ fn low_latency_h264_gives_every_frame_without_draining() {
         return;
     }
     assert_eq!(frames_without_draining(None, true), VFRAMES, "por software");
-    let Some(_) = hardware("low_latency_h264_gives_every_frame_without_draining (DXVA)") else { return };
+    let Some(_) = hardware() else { return };
     let dev = Device::create(Driver::Hardware, true).unwrap();
     assert_eq!(frames_without_draining(Some(&dev), true), VFRAMES, "por DXVA");
 }
@@ -878,7 +885,7 @@ fn gpu_sandbox_matrix() {
     }
     let host = Device::create(Driver::Hardware, false).ok().filter(|d| !d.adapter().is_ok_and(|a| a.software));
     if host.is_none() {
-        println!("sin GPU de hardware: solo se comprueba el aislamiento y WARP");
+        omitida("sin GPU de hardware: solo se comprueba el aislamiento y WARP");
     }
     let data = make_mp4();
     let el = rsm_sys::window::EventLoop::new().unwrap();

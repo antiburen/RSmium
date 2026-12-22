@@ -24,8 +24,9 @@ use rsm_protocol::media::{FromMedia, MAX_MEDIA_MESSAGE, MEDIA_PROTOCOL_VERSION, 
 use rsm_sys::ipc::{Channel, Limits, SharedAccess, SharedHandle, SharedMemory};
 use rsm_sys::media as sys;
 use rsm_sys::sandbox::{self, MediaProfile};
+use rsm_sys::wait;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 /// Argumento con el que el navegador lanza este proceso para cada perfil.
@@ -144,7 +145,7 @@ fn formats() -> Vec<String> {
 
 struct Handle {
     cache: Arc<Cache>,
-    tx: mpsc::Sender<Cmd>,
+    tx: wait::Sender<Cmd>,
     mse: Option<Arc<mse::Store>>,
     gpu: Option<Arc<remote::Shared>>,
 }
@@ -225,7 +226,7 @@ fn run(chan: &Arc<Channel>) {
                 }
                 let control = Arc::new(Control(Arc::new(control)));
                 let cache = Arc::new(Cache::new(player, u64::try_from(length).ok(), seekable, chan.clone(), control.clone()));
-                let (tx, rx) = mpsc::channel();
+                let (tx, rx) = wait::channel();
                 let pulse = Arc::new(Pulse::default());
                 let entry = Watched { player, pulse: Arc::downgrade(&pulse), control: control.clone(), step: None, seconds: 0 };
                 watched.lock().unwrap_or_else(|p| p.into_inner()).push(entry);
@@ -325,6 +326,7 @@ fn run(chan: &Arc<Channel>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
 
     /// Cerrar un reproductor cuyo hilo espera al proceso de GPU (abrir o vaciar, sin plazo de
     /// reloj) termina esa espera: sin el aviso, el hilo se quedaria colgado para siempre.
@@ -334,7 +336,7 @@ mod tests {
         let mine = Arc::new(mine);
         let control = Arc::new(Control(Arc::new(Shm(SharedMemory::create(CONTROL_LEN).unwrap()))));
         let shared = Arc::new(remote::Shared::default());
-        let handle = Handle { cache: Arc::new(Cache::new(1, None, false, mine.clone(), control)), tx: mpsc::channel().0, mse: None, gpu: Some(shared.clone()) };
+        let handle = Handle { cache: Arc::new(Cache::new(1, None, false, mine.clone(), control)), tx: wait::channel().0, mse: None, gpu: Some(shared.clone()) };
         let open = {
             let (chan, shared) = (mine.clone(), shared.clone());
             move || remote::Remote::open(1, chan.clone(), shared.clone(), rsm_protocol::gpu::VIDEO_CODEC_H264, 64, 64, Vec::new()).is_err()
@@ -366,7 +368,7 @@ mod tests {
         let mine = Arc::new(mine);
         let control = Arc::new(Control(Arc::new(Shm(SharedMemory::create(CONTROL_LEN).unwrap()))));
         let shared = Arc::new(remote::Shared::default());
-        let handle = Handle { cache: Arc::new(Cache::new(1, None, false, mine.clone(), control)), tx: mpsc::channel().0, mse: None, gpu: Some(shared.clone()) };
+        let handle = Handle { cache: Arc::new(Cache::new(1, None, false, mine.clone(), control)), tx: wait::channel().0, mse: None, gpu: Some(shared.clone()) };
         drop(handle);
         let (done, waited) = mpsc::channel();
         let chan = mine.clone();

@@ -7,20 +7,22 @@ use common::*;
 use rsm_css::NoState;
 use rsm_dom::{Document, NodeId};
 use rsm_layout::*;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn nested(open: &str, close: &str, n: usize, inner: &str) -> String {
     format!("{}{inner}{}", open.repeat(n), close.repeat(n))
 }
 
-/// Coloca y ejercita todas las consultas; devuelve el tiempo total.
+/// Coloca y ejercita todas las consultas; devuelve la CPU que gasto este hilo, que a diferencia del
+/// reloj de pared no depende de la carga del equipo.
 fn exercise(body: &str) -> (Page, Duration) {
-    let t = Instant::now();
+    let cpu = || rsm_sys::process::current_thread_cpu_time().unwrap();
+    let t = cpu();
     let p = page(body);
     let _ = p.dump();
     let _ = p.layout.paint().len();
     let _ = p.layout.hit_test(50.0, 50.0);
-    (p, t.elapsed())
+    (p, cpu() - t)
 }
 
 fn check_finite(p: &Page) {

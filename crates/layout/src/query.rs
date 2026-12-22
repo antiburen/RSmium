@@ -330,6 +330,11 @@ impl Layout {
         self.local_rects(node).into_iter().map(|(i, r)| self.to_viewport(i).bounds(r)).collect()
     }
 
+    /// El nodo genero una caja.
+    pub fn has_box(&self, node: NodeId) -> bool {
+        self.tree.box_of(node).is_some()
+    }
+
     /// Transformacion de las coordenadas de la caja de borde de un nodo a las del viewport, como
     /// [a, b, c, d, e, f].
     pub fn client_transform(&self, node: NodeId) -> Option<[f32; 6]> {

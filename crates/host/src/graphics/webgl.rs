@@ -296,8 +296,11 @@ impl Processes {
     /// WebGL pueden ir como capa (`ToRenderer::GlLayers`). Solo si cambia.
     pub fn set_gl_layers(&self, page: PageId, on: bool) {
         let Some(p) = self.pages.get(&page) else { return };
-        if p.gl_layers_on.swap(on, std::sync::atomic::Ordering::AcqRel) != on {
-            self.send(p.host, ToRenderer::GlLayers { page, on });
+        if p.gl_layers_on.swap(on, std::sync::atomic::Ordering::AcqRel) != on
+            && let Some(h) = self.hosts.get(&p.host)
+        {
+            // Es un control: no espera tras nada.
+            let _ = crate::host::delivery::post(&h.chan, &ToRenderer::GlLayers { page, on });
         }
     }
 

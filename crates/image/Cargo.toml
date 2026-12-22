@@ -10,5 +10,8 @@ license.workspace = true
 rsm-av1.workspace = true
 rsm-codec.workspace = true
 
+[dev-dependencies]
+rsm-sys.workspace = true
+
 [lints]
 workspace = true

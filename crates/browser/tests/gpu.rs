@@ -16,6 +16,13 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 #[test]
 fn engine_child_entry() {
     if sandbox::is_sandboxed_child() {
@@ -166,7 +173,7 @@ esperar 3000
 capturar f.png
 esperar 3000
 capturar g.png
-esperar_gpu_desactivada
+esperar_gpu_desactivada 600
 gpu gpu.txt
 capturar h.png
 salir
@@ -184,7 +191,7 @@ fn presents_by_gpu_and_falls_back_on_crash() {
         return;
     }
     let Some((_, name)) = hardware() else {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     };
     let script = "esperar_gpu
@@ -233,7 +240,7 @@ fn failing_gpu_process_never_leaves_the_window_unpainted() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     for mode in ["colgado", "hostil", "caida", "perdida", "ajeno", "handle"] {
@@ -259,7 +266,7 @@ fn gpu_process_that_cannot_create_surfaces_is_not_killed() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     // Dos tandas de 40: juntas pasan del tope, pero cada una se contesta antes de la siguiente.
@@ -289,7 +296,7 @@ fn unclaimed_surfaces_are_released_and_oversized_ones_never_asked() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let script = "esperar_gpu
@@ -317,7 +324,7 @@ fn gpu_process_cannot_write_window_pixels() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let script = "esperar_gpu
@@ -489,7 +496,7 @@ fn video_decodes_on_gpu_and_survives_its_crash() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = video_server_with(clip(), ADVANCE_SCRIPT);
@@ -629,7 +636,7 @@ fn paused_video_keeps_its_picture_when_the_gpu_dies() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = video_server_with(clip(), PAUSE_WHEN_ASKED_SCRIPT);
@@ -672,7 +679,7 @@ fn incognito_video_stays_on_its_gpu_and_the_process_closes_with_the_last_window(
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = video_server(clip());
@@ -742,7 +749,7 @@ fn hevc_plays_only_on_gpu() {
     })();
     let _ = std::fs::remove_dir_all(&dir);
     let (Ok(data), true) = (made, decodes) else {
-        println!("OMITIDA: sin codificador o decodificador HEVC de hardware");
+        omitida("sin codificador o decodificador HEVC de hardware");
         return;
     };
     // En la consola y en el titulo, para poder esperarlo.
@@ -884,7 +891,7 @@ fn video_box_never_shows_other_content() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = leak_server(clip());
@@ -966,16 +973,18 @@ fn slow_gpu_start_is_not_a_crash_but_a_stuck_one_is() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
-    let script = "esperar_gpu\ngpu gpu.txt\nsalir\n";
+    // Los topes de estas esperas solo protegen de un cuelgue: con el equipo saturado un arranque
+    // sano (o tres que fallan) pasa de los de por omision (180 y 280 s).
+    let script = "esperar_gpu 600\ngpu gpu.txt\nsalir\n";
     let o = run_app("lento", script, Some("lento"), None, false);
     assert_not_hung(&o);
     let r = o.reports();
     println!("{r:?}");
     assert!(r[0].contains("Running") && r[0].contains("caidas []"), "lento pero vivo: sin caidas: {}", r[0]);
-    let script = "esperar_gpu_desactivada\ngpu gpu.txt\nsalir\n";
+    let script = "esperar_gpu_desactivada 600\ngpu gpu.txt\nsalir\n";
     let o = run_app("dormido", script, Some("dormido"), None, false);
     assert_not_hung(&o);
     let r = o.reports();
@@ -991,7 +1000,7 @@ fn gpu_start_that_burns_cpu_without_finishing_is_a_crash() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let script = "esperar_gpu_desactivada\ngpu gpu.txt\nsalir\n";
@@ -1046,7 +1055,7 @@ fn gpu_process_that_dies_at_birth_is_relaunched_without_a_crash() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let o = run_app("nace-muerto", "esperar_gpu\ngpu gpu.txt\nsalir\n", Some("nace-muerto"), None, false);
@@ -1068,7 +1077,7 @@ fn translucent_page_over_gpu_video_blends_with_the_current_frame() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = leak_server(clip());
@@ -1142,7 +1151,7 @@ fn fullscreen_notice_stays_above_a_gpu_video() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = video_server_with(clip(), FULL_SCRIPT);
@@ -1529,7 +1538,7 @@ fn gpu_to_software_without_a_keyframe_ahead_keeps_playing() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let clip = one_keyframe_clip();
@@ -1579,7 +1588,7 @@ fn gpu_that_leaves_a_drain_unanswered_is_expelled_and_the_video_ends() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = video_server(clip());
@@ -1606,7 +1615,7 @@ fn gpu_that_hangs_at_the_final_drain_lets_the_video_end() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = video_server(clip());
@@ -1632,7 +1641,7 @@ fn video_returns_to_the_gpu_after_falling_to_software() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = video_server(clip());
@@ -1726,11 +1735,11 @@ fn vp9_mse_plays_on_gpu_and_falls_back_to_software() {
         return;
     }
     let Ok(dir) = std::env::var("RSM_VP9_VECTORES") else {
-        println!("OMITIDA: sin RSM_VP9_VECTORES");
+        omitida("sin RSM_VP9_VECTORES");
         return;
     };
     if !rsm_sys::gpu::Device::create(rsm_sys::gpu::Driver::Hardware, true).is_ok_and(|d| d.hw_codec_max(rsm_sys::gpu::HwCodec::Vp9Profile0).is_some()) {
-        println!("OMITIDA: sin VP9 por hardware");
+        omitida("sin VP9 por hardware");
         return;
     }
     // `late`: el proceso de GPU arranca 3 s tarde y la pagina pregunta antes. Si no, la pagina
@@ -1794,4 +1803,72 @@ fn vp9_mse_plays_on_gpu_and_falls_back_to_software() {
     // GPU).
     let (title, r) = run("vp90-2-03-size-352x288.webm", false, true);
     assert_eq!(title, "fin 2 352x288", "{r}");
+}
+
+/// Variable con la que este binario hace de navegador (ver `fake_browser_entry`).
+const FAKE_BROWSER: &str = "RSM_NAVEGADOR_FALSO";
+
+/// Hace de navegador: lanza el proceso de GPU como lo hace el navegador, dice su pid y espera a
+/// que lo maten.
+#[test]
+fn fake_browser_entry() {
+    if std::env::var_os(FAKE_BROWSER).is_none() || sandbox::is_sandboxed_child() {
+        return;
+    }
+    let mut cfg = sandbox::gpu_config();
+    cfg.args = args("gpu_child_entry");
+    // `dormido`: duerme un minuto antes de saludar, sin leer el canal, asi que cerrarse este no lo
+    // termina: solo el job. No llega a tocar el controlador: vale en un equipo sin GPU.
+    cfg.env = vec![(rsmium::gpu::ENV.into(), "1".into()), (rsmium::gpu::ENV_TEST.into(), "dormido".into())];
+    cfg.limits = rsmium::gpu::channel_limits();
+    let (process, _channel) = sandbox::launch(&cfg).unwrap();
+    println!("GPU-PID {}", process.pid());
+    std::thread::sleep(Duration::from_secs(120));
+}
+
+/// Si el navegador muere de golpe, su proceso de GPU termina aunque no este leyendo el canal: lo
+/// termina el sistema al cerrarse el job, cuyo unico handle tenia el navegador.
+#[test]
+fn gpu_process_ends_with_an_abruptly_killed_browser() {
+    use rsm_sys::process::{Process, ProcessAccess};
+    use std::io::BufRead;
+    struct Browser(std::process::Child);
+    impl Drop for Browser {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    // La prueba se lanza a si misma para hacer de navegador. `sandbox::launch` no sirve: el navegador
+    // tiene que poder lanzar a su vez su proceso de GPU.
+    #[allow(clippy::disallowed_methods)]
+    let mut browser = Browser(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["fake_browser_entry", "--exact", "--nocapture", "--test-threads=1"])
+            .env(FAKE_BROWSER, "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let out = std::io::BufReader::new(browser.0.stdout.take().unwrap());
+    let pid: u32 = out
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|l| l.split_once("GPU-PID ").and_then(|(_, p)| p.trim().parse().ok()))
+        .expect("el navegador falso no lanzo el proceso de GPU");
+    // Un proceso terminado no deja abrirse o ya no tiene memoria.
+    let alive = || Process::open(pid, ProcessAccess::QueryLimited).and_then(|p| p.memory_usage()).is_ok_and(|m| m.working_set > 0);
+    assert!(alive(), "el proceso de GPU {pid} no estaba vivo antes de matar al navegador");
+    // `TerminateProcess`: el navegador no ejecuta nada mas.
+    browser.0.kill().unwrap();
+    browser.0.wait().unwrap();
+    // El plazo solo corta el fallo: dormido, el proceso acabaria solo pasado un minuto.
+    let end = Instant::now() + Duration::from_secs(30);
+    while alive() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!alive(), "el proceso de GPU {pid} sigue vivo sin su navegador");
 }

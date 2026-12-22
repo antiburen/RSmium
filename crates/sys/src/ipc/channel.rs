@@ -6,7 +6,7 @@ use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Tamano del bloque de lectura y escritura: la memoria del receptor crece por bloques.
 const CHUNK: usize = 64 * 1024;
@@ -19,6 +19,55 @@ const MAX_CONTROL_MESSAGE: usize = 4 << 10;
 /// Sitio de la cola por encima de `max_queued_bytes`, solo para mensajes de control.
 const CONTROL_RESERVE: usize = 1 << 20;
 
+/// Las esperas con plazo se hacen en tramos de esto.
+const SLICE: Duration = Duration::from_millis(500);
+/// Lo que puede pasar entre dos tramos, ademas del propio tramo, antes de entender que este
+/// proceso estuvo parado.
+const STOPPED: Duration = Duration::from_secs(2);
+
+/// Un plazo que solo corre mientras corre este proceso. Se espera en tramos y cada uno cuenta lo
+/// que pidio; si entre dos pasa mucho mas (el equipo durmio o hiberno, o un depurador o el
+/// planificador tuvieron parado el proceso), el otro extremo no ha tenido ocasion de contestar y la
+/// cuenta empieza de cero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Patience {
+    waited: Duration,
+    last: Instant,
+}
+
+impl Patience {
+    /// Empieza a esperar en `now`.
+    pub fn new(now: Instant) -> Patience {
+        Patience { waited: Duration::ZERO, last: now }
+    }
+
+    /// Anota un tramo de `asked` sin resultado, que acaba en `now`, y devuelve lo esperado que
+    /// cuenta.
+    pub fn round(&mut self, asked: Duration, now: Instant) -> Duration {
+        let passed = now.saturating_duration_since(self.last);
+        self.last = now;
+        self.waited = if passed > asked.saturating_add(STOPPED) { Duration::ZERO } else { self.waited.saturating_add(asked) };
+        self.waited
+    }
+}
+
+/// Llama a `wait` por tramos hasta que de algo o se agote `limit` (ver [`Patience`]). `now` es el
+/// reloj.
+fn wait_running<T>(limit: Duration, mut now: impl FnMut() -> Instant, mut wait: impl FnMut(Duration) -> Option<T>) -> Option<T> {
+    let mut patience = Patience::new(now());
+    let mut waited = Duration::ZERO;
+    loop {
+        let slice = SLICE.min(limit.saturating_sub(waited));
+        if let Some(done) = wait(slice) {
+            return Some(done);
+        }
+        waited = patience.round(slice, now());
+        if waited >= limit {
+            return None;
+        }
+    }
+}
+
 /// Limites de un canal. Todos son explicitos y aplican a cada extremo por separado.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -30,6 +79,8 @@ pub struct Limits {
     /// canal se rompe en lugar de bloquear para siempre. `None`: sin limite.
     pub write_timeout: Option<Duration>,
     /// Tiempo maximo esperando un mensaje completo. `None`: sin limite.
+    ///
+    /// Los dos plazos solo corren mientras corre este proceso (ver [`Patience`]).
     pub read_timeout: Option<Duration>,
 }
 
@@ -186,7 +237,11 @@ impl Inner {
         }
         let handles = [ev, self.stop.as_raw_handle()];
         // SAFETY: dos handles de evento validos.
-        let w = unsafe { k32::WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout_ms(timeout)) };
+        let wait = |t: Option<Duration>| unsafe { k32::WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout_ms(t)) };
+        let w = match timeout {
+            None => wait(None),
+            Some(limit) => wait_running(limit, Instant::now, |slice| Some(wait(Some(slice))).filter(|&w| w != k32::WAIT_TIMEOUT)).unwrap_or(k32::WAIT_TIMEOUT),
+        };
         let mut n = 0u32;
         if w != k32::WAIT_OBJECT_0 {
             let err = match w {
@@ -398,6 +453,7 @@ impl Channel {
                 st.bytes -= msg.len();
                 if r.is_err() {
                     st.closed = true;
+                    st.stalled |= matches!(r, Err(IpcError::TimedOut));
                     st.failed = true;
                     st.msgs.clear();
                     st.bytes = 0;
@@ -436,6 +492,8 @@ struct QueueState {
     bytes: usize,
     closed: bool,
     failed: bool,
+    /// El otro extremo no recoge (ver [`AsyncChannel::stalled`]).
+    stalled: bool,
     /// Aviso pendiente de que la cola bajo (ver [`AsyncChannel::when_below`]).
     drained: Option<(usize, Drained)>,
 }
@@ -459,6 +517,13 @@ pub struct AsyncChannel {
 impl AsyncChannel {
     /// Encola un mensaje sin bloquear.
     pub fn send(&self, msg: Vec<u8>) -> Result<(), IpcError> {
+        self.send_below(msg, usize::MAX)
+    }
+
+    /// Como [`Self::send`], pero solo encola mientras lo pendiente no llegue a `ceiling`: para
+    /// quien puede esperar (datos en bloque) y asi deja sitio en la cola a los demas. Un mensaje
+    /// mayor que `ceiling` entra si la cola esta por debajo. Sin sitio: [`IpcError::QueueFull`].
+    pub fn send_below(&self, msg: Vec<u8>, ceiling: usize) -> Result<(), IpcError> {
         let limits = self.chan.limits();
         if msg.len() > limits.max_message {
             return Err(IpcError::TooLarge { len: msg.len(), max: limits.max_message });
@@ -470,7 +535,7 @@ impl AsyncChannel {
         if st.closed {
             return Err(IpcError::Closed);
         }
-        if st.bytes.saturating_add(msg.len()) > limits.max_queued_bytes {
+        if st.bytes >= ceiling || st.bytes.saturating_add(msg.len()) > limits.max_queued_bytes {
             return Err(IpcError::QueueFull);
         }
         st.bytes += msg.len();
@@ -499,12 +564,19 @@ impl AsyncChannel {
             return Err(IpcError::Closed);
         }
         if st.bytes.saturating_add(msg.len()) > limits.max_queued_bytes.saturating_add(CONTROL_RESERVE) {
+            st.stalled = true;
             return Err(IpcError::Unresponsive);
         }
         st.bytes += msg.len();
         st.msgs.push_back(msg);
         self.queue.cv.notify_one();
         Ok(())
+    }
+
+    /// El otro extremo dejo de recoger lo que se le manda: un mensaje no salio en `write_timeout` o
+    /// uno de control ya no cupo en su reserva. No se deshace: quien lo ve lo da por perdido.
+    pub fn stalled(&self) -> bool {
+        lock(&self.queue.state).stalled
     }
 
     /// Bytes pendientes de escribir (incluido el mensaje en curso).
@@ -620,6 +692,81 @@ mod tests {
         assert_eq!(rx.recv_timeout(Duration::from_secs(60)), Ok(1));
     }
 
+    /// Quien manda datos en bloque con un techo deja sitio en la cola a los demas.
+    #[test]
+    fn send_below_leaves_room_for_others() {
+        let limits = Limits { max_message: 8 << 20, max_queued_bytes: 8 << 20, write_timeout: None, ..Limits::default() };
+        let (a, b) = Channel::pair_with(limits).unwrap();
+        let a = a.spawn(|_| {}).unwrap();
+        // Mayor que el techo, con la cola vacia: entra. No cabe en la tuberia, asi que se queda.
+        a.send_below(vec![1; 2 << 20], 1 << 20).unwrap();
+        assert!(matches!(a.send_below(vec![2], 1 << 20), Err(IpcError::QueueFull)));
+        a.send(vec![3]).unwrap();
+        assert_eq!(b.recv().unwrap().len(), 2 << 20);
+        assert_eq!(b.recv().unwrap(), vec![3]);
+        assert!(!a.stalled());
+    }
+
+    /// Un mensaje que no sale en `write_timeout` es un extremo que no recoge; uno que se cierra, no.
+    #[test]
+    fn stalled_is_a_peer_that_does_not_read() {
+        let limits = Limits { write_timeout: Some(Duration::from_millis(50)), ..Limits::default() };
+        let (a, _b) = Channel::pair_with(limits).unwrap();
+        let a = a.spawn(|_| {}).unwrap();
+        a.send(vec![1; 1 << 20]).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while !a.stalled() {
+            assert!(std::time::Instant::now() < until);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let (a, b) = Channel::pair().unwrap();
+        let a = a.spawn(|_| {}).unwrap();
+        drop(b);
+        while a.send(vec![1; 1 << 16]).is_ok() {
+            assert!(std::time::Instant::now() < until);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!a.stalled());
+    }
+
+    /// El plazo solo corre mientras corre el proceso: una parada (suspension, hibernacion,
+    /// depurador) no cuenta, y despues hay que esperar otra vez el plazo entero.
+    #[test]
+    fn a_stop_of_the_process_does_not_count_against_the_peer() {
+        let start = Instant::now();
+        // Reloj y espera falsos: cada tramo adelanta el reloj lo pedido, mas una parada en la ronda
+        // que diga `stops`. Devuelve cuantas rondas hicieron falta para agotar 20 s.
+        let rounds = |stops: &[(u32, Duration)]| {
+            let clock = std::cell::Cell::new(start);
+            let mut done = 0;
+            let out = wait_running(
+                Duration::from_secs(20),
+                || clock.get(),
+                |slice| {
+                    done += 1;
+                    let stop = stops.iter().find(|s| s.0 == done).map_or(Duration::ZERO, |s| s.1);
+                    clock.set(clock.get() + slice + stop);
+                    None::<()>
+                },
+            );
+            assert!(out.is_none());
+            done
+        };
+        assert_eq!(rounds(&[]), 40);
+        // Ocho horas dormido a falta de una ronda: quedan las 40 enteras.
+        assert_eq!(rounds(&[(39, Duration::from_secs(8 * 3600))]), 79);
+        assert_eq!(rounds(&[(10, Duration::from_secs(30)), (45, Duration::from_secs(30))]), 85);
+        // Una ronda algo lenta cuenta como una mas.
+        assert_eq!(rounds(&[(1, Duration::from_secs(1))]), 40);
+        // Una parada entre dos tramos tambien.
+        let mut patience = Patience::new(start);
+        let half = Duration::from_millis(500);
+        assert_eq!(patience.round(half, start + half), half);
+        assert_eq!(patience.round(half, start + Duration::from_secs(60)), Duration::ZERO);
+        // Lo que llega se devuelve en su tramo.
+        assert_eq!(wait_running(Duration::from_secs(20), Instant::now, |_| Some(7)), Some(7));
+    }
+
     /// Los mensajes de control entran con la cola llena, en su sitio entre los demas; solo si son
     /// pequenos, y hasta que se llena la reserva.
     #[test]
@@ -633,6 +780,7 @@ mod tests {
         a.send_control(vec![3; 10]).unwrap();
         assert!(matches!(a.send_control(vec![0; MAX_CONTROL_MESSAGE + 1]), Err(IpcError::TooLarge { .. })));
         let mut queued = 0;
+        assert!(!a.stalled());
         let full = loop {
             match a.send_control(vec![4; MAX_CONTROL_MESSAGE]) {
                 Ok(()) => queued += 1,
@@ -640,6 +788,7 @@ mod tests {
             }
         };
         assert!(matches!(full, IpcError::Unresponsive), "{full}");
+        assert!(a.stalled(), "ni en la reserva: el otro extremo no recoge");
         assert_eq!(queued, (CONTROL_RESERVE - 10) / MAX_CONTROL_MESSAGE);
         assert_eq!(b.recv().unwrap().len(), 1 << 20);
         assert_eq!(b.recv().unwrap(), vec![3; 10]);
@@ -765,36 +914,31 @@ mod tests {
 
     #[test]
     fn hostile_peer_that_never_reads_cannot_block_sender() {
-        let limits = Limits { max_message: 1 << 20, max_queued_bytes: 4 << 20, write_timeout: Some(Duration::from_millis(300)), read_timeout: None };
+        // Sin plazo de escritura, el escritor no se rinde nunca: un `send` que esperara al otro
+        // extremo no volveria, y cada uno ha de contestar que la cola esta llena.
+        let limits = Limits { max_message: 1 << 20, max_queued_bytes: 4 << 20, write_timeout: None, read_timeout: None };
         let (a, _peer_never_reads) = Channel::pair_with(limits).unwrap();
+        let ac = a.spawn(|_| {}).unwrap();
         let (tx, rx) = mpsc::channel();
-        let ac = a
-            .spawn(move |m| {
-                let _ = tx.send(m.is_ok());
-            })
-            .unwrap();
-        let start = std::time::Instant::now();
-        let mut full = false;
-        for _ in 0..64 {
-            match ac.send(vec![0u8; 1 << 20]) {
-                Ok(()) => {}
-                Err(IpcError::QueueFull | IpcError::Broken) => {
-                    full = true;
-                    break;
-                }
-                Err(e) => panic!("{e}"),
-            }
-        }
-        assert!(full, "la cola debe acotarse");
-        assert!(start.elapsed() < Duration::from_millis(250), "send no debe bloquear");
-        // El escritor se rinde por tiempo y el canal queda roto.
+        let sender = thread::spawn(move || {
+            let full = (0..64).find_map(|_| ac.send(vec![0u8; 1 << 20]).err());
+            let _ = tx.send(matches!(full, Some(IpcError::QueueFull)));
+            ac
+        });
+        // El plazo solo protege de un cuelgue.
+        assert_eq!(rx.recv_timeout(Duration::from_secs(60)), Ok(true), "la cola debe acotarse sin bloquear `send`");
+        drop(sender.join().unwrap());
+
+        // Con plazo, el escritor se rinde y el canal queda roto.
+        let limits = Limits { write_timeout: Some(Duration::from_millis(300)), ..limits };
+        let (a, _peer_never_reads) = Channel::pair_with(limits).unwrap();
+        let ac = a.spawn(|_| {}).unwrap();
+        ac.send(vec![0u8; 1 << 20]).unwrap();
         let t0 = std::time::Instant::now();
-        while ac.is_alive() && t0.elapsed() < Duration::from_secs(5) {
+        while ac.is_alive() && t0.elapsed() < Duration::from_secs(60) {
             thread::sleep(Duration::from_millis(20));
         }
         assert!(!ac.is_alive());
-        drop(ac);
-        drop(rx);
     }
 
     #[test]

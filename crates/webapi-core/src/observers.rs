@@ -263,8 +263,19 @@ pub fn run_intersection(cx: &Cx, rt: &mut Runtime) -> Res<()> {
             Some(ObjData::Observer(o)) => (o.targets.iter().map(|t| (t.node, t.last)).collect::<Vec<_>>(), o.root, o.margin.clone(), o.thresholds.clone()),
             _ => continue,
         };
-        let vp = cx.host().viewport();
-        let px = margin_px(&margin, vp.width, vp.height);
+        // Los porcentajes de `rootMargin` se miden sobre la raiz; la implicita es el viewport sin
+        // sus barras, como `clientWidth`.
+        let base = match root {
+            None => {
+                let m = cx.with_host(|h, doc| h.scroll_metrics(doc, None));
+                (m.client_width, m.client_height)
+            }
+            Some(_) => {
+                let vp = cx.host().viewport();
+                (vp.width, vp.height)
+            }
+        };
+        let px = margin_px(&margin, base.0, base.1);
         let mut entries = Vec::new();
         for (n, last) in targets {
             if cx.doc().get(n).is_none() {

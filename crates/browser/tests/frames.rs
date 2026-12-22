@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 
 use rsm_net::{Client, Config, Request};
-use rsm_protocol::{Bytes, FramePlacement, InputEvent, Modifiers, MouseButton, Rect, ReferrerPolicy, ToBrowser, ToRenderer, WindowRef};
+use rsm_protocol::{Bytes, FramePlacement, InputEvent, LoadState, Modifiers, MouseButton, Rect, ReferrerPolicy, ToBrowser, ToRenderer, WindowRef};
 use rsm_sys::sandbox;
 use rsm_url::Url;
 use rsmium::host::fonts::FontShare;
@@ -130,11 +130,15 @@ fn net() -> NetContext {
 }
 
 fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
+    // Los plazos cortos de cuelgue son para los renderers hostiles, que lo provocan a proposito. A
+    // uno de verdad, con el equipo saturado, le pasan mas de 3 s sin contestar (o 6 sin saludar) y
+    // se le mataba: su marco quedaba vacio y la pagina no terminaba.
+    let hang = if entry == "engine_child_entry" { 60 } else { 3 };
     let cfg = HostConfig {
         launch_args: [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
         launch_env: env,
         ping_interval: Duration::from_millis(300),
-        hang_timeout: Duration::from_secs(3),
+        hang_timeout: Duration::from_secs(hang),
         log_console: true,
         gpu: gpu_on(),
         ..HostConfig::default()
@@ -1130,6 +1134,7 @@ fn hostile_main() -> ! {
         user_gesture,
         replace: false,
         form: true,
+        opener: false,
         referrer_policy: ReferrerPolicy::Default,
     };
     let post = |page: u32, target: WindowRef, origin: &str, text: &str| ToBrowser::PostMessage {
@@ -1181,6 +1186,7 @@ fn hostile_main() -> ! {
                     user_gesture: true,
                     replace: false,
                     form: false,
+                    opener: false,
                     referrer_policy: ReferrerPolicy::Default,
                 });
                 send(&ToBrowser::NavigateFrame {
@@ -1195,8 +1201,11 @@ fn hostile_main() -> ! {
                     user_gesture: true,
                     replace: false,
                     form: false,
+                    opener: false,
                     referrer_policy: ReferrerPolicy::Default,
                 });
+                // El ultimo: cuando llega, lo anterior que fuera a llegar ya ha llegado.
+                send(&post(page, WindowRef::Parent {}, "*", "fin"));
             }
             // Mensajes en nombre de la pagina que lo contiene, que es de otro renderer.
             "suplantar" => {
@@ -1280,6 +1289,22 @@ fn hostile_main() -> ! {
                 send(&form_to("_top", "http://127.0.0.3/directo".into(), false));
             }
             "caida" => std::process::exit(9),
+            "lento" => {
+                // Como un proceso que casi no tiene turno: gasta un poco de CPU de cuando en cuando y
+                // no contesta a los latidos hasta pasados 10 s (el plazo del vigilante es 3 s).
+                let cpu = || rsm_sys::process::current_cpu_time().unwrap();
+                let end = std::time::Instant::now() + Duration::from_secs(10);
+                while std::time::Instant::now() < end {
+                    let spent = cpu() + Duration::from_millis(40);
+                    while cpu() < spent {}
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                send(&post(page, WindowRef::Parent {}, "*", "sigo aqui"));
+            }
+            "carga_y_cae" => {
+                send(&ToBrowser::LoadStateChanged { page, doc, state: LoadState::Complete, progress: 1.0 });
+                std::process::exit(9);
+            }
             "colgado" => std::thread::sleep(Duration::from_secs(120)),
             "parpadeo" => std::thread::sleep(Duration::from_secs(120)),
             // "hambre_arranque": solo se prueba el arranque; despues no responde.
@@ -1332,9 +1357,9 @@ fn hostile_main() -> ! {
             // "pestana_ocupada": oculta, encadena tareas largas (8 s: mas que el plazo del vigilante
             // y que lo que tarda en responder un proceso que solo esperaba CPU) en los latidos 1 a 3
             // y despues en uno de cada tres; en los demas responde enseguida.
-            // "pestana_tardia": como la ocupada, pero las tareas de los latidos 1 y 2 duran 5,5 s:
-            // con la prioridad devuelta (a los 3 s) responde 2,5 s despues, tarde para un proceso
-            // que solo esperaba CPU (mas de un cuarto del plazo) pero dentro del plazo.
+            // "pestana_tardia": como la ocupada, pero la tarea del latido 1 sigue 2,5 s despues de que
+            // le devuelvan la prioridad (tarde para un proceso que solo esperaba CPU, mas de un
+            // cuarto del plazo) y la del latido 2 dura 5,5 s.
             Ok(ToRenderer::Visibility { visible: false, .. }) if matches!(scenario.as_str(), "pestana_ocupada" | "pestana_tardia") && !framed => {
                 busy_pings = Some(0)
             }
@@ -1342,7 +1367,15 @@ fn hostile_main() -> ! {
                 let k = busy_pings.unwrap_or_default() + 1;
                 busy_pings = Some(k);
                 if scenario == "pestana_tardia" {
-                    if k <= 2 {
+                    if k == 1 {
+                        // Desde la subida, no desde el latido: con el equipo ocupado el navegador
+                        // puede darla tarde. El tope es por si no la da (ya la tuvo antes).
+                        let end = std::time::Instant::now() + Duration::from_secs(20);
+                        while background() && std::time::Instant::now() < end {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        std::thread::sleep(Duration::from_millis(2500));
+                    } else if k == 2 {
                         std::thread::sleep(Duration::from_millis(5500));
                     }
                 } else if k <= 3 || k.is_multiple_of(3) {
@@ -1369,6 +1402,9 @@ fn hostile_main() -> ! {
             }
             Ok(ToRenderer::FrameLoaded { frame, .. }) => {
                 say(format!("cargado {frame}"));
+            }
+            Ok(ToRenderer::Input { event: InputEvent::MouseDown { .. }, .. }) if scenario == "carga_y_cae" => {
+                say("clic visto".into());
             }
             Ok(ToRenderer::CookieReply { request, cookies, .. }) => {
                 say(format!("cookies {request}={cookies}"));
@@ -1466,6 +1502,10 @@ fn hostile_frame_cannot_forge_origin_or_reach_other_windows() {
     let want = format!("mensaje origen={} fuente=Child {{ frame: 7 }} datos=hola", b.base);
     assert!(console_has(&mut p, &mut seen, page, &want), "{:#?}", p.console(page));
     assert!(console_has(&mut p, &mut seen, page, "Navegación bloqueada"), "{:#?}", p.console(page));
+    // El mensaje enviado al final y el segundo bloqueo: se esperan, no se supone que ya estan.
+    assert!(console_has(&mut p, &mut seen, page, "datos=fin"), "{:#?}", p.console(page));
+    let both = |p: &Processes, _: &Seen| p.console(page).iter().filter(|l| l.contains("Navegaci\u{f3}n bloqueada")).count() >= 2;
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), both), "{:#?}", p.console(page));
     pump(&mut p, &mut seen, Duration::from_millis(500), |_, _| false);
     let console = p.console(page).join("\n");
     assert!(!console.contains("no debe llegar"), "{console}");
@@ -1549,6 +1589,19 @@ fn crashed_or_hung_frame_does_not_take_the_tab_down() {
     }
 }
 
+/// El proceso de un marco que ya habia cargado cae: su elemento no vuelve a disparar `load` (como
+/// en Chrome, que no lo dispara al perder el proceso de un marco).
+#[test]
+fn a_frame_lost_after_loading_does_not_load_again() {
+    let (mut p, page, _a, _b) = hostile("carga_y_cae");
+    let mut seen = Seen::default();
+    assert!(console_has(&mut p, &mut seen, page, "El proceso de un marco"), "{:#?}", p.console(page));
+    // La pagina atiende en orden: cuando conteste a este clic ya habra contado todas las cargas.
+    click(&mut p, page, 300, 300);
+    assert!(console_has(&mut p, &mut seen, page, "clic visto"), "{:#?}", p.console(page));
+    assert_eq!(p.console(page).iter().filter(|l| l.contains("cargado 7")).count(), 1, "{:#?}", p.console(page));
+}
+
 fn frame_lost(p: &Processes, page: u32) -> bool {
     p.console(page).iter().any(|l| l.contains("El proceso de un marco"))
 }
@@ -1575,6 +1628,19 @@ fn starved_background_frame_is_not_taken_for_hung() {
     let (n, bg) = frame_priority(&p, page).expect("el marco sigue");
     assert!(n >= 2 && bg == Some(true), "{n} {bg:?}");
     assert!(!seen.events.iter().any(|e| matches!(e, PageEvent::Gone { .. } | PageEvent::Unresponsive { .. })), "{:?}", seen.events);
+}
+
+/// Un marco que se ve y tarda mucho mas que el plazo en contestar, pero va gastando CPU (poca), no
+/// esta colgado: con el equipo saturado un proceso sano puede ir asi.
+#[test]
+fn a_frame_starved_of_cpu_is_not_closed() {
+    let (mut p, page, _a, _b) = hostile("lento");
+    let mut seen = Seen::default();
+    let said = |p: &Processes| p.console(page).iter().any(|l| l.contains("sigo aqui"));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(60), |p, _| said(p) || frame_lost(p, page));
+    assert!(!frame_lost(&p, page), "{:#?}", p.console(page));
+    assert!(said(&p), "{:#?}", p.console(page));
+    assert_eq!(p.frame_pages(page).len(), 1);
 }
 
 /// Lo mismo al arrancar: el proceso del marco no saluda mientras esta en segundo plano. Se le sube
@@ -1661,10 +1727,14 @@ fn hung_background_tab_goes_back_to_background() {
     let hung = |s: &Seen| s.events.iter().any(|e| matches!(e, PageEvent::Unresponsive { hung: true, .. }));
     // Cuando se vio la ultima subida: el plazo empieza de nuevo en ella.
     let boosted_at = std::cell::Cell::new((0, Instant::now()));
+    // La subida ocurrio despues de la ultima mirada que aun no la veia: se cuenta desde esa, para
+    // que verla tarde (un equipo cargado) no acorte el plazo medido.
+    let looked = std::cell::Cell::new(Instant::now());
     let done = |p: &Processes, s: &Seen| {
         let n = p.priority_restores(page);
+        let before = looked.replace(Instant::now());
         if n != boosted_at.get().0 {
-            boosted_at.set((n, Instant::now()));
+            boosted_at.set((n, before));
         }
         hung(s)
     };
@@ -2144,4 +2214,38 @@ fn frames_see_their_referrer_and_the_frames_of_other_windows() {
     );
     assert_eq!(seen.title(), expected, "{:#?}", p.console(page));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// El navegador dice al documento como se llego a el: recarga o historial, cuantas
+/// redirecciones siguio su peticion y por que protocolo.
+#[test]
+fn navigation_timing_tells_redirects_and_reloads() {
+    let a = Site::start("127.0.0.1");
+    a.page_with("/salta", "Location: /llega\r\n", "");
+    a.page(
+        "/llega",
+        "<!DOCTYPE html><script>const n = performance.getEntriesByType('navigation')[0];
+         document.title = [n.type, n.redirectCount, n.nextHopProtocol].join()</script>",
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", Vec::new());
+    for (kind, path, want) in [(0, "/salta", "navigate,1,http/1.1"), (1, "/llega", "reload,0,http/1.1"), (2, "/llega", "back_forward,0,http/1.1")] {
+        let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&a.url(path)).unwrap())).collect().unwrap();
+        let options = PageOptions {
+            key: SiteKey::for_document(&head.url, &head.headers, true),
+            net: net.clone(),
+            width: 640,
+            height: 400,
+            scale: 1.0,
+            zoom: 1.0,
+            visible: true,
+        };
+        let page = p.create_page(options).unwrap();
+        p.set_navigation_kind(page, kind);
+        let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+        assert!(p.document_data(page, doc, &body));
+        p.document_end(page, doc, None);
+        let mut seen = Seen::default();
+        assert!(pump(&mut p, &mut seen, Duration::from_secs(120), |_, s| s.title() == want), "{:?}", seen.titles);
+    }
 }

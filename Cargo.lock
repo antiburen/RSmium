@@ -76,6 +76,7 @@ dependencies = [
  "rsm-css-values",
  "rsm-dom",
  "rsm-selectors",
+ "rsm-sys",
 ]
 
 [[package]]
@@ -110,6 +111,9 @@ dependencies = [
 [[package]]
 name = "rsm-encoding"
 version = "0.1.0"
+dependencies = [
+ "rsm-sys",
+]
 
 [[package]]
 name = "rsm-engine"
@@ -118,6 +122,7 @@ dependencies = [
  "rsm-anim",
  "rsm-cache",
  "rsm-canvas",
+ "rsm-codec",
  "rsm-css",
  "rsm-dom",
  "rsm-editing",
@@ -128,6 +133,7 @@ dependencies = [
  "rsm-js",
  "rsm-layout",
  "rsm-media",
+ "rsm-shmem",
  "rsm-strings",
  "rsm-sys",
  "rsm-text",
@@ -160,6 +166,7 @@ version = "0.1.0"
 dependencies = [
  "rsm-cache",
  "rsm-cache-wire",
+ "rsm-codec",
  "rsm-encoding",
  "rsm-gfx",
  "rsm-gpuproc",
@@ -200,6 +207,7 @@ version = "0.1.0"
 dependencies = [
  "rsm-av1",
  "rsm-codec",
+ "rsm-sys",
 ]
 
 [[package]]
@@ -238,6 +246,7 @@ version = "0.1.0"
 dependencies = [
  "rsm-css",
  "rsm-dom",
+ "rsm-sys",
  "rsm-text",
 ]
 
@@ -346,6 +355,9 @@ dependencies = [
 [[package]]
 name = "rsm-url"
 version = "0.1.0"
+dependencies = [
+ "rsm-sys",
+]
 
 [[package]]
 name = "rsm-wasm"
@@ -373,8 +385,10 @@ dependencies = [
  "rsm-webapi-canvas",
  "rsm-webapi-coord",
  "rsm-webapi-core",
+ "rsm-webapi-credentials",
  "rsm-webapi-crypto",
  "rsm-webapi-cssom",
+ "rsm-webapi-dom",
  "rsm-webapi-fonts",
  "rsm-webapi-host",
  "rsm-webapi-idb",
@@ -441,7 +455,18 @@ dependencies = [
  "rsm-js",
  "rsm-shmem",
  "rsm-strings",
+ "rsm-sys",
  "rsm-url",
+ "rsm-webapi-host",
+]
+
+[[package]]
+name = "rsm-webapi-credentials"
+version = "0.1.0"
+dependencies = [
+ "rsm-codec",
+ "rsm-js",
+ "rsm-webapi-core",
  "rsm-webapi-host",
 ]
 
@@ -463,6 +488,16 @@ dependencies = [
  "rsm-js",
  "rsm-webapi-core",
  "rsm-webapi-host",
+]
+
+[[package]]
+name = "rsm-webapi-dom"
+version = "0.1.0"
+dependencies = [
+ "rsm-dom",
+ "rsm-html",
+ "rsm-js",
+ "rsm-webapi-core",
 ]
 
 [[package]]

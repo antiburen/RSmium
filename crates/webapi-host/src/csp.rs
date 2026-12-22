@@ -229,6 +229,11 @@ impl Policy {
         list.iter().any(|s| source_matches(s, url, doc) || source_matches(s, &web, doc))
     }
 
+    /// Medios y sus subtitulos: `media-src`, con `default-src` de respaldo.
+    pub fn allows_media(&self, url: &Url, doc: &Url) -> bool {
+        self.effective(MEDIA).is_none_or(|l| l.iter().any(|s| source_matches(s, url, doc)))
+    }
+
     /// Script externo.
     pub fn allows_url(&self, url: &Url, doc: &Url, nonce: &str, parser_inserted: bool) -> bool {
         let Some(list) = self.list(Kind::Element) else { return true };

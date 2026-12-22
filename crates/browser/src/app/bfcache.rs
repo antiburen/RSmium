@@ -97,6 +97,7 @@ impl App {
         let c = tab.bfcache.remove(k);
         tab.held = held.map(|i| (i, Instant::now()));
         tab.page = Some(page);
+        self.s.procs.tab_page(tab.id, page);
         tab.view = View::Web;
         tab.security = c.security;
         tab.address_space = c.address_space;

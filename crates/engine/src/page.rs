@@ -114,8 +114,14 @@ pub(crate) struct Doc {
     pub(crate) frame_at: Option<Instant>,
     /// Desplazamiento del documento ya comunicado con `scroll`.
     pub(crate) scroll_seen: (f32, f32),
+    /// Lo que la pintura le cuenta a `performance`.
+    pub(crate) watch: crate::perfwatch::Watch,
+    /// Hubo entrada del usuario desde el ultimo paso de "actualizar el renderizado".
+    pub(crate) input_waiting: bool,
     /// Estilos ya ofrecidos a los observadores de tamano e interseccion.
     pub(crate) observed: (u64, (f32, f32)),
+    /// Algun script observo un tamano o una interseccion: un cambio de geometria pide fotograma.
+    pub(crate) observers: bool,
     /// Cupo de mensajes de consola: instante de la ultima reposicion y cuantos quedan.
     pub(crate) console_quota: (Instant, f32),
     /// Ya se esta atendiendo la cola de los scripts.
@@ -236,12 +242,17 @@ pub struct Page {
     clock: DocTime,
     /// Reloj manual ([`Self::set_manual_clock`]).
     manual: bool,
+    /// Lo que avanza el reloj manual en cada lectura y lo que las lecturas lo llevan adelantado.
+    step: std::time::Duration,
+    read_ahead: std::time::Duration,
     /// Enlaces que el anfitrion da por visitados para los documentos siguientes.
     visited: Rc<std::collections::HashSet<String>>,
     /// La pagina es un marco dentro de otra.
     frame: Option<FrameOptions>,
     /// Lo ultimo que el navegador dijo de los marcos de otras ventanas para el documento actual.
     frame_tree: Option<FrameTree>,
+    /// Lo que se sabe de la ventana del documento que se va a cargar (ver [`WindowState`]).
+    window_context: Option<WindowState>,
     pub(crate) doc: Option<Doc>,
     /// Cuando acabo el ultimo calculo de estilos y layout, y lo que costo.
     laid: Option<(Instant, Duration)>,
@@ -289,13 +300,26 @@ impl Page {
             composited: o.composited,
             subframe: false,
             no_scrollbars: false,
+            autoplay: false,
             frame_margin: (None, None),
             formats: None,
             video_overlay: false,
             gl_overlay: false,
             screen: None,
         };
-        Page { env, clock: DocTime::default(), manual: false, visited: Rc::default(), frame: None, frame_tree: None, doc: None, laid: None }
+        Page {
+            env,
+            clock: DocTime::default(),
+            manual: false,
+            step: std::time::Duration::ZERO,
+            read_ahead: std::time::Duration::ZERO,
+            visited: Rc::default(),
+            frame: None,
+            frame_tree: None,
+            window_context: None,
+            doc: None,
+            laid: None,
+        }
     }
 
     /// La pagina es un marco dentro de otra: vale para los documentos que se carguen a partir
@@ -307,10 +331,36 @@ impl Page {
         self.frame = Some(frame);
     }
 
+    /// Los documentos que se carguen a partir de ahora pueden reproducir con sonido sin gesto
+    /// del usuario, como Chrome con `--autoplay-policy=no-user-gesture-required`. Solo lo llama
+    /// el arnes de WPT: ningun mensaje del navegador ni nada de la pagina llega aqui.
+    pub fn allow_autoplay(&mut self) {
+        self.env.autoplay = true;
+    }
+
     /// Los marcos de las ventanas ajenas que el documento puede tocar (ver [`FrameTree`]).
     pub fn frame_tree(&mut self, tree: FrameTree) {
         self.frame_tree = Some(tree);
         self.apply_frame_tree();
+    }
+
+    /// `opener`, nombre y permisos de la ventana del proximo documento.
+    pub fn set_window_context(&mut self, context: Option<WindowState>) {
+        self.window_context = context;
+    }
+
+    /// Lo que el navegador dice de la ventana del documento o de las que conoce.
+    pub fn window_state(&mut self, host: &mut dyn Host, state: WindowState) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.window_state(state));
+        }
+        self.sync(host);
+    }
+
+    fn apply_window_context(&mut self) {
+        if let (Some(s), Some(state)) = (self.doc.as_mut().and_then(|d| d.dom.script_mut()), &self.window_context) {
+            s.window.window_state(state.clone());
+        }
     }
 
     fn apply_frame_tree(&mut self) {
@@ -360,6 +410,14 @@ impl Page {
     pub fn coord_event(&mut self, host: &mut dyn Host, ctx: u32, ev: rsm_webapi::CoordEvent) {
         if let Some(d) = &mut self.doc {
             d.js(|w| w.coord_event(ctx, ev));
+        }
+        self.sync(host);
+    }
+
+    /// Respuesta del anfitrion a [`Host::credentials_send`].
+    pub fn credentials_event(&mut self, host: &mut dyn Host, ev: rsm_webapi::credentials::CredentialsEvent) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.credentials_event(ev));
         }
         self.sync(host);
     }
@@ -454,6 +512,7 @@ impl Page {
         d.visited = self.visited.clone();
         self.doc = Some(d);
         self.frame_tree = None;
+        self.apply_window_context();
         let d = self.doc.as_mut().expect("recien creado");
         d.begin(host, head);
         d.report(host);
@@ -480,6 +539,7 @@ impl Page {
         n.begin(host, &head);
         n.data(host, &raw);
         self.doc = Some(n);
+        self.apply_window_context();
         self.apply_frame_tree();
     }
 
@@ -618,12 +678,21 @@ impl Page {
         host.invalidate(None);
     }
 
+    /// Cuando vence el temporizador mas cercano de los scripts.
+    pub fn timer_due(&self) -> Option<Instant> {
+        let s = self.doc.as_ref()?.dom.script()?;
+        s.window.next_wakeup().map(|ms| s.instant(ms))
+    }
+
     pub fn set_visible(&mut self, host: &mut dyn Host, visible: bool) {
         self.env.visible = visible;
         if let Some(d) = &mut self.doc {
             let now = d.now();
             d.view.set_visible(visible, now);
-            d.js(move |w| w.set_hidden(!visible));
+            d.js(move |w| {
+                w.set_on_screen(visible);
+                w.set_hidden(!visible);
+            });
         }
         if let Some(d) = &mut self.doc {
             let now = d.now();
@@ -691,6 +760,10 @@ impl Page {
     pub fn input(&mut self, host: &mut dyn Host, event: &InputEvent) {
         if let Some(d) = &mut self.doc {
             d.handle_input(host, event);
+            if d.dom.scripted() {
+                d.input_waiting = true;
+                host.request_frame();
+            }
         }
         self.sync(host);
     }
@@ -718,9 +791,19 @@ impl Page {
         self.sync(host);
     }
 
-    pub fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, text: Option<&str>) {
+    /// Una orden de edicion del usuario; `data` es lo que hay en el portapapeles al pegar.
+    pub fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, data: Option<&Clipboard>) {
         if let Some(d) = &mut self.doc {
-            d.edit(host, command, command_id, text);
+            d.edit(host, command, command_id, data);
+        }
+        self.sync(host);
+    }
+
+    /// Respuesta a [`Host::clipboard_read`] o a una escritura con numero de peticion.
+    pub fn clipboard_reply(&mut self, host: &mut dyn Host, request: u32, outcome: &ClipboardOutcome) {
+        if let Some(d) = &mut self.doc {
+            let outcome = crate::clipboard::outcome_to_web(outcome);
+            d.js(move |w| w.clipboard_reply(request, outcome));
         }
         self.sync(host);
     }
@@ -810,16 +893,39 @@ impl Page {
     /// documento es el del sistema (adelantado lo que diga `tick`).
     pub fn set_manual_clock(&mut self, now: Instant) {
         self.manual = true;
-        self.clock = DocTime::fixed(now);
+        self.read_ahead = std::time::Duration::ZERO;
+        self.clock = DocTime::fixed(now).with_step(self.step);
         if let Some(d) = self.doc.as_mut() {
             d.clock = self.clock;
+        }
+    }
+
+    /// Con el reloj manual, cuanto avanza en cada lectura de los scripts (`performance.now()`,
+    /// temporizadores); 0, por omision, solo lo mueve `tick`. Sin avance, una pagina que espere
+    /// en un bucle a que pase el tiempo no acaba nunca.
+    pub fn set_manual_clock_step(&mut self, step: std::time::Duration) {
+        self.step = step;
+        self.clock = self.clock.with_step(step);
+        if let Some(d) = self.doc.as_mut() {
+            d.clock = d.clock.with_step(step);
         }
     }
 
     /// Temporizadores, animaciones y trabajo terminado en otros hilos. Devuelve cuando quiere
     /// la siguiente llamada.
     pub fn tick(&mut self, host: &mut dyn Host, now: Instant) -> Option<Instant> {
-        self.clock = if self.manual { DocTime::fixed(now) } else { DocTime::ahead(now.saturating_duration_since(Instant::now())) };
+        self.clock = if self.manual {
+            // Lo que las lecturas adelantaron desde el `tick` anterior se queda: el reloj no
+            // retrocede y cada `tick` sigue moviendolo lo que dice.
+            if let Some(read) = self.doc.as_ref().and_then(|d| d.clock.fixed_at())
+                && let Some(set) = self.clock.fixed_at()
+            {
+                self.read_ahead += read.saturating_duration_since(set);
+            }
+            DocTime::fixed(now + self.read_ahead).with_step(self.step)
+        } else {
+            DocTime::ahead(now.saturating_duration_since(Instant::now()))
+        };
         let d = self.doc.as_mut()?;
         d.clock = self.clock;
         let next = d.tick(host, now);
@@ -871,6 +977,7 @@ impl Page {
             None => host.invalidate(None),
             Some(zones) => zones.into_iter().for_each(|z| host.invalidate(Some(z))),
         }
+        d.observe_paint(host);
         self.laid = Some((Instant::now(), began.elapsed()));
         if !d.view.shared.gl_refused.borrow().is_empty() {
             (self.env.waker)();
@@ -894,6 +1001,7 @@ impl Page {
         }
         d.prepare(host, now);
         let (list, scroll) = d.view.present(d.dom.doc(), now);
+        d.observe_paint(host);
         if !d.view.shared.gl_refused.borrow().is_empty() {
             (self.env.waker)();
         }
@@ -918,6 +1026,7 @@ impl Page {
         }
         d.prepare(host, now);
         let (frame, order) = d.view.hand_over(d.dom.doc(), now);
+        d.observe_paint(host);
         if !d.view.shared.gl_refused.borrow().is_empty() {
             (self.env.waker)();
         }
@@ -966,6 +1075,12 @@ impl Page {
     /// Pasadas de layout del documento actual.
     pub fn layout_passes(&self) -> u64 {
         self.doc.as_ref().map_or(0, |d| d.view.layout_passes)
+    }
+
+    /// Veces que se han puesto al dia los observadores de tamano e interseccion (para medir
+    /// trabajo).
+    pub fn observer_passes(&self) -> u64 {
+        self.doc.as_ref().map_or(0, |d| d.view.observer_passes)
     }
 
     /// Cajas que colocaron de nuevo las pasadas de layout del documento actual.

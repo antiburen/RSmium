@@ -173,14 +173,14 @@
     if (iv === undefined) throw new TypeErrorC("WebAssembly.Memory(): Property 'initial' is required");
     const initial = enforce(iv, "WebAssembly.Memory(): Property 'initial'");
     const maximum = mv === undefined ? undefined : enforce(mv, "WebAssembly.Memory(): Property 'maximum'");
-    // Como Chrome, `shared` se lee siempre y exige maximo; solo crea memoria compartida con hilos
-    // (aislamiento de origen cruzado): sin ellos la memoria es normal.
+    // `shared` exige maximo. Como Chrome, la memoria es compartida tambien sin aislamiento de origen
+    // cruzado (lo que no puede es salir del hilo).
     const shared = !!d.shared;
     if (shared && maximum === undefined) throw new TypeErrorC("WebAssembly.Memory(): Property 'maximum': If shared is true, maximum property should be defined.");
     if (initial > 65536) throw new RangeErrorC("WebAssembly.Memory(): Property 'initial': value " + initial + ' is above the upper bound 65536');
     if (maximum !== undefined && maximum > 65536) throw new RangeErrorC("WebAssembly.Memory(): Property 'maximum': value " + maximum + ' is above the upper bound 65536');
     if (maximum !== undefined && maximum < initial) throw new RangeErrorC("WebAssembly.Memory(): Property 'maximum': value " + maximum + ' is below the lower bound ' + initial);
-    const h = check(N.memNew(initial, maximum, N.threads && shared));
+    const h = check(N.memNew(initial, maximum, shared));
     return remember('Memory', mark(o, { k: 'Mem', h }), h);
   });
   const memH = (m, what) => need(m, 'Mem', 'WebAssembly.Memory.' + what + ': Receiver is not a WebAssembly.Memory').h;

@@ -4,8 +4,12 @@
 //! Cada gesto se ofrece primero a los scripts ([`crate::hooks::Scripting::dispatch`]); si no
 //! lo cancelan, se ejecuta aqui su accion por defecto.
 //!
+//! La seleccion del documento es la de la ventana de scripts, en los dos sentidos: lo que hace
+//! el usuario se le manda ([`Doc::push_selection`]) y lo que dejan los scripts se recoge tras
+//! ejecutarlos. Escribir en `contenteditable` esta en [`crate::editable`].
+//!
 //! No soportado: arrastrar y soltar, desplazamiento automatico al seleccionar mas alla del
-//! borde, `contenteditable`, `accesskey` y la busqueda dentro de los campos de formulario.
+//! borde, `accesskey` y la busqueda dentro de los campos de formulario.
 
 use crate::controls::{self, Bar, Popup};
 use crate::forms::{self, Kind};
@@ -18,6 +22,7 @@ use crate::selection::{self, Selection};
 use crate::util::{collapse, trim, truncate};
 use rsm_css::values::{AutoLength, CursorKind, Overflow, UserSelect};
 use rsm_dom::{Document, Namespace, NodeId};
+use rsm_editing::point::Point;
 use rsm_gfx::IRect;
 use rsm_layout::{Rect, TextPosition};
 use rsm_url::Url;
@@ -26,6 +31,8 @@ use std::time::{Duration, Instant};
 /// Desplazamiento de una muesca de rueda o de una flecha, en px CSS.
 const WHEEL_STEP: f32 = 100.0;
 const ARROW_STEP: f32 = 40.0;
+/// Bytes de texto de una sola tecla o composicion en un editable.
+const MAX_COMPOSITION: usize = 64 * 1024;
 
 #[derive(Default)]
 enum Drag {
@@ -33,6 +40,8 @@ enum Drag {
     None,
     /// Seleccion de texto del documento.
     Select,
+    /// Seleccion dentro de un editable: no sale de el.
+    Editable(NodeId),
     /// Seleccion dentro de un campo.
     Field(NodeId),
     Range(NodeId),
@@ -59,7 +68,7 @@ pub(crate) struct InputState {
     media: Option<(NodeId, Part)>,
     drag: Drag,
     /// El arrastre cambio la seleccion: al soltar no hay clic.
-    dragged: bool,
+    pub dragged: bool,
     cursor: Cursor,
     link: Option<String>,
     /// Ultimo estado de edicion comunicado al anfitrion.
@@ -72,9 +81,17 @@ pub(crate) struct InputState {
     pub mods: Modifiers,
     pub left: bool,
     /// Codigo virtual de la ultima tecla.
-    vk: u16,
+    pub vk: u16,
+    /// Tecla con Ctrl que la pagina cancelo: la orden de edicion que viene detras no se hace.
+    pub cancelled: Option<u16>,
     /// Elemento bajo el raton del que ya saben los scripts.
     pub over: Option<NodeId>,
+    /// Ultima seleccion que la ventana y el motor tenian en comun.
+    pub synced: Option<Selection>,
+    /// Lo mismo del campo con el foco: (campo, bytes, hacia atras).
+    pub field_synced: Option<(NodeId, std::ops::Range<usize>, bool)>,
+    /// Columna que conserva el cursor al subir o bajar por un editable.
+    pub goal_x: Option<f32>,
 }
 
 /// Control al que se refiere una etiqueta.
@@ -128,7 +145,7 @@ impl Doc {
         self.view.flush(self.dom.doc(), now);
     }
 
-    fn kind(&self, n: NodeId) -> Option<Kind> {
+    pub(crate) fn kind(&self, n: NodeId) -> Option<Kind> {
         self.view.shared.forms.borrow().kind(n)
     }
 
@@ -158,6 +175,12 @@ impl Doc {
             return k != Kind::Hidden && !forms::disabled(doc, n);
         }
         let tab = e.attr("tabindex").and_then(|t| trim(t).parse::<i32>().ok());
+        // De lo editable solo se enfoca la raiz: sus enlaces no, que ahi se escribe.
+        match self.editing_host_of(n) {
+            Some(h) if h == n && e.attr("contenteditable").is_some() => return true,
+            Some(h) if h != n && tab.is_none() => return false,
+            _ => {}
+        }
         let media = (e.is_html("audio") || e.is_html("video")) && e.attr("controls").is_some();
         tab.is_some() || media || e.is_html("summary") || ((e.is_html("a") || e.is_html("area")) && e.attr("href").is_some())
     }
@@ -372,6 +395,7 @@ impl Doc {
                 }
             }
             InputEvent::MouseDown { button, x, y, clicks, mods } => {
+                self.input.cancelled = None;
                 let (x, y) = self.css(*x, *y);
                 self.input.mouse = Some((x, y));
                 self.hover(host, x, y);
@@ -393,6 +417,7 @@ impl Doc {
             }
             InputEvent::KeyDown { key, mods, .. } => self.key(host, *key, *mods),
             InputEvent::KeyUp { key, vk, .. } => {
+                self.input.cancelled = None;
                 let target = self.view.ui.focus.or(self.dom.doc().document_element());
                 if let Some(t) = target {
                     self.dispatch(t, DomEvent::Key { kind: "keyup", key: *key, vk: *vk });
@@ -405,6 +430,8 @@ impl Doc {
                         c.edit.set_preedit(truncate(text, 4096), *cursor);
                     }
                     self.after_edit(n, false);
+                } else if self.editing_root().is_some() {
+                    self.user_compose(truncate(text, 4096).to_string(), false);
                 }
             }
             InputEvent::ImeCommit(t) => {
@@ -413,6 +440,8 @@ impl Doc {
                         c.edit.cancel_preedit();
                     }
                     self.insert(n, t);
+                } else if self.editing_root().is_some() {
+                    self.user_compose(truncate(t, MAX_COMPOSITION).to_string(), true);
                 }
             }
             InputEvent::ImeEnd => {
@@ -421,6 +450,8 @@ impl Doc {
                         c.edit.cancel_preedit();
                     }
                     self.after_edit(n, false);
+                } else if self.editing_root().is_some() {
+                    self.user_compose(String::new(), true);
                 }
             }
             InputEvent::Focus(on) => {
@@ -432,6 +463,8 @@ impl Doc {
                 }
             }
         }
+        self.push_selection();
+        self.push_field_selection();
     }
 
     fn press(&mut self, x: f32, y: f32, clicks: u8, mods: Modifiers) {
@@ -481,7 +514,7 @@ impl Doc {
         let doc = self.dom.doc();
         let Some(n) = target.filter(|n| *n == h.element || self.kind(*n).is_some()) else {
             if label.is_none() {
-                self.start_selection(x, y, clicks, mods);
+                self.start_selection(x, y, h.node, h.element, clicks, mods);
             }
             return;
         };
@@ -503,7 +536,8 @@ impl Doc {
                         _ => c.edit.move_to(at, mods.shift),
                     }
                 }
-                self.view.selection = None;
+                // Para los scripts, la seleccion del documento queda delante del campo.
+                self.view.selection = Point::before(self.dom.doc(), n).map(Selection::caret);
                 self.input.drag = Drag::Field(n);
                 self.show_caret();
             }
@@ -521,7 +555,7 @@ impl Doc {
                 }
             }
             Some(_) => {}
-            None => self.start_selection(x, y, clicks, mods),
+            None => self.start_selection(x, y, h.node, h.element, clicks, mods),
         }
     }
 
@@ -590,7 +624,18 @@ impl Doc {
         }
     }
 
-    fn start_selection(&mut self, x: f32, y: f32, clicks: u8, mods: Modifiers) {
+    /// Empieza una seleccion: en un editable o en el texto de la pagina.
+    fn start_selection(&mut self, x: f32, y: f32, node: NodeId, element: NodeId, clicks: u8, mods: Modifiers) {
+        if !mods.shift && !self.dispatch(node, DomEvent::Simple("selectstart")) {
+            return;
+        }
+        self.flush();
+        if let Some(root) = self.editing_host_of(element)
+            && self.editable_press(root, Some(element), x, y, clicks, mods)
+        {
+            self.input.drag = if clicks > 1 { Drag::None } else { Drag::Editable(root) };
+            return;
+        }
         let doc = self.dom.doc();
         let Some(p) = self.view.layout.position_at(doc, x, y) else {
             self.view.selection = None;
@@ -601,14 +646,15 @@ impl Doc {
             return;
         }
         let text = doc.get(p.node).and_then(|n| n.as_text()).unwrap_or("");
+        let at = |byte: usize| Point::text(doc, p.node, byte);
         self.view.selection = match (clicks, self.view.selection) {
             (2, _) => {
                 let w = crate::edit::word_range(text, p.offset);
-                Some(Selection { anchor: TextPosition { node: p.node, offset: w.start }, focus: TextPosition { node: p.node, offset: w.end } })
+                Some(Selection { anchor: at(w.start), focus: at(w.end) })
             }
-            (3.., _) => Some(Selection { anchor: TextPosition { node: p.node, offset: 0 }, focus: TextPosition { node: p.node, offset: text.len() } }),
-            (_, Some(s)) if mods.shift => Some(Selection { focus: p, ..s }),
-            _ => Some(Selection { anchor: p, focus: p }),
+            (3.., _) => Some(Selection { anchor: at(0), focus: at(text.len()) }),
+            (_, Some(s)) if mods.shift => Some(Selection { focus: at(p.offset), ..s }),
+            _ => Some(Selection::caret(at(p.offset))),
         };
         self.input.dragged = clicks > 1;
         self.input.drag = if clicks > 1 { Drag::None } else { Drag::Select };
@@ -619,11 +665,15 @@ impl Doc {
             let g = g.clone();
             return self.frameset_drag(&g, x, y);
         }
+        if let Drag::Editable(root) = self.input.drag {
+            return self.editable_drag(root, x, y);
+        }
         let doc = self.dom.doc();
         match self.input.drag {
-            Drag::None | Drag::Frameset(_) => {}
+            Drag::None | Drag::Frameset(_) | Drag::Editable(_) => {}
             Drag::Select => {
                 if let (Some(p), Some(s)) = (self.view.layout.position_at(doc, x, y), self.view.selection)
+                    && let p = Point::from_position(doc, p)
                     && p != s.focus
                 {
                     self.view.selection = Some(Selection { focus: p, ..s });
@@ -785,7 +835,7 @@ impl Doc {
                     return;
                 }
             }
-            if let Some((a, url)) = self.link_of(n).filter(|l| l.0 == n) {
+            if let Some((a, url)) = self.link_of(n).filter(|l| l.0 == n && self.editing_host_of(l.0).is_none()) {
                 let target = doc.attr(a, "target").or(self.default_target.as_deref()).map(str::to_string);
                 let blank = target.as_deref().is_some_and(|t| trim(t).eq_ignore_ascii_case("_blank"));
                 let d = if mods.ctrl {
@@ -843,11 +893,13 @@ impl Doc {
             return;
         }
         let referrer_policy = self.navigation_policy(Some(link));
+        let opener = self.keeps_opener(Some(link), target.unwrap_or_default());
         self.go(
             host,
             target,
             NavigationRequest {
                 referrer_policy,
+                opener,
                 url: url.into_string(),
                 method: "GET",
                 body: None,
@@ -934,6 +986,7 @@ impl Doc {
         let blank = target.as_deref().is_some_and(|t| trim(t).eq_ignore_ascii_case("_blank"));
         let req = NavigationRequest {
             referrer_policy: self.navigation_policy(Some(form)),
+            opener: self.keeps_opener(Some(form), target.as_deref().unwrap_or_default()),
             url: s.url,
             method: s.method,
             body: s.body,
@@ -1052,6 +1105,17 @@ impl Doc {
                     select_all: true,
                 };
             }
+        } else if let Some(root) = self.editing_host_of(h.element) {
+            // Sin seleccion, el boton derecho pone el cursor donde se pulsa.
+            if self.editing_root() != Some(root) || self.view.selection.is_none_or(|s| s.is_empty()) {
+                self.focus(Some(root), false);
+                self.editable_press(root, Some(h.element), x, y, 1, Modifiers::default());
+                self.push_selection();
+            }
+            let sel = self.view.selection.is_some_and(|s| !s.is_empty());
+            menu.editable = true;
+            menu.selection = truncate(&self.selected_text(), 65_536).to_string();
+            menu.flags = EditFlags { undo: true, redo: true, cut: sel, copy: sel, paste: true, delete: sel, select_all: true };
         } else {
             menu.flags.copy = !menu.selection.is_empty();
         }
@@ -1062,11 +1126,19 @@ impl Doc {
 
     fn key(&mut self, host: &mut dyn Host, key: Key, mods: Modifiers) {
         self.view.bubble = None;
+        self.input.cancelled = None;
         let doc = self.dom.doc();
         let focus = self.view.ui.focus;
         if let Some(t) = focus.or(doc.document_element())
             && !self.dispatch(t, DomEvent::Key { kind: "keydown", key, vk: self.input.vk })
         {
+            // Copiar, pegar, deshacer...: el navegador manda la orden detras de la tecla.
+            if mods.ctrl && !mods.alt {
+                self.input.cancelled = Some(self.input.vk);
+            }
+            return;
+        }
+        if (0xB0..=0xB3).contains(&self.input.vk) && self.hardware_media_key(host, self.input.vk) {
             return;
         }
         let doc = self.dom.doc();
@@ -1101,7 +1173,10 @@ impl Doc {
         if key == Key::Tab && !mods.ctrl && !mods.alt {
             return self.tab(!mods.shift);
         }
-        if !mods.ctrl && !mods.alt && !mods.meta && self.editing().is_none() && self.media_key(host, key, self.input.vk) {
+        if !mods.ctrl && !mods.alt && !mods.meta && self.editing().is_none() && self.editing_root().is_none() && self.media_key(host, key, self.input.vk) {
+            return;
+        }
+        if self.editable_key(key, mods) {
             return;
         }
         if let Some(n) = focus {
@@ -1181,8 +1256,15 @@ impl Doc {
                 return;
             }
         }
-        if mods.shift && self.view.selection.is_some() && matches!(key, Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End) {
-            return self.extend_selection(key);
+        // Mayus y las flechas mueven el extremo de la seleccion de la pagina.
+        if mods.shift
+            && matches!(key, Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End)
+            && let Some(s) = self.view.selection
+        {
+            let doc = self.dom.doc();
+            if let Some(body) = doc.descendants(doc.root()).take(64).find(|n| doc.element(*n).is_some_and(|e| e.is_html("body"))) {
+                return self.editable_move(body, s, key, mods);
+            }
         }
         if mods.alt || mods.ctrl && !matches!(key, Key::Home | Key::End) {
             return;
@@ -1206,44 +1288,8 @@ impl Doc {
                 let to = if key == Key::Home { 0.0 } else { m.max_top };
                 self.view.glide_to(doc, root, m.left, to, now, Duration::from_millis(250));
             }
-            Key::Escape if self.view.selection.take().is_some() => self.view.canvas.stale = true,
+            Key::Escape if self.editing_root().is_none() && self.view.selection.take().is_some() => self.view.canvas.stale = true,
             _ => {}
-        }
-    }
-
-    /// Mueve el extremo de la seleccion del documento con el teclado.
-    fn extend_selection(&mut self, key: Key) {
-        let doc = self.dom.doc();
-        let Some(s) = self.view.selection else { return };
-        let text = |n: NodeId| doc.get(n).and_then(|x| x.as_text()).unwrap_or("");
-        let f = s.focus;
-        let to = match key {
-            Key::Left | Key::Right => {
-                let t = text(f.node);
-                let forward = key == Key::Right;
-                let at_edge = if forward { f.offset >= t.len() } else { f.offset == 0 };
-                if at_edge {
-                    selection::neighbor(doc, &self.view.styles, f.node, forward)
-                        .map(|n| TextPosition { node: n, offset: if forward { 0 } else { text(n).len() } })
-                } else {
-                    let o = if forward {
-                        rsm_text::unicode::segment::next_grapheme_boundary(t, f.offset)
-                    } else {
-                        rsm_text::unicode::segment::prev_grapheme_boundary(t, f.offset)
-                    };
-                    Some(TextPosition { node: f.node, offset: o })
-                }
-            }
-            Key::Up | Key::Down => self.view.layout.caret_rect(f).and_then(|c| {
-                let y = if key == Key::Down { c.bottom() + c.h * 0.5 } else { c.y - c.h * 0.5 };
-                self.view.layout.position_at(doc, c.x, y)
-            }),
-            Key::Home => selection::edge(doc, &self.view.styles, false),
-            _ => selection::edge(doc, &self.view.styles, true),
-        };
-        if let Some(p) = to {
-            self.view.selection = Some(Selection { focus: p, ..s });
-            self.view.canvas.stale = true;
         }
     }
 
@@ -1291,7 +1337,12 @@ impl Doc {
         {
             c.edit.select_all();
         }
-        self.view.selection = None;
+        // En un editable la ventana ya puso el cursor.
+        if self.kind(n).is_some_and(Kind::is_text) {
+            self.view.selection = Point::before(self.dom.doc(), n).map(Selection::caret);
+        } else if self.editing_host_of(n) != Some(n) {
+            self.view.selection = None;
+        }
         self.reveal(n, Align::Nearest);
     }
 
@@ -1351,7 +1402,10 @@ impl Doc {
     }
 
     fn type_text(&mut self, text: &str) {
-        let Some(n) = self.editing() else { return };
+        let field = self.editing();
+        let Some(n) = field.or_else(|| self.view.ui.focus.filter(|_| self.editing_root().is_some()).or_else(|| self.editing_root())) else {
+            return;
+        };
         let clean: String = text.chars().filter(|c| !c.is_control()).collect();
         // Cada caracter se anuncia con `keypress`; si lo cancelan, no se escribe.
         let mut it = clean.chars();
@@ -1360,13 +1414,25 @@ impl Doc {
         {
             return;
         }
-        if !clean.is_empty() && self.editing() == Some(n) {
-            self.insert(n, &clean);
+        if clean.is_empty() {
+            return;
+        }
+        if field.is_some() {
+            if self.editing() == Some(n) {
+                self.insert(n, &clean);
+            }
+        } else if self.editing_root().is_some() {
+            self.user_edit("insertText", Some(truncate(&clean, MAX_COMPOSITION).to_string()), None, None);
         }
     }
 
     fn insert(&mut self, n: NodeId, text: &str) {
-        if !self.dispatch(n, DomEvent::BeforeInput(text.to_string())) {
+        self.insert_as(n, text, "insertText");
+    }
+
+    /// Como [`Doc::insert`], con el `inputType` de los eventos.
+    pub(crate) fn insert_as(&mut self, n: NodeId, text: &str, input_type: &'static str) {
+        if !self.dispatch(n, DomEvent::BeforeInput(text.to_string(), input_type)) {
             return;
         }
         let doc = self.dom.doc();
@@ -1374,11 +1440,17 @@ impl Doc {
         let text = if single { text.replace(['\r', '\n'], " ") } else { text.replace("\r\n", "\n").replace('\r', "\n") };
         let max = forms::max_length(doc, n);
         let changed = self.view.shared.forms.borrow_mut().get_mut(n).is_some_and(|c| c.edit.insert(&text, max));
-        self.after_edit(n, changed);
+        let event = if input_type == "insertText" { DomEvent::Simple("input") } else { DomEvent::Input(input_type) };
+        self.after_edit_as(n, changed, event);
     }
 
     /// Tras mover el cursor o cambiar el texto de un campo.
     fn after_edit(&mut self, n: NodeId, changed: bool) {
+        self.after_edit_as(n, changed, DomEvent::Simple("input"));
+    }
+
+    /// Como [`Doc::after_edit`], avisando del cambio con `event`.
+    pub(crate) fn after_edit_as(&mut self, n: NodeId, changed: bool, event: DomEvent) {
         let doc = self.dom.doc();
         if changed {
             self.view.shared.forms.borrow_mut().edited(doc, n);
@@ -1394,7 +1466,7 @@ impl Doc {
         }
         self.show_caret();
         if changed {
-            self.dispatch(n, DomEvent::Simple("input"));
+            self.dispatch(n, event);
         }
     }
 
@@ -1408,31 +1480,36 @@ impl Doc {
         self.view.selection.map_or(String::new(), |s| s.text(doc, &self.view.styles))
     }
 
-    pub(crate) fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, text: Option<&str>) {
+    pub(crate) fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, data: Option<&Clipboard>) {
+        // La pagina cancelo la tecla que pedia esta orden. Las ordenes de un menu llegan tras
+        // una pulsacion del raton, que lo olvida.
+        let keys: &[u8] = match command {
+            EditCommand::Copy => b"C",
+            EditCommand::Cut => b"X",
+            EditCommand::Paste => b"V",
+            EditCommand::SelectAll => b"A",
+            EditCommand::Undo => b"Z",
+            EditCommand::Redo => b"YZ",
+            EditCommand::Delete | EditCommand::Unselect => b"",
+        };
+        if self.input.cancelled.is_some_and(|vk| keys.iter().any(|k| u16::from(*k) == vk)) {
+            self.input.cancelled = None;
+            return;
+        }
         let field = self.view.ui.focus.filter(|n| self.kind(*n).is_some_and(Kind::is_text));
         let writable = self.editing();
+        let editable = self.editing_root();
         match command {
-            EditCommand::Copy | EditCommand::Cut => {
-                let t = self.selected_text();
-                if !t.is_empty() {
-                    host.clipboard_write(command_id, &t);
-                    if command == EditCommand::Cut
-                        && let Some(n) = writable
-                    {
-                        let changed = self.view.shared.forms.borrow_mut().get_mut(n).is_some_and(|c| c.edit.insert("", None));
-                        self.after_edit(n, changed);
-                    }
-                }
-            }
-            EditCommand::Paste => {
-                if let (Some(n), Some(t)) = (writable, text) {
-                    self.insert(n, truncate(t, crate::limits::MAX_FIELD));
-                }
-            }
+            EditCommand::Copy | EditCommand::Cut | EditCommand::Paste => self.clipboard_command(host, command, command_id, data),
             EditCommand::Delete => {
                 if let Some(n) = writable {
                     let changed = self.view.shared.forms.borrow_mut().get_mut(n).is_some_and(|c| !c.edit.selection().is_empty() && c.edit.delete(false));
                     self.after_edit(n, changed);
+                } else if let (Some(_), Some(s)) = (editable, self.view.selection)
+                    && !s.is_empty()
+                {
+                    let target = s.ordered(self.dom.doc());
+                    self.user_edit("deleteContentBackward", None, None, Some(target));
                 }
             }
             EditCommand::Undo | EditCommand::Redo => {
@@ -1445,6 +1522,8 @@ impl Doc {
                         .get_mut(n)
                         .is_some_and(|c| if command == EditCommand::Undo { c.edit.undo() } else { c.edit.redo() });
                     self.after_edit(n, changed);
+                } else if editable.is_some() {
+                    self.user_edit(if command == EditCommand::Undo { "historyUndo" } else { "historyRedo" }, None, None, None);
                 }
             }
             EditCommand::SelectAll => match field {
@@ -1455,10 +1534,20 @@ impl Doc {
                     self.view.canvas.stale = true;
                 }
                 None => {
-                    let doc = self.dom.doc();
-                    let (a, z) = (selection::edge(doc, &self.view.styles, false), selection::edge(doc, &self.view.styles, true));
-                    self.view.selection = a.zip(z).map(|(anchor, focus)| Selection { anchor, focus });
-                    self.view.canvas.stale = true;
+                    let target = editable.or_else(|| self.dom.doc().document_element());
+                    if target.is_some_and(|t| !self.dispatch(t, DomEvent::Simple("selectstart"))) {
+                        return;
+                    }
+                    match editable {
+                        Some(root) => self.editable_select_all(root),
+                        None => {
+                            let doc = self.dom.doc();
+                            let (a, z) = (selection::edge(doc, &self.view.styles, false), selection::edge(doc, &self.view.styles, true));
+                            self.view.selection =
+                                a.zip(z).map(|(a, z)| Selection { anchor: Point::from_position(doc, a), focus: Point::from_position(doc, z) });
+                            self.view.canvas.stale = true;
+                        }
+                    }
                 }
             },
             EditCommand::Unselect => {
@@ -1466,6 +1555,8 @@ impl Doc {
                 self.view.canvas.stale = true;
             }
         }
+        self.push_selection();
+        self.push_field_selection();
     }
 
     // --- Busqueda ---
@@ -1522,9 +1613,11 @@ impl Doc {
             && let Some(m) = self.view.find.active.and_then(|a| self.view.find.get(a))
             && let (Some(a), Some(z)) = (m.first(), m.last())
         {
-            self.view.selection = Some(Selection { anchor: TextPosition { node: a.0, offset: a.1.start }, focus: TextPosition { node: z.0, offset: z.1.end } });
+            let doc = self.dom.doc();
+            self.view.selection = Some(Selection { anchor: Point::text(doc, a.0, a.1.start), focus: Point::text(doc, z.0, z.1.end) });
         }
         self.view.find.clear();
         self.view.canvas.stale = true;
+        self.push_selection();
     }
 }

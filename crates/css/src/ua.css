@@ -335,6 +335,8 @@ textarea {
   cursor: text;
   overflow: clip;
 }
+[contenteditable="" i], [contenteditable=true i] { overflow-wrap: break-word; }
+[contenteditable=plaintext-only i] { overflow-wrap: break-word; white-space: pre-wrap; }
 textarea {
   white-space: pre-wrap;
   overflow-wrap: break-word;
@@ -419,6 +421,7 @@ meter, progress {
   height: 1em;
   vertical-align: -0.2em;
 }
+meter { width: 5em; }
 output { display: inline; }
 
 /* --- Elementos interactivos --- */

@@ -66,7 +66,9 @@ pub(crate) mod sym {
     pub const REPLACE: PropKey = PropKey::Sym(SymId(10));
     pub const SEARCH: PropKey = PropKey::Sym(SymId(11));
     pub const SPLIT: PropKey = PropKey::Sym(SymId(12));
-    pub const NAMES: [&str; 13] = [
+    pub const DISPOSE: PropKey = PropKey::Sym(SymId(13));
+    pub const ASYNC_DISPOSE: PropKey = PropKey::Sym(SymId(14));
+    pub const NAMES: [&str; 15] = [
         "iterator",
         "asyncIterator",
         "hasInstance",
@@ -80,6 +82,8 @@ pub(crate) mod sym {
         "replace",
         "search",
         "split",
+        "dispose",
+        "asyncDispose",
     ];
 }
 
@@ -141,6 +145,7 @@ pub(crate) enum P {
     F64,
     BigI64,
     BigU64,
+    F16,
     ArrayCtor,
     EvalFn,
     ThrowTypeError,
@@ -164,6 +169,7 @@ pub(crate) enum P {
     IntlDisplayNames,
     IntlSegmenter,
     IntlSegments,
+    IntlDurationFormat,
     IntlSegmentIter,
     FinRegistry,
     /// El constructor `Error` (de el se lee `Error.stackTraceLimit`).
@@ -171,6 +177,9 @@ pub(crate) enum P {
     /// %IteratorHelperPrototype% y %WrapForValidIteratorPrototype%.
     IteratorHelper,
     WrapIterator,
+    SuppressedError,
+    DisposableStack,
+    AsyncDisposableStack,
     Count,
 }
 
@@ -429,6 +438,9 @@ pub struct Runtime {
     // ---- SharedArrayBuffer y Atomics ----
     /// Si este hilo puede bloquearse en `Atomics.wait` (no el principal de una pagina).
     pub(crate) can_block: bool,
+    /// Promesas de `Atomics.waitAsync` pendientes y el aviso para sus `notify`.
+    pub(crate) async_waits: Vec<crate::buffers::AsyncWait>,
+    pub(crate) async_waker: Option<rsm_shmem::Waker>,
     /// Presupuesto (de todo el proceso) al que se cobran los `SharedArrayBuffer`.
     pub(crate) shared_budget: Option<Arc<dyn rsm_shmem::Budget>>,
 }
@@ -525,6 +537,8 @@ impl Runtime {
             realm_gens: vec![0],
 
             can_block: true,
+            async_waits: Vec::new(),
+            async_waker: None,
             shared_budget: None,
         };
         crate::builtins::init(&mut rt);
@@ -1083,15 +1097,11 @@ impl Runtime {
     }
     /// Clave de propiedad para un nombre.
     pub(crate) fn key(&mut self, s: &str) -> PropKey {
-        let st = Str::from_utf8(s);
-        match index_of(st.view()) {
-            Some(i) => PropKey::Index(i),
-            None => {
-                let id = self.heap.intern(st);
-                self.tmp.push(Value::str(id));
-                PropKey::Str(id)
-            }
+        let k = self.heap.name_key(s);
+        if let PropKey::Str(id) = k {
+            self.tmp.push(Value::str(id));
         }
+        k
     }
     pub(crate) fn key_of_str(&mut self, s: Str) -> PropKey {
         match index_of(s.view()) {
@@ -1713,7 +1723,8 @@ impl Runtime {
     }
     /// Texto UTF-8 (con perdida para surrogates sueltos).
     pub(crate) fn to_rust_string(&mut self, v: Value) -> Res<String> {
-        Ok(self.to_str(v)?.to_string())
+        // Directo: `to_string` formatearia la conversion en una segunda cadena.
+        Ok(self.to_str(v)?.view().to_utf8())
     }
 
     pub(crate) fn to_object(&mut self, v: Value) -> Res<ObjId> {

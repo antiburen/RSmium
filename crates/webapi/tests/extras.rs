@@ -3,7 +3,7 @@
 
 mod common;
 use common::*;
-use rsm_webapi::WindowOptions;
+use rsm_webapi::{RequestId, WindowOptions};
 
 #[test]
 fn elementos_con_nombre_en_la_ventana() {
@@ -17,7 +17,8 @@ fn elementos_con_nombre_en_la_ventana() {
         eq(caja, document.getElementById('caja'));
         eq(window.foto.localName, 'img');
         eq(typeof alert, 'function', 'los globales reales ganan');
-        eq(window.addEventListener.localName, 'div', 'antes que EventTarget.prototype, como el estandar');
+        eq(typeof window.addEventListener, 'function', 'lo heredado tapa al id (WebIDL; comprobado en Chrome 159)');
+        eq(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Window.prototype), 'addEventListener'), undefined);
         assert('caja' in window);
         assert(!Object.keys(window).includes('caja'));
         const d = document.createElement('div'); d.id = 'nueva'; document.body.appendChild(d);
@@ -49,9 +50,47 @@ fn observador_de_rendimiento() {
         eq(o2.takeRecords().length, 1);
         o2.disconnect();
         throws(() => o.observe({}), 'TypeError');
+        eq(got.length, 0, 'se entrega en otra tarea');
         "#,
     );
+    w.run_tasks(10);
     assert_eq!(js(&mut w, "got.join()"), "mark:a");
+}
+
+/// `keepalive`: el cuerpo y su tipo como en `fetch`, preflight para un tipo fuera de la lista
+/// segura y 64 KiB en vuelo por documento entre balizas y `fetch`, como Chrome.
+#[test]
+fn keepalive_bodies_and_the_in_flight_limit() {
+    let (mut w, s) = window();
+    check(
+        &mut w,
+        r#"
+        eq(navigator.sendBeacon('/json', new Blob(['{}'], { type: 'application/json' })), true);
+        eq(navigator.sendBeacon('/form', new URLSearchParams({ a: '1' })), true);
+        throws(() => navigator.sendBeacon('/flujo', new ReadableStream()), 'TypeError');
+        eq(navigator.sendBeacon('/grande', 'x'.repeat(65000)), true);
+        eq(navigator.sendBeacon('/mas', 'x'.repeat(1000)), false);
+        globalThis.seen = '';
+        fetch('/f', { method: 'POST', body: 'x'.repeat(1000), keepalive: true }).catch(e => { seen = e.name; });
+        "#,
+    );
+    w.run_tasks(10);
+    assert_eq!(js(&mut w, "seen"), "TypeError");
+    let sent: Vec<(RequestId, String, String, Vec<u8>)> = s
+        .fetches
+        .borrow()
+        .iter()
+        .map(|(id, r)| {
+            let ctype = r.headers.iter().find(|h| h.0 == "content-type").map_or(String::new(), |h| h.1.clone());
+            (*id, format!("{} {ctype}", r.mode), r.url.rsplit('/').next().unwrap_or_default().to_string(), r.body.as_deref().unwrap_or_default().to_vec())
+        })
+        .collect();
+    assert_eq!(sent.len(), 3, "{:?}", sent.iter().map(|x| &x.2).collect::<Vec<_>>());
+    assert_eq!((sent[0].1.as_str(), sent[0].3.as_slice()), ("cors application/json", &b"{}"[..]));
+    assert_eq!((sent[1].1.as_str(), sent[1].3.as_slice()), ("no-cors application/x-www-form-urlencoded;charset=UTF-8", &b"a=1"[..]));
+    // Al terminar la grande, sus bytes vuelven a estar libres.
+    w.fetch_finished(sent[2].0, true);
+    assert_eq!(js(&mut w, "navigator.sendBeacon('/mas', 'x'.repeat(1000))"), "true");
 }
 
 #[test]
@@ -245,11 +284,12 @@ fn la_entrada_de_navegacion_tiene_los_tiempos_de_recurso() {
     );
 }
 
-/// `document.queryCommandSupported` existe y no admite ninguna orden (sin `execCommand`).
+/// `document.queryCommandSupported` admite las ordenes que `execCommand` ejecuta y solo esas.
 #[test]
 fn query_command_supported() {
     let (mut w, _) = window();
-    assert_eq!(js(&mut w, "[typeof document.queryCommandSupported, document.queryCommandSupported('copy')].join()"), "function,false");
+    let r = js(&mut w, "['copy', 'insertText', 'paste', 'indent', 'undo', 'redo'].map(c => document.queryCommandSupported(c)).join()");
+    assert_eq!(r, "true,true,false,true,true,true");
 }
 
 /// `performance.memory` como Chrome sin `--enable-precise-memory-info`: `MemoryInfo` no es un

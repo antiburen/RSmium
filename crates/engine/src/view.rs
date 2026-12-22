@@ -58,6 +58,8 @@ pub(crate) struct Env {
     pub subframe: bool,
     /// Marco con `scrolling="no"`: el viewport no tiene barras.
     pub no_scrollbars: bool,
+    /// Reproducir sin gesto del usuario (ver [`crate::Page::allow_autoplay`]).
+    pub autoplay: bool,
     /// `marginwidth` y `marginheight` del elemento del marco (ver [`crate::FrameOptions`]).
     pub frame_margin: (Option<u32>, Option<u32>),
     /// Formatos de medios que el sistema decodifica, si ya se sabe.
@@ -225,6 +227,8 @@ pub(crate) struct Ui {
     pub target: Option<NodeId>,
     pub visited: HashSet<NodeId>,
     pub caret_on: bool,
+    /// Editable con el teclado (`contenteditable` o `designMode`), para pintar su cursor.
+    pub edit_host: Option<NodeId>,
     /// Dialogos modales y popovers abiertos (`:modal`, `:popover-open`; capa superior), segun
     /// los scripts, con el numero de su ultima entrada.
     pub layer: HashMap<NodeId, (StateFlags, u32)>,
@@ -325,6 +329,8 @@ pub(crate) struct View {
     pub ui: Ui,
     pub anims: Animations,
     pub selection: Option<Selection>,
+    /// Se quito porque sus nodos salieron del arbol: la de la ventana, si la hay, sigue valiendo.
+    pub selection_dropped: bool,
     pub find: Find,
     pub canvas: Canvas,
     /// Lista desplegada abierta.
@@ -344,6 +350,10 @@ pub(crate) struct View {
     style_pending: bool,
     /// Pasadas de layout hechas (para pruebas y diagnostico).
     pub layout_passes: u64,
+    /// Veces que se han puesto al dia los observadores de tamano e interseccion.
+    pub observer_passes: u64,
+    /// Desplazamientos de cajas que no son el documento: cambian lo que ven los observadores.
+    pub scroll_gen: u64,
     /// Cajas colocadas de nuevo por esas pasadas (para pruebas y diagnostico).
     pub boxes_laid_out: u64,
     /// Elementos recalculados por las pasadas de estilos (para pruebas y diagnostico).
@@ -434,7 +444,11 @@ impl View {
             nodes: RefCell::default(),
             dirty_images: RefCell::default(),
             forms: RefCell::default(),
-            media: RefCell::new(crate::media::Medias::new(env.formats.clone())),
+            media: {
+                let mut media = crate::media::Medias::new(env.formats.clone());
+                media.activated = env.autoplay;
+                RefCell::new(media)
+            },
             sprites: RefCell::default(),
             canvases: RefCell::default(),
             gl_layers: RefCell::default(),
@@ -453,6 +467,7 @@ impl View {
             ui: Ui { window_focus: true, caret_on: true, ..Ui::default() },
             anims: Animations::default(),
             selection: None,
+            selection_dropped: false,
             find: Find::default(),
             canvas: Canvas::default(),
             popup: None,
@@ -464,6 +479,8 @@ impl View {
             relayout: true,
             style_pending: false,
             layout_passes: 0,
+            observer_passes: 0,
+            scroll_gen: 0,
             boxes_laid_out: 0,
             restyled_elements: 0,
             style_installs: 0,
@@ -688,7 +705,9 @@ impl View {
             self.ui.focus = None;
         }
         if self.selection.as_ref().is_some_and(|s| gone(&s.anchor.node) || gone(&s.focus.node)) {
+            // Con scripts, la ventana ajusta su rango y la seleccion vuelve de ella.
             self.selection = None;
+            self.selection_dropped = true;
         }
         self.shared.forms.borrow_mut().prune(doc);
     }
@@ -1138,6 +1157,16 @@ impl View {
         }
     }
 
+    /// Queda por recalcular algo que puede cambiar la geometria.
+    pub fn geometry_pending(&self) -> bool {
+        self.dirty || self.relayout || self.style_pending
+    }
+
+    /// Lo que cambia con la geometria que ven los observadores de tamano e interseccion.
+    pub fn geometry_key(&self, doc: &Document) -> (u64, (f32, f32)) {
+        (self.layout_passes + self.scroll_gen, self.root_scroll(doc))
+    }
+
     /// Queda algo por recalcular.
     pub fn pending(&self) -> bool {
         self.dirty || self.relayout || self.style_pending || self.animate || self.canvas.stale || self.canvas.order.is_some()
@@ -1309,6 +1338,7 @@ impl View {
             self.canvas.stale = true;
         }
         if moved && !root {
+            self.scroll_gen += 1;
             if at == (0.0, 0.0) {
                 self.scrolled.remove(&n);
             } else {

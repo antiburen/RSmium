@@ -314,4 +314,6 @@ fn registered_properties_match_fresh_pages() {
 fn past_failures() {
     // Una caja que dejaba de desplazar conservaba su desplazamiento.
     run(10_858_069_623_537_357_393, STEPS);
+    // Pintado distinto tras mostrar y ocultar popovers (paso 14).
+    run(14_727_398_570_297_873_639, STEPS);
 }

@@ -374,3 +374,32 @@ fn open_and_read_other(t: &mut T) {
     t.send(B, vec![n(DATABASES as f64), n(1.0)]);
     assert_eq!(code(&t.recv(B)[0]), R_OK);
 }
+
+/// Una lectura retenida no hace que se acumule sin limite lo que va detras: pasado el margen se
+/// ejecuta, y con ella lo demas, en orden.
+#[test]
+fn una_lectura_no_retiene_demasiado_detras() {
+    let mut t = T::new();
+    open_with_store(&mut t, A, 1, 1);
+    t.send(A, vec![n(BEGIN as f64), n(1.0), n(2.0), n(1.0), Item::List(vec![n(1.0)])]);
+    put(&mut t, A, 2, 3, val(&[("id", n(1.0))]));
+    t.send(A, vec![n(COMMIT as f64), n(2.0)]);
+    t.recv(A);
+    t.b.set_output_limit(2500);
+    // El navegador aun no ha entregado lo anterior.
+    t.b.set_backlog(A.host, 4000);
+    t.send(A, vec![n(BEGIN as f64), n(1.0), n(3.0), n(1.0), Item::List(vec![n(1.0)])]);
+    t.send(A, vec![n(GET as f64), n(3.0), n(10.0), n(1.0), n(-1.0), Range::only(Key::Number(1.0)).to_item(), n(0.0)]);
+    let big = |t: &mut T, req: u32| {
+        let v = val(&[("id", n(f64::from(req))), ("pad", Item::Bytes(vec![7; 8 << 20]))]);
+        t.send(A, vec![n(PUT as f64), n(3.0), n(f64::from(req)), n(1.0), Item::Null, v, Item::Bool(false)]);
+    };
+    for req in 11..18 {
+        big(&mut t, req);
+    }
+    assert!(!t.b.has_out(), "56 MiB detras: la lectura aun espera");
+    big(&mut t, 18);
+    let got = t.recv(A);
+    assert_eq!(got.iter().map(|m| m[1].u32().unwrap()).collect::<Vec<_>>(), (10..=18).collect::<Vec<_>>());
+    assert!(!t.b.resumable());
+}

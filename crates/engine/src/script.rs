@@ -17,6 +17,7 @@
 //! descuenta los recortes de los ancestros con `overflow`; los valores usados de
 //! `getComputedStyle` solo cubren `width` y `height`.
 
+use crate::clipboard::ClipboardOp;
 use crate::dom::Loan;
 use crate::hooks::DomEvent;
 use crate::host::{self, ConsoleLevel, Key, ScriptOptions, ScriptServices, StorageOp, StorageReply};
@@ -44,6 +45,8 @@ pub(crate) enum Outgoing {
     /// Para un puerto que esta en otra ventana.
     Port(u64, Vec<u8>, Vec<(u64, u64)>),
     Close(u64),
+    /// Abrir, cerrar o enfocar una ventana: en orden con sus mensajes.
+    Op(w::WindowOp),
 }
 
 /// Lo que los scripts pidieron y aun no se ha atendido.
@@ -57,6 +60,8 @@ pub(crate) struct Queue {
     /// Ordenes de WebSocket, en orden.
     pub ws: Vec<WsOp>,
     pub navigations: Vec<w::NavigationRequest>,
+    /// Cuantas navegaciones se pidieron antes del primer `window.open`.
+    pub navigations_first: Option<usize>,
     pub reload: bool,
     /// Cambios de URL dentro del documento: (URL, reemplaza).
     pub history: Vec<(String, bool)>,
@@ -70,6 +75,8 @@ pub(crate) struct Queue {
     /// `BroadcastChannel` y Web Locks: (contexto, orden). Tampoco se descartan (un lock sin
     /// soltar bloquea a otras pestanas).
     pub coord: Vec<(u32, w::CoordOp)>,
+    /// Peticiones de claves de acceso.
+    pub credentials: Vec<w::credentials::CredentialsOp>,
     /// Bytes que suman.
     queued: usize,
     /// Navegaciones de otras ventanas: (destino, URL, reemplaza, con gesto).
@@ -82,6 +89,8 @@ pub(crate) struct Queue {
     pub frame_exits: Vec<u32>,
     /// Elementos insertados, o cuyo recurso cambio.
     pub resources: Vec<NodeId>,
+    /// Portapapeles: lo que piden los scripts, en orden.
+    pub clipboard: Vec<ClipboardOp>,
     /// Elementos a los que un script puso `src` o `srcdoc` (ver `Doc::frame_source_set`).
     pub sources_set: Vec<(NodeId, bool)>,
     /// `<img>` cuya imagen puede ser otra, y si la cambiaron sus atributos.
@@ -124,6 +133,20 @@ impl Queue {
         std::mem::replace(self, Queue { next_fetch, next_ws, ..Queue::default() })
     }
 
+    /// Guarda algo para el portapapeles; `false` si hay demasiado pendiente. De las copias que
+    /// no esperan respuesta solo queda la ultima.
+    fn clipboard(&mut self, op: ClipboardOp) -> bool {
+        if matches!(op, ClipboardOp::Write(0, _)) {
+            self.clipboard.retain(|o| !matches!(o, ClipboardOp::Write(0, _)));
+        }
+        let bytes: usize = self.clipboard.iter().map(ClipboardOp::bytes).sum();
+        let room = self.clipboard.len() < crate::limits::MAX_CLIPBOARD_OPS && bytes.saturating_add(op.bytes()) <= 2 * crate::limits::MAX_CLIPBOARD_PIXELS;
+        if room {
+            self.clipboard.push(op);
+        }
+        room
+    }
+
     /// Guarda un mensaje saliente. Un script que escribe sin parar no acumula memoria aqui.
     fn message(&mut self, bytes: usize, m: Outgoing) {
         if self.messages.len() < MAX_QUEUED && self.queued + bytes <= 2 * crate::limits::MAX_MESSAGE {
@@ -140,16 +163,27 @@ impl Queue {
 pub(crate) struct DocTime {
     ahead: Duration,
     fixed: Option<Instant>,
+    /// Con `fixed`, lo que avanza en cada lectura de los scripts (ver
+    /// [`crate::Page::set_manual_clock_step`]).
+    step: Duration,
 }
 
 impl DocTime {
     /// El del sistema, `ahead` por delante.
     pub(crate) fn ahead(ahead: Duration) -> DocTime {
-        DocTime { ahead, fixed: None }
+        DocTime { ahead, fixed: None, step: Duration::ZERO }
     }
     /// Parado en `at` hasta el siguiente `tick`.
     pub(crate) fn fixed(at: Instant) -> DocTime {
-        DocTime { ahead: Duration::ZERO, fixed: Some(at) }
+        DocTime { ahead: Duration::ZERO, fixed: Some(at), step: Duration::ZERO }
+    }
+    /// El mismo, avanzando `step` en cada lectura de los scripts si esta parado.
+    pub(crate) fn with_step(self, step: Duration) -> DocTime {
+        DocTime { step, ..self }
+    }
+    /// El instante del reloj manual, si lo es.
+    pub(crate) fn fixed_at(self) -> Option<Instant> {
+        self.fixed
     }
     pub(crate) fn now(self) -> Instant {
         self.fixed.unwrap_or_else(|| Instant::now() + self.ahead)
@@ -168,7 +202,13 @@ struct Clock {
 
 impl Clock {
     fn now(&self) -> Instant {
-        self.time.get().now()
+        let t = self.time.get();
+        if let Some(at) = t.fixed
+            && !t.step.is_zero()
+        {
+            self.time.set(DocTime { fixed: Some(at + t.step), ..t });
+        }
+        t.now()
     }
     fn view_now(&self) -> Instant {
         self.held.get().unwrap_or_else(|| self.now())
@@ -207,7 +247,17 @@ impl Script {
         let waited = o.navigation.response.marks.last().copied().unwrap_or(0.0).clamp(0.0, 3_600_000.0);
         let start = start.checked_sub(std::time::Duration::from_secs_f64(waited / 1000.0)).unwrap_or(start);
         let clock = Rc::new(Clock { start, time: Cell::new(time), held: Cell::new(None) });
-        let bridge = Bridge { view: loan.clone(), q: q.clone(), services: o.services.clone(), clock: clock.clone(), waker, threads: None, kit: None, fonts };
+        let bridge = Bridge {
+            view: loan.clone(),
+            q: q.clone(),
+            services: o.services.clone(),
+            clock: clock.clone(),
+            waker,
+            threads: None,
+            kit: None,
+            fonts,
+            audio_thread: o.audio_thread,
+        };
         let options = w::WindowOptions {
             url: url.as_str().to_string(),
             referrer: o.referrer.clone(),
@@ -238,6 +288,11 @@ impl Script {
 
     pub(crate) fn set_clock(&self, time: DocTime) {
         self.clock.time.set(time);
+    }
+
+    /// El reloj tal como lo dejaron las lecturas de los scripts.
+    pub(crate) fn clock_time(&self) -> DocTime {
+        self.clock.time.get()
     }
 
     /// Fija el instante de la vista hasta [`Script::release_clock`] (ver [`Clock::held`]);
@@ -307,6 +362,8 @@ struct Bridge {
     /// Rasterizador y texto de los lienzos, creados con el primero.
     kit: Option<std::sync::Arc<crate::canvas2d::CanvasKit>>,
     fonts: std::sync::Arc<rsm_text::FontDb>,
+    /// Ver `ScriptOptions::audio_thread`.
+    audio_thread: Option<fn()>,
 }
 
 /// Lo que los workers piden desde su hilo: la criptografia del anfitrion y despertar al motor.
@@ -490,6 +547,12 @@ impl w::Host for Bridge {
     }
     fn audio_close(&mut self, id: u32) {
         self.view((), |v, _| v.shared.media.borrow_mut().audio.close(id));
+    }
+    fn audio_thread(&mut self) -> Option<fn()> {
+        self.audio_thread
+    }
+    fn audio_stream(&mut self, id: u32) -> Option<Box<dyn w::AudioStream>> {
+        self.view(None, |v, _| v.shared.media.borrow().audio.stream(id).map(|s| Box::new(s) as Box<dyn w::AudioStream>))
     }
 
     fn console(&mut self, l: w::ConsoleLevel, message: &str, source: &str, line: u32) {
@@ -717,12 +780,13 @@ impl w::Host for Bridge {
         })
     }
     fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: [f64; 4]) -> Option<w::Intersection> {
+        // La raiz implicita es el viewport sin sus barras: lo que mide `clientWidth` en la raiz.
+        let page = root.is_none().then(|| self.scroll_metrics(doc, None));
         self.fresh(doc, None, |v| {
             let b = v.layout.bounding_client_rect(target)?;
-            let (vw, vh) = v.env.css_size();
             let r = match root {
                 Some(r) => v.layout.bounding_client_rect(r)?,
-                None => rsm_layout::Rect::new(0.0, 0.0, vw, vh),
+                None => rsm_layout::Rect::new(0.0, 0.0, page?.client_width as f32, page?.client_height as f32),
             };
             let m = margin.map(|x| if x.is_finite() { x as f32 } else { 0.0 });
             let r = rsm_layout::Rect::new(r.x - m[3], r.y - m[0], (r.w + m[1] + m[3]).max(0.0), (r.h + m[0] + m[2]).max(0.0));
@@ -912,6 +976,13 @@ impl w::Host for Bridge {
     fn post_message(&mut self, target: w::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
         self.q.borrow_mut().message(data.len(), Outgoing::Window(target, target_origin.to_string(), data, ports));
     }
+    fn window_op(&mut self, op: w::WindowOp) {
+        let mut q = self.q.borrow_mut();
+        if matches!(op, w::WindowOp::Open { .. }) && q.navigations_first.is_none() {
+            q.navigations_first = Some(q.navigations.len());
+        }
+        q.message(0, Outgoing::Op(op));
+    }
     fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
         self.q.borrow_mut().message(data.len(), Outgoing::Port(port, data, ports));
     }
@@ -990,6 +1061,16 @@ impl w::Host for Bridge {
     fn fullscreen_allowed(&mut self) -> bool {
         self.services(false, |s| s.fullscreen_allowed())
     }
+    fn passkeys(&mut self) -> bool {
+        self.services(false, |s| s.passkeys())
+    }
+    fn credentials_send(&mut self, op: w::credentials::CredentialsOp) {
+        let mut q = self.q.borrow_mut();
+        // La API no deja mas peticiones sin contestar que estas.
+        if q.credentials.len() < MAX_QUEUED {
+            q.credentials.push(op);
+        }
+    }
     fn fullscreen(&mut self, id: u32, on: bool) {
         let mut q = self.q.borrow_mut();
         if q.fullscreen.len() < MAX_QUEUED {
@@ -1004,6 +1085,15 @@ impl w::Host for Bridge {
         if q.frame_exits.len() < MAX_QUEUED {
             q.frame_exits.push(frame);
         }
+    }
+    fn clipboard_allowed(&mut self, write: bool) -> bool {
+        self.services(false, |s| s.clipboard_allowed(write))
+    }
+    fn clipboard_write(&mut self, request: u32, data: w::ClipboardData) -> bool {
+        crate::clipboard::from_web(data).is_some_and(|c| self.q.borrow_mut().clipboard(ClipboardOp::Write(request, c)))
+    }
+    fn clipboard_read(&mut self, request: u32, image: bool) -> bool {
+        self.q.borrow_mut().clipboard(ClipboardOp::Read(request, image))
     }
     fn permission_state(&mut self, what: rsm_webapi::Permission) -> Option<bool> {
         self.services(None, |s| s.permission_state(what))
@@ -1070,11 +1160,12 @@ impl w::Host for Bridge {
                 return None;
             }
             let m = v.shared.media.borrow();
-            let st = m.state(node)?;
             if !m.origin_clean(node) {
                 return None;
             }
-            Some((m.gpu_player(node)?, st.width, st.height))
+            // La textura lleva los pixeles del fotograma tal cual.
+            let (width, height) = m.frame_size(node).unwrap_or_default();
+            Some((m.gpu_player(node)?, width, height))
         })
     }
     fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<w::ImageSource> {
@@ -1149,6 +1240,12 @@ impl w::Host for Bridge {
         self.services(None, |s| s.digest(alg, data))
     }
 
+    fn text_tracks_changed(&mut self, doc: &Document, node: NodeId) {
+        self.view((), |v, _| v.shared.media.borrow_mut().tracks_changed(doc, node));
+    }
+    fn video_frame_requested(&mut self, doc: &Document, node: NodeId) {
+        self.view((), |v, _| v.shared.media.borrow_mut().frame_requested(doc, node));
+    }
     fn media_state(&mut self, _doc: &Document, node: NodeId) -> Option<w::MediaState> {
         self.view(None, |v, _| v.shared.media.borrow().state(node))
     }
@@ -1353,7 +1450,7 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
         }
         DomEvent::KeyPress(c) => T::Keyboard {
             kind: "keypress".into(),
-            key: c.to_string(),
+            key: if *c == '\r' { "Enter".into() } else { c.to_string() },
             code: String::new(),
             location: 0,
             repeat: false,
@@ -1362,7 +1459,10 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
             key_code: *c as u32,
             char_code: *c as u32,
         },
-        DomEvent::BeforeInput(text) => T::Input { kind: "beforeinput".into(), data: Some(text.clone()), input_type: "insertText".into(), is_composing: false },
+        DomEvent::BeforeInput(text, input_type) => {
+            T::Input { kind: "beforeinput".into(), data: Some(text.clone()), input_type: (*input_type).into(), is_composing: false }
+        }
+        DomEvent::Input(input_type) => T::Input { kind: "input".into(), data: None, input_type: (*input_type).into(), is_composing: false },
         // Al milisegundo, como lo dan los demas navegadores (0.1 y no 0.10000000149).
         DomEvent::Anim { kind, name, elapsed } if kind.starts_with("transition") => {
             T::Transition { kind: (*kind).into(), property: name.to_string(), elapsed: (f64::from(*elapsed) * 1000.0).round() / 1000.0 }
@@ -1373,7 +1473,7 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
         DomEvent::Simple("input") => T::Input { kind: "input".into(), data: None, input_type: "insertText".into(), is_composing: false },
         DomEvent::Simple(kind) => {
             let bubbles = !matches!(*kind, "load" | "error" | "toggle");
-            let cancelable = matches!(*kind, "submit" | "reset");
+            let cancelable = matches!(*kind, "submit" | "reset" | "selectstart");
             T::Simple { kind: (*kind).into(), bubbles, cancelable }
         }
     }

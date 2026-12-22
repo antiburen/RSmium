@@ -16,7 +16,11 @@ Document:: fn assigned_nodes(&self, slot: NodeId) -> &[NodeId]
 Document:: fn assigned_slot(&self, n: NodeId) -> Option<NodeId>
 Document:: fn attach_shadow(&mut self, host: NodeId, info: ShadowRoot) -> Option<NodeId>
 Document:: fn attr(&self, id: NodeId, name: &str) -> Option<&str>
+Document:: fn attrs_changed_since(&self, deps: u8, since: u64) -> bool
+Document:: fn child_at(&self, parent: NodeId, elements_only: bool, index: u32, cursor: &Cell<ChildCursor>) -> Option<NodeId>
+Document:: fn child_count(&self, parent: NodeId, elements_only: bool) -> u32
 Document:: fn children(&self, id: NodeId) -> Children<'_>
+Document:: fn children_changed_since(&self, node: NodeId, since: u64) -> bool
 Document:: fn containing_shadow_root(&self, n: NodeId) -> Option<NodeId>
 Document:: fn create(&mut self, data: NodeData) -> NodeId
 Document:: fn create_element(&mut self, name: &str) -> NodeId
@@ -27,6 +31,7 @@ Document:: fn descendants(&self, id: NodeId) -> Descendants<'_>
 Document:: fn detach(&mut self, id: NodeId)
 Document:: fn document_element(&self) -> Option<NodeId>
 Document:: fn element(&self, id: NodeId) -> Option<&Element>
+Document:: fn element_attr_mut(&mut self, id: NodeId, name: &str) -> Option<&mut Element>
 Document:: fn element_by_id(&self, id: &str) -> Option<NodeId>
 Document:: fn element_by_id_in(&self, scope: NodeId, id: &str) -> Option<NodeId>
 Document:: fn element_mut(&mut self, id: NodeId) -> Option<&mut Element>
@@ -37,6 +42,7 @@ Document:: fn flat_next_sibling(&self, n: NodeId) -> Option<NodeId>
 Document:: fn flat_parent(&self, n: NodeId) -> Option<NodeId>
 Document:: fn free_subtree(&mut self, id: NodeId)
 Document:: fn get(&self, id: NodeId) -> Option<&Node>
+Document:: fn has_outside_form_owners(&self) -> bool
 Document:: fn has_shadow_trees(&self) -> bool
 Document:: fn insert_before(&mut self, parent: NodeId, child: NodeId, reference: Option<NodeId>) -> Result<(), DomError>
 Document:: fn is_connected(&self, id: NodeId) -> bool
@@ -45,9 +51,12 @@ Document:: fn is_empty(&self) -> bool
 Document:: fn is_shadow_root(&self, n: NodeId) -> bool
 Document:: fn len(&self) -> usize
 Document:: fn manual_assignment(&self, slot: NodeId) -> &[NodeId]
+Document:: fn mark_read(&self)
 Document:: fn may_have_base(&self) -> bool
 Document:: fn new() -> Self
 Document:: fn node_at(&self, index: usize) -> Option<NodeId>
+Document:: fn note_state_change(&self)
+Document:: fn note_walk(&self, nodes: u64)
 Document:: fn parser_form_owner(&self, control: NodeId) -> Option<NodeId>
 Document:: fn remove_attr(&mut self, id: NodeId, name: &str)
 Document:: fn root(&self) -> NodeId
@@ -67,10 +76,13 @@ Document:: fn shadow_root(&self, host: NodeId) -> Option<NodeId>
 Document:: fn shadow_roots(&self) -> impl Iterator<Item = NodeId> + '_
 Document:: fn slot_attribute_changed(&mut self, el: NodeId)
 Document:: fn slot_count(&self) -> usize
+Document:: fn state_stamp(&self) -> u64
+Document:: fn subtree_changed_since(&self, node: NodeId, since: u64) -> bool
 Document:: fn take_flat_changes(&self) -> Vec<NodeId>
 Document:: fn take_slot_changes(&mut self) -> Vec<NodeId>
 Document:: fn text_content(&self, id: NodeId) -> String
 Document:: fn version(&self) -> u64
+Document:: fn walked(&self) -> u64
 DomError::HierarchyRequest
 DomError::NotFound
 DomError::StaleNode
@@ -157,6 +169,11 @@ shadow: enum FlatChildren<'a>
 shadow: enum ShadowMode
 shadow: fn can_host_shadow(namespace: Namespace, name: &str) -> bool
 shadow: struct ShadowRoot
+stamps: const DEP_CLASS: u8
+stamps: const DEP_HREF: u8
+stamps: const DEP_NAME: u8
+stamps: const DEP_OWNER: u8
+stamps: struct ChildCursor
 struct Attribute
 struct Document
 struct Element
@@ -169,4 +186,5 @@ use atom::{Atom, MAX_ATOM_BYTES, MAX_ATOMS}
 use custom::{CustomState, is_valid_custom_element_name}
 use ids::MAX_INDEXED_IDS
 use shadow::{FlatChildren, ShadowMode, ShadowRoot, can_host_shadow}
+use stamps::{ChildCursor, DEP_CLASS, DEP_HREF, DEP_NAME, DEP_OWNER}
 use tree::{Ancestors, Children, Descendants}
