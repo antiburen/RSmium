@@ -78,9 +78,40 @@ enum Hdr {
     Compressed(Box<Meta>),
 }
 
+/// Bufer de tablas de Huffman que deja un flujo terminado, para el siguiente de este hilo (sin
+/// reservar de nuevo). Acotado: uno por hilo y hasta `POOLED_TABLE` entradas (256 KiB).
+const POOLED_TABLE: usize = 64 << 10;
+
+thread_local! {
+    static TABLES: std::cell::RefCell<Vec<Vec<u32>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        let mut ht = std::mem::take(&mut self.ht);
+        if let Some(m) = self.meta.take() {
+            if m.ht.capacity() > ht.capacity() {
+                ht = m.ht;
+            }
+        }
+        if ht.capacity() == 0 || ht.capacity() > POOLED_TABLE {
+            return;
+        }
+        // Las tablas se reescriben enteras al construirlas: no hace falta borrar su contenido.
+        ht.clear();
+        let _ = TABLES.try_with(|t| {
+            let mut t = t.borrow_mut();
+            if t.is_empty() {
+                t.push(ht);
+            }
+        });
+    }
+}
+
 impl State {
     pub fn new() -> State {
-        State { ph: Ph::Stream, last: false, window: 0, rb: [16, 15, 11, 4], meta: None, ht: Vec::new() }
+        let ht = TABLES.with(|t| t.borrow_mut().pop()).unwrap_or_default();
+        State { ph: Ph::Stream, last: false, window: 0, rb: [16, 15, 11, 4], meta: None, ht }
     }
 
     pub fn run(&mut self, br: &mut Bits, win: &mut Window, out: &mut Vec<u8>, max: u64) -> Result<(), Error> {
@@ -357,7 +388,9 @@ fn context_map_body(br: &mut Bits, size: usize, rle: u32, h: Tree, ht: &[u32]) -
 fn read_prefix(br: &mut Bits, alpha: usize, ht: &mut Vec<u32>) -> Result<Tree, Error> {
     debug_assert!(alpha <= 704);
     add_work(HEADER_WORK);
-    let root = if alpha > 300 { 10 } else { 8 };
+    // Raiz de 8 bits para todos los alfabetos, como la referencia: menos entradas que llenar por
+    // codigo; los de mas de 8 bits van a una subtabla.
+    let root = 8;
     let hskip = br.take(2)? as usize;
     if hskip == 1 {
         let nsym = br.take(2)? as usize + 1;
@@ -425,7 +458,7 @@ fn read_prefix(br: &mut Bits, alpha: usize, ht: &mut Vec<u32>) -> Result<Tree, E
     }
     // El codigo de longitudes es temporal: su tabla se quita antes de escribir la del codigo.
     let mark = ht.len();
-    let clh = if num == 1 { Tree::single(ht, cl.iter().position(|&x| x != 0).unwrap_or(0) as u32) } else { Tree::build(ht, &cl, 8, true)? };
+    let clh = if num == 1 { Tree::single(ht, cl.iter().position(|&x| x != 0).unwrap_or(0) as u32) } else { Tree::build(ht, &cl, 5, true)? };
     let mut lens = [0u8; 704];
     let lens = &mut lens[..alpha];
     let (mut sym, mut prev, mut rep, mut rep_len) = (0usize, 8u8, 0usize, 0u8);

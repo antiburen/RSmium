@@ -100,17 +100,18 @@ impl Huff {
 /// Escribe la tabla de un codigo al final de `table` (desde `base = table.len()`). Los enlaces a
 /// subtablas son relativos a `base`, asi que varias tablas comparten un mismo bufer.
 fn fill(table: &mut Vec<u32>, lengths: &[u8], root: u32, complete: bool) -> Result<(), Error> {
-    debug_assert!((7..=11).contains(&root));
+    debug_assert!((5..=11).contains(&root));
     add_work(lengths.len());
     let base = table.len();
     let mut count = [0u32; 16];
-    for &l in lengths {
-        if l > 15 {
-            return Err(Error::Corrupt("longitud de codigo"));
-        }
-        count[l as usize] += 1;
+    let mut longest = 0u8;
+    each_used(lengths, |_, l| {
+        longest = longest.max(l);
+        count[usize::from(l & 15)] += 1;
+    });
+    if longest > 15 {
+        return Err(Error::Corrupt("longitud de codigo"));
     }
-    count[0] = 0;
     let mut left: i64 = 1;
     for c in &count[1..] {
         left = (left << 1) - *c as i64;
@@ -129,39 +130,37 @@ fn fill(table: &mut Vec<u32>, lengths: &[u8], root: u32, complete: bool) -> Resu
     }
     let size = 1usize << root;
     let rmask = (size - 1) as u32;
-    // Primera pasada: en cada entrada raiz, los bits de la subtabla que cuelga de ella (0 si
-    // ninguna). Sin arreglos aparte: brotli construye decenas de tablas pequenas por flujo.
-    table.resize(base + size, 0);
     let first = next;
-    let mut any_long = false;
-    for &l in lengths {
-        if l as u32 > root {
-            let c = next[l as usize];
-            next[l as usize] += 1;
-            let rev = c.reverse_bits() >> (32 - l as u32);
-            let p = (rev & rmask) as usize;
-            table[base + p] = table[base + p].max(u32::from(l) - root);
-            any_long = true;
+    if count[root as usize + 1..].iter().all(|&c| c == 0) {
+        // Sin codigos mas largos que la raiz: ni subtablas ni segunda pasada.
+        table.resize(base + size, INVALID);
+    } else {
+        // Primera pasada: en cada entrada raiz, los bits de la subtabla que cuelga de ella (0 si
+        // ninguna). Sin arreglos aparte: brotli construye decenas de tablas pequenas por flujo.
+        table.resize(base + size, 0);
+        each_used(lengths, |_, l| {
+            if l as u32 > root {
+                let c = next[l as usize];
+                next[l as usize] += 1;
+                let rev = c.reverse_bits() >> (32 - l as u32);
+                let p = (rev & rmask) as usize;
+                table[base + p] = table[base + p].max(u32::from(l) - root);
+            }
+        });
+        let mut off = size;
+        for e in table[base..].iter_mut() {
+            if *e > 0 {
+                let sb = *e;
+                *e = LINK | sb | ((off as u32) << 8);
+                off += 1 << sb;
+            } else {
+                *e = INVALID;
+            }
         }
-    }
-    let mut off = size;
-    for e in table[base..].iter_mut() {
-        if *e > 0 {
-            let sb = *e;
-            *e = LINK | sb | ((off as u32) << 8);
-            off += 1 << sb;
-        } else {
-            *e = INVALID;
-        }
-    }
-    if any_long {
         table.resize(base + off, INVALID);
     }
     let mut next = first;
-    for (sym, &l) in lengths.iter().enumerate() {
-        if l == 0 {
-            continue;
-        }
+    each_used(lengths, |sym, l| {
         let l = l as u32;
         let c = next[l as usize];
         next[l as usize] += 1;
@@ -184,9 +183,32 @@ fn fill(table: &mut Vec<u32>, lengths: &[u8], root: u32, complete: bool) -> Resu
                 i += step;
             }
         }
-    }
+    });
     add_work(table.len() - base);
     Ok(())
+}
+
+/// Llama a `f(simbolo, longitud)` con cada simbolo de longitud no nula. Los alfabetos grandes de
+/// brotli (704 ordenes) tienen casi todas a cero: se saltan de 8 en 8.
+#[inline(always)]
+fn each_used(lengths: &[u8], mut f: impl FnMut(usize, u8)) {
+    let mut chunks = lengths.chunks_exact(8);
+    let mut at = 0;
+    for c in &mut chunks {
+        if c.iter().any(|&l| l != 0) {
+            for (i, &l) in c.iter().enumerate() {
+                if l != 0 {
+                    f(at + i, l);
+                }
+            }
+        }
+        at += 8;
+    }
+    for (i, &l) in chunks.remainder().iter().enumerate() {
+        if l != 0 {
+            f(at + i, l);
+        }
+    }
 }
 
 /// Un codigo dentro de un bufer compartido ([`Tree::build`]): donde empieza su tabla y sus bits

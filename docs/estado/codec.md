@@ -54,13 +54,27 @@ Medido en ciclos de CPU del proceso (la máquina está cargada y el reloj de par
 | brotli q11 | 61 % | 68 % | 61 % | 64 % |
 | brotli q5 | 62 % | 62 % | 66 % | 62 % |
 
-Flujos pequeños (0,6–24 KB): gzip 46–80 %, brotli 58–98 %; ahí pesa el coste fijo (tablas, anillo).
+Flujos pequeños (0,6–24 KB de texto, decodificador nuevo por flujo y en el mismo hilo, como los de la red), mejor de 10 rondas alternas:
+
+| | 600 B | 2 KB | 8 KB | 24 KB |
+|---|---|---|---|---|
+| gzip | 115–124 % (antes 65–69) | 94–109 % (77–85) | 95–99 % (87–88) | 91–95 % (88–92) |
+| brotli q11 | 56–60 % (30–38) | 56–60 % (36–44) | 52–55 % (46–48) | 47–54 % (43–50) |
+| brotli q5 | 46–48 % (29–31) | 41–47 % (34–37) | 39–44 % (38–41) | 38–41 % (36–40) |
+
+Las cifras de antes son las del código previo medido con el mismo arnés: la bajada frente a la tabla anterior de flujos pequeños es del arnés (otro corpus), no de la fusión con main, que mide igual. Qué lo ha subido, medido con el perfil por líneas:
+
+- Tablas de Huffman del tamaño de las de la referencia: raíz de 8 bits para todos los alfabetos de brotli (eran 10 para órdenes y distancias) y de 5 para el código de longitudes (era 8); en inflate 9 para literales y 6 para distancias, como zlib (eran 10 y 8). Llenarlas era el 38–47 % de un flujo de 600 bytes.
+- Sin segunda pasada sobre la tabla si ningún código pasa de la raíz, y las longitudes a cero (casi todas en las 704 órdenes de brotli) se saltan de 8 en 8.
+- El anillo de inflate empieza en 4 KiB y crece hasta la ventana; los anillos de ventana pequeña (hasta 64 KiB) que deja un flujo terminado quedan para el siguiente del mismo hilo, a ceros (nada de un flujo pasa a otro), como mucho 2 por hilo. Reservar el anillo entero estrenaba páginas en cada flujo (el heap devuelve al sistema los bloques de más de 32 KiB). El búfer de tablas de brotli también se guarda, uno por hilo.
+
+Lo que queda en brotli es el bucle de órdenes (orden, distancia, literales), el mismo que en los flujos grandes.
 
 Qué lo ha subido: bucle rápido de inflate como `inflate_fast` (sin puntos de control, varios literales por recarga, bits extra sin comprobar una vez garantizados: gzip un 10 %); copias de 16 bytes sin llamar a `memmove` (brotli un 3,5 %); todas las tablas de un meta-bloque de brotli en un solo búfer reutilizado (flujos pequeños un 2 %). Probado sin ganancia y deshecho: tabla de órdenes desglosada, tabla de distancias precalculada (la carga dependiente cuesta más que la aritmética), mapa y árboles fijados por racha de literales, una sola rama en la decodificación de Huffman, recargar solo con menos de 15 bits en brotli, y un anillo de 64 KiB para inflate (1,5 % a cambio de 32 KiB).
 
 Perfil de lo que queda (brotli q11, funciones sin inlinar): distancia 21 %, código de orden 15 %, literales 13 %, copias 11 %, bucle de órdenes 11 %, `memcpy` de volcar la salida 10 %, tablas 5 %. En inflate: decodificación de Huffman 27 %, bucle 34 %, copias 12 %, copias desde la vuelta anterior 7 %. El tiempo está repartido: son la latencia de las decodificaciones encadenadas y las comprobaciones de límites de Rust seguro.
 
-Memoria pico (decodificador y salida, entrada a trozos de 512 bytes como la red): gzip 100–107 KiB (antes 513–587; Chrome 41 KiB, el decodificador solo ocupa unos 53), brotli como Chrome (JS grande 4,7 MiB, antes 8,2; Chrome 4,6).
+Memoria pico (decodificador y salida, entrada a trozos de 512 bytes como la red; medida antes del anillo que crece, que la baja en los flujos pequeños): gzip 100–107 KiB (antes 513–587; Chrome 41 KiB, el decodificador solo ocupa unos 53), brotli como Chrome (JS grande 4,7 MiB, antes 8,2; Chrome 4,6).
 
 Pendiente, cuando `rsm-arch` esté en main (instrucciones de CPU con `unsafe` aislado): copias con SIMD de 32 bytes, `prefetch` del origen de las copias lejanas y CRC-32 con PCLMULQDQ (plegado sin tablas, varias veces más rápido). Con Rust seguro solo, cada pieza está ya exprimida: los últimos cambios locales no se distinguen del ruido (±2 %).
 

@@ -110,7 +110,7 @@ impl Inflater {
                 l[256..280].fill(7);
                 l[280..].fill(8);
                 set_table(&mut self.lit, &l, 9)?;
-                set_table(&mut self.dist, &[5u8; 30], 8)?;
+                set_table(&mut self.dist, &[5u8; 30], 6)?;
                 self.st = St::Codes;
             }
             2 => {
@@ -157,8 +157,8 @@ impl Inflater {
                 if lens[256] == 0 {
                     return Err(Error::Corrupt("sin fin de bloque"));
                 }
-                set_table(&mut self.lit, &lens[..hlit], 10)?;
-                set_table(&mut self.dist, &lens[hlit..total], 8)?;
+                set_table(&mut self.lit, &lens[..hlit], 9)?;
+                set_table(&mut self.dist, &lens[hlit..total], 6)?;
                 self.st = St::Codes;
             }
             _ => return Err(Error::Corrupt("tipo de bloque")),

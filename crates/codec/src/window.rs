@@ -20,7 +20,9 @@ const FIRST: usize = 16 << 10;
 /// Desde aqui una copia con distancia de un trozo o mas va por `copy_from_slice` (`memcpy`);
 /// antes, a trozos de 16 bytes, sin llamada (las de inflate, de 258 como mucho, todas).
 const LONG: usize = 512;
-/// Hasta aqui el anillo se reserva entero desde el principio.
+/// Tamano inicial del anillo de una ventana pequena.
+const SMALL_FIRST: usize = 4 << 10;
+/// Hasta aqui el anillo empieza en `SMALL_FIRST` (si no, en `FIRST`).
 const SMALL_WINDOW: usize = (64 << 10) + CHUNK;
 /// Holgura tras un anillo de `size` bytes: la fija mas dos lineas (insercion y copia de brotli)
 /// de hasta `LINE`, proporcionales al anillo para que uno pequeno no pague 17 KiB de mas.
@@ -30,6 +32,46 @@ fn slop(size: usize) -> usize {
 
 /// Trozo fijo de las copias.
 const CHUNK: usize = 16;
+
+/// Anillos guardados por hilo como mucho (inflate y brotli de ventana pequena; uno por flujo a
+/// la vez, dos para una codificacion anidada).
+const POOL: usize = 2;
+
+/// Anillos de ventanas pequenas que dejan los flujos terminados de este hilo, ya a ceros: el
+/// siguiente no reserva ni estrena paginas. Acotado a [`POOL`] de como mucho `SMALL_WINDOW` mas su
+/// holgura (unos 150 KiB por hilo).
+#[derive(Default)]
+struct Rings(Vec<Vec<u8>>);
+
+impl Rings {
+    fn take(&mut self, len: usize) -> Option<Vec<u8>> {
+        let i = self.0.iter().position(|d| d.len() >= len)?;
+        Some(self.0.swap_remove(i))
+    }
+}
+
+thread_local! {
+    static RINGS: std::cell::RefCell<Rings> = std::cell::RefCell::new(Rings::default());
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        let full = SMALL_WINDOW + slop(SMALL_WINDOW);
+        if self.halves || self.data.len() > full || self.data.len() < (SMALL_FIRST << 3) {
+            return;
+        }
+        let mut d = std::mem::take(&mut self.data);
+        // A ceros lo que se haya podido escribir: nada de un flujo pasa a otro.
+        let used = if self.wrapped || self.lap > 0 { d.len() } else { (self.idx + slop(self.size)).min(d.len()) };
+        d[..used].fill(0);
+        let _ = RINGS.try_with(|r| {
+            let mut r = r.borrow_mut();
+            if r.0.len() < POOL {
+                r.0.push(d);
+            }
+        });
+    }
+}
 
 pub(crate) struct Window {
     /// Anillo: `size` bytes (como mucho la ventana mas un trozo) mas la holgura. `data[..idx]` es la vuelta actual y, si ya dio la
@@ -219,11 +261,24 @@ impl Window {
     /// se copia lo escrito: `resize` rellenaba y tocaba entero el anillo nuevo.
     #[cold]
     fn grow(&mut self, want: usize) {
-        // Una ventana pequena (inflate: 32 KiB) se reserva entera de una vez: crecer dejaba vivos
-        // los dos bufers a la vez y costaba mas memoria pico que reservarla.
-        let first = if self.max_size <= SMALL_WINDOW { self.max_size } else { FIRST };
-        self.size = want.max(first).min(self.max_size);
+        // Una ventana pequena (inflate: 32 KiB) empieza en `SMALL_FIRST`: la mayoria de las
+        // respuestas caben y no pagan las paginas nuevas de un anillo entero en cada flujo.
+        let first = if self.max_size <= SMALL_WINDOW { SMALL_FIRST } else { FIRST };
+        // Si doblar otra vez ya pasaria de la ventana, de una vez hasta ella (inflate: 32 KiB mas
+        // un trozo; si no, otra reserva entera solo por esos 16 bytes).
+        let want = want.max(first);
+        self.size = if want.saturating_mul(2) > self.max_size { self.max_size } else { want };
         let n = self.size + slop(self.size);
+        if self.data.len() < n && self.idx == 0 && self.max_size <= SMALL_WINDOW {
+            // Uno entero que dejo otro flujo de este hilo, ya a ceros.
+            let full = self.max_size + slop(self.max_size);
+            if let Some(d) = RINGS.with(|r| r.borrow_mut().take(full)) {
+                self.data = d;
+                self.size = self.max_size;
+                self.set_lim();
+                return;
+            }
+        }
         if self.data.len() < n {
             let mut d = vec![0; n];
             d[..self.idx].copy_from_slice(&self.data[..self.idx]);
@@ -386,4 +441,56 @@ impl Window {
     pub fn set_two_halves(&mut self) {
         self.halves = true;
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pooled() -> usize {
+        RINGS.with(|r| r.borrow().0.len())
+    }
+
+    /// Lo que escribio un flujo (tambien lo que una copia a trozos deja pasado su final) no le
+    /// llega al siguiente del hilo: el anillo vuelve del pool a ceros.
+    #[test]
+    fn pooled_ring_comes_back_zeroed() {
+        for total in [20_000usize, 100_000] {
+            RINGS.with(|r| r.borrow_mut().0.clear());
+            let mut out = Vec::new();
+            let mut w = Window::new(WINDOW_FOR_TEST);
+            w.extend(&vec![0xAA; total], &mut out);
+            w.copy(1, 3);
+            let len = w.data.len();
+            drop(w);
+            assert_eq!(pooled(), 1, "{total}");
+            let mut w = Window::new(WINDOW_FOR_TEST);
+            w.extend(&[1], &mut out);
+            assert_eq!(w.data.len(), len, "{total}: el del pool");
+            assert!(w.data[1..].iter().all(|&b| b == 0), "{total}");
+        }
+    }
+
+    /// El pool guarda como mucho `POOL` anillos, y ninguno de una ventana grande.
+    #[test]
+    fn pool_is_bounded() {
+        RINGS.with(|r| r.borrow_mut().0.clear());
+        let mut out = Vec::new();
+        let ws: Vec<Window> = (0..5)
+            .map(|_| {
+                let mut w = Window::new(WINDOW_FOR_TEST);
+                w.extend(&vec![7; 50_000], &mut out);
+                w
+            })
+            .collect();
+        drop(ws);
+        assert_eq!(pooled(), POOL);
+        RINGS.with(|r| r.borrow_mut().0.clear());
+        let mut w = Window::new(1 << 20);
+        w.extend(&vec![7; 300_000], &mut out);
+        drop(w);
+        assert_eq!(pooled(), 0);
+    }
+
+    const WINDOW_FOR_TEST: usize = 32768;
 }

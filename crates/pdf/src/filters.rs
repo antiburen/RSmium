@@ -850,10 +850,11 @@ mod tests {
 
     #[test]
     fn huffman_tables_are_charged_even_without_output() {
-        // Cada bloque dinamico vacio construye unas 1700 entradas de tablas: 2 por paso.
+        // Cada bloque dinamico vacio lee unas 300 longitudes y escribe unas 700 entradas de tablas
+        // (raices de 9, 6 y 7 bits, como zlib): 2 por paso.
         let z = empty_dynamic_blocks(1000);
         assert_eq!(run(&z, "<< /Filter /FlateDecode >>").unwrap(), b"");
-        assert!(charged(&z, &[b"FlateDecode"]) >= 1000 * 1600 / 2);
+        assert!(charged(&z, &[b"FlateDecode"]) >= 1000 * 950 / 2);
         // Bloques guardados vacios (5 bytes, sin tablas ni salida): su cabecera, 16 unidades.
         let mut z = vec![0x78, 0x01];
         for _ in 0..100_000 {
