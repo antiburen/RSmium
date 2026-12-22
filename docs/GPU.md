@@ -227,6 +227,11 @@ media process (demuxes, audio, decides when each video frame is due)
   (`ToMedia::GpuReady`); when it disappears, or if the GPU process fails, hangs or stops delivering video frames for
   3 s, the player continues in software from the next keyframe (`ToMedia::GpuLost`) or, if there is none ahead (videos
   with a single keyframe), from the one before the current position, decoding without displaying up to that point.
+  Its GPU frames are gone, so on leaving the GPU the browser also seeks to the current position, unseen by the page,
+  paused or playing: the clock waits until that picture is there. A playing video in a background tab, or one
+  the browser takes off the GPU while it is healthy (out of view, inside a layer), keeps its sound unbroken instead. A paused
+  player with a full queue notices the loss on its own. The GPU process keeps every frame the player may still show
+  (samples in flight, frames already collected and the one on screen).
 - Incognito does not decode on the GPU: it has its own GPU process, which only presents.
 - When the video is inside a transform or a layer (opacity, filters), in a background tab or out of view, the renderer
   draws it from the shared video frame memory or nobody sees it: the browser switches it to software

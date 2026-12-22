@@ -30,6 +30,12 @@ pub const MAX_GPU_VIDEOS: usize = 16;
 pub const MAX_GPU_GL_LAYERS: usize = 16;
 /// Configuracion de un decodificador (SPS y PPS de H.264).
 pub const MAX_VIDEO_CONFIG: usize = 64 << 10;
+/// Muestras de video que un reproductor manda sin haber recogido su fotograma, como mucho: H.264 y
+/// HEVC reordenan, y el decodificador puede retener hasta un bufer de imagenes entero (16) antes de
+/// entregar la primera.
+pub const MAX_VIDEO_IN_FLIGHT: usize = 24;
+/// Fotogramas que un reproductor tiene recogidos por delante del reloj, como mucho.
+pub const VIDEO_AHEAD: usize = 4;
 /// Lado maximo de una superficie de ventana.
 pub const MAX_SURFACE_SIDE: u32 = 16_384;
 /// Codecs que se pueden pedir al proceso de GPU ([`ToGpu::VideoOpen`]).

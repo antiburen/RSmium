@@ -25,7 +25,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 /// Fotogramas decodificados por delante del reloj.
-pub(super) const VIDEO_AHEAD: usize = 4;
+pub(super) const VIDEO_AHEAD: usize = rsm_protocol::gpu::VIDEO_AHEAD;
 /// Espera cuando un decodificador no admite mas entrada y aun no tiene salida: sus hilos estan
 /// trabajando, y volver a preguntar sin parar les quita la CPU que necesitan.
 const DECODER_WAIT: Duration = Duration::from_millis(2);
@@ -560,7 +560,9 @@ impl Player {
             return Ok(true);
         }
         let read_all = v.finished && v.parked.is_empty();
-        let clock = self.o.control.clock();
+        // Con un salto a medias se quiere la imagen de su destino (la de un video parado en su
+        // final es la del ultimo fotograma, algo antes que el reloj).
+        let clock = if self.preview { self.from } else { self.o.control.clock() };
         let at_end = read_all && self.demux.duration().is_some_and(|d| clock >= d - END_SLACK);
         if let Err(e) = self.restart_at(clock) {
             // Con todo leido y el reloj ya en el final o mas alla, adonde el sistema no deja saltar:
@@ -655,6 +657,14 @@ impl Player {
 
     /// Decodifica un paso mas si hace falta. `false` si no hay nada que hacer por ahora.
     fn advance(&mut self) -> Result<bool, Failure> {
+        // Sin la GPU se pasa a software aunque no falte decodificar nada (en pausa con la cola
+        // llena): los fotogramas, tambien el que se veia, se fueron con ella.
+        if (self.visible || self.preview)
+            && let Some(Video { dec: VDec::Gpu(r), .. }) = &self.video
+            && let Some(why) = r.lost()
+        {
+            return self.fall_back(why);
+        }
         let (mut want_video, mut want_audio) = (false, false);
         if let Some(v) = &mut self.video {
             if self.visible || self.preview {
@@ -1198,6 +1208,7 @@ fn readiness(player: u32, state: &mut u8, filled: bool, seeking: &mut Option<u32
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rsm_sys::ipc::{SharedAccess, SharedHandle};
 
     #[test]
     fn a_frame_of_another_size_waits_for_its_own_memory() {
@@ -1320,5 +1331,163 @@ mod tests {
         assert_eq!(readiness(3, &mut state, true, &mut None, 0), [FromMedia::Ready { player: 3, state: 4 }]);
         // Ya en 4 (un salto que no bajo el estado del proceso): solo `seeked`.
         assert_eq!(readiness(3, &mut state, false, &mut Some(8), 5), [FromMedia::Seeked { player: 3, seq: 8, ticks: 5 }]);
+    }
+
+    /// Duracion de un fotograma de [`clip`], que tiene 30.
+    const FRAME: i64 = TICKS_PER_SECOND / 30;
+
+    /// Un MP4 H.264 de un segundo, sin sonido.
+    fn clip(name: &str) -> Vec<u8> {
+        let dir = std::env::temp_dir().join(format!("rsm-mediaproc-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("clip.mp4");
+        let mut w = rsm_sys::media::MediaWriter::create(&path).unwrap();
+        let v = w.add_h264(320, 180, 30, 500_000).unwrap();
+        for f in 0..30u32 {
+            let mut picture = vec![128u8; 320 * 180 * 3 / 2];
+            picture[..320 * 180].fill(60 + f as u8 * 5);
+            w.write(v, &picture, i64::from(f) * FRAME, FRAME).unwrap();
+        }
+        w.finish().unwrap();
+        let data = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        data
+    }
+
+    /// Un reproductor entero con el navegador y el proceso de GPU de mentira: la GPU devuelve en
+    /// el acto cada muestra anterior al primer salto.
+    struct Fake {
+        control: Arc<Control<Arc<Shm>>>,
+        cache: Arc<Cache>,
+        shared: Arc<remote::Shared>,
+        tx: mpsc::Sender<Cmd>,
+        /// Lo que el reproductor cuenta al navegador, salvo lo de la GPU.
+        told: mpsc::Receiver<FromMedia>,
+        player: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Fake {
+        /// Parado en `clock`.
+        fn open(name: &str, clock: i64) -> Fake {
+            let data = clip(name);
+            let (mine, browser) = Channel::pair().unwrap();
+            let mine = Arc::new(mine);
+            let shm = |len| Shm(rsm_sys::ipc::SharedMemory::create(len).unwrap());
+            let control = Arc::new(Control(Arc::new(shm(rsm_media::shared::CONTROL_LEN))));
+            control.set_clock(clock, false);
+            let cache = Arc::new(Cache::new(1, Some(data.len() as u64), true, mine.clone(), control.clone()));
+            cache.push(0, 0, &data);
+            cache.end(0, data.len() as u64, false);
+            let shared = Arc::new(remote::Shared::default());
+            shared.ready();
+            let (tx, rx) = mpsc::channel();
+            let (tell, told) = mpsc::channel();
+            let gpu = shared.clone();
+            std::thread::spawn(move || {
+                let mut frame = 0;
+                while let Ok(b) = browser.recv() {
+                    match FromMedia::decode(&b) {
+                        Ok(FromMedia::GpuOpen { .. }) => gpu.opened(true),
+                        Ok(FromMedia::GpuPacket { generation, time, duration, .. }) if generation == 0 => {
+                            frame += 1;
+                            gpu.frame(remote::GpuFrame { generation, frame, time, duration, width: 320, height: 180 });
+                        }
+                        Ok(FromMedia::GpuDrain { generation, .. }) => gpu.drained(generation),
+                        Ok(FromMedia::GpuPacket { .. } | FromMedia::GpuShow { .. } | FromMedia::GpuRelease { .. }) => {}
+                        Ok(m) => {
+                            if tell.send(m).is_err() {
+                                return;
+                            }
+                        }
+                        Err(_) => return,
+                    }
+                }
+            });
+            let o = Opened {
+                player: 1,
+                container: Container::Mp4,
+                mse: None,
+                cache: cache.clone(),
+                control: control.clone(),
+                audio: shm(rsm_media::shared::ring_len(1 << 12)),
+                chan: mine,
+                rx,
+                pulse: Arc::default(),
+                gpu: Some(shared.clone()),
+            };
+            let player = Some(std::thread::spawn(move || run(o)));
+            Fake { control, cache, shared, tx, told, player }
+        }
+
+        /// Espera a que se hayan recogido `n` fotogramas (el tope solo corta un cuelgue).
+        fn wait_decoded(&self, n: u32) {
+            let until = Instant::now() + Duration::from_secs(120);
+            while self.control.video_frames().0 < n {
+                assert!(Instant::now() < until, "decodificados {} de {n}", self.control.video_frames().0);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        /// La imagen que el reproductor publica en memoria compartida: el instante de su fotograma.
+        /// Le da la memoria cuando la pida; un error suyo hace fallar la prueba.
+        fn software_picture(&self) -> i64 {
+            let layout = FrameLayout::new(320, 180).unwrap();
+            let mut reader = None;
+            loop {
+                match self.told.recv_timeout(Duration::from_secs(120)).expect("sin imagen por software") {
+                    FromMedia::VideoConfig { width, height, .. } => {
+                        assert_eq!((width, height), (320, 180));
+                        let mine = rsm_sys::ipc::SharedMemory::create(layout.total_len()).unwrap();
+                        let theirs = mine.share_with(rsm_sys::process::current_process(), SharedAccess::ReadWrite).unwrap();
+                        let theirs = rsm_sys::ipc::SharedMemory::open_received(SharedHandle(theirs.0), layout.total_len(), SharedAccess::ReadWrite).unwrap();
+                        reader = rsm_media::shared::FrameReader::new(Shm(mine), layout);
+                        self.tx.send(Cmd::Frames(Shm(theirs), width, height)).unwrap();
+                    }
+                    FromMedia::Frame { .. } => return reader.as_mut().and_then(|r| r.begin()).expect("publicado").1.time,
+                    FromMedia::Error { message, .. } => panic!("{message}"),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            self.shared.close();
+            self.cache.close();
+            if let Some(p) = self.player.take() {
+                let _ = p.join();
+            }
+        }
+    }
+
+    /// Un video parado con la cola llena no manda ni recoge nada mas de la GPU: al perderla tiene
+    /// que notarlo igual y publicar por software la imagen de su instante. Antes se quedaba con la
+    /// de antes (o en negro) hasta que se reproducia.
+    #[test]
+    fn a_paused_video_that_loses_the_gpu_shows_its_picture_in_software() {
+        let at = 15 * FRAME + FRAME / 2;
+        let f = Fake::open("parado", at);
+        // Los 16 que ya tocan y los que tiene por delante: ahi se queda.
+        f.wait_decoded(16 + VIDEO_AHEAD as u32);
+        f.shared.lost();
+        let shown = f.software_picture();
+        assert!(shown <= at && at < shown + FRAME, "la imagen de {at}: {shown}");
+    }
+
+    /// La GPU se pierde con un video parado en su final: el navegador salta a algo antes (el reloj
+    /// sigue en el final, donde ya no hay fotograma) y el reproductor tiene que pasar a software
+    /// sin cambiar el destino de ese salto. Volvia al reloj y no publicaba ninguna imagen.
+    #[test]
+    fn a_gpu_lost_in_the_middle_of_a_seek_keeps_its_target() {
+        let end = 30 * FRAME;
+        let f = Fake::open("final", end);
+        f.wait_decoded(30);
+        // En el orden del navegador: primero `GpuLost` (llega al hilo del canal) y luego el salto.
+        f.shared.lost();
+        f.tx.send(Cmd::Seek(end - TICKS_PER_SECOND / 20, 0)).unwrap();
+        // Con el reloj en el final, lo que se ve es el ultimo fotograma.
+        let shown = f.software_picture();
+        assert!(shown < end && end - shown < FRAME * 3 / 2, "el ultimo fotograma antes de {end}: {shown}");
     }
 }

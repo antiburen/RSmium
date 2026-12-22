@@ -176,13 +176,27 @@ pub fn gpu_last_error() -> String {
     lock(&GPU_ERROR).clone()
 }
 
-/// Numero de los saltos que da el navegador por su cuenta: la vuelta de `loop` y la vuelta a la
-/// posicion de una pausa (los de la pagina empiezan en 1).
+/// Numero de los saltos que da el navegador por su cuenta: la vuelta de `loop`, la vuelta a la
+/// posicion de una pausa y la del instante actual al dejar la GPU (los de la pagina empiezan en 1).
 const LOOP_SEQ: u32 = 0;
 /// Al parar, si el reloj paso de la posicion que vio la pagina en mas que esto (la orden tardo en
 /// llegar: con el equipo cargado, decimas de segundo), se vuelve a ella. Menos de un fotograma a
 /// 60 fps no se ve: no compensa decodificar de nuevo.
 const PAUSE_REWIND: i64 = rsm_media::TICKS / 60;
+/// Desde cuanto antes del final se esta ya en el ultimo fotograma: no se salta mas alla.
+const END_SLACK: i64 = rsm_media::TICKS / 20;
+
+/// Adonde volver para tener otra vez la imagen de un video que dejo la GPU con su reloj en `at`;
+/// `None`, a ninguna parte. No se salta si esta sonando y `unbroken` (su sonido no debe cortarse),
+/// ni si esta sonando en su ultimo instante (que termine solo). Parado en el final, el ultimo
+/// fotograma.
+fn redo_target(at: i64, duration: i64, playing: bool, unbroken: bool) -> Option<i64> {
+    let last = if duration > 0 { (duration - END_SLACK).max(0) } else { i64::MAX };
+    if playing && (unbroken || at > last) {
+        return None;
+    }
+    Some(at.min(last))
+}
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -868,6 +882,7 @@ impl Inner {
             p.set_gpu(true);
         }
         let weak = Arc::downgrade(p);
+        let inner = Arc::downgrade(self);
         let pid = gpu.pid();
         let sink: crate::graphics::gpu::VideoSink = Arc::new(move |m: FromGpu| {
             let Some(p) = weak.upgrade() else { return };
@@ -880,14 +895,17 @@ impl Inner {
                 }
                 FromGpu::VideoDrained { generation, .. } => ToMedia::GpuDrained { player, generation },
                 m => {
-                    count(3);
                     if let FromGpu::VideoError { message, .. } = m {
                         *lock(&GPU_ERROR) = message;
                     }
                     // Error del decodificador o proceso de GPU perdido: el reproductor sigue por
-                    // software y este video deja de componerse desde la GPU.
-                    p.set_gpu(false);
-                    ToMedia::GpuLost { player }
+                    // software y este video deja de componerse desde la GPU. La perdida se cuenta
+                    // despues: quien la vea ya ve tambien el salto en curso.
+                    let was = p.set_gpu(false);
+                    if let Some(inner) = inner.upgrade() {
+                        inner.left_gpu(&p, was, false);
+                    }
+                    return count(3);
                 }
             };
             if let Some(proc) = &*lock(&p.process) {
@@ -924,11 +942,37 @@ impl Inner {
     fn to_gpu(&self, p: &Arc<Player>, m: ToGpu) {
         let sent = self.gpu(p.incognito).is_some_and(|g| g.video(m));
         if !sent {
-            p.set_gpu(false);
-            if let Some(proc) = &*lock(&p.process) {
-                let _ = proc.chan.send(ToMedia::GpuLost { player: p.key }.encode());
-            }
+            let was = p.set_gpu(false);
+            self.left_gpu(p, was, false);
         }
+    }
+
+    /// El video deja la GPU: se le dice al reproductor, que sigue por software. `was`: si estaba
+    /// alli (lo que dijo `set_gpu(false)`). Sus fotogramas se van con ella y lo que queda es la
+    /// imagen de antes de pasar a la GPU, o ninguna: se vuelve al instante actual como en un salto
+    /// que la pagina no ve. El reloj espera a que la imagen este, tambien en pausa, y hasta
+    /// entonces el video cuenta como en mitad de un salto. `chosen`: lo saca el navegador con la
+    /// GPU sana (no se ve o va en una capa): sonando no se toca, sigue en el siguiente fotograma
+    /// clave sin cortar el sonido, como en una pestana de fondo.
+    fn left_gpu(&self, p: &Player, was: bool, chosen: bool) {
+        p.to_media(&ToMedia::GpuLost { player: p.key });
+        if !was || p.gpu_only.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(mixer) = lock(&self.mixer).clone() else { return };
+        let unbroken = chosen || lock(&self.hidden).contains(&p.page);
+        // Con el candado de las ordenes: un salto de la pagina no se cruza con este.
+        let early = lock(&p.early);
+        // Con un salto suyo en curso, ese ya trae la imagen; sin saltos posibles, no hay este.
+        let seekable = lock(&p.length).is_some() || lock(&p.mse).is_some();
+        if !early.open || p.seeking.load(Ordering::Acquire) || p.errored.load(Ordering::Acquire) || p.closed() || !seekable {
+            return;
+        }
+        let Some(at) = mixer.clock(p.key) else { return };
+        let Some(ticks) = redo_target(at, *lock(&p.duration), mixer.playing(p.key), unbroken) else { return };
+        p.seek.store(LOOP_SEQ, Ordering::Release);
+        mixer.seek(p.key, at);
+        p.to_media(&ToMedia::Seek { player: p.key, ticks, seq: LOOP_SEQ });
     }
 
     fn close(&self, key: u32) {
@@ -1056,9 +1100,7 @@ impl MediaHub {
                 if let Some(g) = self.inner.gpu(incognito) {
                     g.video(ToGpu::VideoClose { stream: p.key });
                 }
-                if let Some(proc) = &*lock(&p.process) {
-                    let _ = proc.chan.send(ToMedia::GpuLost { player: p.key }.encode());
-                }
+                self.inner.left_gpu(&p, true, false);
             }
         }
     }
@@ -1100,11 +1142,11 @@ impl MediaHub {
                     let _ = proc.chan.send(ToMedia::GpuReady { player: p.key }.encode());
                 }
             } else {
-                p.set_gpu(false);
+                let was = p.set_gpu(false);
                 if let Some(g) = self.inner.gpu(p.incognito) {
                     g.video(ToGpu::VideoClose { stream: p.key });
                 }
-                let _ = proc.chan.send(ToMedia::GpuLost { player: p.key }.encode());
+                self.inner.left_gpu(&p, was, true);
             }
         }
     }
@@ -1748,6 +1790,22 @@ mod tests {
         map.insert(7, 1);
         assert_eq!(take_same(&mut map, &7, None, id), Some(1));
         assert!(map.is_empty());
+    }
+
+    /// Al dejar la GPU se vuelve al instante actual, parado o sonando, salvo lo que no debe
+    /// cortarse (lo que suena sin haberse perdido nada a la vista) o saltar al final de lo que
+    /// esta acabando.
+    #[test]
+    fn leaving_the_gpu_returns_to_the_current_instant() {
+        let s = rsm_media::TICKS;
+        for playing in [false, true] {
+            assert_eq!(redo_target(2 * s, 10 * s, playing, false), Some(2 * s));
+            assert_eq!(redo_target(2 * s, -1, playing, false), Some(2 * s), "sin duracion conocida (Media Source)");
+        }
+        assert_eq!(redo_target(2 * s, 10 * s, false, true), Some(2 * s), "parado: nada que cortar");
+        assert_eq!(redo_target(2 * s, 10 * s, true, true), None, "sonando sin deber cortarse");
+        assert_eq!(redo_target(10 * s, 10 * s, false, false), Some(10 * s - END_SLACK), "parado en el final: el ultimo");
+        assert_eq!(redo_target(10 * s, 10 * s, true, false), None, "acabando: que termine solo");
     }
 
     /// Solo un video que se sabe no opaco va a una textura WebGL: ni uno opaco ni uno del que aun

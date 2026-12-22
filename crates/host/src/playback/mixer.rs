@@ -474,6 +474,11 @@ impl Mixer {
         });
     }
 
+    /// Si el reproductor esta reproduciendo (no en pausa).
+    pub(super) fn playing(&self, player: u32) -> bool {
+        self.inner.lock().get(&player).is_some_and(|v| v.playing)
+    }
+
     /// Reloj del reproductor (ticks).
     pub fn clock(&self, player: u32) -> Option<i64> {
         self.inner.lock().get(&player).map(|v| to_ticks(v.clock))

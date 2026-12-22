@@ -14,10 +14,10 @@ use std::io;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// Muestras enviadas cuyo fotograma aun no ha vuelto. El decodificador por hardware retiene
-/// hasta un bufer de imagenes entero (16 en H.264) antes de entregar la primera si el flujo no
-/// dice cuanto reordena: con menos margen se quedaria esperando entrada para siempre.
-const MAX_IN_FLIGHT: usize = 24;
+/// Muestras enviadas cuyo fotograma aun no ha vuelto. Con menos margen que un bufer de imagenes,
+/// el decodificador se quedaria esperando entrada para siempre (el flujo no siempre dice cuanto
+/// reordena). El proceso de GPU guarda los fotogramas contando con este tope.
+const MAX_IN_FLIGHT: usize = rsm_protocol::gpu::MAX_VIDEO_IN_FLIGHT;
 // Abrir y vaciar esperan su respuesta sin plazo de reloj (con el equipo cargado, cualquier plazo
 // perdia videos sanos): el navegador garantiza que llega, o que llega [`Shared::lost`]. Contesta que
 // no si no hay proceso de GPU, avisa si el proceso muere o se cuelga (latido) y lo mata si deja
@@ -237,6 +237,11 @@ impl Remote {
             width,
             height,
         })
+    }
+
+    /// El navegador retiro el proceso de GPU o lo perdio: el error que darian `push` y `pull`.
+    pub fn lost(&self) -> Option<io::Error> {
+        lock(&self.shared.st).lost.then(lost_error)
     }
 
     /// Sin fotogramas de vuelta desde hace [`STALL_TIMEOUT`], y con otro decodificador al que pasar.

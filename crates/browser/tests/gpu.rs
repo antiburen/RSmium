@@ -613,6 +613,54 @@ fn paused_video_shows_the_frame_of_its_current_time() {
     assert!(ok, "parado en {t}: la imagen es de otro instante (luz {luma:?})");
 }
 
+/// Para en el tercer tramo de [`clip`] cuando la prueba lo pide (`window.armed`).
+const PAUSE_WHEN_ASKED_SCRIPT: &str = "
+const v = document.querySelector('video');
+setInterval(() => { if (window.armed && v.currentTime >= 2.2 && v.currentTime < 2.6) { window.armed = false; v.pause(); document.title = 'parado ' + v.currentTime; } }, 20);
+";
+
+/// Un video parado en la GPU sigue mostrando la imagen de su `currentTime` cuando su proceso muere.
+/// Antes, con la cola de fotogramas llena, el reproductor no mandaba nada mas a la GPU ni se
+/// enteraba: quedaba en negro, o con la imagen de antes de pasar a la GPU, hasta reproducirlo.
+#[test]
+fn paused_video_keeps_its_picture_when_the_gpu_dies() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = video_server_with(clip(), PAUSE_WHEN_ASKED_SCRIPT);
+    // La espera tras parar deja que el reproductor llene su cola y se quede quieto.
+    let script = format!(
+        "esperar_gpu
+navegar http://127.0.0.1:{port}/
+esperar_video_gpu 1
+js window.armed = true
+esperar_titulo parado 180
+titulo titulos.txt
+esperar_videos_quietos
+esperar 1000
+gpu_matar
+esperar_video_perdido 120
+esperar_videos_quietos
+capturar a.png
+salir
+"
+    );
+    let o = run_app("parado-sin-gpu", &script, None, None, false);
+    assert_not_hung(&o);
+    let title = std::fs::read_to_string(o.dir.join("titulos.txt")).unwrap_or_default();
+    let t: f64 = title.split_whitespace().nth(1).and_then(|x| x.parse().ok()).expect("instante en el titulo");
+    // Gris del tramo, como en `video_decodes_on_gpu_and_survives_its_crash`.
+    let expect = |t: f64| ((t.rem_euclid(4.0)).floor() * 40.0 + 48.0) * 1.164;
+    let luma = o.video_luma("a.png").map(f64::from);
+    println!("{title} luz {luma:?}");
+    let ok = luma.is_some_and(|l| [t - 0.05, t, t + 0.05].iter().any(|&x| (l - expect(x)).abs() <= 15.0));
+    assert!(ok, "parado en {t} y sin proceso de GPU: la imagen es de otro instante (luz {luma:?})");
+}
+
 /// En incognito el video H.264 se decodifica en su propio proceso de GPU y alli se queda (antes
 /// la ventana de incognito no contaba como compuesta por GPU y el video pasaba a software al
 /// segundo). Al cerrar la ultima ventana de incognito su proceso de GPU se cierra, y la siguiente
