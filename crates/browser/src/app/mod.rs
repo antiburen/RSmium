@@ -230,6 +230,8 @@ pub struct Shared {
     pub(crate) incog_permissions: profile::Settings,
     /// Reloj de los plazos de las preguntas y denegaciones.
     pub(crate) clock: crate::question_guard::Clock,
+    /// Pulsacion (pestana, `input_seq`) de la que viene la proxima navegacion de una pagina.
+    next_nav_click: Option<(u64, u64)>,
 }
 
 impl Shared {
@@ -447,6 +449,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         next_nav_gesture: None,
         incog_permissions: profile::Settings::default(),
         clock: Default::default(),
+        next_nav_click: None,
         closed: Vec::new(),
         next_id: 0,
         scale_override: opts.scale,
@@ -1114,6 +1117,7 @@ impl App {
         // proceso navegador da por buena cualquiera en los segundos siguientes): las demas de la
         // misma pulsacion son de la pagina. La interfaz siempre es del usuario.
         let gesture = self.s.next_nav_gesture.take().unwrap_or(ui || r.user_activated);
+        let click = self.s.next_nav_click.take();
         if tr == Transition::Reload {
             r.cache = rsm_net::CacheMode::NoCache;
         }
@@ -1145,6 +1149,7 @@ impl App {
             started: Instant::now(),
             referrer,
             gesture,
+            click,
             initiator,
         });
         tab.loading = true;
@@ -1570,6 +1575,11 @@ impl App {
         let tb = &self.windows[w].tabs[t];
         let Some(n) = tb.nav.as_ref() else { return };
         let (gesture, idempotent) = (n.gesture, n.idempotent);
+        // Una pulsacion, una descarga: las navegaciones de la misma pulsacion (con gesto o sin el,
+        // como `location.href` despues de un `window.open`) responden en cualquier orden. Si la
+        // primera en llegar uso la descarga gratis del sitio, la del gesto ya no pasa sin preguntar.
+        let click = n.click;
+        let spent = click.is_some_and(|(id, seq)| self.find_tab(id).is_some_and(|(cw, ct)| self.windows[cw].tabs[ct].download_click == Some(seq)));
         let origin = tb
             .url()
             .filter(|u| matches!(u.scheme(), "http" | "https"))
@@ -1585,8 +1595,14 @@ impl App {
         let list = &mut self.s.auto_downloads[incog as usize];
         // La que espera turno ya tiene apartada la gratis de su sitio.
         let first = !list.contains(&origin) && !self.waiting.reserves(incog, &origin) && list.len() < MAX_AUTO_DOWNLOAD_SITES;
-        if gesture || saved == Some(true) || (saved.is_none() && first) {
+        if saved == Some(true) || (gesture && !spent) || (saved.is_none() && first) {
             // Tambien con gesto: despues, el sitio necesita otro gesto (o permiso), como en Chrome.
+            // La pulsacion ya dio su descarga, tambien si espera turno.
+            if let Some((id, seq)) = click
+                && let Some((cw, ct)) = self.find_tab(id)
+            {
+                self.windows[cw].tabs[ct].download_click = Some(seq);
+            }
             // Se gasta al empezar la descarga, no si solo espera turno.
             return self.start_download(w, t, Held { head: Box::new(head), decide, cancel, idempotent }, first.then_some(origin));
         }
@@ -1594,9 +1610,30 @@ impl App {
         // Bloqueado, o ya hay una pregunta (o un permiso) en pantalla: se descarta.
         if saved == Some(false) || tb.download_prompt.is_some() || tb.permission.is_some() {
             held.reject();
-        } else {
-            tb.download_prompt = Some(held);
+            self.windows[w].redraw();
+            return;
         }
+        // Una pestana abierta solo para la descarga se cierra, como en Chrome, tambien si aun hay
+        // que preguntar: la pregunta pasa a la pestana de la pulsacion que la abrio, si esta libre.
+        let opener = click.and_then(|(id, _)| self.find_tab(id).map(|x| (id, x))).filter(|&(_, (cw, ct))| {
+            let o = &self.windows[cw].tabs[ct];
+            (cw, ct) != (w, t) && o.download_prompt.is_none() && o.permission.is_none()
+        });
+        let (mut w, mut t) = (w, t);
+        if let Some((id, _)) = opener
+            && self.windows[w].tabs[t].entries.is_empty()
+            && self.windows[w].tabs.len() > 1
+        {
+            let was_active = self.windows[w].active == t;
+            self.close_tab(w, t);
+            // Cerrar movio los indices.
+            let Some(at) = self.find_tab(id) else { return held.reject() };
+            (w, t) = at;
+            if was_active {
+                self.activate_tab(w, t);
+            }
+        }
+        self.windows[w].tabs[t].download_prompt = Some(held);
         self.windows[w].redraw();
     }
 
@@ -1886,6 +1923,7 @@ impl App {
                 // navegador da por buena cualquiera en los segundos siguientes): las demas de la
                 // misma pulsacion, aunque abran otras pestanas, son de la pagina.
                 let src = &mut self.windows[w].tabs[t];
+                let (src_id, src_seq) = (src.id, src.input_seq);
                 let gesture = nav.user_gesture && src.download_gesture != Some(src.input_seq);
                 if gesture {
                     src.download_gesture = Some(src.input_seq);
@@ -1901,6 +1939,7 @@ impl App {
                 }
                 use rsm_protocol::Disposition as D;
                 self.s.next_nav_gesture = Some(gesture);
+                self.s.next_nav_click = Some((src_id, src_seq));
                 match nav.disposition {
                     D::CurrentTab => {
                         self.navigate(w, t, nav.url.clone(), Transition::Link, Some(r));
@@ -1920,6 +1959,7 @@ impl App {
                     }
                 }
                 self.s.next_nav_gesture = None;
+                self.s.next_nav_click = None;
             }
             PageEvent::PopupBlocked { url, .. } => {
                 self.windows[w].tabs[t].opener_popup_blocked = Some(url);

@@ -196,7 +196,8 @@ wire_enum! {
             page: PageId, doc: DocumentId, request: RequestId, url: String, method: String,
             headers: Vec<(String, String)>, body: Option<Bytes>, destination: Destination, mode: RequestMode,
             credentials: Credentials, cache: CacheMode, redirect: RedirectMode, referrer_policy: ReferrerPolicy,
-            /// Del documento que se va (`sendBeacon`, `fetch` con `keepalive`): sin respuesta.
+            /// `sendBeacon` o `fetch` con `keepalive`: sigue aunque su documento se vaya antes de
+            /// que termine. Si llega de un documento ya retirado, sale sin respuesta.
             keepalive: bool,
             /// Fuentes de `connect-src` (o `default-src`) de cada politica del documento, para
             /// comprobar cada redireccion. Solo restringen: el navegador las suma a las que conoce.

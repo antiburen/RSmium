@@ -179,3 +179,31 @@ fn medir_creacion() {
     js(&mut w, "const g = document.createElement('div'); g.innerHTML = '<i></i>'.repeat(100000);");
     eprintln!("100k por innerHTML: {:?}", t.elapsed());
 }
+
+/// Agotar el presupuesto dentro de codigo que llama el propio navegador (al crear el documento de
+/// un marco, o al leer nombre y mensaje de un error) no salva al script: antes se trataba como un
+/// fallo cualquiera y seguia. El reloj cuenta comprobaciones (trabajo): no depende de la maquina.
+#[test]
+fn el_presupuesto_no_se_esquiva_por_codigo_que_llama_el_navegador() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CHECKS: AtomicU64 = AtomicU64::new(0);
+    let casos = [
+        ("marco vacio", "const f = document.createElement('iframe'); document.body.appendChild(f); f.contentWindow; f.remove();"),
+        (
+            "getter de un error",
+            "const t = new EventTarget(); t.addEventListener('x', () => { const e = new DOMException(); Object.defineProperty(e, 'name', { get() { for (;;) {} } }); throw e; }); t.dispatchEvent(new Event('x'));",
+        ),
+    ];
+    for (caso, paso) in casos {
+        let opts = WindowOptions {
+            url: "https://example.test/".into(),
+            task_time_limit: Duration::from_nanos(10),
+            budget_clock: Some(|| Some(Duration::from_nanos(CHECKS.fetch_add(1, Ordering::SeqCst)))),
+            ..Default::default()
+        };
+        let (mut w, _) = window_with("<!DOCTYPE html><body></body>", opts);
+        let r = w.eval(&format!("var k = 0; for (let i = 0; i < 60; i++) {{ {paso} k++; }}"), "p.js");
+        assert!(r.as_ref().is_err_and(|e| e.to_string().contains("time budget")), "{caso}: {r:?}");
+        assert_ne!(js(&mut w, "String(k)"), "60", "{caso}");
+    }
+}

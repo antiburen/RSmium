@@ -316,8 +316,13 @@ impl Doc {
         self.pump(host);
     }
 
-    pub(crate) fn set_title(&mut self, title: String) {
-        self.title = Some(title);
+    /// Avisa al anfitrion del titulo, solo si cambia: `document.title = x` llega por el API y otra
+    /// vez como cambio del texto de `<title>`.
+    pub(crate) fn tell_title(&mut self, host: &mut dyn Host, title: String) {
+        if self.title.as_ref() != Some(&title) {
+            host.set_title(&title);
+            self.title = Some(title);
+        }
     }
 
     /// Avanza el analisis con lo recibido.
@@ -527,8 +532,7 @@ impl Doc {
                 let svg = doc.ancestors(n).any(|a| doc.element(a).is_some_and(|e| e.namespace == Namespace::Svg));
                 let t = collapse(&doc.text_content(n));
                 if !svg {
-                    host.set_title(&t);
-                    self.title = Some(t);
+                    self.tell_title(host, t);
                 }
             }
             "style" if doc.containing_shadow_root(n).is_none() => {

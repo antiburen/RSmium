@@ -125,7 +125,7 @@ renderer::engine: Environment.languages: Vec<String>
 renderer::engine: Environment.pdf_viewer: bool
 renderer::engine: Environment.reduced_motion: bool
 renderer::engine: Environment.time_zone: Vec<(i64, i32)>
-renderer::engine: FetchRequest.body: Option<Vec<u8>>, pub destination: Destination, pub mode: RequestMode, pub credentials: Credentials, pub cache: CacheMode, pub redirect: RedirectMode, pub referrer_policy: ReferrerPolicy, pub csp_src: Vec<Vec<String>>, pub worker: u32,
+renderer::engine: FetchRequest.body: Option<Vec<u8>>, pub destination: Destination, pub mode: RequestMode, pub credentials: Credentials, pub cache: CacheMode, pub redirect: RedirectMode, pub referrer_policy: ReferrerPolicy, pub csp_src: Vec<Vec<String>>, pub keepalive: bool, pub worker: u32,
 renderer::engine: FetchRequest.headers: Vec<(String, String)>
 renderer::engine: FetchRequest.method: String
 renderer::engine: FetchRequest.url: String

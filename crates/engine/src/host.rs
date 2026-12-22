@@ -130,6 +130,9 @@ pub struct FetchRequest {
     pub body: Option<Vec<u8>>,
     pub cache: CacheMode,
     pub redirect: RedirectMode,
+    /// El script la pidio con `keepalive` (`sendBeacon`, `fetch`): sigue aunque su documento se
+    /// vaya antes de que termine. Las del motor nunca.
+    pub keepalive: bool,
     /// Worker de la pagina que la pide (0: el documento; ver `ToBrowser::Fetch`).
     pub worker: u32,
 }

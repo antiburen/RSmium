@@ -593,7 +593,9 @@ impl Runtime {
             err.kind = if stop == Stop::Timeout { ErrorKind::Timeout } else { ErrorKind::Interrupted };
             err.message = if stop == Stop::Timeout { "Script exceeded its time budget".into() } else { "Script interrupted".into() };
             err.value = Value::UNDEFINED;
-            if stop == Stop::Interrupted {
+            // Dentro de otra ejecucion la peticion sigue en pie: quien reciba este error puede
+            // tragarselo.
+            if stop == Stop::Interrupted && self.frames.is_empty() && self.native_depth == 0 {
                 self.interrupt.store(false, Ordering::Relaxed);
             }
             return err;

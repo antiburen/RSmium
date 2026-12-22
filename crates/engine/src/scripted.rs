@@ -403,9 +403,7 @@ impl Doc {
             host.alert(m);
         }
         if let Some(t) = &q.title {
-            let t = collapse(t);
-            host.set_title(&t);
-            self.set_title(t);
+            self.tell_title(host, collapse(t));
         }
         if q.frame {
             host.request_frame();

@@ -6,7 +6,7 @@ use rsm_net::{Body, CacheMode, CredentialsMode, Destination, Event, Fetch, Metho
 use rsm_protocol as p;
 use rsm_sys::ipc::{AsyncChannel, IpcError};
 use rsm_url::{Origin, Site, Url};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Peticiones simultaneas por pagina.
@@ -343,9 +343,21 @@ pub fn error_code(e: &NetError) -> p::NetErrorCode {
 
 /// Envia con reintentos si la cola del renderer esta llena (el renderer no lee: se corta).
 pub(crate) fn send(chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option<Instant>) -> bool {
+    send_unless(chan, m, deadline, None)
+}
+
+/// Como [`send`], pero no envia nada si `gone` esta puesto. Lo tiene tomado mientras encola: al
+/// ponerlo, el mensaje ya esta delante de lo que envie quien lo pone, o no sale.
+fn send_unless(chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option<Instant>, gone: Option<&Mutex<bool>>) -> bool {
     let bytes = m.encode();
     loop {
-        match chan.send(bytes.clone()) {
+        let held = gone.map(|g| g.lock().unwrap_or_else(PoisonError::into_inner));
+        if held.as_ref().is_some_and(|g| **g) {
+            return false;
+        }
+        let sent = chan.send(bytes.clone());
+        drop(held);
+        match sent {
             Ok(()) => {
                 *deadline = None;
                 return true;
@@ -452,12 +464,14 @@ fn decided_head(mut head: p::ResponseHead, raw_type: &str, allow: bool) -> p::Re
 pub fn pump(
     fetch: Fetch,
     chan: Arc<AsyncChannel>,
-    page: p::PageId,
-    request: p::RequestId,
+    (page, request): (p::PageId, p::RequestId),
     csp: Option<Arc<std::sync::Mutex<Option<String>>>>,
     worker: Option<crate::csp::WorkerSlot>,
     mut log: Option<crate::netlog::Entry>,
+    gone: &Mutex<bool>,
 ) {
+    // Nada sale hacia el renderer una vez que el documento que la pidio se fue (`gone`).
+    let send = |chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option<Instant>| send_unless(chan, m, deadline, Some(gone));
     let cancel = fetch.canceller();
     let end = |deadline: &mut Option<Instant>| {
         send(&chan, &p::ToRenderer::NetEnd { page, request, error: None, body: None }, deadline);
@@ -511,6 +525,11 @@ pub fn pump(
                 Event::Error(err) => e.error(err),
                 _ => {}
             }
+        }
+        // Sin documento que la espere (una baliza que sigue), la descarga se corta al llegar la
+        // cabecera, como la de un documento retirado.
+        if !matches!(ev, Event::Progress { .. }) && *gone.lock().unwrap_or_else(PoisonError::into_inner) {
+            break;
         }
         // Lo juntado sale antes que cualquier otra cosa (el fin, un error), en orden.
         if !matches!(ev, Event::Data(_) | Event::Progress { .. })

@@ -1738,3 +1738,17 @@ fn long_pages_keep_the_viewport_scrollbar_between_layouts() {
     assert_eq!(t.js("b.style.height = '700px'; document.getElementById('a').offsetWidth"), "785");
     assert_eq!(t.js("b.style.height = '10px'; p.textContent = 'tres'; document.getElementById('a').offsetWidth"), "800");
 }
+
+/// Cada cambio de titulo se avisa una vez. Antes salia dos veces, y la copia podia llegar cuando
+/// quien escucha ya esperaba el titulo de otra pagina.
+#[test]
+fn each_title_change_is_told_once() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><title>espera</title><script>document.title = 'fin'</script>");
+    assert_eq!(t.host.titles, ["espera", "fin"]);
+    t.js("document.title = 'otra'");
+    t.settle();
+    t.js("document.querySelector('title').textContent = 'mas'");
+    t.settle();
+    assert_eq!(t.host.titles, ["espera", "fin", "otra", "mas"]);
+}

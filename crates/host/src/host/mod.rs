@@ -24,7 +24,7 @@ pub use crate::playback::{media, mixer};
 use crate::inbox::{Inbox, Waker};
 use crate::storage::LocalStorage;
 pub(crate) use broker::DocContext;
-use rsm_net::{Canceller, Client};
+use rsm_net::Client;
 use rsm_protocol::{
     ContextMenuInfo, Cursor, DialogKind, Disposition, DocumentId, EditCommand, InputEvent, LoadState, NetErrorCode, PROTOCOL_VERSION, PageId, PermissionKind,
     Rect, RequestId, StopFindAction, SurfaceLayout, ToBrowser, ToRenderer, limits,
@@ -406,6 +406,8 @@ pub(crate) enum HostMsg {
         host: u32,
         page: PageId,
         request: RequestId,
+        /// Numero propio de la peticion (ver [`keepalive::PageFetch::id`]).
+        id: u64,
     },
     /// Termino una peticion con `keepalive` (ver [`keepalive`]).
     KeepaliveDone(u64),
@@ -492,7 +494,7 @@ pub(crate) struct PageState {
     pub(crate) gl: Vec<rsm_protocol::GlRect>,
     /// Ultimo `ToRenderer::GlLayers` enviado a la pagina.
     pub(crate) gl_layers_on: std::sync::atomic::AtomicBool,
-    pub(crate) fetches: HashMap<RequestId, Canceller>,
+    pub(crate) fetches: HashMap<RequestId, keepalive::PageFetch>,
     pub(crate) last_input: Option<Instant>,
     /// Pulsacion (su `last_input`) que ya abrio una ventana emergente: cada una abre como mucho
     /// una, como el bloqueador de Chrome.
@@ -571,7 +573,7 @@ pub struct Processes {
     /// Eventos nacidos fuera de `poll`, que salen en el siguiente.
     pub(crate) deferred: Vec<PageEvent>,
     /// Peticiones con `keepalive` de documentos retirados, en vuelo.
-    keepalive: keepalive::Keepalive,
+    pub(crate) keepalive: keepalive::Keepalive,
     /// Paginas cerradas cuyo documento aun puede enviar lo de un documento retirado.
     closed: storage_access::ClosedPages,
     /// Preguntas de `beforeunload` en curso (ver [`frames::before_unload`]).
@@ -856,9 +858,7 @@ impl Processes {
         let Some(mut p) = self.pages.remove(&page) else { return };
         self.forget_before_unload(page);
         self.closed.add(page, &mut p, cross);
-        for c in p.fetches.values() {
-            c.cancel();
-        }
+        self.keepalive.release(p.host, p.net.incognito, &mut p.fetches);
         self.sockets.close_page(page);
         self.media.forget_page(page);
         let _ = self.send(p.host, ToRenderer::ClosePage { page });
@@ -923,8 +923,8 @@ impl Processes {
             self.media.forget_page(page);
             self.sockets.close_page(page);
             if let Some(p) = self.pages.remove(&page) {
-                for c in p.fetches.values() {
-                    c.cancel();
+                for f in p.fetches.values() {
+                    f.cancel.cancel();
                 }
             }
             if !frame {
@@ -1091,10 +1091,7 @@ impl Processes {
         self.retire_gl(page);
         let p = self.pages.get_mut(&page)?;
         p.frozen = Frozen::No;
-        for c in p.fetches.values() {
-            c.cancel();
-        }
-        p.fetches.clear();
+        self.keepalive.release(p.host, p.net.incognito, &mut p.fetches);
         self.media.close_page(page);
         self.sockets.close_page(page);
         p.retired = storage_access::retire(p, false, old_csp);
@@ -1353,6 +1350,11 @@ impl Processes {
         }
     }
 
+    /// Peticiones en curso del documento de `page` (diagnostico y pruebas).
+    pub fn page_fetches(&self, page: PageId) -> usize {
+        self.pages.get(&page).map_or(0, |p| p.fetches.len())
+    }
+
     /// Peticiones con `keepalive` en vuelo (diagnostico y pruebas).
     pub fn keepalive_in_flight(&self) -> usize {
         self.keepalive.in_flight()
@@ -1415,10 +1417,14 @@ impl Processes {
                     }
                 }
                 HostMsg::KeepaliveDone(id) => self.keepalive.done(id),
-                HostMsg::FetchDone { host, page, request } => {
-                    if let Some(p) = self.pages.get_mut(&page) {
+                HostMsg::FetchDone { host, page, request, id } => {
+                    if let Some(p) = self.pages.get_mut(&page)
+                        && p.fetches.get(&request).is_some_and(|f| f.id == id)
+                    {
                         p.fetches.remove(&request);
                     }
+                    // Si su documento se fue y seguia, libera su sitio.
+                    self.keepalive.done(id);
                     if let Some(h) = self.hosts.get_mut(&host) {
                         h.fetches = h.fetches.saturating_sub(1);
                     }
@@ -1450,6 +1456,7 @@ impl Processes {
     fn housekeeping(&mut self, out: &mut Vec<PageEvent>) {
         let now = Instant::now();
         self.before_unload_expired(out);
+        self.keepalive.expire(Instant::now());
         let retired: Vec<u32> = self.hosts.iter().filter(|(_, h)| h.retiring.is_some_and(|t| now >= t)).map(|(&id, _)| id).collect();
         for id in retired {
             self.shutdown_host(id);
@@ -1623,6 +1630,7 @@ impl Processes {
         let size = body.as_ref().map_or(0, |b| b.0.len());
         // Las que hay en vuelo, acotadas por renderer y por perfil (ver [`keepalive`]).
         let incognito = net.incognito;
+        self.keepalive.expire(Instant::now());
         if !self.keepalive.fits(host_id, incognito, size) {
             return;
         }
@@ -2030,7 +2038,23 @@ impl Processes {
                 let Some(c) = &p.ctx else { return };
                 out.push(PageEvent::Permission { page, request, kind, origin: c.origin.clone() });
             }
-            B::Fetch { request, url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, csp_src, worker, .. } => {
+            B::Fetch {
+                request,
+                url,
+                method,
+                headers,
+                body,
+                destination,
+                mode,
+                credentials,
+                cache,
+                redirect,
+                referrer_policy,
+                keepalive,
+                csp_src,
+                worker,
+                ..
+            } => {
                 if p.fetches.contains_key(&request) {
                     return self.violation(host_id, format!("peticion {request} repetida"), out);
                 }
@@ -2091,15 +2115,18 @@ impl Processes {
                 if let Some(c) = &csp {
                     req.redirect_check = Some(crate::csp::redirect_check(lists, own, c.clone()));
                 }
+                let size = req.body.len();
                 let fetch = p.net.client.fetch(req);
-                p.fetches.insert(request, fetch.canceller());
+                let (id, gone) = (self.keepalive.number(), Arc::new(Mutex::new(false)));
+                let beacon = keepalive.then_some(size);
+                p.fetches.insert(request, keepalive::PageFetch { id, cancel: fetch.canceller(), beacon, gone: gone.clone() });
                 let Some(h) = self.hosts.get_mut(&host_id) else { return };
                 h.fetches += 1;
                 let chan = h.chan.clone();
                 let inbox = self.inbox.clone();
                 let spawned = std::thread::Builder::new().name("rsm-fetch".into()).stack_size(256 << 10).spawn(move || {
-                    broker::pump(fetch, chan, page, request, csp, slot, log);
-                    inbox.push(HostMsg::FetchDone { host: host_id, page, request });
+                    broker::pump(fetch, chan, (page, request), csp, slot, log, &gone);
+                    inbox.push(HostMsg::FetchDone { host: host_id, page, request, id });
                 });
                 if spawned.is_err() {
                     let _ = self.send(host_id, reply_err(NetErrorCode::Failed));
@@ -2171,8 +2198,8 @@ impl Processes {
                 }
             }
             B::CancelFetch { request, .. } => {
-                if let Some(c) = p.fetches.remove(&request) {
-                    c.cancel();
+                if let Some(f) = p.fetches.remove(&request) {
+                    f.cancel.cancel();
                 }
             }
             B::ClipboardWrite { command_id, text, .. } => {

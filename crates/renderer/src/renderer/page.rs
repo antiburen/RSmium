@@ -396,6 +396,7 @@ fn fetch_request(r: e::FetchRequest) -> FetchRequest {
         },
     );
     req.method = r.method;
+    req.keepalive = r.keepalive;
     req.headers = r.headers;
     req.body = r.body;
     req.cache = match r.cache {
