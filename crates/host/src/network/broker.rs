@@ -262,10 +262,19 @@ pub fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, bool) {
     if opaque {
         let blocked = opaque_body_blocked(&content_type) || kind == p::ResponseKind::OpaqueRedirect;
         let content_type = if blocked { "application/octet-stream".to_string() } else { opaque_content_class(&content_type) };
-        let head = p::ResponseHead { url: String::new(), status: 0, status_text: String::new(), content_type, headers: Vec::new(), kind, redirected: false };
+        let headers = opaque_marks(h);
+        let head = p::ResponseHead { url: String::new(), status: 0, status_text: String::new(), content_type, headers, kind, redirected: false };
         return (head, blocked);
     }
     (to_document_head(h), false)
+}
+
+/// De las cabeceras de una respuesta opaca no pasa ninguna: solo las marcas que Cache Storage
+/// guarda con ella (ver [`rsm_cache_wire::MARK_EMBEDDABLE`]).
+fn opaque_marks(h: &rsm_net::ResponseHead) -> Vec<(String, String)> {
+    let marks = [(h.embeddable, rsm_cache_wire::MARK_EMBEDDABLE), (!h.credentials, rsm_cache_wire::MARK_NO_CREDENTIALS)];
+    let opaque = h.response_type == rsm_net::ResponseType::Opaque;
+    marks.iter().filter(|m| opaque && m.0).map(|(_, (n, v))| (n.to_string(), v.to_string())).collect()
 }
 
 /// Tipo que ve el renderer de una respuesta opaca que se le entrega: solo su clase (script, hoja

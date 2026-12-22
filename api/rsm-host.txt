@@ -9,7 +9,7 @@ CacheHub:: fn memory(&self) -> u64
 CacheHub:: fn new() -> CacheHub
 CacheHub:: fn open_profile(&mut self, dir: &Path, encrypt: bool)
 CacheHub:: fn open_store(&mut self, store: Box<dyn Store>)
-CacheHub:: fn receive(&mut self, incognito: bool, client: Client, part: &OriginKey, data: &[u8]) -> Result<(), String>
+CacheHub:: fn receive(&mut self, incognito: bool, client: Client, part: &OriginKey, data: &[u8], embedder: Embedder) -> Result<(), String>
 CacheHub:: fn replies(&mut self) -> Vec<(Client, Delivery)>
 CacheHub:: fn set_waker(&mut self, w: Wake)
 CacheHub:: fn tick(&mut self)

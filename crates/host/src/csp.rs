@@ -6,10 +6,11 @@
 //!
 //! La comparacion es la del renderer (`rsm_webapi::csp_redirect_allowed`), sin caminos.
 
+use rsm_net::isolation::Coep;
 use rsm_protocol::{Destination, limits};
 use rsm_url::Url;
 use rsm_webapi::CspPolicy;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Cabeceras CSP que se guardan de un documento.
 pub(crate) const MAX_HEADERS: usize = 16;
@@ -160,6 +161,7 @@ pub(crate) fn form_action(form: bool, headers: &[String], url: &Url, ctx: &crate
 pub struct WorkerSlot {
     origin: rsm_url::Origin,
     csp: Arc<Mutex<Option<Vec<String>>>>,
+    coep: Arc<OnceLock<Coep>>,
 }
 
 /// Workers de red que el navegador conoce de un documento: su CSP es la de la respuesta de su
@@ -199,7 +201,7 @@ impl Workers {
             let origin = own.origin();
             let same = mode == rsm_protocol::RequestMode::SameOrigin && Url::parse(url).is_ok_and(|u| u.origin().same_origin(&origin));
             let fresh = same && g.1.len() < MAX_WORKERS && !g.1.contains_key(&worker);
-            let slot = fresh.then(|| WorkerSlot { origin, csp: Arc::default() });
+            let slot = fresh.then(|| WorkerSlot { origin, csp: Arc::default(), coep: Arc::default() });
             if let Some(s) = &slot {
                 g.1.insert(worker, s.clone());
             }
@@ -208,11 +210,18 @@ impl Workers {
         let own_csp = g.1.get(&worker).and_then(|s| s.csp.lock().ok().and_then(|c| c.clone()));
         (lists(own_csp.as_deref().unwrap_or(headers), dest, from_renderer), None)
     }
+
+    /// La COEP de la respuesta del script del worker `worker` del documento `doc`; `None` si no
+    /// es un worker de red conocido (hereda la del documento).
+    pub(crate) fn coep(&self, doc: rsm_protocol::DocumentId, worker: u32) -> Option<Coep> {
+        let g = self.0.lock().ok()?;
+        g.1.get(&worker).filter(|_| g.0 == doc)?.coep.get().copied()
+    }
 }
 
-/// Deja en `slot` las cabeceras CSP de la respuesta del script principal de un worker, si es un
-/// script (2xx y tipo JavaScript) cuya URL final `url` es del mismo origen que el documento; si
-/// no, el worker se sigue juzgando con la CSP del documento.
+/// Deja en `slot` las cabeceras CSP (y la COEP) de la respuesta del script principal de un
+/// worker, si es un script (2xx y tipo JavaScript) cuya URL final `url` es del mismo origen que el
+/// documento; si no, el worker se sigue juzgando con las del documento.
 pub(crate) fn note_worker(slot: &WorkerSlot, url: &Url, status: u16, headers: &rsm_net::Headers) {
     let essence = headers.get("content-type").unwrap_or("").split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     let script = (200..300).contains(&status) && (essence.ends_with("/javascript") || essence.ends_with("/ecmascript"));
@@ -221,6 +230,7 @@ pub(crate) fn note_worker(slot: &WorkerSlot, url: &Url, status: u16, headers: &r
         && let Ok(mut s) = slot.csp.lock()
     {
         *s = Some(document_headers(headers.get_all("content-security-policy")));
+        let _ = slot.coep.set(rsm_net::isolation::coep(headers, url.is_potentially_trustworthy()));
     }
 }
 
