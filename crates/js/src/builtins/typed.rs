@@ -148,8 +148,17 @@ impl Runtime {
         if len > MAX_BUFFER || self.heap.bytes.saturating_add(len) > self.heap.limit {
             return Err(self.range_err("Array buffer allocation failed"));
         }
-        self.charge(len)?;
-        Ok(self.new_obj_proto(proto, Kind::Buffer(Box::new(BufData { data: vec![0; len], detached: false, wasm: false, lent: false, lent_len: 0 }))))
+        self.buffer_owning(vec![0; len], proto)
+    }
+    /// ArrayBuffer que se queda con `data` sin copiarlo. Cuenta su capacidad, como al
+    /// recolectarlo, con el mismo limite que [`Self::new_buffer`].
+    pub(crate) fn buffer_owning(&mut self, data: Vec<u8>, proto: Value) -> Res<ObjId> {
+        let n = data.capacity();
+        if data.len() > MAX_BUFFER || self.heap.bytes.saturating_add(n) > self.heap.limit {
+            return Err(self.range_err("Array buffer allocation failed"));
+        }
+        self.charge(n)?;
+        Ok(self.new_obj_proto(proto, Kind::Buffer(Box::new(BufData { data, detached: false, wasm: false, lent: false, lent_len: 0 }))))
     }
     fn new_typed(&mut self, kind: TKind, buffer: ObjId, offset: usize, length: usize, proto: Value) -> ObjId {
         self.new_obj_proto(proto, Kind::Typed(Box::new(TypedData { buffer, offset, length: Some(length), kind })))

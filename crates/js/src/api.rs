@@ -881,6 +881,14 @@ impl Runtime {
         });
         self.leave(r)
     }
+    /// ArrayBuffer que se queda con `bytes` sin copiarlos (como [`Runtime::array_buffer`], con
+    /// el mismo limite de memoria y el mismo error si no cabe).
+    pub fn array_buffer_from_vec(&mut self, bytes: Vec<u8>) -> Result<Value, JsError> {
+        self.enter();
+        let proto = Value::obj(self.proto(P::ArrayBuffer));
+        let r = self.buffer_owning(bytes, proto).map(Value::obj);
+        self.leave(r)
+    }
     /// Bytes de un ArrayBuffer, o de la ventana de un typed array o DataView.
     pub fn buffer_bytes(&self, v: Value) -> Option<&[u8]> {
         let o = v.as_obj()?;

@@ -393,3 +393,30 @@ fn bytes_de_fuera_de_objetos_del_anfitrion() {
     assert!(after - rt.memory_usage() >= (1 << 10) + (1 << 20));
     assert!(rt.memory_usage() < before);
 }
+
+#[test]
+fn array_buffer_sin_copia() {
+    let mut rt = Runtime::new(Limits { heap_bytes: 8 << 20, ..Limits::default() });
+    let mut data = Vec::with_capacity(1 << 20);
+    data.extend((0..1000u32).map(|i| i as u8));
+    let ptr = data.as_ptr();
+    let before = rt.memory_usage();
+    let b = rt.array_buffer_from_vec(data).unwrap();
+    // Se queda con el vector (sin copia) y cuenta su capacidad, como al recolectarlo.
+    assert_eq!(rt.buffer_bytes(b).map(|s| s.as_ptr()), Some(ptr));
+    assert!(rt.memory_usage() - before >= 1 << 20);
+    let g = rt.global_object();
+    rt.set_property(g, "buf", b).unwrap();
+    assert_eq!(ev_in(&mut rt, "[buf.byteLength, new Uint8Array(buf)[999], buf instanceof ArrayBuffer]"), "1000,231,true");
+    // Al transferirlo (separarlo) devuelve el mismo vector, y en JS queda vacio.
+    let back = rt.detach_array_buffer(b).unwrap();
+    assert_eq!((back.as_ptr(), back.len(), back[999]), (ptr, 1000, 231));
+    assert_eq!(ev_in(&mut rt, "buf.byteLength"), "0");
+    // Lo que no cabe en el heap da el mismo error que `array_buffer`.
+    let e = rt.array_buffer_from_vec(vec![0; 16 << 20]).unwrap_err();
+    let e2 = rt.array_buffer(&vec![0; 16 << 20]).unwrap_err();
+    assert_eq!((e.name.as_str(), e.message.as_str()), ("RangeError", "Array buffer allocation failed"));
+    assert_eq!((e.name, e.message), (e2.name, e2.message));
+    // Tambien cuando la capacidad, no la longitud, es lo que no cabe.
+    assert!(rt.array_buffer_from_vec(Vec::with_capacity(16 << 20)).is_err());
+}
