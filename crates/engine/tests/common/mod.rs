@@ -58,6 +58,9 @@ pub struct Fake {
     pub finds: Vec<(u32, u32, u32)>,
     pub warnings: Vec<String>,
     pub clipboard: Vec<String>,
+    /// Escrituras completas en el portapapeles (orden, peticion, contenido) y lecturas pedidas.
+    pub clipboard_writes: Vec<(u32, u32, Clipboard)>,
+    pub clipboard_reads: Vec<(u32, bool)>,
     pub same_document: Vec<String>,
     pub text_input: Vec<bool>,
     pub damage: Vec<Option<IRect>>,
@@ -221,8 +224,12 @@ impl Host for Fake {
     fn warn(&mut self, message: &str, _source: &str) {
         self.warnings.push(message.into());
     }
-    fn clipboard_write(&mut self, _command_id: u32, text: &str) {
-        self.clipboard.push(text.into());
+    fn clipboard_write(&mut self, command_id: u32, request: u32, data: Clipboard) {
+        self.clipboard.extend(data.text.clone());
+        self.clipboard_writes.push((command_id, request, data));
+    }
+    fn clipboard_read(&mut self, request: u32, image: bool) {
+        self.clipboard_reads.push((request, image));
     }
     fn same_document_navigation(&mut self, url: &str, _replace: bool) {
         self.same_document.push(url.into());
@@ -425,8 +432,8 @@ impl Test {
         Self::sized(W, H, 1.0)
     }
 
-    pub fn sized(width: u32, height: u32, scale: f32) -> Test {
-        let o = PageOptions {
+    fn options(width: u32, height: u32, scale: f32) -> PageOptions {
+        PageOptions {
             fonts: fonts(),
             width,
             height,
@@ -437,7 +444,17 @@ impl Test {
             reduced_motion: false,
             composited: false,
             waker: Arc::new(|| {}),
-        };
+        }
+    }
+
+    /// Cambia la pagina por una con el reloj del sistema (antes de cargar el documento), para lo que
+    /// espera a que pase el tiempo sin salir de un script.
+    pub fn system_clock(&mut self) {
+        self.page = Page::new(Self::options(W, H, 1.0));
+    }
+
+    pub fn sized(width: u32, height: u32, scale: f32) -> Test {
+        let o = Self::options(width, height, scale);
         // Reloj manual: la pagina ve solo el tiempo que marca `tick` (regla 9), no lo que tarda la
         // maquina entre medias.
         let now = Instant::now();
@@ -486,6 +503,7 @@ impl Test {
             budget: Default::default(),
             canvas_noise: true,
             pdf_viewer: true,
+            audio_thread: None,
             time_zone: vec![
                 TimeChange { from_ms: 0, offset_min: 60 },
                 TimeChange { from_ms: 1_711_846_800_000, offset_min: 120 },
@@ -603,7 +621,7 @@ impl Test {
     }
 
     /// Lo que pidieron los medios de la pagina y el paso de sus relojes ([`player`]).
-    fn pump_media(&mut self) -> usize {
+    pub fn pump_media(&mut self) -> usize {
         let host = self.host.resources.clone();
         let disk = self.host.disk.clone();
         let doc = self.host.doc_url.clone();

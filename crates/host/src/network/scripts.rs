@@ -256,8 +256,11 @@ impl ScriptPolicy {
             history_length: history_length.max(1),
             time_origin_ms: unix_ms(),
             navigation: crate::timing::no_timing(),
+            navigation_kind: 0,
+            redirects: 0,
             // Lo pone quien carga el documento de una pestana; en un marco no hay notificaciones.
             notifications: None,
+            clipboard_read: None,
             cross_origin_isolated: ctx.isolation.capability(&ctx.policy),
             features: ctx.features() | if self.passkeys { rsm_protocol::frame_features::CREDENTIALS } else { 0 },
         }

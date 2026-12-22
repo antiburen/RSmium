@@ -9,6 +9,7 @@
 //! de la pagina lo aplica el motor).
 
 use rsm_engine::Commit;
+use rsm_engine::host::{Clipboard, ClipboardOutcome};
 use rsm_protocol::{
     CacheMode, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, Destination, Disposition, DocumentId, EditCommand, InputEvent, LoadState,
     MediaCommand, MediaCors, MediaEvent, NetErrorCode, PageId, PermissionKind, PlayerId, Rect, RedirectMode, ReferrerPolicy, RequestId, RequestMode,
@@ -59,8 +60,14 @@ pub struct ScriptContext {
     pub time_origin_ms: i64,
     /// Tiempos de la peticion del documento.
     pub navigation: rsm_protocol::ResourceTiming,
+    /// 0 una navegacion, 1 una recarga, 2 por el historial.
+    pub navigation_kind: u32,
+    /// Redirecciones de su peticion.
+    pub redirects: u32,
     /// Lo que el usuario ya decidio sobre las notificaciones de su origen.
     pub notifications: Option<bool>,
+    /// Y sobre leer el portapapeles.
+    pub clipboard_read: Option<bool>,
     /// `crossOriginIsolated`, como lo decidio el navegador.
     pub cross_origin_isolated: bool,
     /// Bits de [`rsm_protocol::frame_features`] que su politica de permisos le concede.
@@ -125,6 +132,8 @@ pub struct NavigationRequest {
     pub replace: bool,
     /// Envio de un formulario (`form-action`).
     pub form: bool,
+    /// Ver `ToBrowser::NavigateFrame`.
+    pub opener: bool,
     pub referrer_policy: ReferrerPolicy,
 }
 
@@ -181,8 +190,11 @@ pub trait EngineHost {
     fn storage(&mut self, op: StorageOp) -> RequestId;
     fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32);
     fn request_permission(&mut self, kind: PermissionKind) -> RequestId;
-    /// Solo tiene efecto como respuesta a `edit` de copiar o cortar con ese `command_id`.
-    fn clipboard_write(&mut self, command_id: u32, text: &str);
+    /// Con `command_id`, la respuesta a `edit` de copiar o cortar; sin el, lo que escribe un
+    /// script. Con `request`, se contesta con `PageEngine::clipboard_reply`.
+    fn clipboard_write(&mut self, command_id: u32, request: u32, data: Clipboard);
+    /// `navigator.clipboard.read` (`image`) y `readText`.
+    fn clipboard_read(&mut self, request: u32, image: bool);
     fn same_document_navigation(&mut self, url: &str, replace: bool);
     fn text_input_state(&mut self, editable: bool, caret: Rect);
     /// Marca una zona para repintar (`None` = toda la pagina).
@@ -202,6 +214,7 @@ pub trait EngineHost {
     fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>);
     /// Mensaje para un puerto que esta en otra ventana.
     fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>);
+    fn window_op(&mut self, op: rsm_protocol::WindowOp);
     fn port_close(&mut self, port: u64);
     /// Corriente de IndexedDB del documento (`ctx` 0) o de uno de sus workers.
     fn idb(&mut self, ctx: u32, data: Vec<u8>) {
@@ -311,6 +324,10 @@ pub trait PageEngine {
     /// Pantalla y ventana del navegador (ver `ToRenderer::Screen`).
     fn set_screen(&mut self, host: &mut dyn EngineHost, screen: rsm_webapi::ScreenInfo) {}
     fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool) {}
+    /// Cuando vence el temporizador mas cercano de los scripts.
+    fn timer_due(&self) -> Option<Instant> {
+        None
+    }
     /// La ventana presenta por el proceso de GPU: los lienzos WebGL opacos pueden ir como capa
     /// (ver `ToRenderer::GlLayers`).
     fn set_gl_layers(&mut self, host: &mut dyn EngineHost, on: bool) {}
@@ -320,7 +337,9 @@ pub trait PageEngine {
         host.find_result(find_id, 0, 0, true);
     }
     fn stop_find(&mut self, host: &mut dyn EngineHost, action: StopFindAction) {}
-    fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, text: Option<&str>) {}
+    /// `data` es lo que hay en el portapapeles al pegar.
+    fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, data: Option<&Clipboard>) {}
+    fn clipboard_reply(&mut self, host: &mut dyn EngineHost, request: u32, outcome: ClipboardOutcome) {}
     fn stop(&mut self, host: &mut dyn EngineHost) {}
     /// Orden `js` del modo de prueba: evalua `code` y escribe el resultado en la consola.
     fn test_eval(&mut self, host: &mut dyn EngineHost, code: &str) {}
@@ -355,6 +374,8 @@ pub trait PageEngine {
     fn frame_message(&mut self, host: &mut dyn EngineHost, source: rsm_protocol::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)]) {}
     /// Mensaje de otra ventana para un puerto de esta.
     fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)]) {}
+    /// Lo que el navegador dice de la ventana del documento `doc` (puede no haber llegado aun).
+    fn window_state(&mut self, host: &mut dyn EngineHost, doc: DocumentId, state: rsm_protocol::WindowState) {}
     /// Respuestas de IndexedDB para el documento (`ctx` 0) o uno de sus workers.
     fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
     /// Respuestas de Cache Storage para el documento (`ctx` 0).

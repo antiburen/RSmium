@@ -57,6 +57,11 @@ impl Cls {
         self
     }
     /// Lee y escribe un atributo de contenido.
+    /// El getter con nombre se consulta antes que el prototipo (`[LegacyOverrideBuiltIns]`).
+    pub fn named_properties_first(mut self) -> Self {
+        self.b = self.b.named_properties_first();
+        self
+    }
     pub fn named_getter(mut self, f: impl Fn(&Cx, &mut Runtime, u64, &str) -> Result<Option<Value>, Value> + 'static) -> Self {
         let cx = self.cx.clone();
         self.b = self.b.named_getter(move |rt, d, n| f(&cx, rt, d, n));

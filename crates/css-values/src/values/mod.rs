@@ -1,15 +1,23 @@
 //! Tipos de los valores computados. Cada uno sabe leerse, serializarse e interpolarse.
 
+mod contain;
+mod decoration;
 mod effects;
 mod grid;
 mod image;
 mod keywords;
+mod scroll;
+mod svg;
 mod text;
 
+pub use contain::*;
+pub use decoration::*;
 pub use effects::*;
 pub use grid::*;
 pub use image::*;
 pub use keywords::*;
+pub use scroll::*;
+pub use svg::*;
 pub use text::*;
 
 use crate::calc::*;
@@ -525,6 +533,10 @@ pub(crate) mod parsers {
 
     pub fn positive_integer(p: &mut Parser, cx: &Ctx) -> Option<Integer> {
         parse_integer(p, cx).filter(|&v| v >= 1).map(Integer)
+    }
+
+    pub fn non_negative_number(p: &mut Parser, cx: &Ctx) -> Option<Number> {
+        parse_number(p, cx, Range::NonNegative).map(Number)
     }
 
     pub fn column_count(p: &mut Parser, cx: &Ctx) -> Option<AutoInteger> {

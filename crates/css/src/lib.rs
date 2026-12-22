@@ -24,7 +24,6 @@ mod shadow;
 mod stylesheet;
 mod stylist;
 mod supports;
-pub mod svg;
 pub use rsm_css_values::values;
 
 pub use calc::{CalcNode, LengthPercentage, MathFn};

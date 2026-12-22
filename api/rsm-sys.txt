@@ -6,7 +6,9 @@ AsyncChannel:: fn close(&self)
 AsyncChannel:: fn is_alive(&self) -> bool
 AsyncChannel:: fn queued_bytes(&self) -> usize
 AsyncChannel:: fn send(&self, msg: Vec<u8>) -> Result<(), IpcError>
+AsyncChannel:: fn send_below(&self, msg: Vec<u8>, ceiling: usize) -> Result<(), IpcError>
 AsyncChannel:: fn send_control(&self, msg: Vec<u8>) -> Result<(), IpcError>
+AsyncChannel:: fn stalled(&self) -> bool
 AsyncChannel:: fn when_below(&self, low: usize, f: impl FnOnce() + Send + 'static)
 AudioDecoder:: fn aac(rate: u32, channels: u32, config: &[u8]) -> io::Result<AudioDecoder>
 AudioDecoder:: fn channels(&self) -> u32
@@ -64,6 +66,7 @@ Demuxer:: fn video_config(&self, index: u32) -> io::Result<(Codec, u32, u32, Vec
 Demuxer:: fn video_decoder(&self, index: u32) -> io::Result<VideoDecoder>
 Demuxer:: fn video_decoder_gpu(&self, index: u32, device: &crate::gpu::Device) -> io::Result<VideoDecoder>
 Demuxer:: fn video_decoder_with(&self, index: u32, threads: u32, low_latency: bool) -> io::Result<VideoDecoder>
+Demuxer:: fn video_par(&self, index: u32) -> (u32, u32)
 Device:: fn adapter(&self) -> io::Result<AdapterInfo>
 Device:: fn blend_state(&self, rts: &[BlendDesc]) -> io::Result<BlendState>
 Device:: fn buffer(&self, size: u32, kind: BufferKind) -> io::Result<Buffer>
@@ -142,6 +145,8 @@ LowMemoryMonitor:: fn new() -> io::Result<LowMemoryMonitor>
 LowMemoryMonitor:: fn wait(&self, timeout: Option<Duration>) -> io::Result<bool>
 MediaWriter:: fn add_aac(&mut self, rate: u32, channels: u32) -> io::Result<u32>
 MediaWriter:: fn add_h264(&mut self, width: u32, height: u32, fps: u32, bitrate: u32) -> io::Result<u32>
+MediaWriter:: fn add_h264_anamorphic(&mut self, width: u32, height: u32, fps: u32, bitrate: u32, par: (u32, u32)) -> io::Result<u32>
+MediaWriter:: fn add_h264_high(&mut self, width: u32, height: u32, fps: u32, bitrate: u32) -> io::Result<u32>
 MediaWriter:: fn add_hevc(&mut self, width: u32, height: u32, fps: u32, bitrate: u32) -> io::Result<u32>
 MediaWriter:: fn add_mp3(&mut self, rate: u32, channels: u32) -> io::Result<u32>
 MediaWriter:: fn create(path: &Path) -> io::Result<MediaWriter>
@@ -160,6 +165,8 @@ Packet:: fn duration(&self) -> i64
 Packet:: fn new(stream: u32, data: &[u8], time: i64, duration: i64, keyframe: bool) -> io::Result<Packet>
 Packet:: fn size(&self) -> usize
 Packet:: fn to_vec(&self) -> io::Result<Vec<u8>>
+Patience:: fn new(now: Instant) -> Patience
+Patience:: fn round(&mut self, asked: Duration, now: Instant) -> Duration
 Presenter:: fn back_buffer(&self) -> io::Result<Texture>
 Presenter:: fn new(device: &Device, window: &Window, width: u32, height: u32) -> io::Result<Presenter>
 Presenter:: fn present(&self, vsync: bool) -> io::Result<()>
@@ -172,6 +179,9 @@ Process:: fn set_background(&self, background: bool) -> io::Result<()>
 Program:: fn blit(device: &Device) -> io::Result<Program>
 ReauthPrompt:: fn config(&self) -> io::Result<PromptConfig>
 ReauthPrompt:: fn show(&self, owner: Option<&Window>) -> io::Result<Reauth>
+Receiver:: fn recv(&self) -> Result<T, RecvError>
+Receiver:: fn recv_timeout(&self, timeout: Duration, precise: bool) -> Result<T, RecvTimeoutError>
+Receiver:: fn try_recv(&self) -> Result<T, TryRecvError>
 Rect:: const fn new(x: i32, y: i32, width: i32, height: i32) -> Rect
 Rect:: fn contains(&self, x: i32, y: i32) -> bool
 Rect:: fn intersect(&self, o: &Rect) -> Option<Rect>
@@ -182,6 +192,7 @@ SandboxedProcess:: fn pid(&self) -> u32
 SandboxedProcess:: fn set_background(&self, background: bool) -> io::Result<()>
 SandboxedProcess:: fn set_realtime_media(&self) -> io::Result<()>
 SandboxedProcess:: fn wait(&self, timeout: Option<Duration>) -> io::Result<Option<u32>>
+Sender:: fn send(&self, message: T) -> Result<(), SendError<T>>
 SharedMemory:: fn access(&self) -> SharedAccess
 SharedMemory:: fn atomic_u32(&self, offset: usize) -> io::Result<&AtomicU32>
 SharedMemory:: fn atomic_u64(&self, offset: usize) -> io::Result<&AtomicU64>
@@ -276,7 +287,9 @@ Window:: fn state(&self) -> SizeState
 alloc: fn live() -> usize
 alloc: fn peak() -> usize
 alloc: fn reset_peak()
+alloc: fn thread_bytes() -> isize
 alloc: struct Counting
+alloc: struct ThreadCounting
 crypto: HashAlg::Md5
 crypto: HashAlg::Sha1
 crypto: HashAlg::Sha256
@@ -344,6 +357,7 @@ gpu: fn library_steps() -> Vec<(&'static str, String)>
 gpu: use compose::{Compositor, GlAlpha, Quad, Source, VideoTexture, gl_layer_usable, yuv_matrix}
 gpu: use d3d::{AdapterInfo, BLIT_HLSL, Device, Driver, Program, ShaderStage, SharedTexture, Texture, compile, receive_shared_handle}
 gpu: use present::{Presenter, SurfaceProducer, SurfaceView, composition_device}
+gpu: use refuse::refuse_library_load
 gpu: use vdec::{HwCodec, HwDecoder, buffer as hw_buffer}
 gpu::compose: GlAlpha::Opaque
 gpu::compose: GlAlpha::Premultiplied
@@ -616,6 +630,7 @@ gpu::present: fn composition_device(device: &Device) -> io::Result<()>
 gpu::present: struct Presenter
 gpu::present: struct SurfaceProducer
 gpu::present: struct SurfaceView
+gpu::refuse: fn refuse_library_load(importer: &str, library: &str) -> io::Result<()>
 gpu::vdec: HwCodec::HevcMain
 gpu::vdec: HwCodec::HevcMain10
 gpu::vdec: HwCodec::Vp9Profile0
@@ -671,6 +686,7 @@ impl MediaWriter
 impl NamedProbe
 impl Owner
 impl Packet
+impl Patience
 impl Presenter
 impl Process
 impl Program
@@ -706,7 +722,11 @@ impl<S: Read + Write> Read for TlsStream<S>
 impl<S: Read + Write> TlsStream<S>
 impl<S: Read + Write> Write for TlsStream<S>
 impl<S> fmt::Debug for TlsStream<S>
-ipc: use channel::{AsyncChannel, Channel, IpcError, Limits}
+impl<T> Clone for Sender<T>
+impl<T> Drop for Sender<T>
+impl<T> Receiver<T>
+impl<T> Sender<T>
+ipc: use channel::{AsyncChannel, Channel, IpcError, Limits, Patience}
 ipc: use shm::{FrozenMemory, SharedAccess, SharedHandle, SharedMemory}
 ipc::channel: IpcError::Broken
 ipc::channel: IpcError::Closed
@@ -725,6 +745,7 @@ ipc::channel: enum IpcError
 ipc::channel: struct AsyncChannel
 ipc::channel: struct Channel
 ipc::channel: struct Limits
+ipc::channel: struct Patience
 ipc::shm: SharedAccess::ReadOnly
 ipc::shm: SharedAccess::ReadWrite
 ipc::shm: enum SharedAccess
@@ -836,6 +857,7 @@ mod sandbox
 mod system
 mod time
 mod tls
+mod wait
 mod webauthn
 mod window
 mod window::auth
@@ -862,6 +884,7 @@ process: fn lower_current_thread() -> io::Result<()>
 process: fn memory_usage(process: BorrowedHandle<'_>) -> io::Result<MemoryUsage>
 process: fn priority_class(process: BorrowedHandle<'_>) -> io::Result<u32>
 process: fn raise_current_thread() -> io::Result<()>
+process: fn set_audio_thread() -> io::Result<bool>
 process: fn set_background(process: BorrowedHandle<'_>, background: bool) -> io::Result<()>
 process: fn set_realtime_media(process: BorrowedHandle<'_>) -> io::Result<()>
 process: fn system_busy_time() -> io::Result<std::time::Duration>
@@ -994,9 +1017,14 @@ tls: struct CertificateInfo
 tls: struct ConnectionInfo
 tls: struct TlsStream<S>
 unsafe impl GlobalAlloc for Counting
+unsafe impl GlobalAlloc for ThreadCounting
 unsafe impl Send for Hasher
 unsafe impl Send for SharedMemory
 unsafe impl Sync for SharedMemory
+wait: const SOON: Duration
+wait: fn channel<T>() -> (Sender<T>, Receiver<T>)
+wait: struct Receiver<T>
+wait: struct Sender<T>
 webauthn: Asserted.authenticator_data: Vec<u8>
 webauthn: Asserted.credential_id: Vec<u8>
 webauthn: Asserted.signature: Vec<u8>
@@ -1092,21 +1120,27 @@ window::auth: enum Reauth
 window::auth: fn available() -> bool
 window::auth: struct PromptConfig
 window::auth: struct ReauthPrompt
+window::clipboard: Contents.html: Option<String>
+window::clipboard: Contents.image: Option<Image>
+window::clipboard: Contents.text: Option<String>
 window::clipboard: const MAX_CLIPBOARD_BYTES: usize
 window::clipboard: const MAX_IMAGE_SIDE: u32
 window::clipboard: fn build_cf_html(fragment: &str) -> Vec<u8>
 window::clipboard: fn clear() -> io::Result<()>
 window::clipboard: fn dib_to_image(d: &[u8]) -> Option<Image>
+window::clipboard: fn get_contents(image: bool) -> io::Result<Contents>
 window::clipboard: fn get_html() -> io::Result<Option<String>>
 window::clipboard: fn get_image() -> io::Result<Option<Image>>
 window::clipboard: fn get_text() -> io::Result<Option<String>>
 window::clipboard: fn image_to_dibv5(img: &Image) -> Option<Vec<u8>>
 window::clipboard: fn parse_cf_html(data: &[u8]) -> Option<String>
 window::clipboard: fn sequence_number() -> io::Result<u32>
+window::clipboard: fn set_contents(contents: &Contents) -> io::Result<()>
 window::clipboard: fn set_html(fragment: &str, alt_text: Option<&str>) -> io::Result<()>
 window::clipboard: fn set_image(img: &Image) -> io::Result<()>
 window::clipboard: fn set_secret_text(text: &str) -> io::Result<u32>
 window::clipboard: fn set_text(text: &str) -> io::Result<()>
+window::clipboard: struct Contents
 window::dialog: FileFilter.name: String
 window::dialog: FileFilter.patterns: String
 window::dialog: fn open_files(owner: Option<&Window>, title: &str, filters: &[FileFilter], multiple: bool) -> io::Result<Vec<PathBuf>>

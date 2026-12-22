@@ -59,7 +59,7 @@ CookieJar:: fn third_party_exceptions(&self) -> Vec<String>
 Destination:: fn as_str(self) -> &'static str
 Destination:: fn is_navigation(self) -> bool
 Destination:: fn priority(self) -> &'static str
-Feature:: const ALL: [Feature; COUNT] = [Feature::CrossOriginIsolated, Feature::Fullscreen, Feature::PictureInPicture, Feature::PublicKeyCredentialsCreate, Feature::PublicKeyCredentialsGet]
+Feature:: const ALL: [Feature; COUNT] = [Feature::CrossOriginIsolated, Feature::Fullscreen, Feature::PictureInPicture, Feature::ClipboardRead, Feature::ClipboardWrite, Feature::PublicKeyCredentialsCreate, Feature::PublicKeyCredentialsGet]
 Feature:: fn name(self) -> &'static str
 Fetch:: fn cancel(&self)
 Fetch:: fn canceller(&self) -> Canceller
@@ -350,6 +350,8 @@ orb: struct Orb
 permissions_policy: Allowlist.all: bool
 permissions_policy: Allowlist.opaque_src: bool
 permissions_policy: Allowlist.origins: Vec<Origin>
+permissions_policy: Feature::ClipboardRead
+permissions_policy: Feature::ClipboardWrite
 permissions_policy: Feature::CrossOriginIsolated
 permissions_policy: Feature::Fullscreen
 permissions_policy: Feature::PictureInPicture

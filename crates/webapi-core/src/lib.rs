@@ -104,7 +104,6 @@ pub mod shadow;
 #[doc(hidden)]
 pub mod state;
 #[doc(hidden)]
-pub mod svgdom;
 #[doc(hidden)]
 pub mod transplant;
 #[doc(hidden)]
@@ -113,6 +112,8 @@ pub mod traversal;
 pub mod websocket;
 #[doc(hidden)]
 pub mod window_api;
+#[doc(hidden)]
+pub mod windows;
 #[doc(hidden)]
 pub mod worker;
 

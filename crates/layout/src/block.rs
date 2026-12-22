@@ -4,7 +4,7 @@
 //! se atraviesan depende solo del estilo y del arbol, asi que basta una pasada.
 
 use crate::classify::pct_height;
-use crate::engine::{Engine, contained, margins, padding, ratio_of, rtl};
+use crate::engine::{Engine, margins, padding, ratio_of, rtl};
 use crate::fragment::*;
 use crate::geom::{Rect, Sides, snap};
 use crate::lines::{LineArea, LineOut};
@@ -248,8 +248,8 @@ impl Engine<'_> {
         if is_root && let Some(y) = bfc.clamped {
             flow.y = y;
         }
-        if contained(&st).1 || st.layout.content_visibility == ContentVisibility::Hidden {
-            flow.y = area.y;
+        if let Some(h) = self.contained_height(b) {
+            flow.y = area.y + h;
         }
         let auto_h = flow.y.max(area.y) + e.b + gutter.1;
         let h = match (cs.h, spec, by_ratio) {
@@ -330,7 +330,11 @@ impl Engine<'_> {
         if any {
             r.w += pd.r;
             r.h += pd.b;
-            f.overflow = f.overflow.union(r);
+            // Si junto al area de relleno sigue sin ancho o sin alto, no cuenta, como en Chrome.
+            let all = f.overflow.union(r);
+            if all.w > 0.0 && all.h > 0.0 {
+                f.overflow = all;
+            }
         }
     }
 

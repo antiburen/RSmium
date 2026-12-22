@@ -10,12 +10,14 @@ mod atom;
 mod custom;
 mod ids;
 mod shadow;
+mod stamps;
 mod tree;
 
 pub use atom::{Atom, MAX_ATOM_BYTES, MAX_ATOMS};
 pub use custom::{CustomState, is_valid_custom_element_name};
 pub use ids::MAX_INDEXED_IDS;
 pub use shadow::{FlatChildren, ShadowMode, ShadowRoot, can_host_shadow};
+pub use stamps::{ChildCursor, DEP_CLASS, DEP_HREF, DEP_NAME, DEP_OWNER};
 pub use tree::{Ancestors, Children, Descendants};
 
 use std::collections::HashMap;
@@ -122,6 +124,11 @@ pub struct Node {
     next: Option<NodeId>,
     first_child: Option<NodeId>,
     last_child: Option<NodeId>,
+    n_children: u32,
+    n_elements: u32,
+    /// Version del ultimo cambio en la lista de hijos y en cualquier parte del subarbol.
+    child_stamp: u64,
+    subtree_stamp: u64,
 }
 
 impl Node {
@@ -174,6 +181,7 @@ pub struct Document {
     free: Vec<u32>,
     root: NodeId,
     version: u64,
+    stamps: stamps::Stamps,
     /// Formulario que el parser asocio a cada control. Aparte porque pocos nodos lo tienen.
     form_owners: HashMap<NodeId, NodeId>,
     /// Estado de elemento personalizado guardado (los demas se deducen del nombre).
@@ -195,6 +203,8 @@ pub struct Document {
     manual: HashMap<NodeId, Vec<NodeId>>,
     slot_changes: Vec<NodeId>,
     pub quirks_mode: QuirksMode,
+    /// `document.designMode` activado: todo lo que no diga otra cosa es editable.
+    pub design_mode: bool,
     /// Se ha creado alguna vez un `<base>` HTML: si no, la URL base no depende del arbol.
     base_seen: bool,
     /// Elementos por `id` (ver `ids.rs`).
@@ -215,6 +225,7 @@ impl Document {
             free: Vec::new(),
             root,
             version: 0,
+            stamps: Default::default(),
             form_owners: HashMap::new(),
             custom: HashMap::new(),
             shadows: HashMap::new(),
@@ -227,6 +238,7 @@ impl Document {
             manual: HashMap::new(),
             slot_changes: Vec::new(),
             quirks_mode: QuirksMode::default(),
+            design_mode: false,
             base_seen: false,
             ids: Default::default(),
         };
@@ -267,7 +279,23 @@ impl Document {
             self.base_seen = true;
         }
         let has_id = matches!(&data, NodeData::Element(e) if e.id().is_some());
-        let node = Node { data, parent: None, prev: None, next: None, first_child: None, last_child: None };
+        if let NodeData::Element(e) = &data
+            && e.attr("form").is_some()
+        {
+            self.stamps.outside_owners = true;
+        }
+        let node = Node {
+            data,
+            parent: None,
+            prev: None,
+            next: None,
+            first_child: None,
+            last_child: None,
+            n_children: 0,
+            n_elements: 0,
+            child_stamp: 0,
+            subtree_stamp: 0,
+        };
         self.version += 1;
         let id = if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
@@ -299,10 +327,17 @@ impl Document {
 
     /// Acceso mutable a los datos del nodo. Cuenta como mutacion.
     pub fn data_mut(&mut self, id: NodeId) -> Option<&mut NodeData> {
+        self.data_mut_as(id, None)
+    }
+
+    /// `attr`: el unico atributo que va a cambiar, si se sabe.
+    fn data_mut_as(&mut self, id: NodeId, attr: Option<&str>) -> Option<&mut NodeData> {
         self.version += 1;
         if let Some(e) = self.element(id) {
             // Puede cambiar su `id` (o dejar de ser un elemento).
             self.id_touch(id, e.id());
+            let version = self.version;
+            self.stamps.attr_changed(attr, version);
         }
         self.node_mut(id).map(|n| &mut n.data)
     }
@@ -312,7 +347,11 @@ impl Document {
     }
 
     pub fn element_mut(&mut self, id: NodeId) -> Option<&mut Element> {
-        match self.data_mut(id)? {
+        self.element_mut_as(id, None)
+    }
+
+    fn element_mut_as(&mut self, id: NodeId, attr: Option<&str>) -> Option<&mut Element> {
+        match self.data_mut_as(id, attr)? {
             NodeData::Element(e) => Some(e),
             _ => None,
         }
@@ -323,7 +362,7 @@ impl Document {
     }
 
     pub fn set_attr(&mut self, id: NodeId, name: &str, value: &str) {
-        let Some(e) = self.element_mut(id) else { return };
+        let Some(e) = self.element_attr_mut(id, name) else { return };
         match e.attributes.iter_mut().find(|a| a.prefix.is_none() && a.name == *name) {
             Some(a) => a.value = value.into(),
             None => e.attributes.push(Attribute::new(name, value)),
@@ -331,7 +370,7 @@ impl Document {
     }
 
     pub fn remove_attr(&mut self, id: NodeId, name: &str) {
-        if let Some(e) = self.element_mut(id) {
+        if let Some(e) = self.element_attr_mut(id, name) {
             e.attributes.retain(|a| a.prefix.is_some() || a.name != *name);
         }
     }
@@ -345,6 +384,7 @@ impl Document {
     pub fn set_parser_form_owner(&mut self, control: NodeId, form: Option<NodeId>) {
         match form {
             Some(f) if self.get(control).is_some() => {
+                self.stamps.outside_owners = true;
                 self.form_owners.insert(control, f);
             }
             _ => {

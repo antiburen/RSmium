@@ -139,10 +139,10 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             error: None,
             body: Some(BodyTiming { response_end: 90, transfer_size: 1300, encoded_body_size: 1000, decoded_body_size: 4000 }),
         },
-        ToRenderer::Input { page: 1, event: InputEvent::MouseDown { button: MouseButton::Left, x: 3, y: -4, clicks: 2, mods: mods() } },
-        ToRenderer::Input { page: 1, event: InputEvent::Wheel { x: 1, y: 2, dx: 0.0, dy: -1.5, precise: true, mods: mods() } },
-        ToRenderer::Input { page: 1, event: InputEvent::ImePreedit { text: "ñá".into(), cursor: Some(2) } },
-        ToRenderer::Input { page: 1, event: InputEvent::MouseLeave {} },
+        ToRenderer::Input { page: 1, doc: 1, event: InputEvent::MouseDown { button: MouseButton::Left, x: 3, y: -4, clicks: 2, mods: mods() } },
+        ToRenderer::Input { page: 1, doc: 1, event: InputEvent::Wheel { x: 1, y: 2, dx: 0.0, dy: -1.5, precise: true, mods: mods() } },
+        ToRenderer::Input { page: 1, doc: 1, event: InputEvent::ImePreedit { text: "ñá".into(), cursor: Some(2) } },
+        ToRenderer::Input { page: 1, doc: 1, event: InputEvent::MouseLeave {} },
         ToRenderer::Resize { page: 1, width: 10, height: 20, scale: 2.0 },
         ToRenderer::Visibility { page: 1, visible: false },
         ToRenderer::Find { page: 1, find_id: 3, text: "hola".into(), forward: true, match_case: false, find_next: true },
@@ -150,7 +150,14 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::Zoom { page: 1, factor: 1.25 },
         ToRenderer::Stop { page: 1 },
         ToRenderer::TestEval { page: 1, code: "document.title".into() },
-        ToRenderer::Edit { page: 1, command: EditCommand::Paste, command_id: 7, text: Some("x".into()) },
+        ToRenderer::Edit {
+            page: 1,
+            command: EditCommand::Paste,
+            command_id: 7,
+            data: ClipboardData { text: Some("x".into()), html: Some("<b>x</b>".into()), width: 1, height: 2 },
+        },
+        ToRenderer::ClipboardPixels { page: 1, data: Bytes(vec![1; 8]) },
+        ToRenderer::ClipboardReply { page: 1, doc: 9, request: 3, status: ClipboardStatus::NotFocused, data: ClipboardData::default() },
         ToRenderer::FontData { file: 2, shared: Some((0x44, 1234)) },
         ToRenderer::DialogReply { page: 1, dialog: 1, accepted: true, text: None },
         ToRenderer::PermissionReply { page: 1, request: 2, granted: None },
@@ -186,7 +193,10 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
                 from_cache: false,
                 timing_allow_passed: true,
             },
+            navigation_kind: 1,
+            redirects: 2,
             notifications: Some(true),
+            clipboard_read: Some(false),
             cross_origin_isolated: true,
             features: frame_features::FULLSCREEN,
         },
@@ -256,7 +266,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
     vec![
         ToBrowser::Hello { version: PROTOCOL_VERSION },
         ToBrowser::Pong { seq: 5 },
-        ToBrowser::FrameReady { page: 1, surface: 2, buffer: 0, seq: 1, damage: vec![Rect::new(0, 0, 10, 10)] },
+        ToBrowser::FrameReady { page: 1, doc: 1, surface: 2, buffer: 0, seq: 1, damage: vec![Rect::new(0, 0, 10, 10)] },
         ToBrowser::TitleChanged { page: 1, doc: 2, title: "Titulo".into() },
         ToBrowser::FaviconChanged { page: 1, doc: 2, width: 2, height: 1, rgba: Bytes(vec![0; 8]) },
         ToBrowser::CursorChanged { page: 1, cursor: Cursor::Hand },
@@ -317,7 +327,9 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         },
         ToBrowser::CancelFetch { page: 1, request: 1 },
         ToBrowser::FontRequest { file: 3 },
-        ToBrowser::ClipboardWrite { page: 1, command_id: 7, text: "x".into() },
+        ToBrowser::ClipboardWrite { page: 1, doc: 2, command_id: 7, request: 0, data: ClipboardData { text: Some("x".into()), ..Default::default() } },
+        ToBrowser::ClipboardPixels { page: 1, data: Bytes(vec![1; 8]) },
+        ToBrowser::ClipboardRead { page: 1, doc: 2, request: 4, image: true },
         ToBrowser::SameDocumentNavigation { page: 1, doc: 2, url: "https://a.example/#b".into(), replace: false },
         ToBrowser::TextInputState { page: 1, editable: true, caret: Rect::new(1, 2, 1, 16) },
         ToBrowser::HistoryGo { page: 1, doc: 2, delta: -1 },
@@ -370,6 +382,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             user_gesture: true,
             replace: false,
             form: true,
+            opener: true,
             referrer_policy: ReferrerPolicy::Origin,
         },
         ToBrowser::WsOpen { page: 1, doc: 2, socket: 3, url: "wss://a.example/s".into(), protocols: vec!["a".into(), "b".into()] },
@@ -450,9 +463,9 @@ fn version_and_tags() {
 #[test]
 fn semantic_validation() {
     let bad = [
-        ToBrowser::FrameReady { page: 1, surface: 1, buffer: 2, seq: 0, damage: vec![] },
-        ToBrowser::FrameReady { page: 1, surface: 1, buffer: 0, seq: 0, damage: vec![Rect::new(0, 0, -5, 3)] },
-        ToBrowser::FrameReady { page: 1, surface: 1, buffer: 0, seq: 0, damage: vec![Rect::new(0, 0, 1, 1); 65] },
+        ToBrowser::FrameReady { page: 1, doc: 1, surface: 1, buffer: 2, seq: 0, damage: vec![] },
+        ToBrowser::FrameReady { page: 1, doc: 1, surface: 1, buffer: 0, seq: 0, damage: vec![Rect::new(0, 0, -5, 3)] },
+        ToBrowser::FrameReady { page: 1, doc: 1, surface: 1, buffer: 0, seq: 0, damage: vec![Rect::new(0, 0, 1, 1); 65] },
         ToBrowser::FaviconChanged { page: 1, doc: 1, width: 2, height: 2, rgba: Bytes(vec![0; 15]) },
         ToBrowser::FaviconChanged { page: 1, doc: 1, width: 1000, height: 1, rgba: Bytes(vec![0; 4000]) },
         ToBrowser::TitleChanged { page: 1, doc: 1, title: "x".repeat(5000) },
@@ -764,6 +777,25 @@ fn mse_frames_are_validated() {
     let op = |duration: i64, discard: i64| MseOp::Frames { track: 1, frames: vec![MseFrame { pts: 0, dts: 0, duration, size: 1, key: true, discard }] };
     assert!(op(200_000, 0).is_valid() && op(200_000, 65_000).is_valid() && op(0, MAX_MEDIA_TICKS).is_valid());
     assert!(!op(200_000, -1).is_valid() && !op(200_000, MAX_MEDIA_TICKS + 1).is_valid() && !op(-1, 0).is_valid());
+}
+
+/// Un renderer hostil: texto y HTML que juntos pasan del tope, imagenes de tamano absurdo y trozos
+/// demasiado grandes no se decodifican.
+#[test]
+fn hostile_clipboard_messages_are_rejected() {
+    let write = |data: ClipboardData| ToBrowser::decode(&ToBrowser::ClipboardWrite { page: 1, doc: 2, command_id: 0, request: 1, data }.encode());
+    let half = "a".repeat(limits::MAX_CLIPBOARD_TEXT / 2 + 1);
+    assert!(write(ClipboardData { text: Some(half.clone()), ..Default::default() }).is_ok());
+    assert!(write(ClipboardData { text: Some(half.clone()), html: Some(half), ..Default::default() }).is_err());
+    let image = |width, height| write(ClipboardData { width, height, ..Default::default() });
+    assert!(image(4096, 4096).is_ok());
+    assert!(image(4097, 4096).is_err());
+    assert!(image(limits::MAX_CLIPBOARD_SIDE + 1, 1).is_err());
+    assert!(image(u32::MAX, u32::MAX).is_err());
+    assert!(image(0, 10).is_err() && image(10, 0).is_err());
+    let chunk = |n| ToBrowser::decode(&ToBrowser::ClipboardPixels { page: 1, data: Bytes(vec![0; n]) }.encode());
+    assert!(chunk(limits::MAX_CLIPBOARD_CHUNK).is_ok());
+    assert!(chunk(limits::MAX_CLIPBOARD_CHUNK + 1).is_err());
 }
 
 /// Los marcos de las ventanas ajenas: acotados en numero y en nombre.

@@ -14,6 +14,7 @@ const MF_TRANSCODE_CONTAINERTYPE: GUID = com::guid(0x150ff23f, 0x4abc, 0x478b, [
 /// MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS: permite codificadores de hardware (el de HEVC
 /// solo existe asi en la mayoria de equipos).
 const MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS: GUID = com::guid(0xa634a91c, 0x822b, 0x41b9, [0xa4, 0x94, 0x4d, 0xe4, 0x64, 0x36, 0x12, 0xb0]);
+const MF_MT_MPEG2_PROFILE: GUID = com::guid(0xad76a80b, 0x2d5c, 0x4e0b, [0xb3, 0x75, 0x64, 0xe5, 0x20, 0x13, 0x70, 0x36]);
 const CONTAINER_FMPEG4: GUID = com::guid(0x9ba876f1, 0x419f, 0x4b77, [0xa1, 0xe0, 0x35, 0x95, 0x9d, 0x9d, 0x40, 0x04]);
 
 /// Escritor de un archivo; el contenedor sale de la extension (`.mp4`, `.m4a`, `.mp3`).
@@ -87,15 +88,27 @@ impl MediaWriter {
 
     /// Flujo de video H.264 alimentado con fotogramas NV12 de `width`x`height`.
     pub fn add_h264(&mut self, width: u32, height: u32, fps: u32, bitrate: u32) -> io::Result<u32> {
-        self.add_video(&SUB_H264, width, height, fps, bitrate)
+        self.add_video(&SUB_H264, (width, height), fps, bitrate, None, (1, 1))
+    }
+
+    /// Como [`Self::add_h264_high`] con pixeles que no son cuadrados: cada uno se ve `par.0` /
+    /// `par.1` de ancho (la proporcion va en el flujo, en la VUI del SPS; el MP4 no la lleva).
+    pub fn add_h264_anamorphic(&mut self, width: u32, height: u32, fps: u32, bitrate: u32, par: (u32, u32)) -> io::Result<u32> {
+        self.add_video(&SUB_H264, (width, height), fps, bitrate, Some(100), par)
+    }
+
+    /// Como [`Self::add_h264`] con perfil alto (CABAC y fotogramas B, que se decodifican en otro
+    /// orden del que se ven), como las retransmisiones.
+    pub fn add_h264_high(&mut self, width: u32, height: u32, fps: u32, bitrate: u32) -> io::Result<u32> {
+        self.add_video(&SUB_H264, (width, height), fps, bitrate, Some(100), (1, 1))
     }
 
     /// Flujo de video HEVC (necesita un codificador de hardware: [`Self::create_with_hardware`]).
     pub fn add_hevc(&mut self, width: u32, height: u32, fps: u32, bitrate: u32) -> io::Result<u32> {
-        self.add_video(&fourcc(0x4356_4548), width, height, fps, bitrate)
+        self.add_video(&fourcc(0x4356_4548), (width, height), fps, bitrate, None, (1, 1))
     }
 
-    fn add_video(&mut self, codec: &GUID, width: u32, height: u32, fps: u32, bitrate: u32) -> io::Result<u32> {
+    fn add_video(&mut self, codec: &GUID, (width, height): (u32, u32), fps: u32, bitrate: u32, profile: Option<u32>, par: (u32, u32)) -> io::Result<u32> {
         let make = |sub: &GUID| -> io::Result<ComPtr> {
             let t = media_type()?;
             let a = Attrs(&t);
@@ -103,12 +116,15 @@ impl MediaWriter {
             a.set_guid(&MF_MT_SUBTYPE, sub)?;
             a.set_pair(&MF_MT_FRAME_SIZE, width, height)?;
             a.set_pair(&MF_MT_FRAME_RATE, fps, 1)?;
-            a.set_pair(&MF_MT_PIXEL_ASPECT_RATIO, 1, 1)?;
+            a.set_pair(&MF_MT_PIXEL_ASPECT_RATIO, par.0, par.1)?;
             a.set_u32(&MF_MT_INTERLACE_MODE, 2)?;
             Ok(t)
         };
         let out = make(codec)?;
         Attrs(&out).set_u32(&MF_MT_AVG_BITRATE, bitrate)?;
+        if let Some(profile) = profile {
+            Attrs(&out).set_u32(&MF_MT_MPEG2_PROFILE, profile)?;
+        }
         let input = make(&SUB_NV12)?;
         self.add(&out, &input)
     }

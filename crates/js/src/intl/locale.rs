@@ -495,8 +495,11 @@ fn locale_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
         t.variants = list;
     }
     t.canonicalize();
-    for (name, key) in [("calendar", "ca"), ("collation", "co")] {
-        if let Some(v) = rt.opt_string(opts, name)? {
+    for (name, key) in [("calendar", "ca"), ("collation", "co"), ("firstDayOfWeek", "fw")] {
+        if let Some(mut v) = rt.opt_string(opts, name)? {
+            if key == "fw" {
+                v = locale_info::weekday_name(&v).to_string();
+            }
             if !is_type(&v) {
                 return Err(rt.range_err(&format!("Invalid {name}")));
             }
@@ -542,7 +545,7 @@ fn locale_method(rt: &mut Runtime, a: Args) -> Res<Value> {
 }
 
 /// baseName (0), calendar (1), caseFirst (2), collation (3), hourCycle (4), numeric (5),
-/// numberingSystem (6), language (7), script (8), region (9), variants (10).
+/// numberingSystem (6), language (7), script (8), region (9), variants (10), firstDayOfWeek (11).
 fn locale_getter(rt: &mut Runtime, a: Args) -> Res<Value> {
     let (which, _) = rt.fn_data(&a);
     let t = this_tag(rt, a.this)?;
@@ -562,8 +565,15 @@ fn locale_getter(rt: &mut Runtime, a: Args) -> Res<Value> {
         7 => rt.str(&t.lang),
         8 => opt(rt, &t.script),
         9 => opt(rt, &t.region),
-        _ => opt(rt, &t.variants.join("-")),
+        10 => opt(rt, &t.variants.join("-")),
+        _ => kw(rt, "fw"),
     })
+}
+
+fn locale_info_method(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let (which, _) = rt.fn_data(&a);
+    let t = this_tag(rt, a.this)?;
+    locale_info::info(rt, which, &t)
 }
 
 pub(super) fn init(rt: &mut Runtime, intl: ObjId) {
@@ -572,11 +582,25 @@ pub(super) fn init(rt: &mut Runtime, intl: ObjId) {
     for (i, n) in ["maximize", "minimize", "toString"].into_iter().enumerate() {
         rt.method_magic(p, n, 0, locale_method, i as i32);
     }
-    for (i, n) in ["baseName", "calendar", "caseFirst", "collation", "hourCycle", "numeric", "numberingSystem", "language", "script", "region", "variants"]
-        .into_iter()
-        .enumerate()
-    {
+    let getters = [
+        "baseName",
+        "calendar",
+        "caseFirst",
+        "collation",
+        "hourCycle",
+        "numeric",
+        "numberingSystem",
+        "language",
+        "script",
+        "region",
+        "variants",
+        "firstDayOfWeek",
+    ];
+    for (i, n) in getters.into_iter().enumerate() {
         rt.getter_magic(p, n, locale_getter, i as i32);
+    }
+    for (i, n) in locale_info::NAMES.into_iter().enumerate() {
+        rt.method_magic(p, n, 0, locale_info_method, i as i32);
     }
     rt.tag(p, "Intl.Locale");
 }

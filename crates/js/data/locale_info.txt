@@ -1,0 +1,301 @@
+tz AD Europe/Andorra
+tz AE Asia/Dubai
+tz AF Asia/Kabul
+tz AG America/Antigua
+tz AI America/Anguilla
+tz AL Europe/Tirane
+tz AM Asia/Yerevan
+tz AO Africa/Luanda
+tz AQ Antarctica/Casey Antarctica/Davis Antarctica/DumontDUrville Antarctica/Mawson Antarctica/McMurdo Antarctica/Palmer Antarctica/Rothera Antarctica/Syowa Antarctica/Vostok
+tz AR America/Argentina/La_Rioja America/Argentina/Rio_Gallegos America/Argentina/Salta America/Argentina/San_Juan America/Argentina/San_Luis America/Argentina/Tucuman America/Argentina/Ushuaia America/Buenos_Aires America/Catamarca America/Cordoba America/Jujuy America/Mendoza
+tz AS Pacific/Pago_Pago
+tz AT Europe/Vienna
+tz AU Antarctica/Macquarie Australia/Adelaide Australia/Brisbane Australia/Broken_Hill Australia/Darwin Australia/Eucla Australia/Hobart Australia/Lindeman Australia/Lord_Howe Australia/Melbourne Australia/Perth Australia/Sydney
+tz AW America/Aruba
+tz AX Europe/Mariehamn
+tz AZ Asia/Baku
+tz BA Europe/Sarajevo
+tz BB America/Barbados
+tz BD Asia/Dhaka
+tz BE Europe/Brussels
+tz BF Africa/Ouagadougou
+tz BG Europe/Sofia
+tz BH Asia/Bahrain
+tz BI Africa/Bujumbura
+tz BJ Africa/Porto-Novo
+tz BL America/St_Barthelemy
+tz BM Atlantic/Bermuda
+tz BN Asia/Brunei
+tz BO America/La_Paz
+tz BQ America/Kralendijk
+tz BR America/Araguaina America/Bahia America/Belem America/Boa_Vista America/Campo_Grande America/Cuiaba America/Eirunepe America/Fortaleza America/Maceio America/Manaus America/Noronha America/Porto_Velho America/Recife America/Rio_Branco America/Santarem America/Sao_Paulo
+tz BS America/Nassau
+tz BT Asia/Thimphu
+tz BW Africa/Gaborone
+tz BY Europe/Minsk
+tz BZ America/Belize
+tz CA America/Blanc-Sablon America/Cambridge_Bay America/Coral_Harbour America/Creston America/Dawson America/Dawson_Creek America/Edmonton America/Fort_Nelson America/Glace_Bay America/Goose_Bay America/Halifax America/Inuvik America/Iqaluit America/Moncton America/Rankin_Inlet America/Regina America/Resolute America/St_Johns America/Swift_Current America/Toronto America/Vancouver America/Whitehorse America/Winnipeg
+tz CC Indian/Cocos
+tz CD Africa/Kinshasa Africa/Lubumbashi
+tz CF Africa/Bangui
+tz CG Africa/Brazzaville
+tz CH Europe/Zurich
+tz CI Africa/Abidjan
+tz CK Pacific/Rarotonga
+tz CL America/Coyhaique America/Punta_Arenas America/Santiago Pacific/Easter
+tz CM Africa/Douala
+tz CN Asia/Shanghai Asia/Urumqi
+tz CO America/Bogota
+tz CR America/Costa_Rica
+tz CU America/Havana
+tz CV Atlantic/Cape_Verde
+tz CW America/Curacao
+tz CX Indian/Christmas
+tz CY Asia/Famagusta Asia/Nicosia
+tz CZ Europe/Prague
+tz DE Europe/Berlin Europe/Busingen
+tz DJ Africa/Djibouti
+tz DK Europe/Copenhagen
+tz DM America/Dominica
+tz DO America/Santo_Domingo
+tz DZ Africa/Algiers
+tz EC America/Guayaquil Pacific/Galapagos
+tz EE Europe/Tallinn
+tz EG Africa/Cairo
+tz EH Africa/El_Aaiun
+tz ER Africa/Asmera
+tz ES Africa/Ceuta Atlantic/Canary Europe/Madrid
+tz ET Africa/Addis_Ababa
+tz FI Europe/Helsinki
+tz FJ Pacific/Fiji
+tz FK Atlantic/Stanley
+tz FM Pacific/Kosrae Pacific/Ponape Pacific/Truk
+tz FO Atlantic/Faeroe
+tz FR Europe/Paris
+tz GA Africa/Libreville
+tz GB Europe/London
+tz GD America/Grenada
+tz GE Asia/Tbilisi
+tz GF America/Cayenne
+tz GG Europe/Guernsey
+tz GH Africa/Accra
+tz GI Europe/Gibraltar
+tz GL America/Danmarkshavn America/Godthab America/Scoresbysund America/Thule
+tz GM Africa/Banjul
+tz GN Africa/Conakry
+tz GP America/Guadeloupe
+tz GQ Africa/Malabo
+tz GR Europe/Athens
+tz GS Atlantic/South_Georgia
+tz GT America/Guatemala
+tz GU Pacific/Guam
+tz GW Africa/Bissau
+tz GY America/Guyana
+tz HK Asia/Hong_Kong
+tz HN America/Tegucigalpa
+tz HR Europe/Zagreb
+tz HT America/Port-au-Prince
+tz HU Europe/Budapest
+tz ID Asia/Jakarta Asia/Jayapura Asia/Makassar Asia/Pontianak
+tz IE Europe/Dublin
+tz IL Asia/Jerusalem
+tz IM Europe/Isle_of_Man
+tz IN Asia/Calcutta
+tz IO Indian/Chagos
+tz IQ Asia/Baghdad
+tz IR Asia/Tehran
+tz IS Atlantic/Reykjavik
+tz IT Europe/Rome
+tz JE Europe/Jersey
+tz JM America/Jamaica
+tz JO Asia/Amman
+tz JP Asia/Tokyo
+tz KE Africa/Nairobi
+tz KG Asia/Bishkek
+tz KH Asia/Phnom_Penh
+tz KI Pacific/Enderbury Pacific/Kiritimati Pacific/Tarawa
+tz KM Indian/Comoro
+tz KN America/St_Kitts
+tz KP Asia/Pyongyang
+tz KR Asia/Seoul
+tz KW Asia/Kuwait
+tz KY America/Cayman
+tz KZ Asia/Almaty Asia/Aqtau Asia/Aqtobe Asia/Atyrau Asia/Oral Asia/Qostanay Asia/Qyzylorda
+tz LA Asia/Vientiane
+tz LB Asia/Beirut
+tz LC America/St_Lucia
+tz LI Europe/Vaduz
+tz LK Asia/Colombo
+tz LR Africa/Monrovia
+tz LS Africa/Maseru
+tz LT Europe/Vilnius
+tz LU Europe/Luxembourg
+tz LV Europe/Riga
+tz LY Africa/Tripoli
+tz MA Africa/Casablanca
+tz MC Europe/Monaco
+tz MD Europe/Chisinau
+tz ME Europe/Podgorica
+tz MF America/Marigot
+tz MG Indian/Antananarivo
+tz MH Pacific/Kwajalein Pacific/Majuro
+tz MK Europe/Skopje
+tz ML Africa/Bamako
+tz MM Asia/Rangoon
+tz MN Asia/Hovd Asia/Ulaanbaatar
+tz MO Asia/Macau
+tz MP Pacific/Saipan
+tz MQ America/Martinique
+tz MR Africa/Nouakchott
+tz MS America/Montserrat
+tz MT Europe/Malta
+tz MU Indian/Mauritius
+tz MV Indian/Maldives
+tz MW Africa/Blantyre
+tz MX America/Bahia_Banderas America/Cancun America/Chihuahua America/Ciudad_Juarez America/Hermosillo America/Matamoros America/Mazatlan America/Merida America/Mexico_City America/Monterrey America/Ojinaga America/Tijuana
+tz MY Asia/Kuala_Lumpur Asia/Kuching
+tz MZ Africa/Maputo
+tz NA Africa/Windhoek
+tz NC Pacific/Noumea
+tz NE Africa/Niamey
+tz NF Pacific/Norfolk
+tz NG Africa/Lagos
+tz NI America/Managua
+tz NL Europe/Amsterdam
+tz NO Europe/Oslo
+tz NP Asia/Katmandu
+tz NR Pacific/Nauru
+tz NU Pacific/Niue
+tz NZ Pacific/Auckland Pacific/Chatham
+tz OM Asia/Muscat
+tz PA America/Panama
+tz PE America/Lima
+tz PF Pacific/Gambier Pacific/Marquesas Pacific/Tahiti
+tz PG Pacific/Bougainville Pacific/Port_Moresby
+tz PH Asia/Manila
+tz PK Asia/Karachi
+tz PL Europe/Warsaw
+tz PM America/Miquelon
+tz PN Pacific/Pitcairn
+tz PR America/Puerto_Rico
+tz PS Asia/Gaza Asia/Hebron
+tz PT Atlantic/Azores Atlantic/Madeira Europe/Lisbon
+tz PW Pacific/Palau
+tz PY America/Asuncion
+tz QA Asia/Qatar
+tz RE Indian/Reunion
+tz RO Europe/Bucharest
+tz RS Europe/Belgrade
+tz RU Asia/Anadyr Asia/Barnaul Asia/Chita Asia/Irkutsk Asia/Kamchatka Asia/Khandyga Asia/Krasnoyarsk Asia/Magadan Asia/Novokuznetsk Asia/Novosibirsk Asia/Omsk Asia/Sakhalin Asia/Srednekolymsk Asia/Tomsk Asia/Ust-Nera Asia/Vladivostok Asia/Yakutsk Asia/Yekaterinburg Europe/Astrakhan Europe/Kaliningrad Europe/Kirov Europe/Moscow Europe/Samara Europe/Saratov Europe/Ulyanovsk Europe/Volgograd
+tz RW Africa/Kigali
+tz SA Asia/Riyadh
+tz SB Pacific/Guadalcanal
+tz SC Indian/Mahe
+tz SD Africa/Khartoum
+tz SE Europe/Stockholm
+tz SG Asia/Singapore
+tz SH Atlantic/St_Helena
+tz SI Europe/Ljubljana
+tz SJ Arctic/Longyearbyen
+tz SK Europe/Bratislava
+tz SL Africa/Freetown
+tz SM Europe/San_Marino
+tz SN Africa/Dakar
+tz SO Africa/Mogadishu
+tz SR America/Paramaribo
+tz SS Africa/Juba
+tz ST Africa/Sao_Tome
+tz SV America/El_Salvador
+tz SX America/Lower_Princes
+tz SY Asia/Damascus
+tz SZ Africa/Mbabane
+tz TC America/Grand_Turk
+tz TD Africa/Ndjamena
+tz TF Indian/Kerguelen
+tz TG Africa/Lome
+tz TH Asia/Bangkok
+tz TJ Asia/Dushanbe
+tz TK Pacific/Fakaofo
+tz TL Asia/Dili
+tz TM Asia/Ashgabat
+tz TN Africa/Tunis
+tz TO Pacific/Tongatapu
+tz TR Europe/Istanbul
+tz TT America/Port_of_Spain
+tz TV Pacific/Funafuti
+tz TW Asia/Taipei
+tz TZ Africa/Dar_es_Salaam
+tz UA Europe/Kiev Europe/Simferopol
+tz UG Africa/Kampala
+tz UM Pacific/Midway Pacific/Wake
+tz US America/Adak America/Anchorage America/Boise America/Chicago America/Denver America/Detroit America/Indiana/Knox America/Indiana/Marengo America/Indiana/Petersburg America/Indiana/Tell_City America/Indiana/Vevay America/Indiana/Vincennes America/Indiana/Winamac America/Indianapolis America/Juneau America/Kentucky/Monticello America/Los_Angeles America/Louisville America/Menominee America/Metlakatla America/New_York America/Nome America/North_Dakota/Beulah America/North_Dakota/Center America/North_Dakota/New_Salem America/Phoenix America/Sitka America/Yakutat Pacific/Honolulu
+tz UY America/Montevideo
+tz UZ Asia/Samarkand Asia/Tashkent
+tz VA Europe/Vatican
+tz VC America/St_Vincent
+tz VE America/Caracas
+tz VG America/Tortola
+tz VI America/St_Thomas
+tz VN Asia/Saigon
+tz VU Pacific/Efate
+tz WF Pacific/Wallis
+tz WS Pacific/Apia
+tz YE Asia/Aden
+tz YT Indian/Mayotte
+tz ZA Africa/Johannesburg
+tz ZM Africa/Lusaka
+tz ZW Africa/Harare
+ca 001 gregory
+ca AE gregory islamic-umalqura islamic islamic-civil islamic-tbla
+ca AF persian gregory islamic islamic-civil islamic-tbla
+ca AL gregory islamic-civil islamic-tbla
+ca AZ gregory islamic-civil islamic-tbla
+ca BD gregory islamic islamic-civil islamic-tbla
+ca BH gregory islamic-umalqura islamic islamic-civil islamic-tbla
+ca CN gregory chinese
+ca CX gregory chinese
+ca DJ gregory islamic islamic-civil islamic-tbla
+ca DZ gregory islamic islamic-civil islamic-tbla
+ca EG gregory coptic islamic islamic-civil islamic-tbla
+ca EH gregory islamic islamic-civil islamic-tbla
+ca ER gregory islamic islamic-civil islamic-tbla
+ca ET gregory ethiopic
+ca HK gregory chinese
+ca ID gregory islamic islamic-civil islamic-tbla
+ca IL gregory hebrew islamic islamic-civil islamic-tbla
+ca IN gregory indian
+ca IQ gregory islamic islamic-civil islamic-tbla
+ca IR persian gregory islamic islamic-civil islamic-tbla
+ca JO gregory islamic islamic-civil islamic-tbla
+ca JP gregory japanese
+ca KM gregory islamic islamic-civil islamic-tbla
+ca KR gregory dangi
+ca KW gregory islamic-umalqura islamic islamic-civil islamic-tbla
+ca LB gregory islamic islamic-civil islamic-tbla
+ca LY gregory islamic islamic-civil islamic-tbla
+ca MA gregory islamic islamic-civil islamic-tbla
+ca MO gregory chinese
+ca MR gregory islamic islamic-civil islamic-tbla
+ca MV gregory islamic-civil islamic-tbla
+ca MY gregory islamic islamic-civil islamic-tbla
+ca NE gregory islamic islamic-civil islamic-tbla
+ca OM gregory islamic islamic-civil islamic-tbla
+ca PK gregory islamic islamic-civil islamic-tbla
+ca PS gregory islamic islamic-civil islamic-tbla
+ca QA gregory islamic-umalqura islamic islamic-civil islamic-tbla
+ca SA gregory islamic-umalqura islamic islamic-rgsa
+ca SD gregory islamic islamic-civil islamic-tbla
+ca SG gregory chinese
+ca SY gregory islamic islamic-civil islamic-tbla
+ca TD gregory islamic islamic-civil islamic-tbla
+ca TH buddhist gregory
+ca TJ gregory islamic-civil islamic-tbla
+ca TM gregory islamic-civil islamic-tbla
+ca TN gregory islamic islamic-civil islamic-tbla
+ca TR gregory islamic-civil islamic-tbla
+ca TW gregory roc chinese
+ca UZ gregory islamic-civil islamic-tbla
+ca XK gregory islamic-civil islamic-tbla
+ca YE gregory islamic islamic-civil islamic-tbla
+ltr Aghb Ahom Armn Bali Bamu Bass Batk Beng Berf Bhks Bopo Brah Bugi Buhd Cakm Cans Cari Cham Cher Copt Cpmn Cyrl Deva Diak Dogr Dsrt Dupl Egyp Elba Ethi Geor Glag Gong Gonm Goth Gran Grek Gujr Gukh Guru Hanb Hang Hani Hano Hans Hant Hira Hluw Hmng Hmnp Ital Jamo Java Jpan Kali Kana Kawi Khmr Khoj Kits Knda Kore Krai Kthi Lana Laoo Latn Lepc Limb Lina Linb Lisu Lyci Mahj Maka Marc Medf Mlym Modi Mong Mroo Mtei Mult Mymr Nagm Nand Newa Nshu Ogam Olck Onao Orya Osge Osma Pauc Perm Phag Plrd Rjng Runr Saur Sgnw Shaw Shrd Sidd Sind Sinh Sora Soyo Sund Sunu Sylo Tagb Takr Tale Talu Taml Tang Tavt Tayo Telu Tfng Tglg Thai Tibt Tirh Tnsa Todr Tols Toto Tutg Ugar Vaii Vith Wara Wcho Xpeo Xsux Yiii Zanb
+rtl Adlm Arab Armi Avst Chrs Cprt Elym Gara Hatr Hebr Hung Khar Lydi Mand Mani Mend Merc Mero Narb Nbat Nkoo Orkh Ougr Palm Phli Phlp Phnx Prti Rohg Samr Sarb Sidt Sogd Sogo Syrc Thaa Yezi

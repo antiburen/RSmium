@@ -124,7 +124,7 @@ fn unsupported_data_is_declared() {
         ("new Intl.DateTimeFormat('es', { timeZone: 'Asia/Kathmandu' })", "RangeError: Invalid time zone specified: Asia/Kathmandu"),
         ("new Intl.DateTimeFormat('es', { calendar: 'hebrew' }).resolvedOptions().calendar", "gregory"),
         ("new Intl.NumberFormat('es-u-nu-arab').resolvedOptions().numberingSystem", "latn"),
-        ("typeof Intl.DurationFormat", "undefined"),
+        ("typeof Intl.v8BreakIterator", "undefined"),
         ("new Intl.NumberFormat('gl', { style: 'currency', currency: 'EUR' }).format(12345.6)", "12.345,60\u{a0}\u{20ac}"),
         ("new Intl.DateTimeFormat('eu', { dateStyle: 'long', timeZone: 'UTC' }).format(0)", "1970(e)ko urtarrilaren 1(a)"),
     ] {

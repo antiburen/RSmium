@@ -87,6 +87,9 @@ wire_enum! {
         /// Toca mostrar este fotograma (como `Frame`, pero el fotograma esta en la GPU).
         GpuShow = 17 { player: PlayerId, frame: u32 },
         GpuClose = 18 { player: PlayerId },
+        /// El fotograma que se muestra a partir de ahora es de otro tamano (otra calidad): el
+        /// tamano natural del video es ese.
+        Resize = 19 { player: PlayerId, width: u32, height: u32 },
     }
 }
 
@@ -165,7 +168,7 @@ impl FromMedia {
                 check(formats.len() <= MAX_FORMATS && formats.iter().all(|f| f.len() <= 32 && f.bytes().all(|b| b.is_ascii_alphanumeric())), "formatos")
             }
             FromMedia::Want { offset, upto, .. } => check(offset <= upto && upto - offset <= MAX_MEDIA_WINDOW, "ventana"),
-            FromMedia::VideoConfig { width, height, .. } => check(side(*width) && side(*height), "tamano de video"),
+            FromMedia::VideoConfig { width, height, .. } | FromMedia::Resize { width, height, .. } => check(side(*width) && side(*height), "tamano de video"),
             FromMedia::Metadata { duration, width, height, .. } => {
                 check(*duration >= -1 && *duration <= MAX_MEDIA_TICKS && *width <= MAX_VIDEO_SIDE && *height <= MAX_VIDEO_SIDE, "metadatos")
             }
@@ -225,6 +228,7 @@ mod tests {
             FromMedia::Ended { player: 1 },
             FromMedia::Error { player: 1, code: 3, message: "x".into() },
             FromMedia::Frame { player: 1 },
+            FromMedia::Resize { player: 1, width: 1280, height: 720 },
             FromMedia::GpuOpen { player: 1, codec: 1, width: 1920, height: 1080, config: Bytes(vec![0, 0, 0, 1]) },
             FromMedia::GpuPacket { player: 1, generation: 0, time: 0, duration: 1, key: true, data: Bytes(vec![1; 300_000]) },
             FromMedia::GpuShow { player: 1, frame: 3 },
@@ -241,6 +245,7 @@ mod tests {
             FromMedia::Want { player: 1, stream: 2, offset: 20, upto: 10 },
             FromMedia::Want { player: 1, stream: 2, offset: 0, upto: u64::MAX },
             FromMedia::VideoConfig { player: 1, width: 0, height: 10 },
+            FromMedia::Resize { player: 1, width: 10, height: 100_000 },
             FromMedia::VideoConfig { player: 1, width: 100_000, height: 10 },
             FromMedia::Metadata { player: 1, duration: i64::MAX, width: 1, height: 1, has_audio: true, has_video: true },
             FromMedia::Ready { player: 1, state: 9 },

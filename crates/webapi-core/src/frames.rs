@@ -22,7 +22,9 @@
 //! Un nombre es el del atributo del elemento: el `window.name` que ponga despues el documento de
 //! dentro no cambia como se le encuentra.
 //!
-//! No soportado: `frameElement` fuera de los documentos en blanco y `window.open` con `opener`.
+//! Las ventanas que abre `window.open` y `opener` se ven igual (ver `windows.rs`).
+//!
+//! No soportado: `frameElement` fuera de los documentos en blanco.
 
 use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
@@ -46,6 +48,8 @@ pub struct FrameState {
     pub remotes: Vec<(WindowRef, rsm_js::Rooted)>,
     /// Los marcos de las ventanas ajenas, cuando el navegador ya los ha dicho.
     pub tree: Option<FrameTree>,
+    /// `opener`, `closed` y las ventanas abiertas.
+    pub windows: crate::windows::WindowsState,
     /// Las dos funciones de [`PROXIES`]: crear un objeto y reconocerlo.
     maker: Option<(rsm_js::Rooted, rsm_js::Rooted)>,
 }
@@ -132,13 +136,13 @@ function view(op) {
     get frames() { return self; },
     get location() { return where(); },
     set location(url) { op(6, url, false); },
-    get closed() { return false; },
-    get opener() { return null; },
+    get closed() { return op(9); },
+    get opener() { return op(12); },
     get length() { return op(2); },
     get top() { return op(4); },
     get parent() { return op(3); },
-    close() {},
-    focus() {},
+    close() { (apply(opOf, ops, [this]) || op)(10); },
+    focus() { (apply(opOf, ops, [this]) || op)(11); },
     blur() {},
     postMessage(message) { (apply(opOf, ops, [this]) || op)(5, message, arguments[1], arguments[2], arguments.length); },
   };
@@ -174,7 +178,7 @@ fn known<'a>(tree: Option<&'a FrameTree>, r: &WindowRef) -> Option<&'a [String]>
         WindowRef::Top => Some(&tree.top),
         WindowRef::Parent => Some(&tree.parent),
         WindowRef::Child(k) => tree.children.iter().find(|c| c.0 == *k).map(|c| c.1.as_slice()),
-        WindowRef::Frame(_) | WindowRef::Named(..) => None,
+        _ => None,
     }
 }
 
@@ -184,8 +188,22 @@ fn base_of(r: &WindowRef) -> Option<NamedBase> {
         WindowRef::Parent => Some(NamedBase::Parent),
         WindowRef::Child(k) => Some(NamedBase::Child(*k)),
         WindowRef::Frame(id) => Some(NamedBase::Frame(*id)),
-        WindowRef::Named(..) => None,
+        _ => None,
     }
+}
+
+/// Otra pestana: no esta en el arbol de marcos, es su propio `parent` y `top`.
+fn is_window(r: &WindowRef) -> bool {
+    matches!(r, WindowRef::Opener | WindowRef::Popup(_) | WindowRef::Window(_))
+}
+
+/// El marco del documento cuyo elemento se llama `name`.
+pub(crate) fn named_child(cx: &Cx, rt: &mut Runtime, name: &str) -> Res<Option<Value>> {
+    let n = {
+        let d = cx.doc();
+        d.descendants(d.root()).find(|n| d.element(*n).is_some_and(|e| hosts_frame(e) && e.attr("name") == Some(name)))
+    };
+    n.map(|n| content_window(cx, rt, n)).transpose()
 }
 
 /// El marco que `r` tiene en la posicion `i`, si lo tiene; `None` en la referencia si es esta
@@ -236,13 +254,14 @@ fn parent_of(r: &WindowRef) -> Option<WindowRef> {
             NamedBase::Child(k) => WindowRef::Child(*k),
             NamedBase::Frame(id) => WindowRef::Frame(*id),
         }),
+        r if is_window(r) => Some(r.clone()),
         _ => Some(WindowRef::Top),
     }
 }
 
 /// Lo que un objeto de la ventana `r` pide: 0 marco por posicion, 1 por nombre, 2 cuantos tiene,
 /// 3 `parent`, 4 `top`, 5 `postMessage`, 6 navegarla, 7 negar el acceso a una propiedad, 8 si
-/// muestra un documento del mismo origen.
+/// muestra un documento del mismo origen, 9 `closed`, 10 `close`, 11 `focus`, 12 `opener`.
 fn window_op(cx: &Cx, rt: &mut Runtime, r: &WindowRef, call: &CallInfo) -> HostResult {
     let a = call.arg(1);
     match call.arg(0).as_number().unwrap_or(-1.0) as i32 {
@@ -263,7 +282,7 @@ fn window_op(cx: &Cx, rt: &mut Runtime, r: &WindowRef, call: &CallInfo) -> HostR
             Some(p) => remote(cx, rt, p),
             None => Ok(rt.global_object()),
         },
-        4 => remote(cx, rt, WindowRef::Top),
+        4 => remote(cx, rt, if is_window(r) { r.clone() } else { WindowRef::Top }),
         5 => post(cx, rt, r.clone(), call),
         6 => {
             let url = rt.value_to_string(a).map_err(|e| cx.jerr(e))?;
@@ -271,6 +290,18 @@ fn window_op(cx: &Cx, rt: &mut Runtime, r: &WindowRef, call: &CallInfo) -> HostR
             UNDEF
         }
         8 => boolean(same_origin(cx, r)),
+        9 => boolean(crate::windows::is_closed(cx, r)),
+        10 => {
+            crate::windows::close_remote(cx, r);
+            UNDEF
+        }
+        11 => {
+            if matches!(r, WindowRef::Popup(_)) {
+                cx.host().window_op(crate::host::WindowOp::Focus(r.clone()));
+            }
+            UNDEF
+        }
+        12 => Ok(crate::windows::opener_of(cx, rt, r)),
         _ => {
             let name = if a.is_string() { rt.value_to_string(a).map_err(|e| cx.jerr(e))? } else { "Symbol".to_string() };
             let name: String = name.chars().take(64).collect();
@@ -286,7 +317,7 @@ fn same_origin(cx: &Cx, r: &WindowRef) -> bool {
         WindowRef::Top => t.same_top,
         WindowRef::Parent => t.same_parent,
         WindowRef::Child(k) => t.same_children.contains(k),
-        WindowRef::Frame(_) | WindowRef::Named(..) => false,
+        _ => false,
     })
 }
 

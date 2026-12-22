@@ -176,7 +176,6 @@ fn movable(owner: &Cx, rt: &mut Runtime, root: NodeId, nodes: &[NodeId]) -> bool
                 ObjData::Attr(a) => a.owner.as_ref().is_some_and(cites),
                 ObjData::NodeList(l) => match l {
                     NodeListData::Static(v) => v.iter().any(cites),
-                    NodeListData::Children(n) | NodeListData::ByName(n, _) | NodeListData::Labels(n) => cites(n),
                     NodeListData::Empty => false,
                 },
                 ObjData::Collection(c) => cites(&c.root),

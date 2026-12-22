@@ -40,6 +40,16 @@ fn document_timing(timing: &rsm_net::Timing, url_list: &[rsm_url::Url], url: &rs
     t
 }
 
+/// `redirectCount` del documento: cuantas redirecciones siguio su peticion, o 0 si alguna paso
+/// por otro origen (como sus tiempos).
+pub fn redirect_count(head: &rsm_net::ResponseHead) -> u32 {
+    let origin = head.url.origin();
+    if head.url_list.iter().any(|u| u.origin() != origin) {
+        return 0;
+    }
+    (head.url_list.len().saturating_sub(1) as u32).min(p::limits::MAX_REDIRECTS)
+}
+
 /// Tiempos de un documento que no vino de la red.
 pub fn no_timing() -> p::ResourceTiming {
     resource_timing(&rsm_net::Timing::default(), false)

@@ -256,7 +256,12 @@ struct Tab {
     procs: Processes,
     net: NetContext,
     page: u32,
+    /// Las ventanas que abre la pagina, cada una con su pestana: su numero y su pagina.
+    popups: HashMap<u64, u32>,
 }
+
+/// La pestana del archivo que se ejecuta.
+const MAIN_TAB: u64 = 1;
 
 impl Tab {
     fn options(net: &NetContext, key: SiteKey) -> PageOptions {
@@ -266,25 +271,61 @@ impl Tab {
     /// Pide el documento de nivel superior y lo entrega al renderer de su sitio, en la pestana
     /// que habia si sirve.
     fn load(&mut self, request: Request) -> Result<(), String> {
-        let (head, body, _) = self.net.client.fetch(request).collect().map_err(|e| format!("{e:?}"))?;
-        let content_type = head.headers.get("content-type").unwrap_or("").to_string();
-        if !self.procs.page_key(self.page).is_some_and(|k| k.fits(&head.url, &content_type)) {
-            let page = self.procs.create_page(Tab::options(&self.net, SiteKey::for_url(&head.url, false)))?;
-            self.procs.close_page(self.page);
-            self.page = page;
-        }
-        let doc = self.procs.load_document(self.page, &head, String::new(), 1).ok_or("el renderer no admite el documento")?;
-        if !self.procs.document_data(self.page, doc, &body) {
-            return Err("no se pudo enviar el documento".into());
-        }
-        self.procs.document_end(self.page, doc, None);
+        self.page = self.load_in(MAIN_TAB, Some(self.page), request)?;
         Ok(())
     }
 
-    fn navigate(&mut self, nav: &PageNavigation) -> Result<(), String> {
-        let Some((method, content_type, body)) = rsmium::host::broker::form_navigation(&nav.method, nav.content_type.as_deref(), nav.body.clone()) else {
-            return Ok(());
+    /// Carga `request` en la pestana `tab`, que muestra `page`; devuelve la que muestra ahora.
+    fn load_in(&mut self, tab: u64, page: Option<u32>, request: Request) -> Result<u32, String> {
+        let (head, body, _) = self.net.client.fetch(request).collect().map_err(|e| format!("{e:?}"))?;
+        let content_type = head.headers.get("content-type").unwrap_or("").to_string();
+        let fits = page.filter(|p| self.procs.page_key(*p).is_some_and(|k| k.fits(&head.url, &content_type)));
+        let page = match fits {
+            Some(p) => p,
+            None => {
+                let new = self.procs.create_page(Tab::options(&self.net, SiteKey::for_url(&head.url, false)))?;
+                if let Some(old) = page {
+                    self.procs.close_page(old);
+                }
+                new
+            }
         };
+        self.procs.tab_page(tab, page);
+        let doc = self.procs.load_document(page, &head, String::new(), 1).ok_or("el renderer no admite el documento")?;
+        if !self.procs.document_data(page, doc, &body) {
+            return Err("no se pudo enviar el documento".into());
+        }
+        self.procs.document_end(page, doc, None);
+        Ok(page)
+    }
+
+    /// Lo que pide una ventana abierta o una pestana nueva; una navegacion que falla no es del
+    /// archivo que se prueba.
+    fn navigate_popup(&mut self, tab: u64, nav: &PageNavigation) {
+        let page = self.popups.get(&tab).copied();
+        if let Some(r) = Tab::request(nav)
+            && let Ok(page) = self.load_in(tab, page, r)
+        {
+            self.popups.insert(tab, page);
+        }
+    }
+
+    fn close_popup(&mut self, tab: u64) {
+        if let Some(page) = self.popups.remove(&tab) {
+            self.procs.close_page(page);
+        }
+        self.procs.tab_closed(tab);
+    }
+
+    fn navigate(&mut self, nav: &PageNavigation) -> Result<(), String> {
+        match Tab::request(nav) {
+            Some(r) => self.load(r),
+            None => Ok(()),
+        }
+    }
+
+    fn request(nav: &PageNavigation) -> Option<Request> {
+        let (method, content_type, body) = rsmium::host::broker::form_navigation(&nav.method, nav.content_type.as_deref(), nav.body.clone())?;
         let mut r = Request::navigate(nav.url.clone());
         r.initiator = Some(nav.initiator.clone());
         r.referrer = Some(nav.referrer.clone());
@@ -297,7 +338,7 @@ impl Tab {
         if let Some(ct) = &content_type {
             r.headers.set("content-type", ct);
         }
-        self.load(r)
+        Some(r)
     }
 }
 
@@ -314,6 +355,7 @@ fn run_ours(server: &Server, job: &Job, options: &Options, fonts: &Arc<FontShare
     let cfg = HostConfig {
         launch_args: options.renderer_args.clone(),
         ping_interval: Duration::from_secs(1),
+        popups_without_gesture: true,
         hang_timeout: Duration::from_secs(30),
         media: rsmium::host::media::MediaConfig { null_audio: true, launch_args: Some(options.media_args.clone()), ..Default::default() },
         ..HostConfig::default()
@@ -322,7 +364,7 @@ fn run_ours(server: &Server, job: &Job, options: &Options, fonts: &Arc<FontShare
     let mut procs = Processes::new(cfg, fonts.clone(), Arc::new(|| {}));
     let url = Url::parse(&format!("{ORIGIN}{}", job.url)).map_err(|_| "url invalida")?;
     let page = procs.create_page(Tab::options(&net, SiteKey::for_url(&url, false)))?;
-    let mut tab = Tab { procs, net, page };
+    let mut tab = Tab { procs, net, page, popups: HashMap::new() };
     let started = Instant::now();
     tab.load(Request::navigate(url.clone()))?;
     let cap = if job.long { CAP * 2 } else { CAP };
@@ -330,18 +372,50 @@ fn run_ours(server: &Server, job: &Job, options: &Options, fonts: &Arc<FontShare
     let (mut mark, mut last) = (String::new(), Instant::now());
     let (mut events, mut asked) = (0u64, None::<(End, Instant)>);
     let mut current = url;
+    let mut next_popup = MAIN_TAB;
     loop {
         let mut out = Vec::new();
         tab.procs.poll(&mut out);
         for event in out {
             match event {
-                PageEvent::Navigate { nav, .. } if nav.disposition == rsm_protocol::Disposition::CurrentTab => {
+                PageEvent::Navigate { page, nav } if nav.disposition == rsm_protocol::Disposition::CurrentTab => {
                     events += 1;
-                    current = nav.url.clone();
-                    tab.navigate(&nav)?;
+                    match tab.popups.iter().find(|p| *p.1 == page).map(|p| *p.0) {
+                        Some(popup) => tab.navigate_popup(popup, &nav),
+                        None => {
+                            current = nav.url.clone();
+                            tab.navigate(&nav)?;
+                        }
+                    }
                 }
-                PageEvent::Navigate { .. } | PageEvent::PopupBlocked { .. } => {
-                    result.notes.insert("ventana nueva (window.open, target=_blank)".into());
+                // `target=_blank` sin `opener`: otra pestana.
+                PageEvent::Navigate { nav, .. } => {
+                    events += 1;
+                    next_popup += 1;
+                    tab.navigate_popup(next_popup, &nav);
+                }
+                PageEvent::Window { window, nav, .. } => {
+                    events += 1;
+                    let id = match tab.procs.window_tab(window) {
+                        Some(id) => id,
+                        None => {
+                            next_popup += 1;
+                            tab.procs.bind_window(window, next_popup);
+                            next_popup
+                        }
+                    };
+                    if let Some(nav) = nav {
+                        tab.navigate_popup(id, &nav);
+                    }
+                }
+                PageEvent::CloseWindow { window, .. } => {
+                    events += 1;
+                    if let Some(id) = tab.procs.window_tab(window) {
+                        tab.close_popup(id);
+                    }
+                }
+                PageEvent::PopupBlocked { .. } => {
+                    result.notes.insert("ventana bloqueada".into());
                 }
                 PageEvent::Reload { .. } => {
                     events += 1;

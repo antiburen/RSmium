@@ -475,3 +475,49 @@ fn empty_boxes_do_not_make_scrollbars() {
     assert_eq!((width("abs"), width("turned"), width("nested")), (200.0, 200.0, 200.0));
     assert_eq!((width("child"), width("full")), (500.0, 510.0));
 }
+
+#[test]
+fn changing_text_wrap_style_relays_out_like_a_fresh_page() {
+    let body =
+        |style: &str| format!("<div id=b style=\"width:200px;font-size:16px;{style}\">uno dos tres cuatro cinco seis siete ocho nueve diez once doce</div>");
+    let mut p = page(&body(""));
+    let plain = p.dump();
+    let b = p.id("b");
+    for style in ["text-wrap:balance", "text-wrap:pretty", "text-wrap:stable", ""] {
+        let old = p.doc.attr(b, "style").map(str::to_string);
+        p.doc.set_attr(b, "style", &format!("width:200px;font-size:16px;{style}"));
+        p.styles.attribute_changed(&p.doc, b, "style", old.as_deref());
+        p.update();
+        assert_eq!(p.dump(), page(&body(style)).dump(), "{style}");
+    }
+    assert_eq!(p.dump(), plain);
+    assert_ne!(page(&body("text-wrap:balance")).dump(), plain);
+}
+
+/// Un hijo en flujo sin ancho alarga el desplazamiento de una caja que lo tiene, pero no el de
+/// una sin area propia: ahi `overflow` no cambia lo que miden `scrollWidth` y `scrollHeight`.
+/// Las medidas son las de Chrome.
+#[test]
+fn an_empty_child_of_a_box_without_area_scrolls_nothing() {
+    let child = "<div style=\"height:2000px;width:0\"></div>";
+    let cases = [
+        ("flat", "overflow:hidden;width:0;height:0"),
+        ("flex", "overflow:hidden;width:0;height:0;display:flex"),
+        ("grid", "overflow:auto;width:0;height:0;display:grid"),
+        ("root", "overflow:scroll;width:0;height:0;display:flow-root;scrollbar-width:none"),
+        ("seen", "width:0;height:0"),
+        ("sized", "overflow:hidden;width:50px;height:10px"),
+        ("padded", "overflow:hidden;width:0;height:0;padding:2px"),
+    ];
+    let p = page(&cases.iter().map(|(id, style)| format!("<div id={id} style=\"{style}\">{child}</div>")).collect::<String>());
+    let area = |id: &str| {
+        let m = p.layout.scroll_metrics(p.id(id));
+        (m.width, m.height)
+    };
+    for id in ["flat", "flex", "grid", "root"] {
+        assert_eq!(area(id), (0.0, 0.0), "{id}");
+    }
+    assert_eq!(area("seen"), (0.0, 0.0));
+    assert_eq!(area("sized"), (50.0, 2000.0));
+    assert_eq!(area("padded"), (4.0, 2004.0));
+}

@@ -7,20 +7,22 @@ use common::*;
 use rsm_css::NoState;
 use rsm_dom::{Document, NodeId};
 use rsm_layout::*;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn nested(open: &str, close: &str, n: usize, inner: &str) -> String {
     format!("{}{inner}{}", open.repeat(n), close.repeat(n))
 }
 
-/// Coloca y ejercita todas las consultas; devuelve el tiempo total.
+/// Coloca y ejercita todas las consultas; devuelve la CPU que gasto este hilo, que a diferencia del
+/// reloj de pared no depende de la carga del equipo.
 fn exercise(body: &str) -> (Page, Duration) {
-    let t = Instant::now();
+    let cpu = || rsm_sys::process::current_thread_cpu_time().unwrap();
+    let t = cpu();
     let p = page(body);
     let _ = p.dump();
     let _ = p.layout.paint().len();
     let _ = p.layout.hit_test(50.0, 50.0);
-    (p, t.elapsed())
+    (p, cpu() - t)
 }
 
 fn check_finite(p: &Page) {
@@ -235,6 +237,31 @@ fn line_breaking_next_to_floats_scales_linearly() {
         let (a, b) = (steps(make(200)), steps(make(400)));
         assert!(b / a < 3.0, "{name}: {a} -> {b} pasos al doblar la entrada");
     }
+}
+
+#[test]
+fn balanced_and_pretty_wrapping_work_is_bounded() {
+    if !has_fonts() {
+        return;
+    }
+    let steps = |style: &str, text: &str| {
+        let mut p = page(&format!("<div style=\"width:200px;{style}\">{text}</div>"));
+        p.layout.invalidate_all();
+        p.update().line_steps as f64
+    };
+    let title = "uno dos tres ".repeat(6);
+    // Sin `balance` ni `pretty`, ni un paso mas.
+    assert_eq!(steps("", &title), steps("text-wrap:stable", &title));
+    // Un titulo equilibrado prueba cortes, pero un numero acotado.
+    assert!(steps("text-wrap:balance", &title) < steps("", &title) * 60.0);
+    // En un texto largo, `balance` solo cuenta hasta la septima linea.
+    let long = "uno dos tres ".repeat(2000);
+    assert!(steps("text-wrap:balance", &long) < steps("", &long) + 100.0);
+    // Muchos parrafos en un mismo bloque, cada uno con una palabra sola al final: lineal.
+    let paragraphs = |n: usize| format!("{}\n", "uno dos tres cuatro cinco seis siete ocho nueve supercalifragilistico\n".repeat(n));
+    let style = "white-space:pre-line;text-wrap:pretty";
+    let (a, b) = (steps(style, &paragraphs(100)), steps(style, &paragraphs(200)));
+    assert!(b / a < 2.5, "{a} -> {b} pasos al doblar los parrafos");
 }
 
 #[test]

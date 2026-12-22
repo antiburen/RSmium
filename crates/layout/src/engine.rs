@@ -3,6 +3,7 @@
 //! La recursion baja siempre por el arbol de cajas, cuya profundidad esta acotada por
 //! [`crate::limits::MAX_BOX_DEPTH`].
 
+use crate::NaturalSize;
 use crate::classify::is_scroller;
 use crate::fragment::{Constraint, Extra, Frag, Link, Store};
 use crate::geom::{Rect, Sides, snap, snap_up};
@@ -99,11 +100,44 @@ pub(crate) fn ratio_of(st: &ComputedStyle) -> Option<f32> {
 
 /// Los tamanos intrinsecos de la caja no dependen de su contenido en cada eje.
 pub(crate) fn contained(st: &ComputedStyle) -> (bool, bool) {
-    match st.layout.container_type {
-        ContainerType::Normal => (false, false),
-        ContainerType::InlineSize => (true, false),
-        ContainerType::Size => (true, true),
+    let c = containment(st);
+    (c.any(Contain::SIZE | Contain::INLINE_SIZE), c.any(Contain::SIZE))
+}
+
+/// Las contenciones de un elemento: las de `contain` y las que traen `container-type` y
+/// `content-visibility` (lo oculto ademas no cuenta para su tamano).
+pub(crate) fn containment(st: &ComputedStyle) -> Contain {
+    let l = &st.layout;
+    let mut c = l.contain.0;
+    match l.container_type {
+        ContainerType::Normal => {}
+        ContainerType::InlineSize => c |= Contain::INLINE_SIZE,
+        ContainerType::Size => c |= Contain::SIZE,
     }
+    let inside = Contain::LAYOUT | Contain::STYLE | Contain::PAINT;
+    match l.content_visibility {
+        ContentVisibility::Visible => {}
+        ContentVisibility::Auto => c |= inside,
+        ContentVisibility::Hidden => c |= inside | Contain::SIZE,
+    }
+    // Sin caja propia no hay contencion, y las partes internas de una tabla solo admiten
+    // algunas (CSS Containment 2, 3).
+    use Display as D;
+    match l.display {
+        D::None | D::Contents => c = 0,
+        D::TableRow | D::TableRowGroup | D::TableHeaderGroup | D::TableFooterGroup | D::TableColumn | D::TableColumnGroup | D::RubyText => {
+            c &= Contain::STYLE;
+        }
+        D::Table | D::InlineTable | D::TableCell => c &= !(Contain::SIZE | Contain::INLINE_SIZE),
+        _ => {}
+    }
+    Contain(c)
+}
+
+/// Tamano del contenido de una caja con contencion de tamano (`contain-intrinsic-*`).
+pub(crate) fn intrinsic_size(st: &ComputedStyle) -> (f32, f32) {
+    let px = |v: &ContainIntrinsic| v.size.map_or(0.0, |l| l.0);
+    (px(&st.rare_box.contain_intrinsic_width), px(&st.rare_box.contain_intrinsic_height))
 }
 
 impl Engine<'_> {
@@ -324,7 +358,13 @@ impl Engine<'_> {
         }
         let st = self.st(b);
         let (mn, mx) = match self.t.b(b).kind {
-            _ if contained(&st).0 => (0.0, 0.0),
+            // Una rejilla contenida sin tamano declarado se mide como vacia: sus pistas
+            // explicitas siguen contando.
+            Kind::Grid if contained(&st).0 && st.rare_box.contain_intrinsic_width.size.is_none() => self.grid_min_max(b),
+            _ if contained(&st).0 => {
+                let w = intrinsic_size(&st).0;
+                (w, w)
+            }
             Kind::Flex => self.flex_min_max(b),
             Kind::Grid => self.grid_min_max(b),
             Kind::Table => self.table_min_max(b, true),
@@ -432,7 +472,7 @@ impl Engine<'_> {
     /// Tamano de contenido usado de un elemento reemplazado sin limites (`min-*`, `max-*`).
     fn replaced_content(&self, b: u32, cb: Option<f32>, cb_h: Option<f32>) -> (f32, f32) {
         let x = self.t.b(b);
-        let n = self.t.natural.get(&b).copied().unwrap_or_default();
+        let n = self.natural_of(b);
         let cb_w = cb.unwrap_or(0.0);
         let e = self.edges(b, cb_w);
         let st = &x.style;
@@ -445,8 +485,28 @@ impl Engine<'_> {
         self.complete_replaced(st, n, w, h)
     }
 
-    pub fn replaced_ratio(&self, b: u32) -> Option<f32> {
+    /// Medidas propias de un elemento reemplazado; con contencion de tamano, las que declara.
+    fn natural_of(&self, b: u32) -> NaturalSize {
         let n = self.t.natural.get(&b).copied().unwrap_or_default();
+        let st = &self.t.b(b).style;
+        let (inline, block) = contained(st);
+        if !inline && !block {
+            return n;
+        }
+        let (w, h) = intrinsic_size(st);
+        let width = if inline { Some(w) } else { n.width };
+        let height = if block { Some(h) } else { n.height };
+        NaturalSize { width, height, aspect_ratio: None, no_ratio: true, ..n }
+    }
+
+    /// Alto del contenido de una caja con contencion de tamano, que no depende de lo que tiene.
+    pub fn contained_height(&self, b: u32) -> Option<f32> {
+        let st = &self.t.b(b).style;
+        contained(st).1.then(|| intrinsic_size(st).1)
+    }
+
+    pub fn replaced_ratio(&self, b: u32) -> Option<f32> {
+        let n = self.natural_of(b);
         let a = &self.t.b(b).style.layout.aspect_ratio;
         match (n.ratio(), a.value()) {
             (Some(r), _) if a.auto => Some(r),

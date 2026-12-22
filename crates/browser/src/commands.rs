@@ -310,6 +310,7 @@ pub fn accelerator(k: &KeyEvent, content: bool) -> Option<Cmd> {
         0x58 if c && content => Cmd::Edit(EditCommand::Cut),
         0x56 if c && content => Cmd::Paste,
         0x41 if c && content => Cmd::Edit(EditCommand::SelectAll),
+        0x5A if c && sh && content => Cmd::Edit(EditCommand::Redo),
         0x5A if c && content => Cmd::Edit(EditCommand::Undo),
         0x59 if c && content => Cmd::Edit(EditCommand::Redo),
         _ => return None,

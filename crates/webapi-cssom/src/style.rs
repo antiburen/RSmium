@@ -217,7 +217,7 @@ fn style_names() -> &'static [String] {
         let longhands = LonghandId::ALL.iter().map(|l| l.name()).filter(|n| !n.starts_with("-webkit-") && !NOT_ENUMERATED.contains(n));
         let shorthands = ShorthandId::ALL.iter().map(|s| s.name()).filter(|n| !n.starts_with("-webkit-"));
         let webkit = WEBKIT_ENUMERATED.iter().copied().filter(|n| PropertyId::parse(n).is_some());
-        let names = longhands.chain(shorthands).chain(ENUMERATED_ALIASES).chain(rsm_css::svg::PROPS.iter().copied()).chain(webkit);
+        let names = longhands.chain(shorthands).chain(ENUMERATED_ALIASES).chain(webkit);
         let mut all: Vec<String> = names.map(kebab_to_camel).collect();
         all.sort_unstable();
         all.dedup();
@@ -231,7 +231,7 @@ fn computed_names() -> &'static [&'static str] {
     static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
     NAMES.get_or_init(|| {
         let longhands = LonghandId::ALL.iter().map(|l| l.name()).filter(|n| !NOT_COMPUTED.contains(n));
-        let mut all: Vec<&'static str> = longhands.chain(rsm_css::svg::PROPS.iter().copied()).collect();
+        let mut all: Vec<&'static str> = longhands.collect();
         all.sort_unstable_by_key(|n| (n.starts_with('-'), *n));
         all.dedup();
         all
@@ -292,61 +292,7 @@ fn opts(cx: &Cx) -> ParseOptions {
 
 fn inline_block(cx: &Cx, n: NodeId) -> DeclarationBlock {
     let text = if cx.with_host(|h, d| h.style_attr_applied(d, n)) { crate::domcore::get_attr(&cx.doc(), n, "style") } else { None };
-    DeclarationBlock::parse(&rsm_css::svg::preprocess(&text.unwrap_or_default()), &opts(cx))
-}
-
-/// Texto de un bloque como lo ven los scripts: las propiedades de SVG con su nombre.
-fn public_css_text(b: &DeclarationBlock) -> String {
-    public_names(b.css_text())
-}
-
-/// Cambia los nombres internos de las propiedades de SVG por los suyos.
-pub(crate) fn public_names(t: String) -> String {
-    if !t.contains(rsm_css::svg::PREFIX) {
-        return t;
-    }
-    rsm_css::svg::PROPS.iter().fold(t, |t, p| t.replace(&format!("{}{p}:", rsm_css::svg::PREFIX), &format!("{p}:")))
-}
-
-/// Valor calculado de una propiedad de SVG: su valor propio o heredado, o el inicial. Los
-/// colores se dan como `rgb()`, como en los demas navegadores.
-fn svg_computed(cx: &Cx, node: NodeId, pseudo: Option<&str>, name: &str) -> String {
-    let st = cx.with_host(|h, d| h.computed_style(d, node, pseudo));
-    let raw = st.as_ref().map(|s| s.resolved_value(&rsm_css::svg::storage_name(name))).unwrap_or_default();
-    let raw = raw.trim();
-    let inherited = !matches!(name, "stop-color" | "stop-opacity");
-    let v = if raw.is_empty() || (!inherited && raw.is_empty()) {
-        match name {
-            "fill" | "stop-color" => "rgb(0, 0, 0)".to_string(),
-            "stroke" => "none".into(),
-            "stroke-width" => "1px".into(),
-            "fill-opacity" | "stroke-opacity" | "stop-opacity" => "1".into(),
-            "fill-rule" | "clip-rule" => "nonzero".into(),
-            "stroke-linecap" => "butt".into(),
-            "stroke-linejoin" => "miter".into(),
-            "stroke-miterlimit" => "4".into(),
-            "stroke-dasharray" => "none".into(),
-            "stroke-dashoffset" => "0px".into(),
-            "text-anchor" => "start".into(),
-            _ => String::new(),
-        }
-    } else {
-        raw.to_string()
-    };
-    if !matches!(name, "fill" | "stroke" | "stop-color") {
-        return v;
-    }
-    // Un color suelto se normaliza; `none`, `url(...)` y demas quedan como estan.
-    let block = DeclarationBlock::parse(&format!("color:{v}"), &opts(cx));
-    match block.declarations().first().map(|d| &d.value) {
-        Some(rsm_css::Value::Parsed(rsm_css::PropertyValue::color(c))) => {
-            let current = st.map_or(rsm_css::AbsColor::BLACK, |s| s.resolve_color(&s.text.color));
-            let mut out = String::new();
-            c.resolve(current).write(&mut out);
-            out
-        }
-        _ => v,
-    }
+    DeclarationBlock::parse(&text.unwrap_or_default(), &opts(cx))
 }
 
 /// El bloque de una regla o de un fotograma.
@@ -449,13 +395,16 @@ fn write_block(cx: &Cx, rt: &mut Runtime, s: &StyleData, b: &DeclarationBlock) -
 fn css_text(cx: &Cx, s: &StyleData) -> String {
     match s {
         StyleData::Descriptors(node) => descriptors_text(&descriptors(cx, node)),
-        _ => block_of(cx, s).map(|b| public_css_text(&b)).unwrap_or_default(),
+        _ => block_of(cx, s).map(|b| b.css_text()).unwrap_or_default(),
     }
 }
 
 fn computed_value(cx: &Cx, node: NodeId, pseudo: Option<&str>, name: &str) -> String {
-    if rsm_css::svg::PROPS.contains(&name) {
-        return svg_computed(cx, node, pseudo, name);
+    if name == "d"
+        && pseudo.is_none()
+        && let Some(v) = path_attribute(cx, node)
+    {
+        return v;
     }
     if let Some(v) = cx.with_host(|h, d| h.used_value(d, node, pseudo, name)) {
         return v;
@@ -466,12 +415,24 @@ fn computed_value(cx: &Cx, node: NodeId, pseudo: Option<&str>, name: &str) -> St
     }
 }
 
+/// El `d` calculado de un `<path>` que solo lo lleva en el atributo, que no pasa por la cascada.
+fn path_attribute(cx: &Cx, node: NodeId) -> Option<String> {
+    let st = cx.with_host(|h, d| h.computed_style(d, node, None))?;
+    if st.declares(LonghandId::svg_d) {
+        return None;
+    }
+    let doc = cx.doc();
+    let e = doc.element(node).filter(|e| e.namespace == rsm_dom::Namespace::Svg && e.name == *"path")?;
+    let path = rsm_css::values::PathData::from_data(e.attr("d")?)?;
+    Some(rsm_css::PropertyValue::svg_d(path.absolute()).to_css())
+}
+
 fn get_value(cx: &Cx, s: &StyleData, name: &str) -> String {
     let name = if name.starts_with("--") { name.to_string() } else { name.to_ascii_lowercase() };
     match s {
         StyleData::Computed { node, pseudo } => computed_value(cx, *node, pseudo.as_deref(), &name),
         StyleData::Descriptors(node) => descriptors(cx, node).iter().find(|d| *d.0 == *name).map(|d| d.1.trim().to_string()).unwrap_or_default(),
-        _ => block_of(cx, s).map(|b| b.property_value(&rsm_css::svg::storage_name(&name))).unwrap_or_default(),
+        _ => block_of(cx, s).map(|b| b.property_value(&name)).unwrap_or_default(),
     }
 }
 
@@ -485,7 +446,7 @@ fn set_value(cx: &Cx, rt: &mut Runtime, s: &StyleData, name: &str, value: &str, 
         }
         return Ok(());
     }
-    let name = if name.starts_with("--") { name.to_string() } else { rsm_css::svg::storage_name(&name.to_ascii_lowercase()).into_owned() };
+    let name = if name.starts_with("--") { name.to_string() } else { name.to_ascii_lowercase() };
     if !name.starts_with("--") && PropertyId::parse(&name).is_none() {
         return Ok(());
     }
@@ -564,12 +525,12 @@ fn decl_item(cx: &Cx, s: &StyleData, i: usize) -> Option<String> {
             }
             // Las variables van detras, ordenadas.
             let style = cx.with_host(|h, d| h.computed_style(d, *node, pseudo.as_deref()))?;
-            let mut custom: Vec<_> = style.custom.names().into_iter().filter(|n| !n.starts_with(rsm_css::svg::PREFIX)).collect();
+            let mut custom: Vec<_> = style.custom.names().into_iter().collect();
             custom.sort_unstable();
             custom.get(i - known.len()).map(|n| n.to_string())
         }
         StyleData::Descriptors(node) => descriptors(cx, node).get(i).map(|d| d.0.to_string()),
-        _ => block_of(cx, s).and_then(|b| b.item(i).map(|x| rsm_css::svg::public_name(&x).to_string())),
+        _ => block_of(cx, s).and_then(|b| b.item(i).map(|x| x.to_string())),
     }
 }
 
@@ -582,7 +543,7 @@ fn named_property(cx: &Cx, d: u64, name: &str) -> Option<(StyleData, String)> {
     let s = data_of(cx, d)?;
     let known = match s {
         StyleData::Descriptors(_) => DESCRIPTORS.contains(&kebab.as_str()),
-        _ => PropertyId::parse(&kebab).is_some() || rsm_css::svg::PROPS.contains(&kebab.as_str()),
+        _ => PropertyId::parse(&kebab).is_some(),
     };
     known.then_some((s, kebab))
 }
@@ -649,7 +610,7 @@ fn register_declaration(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) {
                 if let StyleData::Descriptors(node) = &s {
                     set_descriptors(cx, node, &v);
                 } else {
-                    let b = DeclarationBlock::parse(&rsm_css::svg::preprocess(&v), &opts(cx));
+                    let b = DeclarationBlock::parse(&v, &opts(cx));
                     write_block(cx, rt, &s, &b)?;
                 }
                 UNDEF
@@ -674,7 +635,7 @@ fn register_declaration(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) {
         .method("getPropertyPriority", 1, |cx, rt, call| {
             let s = this_style(cx, rt, call)?;
             let name = arg_str(cx, rt, call, 0)?;
-            let imp = block_of(cx, &s).is_some_and(|b| b.property_is_important(&rsm_css::svg::storage_name(&name.to_ascii_lowercase())));
+            let imp = block_of(cx, &s).is_some_and(|b| b.property_is_important(&name.to_ascii_lowercase()));
             sv(rt, if imp { "important" } else { "" })
         })
         .method("setProperty", 2, |cx, rt, call| {
@@ -697,7 +658,7 @@ fn register_declaration(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) {
                 return sv(rt, &old);
             }
             let mut b = block_of(cx, &s).unwrap_or_else(|| DeclarationBlock::parse("", &opts(cx)));
-            let old = b.remove_property(&rsm_css::svg::storage_name(&name));
+            let old = b.remove_property(&name);
             if old.is_some() {
                 write_block(cx, rt, &s, &b)?;
             }

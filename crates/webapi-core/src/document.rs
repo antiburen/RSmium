@@ -98,7 +98,8 @@ fn document_element(d: &Document, doc: NodeId) -> Option<NodeId> {
     d.children(doc).find(|&c| d.element(c).is_some())
 }
 /// `<body>` o `<frameset>` hijo del `<html>`.
-pub(crate) fn body_of(d: &Document, doc: NodeId) -> Option<NodeId> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn body_of(d: &Document, doc: NodeId) -> Option<NodeId> {
     let html = document_element(d, doc).filter(|&h| d.element(h).is_some_and(|e| e.is_html("html")))?;
     d.children(html).find(|&c| d.element(c).is_some_and(|e| e.is_html("body") || e.is_html("frameset")))
 }
@@ -610,7 +611,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("getElementsByName", 1, |cx, rt, call| {
             let doc = this_doc(cx, rt, call)?;
             let name = arg_str(cx, rt, call, 0)?;
-            crate::collections::live_list(cx, rt, doc, crate::obj::NodeListData::ByName(doc, name.into()))
+            crate::collections::live_list(cx, rt, doc, crate::collections::CollKind::Name(name.into()))
         })
         .accessor("cookie", cookie_get, cookie_set)
         .method("hasStorageAccess", 0, has_storage_access)
@@ -672,11 +673,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             },
         )
         .method("hasFocus", 0, |cx, _, _| boolean(cx.host().has_focus()))
-        // `execCommand` no existe: ninguna orden se admite (Monaco y otros lo preguntan).
-        .method("queryCommandSupported", 1, |_, _, _| boolean(false))
         .getter("activeElement", |cx, rt, call| {
             let doc = this_doc(cx, rt, call)?;
-            let r = crate::focus::active_element(cx, doc);
+            let r = crate::focus::active_element(cx, doc).map(|f| crate::shadow::retarget(&cx.doc(), f, doc));
             cx.wrap_opt(rt, r)
         })
         .getter("visibilityState", |cx, rt, _| {

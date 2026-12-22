@@ -4,7 +4,6 @@ use super::{Doc, Fetch, Loading};
 use crate::host::*;
 use crate::images::looks_like_svg;
 use crate::limits::*;
-use crate::svg;
 use crate::util::trim;
 use crate::view::{SheetSlot, View, allowed};
 use rsm_css::{MediaList, Origin, StyleSheet};
@@ -128,7 +127,7 @@ impl Doc {
         let Some(l) = self.loading.get(&id) else { return };
         let (base, depth) = (l.url.clone(), l.depth);
         let opts = View::parse_options(self.dom.doc(), &base);
-        let mut sheet = StyleSheet::parse(&svg::preprocess(text), opts);
+        let mut sheet = StyleSheet::parse(text, opts);
         if let Some(m) = &l.media {
             sheet.media = MediaList::parse_str(m);
         }

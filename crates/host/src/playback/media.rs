@@ -348,6 +348,7 @@ pub(crate) struct Early {
     pub playing: bool,
     pub seek: Option<(i64, u32)>,
     pub rate: Option<f32>,
+    pub preserves_pitch: Option<bool>,
     pub volume: Option<(f32, bool)>,
     pub hidden: bool,
 }
@@ -357,7 +358,7 @@ impl Player {
         // Lleva el documento que abrio el reproductor: el renderer descarta lo que llegue tarde
         // de uno anterior. (`closed` no sirve aqui: un reproductor parado aun avisa de su error.)
         if event.is_valid() {
-            let _ = self.chan.send(ToRenderer::MediaEvent { page: self.page, doc: self.doc, player: self.id, event }.encode());
+            let _ = crate::host::delivery::post(&self.chan, &ToRenderer::MediaEvent { page: self.page, doc: self.doc, player: self.id, event });
         }
     }
 
@@ -757,6 +758,7 @@ impl Inner {
             F::Hello { .. } | F::Formats { .. } => return,
             F::Want { player, .. }
             | F::VideoConfig { player, .. }
+            | F::Resize { player, .. }
             | F::Metadata { player, .. }
             | F::Ready { player, .. }
             | F::Buffered { player, .. }
@@ -807,6 +809,7 @@ impl Inner {
                 p.tell(MediaEvent::Metadata { duration, width, height, has_audio, has_video, seekable: lock(&p.length).is_some() });
             }
             F::Ready { state, .. } => p.tell(MediaEvent::Ready { state }),
+            F::Resize { width, height, .. } => p.tell(MediaEvent::Resize { width, height }),
             F::Buffered { ranges, .. } => {
                 let (Some(total), duration) = (*lock(&p.length), *lock(&p.duration)) else { return };
                 if total == 0 || duration <= 0 {
@@ -1355,7 +1358,7 @@ impl MediaHub {
         let inner = &self.inner;
         if inner.players_full(page) {
             let event = MediaEvent::Error { code: 4, message: "demasiados reproductores en la pagina".into() };
-            let _ = chan.send(ToRenderer::MediaEvent { page, doc, player: id, event }.encode());
+            let _ = crate::host::delivery::post(&chan, &ToRenderer::MediaEvent { page, doc, player: id, event });
             return;
         }
         let key = inner.new_key();
@@ -1416,7 +1419,7 @@ impl MediaHub {
         let inner = &self.inner;
         if inner.players_full(page) {
             let event = MediaEvent::Error { code: 4, message: "demasiados reproductores en la pagina".into() };
-            let _ = chan.send(ToRenderer::MediaEvent { page, doc, player: id, event }.encode());
+            let _ = crate::host::delivery::post(&chan, &ToRenderer::MediaEvent { page, doc, player: id, event });
             return;
         }
         let key = inner.new_key();
@@ -1512,7 +1515,7 @@ impl MediaHub {
             mixer.set_tab_muted(key, true);
         }
         let tell = |event: MediaEvent| {
-            let _ = chan.send(ToRenderer::MediaEvent { page, doc, player: id, event }.encode());
+            let _ = crate::host::delivery::post(chan, &ToRenderer::MediaEvent { page, doc, player: id, event });
         };
         tell(MediaEvent::Control { handle: c.0 });
         tell(MediaEvent::AudioRing { handle: r.0, len });
@@ -1612,6 +1615,7 @@ impl MediaHub {
                 MediaCommand::Pause { .. } => early.playing = false,
                 MediaCommand::Seek { ticks, seq } => early.seek = Some((ticks, seq)),
                 MediaCommand::Rate { rate } => early.rate = Some(rate),
+                MediaCommand::PreservesPitch { on } => early.preserves_pitch = Some(on),
                 MediaCommand::Volume { volume, muted } => early.volume = Some((volume, muted)),
                 MediaCommand::Visible { visible } => early.hidden = !visible,
                 MediaCommand::Loop { .. } => {}
@@ -1641,6 +1645,7 @@ impl MediaHub {
                 p.to_media(&ToMedia::Seek { player: p.key, ticks, seq });
             }
             MediaCommand::Rate { rate } => mixer.set_rate(p.key, rate),
+            MediaCommand::PreservesPitch { on } => mixer.set_preserves_pitch(p.key, on),
             MediaCommand::Volume { volume, muted } => mixer.set_volume(p.key, volume, muted),
             MediaCommand::Visible { visible } => {
                 early.hidden = !visible;

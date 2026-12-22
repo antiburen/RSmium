@@ -666,6 +666,9 @@ pub(crate) fn cascade(applied: &[Applied], input: &ElementInput, env: &CascadeEn
     }
     env.viewport_used.set(env.viewport_used.get() | cx.viewport_used.get());
     for id in &scratch.touched {
+        if winners.get(*id).is_some() {
+            c.style.svg_declared |= ComputedStyle::svg_bit(*id);
+        }
         winners.slots[id.index()] = 0;
     }
     c.adjust(input);

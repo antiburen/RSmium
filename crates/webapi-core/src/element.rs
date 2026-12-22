@@ -294,8 +294,7 @@ pub(crate) fn reflect_str(attr: &'static str) -> (impl Fn(&Cx, &mut Runtime, &Ca
 fn matches_m(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_element(cx, rt, call)?;
     need(cx, rt, call, 1, "matches")?;
-    let sel = arg_str(cx, rt, call, 0)?;
-    let list = crate::node::parse_selectors(cx, rt, &sel)?;
+    let list = crate::node::selector_arg(cx, rt, call, 0)?;
     let r = {
         let d = cx.doc();
         let st = crate::state::StateView::new(cx);
@@ -306,8 +305,7 @@ fn matches_m(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 fn closest(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_element(cx, rt, call)?;
     need(cx, rt, call, 1, "closest")?;
-    let sel = arg_str(cx, rt, call, 0)?;
-    let list = crate::node::parse_selectors(cx, rt, &sel)?;
+    let list = crate::node::selector_arg(cx, rt, call, 0)?;
     let r = {
         let d = cx.doc();
         let st = crate::state::StateView::new(cx);
@@ -527,6 +525,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     let (gid, sid) = reflect_str("id");
     let (gcl, scl) = reflect_str("class");
     let (gslot, sslot) = reflect_str("slot");
+    // Con el que una pagina pide la entrada `element` de un elemento (Element Timing).
+    let (gtiming, stiming) = reflect_str("elementtiming");
     let c = Cls::new(cx, "Element")
         .parent(reg.get("Node"))
         .getter("namespaceURI", element_names(0))
@@ -536,6 +536,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .accessor("id", gid, sid)
         .accessor("className", gcl, scl)
         .accessor("slot", gslot, sslot)
+        .accessor("elementTiming", gtiming, stiming)
         .accessor("classList", class_list, |cx, rt, call| {
             let n = this_element(cx, rt, call)?;
             let v = arg_str(cx, rt, call, 0)?;

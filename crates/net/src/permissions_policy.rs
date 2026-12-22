@@ -9,7 +9,7 @@ use crate::isolation::{Bare, Sf};
 use rsm_url::{Origin, Url};
 
 /// Cuantos rasgos hay.
-const COUNT: usize = 5;
+const COUNT: usize = 7;
 
 /// Los rasgos que se aplican.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,19 +17,30 @@ pub enum Feature {
     CrossOriginIsolated,
     Fullscreen,
     PictureInPicture,
+    ClipboardRead,
+    ClipboardWrite,
     PublicKeyCredentialsCreate,
     PublicKeyCredentialsGet,
 }
 
 impl Feature {
-    pub const ALL: [Feature; COUNT] =
-        [Feature::CrossOriginIsolated, Feature::Fullscreen, Feature::PictureInPicture, Feature::PublicKeyCredentialsCreate, Feature::PublicKeyCredentialsGet];
+    pub const ALL: [Feature; COUNT] = [
+        Feature::CrossOriginIsolated,
+        Feature::Fullscreen,
+        Feature::PictureInPicture,
+        Feature::ClipboardRead,
+        Feature::ClipboardWrite,
+        Feature::PublicKeyCredentialsCreate,
+        Feature::PublicKeyCredentialsGet,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Feature::CrossOriginIsolated => "cross-origin-isolated",
             Feature::Fullscreen => "fullscreen",
             Feature::PictureInPicture => "picture-in-picture",
+            Feature::ClipboardRead => "clipboard-read",
+            Feature::ClipboardWrite => "clipboard-write",
             Feature::PublicKeyCredentialsCreate => "publickey-credentials-create",
             Feature::PublicKeyCredentialsGet => "publickey-credentials-get",
         }
@@ -218,6 +229,23 @@ mod tests {
         assert_eq!(d("cross-origin-isolated=(), ,"), None);
         assert_eq!(d("cross-origin-isolated=(self"), None);
         assert_eq!(d("Cross-Origin-Isolated=()"), None);
+    }
+
+    /// El portapapeles: por defecto solo el mismo origen; un marco ajeno necesita `allow`, y la
+    /// cabecera de quien lo contiene lo limita.
+    #[test]
+    fn clipboard_features() {
+        let (a, b) = (o("https://a.com"), o("https://b.com"));
+        for (feature, name) in [(Feature::ClipboardRead, "clipboard-read"), (Feature::ClipboardWrite, "clipboard-write")] {
+            assert_eq!(feature.name(), name);
+            let run = |header: &str, allow: &str, child: &Origin| in_frame(feature, header, allow, false, child, child, "");
+            assert!(Policy::top(&h(&[]), &a).enabled(feature));
+            assert!(!Policy::top(&h(&[("permissions-policy", &format!("{name}=()"))]), &a).enabled(feature));
+            assert!(run("", "", &a));
+            assert!(!run("", "", &b));
+            assert!(run("", name, &b));
+            assert!(!run(&format!("{name}=(self)"), name, &b));
+        }
     }
 
     #[test]
