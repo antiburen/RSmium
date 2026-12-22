@@ -406,7 +406,7 @@ impl SheetParser<'_> {
             }
             ("font-face", Some(b)) if !in_style => Some(CssRule::FontFace(font_face(b, self.opts).into())),
             ("property", Some(b)) if !in_style => property_rule(pre, b, self.opts).map(|r| CssRule::Property(r.into())),
-            ("keyframes" | "-webkit-keyframes" | "-moz-keyframes", Some(b)) if !in_style => {
+            ("keyframes" | "-webkit-keyframes", Some(b)) if !in_style => {
                 let name: Rc<str> = match pre.next()? {
                     Token::Ident(i) if !i.eq_ignore_ascii_case("none") => (&**i).into(),
                     Token::Str(s) => (&**s).into(),

@@ -352,10 +352,10 @@ impl Size {
     fn intrinsic(p: &mut Parser, cx: &Ctx) -> Option<Self> {
         let k = p.attempt(|p| {
             Some(match &*crate::util::lower(p.ident()?) {
-                "min-content" | "-webkit-min-content" | "-moz-min-content" => Self::MinContent,
-                "max-content" | "-webkit-max-content" | "-moz-max-content" => Self::MaxContent,
-                "fit-content" | "-webkit-fit-content" | "-moz-fit-content" => Self::FitContent,
-                "stretch" | "-webkit-fill-available" | "-moz-available" => Self::Stretch,
+                "min-content" | "-webkit-min-content" => Self::MinContent,
+                "max-content" | "-webkit-max-content" => Self::MaxContent,
+                "fit-content" | "-webkit-fit-content" => Self::FitContent,
+                "stretch" | "-webkit-fill-available" => Self::Stretch,
                 _ => return None,
             })
         });
@@ -367,7 +367,15 @@ impl Size {
     }
 
     pub fn parse_basis(p: &mut Parser, cx: &Ctx) -> Option<Self> {
-        if p.keyword("content") { Some(Self::Content) } else { Self::parse(p, cx) }
+        if p.keyword("content") {
+            return Some(Self::Content);
+        }
+        // Chrome no admite aqui los nombres con prefijo.
+        let prefixed = ["-webkit-min-content", "-webkit-max-content", "-webkit-fit-content", "-webkit-fill-available"];
+        if p.peek_ident().is_some_and(|k| prefixed.iter().any(|n| k.eq_ignore_ascii_case(n))) {
+            return None;
+        }
+        Self::parse(p, cx)
     }
 
     /// Tamano definido en px, si lo es; `base` es `None` cuando la referencia es indefinida.
@@ -494,6 +502,16 @@ impl CssValue for Pair {
 /// Analizadores con rango propio para tipos que comparten varias propiedades.
 pub(crate) mod parsers {
     use super::*;
+
+    use crate::color::AbsColor;
+
+    /// `outline-color` admite ademas el color del anillo del foco.
+    pub fn outline_color(p: &mut Parser, cx: &Ctx) -> Option<Color> {
+        if p.keyword("-webkit-focus-ring-color") {
+            return Some(Color::Abs(AbsColor::rgb(0x0010_1010)));
+        }
+        Color::parse(p, cx)
+    }
 
     pub fn padding(p: &mut Parser, cx: &Ctx) -> Option<LengthPercentage> {
         parse_lp_quirky(p, cx, Range::NonNegative)

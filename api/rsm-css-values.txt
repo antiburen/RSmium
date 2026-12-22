@@ -23,6 +23,7 @@ AutoLength:: const ZERO: Self = Self::Length(LengthPercentage::ZERO)
 AutoLength:: fn resolve(&self, base: f32) -> Option<f32>
 BgSize:: const AUTO: Self = Self::Size(AutoLength::Auto, AutoLength::Auto)
 Color:: const BLACK: Self = Self::Abs(AbsColor::BLACK)
+Color:: const TAP_HIGHLIGHT: Self = Self::Abs(AbsColor { alpha: 0.18, ..AbsColor::BLACK })
 Color:: const TRANSPARENT: Self = Self::Abs(AbsColor::TRANSPARENT)
 Color:: fn as_abs(&self) -> Option<AbsColor>
 Color:: fn is_transparent(&self) -> bool
@@ -118,11 +119,12 @@ PropertyId:: fn name(&self) -> Rc<str>
 PropertyId:: fn parse(name: &str) -> Option<Self>
 Registration:: fn new(name: &str, syntax: &str, inherits: bool, initial: Option<&str>, base: Option<&Rc<str>>) -> Result<Self, RegisterError>
 Registry:: fn base(&self) -> &Rc<CustomMap>
+Registry:: fn compute(&self, registration: &Registration, text: &str, base: Option<&Rc<str>>, element: &ElementCx) -> (Option<Rc<str>>, bool)
 Registry:: fn get(&self, name: &str) -> Option<&Rc<Registration>>
 Registry:: fn is_empty(&self) -> bool
 Registry:: fn mix(&self, name: &str, a: &Option<Rc<str>>, b: &Option<Rc<str>>, t: f32) -> (Option<Rc<str>>, bool)
 Registry:: fn names(&self) -> impl Iterator<Item = &Rc<str>>
-Registry:: fn new(registrations: impl IntoIterator<Item = Rc<Registration>>) -> Self
+Registry:: fn new(registrations: impl IntoIterator<Item = Rc<Registration>>, resolver: Option<UrlResolver>) -> Self
 RepeatStyle:: fn parse_border(p: &mut Parser, _: &Ctx) -> Option<Self>
 ScrollSnapAlign:: const NONE: Self = Self
 ScrollSnapType:: const NONE: Self = Self
@@ -138,7 +140,6 @@ SvgLength:: fn computed(&self) -> Self
 SvgLength:: fn non_negative(p: &mut Parser, cx: &Ctx) -> Option<Self>
 SvgPaint:: fn map_color(&self, f: impl Fn(&Color) -> Color) -> Self
 Syntax:: fn compute(&self, text: &str, cx: &Ctx) -> Option<Rc<str>>
-Syntax:: fn compute_for(&self, text: &str, base: Option<&Rc<str>>, element: &ElementCx) -> (Option<Rc<str>>, bool)
 Syntax:: fn interpolate(&self, a: &str, b: &str, t: f32) -> Option<Rc<str>>
 Syntax:: fn is_universal(&self) -> bool
 Syntax:: fn parse(text: &str) -> Option<Self>
@@ -243,7 +244,7 @@ color: fn named_color(name: &str) -> Option<AbsColor>
 color: struct AbsColor
 color: struct ColorMix
 color: struct RelativeColor
-context: Ctx.element: Option<&'a ElementCx<'a>>, pub quirks: bool, pub base: Option<&'a Rc<str>>, dependent: Cell<bool>, channels: Option<Channels>,
+context: Ctx.element: Option<&'a ElementCx<'a>>, pub quirks: bool, pub base: Option<&'a Rc<str>>, pub(crate) resolve: Option<&'a ResolveUrl>, dependent: Cell<bool>, channels: Option<Channels>,
 context: ElementCx.container: (Option<f32>, Option<f32>)
 context: ElementCx.dark: bool
 context: ElementCx.device: &'a Device
@@ -263,6 +264,7 @@ context: struct Ctx<'a>
 context: struct ElementCx<'a>
 context: struct FontMetrics
 context: trait FontMetricsProvider
+context: type ResolveUrl = dyn Fn(&str, Option<&str>) -> Option<String>
 custom: Substitution.lookup: &'a dyn Fn(&str) -> Option<Rc<str>>, pub budget: &'a Cell<usize>,
 custom: VarRefs::All
 custom: VarRefs::None
@@ -385,6 +387,7 @@ impl CssValue for Length
 impl CssValue for LengthPercentage
 impl CssValue for LineHeight
 impl CssValue for ListStyleType
+impl CssValue for MarkerRef
 impl CssValue for NameList
 impl CssValue for Number
 impl CssValue for PaintOrder
@@ -406,6 +409,7 @@ impl CssValue for SvgRadius
 impl CssValue for TabSize
 impl CssValue for TextDecorationLine
 impl CssValue for TextOverflow
+impl CssValue for TextSizeAdjust
 impl CssValue for Time
 impl CssValue for TouchAction
 impl CssValue for TrackSize
@@ -482,6 +486,7 @@ impl Value
 impl VarDiffs
 impl VarRefs
 impl std::fmt::Debug for AbsColor
+impl std::fmt::Debug for UrlResolver
 impl<'a> Ctx<'a>
 impl<F> Condition<F>
 impl<T: CssValue> CssValue for List<T>
@@ -533,7 +538,7 @@ registered: RegisterError::Initial
 registered: RegisterError::Name
 registered: RegisterError::Syntax
 registered: Registration.inherits: bool
-registered: Registration.initial: Option<Rc<str>>, pub computed_initial: Option<Rc<str>>,
+registered: Registration.initial: Option<Rc<str>>, pub computed_initial: Option<Rc<str>>, base: Option<Rc<str>>,
 registered: Registration.name: Rc<str>
 registered: Registration.syntax: Syntax
 registered: enum RegisterError
@@ -541,6 +546,7 @@ registered: fn uses_font_units(text: &str) -> bool
 registered: struct Registration
 registered: struct Registry
 registered: struct Syntax(Vec<Component>)
+registered: struct UrlResolver(pub Rc<ResolveUrl>)
 shorthand: fn parse(sh: ShorthandId, p: &mut Parser, cx: &Ctx) -> Option<Expanded>
 shorthand: type Expanded = Vec<(LonghandId, PropertyValue)>
 values: AutoColor::Auto
@@ -715,6 +721,7 @@ values::image: Gradient.space: ColorSpace
 values::image: Gradient.stops: Vec<GradientStop>
 values::image: GradientKind::Conic { from: f32, position: Point }
 values::image: GradientKind::Linear(LinearDirection)
+values::image: GradientKind::Points { from: Point, to: Point, radii: Option<(f32, f32)> }
 values::image: GradientKind::Radial { size: RadialSize, position: Point }
 values::image: GradientStop::Color(Color, Option<LengthPercentage>)
 values::image: GradientStop::Hint(LengthPercentage)
@@ -770,6 +777,8 @@ values::scroll: ScrollSnapType.axis: Option<SnapAxis>
 values::scroll: ScrollSnapType.mandatory: bool
 values::scroll: struct ScrollSnapAlign
 values::scroll: struct ScrollSnapType
+values::svg: MarkerRef::None
+values::svg: MarkerRef::Url(UrlRef)
 values::svg: PaintFallback::Color(Color)
 values::svg: PaintFallback::Missing
 values::svg: PaintFallback::None
@@ -788,6 +797,7 @@ values::svg: SvgPaint::None
 values::svg: SvgPaint::Url(UrlRef, PaintFallback)
 values::svg: SvgRadius::Auto
 values::svg: SvgRadius::Length(SvgLength)
+values::svg: enum MarkerRef
 values::svg: enum PaintFallback
 values::svg: enum PathData
 values::svg: enum SvgPaint
@@ -839,6 +849,8 @@ values::text: TextDecorationLine.underline: bool
 values::text: TextOverflow::Clip
 values::text: TextOverflow::Ellipsis
 values::text: TextOverflow::Text(Rc<str>)
+values::text: TextSizeAdjust::Auto
+values::text: TextSizeAdjust::Percent(f32)
 values::text: TouchAction.double_tap_zoom: bool
 values::text: TouchAction.pan_x: bool
 values::text: TouchAction.pan_y: bool
@@ -861,6 +873,7 @@ values::text: enum ListStyleType
 values::text: enum Quotes
 values::text: enum TabSize
 values::text: enum TextOverflow
+values::text: enum TextSizeAdjust
 values::text: enum VerticalAlign
 values::text: struct ColorScheme
 values::text: struct CounterChange

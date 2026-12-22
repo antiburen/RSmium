@@ -449,6 +449,7 @@ impl Recorder {
                 Filter::Opacity(v) => h.u(8).k(v),
                 Filter::Saturate(v) => h.u(9).k(v),
                 Filter::Sepia(v) => h.u(10).k(v),
+                Filter::LuminanceToAlpha => h.u(11),
                 Filter::DropShadow { .. } => h.u(2),
             };
         }
@@ -591,6 +592,7 @@ impl Recorder {
                 Filter::Opacity(v) => (8, v),
                 Filter::Saturate(v) => (9, v),
                 Filter::Sepia(v) => (10, v),
+                Filter::LuminanceToAlpha => (11, 0.0),
             };
             h.u(tag).k(v);
         }

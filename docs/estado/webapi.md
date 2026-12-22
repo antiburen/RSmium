@@ -229,7 +229,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `getSubStringLength`, posiciones, caja y giro de cada carácter, `getCharNumAtPosition`) y los valores animables:
   longitudes, números, enumeraciones, sus listas, transformaciones y `href`, con `animVal` igual a `baseVal` (no hay
   animaciones de SVG). Las matrices y puntos son `DOMMatrix`, `DOMPoint` y `DOMRect`. Faltan `selectSubString`,
-  `preserveAspectRatio`, `points`, `isPointInFill`, `isPointInStroke` y las medidas de `textPath`.
+  `points`, `orientType` y `orientAngle` de los marcadores, `isPointInFill`, `isPointInStroke` y las medidas de `textPath`.
 - `DataTransfer` solo para los objetos que crea un script (`new DataTransfer()`): no hay arrastrar y soltar ni portapapeles
   que los llenen, y `setDragImage` no hace nada.
 - XHR síncrono en la ventana (lanza `InvalidAccessError`: bloquearía la página). En los workers sí: bloquea solo su hilo,

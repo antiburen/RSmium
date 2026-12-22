@@ -414,6 +414,18 @@ fn device(env: &Env, shaper: &Rc<TextShaper>) -> Device {
     }
 }
 
+/// El motor de estilos de una pagina, que resuelve las URL contra la del documento.
+fn styles(device: Device, shared: &Rc<Shared>) -> StyleEngine {
+    let mut styles = StyleEngine::new(device);
+    let shared = Rc::downgrade(shared);
+    styles.set_url_resolver(rsm_css::UrlResolver(Rc::new(move |url, sheet| {
+        let document = shared.upgrade()?.base();
+        let sheet = sheet.and_then(|b| Url::parse(b).ok());
+        Some(sheet.as_ref().unwrap_or(&document).join(trim(url)).ok()?.as_str().to_string())
+    })));
+    styles
+}
+
 impl View {
     pub fn new(env: Env, base: &Url) -> Self {
         let shaper = Rc::new(TextShaper::new(env.fonts.clone(), SHAPE_CACHE));
@@ -434,7 +446,7 @@ impl View {
         let mut v = Self {
             slots: Vec::new(),
             root: None,
-            styles: StyleEngine::new(device(&env, &shaper)),
+            styles: styles(device(&env, &shaper), &shared),
             layout: Layout::new(shaper, shared.clone()),
             fonts: WebFonts::new(env.fonts.clone(), env.waker.clone()),
             shared,
@@ -644,7 +656,7 @@ impl View {
 
     pub fn node_inserted(&mut self, doc: &Document, n: NodeId) {
         if let Some(uses) = &mut self.svg_uses {
-            uses.extend(std::iter::once(n).chain(doc.descendants(n)).filter(|d| crate::svg::is_use(doc, *d)));
+            uses.extend(std::iter::once(n).chain(doc.descendants(n)).filter(|d| crate::svg::needs_hidden_styles(doc, *d)));
             // Un script que los pone y quita sin consultar nada no hace crecer la lista.
             if uses.len() > crate::svg::MAX_TRACKED_USES {
                 self.svg_uses = None;

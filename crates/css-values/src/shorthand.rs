@@ -120,6 +120,7 @@ shorthands! {
     Flex "flex" [flex_grow flex_shrink flex_basis];
     FlexFlow "flex-flow" [flex_direction flex_wrap];
     Gap "gap" [row_gap column_gap];
+    Marker "marker" [marker_start marker_mid marker_end];
     PlaceContent "place-content" [align_content justify_content];
     PlaceItems "place-items" [align_items justify_items];
     PlaceSelf "place-self" [align_self justify_self];
@@ -430,6 +431,15 @@ fn font(p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
             (L::font_family, V::font_family(family)),
         ])
     };
+    // Las fuentes de los controles de WebKit: Arial a 13.3333px, sea cual sea la del usuario.
+    let control = p.attempt(|p| {
+        let k = lower(p.ident()?);
+        matches!(&*k, "-webkit-mini-control" | "-webkit-small-control" | "-webkit-control").then_some(())
+    });
+    if control.is_some() {
+        let family = List::one(FontFamily::Named("Arial".into()));
+        return build(FontStyle::Normal, FontVariantCaps::Normal, FontWeight::NORMAL, FontStretch(100.0), Length(40.0 / 3.0), LineHeight::Normal, family);
+    }
     let system = p.attempt(|p| {
         let k = lower(p.ident()?);
         matches!(&*k, "caption" | "icon" | "menu" | "message-box" | "small-caption" | "status-bar").then_some(())
@@ -746,6 +756,10 @@ pub fn parse(sh: ShorthandId, p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
             ]
         }
         S::Flex => flex(p, cx)?,
+        S::Marker => {
+            let v = one(ids[0], p, cx)?;
+            ids.iter().map(|&id| (id, v.clone().retarget(id))).collect()
+        }
         S::Gap | S::PlaceContent | S::PlaceItems | S::PlaceSelf | S::Overflow | S::OverscrollBehavior | S::ContainIntrinsicSize => pair(ids, p, cx)?,
         S::GridTemplate => grid_template(p, cx)?,
         S::Grid => grid(p, cx)?,
@@ -772,8 +786,8 @@ pub fn parse(sh: ShorthandId, p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
             let (collapse, wrap) = match &*lower(p.ident()?) {
                 "normal" => (C::Collapse, Wrap),
                 "pre" => (C::Preserve, Nowrap),
-                "nowrap" | "-webkit-nowrap" => (C::Collapse, Nowrap),
-                "pre-wrap" | "-webkit-pre-wrap" => (C::Preserve, Wrap),
+                "nowrap" => (C::Collapse, Nowrap),
+                "pre-wrap" => (C::Preserve, Wrap),
                 "pre-line" => (C::PreserveBreaks, Wrap),
                 "break-spaces" => (C::BreakSpaces, Wrap),
                 _ => return None,
@@ -863,6 +877,7 @@ pub(crate) fn serialize(sh: ShorthandId, get: &dyn Fn(LonghandId) -> Option<Prop
         | S::Outline
         | S::ColumnRule => non_initial(0..3, 0),
         S::Columns | S::FlexFlow | S::TextWrap => non_initial(0..2, 0),
+        S::Marker => css.iter().all(|c| *c == css[0]).then(|| css[0].clone())?,
         // Como en Chrome: el primero siempre, el color si no es el inicial.
         S::WebkitTextStroke | S::TextEmphasis => {
             if is_initial(1) {

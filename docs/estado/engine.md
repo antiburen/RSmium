@@ -11,7 +11,10 @@ por página, con las reglas de su `<style>`); a lo que muestra un `<use>` sin te
 con `light-dark()` siguen el `color-scheme` del elemento. El ratón, `:hover`, el cursor y `elementFromPoint` llegan a
 las formas de un `<svg>` en línea con su `pointer-events` (un relleno `transparent` cuenta, `none` no); el trazo se
 mide sin juntas ni extremos, el texto por la celda de cada carácter (el destino es el `<text>`, no su `tspan`) y las
-máscaras no recortan la puntería. El texto se coloca carácter a carácter (`x`, `y`, `dx`, `dy`, `rotate`,
+máscaras no recortan la puntería.
+Los trazados, líneas y polígonos llevan marcadores (`marker-start`, `-mid`, `-end` y `marker`, con `orient`,
+`markerUnits`, `viewBox`, `context-fill`/`context-stroke` y `paint-order`), y `<mask>` recorta por luminancia o, con
+`mask-type: alpha`, por opacidad. El texto se coloca carácter a carácter (`x`, `y`, `dx`, `dy`, `rotate`,
 `textLength`, `text-anchor`) y es lo mismo que miden los scripts. Los patrones (`<pattern>`) se repiten en rellenos y
 trazos, y las pinturas heredan de su plantilla (`href`).
 
@@ -101,11 +104,12 @@ No soportado o pendiente:
 - Transiciones y animaciones CSS avisan con todos sus eventos (`transitionrun/start/end/cancel`, `animationstart/iteration/end/cancel`)
   con `propertyName` o `animationName` y `elapsedTime`; una transición interrumpida sigue desde el valor que mostraba y, al
   invertirse, se acorta como en la especificación. Sin eventos ni transiciones en pseudoelementos.
-- Filtros SVG, `border-image`, `background-blend-mode`; máscaras por luminancia. `backdrop-filter` no se aplica
+- Filtros SVG, `border-image`, `background-blend-mode`; máscaras de CSS por luminancia en las cajas HTML.
+  `backdrop-filter` no se aplica
   dentro de un grupo con opacidad, mezcla o filtro propios, ni a más de dos niveles.
 - `scroll-padding` y `scroll-margin` se aplican al saltar a un fragmento, en `scrollIntoView()` y con `scroll-snap`.
-- SVG: filtros, máscaras, marcadores, `<image>`, `foreignObject`, `textPath`, animaciones y patrones en el relleno de
-  texto. Un patrón o degradado heredado con `context-fill` o `context-stroke` usa la caja de cada forma, no la del
+- SVG: filtros, `<image>`, `foreignObject`, `textPath`, animaciones y patrones en el relleno de texto. Los
+  marcadores no dan puntería. Un patrón o degradado heredado con `context-fill` o `context-stroke` usa la caja de cada forma, no la del
   elemento que da el contexto. Un archivo `.svg` abierto directamente se muestra como una imagen: sin DOM ni scripts.
 - Formularios: `pattern`, selectores de archivo, fecha y color, `datalist`; texto de los campos sin bidi.
 - Arrastrar y soltar, `contenteditable`, `accesskey` y desplazamiento automático al seleccionar.

@@ -68,9 +68,8 @@ impl PseudoElement {
             return Some(p);
         }
         match &*name {
-            "-webkit-input-placeholder" | "-moz-placeholder" => Some(Self::Placeholder),
+            "-webkit-input-placeholder" => Some(Self::Placeholder),
             "-webkit-file-upload-button" => Some(Self::FileSelectorButton),
-            "-moz-selection" => Some(Self::Selection),
             n if n.starts_with("-webkit-") => Some(Self::Unknown),
             _ => None,
         }
@@ -95,12 +94,12 @@ macro_rules! pseudo_classes {
 }
 
 pseudo_classes! {
-    Hover = "hover", Active = "active", Focus = "focus", FocusVisible = "focus-visible"
-        | "-moz-focusring", FocusWithin = "focus-within", Link = "link", Visited = "visited",
+    Hover = "hover", Active = "active", Focus = "focus", FocusVisible = "focus-visible",
+    FocusWithin = "focus-within", Link = "link", Visited = "visited",
     AnyLink = "any-link" | "-webkit-any-link", Target = "target", Checked = "checked",
     Indeterminate = "indeterminate", Disabled = "disabled", Enabled = "enabled",
-    Required = "required", Optional = "optional", ReadOnly = "read-only" | "-moz-read-only",
-    ReadWrite = "read-write" | "-moz-read-write", PlaceholderShown = "placeholder-shown",
+    Required = "required", Optional = "optional", ReadOnly = "read-only",
+    ReadWrite = "read-write", PlaceholderShown = "placeholder-shown",
     Default = "default", Valid = "valid", Invalid = "invalid", InRange = "in-range",
     OutOfRange = "out-of-range", UserValid = "user-valid", UserInvalid = "user-invalid",
     Root = "root", Empty = "empty", FirstChild = "first-child", LastChild = "last-child",
@@ -674,6 +673,9 @@ impl<'a> SelectorParser<'a> {
             }
             if pe.is_some() {
                 pseudo = pe;
+                if pe == Some(PseudoElement::Unknown) {
+                    Self::states_of_unknown(p)?;
+                }
                 break;
             }
             match Self::combinator(p) {
@@ -689,6 +691,37 @@ impl<'a> SelectorParser<'a> {
             compounds.insert(0, Compound { parts: Box::new([parent]), combinator: Combinator::Descendant });
         }
         Some(Selector::new(reverse(compounds), pseudo))
+    }
+
+    /// Los estados que Chrome admite tras una parte suya (`::-webkit-scrollbar-thumb:hover`). Las
+    /// que aqui no existen no coinciden con nada, pero no deben anular el resto de la lista.
+    fn states_of_unknown(p: &mut Parser) -> Option<()> {
+        const STATES: [&str; 18] = [
+            "active",
+            "corner-present",
+            "decrement",
+            "disabled",
+            "double-button",
+            "enabled",
+            "end",
+            "focus",
+            "focus-visible",
+            "focus-within",
+            "horizontal",
+            "hover",
+            "increment",
+            "no-button",
+            "single-button",
+            "start",
+            "vertical",
+            "window-inactive",
+        ];
+        while p.peek_raw() == Some(&Token::Colon) {
+            p.next_raw();
+            let Some(Token::Ident(name)) = p.next_raw() else { return None };
+            STATES.contains(&&*lower(name)).then_some(())?;
+        }
+        Some(())
     }
 
     /// Selector relativo de `:has()`.
@@ -792,9 +825,6 @@ impl<'a> SelectorParser<'a> {
                         p.next_raw();
                     }
                     let next = p.next_raw()?;
-                    if self.strict && matches!(next, Token::Ident(n) if lower(n).starts_with("-moz-")) {
-                        return None;
-                    }
                     match next {
                         Token::Ident(name) if !double && lower(name) == "host" => parts.push(Simple::Host(None)),
                         Token::Ident(name) => {
@@ -898,8 +928,8 @@ impl<'a> SelectorParser<'a> {
                 let list = SelectorList(Rc::from(vec![sel]));
                 if name == "host" { Simple::Host(Some(list)) } else { Simple::HostContext(list) }
             }
-            "matches" | "-moz-any" if self.strict => return None,
-            "is" | "matches" | "-webkit-any" | "-moz-any" => Simple::Is(self.forgiving_list(p)?),
+            "matches" if self.strict => return None,
+            "is" | "matches" | "-webkit-any" => Simple::Is(self.forgiving_list(p)?),
             "where" => Simple::Where(self.forgiving_list(p)?),
             "not" => {
                 let list = p.comma_list(|p| self.complex(p, false))?;

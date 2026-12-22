@@ -400,3 +400,28 @@ fn registered_properties_animate_by_their_type() {
     // Como Chrome, salvo que `translateX` sale escrito `translate` a mitad de la interpolacion.
     assert_eq!(got, "13.5px|rgb(128, 0, 128)|rgba(0, 0, 255, 0.5)|1.3|2|180deg|calc(25% + 5px)|a|b|translate(5px, 0px) rotate(45deg)|2px, 4px|3px, 6px|x|y");
 }
+
+#[test]
+fn registered_urls_are_computed_against_their_sheet() {
+    let mut t = Test::scripted();
+    let sheet = "@property --i { syntax: '<image>'; inherits: true; initial-value: url(n.png) }
+        @property --u { syntax: '<url>'; inherits: false; initial-value: url(i.png) }
+        @property --any { syntax: '*'; inherits: false }
+        #x { --u: url(u.png#f); --any: url(u.png) }";
+    t.resource("https://example.test/dir/css/p.css", "text/css", sheet);
+    t.load(
+        "<!DOCTYPE html><style>@import url(css/p.css);</style><body><div id=x></div><div id=y style='--u: url(y.png)'></div>
+         <script>function v(id, n) { return getComputedStyle(document.getElementById(id)).getPropertyValue(n) }</script>",
+    );
+    t.tick(20);
+    assert_eq!(t.js("v('y', '--i')"), "url(\"https://example.test/dir/css/n.png\")");
+    assert_eq!(t.js("v('x', '--u')"), "url(\"https://example.test/dir/css/u.png#f\")");
+    assert_eq!(t.js("v('y', '--u')"), "url(\"https://example.test/dir/y.png\")");
+    // Sin sintaxis, como se escribio.
+    assert_eq!(t.js("v('x', '--any')"), "url(u.png)");
+    // El inicial de `registerProperty` se resuelve contra el documento.
+    assert_eq!(
+        t.js("CSS.registerProperty({name: '--r', syntax: '<url>', inherits: false, initialValue: 'url(r.png)'}); v('y', '--r')"),
+        "url(\"https://example.test/dir/r.png\")"
+    );
+}
