@@ -29,7 +29,7 @@ const STOPPED: Duration = Duration::from_secs(2);
 /// que pidio; si entre dos pasa mucho mas (el equipo durmio o hiberno, o un depurador o el
 /// planificador tuvieron parado el proceso), el otro extremo no ha tenido ocasion de contestar y la
 /// cuenta empieza de cero.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Patience {
     waited: Duration,
     last: Instant,

@@ -439,9 +439,9 @@ impl Processes {
             if let Some((_, c)) = f.nav.take() {
                 c.cancel();
             }
-            f.pending_load = true;
         }
         self.forget_page(top, page);
+        // Solo si se esperaba su carga: un marco ya cargado no vuelve a disparar `load`.
         self.notify_loaded(id);
         if let Some(t) = self.pages.get_mut(&top) {
             // El motivo en la consola: sin el no hay forma de saber por que fallo un marco ajeno.

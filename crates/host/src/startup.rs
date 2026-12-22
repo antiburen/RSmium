@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 /// Tiempo de CPU que cuenta como avance.
-const PROGRESS: Duration = Duration::from_millis(20);
+pub(crate) const PROGRESS: Duration = Duration::from_millis(20);
 /// Cada cuanto se mira el proceso mientras no llega nada.
 const POLL: Duration = Duration::from_millis(250);
 

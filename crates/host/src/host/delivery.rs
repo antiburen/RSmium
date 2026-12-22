@@ -56,6 +56,7 @@ fn is_control(m: &ToRenderer) -> bool {
         | R::Environment { .. }
         | R::ScriptContext { .. }
         | R::FrameContext { .. }
+        | R::FrameTree { .. }
         | R::LoadDocument { .. }
         | R::DocumentData { .. }
         | R::DocumentTiming { .. }

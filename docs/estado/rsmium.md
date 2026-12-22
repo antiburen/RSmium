@@ -32,7 +32,11 @@ internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts n
 - Zona horaria: tabla de cambios de hora de 40 años antes y después del actual; fuera de ahí, el desplazamiento del extremo.
 - Enlaces visitados: cada sitio solo ve los que él mismo llevó a seguir (por sitio de nivel superior y origen, en memoria).
 - Aleatoriedad y resúmenes: CNG dentro del renderer, comprobado en el sandbox real.
-- Un script colgado se corta a los 20 s, y la consola dice dónde estaba; a los 8 s el navegador ya ofrece esperar o salir.
+- Un script colgado se corta a los 20 s, y la consola dice dónde estaba; a los 8 s el navegador ya ofrece esperar o salir
+  (y cierra sin preguntar el proceso que solo aloja marcos). Esos 8 s solo cuentan mientras corre el navegador (no el
+  tiempo dormido ni parado), y pasados se mira si el proceso tuvo CPU: se da por colgado si gastó 8 s sin contestar o
+  no gasta nada; uno sin turno en un equipo saturado tiene más, hasta seis plazos. Lo mismo al esperar que un renderer
+  sin páginas se cierre, que una página se congele o conteste a `beforeunload`, y con el proceso de GPU.
   Heap de 384 MB por página. Los errores sin capturar llegan a la consola con su traza, como en Chrome.
 
 Cookies de terceros (bloqueadas por defecto), como en Chrome:

@@ -15,6 +15,7 @@ pub use crate::frames::storage_access;
 use crate::frames::{self, ports};
 pub use crate::graphics::gpu;
 use crate::graphics::{vsync, webgl};
+use crate::hang::{self, Silence};
 pub mod fonts;
 mod idb;
 pub mod isolation;
@@ -446,7 +447,7 @@ struct Counters {
 
 pub(crate) struct RendererHost {
     key: SiteKey,
-    process: Arc<SandboxedProcess>,
+    pub(crate) process: Arc<SandboxedProcess>,
     pub(crate) chan: Arc<AsyncChannel>,
     counters: Arc<Counters>,
     hello: bool,
@@ -454,6 +455,8 @@ pub(crate) struct RendererHost {
     closed_pages: HashSet<PageId>,
     ping: Option<(u32, Instant)>,
     last_ping: Instant,
+    /// Cuanto lleva sin contestar lo que se espera de el (el saludo o un Ping).
+    silence: Silence,
     seq: u32,
     hung: bool,
     quota: MessageQuota,
@@ -472,7 +475,7 @@ pub(crate) struct RendererHost {
     /// Sin paginas: termina al contestar al `Ping` de `retire_seq`, que va tras el ultimo
     /// `ClosePage` (los mensajes se atienden en orden: ya corrieron sus oyentes de salida y llego
     /// lo que enviaron), o en este momento si no contesta (colgado).
-    retiring: Option<Instant>,
+    retiring: Option<Silence>,
     retire_seq: Option<u32>,
     /// Respuestas de IndexedDB y Cache Storage que esperan sitio en su canal.
     storage: storage_out::StorageOut,
@@ -543,10 +546,10 @@ pub(crate) struct PageState {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Frozen {
     No,
-    /// Pedido (en ese momento): lo que abriria medios o marcos no se atiende, por si el renderer
+    /// Pedido (y cuanto se lleva esperando): lo que abriria medios o marcos no se atiende, por si el renderer
     /// no llega a contestar; uno legitimo que lo enviase antes de recibir la orden no pierde nada,
     /// porque la pagina acaba congelada (y sus medios cerrados) o cerrada.
-    Asked(Instant),
+    Asked(Silence),
     /// Confirmado por el renderer.
     Yes,
 }
@@ -780,6 +783,7 @@ impl Processes {
                 closed_pages: HashSet::new(),
                 ping: None,
                 last_ping: now,
+                silence: Silence::new(now),
                 seq: 0,
                 hung: false,
                 quota: MessageQuota::new(now, self.cfg.message_burst),
@@ -892,7 +896,7 @@ impl Processes {
         };
         if let Some(h) = self.hosts.get_mut(&p.host).filter(|_| empty) {
             // Lo que no conteste en el plazo de un renderer colgado no va a enviar ya nada.
-            h.retiring = Some(Instant::now() + self.cfg.hang_timeout);
+            h.retiring = Some(Silence::new(Instant::now()));
             h.seq = h.seq.wrapping_add(1);
             h.retire_seq = Some(h.seq);
             let _ = delivery::post(&h.chan, &ToRenderer::Ping { seq: h.seq });
@@ -1170,7 +1174,7 @@ impl Processes {
         self.media.close_page(page);
         self.cancel_dialog(page);
         if let Some(p) = self.pages.get_mut(&page) {
-            p.frozen = Frozen::Asked(Instant::now());
+            p.frozen = Frozen::Asked(Silence::new(Instant::now()));
         }
         self.send_page(page, ToRenderer::Freeze { page });
         self.set_visible(page, false);
@@ -1494,7 +1498,15 @@ impl Processes {
         let now = Instant::now();
         self.before_unload_expired(out);
         self.keepalive.expire(Instant::now());
-        let retired: Vec<u32> = self.hosts.iter().filter(|(_, h)| h.retiring.is_some_and(|t| now >= t)).map(|(&id, _)| id).collect();
+        let mut retired: Vec<u32> = Vec::new();
+        for (&id, h) in self.hosts.iter_mut() {
+            if let Some(silence) = &mut h.retiring {
+                silence.look(now, hang::cpu(&h.process));
+                if silence.hung(self.cfg.hang_timeout) {
+                    retired.push(id);
+                }
+            }
+        }
         for id in retired {
             self.shutdown_host(id);
         }
@@ -1503,18 +1515,21 @@ impl Processes {
         for (&id, h) in self.hosts.iter_mut() {
             // Esperando al usuario: no puede contestar; el plazo cuenta desde que conteste el.
             if asking.contains(&id) {
+                h.silence = Silence::new(now);
                 if let Some((seq, _)) = h.ping {
                     h.ping = Some((seq, now));
                 }
                 continue;
             }
-            // Sin Hello (arrancando) o sin respuesta al ultimo Ping dentro del plazo.
-            let late = if h.hello {
-                h.ping.is_some_and(|(_, sent)| now.duration_since(sent) > self.cfg.hang_timeout)
-            } else {
-                now.duration_since(h.last_ping) > self.cfg.hang_timeout * 2
-            };
-            if late && !h.hung && !h.boosted && h.boost_ok && h.background == Some(true) {
+            // Sin Hello (arrancando) o sin respuesta al ultimo Ping: fuera de plazo (`overdue`) y,
+            // ademas, sin que la falta de CPU lo explique (`late`; ver [`Silence::hung`]).
+            let limit = if h.hello { self.cfg.hang_timeout } else { self.cfg.hang_timeout * 2 };
+            let waiting = !h.hello || h.ping.is_some();
+            if waiting {
+                h.silence.look(now, hang::cpu(&h.process));
+            }
+            let (overdue, late) = (waiting && h.silence.overdue(limit), waiting && h.silence.hung(limit));
+            if overdue && !h.hung && !h.boosted && h.boost_ok && h.background == Some(true) {
                 // En segundo plano (prioridad ociosa) un proceso sano puede no recibir CPU mientras
                 // el equipo esta ocupado: no es un bloqueo. Vuelve a prioridad normal y el plazo
                 // empieza de nuevo, una sola vez por espera; al responder recupera la de segundo
@@ -1523,7 +1538,7 @@ impl Processes {
                 h.restores += 1;
                 h.background = Some(false);
                 let _ = h.process.set_background(false);
-                h.last_ping = now;
+                h.silence = Silence::new(now);
                 if let Some((seq, _)) = h.ping {
                     h.ping = Some((seq, now));
                 }
@@ -1545,6 +1560,7 @@ impl Processes {
                     h.seq = h.seq.wrapping_add(1);
                     h.ping = Some((h.seq, now));
                     h.last_ping = now;
+                    h.silence = Silence::new(now);
                     let _ = delivery::post(&h.chan, &ToRenderer::Ping { seq: h.seq });
                 }
                 _ => {}
@@ -1568,12 +1584,15 @@ impl Processes {
             self.update_priority(id);
         }
         // Una pagina que no contesta a la orden de congelarse no se queda en la cache.
-        let unanswered: Vec<PageId> = self
-            .pages
-            .iter()
-            .filter(|(_, p)| matches!(p.frozen, Frozen::Asked(t) if now.duration_since(t) > self.cfg.freeze_timeout))
-            .map(|(&id, _)| id)
-            .collect();
+        let mut unanswered: Vec<PageId> = Vec::new();
+        for (&id, p) in self.pages.iter_mut() {
+            if let Frozen::Asked(silence) = &mut p.frozen {
+                silence.look(now, self.hosts.get(&p.host).and_then(|h| hang::cpu(&h.process)));
+                if silence.hung(self.cfg.freeze_timeout) {
+                    unanswered.push(id);
+                }
+            }
+        }
         for page in unanswered {
             if let Some(p) = self.pages.get_mut(&page) {
                 // Sigue sin poder abrir medios hasta que el navegador la cierre.
@@ -1623,6 +1642,7 @@ impl Processes {
                     h.hello = true;
                     h.boosted = false;
                     h.last_ping = now;
+                    h.silence = Silence::new(now);
                     // Si se le subio la prioridad para arrancar, vuelve a la que le toca.
                     self.update_priority(host_id);
                 }
