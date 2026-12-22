@@ -57,6 +57,11 @@ fn numeros_por_el_camino_rapido() {
     check(&[
         ("Object.is(-6 % 3, -0) && Object.is(-0 % 5, -0) && Object.is(6 % -3, 0)", "true"),
         ("[-7 % 2, 7 % -2, 5.5 % 2, 9007199254740992 % 3, -9007199254740992 % 7]", "-1,1,1.5,2,-4"),
+        // Resto con divisor constante sobre variables (el camino rapido de enteros y sus bordes).
+        (
+            "function m(x) { return [x % 3, x % -3, x % 1, x % 0].map(r => Object.is(r, -0) ? '-0' : String(r)).join(' ') } [0, -0, 7, -7, 2 ** 31 - 1, 2 ** 31, 7.5, NaN, Infinity].map(m).join('|')",
+            "0 0 0 NaN|-0 -0 -0 NaN|1 1 0 NaN|-1 -1 -0 NaN|1 1 0 NaN|2 2 0 NaN|1.5 1.5 0.5 NaN|NaN NaN NaN NaN|NaN NaN NaN NaN",
+        ),
         ("[5 % 0, Infinity % 2, 2 % Infinity, -2 % -Infinity, 1e300 % 7]", "NaN,NaN,2,-2,1"),
         ("let s = 0; for (let i = -50; i < 50; i++) s += i % 7 + (i * 3) % -4; s", "-3"),
         ("[(255).toString(16), (-255).toString(2), (35).toString(36), (-0).toString(2), (0.5).toString(2)]", "ff,-11111111,z,0,0.1"),

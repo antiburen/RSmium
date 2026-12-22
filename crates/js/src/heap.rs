@@ -75,7 +75,9 @@ impl<T: Default> Arena<T> {
     fn alloc(&mut self, v: T) -> u32 {
         let i = match self.free.pop() {
             Some(i) => {
-                self.items[i as usize] = v;
+                // Un hueco libre guarda `T::default()`, que no tiene nada que soltar: se
+                // sobrescribe sin pasar por su destructor.
+                std::mem::forget(std::mem::replace(&mut self.items[i as usize], v));
                 i
             }
             None => {
@@ -143,6 +145,28 @@ impl<T: Default> Arena<T> {
                 let x = &mut self.items[i as usize];
                 f(i, x);
                 *x = T::default();
+                self.free.push(i);
+            }
+        }
+    }
+    /// Como [`Self::sweep_young`], pero `f` dice si ya ha soltado todo lo del elemento: entonces
+    /// se sobrescribe sin pasar por su destructor (en un objeto corriente, casi todo el barrido).
+    fn sweep_young_trivial(&mut self, mut f: impl FnMut(u32, &mut T) -> bool) {
+        for w in 0..self.live.len() {
+            let mut dead = self.live[w] & !self.old[w] & !self.marks[w];
+            self.live[w] &= !dead;
+            self.old[w] |= self.marks[w] & self.live[w];
+            self.marks[w] = 0;
+            self.dirty[w] = 0;
+            while dead != 0 {
+                let i = (w * 64) as u32 + dead.trailing_zeros();
+                dead &= dead - 1;
+                let x = &mut self.items[i as usize];
+                if f(i, x) {
+                    std::mem::forget(std::mem::take(x));
+                } else {
+                    *x = T::default();
+                }
                 self.free.push(i);
             }
         }
@@ -2587,10 +2611,22 @@ impl Heap {
         let (finalize, pool) = (&mut self.finalize, &mut self.pool);
         let mut watched = false;
         let mut iters: Vec<(ObjId, u32)> = Vec::new();
-        self.objs.sweep_young(|i, o| {
+        self.objs.sweep_young_trivial(|i, o| {
+            watched |= o.flags & oflags::WATCHED != 0;
+            // Lo habitual: un objeto corriente, cuyos huecos vuelven a la reserva.
+            if let Kind::Plain = o.kind {
+                let mut slots = std::mem::take(&mut o.slots);
+                freed += 64 + slots.capacity() * 8;
+                if slots.capacity() == POOLED && pool.len() < cap {
+                    slots.clear();
+                    pool.push(slots);
+                    // Sigue ocupando memoria: ahora en la reserva.
+                    freed -= POOL_VEC_BYTES;
+                }
+                return true;
+            }
             // Lo mismo que cuenta una completa.
             freed += obj_bytes(o);
-            watched |= o.flags & oflags::WATCHED != 0;
             match &o.kind {
                 Kind::Host(class, data, _) => finalize.push((*class, *data)),
                 Kind::HostFn(f) => finalize.push((u32::MAX, *f as u64)),
@@ -2610,6 +2646,7 @@ impl Heap {
                     freed -= POOL_VEC_BYTES;
                 }
             }
+            false
         });
         // Un iterador liberado no puede quedarse en su coleccion: su hueco se reutiliza.
         for (t, i) in iters {
@@ -3087,6 +3124,48 @@ mod tests {
             }
             assert_eq!(charged, counted, "con reserva: {pooled}");
         }
+    }
+
+    /// Una menor descuenta lo que libera de cada objeto corriente muerto (sin slots, con el
+    /// vector que se guarda y con otros mayores), tambien con la reserva llena, y los huecos
+    /// liberados se reutilizan con su contenido limpio.
+    #[test]
+    fn la_menor_descuenta_cada_objeto_corriente() {
+        let mut rt = Runtime::new(Limits::default());
+        full(&mut rt);
+        rt.heap.want_full = false;
+        rt.gc();
+        // Claves de atomos: no hay cadenas nuevas que la menor libere aparte.
+        let keys = [atom::NAME, atom::VALUE, atom::DONE, atom::NEXT, atom::RETURN, atom::THROW, atom::THEN, atom::CONSTRUCTOR, atom::LENGTH];
+        let before = (rt.heap.bytes, pool_bytes(&rt));
+        let mut dead = 0;
+        // Bastantes de cuatro para llenar la reserva.
+        for (n, count) in [(0, 1000), (4, 36_000), (2, 1000), (7, 1000), (9, 1000)] {
+            for _ in 0..count {
+                let o = rt.new_object();
+                for &k in &keys[..n] {
+                    rt.heap.add_prop(o, k, A_WEC, Value::int(1));
+                }
+                dead += obj_bytes(rt.heap.obj(o));
+            }
+        }
+        rt.tmp.clear();
+        // Lo que salio de la reserva ya contaba: pasa de ella a los objetos.
+        let charged = rt.heap.bytes - before.0 + (before.1 - pool_bytes(&rt));
+        let pool_pre = pool_bytes(&rt);
+        assert!(rt.heap.bytes < rt.heap.threshold, "tiene que ser una menor");
+        rt.heap.want_full = false;
+        rt.gc();
+        assert!(rt.heap.pool.len() == rt.heap.pool_cap.max(pool_cap_for(0, rt.heap.young_budget())), "reserva llena");
+        let pooled = pool_bytes(&rt) - pool_pre;
+        // Se libera lo de los objetos, salvo lo que pasa a la reserva; sus formas nuevas (lo
+        // demas cargado) quedan, porque las menores no liberan formas.
+        let shapes = charged - dead;
+        assert!(shapes < 2048, "{shapes}");
+        assert_eq!(rt.heap.bytes, before.0 - before.1 + pool_pre + shapes + pooled);
+        // Los huecos vuelven limpios: un objeto nuevo no ve nada del anterior.
+        let o = rt.new_object();
+        assert!(rt.heap.obj(o).slots.is_empty() && matches!(rt.heap.obj(o).kind, Kind::Plain));
     }
 
     /// La reserva de vectores cuenta en el heap y guarda como mucho un octavo de lo vivo tras la

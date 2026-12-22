@@ -911,7 +911,17 @@ impl Runtime {
                 }
                 Op::SubI(d, a, i) => arith_i!(d, a, i, BinOp::Sub, |x, y| x - y),
                 Op::MulI(d, a, i) => arith_i!(d, a, i, BinOp::Mul, |x, y| x * y),
-                Op::ModI(d, a, i) => arith_i!(d, a, i, BinOp::Mod, |x, y| canon(num_mod(x, y))),
+                Op::ModI(d, a, i) => {
+                    // Lo habitual (`i % 3`): dividendo entero no negativo (con +0, no -0), un resto de
+                    // enteros sin pasar por la conversion general. El signo es el del dividendo.
+                    let v = reg!(a);
+                    match v.as_number() {
+                        Some(x) if i != 0 && x.is_sign_positive() && (x as i32) as f64 == x => {
+                            reg!(d) = Value::int(x as i32 % i as i32);
+                        }
+                        _ => arith_i!(d, a, i, BinOp::Mod, |x, y| canon(num_mod(x, y))),
+                    }
+                }
                 Op::AndI(d, a, i) => int_op_i!(d, a, i, BinOp::BitAnd, |x, y| x & y),
                 Op::OrI(d, a, i) => int_op_i!(d, a, i, BinOp::BitOr, |x, y| x | y),
                 Op::ShlI(d, a, i) => int_op_i!(d, a, i, BinOp::Shl, |x, y| x.wrapping_shl(y as u32 & 31)),
