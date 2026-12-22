@@ -50,6 +50,7 @@ Window:: fn media_changed(&mut self)
 Window:: fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice)
 Window:: fn media_source_attach(&mut self, url: &str, node: NodeId) -> bool
 Window:: fn media_source_detach(&mut self, node: NodeId)
+Window:: fn media_undelivered(&self) -> usize
 Window:: fn message_from(&mut self, source: crate::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)])
 Window:: fn module_scripts(&self) -> Vec<NodeId>
 Window:: fn navigation_body(&mut self, body: &crate::BodyTiming)

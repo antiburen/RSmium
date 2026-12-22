@@ -182,6 +182,8 @@ pub struct Pending {
     pub next: u32,
     /// Elementos en reproduccion: no se recogen aunque ningun script los recuerde.
     pub playing: HashMap<NodeId, Rooted>,
+    /// Eventos de elementos en cola, aun sin entregar a los scripts.
+    pub undelivered: u32,
 }
 
 /// Estado de IndexedDB de un contexto (lo usa `idb`).

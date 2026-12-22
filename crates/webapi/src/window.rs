@@ -890,6 +890,13 @@ impl Window {
         });
     }
 
+    /// Tareas que hay que pasar para entregar los eventos de elementos de medios que ya estan en
+    /// cola (0 si no hay).
+    pub fn media_undelivered(&self) -> usize {
+        let p = self.cx.page.borrow();
+        if p.media.undelivered > 0 { p.ev.tasks.len() } else { 0 }
+    }
+
     // ---- entrada del usuario ----
 
     /// Despacha un evento de confianza en `target` (la ventana con `None`).
