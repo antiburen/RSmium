@@ -978,6 +978,8 @@ impl PageEngine for Engine {
     fn media_event(&mut self, host: &mut dyn EngineHost, player: p::PlayerId, event: p::MediaEvent) {
         if let Some(u) = media_update(event) {
             self.page.media_event(&mut Bridge(host), player, u);
+            // Pudo ejecutar scripts: que salga lo que pidieron y se miren sus temporizadores.
+            self.after(host);
         }
     }
     fn set_media_formats(&mut self, formats: &[String]) {

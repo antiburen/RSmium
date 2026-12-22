@@ -50,7 +50,7 @@ Ctx:: fn computed(element: &'a ElementCx<'a>, quirks: bool, base: Option<&'a Rc<
 Ctx:: fn depend(&self) -> Option<&'a ElementCx<'a>>
 Ctx:: fn parse_time(quirks: bool, base: Option<&'a Rc<str>>) -> Self
 Ctx:: fn px_per_unit(&self, unit: &str) -> Option<f32>
-CustomMap:: fn changed_vars(&self, o: &CustomMap) -> Vec<u32>
+CustomMap:: fn changed_vars(&self, o: &CustomMap, seen: &mut VarDiffs) -> Vec<u32>
 CustomMap:: fn child(parent: &Rc<CustomMap>, own: HashMap<Rc<str>, Option<Rc<str>>>) -> Self
 CustomMap:: fn get(&self, name: &str) -> Option<&Rc<str>>
 CustomMap:: fn names(&self) -> Vec<Rc<str>>
@@ -256,6 +256,7 @@ custom: enum VarRefs
 custom: fn var_hash(name: &str) -> u32
 custom: struct CustomMap
 custom: struct Substitution<'a>
+custom: struct VarDiffs(HashMap<(*const CustomMap, *const CustomMap), Diff>)
 declaration: CssWide::Inherit
 declaration: CssWide::Initial
 declaration: CssWide::Revert
@@ -459,6 +460,7 @@ impl Transform
 impl TransformOp
 impl UrlRef
 impl Value
+impl VarDiffs
 impl VarRefs
 impl std::fmt::Debug for AbsColor
 impl<'a> Ctx<'a>

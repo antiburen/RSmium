@@ -4,6 +4,8 @@
 
 mod common;
 use common::*;
+use rsm_engine::MediaUpdate;
+use rsm_media::element::{Command, Update};
 
 fn bx(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     let mut v = ((body.len() + 8) as u32).to_be_bytes().to_vec();
@@ -451,4 +453,59 @@ fn decode_audio_data_takes_aac_lc_and_refuses_he_aac() {
             "resampled 2 44100 36691 true",
         ]
     );
+}
+
+/// Pagina con un `<video>` cuyo reproductor hace la propia prueba, y el numero de este.
+fn driven(script: &str) -> (Test, u32) {
+    let mut t = Test::scripted();
+    t.load(&format!("<!DOCTYPE html><body><video muted></video><script>const v = document.querySelector('video'), log = [];{script}</script>"));
+    t.js("v.src = 'v.mp4'; 0");
+    t.tick(50);
+    let player = t.host.media_calls.iter().find_map(|c| if let player::Call::Open { player, .. } = c { Some(*player) } else { None }).expect("abierto");
+    say(&mut t, player, Update::Metadata { duration: 100_000_000, width: 64, height: 36, has_audio: false, has_video: true, seekable: true });
+    say(&mut t, player, Update::Ready(4));
+    t.tick(50);
+    (t, player)
+}
+
+fn say(t: &mut Test, player: u32, u: Update) {
+    t.page.media_event(&mut t.host, player, MediaUpdate::State(u));
+}
+
+/// Cada novedad del reproductor es una tarea mas, como en Chrome: aunque lleguen seguidas, sin un
+/// `tick` entre ellas, los eventos de una se entregan con su `readyState` antes de aplicar la
+/// siguiente.
+#[test]
+fn events_are_delivered_before_the_next_player_update() {
+    let (mut t, player) = driven(
+        "for (const n of ['loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough', 'playing', 'seeking', 'seeked', 'waiting'])
+          v.addEventListener(n, () => log.push(n + ':' + v.readyState));",
+    );
+    assert_eq!(t.js("log.splice(0).join()"), "loadedmetadata:1,loadeddata:4,canplay:4,canplaythrough:4");
+    t.js("v.play(); 0");
+    t.tick(50);
+    assert_eq!(t.js("log.splice(0).join()"), "playing:4");
+    t.host.media_calls.clear();
+    t.js("v.currentTime = 2; 0");
+    let seek = |c: &player::Call| if let player::Call::Command { command: Command::Seek { seq, .. }, .. } = c { Some(*seq) } else { None };
+    let seq = t.host.media_calls.iter().find_map(seek).expect("salto pedido");
+    say(&mut t, player, Update::Ready(4));
+    say(&mut t, player, Update::Seeked { seq, ticks: 20_000_000 });
+    // Justo despues se queda sin datos: lo de antes ya se conto con los que tenia.
+    say(&mut t, player, Update::Ready(2));
+    t.tick(50);
+    assert_eq!(t.js("log.join()"), "seeking:1,waiting:1,seeked:4,canplay:4,playing:4,canplaythrough:4,waiting:2");
+}
+
+/// Una pagina que en cada evento provoca otro no retiene al motor: con cada novedad se entregan
+/// los que ya estaban en cola.
+#[test]
+fn a_page_that_answers_every_event_with_another_does_not_hold_the_engine() {
+    let (mut t, player) =
+        driven("v.addEventListener('play', () => { log.push(1); v.pause(); }); v.addEventListener('pause', () => { log.push(2); v.play(); });");
+    t.js("v.play(); 0");
+    say(&mut t, player, Update::Ready(4));
+    say(&mut t, player, Update::Ready(4));
+    let n: usize = t.js("log.length").parse().unwrap();
+    assert!((1..100).contains(&n), "{n} eventos");
 }

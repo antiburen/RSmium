@@ -413,6 +413,8 @@ fn elementos_html() {
         eq(au.error, null); eq(HTMLMediaElement.HAVE_ENOUGH_DATA, 4);
         throws(() => { au.volume = 2; }, 'IndexSizeError'); throws(() => { au.currentTime = NaN; }, 'TypeError'); throws(() => au.buffered.start(0), 'IndexSizeError');
         const dl = document.createElement('dialog'); document.body.append(dl); dl.showModal(); assert(dl.open); dl.close('r'); eq(dl.returnValue, 'r'); assert(!dl.open);
+        const byName = document.createElement('div'); byName.innerHTML = '<i id=length></i><i name=item></i><i id=otro></i>';
+        eq(byName.children.length, 3); eq(typeof byName.children.item, 'function'); eq(byName.children.otro.id, 'otro');
         const u = document.createElement('foo'); assert(u instanceof HTMLUnknownElement); assert(document.createElement('x-y').constructor === HTMLElement);
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); assert(svg instanceof SVGSVGElement); eq(svg.tagName, 'svg');
         svg.setAttribute('class', 'k'); eq(svg.className.baseVal, 'k');

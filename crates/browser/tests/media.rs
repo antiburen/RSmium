@@ -360,9 +360,9 @@ fn html(path: &str) -> Option<String> {
             "<video width=2 height=2></video>",
             "const w = document.createElement('video'); w.preload = 'metadata'; w.muted = true; const ev = [];
              for (const n of ['loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough', 'seeking', 'seeked', 'waiting']) w.addEventListener(n, () => ev.push(n + ':' + w.readyState));
-             w.src = '/clip.mp4';
+             w.src = '/miniatura.mp4';
              await new Promise(r => w.addEventListener('loadedmetadata', r, { once: true }));
-             w.currentTime = 1.5; await new Promise(r => w.addEventListener('seeked', r, { once: true }));
+             w.currentTime = 1.5; fetch('/miniatura.suelta'); await new Promise(r => w.addEventListener('seeked', r, { once: true }));
              const c = document.createElement('canvas'); c.width = 320; c.height = 180; const x = c.getContext('2d'); x.drawImage(w, 0, 0);
              const light = x.getImageData(160, 90, 1, 1).data[1];
              if (!ev.some(e => e.startsWith('canplaythrough'))) await new Promise(r => w.addEventListener('canplaythrough', r, { once: true }));
@@ -387,9 +387,9 @@ fn html(path: &str) -> Option<String> {
                const ev = [];
                for (const n of ['canplay', 'canplaythrough', 'playing', 'waiting', 'seeking', 'seeked', 'pause', 'ended']) v.addEventListener(n, () => ev.push(n + ':' + v.readyState));
                const done = new Promise(r => v.addEventListener('seeked', () => v.addEventListener('canplaythrough', r, { once: true }), { once: true }));
-               v.currentTime = 2.2; ev.push('set:' + v.readyState);
+               v.currentTime = 2.2; const from = performance.now(); ev.push('set:' + v.readyState);
                if (!inside) { await sleep(500); ev.push('antes:' + v.readyState); await add(); }
-               await done; say('SALTO ' + name + ' ' + ev.join() + ' ' + v.currentTime.toFixed(1)); v.remove();
+               await done; const at = v.currentTime; say('SALTO ' + name + ' ' + ev.join() + ' ' + at + ' ' + (performance.now() - from) / 1000); v.remove();
              };
              await caso('play-dentro', true, true); await caso('pausa-dentro', false, true);
              await caso('play-fuera', true, false); await caso('pausa-fuera', false, false);
@@ -440,7 +440,9 @@ fn html(path: &str) -> Option<String> {
         ),
         "/dialogo" => page(
             "<video muted loop src=/clip.mp4 width=320 height=180></video>",
-            "await when('canplaythrough'); await v.play(); alert('x'); say('SIGUE');",
+            // Dos fotogramas antes del aviso: el primero ya pinto la caja del video. Sin ellos, con el
+            // equipo cargado el script se paraba antes de que la pagina dijera donde va el video.
+            "await when('canplaythrough'); await v.play(); for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); alert('x'); say('SIGUE');",
         ),
         "/webm" => page(
             "<video muted src=/falso.webm width=320 height=180></video>",
@@ -575,15 +577,83 @@ struct Server {
 /// Compuerta de `/retenido.mp4`: el servidor no contesta hasta que vale `true`.
 static RETENIDO: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
 
+/// Caja de un MP4 que empieza en `at`: bytes de su cabecera y de la caja entera.
+fn mp4_box(mp4: &[u8], at: usize) -> (usize, usize) {
+    let (head, size) = match u32::from_be_bytes(mp4[at..at + 4].try_into().unwrap()) {
+        1 => (16, u64::from_be_bytes(mp4[at + 8..at + 16].try_into().unwrap()) as usize),
+        n => (8, n as usize),
+    };
+    assert!(size >= head && size <= mp4.len() - at, "caja mal formada");
+    (head, size)
+}
+
+/// Suma `by` a las posiciones de las muestras (`stco` y `co64`) de las cajas de `boxes`.
+fn move_samples(boxes: &mut [u8], by: u64) {
+    let mut at = 0;
+    while at < boxes.len() {
+        let (head, size) = mp4_box(boxes, at);
+        let kind: [u8; 4] = boxes[at + 4..at + 8].try_into().unwrap();
+        let body = &mut boxes[at + head..at + size];
+        match &kind {
+            b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" => move_samples(body, by),
+            b"stco" => {
+                for e in body[8..].as_chunks_mut::<4>().0 {
+                    let moved = u32::from_be_bytes(*e) + u32::try_from(by).unwrap();
+                    *e = moved.to_be_bytes();
+                }
+            }
+            b"co64" => {
+                for e in body[8..].as_chunks_mut::<8>().0 {
+                    let moved = u64::from_be_bytes(*e) + by;
+                    *e = moved.to_be_bytes();
+                }
+            }
+            _ => {}
+        }
+        at += size;
+    }
+}
+
+/// `clip` con los metadatos (`moov`) delante de las muestras (`mdat`), y donde empiezan estas.
+///
+/// Entre ambos va una caja `free` de relleno: Media Foundation lee por bloques grandes y no toma
+/// una lectura corta, asi que lo que se sirve antes de las muestras tiene que llenar uno.
+fn metadata_first() -> (Vec<u8>, usize) {
+    const PADDING: usize = 1 << 20;
+    let c = clip();
+    let find = |kind: &[u8]| {
+        let mut at = 0;
+        loop {
+            let (head, size) = mp4_box(c, at);
+            if &c[at + 4..at + 8] == kind {
+                return (at, head, size);
+            }
+            at += size;
+        }
+    };
+    let ((mdat, head, data), (moov, _, meta)) = (find(b"mdat"), find(b"moov"));
+    assert_eq!(moov, mdat + data, "el escritor deja `moov` justo detras de `mdat`");
+    let mut header = c[moov..moov + meta].to_vec();
+    move_samples(&mut header, (meta + PADDING) as u64);
+    let mut free = (PADDING as u32).to_be_bytes().to_vec();
+    free.extend_from_slice(b"free");
+    free.resize(PADDING, 0);
+    let out = [&c[..mdat], &header, &free, &c[mdat..moov], &c[moov + meta..]].concat();
+    (out, mdat + meta + PADDING + head)
+}
+
 fn server() -> Server {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     let log: Arc<Mutex<Vec<String>>> = Arc::default();
     let log2 = log.clone();
+    // Compuerta de las muestras de `/miniatura.mp4`: la abre `/miniatura.suelta`.
+    let thumbnail: Arc<(Mutex<bool>, std::sync::Condvar)> = Arc::default();
     std::thread::spawn(move || {
         for s in l.incoming() {
             let Ok(mut s) = s else { continue };
             let log = log2.clone();
+            let thumbnail = thumbnail.clone();
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
                 let mut b = [0u8; 4096];
@@ -681,6 +751,33 @@ fn server() -> Server {
                         open = cv.wait(open).unwrap();
                     }
                     ("video/mp4", clip().to_vec(), true)
+                } else if path == "/miniatura.suelta" {
+                    *thumbnail.0.lock().unwrap() = true;
+                    thumbnail.1.notify_all();
+                    ("text/plain", Vec::new(), false)
+                } else if path == "/miniatura.mp4" {
+                    // Entrega al momento los metadatos, que van delante, y las muestras solo
+                    // cuando la pagina ya ha asignado `currentTime`.
+                    let (c, samples) = metadata_first();
+                    let from = range.unwrap_or(0).min(c.len());
+                    let head = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes {from}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        c.len() - 1,
+                        c.len(),
+                        c.len() - from
+                    );
+                    let first = from.max(samples);
+                    if s.write_all(head.as_bytes()).and_then(|_| s.write_all(&c[from..first])).is_err() {
+                        return;
+                    }
+                    let (m, cv) = &*thumbnail;
+                    let mut open = m.lock().unwrap();
+                    while !*open {
+                        open = cv.wait(open).unwrap();
+                    }
+                    drop(open);
+                    let _ = s.write_all(&c[first..]);
+                    return;
                 } else if path == "/sinrango.mp4" {
                     ("video/mp4", clip().to_vec(), false)
                 } else if let Some(n) = path.strip_prefix("/malo-corte-").and_then(|n| n.parse::<usize>().ok()) {
@@ -821,10 +918,17 @@ impl Run {
             let m = r.p.media.meters(r.page);
             (r.said().len(), r.p.media.audio_outputs(r.page), m.iter().map(|m| m.clock).sum::<f64>().to_bits())
         };
+        let clocks = |r: &Run| r.p.media.meters(r.page).iter().map(|m| m.clock).sum::<f64>();
+        // Con un video en bucle el reloj no deja de moverse: tampoco se espera mas de cuatro
+        // minutos de video reproducido.
+        let (mut played, mut clock) = (0.0, clocks(self));
         let (mut seen, mut end) = (state(self), Instant::now() + Duration::from_secs(60));
         while !f(self) {
-            assert!(Instant::now() < end, "no llego: {what}: {:?}", self.p.media.meters(self.page));
+            let m = self.p.media.meters(self.page);
+            assert!(Instant::now() < end && played < 240.0, "no llego: {what}: {m:?}; videos en pantalla: {:?}", self.p.videos(self.page));
             self.pump(Duration::from_millis(20));
+            played += (clocks(self) - clock).max(0.0);
+            clock = clocks(self);
             let now = state(self);
             if now != seen {
                 (seen, end) = (now, Instant::now() + Duration::from_secs(60));
@@ -938,7 +1042,8 @@ fn stalls_must_be_complete() {
 }
 
 /// Primer salto sin datos (la miniatura de WhatsApp): en `seeked` hay imagen y `readyState` 4 (como
-/// en Chrome), y despues llegan `loadeddata`, `canplay` y `canplaythrough`, como en Chrome.
+/// en Chrome), y despues llegan `loadeddata`, `canplay` y `canplaythrough`, como en Chrome. Las
+/// muestras no salen del servidor hasta que la pagina ha asignado `currentTime`.
 #[test]
 fn seek_of_a_detached_video_has_data_at_seeked() {
     let mut r = open("/miniatura");
@@ -982,7 +1087,12 @@ fn media_source_seeks_like_chrome() {
             })
             .collect();
         assert_eq!(seeked, Some(4), "{l}");
-        assert!(l.ends_with(" 2.2"), "{l}");
+        // En pausa la posicion es la pedida. Reproduciendo sigue avanzando mientras la pagina la
+        // lee: como mucho, lo que haya pasado desde la asignacion.
+        let mut end = l.rsplit(' ').map(|n| n.parse::<f64>().unwrap());
+        let (elapsed, at) = (end.next().unwrap(), end.next().unwrap());
+        let played = if l.starts_with("pausa") { 0.0 } else { elapsed };
+        assert!((2.15..2.25 + played).contains(&at), "{l}");
         cases.push(format!("{} {}", l.split(' ').next().unwrap(), norm.join(",")));
     }
     assert_eq!(
@@ -1592,6 +1702,7 @@ fn a_video_keeps_playing_while_a_dialog_is_open() {
     let mut r = open("/dialogo");
     r.settle("el dialogo", |r| r.dialog.is_some());
     r.settle("el reloj avanza", |r| r.p.media.meters(r.page).first().is_some_and(|m| m.clock > 1.0));
+    assert!(!r.p.videos(r.page).is_empty(), "la pagina pinto antes del aviso");
     // Y la imagen con el: llega al tercer segundo, el claro.
     r.settle("la imagen avanza", |r| near(r.light(160, 90), shown(luma(2))));
     assert!(!r.said().iter().any(|l| l == "SIGUE"), "el script no esperaba: {:?}", r.said());
