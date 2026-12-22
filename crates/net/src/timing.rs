@@ -254,6 +254,21 @@ mod tests {
         x
     }
 
+    /// La resolucion del nombre cae entre pedir la conexion y tenerla: `connectStart` no puede
+    /// quedar antes de `domainLookupEnd`.
+    #[test]
+    fn connect_starts_after_the_name_lookup() {
+        let r = Recorder::new();
+        let start = r.connect_start();
+        // `sleep` espera al menos eso: la resolucion acaba despues de `start` con cualquier carga.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        r.dns(start);
+        r.connected(start);
+        let t = r.timing(HttpVersion::Http11, false, false);
+        assert!(t.domain_lookup_end >= 2000, "{t:?}");
+        assert!(t.domain_lookup_end <= t.connect_start && t.connect_start <= t.connect_end, "{t:?}");
+    }
+
     #[test]
     fn tao_rules() {
         let o = Some("https://a.example");

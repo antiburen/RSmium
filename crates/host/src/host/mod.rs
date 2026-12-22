@@ -1326,10 +1326,13 @@ impl Processes {
     /// Se cierra el perfil (la ultima ventana de incognito): corta sus peticiones con
     /// `keepalive` en vuelo, olvida lo que aun podian enviar sus documentos retirados (ver
     /// [`Self::forget_retired`]) y termina ya sus renderers en retirada, que ninguna pagina de una
-    /// sesion nueva debe reutilizar.
+    /// sesion nueva debe reutilizar. De incognito olvida ademas lo elegido sobre scripts.
     pub fn close_profile_requests(&mut self, incognito: bool) {
         self.keepalive.close_profile(incognito);
         self.forget_retired(incognito);
+        if incognito {
+            self.scripts.forget_incognito();
+        }
         let ids: Vec<u32> = self.hosts.iter().filter(|(_, h)| h.key.incognito == incognito && h.retiring.is_some()).map(|(&id, _)| id).collect();
         for id in ids {
             self.shutdown_host(id);

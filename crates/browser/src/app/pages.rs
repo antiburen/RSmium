@@ -196,7 +196,7 @@ pub fn paint(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, c: Rect, acti
         View::Internal(Internal::History) => history(&mut g, w, sh),
         View::Internal(Internal::Bookmarks) => bookmarks(&mut g, sh),
         View::Internal(Internal::Downloads) => downloads(&mut g, w, sh),
-        View::Internal(Internal::Settings) => settings(&mut g, sh),
+        View::Internal(Internal::Settings) => settings(&mut g, w, sh),
         View::Internal(Internal::ClearData) => clear_data(&mut g, w),
         View::Internal(Internal::Passwords) => passwords::passwords(&mut g, w, sh),
         View::Internal(Internal::Addresses) => passwords::addresses(&mut g, w, sh),
@@ -441,7 +441,7 @@ fn section(g: &mut Pg, x: f32, y: &mut f32, cw: f32, title: &str, rows: usize) -
     card
 }
 
-fn settings(g: &mut Pg, sh: &Shared) {
+fn settings(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
     let t = g.t;
     let st = &sh.profile.settings;
     let (x, cw) = column(g.c, 720.0);
@@ -526,9 +526,9 @@ fn settings(g: &mut Pg, sh: &Shared) {
     let webm = sh.procs.media.extensions();
     g.toggle(Rect::new(card.x, card.y + 4.0 + 176.0, cw, 44.0), s::SET_WEBM, webm, PageAction::Setting(SettingChange::Webm(!webm)));
     g.p.paragraph(s::SET_WEBM_TEXT, card.x + 16.0, card.y + 4.0 + 216.0, cw - 32.0, 12.0, t.text_dim, 19.0);
-    // Cookies de terceros: excepciones y accesos recordados del perfil.
+    // Cookies de terceros: excepciones y accesos recordados del perfil de la ventana.
     use crate::host::storage_access as sa;
-    let jar = sh.normal.client.cookies();
+    let jar = sh.ctx(w.incognito).client.cookies();
     let mut items: Vec<(String, String)> =
         jar.third_party_exceptions().iter().map(|e| (s::tp_exception(site_host(e)), format!("{}{e}", sa::EXCEPTION_PREFIX))).collect();
     items.extend(
@@ -679,7 +679,7 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
     let perms: Vec<(String, bool)> = listed.into_iter().map(|(k, granted)| (s::permission_short(k), granted)).collect();
     let body_lines = if body.is_empty() { Vec::new() } else { crate::ui::wrap(p.fonts, body, 12.0, wdt - 70.0) };
     // JavaScript solo se decide para paginas de la red.
-    let scripts = tab.url().filter(|u| matches!(u.scheme(), "http" | "https") && !host.is_empty()).map(|u| sh.procs.scripts.allows(u));
+    let scripts = tab.url().filter(|u| matches!(u.scheme(), "http" | "https") && !host.is_empty()).map(|u| sh.procs.scripts.allows_in(u, w.incognito));
     let third_party = tab
         .url()
         .filter(|u| matches!(u.scheme(), "http" | "https") && !host.is_empty())

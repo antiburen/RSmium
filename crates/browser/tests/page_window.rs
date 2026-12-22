@@ -12,6 +12,8 @@
 
 use rsm_sys::sandbox;
 use rsmium::app::{ChildLaunch, Options};
+use rsmium::host::scripts::ScriptPolicy;
+use rsmium::profile::Profile;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
@@ -126,6 +128,13 @@ fn run(tag: &str, script: &str) -> (Vec<String>, String) {
     let dir = std::env::temp_dir().join(format!("rsmium-permisos-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    let out = run_in(&dir, script);
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+/// Como [`run`] en `dir` (cuyo perfil puede estar ya preparado), sin borrarlo.
+fn run_in(dir: &std::path::Path, script: &str) -> (Vec<String>, String) {
     std::fs::write(dir.join("guion.txt"), script).unwrap();
     let opts = Options {
         profile_dir: Some(dir.join("perfil")),
@@ -140,7 +149,6 @@ fn run(tag: &str, script: &str) -> (Vec<String>, String) {
     assert_eq!(rsmium::app::run(opts, std::time::Instant::now()), 0);
     let titles = std::fs::read_to_string(dir.join("titulos.txt")).unwrap_or_default().lines().map(str::to_string).collect();
     let log = std::fs::read_to_string(dir.join("prueba.log")).unwrap_or_default();
-    let _ = std::fs::remove_dir_all(&dir);
     (titles, log)
 }
 
@@ -252,4 +260,88 @@ if (location.hostname === 'localhost') {
     let (titles, log) = run("cola", &script);
     assert_eq!(titles, ["fin si denied"].map(String::from).to_vec(), "registro: {log}");
     assert!(!log.contains("no llego"), "{log}");
+}
+
+/// Lo que se cambia en incognito (scripts de un sitio, excepciones de cookies, zoom) no llega al
+/// perfil ni a las ventanas normales y se olvida al cerrar la ultima; lo del perfil se hereda.
+#[test]
+fn incognito_leaves_no_site_settings_on_disk() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server("<!doctype html><title>sin js</title><script>document.title = 'js ' + innerWidth</script>".to_string());
+    let dir = std::env::temp_dir().join(format!("rsmium-permisos-disco-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // El perfil trae una excepcion de cookies y los scripts de `localhost` bloqueados.
+    let mut profile = Profile::open(&dir.join("perfil"));
+    let example = rsm_url::Site::from_url(&rsm_url::Url::parse("http://example.com/").unwrap());
+    rsmium::host::storage_access::remember_exception(&mut profile.settings.permissions, &example, true);
+    let exception = profile.settings.permissions[0].0.clone();
+    ScriptPolicy::default().set_site(&mut profile.settings.permissions, "localhost", false);
+    let before = profile.settings.permissions.clone();
+    profile.dirty_settings = true;
+    profile.save();
+    drop(profile);
+
+    let normal = format!("http://127.0.0.1:{port}/normal");
+    let inherited = format!("http://localhost:{port}/privado-heredado");
+    let own = format!("http://127.0.0.1:{port}/privado");
+    let go = |url: &str| format!("navegar {url}\nesperar_carga\nesperar 300\ntitulo titulos.txt\n");
+    let toggle = "orden scripts_sitio\nesperar 300\nesperar_carga\nesperar 300\ntitulo titulos.txt\n";
+    let listed = "navegar rsm://ajustes/\nesperar_carga\najustes_cookies lista.txt\n";
+    let script = [
+        go(&normal),
+        listed.to_string(),
+        go(&normal),
+        // Incognito: hereda el bloqueo; lo que cambia vale solo ahi.
+        "tecla ctrl+shift+n\nventana 1\nesperar 300\n".to_string(),
+        go(&inherited),
+        toggle.to_string(),
+        go(&own),
+        "tecla ctrl+plus\nesperar 500\njs document.title = 'js ' + innerWidth\nesperar 300\ntitulo titulos.txt\n".to_string(),
+        toggle.to_string(),
+        listed.to_string(),
+        format!("quitar_ajuste_cookies {exception}\n"),
+        go(&own),
+        "orden cookies_terceros\nesperar 300\nesperar_carga\n".to_string(),
+        listed.to_string(),
+        "quitar_ajuste_cookies 3pc:http://127.0.0.1\najustes_cookies lista.txt\n".to_string(),
+        // La ventana normal sigue igual.
+        "ventana 0\nesperar 300\njs document.title = 'js ' + innerWidth\nesperar 300\ntitulo titulos.txt\n".to_string(),
+        go(&normal),
+        // Cerrado incognito, el siguiente empieza de cero.
+        "ventana 1\ncerrar_ventana\nventana 0\nesperar 300\ntecla ctrl+shift+n\nventana 1\nesperar 300\n".to_string(),
+        go(&inherited),
+        go(&own),
+        "salir\n".to_string(),
+    ]
+    .concat();
+    let (titles, log) = run_in(&dir, &script);
+    let lists = std::fs::read_to_string(dir.join("lista.txt")).unwrap_or_default();
+    let full = titles.first().cloned().unwrap_or_default();
+    let zoomed = titles.get(5).cloned().unwrap_or_default();
+    assert!(full.starts_with("js ") && zoomed.starts_with("js ") && zoomed != full, "{titles:?} {log}");
+    let (full, zoomed, off) = (full.as_str(), zoomed.as_str(), "sin js");
+    // normal, normal, heredado, heredado cambiado, propio, con zoom, propio sin js, propio (sigue
+    // sin js), la normal (dos veces), heredado olvidado y propio olvidado.
+    assert_eq!(titles, [full, full, off, full, full, zoomed, off, off, full, full, off, full], "{log}");
+    let tp = "3pc:http://127.0.0.1";
+    assert_eq!(lists.lines().collect::<Vec<_>>(), [exception.as_str(), "", tp, ""], "{log}");
+
+    let profile = Profile::open(&dir.join("perfil"));
+    assert_eq!(profile.settings.permissions, before);
+    assert_eq!(profile.settings.zoom_for("127.0.0.1"), 1.0);
+    drop(profile);
+    let mut files = vec![dir.join("perfil")];
+    while let Some(p) = files.pop() {
+        match std::fs::read_dir(&p) {
+            Ok(entries) => files.extend(entries.map(|e| e.unwrap().path())),
+            Err(_) => {
+                let data = std::fs::read(&p).unwrap();
+                assert!(!data.windows(7).any(|w| w == b"privado"), "{} guarda algo de incognito", p.display());
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -2206,8 +2206,8 @@ impl App {
                     self.s.profile.settings.set_zoom(&host, nz);
                     self.s.profile.dirty_settings = true;
                 }
-                // Mismo servidor en otras pestanas.
-                for win in &mut self.windows {
+                // Mismo servidor en otras pestanas. Lo de incognito no pasa a las normales.
+                for win in self.windows.iter_mut().filter(|o| !incog || o.incognito) {
                     for tb in &mut win.tabs {
                         if tb.url().and_then(|u| u.host_str()) == Some(host.as_str()) && !host.is_empty() {
                             tb.zoom = nz;
@@ -2372,10 +2372,7 @@ impl App {
             Cmd::ToggleSiteScripts => {
                 let active = self.windows[w].active;
                 if let Some(u) = self.windows[w].tab().url().filter(|u| matches!(u.scheme(), "http" | "https")) {
-                    let allow = !self.s.procs.scripts.allows(u);
-                    let host = u.host_str().unwrap_or("").to_string();
-                    self.s.procs.scripts.set_site(&mut self.s.profile.settings.permissions, &host, allow);
-                    self.s.profile.dirty_settings = true;
+                    self.s.profile.dirty_settings |= self.s.procs.scripts.toggle_site(&mut self.s.profile.settings.permissions, u, incog);
                     // El cambio vale para el documento siguiente: se recarga este.
                     self.reload(w, active, false);
                 }
@@ -2536,7 +2533,7 @@ impl App {
             PageAction::CopyText(t) => self.exec(el, w, Cmd::CopyText(t)),
             PageAction::RemoveCookieSetting(key) => {
                 use crate::host::storage_access as sa;
-                let jar = self.s.normal.client.cookies();
+                let jar = self.s.ctx(incog).client.cookies();
                 if let Some(site) = key.strip_prefix(sa::EXCEPTION_PREFIX).and_then(sa::parse_site) {
                     jar.allow_third_party(&site, false);
                 } else if let Some((e, t)) =
@@ -2544,8 +2541,8 @@ impl App {
                 {
                     jar.set_storage_access(&e, &t, None);
                 }
-                self.s.profile.settings.permissions.retain(|(k, _)| *k != key);
-                self.s.profile.dirty_settings = true;
+                self.s.profile.settings.permissions.retain(|(k, _)| incog || *k != key);
+                self.s.profile.dirty_settings |= !incog;
                 for win in &mut self.windows {
                     win.redraw();
                 }
