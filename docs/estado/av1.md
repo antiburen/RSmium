@@ -18,7 +18,44 @@ monocromas, anchos y altos impares, giros y espejos): entre 36 y 42 dB de PSNR c
 No soportado o pendiente:
 - Superresolucion y capas espaciales (ninguna de las 596 AVIF reales medidas las usa).
 - Grano de pelicula: se ignora.
-- Velocidad: escalar y en un hilo. Medido con `imgtool benchdir` (compilacion release, maquina compartida):
-  las 596 reales a 104 ns por pixel de media (9,6 MP/s), 90 de 4:2:0 de 8 bits a 94 ns/px y 5 de 4:4:4 de
-  alta calidad a 340 ns/px (CDEF y la restauracion ya leen de bloques con margen); dav1d en Chrome es del
-  orden de 10 veces mas rapido. Pendiente: transformada en i32, desbloqueo, varios hilos por tesela.
+- Velocidad: escalar, sin `unsafe` ni SIMD explicito. Medido en ciclos de CPU, la mejor de 3
+  pasadas por imagen, con la version anterior y la nueva alternadas imagen a imagen en el mismo proceso (99
+  de las AVIF reales, 80 MP; maquina compartida): 0,59 veces los ciclos de antes (de unos 360 a unos 215
+  ciclos por pixel en el peor turno, de 265 a 156 en el mejor). Por fases, en la ultima medida: teselas
+  (prediccion, coeficientes y transformada) 37 ns/px, desbloqueo 24, CDEF 20; la conversion a RGBA de
+  rsm-image va aparte. Lo que se hizo:
+  - CDEF por filas enteras de tamano fijo, con las sumas de la direccion en i32 (caben con muestras de 8
+    bits) y la entrada copiada por filas (de 43 a 21 ns/px).
+  - DCT especializada por tamano (angulos e indices fijos al compilar) y la inversion de bits con
+    intercambios, sin copia (de 19 a 12,5 ns/px).
+  - Desbloqueo: cada linea se lee una vez, las mascaras de las cuatro lineas de un borde van juntas y los
+    filtros anchos salen de sumas acumuladas sobre las cuatro a la vez.
+  - Simbolos: los bits se leen de una reserva de 64 en vez de uno a uno.
+  - Prediccion intra en un bufer reutilizado (antes se vaciaban 16 KB por bloque) y escrita por filas, y la
+    suma del residuo tambien por filas.
+  - Hilos (`Limits::threads`, 1 por defecto; rsm-image pide los nucleos hasta 4 con `set_decode_threads`):
+    - Teselas: una por hilo, cada una con su propio decodificador del tamano de la tesela (planos y
+      datos por bloque solo de su rectangulo), que al acabar se copia a la trama. Las teselas no leen
+      fuera de si mismas (la disponibilidad de los vecinos se corta en el borde de la tesela); con
+      intrabc, que puede apuntar a cualquier parte, van en un hilo. Si una falla, sale el error de la
+      primera que fallo, como en un hilo. En las AVIF reales, 216 de 824 tramas tienen varias teselas
+      y suman el 72 % de los pixeles.
+    - Desbloqueo y CDEF por franjas. Los bordes de un paso del desbloqueo no se pisan (cada filtro es
+      como mucho tan largo como las transformadas de sus dos lados), asi que el vertical va por grupos
+      de franjas de 64 filas y el horizontal por franjas con 8 filas de margen encima, pares e impares
+      por separado; CDEF por grupos de filas de superbloques, con las dos filas sin filtrar de encima
+      y de debajo de cada grupo copiadas antes.
+    - Hilos con el ambito de la llamada; si no se puede crear uno, los demas hacen su parte. Las
+      tramas de menos de 128 Kpx usan uno. La memoria de cada hilo (el decodificador de la tesela mas
+      grande; 76 filas para CDEF) cuenta en `max_bytes`, y una prueba comprueba que lo
+      reservado cabe en lo contado.
+    - Medido en tiempo de pared con 4 hilos (maquina compartida): los filtros solos, de 0,74 a 0,92
+      veces el tiempo de un hilo (99 AVIF reales); las teselas ademas, de 0,81 a 0,86 veces el de los
+      filtros solos (las 596). En un hilo, los ciclos como antes (1,004 a 1,006).
+    - La restauracion sigue en un hilo: solo 14 de las 824 tramas reales la usan, y es el 0,5 % del
+      tiempo total (el 24 % en esas 14). No compensa todavia (regla 11).
+  - Probado y descartado, por no ganar: saltar las mariposas con entradas cero (1,06 veces los ciclos) y
+    columnas constantes cuando solo la primera fila de coeficientes tiene datos (neutro, +-1 %).
+  dav1d 1.5.1 (con su ensamblador, un hilo), medido igual sobre los mismos 99 flujos, va a unos 23 ciclos por
+  pixel: seguimos unas 6 o 7 veces por detras. Pendiente: SIMD (con deteccion en tiempo de
+  ejecucion, que necesita `unsafe` fuera de este crate).

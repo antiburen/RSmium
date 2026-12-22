@@ -112,6 +112,28 @@ pub struct Info {
     pub orientation: u8,
 }
 
+/// Hilos de mas que puede usar la decodificacion de una imagen; 0 es el valor por defecto.
+static DECODE_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Por defecto: los nucleos de la maquina, hasta este tope.
+pub const DEFAULT_MAX_DECODE_THREADS: usize = 4;
+
+/// Hilos que puede usar cada decodificacion, ella incluida (de momento, las teselas y los filtros
+/// de AV1 en AVIF); `0` vuelve al valor por defecto, los nucleos de la maquina hasta
+/// [`DEFAULT_MAX_DECODE_THREADS`]. Cada hilo de mas cuenta su memoria en `Limits::max_bytes`, y
+/// las imagenes pequenas usan uno solo.
+pub fn set_decode_threads(threads: usize) {
+    DECODE_THREADS.store(threads, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Hilos que usara cada decodificacion (ver [`set_decode_threads`]).
+pub fn decode_threads() -> usize {
+    match DECODE_THREADS.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => std::thread::available_parallelism().map_or(1, |n| n.get()).min(DEFAULT_MAX_DECODE_THREADS),
+        n => n,
+    }
+}
+
 /// Identifica el formato por su firma.
 pub fn detect(data: &[u8]) -> Option<Format> {
     if data.starts_with(b"\x89PNG\r\n\x1a\n") {

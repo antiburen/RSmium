@@ -80,11 +80,16 @@ pub struct Limits {
     pub max_bytes: u64,
     /// Tamano exacto que tiene que tener la trama (el que declara el contenedor), si se sabe.
     pub exact_size: Option<(u32, u32)>,
+    /// Hilos que puede usar la decodificacion, este incluido: las teselas (una por hilo, cada una
+    /// con su propio decodificador del tamano de la tesela) y los filtros, por franjas (unas 76
+    /// filas de trabajo por hilo de mas). Esa memoria cuenta en `max_bytes`: si no cabe, se usan
+    /// menos.
+    pub threads: usize,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { max_pixels: 50_000_000, max_dimension: 32768, max_bytes: 1 << 30, exact_size: None }
+        Limits { max_pixels: 50_000_000, max_dimension: 32768, max_bytes: 1 << 30, exact_size: None, threads: 1 }
     }
 }
 
@@ -151,15 +156,27 @@ impl Frame {
 /// Decodifica la imagen fija de `data` (OBU en formato de bajo coste, como en AVIF). La
 /// cabecera de secuencia puede ir en `data` o en `config` (las OBU de `av1C`).
 pub fn decode_still(config: &[u8], data: &[u8], limits: &Limits) -> Result<Frame, Error> {
+    decode_with(config, data, limits, None)
+}
+
+/// [`decode_still`]; con `forced`, ese numero de hilos aunque la trama sea pequena (para probar el
+/// reparto con flujos pequenos).
+pub(crate) fn decode_with(config: &[u8], data: &[u8], limits: &Limits, forced: Option<usize>) -> Result<Frame, Error> {
     let (seq, h, tiles) = parse(config, data, Some(limits))?;
     let mut d = decode::Decoder::new(&seq, &h);
-    for (i, t) in tiles.iter().enumerate() {
-        d.decode_tile(t, i / h.tile_cols, i % h.tile_cols)?;
+    let threads = forced.unwrap_or_else(|| threads(&seq, &h, limits));
+    let tile_threads = if h.allow_intrabc { 1 } else { forced.unwrap_or_else(|| tile_threads(&seq, &h, limits)).min(tiles.len()) };
+    if tile_threads > 1 {
+        decode_tiles(&mut d, &seq, &h, &tiles, tile_threads)?;
+    } else {
+        for (i, t) in tiles.iter().enumerate() {
+            d.decode_tile(t, i / h.tile_cols, i % h.tile_cols)?;
+        }
     }
-    d.loop_filter();
+    d.loop_filter(threads);
     // Todo sobre la misma trama: CDEF y la restauracion trabajan por franjas con copias pequenas.
     let saved = d.lr_saved_rows();
-    d.cdef();
+    d.cdef(threads);
     if let Some(saved) = &saved {
         d.loop_restoration(saved);
     }
@@ -233,6 +250,125 @@ fn parse<'d>(config: &[u8], data: &'d [u8], limits: Option<&Limits>) -> Result<P
         return Err(Error::Truncated);
     }
     Ok((seq, h, tiles))
+}
+
+/// Por debajo de esto no compensa crear hilos.
+const MIN_PIXELS_PER_THREAD: u64 = 1 << 17;
+
+/// Hilos para los filtros de una trama: los de `limits`, sin pasar de uno por cada
+/// [`MIN_PIXELS_PER_THREAD`] ni de lo que cabe en `max_bytes` (cada uno copia unas 76 filas).
+fn threads(seq: &obu::SequenceHeader, h: &obu::FrameHeader, limits: &Limits) -> usize {
+    let px = u64::from(h.frame_width) * u64::from(h.frame_height);
+    let quarters = quarters(seq.mono_chrome, seq.subsampling_x, seq.subsampling_y);
+    let base = work(h.frame_width, h.frame_height, quarters);
+    let each = thread_bytes(h.frame_width, quarters);
+    let fit = limits.max_bytes.saturating_sub(base) / each + 1;
+    (limits.threads.max(1) as u64).min(px / MIN_PIXELS_PER_THREAD + 1).min(fit) as usize
+}
+
+/// Las teselas en `threads` hilos: cada una con su decodificador (solo su rectangulo), que al
+/// acabar se copia a `d`. Las teselas se reparten en orden; si una falla, no se empiezan mas, y
+/// sale el error de la primera que fallo, como decodificandolas una tras otra.
+fn decode_tiles<'a>(
+    d: &mut decode::Decoder<'a>,
+    seq: &'a obu::SequenceHeader,
+    h: &'a obu::FrameHeader,
+    tiles: &[&'a [u8]],
+    threads: usize,
+) -> Result<(), Error> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let errors: Mutex<Vec<(usize, Error)>> = Mutex::new(Vec::new());
+    let frame = Mutex::new(d);
+    let work = || {
+        while !failed.load(Ordering::Relaxed) {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(&data) = tiles.get(i) else { break };
+            let (tr, tc) = (i / h.tile_cols, i % h.tile_cols);
+            let mut t = decode::Decoder::for_tile(seq, h, tr, tc);
+            let r = t.decode_tile(data, tr, tc);
+            match (r, frame.lock()) {
+                (Ok(()), Ok(mut f)) => f.merge_tile(&t),
+                (Err(e), _) => {
+                    failed.store(true, Ordering::Relaxed);
+                    if let Ok(mut v) = errors.lock() {
+                        v.push((i, e));
+                    }
+                }
+                (Ok(()), Err(_)) => failed.store(true, Ordering::Relaxed),
+            }
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 1..threads {
+            let _ = std::thread::Builder::new().spawn_scoped(s, work);
+        }
+        work();
+    });
+    let errors = errors.into_inner().unwrap_or_default();
+    match errors.into_iter().min_by_key(|e| e.0) {
+        Some((_, e)) => Err(e),
+        // Un candado envenenado (un hilo que se paro a medias) sin error de decodificacion.
+        None if failed.load(Ordering::Relaxed) => Err(Error::Corrupt("tesela sin terminar")),
+        None => Ok(()),
+    }
+}
+
+/// Hilos para decodificar las teselas: uno por tesela como mucho, sin pasar de `limits.threads`
+/// ni de lo que cabe en `max_bytes` (cada hilo tiene el decodificador de la tesela mas grande).
+fn tile_threads(seq: &obu::SequenceHeader, h: &obu::FrameHeader, limits: &Limits) -> usize {
+    let px = u64::from(h.frame_width) * u64::from(h.frame_height);
+    let quarters = quarters(seq.mono_chrome, seq.subsampling_x, seq.subsampling_y);
+    let base = work(h.frame_width, h.frame_height, quarters);
+    let fit = limits.max_bytes.saturating_sub(base) / tile_bytes(seq, h);
+    (limits.threads.max(1) as u64).min(px / MIN_PIXELS_PER_THREAD + 1).min(fit).min((h.tile_cols * h.tile_rows) as u64).max(1) as usize
+}
+
+/// Memoria del decodificador de una tesela, la mayor de todas: sus muestras (la ultima de cada
+/// fila o columna llega al margen de 128), sus datos por bloque (de 12 a 20 bytes por bloque de
+/// 4x4) y lo que va por toda la trama: contextos de arriba e izquierda (unos 38 bytes por bloque de
+/// lado), CDEF y unidades de restauracion; y 256 KB de buferes y probabilidades.
+fn tile_bytes(seq: &obu::SequenceHeader, h: &obu::FrameHeader) -> u64 {
+    let (ssx, ssy) = (usize::from(seq.subsampling_x), usize::from(seq.subsampling_y));
+    let align = |v: usize| v.div_ceil(128) * 128;
+    let (lw, lh) = (align(h.mi_cols * 4), align(h.mi_rows * 4));
+    // Modos, salto, tamanos, segmento, paletas, transformadas y tamanos para el desbloqueo: 12
+    // bytes; y los deltas del filtro y los vectores de intrabc si los hay.
+    let per_block = 12 + if h.delta_lf_present { 4 } else { 0 } + if h.allow_intrabc { 4 } else { 0 };
+    let mut most = 0u64;
+    for tr in 0..h.tile_rows {
+        for tc in 0..h.tile_cols {
+            let (r0, r1) = (h.mi_row_starts[tr], h.mi_row_starts[tr + 1]);
+            let (c0, c1) = (h.mi_col_starts[tc], h.mi_col_starts[tc + 1]);
+            let w = if tc + 1 == h.tile_cols { lw - c0 * 4 } else { (c1 - c0) * 4 };
+            let ht = if tr + 1 == h.tile_rows { lh - r0 * 4 } else { (r1 - r0) * 4 };
+            let chroma = if seq.mono_chrome { 0 } else { 2 * (w >> ssx) * (ht >> ssy) };
+            most = most.max((2 * (w * ht + chroma) + per_block * (r1 - r0) * (c1 - c0)) as u64);
+        }
+    }
+    let (mr, mc) = (h.mi_rows as u64, h.mi_cols as u64);
+    let mut units = 0;
+    for plane in 0..seq.num_planes() {
+        if h.frame_restoration_type[plane] != consts::RESTORE_NONE {
+            let (sx, sy) = if plane == 0 { (0, 0) } else { (ssx, ssy) };
+            let size = h.loop_restoration_size[plane];
+            let rows = decode::count_units(size, (h.frame_height as usize + sy) >> sy);
+            let cols = decode::count_units(size, (h.frame_width as usize + sx) >> sx);
+            units += (rows * cols) as u64;
+        }
+    }
+    let unit = (size_of::<decode::LrUnit>() + 8) as u64;
+    most + 64 * (mr + mc) + unit * units + mr.div_ceil(16) * mc.div_ceil(16) + (256 << 10)
+}
+
+/// Memoria de cada hilo de mas, en todos los planos: su franja de CDEF (64 filas y 2 de margen
+/// arriba y abajo), las 2 de la anterior que lee la siguiente y las 4 sin filtrar de encima y de
+/// debajo de su grupo; 76 filas, y 64 KB de lo demas.
+fn thread_bytes(width: u32, quarters: u64) -> u64 {
+    let aw = u64::from(width).div_ceil(128) * 128;
+    76 * aw * quarters / 2 + (64 << 10)
 }
 
 fn check_size(seq: &obu::SequenceHeader, h: &obu::FrameHeader, limits: &Limits) -> Result<(), Error> {

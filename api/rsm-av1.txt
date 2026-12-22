@@ -22,6 +22,7 @@ Limits.exact_size: Option<(u32, u32)>
 Limits.max_bytes: u64
 Limits.max_dimension: u32
 Limits.max_pixels: u64
+Limits.threads: usize
 enum Error
 fn decode_still(config: &[u8], data: &[u8], limits: &Limits) -> Result<Frame, Error>
 fn probe(config: &[u8], data: &[u8]) -> Result<(), Error>

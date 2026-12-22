@@ -78,7 +78,8 @@ fn raw(f: &Frame) -> Vec<u8> {
 }
 
 /// Vectores de AV1 (los de libaom, con su `.md5` por trama) en el directorio de
-/// `RSM_AV1_VECTORES`. Se decodifica la primera trama de cada uno y se compara su suma.
+/// `RSM_AV1_VECTORES`. Se decodifica la primera trama de cada uno, con un hilo y con cuatro, y se
+/// compara su suma.
 #[test]
 fn external_vectors() {
     let Some(dir) = std::env::var_os("RSM_AV1_VECTORES") else {
@@ -107,10 +108,14 @@ fn external_vectors() {
         match decode_still(&[], tu, &Limits::default()) {
             Ok(f) => {
                 let got = hex(&md5(&raw(&f)));
-                if got == want {
-                    ok += 1;
-                } else {
+                // Y con cuatro hilos (teselas y filtros), aunque la trama sea pequena.
+                let four = crate::decode_with(&[], tu, &Limits::default(), Some(4)).map(|f| hex(&md5(&raw(&f))));
+                if got != want {
                     failed.push(format!("{name}: md5 {got}, se esperaba {want}"));
+                } else if four.as_ref() != Ok(&want) {
+                    failed.push(format!("{name}: con 4 hilos {four:?}, se esperaba {want}"));
+                } else {
+                    ok += 1;
                 }
             }
             Err(Error::Unsupported(m)) => {
@@ -978,6 +983,191 @@ fn filtered_streams() -> Vec<Vec<u8>> {
 /// superbloques anterior y la restauracion lee fuera de su franja las filas desbloqueadas).
 /// 63feb91 solo aceptaba 8 bits 4:2:0; las sumas de 10 y 12 bits, 4:2:2 y 4:4:4 son las de esa
 /// version quitando esas dos comprobaciones.
+/// Los filtros repartidos en hilos dan lo mismo que en uno: el desbloqueo por franjas (las
+/// horizontales con su margen de 8 filas encima, pares e impares por separado) y CDEF por grupos
+/// de filas de superbloques (con las filas sin filtrar de encima y de debajo copiadas antes).
+#[test]
+fn threaded_filters_match_one_thread() {
+    let planes = |f: Frame| [f.y, f.u, f.v];
+    for data in filtered_streams() {
+        let Ok(one) = crate::decode_with(&[], &data, &Limits::default(), Some(1)) else { continue };
+        let one = planes(one);
+        for n in [2, 3, 4, 7] {
+            let many = planes(crate::decode_with(&[], &data, &Limits::default(), Some(n)).unwrap());
+            assert!(one == many, "{n} hilos");
+        }
+    }
+}
+
+/// Lo mismo con planos suaves puestos a mano tras decodificar las teselas (con datos casi
+/// aleatorios las mascaras del desbloqueo casi nunca dejan filtrar): asi los filtros actuan
+/// tambien en los bordes entre franjas, que es donde un reparto mal hecho se nota.
+#[test]
+fn threaded_filters_on_smooth_planes() {
+    let mut changed = 0;
+    for data in filtered_streams() {
+        let Ok((seq, h, tiles)) = crate::parse(&[], &data, None) else { continue };
+        let run = |threads: usize| {
+            let mut d = decode::Decoder::new(&seq, &h);
+            for (i, t) in tiles.iter().enumerate() {
+                d.decode_tile(t, i / h.tile_cols, i % h.tile_cols).ok()?;
+            }
+            let max = (1u32 << d.bit_depth) - 1;
+            for (k, p) in d.cur.iter_mut().enumerate() {
+                for (i, v) in p.data.iter_mut().enumerate() {
+                    let (x, y) = ((i % p.stride) as u32, (i / p.stride) as u32);
+                    // Rampa suave con un poco de ruido determinista y un escalon cada 8 filas.
+                    let noise = (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)) >> 29;
+                    *v = ((x * 3 + y * 2 + 40 * k as u32 + noise + (y / 8) * 2) % (max + 1)) as u16;
+                }
+            }
+            let before: Vec<Vec<u16>> = d.cur.iter().map(|p| p.data.clone()).collect();
+            d.loop_filter(threads);
+            d.cdef(threads);
+            Some((before, d.cur.iter().map(|p| p.data.clone()).collect::<Vec<_>>()))
+        };
+        let Some((before, one)) = run(1) else { continue };
+        changed += usize::from(before != one);
+        for n in [2, 3, 5] {
+            assert!(run(n).unwrap().1 == one, "{n} hilos");
+        }
+    }
+    assert!(changed > 10, "{changed}");
+}
+
+/// Teselas decodificadas en hilos, cada una con su propio rectangulo: la misma salida (o el mismo
+/// error) que una tras otra, con todas las herramientas menos intrabc (que va en un hilo), en
+/// tramas de varias filas y columnas de teselas.
+#[test]
+fn threaded_tiles_match_one_thread() {
+    let mut r = Rng(0x7e5e_1a5e);
+    let (mut multi, mut ok) = (0, 0);
+    for i in 0..600 {
+        let mut s = Synth::random(&mut r);
+        s.intrabc = false;
+        s.width = 60 + r.below(300) as u32;
+        s.height = 60 + r.below(200) as u32;
+        s.tiles_log2 = (1 + r.below(2) as u32, r.below(3) as u32);
+        let data = s.stream(&mut r);
+        let Ok((_, h, _)) = crate::parse(&[], &data, None) else { continue };
+        if h.tile_cols * h.tile_rows < 2 {
+            continue;
+        }
+        multi += 1;
+        let one = crate::decode_with(&[], &data, &Limits::default(), Some(1)).map(|f| [f.y, f.u, f.v]);
+        ok += usize::from(one.is_ok());
+        for n in [2, 3, 5] {
+            let many = crate::decode_with(&[], &data, &Limits::default(), Some(n)).map(|f| [f.y, f.u, f.v]);
+            assert!(one == many, "flujo {i}, {n} hilos");
+        }
+    }
+    assert!(multi > 150 && ok > 100, "{multi} con varias teselas, {ok} decodificadas");
+}
+
+/// Los hilos de mas cuentan en `max_bytes`: sin sitio, se usa uno; y una trama pequena no reparte.
+#[test]
+fn threads_fit_the_memory_budget() {
+    let data = &filtered_streams()[0];
+    let (seq, h, _) = crate::parse(&[], data, None).unwrap();
+    let q = crate::quarters(seq.mono_chrome, seq.subsampling_x, seq.subsampling_y);
+    let lim = |max_bytes: u64, threads: usize| Limits { max_bytes, threads, ..Limits::default() };
+    // Esta trama es pequena: un hilo aunque se pidan mas y quepan.
+    assert_eq!(crate::threads(&seq, &h, &lim(1 << 30, 8)), 1);
+    let mut big = h.clone();
+    (big.frame_width, big.frame_height) = (2048, 2048);
+    let base_big = crate::work(2048, 2048, q);
+    let each_big = crate::thread_bytes(2048, q);
+    assert_eq!(crate::threads(&seq, &big, &lim(1 << 30, 4)), 4);
+    assert_eq!(crate::threads(&seq, &big, &lim(base_big + 2 * each_big, 4)), 3);
+    assert_eq!(crate::threads(&seq, &big, &lim(base_big + each_big - 1, 4)), 1);
+    assert_eq!(crate::threads(&seq, &big, &lim(1 << 30, 0)), 1);
+    // Teselas: cada hilo tiene el decodificador de una; tantos como teselas como mucho.
+    (big.mi_rows, big.mi_cols, big.tile_rows, big.tile_cols) = (512, 512, 1, 4);
+    (big.mi_row_starts, big.mi_col_starts) = (vec![0, 512], vec![0, 128, 256, 384, 512]);
+    let tile = crate::tile_bytes(&seq, &big);
+    assert_eq!(crate::tile_threads(&seq, &big, &lim(1 << 30, 8)), 4);
+    assert_eq!(crate::tile_threads(&seq, &big, &lim(base_big + 2 * tile, 8)), 2);
+    assert_eq!(crate::tile_threads(&seq, &big, &lim(base_big + tile - 1, 8)), 1);
+    assert_eq!(crate::tile_threads(&seq, &h, &lim(1 << 30, 8)), 1);
+}
+
+/// Lo que copia cada grupo de CDEF a la vez cabe en lo que cuenta `thread_bytes`: tramas anchas
+/// en 4:4:4 de 12 bits (las de mas muestras por fila), con varios hilos.
+#[test]
+fn cdef_copies_fit_thread_bytes() {
+    let mut r = Rng(0xcdef_b17e);
+    let mut s = Synth::random(&mut r);
+    (s.bits, s.sub, s.mono, s.cdef, s.intrabc, s.tiles_log2) = (12, (false, false), false, true, false, (0, 0));
+    (s.width, s.height, s.base_q) = (2048, 300, 100);
+    let data = s.stream(&mut r);
+    let (seq, h0, _) = crate::parse(&[], &data, None).unwrap();
+    assert!(seq.enable_cdef && !h0.coded_lossless);
+    let q = crate::quarters(seq.mono_chrome, seq.subsampling_x, seq.subsampling_y);
+    for width in [2048u32, 8192] {
+        // Mas de 4096 de ancho pide varias teselas: la cabecera se ensancha a mano (CDEF no las mira).
+        let mut h = h0.clone();
+        (h.frame_width, h.mi_cols) = (width, width as usize / 4);
+        let want = crate::thread_bytes(width, q);
+        for threads in [1, 4] {
+            let mut d = decode::Decoder::new(&seq, &h);
+            d.cdef_idx.fill(0);
+            d.skips.fill(false);
+            d.cdef(threads);
+            let peak = d.cdef_peak.load(std::sync::atomic::Ordering::Relaxed);
+            assert!(peak > want / 2 && peak <= want, "{width} px, {threads} hilos: {peak}, se cuentan {want}");
+        }
+    }
+}
+
+/// Lo que reserva el decodificador de una tesela cabe en lo que cuenta `tile_bytes`.
+#[test]
+fn tile_decoder_fits_its_estimate() {
+    let mut r = Rng(0x7e5e_b17e);
+    let mut checked = 0;
+    for _ in 0..200 {
+        let mut s = Synth::random(&mut r);
+        s.intrabc = false;
+        s.width = 60 + r.below(2000) as u32;
+        s.height = 60 + r.below(2000) as u32;
+        s.tiles_log2 = (r.below(3) as u32, r.below(3) as u32);
+        let data = s.stream(&mut r);
+        let Ok((seq, h, _)) = crate::parse(&[], &data, None) else { continue };
+        let want = crate::tile_bytes(&seq, &h);
+        for tr in 0..h.tile_rows {
+            for tc in 0..h.tile_cols {
+                let d = decode::Decoder::for_tile(&seq, &h, tr, tc);
+                let got = d.heap_bytes();
+                assert!(got <= want, "{}x{} tesela {tr},{tc}: {got} > {want}", h.frame_width, h.frame_height);
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 200, "{checked}");
+    // Tramas de 32768 de ancho y de alto, con teselas desiguales: aqui pesa lo que va por toda la
+    // trama (contextos de 32768 / 4 bloques), que el margen fijo no cubre.
+    let s = Synth { width: 64, height: 64, tiles_log2: (0, 0), intrabc: false, ..Synth::random(&mut r) };
+    let data = s.stream(&mut r);
+    let (seq, h0, _) = crate::parse(&[], &data, None).unwrap();
+    let starts = vec![0, 16, 48, 4096, 8192];
+    for wide in [true, false] {
+        let mut h = h0.clone();
+        let (w, ht) = if wide { (32768, 64) } else { (64, 32768) };
+        (h.frame_width, h.frame_height, h.mi_cols, h.mi_rows) = (w, ht, w as usize / 4, ht as usize / 4);
+        if wide {
+            (h.tile_cols, h.tile_rows, h.mi_col_starts, h.mi_row_starts) = (4, 1, starts.clone(), vec![0, 16]);
+        } else {
+            (h.tile_cols, h.tile_rows, h.mi_col_starts, h.mi_row_starts) = (1, 4, vec![0, 16], starts.clone());
+        }
+        let want = crate::tile_bytes(&seq, &h);
+        for tr in 0..h.tile_rows {
+            for tc in 0..h.tile_cols {
+                let got = decode::Decoder::for_tile(&seq, &h, tr, tc).heap_bytes();
+                assert!(got <= want, "{w}x{ht} tesela {tr},{tc}: {got} > {want}");
+            }
+        }
+    }
+}
+
 #[test]
 fn in_place_filters_match_full_copies() {
     let mut got = Vec::new();

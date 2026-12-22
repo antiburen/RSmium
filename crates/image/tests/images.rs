@@ -759,3 +759,15 @@ fn jpeg_row_path_ignores_later_scans() {
     let short = [&one[..one.len() - 8], &[0xff, 0xd9]].concat();
     assert!(!decode(&short, &lim()).unwrap().complete);
 }
+
+/// Los hilos de la decodificacion: lo que se pide, y por defecto los nucleos con tope.
+#[test]
+fn decode_threads_setting() {
+    set_decode_threads(3);
+    assert_eq!(decode_threads(), 3);
+    set_decode_threads(0);
+    let n = decode_threads();
+    assert!((1..=DEFAULT_MAX_DECODE_THREADS).contains(&n), "{n}");
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    assert_eq!(n, cores.min(DEFAULT_MAX_DECODE_THREADS));
+}

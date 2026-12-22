@@ -238,8 +238,10 @@ impl Decoder<'_> {
         for i in 0..step_y {
             for j in 0..step_x {
                 let (rr, cc) = ((row >> sy) + i, (col >> sx) + j);
-                if rr < self.mi_rows && cc < self.mi_cols {
-                    let k = self.mi(rr, cc);
+                // Solo lo que lee el desbloqueo: los bloques de la trama, en las coordenadas del
+                // plano (asi una tesela aparte no escribe fuera de su rectangulo).
+                if rr < (self.mi_rows + sy) >> sy && cc < (self.mi_cols + sx) >> sx {
+                    let k = self.lf_index(plane, rr, cc);
                     self.lf_tx_sizes[plane][k] = tx as u8;
                 }
                 self.set_block_decoded(plane, (sub_row >> sy) + i as isize, (sub_col >> sx) + j as isize);
@@ -683,12 +685,15 @@ impl Decoder<'_> {
         transform::inverse_2d(&mut coefs[..w * h], tx, tx_type, self.b.lossless, bd, rows);
         let max = (1i32 << bd) - 1;
         let p = &mut self.cur[plane];
-        for i in 0..h {
+        for (i, res) in coefs[..w * h].chunks_exact(w).enumerate() {
             let yy = if flip_ud { h - i - 1 } else { i };
-            for j in 0..w {
-                let xx = if flip_lr { w - j - 1 } else { j };
-                let v = p.get(x + xx, y + yy) + coefs[i * w + j];
-                p.set(x + xx, y + yy, v.clamp(0, max));
+            let at = p.at(x, y + yy);
+            let row = &mut p.data[at..at + w];
+            let add = |(d, &r): (&mut u16, &i32)| *d = (i32::from(*d) + r).clamp(0, max) as u16;
+            if flip_lr {
+                row.iter_mut().rev().zip(res).for_each(add);
+            } else {
+                row.iter_mut().zip(res).for_each(add);
             }
         }
         self.coefs = coefs;

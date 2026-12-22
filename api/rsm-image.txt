@@ -41,12 +41,15 @@ common: Limits.max_dimension: u32
 common: Limits.max_pixels: u64
 common: struct Image
 common: struct Limits
+const DEFAULT_MAX_DECODE_THREADS: usize
 enum Error
 enum Format
 fn decode(data: &[u8], limits: &Limits) -> Result<Image, Error>
 fn decode_scaled(data: &[u8], limits: &Limits, denom: u8) -> Result<Image, Error>
+fn decode_threads() -> usize
 fn detect(data: &[u8]) -> Option<Format>
 fn read_info(data: &[u8]) -> Result<Info, Error>
+fn set_decode_threads(threads: usize)
 impl Default for Limits
 impl From<rsm_codec::Error> for Error
 impl Image

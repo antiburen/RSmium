@@ -317,7 +317,7 @@ impl Decoder<'_> {
         }
         let p = &mut self.cur[plane];
         for r in 0..h {
-            let row = (y + r) * p.stride + x;
+            let row = p.at(x, y + r);
             p.data[row..row + w].copy_from_slice(&out[r * w..(r + 1) * w]);
         }
         self.pred = out;
