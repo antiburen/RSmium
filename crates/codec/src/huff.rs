@@ -261,6 +261,29 @@ impl Tree {
         b.consume(len)?;
         Ok(e >> 8)
     }
+
+    /// Como [`Tree::decode`] con al menos 15 bits ya en el acumulador (bucles rapidos): una sola
+    /// comprobacion de entrada invalida por nivel.
+    #[inline(always)]
+    pub fn decode_filled(self, table: &[u32], b: &mut Bits) -> Result<u32, Error> {
+        debug_assert!(b.avail() >= 15);
+        let v = b.peek();
+        let base = self.off as usize;
+        let mut e = table[base + ((v as usize) & ((1usize << self.root) - 1))];
+        if e & LINK != 0 {
+            if e & 0xff == INVALID {
+                return Err(Error::Corrupt("codigo huffman invalido"));
+            }
+            let sb = e & 0x7f;
+            let idx = base + (e >> 8) as usize + (((v >> self.root) as usize) & ((1usize << sb) - 1));
+            e = table[idx];
+            if e & LINK != 0 {
+                return Err(Error::Corrupt("codigo huffman invalido"));
+            }
+        }
+        b.consume_unchecked(e & 0xff);
+        Ok(e >> 8)
+    }
 }
 
 #[cold]

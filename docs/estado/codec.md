@@ -70,6 +70,29 @@ Las cifras de antes son las del código previo medido con el mismo arnés: la ba
 
 Lo que queda en brotli es el bucle de órdenes (orden, distancia, literales), el mismo que en los flujos grandes.
 
+### Bucle de órdenes de brotli, primer paso
+
+Perfil por instrucción frente a brotli 1.2.1 con el mismo muestreador. La referencia gasta el 17,6 % en copias de 16 bytes, el 12 % en decodificar símbolos y un 9 % en estrenar las páginas del anillo de cada flujo. Nosotros gastábamos lo mismo en copias pero con el doble de ciclos, y además:
+
+- `Result<Step>` de la distancia volvía por memoria, escrito a trozos y leído de una vez: la espera de reenvío del almacén era el 7,5 % de las muestras.
+- En cada literal se recargaban los punteros de `Meta` y `Window` y se elegía el modo de contexto.
+
+Cambios, ciclos de Rust antes → después (C apenas varía):
+
+- Distancia y código de orden en línea: del −14 % al −21 %.
+- Literales con un solo árbol en los 64 contextos del tipo de bloque (todos los flujos pequeños q5) sin calcular el contexto.
+- Si la orden no cambia de bloque, el bucle de literales fija una vez el trozo de salida, el mapa (`&[u8; 64]`) y una tabla de contexto `CTX[modo][p1] | CTX[modo][256 + p2]`. Esa tabla se calcula al compilar a partir de las del RFC.
+- Decodificación con los bits ya garantizados (una comprobación por nivel), y órdenes seguidas con el lector de bits en una copia local.
+
+| | 600 B q5 / q11 | 8 KB q5 / q11 | 24 KB q5 / q11 | 2 MB q5 / q11 |
+|---|---|---|---|---|
+| ciclos | −12 % / −3 % | −23 % / −10 % | −26 % / −19 % (JS) | −22 % / −21 % |
+| frente a Chrome | ~60 % / ~57 % | 50 % / 51 % | 46 % / 44 % (JS) | 68 % / 70 % |
+
+Salida idéntica en 332 flujos (300 aleatorios con calidad y ventana al azar), con piezas y trozos de entrada variados.
+
+Lo que sigue: un camino rápido con todo el estado en variables locales y una sola comprobación de límites por orden. Lleva una tabla de órdenes, distancias por meta-bloque, raíz fija de 8 bits y copias con un primer trozo fijo de 16 bytes.
+
 Qué lo ha subido: bucle rápido de inflate como `inflate_fast` (sin puntos de control, varios literales por recarga, bits extra sin comprobar una vez garantizados: gzip un 10 %); copias de 16 bytes sin llamar a `memmove` (brotli un 3,5 %); todas las tablas de un meta-bloque de brotli en un solo búfer reutilizado (flujos pequeños un 2 %). Probado sin ganancia y deshecho: tabla de órdenes desglosada, tabla de distancias precalculada (la carga dependiente cuesta más que la aritmética), mapa y árboles fijados por racha de literales, una sola rama en la decodificación de Huffman, recargar solo con menos de 15 bits en brotli, y un anillo de 64 KiB para inflate (1,5 % a cambio de 32 KiB).
 
 Perfil de lo que queda (brotli q11, funciones sin inlinar): distancia 21 %, código de orden 15 %, literales 13 %, copias 11 %, bucle de órdenes 11 %, `memcpy` de volcar la salida 10 %, tablas 5 %. En inflate: decodificación de Huffman 27 %, bucle 34 %, copias 12 %, copias desde la vuelta anterior 7 %. El tiempo está repartido: son la latencia de las decodificaciones encadenadas y las comprobaciones de límites de Rust seguro.

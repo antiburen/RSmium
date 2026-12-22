@@ -42,6 +42,9 @@ struct Meta {
     bc_tree: [Option<Tree>; 3],
     modes: Vec<u8>,
     lit_map: Vec<u8>,
+    /// Por tipo de bloque de literales: el arbol si sus 64 contextos usan el mismo (no hace falta
+    /// calcular el contexto), o `u32::MAX`.
+    lit_one: Vec<u32>,
     dist_map: Vec<u8>,
     lit: Vec<Tree>,
     cmd: Vec<Tree>,
@@ -306,6 +309,7 @@ fn read_compressed_header(br: &mut Bits, mlen: u32, ht: &mut Vec<u32>) -> Result
     }
     let ntl = read_varlen(br)? as usize;
     let lit_map = if ntl >= 2 { read_context_map(br, 64 * nbl[0] as usize, ntl, ht)? } else { vec![0; 64 * nbl[0] as usize] };
+    let lit_one = lit_map.chunks_exact(64).map(|c| if c.iter().all(|&t| t == c[0]) { c[0] as u32 } else { u32::MAX }).collect();
     let ntd = read_varlen(br)? as usize;
     let dist_map = if ntd >= 2 { read_context_map(br, 4 * nbl[2] as usize, ntd, ht)? } else { vec![0; 4 * nbl[2] as usize] };
     // Las raices de todos los codigos que faltan, mas un poco por subtablas: casi nunca crece.
@@ -332,6 +336,7 @@ fn read_compressed_header(br: &mut Bits, mlen: u32, ht: &mut Vec<u32>) -> Result
         bc_tree,
         modes,
         lit_map,
+        lit_one,
         dist_map,
         lit,
         cmd,
@@ -511,6 +516,10 @@ fn read_prefix(br: &mut Bits, alpha: usize, ht: &mut Vec<u32>) -> Result<Tree, E
     Tree::build(ht, lens, root, true)
 }
 
+/// Cambio de bloque. Toma y devuelve el lector por valor: asi el de los bucles rapidos no sale de
+/// sus registros (solo este camino, poco frecuente, lo pasa por memoria).
+#[cold]
+#[inline(never)]
 fn switch_block(m: &mut Meta, br: &mut Bits, cat: usize) -> Result<(), Error> {
     let (Some(tt), Some(ct)) = (m.bt_tree[cat], m.bc_tree[cat]) else {
         return Err(Error::Corrupt("cambio de bloque"));
@@ -565,7 +574,19 @@ fn commands(m: &mut Meta, br: &mut Bits, win: &mut Window, out: &mut Vec<u8>, ma
                     return Err(Error::Truncated);
                 }
                 if br.bytes_left() >= SAFE_BYTES {
-                    fast_command(m, br, win, max, window)?;
+                    // Ordenes seguidas con el lector en una copia local (en registros), mientras
+                    // sobren entrada y sitio.
+                    let mut b = *br;
+                    let r = loop {
+                        if let Err(e) = fast_command(m, &mut b, win, max, window) {
+                            break Err(e);
+                        }
+                        if m.cur.remaining == 0 || !matches!(m.step, Step::Start) || win.free() == 0 || b.bytes_left() < SAFE_BYTES {
+                            break Ok(());
+                        }
+                    };
+                    *br = b;
+                    r?;
                     continue;
                 }
                 // Con entrada de sobra no hace falta punto de control: una orden con sus cambios
@@ -653,13 +674,44 @@ fn fast_command(m: &mut Meta, br: &mut Bits, win: &mut Window, max: u64, window:
         return Ok(());
     }
     if ins > 0 {
-        let (mut p1, mut p2) = (win.back(1) as usize, win.back(2) as usize);
-        for _ in 0..ins {
-            let b = literal(m, br, p1, p2)?;
-            win.data[win.idx] = b;
-            win.idx += 1;
-            p2 = p1;
-            p1 = b as usize;
+        let bt = m.cur.bt[0] as usize;
+        if m.cur.bc[0] >= ins {
+            // Sin cambio de bloque: el mapa, el modo y la salida se fijan una vez por orden.
+            m.cur.bc[0] -= ins;
+            let at = win.idx;
+            let one = m.lit_one[bt];
+            let (mut p1, mut p2) = if one == u32::MAX { (win.back(1) as usize, win.back(2) as usize) } else { (0, 0) };
+            let dst = &mut win.data[at..at + ins as usize];
+            let (ht, trees) = (&m.ht[..], &m.lit[..]);
+            if one != u32::MAX {
+                // Un solo arbol: ni contexto.
+                let tree = trees[one as usize];
+                for d in dst {
+                    br.refill();
+                    *d = tree.decode_filled(ht, br)? as u8;
+                }
+            } else {
+                let map: &[u8; 64] = m.lit_map[bt * 64..bt * 64 + 64].try_into().map_err(|_| Error::Corrupt("estado"))?;
+                let lut = &CTX[m.modes[bt] as usize & 3];
+                for d in dst {
+                    br.refill();
+                    let ctx = (lut[p1] | lut[256 + p2]) as usize & 63;
+                    let v = trees[map[ctx] as usize].decode_filled(ht, br)? as u8;
+                    *d = v;
+                    p2 = p1;
+                    p1 = v as usize;
+                }
+            }
+            win.idx = at + ins as usize;
+        } else {
+            let (mut p1, mut p2) = (win.back(1) as usize, win.back(2) as usize);
+            for _ in 0..ins {
+                let b = literal_filled(m, br, p1, p2)?;
+                win.data[win.idx] = b;
+                win.idx += 1;
+                p2 = p1;
+                p1 = b as usize;
+            }
         }
     }
     if m.cur.remaining == 0 {
@@ -677,6 +729,7 @@ fn fast_command(m: &mut Meta, br: &mut Bits, win: &mut Window, max: u64, window:
 }
 
 /// Codigo de orden y extras: (insercion, copia, codigo).
+#[inline(always)]
 fn read_command(m: &mut Meta, br: &mut Bits) -> Result<(u32, u32, u32), Error> {
     br.refill();
     if m.cur.bc[1] == 0 {
@@ -699,7 +752,7 @@ fn insert(m: &mut Meta, br: &mut Bits, win: &mut Window, out: &mut Vec<u8>, mut 
     // lee menos de 16 bytes, asi que no puede faltar entrada a medias.
     let fast = (left as usize).min(win.free()).min(br.bytes_left() / 16);
     for i in 0..fast {
-        let b = match literal(m, br, p1, p2) {
+        let b = match literal_filled(m, br, p1, p2) {
             Ok(b) => b,
             Err(e) => {
                 // Solo un error de datos: la entrada no puede faltar aqui.
@@ -746,6 +799,44 @@ fn insert(m: &mut Meta, br: &mut Bits, win: &mut Window, out: &mut Vec<u8>, mut 
     Ok(())
 }
 
+/// Contexto de literal por modo (LSB6, MSB6, UTF8, con signo) en una sola consulta:
+/// `CTX[modo][p1] | CTX[modo][256 + p2]`. Se calcula al compilar a partir de las tablas del RFC.
+static CTX: [[u8; 512]; 4] = ctx_lut();
+
+const fn ctx_lut() -> [[u8; 512]; 4] {
+    let mut t = [[0u8; 512]; 4];
+    let mut i = 0;
+    while i < 256 {
+        t[0][i] = (i & 63) as u8;
+        t[1][i] = (i >> 2) as u8;
+        t[2][i] = LUT0[i];
+        t[2][256 + i] = LUT1[i];
+        t[3][i] = LUT2[i] << 3;
+        t[3][256 + i] = LUT2[i];
+        i += 1;
+    }
+    t
+}
+
+/// Como [`literal`] con al menos 16 bytes de entrada por delante: tras `refill` hay 56 bits.
+#[inline(always)]
+fn literal_filled(m: &mut Meta, br: &mut Bits, p1: usize, p2: usize) -> Result<u8, Error> {
+    br.refill();
+    if m.cur.bc[0] == 0 {
+        switch_block(m, br, 0)?;
+    }
+    m.cur.bc[0] -= 1;
+    let bt = m.cur.bt[0] as usize;
+    let ctx = match m.modes[bt] {
+        0 => p1 & 63,
+        1 => p1 >> 2,
+        2 => (LUT0[p1] | LUT1[p2]) as usize,
+        _ => ((LUT2[p1] << 3) | LUT2[p2]) as usize,
+    };
+    let tree = m.lit_map[bt * 64 + ctx] as usize;
+    Ok(m.lit[tree].decode_filled(&m.ht, br)? as u8)
+}
+
 #[inline(always)]
 fn literal(m: &mut Meta, br: &mut Bits, p1: usize, p2: usize) -> Result<u8, Error> {
     br.refill();
@@ -766,6 +857,7 @@ fn literal(m: &mut Meta, br: &mut Bits, p1: usize, p2: usize) -> Result<u8, Erro
 
 /// Distancia de la orden: deja la copia lista (`Step::Copy`) o escribe la palabra del
 /// diccionario.
+#[inline(always)]
 fn distance(m: &mut Meta, br: &mut Bits, win: &mut Window, max: u64, window: u64, copy: u32, cmd: u32) -> Result<Step, Error> {
     let dcode = if cmd < 128 {
         0
@@ -933,6 +1025,7 @@ mod tests {
             bc_tree: [Some(bcount), None, None],
             modes: Vec::new(),
             lit_map: Vec::new(),
+            lit_one: Vec::new(),
             dist_map: Vec::new(),
             lit: Vec::new(),
             cmd: Vec::new(),
