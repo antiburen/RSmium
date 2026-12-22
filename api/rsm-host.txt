@@ -9,7 +9,7 @@ CacheHub:: fn memory(&self) -> u64
 CacheHub:: fn new() -> CacheHub
 CacheHub:: fn open_profile(&mut self, dir: &Path, encrypt: bool)
 CacheHub:: fn open_store(&mut self, store: Box<dyn Store>)
-CacheHub:: fn receive(&mut self, incognito: bool, client: Client, part: &OriginKey, data: &[u8]) -> Result<(), String>
+CacheHub:: fn receive(&mut self, incognito: bool, client: Client, part: &OriginKey, data: &[u8], embedder: Embedder) -> Result<(), String>
 CacheHub:: fn replies(&mut self) -> Vec<(Client, Delivery)>
 CacheHub:: fn set_waker(&mut self, w: Wake)
 CacheHub:: fn tick(&mut self)
@@ -21,6 +21,7 @@ CoordHub:: fn has_out(&self) -> bool
 CoordHub:: fn locks(&mut self, c: Client, key: &Key, op: LockOp) -> Result<(), String>
 CoordHub:: fn new() -> CoordHub
 CoordHub:: fn take_out(&mut self) -> Vec<Out>
+DocContext:: fn features(&self) -> u32
 DocContext:: fn may_become(&self, url: &Url) -> bool
 DocContext:: fn network_url(&self) -> Option<Url>
 Entry:: fn blocked(&mut self, why: impl Into<String>)
@@ -158,16 +159,20 @@ Processes:: fn console(&self, page: PageId) -> Vec<String>
 Processes:: fn content(&self, page: PageId) -> Option<&Arc<rsm_gfx::Image>>
 Processes:: fn create_page(&mut self, o: PageOptions) -> Result<PageId, String>
 Processes:: fn dialog_reply(&mut self, page: PageId, dialog: u32, accepted: bool, text: Option<String>)
+Processes:: fn dialog_waiting(&self, page: PageId, dialog: u32) -> bool
 Processes:: fn document_data(&mut self, page: PageId, doc: DocumentId, data: &[u8]) -> bool
 Processes:: fn document_end(&mut self, page: PageId, doc: DocumentId, error: Option<NetErrorCode>)
 Processes:: fn document_timing(&mut self, page: PageId, doc: DocumentId, body: &rsm_net::BodyTiming)
 Processes:: fn drawn(&self, page: PageId) -> bool
 Processes:: fn edit(&mut self, page: PageId, command: EditCommand, text: Option<String>)
+Processes:: fn exit_fullscreen(&mut self, top: PageId) -> bool
+Processes:: fn fetch_threads(&self, page: PageId) -> (usize, usize)
 Processes:: fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool)
 Processes:: fn forget_retired(&mut self, incognito: bool)
 Processes:: fn frame_leave_answer(&mut self, top: PageId, go: bool)
 Processes:: fn frame_pages(&self, top: PageId) -> Vec<(PageId, u8, String)>
 Processes:: fn freeze(&mut self, page: PageId)
+Processes:: fn fullscreen_reply(&mut self, top: PageId, granted: bool)
 Processes:: fn gl_layers(&self, page: PageId) -> Vec<(u32, rsm_protocol::GlRect)>
 Processes:: fn has_frames(&self, top: PageId) -> bool
 Processes:: fn has_page(&self, page: PageId) -> bool
@@ -179,6 +184,7 @@ Processes:: fn memory_report(&self) -> Vec<ProcessInfo>
 Processes:: fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes
 Processes:: fn page_at(&self, top: PageId, x: i32, y: i32) -> (PageId, (i32, i32))
 Processes:: fn page_doc(&self, page: PageId) -> Option<DocumentId>
+Processes:: fn page_fetches(&self, page: PageId) -> usize
 Processes:: fn page_in_background(&self, page: PageId) -> Option<bool>
 Processes:: fn page_key(&self, page: PageId) -> Option<&SiteKey>
 Processes:: fn page_pid(&self, page: PageId) -> Option<u32>
@@ -330,14 +336,15 @@ host: PageEvent::BeforeUnload { page: PageId, ask: bool, frame: bool }
 host: PageEvent::Clipboard { page: PageId, text: String }
 host: PageEvent::ContextMenu { page: PageId, info: ContextMenuInfo }
 host: PageEvent::Cursor { page: PageId, cursor: Cursor }
-host: PageEvent::Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String }
+host: PageEvent::Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String, embedded: bool }
 host: PageEvent::Download { page: PageId, url: Url }
 host: PageEvent::Favicon { page: PageId, image: Arc<rsm_gfx::Image> }
 host: PageEvent::FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }
 host: PageEvent::FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool }
 host: PageEvent::Frame { page: PageId, damage: Vec<Rect> }
 host: PageEvent::Frozen { page: PageId, ok: bool }
-host: PageEvent::Fullscreen { page: PageId, on: bool }
+host: PageEvent::FullscreenEnded { page: PageId }
+host: PageEvent::FullscreenRequest { page: PageId, origin: String }
 host: PageEvent::GlFrame { page: PageId }
 host: PageEvent::Gone { page: PageId, reason: GoneReason }
 host: PageEvent::HistoryGo { page: PageId, delta: i32 }
@@ -394,7 +401,7 @@ host::fonts: FontShare.source: Arc<DirSource>
 host::fonts: const UI_FONT_BUDGET: usize
 host::fonts: struct FontServer
 host::fonts: struct FontShare
-host::isolation: use rsm_net::isolation::{FEATURE, Isolation}
+host::isolation: use rsm_net::isolation::Isolation
 idb: fn host_of(origin: &str) -> &str
 idb: struct IdbHub
 impl CacheHub
@@ -443,11 +450,14 @@ netlog: struct NetLog
 network::broker: DocContext.address_space: rsm_net::AddressSpace
 network::broker: DocContext.isolation: crate::host::isolation::Isolation
 network::broker: DocContext.origin: Origin
+network::broker: DocContext.policy: rsm_net::permissions_policy::Policy
 network::broker: DocContext.top_origin: Origin
 network::broker: DocContext.top_site: Site
 network::broker: DocContext.url: Url
 network::broker: Reject::Policy(&'static str)
 network::broker: const MAX_FETCHES_PER_PAGE: usize
+network::broker: const MAX_FETCH_THREADS_PER_PAGE: usize
+network::broker: const MAX_FETCH_THREADS_PER_RENDERER: usize
 network::broker: enum Reject
 network::broker: fn build_request(doc: &DocContext, url: &str, method: &str, headers: &[(String, String)], body: Option<Vec<u8>>, dest: p::Destination, mode: p::RequestMode, credentials: p::Credentials, cache: p::CacheMode, redirect: p::RedirectMode, referrer: p::ReferrerPolicy) -> Result<Request, Reject>
 network::broker: fn destination(d: p::Destination) -> Destination
@@ -457,7 +467,7 @@ network::broker: fn form_navigation(method: &str, content_type: Option<&str>, bo
 network::broker: fn is_pdf_mime(content_type: &str) -> bool
 network::broker: fn mime_essence(content_type: &str) -> String
 network::broker: fn opaque_content_class(content_type: &str) -> String
-network::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, csp: Option<Arc<std::sync::Mutex<Option<String>>>>, worker: Option<crate::csp::WorkerSlot>, mut log: Option<crate::netlog::Entry>)
+network::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, (page, request): (p::PageId, p::RequestId), csp: Option<Arc<std::sync::Mutex<Option<String>>>>, worker: Option<crate::csp::WorkerSlot>, mut log: Option<crate::netlog::Entry>, gone: &Mutex<bool>)
 network::broker: fn to_document_head(h: &rsm_net::ResponseHead) -> p::ResponseHead
 network::broker: struct DocContext
 network::scripts: ScriptPolicy.enabled: bool

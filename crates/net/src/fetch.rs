@@ -998,6 +998,11 @@ impl Fetcher {
         Ok(None)
     }
 
+    fn embeddable(&self, headers: &Headers) -> bool {
+        let require = crate::isolation::Coep::RequireCorp;
+        self.req.initiator.as_ref().is_some_and(|i| crate::isolation::corp_allows(i, &self.url, headers, require, true, false).is_ok())
+    }
+
     fn head(&self, resp: &Resp, response_type: ResponseType) -> ResponseHead {
         let mut security = self.security.clone();
         security.tls = resp.tls.clone();
@@ -1010,6 +1015,8 @@ impl Fetcher {
             headers: resp.headers.clone(),
             version: resp.version,
             response_type,
+            embeddable: self.embeddable(&resp.headers),
+            credentials: self.include_credentials(&self.url),
             from_cache: resp.from_cache,
             remote_addr: resp.remote,
             address_space: resp.space(),

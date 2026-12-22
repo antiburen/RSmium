@@ -79,8 +79,11 @@ No soportado o pendiente:
 - El marco se compone recto y opaco: no se aplican transformaciones, opacidad ni esquinas redondeadas de su elemento. Lo que la
   página pinta encima de un marco se respeta por rectángulos.
 - La rueda no pasa a la página al llegar al final de un marco; el tabulador no cruza de un marco a otro; la búsqueda no entra en
-  los marcos; sin pantalla completa.
-- `allow`, `credentialless`, la directiva `sandbox` de CSP y `frame-src` en un `<meta>`. Los permisos que pide un marco se deniegan, salvo el acceso al almacenamiento.
+  los marcos.
+- Política de permisos (`allow`, `allowfullscreen` y la cabecera `Permissions-Policy`, con la de cada documento de arriba):
+  solo `fullscreen`, `picture-in-picture` y `cross-origin-isolated`. Se analizan 4 KiB de `allow`, en directivas enteras.
+  Sin `-Report-Only`, informes ni `document.featurePolicy`.
+- `credentialless`, la directiva `sandbox` de CSP y `frame-src` en un `<meta>`. Los permisos que pide un marco se deniegan, salvo el acceso al almacenamiento.
 - Storage Access API: sin `requestStorageAccessFor`, sin `requestStorageAccess({...})` para otros almacenamientos ni la
   cabecera `Sec-Fetch-Storage-Access`; el acceso no pasa a la siguiente carga del marco (se vuelve a pedir, sin
   preguntar). El marco aislado necesita `allow-storage-access-by-user-activation`.

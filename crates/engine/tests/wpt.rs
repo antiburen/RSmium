@@ -20,6 +20,40 @@ const MIN_TURNS: usize = 300;
 /// Tiempo real sin que acabe ninguna subprueba tras el que se da por colgada.
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// `testdriver-vendor.js` del arnes: los clics de `test_driver` son clics de verdad del motor.
+const TESTDRIVER: &str = r#"
+window.__clicks = [];
+if (window.test_driver_internal) {
+  test_driver_internal.click = (element, at) => new Promise(done => __clicks.push({ x: Math.round(at.x), y: Math.round(at.y), done }));
+}
+"#;
+
+/// Hace de navegador: concede la pantalla completa (con una ventana mayor) y la quita.
+fn serve_fullscreen(t: &mut Test) -> usize {
+    let asked = std::mem::take(&mut t.host.fullscreen);
+    for &(id, on) in &asked {
+        if id != 0 {
+            let (w, h) = if on { (1280, 800) } else { (800, 600) };
+            t.page.fullscreen_reply(&mut t.host, id, on);
+            t.page.resize(&mut t.host, w, h, 1.0);
+        }
+    }
+    asked.len()
+}
+
+/// Da los clics que pidio `test_driver`, uno por vuelta.
+fn serve_clicks(t: &mut Test) {
+    let next = t.page.eval(&mut t.host, "self.__clicks && __clicks.length ? __clicks[0].x + ',' + __clicks[0].y : ''");
+    let click = next.and_then(|r| r.ok()).and_then(|r| {
+        let (x, y) = r.trim_matches('"').split_once(',')?;
+        Some((x.parse::<i32>().ok()?, y.parse::<i32>().ok()?))
+    });
+    if let Some((x, y)) = click {
+        t.click(x, y);
+        let _ = t.page.eval(&mut t.host, "__clicks.shift().done()");
+    }
+}
+
 const REPORT: &str = r#"
 setup({ output: false, explicit_timeout: true });
 window.__wptDone = 0;
@@ -164,6 +198,7 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
         s.canvas_noise = false;
     }
     t.resource(&format!("{origin}/resources/testharnessreport.js"), "text/javascript", REPORT);
+    t.resource(&format!("{origin}/resources/testdriver-vendor.js"), "text/javascript", TESTDRIVER);
     for (p, body) in extra {
         t.resource(&format!("{origin}{p}"), "text/javascript", body.as_bytes());
     }
@@ -204,6 +239,8 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
             break;
         }
         serve(&mut t, &server, &mut served);
+        serve_clicks(&mut t);
+        serve_fullscreen(&mut t);
         t.tick(if i < 100 { 10 } else { 100 });
         if i.is_multiple_of(10) {
             t.paint();

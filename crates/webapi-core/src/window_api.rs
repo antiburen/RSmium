@@ -914,6 +914,17 @@ fn history_state(cx: &Cx, rt: &mut Runtime, call: &CallInfo, replace: bool) -> H
 fn dialog(kind: u8) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
     move |cx, rt, call| {
         let msg = if call.args.is_empty() { String::new() } else { arg_str(cx, rt, call, 0)? };
+        let leaving = cx.page.borrow().leaving;
+        if let Some(event) = leaving {
+            let name = ["alert", "confirm", "prompt"][usize::from(kind.min(2))];
+            let shown: String = msg.chars().take(200).collect();
+            cx.console(ConsoleLevel::Error, &format!("Blocked {name}('{shown}') during {event}."));
+            return match kind {
+                0 => UNDEF,
+                1 => boolean(false),
+                _ => Ok(Value::NULL),
+            };
+        }
         match kind {
             0 => {
                 cx.host().alert(&msg);
@@ -1032,7 +1043,7 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .method("prompt", 0, dialog(2))
         .method("matchMedia", 1, match_media)
         .method("getSelection", 0, crate::range::get_selection)
-        .method("getComputedStyle", 1, crate::cssom::get_computed_style)
+        .method("getComputedStyle", 1, |cx, rt, c| (crate::areas::areas().computed_style)(cx, rt, c))
         .method("focus", 0, |_, _, _| UNDEF)
         .method("blur", 0, |_, _, _| UNDEF)
         .method("close", 0, |_, _, _| UNDEF)

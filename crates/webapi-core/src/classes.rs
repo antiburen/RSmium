@@ -172,7 +172,7 @@ pub(crate) fn register_all(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Classes> {
     crate::range::register(cx, rt, &mut reg)?;
     crate::traversal::register(cx, rt, &mut reg)?;
     crate::geometry::register(cx, rt, &mut reg)?;
-    crate::cssom::register(cx, rt, &mut reg)?;
+    (crate::areas::areas().cssom_register)(cx, rt, &mut reg)?;
     crate::markup::register(cx, rt, &mut reg)?;
     crate::eventloop::register(cx, rt, &mut reg)?;
     crate::observers::register(cx, rt, &mut reg)?;

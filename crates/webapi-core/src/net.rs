@@ -281,6 +281,20 @@ pub struct ResponseData {
     pub partial: Vec<u8>,
 }
 
+/// Ranura oculta de una `Response` opaca: los nombres, separados por comas, de las marcas que le
+/// puso el navegador (`rsm_cache_wire::MARK_EMBEDDABLE`). Cache Storage las guarda con ella.
+#[doc(hidden)] // interno de rsm-webapi
+pub const SLOT_MARKS: &str = "marks";
+
+/// Las marcas de `from` pasan a su copia.
+fn copy_marks(cx: &Cx, rt: &mut Runtime, from: Value, to: Value) -> Res<()> {
+    let marks = cx.slot_get(rt, from, SLOT_MARKS)?;
+    if !marks.is_undefined() {
+        cx.slot_set(rt, to, SLOT_MARKS, marks)?;
+    }
+    Ok(())
+}
+
 /// Peticion de red en curso.
 #[doc(hidden)] // interno de rsm-webapi
 pub struct Inflight {
@@ -1031,6 +1045,13 @@ pub fn on_response(cx: &Cx, rt: &mut Runtime, id: RequestId, head: &ResponseHead
         partial: Vec::new(),
     };
     let resp = new_response(cx, rt, rd, headers, None)?;
+    if opaque && !head.headers.is_empty() {
+        let keep = rt.root(resp);
+        let names: Vec<&str> = head.headers.iter().map(|(k, _)| k.as_str()).collect();
+        let marks = rt.string(&names.join(","))?;
+        cx.slot_set(rt, resp, SLOT_MARKS, marks)?;
+        drop(keep);
+    }
     if opaque {
         cx.page.borrow_mut().net.inflight.remove(&id);
     } else if let Some(inf) = cx.page.borrow_mut().net.inflight.get_mut(&id) {
@@ -1829,6 +1850,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 let Some(rd) = rd else { return Ok(Value::NULL) };
                 let copy = new_response(cx, rt, rd, hd, None)?;
                 cx.slot_set(rt, copy, "stream", b)?;
+                copy_marks(cx, rt, call.this, copy)?;
                 return Ok(copy);
             }
             // Con el cuerpo aun llegando, la copia se apunta a la misma peticion.
@@ -1862,6 +1884,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 Some(rd) => new_response(cx, rt, rd, hd, None)?,
                 None => return Ok(Value::NULL),
             };
+            copy_marks(cx, rt, call.this, copy)?;
             if let Some(id) = request {
                 let root = rt.root(copy);
                 if let Some(inf) = cx.page.borrow_mut().net.inflight.get_mut(&id) {

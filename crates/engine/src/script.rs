@@ -9,8 +9,8 @@
 //! y se atiende al volver, en `Doc::drain`.
 //!
 //! Decisiones:
-//! - `alert` se muestra sin esperar; `confirm` devuelve `false` y `prompt` `null` al momento,
-//!   como un dialogo suprimido, con un aviso en la consola. Ningun dialogo bloquea la pagina.
+//! - `alert`, `confirm` y `prompt` bloquean el script hasta que se contestan
+//!   (`ScriptServices::dialog`); la espera no gasta su presupuesto de tiempo, que es de CPU.
 //! - `:hover` y `:active` salen de la vista; `:visited` nunca llega a los scripts.
 //!
 //! No soportado: la seleccion hecha por scripts no se pinta; `IntersectionObserver` no
@@ -32,6 +32,8 @@ use std::time::{Duration, Instant};
 
 /// Mensajes de consola que se guardan entre dos vaciados.
 const MAX_CONSOLE: usize = 256;
+/// Bytes que puede tener el texto de un dialogo (el navegador ensena menos).
+const MAX_DIALOG: usize = 16 << 10;
 /// Peticiones, navegaciones y demas avisos que se guardan entre dos vaciados.
 const MAX_QUEUED: usize = 4096;
 
@@ -49,7 +51,6 @@ pub(crate) enum Outgoing {
 pub(crate) struct Queue {
     pub console: Vec<(ConsoleLevel, String, String, u32)>,
     pub console_dropped: u32,
-    pub alerts: Vec<String>,
     /// Con el worker que la pidio (0: el documento).
     pub fetches: Vec<(u64, w::FetchRequest, u32)>,
     pub aborts: Vec<u64>,
@@ -75,6 +76,10 @@ pub(crate) struct Queue {
     pub window_navs: Vec<(w::WindowRef, String, bool, bool)>,
     pub title: Option<String>,
     pub frame: bool,
+    /// Pantalla completa: (numero de peticion, entrar).
+    pub fullscreen: Vec<(u32, bool)>,
+    /// Marcos cuyo elemento salio de la pantalla completa.
+    pub frame_exits: Vec<u32>,
     /// Elementos insertados, o cuyo recurso cambio.
     pub resources: Vec<NodeId>,
     /// `<img>` cuya imagen puede ser otra, y si la cambiaron sus atributos.
@@ -200,17 +205,7 @@ impl Script {
         let waited = o.navigation.response.marks.last().copied().unwrap_or(0.0).clamp(0.0, 3_600_000.0);
         let start = start.checked_sub(std::time::Duration::from_secs_f64(waited / 1000.0)).unwrap_or(start);
         let clock = Rc::new(Clock { start, time: Cell::new(time), held: Cell::new(None) });
-        let bridge = Bridge {
-            view: loan.clone(),
-            q: q.clone(),
-            services: o.services.clone(),
-            clock: clock.clone(),
-            warned: false,
-            waker,
-            threads: None,
-            kit: None,
-            fonts,
-        };
+        let bridge = Bridge { view: loan.clone(), q: q.clone(), services: o.services.clone(), clock: clock.clone(), waker, threads: None, kit: None, fonts };
         let options = w::WindowOptions {
             url: url.as_str().to_string(),
             referrer: o.referrer.clone(),
@@ -304,8 +299,6 @@ struct Bridge {
     q: Rc<RefCell<Queue>>,
     services: Rc<RefCell<dyn ScriptServices>>,
     clock: Rc<Clock>,
-    /// Ya se aviso de que los dialogos no bloquean.
-    warned: bool,
     waker: host::Waker,
     /// Servicios de los workers, creados con el primero.
     threads: Option<std::sync::Arc<dyn w::ThreadServices>>,
@@ -413,16 +406,9 @@ impl Bridge {
         })
     }
 
-    fn dialog_warning(&mut self, what: &str) {
-        if !std::mem::replace(&mut self.warned, true) {
-            w::Host::console(
-                self,
-                w::ConsoleLevel::Warn,
-                &format!("{what}() does not block in this browser: it returns at once as a dismissed dialog."),
-                "",
-                0,
-            );
-        }
+    /// Abre un dialogo y espera la respuesta (ver `ScriptServices::dialog`).
+    fn dialog(&mut self, kind: host::ScriptDialog<'_>, message: &str) -> Option<String> {
+        self.services(None, |s| s.dialog(kind, crate::util::truncate(message, MAX_DIALOG)))
     }
 
     /// Caja de contenido de un elemento: (ancho, alto), a partir de su caja de borde.
@@ -465,18 +451,13 @@ impl w::Host for Bridge {
         q.console.push((level(l), crate::util::truncate(message, 4096).to_string(), crate::util::truncate(source, 1024).to_string(), line));
     }
     fn alert(&mut self, message: &str) {
-        let mut q = self.q.borrow_mut();
-        if q.alerts.len() < 4 {
-            q.alerts.push(crate::util::truncate(message, 4096).to_string());
-        }
+        self.dialog(host::ScriptDialog::Alert, message);
     }
-    fn confirm(&mut self, _message: &str) -> bool {
-        self.dialog_warning("confirm");
-        false
+    fn confirm(&mut self, message: &str) -> bool {
+        self.dialog(host::ScriptDialog::Confirm, message).is_some()
     }
-    fn prompt(&mut self, _message: &str, _default: &str) -> Option<String> {
-        self.dialog_warning("prompt");
-        None
+    fn prompt(&mut self, message: &str, default: &str) -> Option<String> {
+        self.dialog(host::ScriptDialog::Prompt(crate::util::truncate(default, MAX_DIALOG)), message)
     }
 
     fn screen_info(&mut self) -> Option<w::ScreenInfo> {
@@ -710,6 +691,7 @@ impl w::Host for Bridge {
                         "before" => PseudoElement::Before,
                         "after" => PseudoElement::After,
                         "marker" => PseudoElement::Marker,
+                        "backdrop" => PseudoElement::Backdrop,
                         "placeholder" => PseudoElement::Placeholder,
                         _ => return None,
                     };
@@ -925,6 +907,24 @@ impl w::Host for Bridge {
     }
     fn request_storage_access(&mut self, id: u32) -> Option<bool> {
         self.services(Some(false), |s| s.request_storage_access(id))
+    }
+    fn fullscreen_allowed(&mut self) -> bool {
+        self.services(false, |s| s.fullscreen_allowed())
+    }
+    fn fullscreen(&mut self, id: u32, on: bool) {
+        let mut q = self.q.borrow_mut();
+        if q.fullscreen.len() < MAX_QUEUED {
+            q.fullscreen.push((id, on));
+        }
+    }
+    fn fullscreen_stack(&mut self, doc: &Document, stack: &[NodeId]) {
+        self.view((), |v, _| v.set_fullscreen(doc, stack));
+    }
+    fn frame_fullscreen_exit(&mut self, frame: u32) {
+        let mut q = self.q.borrow_mut();
+        if q.frame_exits.len() < MAX_QUEUED {
+            q.frame_exits.push(frame);
+        }
     }
     fn permission_state(&mut self, what: rsm_webapi::Permission) -> Option<bool> {
         self.services(None, |s| s.permission_state(what))
@@ -1332,6 +1332,7 @@ pub(crate) fn fetch_request(r: &w::FetchRequest) -> host::FetchRequest {
             "manual" => R::Manual,
             _ => R::Follow,
         },
+        keepalive: r.keepalive,
         worker: 0,
     }
 }

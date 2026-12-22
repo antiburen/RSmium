@@ -114,6 +114,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             },
             notifications: Some(true),
             cross_origin_isolated: true,
+            features: frame_features::FULLSCREEN,
         },
         ToRenderer::FrameContext {
             page: 4,
@@ -127,6 +128,8 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             cookies_blocked: true,
             look: FrameLook { no_scrollbars: true, margin: (Some(0), None) },
         },
+        ToRenderer::Fullscreen { page: 1, doc: 2, request: 3, on: true },
+        ToRenderer::FrameFullscreen { page: 1, doc: 2, frame: 3, on: false },
         ToRenderer::FrameLoaded { page: 1, doc: 2, frame: 3 },
         ToRenderer::FrameMessage {
             page: 1,
@@ -241,8 +244,11 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             referrer_policy: ReferrerPolicy::NoReferrer,
             replace: false,
             look: FrameLook { no_scrollbars: true, margin: (None, Some(7)) },
-            allow: "cross-origin-isolated".into(),
+            allow: "fullscreen; cross-origin-isolated".into(),
+            allowfullscreen: true,
         },
+        ToBrowser::Fullscreen { page: 1, doc: 2, request: 3, on: true },
+        ToBrowser::FrameFullscreen { page: 1, doc: 2, frame: 3, on: true },
         ToBrowser::FrameDetach { page: 1, doc: 2, frame: 3 },
         ToBrowser::FramePlacements {
             page: 1,
@@ -513,6 +519,7 @@ fn frame_messages_are_bounded() {
         replace: false,
         look: FrameLook::default(),
         allow: if sandbox == 7 { "a".repeat(limits::MAX_FRAME_ALLOW + 1) } else { String::new() },
+        allowfullscreen: false,
     };
     assert!(nav("ok", 0).validate().is_ok());
     assert!(nav("ok", 7).validate().is_err());
@@ -530,6 +537,7 @@ fn frame_messages_are_bounded() {
         replace: false,
         look: FrameLook { margin: (m, m), ..FrameLook::default() },
         allow: String::new(),
+        allowfullscreen: false,
     };
     assert!(margin(Some(limits::MAX_FRAME_MARGIN)).validate().is_ok());
     assert!(margin(Some(limits::MAX_FRAME_MARGIN + 1)).validate().is_err());

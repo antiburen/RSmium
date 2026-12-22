@@ -112,7 +112,7 @@ enum Phase {
 /// Descendiente que se apila por separado: un fragmento o una caja en linea de sus lineas.
 #[derive(Clone, Copy)]
 struct Entry {
-    z: i32,
+    z: i64,
     /// Orden en el documento: un absoluto esta en el arbol de fragmentos bajo su contenedor.
     order: u32,
     placed: u32,
@@ -125,7 +125,7 @@ fn stacks(st: &ComputedStyle, flags: u32, kind: Kind) -> bool {
     let e = &st.effects;
     let z = st.layout.z_index != AutoInteger::Auto;
     let atomic = kind != Kind::Inline;
-    st.top_layer
+    st.top_layer > 0
         || (z && (st.layout.position != Position::Static || flags & ITEM != 0))
         || matches!(st.layout.position, Position::Fixed | Position::Sticky)
         || e.opacity.0 < 1.0
@@ -274,7 +274,7 @@ impl<'a> Painter<'a> {
         for i in 1..g.placed.len() as u32 {
             // La capa superior se apila en el contexto raiz, que es el suyo en el arbol de
             // fragmentos (su bloque contenedor es el inicial).
-            if !self.detached(i) || self.l.tree.b(self.frag(i).bx).style.top_layer {
+            if !self.detached(i) || self.l.tree.b(self.frag(i).bx).style.top_layer > 0 {
                 continue;
             }
             // Contexto segun el arbol de fragmentos.
@@ -313,7 +313,7 @@ impl<'a> Painter<'a> {
         for &s in self.escaped.get(&bx).filter(|_| first).into_iter().flatten() {
             let b = self.l.tree.b(self.frag(s).bx);
             let z = match b.style.layout.z_index {
-                AutoInteger::Value(v) => v,
+                AutoInteger::Value(v) => i64::from(v),
                 AutoInteger::Auto => 0,
             };
             v.push(Entry { z, order: self.order[self.frag(s).bx as usize], placed: s, item: NONE });
@@ -327,10 +327,10 @@ impl<'a> Painter<'a> {
 
     fn gather(&self, top: u32, from_item: u32, v: &mut Vec<Entry>) {
         let g = self.l.geo();
-        // La capa superior va encima de todo, en el orden del documento.
+        // La capa superior va encima de cualquier `z-index`, en el orden en que se entro en ella.
         let z = |st: &ComputedStyle| match st.layout.z_index {
-            _ if st.top_layer => i32::MAX,
-            AutoInteger::Value(v) => v,
+            _ if st.top_layer > 0 => i64::from(i32::MAX) + i64::from(st.top_layer),
+            AutoInteger::Value(v) => i64::from(v),
             AutoInteger::Auto => 0,
         };
         let range = match from_item {

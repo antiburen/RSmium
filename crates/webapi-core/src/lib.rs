@@ -32,7 +32,6 @@ pub mod collections;
 #[doc(hidden)]
 pub mod csp;
 #[doc(hidden)]
-pub mod cssom;
 #[doc(hidden)]
 pub mod custom;
 #[doc(hidden)]
@@ -61,6 +60,8 @@ pub mod focus;
 pub mod forms;
 #[doc(hidden)]
 pub mod frames;
+#[doc(hidden)] // interno de rsm-webapi
+pub mod fullscreen;
 #[doc(hidden)]
 pub mod geometry;
 #[doc(hidden)]

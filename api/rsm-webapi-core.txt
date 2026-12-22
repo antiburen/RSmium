@@ -67,6 +67,8 @@ EventData:: fn num(&self, k: &str) -> f64
 EventData:: fn set_num(&mut self, k: &'static str, v: f64)
 EventData:: fn set_str(&mut self, k: &'static str, v: Option<Rc<str>>)
 EventData:: fn str(&self, k: &str) -> Option<Rc<str>>
+FullscreenState:: fn contains(&self, n: NodeId) -> bool
+FullscreenState:: fn has_events(&self) -> bool
 HeadersData:: fn append(&mut self, name: &str, value: &str) -> Result<(), &'static str>
 HeadersData:: fn get(&self, name: &str) -> Option<String>
 HeadersData:: fn set(&mut self, name: &str, value: &str) -> Result<(), &'static str>
@@ -87,6 +89,7 @@ Slab:: fn get_mut(&mut self, data: u64) -> Option<&mut ObjData>
 Slab:: fn insert(&mut self, d: ObjData) -> u64
 Slab:: fn len(&self) -> usize
 Slab:: fn remove(&mut self, data: u64) -> Option<ObjData>
+State:: fn enter_layer(&mut self, n: NodeId)
 Surface:: fn new(budget: Arc<AtomicUsize>, node: Option<NodeId>) -> Surface
 Surface:: fn resize(&mut self, cx: &Cx, w: u32, h: u32)
 Surface:: fn snapshot(&self) -> Option<Bitmap>
@@ -105,7 +108,7 @@ areas: Areas.uadata_register: Register
 areas: Areas.wasm_register: Register
 areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult
 areas: Areas.webgl_register: Register
-areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub lazy_is_global: fn(&str) -> bool, pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_relay: fn(&Cx, u32, Vec<u8>), pub cache_relay_gone: fn(&Cx, u32), pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>, pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub lazy_is_global: fn(&str) -> bool, pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_relay: fn(&Cx, u32, Vec<u8>), pub cache_relay_gone: fn(&Cx, u32), pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>, pub cssom_register: Register, pub cssom_install: fn(&mut Runtime) -> Result<(), rsm_js::JsError>, pub style_mixin: fn(Cls) -> Cls, pub sheet_owner_mixin: fn(Cls) -> Cls, pub style_sheets: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub computed_style: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub sheet_id: fn(&Cx, &Runtime, Value) -> Option<u64>, pub constructed_sheet: fn(&ObjData) -> Option<u64>, pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
 areas: IdbState.out: RefCell<Vec<u8>>, pub stream: RefCell<Stream>, pub inbox: RefCell<VecDeque<Item>>, pub queued: Cell<bool>, pub woken: Cell<bool>, pub cleanup: Cell<bool>, pub installed: Cell<bool>, pub busy: Cell<bool>, pub activity: Cell<bool>, pub broken: Cell<bool>,
 areas: Pending.next: u32
 areas: Pending.playing: HashMap<NodeId, Rooted>
@@ -216,15 +219,6 @@ csp: fn check_sample(cx: &Cx, directive: &'static str, blocked: &str, sample: &s
 csp: fn report_raw(cx: &Cx, directive: String, blocked: String, original: String, report_only: bool)
 csp: use rsm_webapi_host::csp::{CONNECT, SCRIPT}
 csp: use rsm_webapi_host::csp::{Disposition, Kind, Policy}
-cssom: SheetData.href: Option<String>
-cssom: SheetData.id: u64
-cssom: SheetData.media: String
-cssom: SheetData.title: Option<String>
-cssom: StyleData::Computed { node: NodeId, pseudo: Option<String> }
-cssom: StyleData::Inline(NodeId)
-cssom: StyleData::Rule { sheet: u64, path: Vec<usize> }
-cssom: enum StyleData
-cssom: struct SheetData
 custom: Arg::Node(NodeId)
 custom: Arg::Null
 custom: Arg::Str(String)
@@ -275,7 +269,7 @@ cx: Listener.ty: Rc<str>
 cx: Slab.items: Vec<Option<(u32, ObjData)>>, free: Vec<u32>, serial: u32,
 cx: State.keeper_root: HashMap<u64, NodeId>
 cx: State.keeper_serial: u32
-cx: State.listeners: HashMap<u64, Vec<Listener>>, pub listener_serial: u64, pub node_extra: HashMap<NodeId, crate::obj::NodeExtra>, pub docs: HashMap<NodeId, crate::obj::DocInfo>, pub owner_doc: HashMap<NodeId, NodeId>,
+cx: State.listeners: HashMap<u64, Vec<Listener>>, pub listener_serial: u64, pub layer_entries: u32, pub node_extra: HashMap<NodeId, crate::obj::NodeExtra>, pub docs: HashMap<NodeId, crate::obj::DocInfo>, pub owner_doc: HashMap<NodeId, NodeId>,
 cx: State.objs: Slab
 cx: State.pending_free: Vec<NodeId>
 cx: State.pins: HashMap<NodeId, u32>
@@ -440,6 +434,11 @@ frames: FrameState.tree: Option<FrameTree>
 frames: fn frame_key(n: NodeId) -> u32
 frames: fn receive(cx: &Cx, rt: &mut Runtime, source: WindowRef, origin: &str, items: Option<Vec<crate::worker::Item>>) -> Res<()>
 frames: struct FrameState
+fullscreen: fn frame_element(cx: &Cx, rt: &mut Runtime, n: NodeId, on: bool) -> Res<()>
+fullscreen: fn from_controls(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<()>
+fullscreen: fn reply(cx: &Cx, rt: &mut Runtime, id: u32, on: bool) -> Res<()>
+fullscreen: fn run_events(cx: &Cx, rt: &mut Runtime) -> Res<()>
+fullscreen: struct FullscreenState
 global: WindowOptions.base_url: Option<String>
 global: WindowOptions.budget: crate::PageBudget
 global: WindowOptions.budget_clock: Option<rsm_js::BudgetClock>
@@ -475,6 +474,7 @@ impl Drop for ExitGuard
 impl Drop for Surface
 impl EventData
 impl From<FetchRequest> for NetRequest
+impl FullscreenState
 impl HeadersData
 impl Host for WorkerHost
 impl Item
@@ -487,6 +487,7 @@ impl ScriptState
 impl ShadowState
 impl Shared
 impl Slab
+impl State
 impl Surface
 impl crate::obj::ScriptFlags
 impl crate::page::PageState
@@ -557,7 +558,6 @@ mod canvas_style
 mod classes
 mod collections
 mod csp
-mod cssom
 mod custom
 mod cx
 mod data
@@ -572,6 +572,7 @@ mod extras
 mod focus
 mod forms
 mod frames
+mod fullscreen
 mod geometry
 mod global
 mod input
@@ -695,6 +696,7 @@ net: XhrData.sync: bool
 net: XhrData.timeout: u32
 net: XhrData.url: String
 net: XhrData.with_credentials: bool
+net: const SLOT_MARKS: &str
 net: enum Body
 net: enum Guard
 net: fn fetch_boxed(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
@@ -709,6 +711,7 @@ net: struct NetState
 net: struct RequestData
 net: struct ResponseData
 net: struct XhrData
+node: fn this_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<NodeId>
 obj: AttrData.local: Atom
 obj: AttrData.namespace: Option<Atom>
 obj: AttrData.owner: Option<NodeId>
@@ -725,6 +728,7 @@ obj: NodeExtra.dirty_checked: bool
 obj: NodeExtra.dirty_selected: bool
 obj: NodeExtra.dirty_value: bool
 obj: NodeExtra.indeterminate: bool
+obj: NodeExtra.layer_entry: u32
 obj: NodeExtra.other_ns: Option<Rc<str>>, pub prefix: Option<Rc<str>>, pub flag: u32,
 obj: NodeExtra.popover_invoker: Option<NodeId>
 obj: NodeExtra.popover_open: bool
@@ -772,9 +776,7 @@ obj: ObjData::Rects(Vec<crate::host::Rect>)
 obj: ObjData::Request(Box<crate::net::RequestData>)
 obj: ObjData::Response(Box<crate::net::ResponseData>)
 obj: ObjData::Selection
-obj: ObjData::Sheet(Box<crate::cssom::SheetData>)
 obj: ObjData::Storage(crate::host::StorageKind)
-obj: ObjData::Style(Box<crate::cssom::StyleData>)
 obj: ObjData::TextCodec(Box<crate::data::CodecData>)
 obj: ObjData::TokenList { el: NodeId, attr: &'static str }
 obj: ObjData::Url(Box<crate::data::UrlData>)
@@ -818,6 +820,7 @@ page: PageState.ev: crate::eventloop::LoopState
 page: PageState.focus_visible: bool
 page: PageState.focused: Option<NodeId>
 page: PageState.frame: crate::frames::FrameState
+page: PageState.fullscreen: crate::fullscreen::FullscreenState
 page: PageState.has_been_active: bool
 page: PageState.hidden: bool
 page: PageState.history_len: u32
@@ -825,6 +828,7 @@ page: PageState.history_pos: u32
 page: PageState.languages: Vec<String>
 page: PageState.last_activation: Option<std::time::Instant>
 page: PageState.last_modified: String
+page: PageState.leaving: Option<&'static str>
 page: PageState.media: crate::areas::Pending
 page: PageState.media_sources: std::collections::HashMap<String, rsm_js::Rooted>
 page: PageState.mo: crate::mutation::MoState
@@ -843,6 +847,7 @@ page: PageState.user_activation: bool
 page: PageState.window_name: String
 page: PageState.ws: crate::websocket::WsState
 page: const ACTIVATION_EXPIRY: std::time::Duration
+page: fn base_url(cx: &Cx) -> Url
 page: fn secure_context(cx: &Cx) -> bool
 page: struct PageState
 range: RangeData.end: (NodeId, u32)
@@ -895,8 +900,12 @@ scripts: fn try_finish_defer(cx: &Cx, rt: &mut Runtime) -> Res<()>
 scripts: fn wasm_allowed(cx: &Cx) -> bool
 scripts: struct Pending
 scripts: struct ScriptState
+shadow: const CONSTRUCTED: u64
 shadow: const MAX_ADOPTED: usize
 shadow: const MAX_CONSTRUCTED_SHEETS: usize
+shadow: fn add_constructed_sheet(cx: &Cx, rt: &mut Runtime, sheet: rsm_css::StyleSheet) -> Res<u64>
+shadow: fn modify_style_sheet(cx: &Cx, id: u64, f: &mut dyn FnMut(&mut rsm_css::StyleSheet)) -> bool
+shadow: fn style_sheet(cx: &Cx, id: u64) -> Option<Rc<rsm_css::StyleSheet>>
 shadow: struct ShadowState
 state: fn element_state(cx: &Cx, node: NodeId) -> StateFlags
 traversal: WalkerData.active: bool

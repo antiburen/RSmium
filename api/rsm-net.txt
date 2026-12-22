@@ -32,6 +32,7 @@ Client:: fn new(config: Config) -> Result<Client, NetError>
 Client:: fn revoke_http(&self, host: &str)
 Client:: fn websocket(&self, req: WsRequest) -> WebSocket
 Coep:: fn isolates(self) -> bool
+Container:: fn new(allow: &str, allowfullscreen: bool, parent: &Origin, src: &Origin) -> Container
 ContentRange:: fn parse(v: &str) -> Option<ContentRange>
 CookieJar:: fn all(&self) -> Vec<Cookie>
 CookieJar:: fn allow_third_party(&self, top_level_site: &Site, allow: bool)
@@ -58,6 +59,8 @@ CookieJar:: fn third_party_exceptions(&self) -> Vec<String>
 Destination:: fn as_str(self) -> &'static str
 Destination:: fn is_navigation(self) -> bool
 Destination:: fn priority(self) -> &'static str
+Feature:: const ALL: [Feature; 3] = [Feature::CrossOriginIsolated, Feature::Fullscreen, Feature::PictureInPicture]
+Feature:: fn name(self) -> &'static str
 Fetch:: fn cancel(&self)
 Fetch:: fn canceller(&self) -> Canceller
 Fetch:: fn collect(mut self) -> Result<(ResponseHead, Vec<u8>, Headers), NetError>
@@ -90,8 +93,8 @@ HttpCache:: fn new(mem_budget: usize, disk_budget: u64, dir: Option<PathBuf>) ->
 HttpCache:: fn remove(&self, key: &str)
 HttpCache:: fn store(&self, key: &str, resp: CachedResponse)
 HttpCache:: fn usage(&self) -> (usize, u64)
-Isolation:: fn capability(&self) -> bool
-Isolation:: fn frame(parent: &Isolation, parent_origin: &Origin, container: Option<&Allowlist>, origin: &Origin, url: &Url, headers: &Headers) -> Isolation
+Isolation:: fn capability(&self, policy: &Policy) -> bool
+Isolation:: fn frame(parent: &Isolation, url: &Url, headers: &Headers) -> Isolation
 Isolation:: fn opens_cluster(url: &Url, headers: &Headers) -> bool
 Isolation:: fn top(url: &Url, headers: &Headers) -> Isolation
 Method:: fn as_str(&self) -> &str
@@ -102,6 +105,9 @@ NetError:: fn is_zstd_window_too_big(&self) -> bool
 NetError:: fn zstd_window_too_big() -> NetError
 Orb:: fn feed(&mut self, data: &[u8]) -> Option<bool>
 Orb:: fn finish(&mut self) -> bool
+Policy:: fn enabled(&self, feature: Feature) -> bool
+Policy:: fn frame(&self, own: &Origin, container: &Container, origin: &Origin, headers: &Headers) -> Policy
+Policy:: fn top(headers: &Headers, origin: &Origin) -> Policy
 ReferrerPolicy:: fn from_header(v: &str) -> Option<ReferrerPolicy>
 ReferrerPolicy:: fn parse(s: &str) -> Option<ReferrerPolicy>
 Request:: fn cors(method: Method, url: Url, document: &Url, top_level_site: Site) -> Request
@@ -276,6 +282,7 @@ impl Canceller
 impl ClearFilter
 impl Client
 impl Coep
+impl Container
 impl ContentRange
 impl CookieJar
 impl Default for ClearFilter
@@ -283,6 +290,7 @@ impl Default for Config
 impl Destination
 impl Drop for Fetch
 impl Drop for WebSocket
+impl Feature
 impl Fetch
 impl From<&str> for Body
 impl From<Vec<u8>> for Body
@@ -294,6 +302,7 @@ impl Iterator for Fetch
 impl Method
 impl NetError
 impl Orb
+impl Policy
 impl ReferrerPolicy
 impl Request
 impl ResponseHead
@@ -304,8 +313,6 @@ impl WsRequest
 impl fmt::Display for NetError
 impl std::error::Error for NetError
 impl std::fmt::Debug for RedirectCheck
-isolation: Allowlist.all: bool
-isolation: Allowlist.origins: Vec<Origin>
 isolation: Coep::Credentialless
 isolation: Coep::RequireCorp
 isolation: Coep::UnsafeNone
@@ -315,20 +322,12 @@ isolation: Coop::SameOriginAllowPopups
 isolation: Coop::UnsafeNone
 isolation: Isolation.cluster: bool
 isolation: Isolation.coep: Coep
-isolation: Isolation.declared: Option<Allowlist>
-isolation: Isolation.feature: bool
-isolation: const FEATURE: &str
 isolation: enum Coep
 isolation: enum Coop
 isolation: fn coep(headers: &Headers, secure: bool) -> Coep
-isolation: fn container_allowlist(allow: &str, feature: &str, parent: &Origin, src: Option<&Origin>) -> Option<Allowlist>
 isolation: fn coop(headers: &Headers, secure: bool) -> Coop
-isolation: fn declared_allowlist(headers: &Headers, feature: &str, own: &Origin) -> Option<Allowlist>
-isolation: fn feature_enabled(inherited: bool, declared: Option<&Allowlist>, origin: &Origin) -> bool
 isolation: fn frame_response_allowed(parent: Coep, parent_origin: &Origin, url: &Url, headers: &Headers) -> Result<(), BlockReason>
-isolation: fn inherited_in_frame(parent_enabled: bool, parent_declared: Option<&Allowlist>, container: Option<&Allowlist>, parent: &Origin, origin: &Origin) -> bool
 isolation: fn isolated(coop: Coop, coep: Coep) -> bool
-isolation: struct Allowlist
 isolation: struct Isolation
 mod cache
 mod cookies
@@ -336,6 +335,7 @@ mod headers
 mod hsts
 mod isolation
 mod orb
+mod permissions_policy
 mod time
 mod timing
 mod ws
@@ -347,6 +347,18 @@ orb: enum Start
 orb: fn is_media(b: &[u8]) -> bool
 orb: fn start(status: u16, headers: &crate::Headers) -> Start
 orb: struct Orb
+permissions_policy: Allowlist.all: bool
+permissions_policy: Allowlist.opaque_src: bool
+permissions_policy: Allowlist.origins: Vec<Origin>
+permissions_policy: Feature::CrossOriginIsolated
+permissions_policy: Feature::Fullscreen
+permissions_policy: Feature::PictureInPicture
+permissions_policy: enum Feature
+permissions_policy: fn container_allowlist(allow: &str, feature: Feature, parent: &Origin, src: &Origin) -> Option<Allowlist>
+permissions_policy: fn declared_allowlist(headers: &Headers, feature: Feature, own: &Origin) -> Option<Allowlist>
+permissions_policy: struct Allowlist
+permissions_policy: struct Container([Option<Allowlist>; 3])
+permissions_policy: struct Policy
 policy: fn compute_referrer(referrer: Option<&Url>, target: &Url, policy: Option<ReferrerPolicy>) -> Option<String>
 policy: fn default_user_agent() -> String
 request: AddressSpace::Local
@@ -442,6 +454,8 @@ response: HttpVersion::Http2
 response: HttpVersion::None
 response: ResponseHead.address_space: AddressSpace
 response: ResponseHead.content_length: Option<u64>
+response: ResponseHead.credentials: bool
+response: ResponseHead.embeddable: bool
 response: ResponseHead.from_cache: bool
 response: ResponseHead.headers: Headers
 response: ResponseHead.referrer: Option<String>

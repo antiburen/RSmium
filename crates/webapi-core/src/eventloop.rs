@@ -259,6 +259,8 @@ fn cancel_frame(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 /// Ejecuta los callbacks de `requestAnimationFrame` pendientes.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn run_frames(cx: &Cx, rt: &mut Runtime, now: f64) -> Res<()> {
+    // Los eventos de pantalla completa van antes que los callbacks, que incluyen los que pidan.
+    let _ = crate::fullscreen::run_events(cx, rt);
     let list = std::mem::take(&mut cx.page.borrow_mut().ev.frames);
     let ms = crate::window_api::coarse(now);
     let t = Value::number(ms);

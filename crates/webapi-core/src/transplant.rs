@@ -180,11 +180,6 @@ fn movable(owner: &Cx, rt: &mut Runtime, root: NodeId, nodes: &[NodeId]) -> bool
                     NodeListData::Empty => false,
                 },
                 ObjData::Collection(c) => cites(&c.root),
-                ObjData::Style(st) => match &**st {
-                    crate::cssom::StyleData::Inline(n) => cites(n),
-                    crate::cssom::StyleData::Computed { node, .. } => cites(node),
-                    crate::cssom::StyleData::Rule { .. } => false,
-                },
                 ObjData::Observer(ob) => ob.targets.iter().any(|t| cites(&t.node)) || ob.root.as_ref().is_some_and(cites),
                 o @ ObjData::Area(_) => (crate::areas::areas().cites_node)(o, &cites),
                 _ => false,

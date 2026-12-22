@@ -1481,7 +1481,10 @@ pub(crate) fn dialog_details_extras(name: &str, c: Cls) -> Cls {
             return Err(dom_err(cx, rt, "InvalidStateError", "The element is not in a Document."));
         }
         domcore::set_attribute(cx, rt, n, None, None, "open", "")?;
-        cx.s.borrow_mut().node_extra.entry(n).or_default().dialog_modal = true;
+        let mut s = cx.s.borrow_mut();
+        s.enter_layer(n);
+        s.node_extra.entry(n).or_default().dialog_modal = true;
+        drop(s);
         state_changed(cx, rt, n);
         let target = {
             let d = cx.doc();
