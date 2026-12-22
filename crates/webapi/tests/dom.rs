@@ -265,6 +265,46 @@ fn formulario_del_parser_tras_mover() {
     );
 }
 
+/// Un elemento llamado como un miembro de la interfaz no lo tapa al leer la propiedad, y
+/// `namedItem` lo alcanza igualmente; en un formulario manda el nombre. Como en Chrome.
+#[test]
+fn nombres_de_miembros_en_colecciones() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const nombres = ['length', 'item', 'namedItem', 'toString'];
+        const cuatro = f => nombres.map(f).join('');
+        document.body.innerHTML = '<div id=c>' + cuatro(n => '<i id=' + n + '></i>') + '</div>'
+            + '<form id=f>' + cuatro(n => '<input name=' + n + '>') + '</form>'
+            + '<select id=s>' + cuatro(n => '<option id=' + n + '></option>') + '</select>'
+            + cuatro(n => '<img name=' + n + '>') + cuatro(n => '<form name=' + n + '></form>');
+        const f = document.getElementById('f');
+        const colecciones = {
+            hijos: document.getElementById('c').children, por_etiqueta: document.getElementsByTagName('i'), elementos: f.elements,
+            opciones: document.getElementById('s').options, imagenes: document.images, formularios: document.forms, todo: document.all,
+        };
+        for (const [nombre, c] of Object.entries(colecciones)) {
+            eq(typeof c.length, 'number', nombre);
+            for (const n of nombres.slice(1)) eq(typeof c[n], 'function', nombre + '.' + n);
+            for (const n of nombres) assert(c.namedItem(n) !== null, nombre + '.namedItem(' + n + ')');
+        }
+        for (const n of nombres) {
+            eq(f[n].name, n, 'form.' + n);
+            eq(f.elements.namedItem(n), f[n]);
+        }
+        const radios = document.createElement('form');
+        radios.innerHTML = '<input type=radio name=r><input type=radio name=r>';
+        const r = radios.elements.namedItem('r');
+        eq(r.length, 2); eq(typeof r.item, 'function'); eq(typeof r.toString, 'function'); eq(r.item(1).type, 'radio');
+        const m = document.createElement('div');
+        m.setAttribute('length', '1'); m.setAttribute('item', '2'); m.setAttribute('tostring', '3');
+        eq(m.attributes.length, 3); eq(typeof m.attributes.item, 'function'); eq(typeof m.attributes.toString, 'function');
+        eq(m.attributes.getNamedItem('length').value, '1'); eq(m.attributes.getNamedItem('item').value, '2');
+        "#,
+    );
+}
+
 #[test]
 fn parser_y_serializador() {
     let (mut w, _) = window();

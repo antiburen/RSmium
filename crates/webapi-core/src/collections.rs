@@ -243,9 +243,7 @@ pub(crate) fn item_of(cx: &Cx, rt: &Runtime, v: Value, i: u32) -> Option<NodeId>
 }
 
 fn named(cx: &Cx, data: u64, name: &str) -> Option<NodeId> {
-    // Los miembros de la interfaz no los tapa un elemento con ese `id` o `name`; ademas,
-    // `length` se lee en cada vuelta de cada bucle y buscarlo recorria la coleccion entera.
-    if matches!(name, "" | "length" | "item" | "namedItem" | "constructor") {
+    if name.is_empty() {
         return None;
     }
     with_items(cx, data, |d, it| {
