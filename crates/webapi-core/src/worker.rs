@@ -114,7 +114,12 @@ pub enum HostItem {
 
 /// Objeto de WebAssembly que viaja en un mensaje dentro del grupo de agentes.
 #[doc(hidden)] // interno de rsm-webapi
-pub type WasmShared = Arc<dyn std::any::Any + Send + Sync>;
+pub struct WasmShared {
+    /// Solo puede llegar a un realm con `crossOriginIsolated`: una `Memory` compartida o un `Module`
+    /// que usa memoria compartida. Un `Module` sin ella va a cualquier realm del grupo.
+    pub isolated_only: bool,
+    pub object: Arc<dyn std::any::Any + Send + Sync>,
+}
 
 /// Enganches del area de WebAssembly para el clonado estructurado: sacar un objeto suyo (`Ok(None)`
 /// si `v` no lo es; error si no se puede clonar) y reconstruirlo en este realm. Los pone el area al
@@ -142,10 +147,11 @@ pub(crate) fn wasm_export(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<Was
     }
 }
 
-/// Lo reconstruye en este realm (o `DataCloneError` si este realm no es del grupo de agentes).
+/// Lo reconstruye en este realm; `DataCloneError` si necesita aislamiento y este realm no lo tiene.
 pub(crate) fn wasm_import(cx: &Cx, rt: &mut Runtime, w: WasmShared) -> Res<Value> {
+    let refused = w.isolated_only && !cx.page.borrow().cross_origin_isolated;
     match WASM_CLONE.get() {
-        Some(h) if cx.page.borrow().cross_origin_isolated => (h.import)(cx, rt, w),
+        Some(h) if !refused => (h.import)(cx, rt, w),
         _ => Err(dom_err(cx, rt, "DataCloneError", "The WebAssembly object could not be deserialized here.")),
     }
 }

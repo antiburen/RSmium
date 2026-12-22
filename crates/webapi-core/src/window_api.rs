@@ -413,6 +413,7 @@ pub(crate) fn base64_decode(s: &str) -> Option<Vec<u8>> {
 
 fn get_random_values(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let v = call.arg(0);
+    crate::data::reject_shared(cx, rt, v, "Failed to execute 'getRandomValues' on 'Crypto'")?;
     let f = cx.misc(rt, "intArrayKind");
     let ok = crate::bind::call(cx, rt, f, Value::UNDEFINED, &[v])?;
     if ok != Value::TRUE {

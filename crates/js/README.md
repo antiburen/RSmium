@@ -17,6 +17,9 @@ reexporta `Value`.
   `wasm_buffer_detach`, `is_wasm_memory_buffer`; `poll_interrupt` para el codigo del anfitrion que corre mucho.
 - `SharedArrayBuffer`: `expose_shared_array_buffer` (solo con `crossOriginIsolated`), `set_can_block`/`can_block`
   (`Atomics.wait`), `set_shared_budget`, `shared_array_buffer` y `shared_memory_of` (la misma memoria en otro hilo).
+- Bytes de un `BufferSource`: `buffer_bytes`/`buffer_bytes_mut` no dan los de un `SharedArrayBuffer`. Cada API
+  web decide segun su Web IDL: sin `[AllowShared]`, `TypeError` (`is_shared_source`); con el,
+  `allow_shared_bytes` (copia), `allow_shared_len` y `allow_shared_write`.
 
 ## Invariantes de seguridad
 - Todo script es hostil: limites de memoria, pila, anidamiento y realms; RegExp con presupuesto de

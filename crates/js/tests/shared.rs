@@ -132,8 +132,13 @@ fn se_cobran_al_presupuesto_y_se_devuelven() {
     rt.set_shared_budget(tope.clone());
     let r = run(&mut rt, "globalThis.k = new SharedArrayBuffer(100000); try { new SharedArrayBuffer(2000000); 'cabe' } catch (e) { e.name }");
     assert_eq!(r, "RangeError");
-    // Trozos de 64 KiB a medida que hacen falta: 100000 bytes son dos.
-    assert_eq!(tope.used.load(Ordering::SeqCst), 2 << 16);
+    // Trozos de 64 KiB a medida que hacen falta (100000 bytes son dos), mas la memoria y su tabla: lo
+    // mismo que cobra una memoria de ese tamano.
+    let una = Arc::new(Tope { used: AtomicU64::new(0), cap: 1 << 20 });
+    let _m = rsm_shmem::SharedMemory::with_budget(100_000, 100_000, Some(una.clone())).unwrap();
+    let cuesta = una.used.load(Ordering::SeqCst);
+    assert!(cuesta > 2 << 16 && cuesta <= (2 << 16) + (16 << 10), "{cuesta}");
+    assert_eq!(tope.used.load(Ordering::SeqCst), cuesta);
     let g = rt.global_object();
     rt.set_property(g, "k", Value::UNDEFINED).unwrap();
     rt.collect_garbage();

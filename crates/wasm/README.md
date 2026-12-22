@@ -15,7 +15,7 @@ WebAssembly propio: decodificador del formato binario y validador completos e in
   segmentos, cuerpos y secciones personalizadas, ya validados.
 - `types`: tipos de valor y de referencia (con GC y `exnref`) y la relacion de subtipos.
 - Hilos: `Store::adopt_shared_memory`/`shared_memory` (dar la misma `SharedMemory` a otro hilo),
-  `CompiledModule::uses_threads` y `Host::can_block` (si `memory.atomic.wait` puede bloquear aqui).
+  `CompiledModule::uses_shared_memory` y `Host::can_block` (si `memory.atomic.wait` puede bloquear aqui).
 - `limits`: limites de la API JS de WebAssembly y los propios (profundidad de bloques, pila de operandos).
 
 ## Invariantes de seguridad

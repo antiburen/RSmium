@@ -154,6 +154,35 @@ impl Window {
     pub fn swap_tree(&mut self, tree: &mut crate::Tree) {
         std::mem::swap(&mut *self.cx.doc.borrow_mut(), tree);
     }
+    /// Pruebas: clona el valor de `expr` de esta ventana como un mensaje y lo reconstruye en el global
+    /// `got` de `to`, como si llegara a otro realm (lo que ninguna pagina puede provocar entre un realm
+    /// aislado y otro que no). `claim_isolated` cambia solo lo que ve el nucleo del receptor mientras lo
+    /// reconstruye, para probar por separado sus comprobaciones y las de cada area.
+    #[doc(hidden)]
+    pub fn clone_to_for_tests(&mut self, to: &mut Window, expr: &str, claim_isolated: Option<bool>) -> Result<(), String> {
+        let expr = expr.to_string();
+        fn text(rt: &mut Runtime, e: Value) -> String {
+            let name = rt.get_property(e, "name").and_then(|n| rt.value_to_string(n)).unwrap_or_default();
+            let message = rt.get_property(e, "message").and_then(|m| rt.value_to_string(m)).unwrap_or_default();
+            format!("{name}: {message}")
+        }
+        let items = self
+            .run(move |cx, rt| {
+                let v = rt.eval(&expr, "prueba").map_err(|e| e.to_string())?;
+                crate::worker::serialize(cx, rt, v, Value::UNDEFINED).map_err(|e| text(rt, e))
+            })
+            .ok_or("sin ejecutar")??;
+        to.run(move |cx, rt| {
+            let real = cx.page.borrow().cross_origin_isolated;
+            cx.page.borrow_mut().cross_origin_isolated = claim_isolated.unwrap_or(real);
+            let r = crate::worker::deserialize_ports(cx, rt, items);
+            cx.page.borrow_mut().cross_origin_isolated = real;
+            let (v, _) = r.map_err(|e| text(rt, e))?;
+            let g = rt.global_object();
+            rt.set_property(g, "got", v).map_err(|e| e.to_string())
+        })
+        .ok_or("sin ejecutar")?
+    }
     /// El `Runtime` de la pagina.
     pub fn runtime(&mut self) -> &mut Runtime {
         &mut self.rt

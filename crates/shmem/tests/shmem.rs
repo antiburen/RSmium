@@ -1,7 +1,7 @@
 //! `SharedMemory`: lecturas y escrituras contra un `Vec<u8>` de referencia, operaciones atomicas,
 //! crecimiento, varios hilos a la vez y esperas.
 
-use rsm_shmem::{Budget, CHUNK, Error, Rmw, SharedMemory, WaitResult, aligned, chunk_bytes};
+use rsm_shmem::{Budget, CHUNK, Error, MAX_BYTES, Rmw, SharedMemory, WaitResult, aligned, chunk_bytes};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -296,23 +296,87 @@ impl Budget for TestBudget {
     }
 }
 
-/// Se cobran trozos enteros al crear y al crecer (nunca el maximo de antemano), se niega lo que no
-/// cabe sin cambiar nada, y todo se devuelve al soltar la ultima referencia en otro hilo.
+/// Holgura de la tabla de trozos (nivel de arriba y grupos) en estas pruebas.
+const TABLE: u64 = 16 << 10;
+
+/// Se cobran trozos enteros al crear y al crecer (nunca el maximo de antemano) y su tabla, se niega lo
+/// que no cabe sin cambiar nada, y todo se devuelve al soltar la ultima referencia en otro hilo.
 #[test]
 fn chunks_are_charged_while_alive() {
-    let b = Arc::new(TestBudget { used: AtomicU64::new(0), cap: 3 * CHUNK as u64 });
+    let b = Arc::new(TestBudget { used: AtomicU64::new(0), cap: 3 * CHUNK as u64 + TABLE });
+    let used = |k: u64| {
+        let u = b.used.load(Ordering::SeqCst);
+        assert!(u > k * CHUNK as u64 && u <= k * CHUNK as u64 + TABLE, "cobrado {u} para {k} trozos");
+        u
+    };
     let m = Arc::new(SharedMemory::with_budget(10, 1 << 30, Some(b.clone())).unwrap());
-    assert_eq!(b.used.load(Ordering::SeqCst), CHUNK as u64);
+    let one = used(1);
     m.grow_to(CHUNK).unwrap();
-    assert_eq!(b.used.load(Ordering::SeqCst), CHUNK as u64);
+    assert_eq!(b.used.load(Ordering::SeqCst), one);
     m.grow_to(2 * CHUNK + 1).unwrap();
-    assert_eq!(b.used.load(Ordering::SeqCst), 3 * CHUNK as u64);
-    assert_eq!(m.grow_to(3 * CHUNK + 1), Err(Error::Budget));
+    let three = used(3);
+    assert_eq!(three - one, 2 * CHUNK as u64);
+    assert_eq!(m.grow_to(4 * CHUNK + 1), Err(Error::Budget));
     assert_eq!(m.len(), 2 * CHUNK + 1);
-    assert_eq!(b.used.load(Ordering::SeqCst), 3 * CHUNK as u64);
-    assert_eq!(SharedMemory::with_budget(1, 1, Some(b.clone())).unwrap_err(), Error::Budget);
+    assert_eq!(b.used.load(Ordering::SeqCst), three);
+    assert_eq!(SharedMemory::with_budget(CHUNK, CHUNK, Some(b.clone())).unwrap_err(), Error::Budget);
     let m2 = m.clone();
     drop(m);
     std::thread::spawn(move || drop(m2)).join().unwrap();
     assert_eq!(b.used.load(Ordering::SeqCst), 0);
+}
+
+/// Memorias vacias de maximo `max` hasta que el presupuesto de `cap` bytes no deja mas: cuantas caben.
+fn empty_until_the_cap(max: usize, cap: u64) -> u64 {
+    let b = Arc::new(TestBudget { used: AtomicU64::new(0), cap });
+    let mut keep = Vec::new();
+    loop {
+        match SharedMemory::with_budget(0, max, Some(b.clone())) {
+            Ok(m) => keep.push(m),
+            Err(e) => {
+                assert_eq!(e, Error::Budget);
+                break;
+            }
+        }
+        assert!(keep.len() < 20_000, "nunca llego al tope (maximo {max})");
+    }
+    assert!(b.used.load(Ordering::SeqCst) <= cap);
+    let n = keep.len() as u64;
+    drop(keep);
+    assert_eq!(b.used.load(Ordering::SeqCst), 0);
+    n
+}
+
+/// La tabla de trozos y la propia memoria tambien se cobran: muchas memorias vacias se paran en el tope,
+/// tengan un maximo enorme (cada una reserva de antemano el nivel de arriba de su tabla) o ninguno.
+#[test]
+fn empty_memories_stop_at_the_cap() {
+    let cap = 1u64 << 20;
+    let huge = empty_until_the_cap(MAX_BYTES, cap);
+    // Con el maximo de 16 GiB, el nivel de arriba son 1024 entradas de al menos 16 bytes.
+    assert!(huge > 0 && huge <= cap / (1024 * 16), "{huge}");
+    let none = empty_until_the_cap(0, cap);
+    // Sin tabla queda la estructura, de al menos 32 bytes.
+    assert!(none > huge && none <= cap / 32, "{none}");
+}
+
+/// Crecer desde varios hilos a la vez: cada crecimiento ve un tamano anterior distinto y el final es
+/// la suma (el tamano de partida se lee bajo el cerrojo del crecimiento).
+#[test]
+fn concurrent_grows_never_share_a_previous_size() {
+    const STEP: usize = 64;
+    const N: usize = 900;
+    let m = Arc::new(SharedMemory::new(0, 4 * N * STEP).unwrap());
+    let hs: Vec<_> = (0..4)
+        .map(|_| {
+            let m = m.clone();
+            std::thread::spawn(move || (0..N).map(|_| m.grow_by(STEP).unwrap()).collect::<Vec<_>>())
+        })
+        .collect();
+    let mut all: Vec<usize> = hs.into_iter().flat_map(|h| h.join().unwrap()).collect();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), 4 * N);
+    assert_eq!(m.len(), 4 * N * STEP);
+    assert_eq!(m.grow_by(1), Err(Error::TooLarge));
 }

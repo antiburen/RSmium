@@ -4,6 +4,10 @@ mod common;
 use common::*;
 
 fn gl2_window() -> (rsm_webapi::Window, std::rc::Rc<Shared>) {
+    gl2_window_isolated(false)
+}
+
+fn gl2_window_isolated(cross_origin_isolated: bool) -> (rsm_webapi::Window, std::rc::Rc<Shared>) {
     let shared = std::rc::Rc::new(Shared {
         seed: std::cell::Cell::new(0x9e3779b97f4a7c15),
         webgl: std::cell::Cell::new(true),
@@ -12,7 +16,7 @@ fn gl2_window() -> (rsm_webapi::Window, std::rc::Rc<Shared>) {
     });
     let (mut w, s) = window_with_shared(
         "<!DOCTYPE html><html><head></head><body></body></html>",
-        rsm_webapi::WindowOptions { url: "https://example.test/".into(), ..Default::default() },
+        rsm_webapi::WindowOptions { url: "https://example.test/".into(), cross_origin_isolated, ..Default::default() },
         shared,
     );
     js(&mut w, "var c = document.createElement('canvas'); c.width = 16; c.height = 16; document.body.appendChild(c); var gl = c.getContext('webgl2');");
@@ -267,6 +271,63 @@ fn pixel_buffers_bounds_and_sampler_types() {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8UI, 1, 1, 0, gl.RGBA_INTEGER, gl.UNSIGNED_BYTE, null);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
         eq(gl.getError(), gl.INVALID_OPERATION, 'tipo de textura');
+        "#
+    );
+    check(&mut w, &script);
+}
+
+/// Todo WebGL admite memoria compartida (`[AllowShared]`): se suben y se leen los bytes de un
+/// `SharedArrayBuffer`, sin tratarlo como vacio.
+#[test]
+fn shared_memory_views_are_uploaded_and_read_back() {
+    let (mut w, _) = gl2_window_isolated(true);
+    let script = format!(
+        "{PROGRAM}{}",
+        r#"
+        const sab = new SharedArrayBuffer(16);
+        const v = new Uint8Array(sab);
+        v.set([1, 2, 3, 4, 5, 6, 7, 8]);
+        gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+        const size = () => gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE);
+        const read = n => { const o = new Uint8Array(n); gl.getBufferSubData(gl.ARRAY_BUFFER, 0, o); return o.join(); };
+        gl.bufferData(gl.ARRAY_BUFFER, v.subarray(0, 8), gl.STATIC_DRAW);
+        eq(size(), 8); eq(read(8), '1,2,3,4,5,6,7,8');
+        gl.bufferData(gl.ARRAY_BUFFER, sab, gl.STATIC_DRAW);
+        eq(size(), 16);
+        gl.bufferData(gl.ARRAY_BUFFER, v, gl.STATIC_DRAW, 1, 2);
+        eq(size(), 2); eq(read(2), '2,3');
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, v.subarray(4, 6));
+        eq(read(2), '5,6');
+        // Hacia una vista compartida: solo el hueco pedido.
+        const out = new Uint8Array(new SharedArrayBuffer(8));
+        gl.getBufferSubData(gl.ARRAY_BUFFER, 0, out.subarray(3, 5));
+        eq(out.join(), '0,0,0,5,6,0,0,0');
+        // Listas de numeros de una vista compartida (`Float32List`).
+        const f = new Float32Array(new SharedArrayBuffer(16));
+        f.set([0, 1, 0, 1]);
+        gl.clearBufferfv(gl.COLOR, 0, f);
+        const px1 = new Uint8Array(new SharedArrayBuffer(12));
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px1.subarray(4, 8));
+        nearpx(px1.join(), '0,0,0,0,0,255,0,255,0,0,0,0', 'readPixels en un SharedArrayBuffer');
+        // Textura desde una vista compartida.
+        const t = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        const texel = new Uint8Array(new SharedArrayBuffer(4));
+        texel.set([255, 0, 0, 255]);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, texel);
+        const fb = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+        nearpx(px(0, 0), '255,0,0,255', 'textura');
+        eq(gl.getError(), gl.NO_ERROR);
+        // WebGL 1 lee por otro camino.
+        const g1 = document.createElement('canvas').getContext('webgl');
+        g1.clearColor(0, 0, 1, 1);
+        g1.clear(g1.COLOR_BUFFER_BIT);
+        const px0 = new Uint8Array(new SharedArrayBuffer(4));
+        g1.readPixels(0, 0, 1, 1, g1.RGBA, g1.UNSIGNED_BYTE, px0);
+        nearpx(px0.join(), '0,0,255,255', 'readPixels de WebGL 1');
+        eq(g1.getError(), g1.NO_ERROR);
         "#
     );
     check(&mut w, &script);

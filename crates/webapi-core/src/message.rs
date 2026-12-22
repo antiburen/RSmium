@@ -318,6 +318,7 @@ pub fn decode(data: &[u8], ports: &[(u64, u64)]) -> Option<Vec<Item>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::worker::WasmShared;
 
     fn sample() -> Vec<Item> {
         vec![
@@ -348,6 +349,25 @@ mod tests {
 
     fn port(id: u64, pending: Vec<Vec<Item>>) -> Item {
         Item::Host(HostItem::Port { id, peer: id + 1, pending })
+    }
+
+    /// Un SharedArrayBuffer y los objetos de WebAssembly no salen del proceso (ni a otra ventana ni a
+    /// disco), tampoco dentro de los mensajes pendientes de un puerto, a cualquier profundidad.
+    #[test]
+    fn shared_and_wasm_objects_never_leave_the_process() {
+        let sab = || Item::Host(HostItem::SharedBuffer(Arc::new(rsm_shmem::SharedMemory::new(8, 8).unwrap())));
+        let module = || Item::Host(HostItem::Wasm(WasmShared { isolated_only: false, object: Arc::new(()) }));
+        let memory = || Item::Host(HostItem::Wasm(WasmShared { isolated_only: true, object: Arc::new(()) }));
+        for item in [&sab as &dyn Fn() -> Item, &module, &memory] {
+            for items in [
+                vec![item()],
+                vec![Item::Null, item(), Item::Num(1.0)],
+                vec![port(1, vec![vec![item()]])],
+                vec![port(1, vec![vec![Item::Null], vec![port(3, vec![vec![Item::Num(2.0), item()]])]])],
+            ] {
+                assert!(encode(&items, 1 << 20).is_err());
+            }
+        }
     }
 
     #[test]

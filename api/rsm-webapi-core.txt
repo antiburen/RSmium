@@ -950,6 +950,8 @@ worker: Up::WsClose(u64, Option<u16>, String)
 worker: Up::WsOpen(u64, crate::host::WsOpen)
 worker: Up::WsSend(u64, crate::host::WsData)
 worker: WasmClone.export: fn(&Cx, &mut Runtime, Value) -> Res<Option<WasmShared>>, pub import: fn(&Cx, &mut Runtime, WasmShared) -> Res<Value>,
+worker: WasmShared.isolated_only: bool
+worker: WasmShared.object: Arc<dyn std::any::Any + Send + Sync>
 worker: WorkerHost.child: Rc<Child>
 worker: WorkerHost.start: Instant
 worker: const MAX_MESSAGE_BYTES: usize
@@ -993,6 +995,6 @@ worker: struct NetRequest
 worker: struct PageBudget
 worker: struct Shared
 worker: struct WasmClone
+worker: struct WasmShared
 worker: struct WorkerHost
 worker: struct Workers
-worker: type WasmShared = Arc<dyn std::any::Any + Send + Sync>

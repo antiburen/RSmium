@@ -1,6 +1,6 @@
 # Interfaz publica de rsm-wasm (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 CompiledModule:: fn memory_estimate(&self) -> usize
-CompiledModule:: fn uses_threads(&self) -> bool
+CompiledModule:: fn uses_shared_memory(&self) -> bool
 ElemSegment:: fn is_empty(&self) -> bool
 ElemSegment:: fn len(&self) -> usize
 Error.kind: ErrorKind

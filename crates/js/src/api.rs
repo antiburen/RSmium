@@ -881,18 +881,23 @@ impl Runtime {
         });
         self.leave(r)
     }
-    /// Bytes de un ArrayBuffer, o de la ventana de un typed array o DataView.
-    pub fn buffer_bytes(&self, v: Value) -> Option<&[u8]> {
+    /// El buffer de `v` (un ArrayBuffer, SharedArrayBuffer o una vista) y la ventana de la vista.
+    fn source_of(&self, v: Value) -> Option<(ObjId, Option<std::ops::Range<usize>>)> {
         let o = v.as_obj()?;
-        let (buf, range) = match &self.heap.obj(o).kind {
-            Kind::Buffer(_) => (o, None),
+        match &self.heap.obj(o).kind {
+            Kind::Buffer(_) => Some((o, None)),
             Kind::Typed(t) | Kind::DataView(t) => {
                 let n = t.length? * t.kind.size();
-                (t.buffer, Some(t.offset..t.offset + n))
+                Some((t.buffer, Some(t.offset..t.offset + n)))
             }
-            _ => return None,
-        };
-        // Un `SharedArrayBuffer` no: sus bytes cambian desde otros hilos (`shared_buffer_of`).
+            _ => None,
+        }
+    }
+    /// Bytes de un ArrayBuffer, o de la ventana de un typed array o DataView. Un `BufferSource` sin
+    /// `[AllowShared]`: de un SharedArrayBuffer (o una vista sobre uno) no da nada.
+    pub fn buffer_bytes(&self, v: Value) -> Option<&[u8]> {
+        let (buf, range) = self.source_of(v)?;
+        // Un `SharedArrayBuffer` no se presta: sus bytes cambian desde otros hilos.
         match &self.heap.obj(buf).kind {
             Kind::Buffer(d) if !d.detached && d.shared.is_none() => match range {
                 Some(r) => d.data.get(r),
@@ -924,15 +929,7 @@ impl Runtime {
     }
     /// Como [`Runtime::buffer_bytes`], para escribir.
     pub fn buffer_bytes_mut(&mut self, v: Value) -> Option<&mut [u8]> {
-        let o = v.as_obj()?;
-        let (buf, range) = match &self.heap.obj(o).kind {
-            Kind::Buffer(_) => (o, None),
-            Kind::Typed(t) | Kind::DataView(t) => {
-                let n = t.length? * t.kind.size();
-                (t.buffer, Some(t.offset..t.offset + n))
-            }
-            _ => return None,
-        };
+        let (buf, range) = self.source_of(v)?;
         match &mut self.heap.obj_mut(buf).kind {
             Kind::Buffer(d) if !d.detached && d.shared.is_none() => match range {
                 Some(r) => d.data.get_mut(r),
@@ -954,6 +951,45 @@ impl Runtime {
     }
 
     // ---- SharedArrayBuffer ----
+
+    /// Si `v` es un SharedArrayBuffer o una vista sobre uno: lo que un `BufferSource` sin
+    /// `[AllowShared]` rechaza con `TypeError`.
+    pub fn is_shared_source(&self, v: Value) -> bool {
+        self.source_of(v).is_some_and(|(b, _)| self.shared_of(b).is_some())
+    }
+    /// Bytes de un `BufferSource` con `[AllowShared]`: los de un ArrayBuffer sin copiar; los de un
+    /// SharedArrayBuffer, copiados (otros hilos los cambian mientras se usan).
+    pub fn allow_shared_bytes(&self, v: Value) -> Option<std::borrow::Cow<'_, [u8]>> {
+        let (buf, range) = self.source_of(v)?;
+        let Kind::Buffer(d) = &self.heap.obj(buf).kind else { return None };
+        if d.shared.is_none() {
+            return self.buffer_bytes(v).map(Into::into);
+        }
+        let r = range.unwrap_or(0..d.len());
+        let mut out = vec![0; r.len()];
+        d.read(r.start, &mut out).then(|| out.into())
+    }
+    /// Bytes que abarca un `BufferSource` con `[AllowShared]`, sin leerlos.
+    pub fn allow_shared_len(&self, v: Value) -> Option<usize> {
+        let (buf, range) = self.source_of(v)?;
+        match &self.heap.obj(buf).kind {
+            Kind::Buffer(d) if !d.detached => Some(range.map_or(d.len(), |r| r.len())),
+            _ => None,
+        }
+    }
+    /// Escribe `src` desde `at` dentro de un `BufferSource` con `[AllowShared]`; `false` (sin escribir
+    /// nada) si no cabe o no lo es.
+    pub fn allow_shared_write(&mut self, v: Value, at: usize, src: &[u8]) -> bool {
+        let Some(len) = self.allow_shared_len(v) else { return false };
+        if at.checked_add(src.len()).is_none_or(|e| e > len) {
+            return false;
+        }
+        let Some((buf, range)) = self.source_of(v) else { return false };
+        match &mut self.heap.obj_mut(buf).kind {
+            Kind::Buffer(d) => d.write(range.map_or(0, |r| r.start) + at, src),
+            _ => false,
+        }
+    }
 
     /// Publica el global `SharedArrayBuffer` (solo en contextos aislados de origen cruzado, como
     /// Chrome; sin el, el constructor existe igual para los buffers de memorias compartidas).

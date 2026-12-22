@@ -216,26 +216,71 @@ fn stores_growth_and_bulk_ops_are_seen_by_other_threads() {
 /// y se devuelve cuando se suelta el ultimo almacen que la tiene, en el hilo que sea.
 #[test]
 fn shared_memory_is_charged_until_the_last_store_drops_it() {
-    let budget = Arc::new(MemoryBudget::new(3 * 65_536));
+    // Ademas de los trozos se cobran la memoria y su tabla: unos KiB que no cambian aqui.
+    let budget = Arc::new(MemoryBudget::new(3 * 65_536 + (16 << 10)));
     let mut s = Store::new();
     s.set_memory_budget(budget.clone());
     let m = s.alloc_memory(2, Some(4), false, true).expect("memoria");
-    assert_eq!(budget.used(), 2 * 65_536);
+    let table = budget.used() - 2 * 65_536;
+    assert!(table > 0 && table <= 16 << 10, "{table}");
     let sm = s.shared_memory(m).unwrap().clone();
     let (mut w, i) = worker(sm.clone());
     drop(sm);
     let h = &mut TestHost::new();
     assert_eq!(call(&mut w, i, "grow", &[Val::I32(1)], h).unwrap(), vec![Val::I32(2)]);
-    assert_eq!(budget.used(), 3 * 65_536);
+    assert_eq!(budget.used(), 3 * 65_536 + table);
     // Sin sitio en el presupuesto (el maximo si lo deja): `memory.grow` da -1 y no cambia nada.
     assert_eq!(call(&mut w, i, "grow", &[Val::I32(1)], h).unwrap(), vec![Val::I32(-1)]);
     assert_eq!(call(&mut w, i, "size", &[], h).unwrap(), vec![Val::I32(3)]);
-    assert_eq!(budget.used(), 3 * 65_536);
+    assert_eq!(budget.used(), 3 * 65_536 + table);
     assert!(s.alloc_memory(1, Some(1), false, true).is_err());
     drop(s);
-    assert_eq!(budget.used(), 3 * 65_536, "el worker aun la tiene");
+    assert_eq!(budget.used(), 3 * 65_536 + table, "el worker aun la tiene");
     std::thread::spawn(move || drop(w)).join().unwrap();
     assert_eq!(budget.used(), 0);
+}
+
+/// Muchas memorias compartidas vacias con el maximo mas grande (tambien de memory64), o sin paginas, se
+/// paran en el tope del presupuesto, y al soltar el almacen se devuelve todo.
+#[test]
+fn empty_shared_memories_stop_at_the_budget() {
+    for (max, memory64) in [(65_536, false), (262_144, true), (1 << 48, true), (0, false), (0, true)] {
+        let budget = Arc::new(MemoryBudget::new(1 << 20));
+        let mut s = Store::new();
+        s.set_memory_budget(budget.clone());
+        let mut n = 0u64;
+        while s.alloc_memory(0, Some(max), memory64, true).is_ok() {
+            n += 1;
+            assert!(n < 20_000, "nunca llego al tope (maximo {max})");
+        }
+        assert!(n > 0 && budget.used() <= 1 << 20, "{n} {}", budget.used());
+        drop(s);
+        assert_eq!(budget.used(), 0);
+    }
+}
+
+/// Varios almacenes haciendo crecer la misma memoria a la vez: cada `memory.grow` devuelve un tamano
+/// anterior distinto y no se pierde ningun crecimiento.
+#[test]
+fn concurrent_grows_from_several_stores_are_all_counted() {
+    const N: u64 = 200;
+    let (_owner, mem) = new_memory(0, 4 * N);
+    let start = Arc::new(std::sync::Barrier::new(4));
+    let hs: Vec<_> = (0..4)
+        .map(|_| {
+            let (mem, start) = (mem.clone(), start.clone());
+            std::thread::spawn(move || {
+                let mut s = Store::new();
+                let m = s.adopt_shared_memory(mem, false);
+                start.wait();
+                (0..N).map(|_| s.memory_grow(m, 1).expect("crece")).collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    let mut all: Vec<u64> = hs.into_iter().flat_map(|h| h.join().unwrap()).collect();
+    all.sort_unstable();
+    assert_eq!(all, (0..4 * N).collect::<Vec<_>>());
+    assert_eq!(mem.len() as u64, 4 * N * 65_536);
 }
 
 /// Las atomicas exigen su alineacion (antes que el rango) y las estrechas solo tocan sus bytes.

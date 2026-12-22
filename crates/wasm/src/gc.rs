@@ -746,7 +746,7 @@ impl Store {
     /// Paginas actuales y maximo de una memoria (y si es de 64 bits).
     pub fn memory_info(&self, m: u32) -> Option<(u64, Option<u64>, bool)> {
         let mi = self.memories.get(m as usize)?;
-        Some((mi.byte_len() / crate::limits::PAGE_SIZE, if mi.declared { Some(mi.max_pages) } else { None }, mi.memory64))
+        Some((mi.size() / crate::limits::PAGE_SIZE, if mi.declared { Some(mi.max_pages) } else { None }, mi.memory64))
     }
 }
 

@@ -14,6 +14,7 @@ SharedMemory:: fn atomic_store(&self, addr: usize, n: usize, v: u64) -> Option<(
 SharedMemory:: fn cmpxchg(&self, addr: usize, n: usize, expected: u64, replacement: u64) -> Option<u64>
 SharedMemory:: fn copy_within(&self, src: usize, dst: usize, len: usize) -> Option<()>
 SharedMemory:: fn fill(&self, addr: usize, byte: u8, len: usize) -> Option<()>
+SharedMemory:: fn grow_by(&self, delta: usize) -> Result<usize, Error>
 SharedMemory:: fn grow_to(&self, new_len: usize) -> Result<usize, Error>
 SharedMemory:: fn is_empty(&self) -> bool
 SharedMemory:: fn len(&self) -> usize

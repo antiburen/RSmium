@@ -67,7 +67,10 @@
   // Forma interna (la de los mensajes): numero, cadena, ArrayBuffer, { d: ms } (fecha) o array.
   const INVALID = Sym('invalid');
   const isDateObj = v => { try { apply(dateTime, v, []); return true; } catch (e) { return false; } };
-  const isAB = v => { try { apply(abLenG, v, []); return true; } catch (e) { return false; } };
+  // Tambien un SharedArrayBuffer (solo publicado con `crossOriginIsolated`) es una clave binaria.
+  const sabLenG = typeof SharedArrayBuffer === 'function' ? gopd(SharedArrayBuffer.prototype, 'byteLength').get : null;
+  const isBufferOf = (get, v) => { try { apply(get, v, []); return true; } catch (e) { return false; } };
+  const isAB = v => isBufferOf(abLenG, v) || (sabLenG !== null && isBufferOf(sabLenG, v));
   function toKey(v, seen) {
     const t = typeof v;
     if (t === 'number') return v !== v ? INVALID : (v === 0 ? 0 : v);

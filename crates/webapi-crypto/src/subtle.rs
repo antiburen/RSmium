@@ -261,7 +261,8 @@ fn usages(cx: &Cx, rt: &mut Runtime, v: Value) -> R<Usages> {
 
 /// `(BufferSource or JsonWebKey)` segun el formato.
 fn key_data(cx: &Cx, rt: &mut Runtime, f: Format, v: Value) -> R<KeyData> {
-    let buffer = rt.buffer_bytes(v).is_some();
+    // Sin `[AllowShared]`: una vista compartida tampoco es un `JsonWebKey`.
+    let buffer = rt.buffer_bytes(v).is_some() || rt.is_shared_source(v);
     if f != Format::Jwk {
         return Ok(KeyData::Bytes(bytes(rt, v)?));
     }

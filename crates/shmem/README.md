@@ -7,7 +7,8 @@ memoria `shared` de WebAssembly, que se leen y escriben a la vez desde la pagina
 Ninguna. La usan `rsm-js` (`SharedArrayBuffer`, `Atomics`) y `rsm-wasm` (memorias compartidas, prefijo 0xFE).
 
 ## Interfaz publica
-- `SharedMemory`: `new(len, max)`, `grow_to`, `len`, `max_len`.
+- `SharedMemory`: `new(len, max)`, `with_budget` (cobra a un `Budget`), `grow_to` (hasta un tamano),
+  `grow_by` (desde el tamano de ahora, bajo el mismo cerrojo), `len`, `max_len`.
 - Accesos normales de 1 a 8 bytes sin alinear: `read`, `write`; en bloque: `read_into`, `write_from`, `fill`,
   `copy_within` (como `memmove`).
 - Atomicos alineados (`SeqCst`): `atomic_load`, `atomic_store`, `rmw` (`Rmw::Add/Sub/And/Or/Xor/Xchg`),
@@ -23,7 +24,8 @@ Ninguna. La usan `rsm-js` (`SharedArrayBuffer`, `Atomics`) y `rsm-wasm` (memoria
 - Trozos de 64 KiB que se reservan al crecer, nunca el maximo de golpe, y no se mueven: crecer no invalida
   nada de lo que otro hilo esta leyendo. El tamano visible se publica despues de reservar.
 - Todo acceso comprueba el rango (`None` fuera); las direcciones con desbordamiento tambien dan `None`.
-- No cobra memoria: quien crea o hace crecer cobra antes `chunk_bytes` contra su presupuesto.
+- Con `with_budget`, la estructura, su tabla de trozos (dos niveles, reservada segun crece) y los trozos se
+  cobran antes de reservarse: tambien las memorias vacias con un maximo enorme se paran en el tope.
 - `wait` comprueba el valor y se apunta en la lista bajo el cerrojo de `notify` (no se pierde un aviso), y
   mira cada 20 ms y tras cada `poke` si lo han interrumpido, para que un worker que se termina no se quede
   colgado.

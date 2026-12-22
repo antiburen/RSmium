@@ -2,8 +2,11 @@
 //! memoria `shared` de WebAssembly, que JS y WebAssembly leen y escriben a la vez desde varios hilos.
 //!
 //! Los bytes viven en palabras `AtomicU64` agrupadas en trozos de 64 KiB que se reservan al crecer
-//! (nunca el maximo de golpe) y no se mueven: crecer solo anade trozos, asi que un hilo que lee
-//! mientras otro hace crecer la memoria no ve nada a medias. Los accesos normales son atomicos
+//! (nunca el maximo de golpe) y no se mueven. La tabla de trozos tiene dos niveles: el de arriba (una
+//! entrada por cada `GROUP` trozos, unas decenas de bytes por cada 16 MiB del maximo) se reserva al
+//! crear la memoria y cada grupo de `GROUP` entradas al llegar a el. Crecer solo anade trozos (y
+//! grupos), asi que un hilo que lee mientras otro hace crecer la memoria no ve nada a medias. Los
+//! accesos normales son atomicos
 //! `Relaxed` por palabra (en x86 un `mov`), lo que permite las lecturas desgarradas que admite el modelo
 //! de memoria de JS y WebAssembly sin carreras de datos en Rust. Un almacenamiento que no ocupa una
 //! palabra entera la cambia con `compare_exchange`, para no pisar los bytes vecinos que escribe otro
@@ -15,9 +18,10 @@
 //! como pide la norma; quien espera se puede interrumpir (un worker que se termina o una pagina que se
 //! cierra).
 //!
-//! Los trozos se cobran a un presupuesto (`Budget`: el de memorias de WebAssembly o el del monton de
-//! JS) antes de reservarlos, y se devuelven cuando se suelta la ultima referencia, la tenga el hilo que
-//! la tenga.
+//! La propia memoria, su tabla y sus trozos se cobran a un presupuesto (`Budget`: el de memorias de
+//! WebAssembly del proceso) antes de reservarlos, y se devuelven cuando se suelta la ultima
+//! referencia, la tenga el hilo que la tenga. Asi el numero de memorias vivas, aun vacias, esta
+//! acotado.
 
 #![forbid(unsafe_code)]
 
@@ -28,6 +32,8 @@ use std::time::{Duration, Instant};
 /// Bytes de cada trozo (una pagina de WebAssembly).
 pub const CHUNK: usize = 1 << 16;
 const WORDS: usize = CHUNK / 8;
+/// Trozos por grupo de la tabla (16 MiB de memoria por grupo).
+const GROUP: usize = 256;
 /// Tamano maximo de una memoria compartida: el de memory64 en el navegador (16 GiB).
 pub const MAX_BYTES: usize = 1 << 34;
 /// Cada cuanto mira una espera si la han interrumpido, aunque nadie la despierte.
@@ -78,26 +84,46 @@ struct Waiter {
     cv: Condvar,
 }
 
+/// Entrada de la tabla: un trozo, reservado al crecer hasta el.
+type Chunk = OnceLock<Box<[AtomicU64]>>;
+/// Entrada del nivel de arriba: un grupo de `GROUP` trozos.
+type Group = OnceLock<Box<[Chunk]>>;
+
 /// Memoria compartida: se comparte con `Arc<SharedMemory>`.
 pub struct SharedMemory {
-    chunks: Box<[OnceLock<Box<[AtomicU64]>>]>,
+    /// Grupos de `GROUP` trozos; cada grupo y cada trozo se reservan al crecer hasta el.
+    chunks: Box<[Group]>,
     /// Bytes visibles. Se publica con `Release` despues de reservar los trozos.
     len: AtomicUsize,
     max: usize,
-    /// Cerrojo de crecimiento; guarda los bytes cobrados.
-    grow: Mutex<u64>,
+    /// Cerrojo de crecimiento; guarda lo cobrado: la memoria, su tabla y sus trozos.
+    grow: Mutex<Charged>,
     budget: Option<Arc<dyn Budget>>,
     waiters: Mutex<Vec<Arc<Waiter>>>,
 }
 
+/// Bytes cobrados al presupuesto.
+#[derive(Default)]
+struct Charged {
+    /// Trozos de datos (`chunk_bytes` de la longitud).
+    data: u64,
+    /// La propia estructura, el nivel de arriba de la tabla y los grupos reservados.
+    table: u64,
+}
+
 impl Drop for SharedMemory {
     fn drop(&mut self) {
-        let charged = *self.grow.get_mut().unwrap_or_else(|e| e.into_inner());
+        let c = self.grow.get_mut().unwrap_or_else(|e| e.into_inner());
         if let Some(b) = &self.budget {
-            b.release(charged);
+            b.release(c.data + c.table);
         }
     }
 }
+
+/// Bytes de la tabla de un grupo.
+const GROUP_TABLE_BYTES: u64 = (GROUP * std::mem::size_of::<Chunk>()) as u64;
+/// Bytes de la estructura en su `Arc` (con sus dos contadores).
+const HEADER_BYTES: u64 = (std::mem::size_of::<SharedMemory>() + 2 * std::mem::size_of::<usize>()) as u64;
 
 impl std::fmt::Debug for SharedMemory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -118,6 +144,10 @@ fn new_chunk() -> Box<[AtomicU64]> {
     (0..WORDS).map(|_| AtomicU64::new(0)).collect()
 }
 
+fn new_group() -> Box<[Chunk]> {
+    (0..GROUP).map(|_| OnceLock::new()).collect()
+}
+
 impl SharedMemory {
     /// Memoria de `len` bytes (a cero) que puede crecer hasta `max`.
     pub fn new(len: usize, max: usize) -> Result<SharedMemory, Error> {
@@ -129,8 +159,18 @@ impl SharedMemory {
         if len > max || max > MAX_BYTES {
             return Err(Error::TooLarge);
         }
-        let chunks: Box<[OnceLock<Box<[AtomicU64]>>]> = (0..max.div_ceil(CHUNK)).map(|_| OnceLock::new()).collect();
-        let m = SharedMemory { chunks, len: AtomicUsize::new(0), max, grow: Mutex::new(0), budget, waiters: Mutex::new(Vec::new()) };
+        // La estructura y el nivel de arriba de la tabla se cobran antes de reservar (es lo que ocupa
+        // una memoria vacia, y crece con el maximo).
+        let groups = max.div_ceil(CHUNK).div_ceil(GROUP);
+        let top = HEADER_BYTES + (groups * std::mem::size_of::<Group>()) as u64;
+        if let Some(b) = &budget
+            && !b.try_charge(top)
+        {
+            return Err(Error::Budget);
+        }
+        let chunks: Box<[Group]> = (0..groups).map(|_| OnceLock::new()).collect();
+        let charged = Charged { data: 0, table: top };
+        let m = SharedMemory { chunks, len: AtomicUsize::new(0), max, grow: Mutex::new(charged), budget, waiters: Mutex::new(Vec::new()) };
         m.grow_to(len)?;
         Ok(m)
     }
@@ -154,30 +194,49 @@ impl SharedMemory {
     pub fn grow_to(&self, new_len: usize) -> Result<usize, Error> {
         let mut charged = self.grow.lock().unwrap_or_else(|e| e.into_inner());
         let old = self.len.load(Ordering::Relaxed);
+        self.grow_locked(&mut charged, old, new_len)
+    }
+
+    /// Crece `delta` bytes desde el tamano de ahora, leido bajo el mismo cerrojo que el crecimiento (dos
+    /// hilos que crecen a la vez nunca ven el mismo tamano anterior), y devuelve el tamano anterior.
+    pub fn grow_by(&self, delta: usize) -> Result<usize, Error> {
+        let mut charged = self.grow.lock().unwrap_or_else(|e| e.into_inner());
+        let old = self.len.load(Ordering::Relaxed);
+        let new_len = old.checked_add(delta).ok_or(Error::TooLarge)?;
+        self.grow_locked(&mut charged, old, new_len)
+    }
+
+    fn grow_locked(&self, charged: &mut Charged, old: usize, new_len: usize) -> Result<usize, Error> {
         if new_len <= old {
             return Ok(old);
         }
         if new_len > self.max {
             return Err(Error::TooLarge);
         }
-        let need = chunk_bytes(new_len) as u64;
-        if need > *charged {
-            if let Some(b) = &self.budget
-                && !b.try_charge(need - *charged)
-            {
-                return Err(Error::Budget);
-            }
-            *charged = need;
+        let (first, last) = (old.div_ceil(CHUNK).saturating_sub(1), new_len.div_ceil(CHUNK));
+        let new_groups = (first / GROUP..last.div_ceil(GROUP)).filter(|g| self.chunks.get(*g).is_some_and(|x| x.get().is_none())).count() as u64;
+        let data = chunk_bytes(new_len) as u64;
+        let extra = data.saturating_sub(charged.data) + new_groups * GROUP_TABLE_BYTES;
+        if extra > 0
+            && let Some(b) = &self.budget
+            && !b.try_charge(extra)
+        {
+            return Err(Error::Budget);
         }
-        for c in old.div_ceil(CHUNK).saturating_sub(1)..new_len.div_ceil(CHUNK) {
-            self.chunks[c].get_or_init(new_chunk);
+        charged.data = charged.data.max(data);
+        charged.table += new_groups * GROUP_TABLE_BYTES;
+        for c in first..last {
+            if let Some(x) = self.chunks.get(c / GROUP).and_then(|g| g.get_or_init(new_group).get(c % GROUP)) {
+                x.get_or_init(new_chunk);
+            }
         }
         self.len.store(new_len, Ordering::Release);
         Ok(old)
     }
 
     fn word(&self, w: usize) -> Option<&AtomicU64> {
-        self.chunks.get(w / WORDS)?.get()?.get(w % WORDS)
+        let c = w / WORDS;
+        self.chunks.get(c / GROUP)?.get()?.get(c % GROUP)?.get()?.get(w % WORDS)
     }
 
     fn check(&self, addr: usize, n: usize) -> Option<()> {

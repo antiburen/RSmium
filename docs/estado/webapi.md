@@ -43,7 +43,7 @@ service workers sí (los para tras unos minutos con un evento sin acabar): aquí
 que la ventana), `WorkerLocation`, `importScripts`, `fetch`, XHR, temporizadores, `crypto`, `performance`, `Blob`, `URL`,
 `TextEncoder`... (las mismas clases de la ventana, sin las del documento). Toda su red pasa por el `Host` de la página.
 Mensajes con clonado estructurado entre hilos y transferencia de `ArrayBuffer` (sin copia) y `MessagePort` (también entre
-dos workers); con `crossOriginIsolated`, `SharedArrayBuffer`, `WebAssembly.Module` y `WebAssembly.Memory` compartida
+dos workers); `WebAssembly.Module` y, con `crossOriginIsolated`, `SharedArrayBuffer` y `WebAssembly.Memory` compartida
 viajan a los workers dedicados de la página (la misma memoria, sin copia) y a `structuredClone`; fuera del grupo de
 agentes (otra ventana de otro proceso, IndexedDB, `history.pushState`) dan `DataCloneError`; `Atomics.wait` solo en los
 workers; errores sin capturar llegan al `Worker` como `ErrorEvent`; `terminate()` corta también un bucle infinito o

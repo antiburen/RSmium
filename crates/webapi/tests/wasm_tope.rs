@@ -80,4 +80,22 @@ fn el_presupuesto_cubre_tablas_y_modulos() {
     assert!(rsm_webapi::wasm_memory_in_use() >= n * 10 * MB);
     drop(w);
     assert_eq!(rsm_webapi::wasm_memory_in_use(), 0);
+
+    // Los `SharedArrayBuffer` de JS se cobran al mismo presupuesto: uno que no cabe da RangeError.
+    let opts = rsm_webapi::WindowOptions { url: "https://example.test/".into(), cross_origin_isolated: true, ..Default::default() };
+    let mut w = window_with("<!DOCTYPE html>", opts).0;
+    check(
+        &mut w,
+        r#"
+        globalThis.keep = [new SharedArrayBuffer(16 * 1048576)];
+        throws(() => new SharedArrayBuffer(64 * 1048576), 'RangeError');
+        let last = '';
+        try { for (let k = 0; k < 20; k++) keep.push(new SharedArrayBuffer(16 * 1048576)); } catch (e) { last = e.name; }
+        eq(last, 'RangeError');
+        eq(keep.length, 3);
+        "#,
+    );
+    assert!(rsm_webapi::wasm_memory_in_use() >= 48 * MB);
+    drop(w);
+    assert_eq!(rsm_webapi::wasm_memory_in_use(), 0, "se devuelven al soltar el realm");
 }

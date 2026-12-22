@@ -15,14 +15,14 @@ use std::sync::Arc;
 pub struct CompiledModule {
     pub module: Module,
     pub(crate) code: Vec<Code>,
-    threads: bool,
+    shared_memory: bool,
 }
 
 impl CompiledModule {
-    /// Si usa hilos: memorias compartidas (definidas o importadas) o atomicas (prefijo 0xfe). Chrome
-    /// solo los acepta con `SharedArrayBuffer` (aislamiento de origen cruzado).
-    pub fn uses_threads(&self) -> bool {
-        self.threads
+    /// Si declara o importa una memoria compartida: el navegador solo lo acepta con
+    /// `crossOriginIsolated`. Las atomicas sobre una memoria propia no la necesitan.
+    pub fn uses_shared_memory(&self) -> bool {
+        self.shared_memory
     }
 
     /// Bytes que ocupa aproximadamente (el binario, los tipos y el codigo traducido).
@@ -44,11 +44,8 @@ pub fn compile(bytes: &[u8]) -> Result<Arc<CompiledModule>, Error> {
         let f = module.num_imported_funcs + i as u32;
         code.push(compile_func(&module, f, body)?);
     }
-    use crate::ins::{ATOMIC_K, Cold, Ins};
-    let atomics =
-        code.iter().any(|c| c.ins.iter().any(|i| matches!(i, Ins::MemOp { k, .. } if *k >= ATOMIC_K) || matches!(i, Ins::Cold { op: Cold::AtomicFence, .. })));
-    let threads = atomics || module.memories.iter().any(|m| m.shared);
-    Ok(Arc::new(CompiledModule { module, code, threads }))
+    let shared_memory = module.memories.iter().any(|m| m.shared);
+    Ok(Arc::new(CompiledModule { module, code, shared_memory }))
 }
 
 /// Valor de WebAssembly. Las referencias llevan el indice en el almacen (o el asa del anfitrion).
@@ -235,6 +232,15 @@ impl MemInst {
         match &self.shm {
             Some(m) => m.len() as u64,
             None => self.data.len() as u64,
+        }
+    }
+
+    /// Bytes de la memoria aunque sus datos esten prestados al anfitrion (`data` vacio): de una propia,
+    /// lo cobrado; de una compartida, su longitud.
+    pub(crate) fn size(&self) -> u64 {
+        match &self.shm {
+            Some(m) => m.len() as u64,
+            None => self.charged,
         }
     }
 
@@ -673,7 +679,7 @@ impl Store {
     /// Si la memoria `m` puede crecer `delta` paginas (maximo y presupuesto), sin intentarlo.
     pub fn memory_can_grow(&self, m: u32, delta: u64) -> bool {
         let Some(mi) = self.memories.get(m as usize) else { return false };
-        let pages = mi.byte_len() / limits::PAGE_SIZE;
+        let pages = mi.size() / limits::PAGE_SIZE;
         pages.checked_add(delta).is_some_and(|n| n <= mi.max_pages)
             && self.budget.as_ref().is_none_or(|b| b.used().saturating_add(delta * limits::PAGE_SIZE) <= b.cap())
     }
@@ -787,10 +793,10 @@ impl Store {
     /// Hace crecer la memoria `m` cobrando el presupuesto antes de reservar; `None` si no cabe.
     pub(crate) fn grow_mem(&mut self, m: usize, delta: u64) -> Option<u64> {
         if let Some(sm) = &self.memories[m].shm {
-            // Cobra el propio trozo nuevo al presupuesto con que se creo.
-            let old = sm.len() as u64 / limits::PAGE_SIZE;
-            let new = old.checked_add(delta).filter(|n| *n <= self.memories[m].max_pages)?;
-            return sm.grow_to(usize::try_from(new * limits::PAGE_SIZE).ok()?).ok().map(|o| o as u64 / limits::PAGE_SIZE);
+            // Desde el tamano de ahora, bajo el cerrojo de la memoria (otro hilo puede crecer a la vez);
+            // cobra los trozos nuevos al presupuesto con que se creo. El maximo es el de `sm`.
+            let bytes = usize::try_from(delta.checked_mul(limits::PAGE_SIZE)?).ok()?;
+            return sm.grow_by(bytes).ok().map(|o| o as u64 / limits::PAGE_SIZE);
         }
         let (len, max) = (self.memories[m].data.len() as u64, self.memories[m].max_pages);
         let old = len / limits::PAGE_SIZE;

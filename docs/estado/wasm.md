@@ -163,14 +163,28 @@
     instrucciones rapidas y fusionadas en las dos: en rsm-codec compilado a WebAssembly (inflate y CRC32) la
     memoria compartida cuesta 1,13 veces la propia (2,5 cuando iba por `MemOp`); la propia no cambia (0,99).
 
-- Hilos (propuesta *threads*): memorias `shared` (en `rsm-shmem`: trozos de 64 KiB que se reservan al crecer y
-  se cobran al presupuesto de memoria del proceso mientras viva algun almacen o buffer que la vea), todos los
+- Hilos (propuesta *threads*): memorias `shared` (en `rsm-shmem`: trozos de 64 KiB que se reservan al crecer;
+  la memoria, su tabla de trozos y los trozos se cobran al presupuesto del proceso, tambien las memorias
+  vacias, mientras viva algun almacen o buffer que la vea; `memory.grow` de varios hilos se suma sin
+  perderse), todos los
   atomicos del prefijo 0xfe (cargas, almacenamientos, `rmw`, `cmpxchg`, `wait`/`notify` y `atomic.fence`, con
   alineacion natural obligada) y `memory.atomic.wait` interrumpible (la terminacion de un worker lo corta;
   en el hilo principal de una pagina, trampa como en Chrome). Suite `wasm-threads` (`test/core/threads`
   del repositorio de la propuesta, con hilos de verdad en el ejecutor de `.wast`): 456/456. En el navegador,
-  solo con `crossOriginIsolated`: si no, un modulo con memoria compartida o atomicos no compila
-  (`validate` da `false`) y `Memory({shared: true})` da una memoria normal, como Chrome.
+  la memoria compartida solo con `crossOriginIsolated`: si no, un modulo que la define o importa no compila
+  (`validate` da `false`) y `Memory({shared: true})` (que exige `maximum`) da una memoria normal. Aqui es mas estricto que Chrome,
+  que sin aislamiento oculta el global `SharedArrayBuffer` pero compila esos modulos y da un
+  `SharedArrayBuffer` como `buffer`. Las atomicas sobre una memoria propia no necesitan aislamiento.
+- Clonado y mensajes (el grupo de agentes aqui es la ventana y sus workers dedicados): un `Module` sin
+  memoria compartida va a `structuredClone`, a la propia ventana y a los workers este o no aislada; una
+  `Memory` compartida, un `SharedArrayBuffer` y un `Module` que usa memoria compartida, solo aislada.
+- Vistas sobre un `SharedArrayBuffer` en las API, segun su Web IDL. Con `[AllowShared]` se copian o escriben
+  sus bytes: `TextDecoder`, `TextDecoderStream`, `TextEncoder.encodeInto`, todo WebGL y las claves de
+  IndexedDB. Sin el, `TypeError`: `Blob`/`File`, cuerpos de `fetch`/`Request`/`Response`/XHR,
+  `WebSocket.send`, `sendBeacon`, `crypto.getRandomValues`, WebCrypto, `ImageData`,
+  `SourceBuffer.appendBuffer` y `WebAssembly.validate`/`Module`/`compile`/`instantiate`. Chrome 159 se aparta
+  del Web IDL en esto: rechaza la memoria compartida en `TextDecoder` y `encodeInto`, y la admite en los
+  cuerpos de `Request`/`Response` y en las vistas que compila WebAssembly. No hay WebAudio ni WebCodecs.
 - API JS (`rsm-webapi-wasm`, area de la API web, en ventanas y workers): `Module`, `Instance`, `Memory`,
   `Table`, `Global`, `Tag`, `Exception`, `JSTag`, `compile`, `instantiate`, `validate`, `compileStreaming` e
   `instantiateStreaming` (exigen `Content-Type: application/wasm`, respuesta CORS legible y estado correcto),
@@ -191,7 +205,14 @@
   las excepciones de JS cruzan WebAssembly y vuelven intactas.
 
 ## Pendiente
-- `Module` por `postMessage`: de momento siempre `DataCloneError` (deberia poder dentro del agent cluster).
+- Marcos del mismo origen: por la norma comparten grupo de agentes y podrian pasarse un `Module` o un
+  `SharedArrayBuffer`; aqui cada documento tiene su runtime y los mensajes entre ellos van en bytes por el
+  navegador, asi que quien envia recibe `DataCloneError`. Entre origenes distintos nunca se comparte memoria
+  (con `crossOriginIsolated` el grupo de agentes es por origen), pero la norma entrega `messageerror` a quien
+  recibe en vez de fallar al enviar. Un `Module` a una ventana de otro origen del mismo sitio sin aislar
+  tampoco viaja.
+- Los `SharedArrayBuffer` que ya nadie alcanza no cuentan en el monton de JS y no adelantan la recoleccion:
+  un bucle que crea y suelta muchos grandes puede acabar en `RangeError` antes de que se recojan.
 - Compilacion asincrona en otro hilo (ahora en una microtarea del hilo que la pide) y limite de 8 MB de la
   compilacion sincrona en el hilo principal.
 - Realms distintos del mismo proceso (iframes del mismo sitio) tienen almacenes separados: un objeto de

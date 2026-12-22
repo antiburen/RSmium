@@ -164,3 +164,247 @@ fn memoria_y_modulo_de_webassembly_van_a_un_worker() {
     // Las sumas de los dos hilos, sin perder ninguna.
     assert_eq!(js(&mut w, "String(new Int32Array(mem.buffer)[0])"), "40000");
 }
+
+/// Cabecera de un modulo vacio.
+const EMPTY_MODULE: &str = "new Uint8Array([0,97,115,109,1,0,0,0])";
+
+/// `(memory 1 1 shared) (func (export "wait") (result i32) (memory.atomic.wait32 (i32.const 0)
+/// (i32.const 0) (i64.const 0)))`: el valor coincide y el plazo es 0, asi que quien puede esperar recibe
+/// 2 (vencido) y quien no, una trampa.
+const WAIT_MODULE: &str = "new Uint8Array([0,97,115,109,1,0,0,0, 1,5,1,96,0,1,127, 3,2,1,0, 5,4,1,3,1,1, \
+    7,8,1,4,119,97,105,116,0,0, 10,14,1,12,0,65,0,65,0,66,0,254,1,2,0,11])";
+
+/// Atomicas sobre una memoria propia: `add(dir)` suma 1 y devuelve lo que habia; `wait()` es
+/// `memory.atomic.wait32` sobre una memoria que no es compartida.
+const OWN_ATOMICS_MODULE: &str = "new Uint8Array([0,97,115,109,1,0,0,0, 1,10,2,96,1,127,1,127,96,0,1,127, 3,3,2,0,1, \
+    5,3,1,0,1, 7,14,2,3,97,100,100,0,0,4,119,97,105,116,0,1, \
+    10,25,2,10,0,32,0,65,1,254,30,2,0,11, 12,0,65,0,65,0,66,0,254,1,2,0,11])";
+
+#[test]
+fn el_hilo_principal_no_espera_tampoco_desde_webassembly() {
+    let (mut w, _sh) = isolated();
+    check(
+        &mut w,
+        &format!(
+            r#"
+        const inst = new WebAssembly.Instance(new WebAssembly.Module({WAIT_MODULE}));
+        throws(() => inst.exports.wait(), 'RuntimeError');
+        "#
+        ),
+    );
+}
+
+/// Las atomicas sobre una memoria propia no necesitan aislamiento, y un `Module` sin memoria compartida
+/// se clona y se envia dentro del grupo de agentes (la ventana y sus workers) este o no aislado.
+#[test]
+fn sin_aislamiento_atomicas_propias_y_modulos_enviados() {
+    let (mut w, sh) = window();
+    check(
+        &mut w,
+        &format!(
+            r#"
+        eq(crossOriginIsolated, false);
+        eq(WebAssembly.validate({OWN_ATOMICS_MODULE}), true);
+        window.mod = new WebAssembly.Module({OWN_ATOMICS_MODULE});
+        const inst = new WebAssembly.Instance(mod);
+        eq(inst.exports.add(0), 0); eq(inst.exports.add(0), 1);
+        throws(() => inst.exports.wait(), 'RuntimeError');
+        const copy = structuredClone(mod);
+        assert(copy !== mod && copy instanceof WebAssembly.Module);
+        eq(new WebAssembly.Instance(copy).exports.add(0), 0);
+        throws(() => history.pushState(mod, ''), 'DataCloneError');
+        "#
+        ),
+    );
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        const src = `
+          onmessage = e => {
+            const i = new WebAssembly.Instance(e.data);
+            postMessage(['worker', i.exports.add(0), i.exports.add(0)].join());
+            postMessage(e.data);
+          };
+        `;
+        const wk = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+        wk.onmessage = e => log.push(typeof e.data === 'string' ? e.data : 'vuelta:' + (e.data instanceof WebAssembly.Module));
+        wk.onmessageerror = () => log.push('messageerror');
+        wk.postMessage(mod);
+        "#,
+    );
+    assert_eq!(wait_log(&mut w, &sh, 2), "worker,0,1|vuelta:true");
+    js(&mut w, "log.length = 0; onmessage = e => log.push('yo:' + (e.data instanceof WebAssembly.Module)); postMessage(mod, '*')");
+    assert_eq!(wait_log(&mut w, &sh, 1), "yo:true");
+}
+
+/// Sin aislamiento `shared` se lee y exige `maximum` (como Chrome), pero no crea memoria compartida: ni
+/// la API la pide ni la nativa la da aunque se la pidan. Cada filtro por su lado.
+#[test]
+fn sin_aislamiento_shared_no_comparte_en_la_api_ni_en_la_nativa() {
+    rsm_webapi::wasm_keep_natives_for_tests();
+    let (mut w, _sh) = window();
+    let n = rsm_webapi::wasm_natives_for_tests(w.runtime()).expect("nativas");
+    let g = w.runtime().global_object();
+    w.runtime().set_property(g, "N", n).expect("N");
+    check(
+        &mut w,
+        r#"
+        throws(() => new WebAssembly.Memory({ initial: 1, shared: true }), 'TypeError');
+        // Lo que `wasm.js` pide a la nativa.
+        const real = N.memNew;
+        let asked;
+        N.memNew = (initial, maximum, shared) => { asked = shared; return real(initial, maximum, shared); };
+        const m = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+        eq(asked, false);
+        eq(Object.prototype.toString.call(m.buffer), '[object ArrayBuffer]');
+        N.memNew = real;
+        const h = N.memNew(1, 1, true);
+        eq(typeof h, 'number');
+        eq(Object.prototype.toString.call(N.memBuffer(h)), '[object ArrayBuffer]');
+        "#,
+    );
+}
+
+/// Las comprobaciones de quien recibe: ninguna pagina puede mandar estos objetos de un realm aislado a
+/// uno que no lo esta (los workers heredan el aislamiento y entre ventanas no viajan), asi que se prueban
+/// pasando el mensaje de una ventana a otra.
+#[test]
+fn quien_recibe_sin_aislamiento_rechaza_lo_compartido() {
+    let (mut a, _sa) = isolated();
+    js(
+        &mut a,
+        &format!(
+            r#"
+        window.sab = new SharedArrayBuffer(8);
+        window.mem = new WebAssembly.Memory({{ initial: 1, maximum: 1, shared: true }});
+        window.mod = new WebAssembly.Module({ADD_MODULE});
+        window.plain = new WebAssembly.Module({EMPTY_MODULE});
+        "#
+        ),
+    );
+    let refused = |r: Result<(), String>, what: &str| {
+        let e = r.expect_err(what);
+        assert!(e.contains("DataCloneError"), "{what}: {e}");
+    };
+    // Sin aislar: ni el SharedArrayBuffer, ni la memoria, ni el modulo que usa memoria compartida.
+    let (mut b, _sb) = window();
+    for x in ["sab", "mem", "mod"] {
+        refused(a.clone_to_for_tests(&mut b, x, None), x);
+    }
+    // El area de WebAssembly lo comprueba por su cuenta, aunque el nucleo lo dejara pasar.
+    for x in ["mem", "mod"] {
+        refused(a.clone_to_for_tests(&mut b, x, Some(true)), x);
+    }
+    // Y el nucleo por la suya, aunque el area del receptor se crea aislada.
+    let (mut c, _sc) = isolated();
+    for x in ["sab", "mem", "mod"] {
+        refused(a.clone_to_for_tests(&mut c, x, Some(false)), x);
+    }
+    // Aislado llega todo; un modulo sin memoria compartida, tambien a quien no lo esta.
+    for x in ["sab", "mem", "mod", "plain"] {
+        a.clone_to_for_tests(&mut c, x, None).unwrap_or_else(|e| panic!("{x}: {e}"));
+    }
+    a.clone_to_for_tests(&mut b, "plain", None).expect("modulo");
+    assert_eq!(js(&mut b, "String(got instanceof WebAssembly.Module)"), "true");
+    assert_eq!(js(&mut c, "String(got instanceof WebAssembly.Module)"), "true");
+}
+
+/// Vistas sobre un `SharedArrayBuffer` en las API (Web IDL): con `[AllowShared]` se copian sus bytes;
+/// sin el, `TypeError`. Nunca se tratan como vacias, como texto o como un objeto cualquiera.
+#[test]
+fn las_api_con_vistas_compartidas() {
+    let (mut w, sh) = isolated();
+    check(
+        &mut w,
+        r#"
+        const sab = new SharedArrayBuffer(16);
+        const v = new Uint8Array(sab);
+        v.set([104, 105, 106, 107]);
+        // [AllowShared]: TextDecoder, TextEncoder.encodeInto e IndexedDB (claves).
+        eq(new TextDecoder().decode(v.subarray(0, 4)), 'hijk');
+        eq(new TextDecoder().decode(new DataView(sab, 1, 2)), 'ij');
+        eq(new TextDecoder().decode(sab).length, 16);
+        const d = new Uint8Array(new SharedArrayBuffer(8));
+        const r = new TextEncoder().encodeInto('abc', d.subarray(2, 7));
+        eq(r.read, 3); eq(r.written, 3); eq(d.join(), '0,0,97,98,99,0,0,0');
+        eq(new TextEncoder().encodeInto('abc', d.subarray(6)).written, 2);
+        eq(d.join(), '0,0,97,98,99,0,97,98');
+        throws(() => new TextEncoder().encodeInto('abc', new Int32Array(4)), 'TypeError');
+        eq(indexedDB.cmp(v.subarray(0, 4), new Uint8Array([104, 105, 106, 107])), 0);
+        eq(indexedDB.cmp(sab, v.slice()), 0);
+        eq(indexedDB.cmp(new DataView(sab, 0, 1), new Uint8Array([104])), 0);
+        // Sin [AllowShared]: TypeError, tambien con el propio SharedArrayBuffer.
+        for (const x of [v, new DataView(sab), sab]) {
+          throws(() => new Blob([x]), 'TypeError');
+          throws(() => new File([x], 'f'), 'TypeError');
+          throws(() => new Response(x), 'TypeError');
+          throws(() => new Request('https://example.test/', { method: 'POST', body: x }), 'TypeError');
+          throws(() => navigator.sendBeacon('https://example.test/b', x), 'TypeError');
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', 'https://example.test/');
+          throws(() => xhr.send(x), 'TypeError');
+          throws(() => new WebSocket('wss://example.test/').send(x), 'TypeError');
+          throws(() => WebAssembly.validate(x), 'TypeError');
+          throws(() => new WebAssembly.Module(x), 'TypeError');
+        }
+        throws(() => crypto.getRandomValues(v), 'TypeError');
+        eq(v.join(), '104,105,106,107,0,0,0,0,0,0,0,0,0,0,0,0');
+        // Una vista propia sigue como siempre.
+        eq(new Blob([v.slice()]).size, 16);
+        "#,
+    );
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        const sab = new SharedArrayBuffer(4);
+        new Uint8Array(sab).set([104, 105, 106, 107]);
+        const v = new Uint8Array(sab);
+        (async () => {
+          for (const x of [v.subarray(0, 2), sab]) {
+            const s = new TextDecoderStream();
+            const wr = s.writable.getWriter();
+            const rd = s.readable.getReader();
+            wr.write(x);
+            log.push((await rd.read()).value);
+          }
+          for (const p of [() => crypto.subtle.digest('SHA-256', v), () => crypto.subtle.digest('SHA-256', sab), () => fetch('https://example.test/', { method: 'POST', body: v })]) {
+            try { await p(); log.push('sin error'); } catch (e) { log.push(e.name); }
+          }
+        })();
+        "#,
+    );
+    assert_eq!(wait_log(&mut w, &sh, 5), "hi|hijk|TypeError|TypeError|TypeError");
+}
+
+/// Un hilo del renderer tiene varias paginas: cada una clona sus propios objetos de WebAssembly, tambien
+/// las creadas antes que las demas (los identificadores de realm se repiten entre runtimes).
+#[test]
+fn cada_ventana_del_hilo_clona_sus_propios_objetos() {
+    let (mut a, _sa) = isolated();
+    js(
+        &mut a,
+        &format!(
+            "window.mem = new WebAssembly.Memory({{ initial: 1, maximum: 1, shared: true }}); window.mod = new WebAssembly.Module({ADD_MODULE}); new Int32Array(mem.buffer)[0] = 11"
+        ),
+    );
+    let (mut b, _sb) = isolated();
+    js(
+        &mut b,
+        &format!("window.mem = new WebAssembly.Memory({{ initial: 2, maximum: 2, shared: true }}); window.mod = new WebAssembly.Module({EMPTY_MODULE})"),
+    );
+    let (mut c, _sc) = window();
+    js(&mut c, &format!("window.mod = new WebAssembly.Module({OWN_ATOMICS_MODULE})"));
+    check(
+        &mut a,
+        r#"
+        const m = structuredClone(mem);
+        eq(m.buffer.byteLength, 65536);
+        eq(new Int32Array(m.buffer)[0], 11);
+        eq(WebAssembly.Module.exports(structuredClone(mod))[0].name, 'add');
+        "#,
+    );
+    check(&mut b, "eq(structuredClone(mem).buffer.byteLength, 131072); eq(WebAssembly.Module.exports(structuredClone(mod)).length, 0);");
+    check(&mut c, "eq(WebAssembly.Module.exports(structuredClone(mod)).length, 2);");
+}
