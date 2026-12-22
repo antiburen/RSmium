@@ -128,6 +128,7 @@ dependencies = [
  "rsm-js",
  "rsm-layout",
  "rsm-media",
+ "rsm-shmem",
  "rsm-strings",
  "rsm-sys",
  "rsm-text",

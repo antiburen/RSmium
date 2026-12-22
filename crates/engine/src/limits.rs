@@ -18,7 +18,9 @@ pub const MAX_IMPORT_DEPTH: usize = 8;
 /// Subrecursos en curso a la vez; los demas esperan su turno.
 pub const MAX_FETCHES: usize = 64;
 /// Peticiones adelantadas por el analisis especulativo, y bytes que pueden guardar entre todas.
-pub const MAX_PRELOADS: usize = 64;
+/// Hay paginas con mas de cien scripts seguidos: los que no se adelanten se piden despues de uno
+/// en uno. La red los pone en cola (6 conexiones por host, o las corrientes que admita HTTP/2).
+pub const MAX_PRELOADS: usize = 256;
 pub const MAX_PRELOAD_BYTES: usize = 32 << 20;
 /// Imagenes distintas por documento.
 pub const MAX_IMAGES: usize = 8192;

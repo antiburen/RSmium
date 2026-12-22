@@ -41,6 +41,7 @@ enum Rmw
 enum WaitResult
 fn aligned(addr: usize, n: usize) -> bool
 fn chunk_bytes(len: usize) -> usize
+fn copied_bytes() -> u64
 impl Drop for SharedMemory
 impl SharedMemory
 impl std::fmt::Debug for SharedMemory
