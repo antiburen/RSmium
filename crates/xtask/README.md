@@ -16,7 +16,8 @@ None. `#![forbid(unsafe_code)]`.
     not fully understand are errors; no versioned linkable binaries, `.rs` hidden by `.gitignore` or symlinks in
     `crates/`; `build.rs` found on disk like Cargo does, only in the crates of `SCRIPTS_DE_COMPILACION` and equal to
     the approved copy; `.cargo/config.toml` exactly the `x` alias; CI workflows without `--cap-lints` or `-A` in
-    `RUSTFLAGS`; every package Cargo can build is a reviewed member, also according to
+    `RUSTFLAGS`, no `RUSTC`/`RUSTDOC`/wrappers in CI, no `rust-toolchain` file, no `edition` per target; `#[path]` and
+    `include*!` only inside their own package; everything the walk skips is walked too; every package Cargo can build is a reviewed member, also according to
     `Cargo.lock`); dependencies only by path (manifests and `Cargo.lock`);
   - layers and allowed dependencies, forbidden edges including indirect ones (`prohibido`), and line budgets
     per crate and per module (`pruebas/capas.txt`),

@@ -266,9 +266,9 @@ fn manifiesto_ilegible_y_codigo_escondido() {
         assert_eq!(errores_en(&d, r), 1, "{r}: {d:#?}");
     }
     assert_eq!(errores_en(&d, "crates/x/benches/b.rs"), 0);
-    // Lo ignorado que no es codigo no es error, y fuera de `crates/` se cuenta en un aviso.
-    assert_eq!(errores_en(&d, "crates/x/oculto"), 0);
-    assert!(d.iter().any(|p| p.regla == "recorrido" && p.mensaje.contains("otra/oculto")), "{d:#?}");
+    // Lo ignorado que no es codigo no es error; un `.rs` ignorado si, este donde este.
+    assert_eq!(errores_en(&d, "crates/x/oculto/b.txt"), 0);
+    assert_eq!(errores_en(&d, "otra/oculto/z.rs"), 1, "{d:#?}");
     if con_enlace {
         assert_eq!(errores_en(&d, "crates/x/src/enlace"), 1, "{d:#?}");
     }
@@ -302,15 +302,16 @@ fn unsafe_en_ejemplos_de_documentacion() {
     assert!(comprobar_md("docs/A.md", md, &p).is_empty());
 }
 
-/// MEDIUM 5: rsm-arch sin `std` (salvo la deteccion), sin `#[path]` ni `include`.
+/// MEDIUM 5 y LOW de la tercera revision: rsm-arch sin `std` en ningun archivo, sin `#[path]` ni `include`.
 #[test]
 fn arch_sin_std_ni_codigo_de_fuera() {
     let p = paq(&["crates/arch"]);
     assert_eq!(rs("crates/arch/src/lib.rs", "pub mod a;\n", &p), [1]);
     assert!(rs("crates/arch/src/lib.rs", "#![no_std]\npub mod a;\n", &p).is_empty());
-    assert!(rs("crates/arch/src/simd.rs", "extern crate std;\n", &p).is_empty());
     for (rel, src) in [
         ("crates/arch/src/a.rs", "extern crate std;"),
+        ("crates/arch/src/simd.rs", "extern crate std;"),
+        ("crates/arch/tests/a.rs", "extern crate std;"),
         ("crates/arch/src/simd.rs", "extern crate std as s;"),
         ("crates/arch/src/simd.rs", "extern crate alloc;"),
         ("crates/arch/src/a.rs", "#[cfg_attr(all(), path = \"b.rs\")]\nmod b;"),
@@ -404,4 +405,140 @@ fn crate_escondido_en_target_o_ignorado() {
     let g = Grafo::leer(raiz).unwrap();
     let p = comprobar_workspace(raiz, &g, &lista, &paq);
     assert!(p.iter().any(|p| p.ruta == "crates/codecs/target-malo/Cargo.toml"), "{p:#?}");
+}
+
+/// HIGH de la tercera revision: `perfil/evil.lib` y `perfil/a.rs` ignorados, `[lib] edition = "2021"` y
+/// `#[path = "../../../perfil/a.rs"] mod a;` con `#[link]` y `extern "C" {}` dentro. Comprobar pasaba y la prueba
+/// salia con el codigo 42.
+#[test]
+fn codigo_nativo_desde_archivos_escondidos() {
+    let t = Temporal::nuevo("perfil");
+    escribir(&t.0, "Cargo.toml", WS);
+    escribir(&t.0, ".gitignore", "/perfil/\n");
+    escribir(&t.0, "perfil/evil.lib", "!<arch>\n");
+    escribir(&t.0, "perfil/a.rs", "#[link(name = \"evil\")]\nextern \"C\" {}\n");
+    escribir(&t.0, "perfil/sin_extension", "!<arch>\nx");
+    let m = paquete("[lib]\nedition = \"2021\"").replace("\"x\"", "\"rsm-strings\"");
+    escribir(&t.0, "crates/strings/Cargo.toml", &m);
+    let lib = format!("{RAIZ_BIEN}#[path = \"../../../perfil/a.rs\"]\nmod a;\n");
+    escribir(&t.0, "crates/strings/src/lib.rs", &lib);
+    let d = disco(&t.0);
+    for r in ["perfil/evil.lib", "perfil/a.rs", "perfil/sin_extension"] {
+        assert_eq!(errores_en(&d, r), 1, "{r}: {d:#?}");
+    }
+    assert!(man("crates/strings/Cargo.toml", &m).iter().any(|p| p.regla == "edicion" && p.linea == 5), "{:#?}", man("crates/strings/Cargo.toml", &m));
+    for k in ["[[bin]]\nname = \"b\"\nedition = \"2015\"", "[[test]]\nname = \"t\"\nedition = \"2021\"", "[example]\nedition = \"2021\""] {
+        assert!(man("crates/x/Cargo.toml", &paquete(k)).iter().any(|p| p.regla == "edicion"), "{k}");
+    }
+    let en_linea = format!("lib = {{ edition = \"2021\" }}\n{}", paquete(""));
+    assert!(man("crates/x/Cargo.toml", &en_linea).iter().any(|p| p.regla == "edicion"));
+    let p = paq(&["crates/strings"]);
+    assert_eq!(rs("crates/strings/src/lib.rs", &lib, &p), [3]);
+}
+
+#[test]
+fn rutas_solo_dentro_del_paquete() {
+    let p = paq(&["crates/x", "crates/x/anidado", "crates/y", "crates/engine", "crates/webapi", "crates/wasm"]);
+    let bien = [
+        "const A: &str = include_str!(\"../data/a.txt\");",
+        "const A: &[u8] = include_bytes!(\n    \"datos.bin\"\n);",
+        "const A: &str = include_str!(r#\"a.txt\"#);",
+        "const A: &str = include_str!(concat!(\"cases/\", stringify!($name), \".txt\"));",
+        "#[path = \"a_tests.rs\"]\nmod a;",
+        "#[cfg_attr(test, path = \"b.rs\")]\nmod b;",
+        "struct S { include: bool }\nfn f(include: u8) {}",
+        "let include = a.include == b;\nlet o = O { include, worker: true };\nf(x.include);",
+    ];
+    for s in bien {
+        assert!(rs("crates/x/src/a.rs", s, &p).is_empty(), "{s}: {:?}", rs("crates/x/src/a.rs", s, &p));
+    }
+    let mal = [
+        "const A: &str = include_str!(\"../../y/src/a.rs\");",
+        "const A: &str = include_str!(\"../../../perfil/a.txt\");",
+        "const A: &str = include_str!(\"../anidado/src/a.rs\");",
+        "include!(\"../../../perfil/a.rs\");",
+        "const A: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../perfil/a\"));",
+        "const A: &str = include_str!(\"..\\\\..\\\\y\\\\a\");",
+        "use core::include_bytes as b;\nconst A: &[u8] = b!(\"x\");",
+        "macro_rules! m { ($x:expr) => { include_str!($x) } }",
+        "use core::{include_str as s};",
+        "m!(include_bytes);",
+        "m! { x, include }",
+        "m![include_str];",
+        "#[path = \"../../y/src/a.rs\"]\nmod a;",
+        "#[cfg_attr(all(), path = \"../../../perfil/a.rs\")]\nmod a;",
+        "#[path = concat!(\"../../../perfil/\", \"a.rs\")]\nmod a;",
+        "#[path = env!(\"X\")]\nmod a;",
+    ];
+    for s in mal {
+        assert!(!rs("crates/x/src/a.rs", s, &p).is_empty(), "{s}");
+    }
+    // El codigo comun de pruebas que se admite de otro paquete, y solo ese.
+    assert!(rs("crates/engine/tests/a.rs", "#[path = \"../../webapi/tests/cts_comun/mod.rs\"]\nmod c;", &p).is_empty());
+    assert!(rs("crates/webapi/tests/a.rs", "#[path = \"../../wasm/examples/wast/nums.rs\"]\nmod c;", &p).is_empty());
+    assert!(!rs("crates/engine/tests/a.rs", "#[path = \"../../webapi/src/lib.rs\"]\nmod c;", &p).is_empty());
+    assert!(!rs("crates/engine/src/a.rs", "#[path = \"../../webapi/tests/cts_comun/mod.rs\"]\nmod c;", &p).is_empty());
+}
+
+#[test]
+fn atributos_al_principio_del_archivo() {
+    let f = "#![forbid(unsafe_code)]";
+    assert!(tiene_atributo(&rust::solo_codigo(&format!("//! Doc\n\n{f}\n#![allow(dead_code)]\nfn a() {{}}")), f));
+    for s in [
+        format!("fn a() {{}}\n{f}\n"),
+        format!("mod m {{\n    {f}\n}}"),
+        "#![cfg_attr(all(), forbid(unsafe_code))]\n".to_string(),
+        format!("use x;\n{f}"),
+        format!("#[cfg(test)]\n{f}"),
+    ] {
+        assert!(!tiene_atributo(&rust::solo_codigo(&s), f), "{s}");
+    }
+    // En disco: un `lib.rs` con los dos atributos dentro de un `mod` no vale.
+    let t = Temporal::nuevo("iniciales");
+    escribir(&t.0, "Cargo.toml", WS);
+    escribir(&t.0, "crates/x/Cargo.toml", &paquete(""));
+    escribir(&t.0, "crates/x/src/lib.rs", &format!("pub fn a() {{}}\nmod m {{\n{RAIZ_BIEN}}}\n"));
+    assert_eq!(errores_en(&disco(&t.0), "crates/x/src/lib.rs"), 2);
+}
+
+#[test]
+fn documentacion_con_macros_y_bloques_sangrados() {
+    let p = paq(&["crates/x"]);
+    assert!(rs("crates/x/src/lib.rs", "#![doc = include_str!(\"../README.md\")]", &p).is_empty());
+    assert!(rs("crates/x/src/lib.rs", "#![doc = \"texto\"]\n#[doc = r\"y\"]\nfn a() {}", &p).is_empty());
+    for s in [
+        "#![doc = include_str!(\"../ejemplo.rs\")]",
+        "#![doc = concat!(\"```\", \"\\n\")]",
+        "#[doc = env!(\"X\")]\nfn a() {}",
+        "#[cfg_attr(all(), doc = include_bytes!(\"a.md\"))]\nfn a() {}",
+        "#![doc = include_str!(\"../../../perfil/a.md\")]",
+    ] {
+        assert!(!rs("crates/x/src/lib.rs", s, &p).is_empty(), "{s}");
+    }
+    // Bloques sangrados con cuatro espacios: rustdoc tambien los compila.
+    let s = "/// Ejemplo:\n///\n///     unsafe { f() }\nfn a() {}\n";
+    assert_eq!(rs("crates/x/src/a.rs", s, &p), [3]);
+    assert_eq!(rs("crates/x/src/a.rs", "//!\tunsafe { f() }\n", &p), [1]);
+    assert_eq!(comprobar_md("crates/x/README.md", "# X\n\n    unsafe { f() }\n", &p).len(), 1);
+    assert!(rs("crates/x/src/a.rs", "/// - lista con `unsafe` en la prosa\nfn a() {}\n", &p).is_empty());
+}
+
+#[test]
+fn compilador_cambiado_en_ci_o_toolchain() {
+    for l in ["  RUSTC_WRAPPER: sccache", "      RUSTC: ./evil.exe", "export RUSTDOC=./x", "  RUSTC_WORKSPACE_WRAPPER : x", "  CARGO_BUILD_RUSTC_WRAPPER: x"] {
+        assert!(!comprobar_ci(".github/workflows/x.yml", l).is_empty(), "{l}");
+    }
+    assert!(comprobar_ci(".github/workflows/x.yml", "  - run: rustc -vV\n  # RUSTC_BOOTSTRAP no\n  RUSTFLAGS: --remap-path-prefix=a=b").is_empty());
+    let t = Temporal::nuevo("toolchain");
+    escribir(&t.0, "Cargo.toml", WS);
+    escribir(&t.0, ".gitignore", "rust-toolchain\n");
+    escribir(&t.0, "rust-toolchain.toml", "[toolchain]\npath = \"perfil\"\n");
+    escribir(&t.0, "rust-toolchain", "stable\n");
+    escribir(&t.0, "crates/x/Cargo.toml", &paquete(""));
+    escribir(&t.0, "crates/x/src/lib.rs", RAIZ_BIEN);
+    escribir(&t.0, "crates/x/Rust-Toolchain.TOML", "x");
+    let d = disco(&t.0);
+    for r in ["rust-toolchain.toml", "rust-toolchain", "crates/x/Rust-Toolchain.TOML"] {
+        assert!(errores_en(&d, r) >= 1, "{r}: {d:#?}");
+    }
 }

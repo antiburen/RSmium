@@ -36,9 +36,8 @@ pub struct CrateUnsafe {
     /// Construcciones que no puede tener aunque admita `unsafe`, buscadas en el codigo sin espacios, comentarios
     /// ni contenido de cadenas. Un patron que acaba en letra exige que despues no siga un identificador.
     pub vetado: &'static [&'static str],
-    /// Si ha de ser `#![no_std]`; entonces `extern crate` solo se admite en `extern_std` (y solo `extern crate std;`).
+    /// Si ha de ser `#![no_std]` del todo: sin ningun `extern crate`.
     pub no_std: bool,
-    pub extern_std: &'static [&'static str],
     /// Si puede usar FFI (`#[link]`, bloques `extern`): solo el crate del sistema operativo.
     pub ffi: bool,
     /// Si puede usar `#[path]` (solo a un archivo de la misma carpeta).
@@ -51,7 +50,7 @@ pub struct CrateUnsafe {
 /// del crate, y lo decide el coordinador. Previsto: `crates/jit-mem` (memoria ejecutable del JIT, nunca escribible y
 /// ejecutable a la vez).
 pub const CRATES_UNSAFE: &[CrateUnsafe] = &[
-    CrateUnsafe { dir: "crates/sys", motivo: "llamadas al sistema operativo", vetado: &[], no_std: false, extern_std: &[], ffi: true, path: true },
+    CrateUnsafe { dir: "crates/sys", motivo: "llamadas al sistema operativo", vetado: &[], no_std: false, ffi: true, path: true },
     CrateUnsafe {
         dir: "crates/arch",
         motivo: "instrucciones de la CPU (precarga, SIMD)",
@@ -78,9 +77,8 @@ pub const CRATES_UNSAFE: &[CrateUnsafe] = &[
             "{net",
             ",net",
         ],
+        // Ni siquiera para detectar la CPU: lo hace con `__cpuid` y `_xgetbv` de `core::arch`.
         no_std: true,
-        // La deteccion de la CPU (`is_x86_feature_detected!`) es de `std`.
-        extern_std: &["crates/arch/src/simd.rs"],
         ffi: false,
         path: false,
     },
@@ -128,6 +126,30 @@ const EXTENSIONES_BINARIAS: &[&str] = &["lib", "a", "o", "obj", "dll", "so", "dy
 
 /// Binarios enlazables versionados admitidos, con su motivo. Hoy ninguno.
 const BINARIOS_PERMITIDOS: &[(&str, &str)] = &[];
+
+/// Codigo comun de pruebas que un crate fuera de la lista toma de otro paquete con `#[path]`: (carpeta de quien lo
+/// incluye, prefijo del destino, motivo). Fuera de estos, `#[path]` e `include!`/`include_str!`/`include_bytes!` solo
+/// pueden apuntar dentro del propio paquete (un archivo de `perfil/` o de una carpeta ignorada no se revisa).
+const RUTAS_ENTRE_PAQUETES: &[(&str, &str, &str)] = &[
+    ("crates/engine/tests/", "crates/webapi/tests/cts_comun/", "pruebas de conformidad de WebGL comunes con rsm-webapi"),
+    ("crates/webapi/tests/", "crates/wasm/examples/wast/", "lector de `.wast` comun con rsm-wasm"),
+];
+
+/// Archivos de herramientas que fijan el compilador (`rust-toolchain`): hoy ninguno es legitimo, y uno con `path`
+/// cambiaria `rustc` por cualquier ejecutable.
+const ARCHIVOS_DE_TOOLCHAIN: &[&str] = &["rust-toolchain", "rust-toolchain.toml"];
+
+/// Variables que cambian el compilador o lo envuelven: en CI no se tocan.
+const VARIABLES_DE_COMPILADOR: &[&str] = &[
+    "RUSTC",
+    "RUSTDOC",
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_BUILD_RUSTC",
+    "CARGO_BUILD_RUSTDOC",
+    "CARGO_BUILD_RUSTC_WRAPPER",
+    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+];
 
 /// Alias admitido en `.cargo/config.toml`: el unico contenido de ese archivo.
 pub const ALIAS_X: &str = "run --quiet --package rsm-xtask --";
@@ -217,8 +239,8 @@ fn buscar_compacto(comp: &(String, Vec<usize>), patron: &str) -> Vec<usize> {
         .collect()
 }
 
-/// Atributos (`#[...]` y `#![...]`, aunque ocupen varias lineas o lleven espacios): posicion y texto compactado.
-fn atributos(codigo: &str) -> Vec<(usize, String)> {
+/// Atributos (`#[...]` y `#![...]`, aunque ocupen varias lineas o lleven espacios): inicio, fin y texto compactado.
+fn atributos(codigo: &str) -> Vec<(usize, usize, String)> {
     let b = codigo.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -259,7 +281,7 @@ fn atributos(codigo: &str) -> Vec<(usize, String)> {
             k += 1;
         }
         let fin = (k + 1).min(b.len());
-        out.push((ini, compacto(&codigo[ini..fin]).0));
+        out.push((ini, fin, compacto(&codigo[ini..fin]).0));
         i = fin.max(ini + 1);
     }
     out
@@ -270,9 +292,167 @@ fn usa_clave(a: &str, clave: &str) -> bool {
     rust::palabras(a, clave).any(|p| matches!(a.as_bytes().get(p + clave.len()), Some(b'(' | b'=')))
 }
 
-/// Si el codigo tiene un atributo interno (`#![...]`) igual a `esperado` (compactado).
+/// Los atributos internos del principio del archivo (`#![...]`, compactados), antes del primer elemento: los que se
+/// aplican al crate entero. Uno dentro de un `mod`, tras un elemento o bajo `cfg_attr` no cuenta.
+pub fn atributos_iniciales(codigo: &str) -> Vec<String> {
+    let b = codigo.as_bytes();
+    let saltar = |i: &mut usize| {
+        while *i < b.len() && b[*i].is_ascii_whitespace() {
+            *i += 1;
+        }
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    loop {
+        saltar(&mut i);
+        let ini = i;
+        if b.get(i) != Some(&b'#') {
+            break;
+        }
+        i += 1;
+        saltar(&mut i);
+        if b.get(i) != Some(&b'!') {
+            break;
+        }
+        i += 1;
+        saltar(&mut i);
+        if b.get(i) != Some(&b'[') {
+            break;
+        }
+        let mut prof = 0usize;
+        while i < b.len() {
+            match b[i] {
+                b'[' => prof += 1,
+                b']' => {
+                    prof -= 1;
+                    if prof == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        i = (i + 1).min(b.len());
+        out.push(compacto(&codigo[ini..i]).0);
+    }
+    out
+}
+
+/// Si `esperado` (compactado) esta entre los atributos internos del principio del archivo.
 pub fn tiene_atributo(codigo: &str, esperado: &str) -> bool {
-    atributos(codigo).iter().any(|(_, a)| a == esperado)
+    atributos_iniciales(codigo).iter().any(|a| a == esperado)
+}
+
+/// La ruta literal que empieza en `texto[i..]` (tras espacios): `"x"`, `r"x"`, `r#"x"#`, o `concat!` de literales y
+/// `stringify!(identificador)` (que no puede llevar `/` ni `.`; se pone `X`). `None` si es otra cosa o lleva escapes.
+fn ruta_literal(texto: &str, i: usize) -> Option<String> {
+    let b = texto.as_bytes();
+    let mut i = i;
+    let saltar = |i: &mut usize| {
+        while *i < b.len() && b[*i].is_ascii_whitespace() {
+            *i += 1;
+        }
+    };
+    saltar(&mut i);
+    let resto = texto.get(i..)?;
+    let cadena = |r: &str| -> Option<(String, usize)> {
+        let (ini, cierre) = if let Some(x) = r.strip_prefix('"') {
+            (x, "\"".to_string())
+        } else {
+            let x = r.strip_prefix('r')?;
+            let almohadillas = x.len() - x.trim_start_matches('#').len();
+            let x = x[almohadillas..].strip_prefix('"')?;
+            (x, format!("\"{}", "#".repeat(almohadillas)))
+        };
+        let fin = ini.find(cierre.as_str())?;
+        let s = &ini[..fin];
+        (!s.contains('\\')).then(|| (s.to_string(), r.len() - ini.len() + fin + cierre.len()))
+    };
+    if let Some((s, _)) = cadena(resto) {
+        return Some(s);
+    }
+    let mut r = resto.strip_prefix("concat")?.trim_start().strip_prefix('!')?.trim_start();
+    r = r.strip_prefix(['(', '[', '{'])?;
+    let mut out = String::new();
+    loop {
+        r = r.trim_start();
+        if let Some((s, n)) = cadena(r) {
+            out.push_str(&s);
+            r = &r[n..];
+        } else {
+            let x = r.strip_prefix("stringify")?;
+            let x = x.trim_start().strip_prefix('!')?.trim_start().strip_prefix('(')?.trim_start();
+            let x = x.strip_prefix('$').unwrap_or(x);
+            let n = x.bytes().take_while(|&c| es_ident(c)).count();
+            if n == 0 {
+                return None;
+            }
+            r = x[n..].trim_start().strip_prefix(')')?;
+            out.push('X');
+        }
+        r = r.trim_start();
+        if let Some(x) = r.strip_prefix(',') {
+            r = x;
+            if r.trim_start().starts_with([')', ']', '}']) {
+                return Some(out);
+            }
+        } else if r.starts_with([')', ']', '}']) {
+            return Some(out);
+        } else {
+            return None;
+        }
+    }
+}
+
+/// Si la palabra en `codigo[q..q + n]` (sin `!` detras) puede referirse a la macro: tras `::`, dentro de un `use`,
+/// seguida de `as`, o como argumento de otra macro (entre parentesis, corchetes o las llaves de `m! { .. }`).
+fn nombra_la_macro(codigo: &str, q: usize, n: usize) -> bool {
+    let antes = codigo[..q].trim_end();
+    let despues = codigo[q + n..].trim_start();
+    if antes.ends_with("::") || despues.starts_with("as ") || despues.starts_with("::") {
+        return true;
+    }
+    // Dentro de un `use ...;`.
+    if let Some(u) = rust::palabras(&codigo[..q], "use").last()
+        && !codigo[u..q].contains(';')
+    {
+        return true;
+    }
+    if despues.starts_with(':') {
+        // Un campo o un parametro (`include: bool`).
+        return false;
+    }
+    if !antes.ends_with(['(', '[', '{', ',']) {
+        return false;
+    }
+    // Argumento de algo: es la macro si eso que la envuelve es otra macro (`m!(include_bytes)`, `m! { x, include }`).
+    let mut prof = 0i32;
+    for (i, c) in antes.char_indices().rev() {
+        match c {
+            ')' | ']' | '}' => prof += 1,
+            '(' | '[' | '{' if prof > 0 => prof -= 1,
+            '(' | '[' | '{' => return antes[..i].trim_end().ends_with('!'),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// La ruta literal de una macro (`include_str!("x")`...) cuyo nombre acaba en `texto[i]`: tras `!` y el delimitador.
+fn ruta_de_macro(texto: &str, i: usize) -> Option<String> {
+    let r = texto.get(i..)?;
+    let r2 = r.trim_start().strip_prefix('!')?.trim_start();
+    let r3 = r2.strip_prefix(['(', '[', '{'])?;
+    ruta_literal(texto, texto.len() - r3.len())
+}
+
+/// Si `destino` (relativo a la carpeta de `rel`) queda dentro del paquete de `rel`, o es codigo comun admitido.
+fn en_su_paquete(rel: &str, destino: &str, paquetes: &BTreeSet<String>) -> bool {
+    let carpeta = rel.rsplit_once('/').map_or("", |(d, _)| d);
+    let Some(r) = resolver(carpeta, destino) else { return false };
+    let propio = paquete_de(rel, paquetes);
+    propio.is_some() && paquete_de(&r, paquetes) == propio || RUTAS_ENTRE_PAQUETES.iter().any(|(de, a, _)| rel.starts_with(de) && r.starts_with(a))
 }
 
 /// Posiciones de `extern` seguido de `{` o de un literal (`"C"`, `r"C"`, `r#"C"#`): bloques y ABI con nombre.
@@ -322,17 +502,32 @@ fn documentacion(texto: &str) -> Vec<(usize, String)> {
     out
 }
 
-/// Lineas con `unsafe` dentro de bloques de codigo (```) de un texto de documentacion (Markdown o comentarios).
-fn unsafe_en_bloques<'a>(lineas: impl Iterator<Item = (usize, &'a str)>) -> Vec<usize> {
+/// Lineas con `unsafe` dentro de bloques de codigo de un texto de documentacion (Markdown o comentarios): los
+/// cercados (```) y los sangrados (cuatro espacios o un tabulador, que rustdoc tambien ejecuta como prueba).
+/// `margen` es lo que se quita antes de medir la sangria (el espacio tras `///`).
+fn unsafe_en_bloques<'a>(lineas: impl Iterator<Item = (usize, &'a str)>, margen: usize) -> Vec<usize> {
     let mut out = Vec::new();
     let mut dentro = false;
+    // Un bloque sangrado empieza tras una linea en blanco (o al principio) y sigue mientras siga sangrado.
+    let mut tras_blanco = true;
+    let mut en_sangrado = false;
     for (n, l) in lineas {
         let t = l.trim_start();
         if t.starts_with("```") || t.starts_with("~~~") {
             dentro = !dentro;
+            tras_blanco = false;
+            en_sangrado = false;
             continue;
         }
-        if dentro && rust::palabras(t, "unsafe").next().is_some() {
+        if t.is_empty() {
+            tras_blanco = true;
+            continue;
+        }
+        let sangria = &l[..l.len() - t.len()];
+        let sangrado = sangria.contains('\t') || sangria.len() >= margen + 4;
+        en_sangrado = !dentro && sangrado && (tras_blanco || en_sangrado);
+        tras_blanco = false;
+        if (dentro || en_sangrado) && rust::palabras(t, "unsafe").next().is_some() {
             out.push(n);
         }
     }
@@ -344,7 +539,7 @@ pub fn comprobar_md(rel: &str, texto: &str, paquetes: &BTreeSet<String>) -> Vec<
     if crate_unsafe_de(rel, paquetes).is_some() || paquete_de(rel, paquetes).is_none() {
         return Vec::new();
     }
-    unsafe_en_bloques(texto.lines().enumerate().map(|(i, l)| (i + 1, l)))
+    unsafe_en_bloques(texto.lines().enumerate().map(|(i, l)| (i + 1, l)), 0)
         .into_iter()
         .map(|n| error(rel, n, "unsafe", "`unsafe` en un ejemplo de documentacion fuera de los crates permitidos".into()))
         .collect()
@@ -360,7 +555,7 @@ pub fn comprobar_rs(rel: &str, texto: &str, codigo: &str, paquetes: &BTreeSet<St
     // nativo sin `unsafe` (en la edicion 2021 los bloques `extern` ni siquiera lo pedian).
     if !lista_de.is_some_and(|c| c.ffi) {
         let ffi = |p: usize, que: &str| error(rel, rust::linea_de(codigo, p), "unsafe", format!("{que} fuera de rsm-sys (FFI; RULES, regla 3)"));
-        for (p, a) in &attrs {
+        for (p, _, a) in &attrs {
             if usa_clave(a, "link") {
                 out.push(ffi(*p, "`#[link]`"));
             }
@@ -378,7 +573,7 @@ pub fn comprobar_rs(rel: &str, texto: &str, codigo: &str, paquetes: &BTreeSet<St
         for p in rust::palabras(codigo, "unsafe") {
             out.push(error(rel, linea(p), "unsafe", format!("`unsafe` fuera de los crates permitidos ({}; RULES, regla 3)", lista())));
         }
-        for (p, a) in &attrs {
+        for (p, fin, a) in &attrs {
             let baja = ["allow(", "expect(", "warn("].iter().any(|x| a.contains(x));
             if baja && rust::palabras(a, "unsafe_code").next().is_some() {
                 out.push(error(rel, linea(*p), "unsafe", format!("se permite `unsafe_code` fuera de los crates permitidos ({})", lista())));
@@ -388,6 +583,69 @@ pub fn comprobar_rs(rel: &str, texto: &str, codigo: &str, paquetes: &BTreeSet<St
             if (a.starts_with("#[doc=") || a.starts_with("#![doc=")) && rust::palabras(&doc(), "unsafe").next().is_some() {
                 out.push(error(rel, linea(*p), "unsafe", "`unsafe` en un `#[doc]` fuera de los crates permitidos".into()));
             }
+            // `doc = <macro>!(...)`: solo `include_str!` de un Markdown (que se revisa como tal); otra macro
+            // podria traer un ejemplo que no se ve aqui.
+            let crudo = &codigo[*p..*fin];
+            for q in rust::palabras(crudo, "doc") {
+                let r = crudo[q + 3..].trim_start();
+                let Some(v) = r.strip_prefix('=') else { continue };
+                let v = v.trim_start();
+                let literal = v.starts_with('"') || v.starts_with("r\"") || v.starts_with("r#");
+                let iv = *p + q + 3 + (crudo[q + 3..].len() - r.len()) + 1 + (r.len() - 1 - v.len());
+                let md = v.strip_prefix("include_str").is_some_and(|x| x.trim_start().starts_with('!'))
+                    && ruta_de_macro(texto, iv + "include_str".len()).is_some_and(|ruta| extension(&ruta) == "md");
+                if !literal && !md {
+                    out.push(error(rel, linea(*p), "unsafe", "`doc = <macro>!(...)`: solo `include_str!` de un `.md` del propio paquete".into()));
+                }
+            }
+            // `#[path]` (tambien dentro de `cfg_attr`) solo dentro del propio paquete.
+            if usa_clave(a, "path") {
+                for q in rust::palabras(crudo, "path") {
+                    let r = crudo[q + 4..].trim_start();
+                    if !r.starts_with('=') {
+                        continue;
+                    }
+                    let i = *p + q + 4 + (crudo[q + 4..].len() - r.len()) + 1;
+                    match ruta_literal(texto, i) {
+                        Some(d) if en_su_paquete(rel, &d, paquetes) => {}
+                        _ => out.push(error(rel, linea(*p), "unsafe", "`#[path]` fuera del propio paquete: ese codigo no se revisa como suyo".into())),
+                    }
+                }
+            }
+        }
+        // `include!`, `include_str!` e `include_bytes!` solo con una ruta literal dentro del propio paquete, y sin
+        // renombrarlas (`use core::include_bytes as b;` esquivaria esta busqueda).
+        let cb = codigo.as_bytes();
+        for m in ["include", "include_str", "include_bytes"] {
+            for q in rust::palabras(codigo, m) {
+                let mut i = q + m.len();
+                while cb.get(i).is_some_and(|c| c.is_ascii_whitespace()) {
+                    i += 1;
+                }
+                if cb.get(i) != Some(&b'!') {
+                    // Una variable o un campo que se llama asi (`let include = ..`, `o.include`) no es la macro; si lo
+                    // es la ruta a ella (`core::include_bytes`), un `use` que la renombre o pasarla a otra macro.
+                    if nombra_la_macro(codigo, q, m.len()) {
+                        out.push(error(rel, linea(q), "unsafe", format!("`{m}` sin `!`: no se puede renombrar ni pasar a otra macro")));
+                    }
+                    continue;
+                }
+                i += 1;
+                while cb.get(i).is_some_and(|c| c.is_ascii_whitespace()) {
+                    i += 1;
+                }
+                if !matches!(cb.get(i), Some(b'(' | b'[' | b'{')) {
+                    out.push(error(rel, linea(q), "unsafe", format!("`{m}!` sin argumentos reconocibles")));
+                    continue;
+                }
+                match ruta_literal(texto, i + 1) {
+                    Some(d) if en_su_paquete(rel, &d, paquetes) => {}
+                    Some(d) => {
+                        out.push(error(rel, linea(q), "unsafe", format!("`{m}!(\"{d}\")` fuera del propio paquete: ese archivo no se revisa como suyo")))
+                    }
+                    None => out.push(error(rel, linea(q), "unsafe", format!("`{m}!` con una ruta que no es literal: no se puede comprobar adonde apunta"))),
+                }
+            }
         }
         // Una macro procedural emite codigo que el lint `unsafe_code` del crate que la usa no ve.
         for p in rust::palabras(codigo, "proc_macro") {
@@ -395,7 +653,7 @@ pub fn comprobar_rs(rel: &str, texto: &str, codigo: &str, paquetes: &BTreeSet<St
         }
         // Los ejemplos de la documentacion son pruebas que compila rustdoc aparte.
         let doc = documentacion(texto);
-        for n in unsafe_en_bloques(doc.iter().map(|(n, l)| (*n, l.as_str()))) {
+        for n in unsafe_en_bloques(doc.iter().map(|(n, l)| (*n, l.as_str())), 1) {
             out.push(error(rel, n, "unsafe", "`unsafe` en un ejemplo de documentacion fuera de los crates permitidos".into()));
         }
 
@@ -421,18 +679,14 @@ pub fn comprobar_rs(rel: &str, texto: &str, codigo: &str, paquetes: &BTreeSet<St
         }
     }
     if c.no_std {
-        let comp_ec = buscar_compacto(&comp, "extern crate");
-        for p in comp_ec {
-            let permitido = c.extern_std.contains(&rel) && codigo.get(p..).is_some_and(|r| compacto(r.split(';').next().unwrap_or("")).0 == "extern crate std");
-            if !permitido {
-                out.push(error(rel, linea(p), "unsafe", format!("`extern crate` en {} (solo `extern crate std;` en {:?})", c.dir, c.extern_std)));
-            }
+        for p in buscar_compacto(&comp, "extern crate") {
+            out.push(error(rel, linea(p), "unsafe", format!("`extern crate` en {}: es `#![no_std]` del todo", c.dir)));
         }
         if rel == format!("{}/src/lib.rs", c.dir) && !tiene_atributo(codigo, "#![no_std]") {
             out.push(error(rel, 1, "unsafe", format!("{} ha de ser `#![no_std]`", c.dir)));
         }
     }
-    for (p, a) in &attrs {
+    for (p, _, a) in &attrs {
         if !usa_clave(a, "path") {
             continue;
         }
@@ -485,6 +739,11 @@ pub fn comprobar_manifiesto(rel: &str, texto: &str, e: &[toml::Entrada]) -> Vec<
         }
         // El codigo de un crate de la lista vive en su carpeta, sin rutas a mano.
         let objetivo = k.first().is_some_and(|t| matches!(t.as_str(), "lib" | "bin" | "test" | "example" | "bench"));
+        // La edicion es la del workspace en todos los objetivos (`[lib] edition = "2021"` volveria a admitir bloques
+        // `extern` sin `unsafe`).
+        if objetivo && k.last().is_some_and(|x| x == "edition") {
+            out.push(error(rel, *linea, "edicion", "`edition` en un objetivo: todos usan la del workspace".into()));
+        }
         if de_la_lista && objetivo && k.last().is_some_and(|x| x == "path") {
             out.push(error(rel, *linea, "unsafe", format!("{dir} no puede fijar rutas de codigo: lo de fuera de su carpeta no se revisa")));
         }
@@ -539,6 +798,13 @@ pub fn comprobar_ci(rel: &str, texto: &str) -> Vec<Problema> {
             || (flags && palabras.clone().any(|w| w.starts_with("-A") || w.starts_with("--allow") || w == "-W" || w.starts_with("--warn")));
         if baja {
             out.push(error(rel, i + 1, "unsafe", "CI no puede bajar los lints (`--cap-lints`, `-A` en `RUSTFLAGS`)".into()));
+        }
+        for v in VARIABLES_DE_COMPILADOR {
+            for p in rust::palabras(l, v) {
+                if l[p + v.len()..].trim_start().starts_with([':', '=']) {
+                    out.push(error(rel, i + 1, "unsafe", format!("`{v}` en CI: cambiaria o envolveria el compilador")));
+                }
+            }
         }
     }
     out
@@ -711,43 +977,58 @@ pub fn comprobar_disco(raiz: &Path, g: &Grafo, lista: &[Entrada], omitidos: &[St
         }
     }
     for e in lista {
-        let ext = extension(&e.rel);
-        let magia = std::fs::File::open(&e.ruta).ok().and_then(|mut f| {
-            let mut b = [0u8; 8];
-            std::io::Read::read(&mut f, &mut b).ok().map(|n| b[..n].to_vec())
-        });
-        let ar = magia.as_deref().is_some_and(|m| m.starts_with(b"!<arch>"));
-        if (EXTENSIONES_BINARIAS.contains(&ext.as_str()) || ar) && !BINARIOS_PERMITIDOS.iter().any(|(r, _)| *r == e.rel) {
+        if es_binario(&e.rel, &e.ruta) && !BINARIOS_PERMITIDOS.iter().any(|(r, _)| *r == e.rel) {
             out.push(error(&e.rel, 1, "binario", "binario enlazable o ejecutable versionado: puede correr codigo nativo sin `unsafe`".into()));
         }
-    }
-    // Lo que el recorrido no miro: en `crates/` es error si se compilaria; fuera, un aviso que lo cuenta.
-    let mut fuera = 0usize;
-    for o in omitidos {
-        if o.starts_with("crates/") {
-            out.extend(omitido_en_crates(raiz, o));
-        } else {
-            fuera += 1;
+        if es_toolchain(&e.rel) {
+            out.push(error(&e.rel, 1, "unsafe", "archivo `rust-toolchain`: fijaria (o cambiaria por otro ejecutable) el compilador".into()));
         }
     }
-    if fuera > 0 {
-        let ej: Vec<&str> = omitidos.iter().filter(|o| !o.starts_with("crates/")).take(5).map(String::as_str).collect();
-        out.push(aviso(".gitignore", 0, "recorrido", format!("{fuera} rutas no revisadas fuera de crates/ (.gitignore, target, enlaces): {}", ej.join(", "))));
+    for n in ARCHIVOS_DE_TOOLCHAIN {
+        if raiz.join(n).exists() && !lista.iter().any(|e| e.rel == *n) {
+            out.push(error(n, 1, "unsafe", "archivo `rust-toolchain` (aunque no se versione): fijaria el compilador".into()));
+        }
+    }
+    // Lo que el recorrido no miro, este donde este: un `.rs` o un binario enlazable escondido es error. Solo se salta
+    // la carpeta de compilacion de este mismo xtask (la de `CARGO_TARGET_DIR` o `target/`), con un aviso.
+    let propio = std::env::current_exe().ok();
+    for o in omitidos {
+        let ruta = raiz.join(o);
+        let es_la_nuestra = propio
+            .as_ref()
+            .is_some_and(|exe| std::fs::canonicalize(&ruta).is_ok_and(|r| exe.starts_with(&r) || std::fs::canonicalize(exe).is_ok_and(|e| e.starts_with(&r))));
+        if es_la_nuestra {
+            out.push(aviso(o, 0, "recorrido", "carpeta de compilacion de este xtask: no se revisa".into()));
+        } else {
+            out.extend(omitido(raiz, o));
+        }
     }
     out
 }
 
-/// Una ruta de `crates/` que el recorrido no miro: un enlace simbolico, una carpeta de compilacion o algo ignorado.
-fn omitido_en_crates(raiz: &Path, rel: &str) -> Vec<Problema> {
+/// Si es un binario enlazable o ejecutable: por la extension (sin distinguir mayusculas) o por ser un archivo `ar`.
+fn es_binario(rel: &str, ruta: &Path) -> bool {
+    if EXTENSIONES_BINARIAS.contains(&extension(rel).as_str()) {
+        return true;
+    }
+    let mut b = [0u8; 8];
+    let n = std::fs::File::open(ruta).ok().and_then(|mut f| std::io::Read::read(&mut f, &mut b).ok()).unwrap_or(0);
+    b[..n].starts_with(b"!<arch>")
+}
+
+fn es_toolchain(rel: &str) -> bool {
+    let n = rel.rsplit('/').next().unwrap_or(rel);
+    ARCHIVOS_DE_TOOLCHAIN.iter().any(|t| n.eq_ignore_ascii_case(t))
+}
+
+/// Una ruta que el recorrido no miro (un enlace simbolico, una carpeta de compilacion o algo que ignora
+/// `.gitignore`): se recorre entera y es error todo lo que se podria compilar o enlazar sin revisar.
+fn omitido(raiz: &Path, rel: &str) -> Vec<Problema> {
     let mut out = Vec::new();
     let p = raiz.join(rel);
     let Ok(meta) = std::fs::symlink_metadata(&p) else { return out };
-    if meta.file_type().is_symlink() {
-        out.push(error(rel, 0, "unsafe", "enlace simbolico en crates/: su destino no se revisa".into()));
-        return out;
-    }
     let nombre = rel.rsplit('/').next().unwrap_or(rel);
-    if meta.is_dir() && (nombre == "target" || nombre.starts_with("target-")) {
+    if rel.starts_with("crates/") && meta.is_dir() && (nombre == "target" || nombre.starts_with("target-")) {
         out.push(error(rel, 0, "unsafe", "carpeta de compilacion dentro de crates/: no se revisa (usa CARGO_TARGET_DIR fuera)".into()));
         return out;
     }
@@ -755,15 +1036,16 @@ fn omitido_en_crates(raiz: &Path, rel: &str) -> Vec<Problema> {
     while let Some((ruta, r)) = pendientes.pop() {
         let Ok(m) = std::fs::symlink_metadata(&ruta) else { continue };
         if m.file_type().is_symlink() {
-            out.push(error(&r, 0, "unsafe", "enlace simbolico en crates/: su destino no se revisa".into()));
+            out.push(error(&r, 0, "unsafe", "enlace simbolico: su destino no se revisa".into()));
         } else if m.is_dir() {
             for e in std::fs::read_dir(&ruta).into_iter().flatten().flatten() {
                 pendientes.push((e.path(), format!("{r}/{}", e.file_name().to_string_lossy())));
             }
         } else {
             let n = r.rsplit('/').next().unwrap_or(&r);
-            if extension(&r) == "rs" || n.eq_ignore_ascii_case("Cargo.toml") || EXTENSIONES_BINARIAS.contains(&extension(&r).as_str()) {
-                out.push(error(&r, 0, "unsafe", "archivo de codigo en crates/ escondido por .gitignore: Cargo lo compilaria sin revisar".into()));
+            let manifiesto = r.starts_with("crates/") && n.eq_ignore_ascii_case("Cargo.toml");
+            if extension(&r) == "rs" || manifiesto || es_binario(&r, &ruta) || es_toolchain(&r) {
+                out.push(error(&r, 0, "unsafe", "codigo o binario enlazable escondido (.gitignore o carpeta de compilacion): no se revisa".into()));
             }
         }
     }

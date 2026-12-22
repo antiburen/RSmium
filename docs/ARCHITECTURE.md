@@ -178,23 +178,30 @@ The list is `CRATES_UNSAFE` in `crates/xtask/src/confinamiento.rs`. `cargo x com
 - the compiler side: the workspace lints say `unsafe_code = "forbid"` and every other crate inherits them
   (`[lints] workspace = true`); as a second layer, every target root outside the list (`lib.rs`, `main.rs`, `tests/*.rs`,
   examples, benches, `build.rs`) starts with `#![forbid(unsafe_code)]`, and every `lib.rs` with
-  `#![doc(test(attr(forbid(unsafe_code))))]` for its doc tests. Every manifest uses `edition.workspace = true` and the
+  `#![doc(test(attr(forbid(unsafe_code))))]` for its doc tests (among the inner attributes at the top of the file,
+  before the first item: not inside a `mod` or under `cfg_attr`). Every manifest uses `edition.workspace = true` and the
   workspace edition is 2024 (where `#[no_mangle]`, `#[link_section]` and `extern` blocks need `unsafe`). Nothing may
   lower the lints: `.cargo/config.toml` holds exactly the `x` alias, and the CI workflows use no `--cap-lints` and no
-  `-A` in `RUSTFLAGS`; in a PR, CI also runs the base branch's xtask against the PR tree;
+  `-A` in `RUSTFLAGS`, and set no `RUSTC`, `RUSTDOC`, `RUSTC_WRAPPER` or `RUSTC_WORKSPACE_WRAPPER`; there is no
+  `rust-toolchain` file (one with `path` would swap `rustc` for any program); no target sets its own `edition`; in a PR,
+  CI also runs the base branch's xtask against the PR tree;
 - the manifests fail closed: anything the TOML reader does not understand (`"""`, `'''`, `\u` escapes, unknown values)
   is an error, since it could hide a `[lints]` table;
 - the text: `unsafe`, `allow(unsafe_code)` (even split across lines), `proc_macro` and `unsafe` in documentation
-  examples (`///`, `//!`, `#[doc]`, Markdown) only in files that belong exactly to a listed package (not to a package
+  examples (fenced or indented blocks in `///`, `//!`, `#[doc]` and Markdown; `doc = <macro>!` only as `include_str!` of
+  a `.md`) only in files that belong exactly to a listed package (not to a package
   nested inside it). File extensions are compared case-insensitively (`a.RS` is `a.rs` on NTFS). FFI (`#[link]`,
   `link_name`, `link_ordinal`, `extern` followed by a block or an ABI string) only in `rsm-sys`. Each listed crate also
-  has its own banned constructs: `rsm-arch` is `#![no_std]` (`extern crate std;` only in `simd.rs`, for CPU detection),
+  has its own banned constructs: `rsm-arch` is `#![no_std]` with no `extern crate` at all (it detects the CPU itself),
   without `no_mangle`, `export_name`, `link_section`, `global_asm`, `std::fs`, `std::process`, `std::net`...; none of
-  them pulls code from outside its folder (`include` in any form, `path` in any attribute, `[lib] path`, `build`);
+  them pulls code from outside its folder (`include` in any form, `path` in any attribute, `[lib] path`, `build`). In
+  the other crates, `#[path]`, `include!`, `include_str!` and `include_bytes!` take a literal path that stays inside
+  their own package (except the shared test code in `RUTAS_ENTRE_PAQUETES`), and cannot be renamed;
 - the disk, without `.gitignore` or shortcuts: no versioned linkable or executable binaries (`.lib`, `.a`, `.o`, `.obj`,
   `.dll`, `.so`, `.res`, `.exe`... or an `ar` archive under any name; a static library with a `.CRT$XCU` initializer
-  runs native code without one line of `unsafe`), no `.rs` hidden by `.gitignore`, no symbolic link and no build folder
-  inside `crates/`; what the walk skips elsewhere is reported, never silently ignored;
+  runs native code without one line of `unsafe`). What the walk skips (`.gitignore`, build folders, links) is walked
+  too, wherever it is: a `.rs`, a linkable binary or a symbolic link there is an error, and only this xtask's own build
+  folder is left out, with a warning; no build folder inside `crates/`;
 - the workspace: everything Cargo can build is a reviewed member. No path dependency to a folder that is not a member
   (Cargo would build it even inside `target-*` or an ignored folder), no `[package]` outside the members, no member in
   a folder that is not reviewed, no local package in `Cargo.lock` missing from the graph, and no procedural macros
@@ -207,6 +214,12 @@ The allowed crates declare their own lints instead:
 Each one exposes a small safe API, documents every block with `// SAFETY:`, has its own tests and gets a security
 review on every change. Unsafe code is never moved into a general-purpose crate "because it is convenient": a new
 reason is a new entry in the list, approved by the coordinator.
+
+Pending (RAM): a renderer copies every font file it receives (`FontReplies::deliver`), because the host's section could
+have a writable view and a borrowed `&[u8]` would change under the font reader. Two zero-copy designs were proposed in
+the security review: `BrokerLink::recv_frozen` (the broker hands over a section that only it can have written, so the
+renderer may borrow it as `FrozenMemory`), or `rsm-text` reading the font tables through `SharedMemory::read` copies
+of just what it needs.
 
 ## Pipeline
 bytes -> html -> DOM -> css -> layout -> display list (gfx) -> pixels -> shared memory -> window
