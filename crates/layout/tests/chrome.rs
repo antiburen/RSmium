@@ -51,17 +51,15 @@ fn compare(cases_text: &str, expected_text: &str) -> (usize, usize, Vec<String>)
     (ok, total, bad)
 }
 
+// Los casos llegan como argumento: un `include_str!` dentro de `macro_rules!` se resolveria desde quien la llama.
 macro_rules! sections {
-    ($($name:ident $min:literal)*) => {$(
+    ($($name:ident $min:literal $txt:expr, $expected:expr;)*) => {$(
         #[test]
         fn $name() {
             if !has_fonts() {
                 return;
             }
-            let (ok, total, bad) = compare(
-                include_str!(concat!("cases/", stringify!($name), ".txt")),
-                include_str!(concat!("cases/", stringify!($name), ".expected")),
-            );
+            let (ok, total, bad) = compare($txt, $expected);
             println!("{}: {ok}/{total}; difieren: {bad:?}", stringify!($name));
             if std::env::var("LAYOUT_CASE").is_err() {
                 assert!(ok >= $min, "{ok}/{total} (minimo {}): {bad:?}", $min);
@@ -71,14 +69,14 @@ macro_rules! sections {
 }
 
 sections! {
-    block 80
-    inline 71
-    flex 52
-    table 48
-    grid 53
-    multicol 5
+    block 80 include_str!("cases/block.txt"), include_str!("cases/block.expected");
+    inline 71 include_str!("cases/inline.txt"), include_str!("cases/inline.expected");
+    flex 52 include_str!("cases/flex.txt"), include_str!("cases/flex.expected");
+    table 48 include_str!("cases/table.txt"), include_str!("cases/table.expected");
+    grid 53 include_str!("cases/grid.txt"), include_str!("cases/grid.expected");
+    multicol 5 include_str!("cases/multicol.txt"), include_str!("cases/multicol.expected");
     // Combinaciones generadas al azar con semilla fija.
-    random 693
+    random 693 include_str!("cases/random.txt"), include_str!("cases/random.expected");
 }
 
 /// Elementos de todo el documento, en el orden de `querySelectorAll('*')`.

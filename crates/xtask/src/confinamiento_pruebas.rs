@@ -480,6 +480,29 @@ fn rutas_solo_dentro_del_paquete() {
     assert!(!rs("crates/engine/src/a.rs", "#[path = \"../../webapi/tests/cts_comun/mod.rs\"]\nmod c;", &p).is_empty());
 }
 
+/// Cuarta revision: `include_str!("../../../Cargo.toml")` en `a/b/mod.rs`, dentro de una `macro_rules!` que se llama
+/// desde `lib.rs`, lee el `Cargo.toml` de la raiz: rustc resuelve la ruta desde la llamada mas externa.
+#[test]
+fn include_y_path_dentro_de_macro_rules() {
+    let p = paq(&["crates/x", "crates/sys", "crates/arch"]);
+    let malos = [
+        "macro_rules! leer { () => { include_str!(\"../../../Cargo.toml\") } }",
+        "macro_rules! leer {\n    ($n:ident) => {\n        const A: &[u8] = include_bytes!(\"a.bin\");\n    };\n}",
+        "macro_rules! m [ () => { include!(\"a.rs\"); } ];",
+        "macro_rules! m ( () => { #[path = \"a.rs\"] mod a; } );",
+        "macro_rules! m { ($c:ident) => { #[cfg_attr($c, path = \"a.rs\")] mod a; } }",
+    ];
+    for s in malos {
+        assert!(rs("crates/x/src/a/b/mod.rs", s, &p).iter().any(|_| true), "{s}");
+        assert!(!rs("crates/sys/src/a.rs", s, &p).is_empty(), "sys: {s}");
+    }
+    assert_eq!(rs("crates/x/src/a/b/mod.rs", malos[0], &p).len(), 1, "un solo error, el de la macro");
+    // Con el contenido como argumento, el `include_str!` esta en el archivo de la llamada y su ruta se comprueba alli.
+    let bien = "macro_rules! caso { ($n:ident, $txt:expr) => { fn $n() -> &'static str { $txt } } }\ncaso!(a, include_str!(\"cases/a.txt\"));";
+    assert!(rs("crates/x/tests/a.rs", bien, &p).is_empty(), "{:?}", rs("crates/x/tests/a.rs", bien, &p));
+    assert!(!rs("crates/x/tests/a.rs", "caso!(a, include_str!(\"../../../Cargo.toml\"));", &p).is_empty());
+}
+
 #[test]
 fn atributos_al_principio_del_archivo() {
     let f = "#![forbid(unsafe_code)]";

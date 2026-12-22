@@ -405,6 +405,36 @@ fn ruta_literal(texto: &str, i: usize) -> Option<String> {
     }
 }
 
+/// Los cuerpos (entre sus delimitadores) de las `macro_rules!` del codigo.
+fn cuerpos_de_macros(codigo: &str) -> Vec<(usize, usize)> {
+    let b = codigo.as_bytes();
+    let mut out = Vec::new();
+    for p in rust::palabras(codigo, "macro_rules") {
+        // `macro_rules ! nombre {`: la apertura es el primer delimitador tras el nombre.
+        let Some(i) = codigo[p..].find(['(', '[', '{']).map(|i| p + i) else { continue };
+        let (abre, cierra) = match b[i] {
+            b'(' => (b'(', b')'),
+            b'[' => (b'[', b']'),
+            _ => (b'{', b'}'),
+        };
+        let mut prof = 0usize;
+        let mut j = i;
+        while j < b.len() {
+            if b[j] == abre {
+                prof += 1;
+            } else if b[j] == cierra {
+                prof -= 1;
+                if prof == 0 {
+                    break;
+                }
+            }
+            j += 1;
+        }
+        out.push((i, j.min(b.len())));
+    }
+    out
+}
+
 /// Si la palabra en `codigo[q..q + n]` (sin `!` detras) puede referirse a la macro: tras `::`, dentro de un `use`,
 /// seguida de `as`, o como argumento de otra macro (entre parentesis, corchetes o las llaves de `m! { .. }`).
 fn nombra_la_macro(codigo: &str, q: usize, n: usize) -> bool {
@@ -551,6 +581,26 @@ pub fn comprobar_rs(rel: &str, texto: &str, codigo: &str, paquetes: &BTreeSet<St
     let linea = |p: usize| rust::linea_de(codigo, p);
     let lista_de = crate_unsafe_de(rel, paquetes);
     let attrs = atributos(codigo);
+    // Dentro de una `macro_rules!`, rustc resuelve `include*!` y `#[path]` desde el archivo de la llamada mas externa,
+    // no desde el de la macro: la ruta que se ve aqui no es la que se lee. Se pasa el contenido como argumento.
+    for (ini, fin) in cuerpos_de_macros(codigo) {
+        let dentro = &codigo[ini..fin];
+        for m in ["include", "include_str", "include_bytes"] {
+            for q in rust::palabras(dentro, m) {
+                out.push(error(
+                    rel,
+                    linea(ini + q),
+                    "unsafe",
+                    format!("`{m}` dentro de `macro_rules!`: su ruta se resuelve desde quien la llama; pasa el contenido como argumento"),
+                ));
+            }
+        }
+        for (p, _, a) in &attrs {
+            if *p >= ini && *p < fin && usa_clave(a, "path") {
+                out.push(error(rel, linea(*p), "unsafe", "`#[path]` dentro de `macro_rules!`: su ruta se resuelve desde quien la llama".into()));
+            }
+        }
+    }
     // FFI solo en el crate del sistema operativo: un `#[link]` a una biblioteca con un inicializador corre codigo
     // nativo sin `unsafe` (en la edicion 2021 los bloques `extern` ni siquiera lo pedian).
     if !lista_de.is_some_and(|c| c.ffi) {
