@@ -94,7 +94,7 @@ impl Ghash {
     }
 }
 
-/// Clave de AES-GCM (128 o 256 bits) preparada para muchas operaciones.
+/// Clave de AES-GCM preparada para muchas operaciones.
 pub struct AesGcm {
     aes: Aes,
     /// `H = E(0^128)` como polinomio.
@@ -102,11 +102,17 @@ pub struct AesGcm {
 }
 
 impl AesGcm {
+    /// Clave de 128 o 256 bits (las de TLS).
     pub fn new(key: &[u8]) -> Result<AesGcm, Error> {
         if !matches!(key.len(), 16 | 32) {
             return Err(Error::Data("AES-GCM key must be 128 or 256 bits"));
         }
-        let aes = Aes::new(key).ok_or(Error::Data("AES-GCM key must be 128 or 256 bits"))?;
+        AesGcm::with_any_key(key)
+    }
+
+    /// Clave de 128, 192 o 256 bits (WebCrypto admite tambien 192).
+    pub fn with_any_key(key: &[u8]) -> Result<AesGcm, Error> {
+        let aes = Aes::new(key).ok_or(Error::Data("AES-GCM key must be 128, 192 or 256 bits"))?;
         let mut hb = [0u8; 16];
         aes.encrypt_blocks(&mut hb);
         let h = to_poly(&hb);
@@ -114,23 +120,37 @@ impl AesGcm {
         Ok(AesGcm { aes, h })
     }
 
-    /// Aplica el flujo de contador desde `J0 + 1` a `data` y devuelve `E(J0)`.
-    fn ctr(&self, nonce: &[u8; 12], data: &mut [u8]) -> Result<[u8; 16], Error> {
+    /// Bloque contador inicial `J0` (SP 800-38D, 7.1): `IV || 0^31 || 1` con 96 bits, y si no
+    /// `GHASH(IV || relleno || 0^64 || [len(IV)]_64)`.
+    fn j0(&self, iv: &[u8]) -> [u8; 16] {
+        if iv.len() == 12 {
+            let mut j = [0u8; 16];
+            j[..12].copy_from_slice(iv);
+            j[15] = 1;
+            return j;
+        }
+        let mut g = Ghash { h: self.h, y: 0 };
+        g.update_padded(iv);
+        g.finish(0, iv.len())
+    }
+
+    /// Aplica el flujo de contador desde `inc32(J0)` a `data` y devuelve `E(J0)`.
+    fn ctr(&self, j0: &[u8; 16], data: &mut [u8]) -> [u8; 16] {
+        let prefix = &j0[..12];
+        let mut counter = u32::from_be_bytes([j0[12], j0[13], j0[14], j0[15]]);
         let mut ej0 = [0u8; 16];
-        let mut counter: u32 = 1;
         let mut first = true;
         let mut pos = 0;
         let mut ctrs = Vec::with_capacity(16 * BATCH.min(data.len() / 16 + 2));
         loop {
             ctrs.clear();
             if first {
-                ctrs.extend_from_slice(nonce);
-                ctrs.extend_from_slice(&1u32.to_be_bytes());
+                ctrs.extend_from_slice(j0);
             }
             let need = (data.len() - pos).div_ceil(16).min(BATCH);
             for _ in 0..need {
                 counter = counter.wrapping_add(1);
-                ctrs.extend_from_slice(nonce);
+                ctrs.extend_from_slice(prefix);
                 ctrs.extend_from_slice(&counter.to_be_bytes());
             }
             if ctrs.is_empty() {
@@ -154,7 +174,7 @@ impl AesGcm {
         }
         // El flujo de clave se queda en `ctrs`.
         wipe(&mut ctrs);
-        Ok(ej0)
+        ej0
     }
 
     fn tag(&self, ej0: &[u8; 16], aad: &[u8], ct: &[u8]) -> [u8; 16] {
@@ -170,34 +190,49 @@ impl AesGcm {
 
     /// Cifra `data` en su sitio y devuelve la etiqueta de 16 bytes.
     pub fn seal(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> Result<[u8; 16], Error> {
+        self.seal_iv(nonce, aad, data)
+    }
+
+    /// Como [`AesGcm::seal`] con un IV de cualquier longitud no nula.
+    pub fn seal_iv(&self, iv: &[u8], aad: &[u8], data: &mut [u8]) -> Result<[u8; 16], Error> {
         if data.len() as u64 > MAX_INPUT {
             return Err(Error::Operation("AES-GCM input too long"));
         }
-        let mut ej0 = self.ctr(nonce, data)?;
+        if iv.is_empty() {
+            return Err(Error::Operation("AES-GCM IV must not be empty"));
+        }
+        let mut j0 = self.j0(iv);
+        let mut ej0 = self.ctr(&j0, data);
         let t = self.tag(&ej0, aad, data);
         wipe(&mut ej0);
+        wipe(&mut j0);
         Ok(t)
     }
 
     /// Comprueba la etiqueta y, si es buena, descifra `data` en su sitio (`Ok(true)`). Si no, `data`
     /// queda como estaba y devuelve `Ok(false)`.
     pub fn open(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> Result<bool, Error> {
-        if data.len() as u64 > MAX_INPUT {
+        self.open_iv(nonce, aad, data, tag)
+    }
+
+    /// Como [`AesGcm::open`] con un IV de cualquier longitud no nula y una etiqueta de 1 a 16 bytes (el
+    /// prefijo de la completa; WebCrypto decide que longitudes admite).
+    pub fn open_iv(&self, iv: &[u8], aad: &[u8], data: &mut [u8], tag: &[u8]) -> Result<bool, Error> {
+        if data.len() as u64 > MAX_INPUT || iv.is_empty() || tag.is_empty() || tag.len() > 16 {
             return Ok(false);
         }
+        let mut j0 = self.j0(iv);
         // E(J0) sin tocar los datos: se cifra el contador aparte.
-        let mut j0 = [0u8; 16];
-        j0[..12].copy_from_slice(nonce);
-        j0[15] = 1;
-        self.aes.encrypt_blocks(&mut j0);
         let mut ej0 = j0;
-        wipe(&mut j0);
+        self.aes.encrypt_blocks(&mut ej0);
         let t = self.tag(&ej0, aad, data);
         wipe(&mut ej0);
-        if !ct_eq(&t, tag) {
+        if !ct_eq(&t[..tag.len()], tag) {
+            wipe(&mut j0);
             return Ok(false);
         }
-        self.ctr(nonce, data)?;
+        self.ctr(&j0, data);
+        wipe(&mut j0);
         Ok(true)
     }
 }

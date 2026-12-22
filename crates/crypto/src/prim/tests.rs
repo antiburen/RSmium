@@ -464,6 +464,13 @@ fn secretos_sin_ramas() {
                 "fn unpack(",
                 "fn sub_word(",
                 "fn encrypt4(",
+                "fn decrypt4(",
+                "fn xtime(",
+                "fn inv_linear(",
+                "fn xor_63(",
+                "fn inv_sub_bytes(",
+                "fn inv_shift_rows(",
+                "fn inv_mix_columns(",
             ][..],
         ),
     ];
@@ -495,6 +502,14 @@ fn aes_igual_que_cng() {
             let mut got = msg.clone();
             assert!(super::Aes::new(&key).unwrap().encrypt_blocks(&mut got));
             assert_eq!(got, want, "{klen} {i}");
+            // Descifrar lo cifrado por CNG, y comparar con lo que descifra CNG.
+            let mut back = want.clone();
+            assert!(super::Aes::new(&key).unwrap().decrypt_blocks(&mut back));
+            assert_eq!(back, msg, "descifrar {klen} {i}");
+            let other = datos(i + 307, 16 * blocks);
+            let mut mine = other.clone();
+            assert!(super::Aes::new(&key).unwrap().decrypt_blocks(&mut mine));
+            assert_eq!(mine, rsm_sys::crypto::keys::AesEcb::new(&key).unwrap().decrypt(&other).unwrap(), "descifrar al azar {klen} {i}");
         }
     }
 }

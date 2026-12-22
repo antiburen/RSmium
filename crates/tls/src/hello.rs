@@ -8,6 +8,7 @@ use crate::codec::{Reader, extensions, put_u16, put_vec};
 
 pub const EXT_SERVER_NAME: u16 = 0;
 pub const EXT_SUPPORTED_GROUPS: u16 = 10;
+pub const EXT_EC_POINT_FORMATS: u16 = 11;
 pub const EXT_SIGNATURE_ALGORITHMS: u16 = 13;
 pub const EXT_ALPN: u16 = 16;
 pub const EXT_RECORD_SIZE_LIMIT: u16 = 28;
@@ -40,6 +41,13 @@ impl NamedGroup {
 
 /// Esquemas de firma que se ofrecen, en el orden de Chrome (RFC 8446, 4.2.3).
 pub const SIGNATURE_SCHEMES: &[u16] = &[0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601];
+
+/// Suites de TLS 1.2 que se ofrecen detras de las de TLS 1.3, como cualquier cliente que tambien habla
+/// TLS 1.2: con ellas un servidor que solo tiene TLS 1.2 contesta con un ServerHello de TLS 1.2 (y
+/// `Error::Tls12Only`, para que quien llama use otra implementacion) en lugar de con una alerta
+/// `handshake_failure`. Este cliente nunca las negocia: un ServerHello de TLS 1.3 con una de ellas se
+/// rechaza. ECDHE con AES-GCM y ChaCha20-Poly1305, y ECDHE y RSA con AES-CBC para los servidores viejos.
+pub const TLS12_SUITES: &[u16] = &[0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc013, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035];
 
 /// `random` de un HelloRetryRequest (RFC 8446, 4.1.3): SHA-256 de "HelloRetryRequest".
 pub const HRR_RANDOM: [u8; 32] = [
@@ -79,7 +87,7 @@ pub(crate) fn client_hello(p: &HelloParams<'_>) -> Vec<u8> {
         b.extend_from_slice(&p.random);
         put_vec(b, 1, |s| s.extend_from_slice(p.session_id));
         put_vec(b, 2, |s| {
-            for &c in p.suites {
+            for &c in p.suites.iter().chain(TLS12_SUITES) {
                 put_u16(s, c);
             }
         });
@@ -101,6 +109,8 @@ pub(crate) fn client_hello(p: &HelloParams<'_>) -> Vec<u8> {
                     }
                 })
             });
+            // Para los servidores de TLS 1.2 con ECDHE: solo puntos sin comprimir.
+            ext(e, EXT_EC_POINT_FORMATS, |d| put_vec(d, 1, |l| l.push(0)));
             ext(e, EXT_SIGNATURE_ALGORITHMS, |d| {
                 put_vec(d, 2, |l| {
                     for &s in SIGNATURE_SCHEMES {
@@ -308,7 +318,7 @@ mod tests {
         let o = Offer::parse(&m).unwrap();
         assert_eq!(o.random, [7; 32]);
         assert_eq!(o.session_id, vec![1; 32]);
-        assert_eq!(o.suites, vec![0x1301, 0x1302, 0x1303]);
+        assert_eq!(o.suites, [&[0x1301, 0x1302, 0x1303][..], TLS12_SUITES].concat());
         assert_eq!(o.groups, vec![0x1d, 0x17, 0x18]);
         assert_eq!(o.shares, shares);
         assert_eq!(o.sigalgs, SIGNATURE_SCHEMES);
@@ -316,7 +326,17 @@ mod tests {
         assert_eq!(o.versions, vec![TLS13]);
         assert_eq!(
             o.ext_types,
-            vec![EXT_SERVER_NAME, EXT_SUPPORTED_GROUPS, EXT_SIGNATURE_ALGORITHMS, EXT_ALPN, EXT_KEY_SHARE, EXT_PSK_MODES, EXT_SUPPORTED_VERSIONS, EXT_COOKIE]
+            vec![
+                EXT_SERVER_NAME,
+                EXT_SUPPORTED_GROUPS,
+                EXT_EC_POINT_FORMATS,
+                EXT_SIGNATURE_ALGORITHMS,
+                EXT_ALPN,
+                EXT_KEY_SHARE,
+                EXT_PSK_MODES,
+                EXT_SUPPORTED_VERSIONS,
+                EXT_COOKIE
+            ]
         );
         // Truncado o con basura detras: no se lee.
         assert!(Offer::parse(&m[..m.len() - 1]).is_none());

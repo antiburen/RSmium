@@ -5,11 +5,15 @@ Aead:: fn seal(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> Result<[
 AeadAlg:: const NONCE_LEN: usize = 12
 AeadAlg:: const TAG_LEN: usize = 16
 AeadAlg:: const fn key_len(self) -> usize
+Aes:: fn decrypt_blocks(&self, data: &mut [u8]) -> bool
 Aes:: fn encrypt_blocks(&self, data: &mut [u8]) -> bool
 Aes:: fn new(key: &[u8]) -> Option<Aes>
 AesGcm:: fn new(key: &[u8]) -> Result<AesGcm, Error>
 AesGcm:: fn open(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> Result<bool, Error>
+AesGcm:: fn open_iv(&self, iv: &[u8], aad: &[u8], data: &mut [u8], tag: &[u8]) -> Result<bool, Error>
 AesGcm:: fn seal(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> Result<[u8; 16], Error>
+AesGcm:: fn seal_iv(&self, iv: &[u8], aad: &[u8], data: &mut [u8]) -> Result<[u8; 16], Error>
+AesGcm:: fn with_any_key(key: &[u8]) -> Result<AesGcm, Error>
 Alg:: const fn name(self) -> &'static str
 Alg:: fn from_name(name: &str) -> Option<Alg>
 Alg:: fn hash(self) -> Option<Hash>

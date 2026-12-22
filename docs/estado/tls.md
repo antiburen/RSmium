@@ -32,8 +32,7 @@ revision de seguridad).
 - Rendimiento (release, un hilo, en esta maquina de desarrollo con otras pruebas en marcha, asi que con ruido): bloque AES-128
   170-245 MB/s y AES-256 95-190 MB/s; AES-128-GCM en registros de 16 KiB 100-130 MB/s y AES-256-GCM 60-77 MB/s. Basta para
   navegar; el siguiente paso de rendimiento es AES-NI y PCLMULQDQ por `rsm-arch` (B2, despues del lote 5).
-- Siguiente: llevar los modos AES de WebCrypto (`crates/crypto/src/aes.rs`: CTR, CBC, KW) al AES propio para quitar `AesEcb`
-  de CNG del todo.
+- Hecho despues: los modos AES de WebCrypto van tambien sobre el AES propio (ver [crypto](crypto.md)).
 
 ## Fase 3: en `rsm-net` detras de un interruptor apagado
 - `Config::own_tls13` (por defecto `false`): HTTPS y WebSocket negocian con `rsm-tls`. Solo se vuelve a Schannel, en una
@@ -52,5 +51,12 @@ revision de seguridad).
   para ninguno y 1 fallo solo del propio: un servidor de TLS 1.2 que contesta `handshake_failure` porque no ve ninguna suite
   de TLS 1.2 en el ClientHello (no hay vuelta a Schannel con esa alerta). ALPN igual en todos (h2 en 88 de 92). Mediana del
   handshake 244 ms el propio y 213 ms Schannel (p90: 418 y 393 ms).
-- Pendiente de decidir: ese caso de `handshake_failure` (volver tambien con esa alerta antes del ServerHello, u ofrecer suites
-  de TLS 1.2 para que el servidor conteste con un ServerHello de TLS 1.2).
+- Decidido: el ClientHello ofrece tambien suites de TLS 1.2 (`hello::TLS12_SUITES`, detras de las de 1.3) y
+  `ec_point_formats`, como cualquier cliente que tambien habla 1.2. Un servidor de solo TLS 1.2 contesta con un ServerHello
+  de 1.2 (`Tls12Only` y vuelta a Schannel); un ServerHello de 1.3 con una suite de 1.2 se rechaza. Con `handshake_failure`
+  nunca se vuelve: es una alerta sin autenticar y demasiado amplia.
+- Segunda medida (2026-12-22, misma lista y mismo metodo, con las suites de 1.2): 92 por TLS 1.3 propio, 7 de TLS 1.2 que
+  volvieron bien a Schannel (badssl.com entre ellos), 1 sin DNS, ningun fallo solo del propio. ALPN igual en todos (h2 en 88
+  de 92). Mediana 112 ms el propio y 109 ms Schannel (p90: 281 y 245 ms). Los subdominios de badssl.com dan con el TLS propio
+  los mismos errores de certificado que con Schannel, por la vuelta; desde esta red cortan a veces la conexion TCP (tambien
+  con Schannel solo), asi que `tls_propio_badssl_vuelve_a_schannel` puede fallar por la red.

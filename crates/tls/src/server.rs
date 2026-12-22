@@ -168,6 +168,8 @@ pub struct Faults {
     pub close_after_hello: bool,
     /// Contesta al ClientHello con esta alerta (sin cifrar) en lugar de un ServerHello.
     pub alert_instead_of_hello: Option<u8>,
+    /// Suite que anuncia el ServerHello de TLS 1.3 (otra que la de `Setup::suite`, p. ej. una de TLS 1.2).
+    pub hello_suite: Option<u16>,
 }
 
 pub struct Setup {
@@ -342,7 +344,7 @@ impl Conn {
         let mut b = vec![3, 3];
         b.extend_from_slice(&[9u8; 32]);
         put_vec(&mut b, 1, |v| v.extend_from_slice(&offer.session_id));
-        put_u16(&mut b, st.suite.0);
+        put_u16(&mut b, f.hello_suite.unwrap_or(st.suite.0));
         b.push(0);
         put_vec(&mut b, 2, |x| {
             put_u16(x, EXT_SUPPORTED_VERSIONS);

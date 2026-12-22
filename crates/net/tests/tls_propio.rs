@@ -131,6 +131,7 @@ fn servidor_hostil_sin_vuelta_a_schannel() {
         Faults { unoffered_extension: true, ..Faults::default() },
         Faults { tls12: Some(true), ..Faults::default() },
         Faults { alert_instead_of_hello: Some(40), ..Faults::default() },
+        Faults { hello_suite: Some(0xc02f), ..Faults::default() },
         Faults { oversize_record: true, ..Faults::default() },
     ] {
         let (addr, seen) = spawn(setup(faults));

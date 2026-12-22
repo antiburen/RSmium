@@ -42,8 +42,15 @@ P-384, la operacion de clave publica de ECDSA (firmas DER) y de RSA (PKCS #1 v1.
 el generador aleatorio. Lo siguiente sera tener P-256, P-384, RSA y AES propios.
 
 AES propio (paso B1 de la fase 3 de TLS): `prim::Aes` bitsliced y en tiempo constante; AES-GCM de `prim` ya no usa el
-cifrado de bloque de CNG. Pruebas, mutaciones y medidas en [tls](tls.md). Los modos AES de WebCrypto (`aes.rs`) siguen sobre
-`AesEcb` de CNG: pasarlos al AES propio es lo siguiente.
+cifrado de bloque de CNG. Pruebas, mutaciones y medidas en [tls](tls.md). Los modos AES de WebCrypto (`aes.rs`: CBC con relleno PKCS #7,
+CTR, GCM con IV de cualquier longitud y etiquetas cortas, AES-KW) van tambien sobre el AES propio, con descifrado bitsliced
+(S-box inversa con el mismo circuito y dos capas lineales); el relleno de CBC se comprueba sin ramas. Pruebas: S-box inversa
+completa, FIPS 197 apendice C y SP 800-38A F.1 al reves, contraste con CNG (ECB en los dos sentidos, CBC con relleno alterado,
+GCM con IV de 1 a 60 bytes y etiquetas de 4 a 16), y Wycheproof por WebCrypto: aes-cbc 216, aes-gcm 316 y aes-kw 165
+conformes, 0 no. Mutaciones detectadas: plano de la constante de la S-box inversa, InvMixColumns, InvShiftRows, `J0` sin la
+longitud del IV, relleno sin comprobar sus bytes o admitiendo mas de 16, etiqueta corta comparada a medias. El cifrado CBC va
+bloque a bloque (cada bloque depende del anterior), asi que aprovecha uno de los cuatro carriles del bitslicing. Ya no queda
+AES de CNG en `rsm-crypto`; el resto de WebCrypto (curvas, RSA, HMAC, PBKDF2, resumenes) sigue sobre CNG.
 
 `rsm_crypto::x509` lee certificados con DER estricto (version 1 o 3, mismo algoritmo de firma dentro y fuera, extensiones
 sin duplicados, fechas `UTCTime`/`GeneralizedTime` validas) y comprueba su firma (ECDSA con SHA-2, RSA PKCS #1 v1.5 con SHA-2

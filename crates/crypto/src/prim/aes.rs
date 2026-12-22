@@ -1,5 +1,5 @@
 //! Cifrado de bloque AES (FIPS 197) propio, en Rust seguro y en tiempo constante: bitsliced, cuatro
-//! bloques a la vez. Solo el sentido de cifrar, que es lo unico que usan CTR y GCM.
+//! bloques a la vez. Cifrar (CTR, GCM, AES-KW) y descifrar (CBC y AES-KW de WebCrypto).
 //!
 //! Representacion: los 64 bytes de cuatro bloques se reparten en ocho palabras de 64 bits, una por
 //! bit (`q[b]` lleva el bit `b` de cada byte). El byte `p` del bloque `k` es el bit `4 * p + k`, asi
@@ -179,12 +179,64 @@ fn mix_columns(q: &mut State) {
         t[b] = q[b] ^ r1[b];
         rest[b] = r1[b] ^ rot_row2(q[b] ^ r1[b]);
     }
-    // xtime sobre los planos: multiplicar por x modulo x^8 + x^4 + x^3 + x + 1.
-    let hi = t[7];
-    let x2 = [hi, t[0] ^ hi, t[1], t[2] ^ hi, t[3] ^ hi, t[4], t[5], t[6]];
+    let x2 = xtime(&t);
     for b in 0..8 {
         q[b] = x2[b] ^ rest[b];
     }
+}
+
+/// Multiplicar por x modulo x^8 + x^4 + x^3 + x + 1, sobre los planos.
+fn xtime(t: &State) -> State {
+    let hi = t[7];
+    [hi, t[0] ^ hi, t[1], t[2] ^ hi, t[3] ^ hi, t[4], t[5], t[6]]
+}
+
+/// Parte lineal inversa de la transformacion afin de la S-box: `b' = rotl(b, 1) ^ rotl(b, 3) ^
+/// rotl(b, 6)` sobre los planos (el plano `i` toma los bits `i - 1`, `i - 3` e `i - 6`).
+fn inv_linear(q: &State) -> State {
+    let mut n = [0u64; 8];
+    for i in 0..8 {
+        n[i] = q[(i + 7) % 8] ^ q[(i + 5) % 8] ^ q[(i + 2) % 8];
+    }
+    n
+}
+
+/// XOR con 0x63 (bits 0, 1, 5 y 6).
+fn xor_63(q: &mut State) {
+    for b in [0, 1, 5, 6] {
+        q[b] = !q[b];
+    }
+}
+
+/// InvSubBytes con el mismo circuito: si `S(x) = L(x^-1) ^ 63`, entonces
+/// `S^-1(y) = L^-1(S(L^-1(y ^ 63)) ^ 63)`.
+fn inv_sub_bytes(q: &mut State) {
+    xor_63(q);
+    *q = inv_linear(q);
+    sub_bytes(q);
+    xor_63(q);
+    *q = inv_linear(q);
+}
+
+fn inv_shift_rows(q: &mut State) {
+    for x in q.iter_mut() {
+        let v = *x;
+        *x = (v & ROW0) | (v & (ROW0 << 4)).rotate_left(16) | (v & (ROW0 << 8)).rotate_left(32) | (v & (ROW0 << 12)).rotate_left(48);
+    }
+}
+
+/// InvMixColumns como MixColumns tras multiplicar por `(05 00 04 00)`: `s'_r = s_r ^ x^2 (s_r ^
+/// s_{r+2})`.
+fn inv_mix_columns(q: &mut State) {
+    let mut t = [0u64; 8];
+    for b in 0..8 {
+        t[b] = q[b] ^ rot_row2(q[b]);
+    }
+    let u = xtime(&xtime(&t));
+    for b in 0..8 {
+        q[b] ^= u[b];
+    }
+    mix_columns(q);
 }
 
 /// Traspone una matriz de 8x8 bits: el bit `c` del byte `r` pasa al bit `r` del byte `c`.
@@ -315,8 +367,38 @@ impl Aes {
         }
     }
 
+    /// Descifra cuatro bloques en el estado (cifrado inverso de FIPS 197, 5.3).
+    fn decrypt4(&self, q: &mut State) {
+        let last = self.round_keys.len() - 1;
+        for (x, k) in q.iter_mut().zip(&self.round_keys[last]) {
+            *x ^= k;
+        }
+        for rk in self.round_keys[1..last].iter().rev() {
+            inv_shift_rows(q);
+            inv_sub_bytes(q);
+            for (x, k) in q.iter_mut().zip(rk) {
+                *x ^= k;
+            }
+            inv_mix_columns(q);
+        }
+        inv_shift_rows(q);
+        inv_sub_bytes(q);
+        for (x, k) in q.iter_mut().zip(&self.round_keys[0]) {
+            *x ^= k;
+        }
+    }
+
     /// Cifra en el sitio `data`, de longitud multiplo de 16 (`false` y sin tocar nada si no).
     pub fn encrypt_blocks(&self, data: &mut [u8]) -> bool {
+        self.blocks(data, Aes::encrypt4)
+    }
+
+    /// Descifra en el sitio `data`, de longitud multiplo de 16 (`false` y sin tocar nada si no).
+    pub fn decrypt_blocks(&self, data: &mut [u8]) -> bool {
+        self.blocks(data, Aes::decrypt4)
+    }
+
+    fn blocks(&self, data: &mut [u8], op: fn(&Aes, &mut State)) -> bool {
         if !data.len().is_multiple_of(16) {
             return false;
         }
@@ -324,7 +406,7 @@ impl Aes {
         for chunk in data.chunks_mut(64) {
             buf[..chunk.len()].copy_from_slice(chunk);
             let mut q = pack(&buf);
-            self.encrypt4(&mut q);
+            op(self, &mut q);
             unpack(&q, &mut buf);
             chunk.copy_from_slice(&buf[..chunk.len()]);
             q.fill(0);
@@ -388,6 +470,23 @@ mod tests {
     }
 
     #[test]
+    fn sbox_inversa_completa() {
+        let mut b = [0u8; 64];
+        for hi in 0..4 {
+            for (i, x) in b.iter_mut().enumerate() {
+                *x = reference_sbox((64 * hi + i) as u8);
+            }
+            let mut q = pack(&b);
+            inv_sub_bytes(&mut q);
+            let mut out = [0u8; 64];
+            unpack(&q, &mut out);
+            for i in 0..64 {
+                assert_eq!(out[i], (64 * hi + i) as u8, "S^-1({:02x})", b[i]);
+            }
+        }
+    }
+
+    #[test]
     fn empaquetado_ida_y_vuelta() {
         let mut b = [0u8; 64];
         for (i, x) in b.iter_mut().enumerate() {
@@ -411,6 +510,9 @@ mod tests {
             let mut b = pt.clone();
             assert!(aes.encrypt_blocks(&mut b));
             assert_eq!(b, hex(ct), "clave {key}");
+            // El mismo apendice da el cifrado inverso.
+            assert!(aes.decrypt_blocks(&mut b));
+            assert_eq!(b, pt, "descifrar con {key}");
         }
     }
 
@@ -444,6 +546,9 @@ mod tests {
             let mut b = pt.clone();
             assert!(aes.encrypt_blocks(&mut b));
             assert_eq!(b, hex(ct), "ECB {key}");
+            // F.1.2, F.1.4 y F.1.6 (ECB-AES*.Decrypt) son los mismos pares al reves.
+            assert!(aes.decrypt_blocks(&mut b));
+            assert_eq!(b, pt, "ECB descifrar {key}");
             // Bloque a bloque, el mismo resultado (los cuatro carriles son independientes).
             for (i, c) in pt.chunks(16).enumerate() {
                 let mut one = c.to_vec();

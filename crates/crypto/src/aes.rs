@@ -1,13 +1,14 @@
-//! AES-CBC, AES-CTR, AES-GCM y AES-KW. CBC y GCM van enteros por CNG; CTR y AES-KW (RFC 3394) se
-//! componen aqui sobre AES-ECB de CNG, y las etiquetas cortas de GCM sobre GCM completo.
+//! AES-CBC, AES-CTR, AES-GCM y AES-KW sobre el AES propio de `prim` (bitsliced, en tiempo constante):
+//! CBC con relleno PKCS #7 (SP 800-38A, 6.2), CTR (6.5), GCM con IV de cualquier longitud y etiquetas
+//! cortas (`prim::AesGcm`) y AES-KW (RFC 3394).
 
 use crate::alg::{Alg, Normalized};
 use crate::jwk::{Jwk, b64_encode};
 use crate::key::{Key, KeyAlgorithm, KeyType, Material, Usage, Usages};
 use crate::ops::{Format, KeyData};
 use crate::pkix::{bad_usages, jwk_bytes, jwk_checks, key_ops};
+use crate::prim::{Aes, AesGcm};
 use crate::{Error, Secret, ct_eq, op_err, wipe};
-use rsm_sys::crypto::keys::{self as sys, AesEcb};
 
 /// Bloques de CTR que se cifran por llamada (acota la memoria del flujo de clave).
 const CTR_CHUNK: usize = 4096;
@@ -124,7 +125,7 @@ const GCM_MAX: u64 = ((1u64 << 39) - 256) / 8;
 pub fn encrypt(n: &Normalized, key: &Key, data: &[u8]) -> Result<Vec<u8>, Error> {
     let k = key.secret()?;
     match n.alg {
-        Alg::AesCbc => sys::aes_cbc_encrypt(k, cbc_iv(n)?, data).map_err(op_err),
+        Alg::AesCbc => cbc_encrypt(k, cbc_iv(n)?, data),
         Alg::AesCtr => ctr(n, k, data),
         Alg::AesGcm => {
             let t = gcm_tag_len(n)?;
@@ -135,7 +136,9 @@ pub fn encrypt(n: &Normalized, key: &Key, data: &[u8]) -> Result<Vec<u8>, Error>
             if iv.is_empty() {
                 return Err(Error::Operation("The \"iv\" member must not be empty"));
             }
-            let (mut c, tag) = sys::aes_gcm_encrypt(k, iv, n.bytes("additionalData").unwrap_or(&[]), data).map_err(op_err)?;
+            let g = AesGcm::with_any_key(k)?;
+            let mut c = data.to_vec();
+            let tag = g.seal_iv(iv, n.bytes("additionalData").unwrap_or(&[]), &mut c)?;
             c.extend_from_slice(&tag[..t]);
             Ok(c)
         }
@@ -146,7 +149,7 @@ pub fn encrypt(n: &Normalized, key: &Key, data: &[u8]) -> Result<Vec<u8>, Error>
 pub fn decrypt(n: &Normalized, key: &Key, data: &[u8]) -> Result<Vec<u8>, Error> {
     let k = key.secret()?;
     match n.alg {
-        Alg::AesCbc => sys::aes_cbc_decrypt(k, cbc_iv(n)?, data).map_err(op_err),
+        Alg::AesCbc => cbc_decrypt(k, cbc_iv(n)?, data),
         Alg::AesCtr => ctr(n, k, data),
         Alg::AesGcm => {
             let t = gcm_tag_len(n)?;
@@ -159,18 +162,10 @@ pub fn decrypt(n: &Normalized, key: &Key, data: &[u8]) -> Result<Vec<u8>, Error>
             }
             let aad = n.bytes("additionalData").unwrap_or(&[]);
             let (c, tag) = data.split_at(data.len() - t);
-            if t == 16 {
-                let full: [u8; 16] = tag.try_into().map_err(op_err)?;
-                return sys::aes_gcm_decrypt(k, iv, aad, c, &full).map_err(op_err);
-            }
-            // Etiqueta corta: CNG solo comprueba etiquetas completas. GCM es CTR: cifrar el texto
-            // cifrado con la misma clave y el mismo IV devuelve el claro; cifrar ese claro da la
-            // etiqueta completa, cuyo prefijo se compara en tiempo constante. El claro solo sale si
-            // coincide.
-            let (plain, _) = sys::aes_gcm_encrypt(k, iv, &[], c).map_err(op_err)?;
-            let mut plain = Secret(plain);
-            let (_, full) = sys::aes_gcm_encrypt(k, iv, aad, &plain.0).map_err(op_err)?;
-            if !ct_eq(&full[..t], tag) {
+            let g = AesGcm::with_any_key(k)?;
+            let mut plain = Secret(c.to_vec());
+            // La etiqueta (completa o su prefijo) se compara en tiempo constante antes de descifrar.
+            if !g.open_iv(iv, aad, &mut plain.0, tag)? {
                 return Err(Error::Operation("The operation failed for an operation-specific reason"));
             }
             Ok(std::mem::take(&mut plain.0))
@@ -196,7 +191,7 @@ fn ctr(n: &Normalized, key: &[u8], data: &[u8]) -> Result<Vec<u8>, Error> {
     let c = u128::from_be_bytes(counter);
     let fixed = c & !mask;
     let mut ctr = c & mask;
-    let aes = AesEcb::new(key).map_err(op_err)?;
+    let aes = aes_key(key)?;
     let mut out = Vec::with_capacity(data.len());
     let mut stream = Vec::with_capacity(CTR_CHUNK.min(data.len().div_ceil(16)) * 16);
     for chunk in data.chunks(CTR_CHUNK * 16) {
@@ -205,11 +200,65 @@ fn ctr(n: &Normalized, key: &[u8], data: &[u8]) -> Result<Vec<u8>, Error> {
             stream.extend_from_slice(&(fixed | (ctr & mask)).to_be_bytes());
             ctr = ctr.wrapping_add(1);
         }
-        let mut ks = aes.encrypt(&stream).map_err(op_err)?;
-        out.extend(chunk.iter().zip(&ks).map(|(a, b)| a ^ b));
-        wipe(&mut ks);
+        aes.encrypt_blocks(&mut stream);
+        out.extend(chunk.iter().zip(&stream).map(|(a, b)| a ^ b));
+    }
+    wipe(&mut stream);
+    Ok(out)
+}
+
+fn aes_key(key: &[u8]) -> Result<Aes, Error> {
+    Aes::new(key).ok_or(Error::Data("AES key data must be 128, 192 or 256 bits"))
+}
+
+/// AES-CBC con relleno PKCS #7 (lo que define WebCrypto).
+fn cbc_encrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, Error> {
+    let aes = aes_key(key)?;
+    let pad = 16 - data.len() % 16;
+    let mut out = Vec::with_capacity(data.len() + pad);
+    out.extend_from_slice(data);
+    out.resize(data.len() + pad, pad as u8);
+    let mut prev = [0u8; 16];
+    prev.copy_from_slice(iv);
+    for block in out.as_chunks_mut::<16>().0 {
+        for (b, p) in block.iter_mut().zip(&prev) {
+            *b ^= p;
+        }
+        aes.encrypt_blocks(block);
+        prev.copy_from_slice(block);
     }
     Ok(out)
+}
+
+/// Descifra AES-CBC y quita el relleno PKCS #7. El relleno se comprueba sin ramas que dependan de su
+/// contenido; uno malo es `OperationError`.
+fn cbc_decrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, Error> {
+    if data.is_empty() || !data.len().is_multiple_of(16) {
+        return Err(Error::Operation("The operation failed for an operation-specific reason"));
+    }
+    let aes = aes_key(key)?;
+    let mut plain = Secret(data.to_vec());
+    aes.decrypt_blocks(&mut plain.0);
+    for (i, block) in plain.0.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+        let prev = if i == 0 { iv } else { &data[16 * (i - 1)..16 * i] };
+        for (b, p) in block.iter_mut().zip(prev) {
+            *b ^= p;
+        }
+    }
+    let n = plain.0.len();
+    let pad = plain.0[n - 1];
+    // `bad` acaba en 0 solo si 1 <= pad <= 16 y los `pad` ultimos bytes valen `pad`.
+    let mut bad = (pad.wrapping_sub(1) >> 4) as u32;
+    for (i, &b) in plain.0[n - 16..].iter().rev().enumerate() {
+        // Mascara de "este byte es de relleno" (i < pad) sin comparar con ramas.
+        let in_pad = ((i as u32).wrapping_sub(pad as u32) >> 31) & 1;
+        bad |= in_pad * u32::from(b ^ pad);
+    }
+    if std::hint::black_box(bad) != 0 {
+        return Err(Error::Operation("The operation failed for an operation-specific reason"));
+    }
+    plain.0.truncate(n - pad as usize);
+    Ok(std::mem::take(&mut plain.0))
 }
 
 const KW_IV: [u8; 8] = [0xA6; 8];
@@ -219,7 +268,7 @@ pub fn wrap(key: &Key, data: &[u8]) -> Result<Vec<u8>, Error> {
     if !data.len().is_multiple_of(8) || data.len() < 16 {
         return Err(Error::Operation("The data to wrap must be a multiple of 8 bytes and at least 16 bytes long"));
     }
-    let aes = AesEcb::new(key.secret()?).map_err(op_err)?;
+    let aes = aes_key(key.secret()?)?;
     let n = data.len() / 8;
     let mut a = KW_IV;
     let mut r = Secret(data.to_vec());
@@ -228,13 +277,12 @@ pub fn wrap(key: &Key, data: &[u8]) -> Result<Vec<u8>, Error> {
         for i in 0..n {
             b[..8].copy_from_slice(&a);
             b[8..].copy_from_slice(&r.0[i * 8..i * 8 + 8]);
-            let mut e = aes.encrypt(&b).map_err(op_err)?;
+            aes.encrypt_blocks(&mut b);
             let t = (n as u64 * j + i as u64 + 1).to_be_bytes();
             for k in 0..8 {
-                a[k] = e[k] ^ t[k];
+                a[k] = b[k] ^ t[k];
             }
-            r.0[i * 8..i * 8 + 8].copy_from_slice(&e[8..]);
-            wipe(&mut e);
+            r.0[i * 8..i * 8 + 8].copy_from_slice(&b[8..]);
         }
     }
     wipe(&mut b);
@@ -248,7 +296,7 @@ pub fn unwrap(key: &Key, data: &[u8]) -> Result<Vec<u8>, Error> {
     if !data.len().is_multiple_of(8) || data.len() < 24 {
         return Err(Error::Operation("The data to unwrap must be a multiple of 8 bytes and at least 24 bytes long"));
     }
-    let aes = AesEcb::new(key.secret()?).map_err(op_err)?;
+    let aes = aes_key(key.secret()?)?;
     let n = data.len() / 8 - 1;
     let mut a: [u8; 8] = data[..8].try_into().map_err(op_err)?;
     let mut r = Secret(data[8..].to_vec());
@@ -260,10 +308,9 @@ pub fn unwrap(key: &Key, data: &[u8]) -> Result<Vec<u8>, Error> {
                 b[k] = a[k] ^ t[k];
             }
             b[8..].copy_from_slice(&r.0[i * 8..i * 8 + 8]);
-            let mut d = aes.decrypt(&b).map_err(op_err)?;
-            a.copy_from_slice(&d[..8]);
-            r.0[i * 8..i * 8 + 8].copy_from_slice(&d[8..]);
-            wipe(&mut d);
+            aes.decrypt_blocks(&mut b);
+            a.copy_from_slice(&b[..8]);
+            r.0[i * 8..i * 8 + 8].copy_from_slice(&b[8..]);
         }
     }
     wipe(&mut b);
@@ -271,4 +318,96 @@ pub fn unwrap(key: &Key, data: &[u8]) -> Result<Vec<u8>, Error> {
         return Err(Error::Operation("The operation failed for an operation-specific reason"));
     }
     Ok(std::mem::take(&mut r.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsm_sys::crypto::keys as sys;
+
+    /// Bytes deterministas para las pruebas.
+    fn datos(seed: u64, len: usize) -> Vec<u8> {
+        let mut x = seed | 1;
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect()
+    }
+
+    /// AES-CBC propio contra el de CNG: mismas salidas en muchas longitudes y, con el ultimo bloque
+    /// alterado, el mismo veredicto sobre el relleno.
+    #[test]
+    fn cbc_igual_que_cng() {
+        for klen in [16, 24, 32] {
+            let key = datos(klen as u64, klen);
+            let iv = datos(7, 16);
+            for len in 0..70 {
+                let msg = datos(len as u64 + 100, len);
+                let want = sys::aes_cbc_encrypt(&key, &iv, &msg).unwrap();
+                assert_eq!(cbc_encrypt(&key, &iv, &msg).unwrap(), want, "{klen} {len}");
+                assert_eq!(cbc_decrypt(&key, &iv, &want).unwrap(), msg, "{klen} {len}");
+                // Cambiar el penultimo bloque (o el IV) cambia el relleno del ultimo.
+                for pos in 0..16 {
+                    for bit in [1u8, 0x10, 0x80] {
+                        let (mut c, mut v) = (want.clone(), iv.clone());
+                        let n = c.len();
+                        if n >= 32 {
+                            c[n - 32 + pos] ^= bit;
+                        } else {
+                            v[pos] ^= bit;
+                        }
+                        let mine = cbc_decrypt(&key, &v, &c).ok();
+                        let cng = sys::aes_cbc_decrypt(&key, &v, &c).ok();
+                        assert_eq!(mine, cng, "{klen} {len} {pos} {bit}");
+                    }
+                }
+            }
+            // Ultimo bloque claro con todos los bytes iguales: de 1 a 16 es relleno bueno; 0 y mas de
+            // 16, no (y nunca se recorta mas de lo que hay).
+            let aes = aes_key(&key).unwrap();
+            for v in [0u8, 1, 15, 16, 17, 32, 0x80, 0xff] {
+                let mut c: Vec<u8> = iv.iter().map(|b| b ^ v).collect();
+                aes.encrypt_blocks(&mut c);
+                let mine = cbc_decrypt(&key, &iv, &c);
+                assert_eq!(mine.as_ref().ok(), sys::aes_cbc_decrypt(&key, &iv, &c).ok().as_ref(), "{v}");
+                assert_eq!(mine.is_ok(), (1..=16).contains(&v), "{v}");
+            }
+            assert!(cbc_decrypt(&key, &iv, &[]).is_err());
+            assert!(cbc_decrypt(&key, &iv, &[0; 17]).is_err());
+        }
+    }
+
+    /// AES-GCM propio con IV de cualquier longitud y etiquetas cortas, contra CNG.
+    #[test]
+    fn gcm_iv_y_etiquetas_igual_que_cng() {
+        for klen in [16, 24, 32] {
+            let key = datos(klen as u64 + 3, klen);
+            let g = AesGcm::with_any_key(&key).unwrap();
+            for (i, ivlen) in [1usize, 8, 12, 13, 16, 60].into_iter().enumerate() {
+                let iv = datos(i as u64 + 50, ivlen);
+                let aad = datos(i as u64 + 60, i * 5);
+                let msg = datos(i as u64 + 70, 17 * i + 3);
+                let (want, want_tag) = sys::aes_gcm_encrypt(&key, &iv, &aad, &msg).unwrap();
+                let mut c = msg.clone();
+                let tag = g.seal_iv(&iv, &aad, &mut c).unwrap();
+                assert_eq!((c.clone(), tag), (want.clone(), want_tag), "{klen} {ivlen}");
+                for t in [4, 8, 12, 13, 14, 15, 16] {
+                    let mut p = c.clone();
+                    assert!(g.open_iv(&iv, &aad, &mut p, &tag[..t]).unwrap(), "{klen} {ivlen} {t}");
+                    assert_eq!(p, msg);
+                    for pos in 0..t {
+                        let mut bad = tag[..t].to_vec();
+                        bad[pos] ^= 1;
+                        let mut p = c.clone();
+                        assert!(!g.open_iv(&iv, &aad, &mut p, &bad).unwrap(), "{klen} {ivlen} {t} {pos}");
+                        assert_eq!(p, c, "sin tocar los datos");
+                    }
+                }
+            }
+        }
+    }
 }

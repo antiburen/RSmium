@@ -152,6 +152,8 @@ fn local_servidor_hostil_en_el_handshake() {
         (Faults { retry_group: Some(0x17), second_retry: true, ..Faults::default() }, |e| e.alert_to_send() == Some(Alert::UNEXPECTED_MESSAGE)),
         // Pedir en el HelloRetryRequest el grupo que ya se envio.
         (Faults { retry_group: Some(0x1d), ..Faults::default() }, |e| e.alert_to_send() == Some(Alert::ILLEGAL_PARAMETER)),
+        // Una suite de TLS 1.2 (ofrecida solo para que contesten los servidores de TLS 1.2) en un ServerHello de 1.3.
+        (Faults { hello_suite: Some(0xc02f), ..Faults::default() }, |e| e.alert_to_send() == Some(Alert::ILLEGAL_PARAMETER)),
         (Faults { tls12: Some(false), ..Faults::default() }, |e| matches!(e, Error::Tls12Only)),
         (Faults { tls12: Some(true), ..Faults::default() }, |e| matches!(e, Error::Downgrade)),
         (Faults { close_after_hello: true, ..Faults::default() }, |e| matches!(e, Error::UnexpectedEof)),

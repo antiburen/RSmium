@@ -24,10 +24,11 @@ system, and X.509 certificates with Chrome's checks for a server leaf. RULES, ru
   extensions), `policy::matches_host`, `policy::validity_too_long`.
 
 ## Security invariants
-- `#![forbid(unsafe_code)]`. WebCrypto uses the CNG primitives with our own mode composition (AES-CTR and AES-KW on top of AES-ECB,
-  HKDF on top of HMAC, short GCM tags on top of full GCM), Ed25519 (CNG does not have it) and X25519 (the CNG one rejects valid
-  RFC 7748 keys). `prim` has its own SHA-2, HMAC, HKDF, ChaCha20-Poly1305, AES (bitsliced, constant-time) and AES-GCM;
-  ECDH and the public-key operation of ECDSA and RSA are still CNG's (WebCrypto's AES modes too, for now). Constant-time for everything secret (selection by
+- `#![forbid(unsafe_code)]`. WebCrypto's AES (CBC with PKCS #7, CTR, GCM with any IV length and short tags, AES-KW) runs on
+  our own bitsliced, constant-time AES (encryption and decryption) and AES-GCM of `prim`; the rest of WebCrypto uses the CNG
+  primitives with our own composition (HKDF on top of HMAC), Ed25519 (CNG does not have it) and X25519 (the CNG one rejects
+  valid RFC 7748 keys). `prim` has its own SHA-2, HMAC, HKDF, ChaCha20-Poly1305, AES and AES-GCM; ECDH and the public-key
+  operation of ECDSA and RSA are still CNG's. CBC padding is checked without branches on its content. Constant-time for everything secret (selection by
   masks, no branches or indices that depend on secrets; checked by `seleccion_sin_ramas` and `secretos_sin_ramas`). AEAD
   tags are checked before decrypting; a bad tag leaves the data untouched.
 - Certificates and server keys are hostile: strict DER, `x509::MAX_CERT`, RSA moduli of 1024 to 8192 bits with an odd exponent

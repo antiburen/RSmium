@@ -131,6 +131,35 @@ fn tls_propio_nombre_que_no_coincide() {
     }
 }
 
+/// badssl.com solo habla TLS 1.2: con el TLS propio encendido, sus servidores contestan con un
+/// ServerHello de TLS 1.2 (por las suites de TLS 1.2 del ClientHello) y la conexion vuelve a Schannel,
+/// que da los mismos errores de certificado que sin el interruptor.
+#[test]
+#[ignore]
+fn tls_propio_badssl_vuelve_a_schannel() {
+    let cases = [
+        ("https://expired.badssl.com/", CertErrorKind::Expired),
+        ("https://wrong.host.badssl.com/", CertErrorKind::NameMismatch),
+        ("https://self-signed.badssl.com/", CertErrorKind::UntrustedRoot),
+        ("https://untrusted-root.badssl.com/", CertErrorKind::UntrustedRoot),
+        ("https://revoked.badssl.com/", CertErrorKind::Revoked),
+    ];
+    for (u, want) in cases {
+        let r = get_own(u);
+        show(u, &r);
+        match r {
+            Err(NetError::Certificate { kind, .. }) => assert_eq!(kind, want, "{u}"),
+            other => panic!("{u}: se esperaba {want:?}, llego {:?}", other.map(|r| r.0.status)),
+        }
+    }
+    for u in ["https://badssl.com/", "https://sha256.badssl.com/"] {
+        let r = get_own(u);
+        show(u, &r);
+        let (h, _, _) = r.unwrap();
+        assert_eq!(h.security.tls.as_ref().map(|t| t.version), Some(TlsVersion::Tls12), "{u}");
+    }
+}
+
 /// Medida de compatibilidad: para cada dominio de la lista local `RSM_TLS_DOMINIOS` (uno por linea; la
 /// lista no esta en el repositorio), un handshake con el TLS propio y otro con Schannel, sin HTTP.
 /// Escribe una linea por dominio: resultado, tiempo, ALPN y suite de cada uno.
