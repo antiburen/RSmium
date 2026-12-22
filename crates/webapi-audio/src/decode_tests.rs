@@ -1631,10 +1631,10 @@ fn aac_all(bytes: &[u8], work: usize) -> Option<(AudioData, usize)> {
 }
 
 #[test]
-fn aac_is_not_taken_while_the_switch_is_off() {
+fn aac_is_taken_only_with_its_switch() {
     let blocks = aac_blocks(true, 4);
     for file in [adts_file(2, &blocks), m4a(&asc(2), &blocks, &Trim::default())] {
-        assert!(Compressed::open(&file).is_none() || !OWN_AAC);
+        assert_eq!(Compressed::open(&file).is_some(), OWN_AAC);
         assert!(Compressed::open_with(&file, false).is_none());
         assert!(Compressed::open_with(&file, true).is_some());
     }
@@ -1750,6 +1750,23 @@ fn aac_work_per_step_is_bounded_and_resampling_matches() {
     let d = c.finish();
     assert_eq!(d.sample_rate, 44_100.0);
     assert!(d.channels[0].len().abs_diff(60 * 1024 * 441 / 480) <= 2, "{}", d.channels[0].len());
+}
+
+/// Un M4A que dice tener cuatro mil millones de tramas no reserva por ello mas que unas pocas
+/// decenas de tramas por byte del archivo (aqui 7.1, lo que mas ocupa cada una).
+#[test]
+fn a_declared_sample_count_does_not_reserve_memory() {
+    let mut file = m4a(&asc(7), &aac_blocks(true, 2000), &Trim::default());
+    assert!((35_000..45_000).contains(&file.len()), "{}", file.len());
+    let find = |f: &[u8], k: &[u8]| f.windows(4).position(|w| w == k).unwrap();
+    // `stts`: version, entradas y la primera cuenta. `stsz`: version, tamano fijo y cuenta.
+    let at = find(&file, b"stts") + 12;
+    file[at..at + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+    let at = find(&file, b"stsz") + 8;
+    file[at..at + 8].copy_from_slice(&words(&[aac_block(true, 0).len() as u32, u32::MAX]));
+    let mut c = Compressed::open_with(&file, true).unwrap();
+    assert_eq!(c.step(&file, 1 << 17, usize::MAX), Step::More);
+    assert!(c.out.frames_out() > 0 && c.bytes() < 32 << 20, "{}", c.bytes());
 }
 
 /// Sin margen de memoria no hay salida, y ninguna entrada recortada da un panico.

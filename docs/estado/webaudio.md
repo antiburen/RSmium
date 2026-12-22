@@ -77,11 +77,10 @@
 
   Unas tablas que repiten la misma posicion no dan mas muestras que bytes tiene el archivo. Las
   ediciones vacias del principio no cuentan, una duracion de cero llega hasta el final y los
-  tiempos pasan a 48 kHz hacia abajo. No se admiten aun AAC (Chrome si) ni MP3 en MP4, ni el
-  MP4 fragmentado en `decodeAudioData`.
-- AAC-LC propio (`rsm-codecs::aac`, MP4 y ADTS), **apagado**: `decode::OWN_AAC` es `false`, y con
-  el apagado `decodeAudioData` rechaza AAC con `EncodingError`, como antes (aqui no habia camino por
-  el decodificador de Windows; `<video>` y MSE no cambian). Encendido:
+  tiempos pasan a 48 kHz hacia abajo. No se admiten aun MP3 en MP4 ni el MP4
+  fragmentado en `decodeAudioData`.
+- AAC-LC con decodificador propio (`rsm-codecs::aac`, MP4 y ADTS; interruptor `decode::OWN_AAC`).
+  `<video>` y MSE no cambian: siguen con el de Windows.
   - AAC-LC de 1024 muestras, mono, estereo y hasta 7.1 (`channelConfiguration` 1 a 7 o
     `program_config_element`), todas las ventanas, pulsos, TNS, M/S, intensidad y PNS. HE-AAC
     (SBR, PS), declarado o hallado en el flujo, da `EncodingError` en vez de sonar a media banda.
@@ -105,6 +104,14 @@
   - Medido (600 s de audio, decodificador solo, `--example medir_aac`): 0,7 s de CPU en estereo a
     48 kHz (Windows, 1,7 a 2,4 s), 0,33 s en mono a 44,1 (Windows, 1,3 s) y 1,4 s en 5.1
     (Windows, 2,6 s); monton propio de 123 a 197 KiB (Windows: unos 10 MiB residentes mas).
+  - Entrada hostil: la cola de TNS se corta a cero bajo 1e-20 (en subnormales una trama costaba
+    unas 17 veces mas); en un `FIL` se busca SBR tambien detras de DRC y de datos auxiliares; lo
+    que declaran las tablas reserva como mucho 64 muestras (32 tramas en estereo) por byte.
+  - `decodeAudioData` entero (release, contexto a 48 kHz, 600 s en estereo): M4A a 48 kHz, 0,9 s
+    de CPU en unas 940 tareas de 0,9 ms de mediana (peor 6 a 18 ms) y un pico de 221 MiB (la salida
+    son 220); ADTS a 44,1 kHz, remuestreando, 1,7 s en 2600 tareas de 0,6 ms, dos de 40 a 50 ms y
+    261 MiB de pico. 5.1 (150 s): 0,45 s, 722 tareas (peor 3 ms), 166 MiB. Entre tarea y tarea
+    corren los temporizadores de la pagina.
 - `decodeAudioData` de MP3 (capa III: MPEG-1, MPEG-2 y MPEG-2.5, `rsm-codecs::mp3` con
   `rsm-media::mp3`), a la frecuencia del archivo: la etiqueta ID3v2 del principio y la ID3v1 del
   final se saltan, hacen falta dos tramas seguidas que cuadren para reconocerlo, y se quitan las
@@ -246,8 +253,9 @@
   pagina cambie despues en los globales no le afecta.
 
 ## Pendiente
-- `decodeAudioData` de AAC (MP4 y ADTS): el decodificador propio esta apagado (ver arriba) hasta
-  su revision de seguridad. De MP3 en MP4: falta. Hoy los dos rechazan con `EncodingError`.
+- `decodeAudioData` de MP3 en MP4 y de HE-AAC: faltan (rechazan con `EncodingError`).
+- La longitud de un ADTS se estima con su primera trama: si es mas larga que la media, la salida
+  crece a pasos y copiarla cuesta decenas de ms en una tarea (archivos de minutos).
 - `MediaElementAudioSourceNode` existe pero no lleva el sonido del elemento al grafo: el elemento sigue
   sonando por su cuenta y el nodo da silencio.
 - `ScriptProcessorNode` existe (y `createScriptProcessor` valida como Chrome) pero no dispara

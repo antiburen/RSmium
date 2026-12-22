@@ -1,6 +1,5 @@
-//! `decodeAudioData` de audio comprimido, por pasos: contenedor (WebM/Matroska, Ogg, MP3 o FLAC)
-//! y codec (Opus, Vorbis, MP3 o FLAC), con decodificadores propios. AAC-LC (en MP4 y ADTS)
-//! tambien, apagado por ahora ([`OWN_AAC`]).
+//! `decodeAudioData` de audio comprimido, por pasos: contenedor (WebM/Matroska, Ogg, MP3, FLAC,
+//! MP4 o ADTS) y codec (Opus, Vorbis, MP3, FLAC o AAC-LC), con decodificadores propios.
 //!
 //! Como Chrome: se decodifica la primera pista de audio; se quitan las muestras de relleno del
 //! principio (`CodecDelay` de WebM, `pre-skip` de `OpusHead`, LAME o `iTunSMPB` en MP3) y del
@@ -40,9 +39,8 @@ impl webm::Source for Mem<'_> {
     }
 }
 
-/// El decodificador propio de AAC-LC: apagado hasta que pase su revision de seguridad. Apagado,
-/// un AAC da `EncodingError`, como antes de tenerlo.
-pub const OWN_AAC: bool = false;
+/// El decodificador propio de AAC-LC. Apagado, un AAC da `EncodingError`.
+pub const OWN_AAC: bool = true;
 /// Trabajo de cada muestra de cada canal de AAC (como en MP3).
 const AAC_SAMPLE_WORK: usize = 2;
 /// Muestras de retraso o relleno de `iTunSMPB` que se creen en AAC (Chrome ignora de 16 384 en
@@ -94,6 +92,9 @@ const TAPS_PER_WORK: usize = crate::audio::DECODE_STEP_WORK / crate::audio::DECO
 /// Tramas que se creen del contenedor como mucho por byte del archivo (Opus a 6 kb/s da unas 64): una
 /// longitud mayor no se reserva entera.
 const MAX_HINT_FRAMES_PER_BYTE: u64 = 256;
+/// Lo mismo con AAC, en muestras (tramas por canales): 32 tramas en estereo. Un archivo real no
+/// llega a 10, y el silencio, que comprime mas, crece a pasos.
+const AAC_HINT_SAMPLES_PER_BYTE: u64 = 64;
 /// Bytes que se miran al final de un Ogg para ver su ultima posicion de granulo (una pagina).
 const OGG_TAIL: usize = 1 << 16;
 
@@ -890,7 +891,9 @@ impl Compressed {
             _ => None,
         };
         if let Some(f) = frames {
-            self.hint(f);
+            // Las cuentas del contenedor pueden ser cualesquiera: se reserva poco por byte.
+            let cap = self.file_len.saturating_mul(AAC_HINT_SAMPLES_PER_BYTE) / self.out.channels().max(1) as u64;
+            self.out.set_hint(f, cap);
         }
         self.dec = Some(Codec::Aac(Box::new(dec)));
         true

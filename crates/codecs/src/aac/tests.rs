@@ -499,6 +499,146 @@ fn fill_element_lengths() {
     }
 }
 
+/// Un `FIL` lleva varios `extension_payload`: SBR se ve tambien detras de la compresion de rango
+/// dinamico (DRC) o de datos auxiliares.
+#[test]
+fn sbr_behind_other_extensions_is_still_high_efficiency() {
+    // `dynamic_range_info` corto: sin nada opcional, una banda.
+    let short_drc = |w: &mut W| {
+        w.put(11, 4);
+        w.put(0, 4);
+        w.put(0x55, 8);
+    };
+    // Con todo: etiqueta de PCE, dos grupos de canales excluidos, tres bandas y nivel.
+    let full_drc = |w: &mut W| {
+        w.put(11, 4);
+        w.put(1, 1);
+        w.put(0xAB, 8);
+        w.put(1, 1);
+        w.put(0x7F, 7);
+        w.put(1, 1);
+        w.put(0x7F, 7);
+        w.put(0, 1);
+        w.put(1, 1);
+        w.put(2, 4);
+        w.put(0, 4);
+        w.put(0xDD_DDDD, 24);
+        w.put(1, 1);
+        w.put(0xDD, 8);
+        w.put(0xDD_DDDD, 24);
+    };
+    let ancillary = |w: &mut W| {
+        w.put(2, 4);
+        w.put(0, 4);
+        w.put(2, 8);
+        w.put(0xDDDD, 16);
+    };
+    let sbr = |w: &mut W, kind: u32| {
+        w.put(kind, 4);
+        w.put(0, 4);
+    };
+    let frame = |payload: &dyn Fn(&mut W)| {
+        let mut inner = W::default();
+        payload(&mut inner);
+        inner.align();
+        let mut w = W::default();
+        w.put(6, 3);
+        w.put(inner.out.len() as u32, 4);
+        for &b in &inner.out {
+            w.put(u32::from(b), 8);
+        }
+        w.put(7, 3);
+        w.align();
+        Decoder::new(Config::from_adts(2, 3, 2).unwrap()).decode(&w.out).map(|used| assert_eq!(used, w.out.len()))
+    };
+    for drc in [&short_drc as &dyn Fn(&mut W), &full_drc, &ancillary] {
+        assert_eq!(frame(drc), Ok(()));
+        for kind in [13, 14] {
+            let both = |w: &mut W| {
+                drc(w);
+                sbr(w, kind);
+            };
+            assert_eq!(frame(&both), Err(Error::HighEfficiency));
+        }
+    }
+    // Uno que dice mas de lo que hay en su relleno no lee lo que viene despues.
+    assert_eq!(
+        frame(&|w: &mut W| {
+            w.put(11, 4);
+            w.put(2, 4);
+            w.put(0xF0, 8);
+        }),
+        Ok(())
+    );
+}
+
+/// Un filtro de TNS sobre un impulso decae sin fin: su cola se corta a cero antes de llegar a los
+/// subnormales, que la CPU calcula decenas de veces mas despacio. 7.1 a 48 kHz, cada canal con un
+/// pulso en la linea 0 y un filtro de orden 12 sobre las 49 bandas.
+#[test]
+fn a_decaying_tns_filter_leaves_no_subnormals() {
+    let channel = |w: &mut W| {
+        w.put(100, 8);
+        long_info(w, 49);
+        // Libro 1 en la primera banda, ninguno en las otras 48 (31 + 17).
+        w.put(1, 4);
+        w.put(1, 5);
+        w.put(0, 4);
+        w.put(31, 5);
+        w.put(17, 5);
+        // Diferencia de factor de escala cero; un pulso de 15 en la linea 0.
+        w.put(0, 1);
+        w.put(1, 1);
+        w.put(0, 2);
+        w.put(0, 6);
+        w.put(0, 5);
+        w.put(15, 4);
+        // TNS: un filtro de 49 bandas, orden 12, indices de 4 bits 3 y once ceros.
+        w.put(1, 1);
+        w.put(1, 2);
+        w.put(1, 1);
+        w.put(49, 6);
+        w.put(12, 5);
+        w.put(0, 2);
+        w.put(3, 4);
+        for _ in 1..12 {
+            w.put(0, 4);
+        }
+        // Sin control de ganancia; la tupla de ceros.
+        w.put(0, 1);
+        w.put(0, 1);
+    };
+    let mut w = W::default();
+    for (id, tag, channels) in [(0, 0, 1), (1, 0, 2), (1, 1, 2), (1, 2, 2), (3, 0, 1)] {
+        w.put(id, 3);
+        w.put(tag, 4);
+        if id == 1 {
+            w.put(0, 1);
+        }
+        for _ in 0..channels {
+            channel(&mut w);
+        }
+    }
+    w.put(7, 3);
+    w.align();
+    let mut silent = W::default();
+    silent.put(7, 3);
+    silent.align();
+    let mut dec = Decoder::new(Config::from_adts(2, 3, 7).unwrap());
+    // La del filtro y dos calladas detras, por lo que quede en el solapamiento.
+    for block in [&w.out, &silent.out, &silent.out] {
+        assert_eq!(dec.decode(block), Ok(block.len()));
+        assert_eq!(dec.channels(), 8);
+        for (c, ch) in dec.channels.iter().enumerate() {
+            let values = ch.spec.iter().chain(ch.overlap.iter()).chain(ch.out.iter());
+            assert_eq!(values.filter(|v| v.is_subnormal()).count(), 0, "canal {c}");
+        }
+    }
+    // El filtro actuo: la segunda linea no es cero.
+    dec.decode(&w.out).unwrap();
+    assert!(dec.channels.iter().all(|ch| ch.spec[1] != 0.0 && ch.spec[FRAME / 2] == 0.0));
+}
+
 /// Un PCE que no se admite solo detiene el flujo cuando hace falta para saber los canales.
 #[test]
 fn an_unusable_program_config_only_matters_when_the_layout_comes_from_it() {

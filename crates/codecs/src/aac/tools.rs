@@ -172,6 +172,10 @@ fn lpc(res: u8, coef: &[i8], a: &mut [f32; TNS_MAX_ORDER_LONG + 1]) {
     }
 }
 
+/// Lo que baja de esto en TNS es cero: la cola de un filtro decae hasta los subnormales (y ahi se
+/// queda), que cuestan decenas de veces mas en la CPU. A plena escala (32768) no se oye.
+const TNS_SILENCE: f32 = 1e-20;
+
 /// `y[n] = x[n] - sum a[i] y[n - i]`, en el sentido de `values`.
 fn all_pole<'a>(values: impl Iterator<Item = &'a mut f32>, a: &[f32]) {
     let mut past = [0f32; TNS_MAX_ORDER_LONG];
@@ -183,6 +187,9 @@ fn all_pole<'a>(values: impl Iterator<Item = &'a mut f32>, a: &[f32]) {
             if i > 0 {
                 past[i] = past[i - 1];
             }
+        }
+        if y.abs() < TNS_SILENCE {
+            y = 0.0;
         }
         past[0] = y;
         *v = y;

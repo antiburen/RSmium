@@ -237,13 +237,11 @@ impl Decoder {
                         // `esc_count - 1` mas: con `esc_count` 0 son 14.
                         n = n + r.read(8) - 1;
                     }
-                    if n > 0 {
-                        // `EXT_SBR_DATA` y `EXT_SBR_DATA_CRC`.
-                        if matches!(r.peek(4), 13 | 14) {
-                            return Err(Error::HighEfficiency);
-                        }
-                        r.skip(8 * n);
+                    let end = r.pos() + 8 * n as usize;
+                    if fill_has_sbr(r.clone(), end) {
+                        return Err(Error::HighEfficiency);
                     }
+                    r.set_pos(end);
                 }
                 // END.
                 _ => break,
@@ -329,4 +327,59 @@ impl Decoder {
         tools::tns(&a.ics, rate_index, &mut a.spec);
         tools::tns(&b.ics, rate_index, &mut b.spec);
     }
+}
+
+/// Si entre los `extension_payload` de un relleno, que acaba en el bit `end`, va SBR: puede ir
+/// detras de otros, los que dicen lo que ocupan.
+fn fill_has_sbr(mut r: Bits, end: usize) -> bool {
+    while r.pos() < end {
+        match r.read(4) {
+            // `EXT_SBR_DATA` y `EXT_SBR_DATA_CRC`.
+            13 | 14 => return true,
+            // `EXT_DYNAMIC_RANGE`.
+            11 => skip_dynamic_range(&mut r, end),
+            // `EXT_DATA_ELEMENT` con datos auxiliares (`ANC_DATA`).
+            2 if r.read(4) == 0 => {
+                let mut len = 0;
+                loop {
+                    let part = r.read(8);
+                    len += part;
+                    if part != 255 || r.pos() >= end {
+                        break;
+                    }
+                }
+                r.skip(8 * len);
+            }
+            // Los demas ocupan lo que quede.
+            _ => break,
+        }
+    }
+    false
+}
+
+/// `dynamic_range_info`, sin usarlo: solo para saber donde acaba.
+fn skip_dynamic_range(r: &mut Bits, end: usize) {
+    // `pce_tag_present`: etiqueta y reservados.
+    if r.bit() != 0 {
+        r.skip(8);
+    }
+    // `excluded_chns_present`: grupos de 7 canales, cada uno con un bit que dice si hay mas.
+    if r.bit() != 0 {
+        r.skip(7);
+        while r.bit() != 0 && r.pos() < end {
+            r.skip(7);
+        }
+    }
+    // `drc_bands_present`: cuantas bandas de mas, la interpolacion y donde acaba cada una.
+    let mut bands = 1;
+    if r.bit() != 0 {
+        bands += r.read(4);
+        r.skip(4 + 8 * bands);
+    }
+    // `prog_ref_level_present`.
+    if r.bit() != 0 {
+        r.skip(8);
+    }
+    // Signo y ganancia de cada banda.
+    r.skip(8 * bands);
 }

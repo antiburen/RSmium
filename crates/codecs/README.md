@@ -1,10 +1,9 @@
 # rsm-codecs
 
 In-house decoders: Opus (with multistream), Vorbis I, MP3 (layer III of MPEG-1, 2 and 2.5), FLAC, AAC-LC and VP9
-profile 0, 8-bit; VP8 pending. The media process uses them and, for `decodeAudioData` (Opus, Vorbis, MP3 and FLAC),
-so does the renderer through `rsm-webapi-audio`: there they run inside the renderer's sandbox, like WAV. Study and
-plan in `docs/WEBM.md`. AAC-LC is written and tested but not in use: its switch in `rsm-webapi-audio`
-(`decode::OWN_AAC`) is off.
+profile 0, 8-bit; VP8 pending. The media process uses them and, for `decodeAudioData` (Opus, Vorbis, MP3, FLAC and
+AAC-LC, the latter with a switch, `decode::OWN_AAC`), so does the renderer through `rsm-webapi-audio`: there they run
+inside the renderer's sandbox, like WAV. Study and plan in `docs/WEBM.md`.
 
 ## Allowed dependencies
 `rsm-arch`, only for the safe SIMD layer (`rsm_arch::simd`). In tests and examples, also `rsm-media` (WebM,
